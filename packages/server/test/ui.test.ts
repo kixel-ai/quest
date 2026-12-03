@@ -194,7 +194,7 @@ test("panels agree with a seeded cross-repository fix, a partial review, and que
 		}),
 		pull({ number: 3, quest, waits: ["review"] }),
 	]);
-	await insert(db, "breakages", [
+	await insert(db, "breakage_reports", [
 		breakage({ fix_repository: "kixel-ai/other", found: "reviewer", reviewer: "seat", at }),
 	]);
 	await insert(db, "review_runs", [reviewRun({})]);
@@ -334,7 +334,7 @@ test("lifetime prices preserve partial PR, quest, model and reviewer shares", as
 	]);
 	await insert(
 		db,
-		"breakages",
+		"breakage_reports",
 		[1, 4].map((culprit) => breakage({ repository, culprit, fix_repository: repository, fix: 2 })),
 	);
 	await insert(db, "review_rounds", [
@@ -415,7 +415,7 @@ test("unrecorded spend is a lower bound, reviewers carry their sub-agents, and q
 		),
 	]);
 	// Fix 2 has no sessions on record yet; culprit 3 is known only through fix 4.
-	await insert(db, "breakages", [
+	await insert(db, "breakage_reports", [
 		breakage({ repository, culprit: 1, fix_repository: repository, fix: 2 }),
 		breakage({ repository, culprit: 3, fix_repository: repository, fix: 4 }),
 	]);
@@ -522,7 +522,7 @@ test("landing, escape, claim, waiting, spend and tier rules", async () => {
 	await insert(db, "queue_landings", [{ repository, base: "main", number: 1, candidate: sha(1), at }]);
 	// The queue landed PR 1's head as a base merge it prepared, so no review names that head.
 	await insert(db, "review_runs", [reviewRun({ repository, number: 1, head: sha(9), tier: "high" })]);
-	await insert(db, "breakages", [
+	await insert(db, "breakage_reports", [
 		breakage({ repository, culprit: 1, culprit_merged: at, fix_repository: repository, fix: 4, at }),
 		// Found before the queue landed it, which GitHub's missing merge time cannot show.
 		breakage({
@@ -717,7 +717,7 @@ test("quest spend retains only the unmatched PR shares, windows exclude future r
 		session({ repository, session: "ambiguous-followup", pulls: [6], cost: 2 }),
 		...ambiguous.map((quest) => session({ repository, session: quest, quest, pulls: [5], cost: 1 })),
 	]);
-	await insert(db, "breakages", [
+	await insert(db, "breakage_reports", [
 		breakage({ repository, culprit: 2, fix_repository: repository, fix: 3, at }),
 		breakage({ repository, culprit: 5, fix_repository: repository, fix: 6, at }),
 		breakage({ repository, culprit: 1, fix_repository: repository, fix: 8, at: iso(Date.now() + DAY) }),
@@ -820,7 +820,7 @@ test("panels serve the last refresh and its observation time until the next", as
 	const before = await data("escapes", query);
 	const found = (result: typeof before) => result.rows.reduce((sum, row) => sum + Number(row.escaped_bugs), 0);
 	expect(found(before)).toBe(0);
-	await insert(db, "breakages", [breakage({ repository: "example/stale", at: iso(Date.now() - 1000) })]);
+	await insert(db, "breakage_reports", [breakage({ repository: "example/stale", at: iso(Date.now() - 1000) })]);
 	expect(await data("escapes", query)).toEqual(before);
 	await refresh(db);
 	const after = await data("escapes", query);

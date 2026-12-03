@@ -54,7 +54,7 @@ test("migration files are numbered from 1 without gaps and split into statements
 	for (const file of readdirSync(join(import.meta.dir, "..", "migrations"))) {
 		const sql = readFileSync(join(import.meta.dir, "..", "migrations", file), "utf8");
 		for (const statement of statements(sql))
-			expect(statement).toMatch(/\b(IF NOT EXISTS|OR REPLACE|GRANT|ALTER USER)\b/);
+			expect(statement).toMatch(/\b(IF NOT EXISTS|IF EXISTS|OR REPLACE|GRANT|ALTER USER)\b/);
 	}
 });
 
@@ -355,7 +355,7 @@ test("v_pr_cost splits spend by role and charges follow-up fixes to their culpri
 		session({ repository: b, session: "x", role: "implementing", pulls: [7], cost: 4 }),
 	]);
 	await insert(db, "pulls", [pull({ repository: a, number: 1, title: "culprit", state: "merged" })]);
-	await insert(db, "breakages", [
+	await insert(db, "breakage_reports", [
 		breakage({ repository: a, culprit: 1, fix_repository: a, fix: 2 }),
 		// One fix in another repository naming two culprits: half its spend each.
 		breakage({ repository: a, culprit: 1, fix_repository: b, fix: 7 }),
@@ -435,10 +435,10 @@ test("v_escaped_bugs joins culprit writers, reviewers, finder, and a cross-repos
 		}),
 	]);
 	// An incident reported before its fix, then the fix naming it.
-	await insert(db, "breakages", [
+	await insert(db, "breakage_reports", [
 		breakage({ repository: a, culprit: 0, fix_repository: a, fix: 0, incident: "deploy-1" }),
 	]);
-	await insert(db, "breakages", [
+	await insert(db, "breakage_reports", [
 		breakage({
 			repository: a,
 			culprit: 1,
@@ -471,7 +471,7 @@ test("v_escaped_bugs joins culprit writers, reviewers, finder, and a cross-repos
 		},
 	]);
 	// An incident no fix has closed yet names no culprit, no fix, and no other repository.
-	await insert(db, "breakages", [
+	await insert(db, "breakage_reports", [
 		breakage({ repository: b, culprit: 0, fix_repository: "", fix: 0, incident: "alert-2" }),
 	]);
 	expect(
@@ -523,7 +523,7 @@ test("v_model_cells reports a cell's spend, review rounds, first-round findings,
 		"review_runs",
 		[1, 2, 3].map((number) => reviewRun({ repository, number, head: sha(number) })),
 	);
-	await insert(db, "breakages", [
+	await insert(db, "breakage_reports", [
 		breakage({ repository, culprit: 1, culprit_merged: iso(now - 20 * DAY), fix: 10, at: iso(now - 18 * DAY) }),
 		// Found after its 7-day window: not an escape the rate counts.
 		breakage({ repository, culprit: 2, culprit_merged: iso(now - 20 * DAY), fix: 11, at: iso(now - 5 * DAY) }),

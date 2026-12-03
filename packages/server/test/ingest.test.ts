@@ -158,7 +158,7 @@ test("records land as sessions and breakages under the token's host, and a retry
 		at: iso(NOW - 120_000),
 	};
 	expect(await postTwice(INGEST.records.path, { records: [record()], breakages: [incident] })).toEqual({
-		rows: { sessions: 1, breakages: 1 },
+		rows: { sessions: 1, breakage_reports: 1 },
 	});
 	const [session] = await select("SELECT * EXCEPT (ingested_at, raw), raw FROM sessions FINAL");
 	expect(await select("SELECT count() AS n FROM sessions FINAL")).toEqual([{ n: 1 }]);
@@ -185,9 +185,7 @@ test("records land as sessions and breakages under the token's host, and a retry
 		],
 	});
 	expect(JSON.parse(session!.raw as string)).toEqual(record());
-	expect(
-		await select("SELECT repository, culprit, fix_repository, fix, incident, found FROM breakages FINAL"),
-	).toEqual([
+	expect(await select("SELECT repository, culprit, fix_repository, fix, incident, found FROM v_breakages")).toEqual([
 		{
 			repository: "kixel-ai/quest",
 			culprit: 0,
