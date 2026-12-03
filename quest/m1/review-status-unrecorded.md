@@ -22,9 +22,19 @@ Cause, reproduced from the reviewing session's transcript: `recordRounds` (`pack
 - Tests: a run whose post is refused for now leaves a failing unrecorded status; a later stored resend turns it to success with the plain description; an unrecorded high status still holds the head at the land gate; `quest status` prints the unrecorded state and the stored-but-unset state; a paginated commit status list finds the interim `quest review` status past entry 100; a missing/unreadable interim status reports an unreadable-status error and preserves the saved unsent run rather than reporting a superseding review, while a different status ID still refuses to overwrite.
 - The 2026-12-01 `/reviews` 503 on membership (about 05:00 to 06:01 UTC) came from the legacy Worker's GitHub membership check, which the [visibility pivot](/quest/m0/visibility/README.md) deletes in favor of static bearer tokens; [ingest](https://github.com/kixel-ai/quest/pull/1258)'s `POST /ingest/reviews` can still fail transiently like any post, so the unrecorded status stays needed and needs no Worker quest here.
 
+The reported same-diff acceptance uses the same interim status as this writer. On `main`, `newerReview()` treats an older visible ID as superseding the attempt. The [writer PR](https://github.com/kixel-ai/quest/pull/1256) distinguishes older/missing, equal and newer IDs. Verify an existing failure, the acceptance attempt’s own interim failure, storage and final success in order. Also exercise a stale listing followed by recovery and a genuinely newer competing attempt. Success requires stored acceptance.
+
+## Waiting
+
+- Maintainer: Should the same-diff acceptance report be folded into the current review-status writer? [1288](https://github.com/kixel-ai/quest/issues/1288)
+  - Fold and verify on the writer PR (Recommended) - Its ID comparison distinguishes a stale read, its own write, and a genuinely newer write. Verify acceptance through storage and final success before resolving the report.
+  - Plan an independent acceptance fix - Useful if the acceptance still fails once the writer changes are present, at the cost of a second change to the same path.
+  - Close as duplicate - The writer already covers stale IDs, but the reported end-to-end sequence still needs confirmation.
+
 ## Closes
 
 - [#1187](https://github.com/kixel-ai/quest/issues/1187)
+- [#1288](https://github.com/kixel-ai/quest/issues/1288)
 
 ## Related
 
