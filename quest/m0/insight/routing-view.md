@@ -20,6 +20,7 @@ Decided in the [epic](/quest/m0/insight/README.md) and shared with [routing evid
 - Match `quest usage`'s 7- and 28-day escape windows and the attribution rules below. The 2026-11-28 audit measured detection lag at a median of 6 days and a 75th percentile of 25, so an unwindowed rate flatters recent cells.
 - ✅ Decided 2026-11-28 (maintainer, kixel-ai/quest's `/quest-run`, [kixel-ai/quest#1014](https://github.com/kixel-ai/quest/pull/1014#issuecomment-7248801040)): "we quantify results by the reviewer that ran not what was supposed to run". Every writer, reviewer, and advisor result counts under the model and effort that ran, fall-throughs, overrides, and runs by older releases included. The 25% first-model skip on each `quest` ladder only adds samples for the other models: it is no arm here, and no view recomputes it from a PR's identity. Arms are only experiments whose treatments differ in behavior, such as the advisor A/B and the level-escalation A/B. Each tallies its arms by the rule `quest usage` applies, so the inbox and the CLI count the same sample: a PR whose later iteration another model wrote counts in neither advisor arm, yet still counts in the per-model cells of each model that wrote it. Each decides by its own rule, as below (rejected: leaving a PR out of the per-model cells because its arm's model didn't write it).
 - Keep axes apart, with no blended score.
+- Read outcomes from `v_finding_outcomes`, and exclude `superseded` findings from reviewer precision and ROI numerators and denominators. Keep findings with no recorded outcome visible separately, including on merged PRs.
 - No review-score axis, as the review scores quest (the earlier change) decided.
 
 Agent's choices (aligned with the 2026-12-01 visibility reset):
@@ -30,15 +31,17 @@ Agent's choices (aligned with the 2026-12-01 visibility reset):
 
 Agent's choices:
 
-- Read escape attribution from PRs' `## Caused by` lines using the eligibility rules below. Only a merged fix records a breakage, since a breakage closes its incident.
+- For merged fixes, use the effective breakages behind `v_escaped_bugs`, including [maintainer corrections](/quest/m0/insight/breakage-corrections.md). Show eligible unmerged reports separately from confirmed breakages so their contribution to the windowed rate remains visible. Only a merged fix records a breakage, since a breakage closes its incident.
 - Count an open or closed-unmerged fix only when it is in the culprit's own repository and its author can push there, taking its attribution (culprit, incident, `replaces`, severity) from its current body, which only that repository's writers and its author can edit. A fix in another repository, or by an outside contributor, counts only once merged, from its opening date, with its body as merged, since a maintainer landed that body. Decided 2026-11-28 (maintainer, review of the earlier change): ✅ outside fixes count once merged (rejected: counting one once a writer approves it, which needs trust tracked through every body edit, since GitHub keeps an approval across them). Why: only writers post breakages, and an outside contributor's unreviewed claim could otherwise move an experiment's readout; outside contributors are rare in these repositories.
-- A merged fix's attribution is its body as merged, not a later edit.
+- The body as merged supplies the original evidence. Only a maintainer correction can override it.
 - An eligible fix whose `replaces` names a closed fix takes that fix's opening date, whatever the closed fix's own eligibility, keeping its own body for attribution.
 - Align kixel-ai/quest's escape window with these rules.
 
 Tests: with seeded PRs, a fix opened on day 6 and still open counts as a 7-day escape and still counts once merged, an open fix by an author without push access to the culprit's repository counts only once merged, from its opening date, as does a fix in another repository than its culprit's, an edit to a merged fix's attribution changes nothing, a closed fix replaced by one carrying `replaces` keeps its day, even when the closed fix was in another repository, and a PR younger than a window shows no rate for it; a cell's mean cost equals its sessions' plus its fixes' cost over its merged PRs; a fix's cost moves its culprit's cell; a thin cell is drawn and marked; an arm's PRs-needed matches a hand computation; and a claimed-only cell shows in coverage.
 
 Amended 2026-12-01 (maintainer, `/quest-plan`, see [visibility epic](/quest/m0/visibility/README.md)): build `/routing` directly in the thin ClickHouse visibility web app (`packages/server`, client charting library over `v_model_cells` and `v_pr_cost`) rather than server-side SVG in the retired Cloudflare Worker.
+
+For eligible unmerged fixes, resolve push access with the existing forge permission check outside webhook processing. Test that a missing or unknown permission cannot qualify an unmerged fix. Keep the ClickHouse merged-fix series as the confirmed count. [Retrospective](https://github.com/kixel-ai/quest/issues/1238)
 
 ## Required
 

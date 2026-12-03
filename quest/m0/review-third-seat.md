@@ -40,7 +40,7 @@ Tests: a posted run carries what `Reviewed` holds; `quest usage` counts a findin
 
 ## Waiting
 
-- ClickHouse ingest rollout: before enabling the sender, verify against `POST /ingest/reviews` (with `QUEST_INGEST_TOKEN`) and `POST /api/query` (with `QUEST_QUERY_TOKEN`) in [push-first ingest](/quest/m0/visibility/ingest.md) that a review run carrying `level` is stored and read back cleanly.
+- ClickHouse ingest rollout: before enabling the sender, verify against `POST /ingest/reviews` (with `QUEST_INGEST_TOKEN`) and `POST /api/query` (with `QUEST_QUERY_TOKEN`) in [push-first ingest](https://github.com/kixel-ai/quest/pull/1258) that a review run carrying `level` is stored and read back cleanly.
 
 ## Required
 

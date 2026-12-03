@@ -1,0 +1,83 @@
+// Queue events the `quest land` daemon reports to the ingest server.
+import { expect, test } from "bun:test";
+import type { GitHub } from "@kixel-ai/quest-core/github/client";
+import { queueReporter } from "../packages/cli/src/land-events";
+import { observeQueue } from "../packages/cli/src/land-watch";
+
+type Removal = { id: string; reason: string; createdAt: string };
+const pull = (removals: Removal[], enqueuedAt: string) => ({
+	id: "PR_1",
+	number: 1,
+	headRefOid: "aaa",
+	mergeQueueEntry: { id: "MQE", state: "AWAITING_CHECKS", enqueuedAt },
+	removals: { pageInfo: { hasNextPage: false }, nodes: removals },
+});
+
+test("a GitHub queue drop requeued between two polls still reports the drop and its reason", () => {
+	const events: string[] = [];
+	const report = queueReporter(
+		"acme/proj",
+		"main",
+		{ QUEST_INGEST_URL: "https://ingest.example", QUEST_INGEST_TOKEN: "host" },
+		{
+			now: () => 0,
+			warn: () => {},
+			fetch: (async (_input, init) => {
+				const [event] = JSON.parse(String(init?.body)).events;
+				events.push(`${event.state} ${event.candidate} ${event.reason ?? "-"}`);
+				return Response.json({ rows: {} });
+			}) as typeof fetch,
+		},
+	)!;
+	const observe = observeQueue(report, () => {});
+	const github = {} as GitHub;
+	const old = { id: "R0", reason: "MANUAL", createdAt: "2026-12-01T09:00:00Z" };
+	const failed = { id: "R1", reason: "FAILED_CHECKS", createdAt: "2026-12-01T10:30:00Z" };
+	const late = { id: "R2", reason: "MANUAL", createdAt: "2026-12-01T10:15:00Z" };
+	const merged = { id: "R3", reason: "MERGED", createdAt: "2026-12-01T11:30:00Z" };
+	// An old removal, from before the daemon saw the entry, drops nothing.
+	observe([pull([old], "2026-12-01T10:00:00Z")], github);
+	observe([pull([old, failed], "2026-12-01T11:00:00Z")], github);
+	// One shown late, from before the requeue, drops nothing either, nor does a merge.
+	observe([pull([old, failed, late, merged], "2026-12-01T11:00:00Z")], github);
+	expect(events).toEqual(["testing aaa -", "dropped aaa FAILED_CHECKS", "testing aaa -"]);
+});
+
+test("an older candidate's late outcome keeps the newer candidate's queue timing", () => {
+	const events: (string | number | null)[][] = [];
+	let now = 0;
+	const report = queueReporter(
+		"acme/proj",
+		"main",
+		{ QUEST_INGEST_URL: "https://ingest.example", QUEST_INGEST_TOKEN: "host" },
+		{
+			now: () => now,
+			warn: () => {},
+			fetch: (async (_input, init) => {
+				const [event] = JSON.parse(String(init?.body)).events;
+				events.push([event.state, event.candidate, event.durationMs]);
+				return Response.json({ rows: {} });
+			}) as typeof fetch,
+		},
+	)!;
+	report(1, "aaa", "testing");
+	now = 10;
+	report(1, "bbb", "testing");
+	now = 20;
+	report(1, "aaa", "dropped");
+	now = 30;
+	report(1, "bbb", "landed");
+	expect(events).toEqual([
+		["testing", "aaa", null],
+		["testing", "bbb", null],
+		["dropped", "aaa", null],
+		["landed", "bbb", 20],
+	]);
+});
+
+test("a misconfigured ingest server leaves the queue running without reporting", () => {
+	const warnings: string[] = [];
+	const deps = { now: () => 0, warn: (line: string) => warnings.push(line), fetch };
+	expect(queueReporter("acme/proj", "main", { QUEST_INGEST_TOKEN: "host" }, deps)).toBeUndefined();
+	expect(warnings).toEqual([expect.stringContaining("QUEST_INGEST_TOKEN is set without QUEST_INGEST_URL")]);
+});

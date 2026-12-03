@@ -34,6 +34,8 @@ export async function store(env: Env, authorization: string | undefined, body: s
 	} catch (err) {
 		return { status: 400, error: err instanceof Error ? err.message : String(err) };
 	}
+	// External contributors' hosts drop their quota samples cleanly without writing to organization quota tables.
+	if (!sender.member) return { status: 200, samples: 0 };
 	const hour = Math.floor((upload.at * 1000) / HOUR);
 	const writes = upload.samples.map((s) =>
 		env.DB.prepare(

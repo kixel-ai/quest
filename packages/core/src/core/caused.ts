@@ -14,7 +14,7 @@ export interface Caused {
 	culprit: number;
 	/** Null when the line names none, or one outside {@link FINDERS}. */
 	found: Finder | null;
-	/** The reviewer a `reviewer` finder names, such as `Pullfrog`; null for any other finder or a bare `reviewer`. */
+	/** The reviewer a `reviewer` finder names, such as `Pullfrog`, or null. */
 	reviewer: string | null;
 	/** The incident ID the line names, if any. */
 	incident: string | null;
@@ -28,18 +28,25 @@ export interface Caused {
 
 /** The culprit a line starts with, as the guide's link or a bare reference, with the ` - ` that opens what it got wrong. */
 const CULPRIT = /^\[?([\w.-]+\/[\w.-]+)#(\d+)\]?(?:\([^)]*\))?(\s+[-\u2013\u2014:]\s)?/;
-/** The parenthesized group that ends a line, where a Markdown link's parentheses may stand, its fields split by `;`. */
+/** The parenthesized group that ends a line, where a Markdown link's parentheses may stand. */
 const GROUP = /\(((?:[^()]|\([^()]*\))*)\)\s*\.?\s*$/;
 /** A group's first field naming its finder, `found by [a|an|the] <finder> …`, and what follows the finder. */
 const FOUND = /^\s*found by\s+(?:(?:an?|the)\s+)?([A-Za-z]+)(?![\w-])([^()]*)$/i;
-/** A field naming its incident, which runs to the field's end, spaces included, as `quest records incident` takes it. */
-const INCIDENT = /^\s*incident\s+(\S.*?)\s*$/i;
+/** An incident runs to the next valid field, with spaces and semicolons allowed in its ID. */
+const INCIDENT = /^\s*incident\s+(.*?)\s*$/i;
 const SEVERITY = new RegExp(`^\\s*severity\\s+(${SEVERITIES.join("|")})\\s*$`, "i");
 const REPLACES = /^\s*replaces\s+(\S+)\s*$/i;
 /** A pull request as its URL or a Markdown link to it names it. */
 const PULL_URL = /^(?:\[[^\]]*\]\()?https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)\)?$/i;
 /** The longest reviewer name a line keeps; anything longer is prose, not a name. */
 const NAME_LIMIT = 100;
+
+function replacedFix(field: string): Caused["replaces"] {
+	const match = PULL_URL.exec(REPLACES.exec(field)?.[1] ?? "");
+	const number = Number(match?.[2]);
+	if (match === null || !Number.isSafeInteger(number) || number < 1) return null;
+	return { repository: (match[1] as string).toLowerCase(), number };
+}
 
 /** The list items of a body's `## Caused by` section with their line numbers, each with its continuation lines joined. */
 function items(body: string): { line: number; text: string }[] {
@@ -86,21 +93,23 @@ export function causedBy(body: string): Caused[] {
 		const word = said?.[1]?.toLowerCase();
 		const found = (FINDERS as readonly string[]).includes(word ?? "") ? (word as Finder) : null;
 		const name = found === "reviewer" ? (said?.[2]?.trim() ?? "") : "";
-		const field = (pattern: RegExp) => fields.map((f) => pattern.exec(f)?.[1]).find((v) => v !== undefined) ?? null;
-		const replaced = PULL_URL.exec(field(REPLACES) ?? "");
-		const replacing = Number(replaced?.[2]);
+		const metadata = fields.map((field) => ({
+			severity: (SEVERITY.exec(field)?.[1]?.toLowerCase() as Severity | undefined) ?? null,
+			replaces: replacedFix(field),
+		}));
+		const start = fields.findIndex((field) => INCIDENT.test(field));
+		const end = metadata.findIndex(({ severity, replaces }, index) => index > start && (severity || replaces));
+		const incident =
+			start < 0 ? null : INCIDENT.exec(fields.slice(start, end < 0 ? undefined : end).join(";"))?.[1];
 		return [
 			{
 				repository: (culprit[1] as string).toLowerCase(),
 				culprit: number,
 				found,
-				reviewer: name === "" || name.length > NAME_LIMIT ? null : name,
-				incident: field(INCIDENT),
-				severity: (field(SEVERITY)?.toLowerCase() as Severity | undefined) ?? null,
-				replaces:
-					replaced === null || !Number.isSafeInteger(replacing) || replacing < 1
-						? null
-						: { repository: (replaced[1] as string).toLowerCase(), number: replacing },
+				reviewer: name.length <= NAME_LIMIT && /[\p{L}\p{N}]/u.test(name) ? name : null,
+				incident: incident || null,
+				severity: metadata.find(({ severity }) => severity !== null)?.severity ?? null,
+				replaces: metadata.find(({ replaces }) => replaces !== null)?.replaces ?? null,
 				at: line,
 			},
 		];
@@ -108,15 +117,30 @@ export function causedBy(body: string): Caused[] {
 }
 
 /**
- * Why the queue refuses a PR whose body's `## Caused by` has lines naming a culprit but no valid finder, or null when
- * every such line passes or there are none. It names the body's lines by number and never quotes one, since a line may
- * be as long as the body, and a comment is not.
+ * Why the queue refuses a culprit line without a valid finder or reviewer name, or null when all lines pass.
+ * Locate each line by number so the comment needn't repeat the PR body.
  */
 export function refused(body: string): string | null {
-	const bad = causedBy(body).filter((c) => c.found === null);
-	if (bad.length === 0) return null;
-	const lines = bad.map((c) => c.at).join(", ");
-	return `its \`## Caused by\` ${bad.length === 1 ? "line" : "lines"} ${lines} of its description ${bad.length === 1 ? "names" : "name"} a culprit with no finder from ${FINDERS.join(", ")}; end each with (found by <finder>), such as "(found by check)", and pick it again: editing the description is enough, with no push`;
+	const missing: number[] = [];
+	const unnamed: number[] = [];
+	for (const line of causedBy(body)) {
+		if (line.found === null) missing.push(line.at);
+		else if (line.found === "reviewer" && line.reviewer === null) unnamed.push(line.at);
+	}
+	const subject = (lines: number[]) =>
+		`its \`## Caused by\` ${lines.length === 1 ? "line" : "lines"} ${lines.join(", ")} of its description ${lines.length === 1 ? "names" : "name"}`;
+	const problems = [];
+	if (missing.length > 0)
+		problems.push(
+			`${subject(missing)} a culprit with no finder from ${FINDERS.join(", ")}. Use (found by <finder>), such as "(found by check)"`,
+		);
+	if (unnamed.length > 0)
+		problems.push(
+			`${subject(unnamed)} a reviewer without giving a name. Use the reviewer's name, as in "found by reviewer Pullfrog"`,
+		);
+	return problems.length === 0
+		? null
+		: `${problems.join(". ")} and pick it again, since editing the description is enough`;
 }
 
 /** A merged fix, as the index read it. */

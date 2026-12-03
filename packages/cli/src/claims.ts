@@ -46,10 +46,18 @@ export interface Upstream {
 	/** The URL the remote pushes to, where a claim branch is pushed. Read from git on first use. */
 	readonly push: string;
 	/**
-	 * Where PRs open and claims are checked, with the GitHub client and the repository the remote fetches from, as
-	 * GitHub names it now; null off GitHub, where the claim branch is pushed without a PR.
+	 * Where PRs open and claims are checked, with the GitHub client, the repository the remote fetches from, as
+	 * GitHub names it now, and whether the token can push to the upstream or head repository (null when omitted);
+	 * null off GitHub, where the claim branch is pushed without a PR.
 	 */
-	github: (Hosting & { client: GitHub; fetched: Repository }) | null;
+	github:
+		| (Hosting & {
+				client: GitHub;
+				fetched: Repository;
+				push: boolean | null;
+				headPush: boolean | null;
+		  })
+		| null;
 }
 
 /**
@@ -77,10 +85,8 @@ export async function upstream(root: string, remote: Remote, deps: ClaimDependen
 	// Push somewhere other than the fetched repository, such as a fork, and that is the head; a push
 	// URL off GitHub can open no PR, so it falls back to the fetched repository.
 	const pushed = remoteRepository(remote, true).repository;
-	const head =
-		pushed === null || same(pushed, self.repository)
-			? self.repository
-			: (await repositoryInfo(client, pushed)).repository;
+	const headInfo = pushed === null || same(pushed, self.repository) ? self : await repositoryInfo(client, pushed);
+	const head = headInfo.repository;
 	// The README where this checkout's tree sits, which may be below the top level.
 	const prefix = git(root, ["rev-parse", "--show-prefix"]);
 	const up = await base(client, self, prefix);
@@ -92,6 +98,8 @@ export async function upstream(root: string, remote: Remote, deps: ClaimDependen
 		fetched: self.repository,
 		repository: up.repository,
 		head,
+		push: up.push,
+		headPush: headInfo.push,
 		defaultBranch: up.defaultBranch,
 		prefix,
 		forge: () => (forge ??= deps.forge(up.repository)),
@@ -144,19 +152,29 @@ export async function destination(
 	return { repository: (await base(client, self, prefix)).repository, fixed: self.parent === null };
 }
 
-/** A repository as GitHub names it, its default branch and clone URLs, and its parent when it is a fork. */
+/** A repository as GitHub names it, its default branch and clone URLs, its parent when it is a fork, and push permission. */
 async function repositoryInfo(
 	client: GitHub,
 	named: Repository,
-): Promise<{ repository: Repository; defaultBranch: string; https: string; ssh: string; parent: Repository | null }> {
+): Promise<{
+	repository: Repository;
+	defaultBranch: string;
+	https: string;
+	ssh: string;
+	parent: Repository | null;
+	push: boolean | null;
+}> {
 	const info = object(await (await client.request(repositoryPath(named))).json());
 	const parent = info.fork === true && info.parent !== undefined && info.parent !== null ? object(info.parent) : null;
+	const permissions =
+		info.permissions != null && typeof info.permissions === "object" ? object(info.permissions) : null;
 	return {
 		repository: { owner: string(object(info.owner).login), repo: string(info.name) },
 		defaultBranch: string(info.default_branch),
 		https: string(info.clone_url),
 		ssh: string(info.ssh_url),
 		parent: parent === null ? null : { owner: string(object(parent.owner).login), repo: string(parent.name) },
+		push: permissions !== null && typeof permissions.push === "boolean" ? permissions.push : null,
 	};
 }
 

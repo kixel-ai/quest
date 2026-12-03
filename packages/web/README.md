@@ -1,6 +1,6 @@
 # Kixel Quest
 
-Our software factory, served at [kixel.quest](https://kixel.quest): only members of our organizations (`kixelated`, `kixel-ai`, `moq-dev`) sign in, a signed-out visitor is sent to sign in, and each member sees the repositories of the accounts they belong to.
+Our software factory, served at [kixel.quest](https://kixel.quest): any GitHub account can sign in to approve `quest login` and manage host tokens, while dashboards, stats, and repository access are limited to members of our organizations (`kixelated`, `kixel-ai`, `moq-dev`), each seeing the repositories of the accounts they belong to.
 It starts ready [quests](../../README.md) on our own machines, takes each pull request to merged through its own queue, and puts every decision that needs a person in one inbox.
 
 A repository's short slug defaults to its lowercase GitHub name and stays tied

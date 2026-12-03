@@ -1,10 +1,14 @@
-import { existsSync, readdirSync } from "node:fs";
+import { appendFileSync, existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { expect, test } from "bun:test";
 
 import { QUOTA_AGE, parseQuota, type QuotaUpload } from "../packages/core/src/core";
-import { countGitHubRequests, previousGitHubRequests } from "../packages/cli/src/github-requests";
+import {
+	attributeGitHubRequests,
+	countGitHubRequests,
+	previousGitHubRequests,
+} from "../packages/cli/src/github-requests";
 import { GitHub } from "../packages/core/src/github/client";
 import { type QuotaDependencies, quotaPass } from "../packages/cli/src/quota";
 import { stateDirectory } from "../packages/cli/src/send";
@@ -136,6 +140,44 @@ test("the sender picks up requests and retries from independent clients in the p
 	h.clock.now += HOUR;
 	await quotaPass(h.deps);
 	expect(h.counts.map((p) => p.requests)).toEqual([3, 1]);
+});
+
+test("each attempt records the command that made it and its route without IDs", async () => {
+	const h = host([ok, ok]);
+	h.clock.now -= 1000;
+	const transport = (async () => Response.json({})) as typeof fetch;
+	const count = countGitHubRequests(transport, h.env, h.deps.now, (warning) => {
+		throw new Error(warning);
+	});
+	attributeGitHubRequests("pr view");
+	await count(`https://api.github.com/repos/kixel-ai/quest/commits/${"a1".repeat(20)}/check-runs?per_page=100`);
+	attributeGitHubRequests("wait");
+	await count("https://api.github.com/graphql", {
+		method: "POST",
+		body: JSON.stringify({ query: "query($n: Int!) { repository(owner: $o) { pullRequest(number: $n) { id } } }" }),
+	});
+	await count("https://api.github.com/repos/kixel-ai/quest/issues/12/labels", { method: "post" });
+	await count(`https://api.github.com/repos/kixel-ai/quest/compare/main...${"b2".repeat(20)}`);
+	await count("https://api.github.com/repos/acme/compare/pulls/42");
+	attributeGitHubRequests("-");
+	const hour = join(h.env.XDG_STATE_HOME, "quest", "github-requests", String(Math.floor(h.clock.now / HOUR)));
+	expect(readFileSync(hour, "utf8")).toBe(".....");
+	expect(readFileSync(`${hour}.routes`, "utf8")).toBe(
+		"pr view\tGET /repos/kixel-ai/quest/commits/:sha/check-runs\n" +
+			"wait\tPOST /graphql repository.pullRequest\n" +
+			"wait\tPOST /repos/kixel-ai/quest/issues/:n/labels\n" +
+			"wait\tGET /repos/kixel-ai/quest/compare/:base...:head\n" +
+			"wait\tGET /repos/acme/compare/pulls/:n\n",
+	);
+	h.clock.now += 1000;
+	await quotaPass(h.deps);
+	expect(h.counts.map((p) => p.requests)).toEqual([5]);
+	h.clock.now += QUOTA_AGE + 2 * HOUR;
+	// An older quest starts the new hour's counter first.
+	appendFileSync(join(h.env.XDG_STATE_HOME, "quest", "github-requests", String(Math.floor(h.clock.now / HOUR))), ".");
+	await count("https://api.github.com/user");
+	expect(existsSync(hour)).toBe(false);
+	expect(existsSync(`${hour}.routes`)).toBe(false);
 });
 
 test("the first partial hour reports recorded attempts and leaves an unobserved zero unknown", async () => {
@@ -305,4 +347,20 @@ test("a sample older than a week is dropped from every destination's queue", asy
 	expect((await quotaPass(h.deps)).join()).toContain("older than a week");
 	h.env.QUEST_KIXEL_URL = URL_;
 	expect(h.queued()).toEqual([]);
+});
+
+test("ingest receives both count and sample as POST with the host token", async () => {
+	const { deps } = host();
+	const worker = deps.fetch;
+	Object.assign(deps.env, { QUEST_INGEST_URL: URL_, QUEST_INGEST_TOKEN: "static" });
+	const posts: QuotaUpload[] = [];
+	deps.fetch = (async (input, init) => {
+		if (String(input).startsWith("https://api.github.com/")) return worker(input, init);
+		expect(String(input)).toBe(URL_ + "/ingest/quota");
+		expect([init?.method, new Headers(init?.headers).get("authorization")]).toEqual(["POST", "Bearer static"]);
+		posts.push(parseQuota(JSON.parse(String(init?.body)), deps.now()));
+		return Response.json({ rows: {} });
+	}) as typeof fetch;
+	await quotaPass(deps);
+	expect(posts.map((p) => p.samples.length).sort()).toEqual([0, 2]);
 });

@@ -67,16 +67,26 @@ export function which(name: string, env: NodeJS.ProcessEnv): string | undefined 
 					.split(";")
 					.filter((ext) => LAUNCHABLE.test(ext))
 			: [""];
-	return findProgram(name, env, extensions);
+	const found = findProgram(name, env, extensions);
+	return found === undefined ? undefined : realpathSync(found);
 }
 
-function findProgram(name: string, env: NodeJS.ProcessEnv, extensions: string[]): string | undefined {
-	const platform = process.platform;
+/** The executable on PATH, keeping its link so a service follows upgrades behind the link. */
+export function pathExecutable(name: string, env: NodeJS.ProcessEnv, platform: NodeJS.Platform): string | undefined {
+	return findProgram(name, env, [platform === "win32" ? ".exe" : ""], platform);
+}
+
+function findProgram(
+	name: string,
+	env: NodeJS.ProcessEnv,
+	extensions: string[],
+	platform: NodeJS.Platform = process.platform,
+): string | undefined {
 	const path = platform === "win32" ? win32 : posix;
 	for (const entry of absoluteEntries(variable(env, "PATH", platform) ?? "", platform)) {
 		for (const ext of extensions) {
 			const candidate = path.join(directory(entry, platform), name + ext);
-			if (launchable(candidate, platform)) return realpathSync(candidate);
+			if (launchable(candidate, platform)) return candidate;
 		}
 	}
 	return undefined;
@@ -147,7 +157,10 @@ export function directProgram(
 		if (!/\.exe$/i.test(target)) throw unsupported();
 		return { file: target, args, env };
 	}
-	node = launchable(node, "win32") ? node : findProgram("node", env, [".exe"]);
+	if (!launchable(node, "win32")) {
+		const found = findProgram("node", env, [".exe"]);
+		node = found === undefined ? undefined : realpathSync(found);
+	}
 	if (node === undefined)
 		throw new Error(program + " needs node.exe; install Node.js or use the reviewer's native installer");
 	return { file: node, args: [...(nodeFlag === undefined ? [] : [nodeFlag]), target, ...args], env };
@@ -191,6 +204,17 @@ export function system32(env: NodeJS.ProcessEnv, file: string): string {
 	const root = variable(env, "SYSTEMROOT", "win32") ?? "C:\\Windows";
 	if (!win32.isAbsolute(root)) throw new Error(`SystemRoot is not an absolute path: ${root}`);
 	return win32.join(root, "System32", file);
+}
+
+/** Run an inline script with the copy of Windows PowerShell that ships with Windows. */
+export function encodedPowerShell(env: NodeJS.ProcessEnv, script: string): [string, ...string[]] {
+	return [
+		system32(env, "WindowsPowerShell\\v1.0\\powershell.exe"),
+		"-NoProfile",
+		"-NonInteractive",
+		"-EncodedCommand",
+		Buffer.from(script, "utf16le").toString("base64"),
+	];
 }
 
 /** Characters cmd.exe treats specially outside quotes, each escaped with `^`. */

@@ -203,7 +203,7 @@ test("an agreed session's transcript is read by its sender and its repository's 
 	expect((await reads()).results).toEqual([]);
 
 	const [bob, carol] = [await questLogin("bob"), await questLogin("carol")];
-	// Dave belongs to no allowed account, so he cannot sign in, and a token from before is no one's.
+	// Dave belongs to no allowed account, so he can hold a contributor token but never reads another person's transcript.
 	await auth.join(env, { id: 4, login: "dave" }, NOW);
 	const dave = await issue(4, "fedora", NOW);
 	expect(await read(bob, "s1")).toBe(text);
@@ -215,9 +215,9 @@ test("an agreed session's transcript is read by its sender and its repository's 
 		.run();
 	expect(await read(bob, "s1")).toBe(404);
 	await env.DB.prepare("UPDATE org_memberships SET checked_at = ? WHERE github_id = 2").bind(NOW).run();
-	// Carol belongs to moq-dev but does not own it; Dave belongs to no allowed account, so his token is no one's.
+	// Carol belongs to moq-dev but does not own it; Dave belongs to no allowed account, so neither sees Alice's transcript.
 	expect(await read(carol, "s1")).toBe(404);
-	expect(await read(dave, "s1")).toBe(401);
+	expect(await read(dave, "s1")).toBe(404);
 	expect(await read(bob, "nope")).toBe(404);
 	expect(await read("nope", "s1")).toBe(401);
 	expect((await reads()).results).toHaveLength(1);
@@ -421,4 +421,25 @@ test("an upload that lands after its person turned transcripts off deletes itsel
 	);
 	expect(outcome.status).toBe(403);
 	expect((await stored("transcripts/")).size).toBe(0);
+});
+
+test("a removed org member can no longer read or replace old transcripts, but can still delete them via /tokens", async () => {
+	const carol = await questLogin("carol", true);
+	await sendRecord(carol, "c1");
+	expect((await upload(carol, "c1", await gzip("private transcript"))).status).toBe(200);
+	expect(await read(carol, "c1")).toBe("private transcript");
+
+	// Remove Carol from moq-dev and let ACCESS_AGE pass.
+	github.memberships.set("moq-dev/carol", "none");
+	vi.setSystemTime(NOW + auth.ACCESS_AGE + 1);
+
+	expect(await read(carol, "c1")).toBe(404);
+	expect((await upload(carol, "c1", await gzip("replacement"))).status).toBe(403);
+	// Maintainer Bob can still read the untouched original until Carol withdraws it.
+	const bob = await questLogin("bob");
+	expect(await read(bob, "c1")).toBe("private transcript");
+	// Self-service withdrawal via /tokens/transcripts/off still works for a removed member.
+	expect((await browser("carol").post("/tokens/transcripts/off")).headers.get("Location")).toBe("/tokens");
+	expect([...(await stored("transcripts/")).keys()]).toEqual([]);
+	expect(await read(bob, "c1")).toBe(404);
 });

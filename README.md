@@ -796,7 +796,12 @@ malformed `--since`, which `quest` reports as a usage error. `quest/core` export
 a repository's history for `quest/core`'s `BaseMerges`, and `reviewStatuses` with `countedReview` read the `quest review`
 status that counts for a head, each as `quest status` does.
 `quest review` posts each run to `POST /reviews` with the same token, its body
-`{"runs", "outcomes"}` as `parseReviews` in `quest/core` reads it.
+`{"runs", "outcomes"}` as `parseReviews` in `quest/core` reads it. A run's
+`order`, when present, must be the id of a `quest review` status its sender set
+on its head, which Kixel Quest checks with GitHub; the newest ordered session a
+person posts in a seat supersedes the open findings of their older ones there,
+whichever arrives first, while a run with no order supersedes nothing beyond
+its explicit outcomes. An explicit outcome always outranks a supersession.
 
 ### Work on pull requests with `quest pr`
 
@@ -1251,6 +1256,11 @@ repository's merge settings and a ruleset's allowed merge methods must include
 it, and merge commits are refused on a base that requires linear history. A pick still waiting on its required checks or a
 required approval keeps its place, and one another session holds waits, armed,
 until its hold clears.
+
+Before building an unheld pick, the watcher checks its `## Caused by` lines.
+A line that names a culprit needs a recognized finder. A reviewer finder
+also needs a name, as in `found by reviewer Pullfrog`. The ejection comment
+identifies the lines to fix. Edit the description and pick the same head again.
 
 For the oldest pick it merges the base into the picked head with the quest
 merge driver, in the daemon's private repository, and pushes that merge to
@@ -2391,8 +2401,11 @@ branch's rounds, `risk`, the head's tier with its classification, `skipped`,
 `accepted`, the maintainer's reason under `--accept` or null, `record`, and
 `next`.
 
-A fork's own PR can record with a GitHub status alone. For other recording
-runs, `quest review` checks that the host signed in with
+A fork's own PR can record with a GitHub status alone, and a caller who cannot
+push to the repository needs no Kixel Quest sign-in and skips recording unless
+Kixel Quest serves the repository to them (printing `record skipped: you cannot
+push to <owner>/<repo>, so only a maintainer's round counts`). For other
+recording runs, `quest review` checks that the host signed in with
 [`quest login`](#read-through-kixel-quest) and that Kixel Quest serves the
 repository of the branch's open PR before running reviewers.
 After each run, `quest review` finds the open PR from the branch into the base,
@@ -2417,11 +2430,18 @@ reason, the tier its classifier set, and the classifier model and
 session, the run's outcome as the status names it, and each reviewer's round
 with its harness, model, effort, seat (`pick` for the first, then `second` and
 `third` on levels with more seats), session, round number, score and rationale, and findings,
-each with its file, line, severity, and title. Notes are not posted. Beside the
-run go the outcomes of the findings an earlier posted round raised that this
-one fixed or refuted, each with its reason, named by that round's session and
-number and the finding's place in it, and sent to the PR that round was posted
-on, even after a replacement PR took the branch. A round whose post failed, or that an older
+each with its file, line, severity, and title, and the id GitHub gave the
+failing `quest review` status the run set first, which Kixel Quest checks
+and uses to order one person's sessions in a seat across hosts. Notes are not
+posted. Beside the run go the outcomes of the findings an earlier posted round
+raised that this one fixed, refuted, carried forward, or dropped with `--new`.
+A carried or dropped finding is marked `superseded`. A reviewer names the
+earlier finding each one it keeps open carries, so a round that is not posted,
+as on a fork's PR Kixel Quest does not serve, leaves the posted copy unsettled
+until a posted round replaces or settles it. Each outcome includes its reason,
+names the earlier round's session and number and the finding's place in it,
+and goes to the PR that held the finding, even after a replacement PR took
+the branch. A round whose post failed, or that an older
 `quest` recorded in the PR body, was never stored, so the next run sends no
 outcome for its findings; the outcomes a failed post carried are kept for
 the branch, and its next post sends them, after `--new` too. Kixel Quest counts a run toward merging only when its poster
@@ -2765,8 +2785,8 @@ whether a reviewer raised it, and its implementers, and as `unread:` each Implem
 findings across every round, marked `shadow` or `second` for those seats, where a merged PR whose last round left only low
 findings open counts them settled, as `/quest-review` once had those fixed or
 refuted before merge without another round; the land fixer's fixes; the later merged PRs
-whose `## Caused by` names it on a bullet that opens with its link, as
-`- [owner/repo#N](url) - why`, never a link elsewhere on a line; and each
+whose `## Caused by` names it at the start of a bullet, as
+`- [owner/repo#N](url) - why` or `* owner/repo#N - why`; and each
 online reviewer's record, read from GitHub.
 
 An online reviewer is any bot account whose review has a body or opens a
@@ -2836,7 +2856,10 @@ older than the window, which is read from GitHub: the culprit's tier, size,
 writers, and local reviewers, who found it and the incident it closes when
 the bullet ends with
 `(found by check|reviewer|queue|canary|person|customer; replaces <PR URL>; incident <id>)` as the
-rules ask, any part alone allowed, and how long after the culprit merged the fix opened. Each
+rules ask, any part alone allowed, and how long after the culprit merged the fix opened.
+Usage lists unread culprit PRs in the text report and under `unreadCauses` in JSON.
+When GitHub explicitly denies access to a culprit, the fix's spend share is unknown
+and the reported writer-arm spend is a lower bound. Each
 PR merged since `--since` and at least 7 or 28 days ago, so widen `--since` past
 the default week to judge any, gets an `escaped:` line saying whether a fix
 naming it opened within that many days of its merge. The escape count uses
@@ -3007,6 +3030,21 @@ the sender cannot read, so the sender asks `GET /forge` which repositories it
 serves and sends only those. The rest are dropped from this host's queue, so an
 unserved repository costs no GitHub requests, and the next stop says so once.
 
+With `QUEST_INGEST_URL` and `QUEST_INGEST_TOKEN` both set, the sender posts
+records, incidents, heartbeats, quota samples (`POST` only), and decision
+records (only after `quest setup --decisions`) to that server's `/ingest/*`
+with the ingest token, and uploads no transcripts; `quest review` posts its
+runs to `/ingest/reviews`, and `quest land` reports queue transitions to
+`/ingest/queue` without waiting on them. The ingest server lists no
+repositories, so records and reviews still need this host's `quest login`:
+Kixel Quest's `GET /forge` decides which repositories they cover, and a
+refused or missing sign-in drops queued records as on Kixel Quest. Each queued
+upload, saved review runs included, stays with the destination it was queued
+for, so setting or clearing the ingest variables never sends it to the other.
+The installed sender reads its own environment, not the hooks', so give its
+service both variables too; records queued for a destination the sender does
+not post to wait, and the next stop says so once.
+
 `quest setup` installs `Stop`, `SubagentStop`, and `SessionEnd` hooks for Claude
 Code and Codex. They queue the session under `$XDG_STATE_HOME/quest/records`.
 `SubagentStop` queues the parent in Claude Code so the sender also reads its
@@ -3024,15 +3062,16 @@ $ quest records install
 installed /home/me/.config/systemd/user/quest-records.service, its sender already current
 ```
 
-`quest records install` writes a systemd user service on Linux or a launchd
-agent on macOS running `quest records sender` with the current `PATH`, and
-starts it. It restarts a running sender only when the definition or the `quest`
-on `PATH` changed since that sender started, so rerunning it with nothing
-changed leaves the sender running; rerun it after upgrading `quest`. Stopping the
-service normally kills the sender and its `token-max` at once, and otherwise
-SIGKILLs them after 10 seconds. Either way it abandons only the pass, which the
-next sender repeats. `quest records uninstall` removes it. While no sender runs,
-stops still queue, and the next stop says so once per outage.
+`quest records install` registers a systemd user service on Linux, a launchd
+agent on macOS, or a per-user logon task in Windows Task Scheduler. It starts
+`quest records sender` with the current `PATH`. On Windows it finds `quest.exe` on
+`PATH` and starts it in the background without elevation.
+
+Rerunning the install leaves the sender running when the definition and
+executable are unchanged. Rerun it after upgrading `quest`. `quest records uninstall`
+removes the registration and stops the sender and its `token-max`. A stop
+abandons only the current pass, which the next sender repeats. While no sender
+runs, stops still queue, and the next stop says so once per outage.
 
 A session whose routing was saved by `quest records route`,
 `quest agent start --size`, or `quest review` is sent with its `routing`.
@@ -3051,7 +3090,13 @@ with the preceding UTC hour's direct API attempts from Quest's account client,
 including retries and conditional requests. The quota probe, Git operations,
 external tools, requests served by Kixel Quest, and the land daemon's App client
 are outside the count. The sender marks the first hour as partial if it started
-counting partway through and recorded any attempts. Each upload is queued independently under
+counting partway through and recorded any attempts. Each attempt also appends
+a `<command>\t<route>` line to `$XDG_STATE_HOME/quest/github-requests/<hour>.routes`
+(hours since the epoch), such as `wait	POST /graphql repository.pullRequest` or
+`pr view	GET /repos/kixel-ai/quest/pulls/:n`, so
+`cut -f1 ~/.local/state/quest/github-requests/<hour>.routes | sort | uniq -c`
+counts an hour's GitHub request attempts by command. An attempt answered 304
+from the response cache is listed though it cost no quota. Each upload is queued independently under
 `$XDG_STATE_HOME/quest/records/quota` until Kixel Quest takes it, through
 an outage or a 503, and dropped after a week. A 403 drops that upload, and a 401
 stops posting until `quest login` signs in again.
@@ -3098,7 +3143,7 @@ at one minute and doubles up to six hours. If a scan fails, the groups that set
 its cutoff also sit out the next pass so the destination can scan a narrower
 window. The sender checks for a missing token-max again on the next pass.
 
-After a repository's records, and only while the person's transcript consent holds, the sender posts the decisions its sessions put to a person to Kixel Quest's
+After a repository's records, and only while the person's transcript consent holds (on ingest, while `quest setup --decisions` holds), the sender posts the decisions its sessions put to a person to Kixel Quest's
 `/decisions` as `{"decisions": [...]}`, each a `DecisionRecord` from `quest/core`, checked with `parseDecisions`
 first and split into posts under its 1 MB limit. Each answer to a blocking question in a session's transcript on
 this host is one decision, keyed by the session and its place there, so a resend replaces it: the asking session's
@@ -3603,6 +3648,10 @@ Setup asks on a terminal about two default-off preferences. Use `--reconfigure`
 to answer again. Without a terminal, setup leaves unanswered preferences unset.
 Flags work with or without a terminal.
 
+- `--decisions` and `--no-decisions` set host-wide consent for decision records
+  sent to the visibility server. These uploads default off. With
+  `QUEST_INGEST_URL` and `QUEST_INGEST_TOKEN` configured, the sender keeps
+  transcripts local.
 - `--host-metrics` and `--no-host-metrics` set host-wide consent in
   `$XDG_CONFIG_HOME/quest/config.json`. Disabling removes pending host metrics
   and their local logs, including cache savings, even with the sender stopped.
