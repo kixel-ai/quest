@@ -248,6 +248,22 @@ test("panels agree with a seeded cross-repository fix, a partial review, and que
 			value,
 		})),
 	);
+	// Another job's sample between them, on another machine, which the change leaves out.
+	await insert(db, "benchmarks", [
+		{
+			repository,
+			branch: "main",
+			commit: sha(0),
+			run_id: 1,
+			attempt: 1,
+			job: "windows-ARM64",
+			at: iso(now - 1.5 * 3600000),
+			benchmark: "read",
+			measure: "latency",
+			unit: "ms",
+			value: 100,
+		},
+	]);
 	await insert(db, "host_metrics", [
 		{ host: "build", hour: at, cores: 2, cpu_ms: 3600000, gate_runs: 2, gate_queue_ms: 400 },
 	]);
@@ -661,7 +677,7 @@ test("chart reads cover the full catalog and window beyond the bounded benchmark
 	const search = await data("benchmarks", filter + "&read=catalog&search=OLD");
 	expect(search.rows.map((row) => row.branch)).toEqual(["old"]);
 	for (const branch of ["main", "old"]) {
-		const key = JSON.stringify([repo, branch, "399", "latency", "ms"]);
+		const key = JSON.stringify([repo, branch, "", "399", "latency", "ms"]);
 		expect(groups.has(key)).toBe(true);
 		const points = await data("benchmarks", filter + "&read=points&series=" + encodeURIComponent(key));
 		expect(points.rows).toHaveLength(branch === "main" ? 30 : 1);
@@ -688,7 +704,7 @@ test("dense per-run chart pages preserve tied timestamps and reject a previous r
 				days: String(days),
 				repo,
 				read: "points",
-				series: JSON.stringify([repo, "main", "build", "time", "ms"]),
+				series: JSON.stringify([repo, "main", "", "build", "time", "ms"]),
 			});
 		let page = await data("benchmarks", query);
 		expect(page.next).toBeTruthy();
