@@ -1298,7 +1298,13 @@ describe("merge --land of a high head", () => {
 		pull.files = ["assets/a.md"];
 		review(pull, HEAD, "low");
 		pull.risk = "# Risk\n\n## High\n\n- `assets/` - every agent loads it\n";
-		expect(await refused(land_(pull))).toContain(`head ${HEAD} is high, since it changes assets/a.md`);
+		const reason = await refused(land_(pull));
+		expect(reason).toContain(`head ${HEAD} is high, since it changes assets/a.md`);
+		expect(reason).toMatch(
+			new RegExp(
+				`the quest review status on ${HEAD} was set against risk file [0-9a-f]{12}, but main's is [0-9a-f]{12} now`,
+			),
+		);
 		// The same review of a head with the same diff covers it no more.
 		pull.risk = "# Risk\n";
 		review(pull, OLD, "high");
@@ -1318,7 +1324,7 @@ describe("merge --land of a high head", () => {
 		const pull = new FakePull();
 		review(pull, OLD, "high");
 		expect(await refused(land_(pull))).toBe(
-			`${URL_} head ${HEAD} is high, since the quest review status on ${OLD} rates it high, and no quest review status covers it; run quest review on it, then land it again`,
+			`${URL_} head ${HEAD} is high, since the quest review status on ${OLD} rates it high, and no quest review status covers it (GitHub lists none on ${HEAD}); run quest review on it, then land it again`,
 		);
 		expect(pull.writes).toEqual([]);
 	});
@@ -1359,10 +1365,16 @@ describe("merge --land of a high head", () => {
 		const pull = new FakePull();
 		review(pull, HEAD, "high");
 		pull.statuses[HEAD]!.targetUrl = reviewTarget({ owner: "example", repo: "project" }, "d".repeat(40), HEAD);
-		expect(await refused(land_(pull))).toContain(`head ${HEAD} is high, since the quest review status on ${HEAD}`);
+		let reason = await refused(land_(pull));
+		expect(reason).toContain(`head ${HEAD} is high, since the quest review status on ${HEAD}`);
+		expect(reason).toContain(
+			`no quest review status covers it (the quest review status on ${HEAD} attests another diff`,
+		);
 		review(pull, HEAD, "high");
 		pull.statuses[HEAD]!.creator = { __typename: "Bot", login: "helper" };
-		expect(await refused(land_(pull))).toContain(`head ${HEAD} is high, since the quest review status on ${HEAD}`);
+		reason = await refused(land_(pull));
+		expect(reason).toContain(`head ${HEAD} is high, since the quest review status on ${HEAD}`);
+		expect(reason).toContain(`(helper, who set the quest review status on ${HEAD}, is a Bot, not a user)`);
 		expect(pull.writes).toEqual([]);
 	});
 
@@ -1422,7 +1434,7 @@ describe("merge --land of a high head", () => {
 				? Response.json({ message: "Not Found" }, { status: 404 })
 				: undefined;
 		expect(await refused(land_(pull))).toContain(
-			`since the quest review status on ${OLD} rates it high, and no quest review status covers it (reading its merges of the base failed: GitHub HTTP 404 for /repos/example/project/git/commits/${HEAD}`,
+			`since the quest review status on ${OLD} rates it high, and no quest review status covers it (GitHub lists none on ${HEAD}) (cannot check whether ${HEAD} only merged the base since ${OLD}: GitHub HTTP 404 for /repos/example/project/git/commits/${HEAD}`,
 		);
 	});
 
@@ -1439,7 +1451,9 @@ describe("merge --land of a high head", () => {
 			description: "Risk high: findings open",
 			createdAt: new Date(Date.UTC(2026, 11, 1)).toISOString(),
 		};
-		expect(await refused(land_(pull))).toContain("is high");
+		expect(await refused(land_(pull))).toContain(
+			`the quest review status on ${OLD}, the newest on its diff, is failure: Risk high: findings open`,
+		);
 		expect(pull.writes).toEqual([]);
 	});
 
@@ -1449,7 +1463,9 @@ describe("merge --land of a high head", () => {
 		review(pull, OLD, "high");
 		pull.statuses[OLD] = { ...pull.statuses[OLD]!, state: "FAILURE", description: "Risk high: findings open" };
 		pull.unrenderable.add(HEAD);
-		expect(await refused(land_(pull))).toContain("is high");
+		expect(await refused(land_(pull))).toContain(
+			`the quest review status on ${HEAD} may be outweighed by a newer status on a diff GitHub cannot compare`,
+		);
 		expect(pull.writes).toEqual([]);
 	});
 

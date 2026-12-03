@@ -811,7 +811,8 @@ async function collect(
 		plan,
 		marked,
 		handback
-			? `${clip(handback, 300, ".")} Recommendation: ${
+			? // An unreviewed head's handback names each status the gate rejected and why, which takes more room.
+				`${clip(handback, job.unreviewed ? 1000 : 300, ".")} Recommendation: ${
 					// A wrapper that names its own failure fails every pick until repaired, whatever the PR needs.
 					// "Repair", since `fixerText` breaks up "fix" as a closing keyword.
 					handback === job.error && job.wrapperError
