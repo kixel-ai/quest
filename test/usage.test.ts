@@ -294,9 +294,11 @@ describe("causes", () => {
 		]);
 	});
 
-	test("keeps incident IDs distinct when an alert URL uses semicolons", () => {
-		const first = "https://alerts.example/42?region=us;attempt=1";
-		const second = "https://alerts.example/42?region=us;attempt=2";
+	test.each([
+		["https://alerts.example/42?region=us;attempt=1", "https://alerts.example/42?region=us;attempt=2"],
+		["checkout outage; severity SEV-1", "checkout outage; severity SEV-2"],
+		["checkout outage; replaces #1", "checkout outage; replaces #2"],
+	])("keeps semicolons in incident IDs such as %s", (first, second) => {
 		const claims = body(
 			[
 				"- moq-dev/moq#7 - first (found by canary; incident " + first + "; severity low)",
