@@ -22,12 +22,18 @@ jobs:
   # This repository's own copy, so a change to it runs here first.
   x64:
     uses: ./.github/workflows/platform.yml # zizmor: ignore[self-repository] actionlint 1.7.12 cannot read `$/`.
+    permissions:
+      contents: read
+      id-token: write
     with:
       tier: nightly
       os: '["windows"]'
       timeout-minutes: 20
   arm64:
     uses: ./.github/workflows/platform.yml # zizmor: ignore[self-repository] actionlint 1.7.12 cannot read `$/`.
+    permissions:
+      contents: read
+      id-token: write
     with:
       tier: nightly
       os: '["windows"]'

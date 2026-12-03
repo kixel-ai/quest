@@ -8,6 +8,7 @@ import {
 	type Entry,
 	type Source,
 	backfill,
+	IMPORTED,
 	type Sink,
 	clickhouseSink,
 	dirSource,
@@ -400,7 +401,7 @@ function bucket(): Map<string, Entry> {
 					name: "kixel-metrics-linux",
 					zip: base64(zip({ "test/junit.xml": junit, "bench/metrics.json": metricsJson(sha(19)) })),
 				},
-				// The same test run by a second job keeps its worst status.
+				// A second job keeps its own results, under the job its artifact names.
 				{
 					id: 2,
 					name: "kixel-metrics-macos",
@@ -487,7 +488,7 @@ test("the backfill imports every log once, and a second run changes nothing", as
 		// bench::old from the seed, bench::a and bench::b on main and on the fork's branch.
 		benchmarkSeries: 5,
 		ciRuns: 3,
-		tests: 4,
+		tests: 8,
 		decisions: 2,
 	});
 	expect(await select("SELECT session, cost, size, host FROM sessions FINAL ORDER BY session")).toEqual([
@@ -528,13 +529,23 @@ test("the backfill imports every log once, and a second run changes nothing", as
 		{ run_id: 20, status: "success", number: 2, event: "push", ended_at: "2026-11-20 00:10:00.000" },
 		{ run_id: 22, status: "failure", number: null, event: "push", ended_at: "2026-11-20 00:10:00.000" },
 	]);
+	const linux = [
+		{ job: "linux", task: "test", test: "fails", status: "failed", duration_ms: null, message: "boom" },
+		{ job: "linux", task: "test", test: "flakes", status: "flaky", duration_ms: null, message: "" },
+		{ job: "linux", task: "test", test: "passes", status: "passed", duration_ms: 500, message: "" },
+		{ job: "linux", task: "test", test: "skips", status: "skipped", duration_ms: null, message: "" },
+	];
 	expect(
-		await select("SELECT task, test, status, duration_ms, message FROM junit_results FINAL ORDER BY test"),
+		await select(
+			"SELECT job, task, test, status, duration_ms, message FROM junit_results FINAL ORDER BY job, test",
+		),
 	).toEqual([
-		{ task: "test", test: "fails", status: "failed", duration_ms: null, message: "boom" },
-		{ task: "test", test: "flakes", status: "flaky", duration_ms: null, message: "" },
-		{ task: "test", test: "passes", status: "failed", duration_ms: null, message: "" },
-		{ task: "test", test: "skips", status: "skipped", duration_ms: null, message: "" },
+		...linux,
+		...linux.map((t) => ({
+			...t,
+			job: "macos",
+			...(t.test === "passes" ? { status: "failed", duration_ms: null } : {}),
+		})),
 	]);
 	expect(
 		await select("SELECT run_id, branch, benchmark, value FROM benchmarks FINAL ORDER BY run_id, benchmark"),
@@ -572,7 +583,7 @@ test("the backfill imports every log once, and a second run changes nothing", as
 		await select(`OPTIMIZE TABLE ${table} FINAL`);
 	const optimized = await counts();
 	expect(optimized.find((r) => r.table === "sessions")).toEqual({ table: "sessions", n: 2 });
-	expect(optimized.find((r) => r.table === "junit_results")).toEqual({ table: "junit_results", n: 4 });
+	expect(optimized.find((r) => r.table === "junit_results")).toEqual({ table: "junit_results", n: 8 });
 });
 
 test("an unknown entry fails the whole import, naming its key", async () => {
@@ -717,11 +728,31 @@ test("replay follows the Worker's log order, merges, links, and takes back lost 
 
 	// GitHub loses the run after the first import: the second takes it and its results back.
 	repo("run-gone", { id: 30, attempt: null }, { metrics: true });
+	// A job of run 31 posts live, so the second import drops the whole-attempt row it imported.
+	const live = clickhouseSink(db);
+	await live.insert("ci_runs", [
+		{
+			repository: "kixel-ai/rind",
+			run_id: 31,
+			attempt: 1,
+			workflow: "CI",
+			job: "macos",
+			event: "push",
+			branch: "main",
+			commit: sha(31),
+			number: null,
+			status: "success",
+			started_at: iso(T0),
+			ended_at: iso(T0),
+			host: "github-actions",
+		},
+	]);
+	await live.flush();
 	const run2 = clickhouseSink(db);
 	const second = await imported(memory(objects), run2);
 	await run2.flush();
 	expect(second.removed).toEqual({ breakage_reports: 1, ci_runs: 1, junit_results: 1, benchmarks: 1 });
-	expect(await select("SELECT run_id FROM ci_runs FINAL")).toEqual([{ run_id: 31 }]);
+	expect(await select("SELECT run_id, job FROM ci_runs FINAL")).toEqual([{ run_id: 31, job: "macos" }]);
 	expect(await select("SELECT count() AS n FROM benchmarks FINAL")).toEqual([{ n: 0 }]);
 });
 
@@ -770,6 +801,7 @@ test("a later import replaces the last one's reports, an incident hides its copy
 			run_id: 41,
 			attempt: 1,
 			workflow: "CI",
+			job: "linux",
 			event: "push",
 			branch: "main",
 			commit: sha(41),
@@ -791,6 +823,126 @@ test("a later import replaces the last one's reports, an incident hides its copy
 		{ incident: "inc-2" },
 	]);
 	expect(await select("SELECT run_id, host FROM ci_runs FINAL")).toEqual([{ run_id: 41, host: "github-actions" }]);
+});
+
+test("an imported result goes only where the same result landed live", async () => {
+	await select("TRUNCATE ALL TABLES FROM quest");
+	const objects = new Map<string, Entry>();
+	let stamp = 0;
+	const append = (log: string, entry: Entry) =>
+		objects.set(`log/${log}/${String(1795900000000 + ++stamp).padStart(16, "0")}.json`, entry);
+	append("posts", {
+		kind: "records",
+		at: T0,
+		context: { sender: 1 },
+		body: JSON.stringify({ records: [], breakages: [] }),
+	});
+	const repo = (kind: string, body: unknown, context: unknown) =>
+		append(`repository/${RIND}`, { kind, at: T0 + stamp, context, body } as Entry);
+	repo("run", { run: run(50, 1), jobs: [] }, { linked: [], defaultBranch: "main" });
+	const report = { "test/junit.xml": junit, "bench/metrics.json": metricsJson(sha(49)) };
+	repo(
+		"metrics",
+		{
+			artifacts: ["windows-X64", "windows-ARM64"].map((job, id) => ({
+				id,
+				name: `kixel-metrics-${job}`,
+				zip: base64(zip(report)),
+			})),
+			unreadable: null,
+		},
+		{
+			attempt: {
+				id: 50,
+				attempt: 1,
+				workflow: { id: 1, name: "CI" },
+				branch: "main",
+				sha: sha(50),
+				at: T0,
+				own: true,
+			},
+			defaultBranch: "main",
+			tests: 0,
+		},
+	);
+	// windows-X64's post landed only its first batch, one test and one benchmark point; windows-ARM64's never landed.
+	const live = clickhouseSink(db);
+	const key = { repository: "kixel-ai/rind", run_id: 50, attempt: 1, job: "windows-X64" };
+	await live.insert("ci_runs", [
+		{
+			...key,
+			workflow: "CI",
+			event: "push",
+			branch: "main",
+			commit: sha(50),
+			number: null,
+			status: "success",
+			started_at: iso(T0 + 1000),
+			ended_at: iso(T0 + 2000),
+			host: "github-actions",
+		},
+	]);
+	await live.insert("junit_results", [
+		{
+			...key,
+			started_at: iso(T0 + 1000),
+			branch: "main",
+			commit: sha(50),
+			task: "test",
+			suite: "rind::a",
+			test: "passes",
+			status: "passed",
+		},
+	]);
+	await live.insert("benchmarks", [
+		{
+			...key,
+			branch: "main",
+			commit: sha(50),
+			at: iso(T0 + 1500),
+			benchmark: "bench::a",
+			measure: "instructions",
+			unit: "instructions",
+			value: 101,
+		},
+	]);
+	await live.flush();
+	const sink = clickhouseSink(db);
+	await imported(memory(objects), sink);
+	await sink.flush();
+	expect(await select("SELECT job, host FROM ci_runs FINAL")).toEqual([
+		{ job: "windows-X64", host: "github-actions" },
+	]);
+	// Without FINAL, so an imported copy of the live test would show even where the two did not replace each other.
+	expect(
+		await select(
+			`SELECT job, test, ${IMPORTED} AS imported FROM junit_results WHERE job = 'windows-X64' ORDER BY test`,
+		),
+	).toEqual([
+		{ job: "windows-X64", test: "fails", imported: 1 },
+		{ job: "windows-X64", test: "flakes", imported: 1 },
+		{ job: "windows-X64", test: "passes", imported: 0 },
+		{ job: "windows-X64", test: "skips", imported: 1 },
+	]);
+	expect(await select("SELECT job, count() AS n FROM junit_results FINAL GROUP BY job ORDER BY job")).toEqual([
+		{ job: "windows-ARM64", n: 4 },
+		{ job: "windows-X64", n: 4 },
+	]);
+	// The live point is at the job's own time, not the Worker's, so only the delete keeps it from counting twice.
+	expect(await select("SELECT job, benchmark, value FROM benchmarks ORDER BY job, benchmark")).toEqual([
+		{ job: "windows-ARM64", benchmark: "bench::a", value: 100 },
+		{ job: "windows-ARM64", benchmark: "bench::b", value: 7 },
+		{ job: "windows-X64", benchmark: "bench::a", value: 101 },
+		{ job: "windows-X64", benchmark: "bench::b", value: 7 },
+	]);
+});
+
+test("an archive lists its files in path order, whatever order it was written in", () => {
+	expect(archive.unzip(zip({ "b/metrics.json": "{}", "a/b/junit.xml": "", "a/metrics.json": "{}" })).names).toEqual([
+		"a/b/junit.xml",
+		"a/metrics.json",
+		"b/metrics.json",
+	]);
 });
 
 test("a report's stored test bytes follow the Worker's charge", () => {
