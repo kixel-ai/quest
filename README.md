@@ -1958,7 +1958,8 @@ A request Kixel Quest answers `500` or `503`, or an upload storage answers `500`
 `quest ci post` posts a GitHub Actions job to the visibility server's
 `/ingest/ci`, at the origin `QUEST_INGEST_URL` names: its run attempt and
 `GITHUB_WORKFLOW`, its `--job` name, its `--status` (`success`, `failure`,
-`cancelled`, or `skipped`), its `--started-at` time, and now as its end. Each
+`cancelled`, or `skipped`), its `--started-at` time, and its `--ended-at` time
+(now unless given, for a later job posting another's end). Each
 job of a run attempt posts under its own `--job`, such as its platform, as a
 post replaces an earlier one of the same job. With `--report <dir>`, the directory `quest run --report` wrote,
 it also posts each test of every `junit.xml`, its status `failed`, `flaky`
@@ -1972,7 +1973,10 @@ set, as on a self-hosted queue runner, else with the job's OIDC token for the
 audience `kixel.quest/ci`, which Kixel Quest takes only for that run attempt. It
 checks everything before sending anything and exits 1 when a report cannot be
 read or the server refuses a post, so a workflow that must not fail for it
-runs it with `continue-on-error`:
+runs it with `continue-on-error`. Every step of a job with `id-token: write`
+can mint a token, so a job running untrusted code, such as tests and their
+dependencies, posts from a separate job, as `platform.yml` does. A job running
+only trusted code posts itself:
 
 ```yaml
 - id: start
@@ -2006,12 +2010,13 @@ a release tag's commit, never a branch:
   only mbx.
 - `.github/workflows/platform.yml` runs a tier's macOS and Windows tasks on
   GitHub's runners, one job per operating system, with `quest` built from the
-  workflow's own commit. Each job posts its result and reports with
+  workflow's own commit. Each job uploads its `--report` directory as is, even
+  when a task failed, as `kixel-metrics-<os>-<arch>`. A small `post` job per
+  operating system then posts that job's result and reports with
   [`quest ci post`](#post-ci-results) to `ingest-url` (`https://kixel.quest`
-  unless set) as the job `<os>-<arch>`, and uploads its
-  `--report` directory as is, even when a task failed, as
-  `kixel-metrics-<os>-<arch>` for the legacy Worker. Its caller grants
-  `id-token: write` for the post. Without `base` it runs every task (`--all`).
+  unless set) as the job `<os>-<arch>`. Its caller grants `id-token: write`,
+  which only the `post` jobs hold, so no task can mint a token. Without `base`
+  it runs every task (`--all`).
 - `.github/workflows/npm-publish.yml` runs a publish script in the dev shell
   on a GitHub-hosted runner with `id-token: write`, for npm's trusted
   publishing, which accepts no other runner. npm checks the calling workflow's
@@ -2023,7 +2028,7 @@ jobs:
     uses: kixel-ai/quest/.github/workflows/platform.yml@<sha> # vX.Y.Z
     permissions:
       contents: read
-      id-token: write # the OIDC token each job posts its results with
+      id-token: write # only for the post jobs' OIDC token
     with:
       tier: nightly # or release-gate, with base: ${{ github.event.merge_group.base_sha }}
 ```

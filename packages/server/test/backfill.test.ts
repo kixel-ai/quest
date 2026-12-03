@@ -8,6 +8,7 @@ import {
 	type Entry,
 	type Source,
 	backfill,
+	IMPORTED,
 	type Sink,
 	clickhouseSink,
 	dirSource,
@@ -811,7 +812,7 @@ test("a later import deletes a breakage copy an incident superseded, and spares 
 	expect(await select("SELECT run_id, host FROM ci_runs FINAL")).toEqual([{ run_id: 41, host: "github-actions" }]);
 });
 
-test("a job that posted live keeps only its own rows, and a job whose post never landed keeps its imported ones", async () => {
+test("an imported result goes only where the same result landed live", async () => {
 	await select("TRUNCATE ALL TABLES FROM quest");
 	const objects = new Map<string, Entry>();
 	let stamp = 0;
@@ -851,7 +852,7 @@ test("a job that posted live keeps only its own rows, and a job whose post never
 			tests: 0,
 		},
 	);
-	// windows-X64's own post landed; windows-ARM64's never did.
+	// windows-X64's post landed only its first batch, one test and one benchmark point; windows-ARM64's never landed.
 	const live = clickhouseSink(db);
 	const key = { repository: "kixel-ai/rind", run_id: 50, attempt: 1, job: "windows-X64" };
 	await live.insert("ci_runs", [
@@ -876,8 +877,20 @@ test("a job that posted live keeps only its own rows, and a job whose post never
 			commit: sha(50),
 			task: "test",
 			suite: "rind::a",
-			test: "live",
+			test: "passes",
 			status: "passed",
+		},
+	]);
+	await live.insert("benchmarks", [
+		{
+			...key,
+			branch: "main",
+			commit: sha(50),
+			at: iso(T0 + 1500),
+			benchmark: "bench::a",
+			measure: "instructions",
+			unit: "instructions",
+			value: 101,
 		},
 	]);
 	await live.flush();
@@ -887,11 +900,36 @@ test("a job that posted live keeps only its own rows, and a job whose post never
 	expect(await select("SELECT job, host FROM ci_runs FINAL")).toEqual([
 		{ job: "windows-X64", host: "github-actions" },
 	]);
+	// Without FINAL, so an imported copy of the live test would show even where the two did not replace each other.
+	expect(
+		await select(
+			`SELECT job, test, ${IMPORTED} AS imported FROM junit_results WHERE job = 'windows-X64' ORDER BY test`,
+		),
+	).toEqual([
+		{ job: "windows-X64", test: "fails", imported: 1 },
+		{ job: "windows-X64", test: "flakes", imported: 1 },
+		{ job: "windows-X64", test: "passes", imported: 0 },
+		{ job: "windows-X64", test: "skips", imported: 1 },
+	]);
 	expect(await select("SELECT job, count() AS n FROM junit_results FINAL GROUP BY job ORDER BY job")).toEqual([
 		{ job: "windows-ARM64", n: 4 },
-		{ job: "windows-X64", n: 1 },
+		{ job: "windows-X64", n: 4 },
 	]);
-	expect(await select("SELECT DISTINCT job FROM benchmarks FINAL")).toEqual([{ job: "windows-ARM64" }]);
+	// The live point is at the job's own time, not the Worker's, so only the delete keeps it from counting twice.
+	expect(await select("SELECT job, benchmark, value FROM benchmarks ORDER BY job, benchmark")).toEqual([
+		{ job: "windows-ARM64", benchmark: "bench::a", value: 100 },
+		{ job: "windows-ARM64", benchmark: "bench::b", value: 7 },
+		{ job: "windows-X64", benchmark: "bench::a", value: 101 },
+		{ job: "windows-X64", benchmark: "bench::b", value: 7 },
+	]);
+});
+
+test("an archive lists its files in path order, whatever order it was written in", () => {
+	expect(archive.unzip(zip({ "b/metrics.json": "{}", "a/b/junit.xml": "", "a/metrics.json": "{}" })).names).toEqual([
+		"a/b/junit.xml",
+		"a/metrics.json",
+		"b/metrics.json",
+	]);
 });
 
 test("a report's stored test bytes follow the Worker's charge", () => {

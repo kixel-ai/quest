@@ -1,14 +1,16 @@
 name: Platform
 
 # Runs a repository's macOS and Windows tasks from its quest.toml on
-# GitHub-hosted runners, one job per operating system. Each job posts its
-# result, JUnit results, and benchmark points to Kixel Quest's /ingest/ci with
-# its OIDC token, and uploads its reports as `kixel-metrics-<os>-<arch>` for
-# the legacy Worker until it retires. Linux stays on the repository's own
-# hosts; this covers only what they cannot run yet.
+# GitHub-hosted runners, one job per operating system, uploading each job's
+# reports as `kixel-metrics-<os>-<arch>`. A small `post` job per operating
+# system then posts that job's result, JUnit results, and benchmark points to
+# Kixel Quest's /ingest/ci with its own OIDC token. Only `post` holds
+# `id-token: write`, so the tasks and their dependencies never can mint a token
+# that Kixel Quest's caches take. Linux stays on the repository's own hosts;
+# this covers only what they cannot run yet.
 #
 # Call it at a release tag or commit, never a branch, so a repository runs only
-# reviewed code it chose, granting the OIDC token the post needs:
+# reviewed code it chose, granting the OIDC token the post job needs:
 #
 #   jobs:
 #     platform:
@@ -94,8 +96,10 @@ jobs:
     timeout-minutes: ${{ inputs.timeout-minutes }}
     permissions:
       contents: read
-      # Only for the token `quest ci post` sends, which Kixel Quest takes for this run attempt alone.
-      id-token: write
+    # Each leg sets only its own operating system's output, and GitHub merges a matrix's outputs.
+    outputs:
+      macos: ${{ steps.outcome.outputs.macos }}
+      windows: ${{ steps.outcome.outputs.windows }}
     defaults:
       run:
         shell: bash
@@ -174,32 +178,107 @@ jobs:
           args=(--tier "$TIER" --os "$OS" --no-cache --report "$RUNNER_TEMP/quest-report")
           if [ -n "$BASE" ]; then args+=(--base "$BASE"); else args+=(--all); fi
           quest run "${args[@]}"
-      # The legacy Worker reads the same reports from this artifact until it
-      # retires. A run whose tasks declare none uploads nothing.
+      # The post job reads the reports from this artifact, as the legacy Worker
+      # does until it retires. A run whose tasks declare none uploads nothing.
       - name: Upload the reports
+        id: upload
         if: ${{ !cancelled() && steps.run.outcome != 'skipped' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: kixel-metrics-${{ matrix.os }}-${{ runner.arch }}
           path: ${{ runner.temp }}/quest-report
           if-no-files-found: ignore
-      # Each job posts under its platform as the job, so a run calling this
-      # workflow once per platform keeps each job's results apart, even when a
-      # task failed or the job was cancelled. It posts last, with the job's
-      # status so far, so a failed upload is a failed job here too. quest run
-      # leaves out and fails on any report it would refuse; the rest post.
-      # Kixel Quest being down or refusing the post fails only this step, never
-      # the job.
-      - name: Post the results
+      # Last, with the job's status so far, so a failed upload is a failed job
+      # here too, even when a task failed or the job was cancelled.
+      - name: Hand the outcome to the post job
+        id: outcome
         if: ${{ always() && steps.run.outcome != 'skipped' }}
-        continue-on-error: true
-        working-directory: repo
         env:
-          QUEST_INGEST_URL: ${{ inputs.ingest-url }}
+          OS: ${{ matrix.os }}
+          ARCH: ${{ runner.arch }}
           STATUS: ${{ job.status }}
           STARTED: ${{ steps.start.outputs.at }}
-          JOB: ${{ matrix.os }}-${{ runner.arch }}
+          UPLOADED: ${{ steps.upload.outcome }}
         run: |
-          args=(--status "$STATUS" --started-at "$STARTED" --job "$JOB")
-          if [ -d "$RUNNER_TEMP/quest-report" ]; then args+=(--report "$RUNNER_TEMP/quest-report"); fi
-          quest ci post "${args[@]}"
+          report=false
+          if [ "$UPLOADED" = success ] && [ -n "$(find "$RUNNER_TEMP/quest-report" -type f 2> /dev/null | head -n 1)" ]; then
+            report=true
+          fi
+          ended=$(bun -e 'console.log(new Date().toISOString())')
+          printf '%s={"arch":"%s","status":"%s","started":"%s","ended":"%s","report":%s}\n' \
+            "$OS" "$ARCH" "$STATUS" "$STARTED" "$ended" "$report" >> "$GITHUB_OUTPUT"
+
+  # Posts each platform job as job `<os>-<arch>`, so a run calling this
+  # workflow once per platform keeps each job's results apart. It runs no
+  # repository code, only the pinned quest, which is why it alone holds the
+  # OIDC token. Kixel Quest being down or refusing the post fails only the
+  # post step, never the run.
+  post:
+    name: post ${{ matrix.os }}
+    needs: platform
+    if: ${{ always() }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.os) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      # Only for the token `quest ci post` sends, which Kixel Quest takes for this run attempt alone.
+      id-token: write
+    steps:
+      # A leg that never reached its tasks hands nothing over, and posts nothing.
+      - name: Read the platform job's outcome
+        id: leg
+        env:
+          LEG: ${{ needs.platform.outputs[matrix.os] }}
+          OS: ${{ matrix.os }}
+        run: |
+          if [ -z "$LEG" ]; then
+            echo "The $OS job handed over no outcome, so there is nothing to post."
+            echo "post=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          {
+            echo "post=true"
+            jq -r '"arch=\(.arch)", "status=\(.status)", "started=\(.started)", "ended=\(.ended)", "report=\(.report)"' <<< "$LEG"
+          } >> "$GITHUB_OUTPUT"
+      - name: Download the reports
+        if: ${{ steps.leg.outputs.report == 'true' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: kixel-metrics-${{ matrix.os }}-${{ steps.leg.outputs.arch }}
+          path: ${{ runner.temp }}/quest-report
+      - name: Check out quest
+        if: ${{ steps.leg.outputs.post == 'true' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: quest
+          persist-credentials: false
+      - if: ${{ steps.leg.outputs.post == 'true' }}
+        uses: $/.github/actions/setup-bun
+        with:
+          package-json: quest/package.json
+      - name: Install quest's dependencies
+        if: ${{ steps.leg.outputs.post == 'true' }}
+        working-directory: quest
+        run: bun install --frozen-lockfile
+      # quest ci post checks the reports and leaves out none: one it would refuse fails the post.
+      - name: Post the results
+        if: ${{ steps.leg.outputs.post == 'true' }}
+        continue-on-error: true
+        working-directory: quest
+        env:
+          QUEST_INGEST_URL: ${{ inputs.ingest-url }}
+          STATUS: ${{ steps.leg.outputs.status }}
+          STARTED: ${{ steps.leg.outputs.started }}
+          ENDED: ${{ steps.leg.outputs.ended }}
+          JOB: ${{ matrix.os }}-${{ steps.leg.outputs.arch }}
+          REPORT: ${{ steps.leg.outputs.report }}
+        run: |
+          args=(--status "$STATUS" --started-at "$STARTED" --ended-at "$ENDED" --job "$JOB")
+          if [ "$REPORT" = true ]; then args+=(--report "$RUNNER_TEMP/quest-report"); fi
+          bun run --silent quest ci post "${args[@]}"

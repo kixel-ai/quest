@@ -66,6 +66,7 @@ const options = (fields: Partial<CiPostOptions> = {}): CiPostOptions => ({
 	report: null,
 	status: "failure",
 	startedAt: "2030-03-04T12:20:00Z",
+	endedAt: null,
 	job: "windows-X64",
 	...fields,
 });
@@ -184,6 +185,8 @@ test("fails before posting without a credential, outside a job, or on a report i
 	await expect(post(noRun)).rejects.toThrow("GITHUB_RUN_ID is unset");
 	const token = { ...ACTIONS, QUEST_INGEST_TOKEN: "t" };
 	await expect(post(token, { startedAt: "yesterday" })).rejects.toThrow("--started-at yesterday is not a time");
+	await expect(post(token, { endedAt: "later" })).rejects.toThrow("--ended-at later is not a time");
+	await expect(post(token, { endedAt: "2030-03-04T12:19:59Z" })).rejects.toThrow(/is before --started-at/);
 	await expect(post(token, { job: "" })).rejects.toThrow("--job is empty");
 	await expect(post(token, { report: reports({ "junit.xml": JUNIT }) })).rejects.toThrow(/at its root/);
 	await expect(post(token, { report: reports({ "a/junit.xml": "<report/>" }) })).rejects.toThrow(
@@ -231,6 +234,16 @@ test("a name past the limit keeps its start and a hash of the whole, within the 
 		endedAt: "2030-03-04T12:20:00.000Z",
 	};
 	expect(parseCi({ run, tests, benchmarks: [] }).tests).toEqual(tests);
+});
+
+test("a later job posts another job's end rather than its own now", async () => {
+	const fake = server();
+	await ciPost(options({ endedAt: "2030-03-04T12:25:00+00:00" }), {
+		env: { ...ACTIONS, QUEST_INGEST_TOKEN: "t" },
+		fetch: fake.fetch,
+		now: () => NOW,
+	});
+	expect(fake.posts.map((p) => p.body.run.endedAt)).toEqual(["2030-03-04T12:25:00.000Z"]);
 });
 
 test("a refused post fails with the server's reason", async () => {

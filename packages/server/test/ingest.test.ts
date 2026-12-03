@@ -684,7 +684,13 @@ test("quest ci post lands a job's reports through the server, with its OIDC toke
 			GITHUB_SHA: sha(9),
 			QUEST_INGEST_URL: origin,
 		};
-		const options = { report, status: "failure" as const, startedAt: iso(NOW - 600_000), job: "windows-X64" };
+		const options = {
+			report,
+			status: "failure" as const,
+			startedAt: iso(NOW - 600_000),
+			endedAt: null,
+			job: "windows-X64",
+		};
 		const githubToken = (async (url: string, init: RequestInit) =>
 			url.startsWith("https://token.actions.example/")
 				? Response.json({ value: await jwt({ run_id: "555", run_attempt: "1" }) })

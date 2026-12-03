@@ -32,6 +32,8 @@ export interface CiPostOptions {
 	status: CiStatus;
 	/** When the job started, as an ISO 8601 time. */
 	startedAt: string;
+	/** When the job ended, as an ISO 8601 time, or null for now, when the job posts itself as it ends. */
+	endedAt: string | null;
 	/** The job's name, unique within its run attempt. */
 	job: string;
 }
@@ -44,7 +46,7 @@ export interface CiPostDependencies {
 }
 
 /** The job in its run attempt, as GitHub Actions' environment and the job's OIDC token both name the attempt. */
-export function actionsRun(env: NodeJS.ProcessEnv, options: CiPostOptions, endedAt: number): CiRun {
+export function actionsRun(env: NodeJS.ProcessEnv, options: CiPostOptions, now: number): CiRun {
 	const need = (name: string): string => {
 		const value = env[name];
 		if (!value) throw new Error(`quest ci post runs in a GitHub Actions job, but ${name} is unset`);
@@ -56,8 +58,15 @@ export function actionsRun(env: NodeJS.ProcessEnv, options: CiPostOptions, ended
 		return Number(value);
 	};
 	if (options.job === "") throw new Error("--job is empty");
-	const started = Date.parse(options.startedAt);
-	if (Number.isNaN(started)) throw new Error(`--started-at ${options.startedAt} is not a time`);
+	const time = (flag: string, value: string): number => {
+		const at = Date.parse(value);
+		if (Number.isNaN(at)) throw new Error(`${flag} ${value} is not a time`);
+		return at;
+	};
+	const started = time("--started-at", options.startedAt);
+	const ended = options.endedAt === null ? now : time("--ended-at", options.endedAt);
+	if (options.endedAt !== null && ended < started)
+		throw new Error(`--ended-at ${options.endedAt} is before --started-at ${options.startedAt}`);
 	const ref = need("GITHUB_REF");
 	const pull = /^refs\/pull\/(\d+)\//.exec(ref);
 	return {
@@ -73,7 +82,7 @@ export function actionsRun(env: NodeJS.ProcessEnv, options: CiPostOptions, ended
 		number: pull === null ? null : Number(pull[1]),
 		status: options.status,
 		startedAt: new Date(started).toISOString(),
-		endedAt: new Date(endedAt).toISOString(),
+		endedAt: new Date(ended).toISOString(),
 	};
 }
 

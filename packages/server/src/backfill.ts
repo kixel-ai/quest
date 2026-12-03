@@ -1077,13 +1077,15 @@ export async function backfill(source: Source, sink: Sink, now = Date.now()): Pr
 		}
 	}
 	await finish();
-	// A job that posted live keeps only its own rows, as the Worker's copy of the same reports would count each test and
-	// benchmark point twice; a job whose post never landed keeps its imported results. GitHub's whole-run row goes once
-	// any job of its attempt posted, so the attempt's jobs are not counted beside it.
-	const live = (key: string) => `${IMPORTED} AND (${key}) IN (SELECT ${key} FROM ci_runs WHERE NOT (${IMPORTED}))`;
-	await sink.remove("ci_runs", live("repository, run_id, attempt"));
-	for (const table of ["junit_results", "benchmarks"])
-		await sink.remove(table, live("repository, run_id, attempt, job"));
+	// An imported row goes where the same row landed live, as the Worker's copy of a job's reports would count each test
+	// and benchmark point twice. The keys leave out times, which the Worker took differently. Whatever a job's post never
+	// landed, such as the batches after a failed one, keeps its imported copy. GitHub's whole-run row goes once any job
+	// of its attempt posted, so the attempt's jobs are not counted beside it.
+	const live = (table: string, key: string, from = table) =>
+		sink.remove(table, `${IMPORTED} AND (${key}) IN (SELECT ${key} FROM ${from} WHERE NOT (${IMPORTED}))`);
+	await live("ci_runs", "repository, run_id, attempt");
+	await live("junit_results", "repository, run_id, attempt, job, task, crate, suite, test");
+	await live("benchmarks", "repository, run_id, attempt, job, benchmark, measure, unit");
 	// Breakages resolve names last, once both logs named every repository. Every pass replays the whole posts log, so its
 	// merged set replaces every breakage an earlier pass imported: stamped with this pass's time, it outranks them while
 	// every live row still outranks it, and once it is written the earlier passes' rows go, such as copies an incident

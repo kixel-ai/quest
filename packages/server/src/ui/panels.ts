@@ -257,15 +257,15 @@ export const panels: Record<(typeof pages)[keyof typeof pages]["panels"][number]
 		chart: (days) => ({
 			x: "at",
 			y: [days === "30" ? "median" : "value"],
-			group: ["repository", "branch", "benchmark", "measure", "unit"],
+			group: ["repository", "branch", "job", "benchmark", "measure", "unit"],
 			band: days === "30" ? ["maximum", "minimum"] : undefined,
 		}),
 		sources: ["ui_benchmarks"],
-		sql: ({ days, window, repo }, includeRunKey) => `SELECT repository, branch, benchmark, measure, unit, at,
+		sql: ({ days, window, repo }, includeRunKey) => `SELECT repository, branch, job, benchmark, measure, unit, at,
 			${includeRunKey ? "run_id, attempt," : ""}
 			${days === "30" ? "value AS median, minimum, maximum" : "value, change_pct"}
 			FROM ui_benchmarks WHERE ${window}${repo}
-			ORDER BY at DESC, repository, branch, benchmark, measure, unit, run_id, attempt`,
+			ORDER BY at DESC, repository, branch, job, benchmark, measure, unit, run_id, attempt`,
 	},
 	flakes: {
 		title: "JUnit flake rates",

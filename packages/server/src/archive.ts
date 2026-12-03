@@ -22,7 +22,7 @@ export class Unreadable extends Error {}
 /** The most bytes one run attempt's report files may inflate to together, as the Worker allowed. */
 export const FILES = 8 << 20;
 
-/** A zip archive's files, listed from its central directory without inflating any. */
+/** A zip archive's files, listed in path order from its central directory without inflating any. */
 export interface Archive {
 	names: string[];
 	/** The file at `name`, inflated, its declared size taken from `budget` first; refused past it. */
@@ -67,7 +67,9 @@ export function unzip(zip: Uint8Array): Archive {
 		files.set(name, { method, compressed, size, local });
 	}
 	return {
-		names: [...files.keys()],
+		// In path order, as `quest ci post` reads a report directory, so which of two reports giving one measure wins
+		// never depends on the order the ZIP was written in.
+		names: [...files.keys()].sort(),
 		read(name, budget) {
 			const file = files.get(name) ?? fail(`no ${name}`);
 			if (file.size > budget.left)
