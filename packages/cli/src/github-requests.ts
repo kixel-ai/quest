@@ -76,9 +76,17 @@ export function requestRoute(input: string | URL | Request, init?: RequestInit):
 }
 
 /**
+ * What an answer cost: its status and the rate limit GitHub charged it to, such as `200 core`. A 304 costs nothing,
+ * and an answer without the header, such as a dropped connection's, names none.
+ */
+function charge(response: Response): string {
+	return `${response.status} ${response.headers.get("x-ratelimit-resource") ?? "-"}`;
+}
+
+/**
  * Count API attempts at the transport boundary, where retries and conditional requests each reach GitHub: a byte in
- * the hour's file, which the sender uploads, and a `<command>\t<route>` line in its `.routes` file, which says what
- * made them.
+ * the hour's file, which the sender uploads, and, once answered, a `<command>\t<route>\t<status> <resource>` line in
+ * its `.routes` file, which says what made them and which were charged (a 304 is free), or `error` for no answer.
  */
 export function countGitHubRequests(
 	fetch: typeof globalThis.fetch,
@@ -89,7 +97,12 @@ export function countGitHubRequests(
 	const dir = directory(env);
 	let lastHour: number | undefined;
 	let warned = false;
+	const failed = (error: unknown) => {
+		if (!warned) warn(`could not count GitHub requests: ${error instanceof Error ? error.message : String(error)}`);
+		warned = true;
+	};
 	return ((input, init) => {
+		let routes: string | undefined;
 		try {
 			const at = now();
 			const hour = Math.floor(at / REQUEST_HOUR);
@@ -109,15 +122,31 @@ export function countGitHubRequests(
 			// One byte with O_APPEND lets concurrent CLI processes increment without a read-modify-write race, and one
 			// short line appends the same way. The count stays a byte per attempt for an older sender on the host.
 			appendFileSync(path, ".", { mode: 0o600 });
-			appendFileSync(`${path}.routes`, `${command}\t${requestRoute(input, init)}`.slice(0, LINE - 1) + "\n", {
-				mode: 0o600,
-			});
+			routes = `${path}.routes`;
 		} catch (error) {
-			if (!warned)
-				warn(`could not count GitHub requests: ${error instanceof Error ? error.message : String(error)}`);
-			warned = true;
+			failed(error);
 		}
-		return fetch(input, init);
+		const route = `${command}\t${requestRoute(input, init)}`;
+		const answered = fetch(input, init);
+		if (routes === undefined) return answered;
+		const file = routes;
+		const record = (outcome: string) => {
+			try {
+				appendFileSync(file, `${route.slice(0, LINE - 2 - outcome.length)}\t${outcome}\n`, { mode: 0o600 });
+			} catch (error) {
+				failed(error);
+			}
+		};
+		return answered.then(
+			(response) => {
+				record(charge(response));
+				return response;
+			},
+			(error: unknown) => {
+				record("error");
+				throw error;
+			},
+		);
 	}) as typeof globalThis.fetch;
 }
 
