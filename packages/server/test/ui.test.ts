@@ -442,6 +442,27 @@ test("unrecorded spend is a lower bound, reviewers carry their sub-agents, and q
 	expect(quiet.rows.map((row) => row.spend_usd)).toEqual([5, 0, 5]);
 });
 
+test("a reviewer session spanning PRs charges each sub-agent once", async () => {
+	const repository = "cost/spanning";
+	const reviewing = { repository, harness: "codex", parent: "spanning", role: "reviewing" };
+	await insert(db, "sessions", [
+		session({ repository, session: "spanning", harness: "codex", role: "reviewing", pulls: [1, 2], cost: 3 }),
+		// One PR's child splits over that PR's one round; an unscoped child over all three.
+		session({ ...reviewing, session: "first", pulls: [1], cost: 4 }),
+		session({ ...reviewing, session: "anywhere", cost: 6 }),
+	]);
+	await insert(db, "review_rounds", [
+		round({ repository, number: 1, session: "spanning" }),
+		round({ repository, number: 2, session: "spanning" }),
+		round({ repository, number: 2, session: "spanning", round: 2 }),
+	]);
+	await refresh(db);
+	const filter = "?repo=" + encodeURIComponent(repository);
+	expect((await data("reviewers", filter)).rows).toEqual([
+		expect.objectContaining({ prs: 2, spend_usd: 13, spend_usd_complete: true }),
+	]);
+});
+
 test("a panel returns its whole result up to a bound, with the whole filtered query available for drill-down", async () => {
 	const repository = "example/paged";
 	const now = Date.now();
