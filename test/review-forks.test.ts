@@ -497,9 +497,13 @@ fakes(
 			expect(avoided.stderr).toContain("claude-sonnet-5-5 is avoided");
 			expect(asked.at(-1)).toContain("repository = 'acme/widget' AND has(pulls, 7)");
 
-			// Sonnet wrote most of it, so Sonnet may review it, until the session running the review last ran Opus, as a
-			// writer reviewing the head it just pushed has, before its record reaches Kixel Quest.
+			// Every recorded writer counts, not only the one that spent the most.
 			rows = [writer("claude-sonnet-5-5", 3), writer("claude-opus-5-5", 2)];
+			expect((await quest(...sonnet)).code).toBe(2);
+
+			// Sonnet alone wrote it, so Sonnet may review it, until the session running the review last ran Opus, as a
+			// writer reviewing the head it just pushed has, before its record reaches Kixel Quest.
+			rows = [writer("claude-sonnet-5-5", 3)];
 			expect((await quest(...sonnet)).code).toBe(0);
 			const config = join(s.repo, "..", "claude-config");
 			const project = join(config, "projects", "-w");
@@ -509,8 +513,10 @@ fakes(
 			write(project, "parent/subagents/agent-child.jsonl", reply("claude-opus-5-5", "medium"));
 			stubEnv("CLAUDE_CONFIG_DIR", config);
 			stubEnv("CODEX_THREAD_ID", undefined);
-			expect((await quest(...sonnet, "--claude-session", "parent")).code).toBe(0);
-			const child = await quest(...sonnet, "--claude-session", "child");
+			stubEnv("QUEST_CLAUDE_SESSION", "parent");
+			expect((await quest(...sonnet)).code).toBe(0);
+			stubEnv("QUEST_CLAUDE_SESSION", "child");
+			const child = await quest(...sonnet);
 			expect(child.code).toBe(2);
 			expect(child.stderr).toContain("claude-sonnet-5-5 is avoided");
 

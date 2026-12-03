@@ -1,4 +1,4 @@
-// `quest review`: a model no weaker than the latest writer reviews the committed branch, read-only,
+// `quest review`: a model no weaker than the PR's writers reviews the committed branch, read-only,
 // picked by the PR's size from the lists in `models.ts`, in its own session.
 //
 // A branch's first round runs the reviewer CLI's own review, given the scope, the
@@ -401,7 +401,7 @@ export interface Choice {
 	harness?: HarnessName;
 	model?: string;
 	effort?: string;
-	/** The models never to pick, with every model weaker than them; without any, those weaker than the latest writer's. */
+	/** The models never to pick, with every model weaker than them; without any, those weaker than the PR's writers'. */
 	exclude?: string[];
 }
 
@@ -449,7 +449,7 @@ export function pickReviewer(
 	const picked = { harness, model, effort };
 	if (avoided(picked))
 		throw new ReviewInputError(
-			`${model} is avoided, as excluded or weaker than the latest writer; pass --model to name another ${harness} model`,
+			`${model} is avoided, as excluded or weaker than a writer; pass --model to name another ${harness} model`,
 		);
 	return { picked, at: entry === undefined ? -1 : list.indexOf(entry) };
 }
@@ -482,7 +482,7 @@ function seating(level: Level, choice: Choice, avoided: (entry: Asked) => boolea
 	const left = fill(lineup.ladder, lineup.explore, (entry) => !avoided(entry)).length;
 	if (left >= lineup.ladder.seats) return lineup;
 	throw new ReviewInputError(
-		`level ${level} seats ${lineup.ladder.seats} reviewers, and only ${left} of its models are not avoided, as excluded or weaker than the latest writer; pass --harness to run one reviewer alone`,
+		`level ${level} seats ${lineup.ladder.seats} reviewers, and only ${left} of its models are not avoided, as excluded or weaker than a writer; pass --harness to run one reviewer alone`,
 	);
 }
 
@@ -610,11 +610,11 @@ type BaseOptions = { base?: string; fetched?: false } | { base: string; fetched:
 export type ReviewOptions = BaseOptions & {
 	/** The checkout to review. */
 	root: string;
-	/** The reviewer; defaults to the first of its list whose model is not weaker than the latest writer's. */
+	/** The reviewer; defaults to the first of its list whose model is not weaker than the PR's writers'. */
 	harness?: HarnessName;
 	model?: string;
 	effort?: string;
-	/** The models never to pick, with every model weaker than them; without any, those weaker than the latest writer's. */
+	/** The models never to pick, with every model weaker than them; without any, those weaker than the PR's writers'. */
 	exclude?: string[];
 	/** The PR's size, instead of its quest's or the default. */
 	size?: Size;
@@ -4041,8 +4041,9 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 		options.size,
 		recordedSize(record, options.size),
 	);
-	// --exclude-model replaces the writers, so they are read only without it.
-	const writers = (options.exclude ?? []).length > 0 ? [] : ((await deps.writers?.(pull)) ?? []);
+	// --exclude-model replaces the writers, and an acceptance seats no reviewer, so they are read only without either.
+	const writers =
+		(options.exclude ?? []).length > 0 || options.accept !== undefined ? [] : ((await deps.writers?.(pull)) ?? []);
 	const avoided = authored(options, writers);
 	// A named reviewer runs alone, as for a repository whose instructions name its own.
 	const auto = options.harness === undefined;

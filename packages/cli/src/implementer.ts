@@ -41,11 +41,21 @@ export type Turns = { model: string | null; effort: string | null }[];
 
 /**
  * The session running this command, as a trusted source names it: the Claude Code session or sub-agent ID quest's
- * PreToolUse hook appends to the call (`claude`), which Bash cannot otherwise tell from its parent's, else the
+ * PreToolUse hook gives the call (`claude`), which Bash cannot otherwise tell from its parent's, else the
  * Codex thread `CODEX_THREAD_ID` names, which Codex gives each thread, so a Codex thread a Claude Code session
  * started, inheriting `CLAUDE_CODE_SESSION_ID`, is still itself. Null outside an agent session, and in a Claude Code
  * session whose hook named none, which cannot tell a sub-agent from its parent.
  */
+/** The variable quest's Claude Code hook names a standalone `quest implementer` or `quest review` call's session in. */
+export const CLAUDE_SESSION = "QUEST_CLAUDE_SESSION";
+
+/** The session the hook named in `env`, removed so the agents the command starts don't inherit it as their own. */
+export function takeClaudeSession(env: NodeJS.ProcessEnv): string | undefined {
+	const session = env[CLAUDE_SESSION] || undefined;
+	delete env[CLAUDE_SESSION];
+	return session;
+}
+
 export function invokingSession(
 	env: NodeJS.ProcessEnv,
 	claude: string | undefined,

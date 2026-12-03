@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 
 import { afterAll, beforeAll, expect, test } from "bun:test";
 
-import { iterateEntry, knownWriters, readPullWriter } from "../../cli/src/writers";
+import { iterateEntry, knownWriters, readPullWriters } from "../../cli/src/writers";
 import { insert } from "../src/clickhouse";
 import { routes } from "../src/main";
 import { DATABASE, READONLY_USER, migrate } from "../src/migrate";
@@ -73,7 +73,7 @@ beforeAll(async () => {
 			pulls: [5],
 			models: [spend("gpt-6.2-sol", "high", 100)],
 		}),
-		// PR 6's own writer outspends the iterate's half.
+		// PR 6's own writer, on the same model as the iterate's half.
 		session({
 			harness: "codex",
 			session: "six",
@@ -107,34 +107,32 @@ afterAll(async () => {
 	await clickhouse?.stop();
 });
 
-test("a PR's writer is the model with the largest share of its writing cost, with its first armed session's arm", async () => {
-	const writer = await readPullWriter({ owner: "acme", repo: "widget", number: 5 }, { env, fetch });
-	expect(writer).toEqual({
-		harness: "claude",
-		model: "claude-opus-5-5",
-		effort: "medium",
-		arm: "B",
-		cohort: "m-writer-effort",
-	});
+test("a PR's writers are every model its writing sessions spent on, with its first armed session's arm", async () => {
+	const writers = await readPullWriters({ owner: "acme", repo: "widget", number: 5 }, { env, fetch });
+	// Opus's 4 outspends the half of Sol's 6 that PR 5 shares with PR 6.
+	expect(writers).toEqual({ models: ["claude-opus-5-5", "gpt-6.2-sol"], arm: "B", cohort: "m-writer-effort" });
 	// An iterate after a resize keeps the arm's entry while its cohort runs.
-	expect(iterateEntry("XS", writer!)).toEqual({
+	expect(iterateEntry("XS", writers!)).toEqual({
 		harness: "claude",
 		model: "claude-opus-5-5",
 		effort: "medium",
 		arm: "B",
 		cohort: "m-writer-effort",
 	});
-	expect(await readPullWriter({ owner: "Acme", repo: "Widget", number: 6 }, { env, fetch })).toMatchObject({
-		model: "gpt-6.2-sol",
-		effort: "xhigh",
+	expect(await readPullWriters({ owner: "Acme", repo: "Widget", number: 6 }, { env, fetch })).toEqual({
+		models: ["gpt-6.2-sol"],
 		arm: null,
+		cohort: null,
 	});
-	expect(await readPullWriter({ owner: "acme", repo: "widget", number: 7 }, { env, fetch })).toBeNull();
+	expect(await readPullWriters({ owner: "acme", repo: "widget", number: 7 }, { env, fetch })).toBeNull();
 });
 
 test("a review counts the PR's recorded writer, and reads none without the query token", async () => {
 	const pull = { repository: "acme/widget", number: 5 };
-	expect(await knownWriters(pull, null, { env, fetch, home: "/nonexistent" })).toEqual(["claude-opus-5-5"]);
+	expect(await knownWriters(pull, null, { env, fetch, home: "/nonexistent" })).toEqual([
+		"claude-opus-5-5",
+		"gpt-6.2-sol",
+	]);
 	expect(await knownWriters(pull, null, { env: {}, fetch, home: "/nonexistent" })).toEqual([]);
 	expect(await knownWriters(undefined, null, { env, fetch, home: "/nonexistent" })).toEqual([]);
 	// A configured server that refuses fails the review rather than dropping the writer.

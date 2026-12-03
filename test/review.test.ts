@@ -203,7 +203,7 @@ test("review levels move the size by risk, and their ladders fill seats left to 
 	// With Sol excluded, no Codex entry is left.
 	const sol = authored({ harness: "codex", exclude: ["gpt-6.2-sol"] });
 	expect(() => pickReviewer("S", { harness: "codex" }, sol)).toThrow(
-		"gpt-6.2-sol is avoided, as excluded or weaker than the latest writer; pass --model",
+		"gpt-6.2-sol is avoided, as excluded or weaker than a writer; pass --model",
 	);
 	expect(pickReviewer("S", { harness: "codex", model: "gpt-6-astra" }, sol).picked.model).toBe("gpt-6-astra");
 	// Nor does --model bring back an avoided model.

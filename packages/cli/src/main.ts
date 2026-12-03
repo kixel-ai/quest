@@ -152,7 +152,7 @@ import { CONTEXT_PACKS, contextPack, contextPacks, discoverRules, ruleBodies } f
 import { type Terminal, Theme } from "./theme";
 import { type Snapshot, checkout, collect, load, snapshot, under } from "./tree";
 import { pullFileLines, statusLines, viewLines } from "./status";
-import { implementerLine, invokingSession, sessionWriter } from "./implementer";
+import { implementerLine, invokingSession, sessionWriter, takeClaudeSession } from "./implementer";
 import { TOKEN_MAX_MISSING, daysBefore, runTokenMax, usage, usageDependencies, usageLines } from "./usage";
 import { waitForActivity, WaitTimeout } from "./wait";
 import { version } from "./version";
@@ -160,7 +160,7 @@ import { Worktrees } from "./worktree";
 import { OWN_MERGE, OWN_REVIEW, runsFromCheckout, runsFromHead } from "./own-build";
 import { HOOK_EVENTS, claudeHook } from "./worktree-hook";
 import { QUERY_TOKEN, SCHEMA_SQL, SERVER_URL, query } from "./query";
-import { iterateEntry, knownWriters, readPullWriter } from "./writers";
+import { iterateEntry, knownWriters, readPullWriters } from "./writers";
 
 /** Where the command writes; the process streams, or a buffer under test. */
 export interface Output {
@@ -1790,9 +1790,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"spend records no model or effort; the agent then writes the line itself, with unknown for what the " +
 				"session does not report.",
 		)
-		.addOption(new Option("--claude-session <id>").argParser(nonEmpty).hideHelp())
-		.action((options: { claudeSession?: string }) => {
-			const writer = sessionWriter(invokingSession(process.env, options.claudeSession), {
+		.action(() => {
+			const writer = sessionWriter(invokingSession(process.env, takeClaudeSession(process.env)), {
 				env: process.env,
 				home: homedir(),
 				sessions: (since) => runTokenMax(since, []),
@@ -1815,14 +1814,17 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.argument("<pr>", PR_ARGUMENT)
 		.addArgument(new Argument("<size>", "The iterate's size").choices(SIZES))
 		.option("--json", "Print one JSON object")
-		.action(async (value: string, size: Size, options: { json?: boolean }) => {
+		.action((value: string, size: Size, options: { json?: boolean }) => {
 			const pull = pullRequest(value, root());
-			const writer = await readPullWriter(pull, { env: process.env, fetch });
-			if (writer === null)
-				throw new Error(`Kixel Quest records no writer for ${pull.owner}/${pull.repo}#${pull.number}`);
-			const entry = iterateEntry(size, writer);
-			if (options.json) print(JSON.stringify(entry));
-			else print([entry.harness, entry.model, entry.effort, entry.arm, entry.cohort].join("\t"));
+			const work = readPullWriters(pull, { env: process.env, fetch }).then((writers) => {
+				if (writers === null)
+					throw new Error(`Kixel Quest records no writer for ${pull.owner}/${pull.repo}#${pull.number}`);
+				return iterateEntry(size, writers);
+			});
+			settle(work, (entry) => {
+				if (options.json) print(JSON.stringify(entry));
+				else print([entry.harness, entry.model, entry.effort, entry.arm, entry.cohort].join("\t"));
+			});
 		});
 
 	program
@@ -2022,7 +2024,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"repository reads a PR opened on that branch, until its transcript is gone. A Kixel Quest that " +
 				"refuses the token (401 or 403) is sent nothing more until quest login signs in again; any other failure keeps the " +
 				"sessions queued for the first records pass after the backoff. Backoff starts at one minute and doubles up to six hours. The next " +
-				"stop hook says so once. After a repository's records, it posts the decisions its sessions put to a person to /decisions as {\"decisions\": [...]}, each answer to a blocking question in a transcript on this host with its category, how it compared with the recommendation, its answer time, the PR its branch headed then, that PR's Waiting depth and writer arm from its body as it stood then, and the version of the quest that queued its stop, each kept as first sent, and never the question's words or option labels. A 5xx or 429 retries them with the records; any other refusal, or a transcript it cannot read for them, drops them, said once, without holding back the records. " +
+				"stop hook says so once. After a repository's records, it posts the decisions its sessions put to a person to /decisions as {\"decisions\": [...]}, each answer to a blocking question in a transcript on this host with its category, how it compared with the recommendation, its answer time, the PR its branch headed then, that PR's Waiting depth from its body as it stood then, a writing session's A/B arm and cohort from its routing, and the version of the quest that queued its stop, each kept as first sent, and never the question's words or option labels. A 5xx or 429 retries them with the records; any other refusal, or a transcript it cannot read for them, drops them, said once, without holding back the records. " +
 				"With transcript upload enabled for the signed-in origin, each sent session's gzipped " +
 				"transcript follows its record. It uploads again when it, the sign-in, or its repository changes. " +
 				"A record carries routing saved by quest records route, quest agent start --size, or quest review. Every 45 to 60 " +
@@ -2267,9 +2269,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"only itself; agy also cannot run when older than 1.5.18, whose read rules miss file:// URIs, or on a host where it cannot be confined, as on a case-insensitive volume, nor can grok on such a volume, on a host whose kernel cannot apply its sandbox, where its deny rules cannot name every path beside its directory in one command line, or when a turn reports its sandbox unapplied. The run's report names each it passed over and why, and fewer models able to run than the level has seats fail as an outage. A reviewer --harness, --model, " +
 				"or --effort names never passes its seat on. " +
 				"--exclude-model names each model to avoid, with every model weaker than it; without it, every model " +
-				"weaker than the latest writer is avoided, which only Sonnet is, than any other, " +
-				"so a reviewer is never weaker than the writer: both the model with the largest share of the writing cost " +
-				`Kixel Quest records for the branch's open PR, read through the server ${SERVER_URL} names when ${QUERY_TOKEN} holds a read-only token (a host without it reads none), ` +
+				"weaker than a writer is avoided, which only Sonnet is, than any other, " +
+				"so a reviewer is never weaker than a writer: every model the implementing and iterating sessions spent on, as " +
+				`Kixel Quest records them for the branch's open PR, read through the server ${SERVER_URL} names when ${QUERY_TOKEN} holds a read-only token (a host without it reads none), ` +
 				"and the model of the latest turn of the agent session running the review, read from its transcript, since a writer reviewing the head it just pushed has not sent its record yet: " +
 				"the Claude Code session or sub-agent quest's hook names on a standalone call, else the Codex thread CODEX_THREAD_ID names. " +
 				"When neither is known, none is avoided. " +
@@ -2449,7 +2451,6 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			"Accept the findings the head's last rounds left open, for the maintainer's reason, running no reviewer",
 		)
 		.option("--json", "Print one JSON object")
-		.addOption(new Option("--claude-session <id>").argParser(nonEmpty).hideHelp())
 		.action(
 			(options: {
 				base?: string;
@@ -2465,8 +2466,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				new?: boolean;
 				accept?: string;
 				json?: boolean;
-				claudeSession?: string;
 			}) => {
+				const claudeSession = takeClaudeSession(process.env);
 				const accept = options.accept?.replace(/\s+/g, " ").trim();
 				if (accept === "") throw new UsageError("--accept needs the maintainer's reason");
 				// Accepting judges the rounds already run on the head, so it takes nothing that would run or reset one.
@@ -2532,7 +2533,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 						env: process.env,
 						models: (dir, base, branch) => pullModels(dir, base, branch, github),
 						writers: (pull) =>
-							knownWriters(pull, invokingSession(process.env, options.claudeSession), {
+							knownWriters(pull, invokingSession(process.env, claudeSession), {
 								env: process.env,
 								home: homedir(),
 								fetch,
@@ -3126,7 +3127,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"(Claude Code's AskUserQuestion, Codex's request_user_input) with a question of two or more " +
 				"options none of which ends with `(Recommended)`. A force-push or rebase the " +
 				`user asked for passes with the \`${USER_ASKED}\` prefix. ` +
-				"Claude Code's PreToolUse hook supplies the calling agent's ID to a standalone quest records route call. " +
+				"Claude Code's PreToolUse hook supplies the calling agent's ID to a standalone quest records route, quest implementer, or quest review call. " +
 				"Codex's trusted PreToolUse hook saves a standalone routing call for its session outside the sandbox. " +
 				"Around each shell call it lets through, PreToolUse and PostToolUse (or Claude Code's PostToolUseFailure) log the session's cgroup CPU counter " +
 				"under $XDG_STATE_HOME/quest/calls, where that cgroup holds the session alone, for its record. " +

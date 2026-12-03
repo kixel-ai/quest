@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import { type WriterRow, iterateEntry, parseWriterRows, pullWriter, writerSql } from "../packages/cli/src/writers";
+import { type WriterRow, iterateEntry, parseWriterRows, pullWriters, writerSql } from "../packages/cli/src/writers";
 
 const row = (fields: Partial<WriterRow>): WriterRow => ({
 	harness: "claude",
@@ -14,21 +14,18 @@ const row = (fields: Partial<WriterRow>): WriterRow => ({
 	...fields,
 });
 
-test("a PR's writer sums each model's spend across sessions and efforts, skipping a null model", () => {
-	expect(pullWriter([])).toBeNull();
-	expect(pullWriter([row({ model: null })])).toBeNull();
-	const writer = pullWriter([
+test("a PR's writers are every model it spent on, most first, skipping a null model", () => {
+	expect(pullWriters([])).toBeNull();
+	expect(pullWriters([row({ model: null })])).toBeNull();
+	const writers = pullWriters([
 		row({ model: "gpt-6.2-sol", harness: "codex", effort: "xhigh", cost: 3 }),
 		row({ effort: "high", cost: 1, arm: "A", cohort: "old" }),
-		row({ effort: "medium", cost: 2.5, arm: "B", cohort: "m-writer-effort" }),
+		// Spellings of one model count together.
+		row({ model: "Opus 5.5", effort: "medium", cost: 2.5, arm: "B", cohort: "m-writer-effort" }),
 		row({ model: null, cost: 50 }),
 	]);
-	// Opus's 3.5 outspends Sol's 3, at the effort it spent most at; the first armed session enrolled the PR.
-	expect(writer).toEqual({ harness: "claude", model: "claude-opus-5-5", effort: "medium", arm: "A", cohort: "old" });
-	// Spellings of one model count together.
-	expect(pullWriter([row({ model: "Opus 5.5", cost: 2 }), row({ model: "gpt-6.2-sol", cost: 1.5 })])?.model).toBe(
-		"claude-opus-5-5",
-	);
+	// Opus's 3.5 outspends Sol's 3; the first armed session enrolled the PR.
+	expect(writers).toEqual({ models: ["claude-opus-5-5", "gpt-6.2-sol"], arm: "A", cohort: "old" });
 });
 
 test("an iterate runs its arm's entry while the cohort runs, and fails otherwise", () => {

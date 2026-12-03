@@ -2137,8 +2137,8 @@ writers ran no running arm, is an error, and the coordinator then runs
 writer continues it off the arm, counting it as `continued off the arm`.
 Plain output prints harness, model, effort, arm, and cohort, tab-separated,
 and `--json` prints one `{harness, model, effort, arm, cohort}` object.
-`quest models <size> --arm <arm> --cohort <cohort>` prints an arm's entry the
-same way, refusing an ended cohort. `quest review` still reviews the whole
+`quest models <size> --arm <arm> --cohort <cohort>` prints just an arm's entry
+in `quest models`' format, refusing an ended cohort. `quest review` still reviews the whole
 branch at the PR's size.
 
 `quest implementer` prints the running session's writer as an `Implementer:`
@@ -2250,8 +2250,8 @@ nothing, and `--accept` keeps its rounds' sizes. `--size` overrides all of
 them. The first reviewer whose
 model is not weaker than any of the PR's writers reviews, which may be a writer's
 own model: only Sonnet is weaker, than every other model, so no list names
-it. The writers are the model Kixel Quest records with the largest share of the
-open PR's writing cost, read through `QUEST_INGEST_URL`'s `/api/query` when
+it. The writers are every model Kixel Quest records the open PR's implementing
+and iterating sessions spending on, read through `QUEST_INGEST_URL`'s `/api/query` when
 `QUEST_QUERY_TOKEN` is set, and the model of the latest turn of the agent
 session running the review, read from its transcript, since a writer reviewing
 the head it just pushed has not sent its record yet; quest's Claude Code hook
@@ -3756,8 +3756,11 @@ subagent, or session ends, Claude Code's and Codex's hooks queue the session's
 also sample the CPU each shell call used, and Claude Code's `Stop` and
 `SubagentStop` which background commands still run.
 For a standalone `quest records route` call, Claude Code's `PreToolUse` hook
-appends the calling agent's ID as an argument. Bash permission rules can
-match the command's prefix, such as `Bash(quest records route *)`.
+appends the calling agent's ID as an argument; for a standalone
+`quest implementer` or `quest review` call, it prefixes the command with
+`QUEST_CLAUDE_SESSION=<id>`, which a pinned quest older than the hook ignores.
+Bash permission rules can match the routing command's prefix, such as
+`Bash(quest records route *)`.
 Codex's trusted `PreToolUse` hook checks the literal routing arguments, saves
 them under the session ID from the hook event, and replaces the command with
 a confirmation.

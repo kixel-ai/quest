@@ -23,12 +23,10 @@ export interface WriterRow {
 	cost: number;
 }
 
-/** The PR's writer: the model with the largest share of its writing cost, and the A/B arm its first armed session ran. */
-export interface PullWriter {
-	harness: string;
-	model: string;
-	/** The effort that model spent the most at, or null when none was recorded. */
-	effort: string | null;
+/** The PR's writers: every model its writing sessions spent on, and the A/B arm its first armed session ran. */
+export interface PullWriters {
+	/** Canonical model names, the most spent on first. */
+	models: string[];
 	arm: Arm | null;
 	cohort: string | null;
 }
@@ -79,44 +77,32 @@ export function parseWriterRows(text: string): WriterRow[] {
 }
 
 /**
- * The writer `rows` name: the model with the largest summed cost, skipping a null model, at the harness and effort
- * that model spent most on, with the arm and cohort of the earliest armed session; null when no row names a model.
+ * The writers `rows` name: each model by its summed cost, most first, skipping a null model, with the arm and cohort
+ * of the earliest armed session; null when no row names a model.
  */
-export function pullWriter(rows: readonly WriterRow[]): PullWriter | null {
-	const byModel = new Map<string, Map<string, { harness: string; effort: string | null; cost: number }>>();
+export function pullWriters(rows: readonly WriterRow[]): PullWriters | null {
+	const cost = new Map<string, number>();
 	for (const row of rows) {
 		if (row.model === null) continue;
 		const model = canonicalModel(row.model);
-		const pairs = byModel.get(model) ?? new Map();
-		byModel.set(model, pairs);
-		const id = JSON.stringify([row.harness, row.effort]);
-		const pair = pairs.get(id) ?? { harness: row.harness, effort: row.effort, cost: 0 };
-		pairs.set(id, pair);
-		pair.cost += row.cost;
+		cost.set(model, (cost.get(model) ?? 0) + row.cost);
 	}
-	const total = (pairs: Map<string, { cost: number }>) => [...pairs.values()].reduce((sum, p) => sum + p.cost, 0);
-	const top = [...byModel].reduce<
-		[string, Map<string, { harness: string; effort: string | null; cost: number }>] | null
-	>((best, each) => (best === null || total(each[1]) > total(best[1]) ? each : best), null);
-	if (top === null) return null;
-	const pair = [...top[1].values()].reduce((a, b) => (b.cost > a.cost ? b : a));
+	if (cost.size === 0) return null;
 	// Rows come oldest first, so the first armed one enrolled the PR.
 	const armed = rows.find((row) => row.arm !== null);
 	return {
-		harness: pair.harness,
-		model: top[0],
-		effort: pair.effort,
+		models: [...cost].sort((a, b) => b[1] - a[1]).map(([model]) => model),
 		arm: armed?.arm ?? null,
 		cohort: armed?.cohort ?? null,
 	};
 }
 
-/** `pull`'s writer, as Kixel Quest's ClickHouse records its writing sessions, or null when it records none. */
-export async function readPullWriter(
+/** `pull`'s writers, as Kixel Quest's ClickHouse records its writing sessions, or null when it records none. */
+export async function readPullWriters(
 	pull: Repository & { number: number },
 	deps: QueryDependencies,
-): Promise<PullWriter | null> {
-	return pullWriter(parseWriterRows(await query(writerSql(pull), "json", deps)));
+): Promise<PullWriters | null> {
+	return pullWriters(parseWriterRows(await query(writerSql(pull), "json", deps)));
 }
 
 /** The entry an iterate of `size` runs, and the writer A/B arm and cohort it records. */
@@ -129,7 +115,7 @@ export interface IterateEntry extends Model {
  * The entry an iterate of `size` runs on a PR `writer` wrote: its writer A/B arm's entry while its cohort runs
  * ({@link armEntry}). Fails otherwise, so the coordinator runs the size's first entry that can run.
  */
-export function iterateEntry(size: Size, writer: PullWriter): IterateEntry {
+export function iterateEntry(size: Size, writer: Pick<PullWriters, "arm" | "cohort">): IterateEntry {
 	if (writer.arm === null || writer.cohort === null) throw new Error("the PR's writers ran no writer A/B arm");
 	const entry = armEntry(size, writer.arm, writer.cohort);
 	if (typeof entry === "string") throw new Error(entry);
@@ -139,7 +125,7 @@ export function iterateEntry(size: Size, writer: PullWriter): IterateEntry {
 /**
  * The models of the writers a review of `pull` stays no weaker than: the latest turn of the session running it,
  * `turn`, read from its transcript, since a writer reviewing in the turn that pushed its head has not sent its record
- * yet; and the PR's writer, as Kixel Quest records it. A host without the query token reads no record.
+ * yet; and every model the PR's writers spent on, as Kixel Quest records them. A host without the query token reads no record.
  */
 export async function knownWriters(
 	pull: { repository: string; number: number } | undefined,
@@ -151,8 +137,8 @@ export async function knownWriters(
 	if (latest !== null) models.push(latest.model);
 	if (pull !== undefined && deps.env[QUERY_TOKEN]) {
 		const [owner, repo] = pull.repository.split("/");
-		const recorded = await readPullWriter({ owner: owner!, repo: repo!, number: pull.number }, deps);
-		if (recorded !== null) models.push(recorded.model);
+		const recorded = await readPullWriters({ owner: owner!, repo: repo!, number: pull.number }, deps);
+		if (recorded !== null) models.push(...recorded.models);
 	}
 	return models;
 }
