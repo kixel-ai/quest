@@ -128,10 +128,12 @@ explicitly choose to discard it.
 
 ## Build and verify from source
 
-[Bun](https://bun.sh) is required for a source build. From the checkout, `just check`
-installs the dependencies and runs `bun run check`, and `just test` runs
-`bun run test`, `bun run build`, and `bun scripts/lifecycle-check.mjs dist/quest.js dev`:
-the native suite's tasks in `quest.toml`, which stand in for the Nix gate on Windows. The shared lifecycle checks
+A source build needs [Bun](https://bun.sh), and the checks also need
+[just](https://just.systems), [jq](https://jqlang.org), and Git for Windows' Bash.
+From the checkout, run `just install` first, then `just check`, which runs
+`bun run check`, and `just test`, which also runs `bun run test`, `bun run build`, and
+`bun scripts/lifecycle-check.mjs dist/quest.js dev`: the native suite's tasks in
+`quest.toml`, which stand in for the Nix gate on Windows. The shared lifecycle checks
 paths containing spaces, actual Git worktrees, CRLF plans/instructions, existing
 custom skills, conflicts, and repeated setup/removal without remote writes.
 Windows tests do not require symlink privileges; symlink-specific legacy cases

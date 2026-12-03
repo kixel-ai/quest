@@ -10,8 +10,9 @@ install:
 
 wrangler := "node ../../node_modules/wrangler/bin/wrangler.js"
 
-# Run the gate tasks whose names match a regex and that the change affects: `--all` runs them whatever changed, and
-# `--base <ref>` diffs against another base. Without Nix, the contributor's own tools run each task uncached.
+# Run the gate tasks, or on Windows the native suite's nightly ones, whose names match a regex and that the change
+# affects: `--all` runs them whatever changed, and `--base <ref>` diffs against another base. Without Nix, the
+# contributor's own tools run each task uncached.
 [private]
 [positional-arguments]
 _run pattern *args:

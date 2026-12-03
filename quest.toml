@@ -1,5 +1,5 @@
 # The merge queue runs the gate tier (.github/workflows/queue-build.yml), and `just check` and `just test` run its
-# check and test tasks. Tasks declare files in `paths` and `inputs` and inherit inputs from `after` for selection
+# check and test tasks, or on Windows, where Nix runs none, the native suite's `windows-*` ones. Tasks declare files in `paths` and `inputs` and inherit inputs from `after` for selection
 # and caching, so an edit skips unrelated tasks and a task can reuse its pass for the same inputs.
 
 [repo]
@@ -214,11 +214,12 @@ os = ["windows"]
 after = ["windows-install"]
 run = "bun run check"
 
+# After the check, as one script ran both before, so the suite never competes with tsc for a small runner's CPU.
 [tasks.windows-test]
 tier = "nightly"
 nix = false
 os = ["windows"]
-after = ["windows-install"]
+after = ["windows-check"]
 run = """
 bun run test
 bun run build
