@@ -2,9 +2,7 @@
 // the background and re-enqueued at the back of the queue, or handed back to a person.
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
-import { isHoldLabel } from "@kixel-ai/quest-core/core";
 import {
-	array,
 	GitHub,
 	type GitHubDependencies,
 	GitHubGraphQLError,
@@ -16,7 +14,7 @@ import { type Queued, lacksApproval, queueHead } from "@kixel-ai/quest-core/gith
 import { UNREFUSED } from "./hold";
 import { unreviewedHigh } from "@kixel-ai/quest-core/github/review-trust";
 import { type Carried, describe, pullAuthor, readSignals, tookOver } from "@kixel-ai/quest-core/github/signals";
-import { baseRemote, enqueue, type Entry, type LandMethod, mergeBase, type RemoteRead } from "./land";
+import { baseRemote, enqueue, type Entry, isHeld, type LandMethod, mergeBase, readPull, type RemoteRead } from "./land";
 import { resolutionSection, type Resolution } from "./land-apply";
 import { checksSection } from "./land-checks";
 import { type Cause, EFFORT_VARIABLE, type FixResult, knownFlaky, parseFixResult, readFixResult } from "./land-fix";
@@ -140,16 +138,6 @@ const JUDGED: Record<Cause, string> = {
 	environment: "traced the failure to the runner's environment",
 };
 
-const PULL = `query($id: ID!) { node(id: $id) { ... on PullRequest {
-	number body repository { nameWithOwner } state baseRefName headRefOid mergeStateStatus reviewDecision mergeQueueEntry { enqueuedAt } autoMergeRequest { enabledAt }
-	labels(first: 100) { nodes { name } }
-	headRepository { nameWithOwner }
-} } }`;
-
-export async function readPull(github: GitHub, id: string): Promise<ObjectValue> {
-	return object((await github.graphql(PULL, { id })).node);
-}
-
 /**
  * Refuse to run the fixer on a contributor's head, unless a writer picked a takeover: the author cannot push to the base,
  * and its checks would run their code and its repair would requeue it with no security pass having read it, so the PR
@@ -172,10 +160,6 @@ export async function refuseContributor(
 			"fix it yourself, or a maintainer can take it over with a comment opening `Maintainer decision: takeover`.",
 	);
 }
-
-/** Whether another session holds the PR with a hold label, such as `/quest-iterate`'s `quest:active`. */
-export const isHeld = (pull: ObjectValue): boolean =>
-	array(object(pull.labels).nodes).some((label) => isHoldLabel(string(label.name)));
 
 /** What the watcher says on a held PR, whatever step found the hold and whether a fix was pushed. */
 export const HELD =

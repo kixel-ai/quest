@@ -185,6 +185,39 @@ describe.skipIf(process.platform === "win32")("the watcher's own queue", () => {
 		expect(pull.closed).toBe(true);
 	});
 
+	test.each(["edited", "held"])("a fork's interrupted fallback respects a PR %s before restart", async (mode) => {
+		const { forge, queue, pass, hooks } = setup();
+		const body = "## Caused by\n\n- [upstream/project#8](u) - dropped a row (found by reviewer Pullfrog)";
+		const pull = forge.pull("Fork", { "fork.txt": "yes" }, { contributor: "friend", edits: false, pull: { body } });
+		forge.advance({ "base.txt": "new" });
+		const base = forge.main();
+		expect(await pass()).toEqual(["building 1"]);
+		report(forge, 1, "SUCCESS");
+		hooks.token = () => {
+			throw new Error("stopped before fallback push");
+		};
+		await expect(pass()).rejects.toThrow("stopped before fallback push");
+		const fallback = join(queue.state, "fallback.json");
+		expect(existsSync(fallback)).toBe(true);
+		expect(forge.main()).toBe(base);
+
+		hooks.token = undefined;
+		const pick = pull.autoMerge;
+		if (mode === "held") pull.labels = ["quest:active"];
+		pull.body = body.replace(" Pullfrog", "");
+		expect(await pass()).toEqual(mode === "held" ? ["left 1"] : ["ejected 1"]);
+		expect(forge.main()).toBe(base);
+		expect(pull.closed).not.toBe(true);
+		expect(existsSync(fallback)).toBe(false);
+		if (mode === "held") {
+			expect(pull.autoMerge).toEqual(pick);
+			expect(forge.comment(1)).toBeUndefined();
+		} else {
+			expect(pull.landing).toBe(false);
+			expect(forge.comment(1)).toContain("<!-- quest land: caused_by -->");
+		}
+	});
+
 	test.each([1, 5])(
 		"a prepared-head push GitHub answers Repository not found %i times retries with bounded backoff",
 		async (failures) => {

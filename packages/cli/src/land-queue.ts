@@ -12,17 +12,20 @@ import {
 	requirements,
 	string,
 } from "@kixel-ai/quest-core/github/client";
-import { refused as causedByRefusal, type Repository } from "@kixel-ai/quest-core/core";
+import type { Repository } from "@kixel-ai/quest-core/core";
 import {
 	baseRemote,
+	causedByRefusal,
 	eject,
 	ejection,
 	type Ejection,
 	type Entry,
 	git,
+	isHeld,
 	type LandMethod,
 	mergeBase,
 	type Plan,
+	readPull,
 	type RemoteRead,
 	requiredChecks,
 	tryGit,
@@ -57,7 +60,7 @@ import {
 	removalLog,
 } from "./land-watch";
 import { excerpt, save } from "./land-daemon";
-import { advanceFixes, endPick, type FixContext, isHeld, readPull, readRemoval, requeuedHeads } from "./land-watch-fix";
+import { advanceFixes, endPick, type FixContext, readRemoval, requeuedHeads } from "./land-watch-fix";
 
 /** The check run each pick in the own queue carries, showing its place; informational, never a required context. */
 export const QUEUE_CHECK = "quest queue";
@@ -614,9 +617,7 @@ export async function ownPass(
 		}
 		// A deleted fork's head shows as no repository, which the plan reads as the base's.
 		const fork = queue.refuseForks && isFork(pull, own.name);
-		const body = pull.body;
-		if (typeof body !== "string") throw new Error("invalid GitHub response: expected a pull request body");
-		const detail = fork ? "fork pull requests cannot use the private runner" : causedByRefusal(body);
+		const detail = fork ? "fork pull requests cannot use the private runner" : causedByRefusal(pull);
 		if (detail === null) continue;
 		await disarm(ejection(entry, fork ? "fork_head" : "caused_by", detail));
 		own.ended.add(entry.number);

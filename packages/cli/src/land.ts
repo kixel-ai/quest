@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
 
-import { isQuest, remove, type Repository } from "@kixel-ai/quest-core/core";
+import { isHoldLabel, isQuest, refused, remove, type Repository } from "@kixel-ai/quest-core/core";
 import { LAND_CHECK, type Reason, pin, pinned } from "@kixel-ai/quest-core/github/land";
 import { programEnvironment } from "./program";
 import {
@@ -23,6 +23,28 @@ import { classifyCheck, reported, type Needs } from "@kixel-ai/quest-core/github
 import { type Carried, describe, readSignals } from "@kixel-ai/quest-core/github/signals";
 import type { Method } from "@kixel-ai/quest-core/core";
 import { committedSources } from "./tree";
+
+const PULL = `query($id: ID!) { node(id: $id) { ... on PullRequest {
+	number body repository { nameWithOwner } state baseRefName headRefOid mergeStateStatus reviewDecision mergeQueueEntry { enqueuedAt } autoMergeRequest { enabledAt }
+	labels(first: 100) { nodes { name } }
+	headRepository { nameWithOwner }
+} } }`;
+
+/** Read the live pull request fields used by the landing watcher. */
+export async function readPull(github: GitHub, id: string): Promise<ObjectValue> {
+	return object((await github.graphql(PULL, { id })).node);
+}
+
+/** Whether another session holds the PR with a hold label, such as `/quest-iterate`'s `quest:active`. */
+export const isHeld = (pull: ObjectValue): boolean =>
+	array(object(pull.labels).nodes).some((label) => isHoldLabel(string(label.name)));
+
+/** Why the live PR description blocks landing, or null if it passes. */
+export function causedByRefusal(pull: ObjectValue): string | null {
+	const body = pull.body;
+	if (typeof body !== "string") throw new Error("invalid GitHub response: expected a pull request body");
+	return refused(body);
+}
 
 /** How the watcher's own queue lands each PR: as a squash commit, or as a merge commit keeping its ancestry. */
 export type LandMethod = "squash" | "merge";
