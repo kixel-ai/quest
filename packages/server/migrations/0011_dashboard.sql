@@ -44,7 +44,7 @@ FROM (
 )
 ARRAY JOIN parts AS part, arrayEnumerate(parts) AS i
 ARRAY JOIN [1, 7, 30] AS days
-WHERE start >= now64(3) - toIntervalDay(days)
+WHERE start BETWEEN now64(3) - toIntervalDay(days) AND now64(3)
 	AND (i < length(parts) OR i = 1 OR tupleElement(part, 3) > 1e-9 OR NOT tupleElement(part, 4))
 GROUP BY days, day, repository, role, harness, model, effort, host
 ORDER BY observed_ms WITH FILL FROM stamp TO stamp + 1
@@ -60,10 +60,10 @@ SELECT 0::Int64 AS observed_ms, days, toDate(landed_at) AS day, repository, coun
 FROM (
 	SELECT landed_at, repository,
 		(repository, number) IN (SELECT fix_repository, fix FROM breakages FINAL WHERE fix != 0) AS fixes,
-		match(body, '(?m)^Reverts [^[:space:]]+#[0-9]+[[:blank:]]*$|This reverts commit [0-9a-f]{40}') AS reverts
+		match(body, '(?m)^(?i:Reverts) [^[:space:]]+#[0-9]+[[:blank:]]*\\r?$|This reverts commit [0-9a-f]{40}') AS reverts
 	FROM v_landed
 ) ARRAY JOIN [1, 7, 30] AS days
-WHERE landed_at >= now64(3) - toIntervalDay(days)
+WHERE landed_at BETWEEN now64(3) - toIntervalDay(days) AND now64(3)
 GROUP BY days, day, repository
 ORDER BY observed_ms WITH FILL FROM stamp TO stamp + 1
 COMMENT 'Dashboard: landed, fix, and revert PRs per window, day, and repository';
@@ -79,7 +79,7 @@ SELECT 0::Int64 AS observed_ms, days, culprit_repository AS repository, found_at
 	concat('https://github.com/', culprit_repository, '/pull/', toString(culprit)) AS culprit_url,
 	concat('https://github.com/', fix_repository, '/pull/', toString(fix)) AS fix_url
 FROM v_escaped_bugs ARRAY JOIN [1, 7, 30] AS days
-WHERE found_at >= now64(3) - toIntervalDay(days) AND (culprit_merged IS NULL OR found_at >= culprit_merged)
+WHERE found_at BETWEEN now64(3) - toIntervalDay(days) AND now64(3) AND (culprit_merged IS NULL OR found_at >= culprit_merged)
 ORDER BY observed_ms WITH FILL FROM stamp TO stamp + 1
 COMMENT 'Dashboard: escaped bugs per window and culprit repository';
 
@@ -103,7 +103,7 @@ FROM (
 	LEFT JOIN writers AS w ON w.repository = l.repository AND w.number = l.number
 	LEFT JOIN heads AS h ON h.repository = l.repository AND h.number = l.number AND h.head = l.head_sha
 ) ARRAY JOIN [1, 7, 30] AS days
-WHERE at >= now64(3) - toIntervalDay(days)
+WHERE at BETWEEN now64(3) - toIntervalDay(days) AND now64(3)
 GROUP BY days, repository, model, risk_tier
 ORDER BY observed_ms WITH FILL FROM stamp TO stamp + 1
 COMMENT 'Dashboard: landed and culprit PRs per window, repository, writer model, and risk tier';
@@ -116,7 +116,7 @@ AS WITH toUnixTimestamp64Milli(now64(3)) AS stamp
 SELECT 0::Int64 AS observed_ms, days, toDate(at) AS day, repository, base, state, reason, count() AS events,
 	sum(duration_ms) AS duration_sum, count(duration_ms) AS durations
 FROM queue_events FINAL ARRAY JOIN [1, 7, 30] AS days
-WHERE at >= now64(3) - toIntervalDay(days)
+WHERE at BETWEEN now64(3) - toIntervalDay(days) AND now64(3)
 GROUP BY days, day, repository, base, state, reason
 ORDER BY observed_ms WITH FILL FROM stamp TO stamp + 1
 COMMENT 'Dashboard: queue transitions per window, day, repository, base, state, and drop reason';
@@ -135,11 +135,11 @@ FROM (
 			ORDER BY at, run_id, attempt ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS previous
 		FROM benchmarks FINAL
 	) ARRAY JOIN [1, 7] AS days
-	WHERE at >= now64(3) - toIntervalDay(days)
+	WHERE at BETWEEN now64(3) - toIntervalDay(days) AND now64(3)
 	UNION ALL
 	SELECT 30, repository, branch, benchmark, measure, unit, toStartOfDay(b.at, 'UTC'), 0, 0,
 		quantileExactInclusive(0.5)(b.value), min(b.value), max(b.value), NULL
-	FROM benchmarks AS b FINAL WHERE b.at >= now64(3) - INTERVAL 30 DAY
+	FROM benchmarks AS b FINAL WHERE b.at BETWEEN now64(3) - INTERVAL 30 DAY AND now64(3)
 	GROUP BY repository, branch, benchmark, measure, unit, toStartOfDay(b.at, 'UTC')
 )
 ORDER BY observed_ms WITH FILL FROM stamp TO stamp + 1
@@ -153,7 +153,7 @@ AS WITH toUnixTimestamp64Milli(now64(3)) AS stamp
 SELECT 0::Int64 AS observed_ms, days, repository, task, crate, suite, test, countIf(status != 'skipped') AS executions,
 	countIf(status = 'flaky') AS flaky
 FROM junit_results FINAL ARRAY JOIN [1, 7, 30] AS days
-WHERE started_at >= now64(3) - toIntervalDay(days)
+WHERE started_at BETWEEN now64(3) - toIntervalDay(days) AND now64(3)
 GROUP BY days, repository, task, crate, suite, test
 ORDER BY observed_ms WITH FILL FROM stamp TO stamp + 1
 COMMENT 'Dashboard: non-skipped and flaky executions per window and test';
@@ -169,7 +169,7 @@ SELECT 0::Int64 AS observed_ms, days, if(days = 30, toStartOfDay(h.hour), h.hour
 	sum(gate_queue_ms) / nullIf(sum(gate_runs), 0) AS gate_queue_ms_per_run,
 	sum(admit_wait_ms) / nullIf(sum(admit_waits), 0) AS admit_ms_per_wait
 FROM host_metrics AS h FINAL ARRAY JOIN [1, 7, 30] AS days
-WHERE h.hour >= now() - toIntervalDay(days)
+WHERE h.hour BETWEEN now64(3) - toIntervalDay(days) AND now64(3)
 GROUP BY days, if(days = 30, toStartOfDay(h.hour), h.hour), host
 ORDER BY observed_ms WITH FILL FROM stamp TO stamp + 1
 COMMENT 'Dashboard: host utilization and waits per window and time bucket';
@@ -181,7 +181,7 @@ AS WITH toUnixTimestamp64Milli(now64(3)) AS stamp
 SELECT 0::Int64 AS observed_ms, days, if(days = 30, toStartOfDay(c.hour), c.hour) AS hour, host, cache,
 	toFloat64(sum(c.hits)) AS hits, toFloat64(sum(c.misses)) AS misses, sum(saved_ms) / 1000 AS saved_seconds
 FROM cache_savings AS c FINAL ARRAY JOIN [1, 7, 30] AS days
-WHERE c.hour >= now() - toIntervalDay(days)
+WHERE c.hour BETWEEN now64(3) - toIntervalDay(days) AND now64(3)
 GROUP BY days, if(days = 30, toStartOfDay(c.hour), c.hour), host, cache
 ORDER BY observed_ms WITH FILL FROM stamp TO stamp + 1
 COMMENT 'Dashboard: cache savings per window and time bucket';
@@ -193,7 +193,7 @@ AS WITH toUnixTimestamp64Milli(now64(3)) AS stamp
 SELECT 0::Int64 AS observed_ms, days, if(days = 30, toStartOfDay(at), toStartOfHour(at)) AS hour, host, person, resource,
 	min(100 * (1 - used / nullIf(limit, 0))) AS remaining_pct
 FROM quota_samples FINAL ARRAY JOIN [1, 7, 30] AS days
-WHERE at >= now() - toIntervalDay(days)
+WHERE at BETWEEN now64(3) - toIntervalDay(days) AND now64(3)
 GROUP BY days, hour, host, person, resource
 ORDER BY observed_ms WITH FILL FROM stamp TO stamp + 1
 COMMENT 'Dashboard: lowest remaining GitHub quota share per window, time bucket, host, person, and resource';
@@ -205,7 +205,7 @@ ENGINE = MergeTree ORDER BY (observed_ms, days, repository, milestone, day)
 AS WITH toUnixTimestamp64Milli(now64(3)) AS stamp
 SELECT 0::Int64 AS observed_ms, days, day, repository, milestone, quests AS open_quests
 FROM v_burndown ARRAY JOIN [1, 7, 30] AS days
-WHERE day >= toDate(now() - toIntervalDay(days))
+WHERE day BETWEEN toDate(now64(3) - toIntervalDay(days), 'UTC') AND toDate(now64(3), 'UTC')
 ORDER BY observed_ms WITH FILL FROM stamp TO stamp + 1
 COMMENT 'Dashboard: open quests per window, milestone, and day';
 
@@ -283,7 +283,10 @@ AS WITH toUnixTimestamp64Milli(now64(3)) AS stamp
 SELECT 0::Int64 AS observed_ms, repository, quest, sum(direct) AS spend_usd, sum(followup) AS fix_usd, spend_usd + fix_usd AS total_usd
 FROM (
 	SELECT repository, assumeNotNull(quest) AS quest, cost AS direct, fix_cost AS followup FROM v_pr_cost WHERE notEmpty(quest)
-	UNION ALL SELECT repository, assumeNotNull(quest), cost, 0 FROM v_sessions WHERE empty(pulls) AND notEmpty(quest)
+	-- Keep a session's own quest for shares whose PR has no quest, including a missing PR or no PRs.
+	UNION ALL SELECT repository, assumeNotNull(quest), cost / greatest(length(pulls), 1), 0
+	FROM v_sessions LEFT ARRAY JOIN pulls AS number
+	WHERE notEmpty(quest) AND (repository, number) NOT IN (SELECT repository, number FROM pulls FINAL WHERE notEmpty(quest))
 )
 GROUP BY repository, quest
 ORDER BY observed_ms WITH FILL FROM stamp TO stamp + 1

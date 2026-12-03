@@ -1,8 +1,7 @@
 // Measure each dashboard page against the populated fixture: `bun packages/server/test/pages.ts [scale] [runs]`.
 //
 // A page is populated once its HTML, its assets, and every panel's data have arrived, in the order a browser fetches
-// them: the HTML, then its deferred assets in parallel, then every panel in parallel. Prints each page's median and
-// slowest load and each panel's median ClickHouse time.
+// them: the HTML, its deferred assets, then each table and its chart reads. Reports HTTP time through the last byte.
 
 import { DATABASE, READONLY_USER, migrate } from "../src/migrate";
 import { routes } from "../src/main";
@@ -35,9 +34,9 @@ try {
 	const get = async (path: string) => {
 		const response = await fetch(new URL(path, server.url));
 		if (!response.ok) throw new Error(`${path}: HTTP ${response.status}`);
-		await response.arrayBuffer();
 		return response;
 	};
+	const bytes = async (path: string) => (await get(path)).arrayBuffer();
 	const median = (list: number[]) => [...list].sort((a, b) => a - b)[Math.floor(list.length / 2)]!;
 	const clickhouseMs = new Map<string, number[]>();
 	for (const [path, page] of Object.entries(pages)) {
@@ -45,13 +44,24 @@ try {
 		// One unmeasured load warms connections and caches, as a reader's second visit would.
 		for (let run = -1; run < runs; run++) {
 			const start = performance.now();
-			await get(path);
-			await Promise.all(["/ui/uplot.css", "/ui/dashboard.css", "/ui/uplot.js", "/ui/dashboard.js"].map(get));
+			await bytes(path);
+			await Promise.all(["/ui/uplot.css", "/ui/dashboard.css", "/ui/uplot.js", "/ui/dashboard.js"].map(bytes));
 			await Promise.all(
 				page.panels.map(async (id) => {
-					const response = await get(`/api/ui/${id}`);
+					const url = `/api/ui/${id}`;
+					const response = await get(url);
 					const timing = Number(response.headers.get("Server-Timing")?.split("dur=")[1]);
 					if (run >= 0) clickhouseMs.set(id, [...(clickhouseMs.get(id) ?? []), timing]);
+					const panel = (await response.json()) as { chart?: { group?: string[] }; rows: unknown[][] };
+					if (!panel.chart?.group || !panel.rows.length) return;
+					const catalog = (await (await get(url + "?read=catalog")).json()) as { rows: unknown[][] };
+					if (!catalog.rows.length) return;
+					const params = new URLSearchParams({ read: "points", series: JSON.stringify(catalog.rows[0]) });
+					for (;;) {
+						const page = (await (await get(url + "?" + params)).json()) as { next: string | null };
+						if (!page.next) break;
+						params.set("cursor", page.next);
+					}
 				}),
 			);
 			if (run >= 0) loads.push(performance.now() - start);

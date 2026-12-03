@@ -446,12 +446,12 @@ test("landing, escape, claim, waiting, spend and tier rules", async () => {
 
 test("the monthly benchmark range covers every run, including days beyond the per-run row limit", async () => {
 	const repository = "example/month";
-	const today = new Date().toISOString().slice(0, 10);
+	const latest = new Date(Date.now() - 60_000).toISOString();
 	await exec(
 		db,
 		`INSERT INTO benchmarks (repository, branch, commit, run_id, attempt, at, benchmark, measure, unit, value)
 		SELECT '${repository}', 'main', leftPad(toString(number), 40, '0'), number, 1,
-			toDateTime64('${today} 00:00:00', 3, 'UTC') - toIntervalDay(intDiv(number, 400)) + toIntervalMillisecond(number % 400),
+			parseDateTime64BestEffort('${latest}', 3, 'UTC') - toIntervalDay(intDiv(number, 400)),
 			toString(number % 10), 'latency', 'ms', intDiv(number % 400, 10)
 		FROM numbers(11200)`,
 	);
@@ -466,7 +466,7 @@ test("the monthly benchmark range covers every run, including days beyond the pe
 		const runs = await data("benchmarks", filter + days);
 		expect(runs.chart?.y).toEqual(["value"]);
 		expect(runs.chart?.band).toBeUndefined();
-		expect(runs.rows.filter((row) => String(row.at).startsWith(today))).toHaveLength(400);
+		expect(runs.rows.filter((row) => String(row.at).startsWith(latest.slice(0, 10)))).toHaveLength(400);
 		expect(runs.rows[0]).toHaveProperty("change_pct");
 	}
 });
@@ -495,6 +495,7 @@ test("chart reads cover the full catalog and window beyond the bounded benchmark
 			filter + "&read=catalog" + (cursor ? "&cursor=" + encodeURIComponent(cursor) : ""),
 		);
 		for (const row of page.rows) groups.add(JSON.stringify(Object.values(row)));
+		if (!cursor) await refresh(db);
 		cursor = page.next;
 	} while (cursor);
 	expect(groups.size).toBe(401);
@@ -542,6 +543,39 @@ test("dense per-run chart pages preserve tied timestamps and reject a previous r
 		await refresh(db);
 		expect((await get("/api/ui/benchmarks" + second)).status).toBe(409);
 	}
+});
+
+test("quest spend retains only the unmatched PR shares, windows exclude future runs, and CRLF reverts count", async () => {
+	const repository = "example/edges";
+	const recorded = "quest/m0/recorded.md";
+	const claimed = "quest/m0/claimed.md";
+	const at = iso(Date.now() - 3600000);
+	await insert(db, "sessions", [
+		session({ repository, session: "split-quest", quest: recorded, pulls: [1, 2], cost: 8, start: at }),
+	]);
+	await insert(db, "pulls", [
+		pull({
+			repository,
+			number: 1,
+			quest: claimed,
+			state: "merged",
+			merged_at: at,
+			body: "reverts example/edges#9\r\n\r\nDetails",
+		}),
+	]);
+	await exec(
+		db,
+		`INSERT INTO benchmarks (repository, branch, commit, run_id, attempt, at, benchmark, measure, unit, value)
+		SELECT '${repository}', 'main', repeat('0',40), 1, 1, now64(3) + INTERVAL 1 HOUR, 'future', 'time', 'ms', 1`,
+	);
+	await refresh(db);
+	const query = "?repo=" + encodeURIComponent(repository);
+	expect((await data("questCost", query)).rows.map((r) => [r.quest, r.total_usd])).toEqual([
+		[claimed, 4],
+		[recorded, 4],
+	]);
+	for (const days of [1, 7, 30]) expect((await data("benchmarks", query + "&days=" + days)).rows).toEqual([]);
+	expect((await data("rework", query)).rows.reduce((n, r) => n + Number(r.reverts), 0)).toBe(1);
 });
 
 test("30-day operations panels roll up hourly samples within each UTC day", async () => {

@@ -45,7 +45,7 @@ export function filters(params: URLSearchParams) {
 }
 
 /** Encode a string as a ClickHouse expression safe to paste into the query helper. */
-export function literal(value: string) {
+function literal(value: string) {
 	return `unhex('${Buffer.from(value).toString("hex")}')`;
 }
 type Filters = ReturnType<typeof filters>;
@@ -305,9 +305,8 @@ export const aggregates = [...new Set(Object.values(panels).flatMap((panel) => p
 interface Read {
 	sql: string;
 	limit: number;
-	offset?: number;
 	chart?: Chart;
-	/** A continuation is valid only while its source still holds this marker. */
+	/** Per-run continuations must still see this source marker. */
 	marker?: number;
 	next?: (last: unknown[], marker: number) => string;
 }
@@ -325,43 +324,47 @@ export function panelRead(id: keyof typeof panels, params: URLSearchParams): Rea
 	const group = chart.group;
 	const cursor = params.get("cursor");
 	const resume = cursor === null ? undefined : JSON.parse(cursor);
+	const tuple = (value: unknown): value is (string | null)[] =>
+		Array.isArray(value) &&
+		value.length === group.length &&
+		value.every((v) => v === null || typeof v === "string");
+	if (mode === "catalog") {
+		if (cursor !== null && !tuple(resume)) throw new Error("Invalid series cursor");
+		const search = params.get("search");
+		const conditions = [];
+		if (search)
+			conditions.push(
+				"(" +
+					group
+						.map(
+							(key) =>
+								`positionCaseInsensitiveUTF8(ifNull(toString(${key}), 'Unknown'), ${literal(search)}) > 0`,
+						)
+						.join(" OR ") +
+					")",
+			);
+		// Compare the same encoding on both sides, including NULL, empty strings, and multi-column series.
+		// A catalog can continue at its last key after a refresh; only point pages are stitched into one snapshot.
+		const order = (columns: string[]) => `toJSONString([${columns.join(", ")}])`;
+		const key = order(group.map((column) => `toString(${column})`));
+		if (resume)
+			conditions.push(`${key} > ${order(resume.map((v: string | null) => (v === null ? "NULL" : literal(v))))}`);
+		const where = conditions.length ? " WHERE " + conditions.join(" AND ") : "";
+		return {
+			sql: `SELECT DISTINCT ${group.join(", ")} FROM (${source})${where} ORDER BY ${key}`,
+			limit: 100,
+			next: (row) => JSON.stringify(row),
+		};
+	}
 	if (
 		cursor !== null &&
 		(!Array.isArray(resume) || resume.length !== 2 || !Number.isSafeInteger(resume[0]) || resume[0] <= 0)
 	)
 		throw new Error("Invalid refresh marker");
 	const marker = resume?.[0] as number | undefined;
-	if (mode === "catalog") {
-		const offset = resume ? resume[1] : 0;
-		if (!Number.isSafeInteger(offset) || offset < 0) throw new Error("Invalid catalog offset");
-		const search = params.get("search");
-		const match = search
-			? " WHERE " +
-				group
-					.map(
-						(key) =>
-							`positionCaseInsensitiveUTF8(ifNull(toString(${key}), 'Unknown'), ${literal(search)}) > 0`,
-					)
-					.join(" OR ")
-			: "";
-		const keys = group.join(", ");
-		const limit = 100;
-		return {
-			sql: `SELECT DISTINCT ${keys} FROM (${source})${match} ORDER BY ${keys}`,
-			limit,
-			offset,
-			marker,
-			next: (_, stamp) => JSON.stringify([stamp, offset + limit]),
-		};
-	}
 	const series = JSON.parse(params.get("series") ?? "null");
-	if (
-		!Array.isArray(series) ||
-		series.length !== group.length ||
-		!series.every((v) => v === null || typeof v === "string")
-	)
-		throw new Error("Invalid chart series");
-	const terms = group.map((key, i) => (series[i] === null ? `isNull(${key})` : `${key} = ${literal(series[i])}`));
+	if (!tuple(series)) throw new Error("Invalid chart series");
+	const terms = group.map((key, i) => (series[i] === null ? `isNull(${key})` : `${key} = ${literal(series[i]!)}`));
 	const order = runs ? [chart.x, "run_id", "attempt"] : [chart.x];
 	if (resume) {
 		const key = resume[1];

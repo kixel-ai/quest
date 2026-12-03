@@ -160,7 +160,7 @@ function groupedChart(parent, spec, url, tableObserved) {
 	let current = 0;
 	let more = null;
 	let term = "";
-	function run(action, reload = action) {
+	function run(action) {
 		request?.abort();
 		request = new AbortController();
 		const signal = request.signal;
@@ -171,7 +171,7 @@ function groupedChart(parent, spec, url, tableObserved) {
 		action(signal).catch((error) => {
 			if (signal.aborted) return;
 			const retry = element("button", "Load chart again");
-			retry.onclick = () => run(reload);
+			retry.onclick = () => run(action);
 			status.replaceChildren(error.message, " ", retry);
 		});
 	}
@@ -209,21 +209,21 @@ function groupedChart(parent, spec, url, tableObserved) {
 		if (page.rows.length) await points(signal);
 		else status.textContent = "No matching chart series.";
 	}
+	const turn = (index) => run((signal) => catalog(signal, index));
 	form.onsubmit = (event) => {
 		event.preventDefault();
 		term = search.value;
 		pages = [null];
-		run((signal) => catalog(signal, 0));
+		turn(0);
 	};
 	select.onchange = () => run(points);
-	const first = (signal) => catalog(signal, 0);
-	previous.onclick = () => run((signal) => catalog(signal, current - 1), first);
+	previous.onclick = () => turn(current - 1);
 	next.onclick = () => {
 		pages[current + 1] = more;
-		run((signal) => catalog(signal, current + 1), first);
+		turn(current + 1);
 	};
 	previous.hidden = next.hidden = true;
-	run(first);
+	turn(0);
 }
 
 async function load(section) {

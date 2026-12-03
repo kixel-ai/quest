@@ -151,9 +151,8 @@ export function dashboard(db: Connection, verify: (request: Request) => Promise<
 			};
 			// A refresh may swap any one source while the panel is reading. Only use rows bracketed by the
 			// same marker in each source table. Refresh status may lag its table swap.
-			const { sql, limit, offset, chart, marker } = query;
-			const read = () =>
-				json<unknown[]>(`${sql} LIMIT ${limit + 1}${offset ? " OFFSET " + offset : ""}`, "JSONCompact");
+			const { sql, limit, chart, marker } = query;
+			const read = () => json<unknown[]>(`${sql} LIMIT ${limit + 1}`, "JSONCompact");
 			let before = await refresh();
 			let result;
 			let after;
