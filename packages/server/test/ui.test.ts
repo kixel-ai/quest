@@ -313,6 +313,83 @@ test("panels agree with a seeded cross-repository fix, a partial review, and que
 	expect((await data("quests", "?repo=%27%20OR%201%3D1")).rows).toEqual([]);
 });
 
+test("lifetime prices preserve partial PR, quest, model and reviewer shares", async () => {
+	const repository = "cost/lifetime";
+	const quest = "quest/m0/original.md";
+	const fallback = "quest/m0/unmatched.md";
+	const model = "partially-priced";
+	await insert(db, "pulls", [pull({ repository, number: 1, quest }), pull({ repository, number: 2 })]);
+	await insert(db, "sessions", [
+		session({ repository, session: "original", pulls: [1], cost: 4 }),
+		session({
+			repository,
+			session: "partial",
+			harness: "codex",
+			model,
+			pulls: [2, 3],
+			quest: fallback,
+			cost: 6,
+			complete: false,
+		}),
+	]);
+	await insert(
+		db,
+		"breakages",
+		[1, 4].map((culprit) => breakage({ repository, culprit, fix_repository: repository, fix: 2 })),
+	);
+	await insert(db, "review_rounds", [
+		round({ repository, number: 2, session: "partial", model, findings: 1 }),
+		round({ repository, number: 3, session: "partial", model }),
+		round({ repository, number: 3, session: "missing", model }),
+	]);
+	await insert(db, "finding_outcomes", [
+		{ repository, number: 2, harness: "codex", session: "partial", round: 1, finding: 1, outcome: "fixed" },
+	]);
+	await refresh(db);
+	const filter = "?repo=" + encodeURIComponent(repository);
+	const prs = (await data("prCost", filter)).rows;
+	const quests = (await data("questCost", filter)).rows;
+	const original = {
+		spend_usd: 4,
+		spend_usd_complete: true,
+		fix_usd: 1.5,
+		fix_usd_complete: false,
+		total_usd: 5.5,
+		total_usd_complete: false,
+	};
+	expect(prs.find((r) => r.number === 1)).toMatchObject(original);
+	expect(quests.find((r) => r.quest === quest)).toMatchObject(original);
+	expect(prs.find((r) => r.number === 2)).toMatchObject({
+		spend_usd: 3,
+		spend_usd_complete: false,
+		fix_usd: 0,
+		fix_usd_complete: true,
+	});
+	expect(quests.find((r) => r.quest === fallback)).toMatchObject({
+		spend_usd: 6,
+		spend_usd_complete: false,
+		total_usd_complete: false,
+	});
+	expect((await data("models")).rows.find((r) => r.model === model)).toMatchObject({
+		spend_usd: 6,
+		spend_usd_complete: false,
+	});
+	const reviews = (await data("reviewers", filter)).rows;
+	expect(reviews.find((r) => r.size === "M")).toMatchObject({
+		spend_usd: 6,
+		spend_usd_complete: false,
+		per_pr_usd: 3,
+		per_pr_usd_complete: false,
+		per_fix_usd: 6,
+		per_fix_usd_complete: false,
+	});
+	expect(reviews.find((r) => r.size === null)).toMatchObject({
+		spend_usd: 0,
+		spend_usd_complete: false,
+		per_fix_usd: null,
+	});
+});
+
 test("a panel returns its whole result up to a bound, with the whole filtered query available for drill-down", async () => {
 	const repository = "example/paged";
 	const now = Date.now();

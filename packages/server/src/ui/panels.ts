@@ -146,7 +146,7 @@ export const panels: Record<(typeof pages)[keyof typeof pages]["panels"][number]
 		title: "Model quality and cost",
 		description: "Lifetime across repositories. Escape rates use PRs that have had seven days to mature.",
 		sources: ["ui_models"],
-		sql: () => `SELECT size, role, model, effort, sessions, spend_usd, reviewed_pulls, rounds_per_pull,
+		sql: () => `SELECT size, role, model, effort, sessions, spend_usd, spend_usd_complete, reviewed_pulls, rounds_per_pull,
 			first_round_findings_per_pull, merged_7d, escaped_7d, escape_pct
 			FROM ui_models WHERE observed_ms = 0 ORDER BY spend_usd DESC, size, role, model, effort`,
 	},
@@ -160,15 +160,19 @@ export const panels: Record<(typeof pages)[keyof typeof pages]["panels"][number]
 		}) => `SELECT size, harness, model, effort, seat, sum(pr_count) AS prs, sum(finding_count) AS findings,
 			sum(fixed) AS fixed_findings, 100 * fixed_findings / nullIf(sum(settled), 0) AS fixed_pct,
 			100 * sum(refuted) / nullIf(sum(settled), 0) AS refuted_pct,
-			if(sum(unknown_sessions) > 0, NULL, sum(cost)) AS spend_usd, spend_usd / prs AS per_pr_usd,
-			spend_usd / nullIf(fixed_findings, 0) AS per_fix_usd
+			sum(cost) AS spend_usd, spend_usd / prs AS per_pr_usd,
+			spend_usd / nullIf(fixed_findings, 0) AS per_fix_usd,
+			(sum(incomplete_rounds) = 0)::Bool AS spend_usd_complete,
+			spend_usd_complete AS per_pr_usd_complete, spend_usd_complete AS per_fix_usd_complete
 			FROM ui_reviewers WHERE observed_ms = 0${repo} GROUP BY size, harness, model, effort, seat
 			ORDER BY size, harness, model, effort, seat`,
 	},
 	questCost: {
 		title: "Lifetime cost per quest",
 		sources: ["ui_quest_cost"],
-		sql: ({ repo }) => `SELECT repository, quest, spend_usd, fix_usd, total_usd FROM ui_quest_cost
+		sql: ({
+			repo,
+		}) => `SELECT repository, quest, spend_usd, spend_usd_complete, fix_usd, fix_usd_complete, total_usd, total_usd_complete FROM ui_quest_cost
 			WHERE observed_ms = 0${repo} ORDER BY total_usd DESC, repository, quest`,
 	},
 	prCost: {
@@ -176,7 +180,7 @@ export const panels: Record<(typeof pages)[keyof typeof pages]["panels"][number]
 		sources: ["ui_pr_cost"],
 		sql: ({
 			repo,
-		}) => `SELECT repository, number, title, quest, spend_usd, fix_usd, total_usd, pr_url FROM ui_pr_cost
+		}) => `SELECT repository, number, title, quest, spend_usd, spend_usd_complete, fix_usd, fix_usd_complete, total_usd, total_usd_complete, pr_url FROM ui_pr_cost
 			WHERE observed_ms = 0${repo} ORDER BY total_usd DESC, repository, number`,
 	},
 	escapes: {
@@ -190,7 +194,7 @@ export const panels: Record<(typeof pages)[keyof typeof pages]["panels"][number]
 	culprits: {
 		title: "Culprit rates",
 		description:
-			"Of PRs landed in the window, the share named by a breakage to date, grouped by observed writer model (implementing or iterating) and the landed head’s review tier. A PR can have several writers.",
+			"Of PRs landed in the window, the share named by a breakage to date, grouped by observed writer model (implementing or iterating) and the landed headâ€™s review tier. A PR can have several writers.",
 		sources: ["ui_culprits"],
 		sql: ({
 			window,

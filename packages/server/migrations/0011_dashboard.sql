@@ -8,13 +8,124 @@
 -- PRs that landed: merged on GitHub, or closed by the merge queue after it pushed the tested commit to the base itself
 -- (as for a fork branch it cannot push), which GitHub reports as closed rather than merged.
 CREATE OR REPLACE VIEW v_landed AS
-SELECT repository, number, title, quest, head_sha, body,
-	assumeNotNull(if(state = 'merged', merged_at, closed_at)) AS landed_at
-FROM pulls FINAL
-WHERE (state = 'merged' AND merged_at IS NOT NULL)
-	OR (state = 'closed' AND closed_at IS NOT NULL
-		AND (repository, base, number, head_sha) IN (SELECT repository, base, number, candidate FROM queue_landings FINAL))
-COMMENT 'Landed PRs, merged or closed by the merge queue after landing, with when they landed';
+SELECT repository, number, title, quest, head_sha, body, assumeNotNull(merged_at) AS landed_at
+FROM pulls FINAL WHERE state = 'merged' AND merged_at IS NOT NULL
+UNION ALL
+SELECT p.repository, p.number, p.title, p.quest, p.head_sha, p.body, q.at AS landed_at
+FROM pulls AS p FINAL INNER JOIN queue_landings AS q FINAL
+	ON (p.repository, p.base, p.number, p.head_sha) = (q.repository, q.base, q.number, q.candidate)
+WHERE p.state = 'closed'
+COMMENT 'Landed PRs and their GitHub merge or trusted queue landing time';
+
+-- A session total is a lower bound when either the session or any recorded model part lacks a price.
+CREATE OR REPLACE VIEW v_priced_sessions AS
+SELECT *, (complete AND arrayAll(m -> tupleElement(m, 'complete'), models))::Bool AS cost_complete
+FROM v_sessions
+COMMENT 'Session telemetry with the completeness of its recorded price';
+
+-- Each session's share of cost on each PR it worked on: its cost split equally over its PRs.
+CREATE OR REPLACE VIEW v_session_pulls AS
+SELECT
+	harness, session, repository, arrayJoin(pulls) AS number, cost / length(pulls) AS cost, cost_complete,
+	role, size, model, effort, arm, cohort, start, end, host
+FROM v_priced_sessions
+WHERE notEmpty(pulls)
+COMMENT 'One row per (session, PR), cost = the session''s share on that PR';
+
+-- Each PR's agent spend by role, and the spend of the later fixes naming it as their culprit, a fix's spend split
+-- equally over the culprits it names (in any repository).
+CREATE OR REPLACE VIEW v_pr_cost AS
+WITH spend AS (
+	SELECT repository, number, count() AS sessions, sum(cost) AS spent, countIf(NOT cost_complete) AS incomplete,
+		sumIf(cost, role IN ('planning', 'implementing')) AS writing_cost,
+		sumIf(cost, role IN ('reviewing', 'classifying')) AS review_cost,
+		sumIf(cost, role = 'iterating') AS iterate_cost,
+		sumIf(cost, role NOT IN ('planning', 'implementing', 'reviewing', 'classifying', 'iterating')) AS other_cost
+	FROM v_session_pulls
+	GROUP BY repository, number
+),
+-- Distinct culprit-fix pairs: one fix closing several incidents of a culprit counts once.
+named AS (
+	SELECT repository, culprit, fix_repository, fix, count() OVER (PARTITION BY fix_repository, fix) AS culprits
+	FROM (SELECT DISTINCT repository, culprit, fix_repository, fix FROM breakages FINAL WHERE fix != 0 AND culprit != 0)
+),
+fixes AS (
+	SELECT n.repository AS repository, n.culprit AS number, count() AS fixes, sum(s.spent / n.culprits) AS fix_cost,
+		countIf(s.incomplete > 0) AS incomplete_fixes
+	FROM named AS n
+	LEFT JOIN spend AS s ON s.repository = n.fix_repository AND s.number = n.fix
+	GROUP BY repository, number
+),
+keys AS (
+	SELECT DISTINCT repository, number FROM (SELECT repository, number FROM spend UNION ALL SELECT repository, number FROM fixes)
+)
+SELECT
+	k.repository AS repository, k.number AS number, nullIf(p.title, '') AS title, nullIf(p.state, '') AS state,
+	p.merged_at AS merged_at, p.quest AS quest, p.size AS size,
+	s.sessions AS sessions, s.spent AS cost, s.writing_cost AS writing_cost, s.review_cost AS review_cost,
+	s.iterate_cost AS iterate_cost, s.other_cost AS other_cost,
+	f.fixes AS fixes, f.fix_cost AS fix_cost, s.spent + f.fix_cost AS total_cost,
+	(s.incomplete = 0)::Bool AS cost_complete, (f.incomplete_fixes = 0)::Bool AS fix_cost_complete,
+	(cost_complete AND fix_cost_complete)::Bool AS total_cost_complete
+FROM keys AS k
+LEFT JOIN spend AS s ON s.repository = k.repository AND s.number = k.number
+LEFT JOIN fixes AS f ON f.repository = k.repository AND f.number = k.number
+LEFT JOIN pulls AS p FINAL ON p.repository = k.repository AND p.number = k.number
+COMMENT 'Per-PR spend by role plus follow-up fix spend (## Caused by), total_cost = cost + fix_cost';
+
+CREATE OR REPLACE VIEW v_model_cells AS
+WITH
+	rounds AS (
+		SELECT repository, number,
+			uniqExactIf((harness, session, round), seat != 'shadow') AS rounds,
+			sumIf(findings, round = 1 AND seat != 'shadow') AS first_round_findings
+		FROM review_rounds FINAL
+		GROUP BY repository, number
+	),
+	reviewed AS (
+		SELECT DISTINCT repository, number FROM review_runs FINAL
+	),
+	mature AS (
+		SELECT repository, number, landed_at FROM v_landed WHERE landed_at <= now64(3) - INTERVAL 7 DAY
+	),
+	escaped AS (
+		SELECT DISTINCT b.repository AS repository, b.culprit AS number FROM breakages AS b FINAL
+		INNER JOIN mature AS l ON l.repository = b.repository AND l.number = b.culprit
+		WHERE b.at BETWEEN l.landed_at AND l.landed_at + INTERVAL 7 DAY
+	),
+	cells AS (
+		SELECT size, role, model, effort, count() AS sessions, sum(cost) AS cost, min(cost_complete) AS cost_complete
+		FROM v_priced_sessions
+		WHERE model IS NOT NULL
+		GROUP BY size, role, model, effort
+	),
+	worked AS (
+		SELECT DISTINCT size, role, model, effort, repository, number
+		FROM v_session_pulls
+		WHERE model IS NOT NULL
+	),
+	per_pull AS (
+		SELECT w.size AS size, w.role AS role, w.model AS model, w.effort AS effort, count() AS pulls,
+			countIf((w.repository, w.number) IN reviewed) AS reviewed_pulls,
+			if(reviewed_pulls = 0, NULL, avgIf(ifNull(r.rounds, 0), (w.repository, w.number) IN reviewed)) AS rounds_per_pull,
+			if(reviewed_pulls = 0, NULL, avgIf(ifNull(r.first_round_findings, 0), (w.repository, w.number) IN reviewed))
+				AS first_round_findings_per_pull,
+			countIf((w.repository, w.number) IN (SELECT repository, number FROM mature)) AS merged_7d,
+			countIf((w.repository, w.number) IN escaped) AS escaped_7d
+		FROM worked AS w
+		LEFT JOIN rounds AS r ON r.repository = w.repository AND r.number = w.number
+		GROUP BY size, role, model, effort
+	)
+SELECT
+	c.size AS size, c.role AS role, c.model AS model, c.effort AS effort, c.sessions AS sessions, c.cost AS cost,
+	c.cost_complete AS cost_complete, c.cost / c.sessions AS cost_per_session, c.cost_complete AS cost_per_session_complete,
+	p.pulls AS pulls, p.reviewed_pulls AS reviewed_pulls, p.rounds_per_pull AS rounds_per_pull,
+	p.first_round_findings_per_pull AS first_round_findings_per_pull, p.merged_7d AS merged_7d,
+	p.escaped_7d AS escaped_7d, if(p.merged_7d = 0, NULL, p.escaped_7d / p.merged_7d) AS escaped_rate_7d
+FROM cells AS c
+LEFT JOIN per_pull AS p
+	ON p.size = c.size AND p.role = c.role AND p.model = c.model AND p.effort = c.effort
+COMMENT 'Cost, review rounds and first-round findings per reviewed PR, and 7-day escaped-bug rate from trusted landing by (size, role, model, effort)';
 
 -- Session spend per window, day, and every spend dimension. A session's model and effort spend come from its recorded
 -- per-model costs, and any cost they leave unexplained counts under an unknown model. Each part keeps whether its cost
@@ -34,13 +145,13 @@ FROM (
 		arraySum(m -> tupleElement(m, 'cost'), models) AS recorded, if(recorded > cost, cost / recorded, 1) AS scale
 	SELECT harness, session, start, repository, role, host,
 		notEmpty(pulls) OR notEmpty(ifNull(quest, '')) AS attributed,
-		complete AND priced_models AS exact,
+		cost_complete AS exact,
 		arrayConcat(
 			arrayMap(m -> (tupleElement(m, 'model'), tupleElement(m, 'effort'), tupleElement(m, 'cost') * scale,
 				tupleElement(m, 'complete')), models),
 			[(NULL, NULL, greatest(0, cost - recorded), complete OR NOT priced_models)]
 		) AS parts
-	FROM v_sessions
+	FROM v_priced_sessions
 )
 ARRAY JOIN parts AS part, arrayEnumerate(parts) AS i
 ARRAY JOIN [1, 7, 30] AS days
@@ -248,7 +359,7 @@ CREATE MATERIALIZED VIEW IF NOT EXISTS ui_models
 REFRESH EVERY 1 MINUTE
 ENGINE = MergeTree ORDER BY (observed_ms)
 AS WITH toUnixTimestamp64Milli(now64(3)) AS stamp
-SELECT 0::Int64 AS observed_ms, size, role, model, effort, sessions, cost AS spend_usd, reviewed_pulls, rounds_per_pull,
+SELECT 0::Int64 AS observed_ms, size, role, model, effort, sessions, cost AS spend_usd, cost_complete AS spend_usd_complete, reviewed_pulls, rounds_per_pull,
 	first_round_findings_per_pull, merged_7d, escaped_7d, 100 * escaped_rate_7d AS escape_pct
 FROM v_model_cells
 ORDER BY observed_ms WITH FILL FROM stamp TO stamp + 1
@@ -267,10 +378,10 @@ AS WITH toUnixTimestamp64Milli(now64(3)) AS stamp, by_round AS (
 )
 SELECT 0::Int64 AS observed_ms, r.repository AS repository, s.size AS size, r.harness AS harness, r.model AS model, r.effort AS effort,
 	r.seat AS seat, uniqExact(r.number) AS pr_count, sum(r.findings) AS finding_count, sum(o.fixed) AS fixed,
-	sum(o.refuted) AS refuted, sum(o.settled) AS settled, countIf(s.session = '') AS unknown_sessions,
+	sum(o.refuted) AS refuted, sum(o.settled) AS settled, countIf(s.session = '' OR NOT s.cost_complete) AS incomplete_rounds,
 	sum(s.cost / r.session_rounds) AS cost
 FROM rounds AS r LEFT JOIN by_round AS o USING (repository, number, harness, session, round)
-LEFT JOIN v_sessions AS s ON s.harness = r.harness AND s.session = r.session
+LEFT JOIN v_priced_sessions AS s ON s.harness = r.harness AND s.session = r.session
 GROUP BY repository, size, harness, model, effort, seat
 ORDER BY observed_ms WITH FILL FROM stamp TO stamp + 1
 COMMENT 'Dashboard: lifetime reviewer rounds, findings, outcomes, and cost per repository and seat';
@@ -280,12 +391,15 @@ CREATE MATERIALIZED VIEW IF NOT EXISTS ui_quest_cost
 REFRESH EVERY 1 MINUTE
 ENGINE = MergeTree ORDER BY (observed_ms, repository)
 AS WITH toUnixTimestamp64Milli(now64(3)) AS stamp
-SELECT 0::Int64 AS observed_ms, repository, quest, sum(direct) AS spend_usd, sum(followup) AS fix_usd, spend_usd + fix_usd AS total_usd
+SELECT 0::Int64 AS observed_ms, repository, quest, sum(direct) AS spend_usd, sum(followup) AS fix_usd, spend_usd + fix_usd AS total_usd,
+	min(direct_complete) AS spend_usd_complete, min(followup_complete) AS fix_usd_complete,
+	(spend_usd_complete AND fix_usd_complete)::Bool AS total_usd_complete
 FROM (
-	SELECT repository, assumeNotNull(quest) AS quest, cost AS direct, fix_cost AS followup FROM v_pr_cost WHERE notEmpty(quest)
+	SELECT repository, assumeNotNull(quest) AS quest, cost AS direct, fix_cost AS followup,
+		cost_complete AS direct_complete, fix_cost_complete AS followup_complete FROM v_pr_cost WHERE notEmpty(quest)
 	-- Keep a session's own quest for shares whose PR has no quest, including a missing PR or no PRs.
-	UNION ALL SELECT repository, assumeNotNull(quest), cost / greatest(length(pulls), 1), 0
-	FROM v_sessions LEFT ARRAY JOIN pulls AS number
+	UNION ALL SELECT repository, assumeNotNull(quest), cost / greatest(length(pulls), 1), 0, cost_complete, true
+	FROM v_priced_sessions LEFT ARRAY JOIN pulls AS number
 	WHERE notEmpty(quest) AND (repository, number) NOT IN (SELECT repository, number FROM pulls FINAL WHERE notEmpty(quest))
 )
 GROUP BY repository, quest
@@ -298,6 +412,7 @@ REFRESH EVERY 1 MINUTE
 ENGINE = MergeTree ORDER BY (observed_ms, repository, number)
 AS WITH toUnixTimestamp64Milli(now64(3)) AS stamp
 SELECT 0::Int64 AS observed_ms, repository, number, title, quest, cost AS spend_usd, fix_cost AS fix_usd, total_cost AS total_usd,
+	cost_complete AS spend_usd_complete, fix_cost_complete AS fix_usd_complete, total_cost_complete AS total_usd_complete,
 	concat('https://github.com/', repository, '/pull/', toString(number)) AS pr_url
 FROM v_pr_cost
 ORDER BY observed_ms WITH FILL FROM stamp TO stamp + 1

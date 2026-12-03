@@ -8,15 +8,12 @@ const label = (key) => key.replaceAll("_", " ");
 const number = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
 const currency = new Intl.NumberFormat(undefined, { style: "currency", currency: "USD", maximumFractionDigits: 3 });
 
-// A row with incomplete sessions or costs holds lower bounds on spend.
 function display(key, value, row = {}) {
 	if (value == null || value === "") return "N/A";
-	if (key.endsWith("_usd"))
-		return (
-			(Object.keys(row).some((name) => name.startsWith("incomplete_") && Number(row[name]) > 0)
-				? "at least "
-				: "") + currency.format(Number(value))
-		);
+	if (key.endsWith("_usd")) {
+		const complete = row[key + "_complete"] ?? !(row.incomplete_sessions > 0 || row.incomplete_costs > 0);
+		return (complete ? "" : "at least ") + currency.format(Number(value));
+	}
 	if (key.endsWith("_pct")) return number.format(Number(value)) + "%";
 	return typeof value === "number" ? number.format(value) : String(value);
 }
@@ -42,7 +39,7 @@ function table(rows) {
 	const wrap = element("div");
 	wrap.className = "scroll";
 	const table = element("table");
-	const keys = Object.keys(rows[0]);
+	const keys = Object.keys(rows[0]).filter((key) => !key.endsWith("_usd_complete"));
 	const head = table.createTHead().insertRow();
 	for (const key of keys) head.append(element("th", label(key)));
 	const body = table.createTBody();
