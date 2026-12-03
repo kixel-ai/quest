@@ -13,6 +13,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { QUOTA_AGE, QUOTA_REQUEST_LIMIT } from "@kixel-ai/quest-core/core";
 import { uncharged } from "@kixel-ai/quest-core/github/client";
+import { points } from "@kixel-ai/quest-core/github/points";
 
 export const REQUEST_HOUR = 3_600_000;
 
@@ -82,12 +83,16 @@ export function requestRoute(input: string | URL | Request, init?: RequestInit):
 }
 
 /**
- * What an answer cost: its status and the rate limit GitHub charged it to, such as `200 core`, ending ` refused` when
- * GitHub refused it for that spent limit. A 304 and a refusal cost nothing, and an answer without the header names none.
+ * What an answer cost: its status and the rate limit GitHub charged it to, such as `200 core`, then a GraphQL query's
+ * points by GitHub's formula, as `200 graphql 3`, or ` refused` when GitHub refused it for that spent limit. A 304 and a
+ * refusal cost nothing, and an answer without the header names no limit.
  */
-async function charge(response: Response): Promise<string> {
-	const charged = `${response.status} ${response.headers.get("x-ratelimit-resource") ?? "-"}`;
-	return response.status !== 304 && (await uncharged(response)) ? `${charged} refused` : charged;
+async function charge(response: Response, cost: number | undefined): Promise<string> {
+	const resource = response.headers.get("x-ratelimit-resource") ?? "-";
+	const charged = `${response.status} ${resource}`;
+	if (response.status === 304) return charged;
+	if (await uncharged(response)) return `${charged} refused`;
+	return resource === "graphql" && cost !== undefined ? `${charged} ${cost}` : charged;
 }
 
 /**
@@ -138,6 +143,18 @@ export function countGitHubRequests(
 			failed(error);
 		}
 		const route = `${command}\t${requestRoute(input, init)}`;
+		let cost: number | undefined;
+		if (
+			routes !== undefined &&
+			typeof init?.body === "string" &&
+			new URL(input instanceof Request ? input.url : input).pathname === "/graphql"
+		) {
+			try {
+				cost = points(init.body);
+			} catch (error) {
+				failed(error);
+			}
+		}
 		const answered = fetch(input, init);
 		if (routes === undefined) return answered;
 		const file = routes;
@@ -150,7 +167,7 @@ export function countGitHubRequests(
 		};
 		return answered.then(
 			async (response) => {
-				record(await charge(response));
+				record(await charge(response, cost));
 				return response;
 			},
 			(error: unknown) => {

@@ -198,7 +198,7 @@ test("each attempt records the command that made it, its route without IDs, and 
 	expect(readFileSync(hour, "utf8")).toBe(".........");
 	expect(readFileSync(`${hour}.routes`, "utf8")).toBe(
 		"pr view\tGET /repos/kixel-ai/quest/commits/:sha/check-runs\t304 core\n" +
-			"wait\tPOST /graphql repository.pullRequest\t200 graphql\n" +
+			"wait\tPOST /graphql repository.pullRequest\t200 graphql 1\n" +
 			"wait\tPOST /repos/kixel-ai/quest/issues/:n/labels\t403 core\n" +
 			"wait\tPOST /repos/kixel-ai/quest/issues/:n/labels\t403 core refused\n" +
 			"wait\tPOST /graphql Hold\t200 graphql refused\n" +
