@@ -490,14 +490,27 @@ test("v_model_cells reports a cell's spend, review rounds, first-round findings,
 		session({ repository, session: "2", pulls: [2], cost: 3, model, size: "S", effort: "low" }),
 		session({ repository, session: "3", pulls: [3], cost: 2, model, size: "S", effort: "low" }),
 		// Not reviewed yet: neither a round nor a zero in the per-PR means.
-		session({ repository, session: "4", pulls: [4], cost: 2, model, size: "S", effort: "low" }),
+		session({ repository, session: "4", pulls: [4, 5], cost: 2, model, size: "S", effort: "low" }),
 	]);
 	await insert(db, "pulls", [
 		pull({ repository, number: 1, state: "merged", merged_at: iso(now - 20 * DAY) }),
 		pull({ repository, number: 2, state: "merged", merged_at: iso(now - 20 * DAY) }),
 		// Merged too recently to count toward the rate.
 		pull({ repository, number: 3, state: "merged", merged_at: iso(now - DAY) }),
+		// Closed recently, but only the first head actually landed eight days ago.
+		...[4, 5].map((number) => pull({ repository, number, state: "closed", closed_at: iso(now - DAY) })),
 	]);
+	await insert(
+		db,
+		"queue_landings",
+		[4, 5].map((number) => ({
+			repository,
+			number,
+			base: "main",
+			candidate: sha(number === 4 ? 1 : 9),
+			at: iso(now - 8 * DAY),
+		})),
+	);
 	await insert(db, "review_rounds", [
 		round({ repository, number: 1, session: "a", round: 1, findings: 2 }),
 		round({ repository, number: 1, session: "a", round: 2, findings: 0 }),
@@ -516,6 +529,7 @@ test("v_model_cells reports a cell's spend, review rounds, first-round findings,
 		breakage({ repository, culprit: 2, culprit_merged: iso(now - 20 * DAY), fix: 11, at: iso(now - 5 * DAY) }),
 		// Found before it merged, by a fix opened while it was still open: no escape either.
 		breakage({ repository, culprit: 2, culprit_merged: iso(now - 20 * DAY), fix: 12, at: iso(now - 21 * DAY) }),
+		breakage({ repository, culprit: 4, culprit_merged: null, fix: 13, at: iso(now - DAY) }),
 	]);
 	expect(
 		await read(
@@ -529,13 +543,13 @@ test("v_model_cells reports a cell's spend, review rounds, first-round findings,
 			sessions: 4,
 			cost: 8,
 			cost_per_session: 2,
-			pulls: 4,
+			pulls: 5,
 			reviewed_pulls: 3,
 			rounds_per_pull: 1,
 			first_round_findings_per_pull: 2 / 3,
-			merged_7d: 2,
-			escaped_7d: 1,
-			escaped_rate_7d: 0.5,
+			merged_7d: 3,
+			escaped_7d: 2,
+			escaped_rate_7d: 2 / 3,
 		},
 	]);
 });

@@ -273,7 +273,7 @@ test("unblocked ranks a quest whose path draws the writer skip with Sol first an
 	});
 });
 
-test("models ranks a size's writers, or the one entry that runs a PR's writer", () => {
+test("models ranks a size's writers, or the entry a PR's writer arm runs", () => {
 	const tree = Tree.baseline();
 	expect(tree.run("models", "XS")).toEqual({
 		code: 0,
@@ -284,20 +284,6 @@ test("models ranks a size's writers, or the one entry that runs a PR's writer", 
 		{ harness: "claude", model: "claude-opus-5-5", effort: "xhigh" },
 		{ harness: "codex", model: "gpt-6.2-sol", effort: "xhigh" },
 	]);
-	const writer = (size: string, model: string) => tree.run("models", size, "--writer", model).stdout;
-	expect(writer("M", "claude-opus-5-5")).toBe("claude\tclaude-opus-5-5\thigh\n");
-	// A writer its size does not list runs at the nearest size that lists it.
-	expect(writer("XS", "claude-opus-5-5")).toBe("claude\tclaude-opus-5-5\tmedium\n");
-	expect(writer("L", "claude-sonnet-5-5")).toBe("claude\tclaude-sonnet-5-5\thigh\n");
-	expect(writer("XL", "claude-opus-5-5")).toBe("claude\tclaude-opus-5-5\txhigh\n");
-	// A PR Sol wrote iterates on Sol.
-	expect(writer("S", "gpt-6.2-sol")).toBe("codex\tgpt-6.2-sol\thigh\n");
-	// No list writes Astra, so an iterate on a PR it wrote takes its size's first entry instead.
-	for (const model of ["unknown", "gpt-6.2-astra"]) {
-		const unknown = tree.run("models", "S", "--writer", model);
-		expect(unknown.code).toBe(2);
-		expect(unknown.stderr).toContain(`no write list names ${model}`);
-	}
 	expect(tree.run("models", "XXL").code).toBe(2);
 	const arm = (size: string, name: string, cohort = "m-writer-effort") =>
 		tree.run("models", size, "--arm", name, "--cohort", cohort);
@@ -314,12 +300,6 @@ test("models ranks a size's writers, or the one entry that runs a PR's writer", 
 		stderr: expect.stringContaining("together"),
 	});
 	expect(arm("S", "C").code).toBe(2);
-	expect(
-		tree.run("models", "S", "--arm", "A", "--cohort", "advisor-2026-11", "--writer", "claude-opus-5-5"),
-	).toMatchObject({
-		code: 2,
-		stderr: expect.stringContaining("give --writer or --arm, not both"),
-	});
 });
 
 test("unblocked leaves unarmed sizes out of a running cohort, while keeping the 25% writer skip", () => {
