@@ -6,6 +6,7 @@ import { describe, expect, test } from "bun:test";
 
 import {
 	type Entry,
+	claudeSkill,
 	claudeText,
 	messageLines,
 	messages,
@@ -331,6 +332,21 @@ const skillTurn = (timestamp: string, dir: string) => ({
 	message: { role: "user", content: [{ type: "text", text: `Base directory for this skill: ${dir}\n\n# Body` }] },
 });
 
+describe("claudeSkill", () => {
+	test("names the skill whatever separators, trailing separators, or host the directory came from", () => {
+		const named = (dir: string) => claudeSkill(skillTurn("2026-11-06T09:00:00Z", dir));
+		expect(named("/home/me/.claude/skills/quest-run")).toBe("quest-run");
+		expect(named("C:\\Users\\me\\.claude\\skills\\quest-run")).toBe("quest-run");
+		expect(named("C:\\Users\\me\\.claude\\skills\\quest-run\\")).toBe("quest-run");
+		expect(named("C:/Users/me/.claude/skills\\quest-run//")).toBe("quest-run");
+		expect(named("\\\\host\\share\\my skills\\quest-run")).toBe("quest-run");
+		expect(named("quest-run")).toBe("quest-run");
+		expect(named("/")).toBeNull();
+		expect(named("\\")).toBeNull();
+		expect(named("")).toBeNull();
+	});
+});
+
 describe("readClaudeMessages", () => {
 	test("reads answers with the recommended options and the skill the session last ran, in every session", () => {
 		const path = join(tempDir(), `${SESSION}.jsonl`);
@@ -339,7 +355,7 @@ describe("readClaudeMessages", () => {
 			lines(
 				claudeAnswer("2026-10-30T10:00:00Z", { "Which color?": "Blue" }),
 				turn("2026-11-06T09:00:00Z", "<command-name>/quest-plan</command-name><command-args>x</command-args>"),
-				skillTurn("2026-11-06T09:00:01Z", "/my repo/.claude/skills/quest-plan"),
+				skillTurn("2026-11-06T09:00:01Z", "C:\\my repo\\.claude\\skills\\quest-plan"),
 				claudeAnswer("2026-11-06T09:01:00Z", {
 					"Which color?": "Red (Recommended)",
 					"Which sizes?": ["S", "M"],

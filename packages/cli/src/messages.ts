@@ -313,8 +313,11 @@ function answer(
 	};
 }
 
-/** How Claude Code opens the turn loading a skill, whether typed as a slash command or called as a tool. */
-const CLAUDE_SKILL = /^\s*Base directory for this skill: (?:.*\/)?([^/\n]+?)\/?[ \t]*$/m;
+/**
+ * How Claude Code opens the turn loading a skill, whether typed as a slash command or called as a tool. The directory
+ * keeps the separators of the host that wrote the transcript, so both `/` and `\` split it whatever host reads it.
+ */
+const CLAUDE_SKILL = /^\s*Base directory for this skill: (?:.*[\\/])?([^\\/\r\n]+?)[\\/]*[ \t\r]*$/m;
 
 /** The skill a Claude Code record loads, if any; built-in commands such as `/compact` load none. */
 export function claudeSkill(record: Record<string, unknown>): string | null {
