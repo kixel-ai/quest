@@ -2189,7 +2189,8 @@ names it on an `explored` line. A branch with no PR yet draws none.
 On a PR whose author cannot push to its base (a contributor's: `quest status` prints `author <login> read`), every
 reviewer is told so, shown the PR body as data, and makes the security pass over the diff and body, reading and running nothing:
 a failure is a high finding titled `Security pass:`, so a head with none open has passed it. A review refuses before any
-reviewer runs when the forge cannot say whether the author can push; a PR's own build,
+reviewer runs when the forge cannot say whether the author can push, or when the body is over 20,000 characters, which
+no reviewer reads whole, until the author or a maintainer shortens it; a PR's own build,
 which reads no forge, tells no reviewer.
 
 A model may review its own work, in a session of its own, so the writer's model
