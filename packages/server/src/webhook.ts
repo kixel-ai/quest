@@ -169,8 +169,13 @@ export async function handleWebhook(request: Request, config: Webhook) {
 	});
 	const applied = Promise.allSettled([apply(request.headers, bytes, config)]);
 	const forwarded = await forward.catch(() => null);
-	if (forwarded === null) return text(502, "Worker forward failed");
-	if (!forwarded) return text(502, "Worker refused delivery");
+	if (!forwarded) {
+		void applied.then(([local]) => {
+			if (local.status === "rejected")
+				console.error("GitHub webhook local processing failed after a Worker forward failure", local.reason);
+		});
+		return text(502, forwarded === null ? "Worker forward failed" : "Worker refused delivery");
+	}
 	const [local] = await applied;
 	if (local.status === "rejected") throw local.reason;
 	return local.value ?? new Response(null, { status: 204 });

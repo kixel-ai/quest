@@ -1,5 +1,5 @@
 import { createHash, createHmac } from "node:crypto";
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
 import { type Connection, insert, rows } from "../src/clickhouse";
 import { DATABASE, migrate } from "../src/migrate";
 import { redeliver } from "../src/redelivery";
@@ -26,6 +26,7 @@ beforeAll(async () => {
 		hostname: "127.0.0.1",
 		async fetch(r) {
 			calls.push({ headers: r.headers, bytes: Buffer.from(await r.arrayBuffer()) });
+			if (status === 302) return Response.redirect(r.url);
 			return new Response(null, { status });
 		},
 	});
@@ -98,18 +99,30 @@ test("only authenticated bytes reach the Worker, including ignored event types; 
 	}
 });
 
-test("a Worker refusal fails the delivery while local ref processing is pending", async () => {
-	const { promise, resolve } = Promise.withResolvers<void>();
+test.each([
+	[302, "Worker forward failed"],
+	[503, "Worker refused delivery"],
+] as const)("a Worker %i fails the delivery before a late local error is logged", async (workerStatus, message) => {
+	const { promise, resolve, reject } = Promise.withResolvers<void>();
+	const error = new Error("local ref write failed");
+	const logged = spyOn(console, "error").mockImplementation(() => {});
 	refWrite = promise;
-	status = 503;
+	status = workerStatus;
 	try {
 		const response = await deliver("push", Buffer.from("{}"), "pending-ref", { signal: AbortSignal.timeout(2000) });
 		expect(response.status).toBe(502);
-		expect(await response.text()).toContain("Worker refused delivery");
+		expect(await response.text()).toContain(message);
+		reject(error);
+		await new Promise<void>((done) => setImmediate(done));
+		expect(logged).toHaveBeenCalledWith(
+			"GitHub webhook local processing failed after a Worker forward failure",
+			error,
+		);
 	} finally {
 		resolve();
 		refWrite = undefined;
 		status = 204;
+		logged.mockRestore();
 	}
 });
 
