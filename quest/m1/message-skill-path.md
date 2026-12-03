@@ -8,7 +8,7 @@
 
 Decided 2026-12-03 (maintainer, /quest-run): ✅ Plan the parser fix in m1. Consumers grouping or sharing local exports need a consistent skill name (rejected: Close and normalize in every consumer).
 
-Normalize the skill at `claudeSkill`, before the value reaches exported answers. Exercise both path spellings on the same host, trailing separators, bare names, and empty or root-only paths. Verify a `quest messages --json` answer contains only the skill name. The December 2 mistake audit normalized 66 affected answers locally. The command writes to stdout.
+Normalize the skill at `claudeSkill`, before the value reaches exported answers. Exercise both path spellings on the same host, trailing separators, bare names, and empty or root-only paths. Verify a `quest messages --json` answer contains only the skill name. The December 2 mistake audit normalized 66 affected answers locally. Also verify the shared reader reports `quest-run` in transcript skills for a Windows skill directory.
 
 ## Closes
 
