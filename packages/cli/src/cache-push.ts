@@ -295,8 +295,8 @@ class Token {
 }
 
 /**
- * Picks nix-private for private or internal repositories, nix-public-release for public tags, and nix-public-ci for
- * public branches. The Worker checks admission, including branch protection on `main` and `stable`.
+ * Selects `private` for private or internal repositories. The cache Worker routes it to the owner's bucket.
+ * Public tags select `public-release` and public branches select `public-ci`.
  */
 export function targetCache(claims: { visibility: string; ref: string }): Cache {
 	if (claims.visibility !== "public") return "private";
