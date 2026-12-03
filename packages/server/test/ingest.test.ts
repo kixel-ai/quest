@@ -230,7 +230,7 @@ test("per-PR query shares session measurements and keeps historical time unknown
 		waits: null,
 	});
 	expect(await postTwice(INGEST.records.path, { records: [newer, historical], breakages: [] })).toEqual({
-		rows: { sessions: 2 },
+		rows: { sessions: 2, breakage_reports: 0 },
 	});
 	const result = await select(`SELECT number, input_tokens, active_ms, wait_ms, unknown_ms, observed_cpu_ms,
 		sessions_without_turns, sessions_without_waits, waits_by_kind_ms

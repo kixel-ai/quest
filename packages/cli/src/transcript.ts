@@ -14,9 +14,14 @@ export interface TranscriptFacts {
 	turns: Interval[];
 }
 
-const time = (record: Record<string, unknown>, path: string): number => {
+const timestamp = (record: Record<string, unknown>): number | undefined => {
 	const at = typeof record.timestamp === "string" ? Date.parse(record.timestamp) : NaN;
-	if (Number.isNaN(at)) throw new Error(`${path} has a record without a timestamp`);
+	return Number.isNaN(at) ? undefined : at;
+};
+
+const time = (record: Record<string, unknown>, path: string): number => {
+	const at = timestamp(record);
+	if (at === undefined) throw new Error(`${path} has a record without a timestamp`);
 	return at;
 };
 
@@ -47,15 +52,25 @@ function readClaude(path: string, facts: TranscriptFacts): void {
 		const ask = line.includes('"AskUserQuestion"');
 		const user = /"type"\s*:\s*"user"/.test(line);
 		const stop = line.includes('"stop_hook_summary"');
-		if (!user && !stop && !ask) return;
-		const record = parseLine(path, line, complete);
+		const prior = ask || line.includes("Base directory for this skill") || line.includes('"tool_use_id"');
+		if (!user && !stop && !prior) return;
+		const record = parseLine(
+			path,
+			line,
+			complete,
+			prior
+				? undefined
+				: () => {
+						turn = undefined;
+					},
+		);
 		if (!record) return;
 		if (
 			record.type === "system" &&
 			record.subtype === "stop_hook_summary" &&
 			record.preventedContinuation === false
 		) {
-			if (turn !== undefined) completeTurn(facts, turn, time(record, path));
+			completeTurn(facts, turn, timestamp(record));
 			turn = undefined;
 			return;
 		}
@@ -72,7 +87,7 @@ function readClaude(path: string, facts: TranscriptFacts): void {
 				turn =
 					typeof first === "string" && first.startsWith("[Request interrupted by user")
 						? undefined
-						: time(record, path);
+						: timestamp(record);
 			}
 		}
 		if (!Array.isArray(content)) return;
@@ -94,22 +109,34 @@ function readCodex(path: string, facts: TranscriptFacts): void {
 	const started = new Map<string, number>();
 	eachLine(path, (line, complete) => {
 		const call = /"call_id"\s*:\s*"([^"]+)"/.exec(line)?.[1];
-		const relevant =
-			line.includes("request_user_input") ||
-			line.includes('"task_started"') ||
-			line.includes('"task_complete"') ||
-			line.includes('"turn_aborted"') ||
-			line.includes('"skills"') ||
-			(call !== undefined && asked.has(call));
-		if (!relevant) return;
-		const record = parseLine(path, line, complete);
+		const prior =
+			line.includes("request_user_input") || line.includes('"skills"') || (call !== undefined && asked.has(call));
+		if (
+			!prior &&
+			!line.includes('"task_started"') &&
+			!line.includes('"task_complete"') &&
+			!line.includes('"turn_aborted"')
+		)
+			return;
+		const record = parseLine(
+			path,
+			line,
+			complete,
+			prior
+				? undefined
+				: () => {
+						started.clear();
+					},
+		);
 		const item = record?.payload as Record<string, unknown> | undefined;
 		if (!record || !item) return;
 		if (record.type === "event_msg" && typeof item.turn_id === "string") {
-			if (item.type === "task_started") started.set(item.turn_id, time(record, path));
-			else if (item.type === "task_complete" || item.type === "turn_aborted") {
+			if (item.type === "task_started") {
+				const start = timestamp(record);
+				if (start !== undefined) started.set(item.turn_id, start);
+			} else if (item.type === "task_complete" || item.type === "turn_aborted") {
 				const start = started.get(item.turn_id);
-				if (start !== undefined) completeTurn(facts, start, time(record, path));
+				completeTurn(facts, start, timestamp(record));
 				started.delete(item.turn_id);
 			}
 			return;
@@ -138,6 +165,6 @@ function readCodex(path: string, facts: TranscriptFacts): void {
 	});
 }
 
-function completeTurn(facts: TranscriptFacts, start: number, end: number): void {
-	if (end > start) facts.turns.push({ start, end });
+function completeTurn(facts: TranscriptFacts, start: number | undefined, end: number | undefined): void {
+	if (start !== undefined && end !== undefined && end > start) facts.turns.push({ start, end });
 }
