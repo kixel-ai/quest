@@ -369,7 +369,7 @@ if (!at("--json-schema")) {
 } else if (at("--conversation")) {
 	${REPLY}
 	// FAKE_UNREAD=reply says so in an otherwise valid reply.
-	if (fake("FAKE_UNREAD") === "reply") reply = JSON.stringify({ ...JSON.parse(reply), unread: [{ file: "diff-2.diff", reason: "rejected as a binary file" }] });
+	if (fake("FAKE_UNREAD") === "reply") reply = JSON.stringify({ ...JSON.parse(reply), unread: [{ file: path.resolve("..", "diff-2.diff"), reason: "rejected as a binary file" }] });
 	let structured;
 	try { structured = JSON.parse(reply); } catch {}
 	result({ response: reply + "\\n", structured_output: structured }, { input_tokens: 700, output_tokens: 30, cache_read_tokens: 500 });

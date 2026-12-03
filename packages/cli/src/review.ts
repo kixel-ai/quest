@@ -218,8 +218,18 @@ function filePath(path: string): string {
 	}
 }
 
-/** A diff file a reviewer was named, whose path in its reply's `unread` list leaves the head unreviewed. */
-const DIFF_FILE = /(^|\/)((change|since)\.patch|diff-\d+(\.diff|\/\d+\.diff))$/;
+/** The diff files a reviewer's turn was named, by absolute path, and the directory a relative path it gives is in. */
+export interface Named {
+	cwd: string;
+	files: string[];
+}
+
+/** The diff files `call` was named: those exported into its directory, else the checkout's `written` ones. */
+function named(call: Turn, root: string, written: string[]): Named {
+	const workspace = call.workspace;
+	if (workspace?.diffs === undefined) return { cwd: root, files: written };
+	return { cwd: workspace.cwd, files: workspace.diffs.map((file) => join(workspace.dir, file)) };
+}
 
 /** What a resumed agy turn is told after its last one ended on a denied action. */
 const DENIED_AGAIN =
@@ -2380,11 +2390,12 @@ function grokDeny(dir: string, env: NodeJS.ProcessEnv): string[] {
 export function grokTurn(context: Context, session: string, prompt: string, flags: string[]): Turn {
 	const dir = workspace(headList(context), context.env, "grok", `grok-${session}`);
 	let deny: string[];
+	let diffs: string[];
 	const file = join(dir, "prompt.md");
 	try {
 		// The rules first, since they refuse a host grok cannot be confined on before any export.
 		deny = grokDeny(dir, context.env);
-		exported(context, dir);
+		diffs = exported(context, dir);
 		writeFileSync(file, exportPrompt(context, dir, prompt), { mode: 0o600 });
 	} catch (error) {
 		rmSync(dir, { recursive: true, force: true });
@@ -2418,7 +2429,7 @@ export function grokTurn(context: Context, session: string, prompt: string, flag
 		],
 		stdin: "",
 		env: GROK_ENV,
-		workspace: { dir, cwd: dir },
+		workspace: { dir, cwd: dir, diffs },
 	};
 }
 
@@ -2906,7 +2917,12 @@ function failure(cli: Cli, call: Turn, model: string, reply: Reply, stderr: stri
  * The verdict in a reply, checked against `schema` so a malformed reply fails rather than reads as clean,
  * and settling each of the last round's `earlier` findings, numbered from `first`, exactly once.
  */
-export function verdict(reply: { structured?: unknown; text?: string }, earlier: number, first = 1): Verdict {
+export function verdict(
+	reply: { structured?: unknown; text?: string },
+	earlier: number,
+	first = 1,
+	given: Named = { cwd: "", files: [] },
+): Verdict {
 	const fields = record(replied(reply, "the reviewer's reply"));
 	const list = fields?.findings;
 	if (!Array.isArray(list)) throw new Error("the reviewer's reply has no findings list");
@@ -2931,7 +2947,7 @@ export function verdict(reply: { structured?: unknown; text?: string }, earlier:
 	});
 	// Only a diff file it was named leaves the head unreviewed; a note on anything else, such as a binary path inside
 	// one, does not. A reply that could not read one settles nothing, since it never read what it would settle.
-	const missed = unread.filter((entry) => DIFF_FILE.test(entry.file));
+	const missed = unread.filter((entry) => given.files.includes(resolve(given.cwd, filePath(entry.file))));
 	if (missed.length > 0)
 		return {
 			score: score as number,
@@ -5109,9 +5125,13 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 	// which the turn's prompt names; it can read nothing else.
 	const isolated = reviewer.isolated === true;
 	// Written by Git itself, since a head that adds large binaries makes a patch no string holds.
+	// The checkout's diff files this round names, which a reply's `unread` list is matched against.
+	const written: string[] = [];
+	let diffs: Named | undefined;
 	const write = (name: string, range: string) => {
 		if (isolated) return `the file named above that holds \`git diff ${range}\``;
 		const file = join(readable, name);
+		written.push(resolve(file));
 		modelDiff(root, change.empty, ["--patch", `--output=${file}`, ...range.split(" ")]);
 		return `\`${file}\``;
 	};
@@ -5159,6 +5179,7 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 		cli.failed = undefined;
 		cli.failedUsage = undefined;
 		try {
+			diffs = named(call, root, written);
 			const done = await turn(cli, call, root, context.model);
 			spend(done.session ?? session, done.usage);
 			if (reported(done.usage)) usage.push({ turn: phase, ...done.usage });
@@ -5256,7 +5277,7 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 		unread,
 		findings: all,
 		earlier: answers,
-	} = verdict(reply, earlier.length, first);
+	} = verdict(reply, earlier.length, first, diffs);
 	// Saving nothing, so the seat's next model, or this one's next session, reviews the whole range.
 	if (unread.length > 0)
 		throw new ReviewUnreadableError(

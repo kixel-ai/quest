@@ -157,15 +157,22 @@ for (const [name, as] of [
 		20_000,
 	);
 
-test("a reply names the diff files it could not read, whatever its score or what it leaves unsettled", () => {
+test("a reply names the diff files it was given that it could not read, whatever its score or what it leaves unsettled", () => {
 	const reply = { score: 0, rationale: "Could not read the diff.", recommendation: null, findings: [] };
-	const binary = { file: "/run/x/diff-1.diff", reason: "binary" };
-	expect(verdict({ structured: { ...reply, unread: [binary] } }, 0).unread).toEqual([binary]);
+	const given = { cwd: "/run/x/workspace", files: ["/run/x/diff-1.diff", "/run/x/diff-1/1.diff"] };
+	const binary = { file: "file:///run/x/diff-1/1.diff", reason: "binary" };
+	expect(verdict({ structured: { ...reply, unread: [binary] } }, 0, 1, given).unread).toEqual([binary]);
+	expect(
+		verdict({ structured: { ...reply, unread: [{ file: "../diff-1.diff", reason: "binary" }] } }, 0, 1, given)
+			.unread,
+	).toHaveLength(1);
 	// One that could not read the diff settles nothing it would have had to.
-	expect(verdict({ structured: { ...reply, unread: [binary], earlier: [] } }, 2).unread).toEqual([binary]);
-	// A note on anything but a diff file it was named reads as no gap.
-	const note = { file: "assets/logo.png", reason: "binary" };
-	expect(verdict({ structured: { ...reply, unread: [note] } }, 0).unread).toEqual([]);
+	expect(verdict({ structured: { ...reply, unread: [binary], earlier: [] } }, 2, 1, given).unread).toEqual([binary]);
+	// A note on anything but a diff file it was given, such as a guessed one or a path inside one, reads as no gap.
+	for (const file of ["/run/x/diff-2.diff", "fixtures/change.patch", "assets/logo.png"])
+		expect(verdict({ structured: { ...reply, unread: [{ file, reason: "binary" }] } }, 0, 1, given).unread).toEqual(
+			[],
+		);
 	// A completed review can still score zero.
 	expect(verdict({ structured: { ...reply, unread: [] } }, 0)).toMatchObject({ score: 0, unread: [] });
 	expect(() => verdict({ structured: reply }, 0)).toThrow("no list of the files it could not read");
