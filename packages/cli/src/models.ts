@@ -217,21 +217,6 @@ export function questWriters(doc: Doc): {
 }
 
 /**
- * The entry that runs `model` on work of `size`: its own in that size's list,
- * else its entry at the nearest size that lists it, the larger on a tie, or
- * null when no list names it.
- */
-export function writerAt(size: Size, model: string): Model | null {
-	const at = SIZES.indexOf(size);
-	const listed = SIZES.flatMap((each, index) => {
-		const entry = WRITERS[each].find((e) => e.model === model);
-		return entry ? [{ entry, distance: Math.abs(index - at), index }] : [];
-	});
-	listed.sort((a, b) => a.distance - b.distance || b.index - a.index);
-	return listed[0]?.entry ?? null;
-}
-
-/**
  * The size whose writers rank quest `doc`'s: its own, or the next while a `Maintainer:` decision or prose wait leaves
  * a decision to settle, as {@link questWriters} ranks them.
  */

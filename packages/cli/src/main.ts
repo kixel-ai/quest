@@ -93,11 +93,9 @@ import {
 	WRITERS,
 	questWriters,
 	rankedSize,
-	writerAt,
 	ADVICE,
 	type AskHarness,
 } from "./models";
-import { canonicalModel } from "./models-record";
 import {
 	ReviewInputError,
 	ReviewOutageError,
@@ -1750,20 +1748,16 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			"Print the ranked entries that write work of a size, the same for every repository unless its AGENTS.md " +
 				"names others: " +
 				SIZES.map((size) => `${size} ${WRITERS[size].map(entryText).join(", then ")}`).join("; ") +
-				". A spawn starts a quest on the first entry that can run, as quest unblocked --json lists them. " +
-				"--writer prints the one entry that runs that model on the work instead, for an iterate, which stays " +
-				"on its PR's writer: the size's own entry for the model, else its entry at the nearest size that " +
-				"lists it, the larger on a tie, so an XS iterate on an Opus PR runs Opus at S's effort. A model no " +
-				"list names is an error." +
+				". A spawn starts a quest, and an iterate continues a PR whichever model wrote it, on the first entry " +
+				"that can run, as quest unblocked --json lists them." +
 				armsText +
-				" An iterate on a PR whose first Implementer line names an arm runs the model and effort that " +
-				"line records; --arm with --cohort prints that arm's entry for the effort such a " +
+				" An iterate on a PR whose first Implementer line names an arm tries the model and effort that " +
+				"line records first; --arm with --cohort prints that arm's entry for the effort such a " +
 				"line leaves out, using the cohort's enrollment size when it enrolls only one size, " +
 				"and refuses a cohort that has ended. Prints harness, model, and effort per line, tab-separated; " +
 				"--json prints an array of {harness, model, effort} objects.",
 		)
 		.addArgument(new Argument("<size>", "The work's size").choices(SIZES))
-		.option("--writer <model>", "Print only the entry that runs this model, the PR's first Implementer")
 		.addOption(
 			new Option("--arm <arm>", "Print only this writer A/B arm's entry, the PR's first Implementer's").choices(
 				ARM_NAMES,
@@ -1771,25 +1765,19 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		)
 		.option("--cohort <cohort>", "The writer A/B cohort the PR's first Implementer line names, with --arm")
 		.option("--json", "Print a JSON array")
-		.action((size: Size, options: { writer?: string; arm?: Arm; cohort?: string; json?: boolean }) => {
+		.action((size: Size, options: { arm?: Arm; cohort?: string; json?: boolean }) => {
 			let entries = WRITERS[size];
 			if ((options.arm === undefined) !== (options.cohort === undefined))
 				throw new UsageError("give --arm and --cohort together");
 			if (options.arm !== undefined) {
-				if (options.writer !== undefined) throw new UsageError("give --writer or --arm, not both");
 				const arms = ARMS[size] ?? (activeArms.length === 1 ? activeArms[0]![1] : undefined);
-				const earlier =
-					"an iterate on a PR an earlier arm wrote runs the model and effort its Implementer line records";
+				const earlier = "an iterate on a PR an earlier arm wrote runs its size's first entry that can run";
 				if (COHORT === null || options.cohort !== COHORT) {
 					const running = COHORT === null ? "no writer A/B is running" : `the writer A/B runs ${COHORT}`;
 					throw new UsageError(`cohort ${options.cohort} has ended, ${running}; ${earlier}`);
 				}
 				if (!arms) throw new UsageError(`${size} runs no writer arms; ${earlier}`);
 				entries = [arms[options.arm]];
-			} else if (options.writer !== undefined) {
-				const entry = writerAt(size, canonicalModel(options.writer));
-				if (entry === null) throw new UsageError(`no write list names ${options.writer}`);
-				entries = [entry];
 			}
 			if (options.json) print(JSON.stringify(entries));
 			else for (const e of entries) print([e.harness, e.model, e.effort].join("\t"));

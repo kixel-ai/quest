@@ -2104,29 +2104,23 @@ first in `models`. The `m-writer-effort` cohort runs only at M, with Claude
 Opus high in arm A and medium in arm B. Outside the cohort, `arm` and
 `cohort` are `null`.
 
-A `/quest-iterate` stays on the PR's writer, the model its `## Models`
-record's first `Implementer:` line names, so the other model can always
-review it. The coordinator dispatching it sizes the work left on the PR, not
-the quest's original size, so a merge-and-record iterate on an L quest runs at
-XS, and `quest models` prints the entry to run:
+A `/quest-iterate` runs on its size's first entry that can run, whichever
+model wrote the PR, and a writer at its usage limit hands the PR to the next
+entry rather than waiting. The coordinator dispatching it sizes the work left
+on the PR, not the quest's original size, so a merge-and-record iterate on an
+L quest runs at XS, and `quest models` prints the entries to try:
 
 ```console
 $ quest models XS
 claude	claude-sonnet-5-5	high
 codex	gpt-6.2-sol	xhigh
-
-$ quest models XS --writer claude-opus-5-5
-claude	claude-opus-5-5	medium
 ```
 
-`--writer` prints the size's entry for that model, or else its entry at the
-nearest size that lists it, the larger on a tie. A model no list names, such
-as `gpt-6.2-astra`, is an error, and the coordinator then starts the iterate on its
-size's first entry that can run. An iterate on a PR whose first
-`Implementer:` line names an arm runs the model and effort that line
-records instead, even after the PR is resized; `--arm` with `--cohort`
-prints that arm's entry while its cohort runs, using the enrollment size for
-a cohort that enrolls only one size. It refuses an ended cohort.
+An iterate on a PR whose first `Implementer:` line names an arm tries the
+model and effort that line records first, even after the PR is resized;
+`--arm` with `--cohort` prints that arm's entry while its cohort runs, using
+the enrollment size for a cohort that enrolls only one size. It refuses an
+ended cohort.
 Plain output prints harness, model, and effort per line, tab-separated,
 and `--json` prints an array of `{harness, model, effort}` objects. The
 iterate records the size it was given in its `Implementer:` line, as
