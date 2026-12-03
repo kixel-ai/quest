@@ -334,7 +334,8 @@ export async function comment(
 	reason?: Reason,
 	section?: (room: number) => string,
 ): Promise<void> {
-	const content = `${attribution} land fixer: ${fixerText(text)}${log ? `\n\n<pre>${excerpt(redactTokens(log))}</pre>` : ""}`;
+	// The caller clips `text` to its own budget, keeping room for the recommendation that ends it.
+	const content = `${attribution} land fixer: ${fixerText(text, Number.POSITIVE_INFINITY)}${log ? `\n\n<pre>${excerpt(redactTokens(log))}</pre>` : ""}`;
 	await post(github, plan, entry, content, suffix, attribution, reason, section);
 }
 
@@ -636,11 +637,11 @@ export function fixerMarkdown(text: string): string {
 		.join("\n");
 }
 
-/** Contributor prose is quoted data, never GitHub markup, mentions, or issue-closing instructions. */
-export function fixerText(text: string): string {
+/** Contributor prose, cut at `max` characters, is quoted data, never GitHub markup, mentions, or issue-closing instructions. */
+export function fixerText(text: string, max = 500): string {
 	const value = redactTokens(text)
 		.replaceAll("<!--", "")
-		.slice(0, 500)
+		.slice(0, max)
 		.replaceAll("@", "[at]")
 		.replace(/\b(close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b/gi, (word) => `${word.slice(0, 2)}·${word.slice(2)}`)
 		.replaceAll("<", "&lt;")
