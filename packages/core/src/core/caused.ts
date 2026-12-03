@@ -14,7 +14,7 @@ export interface Caused {
 	culprit: number;
 	/** Null when the line names none, or one outside {@link FINDERS}. */
 	found: Finder | null;
-	/** The reviewer a `reviewer` finder names, such as `Pullfrog`, or null. */
+	/** The reviewer a `reviewer` finder names, or null. */
 	reviewer: string | null;
 	/** The incident ID the line names, if any. */
 	incident: string | null;
@@ -136,7 +136,7 @@ export function refused(body: string): string | null {
 		);
 	if (unnamed.length > 0)
 		problems.push(
-			`${subject(unnamed)} a reviewer without giving a name. Use the reviewer's name, as in "found by reviewer Pullfrog"`,
+			`${subject(unnamed)} a reviewer without giving a name. Use the reviewer's name, as in "found by reviewer CodeRabbit"`,
 		);
 	return problems.length === 0
 		? null

@@ -130,9 +130,15 @@ checkpoints and outages to count by hand:
   suites without a cost per task, which stay out. The `max` rows stay out
   too, since `quest agent` and `quest review` refuse `max`.
 
-- Read [routing evidence](/quest/m1/routing-evidence/README.md)'s readout
-  and baseline first: its shadow reviews and writer A/B measure the cells
-  that observational tallies cannot separate.
+- Read the frozen writer and reviewer trials below for the controlled comparisons.
+  The [routing evidence archive](https://github.com/kixel-ai/quest/blob/00ccce59737cbe982152be3e9d2916aebf9520eb/quest/m1/routing-evidence/README.md)
+  preserves the earlier audits and experiment decisions.
+- Any proposal to relax or remove a gate needs a preregistered minimum sample
+  size and confidence bounds per decision category, plus maintainer sign-off
+  before changing the gate. `quest usage`'s `Decisions asked` table reports
+  the lower bound on maintainer agreement and the upper bound on 7-day
+  escapes, counting escapes once per PR.
+  [Maintainer decision](https://github.com/kixel-ai/quest/pull/1061#issuecomment-7270318738)
 - Baseline from m0's routing audit
   ([kixel-ai/quest#584](https://github.com/kixel-ai/quest/pull/584)): the 25
   PRs merged from 2026-11-07T22:30:45Z, when routing landed in
@@ -440,14 +446,14 @@ Sonnet or Fable beside Sol. Acceptance measures what authors took after the
 inline review. Proving the findings were incremental would also require
 comparing their locations and substance against both seats' saved findings.
 The distinct cohorts and the zero Sol-plus-Opus overlap preclude a relative
-ROI estimate for the new ladder. Keep Pullfrog inactive while deciding
-whether to measure it again on comparable heads with the new seats.
+ROI estimate for the new ladder.
+
+On December 3, the maintainer chose to retire Pullfrog operationally and
+close the routing-evidence quest. The same-head comparison against the new
+inline seats remains unmeasured. The maintainer rejected keeping Pullfrog
+inactive under the evidence threshold and restoring it for a matched trial.
+[Maintainer decision](https://github.com/kixel-ai/quest/pull/1354#issuecomment-7388949214)
 
 ## Required
 
 - [moq-dev adoption](/quest/m0/README.md) - m0 completes first
-
-## Related
-
-- [Routing evidence](/quest/m1/routing-evidence/README.md) - the experiments
-  and records these tallies read

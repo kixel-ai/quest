@@ -49,4 +49,4 @@ Tests: a posted run carries what `Reviewed` holds; `quest usage` counts a findin
 ## Related
 
 - [Score-progress and dispute stall detection](/quest/m0/advise-stop.md) - steps a stalled PR up a level and persists it across hosts
-- [Routing evidence](/quest/m1/routing-evidence/README.md) - tracks per-level findings, fix rate, spend, and escapes
+- [Model check](/quest/m1/model-check.md) - tracks findings, fix rate, spend, and escapes
