@@ -40,7 +40,6 @@ export const HARNESSES: Record<Round["reviewer"], string> = {
 	claude: "Claude Code",
 	codex: "Codex",
 	agy: "Antigravity",
-	grok: "Grok Build",
 };
 
 /** A tally's counts, as the record's `Rounds:` line and `quest usage` write them. */
