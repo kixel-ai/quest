@@ -935,6 +935,18 @@ test.if(posix)(
 	},
 );
 
+test.if(posix)("a cached task sees the caller's user-bus address, which its digest leaves out", async () => {
+	const dir = repository({
+		"flake.nix": "{}",
+		"quest.toml": `[tasks.build]\ntier = "pr"\nrun = 'echo "bus=\${DBUS_SESSION_BUS_ADDRESS-unset}"'\n`,
+	});
+	const env = { XDG_CACHE_HOME: tempDir() };
+	const go = (address: string) =>
+		runIn(dir, { all: true, cache: true }, { ...env, DBUS_SESSION_BUS_ADDRESS: address });
+	expect(ran(await go("unix:path=/tmp/one"))).toEqual(["build | bus=unix:path=/tmp/one"]);
+	expect((await go("unix:path=/tmp/two")).stderr).toContain("quest: cached (hit) build\n");
+});
+
 test.if(posix)("a pass is not recorded when what a task it runs after reads changes as it runs", async () => {
 	const home = tempDir();
 	const dir = repository({
