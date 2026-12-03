@@ -120,6 +120,8 @@ windows("review runs Codex in its MXC sandbox once the sandbox starts and denies
 	for (const probe of probes) {
 		expect(probe.argv).toContain('windows.sandbox="mxc"');
 		expect(probe.cwd).not.toBe(s.repo);
+		// An empty home, so no user config of Codex's reaches the check.
+		expect(probe.env.CODEX_HOME).toBe(join(probe.cwd, "home"));
 	}
 	const turns = calls.filter((call) => call.argv[0] === "exec");
 	expect(turns.length).toBeGreaterThan(0);

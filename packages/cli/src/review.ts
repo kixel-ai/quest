@@ -1498,10 +1498,12 @@ const CODEX_WINDOWS_SANDBOX = ["-c", 'windows.sandbox="mxc"', "-c", "windows.all
 
 /**
  * Throws unless Codex's MXC sandbox can start a command on this host and denies it a write: it cannot start one in a
- * non-interactive session, such as over SSH, where every tool call a review makes would fail instead.
+ * non-interactive session, such as over SSH, where every tool call a review makes would fail instead. `codex sandbox`
+ * has no `--ignore-user-config`, so it runs on an empty home, needing no login, and the review's stripped environment.
  */
-async function windowsSandbox(env: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<void> {
-	const dir = workspace({}, env, "codex");
+async function windowsSandbox(userEnv: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<void> {
+	const dir = workspace({ "home/.keep": "" }, userEnv, "codex");
+	const env = { ...strippedEnvironment(userEnv), CODEX_HOME: join(dir, "home") };
 	try {
 		const sandboxed = (command: string) =>
 			run(
@@ -1531,8 +1533,8 @@ async function windowsSandbox(env: NodeJS.ProcessEnv, signal?: AbortSignal): Pro
 			const shown = code > 0xffff ? `0x${code.toString(16).toUpperCase()}` : String(code);
 			const said = started.stderr.trim();
 			throw unavailable(
-				`could not start a command (exit ${shown}${said ? `: ${said}` : ""}); review from an interactive ` +
-					"Windows session",
+				`could not start a command (exit ${shown}${said ? `: ${said}` : ""}), as in a non-interactive ` +
+					"session such as over SSH, or with a Codex too old for it",
 			);
 		}
 		await sandboxed("echo written>probe");
