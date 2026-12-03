@@ -316,6 +316,8 @@ export interface Usage {
 	 * it falls; narrowed, those whose culprit or fix is reported. Incidents reach only the store.
 	 */
 	breakages: Breakage[];
+	/** Culprit PRs GitHub could not return for the report. */
+	unreadCauses: number[];
 	/** Merged PRs whose merge-time attribution is unavailable. Their claims are excluded from the report. */
 	unreadFixes: number[];
 	/** The sessions on no PR reported here, from every repository and agent token-max reads; null when narrowed. */
@@ -660,49 +662,48 @@ export const causes = (body: string, repository: Repository): number[] => [
 	...new Set(culprits(body, repository).map((cause) => cause.number)),
 ];
 
-/** PR `number` of `repository`, or null when GitHub has none, as for a mistyped `## Caused by` link. */
-export async function readPull(client: GitHub, repository: Repository, number: number): Promise<Pull | null> {
-	const response = await client.request(`${repositoryPath(repository)}/pulls/${number}`, { allow: [404] });
-	return response.status === 404 ? null : pull(object(await response.json()));
+function pullResponse(client: GitHub, repository: Repository, number: number, allow: number[]): Promise<Response> {
+	return client.request(`${repositoryPath(repository)}/pulls/${number}`, { allow });
 }
+
+/** PR `number` of `repository`, or null when GitHub returns 404. */
+export async function readPull(client: GitHub, repository: Repository, number: number): Promise<Pull | null> {
+	const response = await pullResponse(client, repository, number, [404]);
+	return response.ok ? pull(object(await response.json())) : null;
+}
+
+type ReadCulprit = (number: number) => Promise<Pull | "missing" | "inaccessible">;
 
 /** Read a named culprit outside the report window once, including a missing PR. */
 function culpritReader(client: GitHub, repository: Repository, pulls: Pull[]) {
-	const known = new Map(pulls.map((pull) => [pull.number, Promise.resolve<Pull | null>(pull)]));
-	return (number: number): Promise<Pull | null> => {
+	const known = new Map<number, ReturnType<ReadCulprit>>(pulls.map((pull) => [pull.number, Promise.resolve(pull)]));
+	const unreadCauses = new Set<number>();
+	const readCulprit: ReadCulprit = (number) => {
 		let found = known.get(number);
-		if (found === undefined) known.set(number, (found = readPull(client, repository, number)));
+		if (found === undefined) {
+			found = pullResponse(client, repository, number, [403, 404, 451]).then(async (response) => {
+				if (response.ok) return pull(object(await response.json()));
+				unreadCauses.add(number);
+				return response.status === 404 ? "missing" : "inaccessible";
+			});
+			known.set(number, found);
+		}
 		return found;
 	};
-}
-
-/** What {@link fixBreakages} reads. */
-interface FixSources {
-	client: GitHub;
-	repository: Repository;
-	pulls: Pull[];
-	/** Merge-time bodies of fixes, leaving the culprit's current record in `pulls`. */
-	attribution: Pull[];
-	/** The PRs a narrowed report shows; unset, every breakage. */
-	only?: Set<number>;
-	readCulprit?: ReturnType<typeof culpritReader>;
+	return { readCulprit, unreadCauses };
 }
 
 /**
- * A breakage for each culprit the merged PRs among `pulls` name under `## Caused by`, found when the fix opened, with
- * the incident its line closes. A culprit outside `pulls` is read from GitHub, once each; a link to no PR names no
- * culprit. An incident several lines close keeps the line of the fix updated last, so no incident counts twice.
- * Given `only`, it keeps only the breakages whose fix or culprit `only` names.
+ * Breakages named in merged fixes' merge-time descriptions, found when the fix opened. An incident several fixes
+ * close keeps the fix updated last. Given `only`, keep the breakages whose fix or culprit it names.
  */
-async function fixBreakages({
-	client,
-	repository,
-	pulls,
-	attribution,
-	only,
-	readCulprit = culpritReader(client, repository, pulls),
-}: FixSources): Promise<BreakageRecord[]> {
-	const breakages: BreakageRecord[] = [];
+async function fixBreakages(
+	attribution: Pull[],
+	repository: Repository,
+	readCulprit: ReadCulprit,
+	only: ReadonlySet<number> | null,
+): Promise<Breakage[]> {
+	const breakages: Breakage[] = [];
 	const seen = new Set<string>();
 	// GitHub lists the newest update first.
 	for (const fix of attribution.filter((each) => each.state === "merged"))
@@ -711,13 +712,14 @@ async function fixBreakages({
 			// A narrowed report reads no culprit of a breakage it leaves out.
 			if (only && !only.has(fix.number) && !only.has(cause.number)) continue;
 			const culprit = await readCulprit(cause.number);
-			if (!culprit) continue;
-			const breakage: BreakageRecord = {
+			if (typeof culprit === "string") continue;
+			const breakage: Breakage = {
 				repository: key(repository),
 				culprit: culpritOf(culprit),
 				fix: fix.number,
 				incident: cause.incident,
 				found: cause.found,
+				reviewer: cause.reviewer,
 				at: new Date(fix.created).toISOString(),
 			};
 			if (!seen.has(breakageKey(breakage))) breakages.push(breakage);
@@ -1562,13 +1564,13 @@ async function armRows(
 	pulls: PullRow[],
 	all: Map<number, PullRow>,
 	fixCauses: Map<number, number[]>,
-	readCulprit: ReturnType<typeof culpritReader>,
+	readCulprit: ReadCulprit,
 	mergedAt: Map<number, number>,
 	unreadFixes: number[],
 ): Promise<ArmRow[]> {
 	const rows = new Map<string, ArmRow>();
 	const seen = new Map<ArmRow, Set<string>>();
-	const fixShares = new Map<number, number>();
+	const fixShares = new Map<number, number | null>();
 	const latest = tallied(pulls, (each) => each.implementers.length > 0);
 	for (const each of pulls) {
 		const first = each.implementers[0];
@@ -1624,10 +1626,15 @@ async function armRows(
 				let shares = fixShares.get(fix);
 				if (shares === undefined) {
 					shares = 0;
-					for (const cause of fixCauses.get(fix)!) if (await readCulprit(cause)) shares++;
+					for (const cause of fixCauses.get(fix)!) {
+						const culprit = await readCulprit(cause);
+						if (culprit === "inaccessible") shares = null;
+						else if (shares !== null && culprit !== "missing") shares++;
+					}
 					fixShares.set(fix, shares);
 				}
-				addPullCost(row.mergedSpend, all.get(fix)!, shares);
+				if (shares === null) row.mergedSpend.complete = false;
+				else addPullCost(row.mergedSpend, all.get(fix)!, shares);
 			}
 		}
 	}
@@ -1911,7 +1918,7 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 	const allRows = all.map((pull) => pullRow(pull, fixedBy, escaped.get(pull.number)!));
 	const rows = only === null ? allRows : allRows.filter((row) => only.has(row.number));
 	const byNumber = new Map(allRows.map((row) => [row.number, row]));
-	const readCulprit = culpritReader(client, repository, all);
+	const { readCulprit, unreadCauses } = culpritReader(client, repository, all);
 	const ssh = options.ssh ?? [];
 	const read = deps.sessions(new Date(since), ssh);
 	const current = currentNamer(client);
@@ -2022,18 +2029,7 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 		repository,
 		rows.filter((row) => row.state === "merged").map((row) => row.number),
 	);
-	const breakages = named(
-		await fixBreakages({
-			client,
-			repository,
-			pulls: all,
-			attribution,
-			only: only ?? undefined,
-			readCulprit,
-		}),
-		attribution,
-		repository,
-	);
+	const breakages = await fixBreakages(attribution, repository, readCulprit, only);
 	return {
 		repository: key(repository),
 		since: options.since,
@@ -2062,6 +2058,7 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 		decisions,
 		unreadDecisions,
 		breakages,
+		unreadCauses: [...unreadCauses],
 		unreadFixes,
 		unattributed,
 		folded: { copies: folded.length, hosts: [...new Set(folded.map((session) => session.host))] },
@@ -2100,21 +2097,8 @@ const answers = (r: Omit<OnlineReview, "reviewer" | "finalHead">) =>
 
 const seat = ({ model, effort }: Seat) => `${model} ${effort}`;
 
-/** A fix's breakage: its culprit's tier, size, writers, and reviewers, then who found it, and when after the merge. */
-/** A breakage as `quest usage` reports it, with the reviewer its fix's line names, which no upload carries. */
+/** A breakage as `quest usage` reports it, with the named reviewer or null. */
 export type Breakage = BreakageRecord & { reviewer: string | null };
-
-/** Each of `breakages` with the reviewer its fix's `## Caused by` line names, read from that fix among `pulls`. */
-function named(breakages: BreakageRecord[], pulls: Pull[], repository: Repository): Breakage[] {
-	const fixes = new Map(pulls.map((each) => [each.number, each]));
-	return breakages.map((b) => {
-		const fix = b.fix === null ? undefined : fixes.get(b.fix);
-		const cause = culprits(fix?.body ?? "", repository).find(
-			(c) => c.number === b.culprit?.number && c.incident === b.incident,
-		);
-		return { ...b, reviewer: cause?.reviewer ?? null };
-	});
-}
 
 function breakageText(b: Breakage): string {
 	const c = b.culprit!;
@@ -2371,6 +2355,8 @@ export function usageLines(report: Usage): string[] {
 			"Breakages, by the merged fix naming its culprit under ## Caused by:",
 			...table(report.breakages.map((b) => [" ", `#${b.culprit!.number}`, breakageText(b)])),
 		);
+	if (report.unreadCauses.length)
+		lines.push("", `Culprit PRs unread: ${report.unreadCauses.map((n) => `#${n}`).join(", ")}.`);
 	if (report.unreadFixes.length)
 		lines.push(
 			"",

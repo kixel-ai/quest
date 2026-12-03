@@ -2785,8 +2785,8 @@ whether a reviewer raised it, and its implementers, and as `unread:` each Implem
 findings across every round, marked `shadow` or `second` for those seats, where a merged PR whose last round left only low
 findings open counts them settled, as `/quest-review` once had those fixed or
 refuted before merge without another round; the land fixer's fixes; the later merged PRs
-whose `## Caused by` names it on a bullet that opens with its link, as
-`- [owner/repo#N](url) - why`, never a link elsewhere on a line; and each
+whose `## Caused by` names it at the start of a bullet, as
+`- [owner/repo#N](url) - why` or `* owner/repo#N - why`; and each
 online reviewer's record, read from GitHub.
 
 An online reviewer is any bot account whose review has a body or opens a
@@ -2856,7 +2856,10 @@ older than the window, which is read from GitHub: the culprit's tier, size,
 writers, and local reviewers, who found it and the incident it closes when
 the bullet ends with
 `(found by check|reviewer|queue|canary|person|customer; replaces <PR URL>; incident <id>)` as the
-rules ask, any part alone allowed, and how long after the culprit merged the fix opened. Each
+rules ask, any part alone allowed, and how long after the culprit merged the fix opened.
+Usage lists unread culprit PRs in the text report and under `unreadCauses` in JSON.
+When GitHub explicitly denies access to a culprit, the fix's spend share is unknown
+and the reported writer-arm spend is a lower bound. Each
 PR merged since `--since` and at least 7 or 28 days ago, so widen `--since` past
 the default week to judge any, gets an `escaped:` line saying whether a fix
 naming it opened within that many days of its merge. The escape count uses

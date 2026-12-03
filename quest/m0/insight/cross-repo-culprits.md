@@ -24,5 +24,4 @@ Exercise a signed merge and its redelivery against ClickHouse. Use a fix costing
 - [Breakage corrections](/quest/m0/insight/breakage-corrections.md) - removal and correction also apply to same-repository rows.
 - [GitHub webhooks](/quest/m0/visibility/webhooks.md) - the writer is on main. Deployment and delivery cutover are tracked here.
 - [Finder](/quest/m0/insight/finder.md) - owns queue validation using the core parser.
-- [CLI breakage parser](/quest/m1/cli-breakage-parser.md) - owns CLI parsing and unread culprit reporting.
 - [Unindexed culprits](/quest/m0/insight/unindexed-culprits.md) - owns missing PR metadata after a repository is admitted.
