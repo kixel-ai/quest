@@ -248,6 +248,7 @@ function bucket(): Map<string, Entry> {
 			found: null,
 			culprit_record: JSON.stringify(culprit),
 			at: T0,
+			sender: 1,
 		},
 	]);
 	seed("posts", "session_models", [{ harness: "claude", session: "s0" }]);
@@ -559,7 +560,15 @@ test("the backfill imports every log once, and a second run changes nothing", as
 	expect(await imported(source, again)).toEqual(report);
 	await again.flush();
 	expect(await totals(db)).toEqual(first);
-	for (const table of ["sessions", "pulls", "ci_runs", "junit_results", "benchmarks", "decisions", "breakages"])
+	for (const table of [
+		"sessions",
+		"pulls",
+		"ci_runs",
+		"junit_results",
+		"benchmarks",
+		"decisions",
+		"breakage_reports",
+	])
 		await select(`OPTIMIZE TABLE ${table} FINAL`);
 	const optimized = await counts();
 	expect(optimized.find((r) => r.table === "sessions")).toEqual({ table: "sessions", n: 2 });
@@ -697,7 +706,7 @@ test("replay follows the Worker's log order, merges, links, and takes back lost 
 	await run1.flush();
 	expect(first.skipped).toEqual({ "posts unsent": 1, "repository unsent": 1 });
 	expect(await select("SELECT cost FROM sessions FINAL")).toEqual([{ cost: 2 }]);
-	expect(await select("SELECT fix, incident, found, at FROM breakages FINAL ORDER BY incident")).toEqual([
+	expect(await select("SELECT fix, incident, found, at FROM v_breakages ORDER BY incident")).toEqual([
 		{ fix: 9, incident: "inc-1", found: "person", at: "2026-11-20 00:00:01.000" },
 	]);
 	expect(await select("SELECT run_id, number FROM ci_runs FINAL ORDER BY run_id")).toEqual([
@@ -711,7 +720,7 @@ test("replay follows the Worker's log order, merges, links, and takes back lost 
 	const run2 = clickhouseSink(db);
 	const second = await imported(memory(objects), run2);
 	await run2.flush();
-	expect(second.removed).toEqual({ breakages: 1, ci_runs: 1, junit_results: 1, benchmarks: 1 });
+	expect(second.removed).toEqual({ breakage_reports: 1, ci_runs: 1, junit_results: 1, benchmarks: 1 });
 	expect(await select("SELECT run_id FROM ci_runs FINAL")).toEqual([{ run_id: 31 }]);
 	expect(await select("SELECT count() AS n FROM benchmarks FINAL")).toEqual([{ n: 0 }]);
 });
@@ -722,7 +731,7 @@ test("an attempt whose reports inflate past the Worker's budget keeps no results
 	expect(() => files.read("junit.xml", { left: archive.FILES })).toThrow(archive.Unreadable);
 });
 
-test("a later import deletes a breakage copy an incident superseded, and spares a live run row", async () => {
+test("a later import replaces the last one's reports, an incident hides its copy naming none, and a live run stays", async () => {
 	await select("TRUNCATE ALL TABLES FROM quest");
 	const objects = new Map<string, Entry>();
 	let stamp = 0;
@@ -752,7 +761,7 @@ test("a later import deletes a breakage copy an incident superseded, and spares 
 		return report;
 	};
 	await once();
-	expect(await select("SELECT incident FROM breakages FINAL")).toEqual([{ incident: "" }]);
+	expect(await select("SELECT incident FROM v_breakages")).toEqual([{ incident: "" }]);
 	// The job's own post of its run, after the first import.
 	const sink = clickhouseSink(db);
 	await sink.insert("ci_runs", [
@@ -775,8 +784,12 @@ test("a later import deletes a breakage copy an incident superseded, and spares 
 	post({ records: [], breakages: [fix("inc-2")] });
 	append(`repository/${RIND}`, { kind: "run-gone", at: T0 + stamp, context: null, body: { id: 40, attempt: null } });
 	append(`repository/${RIND}`, { kind: "run-gone", at: T0 + stamp, context: null, body: { id: 41, attempt: null } });
-	expect((await once()).removed).toEqual({ breakages: 1, ci_runs: 2 });
-	expect(await select("SELECT incident FROM breakages FINAL")).toEqual([{ incident: "inc-2" }]);
+	expect((await once()).removed).toEqual({ breakage_reports: 1, ci_runs: 2 });
+	expect(await select("SELECT incident FROM v_breakages")).toEqual([{ incident: "inc-2" }]);
+	expect(await select("SELECT incident FROM breakage_reports FINAL ORDER BY incident")).toEqual([
+		{ incident: "" },
+		{ incident: "inc-2" },
+	]);
 	expect(await select("SELECT run_id, host FROM ci_runs FINAL")).toEqual([{ run_id: 41, host: "github-actions" }]);
 });
 
@@ -841,10 +854,10 @@ test("live rows outrank imported ones, the index closes a host's incident, and s
 	await imported(memory(objects), sink);
 	await sink.flush();
 	expect(await select("SELECT cost, host FROM sessions FINAL")).toEqual([{ cost: 7, host: "laptop" }]);
-	expect(await select("SELECT repository, incident, fix, found FROM breakages FINAL")).toEqual([
+	expect(await select("SELECT repository, incident, fix, found FROM v_breakages")).toEqual([
 		{ repository: "kixel-ai/other", incident: "inc-3", fix: 11, found: "canary" },
 	]);
-	expect(await select("SELECT min(ingested_at) < '2000-01-01' AS old FROM breakages")).toEqual([{ old: 1 }]);
+	expect(await select("SELECT min(ingested_at) < '2000-01-01' AS old FROM breakage_reports")).toEqual([{ old: 1 }]);
 });
 
 test("a long test id is cut as the Worker cut it", async () => {
@@ -859,15 +872,15 @@ test("a long test id is cut as the Worker cut it", async () => {
 	expect(archive.workerId("", "a \tb")).toBe("a b");
 });
 
-test("only a breakage copy's sender, a maintainer, or the index for its own, drops it for an incident", async () => {
+test("a report naming no incident gives way to one naming the same culprit and fix, whoever sent either", async () => {
 	await select("TRUNCATE ALL TABLES FROM quest");
 	const objects = new Map<string, Entry>();
 	let stamp = 0;
-	const post = (sender: number, maintains: number[] | undefined, breakage: Record<string, unknown>) =>
+	const post = (sender: number, breakage: Record<string, unknown>) =>
 		objects.set(`log/posts/${String(1795900000000 + ++stamp).padStart(16, "0")}.json`, {
 			kind: "records",
 			at: T0 + stamp,
-			context: { sender, repositories: { "kixel-ai/quest": QUEST }, ...(maintains ? { maintains } : {}) },
+			context: { sender, repositories: { "kixel-ai/quest": QUEST } },
 			body: JSON.stringify({ records: [], breakages: [breakage] }),
 		});
 	const fix = (fixNumber: number, incident: string | null) => ({
@@ -878,24 +891,25 @@ test("only a breakage copy's sender, a maintainer, or the index for its own, dro
 		found: "check",
 		at: iso(T0),
 	});
-	post(1, [], fix(20, null));
-	// Another host that maintains nothing leaves the first host's copy.
-	post(2, [], fix(20, "inc-a"));
-	post(0, undefined, fix(21, null));
-	// A host, even a maintainer, never drops the index's copy.
-	post(1, [QUEST], fix(21, "inc-b"));
+	post(1, fix(20, null));
+	post(2, fix(20, "inc-a"));
+	post(0, fix(21, null));
+	post(1, fix(21, "inc-b"));
+	// The incident's copy comes first: the later report naming none still gives way.
+	post(1, fix(22, "inc-c"));
+	post(2, fix(22, null));
 	const sink = clickhouseSink(db);
-	expect((await imported(memory(objects), sink)).removed).toEqual({ breakages: 1 });
+	await imported(memory(objects), sink);
 	await sink.flush();
-	expect(await select("SELECT fix, incident FROM breakages FINAL ORDER BY fix, incident")).toEqual([
-		{ fix: 20, incident: "" },
+	expect(await select("SELECT fix, incident FROM v_breakages ORDER BY fix, incident")).toEqual([
 		{ fix: 20, incident: "inc-a" },
-		{ fix: 21, incident: "" },
 		{ fix: 21, incident: "inc-b" },
+		{ fix: 22, incident: "inc-c" },
 	]);
+	expect(await select("SELECT count() AS n FROM breakage_reports FINAL")).toEqual([{ n: 6 }]);
 });
 
-test("an incident's replacement belongs to the fix that names it, and its finder and severity follow merge order", async () => {
+test("an incident's replacement belongs to the fix that names it, and each field follows landing order", async () => {
 	await select("TRUNCATE ALL TABLES FROM quest");
 	const objects = new Map<string, Entry>();
 	let stamp = 0;
@@ -927,8 +941,6 @@ test("an incident's replacement belongs to the fix that names it, and its finder
 			}),
 		});
 	post(30, "inc-a", 4);
-	// A resend of the same fix that leaves the replacement out keeps it.
-	post(30, "inc-a");
 	// A different fix naming none clears it.
 	post(31, "inc-a");
 	post(40, "inc-b", 5);
@@ -936,14 +948,14 @@ test("an incident's replacement belongs to the fix that names it, and its finder
 	// The Worker logged a newer-merged fix before an older one: the newer one keeps the incident and its replacement.
 	post(51, "inc-c", 7);
 	post(50, "inc-c");
-	// An undated fix logged between them does not let the older dated one take the incident back.
+	// A fix the merge queue landed, closed unmerged, orders by when it closed.
 	post(61, "inc-d", 8);
 	post(62, "inc-d");
 	post(60, "inc-d", 9);
 	// The index's own read outranks a host's later-merged fix.
 	post(71, "inc-e", 10);
 	post(70, "inc-e", undefined, null);
-	// Once the index's older fix takes over from a host's newer one, a later-merged index fix still takes the incident.
+	// Among the index's fixes, the later-merged one still takes the incident from the older.
 	post(82, "inc-f");
 	post(80, "inc-f", undefined, null);
 	post(81, "inc-f", 11, null);
@@ -951,11 +963,11 @@ test("an incident's replacement belongs to the fix that names it, and its finder
 	post(92, "inc-g", undefined, 1, {});
 	post(90, "inc-g", undefined, 1, { found: "check", severity: "low" });
 	post(91, "inc-g", undefined, 1, { found: "reviewer", reviewer: "Pullfrog", severity: "high" });
-	// An index takeover keeps the host's newer severity only as a fallback, so a later index fix still names its own.
+	// A host's severity is only a fallback for the index's: a later index fix still names its own.
 	post(102, "inc-h", undefined, 1, { severity: "high" });
 	post(100, "inc-h", undefined, null, {});
 	post(101, "inc-h", undefined, null, { severity: "low" });
-	// An undated fix's severity stores no merge time, yet an older dated fix still cannot take it back.
+	// A fix whose landing is unknown orders by when its report observed the breakage, before any landing here.
 	post(111, "inc-i", undefined, 1, { severity: "low" });
 	post(112, "inc-i", undefined, 1, { severity: "high" });
 	post(110, "inc-i", undefined, 1, { severity: "medium" });
@@ -970,6 +982,12 @@ test("an incident's replacement belongs to the fix that names it, and its finder
 	closed(51, T0 + 2000);
 	closed(60, T0 + 1000);
 	closed(61, T0 + 2000);
+	objects.set(`log/repository/${QUEST}/${String(1795900000000 + 62).padStart(16, "0")}.json`, {
+		kind: "closed-pull",
+		at: T0 + 62,
+		context: { repository: { owner: "kixel-ai", name: "quest" }, own: [], landed: null },
+		body: { pull: pull(62, false, { closed_at: iso(T0 + 3000) }), reviews: [], events: [], files: [] },
+	});
 	closed(70, T0 + 1000);
 	closed(71, T0 + 2000);
 	closed(80, T0 + 1000);
@@ -987,41 +1005,46 @@ test("an incident's replacement belongs to the fix that names it, and its finder
 	await imported(memory(objects), sink);
 	await sink.flush();
 	expect(
-		await select("SELECT incident, fix, replaces_repository, replaces FROM breakages FINAL ORDER BY incident"),
-	).toEqual([
-		{ incident: "inc-a", fix: 31, replaces_repository: null, replaces: null },
-		{ incident: "inc-b", fix: 41, replaces_repository: "kixel-ai/quest", replaces: 6 },
-		{ incident: "inc-c", fix: 51, replaces_repository: "kixel-ai/quest", replaces: 7 },
-		{ incident: "inc-d", fix: 62, replaces_repository: null, replaces: null },
-		{ incident: "inc-e", fix: 70, replaces_repository: null, replaces: null },
-		{ incident: "inc-f", fix: 81, replaces_repository: "kixel-ai/quest", replaces: 11 },
-		{ incident: "inc-g", fix: 92, replaces_repository: null, replaces: null },
-		{ incident: "inc-h", fix: 101, replaces_repository: null, replaces: null },
-		{ incident: "inc-i", fix: 112, replaces_repository: null, replaces: null },
-	]);
-	expect(
 		await select(
-			`SELECT found, reviewer, toString(found_merged) AS found_merged, severity,
-				toString(severity_merged) AS severity_merged FROM breakages FINAL WHERE incident = 'inc-g'`,
+			"SELECT incident, fix, replaces_repository, replaces, found, reviewer, severity FROM v_breakages ORDER BY incident",
 		),
-	).toEqual([
-		{
-			found: "reviewer",
-			reviewer: "Pullfrog",
-			found_merged: "2026-11-20 00:00:02.000",
-			severity: "high",
-			severity_merged: "2026-11-20 00:00:02.000",
-		},
-	]);
-	expect(
-		await select(
-			`SELECT incident, severity, toString(severity_merged) AS severity_merged FROM breakages FINAL
-				WHERE incident IN ('inc-h', 'inc-i') ORDER BY incident`,
-		),
-	).toEqual([
-		{ incident: "inc-h", severity: "low", severity_merged: "2026-11-20 00:00:02.000" },
-		{ incident: "inc-i", severity: "high", severity_merged: null },
-	]);
+	).toEqual(
+		[
+			{ incident: "inc-a", fix: 31, replaces_repository: null, replaces: null },
+			{ incident: "inc-b", fix: 41, replaces_repository: "kixel-ai/quest", replaces: 6 },
+			{ incident: "inc-c", fix: 51, replaces_repository: "kixel-ai/quest", replaces: 7 },
+			{ incident: "inc-d", fix: 62, replaces_repository: null, replaces: null },
+			{ incident: "inc-e", fix: 70, replaces_repository: null, replaces: null },
+			{ incident: "inc-f", fix: 81, replaces_repository: "kixel-ai/quest", replaces: 11 },
+			{
+				incident: "inc-g",
+				fix: 92,
+				replaces_repository: null,
+				replaces: null,
+				found: "reviewer",
+				reviewer: "Pullfrog",
+				severity: "high",
+			},
+			{
+				incident: "inc-h",
+				fix: 101,
+				replaces_repository: null,
+				replaces: null,
+				found: null,
+				reviewer: null,
+				severity: "low",
+			},
+			{
+				incident: "inc-i",
+				fix: 111,
+				replaces_repository: null,
+				replaces: null,
+				found: null,
+				reviewer: null,
+				severity: "low",
+			},
+		].map((row) => ({ found: "check", reviewer: null, severity: null, ...row })),
+	);
 });
 
 test("a renamed repository's incident keeps one row, under its latest name", async () => {
@@ -1060,7 +1083,7 @@ test("a renamed repository's incident keeps one row, under its latest name", asy
 	const sink = clickhouseSink(db);
 	await imported(memory(objects), sink);
 	await sink.flush();
-	expect(await select("SELECT repository, incident, fix FROM breakages FINAL")).toEqual([
+	expect(await select("SELECT repository, incident, fix FROM v_breakages")).toEqual([
 		{ repository: "kixel-ai/quest", incident: "inc-r", fix: 12 },
 	]);
 });
@@ -1093,7 +1116,7 @@ test("a later import moves a breakage to its repository's new name, and refuses 
 	await once();
 	post("kixel-ai/quest", QUEST, []);
 	await once();
-	expect(await select("SELECT repository, incident FROM breakages FINAL")).toEqual([
+	expect(await select("SELECT repository, incident FROM v_breakages")).toEqual([
 		{ repository: "kixel-ai/quest", incident: "inc-m" },
 	]);
 
@@ -1128,7 +1151,7 @@ test("a failed or empty pass keeps the breakages an earlier one imported, and a 
 		await sink.flush();
 	};
 	const incidents = async () =>
-		(await select("SELECT incident FROM breakages FINAL ORDER BY incident")).map((r) => r.incident);
+		(await select("SELECT incident FROM v_breakages ORDER BY incident")).map((r) => r.incident);
 	post(1, "kixel-ai/quest", QUEST, [incident("kixel-ai/quest", "it's-1")]);
 	await once();
 	expect(await incidents()).toEqual(["it's-1"]);
@@ -1194,7 +1217,7 @@ test("a later pass replaces an earlier one's row at a key the slug's next owner 
 	post(2, "kixel-ai/quest", QUEST + 1, "canary");
 	post(6, "kixel-ai/old", QUEST, null);
 	await once();
-	expect(await select("SELECT repository, found FROM breakages FINAL ORDER BY repository")).toEqual([
+	expect(await select("SELECT repository, found FROM v_breakages ORDER BY repository")).toEqual([
 		{ repository: "kixel-ai/old", found: "check" },
 		{ repository: "kixel-ai/quest", found: "canary" },
 	]);
@@ -1219,7 +1242,5 @@ test("a pass after the clock stepped back still replaces the last pass's breakag
 	await once(Date.UTC(2026, 11, 2));
 	post(2, { repository: "kixel-ai/quest", culprit, fix: 12, incident: "inc-c", found: "canary", at: iso(T0) });
 	await once(Date.UTC(2026, 11, 1));
-	expect(await select("SELECT incident, found FROM breakages FINAL")).toEqual([
-		{ incident: "inc-c", found: "canary" },
-	]);
+	expect(await select("SELECT incident, found FROM v_breakages")).toEqual([{ incident: "inc-c", found: "canary" }]);
 });

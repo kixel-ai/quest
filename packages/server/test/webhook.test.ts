@@ -1,7 +1,8 @@
 import { createHash, createHmac } from "node:crypto";
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { type Connection, exec, insert, rows } from "../src/clickhouse";
+import { type Connection, insert, rows } from "../src/clickhouse";
 import { DATABASE, migrate } from "../src/migrate";
+import { type Entry, type Source, backfill, clickhouseSink } from "../src/backfill";
 import { redeliver } from "../src/redelivery";
 import { refEvents } from "../src/refs";
 import { writeTree } from "../src/tree";
@@ -125,11 +126,12 @@ test("PR and review deliveries deduplicate, older payloads lose and a merged cro
 		closed_at: newer,
 		updated_at: newer,
 	};
-	// A host's earlier record of the same breakage, whose culprit record the fix's own read lacks, and a culprit PR
+	// A host's earlier report of the same breakage, whose culprit record the fix's own line lacks, and a culprit PR
 	// known only from its webhook.
-	await insert(db, "breakages", [
+	await insert(db, "breakage_reports", [
 		{
 			repository: "other/project",
+			sender: 2,
 			culprit: 3,
 			culprit_merged: "2025-12-01T00:00:00Z",
 			culprit_size: "S",
@@ -173,7 +175,7 @@ test("PR and review deliveries deduplicate, older payloads lose and a merged cro
 		await rows(
 			db,
 			`SELECT repository,culprit,toString(culprit_merged) AS culprit_merged,culprit_size,length(culprit_writers) AS writers,
-				fix_repository,fix,severity,replaces_repository,replaces FROM breakages FINAL ORDER BY repository`,
+				fix_repository,fix,severity,replaces_repository,replaces FROM v_breakages ORDER BY repository`,
 		),
 	).toEqual([
 		{
@@ -340,47 +342,134 @@ test("a named incident's finder and severity follow merge order in every deliver
 	}
 });
 
-test("an older fix keeps a newer fix's finder and severity stored without merge times", async () => {
-	const incident = "unknown-merge-times";
-	let id = 0;
-	const send = async (repository: string, number: number, merged: string, said: string) => {
-		const bytes = Buffer.from(
-			JSON.stringify({
-				action: "closed",
-				pull_request: {
-					...fix,
-					number,
-					head: { ref: "fix", sha: sha(number), repo: { full_name: repository } },
-					body: `## Caused by\n- other/lib#3 - wrong (${said}; incident ${incident})`,
-					state: "closed",
-					created_at: merged,
-					updated_at: merged,
-					merged_at: merged,
-					closed_at: merged,
-				},
-				repository: { full_name: repository },
-				sender: { login: "actor" },
-			}),
-		);
-		expect((await deliver("pull_request", bytes, `${incident}-${++id}`)).status).toBe(204);
+test("an incident reads the same whether its fixes arrive by webhook or import, in any order, before or after it", async () => {
+	const T = Date.parse("2026-06-01T00:00:00Z");
+	const at = (ms: number) => new Date(ms).toISOString();
+	const QUEST = 1377544394;
+	// Three fixes of one incident, opened in reverse and landing in this order: the first names a finder and severity,
+	// the second newer ones, and the third neither. The import knows the third only as a PR the merge queue closed. A
+	// host reported the incident first, with a finder and severity of its own that only fill in what no fix names.
+	const said = [
+		{ line: "found by check; severity low", found: "check", reviewer: null, severity: "low" },
+		{
+			line: "found by reviewer Pullfrog; severity high",
+			found: "reviewer",
+			reviewer: "Pullfrog",
+			severity: "high",
+		},
+		{ line: "", found: null, reviewer: null, severity: null },
+	] as const;
+	const opened = (k: number) => at(T + 100 * (3 - k));
+	const merged = (k: number) => at(T + 1000 * (k + 1));
+	const github = (number: number, k: number, incident: string) => ({
+		...fix,
+		number,
+		head: { ref: "fix", sha: sha(number), repo: { full_name: "kixel-ai/quest" } },
+		draft: false,
+		body: `## Caused by\n- kixel-ai/quest#3 - wrong (${said[k]!.line === "" ? "" : `${said[k]!.line}; `}incident ${incident})`,
+		state: "closed",
+		created_at: opened(k),
+		updated_at: merged(k),
+		merged_at: merged(k),
+		closed_at: merged(k),
+	});
+	const objects = new Map<string, Entry>();
+	let stamp = 0;
+	const log = (path: string, entry: Entry) =>
+		objects.set(`log/${path}/${String(1795900000000 + ++stamp).padStart(16, "0")}.json`, entry);
+	const posted = (sender: number, breakage: Record<string, unknown>) =>
+		log("posts", {
+			kind: "records",
+			at: T + stamp,
+			context: { sender, repositories: { "kixel-ai/quest": QUEST } },
+			body: JSON.stringify({ records: [], breakages: [breakage] }),
+		});
+	const cases: { incident: string; before: boolean; webhooks: [number, number][] }[] = [];
+	for (let mask = 0; mask < 8; mask++)
+		for (const before of [true, false]) {
+			const incident = `mixed-${mask}-${before ? "before" : "after"}`;
+			const base = 400 + 10 * cases.length;
+			posted(1, {
+				repository: "kixel-ai/quest",
+				culprit: null,
+				fix: null,
+				incident,
+				found: "canary",
+				severity: "medium",
+				at: at(T),
+			});
+			const webhooks: [number, number][] = [];
+			for (let k = 2; k >= 0; k--) {
+				if ((mask & (1 << k)) === 0) {
+					// Delivered newest first.
+					webhooks.push([base + k, k]);
+					continue;
+				}
+				const { found, reviewer, severity } = said[k]!;
+				const culprit = { number: 3, merged: null, tier: null, size: null, writers: [], reviewers: [] };
+				posted(0, {
+					repository: "kixel-ai/quest",
+					culprit,
+					fix: base + k,
+					incident,
+					found,
+					reviewer,
+					severity,
+					at: opened(k),
+				});
+				const read = github(base + k, k, incident);
+				log(`repository/${QUEST}`, {
+					kind: "closed-pull",
+					at: T + stamp,
+					context: { repository: { owner: "kixel-ai", name: "quest" }, own: [], landed: null },
+					body: { pull: k < 2 ? read : { ...read, merged_at: null }, reviews: [], events: [], files: [] },
+				});
+			}
+			cases.push({ incident, before, webhooks });
+		}
+	const send = async (phase: boolean) => {
+		for (const { incident, before, webhooks } of cases)
+			if (before === phase)
+				for (const [number, k] of webhooks) {
+					const bytes = Buffer.from(
+						JSON.stringify({
+							action: "closed",
+							pull_request: github(number, k, incident),
+							repository: { full_name: "kixel-ai/quest" },
+							sender: { login: "actor" },
+						}),
+					);
+					expect((await deliver("pull_request", bytes, `${incident}-${number}`)).status).toBe(204);
+				}
 	};
-	await send("org/b", 30, "2026-05-02T00:00:00Z", "found by reviewer Pullfrog; severity high");
-	// A row written before migration 0011 holds no merge times.
-	await exec(
+	await send(true);
+	const source: Source = {
+		async *keys(prefix) {
+			yield* [...objects.keys()].filter((k) => k.startsWith(prefix)).sort();
+		},
+		read: async (key) => JSON.stringify(objects.get(key)),
+	};
+	const sink = clickhouseSink(db);
+	await backfill(source, sink);
+	await sink.flush();
+	await send(false);
+	const found = await rows<{ incident: string }>(
 		db,
-		`ALTER TABLE breakages UPDATE found_merged = NULL, severity_merged = NULL WHERE incident = {incident:String}
-			SETTINGS mutations_sync = 2`,
-		{ param_incident: incident },
+		`SELECT incident, fix, found, finder_reviewer, severity, toString(found_at) AS at FROM v_escaped_bugs
+			WHERE incident LIKE 'mixed-%' ORDER BY incident`,
 	);
-	await send("org/a", 30, "2026-05-01T00:00:00Z", "found by check; severity low");
-	expect(
-		await rows(
-			db,
-			`SELECT fix_repository, found, finder_reviewer, severity FROM v_escaped_bugs
-				WHERE culprit_repository = 'other/lib' AND incident = {incident:String}`,
-			{ param_incident: incident },
-		),
-	).toEqual([{ fix_repository: "org/b", found: "reviewer", finder_reviewer: "Pullfrog", severity: "high" }]);
+	expect(found).toEqual(
+		cases
+			.map(({ incident }, i) => ({
+				incident,
+				fix: 400 + 10 * i + 2,
+				found: "reviewer",
+				finder_reviewer: "Pullfrog",
+				severity: "high",
+				at: "2026-06-01 00:00:00.000",
+			}))
+			.sort((a, b) => (a.incident < b.incident ? -1 : 1)),
+	);
 });
 
 test("a frozen tree reflects PR and ref transitions, trusted queue landings and expired inherited schedules", async () => {
