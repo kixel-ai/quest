@@ -31,8 +31,8 @@ COMMENT 'Each sender''s reports of escaped bugs; read v_breakages, one row per b
 
 -- Each breakage once: a named incident by its repository and incident, else by its culprit and fix. Each field comes from
 -- the latest report naming one, a merged fix's own line before any host's. Reports order by when their fix landed (its
--- merge, else its close for a fix the merge queue landed), else when they observed it, then by sender, then a host's
--- later post first, then by fix, culprit and observation: only a host's revisions of its own reports depend on arrival.
+-- merge, else its close for a fix the merge queue landed), else when they observed it, then a host's later post first,
+-- then by sender, fix, culprit and observation: only hosts' revisions of an observation depend on arrival.
 -- The fix and its replacement come as a pair, the culprit's record from the latest reports of the chosen culprit that
 -- hold each part, else its PR, and the breakage keeps when it was first observed. A report naming no incident joins the
 -- incident whose chosen culprit and fix it names, adding to that row rather than repeating it.
@@ -43,8 +43,8 @@ WITH
 			r.culprit AS culprit, r.found AS found, r.reviewer AS reviewer, r.severity AS severity, r.at AS at,
 			(r.replaces_repository, r.replaces) AS replacement,
 			(r.culprit_merged, r.culprit_tier, r.culprit_size, r.culprit_writers, r.culprit_reviewers) AS record,
-			(r.sender = 0, coalesce(p.merged_at, p.closed_at, r.at), r.sender,
-				if(r.sender = 0, toDateTime64(0, 3, 'UTC'), r.ingested_at), r.fix_repository, r.fix, r.culprit, r.at) AS rank
+			(r.sender = 0, coalesce(p.merged_at, p.closed_at, r.at),
+				if(r.sender = 0, toDateTime64(0, 3, 'UTC'), r.ingested_at), r.sender, r.fix_repository, r.fix, r.culprit, r.at) AS rank
 		FROM breakage_reports AS r FINAL
 		LEFT JOIN pulls AS p FINAL ON p.repository = r.fix_repository AND p.number = r.fix
 	),

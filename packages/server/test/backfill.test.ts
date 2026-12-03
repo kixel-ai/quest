@@ -906,9 +906,12 @@ test("a report naming no incident joins the incident that chose its culprit and 
 	post(0, fix(24, null));
 	post(1, fix(24, "inc-e"));
 	post(0, fix(25, "inc-e"));
-	// A host correcting an incident's culprit under the same observation time: its later post wins.
+	// A host correcting an incident's culprit under the same observation time: the later post wins.
 	post(1, fix(null, "inc-f", { culprit: { ...culprit, number: 120 } }));
 	post(1, fix(null, "inc-f", { culprit: { ...culprit, number: 115 } }));
+	// Another host's later correction wins too, whatever the two senders' IDs.
+	post(200, fix(null, "inc-g", { culprit: { ...culprit, number: 120 } }));
+	post(100, fix(null, "inc-g", { culprit: { ...culprit, number: 115 } }));
 	const sink = clickhouseSink(db);
 	await imported(memory(objects), sink);
 	await sink.flush();
@@ -920,6 +923,7 @@ test("a report naming no incident joins the incident that chose its culprit and 
 		{ incident: "inc-d", culprit: 5, fix: 23, found: "check", severity: "high" },
 		{ incident: "inc-e", culprit: 5, fix: 25, found: "check", severity: null },
 		{ incident: "inc-f", culprit: 115, fix: 0, found: "check", severity: null },
+		{ incident: "inc-g", culprit: 115, fix: 0, found: "check", severity: null },
 	]);
 });
 
