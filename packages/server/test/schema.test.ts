@@ -38,13 +38,11 @@ test("a run refuses an applied migration that changed, or one the server lacks",
 	await expect(migrate(server.admin, PASSWORD, migrations().slice(0, -1))).rejects.toThrow(/which this server lacks/);
 });
 
-test("migration files have unique ascending versions and split into statements", () => {
+test("migration files are numbered from 1 without gaps and split into statements", () => {
 	const dir = mkdtempSync(join(tmpdir(), "quest-migrations-"));
-	writeFileSync(join(dir, "0003_c.sql"), "SELECT 3;\n");
 	writeFileSync(join(dir, "0001_a.sql"), "SELECT 1;\n");
-	expect(migrations(dir).map((m) => m.version)).toEqual([1, 3]);
-	writeFileSync(join(dir, "0003_d.sql"), "SELECT 4;\n");
-	expect(() => migrations(dir)).toThrow(/migration 3 is repeated/);
+	writeFileSync(join(dir, "0003_c.sql"), "SELECT 3;\n");
+	expect(() => migrations(dir)).toThrow(/migration 2 is missing/);
 	writeFileSync(join(dir, "2_bad.sql"), "");
 	expect(() => migrations(dir)).toThrow(/NNNN_name.sql/);
 	expect(statements("-- head\nSELECT ';' AS a,\n\t1;\n\n-- only a comment\nSELECT 2;\n")).toEqual([
@@ -609,7 +607,7 @@ test("v_host_health derives utilization, gate waits, cache savings, and the lowe
 	]);
 });
 
-test("0012 rebuilds pulls in place, keeping its rows, and a rerun leaves the same table", async () => {
+test("0011 rebuilds pulls in place, keeping its rows, and a rerun leaves the same table", async () => {
 	const other = await startClickHouse();
 	try {
 		const odb = { ...other.admin, database: DATABASE };
@@ -617,7 +615,7 @@ test("0012 rebuilds pulls in place, keeping its rows, and a rerun leaves the sam
 		await migrate(
 			other.admin,
 			PASSWORD,
-			list.filter((m) => m.version < 12),
+			list.filter((m) => m.version < 11),
 		);
 		const at = "2026-01-02T00:00:00.000Z";
 		const before = [
@@ -645,27 +643,8 @@ test("0012 rebuilds pulls in place, keeping its rows, and a rerun leaves the sam
 		];
 		await migrate(other.admin, PASSWORD, list);
 		expect(await read()).toEqual(expected);
-		for (const statement of statements(list.find((m) => m.version === 12)!.sql)) await exec(odb, statement);
+		for (const statement of statements(list.find((m) => m.version === 11)!.sql)) await exec(odb, statement);
 		expect(await read()).toEqual(expected);
-	} finally {
-		other.stop();
-	}
-});
-
-test("a run refuses a pending migration numbered below an applied one", async () => {
-	const other = await startClickHouse();
-	try {
-		const list = migrations();
-		// A branch landing a lower number after a higher one has run, which a fresh database would apply first.
-		const late = list.at(-2)!;
-		await migrate(
-			other.admin,
-			PASSWORD,
-			list.filter((m) => m !== late),
-		);
-		await expect(migrate(other.admin, PASSWORD, list)).rejects.toThrow(
-			`migration ${late.version}_${late.name} is pending below applied migration ${list.at(-1)!.version}`,
-		);
 	} finally {
 		other.stop();
 	}
