@@ -23,7 +23,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
+import { dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
 
 import { TomlError, parse as parseToml } from "smol-toml";
 
@@ -69,7 +69,7 @@ import {
 import type { Untracked } from "./advise";
 import { REVIEW } from "./context";
 import { GitError, discoveryEnv, git } from "./git";
-import { AGY_LIMIT, GROK_LIMIT, LIMIT, agyReset, codexReset } from "./limit";
+import { AGY_LIMIT, LIMIT, agyReset, codexReset } from "./limit";
 import {
 	type AskHarness,
 	type Asked,
@@ -1007,8 +1007,6 @@ interface Session {
 	 * takes anew each round, so only a round repeated unreviewed needs it unchanged.
 	 */
 	given: { instructions: string; rules: string | null; body: string | null };
-	/** Where its CLI ran it, for a CLI that resumes it only there; see `Reviewer.place`. */
-	place?: string;
 }
 
 /** What a turn needs to build its command line. */
@@ -1092,8 +1090,6 @@ interface Reply {
 	limited?: { until: number | null };
 	/** The turn ended on an action the CLI's rules deny, as agy's does. */
 	denied?: true;
-	/** The CLI ran the turn with its sandbox unapplied, as grok goes on to, saying why. */
-	unconfined?: string;
 }
 
 interface Reader {
@@ -1117,11 +1113,6 @@ interface Reviewer {
 	remoteStatus?: true;
 	/** Throws when this host or install cannot run the CLI as quest confines it, given the status check's empty workspace. */
 	supported?(workspace: string, env: NodeJS.ProcessEnv): void;
-	/**
-	 * Where, given the environment, the CLI's turns run, for a CLI that resumes a session only from where it started,
-	 * as Grok from its working directory: a later round elsewhere starts a new session.
-	 */
-	place?(env: NodeJS.ProcessEnv): string;
 	/** How the user logs in. */
 	login: string;
 	/** The variable naming the configuration directory, and so the stored login, the status check reads, if any. */
@@ -1736,13 +1727,13 @@ const HOME_CREDENTIALS = [
  * them in some directory those lead through, and each of `later`, paths that may appear while a turn runs, that leads
  * to `root` and lies outside it. `root` is resolved.
  */
-export function beside(root: string, later: string[] = [], harness: AskHarness = "agy"): string[] {
+export function beside(root: string, later: string[] = []): string[] {
 	const through: string[] = [];
 	for (let up = dirname(root); !through.includes(up); up = dirname(up)) through.push(up);
 	const outside = (path: string) => !through.includes(path) && path !== root && !path.startsWith(`${root}/`);
 	const listed = through.flatMap((dir) => {
-		const names = entries(dir, harness);
-		caseSensitive(dir, names, harness);
+		const names = entries(dir);
+		caseSensitive(dir, names);
 		return names.map((name) => join(dir, name));
 	});
 	return [...new Set([...listed, ...later].filter(outside))].sort();
@@ -1778,11 +1769,11 @@ const swapped = (name: string) =>
 	[...name].map((c) => (c === c.toUpperCase() ? c.toLowerCase() : c.toUpperCase())).join("");
 
 /**
- * Refuse a directory whose names match case-insensitively, as on macOS's default volume: agy and grok compare their
+ * Refuse a directory whose names match case-insensitively, as on macOS's default volume: agy compares its
  * read rules with a path's case as written, so a read of `/USERS/...` passes a rule naming `/Users`. One of `names`
  * shows it, by reaching the same entry with its case swapped.
  */
-function caseSensitive(dir: string, names: string[], harness: AskHarness): void {
+function caseSensitive(dir: string, names: string[]): void {
 	// The first name still there, since another run's directory can go between the listing and the check.
 	for (const name of [...names].sort().filter((each) => swapped(each) !== each)) {
 		const entry = lstatSync(join(dir, name), { throwIfNoEntry: false });
@@ -1790,10 +1781,10 @@ function caseSensitive(dir: string, names: string[], harness: AskHarness): void 
 		const variant = lstatSync(join(dir, swapped(name)), { throwIfNoEntry: false });
 		if (variant === undefined || variant.ino !== entry.ino || variant.dev !== entry.dev) return;
 		throw new ReviewerUnavailableError(
-			harness,
+			"agy",
 			"not supported",
-			`${harness} cannot be kept to its workspace, since ${dir} matches names case-insensitively and ${harness} matches its ` +
-				`read rules case-sensitively; run ${harness} only where every directory leading to quest's agent directory is case-sensitive, as on Linux`,
+			`agy cannot be kept to its workspace, since ${dir} matches names case-insensitively and agy matches its ` +
+				`read rules case-sensitively; run agy only where every directory leading to quest's agent directory is case-sensitive, as on Linux`,
 		);
 	}
 }
@@ -1813,13 +1804,13 @@ export function requireAttrSource(): void {
 }
 
 /** The names in `dir`, which must be listed, since a path in it that no rule names could be read. */
-function entries(dir: string, harness: AskHarness): string[] {
+function entries(dir: string): string[] {
 	try {
 		return readdirSync(dir);
 	} catch (error) {
 		// This host cannot confine the CLI, so the question passes to the next model, as on a case-insensitive volume.
 		throw new ReviewerUnavailableError(
-			harness,
+			"agy",
 			"not supported",
 			`the reviewer's reads cannot be kept to its workspace, since ${dir} cannot be listed ` +
 				`(${(error as Error).message}); set XDG_RUNTIME_DIR, or TMPDIR without it, to a directory whose every parent you can list`,
@@ -2138,238 +2129,13 @@ const agy: Reviewer = {
 	},
 };
 
-/** The variables that keep a Grok turn off the user's Claude Code and Cursor configuration, which Grok reads by default. */
-const GROK_ENV: NodeJS.ProcessEnv = Object.fromEntries(
-	["CLAUDE", "CURSOR"].flatMap((vendor) =>
-		["AGENTS", "HOOKS", "MCPS", "RULES", "SKILLS"].map((cell) => [`GROK_${vendor}_${cell}_ENABLED`, "0"]),
-	),
-);
-
-/** What Grok prints, and goes on unconfined, when its sandbox cannot apply on this host. */
-const GROK_UNCONFINED = /sandbox could not be applied[^\n]*/;
-
-/**
- * Why Grok's sandbox cannot apply on this host, which Grok itself only warns of, or nothing where it can: it needs
- * Landlock on Linux and Seatbelt on macOS, and runs on no other system.
- */
-export function grokUnconfinable(): string | undefined {
-	if (process.platform === "darwin") return undefined;
-	if (process.platform !== "linux") return `grok's sandbox runs only on Linux and macOS, not ${process.platform}`;
-	let modules = "";
-	try {
-		modules = readFileSync("/sys/kernel/security/lsm", "utf8");
-	} catch {
-		// Unreadable, as where securityfs is not mounted, which leaves Landlock unknown, so the host is refused.
-	}
-	if (modules.split(",").some((name) => name.trim() === "landlock")) return undefined;
-	return "grok's sandbox needs Landlock, which /sys/kernel/security/lsm does not list; run grok on a Linux 5.13 or later kernel with Landlock enabled";
-}
-
-/**
- * The permission rules every Grok turn denies, which hold in every mode and over any allow rule, such as the user's
- * own: every tool that runs a command, writes, reaches the web, or calls an MCP server, should a release hand the
- * reviewer one past its tool list, and every read outside the turn's directory `dir`, such as of Grok's own login and
- * sessions or another CLI's, which the strict sandbox still lets it read. As for agy, each read rule denies a path
- * beside `dir`'s parents, since no rule allows only some paths. Grok matches a rule against the path as the model
- * wrote it, so each path under the home directory is denied as `~/...` too, as is any path through `..`. A rule list
- * splits on commas and ends a rule at `)`, so a path holding either, which another user could plant beside a shared
- * /tmp, refuses the host. They go on the command line, which {@link run} refuses a seat once it is too long for:
- * Grok reads permission rules from no file a turn can hand it but a trusted folder's, and its `GROK_CONFIG` overlay
- * drops them.
- */
-function grokDeny(dir: string, env: NodeJS.ProcessEnv): string[] {
-	const home = env.HOME && existsSync(env.HOME) ? realpathSync(env.HOME) : undefined;
-	const paths = beside(dir, home ? HOME_CREDENTIALS.map((name) => join(home, name)) : [], "grok");
-	const unsafe = paths.find((path) => /[,()\\\n]/.test(path));
-	if (unsafe !== undefined)
-		throw new ReviewerUnavailableError(
-			"grok",
-			"not supported",
-			`grok cannot be kept to its workspace, since no read rule can name ${JSON.stringify(unsafe)}; remove it, or set XDG_RUNTIME_DIR, or TMPDIR without it, to a directory beside no such name`,
-		);
-	// The home directory itself, when the turn's directory lies outside it, and each path under it.
-	const tilde =
-		home === undefined
-			? []
-			: [
-					...(dir.startsWith(`${home}/`) ? [] : ["~"]),
-					...paths.filter((path) => path.startsWith(`${home}/`)).map((path) => `~${path.slice(home.length)}`),
-				];
-	return [
-		"Bash",
-		"Edit",
-		"Write",
-		"WebFetch",
-		"WebSearch",
-		"MCPTool",
-		"Read(..)",
-		"Read(../**)",
-		"Read(**/..)",
-		"Read(**/../**)",
-		...[...paths, ...tilde].flatMap((path) => [`Read(${path})`, `Read(${path}/**)`]),
-	];
-}
-
-/**
- * One Grok Build turn, run headless from a directory of its own outside the checkout, so it loads no project
- * configuration, holding an {@link exported} head. Grok files sessions by working directory and resumes one only from
- * the same one, so each session's turns run in a directory named for it, made again for each turn. Its strict sandbox
- * keeps every read but of system paths and Grok's own directory to that one, and its writes to it, Grok's sessions, and
- * the temporary directories; the tool list keeps only Grok's file-reading tool, the export listing every file, `dontAsk` refuses any other tool a turn finds,
- * and `grokDeny`'s rules bind the rest. The prompt arrives in a file there, since an argument holds no more than
- * 128 KiB on Linux, and grok 1.0.92 reads no prompt from stdin when `-p` ends its arguments.
- */
-export function grokTurn(context: Context, session: string, prompt: string, flags: string[]): Turn {
-	const dir = workspace(headList(context), context.env, "grok", `grok-${session}`);
-	let deny: string[];
-	const file = join(dir, "prompt.md");
-	try {
-		// The rules first, since they refuse a host grok cannot be confined on before any export.
-		deny = grokDeny(dir, context.env);
-		exported(context, dir);
-		writeFileSync(file, exportPrompt(context, dir, prompt), { mode: 0o600 });
-	} catch (error) {
-		rmSync(dir, { recursive: true, force: true });
-		throw error;
-	}
-	return {
-		argv: [
-			"grok",
-			"--output-format",
-			"json",
-			"--model",
-			context.model,
-			"--reasoning-effort",
-			context.effort,
-			"--sandbox",
-			"strict",
-			"--permission-mode",
-			"dontAsk",
-			"--tools",
-			"read_file",
-			"--disable-web-search",
-			"--no-subagents",
-			"--no-memory",
-			"--no-plan",
-			"--rules",
-			context.instructions,
-			...deny.flatMap((rule) => ["--deny", rule]),
-			...flags,
-			"--prompt-file",
-			file,
-		],
-		stdin: "",
-		env: GROK_ENV,
-		workspace: { dir, cwd: dir },
-	};
-}
-
-/**
- * xAI's Grok Build CLI, which reviews on level XXS only. Having no review command of its own, its review turn reads
- * the review prompt alone, and the report turn resumes the session with the schema, as later rounds do. It runs on the
- * user's own login and Grok directory, whose hooks, rules, and MCP servers stay the user's own; none of a head's
- * configuration loads, nor the user's Claude Code or Cursor configuration. Its status check lists the models, which
- * exits 0 logged out too, saying so.
- */
-const grok: Reviewer = {
-	status: ["grok", "models"],
-	signedIn: /^You are logged in\b/m,
-	isolated: true,
-	// The rules too, so a host whose paths they cannot name passes the seat on before any turn.
-	supported: (dir, env) => {
-		const why = grokUnconfinable();
-		if (why !== undefined) throw new ReviewerUnavailableError("grok", "not supported", why);
-		grokDeny(dir, env);
-	},
-	// Resolved, as the turn's directory is, so two spellings of one directory are one place.
-	place: (env) => resolved(agentDirectory(env)),
-	login: "grok login",
-	profile: "GROK_HOME",
-	// None: a shell's XAI_API_KEY would bill the API account in place of the stored login.
-	credentials: [],
-	routeCredentials: [],
-	connection: [],
-	// Such as "Not signed in. To authenticate without a browser, ..." or "Your session has expired. Run `grok login` to
-	// sign in again."
-	unauthorized:
-		/Not signed in|Not logged in\. Run `grok login`|Run `grok login` to sign in again|sign-in was rejected/,
-	review: (context, session, prompt) => grokTurn(context, session, prompt, ["--session-id", session]),
-	resume: (context, session, prompt) =>
-		grokTurn(context, session, prompt, ["--resume", session, "--json-schema", JSON.stringify(context.schema)]),
-	ask: (context, session, prompt) =>
-		grokTurn(context, session, prompt, ["--session-id", session, "--json-schema", JSON.stringify(context.schema)]),
-	// One JSON object once the turn ends: the reply, its stop reason, the session, and the turn's own usage, or an error
-	// object in its place on a failed turn, which keeps any usage it recorded.
-	reader() {
-		let printed = "";
-		return {
-			line(line) {
-				printed += `${line}\n`;
-			},
-			reply(code, stderr) {
-				const unconfined = GROK_UNCONFINED.exec(stderr)?.[0];
-				const result = json(printed);
-				const reported = record(result?.usage);
-				const cached = count(reported?.cache_read_input_tokens);
-				// Its input tokens leave out both cache buckets.
-				const usage = reported && {
-					input: count(reported.input_tokens) + cached + count(reported.cache_creation_input_tokens),
-					cached,
-					output: count(reported.output_tokens),
-				};
-				const stop = text(result?.stopReason);
-				const error =
-					result === undefined
-						? `grok printed no result${stderr.trim() ? `: ${stderr.trim().split("\n").slice(-3).join("\n")}` : ""}`
-						: result.type === "error"
-							? text(result.message) || "grok reported an error"
-							: stop !== "end_turn"
-								? `grok stopped with ${stop ?? "no stop reason"}`
-								: undefined;
-				const failure = `${error ?? ""}\n${stderr}`;
-				return {
-					session: text(result?.sessionId),
-					text: text(result?.text),
-					structured: result?.structuredOutput,
-					...(usage && { usage }),
-					error,
-					...(unconfined && { unconfined: `grok ran unconfined: ${unconfined}` }),
-					limited:
-						(error !== undefined || code !== 0) && (LIMIT.test(failure) || GROK_LIMIT.test(failure))
-							? { until: null }
-							: undefined,
-				};
-			},
-		};
-	},
-};
-
-/** `path` with the symlinks of as much of it as exists resolved, creating nothing. */
-function resolved(path: string): string {
-	const rest: string[] = [];
-	for (let at = path; ; at = dirname(at)) {
-		if (existsSync(at)) return join(realpathSync(at), ...rest);
-		if (dirname(at) === at) return path;
-		rest.unshift(basename(at));
-	}
-}
-
 /**
  * A new private directory holding `files`, for `harness`'s CLI to run in: under the user's agent directory, which no
- * other user can write, and outside any repository, since Antigravity and Grok load the agent configuration of every
- * directory from their working directory, symlinks resolved, up to the one holding `.git`. It is named `name`, replacing
- * whatever an earlier run left there, when the CLI needs the same directory every turn; a unique one otherwise.
+ * other user can write, and outside any repository, since Antigravity loads the agent configuration of every
+ * directory from its working directory, symlinks resolved, up to the one holding `.git`.
  */
-function workspace(files: Record<string, string>, env: NodeJS.ProcessEnv, harness: AskHarness, name?: string): string {
-	const parent = privateDirectory(agentDirectory(env));
-	let made: string;
-	if (name === undefined) made = mkdtempSync(join(parent, "review-"));
-	else {
-		made = join(parent, name);
-		rmSync(made, { recursive: true, force: true });
-		mkdirSync(made, { mode: 0o700 });
-	}
-	const dir = realpathSync(made);
+function workspace(files: Record<string, string>, env: NodeJS.ProcessEnv, harness: AskHarness): string {
+	const dir = realpathSync(mkdtempSync(join(privateDirectory(agentDirectory(env)), "review-")));
 	try {
 		for (let up = dir; up !== dirname(up); up = dirname(up))
 			if (existsSync(join(up, ".git")))
@@ -2390,7 +2156,7 @@ function workspace(files: Record<string, string>, env: NodeJS.ProcessEnv, harnes
 	return dir;
 }
 
-const CLIS: Record<AskHarness, Reviewer> = { claude, codex, agy, grok };
+const CLIS: Record<AskHarness, Reviewer> = { claude, codex, agy };
 
 /** Codex's review turn reports all zeros, which is no measurement. */
 const reported = (usage: Omit<Usage, "turn"> | undefined): usage is Omit<Usage, "turn"> =>
@@ -2444,8 +2210,8 @@ function run(
 			reject(error);
 			return;
 		}
-		// A CLI that cannot start passes its seat on: not installed, or, as for Grok's deny rules beside a crowded
-		// directory, handed more arguments than the system takes, which Node throws and Bun reports.
+		// A CLI that cannot start passes its seat on: not installed, or handed more arguments than the system takes,
+		// which Node throws and Bun reports.
 		const failed = (error: NodeJS.ErrnoException) =>
 			error.code === "ENOENT"
 				? new ReviewerUnavailableError(argv[0] as AskHarness, "not installed", `${argv[0]} is not installed`)
@@ -2453,10 +2219,7 @@ function run(
 					? new ReviewerUnavailableError(
 							argv[0] as AskHarness,
 							"not supported",
-							`${argv[0]}'s command line is longer than this system takes` +
-								(argv[0] === "grok"
-									? "; set XDG_RUNTIME_DIR, or TMPDIR, to a directory with fewer entries beside it"
-									: ""),
+							`${argv[0]}'s command line is longer than this system takes`,
 						)
 					: error;
 		let child: ChildProcessWithoutNullStreams;
@@ -2714,14 +2477,10 @@ async function turn(cli: Cli, call: Turn, cwd: string, model: string): Promise<R
 	}
 	const { code, stderr } = ran;
 	const reply = reader.reply(code, stderr);
-	// A turn run unconfined fails even when it finished, since nothing bound what it read.
-	if (code !== 0 || reply.error !== undefined || reply.unconfined !== undefined) {
+	if (code !== 0 || reply.error !== undefined) {
 		const error = failure(cli, call, model, reply, stderr, code);
-		// A rejected login spent nothing; a limit, an unconfined turn, or any other failure may have.
-		const rejected =
-			error instanceof ReviewerUnavailableError &&
-			!(error instanceof ReviewLimitError) &&
-			reply.unconfined === undefined;
+		// A rejected login spent nothing; a limit or any other failure may have.
+		const rejected = error instanceof ReviewerUnavailableError && !(error instanceof ReviewLimitError);
 		if (reply.session !== undefined && !rejected) {
 			cli.failed = reply.session;
 			cli.failedUsage = reply.usage;
@@ -2738,8 +2497,6 @@ function failure(cli: Cli, call: Turn, model: string, reply: Reply, stderr: stri
 	if (reply.status === 401 || cli.reviewer.unauthorized.test(`${reply.error ?? ""}\n${stderr}`)) {
 		return new ReviewerUnavailableError(cli.harness, "login rejected", cli.unauthorized);
 	}
-	// A host that cannot confine the CLI is that, whatever else the turn reported.
-	if (reply.unconfined) return new ReviewerUnavailableError(cli.harness, "not supported", reply.unconfined);
 	if (reply.limited) return new ReviewLimitError(cli.harness, reply.limited.until, model);
 	const detail = reply.error ?? stderr.trim().split("\n").slice(-5).join("\n");
 	const message = `${call.argv[0]} failed${detail ? `: ${detail}` : ` with exit status ${code}`}`;
@@ -4671,11 +4428,11 @@ function seatsFor({ seated: [routed, ...extra], auto, sessions, firsts, response
 		const names = held.map((each) => `${each.reviewer}${each.seat ? ` (${each.seat})` : ""}`).join(" and ");
 		// A run of the level's reviewers fills every seat its level had, which never lowers, so what it holds is a pick
 		// only --harness runs. --harness reaches only a pick of its own harness, never a second or third seat, and agy
-		// and grok run only in the level's seats.
+		// runs only in the level's seats.
 		const alone = held.every(
 			(each) => each.seat === undefined && (HARNESSES as readonly string[]).includes(each.reviewer),
 		);
-		// agy and grok take no --harness, so their sessions are named by their models.
+		// agy takes no --harness, so its sessions are named by their models.
 		const flag = (each: Session) =>
 			(HARNESSES as readonly string[]).includes(each.reviewer)
 				? `--harness ${each.reviewer}`
@@ -4910,8 +4667,6 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 		shared.ready().catch(() => {});
 		return { round: { ...last!, base: shared.base, size, sizeFrom, usage: [], unchanged: true }, session: stored! };
 	}
-	// A CLI that resumes only where it started resumes only from the same place.
-	const resume = same && stored!.place === reviewer.place?.(shared.env);
 
 	const cli = await prepare(harness, root, shared.env, shared.signal);
 	await shared.ready();
@@ -4945,8 +4700,8 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 
 	const usage: Usage[] = [];
 	// A session's record is sent whatever its turns end in, since each spent tokens.
-	const started = resume ? stored!.started : Date.now();
-	let session: string | undefined = resume ? stored!.session : undefined;
+	const started = same ? stored!.started : Date.now();
+	let session: string | undefined = same ? stored!.session : undefined;
 	// The conversation's tokens across every round, failed turns included, which the sender prices for a CLI
 	// token-max cannot read; kept beside the branch's sessions, since a failed round saves no session.
 	const tokens = (id: string) => join(shared.dir, `spent-${digest(`${harness}\0${id}`)}.json`);
@@ -5001,7 +4756,7 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 		mkdirSync(readable, { recursive: true });
 		const whole = `${change.mergeBase}..${change.head}`;
 		const diff = write("change.patch", whole);
-		if (!resume) {
+		if (!same) {
 			const prompts = {
 				review: reviewPrompt(change, diff, rules, earlier, answered, first, shared.past, shared.contributor),
 				report: reportPrompt(change.head, earlier, first),
@@ -5049,7 +4804,7 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 				start: started,
 				role: "reviewing",
 				// A resumed session keeps the routing it opened with.
-				...(shared.routing && !resume && { routing: shared.routing(picked) }),
+				...(shared.routing && !same && { routing: shared.routing(picked) }),
 				...(isolated && {
 					untracked: { model: context.model, effort: context.effort, ...spentOn(session), end: Date.now() },
 				}),
@@ -5068,7 +4823,7 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 	);
 
 	const rounds = [
-		...(resume ? stored!.rounds : []),
+		...(same ? stored!.rounds : []),
 		{ head: change.head, mergeBase: change.mergeBase, findings: found },
 	];
 	const round: Round = {
@@ -5116,7 +4871,6 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 			last: round,
 			...(held.some((each) => each !== null) && { held }),
 			given,
-			...(reviewer.place && { place: reviewer.place(shared.env) }),
 		},
 	};
 }

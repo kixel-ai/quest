@@ -70,8 +70,8 @@ test *args:
     @just _run '^(test|shell-tests|lifecycle)' "$@"
 
 # Check that `quest review` and `quest advise` run nothing a reviewed head
-# plants, with the real Codex and Claude Code CLIs, Grok Build's for
-# `quest review`, and Antigravity's for `quest advise`. Uses each CLI's login
+# plants, with the real Codex and Claude Code CLIs, and Antigravity's for
+# `quest advise`. Uses each CLI's login
 # and spends its usage; run it after upgrading any of them. Arguments go to
 # `bun test`, such as `-t codex`.
 review-sandbox *args:

@@ -31,14 +31,6 @@ export const LIMIT = new RegExp(
 	"i",
 );
 
-/**
- * Grok Build's failure for a spent plan, beyond what {@link LIMIT} matches, as its 1.0.92 release words them: "You've
- * hit the credit limit for your plan.", "You've hit the rate limit for your plan. Upgrade your account or try again
- * later.", "usage balance exhausted", and "out of credits or over your spending limit".
- */
-export const GROK_LIMIT =
-	/hit the (?:credit|rate) limit for your plan|usage balance exhausted|over your spending limit/i;
-
 const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
 
 /**

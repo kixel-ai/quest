@@ -176,7 +176,7 @@ export interface Routing {
 
 /** One agent session, as `quest` sends it. */
 export interface SessionRecord {
-	/** `claude`, `codex`, `agy`, or `grok`, the CLI that ran the session. */
+	/** `claude`, `codex`, or `agy`, the CLI that ran the session. */
 	harness: string;
 	/**
 	 * The harness's own session ID; a Claude sub-agent's is its agent ID. Null when its transcript names none, which
