@@ -16,6 +16,7 @@ import { tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 
 import {
+	type CargoBaseline,
 	HOST_METRICS_LIMITS,
 	type Host,
 	MANIFEST_FILE,
@@ -533,10 +534,7 @@ export async function run(options: RunOptions, io: RunIO): Promise<number> {
 						.filter((each) => !tasks.some((task) => task.name === each.name))
 						.map((each) => blankSaving({ unit: each.name, task: each.name, crate: null }, "skipped-diff"));
 		const measured = units.flatMap((unit) => savings.get(unit) ?? []);
-		const wholeCargo = cargoBaselines(units, savings, outcomes).slice(
-			0,
-			Math.max(0, HOST_METRICS_LIMITS.units - measured.length - skipped.length),
-		);
+		const baselines = cargoBaselines(units, savings, outcomes);
 		await consent(() =>
 			logCacheSavings(
 				{
@@ -547,7 +545,10 @@ export async function run(options: RunOptions, io: RunIO): Promise<number> {
 					devShellEvalMs,
 					devShellCaptureMs,
 					nix: nixStats?.summary() ?? null,
-					units: [...measured, ...wholeCargo, ...skipped],
+					units: [...measured, ...skipped].slice(0, HOST_METRICS_LIMITS.units),
+					...(baselines.length === 0
+						? {}
+						: { cargoBaselines: baselines.slice(0, HOST_METRICS_LIMITS.cargoBaselines) }),
 				},
 				io.now(),
 				io.env,
@@ -1125,9 +1126,9 @@ function cargoBaselines(
 	units: Unit[],
 	savings: ReadonlyMap<Unit, UnitSaving>,
 	outcomes: ReadonlyMap<Unit, Outcome> | undefined,
-): UnitSaving[] {
+): CargoBaseline[] {
 	const incomplete = new Set<string>();
-	const totals = new Map<string, UnitSaving>();
+	const totals = new Map<string, CargoBaseline>();
 	const add = (a: number | null, b: number | null) => (a === null || b === null ? null : a + b);
 	for (const unit of units) {
 		if (unit.crate === null) continue;
@@ -1137,11 +1138,7 @@ function cargoBaselines(
 			incomplete.add(task);
 			continue;
 		}
-		const total = totals.get(task) ?? {
-			...blankSaving({ unit: task, task, crate: null }, "ran"),
-			cpuMs: 0,
-			seconds: 0,
-		};
+		const total = totals.get(task) ?? { task, cpuMs: 0, seconds: 0 };
 		total.cpuMs = add(total.cpuMs, sample.cpuMs);
 		total.seconds = add(total.seconds, sample.seconds);
 		totals.set(task, total);

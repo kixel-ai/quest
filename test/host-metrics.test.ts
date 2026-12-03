@@ -531,6 +531,16 @@ test("parseHostMetrics keeps a valid upload whole and refuses any malformed or s
 	expect(broken((c) => (c.gateRuns[0].recipe = "check; rm"))).toThrow("recipe");
 	expect(broken((c) => (c.gateRuns[0].repository = "https://x@github.com/a/b"))).toThrow("repository");
 	expect(broken((c) => (c.cacheSavings[0].units[0].unit = "other"))).toThrow("unit's name");
+	const baseline = { task: "test", seconds: 2, cpuMs: 2500 };
+	expect(
+		broken(
+			(c) => (c.cacheSavings[0].cargoBaselines = Array(HOST_METRICS_LIMITS.cargoBaselines + 1).fill(baseline)),
+		),
+	).toThrow("cargoBaselines is not an array of at most");
+	expect(broken((c) => (c.cacheSavings[0].cargoBaselines = [baseline, baseline]))).toThrow("baseline's task repeats");
+	expect(broken((c) => (c.cacheSavings[0].cargoBaselines = [{ ...baseline, cpuMs: -1 }]))).toThrow(
+		"baseline's cpuMs",
+	);
 	expect(
 		broken((c) => (c.cacheSavings[0].nix.substituters["https://user:pw@cache"] = { paths: 0, downloadBytes: 0 })),
 	).toThrow("substituter");

@@ -22,6 +22,7 @@ export const HOST_METRICS_LIMITS = {
 	admitWaits: 5_000,
 	cacheSavings: 2_000,
 	units: 2_000,
+	cargoBaselines: 2_000,
 	substituters: 32,
 	cacheScrapes: 7 * 24 * 2,
 	counters: 32,
@@ -261,6 +262,13 @@ export interface NixSubstitutions {
 	builds: number;
 }
 
+/** The sum of all crates' measurements in one successful Cargo task run. */
+export interface CargoBaseline {
+	task: string;
+	seconds: number | null;
+	cpuMs: number | null;
+}
+
 /** One `quest run`, as `cache-savings/` logs it. */
 export interface CacheSavingsSummary {
 	kind: "run";
@@ -273,8 +281,9 @@ export interface CacheSavingsSummary {
 	devShellCaptureMs: number | null;
 	/** What the Nix runs of the run substituted and built, or null for a run with no Nix task. */
 	nix: NixSubstitutions | null;
-	/** Includes a whole-task baseline beside the crate rows when every crate of a Cargo task ran successfully. */
 	units: UnitSaving[];
+	/** Whole-task measurements have their own limit so crate outcomes cannot crowd them out. */
+	cargoBaselines?: CargoBaseline[];
 }
 
 /** The configured local caches whose `/metrics` the sender scrapes. */
@@ -663,12 +672,27 @@ function checks(now: number) {
 	};
 
 	const cacheRun = (v: unknown): CacheSavingsSummary => {
-		const r = object(
-			v,
-			["kind", "at", "repository", "tier", "devShellEvalMs", "devShellCaptureMs", "nix", "units"],
-			"a cache-savings run",
-		);
+		const keys = ["kind", "at", "repository", "tier", "devShellEvalMs", "devShellCaptureMs", "nix", "units"];
+		if (isObject(v) && "cargoBaselines" in v) keys.push("cargoBaselines");
+		const r = object(v, keys, "a cache-savings run");
 		if (r.kind !== "run") fail("a cache-savings run's kind is not run");
+		const cargoBaselines =
+			"cargoBaselines" in r
+				? list(
+						r.cargoBaselines,
+						HOST_METRICS_LIMITS.cargoBaselines,
+						"a cache-savings run's cargoBaselines",
+					).map((v) => {
+						const b = object(v, ["task", "seconds", "cpuMs"], "a Cargo baseline");
+						return {
+							task: matching(b.task, NAME, "a Cargo baseline's task"),
+							seconds: maybe(b.seconds, real, "a Cargo baseline's seconds"),
+							cpuMs: maybe(b.cpuMs, real, "a Cargo baseline's cpuMs"),
+						};
+					})
+				: undefined;
+		if (cargoBaselines !== undefined && new Set(cargoBaselines.map((b) => b.task)).size !== cargoBaselines.length)
+			fail("a Cargo baseline's task repeats");
 		return {
 			kind: "run",
 			at: instant(r.at, "a cache-savings run's at"),
@@ -678,6 +702,7 @@ function checks(now: number) {
 			devShellCaptureMs: maybe(r.devShellCaptureMs, real, "a cache-savings run's devShellCaptureMs"),
 			nix: maybe(r.nix, nix, "a cache-savings run's nix"),
 			units: list(r.units, HOST_METRICS_LIMITS.units, "a cache-savings run's units").map(unit),
+			...(cargoBaselines === undefined ? {} : { cargoBaselines }),
 		};
 	};
 

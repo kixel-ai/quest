@@ -1,6 +1,6 @@
 import { beforeAll, afterAll, expect, test } from "bun:test";
 import { exportJWK, generateKeyPair, SignJWT, type JWTPayload } from "jose";
-import type { HostMetricsUpload, HostGateRun } from "@kixel-ai/quest-core/core";
+import { HOST_METRICS_LIMITS, type HostMetricsUpload, type HostGateRun } from "@kixel-ai/quest-core/core";
 
 import { ingestTokens } from "../src/auth";
 import { type Connection, exec, insert, rows } from "../src/clickhouse";
@@ -1070,7 +1070,7 @@ test("host uploads, late events and record retries reach the distilled operation
 		remoteLatencyMs: null,
 		reportBytes: null,
 	});
-	const summary = (at: string, units: NonNullable<HostMetricsUpload["cacheSavings"][number]["units"]>) => ({
+	const summary = (at: string, units: HostMetricsUpload["cacheSavings"][number]["units"]) => ({
 		kind: "run" as const,
 		at,
 		repository,
@@ -1080,26 +1080,38 @@ test("host uploads, late events and record retries reach the distilled operation
 		nix: null,
 		units,
 	});
+	const cargoTasks = ["build", "clippy", "docs", "test"];
+	const cratesPerTask = HOST_METRICS_LIMITS.units / cargoTasks.length;
 	upload.cacheSavings.push(
 		{
 			...summary(end, [
 				unit("local-lookup", "hit-local", "remote"),
 				unit("remote-lookup", "hit-remote", "local"),
 				unit("no-producer", "hit-remote", null),
-				unit("build", "skipped-diff", null),
+				...cargoTasks.map((task) => unit(task, "skipped-diff", null)),
 			]),
 			nix: { substituters: { "cache.example": { paths: 5, downloadBytes: 144 } }, builds: 0 },
 		},
-		summary(iso(hour - DAY), [
-			{ ...unit("build", "ran", null, 1000), unit: "build:a", crate: "a" },
-			{ ...unit("build", "ran", null, 2000), unit: "build:b", crate: "b" },
-			unit("build", "ran", null, 3000),
-		]),
-		summary(iso(hour - DAY + 1000), [
-			{ ...unit("build", "ran", null, 3000), unit: "build:a", crate: "a" },
-			{ ...unit("build", "ran", null, 4000), unit: "build:b", crate: "b" },
-			unit("build", "ran", null, 7000),
-		]),
+		{
+			...summary(
+				iso(hour - DAY),
+				cargoTasks.flatMap((task) =>
+					Array.from({ length: cratesPerTask }, (_, i) => ({
+						...unit(task, "ran", null, 6),
+						unit: `${task}:crate-${i}`,
+						crate: `crate-${i}`,
+					})),
+				),
+			),
+			cargoBaselines: cargoTasks.map((task) => ({ task, cpuMs: 3000, seconds: 3 })),
+		},
+		{
+			...summary(iso(hour - DAY + 1000), [
+				{ ...unit("build", "ran", null, 3000), unit: "build:a", crate: "a" },
+				{ ...unit("build", "ran", null, 4000), unit: "build:b", crate: "b" },
+			]),
+			cargoBaselines: [{ task: "build", cpuMs: 7000, seconds: 7 }],
+		},
 		summary(iso(hour - DAY + 2000), [{ ...unit("build", "ran", null, 100), unit: "build:a", crate: "a" }]),
 	);
 	expect((await post("host-metrics", upload, "wrong")).status).toBe(401);
@@ -1152,9 +1164,10 @@ test("host uploads, late events and record retries reach the distilled operation
 	expect(
 		await rows(
 			db,
-			`SELECT sum(misses) AS misses FROM cache_savings FINAL WHERE task = 'build' AND host = 'ops-fixture'`,
+			`SELECT task, sum(misses) AS misses FROM cache_savings FINAL
+			 WHERE host = 'ops-fixture' AND outcome = 'ran' GROUP BY task ORDER BY task`,
 		),
-	).toEqual([{ misses: 5 }]);
+	).toEqual(cargoTasks.map((task) => ({ task, misses: cratesPerTask + (task === "build" ? 3 : 0) })));
 
 	await refresh(db);
 	const filter = "?host=ops-fixture";
@@ -1250,11 +1263,14 @@ test("host uploads, late events and record retries reach the distilled operation
 				estimated_cpu_hours: null,
 				estimated_wall_seconds: null,
 			}),
-			expect.objectContaining({
-				lookup_or_skip: "skipped-diff",
-				baseline: "historical median",
-				estimated_wall_seconds: 5,
-			}),
+			...cargoTasks.map((task) =>
+				expect.objectContaining({
+					task,
+					lookup_or_skip: "skipped-diff",
+					baseline: "historical median",
+					estimated_wall_seconds: task === "build" ? 5 : 3,
+				}),
+			),
 		]),
 	);
 	expect((await data("hostCacheCounts", filter)).rows).toEqual(
