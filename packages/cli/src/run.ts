@@ -823,6 +823,26 @@ export async function run(options: RunOptions, io: RunIO): Promise<number> {
 	const refused: string[] = [];
 	const writes: Promise<void>[] = [];
 	let writeFailure: unknown;
+	const publishPass = async (key: string, pass: TaskResult, measured: UnitMetrics | null) => {
+		let publishing = false;
+		await consent?.(() => {
+			publishing = true;
+			return cache!.set(key, {
+				...pass,
+				resources: {
+					provenance: "local",
+					cpuMs: measured?.cpuMs ?? null,
+					peakMemBytes: measured?.peakMemBytes ?? null,
+					ioReadBytes: measured?.ioReadBytes ?? null,
+					ioWriteBytes: measured?.ioWriteBytes ?? null,
+				},
+			});
+		}).catch((error: unknown) => {
+			if (publishing) throw error;
+			warnHostMetrics(error);
+		});
+		if (!publishing) await cache!.set(key, pass);
+	};
 	let stopping = false;
 	// Where each unit's gate writes its measures, private to this run; Windows gates measure none.
 	let metricsDir: string | null = null;
@@ -1027,28 +1047,18 @@ export async function run(options: RunOptions, io: RunIO): Promise<number> {
 						else if (record)
 							// Caught at once, so a failed write fails the run once its tasks finish, not the process.
 							writes.push(
-								cache!
-									.set(unit.digest!, {
+								publishPass(
+									unit.digest!,
+									{
 										task: task.name,
 										crate: unit.crate?.name ?? null,
 										seconds,
 										reports,
-										// What a later hit saves, measured only on an opted-in host.
-										...(capture
-											? {
-													resources: {
-														provenance: "local" as const,
-														cpuMs: measured?.cpuMs ?? null,
-														peakMemBytes: measured?.peakMemBytes ?? null,
-														ioReadBytes: measured?.ioReadBytes ?? null,
-														ioWriteBytes: measured?.ioWriteBytes ?? null,
-													},
-												}
-											: {}),
-									})
-									.catch((error: unknown) => {
-										writeFailure ??= error;
-									}),
+									},
+									measured,
+								).catch((error: unknown) => {
+									writeFailure ??= error;
+								}),
 							);
 					} else {
 						const why = [...(status === null ? [] : [status]), ...problems].join("; ");
