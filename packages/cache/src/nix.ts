@@ -500,10 +500,14 @@ async function narinfo(env: Env, pusher: Pusher, body: Record<string, unknown>, 
 			});
 			await discard(res);
 			if (res.status !== 200 && res.status !== 404) {
-				// A HEAD answer carries no body, so a one-byte GET asks again for B2's reason and whether the object is there.
-				const again = await b2.fetch(objectUrl(cache, info.url), { headers: { Range: "bytes=0-0" } });
+				// A HEAD answer carries no body, so the same request as a one-byte GET asks again for B2's reason and whether the object is there.
+				const again = await b2
+					.fetch(objectUrl(cache, info.url), {
+						headers: { "x-amz-checksum-mode": "ENABLED", Range: "bytes=0-0" },
+					})
+					.then(answer, (err) => `failed (${err})`);
 				throw new Error(
-					`${BUCKET[cache]} answered ${res.status} to HEAD ${info.url}, then ${await answer(again)} to a ranged GET`,
+					`${BUCKET[cache]} answered ${res.status} to HEAD ${info.url}, then ${again} to a ranged GET`,
 				);
 			}
 			// The checksum B2 verified on upload, which a copy keeps: the bytes are the ones the key names.
