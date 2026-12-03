@@ -66,7 +66,7 @@ export async function populate(db: Connection, scale = 1): Promise<void> {
 		SELECT ${pick(repos, "intDiv(number, 4)")}, intDiv(number, 4) + 1, 'codex', toString(number % ${sessions}), number % 2 + 1, 1,
 			${pick("['fixed', 'refuted', 'deferred']", "number")}, ''
 		FROM numbers(${4 * pulls})`,
-		`INSERT INTO breakages (repository, culprit, culprit_merged, culprit_tier, fix_repository, fix, incident, found, reviewer, at)
+		`INSERT INTO breakage_reports (repository, culprit, culprit_merged, culprit_tier, fix_repository, fix, incident, found, reviewer, at)
 		SELECT ${pick(repos, "number * 37")}, number * 37 + 1, ${ago(`number * 37 * ${Math.floor((days * day) / pulls)}`)}, 'medium',
 			${pick(repos, "number * 37 + 1")}, number * 37 + 2, '', ${pick("['check', 'reviewer', 'queue', 'person']", "number")},
 			if(number % 4 = 1, 'shadow', NULL), ${ago(`number * 37 * ${Math.floor((days * day) / pulls)} - ${day}`)}
