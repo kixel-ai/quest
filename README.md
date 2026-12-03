@@ -1965,7 +1965,7 @@ it also posts each test of every `junit.xml`, its status `failed`, `flaky`
 (failed, then passed on retry), `passed`, or `skipped`, a test reported twice
 keeping its worst, with its failure message cut to 16 KiB, and each benchmark
 point of every `metrics.json` measured at `GITHUB_SHA`, a measure sampled twice
-keeping its later point. A run too large for one post goes in several.
+keeping its later point in file and path order. A run too large for one post goes in several.
 
 It authenticates with the host's ingest token in `QUEST_INGEST_TOKEN` when
 set, as on a self-hosted queue runner, else with the job's OIDC token for the

@@ -399,7 +399,7 @@ function bucket(): Map<string, Entry> {
 					name: "kixel-metrics-linux",
 					zip: base64(zip({ "test/junit.xml": junit, "bench/metrics.json": metricsJson(sha(19)) })),
 				},
-				// The same test run by a second job keeps its worst status.
+				// A second job keeps its own results, under the job its artifact names.
 				{
 					id: 2,
 					name: "kixel-metrics-macos",
@@ -486,7 +486,7 @@ test("the backfill imports every log once, and a second run changes nothing", as
 		// bench::old from the seed, bench::a and bench::b on main and on the fork's branch.
 		benchmarkSeries: 5,
 		ciRuns: 3,
-		tests: 4,
+		tests: 8,
 		decisions: 2,
 	});
 	expect(await select("SELECT session, cost, size, host FROM sessions FINAL ORDER BY session")).toEqual([
@@ -527,13 +527,23 @@ test("the backfill imports every log once, and a second run changes nothing", as
 		{ run_id: 20, status: "success", number: 2, event: "push", ended_at: "2026-11-20 00:10:00.000" },
 		{ run_id: 22, status: "failure", number: null, event: "push", ended_at: "2026-11-20 00:10:00.000" },
 	]);
+	const linux = [
+		{ job: "linux", task: "test", test: "fails", status: "failed", duration_ms: null, message: "boom" },
+		{ job: "linux", task: "test", test: "flakes", status: "flaky", duration_ms: null, message: "" },
+		{ job: "linux", task: "test", test: "passes", status: "passed", duration_ms: 500, message: "" },
+		{ job: "linux", task: "test", test: "skips", status: "skipped", duration_ms: null, message: "" },
+	];
 	expect(
-		await select("SELECT task, test, status, duration_ms, message FROM junit_results FINAL ORDER BY test"),
+		await select(
+			"SELECT job, task, test, status, duration_ms, message FROM junit_results FINAL ORDER BY job, test",
+		),
 	).toEqual([
-		{ task: "test", test: "fails", status: "failed", duration_ms: null, message: "boom" },
-		{ task: "test", test: "flakes", status: "flaky", duration_ms: null, message: "" },
-		{ task: "test", test: "passes", status: "failed", duration_ms: null, message: "" },
-		{ task: "test", test: "skips", status: "skipped", duration_ms: null, message: "" },
+		...linux,
+		...linux.map((t) => ({
+			...t,
+			job: "macos",
+			...(t.test === "passes" ? { status: "failed", duration_ms: null } : {}),
+		})),
 	]);
 	expect(
 		await select("SELECT run_id, branch, benchmark, value FROM benchmarks FINAL ORDER BY run_id, benchmark"),
@@ -563,7 +573,7 @@ test("the backfill imports every log once, and a second run changes nothing", as
 		await select(`OPTIMIZE TABLE ${table} FINAL`);
 	const optimized = await counts();
 	expect(optimized.find((r) => r.table === "sessions")).toEqual({ table: "sessions", n: 2 });
-	expect(optimized.find((r) => r.table === "junit_results")).toEqual({ table: "junit_results", n: 4 });
+	expect(optimized.find((r) => r.table === "junit_results")).toEqual({ table: "junit_results", n: 8 });
 });
 
 test("an unknown entry fails the whole import, naming its key", async () => {
@@ -799,6 +809,89 @@ test("a later import deletes a breakage copy an incident superseded, and spares 
 	expect((await once()).removed).toEqual({ breakages: 1, ci_runs: 2 });
 	expect(await select("SELECT incident FROM breakages FINAL")).toEqual([{ incident: "inc-2" }]);
 	expect(await select("SELECT run_id, host FROM ci_runs FINAL")).toEqual([{ run_id: 41, host: "github-actions" }]);
+});
+
+test("a job that posted live keeps only its own rows, and a job whose post never landed keeps its imported ones", async () => {
+	await select("TRUNCATE ALL TABLES FROM quest");
+	const objects = new Map<string, Entry>();
+	let stamp = 0;
+	const append = (log: string, entry: Entry) =>
+		objects.set(`log/${log}/${String(1795900000000 + ++stamp).padStart(16, "0")}.json`, entry);
+	append("posts", {
+		kind: "records",
+		at: T0,
+		context: { sender: 1 },
+		body: JSON.stringify({ records: [], breakages: [] }),
+	});
+	const repo = (kind: string, body: unknown, context: unknown) =>
+		append(`repository/${RIND}`, { kind, at: T0 + stamp, context, body } as Entry);
+	repo("run", { run: run(50, 1), jobs: [] }, { linked: [], defaultBranch: "main" });
+	const report = { "test/junit.xml": junit, "bench/metrics.json": metricsJson(sha(49)) };
+	repo(
+		"metrics",
+		{
+			artifacts: ["windows-X64", "windows-ARM64"].map((job, id) => ({
+				id,
+				name: `kixel-metrics-${job}`,
+				zip: base64(zip(report)),
+			})),
+			unreadable: null,
+		},
+		{
+			attempt: {
+				id: 50,
+				attempt: 1,
+				workflow: { id: 1, name: "CI" },
+				branch: "main",
+				sha: sha(50),
+				at: T0,
+				own: true,
+			},
+			defaultBranch: "main",
+			tests: 0,
+		},
+	);
+	// windows-X64's own post landed; windows-ARM64's never did.
+	const live = clickhouseSink(db);
+	const key = { repository: "kixel-ai/rind", run_id: 50, attempt: 1, job: "windows-X64" };
+	await live.insert("ci_runs", [
+		{
+			...key,
+			workflow: "CI",
+			event: "push",
+			branch: "main",
+			commit: sha(50),
+			number: null,
+			status: "success",
+			started_at: iso(T0 + 1000),
+			ended_at: iso(T0 + 2000),
+			host: "github-actions",
+		},
+	]);
+	await live.insert("junit_results", [
+		{
+			...key,
+			started_at: iso(T0 + 1000),
+			branch: "main",
+			commit: sha(50),
+			task: "test",
+			suite: "rind::a",
+			test: "live",
+			status: "passed",
+		},
+	]);
+	await live.flush();
+	const sink = clickhouseSink(db);
+	await imported(memory(objects), sink);
+	await sink.flush();
+	expect(await select("SELECT job, host FROM ci_runs FINAL")).toEqual([
+		{ job: "windows-X64", host: "github-actions" },
+	]);
+	expect(await select("SELECT job, count() AS n FROM junit_results FINAL GROUP BY job ORDER BY job")).toEqual([
+		{ job: "windows-ARM64", n: 4 },
+		{ job: "windows-X64", n: 1 },
+	]);
+	expect(await select("SELECT DISTINCT job FROM benchmarks FINAL")).toEqual([{ job: "windows-ARM64" }]);
 });
 
 test("a report's stored test bytes follow the Worker's charge", () => {

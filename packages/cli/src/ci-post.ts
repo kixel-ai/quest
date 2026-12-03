@@ -79,12 +79,15 @@ export function actionsRun(env: NodeJS.ProcessEnv, options: CiPostOptions, ended
 
 /**
  * The tests and the benchmark points measured at `head` in a `quest run --report` directory: each `<task>/` and, for a
- * Cargo task, `<task>/<crate>/` holding a `junit.xml`, a `metrics.json`, or both. Fails on a report it cannot read
- * or one at the root.
+ * Cargo task, `<task>/<crate>/` holding a `junit.xml`, a `metrics.json`, or both, a measure sampled twice keeping the
+ * later point in file and path order. Fails on a report it cannot read or one at the root.
  */
 export function readReports(dir: string, head: string): { tests: CiTest[]; benchmarks: CiBenchmark[] } {
 	if (!statSync(dir).isDirectory()) throw new Error(`--report ${dir} is not a directory`);
-	const names = readdirSync(dir, { recursive: true, encoding: "utf8" }).map((name) => name.split(sep).join("/"));
+	// In path order, so which of two reports giving one measure wins never depends on the filesystem's.
+	const names = readdirSync(dir, { recursive: true, encoding: "utf8" })
+		.map((name) => name.split(sep).join("/"))
+		.sort();
 	const tests: CiTest[] = [];
 	const benchmarks = new Map<string, CiBenchmark>();
 	const text = (name: string): string => {
@@ -102,7 +105,7 @@ export function readReports(dir: string, head: string): { tests: CiTest[]; bench
 				for (const { commit, ...point } of readMetrics(text(report.metrics), head)) {
 					// Another commit's sample, such as a paired comparison's base, describes that commit, not this run.
 					if (commit !== head) continue;
-					// A measure sampled twice, in one file or two, keeps the later point, as the Worker kept it.
+					// A measure sampled twice, in one file or two, keeps the later point in path order, as the Worker kept it.
 					benchmarks.set(JSON.stringify([point.benchmark, point.measure, point.unit]), point);
 				}
 		} catch (error) {
