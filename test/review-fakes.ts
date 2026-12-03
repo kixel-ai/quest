@@ -71,6 +71,7 @@ try {
 	const carry = (f) => ("carries" in f ? f : { ...f, carries: f.severity === "low" ? null : (kept.shift() ?? null) });
 	if (earlier.length > 0 && Array.isArray(final.findings)) reply = JSON.stringify({ ...final, findings: final.findings.map(carry) });
 	if (parsed && typeof parsed === "object" && !("recommendation" in parsed)) reply = JSON.stringify({ ...JSON.parse(reply), recommendation: null });
+	if (parsed && typeof parsed === "object" && !("unread" in parsed)) reply = JSON.stringify({ ...JSON.parse(reply), unread: [] });
 } catch {}
 `;
 
@@ -353,10 +354,20 @@ if (fake("FAKE_CUT")) {
 	event({ event: "step_update", step_update: { conversation_id: conversation, step_index: 1, state: "DONE", usage: { input_tokens: 300, output_tokens: 20, cache_read_tokens: 0 } } });
 	process.exit(1);
 }
+// FAKE_UNREAD=read ends a review turn on a read_file refused as binary, as agy's file reader refuses a diff holding
+// raw bytes, beside a failed read of the head's file that a later read returns.
+if (fake("FAKE_UNREAD") === "read" && !at("--json-schema")) {
+	const read = (Path, state) => event({ event: "step_update", step_update: { conversation_id: conversation, step_type: "tool", tool_name: "read_file", state, tool_info: { parameters: { Path }, ...(state === "ERROR" && { error: { message: "read_file rejected it as a binary file" } }) } } });
+	read(path.resolve("..", "diff-1.diff"), "ERROR");
+	read(path.resolve("..", "head", "src", "lib.ts"), "ERROR");
+	read(path.resolve("..", "head", "src", "lib.ts"), "DONE");
+}
 if (!at("--json-schema")) {
 	result({ response: "Found an off-by-one." }, { input_tokens: 500, output_tokens: 60, cache_read_tokens: 0 });
 } else if (at("--conversation")) {
 	${REPLY}
+	// FAKE_UNREAD=reply says so in an otherwise valid reply.
+	if (fake("FAKE_UNREAD") === "reply") reply = JSON.stringify({ ...JSON.parse(reply), unread: ["diff-2.diff: rejected as a binary file"] });
 	let structured;
 	try { structured = JSON.parse(reply); } catch {}
 	result({ response: reply + "\\n", structured_output: structured }, { input_tokens: 700, output_tokens: 30, cache_read_tokens: 500 });
@@ -538,6 +549,7 @@ export function setup(
 		"FAKE_OFFLINE",
 		"FAKE_CUT",
 		"FAKE_DENY",
+		"FAKE_UNREAD",
 		"FAKE_UNCONFINED",
 		"ANTIGRAVITY_CONVERSATION_ID",
 	]) {

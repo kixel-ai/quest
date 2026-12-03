@@ -173,6 +173,7 @@ fakes("without a logged-in Claude Code, Codex classifies", async () => {
 		"score",
 		"rationale",
 		"recommendation",
+		"unread",
 		"findings",
 	]);
 });

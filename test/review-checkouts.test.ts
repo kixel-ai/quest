@@ -282,7 +282,7 @@ fakes("codex reviews read-only with the base's instructions, then reports in the
 	const schema = second.argv[second.argv.indexOf("--output-schema") + 1];
 	// A first round settles nothing, so its own review turn's findings never land in `earlier`.
 	const replySchema = JSON.parse(readFileSync(schema, "utf8"));
-	expect(replySchema.required).toEqual(["score", "rationale", "recommendation", "findings"]);
+	expect(replySchema.required).toEqual(["score", "rationale", "recommendation", "unread", "findings"]);
 	expect(replySchema.properties.earlier).toBeUndefined();
 });
 
@@ -488,7 +488,7 @@ fakes("a later round resumes the session with the new head and the author's resp
 	expect(resumed.argv.slice(0, 2)).toEqual(["exec", "resume"]);
 	expect(resumed.argv.at(-2)).toBe("thread-1");
 	const bounded = JSON.parse(readFileSync(resumed.argv[resumed.argv.indexOf("--output-schema") + 1], "utf8"));
-	expect(bounded.required).toEqual(["score", "rationale", "recommendation", "findings", "earlier"]);
+	expect(bounded.required).toEqual(["score", "rationale", "recommendation", "unread", "findings", "earlier"]);
 	// Nothing was settled without a fix, so the prompt lists no settled findings.
 	expect(resumed.stdin).not.toContain("<settled-findings>");
 	expect(resumed.stdin).toContain("Fixed at src/lib.ts:1.");

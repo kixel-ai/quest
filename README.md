@@ -2211,10 +2211,13 @@ saves none.
 A reviewer that cannot run passes its seat to the level's next model that can,
 so Opus reviews while Sol is out, and Neon stands in for a missing Codex or
 Claude on `M` and `L`. That is a failure the CLI or provider reports before any
-finding is saved, never text in the diff or a reply: a CLI that is not
+finding is saved, never text in the diff or a reply's prose: a CLI that is not
 installed, logged out, or has its login rejected, or sent to a gateway with no
 credential, passes over every model of that CLI, and a model at its usage limit
-passes over only itself. `agy` also cannot run when it is older than 1.5.18,
+passes over only itself. So does a model that could not read the change, which
+`agy` reports as a failed read of a diff file and any reviewer's reply as its
+`unread` list, so the seat's next model reviews the whole change instead of a
+round counting it as reviewed. `agy` also cannot run when it is older than 1.5.18,
 whose read rules miss a path given as a `file://` URI, or on a host where it
 cannot be confined, as on macOS's default case-insensitive volume, and `grok`
 cannot run on such a volume either, nor on a host whose kernel cannot apply its
@@ -2613,7 +2616,11 @@ names runs alone.
 Neon reviews through `agy`. Having no shell or review command, it reads an
 export of the head and the diffs quest writes into its own private directory,
 under the same deny rules [`quest advise`](#ask-for-advice-when-stuck) runs it
-with; its first turn reviews and later turns resume the conversation. Its
+with; its first turn reviews and later turns resume the conversation. Each path
+Git finds binary, such as an image or a source file holding a NUL byte, gets a
+stub in the diff naming a file of its own that holds its patch with each byte
+outside printable ASCII written as `\xHH`, since `agy`'s file reader refuses a
+file holding raw binary bytes. Its
 sessions go to the record sender with the tokens `agy` reported, priced at the
 API list rates `quest advise` uses.
 
