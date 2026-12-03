@@ -158,18 +158,20 @@ test("each attempt records the command that made it and its route without IDs", 
 	});
 	await count("https://api.github.com/repos/kixel-ai/quest/issues/12/labels", { method: "post" });
 	await count(`https://api.github.com/repos/kixel-ai/quest/compare/main...${"b2".repeat(20)}`);
+	await count("https://api.github.com/repos/acme/compare/pulls/42");
 	attributeGitHubRequests("-");
 	const hour = join(h.env.XDG_STATE_HOME, "quest", "github-requests", String(Math.floor(h.clock.now / HOUR)));
-	expect(readFileSync(hour, "utf8")).toBe("....");
+	expect(readFileSync(hour, "utf8")).toBe(".....");
 	expect(readFileSync(`${hour}.routes`, "utf8")).toBe(
 		"pr view\tGET /repos/kixel-ai/quest/commits/:sha/check-runs\n" +
 			"wait\tPOST /graphql repository.pullRequest\n" +
 			"wait\tPOST /repos/kixel-ai/quest/issues/:n/labels\n" +
-			"wait\tGET /repos/kixel-ai/quest/compare/:base...:head\n",
+			"wait\tGET /repos/kixel-ai/quest/compare/:base...:head\n" +
+			"wait\tGET /repos/acme/compare/pulls/:n\n",
 	);
 	h.clock.now += 1000;
 	await quotaPass(h.deps);
-	expect(h.counts.map((p) => p.requests)).toEqual([4]);
+	expect(h.counts.map((p) => p.requests)).toEqual([5]);
 	h.clock.now += QUOTA_AGE + 2 * HOUR;
 	// An older quest starts the new hour's counter first.
 	appendFileSync(join(h.env.XDG_STATE_HOME, "quest", "github-requests", String(Math.floor(h.clock.now / HOUR))), ".");

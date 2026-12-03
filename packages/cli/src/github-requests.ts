@@ -67,7 +67,7 @@ export function requestRoute(input: string | URL | Request, init?: RequestInit):
 				? ":n"
 				: /^[a-f\d]{40}$/i.test(part)
 					? ":sha"
-					: parts[i - 1] === "compare"
+					: i === 5 && parts[1] === "repos" && parts[4] === "compare"
 						? ":base...:head"
 						: part,
 		)
