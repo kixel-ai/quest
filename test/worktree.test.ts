@@ -8,6 +8,7 @@ import {
 	mkdirSync,
 	mkdtempSync,
 	readFileSync,
+	realpathSync,
 	rmSync,
 	symlinkSync,
 	truncateSync,
@@ -602,7 +603,7 @@ describe("worktrees", () => {
 		expect(() => worktrees.status()).toThrow(`locked by process ${process.pid}`);
 		// Another host's process cannot be checked, so its lock fails at once instead of waiting forever.
 		writeFileSync(join(lock, "live.json"), JSON.stringify({ ...deadOwner(), host: "elsewhere" }));
-		expect(() => worktrees.status()).toThrow(`on another host (elsewhere); remove ${lock}`);
+		expect(() => worktrees.status()).toThrow(`on another host (elsewhere); remove ${realpathSync(lock)}`);
 		writeFileSync(join(lock, "live.json"), JSON.stringify(deadOwner()));
 		expect(worktrees.status().records).toEqual([]);
 		expect(existsSync(lock)).toBe(false);
