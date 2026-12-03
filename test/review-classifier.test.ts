@@ -177,64 +177,40 @@ fakes("without a logged-in Claude Code, Codex classifies", async () => {
 	]);
 });
 
-fakes.each(["claude-rejected", "claude-limited", "claude-unusable"])(
-	"the classifier passes the turn to the next model after %s",
-	async (failure) => {
-		const s = setup();
-		stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
-		stubEnv("FAKE_CLASSIFY", failure);
-		const passed = await quest("--root", s.repo, "review");
-		expect(passed.code, passed.stderr).toBe(0);
-		expect(passed.stdout).toContain("classifier codex gpt-6.2-sol low thread-classify\n");
-	},
-	20_000,
-);
-
 fakes(
-	"when all classifiers hit a usage limit, the review reports the earliest reset",
+	"a classifier whose turn fails on its login or usage limit, or replies unusably, passes the turn to the next",
 	async () => {
 		const s = setup();
-		stubEnv("FAKE_CLASSIFY", "claude-limited,codex-limited");
-		expect(await quest("--root", s.repo, "review")).toMatchObject({
+		stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
+		const run = async (failing: string) => {
+			stubEnv("FAKE_CLASSIFY", failing);
+			return quest("--root", s.repo, "review", "--new");
+		};
+		// An unusable reply passes the turn on too.
+		for (const failing of ["claude-rejected", "claude-limited", "claude-unusable"]) {
+			const passed = await run(failing);
+			expect(passed.code, passed.stderr).toBe(0);
+			expect(passed.stdout).toContain("classifier codex gpt-6.2-sol low thread-classify\n");
+		}
+		// With every classifier out of usage, the run fails on the limit that resets first.
+		expect(await run("claude-limited,codex-limited")).toMatchObject({
 			code: 3,
 			stdout: "",
 			stderr: `error: codex hit its usage limit; resets ${codexReset}\n`,
 		});
-	},
-	20_000,
-);
-
-fakes(
-	"an uninstalled classifier does not count against the remaining classifiers' usage limits",
-	async () => {
-		const s = setup();
+		// A classifier whose CLI is not installed stands aside.
+		const path = process.env.PATH;
 		only(s, "codex");
-		stubEnv("FAKE_CLASSIFY", "codex-limited");
-		expect(await quest("--root", s.repo, "review")).toMatchObject({ code: 3, stdout: "" });
-	},
-	20_000,
-);
-
-fakes(
-	"when every classifier is unavailable, the review reports why each failed",
-	async () => {
-		const s = setup();
-		stubEnv("FAKE_CLASSIFY", "claude-rejected,codex-limited");
-		const failed = await quest("--root", s.repo, "review");
+		expect(await run("codex-limited")).toMatchObject({ code: 3, stdout: "" });
+		stubEnv("PATH", path);
+		// Every classifier unable to run, for any mix of reasons, is an outage naming why each failed.
+		const failed = await run("claude-rejected,codex-limited");
 		expect(failed.code).toBe(3);
 		expect(failed.stderr).toMatch(
 			/^error: no classifier could set the risk tier: claude is not logged in .*; codex hit its usage limit; resets .*\n$/,
 		);
-	},
-	20_000,
-);
-
-fakes(
-	"when every classifier replies unusably, the review reports a usage error",
-	async () => {
-		const s = setup();
-		stubEnv("FAKE_CLASSIFY", "claude-unusable,codex-unusable");
-		const unusable = await quest("--root", s.repo, "review");
+		// A classifier that replied unusably makes it a usage error.
+		const unusable = await run("claude-unusable,codex-unusable");
 		expect(unusable.code).toBe(2);
 		expect(unusable.stderr).toBe(
 			"error: no classifier could set the risk tier: claude claude-haiku-5-5: the classifier's reply has no risk tier with a reason; codex gpt-6.2-sol: the classifier's reply is not JSON\n",
