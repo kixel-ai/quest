@@ -1455,12 +1455,11 @@ const codex: Reviewer = {
 			},
 			reply(_code, stderr) {
 				const failure = `${error ?? ""}\n${stderr}`;
-				const limited =
-					route !== undefined && RETRIED_429.test(failure)
+				const limited = LIMIT.test(failure)
+					? { until: codexReset(failure, new Date()) }
+					: route !== undefined && RETRIED_429.test(failure)
 						? { until: null }
-						: LIMIT.test(failure)
-							? { until: codexReset(failure, new Date()) }
-							: undefined;
+						: undefined;
 				return { session, text: reply, usage, error, limited };
 			},
 		};

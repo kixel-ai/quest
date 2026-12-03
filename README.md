@@ -2500,8 +2500,9 @@ otherwise it prints `error: too few level <level> reviewers could run: <model>
 <effort> (<error>), ...`.
 Through a gateway that pools accounts, such as CLIProxyAPI, the limit is the
 pool's: Claude Code shows its "All credentials for model ... are cooling down",
-and Codex counts a persistent 429 as the limit for gateways set by
-`OPENAI_BASE_URL` or `openai_base_url`.
+and Codex counts the first 429 it gives up on as the limit for a gateway set by
+`OPENAI_BASE_URL` or `openai_base_url`, or a custom `model_provider`, ending the
+turn rather than sleeping through the pool's Retry-After.
 `/quest-review` runs the rounds and marks the PR ready.
 
 ### Risk tiers
