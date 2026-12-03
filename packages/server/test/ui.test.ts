@@ -1042,7 +1042,7 @@ test("host uploads, late events and record retries reach the distilled operation
 				historical,
 				older,
 			]),
-			record("unrelated", null, [historical]),
+			record("unrelated", null, [historical], [{ ...model, model: "unmatched-model", cacheRead: 125 }]),
 		],
 		breakages: [],
 	};
@@ -1232,11 +1232,20 @@ test("host uploads, late events and record retries reach the distilled operation
 			expect.objectContaining({ cache: "nix-substitute", counter: "paths", count: 5, downloaded_bytes: 144 }),
 		]),
 	);
-	expect((await data("promptCache", filter)).rows[0]).toMatchObject({
-		model: "gpt-6.2-sol",
-		cache_read_tokens: 1000000,
-		estimated_savings_usd: 1.9,
-	});
+	expect((await data("promptCache", filter)).rows).toEqual([
+		expect.objectContaining({
+			model: "gpt-6.2-sol",
+			cache_read_tokens: 1_000_000,
+			unpriced_cache_read_tokens: 0,
+			estimated_savings_usd: 1.9,
+		}),
+		expect.objectContaining({
+			model: "unmatched-model",
+			cache_read_tokens: 125,
+			unpriced_cache_read_tokens: 125,
+			estimated_savings_usd: null,
+		}),
+	]);
 	expect((await post("host-metrics", upload, SECOND_HOST_TOKEN)).status).toBe(200);
 	expect(
 		await rows(
