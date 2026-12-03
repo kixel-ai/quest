@@ -824,7 +824,15 @@ export async function run(options: RunOptions, io: RunIO): Promise<number> {
 	let writeFailure: unknown;
 	let stopping = false;
 	// Where each unit's gate writes its measures, private to this run; Windows gates measure none.
-	const metricsDir = own && process.platform !== "win32" ? mkdtempSync(join(tmpdir(), "quest-run-")) : null;
+	let metricsDir: string | null = null;
+	if (own && process.platform !== "win32") {
+		try {
+			metricsDir = mkdtempSync(join(tmpdir(), "quest-run-"));
+		} catch (error) {
+			// The measures are optional, so a scratch directory that cannot be made must not fail the tasks.
+			warnHostMetrics(error);
+		}
+	}
 	const cancel = interrupts();
 	/** Signal every task: each gate's whole process group, or on Windows end the gate, whose job ends the rest. */
 	const signalAll = (signal: NodeJS.Signals) => {
@@ -1057,7 +1065,11 @@ export async function run(options: RunOptions, io: RunIO): Promise<number> {
 	} finally {
 		unfollow();
 		cancel.close();
-		if (metricsDir !== null) rmSync(metricsDir, { recursive: true, force: true });
+		try {
+			if (metricsDir !== null) rmSync(metricsDir, { recursive: true, force: true });
+		} catch (error) {
+			warnHostMetrics(error);
+		}
 	}
 
 	await Promise.all(writes);
