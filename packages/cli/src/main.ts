@@ -70,6 +70,7 @@ import { fmt } from "./fmt";
 import { gate } from "./gate";
 import { manifestProblems, nativeOs, run as runTasks, workingTree } from "./run";
 import { gitHubDependencies, pullRequest, readRemote, remoteRepository, requireRemote } from "./github";
+import { attributeGitHubRequests } from "./github-requests";
 import { type GitHubDependencies, mergedHolds } from "@kixel-ai/quest-core/github/client";
 import { setTimeout as sleep } from "node:timers/promises";
 import { LAND_CHECK } from "@kixel-ai/quest-core/github/land";
@@ -3145,6 +3146,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 
 	// Fresh clones and worktrees get the merge driver from whichever command runs first.
 	program.hook("preAction", (_program, action) => {
+		const names: string[] = [];
+		for (let c: Command | null = action; c && c !== program; c = c.parent) names.unshift(c.name());
+		attributeGitHubRequests(names.join(" "));
 		// `setup` and `hook` act on the user's settings, and every session waits on `hook`.
 		if (action.parent !== program || !["init", "uninstall", "setup", "hook"].includes(action.name())) heal(root());
 	});
