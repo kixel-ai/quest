@@ -254,6 +254,8 @@ type Merged = (repository: string, number: number) => number | null;
 interface Kept {
 	b: BreakageRecord;
 	sender: number;
+	/** The latest known merge time of any fix that has held the row, so an undated fix in between hides no older one. */
+	latest: number | null;
 }
 
 /**
@@ -294,18 +296,27 @@ class Breakages {
 					return;
 		const key = Breakages.key(b);
 		const had = this.#kept.get(key);
+		const merged = b.fix === null ? null : this.#merged(b.repository, b.fix);
 		if (had === undefined) {
-			this.#kept.set(key, { b, sender });
+			this.#kept.set(key, { b, sender, latest: merged });
 			return;
 		}
 		if (!(had.sender === sender || had.sender === INDEX_SENDER || maintains)) return;
 		const was = had.b;
-		// A named incident belongs to its latest-merged fix whatever order the log took them in, as the webhook keeps it:
-		// an older fix only fills in how the incident was first found.
-		const before = b.fix === null ? null : this.#merged(b.repository, b.fix);
-		const after = was.fix === null ? null : this.#merged(b.repository, was.fix);
-		if (was.incident !== null && b.fix !== was.fix && before !== null && after !== null && before < after) {
+		// Among fixes of equal authority (the index's own read outranks a host's either way), a named incident belongs to
+		// its latest-merged fix whatever order the log took them in, as the webhook keeps it: an older fix only fills in
+		// how the incident was first found.
+		const equal = (had.sender === INDEX_SENDER) === (sender === INDEX_SENDER);
+		if (
+			was.incident !== null &&
+			b.fix !== was.fix &&
+			equal &&
+			merged !== null &&
+			had.latest !== null &&
+			merged < had.latest
+		) {
 			this.#kept.set(key, {
+				latest: had.latest,
 				b: {
 					...was,
 					found: was.found ?? b.found,
@@ -326,7 +337,7 @@ class Breakages {
 		if (b.culprit === null || (keep && was.culprit?.number !== b.culprit.number)) culprit = was.culprit;
 		else if (sender === INDEX_SENDER && was.culprit?.number === b.culprit.number) culprit = was.culprit;
 		const fix = keep ? was.fix : (b.fix ?? was.fix);
-		const merged: BreakageRecord = {
+		const next: BreakageRecord = {
 			repository: b.repository,
 			culprit,
 			fix,
@@ -338,7 +349,11 @@ class Breakages {
 			// A replacement belongs to its fix: a different fix naming none clears it.
 			replaces: (fix === was.fix ? pick(b.replaces, was.replaces) : b.replaces) ?? null,
 		};
-		this.#kept.set(key, { b: merged, sender: keep ? had.sender : sender });
+		this.#kept.set(key, {
+			b: next,
+			sender: keep ? had.sender : sender,
+			latest: fix === was.fix || merged === null ? had.latest : Math.max(had.latest ?? merged, merged),
+		});
 	}
 
 	#queued: (() => [BreakageRecord, number, boolean])[] = [];
@@ -1051,7 +1066,8 @@ export async function backfill(source: Source, sink: Sink, now = Date.now()): Pr
 		const times = new Map<number, number>();
 		for (const [number, { row }] of state.pulls)
 			if (typeof row.merged_at === "string") times.set(number, Date.parse(row.merged_at));
-		merges.set(id, times);
+		// A repository with no merged PR may have no name, as one holding only quest snapshots.
+		if (times.size > 0) merges.set(id, times);
 		if (state.pulls.size + state.runs.size + state.results.size + state.gone.length > 0)
 			await writeRepository(sink, report, state, named(names, id));
 	};

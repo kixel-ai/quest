@@ -899,11 +899,11 @@ test("an incident's replacement belongs to the fix that names it", async () => {
 	await select("TRUNCATE ALL TABLES FROM quest");
 	const objects = new Map<string, Entry>();
 	let stamp = 0;
-	const post = (fix: number, incident: string, replaces?: number) =>
+	const post = (fix: number, incident: string, replaces?: number, sender: number | null = 1) =>
 		objects.set(`log/posts/${String(1795900000000 + ++stamp).padStart(16, "0")}.json`, {
 			kind: "records",
 			at: T0 + stamp,
-			context: { sender: 1, repositories: { "kixel-ai/quest": QUEST } },
+			context: { sender, repositories: { "kixel-ai/quest": QUEST } },
 			body: JSON.stringify({
 				records: [],
 				breakages: [
@@ -929,6 +929,13 @@ test("an incident's replacement belongs to the fix that names it", async () => {
 	// The Worker logged a newer-merged fix before an older one: the newer one keeps the incident and its replacement.
 	post(51, "inc-c", 7);
 	post(50, "inc-c");
+	// An undated fix logged between them does not let the older dated one take the incident back.
+	post(61, "inc-d", 8);
+	post(62, "inc-d");
+	post(60, "inc-d", 9);
+	// The index's own read outranks a host's later-merged fix.
+	post(71, "inc-e", 10);
+	post(70, "inc-e", undefined, null);
 	const closed = (number: number, merged: number) =>
 		objects.set(`log/repository/${QUEST}/${String(1795900000000 + number).padStart(16, "0")}.json`, {
 			kind: "closed-pull",
@@ -938,6 +945,10 @@ test("an incident's replacement belongs to the fix that names it", async () => {
 		});
 	closed(50, T0 + 1000);
 	closed(51, T0 + 2000);
+	closed(60, T0 + 1000);
+	closed(61, T0 + 2000);
+	closed(70, T0 + 1000);
+	closed(71, T0 + 2000);
 	const sink = clickhouseSink(db);
 	await imported(memory(objects), sink);
 	await sink.flush();
@@ -947,6 +958,8 @@ test("an incident's replacement belongs to the fix that names it", async () => {
 		{ incident: "inc-a", fix: 31, replaces_repository: null, replaces: null },
 		{ incident: "inc-b", fix: 41, replaces_repository: "kixel-ai/quest", replaces: 6 },
 		{ incident: "inc-c", fix: 51, replaces_repository: "kixel-ai/quest", replaces: 7 },
+		{ incident: "inc-d", fix: 62, replaces_repository: null, replaces: null },
+		{ incident: "inc-e", fix: 70, replaces_repository: null, replaces: null },
 	]);
 });
 
