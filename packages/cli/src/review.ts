@@ -1097,7 +1097,8 @@ interface Reply {
 }
 
 interface Reader {
-	line(line: string): void;
+	/** Read one line of stdout, returning `"end"` once it settles the turn, so the CLI is stopped rather than waited on. */
+	line(line: string): "end" | void;
 	/** The turn's reply once the CLI exited with `code`, given the tail of its stderr. */
 	reply(code: number, stderr: string): Reply;
 }
@@ -1158,7 +1159,8 @@ interface Reviewer {
 	resume(context: Context, session: string, prompt: string): Turn;
 	/** A new session's one turn, which replies in the schema, as the classifier's. */
 	ask(context: Context, session: string, prompt: string): Turn;
-	reader(): Reader;
+	/** A reader for one turn on `route`, the gateway or provider a Codex turn carries. */
+	reader(route?: CodexRoute): Reader;
 }
 
 function json(line: string): Record<string, unknown> | undefined {
@@ -1420,7 +1422,7 @@ const codex: Reviewer = {
 		stdin: prompt,
 		env: {},
 	}),
-	reader() {
+	reader(route) {
 		let session: string | undefined;
 		let reply: string | undefined;
 		let usage: Omit<Usage, "turn"> | undefined;
@@ -1443,10 +1445,22 @@ const codex: Reviewer = {
 				}
 				// Codex reports retryable stream errors as `error` events and keeps going.
 				if (event.type === "turn.failed") error = text(record(event.error)?.message) ?? "the turn failed";
+				// Behind a gateway or provider, the first 429 Codex gives up on is the pool's limit, and Codex would next
+				// sleep through the pool's Retry-After, which CLIProxyAPI sets to the reset, days away.
+				const message = event.type === "error" ? text(event.message) : undefined;
+				if (route !== undefined && message !== undefined && RETRIED_429.test(message)) {
+					error = message;
+					return "end";
+				}
 			},
 			reply(_code, stderr) {
 				const failure = `${error ?? ""}\n${stderr}`;
-				const limited = LIMIT.test(failure) ? { until: codexReset(failure, new Date()) } : undefined;
+				const limited =
+					route !== undefined && RETRIED_429.test(failure)
+						? { until: null }
+						: LIMIT.test(failure)
+							? { until: codexReset(failure, new Date()) }
+							: undefined;
 				return { session, text: reply, usage, error, limited };
 			},
 		};
@@ -2474,20 +2488,24 @@ function run(
 		const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
 		const handlers = signals.map((name) => [name, () => forward(name)] as const);
 		for (const [name, handler] of handlers) process.on(name, handler);
-		// An abort stops the CLI, killing it after a grace period, and the turn fails once it has exited.
+		// An abort, or a line that settles the turn, stops the CLI, killing it after a grace period, and the turn ends
+		// once it has exited.
 		let killing: ReturnType<typeof setTimeout> | undefined;
-		const abort = () => {
+		const stop = () => {
+			if (killing !== undefined) return;
 			forward("SIGTERM");
 			if (!windows) killing = setTimeout(() => child.kill("SIGKILL"), ABORT_GRACE_MS);
 		};
-		signal?.addEventListener("abort", abort, { once: true });
+		signal?.addEventListener("abort", stop, { once: true });
 		const done = () => {
 			for (const [name, handler] of handlers) process.off(name, handler);
-			signal?.removeEventListener("abort", abort);
+			signal?.removeEventListener("abort", stop);
 			clearTimeout(killing);
 		};
 		let stderr = "";
-		const lines = boundedLines(LINE_LIMIT, (line) => reader?.line(line));
+		const lines = boundedLines(LINE_LIMIT, (line) => {
+			if (reader?.line(line) === "end") stop();
+		});
 		child.stdout.setEncoding("utf8").on("data", (chunk: string) => lines.data(chunk));
 		child.stdout.once("end", () => lines.end());
 		child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
@@ -2671,15 +2689,15 @@ export async function reviewerEnvironment(
 }
 
 /**
- * Codex's failure once it gave up retrying a 429. From the provider that may be
- * a brief throttle, but a gateway such as CLIProxyAPI has already retried every
- * credential it pools, so there it is the pool's usage limit.
+ * Codex's failure once it gave up retrying a 429. From OpenAI that may be a
+ * brief throttle, but a gateway or custom provider such as CLIProxyAPI has
+ * already retried every credential it pools, so there it is the pool's usage limit.
  */
 export const RETRIED_429 = /exceeded retry limit, last status: 429\b/;
 
 /** Run one reviewer turn on `model`, failing on any error it reports, and as logged out on an authentication error. */
 async function turn(cli: Cli, call: Turn, cwd: string, model: string): Promise<Reply> {
-	const reader = cli.reviewer.reader();
+	const reader = cli.reviewer.reader(cli.codexRoute);
 	let ran: { code: number; stderr: string };
 	try {
 		const at = call.workspace?.cwd ?? cwd;
@@ -2724,8 +2742,6 @@ function failure(cli: Cli, call: Turn, model: string, reply: Reply, stderr: stri
 	// A host that cannot confine the CLI is that, whatever else the turn reported.
 	if (reply.unconfined) return new ReviewerUnavailableError(cli.harness, "not supported", reply.unconfined);
 	if (reply.limited) return new ReviewLimitError(cli.harness, reply.limited.until, model);
-	if (cli.codexRoute?.gateway && RETRIED_429.test(`${reply.error ?? ""}\n${stderr}`))
-		return new ReviewLimitError(cli.harness, null, model);
 	const detail = reply.error ?? stderr.trim().split("\n").slice(-5).join("\n");
 	const message = `${call.argv[0]} failed${detail ? `: ${detail}` : ` with exit status ${code}`}`;
 	return reply.denied ? new DeniedError(message) : new Error(message);

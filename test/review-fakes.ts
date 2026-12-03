@@ -105,7 +105,8 @@ const logged = (call) => {
  * `model_provider` needs no login. FAKE_REJECTED has the API
  * reject the login in each turn with the real CLI's error, in the style it
  * names. FAKE_LIMITED fails a turn on the account's usage limit with the real
- * CLI's error, naming its reset unless set to `unknown`. FAKE_CLASSIFY fails
+ * CLI's error, naming its reset unless set to `unknown`; Codex's `retried`
+ * gives up on a 429, then sleeps through a routed pool's Retry-After. FAKE_CLASSIFY fails
  * the classifier's turn of each `<harness>-rejected` or `<harness>-limited` it
  * lists, the same way. FAKE_FAILS limits FAKE_LOGGED_OUT, FAKE_REJECTED, and
  * FAKE_LIMITED to the harnesses and models it lists, comma-separated, so one
@@ -260,6 +261,16 @@ if (fake("FAKE_LIMITED")) {
 		? "You've hit your usage limit."
 		: "You've hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at Nov 5th, 2026 3:15 PM.";
 	event({ type: "thread.started", thread_id: "thread-1" });
+	if (fake("FAKE_LIMITED") === "retried") {
+		event({ type: "error", message: "Reconnecting... 1/5 (" + message + ")" });
+		// A gateway or custom provider's pool sets Retry-After to its reset, which Codex sleeps through.
+		if (argv.some((arg) => /^(openai_base_url|model_provider)=/.test(arg))) setInterval(() => {}, 1000);
+		else {
+			event({ type: "turn.failed", error: { message } });
+			process.exit(1);
+		}
+		return;
+	}
 	event({ type: "error", message });
 	event({ type: "turn.failed", error: { message } });
 	process.exit(1);
