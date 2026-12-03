@@ -2151,11 +2151,12 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 	});
 	recordsCommand
 		.command("install")
-		.summary("Install and start the record sender as a systemd user service or a launchd agent")
+		.summary("Install and start the per-user record sender on Linux, macOS, or Windows")
 		.description(
-			"Write the record sender's service, a systemd user service on Linux or a launchd agent on macOS running " +
-				"quest records sender with this shell's PATH, and start it, so exactly one sender drains this user's " +
-				"queue. It restarts a running sender only when the definition or the quest on PATH changed since that " +
+			"Install a systemd user service on Linux, a launchd agent on macOS, or a per-user logon task in " +
+				"Windows Task Scheduler. Start quest records sender with this shell's PATH, so exactly one sender " +
+				"drains this user's queue. On Windows it finds quest.exe on PATH and runs the task without elevation. " +
+				"It restarts a running sender only when the definition or the quest on PATH changed since that " +
 				"sender started, so a rerun with nothing changed leaves it running. Rerun it after upgrading quest. " +
 				"On Linux, a user service stops at logout unless `loginctl enable-linger` keeps it; the queue holds " +
 				"records meanwhile.",

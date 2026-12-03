@@ -162,12 +162,15 @@ work or `/quest-import` to bring in open GitHub issues.
 
 1. Run `quest uninstall`. It removes only unmodified stubs of any version, the
    `Quests: ` line, and the merge driver, and never deletes the quest tree.
-2. Remove the pin added above: the mise entry, or the flake input and dev
+2. When removing Quest from the host, run `quest records uninstall` first if
+   you installed the record sender. On Windows this stops the scheduled task
+   and releases `quest.exe` before you delete it.
+3. Remove the pin added above: the mise entry, or the flake input and dev
    shell package. For an unpinned install, delete the `quest` binary the
    installer placed (`~/.local/bin/quest` by default, or `quest.exe` in the
    chosen Windows install directory). Remove any PATH entry you added. If the
    user uses Quest in no other repository, run `quest setup --remove` before
    removing the binary, since Quest's worktree hooks stop Claude Code making
    worktrees once it cannot find `quest`.
-3. Ask the user whether to delete `quest/`. Git history keeps the plans either
+4. Ask the user whether to delete `quest/`. Git history keeps the plans either
    way.
