@@ -556,9 +556,9 @@ test("the backfill imports every log once, and a second run changes nothing", as
 		{ run_id: 23, branch: "fork:main", benchmark: "bench::a", value: 100 },
 		{ run_id: 23, branch: "fork:main", benchmark: "bench::b", value: 7 },
 	]);
-	expect(await select("SELECT ordinal, disputes FROM decisions FINAL ORDER BY ordinal")).toEqual([
-		{ ordinal: 1, disputes: "[]" },
-		{ ordinal: 2, disputes: "[]" },
+	expect(await select("SELECT ordinal FROM decisions FINAL ORDER BY ordinal")).toEqual([
+		{ ordinal: 1 },
+		{ ordinal: 2 },
 	]);
 
 	// Every row is stamped with its entry's time, so a second run replaces each with itself.
@@ -608,6 +608,20 @@ test("an unknown entry fails the whole import, naming its key", async () => {
 	await expect(
 		imported(memory(kept), { insert: async () => {}, remove: async () => {}, newest: async () => null }),
 	).rejects.toThrow("a legacy outcome");
+	const ruled = new Map<string, Entry>([
+		[
+			"log/posts/0001795900000001.json",
+			{
+				kind: "decision-records",
+				at: T0,
+				context: null,
+				body: JSON.stringify({ decisions: [{ ...decision(1), category: "review-dispute", disputes: [{}] }] }),
+			},
+		],
+	]);
+	await expect(
+		imported(memory(ruled), { insert: async () => {}, remove: async () => {}, newest: async () => null }),
+	).rejects.toThrow("legacy disputes");
 });
 
 test("archives read as the Worker read them", () => {

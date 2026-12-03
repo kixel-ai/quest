@@ -141,13 +141,11 @@ export function askedDecisions(sources: DecisionSources): DecisionRecord[] {
 			recommended: null,
 			picked: null,
 			answer: answerOf(a, picked),
-			outcome: null,
 			load: {
 				prompts: prompts.get(number)!,
 				waiting: body === null ? 0 : handBackWaits(body).length,
 				answerMs: asked === null ? null : end - asked,
 			},
-			disputes: [],
 			rulesVersion,
 		};
 	});

@@ -1,6 +1,6 @@
-import { type DecisionRecord, parseDecisions } from "@kixel-ai/quest-core/core";
 import { Access } from "./access";
 import { chunks } from "./chunks";
+import { type LegacyDecision, parseLegacyDecisions } from "./legacy-decisions";
 import * as raw from "./raw";
 import { bearer, check, derived, POSTS, readable } from "./records";
 import type { Query } from "./store";
@@ -30,13 +30,13 @@ export type Outcome =
  * A decision's place in the table: its repository, its actor's harness, its session, whether it was asked, and its
  * index, since asked and unasked decisions number apart.
  */
-const place = (id: number, d: DecisionRecord) => [id, d.actor.harness, d.session, d.surfaced ? 1 : 0, d.index];
+const place = (id: number, d: LegacyDecision) => [id, d.actor.harness, d.session, d.surfaced ? 1 : 0, d.index];
 
 /** The columns {@link place} fills, in its order. */
 const KEY = ["repository_id", "harness", "session", "surfaced", "idx"];
 
 /** How a decision is named in `refused`, without its title, which only people who may post it should hold. */
-const named = (d: DecisionRecord) =>
+const named = (d: LegacyDecision) =>
 	`${d.repository} ${d.actor.harness} ${d.session}#${d.index}${d.surfaced ? "" : " (unasked)"}`;
 
 const v = (i: number) => `j.value ->> '$[${i}]'`;
@@ -51,7 +51,7 @@ export function derive(env: Env, entry: raw.Entry, shadow: string, repositoryId:
 	const { sender, repositories } = entry.context as Context;
 	// Most repositories follow a post that names only others, so they skip parsing it.
 	if (!Object.values(repositories).includes(repositoryId)) return [];
-	const decisions = parseDecisions(JSON.parse(entry.body as string)).decisions.flatMap((d) => {
+	const decisions = parseLegacyDecisions(JSON.parse(entry.body as string)).flatMap((d) => {
 		const id = repositories[d.repository];
 		if (id === undefined) throw new Error(`the decision post names ${d.repository}, which its entry never resolved`);
 		return id === repositoryId ? [d] : [];
@@ -131,7 +131,7 @@ export function derive(env: Env, entry: raw.Entry, shadow: string, repositoryId:
 }
 
 /** The query reading the places the post names that another person's decision holds. */
-function claimed(decisions: DecisionRecord[], ids: Map<string, number>, sender: number): Query {
+function claimed(decisions: LegacyDecision[], ids: Map<string, number>, sender: number): Query {
 	return {
 		sql: `SELECT ${KEY.join(", ")} FROM decision_records
 			WHERE sender <> ?2 AND (${KEY.join(", ")}) IN (SELECT ${PLACE.join(", ")} FROM json_each(?1) j)`,
@@ -150,9 +150,9 @@ export async function store(env: Env, authorization: string | undefined, body: s
 	const held = await bearer(env, authorization, now);
 	if (held === null) return { status: 401, error: "This token was never issued here, or it was revoked." };
 	const sender = held.githubId;
-	let decisions: DecisionRecord[];
+	let decisions: LegacyDecision[];
 	try {
-		decisions = parseDecisions(JSON.parse(body)).decisions;
+		decisions = parseLegacyDecisions(JSON.parse(body));
 	} catch (err) {
 		return { status: 400, error: err instanceof Error ? err.message : String(err) };
 	}

@@ -267,7 +267,6 @@ export function decisions(upload: DecisionUpload): Rows {
 			prompts: u32(d.load.prompts, "the load's prompts"),
 			waiting: u32(d.load.waiting, "the load's waiting items"),
 			answer_ms: d.load.answerMs === null ? null : u64(d.load.answerMs, "the load's answer time"),
-			disputes: JSON.stringify(d.disputes ?? []),
 			rules_version: d.rulesVersion,
 		})),
 	};
