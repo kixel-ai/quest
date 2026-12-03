@@ -119,10 +119,11 @@ function uncoveredBy(
 		return `no ${REVIEW_CONTEXT} status covers it${listed}${also}`;
 	}
 	const on = `the ${REVIEW_CONTEXT} status on ${counted.oid}`;
-	if (!counted.passed)
-		return `${on}, the newest on its diff, is ${String(counted.status.state).toLowerCase()}: ${String(counted.status.description)}${also}`;
+	const verdict = `${String(counted.status.state).toLowerCase()}: ${String(counted.status.description)}`;
+	// Which status is newest on the head's diff is unresolved, so the message claims none is.
 	if (counted.state !== "current" && counted.state !== "diff-identical")
-		return `${on} may be outweighed by a newer status on a diff GitHub cannot compare${also}`;
+		return `${on}, ${verdict}, may be outweighed by a newer status on a diff GitHub cannot compare${also}`;
+	if (!counted.passed) return `${on}, the newest on its diff, is ${verdict}${also}`;
 	if (counted.attested.riskFile !== riskFile)
 		return `${on} was set against risk file ${counted.attested.riskFile}, but ${pr.base}'s is ${riskFile} now`;
 	return null;
@@ -207,7 +208,11 @@ export async function countedReview(
 			const theirs = own === null ? null : await diffOf(each.oid);
 			if ((own === null || theirs !== own) && !(await carried(each.oid))) {
 				// A walk that failed may have stopped short of this commit, so it leaves the relation unknown.
-				rest.push({ each, known: own !== null && theirs !== null && unread === undefined });
+				const known = own !== null && theirs !== null && unread === undefined;
+				// The gate names it, since a handback otherwise hides why an earlier pass stopped counting; a report expects it.
+				if (known && !report)
+					skipped.push(`the ${REVIEW_CONTEXT} status on ${each.oid} covers another diff than ${head}'s`);
+				rest.push({ each, known });
 				continue;
 			}
 		}

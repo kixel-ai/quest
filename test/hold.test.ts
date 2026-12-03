@@ -1324,7 +1324,7 @@ describe("merge --land of a high head", () => {
 		const pull = new FakePull();
 		review(pull, OLD, "high");
 		expect(await refused(land_(pull))).toBe(
-			`${URL_} head ${HEAD} is high, since the quest review status on ${OLD} rates it high, and no quest review status covers it (GitHub lists none on ${HEAD}); run quest review on it, then land it again`,
+			`${URL_} head ${HEAD} is high, since the quest review status on ${OLD} rates it high, and no quest review status covers it (GitHub lists none on ${HEAD}) (the quest review status on ${OLD} covers another diff than ${HEAD}'s); run quest review on it, then land it again`,
 		);
 		expect(pull.writes).toEqual([]);
 	});
@@ -1464,7 +1464,7 @@ describe("merge --land of a high head", () => {
 		pull.statuses[OLD] = { ...pull.statuses[OLD]!, state: "FAILURE", description: "Risk high: findings open" };
 		pull.unrenderable.add(HEAD);
 		expect(await refused(land_(pull))).toContain(
-			`the quest review status on ${HEAD} may be outweighed by a newer status on a diff GitHub cannot compare`,
+			`the quest review status on ${HEAD}, success: Risk high, risk file none: passed, may be outweighed by a newer status on a diff GitHub cannot compare`,
 		);
 		expect(pull.writes).toEqual([]);
 	});

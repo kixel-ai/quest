@@ -1766,7 +1766,8 @@ describe.skipIf(process.platform === "win32")("the watcher's land fixer", () => 
 			const { repo, state, fix, context } = setup();
 			repo.advance({ "RISK.md": "# Risk\n\n## High\n\n- `high.txt` - every agent loads it\n" });
 			const base = repo.main();
-			const head = repo.pull(5, { "high.txt": "new\n" });
+			const earlier = repo.pull(5, { "high.txt": "old\n" });
+			const head = repo.push(5, { "high.txt": "new\n" });
 			const pull: Pull = {
 				number: 5,
 				head,
@@ -1795,6 +1796,8 @@ describe.skipIf(process.platform === "win32")("the watcher's land fixer", () => 
 					newest === "success"
 						? [status("FAILURE", "passed, unrecorded", -2), status("SUCCESS", "passed", -1)]
 						: [status("SUCCESS", "passed", -2), status("FAILURE", "findings open", -1)],
+				// A newer pass bound to another diff counts for neither, and the handback, past 500 characters, says why.
+				[earlier]: [status("SUCCESS", "passed", 0)],
 			};
 			github.now = Date.parse(at(6));
 			fix.round(5, requeueScript("base"));
@@ -1807,7 +1810,7 @@ describe.skipIf(process.platform === "win32")("the watcher's land fixer", () => 
 			}
 			expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual(["handback 5"]);
 			expect(github.comments[5].at(-1)!.body).toContain(
-				`its head ${head} is high, since the quest review status on ${head} rates it high, and the quest review status on ${head}, the newest on its diff, is failure: ${risk}: findings open.`,
+				`its head ${head} is high, since the quest review status on ${earlier} rates it high, and the quest review status on ${head}, the newest on its diff, is failure: ${risk}: findings open (the quest review status on ${earlier} attests another diff than main's, from ${base}: ${target}). Recommendation: run /quest-review on its head before picking it again.`,
 			);
 		}
 	});
