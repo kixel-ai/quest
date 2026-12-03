@@ -341,6 +341,9 @@ describe("claudeSkill", () => {
 		expect(named("C:/Users/me/.claude/skills\\quest-run//")).toBe("quest-run");
 		expect(named("\\\\host\\share\\my skills\\quest-run")).toBe("quest-run");
 		expect(named("quest-run")).toBe("quest-run");
+		expect(named("C:\\")).toBeNull();
+		expect(named("C:")).toBeNull();
+		expect(named("\\\\server\\share\\")).toBeNull();
 		expect(named("/")).toBeNull();
 		expect(named("\\")).toBeNull();
 		expect(named("")).toBeNull();
