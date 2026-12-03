@@ -6,6 +6,8 @@ Git can stream a remerge diff to a slow reader across a quest-file conflict, wit
 
 ## Plan
 
+Decided 2026-12-03 (maintainer, /quest-run): ✅ Plan [issue 1250](https://github.com/kixel-ai/quest/issues/1250) (rejected: Close). Isolate the installed resolver’s output descriptors so a remerge cannot change Git’s pipe flags.
+
 The installed driver in `resolve.ts` redirects the capability probe, then runs the Bun resolver with Git’s output descriptors inherited. The issue reports a traced change to the shared descriptor flags and a failed `git log --remerge-diff` with a slow reader.
 
 First reproduce with the current pinned Bun on Linux. Isolate both resolver descriptors from Git’s open file descriptions. Keep the merge result in `%A` and relay diagnostics from an independent destination. Exercise the installed driver with a delayed pipe reader, clean and conflicted merges, and the existing fallback. Add the previous stock string to `OLD_DRIVERS` so the registration updates and custom driver settings survive.
@@ -13,12 +15,6 @@ First reproduce with the current pinned Bun on Linux. Isolate both resolver desc
 ## Hosts
 
 - linux - verify the reported inherited pipe flags
-
-## Waiting
-
-- Maintainer: Plan or close the inherited Git pipe failure in the merge driver? [Issue 1250](https://github.com/kixel-ai/quest/issues/1250)
-  - Plan (Recommended) - The traced side effect escapes Quest into Git, so fixing the installed driver avoids per-consumer workarounds.
-  - Close - The known failure needs a conflicting remerge and a slow reader, and the affected scan already redirects driver output.
 
 ## Closes
 
