@@ -1,5 +1,5 @@
 import { createHash, createHmac } from "node:crypto";
-import { afterAll, beforeAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
 import { type Connection, exec, insert, rows } from "../src/clickhouse";
 import { DATABASE, migrate } from "../src/migrate";
 import { redeliver } from "../src/redelivery";
@@ -15,6 +15,7 @@ let worker: ReturnType<typeof Bun.serve>;
 let db: Connection;
 let api: ReturnType<typeof Bun.serve>;
 let status = 204;
+let refWrite: Promise<void> | undefined;
 const calls: { headers: Headers; bytes: Buffer }[] = [];
 beforeAll(async () => {
 	server = await startClickHouse();
@@ -25,6 +26,7 @@ beforeAll(async () => {
 		hostname: "127.0.0.1",
 		async fetch(r) {
 			calls.push({ headers: r.headers, bytes: Buffer.from(await r.arrayBuffer()) });
+			if (status === 302) return Response.redirect(r.url);
 			return new Response(null, { status });
 		},
 	});
@@ -44,7 +46,8 @@ beforeAll(async () => {
 				secret: "secret",
 				worker: worker.url.href,
 				onRef: async () => {
-					throw new Error("unexpected ref request");
+					if (!refWrite) throw new Error("unexpected ref request");
+					await refWrite;
 				},
 			},
 		}),
@@ -60,11 +63,18 @@ function deliver(
 	event: string,
 	bytes: Buffer,
 	id: string,
-	signature: string | null = createHmac("sha256", "secret").update(bytes).digest("hex"),
+	{
+		signature = createHmac("sha256", "secret").update(bytes).digest("hex"),
+		signal,
+	}: {
+		signature?: string | null;
+		signal?: AbortSignal;
+	} = {},
 ) {
 	return fetch(new URL("/webhooks/github", api.url), {
 		method: "POST",
 		body: new Uint8Array(bytes),
+		signal,
 		headers: {
 			"x-github-delivery": id,
 			"x-github-event": event,
@@ -76,7 +86,7 @@ function deliver(
 test("only authenticated bytes reach the Worker, including ignored event types; a failed forward fails the delivery", async () => {
 	const bytes = Buffer.from([255, 0, 65]);
 	for (const invalid of [null, "0".repeat(64)])
-		expect((await deliver("installation", bytes, "i", invalid)).status).toBe(401);
+		expect((await deliver("installation", bytes, "i", { signature: invalid })).status).toBe(401);
 	expect(calls).toHaveLength(0);
 	expect((await deliver("installation", bytes, "i")).status).toBe(204);
 	expect(calls[0]?.bytes).toEqual(bytes);
@@ -86,6 +96,33 @@ test("only authenticated bytes reach the Worker, including ignored event types; 
 		expect((await deliver("workflow_run", bytes, "w")).status).toBe(502);
 	} finally {
 		status = 204;
+	}
+});
+
+test.each([
+	[302, "Worker forward failed"],
+	[503, "Worker refused delivery"],
+] as const)("a Worker %i fails the delivery before a late local error is logged", async (workerStatus, message) => {
+	const { promise, resolve, reject } = Promise.withResolvers<void>();
+	const error = new Error("local ref write failed");
+	const logged = spyOn(console, "error").mockImplementation(() => {});
+	refWrite = promise;
+	status = workerStatus;
+	try {
+		const response = await deliver("push", Buffer.from("{}"), "pending-ref", { signal: AbortSignal.timeout(2000) });
+		expect(response.status).toBe(502);
+		expect(await response.text()).toContain(message);
+		reject(error);
+		await new Promise<void>((done) => setImmediate(done));
+		expect(logged).toHaveBeenCalledWith(
+			"GitHub webhook local processing failed after a Worker forward failure",
+			error,
+		);
+	} finally {
+		resolve();
+		refWrite = undefined;
+		status = 204;
+		logged.mockRestore();
 	}
 });
 
