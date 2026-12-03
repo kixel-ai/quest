@@ -163,7 +163,7 @@ describe("causes", () => {
 	const link = (n: number) => `[moq-dev/moq#${n}](https://github.com/moq-dev/moq/pull/${n})`;
 	const body = (section: string) => `Fix.\n\n## Caused by\n\n${section}\n\n## Models\n\n- Size: S\n`;
 
-	test("counts only a bullet that opens with the culprit's link and says why", () => {
+	test("counts only a bullet that opens with a culprit and says why or who found it", () => {
 		// The shapes the 2026-11-11 mistake audit found counted by mistake, from moq-dev/moq's PRs.
 		expect(causes(body(`No bug on \`main\`; the \`release\` fix is ${link(8469)}.`), repository)).toEqual([]);
 		expect(
@@ -172,18 +172,43 @@ describe("causes", () => {
 		expect(causes(body(`None: new coverage for the models ${link(8447)} added.`), repository)).toEqual([]);
 		expect(causes(body(`- ${link(8054)} - \`ready\` waits (fixed by ${link(8351)})`), repository)).toEqual([8054]);
 		expect(causes(body(`- ${link(8459)} put a shaper profile among the fixtures.`), repository)).toEqual([]);
-		// Another repository's culprit, or a link whose text names another PR, is no culprit here.
+		// Another repository's culprit is out of scope. The link's visible reference names the culprit.
 		expect(
 			causes(body(`- [moq-dev/quest#494](https://github.com/moq-dev/quest/pull/494) - a gap`), repository),
 		).toEqual([]);
 		expect(causes(body(`- [moq-dev/moq#1](https://github.com/moq-dev/moq/pull/2) - mismatch`), repository)).toEqual(
-			[],
+			[1],
 		);
 		expect(causes(body(`- ${link(7)} - one\r\n- ${link(8)} - two\n- ${link(7)} - again`), repository)).toEqual([
 			7, 8,
 		]);
 		expect(causes(`- ${link(7)} - outside the section`, repository)).toEqual([]);
 	});
+
+	test.each(["-", "*", "+", "1.", "1)"])(
+		"reads %s bullets with bare references and alternate separators",
+		(bullet) => {
+			const section = [
+				"MOQ-DEV/moq#1 - first line\n  continued (found by reviewer Pullfrog; incident deploy 42)",
+				link(2) + " \u2013 en dash",
+				"moq-dev/moq#3 \u2014 em dash",
+				"moq-dev/moq#4 : colon",
+				"moq-dev/moq#5 (found by canary)",
+			];
+			expect(
+				causeLines(body(section.map((line) => bullet + " " + line).join("\n")), {
+					owner: "Moq-Dev",
+					repo: "Moq",
+				}),
+			).toEqual([
+				{ number: 1, found: "reviewer", reviewer: "Pullfrog", incident: "deploy 42", replaces: null },
+				{ number: 2, found: null, reviewer: null, incident: null, replaces: null },
+				{ number: 3, found: null, reviewer: null, incident: null, replaces: null },
+				{ number: 4, found: null, reviewer: null, incident: null, replaces: null },
+				{ number: 5, found: "canary", reviewer: null, incident: null, replaces: null },
+			]);
+		},
+	);
 
 	test("reads who found it and the incident it closes from the parenthesis ending the line", () => {
 		const read = (line: string) => causeLines(body(`- ${link(7)} - ${line}`), repository)[0];
@@ -260,9 +285,9 @@ describe("causes", () => {
 		expect(read("lost a frame (found by person; incident 123)")).toEqual([
 			{ number: 7, found: "person", reviewer: null, incident: "123" },
 		]);
-		// Only a reviewer takes a name: another finder followed by words, or a name in its own parenthesis, reads as none.
+		// Only a reviewer takes a name. A name in its own parenthesis keeps the group from being a finder.
 		expect(read("lost a frame (found by canary deploy; incident 123)")).toEqual([
-			{ number: 7, found: null, reviewer: null, incident: null },
+			{ number: 7, found: "canary", reviewer: null, incident: "123" },
 		]);
 		expect(read("lost a frame (found by reviewer (Pullfrog))")).toEqual([
 			{ number: 7, found: null, reviewer: null, incident: null },
@@ -980,7 +1005,7 @@ describe("usage", () => {
 		// #11 also names #2, older than the window and read on its own, which a customer found, and #99, which is no PR.
 		const body11 =
 			"Fix.\n\n## Caused by\n\n- [acme/proj#10](https://github.com/acme/proj/pull/10) - missed a case (found by reviewer Pullfrog)\n" +
-			"- [acme/proj#2](https://github.com/acme/proj/pull/2) - dropped a header (found by a customer; incident page 7)\n" +
+			"* acme/proj#2 : dropped a header\n  (found by a customer; incident page 7)\n" +
 			"- [acme/proj#99](https://github.com/acme/proj/pull/99) - mistyped\n";
 		const body2 =
 			"Old.\n\n## Models\n\n- Size: XS\n- Implementer: Codex, gpt-6.2-sol, low effort\n\n## Review\n\nRewritten by `quest review` after each round.\n\n- Risk: garbled\n";
@@ -1196,6 +1221,7 @@ describe("usage", () => {
 				return json({ permission: "write" });
 			if (url.pathname === "/repos/acme/proj/collaborators/reader/permission")
 				return json({ permission: "read" });
+			if (url.pathname === "/repos/acme/proj/pulls/98") return new Response("forbidden", { status: 403 });
 			if (url.pathname === "/repos/acme/proj/pulls/2")
 				return json(
 					pr(2, "old/b", body2, "2026-10-19T00:00:00Z", {
@@ -1809,6 +1835,8 @@ exec sh -c "$*"
 		);
 		expect(text).toContain("#11 - - merged: PR 11 (fix/a)\n");
 		// #11 breaks down by culprit, #2 read from GitHub; #12 never merged, and #99 is no PR.
+		expect(report.unreadCauses).toEqual([99]);
+		expect(text).toContain("Culprit PRs unread: #99.");
 		expect(report.breakages.map((b) => [b.culprit?.number, b.fix, b.found, b.reviewer, b.at])).toEqual([
 			[10, 11, "reviewer", "Pullfrog", "2026-11-06T20:00:00.000Z"],
 			[2, 11, "customer", null, "2026-11-06T20:00:00.000Z"],
@@ -2313,6 +2341,20 @@ exec sh -c "$*"
 		expect(usageLines(report).join("\n")).toContain("~$7.00 or more");
 	});
 
+	test("reports a forbidden culprit once across multiple incidents", async () => {
+		const fix = pr(
+			30,
+			"fix/forbidden",
+			"## Caused by\n\n- acme/proj#98 - first (incident one)\n- acme/proj#98 - second (incident two)",
+			"2026-11-07T00:00:00Z",
+		);
+		const { root, deps, requests } = setup({ pulls: [fix] });
+		const report = await usage(root, { since: "2026-11-05", pr: 30 }, deps(null));
+		expect(report.unreadCauses).toEqual([98]);
+		expect(report.breakages).toEqual([]);
+		expect(requests.filter((path) => path === "/repos/acme/proj/pulls/98")).toEqual(["/repos/acme/proj/pulls/98"]);
+	});
+
 	test("narrows to one PR, and reports the records alone without token-max", async () => {
 		const { root, deps, sessions, requests } = setup();
 		const one = await usage(root, { since: "2026-11-05", pr: 10 }, deps(sessions));
@@ -2320,10 +2362,12 @@ exec sh -c "$*"
 		expect(one.pulls[0]!.fixedBy).toEqual([11]);
 		// Only #10's breakage is kept, and #11's other culprits, #2 and #99, are never read.
 		expect(one.breakages.map((b) => [b.culprit?.number, b.fix])).toEqual([[10, 11]]);
+		expect(one.unreadCauses).toEqual([]);
 		expect(requests.filter((path) => /\/pulls\/\d+$/.test(path))).toEqual([]);
 		// Narrowed to the fix, every culprit it names is kept.
 		const fix = await usage(root, { since: "2026-11-05", pr: 11 }, deps(sessions));
 		expect(fix.breakages.map((b) => b.culprit?.number)).toEqual([10, 2]);
+		expect(fix.unreadCauses).toEqual([99]);
 		expect(one.unattributed).toBeNull();
 		// The unreadable lines were an unattributed session's, which a narrowed report leaves out.
 		expect(one.incomplete).toEqual([]);
