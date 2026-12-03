@@ -360,11 +360,11 @@ trial shipped. The two routing decisions remain with the maintainer.
 ## Waiting
 
 - Maintainer: Which XS writer should lead the ladder after the temporary Codex override? The frozen trial found 4 first-round findings in 34 Sol medium reviews of Sonnet high work and 5 in 19 of Opus medium work. It could detect a difference of about 0.39 findings per PR, above the 0.25 decision threshold.
-  - Keep Sonnet high (Recommended) - Opus showed no quality gain sufficient to justify switching.
-  - Switch to Opus medium - choose Opus despite the uncertainty and its higher observed finding rate.
+  - Keep Sonnet high (Recommended) - Sonnet had fewer findings and a lower median cost ($0.33 vs $0.58). The small trial leaves the quality difference uncertain.
+  - Switch to Opus medium - prioritize its lower observed mean cost ($1.22 vs $2.63 per priced merge). The cost intervals overlap.
 - Maintainer: Which S writer should lead the ladder after the temporary Codex override? Sol medium found 32 findings in 80 first rounds for Opus medium and 58 in 80 for Sonnet high. The estimated difference of 0.325 favors Opus, with a 95% interval of about 0.04 to 0.61.
-  - Keep Opus medium (Recommended) - the observed difference favors Opus, although the interval includes gains below 0.25.
-  - Switch to Sonnet high - accept the observed increase in first-round findings.
+  - Keep Opus medium (Recommended) - fewer findings, fewer 7-day escapes (4/87 vs 12/84) and lower mean cost including fixes ($4.59 vs $11.88 per priced merge). The quality interval includes gains below 0.25.
+  - Switch to Sonnet high - prioritize its lower median cost ($0.84 vs $1.91) despite the extra findings and higher mean.
 
 ## Related
 
