@@ -770,6 +770,18 @@ test("an unresolved attribution is editable by its signed fix and original line"
 	const send = async (delivery: string) => expect((await deliver("pull_request", merged, delivery)).status).toBe(204);
 	const attribution = () =>
 		rows(db, "SELECT repository, culprit, incident, severity FROM v_breakages WHERE fix_repository = 'signed/fix'");
+	// This merged line was already indexed before the server stored signed repository IDs.
+	await insert(db, "breakage_reports", [
+		{
+			repository: unknown,
+			sender: 0,
+			incident: "deploy-42",
+			culprit: 6,
+			fix_repository: repository,
+			fix: 9,
+			at: old,
+		},
+	]);
 	await send("unresolved-first");
 	expect(await attribution()).toEqual([{ repository: unknown, culprit: 6, incident: "deploy-42", severity: null }]);
 	await override(db, JSON.stringify({ target, replacement: { repository: 1700, culprit: null, severity: "high" } }));
@@ -780,6 +792,72 @@ test("an unresolved attribution is editable by its signed fix and original line"
 	await override(db, JSON.stringify({ target, replacement: null }));
 	await send("unresolved-removed");
 	expect(await attribution()).toEqual([]);
+});
+
+test("a reused name keeps separate incidents and a correction uses the replacement PR's recorded name", async () => {
+	const first = "reuse/first";
+	const moved = "reuse/moved";
+	const earliest = "2026-01-01T00:00:00Z";
+	const during = "2026-02-01T00:00:00Z";
+	const returned = "2026-03-01T00:00:00Z";
+	const reused = "2026-04-01T00:00:00Z";
+	const initial = 1801;
+	const next = 1802;
+	await insert(db, "breakage_repository_names", [
+		{ repository: first, repository_id: initial, at: earliest, last_at: returned },
+		{ repository: moved, repository_id: initial, at: during, last_at: during },
+		{ repository: moved, repository_id: next, at: reused, last_at: reused },
+	]);
+	const incident = "reuse-deploy";
+	await insert(db, "breakage_reports", [
+		{
+			repository: moved,
+			repository_id: initial,
+			incident,
+			culprit: 1,
+			fix_repository: first,
+			fix_repository_id: initial,
+			fix: 11,
+			at: during,
+		},
+		{
+			repository: moved,
+			repository_id: next,
+			incident,
+			culprit: 1,
+			fix_repository: moved,
+			fix_repository_id: next,
+			fix: 11,
+			at: reused,
+		},
+		{ repository: moved, sender: 2, incident: "after-return", found: "canary", at: returned },
+	]);
+	await insert(db, "pulls", [pull({ repository: moved, number: 12, updated_at: during })]);
+	const incidents = () =>
+		rows(
+			db,
+			"SELECT repository_id, fix_repository, fix FROM v_reported_breakages WHERE incident = 'reuse-deploy' ORDER BY repository_id",
+		);
+	expect(await incidents()).toEqual([
+		{ repository_id: initial, fix_repository: first, fix: 11 },
+		{ repository_id: next, fix_repository: moved, fix: 11 },
+	]);
+	expect(await rows(db, "SELECT repository_id FROM v_reported_breakages WHERE incident = 'after-return'")).toEqual([
+		{ repository_id: 0 },
+	]);
+	await override(
+		db,
+		JSON.stringify({
+			target: { repository: initial, incident },
+			replacement: { fix: { repository: initial, number: 12 } },
+		}),
+	);
+	expect(
+		await rows(db, "SELECT fix_repository, fix FROM v_breakages WHERE incident = 'reuse-deploy' ORDER BY fix"),
+	).toEqual([
+		{ fix_repository: moved, fix: 11 },
+		{ fix_repository: moved, fix: 12 },
+	]);
 });
 
 test("breakage decisions survive replay and name reuse and feed the escape and cost views", async () => {
@@ -976,7 +1054,7 @@ test("breakage decisions survive replay and name reuse and feed the escape and c
 	expect((await upload({ ...report(removed), removed: false })).status).toBe(400);
 	expect((await upload(report(removed))).status).toBe(200);
 	expect(await effective()).toEqual(expected);
-	expect((await upload({ ...report(removed), incident: "later-alert" })).status).toBe(200);
+	expect((await upload({ ...report(removed), incident: "later-alert", at: old })).status).toBe(200);
 	expect(await effective()).toEqual(expected);
 	await expect(exec(reader, "INSERT INTO breakage_overrides (request, removed) VALUES ('no', true)")).rejects.toThrow(
 		/READONLY|ACCESS_DENIED/,

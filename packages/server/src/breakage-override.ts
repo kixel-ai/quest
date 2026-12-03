@@ -95,6 +95,22 @@ interface Reported extends Record<string, unknown> {
 	severity: string | null;
 }
 
+async function recordedName(db: Connection, id: number, number: number) {
+	const [name] = await rows<{ repository: string }>(
+		db,
+		`SELECT coalesce((
+			SELECT CAST(p.repository AS Nullable(String)) FROM pulls AS p FINAL
+			INNER JOIN v_breakage_name_intervals AS n ON n.repository = p.repository
+			WHERE p.number = {number:UInt32} AND n.repository_id = {id:UInt64} AND n.starts_at <= p.updated_at
+				AND (n.renamed_at IS NULL OR p.updated_at < n.renamed_at) AND (n.reused_at = 0 OR p.updated_at < n.reused_at)
+			ORDER BY p.updated_at DESC, p.repository LIMIT 1
+		), repository) AS repository
+		FROM v_breakage_repository_names WHERE repository_id = {id:UInt64}`,
+		{ param_id: String(id), param_number: String(number) },
+	);
+	return name?.repository;
+}
+
 async function replacement(db: Connection, value: unknown, reported: Reported) {
 	const patch = fields(
 		value,
@@ -119,21 +135,16 @@ async function replacement(db: Connection, value: unknown, reported: Reported) {
 				: pull(patch.fix, "fix");
 	if (!incident && (!culprit || !fix.number))
 		throw new Error("a replacement without an incident needs a culprit and fix");
-	const names = new Map(
-		(
-			await rows<{ repository_id: string; repository: string }>(
-				db,
-				"SELECT repository_id, repository FROM v_breakage_repository_names WHERE repository_id IN ({repository:UInt64}, {fix:UInt64})",
-				{ param_repository: String(repository), param_fix: String(fix.repository) },
-			)
-		).map((row) => [Number(row.repository_id), row.repository]),
-	);
-	const repositoryName = repository === reported.repository_id ? reported.repository : names.get(repository);
-	const fixName = !fix.number
-		? ""
-		: fix.repository === reported.fix_repository_id
-			? reported.fix_repository
-			: names.get(fix.repository);
+	const sameCulprit = repository === reported.repository_id && culprit === reported.culprit;
+	const sameFix = fix.repository === reported.fix_repository_id && fix.number === reported.fix;
+	const [repositoryName, fixName] = await Promise.all([
+		sameCulprit || repository === 0 ? reported.repository : recordedName(db, repository, culprit),
+		sameFix || fix.repository === 0
+			? fix.number
+				? reported.fix_repository
+				: ""
+			: recordedName(db, fix.repository, fix.number),
+	]);
 	if (!repositoryName || (fix.number && !fixName))
 		throw new Error("a replacement repository ID has no archive or signed delivery evidence");
 	const sameRepository = repository && fix.repository ? repository === fix.repository : repositoryName === fixName;
@@ -152,8 +163,6 @@ async function replacement(db: Connection, value: unknown, reported: Reported) {
 	const severity = patch.severity === undefined ? reported.severity : optionalText(patch.severity, "severity");
 	if (severity !== null && !SEVERITIES.some((level) => level === severity))
 		throw new Error(`unknown severity ${severity}`);
-	const sameCulprit = repository === reported.repository_id && culprit === reported.culprit;
-	const sameFix = fix.repository === reported.fix_repository_id && fix.number === reported.fix;
 	return {
 		repository: repositoryName,
 		repository_id: repository,
@@ -232,13 +241,16 @@ export async function override(db: Connection, input: string): Promise<void> {
 		if (source.incident && source.repository_id && reported.culprit && reported.fix_repository_id && reported.fix) {
 			const [first] = await rows<{ incident: string }>(
 				db,
-				`SELECT incident FROM v_reported_breakages WHERE repository = {name:String} AND incident != ''
-					AND (culprit, fix_repository, fix) = ({culprit:UInt32}, {fixName:String}, {fix:UInt32})
+				`SELECT incident FROM v_reported_breakages WHERE repository = {name:String} AND repository_id = {id:UInt64}
+					AND incident != '' AND (culprit, fix_repository, fix_repository_id, fix) =
+						({culprit:UInt32}, {fixName:String}, {fixId:UInt64}, {fix:UInt32})
 					ORDER BY incident LIMIT 1`,
 				{
 					param_name: reported.repository,
+					param_id: String(source.repository_id),
 					param_culprit: String(reported.culprit),
 					param_fixName: reported.fix_repository,
+					param_fixId: String(reported.fix_repository_id),
 					param_fix: String(reported.fix),
 				},
 			);

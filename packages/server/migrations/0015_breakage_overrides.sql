@@ -20,39 +20,56 @@ SELECT repository_id, argMax(repository, (last_at, repository)) AS repository
 FROM breakage_repository_names FINAL
 GROUP BY repository_id;
 
--- Resolve a name only inside its first evidenced ownership interval. A different name for the ID or a new owner
--- for the name ends the interval. Direct evidence on a report still works when a name is later reused or restored.
+-- The first owner accounts for earlier reports of that name. A different name for the ID or a new owner for the
+-- name ends the interval. If an earlier name returns, stop at the intervening name's last observation: the
+-- compact evidence cannot date the return more closely. Explicit IDs still identify observations outside these bounds.
 CREATE OR REPLACE VIEW v_breakage_name_intervals AS
 WITH aliases AS (
-	SELECT repository, repository_id, at,
+	SELECT repository, repository_id, at, last_at,
 		leadInFrame(at) OVER (PARTITION BY repository_id ORDER BY at, repository
-			ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS renamed_at
+			ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS next_name,
+		max(last_at) OVER (PARTITION BY repository_id ORDER BY at, repository
+			ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS earlier_name_seen,
+		count() OVER (PARTITION BY repository_id, at) AS names_at_start
 	FROM breakage_repository_names FINAL
 ), owners AS (
-	SELECT repository, at, if(count() = 1, any(repository_id), 0) AS repository_id,
-		min(renamed_at) AS renamed_at
+	SELECT repository, at, if(count() = 1 AND max(names_at_start) = 1, any(repository_id), 0) AS repository_id,
+		min(least(nullIf(next_name, 0), if(earlier_name_seen > last_at, last_at + INTERVAL 1 MILLISECOND, NULL))) AS renamed_at
 	FROM aliases GROUP BY repository, at
 )
-SELECT repository, repository_id, at, renamed_at,
+SELECT repository, repository_id,
+	if(row_number() OVER (PARTITION BY repository ORDER BY at) = 1, toDateTime64(0, 3, 'UTC'), at) AS starts_at,
+	renamed_at,
 	leadInFrame(at) OVER (PARTITION BY repository ORDER BY at
 		ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS reused_at
 FROM owners;
 
 CREATE OR REPLACE VIEW v_identified_breakage_reports AS
-WITH identified AS (
+WITH signed_lines AS (
+	SELECT repository, incident, fix_repository, fix, culprit, at,
+		if(uniqExact(fix_repository_id) = 1, any(fix_repository_id), 0) AS verified_fix_id
+	FROM breakage_reports FINAL
+	WHERE sender = 0 AND identity_at IS NOT NULL AND fix_repository_id != 0
+	GROUP BY repository, incident, fix_repository, fix, culprit, at
+), identified AS (
 	SELECT r.repository AS repository, r.fix_repository AS fix_repository,
-		r.* EXCEPT (repository, fix_repository, repository_id, fix_repository_id),
+		r.incident AS incident, r.fix AS fix, r.culprit AS culprit, r.at AS at,
+		r.* EXCEPT (repository, fix_repository, repository_id, fix_repository_id, incident, fix, culprit, at),
 		if(r.repository_id != 0, r.repository_id,
-			if((c.renamed_at = 0 OR evidence_at < c.renamed_at) AND (c.reused_at = 0 OR evidence_at < c.reused_at),
+			if((c.renamed_at IS NULL OR evidence_at < c.renamed_at) AND (c.reused_at = 0 OR evidence_at < c.reused_at),
 				c.repository_id, 0)) AS repository_id,
-		if(r.fix_repository_id != 0, r.fix_repository_id,
-			if((f.renamed_at = 0 OR evidence_at < f.renamed_at) AND (f.reused_at = 0 OR evidence_at < f.reused_at),
-				f.repository_id, 0)) AS fix_repository_id,
-		r.sender = 0 AND r.identity_at IS NOT NULL AND r.fix_repository_id != 0 AS signed,
+		if((f.renamed_at IS NULL OR evidence_at < f.renamed_at) AND (f.reused_at = 0 OR evidence_at < f.reused_at),
+			f.repository_id, 0) AS inferred_fix_id,
+		-- The signed copy anchors the exact old report, including the fix's opening time and original line.
+		if(r.sender = 0, if(r.identity_at IS NOT NULL, r.fix_repository_id,
+			if(r.fix_repository_id IN (0, s.verified_fix_id), s.verified_fix_id, 0)), 0) AS signed_fix_id,
+		coalesce(nullIf(r.fix_repository_id, 0), nullIf(signed_fix_id, 0), inferred_fix_id) AS fix_repository_id,
 		coalesce(r.identity_at, r.at) AS evidence_at
 	FROM breakage_reports AS r FINAL
-	ASOF LEFT JOIN v_breakage_name_intervals AS c ON c.repository = r.repository AND c.at <= coalesce(r.identity_at, r.at)
-	ASOF LEFT JOIN v_breakage_name_intervals AS f ON f.repository = r.fix_repository AND f.at <= coalesce(r.identity_at, r.at)
+	ASOF LEFT JOIN v_breakage_name_intervals AS c ON c.repository = r.repository AND c.starts_at <= coalesce(r.identity_at, r.at)
+	ASOF LEFT JOIN v_breakage_name_intervals AS f ON f.repository = r.fix_repository AND f.starts_at <= coalesce(r.identity_at, r.at)
+	LEFT ANY JOIN signed_lines AS s ON (s.repository, s.incident, s.fix_repository, s.fix, s.culprit, s.at)
+		= (r.repository, r.incident, r.fix_repository, r.fix, r.culprit, r.at)
 )
 SELECT *,
 	arrayConcat(
@@ -60,7 +77,7 @@ SELECT *,
 		if(repository_id != 0 AND culprit != 0 AND fix_repository_id != 0 AND fix != 0,
 			arrayConcat([((repository_id, '', culprit, fix_repository_id, fix, ''), false)],
 				if(incident = '', [((repository_id, '', culprit, fix_repository_id, fix, ''), true)], [])), []),
-		if(signed, [((0::UInt64, incident, culprit, fix_repository_id, fix, repository), false)], [])
+		if(signed_fix_id != 0, [((0::UInt64, incident, culprit, signed_fix_id, fix, repository), false)], [])
 	) AS keys
 FROM identified;
 
@@ -153,18 +170,19 @@ WITH inputs AS (
 	),
 	-- Each incident's chosen culprit and fix from its own reports, and the first incident to choose each pair.
 	choices AS (
-		SELECT repository, incident, argMaxIf(culprit, rank, corrected OR culprit != 0) AS choice,
-			argMaxIf((fix_repository, fix), rank, corrected OR fix != 0) AS pair
+		SELECT repository, repository_id, incident, argMaxIf(culprit, rank, corrected OR culprit != 0) AS choice,
+			argMaxIf((fix_repository, fix, fix_repository_id), rank, corrected OR fix != 0) AS pair
 		FROM reports
 		WHERE incident != ''
-		GROUP BY repository, incident
+		GROUP BY repository, repository_id, incident
 	),
 	pairs AS (
-		SELECT repository, choice AS culprit, tupleElement(pair, 1) AS fix_repository, tupleElement(pair, 2) AS fix,
+		SELECT repository, repository_id, choice AS culprit, tupleElement(pair, 1) AS fix_repository,
+			tupleElement(pair, 2) AS fix, tupleElement(pair, 3) AS fix_repository_id,
 			min(incident) AS first_incident
 		FROM choices
 		WHERE choice != 0 AND tupleElement(pair, 2) != 0
-		GROUP BY repository, culprit, fix_repository, fix
+		GROUP BY repository, repository_id, culprit, fix_repository, fix, fix_repository_id
 	),
 	grouped AS (
 		SELECT r.repository AS repository, if(r.incident = '', q.first_incident, r.incident) AS incident,
@@ -172,20 +190,20 @@ WITH inputs AS (
 			r.repository_id AS repository_id, r.fix_repository_id AS fix_repository_id, r.corrected AS corrected,
 			r.severity AS severity, r.at AS at, r.replacement AS replacement, r.record AS record, r.rank AS rank
 		FROM reports AS r
-		LEFT JOIN pairs AS q ON q.repository = r.repository AND q.culprit = r.culprit
-			AND q.fix_repository = r.fix_repository AND q.fix = r.fix
+		LEFT JOIN pairs AS q ON q.repository = r.repository AND q.repository_id = r.repository_id AND q.culprit = r.culprit
+			AND q.fix_repository = r.fix_repository AND q.fix = r.fix AND q.fix_repository_id = r.fix_repository_id
 	),
 	folded AS (
-		SELECT repository, incident,
+		SELECT repository, repository_id, incident,
 			argMaxIf((fix_repository, fix, replacement, fix_repository_id), rank, corrected OR fix != 0) AS owner,
-			groupUniqArrayIf(2)(repository_id, repository_id != 0) AS repository_ids,
 			argMaxIf(culprit, rank, corrected OR culprit != 0) AS chosen,
 			arrayReverseSort(x -> tupleElement(x, 1), groupArrayIf((rank, culprit, record), culprit != 0)) AS records,
 			argMaxIf((found, reviewer), rank, corrected OR found IS NOT NULL) AS finder,
 			tupleElement(argMaxIf(tuple(severity), rank, corrected OR severity IS NOT NULL), 1) AS latest_severity,
 			min(at) AS first_at
 		FROM grouped
-		GROUP BY repository, incident, if(incident = '', fix_repository, '') AS fix_repository_key,
+		GROUP BY repository, repository_id, incident, if(incident = '', fix_repository, '') AS fix_repository_key,
+			if(incident = '', fix_repository_id, 0) AS fix_repository_id_key,
 			if(incident = '', fix, 0) AS fix_key, if(incident = '', culprit, 0) AS culprit_key
 	),
 	culprits AS (
@@ -202,7 +220,7 @@ SELECT
 	tupleElement(f.owner, 1) AS fix_repository, tupleElement(f.owner, 2) AS fix, f.incident AS incident,
 	tupleElement(f.finder, 1) AS found, tupleElement(f.finder, 2) AS reviewer, f.latest_severity AS severity,
 	tupleElement(tupleElement(f.owner, 3), 1) AS replaces_repository, tupleElement(tupleElement(f.owner, 3), 2) AS replaces,
-	f.first_at AS at, if(length(f.repository_ids) = 1, f.repository_ids[1], 0) AS repository_id,
+	f.first_at AS at, f.repository_id AS repository_id,
 	tupleElement(f.owner, 4) AS fix_repository_id
 FROM culprits AS f
 LEFT JOIN pulls AS c FINAL ON c.repository = f.repository AND c.number = f.chosen;
