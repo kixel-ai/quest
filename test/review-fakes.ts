@@ -275,7 +275,8 @@ if (fake("FAKE_LIMITED")) {
 const message = (text) => event({ type: "item.completed", item: { type: "agent_message", text } });
 const zero = { input_tokens: 0, cached_input_tokens: 0, output_tokens: 0 };
 if (argv[1] === "review") {
-	event({ type: "thread.started", thread_id: "thread-1" });
+	// Level XL seats Astra and Sol in one run, whose threads differ as Codex's own do.
+	event({ type: "thread.started", thread_id: model === "gpt-6.2-astra" ? "thread-astra" : "thread-1" });
 	message("Found an off-by-one.");
 	event({ type: "turn.completed", usage: zero });
 } else if (argv[1] !== "resume") {
@@ -300,9 +301,8 @@ if (argv[1] === "review") {
 	event({ type: "turn.completed", usage: { input_tokens: 100, cached_input_tokens: 80, output_tokens: 7 } });
 }
 `,
-	// Antigravity's print mode, which quest runs for one-turn questions and third-seat reviews: the prompt is one
-	// stream-json line on stdin, and the turn's directory is logged as it stood, since quest removes it after the turn.
-	// A turn without --json-schema is a review's first, and one that resumes a conversation with it reports the review.
+	// Antigravity's print mode, which quest runs for one-turn questions: the prompt is one stream-json line on stdin,
+	// and the turn's directory is logged as it stood, since quest removes it after the turn.
 	agy: `
 const fs = require("node:fs");
 const path = require("node:path");${LOG}
@@ -334,8 +334,7 @@ if (argv[0] === "models") {
 	console.log("gemini-4-neon-high\tGemini 4 Neon (High)");
 	process.exit(0);
 }
-const at = (flag) => (argv.includes(flag) ? argv[argv.indexOf(flag) + 1] : undefined);
-const conversation = at("--conversation") ?? (at("--json-schema") ? "conversation-ask" : "conversation-review");
+const conversation = "conversation-ask";
 const event = (value) => console.log(JSON.stringify(value));
 const result = (fields, ...steps) => {
 	for (const [index, step] of steps.entries())
@@ -349,29 +348,14 @@ const fail = (error) => {
 };
 event({ event: "init", conversation_id: conversation });
 if (fake("FAKE_REJECTED")) fail("authentication failed or timed out");
-// FAKE_DENY ends a first turn on a denied read, as agy's print mode does, and lets a resumed one through; "always"
-// denies the resumed one too.
-if (fake("FAKE_DENY") && (fake("FAKE_DENY") === "always" || !at("--conversation"))) {
-	result({ denied_actions: [{ action: "read_file(/etc/hosts)" }] }, { input_tokens: 100, output_tokens: 5, cache_read_tokens: 0 });
-	process.exit(0);
-}
 if (fake("FAKE_LIMITED")) fail("Error 429, Message: Quota exhausted., Status: RESOURCE_EXHAUSTED, Details: [map[metadata:map[quotaResetTimeStamp:2030-03-17T17:46:40Z] reason:QUOTA_EXHAUSTED]]");
 // A turn cut off after one model step, as by a dropped connection.
 if (fake("FAKE_CUT")) {
 	event({ event: "step_update", step_update: { conversation_id: conversation, step_index: 1, state: "DONE", usage: { input_tokens: 300, output_tokens: 20, cache_read_tokens: 0 } } });
 	process.exit(1);
 }
-if (!at("--json-schema")) {
-	result({ response: "Found an off-by-one." }, { input_tokens: 500, output_tokens: 60, cache_read_tokens: 0 });
-} else if (at("--conversation")) {
-	${REPLY}
-	let structured;
-	try { structured = JSON.parse(reply); } catch {}
-	result({ response: reply + "\\n", structured_output: structured }, { input_tokens: 700, output_tokens: 30, cache_read_tokens: 500 });
-} else {
-	const reply = ${RISK_REPLY};
-	result({ response: reply + "\\n", structured_output: JSON.parse(reply) }, { input_tokens: 600, output_tokens: 90, cache_read_tokens: 400 });
-}
+const reply = ${RISK_REPLY};
+result({ response: reply + "\\n", structured_output: JSON.parse(reply) }, { input_tokens: 600, output_tokens: 90, cache_read_tokens: 400 });
 `,
 };
 
@@ -498,7 +482,6 @@ export function setup(
 		"FAKE_ASK",
 		"FAKE_OFFLINE",
 		"FAKE_CUT",
-		"FAKE_DENY",
 		"ANTIGRAVITY_CONVERSATION_ID",
 	]) {
 		stubEnv(name, undefined);

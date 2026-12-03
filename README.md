@@ -2171,15 +2171,14 @@ left to right from its models that can run, the same for every repository:
 | `XXS` | `XS low` | 1 | Codex `gpt-6.2-sol` medium | Claude Code `claude-opus-5-5` medium |
 | `XS` | `XS medium`, `S low` | 1 | Codex `gpt-6.2-sol` high | Claude Code `claude-opus-5-5` medium |
 | `S` | `XS high`, `S medium`, `M low` | 1 | Codex `gpt-6.2-sol` xhigh | Claude Code `claude-opus-5-5` high |
-| `M` | `S high`, `M medium`, `L low` | 2 | Codex `gpt-6.2-sol` xhigh + Claude Code `claude-opus-5-5` medium | agy `gemini-4-neon` medium |
-| `L` | `M high`, `L medium`, `XL low` | 2 | Codex `gpt-6.2-sol` xhigh + Claude Code `claude-opus-5-5` high | agy `gemini-4-neon` high |
-| `XL` | `L high`, `XL medium` | 3 | Codex `gpt-6.2-astra` high + Claude Code `claude-opus-5-5` high + agy `gemini-4-neon` medium | Codex `gpt-6.2-sol` xhigh, then Claude Code `claude-fable-5-2` medium |
-| `XXL` | `XL high` | 3 | Codex `gpt-6.2-astra` xhigh + Claude Code `claude-fable-5-2` high + agy `gemini-4-neon` high | Codex `gpt-6.2-sol` xhigh, then Claude Code `claude-opus-5-5` xhigh |
+| `M` | `S high`, `M medium`, `L low` | 2 | Codex `gpt-6.2-sol` xhigh + Claude Code `claude-opus-5-5` medium | none |
+| `L` | `M high`, `L medium`, `XL low` | 2 | Codex `gpt-6.2-sol` xhigh + Claude Code `claude-opus-5-5` high | none |
+| `XL` | `L high`, `XL medium` | 3 | Codex `gpt-6.2-astra` high + Claude Code `claude-opus-5-5` xhigh + Codex `gpt-6.2-sol` xhigh | none |
+| `XXL` | `XL high` | 3 | Codex `gpt-6.2-astra` xhigh + Claude Code `claude-opus-5-5` xhigh + Codex `gpt-6.2-sol` xhigh | none |
 
-Neon and Fable run at the same effort and Codex one step above them, so Fable
-medium matches Astra high. A level fills its seats left to right from the
-models that can run, a plain priority order with a vendor's second model last:
-at `XL`, with Claude at its usage limit, Sol fills Opus's seat. A quarter of
+Only Codex and Claude Code review, and no reviewer runs at `low`. A level fills
+its seats left to right from the models that can run, a plain priority order,
+so on `XXS`–`S` Opus reviews while Sol cannot. A quarter of
 PRs, drawn from a hash of the PR so the draw holds across rounds, while the
 level and which models can run still decide who reviews, move the level's first
 model last, so it runs only in place of one that cannot, to measure the ones after it; the report
@@ -2205,14 +2204,12 @@ the first to fail, such as on a usage limit, stops the others, and the round
 saves none.
 
 A reviewer that cannot run passes its seat to the level's next model that can,
-so Opus reviews while Sol is out, and Neon stands in for a missing Codex or
-Claude on `M` and `L`. That is a failure the CLI or provider reports before any
+so Opus reviews while Sol is out on `XS`; `M` and up have no fallback, so any
+of their models out fails the run as an outage. That is a failure the CLI or provider reports before any
 finding is saved, never text in the diff or a reply: a CLI that is not
 installed, logged out, or has its login rejected, or sent to a gateway with no
 credential, passes over every model of that CLI, and a model at its usage limit
-passes over only itself. `agy` also cannot run when it is older than 1.5.18,
-whose read rules miss a path given as a `file://` URI, or on a host where it
-cannot be confined, as on macOS's default case-insensitive volume. The run
+passes over only itself. The run
 prints a `skipped` line for each reviewer it passed over, such as
 `skipped codex gpt-6.2-sol high usage limit, resets 2026-11-18T03:00:00Z`.
 
@@ -2603,13 +2600,6 @@ seats from the rest of its models in order, so the seat count holds, though the
 reviewer it displaces may move to another seat; the one reviewer `--harness`
 names runs alone.
 
-Neon reviews through `agy`. Having no shell or review command, it reads an
-export of the head and the diffs quest writes into its own private directory,
-under the same deny rules [`quest advise`](#ask-for-advice-when-stuck) runs it
-with; its first turn reviews and later turns resume the conversation. Its
-sessions go to the record sender with the tokens `agy` reported, priced at the
-API list rates `quest advise` uses.
-
 `--override <tier> --reason <text>` records the maintainer's tier for the
 branch in place of the reviewed one, posted as the run's tier and reason beside
 the classifier's own tier. It holds across heads until
@@ -2681,8 +2671,7 @@ order on every call and host, and an `explored` line names the model moved; a
 branch with no PR draws none. No arm is recorded or recomputed: readouts credit
 each answer to the model that gave it, which its `advising` session names.
 
-`agy` runs only here and in `quest review`'s seats on levels `M` and up: writes
-stay on Claude Code. Claude Code and Codex run as `quest review` runs its reviewers.
+`agy` runs only here: it never reviews or writes. Claude Code and Codex run as `quest review` runs its reviewers.
 `agy` runs on your own Antigravity login with no `ANTIGRAVITY_*` or `AGY_*`
 variable, as an agent whose only tools are reading a file and replying, from a
 private directory outside any repository holding an export of the head and the

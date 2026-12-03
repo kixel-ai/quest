@@ -89,25 +89,26 @@ export const higher = (a: Level, b: Level): Level => (LEVELS.indexOf(a) >= LEVEL
  * One level of a ladder: how many seats run at once, and the models that fill them, left to right, from those that
  * can run: a plain priority order, so a model past the first `seats` runs only in place of one before it that cannot.
  */
-export interface Ladder {
+export interface Ladder<T extends Asked = Asked> {
 	seats: number;
-	models: readonly Asked[];
+	models: readonly T[];
 }
 
 /**
- * The review ladder. Codex reviews first. Neon and Fable run at the same effort and Codex one step above them, so
- * Fable medium matches Astra high, and neither runs at low. M and L seat Neon only in place of Sol or
- * Opus; XL and XXL seat all three vendors, with a second Codex and a second Claude model last.
+ * The review ladder: Codex and Claude only, Codex first, and no reviewer at low. M and up have no fallback: M and L
+ * seat Sol and Opus, and XL and XXL both Codex models and Opus. Neon and Fable advise but never review: Neon raised
+ * few valid findings the other seats missed and its usage is the maintainer's own, and Fable raised fewer than Opus
+ * at several times the cost.
  */
-export const REVIEWS: Record<Level, Ladder> = {
+export const REVIEWS: Record<Level, Ladder<Model>> = {
 	XXS: { seats: 1, models: [sol("medium"), opus("medium")] },
 	XS: { seats: 1, models: [sol("high"), opus("medium")] },
 	S: { seats: 1, models: [sol("xhigh"), opus("high")] },
-	M: { seats: 2, models: [sol("xhigh"), opus("medium"), neon("medium")] },
-	L: { seats: 2, models: [sol("xhigh"), opus("high"), neon("high")] },
-	XL: { seats: 3, models: [astra("high"), opus("high"), neon("medium"), sol("xhigh"), fable("medium")] },
+	M: { seats: 2, models: [sol("xhigh"), opus("medium")] },
+	L: { seats: 2, models: [sol("xhigh"), opus("high")] },
+	XL: { seats: 3, models: [astra("high"), opus("xhigh"), sol("xhigh")] },
 	// The ceiling: a stall here hands the PR back to the maintainer.
-	XXL: { seats: 3, models: [astra("xhigh"), fable("high"), neon("high"), sol("xhigh"), opus("xhigh")] },
+	XXL: { seats: 3, models: [astra("xhigh"), opus("xhigh"), sol("xhigh")] },
 };
 
 /** The share of work, in 256ths, that skips each ladder's first model to measure the ones after it. */
@@ -128,7 +129,7 @@ export const ranked = <T>(ladder: { models: readonly T[] }, explore: boolean): T
 	explore ? [...ladder.models.slice(1), ladder.models[0]!] : [...ladder.models];
 
 /** The first of `ladder`'s models `runs` allows, in {@link ranked} order, up to its seats; fewer when too few can run. */
-export const fill = (ladder: Ladder, explore: boolean, runs: (entry: Asked) => boolean): Asked[] =>
+export const fill = <T extends Asked>(ladder: Ladder<T>, explore: boolean, runs: (entry: T) => boolean): T[] =>
 	ranked(ladder, explore).filter(runs).slice(0, ladder.seats);
 
 /** One side of the writer A/B: A runs the size's own first writer, B the alternative. */

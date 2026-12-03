@@ -66,7 +66,6 @@ import {
 	privateDirectory,
 	strippedEnvironment,
 } from "./agent";
-import type { Untracked } from "./advise";
 import { REVIEW } from "./context";
 import { GitError, discoveryEnv, git } from "./git";
 import { AGY_LIMIT, LIMIT, agyReset, codexReset } from "./limit";
@@ -152,30 +151,11 @@ export class ReviewLimitError extends ReviewerUnavailableError {
  */
 export function passedReason(error: ReviewerUnavailableError | undefined): PassedReason | null {
 	if (error instanceof ReviewLimitError) return "limited";
-	if (error === undefined || error instanceof ReviewDeniedError) return null;
+	if (error === undefined) return null;
 	if (error.reason === "not installed") return "missing";
 	if (error.reason === "logged out" || error.reason === "login rejected") return "logged-out";
 	return null;
 }
-
-/** agy ended a turn on an action its rules deny, such as a read outside its directory, which its reply reported. */
-export class DeniedError extends Error {}
-
-/** agy was refused an action again after it was told why, so its model passes its seat on, as at a usage limit. */
-export class ReviewDeniedError extends ReviewerUnavailableError {
-	constructor(
-		harness: AskHarness,
-		readonly model: string,
-		denied: string,
-	) {
-		super(harness, "denied", `${model} was refused an action twice: ${denied}`);
-	}
-}
-
-/** What a resumed agy turn is told after its last one ended on a denied action. */
-const DENIED_AGAIN =
-	"Your last turn ended when you tried an action this session refuses, such as reading a file outside the reviewed " +
-	"head's export and the diff files named here. Read only those files, run no command, and do the task below from the start.";
 
 /** A reviewer the size ranks that a run passed over, since it could not run, and why. */
 export interface Skip extends Asked {
@@ -431,7 +411,7 @@ export function pickReviewer(
 	level: Level,
 	choice: Choice,
 	avoided: (entry: Asked) => boolean,
-): { picked: Asked; at: number } {
+): { picked: Model; at: number } {
 	const list = REVIEWS[level].models;
 	const ours = list.filter((e) => choice.harness === undefined || e.harness === choice.harness);
 	const named = choice.model === undefined ? undefined : ours.find((e) => sameModel(e.model, choice.model!));
@@ -457,10 +437,10 @@ export function pickReviewer(
 
 /** The ladder a run at a level seats from, whether it moves its first model last, and the reviewer the options name. */
 interface Lineup {
-	ladder: Ladder;
+	ladder: Ladder<Model>;
 	explore: boolean;
 	/** The reviewer the options name, which must run in the first seat, since a run that names one never measures another. */
-	named?: Asked;
+	named?: Model;
 }
 
 /**
@@ -734,8 +714,6 @@ export interface Started {
 	start: number;
 	branch: string;
 	role: "classifying" | "reviewing";
-	/** The session's tokens, for one token-max cannot read, as agy's, which the sender prices itself. */
-	untracked?: Untracked;
 	/** What a reviewer's seat was routed for. */
 	routing?: Routing;
 }
@@ -1088,8 +1066,6 @@ interface Reply {
 	status?: number;
 	/** The CLI reported the account's usage limit, which resets at `until` if it named it; read only on a failed turn. */
 	limited?: { until: number | null };
-	/** The turn ended on an action the CLI's rules deny, as agy's does. */
-	denied?: true;
 }
 
 interface Reader {
@@ -1099,7 +1075,8 @@ interface Reader {
 	reply(code: number, stderr: string): Reply;
 }
 
-interface Reviewer {
+/** A CLI that answers one-turn questions, as `quest advise` and the risk classifier ask. */
+interface Asker {
 	/** Exits non-zero when the CLI is logged out, unless `signedIn` reads its output instead. */
 	status: string[];
 	/** Matches the status check's output for a login, for a CLI whose check exits 0 logged out too. */
@@ -1145,13 +1122,17 @@ interface Reviewer {
 	bareGateway?(env: NodeJS.ProcessEnv): string | undefined;
 	/** Matches the CLI's error for a login or credential the API rejected: expired, revoked, or invalid. */
 	unauthorized: RegExp;
-	/** The CLI's own review, given `prompt`'s scope, rules, and responses. */
-	review(context: Context, session: string, prompt: string): Turn;
-	resume(context: Context, session: string, prompt: string): Turn;
 	/** A new session's one turn, which replies in the schema, as the classifier's. */
 	ask(context: Context, session: string, prompt: string): Turn;
 	/** A reader for one turn on `route`, the gateway or provider a Codex turn carries. */
 	reader(route?: CodexRoute): Reader;
+}
+
+/** A CLI that also reviews a change, resuming its session each round. */
+interface Reviewer extends Asker {
+	/** The CLI's own review, given `prompt`'s scope, rules, and responses. */
+	review(context: Context, session: string, prompt: string): Turn;
+	resume(context: Context, session: string, prompt: string): Turn;
 }
 
 function json(line: string): Record<string, unknown> | undefined {
@@ -2049,15 +2030,13 @@ function exportPrompt(context: Context, dir: string, prompt: string): string {
 }
 
 /**
- * Google's Antigravity CLI, which answers `quest advise`'s questions and reviews on levels M and up. Having no
- * review command of its own, its review turn reads the review prompt alone, and the report turn resumes the
- * conversation with the schema, as later rounds do. It runs on the user's own login and configuration directory, where
+ * Google's Antigravity CLI, which answers `quest advise`'s questions but reviews nothing. It runs on the user's own login and configuration directory, where
  * it keeps its login when no keyring holds it, as over ssh; the reviewer agent keeps the user's customizations out,
  * except their skills' text and their MCP servers' processes, whose tools it cannot call. Its status check lists the
  * account's models, which fails while it is logged out, and over the network otherwise. It ignores GEMINI_API_KEY and
  * GOOGLE_API_KEY in favor of the login, so no credential is added.
  */
-const agy: Reviewer = {
+const agy: Asker = {
 	status: ["agy", "models"],
 	isolated: true,
 	remoteStatus: true,
@@ -2071,9 +2050,6 @@ const agy: Reviewer = {
 	connection: [],
 	// Such as "authentication failed or timed out", once a sign-in it cannot open times out.
 	unauthorized: /authentication failed or timed out|not logged into Antigravity|Please sign in/,
-	review: (context, _session, prompt) => agyTurn(context, prompt, []),
-	resume: (context, session, prompt) =>
-		agyTurn(context, prompt, ["--conversation", session, "--json-schema", context.schemaFile]),
 	ask: (context, _session, prompt) => agyTurn(context, prompt, ["--json-schema", context.schemaFile]),
 	// The conversation is named first, each model step that finishes reports its usage, and the last line holds the
 	// result and any denied action, which ends a print-mode turn early as though it succeeded. The result's usage sums
@@ -2121,7 +2097,6 @@ const agy: Reviewer = {
 					structured: result.structured_output,
 					usage,
 					error,
-					...(result.status === "SUCCESS" && denied.length > 0 && { denied: true as const }),
 					limited: error === undefined && code === 0 ? undefined : limit(`${error ?? ""}\n${stderr}`),
 				};
 			},
@@ -2156,7 +2131,9 @@ function workspace(files: Record<string, string>, env: NodeJS.ProcessEnv, harnes
 	return dir;
 }
 
-const CLIS: Record<AskHarness, Reviewer> = { claude, codex, agy };
+const CLIS: Record<AskHarness, Asker> = { claude, codex, agy };
+/** The CLIs that review; agy only advises. */
+const REVIEWERS: Record<HarnessName, Reviewer> = { claude, codex };
 
 /** Codex's review turn reports all zeros, which is no measurement. */
 const reported = (usage: Omit<Usage, "turn"> | undefined): usage is Omit<Usage, "turn"> =>
@@ -2293,7 +2270,7 @@ const ABORT_GRACE_MS = 10_000;
 /** The reviewer CLI with the environment it runs in and the error for a login the API rejects. */
 interface Cli {
 	harness: AskHarness;
-	reviewer: Reviewer;
+	reviewer: Asker;
 	env: NodeJS.ProcessEnv;
 	/** Thrown when a turn fails on authentication, as a logged-out status check fails. */
 	unauthorized: string;
@@ -2310,7 +2287,7 @@ interface Cli {
 const names = (list: string[]) => list.join(" and ");
 
 /** The stored login the status check read, so a session running with another profile can tell. */
-function profile(reviewer: Reviewer, env: NodeJS.ProcessEnv): string {
+function profile(reviewer: Asker, env: NodeJS.ProcessEnv): string {
 	if (reviewer.profile === undefined) return "";
 	const dir = env[reviewer.profile];
 	return dir
@@ -2500,7 +2477,7 @@ function failure(cli: Cli, call: Turn, model: string, reply: Reply, stderr: stri
 	if (reply.limited) return new ReviewLimitError(cli.harness, reply.limited.until, model);
 	const detail = reply.error ?? stderr.trim().split("\n").slice(-5).join("\n");
 	const message = `${call.argv[0]} failed${detail ? `: ${detail}` : ` with exit status ${code}`}`;
-	return reply.denied ? new DeniedError(message) : new Error(message);
+	return new Error(message);
 }
 
 /**
@@ -3979,7 +3956,7 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 		has: (model: string) => passedOver.has(canonicalModel(model)),
 		get: (model: string) => passedOver.get(canonicalModel(model)),
 	};
-	const plan = (seated: Asked[]) => seatsFor({ seated, auto, sessions, firsts, responses: options.responses });
+	const plan = (seated: Model[]) => seatsFor({ seated, auto, sessions, firsts, responses: options.responses });
 	// A PR's level never lowers, whatever a later head classifies at or the maintainer overrides to.
 	const levelAt = (size: Size, tier: Tier) => higher(reviewLevel(size, tier), floor);
 
@@ -4227,7 +4204,7 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 	// The ladder's models that can run fill its seats; each that cannot is named once in the report, in the ladder's
 	// order whichever failed first, wherever it ranks, since a CLI that cannot run rules out its models ranked after the
 	// last seated too, and too few left is an outage.
-	const seat = (): Asked[] => {
+	const seat = (): Model[] => {
 		const seated = fill(lineup.ladder, lineup.explore, (entry) => !avoided(entry) && failed(entry) === undefined);
 		const passed = order.flatMap((each) => {
 			const why = failed(each);
@@ -4242,7 +4219,7 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 	};
 	// A seat's routing names the level whose ladder seated it, and passes over each model ranked above it that could not
 	// run for a reason a record names.
-	const routing = (entry: Asked): Routing => ({
+	const routing = (entry: Model): Routing => ({
 		size: level,
 		picked: { harness: entry.harness, model: entry.model, effort: entry.effort },
 		arm: null,
@@ -4260,9 +4237,8 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 			break;
 		} catch (error) {
 			if (!(error instanceof ReviewerUnavailableError)) throw error;
-			// A usage limit or a refused action rules out the model; anything else, its whole CLI.
-			if (!(error instanceof ReviewLimitError) && !(error instanceof ReviewDeniedError))
-				down.set(error.harness, error);
+			// A usage limit rules out the model; anything else, its whole CLI.
+			if (!(error instanceof ReviewLimitError)) down.set(error.harness, error);
 			out.set(planned.seats.find((each) => each.seat === error.seat)!.reviewer.model, error);
 			planned = plan(seat());
 		}
@@ -4377,7 +4353,7 @@ function remembered(past: Past[], rounds: Round[]): Past[] {
 
 /** What picks a run's seats: the reviewers seated, pick first, whether the level picked them, and the branch's sessions. */
 interface Seating {
-	seated: Asked[];
+	seated: Model[];
 	auto: boolean;
 	sessions: Session[];
 	/** Each session's first finding number, as the last run printed them. */
@@ -4427,12 +4403,11 @@ function seatsFor({ seated: [routed, ...extra], auto, sessions, firsts, response
 	if (held.length > 0) {
 		const names = held.map((each) => `${each.reviewer}${each.seat ? ` (${each.seat})` : ""}`).join(" and ");
 		// A run of the level's reviewers fills every seat its level had, which never lowers, so what it holds is a pick
-		// only --harness runs. --harness reaches only a pick of its own harness, never a second or third seat, and agy
-		// runs only in the level's seats.
+		// only --harness runs. --harness reaches only a pick of its own harness, never a second or third seat.
 		const alone = held.every(
 			(each) => each.seat === undefined && (HARNESSES as readonly string[]).includes(each.reviewer),
 		);
-		// agy takes no --harness, so its sessions are named by their models.
+		// A saved agy session, which no --harness names, is named by its model.
 		const flag = (each: Session) =>
 			(HARNESSES as readonly string[]).includes(each.reviewer)
 				? `--harness ${each.reviewer}`
@@ -4602,7 +4577,7 @@ interface Shared {
 	env: NodeJS.ProcessEnv;
 	queued: (session: Spent) => void;
 	/** What a seat running `entry` was routed for. */
-	routing?: (entry: Asked) => Routing;
+	routing?: (entry: Model) => Routing;
 	signal: AbortSignal;
 	/**
 	 * Marks the seat ready, its CLI prepared or its round repeated, and settles once every seat is, so no seat spends a
@@ -4616,7 +4591,7 @@ interface Shared {
  * or the replaced reviewer's, whose findings its new session settles.
  */
 interface Seat {
-	reviewer: Asked;
+	reviewer: Model;
 	seat?: ExtraSeat;
 	session?: Session;
 	first: number;
@@ -4633,7 +4608,7 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 	const { root, change, given, rules } = shared;
 	const { reviewer: picked, session: stored, first, seat: role } = seat;
 	const harness = picked.harness;
-	const reviewer = CLIS[harness];
+	const reviewer = REVIEWERS[harness];
 	const previous = stored?.rounds.at(-1);
 	const earlier = previous?.findings ?? [];
 	// Responses answer findings by number; a reviewer with none of its own would read others' as its own.
@@ -4675,12 +4650,8 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 	const schemaFile = saveSchema(shared.dir, replySchema);
 	// The same directory every round of the seat, since it is one of Claude's flags, which the prompt cache keys on.
 	const readable = `${shared.diffs}-${harness}${role ? `-${role}` : ""}`;
-	// A CLI with no shell, as agy, reads an export of the head and the diff of each range its turn writes beside it,
-	// which the turn's prompt names; it can read nothing else.
-	const isolated = reviewer.isolated === true;
 	// Written by Git itself, since a head that adds large binaries makes a patch no string holds.
 	const write = (name: string, range: string) => {
-		if (isolated) return `the file named above that holds \`git diff ${range}\``;
 		const file = join(readable, name);
 		modelDiff(root, change.empty, ["--patch", `--output=${file}`, ...range.split(" ")]);
 		return `\`${file}\``;
@@ -4702,53 +4673,13 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 	// A session's record is sent whatever its turns end in, since each spent tokens.
 	const started = same ? stored!.started : Date.now();
 	let session: string | undefined = same ? stored!.session : undefined;
-	// The conversation's tokens across every round, failed turns included, which the sender prices for a CLI
-	// token-max cannot read; kept beside the branch's sessions, since a failed round saves no session.
-	const tokens = (id: string) => join(shared.dir, `spent-${digest(`${harness}\0${id}`)}.json`);
-	const spentOn = (id: string) =>
-		(load(tokens(id)) as Omit<Usage, "turn"> | undefined) ?? { input: 0, cached: 0, output: 0 };
-	const spend = (id: string | undefined, turn: Omit<Usage, "turn"> | undefined) => {
-		if (!isolated || id === undefined || !reported(turn)) return;
-		const had = spentOn(id);
-		save(tokens(id), {
-			input: had.input + turn.input,
-			cached: had.cached + turn.cached,
-			output: had.output + turn.output,
-		});
-	};
-	// A turn agy ended on a denied read resumes once, told so, rather than give up a seat over one stray read; a second
-	// denial passes the seat to the level's next model. Any other CLI never reports one.
-	const again = (at: Context, prompt: string, schema: boolean) => (id: string) =>
-		agyTurn(at, `${DENIED_AGAIN}\n\n${prompt}`, [
-			"--conversation",
-			id,
-			...(schema ? ["--json-schema", at.schemaFile] : []),
-		]);
-	// One turn, its tokens counted in the round's usage under `phase` and in its conversation's total.
-	const step = async (call: Turn, phase: Usage["turn"], retry?: (id: string) => Turn): Promise<Reply> => {
+	// One turn, its tokens counted in the round's usage under `phase`.
+	const step = async (call: Turn, phase: Usage["turn"]): Promise<Reply> => {
 		cli.failed = undefined;
 		cli.failedUsage = undefined;
-		try {
-			const done = await turn(cli, call, root, context.model);
-			spend(done.session ?? session, done.usage);
-			if (reported(done.usage)) usage.push({ turn: phase, ...done.usage });
-			return done;
-		} catch (error) {
-			spend(cli.failed, cli.failedUsage);
-			if (retry === undefined || !(error instanceof DeniedError) || cli.failed === undefined) throw error;
-			// The denied turn's conversation is the round's, even should the retry be cancelled before it opens.
-			session ??= cli.failed;
-			// Set by the failed turn, past the reset above that narrows it for the compiler.
-			const denied = cli.failedUsage as Reply["usage"];
-			if (reported(denied)) usage.push({ turn: phase, ...denied });
-			try {
-				return await step(retry(cli.failed), phase);
-			} catch (again) {
-				throw again instanceof DeniedError
-					? new ReviewDeniedError(cli.harness, context.model, again.message)
-					: again;
-			}
-		}
+		const done = await turn(cli, call, root, context.model);
+		if (reported(done.usage)) usage.push({ turn: phase, ...done.usage });
+		return done;
 	};
 	let reply: Reply;
 	try {
@@ -4761,20 +4692,10 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 				review: reviewPrompt(change, diff, rules, earlier, answered, first, shared.past, shared.contributor),
 				report: reportPrompt(change.head, earlier, first),
 			};
-			const reading = { ...context, head: change.head, ranges: [whole] };
-			const opened = await step(
-				reviewer.review(reading, randomUUID(), prompts.review),
-				"review",
-				again(reading, prompts.review, false),
-			);
+			const opened = await step(reviewer.review(context, randomUUID(), prompts.review), "review");
 			if (opened.session === undefined) throw new Error(`${cli.harness} did not report its session`);
 			session = opened.session;
-			// The report may check a line against the head, so it reads the same files the review did.
-			reply = await step(
-				reviewer.resume(reading, session, prompts.report),
-				"findings",
-				again(reading, prompts.report, true),
-			);
+			reply = await step(reviewer.resume(context, session, prompts.report), "findings");
 		} else {
 			const since = `${previous!.head} ${change.head}`;
 			const prompt = laterPrompt({
@@ -4788,8 +4709,7 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 				past: shared.past,
 				contributor: shared.contributor,
 			});
-			const reading = { ...context, head: change.head, ranges: [whole, since] };
-			reply = await step(reviewer.resume(reading, session!, prompt), "findings", again(reading, prompt, true));
+			reply = await step(reviewer.resume(context, session!, prompt), "findings");
 		}
 	} catch (error) {
 		// A first turn that failed or was cancelled after its session opened still spent tokens.
@@ -4805,9 +4725,6 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 				role: "reviewing",
 				// A resumed session keeps the routing it opened with.
 				...(shared.routing && !same && { routing: shared.routing(picked) }),
-				...(isolated && {
-					untracked: { model: context.model, effort: context.effort, ...spentOn(session), end: Date.now() },
-				}),
 			});
 		rmSync(readable, { recursive: true, force: true });
 	}

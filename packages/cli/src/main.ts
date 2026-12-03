@@ -2246,7 +2246,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"The level's models whose model is not avoided fill its seats left to right, a plain priority order, so a later one runs only in place of an earlier one that cannot. A quarter of PRs, drawn from a hash of the PR, move the level's first model last, so the ones after it are measured; the report names it on an explored line. A Git older than 2.41, which has no --attr-source to keep the head's .gitattributes from hiding its hunks from the classifier and reviewers, is a usage error, except under --accept. A reviewer that cannot run, as its CLI or provider reports before any " +
 				"finding is saved, passes its seat to the next model that can: a CLI that is not installed, " +
 				"logged out, or has its login rejected, or sent to a gateway with no credential, passes over every model of that CLI, and a model at its usage limit " +
-				"only itself; agy also cannot run when older than 1.5.18, whose read rules miss file:// URIs, or on a host where it cannot be confined, as on a case-insensitive volume. The run's report names each it passed over and why, and fewer models able to run than the level has seats fail as an outage. A reviewer --harness, --model, " +
+				"only itself. The run's report names each it passed over and why, and fewer models able to run than the level has seats fail as an outage. A reviewer --harness, --model, " +
 				"or --effort names never passes its seat on. " +
 				"--exclude-model names each model to avoid, with every model weaker than it; without it, every model " +
 				"weaker than the latest writer is avoided, which only Sonnet is, than any other, " +
@@ -2333,7 +2333,6 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"A change that adds or changes a line under quest/, a new quest or a move included, is at least medium whatever " +
 				"RISK.md says, since agents start that work unattended: the classifier may answer only medium or high. " +
 				"The tier combines with size to pick the level, so every low head runs a local reviewer. Each seat past the first is its own session, which reviews every head. " +
-				"Neon runs through agy, with no shell, reading an export of the head and the diffs quest writes. " +
 				"--model and --effort pin the first reviewer and fill the level's other seats from the rest of its models in order, so the seat count holds, though the reviewer it displaces may move to another seat; excluding models until fewer than the level's seats are left requires --harness to run one reviewer alone. " +
 				"--override and --reason record the maintainer's tier for the branch, which holds until the reviewed " +
 				"tier grows riskier than the one overridden, other than to the override's own tier.\n\n" +
@@ -2660,7 +2659,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"not fit the schema, and the output names each in a skipped line. A quarter of PRs, hashed from " +
 				"owner/repo#number apart from the review's draw, move the first model last, which an explored line names, " +
 				"and a branch with no PR draws none. --harness asks only that level's model of that harness, at its listed model and effort unless --model or " +
-				"--effort replaces them, and passes it over to none. Each runs read-only as `quest review` runs its reviewers: Claude Code and Codex " +
+				"--effort replaces them, and passes it over to none. Each runs read-only: Claude Code and Codex as `quest review` runs its reviewers, " +
 				"in the checkout with no write tool and no settings or project config, and agy with no shell, reading " +
 				"an export of the head and the change's diff from a private directory outside any repository, past deny " +
 				"rules on commands, writes, web requests, MCP calls, and reads outside that directory. agy compares its " +

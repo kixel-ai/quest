@@ -1,24 +1,11 @@
-import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect } from "bun:test";
 
-import { ALWAYS_HIGH, type HighPath, REFERENCE_LINE, type Size } from "../packages/core/src/core";
+import { ALWAYS_HIGH, type HighPath, type Size } from "../packages/core/src/core";
 import { type Round, review, savedLanded, savedRounds, sessionFile } from "../packages/cli/src/review";
 import { passed } from "../packages/cli/src/review-record";
-import { tempDir } from "./fixture";
-import {
-	FINDING,
-	type Call,
-	at,
-	effortOf,
-	agyFakes,
-	caseInsensitive,
-	fakes,
-	git,
-	quest,
-	setup,
-	write,
-} from "./review-fakes";
+import { FINDING, at, fakes, git, quest, setup, write } from "./review-fakes";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";
 import { codexReset, OVERRIDDEN, onGitHub, riskFile, classifying, reviewersOf, moveBase } from "./review-shared";
 
@@ -322,7 +309,7 @@ fakes(
 	},
 );
 
-agyFakes(
+fakes(
 	"a change to a path held high is high without a model, even a file moved out of it",
 	async () => {
 		const s = setup();
@@ -341,21 +328,21 @@ agyFakes(
 			"reviewer codex gpt-6.2-sol xhigh",
 			"reviewer claude claude-opus-5-5 high second",
 		]);
-		// L high is level XL: Astra, Opus, and Neon.
+		// L high is level XL: Astra, Opus, and Sol.
 		const large = await quest("--root", s.repo, "review", "--new", "--size", "L");
 		expect(large.code, large.stderr).toBe(0);
 		expect(reviewersOf(large.stdout)).toEqual([
 			"reviewer codex gpt-6.2-astra high",
-			"reviewer claude claude-opus-5-5 high second",
-			"reviewer agy gemini-4-neon medium third",
+			"reviewer claude claude-opus-5-5 xhigh second",
+			"reviewer codex gpt-6.2-sol xhigh third",
 		]);
-		// XL high is level XXL, the ceiling: Astra xhigh, Fable high, and Neon high.
+		// XL high is level XXL, the ceiling: Astra xhigh, Opus xhigh, and Sol xhigh.
 		const huge = await quest("--root", s.repo, "review", "--new", "--size", "XL");
 		expect(huge.code, huge.stderr).toBe(0);
 		expect(reviewersOf(huge.stdout)).toEqual([
 			"reviewer codex gpt-6.2-astra xhigh",
-			"reviewer claude claude-fable-5-2 high second",
-			"reviewer agy gemini-4-neon high third",
+			"reviewer claude claude-opus-5-5 xhigh second",
+			"reviewer codex gpt-6.2-sol xhigh third",
 		]);
 		// The branch never reviews lower again, whatever the size says.
 		const smaller = await quest("--root", s.repo, "review", "--new", "--size", "XS");
@@ -384,51 +371,27 @@ agyFakes(
 	20_000,
 );
 
-agyFakes(
-	"a high head's seat that cannot run passes to Neon, and too few left to fill its seats is an outage",
-	async () => {
-		const s = setup();
-		moveBase(s.repo, (dir) => write(dir, "RISK.md", riskFile(["- `src/` - customers' averages run on it"])));
-		try {
-			// Sol is at its limit, so Opus takes the first seat and Neon the second.
-			stubEnv("FAKE_FAILS", "gpt-6.2-sol");
-			stubEnv("FAKE_LIMITED", "reset");
-			const sol = await quest("--root", s.repo, "review");
-			expect(sol.code, sol.stderr).toBe(0);
-			expect(sol.stdout).toContain(`\nskipped codex gpt-6.2-sol xhigh usage limit, resets ${codexReset}\n`);
-			expect(reviewersOf(sol.stdout)).toEqual([
-				"reviewer claude claude-opus-5-5 high",
-				"reviewer agy gemini-4-neon high second",
-			]);
-			// Opus is at its limit as the second while Sol's turn hangs: Sol is stopped, then runs again beside Neon.
-			stubEnv("FAKE_FAILS", "claude-opus-5-5");
-			stubEnv("FAKE_HANG", join(s.bin, "..", "sol.pid"));
-			const before = s.calls().length;
-			const opusOut = await quest("--root", s.repo, "review", "--new");
-			expect(opusOut.code, opusOut.stderr).toBe(0);
-			expect(reviewersOf(opusOut.stdout)).toEqual([
-				"reviewer codex gpt-6.2-sol xhigh",
-				"reviewer agy gemini-4-neon high second",
-			]);
-			// Opus ran one attempt, its review turn and the findings turn that hit the limit.
-			const opus = s
-				.calls()
-				.slice(before)
-				.filter((c) => effortOf(c) !== null && c.argv[c.argv.indexOf("--model") + 1] === "claude-opus-5-5");
-			expect(opus).toHaveLength(2);
-			// With Sol and Neon both at their limits, Opus alone cannot fill level L's two seats.
-			stubEnv("FAKE_HANG", undefined);
-			stubEnv("FAKE_FAILS", "gpt-6.2-sol,agy");
-			const out = await quest("--root", s.repo, "review", "--new");
-			expect(out.stderr).toBe(
-				`error: too few level L reviewers could run: gpt-6.2-sol xhigh (codex hit its usage limit; resets ${codexReset}), gemini-4-neon high (agy hit its usage limit; resets 2030-03-17T17:46:40Z)\n`,
-			);
-			expect(out.code).toBe(3);
-		} finally {
-			unstubAllGlobals();
-		}
-	},
-);
+fakes("a level L seat that cannot run, with no fallback, is an outage that stops the other seat", async () => {
+	const s = setup();
+	moveBase(s.repo, (dir) => write(dir, "RISK.md", riskFile(["- `src/` - customers' averages run on it"])));
+	try {
+		stubEnv("FAKE_FAILS", "gpt-6.2-sol");
+		stubEnv("FAKE_LIMITED", "reset");
+		const sol = await quest("--root", s.repo, "review");
+		expect(sol.stderr).toBe(
+			`error: too few level L reviewers could run: gpt-6.2-sol xhigh (codex hit its usage limit; resets ${codexReset})\n`,
+		);
+		expect(sol.code).toBe(3);
+		// Opus is at its limit as the second while Sol's turn hangs: Sol is stopped, and the run fails.
+		stubEnv("FAKE_FAILS", "claude-opus-5-5");
+		stubEnv("FAKE_HANG", join(s.bin, "..", "sol.pid"));
+		const opus = await quest("--root", s.repo, "review", "--new");
+		expect(opus.stderr).toContain("error: too few level L reviewers could run: claude-opus-5-5 high (");
+		expect(opus.code).toBe(3);
+	} finally {
+		unstubAllGlobals();
+	}
+});
 
 fakes("a branch's level holds for its work, and a later PR from a branch of the same name starts over", async () => {
 	const s = setup();
@@ -673,25 +636,8 @@ fakes("a second seat's open findings send a --harness run back to a run of the l
 	);
 });
 
-agyFakes("a Neon refused an action twice passes its XL seat to Sol", async () => {
-	const s = setup();
-	stubEnv("FAKE_RISK", JSON.stringify({ tier: "high", reason: "It rewrites the wire format peers read." }));
-	stubEnv("FAKE_DENY", "always");
-	const out = await quest("--root", s.repo, "review", "--size", "L");
-	expect(out.code, out.stderr).toBe(0);
-	expect(out.stdout).toContain("\nskipped agy gemini-4-neon medium denied\n");
-	expect(reviewersOf(out.stdout)).toEqual([
-		"reviewer codex gpt-6.2-astra high",
-		"reviewer claude claude-opus-5-5 high second",
-		"reviewer codex gpt-6.2-sol xhigh third",
-	]);
-});
-
-/** The agy turns a run made, leaving out its status checks. */
-const neonTurns = (calls: Call[]) => calls.filter((call) => call.argv.includes("gemini-4-neon"));
-
-agyFakes(
-	"level XL seats Neon third, numbering its findings after the others', and a smaller later head stays at XL",
+fakes(
+	"level XL seats Sol third, numbering its findings after the others', and a smaller later head stays at XL",
 	async () => {
 		const s = setup();
 		const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
@@ -701,42 +647,21 @@ agyFakes(
 			expect(first.code, first.stderr).toBe(0);
 			expect(reviewersOf(first.stdout)).toEqual([
 				"reviewer codex gpt-6.2-astra high",
-				"reviewer claude claude-opus-5-5 high second",
-				"reviewer agy gemini-4-neon medium third",
+				"reviewer claude claude-opus-5-5 xhigh second",
+				"reviewer codex gpt-6.2-sol xhigh third",
 			]);
 			// Each seat's finding numbers after the seats before it.
 			for (const n of [1, 2, 3]) expect(first.stdout).toContain(`\n${n}. high src/lib.ts:2 Off by one\n`);
 			expect(writes.posts.at(-1)!.runs[0]!.rounds.map((round) => [round.harness, round.seat])).toEqual([
 				["codex", "pick"],
 				["claude", "second"],
-				["agy", "third"],
+				["codex", "third"],
 			]);
-			// The review turn reads the prompt alone, from the head's export and its own copy of the diff; the report
-			// turn resumes it with the schema.
-			const mergeBase = git(s.repo, "merge-base", "HEAD", "origin/main");
-			const reviewed = git(s.repo, "rev-parse", "HEAD");
-			const [review, report, ...more] = neonTurns(s.calls());
-			expect(more).toEqual([]);
-			expect(review!.argv).not.toContain("--json-schema");
-			expect(review!.argv).not.toContain("--conversation");
-			expect(review!.argv[review!.argv.indexOf("--effort") + 1]).toBe("medium");
-			expect(review!.workspace!["head/src/lib.ts"]).toBe("export const x = 2;\n");
-			expect(review!.workspace!["diff-1.diff"]).toContain("+export const x = 2;");
-			expect(review!.stdin).toContain(
-				`The change's diff is in the file named above that holds \`git diff ${mergeBase}..${reviewed}\``,
-			);
-			expect(review!.stdin).not.toContain("change.patch");
-			expect(report!.argv[report!.argv.indexOf("--conversation") + 1]).toBe("conversation-review");
-			expect(report!.argv).toContain("--json-schema");
-			// It reads the same export, so a line it checks against the head is never a denied read.
-			expect(report!.workspace!["head/src/lib.ts"]).toBe("export const x = 2;\n");
-
-			// A later head sized M is still level XL, which never lowers, so Neon settles its finding by its number.
+			// A later head sized M is still level XL, which never lowers, so Sol settles its finding by its number.
 			write(s.repo, "src/lib.ts", "export const x = 4;\n");
 			git(s.repo, "commit", "-qam", "fix");
 			write(s.repo, ".tmp/responses.md", "1. Fixed.\n2. Fixed.\n3. Fixed.\n");
 			stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Ready.", findings: [] }));
-			const before = s.calls().length;
 			const settled = await quest(
 				"--root",
 				s.repo,
@@ -750,20 +675,10 @@ agyFakes(
 			expect(settled.stdout).toContain("\nlevel XL held\n");
 			expect(reviewersOf(settled.stdout)).toEqual([
 				"reviewer codex gpt-6.2-astra high",
-				"reviewer claude claude-opus-5-5 high second",
-				"reviewer agy gemini-4-neon medium third",
+				"reviewer claude claude-opus-5-5 xhigh second",
+				"reviewer codex gpt-6.2-sol xhigh third",
 			]);
 			expect(settled.stdout).toContain("\n3. fixed high src/lib.ts:2 Off by one\n");
-			const [later, ...rest] = neonTurns(s.calls().slice(before));
-			expect(rest).toEqual([]);
-			expect(later!.argv[later!.argv.indexOf("--conversation") + 1]).toBe("conversation-review");
-			expect(later!.stdin).toContain("3. high src/lib.ts:2 Off by one");
-			expect(later!.stdin).toContain("3. Fixed.");
-			const head = git(s.repo, "rev-parse", "HEAD");
-			expect(later!.stdin).toContain(
-				`The diff from ${reviewed} to ${head} is in the file named above that holds \`git diff ${reviewed} ${head}\``,
-			);
-			expect(later!.workspace!["diff-2.diff"]).toContain("+export const x = 4;");
 		} finally {
 			unstubAllGlobals();
 		}
@@ -771,69 +686,25 @@ agyFakes(
 	20_000,
 );
 
-agyFakes(
-	"a Neon that cannot run passes its XL seat to Sol, and too few left to fill the seats is an outage",
-	async () => {
-		const s = setup();
-		stubEnv("FAKE_RISK", JSON.stringify({ tier: "high", reason: "It rewrites the wire format peers read." }));
-		stubEnv("FAKE_FAILS", "agy");
-		stubEnv("FAKE_LOGGED_OUT", "1");
-		const sol = await quest("--root", s.repo, "review", "--size", "L");
-		expect(sol.code, sol.stderr).toBe(0);
-		expect(sol.stdout).toContain("\nskipped agy gemini-4-neon medium logged out\n");
-		expect(reviewersOf(sol.stdout)).toEqual([
-			"reviewer codex gpt-6.2-astra high",
-			"reviewer claude claude-opus-5-5 high second",
-			"reviewer codex gpt-6.2-sol xhigh third",
-		]);
-		// Neon failed its check before any seat took a turn, so Astra and Opus reviewed once each.
-		for (const model of ["gpt-6.2-astra", "claude-opus-5-5"])
-			expect(s.calls().filter((c) => effortOf(c) !== null && c.argv.includes(model))).toHaveLength(2);
-		// Without Codex as well, Opus and Fable cannot fill three seats.
-		stubEnv("FAKE_FAILS", "agy,codex");
-		const out = await quest("--root", s.repo, "review", "--size", "L", "--new");
-		expect(out.stderr).toContain(
-			"error: too few level XL reviewers could run: gpt-6.2-astra high and gpt-6.2-sol xhigh (codex is not logged in",
-		);
-		expect(out.stderr).toContain("), gemini-4-neon medium (agy is not logged in; run `agy`)\n");
-		expect(out.code).toBe(3);
-		// An agy whose read rules miss a `file://` URI is never run, whatever its login.
-		stubEnv("FAKE_FAILS", "codex");
-		stubEnv("FAKE_AGY_VERSION", "1.5.17");
-		const before = s.calls().length;
-		const old = await quest("--root", s.repo, "review", "--size", "L", "--new");
-		expect(old.stderr).toContain(
-			"gemini-4-neon medium (quest needs agy 1.5.18 or later, whose read rules also bind `file://` URIs, and `agy --version` printed 1.5.17; upgrade agy)",
-		);
-		expect(old.code).toBe(3);
-		expect(neonTurns(s.calls().slice(before))).toEqual([]);
-		stubEnv("FAKE_AGY_VERSION", undefined);
-		stubEnv("FAKE_LOGGED_OUT", undefined);
-		// --harness runs one reviewer alone, which a person may pass while too few can run.
-		const alone = await quest("--root", s.repo, "review", "--size", "L", "--harness", "codex", "--new");
-		expect(alone.code, alone.stderr).toBe(0);
-		expect(reviewersOf(alone.stdout)).toEqual(["reviewer codex gpt-6.2-astra high"]);
-	},
-);
-
-agyFakes("with Opus at its usage limit, XL's next model in order, Sol, fills its seat", async () => {
+fakes("too few models left to fill level XL's seats is an outage, which --harness runs past", async () => {
 	const s = setup();
 	stubEnv("FAKE_RISK", JSON.stringify({ tier: "high", reason: "It rewrites the wire format peers read." }));
-	stubEnv("FAKE_FAILS", "claude-opus-5-5");
-	stubEnv("FAKE_LIMITED", "reset");
+	// Without Codex, Opus and Fable cannot fill three seats.
+	stubEnv("FAKE_FAILS", "codex");
+	stubEnv("FAKE_LOGGED_OUT", "1");
 	const out = await quest("--root", s.repo, "review", "--size", "L");
-	expect(out.code, out.stderr).toBe(0);
-	expect(reviewersOf(out.stdout)).toEqual([
-		"reviewer codex gpt-6.2-astra high",
-		"reviewer agy gemini-4-neon medium second",
-		"reviewer codex gpt-6.2-sol xhigh third",
-	]);
-	expect(out.stdout).toMatch(/\nskipped claude claude-opus-5-5 high usage limit[^\n]*\n/);
-	// Fable, last on the list, is never tried.
-	expect(out.stdout).not.toContain("claude-fable-5-2");
+	expect(out.stderr).toContain(
+		"error: too few level XL reviewers could run: gpt-6.2-astra high and gpt-6.2-sol xhigh (codex is not logged in",
+	);
+	expect(out.code).toBe(3);
+	// --harness runs one reviewer alone, which a person may pass while too few can run.
+	stubEnv("FAKE_FAILS", "claude");
+	const alone = await quest("--root", s.repo, "review", "--size", "L", "--harness", "codex", "--new");
+	expect(alone.code, alone.stderr).toBe(0);
+	expect(reviewersOf(alone.stdout)).toEqual(["reviewer codex gpt-6.2-astra high"]);
 });
 
-agyFakes("a quarter of PRs move the level's first model last, the same one every round", async () => {
+fakes("a quarter of PRs move the level's first model last, the same one every round", async () => {
 	const s = setup();
 	stubEnv("FAKE_RISK", JSON.stringify({ tier: "high", reason: "It rewrites the wire format peers read." }));
 	// acme/widget#5 draws the exploring arm; a branch with no PR yet draws none.
@@ -844,9 +715,9 @@ agyFakes("a quarter of PRs move the level's first model last, the same one every
 		const { rounds, explored } = JSON.parse(first.stdout);
 		expect(explored).toEqual({ harness: "codex", model: "gpt-6.2-astra", effort: "high" });
 		expect(rounds.map((r: Round) => `${r.reviewer} ${r.model} ${r.effort} ${r.seat ?? "pick"}`)).toEqual([
-			"claude claude-opus-5-5 high pick",
-			"agy gemini-4-neon medium second",
-			"codex gpt-6.2-sol xhigh third",
+			"claude claude-opus-5-5 xhigh pick",
+			"codex gpt-6.2-sol xhigh second",
+			"codex gpt-6.2-astra high third",
 		]);
 		// The next automatic round, on a later head, draws the same arm and seats.
 		write(s.repo, "src/lib.ts", "export const x = 3;\n");
@@ -870,39 +741,7 @@ agyFakes("a quarter of PRs move the level's first model last, the same one every
 	}
 });
 
-test.if(process.platform !== "win32" && caseInsensitive)(
-	"Neon passes its seat on where agy cannot be confined, as on a case-insensitive volume",
-	async () => {
-		const s = setup();
-		stubEnv("FAKE_RISK", JSON.stringify({ tier: "high", reason: "It rewrites the wire format peers read." }));
-		const out = await quest("--root", s.repo, "review", "--size", "L");
-		expect(out.code, out.stderr).toBe(0);
-		expect(out.stdout).toContain("\nskipped agy gemini-4-neon medium not supported\n");
-	},
-);
-
-agyFakes("a Neon turn agy ended on a denied read resumes once, told why, rather than failing the seat", async () => {
-	const s = setup();
-	stubEnv("FAKE_RISK", JSON.stringify({ tier: "high", reason: "It rewrites the wire format peers read." }));
-	stubEnv("FAKE_DENY", "1");
-	const out = await quest("--root", s.repo, "review", "--size", "L");
-	expect(out.code, out.stderr).toBe(0);
-	expect(reviewersOf(out.stdout)).toContain("reviewer agy gemini-4-neon medium third");
-	const [denied, retried, report, ...more] = neonTurns(s.calls());
-	expect(more).toEqual([]);
-	expect(denied!.argv).not.toContain("--conversation");
-	expect(retried!.argv[retried!.argv.indexOf("--conversation") + 1]).toBe("conversation-review");
-	expect(retried!.argv).not.toContain("--json-schema");
-	expect(retried!.stdin).toContain("Your last turn ended when you tried an action this session refuses");
-	expect(retried!.stdin).toContain("The change's diff is in the file named above");
-	expect(report!.argv).toContain("--json-schema");
-	// The denied attempt's tokens count in the round as the retry's do.
-	expect(out.stdout).toContain(
-		"usage review input 100 cached 0 output 5\nusage review input 500 cached 0 output 60\nusage findings",
-	);
-});
-
-agyFakes("accepting a level XL head's findings needs its third seat's round", async () => {
+fakes("accepting a level XL head's findings needs its third seat's round", async () => {
 	const s = setup();
 	onGitHub(s.repo, [{ number: 7, body: "" }]);
 	stubEnv("FAKE_RISK", JSON.stringify({ tier: "high", reason: "It rewrites the wire format peers read." }));
@@ -918,52 +757,6 @@ agyFakes("accepting a level XL head's findings needs its third seat's round", as
 		const accepted = await quest("--root", s.repo, "review", "--size", "L", "--accept", "Fine.");
 		expect(accepted.code, accepted.stderr).toBe(0);
 		expect(reviewersOf(accepted.stdout)).toHaveLength(3);
-	} finally {
-		unstubAllGlobals();
-	}
-});
-
-agyFakes("an agy reviewer's session is queued with its tokens, which token-max cannot read", async () => {
-	const s = setup();
-	write(s.repo, "AGENTS.md", `HEAD-ROOT rule\n${REFERENCE_LINE}\n`);
-	git(s.repo, "commit", "-qam", "use Quest");
-	onGitHub(s.repo, [{ number: 8, body: null }]);
-	const state = tempDir();
-	stubEnv("XDG_STATE_HOME", state);
-	stubEnv("QUEST_FORGE", "github");
-	mkdirSync(join(state, "quest", "records"), { recursive: true });
-	writeFileSync(join(state, "quest", "records", "sender.pid"), String(process.pid));
-	const pending = join(state, "quest", "records", "pending");
-	const queued = () =>
-		readdirSync(pending)
-			.map((name) => JSON.parse(readFileSync(join(pending, name), "utf8")))
-			.filter((each) => each.harness === "agy");
-	stubEnv("FAKE_RISK", JSON.stringify({ tier: "high", reason: "It rewrites the wire format peers read." }));
-	try {
-		expect((await quest("--root", s.repo, "review", "--size", "L")).code).toBe(0);
-		const [agy, ...more] = queued();
-		expect(more).toEqual([]);
-		expect(agy).toMatchObject({
-			session: "conversation-review",
-			reviewed: { pull: "https://github.com/acme/widget/pull/8", role: "reviewing" },
-			// The review turn's and the report turn's.
-			untracked: { model: "gemini-4-neon", effort: "medium", input: 1700, cached: 500, output: 90 },
-		});
-		// A later round adds its turn to the session's total.
-		rmSync(pending, { recursive: true });
-		write(s.repo, ".tmp/responses.md", "1. Refuted.\n2. Refuted.\n3. Refuted.\n");
-		stubEnv("FAKE_DISPOSITION", "refuted");
-		const later = await quest(
-			"--root",
-			s.repo,
-			"review",
-			"--size",
-			"L",
-			"--responses",
-			join(s.repo, ".tmp", "responses.md"),
-		);
-		expect(later.code, later.stderr).toBe(0);
-		expect(queued()[0].untracked).toMatchObject({ input: 2900, cached: 1000, output: 120 });
 	} finally {
 		unstubAllGlobals();
 	}

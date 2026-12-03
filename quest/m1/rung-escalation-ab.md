@@ -2,7 +2,7 @@
 
 ## Goal
 
-When a PR stalls in review (no score progress below `9/10` or an unresolved writer/reviewer dispute, as [Score-progress and dispute stall detection](/quest/m0/advise-stop.md) detects), deterministically split PRs between two arms — Arm A steps up `+1` level on the review ladder (up to `XXL`, the ceiling: Astra `xhigh` + Fable `high` + Neon `high`) and re-reviews/arbitrates, while Arm B hands the stalled PR straight back to the maintainer — and record the arm, cohort, starting level, and escalated level in posted review runs so `quest usage` and Kixel Quest read out the experiment against one pre-registered primary metric, minimum sample size, and stop date to determine when stepping up review strength unsticks bad decisions cost-effectively.
+When a PR stalls in review (no score progress below `9/10` or an unresolved writer/reviewer dispute, as [Score-progress and dispute stall detection](/quest/m0/advise-stop.md) detects), deterministically split PRs between two arms — Arm A steps up `+1` level on the review ladder (up to `XXL`, the ceiling: Astra `xhigh` + Opus `xhigh` + Sol `xhigh`) and re-reviews/arbitrates, while Arm B hands the stalled PR straight back to the maintainer — and record the arm, cohort, starting level, and escalated level in posted review runs so `quest usage` and Kixel Quest read out the experiment against one pre-registered primary metric, minimum sample size, and stop date to determine when stepping up review strength unsticks bad decisions cost-effectively.
 
 Non-goals: automatic `quest advise` calls (the advisor is manual); lowering levels below a PR's starting level; escalating past `XXL` (stalls at `XXL` hand back to the maintainer directly and are not enrolled); running an A/B on round numbers (superseded 2026-11-28).
 
@@ -14,7 +14,7 @@ Decided 2026-11-28 (maintainer, `/quest-plan` raising the bar + adopting Fable's
 
 Decided 2026-11-28 (maintainer, `/quest-run`), replacing the 7-rung ladder above:
 
-- Levels? ✅ A PR's review level is its size (`XS`..`XL`), one step down for low risk, one up for high risk, and one up for a stall, at most `XXL`, so Arm A steps `+1` level and the ceiling is `XXL` (Astra `xhigh` + Fable `high` + Neon `high`) (rejected: the 0–6 `(size + risk)` rung numbering). Wire fields follow [kixel-ai/quest#1006](https://github.com/kixel-ai/quest/pull/1006): `escalation.startingLevel`/`escalatedLevel`.
+- Levels? ✅ A PR's review level is its size (`XS`..`XL`), one step down for low risk, one up for high risk, and one up for a stall, at most `XXL`, so Arm A steps `+1` level and the ceiling is `XXL` (Astra `xhigh` + Opus `xhigh` + Sol `xhigh`) (rejected: the 0–6 `(size + risk)` rung numbering). Wire fields follow [kixel-ai/quest#1006](https://github.com/kixel-ai/quest/pull/1006): `escalation.startingLevel`/`escalatedLevel`.
 - Stalls step up once, then ask? ✅ Arm A steps up one level on the first stall; a stall after that step, or any stall at `XXL`, hands back to the maintainer with `/quest-advice` offered. Climbing further waits until this A/B shows stepping up pays (rejected: stepping up on every stall until `XXL`).
 
 Agent's choices, for the implementer to revisit:
