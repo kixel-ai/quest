@@ -218,7 +218,7 @@ function filePath(path: string): string {
 	}
 }
 
-/** The diff files a reviewer's turn was named, by absolute path, and the directory a relative path it gives is in. */
+/** The diff files one reviewer turn was named, by absolute path, and the directory a relative path it gives is in. */
 export interface Named {
 	cwd: string;
 	files: string[];
@@ -2921,7 +2921,7 @@ export function verdict(
 	reply: { structured?: unknown; text?: string },
 	earlier: number,
 	first = 1,
-	given: Named = { cwd: "", files: [] },
+	given: Named[] = [],
 ): Verdict {
 	const fields = record(replied(reply, "the reviewer's reply"));
 	const list = fields?.findings;
@@ -2945,9 +2945,12 @@ export function verdict(
 			throw new Error(`the reviewer's unread entry ${index + 1} does not match the schema`);
 		return { file: entry.file.trim(), reason: entry.reason };
 	});
-	// Only a diff file it was named leaves the head unreviewed; a note on anything else, such as a binary path inside
-	// one, does not. A reply that could not read one settles nothing, since it never read what it would settle.
-	const missed = unread.filter((entry) => given.files.includes(resolve(given.cwd, filePath(entry.file))));
+	// Only a diff file one of the round's turns was named leaves the head unreviewed; a note on anything else, such as a
+	// binary path inside one, does not. A fresh agy turn reads a new copy, so a report may name the review turn's file.
+	// A reply that could not read one settles nothing, since it never read what it would settle.
+	const missed = unread.filter((entry) =>
+		given.some((turn) => turn.files.includes(resolve(turn.cwd, filePath(entry.file)))),
+	);
 	if (missed.length > 0)
 		return {
 			score: score as number,
@@ -5127,7 +5130,8 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 	// Written by Git itself, since a head that adds large binaries makes a patch no string holds.
 	// The checkout's diff files this round names, which a reply's `unread` list is matched against.
 	const written: string[] = [];
-	let diffs: Named | undefined;
+	// Every turn's, since a fresh agy turn is named its own copies of the diffs.
+	const diffs: Named[] = [];
 	const write = (name: string, range: string) => {
 		if (isolated) return `the file named above that holds \`git diff ${range}\``;
 		const file = join(readable, name);
@@ -5179,7 +5183,7 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 		cli.failed = undefined;
 		cli.failedUsage = undefined;
 		try {
-			diffs = named(call, root, written);
+			diffs.push(named(call, root, written));
 			const done = await turn(cli, call, root, context.model);
 			spend(done.session ?? session, done.usage);
 			if (reported(done.usage)) usage.push({ turn: phase, ...done.usage });

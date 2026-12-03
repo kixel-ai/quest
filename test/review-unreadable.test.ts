@@ -1,5 +1,6 @@
 import { writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, expect, test } from "bun:test";
 
 import { verdict } from "../packages/cli/src/review";
@@ -159,17 +160,31 @@ for (const [name, as] of [
 
 test("a reply names the diff files it was given that it could not read, whatever its score or what it leaves unsettled", () => {
 	const reply = { score: 0, rationale: "Could not read the diff.", recommendation: null, findings: [] };
-	const given = { cwd: "/run/x/workspace", files: ["/run/x/diff-1.diff", "/run/x/diff-1/1.diff"] };
-	const binary = { file: "file:///run/x/diff-1/1.diff", reason: "binary" };
+	const run = resolve("run", "x");
+	const report = resolve("run", "y");
+	const given = [
+		{ cwd: join(run, "workspace"), files: [join(run, "diff-1.diff"), join(run, "diff-1", "1.diff")] },
+		{ cwd: join(report, "workspace"), files: [join(report, "diff-1.diff")] },
+	];
+	const binary = { file: pathToFileURL(join(run, "diff-1", "1.diff")).href, reason: "binary" };
 	expect(verdict({ structured: { ...reply, unread: [binary] } }, 0, 1, given).unread).toEqual([binary]);
 	expect(
 		verdict({ structured: { ...reply, unread: [{ file: "../diff-1.diff", reason: "binary" }] } }, 0, 1, given)
 			.unread,
 	).toHaveLength(1);
+	// A fresh report turn reads its own copies, and an entry naming either turn's counts.
+	expect(
+		verdict(
+			{ structured: { ...reply, unread: [{ file: join(report, "diff-1.diff"), reason: "binary" }] } },
+			0,
+			1,
+			given,
+		).unread,
+	).toHaveLength(1);
 	// One that could not read the diff settles nothing it would have had to.
 	expect(verdict({ structured: { ...reply, unread: [binary], earlier: [] } }, 2, 1, given).unread).toEqual([binary]);
 	// A note on anything but a diff file it was given, such as a guessed one or a path inside one, reads as no gap.
-	for (const file of ["/run/x/diff-2.diff", "fixtures/change.patch", "assets/logo.png"])
+	for (const file of [join(run, "diff-2.diff"), "fixtures/change.patch", "assets/logo.png"])
 		expect(verdict({ structured: { ...reply, unread: [{ file, reason: "binary" }] } }, 0, 1, given).unread).toEqual(
 			[],
 		);
