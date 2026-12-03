@@ -617,11 +617,11 @@ async function collect(
 	};
 	// Say how the round went back to the queue, once GitHub took it.
 	const announce = async (requeued: LandingReceipt["outcome"], result: FixResult): Promise<string[]> => {
+		await note();
 		if (requeued === "merged") {
 			finish(path, job);
 			return [`dropped ${number} closed`];
 		}
-		await note();
 		const what = job.merged
 			? `with ${job.base.ref} at ${job.base.sha} merged in by the quest merge driver`
 			: result.action === "fixed"

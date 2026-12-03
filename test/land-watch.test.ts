@@ -2497,7 +2497,10 @@ git commit -qm 'disable render_timeout'`;
 					}
 				},
 			};
-			fix.round(5, fixScript("fixed.txt"));
+			fix.round(
+				5,
+				fixScript("fixed.txt").replace('"reason":', '"comment":"The fixer added the missing file.","reason":'),
+			);
 			expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([
 				"removed 5 failed_checks fix",
 				"fixing 5",
@@ -2512,6 +2515,7 @@ git commit -qm 'disable render_timeout'`;
 				expect(history(state, 5)!.rounds).toMatchObject([{ outcome: "handback" }]);
 			} else {
 				expect(result).toContain("dropped 5 closed");
+				expect(github.comments[5].at(-1)!.body).toContain("The fixer added the missing file.");
 				expect(github.comments[5].some((comment) => comment.body.includes("armed auto-merge"))).toBe(false);
 			}
 		},
