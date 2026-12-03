@@ -2725,10 +2725,7 @@ async function turn(cli: Cli, call: Turn, cwd: string, model: string): Promise<R
 	if (code !== 0 || reply.error !== undefined || reply.unconfined !== undefined) {
 		const error = failure(cli, call, model, reply, stderr, code);
 		// A rejected login spent nothing; a limit, an unconfined turn, or any other failure may have.
-		const rejected =
-			error instanceof ReviewerUnavailableError &&
-			!(error instanceof ReviewLimitError) &&
-			reply.unconfined === undefined;
+		const rejected = error instanceof ReviewerUnavailableError && error.reason === "login rejected";
 		if (reply.session !== undefined && !rejected) {
 			cli.failed = reply.session;
 			cli.failedUsage = reply.usage;
