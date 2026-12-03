@@ -440,10 +440,41 @@ test("external contributors can sign in, complete quest login (with or without d
 	const late = await post("/login/token", { device_code: stale.device_code });
 	expect(late.status).toBe(400);
 	expect(await late.json()).toEqual({ error: "authorization_pending" });
-	// A timely retry (within 20s of D1's clock) collects the same approval.
+	// A timely retry (within 20s of D1's clock) collects the same approval, is recoverable on repeat polls,
+	// and never revokes an existing working token or alters transcript consent without a client deadline.
 	vi.setSystemTime(dbNow);
+	const working = await issue(IDS.stranger, "late-old-cli", dbNow - 60_000);
 	const timely = await post("/login/token", { device_code: stale.device_code });
 	expect(timely.status).toBe(200);
+	const { access_token: legacyToken } = (await timely.json()) as { access_token: string };
+	expect(legacyToken).toBeTruthy();
+	// Existing working token stays valid and repeating the legacy poll returns the same token without minting duplicates.
+	expect((await SELF.fetch(`${ORIGIN}/forge`, { headers: { Authorization: `Bearer ${working}` } })).status).toBe(200);
+	const retryLegacy = await post("/login/token", { device_code: stale.device_code });
+	expect(retryLegacy.status).toBe(200);
+	expect(((await retryLegacy.json()) as { access_token: string }).access_token).toBe(legacyToken);
+	// A legacy poll with transcripts: true does not flip transcripts_at without a client deadline.
+	const consentCode = await login.start(
+		env,
+		JSON.stringify({ label: "legacy-consent", transcripts: true }),
+		ORIGIN,
+		dbNow,
+	);
+	if (!consentCode) throw new Error("expected device code");
+	expect(
+		await login.approve(
+			env,
+			{ githubId: IDS.stranger, session: await auth.startSession(env, IDS.stranger, dbNow) },
+			consentCode.user_code,
+			dbNow,
+		),
+	).toBe(true);
+	expect((await post("/login/token", { device_code: consentCode.device_code })).status).toBe(200);
+	expect(
+		await env.DB.prepare("SELECT transcripts_at FROM people WHERE github_id = ?")
+			.bind(IDS.stranger)
+			.first<number | null>("transcripts_at"),
+	).toBeNull();
 });
 
 test("confirmed nonmembers trigger no periodic GitHub membership reads, and pick up new org membership on re-sign-in", async () => {
@@ -495,6 +526,13 @@ test("during a GitHub installation outage, /login and /tokens stay usable while 
 	vi.setSystemTime(NOW + auth.MEMBERSHIP_GRACE + 1);
 	expect((await browser("member").fetch("/")).status).toBe(503);
 	expect((await browser("member").fetch("/tokens")).status).toBe(200);
+	// Signing in again after MEMBERSHIP_GRACE during an outage expires stale memberships instead of keeping them alive
+	// during the retry backoff.
+	const expiredMember = new Browser();
+	expect((await expiredMember.signIn(github, "other")).status).toBe(302);
+	expect((await expiredMember.fetch("/")).status).toBe(503);
+	expect((await expiredMember.fetch("/factory")).status).toBe(503);
+	expect((await expiredMember.fetch("/tokens")).status).toBe(200);
 	github.installationsDown = false;
 });
 

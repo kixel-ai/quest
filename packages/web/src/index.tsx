@@ -418,7 +418,8 @@ function Contributor(props: { login: string }) {
 				<p class="text-muted">
 					Use <a href="/login">/login</a> to approve a <code>quest login</code> code from your terminal and{" "}
 					<a href="/tokens">/tokens</a> to manage or revoke your host tokens. Contribute to public repositories by
-					claiming quests and opening pull requests from a fork; <code>quest</code> reads GitHub on your own quota.
+					claiming quests and opening pull requests from a fork; <code>quest</code> reads GitHub on your own quota. If
+					you recently joined an allowed organization, sign out and sign in again to refresh access.
 				</p>
 				<div class="mt-5 flex flex-wrap gap-3">
 					<a
@@ -591,7 +592,11 @@ app.get("/sign-in/callback", async (c) => {
 		);
 	}
 	await auth.join(c.env, user, now);
-	await c.env.DB.batch(members.record(c.env, user.id, read, now, now + auth.ACCESS_RETRY));
+	await c.env.DB.batch([
+		...members.record(c.env, user.id, read, now, now + auth.ACCESS_RETRY),
+		// Expire memberships past MEMBERSHIP_GRACE when a lookup failed, matching periodic refreshes.
+		...(read.failed.length > 0 ? [auth.expire(c.env, user.id, now)] : []),
+	]);
 
 	// The session first, then its token, only while the session still exists: a sign-out everywhere as this runs ends
 	// with only this sign-in's own token revoked, and leaves alone what a newer sign-in holds.

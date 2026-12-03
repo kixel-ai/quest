@@ -75,6 +75,40 @@ fakes(
 			expect(writes.statuses).toHaveLength(0);
 			stubGlobal("fetch", baseFetch);
 
+			// A queued upload with an active Retry-After does not block a local-only review when the token is revoked or
+			// removed: it drops the saved upload and completes the local review without waiting or resending.
+			writes.served = ["upstream/widget"];
+			stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
+				const url = new URL(input);
+				if (url.origin === KIXEL && url.pathname === "/reviews" && init?.method === "POST")
+					return new Response(JSON.stringify({ error: "busy" }), {
+						status: 503,
+						headers: { "Retry-After": "3600" },
+					});
+				return baseFetch(input, init);
+			});
+			const queued = await quest("--root", s.repo, "review", "--new");
+			expect(queued.code, queued.stderr).toBe(1);
+			expect(queued.stdout).toContain("record queued:");
+			const savedPath = sessionFile(join(s.repo, ".git"), "feature");
+			const queuedState = JSON.parse(readFileSync(savedPath, "utf8")) as { unsent?: { until?: number } };
+			expect(queuedState.unsent?.until).toBeGreaterThan(Date.now());
+			writes.served = [];
+			stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
+				const url = new URL(input);
+				if (url.origin === KIXEL && url.pathname === "/forge")
+					return new Response(JSON.stringify({ error: "revoked" }), { status: 401 });
+				return baseFetch(input, init);
+			});
+			const pastQueue = await quest("--root", s.repo, "review");
+			expect(pastQueue.code, pastQueue.stderr).toBe(0);
+			expect(pastQueue.stdout).toContain(
+				"record skipped: you cannot push to upstream/widget, so only a maintainer's round counts\n",
+			);
+			const after = JSON.parse(readFileSync(savedPath, "utf8")) as { unsent?: unknown };
+			expect(after.unsent).toBeUndefined();
+			stubGlobal("fetch", baseFetch);
+
 			// Before opening a PR, still runs locally without requiring `quest login`.
 			pulls.length = 0;
 			writeTokens(process.env, {});

@@ -90,6 +90,8 @@ interface Sealed {
 	expires: number;
 	/** Whether the person at the machine agreed to store their sessions' transcripts; absent from a code before it was asked. */
 	transcripts?: boolean;
+	/** Deterministic token reused across retries from older CLIs that omit `deadline`. */
+	legacy?: string;
 }
 
 /**
@@ -103,7 +105,7 @@ export async function start(env: Env, body: string, origin: string, now: number)
 	const transcripts = fields?.transcripts === undefined ? false : fields.transcripts;
 	if (label === null || typeof transcripts !== "boolean") return null;
 	const code = userCode();
-	const sealed: Sealed = { code, label, expires: now + CODE_AGE, transcripts };
+	const sealed: Sealed = { code, label, expires: now + CODE_AGE, transcripts, legacy: randomToken() };
 	const device = await seal(env, LABEL, JSON.stringify(sealed));
 	return {
 		device_code: device,
@@ -148,9 +150,12 @@ export async function approve(env: Env, approver: Approver, typed: unknown, now:
 }
 
 /**
- * `POST /login/token`: issues an approved device code's token once, before the client's deadline in Unix milliseconds
- * (or {@link DEFAULT_COLLECTION_WINDOW} from receipt when an older CLI omits `deadline`). The token replaces any of the
- * approver's tokens with the same label, so each machine holds one.
+ * `POST /login/token`: issues an approved device code's token once, before the client's deadline in Unix milliseconds.
+ * With a client-supplied `deadline`, the token immediately replaces any of the approver's tokens with the same label,
+ * applies transcript consent, and consumes the approval. Legacy CLIs that omit `deadline` receive a recoverable
+ * per-device-code token (bounded by {@link DEFAULT_COLLECTION_WINDOW}) without revoking the host's existing working
+ * token, altering transcript consent, or consuming the approval, so a poll delayed past the client's timeout can never
+ * break an already-signed-in host.
  */
 export async function collect(env: Env, body: string): Promise<Collected> {
 	const fields = object(body, "device_code", ["deadline"]);
@@ -172,8 +177,8 @@ export async function collect(env: Env, body: string): Promise<Collected> {
 	}
 	const now = Date.now();
 	if (sealed.expires <= now) return expired;
-	const deadline =
-		givenDeadline === undefined ? Math.min(sealed.expires, now + DEFAULT_COLLECTION_WINDOW) : (givenDeadline as number);
+	const legacy = givenDeadline === undefined;
+	const deadline = legacy ? Math.min(sealed.expires, now + DEFAULT_COLLECTION_WINDOW) : (givenDeadline as number);
 	if (deadline <= now) return pending;
 	const expires = Math.min(sealed.expires, deadline);
 	const approver = "(SELECT github_id FROM logins WHERE user_code = ?1 AND expires_at > ?2)";
@@ -194,6 +199,24 @@ export async function collect(env: Env, body: string): Promise<Collected> {
 		.first<{ github_id: number; members_at: number | null; eligible: number; failing: number }>();
 	if (who === null) return pending;
 	await settle(env, who.github_id, who.eligible === 1, who.members_at, who.failing === 1, now);
+	if (legacy) {
+		// Without a client-supplied deadline, the Worker cannot tell whether the request arrived after the client timed
+		// out: reuse one recoverable token per device code and skip token revocation, consent changes, and approval deletion.
+		const token = sealed.legacy ?? (await sha256(`${env.TOKEN_KEY}:login:legacy:${device}`));
+		const hash = await sha256(token);
+		const [, held] = await env.DB.batch([
+			env.DB.prepare(
+				`INSERT OR IGNORE INTO record_tokens (hash, github_id, label, created_at) SELECT ?4, ${approver}, ?3, ?2
+				WHERE unixepoch('subsec') * 1000 < ?5 AND ${approver} IS NOT NULL`,
+			).bind(sealed.code, now, sealed.label, hash, expires),
+			env.DB.prepare(
+				`SELECT 1 AS ok FROM record_tokens WHERE hash = ?3 AND github_id = ${approver}
+				AND unixepoch('subsec') * 1000 < ?4`,
+			).bind(sealed.code, now, hash, expires),
+		]);
+		if (held?.results.length !== 1) return sealed.expires <= Date.now() ? expired : pending;
+		return { status: 200, body: { access_token: token, token_type: "Bearer" } };
+	}
 	const token = randomToken();
 	const hash = await sha256(token);
 	// Check the deadline where the write runs, since the request to D1 can also arrive late.

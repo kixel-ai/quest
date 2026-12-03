@@ -25,6 +25,7 @@ import { ingestTarget, kixelUrl, requireToken, tokenFor } from "./tokens";
 import {
 	type Contributor,
 	type PostedOn,
+	type PostingCheck,
 	type PullModels,
 	type Reviewed,
 	type Round,
@@ -524,11 +525,22 @@ export async function requirePosting(
 	branch: string,
 	baseSha: string,
 	deps: ClaimDependencies & Omit<ForgeDependencies, "warn">,
-): Promise<PostedOn | null> {
+): Promise<PostingCheck | null> {
 	const url = kixelUrl(deps.env);
 	const pull = await openPull(root, baseRef, branch, deps);
 	if (pull.canPush === false) {
-		return "skipped" in pull ? null : { repository: pull.repository, number: pull.number };
+		if ("skipped" in pull) return null;
+		const token = tokenFor(url, deps.env);
+		const [owner, repo] = pull.repository.split("/") as [string, string];
+		let served = false;
+		if (token !== null) {
+			try {
+				served = await new KixelQuest(url, token, deps).serves({ owner, repo });
+			} catch {
+				served = false;
+			}
+		}
+		return { repository: pull.repository, number: pull.number, ...(!served && { localOnly: true as const }) };
 	}
 	const token = "skipped" in pull || !pull.fork ? requireToken(url, deps.env) : null;
 	if ("skipped" in pull) return null;
@@ -582,6 +594,8 @@ export async function recordRounds(
 		throw new Error(
 			`the round was sized for ${reviewed.pull.repository}#${reviewed.pull.number}, but ${reviewed.branch}'s open PR is now ${pull.url}; review it again`,
 		);
+	if (reviewed.localOnly && pull.canPush === false)
+		return { skipped: `you cannot push to ${pull.repository}, so only a maintainer's round counts` };
 	const token = !pull.fork && pull.canPush !== false ? requireToken(url, deps.env) : tokenFor(url, deps.env);
 	// A fork's own PR, and a run by someone who cannot push, post only where Kixel Quest serves the repository;
 	// elsewhere a fork's status alone records the run, and a non-writer skips both.
