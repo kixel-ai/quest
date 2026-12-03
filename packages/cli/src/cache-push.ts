@@ -215,14 +215,20 @@ async function dump(nix: Nix, info: PathInfo, dir: string): Promise<Dumped> {
 	return { info, key, file, narinfo };
 }
 
-/** Runs `work` over `items`, at most `limit` at once, in order. */
+/** Runs `work` over `items`, at most `limit` at once, in order. After one fails, no other item starts. */
 async function each<T, R>(items: T[], limit: number, work: (item: T) => Promise<R>): Promise<R[]> {
 	const out: R[] = new Array(items.length);
 	let next = 0;
+	let failed = false;
 	const worker = async () => {
-		while (next < items.length) {
+		while (!failed && next < items.length) {
 			const i = next++;
-			out[i] = await work(items[i] as T);
+			try {
+				out[i] = await work(items[i] as T);
+			} catch (error) {
+				failed = true;
+				throw error;
+			}
 		}
 	};
 	await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
@@ -255,6 +261,8 @@ async function resend(io: PushIO, send: () => Promise<Response>, again: (status:
 class Token {
 	private value: string | null = null;
 	private expires = 0;
+	/** The renewal in flight, shared by concurrent callers so one batch's request is the only one made. */
+	private renewal: Promise<string> | null = null;
 	/** The claims of the first token, which say which cache the job writes. */
 	claims: { visibility: string; ref: string } = { visibility: "", ref: "" };
 
@@ -275,6 +283,13 @@ class Token {
 	async get(): Promise<string> {
 		// A minute's margin, so a token never expires between this and the Worker's check.
 		if (this.value !== null && this.expires - this.io.now() > 60_000) return this.value;
+		this.renewal ??= this.renew().finally(() => {
+			this.renewal = null;
+		});
+		return this.renewal;
+	}
+
+	private async renew(): Promise<string> {
 		const value = await actionsToken(this.request, OIDC_AUDIENCE, this.io.fetch);
 		// Read only to pick the cache and when to ask again; Kixel Quest verifies the token.
 		const claims = JSON.parse(Buffer.from(value.split(".")[1] ?? "", "base64url").toString("utf8")) as Record<
