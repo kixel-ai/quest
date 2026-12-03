@@ -21,26 +21,24 @@ export async function taskCacheEvent(request: Request, config: IngestConfig): Pr
 		return json(400, { error: (error as Error).message });
 	}
 	const hour = Math.floor(now / 3_600_000) * 3600;
-	const tasks = Map.groupBy(event.units, ({ task }) => task);
-	const rows = Array.from(tasks, ([task, units]) => {
-		let hits = 0;
-		let saved = 0;
-		for (const { seconds } of units) {
-			if (seconds === null) continue;
-			hits++;
-			saved += seconds;
+	const tasks = new Map<string, { lookups: number; hits: number; saved_seconds: number }>();
+	for (const { task, seconds } of event.units) {
+		const counts = tasks.get(task) ?? { lookups: 0, hits: 0, saved_seconds: 0 };
+		counts.lookups++;
+		if (seconds !== null) {
+			counts.hits++;
+			counts.saved_seconds += seconds;
 		}
-		return {
-			hour,
-			repository: event.repository,
-			task,
-			authenticated: event.authenticated,
-			requests: 1,
-			lookups: units.length,
-			hits,
-			saved_seconds: saved,
-		};
-	});
+		tasks.set(task, counts);
+	}
+	const rows = Array.from(tasks, ([task, counts]) => ({
+		hour,
+		repository: event.repository,
+		task,
+		authenticated: event.authenticated,
+		requests: 1,
+		...counts,
+	}));
 	try {
 		// Many small POSTs share a flush so each request does not add a ClickHouse part.
 		await insert(config.db, "task_cache_events", rows, true);
