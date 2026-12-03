@@ -54,29 +54,8 @@ function table(rows) {
 	return wrap;
 }
 
-// Select one series at a time so unrelated units and repositories never share a scale.
+// A plot owns its canvas and listeners until the next selection replaces it.
 function plot(parent, spec, rows) {
-	const groups = new Map();
-	for (const row of rows) {
-		const name = JSON.stringify((spec.group ?? []).map((key) => row[key]));
-		if (!groups.has(name)) groups.set(name, []);
-		groups.get(name).push(row);
-	}
-	const select = element("select");
-	for (const name of groups.keys())
-		select.add(
-			new Option(
-				JSON.parse(name)
-					.map((x) => x ?? "Unknown")
-					.join(" / "),
-				name,
-			),
-		);
-	if (spec.group) {
-		const field = element("label", "Chart series");
-		field.append(select);
-		parent.append(field);
-	}
 	const canvas = element("div");
 	canvas.className = "plot";
 	parent.append(canvas);
@@ -84,8 +63,7 @@ function plot(parent, spec, rows) {
 	const media = matchMedia("(prefers-color-scheme: dark)");
 	function draw() {
 		chart?.destroy();
-		const points = groups
-			.get(select.value)
+		const points = rows
 			.map((row) => ({
 				t: Date.parse(row[spec.x].replace(" ", "T") + (row[spec.x].length > 10 ? "Z" : "")) / 1000,
 				row,
@@ -120,11 +98,16 @@ function plot(parent, spec, rows) {
 			canvas,
 		);
 	}
-	select.onchange = draw;
 	draw();
 	media.addEventListener("change", draw);
 	const resize = new ResizeObserver(() => chart.setSize({ width: canvas.clientWidth, height: 200 }));
 	resize.observe(canvas);
+	return () => {
+		resize.disconnect();
+		media.removeEventListener("change", draw);
+		chart.destroy();
+		canvas.remove();
+	};
 }
 
 // Panels read aggregates refreshed every minute, so each says when its data was observed.
@@ -142,21 +125,120 @@ function freshness(observed, failing) {
 	return note;
 }
 
-// Each panel arrives whole: its chart plots every row, and its table shows them a page at a time.
+async function read(url, signal) {
+	const response = await fetch(url, { redirect: "manual", signal });
+	if (response.type === "opaqueredirect" || response.status === 401)
+		throw new Error("Access expired. Reload to sign in.");
+	if (response.status === 409) throw new Error("The data refreshed during paging. Load the chart again.");
+	if (!response.ok) throw new Error("Panel unavailable (HTTP " + response.status + ").");
+	return response.json();
+}
+
+function records({ columns, rows }) {
+	return rows.map((row) => Object.fromEntries(columns.map((column, i) => [column, row[i]])));
+}
+
+function groupedChart(parent, spec, url, tableObserved) {
+	const form = element("form");
+	const search = element("input");
+	search.type = "search";
+	const searchLabel = element("label", "Find chart series");
+	searchLabel.append(search);
+	const submit = element("button", "Search");
+	form.append(searchLabel, submit);
+	const select = element("select");
+	const field = element("label", "Chart series");
+	field.append(select);
+	const next = element("button", "More series");
+	const previous = element("button", "Previous series");
+	const status = element("p");
+	const view = element("div");
+	parent.append(form, field, previous, next, status, view);
+	let request;
+	let dispose;
+	let pages = [null];
+	let current = 0;
+	let more = null;
+	let term = "";
+	function run(action, reload = action) {
+		request?.abort();
+		request = new AbortController();
+		const signal = request.signal;
+		dispose?.();
+		dispose = undefined;
+		view.replaceChildren();
+		status.textContent = "Loading chart…";
+		action(signal).catch((error) => {
+			if (signal.aborted) return;
+			const retry = element("button", "Load chart again");
+			retry.onclick = () => run(reload);
+			status.replaceChildren(error.message, " ", retry);
+		});
+	}
+	const fetchPage = (params, cursor, signal) => {
+		const endpoint = new URL(url);
+		for (const [key, value] of Object.entries(params)) endpoint.searchParams.set(key, value);
+		if (cursor) endpoint.searchParams.set("cursor", cursor);
+		return read(endpoint, signal);
+	};
+	async function points(signal) {
+		const params = { read: "points", series: select.value };
+		const rows = [];
+		let page;
+		do {
+			page = await fetchPage(params, page?.next, signal);
+			signal.throwIfAborted();
+			rows.push(...records(page));
+		} while (page.next);
+		status.textContent = rows.length ? "" : "No matching chart points.";
+		if (page.observed !== tableObserved || page.failing) view.append(freshness(page.observed, page.failing));
+		if (rows.length) dispose = plot(view, spec, rows);
+	}
+	async function catalog(signal, index) {
+		const page = await fetchPage({ read: "catalog", search: term }, pages[index], signal);
+		signal.throwIfAborted();
+		current = index;
+		more = page.next;
+		select.replaceChildren(
+			...page.rows.map(
+				(tuple) => new Option(tuple.map((value) => value ?? "Unknown").join(" / "), JSON.stringify(tuple)),
+			),
+		);
+		previous.hidden = index === 0;
+		next.hidden = !more;
+		if (page.rows.length) await points(signal);
+		else status.textContent = "No matching chart series.";
+	}
+	form.onsubmit = (event) => {
+		event.preventDefault();
+		term = search.value;
+		pages = [null];
+		run((signal) => catalog(signal, 0));
+	};
+	select.onchange = () => run(points);
+	const first = (signal) => catalog(signal, 0);
+	previous.onclick = () => run((signal) => catalog(signal, current - 1), first);
+	next.onclick = () => {
+		pages[current + 1] = more;
+		run((signal) => catalog(signal, current + 1), first);
+	};
+	previous.hidden = next.hidden = true;
+	run(first);
+}
+
 async function load(section) {
 	const result = section.querySelector(".result");
 	const id = section.dataset.panel;
 	const url = new URL("/api/ui/" + id, location.origin);
-	url.search = location.search;
+	const filters = new URLSearchParams(location.search);
+	for (const key of ["repo", "days", "state", "dimension", "milestone"]) {
+		const value = filters.get(key);
+		if (value !== null) url.searchParams.set(key, value);
+	}
 	result.textContent = "Loading…";
 	try {
-		// Access answers an expired session with a redirect to its login, which a fetch cannot follow cross-origin.
-		const response = await fetch(url, { redirect: "manual" }).catch(() => null);
-		if (!response || response.type === "opaqueredirect" || response.status === 401)
-			throw new Error("Access expired or the server is unreachable. Reload to sign in.");
-		if (!response.ok) throw new Error("Panel unavailable (HTTP " + response.status + ").");
-		const { columns, rows: values, truncated, sql, chart, observed, failing } = await response.json();
-		const rows = values.map((row) => Object.fromEntries(columns.map((column, i) => [column, row[i]])));
+		const panel = await read(url);
+		const { rows, truncated, sql, chart, observed, failing } = panel;
 		result.replaceChildren(freshness(observed, failing));
 		if (truncated)
 			result.append(
@@ -169,17 +251,19 @@ async function load(section) {
 		else if (id === "pulse") {
 			const stats = element("div");
 			stats.className = "stats";
-			for (const [key, value] of Object.entries(rows[0])) {
+			const [pulse] = records(panel);
+			for (const [key, value] of Object.entries(pulse)) {
 				const stat = element("div");
-				stat.append(element("strong", display(key, value, rows[0])), element("span", label(key)));
+				stat.append(element("strong", display(key, value, pulse)), element("span", label(key)));
 				stats.append(stat);
 			}
 			result.append(stats);
 		} else {
-			if (chart) plot(result, chart, rows);
+			if (chart?.group) groupedChart(result, chart, url, observed);
+			else if (chart) plot(result, chart, records(panel));
 			const page = element("div");
 			result.append(page);
-			show(page, rows, 0);
+			show(page, panel, 0);
 		}
 		const details = element("details");
 		const command = "quest query - <<'SQL'\n" + sql + "\nSQL";
@@ -204,12 +288,13 @@ async function load(section) {
 }
 
 const pageSize = 100;
-function show(page, rows, offset) {
+function show(page, panel, offset) {
+	const { columns, rows } = panel;
 	const controls = element("div");
 	controls.className = "controls";
 	const turn = (title, target) => {
 		const button = element("button", title);
-		button.onclick = () => show(page, rows, target);
+		button.onclick = () => show(page, panel, target);
 		controls.append(button);
 	};
 	if (offset) turn("Previous", offset - pageSize);
@@ -218,7 +303,7 @@ function show(page, rows, offset) {
 		controls.append(element("span", "Rows " + (offset + 1) + "–" + end + " of " + number.format(rows.length)));
 	}
 	if (offset + pageSize < rows.length) turn("Next", offset + pageSize);
-	page.replaceChildren(table(rows.slice(offset, offset + pageSize)), controls);
+	page.replaceChildren(table(records({ columns, rows: rows.slice(offset, offset + pageSize) })), controls);
 }
 
 for (const section of document.querySelectorAll("[data-panel]")) load(section);

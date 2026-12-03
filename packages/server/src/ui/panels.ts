@@ -25,7 +25,7 @@ export function filters(params: URLSearchParams) {
 	// Hex literals keep arbitrary repository and quest names literal in both ClickHouse and the shell command.
 	const equals = (key: string, column: string) => {
 		const value = params.get(key);
-		return value ? ` AND ${column} = unhex('${Buffer.from(value).toString("hex")}')` : "";
+		return value ? ` AND ${column} = ${literal(value)}` : "";
 	};
 	return {
 		days,
@@ -44,6 +44,10 @@ export function filters(params: URLSearchParams) {
 	};
 }
 
+/** Encode a string as a ClickHouse expression safe to paste into the query helper. */
+export function literal(value: string) {
+	return `unhex('${Buffer.from(value).toString("hex")}')`;
+}
 type Filters = ReturnType<typeof filters>;
 interface Chart {
 	x: string;
@@ -57,7 +61,7 @@ interface Panel {
 	chart?: Chart | ((filters: Filters) => Chart);
 	/** The aggregates it reads. */
 	sources: string[];
-	sql: (filters: Filters) => string;
+	sql: (filters: Filters, includeRunKey?: boolean) => string;
 }
 
 export const panels: Record<(typeof pages)[keyof typeof pages]["panels"][number], Panel> = {
@@ -252,7 +256,8 @@ export const panels: Record<(typeof pages)[keyof typeof pages]["panels"][number]
 			band: days === "30" ? ["maximum", "minimum"] : undefined,
 		}),
 		sources: ["ui_benchmarks"],
-		sql: ({ days, window, repo }) => `SELECT repository, branch, benchmark, measure, unit, at,
+		sql: ({ days, window, repo }, includeRunKey) => `SELECT repository, branch, benchmark, measure, unit, at,
+			${includeRunKey ? "run_id, attempt," : ""}
 			${days === "30" ? "value AS median, minimum, maximum" : "value, change_pct"}
 			FROM ui_benchmarks WHERE ${window}${repo}
 			ORDER BY at DESC, repository, branch, benchmark, measure, unit, run_id, attempt`,
@@ -296,3 +301,100 @@ export const panels: Record<(typeof pages)[keyof typeof pages]["panels"][number]
 
 /** Every aggregate a panel reads. */
 export const aggregates = [...new Set(Object.values(panels).flatMap((panel) => panel.sources))];
+
+interface Read {
+	sql: string;
+	limit: number;
+	offset?: number;
+	chart?: Chart;
+	/** A continuation is valid only while its source still holds this marker. */
+	marker?: number;
+	next?: (last: unknown[], marker: number) => string;
+}
+
+/** Build a bounded table, series catalog, or selected-series read from the same filtered panel. */
+export function panelRead(id: keyof typeof panels, params: URLSearchParams): Read {
+	const panel = panels[id];
+	const selection = filters(params);
+	const chart = typeof panel.chart === "function" ? panel.chart(selection) : panel.chart;
+	const mode = params.get("read") ?? "table";
+	const runs = mode === "points" && id === "benchmarks" && selection.days !== "30";
+	const source = panel.sql(selection, runs);
+	if (mode === "table") return { sql: source, limit: 10_000, chart };
+	if (!chart?.group || (mode !== "catalog" && mode !== "points")) throw new Error("Unsupported chart read");
+	const group = chart.group;
+	const cursor = params.get("cursor");
+	const resume = cursor === null ? undefined : JSON.parse(cursor);
+	if (
+		cursor !== null &&
+		(!Array.isArray(resume) || resume.length !== 2 || !Number.isSafeInteger(resume[0]) || resume[0] <= 0)
+	)
+		throw new Error("Invalid refresh marker");
+	const marker = resume?.[0] as number | undefined;
+	if (mode === "catalog") {
+		const offset = resume ? resume[1] : 0;
+		if (!Number.isSafeInteger(offset) || offset < 0) throw new Error("Invalid catalog offset");
+		const search = params.get("search");
+		const match = search
+			? " WHERE " +
+				group
+					.map(
+						(key) =>
+							`positionCaseInsensitiveUTF8(ifNull(toString(${key}), 'Unknown'), ${literal(search)}) > 0`,
+					)
+					.join(" OR ")
+			: "";
+		const keys = group.join(", ");
+		const limit = 100;
+		return {
+			sql: `SELECT DISTINCT ${keys} FROM (${source})${match} ORDER BY ${keys}`,
+			limit,
+			offset,
+			marker,
+			next: (_, stamp) => JSON.stringify([stamp, offset + limit]),
+		};
+	}
+	const series = JSON.parse(params.get("series") ?? "null");
+	if (
+		!Array.isArray(series) ||
+		series.length !== group.length ||
+		!series.every((v) => v === null || typeof v === "string")
+	)
+		throw new Error("Invalid chart series");
+	const terms = group.map((key, i) => (series[i] === null ? `isNull(${key})` : `${key} = ${literal(series[i])}`));
+	const order = runs ? [chart.x, "run_id", "attempt"] : [chart.x];
+	if (resume) {
+		const key = resume[1];
+		if (
+			!runs ||
+			!Array.isArray(key) ||
+			key.length !== 3 ||
+			!Number.isSafeInteger(key[0]) ||
+			typeof key[1] !== "string" ||
+			!/^\d{1,20}$/.test(key[1]) ||
+			BigInt(key[1]) > 0xffffffffffffffffn ||
+			!Number.isInteger(key[2]) ||
+			key[2] < 0 ||
+			key[2] > 65535
+		)
+			throw new Error("Invalid run cursor");
+		terms.push(`(at, run_id, attempt) > (fromUnixTimestamp64Milli(${key[0]}), toUInt64('${key[1]}'), ${key[2]})`);
+	}
+	// A UInt64 run ID can exceed JavaScript's exact integer range. Order it numerically and transport it as text.
+	const columns = [
+		chart.x,
+		...(runs ? ["toString(run_id) AS run", "attempt"] : []),
+		...chart.y,
+		...(chart.band ?? []),
+	];
+	return {
+		sql: `SELECT ${columns.join(", ")} FROM (${source}) WHERE ${terms.join(" AND ")} ORDER BY ${order.join(", ")}`,
+		// All other selected series have at most one point per hour in a seven-day window, or one per UTC day.
+		limit: 1000,
+		marker,
+		next: runs
+			? ([at, run, attempt], stamp) =>
+					JSON.stringify([stamp, [Date.parse(String(at).replace(" ", "T") + "Z"), run, attempt]])
+			: undefined,
+	};
+}

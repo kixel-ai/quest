@@ -42,6 +42,7 @@ async function data(id: string, query = "") {
 		chart?: { y: string[]; band?: string[] };
 		rows: unknown[][];
 		truncated: boolean;
+		next: string | null;
 		sql: string;
 		observed: string | null;
 		failing: boolean;
@@ -101,6 +102,8 @@ test("every page, panel and asset verifies the Access application before serving
 	for (const path of [
 		...Object.keys(pages),
 		...Object.keys(panels).map((id) => "/api/ui/" + id),
+		"/api/ui/benchmarks?read=catalog",
+		"/api/ui/benchmarks?read=points",
 		"/ui/dashboard.js",
 		"/ui/dashboard.css",
 		"/ui/uplot.js",
@@ -431,6 +434,8 @@ test("landing, escape, claim, waiting, spend and tier rules", async () => {
 		["free", 1, 0, 0],
 		[null, 1, 2, 0],
 	]);
+	const unknown = await data("breakdown", filter + "&dimension=model&read=points&series=%5Bnull%5D");
+	expect(unknown.rows.map((row) => row.spend_usd)).toEqual([2]);
 	expect((await data("breakdown", filter)).rows).toEqual([
 		expect.objectContaining({ series: repository, sessions: 2, spend_usd: 6, incomplete_costs: 2 }),
 	]);
@@ -463,6 +468,79 @@ test("the monthly benchmark range covers every run, including days beyond the pe
 		expect(runs.chart?.band).toBeUndefined();
 		expect(runs.rows.filter((row) => String(row.at).startsWith(today))).toHaveLength(400);
 		expect(runs.rows[0]).toHaveProperty("change_pct");
+	}
+});
+
+test("chart reads cover the full catalog and window beyond the bounded benchmark table", async () => {
+	const repo = "example/catalog";
+	await exec(
+		db,
+		`INSERT INTO benchmarks (repository, branch, commit, run_id, attempt, at, benchmark, measure, unit, value)
+		SELECT '${repo}', 'main', repeat('0', 40), number, 1,
+			now64(3) - toIntervalDay(intDiv(number, 400)), toString(number % 400), 'latency', 'ms', number % 400
+		FROM numbers(12000)
+		UNION ALL SELECT '${repo}', 'old', repeat('1', 40), 0, 1, now64(3) - INTERVAL 29 DAY, '399', 'latency', 'ms', -1`,
+	);
+	await refresh(db);
+	const filter = "?days=30&repo=" + encodeURIComponent(repo);
+	const table = await data("benchmarks", filter);
+	expect(table.rows).toHaveLength(10000);
+	expect(table.truncated).toBe(true);
+	expect(table.rows.some((row) => row.branch === "old")).toBe(false);
+	const groups = new Set<string>();
+	let cursor: string | null = null;
+	do {
+		const page = await data(
+			"benchmarks",
+			filter + "&read=catalog" + (cursor ? "&cursor=" + encodeURIComponent(cursor) : ""),
+		);
+		for (const row of page.rows) groups.add(JSON.stringify(Object.values(row)));
+		cursor = page.next;
+	} while (cursor);
+	expect(groups.size).toBe(401);
+	const search = await data("benchmarks", filter + "&read=catalog&search=OLD");
+	expect(search.rows.map((row) => row.branch)).toEqual(["old"]);
+	for (const branch of ["main", "old"]) {
+		const key = JSON.stringify([repo, branch, "399", "latency", "ms"]);
+		expect(groups.has(key)).toBe(true);
+		const points = await data("benchmarks", filter + "&read=points&series=" + encodeURIComponent(key));
+		expect(points.rows).toHaveLength(branch === "main" ? 30 : 1);
+		for (const row of points.rows) {
+			const value = branch === "main" ? 399 : -1;
+			expect(row).toMatchObject({ median: value, minimum: value, maximum: value });
+		}
+	}
+});
+
+test("dense per-run chart pages preserve tied timestamps and reject a previous refresh", async () => {
+	const repo = "example/dense";
+	await exec(
+		db,
+		`INSERT INTO benchmarks (repository, branch, commit, run_id, attempt, at, benchmark, measure, unit, value)
+		SELECT '${repo}', 'main', repeat('0', 40), 9007199254740993 + intDiv(number, 3), number % 3 + 1,
+			now64(3) - INTERVAL 1 HOUR, 'build', 'time', 'ms', number FROM numbers(10003)`,
+	);
+	await refresh(db);
+	for (const days of [1, 7]) {
+		const query =
+			"?" +
+			new URLSearchParams({
+				days: String(days),
+				repo,
+				read: "points",
+				series: JSON.stringify([repo, "main", "build", "time", "ms"]),
+			});
+		let page = await data("benchmarks", query);
+		expect(page.next).toBeTruthy();
+		const second = query + "&cursor=" + encodeURIComponent(page.next!);
+		const values = page.rows.map((row) => row.value);
+		while (page.next) {
+			page = await data("benchmarks", query + "&cursor=" + encodeURIComponent(page.next));
+			values.push(...page.rows.map((row) => row.value));
+		}
+		expect(values).toEqual(Array.from({ length: 10003 }, (_, i) => i));
+		await refresh(db);
+		expect((await get("/api/ui/benchmarks" + second)).status).toBe(409);
 	}
 });
 

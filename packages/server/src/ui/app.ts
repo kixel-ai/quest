@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import { html } from "hono/html";
 
 import { type Connection, send } from "../clickhouse";
-import { filters, pages, panels } from "./panels";
+import { pages, panelRead, panels } from "./panels";
 
 const assets = new Map([
 	["/ui/dashboard.css", Bun.file(new URL("dashboard.css", import.meta.url))],
@@ -10,8 +10,6 @@ const assets = new Map([
 	["/ui/uplot.css", Bun.file(require.resolve("uplot/dist/uPlot.min.css"))],
 	["/ui/uplot.js", Bun.file(require.resolve("uplot/dist/uPlot.iife.min.js"))],
 ]);
-// The most rows one panel returns; the client pages its table and charts them all, and a larger result says so.
-const rowLimit = 10_000;
 
 function document(path: keyof typeof pages, params: URLSearchParams) {
 	const page = pages[path];
@@ -119,12 +117,9 @@ export function dashboard(db: Connection, verify: (request: Request) => Promise<
 		if (!Object.hasOwn(panels, id)) return c.notFound();
 		const panel = panels[id as keyof typeof panels];
 		const params = new URL(c.req.url).searchParams;
-		let sql: string;
-		let chart;
+		let query;
 		try {
-			const selection = filters(params);
-			sql = panel.sql(selection);
-			chart = typeof panel.chart === "function" ? panel.chart(selection) : panel.chart;
+			query = panelRead(id as keyof typeof panels, params);
 		} catch {
 			return c.text("Invalid dashboard filters.", 400);
 		}
@@ -156,22 +151,28 @@ export function dashboard(db: Connection, verify: (request: Request) => Promise<
 			};
 			// A refresh may swap any one source while the panel is reading. Only use rows bracketed by the
 			// same marker in each source table. Refresh status may lag its table swap.
-			const read = () => json<unknown[]>(`${sql} LIMIT ${rowLimit + 1}`, "JSONCompact");
+			const { sql, limit, offset, chart, marker } = query;
+			const read = () =>
+				json<unknown[]>(`${sql} LIMIT ${limit + 1}${offset ? " OFFSET " + offset : ""}`, "JSONCompact");
 			let before = await refresh();
-			let result = await read();
-			let after = await refresh();
-			while (after.some((source, i) => source.observed !== before[i]!.observed)) {
-				before = after;
+			let result;
+			let after;
+			for (;;) {
+				if (marker !== undefined && before[0]!.observed !== marker)
+					return c.text("The chart source refreshed during paging.", 409);
 				result = await read();
 				after = await refresh();
+				if (after.every((source, i) => source.observed === before[i]!.observed)) break;
+				before = after;
 			}
 			const { meta, data, statistics } = result;
 			const observed = Math.min(...after.map((source) => source.observed ?? NaN));
 			c.header("Server-Timing", `clickhouse;dur=${(statistics.elapsed * 1000).toFixed(2)}`);
 			return c.json({
 				columns: meta.map((column) => column.name),
-				rows: data.slice(0, rowLimit),
-				truncated: data.length > rowLimit,
+				rows: data.slice(0, limit),
+				truncated: data.length > limit,
+				next: data.length > limit && query.next ? query.next(data[limit - 1]!, observed) : null,
 				sql,
 				chart,
 				observed: Number.isFinite(observed) ? new Date(observed).toISOString() : null,
