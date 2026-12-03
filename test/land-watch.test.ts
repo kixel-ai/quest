@@ -8,7 +8,9 @@ import { fileURLToPath } from "node:url";
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 
+import { riskFileId } from "../packages/core/src/core";
 import { GitHub, type GitHubDependencies } from "../packages/core/src/github/client";
+import { reviewTarget } from "../packages/core/src/github/review-trust";
 import { readRemote } from "../packages/cli/src/land";
 import { parseResolution } from "../packages/cli/src/land-apply";
 import { CHECK_LOG } from "../packages/cli/src/land-checks";
@@ -129,6 +131,8 @@ interface World {
 	refuseEnqueue?: (pull: Pull) => string | undefined;
 	/** Called on each read of a PR's queue state, as a change GitHub makes while the watcher reads it. */
 	onPull?: (pull: Pull) => void;
+	/** The `quest review` statuses set on each commit, oldest first; GitHub's listing keeps only each commit's newest. */
+	reviews?: Record<string, Record<string, unknown>[]>;
 }
 
 const at = (minutes: number) => new Date(Date.UTC(2026, 10, 1, 12, minutes)).toISOString().replace(".000", "");
@@ -227,16 +231,20 @@ function deps(world: World): GitHubDependencies {
 							: null;
 					return Response.json({ data: { repository: { object: found } } });
 				}
-				if (query.includes("query ReviewTiers"))
+				if (query.includes("query ReviewTiers")) {
+					const nodes = Object.entries(world.reviews ?? {}).map(([oid, set]) => ({
+						commit: { oid, status: { context: set.at(-1) ?? null } },
+					}));
 					return Response.json({
 						data: {
 							repository: {
 								pullRequest: {
-									commits: { pageInfo: { hasPreviousPage: false, startCursor: null }, nodes: [] },
+									commits: { pageInfo: { hasPreviousPage: false, startCursor: null }, nodes },
 								},
 							},
 						},
 					});
+				}
 				const pullOf = () => world.pulls.find((item) => `PR_${item.number}` === variables.id)!;
 				const aliases = [...query.matchAll(/\bp(\d+): pullRequest\(number: \d+\)/g)].map((m) => Number(m[1]));
 				if (aliases.length) {
@@ -451,6 +459,8 @@ function deps(world: World): GitHubDependencies {
 						.map((item) => ({ number: item.number, node_id: `PR_${item.number}` })),
 				);
 			}
+			const permission = /^\/repos\/upstream\/project\/collaborators\/([^/]+)\/permission$/.exec(path);
+			if (permission) return Response.json({ permission: permission[1] === "maintainer" ? "admin" : "read" });
 			// A PR's files, from the upstream repository when the world has one.
 			const compared = /^\/repos\/upstream\/project\/compare\/([^/]+)\.\.\.(\w+)$/.exec(path);
 			if (compared) {
@@ -1719,7 +1729,7 @@ describe.skipIf(process.platform === "win32")("the watcher's land fixer", () => 
 			expect(github.mutations).toEqual([]);
 			const handback = github.comments[5].at(-1)!.body;
 			expect(handback).toContain(`its head ${fixed} is high, since `);
-			expect(handback).toContain(`${why}, and no quest review status covers it.`);
+			expect(handback).toContain(`${why}, and no quest review status covers it (GitHub lists none on ${fixed}).`);
 			expect(handback).toContain("Recommendation: run /quest-review on its head before picking it again.");
 			expect(handback).toContain("<!-- quest land: unreviewed -->");
 			// The handback only paused the pick: its fixed round stays, so the stop rules still see it.
@@ -1748,6 +1758,60 @@ describe.skipIf(process.platform === "win32")("the watcher's land fixer", () => 
 			expect(git(repo.origin, "rev-parse", "refs/heads/branch-5")).toBe(fixed);
 			expect(github.comments[5].at(-1)!.body).toContain("stop rule (repeated failure)");
 			expect(history(state, 5)!.rounds.map((round) => round.outcome)).toEqual(["fixed", "handback"]);
+		}
+	});
+
+	test("a high head requeued unchanged counts its newest quest review status, and a handback names the one it rejects", async () => {
+		for (const newest of ["success", "failure"] as const) {
+			const { repo, state, fix, context } = setup();
+			repo.advance({ "RISK.md": "# Risk\n\n## High\n\n- `high.txt` - every agent loads it\n" });
+			const base = repo.main();
+			const earlier = repo.pull(5, { "high.txt": "old\n" });
+			const head = repo.push(5, { "high.txt": "new\n" });
+			const pull: Pull = {
+				number: 5,
+				head,
+				enqueues: [{ createdAt: at(1), actor: "maintainer" }],
+				removals: [
+					{ id: "R1", createdAt: at(5), reason: "failed_checks", actor: "github-merge-queue", before: head },
+				],
+			};
+			const github = { ...world([pull], [failedRun(5, at(3), base)]), origin: repo.origin };
+			const target = reviewTarget(
+				{ owner: "upstream", repo: "project" },
+				git(repo.origin, "merge-base", "refs/heads/main", head),
+				head,
+			);
+			const risk = `Risk high, risk file ${riskFileId(git(repo.origin, "rev-parse", "refs/heads/main:RISK.md"))}`;
+			const status = (state: string, outcome: string, minute: number) => ({
+				state,
+				description: `${risk}: ${outcome}`,
+				targetUrl: target,
+				createdAt: at(minute),
+				creator: { __typename: "User", login: "maintainer" },
+			});
+			// A pass sets a failure first while its review is unstored, then the success; a later round may fail it.
+			github.reviews = {
+				[head]:
+					newest === "success"
+						? [status("FAILURE", "passed, unrecorded", -2), status("SUCCESS", "passed", -1)]
+						: [status("SUCCESS", "passed", -2), status("FAILURE", "findings open", -1)],
+				// A newer pass bound to another diff counts for neither, and the handback, past 500 characters, says why.
+				[earlier]: [status("SUCCESS", "passed", 0)],
+			};
+			github.now = Date.parse(at(6));
+			fix.round(5, requeueScript("base"));
+			await watchPass(REPOSITORY, { state }, deps(github), context);
+			await exited(state);
+			github.now = Date.parse(at(10));
+			if (newest === "success") {
+				expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([`requeued 5 ${head}`]);
+				continue;
+			}
+			expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual(["handback 5"]);
+			expect(github.comments[5].at(-1)!.body).toContain(
+				`its head ${head} is high, since the quest review status on ${earlier} rates it high, and the quest review status on ${head}, the newest on its diff, is failure: ${risk}: findings open (the quest review status on ${earlier} attests another diff than main's, from ${base}: ${target}). Recommendation: run /quest-review on its head before picking it again.`,
+			);
 		}
 	});
 
