@@ -422,3 +422,24 @@ test("an upload that lands after its person turned transcripts off deletes itsel
 	expect(outcome.status).toBe(403);
 	expect((await stored("transcripts/")).size).toBe(0);
 });
+
+test("a removed org member can no longer read or replace old transcripts, but can still delete them via /tokens", async () => {
+	const carol = await questLogin("carol", true);
+	await sendRecord(carol, "c1");
+	expect((await upload(carol, "c1", await gzip("private transcript"))).status).toBe(200);
+	expect(await read(carol, "c1")).toBe("private transcript");
+
+	// Remove Carol from moq-dev and let ACCESS_AGE pass.
+	github.memberships.set("moq-dev/carol", "none");
+	vi.setSystemTime(NOW + auth.ACCESS_AGE + 1);
+
+	expect(await read(carol, "c1")).toBe(404);
+	expect((await upload(carol, "c1", await gzip("replacement"))).status).toBe(403);
+	// Maintainer Bob can still read the untouched original until Carol withdraws it.
+	const bob = await questLogin("bob");
+	expect(await read(bob, "c1")).toBe("private transcript");
+	// Self-service withdrawal via /tokens/transcripts/off still works for a removed member.
+	expect((await browser("carol").post("/tokens/transcripts/off")).headers.get("Location")).toBe("/tokens");
+	expect([...(await stored("transcripts/")).keys()]).toEqual([]);
+	expect(await read(bob, "c1")).toBe(404);
+});

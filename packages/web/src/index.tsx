@@ -378,10 +378,10 @@ app.use(async (c, next) => {
 	c.res.headers.set("Referrer-Policy", "same-origin");
 });
 
-async function signedIn(c: Ctx): Promise<auth.Person | null> {
+async function signedIn(c: Ctx, options?: { allowUnknown?: boolean }): Promise<auth.Person | null> {
 	const cookie = getCookie(c, SESSION, "host");
 	if (!cookie) return null;
-	const person = await timing.part("session", () => auth.sessionPerson(c.env, cookie, Date.now()));
+	const person = await timing.part("session", () => auth.sessionPerson(c.env, cookie, Date.now(), options));
 	if (person) c.set("person", person);
 	return person;
 }
@@ -581,15 +581,14 @@ app.get("/sign-in/callback", async (c) => {
 	const seedCookie = getCookie(c, SEED, "host");
 	if (seedCookie && (await auth.seed(c.env, seedCookie, user, now)))
 		deleteCookie(c, SEED, { prefix: "host", secure: true });
-	// Read membership before signing in: if GitHub could not confirm any org during an outage, ask again rather than
-	// mistaking a member for an external contributor. Confirmed nonmembers still sign in for `/login` and `/tokens`.
+	// Record whatever org memberships GitHub could confirm. Even during an installation outage, identity-only sign-in
+	// still succeeds so `/login`, `/tokens`, and sign-out remain usable while member-gated routes fail closed with 503.
 	const read = await members.lookup(c.env, user, now);
-	if (read.found.length === 0 && read.failed.length > 0) {
+	if (read.failed.length > 0) {
 		console.error(
 			"sign-in could not read memberships:",
 			read.failed.map((f) => f.error),
 		);
-		return c.text(new auth.Unknown().message, 503, { "Retry-After": String(auth.ACCESS_RETRY / 1000) });
 	}
 	await auth.join(c.env, user, now);
 	await c.env.DB.batch(members.record(c.env, user.id, read, now, now + auth.ACCESS_RETRY));
@@ -626,9 +625,11 @@ app.post("/theme", async (c) => {
 	return c.redirect(onSite(c, String(form.get("back") ?? "/")), 303);
 });
 
-// Signed-in routes; anyone else is sent to sign in, and back to the page they asked for.
+// Identity-only signed-in routes (`/login`, `/tokens`, `/sign-out/everywhere`): stay usable even during a GitHub
+// membership outage (treating unknown membership as non-member) so contributors can approve `quest login` and anyone
+// can revoke tokens or withdraw transcripts.
 const person = createMiddleware<{ Bindings: Env; Variables: Vars }>(async (c, next) => {
-	if (!(await signedIn(c))) {
+	if (!(await signedIn(c, { allowUnknown: true }))) {
 		// A form's post cannot be replayed after signing in, so it goes home instead.
 		if (c.req.method !== "GET") return c.redirect("/");
 		const url = new URL(c.req.url);
@@ -1253,9 +1254,7 @@ function LoginForm(props: { code: string; error?: string }) {
 
 // Never prefilled from a link: a code the person types is one their own terminal showed them, where one in a link may be
 // an attacker's, approved with a single tap.
-app.get("/login", async (c) => {
-	if (!(await signedIn(c))) return c.redirect(`/sign-in?back=${encodeURIComponent("/login")}`);
-	c.header("Cache-Control", "no-store");
+app.get("/login", person, async (c) => {
 	return c.html(
 		<Page c={c} title="Approve a host" waiting={false}>
 			<LoginForm code="" />

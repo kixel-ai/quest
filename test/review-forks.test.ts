@@ -58,6 +58,23 @@ fakes(
 			expect(writes.posts).toHaveLength(0);
 			expect(writes.statuses).toHaveLength(0);
 
+			// Revoked Kixel Quest token (401 from `/forge`): still skips cleanly instead of exiting 1.
+			const baseFetch = globalThis.fetch;
+			stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
+				const url = new URL(input);
+				if (url.origin === KIXEL && url.pathname === "/forge")
+					return new Response(JSON.stringify({ error: "revoked" }), { status: 401 });
+				return baseFetch(input, init);
+			});
+			const revoked = await quest("--root", s.repo, "review", "--new");
+			expect(revoked.code, revoked.stderr).toBe(0);
+			expect(revoked.stdout).toContain(
+				"record skipped: you cannot push to upstream/widget, so only a maintainer's round counts\n",
+			);
+			expect(writes.posts).toHaveLength(0);
+			expect(writes.statuses).toHaveLength(0);
+			stubGlobal("fetch", baseFetch);
+
 			// Before opening a PR, still runs locally without requiring `quest login`.
 			pulls.length = 0;
 			writeTokens(process.env, {});

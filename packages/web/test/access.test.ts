@@ -420,6 +420,82 @@ test("external contributors can sign in, complete quest login (with or without d
 		expect(res.status).toBe(400);
 		expect(await res.json()).toEqual({ error: "invalid_request" });
 	}
+
+	// Omitting `deadline` still enforces the 20s collection window at D1 (never the 10-minute code expiry).
+	const dbNow = await env.DB.prepare("SELECT unixepoch('subsec') * 1000 AS now").first<number>("now");
+	if (dbNow === null) throw new Error("expected database time");
+	vi.setSystemTime(dbNow - 25_000);
+	const stale = await login.start(env, JSON.stringify({ label: "late-old-cli" }), ORIGIN, dbNow - 25_000);
+	if (!stale) throw new Error("expected device code");
+	// Approve at dbNow - 25_000 (code expires at dbNow + 575_000, well in the future), then collect without deadline:
+	// the 20s default window (dbNow - 5_000) is already past D1's wall clock, so D1 refuses and keeps the approval pending.
+	expect(
+		await login.approve(
+			env,
+			{ githubId: IDS.stranger, session: await auth.startSession(env, IDS.stranger, dbNow - 25_000) },
+			stale.user_code,
+			dbNow - 25_000,
+		),
+	).toBe(true);
+	const late = await post("/login/token", { device_code: stale.device_code });
+	expect(late.status).toBe(400);
+	expect(await late.json()).toEqual({ error: "authorization_pending" });
+	// A timely retry (within 20s of D1's clock) collects the same approval.
+	vi.setSystemTime(dbNow);
+	const timely = await post("/login/token", { device_code: stale.device_code });
+	expect(timely.status).toBe(200);
+});
+
+test("confirmed nonmembers trigger no periodic GitHub membership reads, and pick up new org membership on re-sign-in", async () => {
+	const before = github.listings.get("outsider") ?? 0;
+	vi.setSystemTime(NOW + auth.ACCESS_AGE + 1);
+	expect((await browser("outsider").fetch("/")).status).toBe(200);
+	expect((await browser("outsider").fetch("/tokens")).status).toBe(200);
+	expect(
+		(await SELF.fetch(`${ORIGIN}/forge`, { headers: { Authorization: `Bearer ${token("outsider")}` } })).status,
+	).toBe(200);
+	const at = Math.floor(Date.now() / 1000);
+	expect(
+		(
+			await post(
+				"/quota",
+				{ host: "x", at, samples: [{ resource: "core", limit: 5000, used: 1, reset: at + 3600 }] },
+				token("outsider"),
+			)
+		).status,
+	).toBe(200);
+	expect(github.listings.get("outsider") ?? 0).toBe(before);
+
+	// Joining an allowed organization takes effect on their next sign-in.
+	github.memberships.set("moq-dev/outsider", "member");
+	const signed = await browser("outsider").signIn(github, "outsider");
+	expect(signed.status).toBe(302);
+	expect((await browser("outsider").fetch("/factory")).status).toBe(200);
+});
+
+test("during a GitHub installation outage, /login and /tokens stay usable while member-gated routes fail closed", async () => {
+	github.installationsDown = true;
+	const visitor = new Browser();
+	const start = await visitor.fetch(`/sign-in?back=${encodeURIComponent("/login")}`);
+	const callback = await visitor.fetch(github.authorize(start.headers.get("Location") ?? "", "stranger"));
+	expect(callback.status).toBe(302);
+	expect(callback.headers.get("Location")).toBe(`${ORIGIN}/login`);
+	// Identity-only routes work immediately during the outage.
+	expect(await visitor.page("/login")).toContain("Approve a host");
+	expect(await visitor.page("/tokens")).toContain("Record tokens");
+	const device = await login.start(env, JSON.stringify({ label: "outage-host" }), ORIGIN, NOW);
+	if (!device) throw new Error("expected device code");
+	expect((await visitor.post("/login", { code: device.user_code })).status).toBe(200);
+	const collected = await post("/login/token", { device_code: device.device_code, deadline: NOW + 20_000 });
+	expect(collected.status).toBe(200);
+	// Member-gated routes fail closed with 503 while membership is unsettled.
+	expect((await visitor.fetch("/")).status).toBe(503);
+	expect((await visitor.fetch("/factory")).status).toBe(503);
+	// A member whose MEMBERSHIP_GRACE lapsed can still open /tokens and revoke a token during the outage.
+	vi.setSystemTime(NOW + auth.MEMBERSHIP_GRACE + 1);
+	expect((await browser("member").fetch("/")).status).toBe(503);
+	expect((await browser("member").fetch("/tokens")).status).toBe(200);
+	github.installationsDown = false;
 });
 
 test("an invitation not yet accepted grants contributor access only, not org membership", async () => {

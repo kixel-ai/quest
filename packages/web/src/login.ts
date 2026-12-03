@@ -1,4 +1,4 @@
-import { current } from "./auth";
+import { failing, settle } from "./auth";
 import { randomToken, seal, sha256, unseal } from "./crypto";
 import { parseLabel, revokeHash } from "./records";
 
@@ -9,6 +9,12 @@ import { parseLabel, revokeHash } from "./records";
 
 /** How long a code may be approved and collected. */
 export const CODE_AGE = 10 * 60 * 1000;
+
+/**
+ * Default collection window when an older CLI omits `deadline`: matches the current CLI's 20-second window inside its
+ * 30-second request timeout so a delayed request cannot issue a token after the caller gave up.
+ */
+const DEFAULT_COLLECTION_WINDOW = 20 * 1000;
 
 /** How long a machine waits between asks for its token, in seconds. */
 export const INTERVAL = 5;
@@ -143,8 +149,8 @@ export async function approve(env: Env, approver: Approver, typed: unknown, now:
 
 /**
  * `POST /login/token`: issues an approved device code's token once, before the client's deadline in Unix milliseconds
- * (or the device code's own expiry when an older CLI omits `deadline`). The token replaces any of the approver's
- * tokens with the same label, so each machine holds one.
+ * (or {@link DEFAULT_COLLECTION_WINDOW} from receipt when an older CLI omits `deadline`). The token replaces any of the
+ * approver's tokens with the same label, so each machine holds one.
  */
 export async function collect(env: Env, body: string): Promise<Collected> {
 	const fields = object(body, "device_code", ["deadline"]);
@@ -166,7 +172,8 @@ export async function collect(env: Env, body: string): Promise<Collected> {
 	}
 	const now = Date.now();
 	if (sealed.expires <= now) return expired;
-	const deadline = givenDeadline === undefined ? sealed.expires : (givenDeadline as number);
+	const deadline =
+		givenDeadline === undefined ? Math.min(sealed.expires, now + DEFAULT_COLLECTION_WINDOW) : (givenDeadline as number);
 	if (deadline <= now) return pending;
 	const expires = Math.min(sealed.expires, deadline);
 	const approver = "(SELECT github_id FROM logins WHERE user_code = ?1 AND expires_at > ?2)";
@@ -175,15 +182,18 @@ export async function collect(env: Env, body: string): Promise<Collected> {
 		.bind(sealed.code, now)
 		.first<{ pending: number }>();
 	if (approval?.pending !== 0) return pending;
-	// Refresh membership when stale so an approver who joined or left an allowed account gets current access.
+	// Refresh membership when needed so a member whose org access changed gets current access without polling for confirmed nonmembers.
 	const who = await env.DB.prepare(
-		`SELECT l.github_id, p.members_at FROM logins l JOIN people p ON p.github_id = l.github_id
+		`SELECT l.github_id, p.members_at,
+			EXISTS (SELECT 1 FROM org_memberships m WHERE m.github_id = l.github_id) AS eligible,
+			${failing("l.github_id")} AS failing
+		FROM logins l JOIN people p ON p.github_id = l.github_id
 		WHERE l.user_code = ? AND l.expires_at > ?`,
 	)
 		.bind(sealed.code, now)
-		.first<{ github_id: number; members_at: number | null }>();
+		.first<{ github_id: number; members_at: number | null; eligible: number; failing: number }>();
 	if (who === null) return pending;
-	await current(env, who.github_id, who.members_at, now);
+	await settle(env, who.github_id, who.eligible === 1, who.members_at, who.failing === 1, now);
 	const token = randomToken();
 	const hash = await sha256(token);
 	// Check the deadline where the write runs, since the request to D1 can also arrive late.
