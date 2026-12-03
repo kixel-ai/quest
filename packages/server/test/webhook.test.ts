@@ -29,7 +29,9 @@ beforeAll(async () => {
 		},
 	});
 	const tokens = ingestTokens(
-		["worker", "queue"].map((host) => `owner@${host}=${createHash("sha256").update(host).digest("hex")}`).join(","),
+		["worker", "queue"]
+			.map((host) => `owner:1@${host}=${createHash("sha256").update(host).digest("hex")}`)
+			.join(","),
 	);
 	api = Bun.serve({
 		port: 0,

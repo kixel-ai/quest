@@ -637,10 +637,16 @@ export async function recordRounds(
 		if (!(await kixel.serves({ owner, repo }))) unserved.add(other);
 	}
 	const upload = {
-		// The interim status names the run, so a reader can tell its post is stored while it still says unrecorded.
 		runs: [
 			{
-				...reviewRun(reviewed, { ...at, base: pull.base, mergeBase }),
+				...reviewRun(reviewed, {
+					...at,
+					base: pull.base,
+					mergeBase,
+					// An acceptance runs no reviewer, so it starts no session that could replace another.
+					...("id" in failed && reviewed.accepted === undefined && { order: failed.id }),
+				}),
+				// Readers use the interim status's node ID to check whether its post is stored.
 				...("id" in failed && { status: failed.node }),
 			},
 		],
@@ -858,10 +864,13 @@ function runOutcome(reviewed: Reviewed): RunOutcome {
 	return "passed";
 }
 
-/** A run as Kixel Quest stores it, for PR `number` of `repository` into `base`, its head diffed from `mergeBase`. */
+/**
+ * A run as Kixel Quest stores it, for PR `number` of `repository` into `base`, its head diffed from `mergeBase`, ordered
+ * by the id of the status it set before posting, where it set one.
+ */
 export function reviewRun(
 	reviewed: Reviewed,
-	pull: { repository: string; number: number; base: string; mergeBase: string },
+	pull: { repository: string; number: number; base: string; mergeBase: string; order?: number },
 ): ReviewRun {
 	const { risk } = reviewed;
 	const by = risk.classified.by;
@@ -898,6 +907,7 @@ export function reviewRun(
 				title: finding.title,
 			})),
 		})),
+		...(pull.order !== undefined && { order: pull.order }),
 	};
 }
 

@@ -796,7 +796,12 @@ malformed `--since`, which `quest` reports as a usage error. `quest/core` export
 a repository's history for `quest/core`'s `BaseMerges`, and `reviewStatuses` with `countedReview` read the `quest review`
 status that counts for a head, each as `quest status` does.
 `quest review` posts each run to `POST /reviews` with the same token, its body
-`{"runs", "outcomes"}` as `parseReviews` in `quest/core` reads it.
+`{"runs", "outcomes"}` as `parseReviews` in `quest/core` reads it. A run's
+`order`, when present, must be the id of a `quest review` status its sender set
+on its head, which Kixel Quest checks with GitHub; the newest ordered session a
+person posts in a seat supersedes the open findings of their older ones there,
+whichever arrives first, while a run with no order supersedes nothing beyond
+its explicit outcomes. An explicit outcome always outranks a supersession.
 
 ### Work on pull requests with `quest pr`
 
@@ -2417,11 +2422,18 @@ reason, the tier its classifier set, and the classifier model and
 session, the run's outcome as the status names it, and each reviewer's round
 with its harness, model, effort, seat (`pick` for the first, then `second` and
 `third` on levels with more seats), session, round number, score and rationale, and findings,
-each with its file, line, severity, and title. Notes are not posted. Beside the
-run go the outcomes of the findings an earlier posted round raised that this
-one fixed or refuted, each with its reason, named by that round's session and
-number and the finding's place in it, and sent to the PR that round was posted
-on, even after a replacement PR took the branch. A round whose post failed, or that an older
+each with its file, line, severity, and title, and the id GitHub gave the
+failing `quest review` status the run set first, which Kixel Quest checks
+and uses to order one person's sessions in a seat across hosts. Notes are not
+posted. Beside the run go the outcomes of the findings an earlier posted round
+raised that this one fixed, refuted, carried forward, or dropped with `--new`.
+A carried or dropped finding is marked `superseded`. A reviewer names the
+earlier finding each one it keeps open carries, so a round that is not posted,
+as on a fork's PR Kixel Quest does not serve, leaves the posted copy unsettled
+until a posted round replaces or settles it. Each outcome includes its reason,
+names the earlier round's session and number and the finding's place in it,
+and goes to the PR that held the finding, even after a replacement PR took
+the branch. A round whose post failed, or that an older
 `quest` recorded in the PR body, was never stored, so the next run sends no
 outcome for its findings; the outcomes a failed post carried are kept for
 the branch, and its next post sends them, after `--new` too. Kixel Quest counts a run toward merging only when its poster

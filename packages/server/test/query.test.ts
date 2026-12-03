@@ -41,7 +41,7 @@ beforeAll(async () => {
 			// An ingest token is not a query token.
 			ingest: {
 				db: { ...clickhouse.admin, database: DATABASE },
-				tokens: ingestTokens(`kixelated@workstation=${digest("ingest-token")}`),
+				tokens: ingestTokens(`kixelated:1@workstation=${digest("ingest-token")}`),
 				oidc: null,
 				now: Date.now,
 			},

@@ -1,6 +1,6 @@
 // `quest review` sends a post Kixel Quest refuses for now once more, then saves the run for the next one to send.
 
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, test } from "bun:test";
 
@@ -325,6 +325,36 @@ fakes("a saved run whose PR was replaced is dropped, keeping its outcomes", asyn
 	expect(writes.posts[1]!.runs).toMatchObject([{ number: 8, rounds: [{ round: 2 }] }]);
 	expect(writes.posts[1]!.outcomes).toMatchObject([{ number: 7, round: 1, finding: 1, outcome: "fixed" }]);
 	expect(unsent(s.repo)).toBeUndefined();
+});
+
+fakes("a dropped saved run that carried a finding keeps its posted copy held, not superseded", async () => {
+	const s = setup();
+	onGitHub(s.repo, [{ number: 7, body: "" }]);
+	expect((await quest("--root", s.repo, "review")).code).toBe(0);
+	write(s.repo, "src/lib.ts", "export const x = 4;\n");
+	git(s.repo, "commit", "-qam", "try");
+	write(s.repo, ".tmp/responses.md", "1. Fixed.\n");
+	stubEnv("FAKE_DISPOSITION", "open");
+	refusing([busy(429), busy(429), new Response('{"error":"Not served."}', { status: 404 })]);
+	expect((await quest("--root", s.repo, "review", "--responses", join(s.repo, ".tmp", "responses.md"))).code).toBe(1);
+	expect(unsent(s.repo)).toMatchObject({ upload: { outcomes: [{ round: 1, finding: 1, outcome: "superseded" }] } });
+	// A post that left the carry's supersession for a repository it could not serve kept it pending too.
+	const file = sessionFile(join(s.repo, ".git"), "feature");
+	const state = JSON.parse(readFileSync(file, "utf8")) as {
+		pending?: unknown[];
+		unsent: { upload: { outcomes: unknown[] } };
+	};
+	writeFileSync(file, JSON.stringify({ ...state, pending: state.unsent.upload.outcomes }));
+	// Refused for good, the round that carried the finding is dropped unstored, so its posted copy stays held for the
+	// round that settles it rather than superseded.
+	const dropped = await quest("--root", s.repo, "review");
+	expect(dropped.stderr).toContain("is dropped, keeping its outcomes");
+	const saved = JSON.parse(readFileSync(sessionFile(join(s.repo, ".git"), "feature"), "utf8")) as {
+		pending?: unknown[];
+		sessions: { held?: unknown[] }[];
+	};
+	expect(saved.pending).toBeUndefined();
+	expect(saved.sessions[0]!.held).toEqual([expect.objectContaining({ number: 7, round: 1, finding: 1 })]);
 });
 
 fakes("a saved run is never sent over a newer review's status on its head", async () => {

@@ -47,8 +47,9 @@ fakes("accepting a round whose post failed defers its findings on the PR the acc
 		expect(accepted.code, accepted.stderr).toBe(0);
 		expect(writes.posts).toHaveLength(1);
 		expect(writes.posts[0]!.runs).toMatchObject([
-			{ number: 8, outcome: "findings accepted", rounds: [{ round: 1 }] },
+			{ number: 8, outcome: "findings accepted", status: "SC_2", rounds: [{ round: 1 }] },
 		]);
+		expect(writes.posts[0]!.runs[0]).not.toHaveProperty("order");
 		expect(writes.posts[0]!.outcomes).toMatchObject([
 			{ number: 8, session: "thread-1", round: 1, finding: 1, outcome: "deferred", reason: "Fine." },
 		]);
@@ -155,17 +156,35 @@ test("the verdict is checked field by field, settling each earlier finding once"
 	expect(() => verdict({ structured: { ...scored, findings: [], earlier: undefined } }, 1)).toThrow(
 		"no earlier list",
 	);
-	// A finding kept open is reported again, so a reply cannot keep one open and read as clean.
+	// A finding kept open is reported again above low, naming it in `carries`, so a reply cannot keep one open and read
+	// as clean, nor credit another finding's copy.
 	const open = { ...fixed, disposition: "open" };
-	expect(() => verdict({ structured: { ...scored, findings: [], earlier: [open] } }, 1)).toThrow(
-		"keeps 1 earlier finding(s) open but reports 0 above low",
-	);
+	const carrying = { ...FINDING, carries: 1 };
+	const keeps = "keeps earlier finding(s) 1 open but its findings above low carry";
+	expect(() => verdict({ structured: { ...scored, findings: [], earlier: [open] } }, 1)).toThrow(`${keeps} none`);
+	expect(() =>
+		verdict({ structured: { ...scored, findings: [{ ...FINDING, carries: null }], earlier: [open] } }, 1),
+	).toThrow(`${keeps} none`);
 	// A note holds nothing, so it cannot stand for the open finding.
-	const note = { ...FINDING, severity: "low" };
-	expect(() => verdict({ structured: { ...scored, findings: [note], earlier: [open] } }, 1)).toThrow(
-		"keeps 1 earlier finding(s) open but reports 0 above low",
+	expect(() =>
+		verdict({ structured: { ...scored, findings: [{ ...carrying, severity: "low" }], earlier: [open] } }, 1),
+	).toThrow(`${keeps} none`);
+	expect(() => verdict({ structured: { ...scored, findings: [carrying, carrying], earlier: [open] } }, 1)).toThrow(
+		`${keeps} 1, 1`,
 	);
-	expect(verdict({ structured: { ...scored, findings: [FINDING], earlier: [open] } }, 1).earlier).toEqual([open]);
+	expect(() =>
+		verdict({ structured: { ...scored, findings: [{ ...FINDING, carries: 2 }], earlier: [fixed, open] } }, 1),
+	).toThrow("settle each");
+	// Once a reply settles earlier findings, every finding says whether it carries one; a first round's never does.
+	expect(() => verdict({ structured: { ...scored, findings: [FINDING], earlier: [open] } }, 1)).toThrow(
+		"finding 1 carries no earlier finding",
+	);
+	expect(() => verdict({ structured: { ...scored, findings: [carrying] } }, 0)).toThrow(
+		"finding 1 carries no earlier finding",
+	);
+	const kept = verdict({ structured: { ...scored, findings: [carrying], earlier: [open] } }, 1);
+	expect(kept.earlier).toEqual([open]);
+	expect(kept.findings).toEqual([carrying]);
 	// Each of the last round's findings is settled exactly once, by its number.
 	for (const earlier of [[fixed], [fixed, fixed], [fixed, { ...refuted, finding: 3 }]]) {
 		expect(() => verdict({ structured: { ...scored, findings: [], earlier } }, 2)).toThrow("settle each");
