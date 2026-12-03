@@ -621,7 +621,7 @@ test("v_host_health derives utilization, gate waits, cache savings, and the lowe
 	]);
 });
 
-test("0011 rebuilds pulls in place, keeping its rows, and a rerun leaves the same table", async () => {
+test("0012 rebuilds pulls in place, keeping its rows, and a rerun leaves the same table", async () => {
 	const other = await startClickHouse();
 	try {
 		const odb = { ...other.admin, database: DATABASE };
@@ -629,7 +629,7 @@ test("0011 rebuilds pulls in place, keeping its rows, and a rerun leaves the sam
 		await migrate(
 			other.admin,
 			PASSWORD,
-			list.filter((m) => m.version < 11),
+			list.filter((m) => m.version < 12),
 		);
 		const at = "2026-01-02T00:00:00.000Z";
 		const before = [
@@ -657,7 +657,7 @@ test("0011 rebuilds pulls in place, keeping its rows, and a rerun leaves the sam
 		];
 		await migrate(other.admin, PASSWORD, list);
 		expect(await read()).toEqual(expected);
-		for (const statement of statements(list.find((m) => m.version === 11)!.sql)) await exec(odb, statement);
+		for (const statement of statements(list.find((m) => m.version === 12)!.sql)) await exec(odb, statement);
 		expect(await read()).toEqual(expected);
 	} finally {
 		other.stop();
