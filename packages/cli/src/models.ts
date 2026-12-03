@@ -25,7 +25,7 @@ export interface Model {
 }
 
 /**
- * The CLIs a question or review runs: every agent harness and Google's Antigravity CLI, `agy`, which never writes.
+ * The CLIs a question runs: every agent harness and Google's Antigravity CLI, `agy`, which never writes or reviews.
  */
 export type AskHarness = HarnessName | "agy";
 

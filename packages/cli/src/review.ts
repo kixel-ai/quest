@@ -57,7 +57,6 @@ import {
 	riskier,
 } from "@kixel-ai/quest-core/core";
 import {
-	HARNESSES,
 	LINE_LIMIT,
 	LOGINS,
 	type HarnessName,
@@ -455,7 +454,9 @@ function seating(level: Level, choice: Choice, avoided: (entry: Asked) => boolea
 			const { picked } = pickReviewer(level, choice, avoided);
 			return { ladder: { seats: 1, models: [picked] }, explore: false, named: picked };
 		}
-		if (choice.model === undefined && choice.effort === undefined) return { ladder, explore };
+		// A ladder with no fallback seats every model whatever the order, so moving its first last measures nothing.
+		if (choice.model === undefined && choice.effort === undefined)
+			return { ladder, explore: explore && ladder.models.length > ladder.seats };
 		const { picked, at } = pickReviewer(level, choice, avoided);
 		const rest = ladder.models.filter((_, i) => i !== at);
 		return { ladder: { seats: ladder.seats, models: [picked, ...rest] }, explore: false, named: picked };
@@ -3367,7 +3368,7 @@ export function parseState(value: unknown): State {
  * Whether quest still runs `seat`'s reviewer. A retired one has no CLI to resume its session or settle its findings,
  * so its session is dropped, open findings included, and the routed reviewer reviews the whole branch.
  */
-const runs = (seat: { reviewer: string }) => Object.hasOwn(CLIS, seat.reviewer);
+const runs = (seat: { reviewer: string }) => Object.hasOwn(REVIEWERS, seat.reviewer);
 
 /**
  * The branch whose session a round continues: `name`, checked as a branch
@@ -4420,16 +4421,9 @@ function seatsFor({ seated: [routed, ...extra], auto, sessions, firsts, response
 		const names = held.map((each) => `${each.reviewer}${each.seat ? ` (${each.seat})` : ""}`).join(" and ");
 		// A run of the level's reviewers fills every seat its level had, which never lowers, so what it holds is a pick
 		// only --harness runs. --harness reaches only a pick of its own harness, never a second or third seat.
-		const alone = held.every(
-			(each) => each.seat === undefined && (HARNESSES as readonly string[]).includes(each.reviewer),
-		);
-		// A saved agy session, which no --harness names, is named by its model.
-		const flag = (each: Session) =>
-			(HARNESSES as readonly string[]).includes(each.reviewer)
-				? `--harness ${each.reviewer}`
-				: `--model ${each.last.model}`;
+		const alone = held.every((each) => each.seat === undefined);
 		const run = auto
-			? `${[...new Set(held.map(flag))].join(" or ")}, adding --model or --exclude-model when its level's model is avoided,`
+			? `${[...new Set(held.map((each) => `--harness ${each.reviewer}`))].join(" or ")}, adding --model or --exclude-model when its level's model is avoided,`
 			: `the level's reviewers, without --harness,${alone ? " or of that reviewer with --harness," : ""}`;
 		throw new ReviewInputError(
 			`${names} still ${held.length > 1 ? "have" : "has"} findings to settle on this branch; settle them in a run of ${run} with --responses, or pass --new to drop them`,

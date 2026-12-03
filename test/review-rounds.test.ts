@@ -701,7 +701,7 @@ fakes(
 fakes("too few models left to fill level XL's seats is an outage, which --harness runs past", async () => {
 	const s = setup();
 	stubEnv("FAKE_RISK", JSON.stringify({ tier: "high", reason: "It rewrites the wire format peers read." }));
-	// Without Codex, Opus and Fable cannot fill three seats.
+	// Without Codex, Opus alone cannot fill three seats.
 	stubEnv("FAKE_FAILS", "codex");
 	stubEnv("FAKE_LOGGED_OUT", "1");
 	const out = await quest("--root", s.repo, "review", "--size", "L");
@@ -722,21 +722,20 @@ fakes("a quarter of PRs move the level's first model last, the same one every ro
 	// acme/widget#5 draws the exploring arm; a branch with no PR yet draws none.
 	onGitHub(s.repo, [{ number: 5, body: "" }]);
 	try {
-		const first = await quest("--root", s.repo, "review", "--size", "L", "--json");
+		// XS high is level S, whose one seat falls back from Sol to Opus.
+		const first = await quest("--root", s.repo, "review", "--size", "XS", "--json");
 		expect(first.code, first.stderr).toBe(0);
 		const { rounds, explored } = JSON.parse(first.stdout);
-		expect(explored).toEqual({ harness: "codex", model: "gpt-6.2-astra", effort: "high" });
+		expect(explored).toEqual({ harness: "codex", model: "gpt-6.2-sol", effort: "xhigh" });
 		expect(rounds.map((r: Round) => `${r.reviewer} ${r.model} ${r.effort} ${r.seat ?? "pick"}`)).toEqual([
-			"claude claude-opus-5-5 xhigh pick",
-			"codex gpt-6.2-sol xhigh second",
-			"codex gpt-6.2-astra high third",
+			"claude claude-opus-5-5 high pick",
 		]);
 		// The next automatic round, on a later head, draws the same arm and seats.
 		write(s.repo, "src/lib.ts", "export const x = 3;\n");
 		git(s.repo, "commit", "-qam", "fix");
-		write(s.repo, ".tmp/responses.md", "1. Fixed.\n2. Fixed.\n3. Fixed.\n");
+		write(s.repo, ".tmp/responses.md", "1. Fixed.\n");
 		const responses = join(s.repo, ".tmp", "responses.md");
-		const again = await quest("--root", s.repo, "review", "--size", "L", "--json", "--responses", responses);
+		const again = await quest("--root", s.repo, "review", "--size", "XS", "--json", "--responses", responses);
 		expect(again.code, again.stderr).toBe(0);
 		const later = JSON.parse(again.stdout);
 		expect(later.explored).toEqual(explored);
@@ -744,10 +743,20 @@ fakes("a quarter of PRs move the level's first model last, the same one every ro
 			rounds.map((r: Round) => `${r.reviewer} ${r.model} ${r.seat ?? "pick"}`),
 		);
 		// A named reviewer is not moved.
-		const named = await quest("--root", s.repo, "review", "--size", "L", "--effort", "xhigh", "--new");
+		const named = await quest("--root", s.repo, "review", "--size", "XS", "--effort", "xhigh", "--new");
 		expect(named.code, named.stderr).toBe(0);
 		expect(named.stdout).not.toContain("\nexplored ");
-		expect(reviewersOf(named.stdout)[0]).toBe("reviewer codex gpt-6.2-astra xhigh");
+		expect(reviewersOf(named.stdout)[0]).toBe("reviewer codex gpt-6.2-sol xhigh");
+		// A level with no fallback seats every model, so the same PR moves none.
+		const full = await quest("--root", s.repo, "review", "--size", "L", "--json", "--new");
+		expect(full.code, full.stderr).toBe(0);
+		const whole = JSON.parse(full.stdout);
+		expect(whole.explored).toBeNull();
+		expect(whole.rounds.map((r: Round) => `${r.model} ${r.seat ?? "pick"}`)).toEqual([
+			"gpt-6.2-astra pick",
+			"claude-opus-5-5 second",
+			"gpt-6.2-sol third",
+		]);
 	} finally {
 		unstubAllGlobals();
 	}

@@ -2234,8 +2234,8 @@ Only Codex and Claude Code review, and no reviewer runs at `low`. A level fills
 its seats left to right from the models that can run, a plain priority order,
 so on `XXS`–`S` Opus reviews while Sol cannot. A quarter of
 PRs, drawn from a hash of the PR so the draw holds across rounds, while the
-level and which models can run still decide who reviews, move the level's first
-model last, so it runs only in place of one that cannot, to measure the ones after it; the report
+level and which models can run still decide who reviews, move the first model
+of a level with a fallback (`XXS`–`S`) last, so it runs only in place of one that cannot, to measure the ones after it; the report
 names it on an `explored` line. A branch with no PR yet draws none.
 
 On a PR whose author cannot push to its base (a contributor's: `quest status` prints `author <login> read`), every
@@ -2259,7 +2259,7 @@ the first to fail, such as on a usage limit, stops the others, and the round
 saves none.
 
 A reviewer that cannot run passes its seat to the level's next model that can,
-so Opus reviews while Sol is out on `XS`; `M` and up have no fallback, so any
+so Opus reviews while Sol is out on `XXS`–`S`; `M` and up have no fallback, so any
 of their models out fails the run as an outage. That is a failure the CLI or provider reports before any
 finding is saved, never text in the diff or a reply: a CLI that is not
 installed, logged out, or has its login rejected, or sent to a gateway with no

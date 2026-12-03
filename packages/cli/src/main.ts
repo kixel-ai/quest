@@ -2274,7 +2274,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 	const reviewers = LEVELS.map((level) => {
 		const { seats, models } = REVIEWS[level];
 		const named = models.map((e) => `${e.harness} ${e.model} ${e.effort}`);
-		return `${level}, ${seats} seat${seats > 1 ? "s" : ""}: ${named.slice(0, seats).join(" + ")}, falling to ${named.slice(seats).join(", then ")}`;
+		const fallbacks = named.slice(seats);
+		return `${level}, ${seats} seat${seats > 1 ? "s" : ""}: ${named.slice(0, seats).join(" + ")}${fallbacks.length > 0 ? `, falling to ${fallbacks.join(", then ")}` : ""}`;
 	}).join("; ");
 	const classifiers = CLASSIFIERS.map((e) => `${e.harness} ${e.model} ${e.effort}`).join(", then ");
 	/** quest review's exit code for `error`: 2 for a usage error, 3 when no reviewer or classifier could run, else 1. */
@@ -2293,7 +2294,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.description(
 			"Review the checkout's committed branch against its base with reviewers picked by its review level, never one " +
 				`weaker than the model that changed it last, which may review its own work. The level is the size, one step down for a low risk tier and one up for high, from XXS to XXL, and never lower than an earlier run on the same work reviewed at (the same PR, or a head descending from the one it reviewed, unless that PR merged and this is another), whatever a later head classifies at or an override says. Each level's seats and models (harness, model, effort): ${reviewers}. ` +
-				"The level's models whose model is not avoided fill its seats left to right, a plain priority order, so a later one runs only in place of an earlier one that cannot. A quarter of PRs, drawn from a hash of the PR, move the level's first model last, so the ones after it are measured; the report names it on an explored line. A Git older than 2.41, which has no --attr-source to keep the head's .gitattributes from hiding its hunks from the classifier and reviewers, is a usage error, except under --accept. A reviewer that cannot run, as its CLI or provider reports before any " +
+				"The level's models whose model is not avoided fill its seats left to right, a plain priority order, so a later one runs only in place of an earlier one that cannot. A quarter of PRs, drawn from a hash of the PR, move the first model of a level with a fallback last, so the ones after it are measured; the report names it on an explored line. A Git older than 2.41, which has no --attr-source to keep the head's .gitattributes from hiding its hunks from the classifier and reviewers, is a usage error, except under --accept. A reviewer that cannot run, as its CLI or provider reports before any " +
 				"finding is saved, passes its seat to the next model that can: a CLI that is not installed, " +
 				"logged out, or has its login rejected, or sent to a gateway with no credential or one it cannot reach, passes over every model of that CLI, and a model at its usage limit " +
 				"only itself. The run's report names each it passed over and why, and fewer models able to run than the level has seats fail as an outage. A reviewer --harness, --model, " +

@@ -89,9 +89,6 @@ test("review levels move the size by risk, and their ladders fill seats left to 
 	// An explored PR moves the first model last, so it runs only in place of one that cannot.
 	expect(seated("S", true, () => true)).toEqual(["claude-opus-5-5"]);
 	expect(seated("S", true, but("claude-opus-5-5"))).toEqual(["gpt-6.2-sol"]);
-	expect(seated("M", true, () => true)).toEqual(["claude-opus-5-5", "gpt-6.2-sol"]);
-	expect(seated("XL", true, () => true)).toEqual(["claude-opus-5-5", "gpt-6.2-sol", "gpt-6.2-astra"]);
-	expect(seated("XXL", true, () => true)).toEqual(["claude-opus-5-5", "gpt-6.2-sol", "gpt-6.2-astra"]);
 
 	// A quarter of PRs explore, drawn per ladder and PR, so a PR's draw holds across rounds and differs by ladder.
 	const pulls = Array.from({ length: 4000 }, (_, i) => `kixel-ai/quest#${i + 1}`);
