@@ -1077,11 +1077,13 @@ describe("the review record", () => {
 		});
 	});
 
-	test("an unrecorded acceptance points to rerunning the acceptance", async () => {
+	test("an unrecorded acceptance explains when it can be repeated", async () => {
 		const status = reviewStatus("FAILURE", `Risk low, risk file ${RISK_ID}: findings accepted, unrecorded`, A);
+		const rerun =
+			"in the checkout that reviewed it, rerun quest review --base <remote>/<base> --accept <reason> if the saved review still applies to the current diff and risk file. Otherwise run quest review --base <remote>/<base> for a fresh review";
 		expect(await read({ statuses: { [A]: status } })).toMatchObject({
 			record: "review-record -",
-			unrecorded: `review-unrecorded ${A} unknown findings accepted, awaiting its record or its success status; rerun quest review --base <remote>/<base> --accept <reason> in the checkout that reviewed it`,
+			unrecorded: `review-unrecorded ${A} unknown findings accepted, awaiting its record or its success status; ${rerun}`,
 			warnings: [],
 		});
 		const found = await read({ statuses: { [A]: status } });
@@ -1095,10 +1097,10 @@ describe("the review record", () => {
 		const answered = (stored: boolean) =>
 			statusLines({ ...found.status, unrecorded: { ...found.status.unrecorded!, stored } });
 		expect(answered(false)).toContain(
-			`review-unrecorded ${A} awaiting-record findings accepted, awaiting its record; rerun quest review --base <remote>/<base> --accept <reason> in the checkout that reviewed it`,
+			`review-unrecorded ${A} awaiting-record findings accepted, awaiting its record; ${rerun}`,
 		);
 		expect(answered(true)).toContain(
-			`review-unrecorded ${A} recorded findings accepted, recorded, success status not set; rerun quest review --base <remote>/<base> --accept <reason> in the checkout that reviewed it`,
+			`review-unrecorded ${A} recorded findings accepted, recorded, success status not set; ${rerun}`,
 		);
 	});
 

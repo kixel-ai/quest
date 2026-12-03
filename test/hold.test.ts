@@ -1338,11 +1338,17 @@ describe("merge --land of a high head", () => {
 			expect(await refused(land_(pull))).toContain(
 				`the quest review status on ${HEAD} rates it high, and the quest review status on ${HEAD} says ${outcome}, unrecorded`,
 			);
+			// The saved acceptance no longer applies when the base's risk file changes.
+			if (outcome === "findings accepted") pull.risk = "# Risk\n";
 			pull.checks = [{ ...pull.statuses[HEAD], __typename: "StatusContext", context: "quest review" }];
-			const accept = outcome === "findings accepted" ? " --accept <reason>" : "";
-			expect(await refused(land_(pull))).toContain(
-				`the quest review status says ${outcome}, unrecorded; rerun quest review --base <remote>/<base>${accept} in the checkout that reviewed it`,
-			);
+			const refusal = await refused(land_(pull));
+			expect(refusal).toContain(`the quest review status says ${outcome}, unrecorded`);
+			if (outcome === "findings accepted") {
+				expect(refusal).toContain("if the saved review still applies to the current diff and risk file");
+				expect(refusal).toContain("Otherwise run quest review --base <remote>/<base> for a fresh review");
+			} else {
+				expect(refusal).toContain("rerun quest review --base <remote>/<base> in the checkout that reviewed it");
+			}
 			expect(pull.writes).toEqual([]);
 		},
 	);

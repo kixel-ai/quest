@@ -63,8 +63,11 @@ export function statusLines(status: Status, shortUrl?: string): string[] {
 
 /** The review command that can finish recording an unrecorded review. */
 export function rerunUnrecorded(outcome: NonNullable<Status["unrecorded"]>["outcome"]): string {
-	// Saved runs are local and bound to their base. An acceptance must be repeated with a reason.
-	return `rerun quest review --base <remote>/<base>${outcome === "findings accepted" ? " --accept <reason>" : ""} in the checkout that reviewed it`;
+	const review = "quest review --base <remote>/<base>";
+	if (outcome === "findings accepted") {
+		return `in the checkout that reviewed it, rerun ${review} --accept <reason> if the saved review still applies to the current diff and risk file. Otherwise run ${review} for a fresh review`;
+	}
+	return `rerun ${review} in the checkout that reviewed it`;
 }
 
 /** The `review-unrecorded` line: the commit, whether its post is stored, then free text: the outcome and the fix. */
