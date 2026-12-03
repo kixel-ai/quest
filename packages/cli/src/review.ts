@@ -4340,15 +4340,20 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 	const level = levelAt(sized.size, risk.tier);
 	// Accepting runs no reviewer: it repeats each reviewer's last round of this diff, whose open findings it accepts.
 	if (options.accept !== undefined) {
-		const last = sessions
+		const accepting = sessions
 			// The status binds the reviewed diff alone, so later edits to the base's instructions do not void it.
 			.filter((session) => session.rounds.at(-1)!.mergeBase === mergeBase && session.last.base.ref === baseRef)
-			.map((session) => session.last)
-			.filter((round) => round.head === head);
-		if (last.length === 0)
+			.filter((session) => session.last.head === head);
+		if (accepting.length === 0)
 			throw new ReviewInputError(
 				`no round reviewed ${head} against ${baseRef} from ${mergeBase}; review it before accepting its findings`,
 			);
+		// A contributor's body is part of what the security pass judged, so an edited one is reviewed before acceptance.
+		if (accepting.some((session) => session.given.body !== given.body))
+			throw new ReviewInputError(
+				`the PR body changed since ${head} was last reviewed; review it again before accepting its findings`,
+			);
+		const last = accepting.map((session) => session.last);
 		// Use the largest size among the current sizing and the rounds being accepted, so a `--size L` run cannot be
 		// accepted with a smaller default size that skips a seat it requires.
 		// Reported too, since the rounds were reviewed at it, as at a planned size this run does not read.

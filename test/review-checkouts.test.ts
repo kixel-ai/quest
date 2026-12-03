@@ -426,6 +426,25 @@ fakes(
 	},
 );
 
+fakes("a contributor's edited PR body is reviewed again before its findings are accepted", async () => {
+	const s = setup();
+	const pull = { number: 9, body: "Reviewed.", author: { login: "stranger", association: "NONE" } };
+	const writes = onGitHub(s.repo, [pull]);
+	stubEnv("FAKE_REPLY", JSON.stringify({ score: 5, rationale: "Fix bug.", findings: [FINDING] }));
+	try {
+		const first = await quest("--root", s.repo, "review");
+		expect(first.code, first.stderr).toBe(0);
+		const statuses = writes.statuses.length;
+		pull.body = "Swapped after review.";
+		const accepted = await quest("--root", s.repo, "review", "--accept", "Fine.");
+		expect(accepted.code).toBe(2);
+		expect(accepted.stderr).toContain("the PR body changed since");
+		expect(writes.statuses).toHaveLength(statuses);
+	} finally {
+		unstubAllGlobals();
+	}
+});
+
 fakes("claude reviews read-only with the base's instructions, then reports in the schema", async () => {
 	const s = setup();
 	// The rules travel inside the command's one double-quoted argument.
