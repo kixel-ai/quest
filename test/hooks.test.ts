@@ -424,7 +424,7 @@ test("Codex's trusted hook saves only a literal route for the calling session", 
 	expect(JSON.parse(run(`bun run --silent ${command} ${args}`)).hookSpecificOutput).toEqual({
 		hookEventName: "PreToolUse",
 		permissionDecision: "allow",
-		updatedInput: { command: "printf '%s\\n' 'Quest recorded session routing.'" },
+		updatedInput: { command: "echo 'Quest recorded session routing.'" },
 	});
 	expect(readRouting(env, "codex", "child")).toEqual({
 		size: "M",

@@ -1,7 +1,8 @@
 // Launch a program that receives credentials by absolute path, never from the
 // directory it runs in, on POSIX and native Windows alike.
 import { accessSync, constants, readFileSync, realpathSync, statSync } from "node:fs";
-import { dirname, posix, resolve, win32 } from "node:path";
+import { posix, win32 } from "node:path";
+import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 
 import { worktreePath } from "./worktree";
@@ -10,8 +11,11 @@ import { worktreePath } from "./worktree";
 export function questExecutable(entry: string[]): [string, ...string[]] {
 	const [script = "", executable = process.execPath] = entry;
 	if (/^(\/\$bunfs\/|[A-Za-z]:[\\/]~BUN[\\/])/.test(script)) return [executable];
-	// Source imports the bundled Markdown as text, even when the child starts in another repository.
-	const config = script.endsWith(".ts") ? [`--config=${resolve(dirname(script), "../../../bunfig.toml")}`] : [];
+	// Source imports the bundled Markdown as text, even when the child starts in another repository. The checkout's
+	// config sits beside this source, whichever of its scripts is the entry.
+	const config = script.endsWith(".ts")
+		? [`--config=${fileURLToPath(new URL("../../../bunfig.toml", import.meta.url))}`]
+		: [];
 	return [executable, "--no-env-file", ...config, script];
 }
 

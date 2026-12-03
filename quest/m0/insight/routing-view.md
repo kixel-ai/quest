@@ -45,5 +45,4 @@ For eligible unmerged fixes, resolve push access with the existing forge permiss
 
 ## Required
 
-- [Thin visibility web UI](/quest/m0/visibility/ui.md) - hosts `/routing` on ClickHouse
 - [Finder](/quest/m0/insight/finder.md) - which seat missed each escape

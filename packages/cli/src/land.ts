@@ -23,6 +23,7 @@ import { classifyCheck, reported, type Needs } from "@kixel-ai/quest-core/github
 import { type Carried, describe, readSignals } from "@kixel-ai/quest-core/github/signals";
 import type { Method } from "@kixel-ai/quest-core/core";
 import { committedSources } from "./tree";
+import { isolated } from "./resolve";
 
 const PULL = `query($id: ID!) { node(id: $id) { ... on PullRequest {
 	number body repository { nameWithOwner } state baseRefName headRefOid mergeStateStatus reviewDecision mergeQueueEntry { enqueuedAt } autoMergeRequest { enabledAt }
@@ -660,7 +661,9 @@ export function mergeWorktree<T>(root: string, start: string, run: (dir: string,
 	// The driver runs from the git directory, not the chain's worktree, where a
 	// queued PR's `bunfig.toml` or `.env` would configure the trusted `quest`.
 	const trusted = git(root, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
-	const driver = `d=$PWD && cd '${trusted.replaceAll("'", "'\\''")}' && quest resolve "$d"/%A "$d"/%O "$d"/%B`;
+	const driver =
+		`d=$PWD && cd '${trusted.replaceAll("'", "'\\''")}' || exit 2; ` +
+		`${isolated('quest resolve "$d"/%A "$d"/%O "$d"/%B')}exit "$quest_merge_status"`;
 	// A crashed run can leave its worktree registered.
 	tryGit(root, ["worktree", "remove", "--force", dir]);
 	git(root, ["worktree", "prune"]);

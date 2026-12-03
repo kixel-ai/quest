@@ -2084,8 +2084,10 @@ Code writes, and Codex's Sol stands behind it:
 list, or the next size's while a `Maintainer:` item under its `## Waiting`,
 other than an action, leaves a decision open, since settling it is part of the work; an XL stays
 XL. `/quest-run` starts a quest on the first entry that can run, and falls
-to the next only when its CLI is missing or logged out; a writer at its usage
-limit is waited out, since the model that starts a PR writes all of it.
+to the next when its CLI is missing or logged out or it reaches its usage
+limit: it releases a claim with no work and starts again, or records the
+handoff under the draft's `## Waiting` and continues it as an iterate in the
+same worktree.
 
 A quarter of quests skip their size's first writer, to give Sol samples
 against Claude: a quest explores when the first byte of
@@ -2104,33 +2106,28 @@ first in `models`. The `m-writer-effort` cohort runs only at M, with Claude
 Opus high in arm A and medium in arm B. Outside the cohort, `arm` and
 `cohort` are `null`.
 
-A `/quest-iterate` stays on the PR's writer, the model its `## Models`
-record's first `Implementer:` line names, so the other model can always
-review it. The coordinator dispatching it sizes the work left on the PR, not
-the quest's original size, so a merge-and-record iterate on an L quest runs at
-XS, and `quest models` prints the entry to run:
+A `/quest-iterate` runs on its size's first entry that can run, whichever
+model wrote the PR, skipping a writer at its usage limit rather than waiting. The coordinator dispatching it sizes the work left
+on the PR, not the quest's original size, so a merge-and-record iterate on an
+L quest runs at XS, and `quest models` prints the entries to try:
 
 ```console
 $ quest models XS
 claude	claude-sonnet-5-5	high
 codex	gpt-6.2-sol	xhigh
-
-$ quest models XS --writer claude-opus-5-5
-claude	claude-opus-5-5	medium
 ```
 
-`--writer` prints the size's entry for that model, or else its entry at the
-nearest size that lists it, the larger on a tie. A model no list names, such
-as `gpt-6.2-astra`, is an error, and the coordinator then starts the iterate on its
-size's first entry that can run. An iterate on a PR whose first
-`Implementer:` line names an arm runs the model and effort that line
-records instead, even after the PR is resized; `--arm` with `--cohort`
-prints that arm's entry while its cohort runs, using the enrollment size for
-a cohort that enrolls only one size. It refuses an ended cohort.
+An iterate on a PR whose first `Implementer:` line names a running arm
+tries the model and effort that line records first, even after the PR is
+resized, and `quest usage` keeps the PR in that arm when a later writer
+continues it off the arm, counting it as `continued off the arm`;
+`--arm` with `--cohort` prints that arm's entry while its cohort runs, using
+the enrollment size for a cohort that enrolls only one size. It refuses an
+ended cohort.
 Plain output prints harness, model, and effort per line, tab-separated,
 and `--json` prints an array of `{harness, model, effort}` objects. The
 iterate records the size it was given in its `Implementer:` line, as
-`Implementer: Claude Code, claude-opus-5-5, medium effort (iterate, XS)`, so
+`Implementer: Claude Code, claude-sonnet-5-5, high effort (iterate, XS)`, so
 the model check can audit the routing. `quest review` still reviews the
 whole branch at the PR's size.
 
@@ -2192,7 +2189,8 @@ names it on an `explored` line. A branch with no PR yet draws none.
 On a PR whose author cannot push to its base (a contributor's: `quest status` prints `author <login> read`), every
 reviewer is told so, shown the PR body as data, and makes the security pass over the diff and body, reading and running nothing:
 a failure is a high finding titled `Security pass:`, so a head with none open has passed it. A review refuses before any
-reviewer runs when the forge cannot say whether the author can push; a PR's own build,
+reviewer runs when the forge cannot say whether the author can push, or when the body is over 20,000 characters, which
+no reviewer reads whole, until the author or a maintainer shortens it; a PR's own build,
 which reads no forge, tells no reviewer.
 
 A model may review its own work, in a session of its own, so the writer's model
@@ -2213,7 +2211,7 @@ so Opus reviews while Sol is out, and Neon stands in for a missing Codex or
 Claude on `M` and `L`. That is a failure the CLI or provider reports before any
 finding is saved, never text in the diff or a reply: a CLI that is not
 installed, logged out, or has its login rejected, or sent to a gateway with no
-credential, passes over every model of that CLI, and a model at its usage limit
+credential or one it cannot reach, passes over every model of that CLI, and a model at its usage limit
 passes over only itself. `agy` also cannot run when it is older than 1.5.18,
 whose read rules miss a path given as a `file://` URI, or on a host where it
 cannot be confined, as on macOS's default case-insensitive volume, and `grok`
@@ -2500,8 +2498,9 @@ otherwise it prints `error: too few level <level> reviewers could run: <model>
 <effort> (<error>), ...`.
 Through a gateway that pools accounts, such as CLIProxyAPI, the limit is the
 pool's: Claude Code shows its "All credentials for model ... are cooling down",
-and Codex counts a persistent 429 as the limit for gateways set by
-`OPENAI_BASE_URL` or `openai_base_url`.
+and Codex counts the first 429 it gives up on as the limit for a gateway set by
+`OPENAI_BASE_URL` or `openai_base_url`, or a custom `model_provider`, ending the
+turn rather than sleeping through the pool's Retry-After.
 `/quest-review` runs the rounds and marks the PR ready.
 
 ### Risk tiers
@@ -2815,9 +2814,9 @@ counts them, and a record written before tallies
 counts as unreviewed. An `Implementer:` line's own size, as
 `(iterate, XS)`, counts over the PR's, and a line naming an advisor, as
 `(advisor claude-opus-5-5)`, is its own implementer. The writer A/B reports by size, cohort, and arm,
-with the same outcomes and every session's spend, its advisor's included, counting a sized PR only when
-each of its `Implementer:` lines names the same arm, cohort, harness, model,
-effort (`unknown` matching any, but then reported as `unknown` effort), and advisor; lines that name no cohort, written before cohorts, report under `-`.
+with the same outcomes and every session's spend, its advisor's included, counting a sized PR under the
+arm, cohort, writer, effort, and advisor its first `Implementer:` line names, and how many of them a later
+writer continued off the arm, as when the arm's model hit its usage limit; lines that name no cohort, written before cohorts, report under `-`.
 Each arm shows its 7-day escapes over the merged PRs old enough to judge.
 Mean cost per merged PR covers those with attributed sessions, across all
 roles, and adds observed spend on their merged fixes. A fix's spend is divided
@@ -3206,11 +3205,13 @@ $ quest query --schema --format markdown
 
 The curated views join and deduplicate the raw tables: `v_quests` (each
 repository's latest quest tree), `v_claims` (each quest's live claim),
-`v_milestones` and `v_burndown`, `v_open_prs`,
+`v_milestones` and `v_burndown`, `v_open_prs`, `v_landed` (PRs merged on
+GitHub or landed by the trusted merge queue),
 `v_pr_cost` (spend by role plus the spend of later `## Caused by` fixes),
 `v_model_cells` (cost, review rounds, first-round findings, and 7-day
 escaped-bug rate by size, role, model, and effort), `v_escaped_bugs`,
-`v_host_health`, `v_sessions`, and `v_session_pulls`. A query may read the raw
+`v_host_health`, `v_sessions`, `v_priced_sessions` (sessions with whether
+their price is complete), and `v_session_pulls`. A query may read the raw
 tables too, which read deduplicated as well. Queries run as a read-only
 ClickHouse user limited to 10 seconds, 1 GB of memory, and 100,000 result rows.
 

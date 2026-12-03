@@ -30,7 +30,6 @@ Decided 2026-12-03 (maintainer, /quest-run): ✅ Fold review revocation into Wor
 ## Required
 
 - [R2 backfill into ClickHouse](/quest/m0/visibility/r2-backfill.md) - historical data preserved before decommission
-- [Thin visibility web UI](/quest/m0/visibility/ui.md) - dashboards live on `https://kixel.quest`
 - [GitHub webhooks](/quest/m0/visibility/webhooks.md) - PR and quest-tree webhooks moved off Cloudflare
 - [CI ingest](/quest/m0/visibility/ci-ingest.md) - CI runs, JUnit, and benchmarks posted directly instead of Worker artifact downloads
 
