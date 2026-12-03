@@ -21,11 +21,17 @@ export async function discard(response: Response): Promise<void> {
 /** How many B2 requests one Worker request keeps in flight: a Worker opens six connections at once. */
 const PARALLEL = 6;
 
-/** Runs `work` over `items`, {@link PARALLEL} at a time, keeping their order. */
+/** Runs `work` over `items`, {@link PARALLEL} at a time, keeping their order: each starts as soon as one finishes. */
 export async function each<T, R>(items: T[], work: (item: T) => Promise<R>): Promise<R[]> {
-	const out: R[] = [];
-	for (let i = 0; i < items.length; i += PARALLEL)
-		out.push(...(await Promise.all(items.slice(i, i + PARALLEL).map(work))));
+	const out: R[] = new Array(items.length);
+	let next = 0;
+	const worker = async () => {
+		while (next < items.length) {
+			const i = next++;
+			out[i] = await work(items[i] as T);
+		}
+	};
+	await Promise.all(Array.from({ length: Math.min(PARALLEL, items.length) }, worker));
 	return out;
 }
 

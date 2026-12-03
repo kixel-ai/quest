@@ -60,8 +60,15 @@ export interface PushIO {
 /** Waits before each resend, after the first answer and after the second. */
 export const RESEND_DELAYS = [1000, 5000];
 
-/** Store path hashes per `/push/missing` or `/push/refresh`, the Worker's bound. */
-const HASH_BATCH = 1000;
+/**
+ * Store path hashes per `/push/missing` or `/push/refresh`. The Worker makes up to three B2 calls per path, six at a
+ * time and about a second each, so a batch of 100 answers in about a minute, well inside Bun's five-minute fetch
+ * timeout, where its bound of 1000 took longer.
+ */
+const HASH_BATCH = 100;
+
+/** Hash batches in flight at once, each a separate Worker request with its own six B2 connections. */
+const QUERIES = 6;
 
 /** Paths per round of dumps, presigned uploads, and narinfos, each round ending well inside an upload URL's hour. */
 const ROUND = 32;
@@ -376,19 +383,19 @@ async function narinfos(io: PushIO, token: Token, cache: Cache, dumped: Dumped[]
 /** The hash part of each path in `hashes` Kixel Quest's `cache` lacks. */
 async function lacking(io: PushIO, token: Token, cache: Cache, hashes: string[]): Promise<Set<string>> {
 	const out = new Set<string>();
-	for (const batch of chunks(hashes, HASH_BATCH)) {
+	await each(chunks(hashes, HASH_BATCH), QUERIES, async (batch) => {
 		const answer = await post(io, token, "/push/missing", { cache, hashes: batch });
 		if (!Array.isArray(answer.missing))
 			throw new Error("Kixel Quest's /push/missing answer lists no missing paths");
 		for (const hash of answer.missing) out.add(String(hash));
-	}
+	});
 	return out;
 }
 
 /** Keeps each reused path in nix-public-ci another 30 days, and counts how many only a release holds. */
 async function refresh(io: PushIO, token: Token, hashes: string[]): Promise<{ refreshed: number; release: number }> {
 	const counts = { refreshed: 0, release: 0 };
-	for (const batch of chunks(hashes, HASH_BATCH)) {
+	await each(chunks(hashes, HASH_BATCH), QUERIES, async (batch) => {
 		const answer = (await post(io, token, "/push/refresh", { hashes: batch })).hashes as Record<string, unknown>;
 		for (const hash of batch) {
 			const outcome = answer?.[hash];
@@ -396,7 +403,7 @@ async function refresh(io: PushIO, token: Token, hashes: string[]): Promise<{ re
 				throw new Error(`Kixel Quest's /push/refresh answered ${String(outcome)} for ${hash}`);
 			counts[outcome]++;
 		}
-	}
+	});
 	return counts;
 }
 
