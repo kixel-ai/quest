@@ -170,7 +170,7 @@ export const ADVICE: Record<Level, Ladder> = {
 };
 
 /**
- * The writer A/B's running cohort, which every Implementer line on an armed PR names, or null when no A/B runs.
+ * The writer A/B's running cohort, which an armed PR's first Implementer line names, or null when no A/B runs.
  */
 export const COHORT: string | null = "m-writer-effort";
 
