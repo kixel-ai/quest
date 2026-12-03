@@ -620,3 +620,46 @@ test("v_host_health derives utilization, gate waits, cache savings, and the lowe
 		},
 	]);
 });
+
+test("0012 rebuilds pulls in place, keeping its rows, and a rerun leaves the same table", async () => {
+	const other = await startClickHouse();
+	try {
+		const odb = { ...other.admin, database: DATABASE };
+		const list = migrations();
+		await migrate(
+			other.admin,
+			PASSWORD,
+			list.filter((m) => m.version < 12),
+		);
+		const at = "2026-01-02T00:00:00.000Z";
+		const before = [
+			pull({ repository: "rebuild/a", number: 1, head_repository: "rebuild/a", updated_at: at }),
+			pull({ repository: "rebuild/a", number: 2, state: "merged", merged_at: at, closed_at: at, updated_at: at }),
+		];
+		await insert(odb, "pulls", before);
+		const read = () =>
+			rows(odb, "SELECT number, state, head_repository, updated_at, rank FROM pulls FINAL ORDER BY number");
+		const expected = [
+			{
+				number: 1,
+				state: "open",
+				head_repository: "rebuild/a",
+				updated_at: "2026-01-02 00:00:00.000",
+				rank: Date.parse(at) * 2,
+			},
+			{
+				number: 2,
+				state: "merged",
+				head_repository: "",
+				updated_at: "2026-01-02 00:00:00.000",
+				rank: Date.parse(at) * 2 + 1,
+			},
+		];
+		await migrate(other.admin, PASSWORD, list);
+		expect(await read()).toEqual(expected);
+		for (const statement of statements(list.find((m) => m.version === 12)!.sql)) await exec(odb, statement);
+		expect(await read()).toEqual(expected);
+	} finally {
+		other.stop();
+	}
+});
