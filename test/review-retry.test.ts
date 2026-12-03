@@ -558,6 +558,36 @@ fakes("a success status GitHub stored before its answer was lost is not read as 
 	expect(writes.statuses.map((status) => status.state)).toEqual(["failure", "success"]);
 });
 
+for (const earlier of [false, true])
+	fakes(
+		`a pass is set when GitHub's listing lacks the failure just set${earlier ? " over an earlier run's" : ""}`,
+		async () => {
+			const s = setup();
+			const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
+			stubEnv("FAKE_REPLY", PASS);
+			if (earlier) {
+				const head = git(s.repo, "rev-parse", "HEAD");
+				const from = git(s.repo, "merge-base", "main", "HEAD");
+				writes.statuses.push({
+					sha: head,
+					state: "failure",
+					context: "quest review",
+					description: "Risk low, risk file none: passed",
+					target_url: `https://github.com/acme/widget/compare/${from}...${head}`,
+				});
+			}
+			// A read just after a write can miss it, so this run's own failure never shows in the listing.
+			writes.lagging = 1;
+			const result = await quest("--root", s.repo, "review");
+			expect(result.code, result.stdout + result.stderr).toBe(0);
+			expect(result.stdout + result.stderr).not.toContain("governs it");
+			expect(writes.posts).toHaveLength(1);
+			expect(writes.statuses.map((status) => status.state)).toEqual(
+				earlier ? ["failure", "failure", "success"] : ["failure", "success"],
+			);
+		},
+	);
+
 fakes("another checkout's identical pass set before this run's success is a newer review", async () => {
 	const s = setup();
 	const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);

@@ -300,9 +300,9 @@ async function openPull(
 				/** The id of this very write, found stored after a failure that may have hidden it; null when it is not. */
 				landed?: (started: number) => Promise<number | null>;
 			}): Promise<Unattested | { id: number }>;
-			/** The id of the newest `quest review` status on `head` for its diff from the merge base `from`; null when it has none. */
+			/** The id of the newest `quest review` status GitHub lists on `head` for its diff from the merge base `from`; null when it lists none. */
 			newest(head: string, from: string): Promise<number | null>;
-			/** The newest `quest review` status on `head` for any diff, which the one context shows; null when it has none. */
+			/** The newest `quest review` status GitHub lists on `head` for any diff, which the one context shows; null when it lists none. */
 			latest(head: string): Promise<ReviewStatus | null>;
 	  }
 	| { skipped: string; canPush: boolean | null }
@@ -865,7 +865,7 @@ class NewerStatus extends Error {}
 
 /**
  * Turn a passing run's head to success once its post is stored, the only success written after a post, and only while
- * `failure`, the status it set before posting, is still the newest `quest review` status on the head for any diff: the
+ * no `quest review` status set after `failure`, the one it set before posting, is on the head for any diff: the
  * context is one per head, so success would replace a newer review of this diff or of another PR sharing the head.
  * Checked before the write and again before GitHub is asked again, as after a rate limit. What remains is the one
  * GitHub request between the read and the write, as on a first-try send, since statuses have no compare-and-set.
@@ -878,7 +878,7 @@ async function attestPass(
 	const [owner, repo] = pull.repository.split("/") as [string, string];
 	const target = reviewTarget({ owner, repo }, from, head);
 	const check = async () => {
-		if ((await pull.latest(head))?.id !== failure)
+		if (newer((await pull.latest(head))?.id, failure))
 			throw new NewerStatus(`a newer quest review status on ${head} than the one this run set governs it`);
 	};
 	// GitHub may have stored this very write before a failure hid its answer: the newest status, matching it, set since
@@ -904,7 +904,7 @@ async function attestPass(
 
 /**
  * Why a run that set the failing status `failure` on `head`, for its diff from `from`, no longer governs it: a newer
- * status of the same diff, as from another checkout's review; null while `failure` is still the newest.
+ * status of the same diff, as from another checkout's review; null while none is.
  */
 async function newerReview(
 	pull: { newest(head: string, from: string): Promise<number | null> },
@@ -912,9 +912,17 @@ async function newerReview(
 	from: string,
 	failure: number,
 ): Promise<string | null> {
-	return (await pull.newest(head, from)) === failure
-		? null
-		: `a newer quest review status on ${head} for the same diff than the one this run set governs it`;
+	return newer(await pull.newest(head, from), failure)
+		? `a newer quest review status on ${head} for the same diff than the one this run set governs it`
+		: null;
+}
+
+/**
+ * Whether `listed`, the id of the newest status GitHub lists, if any, was set after `failure`. GitHub numbers statuses as it stores them,
+ * and its listing can lag a write, so a read just after setting `failure` may hold only older statuses or none.
+ */
+function newer(listed: number | null | undefined, failure: number): boolean {
+	return listed != null && listed > failure;
 }
 
 /** How a run left its head, as its status and post name it. */
