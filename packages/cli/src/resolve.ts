@@ -10,7 +10,7 @@ import { LABELS, merge, render, resolveLists } from "@kixel-ai/quest-core/core";
 const MARKER_SIZE = 7;
 
 /**
- * Run `command` from a merge driver's shell with its stdout discarded and its stderr relayed,
+ * Run `command` from a merge driver's shell with no stdin, its stdout discarded, and its stderr relayed on exit,
  * setting `quest_merge_status` to its exit status. Bun sets `O_NONBLOCK` on the stdout and
  * stderr it inherits, a flag that would land on the pipes git shares with a reader such as
  * `git log --remerge-diff | less`, so git's next write to a lagging reader fails with EAGAIN.
@@ -18,7 +18,7 @@ const MARKER_SIZE = 7;
  */
 export function isolated(command: string): string {
 	return (
-		`quest_merge_errors=$(${command} 2>&1 >/dev/null); quest_merge_status=$?; ` +
+		`quest_merge_errors=$(${command} </dev/null 2>&1 >/dev/null); quest_merge_status=$?; ` +
 		`[ -z "$quest_merge_errors" ] || printf '%s\\n' "$quest_merge_errors" >&2; `
 	);
 }
@@ -34,7 +34,7 @@ export function isolated(command: string): string {
  * merged. Git keeps a placeholder it does not know, such as printf's `%s`.
  */
 export const DRIVER =
-	"if quest help resolve >/dev/null 2>&1; then " +
+	"if quest help resolve </dev/null >/dev/null 2>&1; then " +
 	isolated("quest resolve %A %O %B --marker-size=%L --ours-label=%X --base-label=%S --theirs-label=%Y") +
 	'if [ "$quest_merge_status" -le 1 ]; then exit "$quest_merge_status"; fi; ' +
 	"quest_merge_reason='quest resolve failed'; else quest_merge_reason='no quest resolve on PATH'; fi; " +

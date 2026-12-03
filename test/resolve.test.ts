@@ -342,7 +342,10 @@ describe.skipIf(process.platform === "win32")("the merge driver", () => {
 		git(dir, "add", "-A");
 		git(dir, "commit", "-q", "-m", "init");
 		const tools = tempDir();
-		writeFileSync(join(tools, "quest"), `#!/bin/sh\nexec bun --config='${bunfig}' '${bin}' "$@"\n`);
+		writeFileSync(
+			join(tools, "quest"),
+			`#!/bin/sh\nexec '${process.execPath}' --config='${bunfig}' '${bin}' "$@"\n`,
+		);
 		chmodSync(join(tools, "quest"), 0o755);
 		const path = `${tools}:${process.env.PATH}`;
 		expect(mergeMain(dir, path).status).toBe(0);
