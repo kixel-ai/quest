@@ -89,13 +89,15 @@ export interface Bearer {
 	tokenId: number;
 	/** What the token is named: the machine `quest login` ran on, which names the host of what it sends. */
 	label: string;
+	/** Whether the holder belongs to an allowed account. */
+	member: boolean;
 }
 
 /**
  * The person and token behind a bearer `authorization`, marking the token used, with the person's membership read again
- * first when it is stale; null for a token never issued or since revoked, and for a holder GitHub confirmed in no allowed
- * account, so a token from before this site was internal serves its holder only while they belong to one. Throws
- * {@link Unknown} when that could not be confirmed, which is a 503 to retry, never a 401.
+ * first when it is stale; null only for a token never issued or since revoked. A confirmed nonmember gets `member: false`,
+ * so endpoints can allow external sign-in while still gating organization repositories and stats. Throws {@link Unknown}
+ * when membership could not be confirmed, which is a 503 to retry, never a 401.
  */
 export async function bearer(
 	env: Env,
@@ -118,10 +120,10 @@ export async function bearer(
 	)
 		.bind(row.github_id)
 		.first<{ eligible: number; members_at: number | null }>();
-	if (state?.eligible === 1) return { githubId: row.github_id, tokenId: row.id, label: row.label };
+	const member = state?.eligible === 1;
 	// No row, and the last read in full is not recent: nothing says they belong to none.
-	if (state?.members_at == null || state.members_at <= now - ACCESS_AGE) throw new Unknown();
-	return null;
+	if (!member && (state?.members_at == null || state.members_at <= now - ACCESS_AGE)) throw new Unknown();
+	return { githubId: row.github_id, tokenId: row.id, label: row.label, member };
 }
 
 /**

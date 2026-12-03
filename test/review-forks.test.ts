@@ -27,6 +27,74 @@ fakes("a review from a subdirectory of a fork records on the upstream PR", async
 	}
 });
 
+fakes(
+	"an external contributor without push access reviews a fork PR locally without quest login or repo coverage",
+	async () => {
+		const s = setup();
+		const pulls: FakePull[] = [{ number: 11, body: "Body.", author: { login: "acme", association: "NONE" } }];
+		const writes = onGitHub(s.repo, pulls, true);
+		writes.pushAccess = { "upstream/widget": false, "acme/widget": true };
+		writes.served = [];
+		stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
+		try {
+			// Signed out: review runs locally and skips recording instead of asking for `quest login`.
+			writeTokens(process.env, {});
+			const signedOut = await quest("--root", s.repo, "review");
+			expect(signedOut.code, signedOut.stderr).toBe(0);
+			expect(signedOut.stdout).toContain(
+				"record skipped: you cannot push to upstream/widget, so only a maintainer's round counts\n",
+			);
+			expect(signedOut.stdout).toContain("next done:");
+			expect(writes.posts).toHaveLength(0);
+			expect(writes.statuses).toHaveLength(0);
+
+			// Signed in as an external contributor (`GET /forge` returns `repositories: []`): still skips cleanly.
+			writeTokens(process.env, { [KIXEL]: "secret" });
+			const signedIn = await quest("--root", s.repo, "review", "--new");
+			expect(signedIn.code, signedIn.stderr).toBe(0);
+			expect(signedIn.stdout).toContain(
+				"record skipped: you cannot push to upstream/widget, so only a maintainer's round counts\n",
+			);
+			expect(writes.posts).toHaveLength(0);
+			expect(writes.statuses).toHaveLength(0);
+
+			// Before opening a PR, still runs locally without requiring `quest login`.
+			pulls.length = 0;
+			writeTokens(process.env, {});
+			const noPr = await quest("--root", s.repo, "review", "--new");
+			expect(noPr.code, noPr.stderr).toBe(0);
+			expect(noPr.stdout).toContain(
+				"record skipped: no open PR from feature into main in upstream/widget or acme/widget\n",
+			);
+		} finally {
+			unstubAllGlobals();
+		}
+	},
+);
+
+fakes("an external contributor without push access cannot --accept findings", async () => {
+	const s = setup();
+	const pull = { number: 11, body: "Body.", author: { login: "acme", association: "NONE" } };
+	const writes = onGitHub(s.repo, [pull], true);
+	writes.pushAccess = { "upstream/widget": false, "acme/widget": true };
+	writes.served = [];
+	writeTokens(process.env, {});
+	stubEnv("FAKE_REPLY", JSON.stringify({ score: 5, rationale: "Fix bug.", findings: [FINDING] }));
+	try {
+		const first = await quest("--root", s.repo, "review");
+		expect(first.code, first.stderr).toBe(0);
+		const accept = await quest("--root", s.repo, "review", "--accept", "not a bug");
+		expect(accept.code).toBe(1);
+		expect(accept.stdout).toContain(
+			"next stop: an acceptance counts only once a maintainer's token sets the quest review status on the pushed head\n",
+		);
+		expect(writes.posts).toHaveLength(0);
+		expect(writes.statuses).toHaveLength(0);
+	} finally {
+		unstubAllGlobals();
+	}
+});
+
 fakes("a fork's own PR records its review without a Worker login", async () => {
 	const s = setup();
 	const writes = onGitHub(s.repo, [], true, [{ number: 5, body: "Own." }]);

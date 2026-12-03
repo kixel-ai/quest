@@ -117,8 +117,7 @@ export interface Approver {
 /**
  * Approves `code` for the person, replacing any code they approved before, until it is collected or expires. False when
  * it is not a code, another person approved the same one, or the session approving it ended meanwhile, as signing out
- * everywhere does, so it cannot be outrun by an approval already under way. Collecting it issues a token only while the
- * approver still belongs to an allowed account.
+ * everywhere does, so it cannot be outrun by an approval already under way.
  */
 export async function approve(env: Env, approver: Approver, typed: unknown, now: number): Promise<boolean> {
 	const code = parseCode(typed);
@@ -143,13 +142,18 @@ export async function approve(env: Env, approver: Approver, typed: unknown, now:
 }
 
 /**
- * `POST /login/token`: issues an approved device code's token once, before the client's deadline in Unix milliseconds.
- * The token replaces any of the approver's tokens with the same label, so each machine holds one.
+ * `POST /login/token`: issues an approved device code's token once, before the client's deadline in Unix milliseconds
+ * (or the device code's own expiry when an older CLI omits `deadline`). The token replaces any of the approver's
+ * tokens with the same label, so each machine holds one.
  */
 export async function collect(env: Env, body: string): Promise<Collected> {
 	const fields = object(body, "device_code", ["deadline"]);
-	const deadline = fields?.deadline;
-	if (fields === null || typeof deadline !== "number" || !Number.isSafeInteger(deadline) || deadline <= 0)
+	const givenDeadline = fields?.deadline;
+	if (
+		fields === null ||
+		(givenDeadline !== undefined &&
+			(typeof givenDeadline !== "number" || !Number.isSafeInteger(givenDeadline) || givenDeadline <= 0))
+	)
 		return { status: 400, body: { error: "invalid_request" } };
 	const expired = { status: 400, body: { error: "expired_token" } } as const;
 	const pending = { status: 400, body: { error: "authorization_pending" } } as const;
@@ -162,6 +166,7 @@ export async function collect(env: Env, body: string): Promise<Collected> {
 	}
 	const now = Date.now();
 	if (sealed.expires <= now) return expired;
+	const deadline = givenDeadline === undefined ? sealed.expires : (givenDeadline as number);
 	if (deadline <= now) return pending;
 	const expires = Math.min(sealed.expires, deadline);
 	const approver = "(SELECT github_id FROM logins WHERE user_code = ?1 AND expires_at > ?2)";
@@ -170,8 +175,7 @@ export async function collect(env: Env, body: string): Promise<Collected> {
 		.bind(sealed.code, now)
 		.first<{ pending: number }>();
 	if (approval?.pending !== 0) return pending;
-	// The approver may have left every allowed account since approving: read again if stale, and keep their host's
-	// token as it was unless they still belong, so a lapse cannot sign a machine out.
+	// Refresh membership when stale so an approver who joined or left an allowed account gets current access.
 	const who = await env.DB.prepare(
 		`SELECT l.github_id, p.members_at FROM logins l JOIN people p ON p.github_id = l.github_id
 		WHERE l.user_code = ? AND l.expires_at > ?`,
@@ -188,8 +192,7 @@ export async function collect(env: Env, body: string): Promise<Collected> {
 	const [issued] = await env.DB.batch([
 		env.DB.prepare(
 			`INSERT INTO record_tokens (hash, github_id, label, created_at) SELECT ?4, ${approver}, ?3, ?2
-			WHERE unixepoch('subsec') * 1000 < ?5 AND ${approver} IS NOT NULL
-			AND EXISTS (SELECT 1 FROM org_memberships WHERE github_id = ${approver})`,
+			WHERE unixepoch('subsec') * 1000 < ?5 AND ${approver} IS NOT NULL`,
 		).bind(sealed.code, now, sealed.label, hash, expires),
 		env.DB.prepare(`DELETE FROM record_tokens WHERE github_id = ${owner} AND label = ?2 AND hash <> ?1`).bind(
 			hash,

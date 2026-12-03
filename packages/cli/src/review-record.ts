@@ -278,6 +278,8 @@ async function openPull(
 			base: string;
 			/** Whether the PR is the head fork's own, found there when its upstream has none. */
 			fork: boolean;
+			/** Whether the GitHub token can push to the PR's base repository, or null when GitHub omitted permissions. */
+			canPush: boolean | null;
 			/** The PR's body as it is now. */
 			body(): Promise<string>;
 			/** The tip of the PR's base branch on GitHub; null when GitHub does not name it. */
@@ -302,14 +304,14 @@ async function openPull(
 			/** The newest `quest review` status on `head` for any diff, which the one context shows; null when it has none. */
 			latest(head: string): Promise<ReviewStatus | null>;
 	  }
-	| { skipped: string }
+	| { skipped: string; canPush: boolean | null }
 > {
 	// The checkout's top level: a subdirectory would look for the quest tree below it.
 	const top = git(root, ["rev-parse", "--show-toplevel"]);
 	const { remote, branch: base } = parseBase(top, baseRef);
 	const up = await upstream(top, requireRemote(top, remote), deps);
 	const github = up.github;
-	if (github === null) return { skipped: `${remote} is not on GitHub` };
+	if (github === null) return { skipped: `${remote} is not on GitHub`, canPush: null };
 	const { head } = github;
 	let repository = github.repository;
 	const name = `${head.owner}/${head.repo}`.toLowerCase();
@@ -349,6 +351,7 @@ async function openPull(
 					: held.length === 0
 						? `no open PR from ${branch} into ${base} from ${head.owner} or with a head this checkout holds: ${candidates.map((each) => each.url).join(", ")}`
 						: `several open PRs from ${branch} into ${base} with heads this checkout holds, none from ${head.owner}: ${held.map((each) => each.url).join(", ")}`,
+			canPush: github.push,
 		};
 	// The head's `quest review` statuses, newest first.
 	const reviewStatuses = async (sha: string) => {
@@ -364,6 +367,7 @@ async function openPull(
 		number: pull.number,
 		base,
 		fork,
+		canPush: fork ? github.headPush : github.push,
 		// The forge's list may predate an edit just made, such as the `## Models` record written before a round, so on
 		// GitHub the body comes fresh from the PR itself, on the person's token.
 		body: async () =>
@@ -510,8 +514,9 @@ export async function pullBody(
 /**
  * Fail unless this host can record a run on `branch`'s open PR into `baseRef` before any reviewer spends a round: it
  * must be signed in to Kixel Quest, and Kixel Quest must serve the PR's repository, since it stores no post for one it
- * does not. A fork's own PR needs only its GitHub status once `baseRef` is at the fork's base. A branch with no
- * open PR needs only the sign-in. Returns the PR, or null without one.
+ * does not. A fork's own PR needs only its GitHub status once `baseRef` is at the fork's base, and a caller who cannot
+ * push to the repository skips recording and needs no Kixel Quest sign-in. A branch with no open PR needs only the
+ * sign-in when the caller can push. Returns the PR, or null without one.
  */
 export async function requirePosting(
 	root: string,
@@ -522,6 +527,9 @@ export async function requirePosting(
 ): Promise<PostedOn | null> {
 	const url = kixelUrl(deps.env);
 	const pull = await openPull(root, baseRef, branch, deps);
+	if (pull.canPush === false) {
+		return "skipped" in pull ? null : { repository: pull.repository, number: pull.number };
+	}
 	const token = "skipped" in pull || !pull.fork ? requireToken(url, deps.env) : null;
 	if ("skipped" in pull) return null;
 	const at = { repository: pull.repository, number: pull.number };
@@ -550,6 +558,7 @@ export async function requirePosting(
  * fails the run. The status goes first as a failure, which a passing run turns to success only once the post is stored,
  * so a post that fails leaves the head failing, never an earlier pass or a pending status the land gate would pass over.
  * A fork's own PR that Kixel Quest does not serve gets no post, so its status, set once as the run ends, records it.
+ * A caller who cannot push to the repository skips both status and post, since only a maintainer's round counts.
  */
 export async function recordRounds(
 	root: string,
@@ -559,8 +568,10 @@ export async function recordRounds(
 	// Checked first, so a host that cannot post sets no status for a run it never records.
 	const url = kixelUrl(deps.env);
 	const pull = await openPull(root, reviewed.base.ref, reviewed.branch, deps);
-	const token = "skipped" in pull || !pull.fork ? requireToken(url, deps.env) : tokenFor(url, deps.env);
-	if ("skipped" in pull) return pull;
+	if ("skipped" in pull) {
+		if (pull.canPush !== false) requireToken(url, deps.env);
+		return { skipped: pull.skipped };
+	}
 	// A PR that replaced the one the run was sized and seated for, as one opened upstream during the round, may need more
 	// review than it got.
 	if (
@@ -570,11 +581,14 @@ export async function recordRounds(
 		throw new Error(
 			`the round was sized for ${reviewed.pull.repository}#${reviewed.pull.number}, but ${reviewed.branch}'s open PR is now ${pull.url}; review it again`,
 		);
-	// A fork's own PR posts only where Kixel Quest serves the fork; elsewhere its status alone records the run, which
-	// is all the fork's land gate reads.
+	const token = !pull.fork && pull.canPush !== false ? requireToken(url, deps.env) : tokenFor(url, deps.env);
+	// A fork's own PR, and a run by someone who cannot push, post only where Kixel Quest serves the repository;
+	// elsewhere a fork's status alone records the run, and a non-writer skips both.
 	const [owner, repo] = pull.repository.split("/") as [string, string];
-	const unservedFork =
-		token !== null && pull.fork && !(await new KixelQuest(url, token, deps).serves({ owner, repo }));
+	const unservedTarget =
+		token !== null &&
+		(pull.fork || pull.canPush === false) &&
+		!(await new KixelQuest(url, token, deps).serves({ owner, repo }));
 	const outcome = runOutcome(reviewed);
 	const mergeBase = git(root, ["merge-base", reviewed.base.sha, reviewed.head]);
 	const description = attestation(
@@ -602,8 +616,11 @@ export async function recordRounds(
 	}
 	const at = { repository: pull.repository, number: pull.number };
 	const on = { url: pull.url, ...(pull.fork && { fork: pull.repository }) };
-	// With nothing to post, the run's status is set once, as it ends.
-	if (token === null || unservedFork) {
+	// With nothing to post, a non-writer skips recording altogether and a fork's status is set once, as it ends.
+	if (token === null || unservedTarget) {
+		if (pull.canPush === false) {
+			return { skipped: `you cannot push to ${pull.repository}, so only a maintainer's round counts` };
+		}
 		const unposted =
 			token === null ? `this host is not signed in to ${url}` : `${url} does not serve ${pull.repository}`;
 		const status = await attest(outcome === "findings open" ? "failure" : "success");

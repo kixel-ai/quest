@@ -7,7 +7,7 @@ export type Access = (typeof Access)[keyof typeof Access];
 /** The role `org_memberships` stores for the person whose own account it is, and for an organization's owner. */
 export const ADMIN = "admin";
 
-/** Whether person `?1` belongs to any allowed account, which is what signing in and every request asks. */
+/** Whether person `?1` belongs to any allowed account, separating organization members from external contributors. */
 export const ELIGIBLE = "EXISTS (SELECT 1 FROM org_memberships WHERE github_id = ?1)";
 
 /**

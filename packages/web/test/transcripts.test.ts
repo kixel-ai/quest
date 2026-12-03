@@ -203,7 +203,7 @@ test("an agreed session's transcript is read by its sender and its repository's 
 	expect((await reads()).results).toEqual([]);
 
 	const [bob, carol] = [await questLogin("bob"), await questLogin("carol")];
-	// Dave belongs to no allowed account, so he cannot sign in, and a token from before is no one's.
+	// Dave belongs to no allowed account, so he can hold a contributor token but never reads another person's transcript.
 	await auth.join(env, { id: 4, login: "dave" }, NOW);
 	const dave = await issue(4, "fedora", NOW);
 	expect(await read(bob, "s1")).toBe(text);
@@ -215,9 +215,9 @@ test("an agreed session's transcript is read by its sender and its repository's 
 		.run();
 	expect(await read(bob, "s1")).toBe(404);
 	await env.DB.prepare("UPDATE org_memberships SET checked_at = ? WHERE github_id = 2").bind(NOW).run();
-	// Carol belongs to moq-dev but does not own it; Dave belongs to no allowed account, so his token is no one's.
+	// Carol belongs to moq-dev but does not own it; Dave belongs to no allowed account, so neither sees Alice's transcript.
 	expect(await read(carol, "s1")).toBe(404);
-	expect(await read(dave, "s1")).toBe(401);
+	expect(await read(dave, "s1")).toBe(404);
 	expect(await read(bob, "nope")).toBe(404);
 	expect(await read("nope", "s1")).toBe(401);
 	expect((await reads()).results).toHaveLength(1);

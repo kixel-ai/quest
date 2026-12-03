@@ -36,8 +36,10 @@ export interface App extends github.Client {
 export interface Person {
 	githubId: number;
 	login: string;
-	/** Runs this deployment: its People and Repositories pages. */
+	/** Runs this deployment: its People and Repositories pages. Only holds while they belong to an allowed account. */
 	admin: boolean;
+	/** Whether they belong to an allowed account, which unlocks dashboards, stats, and repository access. */
+	member: boolean;
 	/** The repositories of the accounts they own, whose inbox, queue, and merge cards are theirs. */
 	maintains: ReadonlySet<number>;
 }
@@ -124,20 +126,22 @@ const PERSON = `p.github_id, p.login, p.admin, EXISTS (SELECT 1 FROM org_members
 
 type PersonRow = { github_id: number; login: string; admin: number; eligible: number; maintains: string };
 
-/** The person a {@link PERSON} row reads, or null for one in no allowed account. */
+/** The person a {@link PERSON} row reads, or null when no row exists. */
 function personOf(row: PersonRow | null): Person | null {
-	if (row?.eligible !== 1) return null;
+	if (!row) return null;
+	const member = row.eligible === 1;
 	return {
 		githubId: row.github_id,
 		login: row.login,
-		admin: row.admin === 1,
+		admin: member && row.admin === 1,
+		member,
 		maintains: new Set(JSON.parse(row.maintains) as number[]),
 	};
 }
 
 /**
- * The person with this GitHub id, with the repositories they maintain as last read; null for one never signed in or in
- * no allowed account.
+ * The person with this GitHub id, with whether they belong to an allowed account and the repositories they maintain as
+ * last read; null for one never signed in.
  */
 export async function person(env: Env, githubId: number): Promise<Person | null> {
 	return personOf(await env.DB.prepare(`SELECT ${PERSON} FROM people p WHERE p.github_id = ?1`).bind(githubId).first());
@@ -197,7 +201,8 @@ export async function startSession(env: Env, githubId: number, now: number): Pro
 
 /**
  * The person a session cookie belongs to, while they still hold a token that can be refreshed, with their membership
- * read again first when it is stale. A confirmed nonmember returns null, and a membership still in doubt throws Unknown.
+ * read again first when it is stale. A confirmed nonmember returns a {@link Person} with `member: false`, and a
+ * membership still in doubt throws Unknown.
  */
 export async function sessionPerson(env: Env, cookie: string, now: number): Promise<Person | null> {
 	const hash = await sha256(cookie);
@@ -218,7 +223,8 @@ export async function sessionPerson(env: Env, cookie: string, now: number): Prom
 	const checked = (await current(env, row.github_id, row.members_at, now)) ? await find() : row;
 	if (!checked) return null;
 	const found = personOf(checked);
-	if (!found && (checked.members_at === null || checked.members_at <= now - ACCESS_AGE)) throw new Unknown();
+	if (!found) return null;
+	if (!found.member && (checked.members_at === null || checked.members_at <= now - ACCESS_AGE)) throw new Unknown();
 	return found;
 }
 
