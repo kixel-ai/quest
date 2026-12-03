@@ -6,14 +6,9 @@ When a contributor PR body cannot pass the security review’s input limit, Ques
 
 ## Plan
 
-`contributorPrompt()` truncates a body after 20,000 JavaScript string units and explicitly instructs the reviewer to fail the pass. Grouped dependency updates and a human-authored PR both hit this rule. Exercise a body exactly at the current limit and one over it for bot and human contributors. For the early-refusal option, show the actual length and limit, direct the caller to shorten the body or take it over, preserve the published body, and keep the review gate closed until the current full body can pass.
+`contributorPrompt()` truncates the body at 20,000 JavaScript string units and asks reviewers to fail the pass. Enforce that condition after fetching the contributor body and before starting any reviewer. Give the observed length, the limit and the action the author or maintainer can take. Keep the published body intact and require a fresh pass on its full, shortened revision.
 
-## Waiting
-
-- Maintainer: What should happen before starting a contributor security review whose PR body exceeds the 20,000-character limit? [1224](https://github.com/kixel-ai/quest/issues/1224)
-  - Plan an early refusal (Recommended) - Report the observed length, limit and how to shorten the body before spending reviewer time. It applies equally to bot and human authors.
-  - Plan a bounded full-body review - Could clear grouped updates without manual edits, but needs evidence that every part was inspected and that the published verdict covers that body revision.
-  - Close and retain the current pass - Avoids a new preflight but spends rounds on a body that the current contract requires reviewers to fail.
+Exercise the exact boundary and one unit over it through the normal review entry point. Verify that the oversized case starts no reviewer or successful attestation, and that review of the shortened body still uses the existing body binding. Apply the check to every contributor under the existing permission rule.
 
 ## Closes
 

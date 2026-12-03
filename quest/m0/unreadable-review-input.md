@@ -6,14 +6,9 @@ A shell-less reviewer can inspect text changes beside binary files, and a seat t
 
 ## Plan
 
-`exported()` uses the shared `--text` diff flags, which put binary bytes into `diff-1.diff`. `verdict()` validates findings, score and rationale but has no field for unreadable input. Exercise a PNG and a source edit in one range. Keep the binary path visible, preserve controlled attributes and ensure a readable source edit reaches the seat. Exercise a failed read even with a structurally valid reply, then check that the next attempt receives the whole range. A legitimate completed review may still score zero.
+The shell-less export's `--text` diff includes raw binary bytes in the same file as source hunks. For that export, let Git summarize binaries while keeping each changed path visible and retaining the empty attribute source. Exercise a PNG and a source edit in the same range. A candidate's attributes must still be unable to hide a source hunk.
 
-## Waiting
-
-- Maintainer: How should a review round handle a seat that cannot read a mixed binary and text patch? [1263](https://github.com/kixel-ai/quest/issues/1263)
-  - Plan readable input and fail an unreadable seat (Recommended) - A binary summary keeps the text reviewable. An explicit unreadable-input outcome prevents the resume point advancing after any remaining read failure.
-  - Plan only the exporter fix - A smaller patch fixes the known PNG case but another unreadable input can still yield a passing verdict.
-  - Close - Avoids changing the seat contract but leaves a reported false pass in the gate.
+`verdict()` currently accepts a zero-score reply even if its rationale says the input was unreadable. Use an explicit seat failure when required input could not be read. Prefer a harness's read outcome where it is available. Exercise an unreadable range with an otherwise valid reply and check that the next usable seat or session receives the full range. A completed review can still score zero.
 
 ## Closes
 
