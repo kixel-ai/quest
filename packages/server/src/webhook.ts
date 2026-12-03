@@ -128,11 +128,31 @@ async function merged(
 		params,
 	);
 	const named = incident !== "";
-	// A named incident's finder and severity each come from the latest-merged fix naming one, whatever order the fixes
-	// arrive in; a stored value with no known merge counts as older.
 	const ms = Date.parse(string(row.merged_at));
-	const takes = (value: unknown, stored: unknown, storedMs: string | number | null | undefined) =>
-		value !== null && (!named || stored == null || storedMs == null || ms >= Number(storedMs));
+	// A named incident's row belongs to its latest-merged fix, whatever order the merges arrive in: the newer fix
+	// keeps its culprit and its own replacement pair (a fix naming none clears it), and an older one only adds its
+	// finder and severity where they are newer and how early the incident was observed.
+	const other = was !== undefined && (was.fix_repository !== repository || was.fix !== row.number);
+	let newer: number | null = null;
+	if (other && was.fix !== 0) {
+		const [prior] = await rows<{ merged_ms: string | number | null }>(
+			db,
+			`SELECT toUnixTimestamp64Milli(merged_at) AS merged_ms FROM pulls FINAL
+				WHERE repository = {repo:String} AND number = {number:UInt32}`,
+			{ param_repo: was.fix_repository, param_number: String(was.fix) },
+		);
+		const before = prior?.merged_ms == null ? null : Number(prior.merged_ms);
+		if (before !== null && before > ms) newer = before;
+	}
+	// A named incident's finder and severity each come from the latest-merged fix naming one, whatever order the fixes
+	// arrive in. A stored value with no known merge counts as older, except against an older fix, where it counts as the
+	// stored fix's, as a row written before merge times were kept may hold a newer fix's value.
+	const takes = (value: unknown, stored: unknown, storedMs: string | number | null | undefined) => {
+		if (value === null) return false;
+		if (!named || stored == null) return true;
+		const at = storedMs == null ? newer : Number(storedMs);
+		return at === null || ms >= at;
+	};
 	const found = takes(line.found, was?.found, was?.found_ms);
 	const severity = takes(line.severity, was?.severity, was?.severity_ms);
 	const kept = named && was !== undefined;
@@ -143,27 +163,14 @@ async function merged(
 		severity: severity ? line.severity : kept ? was.severity : null,
 		severity_merged: severity ? row.merged_at : kept ? was.severity_merged : null,
 	};
-	// A named incident's row belongs to its latest-merged fix, whatever order the merges arrive in: the newer fix
-	// keeps its culprit and its own replacement pair (a fix naming none clears it), and an older one only adds its
-	// finder and severity where they are newer and how early the incident was observed.
-	const other = was !== undefined && (was.fix_repository !== repository || was.fix !== row.number);
-	if (other && was.fix !== 0) {
-		const [prior] = await rows<{ merged_ms: string | number | null }>(
-			db,
-			`SELECT toUnixTimestamp64Milli(merged_at) AS merged_ms FROM pulls FINAL
-				WHERE repository = {repo:String} AND number = {number:UInt32}`,
-			{ param_repo: was.fix_repository, param_number: String(was.fix) },
-		);
-		const before = prior?.merged_ms == null ? null : Number(prior.merged_ms);
-		if (before !== null && before > ms) {
-			return {
-				...stored(was),
-				repository: line.repository,
-				incident,
-				...fields,
-				at: Number(was.at_ms) <= Date.parse(string(row.opened_at)) ? was.at : row.opened_at,
-			};
-		}
+	if (was !== undefined && newer !== null) {
+		return {
+			...stored(was),
+			repository: line.repository,
+			incident,
+			...fields,
+			at: Number(was.at_ms) <= Date.parse(string(row.opened_at)) ? was.at : row.opened_at,
+		};
 	}
 	const same = was !== undefined && was.culprit === line.culprit;
 	const replaces =

@@ -256,28 +256,43 @@ interface Kept {
 	sender: number;
 	/** The latest known merge time of any fix that has held the row, so an undated fix in between hides no older one. */
 	latest: number | null;
-	/** When the fix naming the kept finder (and reviewer) merged, if known. */
-	found: number | null;
-	/** When the fix naming the kept severity merged, if known. */
-	severity: number | null;
+	/** When the fix naming the kept finder (and reviewer) merged. */
+	found: Stamp;
+	/** When the fix naming the kept severity merged. */
+	severity: Stamp;
 }
 
-/** A named incident's field and when the fix naming it merged. */
-interface Field<T> {
-	value: T | null;
+/**
+ * When the fix naming a field merged (`at`, null when unknown) and the merge time an older fix must reach to replace it
+ * (`cutoff`): an undated fix that takes a field stores no time but keeps the cutoff of the field it replaced.
+ */
+interface Stamp {
 	at: number | null;
+	cutoff: number | null;
+}
+
+const stamp = (at: number | null): Stamp => ({ at, cutoff: at });
+
+/** A named incident's field and when the fix naming it merged. */
+interface Field<T> extends Stamp {
+	value: T | null;
 }
 
 /**
  * A named incident's field once a fix merged at `merged` names `value`: it replaces the kept one unless that came from a
- * later merge, falling back to log order where either time is unknown, and `over` (a takeover by authority) always wins.
+ * later merge, falling back to log order where either time is unknown, and `over` (a takeover by authority) always wins,
+ * keeping a value it leaves out only as an undated fallback. `took` says whether `value` replaced the kept one.
  */
-function later<T>(value: T | null | undefined, merged: number | null, was: Field<T>, over: boolean): Field<T> {
-	if (value == null) return was;
-	if (over) return { value, at: merged };
-	if (was.value === null || was.at === null || merged === null || merged >= was.at)
-		return { value, at: merged ?? was.at };
-	return was;
+function later<T>(
+	value: T | null | undefined,
+	merged: number | null,
+	was: Field<T>,
+	over: boolean,
+): Field<T> & { took: boolean } {
+	if (value == null) return over ? { value: was.value, ...stamp(null), took: false } : { ...was, took: false };
+	if (over || was.value === null || was.cutoff === null || merged === null || merged >= was.cutoff)
+		return { value, at: merged, cutoff: over ? merged : (merged ?? was.cutoff), took: true };
+	return { ...was, took: false };
 }
 
 /**
@@ -321,21 +336,26 @@ class Breakages {
 		const merged = b.fix === null ? null : this.#merged(b.repository, b.fix);
 		const at = (value: unknown) => (value == null ? null : merged);
 		if (had === undefined) {
-			this.#kept.set(key, { b, sender, latest: merged, found: at(b.found), severity: at(b.severity) });
+			this.#kept.set(key, {
+				b,
+				sender,
+				latest: merged,
+				found: stamp(at(b.found)),
+				severity: stamp(at(b.severity)),
+			});
 			return;
 		}
 		if (!(had.sender === sender || had.sender === INDEX_SENDER || maintains)) return;
 		const was = had.b;
 		const fields = (over: boolean) => {
-			const kept = { value: was.found, at: had.found };
-			const found = later(b.found, merged, kept, over);
-			const severity = later(b.severity, merged, { value: was.severity ?? null, at: had.severity }, over);
+			const found = later(b.found, merged, { value: was.found, ...had.found }, over);
+			const severity = later(b.severity, merged, { value: was.severity ?? null, ...had.severity }, over);
 			// A reviewer belongs to the finder that names it.
-			const reviewer = (found === kept ? was.reviewer : b.reviewer) ?? null;
+			const reviewer = (found.took ? b.reviewer : was.reviewer) ?? null;
 			return {
 				b: { found: found.value, reviewer, severity: severity.value },
-				found: found.at,
-				severity: severity.at,
+				found: { at: found.at, cutoff: found.cutoff },
+				severity: { at: severity.at, cutoff: severity.cutoff },
 			};
 		};
 		// Among fixes of equal authority (the index's own read outranks a host's either way), a named incident belongs to
@@ -380,8 +400,8 @@ class Breakages {
 				? fields(over)
 				: {
 						b: { found: b.found, reviewer: b.reviewer ?? null, severity: b.severity ?? null },
-						found: at(b.found),
-						severity: at(b.severity),
+						found: stamp(at(b.found)),
+						severity: stamp(at(b.severity)),
 					};
 		const next: BreakageRecord = {
 			repository: b.repository,
@@ -433,8 +453,8 @@ class Breakages {
 		const time = (ms: number | null) => (ms === null ? null : iso(ms));
 		out.breakages = out.breakages!.map((row, i) => ({
 			...row,
-			found_merged: time(kept[i]!.found),
-			severity_merged: time(kept[i]!.severity),
+			found_merged: time(kept[i]!.found.at),
+			severity_merged: time(kept[i]!.severity.at),
 		}));
 		return stamped(version, out);
 	}

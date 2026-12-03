@@ -951,6 +951,14 @@ test("an incident's replacement belongs to the fix that names it, and its finder
 	post(92, "inc-g", undefined, 1, {});
 	post(90, "inc-g", undefined, 1, { found: "check", severity: "low" });
 	post(91, "inc-g", undefined, 1, { found: "reviewer", reviewer: "Pullfrog", severity: "high" });
+	// An index takeover keeps the host's newer severity only as a fallback, so a later index fix still names its own.
+	post(102, "inc-h", undefined, 1, { severity: "high" });
+	post(100, "inc-h", undefined, null, {});
+	post(101, "inc-h", undefined, null, { severity: "low" });
+	// An undated fix's severity stores no merge time, yet an older dated fix still cannot take it back.
+	post(111, "inc-i", undefined, 1, { severity: "low" });
+	post(112, "inc-i", undefined, 1, { severity: "high" });
+	post(110, "inc-i", undefined, 1, { severity: "medium" });
 	const closed = (number: number, merged: number) =>
 		objects.set(`log/repository/${QUEST}/${String(1795900000000 + number).padStart(16, "0")}.json`, {
 			kind: "closed-pull",
@@ -970,6 +978,11 @@ test("an incident's replacement belongs to the fix that names it, and its finder
 	closed(90, T0 + 1000);
 	closed(91, T0 + 2000);
 	closed(92, T0 + 3000);
+	closed(100, T0 + 1000);
+	closed(101, T0 + 2000);
+	closed(102, T0 + 3000);
+	closed(110, T0 + 500);
+	closed(111, T0 + 1000);
 	const sink = clickhouseSink(db);
 	await imported(memory(objects), sink);
 	await sink.flush();
@@ -983,6 +996,8 @@ test("an incident's replacement belongs to the fix that names it, and its finder
 		{ incident: "inc-e", fix: 70, replaces_repository: null, replaces: null },
 		{ incident: "inc-f", fix: 81, replaces_repository: "kixel-ai/quest", replaces: 11 },
 		{ incident: "inc-g", fix: 92, replaces_repository: null, replaces: null },
+		{ incident: "inc-h", fix: 101, replaces_repository: null, replaces: null },
+		{ incident: "inc-i", fix: 112, replaces_repository: null, replaces: null },
 	]);
 	expect(
 		await select(
@@ -997,6 +1012,15 @@ test("an incident's replacement belongs to the fix that names it, and its finder
 			severity: "high",
 			severity_merged: "2026-11-20 00:00:02.000",
 		},
+	]);
+	expect(
+		await select(
+			`SELECT incident, severity, toString(severity_merged) AS severity_merged FROM breakages FINAL
+				WHERE incident IN ('inc-h', 'inc-i') ORDER BY incident`,
+		),
+	).toEqual([
+		{ incident: "inc-h", severity: "low", severity_merged: "2026-11-20 00:00:02.000" },
+		{ incident: "inc-i", severity: "high", severity_merged: null },
 	]);
 });
 

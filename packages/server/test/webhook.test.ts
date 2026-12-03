@@ -1,6 +1,6 @@
 import { createHash, createHmac } from "node:crypto";
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { type Connection, insert, rows } from "../src/clickhouse";
+import { type Connection, exec, insert, rows } from "../src/clickhouse";
 import { DATABASE, migrate } from "../src/migrate";
 import { redeliver } from "../src/redelivery";
 import { refEvents } from "../src/refs";
@@ -338,6 +338,49 @@ test("a named incident's finder and severity follow merge order in every deliver
 			},
 		]);
 	}
+});
+
+test("an older fix keeps a newer fix's finder and severity stored without merge times", async () => {
+	const incident = "unknown-merge-times";
+	let id = 0;
+	const send = async (repository: string, number: number, merged: string, said: string) => {
+		const bytes = Buffer.from(
+			JSON.stringify({
+				action: "closed",
+				pull_request: {
+					...fix,
+					number,
+					head: { ref: "fix", sha: sha(number), repo: { full_name: repository } },
+					body: `## Caused by\n- other/lib#3 - wrong (${said}; incident ${incident})`,
+					state: "closed",
+					created_at: merged,
+					updated_at: merged,
+					merged_at: merged,
+					closed_at: merged,
+				},
+				repository: { full_name: repository },
+				sender: { login: "actor" },
+			}),
+		);
+		expect((await deliver("pull_request", bytes, `${incident}-${++id}`)).status).toBe(204);
+	};
+	await send("org/b", 30, "2026-05-02T00:00:00Z", "found by reviewer Pullfrog; severity high");
+	// A row written before migration 0011 holds no merge times.
+	await exec(
+		db,
+		`ALTER TABLE breakages UPDATE found_merged = NULL, severity_merged = NULL WHERE incident = {incident:String}
+			SETTINGS mutations_sync = 2`,
+		{ param_incident: incident },
+	);
+	await send("org/a", 30, "2026-05-01T00:00:00Z", "found by check; severity low");
+	expect(
+		await rows(
+			db,
+			`SELECT fix_repository, found, finder_reviewer, severity FROM v_escaped_bugs
+				WHERE culprit_repository = 'other/lib' AND incident = {incident:String}`,
+			{ param_incident: incident },
+		),
+	).toEqual([{ fix_repository: "org/b", found: "reviewer", finder_reviewer: "Pullfrog", severity: "high" }]);
 });
 
 test("a frozen tree reflects PR and ref transitions, trusted queue landings and expired inherited schedules", async () => {
