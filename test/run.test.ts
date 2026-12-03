@@ -1320,6 +1320,34 @@ function cachedPasses(env: NodeJS.ProcessEnv): Record<string, unknown>[] {
 		.map((name) => JSON.parse(readFileSync(join(dir, name), "utf8")));
 }
 
+test.if(posix)("only a fully measured Cargo task records a whole-task baseline", async () => {
+	const dir = repository({
+		"Cargo.toml": '[workspace]\nmembers = ["a", "b"]\n',
+		"a/Cargo.toml": "",
+		"b/Cargo.toml": "",
+		"quest.toml": task("test", '[ "$QUEST_CRATE" != a ]', "cargo = true"),
+	});
+	const file = join(dir, ".git", "stub-metadata.json");
+	writeFileSync(file, metadata(dir, { a: {}, b: {} }));
+	const { state, entry, env } = optedIn();
+	const go = () => runIn(dir, { all: true, cache: false, failFast: true }, { ...env, STUB_METADATA: file }, entry);
+	const incomplete = await go();
+	expect(incomplete.code, incomplete.stderr).toBe(1);
+	write(dir, { "quest.toml": task("test", "true", "cargo = true") });
+	const complete = await go();
+	expect(complete.code, complete.stderr).toBe(0);
+	expect(savingsLog(state)).toMatchObject([
+		{ units: [{ unit: "test:a", outcome: "ran", cpuMs: 1500 }] },
+		{
+			units: [
+				{ unit: "test:a", outcome: "ran", cpuMs: 1500 },
+				{ unit: "test:b", outcome: "ran", cpuMs: 1500 },
+				{ unit: "test", crate: null, outcome: "ran", cpuMs: 3000, seconds: 0 },
+			],
+		},
+	]);
+});
+
 test.if(posix)("an opted-in run records its measures with each pass and logs what each hit saved", async () => {
 	const dir = repository({
 		"flake.nix": "{}",

@@ -87,7 +87,6 @@ ORDER BY (start, host, person, event_id);
 
 ALTER TABLE cache_savings
 	ADD COLUMN IF NOT EXISTS event_id String,
-	ADD COLUMN IF NOT EXISTS run_id String,
 	ADD COLUMN IF NOT EXISTS person LowCardinality(String),
 	ADD COLUMN IF NOT EXISTS at Nullable(DateTime64(3, 'UTC')),
 	ADD COLUMN IF NOT EXISTS repository LowCardinality(Nullable(String)),
@@ -345,21 +344,15 @@ WITH
 		WHERE outcome = 'skipped-diff' AND repository IS NOT NULL
 			AND hour + INTERVAL 1 HOUR > now64(3) - INTERVAL 30 DAY AND hour <= now64(3)
 	),
-	measured AS (
-		SELECT repository, os, arch, tier, task, match_crate, hour,
-			sumOrNull(cpu_ms) AS cpu_ms, sumOrNull(elapsed_seconds) AS elapsed_seconds
-		FROM cache_savings FINAL
-		ARRAY JOIN if(crate IS NULL, [''], ['', assumeNotNull(crate)]) AS match_crate
-		WHERE outcome = 'ran' AND hour >= now64(3) - INTERVAL 61 DAY
-		GROUP BY host, person, repository, os, arch, tier, task, match_crate, hour, run_id
-	),
 	baseline AS (
 		SELECT k.repository AS repository, k.os AS os, k.arch AS arch, k.task AS task, k.crate AS crate,
 			k.tier AS tier, k.day AS day, quantileExactInclusiveOrNull(0.5)(r.cpu_ms) AS cpu_ms,
 			quantileExactInclusiveOrNull(0.5)(r.elapsed_seconds) AS wall_seconds
 		FROM skip_keys AS k
-		INNER JOIN measured AS r ON k.repository = r.repository AND k.os = r.os AND k.arch = r.arch AND k.task = r.task
-			AND ifNull(k.crate, '') = r.match_crate AND k.tier = r.tier
+		INNER JOIN (
+			SELECT * FROM cache_savings FINAL WHERE outcome = 'ran' AND hour >= now64(3) - INTERVAL 61 DAY
+		) AS r ON k.repository = r.repository AND k.os = r.os AND k.arch = r.arch AND k.task = r.task
+			AND ifNull(k.crate, '') = ifNull(r.crate, '') AND k.tier = r.tier
 			AND toDate(r.hour) < k.day AND toDate(r.hour) >= k.day - 30
 		GROUP BY k.repository, k.os, k.arch, k.task, k.crate, k.tier, k.day
 	)

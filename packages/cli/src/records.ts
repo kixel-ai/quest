@@ -160,7 +160,10 @@ export function buildRecords(input: RecordInput): Map<Session, SessionRecord> {
 	};
 
 	const waits = assignWaits(named, input.waits, parentOf, input.since);
-	const groups = shellGroups(input.calls).filter((g) => g.start >= input.since);
+	// Keep an overlapping group that closed in this window, even if another session started it earlier.
+	const groups = shellGroups(input.calls).filter((group) =>
+		group.calls.some(({ call }) => Date.parse(call.end) >= input.since),
+	);
 	const records = new Map<Session, SessionRecord>();
 	for (const s of input.sessions) {
 		const { pulls, via } = pullsOf(s);

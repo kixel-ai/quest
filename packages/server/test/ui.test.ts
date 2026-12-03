@@ -1093,11 +1093,14 @@ test("host uploads, late events and record retries reach the distilled operation
 		summary(iso(hour - DAY), [
 			{ ...unit("build", "ran", null, 1000), unit: "build:a", crate: "a" },
 			{ ...unit("build", "ran", null, 2000), unit: "build:b", crate: "b" },
+			unit("build", "ran", null, 3000),
 		]),
 		summary(iso(hour - DAY + 1000), [
 			{ ...unit("build", "ran", null, 3000), unit: "build:a", crate: "a" },
 			{ ...unit("build", "ran", null, 4000), unit: "build:b", crate: "b" },
+			unit("build", "ran", null, 7000),
 		]),
+		summary(iso(hour - DAY + 2000), [{ ...unit("build", "ran", null, 100), unit: "build:a", crate: "a" }]),
 	);
 	expect((await post("host-metrics", upload, "wrong")).status).toBe(401);
 	expect((await post("host-metrics", { ...upload, rollups: [{ ...upload.rollups[0], start }] })).status).toBe(400);
@@ -1146,6 +1149,12 @@ test("host uploads, late events and record retries reach the distilled operation
 		{ host: "ops-fixture", cpu_utilization: 0.25, gate_runs: 2, gate_queue_ms: 1000, admit_waits: 1 },
 		{ host: "ops-fixture", cpu_utilization: null, gate_runs: 1, gate_queue_ms: 1000, admit_waits: 0 },
 	]);
+	expect(
+		await rows(
+			db,
+			`SELECT sum(misses) AS misses FROM cache_savings FINAL WHERE task = 'build' AND host = 'ops-fixture'`,
+		),
+	).toEqual([{ misses: 5 }]);
 
 	await refresh(db);
 	const filter = "?host=ops-fixture";

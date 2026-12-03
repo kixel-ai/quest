@@ -273,6 +273,7 @@ export interface CacheSavingsSummary {
 	devShellCaptureMs: number | null;
 	/** What the Nix runs of the run substituted and built, or null for a run with no Nix task. */
 	nix: NixSubstitutions | null;
+	/** Includes a whole-task baseline beside the crate rows when every crate of a Cargo task ran successfully. */
 	units: UnitSaving[];
 }
 

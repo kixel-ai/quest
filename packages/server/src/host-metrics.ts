@@ -28,10 +28,13 @@ export function hostMetrics(
 	const cache: Rows[string] = [];
 	for (const run of cacheSavings) {
 		const { at, repository, tier, nix, units } = run;
+		const base = { ...owner, ...platform, hour: hour(at), at, repository, tier };
 		const runId = id(run);
-		const base = { ...owner, ...platform, hour: hour(at), at, repository, tier, run_id: runId };
+		const cargoTasks = new Set(units.flatMap((unit) => (unit.crate === null ? [] : [unit.task])));
 		for (const unit of units) {
 			const hit = unit.outcome === "hit-local" || unit.outcome === "hit-remote";
+			// A complete Cargo task supplied a baseline in addition to the individual crate outcomes.
+			const wholeCargo = unit.crate === null && cargoTasks.has(unit.task);
 			// A hit without an opted-in baseline may carry no estimate, even if a sender claims one.
 			const provenance = hit ? unit.baselineProvenance : null;
 			cache.push({
@@ -43,7 +46,7 @@ export function hostMetrics(
 				outcome: unit.outcome,
 				provenance,
 				hits: Number(hit),
-				misses: Number(unit.outcome === "ran"),
+				misses: Number(unit.outcome === "ran" && !wholeCargo),
 				cpu_ms: unit.outcome === "ran" ? unit.cpuMs : null,
 				elapsed_seconds: unit.outcome === "ran" ? unit.seconds : null,
 				estimated_cpu_ms: provenance === null ? null : unit.savedCpuMs,
