@@ -7,7 +7,7 @@ The skills stop writing `Implementer:` lines, and whatever read them (iterating 
 
 ## Plan
 
-Decided 2026-12-03 (maintainer, /quest-run): ✅ Fold [issue 1237](https://github.com/kixel-ai/quest/issues/1237) (rejected: Close). Fold exact sibling attribution into the writer cutover because same-turn review still needs to identify its invoking child.
+Decided 2026-12-03 (maintainer, /quest-run): ✅ Fold [issue 1237](https://github.com/kixel-ai/quest/issues/1237) (rejected: Close). Fold exact sibling attribution into the writer cutover because same-turn review still needs to identify its invoking child. [Maintainer decision](https://github.com/kixel-ai/quest/pull/1306#issuecomment-7367211419)
 
 Decided in the [epic](/quest/m0/telemetry/README.md): ✅ `Implementer:` lines become posts. Split out of the sessions quest ([kixel-ai/quest#1083](https://github.com/kixel-ai/quest/pull/1083)) on 2026-11-27 (agent's choice), so records carry the routing decision, an arm's cohort included, before anything stops writing the line that holds them today. (Amended 2026-11-29: the `advisor-2026-11` trial ended and `quest agent --advisor` was deleted, so live advisor routing is dropped; keep historical `advisor` parsing in `quest usage`. Amended 2026-12-01 in [visibility epic](/quest/m0/visibility/README.md): read writer attribution from ClickHouse via `POST /api/query` with `QUEST_QUERY_TOKEN` rather than the retired `/forge` proxy.)
 

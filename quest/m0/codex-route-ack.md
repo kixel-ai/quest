@@ -6,7 +6,7 @@ The briefed standalone routing command succeeds in native PowerShell and POSIX s
 
 ## Plan
 
-Decided 2026-12-03 (maintainer, /quest-run): ✅ Plan [issue 1265](https://github.com/kixel-ai/quest/issues/1265) (rejected: Close). Use a portable acknowledgment so a successful route write also returns success in native PowerShell.
+Decided 2026-12-03 (maintainer, /quest-run): ✅ Plan [issue 1265](https://github.com/kixel-ai/quest/issues/1265) (rejected: Close). Use a portable acknowledgment so a successful route write also returns success in native PowerShell. [Maintainer decision](https://github.com/kixel-ai/quest/pull/1306#issuecomment-7367211419)
 
 The Codex hook in `hooks.ts` calls `saveRouting` before rewriting the command to POSIX `printf`. A standalone call on native PowerShell exited 1. The local record for the exact Codex thread contained the requested L, Codex, GPT-6.2 Sol and xhigh. [Issue 1301](https://github.com/kixel-ai/quest/issues/1301) reports the same acknowledgment failure and confirms the hook’s write order.
 

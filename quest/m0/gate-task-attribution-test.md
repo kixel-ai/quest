@@ -6,7 +6,7 @@ The older-Quest-on-PATH fixture exercises the checkout’s child gate and its te
 
 ## Plan
 
-Decided 2026-12-03 (maintainer, /quest-run): ✅ Plan [issue 1271](https://github.com/kixel-ai/quest/issues/1271) (rejected: Close). Control admission in the attribution fixture so a busy host cannot stall the real child-gate check.
+Decided 2026-12-03 (maintainer, /quest-run): ✅ Plan [issue 1271](https://github.com/kixel-ai/quest/issues/1271) (rejected: Close). Control admission in the attribution fixture so a busy host cannot stall the real child-gate check. [Maintainer decision](https://github.com/kixel-ai/quest/pull/1306#issuecomment-7367211419)
 
 The real-gate fixture introduced in [PR 1127](https://github.com/kixel-ai/quest/pull/1127) clears `QUEST_GATE_ADMITTED`, starts a child and checks that its measurements flow into the parent task. On [PR 1258](https://github.com/kixel-ai/quest/pull/1258) it reached the five-minute suite timeout and passed alone in five seconds. The [macOS suite timeouts](/quest/m0/suite-load-timeouts.md) involve other tests.
 

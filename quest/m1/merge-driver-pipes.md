@@ -6,7 +6,7 @@ Git can stream a remerge diff to a slow reader across a quest-file conflict, wit
 
 ## Plan
 
-Decided 2026-12-03 (maintainer, /quest-run): ✅ Plan [issue 1250](https://github.com/kixel-ai/quest/issues/1250) (rejected: Close). Isolate the installed resolver’s output descriptors so a remerge cannot change Git’s pipe flags.
+Decided 2026-12-03 (maintainer, /quest-run): ✅ Plan [issue 1250](https://github.com/kixel-ai/quest/issues/1250) (rejected: Close). Isolate the installed resolver’s output descriptors so a remerge cannot change Git’s pipe flags. [Maintainer decision](https://github.com/kixel-ai/quest/pull/1306#issuecomment-7367211419)
 
 The installed driver in `resolve.ts` redirects the capability probe, then runs the Bun resolver with Git’s output descriptors inherited. The issue reports a traced change to the shared descriptor flags and a failed `git log --remerge-diff` with a slow reader.
 
