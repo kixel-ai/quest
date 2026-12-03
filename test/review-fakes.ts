@@ -113,10 +113,9 @@ const logged = (call) => {
  * FAKE_LIMITED to the harnesses and models it lists, comma-separated, so one
  * reviewer fails while the next runs. FAKE_QUOTED fails Claude Code's findings
  * turn with a reply that only quotes a limit's message. FAKE_REPLY replaces the
- * findings reply. FAKE_HANG_CLAUDE, a FIFO's path, hangs Claude Code's review turn until it is stopped, as a seat still
- * running when another's failure cancels it, after signalling on the FIFO, which Codex's limit waits to read before
- * failing, so the limit never lands before that turn starts. FAKE_HANG_CODEX, a FIFO's path, does the same to Codex's, after it opened its thread and
- * signalled on the FIFO, which Claude Code's limit waits to read before failing, so the limit never lands first.
+ * findings reply. FAKE_HANG_CLAUDE and FAKE_HANG_CODEX name FIFOs that a hanging reviewer signals on before its
+ * peer reports a limit. FAKE_HANG saves the first Codex attempt's PID and lets later turns run. With both Codex
+ * flags set, Claude also signals on the .waiting FIFO so its findings turn arrives before Codex publishes readiness.
  */
 export const FAKES: Record<string, string> = {
 	claude: `
@@ -164,8 +163,11 @@ if (process.env.FAKE_QUOTED && argv.includes("--resume")) {
 }
 // The limit hits the findings turn, after the review turn passed.
 if (fake("FAKE_LIMITED") && argv.includes("--resume")) {
-	// A read of the FIFO blocks until Codex's thread is open, with nothing to poll.
-	if (process.env.FAKE_HANG_CODEX) fs.readFileSync(process.env.FAKE_HANG_CODEX);
+	const ready = process.env.FAKE_HANG_CODEX;
+	if (ready) {
+		if (process.env.FAKE_HANG) fs.writeFileSync(ready + ".waiting", "");
+		fs.readFileSync(ready);
+	}
 	if (fake("FAKE_LIMITED") !== "unknown") {
 		console.log(JSON.stringify({ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: 1900000000 } }));
 	}
@@ -223,18 +225,20 @@ const model = argv.includes("--model") ? argv[argv.indexOf("--model") + 1] : arg
 const only = process.env.FAKE_FAILS?.split(",");
 const fake = (name) => (!only || only.includes("codex") || only.includes(model) ? process.env[name] : undefined);
 if (argv[0] === "login") process.exit(fake("FAKE_LOGGED_OUT") && !process.env.CODEX_ACCESS_TOKEN ? 1 : 0);
-// FAKE_HANG hangs the first turn until it is stopped, writing its pid there, and lets later turns run.
-if (process.env.FAKE_HANG && !fs.existsSync(process.env.FAKE_HANG)) {
-	// It takes a while to exit when asked to, as a CLI saving its session does.
-	process.on("SIGTERM", () => setTimeout(() => process.exit(143), 300));
-	fs.writeFileSync(process.env.FAKE_HANG, String(process.pid));
-	setInterval(() => {}, 1000);
-	return;
-}
 const event = (value) => console.log(JSON.stringify(value));
-if (process.env.FAKE_HANG_CODEX) {
-	event({ type: "thread.started", thread_id: "thread-1" });
-	fs.writeFileSync(process.env.FAKE_HANG_CODEX, "");
+const pid = process.env.FAKE_HANG;
+const ready = process.env.FAKE_HANG_CODEX;
+if (pid ? !fs.existsSync(pid) : ready) {
+	if (pid) {
+		if (ready) fs.readFileSync(ready + ".waiting");
+		// It takes a while to exit when asked to, as a CLI saving its session does.
+		process.on("SIGTERM", () => setTimeout(() => process.exit(143), 300));
+		fs.writeFileSync(pid, String(process.pid));
+	}
+	if (ready) {
+		event({ type: "thread.started", thread_id: "thread-1" });
+		fs.writeFileSync(ready, "");
+	}
 	setInterval(() => {}, 1000);
 	return;
 }
@@ -554,6 +558,7 @@ export function setup(
 		"FAKE_FAILS",
 		"FAKE_QUOTED",
 		"FAKE_HANG",
+		"FAKE_HANG_CODEX",
 		"FAKE_DISPOSITION",
 		"FAKE_RISK",
 		"FAKE_CLASSIFY",
