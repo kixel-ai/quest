@@ -1964,12 +1964,12 @@ post replaces an earlier one of the same job. With `--report <dir>`, the directo
 it also posts each test of every `junit.xml`, its status `failed`, `flaky`
 (failed, then passed on retry), `passed`, or `skipped`, a test reported twice
 keeping its worst, with its failure message cut to 16 KiB, and each benchmark
-point of every `metrics.json` measured at `GITHUB_SHA`. A benchmark measure two
-reports both give fails the post. A run too large for one post goes in several.
+point of every `metrics.json` measured at `GITHUB_SHA`, a measure sampled twice
+keeping its later point. A run too large for one post goes in several.
 
 It authenticates with the host's ingest token in `QUEST_INGEST_TOKEN` when
 set, as on a self-hosted queue runner, else with the job's OIDC token for the
-audience `kixel.quest`, which Kixel Quest takes only for that run attempt. It
+audience `kixel.quest/ci`, which Kixel Quest takes only for that run attempt. It
 checks everything before sending anything and exits 1 when a report cannot be
 read or the server refuses a post, so a workflow that must not fail for it
 runs it with `continue-on-error`:
@@ -1983,9 +1983,13 @@ runs it with `continue-on-error`:
   continue-on-error: true
   env:
     QUEST_INGEST_URL: https://kixel.quest
-    STATUS: ${{ steps.run.outcome }}
+    STATUS: ${{ job.status }}
     STARTED: ${{ steps.start.outputs.at }}
-  run: quest ci post --job nightly --status "$STATUS" --started-at "$STARTED" --report "$RUNNER_TEMP/quest-report"
+  run: |
+    args=(--job nightly --status "$STATUS" --started-at "$STARTED")
+    # quest run writes no reports when it stops before running anything.
+    if [ -d "$RUNNER_TEMP/quest-report" ]; then args+=(--report "$RUNNER_TEMP/quest-report"); fi
+    quest ci post "${args[@]}"
 ```
 
 ### Shared GitHub Actions

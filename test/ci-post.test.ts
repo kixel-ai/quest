@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 
 import { expect, test } from "bun:test";
 
-import { CI_MESSAGE_LIMIT, type CiUpload, parseCi } from "@kixel-ai/quest-core/core";
+import { CI_MESSAGE_LIMIT, CI_NAME_LIMIT, type CiUpload, parseCi, readJunit } from "@kixel-ai/quest-core/core";
 
 import { type CiPostOptions, batches, ciPost, readReports } from "../packages/cli/src/ci-post";
 import { tempDir } from "./fixture";
@@ -106,7 +106,7 @@ test("posts a run's tests and benchmark points, checked as the server checks the
 		"posted kixel-ai/quest run 123456789 attempt 2 job windows-X64 (failure): 6 tests and 2 benchmark points",
 	);
 	expect(fake.tokenRequests).toEqual([
-		"https://token.actions.example/?x=1&audience=kixel.quest bearer request-token",
+		"https://token.actions.example/?x=1&audience=kixel.quest%2Fci bearer request-token",
 	]);
 	expect(fake.posts).toHaveLength(1);
 	const { auth, body } = fake.posts[0]!;
@@ -190,11 +190,47 @@ test("fails before posting without a credential, outside a job, or on a report i
 		"a: its root is report, not testsuites or testsuite",
 	);
 	await expect(post(token, { report: reports({ "a/b/c/junit.xml": JUNIT }) })).rejects.toThrow(/not a report path/);
-	await expect(
-		post(token, { report: reports({ "a/metrics.json": METRICS, "b/metrics.json": METRICS }) }),
-	).rejects.toThrow("b: parse latency is also in a/metrics.json; a run keeps one");
 	await expect(post(token, { report: join(tempDir(), "missing") })).rejects.toThrow(/ENOENT/);
 	expect(fake.posts).toEqual([]);
+});
+
+test("a benchmark measure sampled twice, in one file or two, keeps its later point", () => {
+	const twice = (value: number) => ({ metrics: { parse: { latency: { value } } } });
+	const metrics = (...values: number[]) => JSON.stringify({ units: { latency: "ns" }, samples: values.map(twice) });
+	const value = (files: Record<string, string>) => readReports(reports(files), HEAD).benchmarks.map((b) => b.value);
+	expect(value({ "a/metrics.json": metrics(1, 2) })).toEqual([2]);
+	expect(value({ "a/metrics.json": metrics(1), "b/metrics.json": metrics(3) })).toEqual([3]);
+});
+
+test("a name past the limit keeps its start and a hash of the whole, within the UTF-16 limit", () => {
+	const long = (tail: string) => `${"\u{1F600}".repeat(600)}${tail}`;
+	const { tests } = readJunit(
+		`<testsuite name="s"><testcase name="${long("a")}"/><testcase name="${long("b")}"/><testcase name="short"/></testsuite>`,
+		"t",
+		"",
+	);
+	const names = tests.map((t) => t.test);
+	expect(new Set(names).size).toBe(3);
+	expect(names).toContain("short");
+	for (const name of names.filter((n) => n !== "short")) {
+		expect(name.length).toBeLessThanOrEqual(CI_NAME_LIMIT);
+		expect(name).toMatch(/^(\u{1F600})+#[0-9a-f]{16}$/u);
+	}
+	const run = {
+		repository: "kixel-ai/quest",
+		runId: 1,
+		attempt: 1,
+		workflow: "w",
+		job: "j",
+		event: "push",
+		branch: "main",
+		commit: HEAD,
+		number: null,
+		status: "success",
+		startedAt: "2030-03-04T12:20:00.000Z",
+		endedAt: "2030-03-04T12:20:00.000Z",
+	};
+	expect(parseCi({ run, tests, benchmarks: [] }).tests).toEqual(tests);
 });
 
 test("a refused post fails with the server's reason", async () => {

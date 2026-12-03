@@ -5,6 +5,7 @@ import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join, sep } from "node:path";
 
 import {
+	CI_AUDIENCE,
 	CI_BENCHMARK_LIMIT,
 	CI_TEST_LIMIT,
 	type CiBenchmark,
@@ -78,14 +79,14 @@ export function actionsRun(env: NodeJS.ProcessEnv, options: CiPostOptions, ended
 
 /**
  * The tests and the benchmark points measured at `head` in a `quest run --report` directory: each `<task>/` and, for a
- * Cargo task, `<task>/<crate>/` holding a `junit.xml`, a `metrics.json`, or both. Fails on a report it cannot read,
- * one at the root, or a benchmark measure two reports both give.
+ * Cargo task, `<task>/<crate>/` holding a `junit.xml`, a `metrics.json`, or both. Fails on a report it cannot read
+ * or one at the root.
  */
 export function readReports(dir: string, head: string): { tests: CiTest[]; benchmarks: CiBenchmark[] } {
 	if (!statSync(dir).isDirectory()) throw new Error(`--report ${dir} is not a directory`);
 	const names = readdirSync(dir, { recursive: true, encoding: "utf8" }).map((name) => name.split(sep).join("/"));
 	const tests: CiTest[] = [];
-	const benchmarks = new Map<string, CiBenchmark & { from: string }>();
+	const benchmarks = new Map<string, CiBenchmark>();
 	const text = (name: string): string => {
 		const read = decode(readFileSync(join(dir, name)));
 		if (read === null) throw new Error(`${name} is not UTF-8`);
@@ -94,22 +95,21 @@ export function readReports(dir: string, head: string): { tests: CiTest[]; bench
 	for (const report of reportDirs(names, "")) {
 		if (report.dir === "") throw new Error(`${dir} holds a report at its root, which names no task`);
 		try {
-			if (report.junit !== null) tests.push(...readJunit(text(report.junit), report.task, report.crate).tests);
+			// One at a time: a large report's tests would pass the engine's argument limit spread into one call.
+			if (report.junit !== null)
+				for (const test of readJunit(text(report.junit), report.task, report.crate).tests) tests.push(test);
 			if (report.metrics !== null)
 				for (const { commit, ...point } of readMetrics(text(report.metrics), head)) {
 					// Another commit's sample, such as a paired comparison's base, describes that commit, not this run.
 					if (commit !== head) continue;
-					const key = JSON.stringify([point.benchmark, point.measure, point.unit]);
-					const had = benchmarks.get(key);
-					if (had !== undefined)
-						throw new Error(`${point.benchmark} ${point.measure} is also in ${had.from}; a run keeps one`);
-					benchmarks.set(key, { ...point, from: report.metrics });
+					// A measure sampled twice, in one file or two, keeps the later point, as the Worker kept it.
+					benchmarks.set(JSON.stringify([point.benchmark, point.measure, point.unit]), point);
 				}
 		} catch (error) {
 			throw new Error(`${report.dir}: ${(error as Error).message}`, { cause: error });
 		}
 	}
-	return { tests, benchmarks: [...benchmarks.values()].map(({ from: _, ...point }) => point) };
+	return { tests, benchmarks: [...benchmarks.values()] };
 }
 
 /** The bytes a post leaves for its run and brackets beyond its tests and benchmarks. */
@@ -153,7 +153,7 @@ async function credential(deps: CiPostDependencies): Promise<{ url: string; toke
 				"which a job with `permissions: id-token: write` holds",
 		);
 	const url = serverUrl(deps.env);
-	return { url, token: await actionsToken(request, deps.fetch) };
+	return { url, token: await actionsToken(request, CI_AUDIENCE, deps.fetch) };
 }
 
 /** Post the job and its reports, returning a line saying what landed. */
@@ -177,7 +177,7 @@ export async function ciPost(options: CiPostOptions, deps: CiPostDependencies): 
 			try {
 				why = String((JSON.parse(body) as { error?: unknown }).error ?? body);
 			} catch {}
-			throw new Error(`${url}${INGEST.ci.path} answered ${response.status}: ${why}`);
+			throw new Error(`${url}${INGEST.ci.path} answered ${response.status}: ${why.slice(0, 500)}`);
 		}
 	}
 	const many = posts.length === 1 ? "" : ` in ${posts.length} posts`;

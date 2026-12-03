@@ -1943,9 +1943,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"same job. With --report, it also posts each test of every junit.xml, and each benchmark point of every " +
 				"metrics.json measured at GITHUB_SHA, in the directory quest run --report wrote: a test reported twice " +
 				"keeps its worst status (failed, flaky, passed, skipped), a failure's message is cut to 16 KiB, and a " +
-				"benchmark measure two reports both give fails the post.\n\n" +
+				"benchmark measure sampled twice keeps its later point.\n\n" +
 				`It authenticates with the host's ingest token in ${INGEST_TOKEN} when set, else with the job's OIDC ` +
-				"token for the audience kixel.quest, which a job with permissions: id-token: write holds. A run too " +
+				"token for the audience kixel.quest/ci, which a job with permissions: id-token: write holds. A run too " +
 				"large for one post goes in several, each naming the run. It checks everything before sending anything, " +
 				"and exits 1 when a report cannot be read or the server refuses a post; a workflow that must not fail " +
 				"for it runs it with continue-on-error.",

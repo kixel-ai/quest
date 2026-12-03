@@ -605,7 +605,7 @@ function resultRows(
 					runId,
 					attempt: number,
 					workflow: "metrics",
-					// The Worker kept a whole attempt's results together, its jobs' merged.
+					// The Worker kept a whole attempt's results together, its jobs' merged; one its jobs posted live goes.
 					job: "",
 					event: "push",
 					branch,
@@ -1054,6 +1054,14 @@ export async function backfill(source: Source, sink: Sink, now = Date.now()): Pr
 		}
 	}
 	await finish();
+	// A run attempt its jobs posted live keeps only their rows: the Worker's copy of the same reports, imported as a whole
+	// attempt (job ''), would count each test and benchmark point twice.
+	for (const table of ["ci_runs", "junit_results", "benchmarks"])
+		await sink.remove(
+			table,
+			`${IMPORTED} AND (repository, run_id, attempt) IN ` +
+				`(SELECT repository, run_id, attempt FROM ci_runs WHERE NOT (${IMPORTED}))`,
+		);
 	// Breakages resolve names last, once both logs named every repository. Every pass replays the whole posts log, so its
 	// merged set replaces every breakage an earlier pass imported: stamped with this pass's time, it outranks them while
 	// every live row still outranks it, and once it is written the earlier passes' rows go, such as copies an incident

@@ -174,24 +174,6 @@ jobs:
           args=(--tier "$TIER" --os "$OS" --no-cache --report "$RUNNER_TEMP/quest-report")
           if [ -n "$BASE" ]; then args+=(--base "$BASE"); else args+=(--all); fi
           quest run "${args[@]}"
-      # Each job posts under its platform as the job, so a run calling this
-      # workflow once per platform keeps each job's results apart, even when a
-      # task failed or the job was cancelled. quest run leaves out and fails on any report it would refuse;
-      # the rest post. Kixel Quest being down or refusing the post fails only
-      # this step, never the job.
-      - name: Post the results
-        if: ${{ always() && steps.run.outcome != 'skipped' }}
-        continue-on-error: true
-        working-directory: repo
-        env:
-          QUEST_INGEST_URL: ${{ inputs.ingest-url }}
-          STATUS: ${{ steps.run.outcome }}
-          STARTED: ${{ steps.start.outputs.at }}
-          JOB: ${{ matrix.os }}-${{ runner.arch }}
-        run: |
-          args=(--status "$STATUS" --started-at "$STARTED" --job "$JOB")
-          if [ -d "$RUNNER_TEMP/quest-report" ]; then args+=(--report "$RUNNER_TEMP/quest-report"); fi
-          quest ci post "${args[@]}"
       # The legacy Worker reads the same reports from this artifact until it
       # retires. A run whose tasks declare none uploads nothing.
       - name: Upload the reports
@@ -201,3 +183,23 @@ jobs:
           name: kixel-metrics-${{ matrix.os }}-${{ runner.arch }}
           path: ${{ runner.temp }}/quest-report
           if-no-files-found: ignore
+      # Each job posts under its platform as the job, so a run calling this
+      # workflow once per platform keeps each job's results apart, even when a
+      # task failed or the job was cancelled. It posts last, with the job's
+      # status so far, so a failed upload is a failed job here too. quest run
+      # leaves out and fails on any report it would refuse; the rest post.
+      # Kixel Quest being down or refusing the post fails only this step, never
+      # the job.
+      - name: Post the results
+        if: ${{ always() && steps.run.outcome != 'skipped' }}
+        continue-on-error: true
+        working-directory: repo
+        env:
+          QUEST_INGEST_URL: ${{ inputs.ingest-url }}
+          STATUS: ${{ job.status }}
+          STARTED: ${{ steps.start.outputs.at }}
+          JOB: ${{ matrix.os }}-${{ runner.arch }}
+        run: |
+          args=(--status "$STATUS" --started-at "$STARTED" --job "$JOB")
+          if [ -d "$RUNNER_TEMP/quest-report" ]; then args+=(--report "$RUNNER_TEMP/quest-report"); fi
+          quest ci post "${args[@]}"

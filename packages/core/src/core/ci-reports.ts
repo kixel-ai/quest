@@ -128,10 +128,26 @@ const FLAKY = new Set(["flakyFailure", "flakyError"]);
 /** How bad a status is, so a test reported twice keeps its worst. */
 export const TEST_RANK: Record<TestStatus, number> = { skipped: 0, passed: 1, flaky: 2, failed: 3 };
 
-/** A name cut to what a CI post keeps, its control characters spaces. */
+/** FNV-1a's 64-bit hash of `value`'s UTF-16 code units, as 16 hex digits. */
+function fnv(value: string): string {
+	let hash = 0xcbf29ce484222325n;
+	for (let i = 0; i < value.length; i++)
+		hash = ((hash ^ BigInt(value.charCodeAt(i))) * 0x100000001b3n) & 0xffffffffffffffffn;
+	return hash.toString(16).padStart(16, "0");
+}
+
+/**
+ * A name cut to the UTF-16 code units a CI post keeps, its control characters spaces. A longer one keeps its start and
+ * a hash of the whole, so two names that differ only past the cut stay two tests.
+ */
 const cut = (value: string): string => {
-	const chars = [...value.replace(/\p{Cc}/gu, " ")];
-	return chars.length <= CI_NAME_LIMIT ? chars.join("") : chars.slice(0, CI_NAME_LIMIT).join("");
+	const name = value.replace(/\p{Cc}/gu, " ");
+	if (name.length <= CI_NAME_LIMIT) return name;
+	const hash = `#${fnv(name)}`;
+	let end = CI_NAME_LIMIT - hash.length;
+	// Never split a surrogate pair.
+	if (/[\uD800-\uDBFF]/.test(name[end - 1]!)) end--;
+	return name.slice(0, end) + hash;
 };
 
 /** One testcase that failed or flaked, as the report named it, before repeats merged. */

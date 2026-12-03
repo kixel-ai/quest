@@ -7,7 +7,7 @@ import { createHash } from "node:crypto";
 
 import { afterAll, beforeAll, expect, test } from "bun:test";
 
-import { INGEST, OIDC_AUDIENCE } from "@kixel-ai/quest-core/core";
+import { CI_AUDIENCE, INGEST, OIDC_AUDIENCE } from "@kixel-ai/quest-core/core";
 
 import { ingestTokens, tokenDigests } from "../src/auth";
 import { type Connection, exec, insert, rows } from "../src/clickhouse";
@@ -445,7 +445,7 @@ async function jwt(claims: Record<string, unknown>, signer: CryptoKey = key.priv
 	const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
 	const signed = `${encode({ alg: "RS256", kid })}.${encode({
 		iss: ISSUER,
-		aud: OIDC_AUDIENCE,
+		aud: CI_AUDIENCE,
 		exp: NOW / 1000 + 300,
 		nbf: NOW / 1000 - 10,
 		repository: "Kixel-AI/Quest",
@@ -525,6 +525,8 @@ test("an OIDC token posts only its own run, from an allowed owner, to /ingest/ci
 	expect(await refused(await jwt({ exp: NOW / 1000 - 120 }), 401)).toMatch(/expired/);
 	expect(await refused(await jwt({ nbf: NOW / 1000 + 120 }), 401)).toMatch(/not valid yet/);
 	expect(await refused(await jwt({ aud: "elsewhere" }), 401)).toMatch(/audience/);
+	// The cache's audience: a token a CI collector receives never writes the cache, nor the reverse.
+	expect(await refused(await jwt({ aud: OIDC_AUDIENCE }), 401)).toMatch(/audience/);
 	expect(await refused(await jwt({ iss: "https://example.com" }), 401)).toMatch(/not issued/);
 	expect(await refused(await jwt({ run_id: 5 }), 401)).toMatch(/lacks/);
 	const other = (await crypto.subtle.generateKey(

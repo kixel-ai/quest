@@ -708,11 +708,31 @@ test("replay follows the Worker's log order, merges, links, and takes back lost 
 
 	// GitHub loses the run after the first import: the second takes it and its results back.
 	repo("run-gone", { id: 30, attempt: null }, { metrics: true });
+	// A job of run 31 posts live, so the second import drops the whole-attempt row it imported.
+	const live = clickhouseSink(db);
+	await live.insert("ci_runs", [
+		{
+			repository: "kixel-ai/rind",
+			run_id: 31,
+			attempt: 1,
+			workflow: "CI",
+			job: "macos",
+			event: "push",
+			branch: "main",
+			commit: sha(31),
+			number: null,
+			status: "success",
+			started_at: iso(T0),
+			ended_at: iso(T0),
+			host: "github-actions",
+		},
+	]);
+	await live.flush();
 	const run2 = clickhouseSink(db);
 	const second = await imported(memory(objects), run2);
 	await run2.flush();
 	expect(second.removed).toEqual({ breakages: 1, ci_runs: 1, junit_results: 1, benchmarks: 1 });
-	expect(await select("SELECT run_id FROM ci_runs FINAL")).toEqual([{ run_id: 31 }]);
+	expect(await select("SELECT run_id, job FROM ci_runs FINAL")).toEqual([{ run_id: 31, job: "macos" }]);
 	expect(await select("SELECT count() AS n FROM benchmarks FINAL")).toEqual([{ n: 0 }]);
 });
 

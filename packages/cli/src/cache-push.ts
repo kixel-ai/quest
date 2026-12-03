@@ -10,6 +10,8 @@ import { basename, join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { createZstdCompress } from "node:zlib";
 
+import { OIDC_AUDIENCE } from "@kixel-ai/quest-core/core";
+
 import { actionsToken, noTokenRequest, tokenRequest } from "./actions-token";
 import { git } from "./git";
 import { NIX_CACHE, rootManifest } from "./run";
@@ -257,7 +259,7 @@ class Token {
 	/** The job's token source, failing before anything is built when the job cannot ask GitHub for one. */
 	static async open(io: PushIO): Promise<Token> {
 		const request = tokenRequest(io.env);
-		if (request === null) throw new Error(noTokenRequest("quest cache push"));
+		if (request === null) throw new Error(noTokenRequest("quest cache push", OIDC_AUDIENCE));
 		const token = new Token(io, request);
 		await token.get();
 		return token;
@@ -266,7 +268,7 @@ class Token {
 	async get(): Promise<string> {
 		// A minute's margin, so a token never expires between this and the Worker's check.
 		if (this.value !== null && this.expires - this.io.now() > 60_000) return this.value;
-		const value = await actionsToken(this.request, this.io.fetch);
+		const value = await actionsToken(this.request, OIDC_AUDIENCE, this.io.fetch);
 		// Read only to pick the cache and when to ask again; Kixel Quest verifies the token.
 		const claims = JSON.parse(Buffer.from(value.split(".")[1] ?? "", "base64url").toString("utf8")) as Record<
 			string,
