@@ -2534,7 +2534,8 @@ that set a failing status checks that GitHub lists no `quest review` status of
 its diff (matched by its target URL) set after it, by GitHub's ascending status
 ids, and never overturns a newer one: one found before a send fails it unsent,
 keeping its outcomes. GitHub's listing can lag a write, so a read that does not
-yet list the run's own status counts as no newer one. A passing run sets
+yet list the run's own status is not itself a newer one; only a listed status
+with a higher id is. A passing run sets
 success once stored only while GitHub lists no `quest review` status on the head
 for any diff set after its failing one, checking again before GitHub is asked
 again after a rate limit. Otherwise it leaves the status as it is, prints `;
