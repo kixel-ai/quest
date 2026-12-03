@@ -127,7 +127,7 @@ test("every page, panel and asset verifies the Access application before serving
 	forged[2] = (forged[2]![0] === "A" ? "B" : "A") + forged[2]!.slice(1);
 	expect((await get("/", forged.join("."))).status).toBe(401);
 	for (const [path, page] of Object.entries(pages)) {
-		const response = await get(path);
+		const response = await get(path === "/" ? "/?pr=1" : path);
 		expect(response.status).toBe(200);
 		expect(response.headers.get("cache-control")).toContain("no-store");
 		const html = await response.text();
@@ -154,6 +154,7 @@ test("every page, panel and asset verifies the Access application before serving
 	).toBe(401);
 	expect((await get("/api/ui/toString")).status).toBe(404);
 	expect((await get("/api/ui/pulse?days=400")).status).toBe(400);
+	expect((await get("/api/ui/prBenchmark?pr=1%20OR%201")).status).toBe(400);
 });
 
 test("the read-only panel catalogue handles an empty store", async () => {
@@ -259,6 +260,19 @@ test("panels agree with a seeded cross-repository fix, a partial review, and que
 	]);
 	await refresh(db);
 	const filter = "?repo=kixel-ai%2Fquest&days=1";
+	const measured = (await data("prBenchmark", filter + "&pr=1")).rows;
+	expect(measured).toHaveLength(1);
+	expect(measured[0]).toMatchObject({
+		number: 1,
+		risk_tier: "medium",
+		risk_reason: "touches the CLI",
+		sessions: 2,
+		sessions_without_turns: 2,
+	});
+	const reviews = (await data("prReviews", filter + "&pr=1")).rows;
+	expect(reviews).toHaveLength(1);
+	expect(reviews[0]).toMatchObject({ number: 1, seat: "shadow", model: "gpt", score: 8, findings: 1 });
+	expect((await data("prReviews", filter + "&pr=3")).rows).toEqual([]);
 	expect((await data("pulse", filter)).rows[0]).toMatchObject({
 		merged_prs: 1,
 		spend_usd: 5,

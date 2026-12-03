@@ -4,8 +4,8 @@
 
 Software development in moq-dev's and Kixel's repositories is run as a
 benchmark with several axes. Every change records its risk tier, what it
-cost (tokens, compute, and time split into working and blocked on CI,
-GitHub, git, or a person), who wrote and reviewed it, and what it later
+cost (tokens, observed CPU, active turn time, tool-timed waits, and unknown
+time), who wrote and reviewed it, and what it later
 broke. The tier, set from the change itself, scales its guardrails: review
 depth and human approval, never CI. The maintainer
 steers from a report of all of it without reading code, and adds or removes
@@ -59,9 +59,9 @@ maintainer's typed messages since 2026-10-01):
   puts private cost in public repositories; rebuilding from each host's
   transcripts on demand, which is slow and lost when transcripts are
   pruned).
-- How is time classified? ✅ Exact where a tool already times the wait, a
-  cheap model for the rest of the transcript (rejected: the model alone;
-  tool timings alone).
+- How is time measured? ✅ Measure active turns and tool-timed waits, and
+  report the remaining time as unknown (rejected: restore the model-based
+  time split). [Maintainer decision, 2026-12-03](https://github.com/kixel-ai/quest/pull/1350#issuecomment-7386013435)
 - Who sets the risk tier? ✅ The diff (user: "effort is for writing the
   code, and risk is for merging it"). Size keeps routing the writer.
   Rejected: set at planning and re-judged from the diff; a separate score
@@ -147,29 +147,28 @@ risk with a reason, two reviewers, and no seven-day escape. It attributed no
 sessions to the PR here. Run the full comparison with usage exports from the
 host that recorded its sessions. [Candidate PR](https://github.com/kixel-ai/quest/pull/850)
 
-The plan's time split needs a decision. The Worker move removed model-based
-classification and kept deterministic waits. New records send `split: null`,
-and `quest usage` leaves `splits` empty. It reports timed waits for local
-sessions and marks remote waits unknown. Session start and end alone cannot
-distinguish working time from idle time, and the remaining timers have no
-separate git and GitHub wait categories.
-See [the Worker move](https://github.com/kixel-ai/quest/pull/1057).
+The [Worker move](https://github.com/kixel-ai/quest/pull/1057) removed the
+model-based split. Reports now use recorded turn boundaries and tool-timed
+waits. Missing boundaries leave time unknown. Overlapping waits count once
+in the combined total. `quest wait` measures time waiting for PR or queue
+activity. Shell command duration alone cannot distinguish time blocked by
+git or GitHub from time doing work.
+
+The comparison uses the PR's lifetime cost and measurements on `/routing`,
+the PR measurements on `/`, its review rounds and culprits on `/quality`,
+and the corresponding `quest query` views. Apply the repository and PR
+filters on each page. Use `quest usage` locally on each recording host
+with a window covering the complete PR, since its SSH session export
+includes token counts and leaves transcript timing and wait logs unavailable.
 
 ## Waiting
 
-- Maintainer: Which time measurements should the benchmark compare after the
-  model-based split was removed?
-  - Measure active turns and tool-timed waits (Recommended) - use the same
-    measured intervals on the server and in `quest usage`. Count overlapping
-    waits once in totals and report unmeasured time as unknown. Add explicit
-    git and GitHub timing where the tools can distinguish blocking from work.
-  - Restore the model-based split - keep deterministic waits and classify the
-    remaining transcript time on the host. This adds model spend and estimated
-    categories to the benchmark.
 - Host configuration: Finish the [visibility cutover](/quest/m0/visibility/README.md)
   and [historical backfill](/quest/m0/visibility/r2-backfill.md). Then compare the
   dashboard and `quest query` with `quest usage` for one mature PR whose
   first-session records are available, starting with the candidate above.
+  Historical R2 records have timed waits and may have CPU samples. Turn
+  timings require records rebuilt and resent from their retained transcripts.
 
 ## Scheduled
 

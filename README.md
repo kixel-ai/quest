@@ -2876,8 +2876,10 @@ Sessions on no PR here, from any
 repository or agent token-max reads, total on an `Unattributed` line. `--pr` and
 `--quest` narrow the report to one PR or one quest's branch, and `--json`
 prints it as one object. Without `token-max` on `PATH`, it says how to install
-it and reports the PRs' records alone. Each PR's `waits:` line sums its
-sessions' waits by kind, with each shared session apportioned across its PRs.
+it and reports the PRs' records alone. Each PR with sessions reports tokens,
+observed CPU, active turn time, timed waits, and the unknown remainder. It
+apportions each shared session across its PRs and flags sessions without
+turn or wait measurements. Wait totals by kind can overlap.
 A `Decisions asked` rollup reads the [decisions](#session-records) this host's reported sessions put to a
 person in the window, grouped by `rulesVersion`, category, role, harness, model, effort, and writer arm: how
 many were asked and on how many PRs, how many of those answered against a recommendation agreed with it, with
@@ -2947,7 +2949,14 @@ latest upload, since one sender sends a session's uploads in order. The type is
   overlap, as parallel gates do. `null` means they could not be read, as for a
   session on another host in `quest usage --ssh`, or one whose transcript has
   lines token-max could not read either. Like token costs, waits count only
-  those that ended since the window's start.
+  those that ended since the window's start. A wait crossing the window's
+  start counts from that instant.
+- `turns` lists intervals with a recorded start and end, from Codex task
+  events or Claude Code prompts and completed stop hooks. `quest usage`
+  and ClickHouse measure active time within those intervals, excluding
+  timed waits. Both count overlapping waits once in the total and report
+  time outside measured turns and waits as unknown. The legacy `/records`
+  endpoint still receives records without the `turns` field.
 - `gated` lists each outermost `quest gate` run: its `command`, when it
   asked to start, when it was `admitted` (null when it ended queued), when it
   ended, and the CPU milliseconds its command used, read from its systemd
@@ -3214,6 +3223,8 @@ repository's latest quest tree), `v_claims` (each quest's live claim),
 `v_milestones` and `v_burndown`, `v_open_prs`, `v_landed` (PRs merged on
 GitHub or landed by the trusted merge queue),
 `v_pr_cost` (spend by role plus the spend of later `## Caused by` fixes),
+`v_pr_benchmark` (tokens, observed CPU, measured and unknown time, and risk
+for the current PR head), `v_pr_review_rounds` (individual reviewer rounds),
 `v_model_cells` (cost, review rounds, first-round findings, and 7-day
 escaped-bug rate by size, role, model, and effort), `v_escaped_bugs`,
 `v_host_health`, `v_sessions`, `v_priced_sessions` (sessions with whether

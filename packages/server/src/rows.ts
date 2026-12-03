@@ -14,6 +14,7 @@ import type {
 	ReviewUpload,
 	SessionRecord,
 } from "@kixel-ai/quest-core/core";
+import { sessionTiming } from "@kixel-ai/quest-core/core";
 
 import type { Sender } from "./auth";
 
@@ -55,6 +56,7 @@ const seat = ({ harness, model, effort }: { harness: string; model: string; effo
 });
 
 function session(r: SessionRecord, host: string): Record<string, unknown> {
+	const timing = sessionTiming(r);
 	const total = (pick: (m: SessionRecord["models"][number]) => number, field: string) =>
 		u64(
 			r.models.reduce((sum, m) => sum + u64(pick(m), field), 0),
@@ -98,6 +100,13 @@ function session(r: SessionRecord, host: string): Record<string, unknown> {
 			end: instant(w.end, "a wait's end"),
 			until: w.until,
 		})),
+		timing: {
+			active_ms: timing.active,
+			wait_ms: timing.waiting,
+			unknown_ms: timing.unknown,
+			cpu_ms: timing.cpu,
+			waits_by_kind_ms: timing.byKind,
+		},
 		host,
 		raw: JSON.stringify(r),
 	};

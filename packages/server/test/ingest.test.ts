@@ -202,6 +202,65 @@ test("records land as sessions and breakages under the token's host, and a retry
 	]);
 });
 
+test("per-PR query shares session measurements and keeps historical time unknown", async () => {
+	const at = (ms: number) => iso(NOW + ms);
+	const interval = (start: number, end: number) => ({ start: at(start), end: at(end) });
+	const newer = record({
+		session: "benchmark",
+		repository: "acme/benchmark",
+		pulls: [41, 42],
+		...interval(0, 10_000),
+		turns: [interval(1000, 7000), interval(6000, 8000)],
+		waits: [
+			{ kind: "gate-run", ...interval(2000, 4000), until: null },
+			{ kind: "pull", ...interval(3500, 6000), until: "checks:passed" },
+			{ kind: "person", ...interval(8500, 9000), until: null },
+		],
+		gated: [{ command: "just check", ...interval(1900, 4000), admitted: at(2000), cpu: 3000 }],
+		shell: [
+			{ calls: [{ command: "git status", ...interval(6500, 6501) }], cpu: 13, shared: true },
+			{ calls: [{ command: "rg", ...interval(6600, 6603) }], cpu: 2, shared: false },
+		],
+	});
+	const historical = record({
+		session: "benchmark-old",
+		repository: "acme/benchmark",
+		pulls: [42],
+		...interval(0, 100),
+		waits: null,
+	});
+	expect(await postTwice(INGEST.records.path, { records: [newer, historical], breakages: [] })).toEqual({
+		rows: { sessions: 2 },
+	});
+	const result = await select(`SELECT number, input_tokens, active_ms, wait_ms, unknown_ms, observed_cpu_ms,
+		sessions_without_turns, sessions_without_waits, waits_by_kind_ms
+		FROM v_pr_benchmark WHERE repository = 'acme/benchmark' ORDER BY number`);
+	expect(result).toEqual([
+		{
+			number: 41,
+			input_tokens: 5.5,
+			active_ms: 1500,
+			wait_ms: 2250,
+			unknown_ms: 1250,
+			observed_cpu_ms: 1501,
+			sessions_without_turns: 0,
+			sessions_without_waits: 0,
+			waits_by_kind_ms: { "gate-run": 1000, pull: 1250, person: 250 },
+		},
+		{
+			number: 42,
+			input_tokens: 16.5,
+			active_ms: 1500,
+			wait_ms: 2250,
+			unknown_ms: 1350,
+			observed_cpu_ms: 1501,
+			sessions_without_turns: 1,
+			sessions_without_waits: 1,
+			waits_by_kind_ms: { "gate-run": 1000, pull: 1250, person: 250 },
+		},
+	]);
+});
+
 test("reviews land as runs, rounds, findings, notes, and outcomes", async () => {
 	const finding = (title: string, severity = "high") => ({
 		path: "src/a.ts",

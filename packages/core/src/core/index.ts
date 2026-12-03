@@ -168,6 +168,7 @@ export {
 	type Role,
 	type RoutedModel,
 	type Routing,
+	type SessionInterval,
 	type SessionRecord,
 	type SessionWait,
 	type ShellCall,
@@ -181,6 +182,7 @@ export {
 	type WaitKind,
 	parseHeartbeat,
 	parseRecord,
+	sessionTiming,
 	parseRouting,
 	parseUpload,
 } from "./record";

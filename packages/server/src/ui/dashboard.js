@@ -241,7 +241,7 @@ async function load(section) {
 	const id = section.dataset.panel;
 	const url = new URL("/api/ui/" + id, location.origin);
 	const filters = new URLSearchParams(location.search);
-	for (const key of ["repo", "days", "state", "dimension", "milestone"]) {
+	for (const key of ["repo", "days", "state", "dimension", "milestone", "pr"]) {
 		const value = filters.get(key);
 		if (value !== null) url.searchParams.set(key, value);
 	}

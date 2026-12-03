@@ -181,11 +181,15 @@ export function buildRecords(input: RecordInput): Map<Session, SessionRecord> {
 			}));
 		const logged = waits.get(s) ?? [];
 		const timed: SessionWait[] | null =
-			local === null
+			local === null && logged.length === 0
 				? null
-				: [...logged.flatMap(timedWaits).filter((w) => Date.parse(w.end) >= input.since), ...person].sort(
-						(a, b) => a.start.localeCompare(b.start),
-					);
+				: [...logged.flatMap(timedWaits), ...person]
+						.filter((w) => Date.parse(w.end) >= input.since)
+						.map((w) => ({ ...w, start: iso(Math.max(Date.parse(w.start), input.since)) }))
+						.sort((a, b) => a.start.localeCompare(b.start));
+		const turns = local?.turns
+			.filter((t) => t.end > input.since)
+			.map((t) => ({ start: iso(Math.max(t.start, input.since)), end: iso(t.end) }));
 		const gated: GatedRun[] = logged.flatMap((w) =>
 			w.kind === "gate"
 				? [{ command: w.command, start: w.start, admitted: w.admitted, end: w.end, cpu: w.cpu }]
@@ -215,6 +219,7 @@ export function buildRecords(input: RecordInput): Map<Session, SessionRecord> {
 			start: iso(s.start),
 			end: iso(s.end),
 			waits: timed,
+			...(turns?.length ? { turns } : {}),
 			gated: s.host === null ? gated : null,
 			shell:
 				s.host === null && s.id !== null

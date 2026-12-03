@@ -1891,7 +1891,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			`Run one read-only SQL statement on the visibility server whose origin ${SERVER_URL} names (required) ` +
 				`with the read-only token in ${QUERY_TOKEN}, and print its result. The curated views (v_quests, v_claims, v_milestones, ` +
 				"v_burndown, v_open_prs, v_landed, v_pr_cost, v_model_cells, v_escaped_bugs, v_host_health, v_sessions, " +
-				"v_priced_sessions, v_session_pulls) " +
+				"v_priced_sessions, v_session_pulls, v_pr_benchmark, v_pr_review_rounds) " +
 				"pre-join and deduplicate the raw tables, which a query may also read; every table reads deduplicated. Queries " +
 				"run with a 10 s time limit and a 100,000-row result limit. --schema prints every table and view with its columns " +
 				"instead. Pass - as the SQL to read it from stdin.",

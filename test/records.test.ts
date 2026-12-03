@@ -417,15 +417,19 @@ describe("transcriptFacts", () => {
 		expect(transcriptFacts("claude", [path])).toEqual({
 			skills: ["quest-start", "quest-review", "quest-run"],
 			questions: [{ start: Date.parse("2026-11-06T10:03:00Z"), end: Date.parse("2026-11-06T10:13:00Z") }],
+			turns: [],
 		});
 	});
 
-	test("reads Codex's blocking and asynchronous questions", () => {
+	test("times closed Codex turns and blocking questions, leaving asynchronous replies and unfinished turns out", () => {
 		const path = join(tempDir(), "rollout.jsonl");
 		const item = (at: string, payload: object) => line({ timestamp: at, type: "response_item", payload });
+		const event = (at: string, type: string, turn_id: string) =>
+			line({ timestamp: `2026-11-06T${at}Z`, type: "event_msg", payload: { type, turn_id } });
 		writeFileSync(
 			path,
 			line({ timestamp: "2026-11-06T10:00:00Z", type: "session_meta", payload: { id: "t1" } }) +
+				event("10:00:01", "task_started", "turn-1") +
 				item("2026-11-06T10:00:01Z", {
 					type: "message",
 					role: "user",
@@ -465,15 +469,40 @@ describe("transcriptFacts", () => {
 							text: `<send_user_message_question_reply>${JSON.stringify([{ questionItemId: JSON.stringify(["x", "c2", 0]), answer: "A" }])}</send_user_message_question_reply>`,
 						},
 					],
-				}),
+				}) +
+				event("10:09:01", "task_complete", "turn-1") +
+				event("10:09:03", "task_started", "turn-2") +
+				event("10:09:10", "turn_aborted", "turn-2") +
+				event("10:10:00", "task_started", "turn-3"),
 		);
 		expect(transcriptFacts("codex", [path])).toEqual({
 			skills: ["quest-iterate"],
-			questions: [
-				{ start: Date.parse("2026-11-06T10:01:00Z"), end: Date.parse("2026-11-06T10:02:00Z") },
-				{ start: Date.parse("2026-11-06T10:03:00Z"), end: Date.parse("2026-11-06T10:09:00Z") },
+			questions: [{ start: Date.parse("2026-11-06T10:01:00Z"), end: Date.parse("2026-11-06T10:02:00Z") }],
+			turns: [
+				{ start: Date.parse("2026-11-06T10:00:01Z"), end: Date.parse("2026-11-06T10:09:01Z") },
+				{ start: Date.parse("2026-11-06T10:09:03Z"), end: Date.parse("2026-11-06T10:09:10Z") },
 			],
 		});
+	});
+
+	test("a Claude turn ends only when the stop hook allows it to stop", () => {
+		const path = join(tempDir(), "s.jsonl");
+		const at = (n: number) => new Date(Date.UTC(2026, 10, 6, 10, n)).toISOString();
+		const message = (n: number, content: unknown) => line({ type: "user", timestamp: at(n), message: { content } });
+		const stop = (n: number, preventedContinuation: boolean) =>
+			line({ type: "system", subtype: "stop_hook_summary", timestamp: at(n), preventedContinuation });
+		writeFileSync(
+			path,
+			message(0, "prompt") +
+				stop(1, true) +
+				message(2, [{ type: "tool_result", tool_use_id: "id" }]) +
+				stop(3, false) +
+				message(8, "interrupted prompt") +
+				message(9, "[Request interrupted by user]") +
+				stop(10, false) +
+				message(11, "unfinished prompt"),
+		);
+		expect(transcriptFacts("claude", [path]).turns).toEqual([{ start: Date.parse(at(0)), end: Date.parse(at(3)) }]);
 	});
 });
 
