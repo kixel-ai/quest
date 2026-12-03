@@ -92,7 +92,9 @@ windows("review rejects arbitrary batch code before running it", async () => {
 	for (const name of ["claude", "codex"]) {
 		const unsupported = await quest("--root", s.repo, "review", "--base", "origin/main", "--harness", name);
 		expect(unsupported.code).toBe(3);
-		expect(unsupported.stderr).toMatch(new RegExp(name + "\\.cmd is not a supported npm or pnpm reviewer shim", "i"));
+		expect(unsupported.stderr).toMatch(
+			new RegExp(name + "\\.cmd is not a supported npm or pnpm reviewer shim", "i"),
+		);
 	}
 	expect(existsSync(marker)).toBe(false);
 });
