@@ -657,7 +657,7 @@ export interface ReviewDependencies {
 	 * Fails unless the run can be recorded, before any reviewer spends a round, and returns the open PR it records on,
 	 * or null when there is none; without it, nothing is checked.
 	 */
-	posting?: (root: string, base: string, branch: string, baseSha: string) => Promise<PostedOn | null>;
+	posting?: (root: string, base: string, branch: string, baseSha: string) => Promise<PostingCheck | null>;
 	/** The open PR a run that does not post reviews, or null when there is none, so its level floor holds per PR. */
 	identify?: (root: string, base: string, branch: string) => Promise<PostedOn | null>;
 	/**
@@ -783,6 +783,11 @@ export interface Reviewed {
 	sized: { size: Size; from: string };
 	/** The open PR the run was sized and seated for, if any, so its record goes on no other. */
 	pull?: PostedOn;
+	/**
+	 * Set when preflight decided this run is local-only because the caller cannot push: `"unserved"` when signed out,
+	 * revoked, or unserved; `"unavailable"` when Kixel Quest could not be reached in time.
+	 */
+	localOnly?: "unserved" | "unavailable";
 	/** The maintainer's reason for accepting the open findings of `rounds`, which repeat the head's last rounds. */
 	accepted?: string;
 	/** The contributor's PR body the run read, which a post re-reads after a Retry-After wait; absent for a writer's PR. */
@@ -827,6 +832,12 @@ export interface PostedOn {
 	repository: string;
 	number: number;
 }
+
+/**
+ * What preflight `posting` returns: the open PR, with `localOnly` when recording and resends skip Kixel Quest
+ * (`"unserved"` drops any saved upload; `"unavailable"` retains it until Kixel Quest recovers).
+ */
+export type PostingCheck = PostedOn & { localOnly?: "unserved" | "unavailable" };
 
 const samePull = (a: PostedOn, b: PostedOn) => a.repository === b.repository && a.number === b.number;
 
@@ -4005,7 +4016,11 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 		: await fetchBase(root, options.base);
 	const { branch: baseBranch } = parseBase(root, baseRef);
 	const branch = sessionBranch(root, options.branch, baseBranch);
-	const pull = (await (deps.posting ?? deps.identify)?.(root, baseRef, branch, baseSha)) ?? undefined;
+	const checked: PostingCheck | undefined =
+		(await (deps.posting ?? deps.identify)?.(root, baseRef, branch, baseSha)) ?? undefined;
+	const localOnly = checked?.localOnly;
+	const pull: PostedOn | undefined =
+		checked === undefined ? undefined : { repository: checked.repository, number: checked.number };
 	// Read once, before any reviewer spends a round. An acceptance runs none, but a saved run's resend compares it.
 	const contributor = (await deps.contributor?.(root, baseRef, branch)) ?? null;
 	// The PR's own record names its size and implementers, so the author passes neither as a flag.
@@ -4037,7 +4052,9 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 	// branch whose open PR is now another drops it, keeping its outcomes for the PR each was raised on.
 	let resent: Resent | undefined;
 	let report: Report | undefined;
-	if (saved?.unsent !== undefined && deps.resend !== undefined) {
+	// When a non-writer's preflight `/forge` probe failed temporarily ("unavailable"), skip saved-run handling so the
+	// local review proceeds while retaining `saved.unsent` until Kixel Quest recovers.
+	if (saved?.unsent !== undefined && deps.resend !== undefined && localOnly !== "unavailable") {
 		const { report: kept, ...unsent } = saved.unsent;
 		const { unsent: _, pending: left, ...rest } = saved;
 		const dropped = () => {
@@ -4049,16 +4066,19 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 			saved = { ...rest, ...(pending.length > 0 && { pending }) };
 			save(statePath, saved);
 		};
+		// A local-only caller confirmed unserved (cannot push and signed out, revoked, or unserved) skips waiting on
+		// Retry-After or resending a saved upload, dropping it while keeping its pending outcomes so the review proceeds.
+		if (localOnly === "unserved") dropped();
 		// While the branch has an open PR, Kixel Quest's wait holds the run whatever happens to it next, --new included, so
 		// none is dropped before it ends, which would spend a round whose post Kixel Quest refuses again. With none open,
 		// nothing is posted, so the run is dropped and the branch reviewed.
-		if (pull !== undefined && unsent.until !== undefined && (deps.now ?? Date.now)() < unsent.until)
+		else if (pull !== undefined && unsent.until !== undefined && (deps.now ?? Date.now)() < unsent.until)
 			throw new Error(
 				`the run saved for ${kept.head} is still not stored, so no reviewer ran: Kixel Quest asked to wait; the next quest review on this branch sends it from ${new Date(unsent.until).toISOString()}`,
 			);
 		// --new starts over, so it drops the saved run, keeping its outcomes, where a send that keeps failing would
 		// otherwise hold every review of the branch.
-		if (options.fresh) dropped();
+		else if (options.fresh) dropped();
 		else {
 			// With no PR on this base, the one the run was meant for may still be open on another, as on the run's own base
 			// reviewed from elsewhere, or a base it was retargeted to, so it waits for a run there.
@@ -4408,6 +4428,7 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 			base,
 			sized: acceptSized,
 			...(pull && { pull }),
+			...(localOnly !== undefined && { localOnly }),
 			accepted: options.accept,
 			...(contributor && { body: contributor.body }),
 			outcomes,
@@ -4521,6 +4542,7 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 	};
 	return {
 		...ran,
+		...(localOnly !== undefined && { localOnly }),
 		...(contributor && { body: contributor.body }),
 		outcomes: () => posting,
 		posted: (at, left) => store(at, left),

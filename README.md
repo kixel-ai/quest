@@ -2401,8 +2401,11 @@ branch's rounds, `risk`, the head's tier with its classification, `skipped`,
 `accepted`, the maintainer's reason under `--accept` or null, `record`, and
 `next`.
 
-A fork's own PR can record with a GitHub status alone. For other recording
-runs, `quest review` checks that the host signed in with
+A fork's own PR can record with a GitHub status alone, and a caller who cannot
+push to the repository needs no Kixel Quest sign-in and skips recording unless
+Kixel Quest serves the repository to them (printing `record skipped: you cannot
+push to <owner>/<repo>, so only a maintainer's round counts`). For other
+recording runs, `quest review` checks that the host signed in with
 [`quest login`](#read-through-kixel-quest) and that Kixel Quest serves the
 repository of the branch's open PR before running reviewers.
 After each run, `quest review` finds the open PR from the branch into the base,
