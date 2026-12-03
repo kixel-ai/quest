@@ -336,6 +336,36 @@ describe.skipIf(process.platform === "win32")("the merge driver", () => {
 		expect(readFileSync(join(dir, "quest/README.md"), "utf8")).toBe(quest(["a", "x", "c"].map((n) => item(n))));
 	});
 
+	test("leaves git's pipe blocking for a lagging reader of a remerge", () => {
+		const dir = diverged();
+		init(dir);
+		git(dir, "add", "-A");
+		git(dir, "commit", "-q", "-m", "init");
+		const tools = tempDir();
+		writeFileSync(join(tools, "quest"), `#!/bin/sh\nexec bun --config='${bunfig}' '${bin}' "$@"\n`);
+		chmodSync(join(tools, "quest"), 0o755);
+		const path = `${tools}:${process.env.PATH}`;
+		expect(mergeMain(dir, path).status).toBe(0);
+		// A resolution the remerge lacks, so git writes far more than a pipe holds after re-running the driver.
+		writeFileSync(
+			join(dir, "big"),
+			"x"
+				.repeat(79)
+				.concat("\n")
+				.repeat(1 << 14),
+		);
+		git(dir, "add", "big");
+		git(dir, "commit", "-q", "--amend", "--no-edit");
+		// Bun marks the descriptors it inherits non-blocking, so a shared pipe would fail git's next write with EAGAIN.
+		const log = spawnSync("sh", ["-c", "git log -p --remerge-diff -1 | { sleep 1; wc -c; }"], {
+			cwd: dir,
+			encoding: "utf8",
+			env: { ...process.env, PATH: path },
+		});
+		expect(log.stderr).toBe("");
+		expect(Number(log.stdout.trim())).toBeGreaterThan(1 << 20);
+	});
+
 	test("falls back to git's conflict markers without quest on PATH", () => {
 		const dir = diverged();
 		init(dir);
@@ -381,7 +411,7 @@ describe.skipIf(process.platform === "win32")("the merge driver", () => {
 				writeFileSync(
 					join(tools, "quest"),
 					mode === "older"
-						? '#!/bin/sh\nif [ "$1" = help ]; then exit 0; fi\nexit 2\n'
+						? '#!/bin/sh\nif [ "$1" = help ]; then exit 0; fi\necho resolver-out; echo resolver-err >&2; exit 2\n'
 						: `#!/bin/sh\nexec '${process.execPath}' --config='${bunfig}' '${bin}' "$@"\n`,
 				);
 				chmodSync(join(tools, "quest"), 0o755);
@@ -393,6 +423,9 @@ describe.skipIf(process.platform === "win32")("the merge driver", () => {
 			const warning = "so link lists in quest/README.md were not auto-resolved";
 			if (reason === null) expect(result.stderr).not.toContain(warning);
 			else expect(result.stderr).toContain(`quest: ${reason}, ${warning}\n`);
+			// The driver relays the resolver's diagnostics but never its stdout.
+			if (mode === "older") expect(result.stderr).toContain("resolver-err\n");
+			expect(result.stdout).not.toContain("resolver-out");
 		});
 	}
 
