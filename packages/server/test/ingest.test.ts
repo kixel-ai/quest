@@ -1,12 +1,13 @@
+import { ciPost as questCiPost } from "../../cli/src/ci-post";
 import { heartbeat } from "../../cli/src/send";
-import { mkdtempSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
 
 import { afterAll, beforeAll, expect, test } from "bun:test";
 
-import { INGEST, OIDC_AUDIENCE } from "@kixel-ai/quest-core/core";
+import { CI_AUDIENCE, INGEST, OIDC_AUDIENCE } from "@kixel-ai/quest-core/core";
 
 import { ingestTokens, tokenDigests } from "../src/auth";
 import { type Connection, exec, insert, rows } from "../src/clickhouse";
@@ -158,7 +159,7 @@ test("records land as sessions and breakages under the token's host, and a retry
 		at: iso(NOW - 120_000),
 	};
 	expect(await postTwice(INGEST.records.path, { records: [record()], breakages: [incident] })).toEqual({
-		rows: { sessions: 1, breakages: 1 },
+		rows: { sessions: 1, breakage_reports: 1 },
 	});
 	const [session] = await select("SELECT * EXCEPT (ingested_at, raw), raw FROM sessions FINAL");
 	expect(await select("SELECT count() AS n FROM sessions FINAL")).toEqual([{ n: 1 }]);
@@ -185,9 +186,7 @@ test("records land as sessions and breakages under the token's host, and a retry
 		],
 	});
 	expect(JSON.parse(session!.raw as string)).toEqual(record());
-	expect(
-		await select("SELECT repository, culprit, fix_repository, fix, incident, found FROM breakages FINAL"),
-	).toEqual([
+	expect(await select("SELECT repository, culprit, fix_repository, fix, incident, found FROM v_breakages")).toEqual([
 		{
 			repository: "kixel-ai/quest",
 			culprit: 0,
@@ -411,6 +410,7 @@ const ciRun = (fields: Record<string, unknown> = {}) => ({
 	runId: 123456789,
 	attempt: 2,
 	workflow: "release",
+	job: "linux",
 	event: "push",
 	branch: "main",
 	commit: sha(9),
@@ -443,7 +443,7 @@ async function jwt(claims: Record<string, unknown>, signer: CryptoKey = key.priv
 	const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
 	const signed = `${encode({ alg: "RS256", kid })}.${encode({
 		iss: ISSUER,
-		aud: OIDC_AUDIENCE,
+		aud: CI_AUDIENCE,
 		exp: NOW / 1000 + 300,
 		nbf: NOW / 1000 - 10,
 		repository: "Kixel-AI/Quest",
@@ -466,9 +466,24 @@ test("a CI post lands with an ingest token or its own job's OIDC token", async (
 	expect(await postTwice(INGEST.ci.path, ciPost(), await jwt({}))).toEqual({
 		rows: { ci_runs: 1, junit_results: 2, benchmarks: 1 },
 	});
-	expect(await select("SELECT run_id, attempt, status, host FROM ci_runs FINAL ORDER BY run_id")).toEqual([
-		{ run_id: 1, attempt: 2, status: "failure", host: "laptop" },
-		{ run_id: 123456789, attempt: 2, status: "failure", host: ACTIONS_HOST },
+	// Another job of the same attempt, starting the same millisecond, keeps its own rows.
+	expect(await postTwice(INGEST.ci.path, ciPost(ciRun({ runId: 1, job: "macos", status: "success" })))).toEqual({
+		rows: { ci_runs: 1, junit_results: 2, benchmarks: 1 },
+	});
+	expect(await select("SELECT run_id, attempt, job, status, host FROM ci_runs FINAL ORDER BY run_id, job")).toEqual([
+		{ run_id: 1, attempt: 2, job: "linux", status: "failure", host: "laptop" },
+		{ run_id: 1, attempt: 2, job: "macos", status: "success", host: "laptop" },
+		{ run_id: 123456789, attempt: 2, job: "linux", status: "failure", host: ACTIONS_HOST },
+	]);
+	expect(
+		await select("SELECT job, count() AS n FROM junit_results FINAL WHERE run_id = 1 GROUP BY job ORDER BY job"),
+	).toEqual([
+		{ job: "linux", n: 2 },
+		{ job: "macos", n: 2 },
+	]);
+	expect(await select("SELECT job FROM benchmarks FINAL WHERE run_id = 1 ORDER BY job")).toEqual([
+		{ job: "linux" },
+		{ job: "macos" },
 	]);
 	expect(
 		await select(
@@ -508,6 +523,8 @@ test("an OIDC token posts only its own run, from an allowed owner, to /ingest/ci
 	expect(await refused(await jwt({ exp: NOW / 1000 - 120 }), 401)).toMatch(/expired/);
 	expect(await refused(await jwt({ nbf: NOW / 1000 + 120 }), 401)).toMatch(/not valid yet/);
 	expect(await refused(await jwt({ aud: "elsewhere" }), 401)).toMatch(/audience/);
+	// The cache's audience: a token a CI collector receives never writes the cache, nor the reverse.
+	expect(await refused(await jwt({ aud: OIDC_AUDIENCE }), 401)).toMatch(/audience/);
 	expect(await refused(await jwt({ iss: "https://example.com" }), 401)).toMatch(/not issued/);
 	expect(await refused(await jwt({ run_id: 5 }), 401)).toMatch(/lacks/);
 	const other = (await crypto.subtle.generateKey(
@@ -630,5 +647,123 @@ test("the CLI heartbeat reaches ClickHouse using the configured ingest credentia
 		expect(await select("SELECT host FROM heartbeats FINAL WHERE host = 'dotted'")).toEqual([{ host: "dotted" }]);
 	} finally {
 		rmSync(state, { recursive: true, force: true });
+	}
+});
+
+test("quest ci post lands a job's reports through the server, with its OIDC token or the queue runner's token", async () => {
+	const report = mkdtempSync(join(tmpdir(), "quest-ci-post-"));
+	try {
+		const write = (name: string, text: string) => {
+			mkdirSync(dirname(join(report, name)), { recursive: true });
+			writeFileSync(join(report, name), text);
+		};
+		write(
+			"test/moq/junit.xml",
+			'<testsuites><testsuite name="moq"><testcase classname="send" name="retries" time="1.2"><flakyFailure/></testcase>' +
+				'<testcase classname="send" name="breaks"><failure message="boom"/></testcase>' +
+				'<testcase classname="send" name="later"><skipped/></testcase></testsuite></testsuites>',
+		);
+		write(
+			"bench/metrics.json",
+			JSON.stringify({
+				units: { latency: "ns" },
+				samples: [
+					{ metrics: { decode: { latency: { value: 7, upper_value: 8 } } } },
+					{ commit: sha(1), metrics: { decode: { latency: { value: 70 } } } },
+				],
+			}),
+		);
+		const actions = {
+			GITHUB_REPOSITORY: "Kixel-AI/Quest",
+			GITHUB_RUN_ID: "555",
+			GITHUB_WORKFLOW: "Platform",
+			GITHUB_EVENT_NAME: "push",
+			GITHUB_REF: "refs/heads/main",
+			GITHUB_SHA: sha(9),
+			QUEST_INGEST_URL: origin,
+		};
+		const options = {
+			report,
+			status: "failure" as const,
+			startedAt: iso(NOW - 600_000),
+			endedAt: null,
+			job: "windows-X64",
+		};
+		const githubToken = (async (url: string, init: RequestInit) =>
+			url.startsWith("https://token.actions.example/")
+				? Response.json({ value: await jwt({ run_id: "555", run_attempt: "1" }) })
+				: fetch(url, init)) as (url: string, init: RequestInit) => Promise<Response>;
+		expect(
+			await questCiPost(options, {
+				env: {
+					...actions,
+					GITHUB_RUN_ATTEMPT: "1",
+					ACTIONS_ID_TOKEN_REQUEST_URL: "https://token.actions.example/",
+					ACTIONS_ID_TOKEN_REQUEST_TOKEN: "request",
+				},
+				fetch: githubToken,
+				now: () => NOW,
+			}),
+		).toBe("posted kixel-ai/quest run 555 attempt 1 job windows-X64 (failure): 3 tests and 1 benchmark points");
+		// A second attempt, posted by the queue runner's static token.
+		await questCiPost(
+			{ ...options, status: "success" },
+			{
+				env: { ...actions, GITHUB_RUN_ATTEMPT: "2", QUEST_INGEST_TOKEN: QUEUE_TOKEN },
+				fetch: (url, init) => fetch(url, init),
+				now: () => NOW,
+			},
+		);
+		expect(
+			await select(
+				"SELECT attempt, workflow, job, status, host FROM ci_runs FINAL WHERE run_id = 555 ORDER BY attempt",
+			),
+		).toEqual([
+			{ attempt: 1, workflow: "Platform", job: "windows-X64", status: "failure", host: ACTIONS_HOST },
+			{ attempt: 2, workflow: "Platform", job: "windows-X64", status: "success", host: "land" },
+		]);
+		expect(
+			await select(
+				"SELECT task, crate, suite, test, status, duration_ms, message FROM junit_results FINAL WHERE run_id = 555 AND attempt = 1 ORDER BY test",
+			),
+		).toEqual([
+			{
+				task: "test",
+				crate: "moq",
+				suite: "send",
+				test: "breaks",
+				status: "failed",
+				duration_ms: null,
+				message: "boom",
+			},
+			{
+				task: "test",
+				crate: "moq",
+				suite: "send",
+				test: "later",
+				status: "skipped",
+				duration_ms: null,
+				message: "",
+			},
+			{
+				task: "test",
+				crate: "moq",
+				suite: "send",
+				test: "retries",
+				status: "flaky",
+				duration_ms: 1200,
+				message: "",
+			},
+		]);
+		expect(
+			await select(
+				"SELECT attempt, benchmark, value, upper FROM benchmarks FINAL WHERE run_id = 555 ORDER BY attempt",
+			),
+		).toEqual([
+			{ attempt: 1, benchmark: "decode", value: 7, upper: 8 },
+			{ attempt: 2, benchmark: "decode", value: 7, upper: 8 },
+		]);
+	} finally {
+		rmSync(report, { recursive: true, force: true });
 	}
 });

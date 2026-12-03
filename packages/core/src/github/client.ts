@@ -1,7 +1,9 @@
 // The GitHub client: authenticated REST and GraphQL requests with paging, retries, rate limits, and a deadline.
 // No Node APIs, so it runs wherever `fetch` does; the caller supplies the token and clock.
-import type { Repository } from "../core";
+import { type LandingReceipt, type Method, Refusal, type Repository } from "../core";
+import { enabledHead } from "./activity";
 import { cancelled, currentContexts, latestContexts, type RollupContext, type WorkflowRun } from "./checks";
+import { pinned } from "./land";
 
 const API = "https://api.github.com";
 const MAX_SLEEP = 2_147_483_647;
@@ -491,6 +493,50 @@ export class GitHub extends GitHubReader {
 		return this.operate(query, variables, this.mutationRepeat(query, variables));
 	}
 
+	/** Verify any existing auto-merge request, then report the pinned landing outcome. */
+	async land({ id, head, ...pick }: LandingMutation): Promise<LandingReceipt> {
+		const action = pick.action;
+		const { mutation, query, fields } = LAND_MUTATIONS[action];
+		const body = action === "arm" ? pick.body : undefined;
+		const pull = object((await this.graphql(LANDING_STATE, { id })).node);
+		if (pull.headRefOid !== head) throw new Refusal(`GitHub pull request head moved to ${string(pull.headRefOid)}`);
+		if (pull.merged === true) return { head, outcome: "merged" };
+		if (action !== "merge" && pull.mergeQueueEntry != null) return { head, outcome: "queued" };
+		if (pull.autoMergeRequest != null) {
+			// GitHub can return the current head alongside a request that survived a writer's push.
+			const armed = await enabledHead(this, pull, (warning) => this.deps.warn(warning));
+			const hint = "disarm auto-merge and land it again";
+			if (armed === null) throw new Refusal(`cannot verify which head has auto-merge enabled; ${hint}`);
+			if (armed !== head)
+				throw new Refusal(`auto-merge was enabled on ${armed}, but the pick is for ${head}; ${hint}`);
+			const commitBody = object(pull.autoMergeRequest).commitBody;
+			if (body !== undefined && (typeof commitBody !== "string" || pinned(commitBody) !== head))
+				throw new Refusal(`the existing auto-merge request lacks the Quest queue pin for ${head}; ${hint}`);
+			if (action === "arm") return { head, outcome: "armed" };
+		}
+		const variables =
+			action === "enqueue" ? { id, sha: head } : { id, sha: head, method: pick.method.toUpperCase(), body };
+		const observe = (pull: ObjectValue) => landingOutcome(pull, head, action, body);
+		let confirmed: LandingReceipt["outcome"] | undefined;
+		const repeat = this.confirmPull(id, fields, (pull) => {
+			confirmed = observe(pull);
+			return confirmed !== undefined;
+		});
+		const data = await this.operate(query, variables, repeat);
+		const result = data[mutation];
+		let outcome = confirmed;
+		if (outcome === undefined && result != null) {
+			const payload = object(result);
+			if (action === "enqueue") {
+				// A queue entry's headCommit is the synthetic merge-group commit.
+				const pull = payload.mergeQueueEntry == null ? null : object(payload.mergeQueueEntry).pullRequest;
+				if (pull != null && object(pull).headRefOid === head) outcome = "queued";
+			} else if (payload.pullRequest != null) outcome = observe(object(payload.pullRequest));
+		}
+		if (outcome === undefined) throw new Error(`GitHub ${mutation} did not confirm landing head ${head}`);
+		return { head, outcome };
+	}
+
 	/**
 	 * Repeat a query; confirm a pull request mutation `PULL_MUTATIONS` knows; never repeat another.
 	 * One pinned to `expectedHeadOid` is confirmed only at that head; at any other, its repeat gets
@@ -504,13 +550,73 @@ export class GitHub extends GitHubReader {
 		if (!effect || typeof id !== "string") return false;
 		const pinned = /\bexpectedHeadOid:\s*\$(\w+)\b/.exec(query);
 		const head = pinned ? variables[pinned[1]] : undefined;
-		const read = `query($id: ID!) { node(id: $id) { ... on PullRequest { headRefOid ${effect.fields} } } }`;
+		return this.confirmPull(
+			id,
+			effect.fields,
+			(pull) => (head === undefined || pull.headRefOid === head) && effect.landed(pull),
+		);
+	}
+
+	private confirmPull(id: string, fields: string, landed: (pull: ObjectValue) => boolean): Repeat {
+		const read = `query($id: ID!) { node(id: $id) { ... on PullRequest { headRefOid ${fields} } } }`;
 		return async () => {
 			const pull = object((await this.graphql(read, { id })).node);
-			const landed = (head === undefined || pull.headRefOid === head) && effect.landed(pull);
-			return landed ? Response.json({ data: {} }) : undefined;
+			return landed(pull) ? Response.json({ data: {} }) : undefined;
 		};
 	}
+}
+
+/** The head and method of a landing mutation, with a custom commit body for a Quest queue signal. */
+type LandingMutation = { id: string; head: string } & (
+	{ action: "enqueue" } | { action: "arm"; method: Method; body?: string } | { action: "merge"; method: Method }
+);
+
+const QUEUE_ENTRY = "mergeQueueEntry { id }";
+const ARMED_FIELDS = `merged ${QUEUE_ENTRY} autoMergeRequest { commitBody }`;
+const LANDING_STATE = `query LandingState($id: ID!) { node(id: $id) { ... on PullRequest {
+	headRefOid headRefName headRepository { nameWithOwner }
+	merged ${QUEUE_ENTRY} autoMergeRequest { enabledAt commitBody }
+} } }`;
+const LAND_MUTATIONS = {
+	enqueue: {
+		mutation: "enqueuePullRequest",
+		query: `mutation($id: ID!, $sha: GitObjectID!) {
+			enqueuePullRequest(input: { pullRequestId: $id, expectedHeadOid: $sha }) {
+				mergeQueueEntry { pullRequest { headRefOid } }
+			}
+		}`,
+		fields: `merged ${QUEUE_ENTRY}`,
+	},
+	arm: {
+		mutation: "enablePullRequestAutoMerge",
+		query: `mutation($id: ID!, $sha: GitObjectID!, $method: PullRequestMergeMethod!, $body: String) {
+			enablePullRequestAutoMerge(input: { pullRequestId: $id, expectedHeadOid: $sha, mergeMethod: $method, commitBody: $body }) {
+				pullRequest { headRefOid ${ARMED_FIELDS} }
+			}
+		}`,
+		fields: ARMED_FIELDS,
+	},
+	merge: {
+		mutation: "mergePullRequest",
+		query: `mutation($id: ID!, $sha: GitObjectID!, $method: PullRequestMergeMethod!) {
+			mergePullRequest(input: { pullRequestId: $id, expectedHeadOid: $sha, mergeMethod: $method }) {
+				pullRequest { headRefOid merged }
+			}
+		}`,
+		fields: "merged",
+	},
+} as const;
+
+function landingOutcome(pull: ObjectValue, head: string, action: LandingMutation["action"], body: string | undefined) {
+	if (pull.headRefOid !== head) return;
+	if (pull.merged === true) return "merged";
+	if (action !== "merge" && pull.mergeQueueEntry != null) return "queued";
+	if (
+		action === "arm" &&
+		pull.autoMergeRequest != null &&
+		(body === undefined || object(pull.autoMergeRequest).commitBody === body)
+	)
+		return "armed";
 }
 
 /**
@@ -556,6 +662,20 @@ function settled(response: Response, url: URL, body: string): boolean {
 	return !Array.isArray(rows) || rows.length < Number(url.searchParams.get("per_page") ?? 30);
 }
 
+/** Whether GitHub charged nothing for `res`: a `304`, or a refusal for the limit, which GraphQL may answer with a `200`. */
+export async function uncharged(res: Response): Promise<boolean> {
+	if (res.status === 304) return true;
+	if (res.headers.get("x-ratelimit-remaining") !== "0") return false;
+	if (res.status === 403 || res.status === 429) return true;
+	if (res.status !== 200 || res.headers.get("x-ratelimit-resource") !== "graphql") return false;
+	// A query that spent the last point is answered too, so only the errors tell a refusal. A body that is not JSON
+	// is no refusal, and its reader fails on it.
+	const body = (await res
+		.clone()
+		.json()
+		.catch(() => null)) as { errors?: { type?: string }[] } | null;
+	return body?.errors?.some((e) => e.type === "RATE_LIMITED") ?? false;
+}
 /** The REST path of a repository. */
 export function repositoryPath(repository: Repository): string {
 	return `/repos/${encodeURIComponent(repository.owner)}/${encodeURIComponent(repository.repo)}`;

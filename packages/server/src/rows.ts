@@ -103,10 +103,12 @@ function session(r: SessionRecord, host: string): Record<string, unknown> {
 	};
 }
 
-function breakage(b: BreakageRecord): Record<string, unknown> {
+/** A breakage as one sender's report: a host's GitHub user ID, or 0 for a merged fix's own `## Caused by` line. */
+export function breakage(b: BreakageRecord, sender: number): Record<string, unknown> {
 	const merged = b.culprit?.merged ?? null;
 	return {
 		repository: b.repository,
+		sender: u64(sender, "the sender"),
 		culprit: b.culprit === null ? 0 : u32(b.culprit.number, "the culprit"),
 		culprit_merged: merged === null ? null : instant(merged, "the culprit's merge"),
 		culprit_tier: b.culprit?.tier ?? null,
@@ -126,12 +128,14 @@ function breakage(b: BreakageRecord): Record<string, unknown> {
 	};
 }
 
-/** A record upload's sessions and breakages. */
+/** A record upload's sessions and breakage reports. */
 export function records(upload: RecordUpload, sender: Sender): Rows {
-	return {
-		sessions: upload.records.map((r) => session(r, sender.host)),
-		breakages: upload.breakages.map(breakage),
-	};
+	const reports = upload.breakages.map((b) => {
+		// Sender 0 is a merged fix's own `## Caused by` line, which no post may stand in for.
+		if (!sender.githubId) throw new Error("a posted breakage report needs its sender's GitHub user ID");
+		return breakage(b, sender.githubId);
+	});
+	return { sessions: upload.records.map((r) => session(r, sender.host)), breakage_reports: reports };
 }
 
 /** A review post's runs, rounds, findings, and outcomes. */
@@ -329,13 +333,14 @@ export function queue(upload: QueueUpload, sender: Sender): Rows {
 	};
 }
 
-/** A CI post's run attempt, tests, and benchmark points, posted from `host`. */
+/** A CI post's job, tests, and benchmark points, posted from `host`. */
 export function ci(upload: CiUpload, host: string): Rows {
 	const { run } = upload;
 	const key = {
 		repository: run.repository,
 		run_id: u64(run.runId, "the run's ID"),
 		attempt: u16(run.attempt, "the run's attempt"),
+		job: run.job,
 	};
 	const startedAt = instant(run.startedAt, "the run's start");
 	return {

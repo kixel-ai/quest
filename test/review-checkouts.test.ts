@@ -6,7 +6,7 @@ import { afterEach, expect, test } from "bun:test";
 import { REFERENCE_LINE } from "../packages/core/src/core";
 import { type Started, type Tally, review, laterPrompt, reviewPrompt } from "../packages/cli/src/review";
 import { FINDING, at, classified, effortOf, fakes, git, quest, setup, write } from "./review-fakes";
-import { stubEnv, unstubAllEnvs } from "./stubs";
+import { stubEnv, unstubAllEnvs, unstubAllGlobals } from "./stubs";
 import { onGitHub, moveBase } from "./review-shared";
 
 afterEach(() => {
@@ -369,20 +369,14 @@ test("reviewPrompt always includes shared review rules and layers repo REVIEW.md
 	expect(withRepo.indexOf("<shared-review-rules>")).toBeLessThan(withRepo.indexOf("<review-rules>"));
 });
 
-test("contributorPrompt fails a pass over a PR body it could not show in full", () => {
+test("contributorPrompt shows a contributor's whole body, and a later round shows it as it is now", () => {
 	const change = { base: "origin/main", mergeBase: "aaa", head: "bbb", empty: "eee" };
-	const short = reviewPrompt(change, "/d/change.patch", null, [], undefined, 1, [], {
+	const first = reviewPrompt(change, "/d/change.patch", null, [], undefined, 1, [], {
 		login: "stranger",
 		body: "Fix.",
 	});
-	expect(short).toContain("cannot push to the base");
-	expect(short).not.toContain("which fails the pass");
-	const long = reviewPrompt(change, "/d/change.patch", null, [], undefined, 1, [], {
-		login: "stranger",
-		body: "x".repeat(20_001),
-	});
-	expect(long).toContain("The body is 20001 characters and was cut at 20000, which fails the pass.");
-	expect(long).not.toContain("x".repeat(20_001));
+	expect(first).toContain("cannot push to the base");
+	expect(first).toContain('"Fix."');
 	// A later round shows the body as it is now, so editing it needs no new session.
 	const later = laterPrompt({
 		...change,
@@ -394,6 +388,61 @@ test("contributorPrompt fails a pass over a PR body it could not show in full", 
 	});
 	expect(later).toContain("Edited.");
 	expect(later).toContain("Security pass: <what>");
+});
+
+fakes(
+	"a contributor's PR body over the limit is refused before anything runs, and one at it is read whole",
+	async () => {
+		const s = setup();
+		const pull = { number: 8, body: "x".repeat(20_001), author: { login: "stranger", association: "NONE" } };
+		const writes = onGitHub(s.repo, [pull]);
+		try {
+			const over = await quest("--root", s.repo, "review");
+			expect(over.code).toBe(2);
+			expect(over.stderr).toContain(
+				"stranger's PR body is 20001 characters, over the security pass's limit of 20000, so no reviewer ran",
+			);
+			// Not even the classifier spent a turn, and nothing was attested.
+			expect(s.calls()).toEqual([]);
+			expect(writes.statuses).toEqual([]);
+			expect(writes.posts).toEqual([]);
+			// An acceptance's rounds read an earlier body, so it is refused too rather than attesting this one.
+			const accepted = await quest("--root", s.repo, "review", "--accept", "Reviewed.");
+			expect(accepted.code).toBe(2);
+			expect(accepted.stderr).toContain("stranger's PR body is 20001 characters");
+			expect(writes.statuses).toEqual([]);
+
+			pull.body = "y".repeat(20_000);
+			stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
+			const within = await quest("--root", s.repo, "review");
+			expect(within.code, within.stderr).toBe(0);
+			const told = s.calls().filter((call) => call.stdin.includes("cannot push to the base"));
+			expect(told.length).toBeGreaterThan(0);
+			for (const { stdin } of told) expect(stdin).toContain(JSON.stringify(pull.body));
+			expect(writes.posts).toHaveLength(1);
+		} finally {
+			unstubAllGlobals();
+		}
+	},
+);
+
+fakes("a contributor's edited PR body is reviewed again before its findings are accepted", async () => {
+	const s = setup();
+	const pull = { number: 9, body: "Reviewed.", author: { login: "stranger", association: "NONE" } };
+	const writes = onGitHub(s.repo, [pull]);
+	stubEnv("FAKE_REPLY", JSON.stringify({ score: 5, rationale: "Fix bug.", findings: [FINDING] }));
+	try {
+		const first = await quest("--root", s.repo, "review");
+		expect(first.code, first.stderr).toBe(0);
+		const statuses = writes.statuses.length;
+		pull.body = "Swapped after review.";
+		const accepted = await quest("--root", s.repo, "review", "--accept", "Fine.");
+		expect(accepted.code).toBe(2);
+		expect(accepted.stderr).toContain("the PR body changed since");
+		expect(writes.statuses).toHaveLength(statuses);
+	} finally {
+		unstubAllGlobals();
+	}
 });
 
 fakes("claude reviews read-only with the base's instructions, then reports in the schema", async () => {

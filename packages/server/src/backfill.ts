@@ -6,11 +6,11 @@
 // artifacts). Each log begins with `rows` entries copying the D1 rows from before it began.
 //
 // Posts are parsed by the same core parsers and mapped by the same src/rows.ts functions as `/ingest/*`, after
-// upgrading the few fields earlier senders wrote differently; breakages merge by the Worker's rules first. A
+// upgrading the few fields earlier senders wrote differently, and breakages are kept as each sender's reports. A
 // repository's log is replayed whole, in order, so a PR reopened since leaves no row, and a run GitHub later lost is
 // deleted from an earlier import. Every row's `ingested_at` is its entry's version, in log order (see `clock`), moved
 // back a century (`HISTORY`), so re-running the import replaces each row with itself and every live post outranks it.
-// Breakages, merged across the whole posts log, take the pass's own time instead, so each pass replaces the last's.
+// Breakage reports, keyed across the whole posts log, take the pass's own time instead, so each pass replaces the last's.
 //
 // Retired entries stay behind: negative-ID repository logs, `hosted-closed-pull` reads, and what no ClickHouse table
 // holds (quest trees, a closed PR's review threads and scores, and the D1 tables a session record already carries).
@@ -41,6 +41,7 @@ import {
 	parseUpload,
 	parseBreakage,
 	SIZES,
+	TEST_RANK,
 } from "@kixel-ai/quest-core/core";
 
 import * as archive from "./archive";
@@ -240,107 +241,45 @@ interface PostContext {
 	sender?: number;
 	host?: string;
 	repositories?: Record<string, number>;
-	/** The repositories among them whose breakages the sender may replace when another sent them. */
-	maintains?: number[];
 }
 
 /** The sender of the breakages the Worker read from merged fixes' `## Caused by` lines itself. */
 const INDEX_SENDER = 0;
 
-/** One breakage as the Worker kept it: the record and who sent it. */
-interface Kept {
-	b: BreakageRecord;
-	sender: number;
-}
-
 /**
- * Breakages merged by the Worker's rules (packages/web/src/records.ts's breakage upsert), since a later report of one
- * updates rather than replaces it: an incident keeps when it was first found and what earlier reports said that a later
- * one leaves out, a fix closing an incident drops its copy naming none, the Worker's own `## Caused by` read keeps its
- * copy over a host's, and only its sender, the Worker, or a maintainer replaces one.
+ * Each sender's reports of each breakage, keyed as breakage_reports keys them, so a resend replaces only its own copy
+ * and v_breakages folds the rest. A report is keyed once the whole posts log is read: a seeded one names its
+ * repository by ID alone, which a later post may be the first to name.
  */
-class Breakages {
-	#kept = new Map<string, Kept>();
+class Reports {
+	#queued: (() => [BreakageRecord, number])[] = [];
 
-	static key = (b: BreakageRecord) =>
-		JSON.stringify(
-			b.incident === null ? [b.repository, b.culprit?.number ?? null, b.fix] : [b.repository, b.incident],
-		);
-
-	add(b: BreakageRecord, sender: number, maintains: boolean) {
-		if (b.incident !== null && b.fix !== null) {
-			// Only the copy's sender or a maintainer drops it, and only the index drops the index's own.
-			const copy = Breakages.key({ ...b, incident: null });
-			const twin = this.#kept.get(copy);
-			if (
-				twin !== undefined &&
-				(maintains || twin.sender === sender) &&
-				(twin.sender !== INDEX_SENDER || sender === INDEX_SENDER)
-			) {
-				this.#kept.delete(copy);
-			}
-		}
-		if (b.incident === null)
-			for (const { b: was } of this.#kept.values())
-				if (
-					was.repository === b.repository &&
-					was.incident !== null &&
-					was.culprit?.number === b.culprit?.number &&
-					was.fix === b.fix
-				)
-					return;
-		const key = Breakages.key(b);
-		const had = this.#kept.get(key);
-		if (had === undefined) {
-			this.#kept.set(key, { b, sender });
-			return;
-		}
-		if (!(had.sender === sender || had.sender === INDEX_SENDER || maintains)) return;
-		const was = had.b;
-		const keep = had.sender === INDEX_SENDER && sender !== INDEX_SENDER;
-		const named = was.incident !== null;
-		const pick = <T>(next: T | null | undefined, old: T | null | undefined) =>
-			keep ? old : named ? (next ?? old) : next;
-		let culprit = keep ? was.culprit : (b.culprit ?? was.culprit);
-		// The Worker's own read of the same culprit keeps the culprit record a host sent.
-		if (b.culprit === null || (keep && was.culprit?.number !== b.culprit.number)) culprit = was.culprit;
-		else if (sender === INDEX_SENDER && was.culprit?.number === b.culprit.number) culprit = was.culprit;
-		const merged: BreakageRecord = {
-			repository: b.repository,
-			culprit,
-			fix: keep ? was.fix : (b.fix ?? was.fix),
-			incident: b.incident,
-			found: pick(b.found, was.found) ?? null,
-			at: named ? (Date.parse(was.at) <= Date.parse(b.at) ? was.at : b.at) : keep ? was.at : b.at,
-			reviewer: (keep ? was.reviewer : !named || b.found !== null ? b.reviewer : was.reviewer) ?? null,
-			severity: pick(b.severity, was.severity) ?? null,
-			replaces: pick(b.replaces, was.replaces) ?? null,
-		};
-		this.#kept.set(key, { b: merged, sender: keep ? had.sender : sender });
-	}
-
-	#queued: (() => [BreakageRecord, number, boolean])[] = [];
-
-	/**
-	 * Merge a breakage once the whole posts log is read, in the order queued: a seeded one names its repository by ID
-	 * alone, which a later post may be the first to name.
-	 */
-	queue(next: () => [BreakageRecord, number, boolean]) {
+	queue(next: () => [BreakageRecord, number]) {
 		this.#queued.push(next);
 	}
 
-	/** Merge everything queued. */
-	settle() {
-		for (const next of this.#queued.splice(0)) this.add(...next());
-	}
-
-	/** The merged rows, all stamped with `version`. */
-	rows(version: number): rows.Rows {
-		const breakages = [...this.#kept.values()].map(({ b }) => b);
-		return stamped(
-			version,
-			rows.records({ records: [], breakages }, { person: "", githubId: null, host: BACKFILL_HOST }),
-		);
+	/**
+	 * The latest report at each key, stamped from `version` up a millisecond each in log order, so v_breakages ranks a
+	 * host's later revision of a report above its earlier one, as it ranks live posts by arrival.
+	 */
+	rows(version: number): Record<string, unknown>[] {
+		const kept = new Map<string, Record<string, unknown>>();
+		for (const next of this.#queued) {
+			const row = rows.breakage(...next());
+			const at = Date.parse(row.at as string);
+			const key = JSON.stringify([
+				row.repository,
+				row.incident,
+				row.sender,
+				row.fix_repository,
+				row.fix,
+				row.culprit,
+				at,
+			]);
+			kept.delete(key);
+			kept.set(key, row);
+		}
+		return [...kept.values()].map((row, i) => ({ ...row, ingested_at: iso(version + i - HISTORY) }));
 	}
 }
 
@@ -363,14 +302,8 @@ function seededBreakage(row: Record<string, unknown>, names: Names): unknown {
 const COVERED = new Set(["session_models", "session_times", "session_pulls", "session_owners"]);
 
 /** The rows of one posts entry. */
-function postRows(entry: Entry, names: Names, skipped: Record<string, number>, breakages: Breakages): rows.Rows {
+function postRows(entry: Entry, names: Names, skipped: Record<string, number>, reports: Reports): rows.Rows {
 	const context = (entry.context ?? {}) as PostContext;
-	const maintains = (b: BreakageRecord) => {
-		// A post from before the Worker recorded what its sender maintains replaced any breakage, as the Worker let it.
-		if (context.maintains === undefined) return true;
-		const id = context.repositories?.[b.repository];
-		return id !== undefined && context.maintains.includes(id);
-	};
 	// A breakage merges by its repository's GitHub ID, under the latest name, as the Worker keyed it, so a repository
 	// renamed between two reports of one incident keeps one row.
 	const current = (b: BreakageRecord): BreakageRecord => {
@@ -387,8 +320,7 @@ function postRows(entry: Entry, names: Names, skipped: Record<string, number>, b
 				...value,
 				records: (value.records as Record<string, unknown>[]).map(upgradeRecord),
 			});
-			for (const b of upload.breakages)
-				breakages.queue(() => [current(b), context.sender ?? INDEX_SENDER, maintains(b)]);
+			for (const b of upload.breakages) reports.queue(() => [current(b), context.sender ?? INDEX_SENDER]);
 			return rows.records({ records: upload.records, breakages: [] }, sender);
 		}
 		case "reviews":
@@ -418,7 +350,7 @@ function postRows(entry: Entry, names: Names, skipped: Record<string, number>, b
 			}
 			if (table === "breakages") {
 				for (const r of list)
-					breakages.queue(() => [parseBreakage(seededBreakage(r, names)), r.sender as number, false]);
+					reports.queue(() => [parseBreakage(seededBreakage(r, names)), r.sender as number]);
 				return {};
 			}
 			if (COVERED.has(table)) {
@@ -553,8 +485,13 @@ interface Attempt {
 	endedAt: number;
 }
 
-/** A run attempt's results from its metrics artifacts, before mapping. */
+/** One job's results in a run attempt, from its metrics artifact, before mapping. */
 interface Results {
+	/**
+	 * The job, as its `kixel-metrics-<job>` artifact names it, which platform.yml names as its live post does; `''` for
+	 * a plain `kixel-metrics` artifact or a seeded point.
+	 */
+	job: string;
 	branch: string;
 	commit: string;
 	at: number;
@@ -566,6 +503,7 @@ interface Results {
 interface Replayed {
 	pulls: Map<number, { at: number; row: Record<string, unknown> }>;
 	runs: Map<string, { at: number; attempt: Attempt }>;
+	/** By {@link resultKey}. */
 	results: Map<string, { at: number; results: Results }>;
 	/** Each run's PRs, by run ID, from every read of it and the seeded `run_pulls`: GitHub may drop a closed PR's link. */
 	links: Map<number, Set<number>>;
@@ -581,13 +519,22 @@ const link = (state: Replayed, runId: number, pulls: Iterable<number>) => {
 
 const attemptKey = (runId: number, attempt: number) => `${runId}:${attempt}`;
 
-/** The repository a run's results are posted under, as `/ingest/ci` maps them, less the run row itself. */
+/** A job's results' key: its attempt's key, then the job, so `${attemptKey}:` prefixes every job of the attempt. */
+const resultKey = (runId: number, attempt: number, job: string) => `${attemptKey(runId, attempt)}:${job}`;
+
+/** Whether `key`, an attempt's or a job's results', is of attempt `attempt` of run `id`, or of any of its attempts. */
+const ofAttempt = (key: string, id: number, attempt: number | null) =>
+	attempt === null
+		? key.startsWith(`${id}:`)
+		: key === attemptKey(id, attempt) || key.startsWith(`${attemptKey(id, attempt)}:`);
+
+/** A job's results, as `/ingest/ci` maps them, less the run row itself. */
 function resultRows(
 	repository: string,
-	attempt: string,
-	{ branch, commit, at, tests, benchmarks }: Results,
+	key: string,
+	{ job, branch, commit, at, tests, benchmarks }: Results,
 ): rows.Rows {
-	const [runId, number] = attempt.split(":").map(Number) as [number, number];
+	const [runId, number] = key.split(":").map(Number) as [number, number];
 	const out: rows.Rows = { junit_results: [], benchmarks: [] };
 	// A post's limits bound one request, not an archived attempt, so its results are checked a post's worth at a time.
 	for (
@@ -604,6 +551,7 @@ function resultRows(
 					runId,
 					attempt: number,
 					workflow: "metrics",
+					job,
 					event: "push",
 					branch,
 					commit,
@@ -634,16 +582,15 @@ interface MetricsAttempt {
 }
 
 /**
- * A run attempt's tests and benchmarks from its metrics artifacts, all or none, as the Worker stored them: an
+ * A run attempt's tests and benchmarks from its metrics artifacts, by job, all or none, as the Worker stored them: an
  * unreadable artifact, or one it could not fetch, leaves the attempt without results, and a fork's tests are dropped.
  */
 function readResults(
 	artifacts: { name: string; zip: string }[],
 	unreadable: string | null,
 	attempt: MetricsAttempt,
-): Results | archive.Unreadable {
-	const tests = new Map<string, CiTest>();
-	const points = new Map<string, CiBenchmark>();
+): Results[] | archive.Unreadable {
+	const jobs = new Map<string, { tests: Map<string, CiTest>; points: Map<string, CiBenchmark> }>();
 	const utf8 = new TextDecoder("utf-8", { fatal: true });
 	try {
 		if (attempt.branch === null) throw new archive.Unreadable("its run names no branch");
@@ -658,7 +605,11 @@ function readResults(
 		};
 		for (const artifact of artifacts) {
 			const zip = archive.unzip(Buffer.from(artifact.zip, "base64"));
-			const root = artifact.name.replace(/^kixel-metrics-?/, "") || "kixel-metrics";
+			const job = artifact.name.replace(/^kixel-metrics-?/, "");
+			const root = job || "kixel-metrics";
+			const own = jobs.get(job) ?? { tests: new Map<string, CiTest>(), points: new Map<string, CiBenchmark>() };
+			jobs.set(job, own);
+			const { tests, points } = own;
 			const found = archive.reports(zip.names, root);
 			if (found.length === 0) throw new archive.Unreadable(`${artifact.name} holds no metrics.json or junit.xml`);
 			const text = (name: string) => {
@@ -677,19 +628,19 @@ function readResults(
 				if (metrics !== null) {
 					const { points: read, stored: size } = archive.benchmarks(metrics, attempt.sha);
 					charge(size);
-					// A measure two jobs both report keeps the later artifact's: one series point per attempt.
+					// A measure two reports of a job both give keeps the later's: one series point per job.
 					for (const point of read)
 						points.set(JSON.stringify([point.benchmark, point.measure, point.unit]), point);
 				}
 				if (junit !== null) {
 					const { tests: read, failures } = archive.tests(junit, report.task, report.crate);
 					charge(archive.storedTests(read, failures, key));
-					// A test two jobs both ran keeps its worst status, as a test a job ran twice does.
+					// A test two reports of a job both give keeps its worst status, as a test a job ran twice does.
 					if (attempt.own)
 						for (const test of read) {
 							const key = JSON.stringify([test.task, test.crate, test.suite, test.test]);
 							const had = tests.get(key);
-							if (had === undefined || archive.RANK[test.status] > archive.RANK[had.status])
+							if (had === undefined || TEST_RANK[test.status] > TEST_RANK[had.status])
 								tests.set(key, test);
 						}
 				}
@@ -700,13 +651,15 @@ function readResults(
 		if (error instanceof archive.Unreadable) return error;
 		throw error;
 	}
-	return {
-		branch: attempt.branch,
+	const branch = attempt.branch;
+	return [...jobs].map(([job, { tests, points }]) => ({
+		job,
+		branch,
 		commit: attempt.sha,
 		at: attempt.at,
 		tests: [...tests.values()],
 		benchmarks: [...points.values()],
-	};
+	}));
 }
 
 /** The end of a seeded run: its last job's completion, or its start when it ran none. */
@@ -762,8 +715,7 @@ function replay(state: Replayed, entry: Entry, at: number, names: Names, id: num
 		case "run-gone": {
 			const gone = entry.body as { id: number; attempt: number | null };
 			const forgetsResults = (entry.context as { metrics?: true } | null)?.metrics === true;
-			const matches = (key: string) =>
-				gone.attempt === null ? key.startsWith(`${gone.id}:`) : key === attemptKey(gone.id, gone.attempt);
+			const matches = (key: string) => ofAttempt(key, gone.id, gone.attempt);
 			for (const key of [...state.runs.keys()]) if (matches(key)) state.runs.delete(key);
 			if (forgetsResults)
 				for (const key of [...state.results.keys()]) if (matches(key)) state.results.delete(key);
@@ -777,13 +729,17 @@ function replay(state: Replayed, entry: Entry, at: number, names: Names, id: num
 				artifacts: { name: string; zip: string }[];
 				unreadable: string | null;
 			};
-			const key = attemptKey(attempt.id, attempt.attempt);
+			// A later read replaces the attempt's every job.
+			for (const key of [...state.results.keys()])
+				if (ofAttempt(key, attempt.id, attempt.attempt)) state.results.delete(key);
 			const results = readResults(artifacts, unreadable, attempt);
 			if (results instanceof archive.Unreadable) {
 				bump(skipped, "repository metrics the Worker could not read");
-				state.results.delete(key);
-			} else if (results.tests.length + results.benchmarks.length === 0) state.results.delete(key);
-			else state.results.set(key, { at, results });
+				return;
+			}
+			for (const job of results)
+				if (job.tests.length + job.benchmarks.length > 0)
+					state.results.set(resultKey(attempt.id, attempt.attempt, job.job), { at, results: job });
 			return;
 		}
 		case "rows": {
@@ -910,8 +866,8 @@ function settleSeeds(state: Replayed, id: number, skipped: Record<string, number
 	if (seeds === undefined) return;
 	seedsOf.delete(state);
 	for (const { at, row: r } of seeds.points) {
-		const key = attemptKey(r.run_id as number, r.attempt as number);
-		const run = seeds.runs.get(key);
+		const run = seeds.runs.get(attemptKey(r.run_id as number, r.attempt as number));
+		const key = resultKey(r.run_id as number, r.attempt as number, "");
 		const series = seeds.series.get(r.series_id as number);
 		if (run === undefined || series === undefined)
 			throw new Error(`repository ${id} seeds a metric point of an unseeded run or series`);
@@ -920,6 +876,7 @@ function settleSeeds(state: Replayed, id: number, skipped: Record<string, number
 			continue;
 		}
 		const results: Results = state.results.get(key)?.results ?? {
+			job: "",
 			branch: series.branch,
 			commit: run.sha,
 			at: run.at,
@@ -956,6 +913,8 @@ async function writeRepository(sink: Sink, report: Report, state: Replayed, repo
 				runId: a.runId,
 				attempt: a.attempt,
 				workflow: a.workflow,
+				// GitHub's run, not one of its jobs.
+				job: "",
 				event: a.event,
 				branch: a.branch,
 				commit: a.commit,
@@ -997,10 +956,10 @@ async function writeRepository(sink: Sink, report: Report, state: Replayed, repo
 export async function backfill(source: Source, sink: Sink, now = Date.now()): Promise<Report> {
 	const report: Report = { rows: {}, skipped: {}, removed: {} };
 	const names: Names = new Map();
-	const breakages = new Breakages();
+	const reports = new Reports();
 	const post = async (key: string, entry: Entry, version: number) => {
 		try {
-			await write(sink, report, stamped(version, postRows(entry, names, report.skipped, breakages)));
+			await write(sink, report, stamped(version, postRows(entry, names, report.skipped, reports)));
 		} catch (error) {
 			throw new Error(`${key}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
 		}
@@ -1049,18 +1008,31 @@ export async function backfill(source: Source, sink: Sink, now = Date.now()): Pr
 		}
 	}
 	await finish();
-	// Breakages resolve names last, once both logs named every repository. Every pass replays the whole posts log, so its
-	// merged set replaces every breakage an earlier pass imported: stamped with this pass's time, it outranks them while
-	// every live row still outranks it, and once it is written the earlier passes' rows go, such as copies an incident
-	// since superseded and rows under a name the repository left.
-	breakages.settle();
+	// An imported row goes where the same row landed live, as the Worker's copy of a job's reports would count each test
+	// and benchmark point twice. The keys leave out times, which the Worker took differently. Whatever a job's post never
+	// landed, such as the batches after a failed one, keeps its imported copy. GitHub's whole-run row goes once any job
+	// of its attempt posted, so the attempt's jobs are not counted beside it.
+	const live = (table: string, key: string) =>
+		sink.remove(table, `${IMPORTED} AND (${key}) IN (SELECT ${key} FROM ${table} WHERE NOT (${IMPORTED}))`);
+	await live("ci_runs", "repository, run_id, attempt");
+	await live("junit_results", "repository, run_id, attempt, job, task, crate, suite, test");
+	await live("benchmarks", "repository, run_id, attempt, job, benchmark, measure, unit");
+	// Breakage reports resolve names last, once both logs named every repository. Every pass replays the whole posts log,
+	// so its reports replace every one an earlier pass imported: stamped with this pass's time, they outrank them while
+	// every live row still outranks them, and once they are written the earlier passes' rows go, such as rows under a name
+	// the repository left.
 	// Above every earlier pass's, even when the clock has stepped back since.
-	const newest = await sink.newest("breakages");
+	const newest = await sink.newest("breakage_reports");
 	const version = Math.max(now, newest === null ? 0 : newest + HISTORY + 1);
-	if (version - HISTORY >= Date.UTC(2000, 0, 1)) throw new Error("imported breakages have run into the live range");
-	await write(sink, report, breakages.rows(version));
-	bump(report.removed, "breakages");
-	await sink.remove("breakages", `ingested_at < fromUnixTimestamp64Milli(toInt64(${version - HISTORY}), 'UTC')`);
+	const imported = reports.rows(version);
+	if (version + imported.length - HISTORY >= Date.UTC(2000, 0, 1))
+		throw new Error("imported breakages have run into the live range");
+	await write(sink, report, { breakage_reports: imported });
+	bump(report.removed, "breakage_reports");
+	await sink.remove(
+		"breakage_reports",
+		`ingested_at < fromUnixTimestamp64Milli(toInt64(${version - HISTORY}), 'UTC')`,
+	);
 	return report;
 }
 
@@ -1085,7 +1057,7 @@ export async function totals(db: Connection): Promise<Totals> {
 			(SELECT count() FROM sessions FINAL) AS sessions,
 			(SELECT round(sum(cost), 2) FROM sessions FINAL) AS cost,
 			(SELECT count() FROM pulls FINAL WHERE state = 'merged') AS merged,
-			(SELECT count() FROM breakages FINAL) AS breakages,
+			(SELECT count() FROM v_breakages) AS breakages,
 			(SELECT count() FROM review_runs FINAL) AS reviewRuns,
 			(SELECT uniqExact(repository, branch, benchmark, measure, unit) FROM benchmarks FINAL) AS benchmarkSeries,
 			(SELECT count() FROM ci_runs FINAL) AS ciRuns,

@@ -402,7 +402,11 @@ agyFakes(
 			]);
 			// Opus is at its limit as the second while Sol's turn hangs: Sol is stopped, then runs again beside Neon.
 			stubEnv("FAKE_FAILS", "claude-opus-5-5");
-			stubEnv("FAKE_HANG", join(s.bin, "..", "sol.pid"));
+			const pid = join(s.bin, "..", "sol.pid");
+			const ready = join(s.bin, "..", "sol-ready");
+			execFileSync("mkfifo", [ready, `${ready}.waiting`]);
+			stubEnv("FAKE_HANG", pid);
+			stubEnv("FAKE_HANG_CODEX", ready);
 			const before = s.calls().length;
 			const opusOut = await quest("--root", s.repo, "review", "--new");
 			expect(opusOut.code, opusOut.stderr).toBe(0);
@@ -410,14 +414,24 @@ agyFakes(
 				"reviewer codex gpt-6.2-sol xhigh",
 				"reviewer agy gemini-4-neon high second",
 			]);
+			const calls = s.calls().slice(before);
+			const solTurns = at(calls, "xhigh").map((c) => c.argv[1]);
+			expect(solTurns).toEqual(["review", "review", "resume"]);
+			const firstPid = Number(readFileSync(pid, "utf8"));
+			expect(() => process.kill(firstPid, 0)).toThrow(/ESRCH/);
 			// Opus ran one attempt, its review turn and the findings turn that hit the limit.
-			const opus = s
-				.calls()
-				.slice(before)
-				.filter((c) => effortOf(c) !== null && c.argv[c.argv.indexOf("--model") + 1] === "claude-opus-5-5");
+			const opus = at(calls, "high").filter((c) => c.argv[c.argv.indexOf("--model") + 1] === "claude-opus-5-5");
 			expect(opus).toHaveLength(2);
+
+			// If Sol cannot publish its marker, the review must fail and stop the waiting Claude.
+			stubEnv("FAKE_HANG", join(s.bin, "..", "missing", "sol.pid"));
+			const failed = await quest("--root", s.repo, "review", "--new");
+			expect(failed.code, failed.stderr).toBe(1);
+			expect(failed.stderr).toContain("codex failed");
+
 			// With Sol and Neon both at their limits, Opus alone cannot fill level L's two seats.
 			stubEnv("FAKE_HANG", undefined);
+			stubEnv("FAKE_HANG_CODEX", undefined);
 			stubEnv("FAKE_FAILS", "gpt-6.2-sol,agy");
 			const out = await quest("--root", s.repo, "review", "--new");
 			expect(out.stderr).toBe(

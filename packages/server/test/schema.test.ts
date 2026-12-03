@@ -54,7 +54,7 @@ test("migration files are numbered from 1 without gaps and split into statements
 	for (const file of readdirSync(join(import.meta.dir, "..", "migrations"))) {
 		const sql = readFileSync(join(import.meta.dir, "..", "migrations", file), "utf8");
 		for (const statement of statements(sql))
-			expect(statement).toMatch(/\b(IF NOT EXISTS|OR REPLACE|GRANT|ALTER USER)\b/);
+			expect(statement).toMatch(/\b(IF NOT EXISTS|IF EXISTS|OR REPLACE|GRANT|ALTER USER)\b/);
 	}
 });
 
@@ -355,7 +355,7 @@ test("v_pr_cost splits spend by role and charges follow-up fixes to their culpri
 		session({ repository: b, session: "x", role: "implementing", pulls: [7], cost: 4 }),
 	]);
 	await insert(db, "pulls", [pull({ repository: a, number: 1, title: "culprit", state: "merged" })]);
-	await insert(db, "breakages", [
+	await insert(db, "breakage_reports", [
 		breakage({ repository: a, culprit: 1, fix_repository: a, fix: 2 }),
 		// One fix in another repository naming two culprits: half its spend each.
 		breakage({ repository: a, culprit: 1, fix_repository: b, fix: 7 }),
@@ -435,10 +435,10 @@ test("v_escaped_bugs joins culprit writers, reviewers, finder, and a cross-repos
 		}),
 	]);
 	// An incident reported before its fix, then the fix naming it.
-	await insert(db, "breakages", [
+	await insert(db, "breakage_reports", [
 		breakage({ repository: a, culprit: 0, fix_repository: a, fix: 0, incident: "deploy-1" }),
 	]);
-	await insert(db, "breakages", [
+	await insert(db, "breakage_reports", [
 		breakage({
 			repository: a,
 			culprit: 1,
@@ -471,7 +471,7 @@ test("v_escaped_bugs joins culprit writers, reviewers, finder, and a cross-repos
 		},
 	]);
 	// An incident no fix has closed yet names no culprit, no fix, and no other repository.
-	await insert(db, "breakages", [
+	await insert(db, "breakage_reports", [
 		breakage({ repository: b, culprit: 0, fix_repository: "", fix: 0, incident: "alert-2" }),
 	]);
 	expect(
@@ -490,14 +490,27 @@ test("v_model_cells reports a cell's spend, review rounds, first-round findings,
 		session({ repository, session: "2", pulls: [2], cost: 3, model, size: "S", effort: "low" }),
 		session({ repository, session: "3", pulls: [3], cost: 2, model, size: "S", effort: "low" }),
 		// Not reviewed yet: neither a round nor a zero in the per-PR means.
-		session({ repository, session: "4", pulls: [4], cost: 2, model, size: "S", effort: "low" }),
+		session({ repository, session: "4", pulls: [4, 5], cost: 2, model, size: "S", effort: "low" }),
 	]);
 	await insert(db, "pulls", [
 		pull({ repository, number: 1, state: "merged", merged_at: iso(now - 20 * DAY) }),
 		pull({ repository, number: 2, state: "merged", merged_at: iso(now - 20 * DAY) }),
 		// Merged too recently to count toward the rate.
 		pull({ repository, number: 3, state: "merged", merged_at: iso(now - DAY) }),
+		// Closed recently, but only the first head actually landed eight days ago.
+		...[4, 5].map((number) => pull({ repository, number, state: "closed", closed_at: iso(now - DAY) })),
 	]);
+	await insert(
+		db,
+		"queue_landings",
+		[4, 5].map((number) => ({
+			repository,
+			number,
+			base: "main",
+			candidate: sha(number === 4 ? 1 : 9),
+			at: iso(now - 8 * DAY),
+		})),
+	);
 	await insert(db, "review_rounds", [
 		round({ repository, number: 1, session: "a", round: 1, findings: 2 }),
 		round({ repository, number: 1, session: "a", round: 2, findings: 0 }),
@@ -510,12 +523,13 @@ test("v_model_cells reports a cell's spend, review rounds, first-round findings,
 		"review_runs",
 		[1, 2, 3].map((number) => reviewRun({ repository, number, head: sha(number) })),
 	);
-	await insert(db, "breakages", [
+	await insert(db, "breakage_reports", [
 		breakage({ repository, culprit: 1, culprit_merged: iso(now - 20 * DAY), fix: 10, at: iso(now - 18 * DAY) }),
 		// Found after its 7-day window: not an escape the rate counts.
 		breakage({ repository, culprit: 2, culprit_merged: iso(now - 20 * DAY), fix: 11, at: iso(now - 5 * DAY) }),
 		// Found before it merged, by a fix opened while it was still open: no escape either.
 		breakage({ repository, culprit: 2, culprit_merged: iso(now - 20 * DAY), fix: 12, at: iso(now - 21 * DAY) }),
+		breakage({ repository, culprit: 4, culprit_merged: null, fix: 13, at: iso(now - DAY) }),
 	]);
 	expect(
 		await read(
@@ -529,13 +543,13 @@ test("v_model_cells reports a cell's spend, review rounds, first-round findings,
 			sessions: 4,
 			cost: 8,
 			cost_per_session: 2,
-			pulls: 4,
+			pulls: 5,
 			reviewed_pulls: 3,
 			rounds_per_pull: 1,
 			first_round_findings_per_pull: 2 / 3,
-			merged_7d: 2,
-			escaped_7d: 1,
-			escaped_rate_7d: 0.5,
+			merged_7d: 3,
+			escaped_7d: 2,
+			escaped_rate_7d: 2 / 3,
 		},
 	]);
 });
@@ -605,4 +619,47 @@ test("v_host_health derives utilization, gate waits, cache savings, and the lowe
 			github_requests: 120,
 		},
 	]);
+});
+
+test("0012 rebuilds pulls in place, keeping its rows, and a rerun leaves the same table", async () => {
+	const other = await startClickHouse();
+	try {
+		const odb = { ...other.admin, database: DATABASE };
+		const list = migrations();
+		await migrate(
+			other.admin,
+			PASSWORD,
+			list.filter((m) => m.version < 12),
+		);
+		const at = "2026-01-02T00:00:00.000Z";
+		const before = [
+			pull({ repository: "rebuild/a", number: 1, head_repository: "rebuild/a", updated_at: at }),
+			pull({ repository: "rebuild/a", number: 2, state: "merged", merged_at: at, closed_at: at, updated_at: at }),
+		];
+		await insert(odb, "pulls", before);
+		const read = () =>
+			rows(odb, "SELECT number, state, head_repository, updated_at, rank FROM pulls FINAL ORDER BY number");
+		const expected = [
+			{
+				number: 1,
+				state: "open",
+				head_repository: "rebuild/a",
+				updated_at: "2026-01-02 00:00:00.000",
+				rank: Date.parse(at) * 2,
+			},
+			{
+				number: 2,
+				state: "merged",
+				head_repository: "",
+				updated_at: "2026-01-02 00:00:00.000",
+				rank: Date.parse(at) * 2 + 1,
+			},
+		];
+		await migrate(other.admin, PASSWORD, list);
+		expect(await read()).toEqual(expected);
+		for (const statement of statements(list.find((m) => m.version === 12)!.sql)) await exec(odb, statement);
+		expect(await read()).toEqual(expected);
+	} finally {
+		other.stop();
+	}
 });

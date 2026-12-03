@@ -1,5 +1,10 @@
 import { createExecutionContext, env, waitOnExecutionContext } from "cloudflare:test";
-import { parseTaskLookupAnswer, parseTaskPass } from "@kixel-ai/quest-core/core";
+import {
+	TASK_CACHE_EVENTS_PATH,
+	parseTaskCacheEvent,
+	parseTaskLookupAnswer,
+	parseTaskPass,
+} from "@kixel-ai/quest-core/core";
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { base64url } from "../src/crypto";
 import worker from "../src/index";
@@ -43,6 +48,10 @@ let copied: string[];
 let objects: Map<string, { body: string; seconds?: string }>;
 let tagRules: string[];
 let minting: Record<string, unknown>[];
+let cacheEvents: unknown[];
+let cacheEventResponse: Response | Promise<Response>;
+/** One-shot B2 failures, keyed by `METHOD /bucket/key`: the next such request gets this answer instead. */
+let faults: Map<string, Response>;
 
 async function token(claims: Record<string, unknown> = {}): Promise<string> {
 	const encode = (value: unknown) => base64url(new TextEncoder().encode(JSON.stringify(value)));
@@ -84,6 +93,11 @@ async function storage(request: Request, url: URL): Promise<Response> {
 	const authorization = request.headers.get("Authorization") ?? "";
 	const credential = url.searchParams.get("X-Amz-Credential") ?? /Credential=([^,]+)/.exec(authorization)?.[1];
 	if (id === undefined || !credential?.startsWith(`${id}_`)) return new Response(null, { status: 403 });
+	const fault = faults.get(`${request.method} ${url.pathname}`);
+	if (fault !== undefined) {
+		faults.delete(`${request.method} ${url.pathname}`);
+		return fault;
+	}
 	if (request.method === "PUT") {
 		expect(credential).toContain("_WRITE/");
 		const source = request.headers.get("x-amz-copy-source");
@@ -105,6 +119,14 @@ async function storage(request: Request, url: URL): Promise<Response> {
 	}
 	const found = objects.get(url.pathname);
 	if (found === undefined) return new Response(null, { status: 404 });
+	const range = /^bytes=0-(\d+)$/.exec(request.headers.get("Range") ?? "");
+	if (range) {
+		const end = Math.min(Number(range[1]), found.body.length - 1);
+		return new Response(found.body.slice(0, end + 1), {
+			status: 206,
+			headers: { "Content-Range": `bytes 0-${end}/${found.body.length}`, ETag: '"etag"' },
+		});
+	}
 	return new Response(request.method === "HEAD" ? null : found.body, {
 		headers: {
 			"Content-Length": String(found.body.length),
@@ -131,6 +153,9 @@ beforeEach(() => {
 	objects = new Map();
 	tagRules = ["creation", "update"];
 	minting = [];
+	cacheEvents = [];
+	cacheEventResponse = new Response(null, { status: 204 });
+	faults = new Map();
 	vi.useFakeTimers({ now: NOW, toFake: ["Date"] });
 	vi.spyOn(caches, "default", "get").mockReturnValue({
 		match: async () => undefined,
@@ -139,6 +164,13 @@ beforeEach(() => {
 	vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
 		const request = new Request(input, init);
 		const url = new URL(request.url);
+		if (request.url === SITE + TASK_CACHE_EVENTS_PATH) {
+			expect(request.method).toBe("POST");
+			expect(request.headers.get("Authorization")).toBe("Bearer cache-test-token");
+			expect(request.redirect).toBe("manual");
+			cacheEvents.push(await request.json());
+			return cacheEventResponse;
+		}
 		outbound.push(`${request.method} ${url.origin}${url.pathname}`);
 		if (request.url === `${ISSUER}/.well-known/jwks`) {
 			return Response.json({ keys: [{ ...(await crypto.subtle.exportKey("jwk", keys.publicKey)), kid: KID }] });
@@ -236,6 +268,32 @@ test("Nix verifies the owner, presigns NARs, signs narinfos, and refreshes both 
 	expect(copied).toEqual([`/nix-public-ci/${NAR}`, `/nix-public-ci/${NARINFO}`]);
 });
 
+test("Nix names B2's reason when it refuses a NAR check, and a resent batch stores what a failed one left", async () => {
+	const narinfos = { cache: "private", narinfos: [narinfo, narinfo.replace(HASH, "1".repeat(32))] };
+	const oidc = await token({ repository_visibility: "private" });
+	const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+	objects.set(`/nix-private/${NAR}`, { body: NAR_BODY });
+	// A HEAD's 403 says nothing more; the ranged GET after it shows the object is there.
+	faults.set(`HEAD /nix-private/${NAR}`, new Response(null, { status: 403 }));
+	expect((await post(`${NIX}/push/narinfo`, narinfos, oidc)).status).toBe(500);
+	expect(String(errors.mock.calls.at(-1)?.[1])).toContain(
+		`nix-private answered 403 to HEAD ${NAR}, then 206 (bytes 0-0/${NAR_BODY.length}) to a ranged GET`,
+	);
+	expect(objects.has(`/nix-private/${NARINFO}`)).toBe(false);
+
+	// One narinfo stored and the other refused: sending the same batch again stores both, the first unchanged.
+	const xml = "<Error><Code>InternalError</Code><Message>retry</Message></Error>";
+	faults.set(`PUT /nix-private/${"1".repeat(32)}.narinfo`, new Response(xml, { status: 500 }));
+	expect((await post(`${NIX}/push/narinfo`, narinfos, oidc)).status).toBe(500);
+	expect(String(errors.mock.calls.at(-1)?.[1])).toContain("answered 500 (InternalError: retry) to PUT");
+	const first = objects.get(`/nix-private/${NARINFO}`)?.body;
+	expect(first).toContain("Sig: nix.test-private-1:");
+	expect(objects.has(`/nix-private/${"1".repeat(32)}.narinfo`)).toBe(false);
+	expect((await post(`${NIX}/push/narinfo`, narinfos, oidc)).status).toBe(200);
+	expect(objects.get(`/nix-private/${NARINFO}`)?.body).toBe(first);
+	expect(objects.get(`/nix-private/${"1".repeat(32)}.narinfo`)?.body).toContain("Sig: nix.test-private-1:");
+});
+
 test.each([
 	["public", "public-ci", "private"],
 	["private", "private", "public-ci"],
@@ -321,6 +379,60 @@ test("task lookup respects visibility and scopes static reads to the token's org
 	expect((await post(lookup, { ...query, repository: "moq-dev/.." }, "moq-reader")).status).toBe(400);
 	objects.set(`/tasks-public/${taskKey}`, { body: JSON.stringify(result), seconds: "12" });
 	expect(await (await post(lookup, query, "kixel-reader")).json()).toMatchObject({ results: [{ seconds: 12 }] });
+});
+
+test("a mixed lookup returns while its hit and miss event is still pending", async () => {
+	objects.set(`/tasks-public/${taskKey}`, { body: JSON.stringify(result), seconds: "0" });
+	const missing = { ...unit, task: "build", digest: "b".repeat(64) };
+	const pending = Promise.withResolvers<Response>();
+	cacheEventResponse = pending.promise;
+	const ctx = createExecutionContext();
+	try {
+		const response = await worker.fetch(
+			new Request(`${SITE}/tasks/lookup`, {
+				method: "POST",
+				body: JSON.stringify({ ...query, units: [unit, missing] }),
+			}) as Request<unknown, IncomingRequestCfProperties>,
+			env,
+			ctx,
+		);
+		expect(response.status).toBe(200);
+		expect(await response.json()).toMatchObject({ results: [{ seconds: 0 }, null] });
+	} finally {
+		pending.resolve(new Response(null, { status: 204 }));
+		await waitOnExecutionContext(ctx);
+	}
+	expect(cacheEvents.map(parseTaskCacheEvent)).toEqual([
+		{
+			repository: scope.repository,
+			authenticated: false,
+			units: [
+				{ task: unit.task, seconds: 0 },
+				{ task: missing.task, seconds: null },
+			],
+		},
+	]);
+});
+
+test("failed lookups emit nothing and an ingest failure leaves the answer intact", async () => {
+	const lookup = `${SITE}/tasks/lookup`;
+	const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+	expect((await post(lookup, { ...query, units: [] })).status).toBe(400);
+	expect((await post(lookup, { ...query, visibility: "private" })).status).toBe(404);
+	expect((await post(lookup, query, "unknown-token")).status).toBe(401);
+	faults.set(`HEAD /tasks-public/${taskKey}`, new Response(null, { status: 503 }));
+	expect((await post(lookup, query)).status).toBe(503);
+	expect(cacheEvents).toEqual([]);
+
+	cacheEventResponse = new Response(null, { status: 502 });
+	expect(await (await post(lookup, query, "moq-reader")).json()).toEqual({ results: [null] });
+	expect(errors).toHaveBeenLastCalledWith(
+		"Task cache lookup metrics failed",
+		expect.objectContaining({ message: "ingest answered HTTP 502" }),
+	);
+	expect(cacheEvents.map(parseTaskCacheEvent)).toEqual([
+		{ repository: scope.repository, authenticated: true, units: [{ task: unit.task, seconds: null }] },
+	]);
 });
 
 test("task uploads require the runner or a protected OIDC job and use name-based storage", async () => {

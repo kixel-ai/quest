@@ -61,6 +61,8 @@ fakes.each([
 	expect(calls.map((call) => call.argv.slice(0, 2).join(" "))).toEqual(["exec review", "exec resume"]);
 	for (const call of calls) {
 		expect(call.argv).toContain("--ignore-user-config");
+		// An unreachable gateway fails the turn within the provider's retry budget instead of hanging the seat.
+		expect(call.argv).toContain("features.unbounded_connection_retries=false");
 		expect(call.argv.join(" ")).toContain(`-c openai_base_url=${JSON.stringify(url)}`);
 		expect(call.env[credential]).toBe("gateway-credential");
 	}
@@ -136,6 +138,25 @@ fakes.each([
 	const result = await quest("--root", s.repo, "review", "--harness", "codex");
 	expect(result.stderr).toBe("error: codex hit its usage limit; resets unknown\n");
 	expect(result.code).toBe(3);
+});
+
+fakes("a Codex provider that refuses connections passes the seat on once Codex's retries run out", async () => {
+	const s = setup();
+	await classified(s);
+	write(dirname(s.repo), ".codex/config.toml", GATEWAY_CONFIG);
+	stubEnv("FAKE_UNREACHABLE", "1");
+	const queued: { harness: string; session: string }[] = [];
+	await review({ root: s.repo }, { env: process.env, queue: (session) => queued.push(session) });
+	expect(s.calls().filter((call) => call.argv[0] === "exec")).toHaveLength(1);
+	// The session Codex opened before its connection failed may have spent tokens, so it is queued too.
+	expect(queued).toContainEqual(expect.objectContaining({ harness: "codex", session: "thread-1" }));
+
+	const t = setup();
+	await classified(t);
+	write(dirname(t.repo), ".codex/config.toml", GATEWAY_CONFIG);
+	const only = await quest("--root", t.repo, "review", "--harness", "codex");
+	expect(only.stderr).toContain("codex failed: Connection failed: error sending request");
+	expect(only.code).toBe(3);
 });
 
 fakes(

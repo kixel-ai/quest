@@ -18,6 +18,12 @@ export const TASK_REPORTS = ["junit.xml", "metrics.json"] as const;
 /** The most units one lookup names; a run with more sends several. */
 export const TASK_LOOKUP_LIMIT = 256;
 
+/** The visibility server's receiver for completed remote cache lookups. */
+export const TASK_CACHE_EVENTS_PATH = "/ingest/task-cache";
+
+/** Enough for an event with TASK_LOOKUP_LIMIT units and maximum-length names. */
+export const TASK_CACHE_EVENTS_LIMIT = 64 * 1024;
+
 /** The largest upload body, in bytes: a pass and its reports in base64. A producer skips uploading a larger pass. */
 export const TASK_UPLOAD_LIMIT = 16 * 1024 * 1024;
 
@@ -103,6 +109,13 @@ export interface TaskLookupAnswer {
 	results: (TaskHit | null)[];
 }
 
+/** One completed lookup, with each unit's producer wall seconds on a hit and null on a miss. */
+export interface TaskCacheEvent {
+	repository: string;
+	authenticated: boolean;
+	units: { task: string; seconds: number | null }[];
+}
+
 /**
  * `POST /tasks/upload`'s body: one pass of a unit, with the repository's visibility as the recording run saw it.
  */
@@ -114,9 +127,9 @@ export interface TaskUpload extends TaskScope {
 
 const wire = parser("task cache request");
 
-function scope(value: Record<string, unknown>): TaskScope {
-	const { fail, oneOf, repository } = wire;
-	const name = repository(value.repository, "repository");
+function repositoryOf(value: unknown): string {
+	const { fail, repository } = wire;
+	const name = repository(value, "repository");
 	const [owner = "", repo = ""] = name.split("/");
 	if (
 		owner.length > 39 ||
@@ -127,10 +140,14 @@ function scope(value: Record<string, unknown>): TaskScope {
 	) {
 		fail("repository is not a GitHub owner/repo");
 	}
+	return name;
+}
+
+function scope(value: Record<string, unknown>): TaskScope {
 	return {
-		repository: name,
-		os: oneOf(value.os, TASK_OSES, "os"),
-		arch: oneOf(value.arch, TASK_ARCHES, "arch"),
+		repository: repositoryOf(value.repository),
+		os: wire.oneOf(value.os, TASK_OSES, "os"),
+		arch: wire.oneOf(value.arch, TASK_ARCHES, "arch"),
 	};
 }
 
@@ -140,15 +157,40 @@ const named = (value: unknown, pattern: RegExp, field: string): string =>
 
 const crateOf = (value: unknown, field: string): string | null => (value === null ? null : named(value, CRATE, field));
 
+function lookupUnits<T>(value: unknown, parse: (unit: Record<string, unknown>) => T): T[] {
+	if (!Array.isArray(value) || value.length === 0 || value.length > TASK_LOOKUP_LIMIT)
+		return wire.fail(`units is not a list of 1 to ${TASK_LOOKUP_LIMIT} units`);
+	return (value as unknown[]).map((unit) => {
+		if (!wire.isObject(unit)) return wire.fail("a unit is not an object");
+		return parse(unit);
+	});
+}
+
+/** A cache Worker's lookup event, or an error naming its malformed field. */
+export function parseTaskCacheEvent(value: unknown): TaskCacheEvent {
+	const { fail, isObject, exact, count } = wire;
+	if (!isObject(value)) return fail("not an object");
+	exact(value, ["repository", "authenticated", "units"], "the lookup event");
+	if (typeof value.authenticated !== "boolean") return fail("authenticated is not a boolean");
+	return {
+		repository: repositoryOf(value.repository),
+		authenticated: value.authenticated,
+		units: lookupUnits(value.units, (unit) => {
+			exact(unit, ["task", "seconds"], "a unit");
+			return {
+				task: named(unit.task, TASK, "a unit's task"),
+				seconds: unit.seconds === null ? null : count(unit.seconds, "a unit's seconds is not a duration"),
+			};
+		}),
+	};
+}
+
 /** A lookup body, or an error naming the field it malforms. */
 export function parseTaskLookup(value: unknown): TaskLookup {
 	const { fail, isObject, exact } = wire;
 	if (!isObject(value)) return fail("not an object");
 	exact(value, ["repository", "os", "arch", "units", "visibility"], "the lookup");
-	if (!Array.isArray(value.units) || value.units.length === 0 || value.units.length > TASK_LOOKUP_LIMIT)
-		fail(`units is not a list of 1 to ${TASK_LOOKUP_LIMIT} units`);
-	const units = (value.units as unknown[]).map((unit): TaskUnit => {
-		if (!isObject(unit)) return fail("a unit is not an object");
+	const units = lookupUnits(value.units, (unit): TaskUnit => {
 		exact(unit, ["task", "crate", "digest"], "a unit");
 		return {
 			task: named(unit.task, TASK, "a unit's task"),

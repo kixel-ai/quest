@@ -430,7 +430,7 @@ function ordered(upload: ReviewUpload): (ReviewRun & { order: number }) | null {
 
 /**
  * Why a run's order is not the id of a `quest review` status the sender set on its head, or null when each is, as
- * GitHub lists the head's statuses. Throws where GitHub cannot say.
+ * GitHub lists the head's statuses. Throws if a status is not yet visible or GitHub cannot list it.
  */
 async function unordered(
 	env: Env,
@@ -455,7 +455,9 @@ async function unordered(
 				status = list.find((each) => each.id === run.order);
 				if (list.length < 100) break;
 			}
-			if (status?.context !== REVIEW_CONTEXT || status.creator?.id !== sender)
+			if (status === undefined)
+				throw new Error(`GitHub did not list status ${run.order} on ${run.repository}@${run.head}.`);
+			if (status.context !== REVIEW_CONTEXT || status.creator?.id !== sender)
 				return `Status ${run.order} is not a ${REVIEW_CONTEXT} status the sender set on ${run.repository}@${run.head}.`;
 		}
 		return null;

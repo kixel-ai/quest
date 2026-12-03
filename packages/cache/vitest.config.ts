@@ -25,6 +25,7 @@ export default defineConfig({
 						"kixel-ai": [hash("kixel-reader")],
 					}),
 					TASKS_RUNNER_TOKEN_SHA256: `${hash("runner")}\n`,
+					TASK_CACHE_EVENTS_TOKEN: "cache-test-token",
 					MBX_B2_KEY_ID: "MBX",
 					MBX_B2_KEY: "test-mbx-key",
 					NIX_SIGNING_KEY_PUBLIC:

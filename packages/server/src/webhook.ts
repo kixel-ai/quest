@@ -1,7 +1,7 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { branchQuest, causedBy, handBackWaits, recordedSize } from "@kixel-ai/quest-core/core";
 import { object, string, type ObjectValue } from "@kixel-ai/quest-core/github/client";
-import { type Connection, insert, rows } from "./clickhouse";
+import { type Connection, insert } from "./clickhouse";
 import { boundedBytes, text } from "./http";
 
 /** GitHub’s maximum delivery size in bytes. */
@@ -69,72 +69,26 @@ async function pullEvent(db: Connection, payload: ObjectValue, event: string, de
 		seen.add(key);
 		return true;
 	});
-	const breaks = [];
-	for (const line of lines) {
-		const incident = line.incident ?? "";
-		// The breakages table replaces by key, so merge with what a host already posted, as backfill.ts's Breakages
-		// does: a host's culprit record of the same culprit stays, and an incident keeps when it was first found.
-		const params = {
-			param_repo: line.repository,
-			param_incident: incident,
-			param_fix_repo: repository,
-			param_fix: String(row.number),
-			param_culprit: String(line.culprit),
-		};
-		const [was] = await rows<Breakage>(
-			db,
-			`SELECT culprit, culprit_merged, culprit_tier, culprit_size, culprit_writers, culprit_reviewers, found, reviewer,
-				severity, replaces_repository, replaces, at, toUnixTimestamp64Milli(at) AS at_ms FROM breakages FINAL
-			WHERE repository = {repo:String} AND incident = {incident:String} AND (incident != '' OR
-				(fix_repository = {fix_repo:String} AND fix = {fix:UInt32} AND culprit = {culprit:UInt32}))`,
-			params,
-		);
-		const [culprit] = await rows<{ merged_at: string | null; size: string | null }>(
-			db,
-			"SELECT merged_at, size FROM pulls FINAL WHERE repository = {repo:String} AND number = {culprit:UInt32}",
-			params,
-		);
-		const same = was !== undefined && was.culprit === line.culprit;
-		const named = incident !== "";
-		breaks.push({
+	if (lines.length === 0) return;
+	// Each line is this fix's own report, sender 0; v_breakages folds it with every other report of its breakage.
+	await insert(
+		db,
+		"breakage_reports",
+		lines.map((line) => ({
 			repository: line.repository,
-			culprit: line.culprit,
-			culprit_merged: (same ? was.culprit_merged : null) ?? culprit?.merged_at ?? null,
-			culprit_tier: same ? was.culprit_tier : null,
-			culprit_size: (same ? was.culprit_size : null) ?? culprit?.size ?? null,
-			culprit_writers: same ? was.culprit_writers : [],
-			culprit_reviewers: same ? was.culprit_reviewers : [],
+			incident: line.incident ?? "",
+			sender: 0,
 			fix_repository: repository,
 			fix: row.number,
-			incident,
-			found: line.found ?? (named ? was?.found : null) ?? null,
-			severity: line.severity ?? (named ? was?.severity : null) ?? null,
-			reviewer: line.reviewer ?? (named && line.found === null ? was?.reviewer : null) ?? null,
-			replaces_repository: line.replaces?.repository ?? (named ? was?.replaces_repository : null) ?? null,
-			replaces: line.replaces?.number ?? (named ? was?.replaces : null) ?? null,
-			at:
-				named && was !== undefined && Number(was.at_ms) < Date.parse(string(row.opened_at))
-					? was.at
-					: row.opened_at,
-		});
-	}
-	if (breaks.length) await insert(db, "breakages", breaks);
-}
-
-interface Breakage {
-	culprit: number;
-	culprit_merged: string | null;
-	culprit_tier: string | null;
-	culprit_size: string | null;
-	culprit_writers: unknown[];
-	culprit_reviewers: unknown[];
-	found: string | null;
-	reviewer: string | null;
-	severity: string | null;
-	replaces_repository: string | null;
-	replaces: number | null;
-	at: string;
-	at_ms: string | number;
+			culprit: line.culprit,
+			found: line.found,
+			reviewer: line.reviewer,
+			severity: line.severity,
+			replaces_repository: line.replaces?.repository ?? null,
+			replaces: line.replaces?.number ?? null,
+			at: row.opened_at,
+		})),
+	);
 }
 
 /** Verify and forward the original bytes before applying this server's event filters. */
@@ -155,8 +109,8 @@ export async function handleWebhook(request: Request, config: Webhook) {
 		)
 			headers.set(key, value);
 	}
-	// The Worker records a delivery before applying it, so it gets nearly all of GitHub's 10 s, and this server's own
-	// processing runs beside it. Both are idempotent, so either failing fails the delivery for GitHub to redeliver.
+	// Run both writes concurrently, but report a failed forward without waiting for local processing so GitHub can
+	// record the 502 within its delivery deadline.
 	const forward = fetch(config.worker, {
 		method: "POST",
 		headers,
@@ -167,9 +121,16 @@ export async function handleWebhook(request: Request, config: Webhook) {
 		await reply.body?.cancel();
 		return reply.ok;
 	});
-	const [worker, local] = await Promise.allSettled([forward, apply(request.headers, bytes, config)]);
-	if (worker.status === "rejected") return text(502, "Worker forward failed");
-	if (!worker.value) return text(502, "Worker refused delivery");
+	const applied = Promise.allSettled([apply(request.headers, bytes, config)]);
+	const forwarded = await forward.catch(() => null);
+	if (!forwarded) {
+		void applied.then(([local]) => {
+			if (local.status === "rejected")
+				console.error("GitHub webhook local processing failed after a Worker forward failure", local.reason);
+		});
+		return text(502, forwarded === null ? "Worker forward failed" : "Worker refused delivery");
+	}
+	const [local] = await applied;
 	if (local.status === "rejected") throw local.reason;
 	return local.value ?? new Response(null, { status: 204 });
 }

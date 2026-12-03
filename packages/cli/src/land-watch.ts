@@ -45,7 +45,7 @@ import {
 	latestRelease,
 } from "./land-bump";
 import { pruneLogs } from "./land-prune";
-import { enabledHead, headBefore } from "@kixel-ai/quest-core/github/status";
+import { enabledHead, headBefore } from "@kixel-ai/quest-core/github/activity";
 import { describe, readSignals } from "@kixel-ai/quest-core/github/signals";
 
 export { readRemoval } from "./land-watch-fix";

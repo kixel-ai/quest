@@ -399,6 +399,7 @@ const CARRIED_VARIABLES = [
 	"XDG_DATA_HOME",
 	"XDG_STATE_HOME",
 	"XDG_RUNTIME_DIR",
+	"DBUS_SESSION_BUS_ADDRESS",
 	"NIX_CONFIG",
 	"NIX_REMOTE",
 	"NIX_SSL_CERT_FILE",
@@ -822,9 +823,37 @@ export async function run(options: RunOptions, io: RunIO): Promise<number> {
 	const refused: string[] = [];
 	const writes: Promise<void>[] = [];
 	let writeFailure: unknown;
+	const publishPass = async (key: string, pass: TaskResult, measured: UnitMetrics | null) => {
+		let publishing = false;
+		await consent?.(() => {
+			publishing = true;
+			return cache!.set(key, {
+				...pass,
+				resources: {
+					provenance: "local",
+					cpuMs: measured?.cpuMs ?? null,
+					peakMemBytes: measured?.peakMemBytes ?? null,
+					ioReadBytes: measured?.ioReadBytes ?? null,
+					ioWriteBytes: measured?.ioWriteBytes ?? null,
+				},
+			});
+		}).catch((error: unknown) => {
+			if (publishing) throw error;
+			warnHostMetrics(error);
+		});
+		if (!publishing) await cache!.set(key, pass);
+	};
 	let stopping = false;
 	// Where each unit's gate writes its measures, private to this run; Windows gates measure none.
-	const metricsDir = own && process.platform !== "win32" ? mkdtempSync(join(tmpdir(), "quest-run-")) : null;
+	let metricsDir: string | null = null;
+	if (own && process.platform !== "win32") {
+		try {
+			metricsDir = mkdtempSync(join(tmpdir(), "quest-run-"));
+		} catch (error) {
+			// The measures are optional, so a scratch directory that cannot be made must not fail the tasks.
+			warnHostMetrics(error);
+		}
+	}
 	const cancel = interrupts();
 	/** Signal every task: each gate's whole process group, or on Windows end the gate, whose job ends the rest. */
 	const signalAll = (signal: NodeJS.Signals) => {
@@ -1018,28 +1047,18 @@ export async function run(options: RunOptions, io: RunIO): Promise<number> {
 						else if (record)
 							// Caught at once, so a failed write fails the run once its tasks finish, not the process.
 							writes.push(
-								cache!
-									.set(unit.digest!, {
+								publishPass(
+									unit.digest!,
+									{
 										task: task.name,
 										crate: unit.crate?.name ?? null,
 										seconds,
 										reports,
-										// What a later hit saves, measured only on an opted-in host.
-										...(capture
-											? {
-													resources: {
-														provenance: "local" as const,
-														cpuMs: measured?.cpuMs ?? null,
-														peakMemBytes: measured?.peakMemBytes ?? null,
-														ioReadBytes: measured?.ioReadBytes ?? null,
-														ioWriteBytes: measured?.ioWriteBytes ?? null,
-													},
-												}
-											: {}),
-									})
-									.catch((error: unknown) => {
-										writeFailure ??= error;
-									}),
+									},
+									measured,
+								).catch((error: unknown) => {
+									writeFailure ??= error;
+								}),
 							);
 					} else {
 						const why = [...(status === null ? [] : [status]), ...problems].join("; ");
@@ -1057,7 +1076,11 @@ export async function run(options: RunOptions, io: RunIO): Promise<number> {
 	} finally {
 		unfollow();
 		cancel.close();
-		if (metricsDir !== null) rmSync(metricsDir, { recursive: true, force: true });
+		try {
+			if (metricsDir !== null) rmSync(metricsDir, { recursive: true, force: true });
+		} catch (error) {
+			warnHostMetrics(error);
+		}
 	}
 
 	await Promise.all(writes);

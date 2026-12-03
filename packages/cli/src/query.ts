@@ -21,7 +21,7 @@ export const SCHEMA_SQL = `SELECT
 	c.comment AS comment
 FROM system.columns AS c
 INNER JOIN system.tables AS t ON t.database = c.database AND t.name = c.table
-WHERE c.database = currentDatabase() AND c.table != 'schema_migrations'
+WHERE c.database = currentDatabase() AND c.table != 'schema_migrations' AND NOT startsWith(c.table, '.inner')
 ORDER BY startsWith(c.table, 'v_') DESC, c.table, c.position`;
 
 /** What a query needs from its host. */
