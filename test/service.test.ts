@@ -226,7 +226,7 @@ test("the Windows task logs on under its user's token and passes paths and argum
 	const action = Buffer.from(encoded!, "base64").toString("utf16le");
 	expect(action).toContain("O''Brien & Co");
 	expect(action).toContain("state %TEMP%");
-	expect(action).toContain("& $config.quest records sender 2>&1");
+	expect(action).toContain("& $config.quest records sender 2>&1 | ForEach-Object { logLine $_ }");
 });
 
 const windows = test.skipIf(process.platform !== "win32");

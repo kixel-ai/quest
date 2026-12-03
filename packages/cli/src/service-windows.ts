@@ -49,6 +49,10 @@ export function windowsTask(
 		env,
 		`$ErrorActionPreference = 'Stop'
 $config = ConvertFrom-Json '${json}'
+function logLine($line) {
+    # A pipeline-wide Out-File lock can survive the scheduler's stop into the replacement action.
+    [IO.File]::AppendAllText($config.log, [string]$line + [Environment]::NewLine)
+}
 try {
 ${OWN_PROCESS_TREE}
     foreach ($var in $config.vars.PSObject.Properties) {
@@ -56,10 +60,10 @@ ${OWN_PROCESS_TREE}
     }
     # A native command's stderr is output, even when it prints a warning.
     $ErrorActionPreference = 'Continue'
-    & $config.quest records sender 2>&1 | Out-File -LiteralPath $config.log -Encoding utf8 -Append -ErrorAction Stop
+    & $config.quest records sender 2>&1 | ForEach-Object { logLine $_ }
     if ($LASTEXITCODE) { exit $LASTEXITCODE }
 } catch {
-    $_ | Out-File -LiteralPath $config.log -Encoding utf8 -Append
+    logLine $_
 }
 # Even a clean sender exit is unexpected and should get the scheduler's restart.
 exit 1
