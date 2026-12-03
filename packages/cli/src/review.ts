@@ -1154,6 +1154,8 @@ interface Reviewer {
 	bareGateway?(env: NodeJS.ProcessEnv): string | undefined;
 	/** Matches the CLI's error for a login or credential the API rejected: expired, revoked, or invalid. */
 	unauthorized: RegExp;
+	/** Matches the CLI's terminal error for a provider it gave up connecting to, which rules out its every model. */
+	unreachable?: RegExp;
 	/** The CLI's own review, given `prompt`'s scope, rules, and responses. */
 	review(context: Context, session: string, prompt: string): Turn;
 	resume(context: Context, session: string, prompt: string): Turn;
@@ -1395,6 +1397,7 @@ const codex: Reviewer = {
 	connection: ["CODEX_CA_CERTIFICATE"],
 	codexRoute,
 	unauthorized: LOGINS.codex.unauthorized,
+	unreachable: /^Connection failed: /,
 	// Custom instructions replace `--base`, so the prompt names the range. Review mode ignores
 	// `--output-schema`, so the schema waits for the next turn.
 	review: (context, _session, prompt) => ({
@@ -2747,6 +2750,8 @@ function failure(cli: Cli, call: Turn, model: string, reply: Reply, stderr: stri
 	if (reply.limited) return new ReviewLimitError(cli.harness, reply.limited.until, model);
 	const detail = reply.error ?? stderr.trim().split("\n").slice(-5).join("\n");
 	const message = `${call.argv[0]} failed${detail ? `: ${detail}` : ` with exit status ${code}`}`;
+	if (reply.error !== undefined && cli.reviewer.unreachable?.test(reply.error))
+		return new ReviewerUnavailableError(cli.harness, "unreachable", message);
 	return reply.denied ? new DeniedError(message) : new Error(message);
 }
 

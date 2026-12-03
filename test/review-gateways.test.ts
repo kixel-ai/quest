@@ -140,6 +140,23 @@ fakes.each([
 	expect(result.code).toBe(3);
 });
 
+fakes("a Codex provider that refuses connections passes the seat on once Codex's retries run out", async () => {
+	const s = setup();
+	await classified(s);
+	write(dirname(s.repo), ".codex/config.toml", GATEWAY_CONFIG);
+	stubEnv("FAKE_UNREACHABLE", "1");
+	const passed = await quest("--root", s.repo, "review");
+	expect(passed.code, passed.stderr).toBe(0);
+	expect(s.calls().filter((call) => call.argv[0] === "exec")).toHaveLength(1);
+
+	const t = setup();
+	await classified(t);
+	write(dirname(t.repo), ".codex/config.toml", GATEWAY_CONFIG);
+	const only = await quest("--root", t.repo, "review", "--harness", "codex");
+	expect(only.stderr).toContain("codex failed: Connection failed: error sending request");
+	expect(only.code).toBe(3);
+});
+
 fakes(
 	"Codex carries the custom provider its own config selects, skipping the stored login it never sends",
 	async () => {
