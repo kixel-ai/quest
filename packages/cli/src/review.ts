@@ -86,7 +86,7 @@ import {
 	unfit,
 	weaker,
 } from "./models";
-import { directProgram, programEnvironment, requireProgram, signalProcess } from "./program";
+import { directProgram, programEnvironment, requireProgram, signalProcess, spawnPiped } from "./program";
 import { canonicalModel, type recorded, sameModel } from "./models-record";
 import { save, saveText } from "./worktree";
 
@@ -3075,23 +3075,15 @@ async function remoteGit(root: string, args: string[], signal?: AbortSignal): Pr
 	// A cancellable call runs in its own process group and stops the whole group, since Git leaves its transport,
 	// such as ssh, running when only Git is killed. Without a signal it stays in ours, so an interrupt reaches it.
 	const windows = process.platform === "win32";
-	const child = spawn("git", ["-C", root, ...args], {
+	// On macOS a fast Git can exit inside node:child_process.spawn(), before a close listener can be attached.
+	const child = spawnPiped(["git", "-C", root, ...args], {
 		env: { ...discoveryEnv(), GIT_TERMINAL_PROMPT: "0" },
-		stdio: ["ignore", "pipe", "pipe"],
+		stdin: "ignore",
 		detached: !windows && signal !== undefined,
-		windowsHide: true,
-	});
-	let stdout = "";
-	let stderr = "";
-	child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
-		stdout += chunk;
-	});
-	child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
-		stderr += chunk;
 	});
 	const signalGroup = (name: NodeJS.Signals) => {
 		try {
-			process.kill(-child.pid!, name);
+			process.kill(-child.pid, name);
 		} catch {
 			// The group already exited.
 		}
@@ -3102,7 +3094,7 @@ async function remoteGit(root: string, args: string[], signal?: AbortSignal): Pr
 	const stop = () => {
 		if (windows) {
 			try {
-				if (child.pid !== undefined && child.exitCode === null) signalProcess(child.pid, "SIGTERM");
+				if (child.exitCode === null) signalProcess(child.pid, "SIGTERM");
 			} catch (error) {
 				stopError = error;
 			}
@@ -3114,10 +3106,7 @@ async function remoteGit(root: string, args: string[], signal?: AbortSignal): Pr
 	signal?.addEventListener("abort", stop, { once: true });
 	if (signal?.aborted) stop();
 	try {
-		const code = await new Promise<number | null>((done, reject) => {
-			child.once("error", reject);
-			child.once("close", done);
-		});
+		const [code, stdout, stderr] = await Promise.all([child.exited, child.stdout.text(), child.stderr.text()]);
 		// An interrupt stops a stalled remote, which reads as the interrupt, not as Git failing.
 		if (stopError !== undefined) throw stopError;
 		if (signal?.aborted) throw signal.reason;
