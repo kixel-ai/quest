@@ -256,6 +256,28 @@ interface Kept {
 	sender: number;
 	/** The latest known merge time of any fix that has held the row, so an undated fix in between hides no older one. */
 	latest: number | null;
+	/** When the fix naming the kept finder (and reviewer) merged, if known. */
+	found: number | null;
+	/** When the fix naming the kept severity merged, if known. */
+	severity: number | null;
+}
+
+/** A named incident's field and when the fix naming it merged. */
+interface Field<T> {
+	value: T | null;
+	at: number | null;
+}
+
+/**
+ * A named incident's field once a fix merged at `merged` names `value`: it replaces the kept one unless that came from a
+ * later merge, falling back to log order where either time is unknown, and `over` (a takeover by authority) always wins.
+ */
+function later<T>(value: T | null | undefined, merged: number | null, was: Field<T>, over: boolean): Field<T> {
+	if (value == null) return was;
+	if (over) return { value, at: merged };
+	if (was.value === null || was.at === null || merged === null || merged >= was.at)
+		return { value, at: merged ?? was.at };
+	return was;
 }
 
 /**
@@ -297,15 +319,28 @@ class Breakages {
 		const key = Breakages.key(b);
 		const had = this.#kept.get(key);
 		const merged = b.fix === null ? null : this.#merged(b.repository, b.fix);
+		const at = (value: unknown) => (value == null ? null : merged);
 		if (had === undefined) {
-			this.#kept.set(key, { b, sender, latest: merged });
+			this.#kept.set(key, { b, sender, latest: merged, found: at(b.found), severity: at(b.severity) });
 			return;
 		}
 		if (!(had.sender === sender || had.sender === INDEX_SENDER || maintains)) return;
 		const was = had.b;
+		const fields = (over: boolean) => {
+			const kept = { value: was.found, at: had.found };
+			const found = later(b.found, merged, kept, over);
+			const severity = later(b.severity, merged, { value: was.severity ?? null, at: had.severity }, over);
+			// A reviewer belongs to the finder that names it.
+			const reviewer = (found === kept ? was.reviewer : b.reviewer) ?? null;
+			return {
+				b: { found: found.value, reviewer, severity: severity.value },
+				found: found.at,
+				severity: severity.at,
+			};
+		};
 		// Among fixes of equal authority (the index's own read outranks a host's either way), a named incident belongs to
-		// its latest-merged fix whatever order the log took them in, as the webhook keeps it: an older fix only fills in
-		// how the incident was first found.
+		// its latest-merged fix whatever order the log took them in, as the webhook keeps it: an older fix only adds its
+		// finder and severity where they are newer and how early the incident was observed.
 		const equal = (had.sender === INDEX_SENDER) === (sender === INDEX_SENDER);
 		if (
 			was.incident !== null &&
@@ -315,20 +350,18 @@ class Breakages {
 			had.latest !== null &&
 			merged < had.latest
 		) {
+			const f = fields(false);
 			this.#kept.set(key, {
+				...f,
 				latest: had.latest,
-				b: {
-					...was,
-					found: was.found ?? b.found,
-					severity: was.severity ?? b.severity,
-					reviewer: (was.found === null ? b.reviewer : was.reviewer) ?? null,
-					at: Date.parse(was.at) <= Date.parse(b.at) ? was.at : b.at,
-				},
+				b: { ...was, ...f.b, at: Date.parse(was.at) <= Date.parse(b.at) ? was.at : b.at },
 				sender: had.sender,
 			});
 			return;
 		}
 		const keep = had.sender === INDEX_SENDER && sender !== INDEX_SENDER;
+		// The index's own read taking over a host's row restarts its merge order from that read.
+		const over = had.sender !== INDEX_SENDER && sender === INDEX_SENDER;
 		const named = was.incident !== null;
 		const pick = <T>(next: T | null | undefined, old: T | null | undefined) =>
 			keep ? old : named ? (next ?? old) : next;
@@ -337,22 +370,39 @@ class Breakages {
 		if (b.culprit === null || (keep && was.culprit?.number !== b.culprit.number)) culprit = was.culprit;
 		else if (sender === INDEX_SENDER && was.culprit?.number === b.culprit.number) culprit = was.culprit;
 		const fix = keep ? was.fix : (b.fix ?? was.fix);
+		const f = keep
+			? {
+					b: { found: was.found, reviewer: was.reviewer ?? null, severity: was.severity },
+					found: had.found,
+					severity: had.severity,
+				}
+			: named
+				? fields(over)
+				: {
+						b: { found: b.found, reviewer: b.reviewer ?? null, severity: b.severity ?? null },
+						found: at(b.found),
+						severity: at(b.severity),
+					};
 		const next: BreakageRecord = {
 			repository: b.repository,
 			culprit,
 			fix,
 			incident: b.incident,
-			found: pick(b.found, was.found) ?? null,
+			...f.b,
 			at: named ? (Date.parse(was.at) <= Date.parse(b.at) ? was.at : b.at) : keep ? was.at : b.at,
-			reviewer: (keep ? was.reviewer : !named || b.found !== null ? b.reviewer : was.reviewer) ?? null,
-			severity: pick(b.severity, was.severity) ?? null,
 			// A replacement belongs to its fix: a different fix naming none clears it.
 			replaces: (fix === was.fix ? pick(b.replaces, was.replaces) : b.replaces) ?? null,
 		};
 		this.#kept.set(key, {
 			b: next,
 			sender: keep ? had.sender : sender,
-			latest: fix === was.fix || merged === null ? had.latest : Math.max(had.latest ?? merged, merged),
+			latest: over
+				? merged
+				: fix === was.fix || merged === null
+					? had.latest
+					: Math.max(had.latest ?? merged, merged),
+			found: f.found,
+			severity: f.severity,
 		});
 	}
 
@@ -375,11 +425,18 @@ class Breakages {
 
 	/** The merged rows, all stamped with `version`. */
 	rows(version: number): rows.Rows {
-		const breakages = [...this.#kept.values()].map(({ b }) => b);
-		return stamped(
-			version,
-			rows.records({ records: [], breakages }, { person: "", githubId: null, host: BACKFILL_HOST }),
+		const kept = [...this.#kept.values()];
+		const out = rows.records(
+			{ records: [], breakages: kept.map(({ b }) => b) },
+			{ person: "", githubId: null, host: BACKFILL_HOST },
 		);
+		const time = (ms: number | null) => (ms === null ? null : iso(ms));
+		out.breakages = out.breakages!.map((row, i) => ({
+			...row,
+			found_merged: time(kept[i]!.found),
+			severity_merged: time(kept[i]!.severity),
+		}));
+		return stamped(version, out);
 	}
 }
 

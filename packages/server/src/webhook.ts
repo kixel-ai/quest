@@ -114,7 +114,9 @@ async function merged(
 	const [was] = await rows<Breakage>(
 		db,
 		`SELECT culprit, culprit_merged, culprit_tier, culprit_size, culprit_writers, culprit_reviewers, found, reviewer,
-				severity, fix_repository, fix, replaces_repository, replaces, at, toUnixTimestamp64Milli(at) AS at_ms
+				found_merged, toUnixTimestamp64Milli(found_merged) AS found_ms, severity, severity_merged,
+				toUnixTimestamp64Milli(severity_merged) AS severity_ms, fix_repository, fix, replaces_repository, replaces,
+				at, toUnixTimestamp64Milli(at) AS at_ms
 			FROM breakages FINAL
 			WHERE repository = {repo:String} AND incident = {incident:String} AND (incident != '' OR
 				(fix_repository = {fix_repo:String} AND fix = {fix:UInt32} AND culprit = {culprit:UInt32}))`,
@@ -126,9 +128,24 @@ async function merged(
 		params,
 	);
 	const named = incident !== "";
+	// A named incident's finder and severity each come from the latest-merged fix naming one, whatever order the fixes
+	// arrive in; a stored value with no known merge counts as older.
+	const ms = Date.parse(string(row.merged_at));
+	const takes = (value: unknown, stored: unknown, storedMs: string | number | null | undefined) =>
+		value !== null && (!named || stored == null || storedMs == null || ms >= Number(storedMs));
+	const found = takes(line.found, was?.found, was?.found_ms);
+	const severity = takes(line.severity, was?.severity, was?.severity_ms);
+	const kept = named && was !== undefined;
+	const fields = {
+		found: found ? line.found : kept ? was.found : null,
+		reviewer: found ? line.reviewer : kept ? was.reviewer : null,
+		found_merged: found ? row.merged_at : kept ? was.found_merged : null,
+		severity: severity ? line.severity : kept ? was.severity : null,
+		severity_merged: severity ? row.merged_at : kept ? was.severity_merged : null,
+	};
 	// A named incident's row belongs to its latest-merged fix, whatever order the merges arrive in: the newer fix
-	// keeps its culprit and its own replacement pair (a fix naming none clears it), and an older one only fills in
-	// how the incident was first found.
+	// keeps its culprit and its own replacement pair (a fix naming none clears it), and an older one only adds its
+	// finder and severity where they are newer and how early the incident was observed.
 	const other = was !== undefined && (was.fix_repository !== repository || was.fix !== row.number);
 	if (other && was.fix !== 0) {
 		const [prior] = await rows<{ merged_ms: string | number | null }>(
@@ -138,14 +155,12 @@ async function merged(
 			{ param_repo: was.fix_repository, param_number: String(was.fix) },
 		);
 		const before = prior?.merged_ms == null ? null : Number(prior.merged_ms);
-		if (before !== null && before > Date.parse(string(row.merged_at))) {
+		if (before !== null && before > ms) {
 			return {
-				...withoutMs(was),
+				...stored(was),
 				repository: line.repository,
 				incident,
-				found: was.found ?? line.found,
-				severity: was.severity ?? line.severity,
-				reviewer: (was.found === null ? line.reviewer : was.reviewer) ?? null,
+				...fields,
 				at: Number(was.at_ms) <= Date.parse(string(row.opened_at)) ? was.at : row.opened_at,
 			};
 		}
@@ -170,9 +185,7 @@ async function merged(
 		fix_repository: repository,
 		fix: row.number,
 		incident,
-		found: line.found ?? (named ? was?.found : null) ?? null,
-		severity: line.severity ?? (named ? was?.severity : null) ?? null,
-		reviewer: line.reviewer ?? (named && line.found === null ? was?.reviewer : null) ?? null,
+		...fields,
 		replaces_repository: replaces?.repository ?? null,
 		replaces: replaces?.number ?? null,
 		at:
@@ -193,7 +206,11 @@ interface Breakage {
 	fix: number;
 	found: string | null;
 	reviewer: string | null;
+	found_merged: string | null;
+	found_ms: string | number | null;
 	severity: string | null;
+	severity_merged: string | null;
+	severity_ms: string | number | null;
 	replaces_repository: string | null;
 	replaces: number | null;
 	at: string;
@@ -201,7 +218,7 @@ interface Breakage {
 }
 
 /** A stored breakage as a row to write back. */
-function withoutMs({ at_ms: _, ...row }: Breakage) {
+function stored({ at_ms: _, found_ms: _found, severity_ms: _severity, ...row }: Breakage) {
 	return row;
 }
 

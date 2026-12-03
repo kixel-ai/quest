@@ -895,11 +895,17 @@ test("only a breakage copy's sender, a maintainer, or the index for its own, dro
 	]);
 });
 
-test("an incident's replacement belongs to the fix that names it", async () => {
+test("an incident's replacement belongs to the fix that names it, and its finder and severity follow merge order", async () => {
 	await select("TRUNCATE ALL TABLES FROM quest");
 	const objects = new Map<string, Entry>();
 	let stamp = 0;
-	const post = (fix: number, incident: string, replaces?: number, sender: number | null = 1) =>
+	const post = (
+		fix: number,
+		incident: string,
+		replaces?: number,
+		sender: number | null = 1,
+		said: Record<string, unknown> = { found: "check" },
+	) =>
 		objects.set(`log/posts/${String(1795900000000 + ++stamp).padStart(16, "0")}.json`, {
 			kind: "records",
 			at: T0 + stamp,
@@ -912,7 +918,8 @@ test("an incident's replacement belongs to the fix that names it", async () => {
 						culprit,
 						fix,
 						incident,
-						found: "check",
+						found: null,
+						...said,
 						at: iso(T0),
 						...(replaces === undefined ? {} : { replaces }),
 					},
@@ -936,6 +943,14 @@ test("an incident's replacement belongs to the fix that names it", async () => {
 	// The index's own read outranks a host's later-merged fix.
 	post(71, "inc-e", 10);
 	post(70, "inc-e", undefined, null);
+	// Once the index's older fix takes over from a host's newer one, a later-merged index fix still takes the incident.
+	post(82, "inc-f");
+	post(80, "inc-f", undefined, null);
+	post(81, "inc-f", 11, null);
+	// Logged newest first: the finder and severity come from the latest-merged fix naming them.
+	post(92, "inc-g", undefined, 1, {});
+	post(90, "inc-g", undefined, 1, { found: "check", severity: "low" });
+	post(91, "inc-g", undefined, 1, { found: "reviewer", reviewer: "Pullfrog", severity: "high" });
 	const closed = (number: number, merged: number) =>
 		objects.set(`log/repository/${QUEST}/${String(1795900000000 + number).padStart(16, "0")}.json`, {
 			kind: "closed-pull",
@@ -949,6 +964,12 @@ test("an incident's replacement belongs to the fix that names it", async () => {
 	closed(61, T0 + 2000);
 	closed(70, T0 + 1000);
 	closed(71, T0 + 2000);
+	closed(80, T0 + 1000);
+	closed(81, T0 + 2000);
+	closed(82, T0 + 3000);
+	closed(90, T0 + 1000);
+	closed(91, T0 + 2000);
+	closed(92, T0 + 3000);
 	const sink = clickhouseSink(db);
 	await imported(memory(objects), sink);
 	await sink.flush();
@@ -960,6 +981,22 @@ test("an incident's replacement belongs to the fix that names it", async () => {
 		{ incident: "inc-c", fix: 51, replaces_repository: "kixel-ai/quest", replaces: 7 },
 		{ incident: "inc-d", fix: 62, replaces_repository: null, replaces: null },
 		{ incident: "inc-e", fix: 70, replaces_repository: null, replaces: null },
+		{ incident: "inc-f", fix: 81, replaces_repository: "kixel-ai/quest", replaces: 11 },
+		{ incident: "inc-g", fix: 92, replaces_repository: null, replaces: null },
+	]);
+	expect(
+		await select(
+			`SELECT found, reviewer, toString(found_merged) AS found_merged, severity,
+				toString(severity_merged) AS severity_merged FROM breakages FINAL WHERE incident = 'inc-g'`,
+		),
+	).toEqual([
+		{
+			found: "reviewer",
+			reviewer: "Pullfrog",
+			found_merged: "2026-11-20 00:00:02.000",
+			severity: "high",
+			severity_merged: "2026-11-20 00:00:02.000",
+		},
 	]);
 });
 
