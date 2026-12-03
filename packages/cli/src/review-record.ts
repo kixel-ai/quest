@@ -886,6 +886,7 @@ async function attestPass(
 	const landed = async (started: number) => {
 		const newest = await pull.latest(head);
 		return newest !== null &&
+			newer(newest.id, failure) &&
 			newest.state === "success" &&
 			newest.description === description &&
 			newest.target_url === target &&

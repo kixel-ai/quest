@@ -588,6 +588,39 @@ for (const earlier of [false, true])
 		},
 	);
 
+fakes("an earlier run's identical success is not read as this run's lost success write", async () => {
+	const s = setup();
+	const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
+	stubEnv("FAKE_REPLY", PASS);
+	const head = git(s.repo, "rev-parse", "HEAD");
+	const from = git(s.repo, "merge-base", "main", "HEAD");
+	writes.statuses.push({
+		sha: head,
+		state: "success",
+		context: "quest review",
+		description: "Risk low, risk file none: passed",
+		target_url: `https://github.com/acme/widget/compare/${from}...${head}`,
+	});
+	// The listing still shows only that success, and the first success write is lost before GitHub stores it.
+	writes.lagging = 1;
+	const github = globalThis.fetch;
+	let lost = 0;
+	stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
+		if (
+			new URL(input).pathname.includes("/statuses/") &&
+			init?.method === "POST" &&
+			JSON.parse(String(init.body)).state === "success" &&
+			lost++ === 0
+		)
+			return new Response("{}", { status: 502, headers: { "retry-after": "0" } });
+		return github(input, init);
+	});
+	const result = await quest("--root", s.repo, "review");
+	expect(result.code, result.stdout + result.stderr).toBe(0);
+	expect(lost).toBe(2);
+	expect(writes.statuses.map((status) => status.state)).toEqual(["success", "failure", "success"]);
+});
+
 fakes("another checkout's identical pass set before this run's success is a newer review", async () => {
 	const s = setup();
 	const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
