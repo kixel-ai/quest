@@ -4018,8 +4018,9 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 		checked === undefined ? undefined : { repository: checked.repository, number: checked.number };
 	// Read once, before any reviewer spends a round. An acceptance runs none, but a saved run's resend compares it.
 	const contributor = (await deps.contributor?.(root, baseRef, branch)) ?? null;
-	// A body no reviewer could read whole would fail every security pass, so it is refused before any round is spent.
-	if (contributor !== null && options.accept === undefined && contributor.body.length > BODY_LIMIT)
+	// A body no reviewer could read whole would fail every security pass, so it is refused before any round is spent,
+	// and before an acceptance, whose rounds read an earlier body, could publish a status for it.
+	if (contributor !== null && contributor.body.length > BODY_LIMIT)
 		throw new ReviewInputError(
 			`${contributor.login}'s PR body is ${contributor.body.length} characters, over the security pass's limit of ${BODY_LIMIT}, so no reviewer ran; shorten it to at most ${BODY_LIMIT} (the author, or a maintainer taking the PR over) and review again`,
 		);

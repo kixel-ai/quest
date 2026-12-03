@@ -406,6 +406,11 @@ fakes(
 			expect(s.calls()).toEqual([]);
 			expect(writes.statuses).toEqual([]);
 			expect(writes.posts).toEqual([]);
+			// An acceptance's rounds read an earlier body, so it is refused too rather than attesting this one.
+			const accepted = await quest("--root", s.repo, "review", "--accept", "Reviewed.");
+			expect(accepted.code).toBe(2);
+			expect(accepted.stderr).toContain("stranger's PR body is 20001 characters");
+			expect(writes.statuses).toEqual([]);
 
 			pull.body = "y".repeat(20_000);
 			stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
