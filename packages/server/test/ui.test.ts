@@ -626,10 +626,27 @@ test("quest spend retains only the unmatched PR shares, windows exclude future r
 	const repository = "example/edges";
 	const recorded = "quest/m0/recorded.md";
 	const claimed = "quest/m0/claimed.md";
+	const ambiguous = ["quest/m0/candidate-a.md", "quest/m0/candidate-b.md"];
 	const at = iso(Date.now() - 3600000);
 	await insert(db, "sessions", [
 		session({ repository, session: "split-quest", quest: recorded, pulls: [1, 2], cost: 8, start: at }),
+		session({ repository, session: "same-quest", quest: recorded, pulls: [2], cost: 0 }),
+		session({ repository, session: "followup", pulls: [3], cost: 3, complete: false }),
+		session({ repository, session: "ambiguous-followup", pulls: [6], cost: 2 }),
+		...ambiguous.map((quest) => session({ repository, session: quest, quest, pulls: [5], cost: 1 })),
 	]);
+	await insert(db, "breakages", [
+		breakage({ repository, culprit: 2, fix_repository: repository, fix: 3, at }),
+		breakage({ repository, culprit: 5, fix_repository: repository, fix: 6, at }),
+		breakage({ repository, culprit: 1, fix_repository: repository, fix: 8, at: iso(Date.now() + DAY) }),
+		breakage({ repository, culprit: 9, fix_repository: repository, fix: 1, at: iso(Date.now() + DAY) }),
+	]);
+	const midnight = Math.floor(Date.now() / DAY) * DAY;
+	const lastMs = midnight + DAY - 1;
+	const first = snapshot(repository, 1, midnight, [{ path: claimed }]);
+	const last = snapshot(repository, 2, lastMs, [{ path: claimed }, { path: recorded }]);
+	await insert(db, "quest_trees", [first.tree, last.tree]);
+	await insert(db, "quest_snapshots", [...first.quests, ...last.quests]);
 	await insert(db, "pulls", [
 		pull({
 			repository,
@@ -647,10 +664,28 @@ test("quest spend retains only the unmatched PR shares, windows exclude future r
 	);
 	await refresh(db);
 	const query = "?repo=" + encodeURIComponent(repository);
-	expect((await data("questCost", query)).rows.map((r) => [r.quest, r.total_usd])).toEqual([
-		[claimed, 4],
-		[recorded, 4],
-	]);
+	const burndown = await data("burndown", query);
+	expect(burndown.rows[0]?.open_quests).toBe(Date.parse(burndown.observed!) >= lastMs ? 2 : 1);
+	expect((await data("culprits", query)).rows[0]?.culprits).toBe(0);
+	expect((await data("rework", query)).rows.reduce((n, r) => n + Number(r.fixes), 0)).toBe(0);
+	const costs = (await data("questCost", query)).rows;
+	expect(costs.find((r) => r.quest === claimed)).toMatchObject({ spend_usd: 4, total_usd: 4 });
+	for (const quest of ambiguous)
+		expect(costs.find((r) => r.quest === quest)).toMatchObject({
+			spend_usd: 1,
+			spend_usd_complete: true,
+			fix_usd: 0,
+			fix_usd_complete: false,
+			total_usd_complete: false,
+		});
+	expect(costs.find((r) => r.quest === recorded)).toMatchObject({
+		spend_usd: 4,
+		spend_usd_complete: true,
+		fix_usd: 3,
+		fix_usd_complete: false,
+		total_usd: 7,
+		total_usd_complete: false,
+	});
 	for (const days of [1, 7, 30]) expect((await data("benchmarks", query + "&days=" + days)).rows).toEqual([]);
 	expect((await data("rework", query)).rows.reduce((n, r) => n + Number(r.reverts), 0)).toBe(1);
 });

@@ -194,7 +194,7 @@ export const panels: Record<(typeof pages)[keyof typeof pages]["panels"][number]
 	culprits: {
 		title: "Culprit rates",
 		description:
-			"Of PRs landed in the window, the share named by a breakage to date, grouped by observed writer model (implementing or iterating) and the landed headâ€™s review tier. A PR can have several writers.",
+			"Of PRs landed in the window, the share named by a breakage to date, grouped by observed writer model (implementing or iterating) and the landed head’s review tier. A PR can have several writers.",
 		sources: ["ui_culprits"],
 		sql: ({
 			window,

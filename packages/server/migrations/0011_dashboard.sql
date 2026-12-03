@@ -170,7 +170,7 @@ SELECT 0::Int64 AS observed_ms, days, toDate(landed_at) AS day, repository, coun
 	countIf(reverts) AS revert_count
 FROM (
 	SELECT landed_at, repository,
-		(repository, number) IN (SELECT fix_repository, fix FROM breakages FINAL WHERE fix != 0) AS fixes,
+		(repository, number) IN (SELECT fix_repository, fix FROM breakages FINAL WHERE fix != 0 AND at <= now64(3)) AS fixes,
 		match(body, '(?m)^(?i:Reverts) [^[:space:]]+#[0-9]+[[:blank:]]*\\r?$|This reverts commit [0-9a-f]{40}') AS reverts
 	FROM v_landed
 ) ARRAY JOIN [1, 7, 30] AS days
@@ -209,7 +209,7 @@ SELECT 0::Int64 AS observed_ms, days, repository, model, risk_tier, count() AS m
 FROM (
 	SELECT l.repository AS repository, l.landed_at AS at, nullIf(w.model, '') AS model,
 		nullIf(h.tier, '') AS risk_tier,
-		(l.repository, l.number) IN (SELECT repository, culprit FROM breakages FINAL) AS culprit
+		(l.repository, l.number) IN (SELECT repository, culprit FROM breakages FINAL WHERE at <= now64(3)) AS culprit
 	FROM v_landed AS l
 	LEFT JOIN writers AS w ON w.repository = l.repository AND w.number = l.number
 	LEFT JOIN heads AS h ON h.repository = l.repository AND h.number = l.number AND h.head = l.head_sha
@@ -318,6 +318,8 @@ SELECT 0::Int64 AS observed_ms, days, day, repository, milestone, quests AS open
 FROM v_burndown ARRAY JOIN [1, 7, 30] AS days
 WHERE day BETWEEN toDate(now64(3) - toIntervalDay(days), 'UTC') AND toDate(now64(3), 'UTC')
 ORDER BY observed_ms WITH FILL FROM stamp TO stamp + 1
+-- Apply the cutoff before v_burndown picks the day's last push, including on today's UTC date.
+SETTINGS additional_table_filters = {'quest_trees': 'pushed_at <= now64(3)'}
 COMMENT 'Dashboard: open quests per window, milestone, and day';
 
 -- Current milestone progress.
@@ -390,17 +392,24 @@ COMMENT 'Dashboard: lifetime reviewer rounds, findings, outcomes, and cost per r
 CREATE MATERIALIZED VIEW IF NOT EXISTS ui_quest_cost
 REFRESH EVERY 1 MINUTE
 ENGINE = MergeTree ORDER BY (observed_ms, repository)
-AS WITH toUnixTimestamp64Milli(now64(3)) AS stamp
+AS WITH toUnixTimestamp64Milli(now64(3)) AS stamp, unmatched AS (
+	SELECT repository, number, assumeNotNull(quest) AS path, sum(cost / greatest(length(pulls), 1)) AS direct,
+		min(cost_complete) AS direct_complete, count() OVER (PARTITION BY repository, number) AS paths
+	FROM v_priced_sessions LEFT ARRAY JOIN pulls AS number
+	WHERE notEmpty(quest) AND (repository, number) NOT IN (SELECT repository, number FROM pulls FINAL WHERE notEmpty(quest))
+	GROUP BY repository, number, path
+)
 SELECT 0::Int64 AS observed_ms, repository, quest, sum(direct) AS spend_usd, sum(followup) AS fix_usd, spend_usd + fix_usd AS total_usd,
 	min(direct_complete) AS spend_usd_complete, min(followup_complete) AS fix_usd_complete,
 	(spend_usd_complete AND fix_usd_complete)::Bool AS total_usd_complete
 FROM (
 	SELECT repository, assumeNotNull(quest) AS quest, cost AS direct, fix_cost AS followup,
 		cost_complete AS direct_complete, fix_cost_complete AS followup_complete FROM v_pr_cost WHERE notEmpty(quest)
-	-- Keep a session's own quest for shares whose PR has no quest, including a missing PR or no PRs.
-	UNION ALL SELECT repository, assumeNotNull(quest), cost / greatest(length(pulls), 1), 0, cost_complete, true
-	FROM v_priced_sessions LEFT ARRAY JOIN pulls AS number
-	WHERE notEmpty(quest) AND (repository, number) NOT IN (SELECT repository, number FROM pulls FINAL WHERE notEmpty(quest))
+	-- Each unmatched PR's fix charge belongs to its one known quest. With conflicting paths only the PR total is
+	-- attributable; each candidate quest keeps its known charges and a lower bound.
+	UNION ALL SELECT u.repository, u.path, u.direct, if(u.paths = 1, p.fix_cost, 0), u.direct_complete,
+		(p.fixes = 0 OR (p.fix_cost_complete AND (u.paths = 1 OR p.fix_cost = 0)))::Bool
+	FROM unmatched AS u LEFT JOIN v_pr_cost AS p ON p.repository = u.repository AND p.number = u.number
 )
 GROUP BY repository, quest
 ORDER BY observed_ms WITH FILL FROM stamp TO stamp + 1
