@@ -305,16 +305,18 @@ class Breakages {
 		// The Worker's own read of the same culprit keeps the culprit record a host sent.
 		if (b.culprit === null || (keep && was.culprit?.number !== b.culprit.number)) culprit = was.culprit;
 		else if (sender === INDEX_SENDER && was.culprit?.number === b.culprit.number) culprit = was.culprit;
+		const fix = keep ? was.fix : (b.fix ?? was.fix);
 		const merged: BreakageRecord = {
 			repository: b.repository,
 			culprit,
-			fix: keep ? was.fix : (b.fix ?? was.fix),
+			fix,
 			incident: b.incident,
 			found: pick(b.found, was.found) ?? null,
 			at: named ? (Date.parse(was.at) <= Date.parse(b.at) ? was.at : b.at) : keep ? was.at : b.at,
 			reviewer: (keep ? was.reviewer : !named || b.found !== null ? b.reviewer : was.reviewer) ?? null,
 			severity: pick(b.severity, was.severity) ?? null,
-			replaces: pick(b.replaces, was.replaces) ?? null,
+			// A replacement belongs to its fix: a different fix naming none clears it.
+			replaces: (fix === was.fix ? pick(b.replaces, was.replaces) : b.replaces) ?? null,
 		};
 		this.#kept.set(key, { b: merged, sender: keep ? had.sender : sender });
 	}

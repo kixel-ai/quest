@@ -203,6 +203,82 @@ test("PR and review deliveries deduplicate, older payloads lose and a merged cro
 	]);
 });
 
+test("a named incident keeps only its latest-merged fix's replacement, in either delivery order", async () => {
+	const merge = (repository: string, opened: string, merged: string, line: string) =>
+		Buffer.from(
+			JSON.stringify({
+				action: "closed",
+				pull_request: {
+					...fix,
+					number: 7,
+					head: { ref: "fix", sha: sha(7), repo: { full_name: repository } },
+					body: `## Caused by\n- other/lib#3 - wrong (${line})`,
+					state: "closed",
+					created_at: opened,
+					updated_at: merged,
+					merged_at: merged,
+					closed_at: merged,
+				},
+				repository: { full_name: repository },
+				sender: { login: "actor" },
+			}),
+		);
+	// Two fixes numbered 7 in different repositories; the first redoes a fix in a third.
+	const first = (incident: string) =>
+		merge(
+			"org/a",
+			"2026-02-01T00:00:00Z",
+			"2026-02-02T00:00:00Z",
+			`found by check; incident ${incident}; replaces https://github.com/third/c/pull/2`,
+		);
+	const second = (incident: string, line: string) =>
+		merge("org/b", "2026-03-01T00:00:00Z", "2026-03-02T00:00:00Z", `incident ${incident}${line}`);
+	const row = (incident: string) =>
+		rows(
+			db,
+			`SELECT fix_repository, fix, found, replaces_repository, replaces, toString(at) AS at FROM breakages FINAL
+			WHERE repository = 'other/lib' AND incident = {incident:String}`,
+			{ param_incident: incident },
+		);
+	const expected = ([replaces_repository, replaces]: readonly [string | null, number | null]) => [
+		{
+			fix_repository: "org/b",
+			fix: 7,
+			found: "check",
+			replaces_repository,
+			replaces,
+			at: "2026-02-01 00:00:00.000",
+		},
+	];
+	let id = 0;
+	const send = async (bytes: Buffer) =>
+		expect((await deliver("pull_request", bytes, `replaced-${++id}`)).status).toBe(204);
+	for (const [suffix, line, replaced] of [
+		["cleared", "", [null, null]],
+		["explicit", "; replaces https://github.com/third/c/pull/5", ["third/c", 5]],
+	] as const) {
+		await send(first(`in-order-${suffix}`));
+		expect(await row(`in-order-${suffix}`)).toEqual([
+			{
+				fix_repository: "org/a",
+				fix: 7,
+				found: "check",
+				replaces_repository: "third/c",
+				replaces: 2,
+				at: "2026-02-01 00:00:00.000",
+			},
+		]);
+		await send(second(`in-order-${suffix}`, line));
+		expect(await row(`in-order-${suffix}`)).toEqual(expected(replaced));
+		// A redelivered older fix cannot restore its replacement.
+		await send(first(`in-order-${suffix}`));
+		expect(await row(`in-order-${suffix}`)).toEqual(expected(replaced));
+		await send(second(`reversed-${suffix}`, line));
+		await send(first(`reversed-${suffix}`));
+		expect(await row(`reversed-${suffix}`)).toEqual(expected(replaced));
+	}
+});
+
 test("a frozen tree reflects PR and ref transitions, trusted queue landings and expired inherited schedules", async () => {
 	const repository = "org/live";
 	const files = new Map([

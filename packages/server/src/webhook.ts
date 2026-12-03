@@ -84,7 +84,8 @@ async function pullEvent(db: Connection, payload: ObjectValue, event: string, de
 		const [was] = await rows<Breakage>(
 			db,
 			`SELECT culprit, culprit_merged, culprit_tier, culprit_size, culprit_writers, culprit_reviewers, found, reviewer,
-				severity, replaces_repository, replaces, at, toUnixTimestamp64Milli(at) AS at_ms FROM breakages FINAL
+				severity, fix_repository, fix, replaces_repository, replaces, at, toUnixTimestamp64Milli(at) AS at_ms
+			FROM breakages FINAL
 			WHERE repository = {repo:String} AND incident = {incident:String} AND (incident != '' OR
 				(fix_repository = {fix_repo:String} AND fix = {fix:UInt32} AND culprit = {culprit:UInt32}))`,
 			params,
@@ -94,8 +95,41 @@ async function pullEvent(db: Connection, payload: ObjectValue, event: string, de
 			"SELECT merged_at, size FROM pulls FINAL WHERE repository = {repo:String} AND number = {culprit:UInt32}",
 			params,
 		);
-		const same = was !== undefined && was.culprit === line.culprit;
 		const named = incident !== "";
+		// A named incident's row belongs to its latest-merged fix, whatever order the merges arrive in: the newer fix
+		// keeps its culprit and its own replacement pair (a fix naming none clears it), and an older one only fills in
+		// how the incident was first found.
+		const other = was !== undefined && (was.fix_repository !== repository || was.fix !== row.number);
+		if (other && was.fix !== 0) {
+			const [prior] = await rows<{ merged_ms: string | number | null }>(
+				db,
+				`SELECT toUnixTimestamp64Milli(merged_at) AS merged_ms FROM pulls FINAL
+				WHERE repository = {repo:String} AND number = {number:UInt32}`,
+				{ param_repo: was.fix_repository, param_number: String(was.fix) },
+			);
+			const before = prior?.merged_ms == null ? null : Number(prior.merged_ms);
+			if (before !== null && before > Date.parse(string(row.merged_at))) {
+				breaks.push({
+					...withoutMs(was),
+					repository: line.repository,
+					incident,
+					found: was.found ?? line.found,
+					severity: was.severity ?? line.severity,
+					reviewer: (was.found === null ? line.reviewer : was.reviewer) ?? null,
+					at: Number(was.at_ms) <= Date.parse(string(row.opened_at)) ? was.at : row.opened_at,
+				});
+				continue;
+			}
+		}
+		const same = was !== undefined && was.culprit === line.culprit;
+		const replaces =
+			line.replaces ??
+			(named && !other && was?.replaces != null
+				? {
+						repository: was.replaces_repository,
+						number: was.replaces,
+					}
+				: null);
 		breaks.push({
 			repository: line.repository,
 			culprit: line.culprit,
@@ -110,8 +144,8 @@ async function pullEvent(db: Connection, payload: ObjectValue, event: string, de
 			found: line.found ?? (named ? was?.found : null) ?? null,
 			severity: line.severity ?? (named ? was?.severity : null) ?? null,
 			reviewer: line.reviewer ?? (named && line.found === null ? was?.reviewer : null) ?? null,
-			replaces_repository: line.replaces?.repository ?? (named ? was?.replaces_repository : null) ?? null,
-			replaces: line.replaces?.number ?? (named ? was?.replaces : null) ?? null,
+			replaces_repository: replaces?.repository ?? null,
+			replaces: replaces?.number ?? null,
 			at:
 				named && was !== undefined && Number(was.at_ms) < Date.parse(string(row.opened_at))
 					? was.at
@@ -128,6 +162,8 @@ interface Breakage {
 	culprit_size: string | null;
 	culprit_writers: unknown[];
 	culprit_reviewers: unknown[];
+	fix_repository: string;
+	fix: number;
 	found: string | null;
 	reviewer: string | null;
 	severity: string | null;
@@ -135,6 +171,11 @@ interface Breakage {
 	replaces: number | null;
 	at: string;
 	at_ms: string | number;
+}
+
+/** A stored breakage as a row to write back. */
+function withoutMs({ at_ms: _, ...row }: Breakage) {
+	return row;
 }
 
 /** Verify and forward the original bytes before applying this server's event filters. */

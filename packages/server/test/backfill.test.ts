@@ -895,6 +895,48 @@ test("only a breakage copy's sender, a maintainer, or the index for its own, dro
 	]);
 });
 
+test("an incident's replacement belongs to the fix that names it", async () => {
+	await select("TRUNCATE ALL TABLES FROM quest");
+	const objects = new Map<string, Entry>();
+	let stamp = 0;
+	const post = (fix: number, incident: string, replaces?: number) =>
+		objects.set(`log/posts/${String(1795900000000 + ++stamp).padStart(16, "0")}.json`, {
+			kind: "records",
+			at: T0 + stamp,
+			context: { sender: 1, repositories: { "kixel-ai/quest": QUEST } },
+			body: JSON.stringify({
+				records: [],
+				breakages: [
+					{
+						repository: "kixel-ai/quest",
+						culprit,
+						fix,
+						incident,
+						found: "check",
+						at: iso(T0),
+						...(replaces === undefined ? {} : { replaces }),
+					},
+				],
+			}),
+		});
+	post(30, "inc-a", 4);
+	// A resend of the same fix that leaves the replacement out keeps it.
+	post(30, "inc-a");
+	// A different fix naming none clears it.
+	post(31, "inc-a");
+	post(40, "inc-b", 5);
+	post(41, "inc-b", 6);
+	const sink = clickhouseSink(db);
+	await imported(memory(objects), sink);
+	await sink.flush();
+	expect(
+		await select("SELECT incident, fix, replaces_repository, replaces FROM breakages FINAL ORDER BY incident"),
+	).toEqual([
+		{ incident: "inc-a", fix: 31, replaces_repository: null, replaces: null },
+		{ incident: "inc-b", fix: 41, replaces_repository: "kixel-ai/quest", replaces: 6 },
+	]);
+});
+
 test("a renamed repository's incident keeps one row, under its latest name", async () => {
 	await select("TRUNCATE ALL TABLES FROM quest");
 	const objects = new Map<string, Entry>();
