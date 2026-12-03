@@ -1,9 +1,23 @@
 import { TASK_CACHE_EVENTS_LIMIT, parseTaskCacheEvent, type TaskCacheEvent } from "@kixel-ai/quest-core/core";
 
 import { bearer, match } from "./auth";
-import { insert } from "./clickhouse";
+import { type Connection, insert, rows } from "./clickhouse";
 import { bounded, json } from "./http";
 import type { IngestConfig } from "./ingest";
+
+/** A metrics bucket outside the accepted owner/repository name space. */
+export const UNATTRIBUTED = "Unattributed";
+
+async function knownTasks(db: Connection, event: TaskCacheEvent): Promise<Set<string>> {
+	const tasks = [...new Set(event.units.map(({ task }) => task))];
+	const known = await rows<{ task: string }>(
+		db,
+		`SELECT DISTINCT task FROM task_cache_events
+		WHERE authenticated = true AND repository = {repository:String} AND task IN {tasks:Array(String)}`,
+		{ param_repository: event.repository, param_tasks: `[${tasks.map((task) => `'${task}'`).join(",")}]` },
+	);
+	return new Set(known.map(({ task }) => task));
+}
 
 /** Record the remote cache's answer to one completed lookup, without caller identities or cache keys. */
 export async function taskCacheEvent(request: Request, config: IngestConfig): Promise<Response> {
@@ -21,30 +35,37 @@ export async function taskCacheEvent(request: Request, config: IngestConfig): Pr
 		return json(400, { error: (error as Error).message });
 	}
 	const hour = Math.floor(now / 3_600_000) * 3600;
-	const tasks = new Map<string, { lookups: number; hits: number; saved_seconds: number }>();
-	for (const { task, seconds } of event.units) {
-		const counts = tasks.get(task) ?? { lookups: 0, hits: 0, saved_seconds: 0 };
-		counts.lookups++;
-		if (seconds !== null) {
-			counts.hits++;
-			counts.saved_seconds += seconds;
-		}
-		tasks.set(task, counts);
-	}
-	const rows = Array.from(tasks, ([task, counts]) => ({
-		hour,
-		repository: event.repository,
-		task,
-		authenticated: event.authenticated,
-		requests: 1,
-		...counts,
-	}));
 	try {
+		// Only authenticated rows establish names. Anonymous counts never extend their lifetime in the catalog.
+		const known = event.authenticated ? undefined : await knownTasks(config.db, event);
+		const tasks = new Map<string | null, { lookups: number; hits: number; saved_seconds: number }>();
+		for (const { task, seconds } of event.units) {
+			const bucket = known === undefined || known.has(task) ? task : null;
+			const counts = tasks.get(bucket) ?? { lookups: 0, hits: 0, saved_seconds: 0 };
+			counts.lookups++;
+			if (seconds !== null) {
+				counts.hits++;
+				counts.saved_seconds += seconds;
+			}
+			tasks.set(bucket, counts);
+		}
 		// Many small POSTs share a flush so each request does not add a ClickHouse part.
-		await insert(config.db, "task_cache_events", rows, true);
+		await insert(
+			config.db,
+			"task_cache_events",
+			Array.from(tasks, ([task, counts]) => ({
+				hour,
+				repository: task === null ? UNATTRIBUTED : event.repository,
+				task: task ?? UNATTRIBUTED,
+				authenticated: event.authenticated,
+				requests: 1,
+				...counts,
+			})),
+			true,
+		);
 	} catch (error) {
-		console.error("task cache event insert failed", error);
-		return json(502, { error: "the database refused or did not answer the insert" });
+		console.error("task cache event recording failed", error);
+		return json(502, { error: "the database could not record the lookup" });
 	}
 	return new Response(null, { status: 204 });
 }

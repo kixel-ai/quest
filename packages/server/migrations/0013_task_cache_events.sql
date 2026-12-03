@@ -10,7 +10,8 @@ CREATE TABLE IF NOT EXISTS task_cache_events (
 	saved_seconds Float64
 ) ENGINE = SummingMergeTree
 PARTITION BY toYYYYMM(hour)
-ORDER BY (hour, repository, task, authenticated)
+-- Index the authenticated repository-task pairs used to attribute anonymous lookups.
+ORDER BY (authenticated, repository, task, hour)
 TTL hour + INTERVAL 31 DAY;
 
 -- Preserve UTC days inside the dashboard's hour-aligned reporting windows.

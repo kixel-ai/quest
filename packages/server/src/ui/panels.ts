@@ -1,3 +1,5 @@
+import { UNATTRIBUTED } from "../task-cache";
+
 // Every panel reads the refreshed `ui_*` aggregates with the same SELECT it offers the
 // reader for drill-down with quest query, and reports the oldest observation time among its sources.
 export const pages = {
@@ -321,7 +323,7 @@ export const panels: Record<(typeof pages)[keyof typeof pages]["panels"][number]
 	taskCacheRepos: {
 		title: "Remote task cache by repository",
 		description:
-			"Counts each unit in a completed lookup. Estimated wall seconds saved come from the runs that produced the hits. The reporting window starts at the top of the hour.",
+			"Counts each unit in a completed lookup. The all-lookups view groups unrecognized anonymous repository and task pairs under Unattributed. Estimated wall seconds saved come from the runs that produced the hits. The reporting window starts at the top of the hour.",
 		sources: ["ui_task_cache"],
 		sql: ({ window, repo, taskCacheScope }) => `SELECT repository, sum(c.lookups) AS lookups, sum(c.hits) AS hits,
 			100 * hits / lookups AS hit_pct, sum(c.saved_seconds) AS estimated_wall_seconds_saved
@@ -339,7 +341,7 @@ export const panels: Record<(typeof pages)[keyof typeof pages]["panels"][number]
 			taskCacheScope,
 		}) => `SELECT repository, task, sum(c.lookups) AS lookups, sum(c.hits) AS hits,
 			100 * hits / lookups AS hit_pct, sum(c.saved_seconds) AS estimated_wall_seconds_saved,
-			if(sum(c.requests) >= 20 AND hit_pct < 10, 'Low hit rate', '') AS status
+			if(repository != '${UNATTRIBUTED}' AND sum(c.requests) >= 20 AND hit_pct < 10, 'Low hit rate', '') AS status
 			FROM ui_task_cache AS c WHERE ${window}${repo}${taskCacheScope} GROUP BY repository, task
 			ORDER BY status DESC, lookups DESC, repository, task`,
 	},
