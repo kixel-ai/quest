@@ -3,6 +3,7 @@
 import {
 	type ForgeWrites,
 	type Hold,
+	type LandingReceipt,
 	type OpenPull,
 	type Opening,
 	type Pick,
@@ -103,7 +104,7 @@ export class GitHubWrites implements ForgeWrites {
 		return release(pull, token, this.deps);
 	}
 
-	pick(pull: PullRequest, { head, method, direct }: Pick): Promise<void> {
+	pick(pull: PullRequest, { head, method, direct }: Pick): Promise<LandingReceipt> {
 		return land(pull, { sha: head, method: method ?? undefined, direct, check: this.check }, this.deps);
 	}
 
