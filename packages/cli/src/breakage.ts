@@ -18,7 +18,7 @@ import type { Pull } from "./usage";
 export interface Cause {
 	number: number;
 	found: Finder | null;
-	/** The reviewer a `reviewer` finder names, as `found by reviewer Pullfrog`; null for a bare one or another finder. */
+	/** The reviewer a `reviewer` finder names, or null. */
 	reviewer: string | null;
 	/** The ID of the incident the fix closes, as `quest records incident` reported it. */
 	incident: string | null;

@@ -10,6 +10,19 @@ if (d1_databases.length || durable_objects.bindings.length || r2_buckets.length 
 
 const hash = (token: string) => createHash("sha256").update(token).digest("hex");
 const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
+const privateOwners = ["KIXEL_AI", "KIXELATED", "MOQ_DEV"];
+
+const signingKeys = Object.fromEntries(
+	privateOwners.map((owner) => {
+		const { d, x } = generateKeyPairSync("ed25519").privateKey.export({ format: "jwk" });
+		if (d === undefined || x === undefined) throw new Error("Incomplete test signing key");
+		const bytes = Buffer.concat([Buffer.from(d, "base64url"), Buffer.from(x, "base64url")]);
+		return [
+			`NIX_SIGNING_KEY_PRIVATE_${owner}`,
+			`nix.test-${owner.toLowerCase().replaceAll("_", "-")}-1:${bytes.toString("base64")}`,
+		];
+	}),
+);
 
 export default defineConfig({
 	envDir: false,
@@ -21,8 +34,8 @@ export default defineConfig({
 				bindings: {
 					GITHUB_APP_PRIVATE_KEY: privateKey.export({ type: "pkcs1", format: "pem" }).toString(),
 					ORG_READ_TOKEN_SHA256: JSON.stringify({
-						"moq-dev": [hash("moq-reader")],
-						"kixel-ai": [hash("kixel-reader")],
+						"moq-dev": [hash("moq-reader"), hash("both-reader")],
+						"kixel-ai": [hash("kixel-reader"), hash("both-reader")],
 					}),
 					TASKS_RUNNER_TOKEN_SHA256: `${hash("runner")}\n`,
 					TASK_CACHE_EVENTS_TOKEN: "cache-test-token",
@@ -30,13 +43,12 @@ export default defineConfig({
 					MBX_B2_KEY: "test-mbx-key",
 					NIX_SIGNING_KEY_PUBLIC:
 						"nix.test-1:OIcrHhDzzL2WqsV++6ETgBD4koUkHG5paGeNaCY+VnaLeHp3riERyN3avcSEjvzDzLWHopHaNY3hRM2R1EXThA==",
-					NIX_SIGNING_KEY_PRIVATE:
-						"nix.test-private-1:w1bEyMF6dB65PsDA66SgVxk82/ts14x0qRBDNipq3/wcskNiQW9rN5Pn6jgahCpp32DfL4LyFq6NLKH3moL4Jw==",
+					...signingKeys,
 					...Object.fromEntries(
 						[
 							"NIX_B2_PUBLIC_RELEASE",
 							"NIX_B2_PUBLIC_CI",
-							"NIX_B2_PRIVATE",
+							...privateOwners.map((owner) => `NIX_B2_PRIVATE_${owner}`),
 							"TASKS_B2_PUBLIC",
 							"TASKS_B2_PRIVATE",
 						].flatMap((bucket) =>
