@@ -14,7 +14,7 @@ toward zero.
 
 This epic's own work is the end-to-end check: one real PR, taken from its
 first session to a week after its merge, shows in Kixel Quest's
-[visibility web UI](/quest/m0/visibility/ui.md) (`/`, `/routing`, `/quality`) and `quest query` with its tier and reason, its cost on every axis, its reviews, and
+[visibility web UI](/packages/server/src/ui/panels.ts) (`/`, `/routing`, `/quality`) and `quest query` with its tier and reason, its cost on every axis, its reviews, and
 anything it broke, and the numbers match what `quest usage` prints for it.
 
 Non-goals: storing records in PR bodies or git; a dashboard in `quest`
@@ -136,13 +136,7 @@ Per axis, on #819, #832, #849, #850, #871, and #887:
 
 - 2026-12-02 - the first day, in any timezone, that a PR whose every session reached Kixel Quest, such as #850 (merged 2026-11-24 03:02 UTC), is a full week past its merge
 
-## Required
-
-- [Thin visibility web UI](/quest/m0/visibility/ui.md) - replaces `/factory` with the ClickHouse visibility views validated here
-
 ## Related
 
-- [Routing evidence](/quest/m1/routing-evidence/README.md) - measures what
-  each writer and reviewer effort buys; its tallies become records here
 - [Model check](/quest/m1/model-check.md) - retunes routing each milestone
   from the same records

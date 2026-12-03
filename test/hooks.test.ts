@@ -424,7 +424,7 @@ test("Codex's trusted hook saves only a literal route for the calling session", 
 	expect(JSON.parse(run(`bun run --silent ${command} ${args}`)).hookSpecificOutput).toEqual({
 		hookEventName: "PreToolUse",
 		permissionDecision: "allow",
-		updatedInput: { command: "printf '%s\\n' 'Quest recorded session routing.'" },
+		updatedInput: { command: "echo 'Quest recorded session routing.'" },
 	});
 	expect(readRouting(env, "codex", "child")).toEqual({
 		size: "M",
@@ -537,6 +537,26 @@ test("the tool hooks sample each shell call's start and return, naming its sessi
 	expect(() =>
 		hook({ ...claude, tool_use_id: undefined, hook_event_name: "PostToolUse", tool_input: {} }, deps),
 	).toThrow("tool_use_id");
+});
+
+test("Codex shell exits come only from structured foreground responses", () => {
+	const input = {
+		cwd: checkout(`${REFERENCE_LINE}\n`),
+		session_id: "session",
+		turn_id: "turn",
+		tool_name: "Bash",
+		hook_event_name: "PostToolUse",
+	};
+	const deps = { ...sampled(), codex: true };
+	const exits: unknown[] = [];
+	for (const [call, response] of [
+		["plain", '{"exitCode":17}'],
+		["background", { backgroundTaskId: "task", exitCode: 17 }],
+		["structured", { exit_code: 17 }],
+	] as const) {
+		hook({ ...input, tool_use_id: call, tool_response: response }, deps, (exit) => exits.push(exit));
+	}
+	expect(exits).toEqual([{ harness: "codex", session: "session", call: "structured", exit: 17 }]);
 });
 
 /** A background task as Claude Code lists it in a Stop hook's input. */

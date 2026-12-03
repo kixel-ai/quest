@@ -103,16 +103,16 @@ const logged = (call) => {
  * reject the login in each turn with the real CLI's error, in the style it
  * names. FAKE_LIMITED fails a turn on the account's usage limit with the real
  * CLI's error, naming its reset unless set to `unknown`; Codex's `retried`
- * gives up on a 429, then sleeps through a routed pool's Retry-After. FAKE_CLASSIFY fails
+ * gives up on a 429, then sleeps through a routed pool's Retry-After. FAKE_UNREACHABLE has Codex's provider refuse
+ * connections, failing the turn once its retries are bounded. FAKE_CLASSIFY fails
  * the classifier's turn of each `<harness>-rejected` or `<harness>-limited` it
  * lists, the same way. FAKE_FAILS limits FAKE_LOGGED_OUT, FAKE_REJECTED, and
  * FAKE_LIMITED to the harnesses and models it lists, comma-separated, so one
  * reviewer fails while the next runs. FAKE_QUOTED fails Claude Code's findings
  * turn with a reply that only quotes a limit's message. FAKE_REPLY replaces the
- * findings reply. FAKE_HANG_CLAUDE, a FIFO's path, hangs Claude Code's review turn until it is stopped, as a seat still
- * running when another's failure cancels it, after signalling on the FIFO, which Codex's limit waits to read before
- * failing, so the limit never lands before that turn starts. FAKE_HANG_CODEX, a FIFO's path, does the same to Codex's, after it opened its thread and
- * signalled on the FIFO, which Claude Code's limit waits to read before failing, so the limit never lands first.
+ * findings reply. FAKE_HANG_CLAUDE and FAKE_HANG_CODEX name FIFOs that a hanging reviewer signals on before its
+ * peer reports a limit. FAKE_HANG saves the first Codex attempt's PID and lets later turns run. With both Codex
+ * flags set, Claude also signals on the .waiting FIFO so its findings turn arrives before Codex publishes readiness.
  */
 export const FAKES: Record<string, string> = {
 	claude: `
@@ -160,8 +160,11 @@ if (process.env.FAKE_QUOTED && argv.includes("--resume")) {
 }
 // The limit hits the findings turn, after the review turn passed.
 if (fake("FAKE_LIMITED") && argv.includes("--resume")) {
-	// A read of the FIFO blocks until Codex's thread is open, with nothing to poll.
-	if (process.env.FAKE_HANG_CODEX) fs.readFileSync(process.env.FAKE_HANG_CODEX);
+	const ready = process.env.FAKE_HANG_CODEX;
+	if (ready) {
+		if (process.env.FAKE_HANG) fs.writeFileSync(ready + ".waiting", "");
+		fs.readFileSync(ready);
+	}
 	if (fake("FAKE_LIMITED") !== "unknown") {
 		console.log(JSON.stringify({ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: 1900000000 } }));
 	}
@@ -219,18 +222,20 @@ const model = argv.includes("--model") ? argv[argv.indexOf("--model") + 1] : arg
 const only = process.env.FAKE_FAILS?.split(",");
 const fake = (name) => (!only || only.includes("codex") || only.includes(model) ? process.env[name] : undefined);
 if (argv[0] === "login") process.exit(fake("FAKE_LOGGED_OUT") && !process.env.CODEX_ACCESS_TOKEN ? 1 : 0);
-// FAKE_HANG hangs the first turn until it is stopped, writing its pid there, and lets later turns run.
-if (process.env.FAKE_HANG && !fs.existsSync(process.env.FAKE_HANG)) {
-	// It takes a while to exit when asked to, as a CLI saving its session does.
-	process.on("SIGTERM", () => setTimeout(() => process.exit(143), 300));
-	fs.writeFileSync(process.env.FAKE_HANG, String(process.pid));
-	setInterval(() => {}, 1000);
-	return;
-}
 const event = (value) => console.log(JSON.stringify(value));
-if (process.env.FAKE_HANG_CODEX) {
-	event({ type: "thread.started", thread_id: "thread-1" });
-	fs.writeFileSync(process.env.FAKE_HANG_CODEX, "");
+const pid = process.env.FAKE_HANG;
+const ready = process.env.FAKE_HANG_CODEX;
+if (pid ? !fs.existsSync(pid) : ready) {
+	if (pid) {
+		if (ready) fs.readFileSync(ready + ".waiting");
+		// It takes a while to exit when asked to, as a CLI saving its session does.
+		process.on("SIGTERM", () => setTimeout(() => process.exit(143), 300));
+		fs.writeFileSync(pid, String(process.pid));
+	}
+	if (ready) {
+		event({ type: "thread.started", thread_id: "thread-1" });
+		fs.writeFileSync(ready, "");
+	}
 	setInterval(() => {}, 1000);
 	return;
 }
@@ -248,6 +253,17 @@ if (rejected === "turn") {
 if (rejected) {
 	console.error("Error: Your access token could not be refreshed because your refresh token was revoked. Please log out and sign in again.");
 	process.exit(1);
+}
+if (fake("FAKE_UNREACHABLE")) {
+	event({ type: "thread.started", thread_id: "thread-1" });
+	event({ type: "error", message: "Reconnecting... 1/5 (Connection failed: error sending request)" });
+	// Codex reconnects forever unless its retries are bounded.
+	if (!argv.includes("features.unbounded_connection_retries=false")) setInterval(() => {}, 1000);
+	else {
+		event({ type: "turn.failed", error: { message: "Connection failed: error sending request" } });
+		process.exit(1);
+	}
+	return;
 }
 if (fake("FAKE_LIMITED")) {
 	// A read of the FIFO blocks until Claude's review turn is running, with nothing to poll.
@@ -476,6 +492,7 @@ export function setup(
 		"FAKE_FAILS",
 		"FAKE_QUOTED",
 		"FAKE_HANG",
+		"FAKE_HANG_CODEX",
 		"FAKE_DISPOSITION",
 		"FAKE_RISK",
 		"FAKE_CLASSIFY",

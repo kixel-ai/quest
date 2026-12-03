@@ -25,7 +25,8 @@ import {
 	parseHeartbeat,
 	parseUpload,
 } from "../packages/core/src/core";
-import { hook } from "../packages/cli/src/hooks";
+import { hook, runHook } from "../packages/cli/src/hooks";
+import { logCall, readCalls } from "../packages/cli/src/calls";
 import {
 	HEARTBEAT_INTERVAL,
 	RECORDS_INTERVAL,
@@ -2415,6 +2416,103 @@ test("ingest posts records and opted-in decisions with the static token while tr
 		expect(transcripts).toEqual([]);
 	}
 });
+
+test.each(["retry-off", "retry-back-on", "mid-lookup"])(
+	"shell exits are joined only under current consent (%s)",
+	async (change) => {
+		const env = home();
+		env.QUEST_INGEST_URL = URL_;
+		env.QUEST_INGEST_TOKEN = "static";
+		const configure = (hostMetrics: boolean) =>
+			setupTelemetry({ hostMetrics, decisions: true, transcripts: false }, { env, say: () => {} });
+		const root = checkout();
+		const now = Date.parse("2026-11-06T10:40:00Z");
+		const at = new Date(now).toISOString();
+		const after = new Date(now + 1000).toISOString();
+		const tool = {
+			cwd: root,
+			session_id: "s1",
+			tool_name: "Bash",
+			hook_event_name: "PostToolUseFailure",
+			tool_response: { exitCode: 17 },
+		};
+		const call = (id: string) =>
+			runHook(
+				{ ...tool, tool_use_id: id },
+				{
+					env,
+					sample: () => ({ at: after, cgroup: null, usage: null }),
+				},
+			);
+		const hostRuns = join(env.XDG_STATE_HOME!, "quest", "host-runs");
+		const sidecar = join(hostRuns, "exits", at.slice(0, 10) + ".jsonl");
+		await call("before-opt-in");
+		expect(existsSync(hostRuns)).toBe(false);
+		await configure(true);
+		logCall(
+			{
+				kind: "start",
+				harness: "claude",
+				session: "s1",
+				agent: null,
+				call: "allowed",
+				command: "git status",
+				at,
+				cgroup: null,
+				usage: null,
+			},
+			env,
+		);
+		await call("allowed");
+		expect(readFileSync(sidecar, "utf8")).toContain('"exit":17');
+		expect(readdirSync(hostRuns)).toEqual(["exits"]);
+		expect(
+			readFileSync(join(env.XDG_STATE_HOME!, "quest", "calls", at.slice(0, 10) + ".jsonl"), "utf8"),
+		).not.toContain('"exit"');
+		queue(stopped(root), env);
+		const { deps, clock } = sender(env, 200, [session("s1", "quest/m0/a", { files: [askedTranscript()] })]);
+		deps.calls = (since) => readCalls(since, env);
+		const worker = deps.fetch;
+		const statuses: (number | null | undefined)[] = [];
+		deps.fetch = (async (input, init) => {
+			const url = String(input);
+			if (url === URL_ + "/forge") return worker(input, init);
+			if (url === URL_ + "/ingest/decisions") return Response.json({ refused: [] });
+			expect(url).toBe(URL_ + "/ingest/records");
+			statuses.push(parseUpload(JSON.parse(String(init?.body))).records[0]?.shell?.[0]?.calls[0]?.exit);
+			return Response.json({}, { status: change !== "mid-lookup" && statuses.length === 1 ? 502 : 200 });
+		}) as typeof fetch;
+		if (change === "mid-lookup") {
+			const github = deps.github;
+			let edited = false;
+			deps.github = () => {
+				const base = github();
+				return {
+					...base,
+					fetch: (async (input, init) => {
+						if (new URL(String(input)).pathname === "/graphql") {
+							await configure(false);
+							await configure(true);
+							edited = true;
+						}
+						return base.fetch(input, init);
+					}) as typeof fetch,
+				};
+			};
+			await sendPass(deps);
+			expect(edited).toBe(true);
+			expect(statuses).toEqual([null]);
+		} else {
+			await expect(sendPass(deps)).rejects.toThrow("answered 502");
+			await configure(false);
+			if (change === "retry-back-on") await configure(true);
+			clock.now += 60_000;
+			await sendPass(deps);
+			expect(statuses).toEqual([17, null]);
+		}
+		expect(existsSync(sidecar)).toBe(false);
+	},
+);
 
 test("an ingest host whose Kixel Quest sign-in is refused drops its queued records and says so once", async () => {
 	const env = home();

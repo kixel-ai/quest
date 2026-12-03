@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect } from "bun:test";
@@ -384,10 +385,21 @@ fakes("a level L seat that cannot run, with no fallback, is an outage that stops
 		expect(sol.code).toBe(3);
 		// Opus is at its limit as the second while Sol's turn hangs: Sol is stopped, and the run fails.
 		stubEnv("FAKE_FAILS", "claude-opus-5-5");
-		stubEnv("FAKE_HANG", join(s.bin, "..", "sol.pid"));
+		const pid = join(s.bin, "..", "sol.pid");
+		const ready = join(s.bin, "..", "sol-ready");
+		execFileSync("mkfifo", [ready, `${ready}.waiting`]);
+		stubEnv("FAKE_HANG", pid);
+		stubEnv("FAKE_HANG_CODEX", ready);
 		const opus = await quest("--root", s.repo, "review", "--new");
 		expect(opus.stderr).toContain("error: too few level L reviewers could run: claude-opus-5-5 high (");
 		expect(opus.code).toBe(3);
+		expect(() => process.kill(Number(readFileSync(pid, "utf8")), 0)).toThrow(/ESRCH/);
+
+		// If Sol cannot publish its marker, the review must fail and stop the waiting Claude.
+		stubEnv("FAKE_HANG", join(s.bin, "..", "missing", "sol.pid"));
+		const failed = await quest("--root", s.repo, "review", "--new");
+		expect(failed.code, failed.stderr).toBe(1);
+		expect(failed.stderr).toContain("codex failed");
 	} finally {
 		unstubAllGlobals();
 	}

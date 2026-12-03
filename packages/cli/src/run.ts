@@ -16,6 +16,8 @@ import { tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 
 import {
+	type CargoBaseline,
+	HOST_METRICS_LIMITS,
 	type Host,
 	MANIFEST_FILE,
 	SHIM_FIRST,
@@ -399,6 +401,7 @@ const CARRIED_VARIABLES = [
 	"XDG_DATA_HOME",
 	"XDG_STATE_HOME",
 	"XDG_RUNTIME_DIR",
+	"DBUS_SESSION_BUS_ADDRESS",
 	"NIX_CONFIG",
 	"NIX_REMOTE",
 	"NIX_SSL_CERT_FILE",
@@ -521,7 +524,7 @@ export async function run(options: RunOptions, io: RunIO): Promise<number> {
 	let devShellEvalMs: number | null = null;
 	let devShellCaptureMs: number | null = null;
 	let nixStats: NixLog | null = null;
-	const logSavings = async (units: Unit[]) => {
+	const logSavings = async (units: Unit[], outcomes?: ReadonlyMap<Unit, Outcome>) => {
 		if (consent === undefined) return;
 		// The tier's tasks the diff left out, whose savings a server rollup estimates from their history.
 		const skipped =
@@ -530,6 +533,8 @@ export async function run(options: RunOptions, io: RunIO): Promise<number> {
 				: pickTasks(manifest, { tier: options.tier, only: null, changed: null, os: options.os })
 						.filter((each) => !tasks.some((task) => task.name === each.name))
 						.map((each) => blankSaving({ unit: each.name, task: each.name, crate: null }, "skipped-diff"));
+		const measured = units.flatMap((unit) => savings.get(unit) ?? []);
+		const baselines = cargoBaselines(units, savings, outcomes);
 		await consent(() =>
 			logCacheSavings(
 				{
@@ -540,13 +545,10 @@ export async function run(options: RunOptions, io: RunIO): Promise<number> {
 					devShellEvalMs,
 					devShellCaptureMs,
 					nix: nixStats?.summary() ?? null,
-					units: [
-						...units.flatMap((unit) => {
-							const saving = savings.get(unit);
-							return saving === undefined ? [] : [saving];
-						}),
-						...skipped,
-					],
+					units: [...measured, ...skipped].slice(0, HOST_METRICS_LIMITS.units),
+					...(baselines.length === 0
+						? {}
+						: { cargoBaselines: baselines.slice(0, HOST_METRICS_LIMITS.cargoBaselines) }),
 				},
 				io.now(),
 				io.env,
@@ -822,9 +824,37 @@ export async function run(options: RunOptions, io: RunIO): Promise<number> {
 	const refused: string[] = [];
 	const writes: Promise<void>[] = [];
 	let writeFailure: unknown;
+	const publishPass = async (key: string, pass: TaskResult, measured: UnitMetrics | null) => {
+		let publishing = false;
+		await consent?.(() => {
+			publishing = true;
+			return cache!.set(key, {
+				...pass,
+				resources: {
+					provenance: "local",
+					cpuMs: measured?.cpuMs ?? null,
+					peakMemBytes: measured?.peakMemBytes ?? null,
+					ioReadBytes: measured?.ioReadBytes ?? null,
+					ioWriteBytes: measured?.ioWriteBytes ?? null,
+				},
+			});
+		}).catch((error: unknown) => {
+			if (publishing) throw error;
+			warnHostMetrics(error);
+		});
+		if (!publishing) await cache!.set(key, pass);
+	};
 	let stopping = false;
 	// Where each unit's gate writes its measures, private to this run; Windows gates measure none.
-	const metricsDir = own && process.platform !== "win32" ? mkdtempSync(join(tmpdir(), "quest-run-")) : null;
+	let metricsDir: string | null = null;
+	if (own && process.platform !== "win32") {
+		try {
+			metricsDir = mkdtempSync(join(tmpdir(), "quest-run-"));
+		} catch (error) {
+			// The measures are optional, so a scratch directory that cannot be made must not fail the tasks.
+			warnHostMetrics(error);
+		}
+	}
 	const cancel = interrupts();
 	/** Signal every task: each gate's whole process group, or on Windows end the gate, whose job ends the rest. */
 	const signalAll = (signal: NodeJS.Signals) => {
@@ -1018,28 +1048,18 @@ export async function run(options: RunOptions, io: RunIO): Promise<number> {
 						else if (record)
 							// Caught at once, so a failed write fails the run once its tasks finish, not the process.
 							writes.push(
-								cache!
-									.set(unit.digest!, {
+								publishPass(
+									unit.digest!,
+									{
 										task: task.name,
 										crate: unit.crate?.name ?? null,
 										seconds,
 										reports,
-										// What a later hit saves, measured only on an opted-in host.
-										...(capture
-											? {
-													resources: {
-														provenance: "local" as const,
-														cpuMs: measured?.cpuMs ?? null,
-														peakMemBytes: measured?.peakMemBytes ?? null,
-														ioReadBytes: measured?.ioReadBytes ?? null,
-														ioWriteBytes: measured?.ioWriteBytes ?? null,
-													},
-												}
-											: {}),
-									})
-									.catch((error: unknown) => {
-										writeFailure ??= error;
-									}),
+									},
+									measured,
+								).catch((error: unknown) => {
+									writeFailure ??= error;
+								}),
 							);
 					} else {
 						const why = [...(status === null ? [] : [status]), ...problems].join("; ");
@@ -1057,11 +1077,15 @@ export async function run(options: RunOptions, io: RunIO): Promise<number> {
 	} finally {
 		unfollow();
 		cancel.close();
-		if (metricsDir !== null) rmSync(metricsDir, { recursive: true, force: true });
+		try {
+			if (metricsDir !== null) rmSync(metricsDir, { recursive: true, force: true });
+		} catch (error) {
+			warnHostMetrics(error);
+		}
 	}
 
 	await Promise.all(writes);
-	await logSavings(units);
+	await logSavings(units, outcomes);
 	if (writeFailure !== undefined)
 		throw new Error(
 			`cannot record a pass in the task cache: ${writeFailure instanceof Error ? writeFailure.message : String(writeFailure)}`,
@@ -1106,6 +1130,31 @@ interface Unit {
 }
 
 const savingName = (unit: Unit) => ({ unit: unit.name, task: unit.task.name, crate: unit.crate?.name ?? null });
+
+/** A whole Cargo task is a baseline only when every expected crate ran successfully. */
+function cargoBaselines(
+	units: Unit[],
+	savings: ReadonlyMap<Unit, UnitSaving>,
+	outcomes: ReadonlyMap<Unit, Outcome> | undefined,
+): CargoBaseline[] {
+	const incomplete = new Set<string>();
+	const totals = new Map<string, CargoBaseline>();
+	const add = (a: number | null, b: number | null) => (a === null || b === null ? null : a + b);
+	for (const unit of units) {
+		if (unit.crate === null) continue;
+		const task = unit.task.name;
+		const sample = savings.get(unit);
+		if (sample?.outcome !== "ran" || outcomes?.get(unit) !== "passed") {
+			incomplete.add(task);
+			continue;
+		}
+		const total = totals.get(task) ?? { task, cpuMs: 0, seconds: 0 };
+		total.cpuMs = add(total.cpuMs, sample.cpuMs);
+		total.seconds = add(total.seconds, sample.seconds);
+		totals.set(task, total);
+	}
+	return [...totals.values()].filter(({ task }) => !incomplete.has(task));
+}
 
 /** What a unit's gate measured, from the file its `--metrics-out` wrote, or null when it wrote none it could read. */
 function unitMeasures(path: string): UnitMetrics | null {

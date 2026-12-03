@@ -18,7 +18,7 @@ import { fileURLToPath } from "node:url";
 import { expect, test } from "bun:test";
 
 import { main } from "../packages/cli/src/main";
-import { REFERENCE_LINE, argvName } from "../packages/core/src/core";
+import { HOST_METRICS_LIMITS, REFERENCE_LINE, argvName, parseHostLogEntry } from "../packages/core/src/core";
 import { reportProblem } from "../packages/cli/src/reports";
 import { type RunOptions, manifestProblems, nativeOs, run } from "../packages/cli/src/run";
 import { initRepository, tempDir } from "./fixture";
@@ -109,10 +109,14 @@ async function runIn(
 	options: Partial<RunOptions> = {},
 	env: NodeJS.ProcessEnv = {},
 	entry?: string[],
+	/** Where the run makes its scratch directories, as `TMPDIR` names it, for the run alone. */
+	scratch?: string,
 ): Promise<{ code: number; stdout: string; stderr: string; log: string[] }> {
 	const { bin, log } = stubs();
 	let stdout = "";
 	let stderr = "";
+	const saved = process.env.TMPDIR;
+	if (scratch !== undefined) process.env.TMPDIR = scratch;
 	const code = await run(
 		{
 			root: dir,
@@ -135,7 +139,10 @@ async function runIn(
 			now: () => 0,
 			entry,
 		},
-	);
+	).finally(() => {
+		if (saved === undefined) delete process.env.TMPDIR;
+		else process.env.TMPDIR = saved;
+	});
 	const logged = existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : [];
 	return { code, stdout, stderr, log: logged };
 }
@@ -935,6 +942,18 @@ test.if(posix)(
 	},
 );
 
+test.if(posix)("a cached task sees the caller's user-bus address, which its digest leaves out", async () => {
+	const dir = repository({
+		"flake.nix": "{}",
+		"quest.toml": `[tasks.build]\ntier = "pr"\nrun = 'echo "bus=\${DBUS_SESSION_BUS_ADDRESS-unset}"'\n`,
+	});
+	const env = { XDG_CACHE_HOME: tempDir() };
+	const go = (address: string) =>
+		runIn(dir, { all: true, cache: true }, { ...env, DBUS_SESSION_BUS_ADDRESS: address });
+	expect(ran(await go("unix:path=/tmp/one"))).toEqual(["build | bus=unix:path=/tmp/one"]);
+	expect((await go("unix:path=/tmp/two")).stderr).toContain("quest: cached (hit) build\n");
+});
+
 test.if(posix)("a pass is not recorded when what a task it runs after reads changes as it runs", async () => {
 	const home = tempDir();
 	const dir = repository({
@@ -1301,6 +1320,40 @@ function cachedPasses(env: NodeJS.ProcessEnv): Record<string, unknown>[] {
 		.map((name) => JSON.parse(readFileSync(join(dir, name), "utf8")));
 }
 
+test.if(posix)("a complete Cargo task retains its baseline when the outcome list is full", async () => {
+	const manifest = [
+		task("test", "bash a/check.sh", 'cargo = true\npaths = ["a/"]'),
+		...Array.from({ length: HOST_METRICS_LIMITS.units - 2 }, (_, i) =>
+			task(`skip-${i}`, "exit 99", 'paths = ["other/"]'),
+		),
+	].join("");
+	const dir = repository({
+		"Cargo.toml": '[workspace]\nmembers = ["a", "b"]\n',
+		"a/Cargo.toml": "",
+		"b/Cargo.toml": "",
+		"quest.toml": manifest,
+	});
+	const file = join(dir, ".git", "stub-metadata.json");
+	writeFileSync(file, metadata(dir, { a: {}, b: {} }));
+	const { state, entry, env } = optedIn();
+	const go = () => runIn(dir, { failFast: true }, { ...env, STUB_METADATA: file }, entry);
+	write(dir, { "a/check.sh": '[ "$QUEST_CRATE" != a ]' });
+	const incomplete = await go();
+	expect(incomplete.code, incomplete.stderr).toBe(1);
+	write(dir, { "a/check.sh": "true" });
+	const complete = await go();
+	expect(complete.code, complete.stderr).toBe(0);
+	const [failed, passed] = savingsLog(state).map((value) => parseHostLogEntry(value, 0));
+	if (failed?.kind !== "run" || passed?.kind !== "run") throw new Error("expected both logged runs");
+	expect(failed).not.toHaveProperty("cargoBaselines");
+	expect(passed.units).toHaveLength(HOST_METRICS_LIMITS.units);
+	expect(passed.units.slice(0, 2)).toMatchObject([
+		{ unit: "test:a", outcome: "ran", cpuMs: 1500 },
+		{ unit: "test:b", outcome: "ran", cpuMs: 1500 },
+	]);
+	expect(passed.cargoBaselines).toEqual([{ task: "test", cpuMs: 3000, seconds: 0 }]);
+});
+
 test.if(posix)("an opted-in run records its measures with each pass and logs what each hit saved", async () => {
 	const dir = repository({
 		"flake.nix": "{}",
@@ -1341,6 +1394,32 @@ test.if(posix)("an opted-in run records its measures with each pass and logs wha
 	});
 	expect(statSync(join(state, "quest", "cache-savings")).mode & 0o777).toBe(0o700);
 });
+
+for (const reenable of [false, true]) {
+	test.if(posix)(`a pass survives mid-run opt-out with re-enable set to ${reenable}`, async () => {
+		const { state, entry, env } = optedIn();
+		const setup = [
+			`CLAUDE_CONFIG_DIR=${quote(join(state, "claude"))}`,
+			`CODEX_HOME=${quote(join(state, "codex"))}`,
+			quote(join(realQuest(), "quest")),
+			"setup --no-transcripts",
+		].join(" ");
+		const commands = [`${setup} --no-host-metrics`];
+		if (reenable) commands.push(`${setup} --host-metrics`);
+		const dir = repository({
+			"flake.nix": "{}",
+			"quest.toml": `[tasks.test]\ntier = "pr"\nrun = ${JSON.stringify(commands.join("; "))}\n`,
+		});
+		const first = await runIn(dir, { all: true, cache: true }, env, entry);
+		expect(first.code, first.stderr).toBe(0);
+		expect(cachedPasses(env)).toEqual([{ task: "test", crate: null, seconds: 0, reports: [] }]);
+		expect(savingsLog(state)).toEqual([]);
+
+		const second = await runIn(dir, { all: true, cache: true }, env, entry);
+		expect(second.code, second.stderr).toBe(0);
+		expect(second.stderr).toContain("quest: cached (hit) test\n");
+	});
+}
 
 test.if(posix)(
 	"an opted-out run measures and logs nothing, and an opted-in hit on its pass saves no estimate",
@@ -1513,3 +1592,44 @@ test.if(posix)("an opted-in task run through nix develop prints Nix's log as tex
 		nix: { substituters: { "cache.nixos.org": { paths: 1, downloadBytes: 100 } }, builds: 0 },
 	});
 });
+
+for (const [name, command, code] of [
+	["passing", "echo ran", 0],
+	["failing", "echo broke >&2; exit 3", 1],
+] as const) {
+	test.if(posix)(`a ${name} task keeps its result when the metrics scratch directory cannot be made`, async () => {
+		const dir = repository({
+			"flake.nix": "{}",
+			"quest.toml": `[tasks.test]\ntier = "pr"\nrun = "${command}"\n`,
+		});
+		const { entry, env } = optedIn();
+		const result = await runIn(dir, { all: true }, env, entry, join(tempDir(), "missing"));
+		expect(result.code, result.stderr).toBe(code);
+		expect(result.stderr).toContain(code === 0 ? "quest: test passed" : "quest: test failed");
+	});
+
+	test.if(posix && process.getuid?.() !== 0)(
+		`a ${name} task keeps its result when the metrics scratch directory cannot be removed`,
+		async () => {
+			const dir = repository({
+				"flake.nix": "{}",
+				"quest.toml": `[tasks.test]\ntier = "pr"\nrun = "${command}"\n`,
+			});
+			const { entry, env } = optedIn();
+			// The gate locks the scratch directory it was given, so removing it fails after the task ends.
+			const gate = readFileSync(entry[0]!, "utf8").replace(
+				"; shift 2; fi",
+				'; chmod 555 "$(dirname "$2")"; shift 2; fi',
+			);
+			writeFileSync(entry[0]!, gate);
+			const tmp = tempDir();
+			try {
+				const result = await runIn(dir, { all: true }, env, entry, tmp);
+				expect(result.code, result.stderr).toBe(code);
+				expect(result.stderr).toContain(code === 0 ? "quest: test passed" : "quest: test failed");
+			} finally {
+				for (const each of readdirSync(tmp)) chmodSync(join(tmp, each), 0o755);
+			}
+		},
+	);
+}

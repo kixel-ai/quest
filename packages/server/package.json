@@ -8,6 +8,8 @@
 	},
 	"dependencies": {
 		"@kixel-ai/quest-core": "workspace:*",
-		"saxes": "6.0.0"
+		"hono": "^4.13.18",
+		"jose": "6.2.19",
+		"uplot": "1.6.32"
 	}
 }

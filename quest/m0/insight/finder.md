@@ -2,7 +2,7 @@
 
 ## Goal
 
-Kixel Quest parses every merged PR's `## Caused by` lines itself, from the indexed body, so a PR merged by hand is read too, and a breakage records the reviewer a `found by reviewer <name>` line names, such as `found by reviewer Pullfrog`.
+Kixel Quest parses every merged PR's `## Caused by` lines itself, from the indexed body, so a PR merged by hand is read too, and a breakage records the reviewer a `found by reviewer <name>` line names.
 Its merge queue refuses a bare `found by reviewer`, so the routing view can say which seat missed the bug and which caught it later. Once authors have the wording, the queue also refuses a culprit line without severity. Each refusal says which line and how to fix it.
 
 ## Plan

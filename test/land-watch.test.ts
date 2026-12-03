@@ -8,7 +8,9 @@ import { fileURLToPath } from "node:url";
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 
+import { riskFileId } from "../packages/core/src/core";
 import { GitHub, type GitHubDependencies } from "../packages/core/src/github/client";
+import { reviewTarget } from "../packages/core/src/github/review-trust";
 import { readRemote } from "../packages/cli/src/land";
 import { parseResolution } from "../packages/cli/src/land-apply";
 import { CHECK_LOG } from "../packages/cli/src/land-checks";
@@ -127,8 +129,12 @@ interface World {
 	onActivity?: (pull: Pull) => void;
 	/** GitHub's refusal of an enqueue of `pull`, if it refuses one. */
 	refuseEnqueue?: (pull: Pull) => string | undefined;
+	dropEnqueueReply?: boolean;
 	/** Called on each read of a PR's queue state, as a change GitHub makes while the watcher reads it. */
 	onPull?: (pull: Pull) => void;
+	onLandingState?: (pull: Pull) => void;
+	/** The `quest review` statuses set on each commit, oldest first; GitHub's listing keeps only each commit's newest. */
+	reviews?: Record<string, Record<string, unknown>[]>;
 }
 
 const at = (minutes: number) => new Date(Date.UTC(2026, 10, 1, 12, minutes)).toISOString().replace(".000", "");
@@ -227,16 +233,20 @@ function deps(world: World): GitHubDependencies {
 							: null;
 					return Response.json({ data: { repository: { object: found } } });
 				}
-				if (query.includes("query ReviewTiers"))
+				if (query.includes("query ReviewTiers")) {
+					const nodes = Object.entries(world.reviews ?? {}).map(([oid, set]) => ({
+						commit: { oid, status: { context: set.at(-1) ?? null } },
+					}));
 					return Response.json({
 						data: {
 							repository: {
 								pullRequest: {
-									commits: { pageInfo: { hasPreviousPage: false, startCursor: null }, nodes: [] },
+									commits: { pageInfo: { hasPreviousPage: false, startCursor: null }, nodes },
 								},
 							},
 						},
 					});
+				}
 				const pullOf = () => world.pulls.find((item) => `PR_${item.number}` === variables.id)!;
 				const aliases = [...query.matchAll(/\bp(\d+): pullRequest\(number: \d+\)/g)].map((m) => Number(m[1]));
 				if (aliases.length) {
@@ -318,8 +328,21 @@ function deps(world: World): GitHubDependencies {
 					else {
 						pull.queued = now;
 						pull.enqueues.push({ createdAt: now, actor: APP });
+						if (world.dropEnqueueReply) {
+							world.dropEnqueueReply = false;
+							return Response.json({}, { status: 502 });
+						}
 					}
-					return Response.json({ data: { [mutation]: { clientMutationId: null } } });
+					const mergeQueueEntry = pull.queued ? { pullRequest: { headRefOid: headOf(world, pull) } } : null;
+					const pullRequest = {
+						headRefOid: headOf(world, pull),
+						merged: false,
+						mergeQueueEntry,
+						autoMergeRequest: pull.armed ? { commitBody: variables.body ?? null } : null,
+					};
+					return Response.json({
+						data: { [mutation]: { clientMutationId: null, mergeQueueEntry, pullRequest } },
+					});
 				}
 				if (query.includes("mergeStateStatus") && !query.includes("pullRequests(states: OPEN")) {
 					const pull = pullOf();
@@ -354,6 +377,26 @@ function deps(world: World): GitHubDependencies {
 						enqueuer: { login: event.actor === APP ? `${APP}[bot]` : event.actor },
 					}));
 					return Response.json({ data: { node: { timelineItems: { nodes } } } });
+				}
+				if (query.includes("query LandingState") || query.includes("headRefOid merged mergeQueueEntry")) {
+					const pull = pullOf();
+					if (query.includes("query LandingState")) world.onLandingState?.(pull);
+					if (world.unreadable?.(pull)) {
+						world.unreadable = undefined;
+						return Response.json({ errors: [{ type: "INTERNAL", message: "unavailable" }] });
+					}
+					return Response.json({
+						data: {
+							node: {
+								headRefOid: headOf(world, pull),
+								headRefName: branchOf(pull),
+								headRepository: { nameWithOwner: pull.fork ?? "upstream/project" },
+								merged: pull.state === "MERGED",
+								mergeQueueEntry: pull.queued ? { id: `MQE_${pull.number}` } : null,
+								autoMergeRequest: pull.armed ? { enabledAt: pull.armed, commitBody: "" } : null,
+							},
+						},
+					});
 				}
 				if (query.includes("node(id: $id)")) {
 					const pull = world.pulls.find((item) => `PR_${item.number}` === variables.id)!;
@@ -451,6 +494,8 @@ function deps(world: World): GitHubDependencies {
 						.map((item) => ({ number: item.number, node_id: `PR_${item.number}` })),
 				);
 			}
+			const permission = /^\/repos\/upstream\/project\/collaborators\/([^/]+)\/permission$/.exec(path);
+			if (permission) return Response.json({ permission: permission[1] === "maintainer" ? "admin" : "read" });
 			// A PR's files, from the upstream repository when the world has one.
 			const compared = /^\/repos\/upstream\/project\/compare\/([^/]+)\.\.\.(\w+)$/.exec(path);
 			if (compared) {
@@ -1456,8 +1501,9 @@ describe.skipIf(process.platform === "win32")("the watcher's land fixer", () => 
 		]);
 
 		github.now = Date.parse(at(10));
-		// GitHub takes the head back, then fails the read that follows: the round may be in the queue, so it is
+		// GitHub takes the head back but loses its response and fails the confirmation read: the round may be queued, so it is
 		// retried rather than handed back, and finds its own enqueue.
+		github.dropEnqueueReply = true;
 		github.unreadable = (pull) => pull.queued !== undefined;
 		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([]);
 		// A session takes it now: the head GitHub already took back stays queued.
@@ -1719,7 +1765,7 @@ describe.skipIf(process.platform === "win32")("the watcher's land fixer", () => 
 			expect(github.mutations).toEqual([]);
 			const handback = github.comments[5].at(-1)!.body;
 			expect(handback).toContain(`its head ${fixed} is high, since `);
-			expect(handback).toContain(`${why}, and no quest review status covers it.`);
+			expect(handback).toContain(`${why}, and no quest review status covers it (GitHub lists none on ${fixed}).`);
 			expect(handback).toContain("Recommendation: run /quest-review on its head before picking it again.");
 			expect(handback).toContain("<!-- quest land: unreviewed -->");
 			// The handback only paused the pick: its fixed round stays, so the stop rules still see it.
@@ -1748,6 +1794,60 @@ describe.skipIf(process.platform === "win32")("the watcher's land fixer", () => 
 			expect(git(repo.origin, "rev-parse", "refs/heads/branch-5")).toBe(fixed);
 			expect(github.comments[5].at(-1)!.body).toContain("stop rule (repeated failure)");
 			expect(history(state, 5)!.rounds.map((round) => round.outcome)).toEqual(["fixed", "handback"]);
+		}
+	});
+
+	test("a high head requeued unchanged counts its newest quest review status, and a handback names the one it rejects", async () => {
+		for (const newest of ["success", "failure"] as const) {
+			const { repo, state, fix, context } = setup();
+			repo.advance({ "RISK.md": "# Risk\n\n## High\n\n- `high.txt` - every agent loads it\n" });
+			const base = repo.main();
+			const earlier = repo.pull(5, { "high.txt": "old\n" });
+			const head = repo.push(5, { "high.txt": "new\n" });
+			const pull: Pull = {
+				number: 5,
+				head,
+				enqueues: [{ createdAt: at(1), actor: "maintainer" }],
+				removals: [
+					{ id: "R1", createdAt: at(5), reason: "failed_checks", actor: "github-merge-queue", before: head },
+				],
+			};
+			const github = { ...world([pull], [failedRun(5, at(3), base)]), origin: repo.origin };
+			const target = reviewTarget(
+				{ owner: "upstream", repo: "project" },
+				git(repo.origin, "merge-base", "refs/heads/main", head),
+				head,
+			);
+			const risk = `Risk high, risk file ${riskFileId(git(repo.origin, "rev-parse", "refs/heads/main:RISK.md"))}`;
+			const status = (state: string, outcome: string, minute: number) => ({
+				state,
+				description: `${risk}: ${outcome}`,
+				targetUrl: target,
+				createdAt: at(minute),
+				creator: { __typename: "User", login: "maintainer" },
+			});
+			// A pass sets a failure first while its review is unstored, then the success; a later round may fail it.
+			github.reviews = {
+				[head]:
+					newest === "success"
+						? [status("FAILURE", "passed, unrecorded", -2), status("SUCCESS", "passed", -1)]
+						: [status("SUCCESS", "passed", -2), status("FAILURE", "findings open", -1)],
+				// A newer pass bound to another diff counts for neither, and the handback, past 500 characters, says why.
+				[earlier]: [status("SUCCESS", "passed", 0)],
+			};
+			github.now = Date.parse(at(6));
+			fix.round(5, requeueScript("base"));
+			await watchPass(REPOSITORY, { state }, deps(github), context);
+			await exited(state);
+			github.now = Date.parse(at(10));
+			if (newest === "success") {
+				expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([`requeued 5 ${head}`]);
+				continue;
+			}
+			expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual(["handback 5"]);
+			expect(github.comments[5].at(-1)!.body).toContain(
+				`its head ${head} is high, since the quest review status on ${earlier} rates it high, and the quest review status on ${head}, the newest on its diff, is failure: ${risk}: findings open (the quest review status on ${earlier} attests another diff than main's, from ${base}: ${target}). Recommendation: run /quest-review on its head before picking it again.`,
+			);
 		}
 	});
 
@@ -2228,7 +2328,7 @@ git commit -qm 'disable render_timeout'`;
 						head,
 						quest: "quest/m0/flaky/render-timeout.md",
 						number: 9,
-						done: held ? "held" : "enqueued",
+						done: held ? "held" : "queued",
 					},
 				},
 			]);
@@ -2367,6 +2467,59 @@ git commit -qm 'disable render_timeout'`;
 		expect(history(state, 10)!.rounds).toMatchObject([{ outcome: "flaky" }]);
 		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([]);
 	});
+
+	test.each(["stale request", "already merged"])(
+		"collects a fixer round after landing reports %s",
+		async (outcome) => {
+			const { repo, state, fix, context } = setup();
+			const old = repo.pull(5, { "feature.txt": "new\n" });
+			const pull: Pull = {
+				number: 5,
+				head: old,
+				enqueues: [{ createdAt: at(1), actor: "maintainer" }],
+				removals: [
+					{ id: "R5", createdAt: at(4), reason: "failed_checks", actor: "github-merge-queue", before: old },
+				],
+			};
+			const github: World = {
+				...world([pull], [failedRun(5, at(3), repo.main())]),
+				origin: repo.origin,
+				now: Date.parse(at(5)),
+				onLandingState: (pull) => {
+					if (outcome === "already merged") pull.state = "MERGED";
+					else {
+						// GitHub left the old request armed even after the fixer published a new head.
+						pull.armed = at(2);
+						pull.pushes = [
+							{ sha: old, at: at(1) },
+							{ sha: headOf(github, pull), at: at(5) },
+						];
+					}
+				},
+			};
+			fix.round(
+				5,
+				fixScript("fixed.txt").replace('"reason":', '"comment":"The fixer added the missing file.","reason":'),
+			);
+			expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([
+				"removed 5 failed_checks fix",
+				"fixing 5",
+			]);
+			await exited(state);
+			github.now = Date.parse(at(6));
+			const result = await watchPass(REPOSITORY, { state }, deps(github), context);
+			expect(github.mutations).toEqual([]);
+			if (outcome === "stale request") {
+				expect(result).toContain("handback 5");
+				expect(github.comments[5].at(-1)!.body).toContain("disarm auto-merge and land it again");
+				expect(history(state, 5)!.rounds).toMatchObject([{ outcome: "handback" }]);
+			} else {
+				expect(result).toContain("dropped 5 closed");
+				expect(github.comments[5].at(-1)!.body).toContain("The fixer added the missing file.");
+				expect(github.comments[5].some((comment) => comment.body.includes("armed auto-merge"))).toBe(false);
+			}
+		},
+	);
 
 	test("a round whose handback GitHub keeps refusing is set aside, and frees its fixer slot", async () => {
 		const { repo, state, fix, context } = setup(1);

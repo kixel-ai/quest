@@ -46,6 +46,8 @@ import {
 	gateBoundary,
 	QUERY_FORMATS,
 	type QueryFormat,
+	CI_STATUSES,
+	type CiStatus,
 } from "@kixel-ai/quest-core/core";
 import {
 	AgentInputError,
@@ -127,7 +129,7 @@ import {
 	CODEX_HOOKS,
 	type HookEntry,
 	WORKTREE_HOOKS,
-	hook,
+	runHook,
 	setup,
 	targets,
 } from "./hooks";
@@ -145,7 +147,7 @@ import { heal, init, stubFindings, uninstall } from "./setup";
 import { notUpstream, releaseQuest, skipped, startQuest } from "./start";
 import { login, logout } from "./login";
 import { setupTelemetry } from "./telemetry-config";
-import { KIXEL_QUEST_URL, tokensPath } from "./tokens";
+import { INGEST_TOKEN, KIXEL_QUEST_URL, tokensPath } from "./tokens";
 import { CONTEXT, GUIDE, GUIDE_SECTIONS, SKILLS, guideSections, sectionHeading, skill } from "./skills";
 import { CONTEXT_PACKS, contextPack, contextPacks, discoverRules, ruleBodies } from "./context";
 import { type Terminal, Theme } from "./theme";
@@ -159,6 +161,7 @@ import { Worktrees } from "./worktree";
 import { OWN_MERGE, OWN_REVIEW, runsFromCheckout, runsFromHead } from "./own-build";
 import { HOOK_EVENTS, claudeHook } from "./worktree-hook";
 import { QUERY_TOKEN, SCHEMA_SQL, SERVER_URL, query } from "./query";
+import { ciPost } from "./ci-post";
 
 /** Where the command writes; the process streams, or a buffer under test. */
 export interface Output {
@@ -1085,7 +1088,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.description(
 			"Land a PR's reviewed head: enable auto-merge bound to the full head SHA --land names, or merge at " +
 				"once when nothing is left to wait for. It takes no label: the auto-merge or merge-queue entry it " +
-				"creates is the queue signal. It refuses while a session holds the PR, so release your own hold " +
+				"creates is the queue signal. Prints 'queued', 'armed', or 'merged' followed by the full head SHA. " +
+				"Disarm an existing auto-merge request and try again if its head differs or cannot be verified, or if the Quest queue requires a missing pin. " +
+				"A Quest-managed queue is signaled by arming auto-merge. It refuses while a session holds the PR, so release your own hold " +
 				"first, once the head has moved, and while the latest run of any check on the head failed, required " +
 				"or not, naming each; a pending or absent check does not block. While the base requires an approval the PR " +
 				"lacks (GitHub's review decision is review_required or changes_requested), it only arms auto-merge, which waits " +
@@ -1120,7 +1125,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				throw new UsageError(OWN_MERGE);
 			const { pull, writes } = located(value);
 			const method = options.squash ? "squash" : options.rebase ? "rebase" : null;
-			settle(writes.pick(pull, { head: options.land, method, direct: options.direct ?? false }), () => undefined);
+			settle(
+				writes.pick(pull, { head: options.land, method, direct: options.direct ?? false }),
+				({ outcome, head }) => out.stdout(`${outcome} ${head}\n`),
+			);
 		});
 
 	const landCommand = program.command("land").summary("Land queued PRs through a host daemon");
@@ -1890,7 +1898,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.description(
 			`Run one read-only SQL statement on the visibility server whose origin ${SERVER_URL} names (required) ` +
 				`with the read-only token in ${QUERY_TOKEN}, and print its result. The curated views (v_quests, v_claims, v_milestones, ` +
-				"v_burndown, v_open_prs, v_pr_cost, v_model_cells, v_escaped_bugs, v_host_health, v_sessions, v_session_pulls) " +
+				"v_burndown, v_open_prs, v_landed, v_pr_cost, v_model_cells, v_escaped_bugs, v_host_health, v_sessions, " +
+				"v_priced_sessions, v_session_pulls) " +
 				"pre-join and deduplicate the raw tables, which a query may also read; every table reads deduplicated. Queries " +
 				"run with a 10 s time limit and a 100,000-row result limit. --schema prints every table and view with its columns " +
 				"instead. Pass - as the SQL to read it from stdin.",
@@ -1914,6 +1923,47 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			settle(query(statement, options.format, { env: process.env, fetch: globalThis.fetch }), (output) => {
 				out.stdout(output.endsWith("\n") || output === "" ? output : `${output}\n`);
 			});
+		});
+
+	program
+		.command("ci")
+		.summary("Report CI runs to the visibility server")
+		.command("post")
+		.summary("Post this GitHub Actions job's status, JUnit results, and benchmark points")
+		.description(
+			"Post this GitHub Actions job, named --job within the run attempt GITHUB_REPOSITORY, GITHUB_RUN_ID, " +
+				"GITHUB_RUN_ATTEMPT, GITHUB_WORKFLOW, GITHUB_EVENT_NAME, GITHUB_REF, and GITHUB_SHA name, to the " +
+				`visibility server's /ingest/ci at the origin ${SERVER_URL} names, with its status, its start, and its end ` +
+				"(--ended-at, else now). Each job of an attempt posts under its own --job, as a post replaces an earlier one of the " +
+				"same job. With --report, it also posts each test of every junit.xml, and each benchmark point of every " +
+				"metrics.json measured at GITHUB_SHA, in the directory quest run --report wrote: a test reported twice " +
+				"keeps its worst status (failed, flaky, passed, skipped), a failure's message is cut to 16 KiB, and a " +
+				"benchmark measure sampled twice keeps its later point in file and path order.\n\n" +
+				`It authenticates with the host's ingest token in ${INGEST_TOKEN} when set, else with the job's OIDC ` +
+				"token for the audience kixel.quest/ci, which a job with permissions: id-token: write holds. A run too " +
+				"large for one post goes in several, each naming the run. It checks everything before sending anything, " +
+				"and exits 1 when a report cannot be read or the server refuses a post; a workflow that must not fail " +
+				"for it runs it with continue-on-error.",
+		)
+		.option("--report <dir>", "The directory quest run --report wrote")
+		.addOption(new Option("--status <status>", "How the job ended").choices(CI_STATUSES).makeOptionMandatory())
+		.requiredOption("--started-at <time>", "When the job started, as an ISO 8601 time")
+		.option("--ended-at <time>", "When the job ended, as an ISO 8601 time, for a later job posting it; default now")
+		.requiredOption("--job <name>", "The job's name, unique within its run attempt, such as windows-X64")
+		.action((options: { report?: string; status: CiStatus; startedAt: string; endedAt?: string; job: string }) => {
+			settle(
+				ciPost(
+					{
+						report: options.report ?? null,
+						status: options.status,
+						startedAt: options.startedAt,
+						endedAt: options.endedAt ?? null,
+						job: options.job,
+					},
+					{ env: process.env, fetch: (url, init) => fetch(url, init), now: Date.now },
+				),
+				(line) => out.stdout(`${line}\n`),
+			);
 		});
 
 	program
@@ -2245,7 +2295,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				`weaker than the model that changed it last, which may review its own work. The level is the size, one step down for a low risk tier and one up for high, from XXS to XXL, and never lower than an earlier run on the same work reviewed at (the same PR, or a head descending from the one it reviewed, unless that PR merged and this is another), whatever a later head classifies at or an override says. Each level's seats and models (harness, model, effort): ${reviewers}. ` +
 				"The level's models whose model is not avoided fill its seats left to right, a plain priority order, so a later one runs only in place of an earlier one that cannot. A quarter of PRs, drawn from a hash of the PR, move the level's first model last, so the ones after it are measured; the report names it on an explored line. A Git older than 2.41, which has no --attr-source to keep the head's .gitattributes from hiding its hunks from the classifier and reviewers, is a usage error, except under --accept. A reviewer that cannot run, as its CLI or provider reports before any " +
 				"finding is saved, passes its seat to the next model that can: a CLI that is not installed, " +
-				"logged out, or has its login rejected, or sent to a gateway with no credential, passes over every model of that CLI, and a model at its usage limit " +
+				"logged out, or has its login rejected, or sent to a gateway with no credential or one it cannot reach, passes over every model of that CLI, and a model at its usage limit " +
 				"only itself. The run's report names each it passed over and why, and fewer models able to run than the level has seats fail as an outage. A reviewer --harness, --model, " +
 				"or --effort names never passes its seat on. " +
 				"--exclude-model names each model to avoid, with every model weaker than it; without it, every model " +
@@ -2316,7 +2366,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"reviewer, and is told to disregard other instructions and run no builds, tests, or quest commands. " +
 				"The base is fetched first, since the sandbox has no network.\n\n" +
 				"On a PR whose author cannot push to its base, read from GitHub once before any reviewer runs (a failed read refuses " +
-				"the run), each reviewer is told so, shown the PR body as data, and makes the " +
+				"the run, and a body over 20,000 characters is refused until shortened), each reviewer is told so, shown the PR body as data, and makes the " +
 				"security pass over the diff and body without running anything, reporting a failure as a high `Security pass:` finding.\n\n" +
 				"Before the reviewers run, the head gets a risk tier, low, medium, or high, from its change alone, never " +
 				"from who wrote it: who is hurt if it is wrong, and whether anything catches it first. A changed path, " +
@@ -2377,8 +2427,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"`resent round <n> of this head, which an earlier run could not post; no reviewer ran` line per round; otherwise the run reviews the current diff after it. A contributor's PR body edited since the saved run read it drops the run, keeping its outcomes, and the branch is reviewed again. " +
 				"Until a Retry-After Kixel Quest named ends, a run on a branch with an open PR sends or drops nothing and fails with nothing spent; with no PR open, the saved run is dropped, keeping its outcomes. A PR replaced or retargeted during a retry's wait stops the send, keeping a saved run. " +
 				"A run whose branch has no open PR on its base fails, naming the --base the saved run's PR is open on, while it is still open on another. A status GitHub refused or skipped before the saved run's post is reported once it is sent. A branch whose open PR is now another drops the saved run, keeping its outcomes, and so does a refusal other than a temporary one, a server error, or a 401; --new drops it too, once any Retry-After wait ends, before any send. " +
-				"Before each send, a run or saved run that set a failing status checks it is still the newest quest review status of its diff (matched by its target URL) and never overturns a newer one: " +
-				"one found before a send fails it unsent, keeping its outcomes. A passing run sets success once stored only while its failing status is still the newest quest review status on the head for any diff, checking again before GitHub is asked again after a rate limit; " +
+				"Before each send, a run or saved run that set a failing status checks that GitHub lists no quest review status of its diff (matched by its target URL) set after it, by GitHub's ascending status ids, and never overturns a newer one: " +
+				"one found before a send fails it unsent, keeping its outcomes. GitHub's listing can lag a write, so a read that does not yet list the run's own status is not itself a newer one; only a listed status with a higher id is. " +
+				"A passing run sets success once stored only while GitHub lists no quest review status on the head for any diff set after its failing one, checking again before GitHub is asked again after a rate limit; " +
 				"otherwise it leaves the status as it is, prints `; status superseded: <why>` and `next stop: a newer quest review of this head governs it; run quest status`, and exits 1. A malformed `## Models` field the round reads, such as a Size line naming no size or an " +
 				"Implementer line naming no model it can read, is a usage error, unless --size or --exclude-model replaces it. A reviewer " +
 				"named with --harness, --model, or --effort that cannot run prints its own error, such as " +
@@ -3113,7 +3164,12 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		)
 		.option("--codex", "The event is Codex's, which loads no rule files itself")
 		.action((options: { codex?: boolean }) => {
-			out.stdout(hook(JSON.parse(readFileSync(0, "utf8")), { env: process.env, codex: options.codex === true }));
+			settle(
+				runHook(JSON.parse(readFileSync(0, "utf8")), { env: process.env, codex: options.codex === true }),
+				(output) => {
+					out.stdout(output);
+				},
+			);
 		});
 
 	program

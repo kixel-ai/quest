@@ -41,4 +41,4 @@ Tests: deterministic per-PR arm draw independent of head/host changes; Arm A ste
 ## Related
 
 - [Dispute ruling telemetry](/quest/m0/telemetry/dispute-rulings.md) - supplies dispute outcomes per reviewer seat; `quest usage` already reports maintainer agreement rates
-- [Routing evidence](/quest/m1/routing-evidence/README.md) - tracks experiments and readouts
+- [Model check](/quest/m1/model-check.md) - the routing baseline and experiment readouts

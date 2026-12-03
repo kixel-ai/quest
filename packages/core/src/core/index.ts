@@ -247,6 +247,8 @@ export {
 } from "./alert";
 export {
 	TASK_ARCHES,
+	TASK_CACHE_EVENTS_LIMIT,
+	TASK_CACHE_EVENTS_PATH,
 	TASK_LOOKUP_LIMIT,
 	TASK_OSES,
 	TASK_PROVENANCES,
@@ -254,6 +256,7 @@ export {
 	TASK_UPLOAD_LIMIT,
 	TASK_VISIBILITIES,
 	type TaskArch,
+	type TaskCacheEvent,
 	type TaskHit,
 	type TaskLookup,
 	type TaskLookupAnswer,
@@ -265,6 +268,7 @@ export {
 	type TaskUnit,
 	type TaskUpload,
 	type TaskVisibility,
+	parseTaskCacheEvent,
 	parseTaskLookup,
 	parseTaskLookupAnswer,
 	parseTaskPass,
@@ -284,6 +288,7 @@ export {
 	CONFIGURED_GROUPS,
 	type CacheSavingsSummary,
 	type CacheScrapeDelta,
+	type CargoBaseline,
 	type CgroupPrefixes,
 	type CommandMetrics,
 	type ConfiguredGroup,
@@ -331,6 +336,7 @@ export {
 	Refusal,
 	type ForgeWrites,
 	type Hold,
+	type LandingReceipt,
 	type Method,
 	type Opening,
 	type Pick,
@@ -365,7 +371,7 @@ export {
 
 export { SHIM_FIRST, gateBoundary, programName, questCommand, shellScript, unwrap } from "./wrappers";
 export { QUERY_FORMATS, QUERY_LIMIT, QUERY_PATH, type QueryFormat } from "./query";
-export { INGEST, type IngestKind, OIDC_AUDIENCE } from "./ingest";
+export { CI_AUDIENCE, INGEST, type IngestKind, OIDC_AUDIENCE } from "./ingest";
 export {
 	CI_BENCHMARK_LIMIT,
 	CI_MESSAGE_LIMIT,
@@ -381,6 +387,15 @@ export {
 	type TestStatus,
 	parseCi,
 } from "./ci";
+export {
+	type Failure,
+	type MetricsPoint,
+	type ReportDir,
+	TEST_RANK,
+	readJunit,
+	readMetrics,
+	reportDirs,
+} from "./ci-reports";
 export {
 	QUEUE_EVENT_LIMIT,
 	QUEUE_REASON_LIMIT,

@@ -21,7 +21,7 @@ import type { WorkflowRun } from "@kixel-ai/quest-core/github/checks";
 import { appOf } from "@kixel-ai/quest-core/github/checks";
 import { classifyCheck, reported, type Needs } from "@kixel-ai/quest-core/github/status";
 import { type Carried, describe, readSignals } from "@kixel-ai/quest-core/github/signals";
-import type { Method } from "@kixel-ai/quest-core/core";
+import type { LandingReceipt, Method } from "@kixel-ai/quest-core/core";
 import { committedSources } from "./tree";
 import { isolated } from "./resolve";
 
@@ -80,31 +80,9 @@ export interface Target {
 /**
  * Queue `head` for the gate: auto-merge with `method`, a method the base allows, whose commit body
  * pins it. The request only signals the queue, so its method never decides how the gate lands.
- * GitHub keeps an existing auto-merge request, and its old commit body, when asked to enable it
- * again, so an existing request is disabled first and the pin always names `head`.
  */
-export async function enqueue(github: GitHub, id: string, head: string, method: Method): Promise<void> {
-	const current = object(
-		await github.graphql(
-			"query($id: ID!) { node(id: $id) { ... on PullRequest { autoMergeRequest { commitBody } } } }",
-			{
-				id,
-			},
-		),
-	);
-	const request = object(current.node).autoMergeRequest;
-	if (request !== null && request !== undefined) {
-		const body = object(request).commitBody;
-		if (pinned(typeof body === "string" ? body : "") === head) return;
-		await github.graphql(
-			"mutation($id: ID!) { disablePullRequestAutoMerge(input: { pullRequestId: $id }) { clientMutationId } }",
-			{ id },
-		);
-	}
-	await github.graphql(
-		"mutation($id: ID!, $sha: GitObjectID!, $method: PullRequestMergeMethod!, $body: String!) { enablePullRequestAutoMerge(input: { pullRequestId: $id, expectedHeadOid: $sha, mergeMethod: $method, commitBody: $body }) { clientMutationId } }",
-		{ id, sha: head, method: method.toUpperCase(), body: pin(head) },
-	);
+export function enqueue(github: GitHub, id: string, head: string, method: Method): Promise<LandingReceipt> {
+	return github.land({ action: "arm", id, head, method, body: pin(head) });
 }
 
 /** A queued PR, as the queue resolved it. */
