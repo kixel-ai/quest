@@ -51,8 +51,8 @@ export interface PushIO {
 	env: NodeJS.ProcessEnv;
 	stderr(text: string): void;
 	fetch(url: string, init: RequestInit): Promise<Response>;
-	/** Waits before a request is sent again. */
-	sleep(ms: number): Promise<void>;
+	/** Waits before a request is sent again, rejecting once `signal` aborts. */
+	sleep(ms: number, signal?: AbortSignal): Promise<void>;
 	now(): number;
 	nix: Nix;
 }
@@ -215,23 +215,27 @@ async function dump(nix: Nix, info: PathInfo, dir: string): Promise<Dumped> {
 	return { info, key, file, narinfo };
 }
 
-/** Runs `work` over `items`, at most `limit` at once, in order. After one fails, no other item starts. */
-async function each<T, R>(items: T[], limit: number, work: (item: T) => Promise<R>): Promise<R[]> {
+/**
+ * Runs `work` over `items`, at most `limit` at once, in order. The first failure aborts the signal every item got and
+ * starts no other item; once the rest settle, it throws that failure.
+ */
+async function each<T, R>(items: T[], limit: number, work: (item: T, signal: AbortSignal) => Promise<R>): Promise<R[]> {
 	const out: R[] = new Array(items.length);
+	const abort = new AbortController();
 	let next = 0;
-	let failed = false;
 	const worker = async () => {
-		while (!failed && next < items.length) {
+		while (!abort.signal.aborted && next < items.length) {
 			const i = next++;
 			try {
-				out[i] = await work(items[i] as T);
+				out[i] = await work(items[i] as T, abort.signal);
 			} catch (error) {
-				failed = true;
-				throw error;
+				// Only the first failure aborts; the rest are siblings answering that abort.
+				if (!abort.signal.aborted) abort.abort(error);
 			}
 		}
 	};
 	await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+	if (abort.signal.aborted) throw abort.signal.reason;
 	return out;
 }
 
@@ -244,14 +248,20 @@ function chunks<T>(items: T[], size: number): T[][] {
 
 /**
  * Sends `send()` again, at most twice, while `again` holds for its answer, waiting {@link RESEND_DELAYS} before each,
- * and returns the last answer.
+ * and returns the last answer. Once `signal` aborts, it waits and sends no more.
  */
-async function resend(io: PushIO, send: () => Promise<Response>, again: (status: number) => boolean) {
+async function resend(
+	io: PushIO,
+	send: () => Promise<Response>,
+	again: (status: number) => boolean,
+	signal?: AbortSignal,
+) {
 	let response = await send();
 	for (const delay of RESEND_DELAYS) {
 		if (!again(response.status)) break;
 		await response.body?.cancel();
-		await io.sleep(delay);
+		await io.sleep(delay, signal);
+		signal?.throwIfAborted();
 		response = await send();
 	}
 	return response;
@@ -328,9 +338,15 @@ async function refusal(path: string, response: Response): Promise<Error> {
 
 /**
  * Posts `body` to Kixel Quest's `path`, sending it again on a 500, or a 503 when it could not read GitHub, and returns
- * the JSON answer.
+ * the JSON answer. Aborting `signal` cancels the request and any wait to send it again.
  */
-async function post(io: PushIO, token: Token, path: string, body: unknown): Promise<Record<string, unknown>> {
+async function post(
+	io: PushIO,
+	token: Token,
+	path: string,
+	body: unknown,
+	signal?: AbortSignal,
+): Promise<Record<string, unknown>> {
 	const text = JSON.stringify(body);
 	const response = await resend(
 		io,
@@ -339,8 +355,10 @@ async function post(io: PushIO, token: Token, path: string, body: unknown): Prom
 				method: "POST",
 				headers: { Authorization: `Bearer ${await token.get()}`, "Content-Type": "application/json" },
 				body: text,
+				signal,
 			}),
 		(status) => status === 500 || status === 503,
+		signal,
 	);
 	if (!response.ok) throw await refusal(path, response);
 	return (await response.json()) as Record<string, unknown>;
@@ -352,7 +370,7 @@ async function upload(io: PushIO, token: Token, cache: Cache, dumped: Dumped[]):
 	const answer = await post(io, token, "/push/upload", { cache, nars: keys });
 	const uploads = answer.uploads as Record<string, { url: string; headers: Record<string, string> }> | undefined;
 	const files = new Map(dumped.map((nar) => [nar.key, nar.file]));
-	await each(keys, UPLOADS, async (key) => {
+	await each(keys, UPLOADS, async (key, signal) => {
 		const target = uploads?.[key];
 		if (target === undefined) throw new Error(`Kixel Quest presigned no upload for ${key}`);
 		// B2 answers 500 or 503 when it asks for the same request again.
@@ -363,8 +381,10 @@ async function upload(io: PushIO, token: Token, cache: Cache, dumped: Dumped[]):
 					method: "PUT",
 					headers: target.headers,
 					body: await openAsBlob(files.get(key) as string),
+					signal,
 				}),
 			(status) => status === 500 || status === 503,
+			signal,
 		);
 		const text = await response.text();
 		if (!response.ok) throw new Error(`B2 answered ${response.status} to the upload of ${key}: ${text.trim()}`);
@@ -398,8 +418,8 @@ async function narinfos(io: PushIO, token: Token, cache: Cache, dumped: Dumped[]
 /** The hash part of each path in `hashes` Kixel Quest's `cache` lacks. */
 async function lacking(io: PushIO, token: Token, cache: Cache, hashes: string[]): Promise<Set<string>> {
 	const out = new Set<string>();
-	await each(chunks(hashes, HASH_BATCH), QUERIES, async (batch) => {
-		const answer = await post(io, token, "/push/missing", { cache, hashes: batch });
+	await each(chunks(hashes, HASH_BATCH), QUERIES, async (batch, signal) => {
+		const answer = await post(io, token, "/push/missing", { cache, hashes: batch }, signal);
 		if (!Array.isArray(answer.missing))
 			throw new Error("Kixel Quest's /push/missing answer lists no missing paths");
 		for (const hash of answer.missing) out.add(String(hash));
@@ -410,8 +430,11 @@ async function lacking(io: PushIO, token: Token, cache: Cache, hashes: string[])
 /** Keeps each reused path in nix-public-ci another 30 days, and counts how many only a release holds. */
 async function refresh(io: PushIO, token: Token, hashes: string[]): Promise<{ refreshed: number; release: number }> {
 	const counts = { refreshed: 0, release: 0 };
-	await each(chunks(hashes, HASH_BATCH), QUERIES, async (batch) => {
-		const answer = (await post(io, token, "/push/refresh", { hashes: batch })).hashes as Record<string, unknown>;
+	await each(chunks(hashes, HASH_BATCH), QUERIES, async (batch, signal) => {
+		const answer = (await post(io, token, "/push/refresh", { hashes: batch }, signal)).hashes as Record<
+			string,
+			unknown
+		>;
 		for (const hash of batch) {
 			const outcome = answer?.[hash];
 			if (outcome !== "refreshed" && outcome !== "release")
