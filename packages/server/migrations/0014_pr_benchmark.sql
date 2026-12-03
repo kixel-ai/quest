@@ -1,7 +1,7 @@
 -- Derive durations at ingestion with the same interval arithmetic as quest usage. Existing rows have no turn or
 -- CPU measurements in this column and contribute their recorded span as unknown until imported or resent.
 ALTER TABLE sessions ADD COLUMN IF NOT EXISTS timing Tuple(
-	active_ms Nullable(UInt64), wait_ms Nullable(UInt64), unknown_ms UInt64, cpu_ms Nullable(UInt64),
+	active_ms Nullable(UInt64), wait_ms Nullable(UInt64), unknown_ms UInt64, cpu_ms Nullable(Float64),
 	waits_by_kind_ms Map(String, UInt64)
 ) DEFAULT (NULL, NULL, duration_ms, NULL, map());
 
@@ -43,7 +43,7 @@ LEFT JOIN risk AS r ON (k.repository, k.number, p.head_sha) = (r.repository, r.n
 COMMENT 'Lifetime per-PR tokens, observed CPU, measured and unknown time, and current-head review risk';
 
 CREATE OR REPLACE VIEW v_pr_review_rounds AS
-SELECT repository, number, toString(head) AS head, run, harness, session, model, effort, seat, round, score, findings, notes,
+SELECT repository, number, toString(head) AS head, run, harness, session, model, effort, seat, round, score, findings,
 	concat('https://github.com/', repository, '/pull/', toString(number)) AS pr_url
 FROM review_rounds FINAL
 COMMENT 'Each recorded PR review round with its seat, model, score, and finding count';
@@ -63,3 +63,19 @@ AS WITH toUnixTimestamp64Milli(now64(3)) AS stamp
 SELECT 0::Int64 AS observed_ms, * FROM v_pr_review_rounds
 ORDER BY observed_ms WITH FILL FROM stamp TO stamp + 1
 COMMENT 'Dashboard: per-PR review rounds';
+
+-- A selected PR shows its lifetime breakages. Keep the activity-window subsets for the aggregate panels.
+ALTER TABLE ui_bugs MODIFY QUERY
+WITH toUnixTimestamp64Milli(now64(3)) AS stamp
+SELECT 0::Int64 AS observed_ms, days, culprit_repository AS repository, found_at, incident, culprit_title, found, finder_reviewer, culprit_tier,
+	culprit, fix_repository, fix,
+	concat('https://github.com/', culprit_repository, '/pull/', toString(culprit)) AS culprit_url,
+	concat('https://github.com/', fix_repository, '/pull/', toString(fix)) AS fix_url
+FROM (
+	SELECT b.*, coalesce(l.landed_at, b.culprit_merged) AS culprit_landed FROM v_escaped_bugs AS b
+	LEFT JOIN (SELECT repository, number, toNullable(landed_at) AS landed_at FROM v_landed) AS l
+		ON l.repository = b.culprit_repository AND l.number = b.culprit
+) ARRAY JOIN [0, 1, 7, 30] AS days
+WHERE found_at <= now64(3) AND (days = 0 OR found_at >= now64(3) - toIntervalDay(days))
+	AND (culprit_landed IS NULL OR found_at >= culprit_landed)
+ORDER BY observed_ms WITH FILL FROM stamp TO stamp + 1;

@@ -36,6 +36,7 @@ export function filters(params: URLSearchParams) {
 	return {
 		days,
 		dimension,
+		number,
 		window: `days = ${days}`,
 		// Daily count charts list every day of the window their source observed, so a quiet day reads as zero rather than
 		// a gap; a source that never refreshed observed no days.
@@ -208,7 +209,7 @@ export const panels: Record<(typeof pages)[keyof typeof pages]["panels"][number]
 		sql: ({
 			repo,
 			pr,
-		}) => `SELECT repository, number, head, run, seat, harness, model, effort, round, score, findings, notes, pr_url
+		}) => `SELECT repository, number, head, run, seat, harness, model, effort, round, score, findings, pr_url
 			FROM ui_pr_review_rounds WHERE observed_ms = 0${repo}${pr()} ORDER BY repository, number DESC, head, run, seat, harness, session, round`,
 	},
 	escapes: {
@@ -257,8 +258,14 @@ export const panels: Record<(typeof pages)[keyof typeof pages]["panels"][number]
 	bugs: {
 		title: "Culprits and fixes",
 		sources: ["ui_bugs"],
-		sql: ({ window, repo, pr }) => `SELECT found_at, incident, culprit_title, found, finder_reviewer, culprit_tier,
-			culprit_url, fix_url FROM ui_bugs WHERE ${window}${repo}${pr("culprit")}
+		description: "Select a PR to see the breakages attributed to it across its lifetime.",
+		sql: ({
+			window,
+			repo,
+			pr,
+			number,
+		}) => `SELECT found_at, incident, culprit_title, found, finder_reviewer, culprit_tier,
+			culprit_url, fix_url FROM ui_bugs WHERE ${number ? "days = 0" : window}${repo}${pr("culprit")}
 			ORDER BY found_at DESC, repository, culprit, fix_repository, fix, incident`,
 	},
 	queue: {

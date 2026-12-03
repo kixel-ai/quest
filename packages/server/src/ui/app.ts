@@ -55,7 +55,7 @@ function document(path: keyof typeof pages, params: URLSearchParams) {
 						${
 							path !== "/ops"
 								? html`<label
-										>Pull request<input
+										>PR number (PR tables)<input
 											name="pr"
 											inputmode="numeric"
 											pattern="[1-9][0-9]{0,9}"

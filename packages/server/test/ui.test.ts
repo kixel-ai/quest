@@ -194,9 +194,11 @@ test("panels agree with a seeded cross-repository fix, a partial review, and que
 			body: "This reverts commit " + sha(1),
 		}),
 		pull({ number: 3, quest, waits: ["review"] }),
+		pull({ number: 4, state: "merged", merged_at: iso(now - 50 * DAY) }),
 	]);
 	await insert(db, "breakage_reports", [
 		breakage({ fix_repository: "kixel-ai/other", found: "reviewer", reviewer: "seat", at }),
+		breakage({ culprit: 4, incident: "old", fix: 5, at: iso(now - 45 * DAY) }),
 	]);
 	await insert(db, "review_runs", [reviewRun({})]);
 	await insert(db, "review_rounds", [round({ session: "review", seat: "shadow", findings: 1 })]);
@@ -272,6 +274,7 @@ test("panels agree with a seeded cross-repository fix, a partial review, and que
 	const reviews = (await data("prReviews", filter + "&pr=1")).rows;
 	expect(reviews).toHaveLength(1);
 	expect(reviews[0]).toMatchObject({ number: 1, seat: "shadow", model: "gpt", score: 8, findings: 1 });
+	expect(reviews[0]).not.toHaveProperty("notes");
 	expect((await data("prReviews", filter + "&pr=3")).rows).toEqual([]);
 	expect((await data("pulse", filter)).rows[0]).toMatchObject({
 		merged_prs: 1,
@@ -315,6 +318,7 @@ test("panels agree with a seeded cross-repository fix, a partial review, and que
 		culprit_url: "https://github.com/kixel-ai/quest/pull/1",
 		fix_url: "https://github.com/kixel-ai/other/pull/2",
 	});
+	expect((await data("bugs", filter + "&pr=4")).rows).toEqual([expect.objectContaining({ incident: "old" })]);
 	expect(day((await data("queue", filter)).rows, "landed")).toEqual([
 		expect.objectContaining({ landed: 1, dropped: 1, mean_queue_ms: 3000 }),
 	]);

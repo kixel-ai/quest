@@ -416,12 +416,14 @@ describe("transcriptFacts", () => {
 		);
 		expect(transcriptFacts("claude", [path])).toEqual({
 			skills: ["quest-start", "quest-review", "quest-run"],
-			questions: [{ start: Date.parse("2026-11-06T10:03:00Z"), end: Date.parse("2026-11-06T10:13:00Z") }],
+			questions: [
+				{ start: Date.parse("2026-11-06T10:03:00Z"), end: Date.parse("2026-11-06T10:13:00Z"), blocking: true },
+			],
 			turns: [],
 		});
 	});
 
-	test("times closed Codex turns and blocking questions, leaving asynchronous replies and unfinished turns out", () => {
+	test("times closed Codex turns and distinguishes asynchronous replies from blocking questions", () => {
 		const path = join(tempDir(), "rollout.jsonl");
 		const item = (at: string, payload: object) => line({ timestamp: at, type: "response_item", payload });
 		const event = (at: string, type: string, turn_id: string) =>
@@ -477,7 +479,10 @@ describe("transcriptFacts", () => {
 		);
 		expect(transcriptFacts("codex", [path])).toEqual({
 			skills: ["quest-iterate"],
-			questions: [{ start: Date.parse("2026-11-06T10:01:00Z"), end: Date.parse("2026-11-06T10:02:00Z") }],
+			questions: [
+				{ start: Date.parse("2026-11-06T10:01:00Z"), end: Date.parse("2026-11-06T10:02:00Z"), blocking: true },
+				{ start: Date.parse("2026-11-06T10:03:00Z"), end: Date.parse("2026-11-06T10:09:00Z"), blocking: false },
+			],
 			turns: [
 				{ start: Date.parse("2026-11-06T10:00:01Z"), end: Date.parse("2026-11-06T10:09:01Z") },
 				{ start: Date.parse("2026-11-06T10:09:03Z"), end: Date.parse("2026-11-06T10:09:10Z") },
@@ -489,17 +494,24 @@ describe("transcriptFacts", () => {
 		const path = join(tempDir(), "s.jsonl");
 		const at = (n: number) => new Date(Date.UTC(2026, 10, 6, 10, n)).toISOString();
 		const message = (n: number, content: unknown) => line({ type: "user", timestamp: at(n), message: { content } });
-		const stop = (n: number, preventedContinuation: boolean) =>
-			line({ type: "system", subtype: "stop_hook_summary", timestamp: at(n), preventedContinuation });
+		const stop = (n: number) =>
+			line({ type: "system", subtype: "stop_hook_summary", timestamp: at(n), preventedContinuation: false });
 		writeFileSync(
 			path,
 			message(0, "prompt") +
-				stop(1, true) +
+				line({
+					type: "user",
+					isMeta: true,
+					timestamp: at(1),
+					message: { content: "Stop hook feedback: background work is still running" },
+				}) +
+				stop(1) +
 				message(2, [{ type: "tool_result", tool_use_id: "id" }]) +
-				stop(3, false) +
+				message(2, "queued follow-up") +
+				stop(3) +
 				message(8, "interrupted prompt") +
 				message(9, "[Request interrupted by user]") +
-				stop(10, false) +
+				stop(10) +
 				message(11, "unfinished prompt"),
 		);
 		expect(transcriptFacts("claude", [path]).turns).toEqual([{ start: Date.parse(at(0)), end: Date.parse(at(3)) }]);

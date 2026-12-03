@@ -172,7 +172,7 @@ export function buildRecords(input: RecordInput): Map<Session, SessionRecord> {
 			(via === "none" ? lastBranch(s) : pulls.length === 1 ? pulls[0]!.branch : null);
 		const local = factsOf(s);
 		const person: SessionWait[] = (local?.questions ?? [])
-			.filter((q) => q.end >= input.since)
+			.filter((q) => q.blocking)
 			.map((q) => ({
 				kind: "person",
 				start: iso(q.start),
@@ -181,7 +181,7 @@ export function buildRecords(input: RecordInput): Map<Session, SessionRecord> {
 			}));
 		const logged = waits.get(s) ?? [];
 		const timed: SessionWait[] | null =
-			local === null && logged.length === 0
+			local === null
 				? null
 				: [...logged.flatMap(timedWaits), ...person]
 						.filter((w) => Date.parse(w.end) >= input.since)

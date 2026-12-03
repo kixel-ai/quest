@@ -1,6 +1,6 @@
 // What a session's own transcript on this host adds to its record: the quest skills it ran in order, which give its
-// role, and how long each blocking question waited on a person. No prompt or reply text leaves this module.
-import { claudeSkill, codexSkill, eachLine, parseLine } from "./messages";
+// role, along with turn and question timings. No prompt or reply text leaves this module.
+import { CODEX_ASK, claudeSkill, codexReplies, codexSkill, eachLine, parseLine } from "./messages";
 
 type Interval = { start: number; end: number };
 
@@ -8,8 +8,8 @@ type Interval = { start: number; end: number };
 export interface TranscriptFacts {
 	/** The `quest-*` skills it loaded in order, without the prefix's harness path, as `quest-start`. */
 	skills: string[];
-	/** Each blocking question, from when it was asked to when the person answered or dismissed it, epoch ms. */
-	questions: Interval[];
+	/** Each question from ask to answer or dismissal, epoch ms. Only blocking questions are timed waits. */
+	questions: (Interval & { blocking: boolean })[];
 	/** Turns with both a prompt or start event and a matching completion, epoch ms. */
 	turns: Interval[];
 }
@@ -48,6 +48,7 @@ const addQuestSkill = (facts: TranscriptFacts, skill: string | null) => {
 function readClaude(path: string, facts: TranscriptFacts): void {
 	const asked = new Map<string, number>();
 	let turn: number | undefined;
+	let stopBlocked = false;
 	eachLine(path, (line, complete) => {
 		const ask = line.includes('"AskUserQuestion"');
 		const user = /"type"\s*:\s*"user"/.test(line);
@@ -62,32 +63,38 @@ function readClaude(path: string, facts: TranscriptFacts): void {
 				? undefined
 				: () => {
 						turn = undefined;
+						stopBlocked = false;
 					},
 		);
 		if (!record) return;
-		if (
-			record.type === "system" &&
-			record.subtype === "stop_hook_summary" &&
-			record.preventedContinuation === false
-		) {
-			completeTurn(facts, turn, timestamp(record));
-			turn = undefined;
+		if (record.type === "system" && record.subtype === "stop_hook_summary") {
+			if (!stopBlocked) {
+				completeTurn(facts, turn, timestamp(record));
+				turn = undefined;
+			}
+			stopBlocked = false;
 			return;
 		}
 		// A sub-agent's own file marks every record a sidechain, so only the file tells whose it is.
 		const isMeta = { ...record, isSidechain: undefined };
 		addQuestSkill(facts, claudeSkill(isMeta));
 		const content = (record.message as { content?: unknown } | undefined)?.content;
+		// Claude emits this user message before the blocked stop's summary, whose preventedContinuation can be false.
+		if (
+			record.type === "user" &&
+			record.isMeta &&
+			typeof content === "string" &&
+			content.startsWith("Stop hook feedback")
+		)
+			stopBlocked = true;
 		if (record.type === "user" && !record.isMeta && !record.isCompactSummary && !record.isVisibleInTranscriptOnly) {
 			if (
 				typeof content === "string" ||
 				(Array.isArray(content) && content.length && content.every((b) => b?.type !== "tool_result"))
 			) {
 				const first = typeof content === "string" ? content : content[0]?.text;
-				turn =
-					typeof first === "string" && first.startsWith("[Request interrupted by user")
-						? undefined
-						: timestamp(record);
+				if (typeof first === "string" && first.startsWith("[Request interrupted by user")) turn = undefined;
+				else turn ??= timestamp(record);
 			}
 		}
 		if (!Array.isArray(content)) return;
@@ -98,19 +105,22 @@ function readClaude(path: string, facts: TranscriptFacts): void {
 				const start = asked.get(String(block.tool_use_id));
 				if (start === undefined) continue;
 				asked.delete(String(block.tool_use_id));
-				facts.questions.push({ start, end: time(record, path) });
+				facts.questions.push({ start, end: time(record, path), blocking: true });
 			}
 		}
 	});
 }
 
 function readCodex(path: string, facts: TranscriptFacts): void {
-	const asked = new Map<string, number>();
+	const asked = new Map<string, { start: number; blocking: boolean }>();
 	const started = new Map<string, number>();
 	eachLine(path, (line, complete) => {
 		const call = /"call_id"\s*:\s*"([^"]+)"/.exec(line)?.[1];
 		const prior =
-			line.includes("request_user_input") || line.includes('"skills"') || (call !== undefined && asked.has(call));
+			line.includes("request_user_input") ||
+			line.includes("send_user_message_question_reply") ||
+			line.includes('"skills"') ||
+			(call !== undefined && asked.get(call)?.blocking);
 		if (
 			!prior &&
 			!line.includes('"task_started"') &&
@@ -142,15 +152,18 @@ function readCodex(path: string, facts: TranscriptFacts): void {
 			return;
 		}
 		if (record.type !== "response_item") return;
-		if (item.type === "function_call" && item.name === "request_user_input") {
-			asked.set(String(item.call_id), time(record, path));
+		if (item.type === "function_call" && CODEX_ASK.has(item.name as string)) {
+			asked.set(String(item.call_id), {
+				start: time(record, path),
+				blocking: item.name === "request_user_input",
+			});
 			return;
 		}
 		if (item.type === "function_call_output" && item.call_id !== undefined) {
-			const start = asked.get(String(item.call_id));
-			if (start === undefined || item.output === undefined) return;
+			const question = asked.get(String(item.call_id));
+			if (!question?.blocking || item.output === undefined) return;
 			asked.delete(String(item.call_id));
-			facts.questions.push({ start, end: time(record, path) });
+			facts.questions.push({ ...question, end: time(record, path) });
 			return;
 		}
 		if (item.role !== "user" || !Array.isArray(item.content)) return;
@@ -161,6 +174,12 @@ function readCodex(path: string, facts: TranscriptFacts): void {
 		(item.content as Record<string, unknown>[]).forEach((part, i) => {
 			if (typeof part?.text !== "string") return;
 			if (sources?.[i] === "skills") addQuestSkill(facts, codexSkill(part.text));
+			const replies = codexReplies(path, part.text);
+			if (!replies) return;
+			for (const call of new Set(replies.map((reply) => reply.call))) {
+				const question = asked.get(call);
+				if (question && !question.blocking) facts.questions.push({ ...question, end: time(record, path) });
+			}
 		});
 	});
 }

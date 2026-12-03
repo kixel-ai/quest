@@ -2752,7 +2752,9 @@ kixel-ai/quest, PRs updated and sessions active since 2026-11-06; costs (~$) est
      implementing  local  claude  claude-opus-5-5   low     in 50, cache 36.2k written 1.1M read, out 6.1k, ~$0.63
      reviewing     local  codex   gpt-6.1-sol       medium  in 14.7k, cache 0 written 39.8k read, out 421, ~$0.04
      classifying   local  claude  claude-haiku-5-5  low     in 9.2k, cache 0 written 0 read, out 38, ~$0.00
-  waits: gate-run 4m, pull 12m
+  total: in 23.9k, cache 36.2k written 1.1M read, out 6.6k, ~$0.67, observed CPU 8m
+  time: active 19m, timed waits 16m, unknown remainder 5m
+  waits by kind (may overlap): gate-run 4m, pull 12m
 ```
 
 [token-max](https://github.com/kixel-ai/token-max)'s `sessions` reads and
