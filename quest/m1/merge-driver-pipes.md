@@ -10,7 +10,7 @@ Decided 2026-12-03 (maintainer, /quest-run): ✅ Plan [issue 1250](https://githu
 
 The installed driver in `resolve.ts` redirects the capability probe, then runs the Bun resolver with Git’s output descriptors inherited. The issue reports a traced change to the shared descriptor flags and a failed `git log --remerge-diff` with a slow reader.
 
-First reproduce with the current pinned Bun on Linux. Isolate both resolver descriptors from Git’s open file descriptions. Keep the merge result in `%A` and relay diagnostics from an independent destination. Exercise the installed driver with a delayed pipe reader, clean and conflicted merges, and the existing fallback. Add the previous stock string to `OLD_DRIVERS` so the registration updates and custom driver settings survive.
+First reproduce with the current pinned Bun on Linux. Isolate both resolver descriptors from Git’s open file descriptions. Keep the merge result in `%A` and relay diagnostics from an independent destination. Exercise the installed driver with a delayed pipe reader, clean and conflicted merges, and the existing fallback. Apply the same isolation to the driver `quest land` passes to `git merge` in `land.ts`, or record why it cannot share a pipe with a reader. Add the previous stock string to `OLD_DRIVERS` so the registration updates and custom driver settings survive.
 
 ## Hosts
 
