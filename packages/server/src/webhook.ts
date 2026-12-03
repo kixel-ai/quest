@@ -155,8 +155,8 @@ export async function handleWebhook(request: Request, config: Webhook) {
 		)
 			headers.set(key, value);
 	}
-	// The Worker records a delivery before applying it, so it gets nearly all of GitHub's 10 s, and this server's own
-	// processing runs beside it. Both are idempotent, so either failing fails the delivery for GitHub to redeliver.
+	// Run both writes concurrently, but report a failed forward without waiting for local processing so GitHub can
+	// record the 502 within its delivery deadline.
 	const forward = fetch(config.worker, {
 		method: "POST",
 		headers,
@@ -167,9 +167,11 @@ export async function handleWebhook(request: Request, config: Webhook) {
 		await reply.body?.cancel();
 		return reply.ok;
 	});
-	const [worker, local] = await Promise.allSettled([forward, apply(request.headers, bytes, config)]);
-	if (worker.status === "rejected") return text(502, "Worker forward failed");
-	if (!worker.value) return text(502, "Worker refused delivery");
+	const applied = Promise.allSettled([apply(request.headers, bytes, config)]);
+	const forwarded = await forward.catch(() => null);
+	if (forwarded === null) return text(502, "Worker forward failed");
+	if (!forwarded) return text(502, "Worker refused delivery");
+	const [local] = await applied;
 	if (local.status === "rejected") throw local.reason;
 	return local.value ?? new Response(null, { status: 204 });
 }

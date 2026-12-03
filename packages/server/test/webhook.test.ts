@@ -15,6 +15,7 @@ let worker: ReturnType<typeof Bun.serve>;
 let db: Connection;
 let api: ReturnType<typeof Bun.serve>;
 let status = 204;
+let refWrite: Promise<void> | undefined;
 const calls: { headers: Headers; bytes: Buffer }[] = [];
 beforeAll(async () => {
 	server = await startClickHouse();
@@ -44,7 +45,8 @@ beforeAll(async () => {
 				secret: "secret",
 				worker: worker.url.href,
 				onRef: async () => {
-					throw new Error("unexpected ref request");
+					if (!refWrite) throw new Error("unexpected ref request");
+					await refWrite;
 				},
 			},
 		}),
@@ -60,11 +62,18 @@ function deliver(
 	event: string,
 	bytes: Buffer,
 	id: string,
-	signature: string | null = createHmac("sha256", "secret").update(bytes).digest("hex"),
+	{
+		signature = createHmac("sha256", "secret").update(bytes).digest("hex"),
+		signal,
+	}: {
+		signature?: string | null;
+		signal?: AbortSignal;
+	} = {},
 ) {
 	return fetch(new URL("/webhooks/github", api.url), {
 		method: "POST",
 		body: new Uint8Array(bytes),
+		signal,
 		headers: {
 			"x-github-delivery": id,
 			"x-github-event": event,
@@ -76,7 +85,7 @@ function deliver(
 test("only authenticated bytes reach the Worker, including ignored event types; a failed forward fails the delivery", async () => {
 	const bytes = Buffer.from([255, 0, 65]);
 	for (const invalid of [null, "0".repeat(64)])
-		expect((await deliver("installation", bytes, "i", invalid)).status).toBe(401);
+		expect((await deliver("installation", bytes, "i", { signature: invalid })).status).toBe(401);
 	expect(calls).toHaveLength(0);
 	expect((await deliver("installation", bytes, "i")).status).toBe(204);
 	expect(calls[0]?.bytes).toEqual(bytes);
@@ -85,6 +94,21 @@ test("only authenticated bytes reach the Worker, including ignored event types; 
 	try {
 		expect((await deliver("workflow_run", bytes, "w")).status).toBe(502);
 	} finally {
+		status = 204;
+	}
+});
+
+test("a Worker refusal fails the delivery while local ref processing is pending", async () => {
+	const { promise, resolve } = Promise.withResolvers<void>();
+	refWrite = promise;
+	status = 503;
+	try {
+		const response = await deliver("push", Buffer.from("{}"), "pending-ref", { signal: AbortSignal.timeout(2000) });
+		expect(response.status).toBe(502);
+		expect(await response.text()).toContain("Worker refused delivery");
+	} finally {
+		resolve();
+		refWrite = undefined;
 		status = 204;
 	}
 });
