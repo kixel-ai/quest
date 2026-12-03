@@ -216,8 +216,8 @@ async function dump(nix: Nix, info: PathInfo, dir: string): Promise<Dumped> {
 }
 
 /**
- * Runs `work` over `items`, at most `limit` at once, in order. The first failure aborts the signal every item got and
- * starts no other item; once the rest settle, it throws that failure.
+ * Runs `work` over `items`, at most `limit` at once, in order. The first failure aborts the signal every item got,
+ * starts no other item, and throws at once without waiting for the rest to settle.
  */
 async function each<T, R>(items: T[], limit: number, work: (item: T, signal: AbortSignal) => Promise<R>): Promise<R[]> {
 	const out: R[] = new Array(items.length);
@@ -229,13 +229,13 @@ async function each<T, R>(items: T[], limit: number, work: (item: T, signal: Abo
 			try {
 				out[i] = await work(items[i] as T, abort.signal);
 			} catch (error) {
-				// Only the first failure aborts; the rest are siblings answering that abort.
+				// Only the first failure aborts, and every worker throws it, whichever rejects first.
 				if (!abort.signal.aborted) abort.abort(error);
+				throw abort.signal.reason;
 			}
 		}
 	};
 	await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
-	if (abort.signal.aborted) throw abort.signal.reason;
 	return out;
 }
 

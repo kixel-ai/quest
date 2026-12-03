@@ -495,7 +495,8 @@ test("a refresh batch Kixel Quest refuses aborts its sibling in flight or waitin
 		};
 		await expect(push(dir, io)).rejects.toThrow("Kixel Quest answered 409 to POST /push/refresh");
 		expect(aborted).toEqual([sibling === "waiting" ? "sleep" : "fetch"]);
-		// Neither batch sent anything after the refusal.
+		// Let the aborted sibling settle, then check neither batch sent anything after the refusal.
+		await new Promise((done) => setTimeout(done, 0));
 		expect(fake.requests.filter((r) => r.startsWith("POST /push/refresh"))).toEqual([
 			"POST /push/refresh 100",
 			"POST /push/refresh 50",
