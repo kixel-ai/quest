@@ -738,7 +738,7 @@ describe("buildRecords", () => {
 		});
 		const sample = (time: string, usage: number) => ({ at: `2026-11-06T${time}.000Z`, cgroup: "/a.scope", usage });
 		const caller = (agent: string | null) => ({ harness: "claude", session: "s", agent });
-		const records = buildRecords({
+		const input: Parameters<typeof buildRecords>[0] = {
 			calls: [
 				{ kind: "start", ...caller(null), call: "1", command: "cargo build", ...sample("10:10:00", 1_000_000) },
 				{ kind: "start", ...caller("sub"), call: "2", command: "ls", ...sample("10:10:01", 1_000_500) },
@@ -758,7 +758,8 @@ describe("buildRecords", () => {
 			classifiers: new Set(),
 			waits: [gate("10:20:00", "10:21:00", "10:30:00", 1500), gate("10:40:00", null, "10:41:00", null)],
 			since: at("10:00:00"),
-		});
+		};
+		const records = buildRecords(input);
 		const of = (s: Session) => records.get(s)!;
 		expect(of(main).waits!.map((w) => [w.kind, w.start.slice(11, 16), w.end.slice(11, 16)])).toEqual([
 			["gate-queue", "10:20", "10:21"],
@@ -787,6 +788,7 @@ describe("buildRecords", () => {
 				calls: [{ command: "cargo build", start: "2026-11-06T10:10:00.000Z", end: "2026-11-06T10:10:30.000Z" }],
 				cpu: 8000,
 				shared: true,
+				groupId: expect.stringMatching(/^[a-f0-9]{64}$/),
 			},
 		]);
 		expect(of(sub)).toMatchObject({
@@ -801,6 +803,9 @@ describe("buildRecords", () => {
 		});
 		expect(of(remote)).toMatchObject({ gated: null, shell: null });
 		expect(() => parseRecord(JSON.parse(JSON.stringify(of(main))))).not.toThrow();
+		const later = buildRecords({ ...input, emit: new Set([sub]), since: at("10:10:01") });
+		expect([...later.keys()]).toEqual([sub]);
+		expect(later.get(sub)?.shell).toEqual(of(sub).shell);
 	});
 
 	test("a person's wait is windowed, and an unreadable transcript leaves waits unknown", () => {

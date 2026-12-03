@@ -98,6 +98,17 @@ function session(r: SessionRecord, host: string): Record<string, unknown> {
 			end: instant(w.end, "a wait's end"),
 			until: w.until,
 		})),
+		shell_groups: (r.shell ?? []).map((group) => ({
+			group_id: group.groupId ?? null,
+			cpu_ms: group.cpu,
+			shared: group.shared,
+			calls: group.calls.map((call) => ({
+				command: call.command,
+				start: instant(call.start, "a shell call's start"),
+				end: instant(call.end, "a shell call's end"),
+				exit: call.exit ?? null,
+			})),
+		})),
 		host,
 		raw: JSON.stringify(r),
 	};

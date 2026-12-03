@@ -17,7 +17,15 @@ export const pages = {
 			"benchmarks",
 			"flakes",
 			"hosts",
-			"caches",
+			"saturation",
+			"workloads",
+			"hostCommands",
+			"hostWaits",
+			"shellCpu",
+			"shellExits",
+			"hostCacheEstimates",
+			"hostCacheCounts",
+			"promptCache",
 			"quota",
 			"taskCacheRepos",
 			"taskCacheTasks",
@@ -57,6 +65,7 @@ export function filters(params: URLSearchParams) {
 				TO ifNull(toDate(${observed}, 'UTC') + 1, toDate(0))`;
 		},
 		repo: equals("repo", "repository"),
+		host: equals("host", "host"),
 		milestone: equals("milestone", "milestone"),
 		state: equals("state", "state"),
 	};
@@ -82,7 +91,7 @@ interface Panel {
 	sql: (filters: Filters, includeRunKey?: boolean) => string;
 }
 
-export const panels: Record<(typeof pages)[keyof typeof pages]["panels"][number], Panel> = {
+export const panels: Record<(typeof pages)[keyof typeof pages]["panels"][number] | "caches", Panel> = {
 	pulse: {
 		title: "Cross-repository pulse",
 		description:
@@ -298,9 +307,98 @@ export const panels: Record<(typeof pages)[keyof typeof pages]["panels"][number]
 		description:
 			"Hourly host utilization and waits. The 30-day window uses daily totals to calculate utilization and mean waits.",
 		chart: { x: "hour", y: ["cpu_pct", "memory_pct"], group: ["host"] },
-		sources: ["ui_hosts"],
-		sql: ({ window }) => `SELECT hour, host, cpu_pct, memory_pct, gate_queue_ms_per_run, admit_ms_per_wait
-			FROM ui_hosts WHERE ${window} ORDER BY hour DESC, host`,
+		sources: ["ui_host_overview"],
+		sql: ({ window, host }) => `SELECT hour, host, cpu_pct, memory_pct, gate_queue_ms_per_run, admit_ms_per_wait
+			FROM ui_host_overview WHERE ${window}${host} ORDER BY hour DESC, host`,
+	},
+	saturation: {
+		title: "Host saturation",
+		description:
+			"Hourly CPU, peak RAM, PSI stalls, and disk headroom. Select a host for hardware, storage, and network details.",
+		sources: ["ui_host_saturation"],
+		sql: ({
+			window,
+			host,
+		}) => `SELECT hour, host, person, cpu_pct, peak_load_per_core, peak_ram_pct, swap_peak_bytes, oom_kills,
+			cpu_stall_pct, memory_stall_pct, io_stall_pct, disk_free_pct, queued_gates${
+				host
+					? `,
+				os, arch, cpu_model, cores, memory_available_bytes, cpu_full_stall_pct, memory_full_stall_pct, io_full_stall_pct,
+				disk_free_bytes, quest_tasks_bytes, nix_store_bytes, overlay_rx_bytes, overlay_tx_bytes,
+				physical_rx_bytes, physical_tx_bytes, active_agents, active_gates`
+					: ""
+			}
+			FROM ui_host_saturation WHERE ${window}${host} ORDER BY hour DESC, host`,
+	},
+	workloads: {
+		title: "Host workload groups",
+		sources: ["ui_host_workloads"],
+		sql: ({ window, host }) => `SELECT hour, host, workload, host_cpu_share_pct, cpu_hours, peak_ram_bytes,
+			io_read_bytes, io_write_bytes, cpu_stall_ms, memory_stall_ms, io_stall_ms
+			FROM ui_host_workloads WHERE ${window}${host} ORDER BY hour DESC, host, cpu_hours DESC, workload`,
+	},
+	hostCommands: {
+		title: "Gate compute by command",
+		description: "Includes agent, CI, land, and manual runs. Failure CPU excludes cancellations.",
+		sources: ["ui_host_commands"],
+		sql: ({ window, host, repo }) => `SELECT host, context, repository, pulls, command, recipe, task, crate,
+			runs, cpu_hours, peak_ram_bytes, io_read_bytes, io_write_bytes,
+			cpu_stall_seconds, memory_stall_seconds, io_stall_seconds, failures, cancellations, failed_cpu_hours
+			FROM ui_host_commands WHERE ${window}${host}${repo} ORDER BY cpu_hours DESC NULLS LAST, runs DESC, host, command`,
+	},
+	hostWaits: {
+		title: "Gate queue and agent admission waits",
+		sources: ["ui_host_waits"],
+		sql: ({ window, host, repo }) => `SELECT host, context, repository, pulls, kind, command, recipe, task, crate,
+			reason, waits, wait_seconds FROM ui_host_waits WHERE ${window}${host}${repo}
+			ORDER BY wait_seconds DESC, host, kind, reason, command`,
+	},
+	shellCpu: {
+		title: "Shell group CPU",
+		description:
+			"Overlapping calls share one CPU measurement. Ambiguous historical copies have a separate total that may count the same CPU more than once.",
+		sources: ["ui_shell_cpu"],
+		sql: ({ window, host }) => `SELECT host, attribution, groups, recorded_copies, cpu_hours FROM ui_shell_cpu
+			WHERE ${window}${host} ORDER BY host, attribution`,
+	},
+	shellExits: {
+		title: "Shell exit statuses by command",
+		description: "Exit totals cover calls with a status reported by the harness and host metrics enabled.",
+		sources: ["ui_shell_exits"],
+		sql: ({ window, host, repo }) => `SELECT host, repository, command, calls, measured_exits, nonzero_exits
+			FROM ui_shell_exits WHERE ${window}${host}${repo} ORDER BY nonzero_exits DESC, calls DESC, host, command`,
+	},
+	hostCacheEstimates: {
+		title: "Estimated task CPU and wall savings",
+		description:
+			"Hits use the producing run’s recorded baseline when available. Diff skips use the previous 30 UTC days’ median for the same repository, OS, architecture, tier, and task or crate. Whole Cargo task estimates sum crate timings within each run.",
+		sources: ["ui_host_cache_estimates"],
+		sql: ({ window, host, repo }) => `SELECT host, repository, os, arch, task, crate, tier,
+			outcome AS lookup_or_skip, provenance AS baseline, hits_or_skips, cpu_estimates, wall_estimates,
+			estimated_cpu_hours, estimated_wall_seconds FROM ui_host_cache_estimates WHERE ${window}${host}${repo}
+			ORDER BY estimated_cpu_hours DESC NULLS LAST, hits_or_skips DESC, host, task, lookup_or_skip, baseline`,
+	},
+	hostCacheCounts: {
+		title: "Cache counters and downloaded bytes",
+		description:
+			"Raw counters from configured mbx and Nix caches, and paths and bytes downloaded from Nix substituters.",
+		sources: ["ui_host_cache_counts"],
+		sql: ({ window, host }) => `SELECT host, cache, nullIf(detail, '') AS substituter,
+			counter, count, downloaded_bytes FROM ui_host_cache_counts WHERE ${window}${host}
+			ORDER BY host, cache, substituter, counter`,
+	},
+	promptCache: {
+		title: "Estimated prompt-cache savings",
+		description:
+			"Cached input tokens valued at the difference between standard cached and uncached API list prices for known models.",
+		sources: ["ui_prompt_cache"],
+		sql: ({
+			window,
+			host,
+			repo,
+		}) => `SELECT host, repository, harness, model, cache_read_tokens, unpriced_cache_read_tokens,
+			estimated_savings_usd, estimated_savings_usd_complete FROM ui_prompt_cache WHERE ${window}${host}${repo}
+			ORDER BY cache_read_tokens DESC, host, repository, harness, model`,
 	},
 	caches: {
 		title: "Cache savings",
@@ -317,8 +415,8 @@ export const panels: Record<(typeof pages)[keyof typeof pages]["panels"][number]
 			"Lowest remaining share sampled per hour, or per day for 30 days, including hosts without a utilization report.",
 		chart: { x: "hour", y: ["remaining_pct"], group: ["host", "person", "resource"] },
 		sources: ["ui_quota"],
-		sql: ({ window }) => `SELECT hour, host, person, resource, remaining_pct FROM ui_quota
-			WHERE ${window} ORDER BY hour DESC, host, person, resource`,
+		sql: ({ window, host }) => `SELECT hour, host, person, resource, remaining_pct FROM ui_quota
+			WHERE ${window}${host} ORDER BY hour DESC, host, person, resource`,
 	},
 	taskCacheRepos: {
 		title: "Remote task cache by repository",

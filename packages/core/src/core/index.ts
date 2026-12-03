@@ -288,6 +288,7 @@ export {
 	CONFIGURED_GROUPS,
 	type CacheSavingsSummary,
 	type CacheScrapeDelta,
+	type CargoBaseline,
 	type CgroupPrefixes,
 	type CommandMetrics,
 	type ConfiguredGroup,
