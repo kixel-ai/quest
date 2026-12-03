@@ -60,6 +60,13 @@ test("a real Nix log tallies its download by substituter and prints what Nix wou
 	});
 });
 
+test("input that cannot be a Nix event passes through", () => {
+	const log = nixLog([]);
+	const lines = ["@nix null", "@nix 3", '@nix "text"', "@nix true", "@nix {", "@nix "];
+	expect(log.read(lines.join("\n"))).toBe(lines.join("\n"));
+	expect(log.summary()).toEqual({ substituters: {}, builds: 0 });
+});
+
 test("a substituter keeps its host name only when it is a public cache", () => {
 	const named = ["https://nix.example.com/", "https://10.0.0.5"];
 	expect(substituterName("https://cache.nixos.org", named)).toBe("cache.nixos.org");

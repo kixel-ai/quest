@@ -313,15 +313,22 @@ function answer(
 	};
 }
 
-/** How Claude Code opens the turn loading a skill, whether typed as a slash command or called as a tool. */
-const CLAUDE_SKILL = /^\s*Base directory for this skill: (?:.*\/)?([^/\n]+?)\/?[ \t]*$/m;
+/**
+ * How Claude Code opens the turn loading a skill, whether typed as a slash command or called as a tool. The directory
+ * keeps the separators of the host that wrote the transcript, so both `/` and `\` split it whatever host reads it.
+ */
+const CLAUDE_SKILL = /^\s*Base directory for this skill: (?:.*[\\/])?([^\\/\r\n]+?)[\\/]*[ \t\r]*$/m;
+/** A Windows drive or UNC share root, which names no directory beneath it. */
+const WINDOWS_ROOT =
+	/^\s*Base directory for this skill: (?:[A-Za-z]:|[\\/]{2}[^\\/\r\n]+[\\/][^\\/\r\n]+)[\\/]*[ \t\r]*$/m;
 
 /** The skill a Claude Code record loads, if any; built-in commands such as `/compact` load none. */
 export function claudeSkill(record: Record<string, unknown>): string | null {
 	const content = (record.message as { content?: unknown } | undefined)?.content;
 	if (record.type !== "user" || record.isMeta !== true || !Array.isArray(content)) return null;
 	for (const block of content) {
-		const name = typeof block?.text === "string" ? CLAUDE_SKILL.exec(block.text)?.[1] : undefined;
+		const text = typeof block?.text === "string" && !WINDOWS_ROOT.test(block.text) ? block.text : "";
+		const name = CLAUDE_SKILL.exec(text)?.[1];
 		if (name) return name;
 	}
 	return null;

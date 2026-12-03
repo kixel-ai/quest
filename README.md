@@ -1842,8 +1842,8 @@ keyed task gets:
   `CARGO_HOME`, `CARGO_TARGET_DIR`, `CARGO_BUILD_TARGET_DIR`,
   `CARGO_BUILD_JOBS`, `USER`, `LOGNAME`, `TERM`, `TMPDIR`, `SSH_AUTH_SOCK`,
   `GH_TOKEN`, `GITHUB_TOKEN`, `XDG_CACHE_HOME`, `XDG_CONFIG_HOME`,
-  `XDG_DATA_HOME`, `XDG_STATE_HOME`, `XDG_RUNTIME_DIR`, `XDG_CONFIG_DIRS`,
-  `XDG_DATA_DIRS`, Nix's `NIX_CONFIG`, `NIX_USER_CONF_FILES`, `NIX_REMOTE`,
+  `XDG_DATA_HOME`, `XDG_STATE_HOME`, `XDG_RUNTIME_DIR`,
+  `DBUS_SESSION_BUS_ADDRESS`, `XDG_CONFIG_DIRS`, `XDG_DATA_DIRS`, Nix's `NIX_CONFIG`, `NIX_USER_CONF_FILES`, `NIX_REMOTE`,
   and certificate settings, an agent session's ID, the `QUEST_GATE_*`,
   `MBX_*`, and `AWS_*` variables, and what Windows needs to start a program
 - unrecorded, each variable its `pass` list names, such as
@@ -3090,12 +3090,18 @@ including retries and conditional requests. The quota probe, Git operations,
 external tools, requests served by Kixel Quest, and the land daemon's App client
 are outside the count. The sender marks the first hour as partial if it started
 counting partway through and recorded any attempts. Each attempt also appends
-a `<command>\t<route>` line to `$XDG_STATE_HOME/quest/github-requests/<hour>.routes`
-(hours since the epoch), such as `wait	POST /graphql repository.pullRequest` or
-`pr view	GET /repos/kixel-ai/quest/pulls/:n`, so
+a `<command>\t<route>\t<charge>` line to `$XDG_STATE_HOME/quest/github-requests/<hour>.routes`
+(hours since the epoch) once answered, such as `wait	POST /graphql repository.pullRequest.author	200 graphql 2`
+or `pr view	GET /repos/kixel-ai/quest/pulls/:n	304 core`. The charge is the
+status and the rate limit GitHub charged it to, then a GraphQL query's points
+by GitHub's published formula, such as `200 graphql 3`, or ` refused` when GitHub
+refused it for that spent limit, or `error` when no answer came. A 304 and a
+refusal cost no quota. A named GraphQL operation's route is its name, and an
+unnamed one's its first three nested fields.
 `cut -f1 ~/.local/state/quest/github-requests/<hour>.routes | sort | uniq -c`
-counts an hour's GitHub request attempts by command. An attempt answered 304
-from the response cache is listed though it cost no quota. Each upload is queued independently under
+counts an hour's GitHub request attempts by command, and
+`awk -F'\t' '$3 !~ /^304 |refused$|^error$/ { split($3, c, " "); spent[c[2] "\t" $1 "\t" $2] += c[3] == "" ? 1 : c[3] } END { for (k in spent) print spent[k] "\t" k }' <hour>.routes | sort -rn`
+sums the points its charged ones spent by quota bucket, command, and route. Each upload is queued independently under
 `$XDG_STATE_HOME/quest/records/quota` until Kixel Quest takes it, through
 an outage or a 503, and dropped after a week. A 403 drops that upload, and a 401
 stops posting until `quest login` signs in again.
