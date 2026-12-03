@@ -451,6 +451,15 @@ test("landing, escape, claim, waiting, spend and tier rules", async () => {
 	await insert(db, "review_runs", [reviewRun({ repository, number: 1, head: sha(9), tier: "high" })]);
 	await insert(db, "breakages", [
 		breakage({ repository, culprit: 1, culprit_merged: at, fix_repository: repository, fix: 4, at }),
+		// Found before the queue landed it, which GitHub's missing merge time cannot show.
+		breakage({
+			repository,
+			culprit: 1,
+			culprit_merged: null,
+			fix_repository: repository,
+			fix: 7,
+			at: iso(now - 7_200_000),
+		}),
 		breakage({
 			repository,
 			culprit: 5,

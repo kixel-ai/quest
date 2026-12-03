@@ -38,13 +38,11 @@ test("a run refuses an applied migration that changed, or one the server lacks",
 	await expect(migrate(server.admin, PASSWORD, migrations().slice(0, -1))).rejects.toThrow(/which this server lacks/);
 });
 
-test("migration files have unique ascending versions and split into statements", () => {
+test("migration files are numbered from 1 without gaps and split into statements", () => {
 	const dir = mkdtempSync(join(tmpdir(), "quest-migrations-"));
-	writeFileSync(join(dir, "0003_c.sql"), "SELECT 3;\n");
 	writeFileSync(join(dir, "0001_a.sql"), "SELECT 1;\n");
-	expect(migrations(dir).map((m) => m.version)).toEqual([1, 3]);
-	writeFileSync(join(dir, "0003_d.sql"), "SELECT 4;\n");
-	expect(() => migrations(dir)).toThrow(/migration 3 is repeated/);
+	writeFileSync(join(dir, "0003_c.sql"), "SELECT 3;\n");
+	expect(() => migrations(dir)).toThrow(/migration 2 is missing/);
 	writeFileSync(join(dir, "2_bad.sql"), "");
 	expect(() => migrations(dir)).toThrow(/NNNN_name.sql/);
 	expect(statements("-- head\nSELECT ';' AS a,\n\t1;\n\n-- only a comment\nSELECT 2;\n")).toEqual([

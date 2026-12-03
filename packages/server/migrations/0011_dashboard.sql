@@ -180,7 +180,8 @@ ORDER BY observed_ms WITH FILL FROM stamp TO stamp + 1
 COMMENT 'Dashboard: landed, fix, and revert PRs per window, day, and repository';
 
 -- Escaped bugs found in each window, by culprit repository, with their culprit and fix links. A bug found before its
--- culprit merged did not escape, as in v_model_cells; one whose culprit's merge time is unknown still counts.
+-- culprit landed did not escape, as in v_model_cells, which a queue landing shows when GitHub reports no merge; one
+-- whose culprit's landing time is unknown still counts.
 CREATE MATERIALIZED VIEW IF NOT EXISTS ui_bugs
 REFRESH EVERY 1 MINUTE
 ENGINE = MergeTree ORDER BY (observed_ms, days, repository, found_at)
@@ -189,8 +190,12 @@ SELECT 0::Int64 AS observed_ms, days, culprit_repository AS repository, found_at
 	culprit, fix_repository, fix,
 	concat('https://github.com/', culprit_repository, '/pull/', toString(culprit)) AS culprit_url,
 	concat('https://github.com/', fix_repository, '/pull/', toString(fix)) AS fix_url
-FROM v_escaped_bugs ARRAY JOIN [1, 7, 30] AS days
-WHERE found_at BETWEEN now64(3) - toIntervalDay(days) AND now64(3) AND (culprit_merged IS NULL OR found_at >= culprit_merged)
+FROM (
+	SELECT b.*, coalesce(l.landed_at, b.culprit_merged) AS culprit_landed FROM v_escaped_bugs AS b
+	LEFT JOIN (SELECT repository, number, toNullable(landed_at) AS landed_at FROM v_landed) AS l
+		ON l.repository = b.culprit_repository AND l.number = b.culprit
+) ARRAY JOIN [1, 7, 30] AS days
+WHERE found_at BETWEEN now64(3) - toIntervalDay(days) AND now64(3) AND (culprit_landed IS NULL OR found_at >= culprit_landed)
 ORDER BY observed_ms WITH FILL FROM stamp TO stamp + 1
 COMMENT 'Dashboard: escaped bugs per window and culprit repository';
 
