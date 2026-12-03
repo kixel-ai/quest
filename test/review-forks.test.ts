@@ -93,6 +93,27 @@ fakes(
 			const savedPath = sessionFile(join(s.repo, ".git"), "feature");
 			const queuedState = JSON.parse(readFileSync(savedPath, "utf8")) as { unsent?: { until?: number } };
 			expect(queuedState.unsent?.until).toBeGreaterThan(Date.now());
+			// When `/forge` fails temporarily (503), the optional probe is bounded by an AbortSignal and the local review
+			// proceeds while retaining `saved.unsent` so a later run after recovery can still resend it.
+			let probeSignal: AbortSignal | null | undefined;
+			stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
+				const url = new URL(input);
+				if (url.origin === KIXEL && url.pathname === "/forge") {
+					probeSignal = init?.signal;
+					return new Response(JSON.stringify({ error: "unavailable" }), { status: 503 });
+				}
+				return baseFetch(input, init);
+			});
+			const duringOutage = await quest("--root", s.repo, "review");
+			expect(duringOutage.code, duringOutage.stderr).toBe(0);
+			expect(duringOutage.stdout).toContain(
+				"record skipped: you cannot push to upstream/widget, so only a maintainer's round counts\n",
+			);
+			expect(probeSignal).toBeDefined();
+			expect((JSON.parse(readFileSync(savedPath, "utf8")) as { unsent?: { until?: number } }).unsent?.until).toBe(
+				queuedState.unsent?.until,
+			);
+			// Once `/forge` permanently refuses the token (401), the saved upload is dropped and the local review proceeds.
 			writes.served = [];
 			stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
 				const url = new URL(input);

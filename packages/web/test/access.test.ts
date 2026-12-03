@@ -328,7 +328,7 @@ test.each(["/", "/inbox", "/factory", "/queue", "/list?kind=quest&state=ready"])
 	},
 );
 
-test("external contributors can sign in, complete quest login (with or without deadline), and get no org stats or admin access", async () => {
+test("external contributors can sign in, complete quest login, and get no org stats or admin access", async () => {
 	const visitor = new Browser();
 	const signed = await visitor.signIn(github, "stranger");
 	expect(signed.status).toBe(302);
@@ -363,118 +363,59 @@ test("external contributors can sign in, complete quest login (with or without d
 		).status,
 	).toBe(404);
 
-	// Device login works both with the deadline field and for older CLIs that omit it.
-	for (const withDeadline of [true, false]) {
-		const device = await login.start(env, JSON.stringify({ label: `laptop-${withDeadline}` }), ORIGIN, NOW);
-		if (!device) throw new Error("expected device code");
-		expect((await visitor.post("/login", { code: device.user_code })).status).toBe(200);
-		const payload = withDeadline
-			? { device_code: device.device_code, deadline: NOW + 20_000 }
-			: { device_code: device.device_code };
-		const collected = await post("/login/token", payload);
-		expect(collected.status).toBe(200);
-		const { access_token } = (await collected.json()) as { access_token: string };
-		expect(access_token).toBeTruthy();
-
-		const info = await SELF.fetch(`${ORIGIN}/forge`, { headers: { Authorization: `Bearer ${access_token}` } });
-		expect(info.status).toBe(200);
-		expect(await info.json()).toEqual({ login: "stranger", repositories: [], slugs: {} });
-		expect((await ask("moq-dev/open", access_token)).status).toBe(404);
-		expect((await ask("moq-dev/closed", access_token)).status).toBe(404);
-		// Quota and heartbeats drop cleanly without polluting D1 or the raw log.
-		const quotaRes = await post(
-			"/quota",
-			{
-				host: "laptop",
-				at: Math.floor(NOW / 1000),
-				samples: [{ resource: "core", limit: 5000, used: 10, reset: Math.floor(NOW / 1000) + 3600 }],
-			},
-			access_token,
-		);
-		expect(quotaRes.status).toBe(200);
-		expect(await quotaRes.json()).toEqual({ samples: 0 });
-		expect(
-			await env.DB.prepare("SELECT COUNT(*) AS n FROM github_samples WHERE github_id = ?")
-				.bind(IDS.stranger)
-				.first<number>("n"),
-		).toBe(0);
-		const hbRes = await post(
-			"/heartbeats",
-			{ ended: [{ harness: "claude", session: "s1", repository: "moq-dev/open" }] },
-			access_token,
-		);
-		expect(hbRes.status).toBe(200);
-		expect(await hbRes.json()).toMatchObject({ ended: 0, refused: [expect.stringContaining("moq-dev/open")] });
-		expect(
-			await env.DB.prepare("SELECT COUNT(*) AS n FROM heartbeats WHERE sender = ?")
-				.bind(IDS.stranger)
-				.first<number>("n"),
-		).toBe(0);
-	}
-
-	// Malformed deadlines are still rejected as invalid_request.
-	const device = await login.start(env, JSON.stringify({ label: "bad-deadline" }), ORIGIN, NOW);
+	// Device login works for external contributors when a deadline is supplied.
+	const device = await login.start(env, JSON.stringify({ label: "laptop" }), ORIGIN, NOW);
 	if (!device) throw new Error("expected device code");
-	for (const bad of [0, -1, "soon", 1.5, null]) {
-		const res = await post("/login/token", { device_code: device.device_code, deadline: bad });
+	expect((await visitor.post("/login", { code: device.user_code })).status).toBe(200);
+	const collected = await post("/login/token", { device_code: device.device_code, deadline: NOW + 20_000 });
+	expect(collected.status).toBe(200);
+	const { access_token } = (await collected.json()) as { access_token: string };
+	expect(access_token).toBeTruthy();
+
+	const info = await SELF.fetch(`${ORIGIN}/forge`, { headers: { Authorization: `Bearer ${access_token}` } });
+	expect(info.status).toBe(200);
+	expect(await info.json()).toEqual({ login: "stranger", repositories: [], slugs: {} });
+	expect((await ask("moq-dev/open", access_token)).status).toBe(404);
+	expect((await ask("moq-dev/closed", access_token)).status).toBe(404);
+	// Quota and heartbeats drop cleanly without polluting D1 or the raw log.
+	const quotaRes = await post(
+		"/quota",
+		{
+			host: "laptop",
+			at: Math.floor(NOW / 1000),
+			samples: [{ resource: "core", limit: 5000, used: 10, reset: Math.floor(NOW / 1000) + 3600 }],
+		},
+		access_token,
+	);
+	expect(quotaRes.status).toBe(200);
+	expect(await quotaRes.json()).toEqual({ samples: 0 });
+	expect(
+		await env.DB.prepare("SELECT COUNT(*) AS n FROM github_samples WHERE github_id = ?")
+			.bind(IDS.stranger)
+			.first<number>("n"),
+	).toBe(0);
+	const hbRes = await post(
+		"/heartbeats",
+		{ ended: [{ harness: "claude", session: "s1", repository: "moq-dev/open" }] },
+		access_token,
+	);
+	expect(hbRes.status).toBe(200);
+	expect(await hbRes.json()).toMatchObject({ ended: 0, refused: [expect.stringContaining("moq-dev/open")] });
+	expect(
+		await env.DB.prepare("SELECT COUNT(*) AS n FROM heartbeats WHERE sender = ?").bind(IDS.stranger).first<number>("n"),
+	).toBe(0);
+
+	// Missing or malformed deadlines are rejected as invalid_request.
+	const badDevice = await login.start(env, JSON.stringify({ label: "bad-deadline" }), ORIGIN, NOW);
+	if (!badDevice) throw new Error("expected device code");
+	for (const payload of [
+		{ device_code: badDevice.device_code },
+		...[0, -1, "soon", 1.5, null].map((deadline) => ({ device_code: badDevice.device_code, deadline })),
+	]) {
+		const res = await post("/login/token", payload);
 		expect(res.status).toBe(400);
 		expect(await res.json()).toEqual({ error: "invalid_request" });
 	}
-
-	// Omitting `deadline` still enforces the 20s collection window at D1 (never the 10-minute code expiry).
-	const dbNow = await env.DB.prepare("SELECT unixepoch('subsec') * 1000 AS now").first<number>("now");
-	if (dbNow === null) throw new Error("expected database time");
-	vi.setSystemTime(dbNow - 25_000);
-	const stale = await login.start(env, JSON.stringify({ label: "late-old-cli" }), ORIGIN, dbNow - 25_000);
-	if (!stale) throw new Error("expected device code");
-	// Approve at dbNow - 25_000 (code expires at dbNow + 575_000, well in the future), then collect without deadline:
-	// the 20s default window (dbNow - 5_000) is already past D1's wall clock, so D1 refuses and keeps the approval pending.
-	expect(
-		await login.approve(
-			env,
-			{ githubId: IDS.stranger, session: await auth.startSession(env, IDS.stranger, dbNow - 25_000) },
-			stale.user_code,
-			dbNow - 25_000,
-		),
-	).toBe(true);
-	const late = await post("/login/token", { device_code: stale.device_code });
-	expect(late.status).toBe(400);
-	expect(await late.json()).toEqual({ error: "authorization_pending" });
-	// A timely retry (within 20s of D1's clock) collects the same approval, is recoverable on repeat polls,
-	// and never revokes an existing working token or alters transcript consent without a client deadline.
-	vi.setSystemTime(dbNow);
-	const working = await issue(IDS.stranger, "late-old-cli", dbNow - 60_000);
-	const timely = await post("/login/token", { device_code: stale.device_code });
-	expect(timely.status).toBe(200);
-	const { access_token: legacyToken } = (await timely.json()) as { access_token: string };
-	expect(legacyToken).toBeTruthy();
-	// Existing working token stays valid and repeating the legacy poll returns the same token without minting duplicates.
-	expect((await SELF.fetch(`${ORIGIN}/forge`, { headers: { Authorization: `Bearer ${working}` } })).status).toBe(200);
-	const retryLegacy = await post("/login/token", { device_code: stale.device_code });
-	expect(retryLegacy.status).toBe(200);
-	expect(((await retryLegacy.json()) as { access_token: string }).access_token).toBe(legacyToken);
-	// A legacy poll with transcripts: true does not flip transcripts_at without a client deadline.
-	const consentCode = await login.start(
-		env,
-		JSON.stringify({ label: "legacy-consent", transcripts: true }),
-		ORIGIN,
-		dbNow,
-	);
-	if (!consentCode) throw new Error("expected device code");
-	expect(
-		await login.approve(
-			env,
-			{ githubId: IDS.stranger, session: await auth.startSession(env, IDS.stranger, dbNow) },
-			consentCode.user_code,
-			dbNow,
-		),
-	).toBe(true);
-	expect((await post("/login/token", { device_code: consentCode.device_code })).status).toBe(200);
-	expect(
-		await env.DB.prepare("SELECT transcripts_at FROM people WHERE github_id = ?")
-			.bind(IDS.stranger)
-			.first<number | null>("transcripts_at"),
-	).toBeNull();
 });
 
 test("confirmed nonmembers trigger no periodic GitHub membership reads, and pick up new org membership on re-sign-in", async () => {

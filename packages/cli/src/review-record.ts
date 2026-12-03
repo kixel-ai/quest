@@ -519,6 +519,9 @@ export async function pullBody(
  * push to the repository skips recording and needs no Kixel Quest sign-in. A branch with no open PR needs only the
  * sign-in when the caller can push. Returns the PR, or null without one.
  */
+/** How long a non-writer's optional `/forge` probe waits before falling back to a local-only review. */
+const OPTIONAL_PROBE_MS = 5_000;
+
 export async function requirePosting(
 	root: string,
 	baseRef: string,
@@ -531,16 +534,23 @@ export async function requirePosting(
 	if (pull.canPush === false) {
 		if ("skipped" in pull) return null;
 		const token = tokenFor(url, deps.env);
+		if (token === null) return { repository: pull.repository, number: pull.number, localOnly: "unserved" };
 		const [owner, repo] = pull.repository.split("/") as [string, string];
-		let served = false;
-		if (token !== null) {
-			try {
-				served = await new KixelQuest(url, token, deps).serves({ owner, repo });
-			} catch {
-				served = false;
-			}
+		try {
+			const served = await new KixelQuest(url, token, deps).serves(
+				{ owner, repo },
+				deps.now() + OPTIONAL_PROBE_MS,
+			);
+			return served
+				? { repository: pull.repository, number: pull.number }
+				: { repository: pull.repository, number: pull.number, localOnly: "unserved" };
+		} catch (error) {
+			return {
+				repository: pull.repository,
+				number: pull.number,
+				localOnly: error instanceof Refused ? "unserved" : "unavailable",
+			};
 		}
-		return { repository: pull.repository, number: pull.number, ...(!served && { localOnly: true as const }) };
 	}
 	const token = "skipped" in pull || !pull.fork ? requireToken(url, deps.env) : null;
 	if ("skipped" in pull) return null;
@@ -594,7 +604,7 @@ export async function recordRounds(
 		throw new Error(
 			`the round was sized for ${reviewed.pull.repository}#${reviewed.pull.number}, but ${reviewed.branch}'s open PR is now ${pull.url}; review it again`,
 		);
-	if (reviewed.localOnly && pull.canPush === false)
+	if (reviewed.localOnly !== undefined && pull.canPush === false)
 		return { skipped: `you cannot push to ${pull.repository}, so only a maintainer's round counts` };
 	const token = !pull.fork && pull.canPush !== false ? requireToken(url, deps.env) : tokenFor(url, deps.env);
 	// A fork's own PR, and a run by someone who cannot push, post only where Kixel Quest serves the repository;
@@ -603,7 +613,8 @@ export async function recordRounds(
 	let unservedTarget = false;
 	if (token !== null && (pull.fork || pull.canPush === false)) {
 		try {
-			unservedTarget = !(await new KixelQuest(url, token, deps).serves({ owner, repo }));
+			const deadline = pull.canPush === false ? deps.now() + OPTIONAL_PROBE_MS : Infinity;
+			unservedTarget = !(await new KixelQuest(url, token, deps).serves({ owner, repo }, deadline));
 		} catch (error) {
 			// A non-writer needs no Kixel Quest sign-in and cannot govern the merge gate, so a revoked token or
 			// unreachable Kixel Quest skips recording instead of failing the run.
