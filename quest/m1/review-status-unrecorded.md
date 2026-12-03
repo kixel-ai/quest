@@ -23,7 +23,7 @@ Cause, reproduced from the reviewing session's transcript: `recordRounds` (`pack
 - The parser phase is [kixel-ai/quest#1181](https://github.com/kixel-ai/quest/pull/1181). This quest stays open for the writer, the status and gate messages, and their tests once the queue runs the new parser.
 - Fix unreadable review statuses in `packages/cli/src/review-record.ts` (introduced in [kixel-ai/quest#1118](https://github.com/kixel-ai/quest/pull/1118)). Paginate `/commits/${sha}/statuses` to find the latest matching status. Treat a missing or lower status ID as unreadable and preserve the saved run for the next `quest review`. Keep the guard against overwriting a genuinely newer status ID.
 - Tests: a run whose post is refused for now leaves a failing unrecorded status; a later stored resend turns it to success with the plain description; an unrecorded high status still holds the head at the land gate; `quest status` prints the unrecorded state and the stored-but-unset state; a paginated commit status list finds the interim `quest review` status past entry 100; a missing/unreadable interim status reports an unreadable-status error and preserves the saved unsent run rather than reporting a superseding review, while a different status ID still refuses to overwrite.
-- The 2026-12-01 `/reviews` 503 on membership (about 05:00 to 06:01 UTC) came from the legacy Worker's GitHub membership check, which the [visibility pivot](/quest/m0/visibility/README.md) deletes in favor of static bearer tokens; [ingest](/quest/m0/visibility/ingest.md)'s `POST /ingest/reviews` can still fail transiently like any post, so the unrecorded status stays needed and needs no Worker quest here.
+- The 2026-12-01 `/reviews` 503 on membership (about 05:00 to 06:01 UTC) came from the legacy Worker's GitHub membership check, which the [visibility pivot](/quest/m0/visibility/README.md) deletes in favor of static bearer tokens; [ingest](https://github.com/kixel-ai/quest/pull/1258)'s `POST /ingest/reviews` can still fail transiently like any post, so the unrecorded status stays needed and needs no Worker quest here.
 
 ## Waiting
 
@@ -35,4 +35,4 @@ Cause, reproduced from the reviewing session's transcript: `recordRounds` (`pack
 
 ## Related
 
-- [Ingest](/quest/m0/visibility/ingest.md) - moves `review-record.ts`'s post to `POST /ingest/reviews`, which this status must track
+- [Ingest](https://github.com/kixel-ai/quest/pull/1258) - moves `review-record.ts`'s post to `POST /ingest/reviews`, which this status must track

@@ -53,7 +53,7 @@ Tests: verdict parser rejects `score >= 9` with any open `high`/`medium` finding
 
 ## Waiting
 
-- ClickHouse ingest rollout: verify against `POST /ingest/reviews` (with `QUEST_INGEST_TOKEN`) and `POST /api/query` (with `QUEST_QUERY_TOKEN`) in [push-first ingest](/quest/m0/visibility/ingest.md) that a review run carrying `level`, `disputes`, `rulesVersion`, finding `body`, and round `notes` is stored and read back cleanly, and that a same-upload `"refuted"` outcome for the sender's own finding succeeds without prior records.
+- ClickHouse ingest rollout: verify against `POST /ingest/reviews` (with `QUEST_INGEST_TOKEN`) and `POST /api/query` (with `QUEST_QUERY_TOKEN`) in [push-first ingest](https://github.com/kixel-ai/quest/pull/1258) that a review run carrying `level`, `disputes`, `rulesVersion`, finding `body`, and round `notes` is stored and read back cleanly, and that a same-upload `"refuted"` outcome for the sender's own finding succeeds without prior records.
 
 ## Required
 

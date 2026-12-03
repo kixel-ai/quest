@@ -880,3 +880,75 @@ fakes("a contributor's PR body edited during a saved run's resend wait keeps the
 	expect(writes.posts).toHaveLength(0);
 	expect(unsent(s.repo)).toBeDefined();
 });
+
+fakes("review retries a temporary ingest refusal using only the host token for the post", async () => {
+	const s = setup();
+	const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
+	stubEnv("FAKE_REPLY", PASS);
+	stubEnv("QUEST_INGEST_URL", "https://visibility.example");
+	stubEnv("QUEST_INGEST_TOKEN", "host-token");
+	const worker = globalThis.fetch;
+	const attempts: { authorization: string | null; upload: unknown }[] = [];
+	stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
+		if (String(input) !== "https://visibility.example/ingest/reviews") return worker(input, init);
+		attempts.push({
+			authorization: new Headers(init?.headers).get("authorization"),
+			upload: JSON.parse(String(init?.body)),
+		});
+		return attempts.length === 1 ? busy(502) : Response.json({ rows: {} });
+	});
+	const result = await quest("--root", s.repo, "review");
+	expect(result.code, result.stderr).toBe(0);
+	const posted = { authorization: "Bearer host-token", upload: { runs: [{ status: "SC_1", order: 1 }] } };
+	expect(attempts).toMatchObject([posted, posted]);
+	expect(writes.statuses[0]!.description).toEndWith(": passed, unrecorded");
+	expect(writes.statuses[1]!.description).toEndWith(": passed");
+	expect(writes.posts).toHaveLength(0);
+});
+
+fakes("a run saved for Kixel Quest is not resent to an ingest server configured since", async () => {
+	const s = setup();
+	const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
+	refusing([busy(429), busy(429)]);
+	expect((await quest("--root", s.repo, "review")).code).toBe(1);
+	expect(unsent(s.repo)).toBeDefined();
+	stubEnv("QUEST_INGEST_URL", "https://visibility.example");
+	stubEnv("QUEST_INGEST_TOKEN", "host-token");
+	const second = await quest("--root", s.repo, "review");
+	expect(second.code).toBe(1);
+	expect(second.stderr).toContain(
+		`the saved run is for ${KIXEL}, but this host now posts to https://visibility.example/ingest`,
+	);
+	expect(writes.posts).toHaveLength(0);
+	expect(unsent(s.repo)).toBeDefined();
+});
+
+fakes(
+	"a PR opened during the round in a repository Kixel Quest does not serve posts nothing to ingest and sets no status",
+	async () => {
+		const s = setup();
+		const pulls: FakePull[] = [];
+		const writes = onGitHub(s.repo, pulls);
+		writes.served = [];
+		stubEnv("QUEST_INGEST_URL", "https://visibility.example");
+		stubEnv("QUEST_INGEST_TOKEN", "host-token");
+		const lists: number[] = [];
+		writes.listing = (count) => {
+			lists.push(count);
+			if (lists.length === 2) pulls.push({ number: 7, body: "" });
+		};
+		const worker = globalThis.fetch;
+		const ingested: string[] = [];
+		stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
+			if (new URL(input).origin !== "https://visibility.example") return worker(input, init);
+			ingested.push(String(input));
+			return Response.json({ rows: {} });
+		});
+		const result = await quest("--root", s.repo, "review");
+		expect(result.code).toBe(1);
+		expect(result.stderr).toContain(`${KIXEL} does not serve acme/widget, so it would store no review of it`);
+		expect(ingested).toEqual([]);
+		// Checked before the run's failing status, so a refused run leaves the head's status alone.
+		expect(writes.statuses).toEqual([]);
+	},
+);

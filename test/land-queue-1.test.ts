@@ -24,6 +24,7 @@ import { createHash } from "node:crypto";
 import { tempDir } from "./fixture";
 import { stubEnv, unstubAllEnvs } from "./stubs";
 import { git, QUEST, LAUNCH, Forge, fixerFixture, fixedScript, queued, report, shown, queueSetup } from "./land-shared";
+import { queueReporter } from "../packages/cli/src/land-events";
 
 /** Private Git transport: require an exact ephemeral header before forwarding to the local forge. */
 function privateGit(expected?: string): { seen: string; reject: string } {
@@ -299,9 +300,28 @@ test("a fixed head carries the heads its pick's rounds replaced", () => {
 describe.skipIf(process.platform === "win32")("the watcher's own queue", () => {
 	const setup = queueSetup;
 	test("tests one pick at a time on the base, shows each its place, and lands exactly the tested tree", async () => {
-		const { forge, pass } = setup();
+		const { forge, queue, pass } = setup();
+		const events: string[] = [];
+		const candidates: string[] = [];
+		const warnings: string[] = [];
+		queue.report = queueReporter(
+			"upstream/project",
+			"main",
+			{ QUEST_INGEST_URL: "https://ingest.example", QUEST_INGEST_TOKEN: "host" },
+			{
+				now: Date.now,
+				warn: (line) => warnings.push(line),
+				fetch: (async (_input, init) => {
+					const [event] = JSON.parse(String(init?.body)).events;
+					events.push(event.state);
+					candidates.push(`${event.number} ${event.state} ${event.candidate}`);
+					throw new Error("offline");
+				}) as typeof fetch,
+			},
+		);
 		const one = forge.pull("One", { "one.txt": "1\n" });
 		const two = forge.pull("Two", { "two.txt": "2\n" });
+		const twoHead = two.head;
 		const base = forge.main();
 		expect(await pass()).toEqual(["building 1"]);
 		const tested = queued(forge, 1)!;
@@ -330,6 +350,10 @@ describe.skipIf(process.platform === "win32")("the watcher's own queue", () => {
 		report(forge, 2, "SUCCESS");
 		expect(await pass()).toEqual(["landed 2"]);
 		expect(two.merged).toBe(true);
+		expect(events).toEqual(["testing", "queued", "landed", "testing", "landed"]);
+		// Two landed through the queue's base merge, a new head, but its events name the head it was tested at.
+		expect(candidates.slice(-2)).toEqual([`2 testing ${twoHead}`, `2 landed ${twoHead}`]);
+		expect(warnings.length).toBe(events.length);
 		expect(git(forge.origin, "show", "main:one.txt", "main:two.txt")).toBe("1\n2");
 	});
 

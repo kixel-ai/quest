@@ -1,3 +1,7 @@
+import { heartbeat } from "../../cli/src/send";
+import { mkdtempSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
 
 import { afterAll, beforeAll, expect, test } from "bun:test";
@@ -612,4 +616,19 @@ test("the verifier keeps GitHub's cached keys through a failed read and reads ag
 	await expect(verify(await rekeyed("k3"))).rejects.toThrow(/not signed by a key/);
 	await expect(verify(await rekeyed("k4"))).rejects.toThrow(/until GitHub's keys are read again/);
 	expect(reads).toBe(4);
+});
+
+test("the CLI heartbeat reaches ClickHouse using the configured ingest credential", async () => {
+	const state = mkdtempSync(join(tmpdir(), "quest-beat-"));
+	try {
+		const deps = {
+			env: { XDG_STATE_HOME: state, QUEST_INGEST_URL: origin, QUEST_INGEST_TOKEN: DOTTED_TOKEN },
+			now: () => NOW,
+			fetch,
+		};
+		expect(await heartbeat(deps)).toEqual([{ endpoint: origin + INGEST.heartbeats.path, ended: 0 }]);
+		expect(await select("SELECT host FROM heartbeats FINAL WHERE host = 'dotted'")).toEqual([{ host: "dotted" }]);
+	} finally {
+		rmSync(state, { recursive: true, force: true });
+	}
 });

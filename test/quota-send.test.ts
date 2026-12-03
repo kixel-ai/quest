@@ -306,3 +306,19 @@ test("a sample older than a week is dropped from every destination's queue", asy
 	h.env.QUEST_KIXEL_URL = URL_;
 	expect(h.queued()).toEqual([]);
 });
+
+test("ingest receives both count and sample as POST with the host token", async () => {
+	const { deps } = host();
+	const worker = deps.fetch;
+	Object.assign(deps.env, { QUEST_INGEST_URL: URL_, QUEST_INGEST_TOKEN: "static" });
+	const posts: QuotaUpload[] = [];
+	deps.fetch = (async (input, init) => {
+		if (String(input).startsWith("https://api.github.com/")) return worker(input, init);
+		expect(String(input)).toBe(URL_ + "/ingest/quota");
+		expect([init?.method, new Headers(init?.headers).get("authorization")]).toEqual(["POST", "Bearer static"]);
+		posts.push(parseQuota(JSON.parse(String(init?.body)), deps.now()));
+		return Response.json({ rows: {} });
+	}) as typeof fetch;
+	await quotaPass(deps);
+	expect(posts.map((p) => p.samples.length).sort()).toEqual([0, 2]);
+});
