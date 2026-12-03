@@ -416,16 +416,22 @@ describe("transcriptFacts", () => {
 		);
 		expect(transcriptFacts("claude", [path])).toEqual({
 			skills: ["quest-start", "quest-review", "quest-run"],
-			questions: [{ start: Date.parse("2026-11-06T10:03:00Z"), end: Date.parse("2026-11-06T10:13:00Z") }],
+			questions: [
+				{ start: Date.parse("2026-11-06T10:03:00Z"), end: Date.parse("2026-11-06T10:13:00Z"), blocking: true },
+			],
+			turns: [],
 		});
 	});
 
-	test("reads Codex's blocking and asynchronous questions", () => {
+	test("times closed Codex turns and distinguishes asynchronous replies from blocking questions", () => {
 		const path = join(tempDir(), "rollout.jsonl");
 		const item = (at: string, payload: object) => line({ timestamp: at, type: "response_item", payload });
+		const event = (at: string, type: string, turn_id: string) =>
+			line({ timestamp: `2026-11-06T${at}Z`, type: "event_msg", payload: { type, turn_id } });
 		writeFileSync(
 			path,
 			line({ timestamp: "2026-11-06T10:00:00Z", type: "session_meta", payload: { id: "t1" } }) +
+				event("10:00:01", "task_started", "turn-1") +
 				item("2026-11-06T10:00:01Z", {
 					type: "message",
 					role: "user",
@@ -465,15 +471,61 @@ describe("transcriptFacts", () => {
 							text: `<send_user_message_question_reply>${JSON.stringify([{ questionItemId: JSON.stringify(["x", "c2", 0]), answer: "A" }])}</send_user_message_question_reply>`,
 						},
 					],
-				}),
+				}) +
+				event("10:09:01", "task_complete", "turn-1") +
+				event("10:09:03", "task_started", "turn-2") +
+				event("10:09:10", "turn_aborted", "turn-2") +
+				event("10:10:00", "task_started", "turn-3"),
 		);
 		expect(transcriptFacts("codex", [path])).toEqual({
 			skills: ["quest-iterate"],
 			questions: [
-				{ start: Date.parse("2026-11-06T10:01:00Z"), end: Date.parse("2026-11-06T10:02:00Z") },
-				{ start: Date.parse("2026-11-06T10:03:00Z"), end: Date.parse("2026-11-06T10:09:00Z") },
+				{ start: Date.parse("2026-11-06T10:01:00Z"), end: Date.parse("2026-11-06T10:02:00Z"), blocking: true },
+				{ start: Date.parse("2026-11-06T10:03:00Z"), end: Date.parse("2026-11-06T10:09:00Z"), blocking: false },
+			],
+			turns: [
+				{ start: Date.parse("2026-11-06T10:00:01Z"), end: Date.parse("2026-11-06T10:09:01Z") },
+				{ start: Date.parse("2026-11-06T10:09:03Z"), end: Date.parse("2026-11-06T10:09:10Z") },
 			],
 		});
+	});
+
+	test("Claude turns use completed stops, skip queued input, and start fresh on resume", () => {
+		const path = join(tempDir(), "s.jsonl");
+		const at = (n: number) => new Date(Date.UTC(2026, 10, 6, 10, n)).toISOString();
+		const message = (n: number, content: unknown) => line({ type: "user", timestamp: at(n), message: { content } });
+		const stop = (n: number) =>
+			line({ type: "system", subtype: "stop_hook_summary", timestamp: at(n), preventedContinuation: false });
+		writeFileSync(
+			path,
+			message(0, "prompt") +
+				line({
+					type: "user",
+					isMeta: true,
+					timestamp: at(1),
+					message: { content: "Stop hook feedback: background work is still running" },
+				}) +
+				stop(1) +
+				message(2, [{ type: "tool_result", tool_use_id: "id" }]) +
+				line({
+					type: "user",
+					queueTranscriptOnly: true,
+					timestamp: at(2),
+					message: { content: "queued follow-up" },
+				}) +
+				stop(3) +
+				message(8, "interrupted prompt") +
+				message(9, "[Request interrupted by user]") +
+				stop(10) +
+				message(11, "unfinished prompt") +
+				message(40, "resumed prompt") +
+				stop(41) +
+				message(42, "unfinished prompt"),
+		);
+		expect(transcriptFacts("claude", [path]).turns).toEqual([
+			{ start: Date.parse(at(0)), end: Date.parse(at(3)) },
+			{ start: Date.parse(at(40)), end: Date.parse(at(41)) },
+		]);
 	});
 });
 

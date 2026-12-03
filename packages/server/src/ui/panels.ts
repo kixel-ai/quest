@@ -3,12 +3,15 @@ import { UNATTRIBUTED } from "../task-cache";
 // Every panel reads the refreshed `ui_*` aggregates with the same SELECT it offers the
 // reader for drill-down with quest query, and reports the oldest observation time among its sources.
 export const pages = {
-	"/": { title: "Overview", panels: ["pulse", "milestones", "burndown", "quests", "claims", "pulls"] },
+	"/": { title: "Overview", panels: ["pulse", "milestones", "burndown", "quests", "claims", "pulls", "prBenchmark"] },
 	"/routing": {
 		title: "Cost & routing",
-		panels: ["spend", "breakdown", "models", "reviewers", "questCost", "prCost"],
+		panels: ["spend", "breakdown", "models", "reviewers", "questCost", "prCost", "prBenchmark"],
 	},
-	"/quality": { title: "Bugs & follow-ups", panels: ["escapes", "culprits", "finders", "rework", "bugs"] },
+	"/quality": {
+		title: "Bugs & follow-ups",
+		panels: ["escapes", "culprits", "finders", "rework", "bugs", "prReviews"],
+	},
 	"/ops": {
 		title: "CI, queue & hosts",
 		panels: [
@@ -40,12 +43,15 @@ export const cacheLookupScopes = ["authenticated", "all"] as const;
 export function filters(params: URLSearchParams) {
 	const days = params.get("days") ?? "7";
 	const dimension = params.get("dimension") ?? "repository";
+	const number = params.get("pr") || "";
 	const lookups = params.get("lookups") ?? cacheLookupScopes[0];
 	if (
 		!["1", "7", "30"].includes(days) ||
 		!["repository", "role", "harness", "model", "effort", "host"].includes(dimension)
 	)
 		throw new Error("Invalid reporting window or spend dimension");
+	if (number && (!/^[1-9][0-9]{0,9}$/.test(number) || Number(number) > 0xffffffff))
+		throw new Error("Invalid pull request number");
 	if (lookups !== "authenticated" && lookups !== "all") throw new Error("Invalid remote cache lookup filter");
 	// Hex literals keep arbitrary repository and quest names literal in both ClickHouse and the shell command.
 	const equals = (key: string, column: string) => {
@@ -55,6 +61,7 @@ export function filters(params: URLSearchParams) {
 	return {
 		days,
 		dimension,
+		number,
 		window: `days = ${days}`,
 		taskCacheScope: lookups === "authenticated" ? " AND authenticated" : "",
 		// Daily count charts list every day of the window their source observed, so a quiet day reads as zero rather than
@@ -68,6 +75,7 @@ export function filters(params: URLSearchParams) {
 		host: equals("host", "host"),
 		milestone: equals("milestone", "milestone"),
 		state: equals("state", "state"),
+		pr: (column = "number") => (number ? ` AND ${column} = ${number}` : ""),
 	};
 }
 
@@ -142,8 +150,9 @@ export const panels: Record<(typeof pages)[keyof typeof pages]["panels"][number]
 		sources: ["ui_open_prs"],
 		sql: ({
 			repo,
+			pr,
 		}) => `SELECT repository, title, dateDiff('second', opened_at, now64(3)) / 86400 AS age_days, waiting,
-			review_outcome, pr_url FROM ui_open_prs WHERE observed_ms = 0${repo} ORDER BY age_days DESC, repository, number`,
+			review_outcome, pr_url FROM ui_open_prs WHERE observed_ms = 0${repo}${pr()} ORDER BY age_days DESC, repository, number`,
 	},
 	spend: {
 		title: "Daily spend",
@@ -207,8 +216,28 @@ export const panels: Record<(typeof pages)[keyof typeof pages]["panels"][number]
 		sources: ["ui_pr_cost"],
 		sql: ({
 			repo,
+			pr,
 		}) => `SELECT repository, number, title, quest, spend_usd, spend_usd_complete, fix_usd, fix_usd_complete, total_usd, total_usd_complete, pr_url FROM ui_pr_cost
-			WHERE observed_ms = 0${repo} ORDER BY total_usd DESC, repository, number`,
+			WHERE observed_ms = 0${repo}${pr()} ORDER BY total_usd DESC, repository, number`,
+	},
+	prBenchmark: {
+		title: "Lifetime PR measurements",
+		description:
+			"Session totals are shared equally over their PRs. Active time excludes timed waits. Wait kinds can overlap. CPU includes measured gated runs and unshared shell groups.",
+		sources: ["ui_pr_benchmark"],
+		sql: ({ repo, pr }) => `SELECT repository, number, title, risk_tier, risk_reason, review_outcome, sessions,
+			input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, active_ms, wait_ms, unknown_ms, observed_cpu_ms,
+			sessions_without_turns, sessions_without_waits, toJSONString(waits_by_kind_ms) AS waits_by_kind_ms, pr_url
+			FROM ui_pr_benchmark WHERE observed_ms = 0${repo}${pr()} ORDER BY repository, number DESC`,
+	},
+	prReviews: {
+		title: "PR review rounds",
+		sources: ["ui_pr_review_rounds"],
+		sql: ({
+			repo,
+			pr,
+		}) => `SELECT repository, number, head, run, seat, harness, model, effort, round, score, findings, pr_url
+			FROM ui_pr_review_rounds WHERE observed_ms = 0${repo}${pr()} ORDER BY repository, number DESC, head, run, seat, harness, session, round`,
 	},
 	escapes: {
 		title: "Escaped bugs",
@@ -256,8 +285,14 @@ export const panels: Record<(typeof pages)[keyof typeof pages]["panels"][number]
 	bugs: {
 		title: "Culprits and fixes",
 		sources: ["ui_bugs"],
-		sql: ({ window, repo }) => `SELECT found_at, incident, culprit_title, found, finder_reviewer, culprit_tier,
-			culprit_url, fix_url FROM ui_bugs WHERE ${window}${repo}
+		description: "Select a PR to see the breakages attributed to it across its lifetime.",
+		sql: ({
+			window,
+			repo,
+			pr,
+			number,
+		}) => `SELECT found_at, incident, culprit_title, found, finder_reviewer, culprit_tier,
+			culprit_url, fix_url FROM ui_bugs WHERE ${number ? "days = 0" : window}${repo}${pr("culprit")}
 			ORDER BY found_at DESC, repository, culprit, fix_repository, fix, incident`,
 	},
 	queue: {

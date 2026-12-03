@@ -28,11 +28,15 @@ export type Role = (typeof ROLES)[number];
 export const WAIT_KINDS = ["gate-queue", "gate-run", "pull", "merge-queue", "person"] as const;
 export type WaitKind = (typeof WAIT_KINDS)[number];
 
-/** One timed wait, its instants ISO 8601 UTC. */
-export interface SessionWait {
-	kind: WaitKind;
+/** A measured interval, with ISO 8601 UTC endpoints. */
+export interface SessionInterval {
 	start: string;
 	end: string;
+}
+
+/** One timed wait. */
+export interface SessionWait extends SessionInterval {
+	kind: WaitKind;
 	/** For a `pull` or `merge-queue` wait, the first activity `quest wait` printed, as `checks:passed`; null on timeout. */
 	until: string | null;
 }
@@ -209,6 +213,8 @@ export interface SessionRecord {
 	end: string;
 	/** Its timed waits, oldest first; null when they could not be read, as for a session on another host. */
 	waits: SessionWait[] | null;
+	/** Completed turn intervals, absent when no complete boundary pair was recorded. */
+	turns?: SessionInterval[];
 	/** Its outermost `quest gate` runs, oldest first; null for a session on another host. */
 	gated: GatedRun[] | null;
 	/**
@@ -260,6 +266,7 @@ export function parseRecord(value: unknown): SessionRecord {
 		"start",
 		"end",
 		"waits",
+		"turns",
 		"gated",
 		"shell",
 		"split",
@@ -317,6 +324,7 @@ export function parseRecord(value: unknown): SessionRecord {
 				return wait;
 			}) ?? null,
 		gated: gated?.map(parseGated) ?? null,
+		...(value.turns === undefined ? {} : { turns: parseTurns(value.turns) }),
 		shell: shell?.map(parseGroup) ?? null,
 		split: value.split === null ? null : parseSplit(value.split),
 		routing: value.routing === null ? null : parseRouting(value.routing),
@@ -325,6 +333,59 @@ export function parseRecord(value: unknown): SessionRecord {
 	if (record.split !== null && record.waits === null) fail("a split without the waits it leaves out");
 	if (Date.parse(record.end) < Date.parse(record.start)) fail("it ends before it starts");
 	return record;
+}
+
+function parseTurns(value: unknown): SessionInterval[] {
+	if (!Array.isArray(value)) return fail("turns");
+	return value.map((t) => {
+		if (!isObject(t)) return fail("a turn");
+		exact(t, ["start", "end"], "a turn");
+		const start = instant(t.start, "a turn's start");
+		const end = instant(t.end, "a turn's end");
+		if (Date.parse(end) < Date.parse(start)) fail("a turn ends before it starts");
+		return { start, end };
+	});
+}
+
+/** A session's measured time and CPU in milliseconds. Null means no measurement. */
+export function sessionTiming(record: Pick<SessionRecord, "start" | "end" | "turns" | "waits" | "gated" | "shell">) {
+	const waits = record.waits ?? [];
+	const turns = record.turns ?? [];
+	const intervals = [...turns, ...waits];
+	const start = intervals.reduce((at, i) => Math.min(at, Date.parse(i.start)), Date.parse(record.start));
+	const end = intervals.reduce((at, i) => Math.max(at, Date.parse(i.end)), Date.parse(record.end));
+	const covered = unionDuration(intervals);
+	const waiting = unionDuration(waits);
+	const samples = [
+		...(record.gated ?? []).map((run) => run.cpu),
+		...(record.shell ?? []).filter((group) => !group.shared).map((group) => group.cpu),
+	].filter((cpu) => cpu !== null);
+	const byKind = Object.fromEntries(
+		WAIT_KINDS.flatMap((kind) => {
+			const matching = waits.filter((wait) => wait.kind === kind);
+			return matching.length ? [[kind, unionDuration(matching)]] : [];
+		}),
+	) as Partial<Record<WaitKind, number>>;
+	return {
+		active: turns.length ? covered - waiting : null,
+		waiting: record.waits === null ? null : waiting,
+		unknown: end - start - covered,
+		cpu: samples.length ? samples.reduce((sum, ms) => sum + ms, 0) : null,
+		byKind,
+	};
+}
+
+/** Duration of a union, including when intervals overlap, are nested, or touch. */
+function unionDuration(intervals: SessionInterval[]): number {
+	const sorted = intervals.map(({ start, end }) => [Date.parse(start), Date.parse(end)] as const);
+	sorted.sort(([a], [b]) => a - b);
+	let total = 0;
+	let end = -Infinity;
+	for (const [start, until] of sorted) {
+		total += Math.max(0, until - Math.max(start, end));
+		end = Math.max(end, until);
+	}
+	return total;
 }
 
 /** One ranked entry's harness, model, and effort, its object holding only those and `extra`. */

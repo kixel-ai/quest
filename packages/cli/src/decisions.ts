@@ -40,7 +40,7 @@ export function sessionAnswers(session: Session, repository: string): Asked[] | 
 	try {
 		const answers = readAnswers(session.harness, session.id, session.files, repository);
 		if (answers.length === 0) return [];
-		// A blocking question ends when its answer comes back, so an answer's instant finds when it was asked.
+		// Match answers to their question timings, including questions that let the agent keep working.
 		const started = new Map<number, number>();
 		for (const q of transcriptFacts(session.harness, session.files).questions) started.set(q.end, q.start);
 		return answers.map((answer) => ({ answer, asked: started.get(Date.parse(answer.time)) ?? null }));

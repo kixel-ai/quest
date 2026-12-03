@@ -871,8 +871,13 @@ async function sendTo(deps: SendDependencies, dir: string, ready: Prepared, out:
 				started,
 			});
 			// Kixel Quest derives breakages from each merged fix's indexed body, so the upload carries none.
-			const upload: RecordUpload = { records: [...records.values()], breakages: [] };
 			const ingest = url.endsWith("/ingest");
+			// The legacy Worker rejects fields outside its record format.
+			const legacy = ({ turns: _turns, ...record }: SessionRecord) => record;
+			const upload: RecordUpload = {
+				records: [...records.values()].map((record) => (ingest ? record : legacy(record))),
+				breakages: [],
+			};
 			const consent = () => (ingest ? decisionsEnabled(deps.env) : transcriptsAllowed(url, token, deps.env));
 			const decisions = await groupDecisions({
 				consented: consent(),

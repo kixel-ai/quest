@@ -26,12 +26,14 @@ import {
 	type Seat,
 	type Routing,
 	type SessionRecord,
+	sessionTiming,
 	type Size,
 	SIZES,
 	type Tier,
 	riskier,
 	TIERS,
 	WAIT_KINDS,
+	type WaitKind,
 } from "@kixel-ai/quest-core/core";
 import { savedAdvice } from "./advise";
 import { type Started, readRemoteStarts, readRouting, readStarted } from "./routing";
@@ -155,6 +157,7 @@ export interface PullRow {
 	/** Each online reviewer's passes and findings, as GitHub shows them. */
 	online: OnlineReview[];
 	sessions: SessionRow[];
+	benchmark: ReturnType<typeof benchmark> | null;
 }
 
 export interface SpendRow extends Tokens {
@@ -1013,6 +1016,7 @@ function pullRow(each: Pull, fixedBy: Map<number, number[]>, escaped: PullRow["e
 		escaped,
 		online: [],
 		sessions: [],
+		benchmark: null,
 	};
 }
 
@@ -1774,16 +1778,38 @@ function riskNote(risk: RecordedRisk): string {
 
 /** How long `sessions` waited on a person's answer, in milliseconds, a shared session's in its share. */
 function personWait(sessions: SessionRow[]): number {
-	return waitsByKind(sessions).get("person") ?? 0;
+	return sessions.reduce((sum, s) => sum + (sessionTiming(s).byKind.person ?? 0) / s.pulls.length, 0);
 }
 
-/** How long `sessions` waited, in milliseconds by kind, a shared session's waits counted in its share. */
-function waitsByKind(sessions: SessionRow[]): Map<string, number> {
-	const totals = new Map<string, number>();
-	for (const s of sessions)
-		for (const w of s.waits ?? [])
-			totals.set(w.kind, (totals.get(w.kind) ?? 0) + (Date.parse(w.end) - Date.parse(w.start)) / s.pulls.length);
-	return totals;
+/** Measured per-PR totals, dividing shared sessions over their PRs as ClickHouse does. */
+function benchmark(sessions: SessionRow[]) {
+	const spend = zero();
+	const byKind: Partial<Record<WaitKind, number>> = {};
+	let active: number | null = null;
+	let wait: number | null = null;
+	let cpu: number | null = null;
+	let unknown = 0;
+	let sessionsWithoutTurns = 0;
+	let sessionsWithoutWaits = 0;
+	for (const s of sessions) {
+		const share = s.pulls.length;
+		for (const m of s.models) add(spend, portion(s, m));
+		const timing = sessionTiming(s);
+		if (timing.active === null) sessionsWithoutTurns++;
+		else active = (active ?? 0) + timing.active / share;
+		if (timing.waiting === null) sessionsWithoutWaits++;
+		else wait = (wait ?? 0) + timing.waiting / share;
+		if (timing.cpu !== null) cpu = (cpu ?? 0) + timing.cpu / share;
+		unknown += timing.unknown / share;
+		for (const kind of WAIT_KINDS) {
+			const ms = timing.byKind[kind];
+			if (ms !== undefined) byKind[kind] = (byKind[kind] ?? 0) + ms / share;
+		}
+	}
+	// Session pricing can include requests that the model breakdown cannot identify.
+	spend.cost = sessions.reduce((sum, s) => sum + s.cost / s.pulls.length, 0);
+	spend.complete &&= sessions.every((s) => s.complete);
+	return { ...spend, active, wait, unknown, cpu, byKind, sessionsWithoutTurns, sessionsWithoutWaits };
 }
 
 function onlineRows(pulls: PullRow[]): OnlineRow[] {
@@ -2019,6 +2045,7 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 	for (const row of rows) {
 		const read = online.get(row.number);
 		row.online = read?.online ?? [];
+		if (row.sessions.length) row.benchmark = benchmark(row.sessions);
 		// `quest ready` and hand edits drop the section before merge, so an earlier body counts too.
 		if (read?.bodies.some(handedBack)) row.handedBack = true;
 	}
@@ -2125,18 +2152,6 @@ const duration = (ms: number) =>
 			? `${(ms / 3_600_000).toFixed(1)}h`
 			: `${Math.round(ms / 60_000)}m`;
 
-/**
- * The time a PR's sessions spent in each kind of wait, a shared session's in its share, and how many sessions'
- * waits are unknown, as for those read on another host; empty when there is nothing to say.
- */
-function waitTotals(sessions: SessionRow[]): string {
-	const totals = waitsByKind(sessions);
-	const unknown = sessions.filter((s) => s.waits === null).length;
-	const parts = WAIT_KINDS.filter((kind) => totals.has(kind)).map((kind) => `${kind} ${duration(totals.get(kind)!)}`);
-	if (unknown) parts.push(`unknown for ${unknown} session${unknown === 1 ? "" : "s"} on other hosts`);
-	return parts.join(", ");
-}
-
 /** Rows of cells, each column padded to its widest cell. */
 function table(rows: string[][]): string[] {
 	const widths = rows.reduce<number[]>((w, row) => row.map((cell, i) => Math.max(w[i] ?? 0, cell.length)), []);
@@ -2202,8 +2217,22 @@ export function usageLines(report: Usage): string[] {
 			]),
 		);
 		if (sessions.length) lines.push("  sessions:", ...table(sessions));
-		const waited = waitTotals(row.sessions);
-		if (waited) lines.push(`  waits: ${waited}`);
+		if (row.benchmark) {
+			const b = row.benchmark;
+			const measured = (ms: number | null) => (ms === null ? "unknown" : duration(ms));
+			lines.push(
+				`  total: ${tokens(b)}, observed CPU ${measured(b.cpu)}`,
+				`  time: active ${measured(b.active)}, timed waits ${measured(b.wait)}, unknown remainder ${duration(b.unknown)}`,
+			);
+			if (b.sessionsWithoutTurns || b.sessionsWithoutWaits)
+				lines.push(
+					`  timing coverage: ${b.sessionsWithoutTurns} sessions without measured turns, ${b.sessionsWithoutWaits} without wait data`,
+				);
+			const kinds = WAIT_KINDS.flatMap((kind) =>
+				b.byKind[kind] === undefined ? [] : [`${kind} ${duration(b.byKind[kind]!)}`],
+			);
+			if (kinds.length) lines.push(`  waits by kind (may overlap): ${kinds.join(", ")}`);
+		}
 	}
 	if (report.spend.length)
 		lines.push(
