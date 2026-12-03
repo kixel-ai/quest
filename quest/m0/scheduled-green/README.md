@@ -2,7 +2,7 @@
 
 ## Goal
 
-Every scheduled workflow on `main` passes on every run: Windows (`windows.yml`, the `[tasks.windows]` nightly task through `platform.yml` on `windows-2022` and `windows-11-arm`) and Release (`release.yml`'s daily cut, including its post-publish `install-check` legs). A red scheduled run then means a new break, and its suite's alert is worth reading. Once `stable`'s `release-gate` queue runs it ([Uniform main/stable promotion](/quest/m0/ci/release-check-target.md)), the Windows suite is one of this repository's release checks, so while it is red no promotion to `stable` can land. Today `release.yml` publishes after its per-target binary checks, not the Windows suite.
+Every scheduled workflow on `main` passes on every run: Windows (`windows.yml`, the `windows-*` nightly tasks through `platform.yml` on `windows-2022` and `windows-11-arm`) and Release (`release.yml`'s daily cut, including its post-publish `install-check` legs). A red scheduled run then means a new break, and its suite's alert is worth reading. Once `stable`'s `release-gate` queue runs it ([Uniform main/stable promotion](/quest/m0/ci/release-check-target.md)), the Windows suite is one of this repository's release checks, so while it is red no promotion to `stable` can land. Today `release.yml` publishes after its per-target binary checks, not the Windows suite.
 
 Non-goals: batching, alerts, and the release gate itself, which [Warm nightly batches](/quest/m0/ci/nightly-batch.md) and [Uniform main/stable promotion](/quest/m0/ci/release-check-target.md) plan.
 

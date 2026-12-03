@@ -198,15 +198,28 @@ tier = "gate"
 paths = ["packages/cache/", "packages/core/"]
 run = "cd packages/cache && node ../../node_modules/vitest/vitest.mjs run"
 
-# The native Windows suite, which .github/workflows/windows.yml runs nightly
-# through platform.yml, whose Bun, the one that built quest there, runs it.
-[tasks.windows]
+# The native Windows suite, which .github/workflows/windows.yml runs nightly through platform.yml, whose Bun, the one
+# that built quest there, runs it. Nix runs no gate task on Windows, so there `just check` and `just test` run its
+# check and test halves instead.
+[tasks.windows-install]
 tier = "nightly"
 nix = false
 os = ["windows"]
+run = "bun install --frozen-lockfile"
+
+[tasks.windows-check]
+tier = "nightly"
+nix = false
+os = ["windows"]
+after = ["windows-install"]
+run = "bun run check"
+
+[tasks.windows-test]
+tier = "nightly"
+nix = false
+os = ["windows"]
+after = ["windows-install"]
 run = """
-bun install --frozen-lockfile
-bun run check
 bun run test
 bun run build
 bun scripts/lifecycle-check.mjs dist/quest.js dev
