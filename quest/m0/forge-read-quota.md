@@ -14,11 +14,10 @@ Measured 2026-12-03 on desktop with `QUEST_FORGE=github` (the path that survives
 
 Decided 2026-12-03 (maintainer, /quest-run): ✅ Plan the quota work. Measure charged reads and fix the dominant caller that survives cutover, because quota exhaustion blocked reviews and merges. (Rejected: close.) [Maintainer decision](https://github.com/kixel-ai/quest/pull/1308#issuecomment-7367456846)
 
+Decided 2026-12-03 (maintainer, /quest-run): ✅ land kixel-ai/quest#1312's per-attempt charge column and keep this quest open; once hosts run it through a busy hour, the next PR fixes whichever charged route dominates the tally, then compares the same workload's charged reads before and after. (Rejected: fold `quest status`'s four GraphQL queries into one now, without measuring first.) [Maintainer decision](https://github.com/kixel-ai/quest/pull/1312#issuecomment-7381969802)
+
 ## Waiting
 
-- Maintainer: The incident hour has no route data, and its attempt counts include free 304s, so no charged culprit is measured yet; how should this quest proceed?
-  - Land the charge accounting, then measure (Recommended) - land kixel-ai/quest#1312's per-attempt charge column, keep this quest open for the fix, and fix the dominant charged route once hosts run it through a busy hour
-  - Fold status's GraphQL reads now - merge `quest status`'s four GraphQL queries into one without measuring, the likely post-cutover cost since every status then reads GitHub
 - Maintainer (action): After kixel-ai/quest#1312 lands, update `quest` on every host, then after a busy hour run the `.routes` tally above on each host's `~/.local/state/quest/github-requests/<hour>.routes` and record the top charged command and route here
 
 ## Closes
