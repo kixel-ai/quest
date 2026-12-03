@@ -10,11 +10,15 @@ In `test/review-rounds.test.ts`, fake Claude can report its limit before fake Co
 
 Reuse the handshake pattern in `test/review-fakes.ts`. Let Claude report its limit after Codex installs its cancellation handler and publishes its marker. Fail explicitly if the first child exits before readiness. Exercise the delayed start, cancellation, replacement completion and child cleanup with production routing intact.
 
+## Hosts
+
+- linux - the fixture requires a POSIX host with case-sensitive paths
+
 ## Waiting
 
-- Maintainer: For issue [1290](https://github.com/kixel-ai/quest/issues/1290), should the simulated reviewers synchronize at first-seat readiness?
-  - Plan (Recommended) - The reported ordering explains a five-minute hang and a surviving fake process.
-  - Close - Leave the existing integration fixture dependent on startup order.
+- Maintainer: Plan or close the review fixture’s first-seat race? [Issue 1290](https://github.com/kixel-ai/quest/issues/1290)
+  - Plan (Recommended) - A reproduced five-minute gate hang with a surviving fake child justifies a narrow handshake fix.
+  - Close - The race is limited to the fake reviewer and a readiness handshake adds fixture lifecycle code.
 
 ## Closes
 

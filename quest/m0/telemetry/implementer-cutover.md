@@ -16,18 +16,13 @@ Decided in the [epic](/quest/m0/telemetry/README.md): ✅ `Implementer:` lines b
 
 Tests: an iterate routes to the writer Kixel Quest reports; a review run in the turn that pushed the head, before the session's record is sent, avoids models weaker than that session's and keeps its model eligible; an armed PR's iterate after a resize keeps its cohort; no skill writes an `Implementer:` line.
 
-Issue [1237](https://github.com/kixel-ai/quest/issues/1237) affects the local same-turn reader that survives the cutover. From [PR 1169](https://github.com/kixel-ai/quest/pull/1169), `sessionWriter` searches all pending sibling calls and throws when two Claude children are active. It also calls `token-max sessions --since` before filtering locally. Time and measure input read on a busy history before claiming a performance regression; the reported 15 GiB is an estimate. Verify simultaneous sibling calls from separate worktrees select their own priced model and effort and that the same-turn review gets the latest pair.
+The local same-turn review read needs to identify the invoking Claude child. The reader introduced in [PR 1169](https://github.com/kixel-ai/quest/pull/1169) looks for a unique pending `quest implementer` call, which is ambiguous when siblings call it together and does not identify a pending review call. Use trusted child identity for the new review path and exercise concurrent children before dropping the lines. Remove the pending-call heuristic as its last caller goes away. Prefer reading the identified transcript’s latest turn directly. The reported 15 GiB for `token-max sessions --since` is unmeasured, so measure only if that scan survives on the review path. [Issue 1237](https://github.com/kixel-ai/quest/issues/1237)
 
 ## Waiting
 
-- Maintainer: For issue [1237](https://github.com/kixel-ai/quest/issues/1237), where should concurrent sibling attribution be repaired?
-  - Fold into the existing writer cutover (Recommended) - The local same-turn reader survives the removal of Implementer lines and needs exact identity.
-  - Plan an independent fix now - Current writers benefit sooner but the same reader must be verified again at cutover.
-  - Close - Continue hand-writing ambiguous lines until the cutover.
-- Maintainer: For issue [1237](https://github.com/kixel-ai/quest/issues/1237), should the writer lookup change how token-max selects transcripts?
-  - Measure first and narrow only if costly (Recommended) - Verify elapsed time and bytes read, then compare a supported session selector with identical pricing.
-  - Limit scope to attribution - A targeted sibling fix could ship without investigating the reported scan.
-
+- Maintainer: Plan or close exact sibling attribution in the writer cutover? [Issue 1237](https://github.com/kixel-ai/quest/issues/1237)
+  - Plan (Recommended) - Fold into the existing cutover because same-turn review still needs exact child identity.
+  - Close - The command that exposes the ambiguity is being retired, the scan cost is unmeasured, and no same-turn review misroute has been shown.
 - ClickHouse ingest rollout: [the ingest server](https://github.com/kixel-ai/quest/pull/1258) writes session records into `sessions`, whose `v_session_pulls` view gives per-PR writer attribution (model, effort, arm, cohort) through `quest query` so `packages/cli` reads writers from `kixel.quest` without `/forge`.
 
 ## Closes

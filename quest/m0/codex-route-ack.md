@@ -6,9 +6,9 @@ The briefed standalone routing command succeeds in native PowerShell and POSIX s
 
 ## Plan
 
-The Codex hook in `hooks.ts` calls `saveRouting` before it rewrites the command to POSIX `printf`. The first call in this import exited 1 on Windows. Reading the record for the same Codex thread returned size L, Astra and high effort. [1301](https://github.com/kixel-ai/quest/issues/1301) describes the same failure as [1265](https://github.com/kixel-ai/quest/issues/1265). This run establishes persistence for one session.
+The Codex hook in `hooks.ts` calls `saveRouting` before rewriting the command to POSIX `printf`. A standalone call on native PowerShell exited 1. The local record for the exact Codex thread contained the requested L, Codex, GPT-6.2 Sol and xhigh. [Issue 1301](https://github.com/kixel-ai/quest/issues/1301) reports the same acknowledgment failure and confirms the hook’s write order.
 
-Use a fixed acknowledgment that each supported shell can execute. Verify both the exit status and the stored child identity and route through the actual hook. Keep recording in the trusted hook, as agreed in [PR 1128](https://github.com/kixel-ai/quest/pull/1128). A hook that never intercepts the call has its own investigation.
+Use a fixed acknowledgment such as `echo Quest recorded session routing.` and verify the exit status and exact stored child route through the actual hook on PowerShell and POSIX. Keep recording in the trusted hook, as agreed in [PR 1128](https://github.com/kixel-ai/quest/pull/1128).
 
 ## Hosts
 
@@ -16,12 +16,9 @@ Use a fixed acknowledgment that each supported shell can execute. Verify both th
 
 ## Waiting
 
-- Maintainer: For issue [1265](https://github.com/kixel-ai/quest/issues/1265), should the Windows acknowledgment be fixed in the trusted hook?
-  - Plan (Recommended) - A saved route currently looks like a failed dispatch in native PowerShell.
-  - Close - Accept a nonzero command after a successful write.
-- Maintainer: How should issue [1301](https://github.com/kixel-ai/quest/issues/1301) be tracked alongside [1265](https://github.com/kixel-ai/quest/issues/1265)?
-  - Close as duplicate (Recommended) - Both reports reach the same post-write acknowledgment and share one verification.
-  - Track both in the quest - Keep two issues open until the same implementation lands.
+- Maintainer: Plan or close the Codex routing acknowledgment failure on Windows? [Issue 1265](https://github.com/kixel-ai/quest/issues/1265)
+  - Plan (Recommended) - A portable acknowledgment fixes the false failure on every native PowerShell dispatch at low cost.
+  - Close - The route already persists, so telemetry can still work and the failure is limited to command status.
 
 ## Closes
 
