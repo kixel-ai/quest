@@ -22,6 +22,7 @@ import {
 	readFileSync,
 	readSync,
 	realpathSync,
+	renameSync,
 	statSync,
 	rmSync,
 	writeFileSync,
@@ -29,6 +30,7 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { TomlError, parse as parseToml } from "smol-toml";
 
@@ -192,17 +194,32 @@ export class ReviewUnreadableError extends ReviewerUnavailableError {
 }
 
 /**
- * The diff files of an exported turn's directory that `reply` reports it tried to read and never could, by their
- * paths inside it.
+ * The diff files an exported turn was given that `reply` reports it tried to read and never could, by their paths
+ * inside its directory, however the reads spelled them.
  */
 function unreadDiffs(call: Turn, reply: Reply): string[] {
 	const workspace = call.workspace;
-	if (workspace === undefined) return [];
-	return (reply.unread ?? []).flatMap((path) => {
-		const inside = relative(workspace.dir, resolve(workspace.cwd, path));
-		return /^diff-\d+(\.diff|\/\d+\.diff)$/.test(inside) ? [inside] : [];
-	});
+	if (workspace?.diffs === undefined) return [];
+	const read = new Map<string, boolean>();
+	for (const each of reply.reads ?? []) {
+		const inside = relative(workspace.dir, resolve(workspace.cwd, filePath(each.path)));
+		read.set(inside, read.get(inside) === true || each.read);
+	}
+	return workspace.diffs.filter((file) => read.get(file) === false);
 }
+
+/** `path` as a filesystem path, which a reviewer's read tool may give as a `file:` URI. */
+function filePath(path: string): string {
+	if (!path.startsWith("file:")) return path;
+	try {
+		return fileURLToPath(path);
+	} catch {
+		return path;
+	}
+}
+
+/** A diff file a reviewer was named, whose path in its reply's `unread` list leaves the head unreviewed. */
+const DIFF_FILE = /(^|\/)((change|since)\.patch|diff-\d+(\.diff|\/\d+\.diff))$/;
 
 /** What a resumed agy turn is told after its last one ended on a denied action. */
 const DENIED_AGAIN =
@@ -317,8 +334,8 @@ export interface Round {
 
 /** A reply's verdict on the reviewed head; `earlier` settles the last round's findings by their number. */
 export type Verdict = Pick<Round, "score" | "rationale" | "recommendation" | "findings"> & {
-	/** Each file of the change the reviewer could not read, which leaves the head unreviewed. */
-	unread: string[];
+	/** Each diff file named to the reviewer that it could not read, which leaves the head unreviewed. */
+	unread: { file: string; reason: string }[];
 	earlier: { finding: number; disposition: Settled["disposition"]; reason: string }[];
 };
 
@@ -370,7 +387,15 @@ const FINDINGS = {
 		score: { type: "integer", minimum: 0, maximum: 10 },
 		rationale: { type: "string" },
 		recommendation: { type: ["string", "null"] },
-		unread: { type: "array", items: { type: "string" } },
+		unread: {
+			type: "array",
+			items: {
+				type: "object",
+				additionalProperties: false,
+				required: ["file", "reason"],
+				properties: { file: { type: "string" }, reason: { type: "string" } },
+			},
+		},
 		findings: {
 			type: "array",
 			items: {
@@ -1107,10 +1132,10 @@ interface Turn {
 	stdin: string;
 	env: NodeJS.ProcessEnv;
 	/**
-	 * A private directory outside any repository, removed once the turn ends, and the directory in it the turn runs in
-	 * instead of the checkout.
+	 * A private directory outside any repository, removed once the turn ends, the directory in it the turn runs in
+	 * instead of the checkout, and the diff files exported into it, by their paths inside it.
 	 */
-	workspace?: { dir: string; cwd: string };
+	workspace?: { dir: string; cwd: string; diffs?: string[] };
 }
 
 interface Reply {
@@ -1127,8 +1152,8 @@ interface Reply {
 	limited?: { until: number | null };
 	/** The turn ended on an action the CLI's rules deny, as agy's does. */
 	denied?: true;
-	/** Each file the turn tried to read and never could, where the CLI reports its reads, as agy does. */
-	unread?: string[];
+	/** Each file read the turn finished, by the path as the CLI gave it, where the CLI reports its reads, as agy does. */
+	reads?: { path: string; read: boolean }[];
 	/** The CLI ran the turn with its sandbox unapplied, as grok goes on to, saying why. */
 	unconfined?: string;
 }
@@ -1987,10 +2012,11 @@ export function agyTurn(context: Context, prompt: string, flags: string[]): Turn
 	const dir = workspace(files, context.env, "agy");
 	// A file, since the rules can outgrow the 128 KiB an argument holds on Linux, as beside a crowded /tmp.
 	const settings = join(dir, AGY_SETTINGS);
+	let diffs: string[];
 	try {
 		// The rules first, since they refuse a host agy cannot be confined on before any export.
 		writeFileSync(settings, agySettings(dir, context.env), { mode: 0o600 });
-		exported(context, dir);
+		diffs = exported(context, dir);
 	} catch (error) {
 		rmSync(dir, { recursive: true, force: true });
 		throw error;
@@ -2018,7 +2044,7 @@ export function agyTurn(context: Context, prompt: string, flags: string[]): Turn
 		],
 		stdin: `${JSON.stringify({ event: "user", message: { role: "user", content: exportPrompt(context, dir, prompt) } })}\n`,
 		env: {},
-		workspace: { dir, cwd: join(dir, "workspace") },
+		workspace: { dir, cwd: join(dir, "workspace"), diffs },
 	};
 }
 
@@ -2045,23 +2071,24 @@ function headList(context: Context): Record<string, string> {
  * Write into a turn's directory `dir` what `git` would show a CLI with no shell: an export of the reviewed head and
  * the diff of each range the prompt names, written by {@link exportDiff}.
  */
-function exported(context: Context, dir: string): void {
+function exported(context: Context, dir: string): string[] {
 	if (context.head !== undefined) exportHead(context.root, context.head, join(dir, "head"));
 	const ranges = context.ranges ?? [];
 	const empty = ranges.length > 0 ? emptyTree(context.root) : "";
-	for (const [index, range] of ranges.entries())
-		exportDiff(context.root, empty, range, join(dir, `diff-${index + 1}`));
+	return ranges.flatMap((range, index) =>
+		exportDiff(context.root, empty, range, join(dir, `diff-${index + 1}`)).map((file) => relative(dir, file)),
+	);
 }
 
 /**
  * Write `range`'s diff, as a model reads it, to `${to}.diff` in a form a file-reading tool accepts, since agy's refuses
  * a file holding raw binary bytes. Each path Git finds binary by its content, which a NUL byte in a source file trips
- * as an image does, leaves that diff for a stub naming its own file under `to`, holding its forced-text patch with each
- * byte outside printable ASCII written as `\xHH`, so every removed and added line stays readable. Git writes each patch
- * itself, since a head that adds large binaries makes a patch no string holds, with no attributes, since the head could
- * mark its own hunks binary.
+ * as an image does, leaves that diff for a stub naming its own file under `to`, holding its forced-text patch
+ * {@link escaped}, so every removed and added line stays readable; a main diff still holding a NUL is escaped whole.
+ * Git writes each patch itself, since a head that adds large binaries makes a patch no string holds, with no
+ * attributes, since the head could mark its own hunks binary. Returns the files written.
  */
-function exportDiff(root: string, empty: string, range: string, to: string): void {
+function exportDiff(root: string, empty: string, range: string, to: string): string[] {
 	const args = range.split(" ");
 	const diff = (output: string, pathspecs: string[]) =>
 		git(root, [
@@ -2090,7 +2117,13 @@ function exportDiff(root: string, empty: string, range: string, to: string): voi
 		.flatMap((line) => /^-\t-\t([\s\S]+)$/.exec(line)?.[1] ?? []);
 	const file = `${to}.diff`;
 	diff(file, binary.length === 0 ? [] : [":(top)", ...binary.map((path) => `:(top,literal,exclude)${path}`)]);
-	if (binary.length === 0) return;
+	// Git judges a path binary by its first 8,000 bytes alone, so a NUL past them reaches the main diff raw.
+	if (holdsNul(file)) {
+		escapeFile(file, `${file}.escaped`);
+		renameSync(`${file}.escaped`, file);
+		appendFileSync(file, `This diff is written ${ESCAPES}.\n`);
+	}
+	if (binary.length === 0) return [file];
 	mkdirSync(to);
 	const stubs = binary.map((path, index) => {
 		const readable = join(to, `${index + 1}.diff`);
@@ -2098,24 +2131,43 @@ function exportDiff(root: string, empty: string, range: string, to: string): voi
 		diff(raw, [`:(top,literal)${path}`]);
 		escapeFile(raw, readable);
 		rmSync(raw);
-		const named = escaped(Buffer.from(path)).toString("latin1");
+		const named = escaped(Buffer.from(path), true).toString("latin1");
 		return (
 			`diff --git a/${named} b/${named}\nBinary files a/${named} and b/${named} differ; ${readable} holds ` +
-			"its diff, with each byte outside printable ASCII written as \\xHH\n"
+			`its diff, ${ESCAPES}\n`
 		);
 	});
 	appendFileSync(file, stubs.join(""));
+	return [file, ...binary.map((_, index) => join(to, `${index + 1}.diff`))];
 }
 
-/** `bytes` with each byte outside printable ASCII, but a tab and a newline, written as `\xHH`. */
-function escaped(bytes: Buffer): Buffer {
+/** How an escaped diff writes its bytes, which a reviewer reading one is told. */
+const ESCAPES = "with each byte outside printable ASCII, and each backslash, written as \\xHH";
+
+/**
+ * `bytes` with each byte outside printable ASCII, and each backslash, written as `\xHH`, so an escape reads apart from
+ * the same text in the source; tabs and newlines stay unless `controls`.
+ */
+function escaped(bytes: Buffer, controls = false): Buffer {
 	const out = Buffer.alloc(bytes.length * 4);
 	let at = 0;
 	for (const byte of bytes) {
-		if (byte === 9 || byte === 10 || (byte >= 32 && byte < 127)) out[at++] = byte;
+		if ((!controls && (byte === 9 || byte === 10)) || (byte >= 32 && byte < 127 && byte !== 92)) out[at++] = byte;
 		else at += out.write(`\\x${byte.toString(16).padStart(2, "0")}`, at, "latin1");
 	}
 	return out.subarray(0, at);
+}
+
+/** Whether `file` holds a NUL byte, read a chunk at a time. */
+function holdsNul(file: string): boolean {
+	const input = openSync(file, "r");
+	try {
+		const chunk = Buffer.alloc(1 << 20);
+		for (let read; (read = readSync(input, chunk)) > 0;) if (chunk.subarray(0, read).includes(0)) return true;
+		return false;
+	} finally {
+		closeSync(input);
+	}
 }
 
 /** Copy `from` to `to` {@link escaped} a chunk at a time, since a patch of large binaries outgrows a string. */
@@ -2187,8 +2239,8 @@ const agy: Reviewer = {
 		let session: string | undefined;
 		let result: Record<string, unknown> | undefined;
 		const steps = new Map<unknown, Record<string, unknown>>();
-		// Each path a read_file step ended on, by whether any read of it returned the file.
-		const reads = new Map<string, boolean>();
+		// Each read_file step that ended, by its path as given and whether it returned the file.
+		const reads: { path: string; read: boolean }[] = [];
 		return {
 			line(line) {
 				const event = json(line);
@@ -2203,7 +2255,7 @@ const agy: Reviewer = {
 					path !== undefined &&
 					(step.state === "DONE" || step.state === "ERROR")
 				)
-					reads.set(path, reads.get(path) === true || step.state === "DONE");
+					reads.push({ path, read: step.state === "DONE" });
 			},
 			reply(code, stderr) {
 				const limit = (failure: string) =>
@@ -2236,7 +2288,7 @@ const agy: Reviewer = {
 					usage,
 					error,
 					...(result.status === "SUCCESS" && denied.length > 0 && { denied: true as const }),
-					unread: [...reads].flatMap(([path, read]) => (read ? [] : [path])),
+					reads,
 					limited: error === undefined && code === 0 ? undefined : limit(`${error ?? ""}\n${stderr}`),
 				};
 			},
@@ -2869,9 +2921,26 @@ export function verdict(reply: { structured?: unknown; text?: string }, earlier:
 	if (!(recommendation === null || (typeof recommendation === "string" && recommendation.trim() !== ""))) {
 		throw new Error("the reviewer's reply has no recommendation, null or text");
 	}
-	const unread = fields!.unread;
-	if (!Array.isArray(unread) || !unread.every((each) => typeof each === "string" && each.trim() !== ""))
+	if (!Array.isArray(fields!.unread))
 		throw new Error("the reviewer's reply has no list of the files it could not read");
+	const unread = fields!.unread.map((item, index) => {
+		const entry = record(item);
+		if (typeof entry?.file !== "string" || typeof entry.reason !== "string" || entry.reason.trim() === "")
+			throw new Error(`the reviewer's unread entry ${index + 1} does not match the schema`);
+		return { file: entry.file.trim(), reason: entry.reason };
+	});
+	// Only a diff file it was named leaves the head unreviewed; a note on anything else, such as a binary path inside
+	// one, does not. A reply that could not read one settles nothing, since it never read what it would settle.
+	const missed = unread.filter((entry) => DIFF_FILE.test(entry.file));
+	if (missed.length > 0)
+		return {
+			score: score as number,
+			rationale: fields!.rationale,
+			recommendation,
+			unread: missed,
+			findings: [],
+			earlier: [],
+		};
 	const found = list.map((item, index) => {
 		const finding = record(item);
 		const line = finding?.line;
@@ -2946,7 +3015,7 @@ export function verdict(reply: { structured?: unknown; text?: string }, earlier:
 		score: score as number,
 		rationale: fields!.rationale,
 		recommendation,
-		unread: unread as string[],
+		unread: [],
 		findings: found,
 		earlier: settled,
 	};
@@ -3092,8 +3161,8 @@ const REPORT =
 	"when no single line fits. Its body gives the concrete scenario, the input or state and the wrong result, then " +
 	"the fix you recommend. Report an empty list when you have neither a finding nor a note. Set `recommendation` to null unless you would " +
 	"build the change another way: then give that approach and why, never the findings' fixes again. List in `unread` " +
-	"each diff file named to you that you could not read, and why, so the change is reviewed again rather than counted " +
-	"as reviewed; leave it empty when you read them all.";
+	"each diff file named to you that you could not read, by its path as named, and why, so the change is reviewed " +
+	"again rather than counted as reviewed; leave it empty when you read them all.";
 
 /** The base's REVIEW.md, if it has one. */
 export interface Rules {
@@ -4388,6 +4457,8 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 				REVIEW,
 				rules?.text ?? null,
 				DIFF_FLAGS,
+				// How a reviewer with no shell reads its diffs, so one that read them escaped otherwise starts afresh.
+				ESCAPES,
 				// The body is shown afresh each round, so editing it restarts no session.
 				contributor === null ? null : contributorPrompt({ login: contributor.login, body: "" }),
 			]),
@@ -5187,7 +5258,12 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 		earlier: answers,
 	} = verdict(reply, earlier.length, first);
 	// Saving nothing, so the seat's next model, or this one's next session, reviews the whole range.
-	if (unread.length > 0) throw new ReviewUnreadableError(harness, context.model, unread);
+	if (unread.length > 0)
+		throw new ReviewUnreadableError(
+			harness,
+			context.model,
+			unread.map((entry) => `${entry.file} (${entry.reason})`),
+		);
 	// Only what the reviewer rated above low holds the head, and is numbered, answered, and settled next round.
 	const found = all.filter((finding) => finding.severity !== "low");
 	const notes = all.filter((finding) => finding.severity === "low");

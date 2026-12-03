@@ -358,7 +358,9 @@ if (fake("FAKE_CUT")) {
 // raw bytes, beside a failed read of the head's file that a later read returns.
 if (fake("FAKE_UNREAD") === "read" && !at("--json-schema")) {
 	const read = (Path, state) => event({ event: "step_update", step_update: { conversation_id: conversation, step_type: "tool", tool_name: "read_file", state, tool_info: { parameters: { Path }, ...(state === "ERROR" && { error: { message: "read_file rejected it as a binary file" } }) } } });
-	read(path.resolve("..", "diff-1.diff"), "ERROR");
+	// FAKE_UNREAD_AS=uri names the diff by a file URI; =guess fails a read of a diff the round never wrote instead.
+	const as = fake("FAKE_UNREAD_AS");
+	read(as === "uri" ? "file://" + path.resolve("..", "diff-1.diff") : path.resolve("..", as === "guess" ? "diff-2.diff" : "diff-1.diff"), "ERROR");
 	read(path.resolve("..", "head", "src", "lib.ts"), "ERROR");
 	read(path.resolve("..", "head", "src", "lib.ts"), "DONE");
 }
@@ -367,7 +369,7 @@ if (!at("--json-schema")) {
 } else if (at("--conversation")) {
 	${REPLY}
 	// FAKE_UNREAD=reply says so in an otherwise valid reply.
-	if (fake("FAKE_UNREAD") === "reply") reply = JSON.stringify({ ...JSON.parse(reply), unread: ["diff-2.diff: rejected as a binary file"] });
+	if (fake("FAKE_UNREAD") === "reply") reply = JSON.stringify({ ...JSON.parse(reply), unread: [{ file: "diff-2.diff", reason: "rejected as a binary file" }] });
 	let structured;
 	try { structured = JSON.parse(reply); } catch {}
 	result({ response: reply + "\\n", structured_output: structured }, { input_tokens: 700, output_tokens: 30, cache_read_tokens: 500 });
