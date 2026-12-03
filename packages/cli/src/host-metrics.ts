@@ -994,6 +994,7 @@ async function drainQueue(deps: HostMetricsDependencies, target: { url: string; 
 			continue;
 		}
 		let result: Awaited<ReturnType<typeof post>> = { outcome: "sent" };
+		let dropped = false;
 		for (const body of bodies(upload)) {
 			let pending: ReturnType<typeof post> | undefined;
 			await consent(() => {
@@ -1002,7 +1003,8 @@ async function drainQueue(deps: HostMetricsDependencies, target: { url: string; 
 			});
 			if (!pending) return lines;
 			result = await pending;
-			if (result.outcome !== "sent") break;
+			if (result.outcome === "retry" || result.outcome === "refused") break;
+			dropped ||= result.outcome === "dropped";
 		}
 		const { outcome, retryAfter } = result;
 		const settled = outcome === "sent" || outcome === "dropped";
@@ -1010,7 +1012,7 @@ async function drainQueue(deps: HostMetricsDependencies, target: { url: string; 
 			if (settled) {
 				rmSync(path, { force: true });
 				rmSync(retryPath(env, target.url), { force: true });
-				if (outcome === "sent") lines.push(`sent host metrics ${name} to ${target.url}/ingest/host-metrics`);
+				if (!dropped) lines.push(`sent host metrics ${name} to ${target.url}/ingest/host-metrics`);
 			} else if (outcome === "refused") {
 				mkdirSync(join(metricsDirectory(env), "refused"), { recursive: true, mode: 0o700 });
 				writeFileSync(refusedPath(env, target.url, target.token), "");

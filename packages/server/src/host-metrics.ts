@@ -28,8 +28,8 @@ export function hostMetrics(
 	const cache: Rows[string] = [];
 	for (const run of cacheSavings) {
 		const { at, repository, tier, nix, units } = run;
-		const base = { ...owner, ...platform, hour: hour(at), at, repository, tier };
 		const runId = id(run);
+		const base = { ...owner, ...platform, hour: hour(at), at, repository, tier, run_id: runId };
 		for (const unit of units) {
 			const hit = unit.outcome === "hit-local" || unit.outcome === "hit-remote";
 			// A hit without an opted-in baseline may carry no estimate, even if a sender claims one.

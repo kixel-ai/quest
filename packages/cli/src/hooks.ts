@@ -513,12 +513,27 @@ export function hook(
 			return stopped(value, deps.codex ? "codex" : "claude", deps);
 		case "Stop":
 		case "SubagentStop": {
-			// Codex's stop hooks list no background commands, so they only queue the record.
+			// Codex's stop hooks close the turn, but supply no background command state.
 			if (
 				deps.codex ||
 				(typeof value.turn_id === "string" && !Array.isArray((value as StopInput).background_tasks))
-			)
+			) {
+				if (typeof value.session_id === "string" && usesQuest(value.cwd))
+					logCall(
+						{
+							kind: "stop",
+							harness: "codex",
+							session: value.session_id,
+							...(typeof value.agent_id === "string" && { agent: value.agent_id }),
+							running: [],
+							at: new Date().toISOString(),
+							cgroup: null,
+							usage: null,
+						},
+						deps.env,
+					);
 				return stopped(value, "codex", deps);
+			}
 			if (!Array.isArray((value as StopInput).background_tasks))
 				throw new Error(`expected a ${event} hook's JSON input with background_tasks; upgrade Claude Code`);
 			// Closes the shell calls Claude Code moved to the background (see `shellGroups`).
@@ -528,6 +543,7 @@ export function hook(
 						kind: "stop",
 						harness: "claude",
 						session: value.session_id,
+						...(typeof value.agent_id === "string" && { agent: value.agent_id }),
 						running: (value as StopInput)
 							.background_tasks!.filter((task) => task.type === "shell")
 							.map((task) => task.id),

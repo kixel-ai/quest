@@ -1043,6 +1043,7 @@ test("host uploads, late events and record retries reach the distilled operation
 				older,
 			]),
 			record("unrelated", null, [historical], [{ ...model, model: "unmatched-model", cacheRead: 125 }]),
+			{ ...record("claude-session", null, [], [{ ...model, model: "claude-opus-5-5" }]), harness: "claude" },
 		],
 		breakages: [],
 	};
@@ -1089,8 +1090,14 @@ test("host uploads, late events and record retries reach the distilled operation
 			]),
 			nix: { substituters: { "cache.example": { paths: 5, downloadBytes: 144 } }, builds: 0 },
 		},
-		summary(iso(hour - DAY), [unit("build", "ran", null, 1000)]),
-		summary(iso(hour - DAY + 1000), [unit("build", "ran", null, 3000)]),
+		summary(iso(hour - DAY), [
+			{ ...unit("build", "ran", null, 1000), unit: "build:a", crate: "a" },
+			{ ...unit("build", "ran", null, 2000), unit: "build:b", crate: "b" },
+		]),
+		summary(iso(hour - DAY + 1000), [
+			{ ...unit("build", "ran", null, 3000), unit: "build:a", crate: "a" },
+			{ ...unit("build", "ran", null, 4000), unit: "build:b", crate: "b" },
+		]),
 	);
 	expect((await post("host-metrics", upload, "wrong")).status).toBe(401);
 	expect((await post("host-metrics", { ...upload, rollups: [{ ...upload.rollups[0], start }] })).status).toBe(400);
@@ -1115,6 +1122,16 @@ test("host uploads, late events and record retries reach the distilled operation
 						exit: 0,
 						waitReason: "queue",
 					},
+					{
+						...manual,
+						context: "agent",
+						repository: "example/other",
+						harness: "codex",
+						session: sessionId,
+						start: iso(hour - 3_600_000),
+						admitted: iso(hour - 3_599_000),
+						end: iso(hour - 3_598_000),
+					},
 				],
 			})
 		).status,
@@ -1122,9 +1139,13 @@ test("host uploads, late events and record retries reach the distilled operation
 	expect(
 		await rows(
 			db,
-			`SELECT host, gate_runs, gate_queue_ms, admit_waits FROM v_host_health WHERE host = 'ops-fixture'`,
+			`SELECT host, cpu_utilization, gate_runs, gate_queue_ms, admit_waits
+			 FROM v_host_health WHERE host = 'ops-fixture' ORDER BY hour DESC`,
 		),
-	).toEqual([{ host: "ops-fixture", gate_runs: 2, gate_queue_ms: 1000, admit_waits: 1 }]);
+	).toEqual([
+		{ host: "ops-fixture", cpu_utilization: 0.25, gate_runs: 2, gate_queue_ms: 1000, admit_waits: 1 },
+		{ host: "ops-fixture", cpu_utilization: null, gate_runs: 1, gate_queue_ms: 1000, admit_waits: 0 },
+	]);
 
 	await refresh(db);
 	const filter = "?host=ops-fixture";
@@ -1163,6 +1184,7 @@ test("host uploads, late events and record retries reach the distilled operation
 				pulls: [17],
 				failed_cpu_hours: null,
 			}),
+			expect.objectContaining({ context: "agent", repository: "example/other", pulls: [] }),
 		]),
 	);
 	expect((await data("hostWaits", filter)).rows).toEqual(
@@ -1222,7 +1244,7 @@ test("host uploads, late events and record retries reach the distilled operation
 			expect.objectContaining({
 				lookup_or_skip: "skipped-diff",
 				baseline: "historical median",
-				estimated_wall_seconds: 2,
+				estimated_wall_seconds: 5,
 			}),
 		]),
 	);
@@ -1233,6 +1255,12 @@ test("host uploads, late events and record retries reach the distilled operation
 		]),
 	);
 	expect((await data("promptCache", filter)).rows).toEqual([
+		expect.objectContaining({
+			model: "claude-opus-5-5",
+			cache_read_tokens: 1_000_000,
+			unpriced_cache_read_tokens: 0,
+			estimated_savings_usd: 3.8,
+		}),
 		expect.objectContaining({
 			model: "gpt-6.2-sol",
 			cache_read_tokens: 1_000_000,
@@ -1250,10 +1278,11 @@ test("host uploads, late events and record retries reach the distilled operation
 	expect(
 		await rows(
 			db,
-			`SELECT person, gate_runs, cache_hits FROM v_host_health WHERE host = 'ops-fixture' ORDER BY person`,
+			`SELECT person, sum(gate_runs) AS gate_runs, sum(cache_hits) AS cache_hits
+			 FROM v_host_health WHERE host = 'ops-fixture' GROUP BY person ORDER BY person`,
 		),
 	).toEqual([
-		{ person: "dev", gate_runs: 2, cache_hits: 3 },
+		{ person: "dev", gate_runs: 3, cache_hits: 3 },
 		{ person: "second", gate_runs: 1, cache_hits: 3 },
 	]);
 });

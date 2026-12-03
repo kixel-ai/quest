@@ -182,6 +182,21 @@ describe("shellGroups", () => {
 		expect(shellGroups(lines.slice(0, 3)).map((g) => [g.calls[0]!.call.end, g.cpu])).toEqual([[t(5), 50]]);
 	});
 
+	test("an overlapping call that has not returned leaves the group's CPU for the final upload", () => {
+		const codex = { harness: "codex" };
+		const other = { ...codex, session: "other" };
+		const lines = [start("long", 0, 0, codex), start("short", 1, 10_000, other), end("short", 2, 20_000, other)];
+		expect(shellGroups(lines)).toEqual([expect.objectContaining({ cpu: null })]);
+		expect(shellGroups(lines)[0]?.groupId).toBeUndefined();
+
+		const complete = shellGroups([...lines, end("long", 3, 30_000, codex)])[0]!;
+		expect(sessionGroup(complete, "codex\0s")).toMatchObject({ cpu: 30, shared: true });
+		expect(sessionGroup(complete, "codex\0other")?.groupId).toBe(complete.groupId);
+
+		const abandoned = shellGroups([...lines, { ...stop(3, [], 30_000), ...codex }]);
+		expect(abandoned).toEqual([expect.objectContaining({ cpu: 10 })]);
+	});
+
 	test("a call outside a counted cgroup, or across a counter that changed, has no CPU", () => {
 		const uncounted = { cgroup: null, usage: null } as Partial<CallLine>;
 		const groups = shellGroups([

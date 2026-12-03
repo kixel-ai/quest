@@ -361,7 +361,7 @@ export const panels: Record<(typeof pages)[keyof typeof pages]["panels"][number]
 	hostCacheEstimates: {
 		title: "Estimated task CPU and wall savings",
 		description:
-			"Hits use the producing run’s recorded baseline when available. Diff skips use the previous 30 UTC days’ median for the same repository, OS, architecture, tier, and task or crate.",
+			"Hits use the producing run’s recorded baseline when available. Diff skips use the previous 30 UTC days’ median for the same repository, OS, architecture, tier, and task or crate. Whole Cargo task estimates sum crate timings within each run.",
 		sources: ["ui_host_cache_estimates"],
 		sql: ({ window, host, repo }) => `SELECT host, repository, os, arch, task, crate, tier,
 			outcome AS lookup_or_skip, provenance AS baseline, hits_or_skips, cpu_estimates, wall_estimates,

@@ -3114,9 +3114,12 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"Exits 1 on malformed input or an event it does not handle.",
 		)
 		.option("--codex", "The event is Codex's, which loads no rule files itself")
-		.action(async (options: { codex?: boolean }) => {
-			out.stdout(
-				await runHook(JSON.parse(readFileSync(0, "utf8")), { env: process.env, codex: options.codex === true }),
+		.action((options: { codex?: boolean }) => {
+			settle(
+				runHook(JSON.parse(readFileSync(0, "utf8")), { env: process.env, codex: options.codex === true }),
+				(output) => {
+					out.stdout(output);
+				},
 			);
 		});
 
