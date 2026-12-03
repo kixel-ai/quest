@@ -41,6 +41,7 @@ import {
 	parseUpload,
 	parseBreakage,
 	SIZES,
+	TEST_RANK,
 } from "@kixel-ai/quest-core/core";
 
 import * as archive from "./archive";
@@ -689,7 +690,7 @@ function readResults(
 						for (const test of read) {
 							const key = JSON.stringify([test.task, test.crate, test.suite, test.test]);
 							const had = tests.get(key);
-							if (had === undefined || archive.RANK[test.status] > archive.RANK[had.status])
+							if (had === undefined || TEST_RANK[test.status] > TEST_RANK[had.status])
 								tests.set(key, test);
 						}
 				}

@@ -7,7 +7,6 @@
 		"backfill": "bun src/backfill.ts"
 	},
 	"dependencies": {
-		"@kixel-ai/quest-core": "workspace:*",
-		"saxes": "6.0.0"
+		"@kixel-ai/quest-core": "workspace:*"
 	}
 }

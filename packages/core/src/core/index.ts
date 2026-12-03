@@ -382,6 +382,15 @@ export {
 	parseCi,
 } from "./ci";
 export {
+	type Failure,
+	type MetricsPoint,
+	type ReportDir,
+	TEST_RANK,
+	readJunit,
+	readMetrics,
+	reportDirs,
+} from "./ci-reports";
+export {
 	QUEUE_EVENT_LIMIT,
 	QUEUE_REASON_LIMIT,
 	QUEUE_STATES,

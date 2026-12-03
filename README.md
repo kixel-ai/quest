@@ -1748,7 +1748,8 @@ A failed task skips the tasks that run after it, while independent ones finish;
 the task starts, and two tasks may declare the same file, compared without
 case, only when one runs after the other. `quest.toml` must be a regular file,
 not a symlink. `--report <dir>` copies them to `<dir>/<task>/junit.xml` and
-`<dir>/<task>/metrics.json` for upload; `<dir>` must not exist yet.
+`<dir>/<task>/metrics.json` for [`quest ci post`](#post-ci-results); `<dir>`
+must not exist yet.
 
 Each report must pass Kixel Quest's reader, which refuses a malformed one along
 with the whole run it came in: UTF-8 JUnit XML whose root is `testsuites` or
@@ -1952,6 +1953,40 @@ Kixel Quest picks the cache from the token, and refuses every other run:
 A request Kixel Quest answers `500` or `503`, or an upload storage answers `500` or
 `503`, is sent again at most twice; any other failure fails the push at once.
 
+### Post CI results
+
+`quest ci post` posts the GitHub Actions run attempt its job is part of to the
+visibility server's `/ingest/ci`, at the origin `QUEST_INGEST_URL` names: its
+`--status` (`success`, `failure`, `cancelled`, or `skipped`), its
+`--started-at` time, and now as its end, filed under `GITHUB_WORKFLOW` or
+`--workflow`. With `--report <dir>`, the directory `quest run --report` wrote,
+it also posts each test of every `junit.xml`, its status `failed`, `flaky`
+(failed, then passed on retry), `passed`, or `skipped`, a test reported twice
+keeping its worst, with its failure message cut to 16 KiB, and each benchmark
+point of every `metrics.json` measured at `GITHUB_SHA`. A benchmark measure two
+reports both give fails the post. A run too large for one post goes in several.
+
+It authenticates with the host's ingest token in `QUEST_INGEST_TOKEN` when
+set, as on a self-hosted queue runner, else with the job's OIDC token for the
+audience `kixel.quest`, which Kixel Quest takes only for that run attempt. It
+checks everything before sending anything and exits 1 when a report cannot be
+read or the server refuses a post, so a workflow that must not fail for it
+runs it with `continue-on-error`:
+
+```yaml
+- id: start
+  run: echo "at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+- id: run
+  run: quest run --tier nightly --all --report "$RUNNER_TEMP/quest-report"
+- if: ${{ always() && steps.run.outcome != 'skipped' }}
+  continue-on-error: true
+  env:
+    QUEST_INGEST_URL: https://kixel.quest
+    STATUS: ${{ steps.run.outcome }}
+    STARTED: ${{ steps.start.outputs.at }}
+  run: quest ci post --status "$STATUS" --started-at "$STARTED" --report "$RUNNER_TEMP/quest-report"
+```
+
 ### Shared GitHub Actions
 
 Linux tasks run on the repository's own hosts. For what those cannot run yet,
@@ -1966,9 +2001,12 @@ a release tag's commit, never a branch:
   only mbx.
 - `.github/workflows/platform.yml` runs a tier's macOS and Windows tasks on
   GitHub's runners, one job per operating system, with `quest` built from the
-  workflow's own commit, and uploads each job's `--report` directory as is,
-  even when a task failed, as `kixel-metrics-<os>-<arch>`. Without `base` it
-  runs every task (`--all`).
+  workflow's own commit. Each job posts its result and reports with
+  [`quest ci post`](#post-ci-results) to `ingest-url` (`https://kixel.quest`
+  unless set), filed under the workflow and its platform, and uploads its
+  `--report` directory as is, even when a task failed, as
+  `kixel-metrics-<os>-<arch>` for the legacy Worker. Its caller grants
+  `id-token: write` for the post. Without `base` it runs every task (`--all`).
 - `.github/workflows/npm-publish.yml` runs a publish script in the dev shell
   on a GitHub-hosted runner with `id-token: write`, for npm's trusted
   publishing, which accepts no other runner. npm checks the calling workflow's
@@ -1978,6 +2016,9 @@ a release tag's commit, never a branch:
 jobs:
   platform:
     uses: kixel-ai/quest/.github/workflows/platform.yml@<sha> # vX.Y.Z
+    permissions:
+      contents: read
+      id-token: write # the OIDC token each job posts its results with
     with:
       tier: nightly # or release-gate, with base: ${{ github.event.merge_group.base_sha }}
 ```

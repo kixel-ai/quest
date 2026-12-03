@@ -1,6 +1,7 @@
+import { ciPost as questCiPost } from "../../cli/src/ci-post";
 import { heartbeat } from "../../cli/src/send";
-import { mkdtempSync, rmSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
 
@@ -630,5 +631,117 @@ test("the CLI heartbeat reaches ClickHouse using the configured ingest credentia
 		expect(await select("SELECT host FROM heartbeats FINAL WHERE host = 'dotted'")).toEqual([{ host: "dotted" }]);
 	} finally {
 		rmSync(state, { recursive: true, force: true });
+	}
+});
+
+test("quest ci post lands a job's reports through the server, with its OIDC token or the queue runner's token", async () => {
+	const report = mkdtempSync(join(tmpdir(), "quest-ci-post-"));
+	try {
+		const write = (name: string, text: string) => {
+			mkdirSync(dirname(join(report, name)), { recursive: true });
+			writeFileSync(join(report, name), text);
+		};
+		write(
+			"test/moq/junit.xml",
+			'<testsuites><testsuite name="moq"><testcase classname="send" name="retries" time="1.2"><flakyFailure/></testcase>' +
+				'<testcase classname="send" name="breaks"><failure message="boom"/></testcase>' +
+				'<testcase classname="send" name="later"><skipped/></testcase></testsuite></testsuites>',
+		);
+		write(
+			"bench/metrics.json",
+			JSON.stringify({
+				units: { latency: "ns" },
+				samples: [
+					{ metrics: { decode: { latency: { value: 7, upper_value: 8 } } } },
+					{ commit: sha(1), metrics: { decode: { latency: { value: 70 } } } },
+				],
+			}),
+		);
+		const actions = {
+			GITHUB_REPOSITORY: "Kixel-AI/Quest",
+			GITHUB_RUN_ID: "555",
+			GITHUB_WORKFLOW: "Platform",
+			GITHUB_EVENT_NAME: "push",
+			GITHUB_REF: "refs/heads/main",
+			GITHUB_SHA: sha(9),
+			QUEST_INGEST_URL: origin,
+		};
+		const options = { report, status: "failure" as const, startedAt: iso(NOW - 600_000), workflow: null };
+		const githubToken = (async (url: string, init: RequestInit) =>
+			url.startsWith("https://token.actions.example/")
+				? Response.json({ value: await jwt({ run_id: "555", run_attempt: "1" }) })
+				: fetch(url, init)) as (url: string, init: RequestInit) => Promise<Response>;
+		expect(
+			await questCiPost(options, {
+				env: {
+					...actions,
+					GITHUB_RUN_ATTEMPT: "1",
+					ACTIONS_ID_TOKEN_REQUEST_URL: "https://token.actions.example/",
+					ACTIONS_ID_TOKEN_REQUEST_TOKEN: "request",
+				},
+				fetch: githubToken,
+				now: () => NOW,
+			}),
+		).toBe("posted kixel-ai/quest run 555 attempt 1 (failure): 3 tests and 1 benchmark points");
+		// A second attempt, posted by the queue runner's static token.
+		await questCiPost(
+			{ ...options, status: "success" },
+			{
+				env: { ...actions, GITHUB_RUN_ATTEMPT: "2", QUEST_INGEST_TOKEN: QUEUE_TOKEN },
+				fetch: (url, init) => fetch(url, init),
+				now: () => NOW,
+			},
+		);
+		expect(
+			await select(
+				"SELECT attempt, workflow, status, host FROM ci_runs FINAL WHERE run_id = 555 ORDER BY attempt",
+			),
+		).toEqual([
+			{ attempt: 1, workflow: "Platform", status: "failure", host: ACTIONS_HOST },
+			{ attempt: 2, workflow: "Platform", status: "success", host: "land" },
+		]);
+		expect(
+			await select(
+				"SELECT task, crate, suite, test, status, duration_ms, message FROM junit_results FINAL WHERE run_id = 555 AND attempt = 1 ORDER BY test",
+			),
+		).toEqual([
+			{
+				task: "test",
+				crate: "moq",
+				suite: "send",
+				test: "breaks",
+				status: "failed",
+				duration_ms: null,
+				message: "boom",
+			},
+			{
+				task: "test",
+				crate: "moq",
+				suite: "send",
+				test: "later",
+				status: "skipped",
+				duration_ms: null,
+				message: "",
+			},
+			{
+				task: "test",
+				crate: "moq",
+				suite: "send",
+				test: "retries",
+				status: "flaky",
+				duration_ms: 1200,
+				message: "",
+			},
+		]);
+		expect(
+			await select(
+				"SELECT attempt, benchmark, value, upper FROM benchmarks FINAL WHERE run_id = 555 ORDER BY attempt",
+			),
+		).toEqual([
+			{ attempt: 1, benchmark: "decode", value: 7, upper: 8 },
+			{ attempt: 2, benchmark: "decode", value: 7, upper: 8 },
+		]);
+	} finally {
+		rmSync(report, { recursive: true, force: true });
 	}
 });

@@ -1,0 +1,186 @@
+// `quest ci post`: a GitHub Actions job posts its run attempt's status, and the JUnit results and benchmark points of
+// the reports `quest run --report` wrote, to the visibility server's `POST /ingest/ci`, so nothing reads them back from
+// an artifact.
+import { readFileSync, readdirSync, statSync } from "node:fs";
+import { join, sep } from "node:path";
+
+import {
+	CI_BENCHMARK_LIMIT,
+	CI_TEST_LIMIT,
+	type CiBenchmark,
+	type CiRun,
+	type CiStatus,
+	type CiTest,
+	type CiUpload,
+	INGEST,
+	parseCi,
+	readJunit,
+	readMetrics,
+	reportDirs,
+} from "@kixel-ai/quest-core/core";
+
+import { actionsToken, tokenRequest } from "./actions-token";
+import { serverUrl } from "./query";
+import { decode } from "./reports";
+import { INGEST_TOKEN, INGEST_URL, ingestTarget } from "./tokens";
+
+/** What a post says beyond what the job's environment does. */
+export interface CiPostOptions {
+	/** The directory `quest run --report` wrote, or null when the run wrote none. */
+	report: string | null;
+	status: CiStatus;
+	/** When the run started, as an ISO 8601 time. */
+	startedAt: string;
+	/** The name the run is filed under, or null for the workflow's. */
+	workflow: string | null;
+}
+
+/** What a post needs from its host. */
+export interface CiPostDependencies {
+	env: NodeJS.ProcessEnv;
+	fetch: (url: string, init: RequestInit) => Promise<Response>;
+	now(): number;
+}
+
+/** The job's run attempt, as GitHub Actions' environment and the job's OIDC token both name it. */
+export function actionsRun(env: NodeJS.ProcessEnv, options: CiPostOptions, endedAt: number): CiRun {
+	const need = (name: string): string => {
+		const value = env[name];
+		if (!value) throw new Error(`quest ci post runs in a GitHub Actions job, but ${name} is unset`);
+		return value;
+	};
+	const whole = (name: string): number => {
+		const value = need(name);
+		if (!/^[1-9]\d*$/.test(value)) throw new Error(`${name} is ${value}, not a whole number`);
+		return Number(value);
+	};
+	const started = Date.parse(options.startedAt);
+	if (Number.isNaN(started)) throw new Error(`--started-at ${options.startedAt} is not a time`);
+	const ref = need("GITHUB_REF");
+	const pull = /^refs\/pull\/(\d+)\//.exec(ref);
+	return {
+		repository: need("GITHUB_REPOSITORY").toLowerCase(),
+		runId: whole("GITHUB_RUN_ID"),
+		attempt: whole("GITHUB_RUN_ATTEMPT"),
+		workflow: options.workflow ?? need("GITHUB_WORKFLOW"),
+		event: need("GITHUB_EVENT_NAME"),
+		// As the server reads the token's `ref`: a branch without `refs/heads/`, anything else whole.
+		branch: ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : ref,
+		commit: need("GITHUB_SHA"),
+		number: pull === null ? null : Number(pull[1]),
+		status: options.status,
+		startedAt: new Date(started).toISOString(),
+		endedAt: new Date(endedAt).toISOString(),
+	};
+}
+
+/**
+ * The tests and the benchmark points measured at `head` in a `quest run --report` directory: each `<task>/` and, for a
+ * Cargo task, `<task>/<crate>/` holding a `junit.xml`, a `metrics.json`, or both. Fails on a report it cannot read,
+ * one at the root, or a benchmark measure two reports both give.
+ */
+export function readReports(dir: string, head: string): { tests: CiTest[]; benchmarks: CiBenchmark[] } {
+	if (!statSync(dir).isDirectory()) throw new Error(`--report ${dir} is not a directory`);
+	const names = readdirSync(dir, { recursive: true, encoding: "utf8" }).map((name) => name.split(sep).join("/"));
+	const tests: CiTest[] = [];
+	const benchmarks = new Map<string, CiBenchmark & { from: string }>();
+	const text = (name: string): string => {
+		const read = decode(readFileSync(join(dir, name)));
+		if (read === null) throw new Error(`${name} is not UTF-8`);
+		return read;
+	};
+	for (const report of reportDirs(names, "")) {
+		if (report.dir === "") throw new Error(`${dir} holds a report at its root, which names no task`);
+		try {
+			if (report.junit !== null) tests.push(...readJunit(text(report.junit), report.task, report.crate).tests);
+			if (report.metrics !== null)
+				for (const { commit, ...point } of readMetrics(text(report.metrics), head)) {
+					// Another commit's sample, such as a paired comparison's base, describes that commit, not this run.
+					if (commit !== head) continue;
+					const key = JSON.stringify([point.benchmark, point.measure, point.unit]);
+					const had = benchmarks.get(key);
+					if (had !== undefined)
+						throw new Error(`${point.benchmark} ${point.measure} is also in ${had.from}; a run keeps one`);
+					benchmarks.set(key, { ...point, from: report.metrics });
+				}
+		} catch (error) {
+			throw new Error(`${report.dir}: ${(error as Error).message}`, { cause: error });
+		}
+	}
+	return { tests, benchmarks: [...benchmarks.values()].map(({ from: _, ...point }) => point) };
+}
+
+/** The bytes a post leaves for its run and brackets beyond its tests and benchmarks. */
+const OVERHEAD = 64 * 1024;
+
+/**
+ * `upload` split into posts within the server's body and list limits, each with the run, so a large run lands whole
+ * across several. One without tests or benchmarks is one post of its run.
+ */
+export function batches(upload: CiUpload, limit: number = INGEST.ci.limit): CiUpload[] {
+	const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value)) + 1;
+	const room = limit - OVERHEAD - bytes(upload.run);
+	const out: CiUpload[] = [];
+	let current: CiUpload = { run: upload.run, tests: [], benchmarks: [] };
+	let size = 0;
+	const add = <K extends "tests" | "benchmarks">(list: K, item: CiUpload[K][number], max: number) => {
+		const n = bytes(item);
+		if (n > room) throw new Error(`a ${list === "tests" ? "test" : "benchmark"} takes ${n} bytes, past a post's`);
+		if (size + n > room || current[list].length === max) {
+			out.push(current);
+			current = { run: upload.run, tests: [], benchmarks: [] };
+			size = 0;
+		}
+		(current[list] as CiUpload[K][number][]).push(item);
+		size += n;
+	};
+	for (const test of upload.tests) add("tests", test, CI_TEST_LIMIT);
+	for (const point of upload.benchmarks) add("benchmarks", point, CI_BENCHMARK_LIMIT);
+	out.push(current);
+	return out;
+}
+
+/** Where to post and the bearer token to post with: the host's ingest token, else the job's OIDC token. */
+async function credential(deps: CiPostDependencies): Promise<{ url: string; token: string }> {
+	const target = ingestTarget(deps.env);
+	if (target !== null) return target;
+	const request = tokenRequest(deps.env);
+	if (request === null)
+		throw new Error(
+			`quest ci post needs ${INGEST_URL} and either ${INGEST_TOKEN} or the job's GitHub Actions OIDC token, ` +
+				"which a job with `permissions: id-token: write` holds",
+		);
+	const url = serverUrl(deps.env);
+	return { url, token: await actionsToken(request, deps.fetch) };
+}
+
+/** Post the job's run attempt and its reports, returning a line saying what landed. */
+export async function ciPost(options: CiPostOptions, deps: CiPostDependencies): Promise<string> {
+	const run = actionsRun(deps.env, options, deps.now());
+	const read = options.report === null ? { tests: [], benchmarks: [] } : readReports(options.report, run.commit);
+	// Checked whole before anything is sent, as the server will, so a post never lands in part.
+	const posts = batches({ run, ...read }).map((post) => parseCi(post));
+	const { url, token } = await credential(deps);
+	for (const post of posts) {
+		const response = await deps.fetch(url + INGEST.ci.path, {
+			method: "POST",
+			redirect: "error",
+			signal: AbortSignal.timeout(60_000),
+			headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+			body: JSON.stringify(post),
+		});
+		const body = await response.text();
+		if (!response.ok) {
+			let why = body;
+			try {
+				why = String((JSON.parse(body) as { error?: unknown }).error ?? body);
+			} catch {}
+			throw new Error(`${url}${INGEST.ci.path} answered ${response.status}: ${why}`);
+		}
+	}
+	const many = posts.length === 1 ? "" : ` in ${posts.length} posts`;
+	return (
+		`posted ${run.repository} run ${run.runId} attempt ${run.attempt} (${run.status}): ` +
+		`${read.tests.length} tests and ${read.benchmarks.length} benchmark points${many}`
+	);
+}

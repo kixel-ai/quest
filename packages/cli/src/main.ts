@@ -46,6 +46,8 @@ import {
 	gateBoundary,
 	QUERY_FORMATS,
 	type QueryFormat,
+	CI_STATUSES,
+	type CiStatus,
 } from "@kixel-ai/quest-core/core";
 import {
 	AgentInputError,
@@ -147,7 +149,7 @@ import { heal, init, stubFindings, uninstall } from "./setup";
 import { notUpstream, releaseQuest, skipped, startQuest } from "./start";
 import { login, logout } from "./login";
 import { setupTelemetry } from "./telemetry-config";
-import { KIXEL_QUEST_URL, tokensPath } from "./tokens";
+import { INGEST_TOKEN, KIXEL_QUEST_URL, tokensPath } from "./tokens";
 import { CONTEXT, GUIDE, GUIDE_SECTIONS, SKILLS, guideSections, sectionHeading, skill } from "./skills";
 import { CONTEXT_PACKS, contextPack, contextPacks, discoverRules, ruleBodies } from "./context";
 import { type Terminal, Theme } from "./theme";
@@ -161,6 +163,7 @@ import { Worktrees } from "./worktree";
 import { OWN_MERGE, OWN_REVIEW, runsFromCheckout, runsFromHead } from "./own-build";
 import { HOOK_EVENTS, claudeHook } from "./worktree-hook";
 import { QUERY_TOKEN, SCHEMA_SQL, SERVER_URL, query } from "./query";
+import { ciPost } from "./ci-post";
 
 /** Where the command writes; the process streams, or a buffer under test. */
 export interface Output {
@@ -1925,6 +1928,46 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			settle(query(statement, options.format, { env: process.env, fetch: globalThis.fetch }), (output) => {
 				out.stdout(output.endsWith("\n") || output === "" ? output : `${output}\n`);
 			});
+		});
+
+	program
+		.command("ci")
+		.summary("Report CI runs to the visibility server")
+		.command("post")
+		.summary("Post this GitHub Actions run attempt's status, JUnit results, and benchmark points")
+		.description(
+			"Post the GitHub Actions run attempt this job is part of, as GITHUB_REPOSITORY, GITHUB_RUN_ID, " +
+				"GITHUB_RUN_ATTEMPT, GITHUB_WORKFLOW, GITHUB_EVENT_NAME, GITHUB_REF, and GITHUB_SHA name it, to the " +
+				`visibility server's /ingest/ci at the origin ${SERVER_URL} names, with its status, its start, and now as ` +
+				"its end. With --report, it also posts each test of every junit.xml, and each benchmark point of every " +
+				"metrics.json measured at GITHUB_SHA, in the directory quest run --report wrote: a test reported twice " +
+				"keeps its worst status (failed, flaky, passed, skipped), a failure's message is cut to 16 KiB, and a " +
+				"benchmark measure two reports both give fails the post.\n\n" +
+				`It authenticates with the host's ingest token in ${INGEST_TOKEN} when set, else with the job's OIDC ` +
+				"token for the audience kixel.quest, which a job with permissions: id-token: write holds. A run too " +
+				"large for one post goes in several, each naming the run. It checks everything before sending anything, " +
+				"and exits 1 when a report cannot be read or the server refuses a post; a workflow that must not fail " +
+				"for it runs it with continue-on-error.",
+		)
+		.option("--report <dir>", "The directory quest run --report wrote")
+		.addOption(
+			new Option("--status <status>", "How the run attempt ended").choices(CI_STATUSES).makeOptionMandatory(),
+		)
+		.requiredOption("--started-at <time>", "When the run attempt started, as an ISO 8601 time")
+		.option("--workflow <name>", "The name to file the run under, instead of GITHUB_WORKFLOW")
+		.action((options: { report?: string; status: CiStatus; startedAt: string; workflow?: string }) => {
+			settle(
+				ciPost(
+					{
+						report: options.report ?? null,
+						status: options.status,
+						startedAt: options.startedAt,
+						workflow: options.workflow ?? null,
+					},
+					{ env: process.env, fetch: (url, init) => fetch(url, init), now: Date.now },
+				),
+				(line) => out.stdout(`${line}\n`),
+			);
 		});
 
 	program

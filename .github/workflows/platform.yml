@@ -1,16 +1,21 @@
 name: Platform
 
 # Runs a repository's macOS and Windows tasks from its quest.toml on
-# GitHub-hosted runners, one job per operating system, and uploads their JUnit
-# XML and metrics as `kixel-metrics-<os>-<arch>` for Kixel Quest. Linux stays on the
-# repository's own hosts; this covers only what they cannot run yet.
+# GitHub-hosted runners, one job per operating system. Each job posts its
+# result, JUnit results, and benchmark points to Kixel Quest's /ingest/ci with
+# its OIDC token, and uploads its reports as `kixel-metrics-<os>-<arch>` for
+# the legacy Worker until it retires. Linux stays on the repository's own
+# hosts; this covers only what they cannot run yet.
 #
 # Call it at a release tag or commit, never a branch, so a repository runs only
-# reviewed code it chose:
+# reviewed code it chose, granting the OIDC token the post needs:
 #
 #   jobs:
 #     platform:
 #       uses: kixel-ai/quest/.github/workflows/platform.yml@<sha> # vX.Y.Z
+#       permissions:
+#         contents: read
+#         id-token: write
 #       with:
 #         tier: nightly
 #
@@ -43,6 +48,10 @@ on:
       timeout-minutes:
         default: 90
         type: number
+      ingest-url:
+        description: The Kixel Quest origin each job posts its results to.
+        default: https://kixel.quest
+        type: string
       environment:
         description: The Environment each job runs in, such as one holding mbx's write key. Empty uses none.
         default: ""
@@ -83,6 +92,10 @@ jobs:
     runs-on: ${{ matrix.os == 'macos' && inputs.macos-runner || inputs.windows-runner }}
     environment: ${{ inputs.environment }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
+    permissions:
+      contents: read
+      # Only for the token `quest ci post` sends, which Kixel Quest takes for this run attempt alone.
+      id-token: write
     defaults:
       run:
         shell: bash
@@ -146,6 +159,9 @@ jobs:
           # GITHUB_PATH takes a Windows path there, not Git Bash's.
           if [ "$RUNNER_OS" = Windows ]; then dist=$(cygpath -w "$dist"); fi
           echo "$dist" >> "$GITHUB_PATH"
+      - name: Note the start
+        id: start
+        run: echo "at=$(bun -e 'console.log(new Date().toISOString())')" >> "$GITHUB_OUTPUT"
       # A hosted runner never sees a pass again, so recording one only costs the digests.
       - name: Run the tasks
         id: run
@@ -158,9 +174,26 @@ jobs:
           args=(--tier "$TIER" --os "$OS" --no-cache --report "$RUNNER_TEMP/quest-report")
           if [ -n "$BASE" ]; then args+=(--base "$BASE"); else args+=(--all); fi
           quest run "${args[@]}"
-      # Kixel Quest reads each task's and crate's reports below the root. quest run
-      # leaves out and fails on any report it would refuse; the rest upload even
-      # then, or when a task failed. A run whose tasks declare none uploads nothing.
+      # Each job posts as its own run, filed under the workflow and its platform
+      # and told apart by its start, even when a task failed or the job was
+      # cancelled. quest run leaves out and fails on any report it would refuse;
+      # the rest post. Kixel Quest being down or refusing the post fails only
+      # this step, never the job.
+      - name: Post the results
+        if: ${{ always() && steps.run.outcome != 'skipped' }}
+        continue-on-error: true
+        working-directory: repo
+        env:
+          QUEST_INGEST_URL: ${{ inputs.ingest-url }}
+          STATUS: ${{ steps.run.outcome }}
+          STARTED: ${{ steps.start.outputs.at }}
+          WORKFLOW: ${{ github.workflow }} / ${{ matrix.os }}-${{ runner.arch }}
+        run: |
+          args=(--status "$STATUS" --started-at "$STARTED" --workflow "$WORKFLOW")
+          if [ -d "$RUNNER_TEMP/quest-report" ]; then args+=(--report "$RUNNER_TEMP/quest-report"); fi
+          quest ci post "${args[@]}"
+      # The legacy Worker reads the same reports from this artifact until it
+      # retires. A run whose tasks declare none uploads nothing.
       - name: Upload the reports
         if: ${{ !cancelled() && steps.run.outcome != 'skipped' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
