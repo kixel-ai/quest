@@ -1,10 +1,14 @@
-import { existsSync, readdirSync } from "node:fs";
+import { appendFileSync, existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { expect, test } from "bun:test";
 
 import { QUOTA_AGE, parseQuota, type QuotaUpload } from "../packages/core/src/core";
-import { countGitHubRequests, previousGitHubRequests } from "../packages/cli/src/github-requests";
+import {
+	attributeGitHubRequests,
+	countGitHubRequests,
+	previousGitHubRequests,
+} from "../packages/cli/src/github-requests";
 import { GitHub } from "../packages/core/src/github/client";
 import { type QuotaDependencies, quotaPass } from "../packages/cli/src/quota";
 import { stateDirectory } from "../packages/cli/src/send";
@@ -136,6 +140,43 @@ test("the sender picks up requests and retries from independent clients in the p
 	h.clock.now += HOUR;
 	await quotaPass(h.deps);
 	expect(h.counts.map((p) => p.requests)).toEqual([3, 1]);
+});
+
+test("each attempt records the command that made it and its route without IDs", async () => {
+	const h = host([ok, ok]);
+	h.clock.now -= 1000;
+	const transport = (async () => Response.json({})) as typeof fetch;
+	const count = countGitHubRequests(transport, h.env, h.deps.now, (warning) => {
+		throw new Error(warning);
+	});
+	attributeGitHubRequests("pr view");
+	await count(`https://api.github.com/repos/kixel-ai/quest/commits/${"a1".repeat(20)}/check-runs?per_page=100`);
+	attributeGitHubRequests("wait");
+	await count("https://api.github.com/graphql", {
+		method: "POST",
+		body: JSON.stringify({ query: "query($n: Int!) { repository(owner: $o) { pullRequest(number: $n) { id } } }" }),
+	});
+	await count("https://api.github.com/repos/kixel-ai/quest/issues/12/labels", { method: "post" });
+	attributeGitHubRequests("-");
+	const hour = Math.floor(h.clock.now / HOUR);
+	expect(readFileSync(join(h.env.XDG_STATE_HOME, "quest", "github-requests", String(hour)), "utf8")).toBe(
+		"pr view\tGET /repos/kixel-ai/quest/commits/:sha/check-runs\n" +
+			"wait\tPOST /graphql repository.pullRequest\n" +
+			"wait\tPOST /repos/kixel-ai/quest/issues/:n/labels\n",
+	);
+	h.clock.now += 1000;
+	await quotaPass(h.deps);
+	expect(h.counts.map((p) => p.requests)).toEqual([3]);
+});
+
+test("an older quest's bare dots count alongside attributed lines", async () => {
+	const h = host([ok]);
+	const path = join(h.env.XDG_STATE_HOME, "quest", "github-requests", String(Math.floor(h.clock.now / HOUR) - 1));
+	appendFileSync(path, "..");
+	appendFileSync(path, "status\tGET /repos/kixel-ai/kixel.quest/pulls/:n\n");
+	appendFileSync(path, "...");
+	await quotaPass(h.deps);
+	expect(h.counts.map((p) => p.requests)).toEqual([6]);
 });
 
 test("the first partial hour reports recorded attempts and leaves an unobserved zero unknown", async () => {
