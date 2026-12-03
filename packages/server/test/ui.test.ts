@@ -390,6 +390,56 @@ test("lifetime prices preserve partial PR, quest, model and reviewer shares", as
 	});
 });
 
+test("unrecorded spend is a lower bound, reviewers carry their sub-agents, and quiet days plot as zero", async () => {
+	const repository = "cost/edges";
+	await insert(
+		db,
+		"pulls",
+		[1, 2, 4].map((number) => pull({ repository, number })),
+	);
+	await insert(db, "sessions", [
+		session({ repository, session: "culprit", pulls: [1], cost: 2 }),
+		session({ repository, session: "fix", pulls: [4], cost: 1 }),
+		session({ repository, session: "reviewer", harness: "codex", role: "reviewing", pulls: [1], cost: 1 }),
+		session({ repository, session: "child", harness: "codex", parent: "reviewer", role: "reviewing", cost: 2 }),
+		...[3, 1].map((ago) =>
+			session({
+				repository,
+				session: `quiet-${ago}`,
+				harness: "quiet",
+				cost: 5,
+				start: iso(Date.now() - ago * DAY),
+			}),
+		),
+	]);
+	// Fix 2 has no sessions on record yet; culprit 3 is known only through fix 4.
+	await insert(db, "breakages", [
+		breakage({ repository, culprit: 1, fix_repository: repository, fix: 2 }),
+		breakage({ repository, culprit: 3, fix_repository: repository, fix: 4 }),
+	]);
+	await insert(db, "review_rounds", [round({ repository, number: 1, session: "reviewer" })]);
+	await refresh(db);
+	const filter = "?repo=" + encodeURIComponent(repository);
+	const prs = (await data("prCost", filter)).rows;
+	expect(prs.find((r) => r.number === 1)).toMatchObject({
+		spend_usd_complete: true,
+		fix_usd: 0,
+		fix_usd_complete: false,
+	});
+	expect(prs.find((r) => r.number === 3)).toMatchObject({
+		spend_usd: 0,
+		spend_usd_complete: false,
+		fix_usd: 1,
+		fix_usd_complete: true,
+	});
+	expect((await data("reviewers", filter)).rows).toEqual([
+		expect.objectContaining({ spend_usd: 3, spend_usd_complete: true }),
+	]);
+	const series = encodeURIComponent(JSON.stringify(["quiet"]));
+	const quiet = await data("breakdown", filter + "&dimension=harness&read=points&series=" + series);
+	expect(quiet.rows.map((row) => row.spend_usd)).toEqual([5, 0, 5]);
+});
+
 test("a panel returns its whole result up to a bound, with the whole filtered query available for drill-down", async () => {
 	const repository = "example/paged";
 	const now = Date.now();

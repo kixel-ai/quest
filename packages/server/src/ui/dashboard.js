@@ -116,9 +116,12 @@ function freshness(observed, failing) {
 	else {
 		const time = element("time", clock.format(new Date(observed)));
 		time.dateTime = observed;
-		note.append("Observed ", time, failing ? ". The latest refresh failed." : ".");
+		note.append("Observed ", time, ".");
 	}
-	if (failing) note.classList.add("failing");
+	if (failing) {
+		note.append(" The latest refresh failed.");
+		note.classList.add("failing");
+	}
 	return note;
 }
 
@@ -219,6 +222,8 @@ function groupedChart(parent, spec, url, tableObserved, initial) {
 		event.preventDefault();
 		term = search.value;
 		pages = [null];
+		// The previous search's cursor would page the new one; navigation returns with its first page.
+		previous.hidden = next.hidden = true;
 		turn(0);
 	};
 	select.onchange = () => run(points);

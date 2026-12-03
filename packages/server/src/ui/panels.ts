@@ -140,7 +140,7 @@ export const panels: Record<(typeof pages)[keyof typeof pages]["panels"][number]
 			dimension,
 		}) => `SELECT day, ${dimension} AS series, uniqExactMerge(sessions_state) AS sessions,
 			sum(spend) AS spend_usd, sum(${dimension === "model" || dimension === "effort" ? "incomplete_parts" : "incomplete_count"}) AS incomplete_costs FROM ui_spend WHERE ${window}${repo}
-			GROUP BY day, series ORDER BY series, day DESC`,
+			GROUP BY day, series ORDER BY series, day DESC WITH FILL STEP -1`,
 	},
 	models: {
 		title: "Model quality and cost",
@@ -187,7 +187,8 @@ export const panels: Record<(typeof pages)[keyof typeof pages]["panels"][number]
 		title: "Escaped bugs",
 		chart: { x: "day", y: ["escaped_bugs"] },
 		sources: ["ui_bugs"],
-		description: "Bugs found in the window after their culprit merged.",
+		description:
+			"Bugs found in the window after their culprit landed, or whose culprit's landing is not on record.",
 		sql: ({ window, repo, fill }) => `SELECT toDate(found_at) AS day, count() AS escaped_bugs FROM ui_bugs
 			WHERE ${window}${repo} GROUP BY day ${fill("ui_bugs")}`,
 	},

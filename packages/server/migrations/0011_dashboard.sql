@@ -51,7 +51,8 @@ named AS (
 ),
 fixes AS (
 	SELECT n.repository AS repository, n.culprit AS number, count() AS fixes, sum(s.spent / n.culprits) AS fix_cost,
-		countIf(s.incomplete > 0) AS incomplete_fixes
+		-- A fix with no recorded sessions yet has unknown spend, not $0.
+		countIf(s.sessions = 0 OR s.incomplete > 0) AS incomplete_fixes
 	FROM named AS n
 	LEFT JOIN spend AS s ON s.repository = n.fix_repository AND s.number = n.fix
 	GROUP BY repository, number
@@ -65,7 +66,8 @@ SELECT
 	s.sessions AS sessions, s.spent AS cost, s.writing_cost AS writing_cost, s.review_cost AS review_cost,
 	s.iterate_cost AS iterate_cost, s.other_cost AS other_cost,
 	f.fixes AS fixes, f.fix_cost AS fix_cost, s.spent + f.fix_cost AS total_cost,
-	(s.incomplete = 0)::Bool AS cost_complete, (f.incomplete_fixes = 0)::Bool AS fix_cost_complete,
+	-- A culprit known only through a fix has no recorded spend of its own, so its spend is a lower bound.
+	(s.sessions > 0 AND s.incomplete = 0)::Bool AS cost_complete, (f.incomplete_fixes = 0)::Bool AS fix_cost_complete,
 	(cost_complete AND fix_cost_complete)::Bool AS total_cost_complete
 FROM keys AS k
 LEFT JOIN spend AS s ON s.repository = k.repository AND s.number = k.number
@@ -336,6 +338,8 @@ SELECT 0::Int64 AS observed_ms, repository, milestone, quests AS open_quests, re
 	100 * burned_7d / nullIf(quests_7d_ago, 0) AS progress_pct
 FROM v_milestones
 ORDER BY observed_ms WITH FILL FROM stamp TO stamp + 1
+-- Pick the latest tree pushed by the refresh, as ui_burndown does.
+SETTINGS additional_table_filters = {'quest_trees': 'pushed_at <= now64(3)'}
 COMMENT 'Dashboard: current quests per milestone by state, with 7-day net progress';
 
 -- Current quests and epics.
@@ -349,6 +353,7 @@ SELECT 0::Int64 AS observed_ms, repository, milestone, path, kind, title, state,
 		encode_path(assumeNotNull(q.claim_url))), q.claim_url) AS claim_url
 FROM v_quests AS q
 ORDER BY observed_ms WITH FILL FROM stamp TO stamp + 1
+SETTINGS additional_table_filters = {'quest_trees': 'pushed_at <= now64(3)'}
 COMMENT 'Dashboard: current quests and epics';
 
 -- Current open PRs.
@@ -382,13 +387,24 @@ AS WITH toUnixTimestamp64Milli(now64(3)) AS stamp, by_round AS (
 	FROM finding_outcomes FINAL GROUP BY repository, number, harness, session, round
 ), rounds AS (
 	SELECT *, count() OVER (PARTITION BY harness, session) AS session_rounds FROM review_rounds FINAL
+),
+-- A reviewer's cost includes the sub-agents it spawned, recorded as their own sessions naming it as parent.
+reviewer_cost AS (
+	SELECT harness, root AS session, max(own) AS recorded, anyIf(size, own) AS size, sum(cost) AS cost,
+		min(cost_complete) AS cost_complete
+	FROM (
+		SELECT harness, session AS root, true AS own, size, cost, cost_complete FROM v_priced_sessions
+		UNION ALL SELECT harness, assumeNotNull(parent), false, size, cost, cost_complete FROM v_priced_sessions
+		WHERE notEmpty(parent)
+	)
+	GROUP BY harness, session
 )
 SELECT 0::Int64 AS observed_ms, r.repository AS repository, s.size AS size, r.harness AS harness, r.model AS model, r.effort AS effort,
 	r.seat AS seat, uniqExact(r.number) AS pr_count, sum(r.findings) AS finding_count, sum(o.fixed) AS fixed,
-	sum(o.refuted) AS refuted, sum(o.settled) AS settled, countIf(s.session = '' OR NOT s.cost_complete) AS incomplete_rounds,
+	sum(o.refuted) AS refuted, sum(o.settled) AS settled, countIf(NOT s.recorded OR NOT s.cost_complete) AS incomplete_rounds,
 	sum(s.cost / r.session_rounds) AS cost
 FROM rounds AS r LEFT JOIN by_round AS o USING (repository, number, harness, session, round)
-LEFT JOIN v_priced_sessions AS s ON s.harness = r.harness AND s.session = r.session
+LEFT JOIN reviewer_cost AS s ON s.harness = r.harness AND s.session = r.session
 GROUP BY repository, size, harness, model, effort, seat
 ORDER BY observed_ms WITH FILL FROM stamp TO stamp + 1
 COMMENT 'Dashboard: lifetime reviewer rounds, findings, outcomes, and cost per repository and seat';

@@ -183,7 +183,8 @@ export function dashboard(db: Connection, verify: (request: Request) => Promise<
 				failing: after.some((source) => source.failing === 1),
 			});
 		} catch (error) {
-			console.error(`Dashboard query ${id} failed`, error);
+			// A reader that navigated away aborted the query, which is no ClickHouse failure.
+			if (!c.req.raw.signal.aborted) console.error(`Dashboard query ${id} failed`, error);
 			return c.text("ClickHouse could not return this panel.", 502);
 		}
 	});

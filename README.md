@@ -3206,11 +3206,13 @@ $ quest query --schema --format markdown
 
 The curated views join and deduplicate the raw tables: `v_quests` (each
 repository's latest quest tree), `v_claims` (each quest's live claim),
-`v_milestones` and `v_burndown`, `v_open_prs`,
+`v_milestones` and `v_burndown`, `v_open_prs`, `v_landed` (PRs merged on
+GitHub or landed by the trusted merge queue),
 `v_pr_cost` (spend by role plus the spend of later `## Caused by` fixes),
 `v_model_cells` (cost, review rounds, first-round findings, and 7-day
 escaped-bug rate by size, role, model, and effort), `v_escaped_bugs`,
-`v_host_health`, `v_sessions`, and `v_session_pulls`. A query may read the raw
+`v_host_health`, `v_sessions`, `v_priced_sessions` (sessions with whether
+their price is complete), and `v_session_pulls`. A query may read the raw
 tables too, which read deduplicated as well. Queries run as a read-only
 ClickHouse user limited to 10 seconds, 1 GB of memory, and 100,000 result rows.
 

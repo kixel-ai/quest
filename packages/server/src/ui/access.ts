@@ -15,6 +15,8 @@ export function access(team: string, audience: string, fetchKeys?: typeof global
 				audience,
 				algorithms: ["RS256"],
 				requiredClaims: ["exp", "sub", "email"],
+				// Access stamps `nbf` with its own clock and redirects straight here, as oidc.ts allows for GitHub.
+				clockTolerance: 60,
 			});
 			return payload.type === "app" && typeof payload.email === "string" && payload.email.length > 0;
 		} catch (error) {
