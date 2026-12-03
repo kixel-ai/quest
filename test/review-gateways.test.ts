@@ -61,6 +61,8 @@ fakes.each([
 	expect(calls.map((call) => call.argv.slice(0, 2).join(" "))).toEqual(["exec review", "exec resume"]);
 	for (const call of calls) {
 		expect(call.argv).toContain("--ignore-user-config");
+		// An unreachable gateway fails the turn within the provider's retry budget instead of hanging the seat.
+		expect(call.argv).toContain("features.unbounded_connection_retries=false");
 		expect(call.argv.join(" ")).toContain(`-c openai_base_url=${JSON.stringify(url)}`);
 		expect(call.env[credential]).toBe("gateway-credential");
 	}

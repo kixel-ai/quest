@@ -1493,6 +1493,10 @@ export function codexFlags(context: Context): string[] {
 		// change under review could ask for them.
 		"-c",
 		"features.apps=false",
+		// Codex otherwise reconnects to an unreachable provider forever; the provider's own retry budget ends the
+		// turn with its connection error, which reports the seat as out.
+		"-c",
+		"features.unbounded_connection_retries=false",
 		...(context.tools === "" ? CODEX_NO_TOOLS : []),
 		"-m",
 		context.model,
