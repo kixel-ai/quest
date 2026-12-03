@@ -22,7 +22,7 @@
 // and private or internal repositories write nix-private.
 
 import type { AwsClient } from "aws4fetch";
-import { amzDate, client, discard, ENDPOINT, each } from "./b2";
+import { amzDate, answer, client, discard, ENDPOINT, each, errorCode } from "./b2";
 import { NAR, NARINFO, type NarInfo, narChecksum, parseNarInfo, signNarInfo, storedSignatures } from "./narinfo";
 import * as oidc from "./oidc";
 import { json } from "./response";
@@ -500,7 +500,11 @@ async function narinfo(env: Env, pusher: Pusher, body: Record<string, unknown>, 
 			});
 			await discard(res);
 			if (res.status !== 200 && res.status !== 404) {
-				throw new Error(`${BUCKET[cache]} answered ${res.status} to HEAD ${info.url}`);
+				// A HEAD answer carries no body, so a one-byte GET asks again for B2's reason and whether the object is there.
+				const again = await b2.fetch(objectUrl(cache, info.url), { headers: { Range: "bytes=0-0" } });
+				throw new Error(
+					`${BUCKET[cache]} answered ${res.status} to HEAD ${info.url}, then ${await answer(again)} to a ranged GET`,
+				);
 			}
 			// The checksum B2 verified on upload, which a copy keeps: the bytes are the ones the key names.
 			const whole =
@@ -534,8 +538,7 @@ async function narinfo(env: Env, pusher: Pusher, body: Record<string, unknown>, 
 					continue;
 				}
 				if (res.status !== 200) {
-					await discard(res);
-					throw new Error(`${BUCKET[other]} answered ${res.status} to GET ${info.hash}.narinfo`);
+					throw new Error(`${BUCKET[other]} answered ${await answer(res)} to GET ${info.hash}.narinfo`);
 				}
 				const stored = await res.text();
 				if (contents(stored) !== `${info.narHash} ${info.narSize}`) return info.storePath;
@@ -562,8 +565,9 @@ async function narinfo(env: Env, pusher: Pusher, body: Record<string, unknown>, 
 			headers: { "Content-Type": "text/x-nix-narinfo" },
 			body: await signNarInfo(info, secret, kept.get(info.hash)),
 		});
+		if (res.status !== 200)
+			throw new Error(`${BUCKET[cache]} answered ${await answer(res)} to PUT ${info.hash}.narinfo`);
 		await discard(res);
-		if (res.status !== 200) throw new Error(`${BUCKET[cache]} answered ${res.status} to PUT ${info.hash}.narinfo`);
 	});
 	return json({ written: infos.map((info) => info.storePath) });
 }
@@ -582,7 +586,10 @@ async function touch(b2: AwsClient, cache: Cache, key: string): Promise<boolean>
 	if (res.status === 404 && text.includes("<Code>NoSuchKey</Code>")) return false;
 	// S3 may report a failed copy in a 200's body.
 	if (res.status !== 200 || !text.includes("<CopyObjectResult")) {
-		throw new Error(`${BUCKET[cache]} answered ${res.status} to copying ${key} onto itself`);
+		const code = errorCode(text);
+		throw new Error(
+			`${BUCKET[cache]} answered ${res.status}${code ? ` (${code})` : ""} to copying ${key} onto itself`,
+		);
 	}
 	return true;
 }
@@ -612,14 +619,14 @@ async function refresh(env: Env, pusher: Pusher, body: Record<string, unknown>):
 			const held = (await touch(b2, "public-ci", url)) && (await touch(b2, "public-ci", key));
 			return [hash, held ? "refreshed" : "missing"] as const;
 		}
+		if (res.status !== 404) throw new Error(`nix-public-ci answered ${await answer(res)} to GET ${key}`);
 		await discard(res);
-		if (res.status !== 404) throw new Error(`nix-public-ci answered ${res.status} to GET ${key}`);
 		// A GET, as `serves` reads: no read key's HEAD is trusted to answer a miss with a 404.
 		const release = await reader(env, "public-release").fetch(objectUrl("public-release", key));
-		await discard(release);
 		if (release.status !== 200 && release.status !== 404) {
-			throw new Error(`nix-public-release answered ${release.status} to GET ${key}`);
+			throw new Error(`nix-public-release answered ${await answer(release)} to GET ${key}`);
 		}
+		await discard(release);
 		return [hash, release.status === 200 ? "release" : "missing"] as const;
 	});
 	const missing = outcomes.filter(([, outcome]) => outcome === "missing").map(([hash]) => hash);
@@ -688,9 +695,9 @@ async function serves(env: Env, cache: Cache, hash: string): Promise<"whole" | "
 	const key = `${hash}.narinfo`;
 	const res = await b2.fetch(objectUrl(cache, key));
 	if (res.status !== 200) {
+		if (res.status !== 404) throw new Error(`${BUCKET[cache]} answered ${await answer(res)} to GET ${key}`);
 		await discard(res);
-		if (res.status === 404) return "absent";
-		throw new Error(`${BUCKET[cache]} answered ${res.status} to GET ${key}`);
+		return "absent";
 	}
 	if (cache !== "public-ci") {
 		await discard(res);
@@ -698,8 +705,8 @@ async function serves(env: Env, cache: Cache, hash: string): Promise<"whole" | "
 	}
 	const { url } = parseNarInfo(await res.text());
 	const nar = await b2.fetch(objectUrl(cache, url));
-	await discard(nar);
 	if (nar.status !== 200 && nar.status !== 404)
-		throw new Error(`${BUCKET[cache]} answered ${nar.status} to GET ${url}`);
+		throw new Error(`${BUCKET[cache]} answered ${await answer(nar)} to GET ${url}`);
+	await discard(nar);
 	return nar.status === 200 ? "whole" : "narinfo";
 }
