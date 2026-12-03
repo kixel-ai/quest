@@ -30,7 +30,6 @@ Decided 2026-12-03 (maintainer, /quest-run): ✅ Fold ordinary incident updates 
 
 ## Related
 
-- [Breakage corrections](/quest/m0/insight/breakage-corrections.md) - removal and correction also apply to same-repository rows.
 - [GitHub webhooks](/quest/m0/visibility/webhooks.md) - the writer is on main. Deployment and delivery cutover are tracked here.
 - [Finder](/quest/m0/insight/finder.md) - owns queue validation using the core parser.
 - [Unindexed culprits](/quest/m0/insight/unindexed-culprits.md) - owns missing PR metadata after a repository is admitted.

@@ -3225,6 +3225,31 @@ Server administrators run `quest sync-tree <owner/repo>` on the visibility serve
 webhook cutover. It reads the server's GitHub App and ClickHouse environment to seed the default branch's quest
 tree, open PRs, and upstream claim refs that did not land.
 
+### Correcting indexed breakages
+
+On the visibility server, run `bun --cwd packages/server run breakage-override decision.json`
+with the server's ClickHouse credentials after its schema is current. Find the
+original breakage and its GitHub repository IDs in `v_reported_breakages`.
+The IDs come from the historical import or signed GitHub deliveries. An ID of
+zero indicates missing identity evidence. A target with an incident needs the
+incident and its owning repository ID.
+
+```json
+{
+  "target": { "repository": 123, "incident": "deploy-42" },
+  "replacement": { "repository": 456, "culprit": 12, "found": "canary" },
+  "reason": "The deployment included both repositories"
+}
+```
+
+Set `replacement` to `null` to remove the attribution. For a target without an
+incident, use `{"repository":123,"culprit":7,"fix":{"repository":456,"number":8}}`.
+A replacement can change `repository`, `incident`, `culprit`, `fix`, `found`,
+`reviewer`, or `severity`. The command keeps the original observation time and
+retains the original evidence in `breakage_reports`. Keep the decision file to
+retry it verbatim. Read `v_breakages`, `v_pr_cost`, `v_model_cells`, or
+`v_escaped_bugs` for the resulting attribution.
+
 ### Typed messages
 
 `quest messages` prints the messages a person typed to agents on this host

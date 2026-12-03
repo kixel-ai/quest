@@ -4,7 +4,8 @@
 	"type": "module",
 	"scripts": {
 		"start": "bun src/main.ts",
-		"backfill": "bun src/backfill.ts"
+		"backfill": "bun src/backfill.ts",
+		"breakage-override": "bun src/breakage-override.ts"
 	},
 	"dependencies": {
 		"@kixel-ai/quest-core": "workspace:*",

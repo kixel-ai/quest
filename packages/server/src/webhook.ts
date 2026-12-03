@@ -43,7 +43,11 @@ export function pullRow(repository: string, pull: ObjectValue) {
 }
 
 async function pullEvent(db: Connection, payload: ObjectValue, event: string, delivery: string) {
-	const repository = string(object(payload.repository).full_name).toLowerCase();
+	const repo = object(payload.repository);
+	const repository = string(repo.full_name).toLowerCase();
+	const repositoryId = repo.id ?? 0;
+	if (typeof repositoryId !== "number" || !Number.isSafeInteger(repositoryId) || repositoryId < 0)
+		throw new Error("invalid GitHub repository ID");
 	const row = pullRow(repository, object(payload.pull_request));
 	const review = event === "pull_request_review" ? object(payload.review) : null;
 	await insert(db, "pull_events", [
@@ -60,6 +64,10 @@ async function pullEvent(db: Connection, payload: ObjectValue, event: string, de
 		},
 	]);
 	await insert(db, "pulls", [row]);
+	if (repositoryId !== 0)
+		await insert(db, "breakage_repository_names", [
+			{ repository, repository_id: repositoryId, at: review?.submitted_at ?? row.updated_at },
+		]);
 	if (event !== "pull_request" || payload.action !== "closed" || row.state !== "merged") return;
 	const seen = new Set<string>();
 	const lines = causedBy(row.body).filter((line) => {
@@ -76,9 +84,11 @@ async function pullEvent(db: Connection, payload: ObjectValue, event: string, de
 		"breakage_reports",
 		lines.map((line) => ({
 			repository: line.repository,
+			repository_id: line.repository === repository ? repositoryId : 0,
 			incident: line.incident ?? "",
 			sender: 0,
 			fix_repository: repository,
+			fix_repository_id: repositoryId,
 			fix: row.number,
 			culprit: line.culprit,
 			found: line.found,
@@ -87,6 +97,7 @@ async function pullEvent(db: Connection, payload: ObjectValue, event: string, de
 			replaces_repository: line.replaces?.repository ?? null,
 			replaces: line.replaces?.number ?? null,
 			at: row.opened_at,
+			identity_at: row.merged_at,
 		})),
 	);
 }

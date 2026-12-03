@@ -1,7 +1,9 @@
 import { createHash, createHmac } from "node:crypto";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
 import { type Connection, exec, insert, rows } from "../src/clickhouse";
-import { DATABASE, migrate } from "../src/migrate";
+import { DATABASE, migrate, migrations, statements } from "../src/migrate";
 import { type Entry, type Source, backfill, clickhouseSink } from "../src/backfill";
 import { redeliver } from "../src/redelivery";
 import { refEvents } from "../src/refs";
@@ -9,7 +11,7 @@ import { writeTree } from "../src/tree";
 import { routes } from "../src/main";
 import { ingestTokens } from "../src/auth";
 import { startClickHouse, type TestServer } from "./clickhouse";
-import { sha } from "./seed";
+import { pull, session, sha } from "./seed";
 
 let server: TestServer;
 let worker: ReturnType<typeof Bun.serve>;
@@ -154,6 +156,7 @@ const event = (pr: object, action: string, review?: object) =>
 			sender: { login: "actor" },
 		}),
 	);
+
 test("PR and review deliveries deduplicate, older payloads lose and a merged cross-repository fix records both repositories", async () => {
 	const merged = {
 		...fix,
@@ -698,4 +701,220 @@ test("recovery groups all pages by GUID and retries only outstanding failures", 
 		"GET page2",
 		"POST /app/hook/deliveries/4/attempts",
 	]);
+});
+
+test("breakage decisions survive replay and name reuse and feed the escape and cost views", async () => {
+	await exec(db, "TRUNCATE ALL TABLES FROM quest");
+	const reader = { ...db, user: "quest_ro", password: "reader" };
+	const removed = "edits/remove";
+	const renamed = "edits/renamed";
+	const bad = "edits/wrong";
+	const good = "edits/right";
+	const keeper = "edits/keep";
+	const fixes = "edits/fixes";
+	const ids = { removed: 1701, reused: 1702, bad: 1703, good: 1704, keeper: 1705, fixes: 1706 };
+	const at = "2026-01-04T00:00:00.000Z";
+	const landed = "2026-01-05T00:00:00.000Z";
+	const evidence = Date.parse("2026-01-02T00:00:00Z");
+	const culprit = (number: number) => ({ number, merged: null, tier: null, size: null, writers: [], reviewers: [] });
+	const report = (repository: string) => ({
+		repository,
+		culprit: culprit(1),
+		fix: 9,
+		incident: null,
+		found: "check",
+		at,
+	});
+	const archive = new Map<string, Entry>();
+	const posted = (repositories: Record<string, number>, time: number, breakages: object[] = []) =>
+		archive.set(`log/posts/${time}.json`, {
+			kind: "records",
+			at: time,
+			context: { sender: 0, repositories },
+			body: JSON.stringify({ records: [], breakages }),
+		});
+	const source: Source = {
+		async *keys(prefix) {
+			yield* [...archive.keys()].filter((key) => key.startsWith(prefix)).sort();
+		},
+		read: async (key) => JSON.stringify(archive.get(key)),
+	};
+	const replay = async () => {
+		const sink = clickhouseSink(db);
+		await backfill(source, sink);
+		await sink.flush();
+	};
+	posted(
+		{ [removed]: ids.removed, [bad]: ids.bad, [good]: ids.good, [keeper]: ids.keeper, [fixes]: ids.fixes },
+		evidence,
+	);
+	posted({ [removed]: ids.removed }, Date.parse(landed), [report(removed)]);
+	await replay();
+	const merged = (repository: string, id: number, lines: string) =>
+		Buffer.from(
+			JSON.stringify({
+				action: "closed",
+				pull_request: {
+					...fix,
+					state: "closed",
+					body: `## Caused by\n${lines}`,
+					created_at: at,
+					updated_at: landed,
+					merged_at: landed,
+					closed_at: landed,
+				},
+				repository: { id, full_name: repository },
+				sender: { login: "actor" },
+			}),
+		);
+	const sameRepo = merged(removed, ids.removed, `- ${removed}#1 - misattributed (found by check)`);
+	const crossRepo = merged(
+		fixes,
+		ids.fixes,
+		`- ${bad}#2 - wrong (found by check; incident first)\n- ${good}#3 - keep (found by check; incident corrected)\n- ${keeper}#4 - keep (found by check)`,
+	);
+	const sendFixes = async (delivery: string) => {
+		expect((await deliver("pull_request", sameRepo, `same-${delivery}`)).status).toBe(204);
+		expect((await deliver("pull_request", crossRepo, `cross-${delivery}`)).status).toBe(204);
+	};
+	await sendFixes("first");
+	await insert(
+		db,
+		"pulls",
+		[
+			[removed, 1],
+			[bad, 2],
+			[good, 3],
+			[keeper, 4],
+		].map(([repository, number]) => pull({ repository, number, state: "merged", merged_at: old, updated_at: old })),
+	);
+	await insert(db, "sessions", [
+		session({ repository: fixes, session: "edits-fix", pulls: [9], cost: 12 }),
+		...[removed, bad, good, keeper].map((repository, i) =>
+			session({ repository, session: `edits-${i}`, pulls: [i + 1], model: `override-${i}` }),
+		),
+	]);
+	const effective = () =>
+		rows(
+			reader,
+			`SELECT culprit_repository, culprit, incident, fix_repository FROM v_escaped_bugs
+		WHERE startsWith(culprit_repository, 'edits/') ORDER BY culprit_repository`,
+		);
+	const costs = () =>
+		rows(
+			reader,
+			`SELECT repository, number, fix_cost FROM v_pr_cost
+		WHERE startsWith(repository, 'edits/') AND fix_cost > 0 ORDER BY repository`,
+		);
+	const escapes = async () =>
+		(
+			await rows<{ model: string; escaped_7d: string }>(
+				reader,
+				`SELECT model, escaped_7d FROM v_model_cells
+		WHERE startsWith(model, 'override-') ORDER BY model`,
+			)
+		).map((row) => Number(row.escaped_7d));
+	expect(await effective()).toHaveLength(4);
+	expect(await costs()).toEqual([
+		{ repository: keeper, number: 4, fix_cost: 4 },
+		{ repository: good, number: 3, fix_cost: 4 },
+		{ repository: bad, number: 2, fix_cost: 4 },
+	]);
+	expect(await escapes()).toEqual([1, 1, 1, 1]);
+
+	mkdirSync(".tmp", { recursive: true });
+	const scratch = mkdtempSync(join(process.cwd(), ".tmp", "overrides-"));
+	try {
+		const run = async (name: string, decision: object) => {
+			const file = join(scratch, `${name}.json`);
+			writeFileSync(file, JSON.stringify(decision));
+			const child = Bun.spawn([process.execPath, "run", "breakage-override", file], {
+				cwd: join(import.meta.dir, ".."),
+				env: {
+					...process.env,
+					CLICKHOUSE_URL: db.url,
+					CLICKHOUSE_USER: db.user,
+					CLICKHOUSE_PASSWORD: db.password,
+				},
+				stdout: "ignore",
+				stderr: "pipe",
+			});
+			const [code, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
+			expect(code, stderr).toBe(0);
+		};
+		const removal = {
+			target: { repository: ids.removed, culprit: 1, fix: { repository: ids.removed, number: 9 } },
+			replacement: null,
+		};
+		const correction = {
+			target: { repository: ids.bad, incident: "first" },
+			replacement: { repository: ids.good, culprit: 3, incident: "corrected" },
+		};
+		await run("remove", removal);
+		const initial = {
+			...correction,
+			replacement: {
+				...correction.replacement,
+				incident: "intermediate",
+				fix: { repository: ids.keeper, number: 88 },
+			},
+		};
+		await run("initial-correction", initial);
+		expect(await effective()).toContainEqual({
+			culprit_repository: good,
+			culprit: 3,
+			incident: "intermediate",
+			fix_repository: keeper,
+		});
+		await run("correct", correction);
+		await run("remove", removal);
+		await run("initial-correction", initial);
+		await run("correct", correction);
+	} finally {
+		rmSync(scratch, { recursive: true, force: true });
+	}
+	const expected = [
+		{ culprit_repository: keeper, culprit: 4, incident: null, fix_repository: fixes },
+		{ culprit_repository: good, culprit: 3, incident: "corrected", fix_repository: fixes },
+	];
+	expect(await effective()).toEqual(expected);
+	expect(await costs()).toEqual([
+		{ repository: keeper, number: 4, fix_cost: 6 },
+		{ repository: good, number: 3, fix_cost: 6 },
+	]);
+	expect(await escapes()).toEqual([0, 0, 1, 1]);
+	const upload = (breakage: object) =>
+		fetch(new URL("/ingest/records", api.url), {
+			method: "POST",
+			headers: { authorization: "Bearer worker", "content-type": "application/json" },
+			body: JSON.stringify({ records: [], breakages: [breakage] }),
+		});
+	expect((await upload({ ...report(removed), removed: false })).status).toBe(400);
+	expect((await upload(report(removed))).status).toBe(200);
+	expect(await effective()).toEqual(expected);
+	await expect(exec(reader, "INSERT INTO breakage_overrides (request, removed) VALUES ('no', true)")).rejects.toThrow(
+		/READONLY|ACCESS_DENIED/,
+	);
+
+	posted({ [renamed]: ids.removed }, evidence + 10 * 86400000);
+	posted({ [removed]: ids.reused }, evidence + 11 * 86400000, [report(removed)]);
+	await replay();
+	await sendFixes("redelivery");
+	await replay();
+	const migration = migrations().find(({ name }) => name === "breakage_overrides")!;
+	for (const statement of statements(migration.sql)) await exec(db, statement);
+	expect(await effective()).toEqual([
+		...expected.slice(0, 1),
+		{ culprit_repository: removed, culprit: 1, incident: null, fix_repository: removed },
+		...expected.slice(1),
+	]);
+	expect(
+		await rows(db, "SELECT count() AS edits FROM breakage_overrides WHERE source.1 BETWEEN 1701 AND 1706"),
+	).toEqual([{ edits: 3 }]);
+	expect(
+		await rows(
+			db,
+			"SELECT repository, culprit, fix_repository FROM breakage_reports FINAL WHERE repository = 'edits/wrong'",
+		),
+	).toEqual([{ repository: bad, culprit: 2, fix_repository: fixes }]);
 });

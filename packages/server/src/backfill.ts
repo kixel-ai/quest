@@ -10,7 +10,7 @@
 // repository's log is replayed whole, in order, so a PR reopened since leaves no row, and a run GitHub later lost is
 // deleted from an earlier import. Every row's `ingested_at` is its entry's version, in log order (see `clock`), moved
 // back a century (`HISTORY`), so re-running the import replaces each row with itself and every live post outranks it.
-// Breakage reports, keyed across the whole posts log, take the pass's own time instead, so each pass replaces the last's.
+// Breakage reports use the pass's own time before subtracting HISTORY, so each pass replaces the last's.
 //
 // Retired entries stay behind: negative-ID repository logs, `hosted-closed-pull` reads, and what no ClickHouse table
 // holds (quest trees, a closed PR's review threads and scores, and the D1 tables a session record already carries).
@@ -203,12 +203,16 @@ const stamped = (at: number, mapped: rows.Rows): rows.Rows =>
 		]),
 	);
 
-/** Repository names by GitHub ID, as entries' contexts name them, each the latest, since a repository may move. */
-type Names = Map<number, { name: string; at: number }>;
+/** Repository names evidenced by the archive, keeping the latest name per ID and each name's ownership history. */
+class Names extends Map<number, { name: string; at: number }> {
+	readonly evidence = new Map<string, { repository: string; repository_id: number; at: string }>();
+}
 
 const learn = (names: Names, id: number, name: string, at: number) => {
+	name = name.toLowerCase();
 	const had = names.get(id);
-	if (had === undefined || had.at <= at) names.set(id, { name: name.toLowerCase(), at });
+	if (had === undefined || had.at <= at) names.set(id, { name, at });
+	names.evidence.set(JSON.stringify([id, name, at]), { repository: name, repository_id: id, at: iso(at) });
 };
 
 /**
@@ -251,9 +255,9 @@ const INDEX_SENDER = 0;
  * repository by ID alone, which a later post may be the first to name.
  */
 class Reports {
-	#queued: (() => [BreakageRecord, number])[] = [];
+	#queued: (() => [BreakageRecord, number, number?])[] = [];
 
-	queue(next: () => [BreakageRecord, number]) {
+	queue(next: () => [BreakageRecord, number, number?]) {
 		this.#queued.push(next);
 	}
 
@@ -264,7 +268,12 @@ class Reports {
 	rows(version: number): Record<string, unknown>[] {
 		const kept = new Map<string, Record<string, unknown>>();
 		for (const next of this.#queued) {
-			const row = rows.breakage(...next());
+			const [breakage, sender, repositoryId = 0] = next();
+			const row: Record<string, unknown> = {
+				...rows.breakage(breakage, sender),
+				repository_id: repositoryId,
+				fix_repository_id: breakage.fix === null ? 0 : repositoryId,
+			};
 			const at = Date.parse(row.at as string);
 			const key = JSON.stringify([
 				row.repository,
@@ -274,6 +283,7 @@ class Reports {
 				row.fix,
 				row.culprit,
 				at,
+				repositoryId,
 			]);
 			kept.delete(key);
 			kept.set(key, row);
@@ -305,10 +315,6 @@ function postRows(entry: Entry, names: Names, skipped: Record<string, number>, r
 	const context = (entry.context ?? {}) as PostContext;
 	// A breakage merges by its repository's GitHub ID, under the latest name, as the Worker keyed it, so a repository
 	// renamed between two reports of one incident keeps one row.
-	const current = (b: BreakageRecord): BreakageRecord => {
-		const id = context.repositories?.[b.repository];
-		return id === undefined ? b : { ...b, repository: named(names, id) };
-	};
 	// The Worker names a sender by GitHub user ID alone; its login is not kept with the post.
 	const sender: Sender = { person: "", githubId: context.sender ?? null, host: context.host ?? BACKFILL_HOST };
 	const body = () => JSON.parse(entry.body as string) as Record<string, unknown>;
@@ -319,7 +325,14 @@ function postRows(entry: Entry, names: Names, skipped: Record<string, number>, r
 				...value,
 				records: (value.records as Record<string, unknown>[]).map(upgradeRecord),
 			});
-			for (const b of upload.breakages) reports.queue(() => [current(b), context.sender ?? INDEX_SENDER]);
+			for (const b of upload.breakages) {
+				const id = context.repositories?.[b.repository];
+				reports.queue(() => [
+					id === undefined ? b : { ...b, repository: named(names, id) },
+					context.sender ?? INDEX_SENDER,
+					id,
+				]);
+			}
 			return rows.records({ records: upload.records, breakages: [] }, sender);
 		}
 		case "reviews":
@@ -349,7 +362,11 @@ function postRows(entry: Entry, names: Names, skipped: Record<string, number>, r
 			}
 			if (table === "breakages") {
 				for (const r of list)
-					reports.queue(() => [parseBreakage(seededBreakage(r, names)), r.sender as number]);
+					reports.queue(() => [
+						parseBreakage(seededBreakage(r, names)),
+						r.sender as number,
+						r.repository_id as number,
+					]);
 				return {};
 			}
 			if (COVERED.has(table)) {
@@ -927,7 +944,7 @@ async function writeRepository(sink: Sink, report: Report, state: Replayed, repo
 /** Import every log under `log/` from `source` into `sink`. */
 export async function backfill(source: Source, sink: Sink, now = Date.now()): Promise<Report> {
 	const report: Report = { rows: {}, skipped: {}, removed: {} };
-	const names: Names = new Map();
+	const names = new Names();
 	const reports = new Reports();
 	const post = async (key: string, entry: Entry, version: number) => {
 		try {
@@ -991,6 +1008,7 @@ export async function backfill(source: Source, sink: Sink, now = Date.now()): Pr
 	if (version + imported.length - HISTORY >= Date.UTC(2000, 0, 1))
 		throw new Error("imported breakages have run into the live range");
 	await write(sink, report, { breakage_reports: imported });
+	await write(sink, report, { breakage_repository_names: [...names.evidence.values()] });
 	bump(report.removed, "breakage_reports");
 	await sink.remove(
 		"breakage_reports",
