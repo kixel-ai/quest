@@ -1,27 +1,11 @@
-# [XS] Drop unproduced decision fields
+# [XS] Verify decision keys in production
 
 ## Goal
 
-`DecisionRecord` drops what nothing produces: `outcome` with `DECISION_OUTCOMES`, and `disputes`, `DisputeOutcome`, `DISPUTE_RULERS`, and the `review-dispute` category, so `quest` stops sending them and `POST /ingest/decisions` refuses them on new posts, while the one-time R2 backfill strips those legacy fields from earlier posts before parsing.
+Production `POST /ingest/decisions` stores an asked and an unasked decision of one session and index separately, with `quest` sending no `outcome`, `disputes`, or `review-dispute` and the endpoint refusing them. The strict format, the R2 backfill's refusal of legacy values, and `0011_drop_decision_disputes.sql` have landed; only the check against production remains.
 
 Non-goals: sending unasked decisions ([unasked decision telemetry](/quest/m0/telemetry/unasked-decisions.md)); reading dispute rulings ([dispute ruling telemetry](/quest/m0/telemetry/dispute-rulings.md)).
 
-## Plan
-
-Decided 2026-11-30 (maintainer, /quest-run on [#1061](https://github.com/kixel-ai/quest/pull/1061#issuecomment-7269933238)):
-
-- ✅ Add `surfaced` to the decision key, expand then contract (rejected: one index sequence shared by asked and unasked decisions; keying by PR and entry).
-- ✅ Drop the `reworked` outcome: no signal ties a later round to one decision's work, and a merge pick whose typed answer sends the PR back to `/quest-iterate` already counts as an override (rejected: keeping it as a quest). With a revert read at report time from the fixes naming the decision's PR under `## Caused by`, `outcome` has no producer.
-- ✅ Derive dispute rulings from the `/reviews` posts, dropping the schema's dispute fields (rejected: a `review-dispute` decision per ruling).
-
-The expand step landed in `#1088`: `decisionKey` keys by `surfaced` and the parser takes a post with or without `outcome` and `disputes`. Amended 2026-12-01 in the [visibility epic](/quest/m0/visibility/README.md): drop the retired D1 table/column migration in `packages/web/src/decision-records.ts` (ClickHouse `decisions` never creates `outcome` or `decision_record_disputes`, and [retire-cf-worker.md](/quest/m0/visibility/retire-cf-worker.md) removes D1).
-
-Decided 2026-11-30 (maintainer, /quest-run): ✅ keep this quest as the XS contract step (rejected: leaving the unused fields in place).
-
-- **Contract:** apply the strict format to `POST /ingest/decisions`. Keep the legacy Worker replay decoding until retirement, since it still reads historical posts through `parseDecisions`. Reuse the [R2 backfill](/quest/m0/visibility/r2-backfill.md) normalization for historical `outcome: null` and `disputes: []`. [Retrospective](https://github.com/kixel-ai/quest/issues/1238)
-
-Tests: new ingest refuses a post with the dropped fields, and both the legacy Worker replay and R2 backfill still read historical posts carrying them.
-
 ## Waiting
 
-- ClickHouse ingest rollout: verify against `POST /ingest/decisions` (with `QUEST_INGEST_TOKEN`) in [push-first ingest](https://github.com/kixel-ai/quest/pull/1258) that an asked and an unasked decision of one session and index are stored separately without collision.
+- ClickHouse ingest rollout: once kixel.quest serves `/ingest/*` from ClickHouse (it is still the legacy Worker and answers 403), post an asked and an unasked decision of one session and index to `POST /ingest/decisions` with `QUEST_INGEST_TOKEN` and check that both rows are stored apart, then delete this quest. See [push-first ingest](https://github.com/kixel-ai/quest/pull/1258).

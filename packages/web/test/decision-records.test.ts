@@ -6,11 +6,11 @@ import {
 	SELF,
 	waitOnExecutionContext,
 } from "cloudflare:test";
-import type { DecisionRecord } from "@kixel-ai/quest-core/core";
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import * as auth from "../src/auth";
 import * as fanout from "../src/fanout";
 import worker from "../src/index";
+import type { LegacyDecision as DecisionRecord } from "../src/legacy-decisions";
 import * as raw from "../src/raw";
 import * as records from "../src/records";
 import { Browser, ORIGIN } from "./browser";

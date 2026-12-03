@@ -12,7 +12,6 @@ export const DECISION_CATEGORIES = [
 	"architecture",
 	"public-api",
 	"scope",
-	"review-dispute",
 	"review-accept",
 	"follow-up",
 	"merge-pick",
@@ -23,14 +22,6 @@ export type DecisionCategory = (typeof DECISION_CATEGORIES)[number];
 /** How the maintainer answered a surfaced decision: agreed with the recommendation, picked another option, or typed their own. */
 export const DECISION_ANSWERS = ["agreed", "other-option", "override"] as const;
 export type DecisionAnswer = (typeof DECISION_ANSWERS)[number];
-
-/** What became of a decision's work afterwards. Nothing produces it; a store still reads it from older posts. */
-export const DECISION_OUTCOMES = ["reworked", "reverted"] as const;
-export type DecisionOutcome = (typeof DECISION_OUTCOMES)[number];
-
-/** The ruling that closed a dispute: a higher level's seat or the maintainer. Nothing posts one; see `DecisionRecord.disputes`. */
-export const DISPUTE_RULERS = ["level", "maintainer"] as const;
-export type DisputeRuler = (typeof DISPUTE_RULERS)[number];
 
 /** Who proposed a decision, and under which experiment arm and cohort it ran, null where none applied. */
 export interface DecisionActor extends Seat {
@@ -47,18 +38,6 @@ export interface MaintainerLoad {
 	waiting: number;
 	/** Milliseconds from asking to the answer; null for a decision nobody was asked. */
 	answerMs: number | null;
-}
-
-/** Whom a refuted finding's ruling sided with, attributed to the reviewer's seat and the writer's. */
-export interface DisputeOutcome {
-	/** The disputed finding's round as `harness:session:round`. */
-	roundId: string;
-	/** The finding's place in that round, from 1. */
-	finding: number;
-	reviewer: Seat;
-	writer: Seat;
-	ruledBy: DisputeRuler;
-	sidedWith: "writer" | "reviewer";
 }
 
 /**
@@ -85,11 +64,7 @@ export interface DecisionRecord {
 	picked: string | null;
 	/** Null for a decision nobody was asked or has not answered yet. */
 	answer: DecisionAnswer | null;
-	/** Absent from a post once its sender stops sending it; nothing sets it but null. */
-	outcome?: DecisionOutcome | null;
 	load: MaintainerLoad;
-	/** The rulings on each refuted finding, exactly for a `review-dispute` decision; absent as `outcome` is, and never sent. */
-	disputes?: DisputeOutcome[];
 	/** The rules the actor ran under, as its sender names them. */
 	rulesVersion: string;
 }
@@ -99,7 +74,7 @@ export interface DecisionUpload {
 	decisions: DecisionRecord[];
 }
 
-const { fail, isObject, text, maybe, count, flag, instant, oneOf, exact, pull, repository, ordinal, roundId } =
+const { fail, isObject, text, maybe, count, flag, instant, oneOf, exact, pull, repository, ordinal } =
 	parser("decision post");
 
 const seat = (value: unknown, what: string): Seat => {
@@ -138,19 +113,6 @@ function load(value: unknown): MaintainerLoad {
 	};
 }
 
-function dispute(value: unknown): DisputeOutcome {
-	if (!isObject(value)) return fail("a dispute");
-	exact(value, ["roundId", "finding", "reviewer", "writer", "ruledBy", "sidedWith"], "a dispute");
-	return {
-		roundId: roundId(value.roundId, "a dispute's round"),
-		finding: ordinal(value.finding, "a dispute's finding"),
-		reviewer: seat(value.reviewer, "a dispute's reviewer"),
-		writer: seat(value.writer, "a dispute's writer"),
-		ruledBy: oneOf(value.ruledBy, DISPUTE_RULERS, "a dispute's ruling"),
-		sidedWith: oneOf(value.sidedWith, ["writer", "reviewer"] as const, "a dispute's side"),
-	};
-}
-
 function decisionRecord(value: unknown): DecisionRecord {
 	if (!isObject(value)) return fail("a decision");
 	exact(
@@ -168,9 +130,7 @@ function decisionRecord(value: unknown): DecisionRecord {
 			"recommended",
 			"picked",
 			"answer",
-			"outcome",
 			"load",
-			"disputes",
 			"rulesVersion",
 		],
 		"a decision",
@@ -191,13 +151,6 @@ function decisionRecord(value: unknown): DecisionRecord {
 		load: load(value.load),
 		rulesVersion: text(value.rulesVersion, "a decision's rules version"),
 	};
-	if (value.outcome !== undefined)
-		record.outcome =
-			value.outcome === null ? null : oneOf(value.outcome, DECISION_OUTCOMES, "a decision's outcome");
-	if (value.disputes !== undefined) {
-		if (!Array.isArray(value.disputes)) return fail("a decision's disputes");
-		record.disputes = value.disputes.map(dispute);
-	}
 	if (
 		!record.surfaced &&
 		(record.recommended !== null ||
@@ -206,8 +159,6 @@ function decisionRecord(value: unknown): DecisionRecord {
 			record.load.answerMs !== null)
 	)
 		fail("an unasked decision has an answer");
-	if ((record.category === "review-dispute") !== (record.disputes ?? []).length > 0)
-		fail("a decision holds disputes exactly when its category is review-dispute");
 	return record;
 }
 

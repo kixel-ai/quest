@@ -360,9 +360,15 @@ test("decisions, quota, heartbeats, and queue events land", async () => {
 		rulesVersion: "v1",
 	};
 	expect(await postTwice(INGEST.decisions.path, { decisions: [decision] })).toEqual({ rows: { decisions: 1 } });
-	expect(await select("SELECT harness, ordinal, answer, prompts, answer_ms, disputes FROM decisions FINAL")).toEqual([
-		{ harness: "claude", ordinal: 1, answer: "agreed", prompts: 2, answer_ms: 5000, disputes: "[]" },
+	expect(await select("SELECT harness, ordinal, answer, prompts, answer_ms FROM decisions FINAL")).toEqual([
+		{ harness: "claude", ordinal: 1, answer: "agreed", prompts: 2, answer_ms: 5000 },
 	]);
+	// The fields no sender fills any longer are refused, not ignored.
+	for (const legacy of [{ outcome: null }, { disputes: [] }])
+		expect((await post(INGEST.decisions.path, { decisions: [{ ...decision, ...legacy }] })).status).toBe(400);
+	expect(
+		(await post(INGEST.decisions.path, { decisions: [{ ...decision, category: "review-dispute" }] })).status,
+	).toBe(400);
 
 	const at = NOW / 1000 - 60;
 	const quota = {

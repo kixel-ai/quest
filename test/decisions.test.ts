@@ -183,7 +183,7 @@ describe("askedDecisions", () => {
 			arm: "A",
 			cohort: "advisor-2026-11",
 		};
-		const base = { repository: "acme/proj", number: 7, session: "s1", outcome: null, disputes: [], surfaced: true };
+		const base = { repository: "acme/proj", number: 7, session: "s1", surfaced: true };
 		expect(found).toEqual([
 			{
 				...base,
@@ -474,9 +474,7 @@ test("decisionRows groups by rules, category, and asker, counting answers, PRs, 
 		recommended: "a",
 		picked: "a",
 		answer: "agreed",
-		outcome: null,
 		load: { prompts: index, waiting: 0, answerMs: 1_000 * index },
-		disputes: [],
 		rulesVersion: "v1",
 		...extra,
 	});

@@ -232,7 +232,8 @@ const upgradeRecord = (record: Record<string, unknown>) =>
 function upgradeDecision(decision: Record<string, unknown>): Record<string, unknown> {
 	const { outcome, disputes, ...rest } = decision;
 	if (outcome !== undefined && outcome !== null) throw new Error("a decision carries a legacy outcome");
-	if (disputes !== undefined && !(Array.isArray(disputes) && disputes.length === 0)) return { ...rest, disputes };
+	if (disputes !== undefined && !(Array.isArray(disputes) && disputes.length === 0))
+		throw new Error("a decision carries legacy disputes");
 	return rest;
 }
 

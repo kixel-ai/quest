@@ -54,7 +54,7 @@ test("migration files are numbered from 1 without gaps and split into statements
 	for (const file of readdirSync(join(import.meta.dir, "..", "migrations"))) {
 		const sql = readFileSync(join(import.meta.dir, "..", "migrations", file), "utf8");
 		for (const statement of statements(sql))
-			expect(statement).toMatch(/\b(IF NOT EXISTS|OR REPLACE|GRANT|ALTER USER)\b/);
+			expect(statement).toMatch(/\b(IF NOT EXISTS|IF EXISTS|OR REPLACE|GRANT|ALTER USER)\b/);
 	}
 });
 
