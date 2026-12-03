@@ -41,11 +41,7 @@ Tests: with seeded PRs, a fix opened on day 6 and still open counts as a 7-day e
 
 Amended 2026-12-01 (maintainer, `/quest-plan`, see [visibility epic](/quest/m0/visibility/README.md)): build `/routing` directly in the thin ClickHouse visibility web app (`packages/server`, client charting library over `v_model_cells` and `v_pr_cost`) rather than server-side SVG in the retired Cloudflare Worker.
 
-## Waiting
-
-- Maintainer: How should the view verify an unmerged fix author can push to its repository? [Issue 1238](https://github.com/kixel-ai/quest/issues/1238)
-  - Read repository permission outside webhook processing (Recommended) - record the verified result for attribution while keeping the payload-only webhook path; unknown permission must not qualify an open fix.
-  - Count only merged fixes - avoids permission reads but changes when a writer’s open fix counts as an escape.
+For eligible unmerged fixes, resolve push access with the existing forge permission check outside webhook processing. Test that a missing or unknown permission cannot qualify an unmerged fix. Keep the ClickHouse merged-fix series as the confirmed count. [Retrospective](https://github.com/kixel-ai/quest/issues/1238)
 
 ## Required
 

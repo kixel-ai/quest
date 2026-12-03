@@ -16,9 +16,8 @@ Decided in the [epic](/quest/m0/telemetry/README.md): ✅ `Implementer:` lines b
 
 Tests: an iterate routes to the writer Kixel Quest reports; a review run in the turn that pushed the head, before the session's record is sent, avoids models weaker than that session's and keeps its model eligible; an armed PR's iterate after a resize keeps its cohort; no skill writes an `Implementer:` line.
 
+Verify the same-turn case when the latest pair is complete but the priced most-spend pair lacks effort. Review needs the latest pair without the `Implementer:` spend validation. If the [sibling attribution draft](https://github.com/kixel-ai/quest/pull/1306) lands first, keep both cases in the same reader and test. [Retrospective](https://github.com/kixel-ai/quest/issues/1238)
+
 ## Waiting
 
 - ClickHouse ingest rollout: [the ingest server](https://github.com/kixel-ai/quest/pull/1258) writes session records into `sessions`, whose `v_session_pulls` view gives per-PR writer attribution (model, effort, arm, cohort) through `quest query` so `packages/cli` reads writers from `kixel.quest` without `/forge`.
-- Maintainer: Should same-turn review routing require priced most-spend metadata to read the latest writer? [Issue 1238](https://github.com/kixel-ai/quest/issues/1238)
-  - Read the latest model and effort independently (Recommended) - a complete latest turn remains usable when the most-spend pair lacks effort.
-  - Keep the shared `sessionWriter` validation - reuses one path but discards valid review-routing evidence.

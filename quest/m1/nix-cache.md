@@ -55,9 +55,6 @@ Remaining, in order:
 ## Waiting
 
 - moq-dev/moq: push through the exchange with `quest cache push` (planned in its `quest/m3/ci/retire-infra-nix.md`; the maintainer kept it in m3, so this quest waits on moq's m3 work) and trust `nix.kixel.quest-2` in `flake.nix`, as that quest plans; step 2's move of `the legacy cache hostname` waits on both. Check that moq-dev/moq's `.github/workflows/cache.yml` and `release-nix.yml` no longer read `NIX_SIGNING_KEY` or `NIX_B2_*` and its `flake.nix` lists `nix.kixel.quest-2` in `extra-trusted-public-keys`; it retires `infra/nix` once `the legacy cache hostname` routes here.
-- Maintainer: Which work should trigger rechecking the parked Nix cache migration? [Issue 1238](https://github.com/kixel-ai/quest/issues/1238)
-  - Request the handoff in moq’s existing migration quest (Recommended) - when CI stops using the legacy secrets and trusts the shared key, signal Quest to verify both conditions and unpark.
-  - Keep the local parked reminder alone - avoids a cross-repository handoff but `quest waiting` skips it.
 
 ## Parked
 

@@ -35,12 +35,6 @@ Implementation notes:
 
 Tests: unit and CLI tests verifying `quest check --release` passes when `main`'s `quest/m0/` holds only its README; fails, listing each quest, when `main` holds any other quest under `quest/m0/` (top level, in an epic, or a `Parked` or `Scheduled` one); reads `main`'s tree on a backport branch whose own `quest/m0/` is empty, and fails when `main`'s holds a quest; fails loud when `main` is unreadable; fails when a test file retains an orphaned `#[ignore = "flaky: /quest/m0/flaky/foo.md"]` after the quest is deleted; and passes on `kixel-ai/quest`'s own tree once its m0 is empty (with `assets/land-fix.md` and `test/land-watch.test.ts` untouched). Verify `quest check --base` rejects a newly added quest-skip annotation even on a user-pushed `quest-land/flaky-x` branch and allows it only for a verified bot identity or explicit maintainer opt-in, and verify `land-watch` never opens a flaky-disable PR against `stable`.
 
-## Waiting
-
-- Maintainer: How late should the queue check main for new m0 blockers before landing on stable? [Issue 1238](https://github.com/kixel-ai/quest/issues/1238)
-  - Serialize the final check and stable landing against main landings (Recommended) - a blocker introduced after the candidate passed can still stop publication.
-  - Keep the last CI-step check - avoids cross-branch coordination but leaves a race before landing.
-
 ## Required
 
 - [Move quest's claimed m0 epics to m1](/quest/m0/m0-blocks-releases.md) - quest's own m0 is cleared of non-blockers before the gate holds anything

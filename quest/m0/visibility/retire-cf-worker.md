@@ -15,16 +15,13 @@ Decided 2026-12-01 in the [visibility epic](/quest/m0/visibility/README.md): ✅
 - Remove dead client code in `packages/cli` and `packages/core`: legacy `login.json` Worker posting, `KixelQuestForge` (`/forge` proxy), `quest login`/`logout` OAuth device flow, and `transcripts.ts` upload path (leaving `QUEST_INGEST_URL`/`QUEST_INGEST_TOKEN`/`QUEST_QUERY_TOKEN` and `config.json` `decisions` opt-in as the sole path).
 - Replace the repository eligibility check the ingest sender still takes from `GET /forge` before deleting it: decided 2026-12-02 in [kixel-ai/quest#1258](https://github.com/kixel-ai/quest/pull/1258#issuecomment-7350404232), ✅ automatic session records and review posts keep the Worker's `/forge` repository check through cutover, so ingest hosts still need `quest login` for them (rejected: treating a configured `QUEST_INGEST_TOKEN` as approval for every Quest repository on that host). The ingest server authenticates a host but lists no repositories.
 - Update root `README.md`, `AGENTS.md`, `RISK.md`, `justfile`, `quest.toml`, and `.github/workflows/` to reflect `packages/cache` (stateless CF Worker) and `packages/server` (self-hosted ClickHouse visibility app).
-- Decommission the legacy `kixel-quest` Cloudflare Worker catch-all route on `kixel.quest/*` once the Cloudflare Tunnel route is verified live, leaving `packages/cache` serving `nix.kixel.quest/*`, `kixel.quest/mbx/*`, and `kixel.quest/tasks/*` so downstream workflows and CLI task-cache callers keep working unbroken.
+- Before decommissioning, check managed branch requirements for `kixel.quest release`. Move each remaining consumer to its successor and verify landing on that base. Decommission the legacy `kixel-quest` Cloudflare Worker catch-all route on `kixel.quest/*` once the Cloudflare Tunnel route is verified live, leaving `packages/cache` serving `nix.kixel.quest/*`, `kixel.quest/mbx/*`, and `kixel.quest/tasks/*`. [Retrospective](https://github.com/kixel-ai/quest/issues/1238)
 
 Tests: `just check` and `just test` pass with zero references to D1, Durable Objects, `/forge`, or `quest login` device flow remaining.
 
 ## Waiting
 
 - Host configuration: `https://kixel.quest` serves from the self-hosted NixOS Cloudflare Tunnel behind Cloudflare Access (with Access Bypass on `/webhooks/github`, `/ingest/*`, `/api/query`, `/mbx/*`, and `/tasks/*`), `packages/cache` serves `nix.kixel.quest/*`, `kixel.quest/mbx/*`, and `kixel.quest/tasks/*` in production, and all hosts use the new static bearer tokens.
-- Maintainer: What should verify that the legacy Worker can stop posting release checks? [Issue 1238](https://github.com/kixel-ai/quest/issues/1238)
-  - Inventory managed branch requirements before decommission (Recommended) - switch any remaining required `kixel.quest release` check to its successor and verify the branch can land.
-  - Use only the traffic cutover as the retirement signal - cheaper to verify but a quiet branch may still require the old status.
 
 ## Required
 

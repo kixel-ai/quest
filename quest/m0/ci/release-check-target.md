@@ -35,14 +35,9 @@ Implementation notes:
 
 Tests: unit tests for `manifest.ts` (`[repo].stable` default, diagnostic on legacy `release` key, `"weekly"` tier selection, `release_gate = false` opt-out excluding signal-only nightly tasks from `release-gate`, and rejecting a manifest where a release-gating task depends directly or transitively on a `release_gate = false` task); unit tests for the bump-only diff classifier (pure version/lockfile/changelog diff passes; any code/feature/build/workflow change fails and forces full `release-gate`); unit test verifying `release.ts` ignores `weekly` scheduled workflows; integration test against fake GitHub verifying a `quest-sync/main-to-stable -> stable` promotion fails `quest check --release` when `main`'s `quest/m0/` holds a quest, passes when clean, does NOT open a back-sync PR when `main` advanced to B while a promotion of A landed on `stable` (trial merge equals `B^{tree}`), DOES open a back-sync PR when `stable` updates only a submodule pointer even with `diff.ignoreSubmodules=all` configured, closes a stale Promotion PR when `main` reverts its promoted change and passes nightly (trial merge equals `stable^{tree}`), opens neither when tips match after a cherry-pick, opens a back-sync PR from `quest-sync/stable-to-main` (never `stable`) when merging `stable` into `main` changes `main`'s tree or conflicts, and routes fixer edits only to `quest-sync/stable-to-main` (handing back `quest-sync/main-to-stable` conflicts for verification on `main`).
 
-## Waiting
+Allow a cut-based repository to opt out of back-sync when its release-only pin cannot land on `main`. Leave the default on and reconcile any existing bot back-sync PR when the repo opts out. The nightly refresh owns the matching cut builder. [Shared cut contract](https://github.com/kixel-ai/quest/issues/1266)
 
-- Maintainer: Should a cut-based repository be able to disable the stable-to-main refresh when its release pin cannot land on main? [Issue 1266](https://github.com/kixel-ai/quest/issues/1266)
-  - Opt out per repository (Recommended) - keep back-sync enabled by default and reconcile an existing bot back-sync PR on opt-out.
-  - Require back-sync everywhere - avoids another setting but sends an incompatible release pin back to main.
-- Maintainer: Where should the queue prove support for promotion and back-sync merge commits? [Issue 1238](https://github.com/kixel-ai/quest/issues/1238)
-  - Prove candidate construction, pick discovery and landed parents before enabling syncs (Recommended) - the current pick decoder accepts one-parent squashes and a cut needs its verified main ancestor.
-  - Rely on merge-method configuration alone - less work but does not exercise candidate discovery or landed ancestry.
+Before enabling syncs, run promotion and back-sync through a real queue candidate and verify candidate construction, pick discovery, and the landed parents. Cover the `stable` candidate push trigger and both reusable build and `Queue` guards when wiring `stable`. Before moving a release-gating nightly suite to weekly during rollout, verify its active release check ignores weekly workflows. [Retrospective](https://github.com/kixel-ai/quest/issues/1238)
 
 ## Required
 
