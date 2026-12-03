@@ -1222,6 +1222,31 @@ test.if(posix)("a cached pass with a terminal JUnit failure is a miss", async ()
 	expect((await go()).stderr).toContain("quest: cached (hit) test\n");
 });
 
+test.if(process.platform === "win32")(
+	"a Windows run gates its tasks through its own entry, not a quest.exe on PATH",
+	() => {
+		const dir = repository({ "quest.toml": task("lint-app", "echo done") });
+		const state = tempDir();
+		const entry = fileURLToPath(new URL("gate-entry.ts", import.meta.url));
+		const result = spawnSync(
+			process.execPath,
+			["--no-env-file", entry, "run", "--tier", "pr", "--all", "--no-cache", "--root", dir],
+			{
+				env: {
+					...process.env,
+					XDG_CONFIG_HOME: state,
+					XDG_STATE_HOME: state,
+					QUEST_GATE_ADMITTED: undefined,
+					QUEST_GATE_PRIORITY: "1",
+				},
+				encoding: "utf8",
+			},
+		);
+		expect(result.status, result.stderr).toBe(0);
+		expect(readdirSync(join(state, "ledger"))).not.toEqual([]);
+	},
+);
+
 test.if(posix)("an opted-in run attributes its task through its own gate even with an older Quest on PATH", () => {
 	const dir = repository({ "quest.toml": task("lint-app", "echo done") });
 	const state = tempDir();

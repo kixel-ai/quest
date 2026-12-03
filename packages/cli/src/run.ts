@@ -601,8 +601,9 @@ export async function run(options: RunOptions, io: RunIO): Promise<number> {
 	// This repository's dev shell, already entered, runs a Nix task the cache keys none of directly, and a keyed one in
 	// the captured environment, the shell its digest names however stale the entered one is.
 	const direct = inDevShell(io.env, top);
-	// This Quest's own gate measures each unit for the log; an older one on PATH may not take --metrics-out.
-	const own = capture && io.entry !== undefined;
+	// This Quest's own gate measures each unit for the log; an older one on PATH may not take --metrics-out. Windows
+	// finds only a `quest.exe` on PATH, never the shim a run from source puts there, so it always takes its own.
+	const own = (capture || process.platform === "win32") && io.entry !== undefined;
 	const [gateExe, ...gatePrefix] = own ? questExecutable(io.entry!) : [requireProgram("quest", io.env)];
 	const programs = {
 		bash: requireProgram("bash", io.env),

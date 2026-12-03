@@ -10,8 +10,9 @@ install:
 
 wrangler := "node ../../node_modules/wrangler/bin/wrangler.js"
 
-# Run the gate tasks whose names match a regex and that the change affects: `--all` runs them whatever changed, and
-# `--base <ref>` diffs against another base. Without Nix, the contributor's own tools run each task uncached.
+# Run the gate tasks, or on Windows the native suite's nightly ones, whose names match a regex and that the change
+# affects: `--all` runs them whatever changed, and `--base <ref>` diffs against another base. Without Nix, the
+# contributor's own tools run each task uncached.
 [private]
 [positional-arguments]
 _run pattern *args:
@@ -37,19 +38,22 @@ _run pattern *args:
     chmod +x .tmp/shim/quest.$$
     mv -f .tmp/shim/quest.$$ .tmp/shim/quest
     export PATH=$PWD/.tmp/shim:$PATH
+    tier=gate
+    # Nix runs no gate task on Windows, so the native suite's nightly tasks stand in for them.
+    if [[ ${OS:-} == Windows_NT ]]; then tier=nightly; fi
     extra=()
     if ! command -v nix >/dev/null && [[ -z "${QUEST_DEV_SHELL:-}" ]]; then
         export QUEST_DEV_SHELL=$PWD
         extra=(--no-cache)
     fi
     # Not piped, so a failed query fails the recipe instead of reading as no affected task.
-    picked=$(quest run --tier gate --query ${args[@]+"${args[@]}"})
+    picked=$(quest run --tier "$tier" --query ${args[@]+"${args[@]}"})
     # Assigned first too, since a failed jq inside a process substitution would read as no task.
     names=$(jq -r '.include[].task | select(test("{{pattern}}"))' <<<"$picked")
     only=()
     while read -r task; do [[ -z $task ]] || only+=(--only "$task"); done <<<"$names"
     if ((${#only[@]} == 0)); then echo "quest: no {{pattern}} task is affected"; exit 0; fi
-    quest run --tier gate "${only[@]}" ${extra[@]+"${extra[@]}"} ${args[@]+"${args[@]}"}
+    quest run --tier "$tier" "${only[@]}" ${extra[@]+"${extra[@]}"} ${args[@]+"${args[@]}"}
 
 # Check and test everything the change affects, as the merge queue does: `just gate --base <sha>`.
 [positional-arguments]
@@ -62,12 +66,12 @@ alias ci := gate
 # Check code, repository tooling, the quest tree, and affected Worker suites.
 [positional-arguments]
 check *args:
-    @just _run '^(format|tsc|quest-check|actionlint|shellcheck|web-|cache-|test-web-|test-cache)' "$@"
+    @just _run '^(format|tsc|quest-check|actionlint|shellcheck|web-|cache-|test-web-|test-cache|windows-check)' "$@"
 
 # Run tests, including the install scripts and the lifecycle of both builds.
 [positional-arguments]
 test *args:
-    @just _run '^(test|shell-tests|lifecycle)' "$@"
+    @just _run '^(test|shell-tests|lifecycle|windows-test)' "$@"
 
 # Check that `quest review` and `quest advise` run nothing a reviewed head
 # plants, with the real Codex and Claude Code CLIs, and Antigravity's for
