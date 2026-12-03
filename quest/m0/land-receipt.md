@@ -12,6 +12,8 @@ On December 2 the coordinator observed an empty stdout and exit 0 on [PR 1258](h
 
 Trace a single pick from the original and revalidated snapshots to the pinned mutation. `unchanged` rechecks approval and holds but returns the original merge state. `queueHead` distinguishes enqueued and armed, `hold.ts` discards that result, and the CLI success callback is empty. Use the fresh merge state and carry the acknowledged outcome back to the caller. Check whether the mutation response can establish the disposition for that head before adding any status request. Exercise a change from unknown to ready, an already queued head, armed auto-merge, a refusal and a moved head. Preserve the base’s approval rules and distinguish an auto-merge request from observed queue membership.
 
+If the mutation response is lost, carry the state observed by the existing confirmation read into the receipt. Exercise a 502 after enabling auto-merge where confirmation finds the pinned head already in the queue. The receipt must report that head as queued.
+
 ## Closes
 
 - [#1277](https://github.com/kixel-ai/quest/issues/1277)
