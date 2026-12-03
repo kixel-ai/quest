@@ -22,6 +22,10 @@ Tests: unit tests for Windows Codex argv/sandbox flags and unavailable-backend p
 
 - windows - requires verifying Codex CLI's native Windows sandbox backend on Windows
 
+## Waiting
+
+- openai/codex: [Windows OpenSSH session 0 cannot launch sandboxed PowerShell](https://github.com/openai/codex/issues/46412). On Windows 11 x64, Codex CLI 0.173.0 with `windows.sandbox="mxc"` and `--ignore-user-config` read the checkout and denied the workspace write and loopback connection in the desktop session. Over native OpenSSH the same read exited with `0xC0000142`. Recheck both sessions with a fixed upstream release before enabling the reviewer.
+
 ## Closes
 
 - [#1186](https://github.com/kixel-ai/quest/issues/1186)
