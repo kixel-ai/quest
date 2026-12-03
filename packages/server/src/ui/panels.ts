@@ -23,15 +23,20 @@ export const pages = {
 	},
 } as const;
 
+/** The remote cache lookup filters, with the default first. */
+export const cacheLookupScopes = ["authenticated", "all"] as const;
+
 /** Validated URL filters. Only the selected panel's query uses its applicable filters. */
 export function filters(params: URLSearchParams) {
 	const days = params.get("days") ?? "7";
 	const dimension = params.get("dimension") ?? "repository";
+	const lookups = params.get("lookups") ?? cacheLookupScopes[0];
 	if (
 		!["1", "7", "30"].includes(days) ||
 		!["repository", "role", "harness", "model", "effort", "host"].includes(dimension)
 	)
 		throw new Error("Invalid reporting window or spend dimension");
+	if (lookups !== "authenticated" && lookups !== "all") throw new Error("Invalid remote cache lookup filter");
 	// Hex literals keep arbitrary repository and quest names literal in both ClickHouse and the shell command.
 	const equals = (key: string, column: string) => {
 		const value = params.get(key);
@@ -41,6 +46,7 @@ export function filters(params: URLSearchParams) {
 		days,
 		dimension,
 		window: `days = ${days}`,
+		taskCacheScope: lookups === "authenticated" ? " AND authenticated" : "",
 		// Daily count charts list every day of the window their source observed, so a quiet day reads as zero rather than
 		// a gap; a source that never refreshed observed no days.
 		fill: (source: string) => {
@@ -317,20 +323,24 @@ export const panels: Record<(typeof pages)[keyof typeof pages]["panels"][number]
 		description:
 			"Counts each unit in a completed lookup. Estimated wall seconds saved come from the runs that produced the hits. The reporting window starts at the top of the hour.",
 		sources: ["ui_task_cache"],
-		sql: ({ window, repo }) => `SELECT repository, sum(c.lookups) AS lookups, sum(c.hits) AS hits,
+		sql: ({ window, repo, taskCacheScope }) => `SELECT repository, sum(c.lookups) AS lookups, sum(c.hits) AS hits,
 			100 * hits / lookups AS hit_pct, sum(c.saved_seconds) AS estimated_wall_seconds_saved
-			FROM ui_task_cache AS c WHERE ${window}${repo} GROUP BY repository
+			FROM ui_task_cache AS c WHERE ${window}${repo}${taskCacheScope} GROUP BY repository
 			ORDER BY lookups DESC, repository`,
 	},
 	taskCacheTasks: {
 		title: "Remote task cache by task",
 		description:
-			"Flags tasks with at least 20 lookup units and a hit rate below 10% in the selected window. Estimated wall seconds saved come from the producing runs.",
+			"Flags tasks with at least 20 lookup units and a hit rate below 10% among the selected lookups. Estimated wall seconds saved come from the producing runs.",
 		sources: ["ui_task_cache"],
-		sql: ({ window, repo }) => `SELECT repository, task, sum(c.lookups) AS lookups, sum(c.hits) AS hits,
+		sql: ({
+			window,
+			repo,
+			taskCacheScope,
+		}) => `SELECT repository, task, sum(c.lookups) AS lookups, sum(c.hits) AS hits,
 			100 * hits / lookups AS hit_pct, sum(c.saved_seconds) AS estimated_wall_seconds_saved,
 			if(lookups >= 20 AND hit_pct < 10, 'Low hit rate', '') AS status
-			FROM ui_task_cache AS c WHERE ${window}${repo} GROUP BY repository, task
+			FROM ui_task_cache AS c WHERE ${window}${repo}${taskCacheScope} GROUP BY repository, task
 			ORDER BY status DESC, lookups DESC, repository, task`,
 	},
 };

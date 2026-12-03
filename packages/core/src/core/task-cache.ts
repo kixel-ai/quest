@@ -112,6 +112,7 @@ export interface TaskLookupAnswer {
 /** One completed lookup, with each unit's producer wall seconds on a hit and null on a miss. */
 export interface TaskCacheEvent {
 	repository: string;
+	authenticated: boolean;
 	units: { task: string; seconds: number | null }[];
 }
 
@@ -169,9 +170,11 @@ function lookupUnits<T>(value: unknown, parse: (unit: Record<string, unknown>) =
 export function parseTaskCacheEvent(value: unknown): TaskCacheEvent {
 	const { fail, isObject, exact, count } = wire;
 	if (!isObject(value)) return fail("not an object");
-	exact(value, ["repository", "units"], "the lookup event");
+	exact(value, ["repository", "authenticated", "units"], "the lookup event");
+	if (typeof value.authenticated !== "boolean") return fail("authenticated is not a boolean");
 	return {
 		repository: repositoryOf(value.repository),
+		authenticated: value.authenticated,
 		units: lookupUnits(value.units, (unit) => {
 			exact(unit, ["task", "seconds"], "a unit");
 			return {

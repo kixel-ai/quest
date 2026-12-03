@@ -25,6 +25,7 @@ export async function taskCacheEvent(request: Request, config: IngestConfig): Pr
 		hour,
 		repository: event.repository,
 		task,
+		authenticated: event.authenticated,
 		lookups: 1,
 		hits: seconds === null ? 0 : 1,
 		saved_seconds: seconds ?? 0,

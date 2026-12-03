@@ -232,6 +232,7 @@ export async function lookup(
 		ctx.waitUntil(
 			reportLookup(env.TASK_CACHE_EVENTS_TOKEN, {
 				repository: asked.repository,
+				authenticated: who.kind !== "anonymous",
 				units: asked.units.map(({ task }, i) => ({ task, seconds: results[i]?.seconds ?? null })),
 			}),
 		);

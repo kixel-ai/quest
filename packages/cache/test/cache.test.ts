@@ -405,6 +405,7 @@ test("a mixed lookup returns while its hit and miss event is still pending", asy
 	expect(cacheEvents.map(parseTaskCacheEvent)).toEqual([
 		{
 			repository: scope.repository,
+			authenticated: false,
 			units: [
 				{ task: unit.task, seconds: 0 },
 				{ task: missing.task, seconds: null },
@@ -418,17 +419,20 @@ test("failed lookups emit nothing and an ingest failure leaves the answer intact
 	const errors = vi.spyOn(console, "error").mockImplementation(() => {});
 	expect((await post(lookup, { ...query, units: [] })).status).toBe(400);
 	expect((await post(lookup, { ...query, visibility: "private" })).status).toBe(404);
+	expect((await post(lookup, query, "unknown-token")).status).toBe(401);
 	faults.set(`HEAD /tasks-public/${taskKey}`, new Response(null, { status: 503 }));
 	expect((await post(lookup, query)).status).toBe(503);
 	expect(cacheEvents).toEqual([]);
 
 	cacheEventResponse = new Response(null, { status: 502 });
-	expect(await (await post(lookup, query)).json()).toEqual({ results: [null] });
+	expect(await (await post(lookup, query, "moq-reader")).json()).toEqual({ results: [null] });
 	expect(errors).toHaveBeenLastCalledWith(
 		"Task cache lookup metrics failed",
 		expect.objectContaining({ message: "ingest answered HTTP 502" }),
 	);
-	expect(cacheEvents).toHaveLength(1);
+	expect(cacheEvents.map(parseTaskCacheEvent)).toEqual([
+		{ repository: scope.repository, authenticated: true, units: [{ task: unit.task, seconds: null }] },
+	]);
 });
 
 test("task uploads require the runner or a protected OIDC job and use name-based storage", async () => {

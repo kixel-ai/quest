@@ -182,6 +182,7 @@ test("remote cache events roll up by UTC day and show weighted hit rates and sav
 	const repo = "kixel-ai/quest";
 	const event = {
 		repository: repo,
+		authenticated: true,
 		units: [
 			{ task: "check", seconds: 12.5 },
 			{ task: "check", seconds: null },
@@ -197,30 +198,38 @@ test("remote cache events roll up by UTC day and show weighted hit rates and sav
 		});
 	expect((await post(event, "wrong")).status).toBe(401);
 	expect((await post(event, cacheToken, "/ingest/records")).status).toBe(401);
+	expect((await post({ ...event, authenticated: undefined })).status).toBe(400);
+	expect((await post({ ...event, authenticated: "false" })).status).toBe(400);
 	expect((await post({ ...event, units: [...event.units, { task: "bad", seconds: -1 }] })).status).toBe(400);
 	expect((await post("x".repeat(TASK_CACHE_EVENTS_LIMIT))).status).toBe(413);
 
 	const now = Date.now();
 	try {
 		eventAt = now - 2 * DAY;
-		expect((await post({ repository: repo, units: [{ task: "check", seconds: 5 }] })).status).toBe(204);
+		expect((await post({ ...event, units: [{ task: "check", seconds: 5 }] })).status).toBe(204);
 		eventAt = now;
 		const posts = await Promise.all([
 			post(event),
-			post({ repository: "moq-dev/moq", units: [{ task: "check", seconds: 900 }] }),
-			post({ repository: repo, units: [{ task: "build", seconds: null }] }),
+			post({ ...event, repository: "moq-dev/moq", units: [{ task: "check", seconds: 900 }] }),
+			post({ ...event, units: [{ task: "build", seconds: null }] }),
+			post({
+				...event,
+				authenticated: false,
+				units: Array.from({ length: 30 }, () => ({ task: "check", seconds: null })),
+			}),
 		]);
-		expect(posts.map((response) => response.status)).toEqual([204, 204, 204]);
+		expect(posts.map((response) => response.status)).toEqual([204, 204, 204, 204]);
 	} finally {
 		eventAt = undefined;
 	}
+	await exec(db, "OPTIMIZE TABLE task_cache_events FINAL");
 	await exec(db, "SYSTEM REFRESH VIEW ui_task_cache");
 	await exec(db, "SYSTEM WAIT VIEW ui_task_cache");
 	expect(
 		await rows(
 			db,
 			`SELECT day, lookups, hits, saved_seconds FROM ui_task_cache WHERE days = 7
-				AND repository = '${repo}' AND task = 'check' ORDER BY day`,
+				AND repository = '${repo}' AND task = 'check' AND authenticated ORDER BY day`,
 		),
 	).toEqual([
 		{ day: iso(now - 2 * DAY).slice(0, 10), lookups: 1, hits: 1, saved_seconds: 5 },
@@ -265,7 +274,24 @@ test("remote cache events roll up by UTC day and show weighted hit rates and sav
 		hits: 2,
 		estimated_wall_seconds_saved: 12.5,
 	});
-	expect(await (await get("/ops")).text()).toContain("Estimated wall seconds saved come from the producing runs.");
+	expect((await data("taskCacheTasks", filter + "&lookups=authenticated")).rows).toEqual(tasks.rows);
+	const all = filter + "&lookups=all";
+	expect((await data("taskCacheRepos", all)).rows).toEqual([
+		{ repository: repo, lookups: 55, hits: 3, hit_pct: 300 / 55, estimated_wall_seconds_saved: 17.5 },
+	]);
+	expect((await data("taskCacheTasks", all)).rows[0]).toEqual({
+		repository: repo,
+		task: "check",
+		lookups: 34,
+		hits: 3,
+		hit_pct: 300 / 34,
+		estimated_wall_seconds_saved: 17.5,
+		status: "Low hit rate",
+	});
+	expect((await get("/api/ui/taskCacheTasks?lookups=invalid")).status).toBe(400);
+	const ops = await (await get("/ops" + all)).text();
+	expect(ops).toContain("Estimated wall seconds saved come from the producing runs.");
+	expect(ops).toContain('<option value="all" selected>');
 });
 
 test("panels agree with a seeded cross-repository fix, a partial review, and queue/CI samples", async () => {

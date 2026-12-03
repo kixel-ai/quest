@@ -95,10 +95,10 @@ export async function populate(db: Connection, scale = 1): Promise<void> {
 		SELECT ${pick(hosts, "number")}, toStartOfHour(toDateTime(${Math.floor(now / 1000)}, 'UTC') - toIntervalHour(intDiv(number, 8))), ${pick("['tasks', 'nix']", "intDiv(number, 4)")},
 			number % 40, number % 7, (number % 40) * 3000, 0
 		FROM numbers(${8 * 24 * days})`,
-		`INSERT INTO task_cache_events (hour, repository, task, lookups, hits, saved_seconds)
+		`INSERT INTO task_cache_events (hour, repository, task, authenticated, lookups, hits, saved_seconds)
 		SELECT toStartOfHour(toDateTime(${Math.floor(now / 1000)}, 'UTC') - toIntervalHour(intDiv(number, 40))),
 			${pick(repos, "intDiv(number, 10)")}, concat('task-', toString(number % 10)),
-			20, number % 20, (number % 20) * 2.5
+			intDiv(number, 40) % 2, 20, number % 20, (number % 20) * 2.5
 		FROM numbers(${40 * 24 * 31})`,
 		`INSERT INTO quota_samples (person, host, resource, at, limit, used, reset)
 		SELECT 'dev', ${pick(hosts, "number")}, ${pick("['core', 'graphql']", "intDiv(number, 4)")},
