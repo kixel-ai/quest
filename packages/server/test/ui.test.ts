@@ -402,6 +402,8 @@ test("unrecorded spend is a lower bound, reviewers carry their sub-agents, and q
 		session({ repository, session: "fix", pulls: [4], cost: 1 }),
 		session({ repository, session: "reviewer", harness: "codex", role: "reviewing", pulls: [1], cost: 1 }),
 		session({ repository, session: "child", harness: "codex", parent: "reviewer", role: "reviewing", cost: 2 }),
+		// A reviewer's child working on another PR is not the seat's spend.
+		session({ repository, session: "elsewhere", harness: "codex", parent: "reviewer", pulls: [9], cost: 4 }),
 		...[3, 1].map((ago) =>
 			session({
 				repository,

@@ -388,23 +388,26 @@ AS WITH toUnixTimestamp64Milli(now64(3)) AS stamp, by_round AS (
 ), rounds AS (
 	SELECT *, count() OVER (PARTITION BY harness, session) AS session_rounds FROM review_rounds FINAL
 ),
--- A reviewer's cost includes the sub-agents it spawned, recorded as their own sessions naming it as parent.
-reviewer_cost AS (
-	SELECT harness, root AS session, max(own) AS recorded, anyIf(size, own) AS size, sum(cost) AS cost,
-		min(cost_complete) AS cost_complete
-	FROM (
-		SELECT harness, session AS root, true AS own, size, cost, cost_complete FROM v_priced_sessions
-		UNION ALL SELECT harness, assumeNotNull(parent), false, size, cost, cost_complete FROM v_priced_sessions
-		WHERE notEmpty(parent)
-	)
-	GROUP BY harness, session
+-- A reviewer's cost includes its reviewing sub-agents' shares on the reviewed PR, as quest usage counts them; each
+-- is recorded as its own session naming the reviewer as parent.
+children AS (
+	SELECT r.harness AS harness, r.session AS session, r.repository AS repository, r.number AS number,
+		sum(c.cost / greatest(length(c.pulls), 1)) AS cost, min(c.cost_complete) AS cost_complete
+	FROM (SELECT DISTINCT harness, session, repository, number FROM review_rounds FINAL) AS r
+	INNER JOIN (SELECT * FROM v_priced_sessions WHERE notEmpty(parent) AND role = 'reviewing') AS c
+		ON c.harness = r.harness AND assumeNotNull(c.parent) = r.session AND c.repository = r.repository
+	WHERE empty(c.pulls) OR has(c.pulls, r.number)
+	GROUP BY harness, session, repository, number
 )
 SELECT 0::Int64 AS observed_ms, r.repository AS repository, s.size AS size, r.harness AS harness, r.model AS model, r.effort AS effort,
 	r.seat AS seat, uniqExact(r.number) AS pr_count, sum(r.findings) AS finding_count, sum(o.fixed) AS fixed,
-	sum(o.refuted) AS refuted, sum(o.settled) AS settled, countIf(NOT s.recorded OR NOT s.cost_complete) AS incomplete_rounds,
-	sum(s.cost / r.session_rounds) AS cost
+	sum(o.refuted) AS refuted, sum(o.settled) AS settled,
+	countIf(s.session = '' OR NOT s.cost_complete OR (c.session != '' AND NOT c.cost_complete)) AS incomplete_rounds,
+	sum((s.cost + c.cost) / r.session_rounds) AS cost
 FROM rounds AS r LEFT JOIN by_round AS o USING (repository, number, harness, session, round)
-LEFT JOIN reviewer_cost AS s ON s.harness = r.harness AND s.session = r.session
+LEFT JOIN v_priced_sessions AS s ON s.harness = r.harness AND s.session = r.session
+LEFT JOIN children AS c ON c.harness = r.harness AND c.session = r.session AND c.repository = r.repository
+	AND c.number = r.number
 GROUP BY repository, size, harness, model, effort, seat
 ORDER BY observed_ms WITH FILL FROM stamp TO stamp + 1
 COMMENT 'Dashboard: lifetime reviewer rounds, findings, outcomes, and cost per repository and seat';
