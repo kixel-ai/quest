@@ -10,7 +10,7 @@ The [webhook writer](https://github.com/kixel-ai/quest/pull/1259) reads a named 
 
 In `packages/server/src/webhook.ts`, compare the whole fix identity and treat both replacement fields as a pair. A different fix supplies its own pair or clears both fields. Preserve the incident's earliest observation and its reported finder when the new line leaves the finder out. Apply merge chronology so a redelivered older fix cannot restore its replacement. The key remains scoped to the culprit repository. Check the equivalent fix change in the historical breakage fold in `backfill.ts`.
 
-Drive two signed merges naming the same incident through the handler with a real ClickHouse database. Give the fixes the same number in different repositories, let the first name a replaced fix in a third repository and give the second none. Verify the current fix, both null replacement fields, and the original observation time in `v_escaped_bugs`. Replay each delivery in reverse order. Repeat with an explicit replacement on the second fix and a same-repository historical import.
+Drive two signed merges naming the same incident through the handler with a real ClickHouse database. Give the fixes the same number in different admitted repositories. Let the first name a replaced fix in a third admitted repository and verify that pair before delivering the second fix with no replacement. Verify the current fix, both null replacement fields, and the original observation time in `v_escaped_bugs`. Replay each delivery in reverse order. Repeat with an explicit replacement on the second fix and a same-repository historical import.
 
 ## Related
 
