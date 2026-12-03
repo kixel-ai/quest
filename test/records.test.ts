@@ -379,14 +379,14 @@ const line = (value: object) => `${JSON.stringify(value)}\n`;
 describe("transcriptFacts", () => {
 	test("reads a Claude transcript's quest skills in order and how long each question waited", () => {
 		const path = join(tempDir(), "s.jsonl");
-		const skill = (name: string, at: string) =>
+		const skill = (name: string, at: string, dir = "/x/.claude/skills/") =>
 			line({
 				type: "user",
 				isMeta: true,
 				isSidechain: true,
 				timestamp: at,
 				message: {
-					content: [{ type: "text", text: `Base directory for this skill: /x/.claude/skills/${name}` }],
+					content: [{ type: "text", text: `Base directory for this skill: ${dir}${name}` }],
 				},
 			});
 		writeFileSync(
@@ -395,6 +395,7 @@ describe("transcriptFacts", () => {
 				skill("simplify", "2026-11-06T10:00:00Z") +
 				skill("quest-start", "2026-11-06T10:01:00Z") +
 				skill("quest-review", "2026-11-06T10:02:00Z") +
+				skill("quest-run", "2026-11-06T10:02:30Z", "C:\\Users\\me\\.claude\\skills\\") +
 				line({
 					type: "assistant",
 					timestamp: "2026-11-06T10:03:00Z",
@@ -414,7 +415,7 @@ describe("transcriptFacts", () => {
 				}),
 		);
 		expect(transcriptFacts("claude", [path])).toEqual({
-			skills: ["quest-start", "quest-review"],
+			skills: ["quest-start", "quest-review", "quest-run"],
 			questions: [{ start: Date.parse("2026-11-06T10:03:00Z"), end: Date.parse("2026-11-06T10:13:00Z") }],
 		});
 	});

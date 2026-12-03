@@ -1,6 +1,6 @@
 import { createHash, createHmac } from "node:crypto";
 import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
-import { type Connection, insert, rows } from "../src/clickhouse";
+import { type Connection, exec, insert, rows } from "../src/clickhouse";
 import { DATABASE, migrate } from "../src/migrate";
 import { redeliver } from "../src/redelivery";
 import { refEvents } from "../src/refs";
@@ -329,6 +329,88 @@ test("a frozen tree reflects PR and ref transitions, trusted queue landings and 
 	await refs("push", { ...main, commits: [{ removed: ["quest/m0/a.md"] }] }, "touch");
 	await refs("push", { ...main, commits: Array(20).fill({ modified: [] }) }, "truncated");
 	expect(snapshots).toBe(2);
+});
+
+test("merged and queue-landed PRs stay terminal against same-second open snapshots in either order, after compaction", async () => {
+	const repository = "org/order";
+	const opened = "2026-01-01T00:00:00Z";
+	const at = "2026-01-02T00:00:00Z";
+	const later = "2026-01-03T00:00:00Z";
+	const pr = (number: number, head = sha(number)) => ({
+		...fix,
+		number,
+		draft: false,
+		body: "",
+		head: { ref: `quest/m0/q${number}`, sha: head, repo: { full_name: repository } },
+		updated_at: opened,
+	});
+	const open = (number: number, updated_at = at) => ({ ...pr(number), updated_at });
+	const closed = (number: number) => ({ ...pr(number), state: "closed", closed_at: at, updated_at: at });
+	const merged = (number: number) => ({ ...closed(number), merged_at: at });
+	let deliveries = 0;
+	const post = (p: object, action: string, id = `order-${++deliveries}`) =>
+		deliver(
+			"pull_request",
+			Buffer.from(
+				JSON.stringify({
+					action,
+					pull_request: p,
+					repository: { full_name: repository },
+					sender: { login: "actor" },
+				}),
+			),
+			id,
+		);
+	await insert(db, "queue_landings", [{ repository, base: "main", number: 4, candidate: sha(4), at }]);
+	// The landed head's branch still exists upstream, so only the landing evidence keeps it from claiming the quest.
+	await insert(db, "claim_branches", [
+		{ repository, head_ref: "quest/m0/q4", head_sha: sha(4), deleted: false, version: 1, delivery: "push" },
+	]);
+	for (const number of [1, 2, 3, 4]) await post(pr(number), "opened");
+	// 1: the merge arrives before a delayed same-second open snapshot; 2: after it, and both are redelivered.
+	await post(merged(1), "closed");
+	await post(open(1), "synchronize", "stale-1");
+	await post(open(2), "synchronize", "stale-2");
+	await post(merged(2), "closed", "merge-2");
+	await post(merged(2), "closed", "merge-2");
+	await post(open(2), "synchronize", "stale-2");
+	// 3: closed unmerged, then genuinely reopened.
+	await post(closed(3), "closed");
+	await post(open(3, later), "reopened");
+	// 4: the queue landed its tested head and GitHub closed it unmerged; a same-second open snapshot arrives last.
+	await post(closed(4), "closed");
+	await post(open(4), "synchronize");
+	const observe = async () => ({
+		pulls: await rows(
+			db,
+			`SELECT number, state FROM pulls FINAL WHERE repository = '${repository}' ORDER BY number`,
+		),
+		open: await rows(db, `SELECT number FROM v_open_prs WHERE repository = '${repository}' ORDER BY number`),
+		claims: await rows(
+			db,
+			`SELECT quest, claim_url FROM v_claims WHERE repository = '${repository}' ORDER BY quest`,
+		),
+	});
+	const url = (n: number) => `https://github.com/${repository}/pull/${n}`;
+	const expected = {
+		pulls: [
+			{ number: 1, state: "merged" },
+			{ number: 2, state: "merged" },
+			{ number: 3, state: "open" },
+			{ number: 4, state: "open" },
+		],
+		open: [{ number: 3 }],
+		claims: [{ quest: "quest/m0/q3.md", claim_url: url(3) }],
+	};
+	expect(await observe()).toEqual(expected);
+	await exec(db, "OPTIMIZE TABLE pulls FINAL");
+	expect(await observe()).toEqual(expected);
+	// A genuine reopen of 4 on a new head claims again.
+	await post({ ...pr(4, sha(14)), updated_at: later }, "reopened");
+	expect((await observe()).claims).toEqual([
+		{ quest: "quest/m0/q3.md", claim_url: url(3) },
+		{ quest: "quest/m0/q4.md", claim_url: url(4) },
+	]);
 });
 
 test("recovery groups all pages by GUID and retries only outstanding failures", async () => {

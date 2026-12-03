@@ -556,6 +556,20 @@ function settled(response: Response, url: URL, body: string): boolean {
 	return !Array.isArray(rows) || rows.length < Number(url.searchParams.get("per_page") ?? 30);
 }
 
+/** Whether GitHub charged nothing for `res`: a `304`, or a refusal for the limit, which GraphQL may answer with a `200`. */
+export async function uncharged(res: Response): Promise<boolean> {
+	if (res.status === 304) return true;
+	if (res.headers.get("x-ratelimit-remaining") !== "0") return false;
+	if (res.status === 403 || res.status === 429) return true;
+	if (res.status !== 200 || res.headers.get("x-ratelimit-resource") !== "graphql") return false;
+	// A query that spent the last point is answered too, so only the errors tell a refusal. A body that is not JSON
+	// is no refusal, and its reader fails on it.
+	const body = (await res
+		.clone()
+		.json()
+		.catch(() => null)) as { errors?: { type?: string }[] } | null;
+	return body?.errors?.some((e) => e.type === "RATE_LIMITED") ?? false;
+}
 /** The REST path of a repository. */
 export function repositoryPath(repository: Repository): string {
 	return `/repos/${encodeURIComponent(repository.owner)}/${encodeURIComponent(repository.repo)}`;
