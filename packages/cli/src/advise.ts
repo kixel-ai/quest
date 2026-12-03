@@ -103,7 +103,8 @@ interface State {
 export const RATES: Record<string, { input: number; cached: number; output: number }> = {
 	// Google's paid-tier standard rates, as published pricing summaries listed them on 2026-11-28.
 	"gemini-4-neon": { input: 3, cached: 0.15, output: 15 },
-	// xAI's rates below 200k input tokens, as https://x.ai/api and pricing summaries listed them on 2026-11-28.
+	// xAI's rates below 200k input tokens, as https://x.ai/api and pricing summaries listed them on 2026-11-28. No
+	// reviewer runs Grok, but the sender rebuilds remembered Grok sessions and would replace their priced records.
 	"grok-4.7": { input: 2, cached: 0.5, output: 6 },
 };
 

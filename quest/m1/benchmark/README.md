@@ -176,7 +176,5 @@ includes token counts and leaves transcript timing and wait logs unavailable.
 
 ## Related
 
-- [Routing evidence](/quest/m1/routing-evidence/README.md) - measures what
-  each writer and reviewer effort buys; its tallies become records here
 - [Model check](/quest/m1/model-check.md) - retunes routing each milestone
   from the same records

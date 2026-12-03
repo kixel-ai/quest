@@ -16,7 +16,7 @@ import { delimiter, join } from "node:path";
 import { test } from "bun:test";
 
 import { type Output, main } from "../packages/cli/src/main";
-import { grokUnconfinable, sessionFile } from "../packages/cli/src/review";
+import { sessionFile } from "../packages/cli/src/review";
 import { tempDir } from "./fixture";
 import { writeTokens } from "./kixel-fakes";
 import { stubEnv } from "./stubs";
@@ -32,9 +32,6 @@ export const caseInsensitive = existsSync(realpathSync(tmpdir()).toUpperCase());
 
 /** A fake-CLI test that runs agy, which quest refuses where names match case-insensitively. */
 export const agyFakes = test.skipIf(process.platform === "win32" || caseInsensitive);
-
-/** A fake-CLI test that runs grok, which quest refuses where it cannot be confined. */
-export const grokFakes = test.skipIf(grokUnconfinable() !== undefined || caseInsensitive);
 
 export const FINDING = {
 	file: "src/lib.ts",
@@ -392,51 +389,6 @@ if (!at("--json-schema")) {
 	result({ response: reply + "\\n", structured_output: JSON.parse(reply) }, { input_tokens: 600, output_tokens: 90, cache_read_tokens: 400 });
 }
 `,
-	// Grok Build's headless JSON: one object once the turn ends, or an error object on a failed one. Its status check
-	// exits 0 logged out too, saying so. Each turn runs in its session's own directory, which is logged as it stood.
-	grok: `
-const fs = require("node:fs");
-const path = require("node:path");${LOG}
-const argv = process.argv.slice(2);
-const at = (flag) => (argv.includes(flag) ? argv[argv.indexOf(flag) + 1] : undefined);
-const stdin = at("--prompt-file") ? fs.readFileSync(at("--prompt-file"), "utf8") : "";
-const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => /^(CLAUDE|CODEX|ANTHROPIC|GROK|XAI|FAKE_HOST|PATH$)/.test(k)));
-const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) =>
-	entry.isDirectory() ? walk(path.join(dir, entry.name)).map((name) => entry.name + "/" + name) : [entry.name]);
-const workspace = argv[0] === "models" ? null : Object.fromEntries(walk(".").map((name) => [name, fs.readFileSync(name, "utf8")]));
-logged({ argv, stdin, env, cwd: process.cwd(), workspace });
-const model = argv.includes("--model") ? argv[argv.indexOf("--model") + 1] : undefined;
-const only = process.env.FAKE_FAILS?.split(",");
-const fake = (name) => (!only || only.includes("grok") || only.includes(model) ? process.env[name] : undefined);
-if (argv[0] === "models") {
-	console.log(fake("FAKE_LOGGED_OUT") ? "You are not authenticated." : "You are logged in with grok.com.");
-	console.log("\\nDefault model: grok-4.7");
-	process.exit(0);
-}
-const session = at("--resume") ?? at("--session-id");
-const out = (value) => console.log(JSON.stringify(value, null, 2));
-const usage = (input, cached, output) => ({ input_tokens: input, cache_read_input_tokens: cached, cache_creation_input_tokens: 0, output_tokens: output, reasoning_tokens: 0, total_tokens: input + cached + output });
-const fail = (message) => {
-	out({ type: "error", message, cwd: process.cwd() });
-	console.error("Error: " + message);
-	process.exit(1);
-};
-if (fake("FAKE_REJECTED")) fail("Your session has expired. Run \`grok login\` to sign in again.");
-if (fake("FAKE_LIMITED")) fail("You've hit the credit limit for your plan.");
-if (fake("FAKE_UNCONFINED")) console.error("warning: sandbox could not be applied: Landlock is not supported by this kernel");
-const result = (text, tokens, structured) => out({ text, stopReason: "end_turn", sessionId: session, cwd: process.cwd(), usage: tokens, num_turns: 1, ...(structured && { structuredOutput: structured }) });
-if (!at("--json-schema")) {
-	result("Found an off-by-one.", usage(400, 100, 60));
-} else if (at("--resume")) {
-	${REPLY}
-	let structured;
-	try { structured = JSON.parse(reply); } catch {}
-	result(reply, usage(200, 500, 30), structured);
-} else {
-	const reply = ${RISK_REPLY};
-	result(reply, usage(200, 400, 90), JSON.parse(reply));
-}
-`,
 };
 
 export const git = (dir: string, ...args: string[]) =>
@@ -486,7 +438,6 @@ const HOST_CREDENTIALS = [
 	"CODEX_API_KEY",
 	"CODEX_ACCESS_TOKEN",
 	"CODEX_CA_CERTIFICATE",
-	"XAI_API_KEY",
 ];
 
 /**
@@ -547,7 +498,6 @@ export function setup(
 		"CODEX_THREAD_ID",
 		"CLAUDE_CONFIG_DIR",
 		"CODEX_HOME",
-		"GROK_HOME",
 		"OPENAI_BASE_URL",
 	];
 	for (const name of [
@@ -566,7 +516,6 @@ export function setup(
 		"FAKE_OFFLINE",
 		"FAKE_CUT",
 		"FAKE_DENY",
-		"FAKE_UNCONFINED",
 		"ANTIGRAVITY_CONVERSATION_ID",
 	]) {
 		stubEnv(name, undefined);

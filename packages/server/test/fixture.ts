@@ -30,18 +30,20 @@ export async function populate(db: Connection, scale = 1): Promise<void> {
 			if((q + t) % 6 = 2, ['decide'], [])
 		FROM (SELECT intDiv(number, 150) AS t, number % 150 AS q FROM numbers(${4 * 4 * days * 150}))
 		WHERE q < 150 - intDiv(t, 16)`,
-		`INSERT INTO sessions (harness, session, repository, quest, pulls, role, size, model, effort, models, cost, complete, start, end, waits, host, raw)
+		`INSERT INTO sessions (harness, session, repository, quest, pulls, role, size, model, effort, models, cost, complete, start, end, waits, host, raw, shell_groups)
 		SELECT ${pick("['claude', 'codex']", "number")}, toString(number), ${pick(repos, "number")},
 			if(number % 3 = 0, NULL, concat('quest/m0/q', toString(number % 150), '.md')),
 			if(number % 5 = 0, [], [toUInt32(number % ${pulls} + 1)]),
 			${pick("['implementing', 'reviewing', 'iterating', 'planning', 'classifying']", "number")},
 			${pick("['XS', 'S', 'M', 'L']", "number")}, ${pick("['claude-opus-5-5', 'claude-sonnet-5-5', 'gpt-6.2-astra']", "number")},
 			${pick("['low', 'medium', 'high']", "number")},
-			[(${pick("['claude-opus-5-5', 'claude-sonnet-5-5', 'gpt-6.2-astra']", "number + 1")}, 'high', 0, 0, 0, 0, (number % 97) / 20, true)],
+			[(if(number % 2 = 0, 'claude-opus-4-8', 'gpt-6.2-astra'), 'high', 0, 0, 10000, 0, (number % 97) / 20, true)],
 			(number % 97) / 10, number % 11 != 0,
 			${ago(`(number * ${Math.floor((days * day) / sessions)})`)}, ${ago(`(number * ${Math.floor((days * day) / sessions)}) - 600000`)},
 			[('gate-queue', ${ago(`(number * ${Math.floor((days * day) / sessions)})`)}, ${ago(`(number * ${Math.floor((days * day) / sessions)}) - 5000`)}, NULL)],
-			${pick(hosts, "number")}, '{}'
+			${pick(hosts, "number")}, '{}',
+			[(NULL, 250., false, [('git status', ${ago(`(number * ${Math.floor((days * day) / sessions)})`)},
+				${ago(`(number * ${Math.floor((days * day) / sessions)}) - 5000`)}, toInt64(0))])]
 		FROM numbers(${sessions})`,
 		`INSERT INTO pulls (repository, number, title, state, draft, head_ref, head_sha, base, author, quest, size, waits, body, opened_at, merged_at, closed_at, updated_at)
 		SELECT ${pick(repos, "number")}, number + 1, concat('PR ', toString(number + 1)),
@@ -87,14 +89,27 @@ export async function populate(db: Connection, scale = 1): Promise<void> {
 			'latency', 'ms', 10 + (number % 13)
 		FROM numbers(${10 * 20 * days * scale})`,
 		`INSERT INTO host_metrics (host, hour, cores, memory_bytes, cpu_ms, memory_avg_bytes, memory_peak_bytes, psi_cpu_ms, psi_memory_ms, psi_io_ms,
-			disk_read_bytes, disk_write_bytes, net_rx_bytes, net_tx_bytes, gate_runs, gate_queue_ms, gate_run_ms, admit_waits, admit_wait_ms)
+			disk_read_bytes, disk_write_bytes, net_rx_bytes, net_tx_bytes, groups)
 		SELECT ${pick(hosts, "number")}, toStartOfHour(toDateTime(${Math.floor(now / 1000)}, 'UTC') - toIntervalHour(intDiv(number, 4))), 16, 64000000000, (number % 50) * 1000000,
-			32000000000, 48000000000, 0, 0, 0, 0, 0, 0, 0, number % 10, (number % 10) * 1000, 0, number % 3, (number % 3) * 500
+			32000000000, 48000000000, 0, 0, 0, 0, 0, 0, 0,
+			[('gated', (number % 30) * 1000000, 10., 20., 0., 0., 0., NULL, 0., NULL, 0., NULL)]
 		FROM numbers(${4 * 24 * days})`,
-		`INSERT INTO cache_savings (host, hour, cache, hits, misses, saved_ms, bytes)
-		SELECT ${pick(hosts, "number")}, toStartOfHour(toDateTime(${Math.floor(now / 1000)}, 'UTC') - toIntervalHour(intDiv(number, 8))), ${pick("['tasks', 'nix']", "intDiv(number, 4)")},
-			number % 40, number % 7, (number % 40) * 3000, 0
+		`INSERT INTO host_gate_runs (host, start, end, admitted, event_id, context, repository, command, wait_reason, cpu_ms, exit, cancelled)
+		SELECT host, hour + INTERVAL 1 MINUTE, hour + INTERVAL 3 MINUTE, hour + INTERVAL 2 MINUTE,
+			toString(hour), 'ci', 'kixel-ai/quest', 'bun test', 'load', 100000., 0, false
+		FROM host_metrics FINAL`,
+		`INSERT INTO cache_savings (host, hour, cache, hits, misses, saved_ms, bytes, outcome, provenance, estimated_cpu_ms,
+			estimated_wall_seconds, counter, counter_value)
+		SELECT ${pick(hosts, "number")}, toStartOfHour(toDateTime(${Math.floor(now / 1000)}, 'UTC') - toIntervalHour(intDiv(number, 8))), ${pick("['tasks', 'nix']", "intDiv(number, 4)")} AS cache,
+			number % 40, number % 7, (number % 40) * 3000, 0, if(cache = 'tasks', 'hit-local', NULL), if(cache = 'tasks', 'local', NULL),
+			if(cache = 'tasks', (number % 40) * 1000, NULL), if(cache = 'tasks', (number % 40) * 3, NULL),
+			if(cache = 'nix', 'narinfoHits', ''), if(cache = 'nix', number % 40, NULL)
 		FROM numbers(${8 * 24 * days})`,
+		`INSERT INTO task_cache_events (hour, repository, task, authenticated, requests, lookups, hits, saved_seconds)
+		SELECT toStartOfHour(toDateTime(${Math.floor(now / 1000)}, 'UTC') - toIntervalHour(intDiv(number, 40))),
+			${pick(repos, "intDiv(number, 10)")}, concat('task-', toString(number % 10)),
+			intDiv(number, 40) % 2, 5, 20, number % 20, (number % 20) * 2.5
+		FROM numbers(${40 * 24 * 31})`,
 		`INSERT INTO quota_samples (person, host, resource, at, limit, used, reset)
 		SELECT 'dev', ${pick(hosts, "number")}, ${pick("['core', 'graphql']", "intDiv(number, 4)")},
 			toDateTime(${Math.floor(now / 1000)}, 'UTC') - toIntervalMinute(intDiv(number, 8) * 5), 5000, number % 5000, toDateTime(${Math.floor(now / 1000)}, 'UTC')

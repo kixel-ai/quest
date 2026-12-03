@@ -61,6 +61,8 @@ export interface ShellCall {
 	start: string;
 	/** When it returned, or for one the harness ran in the background, when it was first seen finished. */
 	end: string;
+	/** The tool's reported exit status, only sent with host metrics consent. */
+	exit?: number | null;
 }
 
 /**
@@ -75,6 +77,8 @@ export interface ShellGroup {
 	cpu: number | null;
 	/** Whether calls of other sessions in its cgroup ran in it too, sharing its CPU. */
 	shared: boolean;
+	/** A hash of the cgroup path and group start, absent before groups had an identity. */
+	groupId?: string;
 }
 
 /** One model and effort's tokens in a session, and their cost at API list price in USD. */
@@ -180,7 +184,7 @@ export interface Routing {
 
 /** One agent session, as `quest` sends it. */
 export interface SessionRecord {
-	/** `claude`, `codex`, `agy`, or `grok`, the CLI that ran the session. */
+	/** `claude`, `codex`, or `agy`, the CLI that ran the session. */
 	harness: string;
 	/**
 	 * The harness's own session ID; a Claude sub-agent's is its agent ID. Null when its transcript names none, which
@@ -452,16 +456,24 @@ function parseGated(value: unknown): GatedRun {
 /** A shell group, failing on one without calls or a call that ends before it starts. */
 function parseGroup(value: unknown): ShellGroup {
 	if (!isObject(value)) return fail("a shell group");
-	exact(value, ["calls", "cpu", "shared"], "a shell group");
+	exact(value, ["calls", "cpu", "shared", "groupId"], "a shell group");
 	if (!Array.isArray(value.calls) || value.calls.length === 0) return fail("a shell group's calls");
+	const groupId = value.groupId;
+	if (groupId !== undefined && (typeof groupId !== "string" || !/^[0-9a-f]{64}$/.test(groupId)))
+		return fail("a shell group's ID is not a lowercase SHA-256 hash");
 	return {
+		...(groupId === undefined ? {} : { groupId }),
 		calls: value.calls.map((c: unknown) => {
 			if (!isObject(c)) return fail("a shell call");
-			exact(c, ["command", "start", "end"], "a shell call");
+			exact(c, ["command", "start", "end", "exit"], "a shell call");
+			const exit = c.exit;
+			if (exit !== undefined && exit !== null && (typeof exit !== "number" || !Number.isSafeInteger(exit)))
+				return fail("a shell call's exit status is not an integer");
 			const call: ShellCall = {
 				command: command(c.command, "a shell command"),
 				start: instant(c.start, "a shell call's start"),
 				end: instant(c.end, "a shell call's end"),
+				...(exit === undefined ? {} : { exit }),
 			};
 			if (Date.parse(call.end) < Date.parse(call.start)) fail("a shell call ends before it starts");
 			return call;

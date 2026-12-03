@@ -1,14 +1,14 @@
-// The shared Nix binary cache at nix.kixel.quest, served from three private Backblaze B2 buckets, whose egress to
+// The shared Nix binary cache at nix.kixel.quest, served from private Backblaze B2 buckets, whose egress to
 // Cloudflare is free:
 //
 //   nix-public-release   public release closures, kept forever
 //   nix-public-ci        public CI closures, which a lifecycle rule hides 30 days after their last upload
-//   nix-private          private repositories' closures, kept forever
+//   nix-private-<owner>  an account's private repositories' closures, kept forever
 //
 //   /nix-cache-info               the public cache: both public buckets, for anyone
 //   /<hash>.narinfo               signed path metadata, pointing into nar/
 //   /nar/<filehash>.nar.<ext>     a compressed archive, named by its own hash
-//   /private/...                  nix-private, then the public buckets, for an authorized reader
+//   /private/...                  the reader's authorized private buckets, then the public buckets
 //
 // Each data center keeps the public narinfos and NARs it served in its Cache API, for as long as their Cache-Control
 // says; it never keeps a private answer.
@@ -19,7 +19,7 @@
 // holds a B2 write key or a signing key. `POST /push/missing` first names the paths a push must upload, so an unchanged
 // closure uploads nothing. `POST /push/refresh` keeps the paths a public build reused in nix-public-ci by
 // copying each object onto itself, which B2 stores as a new upload. Public repositories write the public buckets,
-// and private or internal repositories write nix-private.
+// and private or internal repositories write their owner's bucket.
 
 import type { AwsClient } from "aws4fetch";
 import { amzDate, answer, client, discard, ENDPOINT, each, errorCode } from "./b2";
@@ -27,34 +27,34 @@ import { NAR, NARINFO, type NarInfo, narChecksum, parseNarInfo, signNarInfo, sto
 import * as oidc from "./oidc";
 import { json } from "./response";
 
-type Env = Record<
-	| `NIX_B2_${"PUBLIC_RELEASE" | "PUBLIC_CI" | "PRIVATE"}_${"READ" | "WRITE"}_KEY${"" | "_ID"}`
-	| `NIX_SIGNING_KEY_${"PUBLIC" | "PRIVATE"}`,
-	string
->;
+type BucketKeys<Prefix extends string> = Record<`${Prefix}_${"READ" | "WRITE"}_KEY${"" | "_ID"}`, string>;
+type Env = BucketKeys<"NIX_B2_PUBLIC_RELEASE" | "NIX_B2_PUBLIC_CI"> & { NIX_SIGNING_KEY_PUBLIC: string };
 
 /** Admission and reporting are supplied by the Worker that serves the cache. */
 export interface Access {
-	read(authorization: string | undefined, now: number): Promise<Response | null>;
-	push(claims: oidc.Claims, now: number): Promise<{ tagGuarded(): Promise<boolean> } | Response>;
+	read(authorization: string | undefined, now: number): Promise<Bucket[] | Response>;
+	push(
+		claims: oidc.Claims,
+		now: number,
+	): Promise<{ privateBucket?: Bucket; tagGuarded(): Promise<boolean> } | Response>;
 	lost(error: unknown): void;
 }
 
 /** The host the cache answers on. */
 export const HOST = "nix.kixel.quest";
 
-/** A bucket a push names. */
-export type Cache = "public-release" | "public-ci" | "private";
+type Cache = "public-release" | "public-ci" | "private";
 
-const BUCKET: Record<Cache, string> = {
-	"public-release": "nix-public-release",
-	"public-ci": "nix-public-ci",
-	private: "nix-private",
-};
+/** A storage destination with bucket-scoped credentials and its Nix signing key. */
+export interface Bucket {
+	kind: Cache;
+	name: string;
+	reader: AwsClient;
+	writer: AwsClient;
+	signingKey: string;
+}
 
-/** Where each cache reads, in order: releases first since they never expire, and never nix-private for the public. */
-const PUBLIC: Cache[] = ["public-release", "public-ci"];
-const PRIVATE: Cache[] = ["private", ...PUBLIC];
+type PublicBuckets = readonly [release: Bucket, ci: Bucket];
 
 // Priority 41 puts the public cache right after cache.nixos.org (40), so Nix asks here only for what nixpkgs lacks,
 // and the private one after it, since it answers the public paths too.
@@ -73,47 +73,45 @@ const UPLOAD_AGE = 60 * 60;
 /** The largest push request: a list of keys or narinfos, never a NAR, which goes straight to B2. */
 const PUSH_LIMIT = 1024 * 1024;
 
-/** The most store path hashes one refresh or missing query names: each costs up to three B2 requests, six at a time. */
+/** The most store path hashes one refresh or missing query names. */
 const HASH_LIMIT = 1000;
 
 /** Events that may write. `pull_request_target` and `workflow_run` can act on a PR. */
 const EVENTS = new Set(["push", "schedule", "workflow_dispatch", "release"]);
 
-/** The read-only key of `cache`'s bucket. A missing secret is a deploy error, which `secrets.required` catches. */
-function reader(env: Env, cache: Cache): AwsClient {
-	switch (cache) {
-		case "public-release":
-			return client(env.NIX_B2_PUBLIC_RELEASE_READ_KEY_ID, env.NIX_B2_PUBLIC_RELEASE_READ_KEY);
-		case "public-ci":
-			return client(env.NIX_B2_PUBLIC_CI_READ_KEY_ID, env.NIX_B2_PUBLIC_CI_READ_KEY);
-		case "private":
-			return client(env.NIX_B2_PRIVATE_READ_KEY_ID, env.NIX_B2_PRIVATE_READ_KEY);
-	}
+/** Resolves a Nix bucket from its deployment's Wrangler secret bindings. */
+export function bucket<Prefix extends string>(
+	env: BucketKeys<Prefix>,
+	prefix: Prefix,
+	kind: Cache,
+	name: string,
+	signingKey: string,
+): Bucket {
+	return {
+		kind,
+		name,
+		reader: client(env[`${prefix}_READ_KEY_ID`], env[`${prefix}_READ_KEY`]),
+		writer: client(env[`${prefix}_WRITE_KEY_ID`], env[`${prefix}_WRITE_KEY`]),
+		signingKey,
+	};
 }
 
-/** The read+write key of `cache`'s bucket. */
-function writer(env: Env, cache: Cache): AwsClient {
-	switch (cache) {
-		case "public-release":
-			return client(env.NIX_B2_PUBLIC_RELEASE_WRITE_KEY_ID, env.NIX_B2_PUBLIC_RELEASE_WRITE_KEY);
-		case "public-ci":
-			return client(env.NIX_B2_PUBLIC_CI_WRITE_KEY_ID, env.NIX_B2_PUBLIC_CI_WRITE_KEY);
-		case "private":
-			return client(env.NIX_B2_PRIVATE_WRITE_KEY_ID, env.NIX_B2_PRIVATE_WRITE_KEY);
-	}
-}
-
-const objectUrl = (cache: Cache, key: string) => `${ENDPOINT}/${BUCKET[cache]}/${key}`;
+const objectUrl = (bucket: Bucket, key: string) => `${ENDPOINT}/${bucket.name}/${key}`;
 
 /** Answers a request to {@link HOST}; `ctx` fills the edge cache once a public read is answered. */
 export async function serve(request: Request, env: Env, ctx: ExecutionContext, access: Access): Promise<Response> {
 	const now = Date.now();
 	const path = new URL(request.url).pathname;
+	// Releases take priority because they never expire.
+	const publicBuckets: PublicBuckets = [
+		bucket(env, "NIX_B2_PUBLIC_RELEASE", "public-release", "nix-public-release", env.NIX_SIGNING_KEY_PUBLIC),
+		bucket(env, "NIX_B2_PUBLIC_CI", "public-ci", "nix-public-ci", env.NIX_SIGNING_KEY_PUBLIC),
+	];
 	if (request.method === "POST") {
-		if (path === "/push/upload") return push(request, env, access, now, upload);
-		if (path === "/push/narinfo") return push(request, env, access, now, narinfo);
-		if (path === "/push/refresh") return push(request, env, access, now, refresh);
-		if (path === "/push/missing") return push(request, env, access, now, missing);
+		if (path === "/push/upload") return push(request, publicBuckets, access, now, upload);
+		if (path === "/push/narinfo") return push(request, publicBuckets, access, now, narinfo);
+		if (path === "/push/refresh") return push(request, publicBuckets, access, now, refresh);
+		if (path === "/push/missing") return push(request, publicBuckets, access, now, missing);
 		return json({ error: "Not a push endpoint." }, 404);
 	}
 	if (request.method !== "GET" && request.method !== "HEAD") {
@@ -121,9 +119,11 @@ export async function serve(request: Request, env: Env, ctx: ExecutionContext, a
 	}
 
 	const isPrivate = path === "/private" || path.startsWith("/private/");
+	let sources: readonly Bucket[] = publicBuckets;
 	if (isPrivate) {
-		const refused = await access.read(request.headers.get("Authorization") ?? undefined, now);
-		if (refused !== null) return refused;
+		const privateBuckets = await access.read(request.headers.get("Authorization") ?? undefined, now);
+		if (privateBuckets instanceof Response) return privateBuckets;
+		sources = [...privateBuckets, ...publicBuckets];
 	}
 	const key = (isPrivate ? path.slice("/private".length) : path).replace(/^\//, "");
 	const cacheControl = (immutable: boolean, maxAge: number) =>
@@ -165,28 +165,28 @@ export async function serve(request: Request, env: Env, ctx: ExecutionContext, a
 	}
 
 	let failed = false;
-	for (const cache of isPrivate ? PRIVATE : PUBLIC) {
-		const b2 = reader(env, cache);
-		const url = objectUrl(cache, key);
+	for (const source of sources) {
+		const b2 = source.reader;
+		const url = objectUrl(source, key);
 		let response: Response;
 		try {
 			// A GET even for a HEAD, whose body is dropped: B2 answers a read key's HEAD of a missing NAR with a 403.
 			response = await b2.fetch(url);
 		} catch (error) {
-			console.error(`Nix cache read unavailable: ${cache}/${key}`, error);
+			console.error(`Nix cache read unavailable: ${source.name}/${key}`, error);
 			failed = true;
 			continue;
 		}
 		// A rejected signature or key is a deploy error; the account sets no download cap, so B2 has no other reason.
 		if (response.status === 401 || response.status === 403) {
 			await discard(response);
-			throw new Error(`${BUCKET[cache]} rejected the read of ${key}: ${response.status}`);
+			throw new Error(`${source.name} rejected the read of ${key}: ${response.status}`);
 		}
 		if (response.status !== 200) {
 			await discard(response);
 			// Another bucket may still serve the path; an unavailable one is remembered for the answer if none does.
 			if (response.status === 429 || response.status >= 500) {
-				console.error(`Nix cache read unavailable: ${cache}/${key} answered ${response.status}`);
+				console.error(`Nix cache read unavailable: ${source.name}/${key} answered ${response.status}`);
 				failed = true;
 			}
 			continue;
@@ -196,7 +196,7 @@ export async function serve(request: Request, env: Env, ctx: ExecutionContext, a
 		const etag = response.headers.get("ETag");
 		if (!Number.isSafeInteger(size) || !etag) {
 			await discard(response);
-			throw new Error(`${cache}/${key} answered without a usable length and etag`);
+			throw new Error(`${source.name}/${key} answered without a usable length and etag`);
 		}
 		const headers = {
 			"Content-Type": nar ? "application/x-nix-nar" : "text/x-nix-narinfo",
@@ -322,8 +322,9 @@ function resume(
 
 /** A verified push: the job's claims and the caches it may write. */
 interface Pusher {
-	claims: oidc.Claims;
-	caches: Cache[];
+	repository: string;
+	publicBuckets: PublicBuckets;
+	targets: readonly Bucket[];
 }
 
 /**
@@ -331,10 +332,10 @@ interface Pusher {
  */
 async function push(
 	request: Request,
-	env: Env,
+	publicBuckets: PublicBuckets,
 	access: Access,
 	now: number,
-	handle: (env: Env, pusher: Pusher, body: Record<string, unknown>, now: number) => Promise<Response>,
+	handle: (pusher: Pusher, body: Record<string, unknown>, now: number) => Promise<Response>,
 ): Promise<Response> {
 	let claims: oidc.Claims;
 	try {
@@ -359,7 +360,8 @@ async function push(
 	}
 	const allowed = await access.push(claims, now);
 	if (allowed instanceof Response) return allowed;
-	const isPublic = claims.visibility === "public";
+	const targets = claims.visibility === "public" ? publicBuckets : allowed.privateBucket && [allowed.privateBucket];
+	if (targets === undefined) return json({ error: "This GitHub owner has no private Nix bucket." }, 403);
 	// Required, since the runtime holds a body to its Content-Length, while a streamed one could run to 100 MB.
 	const declared = request.headers.get("Content-Length");
 	const length = Number(declared);
@@ -399,8 +401,7 @@ async function push(
 		return json({ error: "Not a JSON object." }, 400);
 	try {
 		return await handle(
-			env,
-			{ claims, caches: isPublic ? ["public-ci", "public-release"] : ["private"] },
+			{ repository: claims.repository, publicBuckets, targets },
 			body as Record<string, unknown>,
 			now,
 		);
@@ -411,15 +412,20 @@ async function push(
 }
 
 /** The cache a push body names, once its job may write it, else the refusal. */
-function target(pusher: Pusher, body: Record<string, unknown>): Cache | Response {
+function target(pusher: Pusher, body: Record<string, unknown>): Bucket | Response {
 	const cache = body.cache;
 	if (cache !== "public-release" && cache !== "public-ci" && cache !== "private") {
 		return json({ error: 'Expected "cache": "public-release", "public-ci", or "private".' }, 400);
 	}
-	if (!pusher.caches.includes(cache)) {
-		return json({ error: `${pusher.claims.repository} may push only to ${pusher.caches.join(" or ")}.` }, 403);
-	}
-	return cache;
+	return (
+		pusher.targets.find((bucket) => bucket.kind === cache) ??
+		json(
+			{
+				error: `${pusher.repository} may push only to ${pusher.targets.map((bucket) => bucket.kind).join(" or ")}.`,
+			},
+			403,
+		)
+	);
 }
 
 /**
@@ -427,14 +433,14 @@ function target(pusher: Pusher, body: Record<string, unknown>): Cache | Response
  * the SHA-256 its key names and to no content encoding, so B2 refuses any other bytes and no URL can overwrite a stored
  * NAR with others.
  */
-async function upload(env: Env, pusher: Pusher, body: Record<string, unknown>, now: number): Promise<Response> {
+async function upload(pusher: Pusher, body: Record<string, unknown>, now: number): Promise<Response> {
 	const cache = target(pusher, body);
 	if (cache instanceof Response) return cache;
 	const nars = body.nars;
 	if (!Array.isArray(nars) || !nars.every((nar) => typeof nar === "string" && NAR.test(nar))) {
 		return json({ error: 'Expected "nars": a list of "nar/<filehash>.nar.<ext>" keys.' }, 400);
 	}
-	const b2 = writer(env, cache);
+	const b2 = cache.writer;
 	const datetime = amzDate(now);
 	const uploads: Record<string, { url: string; headers: Record<string, string> }> = {};
 	for (const nar of new Set(nars as string[])) {
@@ -463,7 +469,7 @@ const contents = (text: string) => `${/^NarHash: (.*)$/m.exec(text)?.[1]} ${/^Na
  * lifecycle never drops it long before its narinfo. Nothing is stored unless every one checks out; a storage failure
  * while storing may store some.
  */
-async function narinfo(env: Env, pusher: Pusher, body: Record<string, unknown>, now: number): Promise<Response> {
+async function narinfo(pusher: Pusher, body: Record<string, unknown>, now: number): Promise<Response> {
 	const cache = target(pusher, body);
 	if (cache instanceof Response) return cache;
 	const texts = body.narinfos;
@@ -489,7 +495,7 @@ async function narinfo(env: Env, pusher: Pusher, body: Record<string, unknown>, 
 		named.set(info.hash, signed);
 	}
 
-	const b2 = writer(env, cache);
+	const b2 = cache.writer;
 	// NARs the lifecycle counts from long ago, which are copied onto themselves before any narinfo names them.
 	const stale = new Set<string>();
 	const missing = (
@@ -507,7 +513,7 @@ async function narinfo(env: Env, pusher: Pusher, body: Record<string, unknown>, 
 					})
 					.then(answer, (err) => `failed (${err})`);
 				throw new Error(
-					`${BUCKET[cache]} answered ${res.status} to HEAD ${info.url}, then ${again} to a ranged GET`,
+					`${cache.name} answered ${res.status} to HEAD ${info.url}, then ${again} to a ranged GET`,
 				);
 			}
 			// The checksum B2 verified on upload, which a copy keeps: the bytes are the ones the key names.
@@ -517,7 +523,7 @@ async function narinfo(env: Env, pusher: Pusher, body: Record<string, unknown>, 
 				res.headers.get("x-amz-checksum-sha256") === narChecksum(info.url);
 			if (!whole) return info.url;
 			const uploaded = Date.parse(res.headers.get("Last-Modified") ?? "");
-			if (cache === "public-ci" && !(now - uploaded < UPLOAD_AGE * 1000)) stale.add(info.url);
+			if (cache.kind === "public-ci" && !(now - uploaded < UPLOAD_AGE * 1000)) stale.add(info.url);
 			return null;
 		})
 	).filter((url) => url !== null);
@@ -527,22 +533,23 @@ async function narinfo(env: Env, pusher: Pusher, body: Record<string, unknown>, 
 
 	// The other keys' signatures each path's narinfo in this bucket already carries, kept when it is rewritten.
 	const kept = new Map<string, string[]>();
+	// A release can outlive CI. An organization's writes consult only its own private bucket and public data.
+	const conflictSources =
+		cache.kind === "private"
+			? [cache, ...pusher.publicBuckets]
+			: cache.kind === "public-release"
+				? [cache]
+				: pusher.publicBuckets;
 	const conflicts = (
 		await each(infos, async (info) => {
-			// A release outranks nix-public-ci, which readers ask after it and which expires: a tag build racing main's
-			// build of the same path still keeps its closure forever.
-			for (const other of cache === "private"
-				? PRIVATE
-				: cache === "public-release"
-					? ["public-release" as const]
-					: PUBLIC) {
-				const res = await reader(env, other).fetch(objectUrl(other, `${info.hash}.narinfo`));
+			for (const other of conflictSources) {
+				const res = await other.reader.fetch(objectUrl(other, `${info.hash}.narinfo`));
 				if (res.status === 404) {
 					await discard(res);
 					continue;
 				}
 				if (res.status !== 200) {
-					throw new Error(`${BUCKET[other]} answered ${await answer(res)} to GET ${info.hash}.narinfo`);
+					throw new Error(`${other.name} answered ${await answer(res)} to GET ${info.hash}.narinfo`);
 				}
 				const stored = await res.text();
 				if (contents(stored) !== `${info.narHash} ${info.narSize}`) return info.storePath;
@@ -562,15 +569,14 @@ async function narinfo(env: Env, pusher: Pusher, body: Record<string, unknown>, 
 		return json({ error: "Upload each NAR through its presigned URL before its narinfo.", missing: gone }, 409);
 	}
 
-	const secret = cache === "private" ? env.NIX_SIGNING_KEY_PRIVATE : env.NIX_SIGNING_KEY_PUBLIC;
 	await each(infos, async (info) => {
 		const res = await b2.fetch(objectUrl(cache, `${info.hash}.narinfo`), {
 			method: "PUT",
 			headers: { "Content-Type": "text/x-nix-narinfo" },
-			body: await signNarInfo(info, secret, kept.get(info.hash)),
+			body: await signNarInfo(info, cache.signingKey, kept.get(info.hash)),
 		});
 		if (res.status !== 200)
-			throw new Error(`${BUCKET[cache]} answered ${await answer(res)} to PUT ${info.hash}.narinfo`);
+			throw new Error(`${cache.name} answered ${await answer(res)} to PUT ${info.hash}.narinfo`);
 		await discard(res);
 	});
 	return json({ written: infos.map((info) => info.storePath) });
@@ -580,11 +586,11 @@ async function narinfo(env: Env, pusher: Pusher, body: Record<string, unknown>, 
  * Copies `key` onto itself. B2 stores the copy as a new upload, so nix-public-ci's lifecycle counts its 30 days from
  * now, and deletes the old copy a day later. False when no object is there.
  */
-async function touch(b2: AwsClient, cache: Cache, key: string): Promise<boolean> {
+async function touch(b2: AwsClient, cache: Bucket, key: string): Promise<boolean> {
 	// Keys match NAR or NARINFO, so the source needs no escaping. B2, unlike S3, copies an object onto itself unchanged.
 	const res = await b2.fetch(objectUrl(cache, key), {
 		method: "PUT",
-		headers: { "x-amz-copy-source": `/${BUCKET[cache]}/${key}` },
+		headers: { "x-amz-copy-source": `/${cache.name}/${key}` },
 	});
 	const text = await res.text();
 	if (res.status === 404 && text.includes("<Code>NoSuchKey</Code>")) return false;
@@ -592,7 +598,7 @@ async function touch(b2: AwsClient, cache: Cache, key: string): Promise<boolean>
 	if (res.status !== 200 || !text.includes("<CopyObjectResult")) {
 		const code = errorCode(text);
 		throw new Error(
-			`${BUCKET[cache]} answered ${res.status}${code ? ` (${code})` : ""} to copying ${key} onto itself`,
+			`${cache.name} answered ${res.status}${code ? ` (${code})` : ""} to copying ${key} onto itself`,
 		);
 	}
 	return true;
@@ -604,34 +610,35 @@ async function touch(b2: AwsClient, cache: Cache, key: string): Promise<boolean>
  * "refreshed"}}`. A path only nix-public-release holds never expires and is answered `"release"`. A `409` names each
  * path held in neither bucket or whose nix-public-ci copies did not both succeed, even if a release also holds it.
  */
-async function refresh(env: Env, pusher: Pusher, body: Record<string, unknown>): Promise<Response> {
-	if (!pusher.caches.includes("public-ci")) {
+async function refresh(pusher: Pusher, body: Record<string, unknown>): Promise<Response> {
+	const [release, ci] = pusher.publicBuckets;
+	if (!pusher.targets.includes(ci)) {
 		return json(
-			{ error: `${pusher.claims.repository} may push only to nix-private, which keeps every path.` },
+			{ error: `${pusher.repository} may push only to ${pusher.targets[0]?.name}, which keeps every path.` },
 			403,
 		);
 	}
 	const hashes = storeHashes(body);
 	if (hashes instanceof Response) return hashes;
-	const b2 = writer(env, "public-ci");
+	const b2 = ci.writer;
 	const outcomes = await each(hashes, async (hash) => {
 		const key = `${hash}.narinfo`;
-		const res = await b2.fetch(objectUrl("public-ci", key));
+		const res = await b2.fetch(objectUrl(ci, key));
 		if (res.status === 200) {
 			// The NAR first, so a narinfo never outlives the NAR it names.
 			const { url } = parseNarInfo(await res.text());
-			const held = (await touch(b2, "public-ci", url)) && (await touch(b2, "public-ci", key));
+			const held = (await touch(b2, ci, url)) && (await touch(b2, ci, key));
 			return [hash, held ? "refreshed" : "missing"] as const;
 		}
 		if (res.status !== 404) throw new Error(`nix-public-ci answered ${await answer(res)} to GET ${key}`);
 		await discard(res);
 		// A GET, as `serves` reads: no read key's HEAD is trusted to answer a miss with a 404.
-		const release = await reader(env, "public-release").fetch(objectUrl("public-release", key));
-		if (release.status !== 200 && release.status !== 404) {
-			throw new Error(`nix-public-release answered ${await answer(release)} to GET ${key}`);
+		const copy = await release.reader.fetch(objectUrl(release, key));
+		if (copy.status !== 200 && copy.status !== 404) {
+			throw new Error(`nix-public-release answered ${await answer(copy)} to GET ${key}`);
 		}
-		await discard(release);
-		return [hash, release.status === 200 ? "release" : "missing"] as const;
+		await discard(copy);
+		return [hash, copy.status === 200 ? "release" : "missing"] as const;
 	});
 	const missing = outcomes.filter(([, outcome]) => outcome === "missing").map(([hash]) => hash);
 	if (missing.length > 0) {
@@ -656,31 +663,24 @@ function storeHashes(body: Record<string, unknown>): string[] | Response {
 }
 
 /**
- * The buckets whose copy of a path spares a push to `cache` from uploading it, in the order asked: each bucket its
- * readers ask, except that a release asks only its own, since nix-public-ci expires. A CI push asks nix-public-ci
- * first, since its refresh needs both of that bucket's copies even when a release holds the path. A private push names
- * no reused path to refresh, so a path it leaves to nix-public-ci is uploaded to nix-private by its first push after no
- * public push keeps it any longer.
+ * `{cache, hashes: ["<store path hash>", ...]}`: answers `{missing: [...]}`, the paths the push needs to upload.
  */
-const HOLDERS: Record<Cache, Cache[]> = {
-	"public-release": ["public-release"],
-	"public-ci": ["public-ci", "public-release"],
-	private: PRIVATE,
-};
-
-/**
- * `{cache, hashes: ["<store path hash>", ...]}`: answers `{missing: [...]}`, the hashes whose narinfo no bucket in
- * {@link HOLDERS} for `cache` holds, in the order asked, which the push then uploads.
- */
-async function missing(env: Env, pusher: Pusher, body: Record<string, unknown>): Promise<Response> {
+async function missing(pusher: Pusher, body: Record<string, unknown>): Promise<Response> {
 	const cache = target(pusher, body);
 	if (cache instanceof Response) return cache;
 	const hashes = storeHashes(body);
 	if (hashes instanceof Response) return hashes;
+	// A release ignores expiring CI. A CI push checks its own bucket first since its refresh needs both copies.
+	const holders =
+		cache.kind === "private"
+			? [cache, ...pusher.publicBuckets]
+			: cache.kind === "public-ci"
+				? [cache, pusher.publicBuckets[0]]
+				: [cache];
 	// The first bucket holding the path's narinfo decides: a narinfo whose NAR is gone is pushed anew.
 	const held = await each(hashes, async (hash) => {
-		for (const holder of HOLDERS[cache]) {
-			const copy = await serves(env, holder, hash);
+		for (const holder of holders) {
+			const copy = await serves(holder, hash);
 			if (copy !== "absent") return copy === "whole";
 		}
 		return false;
@@ -693,24 +693,24 @@ async function missing(env: Env, pusher: Pusher, body: Record<string, unknown>):
  * stores or copies a NAR before its narinfo, so the lifecycle can hide the NAR a day before the narinfo, and a push
  * skipping that path would then fail its refresh until the narinfo expires too.
  */
-async function serves(env: Env, cache: Cache, hash: string): Promise<"whole" | "narinfo" | "absent"> {
+async function serves(cache: Bucket, hash: string): Promise<"whole" | "narinfo" | "absent"> {
 	// GETs, whose bodies are dropped unread: B2 answers a read key's HEAD of a missing NAR with a 403, not a 404.
-	const b2 = reader(env, cache);
+	const b2 = cache.reader;
 	const key = `${hash}.narinfo`;
 	const res = await b2.fetch(objectUrl(cache, key));
 	if (res.status !== 200) {
-		if (res.status !== 404) throw new Error(`${BUCKET[cache]} answered ${await answer(res)} to GET ${key}`);
+		if (res.status !== 404) throw new Error(`${cache.name} answered ${await answer(res)} to GET ${key}`);
 		await discard(res);
 		return "absent";
 	}
-	if (cache !== "public-ci") {
+	if (cache.kind !== "public-ci") {
 		await discard(res);
 		return "whole";
 	}
 	const { url } = parseNarInfo(await res.text());
 	const nar = await b2.fetch(objectUrl(cache, url));
 	if (nar.status !== 200 && nar.status !== 404)
-		throw new Error(`${BUCKET[cache]} answered ${await answer(nar)} to GET ${url}`);
+		throw new Error(`${cache.name} answered ${await answer(nar)} to GET ${url}`);
 	await discard(nar);
 	return nar.status === 200 ? "whole" : "narinfo";
 }

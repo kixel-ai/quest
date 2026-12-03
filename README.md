@@ -840,7 +840,7 @@ the PR and usually take a hold:
 quest iterate 128            # add quest:active, printing a hold token
 quest ready 128 <token>      # drop "Waiting" and mark it ready
 quest release 128 <token>    # hand it back
-quest merge 128 --land <sha> # auto-merge bound to that head; takes no label
+quest merge 128 --land <sha> # prints queued, armed, or merged and the head SHA
 ```
 
 `quest ready 128` without a token only marks a draft ready, refusing while any
@@ -872,6 +872,8 @@ it creates is the queue signal, so a queued PR shows no hold. It refuses while
 any session holds the PR, so release your own hold first. `--land` needs the full 40-character
 head SHA and refuses once the head moves, or while any check on it that
 counts in `quest status` failed, required or not, naming each; pending checks do not block.
+Disarm an existing auto-merge request and pick again if its head differs or
+cannot be verified, or if the Quest-managed queue needs a missing head pin.
 It also refuses a head that fails `quest check --no-stubs --base <base> --branch
 <head branch>`, which it runs on git objects it fetches, so nothing from the
 head runs, and ignores findings the base or the head's merge base with it
@@ -1258,8 +1260,8 @@ required approval keeps its place, and one another session holds waits, armed,
 until its hold clears.
 
 Before building an unheld pick, the watcher checks its `## Caused by` lines.
-A line that names a culprit needs a recognized finder. A reviewer finder
-also needs a name, as in `found by reviewer Pullfrog`. The ejection comment
+A line that names a culprit needs a recognized finder. After `found by reviewer`,
+give the name of the reviewer who found the bug. The ejection comment
 identifies the lines to fix. Edit the description and pick the same head again.
 
 For the oldest pick it merges the base into the picked head with the quest
@@ -1748,7 +1750,8 @@ A failed task skips the tasks that run after it, while independent ones finish;
 the task starts, and two tasks may declare the same file, compared without
 case, only when one runs after the other. `quest.toml` must be a regular file,
 not a symlink. `--report <dir>` copies them to `<dir>/<task>/junit.xml` and
-`<dir>/<task>/metrics.json` for upload; `<dir>` must not exist yet.
+`<dir>/<task>/metrics.json` for [`quest ci post`](#post-ci-results); `<dir>`
+must not exist yet.
 
 Each report must pass Kixel Quest's reader, which refuses a malformed one along
 with the whole run it came in: UTF-8 JUnit XML whose root is `testsuites` or
@@ -1952,6 +1955,49 @@ Kixel Quest picks the cache from the token, and refuses every other run:
 A request Kixel Quest answers `500` or `503`, or an upload storage answers `500` or
 `503`, is sent again at most twice; any other failure fails the push at once.
 
+### Post CI results
+
+`quest ci post` posts a GitHub Actions job to the visibility server's
+`/ingest/ci`, at the origin `QUEST_INGEST_URL` names: its run attempt and
+`GITHUB_WORKFLOW`, its `--job` name, its `--status` (`success`, `failure`,
+`cancelled`, or `skipped`), its `--started-at` time, and its `--ended-at` time
+(now unless given, for a later job posting another's end). Each
+job of a run attempt posts under its own `--job`, such as its platform, as a
+post replaces an earlier one of the same job. With `--report <dir>`, the directory `quest run --report` wrote,
+it also posts each test of every `junit.xml`, its status `failed`, `flaky`
+(failed, then passed on retry), `passed`, or `skipped`, a test reported twice
+keeping its worst, with its failure message cut to 16 KiB, and each benchmark
+point of every `metrics.json` measured at `GITHUB_SHA`, a measure sampled twice
+keeping its later point in file and path order. A run too large for one post goes in several.
+
+It authenticates with the host's ingest token in `QUEST_INGEST_TOKEN` when
+set, as on a self-hosted queue runner, else with the job's OIDC token for the
+audience `kixel.quest/ci`, which Kixel Quest takes only for that run attempt. It
+checks everything before sending anything and exits 1 when a report cannot be
+read or the server refuses a post, so a workflow that must not fail for it
+runs it with `continue-on-error`. Every step of a job with `id-token: write`
+can mint a token, so a job running untrusted code, such as tests and their
+dependencies, posts from a separate job, as `platform.yml` does. A job running
+only trusted code posts itself:
+
+```yaml
+- id: start
+  run: echo "at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+- id: run
+  run: quest run --tier nightly --all --report "$RUNNER_TEMP/quest-report"
+- if: ${{ always() && steps.run.outcome != 'skipped' }}
+  continue-on-error: true
+  env:
+    QUEST_INGEST_URL: https://kixel.quest
+    STATUS: ${{ job.status }}
+    STARTED: ${{ steps.start.outputs.at }}
+  run: |
+    args=(--job nightly --status "$STATUS" --started-at "$STARTED")
+    # quest run writes no reports when it stops before running anything.
+    if [ -d "$RUNNER_TEMP/quest-report" ]; then args+=(--report "$RUNNER_TEMP/quest-report"); fi
+    quest ci post "${args[@]}"
+```
+
 ### Shared GitHub Actions
 
 Linux tasks run on the repository's own hosts. For what those cannot run yet,
@@ -1966,9 +2012,14 @@ a release tag's commit, never a branch:
   only mbx.
 - `.github/workflows/platform.yml` runs a tier's macOS and Windows tasks on
   GitHub's runners, one job per operating system, with `quest` built from the
-  workflow's own commit, and uploads each job's `--report` directory as is,
-  even when a task failed, as `kixel-metrics-<os>-<arch>`. Without `base` it
-  runs every task (`--all`).
+  workflow's own commit. Each job uploads its `--report` directory as is, even
+  when a task failed, as `kixel-metrics-<os>-<arch>`. A small `post` job per
+  operating system then posts that job's result and reports with
+  [`quest ci post`](#post-ci-results) to `ingest-url` (`https://kixel.quest`
+  unless set) as the job `<os>-<arch>`. Its caller grants `id-token: write`,
+  which only the `post` jobs hold, so no task can mint a token. A `post` job
+  never fails the run, and re-running one alone posts nothing, since its token
+  covers only its own attempt. Without `base` it runs every task (`--all`).
 - `.github/workflows/npm-publish.yml` runs a publish script in the dev shell
   on a GitHub-hosted runner with `id-token: write`, for npm's trusted
   publishing, which accepts no other runner. npm checks the calling workflow's
@@ -1978,6 +2029,9 @@ a release tag's commit, never a branch:
 jobs:
   platform:
     uses: kixel-ai/quest/.github/workflows/platform.yml@<sha> # vX.Y.Z
+    permissions:
+      contents: read
+      id-token: write # only for the post jobs' OIDC token
     with:
       tier: nightly # or release-gate, with base: ${{ github.event.merge_group.base_sha }}
 ```
@@ -2168,7 +2222,7 @@ left to right from its models that can run, the same for every repository:
 
 | Level | `(size, risk)` | Seats | Models | Fallbacks, in order |
 |---|---|---|---|---|
-| `XXS` | `XS low` | 1 | Grok Build `grok-4.7` medium | Codex `gpt-6.2-sol` medium, then Claude Code `claude-opus-5-5` medium |
+| `XXS` | `XS low` | 1 | Codex `gpt-6.2-sol` medium | Claude Code `claude-opus-5-5` medium |
 | `XS` | `XS medium`, `S low` | 1 | Codex `gpt-6.2-sol` high | Claude Code `claude-opus-5-5` medium |
 | `S` | `XS high`, `S medium`, `M low` | 1 | Codex `gpt-6.2-sol` xhigh | Claude Code `claude-opus-5-5` high |
 | `M` | `S high`, `M medium`, `L low` | 2 | Codex `gpt-6.2-sol` xhigh + Claude Code `claude-opus-5-5` medium | agy `gemini-4-neon` medium |
@@ -2176,8 +2230,7 @@ left to right from its models that can run, the same for every repository:
 | `XL` | `L high`, `XL medium` | 3 | Codex `gpt-6.2-astra` high + Claude Code `claude-opus-5-5` high + agy `gemini-4-neon` medium | Codex `gpt-6.2-sol` xhigh, then Claude Code `claude-fable-5-2` medium |
 | `XXL` | `XL high` | 3 | Codex `gpt-6.2-astra` xhigh + Claude Code `claude-fable-5-2` high + agy `gemini-4-neon` high | Codex `gpt-6.2-sol` xhigh, then Claude Code `claude-opus-5-5` xhigh |
 
-Grok runs only on `XXS`, at Sol's effort, since the maintainer's Grok plan
-holds a small allowance. Neon and Fable run at the same effort and Codex one step above them, so Fable
+Neon and Fable run at the same effort and Codex one step above them, so Fable
 medium matches Astra high. A level fills its seats left to right from the
 models that can run, a plain priority order with a vendor's second model last:
 at `XL`, with Claude at its usage limit, Sol fills Opus's seat. A quarter of
@@ -2214,11 +2267,7 @@ installed, logged out, or has its login rejected, or sent to a gateway with no
 credential or one it cannot reach, passes over every model of that CLI, and a model at its usage limit
 passes over only itself. `agy` also cannot run when it is older than 1.5.18,
 whose read rules miss a path given as a `file://` URI, or on a host where it
-cannot be confined, as on macOS's default case-insensitive volume, and `grok`
-cannot run on such a volume either, nor on a host whose kernel cannot apply its
-sandbox, such as Linux without Landlock, nor where its deny rules cannot name
-every path beside its directory, such as a `/tmp` too crowded for one command
-line, nor when a turn reports its sandbox unapplied. The run
+cannot be confined, as on macOS's default case-insensitive volume. The run
 prints a `skipped` line for each reviewer it passed over, such as
 `skipped codex gpt-6.2-sol high usage limit, resets 2026-11-18T03:00:00Z`.
 
@@ -2476,11 +2525,14 @@ skipped before the saved run's post is reported once it is sent. A branch whose 
 the saved run, keeping its outcomes, and so does a refusal other than a
 temporary one, a server error, or a 401; `--new` drops it too, once any Retry-After wait ends, before any
 send. Before each send, a run or saved run
-that set a failing status checks it is still the newest `quest review` status
-of its diff (matched by its target URL) and never overturns a newer one: one
-found before a send fails it unsent, keeping its outcomes. A passing run sets
-success once stored only while its failing status is still the newest `quest
-review` status on the head for any diff, checking again before GitHub is asked
+that set a failing status checks that GitHub lists no `quest review` status of
+its diff (matched by its target URL) set after it, by GitHub's ascending status
+ids, and never overturns a newer one: one found before a send fails it unsent,
+keeping its outcomes. GitHub's listing can lag a write, so a read that does not
+yet list the run's own status is not itself a newer one; only a listed status
+with a higher id is. A passing run sets
+success once stored only while GitHub lists no `quest review` status on the head
+for any diff set after its failing one, checking again before GitHub is asked
 again after a rate limit. Otherwise it leaves the status as it is, prints `;
 status superseded: <why>` and `next stop: a newer quest review of this head
 governs it; run quest status`, and exits 1. Any other refusal of a
@@ -2615,23 +2667,6 @@ under the same deny rules [`quest advise`](#ask-for-advice-when-stuck) runs it
 with; its first turn reviews and later turns resume the conversation. Its
 sessions go to the record sender with the tokens `agy` reported, priced at the
 API list rates `quest advise` uses.
-
-Grok reviews through the Grok Build CLI, `grok`, the same way, with no shell:
-each session's turns run headless in a private directory named for the session,
-since `grok` resumes a session only from the directory it started in, holding
-the head's export and the diffs; a later round under another agent directory,
-as with a different `XDG_RUNTIME_DIR`, starts a new session that still settles
-the open findings. Its `strict` sandbox keeps its reads to that directory,
-system paths, and `grok`'s own directory, `--tools` keeps only its file-reading
-tool, `dontAsk` refuses any other tool it finds, and deny rules refuse
-commands, edits, web requests, MCP calls, and every read outside the
-directory, `grok`'s own login and sessions included, written as an absolute
-path, from `~`, or through `..`. It runs on your own stored `grok` login, never
-an `XAI_API_KEY`, with no `GROK_*` variable but `GROK_HOME`, none of the
-head's configuration, and none of your Claude Code or Cursor configuration,
-which `grok` otherwise reads; your own `~/.grok` hooks and rules still load.
-Its sessions' tokens, from `--output-format json`, are priced at xAI's list
-rate.
 
 `--override <tier> --reason <text>` records the maintainer's tier for the
 branch in place of the reviewed one, posted as the run's tier and reason beside
@@ -3031,7 +3066,7 @@ counted as one. A round that recorded on no PR is sent on a PR its branch heads 
 on a stranger fork's of the same name.
 
 `quest advise` queues each session it starts the same way, with the role advising, answered or not. `token-max` reads no
-`agy` or `grok` transcript, so such a session's queue entry carries the tokens its turns reported, and the sender prices them at the
+`agy` transcript, so such a session's queue entry carries the tokens its turns reported, and the sender prices them at the
 model's API list rate, marking the cost incomplete where quest knows none; it keeps such a session, which has no
 transcript to prune, until a PR opens on its branch.
 

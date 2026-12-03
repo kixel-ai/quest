@@ -267,8 +267,7 @@ export class AgentInputError extends Error {}
  * are dropped too, with the mbx priority a priority gate sets. Each CLI keeps the
  * user's configuration directory. An Antigravity session hands its commands its
  * language server's address and token, which would put a launched `agy` in that
- * session, and `AGY_` variables route `agy` to a gateway or another account. `GROK_` variables pick `grok`'s sandbox,
- * config overlay, and features, and `XAI_API_KEY` replaces its stored login.
+ * session, and `AGY_` variables route `agy` to a gateway or another account.
  */
 const STRIPPED = [
 	/^CLAUDE(?!_CONFIG_DIR$)/,
@@ -277,8 +276,6 @@ const STRIPPED = [
 	/^OPENAI_API_KEY$/,
 	/^ANTIGRAVITY_/,
 	/^AGY_/,
-	/^GROK_(?!HOME$)/,
-	/^XAI_/,
 	/^OP_/,
 	/^QUEST_GATE_(ADMITTED|PRIORITY)$/,
 ];

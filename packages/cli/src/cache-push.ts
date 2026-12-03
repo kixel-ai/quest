@@ -10,6 +10,9 @@ import { basename, join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { createZstdCompress } from "node:zlib";
 
+import { OIDC_AUDIENCE } from "@kixel-ai/quest-core/core";
+
+import { actionsToken, noTokenRequest, tokenRequest } from "./actions-token";
 import { git } from "./git";
 import { NIX_CACHE, rootManifest } from "./run";
 
@@ -53,9 +56,6 @@ export interface PushIO {
 	now(): number;
 	nix: Nix;
 }
-
-/** The audience Kixel Quest takes an Actions token for. */
-export const AUDIENCE = "kixel.quest";
 
 /** Waits before each resend, after the first answer and after the second. */
 export const RESEND_DELAYS = [1000, 5000];
@@ -244,7 +244,7 @@ async function resend(io: PushIO, send: () => Promise<Response>, again: (status:
 	return response;
 }
 
-/** A GitHub Actions OIDC token for {@link AUDIENCE}, asked for again shortly before it expires. */
+/** A GitHub Actions OIDC token for the audience Kixel Quest checks, asked for again shortly before it expires. */
 class Token {
 	private value: string | null = null;
 	private expires = 0;
@@ -253,20 +253,14 @@ class Token {
 
 	private constructor(
 		private readonly io: PushIO,
-		private readonly url: string,
-		private readonly request: string,
+		private readonly request: { url: string; bearer: string },
 	) {}
 
 	/** The job's token source, failing before anything is built when the job cannot ask GitHub for one. */
 	static async open(io: PushIO): Promise<Token> {
-		const url = io.env.ACTIONS_ID_TOKEN_REQUEST_URL;
-		const request = io.env.ACTIONS_ID_TOKEN_REQUEST_TOKEN;
-		if (!url || !request)
-			throw new Error(
-				"quest cache push authenticates with the job's GitHub Actions OIDC token, but ACTIONS_ID_TOKEN_REQUEST_URL " +
-					`and ACTIONS_ID_TOKEN_REQUEST_TOKEN are unset: run it in a GitHub Actions job with \`permissions: id-token: write\`, which it asks for a token with the audience ${AUDIENCE}`,
-			);
-		const token = new Token(io, url, request);
+		const request = tokenRequest(io.env);
+		if (request === null) throw new Error(noTokenRequest("quest cache push", OIDC_AUDIENCE));
+		const token = new Token(io, request);
 		await token.get();
 		return token;
 	}
@@ -274,13 +268,7 @@ class Token {
 	async get(): Promise<string> {
 		// A minute's margin, so a token never expires between this and the Worker's check.
 		if (this.value !== null && this.expires - this.io.now() > 60_000) return this.value;
-		const url = new URL(this.url);
-		url.searchParams.set("audience", AUDIENCE);
-		const response = await this.io.fetch(url.toString(), { headers: { Authorization: `bearer ${this.request}` } });
-		const text = await response.text();
-		if (!response.ok) throw new Error(`GitHub answered ${response.status} to the OIDC token request: ${text}`);
-		const value = (JSON.parse(text) as { value?: unknown }).value;
-		if (typeof value !== "string") throw new Error("GitHub's OIDC token answer holds no token");
+		const value = await actionsToken(this.request, OIDC_AUDIENCE, this.io.fetch);
 		// Read only to pick the cache and when to ask again; Kixel Quest verifies the token.
 		const claims = JSON.parse(Buffer.from(value.split(".")[1] ?? "", "base64url").toString("utf8")) as Record<
 			string,
@@ -295,8 +283,8 @@ class Token {
 }
 
 /**
- * Picks nix-private for private or internal repositories, nix-public-release for public tags, and nix-public-ci for
- * public branches. The Worker checks admission, including branch protection on `main` and `stable`.
+ * Selects `private` for private or internal repositories. The cache Worker routes it to the owner's bucket.
+ * Public tags select `public-release` and public branches select `public-ci`.
  */
 export function targetCache(claims: { visibility: string; ref: string }): Cache {
 	if (claims.visibility !== "public") return "private";

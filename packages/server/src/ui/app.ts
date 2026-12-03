@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import { html } from "hono/html";
 
 import { type Connection, send } from "../clickhouse";
-import { chartFor, pages, panelRead, panels } from "./panels";
+import { cacheLookupScopes, chartFor, pages, panelRead, panels } from "./panels";
 
 const assets = new Map([
 	["/ui/dashboard.css", Bun.file(new URL("dashboard.css", import.meta.url))],
@@ -14,7 +14,7 @@ const assets = new Map([
 function document(path: keyof typeof pages, params: URLSearchParams) {
 	const page = pages[path];
 	const shown = page.panels.filter((id) => path !== "/" || id !== "prBenchmark" || params.get("pr"));
-	const select = (key: string, label: string, values: string[], fallback: string) =>
+	const select = (key: string, label: string, values: readonly string[], fallback: string) =>
 		html` <label
 			>${label}<select name="${key}">
 				${values.map((value) => html`<option value="${value}" ${value === (params.get(key) ?? fallback) ? "selected" : ""}>${value || "All states"}</option>`)}
@@ -53,15 +53,20 @@ function document(path: keyof typeof pages, params: URLSearchParams) {
 								value="${params.get("repo") ?? ""}"
 						/></label>
 						${
-							path !== "/ops"
+							path === "/ops"
 								? html`<label
+										>Host<input
+											name="host"
+											placeholder="All hosts"
+											value="${params.get("host") ?? ""}"
+									/></label>`
+								: html`<label
 										>PR number (PR tables)<input
 											name="pr"
 											inputmode="numeric"
 											pattern="[1-9][0-9]{0,9}"
 											value="${params.get("pr") ?? ""}"
 									/></label>`
-								: ""
 						}
 						${select("days", "Activity window (days)", ["1", "7", "30"], "7")}
 						${
@@ -76,6 +81,7 @@ function document(path: keyof typeof pages, params: URLSearchParams) {
 								: ""
 						}
 						${path === "/routing" ? select("dimension", "Spend dimension", ["repository", "role", "harness", "model", "effort", "host"], "repository") : ""}
+						${path === "/ops" ? select("lookups", "Remote cache lookups", cacheLookupScopes, cacheLookupScopes[0]) : ""}
 						<button>Apply filters</button>
 					</form>
 					<noscript>Enable JavaScript to load dashboard data.</noscript>

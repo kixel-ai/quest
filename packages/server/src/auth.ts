@@ -33,10 +33,10 @@ const entries = (list: string): string[] =>
 		.map((entry) => entry.trim())
 		.filter((entry) => entry !== "");
 
-/** Parse a comma-separated list of hex SHA-256 digests, failing on a malformed or empty list. */
-export function tokenDigests(list: string): Buffer[] {
-	const digests = entries(list).map((hex) => digestOf(hex, "a query token digest"));
-	if (digests.length === 0) throw new Error("no query token digests are configured");
+/** Parse a comma-separated list of hex SHA-256 digests for one setting. */
+export function tokenDigests(list: string, setting = "QUEST_QUERY_TOKEN_SHA256"): Buffer[] {
+	const digests = entries(list).map((hex) => digestOf(hex, setting));
+	if (digests.length === 0) throw new Error(`no digests are configured in ${setting}`);
 	return digests;
 }
 

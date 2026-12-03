@@ -1,7 +1,16 @@
 import { beforeAll, afterAll, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
+import {
+	HOST_METRICS_LIMITS,
+	type HostGateRun,
+	type HostMetricsUpload,
+	TASK_CACHE_EVENTS_LIMIT,
+	TASK_CACHE_EVENTS_PATH,
+} from "@kixel-ai/quest-core/core";
 import { exportJWK, generateKeyPair, SignJWT, type JWTPayload } from "jose";
 
-import { type Connection, exec, insert } from "../src/clickhouse";
+import { ingestTokens } from "../src/auth";
+import { type Connection, exec, insert, rows } from "../src/clickhouse";
 import { routes } from "../src/main";
 import { DATABASE, READONLY_USER, migrate } from "../src/migrate";
 import { access } from "../src/ui/access";
@@ -17,7 +26,11 @@ let server: ReturnType<typeof Bun.serve>;
 let signer: CryptoKey;
 let token: string;
 let keyReads = 0;
+let eventAt: number | undefined;
+const cacheToken = "cache-test-token";
 const issuer = "https://test-team.cloudflareaccess.com";
+const HOST_TOKEN = "host-metrics-test-token";
+const SECOND_HOST_TOKEN = "second-host-metrics-test-token";
 const sign = (extra: JWTPayload = {}) =>
 	new SignJWT({
 		iss: issuer,
@@ -33,6 +46,12 @@ const sign = (extra: JWTPayload = {}) =>
 const get = (path: string, assertion: string | null = token) =>
 	fetch(new URL(path, server.url), {
 		headers: assertion === null ? {} : { "Cf-Access-Jwt-Assertion": assertion },
+	});
+const postCacheEvent = (body: unknown, token = cacheToken, path = TASK_CACHE_EVENTS_PATH) =>
+	fetch(new URL(path, server.url), {
+		method: "POST",
+		headers: { Authorization: `Bearer ${token}` },
+		body: JSON.stringify(body),
 	});
 async function data(id: string, query = "") {
 	const response = await get(`/api/ui/${id}${query}`);
@@ -70,7 +89,18 @@ beforeAll(async () => {
 		fetch: routes({
 			access: verify,
 			query: { readonly: { ...db, user: READONLY_USER, password: "reader" }, tokens: [] },
-			ingest: { db, tokens: [], oidc: null, now: Date.now },
+			ingest: {
+				db,
+				tokens: ingestTokens(
+					[
+						`dev:1@ops-fixture=${new Bun.CryptoHasher("sha256").update(HOST_TOKEN).digest("hex")}`,
+						`second:2@ops-fixture=${new Bun.CryptoHasher("sha256").update(SECOND_HOST_TOKEN).digest("hex")}`,
+					].join(","),
+				),
+				taskCacheTokens: [createHash("sha256").update(cacheToken).digest()],
+				oidc: null,
+				now: () => eventAt ?? Date.now(),
+			},
 		}),
 	});
 });
@@ -169,6 +199,191 @@ test("the read-only panel catalogue handles an empty store", async () => {
 	}
 });
 
+test("remote cache events roll up by UTC day and show weighted hit rates and saved time on /ops", async () => {
+	const repo = "kixel-ai/quest";
+	const event = {
+		repository: repo,
+		authenticated: true,
+		units: [
+			{ task: "check", seconds: 12.5 },
+			{ task: "check", seconds: null },
+			{ task: "check", seconds: 0 },
+			{ task: "test", seconds: null },
+		],
+	};
+	const post = postCacheEvent;
+	expect((await post(event, "wrong")).status).toBe(401);
+	expect((await post(event, cacheToken, "/ingest/records")).status).toBe(401);
+	expect((await post({ ...event, authenticated: undefined })).status).toBe(400);
+	expect((await post({ ...event, authenticated: "false" })).status).toBe(400);
+	expect((await post({ ...event, units: [...event.units, { task: "bad", seconds: -1 }] })).status).toBe(400);
+	expect((await post("x".repeat(TASK_CACHE_EVENTS_LIMIT))).status).toBe(413);
+
+	const now = Date.now();
+	try {
+		eventAt = now - 2 * DAY;
+		expect((await post({ ...event, units: [{ task: "check", seconds: 5 }] })).status).toBe(204);
+		eventAt = now;
+		const posts = await Promise.all([
+			post(event),
+			post({ ...event, repository: "moq-dev/moq", units: [{ task: "check", seconds: 900 }] }),
+			post({ ...event, units: [{ task: "build", seconds: null }] }),
+			post({
+				...event,
+				authenticated: false,
+				units: Array.from({ length: 30 }, () => ({ task: "check", seconds: null })),
+			}),
+			...Array.from({ length: 19 }, () => post({ ...event, units: [{ task: "test", seconds: null }] })),
+		]);
+		expect(posts.map((response) => response.status)).toEqual(Array(23).fill(204));
+	} finally {
+		eventAt = undefined;
+	}
+	await exec(db, "OPTIMIZE TABLE task_cache_events FINAL");
+	await exec(db, "SYSTEM REFRESH VIEW ui_task_cache");
+	await exec(db, "SYSTEM WAIT VIEW ui_task_cache");
+	expect(
+		await rows(
+			db,
+			`SELECT day, lookups, hits, saved_seconds FROM ui_task_cache WHERE days = 7
+				AND repository = '${repo}' AND task = 'check' AND authenticated ORDER BY day`,
+		),
+	).toEqual([
+		{ day: iso(now - 2 * DAY).slice(0, 10), lookups: 1, hits: 1, saved_seconds: 5 },
+		{ day: iso(now).slice(0, 10), lookups: 3, hits: 2, saved_seconds: 12.5 },
+	]);
+	const filter = "?repo=kixel-ai%2Fquest";
+	const tasks = await data("taskCacheTasks", filter);
+	expect(tasks.rows).toEqual([
+		{
+			repository: repo,
+			task: "test",
+			lookups: 20,
+			hits: 0,
+			hit_pct: 0,
+			estimated_wall_seconds_saved: 0,
+			status: "Low hit rate",
+		},
+		{
+			repository: repo,
+			task: "check",
+			lookups: 4,
+			hits: 3,
+			hit_pct: 75,
+			estimated_wall_seconds_saved: 17.5,
+			status: "",
+		},
+		{
+			repository: repo,
+			task: "build",
+			lookups: 1,
+			hits: 0,
+			hit_pct: 0,
+			estimated_wall_seconds_saved: 0,
+			status: "",
+		},
+	]);
+	expect((await data("taskCacheRepos", filter)).rows).toEqual([
+		{ repository: repo, lookups: 25, hits: 3, hit_pct: 12, estimated_wall_seconds_saved: 17.5 },
+	]);
+	expect((await data("taskCacheRepos", filter + "&days=1")).rows[0]).toMatchObject({
+		lookups: 24,
+		hits: 2,
+		estimated_wall_seconds_saved: 12.5,
+	});
+	expect((await data("taskCacheTasks", filter + "&lookups=authenticated")).rows).toEqual(tasks.rows);
+	const all = filter + "&lookups=all";
+	expect((await data("taskCacheRepos", all)).rows).toEqual([
+		{ repository: repo, lookups: 55, hits: 3, hit_pct: 300 / 55, estimated_wall_seconds_saved: 17.5 },
+	]);
+	const allTasks = await data("taskCacheTasks", all);
+	expect(allTasks.rows[0]).toEqual(tasks.rows[0]);
+	expect(allTasks.rows[1]).toEqual({
+		repository: repo,
+		task: "check",
+		lookups: 34,
+		hits: 3,
+		hit_pct: 300 / 34,
+		estimated_wall_seconds_saved: 17.5,
+		status: "",
+	});
+	expect((await get("/api/ui/taskCacheTasks?lookups=invalid")).status).toBe(400);
+	const ops = await (await get("/ops" + all)).text();
+	expect(ops).toContain("Estimated wall seconds saved come from the producing runs.");
+	expect(ops).toContain('<option value="all" selected>');
+});
+
+test("anonymous remote cache events attribute proved pairs and share one bucket for unknown misses", async () => {
+	const repository = "kixel-ai/cache-attribution";
+	const hour = Math.floor((Date.now() - 12 * 3_600_000) / 3_600_000) * 3600;
+	const post = async (
+		repository: string,
+		authenticated: boolean,
+		units: { task: string; seconds: number | null }[],
+	) => {
+		const response = await postCacheEvent({ repository, authenticated, units });
+		expect(response.status).toBe(204);
+	};
+	try {
+		eventAt = hour * 1000;
+		await post(repository, true, [{ task: "check", seconds: 5 }]);
+		await post("kixel-ai/other-cache", true, [{ task: "build", seconds: null }]);
+		await Promise.all([
+			post(repository, false, [
+				{ task: "check", seconds: null },
+				{ task: "build", seconds: null },
+				{ task: "lint", seconds: null },
+				{ task: "lint", seconds: 2 },
+			]),
+			post("kixel-ai/arbitrary-repo", false, [{ task: "check", seconds: null }]),
+		]);
+		await post(repository, false, [
+			{ task: "lint", seconds: null },
+			{ task: "arbitrary-task", seconds: null },
+		]);
+		await post("kixel-ai/arbitrary-repo", false, [{ task: "lint", seconds: null }]);
+		await post("kixel-ai/another-repo", false, [{ task: "test", seconds: 0 }]);
+	} finally {
+		eventAt = undefined;
+	}
+	await exec(db, "OPTIMIZE TABLE task_cache_events FINAL");
+	expect(
+		await rows(
+			db,
+			`SELECT repository, task, requests, lookups, hits, saved_seconds FROM task_cache_events
+		WHERE NOT authenticated AND hour = toDateTime(${hour}) ORDER BY repository, task`,
+		),
+	).toEqual([
+		{ repository: "Unattributed", task: "Unattributed", requests: 4, lookups: 4, hits: 0, saved_seconds: 0 },
+		{ repository: "kixel-ai/another-repo", task: "test", requests: 1, lookups: 1, hits: 1, saved_seconds: 0 },
+		{ repository, task: "check", requests: 1, lookups: 1, hits: 0, saved_seconds: 0 },
+		{ repository, task: "lint", requests: 2, lookups: 3, hits: 1, saved_seconds: 2 },
+	]);
+	await exec(db, "SYSTEM REFRESH VIEW ui_task_cache");
+	await exec(db, "SYSTEM WAIT VIEW ui_task_cache");
+	const all = "?lookups=all";
+	const total = { repository: "Unattributed", lookups: 4, hits: 0, hit_pct: 0, estimated_wall_seconds_saved: 0 };
+	expect((await data("taskCacheRepos", all)).rows).toContainEqual(total);
+	expect((await data("taskCacheTasks", all)).rows).toContainEqual({ ...total, task: "Unattributed", status: "" });
+	expect((await data("taskCacheRepos")).rows.some((row) => row.repository === total.repository)).toBe(false);
+	const filter = `?repo=${encodeURIComponent(repository)}&lookups=all`;
+	expect((await data("taskCacheRepos", filter)).rows).toEqual([
+		{ repository, lookups: 5, hits: 2, hit_pct: 40, estimated_wall_seconds_saved: 7 },
+	]);
+	expect((await data("taskCacheTasks", filter)).rows).toContainEqual({
+		repository,
+		task: "lint",
+		lookups: 3,
+		hits: 1,
+		hit_pct: 100 / 3,
+		estimated_wall_seconds_saved: 2,
+		status: "",
+	});
+	expect(
+		(await data("taskCacheTasks", `?repo=${encodeURIComponent(repository)}`)).rows.map(({ task }) => task),
+	).toEqual(["check"]);
+});
+
 test("panels agree with a seeded cross-repository fix, a partial review, and queue/CI samples", async () => {
 	const repository = "kixel-ai/quest";
 	const now = Date.now(),
@@ -251,6 +466,22 @@ test("panels agree with a seeded cross-repository fix, a partial review, and que
 			value,
 		})),
 	);
+	// Another job's sample between them, on another machine, which the change leaves out.
+	await insert(db, "benchmarks", [
+		{
+			repository,
+			branch: "main",
+			commit: sha(0),
+			run_id: 1,
+			attempt: 1,
+			job: "windows-ARM64",
+			at: iso(now - 1.5 * 3600000),
+			benchmark: "read",
+			measure: "latency",
+			unit: "ms",
+			value: 100,
+		},
+	]);
 	await insert(db, "host_metrics", [
 		{ host: "build", hour: at, cores: 2, cpu_ms: 3600000, gate_runs: 2, gate_queue_ms: 400 },
 	]);
@@ -679,7 +910,7 @@ test("chart reads cover the full catalog and window beyond the bounded benchmark
 	const search = await data("benchmarks", filter + "&read=catalog&search=OLD");
 	expect(search.rows.map((row) => row.branch)).toEqual(["old"]);
 	for (const branch of ["main", "old"]) {
-		const key = JSON.stringify([repo, branch, "399", "latency", "ms"]);
+		const key = JSON.stringify([repo, branch, "", "399", "latency", "ms"]);
 		expect(groups.has(key)).toBe(true);
 		const points = await data("benchmarks", filter + "&read=points&series=" + encodeURIComponent(key));
 		expect(points.rows).toHaveLength(branch === "main" ? 30 : 1);
@@ -706,7 +937,7 @@ test("dense per-run chart pages preserve tied timestamps and reject a previous r
 				days: String(days),
 				repo,
 				read: "points",
-				series: JSON.stringify([repo, "main", "build", "time", "ms"]),
+				series: JSON.stringify([repo, "main", "", "build", "time", "ms"]),
 			});
 		let page = await data("benchmarks", query);
 		expect(page.next).toBeTruthy();
@@ -879,4 +1110,439 @@ test("a refresh of any pulse source during the read discards the intervening row
 	} finally {
 		await upstream.stop(true);
 	}
+});
+
+test("host uploads, late events and record retries reach the distilled operations panels", async () => {
+	const now = Date.now();
+	const hour = Math.floor(now / 3_600_000) * 3_600_000 - 3_600_000;
+	const start = iso(hour + 1000);
+	const end = iso(hour + 2000);
+	const repository = "example/host-metrics";
+	const sessionId = crypto.randomUUID();
+	const post = async (kind: string, body: unknown, token = HOST_TOKEN) => {
+		const response = await fetch(new URL(`/ingest/${kind}`, server.url), {
+			method: "POST",
+			headers: { authorization: `Bearer ${token}` },
+			body: JSON.stringify(body),
+		});
+		return { status: response.status, body: await response.json() };
+	};
+	const manual: HostGateRun = {
+		kind: "gate",
+		context: "manual",
+		repository,
+		command: "cargo test",
+		recipe: "check",
+		task: "test",
+		crate: "foo",
+		start,
+		admitted: iso(hour + 1500),
+		end,
+		waitReason: "load",
+		exit: 1,
+		cancelled: false,
+		cpuMs: 3_600_000,
+		peakMemBytes: 1000,
+		ioReadBytes: 4,
+		ioWriteBytes: 6,
+		cpuUserMs: null,
+		cpuSystemMs: null,
+		cpuThrottledMs: null,
+		peakSwapBytes: null,
+		oomKills: null,
+		memHighEvents: null,
+		ioReadOps: null,
+		ioWriteOps: null,
+		psiCpuMs: 70,
+		psiMemMs: 80,
+		psiIoMs: 90,
+	};
+	const upload: HostMetricsUpload = {
+		host: "untrusted-host-label",
+		at: iso(now),
+		spec: {
+			host: "untrusted-host-label",
+			os: "linux",
+			arch: "x64",
+			cpuModel: "test CPU",
+			physicalCores: 1,
+			logicalCores: 2,
+			memTotalBytes: 1000,
+			diskTotalBytes: 4000,
+			isBattery: false,
+		},
+		rollups: [
+			{
+				start: iso(hour),
+				end: iso(hour + 3_600_000),
+				samples: 60,
+				cpu: {
+					userMs: 600,
+					systemMs: 400,
+					iowaitMs: 0,
+					idleMs: 3000,
+					stealMs: 0,
+					load1mMean: 1,
+					load1mMax: 3,
+					groups: {
+						land: {
+							cpuMs: 250,
+							memMeanBytes: 250,
+							memMaxBytes: 400,
+							ioReadBytes: 6,
+							ioWriteBytes: 7,
+							psiCpuSomeMs: 10,
+							psiCpuFullMs: null,
+							psiMemSomeMs: 20,
+							psiMemFullMs: 0,
+							psiIoSomeMs: 30,
+							psiIoFullMs: 0,
+						},
+					},
+				},
+				memory: {
+					usedMeanBytes: 400,
+					usedP95Bytes: 450,
+					usedMaxBytes: 500,
+					availMinBytes: 500,
+					swapUsedMaxBytes: 20,
+					majorFaults: 2,
+					oomKills: 1,
+				},
+				psi: { cpuSome: 36_000, cpuFull: 0, memSome: 10_000, memFull: 100, ioSome: 320, ioFull: 40 },
+				disk: {
+					freeMinBytes: 1000,
+					totalBytes: 4000,
+					readBytes: 2,
+					writeBytes: 4,
+					ioTimeMs: 8,
+					caches: { questTasksBytes: 50, nixStoreBytes: 200 },
+				},
+				network: {
+					overlayRxBytes: 25,
+					overlayTxBytes: 30,
+					physicalRxBytes: 100,
+					physicalTxBytes: 110,
+					rxDrops: 0,
+					txDrops: 0,
+				},
+				slots: { activeAgentsMax: 4, activeGatesMax: 2, queuedGatesMax: 3 },
+			},
+		],
+		gateRuns: [manual],
+		admitWaits: [{ kind: "agent-admit", harness: "codex", session: sessionId, start, end, waitReason: "memory" }],
+		cacheSavings: [],
+		cacheScrapes: [{ kind: "scrape", source: "mbx", start, end, counters: { actionHits: 7, packBlobsMissing: 3 } }],
+	};
+	const model = {
+		model: "gpt-6.2-sol",
+		effort: "high",
+		input: 1,
+		cacheWrite: 0,
+		cacheRead: 1_000_000,
+		output: 1,
+		cost: 1,
+		complete: true,
+	};
+	const measured = { command: "git status", start, end, exit: 3 };
+	const identified = { groupId: "a".repeat(64), calls: [measured], cpu: 130, shared: true };
+	const historical = { calls: [{ command: "git diff", start, end }], cpu: 200, shared: true };
+	const older = { ...historical, calls: [{ command: "git diff", start: iso(hour + 1100), end }], cpu: 300 };
+	const record = (session: string, parent: string | null, shell: unknown[], models: unknown[] = []) => ({
+		harness: "codex",
+		session,
+		parent,
+		repository,
+		branch: "main",
+		quest: null,
+		pulls: [17],
+		role: "implementing",
+		models,
+		cost: models.length,
+		complete: true,
+		start,
+		end,
+		waits: [],
+		gated: [],
+		shell,
+		split: null,
+		routing: null,
+	});
+	const records = {
+		records: [
+			record(sessionId, null, [identified, historical], [model]),
+			record("middle", sessionId, []),
+			record("child", "middle", [
+				{ ...identified, calls: [{ ...measured, start: iso(hour + 1200), exit: null }] },
+				historical,
+				older,
+			]),
+			record("unrelated", null, [historical], [{ ...model, model: "unmatched-model", cacheRead: 125 }]),
+			{ ...record("claude-session", null, [], [{ ...model, model: "claude-opus-5-5" }]), harness: "claude" },
+		],
+		breakages: [],
+	};
+	expect((await post("records", records)).status).toBe(200);
+	expect((await post("records", records)).status).toBe(200);
+
+	const unit = (
+		task: string,
+		outcome: "hit-local" | "hit-remote" | "skipped-diff" | "ran",
+		baselineProvenance: "local" | "remote" | null,
+		cpu = 7200,
+	) => ({
+		unit: task,
+		task,
+		crate: null,
+		outcome,
+		baselineProvenance,
+		seconds: cpu / 1000,
+		cpuMs: cpu,
+		peakMemBytes: null,
+		savedSeconds: 7,
+		savedCpuMs: 7200,
+		savedPeakMemBytes: null,
+		remoteLatencyMs: null,
+		reportBytes: null,
+	});
+	const summary = (at: string, units: HostMetricsUpload["cacheSavings"][number]["units"]) => ({
+		kind: "run" as const,
+		at,
+		repository,
+		tier: "gate" as const,
+		devShellEvalMs: null,
+		devShellCaptureMs: null,
+		nix: null,
+		units,
+	});
+	const cargoTasks = ["build", "clippy", "docs", "test"];
+	const cratesPerTask = HOST_METRICS_LIMITS.units / cargoTasks.length;
+	upload.cacheSavings.push(
+		{
+			...summary(end, [
+				unit("local-lookup", "hit-local", "remote"),
+				unit("remote-lookup", "hit-remote", "local"),
+				unit("no-producer", "hit-remote", null),
+				...cargoTasks.map((task) => unit(task, "skipped-diff", null)),
+			]),
+			nix: { substituters: { "cache.example": { paths: 5, downloadBytes: 144 } }, builds: 0 },
+		},
+		{
+			...summary(
+				iso(hour - DAY),
+				cargoTasks.flatMap((task) =>
+					Array.from({ length: cratesPerTask }, (_, i) => ({
+						...unit(task, "ran", null, 6),
+						unit: `${task}:crate-${i}`,
+						crate: `crate-${i}`,
+					})),
+				),
+			),
+			cargoBaselines: cargoTasks.map((task) => ({ task, cpuMs: 3000, seconds: 3 })),
+		},
+		{
+			...summary(iso(hour - DAY + 1000), [
+				{ ...unit("build", "ran", null, 3000), unit: "build:a", crate: "a" },
+				{ ...unit("build", "ran", null, 4000), unit: "build:b", crate: "b" },
+			]),
+			cargoBaselines: [{ task: "build", cpuMs: 7000, seconds: 7 }],
+		},
+		summary(iso(hour - DAY + 2000), [{ ...unit("build", "ran", null, 100), unit: "build:a", crate: "a" }]),
+	);
+	expect((await post("host-metrics", upload, "wrong")).status).toBe(401);
+	expect((await post("host-metrics", { ...upload, rollups: [{ ...upload.rollups[0], start }] })).status).toBe(400);
+	expect((await post("host-metrics", upload)).status).toBe(200);
+	expect((await post("host-metrics", upload)).status).toBe(200);
+	expect(
+		(
+			await post("host-metrics", {
+				...upload,
+				rollups: [],
+				cacheSavings: [],
+				cacheScrapes: [],
+				admitWaits: [],
+				gateRuns: [
+					{
+						...manual,
+						command: "bun test",
+						context: "agent",
+						repository: null,
+						harness: "codex",
+						session: sessionId,
+						exit: 0,
+						waitReason: "queue",
+					},
+					{
+						...manual,
+						context: "agent",
+						repository: "example/other",
+						harness: "codex",
+						session: sessionId,
+						start: iso(hour - 3_600_000),
+						admitted: iso(hour - 3_599_000),
+						end: iso(hour - 3_598_000),
+					},
+				],
+			})
+		).status,
+	).toBe(200);
+	expect(
+		await rows(
+			db,
+			`SELECT host, cpu_utilization, gate_runs, gate_queue_ms, admit_waits
+			 FROM v_host_health WHERE host = 'ops-fixture' ORDER BY hour DESC`,
+		),
+	).toEqual([
+		{ host: "ops-fixture", cpu_utilization: 0.25, gate_runs: 2, gate_queue_ms: 1000, admit_waits: 1 },
+		{ host: "ops-fixture", cpu_utilization: null, gate_runs: 1, gate_queue_ms: 1000, admit_waits: 0 },
+	]);
+	expect(
+		await rows(
+			db,
+			`SELECT task, sum(misses) AS misses FROM cache_savings FINAL
+			 WHERE host = 'ops-fixture' AND outcome = 'ran' GROUP BY task ORDER BY task`,
+		),
+	).toEqual(cargoTasks.map((task) => ({ task, misses: cratesPerTask + (task === "build" ? 3 : 0) })));
+
+	await refresh(db);
+	const filter = "?host=ops-fixture";
+	expect(await get("/ops" + filter).then((response) => response.text())).toContain("Host saturation");
+	expect((await data("saturation", filter)).rows).toEqual([
+		expect.objectContaining({
+			host: "ops-fixture",
+			person: "dev",
+			cpu_pct: 25,
+			peak_ram_pct: 50,
+			peak_load_per_core: 1.5,
+			cpu_stall_pct: 1,
+			overlay_rx_bytes: 25,
+			physical_rx_bytes: 100,
+			queued_gates: 3,
+		}),
+	]);
+	expect((await data("saturation", "?host=untrusted-host-label")).rows).toEqual([]);
+	expect((await data("workloads", filter)).rows[0]).toMatchObject({ workload: "land", host_cpu_share_pct: 25 });
+	expect((await data("hostCommands", filter)).rows).toEqual(
+		expect.arrayContaining([
+			expect.objectContaining({
+				context: "manual",
+				command: "cargo test",
+				crate: "foo",
+				recipe: "check",
+				runs: 1,
+				cpu_hours: 1,
+				failures: 1,
+				failed_cpu_hours: 1,
+			}),
+			expect.objectContaining({
+				context: "agent",
+				command: "bun test",
+				repository,
+				pulls: [17],
+				failed_cpu_hours: null,
+			}),
+			expect.objectContaining({ context: "agent", repository: "example/other", pulls: [] }),
+		]),
+	);
+	expect((await data("hostWaits", filter)).rows).toEqual(
+		expect.arrayContaining([
+			expect.objectContaining({ context: "manual", kind: "gate-queue", reason: "load", wait_seconds: 0.5 }),
+			expect.objectContaining({ context: "agent", kind: "gate-queue", reason: "queue", wait_seconds: 0.5 }),
+			expect.objectContaining({
+				context: "agent",
+				kind: "agent-admit",
+				repository,
+				reason: "memory",
+				wait_seconds: 1,
+			}),
+		]),
+	);
+	expect((await data("shellCpu", filter)).rows).toEqual([
+		expect.objectContaining({
+			attribution: "deduplicated",
+			groups: 2,
+			recorded_copies: 4,
+			cpu_hours: 330 / 3_600_000,
+		}),
+		expect.objectContaining({
+			attribution: "historical shared (ambiguous)",
+			groups: 2,
+			recorded_copies: 2,
+			cpu_hours: 500 / 3_600_000,
+		}),
+	]);
+	expect((await data("shellExits", filter)).rows[0]).toMatchObject({
+		command: "git status",
+		calls: 2,
+		measured_exits: 1,
+		nonzero_exits: 1,
+	});
+	expect((await data("hostCacheEstimates", filter)).rows).toEqual(
+		expect.arrayContaining([
+			expect.objectContaining({
+				lookup_or_skip: "hit-local",
+				baseline: "remote",
+				hits_or_skips: 1,
+				estimated_wall_seconds: 7,
+			}),
+			expect.objectContaining({
+				lookup_or_skip: "hit-remote",
+				baseline: "local",
+				hits_or_skips: 1,
+				estimated_cpu_hours: 0.002,
+			}),
+			expect.objectContaining({
+				task: "no-producer",
+				hits_or_skips: 1,
+				baseline: null,
+				estimated_cpu_hours: null,
+				estimated_wall_seconds: null,
+			}),
+			...cargoTasks.map((task) =>
+				expect.objectContaining({
+					task,
+					lookup_or_skip: "skipped-diff",
+					baseline: "historical median",
+					estimated_wall_seconds: task === "build" ? 5 : 3,
+				}),
+			),
+		]),
+	);
+	expect((await data("hostCacheCounts", filter)).rows).toEqual(
+		expect.arrayContaining([
+			expect.objectContaining({ cache: "mbx", counter: "actionHits", count: 7, downloaded_bytes: null }),
+			expect.objectContaining({ cache: "nix-substitute", counter: "paths", count: 5, downloaded_bytes: 144 }),
+		]),
+	);
+	expect((await data("promptCache", filter)).rows).toEqual([
+		expect.objectContaining({
+			model: "claude-opus-5-5",
+			cache_read_tokens: 1_000_000,
+			unpriced_cache_read_tokens: 0,
+			estimated_savings_usd: 3.8,
+		}),
+		expect.objectContaining({
+			model: "gpt-6.2-sol",
+			cache_read_tokens: 1_000_000,
+			unpriced_cache_read_tokens: 0,
+			estimated_savings_usd: 1.9,
+		}),
+		expect.objectContaining({
+			model: "unmatched-model",
+			cache_read_tokens: 125,
+			unpriced_cache_read_tokens: 125,
+			estimated_savings_usd: null,
+		}),
+	]);
+	expect((await post("host-metrics", upload, SECOND_HOST_TOKEN)).status).toBe(200);
+	expect(
+		await rows(
+			db,
+			`SELECT person, sum(gate_runs) AS gate_runs, sum(cache_hits) AS cache_hits
+			 FROM v_host_health WHERE host = 'ops-fixture' GROUP BY person ORDER BY person`,
+		),
+	).toEqual([
+		{ person: "dev", gate_runs: 3, cache_hits: 3 },
+		{ person: "second", gate_runs: 1, cache_hits: 3 },
+	]);
 });
