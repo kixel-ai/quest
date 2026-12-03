@@ -60,14 +60,14 @@ export function requestRoute(input: string | URL | Request, init?: RequestInit):
 			.map((m) => m[1]);
 		return `${method} /graphql ${fields.join(".") || "-"}`;
 	}
-	const path = url.pathname
-		.split("/")
-		.map((part) =>
+	const parts = url.pathname.split("/");
+	const path = parts
+		.map((part, i) =>
 			/^\d+$/.test(part)
 				? ":n"
 				: /^[a-f\d]{40}$/i.test(part)
 					? ":sha"
-					: part.includes("...")
+					: parts[i - 1] === "compare"
 						? ":base...:head"
 						: part,
 		)
@@ -96,7 +96,8 @@ export function countGitHubRequests(
 			const path = join(dir, String(hour));
 			if (lastHour !== hour) {
 				observe(dir, at);
-				if (!existsSync(path)) {
+				// An older quest on the host may have started the hour's counter, so the routes file marks the hour.
+				if (!existsSync(`${path}.routes`)) {
 					for (const name of readdirSync(dir)) {
 						const named = /^(\d+)(?:\.routes)?$/.exec(name);
 						if (named && Number(named[1]) < hour - QUOTA_AGE / REQUEST_HOUR)
