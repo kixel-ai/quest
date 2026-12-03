@@ -1842,8 +1842,8 @@ keyed task gets:
   `CARGO_HOME`, `CARGO_TARGET_DIR`, `CARGO_BUILD_TARGET_DIR`,
   `CARGO_BUILD_JOBS`, `USER`, `LOGNAME`, `TERM`, `TMPDIR`, `SSH_AUTH_SOCK`,
   `GH_TOKEN`, `GITHUB_TOKEN`, `XDG_CACHE_HOME`, `XDG_CONFIG_HOME`,
-  `XDG_DATA_HOME`, `XDG_STATE_HOME`, `XDG_RUNTIME_DIR`, `XDG_CONFIG_DIRS`,
-  `XDG_DATA_DIRS`, Nix's `NIX_CONFIG`, `NIX_USER_CONF_FILES`, `NIX_REMOTE`,
+  `XDG_DATA_HOME`, `XDG_STATE_HOME`, `XDG_RUNTIME_DIR`,
+  `DBUS_SESSION_BUS_ADDRESS`, `XDG_CONFIG_DIRS`, `XDG_DATA_DIRS`, Nix's `NIX_CONFIG`, `NIX_USER_CONF_FILES`, `NIX_REMOTE`,
   and certificate settings, an agent session's ID, the `QUEST_GATE_*`,
   `MBX_*`, and `AWS_*` variables, and what Windows needs to start a program
 - unrecorded, each variable its `pass` list names, such as
