@@ -45,6 +45,9 @@ export function windowsTask(
 ): string {
 	// One quoted string transports JSON; the encoded arguments leave no %variables% for the scheduler to expand.
 	const json = JSON.stringify(config).replace(/['\u2018\u2019\u201a\u201b]/g, (quote) => quote + quote);
+	// Task Scheduler can leave an action stopped after a nonzero exit. Repetition starts it again while IgnoreNew
+	// leaves a healthy sender alone. Registration starts that cadence even before the next logon.
+	const repetition = "<Repetition><Interval>PT1M</Interval></Repetition>";
 	const [shell, ...args] = encodedPowerShell(
 		env,
 		`$ErrorActionPreference = 'Stop'
@@ -65,19 +68,21 @@ ${OWN_PROCESS_TREE}
 } catch {
     logLine $_
 }
-# Even a clean sender exit is unexpected and should get the scheduler's restart.
+# Even a clean sender exit is unexpected.
 exit 1
 `,
 	);
 	return `<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
 <RegistrationInfo><URI>unused</URI><Description>Send agent session records (quest records sender)</Description></RegistrationInfo>
-<Triggers><LogonTrigger><UserId>unused</UserId></LogonTrigger></Triggers>
+<Triggers>
+<RegistrationTrigger>${repetition}</RegistrationTrigger>
+<LogonTrigger>${repetition}<UserId>unused</UserId></LogonTrigger>
+</Triggers>
 <Principals><Principal id="Sender"><UserId>unused</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
 <Settings>
 <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
 <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
 <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
-<RestartOnFailure><Interval>PT1M</Interval><Count>999</Count></RestartOnFailure>
 </Settings>
 <Actions Context="Sender"><Exec><Command>${xml(shell)}</Command><Arguments>-WindowStyle Hidden ${args.join(" ")}</Arguments></Exec></Actions>
 </Task>`;

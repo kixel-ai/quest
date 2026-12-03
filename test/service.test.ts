@@ -213,11 +213,12 @@ test("the Windows task logs on under its user's token and passes paths and argum
 	const quest = "C:\\Program Files\\O'Brien & Co\\quest.exe";
 	const log = "C:\\state %TEMP%\\sender.log";
 	const definition = windowsTask(env, { quest, log, vars: { PATH: '%LOCALAPPDATA%;C:\\quoted "path"' } });
-	expect(definition).toContain("<LogonTrigger><UserId>unused</UserId></LogonTrigger>");
+	const repetition = "<Repetition><Interval>PT1M</Interval></Repetition>";
+	expect(definition).toContain(`<RegistrationTrigger>${repetition}</RegistrationTrigger>`);
+	expect(definition).toContain(`<LogonTrigger>${repetition}<UserId>unused</UserId></LogonTrigger>`);
 	expect(definition).toContain("<LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel>");
 	expect(definition).toContain("<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>");
 	expect(definition).toContain("<ExecutionTimeLimit>PT0S</ExecutionTimeLimit>");
-	expect(definition).toContain("<RestartOnFailure><Interval>PT1M</Interval>");
 	expect(definition).toContain("<Command>C:\\A &amp; B\\System32\\WindowsPowerShell\\v1.0\\powershell.exe</Command>");
 	const encoded = definition.match(
 		/<Arguments>-WindowStyle Hidden .* -EncodedCommand ([a-z0-9+/=]+)<\/Arguments>/i,
