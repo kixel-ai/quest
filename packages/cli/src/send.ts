@@ -1475,19 +1475,14 @@ const recorded = (pending: Pending | undefined) => (pending?.reviewed?.pull ?? n
 /**
  * Each queued session's pending file, by `harness\0session`. A session that stopped twice is queued twice and either
  * copy stands for it, except that a resumed reviewer's copy naming the PR its round recorded on outlasts one from a
- * round before that PR opened, whichever is read last. Its tokens, for a session token-max cannot read, are the latest
- * copy's, since each round queues the session's running total.
+ * round before that PR opened, whichever is read last.
  */
 function bySession(group: { pending: Pending }[]): Map<string, Pending> {
 	const sessions = new Map<string, Pending>();
 	for (const { pending } of group) {
 		const name = `${pending.harness}\0${pending.session}`;
 		const kept = sessions.get(name);
-		const chosen = recorded(kept) && !recorded(pending) ? kept! : pending;
-		const untracked = [kept?.untracked, pending.untracked]
-			.filter((each) => each !== undefined)
-			.sort((a, b) => b.end - a.end)[0];
-		sessions.set(name, untracked === undefined ? chosen : { ...chosen, untracked });
+		sessions.set(name, recorded(kept) && !recorded(pending) ? kept! : pending);
 	}
 	return sessions;
 }

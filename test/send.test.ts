@@ -1944,44 +1944,6 @@ test("an agy advisor's session, which token-max cannot read, is priced from its 
 	]);
 });
 
-test("an agy reviewer queued after two rounds is priced from its later running total, in either queue order", async () => {
-	const start = Date.parse("2026-11-06T10:00:00Z");
-	const round = (input: number, end: number) => ({
-		model: "gemini-4-neon",
-		effort: "medium",
-		input,
-		cached: 0,
-		output: 0,
-		end: start + end,
-	});
-	for (const order of [
-		[round(1700, 60_000), round(2900, 120_000)],
-		[round(2900, 120_000), round(1700, 60_000)],
-	]) {
-		const env = home();
-		const root = checkout();
-		for (const untracked of order)
-			queue(
-				{
-					harness: "agy",
-					session: "conversation-review",
-					cwd: root,
-					start,
-					pull: "https://github.com/acme/proj/pull/7",
-					branch: "quest/m0/a",
-					role: "reviewing",
-					untracked,
-				},
-				env,
-			);
-		const sent = sender(env, 200, []);
-		await sendPass(sent.deps);
-		const [record, ...more] = parseUpload(sent.uploads[0]!.body).records;
-		expect(more).toEqual([]);
-		expect(record!.models[0]!.input).toBe(2900);
-	}
-});
-
 /** A transcript in which the session asked one question and the person took the recommendation a minute later. */
 function askedTranscript(): string {
 	const questions = [

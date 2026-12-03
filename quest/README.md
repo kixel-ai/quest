@@ -112,11 +112,10 @@ outage only when fewer can run than the level has seats, except that a
 writer at its usage limit waits (amended 2026-12-03: a writer at its usage limit hands its quest or PR to the next writer, and an armed PR counts in its arm whoever continues it, [kixel-ai/quest#1310](https://github.com/kixel-ai/quest/pull/1310)); 25% of PRs skip each ladder's first model, drawn once per PR
 from a hash only to give the other models samples, and readouts attribute each result to the model and effort that ran, so no arm field goes on the wire. Review levels, as seats then fallbacks in order: `XXS` Sol `medium`, then
 Opus `medium` (amended 2026-12-03: Grok dropped from the ladder and its reviewer removed); `XS` Sol `high`, then Opus `medium`; `S` Sol
-`xhigh`, then Opus `high`; `M` Sol `xhigh` + Opus `medium`, then Neon
-`medium`; `L` Sol `xhigh` + Opus `high`, then Neon `high`; `XL` Astra `high` +
-Opus `high` + Neon `medium`, then Sol `xhigh`, then Fable
-`medium`; and `XXL`, the ceiling, Astra `xhigh` + Fable
-`high` + Neon `high`, then Sol `xhigh`, then Opus `xhigh`
+`xhigh`, then Opus `high`; `M` Sol `xhigh` + Opus `medium`; `L` Sol `xhigh` + Opus `high`; `XL` Astra `high` +
+Opus `xhigh` + Sol `xhigh`; and `XXL`, the ceiling, Astra `xhigh` + Opus `xhigh` + Sol `xhigh` (amended 2026-12-03: Neon and Fable dropped
+from every review level and no level from `M` up falls back, keeping Neon's usage for the maintainer, since Neon raised few valid findings the
+other seats missed and Fable fewer than Opus at several times the cost)
 ([review levels](/quest/m0/review-third-seat.md)); advice runs Neon, then
 Fable, then Astra (landed in `packages/cli/src/models.ts`); and
 Opus or Sonnet writes, with Sol only where Claude can't run or the skip picks

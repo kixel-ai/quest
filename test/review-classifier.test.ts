@@ -6,7 +6,7 @@ import { REFERENCE_LINE } from "../packages/core/src/core";
 import { ReviewLimitError, UnansweredError, ask, floored, review } from "../packages/cli/src/review";
 import { tempDir } from "./fixture";
 import { writeTokens } from "./kixel-fakes";
-import { type Call, at, fakes, git, only, quest, setup, without, write } from "./review-fakes";
+import { type Call, at, fakes, git, only, quest, setup, write } from "./review-fakes";
 import { stubEnv, unstubAllEnvs, unstubAllGlobals } from "./stubs";
 import { codexReset, type FakePull, onGitHub, riskFile, classifying, reviewersOf, moveBase } from "./review-shared";
 
@@ -511,10 +511,8 @@ fakes(
 				"--override and --reason go together",
 			);
 
-			// A second reviewer that cannot run is the one the outage names, never the pick it ran beside, once no
-			// Neon is installed to stand in. On a new head Codex runs until the failure stops it, so its seats fail with
-			// that same error.
-			without(s, "agy");
+			// A second reviewer that cannot run is the one the outage names, never the pick it ran beside. On a new head
+			// Codex runs until the failure stops it, so its seats fail with that same error.
 			write(s.repo, "src/lib.ts", "export const x = 5;\n");
 			git(s.repo, "commit", "-qam", "a constant for the outage");
 			stubEnv("FAKE_HANG", join(s.bin, "..", "codex.pid"));
