@@ -132,6 +132,45 @@ Per axis, on #819, #832, #849, #850, #871, and #887:
   (run 45521382739); `quest usage` counts only `## Caused by` lines and
   reports nothing for it.
 
+### Check of 2026-12-03
+
+The ClickHouse cutover is still pending. The live `/routing` and `/quality`
+routes returned 404. The dashboard on `main` can show per-PR spend, open PRs,
+aggregate reviewer totals, and recorded culprits. Its per-PR spend panel omits
+tokens, CPU, and waits. Its reviewer totals do not identify a PR's rounds,
+scores, or findings. The underlying SQL exposes session tokens and recorded waits,
+review runs and rounds, and recorded breakages. That coverage does not yet
+provide the comparison across `/`, `/routing`, `/quality`, and `quest query`.
+
+`quest usage --since 2026-11-23 --pr 850 --json` on this host reported medium
+risk with a reason, two reviewers, and no seven-day escape. It attributed no
+sessions to the PR here. Run the full comparison with usage exports from the
+host that recorded its sessions. [Candidate PR](https://github.com/kixel-ai/quest/pull/850)
+
+The plan's time split needs a decision. The Worker move removed model-based
+classification and kept deterministic waits. New records send `split: null`,
+and `quest usage` leaves `splits` empty. It reports timed waits for local
+sessions and marks remote waits unknown. Session start and end alone cannot
+distinguish working time from idle time, and the remaining timers have no
+separate git and GitHub wait categories.
+See [the Worker move](https://github.com/kixel-ai/quest/pull/1057).
+
+## Waiting
+
+- Maintainer: Which time measurements should the benchmark compare after the
+  model-based split was removed?
+  - Measure active turns and tool-timed waits (Recommended) - use the same
+    measured intervals on the server and in `quest usage`. Count overlapping
+    waits once in totals and report unmeasured time as unknown. Add explicit
+    git and GitHub timing where the tools can distinguish blocking from work.
+  - Restore the model-based split - keep deterministic waits and classify the
+    remaining transcript time on the host. This adds model spend and estimated
+    categories to the benchmark.
+- Host configuration: Finish the [visibility cutover](/quest/m0/visibility/README.md)
+  and [historical backfill](/quest/m0/visibility/r2-backfill.md). Then compare the
+  dashboard and `quest query` with `quest usage` for one mature PR whose
+  first-session records are available, starting with the candidate above.
+
 ## Scheduled
 
 - 2026-12-02 - the first day, in any timezone, that a PR whose every session reached Kixel Quest, such as #850 (merged 2026-11-24 03:02 UTC), is a full week past its merge
