@@ -250,6 +250,72 @@ checkpoints and outages to count by hand:
   carrying forward the model ids and efforts it found, the routing tallies
   as a baseline, and anything to check first.
 
+### Frozen XS and S writer trial
+
+The [legacy draw](https://github.com/kixel-ai/quest/pull/720) opened on November 14 and froze when the [advisor trial](https://github.com/kixel-ai/quest/pull/934)
+landed at 03:52:58 UTC on November 27, 2026. The December 1 readout uses the same three repositories as the November 22 readout
+(moq-dev/moq, a private deployment repository, and kixel-ai/quest). Outcomes were read on December 2. Each PR opened
+before the freeze enters once if its writer records agree on the legacy arm, have a null cohort and no advisor, and
+name the assigned model. A missing effort counts under the assigned arm. Conflicting efforts are excluded, as are
+nine otherwise eligible records that specified a different effort or `default` (XS A/B 2/1, S A/B 5/1).
+The temporary all-size Codex dispatch override began December 2 and supplies no observations about the default ladder.
+
+| Size | Assigned writer | PRs | Effort unreported on ≥1 line | Sol medium first-round findings / PRs | Findings per PR | Sample variance |
+|---|---|---:|---:|---:|---:|---:|
+| XS | A · Sonnet high | 44 | 36 | 4 / 34 | 0.118 | 0.107 |
+| XS | B · Opus medium | 20 | 16 | 5 / 19 | 0.263 | 0.316 |
+| S | A · Opus medium | 91 | 77 | 31 / 78 | 0.397 | 0.528 |
+| S | B · Sonnet high | 90 | 66 | 50 / 77 | 0.649 | 0.941 |
+
+Count zero findings and use one PR per branch, as in `quest usage`. For each primary Codex seat with a
+[first-round tally](https://github.com/kixel-ai/quest/pull/721), take the model, effort, and findings together
+from the earliest PR-body revision recording that seat at one cumulative round. Two S records came instead
+from saved review sessions covering every round of the seat, matched by session ID and first-round count.
+Four S PRs (two per arm) lacked a verified original model and effort and are excluded from this endpoint.
+Keep Sol medium, excluding shadow and second seats. The final tally can retain the first count while naming
+a later model or effort. Using its labels gave the original S readout of 32/80 against 58/80.
+Restricting to verified Sol 6.1 medium first rounds gives 18/69 against 27/59 at S. Two repositories favored
+Opus on first-round findings at S, while one favored Sonnet by 0.09 per PR. Restricting to explicitly confirmed writer efforts leaves only
+5/13 against 7/20 at S, and 2/6 against 2/4 at XS. Interpret these as results for the assigned writers.
+
+| Size | Observed B minus A | Approx. 95% interval | Detectable difference at 80% power |
+|---|---:|---:|---:|
+| XS | +0.146 | −0.130 to +0.421 | 0.394 findings/PR |
+| S | +0.252 | −0.018 to +0.522 | 0.386 findings/PR |
+
+Each difference uses the two arms' per-PR sample variances and first-round counts:
+`SE = sqrt(varA/nA + varB/nB)`. The two-sided normal approximation gives the interval as the observed difference
+± 1.96 SE and the detectable difference as (1.96 + 0.842) SE, treating PRs as independent. Both detectable differences exceed the prespecified
+0.25 findings/PR. The XS and S intervals both include zero. The S point estimate favors Opus medium and is
+close to the prespecified difference. On December 3 the maintainer closed the legacy trial and kept
+Sonnet high as the XS lead writer and Opus medium as the S lead writer. [Decision](https://github.com/kixel-ai/quest/pull/1287#issuecomment-7363840290)
+
+As a cutoff check, 20 later PRs still carried otherwise eligible null-cohort labels. Counting by label alone gives
+45/21 enrolled at XS and 108/91 at S (A/B).
+Including them leaves the XS endpoint unchanged. S becomes 41/90 against 50/78, a difference of +0.185
+(95% interval −0.078 to +0.449, detectable difference 0.376). The labels alone cannot establish when those draws occurred.
+
+| Size / arm | Merged / enrolled | Rounds / reviewed | Hand-backs / enrolled | Later culprits / merged | 7-day escapes / judged |
+|---|---:|---:|---:|---:|---:|
+| XS A | 44/44 | 53/40 | 6/44 | 0/44 | 0/44 |
+| XS B | 20/20 | 34/20 | 3/20 | 0/20 | 0/19 |
+| S A | 89/91 | 183/84 | 13/91 | 4/89 | 4/87 |
+| S B | 88/90 | 227/84 | 18/90 | 14/88 | 12/84 |
+
+S B's 14 culprits drew 15 merged fixes. The 7-day denominator includes merged PRs with a full observation window
+and readable attribution. These outcomes are secondary to first-round findings.
+
+| Size / arm | Priced / merged | Mean observed cost incl. fixes (bootstrap 95%) | Median incl. fixes | Mean fix share |
+|---|---:|---:|---:|---:|
+| XS A | 33/44 | $2.63 ($0.49–$5.35) | $0.33 | $0.00 |
+| XS B | 16/20 | $1.22 ($0.50–$2.44) | $0.58 | $0.00 |
+| S A | 82/89 | $4.59 ($2.91–$6.62) | $1.91 | $0.28 |
+| S B | 81/88 | $11.88 ($1.93–$28.53) | $0.84 | $0.87 |
+
+Costs use all attributed roles at API list prices across six hosts. Each merged PR with an attributed session contributes its observed spend plus its share of any later merged fix, split evenly among the culprits the fix names. Unpriced PRs stay out of the cost denominator. Some sessions or fixes have incomplete spend, so each mean is a lower bound for its priced subset. The 95% percentile intervals resample whole priced PRs within each arm 10,000 times (seed 1287) and describe sampling uncertainty in the observed spend. Missing attribution can change the cost ranking.
+
+The [readout charts](https://github.com/kixel-ai/quest/pull/1287#cost-and-quality) plot these means against first-round findings, rounds, hand-backs and later culprits.
+
 ## Required
 
 - [moq-dev adoption](/quest/m0/README.md) - m0 completes first
