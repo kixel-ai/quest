@@ -253,6 +253,13 @@ type ReviewStatus = {
 	created_at: string;
 };
 
+/** A GitHub commit status's numeric ID, used to compare writes. */
+function statusId(value: unknown): number {
+	if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1)
+		throw new Error("GitHub returned a review status without a valid numeric ID");
+	return value;
+}
+
 /** Why a passing run stored on Kixel Quest set no success: a newer `quest review` status on its head governs it. */
 type Superseded = { superseded: string };
 
@@ -361,7 +368,7 @@ async function openPull(
 			const found = rows.find(
 				(each) => each.context === REVIEW_CONTEXT && (target === undefined || each.target_url === target),
 			);
-			if (found !== undefined) return found as ReviewStatus;
+			if (found !== undefined) return { ...(found as ReviewStatus), id: statusId(found.id) };
 			next = link(response, "next");
 		}
 		return null;
@@ -415,7 +422,7 @@ async function openPull(
 			});
 			if (response.ok) {
 				const written = object(await response.json());
-				return { id: Number(written.id), node: string(written.node_id) };
+				return { id: statusId(written.id), node: string(written.node_id) };
 			}
 			const message = String(object(await response.json()).message);
 			if (response.status === 422)
@@ -791,7 +798,7 @@ async function edited(
 /** A newer `quest review` status found while setting a pass, which stops the write; only {@link attestPass} catches it. */
 class NewerStatus extends Error {}
 
-/** An interim status missing from GitHub's listing, which leaves the run's standing unreadable. */
+/** An interim status GitHub's listing has yet to reach, which leaves the run's standing unreadable. */
 class UnreadableStatus extends Error {
 	constructor(head: string) {
 		super(`cannot read the quest review status this run set on ${head}; rerun quest review on the reviewing host`);
@@ -814,8 +821,8 @@ async function attestPass(
 	const target = reviewTarget({ owner, repo }, from, head);
 	const check = async () => {
 		const latest = await pull.latest(head);
-		if (latest === null) throw new UnreadableStatus(head);
-		if (latest.id !== failure)
+		if (latest === null || latest.id < failure) throw new UnreadableStatus(head);
+		if (latest.id > failure)
 			throw new NewerStatus(`a newer quest review status on ${head} than the one this run set governs it`);
 	};
 	// GitHub may have stored this very write before a failure hid its answer: the newest status, matching it, set since
@@ -851,7 +858,7 @@ async function newerReview(
 	failure: number,
 ): Promise<string | null> {
 	const newest = await pull.newest(head, from);
-	if (newest === null) throw new UnreadableStatus(head);
+	if (newest === null || newest < failure) throw new UnreadableStatus(head);
 	return newest === failure
 		? null
 		: `a newer quest review status on ${head} for the same diff than the one this run set governs it`;

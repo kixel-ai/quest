@@ -1338,6 +1338,11 @@ describe("merge --land of a high head", () => {
 			expect(await refused(land_(pull))).toContain(
 				`the quest review status on ${HEAD} rates it high, and the quest review status on ${HEAD} says ${outcome}, unrecorded`,
 			);
+			pull.checks = [{ ...pull.statuses[HEAD], __typename: "StatusContext", context: "quest review" }];
+			const accept = outcome === "findings accepted" ? " --accept <reason>" : "";
+			expect(await refused(land_(pull))).toContain(
+				`the quest review status says ${outcome}, unrecorded; rerun quest review --base <remote>/<base>${accept} in the checkout that reviewed it`,
+			);
 			expect(pull.writes).toEqual([]);
 		},
 	);

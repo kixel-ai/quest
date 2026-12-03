@@ -50,6 +50,12 @@ const ATTESTED =
 	// A `quest` before the `## Low` list names the class its classifier found, which counts for nothing now.
 	/^Risk (low|medium|high)(?:, class [a-z0-9-]+)?(?:, risk file ([0-9a-f]{12}|none))?: (?:(passed(?: with no local reviewer)?|findings accepted)(, unrecorded)?|findings open)$/;
 
+/** The outcome of an unrecorded review status, when its description names one. */
+export function unrecordedOutcome(description: unknown): Exclude<Outcome, "findings open"> | null {
+	const match = typeof description === "string" ? ATTESTED.exec(description) : null;
+	return match?.[4] === undefined ? null : (match[3] as Exclude<Outcome, "findings open">);
+}
+
 /** Repository permissions that can push. */
 const WRITE = ["admin", "maintain", "write"];
 
@@ -94,12 +100,13 @@ export async function unreviewedHigh(
 	const statuses = await reviewStatuses(github, pr);
 	const { counted, unread } = await countedReview(github, pr, head, statuses, { report: false, merged: false });
 	const covered = counted?.state === "current" || counted?.state === "diff-identical";
-	if (counted?.passed && covered && counted.attested.riskFile === riskFileId(risk?.blob ?? null)) return null;
+	const currentRisk = counted?.attested.riskFile === riskFileId(risk?.blob ?? null);
+	if (counted?.passed && covered && currentRisk) return null;
 	const high = statusHigh(statuses) ?? (await pathHigh(github, pr, head, risk?.text ?? null));
 	if (high === null) return null;
 	const why = unread === undefined ? "" : ` (reading its merges of the base failed: ${unread})`;
 	const review =
-		covered && counted.attested.unrecorded
+		covered && currentRisk && counted.attested.unrecorded
 			? `the quest review status on ${counted.oid} says ${counted.attested.outcome}, unrecorded`
 			: "no quest review status covers it";
 	return `${sha} is high, since ${high}, and ${review}${why}`;

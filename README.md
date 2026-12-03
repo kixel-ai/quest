@@ -2407,11 +2407,10 @@ checked-out `HEAD` contains, as in a maintainer's checkout of a contributor's
 fork PR. On GitHub it first sets the `quest review` commit status on the head,
 on the GitHub token (`GH_TOKEN`, `GITHUB_TOKEN`, or `gh auth token`), so push
 the head first: `failure`, which a run with no finding open sets to `success`
-only once the post below is stored, so a failed post leaves the head failing, described
-by the head's risk tier and risk file and its outcome, as
-`Risk low, risk file 3f9c2a7b1e04: passed`, or `findings accepted`
-after `--accept`, its target the diff from
-the head's merge base with the PR's base. The land gate counts it only from
+only once the post below is stored. Its description names the head's risk tier,
+risk file, and outcome. A pass or acceptance awaiting its post and success status
+ends with `, unrecorded`, as in `Risk low, risk file 3f9c2a7b1e04: passed, unrecorded`.
+The status targets the diff from the head's merge base with the PR's base. The land gate counts it only from
 someone who can push, and a failing one blocks `quest merge --land` as any
 failed check does. A token that cannot push sets none, printing `; status
 skipped: <why>` after the record's URL.
@@ -2422,9 +2421,9 @@ reason, the tier its classifier set, and the classifier model and
 session, the run's outcome as the status names it, and each reviewer's round
 with its harness, model, effort, seat (`pick` for the first, then `second` and
 `third` on levels with more seats), session, round number, score and rationale, and findings,
-each with its file, line, severity, and title, and the id GitHub gave the
-failing `quest review` status the run set first, which Kixel Quest checks
-and uses to order one person's sessions in a seat across hosts. Notes are not
+each with its file, line, severity, and title. The interim status's node ID lets
+`quest status` identify the stored post. Kixel Quest checks the status's numeric
+ID and uses it to order one person's reviewer sessions in a seat across hosts. Notes are not
 posted. Beside the run go the outcomes of the findings an earlier posted round
 raised that this one fixed, refuted, carried forward, or dropped with `--new`.
 A carried or dropped finding is marked `superseded`. A reviewer names the
@@ -2638,10 +2637,10 @@ head's last rounds left open, as when they side with the author against a
 reviewer that keeps a finding, or at a `next decide`. It
 runs no reviewer and no classifier: it repeats each reviewer's last round of
 the same head, base, and merge base, sets the `quest review` status to
-`failure`, described `findings accepted`, posts the rounds again as
+`failure`, described `findings accepted, unrecorded`, posts the rounds again as
 accepted, each open finding deferred for the maintainer's reason on the PR it
 posts to and on a since-replaced PR its round was posted on, and only once the
-post is stored sets the status to `success`. It is a usage error when no round
+post is stored sets the status to `success`, described `findings accepted`. It is a usage error when no round
 classified and reviewed that diff, when a level lacks its second or third
 reviewer's round, or when no finding is open, and it takes no option that
 would run or reset a round. Its status goes first, so a token that cannot

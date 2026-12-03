@@ -61,20 +61,23 @@ export function statusLines(status: Status, shortUrl?: string): string[] {
 	];
 }
 
+/** The review command that can finish recording an unrecorded review. */
+export function rerunUnrecorded(outcome: NonNullable<Status["unrecorded"]>["outcome"]): string {
+	// Saved runs are local and bound to their base. An acceptance must be repeated with a reason.
+	return `rerun quest review --base <remote>/<base>${outcome === "findings accepted" ? " --accept <reason>" : ""} in the checkout that reviewed it`;
+}
+
 /** The `review-unrecorded` line: the commit, whether its post is stored, then free text: the outcome and the fix. */
 function unrecordedLine(unrecorded: Status["unrecorded"]): string {
 	if (unrecorded === null) return "review-unrecorded -";
 	const { oid, outcome, stored } = unrecorded;
-	// The saved run lives in the checkout that reviewed, and resends only for the base it reviewed against. An
-	// acceptance is never saved for resending, so only accepting again, with a reason, records it.
-	const rerun = `rerun quest review --base <remote>/<base>${outcome === "findings accepted" ? " --accept <reason>" : ""} in the checkout that reviewed it`;
 	const [state, fix] =
 		stored === true
 			? ["recorded", "recorded, success status not set"]
 			: stored === false
 				? ["awaiting-record", "awaiting its record"]
 				: ["unknown", "awaiting its record or its success status"];
-	return `review-unrecorded ${oid} ${state} ${outcome}, ${fix}; ${rerun}`;
+	return `review-unrecorded ${oid} ${state} ${outcome}, ${fix}; ${rerunUnrecorded(outcome)}`;
 }
 
 /**

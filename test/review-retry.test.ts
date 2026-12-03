@@ -3,6 +3,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, test } from "bun:test";
+import { REVIEW_CONTEXT, reviewTarget } from "@kixel-ai/quest-core/github/review-trust";
 
 import { sessionFile } from "../packages/cli/src/review";
 import { RETRY_DEFAULT_MS, sendReviews } from "../packages/cli/src/review-record";
@@ -200,20 +201,36 @@ fakes("an unreadable interim status keeps a saved run unsent", async () => {
 	expect(unsent(s.repo)).toEqual(saved);
 });
 
-fakes("an interim status GitHub has yet to list leaves the passing run queued", async () => {
+fakes("GitHub listing only an older status keeps a passing run queued through a resend", async () => {
 	const s = setup();
 	const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
+	const head = git(s.repo, "rev-parse", "HEAD");
+	const base = git(s.repo, "merge-base", "origin/main", head);
+	const older = {
+		sha: head,
+		state: "success",
+		context: REVIEW_CONTEXT,
+		description: "Risk low, risk file none: passed",
+		target_url: reviewTarget({ owner: "acme", repo: "widget" }, base, head),
+	};
+	writes.statuses.push(older);
 	stubEnv("FAKE_REPLY", PASS);
 	const github = globalThis.fetch;
 	let visible = false;
 	stubGlobal("fetch", async (input: URL, init?: RequestInit) =>
-		!visible && new URL(input).pathname.endsWith("/statuses") ? Response.json([]) : github(input, init),
+		!visible && new URL(input).pathname.endsWith("/statuses")
+			? Response.json([{ ...older, id: 1 }])
+			: github(input, init),
 	);
 	const first = await quest("--root", s.repo, "review");
 	expect(first.code).toBe(1);
 	expect(first.stdout).toContain("record queued: cannot read the quest review status");
 	expect(writes.posts).toHaveLength(0);
-	expect(unsent(s.repo)).toBeDefined();
+	const saved = unsent(s.repo);
+	expect(saved).toBeDefined();
+	const stale = await quest("--root", s.repo, "review");
+	expect(stale.stderr).toContain("cannot read the quest review status");
+	expect(unsent(s.repo)).toEqual(saved);
 	visible = true;
 	const second = await quest("--root", s.repo, "review");
 	expect(second.code, second.stdout + second.stderr).toBe(0);
