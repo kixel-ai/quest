@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { uncharged } from "@kixel-ai/quest-core/github/client";
 
 // What spends each installation's hourly GitHub REST limit. Every request the Worker makes on an installation's token
 // goes through `send`, inside a `charged` scope naming its caller, which is charged the requests that cost a unit of
@@ -245,7 +246,7 @@ export async function send(installation: number, input: RequestInfo | URL, init?
 			await settle({ limit: null, free: false });
 			throw err;
 		}
-		const report: Report = { limit: limitOf(res), free: await free(res) };
+		const report: Report = { limit: limitOf(res), free: await uncharged(res) };
 		const path = route(input, init);
 		// GitHub charges its own error pages, which name no limit, so the gate places one in the window it was sent in.
 		if (resource === "core" && !report.free && !res.headers.has("x-ratelimit-resource")) {
@@ -470,21 +471,6 @@ function closing(text: string, open: number): number {
 		else if (text[i] === "}" && --depth === 0) return i;
 	}
 	throw new Error("a GraphQL query opens a selection it never closes");
-}
-
-/** Whether GitHub charged nothing for `res`: a `304`, or a refusal for the limit, which GraphQL may answer with a `200`. */
-async function free(res: Response): Promise<boolean> {
-	if (res.status === 304) return true;
-	if (res.headers.get("x-ratelimit-remaining") !== "0") return false;
-	if (res.status === 403 || res.status === 429) return true;
-	if (res.status !== 200 || res.headers.get("x-ratelimit-resource") !== "graphql") return false;
-	// A query that spent the last point is answered too, so only the errors tell a refusal. A body that is not JSON
-	// is no refusal, and its reader fails on it.
-	const body = (await res
-		.clone()
-		.json()
-		.catch(() => null)) as { errors?: { type?: string }[] } | null;
-	return body?.errors?.some((e) => e.type === "RATE_LIMITED") ?? false;
 }
 
 /** One resource of one installation's limit, as a response reported it. */

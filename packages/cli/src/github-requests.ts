@@ -12,6 +12,7 @@ import {
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { QUOTA_AGE, QUOTA_REQUEST_LIMIT } from "@kixel-ai/quest-core/core";
+import { uncharged } from "@kixel-ai/quest-core/github/client";
 
 export const REQUEST_HOUR = 3_600_000;
 
@@ -45,7 +46,10 @@ export function attributeGitHubRequests(name: string): void {
 	command = name.replace(/\s+/g, " ");
 }
 
-/** A request's route without IDs, such as `GET /repos/kixel-ai/quest/pulls/:n`, or a GraphQL query's first fields. */
+/**
+ * A request's route without IDs, such as `GET /repos/kixel-ai/quest/pulls/:n`, or a GraphQL query's operation name,
+ * else its first three nested fields, so the same repository's queries stay apart.
+ */
 export function requestRoute(input: string | URL | Request, init?: RequestInit): string {
 	const url = new URL(input instanceof Request ? input.url : input);
 	const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
@@ -54,9 +58,11 @@ export function requestRoute(input: string | URL | Request, init?: RequestInit):
 		try {
 			query = String((JSON.parse(init.body) as { query?: unknown }).query ?? "");
 		} catch {}
+		const name = /^\s*(?:query|mutation)\s+(\w+)/.exec(query)?.[1];
+		if (name) return `${method} /graphql ${name}`;
 		// Skip the operation's own header, `query($owner: String!) {`, to name the fields it reads.
 		const fields = [...query.replace(/^[^{]*\{/, "").matchAll(/(\w+)\s*(?:\([^)]*\))?\s*\{/g)]
-			.slice(0, 2)
+			.slice(0, 3)
 			.map((m) => m[1]);
 		return `${method} /graphql ${fields.join(".") || "-"}`;
 	}
@@ -76,17 +82,20 @@ export function requestRoute(input: string | URL | Request, init?: RequestInit):
 }
 
 /**
- * What an answer cost: its status and the rate limit GitHub charged it to, such as `200 core`. A 304 costs nothing,
- * and an answer without the header, such as a dropped connection's, names none.
+ * What an answer cost: its status and the rate limit GitHub charged it to, such as `200 core`, ending ` refused` when
+ * GitHub refused it for that spent limit. A 304 and a refusal cost nothing, and an answer without the header names none.
  */
-function charge(response: Response): string {
-	return `${response.status} ${response.headers.get("x-ratelimit-resource") ?? "-"}`;
+async function charge(response: Response): Promise<string> {
+	const charged = `${response.status} ${response.headers.get("x-ratelimit-resource") ?? "-"}`;
+	return response.status !== 304 && (await uncharged(response)) ? `${charged} refused` : charged;
 }
 
 /**
  * Count API attempts at the transport boundary, where retries and conditional requests each reach GitHub: a byte in
  * the hour's file, which the sender uploads, and, once answered, a `<command>\t<route>\t<status> <resource>` line in
- * its `.routes` file, which says what made them and which were charged (a 304 is free), or `error` for no answer.
+ * its `.routes` file, which says what made them and which were charged (a 304 or a refusal is free), or `error` for
+ * no answer, which GitHub may still have charged, as when a timeout aborts a query it already ran. A process that exits
+ * mid-request counts the attempt without its line.
  */
 export function countGitHubRequests(
 	fetch: typeof globalThis.fetch,
@@ -123,6 +132,8 @@ export function countGitHubRequests(
 			// short line appends the same way. The count stays a byte per attempt for an older sender on the host.
 			appendFileSync(path, ".", { mode: 0o600 });
 			routes = `${path}.routes`;
+			// Create the routes file now, so it marks the hour before the first answer.
+			appendFileSync(routes, "", { mode: 0o600 });
 		} catch (error) {
 			failed(error);
 		}
@@ -138,8 +149,8 @@ export function countGitHubRequests(
 			}
 		};
 		return answered.then(
-			(response) => {
-				record(charge(response));
+			async (response) => {
+				record(await charge(response));
 				return response;
 			},
 			(error: unknown) => {
