@@ -3038,7 +3038,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"server) and nix (harmonia), hourly into cache-savings/; none is probed unless named. Its host sampler " +
 				"attributes cgroups Quest creates and standard systemd units to workload groups, and telemetry.cgroupGroups " +
 				'may map land, ci, agents, or nix to cgroup path prefixes, such as {"ci": ["/ci.slice"]}. ' +
-				"Transcript consent, which also covers the decision records read from transcripts, is per Kixel Quest origin. To enable transcripts " +
+				"Transcript consent, which also covers the decision records read from transcripts, is per Kixel Quest origin; with " +
+				"QUEST_INGEST_URL and QUEST_INGEST_TOKEN set, transcripts stay local and --decisions alone governs decision records. To enable transcripts " +
 				"after signing in with them disabled, run `quest login --transcripts`. --remove leaves telemetry preferences alone. " +
 				"Explicit flags take effect before any prompt or hook change. Setup fails before asking anything or changing hooks " +
 				"while another host holds the sign-ins file's lock, as on a shared config volume.\n\n" +
@@ -3048,6 +3049,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		)
 		.option("--worktrees", "Also install the worktree hooks")
 		.option("--no-worktrees", "Remove the worktree hooks")
+		.option("--decisions", "Enable decision record uploads to the ingest server on this host")
+		.option("--no-decisions", "Disable decision record uploads to the ingest server on this host")
 		.option("--host-metrics", "Enable host metrics on this host")
 		.option("--no-host-metrics", "Disable host metrics and delete their pending local data")
 		.option(

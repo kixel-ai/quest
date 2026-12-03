@@ -270,3 +270,11 @@ test("malformed telemetry config fails and changing consent preserves other sett
 	expect(setup(env, "--host-metrics").code).toBe(0);
 	expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({ telemetry: { ...telemetry, hostMetrics: true } });
 });
+
+test("setup flags persist host-wide decision consent independently of transcript consent", () => {
+	const env = user();
+	expect(setup(env, "--decisions", "--no-transcripts").code).toBe(0);
+	expect(JSON.parse(readFileSync(configPath(env), "utf8")).telemetry.decisions).toBe(true);
+	expect(setup(env, "--no-decisions").code).toBe(0);
+	expect(JSON.parse(readFileSync(configPath(env), "utf8")).telemetry.decisions).toBe(false);
+});

@@ -17,6 +17,8 @@ import { expect, test } from "bun:test";
 
 import {
 	type Heartbeat,
+	INGEST,
+	type RecordUpload,
 	REFERENCE_LINE,
 	type Routing,
 	parseDecisions,
@@ -31,6 +33,7 @@ import {
 	type SendDependencies,
 	heartbeat,
 	parseInstant,
+	postIngest,
 	queue,
 	reportIncident,
 	runSender,
@@ -87,6 +90,15 @@ test("a user without a token queues nothing and is told once", () => {
 	expect(queue(stopped(root), env)).toEqual({ notices: [], queued: false });
 	// Outside a checkout that uses Quest, nothing is said.
 	expect(queue(stopped(tempDir()), env)).toEqual({ notices: [], queued: false });
+});
+
+test("an ingest host without a Kixel Quest sign-in queues nothing, since /forge decides which repositories it covers", () => {
+	const env = { ...home(null), QUEST_INGEST_URL: URL_, QUEST_INGEST_TOKEN: "static" };
+	const root = checkout();
+	expect(queue(stopped(root), env).notices).toEqual([
+		expect.stringContaining(`is not signed in to ${URL_}; run \`quest login\``),
+	]);
+	expect(queue(stopped(root), env)).toEqual({ notices: [], queued: false });
 });
 
 test("the Kixel Quest URL defaults to kixel.quest, and must be HTTPS, or HTTP to this host", () => {
@@ -2411,4 +2423,203 @@ test("the sender's hourly heartbeat names each session it saw end, once, and bea
 	const sent = beats.length;
 	expect(await heartbeat(deps)).toEqual([]);
 	expect(beats).toHaveLength(sent);
+});
+
+test("ingest posts records and opted-in decisions with the static token while transcripts stay local", async () => {
+	const env = home();
+	env.QUEST_INGEST_URL = URL_;
+	env.QUEST_INGEST_TOKEN = "static";
+	saveLogin(URL_, { token: "secret", transcripts: true }, env);
+	const root = checkout();
+	for (const enabled of [undefined, true, false]) {
+		if (enabled !== undefined) await setupTelemetry({ decisions: enabled }, { env, say: () => {} });
+		queue(stopped(root), env);
+		const { deps, asked, transcripts } = sender(env, 200, [
+			session("s1", "quest/m0/a", { files: [askedTranscript()] }),
+		]);
+		const worker = deps.fetch;
+		const posted: string[] = [];
+		deps.fetch = (async (input, init) => {
+			if (String(input) === URL_ + "/forge") return worker(input, init);
+			expect(new Headers(init?.headers).get("authorization")).toBe("Bearer static");
+			expect(init?.method).toBe("POST");
+			posted.push(new URL(String(input)).pathname);
+			return Response.json({ rows: {} });
+		}) as typeof fetch;
+		const [sent] = await sendPass(deps);
+		expect(sent?.decisions).toBe(enabled ? 1 : 0);
+		expect(posted).toEqual(enabled ? ["/ingest/records", "/ingest/decisions"] : ["/ingest/records"]);
+		expect(asked).toEqual(["Bearer secret"]);
+		expect(transcripts).toEqual([]);
+	}
+});
+
+test("an ingest host whose Kixel Quest sign-in is refused drops its queued records and says so once", async () => {
+	const env = home();
+	env.QUEST_INGEST_URL = URL_;
+	env.QUEST_INGEST_TOKEN = "static";
+	const root = checkout();
+	expect(queue(stopped(root), env).queued).toBe(true);
+	const { deps } = sender(env, 200, [session("s1", "quest/m0/a")]);
+	const posted: string[] = [];
+	deps.fetch = (async (input) => {
+		posted.push(String(input));
+		return new Response("", { status: 401 });
+	}) as typeof fetch;
+	await sendPass(deps);
+	expect(posted).toEqual([`${URL_}/forge`]);
+	expect(pending(env)).toEqual([]);
+	expect(queue(stopped(root), env).notices).toEqual([
+		expect.stringContaining(`${URL_} refused this host's token (401), so it is sent no more session records`),
+	]);
+	expect(queue(stopped(root), env)).toEqual({ notices: [], queued: false });
+});
+
+test("records queued for another destination wait, and the sender says so once", async () => {
+	const env = home();
+	const root = checkout();
+	// The hooks post to ingest, but the sender's own environment names no ingest server.
+	expect(queue(stopped(root), { ...env, QUEST_INGEST_URL: URL_, QUEST_INGEST_TOKEN: "static" }).queued).toBe(true);
+	const { deps, uploads } = sender(env, 200, [session("s1", "quest/m0/a")]);
+	const said = () => queue(stopped(root), { ...env, QUEST_INGEST_URL: URL_, QUEST_INGEST_TOKEN: "static" }).notices;
+	await sendPass(deps);
+	expect(said()).toEqual([
+		expect.stringContaining(`session records queued for ${URL_}/ingest wait, since this sender posts to ${URL_}`),
+	]);
+	// A later pass keeps the notice while they wait, which the stop hook does not repeat.
+	await sendPass(deps);
+	expect(said()).toEqual([]);
+	expect(uploads).toEqual([]);
+	expect(pending(env).length).toBeGreaterThan(0);
+});
+
+test("ingest record posts fill up to the size limit exactly, leave out only a record over it alone, and drop only a refused post", async () => {
+	const env = home();
+	env.QUEST_INGEST_URL = URL_;
+	env.QUEST_INGEST_TOKEN = "static";
+	queue(stopped(checkout()), env);
+	const { deps } = sender(env, 200, [session("s1", "quest/m0/a")]);
+	const worker = deps.fetch;
+	let upload: RecordUpload | undefined;
+	deps.fetch = (async (input, init) => {
+		if (String(input) === URL_ + "/forge") return worker(input, init);
+		upload = JSON.parse(String(init?.body));
+		return Response.json({ rows: {} });
+	}) as typeof fetch;
+	await sendPass(deps);
+	const one = upload!;
+	expect(one.records).toHaveLength(1);
+	// A second session of the same size.
+	const two = {
+		...one,
+		records: [one.records[0]!, { ...one.records[0]!, session: one.records[0]!.session!.replace("s1", "s2") }],
+	};
+	const sizes: number[] = [];
+	const fetch = (async (_input, init) => {
+		sizes.push(Buffer.byteLength(String(init?.body)));
+		return Response.json({ rows: {} });
+	}) as typeof globalThis.fetch;
+	const exact = (body: RecordUpload) => Buffer.byteLength(JSON.stringify(body));
+	const post = (body: RecordUpload, limit: number) =>
+		postIngest(fetch, URL_ + "/ingest/records", "static", body, limit);
+	expect((await post(one, exact(one))).oversized).toBe(0);
+	expect((await post(two, exact(two))).oversized).toBe(0);
+	expect(sizes).toEqual([exact(one), exact(two)]);
+	sizes.length = 0;
+	// One byte less splits the pair, and leaves out a record that alone is over it.
+	expect((await post(two, exact(two) - 1)).oversized).toBe(0);
+	expect(sizes).toEqual([exact(one), exact(one)]);
+	expect((await post(one, exact(one) - 1)).oversized).toBe(1);
+
+	// A post refused for good drops only its own records: the ones after it still post. A failure a retry may fix stops
+	// them, and is the answer, so the whole group is retried.
+	const three = {
+		...two,
+		records: [...two.records, { ...one.records[0]!, session: one.records[0]!.session!.replace("s1", "s3") }],
+	};
+	const answers = (statuses: number[]) => {
+		const sent: number[] = [];
+		const fetch = (async () => {
+			const status = statuses[sent.length]!;
+			sent.push(status);
+			return new Response("{}", { status });
+		}) as unknown as typeof globalThis.fetch;
+		return { sent, fetch };
+	};
+	const refused = answers([200, 400, 200]);
+	const settled = await postIngest(refused.fetch, URL_ + "/ingest/records", "static", three, exact(one));
+	expect(refused.sent).toEqual([200, 400, 200]);
+	expect(settled.response?.status).toBe(200);
+	expect([...settled.refused!.records]).toEqual([three.records[1]!]);
+	const failing = answers([400, 503, 200]);
+	const retried = await postIngest(failing.fetch, URL_ + "/ingest/records", "static", three, exact(one));
+	expect(failing.sent).toEqual([400, 503]);
+	expect(retried.response?.status).toBe(503);
+	// With every post refused, nothing was stored.
+	const all = await postIngest(answers([413, 400, 400]).fetch, URL_ + "/ingest/records", "static", three, exact(one));
+	expect(all.response).toBeNull();
+	expect(all.refused?.records.size).toBe(3);
+});
+
+test("a refused ingest post drops only its own sessions, and the stored ones still send their decisions", async () => {
+	const ingestEnv = async () => {
+		const env = home();
+		env.QUEST_INGEST_URL = URL_;
+		env.QUEST_INGEST_TOKEN = "static";
+		saveLogin(URL_, { token: "secret", transcripts: true }, env);
+		await setupTelemetry({ decisions: true }, { env, say: () => {} });
+		return env;
+	};
+	const sessions = [
+		session("s1", "quest/m0/a", { files: [askedTranscript()] }),
+		session("s2", "fix/sub", { parent: "s1", files: [askedTranscript()] }),
+	];
+	// One session's post, sized first, sets a limit that fits one record and not two.
+	const probe = await ingestEnv();
+	queue(stopped(checkout()), probe);
+	const sized = sender(probe, 200, [sessions[0]!]);
+	let one = 0;
+	const probeWorker = sized.deps.fetch;
+	sized.deps.fetch = (async (input, init) => {
+		if (String(input).endsWith("/ingest/records")) one = Buffer.byteLength(String(init?.body));
+		return String(input) === URL_ + "/forge" ? probeWorker(input, init) : Response.json({ rows: {} });
+	}) as typeof fetch;
+	await sendPass(sized.deps);
+	expect(one).toBeGreaterThan(0);
+
+	const env = await ingestEnv();
+	const root = checkout();
+	queue(stopped(root), env);
+	const { deps } = sender(env, 200, sessions);
+	const worker = deps.fetch;
+	const posted: string[] = [];
+	const decided: string[] = [];
+	deps.fetch = (async (input, init) => {
+		if (String(input) === URL_ + "/forge") return worker(input, init);
+		const body = JSON.parse(String(init?.body));
+		if (String(input).endsWith("/decisions")) {
+			decided.push(...new Set<string>(body.decisions.map((d: { session: string }) => d.session)));
+			return Response.json({ rows: {} });
+		}
+		const sessions = body.records.map((r: { session: string }) => r.session);
+		posted.push(...sessions);
+		return sessions.includes("s1") ? new Response("bad record", { status: 400 }) : Response.json({ rows: {} });
+	}) as typeof fetch;
+	const records = INGEST.records as { limit: number };
+	const limit = records.limit;
+	records.limit = one + 128;
+	let sent: Awaited<ReturnType<typeof sendPass>>;
+	try {
+		sent = await sendPass(deps);
+	} finally {
+		records.limit = limit;
+	}
+	expect(posted.sort()).toEqual(["s1", "s2"]);
+	expect(decided).toEqual(["s2"]);
+	expect(remembered(env)).toEqual(["s1"]);
+	expect(sent).toEqual([expect.objectContaining({ records: 1, decisions: 1, refused: false })]);
+	expect(pending(env)).toEqual([]);
+	expect(queue({ ...stopped(root), session: "s3" }, env).notices).toEqual([
+		expect.stringContaining(`${URL_}/ingest/records refused 1 session records (400); dropped: bad record`),
+	]);
 });

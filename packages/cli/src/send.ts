@@ -29,6 +29,7 @@ import {
 	type Repository,
 	type Routing,
 	type SessionRecord,
+	INGEST,
 	parseDecisions,
 	parseHeartbeat,
 	parseUpload,
@@ -73,7 +74,8 @@ import {
 	unheaded,
 	updatedPulls,
 } from "./usage";
-import { kixelUrl, notSignedIn, requireToken, tokenFor } from "./tokens";
+import { decisionsEnabled } from "./telemetry-config";
+import { kixelUrl, notSignedIn, telemetryRecovery, telemetryToken, telemetryUrl, tokenFor } from "./tokens";
 import { sendTranscripts, transcriptsAllowed } from "./transcripts";
 import { version } from "./version";
 import { type LoggedWait } from "./waits";
@@ -187,14 +189,26 @@ export function queue(stopped: Stopped, env: NodeJS.ProcessEnv = process.env, { 
 	// A checkout off GitHub has no PRs for a record to name.
 	if (origin === null) return { notices, queued: false };
 	const repository = `${origin.owner}/${origin.repo}`.toLowerCase();
-	const url = kixelUrl(env);
-	const token = tokenFor(url, env);
+	const url = telemetryUrl(env);
+	const token = telemetryToken(url, env);
 	if (token === null)
 		return said(`login:${url}`, `quest: ${notSignedIn(url)}, so it sends no session records until then.`);
+	// Until cutover, Kixel Quest's `/forge` decides which repositories ingest records cover, so it needs a sign-in too.
+	const worker = kixelUrl(env);
+	const workerToken = url === worker ? token : tokenFor(worker, env);
+	if (workerToken === null)
+		return said(`login:${worker}`, `quest: ${notSignedIn(worker)}, so it sends no session records until then.`);
+	if (url !== worker && existsSync(refusal(env, worker, workerToken))) {
+		const notice = `quest: ${worker} refused this host's token, so it sends no session records until \`quest login\` signs in again.`;
+		const key = `refused:${refusal(env, worker, workerToken)}`;
+		if (!failure?.includes(`${worker} refused this host's token`)) return said(key, notice);
+		once(env, key, notice);
+		return { notices, queued: false };
+	}
 	// Said here, once per refused token, since the sender's failure notice may be replaced before a stop reads it;
 	// marked said, not repeated, when that notice was just said.
 	if (existsSync(refusal(env, url, token))) {
-		const notice = `quest: ${url} refused this host's token, so it sends no session records until \`quest login\` signs in again.`;
+		const notice = `quest: ${url} refused this host's token, so it sends no session records until ${telemetryRecovery(url)}.`;
 		if (failure?.includes(`${url} refused this host's token`))
 			once(env, `refused:${refusal(env, url, token)}`, notice);
 		else return said(`refused:${refusal(env, url, token)}`, notice);
@@ -458,11 +472,11 @@ function noteEnded(env: NodeJS.ProcessEnv, url: string, ended: EndedSession[]): 
  * left for the stop hook to say; a refused token is refused for records too.
  */
 export async function heartbeat(
-	deps: SendDependencies,
+	deps: Pick<SendDependencies, "env" | "fetch" | "now">,
 	early = 0,
 	retrying = new Set<string>(),
 ): Promise<{ endpoint: string; ended: number }[]> {
-	const urls = new Set([kixelUrl(deps.env)]);
+	const urls = new Set([telemetryUrl(deps.env)]);
 	if (existsSync(beatDirectory(deps.env)))
 		for (const name of readdirSync(beatDirectory(deps.env)))
 			if (name.endsWith(".json"))
@@ -470,7 +484,7 @@ export async function heartbeat(
 	const sent: { endpoint: string; ended: number }[] = [];
 	const failures: string[] = [];
 	for (const url of urls) {
-		const token = tokenFor(url, deps.env);
+		const token = telemetryToken(url, deps.env);
 		if (token === null || existsSync(refusal(deps.env, url, token))) {
 			retrying.delete(url);
 			continue;
@@ -489,15 +503,19 @@ export async function heartbeat(
 				redirect: "error",
 			});
 			if (response.status === 401 || response.status === 403) {
-				if (tokenFor(url, deps.env) !== token) continue;
+				if (telemetryToken(url, deps.env) !== token) continue;
 				refuse(deps.env, url, token);
 				// Said as a refused record upload says it, since session records stop with it.
 				failures.push(
-					`${url} refused this host's token (${response.status}), so it is sent no more session records until \`quest login\` signs in again`,
+					`${url} refused this host's token (${response.status}), so it is sent no more session records until ${telemetryRecovery(url)}`,
 				);
 				continue;
 			}
-			if (!response.ok)
+			if (url.endsWith("/ingest") && (response.status === 400 || response.status === 413)) {
+				failures.push(
+					`${endpoint} refused the heartbeat (${response.status}); dropped: ${(await response.text()).slice(0, 500)}`,
+				);
+			} else if (!response.ok)
 				throw new Error(`${endpoint} answered ${response.status}: ${(await response.text()).slice(0, 500)}`);
 		} catch (error) {
 			retrying.add(url);
@@ -598,7 +616,17 @@ interface Prepared {
 /** Resolve one URL's upload groups and name their stops for the next heartbeat. */
 async function prepare(deps: SendDependencies, url: string, queued: QueuedStop[], out: Pass): Promise<Prepared | null> {
 	const { sent, failures, notes } = out;
-	const token = tokenFor(url, deps.env);
+	// Keep queues pinned to their destination across cutover and rollback.
+	const current = telemetryUrl(deps.env);
+	if (url !== current && (url.endsWith("/ingest") || current.endsWith("/ingest"))) {
+		// As when the hooks' environment sets the ingest variables but the installed sender's does not. Said every pass, so
+		// the notice stays while they wait; the stop hook says each notice once.
+		notes.push(
+			`session records queued for ${url} wait, since this sender posts to ${current}; give the sender the same QUEST_INGEST_URL and QUEST_INGEST_TOKEN as the hooks`,
+		);
+		return null;
+	}
+	const token = telemetryToken(url, deps.env);
 	// The user removed the token since the session was queued, or Kixel Quest refused it: these are dropped.
 	if (token === null || existsSync(refusal(deps.env, url, token))) {
 		for (const q of queued) settle(q);
@@ -628,7 +656,15 @@ async function prepare(deps: SendDependencies, url: string, queued: QueuedStop[]
 	};
 	// Records name the repository PRs open on, which a fork's is not. Kixel Quest refuses a whole upload naming one it
 	// does not index, so a group it does not serve is dropped without running token-max.
-	const kixel = new KixelQuest(url, token, {
+	const worker = url.endsWith("/ingest") ? kixelUrl(deps.env) : url;
+	const workerToken = worker === url ? token : tokenFor(worker, deps.env);
+	// Signed out of, or refused by, the Kixel Quest that decides which repositories ingest covers: dropped, as the stop
+	// hook says, rather than failing every pass.
+	if (workerToken === null || (worker !== url && existsSync(refusal(deps.env, worker, workerToken)))) {
+		for (const q of queued) settle(q);
+		return null;
+	}
+	const kixel = new KixelQuest(worker, workerToken, {
 		env: deps.env,
 		fetch: deps.fetch,
 		now: deps.now,
@@ -639,12 +675,12 @@ async function prepare(deps: SendDependencies, url: string, queued: QueuedStop[]
 	/** Kixel Quest refused the token, which every group shares: nothing more is sent, and what is queued is dropped. */
 	const refuseAll = (status: number, repository: string, records: number) => {
 		// A token `quest login` replaced during the pass was revoked by that sign-in, so the queue waits for the new one.
-		if (tokenFor(url, deps.env) !== token) return;
+		if (telemetryToken(url, deps.env) !== token) return;
 		refuse(deps.env, url, token);
 		for (const q of queued) settle(q);
 		for (const q of queued) clearBackoff(deps.env, groupId(q.pending));
 		notes.push(
-			`${url} refused this host's token (${status}), so it is sent no more session records until \`quest login\` signs in again`,
+			`${url} refused this host's token (${status}), so it is sent no more session records until ${telemetryRecovery(url)}`,
 		);
 		sent.push({ endpoint: `${url}/records`, repository, records, decisions: 0, refused: true });
 	};
@@ -677,8 +713,18 @@ async function prepare(deps: SendDependencies, url: string, queued: QueuedStop[]
 			);
 			if (unserved !== null) notes.push(unserved);
 		} catch (error) {
-			if (error instanceof Refused) {
+			if (error instanceof Refused && worker === url) {
 				refuseAll(error.status, origin, 0);
+				return null;
+			}
+			if (error instanceof Refused) {
+				if (tokenFor(worker, deps.env) !== workerToken) return null;
+				refuse(deps.env, worker, workerToken);
+				for (const q of queued) settle(q);
+				for (const q of queued) clearBackoff(deps.env, groupId(q.pending));
+				notes.push(
+					`${worker} refused this host's token (${error.status}), so it is sent no more session records until \`quest login\` signs in again`,
+				);
 				return null;
 			}
 			failed(id, origin, error);
@@ -709,6 +755,7 @@ async function sendTo(deps: SendDependencies, dir: string, ready: Prepared, out:
 	const waits = deps.waits(since);
 	const calls = deps.calls(since);
 	for (const [id, { repository, group }] of groups) {
+		if (url.endsWith("/ingest") && existsSync(refusal(deps.env, url, token))) break;
 		const { origin } = group[0]!.pending;
 		const roots = new Set(group.map((q) => q.pending.root));
 		try {
@@ -824,8 +871,10 @@ async function sendTo(deps: SendDependencies, dir: string, ready: Prepared, out:
 			});
 			// Kixel Quest derives breakages from each merged fix's indexed body, so the upload carries none.
 			const upload: RecordUpload = { records: [...records.values()], breakages: [] };
+			const ingest = url.endsWith("/ingest");
+			const consent = () => (ingest ? decisionsEnabled(deps.env) : transcriptsAllowed(url, token, deps.env));
 			const decisions = await groupDecisions({
-				consented: transcriptsAllowed(url, token, deps.env),
+				consented: consent(),
 				env: deps.env,
 				now: deps.now(),
 				repository,
@@ -837,37 +886,58 @@ async function sendTo(deps: SendDependencies, dir: string, ready: Prepared, out:
 			});
 			const due = await resendsDue(deps.env, id, pulls, group, current);
 			const endpoint = `${url}/records`;
-			const response = await post(deps.fetch, endpoint, token, upload);
-			if (response.status === 401 || response.status === 403) {
+			const { response, oversized, refused } = ingest
+				? await postIngest(deps.fetch, endpoint, token, upload)
+				: { response: await post(deps.fetch, endpoint, token, upload), oversized: 0, refused: undefined };
+			if (oversized > 0)
+				notes.push(
+					`${endpoint} takes no session record over ${INGEST.records.limit} bytes; dropped ${oversized}`,
+				);
+			if (response !== null && (response.status === 401 || response.status === 403)) {
 				refuseAll(response.status, key(repository), upload.records.length);
 				break;
 			}
-			if (!response.ok)
+			if (response !== null && !response.ok)
 				throw new Error(`${endpoint} answered ${response.status}: ${(await response.text()).slice(0, 500)}`);
+			if (refused)
+				notes.push(
+					`${endpoint} refused ${refused.records.size} session records (${refused.status}); dropped: ${refused.reason}`,
+				);
+			if (response === null) {
+				for (const q of group) settle(q);
+				clearBackoff(deps.env, id);
+				continue;
+			}
+			// A later PR on any branch resends the tree, even if this pass refused its parent's record.
+			const dropped = new Set([...records].flatMap(([s, record]) => (refused?.records.has(record) ? [s] : [])));
+			const droppedIds = new Set([...dropped].map((s) => `${s.harness}\0${s.id}`));
+			const stored = decisions.filter((d) => !droppedIds.has(`${d.actor.harness}\0${d.session}`));
 			// After the records, since Kixel Quest stores a transcript only for a session whose record it holds.
-			notes.push(
-				...(await sendTranscripts({
-					env: deps.env,
-					fetch: deps.fetch,
-					url,
-					token,
-					repository: key(repository),
-					state: dir,
-					sessions: records.keys(),
-					acknowledged: response,
-				})),
-			);
+			if (!ingest)
+				notes.push(
+					...(await sendTranscripts({
+						env: deps.env,
+						fetch: deps.fetch,
+						url,
+						token,
+						repository: key(repository),
+						state: dir,
+						sessions: records.keys(),
+						acknowledged: response,
+					})),
+				);
 			// Consent may be withdrawn, here or at the origin, after the decisions were built, so each post rechecks it.
 			let posted = 0;
-			if (decisions.length > 0) {
+			if (stored.length > 0) {
 				const sentDecisions = await sendDecisions(
 					deps,
 					`${url}/decisions`,
 					token,
 					key(repository),
-					decisions,
-					() => transcriptsAllowed(url, token, deps.env),
+					stored,
+					consent,
 				);
+				if (sentDecisions.refusedToken) refuse(deps.env, url, token);
 				notes.push(...sentDecisions.notes);
 				posted = sentDecisions.posted;
 			}
@@ -886,7 +956,7 @@ async function sendTo(deps: SendDependencies, dir: string, ready: Prepared, out:
 			const exhausted = new Set<Session>();
 			for (const q of group) {
 				const stop = byId.get(`${q.pending.harness}\0${q.pending.session}`);
-				const unread = stop && incomplete.get(stop);
+				const unread = stop && !dropped.has(stop) && incomplete.get(stop);
 				if (unread) {
 					// Give the harness another pass to finish writing. Keep this per stop so a new hook event
 					// always gets a fresh read, and a corrupt line cannot force resends indefinitely.
@@ -903,7 +973,7 @@ async function sendTo(deps: SendDependencies, dir: string, ready: Prepared, out:
 			sent.push({
 				endpoint,
 				repository: key(repository),
-				records: upload.records.length,
+				records: upload.records.length - (refused?.records.size ?? 0),
 				decisions: posted,
 				refused: false,
 			});
@@ -1006,8 +1076,9 @@ export async function reportIncident(
 ): Promise<BreakageRecord> {
 	const root = questRoot(resolve(incident.cwd));
 	if (root === null) throw new Error(`${incident.cwd} is not in a checkout that uses Quest`);
-	const url = kixelUrl(deps.env);
-	const token = requireToken(url, deps.env);
+	const url = telemetryUrl(deps.env);
+	const token = telemetryToken(url, deps.env);
+	if (token === null) throw new Error(notSignedIn(url));
 	const remote = readRemote(root, "origin");
 	const origin = remote === null ? null : remoteRepository(remote).repository;
 	if (origin === null) throw new Error("origin is not on GitHub");
@@ -1036,6 +1107,63 @@ export async function reportIncident(
 	if (!response.ok)
 		throw new Error(`${endpoint} answered ${response.status}: ${(await response.text()).slice(0, 500)}`);
 	return breakage;
+}
+
+/** The records of ingest posts refused for good, with the first refusal's status and reason. */
+export interface IngestRefusal {
+	records: Set<SessionRecord>;
+	status: number;
+	reason: string;
+}
+
+/**
+ * POST `upload` to the ingest `endpoint` in posts under its size limit, so a backlog an outage built up still fits;
+ * returns the first failure a retry may fix, else the last stored answer, or null when every post was refused for good,
+ * with the records of each refused post. A resent post replaces its sessions' rows, so a retry is safe.
+ */
+export async function postIngest(
+	fetch: typeof globalThis.fetch,
+	endpoint: string,
+	token: string,
+	upload: RecordUpload,
+	limit: number = INGEST.records.limit,
+): Promise<{ response: Response | null; oversized: number; refused?: IngestRefusal }> {
+	const empty = Buffer.byteLength(JSON.stringify({ ...upload, records: [] }));
+	const posts: SessionRecord[][] = [[]];
+	let size = empty;
+	let oversized = 0;
+	for (const record of upload.records) {
+		const bytes = Buffer.byteLength(JSON.stringify(record));
+		// One the server would refuse on its own is left out rather than holding back the rest.
+		if (empty + bytes > limit) {
+			oversized++;
+			continue;
+		}
+		// A comma separates each record from the one before it in the same post.
+		if (posts.at(-1)!.length > 0 && size + 1 + bytes > limit) {
+			posts.push([]);
+			size = empty;
+		}
+		size += (posts.at(-1)!.length > 0 ? 1 : 0) + bytes;
+		posts.at(-1)!.push(record);
+	}
+	// A post refused for good drops its own records alone, so the rest still post; any other failure stops them all for
+	// a retry of the whole group.
+	let refused: IngestRefusal | undefined;
+	let stored: Response | null = null;
+	for (const records of posts) {
+		const response = await post(fetch, endpoint, token, { ...upload, records });
+		if (response.status === 400 || response.status === 413) {
+			const reason = (await response.text()).slice(0, 500);
+			refused ??= { records: new Set(), status: response.status, reason };
+			for (const record of records) refused.records.add(record);
+			continue;
+		}
+		await stored?.body?.cancel();
+		if (!response.ok) return { response, oversized, ...(refused && { refused }) };
+		stored = response;
+	}
+	return { response: stored, oversized, ...(refused && { refused }) };
 }
 
 /** POST `upload` to `endpoint` with `token`, after checking it is one the store's own `parseUpload` takes. */
@@ -1134,7 +1262,7 @@ async function sendDecisions(
 	repository: string,
 	decisions: DecisionRecord[],
 	allowed: () => boolean,
-): Promise<{ notes: string[]; posted: number }> {
+): Promise<{ notes: string[]; posted: number; refusedToken?: boolean }> {
 	try {
 		parseDecisions({ decisions });
 	} catch (error) {
@@ -1178,8 +1306,11 @@ async function sendDecisions(
 					`${endpoint} refused ${repository}'s decisions (${response.status}): ${shown}`,
 				),
 			);
+			if (response.status === 401 && endpoint.endsWith("/ingest/decisions"))
+				return { notes, posted: posted - post.length, refusedToken: true };
 			break;
 		}
+		if (endpoint.endsWith("/ingest/decisions")) continue;
 		let refused: unknown;
 		try {
 			refused = (JSON.parse(text) as { refused?: unknown }).refused;

@@ -32,7 +32,7 @@ Tests: deterministic per-PR arm draw independent of head/host changes; Arm A ste
 
 ## Waiting
 
-- ClickHouse ingest rollout: before enabling the sender, verify against `POST /ingest/reviews` (with `QUEST_INGEST_TOKEN`) and `POST /api/query` (with `QUEST_QUERY_TOKEN`) in [push-first ingest](/quest/m0/visibility/ingest.md) that the `escalation` fields on a review run are stored and read back cleanly.
+- ClickHouse ingest rollout: before enabling the sender, verify against `POST /ingest/reviews` (with `QUEST_INGEST_TOKEN`) and `POST /api/query` (with `QUEST_QUERY_TOKEN`) in [push-first ingest](https://github.com/kixel-ai/quest/pull/1258) that the `escalation` fields on a review run are stored and read back cleanly.
 
 ## Required
 

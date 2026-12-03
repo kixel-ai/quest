@@ -24,8 +24,4 @@ Tests: `parseDecisions` refuses a new post with the dropped fields, and the R2 b
 
 ## Waiting
 
-- ClickHouse ingest rollout: verify against `POST /ingest/decisions` (with `QUEST_INGEST_TOKEN`) in [push-first ingest](/quest/m0/visibility/ingest.md) that an asked and an unasked decision of one session and index are stored separately without collision.
-
-## Required
-
-- [CLI ingest](/quest/m0/visibility/ingest.md) - sends decisions to `POST /ingest/decisions`, which writes ClickHouse `decisions` keyed by `surfaced`
+- ClickHouse ingest rollout: verify against `POST /ingest/decisions` (with `QUEST_INGEST_TOKEN`) in [push-first ingest](https://github.com/kixel-ai/quest/pull/1258) that an asked and an unasked decision of one session and index are stored separately without collision.
