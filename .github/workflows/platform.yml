@@ -199,24 +199,26 @@ jobs:
           STATUS: ${{ job.status }}
           STARTED: ${{ steps.start.outputs.at }}
           UPLOADED: ${{ steps.upload.outcome }}
+          ATTEMPT: ${{ github.run_attempt }}
         run: |
           report=false
           if [ "$UPLOADED" = success ] && [ -n "$(find "$RUNNER_TEMP/quest-report" -type f 2> /dev/null | head -n 1)" ]; then
             report=true
           fi
           ended=$(bun -e 'console.log(new Date().toISOString())')
-          printf '%s={"arch":"%s","status":"%s","started":"%s","ended":"%s","report":%s}\n' \
-            "$OS" "$ARCH" "$STATUS" "$STARTED" "$ended" "$report" >> "$GITHUB_OUTPUT"
+          printf '%s={"arch":"%s","status":"%s","started":"%s","ended":"%s","report":%s,"attempt":"%s"}\n' \
+            "$OS" "$ARCH" "$STATUS" "$STARTED" "$ended" "$report" "$ATTEMPT" >> "$GITHUB_OUTPUT"
 
   # Posts each platform job as job `<os>-<arch>`, so a run calling this
   # workflow once per platform keeps each job's results apart. It runs no
   # repository code, only the pinned quest, which is why it alone holds the
   # OIDC token. Kixel Quest being down or refusing the post fails only the
-  # post step, never the run.
+  # post step, and any other failure here only this job, never the run.
   post:
     name: post ${{ matrix.os }}
     needs: platform
     if: ${{ always() }}
+    continue-on-error: true
     strategy:
       fail-fast: false
       matrix:
@@ -229,14 +231,23 @@ jobs:
       id-token: write
     steps:
       # A leg that never reached its tasks hands nothing over, and posts nothing.
+      # Re-running only this job reuses an earlier attempt's outcome, which this
+      # attempt's token can't vouch for, so that posts nothing either.
       - name: Read the platform job's outcome
         id: leg
         env:
           LEG: ${{ needs.platform.outputs[matrix.os] }}
           OS: ${{ matrix.os }}
+          ATTEMPT: ${{ github.run_attempt }}
         run: |
           if [ -z "$LEG" ]; then
             echo "The $OS job handed over no outcome, so there is nothing to post."
+            echo "post=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          leg_attempt=$(jq -r .attempt <<< "$LEG")
+          if [ "$leg_attempt" != "$ATTEMPT" ]; then
+            echo "The $OS job ran in attempt $leg_attempt, not this attempt $ATTEMPT, so there is nothing to post."
             echo "post=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi

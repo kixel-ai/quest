@@ -2015,8 +2015,9 @@ a release tag's commit, never a branch:
   operating system then posts that job's result and reports with
   [`quest ci post`](#post-ci-results) to `ingest-url` (`https://kixel.quest`
   unless set) as the job `<os>-<arch>`. Its caller grants `id-token: write`,
-  which only the `post` jobs hold, so no task can mint a token. Without `base`
-  it runs every task (`--all`).
+  which only the `post` jobs hold, so no task can mint a token. A `post` job
+  never fails the run, and re-running one alone posts nothing, since its token
+  covers only its own attempt. Without `base` it runs every task (`--all`).
 - `.github/workflows/npm-publish.yml` runs a publish script in the dev shell
   on a GitHub-hosted runner with `id-token: write`, for npm's trusted
   publishing, which accepts no other runner. npm checks the calling workflow's
