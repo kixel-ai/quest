@@ -1,6 +1,8 @@
 import {
+	TASK_CACHE_EVENTS_PATH,
 	parseTaskLookup,
 	parseTaskUpload,
+	type TaskCacheEvent,
 	type TaskHit,
 	type TaskLookup,
 	type TaskScope,
@@ -84,7 +86,13 @@ async function storage(work: () => Promise<Response>): Promise<Response> {
 }
 
 /** `POST /tasks/lookup`: each unit's hit, in the order asked, or null. */
-export async function fetchPasses(env: Env, found: Bucket, asked: TaskLookup, now: number): Promise<Response> {
+export async function fetchPasses(
+	env: Env,
+	found: Bucket,
+	asked: TaskLookup,
+	now: number,
+	report?: (results: (TaskHit | null)[]) => void,
+): Promise<Response> {
 	const b2 = reader(env, found.visibility);
 	const datetime = amzDate(now);
 	return storage(async () => {
@@ -111,8 +119,30 @@ export async function fetchPasses(env: Env, found: Bucket, asked: TaskLookup, no
 			signed.searchParams.set("X-Amz-Expires", String(DOWNLOAD_AGE));
 			return { seconds, url: (await b2.sign(signed, { method: "GET", aws: { signQuery: true, datetime } })).url };
 		});
+		report?.(results);
 		return json({ results });
 	});
+}
+
+/** Send one lookup event without delaying its response or retransmitting a possibly committed insert. */
+async function reportLookup(token: string, event: TaskCacheEvent): Promise<void> {
+	const timeout = new AbortController();
+	const timer = setTimeout(() => timeout.abort(new DOMException("Metrics ingest timed out", "TimeoutError")), 10_000);
+	try {
+		const response = await fetch(`https://kixel.quest${TASK_CACHE_EVENTS_PATH}`, {
+			method: "POST",
+			headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+			body: JSON.stringify(event),
+			redirect: "manual",
+			signal: timeout.signal,
+		});
+		await discard(response);
+		if (!response.ok) throw new Error(`ingest answered HTTP ${response.status}`);
+	} catch (error) {
+		console.error("Task cache lookup metrics failed", error);
+	} finally {
+		clearTimeout(timer);
+	}
 }
 
 /** `POST /tasks/upload`: records one pass, replacing any recorded under the same key. */
@@ -186,17 +216,26 @@ function admit(
 
 /** Looks up version-pinned download URLs for this caller's requested passes. */
 export async function lookup(
-	env: Env & Tokens,
+	env: Env & Tokens & { TASK_CACHE_EVENTS_TOKEN: string },
 	authorization: string | undefined,
 	text: string,
 	now: number,
+	ctx: Pick<ExecutionContext, "waitUntil">,
 ): Promise<Response> {
 	const who = await identify(env, authorization, now);
 	if (who instanceof Response) return who;
 	const asked = parseJson(text, parseTaskLookup);
 	if (asked instanceof Response) return asked;
 	const bucket = admit(env, who, asked, false);
-	return bucket instanceof Response ? bucket : fetchPasses(env, bucket, asked, now);
+	if (bucket instanceof Response) return bucket;
+	return fetchPasses(env, bucket, asked, now, (results) => {
+		ctx.waitUntil(
+			reportLookup(env.TASK_CACHE_EVENTS_TOKEN, {
+				repository: asked.repository,
+				units: asked.units.map(({ task }, i) => ({ task, seconds: results[i]?.seconds ?? null })),
+			}),
+		);
+	});
 }
 
 /** Records a pass from a protected GitHub job or the outer queue runner. */

@@ -1,4 +1,4 @@
-// Every panel reads the refreshed `ui_*` aggregates (migrations/0011_dashboard.sql) with the same SELECT it offers the
+// Every panel reads the refreshed `ui_*` aggregates with the same SELECT it offers the
 // reader for drill-down with quest query, and reports the oldest observation time among its sources.
 export const pages = {
 	"/": { title: "Overview", panels: ["pulse", "milestones", "burndown", "quests", "claims", "pulls"] },
@@ -9,7 +9,17 @@ export const pages = {
 	"/quality": { title: "Bugs & follow-ups", panels: ["escapes", "culprits", "finders", "rework", "bugs"] },
 	"/ops": {
 		title: "CI, queue & hosts",
-		panels: ["queue", "drops", "benchmarks", "flakes", "hosts", "caches", "quota"],
+		panels: [
+			"queue",
+			"drops",
+			"benchmarks",
+			"flakes",
+			"hosts",
+			"caches",
+			"quota",
+			"taskCacheRepos",
+			"taskCacheTasks",
+		],
 	},
 } as const;
 
@@ -301,6 +311,27 @@ export const panels: Record<(typeof pages)[keyof typeof pages]["panels"][number]
 		sources: ["ui_quota"],
 		sql: ({ window }) => `SELECT hour, host, person, resource, remaining_pct FROM ui_quota
 			WHERE ${window} ORDER BY hour DESC, host, person, resource`,
+	},
+	taskCacheRepos: {
+		title: "Remote task cache by repository",
+		description:
+			"Counts each unit in a completed lookup. Estimated wall seconds saved come from the runs that produced the hits. The reporting window starts at the top of the hour.",
+		sources: ["ui_task_cache"],
+		sql: ({ window, repo }) => `SELECT repository, sum(c.lookups) AS lookups, sum(c.hits) AS hits,
+			100 * hits / lookups AS hit_pct, sum(c.saved_seconds) AS estimated_wall_seconds_saved
+			FROM ui_task_cache AS c WHERE ${window}${repo} GROUP BY repository
+			ORDER BY lookups DESC, repository`,
+	},
+	taskCacheTasks: {
+		title: "Remote task cache by task",
+		description:
+			"Flags tasks with at least 20 lookup units and a hit rate below 10% in the selected window. Estimated wall seconds saved come from the producing runs.",
+		sources: ["ui_task_cache"],
+		sql: ({ window, repo }) => `SELECT repository, task, sum(c.lookups) AS lookups, sum(c.hits) AS hits,
+			100 * hits / lookups AS hit_pct, sum(c.saved_seconds) AS estimated_wall_seconds_saved,
+			if(lookups >= 20 AND hit_pct < 10, 'Low hit rate', '') AS status
+			FROM ui_task_cache AS c WHERE ${window}${repo} GROUP BY repository, task
+			ORDER BY status DESC, lookups DESC, repository, task`,
 	},
 };
 

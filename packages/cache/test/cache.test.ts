@@ -1,5 +1,10 @@
 import { createExecutionContext, env, waitOnExecutionContext } from "cloudflare:test";
-import { parseTaskLookupAnswer, parseTaskPass } from "@kixel-ai/quest-core/core";
+import {
+	TASK_CACHE_EVENTS_PATH,
+	parseTaskCacheEvent,
+	parseTaskLookupAnswer,
+	parseTaskPass,
+} from "@kixel-ai/quest-core/core";
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { base64url } from "../src/crypto";
 import worker from "../src/index";
@@ -43,6 +48,8 @@ let copied: string[];
 let objects: Map<string, { body: string; seconds?: string }>;
 let tagRules: string[];
 let minting: Record<string, unknown>[];
+let cacheEvents: unknown[];
+let cacheEventResponse: Response | Promise<Response>;
 /** One-shot B2 failures, keyed by `METHOD /bucket/key`: the next such request gets this answer instead. */
 let faults: Map<string, Response>;
 
@@ -146,6 +153,8 @@ beforeEach(() => {
 	objects = new Map();
 	tagRules = ["creation", "update"];
 	minting = [];
+	cacheEvents = [];
+	cacheEventResponse = new Response(null, { status: 204 });
 	faults = new Map();
 	vi.useFakeTimers({ now: NOW, toFake: ["Date"] });
 	vi.spyOn(caches, "default", "get").mockReturnValue({
@@ -155,6 +164,13 @@ beforeEach(() => {
 	vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
 		const request = new Request(input, init);
 		const url = new URL(request.url);
+		if (request.url === SITE + TASK_CACHE_EVENTS_PATH) {
+			expect(request.method).toBe("POST");
+			expect(request.headers.get("Authorization")).toBe("Bearer cache-test-token");
+			expect(request.redirect).toBe("manual");
+			cacheEvents.push(await request.json());
+			return cacheEventResponse;
+		}
 		outbound.push(`${request.method} ${url.origin}${url.pathname}`);
 		if (request.url === `${ISSUER}/.well-known/jwks`) {
 			return Response.json({ keys: [{ ...(await crypto.subtle.exportKey("jwk", keys.publicKey)), kid: KID }] });
@@ -363,6 +379,56 @@ test("task lookup respects visibility and scopes static reads to the token's org
 	expect((await post(lookup, { ...query, repository: "moq-dev/.." }, "moq-reader")).status).toBe(400);
 	objects.set(`/tasks-public/${taskKey}`, { body: JSON.stringify(result), seconds: "12" });
 	expect(await (await post(lookup, query, "kixel-reader")).json()).toMatchObject({ results: [{ seconds: 12 }] });
+});
+
+test("a mixed lookup returns while its hit and miss event is still pending", async () => {
+	objects.set(`/tasks-public/${taskKey}`, { body: JSON.stringify(result), seconds: "0" });
+	const missing = { ...unit, task: "build", digest: "b".repeat(64) };
+	const pending = Promise.withResolvers<Response>();
+	cacheEventResponse = pending.promise;
+	const ctx = createExecutionContext();
+	try {
+		const response = await worker.fetch(
+			new Request(`${SITE}/tasks/lookup`, {
+				method: "POST",
+				body: JSON.stringify({ ...query, units: [unit, missing] }),
+			}) as Request<unknown, IncomingRequestCfProperties>,
+			env,
+			ctx,
+		);
+		expect(response.status).toBe(200);
+		expect(await response.json()).toMatchObject({ results: [{ seconds: 0 }, null] });
+	} finally {
+		pending.resolve(new Response(null, { status: 204 }));
+		await waitOnExecutionContext(ctx);
+	}
+	expect(cacheEvents.map(parseTaskCacheEvent)).toEqual([
+		{
+			repository: scope.repository,
+			units: [
+				{ task: unit.task, seconds: 0 },
+				{ task: missing.task, seconds: null },
+			],
+		},
+	]);
+});
+
+test("failed lookups emit nothing and an ingest failure leaves the answer intact", async () => {
+	const lookup = `${SITE}/tasks/lookup`;
+	const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+	expect((await post(lookup, { ...query, units: [] })).status).toBe(400);
+	expect((await post(lookup, { ...query, visibility: "private" })).status).toBe(404);
+	faults.set(`HEAD /tasks-public/${taskKey}`, new Response(null, { status: 503 }));
+	expect((await post(lookup, query)).status).toBe(503);
+	expect(cacheEvents).toEqual([]);
+
+	cacheEventResponse = new Response(null, { status: 502 });
+	expect(await (await post(lookup, query)).json()).toEqual({ results: [null] });
+	expect(errors).toHaveBeenLastCalledWith(
+		"Task cache lookup metrics failed",
+		expect.objectContaining({ message: "ingest answered HTTP 502" }),
+	);
+	expect(cacheEvents).toHaveLength(1);
 });
 
 test("task uploads require the runner or a protected OIDC job and use name-based storage", async () => {
