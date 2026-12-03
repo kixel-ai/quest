@@ -1,7 +1,9 @@
 -- GitHub's `updated_at` has whole-second precision, so a delayed open snapshot can share a merge's `updated_at` and
 -- replace the merged row. Rebuild `pulls` in place, versioned by `rank`, which breaks that tie toward the merged row
--- and keeps `updated_at` exact. Views read `pulls` by name, so none needs redefining, and a rerun rebuilds the same
--- table.
+-- and keeps `updated_at` exact. A closed row gets no tie-break, so a reopen within its close's second still wins; the
+-- views below cover a queue landing GitHub reports as closed. Views read `pulls` by name, so none needs redefining,
+-- and a rerun rebuilds the same table. The rebuild copies a snapshot, so it runs at server start before webhooks are
+-- served; don't run `quest sync-tree` or a backfill during the deploy.
 CREATE OR REPLACE TABLE pulls (
 	repository LowCardinality(String),
 	number UInt32,

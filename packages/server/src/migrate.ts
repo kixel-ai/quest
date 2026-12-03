@@ -112,6 +112,14 @@ export async function migrate(
 		if (migration.checksum !== checksum)
 			throw new Error(`migration ${version}_${migration.name} changed after it was applied; add a new migration`);
 	}
+	// A pending migration below an applied one would run here after it but before it on a fresh database, so the two
+	// schemas could differ; renumber it above the newest instead.
+	const newest = Math.max(0, ...done.keys());
+	const late = list.find((m) => !done.has(m.version) && m.version < newest);
+	if (late !== undefined)
+		throw new Error(
+			`migration ${late.version}_${late.name} is pending below applied migration ${newest}; renumber it above ${newest}`,
+		);
 	const applied: number[] = [];
 	for (const migration of list) {
 		if (done.has(migration.version)) continue;

@@ -651,3 +651,22 @@ test("0012 rebuilds pulls in place, keeping its rows, and a rerun leaves the sam
 		other.stop();
 	}
 });
+
+test("a run refuses a pending migration numbered below an applied one", async () => {
+	const other = await startClickHouse();
+	try {
+		const list = migrations();
+		// A branch landing a lower number after a higher one has run, which a fresh database would apply first.
+		const late = list.at(-2)!;
+		await migrate(
+			other.admin,
+			PASSWORD,
+			list.filter((m) => m !== late),
+		);
+		await expect(migrate(other.admin, PASSWORD, list)).rejects.toThrow(
+			`migration ${late.version}_${late.name} is pending below applied migration ${list.at(-1)!.version}`,
+		);
+	} finally {
+		other.stop();
+	}
+});
