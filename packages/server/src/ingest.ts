@@ -12,6 +12,7 @@ import {
 	parseCi,
 	parseDecisions,
 	parseHeartbeat,
+	parseHostMetrics,
 	parseQueue,
 	parseQuota,
 	parseReviews,
@@ -21,6 +22,7 @@ import {
 import { type IngestToken, type Sender, bearer, match } from "./auth";
 import { type Connection, insert } from "./clickhouse";
 import { bounded, json } from "./http";
+import { hostMetrics } from "./host-metrics";
 import { type Claims, Refused, isJwt } from "./oidc";
 import * as rows from "./rows";
 
@@ -56,6 +58,7 @@ const ENDPOINTS: {
 	quota: (body, sender, now) => rows.quota(parseQuota(body, now), sender),
 	heartbeats: (body, sender, now) => rows.heartbeat(parseHeartbeat(body), sender, now),
 	queue: (body, sender) => rows.queue(parseQueue(body), sender),
+	"host-metrics": (body, sender, now) => hostMetrics(parseHostMetrics(body, now), sender),
 	ci: (body, poster) => {
 		const upload = parseCi(body);
 		if (poster.kind === "token") return rows.ci(upload, poster.sender.host);

@@ -786,6 +786,7 @@ describe("buildRecords", () => {
 				calls: [{ command: "cargo build", start: "2026-11-06T10:10:00.000Z", end: "2026-11-06T10:10:30.000Z" }],
 				cpu: 8000,
 				shared: true,
+				groupId: expect.stringMatching(/^[a-f0-9]{64}$/),
 			},
 		]);
 		expect(of(sub)).toMatchObject({

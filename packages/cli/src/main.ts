@@ -127,7 +127,7 @@ import {
 	CODEX_HOOKS,
 	type HookEntry,
 	WORKTREE_HOOKS,
-	hook,
+	runHook,
 	setup,
 	targets,
 } from "./hooks";
@@ -3114,8 +3114,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"Exits 1 on malformed input or an event it does not handle.",
 		)
 		.option("--codex", "The event is Codex's, which loads no rule files itself")
-		.action((options: { codex?: boolean }) => {
-			out.stdout(hook(JSON.parse(readFileSync(0, "utf8")), { env: process.env, codex: options.codex === true }));
+		.action(async (options: { codex?: boolean }) => {
+			out.stdout(
+				await runHook(JSON.parse(readFileSync(0, "utf8")), { env: process.env, codex: options.codex === true }),
+			);
 		});
 
 	program

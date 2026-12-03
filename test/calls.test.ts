@@ -160,7 +160,10 @@ describe("shellGroups", () => {
 			calls: [{ command: "run b", start: t(1), end: t(3) }],
 			cpu: 1000,
 			shared: true,
+			groupId: expect.stringMatching(/^[a-f0-9]{64}$/),
 		});
+		expect(sessionGroup(groups[0]!, "claude\0sub")?.groupId).toBe(sessionGroup(groups[0]!, "claude\0s")?.groupId);
+		expect(groups[0]?.groupId).not.toBe(groups[1]?.groupId);
 		expect(sessionGroup(groups[1]!, "claude\0s")).toMatchObject({ shared: false });
 		expect(sessionGroup(groups[1]!, "claude\0sub")).toBeNull();
 	});

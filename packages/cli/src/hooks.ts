@@ -29,6 +29,7 @@ import {
 import { HOOK_EVENTS } from "./worktree-hook";
 import { queue } from "./send";
 import { type Sample, logCall, sessionSample, startLine } from "./calls";
+import { type ShellExit, logShellExit } from "./shell-exits";
 import { runs } from "./program";
 import { git } from "./git";
 import { readRemote, remoteRepository } from "./github";
@@ -362,7 +363,11 @@ const BLOCK_ON_TASKS =
  * gate the agent started runs in the background, and so do agent turns and
  * waits, except in an attended session's Stop (see `runningTasks`).
  */
-export function hook(input: unknown, deps: HookDependencies = { env: process.env }): string {
+export function hook(
+	input: unknown,
+	deps: HookDependencies = { env: process.env },
+	onExit?: (exit: ShellExit, now: number) => void,
+): string {
 	const value = input as Partial<HookInput> | null;
 	if (typeof value?.hook_event_name !== "string" || typeof value.cwd !== "string")
 		throw new Error("expected a Claude Code hook's JSON input with hook_event_name and cwd");
@@ -491,9 +496,17 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 		case "PostToolUse":
 		case "PostToolUseFailure": {
 			if (value.tool_name !== "Bash" || !usesQuest(value.cwd)) return "";
-			const response = value.tool_response as { backgroundTaskId?: unknown } | null | undefined;
+			const response = isObject(value.tool_response) ? value.tool_response : null;
 			const task = typeof response?.backgroundTaskId === "string" ? response.backgroundTaskId : null;
-			logCall({ kind: "end", ...caller(value), call: callId(value), task, ...sample(deps, value) }, deps.env);
+			const who = caller(value);
+			const call = callId(value);
+			const measured = sample(deps, value);
+			const now = Date.parse(measured.at);
+			logCall({ kind: "end", ...who, call, task, ...measured }, deps.env);
+			// Codex can return plain stdout here. Its contents are never a status.
+			const exit = response?.exitCode ?? response?.exit_code;
+			if (task === null && typeof exit === "number" && Number.isSafeInteger(exit))
+				onExit?.({ harness: who.harness, session: who.agent ?? who.session, call, exit }, now);
 			return "";
 		}
 		case "SessionEnd":
@@ -535,6 +548,16 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 		default:
 			throw new Error(`quest hook does not handle ${event}; run \`quest setup\` again to update your hooks`);
 	}
+}
+
+/** Run the hook and finish writing any opted-in shell status before returning to the harness. */
+export async function runHook(input: unknown, deps: HookDependencies): Promise<string> {
+	let saved: Promise<void> | undefined;
+	const output = hook(input, deps, (exit, now) => {
+		saved = logShellExit(exit, now, deps.env);
+	});
+	await saved;
+	return output;
 }
 
 /** Handle only the literal routing command. Shell syntax and checkout code stay in the sandbox. */

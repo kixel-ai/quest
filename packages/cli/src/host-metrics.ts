@@ -22,6 +22,7 @@ import {
 	CONFIGURED_GROUPS,
 	type GroupUsage,
 	HOST_METRICS_LIMITS,
+	INGEST,
 	type HostLogEntry,
 	type HostMetricsUpload,
 	type HostPressure,
@@ -890,19 +891,48 @@ export function drainLog(dir: string, cursor: Cursor | undefined, now: number, l
 /** What `deps.fetch`'s answer did to the queue. */
 type Posted = "sent" | "dropped" | "refused" | "retry";
 
+function* bodies(upload: HostMetricsUpload): Generator<string> {
+	const { path, limit } = INGEST["host-metrics"];
+	const original = JSON.stringify(upload);
+	if (Buffer.byteLength(original) <= limit) {
+		yield original;
+		return;
+	}
+	const empty = () => ({ ...upload, rollups: [], gateRuns: [], admitWaits: [], cacheSavings: [], cacheScrapes: [] });
+	const overhead = Buffer.byteLength(JSON.stringify(empty()));
+	const sections = ["rollups", "gateRuns", "admitWaits", "cacheSavings", "cacheScrapes"] as const;
+	type Entry = HostMetricsUpload[(typeof sections)[number]][number];
+	let batch: HostMetricsUpload = empty();
+	let bytes = overhead;
+	for (const section of sections)
+		for (const entry of upload[section]) {
+			const added = Buffer.byteLength(JSON.stringify(entry));
+			if (overhead + added > limit) throw new Error(`a single host metrics entry is over ${path}'s body limit`);
+			if (bytes + added + Number(batch[section].length > 0) > limit) {
+				yield JSON.stringify(batch);
+				batch = empty();
+				bytes = overhead;
+			}
+			bytes += added + Number(batch[section].length > 0);
+			const entries: Entry[] = batch[section];
+			entries.push(entry);
+		}
+	if (bytes > overhead) yield JSON.stringify(batch);
+}
+
 async function post(
 	deps: HostMetricsDependencies,
 	target: { url: string; token: string },
-	upload: HostMetricsUpload,
+	body: string,
 	lines: string[],
 ): Promise<{ outcome: Posted; retryAfter?: number }> {
-	const endpoint = `${target.url}/ingest/host-metrics`;
+	const endpoint = target.url + INGEST["host-metrics"].path;
 	let response: Response;
 	try {
 		response = await deps.fetch(endpoint, {
 			method: "POST",
 			headers: { authorization: `Bearer ${target.token}`, "content-type": "application/json" },
-			body: JSON.stringify(upload),
+			body,
 			redirect: "error",
 		});
 	} catch (error) {
@@ -911,7 +941,10 @@ async function post(
 		);
 		return { outcome: "retry" };
 	}
-	if (response.ok) return { outcome: "sent" };
+	if (response.ok) {
+		await response.body?.cancel();
+		return { outcome: "sent" };
+	}
 	if (response.status === 401) return { outcome: "refused" };
 	if ([400, 403, 409, 413, 422].includes(response.status)) {
 		lines.push(
@@ -933,6 +966,8 @@ async function post(
 async function drainQueue(deps: HostMetricsDependencies, target: { url: string; token: string }): Promise<string[]> {
 	const { env } = deps;
 	const lines: string[] = [];
+	const consent = hostMetricsConsent(env);
+	if (consent === undefined) return lines;
 	const queue = queuePath(env, target.url);
 	if (!existsSync(queue)) return lines;
 	const retry = readJson<{ next: number; backoff: number }>(retryPath(env, target.url));
@@ -958,28 +993,40 @@ async function drainQueue(deps: HostMetricsDependencies, target: { url: string; 
 			lines.push(`dropped the queued host metrics ${name}, older than a week`);
 			continue;
 		}
-		const { outcome, retryAfter } = await post(deps, target, upload, lines);
-		if (outcome === "sent" || outcome === "dropped") {
-			rmSync(path, { force: true });
-			rmSync(retryPath(env, target.url), { force: true });
-			if (outcome === "sent") lines.push(`sent host metrics ${name} to ${target.url}/ingest/host-metrics`);
-			continue;
+		let result: Awaited<ReturnType<typeof post>> = { outcome: "sent" };
+		for (const body of bodies(upload)) {
+			let pending: ReturnType<typeof post> | undefined;
+			await consent(() => {
+				pending = post(deps, target, body, lines);
+				void pending.catch(() => {});
+			});
+			if (!pending) return lines;
+			result = await pending;
+			if (result.outcome !== "sent") break;
 		}
-		if (outcome === "refused") {
-			mkdirSync(join(metricsDirectory(env), "refused"), { recursive: true, mode: 0o700 });
-			writeFileSync(refusedPath(env, target.url, target.token), "");
-			rmSync(queue, { recursive: true, force: true });
-			lines.push(
-				`${target.url} refused this host's ingest token (401), so host metrics are dropped and sent no more until QUEST_INGEST_TOKEN changes`,
-			);
-			break;
-		}
-		const backoff = Math.min(MAX_BACKOFF, retry === undefined ? MIN_BACKOFF : retry.backoff * 2);
-		writeAtomic(
-			retryPath(env, target.url),
-			JSON.stringify({ next: deps.now() + Math.max(backoff, retryAfter ?? 0), backoff }),
-		);
-		break;
+		const { outcome, retryAfter } = result;
+		const settled = outcome === "sent" || outcome === "dropped";
+		await consent(() => {
+			if (settled) {
+				rmSync(path, { force: true });
+				rmSync(retryPath(env, target.url), { force: true });
+				if (outcome === "sent") lines.push(`sent host metrics ${name} to ${target.url}/ingest/host-metrics`);
+			} else if (outcome === "refused") {
+				mkdirSync(join(metricsDirectory(env), "refused"), { recursive: true, mode: 0o700 });
+				writeFileSync(refusedPath(env, target.url, target.token), "");
+				rmSync(queue, { recursive: true, force: true });
+				lines.push(
+					`${target.url} refused this host's ingest token (401), so host metrics are dropped and sent no more until QUEST_INGEST_TOKEN changes`,
+				);
+			} else {
+				const backoff = Math.min(MAX_BACKOFF, retry === undefined ? MIN_BACKOFF : retry.backoff * 2);
+				writeAtomic(
+					retryPath(env, target.url),
+					JSON.stringify({ next: deps.now() + Math.max(backoff, retryAfter ?? 0), backoff }),
+				);
+			}
+		});
+		if (!settled) break;
 	}
 	return lines;
 }

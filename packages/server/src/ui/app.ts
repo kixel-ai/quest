@@ -51,6 +51,7 @@ function document(path: keyof typeof pages, params: URLSearchParams) {
 								placeholder="All repositories"
 								value="${params.get("repo") ?? ""}"
 						/></label>
+						${path === "/ops" ? html`<label>Host<input name="host" placeholder="All hosts" value="${params.get("host") ?? ""}" /></label>` : ""}
 						${select("days", "Activity window (days)", ["1", "7", "30"], "7")}
 						${
 							path === "/"

@@ -19,7 +19,21 @@ beforeAll(async () => {
 	server = await startClickHouse();
 	db = { ...server.admin, database: DATABASE };
 	reader = { url: server.admin.url, user: READONLY_USER, password: PASSWORD, database: DATABASE };
-	expect(await migrate(server.admin, PASSWORD)).toEqual({ applied: migrations().map((m) => m.version) });
+	const list = migrations();
+	const hostMetrics = list.findIndex((migration) => migration.name === "host_metrics");
+	const base = list.slice(0, hostMetrics);
+	expect(await migrate(server.admin, PASSWORD, base)).toEqual({ applied: base.map((m) => m.version) });
+	const start = iso(Date.now() - DAY);
+	const end = iso(Date.parse(start) + 1000);
+	await insert(db, "sessions", [
+		session({
+			session: "legacy-host-metrics",
+			raw: JSON.stringify({ shell: [{ calls: [{ command: "git log", start, end }], cpu: 150, shared: true }] }),
+		}),
+	]);
+	expect(await migrate(server.admin, PASSWORD)).toEqual({
+		applied: list.slice(hostMetrics).map((m) => m.version),
+	});
 });
 
 afterAll(() => server?.stop());
@@ -38,6 +52,15 @@ test("a run refuses an applied migration that changed, or one the server lacks",
 	await expect(migrate(server.admin, PASSWORD, migrations().slice(0, -1))).rejects.toThrow(/which this server lacks/);
 });
 
+test("the host metrics migration materializes legacy shell groups and can run twice", async () => {
+	const sql = migrations().find((migration) => migration.name === "host_metrics")!.sql;
+	for (const statement of statements(sql)) await exec(db, statement);
+	expect(
+		await read(`SELECT group_id, cpu_ms, shared, calls[1].command AS command, calls[1].exit AS exit
+			FROM v_shell_groups WHERE session = 'legacy-host-metrics'`),
+	).toEqual([{ group_id: null, cpu_ms: 150, shared: true, command: "git log", exit: null }]);
+});
+
 test("migration files are numbered from 1 without gaps and split into statements", () => {
 	const dir = mkdtempSync(join(tmpdir(), "quest-migrations-"));
 	writeFileSync(join(dir, "0001_a.sql"), "SELECT 1;\n");
@@ -54,7 +77,7 @@ test("migration files are numbered from 1 without gaps and split into statements
 	for (const file of readdirSync(join(import.meta.dir, "..", "migrations"))) {
 		const sql = readFileSync(join(import.meta.dir, "..", "migrations", file), "utf8");
 		for (const statement of statements(sql))
-			expect(statement).toMatch(/\b(IF NOT EXISTS|OR REPLACE|GRANT|ALTER USER)\b/);
+			expect(statement).toMatch(/\b(IF NOT EXISTS|OR REPLACE|GRANT|ALTER USER|MATERIALIZE COLUMN)\b/);
 	}
 });
 
