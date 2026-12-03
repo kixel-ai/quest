@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { expect, test } from "bun:test";
@@ -157,26 +157,23 @@ test("each attempt records the command that made it and its route without IDs", 
 		body: JSON.stringify({ query: "query($n: Int!) { repository(owner: $o) { pullRequest(number: $n) { id } } }" }),
 	});
 	await count("https://api.github.com/repos/kixel-ai/quest/issues/12/labels", { method: "post" });
+	await count(`https://api.github.com/repos/kixel-ai/quest/compare/main...${"b2".repeat(20)}`);
 	attributeGitHubRequests("-");
-	const hour = Math.floor(h.clock.now / HOUR);
-	expect(readFileSync(join(h.env.XDG_STATE_HOME, "quest", "github-requests", String(hour)), "utf8")).toBe(
+	const hour = join(h.env.XDG_STATE_HOME, "quest", "github-requests", String(Math.floor(h.clock.now / HOUR)));
+	expect(readFileSync(hour, "utf8")).toBe("....");
+	expect(readFileSync(`${hour}.routes`, "utf8")).toBe(
 		"pr view\tGET /repos/kixel-ai/quest/commits/:sha/check-runs\n" +
 			"wait\tPOST /graphql repository.pullRequest\n" +
-			"wait\tPOST /repos/kixel-ai/quest/issues/:n/labels\n",
+			"wait\tPOST /repos/kixel-ai/quest/issues/:n/labels\n" +
+			"wait\tGET /repos/kixel-ai/quest/compare/:base...:head\n",
 	);
 	h.clock.now += 1000;
 	await quotaPass(h.deps);
-	expect(h.counts.map((p) => p.requests)).toEqual([3]);
-});
-
-test("an older quest's bare dots count alongside attributed lines", async () => {
-	const h = host([ok]);
-	const path = join(h.env.XDG_STATE_HOME, "quest", "github-requests", String(Math.floor(h.clock.now / HOUR) - 1));
-	appendFileSync(path, "..");
-	appendFileSync(path, "status\tGET /repos/kixel-ai/kixel.quest/pulls/:n\n");
-	appendFileSync(path, "...");
-	await quotaPass(h.deps);
-	expect(h.counts.map((p) => p.requests)).toEqual([6]);
+	expect(h.counts.map((p) => p.requests)).toEqual([4]);
+	h.clock.now += QUOTA_AGE + 2 * HOUR;
+	await count("https://api.github.com/user");
+	expect(existsSync(hour)).toBe(false);
+	expect(existsSync(`${hour}.routes`)).toBe(false);
 });
 
 test("the first partial hour reports recorded attempts and leaves an unobserved zero unknown", async () => {
