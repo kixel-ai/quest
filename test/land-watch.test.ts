@@ -327,7 +327,16 @@ function deps(world: World): GitHubDependencies {
 						pull.queued = now;
 						pull.enqueues.push({ createdAt: now, actor: APP });
 					}
-					return Response.json({ data: { [mutation]: { clientMutationId: null } } });
+					const mergeQueueEntry = pull.queued ? { pullRequest: { headRefOid: headOf(world, pull) } } : null;
+					const pullRequest = {
+						headRefOid: headOf(world, pull),
+						merged: false,
+						mergeQueueEntry,
+						autoMergeRequest: pull.armed ? { commitBody: variables.body ?? null } : null,
+					};
+					return Response.json({
+						data: { [mutation]: { clientMutationId: null, mergeQueueEntry, pullRequest } },
+					});
 				}
 				if (query.includes("mergeStateStatus") && !query.includes("pullRequests(states: OPEN")) {
 					const pull = pullOf();

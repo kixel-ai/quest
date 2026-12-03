@@ -10,7 +10,7 @@ import {
 	type ObjectValue,
 	string,
 } from "@kixel-ai/quest-core/github/client";
-import { type Queued, lacksApproval, queueHead } from "@kixel-ai/quest-core/github/merge";
+import { lacksApproval, queueHead } from "@kixel-ai/quest-core/github/merge";
 import { UNREFUSED } from "./hold";
 import { unreviewedHigh } from "@kixel-ai/quest-core/github/review-trust";
 import { type Carried, describe, pullAuthor, readSignals, tookOver } from "@kixel-ai/quest-core/github/signals";
@@ -82,6 +82,8 @@ export interface FixContext {
 	token: (workflows: boolean) => Promise<string>;
 	read: RemoteRead;
 }
+
+type Queued = "enqueued" | "armed";
 
 /** One round of the fixer on one dropped PR, in `watch-job-<name>.json`, from its start until it is collected. */
 interface WatchJob extends Process {
@@ -897,7 +899,7 @@ async function requeue(
 		try {
 			if (queue.kind === "own") await enqueue(github, id, head, queue.method);
 			else
-				await queueHead((query, variables) => github.graphql(query, variables), {
+				await queueHead(github, {
 					id,
 					head,
 					mergeState: string(pull.mergeStateStatus),

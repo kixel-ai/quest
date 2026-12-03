@@ -840,7 +840,7 @@ the PR and usually take a hold:
 quest iterate 128            # add quest:active, printing a hold token
 quest ready 128 <token>      # drop "Waiting" and mark it ready
 quest release 128 <token>    # hand it back
-quest merge 128 --land <sha> # auto-merge bound to that head; takes no label
+quest merge 128 --land <sha> # prints queued, armed, or merged and the head SHA
 ```
 
 `quest ready 128` without a token only marks a draft ready, refusing while any

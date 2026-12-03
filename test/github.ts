@@ -236,6 +236,12 @@ const page = <T>(nodes: T[]) => ({ nodes, pageInfo: { hasNextPage: false, endCur
 /** The repository holding a pull request's head branch, as `owner/name`. */
 const holderOf = (repo: Repo, pull: Pull) => `${pull.contributor ?? repo.owner}/${repo.name}`;
 
+function autoMergeRequest(pull: Pull) {
+	return pull.landing
+		? { enabledAt: pull.autoMerge?.enabledAt ?? updatedAt, commitBody: pull.autoMerge?.commitBody ?? "" }
+		: null;
+}
+
 /** A pull request as `quest land` reads its queue: auto-merge, head, reviews, and checks. */
 function queueTarget(repo: Repo, pull: Pull) {
 	return {
@@ -249,9 +255,7 @@ function queueTarget(repo: Repo, pull: Pull) {
 		maintainerCanModify: !!pull.maintainerCanModify,
 		reviewDecision: pull.review,
 		headRepository: { nameWithOwner: holderOf(repo, pull) },
-		autoMergeRequest: pull.landing
-			? { enabledAt: pull.autoMerge?.enabledAt ?? updatedAt, commitBody: pull.autoMerge?.commitBody ?? "" }
-			: null,
+		autoMergeRequest: autoMergeRequest(pull),
 		commits: {
 			nodes: [
 				{
@@ -638,15 +642,14 @@ export function fakeGitHub(world: World) {
 											state: pull.merged ? "MERGED" : pull.closed ? "CLOSED" : "OPEN",
 											baseRefName: pull.base ?? defaultOf(repo),
 											headRefOid: headOf(repo, pull),
+											merged: !!pull.merged,
 											mergeStateStatus: mergeState(pull),
 											mergeQueueEntry: pull.queued ? { enqueuedAt: updatedAt } : null,
 											labels: { nodes: (pull.labels ?? []).map((name) => ({ name })) },
 											headRepository: pull.headDeleted
 												? null
 												: { nameWithOwner: holderOf(repo, pull) },
-											autoMergeRequest: pull.landing
-												? { enabledAt: pull.autoMerge?.enabledAt ?? updatedAt }
-												: null,
+											autoMergeRequest: autoMergeRequest(pull),
 											reviewThreads: page(
 												(pull.threads ?? []).map((thread) => ({
 													isResolved: !!thread.resolved,
@@ -683,7 +686,8 @@ export function fakeGitHub(world: World) {
 							)
 								return json({ errors: [{ type: "FORBIDDEN" }] });
 							if (pull.closed) return json({ errors: [{ message: "Pull request is closed" }] });
-							if (variables.sha !== headOf(repo, pull))
+							const headRefOid = headOf(repo, pull);
+							if (variables.sha !== headRefOid)
 								return json({ errors: [{ message: "Head sha didn't match expected head" }] });
 							const ready = ["CLEAN", "HAS_HOOKS", "UNSTABLE"].includes(mergeState(pull));
 							if (landing === "enqueuePullRequest") {
@@ -711,7 +715,16 @@ export function fakeGitHub(world: World) {
 								};
 								pull.timeline = [...(pull.timeline ?? []), { id: `AME_${nextEvent()}`, label: null }];
 							}
-							return json({ data: { [landing]: { clientMutationId: null } } });
+							const mergeQueueEntry = pull.queued ? { pullRequest: { headRefOid } } : null;
+							const pullRequest = {
+								headRefOid,
+								merged: !!pull.merged,
+								mergeQueueEntry,
+								autoMergeRequest: autoMergeRequest(pull),
+							};
+							return json({
+								data: { [landing]: { clientMutationId: null, mergeQueueEntry, pullRequest } },
+							});
 						}
 				return json({ errors: [{ type: "NOT_FOUND" }] });
 			}

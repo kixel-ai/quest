@@ -1,6 +1,6 @@
 // The GitHub client: authenticated REST and GraphQL requests with paging, retries, rate limits, and a deadline.
 // No Node APIs, so it runs wherever `fetch` does; the caller supplies the token and clock.
-import type { Repository } from "../core";
+import type { LandingReceipt, Method, Repository } from "../core";
 import { cancelled, currentContexts, latestContexts, type RollupContext, type WorkflowRun } from "./checks";
 
 const API = "https://api.github.com";
@@ -491,6 +491,34 @@ export class GitHub extends GitHubReader {
 		return this.operate(query, variables, this.mutationRepeat(query, variables));
 	}
 
+	/** Submit a pinned landing mutation and report the result it returns or the retry check observes. */
+	async land({ id, head, ...pick }: LandingMutation): Promise<LandingReceipt> {
+		const action = pick.action;
+		const { mutation, query, fields } = LAND_MUTATIONS[action];
+		const body = action === "arm" ? pick.body : undefined;
+		const variables =
+			action === "enqueue" ? { id, sha: head } : { id, sha: head, method: pick.method.toUpperCase(), body };
+		const observe = (pull: ObjectValue) => landingOutcome(pull, head, action, body);
+		let confirmed: LandingReceipt["outcome"] | undefined;
+		const repeat = this.confirmPull(id, fields, (pull) => {
+			confirmed = observe(pull);
+			return confirmed !== undefined;
+		});
+		const data = await this.operate(query, variables, repeat);
+		const result = data[mutation];
+		let outcome = confirmed;
+		if (outcome === undefined && result != null) {
+			const payload = object(result);
+			if (action === "enqueue") {
+				// A queue entry's headCommit is the synthetic merge-group commit.
+				const pull = payload.mergeQueueEntry == null ? null : object(payload.mergeQueueEntry).pullRequest;
+				if (pull != null && object(pull).headRefOid === head) outcome = "queued";
+			} else if (payload.pullRequest != null) outcome = observe(object(payload.pullRequest));
+		}
+		if (outcome === undefined) throw new Error(`GitHub ${mutation} did not confirm landing head ${head}`);
+		return { head, outcome };
+	}
+
 	/**
 	 * Repeat a query; confirm a pull request mutation `PULL_MUTATIONS` knows; never repeat another.
 	 * One pinned to `expectedHeadOid` is confirmed only at that head; at any other, its repeat gets
@@ -504,13 +532,69 @@ export class GitHub extends GitHubReader {
 		if (!effect || typeof id !== "string") return false;
 		const pinned = /\bexpectedHeadOid:\s*\$(\w+)\b/.exec(query);
 		const head = pinned ? variables[pinned[1]] : undefined;
-		const read = `query($id: ID!) { node(id: $id) { ... on PullRequest { headRefOid ${effect.fields} } } }`;
+		return this.confirmPull(
+			id,
+			effect.fields,
+			(pull) => (head === undefined || pull.headRefOid === head) && effect.landed(pull),
+		);
+	}
+
+	private confirmPull(id: string, fields: string, landed: (pull: ObjectValue) => boolean): Repeat {
+		const read = `query($id: ID!) { node(id: $id) { ... on PullRequest { headRefOid ${fields} } } }`;
 		return async () => {
 			const pull = object((await this.graphql(read, { id })).node);
-			const landed = (head === undefined || pull.headRefOid === head) && effect.landed(pull);
-			return landed ? Response.json({ data: {} }) : undefined;
+			return landed(pull) ? Response.json({ data: {} }) : undefined;
 		};
 	}
+}
+
+/** The head and method of a landing mutation, with a custom commit body for a Quest queue signal. */
+type LandingMutation = { id: string; head: string } & (
+	{ action: "enqueue" } | { action: "arm"; method: Method; body?: string } | { action: "merge"; method: Method }
+);
+
+const QUEUE_ENTRY = "mergeQueueEntry { id }";
+const ARMED_FIELDS = `merged ${QUEUE_ENTRY} autoMergeRequest { commitBody }`;
+const LAND_MUTATIONS = {
+	enqueue: {
+		mutation: "enqueuePullRequest",
+		query: `mutation($id: ID!, $sha: GitObjectID!) {
+			enqueuePullRequest(input: { pullRequestId: $id, expectedHeadOid: $sha }) {
+				mergeQueueEntry { pullRequest { headRefOid } }
+			}
+		}`,
+		fields: `merged ${QUEUE_ENTRY}`,
+	},
+	arm: {
+		mutation: "enablePullRequestAutoMerge",
+		query: `mutation($id: ID!, $sha: GitObjectID!, $method: PullRequestMergeMethod!, $body: String) {
+			enablePullRequestAutoMerge(input: { pullRequestId: $id, expectedHeadOid: $sha, mergeMethod: $method, commitBody: $body }) {
+				pullRequest { headRefOid ${ARMED_FIELDS} }
+			}
+		}`,
+		fields: ARMED_FIELDS,
+	},
+	merge: {
+		mutation: "mergePullRequest",
+		query: `mutation($id: ID!, $sha: GitObjectID!, $method: PullRequestMergeMethod!) {
+			mergePullRequest(input: { pullRequestId: $id, expectedHeadOid: $sha, mergeMethod: $method }) {
+				pullRequest { headRefOid merged }
+			}
+		}`,
+		fields: "merged",
+	},
+} as const;
+
+function landingOutcome(pull: ObjectValue, head: string, action: LandingMutation["action"], body: string | undefined) {
+	if (pull.headRefOid !== head) return;
+	if (pull.merged === true) return "merged";
+	if (action !== "merge" && pull.mergeQueueEntry != null) return "queued";
+	if (
+		action === "arm" &&
+		pull.autoMergeRequest != null &&
+		(body === undefined || object(pull.autoMergeRequest).commitBody === body)
+	)
+		return "armed";
 }
 
 /**

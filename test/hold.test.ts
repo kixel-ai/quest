@@ -23,6 +23,7 @@ const PR = { owner: "example", repo: "project", number: 7 };
 const URL_ = "https://github.com/example/project/pull/7";
 const HEAD = "a".repeat(40);
 const BASE = "b".repeat(40);
+const MERGE_GROUP = "d".repeat(40);
 /** The head's merge base with the base. */
 const FORK = "f".repeat(40);
 /** A landing check that finds nothing. */
@@ -77,6 +78,9 @@ class FakePull {
 	/** Mutations and label writes, in order. */
 	readonly writes: string[] = [];
 	beforeAutoMerge?: () => string | undefined;
+	afterAutoMerge?: () => void;
+	dropLandingReply = false;
+	confirmations = 0;
 	/** The error GitHub answers `enqueuePullRequest` with, if any. */
 	beforeEnqueue?: () => { message: string; type?: string } | undefined;
 	reads = 0;
@@ -129,8 +133,19 @@ class FakePull {
 				...(this.allowAutoMerge === null ? {} : { allow_auto_merge: this.allowAutoMerge }),
 				...this.methods,
 			});
-		if (url.pathname === "/graphql")
-			return json(200, this.graphql(String(body.query), body.variables as ObjectValue));
+		if (url.pathname === "/graphql") {
+			const query = String(body.query);
+			const result = this.graphql(query, body.variables as ObjectValue);
+			if (
+				this.dropLandingReply &&
+				result.data &&
+				/^mutation[\s\S]+(?:enablePullRequestAutoMerge|mergePullRequest)\(/.test(query)
+			) {
+				this.dropLandingReply = false;
+				return json(502, {});
+			}
+			return json(200, result);
+		}
 		if (url.pathname === "/repos/example/project/issues/7/labels" && method === "POST") {
 			if (!this.viewerCanLabel) return json(403, { message: "Must have triage access" });
 			for (const name of body.labels as string[]) this.label(name);
@@ -203,6 +218,8 @@ class FakePull {
 			const method = variables.method ?? /mergeMethod: (\w+)/.exec(query)?.[1];
 			const body = variables.body ? ` ${String(variables.body)}` : "";
 			this.writes.push([name, variables.sha, method].filter(Boolean).join(" ") + body);
+			if (variables.sha !== undefined && variables.sha !== this.head)
+				return { errors: [{ message: "Head ref has moved" }] };
 			if (name === "markPullRequestReadyForReview") this.draft = false;
 			if (name === "mergePullRequest") this.state = "MERGED";
 			if (name === "enablePullRequestAutoMerge") {
@@ -211,14 +228,15 @@ class FakePull {
 				// Like GitHub, enabling it again keeps the existing request and its commit body.
 				this.autoMerge ??= { enabledAt: "2026-10-21T12:00:00Z", commitBody: variables.body ?? null };
 				this.event("AutoMergeEnabledEvent");
+				this.afterAutoMerge?.();
 			}
 			if (name === "disablePullRequestAutoMerge") this.autoMerge = null;
 			if (name === "enqueuePullRequest") {
 				const error = this.beforeEnqueue?.();
 				if (error) return { errors: [error] };
-				this.queueEntry = { state: "QUEUED" };
+				this.queueEntry = this.entry();
 			}
-			return { data: { [name]: { clientMutationId: null } } };
+			return { data: { [name]: { pullRequest: this.landing(), mergeQueueEntry: this.queueEntry } } };
 		}
 		if (query.includes("query ReviewTiers"))
 			return {
@@ -266,7 +284,10 @@ class FakePull {
 				},
 			};
 		}
-		if (query.includes("node(id: $id)")) return { data: { node: { autoMergeRequest: this.autoMerge } } };
+		if (query.includes("node(id: $id)")) {
+			if (query.includes("headRefOid merged")) this.confirmations++;
+			return { data: { node: this.landing() } };
+		}
 		if (query.includes("statusCheckRollup"))
 			return {
 				data: {
@@ -306,15 +327,28 @@ class FakePull {
 						mergeStateStatus: this.mergeState,
 						reviewDecision: this.reviewDecision,
 						isMergeQueueEnabled: this.queue,
+						isInMergeQueue: this.queueEntry !== null,
 						autoMergeRequest: this.autoMerge,
 						mergeQueueEntry: this.queueEntry,
-						isInMergeQueue: this.queueEntry !== null,
 						labels: { nodes: this.labels.map((name) => ({ name })) },
 						timelineItems: { nodes: this.events.slice(-100) },
 					},
 				},
 			},
 		};
+	}
+
+	private landing(): ObjectValue {
+		return {
+			headRefOid: this.head,
+			merged: this.state === "MERGED",
+			autoMergeRequest: this.autoMerge,
+			mergeQueueEntry: this.queueEntry,
+		};
+	}
+
+	entry(): ObjectValue {
+		return { headCommit: { oid: MERGE_GROUP }, pullRequest: { headRefOid: this.head } };
 	}
 }
 
@@ -845,8 +879,37 @@ describe("merge --land", () => {
 		const pull = new FakePull();
 		pull.queue = true;
 		pull.mergeState = "BLOCKED";
-		await land(PR, { sha: HEAD, method: "merge", check: clean }, pull.deps());
+		expect(await land(PR, { sha: HEAD, method: "merge", check: clean }, pull.deps())).toEqual({
+			head: HEAD,
+			outcome: "armed",
+		});
 		expect(pull.writes).toEqual([`enablePullRequestAutoMerge ${HEAD} MERGE`]);
+	});
+
+	test.each([false, true])("reports the queue entry created by auto-merge (lost response: %s)", async (lost) => {
+		const pull = new FakePull();
+		pull.queue = true;
+		pull.dropLandingReply = lost;
+		pull.afterAutoMerge = () => {
+			pull.queueEntry = pull.entry();
+			pull.autoMerge = null;
+		};
+		expect(await land(PR, { sha: HEAD, check: clean }, pull.deps())).toEqual({ head: HEAD, outcome: "queued" });
+		expect(pull.writes).toEqual([`enablePullRequestAutoMerge ${HEAD} MERGE`]);
+		expect(pull.confirmations).toBe(lost ? 1 : 0);
+	});
+
+	test("enqueues the head directly when its final snapshot changed from UNKNOWN to CLEAN", async () => {
+		const pull = new FakePull();
+		pull.queue = true;
+		pull.mergeState = "UNKNOWN";
+		const check = async () => {
+			pull.mergeState = "CLEAN";
+			return [];
+		};
+		expect(await land(PR, { sha: HEAD, check }, pull.deps())).toEqual({ head: HEAD, outcome: "queued" });
+		expect(pull.writes).toEqual([`enqueuePullRequest ${HEAD}`]);
+		expect(pull.confirmations).toBe(0);
 	});
 
 	test("enqueues an UNKNOWN head GitHub finds clean when arming auto-merge", async () => {
@@ -869,17 +932,18 @@ describe("merge --land", () => {
 		expect(pull.queueEntry).toBeNull();
 	});
 
-	test("says nothing when GitHub refuses a head already in the queue", async () => {
+	test.each([false, true])("reports an already queued head (queued before final read: %s)", async (already) => {
 		const pull = new FakePull();
 		pull.queue = true;
 		pull.mergeState = "CLEAN";
+		const entry = pull.entry();
+		if (already) pull.queueEntry = entry;
 		pull.beforeEnqueue = () => {
-			pull.queueEntry = { state: "QUEUED" };
+			pull.queueEntry = entry;
 			return { message: "Pull request is already queued" };
 		};
-		const warnings: string[] = [];
-		await land(PR, { sha: HEAD, method: "merge", check: clean }, pull.deps(warnings));
-		expect(warnings).toEqual([]);
+		expect(await land(PR, { sha: HEAD, check: clean }, pull.deps())).toEqual({ head: HEAD, outcome: "queued" });
+		expect(pull.writes).toEqual(already ? [] : [`enqueuePullRequest ${HEAD}`]);
 	});
 
 	test("refuses when the head moved before GitHub refused to enqueue it", async () => {
@@ -922,11 +986,20 @@ describe("merge --land", () => {
 				}),
 			).toBe(0);
 			expect(pull.writes).toEqual([`mergePullRequest ${HEAD} MERGE`]);
-			expect(stdout).toBe("");
+			expect(stdout).toBe(`merged ${HEAD}\n`);
 		} finally {
 			unstubAllEnvs();
 			unstubAllGlobals();
 		}
+	});
+
+	test("reports the merge after GitHub confirms a lost direct merge response", async () => {
+		const pull = new FakePull();
+		pull.mergeState = "CLEAN";
+		pull.dropLandingReply = true;
+		expect(await land(PR, { sha: HEAD, check: clean }, pull.deps())).toEqual({ head: HEAD, outcome: "merged" });
+		expect(pull.writes).toEqual([`mergePullRequest ${HEAD} MERGE`]);
+		expect(pull.confirmations).toBe(1);
 	});
 
 	test.each(["UNKNOWN", "BLOCKED"])("--direct merges at once in %s with auto-merge off", async (state) => {
@@ -1078,7 +1151,10 @@ describe("merge --land", () => {
 		pull.allowAutoMerge = false; // The host-gated path does not use the ungated pre-check.
 		pull.comparison = "diverged";
 		const warnings: string[] = [];
-		await land(PR, { sha: HEAD, method: "merge", check: clean }, pull.deps(warnings));
+		expect(await land(PR, { sha: HEAD, method: "merge", check: clean }, pull.deps(warnings))).toEqual({
+			head: HEAD,
+			outcome: "armed",
+		});
 		expect(pull.writes).toEqual([`enablePullRequestAutoMerge ${HEAD} MERGE Quest-Land-Head: ${HEAD}`]);
 		expect(warnings).toEqual([`${URL_} lands through quest land, which applies its own merge method`]);
 		expect(pull.comparisons).toEqual([]);
