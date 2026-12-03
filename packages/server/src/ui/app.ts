@@ -153,7 +153,9 @@ export function dashboard(db: Connection, verify: (request: Request) => Promise<
 			// same marker in each source table. Refresh status may lag its table swap.
 			const { sql, limit, chart, marker } = query;
 			const read = () => json<unknown[]>(`${sql} LIMIT ${limit + 1}`, "JSONCompact");
-			let before = await refresh();
+			// Only the final read reports refresh failures. The opening read needs the stored markers alone.
+			let before = (await json<{ observed: number | null }>(`SELECT observed FROM (${stamps}) ORDER BY view`))
+				.data;
 			let result;
 			let after;
 			for (;;) {
