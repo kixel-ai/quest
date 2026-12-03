@@ -352,9 +352,19 @@ Baseline from the 2026-11-11 audit, at API list price:
   replacing the DeepSeek one in `quest review`
   (the token waste epic, 2026-11-13).
 
-## Scheduled
+The [model-check baseline](/quest/m1/model-check.md#frozen-xs-and-s-writer-trial)
+records the December 1 readout of the legacy writer draw, including its final
+sample sizes, detectable differences and costs. The draw ended when the advisor
+trial shipped. The two routing decisions remain with the maintainer.
 
-- 2026-12-01 - read out the legacy XS and S writer A/B cohort (separate from the advisor trial's cohort, `advisor-2026-11`) at the count it froze at when the advisor trial began, reporting each arm's count and the difference it can detect rather than rescheduling, since a frozen cohort never reaches the 26 and 115 first-round PRs the rule above waits for
+## Waiting
+
+- Maintainer: Which XS writer should lead the ladder after the temporary Codex override? The frozen trial found 4 first-round findings in 34 Sol medium reviews of Sonnet high work and 5 in 19 of Opus medium work. It could detect a difference of about 0.39 findings per PR, above the 0.25 decision threshold.
+  - Keep Sonnet high (Recommended) - Opus showed no quality gain sufficient to justify switching.
+  - Switch to Opus medium - choose Opus despite the uncertainty and its higher observed finding rate.
+- Maintainer: Which S writer should lead the ladder after the temporary Codex override? Sol medium found 32 findings in 80 first rounds for Opus medium and 58 in 80 for Sonnet high. The estimated difference of 0.325 favors Opus, with a 95% interval of about 0.04 to 0.61.
+  - Keep Opus medium (Recommended) - the observed difference favors Opus, although the interval includes gains below 0.25.
+  - Switch to Sonnet high - accept the observed increase in first-round findings.
 
 ## Related
 

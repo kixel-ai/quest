@@ -250,6 +250,53 @@ checkpoints and outages to count by hand:
   carrying forward the model ids and efforts it found, the routing tallies
   as a baseline, and anything to check first.
 
+### Frozen XS and S writer trial
+
+The legacy draw opened on November 14 and froze when the [advisor trial](https://github.com/kixel-ai/quest/pull/934)
+landed at 03:52:58 UTC on November 27, 2026. The December 1 readout uses the same three repositories as the November 22 readout
+(moq-dev/moq, a private deployment repository, and kixel-ai/quest). Outcomes were read on December 2. Each PR opened
+before the freeze enters once if its writer records agree on the legacy arm, have a null cohort and no advisor, and
+name the assigned model. A missing effort counts under the assigned arm. A conflicting or explicitly different effort
+does not. The temporary all-size Codex dispatch override began December 2 and supplies no observations about the default ladder.
+
+| Size | Assigned writer | PRs | Effort unreported on ≥1 line | Sol medium first-round findings / PRs | Findings per PR | Sample variance |
+|---|---|---:|---:|---:|---:|---:|
+| XS | A · Sonnet high | 44 | 36 | 4 / 34 | 0.118 | 0.107 |
+| XS | B · Opus medium | 20 | 16 | 5 / 19 | 0.263 | 0.316 |
+| S | A · Opus medium | 91 | 77 | 32 / 80 | 0.400 | 0.471 |
+| S | B · Sonnet high | 90 | 66 | 58 / 80 | 0.725 | 1.215 |
+
+Use the primary Sol medium seat's recorded first round, counting zero findings and excluding missing tallies, shadows,
+second seats and other efforts. As in `quest usage`, one PR per branch owns its review tally. Counting all non-shadow
+seats would reverse S's raw ordering (94 findings in 82 PRs for A, 81 in 84 for B). Restricting to Sol 6.1 medium
+still favors Opus at S (20/71 against 29/61). Restricting instead to explicitly confirmed writer efforts leaves only
+5/13 against 7/20 at S, and 2/6 against 2/4 at XS. Interpret these as results for the assigned writers.
+
+| Size | Observed B minus A | Approx. 95% interval | Detectable difference at 80% power |
+|---|---:|---:|---:|
+| XS | +0.146 | −0.130 to +0.421 | 0.394 findings/PR |
+| S | +0.325 | +0.041 to +0.609 | 0.407 findings/PR |
+
+Each difference uses the two arms' per-PR sample variances and first-round counts:
+`SE = sqrt(varA/nA + varB/nB)`. The two-sided normal approximation gives the interval as the observed difference
+± 1.96 SE and the detectable difference as (1.96 + 0.842) SE. Both detectable differences exceed the prespecified
+0.25 findings/PR. XS gives little reason to replace Sonnet high. S favors keeping Opus medium, with uncertainty
+about whether its advantage reaches 0.25. These are recommendations pending the maintainer's decisions.
+
+As a cutoff check, 20 later PRs still carried otherwise eligible null-cohort labels (XS A/B +1/+1, S A/B +17/+1).
+Including them leaves the XS endpoint unchanged. S becomes 42/92 against 58/81, a difference of +0.260
+(95% interval −0.019 to +0.538, detectable difference 0.399). The labels alone cannot establish when those draws occurred.
+
+| Size / arm | Merged / enrolled | Rounds / reviewed | Hand-backs / enrolled | Later culprits / merged | 7-day escapes / judged |
+|---|---:|---:|---:|---:|---:|
+| XS A | 44/44 | 53/40 | 6/44 | 0/44 | 0/44 |
+| XS B | 20/20 | 34/20 | 3/20 | 0/20 | 0/19 |
+| S A | 89/91 | 183/84 | 13/91 | 4/89 | 4/87 |
+| S B | 88/90 | 227/84 | 18/90 | 14/88 | 12/84 |
+
+S B's 14 culprits drew 15 merged fixes. The 7-day denominator includes merged PRs with a full observation window
+and readable attribution. These outcomes are secondary to first-round findings.
+
 ## Required
 
 - [moq-dev adoption](/quest/m0/README.md) - m0 completes first
