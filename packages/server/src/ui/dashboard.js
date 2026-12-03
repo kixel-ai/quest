@@ -93,25 +93,29 @@ function plot(parent, spec, rows) {
 			.sort((a, b) => a.t - b.t);
 		const ink = getComputedStyle(canvas).color;
 		const palette = media.matches ? ["#91d9ad", "#8bbcf3"] : ["#217754", "#385fab"];
+		// uPlot fills from the upper series towards the lower one. Draw the median over both edges.
+		const edges = spec.band ?? [];
+		const keys = [...edges, ...spec.y];
 		chart = new uPlot(
 			{
 				width: canvas.clientWidth,
 				height: 200,
 				tzDate: (timestamp) => uPlot.tzDate(new Date(timestamp * 1000), "Etc/UTC"),
 				axes: [{ stroke: ink }, { stroke: ink }],
+				bands: spec.band ? [{ series: [1, 2], fill: palette[0] + "38" }] : [],
 				series: [
 					{},
-					...spec.y.map((key, i) => ({
+					...keys.map((key, i) => ({
 						label: label(key),
-						stroke: palette[i],
-						width: 2,
+						stroke: i < edges.length ? palette[0] + "88" : palette[i - edges.length],
+						width: i < edges.length ? 1 : 2,
 						points: { show: points.length === 1 },
 					})),
 				],
 			},
 			[
 				points.map((p) => p.t),
-				...spec.y.map((key) => points.map(({ row }) => (row[key] == null ? null : Number(row[key])))),
+				...keys.map((key) => points.map(({ row }) => (row[key] == null ? null : Number(row[key])))),
 			],
 			canvas,
 		);

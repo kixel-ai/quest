@@ -26,7 +26,7 @@ function document(path: keyof typeof pages, params: URLSearchParams) {
 			<head>
 				<meta charset="utf-8" />
 				<meta name="viewport" content="width=device-width, initial-scale=1" />
-				<title>${page.title} Â· Quest</title>
+				<title>${page.title} · Quest</title>
 				<link rel="stylesheet" href="/ui/uplot.css" />
 				<link rel="stylesheet" href="/ui/dashboard.css" />
 				<script defer src="/ui/uplot.js"></script>
@@ -74,7 +74,7 @@ function document(path: keyof typeof pages, params: URLSearchParams) {
 							html`<section data-panel="${id}">
 								<h2>${panels[id].title}</h2>
 								${panels[id].description ? html`<p>${panels[id].description}</p>` : ""}
-								<div class="result" aria-live="polite">Loadingâ€¦</div>
+								<div class="result" aria-live="polite">Loading…</div>
 							</section>`,
 					)}
 				</main>
@@ -120,8 +120,11 @@ export function dashboard(db: Connection, verify: (request: Request) => Promise<
 		const panel = panels[id as keyof typeof panels];
 		const params = new URL(c.req.url).searchParams;
 		let sql: string;
+		let chart;
 		try {
-			sql = panel.sql(filters(params));
+			const selection = filters(params);
+			sql = panel.sql(selection);
+			chart = typeof panel.chart === "function" ? panel.chart(selection) : panel.chart;
 		} catch {
 			return c.text("Invalid dashboard filters.", 400);
 		}
@@ -136,18 +139,23 @@ export function dashboard(db: Connection, verify: (request: Request) => Promise<
 					statistics: { elapsed: number };
 				};
 			};
-			const views = panel.sources.map((source) => `'${source}'`).join(", ");
+			const stamps = panel.sources
+				.map(
+					(source) =>
+						`SELECT '${source}' AS view, toFloat64(maxOrNull(observed_ms)) AS observed FROM ${source} WHERE observed_ms > 0`,
+				)
+				.join(" UNION ALL ");
 			const refresh = async () => {
 				const { data } = await json<{ observed: number | null; failing: number }>(
-					`SELECT toUnixTimestamp(last_success_time) AS observed, exception != '' AS failing
-					FROM system.view_refreshes WHERE database = currentDatabase() AND view IN (${views}) ORDER BY view`,
+					`SELECT observed, exception != '' AS failing FROM (${stamps}) AS stamps
+					INNER JOIN system.view_refreshes USING (view) WHERE database = currentDatabase() ORDER BY view`,
 				);
 				if (data.length !== panel.sources.length)
 					throw new Error(`only ${data.length} of ${panel.sources.join(", ")} are refreshable views`);
 				return data;
 			};
 			// A refresh may swap any one source while the panel is reading. Only use rows bracketed by the
-			// same observation times for every source, even when the oldest observation didn't change.
+			// same marker in each source table. Refresh status may lag its table swap.
 			const read = () => json<unknown[]>(`${sql} LIMIT ${rowLimit + 1}`, "JSONCompact");
 			let before = await refresh();
 			let result = await read();
@@ -165,8 +173,8 @@ export function dashboard(db: Connection, verify: (request: Request) => Promise<
 				rows: data.slice(0, rowLimit),
 				truncated: data.length > rowLimit,
 				sql,
-				chart: panel.chart,
-				observed: Number.isFinite(observed) ? new Date(observed * 1000).toISOString() : null,
+				chart,
+				observed: Number.isFinite(observed) ? new Date(observed).toISOString() : null,
 				failing: after.some((source) => source.failing === 1),
 			});
 		} catch (error) {

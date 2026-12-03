@@ -3,7 +3,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { type Connection, rows, send } from "../src/clickhouse";
 import { routes } from "../src/main";
 import { DATABASE, READONLY_USER, migrate } from "../src/migrate";
-import { aggregates, filters, panels } from "../src/ui/panels";
+import { filters, panels } from "../src/ui/panels";
 import { startClickHouse, type TestServer } from "./clickhouse";
 import { populate, refresh } from "./fixture";
 
@@ -35,8 +35,7 @@ afterAll(async () => {
 });
 
 // The page target rests on each panel reading only its prepared aggregates, never the raw store behind them, which a
-// row count shows whatever else the host runs: a panel may read each of its sources whole once per mention, and the
-// refresh table (one row per aggregate) once per mention.
+// row count shows whatever else the host runs: a panel may read each of its sources whole once per mention.
 test("every populated panel reads only its own aggregates", async () => {
 	const held = new Map(
 		(
@@ -54,9 +53,7 @@ test("every populated panel reads only its own aggregates", async () => {
 		const { data, statistics } = (await response.json()) as { data: unknown[]; statistics: { rows_read: number } };
 		expect(data.length, id).toBeGreaterThan(0);
 		const mentions = (name: string) => sql.split(new RegExp(`\\b${name.replace(".", "\\.")}\\b`)).length - 1;
-		const limit =
-			panel.sources.reduce((sum, source) => sum + mentions(source) * held.get(source)!, 0) +
-			mentions("system.view_refreshes") * aggregates.length;
+		const limit = panel.sources.reduce((sum, source) => sum + mentions(source) * held.get(source)!, 0);
 		expect(statistics.rows_read, id).toBeLessThanOrEqual(limit);
 	}
 });

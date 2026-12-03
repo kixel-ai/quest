@@ -28,13 +28,13 @@ export function filters(params: URLSearchParams) {
 		return value ? ` AND ${column} = unhex('${Buffer.from(value).toString("hex")}')` : "";
 	};
 	return {
+		days,
 		dimension,
 		window: `days = ${days}`,
 		// Daily count charts list every day of the window their source observed, so a quiet day reads as zero rather than
 		// a gap; a source that never refreshed observed no days.
 		fill: (source: string) => {
-			const observed = `(SELECT last_success_time FROM system.view_refreshes
-				WHERE database = currentDatabase() AND view = '${source}')`;
+			const observed = `(SELECT fromUnixTimestamp64Milli(maxOrNull(observed_ms), 'UTC') FROM ${source} WHERE observed_ms > 0)`;
 			return `ORDER BY day WITH FILL FROM ifNull(toDate(${observed} - INTERVAL ${days} DAY, 'UTC'), toDate(0))
 				TO ifNull(toDate(${observed}, 'UTC') + 1, toDate(0))`;
 		},
@@ -45,10 +45,16 @@ export function filters(params: URLSearchParams) {
 }
 
 type Filters = ReturnType<typeof filters>;
+interface Chart {
+	x: string;
+	y: string[];
+	group?: string[];
+	band?: [string, string];
+}
 interface Panel {
 	title: string;
 	description?: string;
-	chart?: { x: string; y: string[]; group?: string[] };
+	chart?: Chart | ((filters: Filters) => Chart);
 	/** The aggregates it reads. */
 	sources: string[];
 	sql: (filters: Filters) => string;
@@ -65,15 +71,15 @@ export const panels: Record<(typeof pages)[keyof typeof pages]["panels"][number]
 			FROM (SELECT sum(merged) AS merged_prs FROM ui_merges WHERE ${window}${repo}) AS m,
 				(SELECT sum(spend) AS spend_usd, sum(incomplete_count) AS incomplete_sessions FROM ui_spend WHERE ${window}${repo}) AS s,
 				(SELECT count() AS escaped_bugs FROM ui_bugs WHERE ${window}${repo}) AS b,
-				(SELECT sum(waiting) AS prs_waiting FROM ui_open_prs WHERE 1${repo}) AS p,
-				(SELECT sum(waits) AS quests_waiting FROM ui_quests WHERE state != 'parked'${repo}) AS q`,
+				(SELECT sum(waiting) AS prs_waiting FROM ui_open_prs WHERE observed_ms = 0${repo}) AS p,
+				(SELECT sum(waits) AS quests_waiting FROM ui_quests WHERE observed_ms = 0 AND state != 'parked'${repo}) AS q`,
 	},
 	milestones: {
 		title: "Milestone progress",
 		description: "Net progress from the open quest count seven days ago. A missing baseline has no percentage.",
 		sources: ["ui_milestones"],
 		sql: ({ repo, milestone }) => `SELECT repository, milestone, open_quests, ready, claimed, blocked, waiting,
-			quests_7d_ago, burned_7d, progress_pct FROM ui_milestones WHERE 1${repo}${milestone} ORDER BY repository, milestone`,
+			quests_7d_ago, burned_7d, progress_pct FROM ui_milestones WHERE observed_ms = 0${repo}${milestone} ORDER BY repository, milestone`,
 	},
 	burndown: {
 		title: "Milestone burndown",
@@ -106,7 +112,7 @@ export const panels: Record<(typeof pages)[keyof typeof pages]["panels"][number]
 		sql: ({
 			repo,
 		}) => `SELECT repository, title, dateDiff('second', opened_at, now64(3)) / 86400 AS age_days, waiting,
-			review_outcome, pr_url FROM ui_open_prs WHERE 1${repo} ORDER BY age_days DESC, repository, number`,
+			review_outcome, pr_url FROM ui_open_prs WHERE observed_ms = 0${repo} ORDER BY age_days DESC, repository, number`,
 	},
 	spend: {
 		title: "Daily spend",
@@ -138,7 +144,7 @@ export const panels: Record<(typeof pages)[keyof typeof pages]["panels"][number]
 		sources: ["ui_models"],
 		sql: () => `SELECT size, role, model, effort, sessions, spend_usd, reviewed_pulls, rounds_per_pull,
 			first_round_findings_per_pull, merged_7d, escaped_7d, escape_pct
-			FROM ui_models ORDER BY spend_usd DESC, size, role, model, effort`,
+			FROM ui_models WHERE observed_ms = 0 ORDER BY spend_usd DESC, size, role, model, effort`,
 	},
 	reviewers: {
 		title: "Reviewer returns by seat",
@@ -152,14 +158,14 @@ export const panels: Record<(typeof pages)[keyof typeof pages]["panels"][number]
 			100 * sum(refuted) / nullIf(sum(settled), 0) AS refuted_pct,
 			if(sum(unknown_sessions) > 0, NULL, sum(cost)) AS spend_usd, spend_usd / prs AS per_pr_usd,
 			spend_usd / nullIf(fixed_findings, 0) AS per_fix_usd
-			FROM ui_reviewers WHERE 1${repo} GROUP BY size, harness, model, effort, seat
+			FROM ui_reviewers WHERE observed_ms = 0${repo} GROUP BY size, harness, model, effort, seat
 			ORDER BY size, harness, model, effort, seat`,
 	},
 	questCost: {
 		title: "Lifetime cost per quest",
 		sources: ["ui_quest_cost"],
 		sql: ({ repo }) => `SELECT repository, quest, spend_usd, fix_usd, total_usd FROM ui_quest_cost
-			WHERE 1${repo} ORDER BY total_usd DESC, repository, quest`,
+			WHERE observed_ms = 0${repo} ORDER BY total_usd DESC, repository, quest`,
 	},
 	prCost: {
 		title: "Lifetime cost per PR",
@@ -167,7 +173,7 @@ export const panels: Record<(typeof pages)[keyof typeof pages]["panels"][number]
 		sql: ({
 			repo,
 		}) => `SELECT repository, number, title, quest, spend_usd, fix_usd, total_usd, pr_url FROM ui_pr_cost
-			WHERE 1${repo} ORDER BY total_usd DESC, repository, number`,
+			WHERE observed_ms = 0${repo} ORDER BY total_usd DESC, repository, number`,
 	},
 	escapes: {
 		title: "Escaped bugs",
@@ -238,10 +244,16 @@ export const panels: Record<(typeof pages)[keyof typeof pages]["panels"][number]
 	benchmarks: {
 		title: "Benchmark changes",
 		description:
-			"Change from the previous sample on the same branch and measure. Rising latency and falling throughput indicate regressions.",
-		chart: { x: "at", y: ["value"], group: ["repository", "branch", "benchmark", "measure", "unit"] },
+			"One- and seven-day windows show each run and its change from the previous sample. The 30-day window shows the daily median and the range from minimum to maximum.",
+		chart: ({ days }) => ({
+			x: "at",
+			y: [days === "30" ? "median" : "value"],
+			group: ["repository", "branch", "benchmark", "measure", "unit"],
+			band: days === "30" ? ["maximum", "minimum"] : undefined,
+		}),
 		sources: ["ui_benchmarks"],
-		sql: ({ window, repo }) => `SELECT repository, branch, benchmark, measure, unit, at, value, change_pct
+		sql: ({ days, window, repo }) => `SELECT repository, branch, benchmark, measure, unit, at,
+			${days === "30" ? "value AS median, minimum, maximum" : "value, change_pct"}
 			FROM ui_benchmarks WHERE ${window}${repo}
 			ORDER BY at DESC, repository, branch, benchmark, measure, unit, run_id, attempt`,
 	},

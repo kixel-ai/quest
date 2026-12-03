@@ -39,6 +39,7 @@ async function data(id: string, query = "") {
 	expect(response.status, id).toBe(200);
 	const body = (await response.json()) as {
 		columns: string[];
+		chart?: { y: string[]; band?: string[] };
 		rows: unknown[][];
 		truncated: boolean;
 		sql: string;
@@ -127,6 +128,8 @@ test("every page, panel and asset verifies the Access application before serving
 		expect(response.status).toBe(200);
 		expect(response.headers.get("cache-control")).toContain("no-store");
 		const html = await response.text();
+		expect(html).toContain(`<title>${page.title.replaceAll("&", "&amp;")} · Quest</title>`);
+		expect(html).toContain(">Loading…</div>");
 		for (const id of page.panels) expect(html).toContain(`data-panel="${id}"`);
 	}
 	for (const file of ["dashboard.js", "dashboard.css", "uplot.js", "uplot.css"]) {
@@ -436,6 +439,33 @@ test("landing, escape, claim, waiting, spend and tier rules", async () => {
 	]);
 });
 
+test("the monthly benchmark range covers every run, including days beyond the per-run row limit", async () => {
+	const repository = "example/month";
+	const today = new Date().toISOString().slice(0, 10);
+	await exec(
+		db,
+		`INSERT INTO benchmarks (repository, branch, commit, run_id, attempt, at, benchmark, measure, unit, value)
+		SELECT '${repository}', 'main', leftPad(toString(number), 40, '0'), number, 1,
+			toDateTime64('${today} 00:00:00', 3, 'UTC') - toIntervalDay(intDiv(number, 400)) + toIntervalMillisecond(number % 400),
+			toString(number % 10), 'latency', 'ms', intDiv(number % 400, 10)
+		FROM numbers(11200)`,
+	);
+	await refresh(db);
+	const filter = "?repo=example%2Fmonth&days=";
+	const daily = await data("benchmarks", filter + "30");
+	expect(daily.truncated).toBe(false);
+	expect(daily.rows).toHaveLength(28 * 10);
+	expect(daily.chart).toMatchObject({ y: ["median"], band: ["maximum", "minimum"] });
+	for (const row of daily.rows) expect(row).toMatchObject({ minimum: 0, median: 19.5, maximum: 39 });
+	for (const days of [1, 7]) {
+		const runs = await data("benchmarks", filter + days);
+		expect(runs.chart?.y).toEqual(["value"]);
+		expect(runs.chart?.band).toBeUndefined();
+		expect(runs.rows.filter((row) => String(row.at).startsWith(today))).toHaveLength(400);
+		expect(runs.rows[0]).toHaveProperty("change_pct");
+	}
+});
+
 test("30-day operations panels roll up hourly samples within each UTC day", async () => {
 	const host = "daily-test";
 	const midnight = Date.parse(new Date(Date.now() - DAY).toISOString().slice(0, 10) + "T00:00:00Z");
@@ -497,17 +527,21 @@ test("a refresh of any pulse source during the read discards the intervening row
 	const upstream = Bun.serve({
 		hostname: "127.0.0.1",
 		port: 0,
-		fetch(request) {
+		async fetch(request) {
 			if (new URL(request.url).searchParams.get("default_format") === "JSONCompact")
 				return Response.json({
 					meta: [{ name: "merged_prs" }],
 					data: [[++rowReads]],
 					statistics: { elapsed: 0 },
 				});
-			// The oldest source stays at 100 while another refreshes during the first data query.
+			// View metadata still advertises the old time after the swap. Only the stored marker has advanced.
+			const sql = await request.text();
+			const readsMarkers = panels.pulse.sources.every((source) =>
+				sql.includes(`FROM ${source} WHERE observed_ms > 0`),
+			);
 			return Response.json({
 				data: panels.pulse.sources.map((_, i) => ({
-					observed: i === 1 && rowReads > 0 ? 200 : 100,
+					observed: readsMarkers && i === 1 && rowReads > 0 ? 200 : 100,
 					failing: 0,
 				})),
 			});
@@ -517,7 +551,7 @@ test("a refresh of any pulse source during the read discards the intervening row
 		const app = dashboard({ url: upstream.url.href, user: "reader", password: "" }, async () => true);
 		const response = await app.request("/api/ui/pulse");
 		expect(response.status).toBe(200);
-		expect(await response.json()).toMatchObject({ rows: [[2]], observed: new Date(100_000).toISOString() });
+		expect(await response.json()).toMatchObject({ rows: [[2]], observed: new Date(100).toISOString() });
 	} finally {
 		await upstream.stop(true);
 	}
