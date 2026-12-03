@@ -12,7 +12,7 @@ import {
 	symlinkSync,
 	writeFileSync,
 } from "node:fs";
-import { delimiter, dirname, join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { expect, test } from "bun:test";
@@ -1223,22 +1223,17 @@ test.if(posix)("a cached pass with a terminal JUnit failure is a miss", async ()
 });
 
 test.if(process.platform === "win32")(
-	"a Windows run gates its tasks through its own entry, with no quest.exe on PATH",
+	"a Windows run gates its tasks through its own entry, not a quest.exe on PATH",
 	() => {
 		const dir = repository({ "quest.toml": task("lint-app", "echo done") });
 		const state = tempDir();
 		const entry = fileURLToPath(new URL("gate-entry.ts", import.meta.url));
-		const path = (process.env.PATH ?? "")
-			.split(delimiter)
-			.filter((each) => !existsSync(join(each, "quest.exe")))
-			.join(delimiter);
 		const result = spawnSync(
 			process.execPath,
 			["--no-env-file", entry, "run", "--tier", "pr", "--all", "--no-cache", "--root", dir],
 			{
 				env: {
 					...process.env,
-					PATH: path,
 					XDG_CONFIG_HOME: state,
 					XDG_STATE_HOME: state,
 					QUEST_GATE_ADMITTED: undefined,
