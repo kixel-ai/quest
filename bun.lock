@@ -60,7 +60,6 @@
         "@kixel-ai/quest-core": "workspace:*",
         "hono": "^4.13.18",
         "jose": "6.2.19",
-        "saxes": "6.0.0",
         "uplot": "1.6.32",
       },
     },

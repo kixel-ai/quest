@@ -1,4 +1,6 @@
-// Every panel reads the refreshed `ui_*` aggregates (migrations/0011_dashboard.sql) with the same SELECT it offers the
+import { UNATTRIBUTED } from "../task-cache";
+
+// Every panel reads the refreshed `ui_*` aggregates with the same SELECT it offers the
 // reader for drill-down with quest query, and reports the oldest observation time among its sources.
 export const pages = {
 	"/": { title: "Overview", panels: ["pulse", "milestones", "burndown", "quests", "claims", "pulls"] },
@@ -9,19 +11,34 @@ export const pages = {
 	"/quality": { title: "Bugs & follow-ups", panels: ["escapes", "culprits", "finders", "rework", "bugs"] },
 	"/ops": {
 		title: "CI, queue & hosts",
-		panels: ["queue", "drops", "benchmarks", "flakes", "hosts", "caches", "quota"],
+		panels: [
+			"queue",
+			"drops",
+			"benchmarks",
+			"flakes",
+			"hosts",
+			"caches",
+			"quota",
+			"taskCacheRepos",
+			"taskCacheTasks",
+		],
 	},
 } as const;
+
+/** The remote cache lookup filters, with the default first. */
+export const cacheLookupScopes = ["authenticated", "all"] as const;
 
 /** Validated URL filters. Only the selected panel's query uses its applicable filters. */
 export function filters(params: URLSearchParams) {
 	const days = params.get("days") ?? "7";
 	const dimension = params.get("dimension") ?? "repository";
+	const lookups = params.get("lookups") ?? cacheLookupScopes[0];
 	if (
 		!["1", "7", "30"].includes(days) ||
 		!["repository", "role", "harness", "model", "effort", "host"].includes(dimension)
 	)
 		throw new Error("Invalid reporting window or spend dimension");
+	if (lookups !== "authenticated" && lookups !== "all") throw new Error("Invalid remote cache lookup filter");
 	// Hex literals keep arbitrary repository and quest names literal in both ClickHouse and the shell command.
 	const equals = (key: string, column: string) => {
 		const value = params.get(key);
@@ -31,6 +48,7 @@ export function filters(params: URLSearchParams) {
 		days,
 		dimension,
 		window: `days = ${days}`,
+		taskCacheScope: lookups === "authenticated" ? " AND authenticated" : "",
 		// Daily count charts list every day of the window their source observed, so a quiet day reads as zero rather than
 		// a gap; a source that never refreshed observed no days.
 		fill: (source: string) => {
@@ -257,15 +275,15 @@ export const panels: Record<(typeof pages)[keyof typeof pages]["panels"][number]
 		chart: (days) => ({
 			x: "at",
 			y: [days === "30" ? "median" : "value"],
-			group: ["repository", "branch", "benchmark", "measure", "unit"],
+			group: ["repository", "branch", "job", "benchmark", "measure", "unit"],
 			band: days === "30" ? ["maximum", "minimum"] : undefined,
 		}),
 		sources: ["ui_benchmarks"],
-		sql: ({ days, window, repo }, includeRunKey) => `SELECT repository, branch, benchmark, measure, unit, at,
+		sql: ({ days, window, repo }, includeRunKey) => `SELECT repository, branch, job, benchmark, measure, unit, at,
 			${includeRunKey ? "run_id, attempt," : ""}
 			${days === "30" ? "value AS median, minimum, maximum" : "value, change_pct"}
 			FROM ui_benchmarks WHERE ${window}${repo}
-			ORDER BY at DESC, repository, branch, benchmark, measure, unit, run_id, attempt`,
+			ORDER BY at DESC, repository, branch, job, benchmark, measure, unit, run_id, attempt`,
 	},
 	flakes: {
 		title: "JUnit flake rates",
@@ -301,6 +319,31 @@ export const panels: Record<(typeof pages)[keyof typeof pages]["panels"][number]
 		sources: ["ui_quota"],
 		sql: ({ window }) => `SELECT hour, host, person, resource, remaining_pct FROM ui_quota
 			WHERE ${window} ORDER BY hour DESC, host, person, resource`,
+	},
+	taskCacheRepos: {
+		title: "Remote task cache by repository",
+		description:
+			"Counts each unit in a completed lookup. The all-lookups view groups unrecognized anonymous repository and task pairs under Unattributed. Estimated wall seconds saved come from the runs that produced the hits. The reporting window starts at the top of the hour.",
+		sources: ["ui_task_cache"],
+		sql: ({ window, repo, taskCacheScope }) => `SELECT repository, sum(c.lookups) AS lookups, sum(c.hits) AS hits,
+			100 * hits / lookups AS hit_pct, sum(c.saved_seconds) AS estimated_wall_seconds_saved
+			FROM ui_task_cache AS c WHERE ${window}${repo}${taskCacheScope} GROUP BY repository
+			ORDER BY lookups DESC, repository`,
+	},
+	taskCacheTasks: {
+		title: "Remote task cache by task",
+		description:
+			"Flags tasks seen in at least 20 requests with a per-unit hit rate below 10% among the selected lookups. Estimated wall seconds saved come from the producing runs.",
+		sources: ["ui_task_cache"],
+		sql: ({
+			window,
+			repo,
+			taskCacheScope,
+		}) => `SELECT repository, task, sum(c.lookups) AS lookups, sum(c.hits) AS hits,
+			100 * hits / lookups AS hit_pct, sum(c.saved_seconds) AS estimated_wall_seconds_saved,
+			if(repository != '${UNATTRIBUTED}' AND sum(c.requests) >= 20 AND hit_pct < 10, 'Low hit rate', '') AS status
+			FROM ui_task_cache AS c WHERE ${window}${repo}${taskCacheScope} GROUP BY repository, task
+			ORDER BY status DESC, lookups DESC, repository, task`,
 	},
 };
 
