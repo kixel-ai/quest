@@ -1751,8 +1751,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				". A spawn starts a quest, and an iterate continues a PR whichever model wrote it, on the first entry " +
 				"that can run, as quest unblocked --json lists them." +
 				armsText +
-				" An iterate on a PR whose first Implementer line names an arm tries the model and effort that " +
-				"line records first; --arm with --cohort prints that arm's entry for the effort such a " +
+				" An iterate on a PR whose first Implementer line names a running arm runs the model and effort that " +
+				"line records instead; --arm with --cohort prints that arm's entry for the effort such a " +
 				"line leaves out, using the cohort's enrollment size when it enrolls only one size, " +
 				"and refuses a cohort that has ended. Prints harness, model, and effort per line, tab-separated; " +
 				"--json prints an array of {harness, model, effort} objects.",

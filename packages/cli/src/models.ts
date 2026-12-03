@@ -49,9 +49,8 @@ const fable = (effort: string): Model => ({ harness: "claude", model: "claude-fa
 const grok = (effort: string): Asked => ({ harness: "grok", model: "grok-4.7", effort });
 
 /**
- * Each size's writers, ranked: Claude, then Sol. A spawn starts the quest on the first that can run, falling to the
- * next only when its CLI is missing or logged out, since the model that writes a PR runs all its iterates; a writer
- * at its usage limit is waited out. A quarter of quests skip the first writer ({@link questWriters}). XS runs Sonnet
+ * Each size's writers, ranked: Claude, then Sol. A spawn or iterate runs the first that can run, falling to the next
+ * when its CLI is missing or logged out or it reaches its usage limit; only a writer A/B arm waits its limit out. A quarter of quests skip the first writer ({@link questWriters}). XS runs Sonnet
  * rather than the cheaper Haiku, whose surcharge past 100k input tokens leads users to cap its compaction window
  * there, barely above an agent's fixed load of prompt, context, and skill. No size runs Opus at low, which misses too
  * much. XL runs Opus at xhigh rather than Fable, which costs several times as much and draws on a limit a

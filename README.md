@@ -2084,8 +2084,8 @@ Code writes, and Codex's Sol stands behind it:
 list, or the next size's while a `Maintainer:` item under its `## Waiting`,
 other than an action, leaves a decision open, since settling it is part of the work; an XL stays
 XL. `/quest-run` starts a quest on the first entry that can run, and falls
-to the next only when its CLI is missing or logged out; a writer at its usage
-limit is waited out, since the model that starts a PR writes all of it.
+to the next when its CLI is missing or logged out or it reaches its usage
+limit, even after it pushed work; only a writer A/B arm waits out its limit.
 
 A quarter of quests skip their size's first writer, to give Sol samples
 against Claude: a quest explores when the first byte of
@@ -2105,8 +2105,7 @@ Opus high in arm A and medium in arm B. Outside the cohort, `arm` and
 `cohort` are `null`.
 
 A `/quest-iterate` runs on its size's first entry that can run, whichever
-model wrote the PR, and a writer at its usage limit hands the PR to the next
-entry rather than waiting. The coordinator dispatching it sizes the work left
+model wrote the PR, skipping a writer at its usage limit rather than waiting. The coordinator dispatching it sizes the work left
 on the PR, not the quest's original size, so a merge-and-record iterate on an
 L quest runs at XS, and `quest models` prints the entries to try:
 
@@ -2116,8 +2115,10 @@ claude	claude-sonnet-5-5	high
 codex	gpt-6.2-sol	xhigh
 ```
 
-An iterate on a PR whose first `Implementer:` line names an arm tries the
-model and effort that line records first, even after the PR is resized;
+An iterate on a PR whose first `Implementer:` line names a running arm
+runs the model and effort that line records instead, waiting out its usage
+limit since the cohort's readout drops PRs another model touched, even after
+the PR is resized;
 `--arm` with `--cohort` prints that arm's entry while its cohort runs, using
 the enrollment size for a cohort that enrolls only one size. It refuses an
 ended cohort.
