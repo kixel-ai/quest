@@ -2,20 +2,19 @@
 
 ## Goal
 
-Agents can wait for work and read PR state across hosts without draining the installation reserve or exhausting the maintainer’s personal REST allowance.
+Routine Quest reads and waits leave enough GitHub quota for reviews, merges, and other writes across hosts.
 
 ## Plan
 
-The incident report counted about 6,400 Quest requests on the personal token in an hour. `github-requests.ts` counts transport attempts by host and hour, while the legacy Worker’s `spend.ts` already distinguishes installation request classes. Attribute requests on both paths, including retries and long-running subcommands. Keep diagnostic dimensions bounded to known commands and operations. Compare charged calls, conditional responses, refusals and explicit personal-token use under the same multi-caller workload before and after repairing the measured cause.
+The incident counted roughly 6,400 Quest transport attempts on the personal token across hosts during the exhausted hour. `github-requests.ts` counts attempts, including requests that may receive an uncharged 304. Use command and operation totals to identify the costly read path, then compare with charged reads. Start with the direct CLI and long-lived waits, reviews, and merge commands. Use existing Worker spend counters while `/forge` is live.
 
-Preserve fresh evidence for decisions that authorize a merge or review. Verify a busy PR, concurrent waits and a missed webhook before changing shared-answer freshness. Give a refusal an actionable cause without directing every waiting agent onto the personal token. The planned Worker retirement removes `/forge`, so check which repair still applies to direct reads after cutover.
+Fix the measured high-volume path that survives cutover. The [payload-only webhook](https://github.com/kixel-ai/quest/pull/1259) moved state ingestion off expensive index refreshes, and Worker retirement removes `/forge`. Keep authorization reads fresh. Compare the same multi-caller workload before and after and keep the results tied to charged requests.
 
 ## Waiting
 
-- Maintainer: Several hosts exhausted a shared personal GitHub quota while the installation reserved capacity. How should Quest address the read load through the planned removal of `/forge`? ([issue 1300](https://github.com/kixel-ai/quest/issues/1300))
-  - Attribute reads and fix the dominant caller (Recommended) - command and operation counts can distinguish long waits, review, merge, and Worker traffic before choosing a remedy that survives cutover.
-  - Tune the legacy proxy first - caching may relieve the installation but leaves the measured personal-token traffic unexplained.
-  - Drop the import - saves work on retiring code but leaves daily read failures with no owner.
+- Maintainer: Quest’s counters recorded roughly 6,400 personal-token requests across hosts in the exhausted hour. Which work should own the remaining read pressure after `/forge` retires? ([issue 1300](https://github.com/kixel-ai/quest/issues/1300))
+  - Plan (Recommended) - Attribute charged reads and fix the dominant surviving caller. Removing Worker polling cannot explain thousands of direct CLI attempts.
+  - Close - The counter measures attempts, and retention of a quota quest risks duplicating the payload-only cutover if a repeat shows that the pressure is gone.
 
 ## Closes
 

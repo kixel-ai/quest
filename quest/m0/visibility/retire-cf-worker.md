@@ -14,6 +14,7 @@ Decided 2026-12-01 in the [visibility epic](/quest/m0/visibility/README.md): ✅
 - Delete `packages/server`'s forwarding of verified GitHub webhook deliveries to the Worker's `/github/webhook`, added by [webhooks.md](/quest/m0/visibility/webhooks.md) to keep the Worker's indexes current until now.
 - Remove dead client code in `packages/cli` and `packages/core`: legacy `login.json` Worker posting, `KixelQuestForge` (`/forge` proxy), `quest login`/`logout` OAuth device flow, and `transcripts.ts` upload path (leaving `QUEST_INGEST_URL`/`QUEST_INGEST_TOKEN`/`QUEST_QUERY_TOKEN` and `config.json` `decisions` opt-in as the sole path).
 - Replace the repository eligibility check the ingest sender still takes from `GET /forge` before deleting it: decided 2026-12-02 in [kixel-ai/quest#1258](https://github.com/kixel-ai/quest/pull/1258#issuecomment-7350404232), ✅ automatic session records and review posts keep the Worker's `/forge` repository check through cutover, so ingest hosts still need `quest login` for them (rejected: treating a configured `QUEST_INGEST_TOKEN` as approval for every Quest repository on that host). The ingest server authenticates a host but lists no repositories.
+- Apply the replacement repository eligibility rule at review ingest. A host token authorizes the sender. Verify that revocation between preflight and upload refuses the affected repository before insertion, including retries and outcome references. Preserve existing fork and local-only behavior.
 - Update root `README.md`, `AGENTS.md`, `RISK.md`, `justfile`, `quest.toml`, and `.github/workflows/` to reflect `packages/cache` (stateless CF Worker) and `packages/server` (self-hosted ClickHouse visibility app).
 - Decommission the legacy `kixel-quest` Cloudflare Worker catch-all route on `kixel.quest/*` once the Cloudflare Tunnel route is verified live, leaving `packages/cache` serving `nix.kixel.quest/*`, `kixel.quest/mbx/*`, and `kixel.quest/tasks/*` so downstream workflows and CLI task-cache callers keep working unbroken.
 
@@ -21,12 +22,10 @@ Tests: `just check` and `just test` pass with zero references to D1, Durable Obj
 
 ## Waiting
 
-- Maintainer: At Worker retirement, where should repository eligibility for a review upload be enforced? ([issue 1285](https://github.com/kixel-ai/quest/issues/1285))
-  - Also enforce it at ingest (Recommended) - the receiver can reject an upload after revocation even if a host cached an earlier check.
-  - Use only the replacement CLI check - less receiver work but leaves a race and relies on every sending host.
-- Maintainer: In the legacy inbox, sending a note on an action removes the wait. How should this be handled before the inbox is retired? ([issue 1232](https://github.com/kixel-ai/quest/issues/1232))
-  - Close with Worker retirement (Recommended) - the approved cutover deletes the only affected UI and avoids a change to its decision format.
-  - Fix the live inbox now - keep note-only actions pending until explicitly completed, at the cost of maintaining and testing a short-lived path.
+- Maintainer: An existing writer-owned review can upload after losing App coverage. Should the Worker retirement quest cover that revocation at ingest? ([issue 1285](https://github.com/kixel-ai/quest/issues/1285))
+  - Plan (Recommended) - Use the replacement repository check to reject revoked reviews at the receiver, including retries and outcome references, without another `/forge` round trip.
+  - Close - App removal during one trusted-host review is uncommon, and receiver enforcement adds authority and rollout work beyond replacing CLI preflight.
+
 - Host configuration: `https://kixel.quest` serves from the self-hosted NixOS Cloudflare Tunnel behind Cloudflare Access (with Access Bypass on `/webhooks/github`, `/ingest/*`, `/api/query`, `/mbx/*`, and `/tasks/*`), `packages/cache` serves `nix.kixel.quest/*`, `kixel.quest/mbx/*`, and `kixel.quest/tasks/*` in production, and all hosts use the new static bearer tokens.
 
 ## Required
@@ -38,4 +37,4 @@ Tests: `just check` and `just test` pass with zero references to D1, Durable Obj
 
 ## Closes
 
-- [#1232](https://github.com/kixel-ai/quest/issues/1232)
+- [#1285](https://github.com/kixel-ai/quest/issues/1285)
