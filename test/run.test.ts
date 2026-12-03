@@ -109,10 +109,14 @@ async function runIn(
 	options: Partial<RunOptions> = {},
 	env: NodeJS.ProcessEnv = {},
 	entry?: string[],
+	/** Where the run makes its scratch directories, as `TMPDIR` names it, for the run alone. */
+	scratch?: string,
 ): Promise<{ code: number; stdout: string; stderr: string; log: string[] }> {
 	const { bin, log } = stubs();
 	let stdout = "";
 	let stderr = "";
+	const saved = process.env.TMPDIR;
+	if (scratch !== undefined) process.env.TMPDIR = scratch;
 	const code = await run(
 		{
 			root: dir,
@@ -135,7 +139,10 @@ async function runIn(
 			now: () => 0,
 			entry,
 		},
-	);
+	).finally(() => {
+		if (saved === undefined) delete process.env.TMPDIR;
+		else process.env.TMPDIR = saved;
+	});
 	const logged = existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : [];
 	return { code, stdout, stderr, log: logged };
 }
@@ -1209,7 +1216,8 @@ test.if(posix)("an opted-in run attributes its task through its own gate even wi
 	write(state, { "quest/config.json": '{"telemetry":{"hostMetrics":true}}' });
 	const old = tempDir();
 	writeFileSync(join(old, "quest"), "#!/bin/sh\nexit 99\n", { mode: 0o755 });
-	const entry = fileURLToPath(new URL("../packages/cli/src/bin.ts", import.meta.url));
+	// Its gate admits against an idle host, so a busy one cannot hold the task until the suite times out.
+	const entry = fileURLToPath(new URL("gate-entry.ts", import.meta.url));
 	const result = spawnSync(
 		process.execPath,
 		["--no-env-file", entry, "run", "--tier", "pr", "--all", "--no-cache", "--root", dir],
@@ -1228,6 +1236,8 @@ test.if(posix)("an opted-in run attributes its task through its own gate even wi
 		},
 	);
 	expect(result.status, result.stderr).toBe(0);
+	// The task's gate admitted it through the entry's ledger, not the host's.
+	expect(readdirSync(join(state, "ledger"))).not.toEqual([]);
 	expect(readFileSync(join(state, "record.jsonl"), "utf8").trim().split("\n")).toHaveLength(1);
 	const logs = join(state, "quest", "host-runs");
 	const records = readdirSync(logs).flatMap((file) => readFileSync(join(logs, file), "utf8").trim().split("\n"));
@@ -1510,3 +1520,44 @@ test.if(posix)("an opted-in task run through nix develop prints Nix's log as tex
 		nix: { substituters: { "cache.nixos.org": { paths: 1, downloadBytes: 100 } }, builds: 0 },
 	});
 });
+
+for (const [name, command, code] of [
+	["passing", "echo ran", 0],
+	["failing", "echo broke >&2; exit 3", 1],
+] as const) {
+	test.if(posix)(`a ${name} task keeps its result when the metrics scratch directory cannot be made`, async () => {
+		const dir = repository({
+			"flake.nix": "{}",
+			"quest.toml": `[tasks.test]\ntier = "pr"\nrun = "${command}"\n`,
+		});
+		const { entry, env } = optedIn();
+		const result = await runIn(dir, { all: true }, env, entry, join(tempDir(), "missing"));
+		expect(result.code, result.stderr).toBe(code);
+		expect(result.stderr).toContain(code === 0 ? "quest: test passed" : "quest: test failed");
+	});
+
+	test.if(posix && process.getuid?.() !== 0)(
+		`a ${name} task keeps its result when the metrics scratch directory cannot be removed`,
+		async () => {
+			const dir = repository({
+				"flake.nix": "{}",
+				"quest.toml": `[tasks.test]\ntier = "pr"\nrun = "${command}"\n`,
+			});
+			const { entry, env } = optedIn();
+			// The gate locks the scratch directory it was given, so removing it fails after the task ends.
+			const gate = readFileSync(entry[0]!, "utf8").replace(
+				"; shift 2; fi",
+				'; chmod 555 "$(dirname "$2")"; shift 2; fi',
+			);
+			writeFileSync(entry[0]!, gate);
+			const tmp = tempDir();
+			try {
+				const result = await runIn(dir, { all: true }, env, entry, tmp);
+				expect(result.code, result.stderr).toBe(code);
+				expect(result.stderr).toContain(code === 0 ? "quest: test passed" : "quest: test failed");
+			} finally {
+				for (const each of readdirSync(tmp)) chmodSync(join(tmp, each), 0o755);
+			}
+		},
+	);
+}
