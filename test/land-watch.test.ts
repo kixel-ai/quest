@@ -129,8 +129,10 @@ interface World {
 	onActivity?: (pull: Pull) => void;
 	/** GitHub's refusal of an enqueue of `pull`, if it refuses one. */
 	refuseEnqueue?: (pull: Pull) => string | undefined;
+	dropEnqueueReply?: boolean;
 	/** Called on each read of a PR's queue state, as a change GitHub makes while the watcher reads it. */
 	onPull?: (pull: Pull) => void;
+	onLandingState?: (pull: Pull) => void;
 	/** The `quest review` statuses set on each commit, oldest first; GitHub's listing keeps only each commit's newest. */
 	reviews?: Record<string, Record<string, unknown>[]>;
 }
@@ -326,6 +328,10 @@ function deps(world: World): GitHubDependencies {
 					else {
 						pull.queued = now;
 						pull.enqueues.push({ createdAt: now, actor: APP });
+						if (world.dropEnqueueReply) {
+							world.dropEnqueueReply = false;
+							return Response.json({}, { status: 502 });
+						}
 					}
 					const mergeQueueEntry = pull.queued ? { pullRequest: { headRefOid: headOf(world, pull) } } : null;
 					const pullRequest = {
@@ -372,8 +378,13 @@ function deps(world: World): GitHubDependencies {
 					}));
 					return Response.json({ data: { node: { timelineItems: { nodes } } } });
 				}
-				if (query.includes("query LandingState")) {
+				if (query.includes("query LandingState") || query.includes("headRefOid merged mergeQueueEntry")) {
 					const pull = pullOf();
+					if (query.includes("query LandingState")) world.onLandingState?.(pull);
+					if (world.unreadable?.(pull)) {
+						world.unreadable = undefined;
+						return Response.json({ errors: [{ type: "INTERNAL", message: "unavailable" }] });
+					}
 					return Response.json({
 						data: {
 							node: {
@@ -1490,8 +1501,9 @@ describe.skipIf(process.platform === "win32")("the watcher's land fixer", () => 
 		]);
 
 		github.now = Date.parse(at(10));
-		// GitHub takes the head back, then fails the read that follows: the round may be in the queue, so it is
+		// GitHub takes the head back but loses its response and fails the confirmation read: the round may be queued, so it is
 		// retried rather than handed back, and finds its own enqueue.
+		github.dropEnqueueReply = true;
 		github.unreadable = (pull) => pull.queued !== undefined;
 		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([]);
 		// A session takes it now: the head GitHub already took back stays queued.
@@ -2316,7 +2328,7 @@ git commit -qm 'disable render_timeout'`;
 						head,
 						quest: "quest/m0/flaky/render-timeout.md",
 						number: 9,
-						done: held ? "held" : "enqueued",
+						done: held ? "held" : "queued",
 					},
 				},
 			]);
@@ -2455,6 +2467,55 @@ git commit -qm 'disable render_timeout'`;
 		expect(history(state, 10)!.rounds).toMatchObject([{ outcome: "flaky" }]);
 		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([]);
 	});
+
+	test.each(["stale request", "already merged"])(
+		"collects a fixer round after landing reports %s",
+		async (outcome) => {
+			const { repo, state, fix, context } = setup();
+			const old = repo.pull(5, { "feature.txt": "new\n" });
+			const pull: Pull = {
+				number: 5,
+				head: old,
+				enqueues: [{ createdAt: at(1), actor: "maintainer" }],
+				removals: [
+					{ id: "R5", createdAt: at(4), reason: "failed_checks", actor: "github-merge-queue", before: old },
+				],
+			};
+			const github: World = {
+				...world([pull], [failedRun(5, at(3), repo.main())]),
+				origin: repo.origin,
+				now: Date.parse(at(5)),
+				onLandingState: (pull) => {
+					if (outcome === "already merged") pull.state = "MERGED";
+					else {
+						// GitHub left the old request armed even after the fixer published a new head.
+						pull.armed = at(2);
+						pull.pushes = [
+							{ sha: old, at: at(1) },
+							{ sha: headOf(github, pull), at: at(5) },
+						];
+					}
+				},
+			};
+			fix.round(5, fixScript("fixed.txt"));
+			expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([
+				"removed 5 failed_checks fix",
+				"fixing 5",
+			]);
+			await exited(state);
+			github.now = Date.parse(at(6));
+			const result = await watchPass(REPOSITORY, { state }, deps(github), context);
+			expect(github.mutations).toEqual([]);
+			if (outcome === "stale request") {
+				expect(result).toContain("handback 5");
+				expect(github.comments[5].at(-1)!.body).toContain("disarm auto-merge and land it again");
+				expect(history(state, 5)!.rounds).toMatchObject([{ outcome: "handback" }]);
+			} else {
+				expect(result).toContain("dropped 5 closed");
+				expect(github.comments[5].some((comment) => comment.body.includes("armed auto-merge"))).toBe(false);
+			}
+		},
+	);
 
 	test("a round whose handback GitHub keeps refusing is set aside, and frees its fixer slot", async () => {
 		const { repo, state, fix, context } = setup(1);

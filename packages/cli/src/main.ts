@@ -1086,6 +1086,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			"Land a PR's reviewed head: enable auto-merge bound to the full head SHA --land names, or merge at " +
 				"once when nothing is left to wait for. It takes no label: the auto-merge or merge-queue entry it " +
 				"creates is the queue signal. Prints 'queued', 'armed', or 'merged' followed by the full head SHA. " +
+				"Disarm an existing auto-merge request and try again if its head differs or cannot be verified, or if the Quest queue requires a missing pin. " +
 				"A Quest-managed queue is signaled by arming auto-merge. It refuses while a session holds the PR, so release your own hold " +
 				"first, once the head has moved, and while the latest run of any check on the head failed, required " +
 				"or not, naming each; a pending or absent check does not block. While the base requires an approval the PR " +
