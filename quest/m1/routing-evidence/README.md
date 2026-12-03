@@ -354,17 +354,24 @@ Baseline from the 2026-11-11 audit, at API list price:
 
 The [model-check baseline](/quest/m1/model-check.md#frozen-xs-and-s-writer-trial)
 records the December 1 readout of the legacy writer draw, including its final
-sample sizes, detectable differences and costs. The draw ended when the advisor
-trial shipped. The two routing decisions remain with the maintainer.
+sample sizes, detectable differences and costs. Enrollment froze when the
+advisor trial shipped on November 27. The maintainer closed the legacy writer
+A/B on December 3 with these default ladder decisions:
 
-## Waiting
+- Decided 2026-12-03 (maintainer, /quest-run): ✅ XS keeps Sonnet high as lead
+  writer (rejected: Opus medium). Sol medium found 4 findings in 34 first rounds
+  for Sonnet and 5 in 19 for Opus. The difference was below the trial's detectable
+  difference of 0.394 findings per PR, and the cost intervals overlapped.
+  [Maintainer decision](https://github.com/kixel-ai/quest/pull/1287#issuecomment-7363840290)
+- Decided 2026-12-03 (maintainer, /quest-run): ✅ S keeps Opus medium as lead
+  writer (rejected: Sonnet high). Opus had fewer first-round findings (32 vs 58
+  in 80 rounds each), fewer 7-day escapes (4/87 vs 12/84), and a lower mean
+  cost including fixes ($4.59 vs $11.88 per priced merge).
+  [Maintainer decision](https://github.com/kixel-ai/quest/pull/1287#issuecomment-7363840290)
 
-- Maintainer: Which XS writer should lead the ladder after the temporary Codex override? The frozen trial found 4 first-round findings in 34 Sol medium reviews of Sonnet high work and 5 in 19 of Opus medium work. It could detect a difference of about 0.39 findings per PR, above the 0.25 decision threshold.
-  - Keep Sonnet high (Recommended) - Sonnet had fewer findings and a lower median cost ($0.33 vs $0.58). The small trial leaves the quality difference uncertain.
-  - Switch to Opus medium - prioritize its lower observed mean cost ($1.22 vs $2.63 per priced merge). The cost intervals overlap.
-- Maintainer: Which S writer should lead the ladder after the temporary Codex override? Sol medium found 32 findings in 80 first rounds for Opus medium and 58 in 80 for Sonnet high. The estimated difference of 0.325 favors Opus, with a 95% interval of about 0.04 to 0.61.
-  - Keep Opus medium (Recommended) - fewer findings, fewer 7-day escapes (4/87 vs 12/84) and lower mean cost including fixes ($4.59 vs $11.88 per priced merge). The quality interval includes gains below 0.25.
-  - Switch to Sonnet high - prioritize its lower median cost ($0.84 vs $1.91) despite the extra findings and higher mean.
+The remaining reviewer work compares the frozen shadow pairs and Pullfrog's
+findings per dollar as described above. The separate
+[M writer effort readout](/quest/m1/m-writer-effort-readout.md) owns its cohort.
 
 ## Related
 

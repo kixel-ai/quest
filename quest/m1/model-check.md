@@ -281,9 +281,10 @@ though the gap ranged from 0.04 to 0.85. Restricting instead to explicitly confi
 
 Each difference uses the two arms' per-PR sample variances and first-round counts:
 `SE = sqrt(varA/nA + varB/nB)`. The two-sided normal approximation gives the interval as the observed difference
-± 1.96 SE and the detectable difference as (1.96 + 0.842) SE, treating PRs as independent. Both estimates exceed the prespecified
+± 1.96 SE and the detectable difference as (1.96 + 0.842) SE, treating PRs as independent. Both detectable differences exceed the prespecified
 0.25 findings/PR. XS gives little reason to replace Sonnet high. S favors keeping Opus medium, with uncertainty
-about whether its advantage reaches 0.25. These are recommendations pending the maintainer's decisions.
+about whether its advantage reaches 0.25. On December 3 the maintainer closed the legacy trial and kept
+Sonnet high as the XS lead writer and Opus medium as the S lead writer. [Decision](https://github.com/kixel-ai/quest/pull/1287#issuecomment-7363840290)
 
 As a cutoff check, 20 later PRs still carried otherwise eligible null-cohort labels. Counting by label alone gives
 45/21 enrolled at XS and 108/91 at S (A/B).
