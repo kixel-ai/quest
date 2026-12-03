@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import { AGY_LIMIT, EXHAUSTED, GROK_LIMIT, LIMIT, agyReset, codexReset } from "../packages/cli/src/limit";
+import { AGY_LIMIT, EXHAUSTED, LIMIT, agyReset, codexReset } from "../packages/cli/src/limit";
 
 test("usage limits and spent balances match, and other limits do not", () => {
 	for (const message of [
@@ -70,20 +70,4 @@ test("Antigravity's quota reads from its API error: the reset's timestamp, else 
 	expect(agyReset("Status: RESOURCE_EXHAUSTED, Details: [map[retryDelay:42s]]", now)).toBe(now.getTime() + 42_000);
 	expect(agyReset(quota("quotaResetTimeStamp:soon"), now)).toBeNull();
 	expect(agyReset(quota(""), now)).toBeNull();
-});
-
-test("Grok Build's spent plan matches LIMIT or GROK_LIMIT, as its 1.0.92 release words it", () => {
-	const spent = (message: string) => LIMIT.test(message) || GROK_LIMIT.test(message);
-	for (const message of [
-		"You hit your weekly limit.",
-		"You hit your free usage limit.",
-		"You've hit the credit limit for your plan.",
-		"You've hit the rate limit for your plan. Upgrade your account or try again later.",
-		"usage limit reached",
-		"usage balance exhausted",
-		"out of credits or over your spending limit. Add credits and retry.",
-	])
-		expect(spent(message), message).toBe(true);
-	expect(spent("The model hit its output limit.")).toBe(false);
-	expect(spent("Not signed in. Run `grok login` to authenticate.")).toBe(false);
 });

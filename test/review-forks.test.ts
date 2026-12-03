@@ -461,8 +461,7 @@ fakes("the PR's Models record sizes the review and names its latest writer", asy
 	const pull: FakePull = { number: 7, body: body("- Size: L", fable) };
 	onGitHub(s.repo, [pull]);
 	try {
-		// Flags override the record: XS low is level XXS, whose every model reviews at medium, Grok first where this
-		// host can confine it. Each run below reviews at a higher level, since a branch's level never lowers.
+		// Flags override the record: XS low is level XXS, whose every model reviews at medium. Each run below reviews at a higher level, since a branch's level never lowers.
 		const flagged = await quest("--root", s.repo, "review", "--size", "XS", "--exclude-model", "x");
 		expect(flagged.stderr).toBe(OVERRIDDEN);
 		expect(flagged.stdout).toMatch(/^size XS --size\n[\s\S]*\nreviewer \S+ \S+ medium\n/);

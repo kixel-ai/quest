@@ -60,7 +60,7 @@ test("review levels move the size by risk, and their ladders fill seats left to 
 	// Each level's seats, then the models that fill them in order.
 	const named = (models: readonly Asked[]) => models.map((e) => `${e.harness} ${e.model} ${e.effort}`);
 	expect(LEVELS.map((level) => [level, REVIEWS[level].seats, named(REVIEWS[level].models)])).toEqual([
-		["XXS", 1, ["grok grok-4.7 medium", "codex gpt-6.2-sol medium", "claude claude-opus-5-5 medium"]],
+		["XXS", 1, ["codex gpt-6.2-sol medium", "claude claude-opus-5-5 medium"]],
 		["XS", 1, ["codex gpt-6.2-sol high", "claude claude-opus-5-5 medium"]],
 		["S", 1, ["codex gpt-6.2-sol xhigh", "claude claude-opus-5-5 high"]],
 		["M", 2, ["codex gpt-6.2-sol xhigh", "claude claude-opus-5-5 medium", "agy gemini-4-neon medium"]],
@@ -108,11 +108,6 @@ test("review levels move the size by risk, and their ladders fill seats left to 
 	expect(seated("M", false, without("codex"))).toEqual(["claude-opus-5-5", "gemini-4-neon"]);
 	expect(seated("M", false, without("codex", "agy"))).toEqual(["claude-opus-5-5"]);
 	expect(seated("S", false, without("codex"))).toEqual(["claude-opus-5-5"]);
-	// Grok leads XXS alone, falling through to Sol, then Opus.
-	expect(LEVELS.filter((level) => REVIEWS[level].models.some((e) => e.harness === "grok"))).toEqual(["XXS"]);
-	expect(seated("XXS", false, () => true)).toEqual(["grok-4.7"]);
-	expect(seated("XXS", false, without("grok"))).toEqual(["gpt-6.2-sol"]);
-	expect(seated("XXS", false, without("grok", "codex"))).toEqual(["claude-opus-5-5"]);
 	// The fallbacks are a plain priority order: with Opus at its limit, XL's next model, Sol, takes its seat.
 	const but = (model: string) => (e: Asked) => e.model !== model;
 	expect(seated("XL", false, but("claude-opus-5-5"))).toEqual(["gpt-6.2-astra", "gemini-4-neon", "gpt-6.2-sol"]);
@@ -120,9 +115,6 @@ test("review levels move the size by risk, and their ladders fill seats left to 
 	// An explored PR moves the first model last, so it runs only in place of one that cannot.
 	expect(seated("S", true, () => true)).toEqual(["claude-opus-5-5"]);
 	expect(seated("S", true, but("claude-opus-5-5"))).toEqual(["gpt-6.2-sol"]);
-	// An explored XXS PR starts on Sol, and seats Grok only once Sol and Opus both cannot run.
-	expect(seated("XXS", true, () => true)).toEqual(["gpt-6.2-sol"]);
-	expect(seated("XXS", true, without("codex", "claude"))).toEqual(["grok-4.7"]);
 	expect(seated("M", true, without("agy"))).toEqual(["claude-opus-5-5", "gpt-6.2-sol"]);
 	expect(seated("XL", true, () => true)).toEqual(["claude-opus-5-5", "gemini-4-neon", "gpt-6.2-sol"]);
 	expect(seated("XXL", true, without("agy"))).toEqual(["claude-fable-5-2", "gpt-6.2-sol", "claude-opus-5-5"]);
@@ -143,7 +135,7 @@ test("review levels move the size by risk, and their ladders fill seats left to 
 		const { harness, model, effort } = pickReviewer(level, {}, wrote).picked;
 		return `${harness} ${model} ${effort}`;
 	};
-	expect(at("XXS", none)).toBe("grok grok-4.7 medium");
+	expect(at("XXS", none)).toBe("codex gpt-6.2-sol medium");
 	expect(at("XS", none)).toBe("codex gpt-6.2-sol high");
 	expect(at("S", none)).toBe("codex gpt-6.2-sol xhigh");
 	expect(at("L", none)).toBe("codex gpt-6.2-sol xhigh");
@@ -207,8 +199,8 @@ test("review levels move the size by risk, and their ladders fill seats left to 
 	expect(() => pickReviewer("S", { model: "claude-opus-5-5" }, opusExcluded)).toThrow("claude-opus-5-5 is avoided");
 	// --model and --effort override the picked entry.
 	expect(pickReviewer("XXS", { effort: "high" }, none).picked).toEqual({
-		harness: "grok",
-		model: "grok-4.7",
+		harness: "codex",
+		model: "gpt-6.2-sol",
 		effort: "high",
 	});
 

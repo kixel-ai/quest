@@ -101,8 +101,8 @@ the installed executable or Node script. Base instructions are passed to Claude
 Code in a file, including instructions with percent signs or multiple lines.
 
 Quest passes over Codex on Windows until it can verify the read-only, offline
-sandbox with user configuration disabled. Grok's sandbox supports Linux and
-macOS, and Antigravity requires case-sensitive paths. A review reports an
+sandbox with user configuration disabled. Antigravity requires case-sensitive
+paths. A review reports an
 outage if the remaining models cannot fill its required seats. The merge
 queue's land daemon still runs on Linux or macOS.
 

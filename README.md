@@ -2168,7 +2168,7 @@ left to right from its models that can run, the same for every repository:
 
 | Level | `(size, risk)` | Seats | Models | Fallbacks, in order |
 |---|---|---|---|---|
-| `XXS` | `XS low` | 1 | Grok Build `grok-4.7` medium | Codex `gpt-6.2-sol` medium, then Claude Code `claude-opus-5-5` medium |
+| `XXS` | `XS low` | 1 | Codex `gpt-6.2-sol` medium | Claude Code `claude-opus-5-5` medium |
 | `XS` | `XS medium`, `S low` | 1 | Codex `gpt-6.2-sol` high | Claude Code `claude-opus-5-5` medium |
 | `S` | `XS high`, `S medium`, `M low` | 1 | Codex `gpt-6.2-sol` xhigh | Claude Code `claude-opus-5-5` high |
 | `M` | `S high`, `M medium`, `L low` | 2 | Codex `gpt-6.2-sol` xhigh + Claude Code `claude-opus-5-5` medium | agy `gemini-4-neon` medium |
@@ -2176,8 +2176,7 @@ left to right from its models that can run, the same for every repository:
 | `XL` | `L high`, `XL medium` | 3 | Codex `gpt-6.2-astra` high + Claude Code `claude-opus-5-5` high + agy `gemini-4-neon` medium | Codex `gpt-6.2-sol` xhigh, then Claude Code `claude-fable-5-2` medium |
 | `XXL` | `XL high` | 3 | Codex `gpt-6.2-astra` xhigh + Claude Code `claude-fable-5-2` high + agy `gemini-4-neon` high | Codex `gpt-6.2-sol` xhigh, then Claude Code `claude-opus-5-5` xhigh |
 
-Grok runs only on `XXS`, at Sol's effort, since the maintainer's Grok plan
-holds a small allowance. Neon and Fable run at the same effort and Codex one step above them, so Fable
+Neon and Fable run at the same effort and Codex one step above them, so Fable
 medium matches Astra high. A level fills its seats left to right from the
 models that can run, a plain priority order with a vendor's second model last:
 at `XL`, with Claude at its usage limit, Sol fills Opus's seat. A quarter of
@@ -2213,11 +2212,7 @@ installed, logged out, or has its login rejected, or sent to a gateway with no
 credential, passes over every model of that CLI, and a model at its usage limit
 passes over only itself. `agy` also cannot run when it is older than 1.5.18,
 whose read rules miss a path given as a `file://` URI, or on a host where it
-cannot be confined, as on macOS's default case-insensitive volume, and `grok`
-cannot run on such a volume either, nor on a host whose kernel cannot apply its
-sandbox, such as Linux without Landlock, nor where its deny rules cannot name
-every path beside its directory, such as a `/tmp` too crowded for one command
-line, nor when a turn reports its sandbox unapplied. The run
+cannot be confined, as on macOS's default case-insensitive volume. The run
 prints a `skipped` line for each reviewer it passed over, such as
 `skipped codex gpt-6.2-sol high usage limit, resets 2026-11-18T03:00:00Z`.
 
@@ -2615,23 +2610,6 @@ with; its first turn reviews and later turns resume the conversation. Its
 sessions go to the record sender with the tokens `agy` reported, priced at the
 API list rates `quest advise` uses.
 
-Grok reviews through the Grok Build CLI, `grok`, the same way, with no shell:
-each session's turns run headless in a private directory named for the session,
-since `grok` resumes a session only from the directory it started in, holding
-the head's export and the diffs; a later round under another agent directory,
-as with a different `XDG_RUNTIME_DIR`, starts a new session that still settles
-the open findings. Its `strict` sandbox keeps its reads to that directory,
-system paths, and `grok`'s own directory, `--tools` keeps only its file-reading
-tool, `dontAsk` refuses any other tool it finds, and deny rules refuse
-commands, edits, web requests, MCP calls, and every read outside the
-directory, `grok`'s own login and sessions included, written as an absolute
-path, from `~`, or through `..`. It runs on your own stored `grok` login, never
-an `XAI_API_KEY`, with no `GROK_*` variable but `GROK_HOME`, none of the
-head's configuration, and none of your Claude Code or Cursor configuration,
-which `grok` otherwise reads; your own `~/.grok` hooks and rules still load.
-Its sessions' tokens, from `--output-format json`, are priced at xAI's list
-rate.
-
 `--override <tier> --reason <text>` records the maintainer's tier for the
 branch in place of the reviewed one, posted as the run's tier and reason beside
 the classifier's own tier. It holds across heads until
@@ -3019,7 +2997,7 @@ counted as one. A round that recorded on no PR is sent on a PR its branch heads 
 on a stranger fork's of the same name.
 
 `quest advise` queues each session it starts the same way, with the role advising, answered or not. `token-max` reads no
-`agy` or `grok` transcript, so such a session's queue entry carries the tokens its turns reported, and the sender prices them at the
+`agy` transcript, so such a session's queue entry carries the tokens its turns reported, and the sender prices them at the
 model's API list rate, marking the cost incomplete where quest knows none; it keeps such a session, which has no
 transcript to prune, until a PR opens on its branch.
 
