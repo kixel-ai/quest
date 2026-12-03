@@ -5,7 +5,7 @@
 
 import { DATABASE, READONLY_USER, migrate } from "../src/migrate";
 import { routes } from "../src/main";
-import { pages } from "../src/ui/panels";
+import { chartFor, pages } from "../src/ui/panels";
 import { startClickHouse } from "./clickhouse";
 import { populate, refresh } from "./fixture";
 
@@ -49,13 +49,16 @@ try {
 			await Promise.all(
 				page.panels.map(async (id) => {
 					const url = `/api/ui/${id}`;
-					const response = await get(url);
+					const [response, catalog] = await Promise.all([
+						get(url),
+						chartFor(id, "7")?.group
+							? get(url + "?read=catalog").then(async (r) => (await r.json()) as { rows: unknown[][] })
+							: null,
+					]);
 					const timing = Number(response.headers.get("Server-Timing")?.split("dur=")[1]);
 					if (run >= 0) clickhouseMs.set(id, [...(clickhouseMs.get(id) ?? []), timing]);
-					const panel = (await response.json()) as { chart?: { group?: string[] }; rows: unknown[][] };
-					if (!panel.chart?.group || !panel.rows.length) return;
-					const catalog = (await (await get(url + "?read=catalog")).json()) as { rows: unknown[][] };
-					if (!catalog.rows.length) return;
+					const panel = (await response.json()) as { rows: unknown[][] };
+					if (!panel.rows.length || !catalog?.rows.length) return;
 					const params = new URLSearchParams({ read: "points", series: JSON.stringify(catalog.rows[0]) });
 					for (;;) {
 						const page = (await (await get(url + "?" + params)).json()) as { next: string | null };

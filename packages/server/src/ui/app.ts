@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import { html } from "hono/html";
 
 import { type Connection, send } from "../clickhouse";
-import { pages, panelRead, panels } from "./panels";
+import { chartFor, pages, panelRead, panels } from "./panels";
 
 const assets = new Map([
 	["/ui/dashboard.css", Bun.file(new URL("dashboard.css", import.meta.url))],
@@ -69,7 +69,10 @@ function document(path: keyof typeof pages, params: URLSearchParams) {
 					<noscript>Enable JavaScript to load dashboard data.</noscript>
 					${page.panels.map(
 						(id) =>
-							html`<section data-panel="${id}">
+							html`<section
+								data-panel="${id}"
+								${chartFor(id, params.get("days") ?? "7")?.group ? html`data-catalog` : ""}
+							>
 								<h2>${panels[id].title}</h2>
 								${panels[id].description ? html`<p>${panels[id].description}</p>` : ""}
 								<div class="result" aria-live="polite">Loading…</div>

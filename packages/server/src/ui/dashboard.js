@@ -138,7 +138,14 @@ function records({ columns, rows }) {
 	return rows.map((row) => Object.fromEntries(columns.map((column, i) => [column, row[i]])));
 }
 
-function groupedChart(parent, spec, url, tableObserved) {
+function chartPage(url, params, cursor, signal) {
+	const endpoint = new URL(url);
+	for (const [key, value] of Object.entries(params)) endpoint.searchParams.set(key, value);
+	if (cursor) endpoint.searchParams.set("cursor", cursor);
+	return read(endpoint, signal);
+}
+
+function groupedChart(parent, spec, url, tableObserved, initial) {
 	const form = element("form");
 	const search = element("input");
 	search.type = "search";
@@ -175,18 +182,12 @@ function groupedChart(parent, spec, url, tableObserved) {
 			status.replaceChildren(error.message, " ", retry);
 		});
 	}
-	const fetchPage = (params, cursor, signal) => {
-		const endpoint = new URL(url);
-		for (const [key, value] of Object.entries(params)) endpoint.searchParams.set(key, value);
-		if (cursor) endpoint.searchParams.set("cursor", cursor);
-		return read(endpoint, signal);
-	};
 	async function points(signal) {
 		const params = { read: "points", series: select.value };
 		const rows = [];
 		let page;
 		do {
-			page = await fetchPage(params, page?.next, signal);
+			page = await chartPage(url, params, page?.next, signal);
 			signal.throwIfAborted();
 			rows.push(...records(page));
 		} while (page.next);
@@ -195,7 +196,14 @@ function groupedChart(parent, spec, url, tableObserved) {
 		if (rows.length) dispose = plot(view, spec, rows);
 	}
 	async function catalog(signal, index) {
-		const page = await fetchPage({ read: "catalog", search: term }, pages[index], signal);
+		const pending = initial;
+		initial = null;
+		let page;
+		if (pending) {
+			const [result] = await pending;
+			if (result.status === "rejected") throw result.reason;
+			page = result.value;
+		} else page = await chartPage(url, { read: "catalog", search: term }, pages[index], signal);
 		signal.throwIfAborted();
 		current = index;
 		more = page.next;
@@ -237,6 +245,10 @@ async function load(section) {
 	}
 	result.textContent = "Loading…";
 	try {
+		// Series discovery uses only the window's filters, so it can start alongside the bounded table.
+		const catalog = section.hasAttribute("data-catalog")
+			? Promise.allSettled([chartPage(url, { read: "catalog" }, null)])
+			: null;
 		const panel = await read(url);
 		const { rows, truncated, sql, chart, observed, failing } = panel;
 		result.replaceChildren(freshness(observed, failing));
@@ -259,7 +271,7 @@ async function load(section) {
 			}
 			result.append(stats);
 		} else {
-			if (chart?.group) groupedChart(result, chart, url, observed);
+			if (chart?.group) groupedChart(result, chart, url, observed, catalog);
 			else if (chart) plot(result, chart, records(panel));
 			const page = element("div");
 			result.append(page);

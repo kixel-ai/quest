@@ -58,7 +58,7 @@ interface Chart {
 interface Panel {
 	title: string;
 	description?: string;
-	chart?: Chart | ((filters: Filters) => Chart);
+	chart?: Chart | ((days: string) => Chart);
 	/** The aggregates it reads. */
 	sources: string[];
 	sql: (filters: Filters, includeRunKey?: boolean) => string;
@@ -249,7 +249,7 @@ export const panels: Record<(typeof pages)[keyof typeof pages]["panels"][number]
 		title: "Benchmark changes",
 		description:
 			"One- and seven-day windows show each run and its change from the previous sample. The 30-day window shows the daily median and the range from minimum to maximum.",
-		chart: ({ days }) => ({
+		chart: (days) => ({
 			x: "at",
 			y: [days === "30" ? "median" : "value"],
 			group: ["repository", "branch", "benchmark", "measure", "unit"],
@@ -302,6 +302,12 @@ export const panels: Record<(typeof pages)[keyof typeof pages]["panels"][number]
 /** Every aggregate a panel reads. */
 export const aggregates = [...new Set(Object.values(panels).flatMap((panel) => panel.sources))];
 
+/** The chart for a panel's reporting window, shared by the HTML page and data route. */
+export function chartFor(id: keyof typeof panels, days: string) {
+	const chart = panels[id].chart;
+	return typeof chart === "function" ? chart(days) : chart;
+}
+
 interface Read {
 	sql: string;
 	limit: number;
@@ -315,7 +321,7 @@ interface Read {
 export function panelRead(id: keyof typeof panels, params: URLSearchParams): Read {
 	const panel = panels[id];
 	const selection = filters(params);
-	const chart = typeof panel.chart === "function" ? panel.chart(selection) : panel.chart;
+	const chart = chartFor(id, selection.days);
 	const mode = params.get("read") ?? "table";
 	const runs = mode === "points" && id === "benchmarks" && selection.days !== "30";
 	const source = panel.sql(selection, runs);
