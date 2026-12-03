@@ -9,7 +9,7 @@ Every week, group recurring agent mistakes in the quest repositories by the beha
 **Maintainer decisions.**
 
 - November 9: run weekly, using the forge and typed messages from `quest messages`. Keep verification guidance and the audit. Measure decision prompts before proposing any change.
-- November 11 and December 1: route a runtime escape to the owner of the gate that could exercise it. File recurring classes as issues for import.
+- November 11 and December 1: route a runtime escape to the owner of the gate that could exercise it. File recurring classes as issues for import. [Routing evidence archive](https://github.com/kixel-ai/quest/blob/00ccce59737cbe982152be3e9d2916aebf9520eb/quest/m1/routing-evidence/README.md#L12-L16)
 - November 22: the choice to gate a workload stays with the agent under the workspace rule. Keep measurement separate from policy.
 - November 23: preserve the fix's attribution line as the escape record. Drop eval cases and baselines for replaying reviews. [Decision](https://github.com/kixel-ai/quest/pull/850#issuecomment-7118749036)
 

@@ -375,11 +375,14 @@ used in the [cost and quality chart](https://github.com/kixel-ai/quest/pull/1354
 | XL | 6.1 | xhigh / high | 1 | 3 / 2 | $1.791 / $1.064 |
 
 **Recommendation.** Keep the shadow retired. The older Sol 6.1 comparison
-supports keeping high over medium at M. The S and M step-up samples could
-miss effects of 0.25 findings/PR. L favors xhigh in the point estimate, but
-its interval includes zero and its sample can only detect about 0.42
-findings/PR. XL has one pair and XXL has none. These pairs offer no basis to
-retune the maintainer's newer Sol, Opus, and Astra ladder under
+found 0.272 more first-round findings per PR at M with high effort than with
+medium. Whether the additional findings justified the spend remains unmeasured
+on those pairs. XS has at most four pairs with different counts, so its normal
+interval is unreliable. The S and M step-up samples could miss effects of
+0.25 findings/PR. At L the point estimate favors xhigh, the interval includes
+zero, and the sample can only detect about 0.42 findings/PR. XL has one pair
+and XXL has none. These pairs offer no basis to retune the maintainer's newer
+Sol, Opus, and Astra ladder under
 [kixel-ai/quest#1345](https://github.com/kixel-ai/quest/pull/1345).
 
 **Local outcomes.** The November 25–29 seat-session slice ends before the
@@ -395,7 +398,7 @@ exclude unmerged fixes and fixes whose current body no longer carries an
 attribution. A PR can enter several seats' rows. The periods, PRs, and risk
 mix differ across rows, and several effort cells have no mature merges.
 
-| Size | Model and effort | PRs / sessions | High / medium / low | Fixed / refuted | Cost per session | Escapes / mature merges |
+| Size | Model and effort | PRs / sessions | High / medium / low | Fixed / refuted | Cost per session | Observed merged-fix escapes / mature merges |
 |---|---|---:|---:|---:|---:|---:|
 | XS | Sol 6.2 low | 27 / 27 | 2 / 1 / 0 | 1 / 1 | $0.13 | 1 / 10 |
 | XS | Sol 6.2 medium | 10 / 10 | 0 / 3 / 0 | 2 / 0 | $0.22 | 0 / 0 |

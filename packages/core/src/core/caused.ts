@@ -136,7 +136,7 @@ export function refused(body: string): string | null {
 		);
 	if (unnamed.length > 0)
 		problems.push(
-			`${subject(unnamed)} a reviewer without giving a name. Use the reviewer's name, as in "found by reviewer CodeRabbit"`,
+			`${subject(unnamed)} a reviewer without giving a name. Add the name of the reviewer who found the bug after "found by reviewer"`,
 		);
 	return problems.length === 0
 		? null
