@@ -344,13 +344,14 @@ export function queue(upload: QueueUpload, sender: Sender): Rows {
 	};
 }
 
-/** A CI post's run attempt, tests, and benchmark points, posted from `host`. */
+/** A CI post's job, tests, and benchmark points, posted from `host`. */
 export function ci(upload: CiUpload, host: string): Rows {
 	const { run } = upload;
 	const key = {
 		repository: run.repository,
 		run_id: u64(run.runId, "the run's ID"),
 		attempt: u16(run.attempt, "the run's attempt"),
+		job: run.job,
 	};
 	const startedAt = instant(run.startedAt, "the run's start");
 	return {

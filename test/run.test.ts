@@ -1395,6 +1395,32 @@ test.if(posix)("an opted-in run records its measures with each pass and logs wha
 	expect(statSync(join(state, "quest", "cache-savings")).mode & 0o777).toBe(0o700);
 });
 
+for (const reenable of [false, true]) {
+	test.if(posix)(`a pass survives mid-run opt-out with re-enable set to ${reenable}`, async () => {
+		const { state, entry, env } = optedIn();
+		const setup = [
+			`CLAUDE_CONFIG_DIR=${quote(join(state, "claude"))}`,
+			`CODEX_HOME=${quote(join(state, "codex"))}`,
+			quote(join(realQuest(), "quest")),
+			"setup --no-transcripts",
+		].join(" ");
+		const commands = [`${setup} --no-host-metrics`];
+		if (reenable) commands.push(`${setup} --host-metrics`);
+		const dir = repository({
+			"flake.nix": "{}",
+			"quest.toml": `[tasks.test]\ntier = "pr"\nrun = ${JSON.stringify(commands.join("; "))}\n`,
+		});
+		const first = await runIn(dir, { all: true, cache: true }, env, entry);
+		expect(first.code, first.stderr).toBe(0);
+		expect(cachedPasses(env)).toEqual([{ task: "test", crate: null, seconds: 0, reports: [] }]);
+		expect(savingsLog(state)).toEqual([]);
+
+		const second = await runIn(dir, { all: true, cache: true }, env, entry);
+		expect(second.code, second.stderr).toBe(0);
+		expect(second.stderr).toContain("quest: cached (hit) test\n");
+	});
+}
+
 test.if(posix)(
 	"an opted-out run measures and logs nothing, and an opted-in hit on its pass saves no estimate",
 	async () => {

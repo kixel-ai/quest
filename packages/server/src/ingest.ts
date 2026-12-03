@@ -8,6 +8,7 @@
 
 import {
 	INGEST,
+	TASK_CACHE_EVENTS_PATH,
 	type IngestKind,
 	parseCi,
 	parseDecisions,
@@ -25,6 +26,7 @@ import { bounded, json } from "./http";
 import { hostMetrics } from "./host-metrics";
 import { type Claims, Refused, isJwt } from "./oidc";
 import * as rows from "./rows";
+import { taskCacheEvent } from "./task-cache";
 
 /** The host a CI post authorized by an OIDC token is attributed to. */
 export const ACTIONS_HOST = "github-actions";
@@ -34,6 +36,8 @@ export interface IngestConfig {
 	/** ClickHouse as a user that may insert. */
 	db: Connection;
 	tokens: IngestToken[];
+	/** Digests authorized for task cache events only. */
+	taskCacheTokens?: Buffer[];
 	/** The `person@host` whose `landed` queue events count as landing evidence; unset, none do. */
 	queueSender?: string;
 	/** GitHub Actions OIDC, or null to accept static tokens alone. */
@@ -83,7 +87,7 @@ const ENDPOINTS: {
 const KINDS = new Map<string, IngestKind>(Object.entries(INGEST).map(([kind, { path }]) => [path, kind as IngestKind]));
 
 /** Whether `path` is an ingest endpoint. */
-export const isIngest = (path: string): boolean => KINDS.has(path);
+export const isIngest = (path: string): boolean => path === TASK_CACHE_EVENTS_PATH || KINDS.has(path);
 
 const refuse = (status: number, error: string, headers: Record<string, string> = {}) =>
 	json(status, { error }, headers);
@@ -115,6 +119,7 @@ async function authorize(request: Request, kind: IngestKind, config: IngestConfi
 
 /** Serve one `/ingest/*` request. */
 export async function handleIngest(request: Request, path: string, config: IngestConfig): Promise<Response> {
+	if (path === TASK_CACHE_EVENTS_PATH) return taskCacheEvent(request, config);
 	const kind = KINDS.get(path);
 	if (kind === undefined) return refuse(404, "not an ingest endpoint");
 	if (request.method !== "POST") return refuse(405, "use POST with the JSON body", { Allow: "POST" });

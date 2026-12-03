@@ -239,26 +239,27 @@ GROUP BY days, day, repository, base, state, reason
 ORDER BY observed_ms WITH FILL FROM stamp TO stamp + 1
 COMMENT 'Dashboard: queue transitions per window, day, repository, base, state, and drop reason';
 
--- Benchmark samples in each window, with their change from the series' previous sample, which may precede it.
+-- Benchmark samples in each window, with their change from the series' previous sample, which may precede it. Each
+-- job is its own series, since jobs of one run, such as one per platform, measure different machines.
 CREATE MATERIALIZED VIEW IF NOT EXISTS ui_benchmarks
 REFRESH EVERY 1 MINUTE
 ENGINE = MergeTree ORDER BY (observed_ms, days, at)
 AS WITH toUnixTimestamp64Milli(now64(3)) AS stamp
-SELECT 0::Int64 AS observed_ms, days, repository, branch, benchmark, measure, unit, at, run_id, attempt, value, minimum, maximum, change_pct
+SELECT 0::Int64 AS observed_ms, days, repository, branch, job, benchmark, measure, unit, at, run_id, attempt, value, minimum, maximum, change_pct
 FROM (
-	SELECT days, repository, branch, benchmark, measure, unit, at, run_id, attempt, value,
+	SELECT days, repository, branch, job, benchmark, measure, unit, at, run_id, attempt, value,
 		value AS minimum, value AS maximum, 100 * (value - previous) / nullIf(abs(previous), 0) AS change_pct
 	FROM (
-		SELECT *, lagInFrame(toNullable(value)) OVER (PARTITION BY repository, branch, benchmark, measure, unit
+		SELECT *, lagInFrame(toNullable(value)) OVER (PARTITION BY repository, branch, job, benchmark, measure, unit
 			ORDER BY at, run_id, attempt ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS previous
 		FROM benchmarks FINAL
 	) ARRAY JOIN [1, 7] AS days
 	WHERE at BETWEEN now64(3) - toIntervalDay(days) AND now64(3)
 	UNION ALL
-	SELECT 30, repository, branch, benchmark, measure, unit, toStartOfDay(b.at, 'UTC'), 0, 0,
+	SELECT 30, repository, branch, job, benchmark, measure, unit, toStartOfDay(b.at, 'UTC'), 0, 0,
 		quantileExactInclusive(0.5)(b.value), min(b.value), max(b.value), NULL
 	FROM benchmarks AS b FINAL WHERE b.at BETWEEN now64(3) - INTERVAL 30 DAY AND now64(3)
-	GROUP BY repository, branch, benchmark, measure, unit, toStartOfDay(b.at, 'UTC')
+	GROUP BY repository, branch, job, benchmark, measure, unit, toStartOfDay(b.at, 'UTC')
 )
 ORDER BY observed_ms WITH FILL FROM stamp TO stamp + 1
 COMMENT 'Dashboard: per-run benchmark changes or daily medians and ranges over 30 days';

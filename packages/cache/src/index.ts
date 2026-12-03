@@ -44,7 +44,7 @@ for (const [path, limit, handle] of [
 			} catch {
 				return json({ error: "Not UTF-8." }, 400);
 			}
-			return handle(c.env, c.req.header("Authorization"), body, Date.now());
+			return handle(c.env, c.req.header("Authorization"), body, Date.now(), c.executionCtx);
 		},
 	);
 }

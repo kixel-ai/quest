@@ -15,6 +15,6 @@ Run inline in the picking session (never a subagent). Never fix, push, or wait o
    - Required checks still pending -> report the pick stands; don't wait.
    - Standing `changes_requested` after all findings/threads are settled -> ask the user.
    - Anything else needed -> run `/quest-iterate` (inline here, or return to the coordinator under `/quest-run`), then re-run `/quest-merge`.
-4. **Queue**: run an installed `quest` outside the PR's checkout: `quest merge <pr> --land <40-char head SHA>` (add `--squash`/`--rebase` per repo rules; never pass `--direct` unless explicitly asked). Follow refusals (sending fixes/merges to `/quest-iterate`; ask if refused unchanged or stuck). Report queued and don't wait. Never close a PR to unstick it.
+4. **Queue**: run an installed `quest` outside the PR's checkout: `quest merge <pr> --land <40-char head SHA>` (add `--squash`/`--rebase` per repo rules; never pass `--direct` unless explicitly asked). Follow refusals (sending fixes/merges to `/quest-iterate`; ask if refused unchanged or stuck). Relay the printed outcome and SHA without waiting. Never close a PR to unstick it.
 
 When asking the user for a pick, use the guide's Questions pick prompt (quoting every `Agent:` entry of the PR's `## Decisions`).

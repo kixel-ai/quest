@@ -41,6 +41,7 @@ import {
 	parseUpload,
 	parseBreakage,
 	SIZES,
+	TEST_RANK,
 } from "@kixel-ai/quest-core/core";
 
 import * as archive from "./archive";
@@ -484,8 +485,13 @@ interface Attempt {
 	endedAt: number;
 }
 
-/** A run attempt's results from its metrics artifacts, before mapping. */
+/** One job's results in a run attempt, from its metrics artifact, before mapping. */
 interface Results {
+	/**
+	 * The job, as its `kixel-metrics-<job>` artifact names it, which platform.yml names as its live post does; `''` for
+	 * a plain `kixel-metrics` artifact or a seeded point.
+	 */
+	job: string;
 	branch: string;
 	commit: string;
 	at: number;
@@ -497,6 +503,7 @@ interface Results {
 interface Replayed {
 	pulls: Map<number, { at: number; row: Record<string, unknown> }>;
 	runs: Map<string, { at: number; attempt: Attempt }>;
+	/** By {@link resultKey}. */
 	results: Map<string, { at: number; results: Results }>;
 	/** Each run's PRs, by run ID, from every read of it and the seeded `run_pulls`: GitHub may drop a closed PR's link. */
 	links: Map<number, Set<number>>;
@@ -512,13 +519,22 @@ const link = (state: Replayed, runId: number, pulls: Iterable<number>) => {
 
 const attemptKey = (runId: number, attempt: number) => `${runId}:${attempt}`;
 
-/** The repository a run's results are posted under, as `/ingest/ci` maps them, less the run row itself. */
+/** A job's results' key: its attempt's key, then the job, so `${attemptKey}:` prefixes every job of the attempt. */
+const resultKey = (runId: number, attempt: number, job: string) => `${attemptKey(runId, attempt)}:${job}`;
+
+/** Whether `key`, an attempt's or a job's results', is of attempt `attempt` of run `id`, or of any of its attempts. */
+const ofAttempt = (key: string, id: number, attempt: number | null) =>
+	attempt === null
+		? key.startsWith(`${id}:`)
+		: key === attemptKey(id, attempt) || key.startsWith(`${attemptKey(id, attempt)}:`);
+
+/** A job's results, as `/ingest/ci` maps them, less the run row itself. */
 function resultRows(
 	repository: string,
-	attempt: string,
-	{ branch, commit, at, tests, benchmarks }: Results,
+	key: string,
+	{ job, branch, commit, at, tests, benchmarks }: Results,
 ): rows.Rows {
-	const [runId, number] = attempt.split(":").map(Number) as [number, number];
+	const [runId, number] = key.split(":").map(Number) as [number, number];
 	const out: rows.Rows = { junit_results: [], benchmarks: [] };
 	// A post's limits bound one request, not an archived attempt, so its results are checked a post's worth at a time.
 	for (
@@ -535,6 +551,7 @@ function resultRows(
 					runId,
 					attempt: number,
 					workflow: "metrics",
+					job,
 					event: "push",
 					branch,
 					commit,
@@ -565,16 +582,15 @@ interface MetricsAttempt {
 }
 
 /**
- * A run attempt's tests and benchmarks from its metrics artifacts, all or none, as the Worker stored them: an
+ * A run attempt's tests and benchmarks from its metrics artifacts, by job, all or none, as the Worker stored them: an
  * unreadable artifact, or one it could not fetch, leaves the attempt without results, and a fork's tests are dropped.
  */
 function readResults(
 	artifacts: { name: string; zip: string }[],
 	unreadable: string | null,
 	attempt: MetricsAttempt,
-): Results | archive.Unreadable {
-	const tests = new Map<string, CiTest>();
-	const points = new Map<string, CiBenchmark>();
+): Results[] | archive.Unreadable {
+	const jobs = new Map<string, { tests: Map<string, CiTest>; points: Map<string, CiBenchmark> }>();
 	const utf8 = new TextDecoder("utf-8", { fatal: true });
 	try {
 		if (attempt.branch === null) throw new archive.Unreadable("its run names no branch");
@@ -589,7 +605,11 @@ function readResults(
 		};
 		for (const artifact of artifacts) {
 			const zip = archive.unzip(Buffer.from(artifact.zip, "base64"));
-			const root = artifact.name.replace(/^kixel-metrics-?/, "") || "kixel-metrics";
+			const job = artifact.name.replace(/^kixel-metrics-?/, "");
+			const root = job || "kixel-metrics";
+			const own = jobs.get(job) ?? { tests: new Map<string, CiTest>(), points: new Map<string, CiBenchmark>() };
+			jobs.set(job, own);
+			const { tests, points } = own;
 			const found = archive.reports(zip.names, root);
 			if (found.length === 0) throw new archive.Unreadable(`${artifact.name} holds no metrics.json or junit.xml`);
 			const text = (name: string) => {
@@ -608,19 +628,19 @@ function readResults(
 				if (metrics !== null) {
 					const { points: read, stored: size } = archive.benchmarks(metrics, attempt.sha);
 					charge(size);
-					// A measure two jobs both report keeps the later artifact's: one series point per attempt.
+					// A measure two reports of a job both give keeps the later's: one series point per job.
 					for (const point of read)
 						points.set(JSON.stringify([point.benchmark, point.measure, point.unit]), point);
 				}
 				if (junit !== null) {
 					const { tests: read, failures } = archive.tests(junit, report.task, report.crate);
 					charge(archive.storedTests(read, failures, key));
-					// A test two jobs both ran keeps its worst status, as a test a job ran twice does.
+					// A test two reports of a job both give keeps its worst status, as a test a job ran twice does.
 					if (attempt.own)
 						for (const test of read) {
 							const key = JSON.stringify([test.task, test.crate, test.suite, test.test]);
 							const had = tests.get(key);
-							if (had === undefined || archive.RANK[test.status] > archive.RANK[had.status])
+							if (had === undefined || TEST_RANK[test.status] > TEST_RANK[had.status])
 								tests.set(key, test);
 						}
 				}
@@ -631,13 +651,15 @@ function readResults(
 		if (error instanceof archive.Unreadable) return error;
 		throw error;
 	}
-	return {
-		branch: attempt.branch,
+	const branch = attempt.branch;
+	return [...jobs].map(([job, { tests, points }]) => ({
+		job,
+		branch,
 		commit: attempt.sha,
 		at: attempt.at,
 		tests: [...tests.values()],
 		benchmarks: [...points.values()],
-	};
+	}));
 }
 
 /** The end of a seeded run: its last job's completion, or its start when it ran none. */
@@ -693,8 +715,7 @@ function replay(state: Replayed, entry: Entry, at: number, names: Names, id: num
 		case "run-gone": {
 			const gone = entry.body as { id: number; attempt: number | null };
 			const forgetsResults = (entry.context as { metrics?: true } | null)?.metrics === true;
-			const matches = (key: string) =>
-				gone.attempt === null ? key.startsWith(`${gone.id}:`) : key === attemptKey(gone.id, gone.attempt);
+			const matches = (key: string) => ofAttempt(key, gone.id, gone.attempt);
 			for (const key of [...state.runs.keys()]) if (matches(key)) state.runs.delete(key);
 			if (forgetsResults)
 				for (const key of [...state.results.keys()]) if (matches(key)) state.results.delete(key);
@@ -708,13 +729,17 @@ function replay(state: Replayed, entry: Entry, at: number, names: Names, id: num
 				artifacts: { name: string; zip: string }[];
 				unreadable: string | null;
 			};
-			const key = attemptKey(attempt.id, attempt.attempt);
+			// A later read replaces the attempt's every job.
+			for (const key of [...state.results.keys()])
+				if (ofAttempt(key, attempt.id, attempt.attempt)) state.results.delete(key);
 			const results = readResults(artifacts, unreadable, attempt);
 			if (results instanceof archive.Unreadable) {
 				bump(skipped, "repository metrics the Worker could not read");
-				state.results.delete(key);
-			} else if (results.tests.length + results.benchmarks.length === 0) state.results.delete(key);
-			else state.results.set(key, { at, results });
+				return;
+			}
+			for (const job of results)
+				if (job.tests.length + job.benchmarks.length > 0)
+					state.results.set(resultKey(attempt.id, attempt.attempt, job.job), { at, results: job });
 			return;
 		}
 		case "rows": {
@@ -841,8 +866,8 @@ function settleSeeds(state: Replayed, id: number, skipped: Record<string, number
 	if (seeds === undefined) return;
 	seedsOf.delete(state);
 	for (const { at, row: r } of seeds.points) {
-		const key = attemptKey(r.run_id as number, r.attempt as number);
-		const run = seeds.runs.get(key);
+		const run = seeds.runs.get(attemptKey(r.run_id as number, r.attempt as number));
+		const key = resultKey(r.run_id as number, r.attempt as number, "");
 		const series = seeds.series.get(r.series_id as number);
 		if (run === undefined || series === undefined)
 			throw new Error(`repository ${id} seeds a metric point of an unseeded run or series`);
@@ -851,6 +876,7 @@ function settleSeeds(state: Replayed, id: number, skipped: Record<string, number
 			continue;
 		}
 		const results: Results = state.results.get(key)?.results ?? {
+			job: "",
 			branch: series.branch,
 			commit: run.sha,
 			at: run.at,
@@ -887,6 +913,8 @@ async function writeRepository(sink: Sink, report: Report, state: Replayed, repo
 				runId: a.runId,
 				attempt: a.attempt,
 				workflow: a.workflow,
+				// GitHub's run, not one of its jobs.
+				job: "",
 				event: a.event,
 				branch: a.branch,
 				commit: a.commit,
@@ -980,6 +1008,15 @@ export async function backfill(source: Source, sink: Sink, now = Date.now()): Pr
 		}
 	}
 	await finish();
+	// An imported row goes where the same row landed live, as the Worker's copy of a job's reports would count each test
+	// and benchmark point twice. The keys leave out times, which the Worker took differently. Whatever a job's post never
+	// landed, such as the batches after a failed one, keeps its imported copy. GitHub's whole-run row goes once any job
+	// of its attempt posted, so the attempt's jobs are not counted beside it.
+	const live = (table: string, key: string) =>
+		sink.remove(table, `${IMPORTED} AND (${key}) IN (SELECT ${key} FROM ${table} WHERE NOT (${IMPORTED}))`);
+	await live("ci_runs", "repository, run_id, attempt");
+	await live("junit_results", "repository, run_id, attempt, job, task, crate, suite, test");
+	await live("benchmarks", "repository, run_id, attempt, job, benchmark, measure, unit");
 	// Breakage reports resolve names last, once both logs named every repository. Every pass replays the whole posts log,
 	// so its reports replace every one an earlier pass imported: stamped with this pass's time, they outrank them while
 	// every live row still outranks them, and once they are written the earlier passes' rows go, such as rows under a name

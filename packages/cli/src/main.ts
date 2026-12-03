@@ -46,6 +46,8 @@ import {
 	gateBoundary,
 	QUERY_FORMATS,
 	type QueryFormat,
+	CI_STATUSES,
+	type CiStatus,
 } from "@kixel-ai/quest-core/core";
 import {
 	AgentInputError,
@@ -145,7 +147,7 @@ import { heal, init, stubFindings, uninstall } from "./setup";
 import { notUpstream, releaseQuest, skipped, startQuest } from "./start";
 import { login, logout } from "./login";
 import { setupTelemetry } from "./telemetry-config";
-import { KIXEL_QUEST_URL, tokensPath } from "./tokens";
+import { INGEST_TOKEN, KIXEL_QUEST_URL, tokensPath } from "./tokens";
 import { CONTEXT, GUIDE, GUIDE_SECTIONS, SKILLS, guideSections, sectionHeading, skill } from "./skills";
 import { CONTEXT_PACKS, contextPack, contextPacks, discoverRules, ruleBodies } from "./context";
 import { type Terminal, Theme } from "./theme";
@@ -159,6 +161,7 @@ import { Worktrees } from "./worktree";
 import { OWN_MERGE, OWN_REVIEW, runsFromCheckout, runsFromHead } from "./own-build";
 import { HOOK_EVENTS, claudeHook } from "./worktree-hook";
 import { QUERY_TOKEN, SCHEMA_SQL, SERVER_URL, query } from "./query";
+import { ciPost } from "./ci-post";
 
 /** Where the command writes; the process streams, or a buffer under test. */
 export interface Output {
@@ -1085,7 +1088,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.description(
 			"Land a PR's reviewed head: enable auto-merge bound to the full head SHA --land names, or merge at " +
 				"once when nothing is left to wait for. It takes no label: the auto-merge or merge-queue entry it " +
-				"creates is the queue signal. It refuses while a session holds the PR, so release your own hold " +
+				"creates is the queue signal. Prints 'queued', 'armed', or 'merged' followed by the full head SHA. " +
+				"Disarm an existing auto-merge request and try again if its head differs or cannot be verified, or if the Quest queue requires a missing pin. " +
+				"A Quest-managed queue is signaled by arming auto-merge. It refuses while a session holds the PR, so release your own hold " +
 				"first, once the head has moved, and while the latest run of any check on the head failed, required " +
 				"or not, naming each; a pending or absent check does not block. While the base requires an approval the PR " +
 				"lacks (GitHub's review decision is review_required or changes_requested), it only arms auto-merge, which waits " +
@@ -1120,7 +1125,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				throw new UsageError(OWN_MERGE);
 			const { pull, writes } = located(value);
 			const method = options.squash ? "squash" : options.rebase ? "rebase" : null;
-			settle(writes.pick(pull, { head: options.land, method, direct: options.direct ?? false }), () => undefined);
+			settle(
+				writes.pick(pull, { head: options.land, method, direct: options.direct ?? false }),
+				({ outcome, head }) => out.stdout(`${outcome} ${head}\n`),
+			);
 		});
 
 	const landCommand = program.command("land").summary("Land queued PRs through a host daemon");
@@ -1915,6 +1923,47 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			settle(query(statement, options.format, { env: process.env, fetch: globalThis.fetch }), (output) => {
 				out.stdout(output.endsWith("\n") || output === "" ? output : `${output}\n`);
 			});
+		});
+
+	program
+		.command("ci")
+		.summary("Report CI runs to the visibility server")
+		.command("post")
+		.summary("Post this GitHub Actions job's status, JUnit results, and benchmark points")
+		.description(
+			"Post this GitHub Actions job, named --job within the run attempt GITHUB_REPOSITORY, GITHUB_RUN_ID, " +
+				"GITHUB_RUN_ATTEMPT, GITHUB_WORKFLOW, GITHUB_EVENT_NAME, GITHUB_REF, and GITHUB_SHA name, to the " +
+				`visibility server's /ingest/ci at the origin ${SERVER_URL} names, with its status, its start, and its end ` +
+				"(--ended-at, else now). Each job of an attempt posts under its own --job, as a post replaces an earlier one of the " +
+				"same job. With --report, it also posts each test of every junit.xml, and each benchmark point of every " +
+				"metrics.json measured at GITHUB_SHA, in the directory quest run --report wrote: a test reported twice " +
+				"keeps its worst status (failed, flaky, passed, skipped), a failure's message is cut to 16 KiB, and a " +
+				"benchmark measure sampled twice keeps its later point in file and path order.\n\n" +
+				`It authenticates with the host's ingest token in ${INGEST_TOKEN} when set, else with the job's OIDC ` +
+				"token for the audience kixel.quest/ci, which a job with permissions: id-token: write holds. A run too " +
+				"large for one post goes in several, each naming the run. It checks everything before sending anything, " +
+				"and exits 1 when a report cannot be read or the server refuses a post; a workflow that must not fail " +
+				"for it runs it with continue-on-error.",
+		)
+		.option("--report <dir>", "The directory quest run --report wrote")
+		.addOption(new Option("--status <status>", "How the job ended").choices(CI_STATUSES).makeOptionMandatory())
+		.requiredOption("--started-at <time>", "When the job started, as an ISO 8601 time")
+		.option("--ended-at <time>", "When the job ended, as an ISO 8601 time, for a later job posting it; default now")
+		.requiredOption("--job <name>", "The job's name, unique within its run attempt, such as windows-X64")
+		.action((options: { report?: string; status: CiStatus; startedAt: string; endedAt?: string; job: string }) => {
+			settle(
+				ciPost(
+					{
+						report: options.report ?? null,
+						status: options.status,
+						startedAt: options.startedAt,
+						endedAt: options.endedAt ?? null,
+						job: options.job,
+					},
+					{ env: process.env, fetch: (url, init) => fetch(url, init), now: Date.now },
+				),
+				(line) => out.stdout(`${line}\n`),
+			);
 		});
 
 	program

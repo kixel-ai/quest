@@ -105,6 +105,11 @@ export async function populate(db: Connection, scale = 1): Promise<void> {
 			if(cache = 'tasks', (number % 40) * 1000, NULL), if(cache = 'tasks', (number % 40) * 3, NULL),
 			if(cache = 'nix', 'narinfoHits', ''), if(cache = 'nix', number % 40, NULL)
 		FROM numbers(${8 * 24 * days})`,
+		`INSERT INTO task_cache_events (hour, repository, task, authenticated, requests, lookups, hits, saved_seconds)
+		SELECT toStartOfHour(toDateTime(${Math.floor(now / 1000)}, 'UTC') - toIntervalHour(intDiv(number, 40))),
+			${pick(repos, "intDiv(number, 10)")}, concat('task-', toString(number % 10)),
+			intDiv(number, 40) % 2, 5, 20, number % 20, (number % 20) * 2.5
+		FROM numbers(${40 * 24 * 31})`,
 		`INSERT INTO quota_samples (person, host, resource, at, limit, used, reset)
 		SELECT 'dev', ${pick(hosts, "number")}, ${pick("['core', 'graphql']", "intDiv(number, 4)")},
 			toDateTime(${Math.floor(now / 1000)}, 'UTC') - toIntervalMinute(intDiv(number, 8) * 5), 5000, number % 5000, toDateTime(${Math.floor(now / 1000)}, 'UTC')
