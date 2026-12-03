@@ -25,3 +25,6 @@ Tests: `parseDecisions` refuses a new post with the dropped fields, and the R2 b
 ## Waiting
 
 - ClickHouse ingest rollout: verify against `POST /ingest/decisions` (with `QUEST_INGEST_TOKEN`) in [push-first ingest](https://github.com/kixel-ai/quest/pull/1258) that an asked and an unasked decision of one session and index are stored separately without collision.
+- Maintainer: Where should the new decision-field restriction apply while the Worker still replays old records? [Issue 1238](https://github.com/kixel-ai/quest/issues/1238)
+  - Validate at new ingest and retain legacy replay decoding (Recommended) - a historical Worker post still replays while new requests reject obsolete fields.
+  - Wait for Worker retirement before tightening the shared parser - avoids separate validation paths but delays the contract.

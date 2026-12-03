@@ -19,3 +19,6 @@ Tests: an iterate routes to the writer Kixel Quest reports; a review run in the 
 ## Waiting
 
 - ClickHouse ingest rollout: [the ingest server](https://github.com/kixel-ai/quest/pull/1258) writes session records into `sessions`, whose `v_session_pulls` view gives per-PR writer attribution (model, effort, arm, cohort) through `quest query` so `packages/cli` reads writers from `kixel.quest` without `/forge`.
+- Maintainer: Should same-turn review routing require priced most-spend metadata to read the latest writer? [Issue 1238](https://github.com/kixel-ai/quest/issues/1238)
+  - Read the latest model and effort independently (Recommended) - a complete latest turn remains usable when the most-spend pair lacks effort.
+  - Keep the shared `sessionWriter` validation - reuses one path but discards valid review-routing evidence.

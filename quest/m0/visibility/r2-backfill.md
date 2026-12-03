@@ -20,3 +20,6 @@ Decided 2026-12-01 in the [visibility epic](/quest/m0/visibility/README.md): ✅
 
 - Maintainer (action): store the S3 keys of the read-only R2 API token scoped to `kixel-quest-raw` (token "kixel-quest-raw read (r2-backfill)", minted 2026-12-01) in Bitwarden Secrets Manager as `kixel-quest-raw-r2-access-key-id` and `kixel-quest-raw-r2-secret-access-key`. Agents can't do it, because their `bws` machine account is read-only. Verify with `bws secret list | jq -r '.[].key' | grep kixel-quest-raw`.
 - Host configuration: deploy production ClickHouse and the visibility server, per the [visibility epic](/quest/m0/visibility/README.md)'s Waiting item, so the backfill has a production target.
+- Maintainer: How should the planned second import prove it captured the last legacy writes? [Issue 1238](https://github.com/kixel-ai/quest/issues/1238)
+  - Repeat parity at the frozen cursor after writes drain (Recommended) - compares the idempotent final import against legacy totals at the same boundary, independently of live ClickHouse ingestion.
+  - Rely on the initial parity comparison and final import exit code - less operational work but no count check at the final cursor.

@@ -13,6 +13,9 @@ Use the `m-writer-effort` cohort's 7-day escapes to choose M's default Opus effo
 ## Waiting
 
 - Writer cohort: Wait until both arms reach about 685 merged PRs with a full 7-day escape window. Check `judged` in the pooled usage readout.
+- Maintainer: How should the M writer trial count sessions that used more than one effort? [Issue 1238](https://github.com/kixel-ai/quest/issues/1238)
+  - Report mixed treatments separately (Recommended) - derive exposure across turns or model/effort records and keep ambiguous histories out of single-arm rates.
+  - Use the recorded session effort - retains sample size but a final matching effort can mask earlier treatment.
 
 ## Required
 

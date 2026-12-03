@@ -29,6 +29,12 @@ The queue check's legs run in parallel, so its longest is the arm64 Windows suit
 - **Emulation:** none, and the runner moves above keep it so. Every leg runs on native hardware: Linux x64 and arm64 (`ubuntu-22.04`, `ubuntu-22.04-arm`), Windows x64 and arm64 (`windows-2022`, `windows-11-arm`), and macOS arm64 (`macos-15`).
 - Record the queue check's and `release.yml`'s wall time and per-job times from the first `stable` candidate and the publish after it in the PR, as `quest context pr` asks. If a job then exceeds about 10 minutes, shard it in this quest; release checks past about 20 minutes reopen this quest.
 
+## Waiting
+
+- Maintainer: Should the Linux release-check plan include push-based stable candidates as well as GitHub merge groups? [Issue 1238](https://github.com/kixel-ai/quest/issues/1238)
+  - Cover the trusted stable push trigger and both reusable-workflow guards (Recommended) - exercise a real stable candidate and confirm the required Queue job runs on its base.
+  - Keep the merge-group-only plan - less workflow change but the queue daemon’s pushed candidates remain idle.
+
 ## Required
 
 - [Uniform main/stable promotion and release gate](/quest/m0/ci/release-check-target.md) - creates `stable`, its `release-gate` queue, and `release.yml`'s trigger on `stable`, the checks this quest places

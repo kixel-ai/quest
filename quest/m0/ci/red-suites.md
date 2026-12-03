@@ -27,6 +27,12 @@ Implementation notes:
 
 Tests: against recorded run and fixer payloads, verify a red release-gating nightly suite files exactly one `quest/m0/red/<suite>.md` and creates the epic README when absent; a second red run with the same failing tests opens nothing, and one with a new failing test adds it to the open quest or pending PR; `weekly` and signal-only non-release-gate batch suites file nothing; a green run deletes nothing; a `stable` refusal with cause `base` or `flaky` files under its suite in `quest/m0/red/`, a cause-`base` failure whose test passes on `main`'s tip files a port quest outside m0 (also when `main` fixed it after its latest nightly) while a `flaky` one still files in `quest/m0/red/`, a new failing test in a suite with only an open port quest files in m0, and a refusal by `quest check --release`, cause `environment`, or a candidate-caused failure files nothing; and an unreadable run fails loud. On the real surface, file one quest from a deliberately red suite on a scratch repository and confirm the [m0 gate](/quest/m0/ci/m0-gate.md) then refuses a `stable` candidate.
 
+## Waiting
+
+- Maintainer: Should deleting a red-suite quest accept the already-processed run attempt across daemon restarts? [Issue 1238](https://github.com/kixel-ai/quest/issues/1238)
+  - Deduplicate by suite and failed run attempt across restarts (Recommended) - a replay cannot undo acceptance and a later failed attempt can still file.
+  - Refile on every rescan without an open quest - simpler but reverses a maintainer’s acceptance.
+
 ## Required
 
 - [Warm, scoped nightly batches](/quest/m0/ci/nightly-batch.md) - defines the batch suites and the run history this reads

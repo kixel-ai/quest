@@ -22,6 +22,9 @@ Tests: `just check` and `just test` pass with zero references to D1, Durable Obj
 ## Waiting
 
 - Host configuration: `https://kixel.quest` serves from the self-hosted NixOS Cloudflare Tunnel behind Cloudflare Access (with Access Bypass on `/webhooks/github`, `/ingest/*`, `/api/query`, `/mbx/*`, and `/tasks/*`), `packages/cache` serves `nix.kixel.quest/*`, `kixel.quest/mbx/*`, and `kixel.quest/tasks/*` in production, and all hosts use the new static bearer tokens.
+- Maintainer: What should verify that the legacy Worker can stop posting release checks? [Issue 1238](https://github.com/kixel-ai/quest/issues/1238)
+  - Inventory managed branch requirements before decommission (Recommended) - switch any remaining required `kixel.quest release` check to its successor and verify the branch can land.
+  - Use only the traffic cutover as the retirement signal - cheaper to verify but a quiet branch may still require the old status.
 
 ## Required
 

@@ -40,6 +40,18 @@ Guidance:
 
 Tests: unit tests against recorded API responses verifying an already-tested green `main` with an open Promotion PR targeting `stable` and `quest-sync/main-to-stable` at that SHA cancels its run; an already-tested **red** `main` cancels its run immediately without rerunning suites even with no Promotion PR pointing at it; an already-tested green `main` where `quest-sync/main-to-stable` updated to that SHA but PR creation failed (leaving no open PR) retries ONLY the refresh step rather than cancelling; when an older Promotion PR is open at green commit A, `stable` takes an unrelated version bump, and `main` reverts A and passes nightly (trial merge equals `stable^{tree}`), the refresh closes the stale Promotion PR at A rather than leaving it open; a clean checkout at `origin/main` runs `quest run --tier nightly --all` with caching enabled (selecting every required suite rather than zero tasks) and reports the right `base..head` range; a cancelled run does not count as tested; an API error fails the step; a batch with any red release-gating suite never advances `quest-sync/main-to-stable` (while a red signal-only suite outside `release-gate` does not block promotion); a `main` head whose trial merge into `stable` equals `stable^{tree}` (including after a merge commit, an identical-tree cherry-pick, or an un-back-synced `release-plz` bump on `stable`) opens no Promotion PR and closes any stale one; and a passing batch whose trial merge changes `stable` (including a submodule-only update) or conflicts advances `quest-sync/main-to-stable` to the verified green SHA and opens/updates the PR without enabling auto-merge. On the real surface: validate warm remote task-cache uploads on a deterministic Nix leg in `platform.yml` (since `quest`'s Windows task sets `nix = false` and is uncacheable), and use `windows.yml` to verify batching and self-cancellation on unchanged `main`.
 
+## Waiting
+
+- Maintainer: Should the shared promotion refresh support a repository that builds a release cut from green main? [Issue 1266](https://github.com/kixel-ai/quest/issues/1266)
+  - Fold an opt-in builder into nightly refresh (Recommended) - reuse one bot PR and manual approval while preserving the cut’s release pin and ancestry.
+  - Close as consumer-specific - a repository can own its promotion workflow but must duplicate reconciliation.
+- Maintainer: What contract should a repository-provided promotion builder expose? [Issue 1266](https://github.com/kixel-ai/quest/issues/1266)
+  - Return a candidate or explicit no-change, plus optional PR body text (Recommended) - run from a clean green SHA without publish credentials, distinguish failure, and let the publisher validate the stable base, green SHA, resolved pins, tree including gitlinks, and ancestry before updating the bot PR.
+  - Return only a commit SHA - reduces the interface but cannot explain dropped backports or distinguish an intentional no-op without another convention.
+- Maintainer: What should refresh do with a stale Promotion PR when the latest main nightly is red? [Issue 1238](https://github.com/kixel-ai/quest/issues/1238)
+  - Close a stale or reverted candidate before the red exit (Recommended) - red may withdraw an obsolete PR, while only green may open or advance one.
+  - Keep the last green PR available - permits a historical cut but a reverted tree can still land.
+
 ## Required
 
 - [Spike warm GitHub-hosted nightlies](/quest/m0/ci/spike-warm-nightly.md) - validates warm hosted caching and `manifest.ts` nightly caching eligibility before rolling out the shared batch workflow
