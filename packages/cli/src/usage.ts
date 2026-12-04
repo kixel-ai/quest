@@ -467,7 +467,7 @@ export function runTokenMax(since: Date, ssh: string[]): Session[] | null {
 	return parseSessions(result.stdout);
 }
 
-/** The sessions `token-max sessions` printed, one JSON object per line, failing on any field it lacks. */
+/** The Claude Code and Codex sessions `token-max sessions` printed, one JSON object per line, failing on any field it lacks. */
 export function parseSessions(text: string): Session[] {
 	const fail = (what: string): never => {
 		throw new Error(`token-max printed a session without ${what}`);
@@ -485,9 +485,11 @@ export function parseSessions(text: string): Session[] {
 	return text
 		.split("\n")
 		.filter((line) => line !== "")
-		.map((line) => {
+		.flatMap((line) => {
 			const row = JSON.parse(line) as Record<string, unknown> | null;
 			if (row === null || typeof row !== "object") return fail("a JSON object");
+			// Quest reads only Claude Code and Codex transcripts, and saved advice brings the agy sessions in itself.
+			if (!["claude", "codex"].includes(word(row.harness, "a harness"))) return [];
 			const repositories = row.repositories;
 			if (repositories !== null && !Array.isArray(repositories)) fail("a repository list");
 			const branches = Array.isArray(row.branches) ? row.branches : fail("a branch list");
@@ -495,53 +497,55 @@ export function parseSessions(text: string): Session[] {
 			// A session's unreadable or unfinished lines may hide any model's requests, so each model's cost is then
 			// a lower bound too, though token-max marks only the session.
 			const complete = flag(row.complete, "its completeness");
-			return {
-				host: optional(row.host, "a host"),
-				harness: word(row.harness, "a harness"),
-				id: optional(row.session, "a session ID"),
-				parent: optional(row.parent, "a parent"),
-				review: flag(row.review, "a review mark"),
-				cwd: optional(row.cwd, "a directory"),
-				// A repository that is not on GitHub can head no PR here, so only GitHub's count.
-				recorded:
-					row.repositoriesSource === undefined ||
-					row.repositoriesSource === null ||
-					row.repositoriesSource === "checkout"
-						? false
-						: row.repositoriesSource === "recorded"
-							? true
-							: fail("a known repository source"),
-				repositories:
-					repositories === null
-						? null
-						: (repositories as unknown[]).flatMap((url) => {
-								const named = githubRepository(word(url, "a repository URL"));
-								return named ? [key(named)] : [];
-							}),
-				branches: branches.map((b: Record<string, unknown>) => ({
-					name: word(b?.name, "a branch name"),
-					first: time(b.first, "a branch's first time"),
-					last: time(b.last, "a branch's last time"),
-				})),
-				start: time(row.start, "a start"),
-				end: time(row.end, "an end"),
-				models: models.map((m: Record<string, unknown>) => ({
-					model: optional(m?.model, "a model"),
-					effort: optional(m.effort, "an effort"),
-					input: count(m.inputTokens, "an input token count"),
-					cacheWrite: count(m.cacheWriteTokens, "a cache write token count"),
-					cacheRead: count(m.cacheReadTokens, "a cache read token count"),
-					output: count(m.outputTokens, "an output token count"),
-					cost: count(m.costUsd, "a model's cost"),
-					complete: flag(m.complete, "a model's completeness") && complete,
-				})),
-				cost: count(row.costUsd, "a cost"),
-				complete,
-				skippedLines: count(row.skippedLines, "a skipped line count"),
-				files: (Array.isArray(row.files) ? row.files : fail("a file list")).map((f: unknown) =>
-					word(f, "a file"),
-				),
-			};
+			return [
+				{
+					host: optional(row.host, "a host"),
+					harness: word(row.harness, "a harness"),
+					id: optional(row.session, "a session ID"),
+					parent: optional(row.parent, "a parent"),
+					review: flag(row.review, "a review mark"),
+					cwd: optional(row.cwd, "a directory"),
+					// A repository that is not on GitHub can head no PR here, so only GitHub's count.
+					recorded:
+						row.repositoriesSource === undefined ||
+						row.repositoriesSource === null ||
+						row.repositoriesSource === "checkout"
+							? false
+							: row.repositoriesSource === "recorded"
+								? true
+								: fail("a known repository source"),
+					repositories:
+						repositories === null
+							? null
+							: (repositories as unknown[]).flatMap((url) => {
+									const named = githubRepository(word(url, "a repository URL"));
+									return named ? [key(named)] : [];
+								}),
+					branches: branches.map((b: Record<string, unknown>) => ({
+						name: word(b?.name, "a branch name"),
+						first: time(b.first, "a branch's first time"),
+						last: time(b.last, "a branch's last time"),
+					})),
+					start: time(row.start, "a start"),
+					end: time(row.end, "an end"),
+					models: models.map((m: Record<string, unknown>) => ({
+						model: optional(m?.model, "a model"),
+						effort: optional(m.effort, "an effort"),
+						input: count(m.inputTokens, "an input token count"),
+						cacheWrite: count(m.cacheWriteTokens, "a cache write token count"),
+						cacheRead: count(m.cacheReadTokens, "a cache read token count"),
+						output: count(m.outputTokens, "an output token count"),
+						cost: count(m.costUsd, "a model's cost"),
+						complete: flag(m.complete, "a model's completeness") && complete,
+					})),
+					cost: count(row.costUsd, "a cost"),
+					complete,
+					skippedLines: count(row.skippedLines, "a skipped line count"),
+					files: (Array.isArray(row.files) ? row.files : fail("a file list")).map((f: unknown) =>
+						word(f, "a file"),
+					),
+				},
+			];
 		});
 }
 
