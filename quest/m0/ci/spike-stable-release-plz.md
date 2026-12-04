@@ -4,9 +4,9 @@
 
 Validate the uniform `main` + `stable` promotion, backport, and stock `release-plz` release workflow end-to-end on `kixel-ai/rind` before rolling it out across all 8 repositories:
 
-1. A passing coalesced nightly on `main` refreshes one open `main -> stable` Promotion PR with zero version bumps, whose body previews each crate's next version with breaking bumps marked (always requiring manual maintainer merge, gated by `quest check --release`, and hitting the remote task cache on `stable`'s merge queue).
-2. A scheduled publish on `stable` (every 6 hours plus `workflow_dispatch`) runs stock upstream `release-plz` with warm `mbx` and no Release PR: after `quest check --release` passes, it pushes `release-plz update`'s bump commit directly to `stable` through the release App's bypass and publishes, breaking bumps included, without re-running the release matrix `stable` already passed.
-3. A manual cherry-pick backport onto `stable` ships a patch past breaking `main` slop, with `cargo-semver-checks` denying accidental API breaks, and is held while rind's `main` `quest/m0/` holds a quest.
+1. A passing coalesced nightly on `main` refreshes one open `main -> stable` Promotion PR with zero version bumps, whose body previews each crate's next version with breaking bumps marked (always requiring manual maintainer merge and hitting the remote task cache on `stable`'s merge queue).
+2. A scheduled publish on `stable` (every 6 hours plus `workflow_dispatch`) runs stock upstream `release-plz` with warm `mbx` and no Release PR: it pushes `release-plz update`'s bump commit directly to `stable` through the release App's bypass and publishes, breaking bumps included, without re-running the release matrix `stable` already passed.
+3. A manual cherry-pick backport onto `stable` ships a patch past breaking `main` slop, with `cargo-semver-checks` denying accidental API breaks.
 4. An automated low-risk `stable -> main` merge PR (from a bot-owned `quest-sync/stable-to-main` branch pinned to `stable`, merge commit, triggered only on a non-empty tree diff so empty merge-commit loops cannot occur, with the land fixer repairing lockfile/changelog conflicts only on that bot branch) syncs published versions and `CHANGELOG.md` back to `main`.
 
 Measure warm `release-plz` duration, `main -> stable` task-cache hit rate, scheduled publish duration, and back-sync conflict behavior, and record findings to unblock the fleet rollout and settle whether `moq-dev/moq` retires its `version.json` `phase` lock.
@@ -26,11 +26,11 @@ Decided 2026-12-04 (maintainer, `/quest-plan` of scheduled releases; see [the sh
 Implementation notes:
 
 - In `kixel-ai/rind` (in coordination with `dotfiles`'s `stable` branch ruleset):
-  - Create `stable` from the latest released commit and configure `stable`'s merge queue to run `release-gate` with `quest check --release` on every candidate.
+  - Create `stable` from the latest released commit and configure `stable`'s merge queue to run `release-gate` on every candidate.
   - Run the scheduled publish on `stable` with warm B2 `mbx` and pinned `CARGO_TARGET_DIR` (never on `main` pushes), admitting the release App as `stable`'s only bypass actor (a `repo-settings` change), and drop rind's `release_always = false`, which would skip a bump that did not come from a Release PR.
   - Wire the green coalesced nightly on `main` to check exact tip-tree equality (`main^{tree} == stable^{tree}`) and run the decisive trial merge (`git merge-tree --write-tree stable main` against `stable^{tree}`, with no `git diff --quiet` precheck): if it conflicts or differs, advance `quest-sync/main-to-stable` to the verified green SHA and ensure one `quest-sync/main-to-stable -> stable` Promotion PR is open (with a required `release-plz` dry-run version preview in the PR body, breaking bumps marked, without committing bumps); otherwise close any stale open Promotion PR from an earlier SHA.
   - Wire a workflow on every push to `stable`, App bypass pushes included, to check exact tip-tree equality (`stable^{tree} == main^{tree}`) and run the decisive trial merge (`git merge-tree --write-tree main stable` against `main^{tree}`, with no `git diff --quiet` precheck so submodule bumps are never skipped): open/update a low-risk `quest-sync/stable-to-main -> main` merge-commit PR if it conflicts or differs, or close any stale open back-sync PR otherwise.
-  - Exercise all four paths on real PRs/commits: (1) green nightly → `main -> stable` promotion, (2) a scheduled publish of a patch and of a breaking bump, plus one held while rind's `main` `quest/m0/` holds a quest and one whose bump push loses a race with a landing, (3) manual cherry-pick backport past a breaking commit on `main`, once with rind's `main` `quest/m0/` empty (lands) and once with a quest in it (held), and (4) automated `stable -> main` back-sync.
+  - Exercise all four paths on real PRs/commits: (1) green nightly -> `main -> stable` promotion, (2) a scheduled publish of a patch and of a breaking bump, plus one whose bump push loses a race with a landing, (3) manual cherry-pick backport past a breaking commit on `main`, and (4) automated `stable -> main` back-sync.
 - Record measured timings, cache hit rates, and any edge cases in [Stable branch promotion and release gate](/quest/m0/ci/release-check-target.md) and open a follow-up decision on retiring `moq-dev/moq`'s `version.json` `phase` lock.
 
 Tests: end-to-end measured run on `kixel-ai/rind` proving all four paths above.
@@ -38,7 +38,6 @@ Tests: end-to-end measured run on `kixel-ai/rind` proving all four paths above.
 ## Required
 
 - [Spike warm GitHub-hosted nightlies](/quest/m0/ci/spike-warm-nightly.md) - provides the warm hosted nightly and remote task-cache hits that `main -> stable` reuses
-- [Hold every PR into stable while main's quest/m0/ holds a quest](/quest/m0/ci/m0-gate.md) - the `quest check --release` step rind's `stable` queue runs; rind moves its non-blocking m0 quests out before its first promotion
 
 ## Related
 
