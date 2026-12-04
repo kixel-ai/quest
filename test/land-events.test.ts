@@ -92,6 +92,36 @@ test("an older candidate's late outcome keeps the newer candidate's queue timing
 	]);
 });
 
+test("a failed ID read is read again by the next event", async () => {
+	const ids: number[] = [];
+	const warnings: string[] = [];
+	let reads = 0;
+	const report = queueReporter(
+		"acme/proj",
+		async () => {
+			if (++reads === 1) throw new Error("GitHub is down");
+			return 7;
+		},
+		"main",
+		{ QUEST_INGEST_URL: "https://ingest.example", QUEST_INGEST_TOKEN: "host" },
+		{
+			now: () => 0,
+			warn: (line) => warnings.push(line),
+			fetch: (async (_input, init) => {
+				ids.push(JSON.parse(String(init?.body)).repositoryId);
+				return Response.json({ rows: {} });
+			}) as typeof fetch,
+		},
+	)!;
+	report(1, "aaa", "testing");
+	await settled();
+	report(1, "aaa", "landed");
+	await settled();
+	expect(warnings).toEqual(["quest land: posting queue event failed: Error: GitHub is down"]);
+	expect(reads).toBe(2);
+	expect(ids).toEqual([7]);
+});
+
 test("a misconfigured ingest server leaves the queue running without reporting", () => {
 	const warnings: string[] = [];
 	const deps = { now: () => 0, warn: (line: string) => warnings.push(line), fetch };

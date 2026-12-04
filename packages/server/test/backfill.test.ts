@@ -1362,6 +1362,30 @@ test("a later import moves a breakage to its repository's new name, and refuses 
 	);
 });
 
+test("a repository's PR history imports under its ID after another repository takes its last name", async () => {
+	await select("TRUNCATE ALL TABLES FROM quest");
+	const objects = new Map<string, Entry>();
+	objects.set(`log/repository/${QUEST}/${String(1795900000001).padStart(16, "0")}.json`, {
+		kind: "closed-pull",
+		at: T0 + 1,
+		context: { repository: { owner: "kixel-ai", name: "quest" }, own: [], landed: null },
+		body: { pull: pull(50, true, { merged_at: iso(T0 + 1000) }), reviews: [], events: [], files: [] },
+	});
+	// The log never says where the first repository moved; its PRs key by ID, so they need no name of their own.
+	objects.set(`log/posts/${String(1795900000002).padStart(16, "0")}.json`, {
+		kind: "records",
+		at: T0 + 2,
+		context: { sender: 1, repositories: { "kixel-ai/quest": QUEST + 1 } },
+		body: JSON.stringify({ records: [], breakages: [] }),
+	});
+	const sink = clickhouseSink(db);
+	await imported(memory(objects), sink);
+	await sink.flush();
+	expect(await select("SELECT repository_id, number FROM pulls FINAL")).toEqual([
+		{ repository_id: QUEST, number: 50 },
+	]);
+});
+
 test("a failed or empty pass keeps the breakages an earlier one imported, and a tied name is refused", async () => {
 	await select("TRUNCATE ALL TABLES FROM quest");
 	const objects = new Map<string, Entry>();

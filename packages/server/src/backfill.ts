@@ -222,17 +222,24 @@ const learn = (names: Names, id: number, name: string, at: number) => {
 	names.seen.push({ id, name, at });
 };
 
-/**
- * The latest name of repository `id`, refusing one another repository took as late or later: the log never says where `id` moved,
- * and writing both under one name would merge their rows.
- */
-const named = (names: Names, id: number): string => {
+/** The latest name of repository `id`, for rows keyed by its ID (or a run's), which another holder of it never merges. */
+const latest = (names: Names, id: number): string => {
 	const had = names.latest.get(id);
 	if (had === undefined) throw new Error(`no entry names repository ${id}`);
-	for (const [other, { name, at }] of names.latest)
-		if (other !== id && name === had.name && at >= had.at)
-			throw new Error(`repository ${id} last went by ${name}, which repository ${other} took as late or later`);
 	return had.name;
+};
+
+/**
+ * {@link latest}, refusing a name another repository took as late or later, for breakage reports, which key by name: the
+ * log never says where `id` moved, and writing both under one name would merge their rows.
+ */
+const named = (names: Names, id: number): string => {
+	const name = latest(names, id);
+	const at = names.latest.get(id)!.at;
+	for (const [other, held] of names.latest)
+		if (other !== id && held.name === name && held.at >= at)
+			throw new Error(`repository ${id} last went by ${name}, which repository ${other} took as late or later`);
+	return name;
 };
 
 /**
@@ -1033,7 +1040,7 @@ export async function backfill(source: Source, sink: Sink, now = Date.now()): Pr
 		const { id, state } = current;
 		settleSeeds(state, id, report.skipped);
 		if (state.pulls.size + state.runs.size + state.results.size + state.gone.length > 0)
-			await writeRepository(sink, report, state, named(names, id), id);
+			await writeRepository(sink, report, state, latest(names, id), id);
 	};
 	for await (const key of source.keys("log/repository/")) {
 		const match = /^log\/repository\/(-?\d+)\//.exec(key);

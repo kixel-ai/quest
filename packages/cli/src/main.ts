@@ -2135,7 +2135,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		)
 		.description(
 			"Post one breakage to Kixel Quest's /records " +
-				`(https://kixel.quest, or the one ${KIXEL_QUEST_URL} names), with the token quest login stored for it, as {"records": [], "breakages": [...]}. ` +
+				`(https://kixel.quest, or the one ${KIXEL_QUEST_URL} names), with the token quest login stored for it, as {"records": [], "breakages": [...]}, ` +
+				'or to an ingest server\'s /ingest/records as {"repositoryId", "records": [], "breakages": [...]}, naming its repository\'s GitHub ID. ' +
 				"Without --pr the incident is open, its culprit unknown; report the same ID again with --pr to close it on " +
 				"its culprit, whose tier, size, writers, and local reviewers are read from its PR body, or name it on the " +
 				"culprit's ## Caused by line of the fix at merge, as (incident <id>), whose record then replaces it; for a fix already merged, use --pr. It posts at once " +

@@ -14,7 +14,7 @@ import type { ObjectValue } from "@kixel-ai/quest-core/github/client";
 import { refEvents } from "../src/refs";
 import { type Listing, repositoryEvent, seed, tracker } from "../src/repositories";
 import { startClickHouse, type TestServer } from "./clickhouse";
-import { DAY, iso, pull, session, sha, snapshot } from "./seed";
+import { DAY, iso, pull, round, session, sha, snapshot } from "./seed";
 
 let server: TestServer;
 let db: Connection;
@@ -630,6 +630,47 @@ test("a PR, quest branch, tree and landing keep one row by ID across a rename, a
 	).toEqual([
 		{ repository: "kq/a", quests: 2, ready: 2, claimed: 0 },
 		{ repository: "kq/renamed", quests: 1, ready: 0, claimed: 1 },
+	]);
+
+	// Queue transitions and review rounds show under their repository's current name: by the ID a post carried, else by
+	// the name as of when it was sent, so the reused name keeps only its own.
+	const queued = (repository_id: number, at: number) => ({
+		repository: "kq/a",
+		repository_id,
+		base: "main",
+		number: 1,
+		candidate: sha(at),
+		state: "testing",
+		at: iso(at),
+		duration_ms: null,
+		reason: null,
+	});
+	await insert(db, "queue_events", [queued(0, now - 4 * DAY), queued(0, now - DAY), queued(ID.a, now - 1000)]);
+	await exec(db, "SYSTEM REFRESH VIEW ui_queue");
+	await exec(db, "SYSTEM WAIT VIEW ui_queue");
+	expect(
+		await rows(
+			db,
+			"SELECT repository, sum(events) AS events FROM ui_queue WHERE days = 30 AND repository IN ('kq/a', 'kq/renamed') GROUP BY repository ORDER BY repository",
+			{ output_format_json_quote_64bit_integers: "0" },
+		),
+	).toEqual([
+		{ repository: "kq/a", events: 1 },
+		{ repository: "kq/renamed", events: 2 },
+	]);
+	const reviewed = (session: string, repository_id: number, at: number) =>
+		round({ repository: "kq/a", repository_id, number: 41, session, named_at: iso(at) });
+	await insert(db, "review_rounds", [
+		reviewed("rr-signed", ID.a, now - 4 * DAY),
+		reviewed("rr-imported", 0, now - 4 * DAY),
+		reviewed("rr-reuser", 0, now - DAY),
+	]);
+	expect(
+		await rows(db, "SELECT session, repository FROM v_pr_review_rounds WHERE session LIKE 'rr-%' ORDER BY session"),
+	).toEqual([
+		{ session: "rr-imported", repository: "kq/renamed" },
+		{ session: "rr-reuser", repository: "kq/a" },
+		{ session: "rr-signed", repository: "kq/renamed" },
 	]);
 });
 

@@ -44,7 +44,11 @@ export function queueReporter(
 		if (state !== "landed" && state !== "dropped") active.set(number, { candidate, state, since: now });
 		else if (last?.candidate === candidate) active.delete(number);
 		void (async () => {
-			id ??= repositoryId();
+			// A failed read is read again by the next event, rather than failing every post until a restart.
+			id ??= repositoryId().catch((error: unknown) => {
+				id = undefined;
+				throw error;
+			});
 			const posted = { repositoryId: await id, events: [event] };
 			const response = await deps.fetch(url + INGEST.queue.path, {
 				method: "POST",

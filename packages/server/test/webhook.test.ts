@@ -17,6 +17,7 @@ let db: Connection;
 let api: ReturnType<typeof Bun.serve>;
 let status = 204;
 let refWrite: Promise<void> | undefined;
+let seeds = 0;
 const calls: { headers: Headers; bytes: Buffer }[] = [];
 beforeAll(async () => {
 	server = await startClickHouse();
@@ -47,7 +48,9 @@ beforeAll(async () => {
 				db,
 				secret: "secret",
 				worker: worker.url.href,
-				seed: async () => {},
+				seed: async () => {
+					seeds++;
+				},
 				onRef: async () => {
 					if (!refWrite) throw new Error("unexpected ref request");
 					await refWrite;
@@ -100,6 +103,25 @@ test("only authenticated bytes reach the Worker, including ignored event types; 
 	} finally {
 		status = 204;
 	}
+});
+
+test("a repository created, transferred or deleted reseeds, since an all-repositories installation hears of it no other way", async () => {
+	const before = seeds;
+	for (const action of ["created", "edited", "transferred", "renamed", "deleted"]) {
+		const changes =
+			action === "renamed"
+				? { repository: { name: { from: "old" } } }
+				: action === "transferred"
+					? { owner: { from: { organization: { login: "other" } } } }
+					: undefined;
+		const payload = {
+			action,
+			repository: { id: 9001, full_name: "org/moved", updated_at: "2026-12-01T00:00:00Z" },
+			...(changes && { changes }),
+		};
+		expect((await deliver("repository", Buffer.from(JSON.stringify(payload)), `repo-${action}`)).status).toBe(204);
+	}
+	expect(seeds - before).toBe(3);
 });
 
 test.each([

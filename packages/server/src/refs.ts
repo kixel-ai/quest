@@ -5,7 +5,7 @@ import { exec, insert, type Connection } from "./clickhouse";
 import { identity, type Identity } from "./repositories";
 
 const ZERO = "0".repeat(40);
-type ReadTip = (repository: string, branch: string, installation: number) => Promise<string | null>;
+type ReadTip = (repository: number, branch: string, installation: number) => Promise<string | null>;
 type ReadTree = (repository: Identity, sha: string, at: string, installation: number) => Promise<void>;
 
 /** Handle pushes and deletes using the current upstream tip only to resolve ambiguous transitions. */
@@ -35,7 +35,7 @@ export function refEvents(db: Connection, readTip: ReadTip, snapshot: ReadTree) 
 				const linked =
 					!deletion &&
 					(prior ? !prior.deleted && prior.head_sha === payload.before : payload.before === ZERO);
-				const next = linked ? string(payload.after) : await readTip(repository, branch, installation);
+				const next = linked ? string(payload.after) : await readTip(self.id, branch, installation);
 				const deleted = next === null || next === ZERO;
 				await insert(db, "claim_branches", [
 					{

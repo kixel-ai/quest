@@ -32,7 +32,7 @@ import {
 	type Level,
 	ALWAYS_HIGH,
 	type FindingOutcome,
-	type ReviewUpload,
+	type WorkerReviewUpload,
 	heldHigh,
 	highHits,
 	matches,
@@ -51,7 +51,6 @@ import {
 	branchQuest,
 	codeSpan,
 	parse,
-	parseReviews,
 	parseWorkerReviews,
 	parseRiskFile,
 	size as questSize,
@@ -684,7 +683,8 @@ export interface Unsent {
 	mergeBase: string;
 	/** Where the run was posted, Kixel Quest's URL or the ingest server's `/ingest`, which alone its resend goes to. */
 	destination: string;
-	upload: ReviewUpload;
+	/** The post, whose `repositoryId` a run an older quest saved lacks; its resend takes the PR's. */
+	upload: WorkerReviewUpload & { repositoryId?: number };
 	/** The id of the failing status the run set on its head before its post, absent where it set none. */
 	failure?: number;
 	/** Why the run's status was not set before its post, which its resend reports as the run would have. */
@@ -3273,7 +3273,9 @@ function unsentRun(value: unknown): boolean {
 	)
 		return false;
 	try {
-		return parseReviews(unsent.upload).runs.length === 1;
+		const { repositoryId, ...upload } = unsent.upload as Unsent["upload"];
+		if (repositoryId !== undefined && !(Number.isSafeInteger(repositoryId) && repositoryId > 0)) return false;
+		return parseWorkerReviews(upload).runs.length === 1;
 	} catch {
 		return false;
 	}

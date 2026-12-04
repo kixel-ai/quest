@@ -167,7 +167,12 @@ async function apply(headers: Headers, bytes: Buffer, config: Webhook): Promise<
 		const payload = object(JSON.parse(bytes.toString("utf8")));
 		if (event === "push" || event === "delete") await config.onRef(event, payload, delivery);
 		else await pullEvent(config.db, payload, event, delivery);
-	} else if (event === "repository") await repositoryEvent(config.db, object(JSON.parse(bytes.toString("utf8"))));
-	else if (event === "installation" || event === "installation_repositories") await config.seed();
+	} else if (event === "repository") {
+		const payload = object(JSON.parse(bytes.toString("utf8")));
+		await repositoryEvent(config.db, payload);
+		// An installation on all of an owner's repositories gains or loses one without an installation_repositories
+		// delivery when it is created, transferred or deleted.
+		if (["created", "transferred", "deleted"].includes(String(payload.action))) await config.seed();
+	} else if (event === "installation" || event === "installation_repositories") await config.seed();
 	return null;
 }

@@ -35,9 +35,13 @@ ALTER TABLE breakage_reports
 -- repository's PRs, quest branches, trees and landings as one and a name another repository takes never merges them. A
 -- row with ID 0, which no writer leaves, keys by its name. Each column is added first, so a rerun rebuilds from the
 -- rebuilt table. As with 0012, a rebuild copies a snapshot, so it runs at server start before webhooks are served.
+-- No store held this state before 0017 (the server had not been deployed, and the import writes IDs), so one that
+-- holds any without its ID is refused rather than split between ID-keyed and name-keyed rows.
 ALTER TABLE pulls
 	ADD COLUMN IF NOT EXISTS repository_id UInt64 DEFAULT 0 AFTER repository,
 	ADD COLUMN IF NOT EXISTS head_repository_id UInt64 DEFAULT 0 AFTER head_repository;
+SELECT throwIf(countIf(repository_id = 0) > 0, 'pulls holds rows from before repository IDs; rebuild them from GitHub and the import')
+FROM pulls FORMAT Null;
 CREATE OR REPLACE TABLE pulls (
 	repository LowCardinality(String) COMMENT 'The repository''s name when the row was written, lowercase; read v_pulls for its current one.',
 	repository_id UInt64 DEFAULT 0 COMMENT 'The repository''s GitHub ID.',
@@ -70,6 +74,8 @@ AS SELECT repository, repository_id, number, title, state, draft, head_repositor
 FROM pulls;
 
 ALTER TABLE claim_branches ADD COLUMN IF NOT EXISTS repository_id UInt64 DEFAULT 0 AFTER repository;
+SELECT throwIf(countIf(repository_id = 0) > 0, 'claim_branches holds rows from before repository IDs; rebuild them from GitHub and the import')
+FROM claim_branches FORMAT Null;
 CREATE OR REPLACE TABLE claim_branches (
 	repository LowCardinality(String) COMMENT 'The repository''s name when observed.',
 	repository_id UInt64 DEFAULT 0 COMMENT 'The repository''s GitHub ID.',
@@ -85,6 +91,8 @@ COMMENT 'Current upstream quest branch tips and deletion tombstones, by reposito
 AS SELECT repository, repository_id, head_ref, head_sha, deleted, version, delivery, observed_at FROM claim_branches;
 
 ALTER TABLE quest_trees ADD COLUMN IF NOT EXISTS repository_id UInt64 DEFAULT 0 AFTER repository;
+SELECT throwIf(countIf(repository_id = 0) > 0, 'quest_trees holds rows from before repository IDs; rebuild them from GitHub and the import')
+FROM quest_trees FORMAT Null;
 CREATE OR REPLACE TABLE quest_trees (
 	repository LowCardinality(String) COMMENT 'The repository''s name when pushed.',
 	repository_id UInt64 DEFAULT 0 COMMENT 'The repository''s GitHub ID.',
@@ -99,6 +107,8 @@ COMMENT 'One row per quest-tree snapshot, by repository ID; its quests are in qu
 AS SELECT repository, repository_id, commit, pushed_at, quests, ingested_at FROM quest_trees;
 
 ALTER TABLE quest_snapshots ADD COLUMN IF NOT EXISTS repository_id UInt64 DEFAULT 0 AFTER repository;
+SELECT throwIf(countIf(repository_id = 0) > 0, 'quest_snapshots holds rows from before repository IDs; rebuild them from GitHub and the import')
+FROM quest_snapshots FORMAT Null;
 CREATE OR REPLACE TABLE quest_snapshots (
 	repository LowCardinality(String) COMMENT 'The repository''s name when pushed.',
 	repository_id UInt64 DEFAULT 0 COMMENT 'The repository''s GitHub ID.',
@@ -126,6 +136,8 @@ AS SELECT repository, repository_id, commit, pushed_at, path, milestone, title, 
 FROM quest_snapshots;
 
 ALTER TABLE queue_landings ADD COLUMN IF NOT EXISTS repository_id UInt64 DEFAULT 0 AFTER repository;
+SELECT throwIf(countIf(repository_id = 0) > 0, 'queue_landings holds rows from before repository IDs; rebuild them from GitHub and the import')
+FROM queue_landings FORMAT Null;
 CREATE OR REPLACE TABLE queue_landings (
 	repository LowCardinality(String) COMMENT 'The base repository''s name when landed.',
 	repository_id UInt64 DEFAULT 0 COMMENT 'The base repository''s GitHub ID.',
@@ -410,8 +422,10 @@ LEFT JOIN now AS n ON n.repository_id = k.repository_id AND n.unresolved = k.unr
 LEFT JOIN before AS b ON b.repository_id = k.repository_id AND b.unresolved = k.unresolved AND b.milestone = k.milestone
 COMMENT 'Current quest counts per milestone by state and size, with net 7-day burn';
 
--- 0012's open PRs by repository ID, with the latest review run on their current head.
+-- 0012's open PRs by repository ID, with the latest review run on their current head: a review by the ID its post
+-- carried, else, as imported without one, by its name as of when it was read.
 CREATE OR REPLACE VIEW v_open_prs AS
+WITH (SELECT aliases FROM v_alias_lookup) AS aliases
 SELECT
 	p.repository AS repository, p.number AS number, p.title AS title, p.draft AS draft, p.author AS author,
 	p.head_ref AS head_ref, p.head_sha AS head_sha, p.base AS base, p.quest AS quest, p.size AS size,
@@ -421,11 +435,12 @@ SELECT
 	concat('https://github.com/', p.repository, '/pull/', toString(p.number)) AS url
 FROM v_pulls AS p
 LEFT JOIN (
-	SELECT repository_id, if(repository_id = 0, repository, '') AS unresolved, number, head,
+	SELECT if(repository_id != 0, repository_id, tupleElement(arrayLast(x -> tupleElement(x, 1) <= named_at, aliases[repository]), 2)) AS id,
+		if(id = 0, repository, '') AS unresolved, number, head,
 		argMax(outcome, ingested_at) AS outcome, argMax(tier, ingested_at) AS tier, argMax(level, ingested_at) AS level
 	FROM review_runs FINAL
-	GROUP BY repository_id, unresolved, number, head
-) AS r ON r.repository_id = p.repository_id AND r.unresolved = if(p.repository_id = 0, p.repository, '')
+	GROUP BY id, unresolved, number, head
+) AS r ON r.id = p.repository_id AND r.unresolved = if(p.repository_id = 0, p.repository, '')
 	AND r.number = p.number AND r.head = p.head_sha
 WHERE p.state = 'open'
 	AND (p.repository_id, if(p.repository_id = 0, p.repository, ''), p.base, p.number, p.head_sha) NOT IN (
@@ -735,6 +750,103 @@ LEFT JOIN writers AS w ON w.repository_id = b.repository_id AND w.number = b.cul
 LEFT JOIN reviewers AS r ON r.id = b.repository_id AND r.number = b.culprit
 LEFT JOIN fix_spend AS s ON s.repository_id = b.fix_repository_id AND s.number = b.fix
 COMMENT 'Breakages joined to culprit writers/reviewers (recorded and observed), finder, and fix, by repository ID';
+
+-- 0016's review rounds, each by the repository ID its post carried, else its name as of when it was read, under the
+-- repository's current name, so a rename keeps a PR's rounds and a reused name never shows them.
+CREATE OR REPLACE VIEW v_pr_review_rounds AS
+WITH (SELECT aliases FROM v_alias_lookup) AS aliases, (SELECT names FROM v_repository_lookup) AS names
+SELECT if(r.id != 0 AND mapContains(names, r.id), names[r.id], r.repository) AS repository, r.number AS number,
+	toString(r.head) AS head, r.run AS run, r.harness AS harness, r.session AS session, r.model AS model,
+	r.effort AS effort, r.seat AS seat, r.round AS round, r.score AS score, r.findings AS findings,
+	concat('https://github.com/', repository, '/pull/', toString(r.number)) AS pr_url
+FROM (
+	SELECT *, if(repository_id != 0, repository_id, tupleElement(arrayLast(x -> tupleElement(x, 1) <= named_at, aliases[repository]), 2)) AS id
+	FROM review_rounds FINAL
+) AS r
+COMMENT 'Each recorded PR review round with its seat, model, score, and finding count';
+
+-- 0011's queue transitions, each under its repository's current name by the ID its post carried, else its name as of
+-- the transition, so a rename inside a window keeps its history and a reused name never takes it.
+DROP VIEW IF EXISTS ui_queue;
+
+CREATE MATERIALIZED VIEW IF NOT EXISTS ui_queue
+REFRESH EVERY 1 MINUTE
+ENGINE = MergeTree ORDER BY (observed_ms, days, repository, day)
+AS WITH toUnixTimestamp64Milli(now64(3)) AS stamp, (SELECT aliases FROM v_alias_lookup) AS aliases,
+	(SELECT names FROM v_repository_lookup) AS names
+SELECT 0::Int64 AS observed_ms, days, toDate(at) AS day, repository, base, state, reason, count() AS events,
+	sum(duration_ms) AS duration_sum, count(duration_ms) AS durations
+FROM (
+	SELECT if(q.id != 0 AND mapContains(names, q.id), names[q.id], q.repository) AS repository, q.base AS base,
+		q.state AS state, q.reason AS reason, q.at AS at, q.duration_ms AS duration_ms
+	FROM (
+		SELECT *, if(repository_id != 0, repository_id, tupleElement(arrayLast(x -> tupleElement(x, 1) <= at, aliases[repository]), 2)) AS id
+		FROM queue_events FINAL
+	) AS q
+) ARRAY JOIN [1, 7, 30] AS days
+WHERE at BETWEEN now64(3) - toIntervalDay(days) AND now64(3)
+GROUP BY days, day, repository, base, state, reason
+ORDER BY observed_ms WITH FILL FROM stamp TO stamp + 1
+COMMENT 'Dashboard: queue transitions per window, day, repository, base, state, and drop reason';
+
+-- 0011's reviewer costs, with rounds and their reviewing sub-agents matched by repository ID, so a sub-agent sent after
+-- a rename still charges its reviewer, under the repository's current name. A round's outcomes match it by its session
+-- and round, which no other repository's round shares.
+DROP VIEW IF EXISTS ui_reviewers;
+
+CREATE MATERIALIZED VIEW IF NOT EXISTS ui_reviewers
+REFRESH EVERY 1 MINUTE
+ENGINE = MergeTree ORDER BY (observed_ms, repository)
+AS WITH toUnixTimestamp64Milli(now64(3)) AS stamp, (SELECT aliases FROM v_alias_lookup) AS aliases,
+	(SELECT names FROM v_repository_lookup) AS names,
+by_round AS (
+	SELECT number, harness, session, round, count() AS settled,
+		countIf(outcome = 'fixed') AS fixed, countIf(outcome = 'refuted') AS refuted
+	FROM finding_outcomes FINAL GROUP BY number, harness, session, round
+), resolved AS (
+	SELECT *, if(repository_id != 0, repository_id, tupleElement(arrayLast(x -> tupleElement(x, 1) <= named_at, aliases[repository]), 2)) AS id,
+		if(id = 0, repository, '') AS unresolved
+	FROM review_rounds FINAL
+), rounds AS (
+	SELECT *, if(id != 0 AND mapContains(names, id), names[id], repository) AS shown,
+		count() OVER (PARTITION BY harness, session) AS session_rounds,
+		count() OVER (PARTITION BY harness, session, id, unresolved) AS repository_rounds,
+		count() OVER (PARTITION BY harness, session, id, unresolved, number) AS pull_rounds
+	FROM resolved
+),
+-- A reviewer's cost includes its reviewing sub-agents' shares on the reviewed PR, as quest usage counts them; each
+-- is recorded as its own session naming the reviewer as parent. A child naming PRs splits over the rounds on those
+-- PRs, and one naming none over all of the reviewer's rounds in its repository, so each is charged once when one
+-- reviewer session holds rounds on several PRs.
+reviewing AS (
+	SELECT *, if(repository_id != 0, repository_id, tupleElement(arrayLast(x -> tupleElement(x, 1) <= named_at, aliases[repository]), 2)) AS id,
+		if(id = 0, repository, '') AS unresolved
+	FROM v_priced_sessions WHERE notEmpty(parent) AND role = 'reviewing'
+), children AS (
+	SELECT harness, assumeNotNull(parent) AS reviewer, id, unresolved, number, sum(cost / length(pulls)) AS cost,
+		min(cost_complete) AS cost_complete
+	FROM reviewing ARRAY JOIN pulls AS number
+	GROUP BY harness, reviewer, id, unresolved, number
+), unscoped AS (
+	SELECT harness, assumeNotNull(parent) AS reviewer, id, unresolved, sum(cost) AS cost, min(cost_complete) AS cost_complete
+	FROM reviewing WHERE empty(pulls)
+	GROUP BY harness, reviewer, id, unresolved
+)
+SELECT 0::Int64 AS observed_ms, r.shown AS repository, s.size AS size, r.harness AS harness, r.model AS model, r.effort AS effort,
+	r.seat AS seat, uniqExact((r.id, r.unresolved, r.number)) AS pr_count, sum(r.findings) AS finding_count, sum(o.fixed) AS fixed,
+	sum(o.refuted) AS refuted, sum(o.settled) AS settled,
+	countIf(s.session = '' OR NOT s.cost_complete OR (c.reviewer != '' AND NOT c.cost_complete)
+		OR (u.reviewer != '' AND NOT u.cost_complete)) AS incomplete_rounds,
+	sum(s.cost / r.session_rounds + c.cost / r.pull_rounds + u.cost / r.repository_rounds) AS cost
+FROM rounds AS r LEFT JOIN by_round AS o USING (number, harness, session, round)
+LEFT JOIN v_priced_sessions AS s ON s.harness = r.harness AND s.session = r.session
+LEFT JOIN children AS c ON c.harness = r.harness AND c.reviewer = r.session AND c.id = r.id
+	AND c.unresolved = r.unresolved AND c.number = r.number
+LEFT JOIN unscoped AS u ON u.harness = r.harness AND u.reviewer = r.session AND u.id = r.id
+	AND u.unresolved = r.unresolved
+GROUP BY repository, size, harness, model, effort, seat
+ORDER BY observed_ms WITH FILL FROM stamp TO stamp + 1
+COMMENT 'Dashboard: lifetime reviewer rounds, findings, outcomes, and cost per repository and seat';
 
 -- The dashboard aggregates that compare breakages with landings, recreated to match them by repository ID.
 DROP VIEW IF EXISTS ui_merges;

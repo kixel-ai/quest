@@ -780,7 +780,7 @@ export async function resendRun(
 	if (
 		"skipped" in pull ||
 		pull.repository !== unsent.pull.repository ||
-		pull.repositoryId !== unsent.upload.repositoryId ||
+		(unsent.upload.repositoryId !== undefined && pull.repositoryId !== unsent.upload.repositoryId) ||
 		pull.number !== unsent.pull.number
 	)
 		throw new Error(
@@ -823,7 +823,14 @@ export async function resendRun(
 	};
 	let sent: Awaited<ReturnType<typeof sendReviews>>;
 	try {
-		sent = await sendReviews(destination, token, deps, unsent.upload, superseded);
+		// A run an older quest saved names no repository ID, so it takes the ID of the PR it was found on again.
+		sent = await sendReviews(
+			destination,
+			token,
+			deps,
+			{ ...unsent.upload, repositoryId: pull.repositoryId },
+			superseded,
+		);
 	} catch (error) {
 		// A sign-in Kixel Quest refuses is this host's to fix, and a server error may pass, so the run waits for either;
 		// a non-writer needs no sign-in, so a revoked token drops the saved run cleanly.

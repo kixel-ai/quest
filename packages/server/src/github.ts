@@ -72,9 +72,10 @@ export async function github(id: number, pem: string) {
 	async function list(path: string, credential: string) {
 		return (await pages(path, credential)).flatMap((page) => page.rows);
 	}
-	async function tip(repository: string, branch: string, installation: number) {
+	/** The tip of `branch` in the repository with ID `repository`, by ID so a name another repository took never answers. */
+	async function tip(repository: number, branch: string, installation: number) {
 		const response = await request(
-			`/repos/${repository}/git/ref/heads/${branch.split("/").map(encodeURIComponent).join("/")}`,
+			`/repositories/${repository}/git/ref/heads/${branch.split("/").map(encodeURIComponent).join("/")}`,
 			"GET",
 			await token(installation),
 		);
