@@ -143,8 +143,8 @@ export function render(chunks: Chunk[], size: number, diff3: boolean, labels = L
 /**
  * Resolve every conflict the quest merge driver settles: one that only edits
  * the entries of one link list, and then one that only changes different
- * inline links, none opening a list entry or in a heading. Every other
- * conflict is returned as it was.
+ * `[label](target)` links, none opening a list entry or in a heading, outside
+ * any link-list entry. Every other conflict is returned as it was.
  */
 export function resolveConflicts(path: string, merged: Chunk[]): Chunk[] {
 	const resolved = resolveLists(path, merged);
@@ -380,34 +380,41 @@ function same(a: Item, b: Item): boolean {
 interface Linked {
 	text: string[];
 	links: { source: string; fixed: boolean }[];
+	/** Whether it overlaps a link-list entry, which only the list merge may settle. */
+	listed: boolean;
 }
 
 /**
- * For the document with every conflict taken from `side`, each conflict's side split at the inline links Markdown
- * parses wholly inside it, keyed by the conflict's index. A link is fixed, never taken from the other side, when it
- * opens a list entry, whose notes may hold only for its old destination, or sits in a heading.
+ * For the document with every conflict taken from `side`, each conflict's side split at the `[label](target)` links
+ * Markdown parses wholly inside it, keyed by the conflict's index. A link is fixed, never taken from the other side,
+ * when it opens a list entry, whose notes may hold only for its old destination, or sits in a heading.
  */
 function linked(path: string, merged: Chunk[], side: Side): Map<number, Linked> {
 	const lines: string[] = [];
-	// Each conflict's offsets in the document.
-	const ranges = new Map<number, [number, number]>();
+	// Each conflict's offsets in the document, then its 1-based first and last lines.
+	const ranges = new Map<number, [number, number, number, number]>();
 	let offset = 0;
 	merged.forEach((chunk, index) => {
 		const own = Array.isArray(chunk) ? chunk : chunk[side];
 		const start = offset;
+		const first = lines.length + 1;
 		for (const line of own) {
 			lines.push(line);
 			offset += line.length + 1;
 		}
-		if (!Array.isArray(chunk)) ranges.set(index, [start, start + own.join("\n").length]);
+		if (!Array.isArray(chunk)) ranges.set(index, [start, start + own.join("\n").length, first, lines.length]);
 	});
 	const text = lines.join("\n");
-	// A reference-style link's destination is its definition's, which the clean regions show only as merged.
-	const inline = parse(path, text).links.filter((link) => link.span[1] === link.range[1]);
+	const doc = parse(path, text);
+	// A reference-style link's destination is its definition's, which the clean regions show only as merged; an
+	// autolink's label is its destination, so its text and target are one edit.
+	const inline = doc.links.filter((link) => link.span[1] === link.range[1] && text[link.range[0]] === "[");
+	const listEntries = doc.entries.filter((entry) => entry.section !== null && LIST_SECTIONS.includes(entry.section));
 
 	const out = new Map<number, Linked>();
-	for (const [index, [start, end]] of ranges) {
-		const linked: Linked = { text: [], links: [] };
+	for (const [index, [start, end, first, last]] of ranges) {
+		const listed = listEntries.some((entry) => entry.end >= first && entry.line <= last);
+		const linked: Linked = { text: [], links: [], listed };
 		let at = start;
 		for (const link of inline) {
 			const [from, to] = link.range;
@@ -424,13 +431,13 @@ function linked(path: string, merged: Chunk[], side: Side): Map<number, Linked> 
 
 /**
  * A conflict's lines when the sides changed only different inline links: the text around the links is the same in all
- * three, and each link (label and target together) is the base's on at least one side and fixed on none it changed.
- * Each link comes from the side that changed it. Otherwise `null`.
+ * three, none overlaps a link-list entry, and each link (label and target together) is the base's on at least one side
+ * and fixed on none it changed. Each link comes from the side that changed it. Otherwise `null`.
  */
 function mergeLinks(o: Linked, b: Linked, t: Linked): string[] | null {
 	const unchanged = (side: Linked) =>
 		side.links.length === b.links.length && side.text.every((text, i) => text === b.text[i]);
-	if (b.links.length === 0 || !unchanged(o) || !unchanged(t)) return null;
+	if (b.links.length === 0 || o.listed || b.listed || t.listed || !unchanged(o) || !unchanged(t)) return null;
 	const links: string[] = [];
 	for (let i = 0; i < b.links.length; i++) {
 		const [mine, base, other] = [o.links[i]!, b.links[i]!, t.links[i]!];

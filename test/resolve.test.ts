@@ -560,12 +560,24 @@ describe("a prose line whose links changed", () => {
 		["a link in a code span", (a: string, b: string) => doc(line(`\`${a}\``, b))],
 		["a heading", (a: string, b: string) => doc(`### ${line(a, b)}`)],
 		["a Setext heading's second line", (a: string, b: string) => doc(`Split\n${line(a, b)}\n=====`)],
+		// Both sides rewrote the entry, so the list merge refused it.
+		["a link-list entry's later links", (a: string, b: string) => quest([`- [x](/quest/m1/x.md) - ${line(a, b)}`])],
 	] as const) {
 		test(`keeps markers for ${name}`, () => {
 			const result = merge(wrap(link("a"), link("b")), wrap(pr(1), link("b")), wrap(link("a"), pr(2)));
 			expect(result.conflicts).toBe(1);
 		});
 	}
+
+	test("keeps markers for autolinks, which are text", () => {
+		const auto = (n: string) => `<https://github.com/kixel-ai/quest/pull/${n}>`;
+		const result = merge(
+			doc(line(auto("a"), auto("b"))),
+			doc(line(auto("1"), auto("b"))),
+			doc(line(auto("a"), auto("2"))),
+		);
+		expect(result.conflicts).toBe(1);
+	});
 
 	/** A deterministic generator, so a failure reproduces from its seed. */
 	function random(seed: number): (n: number) => number {
