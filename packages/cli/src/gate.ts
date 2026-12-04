@@ -142,6 +142,9 @@ export const SETTLE_MS = 5000;
  */
 export const RECENT_MS = 60_000;
 
+/** The step a command's recorded memory peak rounds up to, so a growing build rewrites the ledger only per step. */
+export const MEMORY_STEP = 64 * 1024 * 1024;
+
 /** The shortest span busy CPUs are measured over; a caller with no sample this old waits this long for one. */
 export const CPU_SAMPLE_MS = 1000;
 
@@ -425,9 +428,15 @@ export function memoryCgroups(proc = "/proc", cgroups = "/sys/fs/cgroup"): boole
 function cgroupHeld(group: string): number | undefined {
 	try {
 		const file = join(group, "memory.current");
-		const bytes = Number(readFileSync(file, "utf8").trim());
-		if (!Number.isSafeInteger(bytes) || bytes < 0) throw new Error(`cannot read ${file}`);
-		return Math.max(0, bytes - cgroupStat(group, "inactive_file"));
+		const current = () => {
+			const bytes = Number(readFileSync(file, "utf8").trim());
+			if (!Number.isSafeInteger(bytes) || bytes < 0) throw new Error(`cannot read ${file}`);
+			return bytes;
+		};
+		// Cache reclaimed between the two files would leave the older total counting it, so take the lower total.
+		const before = current();
+		const inactive = cgroupStat(group, "inactive_file");
+		return Math.max(0, Math.min(before, current()) - inactive);
 	} catch (error) {
 		if (["ENOENT", "ENODEV"].includes((error as NodeJS.ErrnoException).code ?? "")) return undefined;
 		throw error;
@@ -956,7 +965,8 @@ export async function admit(
 /**
  * Until `signal` aborts, sample the CPU use and memory of the admitted command in systemd scope
  * `unit` every SETTLE_MS, keep its admission's `cores` at the most CPUs it kept busy over one
- * sample in the last RECENT_MS, rounded, and `memory` at the most bytes it held at a sample, and
+ * sample in the last RECENT_MS, rounded, and `memory` at the most bytes it held at a sample,
+ * rounded up to MEMORY_STEP, and
  * record the scope's cgroup, from which other callers read what it holds now, so they count it at
  * its busiest rather than at a lull.
  */
@@ -994,7 +1004,7 @@ export async function measure(
 		// Other gates read the scope's memory live from its cgroup, once it exists.
 		group ??= host.memoryGroup(admission.unit);
 		const held = group === undefined ? undefined : host.held(group);
-		if (held !== undefined) memory = Math.max(memory ?? 0, held);
+		if (held !== undefined) memory = Math.max(memory ?? 0, Math.ceil(held / MEMORY_STEP) * MEMORY_STEP);
 		const measured = { cores, ...(group !== undefined && { group }), ...(memory !== undefined && { memory }) };
 		// Checked every sample, so an admission another gate dropped counts again within one.
 		for (let ledger = host.ledger(); ; ledger = host.ledger()) {

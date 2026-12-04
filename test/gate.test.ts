@@ -39,6 +39,7 @@ import {
 	linuxMemory,
 	measure,
 	memoryCgroups,
+	MEMORY_STEP,
 	type Owner,
 	owner,
 	processStart,
@@ -528,11 +529,13 @@ test("a gate publishes its scope's cgroup once the kernel reports the scope's me
 	const host = testHost(tempDir(), state);
 	host.publish(host.ledger(), [{ id: "build", at: 0, ...me }]);
 	host.usage = () => 0;
-	// Before the scope exists, then for good, holding 2 GiB, then 5, then lulling at 3.
+	// Before the scope exists, then for good, holding 2 GiB, then 5, then lulling.
 	const samples = [
 		{ group: undefined, held: undefined },
 		{ group: buildGroup, held: 2 * GiB },
 		{ group: buildGroup, held: 5 * GiB },
+		// Within the step it rounds up to, a rise rewrites nothing.
+		{ group: buildGroup, held: 5 * GiB - MEMORY_STEP + 1 },
 		{ group: buildGroup, held: 3 * GiB },
 	];
 	let sample: { group?: string; held?: number } = {};
