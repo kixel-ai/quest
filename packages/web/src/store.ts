@@ -1057,13 +1057,10 @@ const ADDED: [
 	// A posted finding's full text; null where its round sent only titles.
 	["review_findings", "body", "TEXT"],
 	// What a fix's `## Caused by` line says past its finder: the reviewer a `reviewer` finder names, how far the
-	// regression reached, and the closed fix it redoes; and, by repository id, the fix's repository when it is not the
-	// culprit's and the replaced fix's when it is not the fix's.
+	// regression reached, and the closed fix it redoes.
 	["breakages", "reviewer", "TEXT"],
 	["breakages", "severity", "TEXT"],
 	["breakages", "replaces", "INTEGER"],
-	["breakages", "fix_repository", "INTEGER"],
-	["breakages", "replaces_repository", "INTEGER"],
 	// Why the queue would refuse its description's `## Caused by` lines now, empty when it would not, and null for a row
 	// not read since the column was added.
 	["pulls", "caused_by", "TEXT"],

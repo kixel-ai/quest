@@ -33,8 +33,8 @@ export interface Culprit {
 }
 
 /**
- * One breakage, which lives in its culprit's repository. One naming an incident is keyed by its repository and that ID,
- * else by its repository, culprit, and fix with the fix's repository, so a resend replaces it. An open incident closes when it is reported again with its culprit, or when a merged
+ * One breakage. One naming an incident is keyed by its repository and that ID, else by its repository, culprit, and
+ * fix, so a resend replaces it. An open incident closes when it is reported again with its culprit, or when a merged
  * fix's `## Caused by` names it: the fix's record, holding culprit, fix, and incident, then replaces it. A store
  * replacing an incident keeps its earlier `at`, and its finder when the fix names none, since the fix opened later.
  */
@@ -55,12 +55,8 @@ export interface BreakageRecord {
 	reviewer?: string | null;
 	/** How far the regression reached, as the line says; null or absent when it does not. */
 	severity?: Severity | null;
-	/** The earlier fix, closed unmerged, that this one redoes; null or absent for none. */
+	/** The earlier fix in the fix's repository, closed unmerged, that this one redoes; null or absent for none. */
 	replaces?: number | null;
-	/** The fix's repository as lowercase `owner/repo` when it is not the culprit's; null or absent when it is. */
-	fixRepository?: string | null;
-	/** The replaced fix's repository as lowercase `owner/repo` when it is not the fix's; null or absent when it is. */
-	replacesRepository?: string | null;
 }
 
 const { fail, isObject, text, maybe, instant, oneOf, exact, pull, repository } = parser("breakage record");
@@ -95,19 +91,7 @@ export function parseBreakage(value: unknown): BreakageRecord {
 	if (!isObject(value)) return fail("not an object");
 	exact(
 		value,
-		[
-			"repository",
-			"culprit",
-			"fix",
-			"incident",
-			"found",
-			"at",
-			"reviewer",
-			"severity",
-			"replaces",
-			"fixRepository",
-			"replacesRepository",
-		],
+		["repository", "culprit", "fix", "incident", "found", "at", "reviewer", "severity", "replaces"],
 		"the breakage",
 	);
 	const incident = maybe(value.incident, "the incident");
@@ -126,24 +110,9 @@ export function parseBreakage(value: unknown): BreakageRecord {
 		record.severity = value.severity === null ? null : oneOf(value.severity, SEVERITIES, "its severity");
 	if (value.replaces !== undefined)
 		record.replaces = value.replaces === null ? null : pull(value.replaces, "the fix it replaces");
-	if (value.fixRepository !== undefined)
-		record.fixRepository =
-			value.fixRepository === null ? null : repository(value.fixRepository, "the fix's repository");
-	if (value.replacesRepository !== undefined)
-		record.replacesRepository =
-			value.replacesRepository === null
-				? null
-				: repository(value.replacesRepository, "the repository of the fix it replaces");
-	const elsewhere = record.fixRepository ?? null;
-	const replacing = record.replacesRepository ?? null;
 	if (record.fix === null && record.incident === null) fail("it names neither a fix nor an incident");
 	if (record.fix !== null && record.culprit === null) fail("a fix names no culprit");
-	if (elsewhere !== null && record.fix === null) fail("a fix's repository names no fix");
-	if (elsewhere === record.repository) fail("the fix's repository is the culprit's");
-	if (elsewhere === null && record.fix !== null && record.fix === record.culprit?.number) fail("a PR fixes itself");
-	if (replacing !== null && (record.replaces ?? null) === null) fail("a replaced fix's repository names no fix");
-	if (replacing !== null && replacing === (elsewhere ?? record.repository))
-		fail("the replaced fix's repository is the fix's");
+	if (record.fix !== null && record.fix === record.culprit?.number) fail("a PR fixes itself");
 	const reviewer = record.reviewer ?? null;
 	if (reviewer !== null && /[\r\n]/.test(reviewer)) fail("the reviewer spans lines");
 	if (reviewer !== null && record.found !== "reviewer") fail("a reviewer names no reviewer finder");
@@ -152,10 +121,4 @@ export function parseBreakage(value: unknown): BreakageRecord {
 
 /** The identity a store replaces a breakage by. */
 export const breakageKey = (b: BreakageRecord): string =>
-	JSON.stringify(
-		b.incident !== null
-			? [b.repository, b.incident]
-			: b.fixRepository
-				? [b.repository, b.culprit?.number, b.fixRepository, b.fix]
-				: [b.repository, b.culprit?.number, b.fix],
-	);
+	JSON.stringify(b.incident === null ? [b.repository, b.culprit?.number, b.fix] : [b.repository, b.incident]);

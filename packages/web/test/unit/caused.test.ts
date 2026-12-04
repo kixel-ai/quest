@@ -117,7 +117,7 @@ test("a reviewer name longer than a name is prose, and names no reviewer", () =>
 	expect(line).toMatchObject({ found: "reviewer", reviewer: null });
 });
 
-test("a merged fix's breakages: one per culprit and incident, in any repository, never the fix itself", () => {
+test("a merged fix's breakages: one per culprit and incident in its own repository, never the fix itself", () => {
 	const fix = {
 		repository: "acme/app",
 		number: 20,
@@ -126,17 +126,15 @@ test("a merged fix's breakages: one per culprit and incident, in any repository,
 			"- [acme/app#3](u) - x (found by reviewer Pullfrog; severity medium; replaces https://github.com/acme/app/pull/19)",
 			"- [acme/app#3](u) - x again (found by person)",
 			"- [Acme/App#4](u) - y (found by canary; incident INC-1; replaces https://github.com/acme/lib/pull/2)",
-			"- [acme/lib#6](u) - in another repository (found by check; replaces https://github.com/acme/app/pull/18)",
-			"- [acme/lib#20](u) - another repository's PR of the same number (found by check)",
+			"- [acme/lib#6](u) - in another repository (found by check)",
 			"- [acme/app#20](u) - itself (found by check)",
 			"- [acme/app#5](u) - z",
 		),
 	};
-	const culprit = (number: number) => ({ number, merged: null, tier: null, size: null, writers: [], reviewers: [] });
 	expect(breakagesOf(fix)).toEqual([
 		{
 			repository: "acme/app",
-			culprit: culprit(3),
+			culprit: { number: 3, merged: null, tier: null, size: null, writers: [], reviewers: [] },
 			fix: 20,
 			incident: null,
 			found: "reviewer",
@@ -145,40 +143,18 @@ test("a merged fix's breakages: one per culprit and incident, in any repository,
 			severity: "medium",
 			replaces: 19,
 		},
-		// What a line does not say is left out; a replaced fix in another repository names it.
+		// What a line does not say is left out, as is a replaced fix in another repository.
 		{
 			repository: "acme/app",
-			culprit: culprit(4),
+			culprit: { number: 4, merged: null, tier: null, size: null, writers: [], reviewers: [] },
 			fix: 20,
 			incident: "INC-1",
 			found: "canary",
 			at: fix.created,
-			replaces: 2,
-			replacesRepository: "acme/lib",
-		},
-		// A culprit in another repository names the fix's, and a replaced fix in the fix's own names none.
-		{
-			repository: "acme/lib",
-			culprit: culprit(6),
-			fix: 20,
-			incident: null,
-			found: "check",
-			at: fix.created,
-			replaces: 18,
-			fixRepository: "acme/app",
-		},
-		{
-			repository: "acme/lib",
-			culprit: culprit(20),
-			fix: 20,
-			incident: null,
-			found: "check",
-			at: fix.created,
-			fixRepository: "acme/app",
 		},
 		{
 			repository: "acme/app",
-			culprit: culprit(5),
+			culprit: { number: 5, merged: null, tier: null, size: null, writers: [], reviewers: [] },
 			fix: 20,
 			incident: null,
 			found: null,
