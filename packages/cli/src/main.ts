@@ -1612,7 +1612,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"`outcome finished|failed|limited|logged-out|stopped`, a blank line, and the agent's final reply. " +
 				"Start and resume exit 0 once the turn is queued; wait exits 0 when the agent finished, 3 when its account hit a " +
 				"usage limit or ran out of credit, 4 when the CLI is logged out (after printing its login command), 2 for " +
-				"invalid arguments, 128 plus the signal number when interrupted, and 1 otherwise.",
+				"invalid arguments, 128 plus the signal number when interrupted, and 1 otherwise. A Codex turn whose config routes it " +
+				"through a gateway or custom provider is stopped and reported limited at the first 429 Codex gives up retrying, " +
+				"rather than left to sleep through the pool's Retry-After.",
 		);
 	const launchOptions = (command: Command) =>
 		command

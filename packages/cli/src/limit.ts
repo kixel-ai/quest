@@ -8,6 +8,13 @@
 export const EXHAUSTED = /credit balance is too low|insufficient_quota|exceeded your current quota|quota exceeded/i;
 
 /**
+ * Codex's failure once it gave up retrying a 429. From OpenAI that may be a
+ * brief throttle, but a gateway or custom provider such as CLIProxyAPI has
+ * already retried every credential it pools, so there it is the pool's usage limit.
+ */
+export const RETRIED_429 = /exceeded retry limit, last status: 429\b/;
+
+/**
  * Messages for a spent usage limit or key balance, such as Claude Code's
  * "You've hit your weekly limit" or "5-hour limit reached", and Codex's "You've hit
  * your usage limit". A CLIProxyAPI pool whose

@@ -67,7 +67,8 @@ import {
 } from "./agent";
 import { REVIEW } from "./context";
 import { GitError, discoveryEnv, git } from "./git";
-import { AGY_LIMIT, LIMIT, agyReset, codexReset } from "./limit";
+import { AGY_LIMIT, LIMIT, RETRIED_429, agyReset, codexReset } from "./limit";
+import { CodexConfigError, type CodexSelection, codexConfigFile, codexSelection } from "./codex-route";
 import {
 	type AskHarness,
 	type Asked,
@@ -1554,7 +1555,7 @@ function inside(path: string, root: string): boolean {
 export function codexRoute(env: NodeJS.ProcessEnv, root: string): CodexRoute | undefined {
 	if (env.OPENAI_BASE_URL) return { gateway: codexGateway(env, env.OPENAI_BASE_URL) };
 	const home = env.HOME || homedir();
-	const file = join(env.CODEX_HOME || join(home, ".codex"), "config.toml");
+	const file = codexConfigFile(env);
 	let source: string;
 	try {
 		source = readFileSync(file, "utf8");
@@ -1568,31 +1569,25 @@ export function codexRoute(env: NodeJS.ProcessEnv, root: string): CodexRoute | u
 			"not supported",
 			`quest review cannot carry routing from ${file}: ${why}`,
 		);
-	let config: Record<string, unknown>;
+	let selection: CodexSelection;
 	try {
-		config = parseToml(source);
+		selection = codexSelection(parseToml(source));
 	} catch (error) {
+		if (error instanceof CodexConfigError) throw unsupported(error.message);
 		// The parser's message quotes the source, which may hold a credential.
-		const at = error instanceof TomlError ? ` at line ${error.line}, column ${error.column}` : "";
-		throw unsupported(`it is not valid TOML${at}`);
+		if (error instanceof TomlError)
+			throw unsupported(`it is not valid TOML at line ${error.line}, column ${error.column}`);
+		throw error;
 	}
-	const profile = config.profile;
-	const active = typeof profile === "string" ? record(record(config.profiles)?.[profile]) : undefined;
-	const selected = active?.model_provider ?? config.model_provider;
-	if (selected !== undefined && typeof selected !== "string") throw unsupported("model_provider is not a string");
-	const table = selected === undefined ? undefined : record(config.model_providers)?.[selected];
-	if (selected === undefined || table === undefined) {
-		// openai_base_url configures only the OpenAI provider.
-		if (selected !== undefined && selected !== "openai") return undefined;
-		const value = active?.openai_base_url ?? config.openai_base_url;
-		if (value === undefined) return undefined;
-		if (typeof value !== "string") throw unsupported("openai_base_url is not a string");
-		const url = URL.parse(value);
+	if (selection === undefined) return undefined;
+	if ("gateway" in selection) {
+		const url = URL.parse(selection.gateway);
 		if (url === null || !["http:", "https:"].includes(url.protocol))
 			throw unsupported("openai_base_url is not an HTTP(S) URL");
 		if (url.username || url.password) throw unsupported("openai_base_url holds a credential");
-		return { gateway: codexGateway(env, value, file) };
+		return { gateway: codexGateway(env, selection.gateway, file) };
 	}
+	const { provider: selected, table } = selection;
 	// The provider table travels in arguments, so only fields without literal credentials pass.
 	const fields = record(table);
 	const at = `model_providers.${selected}`;
@@ -2435,13 +2430,6 @@ export async function reviewerEnvironment(
 ): Promise<NodeJS.ProcessEnv> {
 	return (await prepare(harness, cwd, env)).env;
 }
-
-/**
- * Codex's failure once it gave up retrying a 429. From OpenAI that may be a
- * brief throttle, but a gateway or custom provider such as CLIProxyAPI has
- * already retried every credential it pools, so there it is the pool's usage limit.
- */
-export const RETRIED_429 = /exceeded retry limit, last status: 429\b/;
 
 /** Run one reviewer turn on `model`, failing on any error it reports, and as logged out on an authentication error. */
 async function turn(cli: Cli, call: Turn, cwd: string, model: string): Promise<Reply> {
