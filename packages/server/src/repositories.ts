@@ -29,7 +29,13 @@ function listed(value: unknown) {
 }
 
 /** Record the identity and App membership a `repository`, `installation` or `installation_repositories` delivery carries. */
-export async function membershipEvent(db: Connection, event: string, payload: ObjectValue, owners: string[], now: number) {
+export async function membershipEvent(
+	db: Connection,
+	event: string,
+	payload: ObjectValue,
+	owners: string[],
+	now: number,
+) {
 	const at = new Date(now).toISOString();
 	if (event === "repository") {
 		const repository = identity(payload.repository);

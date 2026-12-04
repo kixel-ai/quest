@@ -204,7 +204,10 @@ test("records land as sessions and breakages under the token's host, and a retry
 		{ ...incident, repository: "outside/repo", culprit: { ...culprit, number: 1 }, fix: 3 },
 		{ ...incident, incident: "https://alerts.example/2", culprit: { ...culprit, number: 1 }, replaces: 2 },
 	]) {
-		const refused = await post(INGEST.records.path, { records: [record({ session: "claim" })], breakages: [claim] });
+		const refused = await post(INGEST.records.path, {
+			records: [record({ session: "claim" })],
+			breakages: [claim],
+		});
 		expect(refused.status).toBe(400);
 		expect(await refused.text()).toContain("cannot name a fix");
 	}

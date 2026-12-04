@@ -30,6 +30,11 @@ ALTER TABLE breakage_reports
 	ADD COLUMN IF NOT EXISTS replaces_repository_id UInt64 DEFAULT 0 COMMENT '0 resolves `replaces_repository` by name.' AFTER replaces_repository,
 	ADD COLUMN IF NOT EXISTS named_at DateTime64(3, 'UTC') DEFAULT at COMMENT 'When the report named its repositories: a merged fix''s merge, else when it observed the breakage.' AFTER at;
 
+-- A PR's repository by ID, so another repository taking the name keeps its own row of a same-numbered PR.
+ALTER TABLE pulls
+	ADD COLUMN IF NOT EXISTS repository_id UInt64 COMMENT 'The repository''s GitHub ID; 0 when its writer did not know it.' AFTER repository,
+	MODIFY ORDER BY (repository, number, repository_id);
+
 -- Each run of a name by one repository: the name resolves to `repository_id` from `since` until the next run's. The
 -- first run reaches back to 1970, so a reference older than all evidence resolves to the first known holder; a
 -- rename never ends a run, as GitHub redirects the old name until another repository takes it.
@@ -67,12 +72,14 @@ COMMENT 'One row: each name''s runs as (since, repository_id) in order, each rep
 -- Landed PRs, as 0011 defined them, with the repository ID their name resolved to when they landed.
 CREATE OR REPLACE VIEW v_landed AS
 WITH (SELECT aliases FROM v_repository_lookup) AS aliases
-SELECT repository, tupleElement(arrayLast(x -> tupleElement(x, 1) <= landed_at, aliases[repository]), 2) AS repository_id, number, title, quest, head_sha, body, landed_at
+SELECT repository,
+	if(id != 0, id, tupleElement(arrayLast(x -> tupleElement(x, 1) <= landed_at, aliases[repository]), 2)) AS repository_id,
+	number, title, quest, head_sha, body, landed_at
 FROM (
-	SELECT repository, number, title, quest, head_sha, body, assumeNotNull(merged_at) AS landed_at
+	SELECT repository, repository_id AS id, number, title, quest, head_sha, body, assumeNotNull(merged_at) AS landed_at
 	FROM pulls FINAL WHERE state = 'merged' AND merged_at IS NOT NULL
 	UNION ALL
-	SELECT p.repository, p.number, p.title, p.quest, p.head_sha, p.body, q.at AS landed_at
+	SELECT p.repository, p.repository_id, p.number, p.title, p.quest, p.head_sha, p.body, q.at AS landed_at
 	FROM pulls AS p FINAL INNER JOIN queue_landings AS q FINAL
 		ON (p.repository, p.base, p.number, p.head_sha) = (q.repository, q.base, q.number, q.candidate)
 	WHERE p.state = 'closed'
@@ -93,9 +100,12 @@ COMMENT 'One row per (session, PR), cost = the session''s share on that PR; repo
 -- resolves keeps its own rows under repository_id 0.
 CREATE OR REPLACE VIEW v_pulls AS
 WITH (SELECT aliases FROM v_repository_lookup) AS aliases
-SELECT tupleElement(arrayLast(x -> tupleElement(x, 1) <= updated_at, aliases[repository]), 2) AS repository_id, repository, number, title, state, author, quest, size, opened_at, merged_at, closed_at,
-	updated_at
-FROM pulls FINAL
+SELECT if(p.repository_id != 0, p.repository_id,
+		tupleElement(arrayLast(x -> tupleElement(x, 1) <= p.updated_at, aliases[p.repository]), 2)) AS repository_id,
+	p.repository AS repository, p.number AS number, p.title AS title, p.state AS state, p.author AS author,
+	p.quest AS quest, p.size AS size, p.opened_at AS opened_at, p.merged_at AS merged_at, p.closed_at AS closed_at,
+	p.updated_at AS updated_at
+FROM pulls AS p FINAL
 ORDER BY updated_at DESC
 LIMIT 1 BY repository_id, if(repository_id = 0, repository, ''), number
 COMMENT 'Each PR once by repository ID across its repository''s names, as its latest row records it';

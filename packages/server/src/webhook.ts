@@ -19,13 +19,14 @@ export interface Webhook {
 	now(): number;
 }
 
-/** The PR row used by both the initial seed and payload-only updates. */
-export function pullRow(repository: string, pull: ObjectValue) {
+/** The PR row used by both the initial seed and payload-only updates, in the repository with ID `repositoryId`. */
+export function pullRow(repository: string, repositoryId: number, pull: ObjectValue) {
 	const head = object(pull.head);
 	const ref = string(head.ref);
 	const body = pull.body == null ? "" : String(pull.body);
 	return {
 		repository,
+		repository_id: repositoryId,
 		number: pull.number,
 		title: pull.title,
 		state: pull.merged_at ? "merged" : pull.state,
@@ -49,7 +50,7 @@ export function pullRow(repository: string, pull: ObjectValue) {
 async function pullEvent(db: Connection, payload: ObjectValue, event: string, delivery: string) {
 	const signed = identity(payload.repository);
 	const repository = signed.name;
-	const row = pullRow(repository, object(payload.pull_request));
+	const row = pullRow(repository, signed.id, object(payload.pull_request));
 	await insert(db, "repository_names", [observation(signed, string(row.updated_at), event)]);
 	const review = event === "pull_request_review" ? object(payload.review) : null;
 	await insert(db, "pull_events", [

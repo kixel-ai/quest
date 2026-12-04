@@ -46,7 +46,11 @@ export async function syncTree(repository: string) {
 	const branch = string(meta.default_branch).split("/").map(encodeURIComponent).join("/");
 	const tip = await gh.get(`${path}/git/ref/heads/${branch}`, token);
 	const sha = string(object(tip.object).sha);
-	const pulls = (await gh.list(`${path}/pulls?state=open&per_page=100`, token)).map((p) => pullRow(repository, p));
+	const id = meta.id;
+	if (typeof id !== "number" || !Number.isSafeInteger(id) || id < 1) throw new Error("invalid repository ID");
+	const pulls = (await gh.list(`${path}/pulls?state=open&per_page=100`, token)).map((p) =>
+		pullRow(repository, id, p),
+	);
 	if (pulls.length) await insert(db, "pulls", pulls);
 	const refs = await gh.list(`${path}/git/matching-refs/heads/quest/?per_page=100`, token);
 	// A branch left behind by a PR that merged or the queue landed holds no claim; the seed has no such PRs to say so.

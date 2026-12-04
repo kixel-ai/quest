@@ -931,9 +931,9 @@ function settleSeeds(state: Replayed, id: number, skipped: Record<string, number
 }
 
 /** Write what a repository's replay left. */
-async function writeRepository(sink: Sink, report: Report, state: Replayed, repository: string) {
+async function writeRepository(sink: Sink, report: Report, state: Replayed, repository: string, id: number) {
 	for (const { at, row } of state.pulls.values())
-		await write(sink, report, stamped(at, { pulls: [{ repository, ...row }] }));
+		await write(sink, report, stamped(at, { pulls: [{ repository, repository_id: id, ...row }] }));
 	for (const { at, attempt: a } of state.runs.values()) {
 		const pulls = [...(state.links.get(a.runId) ?? [])].sort((x, y) => x - y);
 		const upload = parseCi({
@@ -1011,7 +1011,7 @@ export async function backfill(source: Source, sink: Sink, now = Date.now()): Pr
 		const { id, state } = current;
 		settleSeeds(state, id, report.skipped);
 		if (state.pulls.size + state.runs.size + state.results.size + state.gone.length > 0)
-			await writeRepository(sink, report, state, named(names, id));
+			await writeRepository(sink, report, state, named(names, id), id);
 	};
 	for await (const key of source.keys("log/repository/")) {
 		const match = /^log\/repository\/(-?\d+)\//.exec(key);
