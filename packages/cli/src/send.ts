@@ -605,8 +605,10 @@ async function sendOnce(deps: SendDependencies, dir: string): Promise<Sent[]> {
 	return due || out.failures.length || out.notes.length ? finish(deps, dir, out) : out.sent;
 }
 
-/** A fork as a queued review names it. */
+/** A fork as a queued review names it; a stop an older `quest` queued names it without its ID, which fails. */
 function forkRepository(fork: Fork): { repository: Repository; id: number } {
+	if (typeof fork !== "object" || !Number.isSafeInteger(fork.id))
+		throw new Error(`a stop queued by an older quest names its fork ${JSON.stringify(fork)} without its ID`);
 	const [owner, repo] = fork.repository.split("/") as [string, string];
 	return { repository: { owner, repo }, id: fork.id };
 }
