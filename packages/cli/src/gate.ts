@@ -433,10 +433,14 @@ function cgroupHeld(group: string): number | undefined {
 			if (!Number.isSafeInteger(bytes) || bytes < 0) throw new Error(`cannot read ${file}`);
 			return bytes;
 		};
-		// Cache reclaimed between the two files would leave the older total counting it, so take the lower total.
-		const before = current();
-		const inactive = cgroupStat(group, "inactive_file");
-		return Math.max(0, Math.min(before, current()) - inactive);
+		// Cache reclaimed while the two files are read leaves a total and a cache count that disagree, so read again
+		// until the total holds across the cache count, and past a few tries, take the lower total.
+		for (let tries = 1; ; tries++) {
+			const before = current();
+			const inactive = cgroupStat(group, "inactive_file");
+			const after = current();
+			if (after >= before || tries === 3) return Math.max(0, Math.min(before, after) - inactive);
+		}
 	} catch (error) {
 		if (["ENOENT", "ENODEV"].includes((error as NodeJS.ErrnoException).code ?? "")) return undefined;
 		throw error;

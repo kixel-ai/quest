@@ -533,9 +533,9 @@ test("a gate publishes its scope's cgroup once the kernel reports the scope's me
 	const samples = [
 		{ group: undefined, held: undefined },
 		{ group: buildGroup, held: 2 * GiB },
-		{ group: buildGroup, held: 5 * GiB },
-		// Within the step it rounds up to, a rise rewrites nothing.
 		{ group: buildGroup, held: 5 * GiB - MEMORY_STEP + 1 },
+		// Within the step it rounds up to, a rise rewrites nothing.
+		{ group: buildGroup, held: 5 * GiB },
 		{ group: buildGroup, held: 3 * GiB },
 	];
 	let sample: { group?: string; held?: number } = {};
