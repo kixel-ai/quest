@@ -1,4 +1,14 @@
-import { has, holds, isQuest, merge, parse, permanent, ROOT, remove, resolveLists } from "@kixel-ai/quest-core/core";
+import {
+	has,
+	holds,
+	isQuest,
+	merge,
+	parse,
+	permanent,
+	ROOT,
+	remove,
+	resolveConflicts,
+} from "@kixel-ai/quest-core/core";
 import { fromBase64 } from "./crypto";
 import type { Api } from "./github";
 
@@ -104,7 +114,7 @@ export class Lists {
 			if (files.some((f) => f === undefined || f.type !== "blob" || f.mode !== o?.mode)) return null;
 			const [mine, common, other] = await Promise.all(files.map((f) => this.#blob((f as File).sha)));
 			if (mine === null || common === null || other === null) return null;
-			const chunks = resolveLists(path, merge(mine, common, other));
+			const chunks = resolveConflicts(path, merge(mine, common, other));
 			if (chunks.some((chunk) => !Array.isArray(chunk))) return null;
 			texts.set(path, (chunks as string[][]).flat().join("\n"));
 			resolved.push(o as File);

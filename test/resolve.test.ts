@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 
 import { describe, expect, test } from "bun:test";
 
-import { check, parse, render, resolveLists } from "../packages/core/src/core";
+import { check, parse, render, resolveConflicts } from "../packages/core/src/core";
 import { DRIVER, OLD_DRIVERS, type ResolveOptions, resolveFile } from "../packages/cli/src/resolve";
 import { heal, init, uninstall } from "../packages/cli/src/setup";
 import { run, tempDir } from "./fixture";
@@ -115,7 +115,7 @@ describe("resolve", () => {
 			crlf: false,
 		};
 		const merged = [["# [S] Quest", "", "## Goal", "", "Goal.", "", "## Required", ""], conflict, [""]];
-		expect(resolveLists("quest/q.md", merged)).toEqual(merged);
+		expect(resolveConflicts("quest/q.md", merged)).toEqual(merged);
 		// Git's line merge keeps a move it can apply, leaving only the inserts to conflict.
 		expect(merge(quest(lines(["a", "b"])), quest(lines(["b", "a"])), quest(lines(["a", "b", "c"])))).toEqual({
 			text: quest(lines(["b", "a", "c"])),
@@ -256,7 +256,7 @@ describe("resolve", () => {
 			const head = ["# [S] Quest", "", "## Goal", "", "Goal.", "", "## Required", ""];
 			const kept = { ours: [], base: [item("b")], theirs: [item("b", "edited")], crlf: false };
 			const merged = [head, { ours: [], base: [item("a")], theirs: [], crlf: false }, [""], kept, [""]];
-			expect(resolveLists("quest/README.md", merged)).toEqual([head, [], [""], kept, [""]]);
+			expect(resolveConflicts("quest/README.md", merged)).toEqual([head, [], [""], kept, [""]]);
 		});
 
 		test("keeps a Related heading for quest check to report", () => {
@@ -506,5 +506,101 @@ describe.skipIf(process.platform === "win32")("the merge driver", () => {
 		heal(plain);
 		init(plain);
 		expect(readFileSync(join(plain, ".gitattributes"), "utf8")).toBe("quest/** merge=quest\n");
+	});
+});
+
+describe("a prose line whose links changed", () => {
+	const doc = (plan: string) => quest([item("a")], plan);
+	const pr = (n: number) => `[#${n}](https://github.com/kixel-ai/quest/pull/${n})`;
+	const link = (name: string) => `[${name}](/quest/m2/${name}.md)`;
+	const line = (a: string, b: string) => `Decided: split into ${a} and ${b}, both [S].`;
+
+	test("takes each link from the side that rewrote it", () => {
+		const { text, conflicts } = merge(
+			doc(line(link("a"), link("b"))),
+			doc(line(pr(1), link("b"))),
+			doc(line(link("a"), pr(2))),
+		);
+		expect({ text, conflicts }).toEqual({ text: doc(line(pr(1), pr(2))), conflicts: 0 });
+	});
+
+	for (const [name, ours, theirs] of [
+		["text one side reworded", `${line(pr(1), link("b"))} Done.`, line(link("a"), pr(2))],
+		["a link both sides rewrote differently", line(pr(1), link("b")), line(pr(3), pr(2))],
+		["a link one side turned into text", line("a", link("b")), line(link("a"), pr(2))],
+	] as const) {
+		test(`keeps markers for ${name}`, () => {
+			expect(merge(doc(line(link("a"), link("b"))), doc(ours), doc(theirs)).conflicts).toBe(1);
+		});
+	}
+
+	/** A deterministic generator, so a failure reproduces from its seed. */
+	function random(seed: number): (n: number) => number {
+		let state = seed >>> 0 || 1;
+		return (n) => {
+			state ^= state << 13;
+			state ^= state >>> 17;
+			state ^= state << 5;
+			return (state >>> 0) % n;
+		};
+	}
+
+	const LABELS = ["a", "[S] Quest title", "#10", "`code`"];
+	const TARGETS = ["/quest/m2/a.md", "https://github.com/o/r/pull/10", "/quest/m2/b/README.md", "#goal"];
+	const TEXT = [" and ", ", then ", " (see ", "). ", " - ", " [S] ", "\n"];
+
+	/** A random line of `count` links between text, with the text and links apart. */
+	function paragraph(next: (n: number) => number, count: number, wrap: boolean) {
+		const pick = (from: string[]) => from[next(from.length)]!;
+		const text = Array.from({ length: count + 1 }, () => {
+			const words = pick(TEXT);
+			return wrap ? words : words.replaceAll("\n", " ");
+		});
+		const links = Array.from({ length: count }, () => `[${pick(LABELS)}](${pick(TARGETS)})`);
+		return { text, links };
+	}
+	const join = (text: string[], links: string[]) =>
+		text.flatMap((t, i) => (i < links.length ? [t, links[i]] : [t])).join("");
+
+	/** A link rewritten as `n`: its label, its target, or both, as a completion PR does. */
+	function rewrite(next: (n: number) => number, old: string, n: number): string {
+		const [, label, target] = /^\[([\s\S]*)\]\((.*)\)$/.exec(old)!;
+		const mode = next(3);
+		return `[${mode === 1 ? label : `#${n}`}](${mode === 2 ? target : `https://github.com/o/r/pull/${n}`})`;
+	}
+
+	test("merges random rewrites of different links as applying both", () => {
+		for (let seed = 1; seed <= 300; seed++) {
+			const next = random(seed);
+			const count = 2 + next(4);
+			const { text, links } = paragraph(next, count, next(2) === 0);
+			// Each link is left alone or rewritten by exactly one side, and each side rewrites at least one.
+			const owner = links.map((_, i) => (i < 2 ? i : next(3)));
+			const ours = links.map((l, i) => (owner[i] === 0 ? rewrite(next, l, 100 + i) : l));
+			const theirs = links.map((l, i) => (owner[i] === 1 ? rewrite(next, l, 200 + i) : l));
+			const both = links.map((l, i) => (owner[i] === 0 ? ours[i]! : owner[i] === 1 ? theirs[i]! : l));
+			const result = merge(doc(join(text, links)), doc(join(text, ours)), doc(join(text, theirs)));
+			expect(result, `seed ${seed}`).toEqual({ text: doc(join(text, both)), conflicts: 0 });
+		}
+	});
+
+	test("keeps markers for random text edits or a link both sides rewrote", () => {
+		for (let seed = 1; seed <= 300; seed++) {
+			const next = random(seed);
+			const count = 1 + next(4);
+			// One line, so git's line merge cannot separate the edits.
+			const { text, links } = paragraph(next, count, false);
+			const ours = links.map((l, i) => (i === 0 ? rewrite(next, l, 100) : l));
+			const theirs = [...links];
+			let theirText = text;
+			if (next(2) === 0) {
+				theirs[0] = rewrite(next, links[0]!, 200);
+			} else {
+				const at = next(text.length);
+				theirText = text.map((t, i) => (i === at ? `${t}edited ` : t));
+			}
+			const result = merge(doc(join(text, links)), doc(join(text, ours)), doc(join(theirText, theirs)));
+			expect(result.conflicts, `seed ${seed}: ${result.text}`).toBe(1);
+		}
 	});
 });

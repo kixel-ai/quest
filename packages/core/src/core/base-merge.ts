@@ -6,14 +6,14 @@
 //
 // A file only one parent changed since their merge base must be that parent's; one both changed must be its clean
 // line merge: merge-ort's, as `git merge` and GitHub's update-branch run it, or, where `.gitattributes` gives the path
-// the `quest` driver, which a local merge runs, `git merge-file`'s with the quest link lists `resolveLists` settles.
+// the `quest` driver, which a local merge runs, `git merge-file`'s with the conflicts `resolveConflicts` settles.
 // One way of merging must account for every file: the driver's on each quest path, or merge-ort's on all of them.
 // Anything this cannot establish as git's clean merge does not count, so the review stays stale: a binary file,
 // another merge driver, a symlink or submodule both changed, a rename one side made of a file the other changed (seen
 // here as a delete against an edit), or a path both sides deleted while either side added one, which git may pair as
 // a rename it cannot merge.
 
-import { type Chunk, merge, render, resolveLists } from "./merge";
+import { type Chunk, merge, render, resolveConflicts } from "./merge";
 import { HistogramFailure } from "./xdiff";
 
 /** A tree's entry, as git stores it. */
@@ -227,9 +227,9 @@ class TreeMerge {
 		// resolved, and without it, as on GitHub, git falls back to its own.
 		if (driver !== "quest") return ort;
 		if (!ort) this.#modes.delete("ort");
-		if (!matches(resolveLists(path, merge(ot, bt, tt)))) this.#modes.delete("driver");
+		if (!matches(resolveConflicts(path, merge(ot, bt, tt)))) this.#modes.delete("driver");
 		// The land watcher merges the PR into the base, yet records the PR head as the first parent.
-		if (!matches(resolveLists(path, merge(tt, bt, ot)))) this.#modes.delete("driver-base");
+		if (!matches(resolveConflicts(path, merge(tt, bt, ot)))) this.#modes.delete("driver-base");
 		return this.#modes.size > 0;
 	}
 

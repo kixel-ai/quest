@@ -5,8 +5,11 @@
 // are conflicts, and the common one in a quest tree is a link list both sides
 // touched: the base branch deleting finished quests' lines while a branch
 // inserts a new quest next to them. Such a conflict merges item by item: keep
-// what neither side removed and add what either side inserted. Anything else,
-// including prose, a heading, or an item both sides rewrote, stays a conflict.
+// what neither side removed and add what either side inserted. The other is a
+// prose line linking quests, where a completion PR rewrites the link to its
+// finished quest: when the sides changed only different links, each is taken
+// from the side that changed it. Anything else, including other prose, a
+// heading, or an item both sides rewrote, stays a conflict.
 // A `Required` list the merge empties loses its heading too, since an empty
 // one would block its quest forever.
 
@@ -138,6 +141,15 @@ export function render(chunks: Chunk[], size: number, diff3: boolean, labels = L
 }
 
 /**
+ * Resolve every conflict the quest merge driver settles: one that only edits
+ * the entries of one link list, and then one that only changes different
+ * inline links. Every other conflict is returned as it was.
+ */
+export function resolveConflicts(path: string, merged: Chunk[]): Chunk[] {
+	return resolveLists(path, merged).map((chunk) => (Array.isArray(chunk) ? chunk : (mergeLinks(chunk) ?? chunk)));
+}
+
+/**
  * Resolve every conflict that only edits the entries of one link list
  * (`Required`, `Related`, or `Closes`). Kept are the base entries neither side
  * removed, with the one side's edit when only one side changed one, and
@@ -147,7 +159,7 @@ export function render(chunks: Chunk[], size: number, diff3: boolean, labels = L
  * blank lines is dropped with its heading. Every other conflict is returned as
  * it was.
  */
-export function resolveLists(path: string, merged: Chunk[]): Chunk[] {
+function resolveLists(path: string, merged: Chunk[]): Chunk[] {
 	const items = {
 		ours: lists(path, merged, "ours"),
 		base: lists(path, merged, "base"),
@@ -357,4 +369,35 @@ function mergeItems(ours: Item[], base: Item[], theirs: Item[]): string[] | null
 
 function same(a: Item, b: Item): boolean {
 	return a.lines.join("\n") === b.lines.join("\n");
+}
+
+/**
+ * A whole inline link, `[label](target)`. Its label may hold one level of brackets, such as a quest's `[S]` size, and
+ * wrap across lines; its target holds no spaces or parentheses, as quest and PR links do not.
+ */
+const LINK = /\[(?:[^[\]]|\[[^[\]]*\])*\]\([^()\s]*\)/g;
+
+/**
+ * A conflict's lines when the sides changed only different inline links: the text around the links is the same in all
+ * three, and each link (label and target together) is the base's on at least one side. Each link comes from the side
+ * that changed it. Otherwise `null`.
+ */
+function mergeLinks(conflict: Conflict): string[] | null {
+	const [o, b, t] = SIDES.map((side) => {
+		const text = conflict[side].join("\n");
+		return { text: text.split(LINK), links: text.match(LINK) ?? [] };
+	});
+	const same = (side: string[]) => side.length === b.text.length && side.every((text, i) => text === b.text[i]);
+	if (b.links.length === 0 || !same(o.text) || !same(t.text)) return null;
+	const links: string[] = [];
+	for (let i = 0; i < b.links.length; i++) {
+		const [mine, base, other] = [o.links[i], b.links[i], t.links[i]];
+		if (mine === other || other === base) links.push(mine);
+		else if (mine === base) links.push(other);
+		else return null;
+	}
+	return b.text
+		.flatMap((text, i) => (i < links.length ? [text, links[i]] : [text]))
+		.join("")
+		.split("\n");
 }
