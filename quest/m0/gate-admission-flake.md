@@ -17,6 +17,10 @@ Seen once on Linux (`Expected: 12, Received: 11` at the uniqueness assertion; al
 - Have each child also print the ID `admit` returned and its PID as a cross-check, but a test change alone doesn't close this: if neither suspect reproduces under targeted delays, stop and report what was tried rather than landing the diagnostic as the fix.
 - A gate fix names its culprit PR under `## Caused by`.
 
+Decided 2026-12-03 (maintainer, `/quest-run`, after one-core pinning and 0–50 ms delays in `publish` and `ledger()` produced no duplicate): ✅ test whether `readdirSync` on the `/tmp` XFS can miss the newest version while others create and unlink files in the directory; fix `latest()` at that cause if it can, otherwise stop and report (rejected: land per-child reporting and keep watching, close as unreproducible, `/quest-advice`).
+
+Measured 2026-12-03: it can't. Four writer processes ran the ledger's draft, link, unlink, and prune cycle with 1 ms sleeps, holding one or four drafts at a time so the directory converted between XFS shortform and block format. Two readers listed it every 1 ms. Across about 400k listings in two 120 s runs, no listing missed one of five persistent entries, and no listing's newest version was lower than an earlier listing's.
+
 ## Closes
 
 - [#1340](https://github.com/kixel-ai/quest/issues/1340)
