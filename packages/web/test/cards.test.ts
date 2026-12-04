@@ -1,5 +1,5 @@
 import { applyD1Migrations, env, runInDurableObject, SELF } from "cloudflare:test";
-import { ACTIVE_LABEL, parseReviews, REVIEW_MARK } from "@kixel-ai/quest-core/core";
+import { ACTIVE_LABEL, parseWorkerReviews, REVIEW_MARK } from "@kixel-ai/quest-core/core";
 import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 import * as auth from "../src/auth";
 import { brief } from "../src/cards";
@@ -2940,7 +2940,7 @@ describe("posted review rounds", () => {
 		const run = posted(head, base, { reason: "x".repeat(1_020_000) });
 		await review([run]);
 		expect(await postedRuns(fanout.index(env, REPO), REPO, [1])).toEqual(
-			parseReviews({ runs: [run], outcomes: [] }).runs,
+			parseWorkerReviews({ runs: [run], outcomes: [] }).runs,
 		);
 	});
 
@@ -3002,7 +3002,7 @@ describe("posted review rounds", () => {
 		await review([accepted]);
 		const read = () => postedRuns(fanout.index(env, REPO), REPO, [1]);
 		const parsed = (runs: Record<string, unknown>[]) =>
-			runs.flatMap((run) => parseReviews({ runs: [run], outcomes: run === calibrated ? [refuted] : [] }).runs);
+			runs.flatMap((run) => parseWorkerReviews({ runs: [run], outcomes: run === calibrated ? [refuted] : [] }).runs);
 		expect(await read()).toEqual(parsed([older, calibrated, accepted]));
 		const settled = () =>
 			viewsOf(REPO).prepare("SELECT outcome, reason FROM review_findings WHERE id = 'post:codex:s1:1:1'").first();

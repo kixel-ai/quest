@@ -136,11 +136,18 @@ export interface FindingOutcome {
 	reason: string;
 }
 
-/** What `quest review` posts at once: its runs, and the outcomes it settled. */
+/**
+ * What `quest review` posts at once: its runs, all on PRs of the one repository whose GitHub ID it carries, as the
+ * sender resolved its name, and the outcomes it settled.
+ */
 export interface ReviewUpload {
+	repositoryId: number;
 	runs: ReviewRun[];
 	outcomes: FindingOutcome[];
 }
+
+/** A review post as the legacy Worker takes it, which predates repository IDs. */
+export type WorkerReviewUpload = Omit<ReviewUpload, "repositoryId">;
 
 const review = parser("review post");
 
@@ -338,8 +345,23 @@ function findingOutcome(value: unknown): FindingOutcome {
 	};
 }
 
-/** A review post's body, failing whole on any malformed run or outcome, or a round or outcome sent twice. */
+/**
+ * A review post's body, failing whole on any malformed run or outcome, a round or outcome sent twice, or runs naming
+ * more than one repository.
+ */
 export function parseReviews(value: unknown): ReviewUpload {
+	const { fail, isObject, exact, pull } = review;
+	if (!isObject(value)) return fail("the post is not an object");
+	exact(value, ["repositoryId", "runs", "outcomes"], "the post");
+	const repositoryId = pull(value.repositoryId, "the post's repository ID");
+	const upload = parseWorkerReviews({ runs: value.runs, outcomes: value.outcomes });
+	if (new Set(upload.runs.map((run) => run.repository)).size > 1)
+		fail("the post's runs name more than one repository");
+	return { repositoryId, ...upload };
+}
+
+/** {@link parseReviews} for the legacy Worker's body, which names no repository ID. */
+export function parseWorkerReviews(value: unknown): WorkerReviewUpload {
 	const { fail, isObject, exact } = review;
 	if (!isObject(value)) return fail("the post is not an object");
 	exact(value, ["runs", "outcomes"], "the post");

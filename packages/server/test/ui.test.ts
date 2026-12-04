@@ -18,7 +18,7 @@ import { dashboard } from "../src/ui/app";
 import { pages, panels } from "../src/ui/panels";
 import { startClickHouse, type TestServer } from "./clickhouse";
 import { refresh } from "./fixture";
-import { DAY, admit, breakage, iso, pull, reviewRun, round, session, sha, snapshot } from "./seed";
+import { DAY, admit, breakage, iso, pull, repositoryId, reviewRun, round, session, sha, snapshot } from "./seed";
 
 let clickhouse: TestServer;
 let db: Connection;
@@ -725,9 +725,9 @@ test("a panel returns its whole result up to a bound, with the whole filtered qu
 	await insert(db, "quest_trees", [tree.tree]);
 	await exec(
 		db,
-		`INSERT INTO quest_snapshots (repository, commit, pushed_at, path, milestone, title, size, kind, state_after_schedule, requires,
-			waits, claimed, claim_url)
-		SELECT '${repository}', '${sha(1)}', fromUnixTimestamp64Milli(toInt64(${now}), 'UTC'),
+		`INSERT INTO quest_snapshots (repository, repository_id, commit, pushed_at, path, milestone, title, size, kind,
+			state_after_schedule, requires, waits, claimed, claim_url)
+		SELECT '${repository}', ${repositoryId(repository)}, '${sha(1)}', fromUnixTimestamp64Milli(toInt64(${now}), 'UTC'),
 			concat('quest/m0/', leftPad(toString(number), 5, '0'), '.md'), 'm0', 'A quest', 'M', 'quest', 'ready', [], [],
 			false, NULL
 		FROM numbers(10001)`,
@@ -754,7 +754,15 @@ test("landing, escape, claim, waiting, spend and tier rules", async () => {
 	]);
 	await insert(db, "quest_trees", [tree.tree]);
 	await insert(db, "quest_snapshots", tree.quests);
-	await insert(db, "claim_branches", [{ repository, head_ref: "quest/m0/branch#1", head_sha: sha(2), version: 1 }]);
+	await insert(db, "claim_branches", [
+		{
+			repository,
+			repository_id: repositoryId(repository),
+			head_ref: "quest/m0/branch#1",
+			head_sha: sha(2),
+			version: 1,
+		},
+	]);
 	const at = iso(now - 3_600_000);
 	await insert(db, "pulls", [
 		// Closed by the merge queue after it landed the PR on the base itself.
@@ -774,7 +782,9 @@ test("landing, escape, claim, waiting, spend and tier rules", async () => {
 			reason: null,
 		},
 	]);
-	await insert(db, "queue_landings", [{ repository, base: "main", number: 1, candidate: sha(1), at }]);
+	await insert(db, "queue_landings", [
+		{ repository, repository_id: repositoryId(repository), base: "main", number: 1, candidate: sha(1), at },
+	]);
 	// The queue landed PR 1's head as a base merge it prepared, so no review names that head.
 	await insert(db, "review_runs", [reviewRun({ repository, number: 1, head: sha(9), tier: "high" })]);
 	await insert(db, "breakage_reports", [

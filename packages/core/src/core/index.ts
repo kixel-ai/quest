@@ -229,6 +229,7 @@ export {
 	RUN_OUTCOMES,
 	type ReviewRun,
 	type ReviewUpload,
+	type WorkerReviewUpload,
 	type RunOutcome,
 	SEATS,
 	SETTLED,
@@ -237,6 +238,7 @@ export {
 	type Settled,
 	type Severity,
 	parseReviews,
+	parseWorkerReviews,
 } from "./reviews";
 export {
 	ALERT_BODY_LIMIT,

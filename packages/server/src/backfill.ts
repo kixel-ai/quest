@@ -39,7 +39,7 @@ import {
 	parseDecisions,
 	parseHeartbeat,
 	parseRecord,
-	parseReviews,
+	parseWorkerReviews,
 	parseWorkerUpload,
 	parseBreakage,
 	SIZES,
@@ -371,7 +371,7 @@ function postRows(entry: Entry, names: Names, skipped: Record<string, number>, r
 			};
 		}
 		case "reviews":
-			return rows.reviews(parseReviews(body()), sender, namedAt, ids);
+			return rows.reviews(parseWorkerReviews(body()), sender, namedAt, ids);
 		case "decision-records": {
 			const value = body();
 			return rows.decisions(

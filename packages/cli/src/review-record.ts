@@ -690,7 +690,8 @@ export async function recordRounds(
 		const [owner, repo] = other.split("/") as [string, string];
 		if (!(await kixel.serves({ owner, repo }))) unserved.add(other);
 	}
-	const upload = {
+	const upload: ReviewUpload = {
+		repositoryId: pull.repositoryId,
 		runs: [
 			reviewRun(reviewed, {
 				...at,
@@ -776,7 +777,12 @@ export async function resendRun(
 		);
 	// The PR's base now, which a retarget may have changed since the run.
 	const pull = await openPull(root, baseRef, branch, deps);
-	if ("skipped" in pull || pull.repository !== unsent.pull.repository || pull.number !== unsent.pull.number)
+	if (
+		"skipped" in pull ||
+		pull.repository !== unsent.pull.repository ||
+		pull.repositoryId !== unsent.upload.repositoryId ||
+		pull.number !== unsent.pull.number
+	)
 		throw new Error(
 			`the saved run is for ${unsent.pull.repository}#${unsent.pull.number}, but ${branch}'s open PR is now ${"skipped" in pull ? "none" : pull.url}`,
 		);
@@ -1059,6 +1065,8 @@ async function postReviews(
 	upload: ReviewUpload,
 ): Promise<void> {
 	const endpoint = `${url}/reviews`;
+	// The legacy Worker, whose URL is no ingest server's, predates repository IDs and refuses fields outside its format.
+	const { repositoryId: _repositoryId, ...worker } = upload;
 	let response: Response;
 	let text: string;
 	try {
@@ -1072,7 +1080,7 @@ async function postReviews(
 				"Content-Type": "application/json",
 				"User-Agent": "quest",
 			},
-			body: JSON.stringify(upload),
+			body: JSON.stringify(url.endsWith("/ingest") ? upload : worker),
 		});
 		text = await response.text();
 	} catch (error) {

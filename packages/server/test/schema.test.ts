@@ -7,7 +7,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { ClickHouseError, type Connection, exec, insert, rows } from "../src/clickhouse";
 import { DATABASE, READONLY_USER, migrate, migrations, statements } from "../src/migrate";
 import { startClickHouse, type TestServer } from "./clickhouse";
-import { DAY, admit, breakage, iso, pull, reviewRun, round, session, sha, snapshot } from "./seed";
+import { DAY, admit, breakage, iso, pull, repositoryId, reviewRun, round, session, sha, snapshot } from "./seed";
 
 const PASSWORD = "reader-secret";
 
@@ -531,6 +531,7 @@ test("v_model_cells reports a cell's spend, review rounds, first-round findings,
 		"queue_landings",
 		[4, 5].map((number) => ({
 			repository,
+			repository_id: repositoryId(repository),
 			number,
 			base: "main",
 			candidate: sha(number === 4 ? 1 : 9),

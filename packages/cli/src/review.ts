@@ -52,6 +52,7 @@ import {
 	codeSpan,
 	parse,
 	parseReviews,
+	parseWorkerReviews,
 	parseRiskFile,
 	size as questSize,
 	riskier,
@@ -3241,7 +3242,7 @@ function heldCopies(value: unknown): boolean {
 /** Whether `value` is a branch's `pending` outcomes, each one Kixel Quest would take. */
 function pendingOutcomes(value: unknown): boolean {
 	try {
-		parseReviews({ runs: [], outcomes: value });
+		parseWorkerReviews({ runs: [], outcomes: value });
 		return true;
 	} catch {
 		return false;

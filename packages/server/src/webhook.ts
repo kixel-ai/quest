@@ -23,6 +23,8 @@ export function pullRow(repository: string, repositoryId: number, pull: ObjectVa
 	const head = object(pull.head);
 	const ref = string(head.ref);
 	const body = pull.body == null ? "" : String(pull.body);
+	// A deleted fork leaves the head with no repository.
+	const headRepository = head.repo == null ? null : identity(head.repo);
 	return {
 		repository,
 		repository_id: repositoryId,
@@ -32,7 +34,8 @@ export function pullRow(repository: string, repositoryId: number, pull: ObjectVa
 		draft: pull.draft,
 		head_ref: ref,
 		head_sha: head.sha,
-		head_repository: head.repo == null ? "" : string(object(head.repo).full_name).toLowerCase(),
+		head_repository: headRepository?.name ?? "",
+		head_repository_id: headRepository?.id ?? 0,
 		base: object(pull.base).ref,
 		author: object(pull.user).login,
 		quest: ref.startsWith("quest/") ? branchQuest(ref) : null,
@@ -51,11 +54,13 @@ async function pullEvent(db: Connection, payload: ObjectValue, event: string, de
 	const repository = signed.name;
 	const row = pullRow(repository, signed.id, object(payload.pull_request));
 	const review = event === "pull_request_review" ? object(payload.review) : null;
-	// The event held the name when it happened: a review's at its submission, which can be later than its PR's last
-	// update, and anything else at that update. v_repository_aliases drops what a later signed rename contradicts.
-	const updated = string(row.updated_at);
-	const submitted = typeof review?.submitted_at === "string" ? review.submitted_at : null;
-	const held = submitted !== null && Date.parse(submitted) > Date.parse(updated) ? submitted : updated;
+	// The delivery's repository is as GitHub sent it, so it held the name by the latest instant the payload dates: its
+	// PR's update, a review's submission, or the repository's own update, which a rename moves. v_repository_aliases drops
+	// what a later signed rename still contradicts.
+	const held = [review?.submitted_at, object(payload.repository).updated_at].reduce<string>(
+		(latest, at) => (typeof at === "string" && Date.parse(at) > Date.parse(latest) ? at : latest),
+		string(row.updated_at),
+	);
 	await insert(db, "repository_names", [observation(signed, held, event)]);
 	await insert(db, "pull_events", [
 		{

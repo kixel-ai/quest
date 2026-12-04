@@ -309,6 +309,7 @@ describe.skipIf(process.platform === "win32")("the watcher's own queue", () => {
 		const warnings: string[] = [];
 		queue.report = queueReporter(
 			"upstream/project",
+			async () => 7,
 			"main",
 			{ QUEST_INGEST_URL: "https://ingest.example", QUEST_INGEST_TOKEN: "host" },
 			{

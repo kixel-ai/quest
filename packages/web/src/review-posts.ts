@@ -1,4 +1,9 @@
-import { type FindingOutcome, parseReviews, type ReviewRun, type ReviewUpload } from "@kixel-ai/quest-core/core";
+import {
+	type FindingOutcome,
+	parseWorkerReviews,
+	type ReviewRun,
+	type WorkerReviewUpload,
+} from "@kixel-ai/quest-core/core";
 import { REVIEW_CONTEXT } from "@kixel-ai/quest-core/github/review-trust";
 import { Access } from "./access";
 import { ACCESS_AGE, ACCESS_RETRY, type ReviewCheck, reread, Unknown } from "./auth";
@@ -33,10 +38,10 @@ export async function store(env: Env, authorization: string | undefined, body: s
 	if (held === null) return { status: 401, error: "This token was never issued here, or it was revoked." };
 	const sender = held.githubId;
 	let payload: unknown;
-	let upload: ReviewUpload;
+	let upload: WorkerReviewUpload;
 	try {
 		payload = JSON.parse(body);
-		upload = parseReviews(payload);
+		upload = parseWorkerReviews(payload);
 	} catch (err) {
 		return { status: 400, error: err instanceof Error ? err.message : String(err) };
 	}
@@ -130,7 +135,7 @@ export async function store(env: Env, authorization: string | undefined, body: s
 		const stored =
 			outcomes === upload.outcomes
 				? entry
-				: { ...entry, body: JSON.stringify({ ...(payload as ReviewUpload), outcomes }) };
+				: { ...entry, body: JSON.stringify({ ...(payload as WorkerReviewUpload), outcomes }) };
 		appended = await raw.append(env, POSTS, stored, checked.key);
 	}
 	await derived(env, named);
@@ -268,7 +273,7 @@ const outcomeKey = (o: FindingKey, ids: Map<string, number>) =>
  * person posted, the findings its outcomes settle, and, for an ordered run, the open findings of the sender's older
  * sessions in its seats and the seats a newer session of theirs already holds.
  */
-function asked(sender: number, upload: ReviewUpload, ids: Map<string, number>): Query[] {
+function asked(sender: number, upload: WorkerReviewUpload, ids: Map<string, number>): Query[] {
 	const rounds = upload.runs.flatMap((run) =>
 		run.rounds.map((r) => [ids.get(run.repository), run.number, roundId(r.harness, r.session, r.round)]),
 	);
@@ -359,7 +364,12 @@ function asked(sender: number, upload: ReviewUpload, ids: Map<string, number>): 
  * person posted, or an outcome for a finding that is neither the sender's stored one nor one the upload raises; `""`
  * for none.
  */
-function conflicts(upload: ReviewUpload, ids: Map<string, number>, theirs: Found[], mine: StoredFinding[]): string {
+function conflicts(
+	upload: WorkerReviewUpload,
+	ids: Map<string, number>,
+	theirs: Found[],
+	mine: StoredFinding[],
+): string {
 	if (theirs.length > 0)
 		return `Posted by another person, so only they may replace it: ${theirs.map((r) => `#${r.number} ${r.id}`).join(", ")}.`;
 	const known = new Set(mine.map(foundKey));
@@ -382,7 +392,7 @@ function conflicts(upload: ReviewUpload, ids: Map<string, number>, theirs: Found
  * open findings of the older sessions `replaced` lists, and this run's own findings in each seat a newer one holds.
  */
 function reconciled(
-	upload: ReviewUpload,
+	upload: WorkerReviewUpload,
 	ids: Map<string, number>,
 	mine: StoredFinding[],
 	replaced: FindingKey[],
@@ -416,7 +426,7 @@ function reconciled(
 }
 
 /** The upload's one run that may replace another session's round: ordered, reviewed, and one round per seat. */
-function ordered(upload: ReviewUpload): (ReviewRun & { order: number }) | null {
+function ordered(upload: WorkerReviewUpload): (ReviewRun & { order: number }) | null {
 	const [run] = upload.runs;
 	return upload.runs.length === 1 &&
 		run !== undefined &&

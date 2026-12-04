@@ -137,7 +137,7 @@ const fix = {
 	title: "fix",
 	state: "open",
 	draft: true,
-	head: { ref: "quest/m0/a", sha: sha(1), repo: { full_name: repo } },
+	head: { ref: "quest/m0/a", sha: sha(1), repo: { id: repositoryId(repo), full_name: repo } },
 	base: { ref: "main" },
 	user: { login: "actor" },
 	body: "## Models\n- Size: M\n\n## Waiting\n- Maintainer (action): check\n\n## Caused by\n- other/project#3 - wrong (found by check; severity high; replaces https://github.com/other/project/pull/4)",
@@ -185,6 +185,7 @@ test("PR and review deliveries deduplicate, older payloads lose and a merged cro
 	await insert(db, "pulls", [
 		{
 			repository: repo,
+			repository_id: repositoryId(repo),
 			number: 5,
 			state: "merged",
 			head_ref: "x",
@@ -252,7 +253,7 @@ test("a named incident keeps only its latest-merged fix's replacement, in either
 				pull_request: {
 					...fix,
 					number: 7,
-					head: { ref: "fix", sha: sha(7), repo: { full_name: repository } },
+					head: { ref: "fix", sha: sha(7), repo: { id: repositoryId(repository), full_name: repository } },
 					body: `## Caused by\n- other/lib#3 - wrong (${line})`,
 					state: "closed",
 					created_at: opened,
@@ -348,7 +349,11 @@ test("a named incident's finder and severity follow merge order in every deliver
 					pull_request: {
 						...fix,
 						number,
-						head: { ref: "fix", sha: sha(number), repo: { full_name: repository } },
+						head: {
+							ref: "fix",
+							sha: sha(number),
+							repo: { id: repositoryId(repository), full_name: repository },
+						},
 						body: `## Caused by\n- other/lib#3 - wrong (${said === "" ? "" : `${said}; `}incident ${incident})`,
 						state: "closed",
 						created_at: merged,
@@ -404,7 +409,7 @@ test("an incident reads the same whether its fixes arrive by webhook or import, 
 	const github = (number: number, k: number, incident: string) => ({
 		...fix,
 		number,
-		head: { ref: "fix", sha: sha(number), repo: { full_name: "kixel-ai/quest" } },
+		head: { ref: "fix", sha: sha(number), repo: { id: QUEST, full_name: "kixel-ai/quest" } },
 		draft: false,
 		body: `## Caused by\n- kixel-ai/quest#3 - wrong (${said[k]!.line === "" ? "" : `${said[k]!.line}; `}incident ${incident})`,
 		state: "closed",
@@ -522,7 +527,14 @@ test("a frozen tree reflects PR and ref transitions, trusted queue landings and 
 		["quest/m0/epic/d.md", "# [S] D"],
 		["quest/m0/undated.md", "# [S] Undated\n## Scheduled\n- after launch"],
 	]);
-	await writeTree(db, repository, sha(7), "1999-12-31T00:00:00Z", files, new Map());
+	await writeTree(
+		db,
+		{ name: repository, id: repositoryId(repository), created: null },
+		sha(7),
+		"1999-12-31T00:00:00Z",
+		files,
+		new Map(),
+	);
 	const observed = () =>
 		rows(db, "SELECT path,state,claim_url FROM v_quests WHERE repository='org/live' ORDER BY path");
 	const counts = () =>
@@ -542,14 +554,19 @@ test("a frozen tree reflects PR and ref transitions, trusted queue landings and 
 		},
 	);
 	const payload = {
-		repository: { full_name: repository, default_branch: "main", pushed_at: 1234567890 },
+		repository: {
+			id: repositoryId(repository),
+			full_name: repository,
+			default_branch: "main",
+			pushed_at: 1234567890,
+		},
 		installation: { id: 1 },
 		before: sha(0),
 		after: sha(1),
 	};
 	for (const name of ["a", "b"])
 		await refs("push", { ...payload, ref: "refs/heads/quest/m0/" + name }, "create" + name);
-	const pr = { ...fix, head: { ...fix.head, repo: { full_name: repository } } };
+	const pr = { ...fix, head: { ...fix.head, repo: { id: repositoryId(repository), full_name: repository } } };
 	const post = (p: object, action: string) =>
 		deliver(
 			"pull_request",
@@ -573,6 +590,7 @@ test("a frozen tree reflects PR and ref transitions, trusted queue landings and 
 			method: "POST",
 			headers: { Authorization: "Bearer " + host },
 			body: JSON.stringify({
+				repositoryId: repositoryId(repository),
 				events: [
 					{
 						repository,
@@ -613,7 +631,7 @@ test("merged and queue-landed PRs stay terminal against same-second open snapsho
 		number,
 		draft: false,
 		body: "",
-		head: { ref: `quest/m0/q${number}`, sha: head, repo: { full_name: repository } },
+		head: { ref: `quest/m0/q${number}`, sha: head, repo: { id: repositoryId(repository), full_name: repository } },
 		updated_at: opened,
 	});
 	const open = (number: number, updated_at = at) => ({ ...pr(number), updated_at });
@@ -633,10 +651,20 @@ test("merged and queue-landed PRs stay terminal against same-second open snapsho
 			),
 			id,
 		);
-	await insert(db, "queue_landings", [{ repository, base: "main", number: 4, candidate: sha(4), at }]);
+	await insert(db, "queue_landings", [
+		{ repository, repository_id: repositoryId(repository), base: "main", number: 4, candidate: sha(4), at },
+	]);
 	// The landed head's branch still exists upstream, so only the landing evidence keeps it from claiming the quest.
 	await insert(db, "claim_branches", [
-		{ repository, head_ref: "quest/m0/q4", head_sha: sha(4), deleted: false, version: 1, delivery: "push" },
+		{
+			repository,
+			repository_id: repositoryId(repository),
+			head_ref: "quest/m0/q4",
+			head_sha: sha(4),
+			deleted: false,
+			version: 1,
+			delivery: "push",
+		},
 	]);
 	for (const number of [1, 2, 3, 4]) await post(pr(number), "opened");
 	// 1: the merge arrives before a delayed same-second open snapshot; 2: after it, and both are redelivered.

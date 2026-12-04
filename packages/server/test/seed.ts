@@ -8,8 +8,14 @@ const iso = (ms: number): string => new Date(ms).toISOString();
 
 export const DAY = 24 * 60 * 60 * 1000;
 
+/** `row` with the repository ID its writer carries, {@link repositoryId} of its name unless the test names one. */
+const identified = (row: Record<string, unknown>): Record<string, unknown> => ({
+	repository_id: repositoryId(String(row.repository)),
+	...row,
+});
+
 export function session(fields: Record<string, unknown>): Record<string, unknown> {
-	return {
+	return identified({
 		harness: "claude",
 		session: "s",
 		parent: null,
@@ -36,7 +42,7 @@ export function session(fields: Record<string, unknown>): Record<string, unknown
 		host: "workstation",
 		raw: "{}",
 		...fields,
-	};
+	});
 }
 
 export function snapshot(
@@ -45,10 +51,12 @@ export function snapshot(
 	pushedAt: number,
 	quests: Record<string, unknown>[],
 ): { tree: Record<string, unknown>; quests: Record<string, unknown>[] } {
+	const repository_id = repositoryId(repository);
 	return {
-		tree: { repository, commit: sha(commit), pushed_at: iso(pushedAt), quests: quests.length },
+		tree: { repository, repository_id, commit: sha(commit), pushed_at: iso(pushedAt), quests: quests.length },
 		quests: quests.map((quest) => ({
 			repository,
+			repository_id,
 			commit: sha(commit),
 			pushed_at: iso(pushedAt),
 			milestone: "m0",
@@ -67,7 +75,7 @@ export function snapshot(
 }
 
 export function pull(fields: Record<string, unknown>): Record<string, unknown> {
-	return {
+	return identified({
 		repository: "kixel-ai/quest",
 		number: 1,
 		title: "A PR",
@@ -86,7 +94,7 @@ export function pull(fields: Record<string, unknown>): Record<string, unknown> {
 		closed_at: null,
 		updated_at: iso(Date.now() - DAY),
 		...fields,
-	};
+	});
 }
 
 export function breakage(fields: Record<string, unknown>): Record<string, unknown> {
@@ -112,7 +120,7 @@ export function breakage(fields: Record<string, unknown>): Record<string, unknow
 }
 
 export function round(fields: Record<string, unknown>): Record<string, unknown> {
-	return {
+	return identified({
 		repository: "kixel-ai/quest",
 		number: 1,
 		head: sha(1),
@@ -128,11 +136,11 @@ export function round(fields: Record<string, unknown>): Record<string, unknown> 
 		findings: 0,
 		notes: 0,
 		...fields,
-	};
+	});
 }
 
 export function reviewRun(fields: Record<string, unknown>): Record<string, unknown> {
-	return {
+	return identified({
 		repository: "kixel-ai/quest",
 		number: 1,
 		head: sha(1),
@@ -156,7 +164,7 @@ export function reviewRun(fields: Record<string, unknown>): Record<string, unkno
 		escalation_level: null,
 		host: "workstation",
 		...fields,
-	};
+	});
 }
 
 export { iso, sha };

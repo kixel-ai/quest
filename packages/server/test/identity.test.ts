@@ -11,6 +11,7 @@ import { type Connection, exec, insert, rows } from "../src/clickhouse";
 import { routes } from "../src/main";
 import { DATABASE, migrate } from "../src/migrate";
 import type { ObjectValue } from "@kixel-ai/quest-core/github/client";
+import { refEvents } from "../src/refs";
 import { type Listing, repositoryEvent, seed, tracker } from "../src/repositories";
 import { startClickHouse, type TestServer } from "./clickhouse";
 import { DAY, iso, pull, session, sha, snapshot } from "./seed";
@@ -97,6 +98,8 @@ const ID = {
 	signed: 110,
 	paged: 111,
 	pager: 112,
+	tie: 113,
+	gap: 114,
 };
 
 /** Change what the App lists, then deliver the membership event that says so, a second after the last change. */
@@ -135,7 +138,7 @@ const merged = (repository: [number, string], number: number, body: string, open
 		head: {
 			ref: `fix-${number}`,
 			sha: sha(number),
-			repo: { full_name: repository[1] },
+			repo: { id: repository[0], full_name: repository[1] },
 		},
 		base: { ref: "main" },
 		user: { login: "actor" },
@@ -194,6 +197,7 @@ test("one signed fix charges distinct culprits across repositories, and a rename
 		session({
 			repository: "kq/a",
 			session: "wa",
+			repository_id: ID.a,
 			pulls: [5],
 			cost: 2,
 			model: "cell-a",
@@ -203,6 +207,7 @@ test("one signed fix charges distinct culprits across repositories, and a rename
 		session({
 			repository: "kq/b",
 			session: "wb",
+			repository_id: ID.b,
 			pulls: [5],
 			cost: 3,
 			model: "cell-b",
@@ -212,6 +217,7 @@ test("one signed fix charges distinct culprits across repositories, and a rename
 		session({
 			repository: "kq/fix",
 			session: "f",
+			repository_id: ID.fix,
 			pulls: [20],
 			cost: 12,
 			model: "cell-fix",
@@ -351,6 +357,7 @@ test("one signed fix charges distinct culprits across repositories, and a rename
 		session({
 			repository: "kq/a",
 			session: "reuse",
+			repository_id: ID.reuser,
 			pulls: [5],
 			cost: 100,
 			model: "cell-reuse",
@@ -409,19 +416,9 @@ test("one signed fix charges distinct culprits across repositories, and a rename
 	expect(await bugs()).toEqual(expected("kq/renamed"));
 });
 
-test("a PR's row from before its ID was known, or under its old name, reads as one PR", async () => {
+test("a PR, quest branch, tree and landing keep one row by ID across a rename, apart from a reuse of the old name", async () => {
+	// By now kq/a was renamed kq/renamed, and ID.reuser took kq/a.
 	await insert(db, "pulls", [
-		// Written before the writer knew kq/b's ID, then merged by a writer that did.
-		pull({ repository: "kq/b", number: 40, quest: "quest/legacy.md", updated_at: iso(now - 2 * DAY) }),
-		pull({
-			repository: "kq/b",
-			repository_id: ID.b,
-			number: 40,
-			quest: "quest/legacy.md",
-			state: "merged",
-			merged_at: iso(now - DAY),
-			updated_at: iso(now - DAY),
-		}),
 		// Opened under kq/a before its rename, merged under kq/renamed after it.
 		pull({
 			repository: "kq/a",
@@ -439,12 +436,7 @@ test("a PR's row from before its ID was known, or under its old name, reads as o
 			merged_at: iso(now - DAY),
 			updated_at: iso(now - DAY),
 		}),
-	]);
-	// The queue landed it under kq/a, and GitHub then reported it closed, last under kq/renamed.
-	await insert(db, "queue_landings", [
-		{ repository: "kq/a", base: "main", number: 42, candidate: sha(42), at: iso(now - 4 * DAY) },
-	]);
-	await insert(db, "pulls", [
+		// The queue landed 42 under kq/a, and GitHub then reported it closed, last under kq/renamed.
 		pull({
 			repository: "kq/renamed",
 			repository_id: ID.a,
@@ -454,12 +446,92 @@ test("a PR's row from before its ID was known, or under its old name, reads as o
 			closed_at: iso(now - 4 * DAY),
 			updated_at: iso(now - DAY),
 		}),
+		// The reused name's own PR 41 stays open.
+		pull({
+			repository: "kq/a",
+			repository_id: ID.reuser,
+			number: 41,
+			quest: "quest/moved.md",
+			updated_at: iso(now),
+		}),
 	]);
-	// A quest branch observed under kq/a before its rename, which the queue landed there, while the only row of its
-	// closed PR is under kq/renamed.
+	await insert(db, "queue_landings", [
+		{
+			repository: "kq/a",
+			repository_id: ID.a,
+			base: "main",
+			number: 42,
+			candidate: sha(42),
+			at: iso(now - 4 * DAY),
+		},
+	]);
+	expect(await rows(db, "SELECT number FROM pulls FINAL WHERE repository_id = " + ID.a + " AND number = 41")).toEqual(
+		[{ number: 41 }],
+	);
+	expect(
+		await rows(
+			db,
+			"SELECT repository, repository_id, number FROM v_landed WHERE number IN (41, 42) ORDER BY number",
+			{ output_format_json_quote_64bit_integers: "0" },
+		),
+	).toEqual([
+		{ repository: "kq/renamed", repository_id: ID.a, number: 41 },
+		{ repository: "kq/renamed", repository_id: ID.a, number: 42 },
+	]);
+	expect(await rows(db, "SELECT repository, number FROM v_open_prs WHERE number IN (41, 42)")).toEqual([
+		{ repository: "kq/a", number: 41 },
+	]);
+
+	// A quest branch pushed twice under kq/a before the rename and deleted under kq/renamed after it leaves one tombstone.
+	let tips = 0;
+	const refs = refEvents(
+		db,
+		async () => {
+			tips++;
+			return null;
+		},
+		async () => {},
+	);
+	const push = (name: string, before: string, after: string, delivery: string) =>
+		refs(
+			"push",
+			{
+				repository: { id: ID.a, full_name: name, default_branch: "main", pushed_at: 1 },
+				installation: { id: 1 },
+				ref: "refs/heads/quest/survives",
+				before,
+				after,
+			},
+			delivery,
+		);
+	await push("kq/a", "0".repeat(40), sha(50), "branch-1");
+	await push("kq/a", sha(50), sha(51), "branch-2");
+	await refs(
+		"delete",
+		{
+			repository: { id: ID.a, full_name: "kq/renamed", default_branch: "main" },
+			installation: { id: 1 },
+			ref: "quest/survives",
+			ref_type: "branch",
+		},
+		"branch-3",
+	);
+	expect(tips).toBe(1);
+	expect(
+		await rows(
+			db,
+			"SELECT repository, deleted, version FROM claim_branches FINAL WHERE head_ref = 'quest/survives'",
+			{
+				output_format_json_quote_64bit_integers: "0",
+			},
+		),
+	).toEqual([{ repository: "kq/renamed", deleted: true, version: 3 }]);
+
+	// A quest branch observed under kq/a, which the queue landed there, while its closed PR's row is under kq/renamed.
 	await insert(db, "claim_branches", [
 		{
 			repository: "kq/a",
+			repository_id: ID.a,
 			head_ref: "quest/branchy",
 			head_sha: sha(43),
 			deleted: false,
@@ -469,7 +541,14 @@ test("a PR's row from before its ID was known, or under its old name, reads as o
 		},
 	]);
 	await insert(db, "queue_landings", [
-		{ repository: "kq/a", base: "main", number: 43, candidate: sha(43), at: iso(now - 4 * DAY) },
+		{
+			repository: "kq/a",
+			repository_id: ID.a,
+			base: "main",
+			number: 43,
+			candidate: sha(43),
+			at: iso(now - 4 * DAY),
+		},
 	]);
 	await insert(db, "pulls", [
 		pull({
@@ -477,6 +556,7 @@ test("a PR's row from before its ID was known, or under its old name, reads as o
 			repository_id: ID.a,
 			number: 43,
 			head_repository: "kq/renamed",
+			head_repository_id: ID.a,
 			head_ref: "quest/branchy",
 			head_sha: sha(43),
 			state: "closed",
@@ -484,10 +564,25 @@ test("a PR's row from before its ID was known, or under its old name, reads as o
 			updated_at: iso(now - DAY),
 		}),
 	]);
-	// The tree last pushed before the rename still names kq/a; a PR opened since under kq/renamed claims its quest.
-	const tree = snapshot("kq/a", 44, now - 4 * DAY, [{ path: "quest/claimed-after-rename.md" }]);
-	await insert(db, "quest_trees", [tree.tree]);
-	await insert(db, "quest_snapshots", tree.quests);
+	expect(
+		await rows(db, "SELECT quest FROM v_claims WHERE quest IN ('quest/branchy.md', 'quest/survives.md')"),
+	).toEqual([]);
+
+	// ID.a's last tree was pushed under kq/a before the rename; a PR opened since under kq/renamed claims its quest.
+	// ID.reuser then pushes its own tree under kq/a, whose same-path quest ID.a's PR 44 must not claim.
+	const before = snapshot("kq/a", 44, now - 4 * DAY, [{ path: "quest/claimed-after-rename.md" }]);
+	const reused = snapshot("kq/a", 45, now - DAY, [
+		{ path: "quest/claimed-after-rename.md" },
+		{ path: "quest/other.md" },
+	]);
+	await insert(db, "quest_trees", [
+		{ ...before.tree, repository_id: ID.a },
+		{ ...reused.tree, repository_id: ID.reuser },
+	]);
+	await insert(db, "quest_snapshots", [
+		...before.quests.map((q) => ({ ...q, repository_id: ID.a })),
+		...reused.quests.map((q) => ({ ...q, repository_id: ID.reuser })),
+	]);
 	await insert(db, "pulls", [
 		pull({
 			repository: "kq/renamed",
@@ -498,23 +593,43 @@ test("a PR's row from before its ID was known, or under its old name, reads as o
 			updated_at: iso(now - DAY),
 		}),
 	]);
-	expect(await rows(db, "SELECT quest FROM v_claims WHERE quest = 'quest/branchy.md'")).toEqual([]);
-	expect(
-		await rows(db, "SELECT state, claim_url FROM v_quests WHERE path = 'quest/claimed-after-rename.md'"),
-	).toEqual([{ state: "claimed", claim_url: "https://github.com/kq/renamed/pull/44" }]);
-	expect(await rows(db, "SELECT number FROM v_open_prs WHERE number IN (40, 41)")).toEqual([]);
-	expect(await rows(db, "SELECT quest FROM v_claims WHERE quest IN ('quest/legacy.md', 'quest/moved.md')")).toEqual(
-		[],
-	);
 	expect(
 		await rows(
 			db,
-			"SELECT repository, repository_id, number FROM v_landed WHERE number IN (40, 41, 42) ORDER BY number",
+			"SELECT repository, path, state, claim_url, url FROM v_quests WHERE repository IN ('kq/a', 'kq/renamed') ORDER BY repository, path",
 		),
 	).toEqual([
-		{ repository: "kq/b", repository_id: ID.b, number: 40 },
-		{ repository: "kq/renamed", repository_id: ID.a, number: 41 },
-		{ repository: "kq/renamed", repository_id: ID.a, number: 42 },
+		{
+			repository: "kq/a",
+			path: "quest/claimed-after-rename.md",
+			state: "ready",
+			claim_url: null,
+			url: `https://github.com/kq/a/blob/${sha(45)}/quest/claimed-after-rename.md`,
+		},
+		{
+			repository: "kq/a",
+			path: "quest/other.md",
+			state: "ready",
+			claim_url: null,
+			url: `https://github.com/kq/a/blob/${sha(45)}/quest/other.md`,
+		},
+		{
+			repository: "kq/renamed",
+			path: "quest/claimed-after-rename.md",
+			state: "claimed",
+			claim_url: "https://github.com/kq/renamed/pull/44",
+			url: `https://github.com/kq/renamed/blob/${sha(44)}/quest/claimed-after-rename.md`,
+		},
+	]);
+	expect(
+		await rows(
+			db,
+			"SELECT repository, quests, ready, claimed FROM v_milestones WHERE repository IN ('kq/a', 'kq/renamed') ORDER BY repository",
+			{ output_format_json_quote_64bit_integers: "0" },
+		),
+	).toEqual([
+		{ repository: "kq/a", quests: 2, ready: 2, claimed: 0 },
+		{ repository: "kq/renamed", quests: 1, ready: 0, claimed: 1 },
 	]);
 });
 
@@ -781,7 +896,7 @@ test("the seed dates each page of a listing by when that page returned", async (
 	const holder = (t: number) =>
 		rows<{ id: number }>(
 			db,
-			`WITH (SELECT aliases FROM v_repository_lookup) AS aliases
+			`WITH (SELECT aliases FROM v_alias_lookup) AS aliases
 			SELECT tupleElement(arrayLast(x -> tupleElement(x, 1) <= toDateTime64('${iso(t).replace("T", " ").replace("Z", "")}', 3, 'UTC'), aliases['kq/paged']), 2) AS id`,
 			{ output_format_json_quote_64bit_integers: "0" },
 		);
@@ -824,26 +939,102 @@ test("the App's seed admits its internal repositories and withdraws what it no l
 	]);
 });
 
-/** A piece of name evidence for the model: `from` marks a signed rename's old name, `to` its new one. */
+test("a PR delivery is dated by its repository's update, and ties with a signed rename start the name at the rename", async () => {
+	const renamed = now - 2 * DAY;
+	// The PR was last updated before the rename, but its delivery shows the repository as the rename left it. It
+	// arrives first, so only the tie-break, not arrival, puts the rename ahead of it.
+	const delivered = merged([ID.tie, "kq/tie-new"], 1, "", now - 6 * DAY, now - 5 * DAY);
+	await deliver("pull_request", {
+		...delivered,
+		action: "edited",
+		pull_request: { ...delivered.pull_request, state: "open", merged_at: null, closed_at: null },
+		repository: { ...delivered.repository, updated_at: iso(renamed) },
+	});
+	await repositoryEvent(db, {
+		action: "renamed",
+		repository: { id: ID.tie, full_name: "kq/tie-new", updated_at: iso(renamed) },
+		changes: { repository: { name: { from: "tie-old" } } },
+	});
+	expect(
+		await rows(
+			db,
+			`SELECT source, toString(at) AS at FROM repository_names FINAL WHERE repository_id = ${ID.tie} AND name = 'kq/tie-new' ORDER BY source`,
+		),
+	).toEqual([
+		{ source: "pull_request", at: iso(renamed).replace("T", " ").replace("Z", "") },
+		{ source: "repository.renamed", at: iso(renamed).replace("T", " ").replace("Z", "") },
+	]);
+	expect(
+		await rows(
+			db,
+			"SELECT repository_id, toString(since) AS since FROM v_repository_aliases WHERE name = 'kq/tie-new'",
+			{ output_format_json_quote_64bit_integers: "0" },
+		),
+	).toEqual([{ repository_id: ID.tie, since: iso(renamed).replace("T", " ").replace("Z", "") }]);
+});
+
+test("a rename the App never saw leaves earlier names standing beside a later signed one", async () => {
+	// The import saw kq/gap-a; the repository then moved to kq/gap-b unseen, and later signed its move to kq/gap-c.
+	await insert(db, "repository_names", [
+		{ repository_id: ID.gap, name: "kq/gap-a", at: iso(now - 20 * DAY), source: "import" },
+	]);
+	await repositoryEvent(db, {
+		action: "renamed",
+		repository: { id: ID.gap, full_name: "kq/gap-c", updated_at: iso(now - 2 * DAY) },
+		changes: { repository: { name: { from: "gap-b" } } },
+	});
+	expect(
+		await rows(
+			db,
+			"SELECT name, repository_id FROM v_repository_aliases WHERE startsWith(name, 'kq/gap-') ORDER BY name",
+			{ output_format_json_quote_64bit_integers: "0" },
+		),
+	).toEqual([
+		{ name: "kq/gap-a", repository_id: ID.gap },
+		{ name: "kq/gap-b", repository_id: ID.gap },
+		{ name: "kq/gap-c", repository_id: ID.gap },
+	]);
+});
+
+test("a session imported before named_at existed reads it at its entry's own time", async () => {
+	// The import stamps a row a century before its entry, which only orders replays; named_at undoes the shift.
+	await insert(db, "sessions", [
+		session({
+			session: "century",
+			repository: "kq/old",
+			repository_id: 0,
+			ingested_at: "1926-03-05T00:00:00.000Z",
+		}),
+	]);
+	expect(
+		await rows(db, "SELECT toString(named_at) AS named_at FROM sessions FINAL WHERE session = 'century'"),
+	).toEqual([{ named_at: "2026-03-05 00:00:00.000" }]);
+});
+
+/**
+ * A piece of name evidence for the model: `from` marks a signed rename's old name, `to` its new one; `pull` marks a PR
+ * delivery's sighting, dated by its payload, which may predate the name.
+ */
 interface Observation {
 	id: number;
 	name: string;
 	at: number;
 	rename?: "from" | "to";
+	pull?: boolean;
 }
 
 /**
- * The name's holder at `t` as a model reads it. Evidence a later signed rename of its repository contradicts, naming
- * anything but the name that rename left, is dropped. Then the holder is the latest by `t`, else the earliest, unless
- * that one took the name by a rename, before which no one held it.
+ * The name's holder at `t` as a model reads it. A PR sighting naming the name its repository's next signed rename took
+ * is dropped. Then the holder is the latest by `t`, else the earliest, unless that one took the name by a rename, before
+ * which no one held it.
  */
 function holder(observations: Observation[], name: string, t: number): number {
 	const kept = observations.filter((o) => {
-		if (o.rename !== undefined) return true;
-		const left = observations
-			.filter((r) => r.id === o.id && r.rename === "from" && r.at > o.at)
+		if (!o.pull) return true;
+		const next = observations
+			.filter((r) => r.id === o.id && r.rename === "to" && r.at > o.at)
 			.sort((x, y) => x.at - y.at)[0];
-		return left === undefined || left.name === o.name;
+		return next === undefined || next.name !== o.name;
 	});
 	const seen = kept.filter((o) => o.name === name).sort((x, y) => x.at - y.at || x.id - y.id);
 	if (seen.length === 0) return 0;
@@ -867,6 +1058,7 @@ test("name resolution matches a model over random rename and reuse histories", a
 		id: 1 + random(4),
 		name: names[random(names.length)]!,
 		at: instant(),
+		pull: random(2) === 0,
 	}));
 	// Signed renames, each its old name a millisecond before its new one.
 	for (let i = 0; i < 8; i++) {
@@ -884,7 +1076,7 @@ test("name resolution matches a model over random rename and reuse histories", a
 			repository_id: o.id,
 			name: o.name,
 			at: iso(o.at),
-			source: o.rename === undefined ? "test" : source[o.rename],
+			source: o.rename !== undefined ? source[o.rename] : o.pull ? "pull_request" : "seed",
 		})),
 	);
 	const probes = Array.from({ length: 300 }, () => ({
@@ -899,7 +1091,7 @@ test("name resolution matches a model over random rename and reuse histories", a
 	);
 	const resolved = await rows<{ id: number }>(
 		db,
-		`WITH (SELECT aliases FROM v_repository_lookup) AS aliases
+		`WITH (SELECT aliases FROM v_alias_lookup) AS aliases
 		SELECT tupleElement(arrayLast(x -> tupleElement(x, 1) <= t, aliases[name]), 2) AS id FROM probes ORDER BY i`,
 		{ output_format_json_quote_64bit_integers: "0" },
 	);

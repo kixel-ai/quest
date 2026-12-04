@@ -1,9 +1,13 @@
 import { INGEST, QUEUE_REASON_LIMIT, type QueueEvent } from "@kixel-ai/quest-core/core";
 import { ingestTarget } from "./tokens";
 
-/** Report observed transitions without making queue progress depend on the visibility server. */
+/**
+ * Report observed transitions without making queue progress depend on the visibility server. `repositoryId` reads the
+ * repository's GitHub ID, once, when the first event posts, so landing never waits on it.
+ */
 export function queueReporter(
 	repository: string,
+	repositoryId: () => Promise<number>,
 	base: string,
 	env: NodeJS.ProcessEnv,
 	deps: { fetch: typeof fetch; now(): number; warn(line: string): void },
@@ -20,6 +24,7 @@ export function queueReporter(
 	const { url, token } = target;
 	const active = new Map<number, { candidate: string; state: QueueEvent["state"]; since: number }>();
 	let refused = false;
+	let id: Promise<number> | undefined;
 	return (number: number, candidate: string, state: QueueEvent["state"], reason?: string) => {
 		if (refused) return;
 		const last = active.get(number);
@@ -39,12 +44,14 @@ export function queueReporter(
 		if (state !== "landed" && state !== "dropped") active.set(number, { candidate, state, since: now });
 		else if (last?.candidate === candidate) active.delete(number);
 		void (async () => {
+			id ??= repositoryId();
+			const posted = { repositoryId: await id, events: [event] };
 			const response = await deps.fetch(url + INGEST.queue.path, {
 				method: "POST",
 				redirect: "error",
 				signal: AbortSignal.timeout(10_000),
 				headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-				body: JSON.stringify({ events: [event] }),
+				body: JSON.stringify(posted),
 			});
 			if (response.status === 401) refused = true;
 			await response.body?.cancel();

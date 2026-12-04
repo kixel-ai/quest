@@ -785,9 +785,31 @@ test("a fork's stops are named once its next attempt finds where they go, not wh
 	).toEqual(["acme/proj s1", "acme/proj s2"]);
 });
 
-test.each([false, true])(
-	"a review recorded on a fork's own PR is sent on that fork, where its PR opened (ingest %p)",
-	async (ingest) => {
+/** A fork PR #3 on branch `fix/y` as GitHub lists it under `name`. */
+const forkPull = (name: string, number = 3) => ({
+	number,
+	html_url: `https://github.com/${name}/pull/${number}`,
+	title: "Y",
+	head: { ref: "fix/y", repo: { full_name: name } },
+	state: "open",
+	draft: false,
+	merged_at: null,
+	created_at: "2026-11-06T10:10:00Z",
+	updated_at: "2026-11-06T11:00:00Z",
+	closed_at: null,
+	body: "",
+});
+
+test.each([
+	{ ingest: false, now: "ann/proj", reuser: false },
+	{ ingest: true, now: "ann/proj", reuser: false },
+	// Renamed while the stop waited: its PR is read, and its record sent, under the name its ID goes by now.
+	{ ingest: true, now: "ann/renamed", reuser: false },
+	// Renamed, and another repository took its old name with a PR on the same branch: never credited.
+	{ ingest: true, now: "ann/renamed", reuser: true },
+])(
+	"a review recorded on a fork's own PR is sent on that fork by its queued ID: %p",
+	async ({ ingest, now, reuser }) => {
 		const env = home();
 		if (ingest) {
 			env.QUEST_INGEST_URL = URL_;
@@ -807,29 +829,17 @@ test.each([false, true])(
 			},
 			env,
 		);
-		const pass = sender(env, 200, [session("rev", "kix-review/1")], undefined, [], ["ann/proj"]);
+		const pass = sender(env, 200, [session("rev", "kix-review/1")], undefined, [], [now]);
 		const github = pass.deps.github;
+		const read: string[] = [];
 		pass.deps.github = () => ({
 			...github(),
 			fetch: (async (input: string | URL | Request, init?: RequestInit) => {
-				if (new URL(String(input)).pathname === "/repos/ann/proj/pulls")
-					return new Response(
-						JSON.stringify([
-							{
-								number: 3,
-								html_url: "https://github.com/ann/proj/pull/3",
-								title: "Y",
-								head: { ref: "fix/y", repo: { full_name: "ann/proj" } },
-								state: "open",
-								draft: false,
-								merged_at: null,
-								created_at: "2026-11-06T10:10:00Z",
-								updated_at: "2026-11-06T11:00:00Z",
-								closed_at: null,
-								body: "",
-							},
-						]),
-					);
+				const path = new URL(String(input)).pathname;
+				read.push(path);
+				if (path === "/repositories/9") return Response.json({ id: 9, full_name: now });
+				if (path === `/repos/${now}/pulls`) return Response.json([forkPull(now)]);
+				if (reuser && path === "/repos/ann/proj/pulls") return Response.json([forkPull("ann/proj", 4)]);
 				return (github().fetch as typeof fetch)(input, init);
 			}) as typeof fetch,
 		});
@@ -843,12 +853,13 @@ test.each([false, true])(
 			}) as typeof fetch;
 		}
 		const [sent] = await sendPass(pass.deps);
-		expect(sent).toMatchObject({ repository: "ann/proj", records: 1 });
+		expect(sent).toMatchObject({ repository: now, records: 1 });
+		// Only the name its ID goes by is read, never whatever holds its old one.
+		if (now !== "ann/proj") expect(read).not.toContain("/repos/ann/proj/pulls");
 		if (ingest) {
-			// Sent by the ID the fork had when its PR was found, whoever holds its name by now.
 			const upload = parseUpload(bodies[0]);
 			expect(upload.repositoryId).toBe(9);
-			expect(upload.records.map((r) => [r.repository, r.session, r.pulls])).toEqual([["ann/proj", "rev", [3]]]);
+			expect(upload.records.map((r) => [r.repository, r.session, r.pulls])).toEqual([[now, "rev", [3]]]);
 		} else {
 			expect(parseWorkerUpload(pass.uploads[0]!.body).records.map((r) => [r.session, r.pulls])).toEqual([
 				["rev", [3]],
@@ -858,6 +869,34 @@ test.each([false, true])(
 		}
 	},
 );
+
+test("a fork review an older quest queued without its fork's ID is dropped and said once", async () => {
+	const env = home();
+	const root = checkout();
+	const stop = {
+		harness: "claude",
+		session: "rev",
+		cwd: root,
+		start: Date.parse("2026-11-06T10:00:00Z"),
+		pull: "https://github.com/ann/proj/pull/3",
+		branch: "fix/y",
+		role: "reviewing",
+		base: "ann/proj",
+	};
+	queue(stop as unknown as Parameters<typeof queue>[0], env);
+	const pass = sender(env, 200, [session("rev", "kix-review/1")], undefined, [], ["ann/proj"]);
+	expect(await sendPass(pass.deps)).toEqual([]);
+	expect(pending(env)).toEqual([]);
+	expect(pass.uploads).toEqual([]);
+	const said = (notices: string[]) => notices.filter((n) => n.includes("names no repository ID"));
+	expect(said(queue(stopped(root), env).notices)).toEqual([
+		expect.stringContaining("a review an older quest queued on ann/proj's own PR names no repository ID"),
+	]);
+	// Another such stop is dropped without saying it again.
+	queue({ ...stop, session: "rev2" } as unknown as Parameters<typeof queue>[0], env);
+	await sendPass(pass.deps);
+	expect(said(queue(stopped(root), env).notices)).toEqual([]);
+});
 
 test("a token Kixel Quest refuses at GET /forge drops the queue and stops sending until it changes", async () => {
 	const env = home();

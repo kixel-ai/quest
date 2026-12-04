@@ -31,53 +31,157 @@ ALTER TABLE breakage_reports
 	ADD COLUMN IF NOT EXISTS replaces_repository_id UInt64 DEFAULT 0 COMMENT '0 resolves `replaces_repository` by name.' AFTER replaces_repository,
 	ADD COLUMN IF NOT EXISTS named_at DateTime64(3, 'UTC') DEFAULT at COMMENT 'When the report named its repositories: a merged fix''s merge, else when it observed the breakage.' AFTER at;
 
--- A PR's repository by ID, so another repository taking the name keeps its own row of a same-numbered PR. Rows
--- written before this, or by a writer that didn't know the ID, keep 0; v_pulls reads them as the ID their name
--- resolves to, so a rename or a later row with the ID leaves one PR.
+-- The webhook- and queue-fed state, rebuilt keyed by repository ID, which every writer now carries, so a rename keeps a
+-- repository's PRs, quest branches, trees and landings as one and a name another repository takes never merges them. A
+-- row with ID 0, which no writer leaves, keys by its name. Each column is added first, so a rerun rebuilds from the
+-- rebuilt table. As with 0012, a rebuild copies a snapshot, so it runs at server start before webhooks are served.
 ALTER TABLE pulls
-	ADD COLUMN IF NOT EXISTS repository_id UInt64 COMMENT 'The repository''s GitHub ID; 0 when its writer did not know it.' AFTER repository,
-	MODIFY ORDER BY (repository, number, repository_id);
+	ADD COLUMN IF NOT EXISTS repository_id UInt64 DEFAULT 0 AFTER repository,
+	ADD COLUMN IF NOT EXISTS head_repository_id UInt64 DEFAULT 0 AFTER head_repository;
+CREATE OR REPLACE TABLE pulls (
+	repository LowCardinality(String) COMMENT 'The repository''s name when the row was written, lowercase; read v_pulls for its current one.',
+	repository_id UInt64 DEFAULT 0 COMMENT 'The repository''s GitHub ID.',
+	number UInt32,
+	title String,
+	state LowCardinality(String) COMMENT 'open, closed, or merged.',
+	draft Bool,
+	head_repository String COMMENT 'The head branch''s owner/repo, lowercase; empty when unknown.',
+	head_repository_id UInt64 DEFAULT 0 COMMENT 'The head branch''s repository''s GitHub ID; 0 when unknown.',
+	head_ref String,
+	head_sha FixedString(40),
+	base LowCardinality(String),
+	author LowCardinality(String),
+	quest Nullable(String) COMMENT 'The quest its head branch claims, and its `## Models` size.',
+	size LowCardinality(Nullable(String)),
+	waits Array(String) COMMENT 'Its body''s `## Waiting` items.',
+	body String CODEC(ZSTD(3)),
+	opened_at DateTime64(3, 'UTC'),
+	merged_at Nullable(DateTime64(3, 'UTC')),
+	closed_at Nullable(DateTime64(3, 'UTC')),
+	updated_at DateTime64(3, 'UTC'),
+	ingested_at DateTime64(3, 'UTC') DEFAULT now64(3),
+	rank UInt64 MATERIALIZED toUInt64(toUnixTimestamp64Milli(updated_at)) * 2 + (state = 'merged')
+		COMMENT 'The row''s version: its updated_at, then a merged row above an open or closed one from that instant.'
+) ENGINE = ReplacingMergeTree(rank)
+ORDER BY (repository_id, if(repository_id = 0, repository, ''), number)
+COMMENT 'Latest PR state from payload-only webhooks, by repository ID; read v_pulls'
+AS SELECT repository, repository_id, number, title, state, draft, head_repository, head_repository_id, head_ref, head_sha,
+	base, author, quest, size, waits, body, opened_at, merged_at, closed_at, updated_at, ingested_at
+FROM pulls;
 
--- How a session's or review's repository name resolves: by the ID its sender carried, else as of when it was read.
+ALTER TABLE claim_branches ADD COLUMN IF NOT EXISTS repository_id UInt64 DEFAULT 0 AFTER repository;
+CREATE OR REPLACE TABLE claim_branches (
+	repository LowCardinality(String) COMMENT 'The repository''s name when observed.',
+	repository_id UInt64 DEFAULT 0 COMMENT 'The repository''s GitHub ID.',
+	head_ref String,
+	head_sha FixedString(40),
+	deleted Bool,
+	version UInt64,
+	delivery String,
+	observed_at DateTime64(3, 'UTC') DEFAULT now64(3)
+) ENGINE = ReplacingMergeTree(version)
+ORDER BY (repository_id, if(repository_id = 0, repository, ''), head_ref)
+COMMENT 'Current upstream quest branch tips and deletion tombstones, by repository ID'
+AS SELECT repository, repository_id, head_ref, head_sha, deleted, version, delivery, observed_at FROM claim_branches;
+
+ALTER TABLE quest_trees ADD COLUMN IF NOT EXISTS repository_id UInt64 DEFAULT 0 AFTER repository;
+CREATE OR REPLACE TABLE quest_trees (
+	repository LowCardinality(String) COMMENT 'The repository''s name when pushed.',
+	repository_id UInt64 DEFAULT 0 COMMENT 'The repository''s GitHub ID.',
+	commit FixedString(40),
+	pushed_at DateTime64(3, 'UTC'),
+	quests UInt32,
+	ingested_at DateTime64(3, 'UTC') DEFAULT now64(3)
+) ENGINE = ReplacingMergeTree(ingested_at)
+PARTITION BY toYYYYMM(pushed_at)
+ORDER BY (repository_id, if(repository_id = 0, repository, ''), pushed_at, commit)
+COMMENT 'One row per quest-tree snapshot, by repository ID; its quests are in quest_snapshots'
+AS SELECT repository, repository_id, commit, pushed_at, quests, ingested_at FROM quest_trees;
+
+ALTER TABLE quest_snapshots ADD COLUMN IF NOT EXISTS repository_id UInt64 DEFAULT 0 AFTER repository;
+CREATE OR REPLACE TABLE quest_snapshots (
+	repository LowCardinality(String) COMMENT 'The repository''s name when pushed.',
+	repository_id UInt64 DEFAULT 0 COMMENT 'The repository''s GitHub ID.',
+	commit FixedString(40),
+	pushed_at DateTime64(3, 'UTC'),
+	path String COMMENT 'Its file, as `quest/m0/foo.md` or an epic''s `quest/m0/foo/README.md`.',
+	milestone LowCardinality(String),
+	title String,
+	size LowCardinality(Nullable(String)),
+	kind LowCardinality(String) COMMENT 'quest or epic.',
+	state LowCardinality(String) COMMENT 'ready, claimed, waiting, blocked, parked, or scheduled.',
+	scheduled_until Nullable(Date) COMMENT 'Latest Scheduled date across the quest and its epics.',
+	state_after_schedule LowCardinality(String) COMMENT 'parked, blocked, waiting, or ready once scheduled_until passes.',
+	requires Array(String),
+	waits Array(String),
+	claimed Bool,
+	claim_url Nullable(String),
+	ingested_at DateTime64(3, 'UTC') DEFAULT now64(3)
+) ENGINE = ReplacingMergeTree(ingested_at)
+PARTITION BY toYYYYMM(pushed_at)
+ORDER BY (repository_id, if(repository_id = 0, repository, ''), pushed_at, commit, path)
+COMMENT 'Quests at each main push, by repository ID; read v_quests, v_milestones, v_burndown'
+AS SELECT repository, repository_id, commit, pushed_at, path, milestone, title, size, kind, state, scheduled_until,
+	state_after_schedule, requires, waits, claimed, claim_url, ingested_at
+FROM quest_snapshots;
+
+ALTER TABLE queue_landings ADD COLUMN IF NOT EXISTS repository_id UInt64 DEFAULT 0 AFTER repository;
+CREATE OR REPLACE TABLE queue_landings (
+	repository LowCardinality(String) COMMENT 'The base repository''s name when landed.',
+	repository_id UInt64 DEFAULT 0 COMMENT 'The base repository''s GitHub ID.',
+	base String,
+	number UInt32,
+	candidate FixedString(40),
+	at DateTime64(3, 'UTC')
+) ENGINE = ReplacingMergeTree(at)
+ORDER BY (repository_id, if(repository_id = 0, repository, ''), base, number, candidate)
+COMMENT 'Trusted queue landings by base repository ID, PR and tested head'
+AS SELECT repository, repository_id, base, number, candidate, at FROM queue_landings;
+
+ALTER TABLE queue_events
+	ADD COLUMN IF NOT EXISTS repository_id UInt64 DEFAULT 0 COMMENT 'The base repository''s GitHub ID, as the daemon resolved it.' AFTER repository;
+
+-- How a session's or review's repository name resolves: by the ID its sender carried, else as of when it was read. A
+-- row imported before this, stamped a century back (backfill.ts's HISTORY), defaults to its entry's own time.
 ALTER TABLE sessions
 	ADD COLUMN IF NOT EXISTS repository_id UInt64 DEFAULT 0 COMMENT 'The repository''s GitHub ID as the sender resolved its name; 0 resolves `repository` as of `named_at`.' AFTER repository,
-	ADD COLUMN IF NOT EXISTS named_at DateTime64(3, 'UTC') DEFAULT ingested_at COMMENT 'When `repository` was read: its post, or an imported entry''s.' AFTER repository_id;
+	ADD COLUMN IF NOT EXISTS named_at DateTime64(3, 'UTC') DEFAULT if(ingested_at < toDateTime64('2000-01-01', 3, 'UTC'), addMilliseconds(ingested_at, 3155760000000), ingested_at) COMMENT 'When `repository` was read: its post, or an imported entry''s.' AFTER repository_id;
 ALTER TABLE review_runs
 	ADD COLUMN IF NOT EXISTS repository_id UInt64 DEFAULT 0 COMMENT 'The repository''s GitHub ID when the post''s evidence carried it; 0 resolves `repository` as of `named_at`.' AFTER repository,
-	ADD COLUMN IF NOT EXISTS named_at DateTime64(3, 'UTC') DEFAULT ingested_at COMMENT 'When `repository` was read: its post, or an imported entry''s.' AFTER repository_id;
+	ADD COLUMN IF NOT EXISTS named_at DateTime64(3, 'UTC') DEFAULT if(ingested_at < toDateTime64('2000-01-01', 3, 'UTC'), addMilliseconds(ingested_at, 3155760000000), ingested_at) COMMENT 'When `repository` was read: its post, or an imported entry''s.' AFTER repository_id;
 ALTER TABLE review_rounds
 	ADD COLUMN IF NOT EXISTS repository_id UInt64 DEFAULT 0 COMMENT 'As review_runs.repository_id.' AFTER repository,
-	ADD COLUMN IF NOT EXISTS named_at DateTime64(3, 'UTC') DEFAULT ingested_at COMMENT 'As review_runs.named_at.' AFTER repository_id;
+	ADD COLUMN IF NOT EXISTS named_at DateTime64(3, 'UTC') DEFAULT if(ingested_at < toDateTime64('2000-01-01', 3, 'UTC'), addMilliseconds(ingested_at, 3155760000000), ingested_at) COMMENT 'As review_runs.named_at.' AFTER repository_id;
 
--- Each run of a name by one repository: the name resolves to `repository_id` from `since` until the next run's. A
--- name's first run reaches back to its holder's creation, or 1900 when unknown, so a reference older than all evidence
--- resolves to the first known holder that existed by then, unless that holder took the name by a rename or transfer,
--- whose run starts there. A rename never ends a run, as GitHub redirects the old name until another repository takes it.
--- A signed rename says which name its repository left, so other evidence dated before it naming anything else, such as
--- a review delivery dated by its PR's older update, is wrong and dropped.
+-- Each run of a name by one repository: the name resolves to `repository_id` from `since` until the next run's. Only
+-- what names no ID at its source reads it: a merged fix's free-text `## Caused by` names, and rows imported or written
+-- before their ID was known. A name's first run reaches back to its holder's creation, or 1900 when unknown, so a
+-- reference older than all evidence resolves to the first known holder that existed by then, unless that holder took
+-- the name by a rename or transfer, whose run starts there; a signed acquisition sorts first among evidence of the same
+-- instant. A rename never ends a run, as GitHub redirects the old name until another repository takes it. A PR delivery
+-- naming the name its repository's next signed rename or transfer took is dated before it took it, so it is dropped;
+-- all other evidence stands, including what a rename the App never saw leaves behind.
 CREATE OR REPLACE VIEW v_repository_aliases AS
 SELECT name, o.repository_id AS repository_id,
-	if(row_number() OVER w = 1 AND o.source NOT IN ('repository.renamed', 'repository.transferred'),
-		ifNull(c.created, toDateTime64('1900-01-01', 3, 'UTC')), at) AS since,
+	if(row_number() OVER w = 1 AND NOT o.acquired, ifNull(c.created, toDateTime64('1900-01-01', 3, 'UTC')), at) AS since,
 	uniqExact(o.repository_id) OVER (PARTITION BY name) AS holders
 FROM (
-	SELECT name, repository_id, at, source,
-		lagInFrame(toNullable(repository_id)) OVER (PARTITION BY name ORDER BY at, repository_id
+	SELECT name, repository_id, at, acquired,
+		lagInFrame(toNullable(repository_id)) OVER (PARTITION BY name ORDER BY at, NOT acquired, repository_id
 			ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS previous
 	FROM (
-		SELECT name, repository_id, at, source,
-			argMinIf(name, at, endsWith(source, '.from')) OVER (PARTITION BY repository_id ORDER BY at
-				ROWS BETWEEN 1 FOLLOWING AND UNBOUNDED FOLLOWING) AS left_next
+		SELECT name, repository_id, at, source, source IN ('repository.renamed', 'repository.transferred') AS acquired,
+			argMinIf(name, at, acquired) OVER (PARTITION BY repository_id ORDER BY at, NOT acquired
+				ROWS BETWEEN 1 FOLLOWING AND UNBOUNDED FOLLOWING) AS next_acquired
 		FROM repository_names FINAL
 	)
-	WHERE startsWith(source, 'repository.renamed') OR startsWith(source, 'repository.transferred')
-		OR left_next = '' OR left_next = name
+	WHERE NOT (source IN ('pull_request', 'pull_request_review') AND name = next_acquired)
 ) AS o
 LEFT JOIN (
 	SELECT repository_id, min(created_at) AS created FROM repository_names FINAL GROUP BY repository_id
 ) AS c ON c.repository_id = o.repository_id
 WHERE previous IS NULL OR previous != o.repository_id
-WINDOW w AS (PARTITION BY name ORDER BY at, o.repository_id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)
+WINDOW w AS (PARTITION BY name ORDER BY at, NOT o.acquired, o.repository_id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)
 COMMENT 'Which repository ID each name resolves to from `since`; holders > 1 marks a name more than one repository went by';
 
 CREATE OR REPLACE VIEW v_repositories AS
@@ -87,16 +191,20 @@ SELECT n.repository_id AS repository_id, n.name AS name, n.repository_id IN (
 FROM (SELECT repository_id, argMax(name, at) AS name FROM repository_names FINAL GROUP BY repository_id) AS n
 COMMENT 'Each known repository ID, its latest name, and whether the App holds it under an internal owner';
 
--- The views below resolve names through one row of lookups instead of joins, each of which costs a hash table per
--- thread: `aliases[name]` lists a name's runs by `since`, so the last run starting by an instant holds the name then.
+-- The views below look repositories up through one row instead of joins, each of which costs a hash table per thread.
 CREATE OR REPLACE VIEW v_repository_lookup AS
 SELECT
-	(SELECT mapFromArrays(groupArray(name), groupArray(runs)) FROM (
-		SELECT name, arraySort(groupArray((since, repository_id))) AS runs FROM v_repository_aliases GROUP BY name
-	)) AS aliases,
 	(SELECT mapFromArrays(groupArray(repository_id), groupArray(name)) FROM v_repositories) AS names,
 	(SELECT groupArray(repository_id) FROM v_repositories WHERE admitted) AS admitted
-COMMENT 'One row: each name''s runs as (since, repository_id) in order, each repository ID''s latest name, and the admitted IDs';
+COMMENT 'One row: each repository ID''s latest name, and the admitted IDs';
+
+-- Apart from v_repository_lookup, so only views resolving names written without their ID build it: `aliases[name]`
+-- lists a name's runs by `since`, so the last run starting by an instant holds the name then.
+CREATE OR REPLACE VIEW v_alias_lookup AS
+SELECT mapFromArrays(groupArray(name), groupArray(runs)) AS aliases FROM (
+	SELECT name, arraySort(groupArray((since, repository_id))) AS runs FROM v_repository_aliases GROUP BY name
+)
+COMMENT 'One row: each name''s runs as (since, repository_id) in order';
 
 -- 0006's sessions with the repository ID their sender carried, else 0, and when their repository's name was read.
 CREATE OR REPLACE VIEW v_sessions AS
@@ -121,7 +229,7 @@ COMMENT 'Session telemetry with the completeness of its recorded price';
 -- Each session's share of cost on each PR it worked on, by the repository ID its sender carried, else the one its name
 -- resolved to when it was read.
 CREATE OR REPLACE VIEW v_session_pulls AS
-WITH (SELECT aliases FROM v_repository_lookup) AS aliases
+WITH (SELECT aliases FROM v_alias_lookup) AS aliases
 SELECT
 	s.harness AS harness, s.session AS session, s.repository AS repository,
 	if(s.repository_id != 0, s.repository_id, tupleElement(arrayLast(x -> tupleElement(x, 1) <= s.named_at, aliases[s.repository]), 2)) AS repository_id,
@@ -132,107 +240,178 @@ FROM v_priced_sessions AS s
 WHERE notEmpty(s.pulls)
 COMMENT 'One row per (session, PR), cost = the session''s share on that PR; repository_id is 0 for a name no evidence resolves';
 
--- Each PR once per repository ID, from its latest row under any of the repository's names by 0012's `rank`, labelled
--- by the repository's current name. A name no evidence resolves keeps its own rows under repository_id 0.
--- `row_repository` is the name the row was written under, for joins with tables keyed by name.
+-- Each PR under its repository's current name, else the name its row was written under.
 CREATE OR REPLACE VIEW v_pulls AS
-WITH (SELECT aliases FROM v_repository_lookup) AS aliases, (SELECT names FROM v_repository_lookup) AS names
-SELECT if(p.repository_id != 0, p.repository_id,
-		tupleElement(arrayLast(x -> tupleElement(x, 1) <= p.updated_at, aliases[p.repository]), 2)) AS repository_id,
-	if(repository_id = 0, p.repository, names[repository_id]) AS repository, p.repository AS row_repository,
+WITH (SELECT names FROM v_repository_lookup) AS names
+SELECT p.repository_id AS repository_id,
+	if(p.repository_id != 0 AND mapContains(names, p.repository_id), names[p.repository_id], p.repository) AS repository,
 	p.number AS number, p.title AS title, p.state AS state, p.draft AS draft,
-	p.head_repository AS head_repository, p.head_ref AS head_ref, p.head_sha AS head_sha, p.base AS base,
-	p.author AS author, p.quest AS quest, p.size AS size, p.waits AS waits, p.body AS body, p.opened_at AS opened_at,
-	p.merged_at AS merged_at, p.closed_at AS closed_at, p.updated_at AS updated_at
+	p.head_repository AS head_repository, p.head_repository_id AS head_repository_id, p.head_ref AS head_ref,
+	p.head_sha AS head_sha, p.base AS base, p.author AS author, p.quest AS quest, p.size AS size, p.waits AS waits,
+	p.body AS body, p.opened_at AS opened_at, p.merged_at AS merged_at, p.closed_at AS closed_at, p.updated_at AS updated_at
 FROM pulls AS p FINAL
-ORDER BY p.rank DESC
-LIMIT 1 BY repository_id, if(repository_id = 0, row_repository, ''), number
-COMMENT 'Each PR once by repository ID across its repository''s names, as its latest row records it, under its repository''s current name';
+COMMENT 'Each PR once per repository ID, under its repository''s current name';
 
--- Trusted queue landings with the repository ID their name resolved to when the queue landed them.
-CREATE OR REPLACE VIEW v_queue_landings AS
-WITH (SELECT aliases FROM v_repository_lookup) AS aliases
-SELECT tupleElement(arrayLast(x -> tupleElement(x, 1) <= at, aliases[repository]), 2) AS repository_id,
-	if(repository_id = 0, repository, '') AS unresolved, base, number, candidate, at
-FROM queue_landings FINAL
-COMMENT 'Each trusted queue landing by repository ID; unresolved holds the name when no evidence resolves it';
-
--- Landed PRs, as 0011 defined them, once per repository ID.
+-- Landed PRs, as 0011 defined them, by repository ID.
 CREATE OR REPLACE VIEW v_landed AS
 SELECT repository, repository_id, number, title, quest, head_sha, body, assumeNotNull(merged_at) AS landed_at
 FROM v_pulls WHERE state = 'merged' AND merged_at IS NOT NULL
 UNION ALL
 SELECT p.repository, p.repository_id, p.number, p.title, p.quest, p.head_sha, p.body, q.at AS landed_at
-FROM v_pulls AS p INNER JOIN v_queue_landings AS q
-	ON (p.repository_id, if(p.repository_id = 0, p.row_repository, ''), p.base, p.number, p.head_sha)
-		= (q.repository_id, q.unresolved, q.base, q.number, q.candidate)
+FROM v_pulls AS p INNER JOIN (
+	SELECT repository_id, if(repository_id = 0, repository, '') AS unresolved, base, number, candidate, at
+	FROM queue_landings FINAL
+) AS q ON (p.repository_id, if(p.repository_id = 0, p.repository, ''), p.base, p.number, p.head_sha)
+	= (q.repository_id, q.unresolved, q.base, q.number, q.candidate)
 WHERE p.state = 'closed'
-COMMENT 'Landed PRs and their GitHub merge or trusted queue landing time; repository_id is 0 for a name no evidence resolves';
+COMMENT 'Landed PRs and their GitHub merge or trusted queue landing time';
 
--- 0012's claims and open PRs, and 0016's benchmark, read each PR once by repository ID, so a rename or a row written
--- before its repository's ID was known leaves no stale open copy, and a queue landing under an older name still ends it.
--- A quest branch is its repository's as named when observed, and a same-repository PR landing its tip under any of the
--- repository's names ends its claim.
+-- 0012's claims by repository ID, under the repository's current name. A quest branch is held until a PR from the same
+-- repository lands its tip, by GitHub's merge or a trusted queue landing.
 CREATE OR REPLACE VIEW v_claims AS
-WITH (SELECT aliases FROM v_repository_lookup) AS aliases, (SELECT names FROM v_repository_lookup) AS names
-SELECT if(repository_id = 0, unresolved, names[repository_id]) AS repository, repository_id, unresolved, quest,
-	argMin(url, (priority, opened_at, number)) AS claim_url
+WITH (SELECT names FROM v_repository_lookup) AS names,
+landed AS (SELECT repository_id, if(repository_id = 0, repository, ''), base, number, candidate FROM queue_landings FINAL)
+SELECT if(repository_id != 0 AND mapContains(names, repository_id), names[repository_id], any(seen)) AS repository,
+	repository_id, unresolved, quest, argMin(url, (priority, opened_at, number)) AS claim_url
 FROM (
-	SELECT repository_id, if(repository_id = 0, row_repository, '') AS unresolved, assumeNotNull(quest) AS quest,
-		concat('https://github.com/', repository, '/pull/', toString(number)) AS url, 0 AS priority, opened_at, number
+	SELECT repository_id, if(repository_id = 0, repository, '') AS unresolved, repository AS seen,
+		assumeNotNull(quest) AS quest, concat('https://github.com/', repository, '/pull/', toString(number)) AS url,
+		0 AS priority, opened_at, number
 	FROM v_pulls
 	WHERE state = 'open' AND quest IS NOT NULL
-		AND (repository_id, if(repository_id = 0, row_repository, ''), base, number, head_sha)
-			NOT IN (SELECT repository_id, unresolved, base, number, candidate FROM v_queue_landings)
+		AND (repository_id, if(repository_id = 0, repository, ''), base, number, head_sha) NOT IN landed
 	UNION ALL
-	SELECT id AS repository_id, if(id = 0, b.repository, '') AS unresolved, concat(b.head_ref, '.md') AS quest,
-		b.head_ref AS url, 1 AS priority, b.observed_at AS opened_at, 0 AS number
-	FROM (
-		SELECT repository, head_ref, head_sha, observed_at,
-			tupleElement(arrayLast(x -> tupleElement(x, 1) <= observed_at, aliases[repository]), 2) AS id
-		FROM claim_branches FINAL WHERE NOT deleted
-	) AS b
-	WHERE (id, if(id = 0, b.repository, ''), b.head_ref, b.head_sha) NOT IN (
-		SELECT repository_id, if(repository_id = 0, row_repository, ''), head_ref, head_sha FROM v_pulls
-		WHERE head_repository = row_repository AND (state = 'merged'
-			OR (repository_id, if(repository_id = 0, row_repository, ''), base, number, head_sha)
-				IN (SELECT repository_id, unresolved, base, number, candidate FROM v_queue_landings))
+	SELECT repository_id, if(repository_id = 0, repository, '') AS unresolved, repository AS seen,
+		concat(head_ref, '.md') AS quest, head_ref AS url, 1 AS priority, observed_at AS opened_at, 0 AS number
+	FROM claim_branches FINAL
+	WHERE NOT deleted AND (repository_id, if(repository_id = 0, repository, ''), head_ref, head_sha) NOT IN (
+		SELECT repository_id, if(repository_id = 0, repository, ''), head_ref, head_sha FROM pulls FINAL
+		WHERE if(head_repository_id != 0, head_repository_id = repository_id, head_repository = repository)
+			AND (state = 'merged' OR (repository_id, if(repository_id = 0, repository, ''), base, number, head_sha) IN landed)
 	)
 )
 GROUP BY repository_id, unresolved, quest
-COMMENT 'Live open PR and branch-only quest claims by repository ID, under the repository''s current name; unresolved holds the name when no evidence resolves it';
+COMMENT 'Live open PR and branch-only quest claims by repository ID, under the repository''s current name; unresolved holds the name of a row without an ID';
 
--- 0009's quests, joined to claims by the repository ID the snapshot's name resolved to when it was pushed, so a
--- repository renamed since its last snapshot keeps its claims.
+-- 0009's quests, from each repository's latest tree by ID across its names, under its current name, so a tree pushed
+-- before a rename keeps its claims and a name another repository took since never shows it.
 CREATE OR REPLACE VIEW v_quests AS
-WITH (SELECT aliases FROM v_repository_lookup) AS aliases,
+WITH (SELECT names FROM v_repository_lookup) AS names,
 latest AS (
-	SELECT repository, argMax(commit, pushed_at) AS commit, max(pushed_at) AS at
+	SELECT repository_id, if(repository_id = 0, repository, '') AS unresolved, argMax(commit, pushed_at) AS commit,
+		max(pushed_at) AS at
 	FROM quest_trees FINAL
-	GROUP BY repository
-),
-snapshots AS (
-	SELECT q.repository AS repository, q.path AS path, q.milestone AS milestone, q.title AS title, q.size AS size,
-		q.kind AS kind, q.state_after_schedule AS state_after_schedule, q.scheduled_until AS scheduled_until,
-		q.requires AS requires, q.waits AS waits, q.commit AS commit, q.pushed_at AS pushed_at,
-		tupleElement(arrayLast(x -> tupleElement(x, 1) <= q.pushed_at, aliases[q.repository]), 2) AS repository_id
-	FROM quest_snapshots AS q FINAL
-	INNER JOIN latest AS l ON q.repository = l.repository AND q.commit = l.commit AND q.pushed_at = l.at
+	GROUP BY repository_id, unresolved
 )
 SELECT
-	q.repository AS repository, q.path AS path, q.milestone AS milestone, q.title AS title, q.size AS size,
+	if(q.repository_id != 0 AND mapContains(names, q.repository_id), names[q.repository_id], q.repository) AS repository,
+	q.repository_id AS repository_id, q.path AS path, q.milestone AS milestone, q.title AS title, q.size AS size,
 	q.kind AS kind, multiIf(q.state_after_schedule = 'parked', 'parked', q.scheduled_until > today(), 'scheduled',
 		q.state_after_schedule = 'blocked', 'blocked', c.claim_url != '', 'claimed', q.state_after_schedule) AS state,
 	q.requires AS requires, q.waits AS waits, state = 'claimed' AS claimed,
 	if(claimed, nullIf(c.claim_url, ''), NULL) AS claim_url, q.commit AS commit, q.pushed_at AS pushed_at,
-	concat('https://github.com/', q.repository, '/blob/', q.commit, '/', q.path) AS url
-FROM snapshots AS q
+	concat('https://github.com/', repository, '/blob/', q.commit, '/', q.path) AS url
+FROM quest_snapshots AS q FINAL
+INNER JOIN latest AS l ON q.repository_id = l.repository_id AND if(q.repository_id = 0, q.repository, '') = l.unresolved
+	AND q.commit = l.commit AND q.pushed_at = l.at
 LEFT JOIN v_claims AS c ON c.repository_id = q.repository_id
 	AND c.unresolved = if(q.repository_id = 0, q.repository, '') AND c.quest = q.path
-COMMENT 'Current quests per repository (latest main snapshot)';
+COMMENT 'Current quests per repository (latest main snapshot), by repository ID under its current name';
 
+-- 0006's burndown, by repository ID across its names, under its current name.
+CREATE OR REPLACE VIEW v_burndown AS
+WITH (SELECT names FROM v_repository_lookup) AS names,
+daily AS (
+	SELECT repository_id, if(repository_id = 0, repository, '') AS unresolved, any(repository) AS seen,
+		toDate(pushed_at) AS day, argMax(commit, pushed_at) AS commit, max(pushed_at) AS at
+	FROM quest_trees FINAL
+	GROUP BY repository_id, unresolved, day
+),
+counts AS (
+	SELECT d.repository_id AS repository_id, d.unresolved AS unresolved, q.milestone AS milestone, d.day AS day,
+		count() AS quests, countIf(q.state = 'ready') AS ready, countIf(q.state = 'claimed') AS claimed
+	FROM daily AS d
+	INNER JOIN quest_snapshots AS q FINAL
+		ON q.repository_id = d.repository_id AND if(q.repository_id = 0, q.repository, '') = d.unresolved
+			AND q.commit = d.commit AND q.pushed_at = d.at
+	WHERE q.kind = 'quest'
+	GROUP BY repository_id, unresolved, milestone, day
+),
+-- Every day with a push from each milestone's first, so a day it has no quests reads as 0 rather than missing.
+grid AS (
+	SELECT d.repository_id AS repository_id, d.unresolved AS unresolved, d.seen AS seen, f.milestone AS milestone,
+		d.day AS day
+	FROM daily AS d
+	INNER JOIN (
+		SELECT repository_id, unresolved, milestone, min(day) AS since FROM counts GROUP BY repository_id, unresolved, milestone
+	) AS f ON f.repository_id = d.repository_id AND f.unresolved = d.unresolved
+	WHERE d.day >= f.since
+),
+filled AS (
+	SELECT g.repository_id AS repository_id, g.unresolved AS unresolved, g.seen AS seen, g.milestone AS milestone,
+		g.day AS day, c.quests AS quests, c.ready AS ready, c.claimed AS claimed
+	FROM grid AS g
+	LEFT JOIN counts AS c ON c.repository_id = g.repository_id AND c.unresolved = g.unresolved
+		AND c.milestone = g.milestone AND c.day = g.day
+)
+SELECT if(repository_id != 0 AND mapContains(names, repository_id), names[repository_id], seen) AS repository,
+	milestone, day, quests, ready, claimed,
+	toInt64(quests) - lagInFrame(toInt64(quests), 1, toInt64(quests)) OVER (PARTITION BY repository_id, unresolved, milestone ORDER BY day ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS delta
+FROM filled
+COMMENT 'Daily quest counts per milestone (days with a main push since its first), delta vs the previous such day';
+
+-- 0006's milestones, by repository ID across its names, under its current name.
+CREATE OR REPLACE VIEW v_milestones AS
+WITH (SELECT names FROM v_repository_lookup) AS names,
+past AS (
+	SELECT repository_id, if(repository_id = 0, repository, '') AS unresolved, any(repository) AS seen,
+		argMax(commit, pushed_at) AS commit, max(pushed_at) AS at
+	FROM quest_trees FINAL
+	WHERE pushed_at <= now64(3) - INTERVAL 7 DAY
+	GROUP BY repository_id, unresolved
+),
+before AS (
+	SELECT p.repository_id AS repository_id, p.unresolved AS unresolved, any(p.seen) AS seen, q.milestone AS milestone,
+		count() AS quests
+	FROM quest_snapshots AS q FINAL
+	INNER JOIN past AS p ON q.repository_id = p.repository_id AND if(q.repository_id = 0, q.repository, '') = p.unresolved
+		AND q.commit = p.commit AND q.pushed_at = p.at
+	WHERE q.kind = 'quest'
+	GROUP BY repository_id, unresolved, milestone
+),
+now AS (
+	SELECT repository_id, if(repository_id = 0, repository, '') AS unresolved, any(repository) AS seen, milestone,
+		count() AS quests,
+		countIf(state = 'ready') AS ready, countIf(state = 'claimed') AS claimed, countIf(state = 'waiting') AS waiting,
+		countIf(state = 'blocked') AS blocked, countIf(state = 'parked') AS parked, countIf(state = 'scheduled') AS scheduled,
+		countIf(size = 'XS') AS xs, countIf(size = 'S') AS s, countIf(size = 'M') AS m, countIf(size = 'L') AS l,
+		countIf(size = 'XL') AS xl
+	FROM v_quests
+	WHERE kind = 'quest'
+	GROUP BY repository_id, unresolved, milestone
+),
+-- Milestones then or now, so one emptied within the 7 days reads as 0 quests with its burn.
+keys AS (
+	SELECT repository_id, unresolved, milestone, any(seen) AS seen
+	FROM (
+		SELECT repository_id, unresolved, milestone, seen FROM now
+		UNION ALL SELECT repository_id, unresolved, milestone, seen FROM before
+	)
+	GROUP BY repository_id, unresolved, milestone
+)
+SELECT if(k.repository_id != 0 AND mapContains(names, k.repository_id), names[k.repository_id], k.seen) AS repository,
+	k.milestone AS milestone, n.quests AS quests, n.ready AS ready,
+	n.claimed AS claimed, n.waiting AS waiting, n.blocked AS blocked, n.parked AS parked, n.scheduled AS scheduled,
+	n.xs AS xs, n.s AS s, n.m AS m, n.l AS l, n.xl AS xl,
+	if(b.milestone = '', NULL, b.quests) AS quests_7d_ago,
+	if(b.milestone = '', NULL, toInt64(b.quests) - toInt64(n.quests)) AS burned_7d
+FROM keys AS k
+LEFT JOIN now AS n ON n.repository_id = k.repository_id AND n.unresolved = k.unresolved AND n.milestone = k.milestone
+LEFT JOIN before AS b ON b.repository_id = k.repository_id AND b.unresolved = k.unresolved AND b.milestone = k.milestone
+COMMENT 'Current quest counts per milestone by state and size, with net 7-day burn';
+
+-- 0012's open PRs by repository ID, with the latest review run on their current head.
 CREATE OR REPLACE VIEW v_open_prs AS
-WITH (SELECT aliases FROM v_repository_lookup) AS aliases
 SELECT
 	p.repository AS repository, p.number AS number, p.title AS title, p.draft AS draft, p.author AS author,
 	p.head_ref AS head_ref, p.head_sha AS head_sha, p.base AS base, p.quest AS quest, p.size AS size,
@@ -242,21 +421,20 @@ SELECT
 	concat('https://github.com/', p.repository, '/pull/', toString(p.number)) AS url
 FROM v_pulls AS p
 LEFT JOIN (
-	-- Each review resolves by its ID, else its name as of when it was read, so a review under the old name still finds the PR.
-	SELECT if(repository_id != 0, repository_id, tupleElement(arrayLast(x -> tupleElement(x, 1) <= named_at, aliases[repository]), 2)) AS id,
-		if(id = 0, repository, '') AS unresolved, number, head, argMax(outcome, ingested_at) AS outcome,
-		argMax(tier, ingested_at) AS tier, argMax(level, ingested_at) AS level
+	SELECT repository_id, if(repository_id = 0, repository, '') AS unresolved, number, head,
+		argMax(outcome, ingested_at) AS outcome, argMax(tier, ingested_at) AS tier, argMax(level, ingested_at) AS level
 	FROM review_runs FINAL
-	GROUP BY id, unresolved, number, head
-) AS r ON r.id = p.repository_id AND r.unresolved = if(p.repository_id = 0, p.row_repository, '') AND r.number = p.number
-	AND r.head = p.head_sha
+	GROUP BY repository_id, unresolved, number, head
+) AS r ON r.repository_id = p.repository_id AND r.unresolved = if(p.repository_id = 0, p.repository, '')
+	AND r.number = p.number AND r.head = p.head_sha
 WHERE p.state = 'open'
-	AND (p.repository_id, if(p.repository_id = 0, p.row_repository, ''), p.base, p.number, p.head_sha)
-		NOT IN (SELECT repository_id, unresolved, base, number, candidate FROM v_queue_landings)
+	AND (p.repository_id, if(p.repository_id = 0, p.repository, ''), p.base, p.number, p.head_sha) NOT IN (
+		SELECT repository_id, if(repository_id = 0, repository, ''), base, number, candidate FROM queue_landings FINAL
+	)
 COMMENT 'Open PRs: age, quest, waits, and review status at the current head';
 
 CREATE OR REPLACE VIEW v_pr_benchmark AS
-WITH (SELECT aliases FROM v_repository_lookup) AS aliases, (SELECT names FROM v_repository_lookup) AS names,
+WITH (SELECT aliases FROM v_alias_lookup) AS aliases, (SELECT names FROM v_repository_lookup) AS names,
 session_shares AS (
 	SELECT if(repository_id != 0, repository_id, tupleElement(arrayLast(x -> tupleElement(x, 1) <= named_at, aliases[repository]), 2)) AS id,
 		if(id = 0, repository, '') AS unresolved, repository, arrayJoin(pulls) AS number, length(pulls) AS share,
@@ -277,15 +455,17 @@ session_shares AS (
 		argMax((tier, risk_reason, outcome), (ingested_at, run)) AS review
 	FROM review_runs FINAL GROUP BY id, unresolved, number, head
 ), prs AS (
-	SELECT repository_id AS id, if(repository_id = 0, row_repository, '') AS unresolved, number, title, state, head_sha
+	SELECT repository_id AS id, if(repository_id = 0, repository, '') AS unresolved, repository, number, title, state,
+		head_sha
 	FROM v_pulls
 ), keys AS (
 	SELECT DISTINCT id, unresolved, number FROM (
 		SELECT id, unresolved, number FROM measured UNION ALL SELECT id, unresolved, number FROM prs
 	)
 )
--- An ID no evidence names, as a session's sender may carry, shows under the name its sessions gave.
-SELECT if(k.id = 0, k.unresolved, if(mapContains(names, k.id), names[k.id], m.seen)) AS repository, k.number AS number, nullIf(p.title, '') AS title,
+-- An ID no evidence names, as a session's sender may carry, shows under the name its PR row or sessions gave.
+SELECT multiIf(k.id = 0, k.unresolved, mapContains(names, k.id), names[k.id], p.repository != '', p.repository, m.seen) AS repository,
+	k.number AS number, nullIf(p.title, '') AS title,
 	nullIf(p.state, '') AS state,
 	nullIf(r.review.1, '') AS risk_tier, nullIf(r.review.2, '') AS risk_reason, nullIf(r.review.3, '') AS review_outcome,
 	m.sessions AS sessions, m.input_tokens AS input_tokens, m.cache_read_tokens AS cache_read_tokens,
@@ -304,7 +484,7 @@ COMMENT 'Lifetime per-PR tokens, observed CPU, measured and unknown time, and cu
 -- A report is pending until evidence resolves every repository it names, then admitted only while the App holds its
 -- culprit's repository and any fix's under an internal owner. A replaced fix outside them is dropped, not the report.
 CREATE OR REPLACE VIEW v_breakage_references AS
-WITH (SELECT aliases FROM v_repository_lookup) AS aliases, (SELECT admitted FROM v_repository_lookup) AS admitted
+WITH (SELECT aliases FROM v_alias_lookup) AS aliases, (SELECT admitted FROM v_repository_lookup) AS admitted
 SELECT repository, if(r.repository_id != 0, r.repository_id, tupleElement(arrayLast(x -> tupleElement(x, 1) <= named_at, aliases[repository]), 2)) AS repository_id,
 	incident, sender, fix_repository,
 	if(fix = 0, 0, if(r.fix_repository_id != 0, r.fix_repository_id, tupleElement(arrayLast(x -> tupleElement(x, 1) <= named_at, aliases[fix_repository]), 2))) AS fix_repository_id, fix,
@@ -456,7 +636,7 @@ COMMENT 'Per-PR spend by role plus follow-up fix spend (## Caused by), total_cos
 
 CREATE OR REPLACE VIEW v_model_cells AS
 WITH
-	(SELECT aliases FROM v_repository_lookup) AS aliases,
+	(SELECT aliases FROM v_alias_lookup) AS aliases,
 	-- Reviews resolve by the ID their post carried, else by the name as of when it was read.
 	rounds AS (
 		SELECT if(repository_id != 0, repository_id, tupleElement(arrayLast(x -> tupleElement(x, 1) <= named_at, aliases[repository]), 2)) AS id, if(id = 0, repository, '') AS unresolved, number,
@@ -520,7 +700,7 @@ COMMENT 'Cost, review rounds and first-round findings per reviewed PR, and 7-day
 -- rounds observed them), their finder, and their fix, which may be in another repository, each joined by repository ID.
 CREATE OR REPLACE VIEW v_escaped_bugs AS
 WITH
-	(SELECT aliases FROM v_repository_lookup) AS aliases,
+	(SELECT aliases FROM v_alias_lookup) AS aliases,
 	writers AS (
 		SELECT repository_id, number, groupUniqArray(CAST((harness, assumeNotNull(model), assumeNotNull(effort)), 'Tuple(harness String, model String, effort String)')) AS writers
 		FROM v_session_pulls
@@ -584,7 +764,7 @@ DROP VIEW IF EXISTS ui_culprits;
 CREATE MATERIALIZED VIEW IF NOT EXISTS ui_culprits
 REFRESH EVERY 1 MINUTE
 ENGINE = MergeTree ORDER BY (observed_ms, days, repository)
-AS WITH toUnixTimestamp64Milli(now64(3)) AS stamp, (SELECT aliases FROM v_repository_lookup) AS aliases, writers AS (
+AS WITH toUnixTimestamp64Milli(now64(3)) AS stamp, (SELECT aliases FROM v_alias_lookup) AS aliases, writers AS (
 	SELECT DISTINCT repository_id, if(repository_id = 0, repository, '') AS unresolved, number, model FROM v_session_pulls
 	WHERE role IN ('implementing', 'iterating') AND notEmpty(model)
 ), heads AS (
@@ -633,7 +813,7 @@ DROP VIEW IF EXISTS ui_quest_cost;
 CREATE MATERIALIZED VIEW IF NOT EXISTS ui_quest_cost
 REFRESH EVERY 1 MINUTE
 ENGINE = MergeTree ORDER BY (observed_ms, repository)
-AS WITH toUnixTimestamp64Milli(now64(3)) AS stamp, (SELECT aliases FROM v_repository_lookup) AS aliases,
+AS WITH toUnixTimestamp64Milli(now64(3)) AS stamp, (SELECT aliases FROM v_alias_lookup) AS aliases,
 (SELECT names FROM v_repository_lookup) AS names, unmatched AS (
 	SELECT if(repository_id != 0, repository_id, tupleElement(arrayLast(x -> tupleElement(x, 1) <= named_at, aliases[repository]), 2)) AS id,
 		if(id = 0, repository, '') AS unresolved, number, assumeNotNull(quest) AS path, any(repository) AS seen,

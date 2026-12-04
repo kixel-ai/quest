@@ -11,7 +11,7 @@ import type {
 	QueueUpload,
 	QuotaUpload,
 	RecordUpload,
-	ReviewUpload,
+	WorkerReviewUpload,
 	SessionRecord,
 } from "@kixel-ai/quest-core/core";
 import { sessionTiming } from "@kixel-ai/quest-core/core";
@@ -190,11 +190,11 @@ export function records(upload: RecordUpload, sender: Sender, now: number): Rows
 }
 
 /**
- * A review post's runs, rounds, findings, and outcomes, each repository by its ID in `ids` when the post's evidence
- * carried one, else resolved by name as of `namedAt`, when the post read it.
+ * A review post's runs, rounds, findings, and outcomes, each run's repository by its ID in `ids` when the post carried
+ * one, else resolved by name as of `namedAt`, when the post read it.
  */
 export function reviews(
-	upload: ReviewUpload,
+	upload: WorkerReviewUpload,
 	sender: Sender,
 	namedAt: string,
 	ids: Readonly<Record<string, number>> = {},
@@ -378,11 +378,13 @@ export function heartbeat(beat: Heartbeat, sender: Sender, now: number): Rows {
 	};
 }
 
-/** A queue post's events. */
+/** A queue post's events, in the repository its ID names. */
 export function queue(upload: QueueUpload, sender: Sender): Rows {
+	const repositoryId = u64(upload.repositoryId, "the repository ID");
 	return {
 		queue_events: upload.events.map((e) => ({
 			repository: e.repository,
+			repository_id: repositoryId,
 			base: e.base,
 			number: u32(e.number, "an event's number"),
 			candidate: e.candidate,

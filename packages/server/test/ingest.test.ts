@@ -335,7 +335,9 @@ test("reviews land as runs, rounds, findings, notes, and outcomes", async () => 
 		reason: "fixed in the next head",
 	};
 	const superseded = { ...outcome, finding: 2, outcome: "superseded", reason: "Carried to the next round." };
-	expect(await postTwice(INGEST.reviews.path, { runs: [run], outcomes: [outcome, superseded] })).toEqual({
+	expect(
+		await postTwice(INGEST.reviews.path, { repositoryId: 41, runs: [run], outcomes: [outcome, superseded] }),
+	).toEqual({
 		rows: {
 			review_runs: 1,
 			review_rounds: 1,
@@ -345,11 +347,21 @@ test("reviews land as runs, rounds, findings, notes, and outcomes", async () => 
 			finding_supersessions: 1,
 		},
 	});
-	expect(await select("SELECT run, tier, classified, level, risk_file, host FROM review_runs FINAL")).toEqual([
-		{ run: "codex:r1:2", tier: "medium", classified: "low", level: "M", risk_file: "none", host: "laptop" },
+	expect(
+		await select("SELECT repository_id, run, tier, classified, level, risk_file, host FROM review_runs FINAL"),
+	).toEqual([
+		{
+			repository_id: 41,
+			run: "codex:r1:2",
+			tier: "medium",
+			classified: "low",
+			level: "M",
+			risk_file: "none",
+			host: "laptop",
+		},
 	]);
-	expect(await select("SELECT run, findings, notes, score FROM review_rounds FINAL")).toEqual([
-		{ run: "codex:r1:2", findings: 3, notes: 1, score: 6 },
+	expect(await select("SELECT repository_id, run, findings, notes, score FROM review_rounds FINAL")).toEqual([
+		{ repository_id: 41, run: "codex:r1:2", findings: 3, notes: 1, score: 6 },
 	]);
 	expect(
 		await select("SELECT note, finding, title, line_start FROM review_findings FINAL ORDER BY note, finding"),
@@ -361,6 +373,7 @@ test("reviews land as runs, rounds, findings, notes, and outcomes", async () => 
 	]);
 	// A late supersession of the fixed finding, as a replay may send, never replaces its verdict.
 	await postTwice(INGEST.reviews.path, {
+		repositoryId: 41,
 		runs: [],
 		outcomes: [{ ...outcome, outcome: "superseded", reason: "An older checkout carried it." }],
 	});
@@ -386,18 +399,25 @@ test("reviews land as runs, rounds, findings, notes, and outcomes", async () => 
 		...(order !== undefined && { order }),
 		rounds: [{ ...run.rounds[0], session, round: 1, findings: titles.map((title) => finding(title)), notes: [] }],
 	});
-	await postTwice(INGEST.reviews.path, { runs: [seated("newer", 200, ["kept"])], outcomes: [] });
+	await postTwice(INGEST.reviews.path, { repositoryId: 41, runs: [seated("newer", 200, ["kept"])], outcomes: [] });
 	await postTwice(INGEST.reviews.path, {
+		repositoryId: 41,
 		runs: [seated("older", 100, ["replaced", "fixed"])],
 		outcomes: [{ ...outcome, number: 8, session: "older", round: 1, finding: 2 }],
 	});
-	await postTwice(INGEST.reviews.path, { runs: [seated("unordered", undefined, ["open"])], outcomes: [] });
+	await postTwice(INGEST.reviews.path, {
+		repositoryId: 41,
+		runs: [seated("unordered", undefined, ["open"])],
+		outcomes: [],
+	});
 	// An acceptance gives no order, so neither the older round repeated later nor an unordered one accepted moves.
 	await postTwice(INGEST.reviews.path, {
+		repositoryId: 41,
 		runs: [{ ...seated("unordered", 400, ["open"]), outcome: "findings accepted" }],
 		outcomes: [],
 	});
 	await postTwice(INGEST.reviews.path, {
+		repositoryId: 41,
 		runs: [{ ...seated("older", 300, ["replaced", "fixed"]), outcome: "findings accepted" }],
 		outcomes: [],
 	});
@@ -488,9 +508,11 @@ test("decisions, quota, heartbeats, and queue events land", async () => {
 		durationMs: 90_000,
 		reason: "checks failed",
 	};
-	expect(await postTwice(INGEST.queue.path, { events: [event] }, QUEUE_TOKEN)).toEqual({ rows: { queue_events: 1 } });
-	expect(await select("SELECT state, duration_ms, reason, host FROM queue_events FINAL")).toEqual([
-		{ state: "dropped", duration_ms: 90000, reason: "checks failed", host: "land" },
+	expect(await postTwice(INGEST.queue.path, { repositoryId: 41, events: [event] }, QUEUE_TOKEN)).toEqual({
+		rows: { queue_events: 1 },
+	});
+	expect(await select("SELECT repository_id, state, duration_ms, reason, host FROM queue_events FINAL")).toEqual([
+		{ repository_id: 41, state: "dropped", duration_ms: 90000, reason: "checks failed", host: "land" },
 	]);
 });
 
