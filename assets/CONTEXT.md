@@ -11,7 +11,7 @@ Hooks inject this context and load matching topic packs and rules; `quest contex
 - Treat network input as hostile and bound peer-controlled resources by design, not constants. Run no code from a PR whose author lacks write access except as the guide's Contributors allows.
 - Land core functionality whole, refactor what stands in the way, and verify it a second independent way (property/differential test, model, or measurement). Handle real cases; error loudly on double-failure or unsupported setups instead of adding machinery. Keep non-core work minimal.
 - Default to deleting and simplifying over adding: before adding anything, look for what to delete or reuse instead, keep only what earns its cost, and note what was dropped.
-- Measure before and after optimizing. Favor bold structural fixes over incremental patches, and automate recurring manual operations.
+- Measure before and after optimizing. Prefer changes that cut CI and local check CPU, memory, or wall time; they decide how many agents run at once. Favor bold structural fixes over incremental patches, and automate recurring manual operations.
 - Make changes independently deployable, exercised on their real surface, reversible across mixed versions (expand before contract; call out irreversible steps), and covered by an automated breakage signal.
 - Unit tests mock time and cover edge cases, not trivial values or old bugs; delete or move post-merge any test whose cost outweighs the bugs it prevents.
 - Add dependencies only for nontrivial non-core functionality, at the newest stable version; don't bump versions unless asked.
