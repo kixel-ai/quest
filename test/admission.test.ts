@@ -89,9 +89,9 @@ test("agents start whatever the load and the gate's queue, while memory has room
 	const { state, gated, atOnce } = host();
 	state.load = 40;
 	state.memory = 9 * GiB;
-	// Gated commands queued, and running ones that kept every CPU busy, hold back only gated work.
+	// Gated commands queued, and running ones keeping every CPU busy, hold back only gated work.
 	gated([
-		{ id: "build", at: state.now - RECENT_MS, ...me, cores: 8 },
+		{ id: "build", at: state.now - RECENT_MS, ...me },
 		{ id: "queued", at: state.now, ...me, queued: true },
 	]);
 	expect(await atOnce()).toBe(true);
@@ -131,10 +131,10 @@ test("on macOS, a queued or running gated command holds agents back as it would 
 	gated([{ id: "queued", at: state.now, ...me, queued: true }]);
 	expect([await atOnce(), await atOnce()]).toEqual([true, false]);
 	expect(notices.at(-1)).toContain("gated commands queued");
-	// Running commands that kept every CPU busy hold the host whatever the load average says.
-	state.load = 0;
+	// A running command holds the host while the load average exceeds its CPUs.
+	state.load = 9;
 	state.now += PENDING_MS;
-	gated([{ id: "build", at: state.now - RECENT_MS, ...me, cores: 8 }]);
+	gated([{ id: "build", at: state.now - RECENT_MS, ...me }]);
 	expect(await atOnce()).toBe(false);
 	// A host loaded by work no gate holds still starts one agent at a time.
 	state.now += PENDING_MS;

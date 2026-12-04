@@ -1467,7 +1467,8 @@ while the host's CPU load exceeds its CPU count, or while available memory is
 below one command's budget: 4 GiB, or a quarter of RAM on smaller hosts, where
 RAM is capped by any container memory limit.
 
-On Linux, the load is the CPUs busy over about the last 5 seconds, read from
+On Linux, the load is the most CPUs busy over any span of about 5 seconds in the
+last minute, the current one included, read from
 `/proc/stat`: user, system, interrupt, and steal time count, while idle and I/O
 wait do not, so tasks blocked on disk, which the load average counts, leave
 their CPUs free for the next command. Busy CPUs cannot show how much more work
@@ -1509,11 +1510,13 @@ such host: work outside the job holds its load above its CPU count for the
 whole job. Available memory is still required.
 
 A running command's load can lull, as between a build's phases, though it will
-soon take the whole host again. So where a systemd scope owns the command, its
-gate samples the scope's CPU use every 5 seconds and records the most CPUs the
-command kept busy over one sample in the last minute. While gated commands run,
-the load counts as at least the sum of those records, and nothing starts while
-they kept every CPU busy. Its memory can lull the same way, so on Linux 5.19
+soon take the whole host again. The minute's busiest span counts it at its
+busiest, so nothing starts for a minute after the host kept every CPU busy,
+while builds that take turns on the same CPUs count once, not once each.
+An outermost gate's line in the waits log (`$XDG_STATE_HOME/quest/waits`, see
+`quest usage`) also records `waited`: the milliseconds its admission waited
+because the CPUs (`load`) or `memory` had no room for it and the commands queued
+ahead of it, kept on the host and left out of session records. Its memory can lull the same way, so on Linux 5.19
 or later the gate also records the scope's cgroup, from which every gate reads
 the command's peak memory, and available memory counts less what each running
 command's peak adds beyond what it holds now, inactive file cache excluded. A
