@@ -6,6 +6,7 @@ function element(tag, text) {
 }
 const label = (key) => key.replaceAll("_", " ");
 const number = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
+const cpuHours = new Intl.NumberFormat(undefined, { maximumSignificantDigits: 4 });
 const currency = new Intl.NumberFormat(undefined, { style: "currency", currency: "USD", maximumFractionDigits: 3 });
 
 function display(key, value, row = {}) {
@@ -15,11 +16,19 @@ function display(key, value, row = {}) {
 		return (complete ? "" : "at least ") + currency.format(Number(value));
 	}
 	if (key.endsWith("_pct")) return number.format(Number(value)) + "%";
+	if (key === "cpu_hours" || key.endsWith("_cpu_hours")) return cpuHours.format(Number(value));
 	return typeof value === "number" ? number.format(value) : String(value);
 }
 
 function cell(key, value, row) {
 	const td = element("td", display(key, value, row));
+	if (key === "host" && value && location.pathname === "/ops") {
+		const url = new URL(location.href);
+		url.searchParams.set("host", value);
+		const link = element("a", value);
+		link.href = url.href;
+		td.replaceChildren(link);
+	}
 	if (key.endsWith("_url") && typeof value === "string" && /^https:\/\/github\.com\//.test(value)) {
 		const link = element("a", key === "quest_url" ? "Quest file" : value.split("/").slice(-3).join("/"));
 		link.href = value;
@@ -241,7 +250,7 @@ async function load(section) {
 	const id = section.dataset.panel;
 	const url = new URL("/api/ui/" + id, location.origin);
 	const filters = new URLSearchParams(location.search);
-	for (const key of ["repo", "days", "state", "dimension", "milestone", "lookups"]) {
+	for (const key of ["repo", "days", "state", "dimension", "milestone", "pr", "host", "lookups"]) {
 		const value = filters.get(key);
 		if (value !== null) url.searchParams.set(key, value);
 	}

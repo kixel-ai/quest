@@ -426,7 +426,7 @@ describe.skipIf(process.platform === "win32")("the watcher's own queue", () => {
 		expect(pull.landing).toBe(false);
 		const comment = forge.comment(1);
 		expect(comment).toContain("`## Caused by` line 5");
-		expect(comment).toContain("found by reviewer Pullfrog");
+		expect(comment).toContain('Add the name of the reviewer who found the bug after "found by reviewer"');
 		expect(comment).toContain("<!-- quest land: caused_by -->");
 
 		pull.body = body.replace("found by reviewer", "found by reviewer Pullfrog");

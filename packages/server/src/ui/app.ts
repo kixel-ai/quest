@@ -13,6 +13,7 @@ const assets = new Map([
 
 function document(path: keyof typeof pages, params: URLSearchParams) {
 	const page = pages[path];
+	const shown = page.panels.filter((id) => path !== "/" || id !== "prBenchmark" || params.get("pr"));
 	const select = (key: string, label: string, values: readonly string[], fallback: string) =>
 		html` <label
 			>${label}<select name="${key}">
@@ -51,6 +52,22 @@ function document(path: keyof typeof pages, params: URLSearchParams) {
 								placeholder="All repositories"
 								value="${params.get("repo") ?? ""}"
 						/></label>
+						${
+							path === "/ops"
+								? html`<label
+										>Host<input
+											name="host"
+											placeholder="All hosts"
+											value="${params.get("host") ?? ""}"
+									/></label>`
+								: html`<label
+										>PR number (PR tables)<input
+											name="pr"
+											inputmode="numeric"
+											pattern="[1-9][0-9]{0,9}"
+											value="${params.get("pr") ?? ""}"
+									/></label>`
+						}
 						${select("days", "Activity window (days)", ["1", "7", "30"], "7")}
 						${
 							path === "/"
@@ -68,7 +85,7 @@ function document(path: keyof typeof pages, params: URLSearchParams) {
 						<button>Apply filters</button>
 					</form>
 					<noscript>Enable JavaScript to load dashboard data.</noscript>
-					${page.panels.map(
+					${shown.map(
 						(id) =>
 							html`<section
 								data-panel="${id}"

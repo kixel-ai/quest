@@ -160,7 +160,10 @@ export function buildRecords(input: RecordInput): Map<Session, SessionRecord> {
 	};
 
 	const waits = assignWaits(named, input.waits, parentOf, input.since);
-	const groups = shellGroups(input.calls).filter((g) => g.start >= input.since);
+	// Keep an overlapping group that closed in this window, even if another session started it earlier.
+	const groups = shellGroups(input.calls).filter((group) =>
+		group.calls.some(({ call }) => Date.parse(call.end) >= input.since),
+	);
 	const records = new Map<Session, SessionRecord>();
 	for (const s of input.sessions) {
 		const { pulls, via } = pullsOf(s);
@@ -172,7 +175,7 @@ export function buildRecords(input: RecordInput): Map<Session, SessionRecord> {
 			(via === "none" ? lastBranch(s) : pulls.length === 1 ? pulls[0]!.branch : null);
 		const local = factsOf(s);
 		const person: SessionWait[] = (local?.questions ?? [])
-			.filter((q) => q.end >= input.since)
+			.filter((q) => q.blocking)
 			.map((q) => ({
 				kind: "person",
 				start: iso(q.start),
@@ -183,9 +186,13 @@ export function buildRecords(input: RecordInput): Map<Session, SessionRecord> {
 		const timed: SessionWait[] | null =
 			local === null
 				? null
-				: [...logged.flatMap(timedWaits).filter((w) => Date.parse(w.end) >= input.since), ...person].sort(
-						(a, b) => a.start.localeCompare(b.start),
-					);
+				: [...logged.flatMap(timedWaits), ...person]
+						.filter((w) => Date.parse(w.end) >= input.since)
+						.map((w) => ({ ...w, start: iso(Math.max(Date.parse(w.start), input.since)) }))
+						.sort((a, b) => a.start.localeCompare(b.start));
+		const turns = local?.turns
+			.filter((t) => t.end > input.since)
+			.map((t) => ({ start: iso(Math.max(t.start, input.since)), end: iso(t.end) }));
 		const gated: GatedRun[] = logged.flatMap((w) =>
 			w.kind === "gate"
 				? [{ command: w.command, start: w.start, admitted: w.admitted, end: w.end, cpu: w.cpu }]
@@ -215,6 +222,7 @@ export function buildRecords(input: RecordInput): Map<Session, SessionRecord> {
 			start: iso(s.start),
 			end: iso(s.end),
 			waits: timed,
+			...(turns?.length ? { turns } : {}),
 			gated: s.host === null ? gated : null,
 			shell:
 				s.host === null && s.id !== null

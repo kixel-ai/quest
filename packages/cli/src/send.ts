@@ -74,7 +74,8 @@ import {
 	unheaded,
 	updatedPulls,
 } from "./usage";
-import { decisionsEnabled } from "./telemetry-config";
+import { readShellExits, withShellExits } from "./shell-exits";
+import { decisionsEnabled, hostMetricsConsent, hostMetricsEnabled } from "./telemetry-config";
 import { kixelUrl, notSignedIn, telemetryRecovery, telemetryToken, telemetryUrl, tokenFor } from "./tokens";
 import { sendTranscripts, transcriptsAllowed } from "./transcripts";
 import { version } from "./version";
@@ -870,8 +871,13 @@ async function sendTo(deps: SendDependencies, dir: string, ready: Prepared, out:
 				started,
 			});
 			// Kixel Quest derives breakages from each merged fix's indexed body, so the upload carries none.
-			const upload: RecordUpload = { records: [...records.values()], breakages: [] };
 			const ingest = url.endsWith("/ingest");
+			// The legacy Worker rejects fields outside its record format.
+			const legacy = ({ turns: _turns, ...record }: SessionRecord) => record;
+			const upload: RecordUpload = {
+				records: [...records.values()].map((record) => (ingest ? record : legacy(record))),
+				breakages: [],
+			};
 			const consent = () => (ingest ? decisionsEnabled(deps.env) : transcriptsAllowed(url, token, deps.env));
 			const decisions = await groupDecisions({
 				consented: consent(),
@@ -887,8 +893,23 @@ async function sendTo(deps: SendDependencies, dir: string, ready: Prepared, out:
 			const due = await resendsDue(deps.env, id, pulls, group, current);
 			const endpoint = `${url}/records`;
 			const { response, oversized, refused } = ingest
-				? await postIngest(deps.fetch, endpoint, token, upload)
-				: { response: await post(deps.fetch, endpoint, token, upload), oversized: 0, refused: undefined };
+				? await postIngest(deps.fetch, endpoint, token, upload, INGEST.records.limit, deps.env)
+				: {
+						response: await post(deps.fetch, endpoint, token, {
+							...upload,
+							// The old Worker endpoint predates both fields.
+							records: upload.records.map((record) => ({
+								...record,
+								shell:
+									record.shell?.map(({ groupId: _groupId, calls, ...group }) => ({
+										...group,
+										calls: calls.map(({ exit: _exit, ...call }) => call),
+									})) ?? null,
+							})),
+						}),
+						oversized: 0,
+						refused: undefined,
+					};
 			if (oversized > 0)
 				notes.push(
 					`${endpoint} takes no session record over ${INGEST.records.limit} bytes; dropped ${oversized}`,
@@ -1127,42 +1148,65 @@ export async function postIngest(
 	token: string,
 	upload: RecordUpload,
 	limit: number = INGEST.records.limit,
+	env?: NodeJS.ProcessEnv,
 ): Promise<{ response: Response | null; oversized: number; refused?: IngestRefusal }> {
 	const empty = Buffer.byteLength(JSON.stringify({ ...upload, records: [] }));
-	const posts: SessionRecord[][] = [[]];
-	let size = empty;
 	let oversized = 0;
-	for (const record of upload.records) {
-		const bytes = Buffer.byteLength(JSON.stringify(record));
-		// One the server would refuse on its own is left out rather than holding back the rest.
-		if (empty + bytes > limit) {
-			oversized++;
-			continue;
-		}
-		// A comma separates each record from the one before it in the same post.
-		if (posts.at(-1)!.length > 0 && size + 1 + bytes > limit) {
-			posts.push([]);
-			size = empty;
-		}
-		size += (posts.at(-1)!.length > 0 ? 1 : 0) + bytes;
-		posts.at(-1)!.push(record);
-	}
 	// A post refused for good drops its own records alone, so the rest still post; any other failure stops them all for
 	// a retry of the whole group.
 	let refused: IngestRefusal | undefined;
 	let stored: Response | null = null;
-	for (const records of posts) {
-		const response = await post(fetch, endpoint, token, { ...upload, records });
+	let cursor = 0;
+	let sent = false;
+	do {
+		const originals: SessionRecord[] = [];
+		const send = (exits: ReadonlyMap<string, number> | null) => {
+			const records: SessionRecord[] = [];
+			let size = empty;
+			while (cursor < upload.records.length) {
+				const original = upload.records[cursor]!;
+				const record = env ? withShellExits(original, exits) : original;
+				const bytes = Buffer.byteLength(JSON.stringify(record));
+				if (empty + bytes > limit) {
+					oversized++;
+					cursor++;
+					continue;
+				}
+				const added = (records.length > 0 ? 1 : 0) + bytes;
+				if (size + added > limit) break;
+				size += added;
+				originals.push(original);
+				records.push(record);
+				cursor++;
+			}
+			if (sent && records.length === 0) return null;
+			sent = true;
+			return post(fetch, endpoint, token, { ...upload, records });
+		};
+		// Rejoin only inside the lock with setup's purge, after all other awaits and before each fetch, including
+		// later chunks of a retry. The fetch gets the serialized body before the lock is released.
+		let request: Promise<Response> | null | undefined;
+		if (env)
+			await hostMetricsConsent(env)?.(() => {
+				request = send(
+					hostMetricsEnabled(env) === true ? readShellExits(upload.records.slice(cursor), env) : null,
+				);
+				// The fetch can reject before the consent helper returns.
+				void request?.catch(() => {});
+			});
+		if (request === undefined) request = send(null);
+		if (request === null) break;
+		const response = await request;
 		if (response.status === 400 || response.status === 413) {
 			const reason = (await response.text()).slice(0, 500);
 			refused ??= { records: new Set(), status: response.status, reason };
-			for (const record of records) refused.records.add(record);
+			for (const record of originals) refused.records.add(record);
 			continue;
 		}
 		await stored?.body?.cancel();
 		if (!response.ok) return { response, oversized, ...(refused && { refused }) };
 		stored = response;
-	}
+	} while (cursor < upload.records.length);
 	return { response: stored, oversized, ...(refused && { refused }) };
 }
 
@@ -1431,19 +1475,14 @@ const recorded = (pending: Pending | undefined) => (pending?.reviewed?.pull ?? n
 /**
  * Each queued session's pending file, by `harness\0session`. A session that stopped twice is queued twice and either
  * copy stands for it, except that a resumed reviewer's copy naming the PR its round recorded on outlasts one from a
- * round before that PR opened, whichever is read last. Its tokens, for a session token-max cannot read, are the latest
- * copy's, since each round queues the session's running total.
+ * round before that PR opened, whichever is read last.
  */
 function bySession(group: { pending: Pending }[]): Map<string, Pending> {
 	const sessions = new Map<string, Pending>();
 	for (const { pending } of group) {
 		const name = `${pending.harness}\0${pending.session}`;
 		const kept = sessions.get(name);
-		const chosen = recorded(kept) && !recorded(pending) ? kept! : pending;
-		const untracked = [kept?.untracked, pending.untracked]
-			.filter((each) => each !== undefined)
-			.sort((a, b) => b.end - a.end)[0];
-		sessions.set(name, untracked === undefined ? chosen : { ...chosen, untracked });
+		sessions.set(name, recorded(kept) && !recorded(pending) ? kept! : pending);
 	}
 	return sessions;
 }

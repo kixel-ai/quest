@@ -1859,7 +1859,7 @@ export interface Breakage {
 	incident: string | null;
 	/** Who or what found it; a red run is found by a check. */
 	found: string | null;
-	/** The reviewer a `reviewer` finder names, such as `Pullfrog`. */
+	/** The reviewer a `reviewer` finder names. */
 	reviewer: string | null;
 	/** How far it reached, as the fix's line says. */
 	severity: string | null;

@@ -20,6 +20,8 @@ export const INGEST = {
 	ci: { path: "/ingest/ci", limit: 16 * MiB },
 	/** A {@link QueueUpload}: the daemon's candidate state changes. */
 	queue: { path: "/ingest/queue", limit: MiB },
+	/** An opted-in host's hourly samples and buffered events. */
+	"host-metrics": { path: "/ingest/host-metrics", limit: 10 * MiB },
 } as const;
 
 /** The kind of post an `/ingest/*` endpoint takes. */

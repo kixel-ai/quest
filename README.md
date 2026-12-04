@@ -1260,8 +1260,8 @@ required approval keeps its place, and one another session holds waits, armed,
 until its hold clears.
 
 Before building an unheld pick, the watcher checks its `## Caused by` lines.
-A line that names a culprit needs a recognized finder. A reviewer finder
-also needs a name, as in `found by reviewer Pullfrog`. The ejection comment
+A line that names a culprit needs a recognized finder. After `found by reviewer`,
+give the name of the reviewer who found the bug. The ejection comment
 identifies the lines to fix. Edit the description and pick the same head again.
 
 For the oldest pick it merges the base into the picked head with the quest
@@ -1512,8 +1512,11 @@ A running command's load can lull, as between a build's phases, though it will
 soon take the whole host again. So where a systemd scope owns the command, its
 gate samples the scope's CPU use every 5 seconds and records the most CPUs the
 command kept busy over one sample in the last minute. While gated commands run,
-the load counts as at least the sum of those records, and nothing starts while
-they kept every CPU busy. Its memory can lull the same way, so on Linux 5.19
+the load counts as at least the sum of those records, capped on Linux at the
+most CPUs the host kept busy over any 5-second span in the last minute, so
+builds that take turns on the same CPUs count them once, and a command that
+ended counts for nothing. Nothing starts while they kept every CPU busy. Its
+memory can lull the same way, so on Linux 5.19
 or later the gate also records the scope's cgroup, from which every gate reads
 the command's peak memory, and available memory counts less what each running
 command's peak adds beyond what it holds now, inactive file cache excluded. A
@@ -1524,6 +1527,11 @@ Windows and Linux without a systemd user manager have no scope to measure, so
 available memory less one budget per recent command decides there, with the
 busy CPUs on Linux. macOS counts reclaimable cache as used, so the gate reads no
 memory there and the load average alone decides.
+
+An outermost gate's line in the waits log (`$XDG_STATE_HOME/quest/waits`, see
+`quest usage`) also records `waited`: the milliseconds its admission waited
+because the CPUs (`load`) or `memory` had no room for it and the commands queued
+ahead of it. It stays on the host and is left out of session records.
 
 A user's admissions on one host are recorded under
 `~/.cache/quest/admissions-v2/<hostname>`, whatever the caller's environment or
@@ -2222,22 +2230,20 @@ left to right from its models that can run, the same for every repository:
 
 | Level | `(size, risk)` | Seats | Models | Fallbacks, in order |
 |---|---|---|---|---|
-| `XXS` | `XS low` | 1 | Grok Build `grok-4.7` medium | Codex `gpt-6.2-sol` medium, then Claude Code `claude-opus-5-5` medium |
+| `XXS` | `XS low` | 1 | Codex `gpt-6.2-sol` medium | Claude Code `claude-opus-5-5` medium |
 | `XS` | `XS medium`, `S low` | 1 | Codex `gpt-6.2-sol` high | Claude Code `claude-opus-5-5` medium |
 | `S` | `XS high`, `S medium`, `M low` | 1 | Codex `gpt-6.2-sol` xhigh | Claude Code `claude-opus-5-5` high |
-| `M` | `S high`, `M medium`, `L low` | 2 | Codex `gpt-6.2-sol` xhigh + Claude Code `claude-opus-5-5` medium | agy `gemini-4-neon` medium |
-| `L` | `M high`, `L medium`, `XL low` | 2 | Codex `gpt-6.2-sol` xhigh + Claude Code `claude-opus-5-5` high | agy `gemini-4-neon` high |
-| `XL` | `L high`, `XL medium` | 3 | Codex `gpt-6.2-astra` high + Claude Code `claude-opus-5-5` high + agy `gemini-4-neon` medium | Codex `gpt-6.2-sol` xhigh, then Claude Code `claude-fable-5-2` medium |
-| `XXL` | `XL high` | 3 | Codex `gpt-6.2-astra` xhigh + Claude Code `claude-fable-5-2` high + agy `gemini-4-neon` high | Codex `gpt-6.2-sol` xhigh, then Claude Code `claude-opus-5-5` xhigh |
+| `M` | `S high`, `M medium`, `L low` | 2 | Codex `gpt-6.2-sol` xhigh + Claude Code `claude-opus-5-5` medium | none |
+| `L` | `M high`, `L medium`, `XL low` | 2 | Codex `gpt-6.2-sol` xhigh + Claude Code `claude-opus-5-5` high | none |
+| `XL` | `L high`, `XL medium` | 3 | Codex `gpt-6.2-astra` high + Claude Code `claude-opus-5-5` xhigh + Codex `gpt-6.2-sol` xhigh | none |
+| `XXL` | `XL high` | 3 | Codex `gpt-6.2-astra` xhigh + Claude Code `claude-opus-5-5` xhigh + Codex `gpt-6.2-sol` xhigh | none |
 
-Grok runs only on `XXS`, at Sol's effort, since the maintainer's Grok plan
-holds a small allowance. Neon and Fable run at the same effort and Codex one step above them, so Fable
-medium matches Astra high. A level fills its seats left to right from the
-models that can run, a plain priority order with a vendor's second model last:
-at `XL`, with Claude at its usage limit, Sol fills Opus's seat. A quarter of
+Only Codex and Claude Code review, and no reviewer runs at `low`. A level fills
+its seats left to right from the models that can run, a plain priority order,
+so on `XXS`–`S` Opus reviews while Sol cannot. A quarter of
 PRs, drawn from a hash of the PR so the draw holds across rounds, while the
-level and which models can run still decide who reviews, move the level's first
-model last, so it runs only in place of one that cannot, to measure the ones after it; the report
+level and which models can run still decide who reviews, move the first model
+of a level with a fallback (`XXS`–`S`) last, so it runs only in place of one that cannot, to measure the ones after it; the report
 names it on an `explored` line. A branch with no PR yet draws none.
 
 On a PR whose author cannot push to its base (a contributor's: `quest status` prints `author <login> read`), every
@@ -2261,18 +2267,12 @@ the first to fail, such as on a usage limit, stops the others, and the round
 saves none.
 
 A reviewer that cannot run passes its seat to the level's next model that can,
-so Opus reviews while Sol is out, and Neon stands in for a missing Codex or
-Claude on `M` and `L`. That is a failure the CLI or provider reports before any
+so Opus reviews while Sol is out on `XXS`–`S`; `M` and up have no fallback, so any
+of their models out fails the run as an outage. That is a failure the CLI or provider reports before any
 finding is saved, never text in the diff or a reply: a CLI that is not
 installed, logged out, or has its login rejected, or sent to a gateway with no
 credential or one it cannot reach, passes over every model of that CLI, and a model at its usage limit
-passes over only itself. `agy` also cannot run when it is older than 1.5.18,
-whose read rules miss a path given as a `file://` URI, or on a host where it
-cannot be confined, as on macOS's default case-insensitive volume, and `grok`
-cannot run on such a volume either, nor on a host whose kernel cannot apply its
-sandbox, such as Linux without Landlock, nor where its deny rules cannot name
-every path beside its directory, such as a `/tmp` too crowded for one command
-line, nor when a turn reports its sandbox unapplied. The run
+passes over only itself. The run
 prints a `skipped` line for each reviewer it passed over, such as
 `skipped codex gpt-6.2-sol high usage limit, resets 2026-11-18T03:00:00Z`.
 
@@ -2530,11 +2530,14 @@ skipped before the saved run's post is reported once it is sent. A branch whose 
 the saved run, keeping its outcomes, and so does a refusal other than a
 temporary one, a server error, or a 401; `--new` drops it too, once any Retry-After wait ends, before any
 send. Before each send, a run or saved run
-that set a failing status checks it is still the newest `quest review` status
-of its diff (matched by its target URL) and never overturns a newer one: one
-found before a send fails it unsent, keeping its outcomes. A passing run sets
-success once stored only while its failing status is still the newest `quest
-review` status on the head for any diff, checking again before GitHub is asked
+that set a failing status checks that GitHub lists no `quest review` status of
+its diff (matched by its target URL) set after it, by GitHub's ascending status
+ids, and never overturns a newer one: one found before a send fails it unsent,
+keeping its outcomes. GitHub's listing can lag a write, so a read that does not
+yet list the run's own status is not itself a newer one; only a listed status
+with a higher id is. A passing run sets
+success once stored only while GitHub lists no `quest review` status on the head
+for any diff set after its failing one, checking again before GitHub is asked
 again after a rate limit. Otherwise it leaves the status as it is, prints `;
 status superseded: <why>` and `next stop: a newer quest review of this head
 governs it; run quest status`, and exits 1. Any other refusal of a
@@ -2663,30 +2666,6 @@ seats from the rest of its models in order, so the seat count holds, though the
 reviewer it displaces may move to another seat; the one reviewer `--harness`
 names runs alone.
 
-Neon reviews through `agy`. Having no shell or review command, it reads an
-export of the head and the diffs quest writes into its own private directory,
-under the same deny rules [`quest advise`](#ask-for-advice-when-stuck) runs it
-with; its first turn reviews and later turns resume the conversation. Its
-sessions go to the record sender with the tokens `agy` reported, priced at the
-API list rates `quest advise` uses.
-
-Grok reviews through the Grok Build CLI, `grok`, the same way, with no shell:
-each session's turns run headless in a private directory named for the session,
-since `grok` resumes a session only from the directory it started in, holding
-the head's export and the diffs; a later round under another agent directory,
-as with a different `XDG_RUNTIME_DIR`, starts a new session that still settles
-the open findings. Its `strict` sandbox keeps its reads to that directory,
-system paths, and `grok`'s own directory, `--tools` keeps only its file-reading
-tool, `dontAsk` refuses any other tool it finds, and deny rules refuse
-commands, edits, web requests, MCP calls, and every read outside the
-directory, `grok`'s own login and sessions included, written as an absolute
-path, from `~`, or through `..`. It runs on your own stored `grok` login, never
-an `XAI_API_KEY`, with no `GROK_*` variable but `GROK_HOME`, none of the
-head's configuration, and none of your Claude Code or Cursor configuration,
-which `grok` otherwise reads; your own `~/.grok` hooks and rules still load.
-Its sessions' tokens, from `--output-format json`, are priced at xAI's list
-rate.
-
 `--override <tier> --reason <text>` records the maintainer's tier for the
 branch in place of the reviewed one, posted as the run's tier and reason beside
 the classifier's own tier. It holds across heads until
@@ -2758,8 +2737,7 @@ order on every call and host, and an `explored` line names the model moved; a
 branch with no PR draws none. No arm is recorded or recomputed: readouts credit
 each answer to the model that gave it, which its `advising` session names.
 
-`agy` runs only here and in `quest review`'s seats on levels `M` and up: writes
-stay on Claude Code. Claude Code and Codex run as `quest review` runs its reviewers.
+`agy` runs only here: it never reviews or writes. Claude Code and Codex run as `quest review` runs its reviewers.
 `agy` runs on your own Antigravity login with no `ANTIGRAVITY_*` or `AGY_*`
 variable, as an agent whose only tools are reading a file and replying, from a
 private directory outside any repository holding an export of the head and the
@@ -2806,7 +2784,9 @@ kixel-ai/quest, PRs updated and sessions active since 2026-11-06; costs (~$) est
      implementing  local  claude  claude-opus-5-5   low     in 50, cache 36.2k written 1.1M read, out 6.1k, ~$0.63
      reviewing     local  codex   gpt-6.1-sol       medium  in 14.7k, cache 0 written 39.8k read, out 421, ~$0.04
      classifying   local  claude  claude-haiku-5-5  low     in 9.2k, cache 0 written 0 read, out 38, ~$0.00
-  waits: gate-run 4m, pull 12m
+  total: in 23.9k, cache 36.2k written 1.1M read, out 6.6k, ~$0.67, observed CPU 8m
+  time: active 19m, timed waits 16m, unknown remainder 5m
+  waits by kind (may overlap): gate-run 4m, pull 12m
 ```
 
 [token-max](https://github.com/kixel-ai/token-max)'s `sessions` reads and
@@ -2930,8 +2910,10 @@ Sessions on no PR here, from any
 repository or agent token-max reads, total on an `Unattributed` line. `--pr` and
 `--quest` narrow the report to one PR or one quest's branch, and `--json`
 prints it as one object. Without `token-max` on `PATH`, it says how to install
-it and reports the PRs' records alone. Each PR's `waits:` line sums its
-sessions' waits by kind, with each shared session apportioned across its PRs.
+it and reports the PRs' records alone. Each PR with sessions reports tokens,
+observed CPU, active turn time, timed waits, and the unknown remainder. It
+apportions each shared session across its PRs and flags sessions without
+turn or wait measurements. Wait totals by kind can overlap.
 A `Decisions asked` rollup reads the [decisions](#session-records) this host's reported sessions put to a
 person in the window, grouped by `rulesVersion`, category, role, harness, model, effort, and writer arm: how
 many were asked and on how many PRs, how many of those answered against a recommendation agreed with it, with
@@ -3001,7 +2983,14 @@ latest upload, since one sender sends a session's uploads in order. The type is
   overlap, as parallel gates do. `null` means they could not be read, as for a
   session on another host in `quest usage --ssh`, or one whose transcript has
   lines token-max could not read either. Like token costs, waits count only
-  those that ended since the window's start.
+  those that ended since the window's start. A wait crossing the window's
+  start counts from that instant.
+- `turns` lists intervals with a recorded start and end, from Codex task
+  events or Claude Code prompts and completed stop hooks. `quest usage`
+  and ClickHouse measure active time within those intervals, excluding
+  timed waits. Both count overlapping waits once in the total and report
+  time outside measured turns and waits as unknown. The legacy `/records`
+  endpoint still receives records without the `turns` field.
 - `gated` lists each outermost `quest gate` run: its `command`, when it
   asked to start, when it was `admitted` (null when it ended queued), when it
   ended, and the CPU milliseconds its command used, read from its systemd
@@ -3074,7 +3063,7 @@ counted as one. A round that recorded on no PR is sent on a PR its branch heads 
 on a stranger fork's of the same name.
 
 `quest advise` queues each session it starts the same way, with the role advising, answered or not. `token-max` reads no
-`agy` or `grok` transcript, so such a session's queue entry carries the tokens its turns reported, and the sender prices them at the
+`agy` transcript, so such a session's queue entry carries the tokens its turns reported, and the sender prices them at the
 model's API list rate, marking the cost incomplete where quest knows none; it keeps such a session, which has no
 transcript to prune, until a PR opens on its branch.
 
@@ -3268,6 +3257,8 @@ repository's latest quest tree), `v_claims` (each quest's live claim),
 `v_milestones` and `v_burndown`, `v_open_prs`, `v_landed` (PRs merged on
 GitHub or landed by the trusted merge queue),
 `v_pr_cost` (spend by role plus the spend of later `## Caused by` fixes),
+`v_pr_benchmark` (tokens, observed CPU, measured and unknown time, and risk
+for the current PR head), `v_pr_review_rounds` (individual reviewer rounds),
 `v_model_cells` (cost, review rounds, first-round findings, and 7-day
 escaped-bug rate by size, role, model, and effort), `v_escaped_bugs`,
 `v_host_health`, `v_sessions`, `v_priced_sessions` (sessions with whether

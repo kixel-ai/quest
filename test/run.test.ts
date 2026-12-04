@@ -18,7 +18,7 @@ import { fileURLToPath } from "node:url";
 import { expect, test } from "bun:test";
 
 import { main } from "../packages/cli/src/main";
-import { REFERENCE_LINE, argvName } from "../packages/core/src/core";
+import { HOST_METRICS_LIMITS, REFERENCE_LINE, argvName, parseHostLogEntry } from "../packages/core/src/core";
 import { reportProblem } from "../packages/cli/src/reports";
 import { type RunOptions, manifestProblems, nativeOs, run } from "../packages/cli/src/run";
 import { initRepository, tempDir } from "./fixture";
@@ -1222,6 +1222,31 @@ test.if(posix)("a cached pass with a terminal JUnit failure is a miss", async ()
 	expect((await go()).stderr).toContain("quest: cached (hit) test\n");
 });
 
+test.if(process.platform === "win32")(
+	"a Windows run gates its tasks through its own entry, not a quest.exe on PATH",
+	() => {
+		const dir = repository({ "quest.toml": task("lint-app", "echo done") });
+		const state = tempDir();
+		const entry = fileURLToPath(new URL("gate-entry.ts", import.meta.url));
+		const result = spawnSync(
+			process.execPath,
+			["--no-env-file", entry, "run", "--tier", "pr", "--all", "--no-cache", "--root", dir],
+			{
+				env: {
+					...process.env,
+					XDG_CONFIG_HOME: state,
+					XDG_STATE_HOME: state,
+					QUEST_GATE_ADMITTED: undefined,
+					QUEST_GATE_PRIORITY: "1",
+				},
+				encoding: "utf8",
+			},
+		);
+		expect(result.status, result.stderr).toBe(0);
+		expect(readdirSync(join(state, "ledger"))).not.toEqual([]);
+	},
+);
+
 test.if(posix)("an opted-in run attributes its task through its own gate even with an older Quest on PATH", () => {
 	const dir = repository({ "quest.toml": task("lint-app", "echo done") });
 	const state = tempDir();
@@ -1319,6 +1344,40 @@ function cachedPasses(env: NodeJS.ProcessEnv): Record<string, unknown>[] {
 		.filter((name) => /^[0-9a-f]{64}$/.test(name))
 		.map((name) => JSON.parse(readFileSync(join(dir, name), "utf8")));
 }
+
+test.if(posix)("a complete Cargo task retains its baseline when the outcome list is full", async () => {
+	const manifest = [
+		task("test", "bash a/check.sh", 'cargo = true\npaths = ["a/"]'),
+		...Array.from({ length: HOST_METRICS_LIMITS.units - 2 }, (_, i) =>
+			task(`skip-${i}`, "exit 99", 'paths = ["other/"]'),
+		),
+	].join("");
+	const dir = repository({
+		"Cargo.toml": '[workspace]\nmembers = ["a", "b"]\n',
+		"a/Cargo.toml": "",
+		"b/Cargo.toml": "",
+		"quest.toml": manifest,
+	});
+	const file = join(dir, ".git", "stub-metadata.json");
+	writeFileSync(file, metadata(dir, { a: {}, b: {} }));
+	const { state, entry, env } = optedIn();
+	const go = () => runIn(dir, { failFast: true }, { ...env, STUB_METADATA: file }, entry);
+	write(dir, { "a/check.sh": '[ "$QUEST_CRATE" != a ]' });
+	const incomplete = await go();
+	expect(incomplete.code, incomplete.stderr).toBe(1);
+	write(dir, { "a/check.sh": "true" });
+	const complete = await go();
+	expect(complete.code, complete.stderr).toBe(0);
+	const [failed, passed] = savingsLog(state).map((value) => parseHostLogEntry(value, 0));
+	if (failed?.kind !== "run" || passed?.kind !== "run") throw new Error("expected both logged runs");
+	expect(failed).not.toHaveProperty("cargoBaselines");
+	expect(passed.units).toHaveLength(HOST_METRICS_LIMITS.units);
+	expect(passed.units.slice(0, 2)).toMatchObject([
+		{ unit: "test:a", outcome: "ran", cpuMs: 1500 },
+		{ unit: "test:b", outcome: "ran", cpuMs: 1500 },
+	]);
+	expect(passed.cargoBaselines).toEqual([{ task: "test", cpuMs: 3000, seconds: 0 }]);
+});
 
 test.if(posix)("an opted-in run records its measures with each pass and logs what each hit saved", async () => {
 	const dir = repository({

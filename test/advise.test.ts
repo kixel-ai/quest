@@ -23,7 +23,7 @@ import { LEVELS } from "../packages/core/src/core";
 import { ADVICE as LADDER, explores } from "../packages/cli/src/models";
 import { ReviewInputError, UnansweredError, UnrunError, review } from "../packages/cli/src/review";
 import { type Pull, sessionRecords } from "../packages/cli/src/usage";
-import { type Setup, agyFakes, fakes, git, quest, setup, without, write } from "./review-fakes";
+import { type Setup, agyFakes, caseInsensitive, fakes, git, quest, setup, without, write } from "./review-fakes";
 import { stubEnv, unstubAllEnvs } from "./stubs";
 
 afterEach(() => {
@@ -385,6 +385,17 @@ agyFakes("agy offline, too old, or on a host that cannot confine it, passes the 
 	// agy never ran a turn in either case.
 	expect(s.calls().filter((call) => call.argv.includes("quest-advisor"))).toHaveLength(0);
 });
+
+test.if(process.platform !== "win32" && caseInsensitive)(
+	"agy passes the question on where it cannot be confined, as on a case-insensitive volume",
+	async () => {
+		const s = setup();
+		stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
+		const { advised } = await asked(s);
+		expect(advised.entry.harness).toBe("claude");
+		expect(advised.call.skipped[0]).toMatchObject({ harness: "agy", reason: "not supported" });
+	},
+);
 
 agyFakes("an agy turn cut off mid-stream passes the question on and keeps what it spent", async () => {
 	const s = setup();

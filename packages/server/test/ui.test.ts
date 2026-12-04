@@ -1,8 +1,15 @@
 import { beforeAll, afterAll, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { TASK_CACHE_EVENTS_LIMIT, TASK_CACHE_EVENTS_PATH } from "@kixel-ai/quest-core/core";
+import {
+	HOST_METRICS_LIMITS,
+	type HostGateRun,
+	type HostMetricsUpload,
+	TASK_CACHE_EVENTS_LIMIT,
+	TASK_CACHE_EVENTS_PATH,
+} from "@kixel-ai/quest-core/core";
 import { exportJWK, generateKeyPair, SignJWT, type JWTPayload } from "jose";
 
+import { ingestTokens } from "../src/auth";
 import { type Connection, exec, insert, rows } from "../src/clickhouse";
 import { routes } from "../src/main";
 import { DATABASE, READONLY_USER, migrate } from "../src/migrate";
@@ -22,6 +29,8 @@ let keyReads = 0;
 let eventAt: number | undefined;
 const cacheToken = "cache-test-token";
 const issuer = "https://test-team.cloudflareaccess.com";
+const HOST_TOKEN = "host-metrics-test-token";
+const SECOND_HOST_TOKEN = "second-host-metrics-test-token";
 const sign = (extra: JWTPayload = {}) =>
 	new SignJWT({
 		iss: issuer,
@@ -82,7 +91,12 @@ beforeAll(async () => {
 			query: { readonly: { ...db, user: READONLY_USER, password: "reader" }, tokens: [] },
 			ingest: {
 				db,
-				tokens: [],
+				tokens: ingestTokens(
+					[
+						`dev:1@ops-fixture=${new Bun.CryptoHasher("sha256").update(HOST_TOKEN).digest("hex")}`,
+						`second:2@ops-fixture=${new Bun.CryptoHasher("sha256").update(SECOND_HOST_TOKEN).digest("hex")}`,
+					].join(","),
+				),
 				taskCacheTokens: [createHash("sha256").update(cacheToken).digest()],
 				oidc: null,
 				now: () => eventAt ?? Date.now(),
@@ -143,7 +157,7 @@ test("every page, panel and asset verifies the Access application before serving
 	forged[2] = (forged[2]![0] === "A" ? "B" : "A") + forged[2]!.slice(1);
 	expect((await get("/", forged.join("."))).status).toBe(401);
 	for (const [path, page] of Object.entries(pages)) {
-		const response = await get(path);
+		const response = await get(path === "/" ? "/?pr=1" : path);
 		expect(response.status).toBe(200);
 		expect(response.headers.get("cache-control")).toContain("no-store");
 		const html = await response.text();
@@ -170,6 +184,7 @@ test("every page, panel and asset verifies the Access application before serving
 	).toBe(401);
 	expect((await get("/api/ui/toString")).status).toBe(404);
 	expect((await get("/api/ui/pulse?days=400")).status).toBe(400);
+	expect((await get("/api/ui/prBenchmark?pr=1%20OR%201")).status).toBe(400);
 });
 
 test("the read-only panel catalogue handles an empty store", async () => {
@@ -394,9 +409,11 @@ test("panels agree with a seeded cross-repository fix, a partial review, and que
 			body: "This reverts commit " + sha(1),
 		}),
 		pull({ number: 3, quest, waits: ["review"] }),
+		pull({ number: 4, state: "merged", merged_at: iso(now - 50 * DAY) }),
 	]);
 	await insert(db, "breakage_reports", [
 		breakage({ fix_repository: "kixel-ai/other", found: "reviewer", reviewer: "seat", at }),
+		breakage({ culprit: 4, incident: "old", fix: 5, at: iso(now - 45 * DAY) }),
 	]);
 	await insert(db, "review_runs", [reviewRun({})]);
 	await insert(db, "review_rounds", [round({ session: "review", seat: "shadow", findings: 1 })]);
@@ -476,6 +493,20 @@ test("panels agree with a seeded cross-repository fix, a partial review, and que
 	]);
 	await refresh(db);
 	const filter = "?repo=kixel-ai%2Fquest&days=1";
+	const measured = (await data("prBenchmark", filter + "&pr=1")).rows;
+	expect(measured).toHaveLength(1);
+	expect(measured[0]).toMatchObject({
+		number: 1,
+		risk_tier: "medium",
+		risk_reason: "touches the CLI",
+		sessions: 2,
+		sessions_without_turns: 2,
+	});
+	const reviews = (await data("prReviews", filter + "&pr=1")).rows;
+	expect(reviews).toHaveLength(1);
+	expect(reviews[0]).toMatchObject({ number: 1, seat: "shadow", model: "gpt", score: 8, findings: 1 });
+	expect(reviews[0]).not.toHaveProperty("notes");
+	expect((await data("prReviews", filter + "&pr=3")).rows).toEqual([]);
 	expect((await data("pulse", filter)).rows[0]).toMatchObject({
 		merged_prs: 1,
 		spend_usd: 5,
@@ -518,6 +549,7 @@ test("panels agree with a seeded cross-repository fix, a partial review, and que
 		culprit_url: "https://github.com/kixel-ai/quest/pull/1",
 		fix_url: "https://github.com/kixel-ai/other/pull/2",
 	});
+	expect((await data("bugs", filter + "&pr=4")).rows).toEqual([expect.objectContaining({ incident: "old" })]);
 	expect(day((await data("queue", filter)).rows, "landed")).toEqual([
 		expect.objectContaining({ landed: 1, dropped: 1, mean_queue_ms: 3000 }),
 	]);
@@ -1078,4 +1110,439 @@ test("a refresh of any pulse source during the read discards the intervening row
 	} finally {
 		await upstream.stop(true);
 	}
+});
+
+test("host uploads, late events and record retries reach the distilled operations panels", async () => {
+	const now = Date.now();
+	const hour = Math.floor(now / 3_600_000) * 3_600_000 - 3_600_000;
+	const start = iso(hour + 1000);
+	const end = iso(hour + 2000);
+	const repository = "example/host-metrics";
+	const sessionId = crypto.randomUUID();
+	const post = async (kind: string, body: unknown, token = HOST_TOKEN) => {
+		const response = await fetch(new URL(`/ingest/${kind}`, server.url), {
+			method: "POST",
+			headers: { authorization: `Bearer ${token}` },
+			body: JSON.stringify(body),
+		});
+		return { status: response.status, body: await response.json() };
+	};
+	const manual: HostGateRun = {
+		kind: "gate",
+		context: "manual",
+		repository,
+		command: "cargo test",
+		recipe: "check",
+		task: "test",
+		crate: "foo",
+		start,
+		admitted: iso(hour + 1500),
+		end,
+		waitReason: "load",
+		exit: 1,
+		cancelled: false,
+		cpuMs: 3_600_000,
+		peakMemBytes: 1000,
+		ioReadBytes: 4,
+		ioWriteBytes: 6,
+		cpuUserMs: null,
+		cpuSystemMs: null,
+		cpuThrottledMs: null,
+		peakSwapBytes: null,
+		oomKills: null,
+		memHighEvents: null,
+		ioReadOps: null,
+		ioWriteOps: null,
+		psiCpuMs: 70,
+		psiMemMs: 80,
+		psiIoMs: 90,
+	};
+	const upload: HostMetricsUpload = {
+		host: "untrusted-host-label",
+		at: iso(now),
+		spec: {
+			host: "untrusted-host-label",
+			os: "linux",
+			arch: "x64",
+			cpuModel: "test CPU",
+			physicalCores: 1,
+			logicalCores: 2,
+			memTotalBytes: 1000,
+			diskTotalBytes: 4000,
+			isBattery: false,
+		},
+		rollups: [
+			{
+				start: iso(hour),
+				end: iso(hour + 3_600_000),
+				samples: 60,
+				cpu: {
+					userMs: 600,
+					systemMs: 400,
+					iowaitMs: 0,
+					idleMs: 3000,
+					stealMs: 0,
+					load1mMean: 1,
+					load1mMax: 3,
+					groups: {
+						land: {
+							cpuMs: 250,
+							memMeanBytes: 250,
+							memMaxBytes: 400,
+							ioReadBytes: 6,
+							ioWriteBytes: 7,
+							psiCpuSomeMs: 10,
+							psiCpuFullMs: null,
+							psiMemSomeMs: 20,
+							psiMemFullMs: 0,
+							psiIoSomeMs: 30,
+							psiIoFullMs: 0,
+						},
+					},
+				},
+				memory: {
+					usedMeanBytes: 400,
+					usedP95Bytes: 450,
+					usedMaxBytes: 500,
+					availMinBytes: 500,
+					swapUsedMaxBytes: 20,
+					majorFaults: 2,
+					oomKills: 1,
+				},
+				psi: { cpuSome: 36_000, cpuFull: 0, memSome: 10_000, memFull: 100, ioSome: 320, ioFull: 40 },
+				disk: {
+					freeMinBytes: 1000,
+					totalBytes: 4000,
+					readBytes: 2,
+					writeBytes: 4,
+					ioTimeMs: 8,
+					caches: { questTasksBytes: 50, nixStoreBytes: 200 },
+				},
+				network: {
+					overlayRxBytes: 25,
+					overlayTxBytes: 30,
+					physicalRxBytes: 100,
+					physicalTxBytes: 110,
+					rxDrops: 0,
+					txDrops: 0,
+				},
+				slots: { activeAgentsMax: 4, activeGatesMax: 2, queuedGatesMax: 3 },
+			},
+		],
+		gateRuns: [manual],
+		admitWaits: [{ kind: "agent-admit", harness: "codex", session: sessionId, start, end, waitReason: "memory" }],
+		cacheSavings: [],
+		cacheScrapes: [{ kind: "scrape", source: "mbx", start, end, counters: { actionHits: 7, packBlobsMissing: 3 } }],
+	};
+	const model = {
+		model: "gpt-6.2-sol",
+		effort: "high",
+		input: 1,
+		cacheWrite: 0,
+		cacheRead: 1_000_000,
+		output: 1,
+		cost: 1,
+		complete: true,
+	};
+	const measured = { command: "git status", start, end, exit: 3 };
+	const identified = { groupId: "a".repeat(64), calls: [measured], cpu: 130, shared: true };
+	const historical = { calls: [{ command: "git diff", start, end }], cpu: 200, shared: true };
+	const older = { ...historical, calls: [{ command: "git diff", start: iso(hour + 1100), end }], cpu: 300 };
+	const record = (session: string, parent: string | null, shell: unknown[], models: unknown[] = []) => ({
+		harness: "codex",
+		session,
+		parent,
+		repository,
+		branch: "main",
+		quest: null,
+		pulls: [17],
+		role: "implementing",
+		models,
+		cost: models.length,
+		complete: true,
+		start,
+		end,
+		waits: [],
+		gated: [],
+		shell,
+		split: null,
+		routing: null,
+	});
+	const records = {
+		records: [
+			record(sessionId, null, [identified, historical], [model]),
+			record("middle", sessionId, []),
+			record("child", "middle", [
+				{ ...identified, calls: [{ ...measured, start: iso(hour + 1200), exit: null }] },
+				historical,
+				older,
+			]),
+			record("unrelated", null, [historical], [{ ...model, model: "unmatched-model", cacheRead: 125 }]),
+			{ ...record("claude-session", null, [], [{ ...model, model: "claude-opus-5-5" }]), harness: "claude" },
+		],
+		breakages: [],
+	};
+	expect((await post("records", records)).status).toBe(200);
+	expect((await post("records", records)).status).toBe(200);
+
+	const unit = (
+		task: string,
+		outcome: "hit-local" | "hit-remote" | "skipped-diff" | "ran",
+		baselineProvenance: "local" | "remote" | null,
+		cpu = 7200,
+	) => ({
+		unit: task,
+		task,
+		crate: null,
+		outcome,
+		baselineProvenance,
+		seconds: cpu / 1000,
+		cpuMs: cpu,
+		peakMemBytes: null,
+		savedSeconds: 7,
+		savedCpuMs: 7200,
+		savedPeakMemBytes: null,
+		remoteLatencyMs: null,
+		reportBytes: null,
+	});
+	const summary = (at: string, units: HostMetricsUpload["cacheSavings"][number]["units"]) => ({
+		kind: "run" as const,
+		at,
+		repository,
+		tier: "gate" as const,
+		devShellEvalMs: null,
+		devShellCaptureMs: null,
+		nix: null,
+		units,
+	});
+	const cargoTasks = ["build", "clippy", "docs", "test"];
+	const cratesPerTask = HOST_METRICS_LIMITS.units / cargoTasks.length;
+	upload.cacheSavings.push(
+		{
+			...summary(end, [
+				unit("local-lookup", "hit-local", "remote"),
+				unit("remote-lookup", "hit-remote", "local"),
+				unit("no-producer", "hit-remote", null),
+				...cargoTasks.map((task) => unit(task, "skipped-diff", null)),
+			]),
+			nix: { substituters: { "cache.example": { paths: 5, downloadBytes: 144 } }, builds: 0 },
+		},
+		{
+			...summary(
+				iso(hour - DAY),
+				cargoTasks.flatMap((task) =>
+					Array.from({ length: cratesPerTask }, (_, i) => ({
+						...unit(task, "ran", null, 6),
+						unit: `${task}:crate-${i}`,
+						crate: `crate-${i}`,
+					})),
+				),
+			),
+			cargoBaselines: cargoTasks.map((task) => ({ task, cpuMs: 3000, seconds: 3 })),
+		},
+		{
+			...summary(iso(hour - DAY + 1000), [
+				{ ...unit("build", "ran", null, 3000), unit: "build:a", crate: "a" },
+				{ ...unit("build", "ran", null, 4000), unit: "build:b", crate: "b" },
+			]),
+			cargoBaselines: [{ task: "build", cpuMs: 7000, seconds: 7 }],
+		},
+		summary(iso(hour - DAY + 2000), [{ ...unit("build", "ran", null, 100), unit: "build:a", crate: "a" }]),
+	);
+	expect((await post("host-metrics", upload, "wrong")).status).toBe(401);
+	expect((await post("host-metrics", { ...upload, rollups: [{ ...upload.rollups[0], start }] })).status).toBe(400);
+	expect((await post("host-metrics", upload)).status).toBe(200);
+	expect((await post("host-metrics", upload)).status).toBe(200);
+	expect(
+		(
+			await post("host-metrics", {
+				...upload,
+				rollups: [],
+				cacheSavings: [],
+				cacheScrapes: [],
+				admitWaits: [],
+				gateRuns: [
+					{
+						...manual,
+						command: "bun test",
+						context: "agent",
+						repository: null,
+						harness: "codex",
+						session: sessionId,
+						exit: 0,
+						waitReason: "queue",
+					},
+					{
+						...manual,
+						context: "agent",
+						repository: "example/other",
+						harness: "codex",
+						session: sessionId,
+						start: iso(hour - 3_600_000),
+						admitted: iso(hour - 3_599_000),
+						end: iso(hour - 3_598_000),
+					},
+				],
+			})
+		).status,
+	).toBe(200);
+	expect(
+		await rows(
+			db,
+			`SELECT host, cpu_utilization, gate_runs, gate_queue_ms, admit_waits
+			 FROM v_host_health WHERE host = 'ops-fixture' ORDER BY hour DESC`,
+		),
+	).toEqual([
+		{ host: "ops-fixture", cpu_utilization: 0.25, gate_runs: 2, gate_queue_ms: 1000, admit_waits: 1 },
+		{ host: "ops-fixture", cpu_utilization: null, gate_runs: 1, gate_queue_ms: 1000, admit_waits: 0 },
+	]);
+	expect(
+		await rows(
+			db,
+			`SELECT task, sum(misses) AS misses FROM cache_savings FINAL
+			 WHERE host = 'ops-fixture' AND outcome = 'ran' GROUP BY task ORDER BY task`,
+		),
+	).toEqual(cargoTasks.map((task) => ({ task, misses: cratesPerTask + (task === "build" ? 3 : 0) })));
+
+	await refresh(db);
+	const filter = "?host=ops-fixture";
+	expect(await get("/ops" + filter).then((response) => response.text())).toContain("Host saturation");
+	expect((await data("saturation", filter)).rows).toEqual([
+		expect.objectContaining({
+			host: "ops-fixture",
+			person: "dev",
+			cpu_pct: 25,
+			peak_ram_pct: 50,
+			peak_load_per_core: 1.5,
+			cpu_stall_pct: 1,
+			overlay_rx_bytes: 25,
+			physical_rx_bytes: 100,
+			queued_gates: 3,
+		}),
+	]);
+	expect((await data("saturation", "?host=untrusted-host-label")).rows).toEqual([]);
+	expect((await data("workloads", filter)).rows[0]).toMatchObject({ workload: "land", host_cpu_share_pct: 25 });
+	expect((await data("hostCommands", filter)).rows).toEqual(
+		expect.arrayContaining([
+			expect.objectContaining({
+				context: "manual",
+				command: "cargo test",
+				crate: "foo",
+				recipe: "check",
+				runs: 1,
+				cpu_hours: 1,
+				failures: 1,
+				failed_cpu_hours: 1,
+			}),
+			expect.objectContaining({
+				context: "agent",
+				command: "bun test",
+				repository,
+				pulls: [17],
+				failed_cpu_hours: null,
+			}),
+			expect.objectContaining({ context: "agent", repository: "example/other", pulls: [] }),
+		]),
+	);
+	expect((await data("hostWaits", filter)).rows).toEqual(
+		expect.arrayContaining([
+			expect.objectContaining({ context: "manual", kind: "gate-queue", reason: "load", wait_seconds: 0.5 }),
+			expect.objectContaining({ context: "agent", kind: "gate-queue", reason: "queue", wait_seconds: 0.5 }),
+			expect.objectContaining({
+				context: "agent",
+				kind: "agent-admit",
+				repository,
+				reason: "memory",
+				wait_seconds: 1,
+			}),
+		]),
+	);
+	expect((await data("shellCpu", filter)).rows).toEqual([
+		expect.objectContaining({
+			attribution: "deduplicated",
+			groups: 2,
+			recorded_copies: 4,
+			cpu_hours: 330 / 3_600_000,
+		}),
+		expect.objectContaining({
+			attribution: "historical shared (ambiguous)",
+			groups: 2,
+			recorded_copies: 2,
+			cpu_hours: 500 / 3_600_000,
+		}),
+	]);
+	expect((await data("shellExits", filter)).rows[0]).toMatchObject({
+		command: "git status",
+		calls: 2,
+		measured_exits: 1,
+		nonzero_exits: 1,
+	});
+	expect((await data("hostCacheEstimates", filter)).rows).toEqual(
+		expect.arrayContaining([
+			expect.objectContaining({
+				lookup_or_skip: "hit-local",
+				baseline: "remote",
+				hits_or_skips: 1,
+				estimated_wall_seconds: 7,
+			}),
+			expect.objectContaining({
+				lookup_or_skip: "hit-remote",
+				baseline: "local",
+				hits_or_skips: 1,
+				estimated_cpu_hours: 0.002,
+			}),
+			expect.objectContaining({
+				task: "no-producer",
+				hits_or_skips: 1,
+				baseline: null,
+				estimated_cpu_hours: null,
+				estimated_wall_seconds: null,
+			}),
+			...cargoTasks.map((task) =>
+				expect.objectContaining({
+					task,
+					lookup_or_skip: "skipped-diff",
+					baseline: "historical median",
+					estimated_wall_seconds: task === "build" ? 5 : 3,
+				}),
+			),
+		]),
+	);
+	expect((await data("hostCacheCounts", filter)).rows).toEqual(
+		expect.arrayContaining([
+			expect.objectContaining({ cache: "mbx", counter: "actionHits", count: 7, downloaded_bytes: null }),
+			expect.objectContaining({ cache: "nix-substitute", counter: "paths", count: 5, downloaded_bytes: 144 }),
+		]),
+	);
+	expect((await data("promptCache", filter)).rows).toEqual([
+		expect.objectContaining({
+			model: "claude-opus-5-5",
+			cache_read_tokens: 1_000_000,
+			unpriced_cache_read_tokens: 0,
+			estimated_savings_usd: 3.8,
+		}),
+		expect.objectContaining({
+			model: "gpt-6.2-sol",
+			cache_read_tokens: 1_000_000,
+			unpriced_cache_read_tokens: 0,
+			estimated_savings_usd: 1.9,
+		}),
+		expect.objectContaining({
+			model: "unmatched-model",
+			cache_read_tokens: 125,
+			unpriced_cache_read_tokens: 125,
+			estimated_savings_usd: null,
+		}),
+	]);
+	expect((await post("host-metrics", upload, SECOND_HOST_TOKEN)).status).toBe(200);
+	expect(
+		await rows(
+			db,
+			`SELECT person, sum(gate_runs) AS gate_runs, sum(cache_hits) AS cache_hits
+			 FROM v_host_health WHERE host = 'ops-fixture' GROUP BY person ORDER BY person`,
+		),
+	).toEqual([
+		{ person: "dev", gate_runs: 3, cache_hits: 3 },
+		{ person: "second", gate_runs: 1, cache_hits: 3 },
+	]);
 });
