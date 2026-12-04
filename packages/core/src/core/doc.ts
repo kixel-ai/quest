@@ -45,6 +45,10 @@ export interface Link {
 	 * definition a reference-style link uses. An edit searches it for `target`.
 	 */
 	span: [number, number];
+	/** Source offsets of the whole link, from its opening `[` to past its end. */
+	range: [number, number];
+	/** Whether it sits in a heading's text. */
+	heading: boolean;
 }
 
 /** One top-level list entry: the shape a `Required` blocker has. */
@@ -470,7 +474,15 @@ export function parse(path: string, text: string): Doc {
 			itemDepth === 0 ? "prose" : fresh && itemDepth === 1 && quoteDepth === 0 ? "entry" : "inside";
 		fresh = false;
 		if (position === "entry" && entry) entry.target = target;
-		links.push({ line: lineOf(node), section, target, position, span });
+		links.push({
+			line: lineOf(node),
+			section,
+			target,
+			position,
+			span,
+			range: [offsetOf(node), endOf(node)],
+			heading: heading !== null,
+		});
 	};
 
 	const enter = (node: Nodes) => {
