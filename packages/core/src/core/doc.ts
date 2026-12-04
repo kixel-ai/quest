@@ -631,7 +631,7 @@ export function parse(path: string, text: string): Doc {
  * The first definition of each reference label, which is the one CommonMark
  * uses, with the span its destination is written in: after the label's `]:`.
  */
-function collectDefinitions(tree: Root, text: string): Map<string, { url: string; span: [number, number] }> {
+export function collectDefinitions(tree: Root, text: string): Map<string, { url: string; span: [number, number] }> {
 	const definitions = new Map<string, { url: string; span: [number, number] }>();
 	const visit = (node: Nodes) => {
 		if (node.type === "definition" && !definitions.has(node.identifier)) {

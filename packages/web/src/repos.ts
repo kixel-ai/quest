@@ -48,9 +48,9 @@ export class Installation extends DurableObject<Env> {
 		return this.#gate.admit(ask);
 	}
 
-	/** Settles a request `admit` let through. */
-	settle(ticket: spend.Ticket, report: spend.Report): void {
-		this.#gate.settle(ticket, report);
+	/** Settles a request `admit` let through, as `spend.Gate.settle`. */
+	settle(ticket: spend.Ticket, report: spend.Report): spend.Placed[] {
+		return this.#gate.settle(ticket, report);
 	}
 
 	/** Each person's points of this installation's limits this hour and over the last day. */
@@ -75,8 +75,6 @@ export class Installation extends DurableObject<Env> {
 	}
 
 	async #refresh(installationId: number, now: number, installer: string | null): Promise<boolean> {
-		// A previous Worker can still ask to refresh the retired placeholder when revoking an account.
-		if (installationId === 0) return false;
 		const db = this.env.DB;
 		// An installation whose account was taken off the allow-list is dropped before GitHub is asked anything, so the
 		// removal holds even while GitHub fails; only recording it as pending waits on GitHub's answer. A row indexed
@@ -177,7 +175,6 @@ export class Installation extends DurableObject<Env> {
 				name: repo.name,
 				defaultBranch: repo.default_branch,
 				private: repo.private,
-				generation: -1,
 			} satisfies Info;
 			await repository(this.env, repo.id).track(info);
 		}
@@ -217,7 +214,7 @@ export interface Indexed {
 /** Every GitHub repository the App indexes, by name. */
 export async function list(env: Env): Promise<Indexed[]> {
 	const { results } = await env.DB.prepare(
-		`SELECT id, owner, name, slug, indexed_at, ${FAILURE} AS error FROM repositories r WHERE r.id > 0 ORDER BY owner COLLATE NOCASE, name COLLATE NOCASE`,
+		`SELECT id, owner, name, slug, indexed_at, ${FAILURE} AS error FROM repositories r ORDER BY owner COLLATE NOCASE, name COLLATE NOCASE`,
 	).all<{
 		id: number;
 		owner: string;
@@ -357,13 +354,18 @@ export async function disallow(env: Env, githubId: number, now: number): Promise
 	await env.DB.batch([
 		env.DB.prepare("DELETE FROM accounts WHERE github_id = ?").bind(githubId),
 		env.DB.prepare("DELETE FROM org_memberships WHERE account_id = ?").bind(githubId),
+		// Nor do its answers stand, should it be allowed again, here or in the copy a Worker one deploy back reads.
+		env.DB.prepare("DELETE FROM membership_reads WHERE account_id = ?").bind(githubId),
+		env.DB.prepare(
+			`UPDATE people SET members_answered = json_set(members_answered, '$.accounts',
+				json((SELECT json_group_array(value) FROM json_each(members_answered, '$.accounts') WHERE value IS NOT ?1)))
+			WHERE ?1 IN (SELECT value FROM json_each(members_answered, '$.accounts'))`,
+		).bind(githubId),
 	]);
 	// A refresh records an installation as indexed only while its account is allowed, so one this misses is recorded
 	// after the removal finds the account gone. A row not refreshed since the account was recorded on it may be any
 	// account's.
-	const { results } = await env.DB.prepare(
-		"SELECT id FROM installations WHERE id > 0 AND (account_id = ? OR account_id IS NULL)",
-	)
+	const { results } = await env.DB.prepare("SELECT id FROM installations WHERE account_id = ? OR account_id IS NULL")
 		.bind(githubId)
 		.all<{ id: number }>();
 	await refreshAll(
@@ -387,8 +389,10 @@ async function refreshAll(env: Env, ids: number[], now: number): Promise<void> {
 
 /**
  * The slow reconcile behind the webhooks: every installation GitHub lists or D1 holds is refreshed, then each
- * repository's own sweep reads only what changed. Every one is attempted even when another fails, and any failure
- * fails the sweep.
+ * repository's object is asked for its own sweep, which reads only what changed. The object runs that sweep in its
+ * alarm and logs its failures there, so this never waits on one: a repository whose sweep outlasts the interval would
+ * otherwise hold this past its wall time. Every one is attempted even when another fails, and any failure, a
+ * repository's object not reached included, fails the sweep.
  */
 export async function sweep(
 	env: Env,
@@ -425,7 +429,7 @@ export async function sweep(
 	);
 	const listed = await client.all<Installed>("/app/installations?per_page=100");
 	const { results } = await env.DB.prepare(
-		`SELECT id FROM installations WHERE id > 0 UNION SELECT id FROM pending_installations`,
+		`SELECT id FROM installations UNION SELECT id FROM pending_installations`,
 	).all<{ id: number }>();
 	const ids = new Set([...listed.items.map((i) => i.id), ...results.map((row) => row.id)]);
 	await settle([...ids].map((id) => installation(env, id).refresh(id, now)));

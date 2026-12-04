@@ -8,6 +8,7 @@ import {
 	branchQuest,
 } from "@kixel-ai/quest-core/core";
 import { type CallLine, sessionGroup, shellGroups } from "./calls";
+import type { Started } from "./routing";
 import { checkoutRoot } from "./rules";
 import { type TranscriptFacts, transcriptFacts } from "./transcript";
 import type { Pins, Pull, Session } from "./usage";
@@ -61,6 +62,8 @@ export interface RecordInput {
 	since: number;
 	/** What `quest` routed a session on this host for, or null; by default, none. */
 	routing?: (harness: string, session: string) => Routing | null;
+	/** Where a session started, or null when its start is unknown. */
+	started?: (session: Session) => Started | null;
 }
 
 const id = (harness: string, session: string) => `${harness}\0${session}`;
@@ -84,6 +87,8 @@ export function buildRecords(input: RecordInput): Map<Session, SessionRecord> {
 	}
 	const parentOf = (s: Session) => (s.parent === null ? undefined : byId.get(id(s.harness, s.parent)));
 	const pinOf = (s: Session) => (s.id === null ? undefined : input.pins?.get(id(s.harness, s.id)));
+	// The branch its transcript named last, else the one it started on.
+	const lastBranch = (s: Session) => namedBranch(s) ?? input.started?.(s)?.branch ?? null;
 
 	// Another host's directories cannot be looked up here, so its sessions compare their exact directories.
 	const rootOf = (s: Session) => (s.cwd === null ? null : s.host === null ? checkoutRoot(s.cwd) : s.cwd);
@@ -155,7 +160,10 @@ export function buildRecords(input: RecordInput): Map<Session, SessionRecord> {
 	};
 
 	const waits = assignWaits(named, input.waits, parentOf, input.since);
-	const groups = shellGroups(input.calls).filter((g) => g.start >= input.since);
+	// Keep an overlapping group that closed in this window, even if another session started it earlier.
+	const groups = shellGroups(input.calls).filter((group) =>
+		group.calls.some(({ call }) => Date.parse(call.end) >= input.since),
+	);
 	const records = new Map<Session, SessionRecord>();
 	for (const s of input.sessions) {
 		const { pulls, via } = pullsOf(s);
@@ -167,7 +175,7 @@ export function buildRecords(input: RecordInput): Map<Session, SessionRecord> {
 			(via === "none" ? lastBranch(s) : pulls.length === 1 ? pulls[0]!.branch : null);
 		const local = factsOf(s);
 		const person: SessionWait[] = (local?.questions ?? [])
-			.filter((q) => q.end >= input.since)
+			.filter((q) => q.blocking)
 			.map((q) => ({
 				kind: "person",
 				start: iso(q.start),
@@ -178,9 +186,13 @@ export function buildRecords(input: RecordInput): Map<Session, SessionRecord> {
 		const timed: SessionWait[] | null =
 			local === null
 				? null
-				: [...logged.flatMap(timedWaits).filter((w) => Date.parse(w.end) >= input.since), ...person].sort(
-						(a, b) => a.start.localeCompare(b.start),
-					);
+				: [...logged.flatMap(timedWaits), ...person]
+						.filter((w) => Date.parse(w.end) >= input.since)
+						.map((w) => ({ ...w, start: iso(Math.max(Date.parse(w.start), input.since)) }))
+						.sort((a, b) => a.start.localeCompare(b.start));
+		const turns = local?.turns
+			.filter((t) => t.end > input.since)
+			.map((t) => ({ start: iso(Math.max(t.start, input.since)), end: iso(t.end) }));
 		const gated: GatedRun[] = logged.flatMap((w) =>
 			w.kind === "gate"
 				? [{ command: w.command, start: w.start, admitted: w.admitted, end: w.end, cpu: w.cpu }]
@@ -210,6 +222,7 @@ export function buildRecords(input: RecordInput): Map<Session, SessionRecord> {
 			start: iso(s.start),
 			end: iso(s.end),
 			waits: timed,
+			...(turns?.length ? { turns } : {}),
 			gated: s.host === null ? gated : null,
 			shell:
 				s.host === null && s.id !== null
@@ -246,7 +259,7 @@ function readFacts(s: Session): TranscriptFacts | null {
 }
 
 /** The branch a session named last, or null. */
-function lastBranch(s: Session): string | null {
+function namedBranch(s: Session): string | null {
 	return [...s.branches].sort((a, b) => b.last - a.last)[0]?.name ?? null;
 }
 

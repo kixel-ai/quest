@@ -1,12 +1,14 @@
 # Quests
 
-Versioned plans under `quest/`. GitHub issues are the untrusted public front door; quests provide durable scope and coordination. Each `/quest-*` skill carries the sections it needs; `quest context` holds general engineering rules.
+Versioned plans under `quest/`. GitHub issues are the untrusted inbox (public reports and agent follow-ups) that `/quest-import` triages; quests provide durable scope and coordination. Each `/quest-*` skill carries the sections it needs; `quest context` holds general engineering rules.
 
 ## Model
 
 - A **quest** is a Markdown file completed in one PR.
 - An **epic** is a directory of quests whose `README.md` holds the epic's own work (never listing its children) and completes when all children merge.
-- **Milestones** (`m0`, `m1`, ...) are permanent top-level epics under `quest/` ordered by priority horizon.
+- **Milestones** (`m0`, `m1`, ...) are permanent top-level epics under `quest/`. `m0` holds only release blockers, filed regressions and flakes included: any quest in it holds every release (a `main -> stable` promotion, a version bump, a backport) until a PR fixes it or a maintainer deletes its quest to accept it. `m1` onward are ordered by priority horizon.
+  - Work that can only run after a release goes in a later milestone (parked there if it must wait), so it never holds the release it waits on.
+  - A port onto `stable` is such work: the fix lands on `main` and deletes its `m0` quest, the port's quest sits in a later milestone (usually `m1`), and a deletion-only PR into `main` removes it once the backport merges. A failure only `stable` has, whose fix `main` already carries, is filed as a port. A pending port holds no release.
 - Link quests with root-absolute paths (`/quest/...`). Delete finished quests (git history keeps them).
 - Merge conflicts on link lists resolve locally when `quest` is on PATH; run `quest check --fix` after merging to drop links to finished quests.
 
@@ -71,24 +73,24 @@ Current decisions, open questions, or implementation guidance.
 
 ## Summaries
 
-End every quest skill with a sectioned summary (PRs and states, open decisions with recommendations, follow-ups added) so a returning user immediately sees what needs them.
+End every quest skill with a sectioned summary (PRs and states, open decisions with recommendations, issues filed) so a returning user immediately sees what needs them.
 
 ## Creation
 
 - Before creating a quest, search the quest tree, git history, and open PRs (`quest pr list` includes changed files) to avoid duplicates.
-- Split independently landable work into separate quests; group related work in an epic. Make blocking releases, pin bumps, and outside/human waits their own quests (automate steps whenever an agent can; document why not on maintainer actions).
-- **Follow-ups**: add worthwhile work found along the way to the finding PR as a new quest or edit to the owning quest (never as GitHub issues or session tasks). Drop optional/nice-to-have items. If another open PR already owns it, reference that PR in the body instead; resolve any `duplicate` lines `quest status <pr>` reports before ready/pick.
-- Answer follow-up decisions you can in the quest's Plan; put the rest under `## Waiting`. Link follow-ups and their open decisions in PR `## Follow-ups` (they don't keep a PR draft). Cross-repo follow-ups not planned directly into a sibling repo stay in `## Follow-ups`.
-- A PR adding follow-ups lands only on user pick: the pick round asks separately about keeping each follow-up and each open decision, then records answers in Plan (or removes dropped quests with `quest rm`) before landing.
-- A PR launching something user-facing (site, demo, feature) adds a follow-up quest with a `Maintainer (action):` item to try and promote it.
+- When planning (`/quest-plan`, `/quest-import`), split independently landable work into separate quests; group related work in an epic. Make blocking releases, pin bumps, and outside/human waits their own quests (automate steps whenever an agent can; document why not on maintainer actions).
+- Give each issue one `## Closes` owner. For split work, use the epic README or the final quest in the `Required` chain and use `## Related` on the others.
+- **Follow-ups**: PR work (`/quest-start`, `/quest-iterate`, `/quest-review`, audits) adds no quest files to its own PR beyond the claimed recurring quest's next run (audits included). Fix what you find in the PR; put a blocking outside/human wait under the claimed quest's `## Waiting`; add an out-of-scope release blocker in this repository as an `m0` quest in its own `quest-plan/<slug>` PR off the base, naming its evidence (culprit PR or failing check), so it holds releases once merged however the finding PR ends; run `/quest-review` on it and leave it for the maintainer's pick; file other out-of-scope or cross-repo work as GitHub issues (as `quest context` says), dropping nice-to-haves and referencing an open PR or issue that already owns it instead. PR `## Follow-ups` links filed issues and blocker PRs for visibility only and never gates a pick.
+- A PR launching something user-facing (site, demo, feature) files an issue for the maintainer to try and promote it.
 
 ## Execution
 
 - Start only ready quests (`quest unblocked --unclaimed`). First verify the quest is still needed and not already done by an open PR (stop and report if duplicated; touching the same files alone is fine).
 - Claim before working with `quest start <quest>` (see `quest start --help` for flags, forks, `--release`, and existing-branch handling). Only claims use the `quest/<path-without-.md>` branch namespace; skill PRs use prefixes like `quest-plan/<slug>`. Never delete/rename conflicting or open-PR branches yourself. Offer to take over stale claims.
 - Complete the quest's Goal in one PR; defer work only for outside waits, maintainer decisions, or out-of-scope follow-ups. Leave the quest accurate on merge: delete it when finished or rewrite it to what remains (`quest check --base <ref>`).
+- Preserve `## Closes` when moving its owner. Use PR closing keywords only when the PR deletes the quest that owns the issue.
 - Each consequential decision `quest context` names is asked or, when you cannot prompt, left under `## Waiting` (keeping the PR draft); list minor local choices in PR `## Decisions`.
-- Mark complete PRs ready via `/quest-review`, with a change summary, `## Follow-ups`, and closing keywords for `Closes` issues. A draft with `## Waiting` suggests `/quest-iterate`; a ready PR suggests `/quest-merge`.
+- Mark complete PRs ready via `/quest-review`, with a change summary and filed follow-ups. A draft with `## Waiting` suggests `/quest-iterate`; a ready PR suggests `/quest-merge`.
 - On your own fork PR without upstream write access, proceed without a hold token when `quest iterate` omits one, complete every local step (recording completed local reviews with the exact reviewed SHA in `## Validation`), and hand what needs a writer (attestation, `--accept`, clearing signals) upstream as a `## Waiting` item naming the full head SHA and UTC handoff time.
 
 ## Deletion
@@ -100,10 +102,11 @@ Abandon unneeded quests with `quest rm` (fix reported mentions, explain why in t
 - Run subagents in isolated worktrees as harness-managed tasks. Before each native or delegated dispatch (not `quest agent start`/`resume`, which admit themselves; see `quest agent --help`), admit in turn with a background `quest agent admit` in the coordinator (never inside the child), re-admitting if it exited over 5 minutes earlier. Relay no interim updates; resume any subagent that stops early on one. Across compaction, trust freshly read forge/tree state over memory.
 - Report each finished subagent briefly (PR URL, draft state, open decisions with recommendations).
 - Before dispatching a session with the user's answers to PR decisions, post a PR comment opening with `Maintainer decision` (required by `quest merge`). Share blockers reported by two agents in later briefs and report once.
-- On transient API errors (rate limit, overload) or unrequested cancellations, resume the agent (or restart with its PR, worktree, and hold token from `quest status <pr>`). Wait out active rate limits without spawning.
+- On transient API errors (rate limit, overload) or unrequested cancellations, resume the agent (or restart with its PR, worktree, and hold token from `quest status <pr>`). Wait out active rate limits without spawning; a usage limit is not one, as Models & delegation says.
 - Control (without stopping running agents): `"status"` (compact list of active agents, targets, state, elapsed time).
 - When all subagents finish, clean up worktrees and merged PR branches you created (`quest worktree status` / `remove`), settle or archive finished child threads when supported, and leave current, dirty, or refused checkouts untouched (list what remains in the summary).
-- **Models & delegation**: run entries from `quest`'s ranked lists (unless repo `AGENTS.md` overrides) through async worktree delegation (`delegate_task` with `isolation: "worktree"`) when it can set the entry's provider, model, and effort, else native subagents, else `quest agent` (see `quest agent --help`). Size `/quest-iterate` by remaining work and keep the PR's original writer (preserving any running A/B arm and cohort, or using `quest models <size> --writer <model>`, falling back only if `unknown` or retired), waiting out usage limits so one model writes the PR. Tell delegated/headless agents they cannot prompt; stop only workers you started (never `--all`).
+- **Models & delegation**: run entries from `quest`'s ranked lists (unless repo `AGENTS.md` overrides) through async worktree delegation (`delegate_task` with `isolation: "worktree"`) when it can set the entry's provider, model, and effort, else native subagents, else `quest agent` (see `quest agent --help`). Size `/quest-iterate` by remaining work and run it on the first runnable entry of `quest models <size>`, whichever model wrote the PR, skipping a writer at its usage limit rather than waiting, in the stalled session's worktree with its hold token from `quest status <pr>`. While the cohort of the PR's first `Implementer:` arm runs, try `quest models <size> --arm <arm> --cohort <cohort>` first. Tell delegated/headless agents they cannot prompt; stop only workers you started (never `--all`).
+- Start each delegated start, iterate, or review brief with a filled-in standalone `quest records route` command. Both harnesses need routing-capable Quest hooks. Keep the literal prefix in Codex, and name a routing-capable Quest invocation in Claude Code.
 
 ## Contributors
 
@@ -117,8 +120,8 @@ Any PR by another author lacking write access to its base (not `author <login> w
 
 - Lead every prompt with self-contained context (what the work is, the problem, what each option changes, and any new terms/files/checks introduced) plus a recommendation and one-line reasons for unrecommended options.
 - Ask synchronously with a blocking question tool (never async). If unavailable, list numbered choices in your final reply and end the turn. Never treat silence, timeouts, or preselected recommendations as approval. An answer like "whatever you recommend" selects your recommendations.
-- Decision, plan, and follow-up dialogs include `"Explain it first"` (walk through trade-offs, then re-ask without it).
-- `Maintainer (action):` / `Maintainer (PC):` dialogs offer, in order: agent takes the step (if plausible, e.g. browser), `"Done / I'll do it now"`, `"Not at my PC (defer)"`, and `"Drop the wait"`.
+- Decision and plan dialogs include `"Explain it first"` (walk through trade-offs, then re-ask without it).
+- `Maintainer (action):` / `Maintainer (PC):` dialogs, including one after an agent prepared the step, offer only the options valid for it, in order: the agent takes it (if plausible, e.g. browser), `"Done"` (complete; verify it with its check), `"Do it now"` (the maintainer acts now, then reports done; first when no agent can), `"Skip"` (keep the wait for a later session), `"Explain"` (walk through it first), `"Drop"` (drop the wait). Past the question tool's option cap, cut `"Explain"`, then `"Drop"`, then from the end; name the cut ones in the question as typed answers.
 - **Pick prompt** (for ready/reviewed PRs): quote every `Agent:` entry from PR `## Decisions` (never just a count). Offer your recommended action (`/quest-merge`, `/quest-advice`, skip, or delete), with `/quest-merge` and `/quest-advice` always beside another recommendation, and `"Explain it first"`. Fix instructions in a free-text answer run `/quest-iterate`; offer no bare `/quest-iterate`. `/quest-advice` runs inline on the PR from a checkout of its head, then re-ask the prompt, noting where its recommendation differs.
 - Honor explicit unattended instructions within scope without asking then silently choosing.
 

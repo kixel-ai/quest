@@ -59,7 +59,7 @@ async function questLogin(who: string, transcripts?: boolean): Promise<string> {
 	expect(started.status).toBe(200);
 	const code: login.Code = await started.json();
 	expect((await browser(who).post("/login", { code: code.user_code })).status).toBe(200);
-	const res = await post("/login/token", { device_code: code.device_code });
+	const res = await post("/login/token", { device_code: code.device_code, deadline: Date.now() + 20_000 });
 	expect(res.status).toBe(200);
 	return ((await res.json()) as { access_token: string }).access_token;
 }
@@ -203,14 +203,21 @@ test("an agreed session's transcript is read by its sender and its repository's 
 	expect((await reads()).results).toEqual([]);
 
 	const [bob, carol] = [await questLogin("bob"), await questLogin("carol")];
-	// Dave belongs to no allowed account, so he cannot sign in, and a token from before is no one's.
+	// Dave belongs to no allowed account, so he can hold a contributor token but never reads another person's transcript.
 	await auth.join(env, { id: 4, login: "dave" }, NOW);
 	const dave = await issue(4, "fedora", NOW);
 	expect(await read(bob, "s1")).toBe(text);
 	expect((await reads()).results).toEqual([{ reader: 2, sender: ALICE, session: "s1", read_at: NOW }]);
-	// Carol belongs to moq-dev but does not own it; Dave belongs to no allowed account, so his token is no one's.
+	// A fresh read of the account grants nothing through a membership row older than it, as one left by a repository
+	// that moved accounts in between would be.
+	await env.DB.prepare("UPDATE org_memberships SET checked_at = ? WHERE github_id = 2")
+		.bind(NOW - 61_000)
+		.run();
+	expect(await read(bob, "s1")).toBe(404);
+	await env.DB.prepare("UPDATE org_memberships SET checked_at = ? WHERE github_id = 2").bind(NOW).run();
+	// Carol belongs to moq-dev but does not own it; Dave belongs to no allowed account, so neither sees Alice's transcript.
 	expect(await read(carol, "s1")).toBe(404);
-	expect(await read(dave, "s1")).toBe(401);
+	expect(await read(dave, "s1")).toBe(404);
 	expect(await read(bob, "nope")).toBe(404);
 	expect(await read("nope", "s1")).toBe(401);
 	expect((await reads()).results).toHaveLength(1);
@@ -230,7 +237,9 @@ test("an agreed session's transcript is read by its sender and its repository's 
 	for (const owned of github.repos.values()) owned.maintainers.add("bob");
 	vi.setSystemTime(NOW + 122_000);
 	expect(await read(bob, "s1")).toBe(text);
-	await env.DB.prepare("UPDATE people SET transcripts_at = NULL WHERE github_id = ?").bind(ALICE).run();
+	await env.DB.prepare("UPDATE people SET transcripts_at = NULL, transcripts_off_at = ? WHERE github_id = ?")
+		.bind(NOW + 122_000, ALICE)
+		.run();
 	expect(await read(bob, "s1")).toBe(404);
 	expect(await read(alice, "s1")).toBe(text);
 	expect(main(await browser("alice").page("/tokens"))).toContain("Delete the transcripts left");
@@ -277,7 +286,7 @@ test("turning transcripts off cancels a quest login approved before it, so that 
 	const code: login.Code = await (await post("/login/device", { label: "fedora", transcripts: true })).json();
 	expect((await browser("alice").post("/login", { code: code.user_code })).status).toBe(200);
 	await browser("alice").post("/tokens/transcripts/off");
-	expect(await (await post("/login/token", { device_code: code.device_code })).json()).toEqual({
+	expect(await (await post("/login/token", { device_code: code.device_code, deadline: NOW + 20_000 })).json()).toEqual({
 		error: "authorization_pending",
 	});
 	expect(
@@ -293,7 +302,7 @@ test("a quest login code sealed before turning transcripts off cannot turn it on
 	await browser("alice").post("/tokens/transcripts/off");
 	vi.setSystemTime(NOW + 2);
 	expect((await browser("alice").post("/login", { code: code.user_code })).status).toBe(200);
-	const res = await post("/login/token", { device_code: code.device_code });
+	const res = await post("/login/token", { device_code: code.device_code, deadline: NOW + 20_000 });
 	const token = ((await res.json()) as { access_token: string }).access_token;
 	await sendRecord(token, "s1");
 	expect((await upload(token, "s1", await gzip("late"))).status).toBe(403);
@@ -301,6 +310,34 @@ test("a quest login code sealed before turning transcripts off cannot turn it on
 		await env.DB.prepare("SELECT transcripts_at FROM people WHERE github_id = ?").bind(ALICE).first("transcripts_at"),
 	).toBe(null);
 });
+
+test.each(["on the way to the Worker", "on the way to D1"])(
+	"a collection that expires %s keeps the old token and consent",
+	async (where) => {
+		const post = (path: string, body: unknown) =>
+			SELF.fetch(`${ORIGIN}${path}`, { method: "POST", body: JSON.stringify(body) });
+		const old = await questLogin("alice", false);
+		const databaseTime = await env.DB.prepare("SELECT unixepoch('subsec') * 1000 AS now").first<number>("now");
+		if (databaseTime === null) throw new Error("D1 did not return its current time");
+		const deadline = where === "on the way to D1" ? Math.floor(databaseTime) : NOW + 20_000;
+		vi.setSystemTime(deadline - 20_000);
+		const code: login.Code = await (await post("/login/device", { label: "fedora", transcripts: true })).json();
+		expect((await browser("alice").post("/login", { code: code.user_code })).status).toBe(200);
+		const body = { device_code: code.device_code, deadline };
+		if (where === "on the way to the Worker") vi.setSystemTime(deadline);
+		const refused = await post("/login/token", body);
+		expect(refused.status).toBe(400);
+		expect(await refused.json()).toEqual({ error: "authorization_pending" });
+		expect(
+			await env.DB.prepare("SELECT transcripts_at FROM people WHERE github_id = ?").bind(ALICE).first("transcripts_at"),
+		).toBeNull();
+		await sendRecord(old, "still-signed-in");
+
+		// A fresh poll can still use the approval.
+		vi.setSystemTime(deadline + 1);
+		expect((await post("/login/token", { ...body, deadline: deadline + 20_000 })).status).toBe(200);
+	},
+);
 
 test("turning transcripts off deletes every one its person sent and refuses the next upload", async () => {
 	const alice = await questLogin("alice", true);
@@ -384,4 +421,25 @@ test("an upload that lands after its person turned transcripts off deletes itsel
 	);
 	expect(outcome.status).toBe(403);
 	expect((await stored("transcripts/")).size).toBe(0);
+});
+
+test("a removed org member can no longer read or replace old transcripts, but can still delete them via /tokens", async () => {
+	const carol = await questLogin("carol", true);
+	await sendRecord(carol, "c1");
+	expect((await upload(carol, "c1", await gzip("private transcript"))).status).toBe(200);
+	expect(await read(carol, "c1")).toBe("private transcript");
+
+	// Remove Carol from moq-dev and let ACCESS_AGE pass.
+	github.memberships.set("moq-dev/carol", "none");
+	vi.setSystemTime(NOW + auth.ACCESS_AGE + 1);
+
+	expect(await read(carol, "c1")).toBe(404);
+	expect((await upload(carol, "c1", await gzip("replacement"))).status).toBe(403);
+	// Maintainer Bob can still read the untouched original until Carol withdraws it.
+	const bob = await questLogin("bob");
+	expect(await read(bob, "c1")).toBe("private transcript");
+	// Self-service withdrawal via /tokens/transcripts/off still works for a removed member.
+	expect((await browser("carol").post("/tokens/transcripts/off")).headers.get("Location")).toBe("/tokens");
+	expect([...(await stored("transcripts/")).keys()]).toEqual([]);
+	expect(await read(bob, "c1")).toBe(404);
 });

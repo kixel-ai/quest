@@ -1,0 +1,81 @@
+import { expect, test } from "bun:test";
+
+import {
+	CI_BENCHMARK_LIMIT,
+	CI_TEST_LIMIT,
+	QUEUE_EVENT_LIMIT,
+	QUEUE_REASON_LIMIT,
+	parseCi,
+	parseQueue,
+} from "../packages/core/src/core";
+
+const sha = "a".repeat(40);
+
+const event = (fields: Record<string, unknown> = {}) => ({
+	repository: "kixel-ai/quest",
+	base: "main",
+	number: 1,
+	candidate: sha,
+	state: "landed",
+	at: "2030-01-01T00:00:00Z",
+	durationMs: null,
+	reason: null,
+	...fields,
+});
+
+test("parseQueue keeps a post exactly and refuses one past its bounds or with an unknown field", () => {
+	const post = {
+		events: [event(), event({ state: "dropped", reason: "x".repeat(QUEUE_REASON_LIMIT), durationMs: 5 })],
+	};
+	expect(parseQueue(JSON.parse(JSON.stringify(post)))).toEqual(post);
+	expect(() => parseQueue({ events: Array.from({ length: QUEUE_EVENT_LIMIT + 1 }, () => event()) })).toThrow(
+		/more than/,
+	);
+	expect(() => parseQueue({ events: [event({ reason: "x".repeat(QUEUE_REASON_LIMIT + 1) })] })).toThrow(/reason/);
+	expect(() => parseQueue({ events: [event({ state: "merged" })] })).toThrow(/state/);
+	expect(() => parseQueue({ events: [event({ durationMs: 1.5 })] })).toThrow(/duration/);
+	expect(() => parseQueue({ events: [event({ candidate: "abc" })] })).toThrow(/SHA/);
+	expect(() => parseQueue({ events: [{ ...event(), extra: 1 }] })).toThrow(/unknown field extra/);
+	expect(() => parseQueue({ events: [event(), event({ reason: "again" })] })).toThrow(/twice/);
+});
+
+const run = (fields: Record<string, unknown> = {}) => ({
+	repository: "kixel-ai/quest",
+	runId: 1,
+	attempt: 1,
+	workflow: "ci",
+	job: "",
+	event: "push",
+	branch: "main",
+	commit: sha,
+	number: null,
+	status: "success",
+	startedAt: "2030-01-01T00:00:00Z",
+	endedAt: "2030-01-01T00:01:00Z",
+	...fields,
+});
+
+const benchmark = { benchmark: "b", measure: "m", unit: "ns", value: -1.5, lower: null, upper: 2 };
+const result = { task: "t", crate: "", suite: "s", test: "x", status: "failed", durationMs: 0, message: "" };
+
+test("parseCi keeps a post exactly and refuses one past its bounds or out of order", () => {
+	const post = { run: run(), tests: [result], benchmarks: [benchmark] };
+	expect(parseCi(JSON.parse(JSON.stringify(post)))).toEqual(post);
+	expect(() => parseCi({ ...post, tests: Array.from({ length: CI_TEST_LIMIT + 1 }, () => result) })).toThrow(
+		/more than/,
+	);
+	expect(() =>
+		parseCi({ ...post, benchmarks: Array.from({ length: CI_BENCHMARK_LIMIT + 1 }, () => benchmark) }),
+	).toThrow(/more than/);
+	expect(() => parseCi({ ...post, run: run({ endedAt: "2029-12-31T23:59:59Z" }) })).toThrow(/ends before/);
+	expect(() => parseCi({ ...post, run: run({ attempt: 65536 }) })).toThrow(/attempt/);
+	expect(() => parseCi({ ...post, run: run({ job: "x".repeat(1025) }) })).toThrow(/job/);
+	expect(() => parseCi({ ...post, benchmarks: [{ ...benchmark, value: Number.NaN }] })).toThrow(/value/);
+	expect(() => parseCi({ ...post, tests: [{ ...result, test: "x".repeat(1025) }] })).toThrow(/longer/);
+	expect(() => parseCi({ ...post, tests: [{ ...result, suite: "x".repeat(1025) }] })).toThrow(/suite/);
+	// A report may name no suite, but one test or measure twice would collapse to one row.
+	expect(parseCi({ ...post, tests: [{ ...result, suite: "" }] }).tests[0]!.suite).toBe("");
+	expect(() => parseCi({ ...post, tests: [result, { ...result, status: "passed" }] })).toThrow(/test twice/);
+	expect(parseCi({ ...post, tests: [result, { ...result, crate: "c" }] }).tests).toHaveLength(2);
+	expect(() => parseCi({ ...post, benchmarks: [benchmark, { ...benchmark, value: 1 }] })).toThrow(/twice/);
+});

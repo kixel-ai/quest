@@ -145,8 +145,6 @@ export function setup(
 		noBase?: boolean;
 		/** The head's workflow runs, as `GET /actions/runs` lists them. */
 		runs?: Node[];
-		/** The open PRs as the duplicate read lists them, and each `<head>:<path>` blob's text. */
-		open?: { pulls: Node[]; blobs?: Record<string, string>; files?: Record<number, Node[]> };
 		/**
 		 * The latest `quest review` status on each commit of the PR, the later listed the later set; none by default.
 		 */
@@ -210,8 +208,6 @@ export function setup(
 					? Response.json({ message: "Must have push access" }, { status: value })
 					: Response.json({ permission: value, user: { login } });
 			}
-			const changed = /^\/repos\/example\/project\/pulls\/(\d+)\/files$/.exec(path.pathname);
-			if (changed) return Response.json(options.open?.files?.[Number(changed[1])] ?? []);
 			if (path.pathname === "/repos/example/project/actions/runs") {
 				if (!options.runs) throw new Error("unexpected workflow run request");
 				return Response.json({ total_count: options.runs.length, workflow_runs: options.runs });
@@ -236,23 +232,8 @@ export function setup(
 				return Response.json(page.rows, { headers: page.next ? { Link: `<${page.next}>; rel="next"` } : {} });
 			}
 			const request = JSON.parse(String(init?.body));
-			if (request.query.includes("query OpenFiles(")) {
-				const nodes = options.open?.pulls ?? [];
-				return Response.json({
-					data: {
-						repository: { pullRequests: { pageInfo: { hasNextPage: false, endCursor: null }, nodes } },
-					},
-				});
-			}
-			if (request.query.includes("object(expression:")) {
-				const repository: Node = {};
-				for (const [key, value] of Object.entries(request.variables as Record<string, string>))
-					if (key.startsWith("e")) {
-						const text = options.open?.blobs?.[value];
-						repository[`f${key.slice(1)}`] = text === undefined ? null : { text };
-					}
-				return Response.json({ data: { repository } });
-			}
+			// A status reads no other PR's files.
+			if (request.query.includes("query OpenFiles(")) throw new Error("unexpected open-PR file read");
 			if (request.query.includes("p1: pullRequest(number: 1)")) {
 				if (!last) throw new Error("signals read before PR state");
 				const head = last.data.repository.pullRequest.headRefOid;
@@ -351,5 +332,5 @@ export function setup(
  */
 export function reviewStatus(state: string, description: string, sha: string, login = "maintainer", kind = "User") {
 	const targetUrl = reviewTarget({ owner: "example", repo: "project" }, MERGE_BASE, sha);
-	return { state, description, targetUrl, creator: { __typename: kind, login } };
+	return { id: `SC_${sha.slice(0, 8)}`, state, description, targetUrl, creator: { __typename: kind, login } };
 }

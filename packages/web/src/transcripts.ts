@@ -43,11 +43,21 @@ async function agreed(env: Env, githubId: number): Promise<number | null> {
 		.first<number | null>("transcripts_at");
 }
 
-/** The repository of session `session`'s record, when the person sent it. */
-async function sent(env: Env, sender: number, harness: string, session: string): Promise<number | null> {
-	return env.DB.prepare("SELECT repository_id FROM session_owners WHERE harness = ? AND session = ? AND sender = ?")
+/** The repository of session `session`'s record, when the person sent it, and whether they can still read it. */
+async function sent(
+	env: Env,
+	sender: number,
+	harness: string,
+	session: string,
+): Promise<{ repository: number; readable: boolean } | null> {
+	const row = await env.DB.prepare(
+		`SELECT s.repository_id AS repository,
+			EXISTS (SELECT 1 FROM repositories r WHERE r.id = s.repository_id AND ${holds(Access.read, "?3")}) AS readable
+		FROM session_owners s WHERE s.harness = ?1 AND s.session = ?2 AND s.sender = ?3`,
+	)
 		.bind(harness, session, sender)
-		.first<number>("repository_id");
+		.first<{ repository: number; readable: number }>();
+	return row === null ? null : { repository: row.repository, readable: row.readable === 1 };
 }
 
 /**
@@ -58,6 +68,8 @@ async function sent(env: Env, sender: number, harness: string, session: string):
 export async function store(env: Env, upload: Upload, now: number): Promise<Stored> {
 	const token = await bearer(env, upload.authorization, now);
 	if (token === null) return { status: 401, error: "This token was never issued here, or it was revoked." };
+	if (!token.member)
+		return { status: 403, error: "Only members of an allowed organization may store session transcripts." };
 	const sender = token.githubId;
 	const since = await agreed(env, sender);
 	if (since === null) return { status: 403, error: NOT_AGREED };
@@ -67,14 +79,17 @@ export async function store(env: Env, upload: Upload, now: number): Promise<Stor
 	if (!(length > 0)) return { status: 400, error: "Content-Length is not a length, or names an empty body." };
 	if (length > LIMIT) return { status: 413, error: `Over ${LIMIT / 1024 / 1024} MiB gzipped.` };
 	const { harness, session } = upload;
-	let repository = await sent(env, sender, harness, session);
-	if (repository === null) {
+	let owned = await sent(env, sender, harness, session);
+	if (owned === null) {
 		// A record whose derive the posts upload left owed is derived here, as by the next upload.
 		await replayPosts(env).catch((err) => console.error("deriving the posts log failed", err));
-		repository = await sent(env, sender, harness, session);
-		if (repository === null)
+		owned = await sent(env, sender, harness, session);
+		if (owned === null)
 			return { status: 404, error: `No record of ${harness} session ${session} from its sender: send it first.` };
 	}
+	if (!owned.readable)
+		return { status: 403, error: "Its sender no longer belongs to that session's repository's organization." };
+	const repository = owned.repository;
 	const of = { sender, harness, session };
 	const check = { failed: false };
 	try {
@@ -144,15 +159,21 @@ export async function read(env: Env, ask: Ask, now: number): Promise<Read> {
 	if (token === null) return { status: 401, error: "This token was never issued here, or it was revoked." };
 	const reader = token.githubId;
 	const none = { status: 404, error: "No transcript of that session that this token's holder may read." } as const;
+	if (!token.member) return none;
 	const record = () =>
 		env.DB.prepare(
-			`SELECT s.sender, s.repository_id, p.transcripts_at AS agreed FROM session_owners s
-			LEFT JOIN people p ON p.github_id = s.sender WHERE s.harness = ? AND s.session = ?`,
+			`SELECT s.sender, s.repository_id, p.transcripts_at AS agreed,
+				EXISTS (SELECT 1 FROM repositories r WHERE r.id = s.repository_id AND ${holds(Access.read, "?3")}) AS readable
+			FROM session_owners s
+			LEFT JOIN people p ON p.github_id = s.sender WHERE s.harness = ?1 AND s.session = ?2`,
 		)
-			.bind(ask.harness, ask.session)
-			.first<{ sender: number; repository_id: number; agreed: number | null }>();
+			.bind(ask.harness, ask.session, reader)
+			.first<{ sender: number; repository_id: number; agreed: number | null; readable: number }>();
 	const row = await record();
-	if (row?.sender !== reader) {
+	if (row?.sender === reader) {
+		// Even the sender must still belong to the session's repository's organization to read its transcript.
+		if (row.readable !== 1) return none;
+	} else {
 		// What is read again comes from the reader, never the row, so a partial outage answers a session that exists and
 		// one that does not alike. A maintainer waits only on the accounts they maintain in, an outage elsewhere holding
 		// them up no more than it does a transcript they could not read anyway; anyone else waits on every account.
@@ -173,8 +194,11 @@ export async function read(env: Env, ask: Ask, now: number): Promise<Read> {
 			throw new Unknown();
 		// Only a sender who still agrees shares with maintainers, so what a failed turning off left is theirs alone.
 		const id = row?.agreed != null ? row.repository_id : null;
-		const maintains = await env.DB.prepare(`SELECT 1 FROM repositories r WHERE r.id = ?2 AND ${holds(Access.maintain)}`)
-			.bind(reader, id)
+		// Checked since the re-read, should the repository have moved to an account it did not ask.
+		const maintains = await env.DB.prepare(
+			`SELECT 1 FROM repositories r WHERE r.id = ?2 AND ${holds(Access.maintain, "?1", "?3")}`,
+		)
+			.bind(reader, id, now - READ_AGE)
 			.all();
 		if (maintains.results.length === 0) return none;
 	}
@@ -240,8 +264,10 @@ const READS_SHOWN = 20;
 
 /** Where the person's transcripts stand, with the page of reads before read `before`, or the latest. */
 export async function setting(env: Env, githubId: number, before: number | null = null): Promise<Setting> {
-	const [since, reads] = await Promise.all([
-		agreed(env, githubId),
+	const [turned, reads] = await Promise.all([
+		env.DB.prepare("SELECT transcripts_at AS since, transcripts_off_at AS off FROM people WHERE github_id = ?")
+			.bind(githubId)
+			.first<{ since: number | null; off: number | null }>(),
 		env.DB.prepare(
 			`SELECT coalesce((SELECT login FROM people p WHERE p.github_id = t.reader), '#' || t.reader) AS reader,
 				coalesce((SELECT r.owner || '/' || r.name FROM repositories r WHERE r.id = t.repository_id), '') AS repository,
@@ -252,8 +278,10 @@ export async function setting(env: Env, githubId: number, before: number | null 
 			.bind(githubId, before)
 			.all<Reading>(),
 	]);
-	// While it is on, the page offers turning it off whatever is stored.
-	const stored = since !== null || (await raw.hasTranscripts(env, githubId));
+	// While it is on, the page offers turning it off whatever is stored. Off, only one turned off before, which may have
+	// left some, lists the bucket: none was ever stored for one never turned on.
+	const since = turned?.since ?? null;
+	const stored = since !== null || (turned?.off != null && (await raw.hasTranscripts(env, githubId)));
 	const page = reads.results.slice(0, READS_SHOWN);
 	const older = reads.results.length > READS_SHOWN ? (page.at(-1)?.id ?? null) : null;
 	return { since, stored, reads: page, older };

@@ -14,6 +14,8 @@ export {
 	type Heading,
 	type Link,
 	type Position,
+	dateOf,
+	markdown,
 	branchQuest,
 	children,
 	entries,
@@ -40,13 +42,18 @@ export {
 } from "./doc";
 export { AUDIT, AUDITS, type Audit, SKIPPED, auditOf, covered, skippedOf } from "./audit";
 export { type ClosedPull, handBackProblems, handBackWaits, handedBack, landed, withoutHandBack } from "./claim";
-export { REVIEW_MARK, reviewSection } from "./review";
+export { REVIEW_MARK, reviewSection, section, recordedSize } from "./review";
 export {
 	ALWAYS_HIGH,
-	type Class,
-	classesFor,
-	DEFAULT_CLASSES,
+	addsPlans,
+	type ChangedFile,
+	changedPaths,
+	BUILT_IN_LOW,
 	type HighPath,
+	type LowPath,
+	lowCovering,
+	lowPaths,
+	NEVER_LOW,
 	PATHS,
 	RISK_FILE,
 	type MalformedRisk,
@@ -57,7 +64,6 @@ export {
 	heldHigh,
 	highHits,
 	matches,
-	offeredClasses,
 	PLANS,
 	parseRiskFile,
 	patternError,
@@ -81,6 +87,7 @@ export { type Missed, type Moved, type Source, move, promote, relocate, remove }
 export { comparePaths, normalize } from "./path";
 export { type Blocker, blockers, label, lookup, parked, ready, renderBlocker } from "./ready";
 export { type CheckOptions, type Finding, ROOT, check, formatFinding } from "./rules";
+export { issueOwners, issueReferences } from "./issues";
 export {
 	type Draft,
 	type RankedQuest,
@@ -146,8 +153,9 @@ export {
 	breakageKey,
 	parseBreakage,
 } from "./breakage";
-export { COMMAND_LIMIT, type Runs, argvName, commandName, isCommandName } from "./command";
+export { COMMAND_LIMIT, type Runs, argvName, commandName, isCommandName, recipeWord } from "./command";
 export {
+	ARMS,
 	type Arm,
 	type EndedSession,
 	type GatedRun,
@@ -160,6 +168,7 @@ export {
 	type Role,
 	type RoutedModel,
 	type Routing,
+	type SessionInterval,
 	type SessionRecord,
 	type SessionWait,
 	type ShellCall,
@@ -173,6 +182,7 @@ export {
 	type WaitKind,
 	parseHeartbeat,
 	parseRecord,
+	sessionTiming,
 	parseRouting,
 	parseUpload,
 } from "./record";
@@ -238,6 +248,36 @@ export {
 	parseAlert,
 } from "./alert";
 export {
+	TASK_ARCHES,
+	TASK_CACHE_EVENTS_LIMIT,
+	TASK_CACHE_EVENTS_PATH,
+	TASK_LOOKUP_LIMIT,
+	TASK_OSES,
+	TASK_PROVENANCES,
+	TASK_REPORTS,
+	TASK_UPLOAD_LIMIT,
+	TASK_VISIBILITIES,
+	type TaskArch,
+	type TaskCacheEvent,
+	type TaskHit,
+	type TaskLookup,
+	type TaskLookupAnswer,
+	type TaskOs,
+	type TaskProvenance,
+	type TaskResources,
+	type TaskResult,
+	type TaskScope,
+	type TaskUnit,
+	type TaskUpload,
+	type TaskVisibility,
+	parseTaskCacheEvent,
+	parseTaskLookup,
+	parseTaskLookupAnswer,
+	parseTaskPass,
+	parseTaskResult,
+	parseTaskUpload,
+} from "./task-cache";
+export {
 	QUOTA_AGE,
 	QUOTA_REQUEST_LIMIT,
 	QUOTA_RESOURCES,
@@ -247,14 +287,47 @@ export {
 	parseQuota,
 } from "./quota";
 export {
+	CONFIGURED_GROUPS,
+	type CacheSavingsSummary,
+	type CacheScrapeDelta,
+	type CargoBaseline,
+	type CgroupPrefixes,
+	type CommandMetrics,
+	type ConfiguredGroup,
+	GATE_CONTEXTS,
+	type GateContext,
+	type GroupUsage,
+	HOST_HARNESSES,
+	HOST_METRICS_AGE,
+	HOST_METRICS_LIMITS,
+	type HostAdmitWait,
+	type HostGateRun,
+	type HostLogEntry,
+	type HostMetricsUpload,
+	type HostPressure,
+	type HostRollup,
+	type HostSpec,
+	type NixSubstitutions,
+	SAVING_OUTCOMES,
+	type SavingOutcome,
+	type UnitSaving,
+	WAIT_REASONS,
+	type WaitReason,
+	WORKLOAD_GROUPS,
+	type WorkloadGroup,
+	classifyCgroup,
+	emptyHostMetrics,
+	freshHostMetrics,
+	parseHostLogEntry,
+	parseHostMetrics,
+} from "./host-metrics";
+export {
 	type Answer,
 	type Check,
 	type Claim,
 	type ClaimSource,
 	type Comment,
 	type ClaimSources,
-	type Duplicate,
-	FORGE_CALLS,
 	type Forge,
 	type ForgeCall,
 	type ForgeCalls,
@@ -265,23 +338,24 @@ export {
 	Refusal,
 	type ForgeWrites,
 	type Hold,
+	type LandingReceipt,
 	type Method,
 	type Opening,
 	type Pick,
 	FORGE_READS,
-	FORGE_WRITES,
 	type OpenPull,
 	type PostedReview,
+	type PostedReviews,
 	type PullFiles,
 	type PullRequest,
 	type PullView,
 	type Writer,
-	type UpdatedPage,
-	type UpdatedPull,
 	type Reaction,
 	type Repository,
 	type Review,
 	type ReviewRecord,
+	REVIEWS_WINDOW,
+	type ReviewsPage,
 	type ReviewThread,
 	type Signal,
 	type StarterHold,
@@ -296,3 +370,41 @@ export {
 	parseForgeInfo,
 	parseForgeRequest,
 } from "./forge";
+
+export { SHIM_FIRST, gateBoundary, programName, questCommand, shellScript, unwrap } from "./wrappers";
+export { QUERY_FORMATS, QUERY_LIMIT, QUERY_PATH, type QueryFormat } from "./query";
+export { CI_AUDIENCE, INGEST, type IngestKind, OIDC_AUDIENCE } from "./ingest";
+export {
+	CI_BENCHMARK_LIMIT,
+	CI_MESSAGE_LIMIT,
+	CI_NAME_LIMIT,
+	CI_STATUSES,
+	CI_TEST_LIMIT,
+	type CiBenchmark,
+	type CiRun,
+	type CiStatus,
+	type CiTest,
+	type CiUpload,
+	TEST_STATUSES,
+	type TestStatus,
+	parseCi,
+} from "./ci";
+export {
+	type Failure,
+	type MetricsPoint,
+	type ReportDir,
+	TEST_RANK,
+	readJunit,
+	readMetrics,
+	reportDirs,
+} from "./ci-reports";
+export {
+	QUEUE_EVENT_LIMIT,
+	QUEUE_REASON_LIMIT,
+	QUEUE_STATES,
+	type QueueEvent,
+	type QueueState,
+	type QueueUpload,
+	parseQueue,
+} from "./queue";
+export { type Caused, type Fix, breakagesOf, causedBy, refused } from "./caused";

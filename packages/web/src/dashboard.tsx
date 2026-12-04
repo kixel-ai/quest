@@ -16,7 +16,6 @@ import {
 	waiting,
 } from "./overview";
 import { itemPath, questPath } from "./slugs";
-import * as timing from "./timing";
 import { Badge, Delta, Failure, Live, Table, Tile, Tiles, type Tone } from "./ui/kit";
 import { Markdown, source } from "./ui/markdown";
 import { FAILURE, VISIBLE } from "./visible";
@@ -144,23 +143,16 @@ export async function summary(env: Env, person: number): Promise<Summary> {
 		.bind(person)
 		.all<RepoRow>();
 	// Each repository's counts from its own index, read in parallel.
-	const reads = await Promise.all(
-		readable.map((row) => {
-			const db = fanout.index(env, row.id);
-			return timing.measured(() =>
-				db.batch([
-					db.prepare(`SELECT ${QUEST_STATE} AS state, COUNT(*) AS n FROM quests q WHERE q.kind = 'quest' GROUP BY 1`),
-					db.prepare(`SELECT ${PULL_STATE} AS state, COUNT(*) AS n FROM pulls p GROUP BY 1`),
-					db.prepare(
-						`SELECT (SELECT COUNT(*) FROM quests q WHERE q.claimed = 1 AND q.claim_url IS NULL)
-					+ (SELECT COUNT(*) FROM pulls p WHERE ${PULL_STATE} = 'draft') AS n`,
-					),
-				]),
-			);
-		}),
+	const parts = await fanout.latest(env, { name: "summary", person }, readable, (db) =>
+		db.batch([
+			db.prepare(`SELECT ${QUEST_STATE} AS state, COUNT(*) AS n FROM quests q WHERE q.kind = 'quest' GROUP BY 1`),
+			db.prepare(`SELECT ${PULL_STATE} AS state, COUNT(*) AS n FROM pulls p GROUP BY 1`),
+			db.prepare(
+				`SELECT (SELECT COUNT(*) FROM quests q WHERE q.claimed = 1 AND q.claim_url IS NULL)
+				+ (SELECT COUNT(*) FROM pulls p WHERE ${PULL_STATE} = 'draft') AS n`,
+			),
+		]),
 	);
-	for (const [i, row] of readable.entries()) timing.repository(`${row.owner}/${row.name}`, reads[i]?.ms ?? 0);
-	const parts = reads.map((read) => read.value);
 	const total = empty();
 	let quiet = 0;
 	const repos = readable.map((row, i) => {
@@ -352,17 +344,22 @@ export async function list(env: Env, person: number, which: ListKind, repo: Repo
 			);
 		case "dropped":
 			return (await pulls(`${PULL_STATE} = 'dropped'`)).map((row) => pullItem(row, dropNotes(row)));
-		case "quiet":
+		case "quiet": {
 			// A claim with no open PR shows no activity at all, so it comes first; then drafts by their last activity.
+			const [claims, drafts] = await Promise.all([
+				quests("q.claimed = 1 AND q.claim_url IS NULL"),
+				pulls(`${PULL_STATE} = 'draft'`),
+			]);
 			return [
-				...(await quests("q.claimed = 1 AND q.claim_url IS NULL")).map((row) => ({
+				...claims.map((row) => ({
 					...questItem(row, ["claimed by its branch, with no open PR"]),
 					url: `${GITHUB}/${row.owner}/${row.name}/tree/${questBranch(row.path).split("/").map(encodeURIComponent).join("/")}`,
 				})),
-				...(await pulls(`${PULL_STATE} = 'draft'`))
+				...drafts
 					.sort((a, b) => (a.updated_at < b.updated_at ? -1 : a.updated_at > b.updated_at ? 1 : a.number - b.number))
 					.map((row) => pullItem(row, [...(row.author ? [`by ${row.author}`] : []), quiet(row)])),
 			];
+		}
 	}
 }
 
@@ -619,12 +616,12 @@ function Attention(props: { anomalies: Anomalies; dropped: number; now: number }
 						}
 					/>
 				)}
-				{a.classes.map((c) => (
+				{a.low.map((c) => (
 					<Alert
 						tone="warning"
 						title={
-							<a href={`${factoryOf(c.repository)}#classes`}>
-								{c.repository}'s {c.name} changes {c.first ? "broke" : "break more often"}
+							<a href={`${factoryOf(c.repository)}#low`}>
+								{c.repository}'s low changes under <code>{c.name}</code> {c.first ? "broke" : "break more often"}
 							</a>
 						}
 					>

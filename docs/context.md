@@ -11,13 +11,13 @@ Hooks inject this context and load matching topic packs and rules; `quest contex
 - Treat network input as hostile and bound peer-controlled resources by design, not constants. Run no code from a PR whose author lacks write access except as the guide's Contributors allows.
 - Land core functionality whole, refactor what stands in the way, and verify it a second independent way (property/differential test, model, or measurement). Handle real cases; error loudly on double-failure or unsupported setups instead of adding machinery. Keep non-core work minimal.
 - Default to deleting and simplifying over adding: before adding anything, look for what to delete or reuse instead, keep only what earns its cost, and note what was dropped.
-- Measure before and after optimizing. Favor bold structural fixes over incremental patches, and automate recurring manual operations or plan a quest for them.
+- Measure before and after optimizing. Favor bold structural fixes over incremental patches, and automate recurring manual operations.
 - Make changes independently deployable, exercised on their real surface, reversible across mixed versions (expand before contract; call out irreversible steps), and covered by an automated breakage signal.
 - Unit tests mock time and cover edge cases, not trivial values or old bugs; delete or move post-merge any test whose cost outweighs the bugs it prevents.
 - Add dependencies only for nontrivial non-core functionality, at the newest stable version; don't bump versions unless asked.
 - Public API: change `foo` directly rather than adding `foo_with_x` or shims; let types make misuse unrepresentable (return handles over callbacks, take structs over 4+ args); use short module-scoped names (`http::Client`).
 - Comments explain the non-obvious why, never history; give each export one plain line.
-- Audit code you read as you go: fix easy issues and stale docs/comments in the same PR and propose the rest as follow-ups.
+- Audit code you read as you go: fix bugs, cleanups, and stale docs/comments in the same PR unless out of scope, high-risk, design-blocked, or in another repository; file the rest as follow-up issues.
 - Put lasting project facts and rules in the repository, not agent memory; get user agreement before changing rules or skills, then follow `quest guide prompting`, keeping them brief and generic.
 - In public repositories, never mention customers, partners, or prospects, or link private repos the maintainer doesn't own.
 
@@ -39,7 +39,7 @@ Hooks inject this context and load matching topic packs and rules; `quest contex
 ## Pull requests & Quests
 
 - Run checks locally before pushing (PRs run no CI; the merge queue is the gate), confirm a PR is still open before pushing to its branch (pushing after merge recreates it), and run `/quest-review` before marking a PR ready. Other PR conventions load via `quest context pr`.
-- In a repo with `quest/`, run `quest guide` before touching quests outside `/quest-*` skills, add follow-ups to the PR rather than GitHub issues or session tasks, and run `/quest-plan` on unowned follow-ups before finishing (unless afk or unable to prompt).
+- In a repo with `quest/`, run `quest guide` before touching quests outside `/quest-*` skills. File follow-ups as GitHub issues, never as session tasks or quests (outside planning, only this repository's release blockers become quests, each in its own PR as `quest guide` Creation says): search open issues first, file in this repository, its owner's repositories, or orgs the user authorized (ask before posting elsewhere, listing it unfiled in PR `## Follow-ups` when you cannot ask; strip private details from public posts), and link them in PR `## Follow-ups`.
 
 ## Checked
 

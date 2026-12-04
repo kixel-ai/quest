@@ -1,13 +1,12 @@
-import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { afterEach, expect, test } from "bun:test";
 
 import { REFERENCE_LINE } from "../packages/core/src/core";
-import { ReviewLimitError, UnansweredError, ask, classed, review } from "../packages/cli/src/review";
+import { ReviewLimitError, UnansweredError, ask, floored, review } from "../packages/cli/src/review";
 import { tempDir } from "./fixture";
 import { writeTokens } from "./kixel-fakes";
-import { type Call, at, fakes, git, quest, setup, write } from "./review-fakes";
+import { type Call, at, fakes, git, only, quest, setup, write } from "./review-fakes";
 import { stubEnv, unstubAllEnvs, unstubAllGlobals } from "./stubs";
 import { codexReset, type FakePull, onGitHub, riskFile, classifying, reviewersOf, moveBase } from "./review-shared";
 
@@ -16,9 +15,9 @@ afterEach(() => {
 });
 
 test("a classifier reply below its change's floor is refused", () => {
-	const reply = { tier: "low", reason: "Only a plan.", class: null };
-	expect(() => classed(reply, [], "medium", "the reply")).toThrow("the reply names low, below the medium");
-	expect(classed({ ...reply, tier: "high" }, [], "medium", "the reply").tier).toBe("high");
+	const reply = { tier: "low", reason: "Only a plan." };
+	expect(() => floored(reply, "medium", "the reply")).toThrow("the reply names low, below the medium");
+	expect(floored({ ...reply, tier: "high" }, "medium", "the reply").tier).toBe("high");
 });
 
 fakes(
@@ -148,12 +147,7 @@ fakes(
 
 fakes("without a logged-in Claude Code, Codex classifies", async () => {
 	const s = setup();
-	// Only git and the fake Codex are on PATH, so no Claude Code install outside the fakes is found either.
-	const only = join(s.bin, "..", "codex-only");
-	mkdirSync(only);
-	symlinkSync(execFileSync("which", ["git"], { encoding: "utf8" }).trim(), join(only, "git"));
-	symlinkSync(join(s.bin, "codex"), join(only, "codex"));
-	stubEnv("PATH", only);
+	only(s, "codex");
 	const result = await quest("--root", s.repo, "review");
 	expect(result.code, result.stderr).toBe(0);
 	expect(result.stdout).toContain("classifier codex gpt-6.2-sol low thread-classify\n");
@@ -206,11 +200,7 @@ fakes(
 		});
 		// A classifier whose CLI is not installed stands aside.
 		const path = process.env.PATH;
-		const without = join(s.bin, "..", "no-claude");
-		mkdirSync(without);
-		symlinkSync(join(s.bin, "codex"), join(without, "codex"));
-		symlinkSync(execFileSync("which", ["git"], { encoding: "utf8" }).trim(), join(without, "git"));
-		stubEnv("PATH", without);
+		only(s, "codex");
 		expect(await run("codex-limited")).toMatchObject({ code: 3, stdout: "" });
 		stubEnv("PATH", path);
 		// Every classifier unable to run, for any mix of reasons, is an outage naming why each failed.
@@ -423,26 +413,27 @@ fakes(
 	async () => {
 		const s = setup();
 		moveBase(s.repo, (dir) =>
-			write(dir, "RISK.md", `${riskFile([])}\n## Automatic\n\n- \`constants\` - only constants change\n`),
+			write(dir, "RISK.md", `${riskFile([])}\n## Low\n\n- \`src/\` - only constants live there\n`),
 		);
 		const pull = {
 			number: 7,
 			body: "Fixes averaging.\n\n## Models\n\n- Size: S\n- Implementer: Claude Code, claude-opus-5-5, high effort\n",
 		};
 		const writes = onGitHub(s.repo, [pull]);
-		stubEnv("FAKE_RISK", JSON.stringify({ tier: "low", reason: "Only a constant changes.", class: "constants" }));
+		stubEnv("FAKE_RISK", JSON.stringify({ tier: "low", reason: "Only a constant changes." }));
 		stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
 		try {
 			const low = await quest("--root", s.repo, "review");
 			expect(low.code, low.stderr).toBe(0);
 			expect(low.stdout).toContain("\nrisk low Only a constant changes.\n");
-			expect(low.stdout).toContain("\nclass constants\n");
+			expect(low.stdout).not.toContain("\nclass ");
 			// S low is level XS: Sol high runs locally and passes the head.
 			expect(reviewersOf(low.stdout)).toEqual(["reviewer codex gpt-6.2-sol high"]);
 			expect(low.stdout).toContain("\nnext done: no findings remain on this head\n");
 			const [call] = classifying(s.calls());
 			const schema = JSON.parse(call!.argv[call!.argv.indexOf("--json-schema") + 1]!);
-			expect(schema.properties.class.enum).toEqual(["constants", null]);
+			// The classifier answers a tier and its reason only; the land gate judges the paths.
+			expect(Object.keys(schema.properties).sort()).toEqual(["reason", "tier"]);
 			const head = git(s.repo, "rev-parse", "HEAD");
 			// The run posts its local reviewer's round and passes the head.
 			expect(writes.posts).toHaveLength(1);
@@ -454,7 +445,6 @@ fakes(
 					tier: "low",
 					reason: "Only a constant changes.",
 					classified: "low",
-					class: "constants",
 					classifier: { harness: "claude", effort: "low" },
 				},
 				rounds: [{ harness: "codex", model: "gpt-6.2-sol", effort: "high", seat: "pick", round: 1 }],
@@ -463,11 +453,12 @@ fakes(
 			// Named by its blob's first 12 characters, so the land gate can tell when the base's file changes.
 			const file = git(s.repo, "rev-parse", "origin/main:RISK.md").slice(0, 12);
 			expect(run!.risk.riskFile).toBe(file);
-			// Its status attests the tier and class, which the land gate reads, and passes only once the post is stored.
+			expect(run!.risk).not.toHaveProperty("class");
+			// Its status attests the tier, which the land gate reads, and passes only once the post is stored.
 			const attested = {
 				sha: head,
 				context: "quest review",
-				description: `Risk low, class constants, risk file ${file}: passed`,
+				description: `Risk low, risk file ${file}: passed`,
 				target_url: `https://github.com/acme/widget/compare/${git(s.repo, "merge-base", "origin/main", head)}...${head}`,
 			};
 			expect(writes.statuses).toEqual([
@@ -498,7 +489,7 @@ fakes(
 			expect(effort.stdout).toContain("\nreviewer codex gpt-6.2-sol high\n");
 			expect(effort.stdout).toContain("\nreviewer claude claude-opus-5-5 medium second\n");
 			// A riskier change than the one overridden ends it.
-			stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes the output.", class: null }));
+			stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes the output." }));
 			write(s.repo, "src/lib.ts", "export const x = 4;\n");
 			git(s.repo, "commit", "-qam", "a riskier constant");
 			const grown = await quest("--root", s.repo, "review");
@@ -520,10 +511,8 @@ fakes(
 				"--override and --reason go together",
 			);
 
-			// A second reviewer that cannot run is the one the outage names, never the pick it ran beside, once no
-			// Neon is installed to stand in. On a new head Codex runs until the failure stops it, so its seats fail with
-			// that same error.
-			rmSync(join(s.bin, "agy"));
+			// A second reviewer that cannot run is the one the outage names, never the pick it ran beside. On a new head
+			// Codex runs until the failure stops it, so its seats fail with that same error.
 			write(s.repo, "src/lib.ts", "export const x = 5;\n");
 			git(s.repo, "commit", "-qam", "a constant for the outage");
 			stubEnv("FAKE_HANG", join(s.bin, "..", "codex.pid"));

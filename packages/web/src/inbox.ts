@@ -50,14 +50,18 @@ export interface Answer {
 /** The longest answer in a person's own words, in characters. */
 export const TEXT_LIMIT = 4000;
 
-/** What an action offers: the step is done or about to be, or no longer needed; either removes its item. */
+/**
+ * What an action offers: the step is done or no longer needed. Only these fit an answer read later: skipping is the
+ * card's deferral, and an agent taking the step, doing it now, or having it explained need a live session, which the
+ * person's own words can ask for.
+ */
 export const ACTION_OPTIONS: Option[] = [
-	{ label: "Done / I'll do it now", description: null, recommended: false },
-	{ label: "Drop the wait", description: null, recommended: false },
+	{ label: "Done", description: null, recommended: false },
+	{ label: "Drop", description: null, recommended: false },
 ];
 
 /** The action option that gives up on a wait, which the inbox confirms before sending. */
-export const DROP = "Drop the wait";
+export const DROP = "Drop";
 
 /**
  * What a prompt asks of the maintainer: a decision they settle by choosing from its choice list, a step only they can
@@ -85,11 +89,13 @@ export function optionsOf(wait: Wait): Option[] {
 const GENERIC = JSON.stringify([{ label: "Take the recommendation", recommended: true }]);
 
 /**
- * What a stored prompt offers: nothing for a row the index wrote before choice lists and has not rewritten, so neither
- * its card nor taking every recommendation offers a choice its item never listed. Its stored kind stays, which the
- * Worker one deploy back and an answer's kind check still read.
+ * What a stored prompt offers: an action today's {@link ACTION_OPTIONS}, whatever labels its row was stored with, and
+ * nothing for a row the index wrote before choice lists and has not rewritten, so neither its card nor taking every
+ * recommendation offers a choice its item never listed. Its stored kind stays, which the Worker one deploy back and an
+ * answer's kind check still read.
  */
 function offered(kind: Kind, options: Option[]): Option[] {
+	if (kind === "action") return ACTION_OPTIONS;
 	return kind === "decision" && JSON.stringify(options) === GENERIC ? [] : options;
 }
 
@@ -127,10 +133,10 @@ export interface Ask {
 	options: Option[];
 }
 
-/** What a stored draft item asks; one stored before kinds reads as its flags say. */
+/** What a stored draft item asks; one stored before kinds reads as its flags say, and an action offers what one does today. */
 function asked(wait: DraftWait): Ask {
 	const kind = wait.kind ?? ((wait.action ?? wait.pc) ? "action" : "prose");
-	return { message: wait.text, kind, options: wait.options ?? (kind === "action" ? ACTION_OPTIONS : []) };
+	return { message: wait.text, kind, options: kind === "action" ? ACTION_OPTIONS : (wait.options ?? []) };
 }
 
 /**
@@ -390,7 +396,9 @@ export const deferred = (person: string, now: string) =>
  * answer is not yet in its quest or draft; quests' answers recorded in the last week; and quests' answers that could
  * not be recorded because the item changed.
  */
-export type Which = "waiting" | "deferred" | "answered" | "recorded" | "returned";
+/** Every list of prompts, in the order the history shows them. */
+export const WHICH = ["waiting", "deferred", "answered", "recorded", "returned"] as const;
+export type Which = (typeof WHICH)[number];
 
 /** Which prompts `p`, for person `?1` at `?2`. */
 const WHERE: Record<Which, string> = {
@@ -456,20 +464,38 @@ export async function list(
 	which: Which = "waiting",
 	{ now = Date.now(), only = null }: { now?: number; only?: number | null } = {},
 ): Promise<Prompt[]> {
+	return (await lists(env, person, [which], { now, only }))[which] ?? [];
+}
+
+/** Each of the lists `whiches` names, as {@link list} reads it, read in one call to each repository's object. */
+export async function lists<W extends Which>(
+	env: Env,
+	person: number,
+	whiches: readonly W[],
+	{ now, only }: { now: number; only: number | null },
+): Promise<Record<W, Prompt[]>> {
 	const repos = await fanout.repositories(env, person, Access.maintain, only);
 	const parts = await fanout.each(env, repos, async (db, repo) => {
 		// A draft's quest is the one its branch claims. `?2` is bound for every `which`, though not all of them read it.
-		const { results } = await db
-			.prepare(`${promptRows()} WHERE p.repository_id = ?3 AND ${WHERE[which]} AND ?2 IS NOT NULL`)
-			.bind(person, now, repo.id)
-			.all<Ranked>();
-		return results.map((row) => ({
-			...row,
-			owner: repo.owner,
-			name: repo.name,
-			default_branch: repo.default_branch,
-		}));
+		const read = await db.batch<Ranked>(
+			whiches.map((which) =>
+				db
+					.prepare(`${promptRows()} WHERE p.repository_id = ?3 AND ${WHERE[which]} AND ?2 IS NOT NULL`)
+					.bind(person, now, repo.id),
+			),
+		);
+		return read.map(({ results }) =>
+			results.map((row) => ({ ...row, owner: repo.owner, name: repo.name, default_branch: repo.default_branch })),
+		);
 	});
+	return Object.fromEntries(whiches.map((which, i) => [which, ordered(parts.map((part) => part[i] ?? []))])) as Record<
+		W,
+		Prompt[]
+	>;
+}
+
+/** Each repository's rows of one list, in its order, as prompts in `quest waiting`'s order across repositories. */
+function ordered(parts: (Ranked & Pick<Row, "owner" | "name" | "default_branch">)[][]): Prompt[] {
 	// `quest waiting`'s order across repositories, then each repository's own, as listed.
 	const order = (row: Ranked) => [row.priority === null ? 1 : 0, row.priority ?? 0, -row.dependents, -row.ready];
 	const results = parts

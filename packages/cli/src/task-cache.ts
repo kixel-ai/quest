@@ -2,15 +2,129 @@
 // so a task whose inputs a pass already covered is not run again.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { lstatSync, mkdirSync, readlinkSync, statSync } from "node:fs";
+import { lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join, relative, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
-import { parse } from "smol-toml";
+import { type TomlTable, parse } from "smol-toml";
 
-import { type ManifestTask, matches } from "@kixel-ai/quest-core/core";
+import { type ManifestTask, type TaskResult, matches, parseTaskResult } from "@kixel-ai/quest-core/core";
 import { type DiskCache, diskCache } from "./disk-cache";
 import { git } from "./git";
+import { NIX_JSON_LOG, type NixLog } from "./nix-log";
+
+// Cargo resolves these paths even when they are bare names, unlike executables, which Cargo finds on PATH.
+const CARGO_PATH_KEYS = new Set([
+	"build-dir",
+	"cainfo",
+	"dep-info-basedir",
+	"directory",
+	"local-registry",
+	"lockfile-path",
+	"path",
+	"paths",
+	"proxy-cainfo",
+	"root",
+	"rustc-link-search",
+	"target-dir",
+]);
+
+function portableCompilerFlags(value: unknown): boolean {
+	const args = typeof value === "string" ? value.trim().split(/\s+/).filter(Boolean) : value;
+	if (!Array.isArray(args)) return false;
+	// Only lint and cfg options have operands we know cannot name files. Other flags can pass bare paths to
+	// rustc, rustdoc, or the linker, even when neither the flag nor its operand contains a path separator.
+	for (let index = 0; index < args.length; index++) {
+		const arg = args[index];
+		if (typeof arg !== "string") return false;
+		const flag = /^(?:-[ADFW]|--(?:allow|deny|forbid|warn|cfg|check-cfg|cap-lints)(?=$|=))(.*)$/.exec(arg);
+		if (flag === null) return false;
+		if (flag[1] === "") {
+			const operand = args[++index];
+			if (typeof operand !== "string" || /^[-@]/.test(operand)) return false;
+		}
+	}
+	return true;
+}
+
+function absoluteCargoPath(value: string): boolean {
+	// A rooted path with no drive on Windows still depends on the current drive.
+	return isAbsolute(value) && (process.platform !== "win32" || /^(?:[a-z]:|[\\/]{2})/i.test(value));
+}
+
+function cargoConfigUsesRelativePaths(value: unknown, key = ""): boolean {
+	if (key === "rustflags" || key === "rustdocflags") return !portableCompilerFlags(value);
+	if (
+		(key === "rustc-flags" || key === "rustc-cdylib-link-arg") &&
+		(typeof value === "string" || Array.isArray(value))
+	)
+		return value.length > 0;
+	if (typeof value === "string") {
+		if (CARGO_PATH_KEYS.has(key) || (key === "target" && value.endsWith(".json"))) {
+			return !absoluteCargoPath(value);
+		}
+		if (/^(?:sparse\+)?(?:https?|ssh|git):\/\/\S+$/.test(value)) return false;
+		if (absoluteCargoPath(value) && !/\s/.test(value)) return false;
+		// Cargo aliases can pass path-taking flags even when the operand is a bare filename.
+		return /[\\/]|^(?:sparse\+)?file:|(?:^|\s)(?:-L|--sysroot|--remap-path-prefix|--html-(?:in-header|before-content|after-content))/.test(
+			value,
+		);
+	}
+	if (Array.isArray(value)) return value.some((item) => cargoConfigUsesRelativePaths(item, key));
+	if (value !== null && typeof value === "object")
+		return Object.entries(value).some(
+			([name, item]) => (name === "relative" && item === true) || cargoConfigUsesRelativePaths(item, name),
+		);
+	return false;
+}
+
+type CargoConfig = [provenance: string, text: string, location: string[] | null];
+
+/** Cargo config text in discovery order with stable provenance, or why it cannot name a cache input. */
+export function cargoConfigs(top: string, env: NodeJS.ProcessEnv): CargoConfig[] | { uncached: string } {
+	const dirs: [string, string][] = [];
+	for (let dir = top, depth = 0; ; dir = dirname(dir), depth++) {
+		dirs.push([depth === 0 ? "repo" : `parent:${depth}`, join(dir, ".cargo")]);
+		if (dirname(dir) === dir) break;
+	}
+	// Cargo resolves a relative home from the directory it runs in.
+	const home = env.CARGO_HOME ? resolve(top, env.CARGO_HOME) : env.HOME ? resolve(top, env.HOME, ".cargo") : null;
+	if (home !== null) dirs.push(["home", home]);
+
+	const found: CargoConfig[] = [];
+	const ancestorDirs = new Map<string, string>();
+	for (const [origin, dir] of dirs) {
+		for (const name of ["config", "config.toml"]) {
+			const path = join(dir, name);
+			let text: string;
+			try {
+				text = readFileSync(path, "utf8");
+			} catch (error) {
+				if (["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) continue;
+				return { uncached: `it cannot read the Cargo configuration ${path}` };
+			}
+			let config: TomlTable;
+			let canonical: string;
+			try {
+				config = parse(text);
+				canonical = realpathSync(dir);
+			} catch {
+				return { uncached: `it cannot fingerprint the Cargo configuration ${path}` };
+			}
+			if (config.include !== undefined)
+				return { uncached: `the Cargo configuration ${path} includes other files` };
+			// Cargo releases differ in whether they count a symlinked home as an ancestor they already searched.
+			let provenance = origin;
+			if (origin !== "home") ancestorDirs.set(dir, canonical);
+			else if (ancestorDirs.has(dir)) provenance = "home:ancestor";
+			else if ([...ancestorDirs.values()].includes(canonical)) provenance = "home:ancestor-link";
+			// Cargo resolves paths from the config's location, while tools may resolve arguments from the checkout.
+			const location = cargoConfigUsesRelativePaths(config) ? [top, dir, canonical] : null;
+			found.push([`${provenance}:${name}`, text, location]);
+		}
+	}
+	return found;
+}
 
 /** A file of the working tree as Git would store it. */
 export interface TreeFile {
@@ -142,7 +256,7 @@ export interface DevShell {
  * --derivation` answers from Nix's evaluation cache like `nix develop` does, about 60 ms warm, where `nix eval
  * ...drvPath` re-evaluates the flake for 2 to 3 s on every run.
  */
-export function devShell(nix: string, top: string, env: NodeJS.ProcessEnv): DevShell {
+export function devShell(nix: string, top: string, env: NodeJS.ProcessEnv, log?: NixLog): DevShell {
 	const system = nixSystem();
 	const outputs = [
 		`devShells.${system}.default`,
@@ -151,20 +265,21 @@ export function devShell(nix: string, top: string, env: NodeJS.ProcessEnv): DevS
 		`defaultPackage.${system}`,
 	];
 	for (const output of outputs) {
-		const result = spawnSync(nix, ["path-info", "--derivation", `${top}#${output}`], {
+		const result = spawnSync(nix, ["path-info", ...(log ? NIX_JSON_LOG : []), "--derivation", `${top}#${output}`], {
 			cwd: top,
 			env,
 			encoding: "utf8",
 			maxBuffer: 1 << 24,
 		});
 		if (result.error) throw result.error;
+		const stderr = log ? log.read(result.stderr) : result.stderr;
 		if (result.status === 0) {
 			const drv = result.stdout.trim();
 			if (/^\/\S+\.drv$/.test(drv)) return { derivation: drv };
 		}
-		if (result.status !== 0 && /does not provide attribute/.test(result.stderr)) continue;
+		if (result.status !== 0 && /does not provide attribute/.test(stderr)) continue;
 		throw new Error(
-			`cannot evaluate ${output} to fingerprint the dev shell for the task cache; pass --no-cache to run without it:\n${result.stderr.trim()}`,
+			`cannot evaluate ${output} to fingerprint the dev shell for the task cache; pass --no-cache to run without it:\n${stderr.trim()}`,
 		);
 	}
 	throw new Error(`the flake provides none of ${outputs.join(", ")} for nix develop to enter`);
@@ -184,10 +299,23 @@ const MARK = "\0quest-env\0";
  * hook has run: what a keyed unit runs in directly, without entering the shell again. Its session's temporary
  * directories go back to `base`'s, since `nix develop` removes its own when the capture ends.
  */
-export function shellEnvironment(nix: string, top: string, base: NodeJS.ProcessEnv): Record<string, string> {
+export function shellEnvironment(
+	nix: string,
+	top: string,
+	base: NodeJS.ProcessEnv,
+	log?: NixLog,
+): Record<string, string> {
 	const result = spawnSync(
 		nix,
-		["develop", top, "--command", "sh", "-c", `printf '\\0quest-env\\0' && exec env -0`],
+		[
+			"develop",
+			...(log ? NIX_JSON_LOG : []),
+			top,
+			"--command",
+			"sh",
+			"-c",
+			`printf '\\0quest-env\\0' && exec env -0`,
+		],
 		{
 			cwd: top,
 			env: base,
@@ -197,10 +325,11 @@ export function shellEnvironment(nix: string, top: string, base: NodeJS.ProcessE
 		},
 	);
 	if (result.error) throw result.error;
+	const stderr = log ? log.read(result.stderr) : result.stderr;
 	const mark = result.stdout.lastIndexOf(MARK);
 	if (result.status !== 0 || mark < 0)
 		throw new Error(
-			`cannot capture the dev shell's environment for the task cache; pass --no-cache to run without it:\n${result.stderr.trim()}`,
+			`cannot capture the dev shell's environment for the task cache; pass --no-cache to run without it:\n${stderr.trim()}`,
 		);
 	const environment: Record<string, string> = {};
 	for (const entry of result.stdout.slice(mark + MARK.length).split("\0")) {
@@ -399,16 +528,6 @@ export function digest(material: unknown): string {
 	return createHash("sha256").update(JSON.stringify(material)).digest("hex");
 }
 
-/** A pass recorded for a digest. */
-export interface TaskResult {
-	task: string;
-	crate: string | null;
-	/** How long the run that recorded it took. */
-	seconds: number;
-	/** The reports it wrote, by the name `--report` gives each copy, in base64 so any encoding replays as it was. */
-	reports: { name: string; base64: string }[];
-}
-
 /** The cache's size bound; past it, the least recently used passes go first. */
 const LIMIT = 256 * 1024 * 1024;
 
@@ -427,21 +546,11 @@ export function taskCache(env: NodeJS.ProcessEnv): DiskCache<TaskResult> {
 	return diskCache(directory, parseResult, LIMIT);
 }
 
+/** A stored pass, or undefined for an entry no current `quest` wrote, which then reads as a miss. */
 function parseResult(value: unknown): TaskResult | undefined {
-	if (typeof value !== "object" || value === null) return undefined;
-	const { task, crate, seconds, reports } = value as Record<string, unknown>;
-	if (typeof task !== "string" || (crate !== null && typeof crate !== "string") || typeof seconds !== "number")
+	try {
+		return parseTaskResult(value);
+	} catch {
 		return undefined;
-	if (
-		!Array.isArray(reports) ||
-		!reports.every(
-			(report) =>
-				typeof report === "object" &&
-				report !== null &&
-				typeof report.name === "string" &&
-				typeof report.base64 === "string",
-		)
-	)
-		return undefined;
-	return { task, crate: crate as string | null, seconds, reports };
+	}
 }

@@ -28,4 +28,4 @@ Tests: each ruling links to its round and both seats; `quest usage --json` repor
 
 ## Related
 
-- [Level-escalation A/B test](/quest/m0/rung-escalation-ab.md) - reads dispute outcomes in its readout
+- [Level-escalation A/B test](/quest/m1/rung-escalation-ab.md) - reads dispute outcomes in its readout

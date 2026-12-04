@@ -2,6 +2,8 @@ import { expect, test } from "bun:test";
 import { skipped } from "../packages/cli/src/start";
 import type { Claim, OpenPull } from "../packages/core/src/core";
 import { GitHub, type GitHubDependencies, held } from "../packages/core/src/github";
+import { QUEUE_APP, landedComment, landedHeads, landedMarker } from "../packages/core/src/github/claims";
+import type { ObjectValue } from "../packages/core/src/github/client";
 
 const upstream = { owner: "example", repo: "project" };
 const fork = { owner: "someone", repo: "project" };
@@ -188,4 +190,72 @@ test("skipped lists writers' claims alone, then each contributor's quests under 
 		"  quest/m0/a.md: https://github.com/example/project/pull/1 (draft, last active 20 days ago)",
 		"  quest/m0/c.md: https://github.com/example/project/pull/3 (draft, last active 24 hours ago)",
 	]);
+});
+
+test("a closed PR counts as landed only on the queue App's marker at the head it tested, with the commit on the base", async () => {
+	const commit = "c".repeat(40);
+	const tested = "d".repeat(40);
+	const comments: object[] = [];
+	const onBase = new Set([`${commit}...main`]);
+	const client = new GitHub({
+		token: "test-token",
+		quota: "wait",
+		now: () => 0,
+		sleep: async () => undefined,
+		warn: () => undefined,
+		fetch: async (input) => {
+			const path = new URL(String(input)).pathname;
+			if (path === "/repos/example/project/issues/4/comments") return Response.json(comments);
+			const compared = /\/compare\/(.+)$/.exec(path)?.[1];
+			if (compared !== undefined)
+				return onBase.has(compared)
+					? Response.json({ status: "ahead" })
+					: Response.json({ message: "Not Found" }, { status: 404 });
+			return new Response("not found", { status: 404 });
+		},
+	});
+	const row = (head: string, merged_at: string | null = null) => ({
+		number: 4,
+		state: "closed",
+		merged_at,
+		head: { sha: head },
+		base: { ref: "main" },
+	});
+	const marker = landedComment("main", commit, tested, "https://example");
+	const at = "2026-11-30T00:00:00Z";
+	const landed = async (pull: ObjectValue) => (await landedHeads(client, upstream, pull)).length > 0;
+
+	// GitHub's own mark needs no comment.
+	expect(await landed(row("e".repeat(40), "2026-11-30T00:00:00Z"))).toBe(true);
+	expect(await landed(row(tested))).toBe(false);
+	// Anyone else's copy of the marker, a writer's included, is not the queue's.
+	comments.push(
+		{ user: { login: "kixelated" }, body: marker, created_at: at, updated_at: at },
+		{ user: { login: "kixel-quest" }, body: marker, created_at: at, updated_at: at },
+	);
+	expect(await landed(row(tested))).toBe(false);
+	// The queue's own comment counts only unedited, and only as its whole landing comment, not a line inside another.
+	comments.push(
+		{ user: { login: QUEUE_APP }, body: marker, created_at: at, updated_at: "2026-11-30T01:00:00Z" },
+		{
+			user: { login: QUEUE_APP },
+			body: `Removed: check\n${landedMarker(commit, tested)}`,
+			created_at: at,
+			updated_at: at,
+		},
+	);
+	expect(await landed(row(tested))).toBe(false);
+	comments.push({ user: { login: QUEUE_APP }, body: marker, created_at: at, updated_at: at });
+	// Both the tested head and the landed commit landed, so a local branch at either has nothing left.
+	expect(await landedHeads(client, upstream, row(tested))).toEqual([tested, commit]);
+	// The queue may move the head to the commit before GitHub refuses to mark it merged.
+	expect(await landed(row(commit))).toBe(true);
+	// A push after the queue tested the head holds work that did not land.
+	expect(await landed(row("f".repeat(40)))).toBe(false);
+	// Nor does a commit the base does not hold, as after a force-push rewrote it.
+	onBase.clear();
+	expect(await landed(row(tested))).toBe(false);
+	// An open PR has not landed, whatever its comments say.
+	onBase.add(`${commit}...main`);
+	expect(await landed({ ...row(tested), state: "open" })).toBe(false);
 });

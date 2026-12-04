@@ -392,14 +392,14 @@ const line = (value: object) => `${JSON.stringify(value)}\n`;
 describe("transcriptFacts", () => {
 	test("reads a Claude transcript's quest skills in order and how long each question waited", () => {
 		const path = join(tempDir(), "s.jsonl");
-		const skill = (name: string, at: string) =>
+		const skill = (name: string, at: string, dir = "/x/.claude/skills/") =>
 			line({
 				type: "user",
 				isMeta: true,
 				isSidechain: true,
 				timestamp: at,
 				message: {
-					content: [{ type: "text", text: `Base directory for this skill: /x/.claude/skills/${name}` }],
+					content: [{ type: "text", text: `Base directory for this skill: ${dir}${name}` }],
 				},
 			});
 		writeFileSync(
@@ -408,6 +408,7 @@ describe("transcriptFacts", () => {
 				skill("simplify", "2026-11-06T10:00:00Z") +
 				skill("quest-start", "2026-11-06T10:01:00Z") +
 				skill("quest-review", "2026-11-06T10:02:00Z") +
+				skill("quest-run", "2026-11-06T10:02:30Z", "C:\\Users\\me\\.claude\\skills\\") +
 				line({
 					type: "assistant",
 					timestamp: "2026-11-06T10:03:00Z",
@@ -427,17 +428,23 @@ describe("transcriptFacts", () => {
 				}),
 		);
 		expect(transcriptFacts("claude", [path])).toEqual({
-			skills: ["quest-start", "quest-review"],
-			questions: [{ start: Date.parse("2026-11-06T10:03:00Z"), end: Date.parse("2026-11-06T10:13:00Z") }],
+			skills: ["quest-start", "quest-review", "quest-run"],
+			questions: [
+				{ start: Date.parse("2026-11-06T10:03:00Z"), end: Date.parse("2026-11-06T10:13:00Z"), blocking: true },
+			],
+			turns: [],
 		});
 	});
 
-	test("reads Codex's blocking and asynchronous questions", () => {
+	test("times closed Codex turns and distinguishes asynchronous replies from blocking questions", () => {
 		const path = join(tempDir(), "rollout.jsonl");
 		const item = (at: string, payload: object) => line({ timestamp: at, type: "response_item", payload });
+		const event = (at: string, type: string, turn_id: string) =>
+			line({ timestamp: `2026-11-06T${at}Z`, type: "event_msg", payload: { type, turn_id } });
 		writeFileSync(
 			path,
 			line({ timestamp: "2026-11-06T10:00:00Z", type: "session_meta", payload: { id: "t1" } }) +
+				event("10:00:01", "task_started", "turn-1") +
 				item("2026-11-06T10:00:01Z", {
 					type: "message",
 					role: "user",
@@ -477,15 +484,61 @@ describe("transcriptFacts", () => {
 							text: `<send_user_message_question_reply>${JSON.stringify([{ questionItemId: JSON.stringify(["x", "c2", 0]), answer: "A" }])}</send_user_message_question_reply>`,
 						},
 					],
-				}),
+				}) +
+				event("10:09:01", "task_complete", "turn-1") +
+				event("10:09:03", "task_started", "turn-2") +
+				event("10:09:10", "turn_aborted", "turn-2") +
+				event("10:10:00", "task_started", "turn-3"),
 		);
 		expect(transcriptFacts("codex", [path])).toEqual({
 			skills: ["quest-iterate"],
 			questions: [
-				{ start: Date.parse("2026-11-06T10:01:00Z"), end: Date.parse("2026-11-06T10:02:00Z") },
-				{ start: Date.parse("2026-11-06T10:03:00Z"), end: Date.parse("2026-11-06T10:09:00Z") },
+				{ start: Date.parse("2026-11-06T10:01:00Z"), end: Date.parse("2026-11-06T10:02:00Z"), blocking: true },
+				{ start: Date.parse("2026-11-06T10:03:00Z"), end: Date.parse("2026-11-06T10:09:00Z"), blocking: false },
+			],
+			turns: [
+				{ start: Date.parse("2026-11-06T10:00:01Z"), end: Date.parse("2026-11-06T10:09:01Z") },
+				{ start: Date.parse("2026-11-06T10:09:03Z"), end: Date.parse("2026-11-06T10:09:10Z") },
 			],
 		});
+	});
+
+	test("Claude turns use completed stops, skip queued input, and start fresh on resume", () => {
+		const path = join(tempDir(), "s.jsonl");
+		const at = (n: number) => new Date(Date.UTC(2026, 10, 6, 10, n)).toISOString();
+		const message = (n: number, content: unknown) => line({ type: "user", timestamp: at(n), message: { content } });
+		const stop = (n: number) =>
+			line({ type: "system", subtype: "stop_hook_summary", timestamp: at(n), preventedContinuation: false });
+		writeFileSync(
+			path,
+			message(0, "prompt") +
+				line({
+					type: "user",
+					isMeta: true,
+					timestamp: at(1),
+					message: { content: "Stop hook feedback: background work is still running" },
+				}) +
+				stop(1) +
+				message(2, [{ type: "tool_result", tool_use_id: "id" }]) +
+				line({
+					type: "user",
+					queueTranscriptOnly: true,
+					timestamp: at(2),
+					message: { content: "queued follow-up" },
+				}) +
+				stop(3) +
+				message(8, "interrupted prompt") +
+				message(9, "[Request interrupted by user]") +
+				stop(10) +
+				message(11, "unfinished prompt") +
+				message(40, "resumed prompt") +
+				stop(41) +
+				message(42, "unfinished prompt"),
+		);
+		expect(transcriptFacts("claude", [path]).turns).toEqual([
+			{ start: Date.parse(at(0)), end: Date.parse(at(3)) },
+			{ start: Date.parse(at(40)), end: Date.parse(at(41)) },
+		]);
 	});
 });
 
@@ -750,7 +803,7 @@ describe("buildRecords", () => {
 		});
 		const sample = (time: string, usage: number) => ({ at: `2026-11-06T${time}.000Z`, cgroup: "/a.scope", usage });
 		const caller = (agent: string | null) => ({ harness: "claude", session: "s", agent });
-		const records = buildRecords({
+		const input: Parameters<typeof buildRecords>[0] = {
 			calls: [
 				{ kind: "start", ...caller(null), call: "1", command: "cargo build", ...sample("10:10:00", 1_000_000) },
 				{ kind: "start", ...caller("sub"), call: "2", command: "ls", ...sample("10:10:01", 1_000_500) },
@@ -770,7 +823,8 @@ describe("buildRecords", () => {
 			classifiers: new Set(),
 			waits: [gate("10:20:00", "10:21:00", "10:30:00", 1500), gate("10:40:00", null, "10:41:00", null)],
 			since: at("10:00:00"),
-		});
+		};
+		const records = buildRecords(input);
 		const of = (s: Session) => records.get(s)!;
 		expect(of(main).waits!.map((w) => [w.kind, w.start.slice(11, 16), w.end.slice(11, 16)])).toEqual([
 			["gate-queue", "10:20", "10:21"],
@@ -799,6 +853,7 @@ describe("buildRecords", () => {
 				calls: [{ command: "cargo build", start: "2026-11-06T10:10:00.000Z", end: "2026-11-06T10:10:30.000Z" }],
 				cpu: 8000,
 				shared: true,
+				groupId: expect.stringMatching(/^[a-f0-9]{64}$/),
 			},
 		]);
 		expect(of(sub)).toMatchObject({
@@ -813,6 +868,9 @@ describe("buildRecords", () => {
 		});
 		expect(of(remote)).toMatchObject({ gated: null, shell: null });
 		expect(() => parseRecord(JSON.parse(JSON.stringify(of(main))))).not.toThrow();
+		const later = buildRecords({ ...input, emit: new Set([sub]), since: at("10:10:01") });
+		expect([...later.keys()]).toEqual([sub]);
+		expect(later.get(sub)?.shell).toEqual(of(sub).shell);
 	});
 
 	test("a person's wait is windowed, and an unreadable transcript leaves waits unknown", () => {

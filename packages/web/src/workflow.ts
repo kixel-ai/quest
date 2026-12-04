@@ -1,4 +1,4 @@
-import { chunks, RED, REPORTED_REVERT, REVERTS } from "./records";
+import { CULPRITS, chunks, FOUND, REPOSITORY, REVERTS } from "./records";
 import type { LocalReview } from "./review";
 import * as rounds from "./rounds";
 import type { GatedRun, ShellGroup, ToolRequests } from "./schema";
@@ -371,21 +371,18 @@ export function snapshotPoints(open: (number | null)[], quests: (number | null)[
  * What the derivation reads, bumped when it reads more, so what is stored is derived again: 1 added friction, 2 its
  * repeated failures and refusals, 3 red runs only once they start a break, 4 child sessions only of their parent's
  * sender, 5 no culprit for a red run whose PR shares its merge second with another, 6 a revert its own
- * `## Caused by` reports counted once.
+ * `## Caused by` reports counted once, 7 red runs as soon as they fail, unless their runner was killed.
  */
-const VERSION = 6;
+const VERSION = 7;
 
 /** The most merged PRs one derivation's batch writes, which bounds its statements and bound JSON. */
 const PAGE = 50;
 
-/**
- * Each merged fix and the culprit it fixed or reverted, in repository `?1`. The series derive once for every reader, so
- * a fix in another repository, which not every reader of this one may see, is left out of them.
- */
+/** Each merged fix and the culprit it fixed or reverted, in repository `?1`. */
 const FIXES = `SELECT culprit, fix, max(revert) AS revert FROM (
 	SELECT b.culprit, b.fix, 0 AS revert FROM breakages b JOIN closed_pulls x
 		ON x.repository_id = b.repository_id AND x.number = b.fix AND x.merged_at IS NOT NULL
-	WHERE b.repository_id = ?1 AND b.culprit IS NOT NULL AND b.fix_repository IS NULL
+	WHERE b.repository_id = ?1 AND b.culprit IS NOT NULL
 	UNION ALL SELECT culprit, fix, 1 FROM (${REVERTS}) WHERE repository_id = ?1)
 WHERE culprit <> fix GROUP BY culprit, fix`;
 
@@ -428,8 +425,7 @@ export async function derive(original: Env, db: Db, repositoryId: number, now?: 
 	for (const part of chunks(touched)) {
 		const { results } = await env.DB.prepare(
 			`SELECT culprit FROM (${FIXES}) WHERE fix IN ${PAGE_NUMBERS}
-			UNION SELECT culprit FROM breakages WHERE repository_id = ?1 AND culprit IS NOT NULL AND fix_repository IS NULL
-				AND fix IN ${PAGE_NUMBERS}`,
+			UNION SELECT culprit FROM breakages WHERE repository_id = ?1 AND culprit IS NOT NULL AND fix IN ${PAGE_NUMBERS}`,
 		)
 			.bind(repositoryId, part)
 			.all<{ culprit: number }>();
@@ -641,18 +637,12 @@ function exits(shell: ShellGroup[] | null): SessionFacts["calls"] {
 		.sort((a, b) => a.start - b.start);
 }
 
-/** Every escaped bug of the repository that every reader of it sees: none fixed in another repository, as `FIXES`. */
+/** Every escaped bug of the repository, as `records.FOUND` counts them. */
 async function escaped(env: Env, repositoryId: number): Promise<Bug[]> {
 	const { results } = await env.DB.prepare(
-		`SELECT 'reported' AS source, b.key, b.culprit, b.found, b.at FROM breakages b WHERE b.repository_id = ?1
-			AND b.fix_repository IS NULL
-		UNION ALL SELECT 'revert', '#' || v.fix || ' #' || v.culprit, v.culprit, NULL, v.merged_at FROM (${REVERTS}) v
-			WHERE v.repository_id = ?1 AND NOT ${REPORTED_REVERT}
-		UNION ALL SELECT 'red', CAST(u.id AS TEXT), CASE WHEN u.adjacent THEN (SELECT c.number FROM closed_pulls c
-			WHERE c.repository_id = u.repository_id AND c.merge_sha = u.head_sha) END, 'check', u.started_at FROM (${RED}) u
-			WHERE u.repository_id = ?1`,
+		`WITH ${REPOSITORY}, ${CULPRITS}, found AS (${FOUND}) SELECT source, key, culprit, found, at FROM found`,
 	)
-		.bind(repositoryId)
+		.bind(null, null, null, null, null, null, null, null, repositoryId, null, null)
 		.all<Bug>();
 	return results;
 }

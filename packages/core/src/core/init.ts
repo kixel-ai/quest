@@ -212,7 +212,7 @@ export function planAudits(repo: Checkout): InitChange[] {
 /** A milestone README `quest init` creates for a stub to sit in, with a one-line Goal. */
 function milestoneReadme(number: number): string {
 	return number === 0
-		? "# Now\n\n## Goal\n\nThe work under way now.\n"
+		? "# Release blockers\n\n## Goal\n\nWhat blocks the next release.\n"
 		: `# After m${number - 1}\n\n## Goal\n\nThe work that follows m${number - 1}.\n`;
 }
 

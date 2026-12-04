@@ -17,7 +17,7 @@ import { Browser, ORIGIN } from "./browser";
 import { FakeGitHub } from "./fake-github";
 import { issue } from "./issue";
 import { expectRebuilt, resetRaw, stored } from "./raw";
-import { alarm } from "./runs";
+import { alarm, drainAll } from "./runs";
 
 const EXAMPLE = 100;
 const OTHER = 101;
@@ -113,6 +113,7 @@ async function sweep(): Promise<void> {
 	const ctx = createExecutionContext();
 	await worker.scheduled(createScheduledController({ cron: "*/15 * * * *" }), env, ctx);
 	await waitOnExecutionContext(ctx);
+	await drainAll();
 }
 
 const decision = (over: Partial<DecisionRecord> = {}): DecisionRecord => ({

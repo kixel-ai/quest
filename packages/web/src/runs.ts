@@ -33,6 +33,9 @@ export const BATCH = 50;
  */
 export const GIVE_UP = 24 * 60 * 60 * 1000;
 
+/** The longest a failing run read waits before it is tried again. */
+export const BACKOFF = 60 * 60 * 1000;
+
 /**
  * How far out a default-branch attempt's given-up read is parked: it stays in `run_reads`, which a Worker from before
  * the give-up existed holds releases on, and which it reads when due, so that is long after anything it may do.
@@ -139,10 +142,10 @@ export interface Batch {
 
 /**
  * The reads waiting for one repository, oldest first, each kept once by its key until a read of it that began after
- * its last enqueue succeeds. A failed read waits `RETRY` and is tried again, while the reads behind it go on; a run
- * attempt's that has failed for `GIVE_UP` is given up and kept in `run_unread` until a read of it succeeds or a
- * maintainer clears it, and on the default branch also parked in `run_reads`, where a Worker from before this existed
- * still sees it. Other reads are tried until they succeed, since a failure of one is no attempt's alone.
+ * its last enqueue succeeds. A failed read waits `RETRY`, longer the longer it fails, and is tried again, while the
+ * reads behind it go on; a run attempt's that has failed for `GIVE_UP` is given up and kept in `run_unread` until a
+ * read of it succeeds or a maintainer clears it, and on the default branch also parked in `run_reads`, where a Worker
+ * from before this existed still sees it. Other reads are tried until they succeed, since a failure of one is no attempt's alone.
  */
 export class Reads {
 	readonly #storage: DurableObjectStorage;
@@ -395,34 +398,48 @@ export class Reads {
 		return true;
 	}
 
-	/** Keeps each of `reads` due now, unless it waits already: a failed read's wait is kept, so GitHub is never hurried. */
+	/**
+	 * Keeps each of `reads` due now, unless it waits already: a failed read waits no more than `RETRY` from now, since
+	 * what enqueued it again may be GitHub answering it again, and no less, so GitHub is never hurried. Its day of
+	 * failures goes on.
+	 */
 	#keep(reads: Read[]): void {
 		for (const read of reads)
 			this.#storage.sql.exec(
 				`INSERT INTO run_reads (key, read, due) VALUES (?1, ?2, 0)
 				ON CONFLICT (key) DO UPDATE SET read = ?2, version = version + 1,
-					due = CASE WHEN parked > 0 THEN 0 ELSE due END,
+					due = CASE WHEN parked > 0 THEN 0 ELSE min(due, ?3) END,
 					failed_at = CASE WHEN parked > 0 THEN NULL ELSE failed_at END,
 					parked = 0`,
 				readKey(read),
 				JSON.stringify(read),
+				Date.now() + RETRY,
 			);
 	}
 
 	/**
-	 * Records that `row`, a read that failed with `err`, failed at `at`. Its day of failures starts with GitHub failing on
-	 * the attempt's own requests and ends with any other failure, which says nothing of the attempt, so only failures
-	 * of that kind in a row give it up; false when it was cleared meanwhile and no row is left, so its failure is nobody's.
+	 * Records that `row`, a read that failed with `err`, failed at `at`, and when it is tried again. Its day of failures
+	 * starts with GitHub failing on the attempt's own requests and ends when a read of it succeeds. Any other failure, as
+	 * a rate limit, says nothing of the attempt: within the day it neither starts nor ends it, and from the day's end it
+	 * ends it, so only GitHub failing on the attempt then gives it up, not a server error after a day of other failures.
+	 * Within the day it waits as long as it has been failing, from `RETRY` up to `BACKOFF`, and is tried at the day's end,
+	 * so GitHub is asked a few dozen times a day, not once a minute. False when it was cleared meanwhile and no row is
+	 * left, so its failure is nobody's.
 	 */
 	#failed(row: Row, err: unknown, at: number): boolean {
 		return (
 			this.#storage.sql
 				.exec(
-					"UPDATE run_reads SET due = ?1, failed_at = CASE WHEN ?2 THEN coalesce(failed_at, ?3) END WHERE seq = ?4 RETURNING 1",
-					at + RETRY,
+					// Each SET reads the row as it was, so `failed_at` here is the day's start before this failure.
+					`UPDATE run_reads SET failed_at = CASE WHEN ?2 THEN coalesce(failed_at, ?3) WHEN ?3 - failed_at < ?6 THEN failed_at END,
+						due = ?3 + max(?4, min(?3 - coalesce(failed_at, ?3), ?5, coalesce(failed_at, ?3) + ?6 - ?3))
+					WHERE seq = ?1 RETURNING 1`,
+					row.seq,
 					err instanceof RunUnread ? 1 : 0,
 					at,
-					row.seq,
+					RETRY,
+					BACKOFF,
+					GIVE_UP,
 				)
 				.toArray().length > 0
 		);

@@ -85,8 +85,13 @@ function gitAsync(root: string, args: string[]): Promise<unknown> {
 }
 /** Write `value` as JSON, user-only, replacing `path` atomically. */
 export function save(path: string, value: unknown): void {
+	saveText(path, `${JSON.stringify(value, null, 2)}\n`);
+}
+
+/** Write text, user-only, replacing `path` atomically. */
+export function saveText(path: string, text: string): void {
 	const temporary = `${path}.${randomUUID()}.tmp`;
-	writeFileSync(temporary, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
+	writeFileSync(temporary, text, { mode: 0o600 });
 	renameSync(temporary, path);
 }
 function code(error: unknown): string | undefined {
@@ -442,12 +447,35 @@ export function unlock(lock: string, token: string): void {
 	}
 }
 
+/** The state directory shared by commands that read or update the worktree registry. */
+const worktreeHome = (env: NodeJS.ProcessEnv) =>
+	env.QUEST_WORKTREE_HOME ?? join(env.XDG_STATE_HOME ?? join(homedir(), ".local", "state"), "quest", "worktrees");
+
+function matchingWorktrees(records: WorktreeRecord[], id: string): WorktreeRecord[] {
+	const exact = records.find((item) => item.id === id);
+	return exact === undefined ? records.filter((item) => item.name === id) : [exact];
+}
+
+/** Read a uniquely named checkout's path without reconciling or changing the registry. */
+export function worktreePath(id: string | undefined, env = process.env): string | null {
+	if (id === undefined) return null;
+	try {
+		// Registry writes are atomic, so an observer does not need the writer's lock.
+		const registry = JSON.parse(readFileSync(join(worktreeHome(env), "registry.json"), "utf8")) as Registry;
+		if (registry.version !== 1) return null;
+		const matches = matchingWorktrees(registry.records, id);
+		const record = matches.length === 1 ? matches[0] : undefined;
+		return record && record.phase !== "creating" && existsSync(join(record.path, ".git")) ? record.path : null;
+	} catch {
+		return null;
+	}
+}
+
 /** Every checkout of this user and host is recorded in one registry across repositories. */
 export class Worktrees {
 	readonly home: string;
 	constructor(
-		home = process.env.QUEST_WORKTREE_HOME ??
-			join(process.env.XDG_STATE_HOME ?? join(homedir(), ".local", "state"), "quest", "worktrees"),
+		home = worktreeHome(process.env),
 		private readonly scopes: Scopes = hostScopes(home),
 	) {
 		mkdirSync(home, { recursive: true, mode: 0o700 });
@@ -496,9 +524,7 @@ export class Worktrees {
 	}
 	/** Names are unique per repository, so a name that several repositories use needs the ID. */
 	private find(registry: Registry, id: string): WorktreeRecord {
-		const byId = registry.records.find((item) => item.id === id);
-		if (byId) return byId;
-		const named = registry.records.filter((item) => item.name === id);
+		const named = matchingWorktrees(registry.records, id);
 		if (named.length > 1)
 			throw new Error(
 				`worktree name is used in several repositories; give the ID instead: ${named.map((item) => `${item.id} (${item.repository})`).join(", ")}`,

@@ -1,9 +1,9 @@
 // What a PR body says about breakage: the culprits its `## Caused by` names, and, for a culprit, how it was made and
 // checked, as its own body records it.
 import {
+	causedBy,
 	type Culprit,
 	type Finder,
-	FINDERS,
 	recordedRisk,
 	type Repository,
 	type Seat,
@@ -18,7 +18,7 @@ import type { Pull } from "./usage";
 export interface Cause {
 	number: number;
 	found: Finder | null;
-	/** The reviewer a `reviewer` finder names, as `found by reviewer Pullfrog`; null for a bare one or another finder. */
+	/** The reviewer a `reviewer` finder names, or null. */
 	reviewer: string | null;
 	/** The ID of the incident the fix closes, as `quest records incident` reported it. */
 	incident: string | null;
@@ -30,47 +30,22 @@ export interface Line extends Cause {
 	replaces: number | null;
 }
 
-/**
- * Each line of `body`'s `## Caused by` section naming a culprit of `repository`: each bullet that opens with
- * `[owner/repo#N](url) - why`. A link anywhere else on a line, as context or a "fixed by" aside, names no culprit.
- * A line may end with a parenthesis of any of three parts, in order, as
- * `(found by reviewer Pullfrog; replaces <PR URL>; incident <id>)`: who found it, an article allowed and a reviewer
- * named after `reviewer`, the closed fix of `repository` it redoes, as its URL or a Markdown link to it, and the
- * incident the fix closes.
- */
+/** Each culprit in the body's shared Caused by parse that belongs to this repository. */
 export function causeLines(body: string, repository: Repository): Line[] {
-	const heading = /^## Caused by[ \t]*\r?$/m.exec(body);
-	if (!heading) return [];
-	const rest = body.slice(heading.index + heading[0].length);
-	const section = rest.slice(0, /^## /m.exec(rest)?.index ?? rest.length);
-	const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-	const name = `${escape(repository.owner)}/${escape(repository.repo)}`;
-	const culprit = new RegExp(
-		`^- \\[${name}#(\\d+)\\]\\(https://github\\.com/${name}/pull/(\\d+)\\) - \\S[^\\r\\n]*`,
-		"gim",
+	const name = `${repository.owner}/${repository.repo}`.toLowerCase();
+	return causedBy(body).flatMap(({ repository, culprit, found, reviewer, incident, replaces }) =>
+		repository === name
+			? [
+					{
+						number: culprit,
+						found,
+						reviewer,
+						incident,
+						replaces: replaces?.repository === name ? replaces.number : null,
+					},
+				]
+			: [],
 	);
-	const tail = new RegExp(
-		`\\((?:found by (?:an? |the )?(${FINDERS.join("|")})(?: ([^;()\\r\\n]+?))?(?:; |(?=\\))))?(?:replaces ([^;\\r\\n]+?)(?:; |(?=\\))))?(?:incident ([^\\r\\n]+?))?\\)\\s*$`,
-		"i",
-	);
-	// An unreadable replacement names none, keeping the line's other parts.
-	const replacement = new RegExp(`^(?:\\[${name}#\\d+\\]\\()?https://github\\.com/${name}/pull/(\\d+)\\)?$`, "i");
-	return [...section.matchAll(culprit)]
-		.filter((match) => match[1] === match[2])
-		.map((match) => {
-			let parts = tail.exec(match[0]) ?? [];
-			// Only a reviewer is named; another finder with words after it is no parenthesis this reads.
-			if (parts[2] !== undefined && parts[1]?.toLowerCase() !== "reviewer") parts = [];
-			const [, by, name, replaced, named] = parts;
-			const replaces = replacement.exec(replaced?.trim() ?? "")?.[1];
-			return {
-				number: Number(match[1]),
-				found: (by?.toLowerCase() as Finder | undefined) ?? null,
-				reviewer: name?.trim() || null,
-				incident: named?.trim() || null,
-				replaces: replaces === undefined ? null : Number(replaces),
-			};
-		});
 }
 
 /**

@@ -37,6 +37,7 @@ import {
 import { AUDIT, AUDITS, SKIPPED, auditOf, skippedOf } from "./audit";
 import { comparePaths, join } from "./path";
 import { MAINTAINER, WAITING, readWait } from "./waiting";
+import { issueOwners } from "./issues";
 
 /**
  * The `## ` headings a quest document may use. Readiness greps `## Required`
@@ -128,12 +129,32 @@ export function check(docs: Doc[], exists: (path: string) => boolean, options: C
 	}
 
 	collisions(found, known, docs);
+	uniqueCloses(found, docs);
 	membership(found, known, docs);
 	milestones(found, docs);
 	inversions(found, docs);
 	cycles(found, docs);
 
 	return found.sort(compareFindings);
+}
+
+/** An issue split across quests closes only when its one owner finishes. */
+function uniqueCloses(found: Finding[], docs: Doc[]) {
+	const owners = new Map<string, string>();
+	for (const doc of docs) {
+		for (const { issue, line } of issueOwners(doc)) {
+			const first = owners.get(issue);
+			if (first === undefined) {
+				owners.set(issue, doc.path);
+			} else if (first !== doc.path) {
+				found.push({
+					path: doc.path,
+					line,
+					message: `'## Closes' also lists ${issue} in ${first}. Keep it on the epic README.md or final quest and use '## Related' on the others`,
+				});
+			}
+		}
+	}
 }
 
 /**

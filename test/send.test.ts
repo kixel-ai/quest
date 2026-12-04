@@ -1,5 +1,15 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+	appendFileSync,
+	existsSync,
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	renameSync,
+	rmSync,
+	utimesSync,
+	writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
 
@@ -7,32 +17,38 @@ import { expect, test } from "bun:test";
 
 import {
 	type Heartbeat,
+	INGEST,
+	type RecordUpload,
 	REFERENCE_LINE,
 	type Routing,
 	parseDecisions,
 	parseHeartbeat,
 	parseUpload,
 } from "../packages/core/src/core";
-import { hook } from "../packages/cli/src/hooks";
+import { hook, runHook } from "../packages/cli/src/hooks";
+import { logCall, readCalls } from "../packages/cli/src/calls";
 import {
 	HEARTBEAT_INTERVAL,
+	RECORDS_INTERVAL,
 	type Pending,
 	type SendDependencies,
 	heartbeat,
 	parseInstant,
+	postIngest,
 	queue,
 	reportIncident,
 	runSender,
 	sendPass,
 	writeFailure,
 } from "../packages/cli/src/send";
-import { saveRouting } from "../packages/cli/src/routing";
+import { saveRouting, saveStarted } from "../packages/cli/src/routing";
 import { saveLogin, tokensPath } from "../packages/cli/src/tokens";
 import type { Session } from "../packages/cli/src/usage";
-import { tempDir } from "./fixture";
+import { run, tempDir } from "./fixture";
 import { FakeLogin, writeTokens } from "./kixel-fakes";
 import { login } from "../packages/cli/src/login";
 import { setupTelemetry } from "../packages/cli/src/telemetry-config";
+import { stubEnv, unstubAllEnvs } from "./stubs";
 
 /** The Kixel Quest the tests' users hold a token for, as `QUEST_KIXEL_URL` names it, and where it takes records. */
 const URL_ = "https://kixel.example";
@@ -75,6 +91,15 @@ test("a user without a token queues nothing and is told once", () => {
 	expect(queue(stopped(root), env)).toEqual({ notices: [], queued: false });
 	// Outside a checkout that uses Quest, nothing is said.
 	expect(queue(stopped(tempDir()), env)).toEqual({ notices: [], queued: false });
+});
+
+test("an ingest host without a Kixel Quest sign-in queues nothing, since /forge decides which repositories it covers", () => {
+	const env = { ...home(null), QUEST_INGEST_URL: URL_, QUEST_INGEST_TOKEN: "static" };
+	const root = checkout();
+	expect(queue(stopped(root), env).notices).toEqual([
+		expect.stringContaining(`is not signed in to ${URL_}; run \`quest login\``),
+	]);
+	expect(queue(stopped(root), env)).toEqual({ notices: [], queued: false });
 });
 
 test("the Kixel Quest URL defaults to kixel.quest, and must be HTTPS, or HTTP to this host", () => {
@@ -271,6 +296,115 @@ const CULPRIT = {
 
 const pending = (env: NodeJS.ProcessEnv) => readdirSync(join(env.XDG_STATE_HOME!, "quest", "records", "pending"));
 
+test.each([
+	{ skippedLines: 1, tail: "{broken\n", problem: "a skipped line" },
+	{ skippedLines: 0, tail: '{"type":"assistant"', problem: "an unfinished last line" },
+])("a child with $problem keeps its parent's stop queued", async ({ skippedLines, tail }) => {
+	const env = home();
+	const root = checkout();
+	queue(stopped(root), env);
+	const parent = session("s1", "quest/m0/a");
+	const file = transcript();
+	const prefix = readFileSync(file, "utf8");
+	appendFileSync(file, tail);
+	const child = session("child", "quest/m0/a", {
+		parent: "s1",
+		cwd: root,
+		files: [file],
+		complete: false,
+		skippedLines,
+	});
+	const first = sender(env, 200, [parent, child]);
+	const before = pending(env);
+	await sendPass(first.deps);
+	expect(parseUpload(first.uploads[0]!.body).records.find((row) => row.session === "child")?.models[0]?.input).toBe(
+		1,
+	);
+	expect(pending(env)).toEqual(before);
+
+	writeFileSync(file, `${prefix}{"type":"assistant"}\n`);
+	const full = { ...child, complete: true, skippedLines: 0, models: [{ ...child.models[0]!, input: 8 }] };
+	const next = sender(env, 200, [parent, full]);
+	await sendPass(next.deps);
+	expect(parseUpload(next.uploads[0]!.body).records.find((row) => row.session === "child")?.models[0]?.input).toBe(8);
+	expect(pending(env)).toEqual([]);
+});
+
+test("the sender settles a fully read session and a transcript-free advisor with unknown pricing", async () => {
+	const env = home();
+	const root = checkout();
+	const stop = stopped(root);
+	queue(stop, env);
+	const read = session("s1", "quest/m0/a", { cost: 0, complete: false, files: [stop.transcript] });
+	read.models = [{ ...read.models[0]!, model: "unknown-model", cost: 0, complete: false }];
+	const { start, end } = read;
+	queue(
+		{
+			harness: "agy",
+			session: "advisor",
+			cwd: root,
+			start,
+			pull: "https://github.com/acme/proj/pull/7",
+			branch: "quest/m0/a",
+			role: "advising",
+			untracked: { model: "unknown-model", effort: "high", end, input: 9, output: 2, cached: 0 },
+		},
+		env,
+	);
+	const { deps, uploads, clock } = sender(env, 200, [read]);
+	// A complete line may have arrived while the scan ran. Its mtime cannot tell us whether
+	// token-max reported a partial read or simply could not price the model.
+	deps.sessions = () => {
+		appendFileSync(stop.transcript, '{"type":"summary"}\n');
+		const changed = new Date(clock.now + 1);
+		utimesSync(stop.transcript, changed, changed);
+		return [read];
+	};
+	await sendPass(deps);
+	expect(
+		parseUpload(uploads[0]!.body).records.map(({ session, complete, models }) => ({
+			session,
+			complete,
+			input: models[0]?.input,
+		})),
+	).toEqual([
+		{ session: "s1", complete: false, input: 1 },
+		{ session: "advisor", complete: false, input: 9 },
+	]);
+	expect(pending(env)).toEqual([]);
+});
+
+test("a permanently skipped line gets one retry without holding back other stops", async () => {
+	const env = home();
+	const root = checkout();
+	const stop = stopped(root);
+	queue(stop, env);
+	const [broken] = pending(env);
+	queue({ ...stop, session: "good" }, env);
+	appendFileSync(stop.transcript, "{broken\n");
+	const sessions = [
+		session("s1", "quest/m0/a"),
+		session("child", "quest/m0/a", {
+			parent: "s1",
+			cwd: root,
+			complete: false,
+			skippedLines: 1,
+			files: [stop.transcript],
+		}),
+		session("good", "quest/m0/a"),
+	];
+	const first = sender(env, 200, sessions);
+	await sendPass(first.deps);
+	expect(pending(env)).toEqual([broken!]);
+	const next = sender(env, 200, sessions);
+	await sendPass(next.deps);
+	expect(parseUpload(next.uploads[0]!.body).records.map((row) => row.session)).toEqual(["s1", "child"]);
+	expect(pending(env)).toEqual([]);
+	expect(readFileSync(join(env.XDG_STATE_HOME!, "quest", "records", "failure"), "utf8")).toContain(
+		"claude session child was sent with unreadable transcript data after a retry",
+	);
+});
+
 test("the sender posts each queued session with its sub-agents, from its transcript's start", async () => {
 	const env = home();
 	const root = checkout();
@@ -282,7 +416,7 @@ test("the sender posts each queued session with its sub-agents, from its transcr
 	];
 	const { deps, uploads, windows } = sender(env, 200, sessions);
 	expect(await sendPass(deps)).toEqual([
-		{ endpoint: ENDPOINT, repository: "acme/proj", records: 2, breakages: 0, decisions: 0, refused: false },
+		{ endpoint: ENDPOINT, repository: "acme/proj", records: 2, decisions: 0, refused: false },
 	]);
 	expect(windows).toEqual([new Date("2026-11-06T10:00:00Z")]);
 	expect(uploads).toHaveLength(1);
@@ -394,7 +528,7 @@ test("a transcript Kixel Quest refuses with 403 stops uploads until a new sign-i
 	const refused = sender(env, 200, sessions, () => {}, [], ["acme/proj"], 403);
 	queue(stopped(root), env);
 	expect(await sendPass(refused.deps)).toEqual([
-		{ endpoint: ENDPOINT, repository: "acme/proj", records: 1, breakages: 0, decisions: 0, refused: false },
+		{ endpoint: ENDPOINT, repository: "acme/proj", records: 1, decisions: 0, refused: false },
 	]);
 	expect(refused.transcripts).toHaveLength(1);
 	expect(pending(env)).toEqual([]);
@@ -704,7 +838,7 @@ test("a token Kixel Quest refuses at GET /forge drops the queue and stops sendin
 			? new Response("", { status: 401 })
 			: fetch(input, init)) as typeof globalThis.fetch;
 	expect(await sendPass(refusing.deps)).toEqual([
-		{ endpoint: ENDPOINT, repository: "acme/proj", records: 0, breakages: 0, decisions: 0, refused: true },
+		{ endpoint: ENDPOINT, repository: "acme/proj", records: 0, decisions: 0, refused: true },
 	]);
 	expect(pending(env)).toEqual([]);
 	expect(queue(stopped(root), env)).toEqual({
@@ -759,7 +893,7 @@ test("a failed upload stays queued and is said once; a refused token stops sendi
 
 	const refusing = sender(env, 403, [session("s1", "quest/m0/a")]);
 	expect(await sendPass(refusing.deps)).toEqual([
-		{ endpoint: ENDPOINT, repository: "acme/proj", records: 1, breakages: 0, decisions: 0, refused: true },
+		{ endpoint: ENDPOINT, repository: "acme/proj", records: 1, decisions: 0, refused: true },
 	]);
 	expect(pending(env)).toEqual([]);
 	expect(queue(stopped(root), env)).toEqual({
@@ -797,13 +931,13 @@ test("a failing group backs off, doubling, without widening the others' window",
 	const root = checkout();
 	queue(stopped(root), env);
 	const failing = sender(env, 500, [session("s1", "quest/m0/a")]);
-	await expect(sendPass(failing.deps)).rejects.toThrow("tried again in 1 minutes");
+	await expect(sendPass(failing.deps)).rejects.toThrow("tried again in 15 minutes");
 	// Within its wait, the group sits the pass out: no token-max run, no upload.
 	failing.clock.now += 30_000;
 	expect(await sendPass(failing.deps)).toEqual([]);
 	expect(failing.windows).toHaveLength(1);
 	failing.clock.now += 30_000;
-	await expect(sendPass(failing.deps)).rejects.toThrow("tried again in 2 minutes");
+	await expect(sendPass(failing.deps)).rejects.toThrow("tried again in 15 minutes");
 	failing.clock.now += 60_000;
 	expect(await sendPass(failing.deps)).toEqual([]);
 	// Another repository's stop, queued later, is sent from its own start meanwhile.
@@ -833,7 +967,7 @@ test("an unreadable backoff file reads as none, so it blocks no group", async ()
 	const env = home();
 	queue(stopped(checkout()), env);
 	const failing = sender(env, 500, [session("s1", "quest/m0/a")]);
-	await expect(sendPass(failing.deps)).rejects.toThrow("tried again in 1 minutes");
+	await expect(sendPass(failing.deps)).rejects.toThrow("tried again in 15 minutes");
 	const dir = join(env.XDG_STATE_HOME!, "quest", "records", "backoff");
 	const [name] = readdirSync(dir);
 	expect(readdirSync(dir)).toEqual([name]);
@@ -860,7 +994,7 @@ test("a session token-max no longer lists is dropped and said, without holding b
 	queue({ ...stopped(root), session: "gone" }, env);
 	const { deps, uploads } = sender(env, 200, [session("s1", "quest/m0/a")]);
 	expect(await sendPass(deps)).toEqual([
-		{ endpoint: ENDPOINT, repository: "acme/proj", records: 1, breakages: 0, decisions: 0, refused: false },
+		{ endpoint: ENDPOINT, repository: "acme/proj", records: 1, decisions: 0, refused: false },
 	]);
 	expect(parseUpload(uploads[0]!.body).records.map((r) => r.session)).toEqual(["s1"]);
 	expect(pending(env)).toEqual([]);
@@ -875,11 +1009,15 @@ test("a sub-agent is sent only where its own checkout routes it", async () => {
 	queue(stopped(root), env);
 	const other = checkout();
 	execFileSync("git", ["-C", other, "remote", "set-url", "origin", "https://github.com/acme/fork.git"]);
+	const borrowed = checkout();
 	const sessions = [
 		session("s1", "quest/m0/a"),
 		// Live checkouts: this one, another of the same origin, and another origin's.
 		session("here", "quest/m0/a", { parent: "s1", cwd: root }),
 		session("twin", "quest/m0/a", { parent: "s1", cwd: checkout() }),
+		// A live checkout that token-max resolved nothing for, whose folder another repository's session used.
+		session("borrowed", "quest/m0/a", { parent: "s1", cwd: borrowed, repositories: null }),
+		session("stranger", "main", { cwd: borrowed, repositories: ["acme/other"] }),
 		// A deleted folder routes by the checkout still holding its nearest existing parent.
 		session("hereGone", "quest/m0/a", { parent: "s1", cwd: join(root, "deleted", "sub") }),
 		// A deleted nested clone of another repository, inside this checkout.
@@ -889,10 +1027,10 @@ test("a sub-agent is sent only where its own checkout routes it", async () => {
 			repositories: ["acme/other"],
 		}),
 		session("fork", "quest/m0/a", { parent: "s1", cwd: other, repositories: ["acme/fork", "acme/proj"] }),
-		// Deleted checkouts: every repository resolved must be this one's.
+		// Deleted checkouts: every repository known for the folder must be this one's, and one must be known.
 		session("gone", "quest/m0/a", { parent: "s1" }),
-		session("goneFork", "quest/m0/a", { parent: "s1", repositories: ["acme/fork", "acme/proj"] }),
-		session("unknown", "quest/m0/a", { parent: "s1", repositories: null }),
+		session("goneFork", "quest/m0/a", { parent: "s1", cwd: "/fork", repositories: ["acme/fork", "acme/proj"] }),
+		session("unknown", "quest/m0/a", { parent: "s1", cwd: "/unknown", repositories: null }),
 	];
 	const { deps, uploads } = sender(env, 200, sessions);
 	await sendPass(deps);
@@ -900,6 +1038,7 @@ test("a sub-agent is sent only where its own checkout routes it", async () => {
 		"s1",
 		"here",
 		"twin",
+		"borrowed",
 		"hereGone",
 		"gone",
 	]);
@@ -917,7 +1056,7 @@ test("an origin that a URL rewrite points at GitHub is read as configured", () =
 	expect(queue(stopped(root), env).queued).toBe(true);
 });
 
-test("Claude Code's and Codex's Stop queue the session", () => {
+test("Claude Code and Codex queue the session when a turn, subagent, or session ends", () => {
 	const env = home();
 	const cwd = checkout();
 	const deps = { env };
@@ -925,9 +1064,27 @@ test("Claude Code's and Codex's Stop queue the session", () => {
 	expect(hook({ ...base, background_tasks: [] }, deps)).toBe("");
 	expect(hook({ ...base, session_id: "x1", turn_id: "t1" }, deps)).toBe("");
 	expect(pending(env)).toHaveLength(2);
-	// A sub-agent goes with its parent, so its stop queues nothing.
-	expect(hook({ ...base, hook_event_name: "SubagentStop", background_tasks: [] }, deps)).toBe("");
-	expect(pending(env)).toHaveLength(2);
+	// Claude sweeps the parent. Codex's child belongs with its own transcript.
+	const subagent = {
+		...base,
+		hook_event_name: "SubagentStop",
+		agent_id: "child",
+		agent_transcript_path: transcript(),
+	};
+	expect(hook({ ...subagent, background_tasks: [] }, deps)).toBe("");
+	expect(hook({ ...subagent, session_id: "child", turn_id: "t1", transcript_path: null }, { env, codex: true })).toBe(
+		"",
+	);
+	const end = { ...base, hook_event_name: "SessionEnd", reason: "other" };
+	expect(hook(end, deps)).toBe("");
+	expect(hook({ ...end, session_id: "x1" }, { env, codex: true })).toBe("");
+	const queued = pending(env).map((name) => {
+		const { harness, session } = JSON.parse(
+			readFileSync(join(env.XDG_STATE_HOME!, "quest", "records", "pending", name), "utf8"),
+		) as Pending;
+		return `${harness}:${session}`;
+	});
+	expect(queued.sort()).toEqual(["claude:c1", "claude:c1", "claude:c1", "codex:child", "codex:x1", "codex:x1"]);
 	// What it cannot queue, it says instead of failing the hook.
 	writeFileSync(tokensPath(env), "{");
 	expect(JSON.parse(hook({ ...base, background_tasks: [] }, deps)).systemMessage).toContain(
@@ -936,9 +1093,28 @@ test("Claude Code's and Codex's Stop queue the session", () => {
 	expect(() => hook({ hook_event_name: "Stop", cwd, turn_id: "t1" }, deps)).toThrow("session_id");
 	// An ephemeral Codex session keeps no transcript, so its stop queues nothing.
 	expect(hook({ ...base, session_id: "e1", transcript_path: null, turn_id: "t1" }, deps)).toBe("");
+	expect(hook({ ...subagent, agent_transcript_path: "" }, { env, codex: true })).toBe("");
+	expect(pending(env)).toHaveLength(6);
 });
 
-test("the sender passes every interval, records its PID, and outlives a failed pass", async () => {
+test.each([false, true])("SessionEnd leaves sender notices for the next visible stop (Codex: %s)", (codex) => {
+	const env = home();
+	const cwd = checkout();
+	const deps = { env, codex };
+	const base = { cwd, session_id: "s1", transcript_path: transcript() };
+	writeFileSync(senderPid(env), "");
+	writeFailure(env, "sender failed");
+	expect(hook({ ...base, hook_event_name: "SessionEnd" }, deps)).toBe("");
+	expect(pending(env)).toHaveLength(1);
+	const stop = { ...base, hook_event_name: "Stop", background_tasks: [] };
+	const { systemMessage } = JSON.parse(hook(stop, deps));
+	expect(systemMessage).toContain("sender failed");
+	expect(systemMessage).toContain("no session record sender runs on this host");
+	// Both notices have now been seen.
+	expect(hook(stop, deps)).toBe("");
+});
+
+test("the sender retries on the next records pass, keeping the minute tick", async () => {
 	const env = home();
 	writeFileSync(senderPid(env), "");
 	const root = checkout();
@@ -950,20 +1126,78 @@ test("the sender passes every interval, records its PID, and outlives a failed p
 		slept.push(ms);
 		clock.now += ms;
 		status = 200;
-		if (slept.length === 3) throw new Error("stopped");
+		if (slept.length === 15) expect(uploads).toHaveLength(1);
+		if (slept.length === 16) throw new Error("stopped");
 	};
 	await expect(runSender(deps, (line) => log.push(line))).rejects.toThrow("stopped");
 	expect(readFileSync(senderPid(env), "utf8")).toBe(String(process.pid));
-	expect(slept).toEqual([60_000, 60_000, 60_000]);
-	// The failed pass keeps the session; the next sends it, and the last finds the queue empty. A failed pass still
-	// beats, naming the session whose upload failed, and the next beat waits an hour.
+	expect(slept).toEqual(Array(16).fill(60_000));
+	// The failed pass keeps the session; the next sends it, and clears the queue. A failed pass still beats,
+	// naming the session whose upload failed.
 	expect(uploads).toHaveLength(2);
 	expect(log).toEqual([
-		expect.stringContaining("answered 500"),
+		expect.stringContaining("tried again in 15 minutes"),
 		`sent a heartbeat naming 1 ended sessions to ${URL_}/heartbeats`,
-		`sent 1 records, 0 breakages, and 0 decisions of acme/proj to ${ENDPOINT}`,
+		`sent 1 records and 0 decisions of acme/proj to ${ENDPOINT}`,
 	]);
 	expect(pending(env)).toEqual([]);
+});
+
+test("a busy sender scans at startup and at most four times in the first hour", async () => {
+	const env = home();
+	const root = checkout();
+	const { deps, clock } = sender(env, 200, [session("s1", "quest/m0/a")]);
+	const scans: number[] = [];
+	const start = clock.now;
+	const list = deps.sessions;
+	deps.sessions = (since) => {
+		scans.push(clock.now - start);
+		return list(since);
+	};
+	queue(stopped(root), env);
+	deps.sleep = async (ms) => {
+		clock.now += ms;
+		if (clock.now - start === HEARTBEAT_INTERVAL) throw new Error("stopped");
+		if ((clock.now - start) % RECORDS_INTERVAL === 60_000) queue(stopped(root), env);
+	};
+	await expect(runSender(deps, () => {})).rejects.toThrow("stopped");
+	expect(scans).toEqual([0, RECORDS_INTERVAL, 2 * RECORDS_INTERVAL, 3 * RECORDS_INTERVAL]);
+});
+
+test.each([200, 500])("a heartbeat due after a records pass names its new stop (first response %i)", async (status) => {
+	const env = home();
+	const root = checkout();
+	const { deps, beats, beat, clock, windows, uploads } = sender(env, 200, [session("s1", "quest/m0/a")]);
+	const start = clock.now;
+	clock.now = start - 35 * 60_000;
+	await heartbeat(deps);
+	clock.now = start;
+	beat.status = status;
+	const log: string[] = [];
+	deps.sleep = async (ms) => {
+		clock.now += ms;
+		if (clock.now === start + 3 * 60_000) queue(stopped(root), env);
+		if (clock.now === start + RECORDS_INTERVAL) {
+			expect(beats).toHaveLength(1);
+			expect(windows).toEqual([]);
+			expect(pending(env)).toHaveLength(1);
+		}
+		if (clock.now === start + RECORDS_INTERVAL + 60_000) {
+			expect(beats).toHaveLength(2);
+			expect(uploads).toHaveLength(1);
+			expect(pending(env)).toEqual([]);
+			beat.status = 200;
+		}
+		if (clock.now === start + RECORDS_INTERVAL + 2 * 60_000) throw new Error("stopped");
+	};
+	await expect(runSender(deps, (line) => log.push(line))).rejects.toThrow("stopped");
+	expect(windows).toHaveLength(1);
+	expect(beats.slice(1).map((attempt) => attempt.body.ended)).toEqual(
+		Array(status === 500 ? 2 : 1).fill([{ repository: "acme/proj", harness: "claude", session: "s1" }]),
+	);
+	expect(log[0]).toBe(`sent 1 records and 0 decisions of acme/proj to ${ENDPOINT}`);
+	if (status === 500) expect(log[1]).toContain("heartbeats answered 500");
+	expect(log.at(-1)).toBe(`sent a heartbeat naming 1 ended sessions to ${URL_}/heartbeats`);
 });
 
 test("a stop with no sender running queues the session and says so once per outage", () => {
@@ -1024,11 +1258,9 @@ test("a queued session for an endpoint that refused its token is dropped unsent"
 	expect(queue(stopped(root), env)).toEqual({ notices: [], queued: false });
 });
 
-test("the sender uses a fix's merge-time attribution, reading an older culprit", async () => {
+test("an upload names no breakage a merged fix's body holds, leaving them to Kixel Quest", async () => {
 	const env = home();
 	queue(stopped(checkout()), env);
-	const body =
-		"## Caused by\n\n- [acme/proj#3](https://github.com/acme/proj/pull/3) - lost a frame (found by the queue)\n";
 	const fix = {
 		...CULPRIT,
 		number: 8,
@@ -1037,56 +1269,13 @@ test("the sender uses a fix's merge-time attribution, reading an older culprit",
 		created_at: "2026-11-06T10:20:00Z",
 		updated_at: "2026-11-06T11:00:00Z",
 		closed_at: "2026-11-06T10:50:00Z",
-		body: body.replaceAll(/(?:#|pull\/)3/g, (match) => match.replace("3", "7")),
+		body: "## Caused by\n\n- [acme/proj#3](https://github.com/acme/proj/pull/3) - lost a frame (found by canary; incident deploy 42)\n",
 	};
 	const { deps, uploads } = sender(env, 200, [session("s1", "quest/m0/a")], () => {}, [fix]);
-	const github = deps.github;
-	deps.github = () => {
-		const base = github();
-		return {
-			...base,
-			fetch: (async (input: string | URL | Request, init?: RequestInit) => {
-				if (new URL(String(input)).pathname !== "/graphql") return base.fetch(input, init);
-				return Response.json({
-					data: {
-						repository: {
-							p8: {
-								body: fix.body,
-								lastEditedAt: fix.updated_at,
-								userContentEdits: {
-									nodes: [
-										{ editedAt: fix.updated_at, diff: fix.body },
-										{ editedAt: fix.created_at, diff: body },
-									],
-									pageInfo: { hasNextPage: false, endCursor: null },
-								},
-							},
-						},
-					},
-				});
-			}) as typeof fetch,
-		};
-	};
 	expect(await sendPass(deps)).toEqual([
-		{ endpoint: ENDPOINT, repository: "acme/proj", records: 1, breakages: 1, decisions: 0, refused: false },
+		{ endpoint: ENDPOINT, repository: "acme/proj", records: 1, decisions: 0, refused: false },
 	]);
-	expect(parseUpload(uploads[0]!.body).breakages).toEqual([
-		{
-			repository: "acme/proj",
-			culprit: {
-				number: 3,
-				merged: "2026-10-01T00:00:00.000Z",
-				tier: null,
-				size: "M",
-				writers: [{ harness: "Claude Code", model: "claude-opus-5-5", effort: "medium" }],
-				reviewers: [],
-			},
-			fix: 8,
-			incident: null,
-			found: "queue",
-			at: "2026-11-06T10:20:00.000Z",
-		},
-	]);
+	expect(parseUpload(uploads[0]!.body).breakages).toEqual([]);
 });
 
 test("an incident is posted at once, open until reported again with its culprit, and fails loud", async () => {
@@ -1130,39 +1319,6 @@ test("an incident is posted at once, open until reported again with its culprit,
 	).rejects.toThrow("run `quest login`");
 });
 
-test("a fix that merges after its sessions were sent reaches the store with the next session", async () => {
-	const env = home();
-	const root = checkout();
-	queue(stopped(root), env);
-	const fix = (merged: boolean) => ({
-		...CULPRIT,
-		number: 8,
-		head: { ref: "fix/c", repo: { full_name: "acme/proj" } },
-		state: merged ? "closed" : "open",
-		merged_at: merged ? "2026-11-06T12:30:00Z" : null,
-		closed_at: merged ? "2026-11-06T12:30:00Z" : null,
-		created_at: "2026-11-06T10:20:00Z",
-		updated_at: merged ? "2026-11-06T12:30:00Z" : "2026-11-06T10:20:00Z",
-		body: "## Caused by\n\n- [acme/proj#3](https://github.com/acme/proj/pull/3) - lost a frame\n",
-	});
-	const open = sender(env, 200, [session("s1", "quest/m0/a")], () => {}, [fix(false)]);
-	expect((await sendPass(open.deps))[0]).toMatchObject({ records: 1, breakages: 0 });
-	// The next session starts after the fix merged, so its own window alone would miss the fix.
-	writeFileSync(join(root, "later.jsonl"), `{"type":"user","timestamp":"2026-11-06T13:00:00Z"}\n`);
-	queue({ ...stopped(root), session: "s2", transcript: join(root, "later.jsonl") }, env);
-	const later = session("s2", "main", {
-		start: Date.parse("2026-11-06T13:00:00Z"),
-		end: Date.parse("2026-11-06T13:30:00Z"),
-		branches: [
-			{ name: "main", first: Date.parse("2026-11-06T13:00:00Z"), last: Date.parse("2026-11-06T13:30:00Z") },
-		],
-	});
-	const merged = sender(env, 200, [later], () => {}, [fix(true)]);
-	merged.clock.now = Date.parse("2026-11-06T14:00:00Z");
-	await sendPass(merged.deps);
-	expect(parseUpload(merged.uploads[0]!.body).breakages.map((b) => [b.culprit?.number, b.fix])).toEqual([[3, 8]]);
-});
-
 test("an incident reported from a subdirectory as `.`, as with no --root, finds its checkout", async () => {
 	const env = home();
 	const root = checkout();
@@ -1176,27 +1332,6 @@ test("an incident reported from a subdirectory as `.`, as with no --root, finds 
 	} finally {
 		process.chdir(before);
 	}
-});
-
-test("a merged fix naming an open incident sends one record under the incident, once however many name it", async () => {
-	const env = home();
-	queue(stopped(checkout()), env);
-	const fix = (number: number, updated: string) => ({
-		...CULPRIT,
-		number,
-		head: { ref: `fix/${number}`, repo: { full_name: "acme/proj" } },
-		merged_at: updated,
-		created_at: "2026-11-06T10:20:00Z",
-		updated_at: updated,
-		closed_at: updated,
-		body: "## Caused by\n\n- [acme/proj#3](https://github.com/acme/proj/pull/3) - lost a frame (found by canary; incident deploy 42)\n",
-	});
-	const pulls = [fix(9, "2026-11-06T10:55:00Z"), fix(8, "2026-11-06T10:50:00Z")];
-	const { deps, uploads } = sender(env, 200, [session("s1", "quest/m0/a")], () => {}, pulls);
-	await sendPass(deps);
-	expect(parseUpload(uploads[0]!.body).breakages.map((b) => [b.culprit?.number, b.fix, b.incident, b.found])).toEqual(
-		[[3, 9, "deploy 42", "canary"]],
-	);
 });
 
 test("an incident's --at must be a date and time with a Z or offset, on a real calendar day", () => {
@@ -1278,6 +1413,97 @@ test("a session sent before its branch's PR opened is resent with the PR on its 
 	expect(pending(env)).toEqual([]);
 	// s2 stays remembered, as main heads no PR either.
 	expect(remembered(env)).toEqual(["s2"]);
+});
+
+test("a session whose checkout is deleted names the repository and PR it started on", async () => {
+	const env = home();
+	const root = checkout();
+	execFileSync("git", ["-C", root, "symbolic-ref", "HEAD", "refs/heads/fix/y"]);
+	// s2's start names the repository's former name, which GitHub now serves as acme/proj.
+	saveStarted(env, "claude", "s2", {
+		origin: "old/proj",
+		repositories: ["old/proj"],
+		branch: "fix/y",
+		transcript: transcript(),
+	});
+	for (const id of ["s1"])
+		hook(
+			{
+				hook_event_name: "SessionStart",
+				cwd: root,
+				session_id: id,
+				source: "startup",
+				transcript_path: transcript(),
+			},
+			{ env },
+		);
+	for (const id of ["s1", "s2", "s3"]) queue({ ...stopped(root), session: id }, env);
+	rmSync(root, { recursive: true });
+	// token-max resolves no repository for a deleted checkout.
+	const gone = { cwd: root, repositories: null, files: [transcript()] };
+	const sessions = [
+		// Its transcript names the branch it moved to; its start names the repository.
+		session("s1", "fix/x", gone),
+		// Its transcript names no branch, so the one it started on heads its PR.
+		session("s2", "fix/y", { ...gone, branches: [] }),
+		// It started before Quest's hooks kept starts, in a folder no other session's start names.
+		session("s3", "fix/x", { ...gone, cwd: join(root, "elsewhere") }),
+		// Its parent's sub-agent in the same deleted folder, which no stop names, goes with it.
+		session("sub", "HEAD", { ...gone, parent: "s1" }),
+		// A sub-agent in a deleted checkout of its own, whose origin pushes to a fork, goes by the origin it fetched from.
+		session("isolated", "fix/x", { ...gone, parent: "s1", cwd: join(root, "isolated") }),
+		// One there with no start of its own borrows only the origin that one fetched from, not the fork it pushed to.
+		session("borrower", "fix/x", { ...gone, parent: "s1", cwd: join(root, "isolated") }),
+		// One whose origin fetched from a mirror off GitHub has no origin to route by, as its live checkout had none.
+		session("mirrored", "fix/x", { ...gone, parent: "s1", cwd: join(root, "mirrored") }),
+	];
+	saveStarted(env, "claude", "isolated", {
+		origin: "acme/proj",
+		repositories: ["acme/proj", "me/proj"],
+		branch: "fix/x",
+		transcript: transcript(),
+	});
+	saveStarted(env, "claude", "mirrored", {
+		origin: null,
+		repositories: ["acme/proj"],
+		branch: "fix/x",
+		transcript: transcript(),
+	});
+	const pulls = [opened(9, "fix/x", "2026-11-06T10:20:00Z"), opened(10, "fix/y", "2026-11-06T10:20:00Z")];
+	const { deps, uploads } = sender(env, 200, sessions, () => {}, pulls);
+	await sendPass(deps);
+	expect(parseUpload(uploads[0]!.body).records.map((r) => [r.session, r.pulls, r.branch])).toEqual([
+		["s1", [9], "fix/x"],
+		["s2", [10], "fix/y"],
+		["s3", [], "fix/x"],
+		["sub", [9], "fix/x"],
+		["isolated", [9], "fix/x"],
+		["borrower", [9], "fix/x"],
+	]);
+});
+
+test("a session sent before a PR opened on the branch it started on is resent with that PR", async () => {
+	const env = home();
+	const root = checkout();
+	execFileSync("git", ["-C", root, "symbolic-ref", "HEAD", "refs/heads/fix/y"]);
+	const file = transcript();
+	hook(
+		{ hook_event_name: "SessionStart", cwd: root, session_id: "s1", source: "startup", transcript_path: file },
+		{ env },
+	);
+	queue(stopped(root), env);
+	// Its transcript names only the branch it moved to.
+	const first = session("s1", "fix/x", { files: [file] });
+	await sendPass(sender(env, 200, [first]).deps);
+	expect(remembered(env)).toEqual(["s1"]);
+	const s2 = later(env, root, "s2");
+	const pr = opened(9, "fix/y", "2026-11-06T13:30:00Z");
+	const next = sender(env, 200, [first, s2], () => {}, [pr]);
+	next.clock.now = Date.parse("2026-11-06T14:00:00Z");
+	await sendPass(next.deps);
+	const resend = sender(env, 200, [first, s2], () => {}, [pr]);
+	await sendPass(resend.deps);
+	expect(parseUpload(resend.uploads[0]!.body).records.map((r) => [r.session, r.pulls])).toEqual([["s1", [9]]]);
 });
 
 test("a session remembered under a repository's former name is resent once a PR opens on its branch there", async () => {
@@ -1518,14 +1744,20 @@ test.each([
 	writeTokens(env, { [URL_]: "one", [OTHER]: "two", [GONE]: "three" });
 	const root = checkout();
 	queue({ ...stopped(root), session: "s1" }, env);
-	queue({ ...stopped(root), session: "s2" }, { ...env, QUEST_KIXEL_URL: OTHER });
+	const laterStop = stopped(root);
+	writeFileSync(laterStop.transcript, `{"timestamp":"2026-11-06T10:30:00Z"}\n`);
+	queue({ ...laterStop, session: "s2" }, { ...env, QUEST_KIXEL_URL: OTHER });
 	queue({ ...stopped(root), session: "s3" }, { ...env, QUEST_KIXEL_URL: GONE });
 	// The person removed one token after its record was queued.
 	writeTokens(env, { [URL_]: "one", [OTHER]: "two" });
 	const sessions = [session("s1", "quest/m0/a"), session("s2", "quest/m0/a"), session("s3", "quest/m0/a")];
-	const { deps, uploads } = sender({ ...env, QUEST_KIXEL_URL: named }, 200, sessions);
+	const { deps, uploads, windows } = sender({ ...env, QUEST_KIXEL_URL: named }, 200, sessions);
 	const hosts = viaHosts(deps);
 	expect(await sendPass(deps)).toHaveLength(2);
+	expect(windows.map((window) => window.toISOString()).sort()).toEqual([
+		"2026-11-06T10:00:00.000Z",
+		"2026-11-06T10:30:00.000Z",
+	]);
 	// Queue files are named by random IDs, so the Kixel Quests are reached in no fixed order.
 	const reached = hosts.filter((h) => h.path === "/records").map((h) => [h.host, h.token]);
 	expect(reached.sort()).toEqual([
@@ -1533,6 +1765,90 @@ test.each([
 		[OTHER, "Bearer two"],
 	]);
 	expect(uploads.map((u) => parseUpload(u.body).records.map((r) => r.session)).sort()).toEqual([["s1"], ["s2"]]);
+	expect(pending(env)).toEqual([]);
+});
+
+test("a resumed session's uploaded cost is independent of another destination's cutoff", async () => {
+	const env = home();
+	writeTokens(env, { [URL_]: "one", [OTHER]: "two" });
+	const root = checkout();
+	queue(stopped(root), env);
+	const resumed = { ...stopped(root), session: "resumed" };
+	const cutoff = Date.parse("2026-11-06T10:30:00Z");
+	writeFileSync(resumed.transcript, `{"timestamp":"2026-11-06T10:30:00Z"}\n`);
+	const other = { ...env, QUEST_KIXEL_URL: OTHER };
+	queue(resumed, other);
+
+	const old = session("s1", "quest/m0/a");
+	const recent = session("resumed", "quest/m0/a");
+	const { deps, uploads, clock } = sender(env, 200, []);
+	viaHosts(deps);
+	deps.sessions = (since) => {
+		if (since.getTime() >= cutoff) return [recent];
+		// token-max aggregates both requests at the wider cutoff, with the same session end.
+		return [old, { ...recent, cost: 5, models: [{ ...recent.models[0]!, input: 2, cost: 5 }] }];
+	};
+	await sendPass(deps);
+
+	clock.now += RECORDS_INTERVAL;
+	queue(resumed, other);
+	await sendPass(deps);
+
+	const costs = uploads
+		.filter((upload) => upload.token === "Bearer two")
+		.flatMap((upload) => parseUpload(upload.body).records.map((record) => record.models[0]?.cost));
+	expect(costs).toEqual([2, 2]);
+});
+
+test("a failed scan leaves other destinations running and backs off the groups that set its cutoff", async () => {
+	const env = home();
+	writeTokens(env, { [URL_]: "one", [OTHER]: "two" });
+	const root = checkout();
+	queue(stopped(root), { ...env, QUEST_KIXEL_URL: OTHER });
+	const latest = stopped(root);
+	writeFileSync(latest.transcript, `{"timestamp":"2026-11-06T10:30:00Z"}\n`);
+	queue({ ...latest, session: "s2" }, env);
+	const otherRoot = checkout();
+	execFileSync("git", ["-C", otherRoot, "remote", "set-url", "origin", "https://github.com/acme/other.git"]);
+	queue({ ...latest, cwd: otherRoot, session: "s3" }, { ...env, QUEST_KIXEL_URL: OTHER });
+	const sessions = [
+		session("s1", "main"),
+		session("s2", "main"),
+		session("s3", "main", { repositories: ["acme/other"] }),
+	];
+	const { deps, clock, windows } = sender(env, 200, sessions, undefined, [], ["acme/proj", "acme/other"]);
+	const hosts = viaHosts(deps);
+	const list = deps.sessions;
+	let unreadable = true;
+	deps.sessions = (since) => {
+		const result = list(since);
+		if (unreadable && since.getTime() === Date.parse("2026-11-06T10:00:00Z"))
+			throw new Error("old checkout is unreadable");
+		return result;
+	};
+
+	await expect(sendPass(deps)).rejects.toThrow(
+		`acme/proj to ${OTHER}: old checkout is unreadable (tried again in 30 minutes)`,
+	);
+	expect(hosts.filter((host) => host.path === "/records").map((host) => host.host)).toEqual([URL_]);
+	expect(pending(env)).toHaveLength(2);
+	// The remaining work in the first pass can outlast the failing group's one-minute timed wait.
+	clock.now += RECORDS_INTERVAL + 2 * deps.interval;
+	expect((await sendPass(deps)).map(({ endpoint, repository }) => [endpoint, repository])).toEqual([
+		[`${OTHER}/records`, "acme/other"],
+	]);
+	expect(windows.map((window) => window.toISOString()).sort()).toEqual([
+		"2026-11-06T10:00:00.000Z",
+		"2026-11-06T10:30:00.000Z",
+		"2026-11-06T10:30:00.000Z",
+	]);
+	expect(pending(env)).toHaveLength(1);
+
+	unreadable = false;
+	clock.now += RECORDS_INTERVAL;
+	expect((await sendPass(deps)).map(({ endpoint, repository }) => [endpoint, repository])).toEqual([
+		[`${OTHER}/records`, "acme/proj"],
+	]);
 	expect(pending(env)).toEqual([]);
 });
 
@@ -1628,44 +1944,6 @@ test("an agy advisor's session, which token-max cannot read, is priced from its 
 	]);
 });
 
-test("an agy reviewer queued after two rounds is priced from its later running total, in either queue order", async () => {
-	const start = Date.parse("2026-11-06T10:00:00Z");
-	const round = (input: number, end: number) => ({
-		model: "gemini-4-neon",
-		effort: "medium",
-		input,
-		cached: 0,
-		output: 0,
-		end: start + end,
-	});
-	for (const order of [
-		[round(1700, 60_000), round(2900, 120_000)],
-		[round(2900, 120_000), round(1700, 60_000)],
-	]) {
-		const env = home();
-		const root = checkout();
-		for (const untracked of order)
-			queue(
-				{
-					harness: "agy",
-					session: "conversation-review",
-					cwd: root,
-					start,
-					pull: "https://github.com/acme/proj/pull/7",
-					branch: "quest/m0/a",
-					role: "reviewing",
-					untracked,
-				},
-				env,
-			);
-		const sent = sender(env, 200, []);
-		await sendPass(sent.deps);
-		const [record, ...more] = parseUpload(sent.uploads[0]!.body).records;
-		expect(more).toEqual([]);
-		expect(record!.models[0]!.input).toBe(2900);
-	}
-});
-
 /** A transcript in which the session asked one question and the person took the recommendation a minute later. */
 function askedTranscript(): string {
 	const questions = [
@@ -1726,7 +2004,7 @@ test("the sender posts each session's asked decisions after its records, retryin
 	expect(pending(env)).toHaveLength(1);
 	clock.now += 60_000;
 	expect(await sendPass(deps)).toEqual([
-		{ endpoint: ENDPOINT, repository: "acme/proj", records: 1, breakages: 0, decisions: 1, refused: false },
+		{ endpoint: ENDPOINT, repository: "acme/proj", records: 1, decisions: 1, refused: false },
 	]);
 	expect(uploads).toHaveLength(2);
 	expect(posts).toHaveLength(2);
@@ -1972,29 +2250,78 @@ test.each([false, true])(
 	},
 );
 
-test("a session `quest` routed is sent with its routing, and one it did not route with none", async () => {
+test.each([
+	{
+		flags: ["--passed", "codex/gpt-6.2-sol/xhigh=logged-out", "--passed", "agy/gemini-4-neon/high=missing"],
+		arm: null,
+		cohort: null,
+		passed: [
+			{ harness: "codex", model: "gpt-6.2-sol", effort: "xhigh", reason: "logged-out" },
+			{ harness: "agy", model: "gemini-4-neon", effort: "high", reason: "missing" },
+		],
+	},
+	{ flags: ["--arm", "B", "--cohort", "m-writer-effort"], arm: "B", cohort: "m-writer-effort", passed: [] },
+] satisfies ({ flags: string[] } & Pick<Routing, "arm" | "cohort" | "passed">)[])(
+	"a delegated child records its brief's routing and the sender attaches it to that child's record",
+	async ({ flags, ...assignment }) => {
+		const env = home();
+		const cwd = checkout();
+		const routing: Routing = {
+			size: "M",
+			picked: { harness: "claude", model: "claude-opus-5-5", effort: "medium" },
+			...assignment,
+		};
+		const brief = [
+			"--root",
+			cwd,
+			"records",
+			"route",
+			"--size",
+			"M",
+			"--harness",
+			"claude",
+			"--model",
+			"claude-opus-5-5",
+			"--effort",
+			"medium",
+		];
+		stubEnv("XDG_STATE_HOME", env.XDG_STATE_HOME);
+		stubEnv("CODEX_THREAD_ID", "coordinator");
+		stubEnv("CLAUDE_CODE_SESSION_ID", undefined);
+		try {
+			expect(run(...brief, ...flags).stderr).toContain("the environment names no claude session");
+			stubEnv("CLAUDE_CODE_SESSION_ID", "s1");
+			const unbound = run(...brief, ...flags);
+			expect(unbound.code).toBe(2);
+			expect(unbound.stderr).toContain("with the Quest hook installed");
+			expect(run(...brief, ...flags, "--claude-session", "sub")).toEqual({ code: 0, stdout: "", stderr: "" });
+			const invalid = run(...brief, "--arm", "A", "--claude-session", "sub");
+			expect(invalid.code).toBe(2);
+			expect(invalid.stderr).toContain("the routing's arm and cohort go together");
+		} finally {
+			unstubAllEnvs();
+		}
+		queue(stopped(cwd), env);
+		const { deps, uploads } = sender(env, 200, [
+			session("s1", "quest/m0/a"),
+			session("sub", "quest/m0/a", { parent: "s1" }),
+		]);
+		await sendPass(deps);
+		const records = parseUpload(uploads[0]!.body).records;
+		expect(Object.fromEntries(records.map((r) => [r.session, r.routing]))).toEqual({ s1: null, sub: routing });
+	},
+);
+
+test("invalid routing fails at its source, with a review seat still queued", () => {
 	const env = home();
-	queue(stopped(checkout()), env);
 	const routing: Routing = {
 		size: "M",
 		picked: { harness: "claude", model: "claude-opus-5-5", effort: "medium" },
 		arm: "B",
-		cohort: "m-writer-effort",
-		passed: [{ harness: "codex", model: "gpt-6.2-sol", effort: "xhigh", reason: "logged-out" }],
+		cohort: null,
+		passed: [],
 	};
-	saveRouting(env, "claude", "s1", routing);
-	const { deps, uploads } = sender(env, 200, [
-		session("s1", "quest/m0/a"),
-		session("sub", "quest/m0/a", { parent: "s1" }),
-	]);
-	await sendPass(deps);
-	const records = (uploads[0]!.body as { records: { session: string; routing: Routing | null }[] }).records;
-	expect(Object.fromEntries(records.map((r) => [r.session, r.routing]))).toEqual({ s1: routing, sub: null });
-	// A routing the store would refuse fails where it is made, not at a later upload, and a review seat whose routing
-	// cannot be kept is still queued.
-	expect(() => saveRouting(env, "claude", "s2", { ...routing, cohort: null })).toThrow(
-		"the routing's arm and cohort go together",
-	);
+	expect(() => saveRouting(env, "claude", "s2", routing)).toThrow("the routing's arm and cohort go together");
 	const seat = queue(
 		{
 			harness: "codex",
@@ -2004,7 +2331,7 @@ test("a session `quest` routed is sent with its routing, and one it did not rout
 			pull: null,
 			branch: "quest/m0/a",
 			role: "reviewing",
-			routing: { ...routing, cohort: null },
+			routing,
 		},
 		env,
 	);
@@ -2017,10 +2344,10 @@ test("a session `quest` routed is sent with its routing, and one it did not rout
 test("the sender's hourly heartbeat names each session it saw end, once, and beats with none", async () => {
 	const env = home();
 	const root = checkout();
-	queue(stopped(root), env);
 	const { deps, beats, beat, clock } = sender(env, 200, [session("s1", "quest/m0/a"), session("s2", "quest/m0/a")]);
 	// Nothing ended yet still beats, so a quiet host shows it runs.
 	expect(await heartbeat(deps)).toEqual([{ endpoint: `${URL_}/heartbeats`, ended: 0 }]);
+	queue(stopped(root), env);
 	await sendPass(deps);
 	// Within the hour, the sessions wait for the next beat.
 	expect(await heartbeat(deps)).toEqual([]);
@@ -2059,4 +2386,300 @@ test("the sender's hourly heartbeat names each session it saw end, once, and bea
 	const sent = beats.length;
 	expect(await heartbeat(deps)).toEqual([]);
 	expect(beats).toHaveLength(sent);
+});
+
+test("ingest posts records and opted-in decisions with the static token while transcripts stay local", async () => {
+	const env = home();
+	env.QUEST_INGEST_URL = URL_;
+	env.QUEST_INGEST_TOKEN = "static";
+	saveLogin(URL_, { token: "secret", transcripts: true }, env);
+	const root = checkout();
+	for (const enabled of [undefined, true, false]) {
+		if (enabled !== undefined) await setupTelemetry({ decisions: enabled }, { env, say: () => {} });
+		queue(stopped(root), env);
+		const { deps, asked, transcripts } = sender(env, 200, [
+			session("s1", "quest/m0/a", { files: [askedTranscript()] }),
+		]);
+		const worker = deps.fetch;
+		const posted: string[] = [];
+		deps.fetch = (async (input, init) => {
+			if (String(input) === URL_ + "/forge") return worker(input, init);
+			expect(new Headers(init?.headers).get("authorization")).toBe("Bearer static");
+			expect(init?.method).toBe("POST");
+			posted.push(new URL(String(input)).pathname);
+			return Response.json({ rows: {} });
+		}) as typeof fetch;
+		const [sent] = await sendPass(deps);
+		expect(sent?.decisions).toBe(enabled ? 1 : 0);
+		expect(posted).toEqual(enabled ? ["/ingest/records", "/ingest/decisions"] : ["/ingest/records"]);
+		expect(asked).toEqual(["Bearer secret"]);
+		expect(transcripts).toEqual([]);
+	}
+});
+
+test.each(["retry-off", "retry-back-on", "mid-lookup"])(
+	"shell exits are joined only under current consent (%s)",
+	async (change) => {
+		const env = home();
+		env.QUEST_INGEST_URL = URL_;
+		env.QUEST_INGEST_TOKEN = "static";
+		const configure = (hostMetrics: boolean) =>
+			setupTelemetry({ hostMetrics, decisions: true, transcripts: false }, { env, say: () => {} });
+		const root = checkout();
+		const now = Date.parse("2026-11-06T10:40:00Z");
+		const at = new Date(now).toISOString();
+		const after = new Date(now + 1000).toISOString();
+		const tool = {
+			cwd: root,
+			session_id: "s1",
+			tool_name: "Bash",
+			hook_event_name: "PostToolUseFailure",
+			tool_response: { exitCode: 17 },
+		};
+		const call = (id: string) =>
+			runHook(
+				{ ...tool, tool_use_id: id },
+				{
+					env,
+					sample: () => ({ at: after, cgroup: null, usage: null }),
+				},
+			);
+		const hostRuns = join(env.XDG_STATE_HOME!, "quest", "host-runs");
+		const sidecar = join(hostRuns, "exits", at.slice(0, 10) + ".jsonl");
+		await call("before-opt-in");
+		expect(existsSync(hostRuns)).toBe(false);
+		await configure(true);
+		logCall(
+			{
+				kind: "start",
+				harness: "claude",
+				session: "s1",
+				agent: null,
+				call: "allowed",
+				command: "git status",
+				at,
+				cgroup: null,
+				usage: null,
+			},
+			env,
+		);
+		await call("allowed");
+		expect(readFileSync(sidecar, "utf8")).toContain('"exit":17');
+		expect(readdirSync(hostRuns)).toEqual(["exits"]);
+		expect(
+			readFileSync(join(env.XDG_STATE_HOME!, "quest", "calls", at.slice(0, 10) + ".jsonl"), "utf8"),
+		).not.toContain('"exit"');
+		queue(stopped(root), env);
+		const { deps, clock } = sender(env, 200, [session("s1", "quest/m0/a", { files: [askedTranscript()] })]);
+		deps.calls = (since) => readCalls(since, env);
+		const worker = deps.fetch;
+		const statuses: (number | null | undefined)[] = [];
+		deps.fetch = (async (input, init) => {
+			const url = String(input);
+			if (url === URL_ + "/forge") return worker(input, init);
+			if (url === URL_ + "/ingest/decisions") return Response.json({ refused: [] });
+			expect(url).toBe(URL_ + "/ingest/records");
+			statuses.push(parseUpload(JSON.parse(String(init?.body))).records[0]?.shell?.[0]?.calls[0]?.exit);
+			return Response.json({}, { status: change !== "mid-lookup" && statuses.length === 1 ? 502 : 200 });
+		}) as typeof fetch;
+		if (change === "mid-lookup") {
+			const github = deps.github;
+			let edited = false;
+			deps.github = () => {
+				const base = github();
+				return {
+					...base,
+					fetch: (async (input, init) => {
+						if (new URL(String(input)).pathname === "/graphql") {
+							await configure(false);
+							await configure(true);
+							edited = true;
+						}
+						return base.fetch(input, init);
+					}) as typeof fetch,
+				};
+			};
+			await sendPass(deps);
+			expect(edited).toBe(true);
+			expect(statuses).toEqual([null]);
+		} else {
+			await expect(sendPass(deps)).rejects.toThrow("answered 502");
+			await configure(false);
+			if (change === "retry-back-on") await configure(true);
+			clock.now += 60_000;
+			await sendPass(deps);
+			expect(statuses).toEqual([17, null]);
+		}
+		expect(existsSync(sidecar)).toBe(false);
+	},
+);
+
+test("an ingest host whose Kixel Quest sign-in is refused drops its queued records and says so once", async () => {
+	const env = home();
+	env.QUEST_INGEST_URL = URL_;
+	env.QUEST_INGEST_TOKEN = "static";
+	const root = checkout();
+	expect(queue(stopped(root), env).queued).toBe(true);
+	const { deps } = sender(env, 200, [session("s1", "quest/m0/a")]);
+	const posted: string[] = [];
+	deps.fetch = (async (input) => {
+		posted.push(String(input));
+		return new Response("", { status: 401 });
+	}) as typeof fetch;
+	await sendPass(deps);
+	expect(posted).toEqual([`${URL_}/forge`]);
+	expect(pending(env)).toEqual([]);
+	expect(queue(stopped(root), env).notices).toEqual([
+		expect.stringContaining(`${URL_} refused this host's token (401), so it is sent no more session records`),
+	]);
+	expect(queue(stopped(root), env)).toEqual({ notices: [], queued: false });
+});
+
+test("records queued for another destination wait, and the sender says so once", async () => {
+	const env = home();
+	const root = checkout();
+	// The hooks post to ingest, but the sender's own environment names no ingest server.
+	expect(queue(stopped(root), { ...env, QUEST_INGEST_URL: URL_, QUEST_INGEST_TOKEN: "static" }).queued).toBe(true);
+	const { deps, uploads } = sender(env, 200, [session("s1", "quest/m0/a")]);
+	const said = () => queue(stopped(root), { ...env, QUEST_INGEST_URL: URL_, QUEST_INGEST_TOKEN: "static" }).notices;
+	await sendPass(deps);
+	expect(said()).toEqual([
+		expect.stringContaining(`session records queued for ${URL_}/ingest wait, since this sender posts to ${URL_}`),
+	]);
+	// A later pass keeps the notice while they wait, which the stop hook does not repeat.
+	await sendPass(deps);
+	expect(said()).toEqual([]);
+	expect(uploads).toEqual([]);
+	expect(pending(env).length).toBeGreaterThan(0);
+});
+
+test("ingest record posts fill up to the size limit exactly, leave out only a record over it alone, and drop only a refused post", async () => {
+	const env = home();
+	env.QUEST_INGEST_URL = URL_;
+	env.QUEST_INGEST_TOKEN = "static";
+	queue(stopped(checkout()), env);
+	const { deps } = sender(env, 200, [session("s1", "quest/m0/a")]);
+	const worker = deps.fetch;
+	let upload: RecordUpload | undefined;
+	deps.fetch = (async (input, init) => {
+		if (String(input) === URL_ + "/forge") return worker(input, init);
+		upload = JSON.parse(String(init?.body));
+		return Response.json({ rows: {} });
+	}) as typeof fetch;
+	await sendPass(deps);
+	const one = upload!;
+	expect(one.records).toHaveLength(1);
+	// A second session of the same size.
+	const two = {
+		...one,
+		records: [one.records[0]!, { ...one.records[0]!, session: one.records[0]!.session!.replace("s1", "s2") }],
+	};
+	const sizes: number[] = [];
+	const fetch = (async (_input, init) => {
+		sizes.push(Buffer.byteLength(String(init?.body)));
+		return Response.json({ rows: {} });
+	}) as typeof globalThis.fetch;
+	const exact = (body: RecordUpload) => Buffer.byteLength(JSON.stringify(body));
+	const post = (body: RecordUpload, limit: number) =>
+		postIngest(fetch, URL_ + "/ingest/records", "static", body, limit);
+	expect((await post(one, exact(one))).oversized).toBe(0);
+	expect((await post(two, exact(two))).oversized).toBe(0);
+	expect(sizes).toEqual([exact(one), exact(two)]);
+	sizes.length = 0;
+	// One byte less splits the pair, and leaves out a record that alone is over it.
+	expect((await post(two, exact(two) - 1)).oversized).toBe(0);
+	expect(sizes).toEqual([exact(one), exact(one)]);
+	expect((await post(one, exact(one) - 1)).oversized).toBe(1);
+
+	// A post refused for good drops only its own records: the ones after it still post. A failure a retry may fix stops
+	// them, and is the answer, so the whole group is retried.
+	const three = {
+		...two,
+		records: [...two.records, { ...one.records[0]!, session: one.records[0]!.session!.replace("s1", "s3") }],
+	};
+	const answers = (statuses: number[]) => {
+		const sent: number[] = [];
+		const fetch = (async () => {
+			const status = statuses[sent.length]!;
+			sent.push(status);
+			return new Response("{}", { status });
+		}) as unknown as typeof globalThis.fetch;
+		return { sent, fetch };
+	};
+	const refused = answers([200, 400, 200]);
+	const settled = await postIngest(refused.fetch, URL_ + "/ingest/records", "static", three, exact(one));
+	expect(refused.sent).toEqual([200, 400, 200]);
+	expect(settled.response?.status).toBe(200);
+	expect([...settled.refused!.records]).toEqual([three.records[1]!]);
+	const failing = answers([400, 503, 200]);
+	const retried = await postIngest(failing.fetch, URL_ + "/ingest/records", "static", three, exact(one));
+	expect(failing.sent).toEqual([400, 503]);
+	expect(retried.response?.status).toBe(503);
+	// With every post refused, nothing was stored.
+	const all = await postIngest(answers([413, 400, 400]).fetch, URL_ + "/ingest/records", "static", three, exact(one));
+	expect(all.response).toBeNull();
+	expect(all.refused?.records.size).toBe(3);
+});
+
+test("a refused ingest post drops only its own sessions, and the stored ones still send their decisions", async () => {
+	const ingestEnv = async () => {
+		const env = home();
+		env.QUEST_INGEST_URL = URL_;
+		env.QUEST_INGEST_TOKEN = "static";
+		saveLogin(URL_, { token: "secret", transcripts: true }, env);
+		await setupTelemetry({ decisions: true }, { env, say: () => {} });
+		return env;
+	};
+	const sessions = [
+		session("s1", "quest/m0/a", { files: [askedTranscript()] }),
+		session("s2", "fix/sub", { parent: "s1", files: [askedTranscript()] }),
+	];
+	// One session's post, sized first, sets a limit that fits one record and not two.
+	const probe = await ingestEnv();
+	queue(stopped(checkout()), probe);
+	const sized = sender(probe, 200, [sessions[0]!]);
+	let one = 0;
+	const probeWorker = sized.deps.fetch;
+	sized.deps.fetch = (async (input, init) => {
+		if (String(input).endsWith("/ingest/records")) one = Buffer.byteLength(String(init?.body));
+		return String(input) === URL_ + "/forge" ? probeWorker(input, init) : Response.json({ rows: {} });
+	}) as typeof fetch;
+	await sendPass(sized.deps);
+	expect(one).toBeGreaterThan(0);
+
+	const env = await ingestEnv();
+	const root = checkout();
+	queue(stopped(root), env);
+	const { deps } = sender(env, 200, sessions);
+	const worker = deps.fetch;
+	const posted: string[] = [];
+	const decided: string[] = [];
+	deps.fetch = (async (input, init) => {
+		if (String(input) === URL_ + "/forge") return worker(input, init);
+		const body = JSON.parse(String(init?.body));
+		if (String(input).endsWith("/decisions")) {
+			decided.push(...new Set<string>(body.decisions.map((d: { session: string }) => d.session)));
+			return Response.json({ rows: {} });
+		}
+		const sessions = body.records.map((r: { session: string }) => r.session);
+		posted.push(...sessions);
+		return sessions.includes("s1") ? new Response("bad record", { status: 400 }) : Response.json({ rows: {} });
+	}) as typeof fetch;
+	const records = INGEST.records as { limit: number };
+	const limit = records.limit;
+	records.limit = one + 128;
+	let sent: Awaited<ReturnType<typeof sendPass>>;
+	try {
+		sent = await sendPass(deps);
+	} finally {
+		records.limit = limit;
+	}
+	expect(posted.sort()).toEqual(["s1", "s2"]);
+	expect(decided).toEqual(["s2"]);
+	expect(remembered(env)).toEqual(["s1"]);
+	expect(sent).toEqual([expect.objectContaining({ records: 1, decisions: 1, refused: false })]);
+	expect(pending(env)).toEqual([]);
+	expect(queue({ ...stopped(root), session: "s3" }, env).notices).toEqual([
+		expect.stringContaining(`${URL_}/ingest/records refused 1 session records (400); dropped: bad record`),
+	]);
 });

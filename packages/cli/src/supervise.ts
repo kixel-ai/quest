@@ -8,6 +8,7 @@ import { constants, hostname } from "node:os";
 // Cgroup paths are POSIX paths, also in the tests that parse them on Windows.
 import { join } from "node:path/posix";
 import type { Readable, Writable } from "node:stream";
+import type { CommandMetrics } from "@kixel-ai/quest-core/core";
 import { type Cancellation, cancelled, follow, forwards, interrupts, received, requested } from "./interrupt";
 
 /** A process, identified so that a reused PID never looks like its predecessor. */
@@ -75,6 +76,8 @@ export interface RunOptions {
 	slice?: string;
 	/** Reads the CPU microseconds a measured run's cgroup used; `cgroupUsage` when omitted. */
 	usage?(group: string): number | null;
+	/** Sample additional opted-in resources before the cgroup is released. */
+	resources?(group: string): void;
 }
 
 export interface Scopes {
@@ -123,7 +126,7 @@ const handshake = (hold: boolean) =>
  * the command exits, sometimes before the supervisor sees the exit. A process that reads descriptor 5 until the
  * supervisor closes it, or dies, stays in the cgroup; double-forked, it is no child the command could wait for.
  */
-const HOLD = "( (read -r _ <&5) 3>&- 4<&- </dev/null >/dev/null 2>&1 & ); ";
+const HOLD = "( (trap '' HUP INT TERM; read -r _ <&5) 3>&- 4<&- </dev/null >/dev/null 2>&1 & ); ";
 
 function populated(group: string): boolean {
 	try {
@@ -381,6 +384,64 @@ export function cgroupUsage(group: string): number | null {
 	return Number(usage);
 }
 
+/** Read the resource counters a Linux gate's own cgroup exposes while its holder is alive. */
+export function cgroupMetrics(group: string): Partial<CommandMetrics> {
+	const read = (file: string): string | undefined => {
+		try {
+			return readFileSync(join(group, file), "utf8").trim();
+		} catch (error) {
+			if (["ENOENT", "ENODEV", "EOPNOTSUPP"].includes((error as NodeJS.ErrnoException).code ?? ""))
+				return undefined;
+			throw error;
+		}
+	};
+	const number = (value: string | undefined): number | null => {
+		if (value === undefined || !/^\d+$/.test(value)) return null;
+		const n = Number(value);
+		return Number.isSafeInteger(n) ? n : null;
+	};
+	const ms = (us: number | null) => (us === null ? null : us / 1000);
+	const fields = (text: string | undefined) =>
+		new Map(
+			text?.split("\n").map((line) => {
+				const [key, value] = line.split(/\s+/);
+				return [key!, number(value)] as const;
+			}),
+		);
+	const cpu = fields(read("cpu.stat"));
+	const memory = fields(read("memory.events"));
+	const io = read("io.stat");
+	const sum = (key: string) => {
+		if (io === undefined) return null;
+		let total = 0;
+		for (const line of io.split("\n")) {
+			const value = number(new RegExp(`(?:^| )${key}=(\\d+)(?: |$)`).exec(line)?.[1]);
+			total += value ?? 0;
+		}
+		return Number.isSafeInteger(total) ? total : null;
+	};
+	// “some” measures time with at least one stalled task, including intervals counted by “full”.
+	const pressure = (resource: string) =>
+		ms(number(/^some .*\btotal=(\d+)$/m.exec(read(`${resource}.pressure`) ?? "")?.[1]));
+	return {
+		cpuMs: ms(cpu.get("usage_usec") ?? null),
+		cpuUserMs: ms(cpu.get("user_usec") ?? null),
+		cpuSystemMs: ms(cpu.get("system_usec") ?? null),
+		cpuThrottledMs: ms(cpu.get("throttled_usec") ?? null),
+		peakMemBytes: number(read("memory.peak")),
+		peakSwapBytes: number(read("memory.swap.peak")),
+		oomKills: memory.get("oom_kill") ?? null,
+		memHighEvents: memory.get("high") ?? null,
+		ioReadBytes: sum("rbytes"),
+		ioWriteBytes: sum("wbytes"),
+		ioReadOps: sum("rios"),
+		ioWriteOps: sum("wios"),
+		psiCpuMs: pressure("cpu"),
+		psiMemMs: pressure("memory"),
+		psiIoMs: pressure("io"),
+	};
+}
+
 /** How `contain` names, signals, and shares its run's cgroup. */
 interface Containment {
 	/** The run's scope or cgroup. */
@@ -534,6 +595,13 @@ function contain(
 			} catch (error) {
 				// The reading only informs the record, so it never changes how the run ends.
 				process.stderr.write(`quest: cannot read the CPU ${describe.name} used: ${error}\n`);
+			}
+			if (describe.measure && admitted && group && options.resources) {
+				try {
+					options.resources(group);
+				} catch (error) {
+					process.stderr.write(`quest: cannot read resources from ${describe.name}: ${error}\n`);
+				}
 			}
 			hold?.destroy();
 			try {

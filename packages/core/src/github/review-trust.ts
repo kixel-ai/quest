@@ -27,12 +27,10 @@ export const REVIEW_CONTEXT = "quest review";
 export type Outcome = "passed" | "passed with no local reviewer" | "findings accepted" | "findings open";
 
 /**
- * The status description `quest review` sets: the head's risk, class, and the base's risk file they were set against,
- * and its outcome.
+ * The status description `quest review` sets: the head's risk, the base's risk file it was set against, and its outcome.
  */
-export function attestation(risk: Pick<RecordedRisk, "tier" | "class" | "riskFile">, outcome: Outcome): string {
-	const kind = risk.class === null ? "" : `, class ${risk.class}`;
-	return `Risk ${risk.tier}${kind}, risk file ${risk.riskFile}: ${outcome}`;
+export function attestation(risk: Pick<RecordedRisk, "tier" | "riskFile">, outcome: Outcome): string {
+	return `Risk ${risk.tier}, risk file ${risk.riskFile}: ${outcome}`;
 }
 
 /**
@@ -44,7 +42,8 @@ export function reviewTarget(repository: Repository, from: string, sha: string):
 }
 
 const ATTESTED =
-	/^Risk (low|medium|high)(?:, class ([a-z0-9-]+))?(?:, risk file ([0-9a-f]{12}|none))?: (passed|passed with no local reviewer|findings accepted|findings open)$/;
+	// A `quest` before the `## Low` list names the class its classifier found, which counts for nothing now.
+	/^Risk (low|medium|high)(?:, class [a-z0-9-]+)?(?:, risk file ([0-9a-f]{12}|none))?: (?:(passed(?: with no local reviewer)?|findings accepted)(, unrecorded)?|findings open)$/;
 
 /** Repository permissions that can push. */
 const WRITE = ["admin", "maintain", "write"];
@@ -58,7 +57,7 @@ const TIERS_QUERY = `query ReviewTiers($owner: String!, $repo: String!, $number:
 		commits(last: 100, before: $before) {
 			pageInfo { hasPreviousPage startCursor }
 			nodes { commit { oid status { context(name: "${REVIEW_CONTEXT}") {
-				state description targetUrl createdAt creator { __typename login }
+				id state description targetUrl createdAt creator { __typename login }
 			} } } }
 		}
 	} }
@@ -88,13 +87,46 @@ export async function unreviewedHigh(
 	const head = sha.toLowerCase();
 	const risk = await baseRisk(github, pr);
 	const statuses = await reviewStatuses(github, pr);
-	const { counted, unread } = await countedReview(github, pr, head, statuses, { report: false, merged: false });
-	const covered = counted?.state === "current" || counted?.state === "diff-identical";
-	if (counted?.passed && covered && counted.attested.riskFile === riskFileId(risk?.blob ?? null)) return null;
+	// `skipped` also says why reading the head's merges of the base failed, when it did.
+	const { counted, skipped } = await countedReview(github, pr, head, statuses, {
+		report: false,
+		merged: false,
+	});
+	const riskFile = riskFileId(risk?.blob ?? null);
+	const uncovered = uncoveredBy(pr, head, statuses, counted, skipped, riskFile);
+	if (uncovered === null) return null;
 	const high = statusHigh(statuses) ?? (await pathHigh(github, pr, head, risk?.text ?? null));
 	if (high === null) return null;
-	const why = unread === undefined ? "" : ` (reading its merges of the base failed: ${unread})`;
-	return `${sha} is high, since ${high}, and no quest review status covers it${why}`;
+	return `${sha} is high, since ${high}, and ${uncovered}`;
+}
+
+/**
+ * Why the review {@link countedReview} found leaves `head` uncovered, or null when it passed, covers the head, and was
+ * set against `riskFile`, the base's risk file now. A handback names it, since the PR's checks list each status GitHub
+ * kept while the gate reads only each commit's newest, and also checks its signer, diff and risk file.
+ */
+function uncoveredBy(
+	pr: PullRequest & { base: string },
+	head: string,
+	statuses: ReviewStatus[],
+	counted: Counted | null,
+	skipped: string[],
+	riskFile: string,
+): string | null {
+	const also = skipped.length === 0 ? "" : ` (${skipped.join("; ")})`;
+	if (counted === null) {
+		const listed = statuses.some((each) => each.oid === head) ? "" : ` (GitHub lists none on ${head})`;
+		return `no ${REVIEW_CONTEXT} status covers it${listed}${also}`;
+	}
+	const on = `the ${REVIEW_CONTEXT} status on ${counted.oid}`;
+	const verdict = `${String(counted.status.state).toLowerCase()}: ${String(counted.status.description)}`;
+	// Which status is newest on the head's diff is unresolved, so the message claims none is.
+	if (counted.state !== "current" && counted.state !== "diff-identical")
+		return `${on}, ${verdict}, may be outweighed by a newer status on a diff GitHub cannot compare${also}`;
+	if (!counted.passed) return `${on}, the newest on its diff, is ${verdict}${also}`;
+	if (counted.attested.riskFile !== riskFile)
+		return `${on} was set against risk file ${counted.attested.riskFile}, but ${pr.base}'s is ${riskFile} now`;
+	return null;
 }
 
 /** The review that counts for a head: a writer's `quest review` status, and how its diff relates to the head's. */
@@ -103,9 +135,11 @@ export interface Counted {
 	oid: string;
 	/** `current` on the head, `diff-identical` on another commit with the head's diff, `stale` on one with another diff, `unknown` when GitHub cannot compare them. */
 	state: ReviewRecord["state"];
-	/** Whether the status is a success: a failed round on the head's diff outweighs an earlier pass of it. */
+	/** Whether the status attests a recorded success: a newer round on the head's diff outweighs an earlier pass. */
 	passed: boolean;
 	attested: Attested;
+	/** The status as GitHub returns it. */
+	status: ObjectValue;
 }
 
 /** How {@link countedReview} reads: for the land gate, which fails closed, or for `quest status`, which reports. */
@@ -174,7 +208,11 @@ export async function countedReview(
 			const theirs = own === null ? null : await diffOf(each.oid);
 			if ((own === null || theirs !== own) && !(await carried(each.oid))) {
 				// A walk that failed may have stopped short of this commit, so it leaves the relation unknown.
-				rest.push({ each, known: own !== null && theirs !== null && unread === undefined });
+				const known = own !== null && theirs !== null && unread === undefined;
+				// The gate names it, since a handback otherwise hides why an earlier pass stopped counting; a report expects it.
+				if (known && !report)
+					skipped.push(`the ${REVIEW_CONTEXT} status on ${each.oid} covers another diff than ${head}'s`);
+				rest.push({ each, known });
 				continue;
 			}
 		}
@@ -205,7 +243,13 @@ export async function countedReview(
 		}
 		const state = doubted ? "unknown" : each.oid === head ? "current" : "diff-identical";
 		return {
-			counted: { oid: each.oid, state, passed: each.status.state === "SUCCESS", attested: bound },
+			counted: {
+				oid: each.oid,
+				state,
+				passed: each.status.state === "SUCCESS" && !bound.unrecorded,
+				attested: bound,
+				status: each.status,
+			},
 			skipped,
 			unread,
 		};
@@ -215,9 +259,15 @@ export async function countedReview(
 			if (each.status.state !== "SUCCESS") continue;
 			const bound = await boundStatus(github, pr, each.oid, each.status, !merged);
 			if (typeof bound === "string") skipped.push(bound);
-			else
+			else if (!bound.unrecorded)
 				return {
-					counted: { oid: each.oid, state: known ? "stale" : "unknown", passed: true, attested: bound },
+					counted: {
+						oid: each.oid,
+						state: known ? "stale" : "unknown",
+						passed: true,
+						attested: bound,
+						status: each.status,
+					},
 					skipped,
 					unread,
 				};
@@ -326,12 +376,12 @@ async function pathHigh(
 	return hit === undefined ? null : `it changes ${hit.path}, which is always high: ${hit.rule.reason}`;
 }
 
-/** What a `quest review` status attests: the head's risk, and the run's outcome. */
+/** What a `quest review` status attests: the head's risk, the run's outcome, and whether its record is still unconfirmed. */
 export interface Attested {
 	tier: Tier;
-	class: string | null;
 	riskFile: string;
 	outcome: Outcome;
+	unrecorded: boolean;
 }
 
 /**
@@ -402,14 +452,14 @@ async function boundStatus(
 		if (!String(targetUrl).toLowerCase().endsWith(`/compare/${from}...${sha}`))
 			return `the ${REVIEW_CONTEXT} status on ${sha} attests another diff than ${pr.base}'s, from ${from}: ${String(targetUrl)}`;
 	}
-	// The tier, class, and risk file gate a standing pick. A status that names no risk file came before it was
+	// The tier and risk file gate a standing pick. A status that names no risk file came before it was
 	// attested, and names none, as a record without the line does.
 	const attested = ATTESTED.exec(typeof description === "string" ? description : "");
 	if (attested === null) return `the ${REVIEW_CONTEXT} status on ${sha} names no risk: ${String(description)}`;
 	return {
 		tier: attested[1] as Tier,
-		class: attested[2] ?? null,
-		riskFile: attested[3] ?? riskFileId(null),
-		outcome: attested[4] as Outcome,
+		riskFile: attested[2] ?? riskFileId(null),
+		outcome: (attested[3] ?? "findings open") as Outcome,
+		unrecorded: attested[4] !== undefined,
 	};
 }

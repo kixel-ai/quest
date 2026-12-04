@@ -134,16 +134,19 @@ test("afk takes no decision, accept, advice, or merge pick of its own, and has n
 	expect(afk.body).toMatch(/standing pick waits for their return/);
 });
 
-/** Winding down drains what runs and still plans follow-ups; run's argument narrows only quest starts. */
-test("finish starts no quests, keeps agents running, and plans follow-ups as run does", () => {
+/** Winding down drains what runs and plans nothing new; run plans nothing either, and its argument narrows only quest starts. */
+test("finish starts no quests and keeps agents running, and run neither imports issues nor plans follow-ups", () => {
 	const finish = skill("finish")!;
 	expect(finish.skills).toEqual(["run"]);
 	expect(finish.body).toMatch(/dispatch no `\/quest-start`/);
 	expect(finish.body).toMatch(/stop no running agents/);
-	expect(finish.body).toMatch(/then `\/quest-plan` unowned follow-ups/);
 	const run = skill("run")!.body;
 	expect(run).toContain('`"finish up"` (run `/quest-finish`)');
 	expect(run).toMatch(/filters\/orders only which quests start/);
+	expect(run).toMatch(
+		/issues opened during the run that still lack the `quest` label, by link, recommending `\/quest-import`/,
+	);
+	for (const body of [finish.body, run]) expect(body).not.toMatch(/`\/quest-plan` unowned follow-ups/);
 });
 
 test("consequential decisions block and every unasked choice shows at the pick", () => {
@@ -214,4 +217,14 @@ test("brainstorm stays read-only, bounds spikes to throwaway worktrees, and load
 	expect(brainstorm.body).toMatch(/Stay read-only/);
 	expect(brainstorm.body).toMatch(/throwaway worktree with no PR or remote write/);
 	expect(brainstorm.body).toMatch(/\/quest-plan/);
+});
+
+/** Every triaged issue either gets tracked with the `quest` label or closed so future imports never re-triage it. */
+test("import triages adversarially into Plan or Close with no Leave open bucket", () => {
+	const body = skill("import")!.body;
+	expect(body).toMatch(/Be adversarial:.*worth fixing/);
+	expect(body).toMatch(/into `Plan` or `Close` \(no `Leave open` bucket/);
+	expect(body).toMatch(/without a planning PR only when an existing quest already lists it in `## Closes`/);
+	expect(body).toMatch(/if declined, leave it open unlabeled and report it in the summary/);
+	expect(body).toMatch(/Add the `quest` label once the planning PR opens/);
 });

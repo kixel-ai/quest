@@ -15,13 +15,17 @@ import {
 import type { Repository } from "@kixel-ai/quest-core/core";
 import {
 	baseRemote,
+	causedByRefusal,
 	eject,
 	ejection,
+	type Ejection,
 	type Entry,
 	git,
+	isHeld,
 	type LandMethod,
 	mergeBase,
 	type Plan,
+	readPull,
 	type RemoteRead,
 	requiredChecks,
 	tryGit,
@@ -56,7 +60,7 @@ import {
 	removalLog,
 } from "./land-watch";
 import { excerpt, save } from "./land-daemon";
-import { advanceFixes, endPick, type FixContext, isHeld, readPull, readRemoval, requeuedHeads } from "./land-watch-fix";
+import { advanceFixes, endPick, type FixContext, readRemoval, requeuedHeads } from "./land-watch-fix";
 
 /** The check run each pick in the own queue carries, showing its place; informational, never a required context. */
 export const QUEUE_CHECK = "quest queue";
@@ -69,6 +73,7 @@ export const queueBranch = (base: string, number: number) => `${queuePrefix(base
 
 /** What the own queue needs beyond the API: the daemon's private repository, its pushes, and its reads. */
 export interface OwnQueue {
+	report?: import("./land-events").QueueReporter;
 	root: string;
 	state: string;
 	method: LandMethod;
@@ -160,8 +165,11 @@ class Queue {
 		this.shown = existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as Record<number, Shown>) : {};
 	}
 
-	/** Show `view` on PR `number`'s head `head`, writing only a change, and a new check run once one completed. */
-	async show(number: number, head: string, view: View): Promise<void> {
+	/**
+	 * Show `view` on PR `number`'s head `head`, writing only a change, and a new check run once one completed. Queue events
+	 * name `candidate`, the head the queue tested, which its own base merge before landing replaces as the PR's head.
+	 */
+	async show(number: number, head: string, view: View, candidate = head): Promise<void> {
 		const shown = this.shown[number];
 		if (
 			shown?.head === head &&
@@ -206,6 +214,15 @@ class Queue {
 			...(view.url ? { url: view.url } : {}),
 		};
 		save(shownPath(this.queue.state), this.shown);
+		const state =
+			view.status === "queued"
+				? "queued"
+				: view.status === "in_progress"
+					? "testing"
+					: view.conclusion === "success"
+						? "landed"
+						: "dropped";
+		this.queue.report?.(number, candidate, state, state === "dropped" ? view.summary : undefined);
 	}
 
 	/** Complete the queue check of each PR that left the queue without an outcome, and forget completed ones. */
@@ -257,7 +274,7 @@ class Queue {
 	/** End `build`: its runs and branch go, its PR shows `view` on `head` if given, and the queue forgets it. */
 	async end(build: Build, view?: View, head = build.entry.head): Promise<void> {
 		await this.clear(build.branch);
-		if (view) await this.show(build.entry.number, head, view);
+		if (view) await this.show(build.entry.number, head, view, build.entry.head);
 		rmSync(buildPath(this.queue.state), { force: true });
 	}
 
@@ -596,30 +613,33 @@ export async function ownPass(
 			`${own.name}'s ${base} requires no check besides ${LAND_CHECK}, so the queue has no build result to wait for`,
 		);
 	const plan = await resolvePreparedQueue(queue.root, state, repository, { base, method: queue.method }, deps);
-	for (const item of plan.eject) {
+	const disarm = async (item: Ejection) => {
 		// An ejection ends a paused pick, which any arm would otherwise continue.
 		const paused = requeuedHeads(state, item.number);
 		if (paused?.paused) endPick(state, item.number, paused.pick);
 		if (await eject(github, plan, item)) own.lines.push(`ejected ${item.number} ${item.reason}`);
 		forgetHeads(state, item.number);
-	}
+	};
+	for (const item of plan.eject) await disarm(item);
 	const held = new Set<number>();
 	for (const entry of plan.queue) {
 		const pull = await readPull(github, entry.id);
-		if (isHeld(pull)) held.add(entry.number);
-		// Read fresh, since a deleted fork's head shows as no repository, which the plan reads as the base's.
-		else if (queue.refuseForks && isFork(pull, own.name)) {
-			const item = ejection(entry, "fork_head", "fork pull requests cannot use the private runner");
-			if (await eject(github, plan, item)) own.lines.push(`ejected ${entry.number} fork_head`);
-			forgetHeads(state, entry.number);
-			own.ended.add(entry.number);
-			await own.show(entry.number, entry.head, {
-				status: "completed",
-				conclusion: "failure",
-				title: "Removed from the queue",
-				summary: "Fork pull requests cannot use the private runner.",
-			});
+		if (isHeld(pull)) {
+			held.add(entry.number);
+			continue;
 		}
+		// A deleted fork's head shows as no repository, which the plan reads as the base's.
+		const fork = queue.refuseForks && isFork(pull, own.name);
+		const detail = fork ? "fork pull requests cannot use the private runner" : causedByRefusal(pull);
+		if (detail === null) continue;
+		await disarm(ejection(entry, fork ? "fork_head" : "caused_by", detail));
+		own.ended.add(entry.number);
+		await own.show(entry.number, entry.head, {
+			status: "completed",
+			conclusion: "failure",
+			title: "Removed from the queue",
+			summary: fork ? "Fork pull requests cannot use the private runner." : detail,
+		});
 	}
 
 	if (build) {

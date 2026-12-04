@@ -1,12 +1,17 @@
-import { branchQuest, recordedRisk, SIZES, type Size } from "@kixel-ai/quest-core/core";
+import { recordedSize } from "@kixel-ai/quest-core/core";
+
+export { recordedSize };
+
+import { addsPlans, branchQuest, type ChangedFile, changedPaths, recordedRisk } from "@kixel-ai/quest-core/core";
 import { brief } from "./cards";
 import { type Api, GitHubError } from "./github";
+import { failedOnItsOwn, unfinished } from "./jobs";
 import * as metrics from "./metrics";
 import * as milestones from "./milestones";
 import * as online from "./online";
 import type * as raw from "./raw";
 import { type LocalReview, localReviews } from "./review";
-import { asD1, type Db } from "./store";
+import { asD1, type Db, METRIC_VIEWS } from "./store";
 
 // What the record store adds from GitHub alone: each PR's facts once it closes, and each Actions run with its runner
 // time, the PRs it tested, and the metrics it uploaded, all read by the
@@ -64,11 +69,10 @@ interface ClosedEntry extends raw.Entry {
 		/** Historical stretches from when Merge taps could wait. */
 		intents?: { head: string; github_id: number; state: string; created_at: number; ended_at: number | null }[];
 		/**
-		 * The tier, reason, and class of the writer's posted run its open row counted as it closed, null when that row
-		 * counted none, and absent when no open row was left to read, as on a later read, which keeps what the first
-		 * recorded. `class` is absent from entries logged before it was kept, which take the body's.
+		 * The tier and reason of the writer's posted run its open row counted as it closed, null when that row counted
+		 * none, and absent when no open row was left to read, as on a later read, which keeps what the first recorded.
 		 */
-		posted?: { tier: string; reason: string; class?: string | null } | null;
+		posted?: { tier: string; reason: string } | null;
 	};
 	/** `threads` are its review threads, which a read from before online reviewers were recorded lacks. */
 	body: {
@@ -97,8 +101,12 @@ interface ScoresEntry extends raw.Entry {
 interface RunEntry extends raw.Entry {
 	kind: "run";
 	context: { linked: number[]; defaultBranch: string | null };
-	/** `logs` holds each job's log, null where GitHub no longer serves it, for an online reviewer's finished run. */
-	body: { run: RestRun; jobs: RestJob[]; logs?: (string | null)[] };
+	/**
+	 * `logs` holds each job's log, null where GitHub no longer serves it, for an online reviewer's finished run.
+	 * `annotations` holds each job's annotation messages, by job, null for one that did not fail, for a failed or
+	 * cancelled push run on the default branch, absent from any other run's and from entries logged before they were read.
+	 */
+	body: { run: RestRun; jobs: RestJob[]; logs?: (string | null)[]; annotations?: (string[] | null)[] };
 }
 
 /** A run, or one attempt of it, that GitHub answered it no longer has. */
@@ -138,24 +146,10 @@ function recorded(repositoryId: number): raw.Table[] {
 
 /**
  * The tables of a repository's log from what its runs measured. D1 no longer holds them, so a log begun now seeds none;
- * an older log's seeds of them, from when it did, still derive.
+ * an older log's seeds of them, from when it did, still derive. They are in the repository's own object, which holds
+ * no other repository's rows, so each is the stream's whole and a rebuild's swap replaces it in SQLite's fast paths.
  */
-function measurements(repositoryId: number): raw.Table[] {
-	const where = { sql: "repository_id = ?", bind: [repositoryId] };
-	return [
-		// Points before their series, so a rebuild's swap finds the points to replace by the series it replaces.
-		{
-			name: "metric_points",
-			where: { sql: "series_id IN (SELECT id FROM metric_series WHERE repository_id = ?)", bind: [repositoryId] },
-			fresh: true as const,
-		},
-		...["metric_series", "metric_runs", "test_results", "test_passes"].map((name) => ({
-			name,
-			where,
-			fresh: true as const,
-		})),
-	];
-}
+const MEASUREMENTS: raw.Table[] = METRIC_VIEWS.map((name) => ({ name, fresh: true }));
 
 /**
  * A repository's GitHub reads, in the order read, with its quest tree once a day, and the rows they write in `db`, its
@@ -164,7 +158,7 @@ function measurements(repositoryId: number): raw.Table[] {
 export function stream(repositoryId: number, db: Db): raw.Stream {
 	return {
 		name: `repository/${repositoryId}`,
-		tables: [...recorded(repositoryId), ...measurements(repositoryId)],
+		tables: [...recorded(repositoryId), ...MEASUREMENTS],
 		db: asD1(db),
 		async derive(env, entry, shadow) {
 			switch (entry.kind) {
@@ -213,20 +207,6 @@ const FORGE = "forge";
 
 const path = (repo: Target) => `/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.name)}`;
 
-/** The size a PR body's `## Models` section records, as `Size: M`, or null when it records no size Quest knows. */
-export function recordedSize(body: string): Size | null {
-	const heading = /^## Models[ \t]*\r?$/m.exec(body);
-	if (!heading) return null;
-	const rest = body.slice(heading.index + heading[0].length);
-	for (const line of rest.slice(0, /^## /m.exec(rest)?.index ?? rest.length).split(/\r?\n/)) {
-		const item = line.replace(/^\s*[-*]\s+/, "").trim();
-		if (!item.startsWith("Size:")) continue;
-		const size = item.slice("Size:".length).trim();
-		if ((SIZES as readonly string[]).includes(size)) return size as Size;
-	}
-	return null;
-}
-
 /** What a PR body says it reverts: PRs as GitHub's revert button names them, and commits as `git revert` does. */
 export function reverted(body: string, repo: Target): { pulls: number[]; commits: string[] } {
 	const name = `${repo.owner}/${repo.name}`.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -254,10 +234,7 @@ export function summaryLine(body: string): string | null {
 const PULL_FILES = 3000;
 
 /** A pull request's file as the REST API lists it. */
-interface RestFile {
-	filename: string;
-	previous_filename?: string;
-}
+type RestFile = ChangedFile;
 
 /** A pull request's timeline event, as the issue events API lists it. */
 export interface IssueEvent {
@@ -333,13 +310,13 @@ function landing(events: IssueEvent[], createdAt: number): { ready: number; pick
 }
 
 /**
- * The statement that records `pull`, just closed: its tier, reason, and class from the writer's posted run its open row
+ * The statement that records `pull`, just closed: its tier and reason from the writer's posted run its open row
  * counted, else from its body; its size, summary, and local reviewers from its body; the paths it changed, its
- * submitted reviews, its time picked or queued, the class of change it merged on its own under or the person whose
+ * submitted reviews, its time picked or queued, the low paths it merged on its own under or the person whose
  * Merge tap made the pick the queue landed or merged it, and what it reverts. The control plane's own PRs, and those
  * merging on their own, are queued without a pick, so their time is the stretches the queue kept as they left it, and
  * the one they are still in. A direct tap records its pick time without adding queue time. A later read never lowers the
- * time first recorded, nor forgets the class, the tap, or a posted run's tier and class, as a queue entry a prune or a repository's removal deleted can
+ * time first recorded, nor forgets the low paths, the tap, or a posted run's tier, as a queue entry a prune or a repository's removal deleted can
  * no longer be read. It also keeps when it was marked ready for review and first picked, which time its phases. What it
  * read is appended to the repository's log, and its row is derived by the time this resolves.
  */
@@ -376,8 +353,8 @@ export async function closed(db: Db, { repo, client, log }: Reader, pull: Closed
 		// no recorded end, and its PR may close long after the Worker stopped acting on it.
 		db
 			.prepare(
-				`SELECT head, github_id, state, created_at, ended_at FROM merge_intents
-				WHERE repository_id = ? AND number = ? AND ended_at IS NOT NULL ORDER BY created_at, id`,
+				`SELECT head, github_id, state, created_at, ended_at FROM merge_waits
+				WHERE repository_id = ? AND number = ? ORDER BY created_at`,
 			)
 			.bind(repo.id, pull.number)
 			.all<NonNullable<ClosedEntry["context"]["intents"]>[number]>(),
@@ -385,11 +362,11 @@ export async function closed(db: Db, { repo, client, log }: Reader, pull: Closed
 		db
 			.prepare(
 				`SELECT json_extract(risk, '$.tier') AS tier, json_extract(risk, '$.reason') AS reason,
-					json_extract(risk, '$.class') AS class, json_extract(review_record, '$.source') = 'post' AS posted
+					json_extract(review_record, '$.source') = 'post' AS posted
 				FROM pulls WHERE repository_id = ? AND number = ?`,
 			)
 			.bind(repo.id, pull.number)
-			.first<{ tier: string | null; reason: string | null; class: string | null; posted: number | null }>(),
+			.first<{ tier: string | null; reason: string | null; posted: number | null }>(),
 	]);
 	// A tap landed it only when the pick the queue landed is the one the tap made: one at an older head, or one dropped
 	// and made again, did not.
@@ -420,7 +397,7 @@ export async function closed(db: Db, { repo, client, log }: Reader, pull: Closed
 				: {
 						posted:
 							open.posted === 1 && open.tier !== null && open.reason !== null
-								? { tier: open.tier, reason: open.reason, class: open.class }
+								? { tier: open.tier, reason: open.reason }
 								: null,
 					}),
 		},
@@ -461,17 +438,16 @@ function closedStatement(env: Env, shadow: string, repositoryId: number, entry: 
 	const named = reverted(body, repo);
 	const createdAt = Date.parse(pull.created_at);
 	const phases = landing([...events, ...picks], createdAt);
-	// GitHub cuts a longer list short, which no class can be judged on.
-	const paths =
-		files === null || files.length >= PULL_FILES
-			? null
-			: files.flatMap((f) => (f.previous_filename ? [f.previous_filename, f.filename] : [f.filename]));
+	// GitHub cuts a longer list short, which no low path can be judged on.
+	const whole = files === null || files.length >= PULL_FILES ? null : files;
+	const paths = whole && changedPaths(whole);
 	return env.DB.prepare(
 		`INSERT INTO ${shadow}closed_pulls (repository_id, number, title, url, author, base, head_ref, quest, created_at,
 			closed_at, merged_at, merge_sha, tier, reason, size, reviews, queued_ms, reverts, reverted_commits, head_sha,
-			merged_class, summary, paths, reviewers, tapped_by, ready_at, picked_at, recorded_class, author_id, posted_risk)
+			merged_class, summary, paths, reviewers, tapped_by, ready_at, picked_at, recorded_class, author_id, posted_risk,
+			plans_added)
 		VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23,
-			?24, ?25, ?26, ?27, ?28, ?29, coalesce(?30, 0))
+			?24, ?25, ?26, ?27, ?28, ?29, coalesce(?30, 0), ?31)
 		ON CONFLICT (repository_id, number) DO UPDATE SET title = ?3, url = ?4, author = ?5, author_id = ?29, base = ?6,
 			head_ref = ?7, quest = ?8, created_at = ?9, closed_at = ?10, merged_at = ?11, merge_sha = ?12,
 			tier = CASE WHEN ?30 IS NULL AND posted_risk = 1 THEN tier ELSE ?13 END,
@@ -481,7 +457,7 @@ function closedStatement(env: Env, shadow: string, repositoryId: number, entry: 
 			head_sha = ?20, merged_class = coalesce(?21, merged_class), summary = ?22, paths = ?23, reviewers = ?24,
 			tapped_by = coalesce(?25, tapped_by), ready_at = ?26,
 			picked_at = CASE WHEN picked_at IS NULL THEN ?27 WHEN ?27 IS NULL THEN picked_at ELSE min(picked_at, ?27) END,
-			recorded_class = CASE WHEN ?30 IS NULL AND posted_risk = 1 THEN recorded_class ELSE ?28 END`,
+			recorded_class = ?28, plans_added = ?31`,
 	).bind(
 		repo.id,
 		pull.number,
@@ -518,9 +494,11 @@ function closedStatement(env: Env, shadow: string, repositoryId: number, entry: 
 				: (direct?.github_id ?? merged?.github_id ?? null),
 		phases.ready,
 		direct === undefined ? phases.picked : Math.min(phases.picked ?? direct.at, direct.at),
-		posted?.class === undefined ? (risk?.class ?? null) : posted.class,
+		// Nothing names a class since the `## Low` list replaced them.
+		null,
 		pull.user?.id ?? null,
 		posted === undefined ? null : posted === null ? 0 : 1,
+		whole && (addsPlans(whole) ? 1 : 0),
 	);
 }
 
@@ -829,7 +807,12 @@ async function readAttempt(reader: Reader, run: RestRun): Promise<boolean> {
 		kind: "run",
 		at: Date.now(),
 		context: { linked: await linked(db, repo, run), defaultBranch: reader.defaultBranch },
-		body: { run, jobs: items, ...(await reviewerLogs(reader, run, items)) },
+		body: {
+			run,
+			jobs: items,
+			...(await reviewerLogs(reader, run, items)),
+			...(await failureAnnotations(reader, run, items)),
+		},
 	};
 	await log.write(entry);
 	const written = await db
@@ -893,6 +876,48 @@ async function reviewerLogs(
 			}),
 	);
 	return { logs };
+}
+
+/** The most characters of one annotation's message a read keeps, enough to say why its job failed. */
+const ANNOTATION_LIMIT = 1000;
+
+/**
+ * Whether `run` is on the default branch as its row keeps it, which its first attempt read decided, so a rerun after
+ * the branch was renamed still counts as on it; for a run not yet read, whether it is on the default branch now.
+ */
+async function onDefault({ repo, db, defaultBranch }: Reader, run: RestRun): Promise<boolean> {
+	const row = await db
+		.prepare("SELECT on_default FROM runs WHERE repository_id = ? AND id = ? ORDER BY attempt LIMIT 1")
+		.bind(repo.id, run.id)
+		.first<{ on_default: number }>();
+	return row === null ? run.head_branch === defaultBranch : row.on_default === 1;
+}
+
+/**
+ * Each job's annotation messages for a failed or cancelled push run on the default branch, which say whether its runner
+ * was killed or it timed out, null for a job that did not fail; none for any other run. GitHub concludes a run whose
+ * only unfinished job hit its `timeout-minutes` as cancelled, like the job. A job's check run shares its id, and GitHub keeps
+ * at most 50 annotations a job, so one page holds them all.
+ */
+async function failureAnnotations(
+	reader: Reader,
+	run: RestRun,
+	jobs: RestJob[],
+): Promise<{ annotations?: (string[] | null)[] }> {
+	const { repo, client } = reader;
+	if (run.status !== "completed" || run.event !== "push") return {};
+	if (run.conclusion !== "failure" && run.conclusion !== "cancelled") return {};
+	if (run.head_repository?.id !== repo.id || !(await onDefault(reader, run))) return {};
+	const annotations = await Promise.all(
+		jobs.map(async (job) => {
+			if (!unfinished(job.conclusion)) return null;
+			const page = await client.get<{ message: string }[]>(
+				`${path(repo)}/check-runs/${job.id}/annotations?per_page=50`,
+			);
+			return page.map((a) => a.message.slice(0, ANNOTATION_LIMIT));
+		}),
+	);
+	return { annotations };
 }
 
 /** The statements that record what an online reviewer's run spent, from its jobs' logs. */
@@ -970,7 +995,7 @@ function goneStatements(
 
 /** The statements that record a run attempt, and add the PRs it tested, from its entry. */
 function runStatements(env: Env, shadow: string, repositoryId: number, entry: RunEntry): D1PreparedStatement[] {
-	const { run, jobs } = entry.body;
+	const { run, jobs, annotations } = entry.body;
 	const insert = env.DB.prepare(
 		`INSERT OR IGNORE INTO ${shadow}run_pulls (repository_id, id, number) VALUES (?, ?, ?)`,
 	);
@@ -998,13 +1023,14 @@ function runStatements(env: Env, shadow: string, repositoryId: number, entry: Ru
 			started(run),
 			runnerMs(jobs),
 			JSON.stringify(
-				jobs.map((job) => ({
+				jobs.map((job, i) => ({
 					name: job.name,
 					runner: job.runner_name,
 					labels: job.labels,
 					started: job.started_at,
 					completed: job.completed_at,
 					conclusion: job.conclusion,
+					failed: failedOnItsOwn(job.conclusion, annotations?.[i] ?? []),
 				})),
 			),
 			run.workflow_id,

@@ -13,7 +13,10 @@ import * as auth from "../src/auth";
 import * as fanout from "../src/fanout";
 import { forget } from "../src/installation";
 import { ago, FRESH, RECHECK, SETTLE } from "../src/reads";
+import { RECORD, RETRY, UNKEPT } from "../src/rederive";
+import { DERIVATION } from "../src/rederive.gen";
 import { chooseSlug } from "../src/repos";
+import { PAGE } from "../src/rounds";
 import { RESERVE } from "../src/spend";
 import { Browser, ORIGIN } from "./browser";
 import { FakeGitHub } from "./fake-github";
@@ -300,7 +303,7 @@ test("a status answers the review, risk, and author GitHub attests from either s
 		number: 1,
 		head: sha,
 		base: { ref: "main", sha: repo.commit },
-		risk: { tier: "low", reason: "posted", classified: "low", class: null, classifier: null },
+		risk: { tier: "low", reason: "posted", classified: "low", classifier: null },
 		outcome: "passed",
 		rounds: [
 			{
@@ -1115,23 +1118,304 @@ test("a writers read names each model's share of a pull request's writing sessio
 	expect((await ask("not-a-token", "writers", { pull: PULL })).status).toBe(401);
 });
 
-test("GitHub access and names take over from a retired hosted copy", async () => {
-	const bob = await issue(BOB, "laptop", NOW);
-	await env.DB.batch([
-		env.DB.prepare("INSERT INTO installations (id, account, updated_at) VALUES (0, '', 0)"),
-		env.DB.prepare(
-			`INSERT INTO hosted_repositories (id, owner, name, artifact_name, default_branch, private, created_at, cutover_from)
-			VALUES (5, 'moq-dev', 'example', 'example', 'main', 1, 0, ?), (6, 'moq-dev', 'retired', 'retired', 'main', 0, 0, NULL)`,
-		).bind(EXAMPLE),
-		env.DB.prepare(
-			`INSERT INTO repositories (id, installation_id, owner, name, default_branch, private, hosted_id)
-			VALUES (-5, 0, 'moq-dev', 'example', 'main', 1, 5), (-6, 0, 'moq-dev', 'retired', 'main', 0, 6)`,
-		),
+/** A posted review run on pull `number` of the example repository, `findings` raised by its one seat. */
+function reviewRun(number: number, findings: unknown[] = [], reason = "posted") {
+	const repo = github.repos.get(EXAMPLE);
+	if (repo === undefined) throw new Error("the fake GitHub has no example repository");
+	return {
+		repository: "moq-dev/example",
+		number,
+		head: String(number).repeat(40).slice(0, 40),
+		base: { ref: "main", sha: repo.commit },
+		risk: { tier: "medium", reason, classified: "medium", classifier: null, riskFile: null },
+		outcome: findings.length > 0 ? "findings open" : "passed",
+		rounds: [
+			{
+				harness: "codex",
+				model: "gpt-6.1-sol",
+				effort: "high",
+				seat: "pick",
+				session: `s${number}`,
+				round: 1,
+				score: 7,
+				rationale: "Lands.",
+				findings,
+			},
+		],
+		level: "M",
+	};
+}
+
+/** Posts `runs` and `outcomes` as `token`'s `quest review` does, a millisecond on so each post sorts after the last. */
+async function postReviews(token: string, runs: unknown[], outcomes: unknown[] = []): Promise<void> {
+	vi.setSystemTime(Date.now() + 1);
+	const res = await SELF.fetch(`${ORIGIN}/reviews`, {
+		method: "POST",
+		headers: { Authorization: `Bearer ${token}` },
+		body: JSON.stringify({ runs, outcomes }),
+	});
+	expect(res.status, await res.clone().text()).toBe(200);
+}
+
+const WINDOW = { owner: "moq-dev", repo: "example" };
+
+test("a reviews read pages a window's posted runs and settled outcomes by PR, leaving out PRs outside it", async () => {
+	const token = await issue(ALICE, "fedora", NOW);
+	const nit = { path: "a", start: 1, end: 1, severity: "low", title: "Nit", body: "Rename it." };
+	const open = reviewRun(1, [nit, { ...nit, title: "Other" }]);
+	await postReviews(token, [open]);
+	const fixed = { repository: "moq-dev/example", number: 1, harness: "codex", session: "s1", round: 1 };
+	await postReviews(token, [], [{ ...fixed, finding: 2, outcome: "fixed", reason: "Fixed in the next push." }]);
+	const passed = { ...reviewRun(1), rounds: [{ ...reviewRun(1).rounds[0], round: 2 }] };
+	await postReviews(token, [passed]);
+	// Each run past half a page, so no two share one.
+	const big = (number: number) => reviewRun(number, [], "x".repeat(PAGE / 2));
+	for (const number of [2, 3, 4]) await postReviews(token, [big(number)]);
+	// Outside the window.
+	await postReviews(token, [reviewRun(5)]);
+
+	const read = (numbers: number[], cursor: string | null) =>
+		answer(token, "reviews", { repository: WINDOW, numbers, cursor });
+	const window = [6, 4, 3, 2, 1];
+	const first = await read(window, null);
+	expect(first.source).toBe("index");
+	expect(first.value.pulls.map((p) => p.number)).toEqual([1, 2]);
+	// Each run reads back as posted, in the order posted, beside the outcome its finding now holds.
+	expect(first.value.pulls[0]).toEqual({
+		number: 1,
+		runs: [open, passed],
+		outcomes: [{ ...fixed, finding: 2, outcome: "fixed", reason: "Fixed in the next push." }],
+	});
+	expect(first.value.next).not.toBeNull();
+	const second = await read(window, first.value.next);
+	expect(second.value.pulls.map((p) => p.number)).toEqual([3]);
+	const third = await read(window, second.value.next);
+	expect(third.value).toEqual({ pulls: [{ number: 4, runs: [big(4)], outcomes: [] }], next: null });
+	expect((await read([5], null)).value.pulls.map((p) => p.number)).toEqual([5]);
+	expect((await read([7], null)).value).toEqual({ pulls: [], next: null });
+});
+
+test("a carried copy and its fix both read as settled beside a truly open finding", async () => {
+	const token = await issue(ALICE, "fedora", NOW);
+	const finding = { path: "a", start: 1, end: 1, severity: "high", title: "Off by one" };
+	const first = reviewRun(1, [finding]);
+	const second = {
+		...first,
+		rounds: [{ ...first.rounds[0], round: 2, findings: [finding, { ...finding, title: "New" }] }],
+	};
+	const third = {
+		...first,
+		rounds: [{ ...first.rounds[0], round: 3, findings: [{ ...finding, title: "Still open" }] }],
+	};
+	const key = { repository: first.repository, number: 1, harness: "codex", session: "s1", finding: 1 };
+	const carried = { ...key, round: 1, outcome: "superseded", reason: "Carried to round 2." };
+	const fixed = { ...key, round: 2, outcome: "fixed", reason: "Fixed in round 3." };
+	const stillOpen = { ...carried, round: 2, finding: 2, reason: "Carried to round 3." };
+	await postReviews(token, [first]);
+	await postReviews(token, [second], [carried]);
+	await postReviews(token, [third], [fixed, stillOpen]);
+	const { value } = await answer(token, "reviews", { repository: WINDOW, numbers: [1], cursor: null });
+	expect(value.pulls).toEqual([{ number: 1, runs: [first, second, third], outcomes: [carried, fixed, stillOpen] }]);
+});
+
+test("a newer ordered session replaces its sender's open findings in that seat, whatever arrives first", async () => {
+	const token = await issue(ALICE, "fedora", NOW);
+	const otherHost = await issue(ALICE, "other-host", NOW);
+	const bob = await issue(BOB, "other-reviewer", NOW);
+	const finding = { path: "a", start: 1, end: 1, severity: "medium", title: "Off by one" };
+	const first = reviewRun(1, [finding, { ...finding, title: "Already fixed" }]);
+	github.orders.set(first.head, [
+		{ id: 300, creator: ALICE },
+		{ id: 250, creator: ALICE },
+		{ id: 200, creator: ALICE },
+		{ id: 150, creator: BOB },
+		{ id: 120, creator: ALICE },
+		{ id: 100, creator: ALICE },
 	]);
-	try {
-		expect((await ask(bob, "writers", { pull: PULL })).status).toBe(200);
-		expect((await ask(bob, "writers", { pull: { ...PULL, repo: "retired" } })).status).toBe(404);
-	} finally {
-		await env.DB.prepare("DELETE FROM hosted_repositories WHERE id IN (5, 6)").run();
+	const pick = first.rounds[0];
+	const second = { ...pick, session: "second", seat: "second", findings: [finding] };
+	const key = { repository: first.repository, number: 1, harness: pick.harness, session: pick.session, round: 1 };
+	const fixed = { ...key, finding: 2, outcome: "fixed", reason: "Fixed before the reset." };
+	await postReviews(token, [{ ...first, rounds: [pick, second], order: 100 }, reviewRun(2, [finding])]);
+	await postReviews(token, [], [fixed]);
+	// Another person's session replaces none of Alice's.
+	await postReviews(bob, [{ ...first, rounds: [{ ...pick, session: "bob", findings: [finding] }], order: 150 }]);
+	// A run with no order replaces nothing, so only its explicit outcomes settle anything.
+	await postReviews(otherHost, [{ ...first, rounds: [{ ...pick, session: "unordered", findings: [finding] }] }]);
+	const fresh = { ...first, rounds: [{ ...pick, session: "fresh", findings: [finding] }], order: 200 };
+	await postReviews(otherHost, [fresh]);
+	// A retry repeats the round's identity and order, so it replaces nothing more.
+	await postReviews(otherHost, [fresh]);
+	// A delayed upload of an older session finds the seat already held, so its own findings are replaced.
+	await postReviews(token, [{ ...first, rounds: [{ ...pick, session: "late", findings: [finding] }], order: 120 }]);
+	// A repeat of the oldest round under a later status keeps its first order, so it replaces nothing newer.
+	await postReviews(token, [{ ...first, rounds: [pick], order: 300 }]);
+	// A stale carry-forward response cannot erase a known fix.
+	await postReviews(token, [], [{ ...fixed, outcome: "superseded", reason: "An older checkout carried it." }]);
+	const replaced = "A newer review session replaced this seat's round.";
+	const held = "A newer review session already holds this seat.";
+	const { value } = await answer(token, "reviews", { repository: WINDOW, numbers: [1, 2], cursor: null });
+	expect(value.pulls.map(({ outcomes }) => outcomes)).toEqual([
+		[
+			{ ...key, session: "late", finding: 1, outcome: "superseded", reason: held },
+			{ ...key, finding: 1, outcome: "superseded", reason: replaced },
+			fixed,
+		],
+		[],
+	]);
+	// The fresh session's later round of another session in its seat replaces it in turn; an explicit fix outranks that
+	// supersession whichever the log holds first.
+	const freshFix = { ...key, session: "fresh", finding: 1, outcome: "fixed", reason: "Fixed later." };
+	// An acceptance gives an unordered round no order, so it never holds the seat against a newer session.
+	const unordered = { ...first, rounds: [{ ...pick, session: "unordered", findings: [finding] }] };
+	await postReviews(
+		otherHost,
+		[{ ...unordered, outcome: "findings accepted", order: 300 }],
+		[{ ...key, session: "unordered", finding: 1, outcome: "deferred", reason: "Accepted." }],
+	);
+	await postReviews(otherHost, [
+		{ ...first, rounds: [{ ...pick, session: "newest", findings: [finding] }], order: 250 },
+	]);
+	await postReviews(otherHost, [], [freshFix]);
+	const after = await answer(token, "reviews", { repository: WINDOW, numbers: [1], cursor: null });
+	expect(after.value.pulls[0].outcomes).toContainEqual(freshFix);
+	expect(after.value.pulls[0].outcomes).not.toContainEqual(expect.objectContaining({ session: "newest" }));
+});
+
+test("a review run's order must be a quest review status its sender set on the head", async () => {
+	const token = await issue(ALICE, "fedora", NOW);
+	const run = reviewRun(1);
+	github.orders.set(run.head, [
+		{ id: 7, creator: BOB },
+		{ id: 8, creator: ALICE, context: "ci" },
+	]);
+	for (const order of [7, 8]) {
+		vi.setSystemTime(Date.now() + 1);
+		const res = await SELF.fetch(`${ORIGIN}/reviews`, {
+			method: "POST",
+			headers: { Authorization: `Bearer ${token}` },
+			body: JSON.stringify({ runs: [{ ...run, order }], outcomes: [] }),
+		});
+		expect(res.status).toBe(400);
+		expect(await res.json()).toMatchObject({ error: expect.stringContaining(`Status ${order} is not`) });
 	}
+});
+
+test("an ordered review upload can be resent once GitHub lists its status", async () => {
+	const token = await issue(ALICE, "fedora", NOW);
+	const run = { ...reviewRun(1), order: 1 };
+	// A full first page cannot establish whether the requested status is visible.
+	const newer = Array.from({ length: 100 }, (_, i) => ({ id: 101 - i, creator: ALICE, context: "ci" }));
+	github.orders.set(run.head, newer);
+	const send = () =>
+		SELF.fetch(`${ORIGIN}/reviews`, {
+			method: "POST",
+			headers: { Authorization: `Bearer ${token}` },
+			body: JSON.stringify({ runs: [run], outcomes: [] }),
+		});
+	const window = { repository: WINDOW, numbers: [1], cursor: null };
+	const pending = await send();
+	expect(pending.status).toBe(503);
+	expect(pending.headers.get("Retry-After")).toBe(String(auth.ACCESS_RETRY / 1000));
+	expect((await answer(token, "reviews", window)).value.pulls).toEqual([]);
+
+	vi.setSystemTime(Date.now() + auth.ACCESS_RETRY);
+	github.orders.set(run.head, [...newer, { id: run.order, creator: ALICE }]);
+	const stored = await send();
+	expect(stored.status, await stored.clone().text()).toBe(200);
+	expect((await answer(token, "reviews", window)).value.pulls).toEqual([{ number: 1, runs: [run], outcomes: [] }]);
+});
+
+test("a reviews read is refused when malformed, unauthenticated, or of a repository its person cannot read", async () => {
+	const token = await issue(ALICE, "fedora", NOW);
+	const ok = { repository: WINDOW, numbers: [1], cursor: null };
+	for (const request of [
+		{ ...ok, numbers: [] },
+		{ ...ok, numbers: [1, 1] },
+		{ ...ok, numbers: [0] },
+		{ ...ok, numbers: Array.from({ length: 501 }, (_, i) => i + 1) },
+		{ ...ok, cursor: "x" },
+		{ ...ok, extra: 1 },
+	])
+		expect((await ask(token, "reviews", request)).status, JSON.stringify(request).slice(0, 80)).toBe(400);
+	expect((await ask("not-a-token", "reviews", ok)).status).toBe(401);
+	const bob = await issue(BOB, "laptop", NOW);
+	expect((await ask(bob, "reviews", { ...ok, repository: { owner: "moq-dev", repo: "other" } })).status).toBe(404);
+});
+
+test("a repository's first derivation rebuilds runs an older Worker replayed in part before any read", async () => {
+	const token = await issue(ALICE, "fedora", NOW);
+	const run = reviewRun(1);
+	await postReviews(token, [run]);
+	// The posts replayed here by a Worker from before runs were kept whole, whose views no read had derived yet.
+	await index().prepare("UPDATE review_records SET run = NULL").run();
+	const object = env.REPOSITORY.get(env.REPOSITORY.idFromName(String(EXAMPLE)));
+	await runInDurableObject(object, (_, state) => state.storage.delete("raw:derived"));
+	const request = { repository: WINDOW, numbers: [1], cursor: null };
+	expect((await answer(token, "reviews", request)).value.pulls).toEqual([{ number: 1, runs: [run], outcomes: [] }]);
+});
+
+test("a reviews read whose first derivation R2 fails to serve is retried shortly, not failed", async () => {
+	const token = await issue(ALICE, "fedora", NOW);
+	const run = reviewRun(1);
+	await postReviews(token, [run]);
+	const object = env.REPOSITORY.get(env.REPOSITORY.idFromName(String(EXAMPLE)));
+	await runInDurableObject(object, (_, state) => state.storage.delete("raw:derived"));
+	const get = env.RAW.get.bind(env.RAW);
+	const unserved = vi.spyOn(env.RAW, "get").mockImplementation(async (key, options) => {
+		const found = await get(key, options);
+		const down = () => Promise.reject(new Error("R2 is down"));
+		return found && Object.assign(found, { text: down, json: down });
+	});
+	const request = { repository: WINDOW, numbers: [1], cursor: null };
+	const refused = await ask(token, "reviews", request);
+	unserved.mockRestore();
+	expect(refused.status).toBe(503);
+	expect(refused.headers.get("Retry-After")).toBe("60");
+	expect((await answer(token, "reviews", request)).value.pulls).toEqual([{ number: 1, runs: [run], outcomes: [] }]);
+});
+
+test("a reviews read refuses a window holding a run no rebuild kept whole, until a changed derivation rebuilds it", async () => {
+	const token = await issue(ALICE, "fedora", NOW);
+	const run = reviewRun(1);
+	await postReviews(token, [run]);
+	// As a Worker from before runs were kept whole derived it.
+	await index().prepare("UPDATE review_records SET run = NULL").run();
+	const request = { repository: WINDOW, numbers: [2, 1], cursor: null };
+	const refused = await ask(token, "reviews", request);
+	expect(refused.status).toBe(503);
+	expect(refused.headers.get("Retry-After")).toBe("900");
+	expect(await refused.text()).toContain("#1");
+	// A window without it is served.
+	expect((await answer(token, "reviews", { ...request, numbers: [2] })).value).toEqual({ pulls: [], next: null });
+
+	// The deploy of a changed derivation: the object derived under another, and its first read rebuilds its views of the
+	// posts log, recording that it holds every run whole. One whose rebuild failed lately serves the old views until it
+	// is due again.
+	const object = env.REPOSITORY.get(env.REPOSITORY.idFromName(String(EXAMPLE)));
+	await runInDurableObject(object, (_, state) =>
+		state.storage.put({
+			"raw:derived": true,
+			"raw:rederive-failed": { derivation: DERIVATION, at: Date.now() },
+		}),
+	);
+	expect((await ask(token, "reviews", request)).status).toBe(503);
+	vi.setSystemTime(Date.now() + RETRY);
+	expect((await answer(token, "reviews", request)).value.pulls).toEqual([{ number: 1, runs: [run], outcomes: [] }]);
+	const derived = () =>
+		env.DB.prepare("SELECT derivation, unkept, error FROM posts_derived WHERE repository_id = ?").bind(EXAMPLE).first();
+	expect(await derived()).toEqual({ derivation: DERIVATION, unkept: 0, error: null });
+	expect(await runInDurableObject(object, (_, state) => state.storage.get("raw:rederive-failed"))).toBeUndefined();
+	// The deploy's check passes until an object records a run it holds in part.
+	expect((await env.DB.prepare(UNKEPT).all()).results).toEqual([]);
+	await env.DB.prepare("UPDATE posts_derived SET unkept = 1 WHERE repository_id = ?").bind(EXAMPLE).run();
+	expect((await env.DB.prepare(UNKEPT).all()).results).toEqual([
+		{ repository_id: EXAMPLE, derivation: DERIVATION, unkept: 1, error: null },
+	]);
+	// An admin's rebuild records again how the views hold the runs.
+	await object.rebuild(EXAMPLE);
+	expect(await derived()).toEqual({ derivation: DERIVATION, unkept: 0, error: null });
+	// An older report landing after it, such as a read's owed failure, leaves the newer one in place.
+	await env.DB.prepare(RECORD).bind(EXAMPLE, "old", 1, "failed", 0).run();
+	expect(await derived()).toEqual({ derivation: DERIVATION, unkept: 0, error: null });
 });

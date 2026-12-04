@@ -57,7 +57,7 @@ export function parseLine(
 }
 
 /** Claude Code's session logs by session ID, from each config directory Claude Code uses, once each. */
-function claudeLogs(deps: { env: NodeJS.ProcessEnv; home: string }): Map<string, string> {
+export function claudeLogs(deps: { env: NodeJS.ProcessEnv; home: string }): Map<string, string> {
 	const configured = deps.env.CLAUDE_CONFIG_DIR?.split(",")
 		.map((dir) => dir.trim())
 		.filter(Boolean);
@@ -313,15 +313,22 @@ function answer(
 	};
 }
 
-/** How Claude Code opens the turn loading a skill, whether typed as a slash command or called as a tool. */
-const CLAUDE_SKILL = /^\s*Base directory for this skill: (?:.*\/)?([^/\n]+?)\/?[ \t]*$/m;
+/**
+ * How Claude Code opens the turn loading a skill, whether typed as a slash command or called as a tool. The directory
+ * keeps the separators of the host that wrote the transcript, so both `/` and `\` split it whatever host reads it.
+ */
+const CLAUDE_SKILL = /^\s*Base directory for this skill: (?:.*[\\/])?([^\\/\r\n]+?)[\\/]*[ \t\r]*$/m;
+/** A Windows drive or UNC share root, which names no directory beneath it. */
+const WINDOWS_ROOT =
+	/^\s*Base directory for this skill: (?:[A-Za-z]:|[\\/]{2}[^\\/\r\n]+[\\/][^\\/\r\n]+)[\\/]*[ \t\r]*$/m;
 
 /** The skill a Claude Code record loads, if any; built-in commands such as `/compact` load none. */
 export function claudeSkill(record: Record<string, unknown>): string | null {
 	const content = (record.message as { content?: unknown } | undefined)?.content;
 	if (record.type !== "user" || record.isMeta !== true || !Array.isArray(content)) return null;
 	for (const block of content) {
-		const name = typeof block?.text === "string" ? CLAUDE_SKILL.exec(block.text)?.[1] : undefined;
+		const text = typeof block?.text === "string" && !WINDOWS_ROOT.test(block.text) ? block.text : "";
+		const name = CLAUDE_SKILL.exec(text)?.[1];
 		if (name) return name;
 	}
 	return null;
@@ -402,11 +409,31 @@ export function readClaudeMessages(
 	return entries;
 }
 
-/** Codex's tools that block on a person's answer: the first returns it, the second has it sent as a later turn. */
+/** Codex's question tools. The synchronous one blocks. The other receives answers in a later turn. */
 export const CODEX_ASK = new Set(["request_user_input", "request_user_input_async"]);
 
-/** The turn part carrying answers to `request_user_input_async`, as Codex's client sends them. */
-export const CODEX_REPLY = /^\s*<send_user_message_question_reply>([\s\S]*)<\/send_user_message_question_reply>\s*$/;
+/** The question replies a turn part carries, as Codex's client sends them. */
+export function codexReplies(path: string, text: string): { call: string; index: number; answer: string }[] | null {
+	const reply = /^\s*<send_user_message_question_reply>([\s\S]*)<\/send_user_message_question_reply>\s*$/.exec(text);
+	if (!reply) return null;
+	try {
+		const replies: unknown = JSON.parse(reply[1]!);
+		if (!Array.isArray(replies)) throw new Error();
+		return replies.map((one) => {
+			const ref: unknown = JSON.parse(one?.questionItemId);
+			if (
+				!Array.isArray(ref) ||
+				typeof ref[1] !== "string" ||
+				!Number.isInteger(ref[2]) ||
+				typeof one.answer !== "string"
+			)
+				throw new Error();
+			return { call: ref[1], index: ref[2], answer: one.answer };
+		});
+	} catch {
+		throw new Error(`${path} has a question reply in a shape quest does not know`);
+	}
+}
 
 /** One question Codex asked: its ID for `request_user_input`'s answers, and its options. */
 interface CodexQuestion {
@@ -437,7 +464,7 @@ function codexQuestions(path: string, args: unknown): CodexQuestion[] {
 }
 
 /**
- * A Codex rollout's typed turns, in sessions a person runs, and its answers to Codex's blocking questions, in those
+ * A Codex rollout's typed turns, in sessions a person runs, and its answers to Codex's questions, in those
  * and the sessions T3 Code drives, since T3 Code keeps no question's options. Headless (`exec`) sessions and
  * sub-agents take only machine-written prompts.
  */
@@ -512,28 +539,15 @@ export function readCodexMessages(path: string, since: number, repositories: Rep
 		const base = { time: new Date(at).toISOString(), harness: "codex", repository: where, session: session! };
 		/** Records the answers a turn part carries, if it is a question reply. */
 		const replies = (text: string): boolean => {
-			const reply = CODEX_REPLY.exec(text);
-			if (!reply) return false;
-			let each: Record<string, unknown>[];
-			try {
-				each = JSON.parse(reply[1]!);
-				if (!Array.isArray(each)) throw new Error();
-			} catch {
-				throw new Error(`${path} has a question reply in a shape quest does not know`);
-			}
-			for (const one of each) {
-				let ref: unknown;
-				try {
-					ref = JSON.parse(one?.questionItemId as string);
-				} catch {}
-				if (!Array.isArray(ref) || typeof one.answer !== "string")
-					throw new Error(`${path} has a question reply in a shape quest does not know`);
-				const questions = asked.get(ref[1] as string);
+			const each = codexReplies(path, text);
+			if (!each) return false;
+			for (const reply of each) {
+				const questions = asked.get(reply.call);
 				// A question before the window in a shape quest no longer knows was left unread above.
 				if (questions === null) continue;
-				const q = questions?.[ref[2] as number];
+				const q = questions?.[reply.index];
 				if (!q) throw new Error(`${path} has an answer to a question its log does not hold`);
-				entries.push(answer({ ...base, skill }, q.question, q.header, q.options, [one.answer]));
+				entries.push(answer({ ...base, skill }, q.question, q.header, q.options, [reply.answer]));
 			}
 			return true;
 		};

@@ -44,6 +44,8 @@ function pinned(root: string): string[] {
 	return [
 		`--attr-source=${empty}`,
 		"-c",
+		"merge.default=text",
+		"-c",
 		"merge.conflictStyle=merge",
 		"-c",
 		"merge.renames=true",

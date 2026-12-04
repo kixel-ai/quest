@@ -1,6 +1,6 @@
 # The merge queue runs the gate tier (.github/workflows/queue-build.yml), and `just check` and `just test` run its
-# check and test tasks. Each task lists the files it reads in `paths` and `inputs`, so an edit skips unrelated tasks,
-# and a task that passed for the same files takes no time the next run.
+# check and test tasks, or on Windows, where Nix runs none, the native suite's `windows-*` ones. Tasks declare files in `paths` and `inputs` and inherit inputs from `after` for selection
+# and caching, so an edit skips unrelated tasks and a task can reuse its pass for the same inputs.
 
 [repo]
 # What every task reads without a path of its own: the dev shell (flake, its lock, and the Nix it imports), the dependencies, and the
@@ -29,8 +29,14 @@ listed '*.nix' | xargs -0 nixfmt --check
 
 [tasks.tsc]
 tier = "gate"
-paths = ["packages/cli/", "packages/core/", "test/", "scripts/test.ts", "scripts/release-lock.ts", "tsconfig.json"]
+paths = ["packages/server/src/sync-tree.ts", "packages/server/src/tree.ts", "packages/server/src/clickhouse.ts", "packages/server/src/webhook.ts", "packages/server/src/http.ts", "packages/server/src/github.ts", "packages/cache/src/app-key.ts", "packages/cache/src/crypto.ts", "packages/cli/", "packages/core/", "test/", "scripts/test.ts", "scripts/release-lock.ts", "tsconfig.json"]
 run = "bun run tsc"
+
+# The visibility server, which runs on Bun and so takes Bun's types.
+[tasks.tsc-server]
+tier = "gate"
+paths = ["packages/cache/src/app-key.ts", "packages/cache/src/crypto.ts", "packages/server/", "packages/cli/", "packages/core/", "tsconfig.json"]
+run = "bun run tsc -p packages/server"
 
 # The Worker-safe readers, held to narrower types than the root project's.
 [tasks.tsc-core]
@@ -78,13 +84,21 @@ bash scripts/release-plan.test.sh
 # from the workspace packages and assets/.
 [tasks.test]
 tier = "gate"
-paths = ["packages/cli/", "packages/core/", "test/", "assets/", ".claude/skills/", ".agents/skills/", "scripts/test.ts", "docs/context.md", "tsconfig.json"]
+paths = ["packages/server/src/sync-tree.ts", "packages/server/src/tree.ts", "packages/server/src/clickhouse.ts", "packages/server/src/webhook.ts", "packages/server/src/http.ts", "packages/server/src/github.ts", "packages/cache/src/app-key.ts", "packages/cache/src/crypto.ts", "packages/cli/", "packages/core/", "test/", "assets/", ".claude/skills/", ".agents/skills/", "scripts/test.ts", "docs/context.md", "tsconfig.json"]
 run = "bun run test"
+
+# The visibility server's migrations, views, read-only user, and /api/query, each test file against its own throwaway
+# ClickHouse (the dev shell's), and `quest query` through them.
+[tasks.test-server]
+tier = "gate"
+# The CLI is in its paths since the tests run the `quest` binary; the root bunfig.toml preloads test/.
+paths = ["packages/cache/src/app-key.ts", "packages/cache/src/crypto.ts", "packages/server/", "packages/cli/", "packages/core/", "bunfig.toml", "test/preload.ts", "test/state.ts", "test/budget.ts"]
+run = "bun test --timeout 60000 packages/server"
 
 # The installed lifecycle of both builds, in parallel: the bundle, dist/quest.js, and the compiled dist/quest.
 [tasks.lifecycle-js]
 tier = "gate"
-paths = ["packages/cli/", "packages/core/", "assets/", "scripts/executable.mjs", "scripts/lifecycle-check.sh", "scripts/lifecycle-check.mjs"]
+paths = ["packages/server/src/sync-tree.ts", "packages/server/src/tree.ts", "packages/server/src/clickhouse.ts", "packages/server/src/webhook.ts", "packages/server/src/http.ts", "packages/server/src/github.ts", "packages/cache/src/app-key.ts", "packages/cache/src/crypto.ts", "packages/cli/", "packages/core/", "assets/", "scripts/executable.mjs", "scripts/lifecycle-check.sh", "scripts/lifecycle-check.mjs"]
 run = """
 bun run build
 bash scripts/lifecycle-check.sh "$PWD/dist/quest.js" dev
@@ -92,7 +106,7 @@ bash scripts/lifecycle-check.sh "$PWD/dist/quest.js" dev
 
 [tasks.lifecycle-bin]
 tier = "gate"
-paths = ["packages/cli/", "packages/core/", "assets/", "scripts/lifecycle-check.sh", "scripts/lifecycle-check.mjs"]
+paths = ["packages/server/src/sync-tree.ts", "packages/server/src/tree.ts", "packages/server/src/clickhouse.ts", "packages/server/src/webhook.ts", "packages/server/src/http.ts", "packages/server/src/github.ts", "packages/cache/src/app-key.ts", "packages/cache/src/crypto.ts", "packages/cli/", "packages/core/", "assets/", "scripts/lifecycle-check.sh", "scripts/lifecycle-check.mjs"]
 run = """
 bun run compile
 bash scripts/lifecycle-check.sh "$PWD/dist/quest" dev
@@ -121,7 +135,7 @@ run = "cd packages/web && bun --no-env-file biome check --error-on-warnings ."
 
 [tasks.tsc-web]
 tier = "gate"
-paths = ["packages/web/src/", "packages/web/test/", "packages/web/scripts/", "packages/web/tsconfig.json", "packages/web/wrangler.jsonc", "packages/core/"]
+paths = ["packages/web/src/", "packages/web/test/", "packages/web/scripts/", "packages/web/tsconfig.json", "packages/web/wrangler.jsonc", "packages/core/", "packages/cache/src/"]
 inputs = ["packages/web/package.json"]
 after = ["web-assets", "web-types"]
 run = "cd packages/web && bun --no-env-file tsc -p tsconfig.json"
@@ -135,7 +149,7 @@ run = "cd packages/web && bun --no-env-file tsc -p src/client/tsconfig.json"
 # The merge base is not part of the pass digest, so every selected skew check compares the two trees.
 [tasks.web-skew]
 tier = "gate"
-paths = ["packages/web/src/", "packages/web/scripts/", "packages/web/wrangler.jsonc", "packages/web/tsconfig.json", "packages/core/"]
+paths = ["packages/web/src/", "packages/web/scripts/", "packages/web/wrangler.jsonc", "packages/web/tsconfig.json", "packages/core/", "packages/cache/src/"]
 inputs = ["packages/web/package.json"]
 exclude = ["packages/web/src/client/"]
 cache = false
@@ -144,14 +158,14 @@ run = "cd packages/web && bun --no-env-file scripts/check-skew.ts"
 
 [tasks.test-web-unit]
 tier = "gate"
-paths = ["packages/web/src/", "packages/web/scripts/", "packages/web/test/unit/", "packages/web/migrations/*.sql", "packages/web/.gitignore", ".gitignore", "packages/core/"]
+paths = ["packages/web/src/", "packages/web/scripts/", "packages/web/test/unit/", "packages/web/migrations/*.sql", "packages/core/", "packages/cache/src/"]
 inputs = ["packages/web/package.json", "packages/web/tsconfig.json", "packages/web/vitest.config.ts", "packages/web/wrangler.jsonc", "tsconfig.json"]
 after = ["web-assets"]
 run = "cd packages/web && node ../../node_modules/vitest/vitest.mjs run --project unit"
 
 [tasks.test-web-integration]
 tier = "gate"
-paths = ["packages/web/src/", "packages/web/scripts/assets.ts", "packages/web/.gitignore", ".gitignore", "packages/web/test/", "packages/web/migrations/*.sql", "packages/web/wrangler.jsonc", "packages/web/tsconfig.json", "packages/web/vitest.config.ts", "packages/core/"]
+paths = ["packages/web/src/", "packages/web/test/", "packages/web/migrations/*.sql", "packages/web/wrangler.jsonc", "packages/web/tsconfig.json", "packages/web/vitest.config.ts", "packages/core/", "packages/cache/src/"]
 inputs = ["packages/web/package.json", "tsconfig.json"]
 exclude = ["packages/web/src/client/", "packages/web/test/unit/", "packages/web/test/workers/"]
 after = ["web-assets"]
@@ -159,22 +173,54 @@ run = "cd packages/web && node ../../node_modules/vitest/vitest.mjs run --projec
 
 [tasks.test-web-workerd]
 tier = "gate"
-paths = ["packages/web/src/", "packages/web/scripts/assets.ts", "packages/web/.gitignore", ".gitignore", "packages/web/test/", "packages/web/migrations/*.sql", "packages/web/wrangler.jsonc", "packages/web/tsconfig.json", "packages/web/vitest.config.ts", "packages/core/"]
+paths = ["packages/web/src/", "packages/web/test/", "packages/web/migrations/*.sql", "packages/web/wrangler.jsonc", "packages/web/tsconfig.json", "packages/web/vitest.config.ts", "packages/core/", "packages/cache/src/"]
 inputs = ["packages/web/package.json", "tsconfig.json"]
 # Shared test helpers affect both suites. The integration test files sit directly under test/.
 exclude = ["packages/web/test/unit/", "packages/web/test/*.test.ts"]
 after = ["web-assets"]
 run = "cd packages/web && node ../../node_modules/vitest/vitest.mjs run --project workers test/workers/"
 
-# The native Windows suite, which .github/workflows/windows.yml runs nightly
-# through platform.yml, whose Bun, the one that built quest there, runs it.
-[tasks.windows]
+[tasks.cache-types]
+tier = "gate"
+paths = ["packages/cache/wrangler.jsonc", "packages/cache/src/", "packages/cache/tsconfig.json"]
+inputs = ["packages/cache/package.json"]
+cache = false
+run = "cd packages/cache && node ../../node_modules/wrangler/bin/wrangler.js types --env-file /dev/null"
+
+[tasks.tsc-cache]
+tier = "gate"
+paths = ["packages/cache/", "packages/core/"]
+after = ["cache-types"]
+run = "bun --no-env-file tsc -p packages/cache"
+
+[tasks.test-cache]
+tier = "gate"
+paths = ["packages/cache/", "packages/core/"]
+run = "cd packages/cache && node ../../node_modules/vitest/vitest.mjs run"
+
+# The native Windows suite, which .github/workflows/windows.yml runs nightly through platform.yml, whose Bun, the one
+# that built quest there, runs it. Nix runs no gate task on Windows, so there `just check` and `just test` run its
+# check and test halves instead.
+[tasks.windows-install]
 tier = "nightly"
 nix = false
 os = ["windows"]
+run = "bun install --frozen-lockfile"
+
+[tasks.windows-check]
+tier = "nightly"
+nix = false
+os = ["windows"]
+after = ["windows-install"]
+run = "bun run check"
+
+# After the check, as one script ran both before, so the suite never competes with tsc for a small runner's CPU.
+[tasks.windows-test]
+tier = "nightly"
+nix = false
+os = ["windows"]
+after = ["windows-check"]
 run = """
-bun install --frozen-lockfile
-bun run check
 bun run test
 bun run build
 bun scripts/lifecycle-check.mjs dist/quest.js dev

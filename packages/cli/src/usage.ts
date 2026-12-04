@@ -1,31 +1,42 @@
 // `quest usage`: which harness, model, and effort worked on each PR, in which role and at what token cost, and how
 // the work went by the PR's own record. token-max reads and prices the sessions, on this host and any SSH host
-// named; quest ties each to a PR by the branches and repositories token-max exports for it.
+// named; quest ties each to a PR using token-max's export and where the session's host recorded it started.
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import {
+	addsPlans,
 	breakageKey,
+	type ChangedFile,
+	changedPaths,
 	type BreakageRecord,
 	type DecisionRecord,
 	handedBack,
+	heldHigh,
+	lowCovering,
+	lowPaths,
+	parseRiskFile,
 	questBranch,
 	type RecordedRisk,
 	recordedRisk,
 	type Repository,
+	RISK_FILE,
+	type RiskFile,
 	type Role,
 	ROLES,
 	type Seat,
 	type Routing,
 	type SessionRecord,
+	sessionTiming,
 	type Size,
 	SIZES,
 	type Tier,
 	riskier,
 	TIERS,
 	WAIT_KINDS,
+	type WaitKind,
 } from "@kixel-ai/quest-core/core";
 import { savedAdvice } from "./advise";
-import { readRouting } from "./routing";
+import { type Started, readRemoteStarts, readRouting, readStarted } from "./routing";
 import {
 	type Asked,
 	type BodyVersion,
@@ -90,6 +101,8 @@ export interface Session {
 	cwd: string | null;
 	/** The GitHub repositories, as lowercase `owner/repo`, its host resolved for it; null when it could not. */
 	repositories: string[] | null;
+	/** Whether its transcript recorded `repositories`, as Codex does when a session starts, rather than its checkout now. */
+	recorded?: boolean;
 	/** Each branch it named, with the first and last time, in epoch milliseconds. */
 	branches: { name: string; first: number; last: number }[];
 	/** Epoch milliseconds of its first and last request in the window. */
@@ -144,6 +157,7 @@ export interface PullRow {
 	/** Each online reviewer's passes and findings, as GitHub shows them. */
 	online: OnlineReview[];
 	sessions: SessionRow[];
+	benchmark: ReturnType<typeof benchmark> | null;
 }
 
 export interface SpendRow extends Tokens {
@@ -212,7 +226,7 @@ export interface ReviewerRow {
 	spent: Spend;
 }
 
-/** One writer A/B arm at one size in one cohort, over the PRs every Implementer line of which names both. */
+/** One writer A/B arm at one size in one cohort, over the PRs whose first Implementer line names both. */
 export interface ArmRow extends Omit<AccuracyRow, "size" | "spent"> {
 	/** The A/B the PRs were drawn in, null for lines written before cohorts were named, so no readout mixes two. */
 	cohort: string | null;
@@ -224,6 +238,8 @@ export interface ArmRow extends Omit<AccuracyRow, "size" | "spent"> {
 	/** Merged PRs old enough to judge their 7-day escape, and how many escaped. */
 	judged: number;
 	escaped: number;
+	/** Its PRs a later writer continued off the arm, as when the arm's model hit its usage limit. */
+	offArm: number;
 	/**
 	 * Spend in every role on the merged PRs with sessions, plus their share of each merged fix's spend; incomplete
 	 * when a fix whose merge-time attribution is unavailable merged after one of them.
@@ -250,16 +266,15 @@ export interface TierRow {
 }
 
 /**
- * The PRs whose classifier found them in a class, built in or the risk file's `## Automatic` one: how many merged, how many
- * were later fixed, and how long they waited on a person, the numbers that argue for or against merging the class
- * without a pick.
+ * The merged PRs whose every changed path the base's low paths, built in or its risk file's `## Low` list, cover, by a
+ * pattern naming one of their paths: how many merged, how many were low and so needed no pick, how many were later
+ * fixed, and how long they waited on a person, the numbers that argue for or against listing the pattern.
  */
-export interface ClassRow {
-	class: string;
-	pulls: number;
-	/** Those whose tier is low, so the class lands them without a pick. */
-	low: number;
+export interface LowRow {
+	pattern: string;
 	merged: number;
+	/** Those whose tier is low, so they landed without a pick. */
+	low: number;
 	culprits: number;
 	person: number;
 }
@@ -291,7 +306,9 @@ export interface Usage {
 	/** The writer A/B's arms, while it runs. */
 	arms: ArmRow[];
 	tiers: TierRow[];
-	classes: ClassRow[];
+	low: LowRow[];
+	/** Merged PRs whose changed paths GitHub lists cut short, which count toward no low path. */
+	unreadPaths: number[];
 	online: OnlineRow[];
 	/** Legacy time-split rollup. New reports always leave it empty. */
 	splits: [];
@@ -304,6 +321,8 @@ export interface Usage {
 	 * it falls; narrowed, those whose culprit or fix is reported. Incidents reach only the store.
 	 */
 	breakages: Breakage[];
+	/** Culprit PRs GitHub could not return for the report. */
+	unreadCauses: number[];
 	/** Merged PRs whose merge-time attribution is unavailable. Their claims are excluded from the report. */
 	unreadFixes: number[];
 	/** The sessions on no PR reported here, from every repository and agent token-max reads; null when narrowed. */
@@ -332,7 +351,96 @@ export interface UsageDependencies extends ClaimDependencies {
 	calls(since: number): CallLine[];
 	/** What `quest` routed a session on this host for, as the sender reads it; by default, none. */
 	routing?(harness: string, session: string): Routing | null;
+	/** Load the requested hosts' start records for the exported sessions. */
+	started?(sessions: Session[], ssh: string[]): StartedOf;
 }
+
+type SessionStart = Started & { copied?: true };
+
+/** Where a session started, looked up for the given host, defaulting to this host. */
+export type StartedOf = (harness: string, session: string, host?: string | null) => SessionStart | null;
+
+/** Where `session` started, when one of its exporting hosts kept it. */
+const startOf = (session: Session, started: StartedOf | undefined): SessionStart | null =>
+	session.id === null ? null : (started?.(session.harness, session.id, session.host) ?? null);
+
+/**
+ * Each session's start on its own host, or the start its copies agree on when that host kept none.
+ * The starts are read once, with each repository named as {@link currentNames} names token-max's.
+ */
+export async function currentStarts(
+	current: (name: string) => Promise<string>,
+	sessions: Session[],
+	read: StartedOf,
+): Promise<StartedOf> {
+	const id = (harness: string, session: string) => JSON.stringify([harness, session]);
+	const starts = new Map<string, Map<string | null, Started | null>>();
+	for (const session of sessions) {
+		if (session.id === null) continue;
+		const key = id(session.harness, session.id);
+		const copies = starts.get(key) ?? new Map<string | null, Started | null>();
+		if (copies.has(session.host)) continue;
+		starts.set(key, copies);
+		const start = read(session.harness, session.id, session.host);
+		if (start === null) {
+			copies.set(session.host, null);
+			continue;
+		}
+		const repositories = [...new Set(await Promise.all(start.repositories.map(current)))];
+		const origin = start.origin === null ? null : await current(start.origin);
+		copies.set(session.host, { ...start, origin, repositories });
+	}
+	const where = ({ origin, repositories, branch }: Started) =>
+		JSON.stringify([origin, [...repositories].sort(), branch]);
+	return (harness, session, host = null) => {
+		const copies = starts.get(id(harness, session));
+		if (copies === undefined) return null;
+		const own = copies.get(host);
+		if (own !== null || copies.size === 1) return own ?? null;
+		const [other, ...rest] = [...copies.values()].filter((start) => start !== null);
+		if (other === undefined) return null;
+		const recorded = where(other);
+		return rest.every((start) => where(start) === recorded) ? { ...other, copied: true } : null;
+	};
+}
+
+/**
+ * The repositories a session's own start adds to those its transcript recorded: a Codex log records the repository
+ * origin fetches from, so when that is the start's origin, the start's others are the forks origin pushes to.
+ */
+const pushedTo = (session: Session, start: Started | null): string[] => {
+	const recorded = session.recorded ? (session.repositories ?? []) : [];
+	return start?.origin != null && recorded.includes(start.origin)
+		? start.repositories.filter((r) => !recorded.includes(r))
+		: [];
+};
+
+/**
+ * The repositories named for `session` itself, without another session's in its folder: those its transcript
+ * recorded with any its start's origin pushed to, else its own start's, else those token-max resolved from its
+ * checkout now.
+ */
+export const ownRepositories = (session: Session, started?: StartedOf): string[] | null => {
+	const resolved = session.repositories?.length ? session.repositories : null;
+	const start = startOf(session, started);
+	return session.recorded && resolved
+		? [...resolved, ...pushedTo(session, start)]
+		: (start?.repositories ?? resolved);
+};
+
+/**
+ * The repositories `session` fetched from, as another session in its folder may borrow them: those its transcript
+ * recorded, else its own start's origin, else those token-max resolved from its checkout now. A fork origin pushes to
+ * stays its own, since a borrower naming both the upstream and the fork would match and route as neither.
+ */
+const fetchedFrom = (session: Session, started?: StartedOf): string[] | null => {
+	const resolved = session.repositories?.length ? session.repositories : null;
+	if (session.recorded && resolved) return resolved;
+	const start = startOf(session, started);
+	// A copied transcript can name a folder on another host that has nothing to do with this one.
+	if (start === null || start.copied) return resolved;
+	return start.origin === null ? null : [start.origin];
+};
 
 /** The install hint printed when token-max is missing. */
 export const TOKEN_MAX_MISSING =
@@ -395,6 +503,14 @@ export function parseSessions(text: string): Session[] {
 				review: flag(row.review, "a review mark"),
 				cwd: optional(row.cwd, "a directory"),
 				// A repository that is not on GitHub can head no PR here, so only GitHub's count.
+				recorded:
+					row.repositoriesSource === undefined ||
+					row.repositoriesSource === null ||
+					row.repositoriesSource === "checkout"
+						? false
+						: row.repositoriesSource === "recorded"
+							? true
+							: fail("a known repository source"),
 				repositories:
 					repositories === null
 						? null
@@ -551,49 +667,48 @@ export const causes = (body: string, repository: Repository): number[] => [
 	...new Set(culprits(body, repository).map((cause) => cause.number)),
 ];
 
-/** PR `number` of `repository`, or null when GitHub has none, as for a mistyped `## Caused by` link. */
-export async function readPull(client: GitHub, repository: Repository, number: number): Promise<Pull | null> {
-	const response = await client.request(`${repositoryPath(repository)}/pulls/${number}`, { allow: [404] });
-	return response.status === 404 ? null : pull(object(await response.json()));
+function pullResponse(client: GitHub, repository: Repository, number: number, allow: number[]): Promise<Response> {
+	return client.request(`${repositoryPath(repository)}/pulls/${number}`, { allow });
 }
+
+/** PR `number` of `repository`, or null when GitHub returns 404. */
+export async function readPull(client: GitHub, repository: Repository, number: number): Promise<Pull | null> {
+	const response = await pullResponse(client, repository, number, [404]);
+	return response.ok ? pull(object(await response.json())) : null;
+}
+
+type ReadCulprit = (number: number) => Promise<Pull | "missing" | "inaccessible">;
 
 /** Read a named culprit outside the report window once, including a missing PR. */
 function culpritReader(client: GitHub, repository: Repository, pulls: Pull[]) {
-	const known = new Map(pulls.map((pull) => [pull.number, Promise.resolve<Pull | null>(pull)]));
-	return (number: number): Promise<Pull | null> => {
+	const known = new Map<number, ReturnType<ReadCulprit>>(pulls.map((pull) => [pull.number, Promise.resolve(pull)]));
+	const unreadCauses = new Set<number>();
+	const readCulprit: ReadCulprit = (number) => {
 		let found = known.get(number);
-		if (found === undefined) known.set(number, (found = readPull(client, repository, number)));
+		if (found === undefined) {
+			found = pullResponse(client, repository, number, [403, 404, 451]).then(async (response) => {
+				if (response.ok) return pull(object(await response.json()));
+				unreadCauses.add(number);
+				return response.status === 404 ? "missing" : "inaccessible";
+			});
+			known.set(number, found);
+		}
 		return found;
 	};
-}
-
-/** What {@link fixBreakages} reads. */
-export interface FixSources {
-	client: GitHub;
-	repository: Repository;
-	pulls: Pull[];
-	/** Merge-time bodies of fixes, leaving the culprit's current record in `pulls`. */
-	attribution: Pull[];
-	/** The PRs a narrowed report shows; unset, every breakage. */
-	only?: Set<number>;
-	readCulprit?: ReturnType<typeof culpritReader>;
+	return { readCulprit, unreadCauses };
 }
 
 /**
- * A breakage for each culprit the merged PRs among `pulls` name under `## Caused by`, found when the fix opened, with
- * the incident its line closes. A culprit outside `pulls` is read from GitHub, once each; a link to no PR names no
- * culprit. An incident several lines close keeps the line of the fix updated last, so no body can send one twice.
- * Given `only`, it keeps only the breakages whose fix or culprit `only` names.
+ * Breakages named in merged fixes' merge-time descriptions, found when the fix opened. An incident several fixes
+ * close keeps the fix updated last. Given `only`, keep the breakages whose fix or culprit it names.
  */
-export async function fixBreakages({
-	client,
-	repository,
-	pulls,
-	attribution,
-	only,
-	readCulprit = culpritReader(client, repository, pulls),
-}: FixSources): Promise<BreakageRecord[]> {
-	const breakages: BreakageRecord[] = [];
+async function fixBreakages(
+	attribution: Pull[],
+	repository: Repository,
+	readCulprit: ReadCulprit,
+	only: ReadonlySet<number> | null,
+): Promise<Breakage[]> {
+	const breakages: Breakage[] = [];
 	const seen = new Set<string>();
 	// GitHub lists the newest update first.
 	for (const fix of attribution.filter((each) => each.state === "merged"))
@@ -602,13 +717,14 @@ export async function fixBreakages({
 			// A narrowed report reads no culprit of a breakage it leaves out.
 			if (only && !only.has(fix.number) && !only.has(cause.number)) continue;
 			const culprit = await readCulprit(cause.number);
-			if (!culprit) continue;
-			const breakage: BreakageRecord = {
+			if (typeof culprit === "string") continue;
+			const breakage: Breakage = {
 				repository: key(repository),
 				culprit: culpritOf(culprit),
 				fix: fix.number,
 				incident: cause.incident,
 				found: cause.found,
+				reviewer: cause.reviewer,
 				at: new Date(fix.created).toISOString(),
 			};
 			if (!seen.has(breakageKey(breakage))) breakages.push(breakage);
@@ -696,7 +812,7 @@ function trustedFixAuthors(client: GitHub, repository: Repository) {
 }
 
 /** Read the body that could have been trusted at merge, even if the author edited the PR since. */
-export async function fixBodies(client: GitHub, repository: Repository, pulls: Pull[]) {
+async function fixBodies(client: GitHub, repository: Repository, pulls: Pull[]) {
 	const bodies = new Map<number, string | null>();
 	let pending = pulls.flatMap(({ number, state, closed, updated }) =>
 		// Timestamps are whole seconds, so an update in the merge's second may still follow it.
@@ -900,6 +1016,7 @@ function pullRow(each: Pull, fixedBy: Map<number, number[]>, escaped: PullRow["e
 		escaped,
 		online: [],
 		sessions: [],
+		benchmark: null,
 	};
 }
 
@@ -914,23 +1031,25 @@ const add = (to: Tokens, from: Tokens) => {
 const zero = (): Tokens => ({ input: 0, cacheWrite: 0, cacheRead: 0, output: 0, cost: 0, complete: true });
 
 /**
- * Which repositories the directory `cwd` on `host` belongs to: those token-max resolved for the session, else those
- * it resolved for another session in that exact directory on the same host, as a Codex log records after the
- * checkout is deleted; null when nothing tells, since a branch name alone may be another repository's. A directory
- * above it never tells, since a nested clone may be another repository's.
+ * Which repositories the directory `cwd` on `host` belongs to: the session's own ({@link ownRepositories}), else those
+ * another session in that exact directory on the same host fetched from ({@link fetchedFrom}), as after the checkout
+ * is deleted; null when nothing tells, since a branch name alone may be another repository's. A directory above it
+ * never tells, since a nested clone may be another repository's.
  */
-function owners(sessions: Session[]): (session: Session) => string[] | null {
+export function owners(sessions: Session[], started?: StartedOf): (session: Session) => string[] | null {
+	const own = (session: Session) => ownRepositories(session, started);
 	const where = (session: Session) => JSON.stringify([session.host, session.cwd]);
 	const known = new Map<string, Set<string>>();
-	for (const session of sessions)
-		if (session.cwd !== null && session.repositories?.length) {
-			const names = known.get(where(session)) ?? new Set();
-			for (const name of session.repositories) names.add(name);
-			known.set(where(session), names);
+	for (const session of sessions) {
+		const names = fetchedFrom(session, started);
+		if (session.cwd !== null && names !== null) {
+			const all = known.get(where(session)) ?? new Set();
+			for (const name of names) all.add(name);
+			known.set(where(session), all);
 		}
+	}
 	return (session) => {
-		if (session.repositories?.length) return session.repositories;
-		const names = session.cwd === null ? undefined : known.get(where(session));
+		const names = own(session) ?? (session.cwd === null ? undefined : known.get(where(session)));
 		return names ? [...names] : null;
 	};
 }
@@ -991,18 +1110,29 @@ const pinOf = (session: Session, pins: Pins | undefined) =>
 	session.id === null ? undefined : pins?.get(`${session.harness}\0${session.id}`);
 
 /**
- * The branches a session reached, latest first, as matching it to a PR tries them: for a review that recorded on no
- * PR, its pinned branch in its checkout's repository, so a PR opening on it later counts but a stranger fork's of the
- * same name, which the review skipped, does not; then each its transcript named, which count only where its
- * repository is known, since another repository may use the same branch name.
+ * The branches a session reached, latest first, as matching it to a PR tries them, each as the repositories to try it
+ * in, in order: for a review that recorded on no PR, its pinned branch in its checkout's repository, so a PR opening on
+ * it later counts but a stranger fork's of the same name, which the review skipped, does not; then each its transcript
+ * named, which count only where its repository is known, since another repository may use the same branch name; then
+ * the one it started on, in the repositories its checkout had then.
  */
-function reaches(session: Session, known: string[] | null, pins: Pins | undefined): Reached[] {
+function reaches(session: Session, known: string[] | null, pins: Pins | undefined, start: Started | null): Reached[][] {
 	const pin = pinOf(session, pins);
-	const pinned: Reached[] =
-		pin && pin.pull === null ? [{ name: pin.branch, first: session.start, repositories: [pin.origin] }] : [];
+	const pinned: Reached[][] =
+		pin && pin.pull === null ? [[{ name: pin.branch, first: session.start, repositories: [pin.origin] }]] : [];
+	// A kept start names repositories, so `known` is null only for a session with none.
 	if (known === null) return pinned;
+	// A PR headed from the fork origin pushes to counts only where none headed from the repository a Codex log
+	// recorded does, as a branch of the same name may be the upstream's.
+	const pushed = pushedTo(session, start);
+	const fetched = known.filter((r) => !pushed.includes(r));
+	const at = (name: string, first: number): Reached[] => [
+		{ name, first, repositories: fetched },
+		...(pushed.length > 0 ? [{ name, first, repositories: pushed }] : []),
+	];
+	const began = start?.branch == null ? [] : [at(start.branch, session.start)];
 	const seen = [...session.branches].sort((a, b) => b.last - a.last);
-	return [...pinned, ...seen.map((b) => ({ name: b.name, first: b.first, repositories: known }))];
+	return [...pinned, ...seen.map((b) => at(b.name, b.first)), ...began];
 }
 
 /**
@@ -1015,10 +1145,11 @@ function attribute(
 	evidence: Session[],
 	pulls: Pull[],
 	pins?: Pins,
+	started?: StartedOf,
 ): { own: Map<Session, Pull>; known: (session: Session) => string[] | null } {
 	const branches = byBranch(pulls);
 	const own = new Map<Session, Pull>();
-	const owned = owners(evidence);
+	const owned = owners(evidence, started);
 	for (const session of sessions) {
 		const url = pinOf(session, pins)?.pull?.toLowerCase();
 		const recorded = url === undefined ? undefined : pulls.find((each) => each.url.toLowerCase() === url);
@@ -1026,7 +1157,7 @@ function attribute(
 			own.set(session, recorded);
 			continue;
 		}
-		for (const reached of reaches(session, owned(session), pins)) {
+		for (const reached of reaches(session, owned(session), pins, startOf(session, started)).flat()) {
 			const found = headed(branches, reached);
 			if (found) {
 				own.set(session, found);
@@ -1039,17 +1170,37 @@ function attribute(
 
 /**
  * Each of `sessions` whose latest branch, its pinned one first, heads no PR among `pulls`, by the rule
- * {@link attribute} uses, with that branch, so a PR that opens on it later can be noticed. A review that recorded on a
- * PR, a session whose repository is unknown and that has no pin, or one that named no branch has none to wait for.
+ * {@link attribute} uses, with that branch and the one it started on when that heads none either, so a PR that opens
+ * on either later can be noticed. One whose branch heads only a fork's PR still waits on the repositories its log
+ * recorded, whose PR would win. A review that recorded on a PR, a session whose repository is unknown and that has
+ * no pin, or one that named no branch has none to wait for.
  */
-export function unheaded(sessions: Session[], evidence: Session[], pulls: Pull[], pins?: Pins): Map<Session, Reached> {
+export function unheaded(
+	sessions: Session[],
+	evidence: Session[],
+	pulls: Pull[],
+	pins?: Pins,
+	started?: StartedOf,
+): Map<Session, Reached[]> {
 	const branches = byBranch(pulls);
-	const owned = owners(evidence);
-	const waiting = new Map<Session, Reached>();
+	const owned = owners(evidence, started);
+	const waiting = new Map<Session, Reached[]>();
 	for (const session of sessions) {
 		if ((pinOf(session, pins)?.pull ?? null) !== null) continue;
-		const reached = reaches(session, owned(session), pins)[0];
-		if (reached !== undefined && headed(branches, reached) === null) waiting.set(session, reached);
+		const start = startOf(session, started);
+		const tried = reaches(session, owned(session), pins, start);
+		// Those of a branch's repositories tried before the first heading a PR, as one opening there would win.
+		const ahead = (each: Reached[]) => {
+			const at = each.findIndex((reached) => headed(branches, reached) !== null);
+			return at === -1 ? each : each.slice(0, at);
+		};
+		const latest = tried[0];
+		if (latest === undefined) continue;
+		const pending = ahead(latest);
+		// The start's branch, tried last, when it is not the latest too and the latest heads none.
+		const began =
+			pending.length === latest.length && start?.branch != null && tried.length > 1 ? ahead(tried.at(-1)!) : [];
+		if (pending.length + began.length > 0) waiting.set(session, [...pending, ...began]);
 	}
 	return waiting;
 }
@@ -1076,11 +1227,13 @@ export interface RecordSources {
 	pins?: Pins;
 	/** What `quest` routed a session on this host for, or null. */
 	routing?: (harness: string, session: string) => Routing | null;
+	/** Where a session started on the host that exported it, or null. */
+	started?: StartedOf;
 }
 
 /** Each session's record, attributed to the PRs in the window, whose review records name their reviewers and classifier. */
 export function sessionRecords(sources: RecordSources): Map<Session, SessionRecord> {
-	const { repository, sessions, evidence, pulls, waits, calls, emit, since, pins, routing } = sources;
+	const { repository, sessions, evidence, pulls, waits, calls, emit, since, pins, routing, started } = sources;
 	// Only the reviewer sessions are read, so no PR author can stop every session's record with a body this version
 	// cannot parse.
 	const reviewers = new Set(pulls.flatMap((pull) => reviewSessions(pull.body)));
@@ -1088,7 +1241,7 @@ export function sessionRecords(sources: RecordSources): Map<Session, SessionReco
 	return buildRecords({
 		repository,
 		sessions,
-		...attribute(sessions, evidence, pulls, pins),
+		...attribute(sessions, evidence, pulls, pins, started),
 		pins,
 		reviewers,
 		classifiers,
@@ -1097,6 +1250,7 @@ export function sessionRecords(sources: RecordSources): Map<Session, SessionReco
 		emit,
 		since,
 		routing,
+		started: (s) => startOf(s, started),
 	});
 }
 
@@ -1407,42 +1561,37 @@ function reviewerRows(pulls: PullRow[]): ReviewerRow[] {
 }
 
 /**
- * The writer A/B's rollup: each sized PR whose every Implementer line names the same arm, cohort, writer, and advisor
- * counts in it, under the cohort, size, and writer its first line names, with every session's spend on it, the
- * advisor's included, an effort of `unknown` matching any but making the row's effort `unknown`; a writer off its arm, such as a fallback that names none or an iterate on another model, effort, or
- * advisor, leaves its PR in neither.
+ * The writer A/B's rollup: each sized PR whose first Implementer line names an arm counts in it, under the cohort,
+ * size, arm, writer, effort, and advisor that line names, with every session's spend on it, the advisor's included.
+ * Iterates hand an armed PR to the next writer at the arm's usage limit, so a later line off the arm (another arm,
+ * cohort, writer, advisor, or known effort) keeps the PR in its arm, lest the arm that hits more limits lose its
+ * harder PRs, and counts it in `offArm`.
  */
 async function armRows(
 	pulls: PullRow[],
 	all: Map<number, PullRow>,
 	fixCauses: Map<number, number[]>,
-	readCulprit: ReturnType<typeof culpritReader>,
+	readCulprit: ReadCulprit,
 	mergedAt: Map<number, number>,
 	unreadFixes: number[],
 ): Promise<ArmRow[]> {
 	const rows = new Map<string, ArmRow>();
 	const seen = new Map<ArmRow, Set<string>>();
-	const fixShares = new Map<number, number>();
+	const fixShares = new Map<number, number | null>();
 	const latest = tallied(pulls, (each) => each.implementers.length > 0);
 	for (const each of pulls) {
 		const first = each.implementers[0];
 		if (!first?.arm || each.size === null || each.unread.length > 0) continue;
-		const { harness, model, advisor, arm, cohort } = first;
-		// A line that did not report its effort leaves the PR's treatment unverified.
-		const effort = each.implementers.some((other) => other.effort === "unknown") ? "unknown" : first.effort;
-		const efforts = new Set(each.implementers.map((other) => other.effort).filter((e) => e !== "unknown"));
-		if (
-			efforts.size > 1 ||
-			each.implementers.some(
-				(other) =>
-					other.arm !== arm ||
-					other.cohort !== cohort ||
-					other.harness !== harness ||
-					other.model !== model ||
-					other.advisor !== advisor,
-			)
-		)
-			continue;
+		const { harness, model, advisor, arm, cohort, effort } = first;
+		const offArm = each.implementers.some(
+			(other) =>
+				other.arm !== arm ||
+				other.cohort !== cohort ||
+				other.harness !== harness ||
+				other.model !== model ||
+				other.advisor !== advisor ||
+				(other.effort !== "unknown" && effort !== "unknown" && other.effort !== effort),
+		);
 		const id = JSON.stringify([cohort, each.size, arm, harness, model, effort, advisor]);
 		let row = rows.get(id);
 		if (!row) {
@@ -1459,10 +1608,12 @@ async function armRows(
 				spend: zero(),
 				judged: 0,
 				escaped: 0,
+				offArm: 0,
 				mergedSpend: { pulls: 0, cost: 0, complete: true },
 			};
 			rows.set(id, row);
 		}
+		if (offArm) row.offArm++;
 		outcome(row, each, latest);
 		sessionsOn(row, seen, each);
 		const escaped = each.escaped[7];
@@ -1478,10 +1629,15 @@ async function armRows(
 				let shares = fixShares.get(fix);
 				if (shares === undefined) {
 					shares = 0;
-					for (const cause of fixCauses.get(fix)!) if (await readCulprit(cause)) shares++;
+					for (const cause of fixCauses.get(fix)!) {
+						const culprit = await readCulprit(cause);
+						if (culprit === "inaccessible") shares = null;
+						else if (shares !== null && culprit !== "missing") shares++;
+					}
 					fixShares.set(fix, shares);
 				}
-				addPullCost(row.mergedSpend, all.get(fix)!, shares);
+				if (shares === null) row.mergedSpend.complete = false;
+				else addPullCost(row.mergedSpend, all.get(fix)!, shares);
 			}
 		}
 	}
@@ -1537,16 +1693,72 @@ function tierRows(pulls: PullRow[]): TierRow[] {
 	});
 }
 
-/** One row per class, built in or `## Automatic`, the PRs' classifiers named, by name. */
-function classRows(pulls: PullRow[]): ClassRow[] {
-	const names = [...new Set(pulls.flatMap((each) => each.risk?.class ?? []))].sort();
-	return names.map((name) => {
-		const rows = pulls.filter((each) => each.risk?.class === name);
+/** How many changed files GitHub lists for a PR at most, so a list that long may be cut short. */
+const PULL_FILES = 3000;
+
+/** The risk file on `repository`'s default branch, or null where it has none; one that cannot be read fails. */
+async function defaultRisk(client: GitHub, repository: Repository): Promise<RiskFile | null> {
+	const response = await client.request(`${repositoryPath(repository)}/contents/${RISK_FILE}`, { allow: [404] });
+	if (response.status === 404) return null;
+	const content = object(await response.json()).content;
+	if (typeof content !== "string") throw new Error(`the default branch's ${RISK_FILE} is not a file`);
+	// The retired `## Automatic` section grants nothing, as the land gate reads the base.
+	const file = parseRiskFile(Buffer.from(content, "base64").toString("utf8"));
+	if (file.problems.length > 0)
+		throw new Error(`the default branch's ${RISK_FILE} cannot be read: ${file.problems.join("; ")}`);
+	return file;
+}
+
+/** Each of PRs `numbers`' changed files, or null where GitHub may have cut the list short. */
+async function changedFiles(
+	client: GitHub,
+	repository: Repository,
+	numbers: number[],
+): Promise<Map<number, ChangedFile[] | null>> {
+	const read = new Map<number, ChangedFile[] | null>();
+	for (let start = 0; start < numbers.length; start += 8)
+		await Promise.all(
+			numbers.slice(start, start + 8).map(async (number) => {
+				const files: ChangedFile[] = [];
+				let next: string | undefined = `${repositoryPath(repository)}/pulls/${number}/files?per_page=100`;
+				while (next) {
+					const page = await client.list(next);
+					for (const row of page.rows)
+						files.push({
+							filename: String(row.filename),
+							...(typeof row.previous_filename === "string"
+								? { previous_filename: row.previous_filename }
+								: {}),
+							status: String(row.status),
+							additions: Number(row.additions),
+							deletions: Number(row.deletions),
+						});
+					next = link(page.response, "next");
+				}
+				read.set(number, files.length >= PULL_FILES ? null : files);
+			}),
+		);
+	return read;
+}
+
+/**
+ * One row per low path of `file`, built in first, over the merged PRs among `pulls` adding nothing to plans whose every
+ * path in `files` the low paths cover, as the land gate judges it, and that the row's pattern names one path of.
+ */
+export function lowRows(pulls: PullRow[], file: RiskFile | null, files: Map<number, ChangedFile[] | null>): LowRow[] {
+	const low = lowPaths(file);
+	const covered = pulls.flatMap((pull) => {
+		const changed = pull.state === "merged" ? files.get(pull.number) : null;
+		// One adding to plans never lands on its tier alone, as the land gate judges it.
+		const by = changed && !addsPlans(changed) ? lowCovering(low, heldHigh(file), changedPaths(changed)) : null;
+		return by === null ? [] : [{ pull, patterns: by.map((each) => each.pattern) }];
+	});
+	return [...new Set(low.map((each) => each.pattern))].map((pattern) => {
+		const rows = covered.filter((each) => each.patterns.includes(pattern)).map((each) => each.pull);
 		return {
-			class: name,
-			pulls: rows.length,
-			low: rows.filter((each) => each.risk!.tier === "low").length,
-			merged: rows.filter((each) => each.state === "merged").length,
+			pattern,
+			merged: rows.length,
+			low: rows.filter((each) => each.risk?.tier === "low").length,
 			culprits: rows.filter((each) => each.fixedBy.length > 0).length,
 			person: rows.reduce((sum, each) => sum + personWait(each.sessions), 0),
 		};
@@ -1566,16 +1778,38 @@ function riskNote(risk: RecordedRisk): string {
 
 /** How long `sessions` waited on a person's answer, in milliseconds, a shared session's in its share. */
 function personWait(sessions: SessionRow[]): number {
-	return waitsByKind(sessions).get("person") ?? 0;
+	return sessions.reduce((sum, s) => sum + (sessionTiming(s).byKind.person ?? 0) / s.pulls.length, 0);
 }
 
-/** How long `sessions` waited, in milliseconds by kind, a shared session's waits counted in its share. */
-function waitsByKind(sessions: SessionRow[]): Map<string, number> {
-	const totals = new Map<string, number>();
-	for (const s of sessions)
-		for (const w of s.waits ?? [])
-			totals.set(w.kind, (totals.get(w.kind) ?? 0) + (Date.parse(w.end) - Date.parse(w.start)) / s.pulls.length);
-	return totals;
+/** Measured per-PR totals, dividing shared sessions over their PRs as ClickHouse does. */
+function benchmark(sessions: SessionRow[]) {
+	const spend = zero();
+	const byKind: Partial<Record<WaitKind, number>> = {};
+	let active: number | null = null;
+	let wait: number | null = null;
+	let cpu: number | null = null;
+	let unknown = 0;
+	let sessionsWithoutTurns = 0;
+	let sessionsWithoutWaits = 0;
+	for (const s of sessions) {
+		const share = s.pulls.length;
+		for (const m of s.models) add(spend, portion(s, m));
+		const timing = sessionTiming(s);
+		if (timing.active === null) sessionsWithoutTurns++;
+		else active = (active ?? 0) + timing.active / share;
+		if (timing.waiting === null) sessionsWithoutWaits++;
+		else wait = (wait ?? 0) + timing.waiting / share;
+		if (timing.cpu !== null) cpu = (cpu ?? 0) + timing.cpu / share;
+		unknown += timing.unknown / share;
+		for (const kind of WAIT_KINDS) {
+			const ms = timing.byKind[kind];
+			if (ms !== undefined) byKind[kind] = (byKind[kind] ?? 0) + ms / share;
+		}
+	}
+	// Session pricing can include requests that the model breakdown cannot identify.
+	spend.cost = sessions.reduce((sum, s) => sum + s.cost / s.pulls.length, 0);
+	spend.complete &&= sessions.every((s) => s.complete);
+	return { ...spend, active, wait, unknown, cpu, byKind, sessionsWithoutTurns, sessionsWithoutWaits };
 }
 
 function onlineRows(pulls: PullRow[]): OnlineRow[] {
@@ -1709,9 +1943,11 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 	const allRows = all.map((pull) => pullRow(pull, fixedBy, escaped.get(pull.number)!));
 	const rows = only === null ? allRows : allRows.filter((row) => only.has(row.number));
 	const byNumber = new Map(allRows.map((row) => [row.number, row]));
-	const readCulprit = culpritReader(client, repository, all);
-	const read = deps.sessions(new Date(since), options.ssh ?? []);
-	const exported = read === null ? null : await currentNames(currentNamer(client), read);
+	const { readCulprit, unreadCauses } = culpritReader(client, repository, all);
+	const ssh = options.ssh ?? [];
+	const read = deps.sessions(new Date(since), ssh);
+	const current = currentNamer(client);
+	const exported = read === null ? null : await currentNames(current, read);
 	const { kept, dropped } = fold(exported ?? []);
 	let unattributed: Usage["unattributed"] = null;
 	let incomplete: Session[] = [];
@@ -1719,6 +1955,8 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 	let decisions: DecisionRow[] = [];
 	const unreadDecisions: Usage["unreadDecisions"] = [];
 	if (exported !== null) {
+		const readStart = deps.started?.(exported, ssh);
+		const started = readStart ? await currentStarts(current, exported, readStart) : undefined;
 		// This clone's advise calls set their sessions' role, and bring the agy ones token-max cannot read.
 		const advised = savedAdvice(top, key(up.github.head), since);
 		const sessions = [...kept, ...advised.sessions];
@@ -1733,6 +1971,7 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 			calls: deps.calls(since),
 			since,
 			routing: deps.routing,
+			started,
 		});
 		const attributed: Session[] = [];
 		const left: Session[] = [];
@@ -1750,9 +1989,10 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 		const reported = narrowed ? attributed : [...attributed, ...left];
 		// A session on no PR yet, such as planning before its PR opens, still asked its decisions in this repository,
 		// as the sender sends them.
+		const known = owners(exported, started);
 		const planned = narrowed
 			? []
-			: left.filter((session) => session.host === null && (session.repositories ?? []).includes(key(repository)));
+			: left.filter((session) => session.host === null && (known(session) ?? []).includes(key(repository)));
 		const unplaced =
 			planned.length === 0
 				? new Map<Session, SessionRecord>()
@@ -1766,6 +2006,7 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 						calls: [],
 						emit: new Set(planned),
 						since,
+						started,
 					});
 		decisions = decisionRows(
 			await reportedDecisions({
@@ -1804,21 +2045,17 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 	for (const row of rows) {
 		const read = online.get(row.number);
 		row.online = read?.online ?? [];
+		if (row.sessions.length) row.benchmark = benchmark(row.sessions);
 		// `quest ready` and hand edits drop the section before merge, so an earlier body counts too.
 		if (read?.bodies.some(handedBack)) row.handedBack = true;
 	}
-	const breakages = named(
-		await fixBreakages({
-			client,
-			repository,
-			pulls: all,
-			attribution,
-			only: only ?? undefined,
-			readCulprit,
-		}),
-		attribution,
+	const risk = await defaultRisk(client, repository);
+	const files = await changedFiles(
+		client,
 		repository,
+		rows.filter((row) => row.state === "merged").map((row) => row.number),
 	);
+	const breakages = await fixBreakages(attribution, repository, readCulprit, only);
 	return {
 		repository: key(repository),
 		since: options.since,
@@ -1840,12 +2077,14 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 			unreadFixes,
 		),
 		tiers: tierRows(rows),
-		classes: classRows(rows),
+		low: lowRows(rows, risk, files),
+		unreadPaths: rows.flatMap((row) => (files.get(row.number) === null ? [row.number] : [])),
 		online: onlineRows(rows),
 		splits: [],
 		decisions,
 		unreadDecisions,
 		breakages,
+		unreadCauses: [...unreadCauses],
 		unreadFixes,
 		unattributed,
 		folded: { copies: folded.length, hosts: [...new Set(folded.map((session) => session.host))] },
@@ -1884,21 +2123,8 @@ const answers = (r: Omit<OnlineReview, "reviewer" | "finalHead">) =>
 
 const seat = ({ model, effort }: Seat) => `${model} ${effort}`;
 
-/** A fix's breakage: its culprit's tier, size, writers, and reviewers, then who found it, and when after the merge. */
-/** A breakage as `quest usage` reports it, with the reviewer its fix's line names, which no upload carries. */
+/** A breakage as `quest usage` reports it, with the named reviewer or null. */
 export type Breakage = BreakageRecord & { reviewer: string | null };
-
-/** Each of `breakages` with the reviewer its fix's `## Caused by` line names, read from that fix among `pulls`. */
-function named(breakages: BreakageRecord[], pulls: Pull[], repository: Repository): Breakage[] {
-	const fixes = new Map(pulls.map((each) => [each.number, each]));
-	return breakages.map((b) => {
-		const fix = b.fix === null ? undefined : fixes.get(b.fix);
-		const cause = culprits(fix?.body ?? "", repository).find(
-			(c) => c.number === b.culprit?.number && c.incident === b.incident,
-		);
-		return { ...b, reviewer: cause?.reviewer ?? null };
-	});
-}
 
 function breakageText(b: Breakage): string {
 	const c = b.culprit!;
@@ -1926,18 +2152,6 @@ const duration = (ms: number) =>
 			? `${(ms / 3_600_000).toFixed(1)}h`
 			: `${Math.round(ms / 60_000)}m`;
 
-/**
- * The time a PR's sessions spent in each kind of wait, a shared session's in its share, and how many sessions'
- * waits are unknown, as for those read on another host; empty when there is nothing to say.
- */
-function waitTotals(sessions: SessionRow[]): string {
-	const totals = waitsByKind(sessions);
-	const unknown = sessions.filter((s) => s.waits === null).length;
-	const parts = WAIT_KINDS.filter((kind) => totals.has(kind)).map((kind) => `${kind} ${duration(totals.get(kind)!)}`);
-	if (unknown) parts.push(`unknown for ${unknown} session${unknown === 1 ? "" : "s"} on other hosts`);
-	return parts.join(", ");
-}
-
 /** Rows of cells, each column padded to its widest cell. */
 function table(rows: string[][]): string[] {
 	const widths = rows.reduce<number[]>((w, row) => row.map((cell, i) => Math.max(w[i] ?? 0, cell.length)), []);
@@ -1964,10 +2178,7 @@ export function usageLines(report: Usage): string[] {
 			"",
 			`#${row.number} ${row.size ?? "-"} ${row.risk?.tier ?? "-"} ${state}: ${row.title} (${row.branch})`,
 		);
-		if (row.risk)
-			lines.push(
-				`  risk: ${row.risk.tier}, ${row.risk.reason}${riskNote(row.risk)}${row.risk.class === null ? "" : `; class ${row.risk.class}`}`,
-			);
+		if (row.risk) lines.push(`  risk: ${row.risk.tier}, ${row.risk.reason}${riskNote(row.risk)}`);
 		for (const i of row.implementers) {
 			const notes = [
 				i.size,
@@ -2006,8 +2217,22 @@ export function usageLines(report: Usage): string[] {
 			]),
 		);
 		if (sessions.length) lines.push("  sessions:", ...table(sessions));
-		const waited = waitTotals(row.sessions);
-		if (waited) lines.push(`  waits: ${waited}`);
+		if (row.benchmark) {
+			const b = row.benchmark;
+			const measured = (ms: number | null) => (ms === null ? "unknown" : duration(ms));
+			lines.push(
+				`  total: ${tokens(b)}, observed CPU ${measured(b.cpu)}`,
+				`  time: active ${measured(b.active)}, timed waits ${measured(b.wait)}, unknown remainder ${duration(b.unknown)}`,
+			);
+			if (b.sessionsWithoutTurns || b.sessionsWithoutWaits)
+				lines.push(
+					`  timing coverage: ${b.sessionsWithoutTurns} sessions without measured turns, ${b.sessionsWithoutWaits} without wait data`,
+				);
+			const kinds = WAIT_KINDS.flatMap((kind) =>
+				b.byKind[kind] === undefined ? [] : [`${kind} ${duration(b.byKind[kind]!)}`],
+			);
+			if (kinds.length) lines.push(`  waits by kind (may overlap): ${kinds.join(", ")}`);
+		}
 	}
 	if (report.spend.length)
 		lines.push(
@@ -2075,7 +2300,7 @@ export function usageLines(report: Usage): string[] {
 				const a = report.arms[index]!;
 				return [
 					line,
-					`     7-day escapes ${a.escaped}/${a.judged} (${percent(a.escaped, a.judged)}), ${armCost(a)}`,
+					`     7-day escapes ${a.escaped}/${a.judged} (${percent(a.escaped, a.judged)}), ${armCost(a)}; ${a.offArm} continued off the arm`,
 				];
 			}),
 		);
@@ -2091,17 +2316,20 @@ export function usageLines(report: Usage): string[] {
 				]),
 			),
 		);
-	if (report.classes.length)
+	if (report.low.length)
 		lines.push(
 			"",
-			"By automatic class:",
+			"By low path, over merged PRs it covers:",
 			...table(
-				report.classes.map((c) => [
+				report.low.map((l) => [
 					" ",
-					c.class,
-					`${c.pulls} PRs, ${c.low} low, ${c.merged} merged, ${c.culprits} later fixed; waited on a person ${duration(c.person)}`,
+					l.pattern,
+					`${l.merged} merged, ${l.low} low, ${l.culprits} later fixed; waited on a person ${duration(l.person)}`,
 				]),
 			),
+			...(report.unreadPaths.length
+				? [`  paths cut short, counted under none: ${report.unreadPaths.map((n) => `#${n}`).join(", ")}`]
+				: []),
 		);
 	if (report.online.length)
 		lines.push(
@@ -2155,6 +2383,8 @@ export function usageLines(report: Usage): string[] {
 			"Breakages, by the merged fix naming its culprit under ## Caused by:",
 			...table(report.breakages.map((b) => [" ", `#${b.culprit!.number}`, breakageText(b)])),
 		);
+	if (report.unreadCauses.length)
+		lines.push("", `Culprit PRs unread: ${report.unreadCauses.map((n) => `#${n}`).join(", ")}.`);
 	if (report.unreadFixes.length)
 		lines.push(
 			"",
@@ -2194,5 +2424,22 @@ export function usageDependencies(github: ClaimDependencies): UsageDependencies 
 		waits: (since) => readWaits(since),
 		calls: (since) => readCalls(since),
 		routing: (harness, session) => readRouting(process.env, harness, session),
+		started: usageStarts,
 	};
+}
+
+function usageStarts(sessions: Session[], ssh: string[]): StartedOf {
+	const requested = new Set(ssh);
+	const byHost = new Map<string, { harness: string; id: string }[]>();
+	for (const { host, harness, id } of sessions) {
+		if (host === null) continue;
+		if (!requested.has(host)) throw new Error(`token-max returned an unrequested SSH host ${JSON.stringify(host)}`);
+		if (id === null) continue;
+		const group = byHost.get(host);
+		if (group === undefined) byHost.set(host, [{ harness, id }]);
+		else group.push({ harness, id });
+	}
+	const remote = new Map([...byHost].map(([host, group]) => [host, readRemoteStarts(host, group)]));
+	return (harness, session, host = null) =>
+		host === null ? readStarted(process.env, harness, session) : (remote.get(host)?.(harness, session) ?? null);
 }

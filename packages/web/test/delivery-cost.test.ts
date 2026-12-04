@@ -7,7 +7,7 @@ import { Browser } from "./browser";
 import { FakeGitHub, type FakeRepo } from "./fake-github";
 import { issue } from "./issue";
 import { attest } from "./review";
-import { drainQueues, elapse } from "./runs";
+import { drainQueues, elapse, swept } from "./runs";
 
 // What each kind of webhook delivery costs the installation's GitHub limits, against a fake GitHub that answers every
 // GET with its body's ETag as GitHub does: a 304 is free, so only an answer that changed costs a REST request.
@@ -24,8 +24,8 @@ const TREE = {
 	"README.md": "# Example\n",
 	"quest/README.md": "# Example\n\n## Goal\n\nShip it.\n",
 	"quest/m0/README.md": "# m0\n\n## Goal\n\nFirst.\n",
-	// A class every pull request's record names but none's paths fit, so each low-risk one is compared with the base but none lands.
-	"RISK.md": "# Risk\n\n## Automatic\n\n- `docs` (`docs/`) - prose nothing builds or runs\n",
+	// A low path none's paths fit, so each low-risk one is compared with the base but none lands.
+	"RISK.md": "# Risk\n\n## Low\n\n- `docs/` - prose nothing builds or runs\n",
 };
 let github: FakeGitHub;
 let deliveries = 0;
@@ -62,11 +62,11 @@ function repo(): FakeRepo {
 }
 
 /** The GraphQL queries one pull request's status read costs. */
-const STATUS = 5;
+const STATUS = 4;
 
-/** A body recording a low-risk review of `head` in class `docs`. */
+/** A body recording a low-risk review of `head`. */
 const body = (head: string) =>
-	`Adds the widget.\n\n## Review\n\n${REVIEW_MARK}\n\n- Risk: low, \`docs only\`\n- Classified: low by default\n- Head: ${head}\n- Class: \`docs\`\n`;
+	`Adds the widget.\n\n## Review\n\n${REVIEW_MARK}\n\n- Risk: low, \`docs only\`\n- Classified: low by default\n- Head: ${head}\n`;
 
 /**
  * Delivers what `act` sends once the repository's reads have settled: the REST requests GitHub charged for it, and its
@@ -181,14 +181,14 @@ test("a delivery costs only the requests whose answers changed on GitHub", async
 	// A start delivered after its finish leaves the row stale with nothing to read, so the sweep reads its status.
 	expect(await cost(() => deliver("check_run", { action: "created", check_run: { head_sha: first } }))).toEqual([0, 0]);
 	expect(await stale()).toBe(1);
-	await runInDurableObject(object(), (repository) => repository.sweep(Date.now()));
+	await swept(REPO);
 	expect(await stale()).toBe(0);
 	// The sweep also has the queue read its base again, which a delivery then does not pay for.
 	await drainQueues(REPO);
 
 	// A push to the base reads its tree, the listing of pull requests whose ETags it moved, the base's root tree for the
 	// risk file its posted runs were classified against, and each pull request's status alone, which compares its
-	// reviewed head with the base for the merge base its posted run names; a class check reads that same comparison
+	// reviewed head with the base for the merge base its posted run names; a low path check reads that same comparison
 	// unchanged.
 	const pushed = () => deliver("push", { ref: `refs/heads/${BASE}`, created: false, deleted: false });
 	await github.push(REPO, { "other.txt": "x\n" });
@@ -239,7 +239,7 @@ test("a burst probes each commit once and the sweep reads only new results", asy
 	}
 	await settle();
 	expect(probes(opened)).toHaveLength(2);
-	const sweep = () => runInDurableObject(object(), (repository) => repository.sweep(Date.now()));
+	const sweep = () => swept(REPO);
 	const rows = () =>
 		index()
 			.prepare("SELECT json_array_length(checks, '$.failing') AS n, status_at FROM pulls ORDER BY number")

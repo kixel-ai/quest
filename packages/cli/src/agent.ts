@@ -39,7 +39,7 @@ import { processStart } from "./gate";
 import { discoveryEnv, git } from "./git";
 import { cancelled, interrupts } from "./interrupt";
 import { LIMIT } from "./limit";
-import { alive, programCommand, programEnvironment, requireProgram, signalProcess } from "./program";
+import { alive, programCommand, programEnvironment, requireProgram, signalProcess, questExecutable } from "./program";
 import { questScope } from "./supervise";
 import { saveRouting } from "./routing";
 import { MARKER } from "./tracked";
@@ -267,8 +267,7 @@ export class AgentInputError extends Error {}
  * are dropped too, with the mbx priority a priority gate sets. Each CLI keeps the
  * user's configuration directory. An Antigravity session hands its commands its
  * language server's address and token, which would put a launched `agy` in that
- * session, and `AGY_` variables route `agy` to a gateway or another account. `GROK_` variables pick `grok`'s sandbox,
- * config overlay, and features, and `XAI_API_KEY` replaces its stored login.
+ * session, and `AGY_` variables route `agy` to a gateway or another account.
  */
 const STRIPPED = [
 	/^CLAUDE(?!_CONFIG_DIR$)/,
@@ -277,8 +276,6 @@ const STRIPPED = [
 	/^OPENAI_API_KEY$/,
 	/^ANTIGRAVITY_/,
 	/^AGY_/,
-	/^GROK_(?!HOME$)/,
-	/^XAI_/,
 	/^OP_/,
 	/^QUEST_GATE_(ADMITTED|PRIORITY)$/,
 ];
@@ -1018,11 +1015,7 @@ export const runner = {
 		(process.platform === "linux" && questScope() !== undefined),
 	/** Start `quest agent run <run>` in a process of its own, returning its pid. */
 	detach(run: string, deps: AgentDependencies): number {
-		const [script = "", executable = process.execPath] = deps.entry ?? [process.argv[1] ?? "", process.execPath];
-		// A compiled quest runs its script from its own virtual file system; a bundle or source file runs under Bun.
-		const self = /^(\/\$bunfs\/|[A-Za-z]:[\\/]~BUN[\\/])/.test(script)
-			? [executable]
-			: [executable, "--no-env-file", script];
+		const self = questExecutable(deps.entry ?? [process.argv[1] ?? "", process.execPath]);
 		// The run's own failures, such as a crash, land beside the agent's stderr.
 		const err = openSync(join(run, "err"), "a", 0o600);
 		try {

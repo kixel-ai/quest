@@ -1,6 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { notify } from "./live";
 import { chunks, fits } from "./records";
+import * as store from "./store";
 
 // The raw store: an R2 bucket that keeps everything the views derive from, as it arrived, forever: each post, and each
 // read of a repository from its forge. Each is one immutable object in a stream's log, `log/<stream>/<stamp>.json`,
@@ -466,6 +467,10 @@ function rows(
 				)
 				.bind(...columns.map((column) => row[column] ?? null)),
 		),
+		...(body[0] === undefined
+			? []
+			: store.seedFills(table, Object.keys(body[0]), to.has.get(table) ?? new Set(), `${to.shadow}${table}`)
+		).map((sql) => db.prepare(sql)),
 		...(kept?.after ?? []),
 	];
 }
@@ -840,21 +845,36 @@ async function shadow(env: Env, stream: Stream, to: Target): Promise<void> {
  */
 async function swap(env: Env, stream: Stream, to: Target, built: string, at: string | null): Promise<boolean> {
 	const db = dbOf(env, stream);
-	// Copied by name, so a column a migration added to a view while the rebuild ran takes its default.
-	const shadows = await db.batch<{ name: string }>(
-		stream.tables.map((table) => db.prepare(`SELECT name FROM pragma_table_info('${to.shadow}${table.name}')`)),
+	const declared = await db.batch<{ name: string }>(
+		stream.tables.flatMap((table) =>
+			[to.shadow, ""].map((prefix) => db.prepare(`SELECT name FROM pragma_table_info('${prefix}${table.name}')`)),
+		),
 	);
-	const named = stream.tables.map((_, i) => (shadows[i]?.results ?? []).map((row) => row.name).join(", "));
+	const named = (i: number) => (declared[i]?.results ?? []).map((row) => row.name).join(", ");
+	// A table the stream holds whole is emptied with no WHERE, and one whose columns are the shadow's is filled with
+	// `SELECT *`: SQLite's truncate and transfer optimizations, which clear and copy an emptied table's pages instead of
+	// a row and its every index entry at a time. One a migration added a column to while the rebuild ran is copied by
+	// name, so the column takes its default.
+	const replace = (table: Table, i: number) => {
+		const shadow = named(2 * i);
+		return [
+			table.where === undefined
+				? db.prepare(`DELETE FROM ${table.name}`)
+				: db.prepare(`DELETE FROM ${table.name} WHERE ${table.where.sql}`).bind(...table.where.bind),
+			db.prepare(
+				shadow === named(2 * i + 1)
+					? `INSERT INTO ${table.name} SELECT * FROM ${to.shadow}${table.name}`
+					: `INSERT INTO ${table.name} (${shadow}) SELECT ${shadow} FROM ${to.shadow}${table.name}`,
+			),
+			db.prepare(`DROP TABLE ${to.shadow}${table.name}`),
+		];
+	};
 	try {
 		await db.batch([
 			standing(db, own(stream), at),
 			standing(db, to.cursor, built),
 			...(at === null ? [] : [keeping(db, stream, to)]),
-			...stream.tables.flatMap((table, i) => [
-				db.prepare(`DELETE FROM ${table.name} WHERE ${table.where?.sql ?? "true"}`).bind(...(table.where?.bind ?? [])),
-				db.prepare(`INSERT INTO ${table.name} (${named[i]}) SELECT ${named[i]} FROM ${to.shadow}${table.name}`),
-				db.prepare(`DROP TABLE ${to.shadow}${table.name}`),
-			]),
+			...stream.tables.flatMap(replace),
 			...(stream.swapped?.(on(env, stream)) ?? []),
 			db.prepare("DELETE FROM raw_skipped WHERE stream = ?").bind(own(stream)),
 			db.prepare("UPDATE raw_skipped SET stream = ?1 WHERE stream = ?2").bind(own(stream), to.cursor),

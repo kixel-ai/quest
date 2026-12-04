@@ -7,6 +7,7 @@ import { randomUUID } from "node:crypto";
 import {
 	closeSync,
 	constants as fs,
+	createReadStream,
 	existsSync,
 	linkSync,
 	lstatSync,
@@ -37,10 +38,12 @@ import {
 	signalGroup,
 } from "./interrupt";
 import { stubbed } from "./job";
-import { argvName } from "@kixel-ai/quest-core/core";
+import { commandMetrics, gateSource, isoTime, logHostRun, unitMetrics } from "./host-runs";
+import { hostMetricsConsent, warnHostMetrics } from "./telemetry-config";
+import { type CommandMetrics, type WaitReason, argvName } from "@kixel-ai/quest-core/core";
 import { runs } from "./program";
 import { envSessions, logWait } from "./waits";
-import { cgroupUsage, measuredRun, questScope, scopeGroup, startTime, systemdScopes } from "./supervise";
+import { cgroupMetrics, cgroupUsage, measuredRun, questScope, scopeGroup, startTime, systemdScopes } from "./supervise";
 
 /**
  * One admitted command: a unique id, the wall-clock time it was admitted, and the process ID of
@@ -75,6 +78,11 @@ export interface Host {
 	 * the 1-minute load average.
 	 */
 	load(): number | undefined;
+	/**
+	 * The most CPUs the host kept busy over a span in the last minute on Linux (see `busyCpus`), which caps the sum
+	 * of the running commands' own peaks; undefined where the host keeps no such history, which leaves it uncapped.
+	 */
+	peak(): number | undefined;
 	/** Bytes available to a new command without swapping. */
 	memory(): number;
 	/** Wall-clock milliseconds, shared by every process on the host. */
@@ -112,7 +120,17 @@ export interface Limits {
 	memory: number;
 }
 
-export type Waiting = "load" | "memory" | "queue";
+export type Waiting = WaitReason;
+
+/**
+ * Milliseconds a caller waited while the host's CPUs, or its memory, had no room for it and every caller queued
+ * ahead of it; a wait both lacked counts toward each. A `queue` wait counts toward what held the queue; the spacing
+ * between admissions and the first CPU sample count toward neither.
+ */
+export interface Waited {
+	load: number;
+	memory: number;
+}
 
 /**
  * Admissions that only fit the host's raw load and memory, not its headroom,
@@ -314,16 +332,16 @@ interface CpuSample {
 }
 
 /**
- * The CPUs busy over the span closest to SETTLE_MS, from `proc`'s `stat` and the samples every gate on
- * the host shares in `file`, which this call adds to: user, nice, system, IRQ, and steal time count,
- * idle and I/O wait do not, so tasks blocked on disk leave their CPUs free. Undefined while no
- * sample is at least CPU_SAMPLE_MS old.
+ * The CPUs busy now, over the span closest to SETTLE_MS, and at peak, the most over any such span in the last
+ * RECENT_MS, the current one included, from `proc`'s `stat` and the samples every gate on the host shares in `file`,
+ * which this call adds to: user, nice, system, IRQ, and steal time count, idle and I/O wait do not, so tasks blocked
+ * on disk leave their CPUs free. Undefined while no sample is at least CPU_SAMPLE_MS old.
  *
  * Busy CPUs top out at the CPU count however much more work is runnable, so less than one idle CPU
  * reads as unbounded load: the host may be oversubscribed by any amount, and has no CPU for one
  * more command.
  */
-export function busyCpus(proc: string, file: string, now: number): number | undefined {
+export function busyCpus(proc: string, file: string, now: number): { now: number; peak: number } | undefined {
 	const stat = readFileSync(join(proc, "stat"), "utf8");
 	// user nice system idle iowait irq softirq steal; guest time is already in user and nice.
 	const fields = /^cpu +(\d+(?: +\d+){7})/m.exec(stat)?.[1]?.split(/ +/).map(Number);
@@ -333,17 +351,9 @@ export function busyCpus(proc: string, file: string, now: number): number | unde
 	const total = fields.reduce((sum, ticks) => sum + ticks, 0);
 	const current: CpuSample = { at: now, busy: total - fields[3]! - fields[4]!, total };
 	// A clock stepped backward dates samples in the future; they are dropped with the stale ones.
-	const samples = readSamples(file).filter((sample) => sample.at <= now && sample.at > now - 2 * SETTLE_MS);
-	// The sample closest to SETTLE_MS old, so the span is about SETTLE_MS wherever samples allow.
-	const base = samples
-		.filter((sample) => sample.at <= now - CPU_SAMPLE_MS)
-		.reduce<CpuSample | undefined>(
-			(best, sample) =>
-				best === undefined || Math.abs(now - sample.at - SETTLE_MS) < Math.abs(now - best.at - SETTLE_MS)
-					? sample
-					: best,
-			undefined,
-		);
+	const samples = readSamples(file).filter(
+		(sample) => sample.at <= now && sample.at > now - RECENT_MS - 2 * SETTLE_MS,
+	);
 	const newest = samples.at(-1);
 	if (newest === undefined || newest.at <= now - CPU_SAMPLE_MS) {
 		mkdirSync(dirname(file), { recursive: true });
@@ -352,10 +362,33 @@ export function busyCpus(proc: string, file: string, now: number): number | unde
 		// Concurrent callers each replace the file whole, so a lost sample only shortens the history.
 		renameSync(draft, file);
 	}
+	const busy = (end: CpuSample) => busyBefore(samples, end, cpus);
+	const latest = busy(current);
+	if (latest === undefined) return undefined;
+	const peak = samples
+		.filter((sample) => sample.at > now - RECENT_MS)
+		.reduce((most, sample) => Math.max(most, busy(sample) ?? 0), latest);
+	return { now: latest, peak };
+}
+
+/**
+ * The CPUs busy over the span ending at `end`, from the earlier sample closest to SETTLE_MS before it, at least
+ * CPU_SAMPLE_MS and at most twice SETTLE_MS older; undefined without one, or for counters that ran backward, as in
+ * a sample from another boot. Less than one idle CPU reads as Infinity (see `busyCpus`).
+ */
+function busyBefore(samples: CpuSample[], end: CpuSample, cpus: number): number | undefined {
+	const base = samples
+		.filter((sample) => sample.at <= end.at - CPU_SAMPLE_MS && sample.at > end.at - 2 * SETTLE_MS)
+		.reduce<CpuSample | undefined>(
+			(best, sample) =>
+				best === undefined || Math.abs(end.at - sample.at - SETTLE_MS) < Math.abs(end.at - best.at - SETTLE_MS)
+					? sample
+					: best,
+			undefined,
+		);
 	if (base === undefined) return undefined;
-	const ticks = current.total - base.total;
-	const busy = current.busy - base.busy;
-	// Counters that ran backward, as in a sample from another boot, measure nothing.
+	const ticks = end.total - base.total;
+	const busy = end.busy - base.busy;
 	if (ticks <= 0 || busy < 0) return undefined;
 	const used = (busy / ticks) * cpus;
 	return cpus - used < 1 ? Infinity : used;
@@ -596,7 +629,10 @@ export function fileHost(directory: string, now = Date.now, uid?: number): Host 
 		}
 	};
 	return {
-		load: () => (process.platform === "linux" ? busyCpus("/proc", join(directory, CPU_FILE), now()) : loadavg()[0]),
+		load: () =>
+			process.platform === "linux" ? busyCpus("/proc", join(directory, CPU_FILE), now())?.now : loadavg()[0],
+		peak: () =>
+			process.platform === "linux" ? busyCpus("/proc", join(directory, CPU_FILE), now())?.peak : undefined,
 		// macOS counts reclaimable cache as used, so only its load is gated.
 		memory: () =>
 			process.platform === "darwin"
@@ -704,6 +740,23 @@ function snapshot(host: Host) {
 	return { queued, running, recent };
 }
 
+/** How many admitted commands the gate's ledger holds running, and how many callers wait queued. */
+export function gateSlots(host: Host): { running: number; queued: number } {
+	const { running, queued } = snapshot(host);
+	return { running: running.length, queued };
+}
+
+/**
+ * The CPUs the running commands count for through a lull: the sum of the most each kept busy in the last minute,
+ * capped at the most the host kept busy then, so commands that took turns on the same CPUs count them once, and a
+ * command that ended counts for nothing.
+ */
+function busiest(host: Host, running: Iterable<Admission>): number {
+	let sum = 0;
+	for (const admission of running) sum += admission.cores ?? 0;
+	return sum === 0 ? 0 : Math.min(sum, host.peak() ?? Infinity);
+}
+
 /**
  * Whether the host's memory has room for a command arriving now even with `reserved` more recent
  * admissions counted against it: work admitted elsewhere that has not reached the gate yet, such
@@ -728,7 +781,7 @@ export function room(limits: Limits, host: Host, reserved: number): Waiting | nu
 	const { queued, running, recent } = snapshot(host);
 	const measured = host.load();
 	if (measured === undefined) return "load";
-	const used = running.reduce((sum, admission) => sum + (admission.cores ?? 0), 0);
+	const used = busiest(host, running);
 	const load = running.length > 0 ? Math.max(measured, used) : Math.min(measured, limits.load);
 	const { memory, reserved: recentMemory } = standing(limits, host, running, recent);
 	if (load > limits.load || used >= limits.load) return "load";
@@ -761,8 +814,9 @@ export function room(limits: Limits, host: Host, reserved: number): Waiting | nu
  * A running command's load can lull, as between a build's phases, while it will
  * soon take the whole host again. So where gates measure their commands (see
  * `measure`), the load counts as at least the CPUs those commands kept busy at
- * their busiest in the last minute, and nothing is admitted while they kept
- * every CPU busy. Likewise its memory can lull, so available memory counts
+ * their busiest in the last minute, capped on Linux at the most the host kept
+ * busy then (see `busiest`), and nothing is admitted while they kept every CPU
+ * busy. Likewise its memory can lull, so available memory counts
  * less what each running command's peak adds beyond what it holds now, and a
  * measured recent admission reserves that, or one command's memory if more,
  * rather than one command's memory on top of it.
@@ -778,7 +832,7 @@ export function room(limits: Limits, host: Host, reserved: number): Waiting | nu
  *
  * Each caller decides against the newest ledger and publishes atomically, so
  * concurrent callers never exceed the rule and one always wins while it has
- * room. There is no admission timeout. Resolves with the admission's id.
+ * room. There is no admission timeout. Resolves with the admission's id and what it waited on.
  */
 export async function admit(
 	limits: Limits,
@@ -786,8 +840,9 @@ export async function admit(
 	signal: AbortSignal,
 	waiting?: (reason: Waiting) => void,
 	precedence: Precedence = {},
-): Promise<string> {
+): Promise<{ id: string; waited: Waited }> {
 	const id = randomUUID();
+	const waited: Waited = { load: 0, memory: 0 };
 	// A place in the queue has an id of its own, so publishing the admission adds a new entry.
 	const place = randomUUID();
 	// Every admission names its gate's start, so a reused process ID holds no slot.
@@ -843,18 +898,23 @@ export async function admit(
 			await host.sleep(CPU_SAMPLE_MS, signal);
 			return false;
 		}
-		const used = precedence.priority ? 0 : [...running].reduce((sum, admission) => sum + (admission.cores ?? 0), 0);
+		const used = precedence.priority ? 0 : busiest(host, running);
 		// The load counts as at least the CPUs the running commands kept busy, and without one as having room.
 		const load = running.size > 0 ? Math.max(measured, used) : Math.min(measured, limits.load);
 		const { memory, reserved } = standing(limits, host, [...running], recent);
+		// Every caller queued ahead takes a slot before this one, so it starts first only while
+		// the host has room for them all.
+		const taken = recent.length + ahead;
+		const cpuRoom = load + taken < limits.load;
+		const memoryRoom = memory - reserved - ahead * limits.memory >= limits.memory;
+		// What holds this caller: a resource with no room, or none for those ahead; the spacing alone holds neither.
+		const cpuShort = load > limits.load || used >= limits.load || (ahead > 0 && !cpuRoom);
+		const memoryShort = memory < limits.memory || (ahead > 0 && !memoryRoom);
 		let wait = SETTLE_MS;
 		if (load > limits.load || used >= limits.load) waiting?.("load");
 		else if (memory < limits.memory) waiting?.("memory");
 		else {
-			// Every caller queued ahead takes a slot before this one, so it starts first only while
-			// the host has room for them all.
-			const taken = recent.length + ahead;
-			const headroom = load + taken < limits.load && memory - reserved - ahead * limits.memory >= limits.memory;
+			const headroom = cpuRoom && memoryRoom;
 			if (!headroom && ahead > 0) waiting?.("queue");
 			else {
 				const last = Math.max(-Infinity, ...recent.map((admission) => admission.at));
@@ -868,13 +928,17 @@ export async function admit(
 			}
 		}
 		await host.sleep(wait, signal);
+		// A clock stepped backward measures no wait.
+		const slept = Math.max(0, host.now() - now);
+		if (cpuShort) waited.load += slept;
+		if (memoryShort) waited.memory += slept;
 		return false;
 	};
 
 	try {
 		for (;;) {
 			signal.throwIfAborted();
-			if (await turn()) return id;
+			if (await turn()) return { id, waited };
 		}
 	} finally {
 		// A cancelled caller leaves the queue at once, rather than once its gate ends.
@@ -963,7 +1027,52 @@ export const PRIORITY = "QUEST_GATE_PRIORITY";
  * already have it (see `forwards`), so each one's own handling of it runs; killing stops them
  * outright.
  */
-export type Owner = (command: string[], env: NodeJS.ProcessEnv, cancel: Cancellation) => Promise<number>;
+export type Owner = (
+	command: string[],
+	env: NodeJS.ProcessEnv,
+	cancel: Cancellation,
+	report?: ReportMetrics,
+) => Promise<number>;
+
+type ReportMetrics = (resources: Partial<CommandMetrics>) => void;
+
+/** Bun exposes the exited child's rusage without sampling its PID or descendants. */
+function measuredChild(command: string[], env: NodeJS.ProcessEnv, report: ReportMetrics, detached = false) {
+	const { Bun } = globalThis as typeof globalThis & {
+		Bun: {
+			spawn(options: { cmd: string[]; env: NodeJS.ProcessEnv; detached: boolean; stdio: string[] }): {
+				pid: number;
+				exited: Promise<number>;
+				stdio: (number | null)[];
+				kill(signal: NodeJS.Signals): void;
+				resourceUsage():
+					| {
+							cpuTime: { total: bigint; user: bigint; system: bigint };
+							maxRSS: number;
+					  }
+					| undefined;
+			};
+		};
+	};
+	const child = Bun.spawn({
+		cmd: command,
+		env,
+		detached,
+		stdio: detached ? ["inherit", "inherit", "inherit", "pipe"] : ["inherit", "inherit", "inherit"],
+	});
+	const exit = child.exited.then((status) => {
+		const usage = child.resourceUsage();
+		if (usage !== undefined)
+			report({
+				cpuMs: Number(usage.cpuTime.total) / 1000,
+				cpuUserMs: Number(usage.cpuTime.user) / 1000,
+				cpuSystemMs: Number(usage.cpuTime.system) / 1000,
+				peakMemBytes: usage.maxRSS,
+			});
+		return status;
+	});
+	return { child, exit };
+}
 
 /**
  * Run the command as a plain child. `held` says whether an enclosing owner that signals everything
@@ -972,26 +1081,38 @@ export type Owner = (command: string[], env: NodeJS.ProcessEnv, cancel: Cancella
  * both to it: a repeated signal, such as the SIGTERM Just forwards to its own child on top of the
  * owner's, is no kill here.
  */
-function plain(held: boolean): Owner {
-	return (command, env, cancel) =>
-		new Promise((resolve, reject) => {
-			const child = spawn(command[0], command.slice(1), { env, stdio: "inherit" });
-			const stop = () => {
-				if (forwards(cancel.signal, held)) child.kill(requested(cancel.signal));
-			};
-			const terminate = () => {
-				if (!(held && received(cancel.signal))) child.kill("SIGKILL");
-			};
-			const cleanup = follow(cancel, stop, terminate);
-			child.once("error", (error) => {
-				cleanup();
-				reject(error);
-			});
-			child.once("close", (code, killed) => {
-				cleanup();
-				resolve(code ?? (killed ? 128 + constants.signals[killed] : 1));
-			});
-		});
+function plain(held: boolean, ipc = false): Owner {
+	return async (command, env, cancel, report) => {
+		const { child, exit } =
+			report && !ipc && process.platform !== "win32"
+				? measuredChild(command, env, report)
+				: plainChild(command, env, ipc ? report : undefined);
+		const stop = () => {
+			if (forwards(cancel.signal, held)) child.kill(requested(cancel.signal));
+		};
+		const terminate = () => {
+			if (!(held && received(cancel.signal))) child.kill("SIGKILL");
+		};
+		const cleanup = follow(cancel, stop, terminate);
+		try {
+			return await exit;
+		} finally {
+			cleanup();
+		}
+	};
+}
+
+function plainChild(command: string[], env: NodeJS.ProcessEnv, receive?: ReportMetrics) {
+	const child = spawn(command[0], command.slice(1), {
+		env,
+		stdio: receive ? ["inherit", "inherit", "inherit", "ipc"] : "inherit",
+	});
+	if (receive) child.on("message", (metrics) => receive(metrics as Partial<CommandMetrics>));
+	const exit = new Promise<number>((resolve, reject) => {
+		child.once("error", reject);
+		child.once("close", (code, killed) => resolve(code ?? (killed ? 128 + constants.signals[killed] : 1)));
+	});
+	return { child, exit };
 }
 
 /** Run the command as a plain child, for a caller whose own owner already holds its descendants. */
@@ -1009,12 +1130,13 @@ export const inside: Owner = plain(true);
  */
 function background(unit: string, enclosing: string | null): Measuring {
 	let used: number | null = null;
-	const run: Owner = async (command, env, cancel) => {
+	const run: Owner = async (command, env, cancel, report) => {
 		const { status, cpu } = await measuredRun(unit, process.cwd(), command, {
 			env,
 			cancel,
 			within: enclosing,
 			slice: BACKGROUND_SLICE,
+			resources: report && ((group) => report(cgroupMetrics(group))),
 		});
 		used = cpu === null ? null : Math.round(cpu / 1000);
 		return status;
@@ -1036,7 +1158,9 @@ export const bound = (unit: string, enclosing: string): Measuring => background(
  * (see job.ts), so every descendant stops once the command exits or the gate stops the stub. The
  * stub lowers itself to below-normal priority first, which everything it starts inherits.
  */
-export const job: Owner = (command, env, cancel) => direct(...stubbed(command, env), cancel);
+const jobChild = plain(false, true);
+export const job: Owner = (command, env, cancel, report) =>
+	jobChild(...stubbed(command, env, report !== undefined), cancel, report);
 
 /**
  * Run the command as the leader of a new session, whose process group holds every descendant that
@@ -1053,50 +1177,61 @@ export const job: Owner = (command, env, cancel) => direct(...stubbed(command, e
  * holder has exited, so each one, such as a leaf that outlives the wrappers around it, finishes its
  * own cleanup before the rest of the group is killed, unless a second signal kills it first.
  */
-export const group: Owner = (command, env, cancel) =>
-	new Promise((resolve, reject) => {
-		const child = spawn("nice", ["-n", "10", ...command], {
-			env: { ...env, [GROUP]: "1" },
-			stdio: ["inherit", "inherit", "inherit", "pipe"],
-			detached: true,
-		});
-		const token = child.stdio[TOKEN] as Readable;
-		const released = new Promise<void>((resolve) => {
-			token.once("end", resolve);
-			token.once("close", resolve);
-			token.once("error", () => resolve());
-		});
-		token.resume(); // Holders' writes are discarded; only the end matters.
-		child.once("error", reject);
-		const pid = child.pid;
-		if (pid === undefined) return; // It never started.
-		let signalled = false;
-		const stop = () => {
-			signalled = true;
-			signalGroup(pid, requested(cancel.signal));
-		};
-		const terminate = () => signalGroup(pid, "SIGKILL");
-		const cleanup = follow(cancel, stop, terminate);
-		const killed = new Promise<void>((resolve) => {
-			if (cancel.kill.aborted) resolve();
-			else cancel.kill.addEventListener("abort", () => resolve(), { once: true });
-		});
-		child.once("exit", async (code, name) => {
-			// Every process in the group got the signal, so let each holder finish its own cleanup.
-			if (signalled) await Promise.race([released, killed]);
-			cleanup();
-			token.destroy();
-			try {
-				// The group outlives its leader while any member remains, so its ID is not reused yet. A
-				// group that emptied during the drain could only be mistaken once the host cycled through
-				// every process ID.
-				terminate();
-			} catch (error) {
-				return reject(error);
-			}
-			resolve(code ?? 128 + constants.signals[name!]);
-		});
+export const group: Owner = async (command, env, cancel, report) => {
+	const { pid, exit, token } = groupChild(["nice", "-n", "10", ...command], { ...env, [GROUP]: "1" }, report);
+	const released = new Promise<void>((resolve) => {
+		token.once("end", resolve);
+		token.once("close", resolve);
+		token.once("error", () => resolve());
 	});
+	token.resume(); // Holders' writes are discarded; only the end matters.
+	if (pid === undefined) {
+		token.destroy();
+		return exit; // It never started.
+	}
+	let signalled = false;
+	const stop = () => {
+		signalled = true;
+		signalGroup(pid, requested(cancel.signal));
+	};
+	const terminate = () => signalGroup(pid, "SIGKILL");
+	const cleanup = follow(cancel, stop, terminate);
+	let releaseKill: () => void;
+	const killed = new Promise<void>((resolve) => {
+		releaseKill = () => resolve();
+		if (cancel.kill.aborted) resolve();
+		else cancel.kill.addEventListener("abort", releaseKill, { once: true });
+	});
+	try {
+		const status = await exit;
+		// Every process in the group got the signal, so let each holder finish its own cleanup.
+		if (signalled) await Promise.race([released, killed]);
+		// The group outlives its leader while any member remains, so its ID is not reused yet.
+		terminate();
+		return status;
+	} finally {
+		cleanup();
+		cancel.kill.removeEventListener("abort", releaseKill!);
+		token.destroy();
+	}
+};
+
+function groupChild(command: string[], env: NodeJS.ProcessEnv, report?: ReportMetrics) {
+	if (report) {
+		const { child, exit } = measuredChild(command, env, report, true);
+		return { pid: child.pid, exit, token: createReadStream("", { fd: child.stdio[TOKEN]! }) };
+	}
+	const child = spawn(command[0], command.slice(1), {
+		env,
+		stdio: ["inherit", "inherit", "inherit", "pipe"],
+		detached: true,
+	});
+	const exit = new Promise<number>((resolve, reject) => {
+		child.once("error", reject);
+		child.once("exit", (code, name) => resolve(code ?? 128 + constants.signals[name!]));
+	});
+	return { pid: child.pid, exit, token: child.stdio[TOKEN] as Readable };
+}
 
 /** The descriptor on which the group owner hands its command the token (see `group`). */
 const TOKEN = 3;
@@ -1167,6 +1302,8 @@ const message = (error: unknown) => (error instanceof Error ? error.message : St
 export interface GateOptions {
 	/** The admission ledger and host measures; this user's on this host when omitted. */
 	host?: Host;
+	/** An internal file for per-unit metrics from an opted-in gate. */
+	metricsOut?: string;
 }
 
 /** What one gate observed of its run, for its record. */
@@ -1177,6 +1314,10 @@ interface Observed {
 	unit?: string;
 	/** The CPU milliseconds the command used, where its owner measured them. */
 	cpu?: number | null;
+	waitReason?: Waiting;
+	/** What its admission waited on. */
+	waited?: Waited;
+	resources?: Partial<CommandMetrics>;
 }
 
 /**
@@ -1188,39 +1329,43 @@ interface Observed {
  */
 export async function gate(command: string[], options: GateOptions = {}): Promise<number> {
 	const outermost = process.env[ADMITTED] !== "1";
-	const record = outermost ? recordFile(process.env) : undefined;
-	// An outermost gate in an agent session logs its waits for the session's record.
-	const waits = outermost && envSessions().length > 0;
 	const started = Date.now();
+	const output = process.platform === "win32" ? undefined : options.metricsOut;
+	const consent = outermost || output !== undefined ? hostMetricsConsent() : undefined;
+	const metricsOut = consent ? output : undefined;
+	if (metricsOut !== undefined && !isAbsolute(metricsOut)) throw new Error("--metrics-out must be an absolute path");
+	const waits = outermost && envSessions().length > 0;
 	// Read now: the command may remove its own directory.
-	const directory = record || waits ? process.cwd() : "";
+	const directory = waits || (outermost && process.env[RECORD]) ? process.cwd() : "";
+	let source: ReturnType<typeof gateSource> | undefined;
+	if (outermost && consent) {
+		try {
+			source = gateSource(command, directory || process.cwd(), process.env);
+		} catch (error) {
+			warnHostMetrics(error);
+		}
+	}
+	const record = outermost ? recordFile(process.env) : undefined;
 	const cancel = interrupts();
 	const observed: Observed = {};
+	const collect = source !== undefined || metricsOut !== undefined;
 	try {
 		let status: number;
 		let failure: unknown;
 		try {
-			status = await gated(command, options, outermost, cancel, observed);
+			status = await gated(command, options, outermost, cancel, observed, collect);
 		} catch (error) {
 			failure = error;
 			// The status the CLI exits with for a gate's own failure.
 			status = 1;
 		}
-		const iso = (ms: number) => new Date(ms).toISOString();
-		const ended = iso(Date.now());
-		if (waits) {
+		const now = Date.now();
+		const ended = isoTime(now);
+		const start = isoTime(started);
+		const admitted = observed.admitted === undefined ? null : isoTime(observed.admitted);
+		const persist = async (write: () => void | Promise<void>) => {
 			try {
-				logWait(
-					{
-						kind: "gate",
-						command: argvName(command, runs(process.env, directory)),
-						start: iso(started),
-						admitted: observed.admitted === undefined ? null : iso(observed.admitted),
-						end: ended,
-						cpu: observed.cpu ?? null,
-					},
-					{ cwd: directory },
-				);
+				await write();
 			} catch (error) {
 				// A cancelled run exits as it would have, logged or not.
 				if (cancel.signal.aborted) process.stderr.write(`quest gate: ${message(error)}\n`);
@@ -1229,6 +1374,54 @@ export async function gate(command: string[], options: GateOptions = {}): Promis
 					status = 1;
 				}
 			}
+		};
+		if (waits)
+			await persist(() =>
+				logWait(
+					{
+						kind: "gate",
+						command: source?.command ?? argvName(command, runs(process.env, directory)),
+						start,
+						admitted,
+						end: ended,
+						cpu: observed.cpu ?? null,
+						waited: observed.waited ?? null,
+					},
+					{ cwd: directory },
+				),
+			);
+		const resources = observed.resources ?? {};
+		if (consent && collect) {
+			const write = () =>
+				consent(() => {
+					try {
+						if (source !== undefined)
+							logHostRun(
+								{
+									kind: "gate",
+									...source,
+									start,
+									admitted,
+									end: ended,
+									waitReason: observed.waitReason ?? null,
+									exit: status,
+									cancelled: cancel.signal.aborted,
+									...commandMetrics(resources),
+								},
+								now,
+								process.env,
+							);
+					} catch (error) {
+						warnHostMetrics(error);
+					}
+					if (metricsOut !== undefined && observed.resources !== undefined)
+						writeFileSync(metricsOut, `${JSON.stringify(unitMetrics(resources))}\n`, {
+							mode: 0o600,
+							flag: "wx",
+						});
+				});
+			// Host metrics never change the measured command's outcome; a task runner reads a missing file as unmeasured.
+			await write().catch(warnHostMetrics);
 		}
 		if (!record) {
 			if (failure !== undefined) throw failure;
@@ -1238,8 +1431,8 @@ export async function gate(command: string[], options: GateOptions = {}): Promis
 			`${JSON.stringify({
 				command,
 				directory,
-				started: iso(started),
-				admitted: observed.admitted === undefined ? null : iso(observed.admitted),
+				started: start,
+				admitted,
 				ended,
 				cpu: observed.cpu ?? null,
 				unit: observed.unit ?? null,
@@ -1277,6 +1470,7 @@ async function gated(
 	outermost: boolean,
 	cancel: ReturnType<typeof interrupts>,
 	observed: Observed,
+	collect: boolean,
 ): Promise<number> {
 	const { run, unit } = owner();
 	let admitted: { host: Host; id: string } | undefined;
@@ -1285,6 +1479,7 @@ async function gated(
 		const shown = new Set<Waiting>();
 		try {
 			const notice = (reason: Waiting) => {
+				if (collect) observed.waitReason ??= reason;
 				if (shown.has(reason)) return;
 				shown.add(reason);
 				process.stderr.write(`${notices[reason]}\n`);
@@ -1295,8 +1490,10 @@ async function gated(
 			const user = sliceUser(unit);
 			const host = options.host ?? fileHost(claimDirectory(), Date.now, user);
 			const limits = hostLimits(undefined, usableMemory(user));
-			admitted = { host, id: await admit(limits, host, cancel.signal, notice, precedence) };
+			const { id, waited } = await admit(limits, host, cancel.signal, notice, precedence);
+			admitted = { host, id };
 			observed.admitted = Date.now();
+			observed.waited = waited;
 		} catch (error) {
 			if (cancel.signal.aborted) return cancelled(cancel.signal);
 			throw error;
@@ -1319,7 +1516,16 @@ async function gated(
 	observed.unit = unit;
 	let result: number;
 	try {
-		result = await run(command, env, cancel);
+		result = await run(
+			command,
+			env,
+			cancel,
+			collect
+				? (metrics) => {
+						observed.resources = metrics;
+					}
+				: undefined,
+		);
 	} finally {
 		stop.abort();
 		if ("cpu" in run) observed.cpu = run.cpu();

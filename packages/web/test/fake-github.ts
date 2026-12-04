@@ -1,4 +1,4 @@
-import { merge, riskFileId } from "@kixel-ai/quest-core/core";
+import { type ChangedFile, merge, riskFileId } from "@kixel-ai/quest-core/core";
 import { type Context, Hono } from "hono";
 import { fromBase64, sha256 } from "../src/crypto";
 import { EVENTS } from "../src/github";
@@ -84,6 +84,8 @@ export interface FakeJob {
 	conclusion: string | null;
 	/** Its log, which GitHub serves from storage; none answers 410, as once its retention passed. */
 	log?: string;
+	/** The messages of its check run's annotations. */
+	annotations?: string[];
 }
 
 /** An Actions run at its latest attempt; one that only the queue reads needs no more than its id, head, and status. */
@@ -289,9 +291,11 @@ export class FakeGitHub {
 	whileListing: (() => Promise<void>) | null = null;
 	/** Each user's membership lookups, by login. */
 	readonly listings = new Map<string, number>();
-	/** What a membership lookup answers for `org/login` instead of what the repositories say. */
+	/** Each user's membership lookups, by `org/login`. */
+	readonly asked = new Map<string, number>();
 	/** How many of the next lookups of a user by id fail, as an installation that cannot read them does. */
 	nameFailures = 0;
+	/** What a membership lookup answers for `org/login` instead of what the repositories say. */
 	readonly memberships = new Map<string, "admin" | "member" | "pending" | "none" | "down">();
 	/** Commit statuses by commit, newest first, each from the app with that slug. */
 	readonly statuses = new Map<string, { context: string; state: string; app: string }[]>();
@@ -303,6 +307,8 @@ export class FakeGitHub {
 		string,
 		{ state: "SUCCESS" | "FAILURE"; description: string; targetUrl: string; createdAt: string; creator: string }
 	>();
+	/** Each `quest review` status by commit as its REST list names it, newest first: its id and its creator's id. */
+	readonly orders = new Map<string, { id: number; creator: number; context?: string }[]>();
 	/** A combined status by commit that differs from the list, as one read before a new status is posted. */
 	readonly combined = new Map<string, { context: string; state: string }[]>();
 	/** The App's slug as `GET /app` reports it; renaming the App on GitHub changes it. */
@@ -323,7 +329,7 @@ export class FakeGitHub {
 	/** Heads whose diff from a base GitHub refuses to serve, as one too large. */
 	readonly undiffable = new Set<string>();
 	/** Files every comparison lists besides its own, as when GitHub's list reaches its cap of 300. */
-	compareFiles: { filename: string; status: string }[] = [];
+	compareFiles: ChangedFile[] = [];
 	/** Paths committed as symlinks, whose text is the path they point at. */
 	readonly symlinks = new Set<string>();
 	/** Runs once, given the query, before the next GraphQL query is answered, as a push landing mid-read. */
@@ -509,6 +515,20 @@ export class FakeGitHub {
 			const found = repo ? this.#reaches(c, repo) : null;
 			return found ? permission(c, found, c.req.param("login")) : c.json({ message: "Not Found" }, 404);
 		});
+		this.app.get("/repositories/:id/commits/:sha/statuses", (c) => {
+			const repo = this.repos.get(Number(c.req.param("id")));
+			const found = repo ? this.#reaches(c, repo) : null;
+			if (!found) return c.json({ message: "Not Found" }, 404);
+			if (this.down !== null && c.req.path.includes(this.down)) return this.#outage(c);
+			const all = (this.orders.get(c.req.param("sha")) ?? []).map(({ id, creator, context }) => ({
+				id,
+				context: context ?? "quest review",
+				creator: { id: creator },
+			}));
+			const page = Number(c.req.query("page") ?? 1);
+			const size = Number(c.req.query("per_page") ?? 30);
+			return c.json(all.slice((page - 1) * size, page * size));
+		});
 		this.app.get("/app", async (c) => {
 			if (!(await this.#app(c.req.header("Authorization")))) return c.json({ message: "Bad JWT" }, 401);
 			return c.json({ id: 42, slug: this.slug, events: this.events });
@@ -577,6 +597,7 @@ export class FakeGitHub {
 			const org = c.req.param("org");
 			const login = c.req.param("login");
 			this.listings.set(login, (this.listings.get(login) ?? 0) + 1);
+			this.asked.set(`${org}/${login}`, (this.asked.get(`${org}/${login}`) ?? 0) + 1);
 			const during = this.whileListing;
 			this.whileListing = null;
 			await during?.();
@@ -610,6 +631,7 @@ export class FakeGitHub {
 		repo.get("/git/ref/heads/*", async (c) => {
 			const r = this.#repo(c) as FakeRepo;
 			const branch = refName(c.req.path, "/git/ref/heads/");
+			if (r.commit === "") return c.json({ message: "Git Repository is empty." }, 409);
 			const sha = this.#branch(r, branch);
 			if (sha === undefined) return c.json({ message: "Not Found" }, 404);
 			return this.#conditional(c, { ref: `refs/heads/${branch}`, object: { sha, type: "commit" } });
@@ -720,6 +742,7 @@ export class FakeGitHub {
 		}
 		repo.get("/git/matching-refs/heads/quest/", async (c) => {
 			const r = this.#repo(c) as FakeRepo;
+			if (r.commit === "") return c.json({ message: "Git Repository is empty." }, 409);
 			const refs = [...r.branches]
 				.filter(([branch]) => branch.startsWith("quest/"))
 				.map(([branch, sha]) => ({ ref: `refs/heads/${branch}`, object: { sha, type: "commit" } }));
@@ -864,6 +887,17 @@ export class FakeGitHub {
 				workflow_run: { id: run.id, head_sha: run.sha },
 			}));
 			return c.json({ total_count: artifacts.length, artifacts: this.#page(c, artifacts) });
+		});
+		// A job's check run shares its id.
+		repo.get("/check-runs/:id/annotations", (c) => {
+			const job = this.#job(Number(c.req.param("id")));
+			if (job === undefined) return c.json({ message: "Not Found" }, 404);
+			return c.json(
+				this.#page(
+					c,
+					(job.annotations ?? []).map((message) => ({ message, annotation_level: "failure" })),
+				),
+			);
 		});
 		// A job's log, served from storage at a signed URL as an archive is.
 		repo.get("/actions/jobs/:id/logs", (c) => {
@@ -1228,7 +1262,7 @@ export class FakeGitHub {
 				);
 				return c.json({ data: { repository } });
 			}
-			// Quest's duplicate check lists every open PR's changed files, then reads the quests they add at each head.
+			// Quest lists every open PR's changed files.
 			if (query.includes("files(first: 100)")) {
 				const nodes = [...r.pulls.values()]
 					.filter((p) => p.state === "open")
@@ -1363,23 +1397,38 @@ export class FakeGitHub {
 	}
 
 	/** What `head` changed since `common`, as REST lists a diff's files: a file deleted with its text added elsewhere is renamed. */
-	#changes(common: string | null, head: string): { filename: string; status: string; previous_filename?: string }[] {
+	#changes(common: string | null, head: string): ChangedFile[] {
 		const before = (common === null ? undefined : this.commits.get(common)?.files) ?? new Map<string, string>();
 		const after = this.commits.get(head)?.files ?? new Map<string, string>();
 		const added = [...after].filter(([path]) => !before.has(path));
-		const files: { filename: string; status: string; previous_filename?: string }[] = [];
+		// The lines one text holds more copies of than another, blank and repeated ones included, as a line diff counts
+		// what one side adds whatever order the lines are in.
+		const extra = (from: string, to: string) => {
+			const left = new Map<string, number>();
+			for (const line of from === "" ? [] : from.split("\n")) left.set(line, (left.get(line) ?? 0) + 1);
+			let count = 0;
+			for (const line of to === "" ? [] : to.split("\n")) {
+				const n = left.get(line) ?? 0;
+				if (n > 0) left.set(line, n - 1);
+				else count += 1;
+			}
+			return count;
+		};
+		const counts = (old: string, now: string) => ({ additions: extra(old, now), deletions: extra(now, old) });
+		const files: ChangedFile[] = [];
 		for (const [path, text] of before) {
 			const moved = added.find(([, t]) => t === text)?.[0];
 			if (!after.has(path))
 				files.push(
 					moved
-						? { filename: moved, status: "renamed", previous_filename: path }
-						: { filename: path, status: "removed" },
+						? { filename: moved, status: "renamed", additions: 0, deletions: 0, previous_filename: path }
+						: { filename: path, status: "removed", ...counts(text, "") },
 				);
-			else if (after.get(path) !== text) files.push({ filename: path, status: "modified" });
+			else if (after.get(path) !== text)
+				files.push({ filename: path, status: "modified", ...counts(text, after.get(path) ?? "") });
 		}
-		for (const [path] of added)
-			if (!files.some((f) => f.filename === path)) files.push({ filename: path, status: "added" });
+		for (const [path, text] of added)
+			if (!files.some((f) => f.filename === path)) files.push({ filename: path, status: "added", ...counts("", text) });
 		return files;
 	}
 
@@ -1389,8 +1438,8 @@ export class FakeGitHub {
 		({ publicKey: this.#publicKey, pem: this.pem } = await appKey);
 	}
 
-	/** Creates a repository whose default branch holds `files`. */
-	async createRepo(id: number, owner: string, name: string, files: Record<string, string>): Promise<FakeRepo> {
+	/** Creates a repository with `files` committed to its default branch, or with no commit at all when null. */
+	async createRepo(id: number, owner: string, name: string, files: Record<string, string> | null): Promise<FakeRepo> {
 		const repo: FakeRepo = {
 			id,
 			owner,
@@ -1414,7 +1463,7 @@ export class FakeGitHub {
 			maintainers: new Set(this.users.keys()),
 		};
 		this.repos.set(id, repo);
-		await this.push(id, files);
+		if (files !== null) await this.push(id, files);
 		return repo;
 	}
 
@@ -1600,7 +1649,7 @@ export class FakeGitHub {
 	 * Each merged PR's files as they were when it merged, which GitHub keeps once the base holds its head, by repository
 	 * and number, so an edit after the merge, which replaces the PR's object, keeps them.
 	 */
-	#mergedFiles = new Map<string, { filename: string; status: string; previous_filename?: string }[]>();
+	#mergedFiles = new Map<string, ChangedFile[]>();
 
 	/** Whether GitHub marks merged a PR whose head the default branch holds; it sometimes fails to. */
 	marksMerged = true;
@@ -1784,7 +1833,7 @@ export class FakeGitHub {
 	/** The files a PR changes, as GitHub lists them. */
 	#files(r: FakeRepo, pull: FakePull) {
 		return (
-			pull.files?.map((filename) => ({ filename, status: "modified" })) ??
+			pull.files?.map((filename): ChangedFile => ({ filename, status: "modified", additions: 1, deletions: 1 })) ??
 			this.#mergedFiles.get(`${r.id}#${pull.number}`) ??
 			(this.commits.has(pull.sha)
 				? this.#changes(this.#mergeBase(this.#branch(r, pull.base ?? r.defaultBranch) ?? r.commit, pull.sha), pull.sha)

@@ -5,7 +5,7 @@ import { afterEach, expect, test } from "bun:test";
 import { type Round, authored, sessionFile } from "../packages/cli/src/review";
 import { implementer, recorded, sameModel } from "../packages/cli/src/models-record";
 import { writeTokens } from "./kixel-fakes";
-import { FINDING, KIXEL, at, agyFakes, fakes, git, quest, setup, write } from "./review-fakes";
+import { FINDING, KIXEL, at, fakes, git, quest, setup, write } from "./review-fakes";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";
 import { OVERRIDDEN, type FakePull, onGitHub } from "./review-shared";
 
@@ -22,6 +22,146 @@ fakes("a review from a subdirectory of a fork records on the upstream PR", async
 		expect(result.stderr).toBe(OVERRIDDEN);
 		expect(result.stdout).toContain("record https://github.com/upstream/widget/pull/11\n");
 		expect(writes.posts.at(-1)!.runs[0]).toMatchObject({ repository: "upstream/widget", number: 11 });
+	} finally {
+		unstubAllGlobals();
+	}
+});
+
+fakes(
+	"an external contributor without push access reviews a fork PR locally without quest login or repo coverage",
+	async () => {
+		const s = setup();
+		const pulls: FakePull[] = [{ number: 11, body: "Body.", author: { login: "acme", association: "NONE" } }];
+		const writes = onGitHub(s.repo, pulls, true);
+		writes.pushAccess = { "upstream/widget": false, "acme/widget": true };
+		writes.served = [];
+		stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
+		try {
+			// Signed out: review runs locally and skips recording instead of asking for `quest login`.
+			writeTokens(process.env, {});
+			const signedOut = await quest("--root", s.repo, "review");
+			expect(signedOut.code, signedOut.stderr).toBe(0);
+			expect(signedOut.stdout).toContain(
+				"record skipped: you cannot push to upstream/widget, so only a maintainer's round counts\n",
+			);
+			expect(signedOut.stdout).toContain("next done:");
+			expect(writes.posts).toHaveLength(0);
+			expect(writes.statuses).toHaveLength(0);
+
+			// Signed in as an external contributor (`GET /forge` returns `repositories: []`): still skips cleanly.
+			writeTokens(process.env, { [KIXEL]: "secret" });
+			const signedIn = await quest("--root", s.repo, "review", "--new");
+			expect(signedIn.code, signedIn.stderr).toBe(0);
+			expect(signedIn.stdout).toContain(
+				"record skipped: you cannot push to upstream/widget, so only a maintainer's round counts\n",
+			);
+			expect(writes.posts).toHaveLength(0);
+			expect(writes.statuses).toHaveLength(0);
+
+			// Revoked Kixel Quest token (401 from `/forge`): still skips cleanly instead of exiting 1.
+			const baseFetch = globalThis.fetch;
+			stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
+				const url = new URL(input);
+				if (url.origin === KIXEL && url.pathname === "/forge")
+					return new Response(JSON.stringify({ error: "revoked" }), { status: 401 });
+				return baseFetch(input, init);
+			});
+			const revoked = await quest("--root", s.repo, "review", "--new");
+			expect(revoked.code, revoked.stderr).toBe(0);
+			expect(revoked.stdout).toContain(
+				"record skipped: you cannot push to upstream/widget, so only a maintainer's round counts\n",
+			);
+			expect(writes.posts).toHaveLength(0);
+			expect(writes.statuses).toHaveLength(0);
+			stubGlobal("fetch", baseFetch);
+
+			// A queued upload with an active Retry-After does not block a local-only review when the token is revoked or
+			// removed: it drops the saved upload and completes the local review without waiting or resending.
+			writes.served = ["upstream/widget"];
+			stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
+				const url = new URL(input);
+				if (url.origin === KIXEL && url.pathname === "/reviews" && init?.method === "POST")
+					return new Response(JSON.stringify({ error: "busy" }), {
+						status: 503,
+						headers: { "Retry-After": "3600" },
+					});
+				return baseFetch(input, init);
+			});
+			const queued = await quest("--root", s.repo, "review", "--new");
+			expect(queued.code, queued.stderr).toBe(1);
+			expect(queued.stdout).toContain("record queued:");
+			const savedPath = sessionFile(join(s.repo, ".git"), "feature");
+			const queuedState = JSON.parse(readFileSync(savedPath, "utf8")) as { unsent?: { until?: number } };
+			expect(queuedState.unsent?.until).toBeGreaterThan(Date.now());
+			// When `/forge` fails temporarily (503), the optional probe is bounded by an AbortSignal and the local review
+			// proceeds while retaining `saved.unsent` so a later run after recovery can still resend it.
+			let probeSignal: AbortSignal | null | undefined;
+			stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
+				const url = new URL(input);
+				if (url.origin === KIXEL && url.pathname === "/forge") {
+					probeSignal = init?.signal;
+					return new Response(JSON.stringify({ error: "unavailable" }), { status: 503 });
+				}
+				return baseFetch(input, init);
+			});
+			const duringOutage = await quest("--root", s.repo, "review");
+			expect(duringOutage.code, duringOutage.stderr).toBe(0);
+			expect(duringOutage.stdout).toContain(
+				"record skipped: you cannot push to upstream/widget, so only a maintainer's round counts\n",
+			);
+			expect(probeSignal).toBeDefined();
+			expect((JSON.parse(readFileSync(savedPath, "utf8")) as { unsent?: { until?: number } }).unsent?.until).toBe(
+				queuedState.unsent?.until,
+			);
+			// Once `/forge` permanently refuses the token (401), the saved upload is dropped and the local review proceeds.
+			writes.served = [];
+			stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
+				const url = new URL(input);
+				if (url.origin === KIXEL && url.pathname === "/forge")
+					return new Response(JSON.stringify({ error: "revoked" }), { status: 401 });
+				return baseFetch(input, init);
+			});
+			const pastQueue = await quest("--root", s.repo, "review");
+			expect(pastQueue.code, pastQueue.stderr).toBe(0);
+			expect(pastQueue.stdout).toContain(
+				"record skipped: you cannot push to upstream/widget, so only a maintainer's round counts\n",
+			);
+			const after = JSON.parse(readFileSync(savedPath, "utf8")) as { unsent?: unknown };
+			expect(after.unsent).toBeUndefined();
+			stubGlobal("fetch", baseFetch);
+
+			// Before opening a PR, still runs locally without requiring `quest login`.
+			pulls.length = 0;
+			writeTokens(process.env, {});
+			const noPr = await quest("--root", s.repo, "review", "--new");
+			expect(noPr.code, noPr.stderr).toBe(0);
+			expect(noPr.stdout).toContain(
+				"record skipped: no open PR from feature into main in upstream/widget or acme/widget\n",
+			);
+		} finally {
+			unstubAllGlobals();
+		}
+	},
+);
+
+fakes("an external contributor without push access cannot --accept findings", async () => {
+	const s = setup();
+	const pull = { number: 11, body: "Body.", author: { login: "acme", association: "NONE" } };
+	const writes = onGitHub(s.repo, [pull], true);
+	writes.pushAccess = { "upstream/widget": false, "acme/widget": true };
+	writes.served = [];
+	writeTokens(process.env, {});
+	stubEnv("FAKE_REPLY", JSON.stringify({ score: 5, rationale: "Fix bug.", findings: [FINDING] }));
+	try {
+		const first = await quest("--root", s.repo, "review");
+		expect(first.code, first.stderr).toBe(0);
+		const accept = await quest("--root", s.repo, "review", "--accept", "not a bug");
+		expect(accept.code).toBe(1);
+		expect(accept.stdout).toContain(
+			"next stop: an acceptance counts only once a maintainer's token sets the quest review status on the pushed head\n",
+		);
+		expect(writes.posts).toHaveLength(0);
+		expect(writes.statuses).toHaveLength(0);
 	} finally {
 		unstubAllGlobals();
 	}
@@ -165,7 +305,7 @@ fakes(
 	},
 );
 
-agyFakes("a round on the head the last round passed runs no reviewer and repeats that round", async () => {
+fakes("a round on the head the last round passed runs no reviewer and repeats that round", async () => {
 	const s = setup();
 	stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes what the library returns." }));
 	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
@@ -180,15 +320,15 @@ agyFakes("a round on the head the last round passed runs no reviewer and repeats
 	expect(JSON.parse(again.stdout).rounds).toEqual(
 		rounds.map((round: object) => ({ ...round, usage: [], unchanged: true })),
 	);
-	// XL medium (level XL) keeps L medium's Opus high, which repeats unchanged, and seats Astra in Sol's place and Neon
-	// third, which review the head.
+	// XL medium (level XL) seats Astra in Sol's place, Opus at xhigh in a session of its own, since its effort
+	// changed, and Sol third, all of which review the head.
 	const resized = await quest("--root", s.repo, "review", "--json", "--size", "XL");
 	expect(resized.code, resized.stderr).toBe(0);
 	const grown: Round[] = JSON.parse(resized.stdout).rounds;
 	expect(grown.map((round) => [round.model, round.seat ?? "pick", round.unchanged ?? false])).toEqual([
 		["gpt-6.2-astra", "pick", false],
-		["claude-opus-5-5", "second", true],
-		["gemini-4-neon", "third", false],
+		["claude-opus-5-5", "second", false],
+		["gpt-6.2-sol", "third", false],
 	]);
 	expect(grown[1]).toMatchObject({ size: "XL", sizeFrom: "--size" });
 	const thirdCalls = s.calls().length;
@@ -321,8 +461,7 @@ fakes("the PR's Models record sizes the review and names its latest writer", asy
 	const pull: FakePull = { number: 7, body: body("- Size: L", fable) };
 	onGitHub(s.repo, [pull]);
 	try {
-		// Flags override the record: XS low is level XXS, whose every model reviews at medium, Grok first where this
-		// host can confine it. Each run below reviews at a higher level, since a branch's level never lowers.
+		// Flags override the record: XS low is level XXS, whose every model reviews at medium. Each run below reviews at a higher level, since a branch's level never lowers.
 		const flagged = await quest("--root", s.repo, "review", "--size", "XS", "--exclude-model", "x");
 		expect(flagged.stderr).toBe(OVERRIDDEN);
 		expect(flagged.stdout).toMatch(/^size XS --size\n[\s\S]*\nreviewer \S+ \S+ medium\n/);
@@ -730,9 +869,8 @@ fakes("a post Kixel Quest refuses fails the command after printing the round", a
 	}
 });
 
-fakes(
-	"an acceptance on a fork's unposted PR keeps the deferrals of findings posted upstream for a later post",
-	async () => {
+for (const disposition of ["fixed", "open"] as const)
+	fakes(`after an unposted acceptance, an upstream ${disposition} response keeps the right outcome`, async () => {
 		const s = setup();
 		const upstream: FakePull[] = [{ number: 7, body: "" }];
 		const own: FakePull[] = [];
@@ -765,24 +903,119 @@ fakes(
 					reason: "Fine.",
 				}),
 			]);
-			// Back on the upstream PR, a round that fixes the finding sends its newer outcome alone.
+			// Back upstream, a fix replaces the deferral and a carry preserves it.
 			own.length = 0;
 			upstream.push({ number: 7, body: "" });
 			write(s.repo, "src/lib.ts", "export const x = 4;\n");
 			git(s.repo, "commit", "-qam", "fix");
-			stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
+			stubEnv("FAKE_DISPOSITION", disposition);
+			if (disposition === "fixed")
+				stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
 			write(s.repo, ".tmp/responses.md", "1. Fixed at src/lib.ts:1.\n");
 			const next = await quest("--root", s.repo, "review", "--responses", join(s.repo, ".tmp", "responses.md"));
 			expect(next.code, next.stderr).toBe(0);
 			expect(writes.posts).toHaveLength(2);
 			expect(writes.posts[1]!.outcomes).toMatchObject([
-				{ repository: "upstream/widget", number: 7, finding: 1, outcome: "fixed" },
+				{
+					repository: "upstream/widget",
+					number: 7,
+					finding: 1,
+					outcome: disposition === "fixed" ? "fixed" : "deferred",
+				},
 			]);
 		} finally {
 			unstubAllGlobals();
 		}
-	},
-);
+	});
+
+for (const settle of ["fix", "accept", "accept, then a newer status"] as const)
+	fakes(`a carry on a fork's unposted PR holds the posted copy until an upstream ${settle} settles it`, async () => {
+		const s = setup();
+		const upstream: FakePull[] = [{ number: 7, body: "" }];
+		const own: FakePull[] = [];
+		const writes = onGitHub(s.repo, upstream, true, own);
+		const responses = join(s.repo, ".tmp", "responses.md");
+		write(s.repo, ".tmp/responses.md", "1. Fixed at src/lib.ts:1.\n");
+		try {
+			const first = await quest("--root", s.repo, "review");
+			expect(first.code, first.stderr).toBe(0);
+			expect(writes.posts).toHaveLength(1);
+			// On the fork's own PR, which Kixel Quest does not serve, the reviewer carries the finding into an unposted round.
+			upstream.length = 0;
+			own.push({ number: 5, body: "" });
+			write(s.repo, "src/lib.ts", "export const x = 3;\n");
+			git(s.repo, "commit", "-qam", "try");
+			stubEnv("FAKE_DISPOSITION", "open");
+			const carried = await quest("--root", s.repo, "review", "--responses", responses);
+			expect(carried.code, carried.stderr).toBe(0);
+			expect(writes.posts).toHaveLength(1);
+			// Nothing replaced the posted copy, so no supersession waits for it.
+			const saved = JSON.parse(readFileSync(sessionFile(join(s.repo, ".git"), "feature"), "utf8")) as {
+				pending?: unknown[];
+				sessions: { held?: unknown[] }[];
+			};
+			expect(saved.pending).toBeUndefined();
+			expect(saved.sessions[0]!.held).toEqual([
+				expect.objectContaining({ repository: "upstream/widget", number: 7, round: 1, finding: 1 }),
+			]);
+			// Back upstream, the round that fixes the carried finding credits the only posted copy, and an acceptance stores
+			// the carried round, deferring its copy and superseding the one it carries.
+			own.length = 0;
+			upstream.push({ number: 7, body: "" });
+			if (settle !== "fix") {
+				// A newer review's status set right after the post leaves the acceptance unattested, though it is stored.
+				if (settle !== "accept") {
+					const fetch = globalThis.fetch;
+					stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
+						const answer = await fetch(input, init);
+						if (new URL(input).pathname === "/reviews")
+							writes.statuses.push({ ...writes.statuses.at(-1)! });
+						return answer;
+					});
+				}
+				const accepted = await quest("--root", s.repo, "review", "--accept", "Fine.");
+				expect(accepted.code, accepted.stderr).toBe(settle === "accept" ? 0 : 1);
+				if (settle !== "accept")
+					expect(accepted.stdout).toContain("status superseded: a newer quest review status");
+				expect(writes.posts).toHaveLength(2);
+				expect(writes.posts[1]!.outcomes).toEqual([
+					expect.objectContaining({ number: 7, finding: 1, outcome: "deferred", reason: "Fine." }),
+					expect.objectContaining({
+						number: 7,
+						session: "thread-1",
+						round: 1,
+						finding: 1,
+						outcome: "superseded",
+					}),
+				]);
+				const after = JSON.parse(readFileSync(sessionFile(join(s.repo, ".git"), "feature"), "utf8")) as {
+					sessions: { held?: unknown[]; posted?: unknown }[];
+				};
+				expect(after.sessions[0]).toMatchObject({ posted: { repository: "upstream/widget", number: 7 } });
+				expect(after.sessions[0]!.held).toBeUndefined();
+				return;
+			}
+			write(s.repo, "src/lib.ts", "export const x = 4;\n");
+			git(s.repo, "commit", "-qam", "fix");
+			stubEnv("FAKE_DISPOSITION", "fixed");
+			stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
+			const fixed = await quest("--root", s.repo, "review", "--responses", responses);
+			expect(fixed.code, fixed.stderr).toBe(0);
+			expect(writes.posts).toHaveLength(2);
+			expect(writes.posts[1]!.outcomes).toEqual([
+				expect.objectContaining({
+					repository: "upstream/widget",
+					number: 7,
+					round: 1,
+					finding: 1,
+					outcome: "fixed",
+				}),
+			]);
+		} finally {
+			unstubAllGlobals();
+			unstubAllEnvs();
+		}
+	});
 
 fakes("an acceptance on a fork PR Kixel Quest no longer serves keeps its deferrals for that PR", async () => {
 	const s = setup();
@@ -861,7 +1094,7 @@ fakes(
 			const github = globalThis.fetch;
 			stubGlobal("fetch", async (input: URL, init?: RequestInit) =>
 				new URL(input).pathname === "/reviews"
-					? new Response('{"error":"Try later."}', { status: 503 })
+					? new Response('{"error":"Try later."}', { status: 503, headers: { "retry-after": "0" } })
 					: github(input, init),
 			);
 			const failed = await quest("--root", s.repo, "review", "--responses", join(s.repo, ".tmp", "responses.md"));
@@ -910,12 +1143,13 @@ fakes("the outcomes a failed post settled survive --new, which drops the session
 		const github = globalThis.fetch;
 		stubGlobal("fetch", async (input: URL, init?: RequestInit) =>
 			new URL(input).pathname === "/reviews"
-				? new Response('{"error":"Try later."}', { status: 503 })
+				? new Response('{"error":"Try later."}', { status: 503, headers: { "retry-after": "0" } })
 				: github(input, init),
 		);
 		const failed = await quest("--root", s.repo, "review", "--responses", join(s.repo, ".tmp", "responses.md"));
 		expect(failed.code).toBe(1);
 		stubGlobal("fetch", github);
+		// --new drops the saved run, and the new session's round carries its outcome.
 		const fresh = await quest("--root", s.repo, "review", "--new");
 		expect(fresh.code, fresh.stderr).toBe(0);
 		expect(writes.posts).toHaveLength(2);

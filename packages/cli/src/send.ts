@@ -1,9 +1,21 @@
-// Sending each session's record, and the breakages its PRs name, to Kixel Quest, for each repository it serves. The stop hook only queues the session;
+// Sending each session's record to Kixel Quest, for each repository it serves. The lifecycle hooks only queue it;
 // one sender per user, run by its service manager, rebuilds each queued session's record, with its sub-agents', and
 // posts them, keeping what failed for the next pass, and queues a sent session again once a PR opens on a branch its
 // record could not name a PR for. A record replaces its earlier copy, so a resend never doubles.
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+	closeSync,
+	existsSync,
+	fstatSync,
+	mkdirSync,
+	openSync,
+	readdirSync,
+	readFileSync,
+	readSync,
+	renameSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { homedir, setPriority } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
@@ -17,12 +29,14 @@ import {
 	type Repository,
 	type Routing,
 	type SessionRecord,
+	INGEST,
 	parseDecisions,
 	parseHeartbeat,
 	parseUpload,
 } from "@kixel-ai/quest-core/core";
 import { type Untracked, untrackedSession } from "./advise";
 import { culpritOf } from "./breakage";
+import { scrapeCacheMetrics } from "./cache-metrics";
 import {
 	type Asked,
 	type BodyVersion,
@@ -39,7 +53,7 @@ import { KixelQuest, Refused } from "./forge";
 import { discoveryEnv } from "./git";
 import { readRemote, remoteRepository } from "./github";
 import { eachLine } from "./messages";
-import { readRouting, saveRouting } from "./routing";
+import { readRouting, readStarted, saveRouting } from "./routing";
 import { questRoot } from "./rules";
 import {
 	type Pins,
@@ -47,25 +61,28 @@ import {
 	type Reached,
 	type Reviewed,
 	type Session,
-	fixBodies,
-	fixBreakages,
 	currentNamer,
 	currentNames,
 	fold,
 	heading,
 	key,
 	readPull,
+	currentStarts,
+	ownRepositories,
+	owners,
 	sessionRecords,
 	unheaded,
 	updatedPulls,
 } from "./usage";
-import { kixelUrl, notSignedIn, requireToken, tokenFor } from "./tokens";
+import { readShellExits, withShellExits } from "./shell-exits";
+import { decisionsEnabled, hostMetricsConsent, hostMetricsEnabled } from "./telemetry-config";
+import { kixelUrl, notSignedIn, telemetryRecovery, telemetryToken, telemetryUrl, tokenFor } from "./tokens";
 import { sendTranscripts, transcriptsAllowed } from "./transcripts";
 import { version } from "./version";
 import { type LoggedWait } from "./waits";
 import type { CallLine } from "./calls";
 
-/** One session the stop hook queued. */
+/** One queued session. */
 export interface Pending {
 	harness: string;
 	session: string;
@@ -135,7 +152,7 @@ function transcriptStart(path: string): number | null {
 }
 
 /**
- * A session to queue: a stop hook's input, as Claude Code and Codex send it, which names its transcript, or a session
+ * A session to queue: lifecycle hook input from Claude Code or Codex, which names its transcript, or a session
  * `quest review` started, which knows its own first instant, epoch ms, the PR, branch, and role it reviewed in, and,
  * for a seat, what it was routed for.
  */
@@ -154,15 +171,16 @@ export interface Queued {
 /**
  * Queue the session's record for Kixel Quest, in a checkout that uses Quest. A user holding no token for it
  * queues nothing and is told once. A sender's last failure, if the person has not seen it, is said too.
+ * Quiet hooks leave these notices for the next hook whose output is visible.
  */
-export function queue(stopped: Stopped, env: NodeJS.ProcessEnv = process.env): Queued {
+export function queue(stopped: Stopped, env: NodeJS.ProcessEnv = process.env, { quiet = false } = {}): Queued {
 	const notices: string[] = [];
-	const failure = unseenFailure(env);
+	const failure = quiet ? null : unseenFailure(env);
 	if (failure) notices.push(failure);
 	const root = questRoot(stopped.cwd);
 	if (root === null) return { notices, queued: false };
 	const said = (key: string, notice: string) => {
-		const text = once(env, key, notice);
+		const text = quiet ? null : once(env, key, notice);
 		if (text) notices.push(text);
 		return { notices, queued: false };
 	};
@@ -172,14 +190,26 @@ export function queue(stopped: Stopped, env: NodeJS.ProcessEnv = process.env): Q
 	// A checkout off GitHub has no PRs for a record to name.
 	if (origin === null) return { notices, queued: false };
 	const repository = `${origin.owner}/${origin.repo}`.toLowerCase();
-	const url = kixelUrl(env);
-	const token = tokenFor(url, env);
+	const url = telemetryUrl(env);
+	const token = telemetryToken(url, env);
 	if (token === null)
 		return said(`login:${url}`, `quest: ${notSignedIn(url)}, so it sends no session records until then.`);
+	// Until cutover, Kixel Quest's `/forge` decides which repositories ingest records cover, so it needs a sign-in too.
+	const worker = kixelUrl(env);
+	const workerToken = url === worker ? token : tokenFor(worker, env);
+	if (workerToken === null)
+		return said(`login:${worker}`, `quest: ${notSignedIn(worker)}, so it sends no session records until then.`);
+	if (url !== worker && existsSync(refusal(env, worker, workerToken))) {
+		const notice = `quest: ${worker} refused this host's token, so it sends no session records until \`quest login\` signs in again.`;
+		const key = `refused:${refusal(env, worker, workerToken)}`;
+		if (!failure?.includes(`${worker} refused this host's token`)) return said(key, notice);
+		once(env, key, notice);
+		return { notices, queued: false };
+	}
 	// Said here, once per refused token, since the sender's failure notice may be replaced before a stop reads it;
 	// marked said, not repeated, when that notice was just said.
 	if (existsSync(refusal(env, url, token))) {
-		const notice = `quest: ${url} refused this host's token, so it sends no session records until \`quest login\` signs in again.`;
+		const notice = `quest: ${url} refused this host's token, so it sends no session records until ${telemetryRecovery(url)}.`;
 		if (failure?.includes(`${url} refused this host's token`))
 			once(env, `refused:${refusal(env, url, token)}`, notice);
 		else return said(`refused:${refusal(env, url, token)}`, notice);
@@ -207,7 +237,7 @@ export function queue(stopped: Stopped, env: NodeJS.ProcessEnv = process.env): Q
 		try {
 			saveRouting(env, stopped.harness, stopped.session, stopped.routing);
 		} catch (error) {
-			notices.push(`quest: cannot keep this session's routing: ${(error as Error).message}`);
+			if (!quiet) notices.push(`quest: cannot keep this session's routing: ${(error as Error).message}`);
 		}
 	const dir = enqueue(env, {
 		harness: stopped.harness,
@@ -222,27 +252,34 @@ export function queue(stopped: Stopped, env: NodeJS.ProcessEnv = process.env): Q
 		...(reviewed && { reviewed }),
 		...(untracked && { untracked }),
 	});
-	const sender = senderRuns(env);
-	if (!sender.runs)
-		// Said once per outage: the PID of the sender that stopped names it, or none for a host that never ran one.
-		said(
-			`down:${sender.pid}`,
-			`quest: no session record sender runs on this host, so this session's record waits in ${dir} with any others; start it with \`quest records install\`.`,
-		);
+	if (!quiet) {
+		const sender = senderRuns(env);
+		if (!sender.runs)
+			// Said once per outage: the PID of the sender that stopped names it, or none for a host that never ran one.
+			said(
+				`down:${sender.pid}`,
+				`quest: no session record sender runs on this host, so this session's record waits in ${dir} with any others; start it with \`quest records install\`.`,
+			);
+	}
 	return { notices, queued: true };
 }
 
 /**
- * Write `pending` to the queue, returning the queue's directory. Each stop gets a file of its own, never rewritten, so
+ * Write `pending` to the queue, returning the queue's directory. Each hook writes a new file of its own, so
  * a sender removes only the stops it read. Written whole, then renamed, so the sender never reads half a file.
  */
 function enqueue(env: NodeJS.ProcessEnv, pending: Pending): string {
 	const dir = join(stateDirectory(env), "pending");
 	mkdirSync(dir, { recursive: true, mode: 0o700 });
-	const path = join(dir, `${pending.queued}.json`);
+	writePending(join(dir, `${pending.queued}.json`), pending);
+	return dir;
+}
+
+type PendingFile = Pending & { retriedRead?: boolean };
+
+function writePending(path: string, pending: PendingFile): void {
 	writeFileSync(`${path}.new`, JSON.stringify(pending));
 	renameSync(`${path}.new`, path);
-	return dir;
 }
 
 /** The sender's last failure when the person has not seen it yet, marking it seen. */
@@ -273,19 +310,21 @@ export interface SendDependencies {
 	fetch: typeof globalThis.fetch;
 	now(): number;
 	sleep(ms: number): Promise<unknown>;
-	/** The time between passes, and a failing group's first wait. */
+	/** The heartbeat check interval and a failing group's first wait. */
 	interval: number;
 }
 
-/** How long the sender waits between passes, so a busy host's stops cannot spend its GitHub quota. */
+/** How often the sender checks for a due heartbeat. */
 export const SEND_INTERVAL = 60_000;
+
+/** The minimum time between records passes. */
+export const RECORDS_INTERVAL = 15 * 60_000;
 
 /** The outcome of one upload. */
 export interface Sent {
 	endpoint: string;
 	repository: string;
 	records: number;
-	breakages: number;
 	decisions: number;
 	/** The endpoint refused the token, so the records were dropped. */
 	refused: boolean;
@@ -315,32 +354,44 @@ function alive(pid: number): boolean {
 }
 
 /**
- * Run the sender until stopped: each `interval`, send every queued session's record, keeping what failed for the
+ * Run records passes at startup and then every `RECORDS_INTERVAL`, keeping what failed for the
  * next pass and leaving the failure for the stop hook to say. The user's service manager runs exactly one, so no two
- * passes ever overlap and uploads of a session reach the store in order.
+ * passes ever overlap and uploads of a session reach the store in order. Between passes it scrapes any configured
+ * cache's `/metrics` hourly for an opted-in host.
  */
 export async function runSender(deps: SendDependencies, log: (line: string) => void): Promise<never> {
 	const dir = stateDirectory(deps.env);
 	mkdirSync(join(dir, "pending"), { recursive: true, mode: 0o700 });
 	writeFileSync(pidPath(deps.env), String(process.pid));
+	let nextPass = deps.now();
+	const retrying = new Set<string>();
 	for (;;) {
-		try {
-			for (const each of await sendPass(deps))
-				log(
-					each.refused
-						? `${each.endpoint} refused the token for ${each.repository}; ${each.records} records dropped`
-						: `sent ${each.records} records, ${each.breakages} breakages, and ${each.decisions} decisions of ${each.repository} to ${each.endpoint}`,
-				);
-		} catch (error) {
-			log(error instanceof Error ? error.message : String(error));
+		const ranPass = deps.now() >= nextPass;
+		if (ranPass) {
+			try {
+				for (const each of await sendPass(deps))
+					log(
+						each.refused
+							? `${each.endpoint} refused the token for ${each.repository}; ${each.records} records dropped`
+							: `sent ${each.records} records and ${each.decisions} decisions of ${each.repository} to ${each.endpoint}`,
+					);
+			} catch (error) {
+				log(error instanceof Error ? error.message : String(error));
+			}
+			nextPass = deps.now() + RECORDS_INTERVAL;
 		}
 		try {
-			for (const each of await heartbeat(deps))
+			for (const each of await heartbeat(deps, ranPass ? RECORDS_INTERVAL : 0, retrying))
 				log(`sent a heartbeat naming ${each.ended} ended sessions to ${each.endpoint}`);
 		} catch (error) {
 			log(error instanceof Error ? error.message : String(error));
 		}
-		await deps.sleep(deps.interval);
+		try {
+			for (const failure of await scrapeCacheMetrics(deps.env, deps.now(), deps.fetch)) log(failure);
+		} catch (error) {
+			log(error instanceof Error ? error.message : String(error));
+		}
+		await deps.sleep(Math.max(0, Math.min(deps.interval, nextPass - deps.now())));
 	}
 }
 
@@ -416,13 +467,17 @@ function noteEnded(env: NodeJS.ProcessEnv, url: string, ended: EndedSession[]): 
 
 /**
  * Post a heartbeat to each Kixel Quest this host holds an unrefused token for, the one its environment names and every
- * one a session was queued for, once an hour has passed since its last was answered: the sessions this host saw end
+ * one a session was queued for, when its hourly interval is due or within `early`: the sessions this host saw end
  * since, each named once the sender found its repository served, so a session no record matches shows a record lost,
  * and an hour with none shows the host still running. A heartbeat that fails keeps its sessions for the next and is
  * left for the stop hook to say; a refused token is refused for records too.
  */
-export async function heartbeat(deps: SendDependencies): Promise<{ endpoint: string; ended: number }[]> {
-	const urls = new Set([kixelUrl(deps.env)]);
+export async function heartbeat(
+	deps: Pick<SendDependencies, "env" | "fetch" | "now">,
+	early = 0,
+	retrying = new Set<string>(),
+): Promise<{ endpoint: string; ended: number }[]> {
+	const urls = new Set([telemetryUrl(deps.env)]);
 	if (existsSync(beatDirectory(deps.env)))
 		for (const name of readdirSync(beatDirectory(deps.env)))
 			if (name.endsWith(".json"))
@@ -430,10 +485,15 @@ export async function heartbeat(deps: SendDependencies): Promise<{ endpoint: str
 	const sent: { endpoint: string; ended: number }[] = [];
 	const failures: string[] = [];
 	for (const url of urls) {
-		const token = tokenFor(url, deps.env);
-		if (token === null || existsSync(refusal(deps.env, url, token))) continue;
+		const token = telemetryToken(url, deps.env);
+		if (token === null || existsSync(refusal(deps.env, url, token))) {
+			retrying.delete(url);
+			continue;
+		}
 		const beat = readBeat(deps.env, url);
-		if (beat.last !== null && deps.now() - beat.last < HEARTBEAT_INTERVAL) continue;
+		// Once an early attempt fails, it stays due even on ticks between records passes.
+		if (!retrying.delete(url) && beat.last !== null && deps.now() - beat.last < HEARTBEAT_INTERVAL - early)
+			continue;
 		const endpoint = `${url}/heartbeats`;
 		const body = parseHeartbeat({ ended: beat.ended });
 		try {
@@ -444,17 +504,22 @@ export async function heartbeat(deps: SendDependencies): Promise<{ endpoint: str
 				redirect: "error",
 			});
 			if (response.status === 401 || response.status === 403) {
-				if (tokenFor(url, deps.env) !== token) continue;
+				if (telemetryToken(url, deps.env) !== token) continue;
 				refuse(deps.env, url, token);
 				// Said as a refused record upload says it, since session records stop with it.
 				failures.push(
-					`${url} refused this host's token (${response.status}), so it is sent no more session records until \`quest login\` signs in again`,
+					`${url} refused this host's token (${response.status}), so it is sent no more session records until ${telemetryRecovery(url)}`,
 				);
 				continue;
 			}
-			if (!response.ok)
+			if (url.endsWith("/ingest") && (response.status === 400 || response.status === 413)) {
+				failures.push(
+					`${endpoint} refused the heartbeat (${response.status}); dropped: ${(await response.text()).slice(0, 500)}`,
+				);
+			} else if (!response.ok)
 				throw new Error(`${endpoint} answered ${response.status}: ${(await response.text()).slice(0, 500)}`);
 		} catch (error) {
+			retrying.add(url);
 			failures.push(error instanceof Error ? error.message : String(error));
 			continue;
 		}
@@ -496,49 +561,77 @@ export async function sendPass(deps: SendDependencies): Promise<Sent[]> {
 const groupId = (p: Pending) =>
 	JSON.stringify(p.reviewed?.base ? [p.url, p.origin, p.prefix, p.reviewed.base] : [p.url, p.origin, p.prefix]);
 
+type QueuedStop = { path: string; pending: Pending; retriedRead: boolean };
+
+// Each record goes to the Kixel Quest its hook queued it for.
+function queuedByUrl(dir: string): Map<string, QueuedStop[]> {
+	const byUrl = new Map<string, QueuedStop[]>();
+	const path = join(dir, "pending");
+	for (const name of readdirSync(path)) {
+		if (!name.endsWith(".json")) continue;
+		const file = join(path, name);
+		const { retriedRead = false, ...pending } = JSON.parse(readFileSync(file, "utf8")) as PendingFile;
+		const stop = { path: file, pending, retriedRead };
+		const stops = byUrl.get(pending.url);
+		if (stops) stops.push(stop);
+		else byUrl.set(pending.url, [stop]);
+	}
+	return byUrl;
+}
+
+interface Pass {
+	sent: Sent[];
+	failures: (string | { message: string; deadline: number })[];
+	notes: string[];
+}
+
 async function sendOnce(deps: SendDependencies, dir: string): Promise<Sent[]> {
-	const queued = readdirSync(join(dir, "pending"))
-		.filter((name) => name.endsWith(".json"))
-		.map((name) => {
-			const path = join(dir, "pending", name);
-			return { path, pending: JSON.parse(readFileSync(path, "utf8")) as Pending };
-		});
-	// Each record goes to the Kixel Quest its hook queued it for, not the one this sender's environment names.
-	const byUrl = new Map<string, typeof queued>();
-	for (const q of queued) byUrl.set(q.pending.url, [...(byUrl.get(q.pending.url) ?? []), q]);
-	const out = { sent: [] as Sent[], failures: [] as string[], notes: [] as string[] };
+	const out: Pass = { sent: [], failures: [], notes: [] };
 	let due = false;
-	for (const [url, records] of byUrl) {
+	for (const [url, records] of queuedByUrl(dir)) {
 		try {
-			due = (await sendTo(deps, dir, url, records, out)) || due;
+			const ready = await prepare(deps, url, records, out);
+			if (ready) {
+				due = true;
+				await sendTo(deps, dir, ready, out);
+			}
 		} catch (error) {
 			// One Kixel Quest's failure never holds back another's records.
 			out.failures.push(`${url}: ${error instanceof Error ? error.message : String(error)}`);
 		}
 	}
 	// A pass with nothing to say leaves the last failure for the stop hook, which a quiet group's backoff still owes.
-	return due || out.failures.length > 0 || out.notes.length > 0
-		? finish(deps, dir, out.sent, out.failures, out.notes)
-		: out.sent;
+	return due || out.failures.length || out.notes.length ? finish(deps, dir, out) : out.sent;
 }
 
-/**
- * Send `queued`, all queued for `url`, adding to `out`. Returns whether the pass has something to say, so the last
- * failure is replaced or cleared, rather than left for a pass in which every group sat out its backoff.
- */
-async function sendTo(
-	deps: SendDependencies,
-	dir: string,
-	url: string,
-	queued: { path: string; pending: Pending }[],
-	out: { sent: Sent[]; failures: string[]; notes: string[] },
-): Promise<boolean> {
+interface Prepared {
+	url: string;
+	token: string;
+	client: GitHub;
+	groups: Map<string, { repository: Repository; group: QueuedStop[] }>;
+	since: number;
+	failed(id: string, origin: string, error: unknown, skipNextPass?: boolean): void;
+	refuseAll(status: number, repository: string, records: number): void;
+}
+
+/** Resolve one URL's upload groups and name their stops for the next heartbeat. */
+async function prepare(deps: SendDependencies, url: string, queued: QueuedStop[], out: Pass): Promise<Prepared | null> {
 	const { sent, failures, notes } = out;
-	const token = tokenFor(url, deps.env);
+	// Keep queues pinned to their destination across cutover and rollback.
+	const current = telemetryUrl(deps.env);
+	if (url !== current && (url.endsWith("/ingest") || current.endsWith("/ingest"))) {
+		// As when the hooks' environment sets the ingest variables but the installed sender's does not. Said every pass, so
+		// the notice stays while they wait; the stop hook says each notice once.
+		notes.push(
+			`session records queued for ${url} wait, since this sender posts to ${current}; give the sender the same QUEST_INGEST_URL and QUEST_INGEST_TOKEN as the hooks`,
+		);
+		return null;
+	}
+	const token = telemetryToken(url, deps.env);
 	// The user removed the token since the session was queued, or Kixel Quest refused it: these are dropped.
 	if (token === null || existsSync(refusal(deps.env, url, token))) {
 		for (const q of queued) settle(q);
-		return false;
+		return null;
 	}
 	const groups = new Map<string, typeof queued>();
 	for (const q of queued) {
@@ -548,22 +641,31 @@ async function sendTo(
 	// A group backing off sits the pass out, so it neither reruns token-max nor widens the others' window. Its stops
 	// are still named for the next heartbeat under the repository last found served for it, if that cannot change;
 	// a fork's wait for its next attempt, which finds where they go.
-	for (const id of [...groups.keys()])
-		if ((readBackoff(deps.env, id)?.next ?? 0) > deps.now()) {
-			const served = readServed(deps.env, id);
-			if (served !== null) noteGroup(deps.env, url, groups.get(id)!, served);
-			groups.delete(id);
-		}
+	for (const [id, group] of groups) {
+		const backoff = readBackoff(deps.env, id);
+		if (backoff === null || (backoff.skipNextPass !== true && backoff.next <= deps.now())) continue;
+		if (backoff.skipNextPass === true)
+			writeBackoff(deps.env, id, { failures: backoff.failures, next: backoff.next });
+		const served = readServed(deps.env, id);
+		if (served !== null) noteGroup(deps.env, url, group, served);
+		groups.delete(id);
+	}
 	const client = new GitHub(deps.github());
-	const failed = (id: string, origin: string, error: unknown) => {
-		const wait = backOff(deps, id);
-		failures.push(
-			`${origin} to ${url}: ${error instanceof Error ? error.message : String(error)} (tried again in ${Math.round(wait / 60_000)} minutes)`,
-		);
+	const failed = (id: string, origin: string, error: unknown, skipNextPass = false) => {
+		const message = `${origin} to ${url}: ${error instanceof Error ? error.message : String(error)}`;
+		failures.push({ message, deadline: backOff(deps, id, skipNextPass) });
 	};
 	// Records name the repository PRs open on, which a fork's is not. Kixel Quest refuses a whole upload naming one it
 	// does not index, so a group it does not serve is dropped without running token-max.
-	const kixel = new KixelQuest(url, token, {
+	const worker = url.endsWith("/ingest") ? kixelUrl(deps.env) : url;
+	const workerToken = worker === url ? token : tokenFor(worker, deps.env);
+	// Signed out of, or refused by, the Kixel Quest that decides which repositories ingest covers: dropped, as the stop
+	// hook says, rather than failing every pass.
+	if (workerToken === null || (worker !== url && existsSync(refusal(deps.env, worker, workerToken)))) {
+		for (const q of queued) settle(q);
+		return null;
+	}
+	const kixel = new KixelQuest(worker, workerToken, {
 		env: deps.env,
 		fetch: deps.fetch,
 		now: deps.now,
@@ -572,19 +674,19 @@ async function sendTo(
 		remedy: "its records stay queued",
 	});
 	/** Kixel Quest refused the token, which every group shares: nothing more is sent, and what is queued is dropped. */
-	const refuseAll = (status: number, repository: string, records: number, breakages: number) => {
+	const refuseAll = (status: number, repository: string, records: number) => {
 		// A token `quest login` replaced during the pass was revoked by that sign-in, so the queue waits for the new one.
-		if (tokenFor(url, deps.env) !== token) return;
+		if (telemetryToken(url, deps.env) !== token) return;
 		refuse(deps.env, url, token);
 		for (const q of queued) settle(q);
 		for (const q of queued) clearBackoff(deps.env, groupId(q.pending));
 		notes.push(
-			`${url} refused this host's token (${status}), so it is sent no more session records until \`quest login\` signs in again`,
+			`${url} refused this host's token (${status}), so it is sent no more session records until ${telemetryRecovery(url)}`,
 		);
-		sent.push({ endpoint: `${url}/records`, repository, records, breakages, decisions: 0, refused: true });
+		sent.push({ endpoint: `${url}/records`, repository, records, decisions: 0, refused: true });
 	};
-	const bases = new Map<string, Repository>();
-	for (const [id, group] of [...groups]) {
+	const resolved: Prepared["groups"] = new Map();
+	for (const [id, group] of groups) {
 		const { origin, prefix, reviewed } = group[0]!.pending;
 		try {
 			const [owner, repo] = origin.split("/") as [string, string];
@@ -594,11 +696,11 @@ async function sendTo(
 				? { repository: { owner: fork[0], repo: fork[1] }, fixed: true }
 				: await destination(client, { owner, repo }, prefix);
 			if (await kixel.serves(repository)) {
-				bases.set(id, repository);
 				if (fixed) writeServed(deps.env, id, key(repository));
 				// Named as soon as its repository is known served, before anything can fail to build or send its
 				// record, so a host whose records stop reaching the store still names what it saw end.
 				noteGroup(deps.env, url, group, key(repository));
+				resolved.set(id, { repository, group });
 				continue;
 			}
 			// Dropped, not kept: an unserved repository's stops would otherwise pile up in `pending/` and cost a GitHub
@@ -612,37 +714,59 @@ async function sendTo(
 			);
 			if (unserved !== null) notes.push(unserved);
 		} catch (error) {
+			if (error instanceof Refused && worker === url) {
+				refuseAll(error.status, origin, 0);
+				return null;
+			}
 			if (error instanceof Refused) {
-				refuseAll(error.status, origin, 0, 0);
-				return true;
+				if (tokenFor(worker, deps.env) !== workerToken) return null;
+				refuse(deps.env, worker, workerToken);
+				for (const q of queued) settle(q);
+				for (const q of queued) clearBackoff(deps.env, groupId(q.pending));
+				notes.push(
+					`${worker} refused this host's token (${error.status}), so it is sent no more session records until \`quest login\` signs in again`,
+				);
+				return null;
 			}
 			failed(id, origin, error);
 		}
-		groups.delete(id);
 	}
-	const active = [...groups.values()].flat();
-	if (active.length === 0) return false;
-	const since = Math.min(...active.map((q) => q.pending.start));
-	const listed = deps.sessions(new Date(since));
-	if (listed === null)
+	if (resolved.size === 0) return null;
+	const since = Math.min(...[...resolved.values()].flatMap(({ group }) => group.map(({ pending }) => pending.start)));
+	return { url, token, client, groups: resolved, since, failed, refuseAll };
+}
+
+async function sendTo(deps: SendDependencies, dir: string, ready: Prepared, out: Pass): Promise<void> {
+	const { url, token, client, groups, since, failed, refuseAll } = ready;
+	const { sent, notes } = out;
+	let sessions: Session[] | null;
+	try {
+		sessions = deps.sessions(new Date(since));
+	} catch (error) {
+		// Let this destination's newer groups scan a narrower window on the next pass.
+		for (const [id, { group }] of groups)
+			if (group.some(({ pending }) => pending.start === since)) failed(id, group[0]!.pending.origin, error, true);
+		return;
+	}
+	if (sessions === null)
 		throw new Error(
 			"token-max is not installed, so no record can be priced; install it with `cargo install --locked token-max`",
 		);
 	const current = currentNamer(client);
 	const waits = deps.waits(since);
 	const calls = deps.calls(since);
-	for (const [id, group] of groups) {
+	for (const [id, { repository, group }] of groups) {
+		if (url.endsWith("/ingest") && existsSync(refusal(deps.env, url, token))) break;
 		const { origin } = group[0]!.pending;
 		const roots = new Set(group.map((q) => q.pending.root));
 		try {
 			// Looked up here, so a repository GitHub fails to answer for holds back only the groups it fails for.
-			const exported = await currentNames(current, listed);
+			const exported = await currentNames(current, sessions);
 			const { kept } = fold(exported);
 			const byId = new Map(kept.flatMap((s) => (s.id === null ? [] : [[`${s.harness}\0${s.id}`, s] as const])));
-			const repository = bases.get(id)!;
-			// PRs are read from the last upload's read, if earlier, so a fix that merged after its sessions were sent,
-			// as through the merge queue, still reaches the store with the next session. A resend reads from its earlier
-			// upload's read too, if earlier, so it drops no PR that upload named.
+			// PRs are read from the last upload's read, if earlier, so a PR opened on a sent session's branch since
+			// then is seen and the session resent. A resend reads from its earlier upload's read too, if earlier, so it
+			// drops no PR that upload named.
 			const read = deps.now() - CLOCK_SKEW;
 			const from = Math.min(
 				since,
@@ -688,19 +812,19 @@ async function sendTo(
 				),
 			);
 			const repositories = new Set([here, key(repository)]);
-			// A sub-agent stops without the stop hook naming it, so each queued session brings its own, routed as its
+			const started = await currentStarts(current, exported, (harness, session) =>
+				readStarted(deps.env, harness, session),
+			);
+			const known = owners(exported, started);
+			// Each queued session brings its sub-agents, routed as its
 			// own checkout routes it, found from the nearest folder still there: a checkout must be a queued one's, or
-			// name the same origin. With no checkout left, every repository token-max resolved for it
+			// name the same origin. With no checkout left, every repository known for its folder (see `owners`)
 			// must be this group's.
 			const routed = async (s: Session): Promise<boolean> => {
-				// Repositories token-max resolved that are none of this group's, as for a deleted nested clone of
-				// another, rule it out whatever checkout now holds its folder.
-				if (
-					s.repositories !== null &&
-					s.repositories.length > 0 &&
-					!s.repositories.some((r) => repositories.has(r))
-				)
-					return false;
+				// Repositories its own start or token-max names that are none of this group's, as for a deleted nested
+				// clone of another, rule it out whatever checkout now holds its folder.
+				const own = ownRepositories(s, started);
+				if (own !== null && !own.some((r) => repositories.has(r))) return false;
 				if (s.cwd !== null && insideCheckout(s.cwd)) {
 					const own = questRoot(s.cwd);
 					if (own === null) return false;
@@ -709,11 +833,11 @@ async function sendTo(
 					const named = remote === null ? null : remoteRepository(remote).repository;
 					return named !== null && (await current(key(named))) === here;
 				}
-				return (
-					s.repositories !== null &&
-					s.repositories.length > 0 &&
-					s.repositories.every((r) => repositories.has(r))
-				);
+				// Its own start names the origin it fetched from, as a live checkout's does, or none off GitHub.
+				const start = s.host === null && s.id !== null ? started(s.harness, s.id) : null;
+				if (start !== null) return start.origin !== null && repositories.has(start.origin);
+				const names = known(s);
+				return names !== null && names.every((r) => repositories.has(r));
 			};
 			for (let grew = true; grew;) {
 				grew = false;
@@ -732,6 +856,7 @@ async function sendTo(
 				}
 			}
 			if (emit.size === 0) continue;
+			const incomplete = incompleteTrees(emit, byId);
 			const records = sessionRecords({
 				repository: key(repository),
 				sessions: [...kept, ...untracked],
@@ -743,23 +868,19 @@ async function sendTo(
 				since,
 				pins,
 				routing: (harness, session) => readRouting(deps.env, harness, session),
+				started,
 			});
-			const { attributed, unread } = await fixBodies(client, repository, pulls);
-			for (const number of unread) {
-				const repo = key(repository);
-				const notice = once(
-					deps.env,
-					`unread-fix:${repo}#${number}`,
-					`Merge-time attribution unavailable for ${repo}#${number}. Its breakages were omitted.`,
-				);
-				if (notice) notes.push(notice);
-			}
+			// Kixel Quest derives breakages from each merged fix's indexed body, so the upload carries none.
+			const ingest = url.endsWith("/ingest");
+			// The legacy Worker rejects fields outside its record format.
+			const legacy = ({ turns: _turns, ...record }: SessionRecord) => record;
 			const upload: RecordUpload = {
-				records: [...records.values()],
-				breakages: await fixBreakages({ client, repository, pulls, attribution: attributed }),
+				records: [...records.values()].map((record) => (ingest ? record : legacy(record))),
+				breakages: [],
 			};
+			const consent = () => (ingest ? decisionsEnabled(deps.env) : transcriptsAllowed(url, token, deps.env));
 			const decisions = await groupDecisions({
-				consented: transcriptsAllowed(url, token, deps.env),
+				consented: consent(),
 				env: deps.env,
 				now: deps.now(),
 				repository,
@@ -771,52 +892,109 @@ async function sendTo(
 			});
 			const due = await resendsDue(deps.env, id, pulls, group, current);
 			const endpoint = `${url}/records`;
-			const response = await post(deps.fetch, endpoint, token, upload);
-			if (response.status === 401 || response.status === 403) {
-				refuseAll(response.status, key(repository), upload.records.length, upload.breakages.length);
+			const { response, oversized, refused } = ingest
+				? await postIngest(deps.fetch, endpoint, token, upload, INGEST.records.limit, deps.env)
+				: {
+						response: await post(deps.fetch, endpoint, token, {
+							...upload,
+							// The old Worker endpoint predates both fields.
+							records: upload.records.map((record) => ({
+								...record,
+								shell:
+									record.shell?.map(({ groupId: _groupId, calls, ...group }) => ({
+										...group,
+										calls: calls.map(({ exit: _exit, ...call }) => call),
+									})) ?? null,
+							})),
+						}),
+						oversized: 0,
+						refused: undefined,
+					};
+			if (oversized > 0)
+				notes.push(
+					`${endpoint} takes no session record over ${INGEST.records.limit} bytes; dropped ${oversized}`,
+				);
+			if (response !== null && (response.status === 401 || response.status === 403)) {
+				refuseAll(response.status, key(repository), upload.records.length);
 				break;
 			}
-			if (!response.ok)
+			if (response !== null && !response.ok)
 				throw new Error(`${endpoint} answered ${response.status}: ${(await response.text()).slice(0, 500)}`);
+			if (refused)
+				notes.push(
+					`${endpoint} refused ${refused.records.size} session records (${refused.status}); dropped: ${refused.reason}`,
+				);
+			if (response === null) {
+				for (const q of group) settle(q);
+				clearBackoff(deps.env, id);
+				continue;
+			}
+			// A later PR on any branch resends the tree, even if this pass refused its parent's record.
+			const dropped = new Set([...records].flatMap(([s, record]) => (refused?.records.has(record) ? [s] : [])));
+			const droppedIds = new Set([...dropped].map((s) => `${s.harness}\0${s.id}`));
+			const stored = decisions.filter((d) => !droppedIds.has(`${d.actor.harness}\0${d.session}`));
 			// After the records, since Kixel Quest stores a transcript only for a session whose record it holds.
-			notes.push(
-				...(await sendTranscripts({
-					env: deps.env,
-					fetch: deps.fetch,
-					url,
-					token,
-					repository: key(repository),
-					state: dir,
-					sessions: records.keys(),
-					acknowledged: response,
-				})),
-			);
+			if (!ingest)
+				notes.push(
+					...(await sendTranscripts({
+						env: deps.env,
+						fetch: deps.fetch,
+						url,
+						token,
+						repository: key(repository),
+						state: dir,
+						sessions: records.keys(),
+						acknowledged: response,
+					})),
+				);
 			// Consent may be withdrawn, here or at the origin, after the decisions were built, so each post rechecks it.
 			let posted = 0;
-			if (decisions.length > 0) {
+			if (stored.length > 0) {
 				const sentDecisions = await sendDecisions(
 					deps,
 					`${url}/decisions`,
 					token,
 					key(repository),
-					decisions,
-					() => transcriptsAllowed(url, token, deps.env),
+					stored,
+					consent,
 				);
+				if (sentDecisions.refusedToken) refuse(deps.env, url, token);
 				notes.push(...sentDecisions.notes);
 				posted = sentDecisions.posted;
 			}
 			clearBackoff(deps.env, id);
-			remember(deps.env, id, { group, emit, byId, from, waiting: unheaded([...emit], exported, pulls, pins) });
+			remember(deps.env, id, {
+				group,
+				emit,
+				byId,
+				from,
+				waiting: unheaded([...emit], exported, pulls, pins, started),
+			});
 			for (const path of due.forget) rmSync(path, { force: true });
 			for (const pending of due.resend) enqueue(deps.env, { ...pending, queued: randomUUID() });
 			// Only once every resend these PRs call for is queued, so a pass that fails before then reads them again.
 			writeCursor(deps.env, id, read);
-			for (const q of group) settle(q);
+			const exhausted = new Set<Session>();
+			for (const q of group) {
+				const stop = byId.get(`${q.pending.harness}\0${q.pending.session}`);
+				const unread = stop && !dropped.has(stop) && incomplete.get(stop);
+				if (unread) {
+					// Give the harness another pass to finish writing. Keep this per stop so a new hook event
+					// always gets a fresh read, and a corrupt line cannot force resends indefinitely.
+					if (!q.retriedRead) {
+						writePending(q.path, { ...q.pending, read: from, retriedRead: true });
+						continue;
+					}
+					exhausted.add(unread);
+				}
+				settle(q);
+			}
+			for (const { harness, id } of exhausted)
+				notes.push(`${harness} session ${id} was sent with unreadable transcript data after a retry`);
 			sent.push({
 				endpoint,
 				repository: key(repository),
-				records: upload.records.length,
-				breakages: upload.breakages.length,
+				records: upload.records.length - (refused?.records.size ?? 0),
 				decisions: posted,
 				refused: false,
 			});
@@ -824,12 +1002,55 @@ async function sendTo(
 			failed(id, origin, error);
 		}
 	}
-	return true;
+}
+
+/** Map each affected session to an incomplete transcript it brings into the upload. */
+function incompleteTrees(emit: Set<Session>, byId: Map<string, Session>): Map<Session, Session> {
+	const incomplete = new Map<Session, Session>();
+	for (const session of emit) {
+		if (incomplete.has(session)) continue;
+		if (session.skippedLines === 0 && (session.complete || !session.files.some(unfinished))) continue;
+		for (
+			let s: Session | undefined = session;
+			s && emit.has(s) && !incomplete.has(s);
+			s = s.parent === null ? undefined : byId.get(`${s.harness}\0${s.parent}`)
+		)
+			incomplete.set(s, session);
+	}
+	return incomplete;
+}
+
+/** token-max omits an unterminated last line from skippedLines. */
+function unfinished(path: string): boolean {
+	try {
+		const fd = openSync(path, "r");
+		try {
+			const { size } = fstatSync(fd);
+			if (size === 0) return false;
+			const last = Buffer.alloc(1);
+			return readSync(fd, last, 0, 1, size - 1) === 1 && last[0] !== 10;
+		} finally {
+			closeSync(fd);
+		}
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+		throw error;
+	}
+}
+
+function failureText(failures: Pass["failures"], now: number): string {
+	return failures
+		.map((failure) => {
+			if (typeof failure === "string") return failure;
+			const passes = Math.max(1, Math.ceil((failure.deadline - now) / RECORDS_INTERVAL));
+			return `${failure.message} (tried again in ${(passes * RECORDS_INTERVAL) / 60_000} minutes)`;
+		})
+		.join("; ");
 }
 
 /** End a pass: throw its failures, else leave its notes for the stop hook to say, or clear the last failure. */
-function finish(deps: SendDependencies, dir: string, sent: Sent[], failures: string[], notes: string[]): Sent[] {
-	if (failures.length) throw new Error([...notes, ...failures].join("; "));
+function finish(deps: SendDependencies, dir: string, { sent, failures, notes }: Pass): Sent[] {
+	if (failures.length) throw new Error([...notes, failureText(failures, deps.now())].join("; "));
 	if (notes.length) writeFailure(deps.env, notes.join("; "));
 	else rmSync(join(dir, "failure"), { force: true });
 	return sent;
@@ -876,8 +1097,9 @@ export async function reportIncident(
 ): Promise<BreakageRecord> {
 	const root = questRoot(resolve(incident.cwd));
 	if (root === null) throw new Error(`${incident.cwd} is not in a checkout that uses Quest`);
-	const url = kixelUrl(deps.env);
-	const token = requireToken(url, deps.env);
+	const url = telemetryUrl(deps.env);
+	const token = telemetryToken(url, deps.env);
+	if (token === null) throw new Error(notSignedIn(url));
 	const remote = readRemote(root, "origin");
 	const origin = remote === null ? null : remoteRepository(remote).repository;
 	if (origin === null) throw new Error("origin is not on GitHub");
@@ -906,6 +1128,86 @@ export async function reportIncident(
 	if (!response.ok)
 		throw new Error(`${endpoint} answered ${response.status}: ${(await response.text()).slice(0, 500)}`);
 	return breakage;
+}
+
+/** The records of ingest posts refused for good, with the first refusal's status and reason. */
+export interface IngestRefusal {
+	records: Set<SessionRecord>;
+	status: number;
+	reason: string;
+}
+
+/**
+ * POST `upload` to the ingest `endpoint` in posts under its size limit, so a backlog an outage built up still fits;
+ * returns the first failure a retry may fix, else the last stored answer, or null when every post was refused for good,
+ * with the records of each refused post. A resent post replaces its sessions' rows, so a retry is safe.
+ */
+export async function postIngest(
+	fetch: typeof globalThis.fetch,
+	endpoint: string,
+	token: string,
+	upload: RecordUpload,
+	limit: number = INGEST.records.limit,
+	env?: NodeJS.ProcessEnv,
+): Promise<{ response: Response | null; oversized: number; refused?: IngestRefusal }> {
+	const empty = Buffer.byteLength(JSON.stringify({ ...upload, records: [] }));
+	let oversized = 0;
+	// A post refused for good drops its own records alone, so the rest still post; any other failure stops them all for
+	// a retry of the whole group.
+	let refused: IngestRefusal | undefined;
+	let stored: Response | null = null;
+	let cursor = 0;
+	let sent = false;
+	do {
+		const originals: SessionRecord[] = [];
+		const send = (exits: ReadonlyMap<string, number> | null) => {
+			const records: SessionRecord[] = [];
+			let size = empty;
+			while (cursor < upload.records.length) {
+				const original = upload.records[cursor]!;
+				const record = env ? withShellExits(original, exits) : original;
+				const bytes = Buffer.byteLength(JSON.stringify(record));
+				if (empty + bytes > limit) {
+					oversized++;
+					cursor++;
+					continue;
+				}
+				const added = (records.length > 0 ? 1 : 0) + bytes;
+				if (size + added > limit) break;
+				size += added;
+				originals.push(original);
+				records.push(record);
+				cursor++;
+			}
+			if (sent && records.length === 0) return null;
+			sent = true;
+			return post(fetch, endpoint, token, { ...upload, records });
+		};
+		// Rejoin only inside the lock with setup's purge, after all other awaits and before each fetch, including
+		// later chunks of a retry. The fetch gets the serialized body before the lock is released.
+		let request: Promise<Response> | null | undefined;
+		if (env)
+			await hostMetricsConsent(env)?.(() => {
+				request = send(
+					hostMetricsEnabled(env) === true ? readShellExits(upload.records.slice(cursor), env) : null,
+				);
+				// The fetch can reject before the consent helper returns.
+				void request?.catch(() => {});
+			});
+		if (request === undefined) request = send(null);
+		if (request === null) break;
+		const response = await request;
+		if (response.status === 400 || response.status === 413) {
+			const reason = (await response.text()).slice(0, 500);
+			refused ??= { records: new Set(), status: response.status, reason };
+			for (const record of originals) refused.records.add(record);
+			continue;
+		}
+		await stored?.body?.cancel();
+		if (!response.ok) return { response, oversized, ...(refused && { refused }) };
+		stored = response;
+	} while (cursor < upload.records.length);
+	return { response: stored, oversized, ...(refused && { refused }) };
 }
 
 /** POST `upload` to `endpoint` with `token`, after checking it is one the store's own `parseUpload` takes. */
@@ -962,7 +1264,7 @@ async function groupDecisions(read: GroupDecisions): Promise<DecisionRecord[]> {
 		try {
 			const answers = sessionAnswers(session, name);
 			if (!answers?.length) continue;
-			// A sub-agent stops without the hook, so its parent's stop names its rules.
+			// A parent's queued stop names the rules for children without their own queue entries.
 			const stop =
 				queued.get(`${session.harness}\0${session.id}`) ?? queued.get(`${session.harness}\0${session.parent}`);
 			sessions.push({ session, record, answers, rulesVersion: stop?.rules ?? "unknown" });
@@ -1004,7 +1306,7 @@ async function sendDecisions(
 	repository: string,
 	decisions: DecisionRecord[],
 	allowed: () => boolean,
-): Promise<{ notes: string[]; posted: number }> {
+): Promise<{ notes: string[]; posted: number; refusedToken?: boolean }> {
 	try {
 		parseDecisions({ decisions });
 	} catch (error) {
@@ -1048,8 +1350,11 @@ async function sendDecisions(
 					`${endpoint} refused ${repository}'s decisions (${response.status}): ${shown}`,
 				),
 			);
+			if (response.status === 401 && endpoint.endsWith("/ingest/decisions"))
+				return { notes, posted: posted - post.length, refusedToken: true };
 			break;
 		}
+		if (endpoint.endsWith("/ingest/decisions")) continue;
 		let refused: unknown;
 		try {
 			refused = (JSON.parse(text) as { refused?: unknown }).refused;
@@ -1080,6 +1385,8 @@ const MAX_BACKOFF = 6 * 3_600_000;
 interface Backoff {
 	failures: number;
 	next: number;
+	/** A scan failure sits out one pass even if that pass starts after the deadline. */
+	skipNextPass?: true;
 }
 
 const cursorPath = (env: NodeJS.ProcessEnv, id: string) => join(stateDirectory(env), "read", digest(id));
@@ -1116,17 +1423,23 @@ function readBackoff(env: NodeJS.ProcessEnv, id: string): Backoff | null {
 /**
  * Record another failure of group `id`, doubling its wait from one interval up to `MAX_BACKOFF`, so a rejection that
  * resending cannot fix, such as a store refusing a newer record, costs a pass a few times a day while its records
- * stay queued. Returns the wait.
+ * stay queued. After a failed scan, the next pass can use a narrower window even if the timer already expired.
+ * Returns the backoff deadline.
  */
-function backOff(deps: SendDependencies, id: string): number {
+function backOff(deps: SendDependencies, id: string, skipNextPass: boolean): number {
 	const failures = (readBackoff(deps.env, id)?.failures ?? 0) + 1;
 	const wait = Math.min(deps.interval * 2 ** Math.min(failures - 1, 30), MAX_BACKOFF);
-	mkdirSync(join(stateDirectory(deps.env), "backoff"), { recursive: true, mode: 0o700 });
+	const next = deps.now() + (skipNextPass ? RECORDS_INTERVAL : 0) + wait;
+	writeBackoff(deps.env, id, { failures, next, ...(skipNextPass && { skipNextPass: true }) });
+	return next;
+}
+
+function writeBackoff(env: NodeJS.ProcessEnv, id: string, backoff: Backoff): void {
+	mkdirSync(join(stateDirectory(env), "backoff"), { recursive: true, mode: 0o700 });
 	// Written whole, then renamed, as queue files are, so a crash mid-write leaves the old file or none.
-	const path = backoffPath(deps.env, id);
-	writeFileSync(`${path}.new`, JSON.stringify({ failures, next: deps.now() + wait } satisfies Backoff));
+	const path = backoffPath(env, id);
+	writeFileSync(`${path}.new`, JSON.stringify(backoff));
 	renameSync(`${path}.new`, path);
-	return wait;
 }
 
 function clearBackoff(env: NodeJS.ProcessEnv, id: string): void {
@@ -1162,19 +1475,14 @@ const recorded = (pending: Pending | undefined) => (pending?.reviewed?.pull ?? n
 /**
  * Each queued session's pending file, by `harness\0session`. A session that stopped twice is queued twice and either
  * copy stands for it, except that a resumed reviewer's copy naming the PR its round recorded on outlasts one from a
- * round before that PR opened, whichever is read last. Its tokens, for a session token-max cannot read, are the latest
- * copy's, since each round queues the session's running total.
+ * round before that PR opened, whichever is read last.
  */
 function bySession(group: { pending: Pending }[]): Map<string, Pending> {
 	const sessions = new Map<string, Pending>();
 	for (const { pending } of group) {
 		const name = `${pending.harness}\0${pending.session}`;
 		const kept = sessions.get(name);
-		const chosen = recorded(kept) && !recorded(pending) ? kept! : pending;
-		const untracked = [kept?.untracked, pending.untracked]
-			.filter((each) => each !== undefined)
-			.sort((a, b) => b.end - a.end)[0];
-		sessions.set(name, untracked === undefined ? chosen : { ...chosen, untracked });
+		sessions.set(name, recorded(kept) && !recorded(pending) ? kept! : pending);
 	}
 	return sessions;
 }
@@ -1188,7 +1496,7 @@ function remember(
 		byId: Map<string, Session>;
 		/** Where the upload's PR read began. */
 		from: number;
-		waiting: Map<Session, Reached>;
+		waiting: Map<Session, Reached[]>;
 	},
 ): void {
 	const children = new Map<string, Session[]>();
@@ -1206,8 +1514,7 @@ function remember(
 		const waiting = [
 			...new Map(
 				[...tree].flatMap((s) => {
-					const reached = sent.waiting.get(s);
-					return reached ? [[JSON.stringify(reached), reached] as const] : [];
+					return (sent.waiting.get(s) ?? []).map((reached) => [JSON.stringify(reached), reached] as const);
 				}),
 			).values(),
 		];

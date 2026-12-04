@@ -51,7 +51,7 @@ export interface BreakageRecord {
 	found: Finder | null;
 	/** When it was found, ISO 8601 UTC: the incident's report, else the fix PR's opening. */
 	at: string;
-	/** The reviewer a `reviewer` finder names, such as `Pullfrog`; null or absent when the line names none. */
+	/** The reviewer a `reviewer` finder names, if the line names one. */
 	reviewer?: string | null;
 	/** How far the regression reached, as the line says; null or absent when it does not. */
 	severity?: Severity | null;

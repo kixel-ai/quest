@@ -1,0 +1,407 @@
+// Each parsed post as the rows it writes, by table, following the column comments in migrations/. The core parsers
+// check a post's shape; these also check what ClickHouse's column types hold that the parsers allow (a whole token
+// count, a PR number that fits UInt32, an instant DateTime64 can store), so a post ClickHouse would refuse is the
+// sender's 400 rather than a 502 its retries repeat forever.
+
+import type {
+	BreakageRecord,
+	CiUpload,
+	DecisionUpload,
+	Heartbeat,
+	QueueUpload,
+	QuotaUpload,
+	RecordUpload,
+	ReviewUpload,
+	SessionRecord,
+} from "@kixel-ai/quest-core/core";
+import { sessionTiming } from "@kixel-ai/quest-core/core";
+
+import type { Sender } from "./auth";
+
+/** Rows to insert, by table. */
+export type Rows = Record<string, Record<string, unknown>[]>;
+
+/** A post the core parser took but a column cannot hold. */
+export class Unfit extends Error {}
+
+const whole =
+	(max: number) =>
+	(value: number, field: string): number => {
+		if (!Number.isSafeInteger(value) || value < 0 || value > max)
+			throw new Unfit(`${field} is not a whole number to ${max}`);
+		return value;
+	};
+const u16 = whole(0xffff);
+const u32 = whole(0xffffffff);
+const u64 = whole(Number.MAX_SAFE_INTEGER);
+
+// DateTime64's range, and DateTime's, which the epoch-second columns use.
+const DATETIME64 = [Date.parse("1900-01-01T00:00:00Z"), Date.parse("2299-12-31T23:59:59.999Z")] as const;
+const DATETIME = [0, 0xffffffff * 1000] as const;
+
+function instant(iso: string, field: string, [min, max]: readonly [number, number] = DATETIME64): string {
+	const at = Date.parse(iso);
+	if (!(at >= min && at <= max)) throw new Unfit(`${field} is out of range`);
+	return iso;
+}
+
+/** Epoch seconds as an ISO 8601 instant a DateTime column holds. */
+const seconds = (epoch: number, field: string): string =>
+	instant(new Date(epoch * 1000).toISOString(), field, DATETIME);
+
+const seat = ({ harness, model, effort }: { harness: string; model: string; effort: string }) => ({
+	harness,
+	model,
+	effort,
+});
+
+function session(r: SessionRecord, host: string): Record<string, unknown> {
+	const timing = sessionTiming(r);
+	const total = (pick: (m: SessionRecord["models"][number]) => number, field: string) =>
+		u64(
+			r.models.reduce((sum, m) => sum + u64(pick(m), field), 0),
+			field,
+		);
+	return {
+		harness: r.harness,
+		session: r.session,
+		parent: r.parent,
+		repository: r.repository,
+		branch: r.branch,
+		quest: r.quest,
+		pulls: r.pulls.map((n) => u32(n, "a PR number")),
+		role: r.role,
+		size: r.routing?.size ?? null,
+		model: r.routing?.picked.model ?? null,
+		effort: r.routing?.picked.effort ?? null,
+		arm: r.routing?.arm ?? null,
+		cohort: r.routing?.cohort ?? null,
+		models: r.models.map((m) => ({
+			model: m.model,
+			effort: m.effort,
+			input: m.input,
+			cache_write: m.cacheWrite,
+			cache_read: m.cacheRead,
+			output: m.output,
+			cost: m.cost,
+			complete: m.complete,
+		})),
+		input_tokens: total((m) => m.input, "input tokens"),
+		cache_write_tokens: total((m) => m.cacheWrite, "cache write tokens"),
+		cache_read_tokens: total((m) => m.cacheRead, "cache read tokens"),
+		output_tokens: total((m) => m.output, "output tokens"),
+		cost: r.cost,
+		complete: r.complete,
+		start: instant(r.start, "a session's start"),
+		end: instant(r.end, "a session's end"),
+		waits: (r.waits ?? []).map((w) => ({
+			kind: w.kind,
+			start: instant(w.start, "a wait's start"),
+			end: instant(w.end, "a wait's end"),
+			until: w.until,
+		})),
+		timing: {
+			active_ms: timing.active,
+			wait_ms: timing.waiting,
+			unknown_ms: timing.unknown,
+			cpu_ms: timing.cpu,
+			waits_by_kind_ms: timing.byKind,
+		},
+		shell_groups: (r.shell ?? []).map((group) => ({
+			group_id: group.groupId ?? null,
+			cpu_ms: group.cpu,
+			shared: group.shared,
+			calls: group.calls.map((call) => ({
+				command: call.command,
+				start: instant(call.start, "a shell call's start"),
+				end: instant(call.end, "a shell call's end"),
+				exit: call.exit ?? null,
+			})),
+		})),
+		host,
+		raw: JSON.stringify(r),
+	};
+}
+
+/** A breakage as one sender's report: a host's GitHub user ID, or 0 for a merged fix's own `## Caused by` line. */
+export function breakage(b: BreakageRecord, sender: number): Record<string, unknown> {
+	const merged = b.culprit?.merged ?? null;
+	return {
+		repository: b.repository,
+		sender: u64(sender, "the sender"),
+		culprit: b.culprit === null ? 0 : u32(b.culprit.number, "the culprit"),
+		culprit_merged: merged === null ? null : instant(merged, "the culprit's merge"),
+		culprit_tier: b.culprit?.tier ?? null,
+		culprit_size: b.culprit?.size ?? null,
+		culprit_writers: (b.culprit?.writers ?? []).map(seat),
+		culprit_reviewers: (b.culprit?.reviewers ?? []).map(seat),
+		// A posted breakage's fix is in its culprit's repository; only a merged fix's `## Caused by` names another.
+		fix_repository: b.fix === null ? "" : b.repository,
+		fix: b.fix === null ? 0 : u32(b.fix, "the fix"),
+		incident: b.incident ?? "",
+		found: b.found,
+		reviewer: b.reviewer ?? null,
+		severity: b.severity ?? null,
+		replaces_repository: b.replaces == null ? null : b.repository,
+		replaces: b.replaces == null ? null : u32(b.replaces, "the fix it replaces"),
+		at: instant(b.at, "a breakage's time"),
+	};
+}
+
+/** A record upload's sessions and breakage reports. */
+export function records(upload: RecordUpload, sender: Sender): Rows {
+	const reports = upload.breakages.map((b) => {
+		// Sender 0 is a merged fix's own `## Caused by` line, which no post may stand in for.
+		if (!sender.githubId) throw new Error("a posted breakage report needs its sender's GitHub user ID");
+		return breakage(b, sender.githubId);
+	});
+	return { sessions: upload.records.map((r) => session(r, sender.host)), breakage_reports: reports };
+}
+
+/** A review post's runs, rounds, findings, and outcomes. */
+export function reviews(upload: ReviewUpload, sender: Sender): Rows {
+	const rows: Rows = {
+		review_runs: [],
+		review_rounds: [],
+		review_findings: [],
+		review_round_orders: [],
+		finding_outcomes: [],
+		finding_supersessions: [],
+	};
+	for (const r of upload.runs) {
+		const number = u32(r.number, "a run's number");
+		const first = r.rounds[0];
+		const run = first === undefined ? "" : `${first.harness}:${first.session}:${first.round}`;
+		const classifier = r.risk.classifier;
+		rows.review_runs!.push({
+			repository: r.repository,
+			number,
+			head: r.head,
+			run,
+			base_ref: r.base.ref,
+			base_sha: r.base.sha,
+			level: r.level ?? null,
+			tier: r.risk.tier,
+			classified: r.risk.classified,
+			risk_reason: r.risk.reason,
+			risk_file: r.risk.riskFile,
+			classifier_harness: classifier?.harness ?? null,
+			classifier_model: classifier?.model ?? null,
+			classifier_effort: classifier?.effort ?? null,
+			classifier_session: classifier?.session ?? null,
+			outcome: r.outcome,
+			rules_version: r.rulesVersion ?? null,
+			escalation_cohort: r.escalation?.cohort ?? null,
+			escalation_arm: r.escalation?.arm ?? null,
+			escalation_start: r.escalation?.startingLevel ?? null,
+			escalation_level: r.escalation?.escalatedLevel ?? null,
+			disputes: JSON.stringify(r.disputes ?? []),
+			host: sender.host,
+		});
+		for (const round of r.rounds) {
+			const key = {
+				repository: r.repository,
+				number,
+				harness: round.harness,
+				session: round.session,
+				round: u16(round.round, "a round's number"),
+			};
+			const notes = round.notes ?? [];
+			rows.review_rounds!.push({
+				...key,
+				head: r.head,
+				run,
+				model: round.model,
+				effort: round.effort,
+				seat: round.seat,
+				score: round.score,
+				rationale: round.rationale,
+				findings: u16(round.findings.length, "a round's findings"),
+				notes: u16(notes.length, "a round's notes"),
+			});
+			// An acceptance runs no reviewer, so its order would move a round it only repeats.
+			// Keyed by GitHub user ID, as the Worker's posts name their sender, so one round never has two owners.
+			if (r.order !== undefined && r.outcome !== "findings accepted" && sender.githubId !== null)
+				rows.review_round_orders!.push({
+					...key,
+					seat: round.seat,
+					github_id: sender.githubId,
+					review_order: r.order,
+				});
+			for (const [note, list] of [
+				[false, round.findings],
+				[true, notes],
+			] as const)
+				list.forEach((f, i) =>
+					rows.review_findings!.push({
+						...key,
+						note,
+						finding: i + 1,
+						path: f.path,
+						line_start: f.start === null ? null : u32(f.start, "a finding's start"),
+						line_end: f.end === null ? null : u32(f.end, "a finding's end"),
+						severity: f.severity,
+						title: f.title,
+						body: f.body ?? null,
+					}),
+				);
+		}
+	}
+	for (const o of upload.outcomes) {
+		const key = {
+			repository: o.repository,
+			number: u32(o.number, "an outcome's number"),
+			harness: o.harness,
+			session: o.session,
+			round: u16(o.round, "an outcome's round"),
+			finding: u16(o.finding, "an outcome's finding"),
+		};
+		// A supersession keys apart, so it never replaces a verdict however the rows merge.
+		if (o.outcome === "superseded") rows.finding_supersessions!.push({ ...key, reason: o.reason });
+		else rows.finding_outcomes!.push({ ...key, outcome: o.outcome, reason: o.reason });
+	}
+	return rows;
+}
+
+/** A decision post's decisions. */
+export function decisions(upload: DecisionUpload): Rows {
+	return {
+		decisions: upload.decisions.map((d) => ({
+			repository: d.repository,
+			number: d.number === null ? null : u32(d.number, "a decision's number"),
+			harness: d.actor.harness,
+			session: d.session,
+			surfaced: d.surfaced,
+			ordinal: u16(d.index, "a decision's index"),
+			at: instant(d.at, "a decision's time"),
+			title: d.title,
+			role: d.actor.role,
+			model: d.actor.model,
+			effort: d.actor.effort,
+			arm: d.actor.arm,
+			cohort: d.actor.cohort,
+			category: d.category,
+			recommended: d.recommended,
+			picked: d.picked,
+			answer: d.answer,
+			prompts: u32(d.load.prompts, "the load's prompts"),
+			waiting: u32(d.load.waiting, "the load's waiting items"),
+			answer_ms: d.load.answerMs === null ? null : u64(d.load.answerMs, "the load's answer time"),
+			disputes: JSON.stringify(d.disputes ?? []),
+			rules_version: d.rulesVersion,
+		})),
+	};
+}
+
+const HOUR = 60 * 60;
+
+/** A quota post's samples, and its request count for the clock hour before its `at`. */
+export function quota(upload: QuotaUpload, sender: Sender): Rows {
+	const { person, host } = sender;
+	return {
+		quota_samples: upload.samples.map((s) => ({
+			person,
+			host,
+			resource: s.resource,
+			at: seconds(upload.at, "the sample time"),
+			limit: u32(s.limit, "a sample's limit"),
+			used: u32(s.used, "a sample's use"),
+			reset: seconds(s.reset, "a sample's reset"),
+		})),
+		quota_requests:
+			upload.requests === undefined
+				? []
+				: [
+						{
+							person,
+							host,
+							hour: seconds((Math.floor(upload.at / HOUR) - 1) * HOUR, "the request hour"),
+							requests: u32(upload.requests, "the request count"),
+							partial: upload.partial === true,
+						},
+					],
+	};
+}
+
+/** A heartbeat, as received at `now` (epoch ms). */
+export function heartbeat(beat: Heartbeat, sender: Sender, now: number): Rows {
+	return {
+		heartbeats: [
+			{
+				host: sender.host,
+				at: new Date(now).toISOString(),
+				ended: beat.ended,
+			},
+		],
+	};
+}
+
+/** A queue post's events. */
+export function queue(upload: QueueUpload, sender: Sender): Rows {
+	return {
+		queue_events: upload.events.map((e) => ({
+			repository: e.repository,
+			base: e.base,
+			number: u32(e.number, "an event's number"),
+			candidate: e.candidate,
+			state: e.state,
+			at: instant(e.at, "an event's time"),
+			duration_ms: e.durationMs === null ? null : u64(e.durationMs, "an event's duration"),
+			reason: e.reason,
+			host: sender.host,
+		})),
+	};
+}
+
+/** A CI post's job, tests, and benchmark points, posted from `host`. */
+export function ci(upload: CiUpload, host: string): Rows {
+	const { run } = upload;
+	const key = {
+		repository: run.repository,
+		run_id: u64(run.runId, "the run's ID"),
+		attempt: u16(run.attempt, "the run's attempt"),
+		job: run.job,
+	};
+	const startedAt = instant(run.startedAt, "the run's start");
+	return {
+		ci_runs: [
+			{
+				...key,
+				workflow: run.workflow,
+				event: run.event,
+				branch: run.branch,
+				commit: run.commit,
+				number: run.number === null ? null : u32(run.number, "the run's PR"),
+				status: run.status,
+				started_at: startedAt,
+				ended_at: instant(run.endedAt, "the run's end"),
+				host,
+			},
+		],
+		junit_results: upload.tests.map((t) => ({
+			...key,
+			started_at: startedAt,
+			branch: run.branch,
+			commit: run.commit,
+			task: t.task,
+			crate: t.crate,
+			suite: t.suite,
+			test: t.test,
+			status: t.status,
+			duration_ms: t.durationMs,
+			message: t.message,
+		})),
+		benchmarks: upload.benchmarks.map((b) => ({
+			...key,
+			branch: run.branch,
+			commit: run.commit,
+			at: startedAt,
+			benchmark: b.benchmark,
+			measure: b.measure,
+			unit: b.unit,
+			value: b.value,
+			lower: b.lower,
+			upper: b.upper,
+		})),
+	};
+}

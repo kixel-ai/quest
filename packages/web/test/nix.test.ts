@@ -91,7 +91,11 @@ async function fakeB2(request: Request): Promise<Response> {
 		return new Response(null, { status: 200 });
 	}
 	const object = buckets.get(bucket)?.get(key);
-	if (object === undefined) return new Response(null, { status: 404 });
+	if (object === undefined) {
+		// As B2 answers a read key's HEAD of a missing NAR, though a GET of it, or a HEAD of a missing narinfo, is a 404.
+		const denied = request.method === "HEAD" && access === keys.read && key.startsWith("nar/");
+		return new Response(null, { status: denied ? 403 : 404 });
+	}
 	const bytes = new TextEncoder().encode(object.body);
 	const checksum = base64(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)));
 	const headers = {
@@ -327,6 +331,17 @@ describe("reads", () => {
 		]);
 	});
 
+	test("a HEAD of a NAR only nix-public-ci holds finds it past the release's miss", async () => {
+		// A miss in both buckets is a 404, not a 403 read as a deploy error.
+		expect((await read(`/${NAR_KEY}`, { method: "HEAD" })).status).toBe(404);
+		put("nix-public-ci", NAR_KEY, NAR_BODY);
+		const nar = await read(`/${NAR_KEY}`, { method: "HEAD" });
+		expect(nar.status).toBe(200);
+		expect(nar.body).toBeNull();
+		expect(nar.headers.get("Content-Length")).toBe(String(NAR_BODY.length));
+		expect(requests.filter((r) => r.startsWith("HEAD "))).toEqual([]);
+	});
+
 	test("anything but a narinfo or a NAR is never asked of B2", async () => {
 		for (const path of ["/log/x", "/nar/../nix-private/x.narinfo", `/${"e".repeat(32)}.narinfo`, "/x.ls"]) {
 			expect((await read(path)).status).toBe(404);
@@ -478,7 +493,7 @@ describe("reads", () => {
 		const ask = () => SELF.fetch(`${CACHE}/private/nix-cache-info`, { headers: { Authorization: basic(token) } });
 		expect((await ask()).status).toBe(200);
 		await env.DB.prepare("DELETE FROM org_memberships WHERE github_id = ?").bind(id).run();
-		expect((await ask()).status).toBe(401);
+		expect((await ask()).status).toBe(403);
 	});
 });
 
@@ -667,8 +682,8 @@ describe("pushes", () => {
 		expect(await ask("private", closed)).toEqual([HASH_A, HASH_B]);
 		put("nix-private", `${HASH_A}.narinfo`, narinfo());
 		expect(await ask("private", closed)).toEqual([HASH_B]);
-		// Only reads, signed by each bucket's read key.
-		expect(requests.every((r) => r.startsWith("HEAD ") || r.startsWith("GET "))).toBe(true);
+		// Only GETs, signed by each bucket's read key.
+		expect(requests.every((r) => r.startsWith("GET "))).toBe(true);
 	});
 
 	test("a missing query names a cache the job may write and a bounded list of store path hashes", async () => {

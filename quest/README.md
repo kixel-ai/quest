@@ -3,10 +3,12 @@
 ## Goal
 
 Quest is a public CLI for planning and coordinating repository work through
-versioned Markdown. The same workspace contains the Kixel Quest Cloudflare
-Worker, which stores telemetry, indexes GitHub, and presents the operator
-dashboard, inbox, and merge queue at kixel.quest. The Worker deployment is for
-members of the installed organizations. GitHub remains the forge.
+versioned Markdown. The same workspace contains the self-hosted `kixel.quest`
+ClickHouse visibility and metrics server (quests, milestones, cost, model/review
+quality, escaped bugs, CI health, and host/quota telemetry) and a tiny stateless
+Cloudflare Worker for shared Backblaze B2 build caches (`nix.kixel.quest`, `mbx`,
+`tasks`). GitHub remains the forge, T3Code + skills run agents, and the merge
+queue runs on the self-hosted CI/land host via `quest land`.
 
 ## Plan
 
@@ -46,7 +48,7 @@ writer A/B runs; and no rung, shadow, or vendor
 quorum runs. A high head waits for both: while either cannot run, its round
 fails as an outage (rejected: review with the one left). Excepted 2026-11-28
 (maintainer, `/quest-plan`): half of level `M`–`L` PRs run Sol alone while the
-[second-seat ablation](/quest/m0/second-seat-ablation.md) measures what the
+[second-seat ablation](/quest/m1/second-seat-ablation.md) measures what the
 second seat buys (parked later on 2026-11-28 while raising the review bar:
 "never lower rungs").
 Narrowed 2026-11-25 (maintainer, closing
@@ -85,8 +87,8 @@ parser, and one lowest-effort review round on the nit fixes completes review,
 leaving the PR ready for `/quest-merge`, while any seat below `9/10` with `score <= prev` or keeping a
 refuted finding open stalls) and unresolved-dispute stalling
 that steps up `+1` level (ceiling `XXL`, never lowering a PR's level mid-PR,
-parking [second-seat ablation](/quest/m0/second-seat-ablation.md))
-([stall detection and level step-up](/quest/m0/advise-stop.md), [level escalation A/B](/quest/m0/rung-escalation-ab.md));
+parking [second-seat ablation](/quest/m1/second-seat-ablation.md))
+([stall detection and level step-up](/quest/m0/advise-stop.md), [level escalation A/B](/quest/m1/rung-escalation-ab.md));
 make `quest advise` strictly manual and offer `/quest-advice` in decision/pick
 prompts (landed); and consolidate all new
 calibration wire shapes into one schema PR ([kixel-ai/quest#1006](https://github.com/kixel-ai/quest/pull/1006))
@@ -101,21 +103,19 @@ and one up for a stall, at most `XXL`; `XXS` and `XXL` only come from those
 steps. A stall after that step, or any stall at `XXL`, hands the PR back to
 the maintainer with `/quest-advice` offered, until the level-escalation A/B
 shows climbing further pays. Neon and Fable run at the same effort, every Codex model one step
-higher, and Neon and Fable never at low. Codex leads reviews (Grok first at `XXS`), Neon
+higher, and Neon and Fable never at low. Codex leads reviews, Neon
 then Fable advice, and Claude writing; every ladder's fallbacks are a plain
 priority order, with models from a vendor the level already seats last on the
 list rather than behind a condition. Each ladder fills
 its seats from the models that can run, records each skip, and fails as an
 outage only when fewer can run than the level has seats, except that a
-writer at its usage limit waits; 25% of PRs skip each ladder's first model, drawn once per PR
-from a hash only to give the other models samples, and readouts attribute each result to the model and effort that ran, so no arm field goes on the wire. Review levels, as seats then fallbacks in order: `XXS` Grok
-`grok-4.7` `medium`, then Sol `medium`, then Opus `medium` (Grok's small
-yearly allowance falling through to Sol at its usage limit); `XS` Sol `high`, then Opus `medium`; `S` Sol
-`xhigh`, then Opus `high`; `M` Sol `xhigh` + Opus `medium`, then Neon
-`medium`; `L` Sol `xhigh` + Opus `high`, then Neon `high`; `XL` Astra `high` +
-Opus `high` + Neon `medium`, then Sol `xhigh`, then Fable
-`medium`; and `XXL`, the ceiling, Astra `xhigh` + Fable
-`high` + Neon `high`, then Sol `xhigh`, then Opus `xhigh`
+writer at its usage limit waits (amended 2026-12-03: a writer at its usage limit hands its quest or PR to the next writer, and an armed PR counts in its arm whoever continues it, [kixel-ai/quest#1310](https://github.com/kixel-ai/quest/pull/1310)); 25% of PRs skip each ladder's first model, drawn once per PR
+from a hash only to give the other models samples, and readouts attribute each result to the model and effort that ran, so no arm field goes on the wire. Review levels, as seats then fallbacks in order: `XXS` Sol `medium`, then
+Opus `medium` (amended 2026-12-03: Grok dropped from the ladder and its reviewer removed); `XS` Sol `high`, then Opus `medium`; `S` Sol
+`xhigh`, then Opus `high`; `M` Sol `xhigh` + Opus `medium`; `L` Sol `xhigh` + Opus `high`; `XL` Astra `high` +
+Opus `xhigh` + Sol `xhigh`; and `XXL`, the ceiling, Astra `xhigh` + Opus `xhigh` + Sol `xhigh` (amended 2026-12-03: Neon and Fable dropped
+from every review level and no level from `M` up falls back, keeping Neon's usage for the maintainer, since Neon raised few valid findings the
+other seats missed and Fable fewer than Opus at several times the cost)
 ([review levels](/quest/m0/review-third-seat.md)); advice runs Neon, then
 Fable, then Astra (landed in `packages/cli/src/models.ts`); and
 Opus or Sonnet writes, with Sol only where Claude can't run or the skip picks
@@ -125,36 +125,19 @@ vendors are missing; Grok at `XS` or as an `XS` writer; waiting on usage limits
 for reviews, advice, and audits; Sol-first or Claude-only writers; a
 separate `ADVICE.md` config; a skip-arm wire field).
 
-The maintainer settled the workspace layout and internal deployment on 2026-11-29.
-The CLI, protocol and GitHub reader, and Worker live in `packages/cli`,
-`packages/core`, and `packages/web`. The Worker imports the same core as the
-CLI. Public Nix flake consumers keep their current input and outputs.
+The maintainer settled the workspace layout and internal deployment on 2026-11-29 (amended 2026-12-01 below): the CLI and shared core live in `packages/cli` and `packages/core`, the ClickHouse visibility server moves to `packages/server`, and the stateless B2 cache Worker moves to `packages/cache` (retiring `packages/web` after cutover). Both server and cache Worker import the same `packages/core` as the CLI. Public Nix flake consumers keep their current input and outputs.
 
-- **Daemons, not an LLM orchestrator.** ✅ "Ideally we just automate the orchestrators, like we run quest-start on each unblocked quest when there's compute available" (rejected: one `/quest-run` session per repository; a skill now and a daemon later, the 2026-11-08 plan). An agent exists only for one job, and nothing spends tokens while no work is outstanding.
-- **Two loops.** ✅ Start and complete are separate: "the complete one would get blocked on decisions needed in the web UI, while the start one would keep going until there are no unblocked quests" (rejected: one orchestrator per repository doing both).
-- **Its own database; GitHub is not the UI.** ✅ "We do not need Github to be the primary UI. Github only exists for free code review tools, CI, and user PRs/issues" (rejected: GitHub is the store, the 2026-11-08 decision, under which nothing could count quests by state or show a decision without an agent session reading for it). The database holds what GitHub cannot (jobs, prompts and answers, the queue, hosts, usage) and an index of what GitHub and the quest trees hold, which a reconcile can rebuild.
-- **Cloudflare.** ✅ One TypeScript Worker with D1 and Durable Objects (rejected: a daemon on the NixOS host with SQLite behind a tunnel; a daemon on a rented VPS). Webhooks land on it directly and the inbox works from a phone through a home outage. The Worker merges repositories through GitHub's API and shares protocol types directly with the `quest` CLI in the monorepo.
-- **Prompts replace T3, not a chat.** ✅ "I think we also replace T3. 'decisions' like quest-plan or quest-unblock or quest-complete need to work on the UI. So we might as well have a way to type them out, without a full chat interface. The UI would just be the prompts like this one, a message plus some multiple choice options (plus a box for custom)" (rejected: interactive sessions staying in T3 or a terminal; a full chat interface).
-- **Merges are clicks; a person's own decisions land themselves.** ✅ "I still want to click on merge because it gives me insight into what is being done", and "any decisions I make should auto-merge. I guess whatever is running quest-plan should automatically quest-merge after making the PR" (rejected: merging PRs with no user-facing change without a click, picked and withdrawn in the same session; one batched card per repository; dependency bumps merging themselves). Kixel Quest never applies Quest's standing pick. Amended 2026-11-12 (maintainer, /quest-plan in kixel-ai/quest, [kixel-ai/quest#688](https://github.com/kixel-ai/quest/pull/688)): quest pin bumps are the exception and land without a click once their `quest check` passes.
-- **Low-risk merges are earned; the factory reports on itself.** ✅ Decided 2026-11-13 (maintainer, `/quest-plan` in kixel-ai/quest, [kixel-ai/quest#711](https://github.com/kixel-ai/quest/pull/711)), amending the line above: development runs as a benchmark whose records Kixel Quest stores and distills on its stats pages with a [daily digest](/quest/m1/digest.md), and a PR whose diff is low risk lands without a tap once its class of change has earned it, the maintainer widening and narrowing the classes (rejected: every low-risk PR from day one; every merge stays a tap; a breaker that narrows a class on its own).
-- **2026-11-29 operator reset (maintainer, `/quest-plan` full audit).** Reverses the 2026-11-22/23/27 public-site and hosted-forge decisions:
-  - **Internal orgs only:** ✅ restrict `kixel.quest` to `kixelated`, `kixel-ai`, and `moq-dev` (extensible later) and delete anonymous browsing, per-user GitHub visibility mirroring, and `m2/public-inbox` (internal only; rejected: keeping public access). ✅ Keep `nix.kixel.quest` and `POST /mbx/credentials` isolated behind their hostname/OIDC routes in this Worker (rejected: splitting into a second Worker).
-  - **Drop hosted Git forge and deduplicate GitHub API traffic:** ✅ stay on GitHub and delete the Cloudflare Artifacts forge, runner, diff viewer, `m2/origin`, `m0/upstream-artifacts`, and `m0/forge/` quests (rejected: keeping hosted forge for internal repos; keeping full hybrid forge), and protect GitHub API quota by proxying `quest` and agent `gh` API traffic through `kixel.quest` with index-first reads, ETag/304 + singleflight coalescing, GraphQL read dedup, and write invalidation ([GitHub proxy](/quest/m0/github-proxy.md); rejected: deferring proxying to `m1`; relying only on existing `/forge` reads).
-  - **Short links and agent instructions:** ✅ drop org prefixes via unique collision-checked repo slugs and serve GitHub PR numbers at `https://kixel.quest/<repo>/<number>` (plus `/<repo>/q/<quest>` and `/p/<id>`) with content-negotiated Markdown/JSON, inline `## Agent Instructions`, and `/llms.txt` (rejected: `k<n>` identity; building an MCP server alongside short URLs; CLI-only). Deleted `quest/m2/mcp-skills.md`.
-  - **Cut heavy auto-filers and TimeSplit:** ✅ keep raw R2 metric/JUnit ingestion plus simple summary views, delete the bottlenecks auto-filer (17 SQLite triggers) and in-worker GitHub-branch bisector, and drop the LLM `TimeSplit` 16-category classifier in favor of deterministic wait/gate/shell/tool timers (drop auto-filers; rejected: keeping bottlenecks/bisector in background; deleting all CI metrics; keeping TimeSplit).
-  - **Distilled operator flow and stats:** ✅ make `/` a fast decision-first triage deck ([operator inbox flow](/quest/m0/operator-inbox-flow.md)), persist every human decision/tap in R2 alongside `POST /decisions` to measure human-vs-AI convergence and reviewer ROI ([operator decisions and convergence](/quest/m0/insight/operator-decisions-and-convergence.md)), and collect host CPU/memory/disk/shell-CPU trends ([host resource telemetry](/quest/m0/insight/host-resource-telemetry.md)).
-- **Its own merge queue.** ✅ "We should probably stop using Github's merge queue feature though, moving it out of nixos and into something owned by kixel code primarily for visibility."
-- **Each person's own hosts and accounts.** ✅ "The runners should be my hosts on my tailscale using my proxy. Other employees will have their own hosts, let's drop the ability to share them for now" (rejected: relaying model traffic through the control plane; a `claude setup-token` token stored in the app; API keys only; teammates sharing runners, the 2026-11-08 decision).
-- **GitHub App sign-in, and the control plane forwards.** ✅ A person signs in through a GitHub App, the control plane holds and refreshes their token, and their jobs' GitHub traffic goes through a forwarder limited to the job's repository (rejected: the token in each job's environment; `gh` credentials proxied from the person's own machine, the 2026-11-08 plan, which stalls their jobs whenever that machine is off).
-- **Host connectivity.** Hosts dial out to the control plane and reach their owner's model proxy over their private network.
-- **Unified Nix-backed CI and shared Backblaze B2 caches.** Decided 2026-11-26 (maintainer, `/quest-plan`, see [shared Nix cache](/quest/m0/nix-cache.md) and [CI epic](/quest/m1/ci/README.md)): ✅ opting into Kixel Quest requires Nix (`flake.nix`) and a root `quest.toml` for CI and lifecycle stages, keeping `justfile` for interactive local dev menus (rejected: task specs inside `flake.nix`, which the Worker cannot evaluate; dropping `justfile` for dev menus). ✅ `quest fmt` defaults to fast `treefmt` on `$PATH` via `quest.lib` (overridable by `tasks.fmt`). ✅ Stack three Backblaze B2 cache layers (with Cloudflare Bandwidth Alliance egress) with strict public/private isolation: `nix.kixel.quest` (aliasing `the legacy cache hostname`), shared `mbx` Rust cache, and content-addressed task/test skipping with Cargo crate closure hashing (rejected: Cloudflare R2; per-org Nix caches; Attic/Cachix). ✅ Every repository lands through the kixel.quest merge queue, which runs CI on the candidate; pull requests run no CI, and until a repository's queue is live a git pre-push hook runs its `just ci` instead of a required PR `check` (decided 2026-11-27, maintainer, runner audit). `quest host` runs merge queue candidates (`main`, and `release` running on-demand all-arch nightly) and private repositories' async work and deploy sandboxes, since private repositories never use GitHub-hosted runners; public repositories may use them only for nightly, releases, deploys, npm OIDC, and a read-only check of outside contributors' PRs, through thin shared workflows (replaces deleted `m2/ci-runners.md` and the 2026-11-26 plan of Linux nightly on hosts).
-- **Milestones.** ✅ m0 sees, decides, and merges while agents still start from T3; m1 runs the work and turns T3 off; m2 scales to more internal teammates, machines, and operating systems (rejected: everything needed to turn T3 off in m0; running first and showing later).
+- **2026-12-01 visibility and ClickHouse reset (maintainer, `/quest-plan`, see [visibility epic](/quest/m0/visibility/README.md)).** Supersedes the 2026-11-10 and 2026-11-29 decisions to run an operator inbox, merge queue, GitHub mirror/`gh` proxy, alert hub, short links, and `m1` T3Code-replacement agent scheduler on Cloudflare D1/Durable Objects:
+  - **Visibility and metrics only:** ✅ `kixel.quest` is a read-only visibility and metrics layer (quests, milestones, cost, model/review quality, escaped bugs and follow-ups, CI health, host/quota telemetry); T3Code + skills keep running agents, GitHub keeps PR UI/mutations, and `m1` agent-orchestrator / inbox / `/forge` / `gh` proxy / alert-hub / short-links quests are deleted (rejected: cutting scope while staying on Cloudflare D1/DO; parking superseded quests).
+  - **ClickHouse + thin custom web UI on self-hosted NixOS:** ✅ **ClickHouse alone** for full-fidelity append-only telemetry plus versioned quest/PR snapshots behind curated read-only SQL views and `quest query` for standalone agent SQL, served by one thin Bun/Hono + client-charts web app via Cloudflare Tunnel + Cloudflare Access on UI routes (with Access Bypass on `/webhooks/github`, `/ingest/*`, `/api/query`, `/mbx/*`, and `/tasks/*`, zero in-app OAuth/membership polling) (rejected: PostgreSQL alone; SQLite + ClickHouse; Grafana; rented VPS; Tailscale-only).
+  - **Push-first ingest, static tokens, and R2 backfill:** ✅ Static bearer tokens (via secrets manager) for CLI/host ingest and `quest query`, GitHub Actions OIDC for CI pushes, payload-only GitHub webhooks for PR lifecycle (0 API calls) plus `main`-push-only `quest/` tree fetches (one sparse git fetch or single archive/GraphQL query, zero 15-min per-repo reconcile cron, startup/hourly failed-delivery redelivery via `GET /app/hook/deliveries`), one-time R2 `kixel-quest-raw` backfill into ClickHouse (then scheduled ClickHouse backups to B2), and transcripts kept local on hosts (rejected: keeping `quest login` OAuth; starting without backfill; uploading transcripts to B2; CI-pushed quest trees).
+  - **Stateless Cloudflare B2 cache Worker:** ✅ Isolate `nix.kixel.quest`, `kixel.quest/mbx/*`, and `kixel.quest/tasks/*` into `packages/cache` with zero D1/DO bindings, read-only static org bearer tokens for private reads, and OIDC plus `TASKS_RUNNER_TOKEN_SHA256` for CI/runner writes, preserving Cloudflare Bandwidth Alliance zero egress from Backblaze B2 and keeping existing downstream URLs unbroken (rejected: keeping D1 + `quest login` in the cache Worker).
+  - **Merge queue on self-hosted CI/land host:** ✅ Keep the merge queue on the self-hosted NixOS host via the `quest land` daemon, emitting queue/merge events to `kixel.quest` for visibility (rejected: GitHub native merge queue everywhere; keeping a separate CF Worker queue).
+- **Unified Nix-backed CI and shared Backblaze B2 caches.** Decided 2026-11-26 (maintainer, `/quest-plan`, see [shared Nix cache](/quest/m1/nix-cache.md) and [CI epic](/quest/m0/ci/README.md)), amended 2026-12-01: ✅ opting into Kixel Quest requires Nix (`flake.nix`) and a root `quest.toml` for CI and lifecycle stages, keeping `justfile` for interactive local dev menus (rejected: task specs inside `flake.nix`; dropping `justfile`). ✅ `quest fmt` defaults to fast `treefmt` on `$PATH` via `quest.lib` (overridable by `tasks.fmt`). ✅ Stack three Backblaze B2 cache layers behind the stateless Cloudflare cache Worker (Bandwidth Alliance zero egress) with strict public/private isolation: `nix.kixel.quest`, shared `mbx` Rust cache, and content-addressed task/test skipping with Cargo crate closure hashing. ✅ Every repository uses `main` (dev playground, fast `gate` merge queue) + `stable` (thorough `release-gate` merge queue), landing through the `quest land` merge queue with zero PR CI; a passing warm coalesced nightly on `main` refreshes one open `main -> stable` Promotion PR (manual maintainer merge), and every PR into `stable` is held while `main`'s `quest/m0/` holds a quest ([m0 gate](/quest/m0/ci/m0-gate.md)), libraries run stock `release-plz` on `stable` with a bump-only fast path, and an automated low-risk `stable -> main` merge-commit PR syncs version bumps and `CHANGELOG.md` back.
+- **Milestones.** ✅ `m0` delivers the ClickHouse visibility layer, stateless B2 cache Worker, telemetry, and unified Nix/CI contract; `m1` runs milestone audits and polish; `m2` scales dashboards and full-nightly merge queues. Amended 2026-12-01 (maintainer, `/quest-plan` of the m0 release rule, see [m0 holds only release blockers](/quest/m0/m0-blocks-releases.md)): ✅ `m0` holds only quest's release blockers, and later milestones take the visibility, telemetry, and CI work that does not block a release (rejected: leaving each repository to re-scope its m0 on its own). Amended 2026-12-02 (maintainer, `/quest-run` on [kixel-ai/quest#1176](https://github.com/kixel-ai/quest/pull/1176#issuecomment-7331857552)): ✅ m0 keeps only real breakage (m0-blocks-releases, issue-inbox-guard, scheduled-green, suite-load-timeouts), and `m1` leads with visibility, metrics, and CI ahead of its audits (rejected: also keeping the `stable` rollout chain; also keeping the visibility epic). The [shared forge quota incident](/quest/m0/forge-read-quota.md) also blocks releases because it interrupted reviews and merges across hosts.
 
 Kept from 2026-11-08: hosts are trusted, with no sandbox per job and one build cache per host; Claude Code and Codex run through `quest agent`; subscription logins are used as an accepted risk to the account; and spend caps live in each provider's console.
 
 Prior art to read before designing:
 
-- kix, the hosted service kixel-ai/quest built and deleted in [kixel-ai/quest#575](https://github.com/kixel-ai/quest/pull/575) because it never ran on a real repository. Its tree is at commit `19c6602e` there: `cloudflare/` (a Hono Worker, D1 migrations for jobs, questions, the inbox, and runners, one Durable Object) and `src/runner/`. Carry its schema shapes and its runner protocol; rebuild its auth and its publishing as the App.
-- [OpenAI Symphony](https://github.com/openai/symphony/blob/main/SPEC.md): a daemon that reconciles and then dispatches one agent per work item, with stall timeouts, and the rule that a run must not stall waiting for user input.
-- [Claude Code self-hosted environments](https://code.claude.com/docs/en/self-hosted-environments): runners that only dial out, and a short lease each report renews.
-- [bors](https://github.com/rust-lang/bors): test the merge result on a staging branch, then fast-forward the base to it.
+- [bors](https://github.com/rust-lang/bors): test the merge result on a staging branch, then fast-forward the base to it (`quest land`'s merge queue).

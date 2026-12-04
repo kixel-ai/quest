@@ -584,25 +584,42 @@ test("wait reports a worktree's last turn again until the next launch there repl
 
 test("stop ends a turn still queued for admission, and wait reports it stopped", async () => {
 	const s = setup();
+	// Stop ends the queued runner by its pid. Windows can only terminate a process, so the runner's pid must not be
+	// this test process's, as it is for the in-process turns elsewhere; a process of its own stands in for it, and
+	// the turn running in this process ends with it, as a runner's would.
+	const runnerStandIn = windows
+		? spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" })
+		: undefined;
 	vi.spyOn(admission, "admit").mockImplementation(
 		(_deps, signal) =>
 			new Promise((_resolve, reject) => {
 				signal.addEventListener("abort", () => reject(signal.reason));
+				runnerStandIn?.once("exit", () => reject(new Error("the runner was terminated")));
 			}),
 	);
-	const started = await quest("agent", "start", ...launch("claude"), s.worktree, "go");
-	expect(started.code).toBe(0);
-	const waiting = quest("agent", "wait", s.worktree);
-	expect(await quest("agent", "stop", s.worktree)).toEqual({
-		code: 0,
-		stdout: `stopped ${realpathSync(s.worktree)} before it started\n`,
-		stderr: "",
-	});
-	// Reported as a stopped agent is, not as an interrupt.
-	const waited = await waiting;
-	expect(waited.code).toBe(1);
-	expect(waited.stdout).toBe("outcome stopped\n");
-	expect(s.calls()).toEqual([]);
+	try {
+		if (runnerStandIn) {
+			vi.spyOn(runner, "detach").mockImplementation((run, deps) => {
+				turns.push(runTurn(run, deps).catch(() => {}));
+				return runnerStandIn.pid!;
+			});
+		}
+		const started = await quest("agent", "start", ...launch("claude"), s.worktree, "go");
+		expect(started.code).toBe(0);
+		const waiting = quest("agent", "wait", s.worktree);
+		expect(await quest("agent", "stop", s.worktree)).toEqual({
+			code: 0,
+			stdout: `stopped ${realpathSync(s.worktree)} before it started\n`,
+			stderr: "",
+		});
+		// Reported as a stopped agent is, not as an interrupt.
+		const waited = await waiting;
+		expect(waited.code).toBe(1);
+		expect(waited.stdout).toBe("outcome stopped\n");
+		expect(s.calls()).toEqual([]);
+	} finally {
+		runnerStandIn?.kill();
+	}
 });
 
 test("a wait follows its turn after the next launch retires it", async () => {

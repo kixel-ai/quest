@@ -505,23 +505,20 @@ test("stub check adds nothing in a repository that does not use Quest", () => {
 	expect(hook({ hook_event_name: "SessionStart", cwd: dir })).toBe("");
 });
 
+// Runs the CLI entry point directly: `bun run` through WinGet's launcher warns on stderr, which would mask Quest's own.
+const cli = (args: string[]) =>
+	spawnSync(process.execPath, ["--no-env-file", "packages/cli/src/bin.ts", ...args], { encoding: "utf8" });
+
 test("quest check reports stubs from a relative root", () => {
 	const dir = tempDir();
 	mkdirSync(join(dir, ".git"));
 	write(dir, "AGENTS.md", `${REFERENCE_LINE}\n`);
 	write(dir, "quest/README.md", "# Quests\n\n## Goal\n\nx\n");
-	const run = (cwd: string) =>
-		spawnSync("bun", ["run", "--silent", "quest", "--root", relative(process.cwd(), cwd), "check"], {
-			encoding: "utf8",
-		});
+	const run = (cwd: string) => cli(["--root", relative(process.cwd(), cwd), "check"]);
 	const missing = run(dir);
 	expect(missing.status).toBe(1);
 	expect(missing.stderr).toContain("is missing");
-	const skipped = spawnSync(
-		"bun",
-		["run", "--silent", "quest", "--root", relative(process.cwd(), dir), "check", "--no-stubs"],
-		{ encoding: "utf8" },
-	);
+	const skipped = cli(["--root", relative(process.cwd(), dir), "check", "--no-stubs"]);
 	expect(skipped.status).toBe(0);
 	expect(skipped.stderr).toBe("");
 	init(dir);
@@ -533,10 +530,7 @@ test("quest check reports a malformed risk file at the repository's root", () =>
 	mkdirSync(join(dir, ".git"));
 	write(dir, "AGENTS.md", `${REFERENCE_LINE}\n`);
 	write(dir, "quest/README.md", "# Quests\n\n## Goal\n\nx\n");
-	const run = () =>
-		spawnSync("bun", ["run", "--silent", "quest", "--root", relative(process.cwd(), dir), "check", "--no-stubs"], {
-			encoding: "utf8",
-		});
+	const run = () => cli(["--root", relative(process.cwd(), dir), "check", "--no-stubs"]);
 	write(dir, "RISK.md", "# Risk\n\n## High\n\n- `/etc` - absolute\n- `src/` charges customers\n");
 	const broken = run();
 	expect(broken.status).toBe(1);
@@ -593,7 +587,7 @@ test("init plants no audit a quest names or the root skips, and never edits a pl
 	write(
 		dir,
 		"quest/README.md",
-		"# Quests\n\n## Goal\n\nWork.\n\n## Skipped audits\n\n- deps - nothing to depend on\n- code\n- cost\n- docs\n- tests\n- instructions\n- invariants\n",
+		"# Quests\n\n## Goal\n\nWork.\n\n## Skipped audits\n\n- deps - nothing to depend on\n- code\n- cost\n- ci\n- docs\n- tests\n- instructions\n- invariants\n",
 	);
 	write(dir, "quest/m0/README.md", "# Now\n\n## Goal\n\nNow.\n");
 	write(dir, "quest/m0/tree.md", `${QUEST}\n## Audit\n\n- tree\n`);
@@ -603,7 +597,7 @@ test("init plants no audit a quest names or the root skips, and never edits a pl
 	write(
 		dir,
 		"quest/README.md",
-		"# Quests\n\n## Goal\n\nWork.\n\n## Skipped audits\n\n- code\n- cost\n- docs\n- tests\n- instructions\n- invariants\n",
+		"# Quests\n\n## Goal\n\nWork.\n\n## Skipped audits\n\n- code\n- cost\n- ci\n- docs\n- tests\n- instructions\n- invariants\n",
 	);
 	expect(init(dir)).toEqual(["quest/m1/README.md", "quest/m1/audit-deps.md"]);
 	write(dir, "quest/m1/audit-deps.md", "# [L] Edited\n\n## Goal\n\nOurs.\n\n## Audit\n\n- deps\n");

@@ -74,8 +74,7 @@ jobs:
           } >>"$GITHUB_OUTPUT"
           echo "build=$build release=$release version=$version released=${released:-none}"
 
-  # Bun cross-compiles every target from one Linux runner, since the pinned
-  # nixpkgs no longer evaluates on Intel macOS.
+  # Bun cross-compiles every target from one Linux runner.
   build:
     needs: plan
     if: needs.plan.outputs.build == 'true'
@@ -100,7 +99,6 @@ jobs:
         run: |
           declare -A bun_targets=(
             [aarch64-apple-darwin]=bun-darwin-arm64
-            [x86_64-apple-darwin]=bun-darwin-x64-baseline
             [aarch64-unknown-linux-gnu]=bun-linux-arm64
             [x86_64-unknown-linux-gnu]=bun-linux-x64-baseline
           )
@@ -114,8 +112,22 @@ jobs:
             bun run compile --target="${pair#*:}" --define "QUEST_VERSION=\"$VERSION\""
             zip -j "release/quest-$target.zip" dist/quest.exe
           done
+      - name: Package the installer and checksums
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: v${{ needs.plan.outputs.version }}
+        run: |
+          # Releases keep their old assets. Resolve the last Intel build at release time.
+          last_intel_tag=$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq '
+            .[] | select(.draft == false and .prerelease == false
+              and (.tag_name | test("^v[0-9]+\\.[0-9]+\\.[0-9]+$"))
+              and any(.assets[]; .name == "quest-x86_64-apple-darwin.tar.gz" and .state == "uploaded"))
+              | .tag_name' | sort -V | tail -n 1)
+          bash scripts/installer-release.sh "$GH_REPO" "$TAG" "$last_intel_tag" > release/quest-installer.sh
           cd release
-          sha256sum quest-*.tar.gz quest-*.zip > SHA256SUMS
+          sha256sum quest-*.tar.gz quest-*.zip quest-installer.sh > SHA256SUMS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release
@@ -135,15 +147,13 @@ jobs:
             runner: ubuntu-22.04
           - target: aarch64-apple-darwin
             runner: macos-15
-          - target: x86_64-apple-darwin
-            runner: macos-15-intel
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # Nix doesn't run on Intel macOS; package.json's packageManager pins the flake's Bun.
+      # package.json's packageManager pins the flake's Bun.
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version-file: package.json
@@ -151,27 +161,25 @@ jobs:
         with:
           name: release
           path: release
-      - name: Unpack
-        env:
-          TARGET: ${{ matrix.target }}
-        run: tar -xzf "release/quest-$TARGET.tar.gz" -C "$RUNNER_TEMP"
+      - name: Install the staged release
+        run: QUEST_DOWNLOAD_URL="file://$PWD/release" QUEST_INSTALL_DIR="$RUNNER_TEMP/install" sh release/quest-installer.sh
       - name: Check the architecture
         shell: bash
         env:
           TARGET: ${{ matrix.target }}
-        run: bash scripts/arch-check.sh "$RUNNER_TEMP/quest" "$TARGET"
+        run: bash scripts/arch-check.sh "$RUNNER_TEMP/install/quest" "$TARGET"
       - name: Check the binary's version and lifecycle
         shell: bash
         env:
           VERSION: ${{ needs.plan.outputs.version }}
-        run: bash scripts/lifecycle-check.sh "$RUNNER_TEMP/quest" "$VERSION"
+        run: bash scripts/lifecycle-check.sh "$RUNNER_TEMP/install/quest" "$VERSION"
       # The binary gates real commands. Work outside the job holds a fresh macOS
       # runner's load above its CPUs, which must not keep a lone command waiting.
       # Ubuntu 22.04's systemd 249 is too old for Quest's scopes, so it checks the
       # process-group fallback.
       - name: Check that the gate admits and owns its command's descendants
         shell: bash
-        run: bash scripts/gate-check.sh "$RUNNER_TEMP/quest"
+        run: bash scripts/gate-check.sh "$RUNNER_TEMP/install/quest"
 
   # Check's suite runs on Linux and Windows only, so the gate's macOS owner is
   # tested natively before a release publishes.
@@ -198,9 +206,9 @@ jobs:
         with:
           persist-credentials: false
       # Nix doesn't run here; package.json's packageManager pins the flake's Bun.
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - uses: $/.github/actions/setup-bun
         with:
-          bun-version-file: package.json
+          package-json: package.json
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release
@@ -239,9 +247,7 @@ jobs:
             while read -r id tag; do
               if [[ $tag == v[0-9]* ]]; then gh api -X DELETE "repos/$GH_REPO/releases/$id"; fi
             done
-          bash scripts/installer-release.sh "$GH_REPO" "$TAG" > release/quest-installer.sh
           cd release
-          sha256sum quest-*.tar.gz quest-*.zip quest-installer.sh > SHA256SUMS
           notes=(--generate-notes)
           if [[ -n $RELEASED ]]; then notes+=(--notes-start-tag "$RELEASED"); fi
           gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "$TAG" "${notes[@]}" \

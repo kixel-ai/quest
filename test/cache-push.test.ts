@@ -450,3 +450,57 @@ test("a 500 from Kixel Quest and a B2 500 or 503 are sent again at most twice, n
 	await expect(push(forbidden.dir, forbidden.io)).rejects.toThrow(/^B2 answered 403/);
 	expect(forbidden.fake.sleeps).toEqual([]);
 });
+
+test("a refresh batch Kixel Quest refuses aborts its sibling in flight or waiting to send again", async () => {
+	for (const sibling of ["in flight", "waiting"] as const) {
+		const { dir, fake, io } = setup();
+		// 150 reused paths, so the refresh sends two batches side by side.
+		const many = Array.from({ length: 150 }, (_, i) => `${STORE}/${String(i).padStart(32, "0")}-p${i}`);
+		for (const path of many) fake.held["public-ci"].add(hashOf(path));
+		const nar = `sha256:${nix32(sha256(""))}`;
+		io.nix.closure = async () =>
+			many.map((path) => ({ path, narHash: nar, narSize: 0, references: [], deriver: null, ca: null }));
+		const first = many.slice(0, 100).map(hashOf);
+		let refusal: () => void = () => {};
+		const refused = new Promise<void>((done) => void (refusal = done));
+		const aborted: string[] = [];
+		// A clock that never reaches a resend's delay, so only an abort ends the wait.
+		io.sleep = (ms, signal) => {
+			fake.sleeps.push(ms);
+			refusal();
+			return new Promise((_, reject) =>
+				signal?.addEventListener("abort", () => {
+					aborted.push("sleep");
+					reject(signal.reason);
+				}),
+			);
+		};
+		const fetch = io.fetch;
+		io.fetch = async (url, init) => {
+			if (!url.endsWith("/push/refresh")) return fetch(url, init);
+			const hashes = (JSON.parse(String(init.body)) as { hashes: string[] }).hashes;
+			fake.requests.push(`POST /push/refresh ${hashes.length}`);
+			if (hashes[0] === first[0]) {
+				if (sibling === "waiting") return Response.json({ error: "GitHub is down." }, { status: 503 });
+				refusal();
+				return new Promise((_, reject) =>
+					init.signal?.addEventListener("abort", () => {
+						aborted.push("fetch");
+						reject(init.signal?.reason);
+					}),
+				);
+			}
+			await refused;
+			return Response.json({ error: "The cache no longer holds these paths; push them anew." }, { status: 409 });
+		};
+		await expect(push(dir, io)).rejects.toThrow("Kixel Quest answered 409 to POST /push/refresh");
+		expect(aborted).toEqual([sibling === "waiting" ? "sleep" : "fetch"]);
+		// Let the aborted sibling settle, then check neither batch sent anything after the refusal.
+		await new Promise((done) => setTimeout(done, 0));
+		expect(fake.requests.filter((r) => r.startsWith("POST /push/refresh"))).toEqual([
+			"POST /push/refresh 100",
+			"POST /push/refresh 50",
+		]);
+		expect(fake.sleeps).toEqual(sibling === "waiting" ? [RESEND_DELAYS[0]] : []);
+	}
+});

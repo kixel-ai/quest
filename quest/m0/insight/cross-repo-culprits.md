@@ -1,26 +1,36 @@
-# [S] Maintainers remove or correct the breakages the index records
+# [M] Keep cross-repository breakages attributed through repository renames
 
 ## Goal
 
-A maintainer of a breakage's culprit repository, or of its fix's, can remove or correct a breakage the index recorded from a merged fix's `## Caused by` line, including one whose fix is in another repository. Today only a host's sender, or a culprit-repository maintainer, replaces a row under its key, and the index's own rows (sender 0) have no sender to ask, so a wrong line stays recorded for good.
+A merged fix can name a culprit and a replaced fix in other allowlisted repositories, including across GitHub App installations. After a rename or transfer, the quality list still links the right PRs and routing still charges the fix to the same culprits.
 
 ## Plan
 
-[kixel-ai/quest#1140](https://github.com/kixel-ai/quest/pull/1140) records lines naming a culprit in another repository (`fix_repository` and `replaces_repository` by repository ID, shown and counted only for who reads both) and left removal here.
+✅ On 2026-12-02 the maintainer chose to re-plan now and close the parked Worker draft after this plan lands (rejected: keep it parked, or close it and re-plan later). The earlier decision to include culprits across installations still applies. The coordinator owns closing the draft after landing and verifying its upstream claim has cleared before the [milestone move](/quest/m0/m0-blocks-releases.md). [Parked draft and review findings](https://github.com/kixel-ai/quest/pull/1140) · [Original scope](https://github.com/kixel-ai/quest/pull/1082#issuecomment-7292044157)
 
-- Removal goes through the posts log like every breakage write, so a rebuild replays it after the index's upload: a new post kind naming the culprit repository's ID and the row's key, derived in that repository's object as a `DELETE`, and indexed under that repository in `posts_by_repository`.
-- Authority is checked when the removal is accepted: the person maintains the culprit's repository, or the fix's (`fix_repository`, else the culprit's).
-- A correction is a removal, then an edit of the fix's `## Caused by`: the index reads a landed fix's lines only once (`indexed_fixes`), and `store` refuses a host's copy naming another repository's fix, so removing a row also clears its fix's mark, and the fix's next read appends its edited lines.
+The [schema](https://github.com/kixel-ai/quest/pull/1165) and [webhook](https://github.com/kixel-ai/quest/pull/1259) have landed. `packages/server/src/webhook.ts` calls `packages/core/src/core/caused.ts`'s `causedBy` on the merged body. It writes one `breakage_reports` row per line (sender 0) with `repository` for the culprit, `fix_repository` for the fix and `replaces_repository` for the earlier fix. Migration 0013's `v_breakages` folds the reports of an incident, keyed by its culprit repository and incident ID, or without one by both qualified PRs, into one effective row. Today the writer accepts the repository text in a line even if the App has never seen that repository, and the joins use names that can change.
 
-Tests: a maintainer of either repository removes a cross-repository row and it stays removed across a rebuild; someone maintaining neither is refused.
+Decided 2026-12-03 (maintainer, /quest-run): ✅ Internal attribution covers the repositories the Kixel Quest App is installed on under the internal owners. Seed the installed set and track signed App repository additions, removals, and renames locally (rejected: an explicitly configured set of repository IDs). [Maintainer decision](https://github.com/kixel-ai/quest/pull/1295#issuecomment-7363343951)
 
-## Waiting
+- Resolve the three references from signed repository identity evidence. The delivery supplies the fix repository's ID. Foreign references contain names and PR numbers only. Retain observed IDs and names with enough history to resolve the name at the merge. Keep a reference awaiting evidence distinguishable from an accepted breakage so a first delivery before seed can be resolved later. A reused name alone must never move blame to its new owner. Apply the selected admission rule to the fix and culprit, and omit an ineligible replacement link while keeping an otherwise eligible breakage. Preserve attribution of existing rows when their identity can be established. Expose the repository IDs that breakage corrections will bind overrides to. Keep ambiguous historical names identifiable for correction.
+- Use the merged body as evidence of what the fix reported. Only a signed merge from an admitted repository can establish live merged-fix attribution. Ordinary `/ingest/records` uploads cannot establish, change, or clear signed fix attribution, including when an incident report omits the fix. The [visibility pivot](https://github.com/kixel-ai/quest/pull/1162) retired the viewer-specific privacy rules, the cached `/factory` report's access snapshot, and GitHub membership checks for closers with or without a Quest sign-in. PR delivery stays payload-only. Equal incident text in two repositories leaves each repository's report intact. There is no cross-repository alert move or closure by bare ID.
+- Retain the shipped view semantics. `v_escaped_bugs` shows the qualified fix and its whole spend per listed breakage. `v_pr_cost` divides that spend equally across distinct qualified culprits, even if one has several incident rows. `v_model_cells` counts a qualifying culprit PR once in its seven-day rate. Aggregate spend by repository ID across a repository's aliases. These feed `/quality` and `/routing`. Use a new numbered migration for changes to applied tables or views.
 
-- Maintainer: Where does a maintainer remove a breakage?
-  - A Remove button on each breakage /factory lists, for maintainers of either repository (Recommended) - the page already shows the row and who is signed in, with no new CLI surface
-  - A `quest records remove <repository> <key>` command posting to `/records` - scriptable, but a maintainer must find the row's key first
-  - Both - covers scripted cleanups too, at twice the surface
+Exercise a signed merge and its redelivery against ClickHouse. Use a fix costing 12 units naming same-numbered culprits in two repositories, one with two incidents. Expect three list rows, two charges of 6, and one eligible escape per culprit. Rename a repository, reuse its former name for a different ID, and verify historical links and costs still affect only the original repository. Deliver a reference before its repository evidence, then introduce that evidence and check admission exactly once. After the signed merge, post an ordinary report for the same incident with `fix: null` and verify the signed fix link and its cost remain. Also submit a merged-fix claim for an excluded repository through records ingest and check that it contributes no rows or cost. Cover a valid signed line whose replacement alone is excluded.
+
+### Ordinary incident updates
+
+The ordinary records endpoint maps each report to a complete replacement row. As part of selecting a representation for signed fixes and ordinary reports, preserve each incident’s first observation independently of its culprit. When a later report omits the culprit, retain the known culprit and its associated metadata. Preserve signed fixes under the authority rules above. Verify ordinary updates in both orders, concurrent with signed-fix ingest, and after compaction and replay.
+
+Decided 2026-12-03 (maintainer, /quest-run): ✅ Fold ordinary incident updates into signed-fix precedence. Preserve first observation and known culprit metadata so live reports and replay agree. (Rejected: close.) [Maintainer decision](https://github.com/kixel-ai/quest/pull/1308#issuecomment-7367456846)
+
+## Closes
+
+- [#1272](https://github.com/kixel-ai/quest/issues/1272)
 
 ## Related
 
-- [Finder](/quest/m0/insight/finder.md) - same-repository breakages from the indexed body
+- [Breakage corrections](/quest/m0/insight/breakage-corrections.md) - blocked on this quest. It binds overrides to the repository IDs exposed here.
+- [GitHub webhooks](/quest/m0/visibility/webhooks.md) - the writer is on main. Deployment and delivery cutover are tracked here.
+- [Finder](/quest/m0/insight/finder.md) - owns queue validation using the core parser.
+- [Unindexed culprits](/quest/m0/insight/unindexed-culprits.md) - owns missing PR metadata after a repository is admitted.

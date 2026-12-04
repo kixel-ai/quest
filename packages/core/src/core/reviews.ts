@@ -19,8 +19,8 @@ export type Severity = (typeof SEVERITIES)[number];
 export const RUN_OUTCOMES = ["passed", "passed with no local reviewer", "findings accepted", "findings open"] as const;
 export type RunOutcome = (typeof RUN_OUTCOMES)[number];
 
-/** How a posted finding settled: the head fixed it, the author refuted it, or it was left to later work. */
-export const SETTLED = ["fixed", "refuted", "deferred"] as const;
+/** How a posted finding settled, including when a later round or a new session replaced it. */
+export const SETTLED = ["fixed", "refuted", "deferred", "superseded"] as const;
 export type Settled = (typeof SETTLED)[number];
 
 /** One finding a round raised, its lines null where none fits. */
@@ -86,8 +86,6 @@ export interface PostedRisk {
 	reason: string;
 	/** The classifier's own tier, lower when a reviewer raised it. */
 	classified: Tier;
-	/** The risk file's `## Automatic` class the classifier found the change in, or null. */
-	class: string | null;
 	classifier: { harness: string; model: string; effort: string; session: string } | null;
 	/**
 	 * The base's risk file the classifier read, as {@link riskFileId} names it: 12 hex characters of its blob, or `none`.
@@ -114,6 +112,16 @@ export interface ReviewRun {
 	/** The rules the run reviewed under, as its sender names them. */
 	rulesVersion?: string;
 	escalation?: PostedEscalation;
+	/**
+	 * The id GitHub gave the `quest review` status the run set on its head before posting, which orders one person's
+	 * rounds in a seat across hosts; absent where the run set none, so nothing infers what it replaced.
+	 */
+	order?: number;
+	/**
+	 * The GitHub node ID of the failing `quest review` status the run set before posting, which says `unrecorded` until
+	 * the post is stored, so a reader can tell that status's post is stored.
+	 */
+	status?: string;
 }
 
 /** A posted finding's outcome, naming it by its round's session and number and its place in the round, from 1. */
@@ -230,8 +238,9 @@ function postedRound(value: unknown): PostedRound {
 }
 
 function postedRisk(value: unknown): PostedRisk {
-	const { fail, isObject, text, maybe, oneOf, exact } = review;
+	const { fail, isObject, text, oneOf, exact } = review;
 	if (!isObject(value)) return fail("the risk");
+	// A `quest` before the `## Low` list still sends the class its classifier named, which counts for nothing now.
 	exact(value, ["tier", "reason", "classified", "class", "classifier", "riskFile"], "the risk");
 	const named = value.riskFile ?? null;
 	const file =
@@ -254,7 +263,6 @@ function postedRisk(value: unknown): PostedRisk {
 		tier: oneOf(value.tier, TIERS, "the tier"),
 		reason: text(value.reason, "the risk's reason"),
 		classified: oneOf(value.classified, TIERS, "the classified tier"),
-		class: maybe(value.class, "the class"),
 		classifier,
 		riskFile: file,
 	};
@@ -277,6 +285,8 @@ function reviewRun(value: unknown): ReviewRun {
 			"disputes",
 			"rulesVersion",
 			"escalation",
+			"order",
+			"status",
 		],
 		"a run",
 	);
@@ -300,6 +310,8 @@ function reviewRun(value: unknown): ReviewRun {
 	}
 	if (value.rulesVersion !== undefined) run.rulesVersion = text(value.rulesVersion, "a run's rules version");
 	if (value.escalation !== undefined) run.escalation = postedEscalation(value.escalation);
+	if (value.order !== undefined) run.order = ordinal(value.order, "a run's order");
+	if (value.status !== undefined) run.status = text(value.status, "a run's status");
 	const gating = run.rounds.filter((r) => r.seat !== "shadow");
 	if ((run.outcome === "passed with no local reviewer") !== (gating.length === 0))
 		fail("a run passes with no local reviewer exactly when no gating seat ran");

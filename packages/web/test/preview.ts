@@ -125,7 +125,7 @@ function tree(slug: string, quests: number): Record<string, string> {
 /** A body `quest review` would leave: a summary, any follow-ups, a review record of `head` at `tier`, and its size. */
 function reviewed(repo: number, head: string, tier: string, size: string, followUps: string[]): string {
 	const listed = followUps.length === 0 ? "" : `## Follow-ups\n\n${followUps.join("\n")}\n\n`;
-	return `${title()}: moves the hot loop off the **main thread** and bounds the queue at \`1024\` entries.\n\nBefore, a slow peer stalled every session on the relay.\n\n${listed}## Models\n\n- Size: ${size}\n- Implementer: claude, claude-opus-5-5, high\n\n## Review\n\n${REVIEW_MARK}\n\n- Risk: ${tier}, \`${tier === "low" ? "docs only" : "touches the relay"}\`\n- Classified: ${tier} by default\n- Head: ${head}\n- Class: \`docs\`\n${github.riskFileLine(repo)}`;
+	return `${title()}: moves the hot loop off the **main thread** and bounds the queue at \`1024\` entries.\n\nBefore, a slow peer stalled every session on the relay.\n\n${listed}## Models\n\n- Size: ${size}\n- Implementer: claude, claude-opus-5-5, high\n\n## Review\n\n${REVIEW_MARK}\n\n- Risk: ${tier}, \`${tier === "low" ? "docs only" : "touches the relay"}\`\n- Classified: ${tier} by default\n- Head: ${head}\n${github.riskFileLine(repo)}`;
 }
 
 /** Calls the Worker as GitHub would deliver `event`. */
@@ -307,7 +307,10 @@ async function questLogin(env: Env, session: string, label: string): Promise<str
 	if (code === null) throw new Error("quest login: no code");
 	if (!(await login.approve(env, { githubId: ALICE, session }, code.user_code, NOW)))
 		throw new Error("quest login: alice's approval was refused");
-	const collected = await login.collect(env, JSON.stringify({ device_code: code.device_code }), NOW);
+	const collected = await login.collect(
+		env,
+		JSON.stringify({ device_code: code.device_code, deadline: Date.now() + 20_000 }),
+	);
 	if (collected.status !== 200) throw new Error(`quest login: ${collected.body.error}`);
 	return collected.body.access_token;
 }
@@ -369,14 +372,14 @@ async function history(env: Env, ctx: ExecutionContext): Promise<void> {
 					`WITH RECURSIVE k(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM k WHERE i < ?3 - 1)
 				INSERT INTO closed_pulls (repository_id, number, title, url, author, base, head_ref, head_sha, created_at,
 					closed_at, merged_at, merge_sha, tier, reason, size, reviews, queued_ms, reverts, reverted_commits,
-					merged_class, summary, paths, reviewers, ready_at)
+					merged_class, summary, paths, reviewers, ready_at, plans_added)
 				SELECT ?1, 10000 + i, 'Merged change ' || i, 'https://github.com/' || ?4 || '/pull/' || (10000 + i), 'alice',
 					'main', 'quest/m0/old-' || i, printf('%040x', 10000 + i), ?5 - i * ?6 - 3600000, ?5 - i * ?6,
 					CASE WHEN i % 17 = 0 THEN NULL ELSE ?5 - i * ?6 END, NULL,
 					CASE i % 6 WHEN 0 THEN 'high' WHEN 1 THEN 'medium' WHEN 2 THEN 'medium' ELSE 'low' END, 'why',
 					CASE i % 5 WHEN 0 THEN 'XS' WHEN 1 THEN 'S' WHEN 2 THEN 'M' WHEN 3 THEN 'L' ELSE 'XL' END, '[]',
 					(i % 7) * 600000, '[]', '[]', NULL, 'What change ' || i || ' **does**.', '["src/a.ts"]', '[]',
-					?5 - i * ?6 - 3600000
+					?5 - i * ?6 - 3600000, 0
 				FROM k`,
 				)
 				.bind(r.id, merged, merged, `${r.owner}/${r.name}`, NOW - 60_000, Math.floor((30 * DAY) / merged)),

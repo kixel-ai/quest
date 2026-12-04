@@ -82,7 +82,7 @@ test("reports checks by requiredness, each reviewer's latest review against the 
 		"review-decision review_required",
 		"review-record -",
 		"risk -",
-		"class -",
+		"review-unrecorded -",
 		"auto-merge -",
 		"merge-queue -",
 		"landing-stopped -",
@@ -163,7 +163,7 @@ test("a queued PR with auto-merge and no checks reports both, and JSON is determ
 		"review-decision -",
 		"review-record -",
 		"risk -",
-		"class -",
+		"review-unrecorded -",
 		"auto-merge squash kixelated 2026-10-07T12:00:00Z -",
 		"merge-queue awaiting_checks 2 2026-10-07T12:01:00Z",
 		"landing-stopped -",
@@ -850,26 +850,35 @@ describe("the review record", () => {
 		const status = await pullRequestStatus(pr, fixture.deps);
 		const lines = statusLines(status);
 		const line = (type: string) => lines.find((l) => l.startsWith(`${type} `));
-		return { record: line("review-record"), risk: line("risk"), class: line("class"), warnings, fixture, status };
+		return {
+			record: line("review-record"),
+			risk: line("risk"),
+			class: line("class"),
+			unrecorded: line("review-unrecorded"),
+			warnings,
+			fixture,
+			status,
+		};
 	};
 	const none = (why: string) => [`example/project#1: a quest review status does not count: ${why}`];
 
-	test("counts a writer's passing status on the head, with the tier and class it attests", async () => {
+	test("counts a writer's passing status on the head, with the tier it attests", async () => {
 		for (const login of ["maintainer", "writer"]) {
 			const found = await read({ statuses: { [A]: passed(A, login) } });
 			expect(found).toMatchObject({
 				record: `review-record current ${A} local-review`,
 				// The status carries the final tier, not the classifier's own or its reason.
 				risk: "risk low current - -",
-				class: "class -",
+				class: undefined,
 				warnings: [],
 			});
 			expect(found.fixture.permissionRequests).toEqual([login]);
 		}
+		// A status from a quest before the `## Low` list names a class, which counts for nothing.
 		const classed = reviewStatus("SUCCESS", `Risk high, class wire, risk file ${RISK_ID}: passed`, A);
 		expect(await read({ statuses: { [A]: classed } })).toMatchObject({
 			risk: "risk high current - -",
-			class: "class wire",
+			class: undefined,
 		});
 	});
 
@@ -1025,12 +1034,15 @@ describe("the review record", () => {
 				{ [A]: reviewStatus("SUCCESS", `Risk low, risk file ${RISK_ID}: findings accepted by advisor`, A) },
 				`the quest review status on ${A} names no risk: Risk low, risk file ${RISK_ID}: findings accepted by advisor`,
 			],
+			[
+				{ [A]: reviewStatus("FAILURE", `Risk low, risk file ${RISK_ID}: findings open, unrecorded`, A) },
+				`the quest review status on ${A} names no risk: Risk low, risk file ${RISK_ID}: findings open, unrecorded`,
+			],
 		];
 		for (const [statuses, why] of cases)
 			expect(await read({ statuses })).toMatchObject({
 				record: "review-record -",
 				risk: "risk -",
-				class: "class -",
 				warnings: none(why),
 			});
 		const hidden = await read({ statuses: { [A]: passed(A) }, permissions: { maintainer: 403 } });
@@ -1047,6 +1059,49 @@ describe("the review record", () => {
 		}
 	});
 
+	test("an unrecorded status supersedes an older pass without counting as a pass itself", async () => {
+		const description = `Risk low, risk file ${RISK_ID}: passed, unrecorded`;
+		for (const state of ["FAILURE", "SUCCESS"] as const) {
+			const unrecorded = reviewStatus(state, description, A);
+			expect(
+				await read({ statuses: { [B]: passed(B), [A]: unrecorded }, diffs: { [A]: "same", [B]: "same" } }),
+			).toMatchObject({
+				record: "review-record -",
+				unrecorded: `review-unrecorded ${A} unknown passed, awaiting its record or its success status; rerun quest review --base <remote>/<base> in the checkout that reviewed it`,
+				warnings: [],
+			});
+		}
+		const unrecorded = reviewStatus("SUCCESS", description, B);
+		expect(await read({ statuses: { [B]: unrecorded }, diffs: { [A]: "new", [B]: "old" } })).toMatchObject({
+			record: "review-record -",
+		});
+	});
+
+	test("an unrecorded acceptance points to rerunning the acceptance", async () => {
+		const status = reviewStatus("FAILURE", `Risk low, risk file ${RISK_ID}: findings accepted, unrecorded`, A);
+		expect(await read({ statuses: { [A]: status } })).toMatchObject({
+			record: "review-record -",
+			unrecorded: `review-unrecorded ${A} unknown findings accepted, awaiting its record or its success status; rerun quest review --base <remote>/<base> --accept <reason> in the checkout that reviewed it`,
+			warnings: [],
+		});
+		const found = await read({ statuses: { [A]: status } });
+		expect(found.status.unrecorded).toEqual({
+			oid: A,
+			outcome: "findings accepted",
+			status: `SC_${A.slice(0, 8)}`,
+			stored: null,
+		});
+		// Kixel Quest's answer says whether a post names the status.
+		const answered = (stored: boolean) =>
+			statusLines({ ...found.status, unrecorded: { ...found.status.unrecorded!, stored } });
+		expect(answered(false)).toContain(
+			`review-unrecorded ${A} awaiting-record findings accepted, awaiting its record; rerun quest review --base <remote>/<base> --accept <reason> in the checkout that reviewed it`,
+		);
+		expect(answered(true)).toContain(
+			`review-unrecorded ${A} recorded findings accepted, recorded, success status not set; rerun quest review --base <remote>/<base> --accept <reason> in the checkout that reviewed it`,
+		);
+	});
+
 	test("reads whether a local reviewer ran from the status", async () => {
 		for (const [outcome, review] of [
 			["passed", "local-review"],
@@ -1056,14 +1111,10 @@ describe("the review record", () => {
 			expect(
 				await read({
 					statuses: {
-						[A]: reviewStatus(
-							"SUCCESS",
-							attestation({ tier: "low", class: "test", riskFile: RISK_ID }, outcome),
-							A,
-						),
+						[A]: reviewStatus("SUCCESS", attestation({ tier: "low", riskFile: RISK_ID }, outcome), A),
 					},
 				}),
-			).toMatchObject({ record: `review-record current ${A} ${review}`, class: "class test", warnings: [] });
+			).toMatchObject({ record: `review-record current ${A} ${review}`, warnings: [] });
 	});
 
 	test("is stale, with a warning, once the base's risk file is not the one the status was classified against", async () => {
@@ -1087,7 +1138,7 @@ describe("the review record", () => {
 			],
 		});
 		const current = { risk: "current", record: "current", warnings: [] };
-		// The base changed RISK.md after the review, so it may no longer hold the tier or offer the class, and the tier
+		// The base changed RISK.md after the review, so it may no longer hold the tier, and the tier
 		// decided how much review the head got.
 		const old = "0".repeat(12);
 		expect(await check(`Risk low, risk file ${old}: passed`, base({ oid: RISK_BLOB }))).toEqual(
@@ -1249,92 +1300,6 @@ describe("checkpoint", () => {
 			author: { __typename: "User", login: "alice" },
 		}));
 		expect(await line(person)).toEqual([]);
-	});
-});
-
-describe("duplicate quests", () => {
-	const other = "https://github.com/example/project/pull/2";
-	const third = "https://github.com/example/project/pull/3";
-	const files = (paths: [string, string][], more = false) => ({
-		pageInfo: { hasNextPage: more },
-		nodes: paths.map(([path, changeType]) => ({ path, changeType })),
-	});
-
-	test("reports each quest the PR adds that another open PR adds at its path or under its title", async () => {
-		const body = pull({ checks: null, reviews: page([]), threads: page([]) });
-		const status = await pullRequestStatus(
-			pr,
-			setup([body], {
-				open: {
-					pulls: [
-						{
-							number: 1,
-							url: URL_,
-							headRefOid: A,
-							files: files([
-								["quest/m0/hang.md", "ADDED"],
-								["quest/m1/fips.md", "ADDED"],
-								["quest/m0/edited.md", "MODIFIED"],
-								["quest/AGENTS.md", "ADDED"],
-								["src/a.ts", "ADDED"],
-							]),
-						},
-						{
-							number: 2,
-							url: other,
-							headRefOid: B,
-							files: files([
-								["quest/m0/hang.md", "ADDED"],
-								["quest/m0/edited.md", "ADDED"],
-							]),
-						},
-						{
-							number: 3,
-							url: third,
-							headRefOid: "c".repeat(40),
-							// Over 100 files, so REST lists them.
-							files: files([["quest/m0/edited.md", "MODIFIED"]], true),
-						},
-					],
-					files: {
-						3: [
-							{ filename: "quest/m0/fips-hang.md", status: "added" },
-							{ filename: "quest/m0/edited.md", status: "modified" },
-						],
-					},
-					blobs: {
-						[`${A}:quest/m0/hang.md`]: "# [S] Dart iOS hang\n\n## Goal\n\nx\n",
-						[`${A}:quest/m1/fips.md`]: "# [M] Fix the  FIPS fork-test hang\n\n## Goal\n\nx\n",
-						[`${B}:quest/m0/hang.md`]: "# [S] Something else\n\n## Goal\n\nx\n",
-						[`${B}:quest/m0/edited.md`]: "# [S] Edited\n\n## Goal\n\nx\n",
-						[`${"c".repeat(40)}:quest/m0/fips-hang.md`]:
-							"# [S] fix the fips fork-test hang\n\n## Goal\n\nx\n",
-					},
-				},
-			}).deps,
-		);
-		expect(status.duplicates).toEqual([
-			{ path: "quest/m0/hang.md", url: other, other: "quest/m0/hang.md" },
-			{ path: "quest/m1/fips.md", url: third, other: "quest/m0/fips-hang.md" },
-		]);
-		expect(statusLines(status).filter((line) => line.startsWith("duplicate "))).toEqual([
-			`duplicate quest/m0/hang.md ${other} quest/m0/hang.md`,
-			`duplicate quest/m1/fips.md ${third} quest/m0/fips-hang.md`,
-		]);
-	});
-
-	test("a PR that adds no quest reads no titles, and a closed one reads no open PRs", async () => {
-		const open = {
-			pulls: [
-				{ number: 1, url: URL_, headRefOid: A, files: files([["quest/m0/a.md", "MODIFIED"]]) },
-				{ number: 2, url: other, headRefOid: B, files: files([["quest/m0/a.md", "ADDED"]]) },
-			],
-		};
-		const body = pull({ checks: null, reviews: page([]), threads: page([]) });
-		expect((await pullRequestStatus(pr, setup([body], { open }).deps)).duplicates).toEqual([]);
-		const closed = pull({ checks: null, reviews: page([]), threads: page([]), state: "CLOSED" });
-		const opened = { pulls: [{ ...open.pulls[0]!, files: files([["quest/m0/a.md", "ADDED"]]) }, open.pulls[1]!] };
-		expect((await pullRequestStatus(pr, setup([closed], { open: opened }).deps)).duplicates).toEqual([]);
 	});
 });
 

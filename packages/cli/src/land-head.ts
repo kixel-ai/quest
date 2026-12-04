@@ -3,15 +3,18 @@ import { existsSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFil
 import { join } from "node:path";
 import { carriedBy } from "./land-fixer";
 import { gitAuthentication } from "./land-git";
-import { GitHub, type GitHubDependencies, object, string } from "@kixel-ai/quest-core/github/client";
+import { GitHub, type GitHubDependencies, object, type ObjectValue, string } from "@kixel-ai/quest-core/github/client";
 import type { Repository } from "@kixel-ai/quest-core/core";
 import {
 	baseRemote,
+	causedByRefusal,
 	type LandMethod,
 	contains,
 	eject,
 	ejection,
 	git,
+	isHeld,
+	readPull,
 	readRemote,
 	type RemoteRead,
 	mergeBase,
@@ -209,6 +212,7 @@ export async function finishFallback(
 	// A fallback saved before the gate had a method squashed.
 	plan.method ??= "squash";
 	const remote = baseRemote(plan);
+	const github = new GitHub(deps);
 	await read(root, ["fetch", "--quiet", remote, plan.base.ref]);
 	if (!contains(root, commit, "FETCH_HEAD")) {
 		if (git(root, ["rev-parse", "FETCH_HEAD"]) !== parent) {
@@ -231,8 +235,14 @@ export async function finishFallback(
 			unlinkSync(path);
 			return null;
 		}
+		const pull = await readPull(github, queued.id);
+		if (!openPick(pull, entry.enabledAt) || isHeld(pull) || causedByRefusal(pull) !== null) {
+			// The ordinary queue pass handles the current pick, holds, and ejections.
+			unlinkSync(path);
+			return null;
+		}
 		if (fresh.base.sha !== parent) throw new Error("fallback base is not yet reflected in the queue; retrying");
-		const result = await push(new GitHub(deps), root, {
+		const result = await push(github, root, {
 			remote,
 			from: parent,
 			to: commit,
@@ -244,14 +254,13 @@ export async function finishFallback(
 			if (!contains(root, commit, "FETCH_HEAD")) {
 				unlinkSync(path);
 				if (git(root, ["rev-parse", "FETCH_HEAD"]) !== parent) return null;
-				await eject(new GitHub(deps), plan, ejection(entry, "merge_refused", result.stderr.trim()));
+				await eject(github, plan, ejection(entry, "merge_refused", result.stderr.trim()));
 				forgetHeads(state, entry.number);
 				return `ejected ${entry.number} merge_refused`;
 			}
 		}
 	}
 	// The commit is on the base. Every step below is safe to repeat, so a restart resumes where it stopped.
-	const github = new GitHub(deps);
 	// A merge commit brings the head into the base, and GitHub marks a PR merged once a push does,
 	// though its documentation names only pushes to the default branch. A close would race that, so
 	// it waits for GitHub first and closes only a PR GitHub has not marked. A squash never marks it.
@@ -289,6 +298,12 @@ async function markedMerged(github: GitHub, entry: Entry): Promise<boolean> {
 	}
 }
 
+/** Whether the PR is still open and armed with the same pick. */
+function openPick(pull: ObjectValue, enabledAt: string): boolean {
+	const request = pull.autoMergeRequest;
+	return pull.state === "OPEN" && request !== null && object(request).enabledAt === enabledAt;
+}
+
 /**
  * Close the PR as it was tested: the approved head, or the daemon's own prepared head on it, still
  * queued as it was. A contributor's newer work stays open, and queued, with the landing comment.
@@ -299,11 +314,7 @@ async function closeTested(github: GitHub, plan: Plan, entry: Entry): Promise<vo
 		{ id: entry.id },
 	);
 	const pull = object(data.node);
-	const unchanged =
-		(pull.headRefOid === entry.head || pull.headRefOid === entry.approved) &&
-		pull.autoMergeRequest !== null &&
-		object(pull.autoMergeRequest).enabledAt === entry.enabledAt;
-	if (pull.state === "OPEN" && unchanged) {
+	if ((pull.headRefOid === entry.head || pull.headRefOid === entry.approved) && openPick(pull, entry.enabledAt)) {
 		await github.request(`/repos/${plan.repository}/pulls/${entry.number}`, {
 			method: "PATCH",
 			body: { state: "closed" },

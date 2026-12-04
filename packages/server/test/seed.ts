@@ -1,0 +1,160 @@
+// Row builders for the schema's tables, each filling what a test leaves out.
+
+const sha = (n: number | string): string => String(n).padStart(40, "0");
+
+const iso = (ms: number): string => new Date(ms).toISOString();
+
+export const DAY = 24 * 60 * 60 * 1000;
+
+export function session(fields: Record<string, unknown>): Record<string, unknown> {
+	return {
+		harness: "claude",
+		session: "s",
+		parent: null,
+		repository: "kixel-ai/quest",
+		branch: null,
+		quest: null,
+		pulls: [],
+		role: "implementing",
+		size: "M",
+		model: "claude-opus-5-5",
+		effort: "high",
+		arm: null,
+		cohort: null,
+		models: [],
+		input_tokens: 0,
+		cache_write_tokens: 0,
+		cache_read_tokens: 0,
+		output_tokens: 0,
+		cost: 0,
+		complete: true,
+		start: iso(Date.now() - DAY),
+		end: iso(Date.now() - DAY + 60_000),
+		waits: [],
+		host: "workstation",
+		raw: "{}",
+		...fields,
+	};
+}
+
+export function snapshot(
+	repository: string,
+	commit: number,
+	pushedAt: number,
+	quests: Record<string, unknown>[],
+): { tree: Record<string, unknown>; quests: Record<string, unknown>[] } {
+	return {
+		tree: { repository, commit: sha(commit), pushed_at: iso(pushedAt), quests: quests.length },
+		quests: quests.map((quest) => ({
+			repository,
+			commit: sha(commit),
+			pushed_at: iso(pushedAt),
+			milestone: "m0",
+			title: "A quest",
+			size: "M",
+			kind: "quest",
+			state: "ready",
+			state_after_schedule: quest.state === "claimed" ? "ready" : (quest.state ?? "ready"),
+			requires: [],
+			waits: [],
+			claimed: false,
+			claim_url: null,
+			...quest,
+		})),
+	};
+}
+
+export function pull(fields: Record<string, unknown>): Record<string, unknown> {
+	return {
+		repository: "kixel-ai/quest",
+		number: 1,
+		title: "A PR",
+		state: "open",
+		draft: false,
+		head_ref: "quest/m0/a",
+		head_sha: sha(1),
+		base: "main",
+		author: "kixelated",
+		quest: null,
+		size: null,
+		waits: [],
+		body: "",
+		opened_at: iso(Date.now() - 2 * DAY),
+		merged_at: null,
+		closed_at: null,
+		updated_at: iso(Date.now() - DAY),
+		...fields,
+	};
+}
+
+export function breakage(fields: Record<string, unknown>): Record<string, unknown> {
+	return {
+		repository: "kixel-ai/quest",
+		culprit: 1,
+		culprit_merged: null,
+		culprit_tier: null,
+		culprit_size: null,
+		culprit_writers: [],
+		culprit_reviewers: [],
+		fix_repository: "kixel-ai/quest",
+		fix: 2,
+		incident: "",
+		found: null,
+		reviewer: null,
+		severity: null,
+		replaces_repository: null,
+		replaces: null,
+		at: iso(Date.now() - DAY),
+		...fields,
+	};
+}
+
+export function round(fields: Record<string, unknown>): Record<string, unknown> {
+	return {
+		repository: "kixel-ai/quest",
+		number: 1,
+		head: sha(1),
+		run: "",
+		harness: "codex",
+		session: "r",
+		round: 1,
+		model: "gpt",
+		effort: "high",
+		seat: "pick",
+		score: 8,
+		rationale: "fine",
+		findings: 0,
+		notes: 0,
+		...fields,
+	};
+}
+
+export function reviewRun(fields: Record<string, unknown>): Record<string, unknown> {
+	return {
+		repository: "kixel-ai/quest",
+		number: 1,
+		head: sha(1),
+		run: "",
+		base_ref: "main",
+		base_sha: sha(0),
+		level: "M",
+		tier: "medium",
+		classified: "medium",
+		risk_reason: "touches the CLI",
+		risk_file: null,
+		classifier_harness: null,
+		classifier_model: null,
+		classifier_effort: null,
+		classifier_session: null,
+		outcome: "passed",
+		rules_version: null,
+		escalation_cohort: null,
+		escalation_arm: null,
+		escalation_start: null,
+		escalation_level: null,
+		host: "workstation",
+		...fields,
+	};
+}
+
+export { iso, sha };

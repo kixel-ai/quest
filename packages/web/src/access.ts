@@ -7,15 +7,17 @@ export type Access = (typeof Access)[keyof typeof Access];
 /** The role `org_memberships` stores for the person whose own account it is, and for an organization's owner. */
 export const ADMIN = "admin";
 
-/** Whether person `?1` belongs to any allowed account, which is what signing in and every request asks. */
+/** Whether person `?1` belongs to any allowed account, separating organization members from external contributors. */
 export const ELIGIBLE = "EXISTS (SELECT 1 FROM org_memberships WHERE github_id = ?1)";
 
 /**
- * Whether person `?1` holds at least `level` in repository `r`: a member of the account its installation is on reads
- * and writes, and an owner maintains. Negative ids belong to the retired forge and grant nothing.
+ * Whether person `person`, the SQL expression for their id, `?1` unless given, holds at least `level` in repository
+ * `r`: a member of the account its installation is on reads and writes, and an owner maintains. With `checkedAfter`, a
+ * SQL parameter, only a membership checked after it grants.
  */
-export function holds(level: Access): string {
+export function holds(level: Access, person = "?1", checkedAfter?: string): string {
 	const role = level === Access.maintain ? ` AND m.role = '${ADMIN}'` : "";
-	return `(r.id > 0 AND EXISTS (SELECT 1 FROM org_memberships m JOIN installations i ON i.account_id = m.account_id
-		WHERE m.github_id = ?1 AND i.id = r.installation_id${role}))`;
+	const fresh = checkedAfter ? ` AND m.checked_at > ${checkedAfter}` : "";
+	return `(EXISTS (SELECT 1 FROM org_memberships m JOIN installations i ON i.account_id = m.account_id
+		WHERE m.github_id = ${person} AND i.id = r.installation_id${role}${fresh}))`;
 }

@@ -1,4 +1,4 @@
-# Prettier formats the root package's code; prose and the Worker are checked elsewhere.
+# Prettier formats the workspace code except the legacy Worker, which Biome checks.
 /*
 !/packages
 /packages/web
@@ -6,3 +6,7 @@
 !/package.json
 !/tsconfig.json
 !/scripts
+worker-configuration.d.ts
+/packages/cache/.wrangler
+/packages/cache/node_modules
+/packages/cache/.dev.vars*

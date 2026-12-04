@@ -8,4 +8,4 @@ Look for:
 - **Lint suppressions**: drop one at a time and re-lint across all target platforms/targets to verify each is still needed and explains why.
 - **Deprecated calls**: APIs deprecated on the oldest supported toolchain/runtime.
 
-Split large codebases across parallel subagents and verify findings before acting (some duplicates or flags are deliberate). Delete dead private code and land simplifications in this PR; public API, flag, route, or feature changes are follow-ups with migration guidance. Record intentionally kept items in the next stub's exclusions.
+Split large codebases across parallel subagents and verify findings before acting (some duplicates or flags are deliberate). Delete dead private code and land simplifications in this PR; public API, flag, route, or feature changes are follow-up issues with migration guidance. Record intentionally kept items in the next stub's exclusions.

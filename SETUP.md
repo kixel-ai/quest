@@ -14,7 +14,8 @@ line in its root instructions.
 Pin the latest [release](https://github.com/kixel-ai/quest/releases) tag.
 A day's merges that change what Quest ships become one release, cut daily, so a
 release tag is at most about a day behind `main`; prefer it to pinning a commit.
-Releases ship binaries for macOS, Linux, and native Windows on arm64 and x64.
+Releases ship binaries for Apple Silicon macOS and for Linux and native Windows
+on arm64 and x64. Intel Macs are unsupported.
 Never pin v0.1.0: it has no Windows archives and no `quest worktree hook`
 command, which `quest init`'s Claude Code hooks call. Every later release has
 both.
@@ -26,8 +27,6 @@ Use the tool manager the repository already has:
 - **nix flake** (`flake.nix`): add the input
   `quest.url = "github:kixel-ai/quest/<tag-or-sha>"`, put
   `quest.packages.${system}.default` in the dev shell, and update `flake.lock`.
-  The flake doesn't build for Intel Macs (`x86_64-darwin`); use mise there, or
-  the shell installer as described below.
 - **Neither:** ask the user before installing anything globally. With consent,
   run the release's shell installer,
   `curl -LsSf https://github.com/kixel-ai/quest/releases/download/<tag>/quest-installer.sh | sh`,
@@ -104,7 +103,7 @@ a terminal, as an agent runs it, it only prints its report and exits 1 when it
 recommends a change; show the user the recommendations and apply none unasked.
 On a terminal, it walks the user through each change and writes settings only
 after a final yes.
-`quest usage` and the records sender also need `token-max` on the `PATH`;
+`quest usage`, `quest implementer`, and the records sender also need `token-max` on the `PATH`;
 `cargo install --locked token-max` installs it, globally, so ask first.
 
 ## Opt into worktree hooks
@@ -163,12 +162,15 @@ work or `/quest-import` to bring in open GitHub issues.
 
 1. Run `quest uninstall`. It removes only unmodified stubs of any version, the
    `Quests: ` line, and the merge driver, and never deletes the quest tree.
-2. Remove the pin added above: the mise entry, or the flake input and dev
+2. When removing Quest from the host, run `quest records uninstall` first if
+   you installed the record sender. On Windows this stops the scheduled task
+   and releases `quest.exe` before you delete it.
+3. Remove the pin added above: the mise entry, or the flake input and dev
    shell package. For an unpinned install, delete the `quest` binary the
    installer placed (`~/.local/bin/quest` by default, or `quest.exe` in the
    chosen Windows install directory). Remove any PATH entry you added. If the
    user uses Quest in no other repository, run `quest setup --remove` before
    removing the binary, since Quest's worktree hooks stop Claude Code making
    worktrees once it cannot find `quest`.
-3. Ask the user whether to delete `quest/`. Git history keeps the plans either
+4. Ask the user whether to delete `quest/`. Git history keeps the plans either
    way.
