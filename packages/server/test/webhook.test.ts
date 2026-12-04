@@ -17,7 +17,6 @@ let db: Connection;
 let api: ReturnType<typeof Bun.serve>;
 let status = 204;
 let refWrite: Promise<void> | undefined;
-let clock = Date.parse("2026-01-01T00:00:00Z");
 const calls: { headers: Headers; bytes: Buffer }[] = [];
 beforeAll(async () => {
 	server = await startClickHouse();
@@ -48,8 +47,7 @@ beforeAll(async () => {
 				db,
 				secret: "secret",
 				worker: worker.url.href,
-				owners: ["internal"],
-				now: () => clock,
+				seed: async () => {},
 				onRef: async () => {
 					if (!refWrite) throw new Error("unexpected ref request");
 					await refWrite;

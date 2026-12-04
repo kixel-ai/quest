@@ -10,7 +10,8 @@ import { ingestTokens } from "../src/auth";
 import { type Connection, exec, insert, rows } from "../src/clickhouse";
 import { routes } from "../src/main";
 import { DATABASE, migrate } from "../src/migrate";
-import { seed } from "../src/repositories";
+import type { ObjectValue } from "@kixel-ai/quest-core/github/client";
+import { type Listing, seed, tracker } from "../src/repositories";
 import { startClickHouse, type TestServer } from "./clickhouse";
 import { DAY, iso, pull, session, sha } from "./seed";
 
@@ -19,6 +20,17 @@ let db: Connection;
 let worker: ReturnType<typeof Bun.serve>;
 let api: ReturnType<typeof Bun.serve>;
 let clock = Date.now() - 30 * DAY;
+
+/** What the App's own listing shows: each installation's account and repositories. */
+const installations = new Map<number, { account: string; repositories: Map<number, ObjectValue> }>([
+	[1, { account: "kq", repositories: new Map() }],
+	[2, { account: "outside", repositories: new Map() }],
+]);
+const listing: Listing = {
+	installations: async () =>
+		[...installations].map(([id, { account }]) => ({ id, account: { login: account }, suspended_at: null })),
+	repositories: async (id) => [...installations.get(id)!.repositories.values()],
+};
 
 beforeAll(async () => {
 	server = await startClickHouse();
@@ -38,14 +50,13 @@ beforeAll(async () => {
 				db,
 				tokens: ingestTokens(`host:42@laptop=${createHash("sha256").update("host").digest("hex")}`),
 				oidc: null,
-				now: Date.now,
+				now: () => clock,
 			},
 			webhook: {
 				db,
 				secret: "secret",
 				worker: worker.url.href,
-				owners: ["kq"],
-				now: () => clock,
+				seed: tracker(db, listing, ["kq"], () => clock).seed,
 				onRef: async () => {},
 			},
 		}),
@@ -81,15 +92,33 @@ const ID = {
 	reuser: 105,
 	outside: 106,
 	outsideFix: 107,
+	young: 108,
 };
 
-const installed = (account: string, repositories: [number, string][], action = "added") =>
-	deliver("installation_repositories", {
+/** Change what the App lists, then deliver the membership event that says so, a second after the last change. */
+async function installed(
+	account: string,
+	repositories: [number, string, number?][],
+	action: "added" | "removed" = "added",
+) {
+	clock += 1000;
+	const id = account === "kq" ? 1 : 2;
+	for (const [repository, full_name, created] of repositories)
+		if (action === "added")
+			installations.get(id)!.repositories.set(repository, {
+				id: repository,
+				full_name,
+				created_at: created === undefined ? null : iso(created),
+			});
+		else installations.get(id)!.repositories.delete(repository);
+	const listed = repositories.map(([repository, full_name]) => ({ id: repository, full_name }));
+	await deliver("installation_repositories", {
 		action,
-		installation: { id: account === "kq" ? 1 : 2, account: { login: account } },
-		repositories_added: action === "added" ? repositories.map(([id, full_name]) => ({ id, full_name })) : [],
-		repositories_removed: action === "removed" ? repositories.map(([id, full_name]) => ({ id, full_name })) : [],
+		installation: { id, account: { login: account } },
+		repositories_added: action === "added" ? listed : [],
+		repositories_removed: action === "removed" ? listed : [],
 	});
+}
 
 /** A merged fix's delivery, opened and merged at the instants given. */
 const merged = (repository: [number, string], number: number, body: string, opened: number, merged: number) => ({
@@ -288,6 +317,7 @@ test("one signed fix charges distinct culprits across repositories, and a rename
 
 	// kq/a becomes kq/renamed, and a different repository takes kq/a, with its own PR 5 and spend.
 	clock = now - 3 * DAY;
+	installations.get(1)!.repositories.set(ID.a, { id: ID.a, full_name: "kq/renamed", created_at: null });
 	await deliver("repository", {
 		action: "renamed",
 		repository: {
@@ -357,6 +387,52 @@ test("one signed fix charges distinct culprits across repositories, and a rename
 	expect(await bugs()).toEqual(expected("kq/renamed"));
 });
 
+test("a PR's row from before its ID was known, or under its old name, reads as one PR", async () => {
+	await insert(db, "pulls", [
+		// Written before the writer knew kq/b's ID, then merged by a writer that did.
+		pull({ repository: "kq/b", number: 40, quest: "quest/legacy.md", updated_at: iso(now - 2 * DAY) }),
+		pull({
+			repository: "kq/b",
+			repository_id: ID.b,
+			number: 40,
+			quest: "quest/legacy.md",
+			state: "merged",
+			merged_at: iso(now - DAY),
+			updated_at: iso(now - DAY),
+		}),
+		// Opened under kq/a before its rename, merged under kq/renamed after it.
+		pull({
+			repository: "kq/a",
+			repository_id: ID.a,
+			number: 41,
+			quest: "quest/moved.md",
+			updated_at: iso(now - 4 * DAY),
+		}),
+		pull({
+			repository: "kq/renamed",
+			repository_id: ID.a,
+			number: 41,
+			quest: "quest/moved.md",
+			state: "merged",
+			merged_at: iso(now - DAY),
+			updated_at: iso(now - DAY),
+		}),
+	]);
+	expect(await rows(db, "SELECT number FROM v_open_prs WHERE number IN (40, 41)")).toEqual([]);
+	expect(await rows(db, "SELECT quest FROM v_claims WHERE quest IN ('quest/legacy.md', 'quest/moved.md')")).toEqual(
+		[],
+	);
+	expect(
+		await rows(
+			db,
+			"SELECT repository, repository_id, number FROM v_landed WHERE number IN (40, 41) ORDER BY number",
+		),
+	).toEqual([
+		{ repository: "kq/b", repository_id: ID.b, number: 40 },
+		{ repository: "kq/renamed", repository_id: ID.a, number: 41 },
+	]);
+});
+
 test("a reference waits for its repository's evidence, then is admitted once; an outside replacement alone is dropped", async () => {
 	clock = now - DAY;
 	await installed("outside", [[ID.outside, "outside/x"]]);
@@ -367,6 +443,7 @@ test("a reference waits for its repository's evidence, then is admitted once; an
 			21,
 			[
 				"- kq/late#7 - wrong (found by check)",
+				"- kq/young#4 - wrong (found by check)",
 				"- kq/b#6 - wrong (found by person; replaces https://github.com/outside/x/pull/3)",
 			].join("\n"),
 			now - 2 * DAY,
@@ -386,6 +463,7 @@ test("a reference waits for its repository's evidence, then is admitted once; an
 	expect(await references()).toEqual([
 		{ repository: "kq/b", repository_id: ID.b, state: "admitted" },
 		{ repository: "kq/late", repository_id: 0, state: "pending" },
+		{ repository: "kq/young", repository_id: 0, state: "pending" },
 	]);
 	expect(await listed()).toEqual([
 		{
@@ -400,6 +478,13 @@ test("a reference waits for its repository's evidence, then is admitted once; an
 	clock = now;
 	await installed("kq", [[ID.late, "kq/late"]]);
 	await installed("kq", [[ID.late, "kq/late"]]);
+	// A repository created after the fix merged can't be the one its reference meant.
+	await installed("kq", [[ID.young, "kq/young", now - DAY / 2]]);
+	expect(await references()).toEqual([
+		{ repository: "kq/b", repository_id: ID.b, state: "admitted" },
+		{ repository: "kq/late", repository_id: ID.late, state: "admitted" },
+		{ repository: "kq/young", repository_id: 0, state: "pending" },
+	]);
 	expect(await listed()).toEqual([
 		{
 			repository: "kq/b",
@@ -566,7 +651,7 @@ test("the App's seed admits its internal repositories and withdraws what it no l
 			[ID.reuser, "kq/a"],
 		]),
 		["kq"],
-		now,
+		now + DAY,
 	);
 	expect((await admitted()).map((r) => r.repository_id)).toEqual([ID.a, ID.b, ID.fix, ID.reuser]);
 	expect(await rows(db, `SELECT name FROM v_repositories WHERE repository_id = ${ID.a}`)).toEqual([

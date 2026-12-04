@@ -3,7 +3,7 @@ import { branchQuest, causedBy, handBackWaits, recordedSize } from "@kixel-ai/qu
 import { object, string, type ObjectValue } from "@kixel-ai/quest-core/github/client";
 import { type Connection, insert } from "./clickhouse";
 import { boundedBytes, text } from "./http";
-import { identity, membershipEvent, observation } from "./repositories";
+import { identity, observation, repositoryEvent } from "./repositories";
 
 /** GitHub’s maximum delivery size in bytes. */
 export const WEBHOOK_LIMIT = 25 * 1024 * 1024;
@@ -14,9 +14,8 @@ export interface Webhook {
 	worker: string;
 	db: Connection;
 	onRef: (event: string, payload: ObjectValue, delivery: string) => Promise<void>;
-	/** The lowercase owners whose repositories the App admits to breakages. */
-	owners: string[];
-	now(): number;
+	/** Seed the App's repositories from its own listing, as a membership delivery says they changed. */
+	seed(): Promise<void>;
 }
 
 /** The PR row used by both the initial seed and payload-only updates, in the repository with ID `repositoryId`. */
@@ -158,9 +157,7 @@ async function apply(headers: Headers, bytes: Buffer, config: Webhook): Promise<
 		const payload = object(JSON.parse(bytes.toString("utf8")));
 		if (event === "push" || event === "delete") await config.onRef(event, payload, delivery);
 		else await pullEvent(config.db, payload, event, delivery);
-	} else if (["repository", "installation", "installation_repositories"].includes(event)) {
-		const payload = object(JSON.parse(bytes.toString("utf8")));
-		await membershipEvent(config.db, event, payload, config.owners, config.now());
-	}
+	} else if (event === "repository") await repositoryEvent(config.db, object(JSON.parse(bytes.toString("utf8"))));
+	else if (event === "installation" || event === "installation_repositories") await config.seed();
 	return null;
 }

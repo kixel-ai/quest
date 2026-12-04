@@ -126,9 +126,13 @@ function session(r: SessionRecord, host: string): Record<string, unknown> {
 /**
  * A breakage as one sender's report: a host's GitHub user ID, or 0 for a merged fix's own `## Caused by` line. The
  * repository ID, when the sender's evidence carried it, covers its fix and replaced fix too, which are in the same
- * repository; 0 leaves v_breakage_references to resolve the name.
+ * repository; 0 leaves v_breakage_references to resolve the name as of `namedAt`, by default when it was observed.
  */
-export function breakage(b: BreakageRecord, sender: number, repositoryId = 0): Record<string, unknown> {
+export function breakage(
+	b: BreakageRecord,
+	sender: number,
+	{ repositoryId = 0, namedAt }: { repositoryId?: number; namedAt?: string } = {},
+): Record<string, unknown> {
 	const merged = b.culprit?.merged ?? null;
 	return {
 		repository: b.repository,
@@ -152,18 +156,22 @@ export function breakage(b: BreakageRecord, sender: number, repositoryId = 0): R
 		replaces_repository_id: b.replaces == null ? 0 : repositoryId,
 		replaces: b.replaces == null ? null : u32(b.replaces, "the fix it replaces"),
 		at: instant(b.at, "a breakage's time"),
+		...(namedAt !== undefined && { named_at: namedAt }),
 	};
 }
 
-/** A record upload's sessions and breakage reports. */
-export function records(upload: RecordUpload, sender: Sender): Rows {
+/**
+ * A record upload's sessions and breakage reports, received at `now`. The sender read each report's repository name
+ * as it posted, whenever it observed the breakage, so the name resolves as of receipt.
+ */
+export function records(upload: RecordUpload, sender: Sender, now: number): Rows {
 	const reports = upload.breakages.map((b) => {
 		// Sender 0 is a merged fix's own `## Caused by` line, which no post may stand in for.
 		if (!sender.githubId) throw new Error("a posted breakage report needs its sender's GitHub user ID");
 		// Only a signed merge attributes a fix, so a post may report an incident and its culprit but not what fixed it.
 		if (b.fix !== null || b.replaces != null)
 			throw new Error("a posted breakage report cannot name a fix; the merged fix's own ## Caused by line does");
-		return breakage(b, sender.githubId);
+		return breakage(b, sender.githubId, { namedAt: new Date(now).toISOString() });
 	});
 	return { sessions: upload.records.map((r) => session(r, sender.host)), breakage_reports: reports };
 }

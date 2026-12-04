@@ -22,7 +22,7 @@ import { INGEST, QUERY_PATH } from "@kixel-ai/quest-core/core";
 import { github } from "./github";
 import { recovery } from "./redelivery";
 import { refEvents } from "./refs";
-import { tracking } from "./repositories";
+import { tracker } from "./repositories";
 import { snapshot } from "./sync-tree";
 import { WEBHOOK_LIMIT, handleWebhook, type Webhook } from "./webhook";
 import { ingestTokens, tokenDigests } from "./auth";
@@ -108,18 +108,19 @@ if (import.meta.main) {
 			: null;
 	const internal = gh ? owners(required("QUEST_INTERNAL_OWNERS")) : [];
 	if (gh && internal.length === 0) throw new Error("QUEST_INTERNAL_OWNERS names no owner");
-	const webhook: Webhook | undefined = gh
-		? {
-				secret: required("GITHUB_WEBHOOK_SECRET"),
-				worker: required("GITHUB_WEBHOOK_FORWARD_URL"),
-				db,
-				owners: internal,
-				now: Date.now,
-				onRef: refEvents(db, gh.tip, async (repository, sha, at, id) =>
-					snapshot(db, repository, sha, at, await gh.token(id)),
-				),
-			}
-		: undefined;
+	const repositories = gh ? tracker(db, gh.listing, internal, Date.now) : null;
+	const webhook: Webhook | undefined =
+		gh && repositories
+			? {
+					secret: required("GITHUB_WEBHOOK_SECRET"),
+					worker: required("GITHUB_WEBHOOK_FORWARD_URL"),
+					db,
+					seed: repositories.seed,
+					onRef: refEvents(db, gh.tip, async (repository, sha, at, id) =>
+						snapshot(db, repository, sha, at, await gh.token(id)),
+					),
+				}
+			: undefined;
 	const { applied } = await migrate(admin, readonlyPassword);
 	console.log(applied.length === 0 ? "schema is current" : `applied migrations ${applied.join(", ")}`);
 	const server = Bun.serve({
@@ -146,9 +147,9 @@ if (import.meta.main) {
 			},
 		}),
 	});
-	if (gh) {
+	if (gh && repositories) {
 		recovery(gh.app);
-		tracking(db, gh.listing, internal);
+		repositories.start();
 	}
 	console.log(`listening on ${server.url}`);
 }

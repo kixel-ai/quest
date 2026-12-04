@@ -56,7 +56,7 @@ type Poster = { kind: "token"; sender: Sender } | { kind: "oidc"; claims: Claims
 const ENDPOINTS: {
 	[K in IngestKind]: (body: unknown, poster: K extends "ci" ? Poster : Sender, now: number) => rows.Rows | string;
 } = {
-	records: (body, sender) => rows.records(parseUpload(body), sender),
+	records: (body, sender, now) => rows.records(parseUpload(body), sender, now),
 	reviews: (body, sender) => rows.reviews(parseReviews(body), sender),
 	decisions: (body) => rows.decisions(parseDecisions(body)),
 	quota: (body, sender, now) => rows.quota(parseQuota(body, now), sender),

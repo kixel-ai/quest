@@ -21,7 +21,7 @@
 // - CLICKHOUSE_URL, CLICKHOUSE_USER, CLICKHOUSE_PASSWORD: ClickHouse as a user that may insert, its schema migrated
 // `--dry-run` parses and maps everything without ClickHouse. Either way it prints the rows by table and what it skipped,
 // and a real run then prints the database's totals. Check parity on a throwaway database holding the import alone,
-// since production's totals count live rows too.
+// since production's totals count live rows too, once the server's seed of the App's repositories admitted them there.
 
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
@@ -206,24 +206,18 @@ const stamped = (at: number, mapped: rows.Rows): rows.Rows =>
 
 /**
  * Repository names by GitHub ID, as entries' contexts name them: each one's latest, since a repository may move, and
- * the first and last time the log saw each ID under each name, which becomes its repository identity evidence.
+ * every sighting of an ID under a name, which becomes its repository identity evidence.
  */
 interface Names {
 	latest: Map<number, { name: string; at: number }>;
-	seen: Map<string, { id: number; name: string; first: number; last: number }>;
+	seen: { id: number; name: string; at: number }[];
 }
 
 const learn = (names: Names, id: number, name: string, at: number) => {
 	name = name.toLowerCase();
 	const had = names.latest.get(id);
 	if (had === undefined || had.at <= at) names.latest.set(id, { name, at });
-	const key = JSON.stringify([id, name]);
-	const seen = names.seen.get(key);
-	if (seen === undefined) names.seen.set(key, { id, name, first: at, last: at });
-	else {
-		seen.first = Math.min(seen.first, at);
-		seen.last = Math.max(seen.last, at);
-	}
+	names.seen.push({ id, name, at });
 };
 
 /**
@@ -239,11 +233,26 @@ const named = (names: Names, id: number): string => {
 	return had.name;
 };
 
-/** The repository_names rows of what the log saw: each ID under each name when first and last seen. */
-const evidence = (names: Names): Record<string, unknown>[] =>
-	[...names.seen.values()].flatMap(({ id, name, first, last }) =>
-		[...new Set([first, last])].map((at) => ({ repository_id: id, name, at: iso(at), source: "import" })),
-	);
+/**
+ * The repository_names rows of what the log saw: under each name, the first and last sighting of each consecutive run
+ * of one ID, so a name another ID took between keeps both handovers.
+ */
+function evidence(names: Names): Record<string, unknown>[] {
+	const byName = new Map<string, { id: number; at: number }[]>();
+	for (const { id, name, at } of names.seen) byName.set(name, [...(byName.get(name) ?? []), { id, at }]);
+	const out: Record<string, unknown>[] = [];
+	for (const [name, sightings] of byName) {
+		sightings.sort((a, b) => a.at - b.at || a.id - b.id);
+		sightings.forEach((sighting, i) => {
+			const before = sightings[i - 1];
+			const after = sightings[i + 1];
+			// A run's ends, as v_repository_aliases reads runs.
+			if (before?.id !== sighting.id || after?.id !== sighting.id)
+				out.push({ repository_id: sighting.id, name, at: iso(sighting.at), source: "import" });
+		});
+	}
+	return out;
+}
 
 /** A record from before records carried their routing, which it now names as null. */
 const upgradeRecord = (record: Record<string, unknown>) =>
@@ -286,7 +295,8 @@ class Reports {
 	rows(version: number): Record<string, unknown>[] {
 		const kept = new Map<string, Record<string, unknown>>();
 		for (const next of this.#queued) {
-			const row = rows.breakage(...next());
+			const [record, sender, repositoryId] = next();
+			const row = rows.breakage(record, sender, { repositoryId });
 			const at = Date.parse(row.at as string);
 			const key = JSON.stringify([
 				row.repository,
@@ -346,7 +356,7 @@ function postRows(entry: Entry, names: Names, skipped: Record<string, number>, r
 					const [record, id] = current(b);
 					return [record, context.sender ?? INDEX_SENDER, id];
 				});
-			return rows.records({ records: upload.records, breakages: [] }, sender);
+			return rows.records({ records: upload.records, breakages: [] }, sender, entry.at);
 		}
 		case "reviews":
 			return rows.reviews(parseReviews(body()), sender);
@@ -371,7 +381,7 @@ function postRows(entry: Entry, names: Names, skipped: Record<string, number>, r
 					learn(names, r.repository_id as number, record.repository, entry.at);
 					return record;
 				});
-				return rows.records({ records, breakages: [] }, sender);
+				return rows.records({ records, breakages: [] }, sender, entry.at);
 			}
 			if (table === "breakages") {
 				for (const r of list)
@@ -984,7 +994,7 @@ async function writeRepository(sink: Sink, report: Report, state: Replayed, repo
 /** Import every log under `log/` from `source` into `sink`. */
 export async function backfill(source: Source, sink: Sink, now = Date.now()): Promise<Report> {
 	const report: Report = { rows: {}, skipped: {}, removed: {} };
-	const names: Names = { latest: new Map(), seen: new Map() };
+	const names: Names = { latest: new Map(), seen: [] };
 	const reports = new Reports();
 	const post = async (key: string, entry: Entry, version: number) => {
 		try {
@@ -1078,14 +1088,27 @@ export interface Totals {
 	decisions: number;
 }
 
-/** Read the totals from ClickHouse, each table deduplicated. */
+/**
+ * Read the totals from ClickHouse, each table deduplicated. Breakages count only repositories the App admits, so a
+ * database holding reports but no admissions, as a throwaway one does until the server's seed of the App's
+ * repositories ran against it, is refused rather than reported as having none.
+ */
 export async function totals(db: Connection): Promise<Totals> {
+	const [held] = await query<{ reports: string | number; admitted: string | number }>(
+		db,
+		`SELECT (SELECT count() FROM breakage_reports) AS reports,
+			(SELECT count() FROM app_repositories FINAL WHERE admitted) AS admitted`,
+	);
+	if (Number(held!.reports) > 0 && Number(held!.admitted) === 0)
+		throw new Error(
+			"breakages count only repositories the App admits, and none is: start the server against this database with the App configured, whose seed admits them, then read the totals again",
+		);
 	const [row] = await query<Record<keyof Totals, string | number>>(
 		db,
 		`SELECT
 			(SELECT count() FROM sessions FINAL) AS sessions,
 			(SELECT round(sum(cost), 2) FROM sessions FINAL) AS cost,
-			(SELECT count() FROM pulls FINAL WHERE state = 'merged') AS merged,
+			(SELECT count() FROM v_pulls WHERE state = 'merged') AS merged,
 			(SELECT count() FROM v_breakages) AS breakages,
 			(SELECT count() FROM review_runs FINAL) AS reviewRuns,
 			(SELECT uniqExact(repository, branch, benchmark, measure, unit) FROM benchmarks FINAL) AS benchmarkSeries,
