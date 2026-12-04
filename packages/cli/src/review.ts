@@ -965,8 +965,8 @@ interface Session {
 	session: string;
 	/** The instant, epoch ms, before its first turn, so the record sender reads all of it. */
 	started: number;
-	/** Each round's head, the merge base its change started from, and its findings. */
-	rounds: { head: string; mergeBase: string; findings: Finding[] }[];
+	/** Each round's head, merge base, whether `--harness` ran it alone, and findings. */
+	rounds: { head: string; mergeBase: string; alone?: true; findings: Finding[] }[];
 	/** The session's last round, which a round on the same head with nothing to settle repeats. */
 	last: Round;
 	/**
@@ -4036,6 +4036,7 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 	const shared = {
 		root,
 		branch,
+		alone: !auto,
 		base: { ref: baseRef, sha: baseSha },
 		sized,
 		change,
@@ -4111,14 +4112,16 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 				SIZES.indexOf(round.size) > SIZES.indexOf(max.size) ? { size: round.size, from: round.sizeFrom } : max,
 			sized,
 		);
-		const needed = levelAt(acceptSized.size, risk.tier);
-		const missing = EXTRA_SEATS.slice(0, REVIEWS[needed].seats - 1).find(
-			(seat) => !last.some((round) => round.seat === seat),
-		);
-		if (missing !== undefined)
-			throw new ReviewInputError(
-				`a head at level ${needed} needs its ${missing} reviewer's round before its findings are accepted; review it again`,
+		if (!accepting.every((session) => session.rounds.at(-1)!.alone === true)) {
+			const needed = levelAt(acceptSized.size, risk.tier);
+			const missing = EXTRA_SEATS.slice(0, REVIEWS[needed].seats - 1).find(
+				(seat) => !last.some((round) => round.seat === seat),
 			);
+			if (missing !== undefined)
+				throw new ReviewInputError(
+					`a head at level ${needed} needs its ${missing} reviewer's round before its findings are accepted; review it again`,
+				);
+		}
 		if (last.every((round) => round.findings.length === 0))
 			throw new ReviewInputError(`no finding is open on ${head}, so there is nothing to accept`);
 		const accepted = last.flatMap((round) =>
@@ -4559,6 +4562,7 @@ export function tallied(tallies: Tally[], rounds: { round: Round; settles?: Seat
 interface Shared {
 	root: string;
 	branch: string;
+	alone: boolean;
 	base: Round["base"];
 	sized: { size: Size; from: string };
 	change: Change;
@@ -4738,9 +4742,9 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 		finding.carries === undefined || stored === undefined ? null : copyOf(stored, finding.carries - first),
 	);
 
-	const rounds = [
+	const rounds: Session["rounds"] = [
 		...(same ? stored!.rounds : []),
-		{ head: change.head, mergeBase: change.mergeBase, findings: found },
+		{ head: change.head, mergeBase: change.mergeBase, ...(shared.alone && { alone: true }), findings: found },
 	];
 	const round: Round = {
 		reviewer: harness,
