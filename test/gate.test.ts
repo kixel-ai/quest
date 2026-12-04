@@ -851,7 +851,8 @@ test("concurrent processes never admit past the headroom, and admit every caller
 	const gate = fileURLToPath(new URL("../packages/cli/src/gate.ts", import.meta.url));
 	// Each caller waits for the others, then races for one of 4 CPUs' headroom. Their shared clock
 	// runs 20 times faster from the start, so spacing the other 8 takes seconds rather than a minute.
-	// The last version a caller publishes ends with its own admission, which it reports.
+	// The last version a caller publishes ends with its own admission row. Each caller reports that
+	// row, the ID `admit` returned, and its PID, so a duplicate names which callers shared an ID.
 	const script = `
 		const { existsSync, readFileSync } = await import("node:fs");
 		const { admit, fileHost } = await import(${JSON.stringify(gate)});
@@ -867,8 +868,8 @@ test("concurrent processes never admit past the headroom, and admit every caller
 			publish: (base, admissions) => file.publish(base, admissions) && Boolean((admission = admissions.at(-1))),
 			sleep: (ms, signal) => file.sleep(ms / 20, signal),
 		};
-		await admit({ load: 4, memory: 1 }, host, new AbortController().signal);
-		console.log(JSON.stringify(admission));
+		const { id } = await admit({ load: 4, memory: 1 }, host, new AbortController().signal);
+		console.log(JSON.stringify({ pid: process.pid, id, admission }));
 	`;
 	const callers = Array.from({ length: 12 }, () => {
 		const child = spawn(process.execPath, ["-e", script], { stdio: ["ignore", "pipe", "inherit"] });
@@ -880,17 +881,24 @@ test("concurrent processes never admit past the headroom, and admit every caller
 				if (stdout.includes("ready\n")) resolve();
 			}),
 		);
-		return { ready, exited: once(child, "exit").then(([code]) => ({ code, stdout })) };
+		// `close` waits for stdout to drain, which `exit` does not.
+		return { ready, exited: once(child, "close").then(([code]) => ({ code, stdout })) };
 	});
 	await Promise.all(callers.map(({ ready }) => ready));
 	writeFileSync(`${go}.tmp`, String(Date.now()));
 	renameSync(`${go}.tmp`, go);
 	const results = await Promise.all(callers.map(({ exited }) => exited));
 	expect(results.map(({ code }) => code)).toEqual(Array(12).fill(0));
-	const admissions: { id: string; at: number }[] = results
-		.map(({ stdout }) => JSON.parse(stdout.split("\n")[1]))
-		.sort((a, b) => a.at - b.at);
-	expect(new Set(admissions.map(({ id }) => id)).size).toBe(12);
+	const reports: { pid: number; id: string; admission: { id: string; at: number } }[] = results.map(({ stdout }) =>
+		JSON.parse(stdout.split("\n")[1]),
+	);
+	const evidence = reports.map(({ pid, id, admission }) => `pid ${pid}: admit ${id}, row ${admission.id}`).join("\n");
+	expect(new Set(reports.map(({ id }) => id)).size, `duplicate admission IDs:\n${evidence}`).toBe(12);
+	expect(
+		reports.map(({ admission }) => admission.id),
+		`admission rows differ from admit's IDs:\n${evidence}`,
+	).toEqual(reports.map(({ id }) => id));
+	const admissions = reports.map(({ admission }) => admission).sort((a, b) => a.at - b.at);
 	// However slowly the callers arrive, one that finds 4 admissions from the last minute
 	// comes SETTLE_MS after the previous one.
 	admissions.forEach(({ at }, i) => {
