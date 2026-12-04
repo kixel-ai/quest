@@ -38,7 +38,7 @@ import {
 	LEDGER_VERSION,
 	linuxMemory,
 	measure,
-	memoryPeaks,
+	memoryCgroups,
 	type Owner,
 	owner,
 	processStart,
@@ -461,17 +461,23 @@ test("a gate records its admission again once another gate drops it, even while 
 /** The cgroup of a gated build's scope. */
 const buildGroup = "/sys/fs/cgroup/background.slice/quest-gate-build.scope";
 
-/** A gated build admitted at `at`, whose gate recorded its scope's cgroup. */
-const measuredBuild = (at: number) => ({ id: "build", at, ...me, group: buildGroup });
+/** A gated build admitted at `at`, whose gate recorded its scope's cgroup and, if given, the most it held. */
+const measuredBuild = (at: number, memory?: number) => ({
+	id: "build",
+	at,
+	...me,
+	group: buildGroup,
+	...(memory !== undefined && { memory }),
+});
 
 test("a running command's peak beyond what it holds now queues a check that available memory would admit", async () => {
 	const events: string[] = [];
 	// The build peaked at 10 GiB and lulls at 2, so 9 GiB are available but only 1 is free of it.
 	const state = { now: 0, load: 0, memory: 9 * GiB };
 	const host = testHost(tempDir(), state, events);
-	expect(host.publish(host.ledger(), [measuredBuild(-10 * RECENT_MS)])).toBe(true);
-	let build: { current: number; peak: number } | undefined = { current: 2 * GiB, peak: 10 * GiB };
-	host.footprint = (group) => (group === buildGroup ? build : undefined);
+	expect(host.publish(host.ledger(), [measuredBuild(-10 * RECENT_MS, 10 * GiB)])).toBe(true);
+	let build: number | undefined = 2 * GiB;
+	host.held = (group) => (group === buildGroup ? build : undefined);
 	const sleep = host.sleep;
 	host.sleep = async (ms, signal) => {
 		await sleep(ms, signal);
@@ -487,75 +493,89 @@ test("a measured command reserves only what its peak adds beyond what available 
 	const state = { now: 0, load: 0, memory: 5 * GiB };
 	const directory = tempDir();
 	const host = testHost(directory, state);
-	let footprint = { current: 10 * GiB, peak: 10 * GiB };
-	host.footprint = () => footprint;
+	let held = 10 * GiB;
+	host.held = () => held;
 	// At its peak, a build admitted long ago adds nothing to what available memory shows.
+	host.publish(host.ledger(), [measuredBuild(-10 * RECENT_MS, 10 * GiB)]);
+	expect(memoryRoom(limits, host, 0)).toBe(true);
+	held = 8 * GiB;
+	expect(memoryRoom(limits, host, 0)).toBe(false);
+	// One whose gate has not sampled a peak yet counts at what it holds now.
 	host.publish(host.ledger(), [measuredBuild(-10 * RECENT_MS)]);
 	expect(memoryRoom(limits, host, 0)).toBe(true);
-	footprint = { current: 8 * GiB, peak: 10 * GiB };
-	expect(memoryRoom(limits, host, 0)).toBe(false);
 	// A recent one, not yet reflected, reserves one command's memory, less what it holds beyond that.
-	footprint = { current: 3 * GiB, peak: 3 * GiB };
-	host.publish(host.ledger(), [measuredBuild(0)]);
+	held = 3 * GiB;
+	host.publish(host.ledger(), [measuredBuild(0, 3 * GiB)]);
 	expect(memoryRoom(limits, host, 0)).toBe(true);
-	// One its gate has not measured yet reserves a whole command's memory, as a kernel without peaks leaves it.
+	// One its gate has not measured yet reserves a whole command's memory, as a kernel without cgroup memory leaves it.
 	host.publish(host.ledger(), [{ id: "build", at: 0, ...me }]);
 	expect(memoryRoom(limits, host, 0)).toBe(false);
 	// So does one whose scope is gone.
-	host.publish(host.ledger(), [measuredBuild(0)]);
-	host.footprint = () => undefined;
+	host.publish(host.ledger(), [measuredBuild(0, 3 * GiB)]);
+	host.held = () => undefined;
 	expect(memoryRoom(limits, host, 0)).toBe(false);
+	// A peak that is not a byte count reads as a version cut short.
+	writeFileSync(join(directory, "99"), JSON.stringify([{ ...measuredBuild(0), memory: -1 }]));
+	expect(host.ledger()).toEqual({ version: 99, admissions: [] });
 	// A cgroup other than a gate scope's reads as a version cut short.
 	const outside = `${buildGroup}/../../../../etc/quest-gate-x.scope`;
 	writeFileSync(join(directory, "100"), JSON.stringify([{ id: "build", at: 0, ...me, group: outside }]));
 	expect(host.ledger()).toEqual({ version: 100, admissions: [] });
 });
 
-test("a gate publishes its scope's cgroup once the kernel reports the scope's memory", async () => {
+test("a gate publishes its scope's cgroup once the kernel reports the scope's memory, and the most it held", async () => {
 	const state = { now: 0, load: 0, memory: Infinity };
 	const host = testHost(tempDir(), state);
 	host.publish(host.ledger(), [{ id: "build", at: 0, ...me }]);
 	host.usage = () => 0;
-	// Before the scope exists, then for good.
-	const groups = [undefined, buildGroup, buildGroup, buildGroup];
-	let group: string | undefined;
-	host.memoryGroup = () => group;
+	// Before the scope exists, then for good, holding 2 GiB, then 5, then lulling at 3.
+	const samples = [
+		{ group: undefined, held: undefined },
+		{ group: buildGroup, held: 2 * GiB },
+		{ group: buildGroup, held: 5 * GiB },
+		{ group: buildGroup, held: 3 * GiB },
+	];
+	let sample: { group?: string; held?: number } = {};
+	host.memoryGroup = () => sample.group;
+	host.held = (group) => (group === sample.group ? sample.held : undefined);
 	const published: string[] = [];
 	const publish = host.publish;
 	host.publish = (base, admissions) => {
-		published.push(`${admissions[0].group} at ${state.now}`);
+		published.push(`${admissions[0].group} ${(admissions[0].memory ?? 0) / GiB} GiB at ${state.now}`);
 		return publish(base, admissions);
 	};
 	const stop = new AbortController();
 	host.sleep = async () => {
-		if (groups.length === 0) {
+		const next = samples.shift();
+		if (next === undefined) {
 			stop.abort();
 			throw stop.signal.reason;
 		}
 		state.now += SETTLE_MS;
-		group = groups.shift();
+		sample = next;
 	};
 	await measure(host, { id: "build", unit: "quest-gate-build.scope" }, stop.signal);
-	expect(published).toEqual([`${buildGroup} at ${2 * SETTLE_MS}`]);
-	expect(host.ledger().admissions).toEqual([{ ...measuredBuild(0), cores: 0 }]);
+	expect(published).toEqual([`${buildGroup} 2 GiB at ${2 * SETTLE_MS}`, `${buildGroup} 5 GiB at ${3 * SETTLE_MS}`]);
+	expect(host.ledger().admissions).toEqual([{ ...measuredBuild(0, 5 * GiB), cores: 0 }]);
 });
 
-test("a scope's memory and the kernel's peak are read from cgroup files", () => {
+test("a scope's memory is read from cgroup files, less inactive file cache", () => {
 	const proc = tempDir();
 	const cgroups = tempDir();
 	mkdirSync(join(proc, "self"));
 	writeFileSync(join(proc, "self/cgroup"), "0::/user.slice/gate.scope\n");
 	const scope = join(cgroups, "user.slice/gate.scope");
 	mkdirSync(scope, { recursive: true });
-	expect(memoryPeaks(proc, cgroups)).toBe(false);
-	writeFileSync(join(scope, "memory.peak"), `${10 * GiB}\n`);
-	expect(memoryPeaks(proc, cgroups)).toBe(process.platform === "linux");
-	// Inactive file cache, which available memory counts as free, is not held.
+	expect(memoryCgroups(proc, cgroups)).toBe(false);
+	// Inactive file cache, which available memory counts as free, is not held. The kernel's peak, file cache
+	// included, is not read.
 	writeFileSync(join(scope, "memory.current"), `${10 * GiB}\n`);
+	writeFileSync(join(scope, "memory.peak"), `${30 * GiB}\n`);
 	writeFileSync(join(scope, "memory.stat"), `anon ${2 * GiB}\ninactive_file ${8 * GiB}\n`);
+	expect(memoryCgroups(proc, cgroups)).toBe(process.platform === "linux");
 	const host = fileHost(tempDir());
-	expect(host.footprint(scope)).toEqual({ current: 2 * GiB, peak: 10 * GiB });
-	expect(host.footprint(join(cgroups, "gone.scope"))).toBeUndefined();
+	expect(host.held(scope)).toBe(2 * GiB);
+	expect(host.held(join(cgroups, "gone.scope"))).toBeUndefined();
 });
 
 test("a priority caller waits for memory, never for load, even while a gated command runs", async () => {
@@ -1474,16 +1494,15 @@ describe.if(process.platform === "linux")("a systemd scope", () => {
 		const result = owned(spin, process.env, cancellation().cancel);
 		let seen = 0;
 		await until(() => (seen = host.usage(unit) ?? 0) > 0);
-		// The shell holds memory, which its scope's peak covers.
+		// The shell holds memory, which its scope's cgroup reports.
 		const group = host.memoryGroup(unit);
-		expect(group === undefined).toBe(!memoryPeaks());
-		const held = group === undefined ? undefined : host.footprint(group);
-		if (group !== undefined) expect(held?.peak).toBeGreaterThanOrEqual(held?.current ?? Infinity);
+		expect(group === undefined).toBe(!memoryCgroups());
+		if (group !== undefined) expect(host.held(group)).toBeGreaterThan(0);
 		writeFileSync(done, "");
 		expect(await result).toBe(0);
 		expect(owned.cpu()).toBeGreaterThanOrEqual(Math.floor(seen / 1000));
 		await until(() => host.usage(unit) === undefined);
-		if (group !== undefined) expect(host.footprint(group)).toBeUndefined();
+		if (group !== undefined) expect(host.held(group)).toBeUndefined();
 	});
 
 	test("keeps a successful command's exit status when its CPU cannot be read", async () => {

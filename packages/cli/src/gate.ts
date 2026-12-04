@@ -51,8 +51,9 @@ import { cgroupMetrics, cgroupUsage, measuredRun, questScope, scopeGroup, startT
  * (see `processStart`), so a reused process ID holds nothing. `queued` marks a caller still
  * waiting for its turn instead, as of `at`: it holds a place in the queue, the ledger's order of
  * queued entries, and no slot. `cores` is the most CPUs the command kept busy over any
- * SETTLE_MS of the last RECENT_MS, and `group` the cgroup of its systemd scope, from which other
- * gates read its memory, where its gate measures them (see `measure`).
+ * SETTLE_MS of the last RECENT_MS, `group` the cgroup of its systemd scope, from which other
+ * gates read the memory it holds now, and `memory` the most bytes it held at a sample, where its
+ * gate measures them (see `measure`).
  */
 export interface Admission {
 	id: string;
@@ -62,6 +63,7 @@ export interface Admission {
 	start?: string;
 	cores?: number;
 	group?: string;
+	memory?: number;
 }
 
 /** One version of the host's admission ledger and queue. Versions only grow; 0 is the empty ledger. */
@@ -99,18 +101,13 @@ export interface Host {
 	sleep(ms: number, signal: AbortSignal): Promise<void>;
 	/** CPU microseconds the processes in systemd scope `unit` have used, or undefined while it does not exist. */
 	usage(unit: string): number | undefined;
-	/** The cgroup of systemd scope `unit`, or undefined while it does not exist or the kernel keeps no peak memory. */
+	/** The cgroup of systemd scope `unit`, or undefined while it does not exist or the kernel accounts it no memory. */
 	memoryGroup(unit: string): string | undefined;
-	/** The memory cgroup `group` holds, or undefined once it is gone. */
-	footprint(group: string): Footprint | undefined;
-}
-
-/** Bytes of memory a cgroup holds. */
-export interface Footprint {
-	/** Held now, less the inactive file cache that available memory already counts as free. */
-	current: number;
-	/** The most it has held, file cache included. */
-	peak: number;
+	/**
+	 * Bytes cgroup `group` holds now, less the inactive file cache that available memory already counts as free, or
+	 * undefined once it is gone.
+	 */
+	held(group: string): number | undefined;
 }
 
 export interface Limits {
@@ -412,25 +409,25 @@ function readSamples(file: string): CpuSample[] {
 }
 
 /**
- * Whether the kernel keeps a cgroup's peak memory (`memory.peak`, Linux 5.19), as read from this
+ * Whether the kernel accounts memory to cgroups (cgroup v2's `memory.current`), as read from this
  * process's own cgroup, so a gate decides once rather than at each scope's every sample.
  */
-export function memoryPeaks(proc = "/proc", cgroups = "/sys/fs/cgroup"): boolean {
+export function memoryCgroups(proc = "/proc", cgroups = "/sys/fs/cgroup"): boolean {
 	if (process.platform !== "linux") return false;
 	const path = /^0::(\/.*)$/m.exec(readFileSync(join(proc, "self/cgroup"), "utf8"))?.[1];
-	return path !== undefined && existsSync(join(cgroups, path, "memory.peak"));
+	return path !== undefined && existsSync(join(cgroups, path, "memory.current"));
 }
 
-/** What a scope's cgroup holds, or undefined once systemd removed it. */
-function cgroupFootprint(group: string): Footprint | undefined {
+/**
+ * What a scope's cgroup holds, less inactive file cache, or undefined once systemd removed it. Not `memory.peak`,
+ * which counts every file the command read or wrote as held: a build's file cache alone fills its slice.
+ */
+function cgroupHeld(group: string): number | undefined {
 	try {
-		const read = (file: string) => {
-			const bytes = Number(readFileSync(join(group, file), "utf8").trim());
-			if (!Number.isSafeInteger(bytes) || bytes < 0) throw new Error(`cannot read ${join(group, file)}`);
-			return bytes;
-		};
-		const current = Math.max(0, read("memory.current") - cgroupStat(group, "inactive_file"));
-		return { current, peak: read("memory.peak") };
+		const file = join(group, "memory.current");
+		const bytes = Number(readFileSync(file, "utf8").trim());
+		if (!Number.isSafeInteger(bytes) || bytes < 0) throw new Error(`cannot read ${file}`);
+		return Math.max(0, bytes - cgroupStat(group, "inactive_file"));
 	} catch (error) {
 		if (["ENOENT", "ENODEV"].includes((error as NodeJS.ErrnoException).code ?? "")) return undefined;
 		throw error;
@@ -530,6 +527,7 @@ function parse(text: string): Admission[] {
 				(entry.queued === undefined || entry.queued === true) &&
 				(entry.start === undefined || typeof entry.start === "string") &&
 				(entry.cores === undefined || (Number.isSafeInteger(entry.cores) && entry.cores >= 0)) &&
+				(entry.memory === undefined || (Number.isSafeInteger(entry.memory) && entry.memory >= 0)) &&
 				// Only a gate scope's cgroup, which other gates read memory files from.
 				(entry.group === undefined ||
 					(typeof entry.group === "string" &&
@@ -605,7 +603,7 @@ export function fileHost(directory: string, now = Date.now, uid?: number): Host 
 		if (group !== undefined) groups.set(unit, group);
 		return group;
 	};
-	let peaks: boolean | undefined;
+	let accounted: boolean | undefined;
 	const latest = (): number => {
 		let names: string[];
 		try {
@@ -691,20 +689,20 @@ export function fileHost(directory: string, now = Date.now, uid?: number): Host 
 			return group === undefined ? undefined : (cgroupUsage(group) ?? undefined);
 		},
 		memoryGroup(unit) {
-			peaks ??= memoryPeaks();
-			return peaks ? scoped(unit) : undefined;
+			accounted ??= memoryCgroups();
+			return accounted ? scoped(unit) : undefined;
 		},
-		footprint: cgroupFootprint,
+		held: cgroupHeld,
 	};
 }
 
 /**
  * The memory a caller is admitted against while the `running` admissions hold the host and the
  * `recent` ones are not yet reflected in it. `memory` is the host's available memory less what each
- * running command's peak adds beyond what it holds now, which available memory already reflects.
- * `reserved` is what the recent admissions take from it on top: one command's memory each, or for
- * a measured one, what the larger of that and its peak adds beyond what it holds now, less what
- * `memory` already took.
+ * running command's peak, the most its gate saw it hold, adds beyond what it holds now, which
+ * available memory already reflects. `reserved` is what the recent admissions take from it on top:
+ * one command's memory each, or for a measured one, what the larger of that and its peak adds
+ * beyond what it holds now, less what `memory` already took.
  */
 function standing(limits: Limits, host: Host, running: Admission[], recent: Admission[]) {
 	let grows = 0;
@@ -712,14 +710,14 @@ function standing(limits: Limits, host: Host, running: Admission[], recent: Admi
 	for (const admission of new Set([...running, ...recent])) {
 		const isRecent = recent.includes(admission);
 		// Only a running command still holds its scope; one not measured yet keeps the constant.
-		const footprint =
-			admission.group !== undefined && running.includes(admission) ? host.footprint(admission.group) : undefined;
-		if (footprint === undefined) {
+		const current =
+			admission.group !== undefined && running.includes(admission) ? host.held(admission.group) : undefined;
+		if (current === undefined) {
 			if (isRecent) reserved += limits.memory;
 			continue;
 		}
-		const { current, peak } = footprint;
-		const growth = Math.max(0, peak - current);
+		const peak = Math.max(current, admission.memory ?? 0);
+		const growth = peak - current;
 		grows += growth;
 		if (isRecent) reserved += Math.max(0, Math.max(peak, limits.memory) - current) - growth;
 	}
@@ -956,10 +954,11 @@ export async function admit(
 }
 
 /**
- * Until `signal` aborts, sample the CPU use of the admitted command in systemd scope `unit` every
- * SETTLE_MS, and keep its admission's `cores` at the most CPUs it kept busy over one sample in the
- * last RECENT_MS, rounded, and record the scope's cgroup, from which other callers read its peak
- * memory, so they count it at its busiest rather than at a lull.
+ * Until `signal` aborts, sample the CPU use and memory of the admitted command in systemd scope
+ * `unit` every SETTLE_MS, keep its admission's `cores` at the most CPUs it kept busy over one
+ * sample in the last RECENT_MS, rounded, and `memory` at the most bytes it held at a sample, and
+ * record the scope's cgroup, from which other callers read what it holds now, so they count it at
+ * its busiest rather than at a lull.
  */
 export async function measure(
 	host: Host,
@@ -973,6 +972,7 @@ export async function measure(
 	// The admission as last read, to record again should another gate drop it.
 	let known: Admission = { id: admission.id, at: host.now(), pid: process.pid, start: processStart(process.pid) };
 	let group: string | undefined;
+	let memory: number | undefined;
 	for (;;) {
 		try {
 			await host.sleep(SETTLE_MS, signal);
@@ -993,12 +993,15 @@ export async function measure(
 		const cores = Math.round(Math.max(0, ...samples.map((sample) => sample.cores)));
 		// Other gates read the scope's memory live from its cgroup, once it exists.
 		group ??= host.memoryGroup(admission.unit);
-		const measured = group === undefined ? { cores } : { cores, group };
+		const held = group === undefined ? undefined : host.held(group);
+		if (held !== undefined) memory = Math.max(memory ?? 0, held);
+		const measured = { cores, ...(group !== undefined && { group }), ...(memory !== undefined && { memory }) };
 		// Checked every sample, so an admission another gate dropped counts again within one.
 		for (let ledger = host.ledger(); ; ledger = host.ledger()) {
 			const mine = ledger.admissions.find(({ id }) => id === admission.id);
 			if (mine !== undefined) known = mine;
-			if (mine !== undefined && (mine.cores ?? 0) === cores && mine.group === group) break;
+			if (mine !== undefined && (mine.cores ?? 0) === cores && mine.group === group && mine.memory === memory)
+				break;
 			const updated =
 				mine === undefined
 					? [...ledger.admissions, { ...known, ...measured }]
