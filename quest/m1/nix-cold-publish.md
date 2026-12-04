@@ -10,7 +10,7 @@ Diagnosed 2026-12-03 from Workers Logs (the legacy `kixel-quest` Worker still se
 
 The cache Worker now follows a refused NAR `HEAD` with a one-byte ranged `GET` and logs its status and B2's `Code: Message`, and names B2's code on every other failed push read or write. After a partial narinfo write, resending the batch stores the rest and leaves the stored ones unchanged (`packages/cache/test/cache.test.ts`). `quest cache push` keeps dependency order: it starts a new batch before any path that references one already in the batch, and stops at a failed batch (`narinfos` in `packages/cli/src/cache-push.ts`, covered by `test/cache-push.test.ts`).
 
-Remaining: once the cache Worker serves `nix.kixel.quest`, read the logged reason from the next cold publish (`kixel-ai/rust2` hits it on each one), fix that cause, then verify an uncached private publish and substitution.
+Remaining: read the logged reason from the next cold publish (`kixel-ai/rust2` hits it on each one), fix that cause, then verify an uncached private publish and substitution.
 
 Decided 2026-12-03 (maintainer, /quest-run): ✅ Plan diagnosis of the cold publisher independently of the hostname move. Five protected builds failed, and the publisher survives cutover. Identify the failing operation before choosing a repair. (Rejected: close.) [Maintainer decision](https://github.com/kixel-ai/quest/pull/1308#issuecomment-7367456846)
 
@@ -18,7 +18,7 @@ Decided 2026-12-03 (maintainer, /quest-run): ✅ Land the B2 diagnostics first a
 
 ## Waiting
 
-- Maintainer (action): let a cold publish (an uncached closure) run through the `kixel-quest-cache` Worker, which serves `nix.kixel.quest` since 2026-12-04 (`curl -sI https://nix.kixel.quest/nix-cache-info` shows `X-Cache-Worker-Version`). Verify with a Workers Logs entry from `kixel-quest-cache` containing `to a ranged GET`; none appeared in the three days to 2026-12-04.
+- Maintainer (action): let a cold publish (an uncached closure) run through the `kixel-quest-cache` Worker, which serves `nix.kixel.quest` since 2026-12-03 (`curl -sI https://nix.kixel.quest/nix-cache-info` shows `X-Cache-Worker-Version`). Verify with a Workers Logs entry from `kixel-quest-cache` containing `to a ranged GET`; none appeared in the three days to 2026-12-04, and it logs only when B2 refuses a NAR `HEAD`, so a publish without a `403` leaves none.
 
 ## Closes
 
