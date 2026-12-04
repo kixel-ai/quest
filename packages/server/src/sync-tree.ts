@@ -20,9 +20,9 @@ export async function snapshot(db: Connection, repository: Identity, sha: string
 		"SELECT quest, claim_url FROM v_claims WHERE repository_id={id:UInt64} FORMAT JSONEachRow",
 		{ param_id: String(repository.id) },
 	);
-	const claims = new Map<string, string>();
+	const claims = new Map<string, string | null>();
 	for (const line of result.trim().split("\n").filter(Boolean)) {
-		const row = JSON.parse(line) as { quest: string; claim_url: string };
+		const row = JSON.parse(line) as { quest: string; claim_url: string | null };
 		claims.set(row.quest, row.claim_url);
 	}
 	await writeTree(db, repository, sha, at, files, claims);

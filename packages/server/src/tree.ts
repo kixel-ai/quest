@@ -21,7 +21,7 @@ export async function writeTree(
 	commit: string,
 	pushed_at: string,
 	files: ReadonlyMap<string, string>,
-	claims: ReadonlyMap<string, string>,
+	claims: ReadonlyMap<string, string | null>,
 ) {
 	const docs = [...files]
 		.filter(([path]) => path.startsWith("quest/") && isQuest(path))

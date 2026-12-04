@@ -103,6 +103,9 @@ const ID = {
 	gone: 115,
 	taker: 116,
 	fork: 117,
+	hop: 118,
+	hopper: 119,
+	unnamed: 120,
 };
 
 /** Change what the App lists, then deliver the membership event that says so, a second after the last change. */
@@ -1186,31 +1189,119 @@ test("a repository whose last name another took shows apart, and a reposted roun
 	]);
 });
 
-test("name resolution matches a model over random rename and reuse histories", async () => {
-	await exec(db, "TRUNCATE TABLE repository_names");
-	let state = 12345;
+test("a name its taker renamed away from stays the taker's, and an unnamed ID or a late outcome never moves to it", async () => {
+	const numbers = { output_format_json_quote_64bit_integers: "0" };
+	// The App saw kq/hop's holder only before another repository took the name by a rename and renamed again, which
+	// leaves GitHub redirecting kq/hop to it.
+	await insert(db, "repository_names", [
+		{ repository_id: ID.hop, name: "kq/hop", at: iso(now - 10 * DAY), source: "seed" },
+		{ repository_id: ID.hopper, name: "kq/hop", at: iso(now - 6 * DAY), source: "repository.renamed" },
+		{ repository_id: ID.hopper, name: "kq/hopped", at: iso(now - 3 * DAY), source: "repository.renamed" },
+	]);
+	await insert(db, "pulls", [
+		pull({ repository: "kq/hop", repository_id: ID.hop, number: 62 }),
+		pull({ repository: "kq/hopped", repository_id: ID.hopper, number: 62 }),
+	]);
+	expect(
+		await rows(db, "SELECT repository, url FROM v_open_prs WHERE number = 62 ORDER BY repository", numbers),
+	).toEqual([
+		{ repository: `kq/hop (id ${ID.hop})`, url: null },
+		{ repository: "kq/hopped", url: "https://github.com/kq/hopped/pull/62" },
+	]);
+
+	// An ID no evidence names, posted under the name the taker holds now, keeps its own queue row.
+	const queued = (repository: string, repository_id: number) => ({
+		repository,
+		repository_id,
+		base: "main",
+		number: 62,
+		candidate: sha(repository_id),
+		state: "landed",
+		at: iso(now - 1000),
+		duration_ms: null,
+		reason: null,
+	});
+	await insert(db, "queue_events", [queued("kq/hopped", ID.unnamed), queued("kq/hopped", ID.hopper)]);
+	await exec(db, "SYSTEM REFRESH VIEW ui_queue");
+	await exec(db, "SYSTEM WAIT VIEW ui_queue");
+	expect(
+		await rows(
+			db,
+			"SELECT repository_id, repository, sum(events) AS events FROM ui_queue WHERE days = 1 AND repository LIKE 'kq/hopped%' GROUP BY repository_id, repository ORDER BY repository_id",
+			numbers,
+		),
+	).toEqual([
+		{ repository_id: ID.hopper, repository: "kq/hopped", events: 1 },
+		{ repository_id: ID.unnamed, repository: `kq/hopped (id ${ID.unnamed})`, events: 1 },
+	]);
+
+	// A round posted while kq/hop was its first holder's, then an outcome sent after the rename naming the round's name,
+	// which its post's ID does not cover: it settles that round, not one of kq/hop's holder now.
+	await insert(db, "review_rounds", [
+		round({
+			repository: "kq/hop",
+			repository_id: ID.hop,
+			number: 62,
+			session: "rq-late",
+			model: "late",
+			findings: 1,
+		}),
+	]);
+	await insert(db, "finding_outcomes", [
+		{
+			repository: "kq/hop",
+			repository_id: 0,
+			named_at: iso(now - DAY),
+			number: 62,
+			harness: "codex",
+			session: "rq-late",
+			round: 1,
+			finding: 1,
+			outcome: "fixed",
+			reason: "",
+		},
+	]);
+	await exec(db, "SYSTEM REFRESH VIEW ui_reviewers");
+	await exec(db, "SYSTEM WAIT VIEW ui_reviewers");
+	expect(
+		await rows(
+			db,
+			"SELECT repository, sum(settled) AS settled, sum(fixed) AS fixed FROM ui_reviewers WHERE model = 'late' GROUP BY repository",
+			numbers,
+		),
+	).toEqual([{ repository: `kq/hop (id ${ID.hop})`, settled: 1, fixed: 1 }]);
+});
+
+/** A random history of 4 repositories (IDs from `base` + 1) sighted and renamed among 3 names under `prefix`. */
+function history(seed: number, sightings: number, renames: number, prefix: string, base: number) {
+	let state = seed;
 	const random = (n: number) => {
 		state = (state * 1103515245 + 12345) % 2 ** 31;
 		return state % n;
 	};
-	const names = ["m/a", "m/b", "m/c"];
+	const names = ["a", "b", "c"].map((n) => `${prefix}/${n}`);
 	// Distinct instants, so no two pieces of evidence tie.
 	const minutes = Array.from({ length: 200 }, (_, i) => i);
 	const instant = () => Date.UTC(2026, 0, 1) + minutes.splice(random(minutes.length), 1)[0]! * 60_000;
-	const observations: Observation[] = Array.from({ length: 60 }, () => ({
-		id: 1 + random(4),
+	const observations: Observation[] = Array.from({ length: sightings }, () => ({
+		id: base + 1 + random(4),
 		name: names[random(names.length)]!,
 		at: instant(),
 		pull: random(2) === 0,
 	}));
 	// Signed renames, each its old name a millisecond before its new one.
-	for (let i = 0; i < 8; i++) {
-		const id = 1 + random(4);
+	for (let i = 0; i < renames; i++) {
+		const id = base + 1 + random(4);
 		const from = names[random(names.length)]!;
 		const to = names[random(names.length)]!;
 		const at = instant() + 30_000;
 		observations.push({ id, name: from, at: at - 1, rename: "from" }, { id, name: to, at, rename: "to" });
 	}
+	return { names, observations, random };
+}
+
+/** Record `observations` as the evidence they model. */
+async function observe(observations: Observation[]) {
 	const source = { from: "repository.renamed.from", to: "repository.renamed" } as const;
 	await insert(
 		db,
@@ -1222,6 +1313,12 @@ test("name resolution matches a model over random rename and reuse histories", a
 			source: o.rename !== undefined ? source[o.rename] : o.pull ? "pull_request" : "seed",
 		})),
 	);
+}
+
+test("name resolution matches a model over random rename and reuse histories", async () => {
+	await exec(db, "TRUNCATE TABLE repository_names");
+	const { names, observations, random } = history(12345, 60, 8, "m", 0);
+	await observe(observations);
 	const probes = Array.from({ length: 300 }, () => ({
 		name: [...names, "m/none"][random(names.length + 1)]!,
 		t: Date.UTC(2026, 0, 1) + (random(210) - 5) * 60_000 + random(4) * 15_000,
@@ -1239,4 +1336,27 @@ test("name resolution matches a model over random rename and reuse histories", a
 		{ output_format_json_quote_64bit_integers: "0" },
 	);
 	expect(resolved.map((r) => r.id)).toEqual(probes.map((p) => holder(observations, p.name, p.t)));
+});
+
+test("shown names match a model over many short random histories", async () => {
+	await exec(db, "TRUNCATE TABLE repository_names");
+	// Short histories, apart by name and ID, so a name's taker often renames away again.
+	const all = Array.from({ length: 50 }, (_, k) => history(k + 1, 8, 3, `h${k}`, 10 * k).observations);
+	await observe(all.flat());
+	// Each ID shows its latest name, marked while that name resolves to another ID now.
+	const expected = all.flatMap((observations) =>
+		[...new Set(observations.map((o) => o.id))].map((id) => {
+			const name = observations.filter((o) => o.id === id).sort((x, y) => y.at - x.at)[0]!.name;
+			const now = holder(observations, name, Infinity);
+			return { repository_id: id, shown: now === 0 || now === id ? name : `${name} (id ${id})` };
+		}),
+	);
+	const viewed = await rows<{ repository_id: number; shown: string }>(
+		db,
+		"SELECT repository_id, shown FROM v_repositories ORDER BY repository_id",
+		{ output_format_json_quote_64bit_integers: "0" },
+	);
+	expect(viewed).toEqual(expected.sort((a, b) => a.repository_id - b.repository_id));
+	// Some IDs show marked, so the check covers marking too.
+	expect(viewed.filter((r) => r.shown.includes(" (id ")).length).toBeGreaterThan(0);
 });

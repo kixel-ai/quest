@@ -1397,6 +1397,34 @@ test("a repository's PR history imports under its ID after another repository ta
 	);
 });
 
+test("CI rows are refused under a name a later repository's log shows another repository took", async () => {
+	await select("TRUNCATE ALL TABLES FROM quest");
+	const objects = new Map<string, Entry>();
+	objects.set(`log/posts/${String(1795900000001).padStart(16, "0")}.json`, {
+		kind: "records",
+		at: T0 + 1,
+		context: { sender: 1, repositories: { "kixel-ai/quest": QUEST } },
+		body: JSON.stringify({ records: [], breakages: [] }),
+	});
+	objects.set(`log/repository/${QUEST}/${String(1795900000002).padStart(16, "0")}.json`, {
+		kind: "run",
+		at: T0 + 2,
+		context: { linked: [], defaultBranch: "main" },
+		body: { run: run(40, 1, { repository: { full_name: "kixel-ai/quest" } }), jobs: [] },
+	});
+	// Only the next repository's log, replayed after the first's, shows it took the name.
+	objects.set(`log/repository/${QUEST + 1}/${String(1795900000003).padStart(16, "0")}.json`, {
+		kind: "closed-pull",
+		at: T0 + 3,
+		context: { repository: { owner: "kixel-ai", name: "quest" }, own: [], landed: null },
+		body: { pull: pull(51, true, { merged_at: iso(T0 + 1000) }), reviews: [], events: [], files: [] },
+	});
+	await expect(imported(memory(objects), clickhouseSink(db))).rejects.toThrow(
+		`repository ${QUEST} last went by kixel-ai/quest, which repository ${QUEST + 1} took as late or later`,
+	);
+	expect(await select("SELECT count() AS runs FROM ci_runs")).toEqual([{ runs: 0 }]);
+});
+
 test("a failed or empty pass keeps the breakages an earlier one imported, and a tied name is refused", async () => {
 	await select("TRUNCATE ALL TABLES FROM quest");
 	const objects = new Map<string, Entry>();
@@ -1487,9 +1515,10 @@ test("a later pass replaces an earlier one's row at a key the slug's next owner 
 	post(2, "kixel-ai/quest", QUEST + 1, "canary");
 	post(6, "kixel-ai/old", QUEST, null);
 	await once();
+	// The log saw the old owner with the slug last, so the slug still redirects there and the other shows marked.
 	expect(await select("SELECT repository, found FROM v_breakages ORDER BY repository")).toEqual([
 		{ repository: "kixel-ai/old", found: "check" },
-		{ repository: "kixel-ai/quest", found: "canary" },
+		{ repository: `kixel-ai/quest (id ${QUEST + 1})`, found: "canary" },
 	]);
 });
 

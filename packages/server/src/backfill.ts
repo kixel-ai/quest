@@ -726,13 +726,48 @@ function seededEnd(row: Record<string, unknown>): number {
 	return Math.max(row.started_at as number, ...jobs.map((j) => (j.completed === null ? 0 : Date.parse(j.completed))));
 }
 
+/** The names a repository entry shows its repository by: as of `at`, its version, or a seed's own time. */
+function sightings(entry: Entry, at: number, id: number): { name: string; at: number }[] {
+	switch (entry.kind) {
+		case "closed-pull": {
+			const { repository } = entry.context as { repository: { owner: string; name: string } };
+			return [{ name: `${repository.owner}/${repository.name}`, at }];
+		}
+		case "run": {
+			const { run } = entry.body as { run: GitHubRun };
+			return run.repository === undefined ? [] : [{ name: run.repository.full_name, at }];
+		}
+		case "rows":
+			if ((entry.context as { table: string }).table !== "closed_pulls") return [];
+			return (entry.body as Record<string, unknown>[]).map((r) => {
+				const url = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/\d+$/.exec(r.url as string);
+				if (url === null) throw new Error(`repository ${id} seeds a closed PR at ${r.url}`);
+				return { name: url[1]!, at: entry.at };
+			});
+		default:
+			return [];
+	}
+}
+
+/** Each repository log's keys in key order, with its repository's ID; a retired negative-ID log's are passed over. */
+async function* repositoryKeys(source: Source, skipped: Record<string, number> | null) {
+	for await (const key of source.keys("log/repository/")) {
+		const match = /^log\/repository\/(-?\d+)\//.exec(key);
+		if (match === null) throw new Error(`${key} is not in a repository's log`);
+		const id = Number(match[1]);
+		if (id < 0) {
+			if (skipped !== null) bump(skipped, "retired negative-ID repository log");
+			continue;
+		}
+		yield { key, id };
+	}
+}
+
 /** Apply one repository entry to the replayed state. */
-function replay(state: Replayed, entry: Entry, at: number, names: Names, id: number, skipped: Record<string, number>) {
+function replay(state: Replayed, entry: Entry, at: number, id: number, skipped: Record<string, number>) {
 	if (entry.kind !== "rows") settleSeeds(state, id, skipped);
 	switch (entry.kind) {
 		case "closed-pull": {
-			const context = entry.context as { repository: { owner: string; name: string } };
-			learn(names, id, `${context.repository.owner}/${context.repository.name}`, at);
 			const { pull } = entry.body as { pull: GitHubPull };
 			state.pulls.set(pull.number, { at, row: closedPull(pull) });
 			return;
@@ -745,7 +780,6 @@ function replay(state: Replayed, entry: Entry, at: number, names: Names, id: num
 		case "run": {
 			const { run } = entry.body as { run: GitHubRun };
 			const { linked } = entry.context as { linked: number[] };
-			if (run.repository !== undefined) learn(names, id, run.repository.full_name, at);
 			link(state, run.id, linked);
 			const key = attemptKey(run.id, run.run_attempt);
 			const status = run.status === "completed" ? ciStatus(run.conclusion) : null;
@@ -801,7 +835,7 @@ function replay(state: Replayed, entry: Entry, at: number, names: Names, id: num
 			return;
 		}
 		case "rows": {
-			replaySeed(state, entry, at, names, id, skipped);
+			replaySeed(state, entry, at, id, skipped);
 			return;
 		}
 		case "unsent":
@@ -825,14 +859,7 @@ interface Seeds {
 
 const seedsOf = new WeakMap<Replayed, Seeds>();
 
-function replaySeed(
-	state: Replayed,
-	entry: Entry,
-	at: number,
-	names: Names,
-	id: number,
-	skipped: Record<string, number>,
-) {
+function replaySeed(state: Replayed, entry: Entry, at: number, id: number, skipped: Record<string, number>) {
 	const { table } = entry.context as { table: string };
 	const list = entry.body as Record<string, unknown>[];
 	const seeds: Seeds = seedsOf.get(state) ?? { series: new Map(), runs: new Map(), points: [] };
@@ -840,9 +867,6 @@ function replaySeed(
 	switch (table) {
 		case "closed_pulls":
 			for (const r of list) {
-				const url = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/\d+$/.exec(r.url as string);
-				if (url === null) throw new Error(`repository ${id} seeds a closed PR at ${r.url}`);
-				learn(names, id, url[1]!, entry.at);
 				const closed = r.closed_at as number;
 				state.pulls.set(r.number as number, {
 					at,
@@ -961,7 +985,7 @@ function settleSeeds(state: Replayed, id: number, skipped: Record<string, number
 
 /**
  * Write what a repository's replay left: its PRs, keyed by ID, under its latest name, and its CI rows, keyed by name,
- * only under a name no other repository took as late or later.
+ * only under a name no other repository took as late or later in any log.
  */
 async function writeRepository(sink: Sink, report: Report, state: Replayed, names: Names, id: number) {
 	for (const { at, row } of state.pulls.values())
@@ -1042,6 +1066,18 @@ export async function backfill(source: Source, sink: Sink, now = Date.now()): Pr
 		await post(key, entry, version);
 	}
 	if (posted === 0) throw new Error("the posts log is empty");
+	// Every repository log's names come first, so a repository's CI rows, which key by name, are checked against every
+	// other repository's latest name, whichever log comes later.
+	let ticking = null as { id: number; clock: (at: number) => number } | null;
+	for await (const { key, id } of repositoryKeys(source, null)) {
+		if (ticking?.id !== id) ticking = { id, clock: clock() };
+		try {
+			const entry = await entryAt(source, key);
+			for (const seen of sightings(entry, ticking.clock(entry.at), id)) learn(names, id, seen.name, seen.at);
+		} catch (error) {
+			throw new Error(`${key}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+		}
+	}
 	// Each repository's keys are contiguous, as they share its prefix.
 	let current = null as { id: number; state: Replayed; clock: (at: number) => number } | null;
 	const finish = async () => {
@@ -1051,14 +1087,7 @@ export async function backfill(source: Source, sink: Sink, now = Date.now()): Pr
 		if (state.pulls.size + state.runs.size + state.results.size + state.gone.length > 0)
 			await writeRepository(sink, report, state, names, id);
 	};
-	for await (const key of source.keys("log/repository/")) {
-		const match = /^log\/repository\/(-?\d+)\//.exec(key);
-		if (match === null) throw new Error(`${key} is not in a repository's log`);
-		const id = Number(match[1]);
-		if (id < 0) {
-			bump(report.skipped, "retired negative-ID repository log");
-			continue;
-		}
+	for await (const { key, id } of repositoryKeys(source, report.skipped)) {
 		if (current?.id !== id) {
 			await finish();
 			current = {
@@ -1069,7 +1098,7 @@ export async function backfill(source: Source, sink: Sink, now = Date.now()): Pr
 		}
 		try {
 			const entry = await entryAt(source, key);
-			replay(current.state, entry, current.clock(entry.at), names, id, report.skipped);
+			replay(current.state, entry, current.clock(entry.at), id, report.skipped);
 		} catch (error) {
 			throw new Error(`${key}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
 		}
