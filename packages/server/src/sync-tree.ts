@@ -3,7 +3,7 @@ import { GitHubReader, object, string } from "@kixel-ai/quest-core/github/client
 import { type Connection, exec, insert } from "./clickhouse";
 import { fetchTree, github } from "./github";
 import { writeTree } from "./tree";
-import { identity } from "./repositories";
+import { identity, observation } from "./repositories";
 import { pullRow } from "./webhook";
 
 /** Snapshot a pushed SHA, retaining claim state as observed on its first successful delivery. */
@@ -47,9 +47,11 @@ export async function syncTree(repository: string) {
 	const branch = string(meta.default_branch).split("/").map(encodeURIComponent).join("/");
 	const tip = await gh.get(`${path}/git/ref/heads/${branch}`, token);
 	const sha = string(object(tip.object).sha);
-	const { id } = identity(meta);
+	const self = identity(meta);
+	// The rows carry the ID, so the name evidence goes with them; sessions resolve their names through it.
+	await insert(db, "repository_names", [observation(self, new Date().toISOString(), "sync-tree")]);
 	const pulls = (await gh.list(`${path}/pulls?state=open&per_page=100`, token)).map((p) =>
-		pullRow(repository, id, p),
+		pullRow(repository, self.id, p),
 	);
 	if (pulls.length) await insert(db, "pulls", pulls);
 	const refs = await gh.list(`${path}/git/matching-refs/heads/quest/?per_page=100`, token);

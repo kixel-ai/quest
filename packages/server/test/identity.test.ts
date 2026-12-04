@@ -93,6 +93,7 @@ const ID = {
 	outside: 106,
 	outsideFix: 107,
 	young: 108,
+	mover: 109,
 };
 
 /** Change what the App lists, then deliver the membership event that says so, a second after the last change. */
@@ -184,6 +185,7 @@ test("one signed fix charges distinct culprits across repositories, and a rename
 			updated_at: iso(LANDED),
 		}),
 	]);
+	// Hosts post a session when it ends, naming its repository as they read it then.
 	await insert(db, "sessions", [
 		session({
 			repository: "kq/a",
@@ -192,6 +194,7 @@ test("one signed fix charges distinct culprits across repositories, and a rename
 			cost: 2,
 			model: "cell-a",
 			start: iso(LANDED - DAY),
+			ingested_at: iso(LANDED - DAY),
 		}),
 		session({
 			repository: "kq/b",
@@ -200,6 +203,7 @@ test("one signed fix charges distinct culprits across repositories, and a rename
 			cost: 3,
 			model: "cell-b",
 			start: iso(LANDED - DAY),
+			ingested_at: iso(LANDED - DAY),
 		}),
 		session({
 			repository: "kq/fix",
@@ -208,6 +212,7 @@ test("one signed fix charges distinct culprits across repositories, and a rename
 			cost: 12,
 			model: "cell-fix",
 			start: iso(OPENED),
+			ingested_at: iso(OPENED),
 		}),
 	]);
 	const fix = merged(
@@ -346,10 +351,23 @@ test("one signed fix charges distinct culprits across repositories, and a rename
 			cost: 100,
 			model: "cell-reuse",
 			start: iso(now - DAY),
+			ingested_at: iso(now - DAY),
 		}),
 	]);
 	// The link follows the original repository to its new name; the reused name's PR and spend stay its own.
 	expect(await bugs()).toEqual(expected("kq/renamed"));
+	// Each PR 5 once per repository, under its current name.
+	expect(await rows(db, "SELECT repository, title FROM v_landed WHERE number = 5 ORDER BY repository")).toEqual([
+		{ repository: "kq/b", title: "b5" },
+		{ repository: "kq/renamed", title: "a5" },
+	]);
+	expect(
+		await rows(db, "SELECT repository, title, sessions FROM v_pr_benchmark WHERE number = 5 ORDER BY repository"),
+	).toEqual([
+		{ repository: "kq/a", title: "reused", sessions: 1 },
+		{ repository: "kq/b", title: "b5", sessions: 1 },
+		{ repository: "kq/renamed", title: "a5", sessions: 1 },
+	]);
 	expect(await charges()).toEqual([
 		{
 			repository: "kq/renamed",
@@ -418,6 +436,21 @@ test("a PR's row from before its ID was known, or under its old name, reads as o
 			updated_at: iso(now - DAY),
 		}),
 	]);
+	// The queue landed it under kq/a, and GitHub then reported it closed, last under kq/renamed.
+	await insert(db, "queue_landings", [
+		{ repository: "kq/a", base: "main", number: 42, candidate: sha(42), at: iso(now - 4 * DAY) },
+	]);
+	await insert(db, "pulls", [
+		pull({
+			repository: "kq/renamed",
+			repository_id: ID.a,
+			number: 42,
+			head_sha: sha(42),
+			state: "closed",
+			closed_at: iso(now - 4 * DAY),
+			updated_at: iso(now - DAY),
+		}),
+	]);
 	expect(await rows(db, "SELECT number FROM v_open_prs WHERE number IN (40, 41)")).toEqual([]);
 	expect(await rows(db, "SELECT quest FROM v_claims WHERE quest IN ('quest/legacy.md', 'quest/moved.md')")).toEqual(
 		[],
@@ -425,11 +458,12 @@ test("a PR's row from before its ID was known, or under its old name, reads as o
 	expect(
 		await rows(
 			db,
-			"SELECT repository, repository_id, number FROM v_landed WHERE number IN (40, 41) ORDER BY number",
+			"SELECT repository, repository_id, number FROM v_landed WHERE number IN (40, 41, 42) ORDER BY number",
 		),
 	).toEqual([
 		{ repository: "kq/b", repository_id: ID.b, number: 40 },
 		{ repository: "kq/renamed", repository_id: ID.a, number: 41 },
+		{ repository: "kq/renamed", repository_id: ID.a, number: 42 },
 	]);
 });
 
@@ -444,6 +478,7 @@ test("a reference waits for its repository's evidence, then is admitted once; an
 			[
 				"- kq/late#7 - wrong (found by check)",
 				"- kq/young#4 - wrong (found by check)",
+				"- kq/moved#3 - wrong (found by check)",
 				"- kq/b#6 - wrong (found by person; replaces https://github.com/outside/x/pull/3)",
 			].join("\n"),
 			now - 2 * DAY,
@@ -463,6 +498,7 @@ test("a reference waits for its repository's evidence, then is admitted once; an
 	expect(await references()).toEqual([
 		{ repository: "kq/b", repository_id: ID.b, state: "admitted" },
 		{ repository: "kq/late", repository_id: 0, state: "pending" },
+		{ repository: "kq/moved", repository_id: 0, state: "pending" },
 		{ repository: "kq/young", repository_id: 0, state: "pending" },
 	]);
 	expect(await listed()).toEqual([
@@ -478,11 +514,24 @@ test("a reference waits for its repository's evidence, then is admitted once; an
 	clock = now;
 	await installed("kq", [[ID.late, "kq/late"]]);
 	await installed("kq", [[ID.late, "kq/late"]]);
-	// A repository created after the fix merged can't be the one its reference meant.
+	// A repository created after the fix merged, or renamed into the name since, can't be the one its reference meant.
 	await installed("kq", [[ID.young, "kq/young", now - DAY / 2]]);
+	await installed("kq", [[ID.mover, "kq/old", now - 30 * DAY]]);
+	await deliver("repository", {
+		action: "renamed",
+		repository: { id: ID.mover, full_name: "kq/moved", updated_at: iso(clock) },
+		changes: { repository: { name: { from: "old" } } },
+	});
+	installations.get(1)!.repositories.set(ID.mover, {
+		id: ID.mover,
+		full_name: "kq/moved",
+		created_at: iso(now - 30 * DAY),
+	});
+	await installed("kq", []);
 	expect(await references()).toEqual([
 		{ repository: "kq/b", repository_id: ID.b, state: "admitted" },
 		{ repository: "kq/late", repository_id: ID.late, state: "admitted" },
+		{ repository: "kq/moved", repository_id: 0, state: "pending" },
 		{ repository: "kq/young", repository_id: 0, state: "pending" },
 	]);
 	expect(await listed()).toEqual([
@@ -651,7 +700,7 @@ test("the App's seed admits its internal repositories and withdraws what it no l
 			[ID.reuser, "kq/a"],
 		]),
 		["kq"],
-		now + DAY,
+		() => now + DAY,
 	);
 	expect((await admitted()).map((r) => r.repository_id)).toEqual([ID.a, ID.b, ID.fix, ID.reuser]);
 	expect(await rows(db, `SELECT name FROM v_repositories WHERE repository_id = ${ID.a}`)).toEqual([

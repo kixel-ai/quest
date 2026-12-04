@@ -15,13 +15,14 @@
 // Retired entries stay behind: negative-ID repository logs, `hosted-closed-pull` reads, and what no ClickHouse table
 // holds (quest trees, a closed PR's review threads and scores, and the D1 tables a session record already carries).
 //
-// Usage: bun src/backfill.ts [--dry-run] [--dir <mirror>]
+// Usage: bun src/backfill.ts [--dry-run] [--dir <mirror>] [--admit-imported]
 // - R2_ENDPOINT, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_BUCKET: the bucket over R2's S3 API (read-only suffices),
 //   unless `--dir` reads a local copy of it, as `aws s3 sync s3://<bucket>/log/ <mirror>/log/` writes one
 // - CLICKHOUSE_URL, CLICKHOUSE_USER, CLICKHOUSE_PASSWORD: ClickHouse as a user that may insert, its schema migrated
 // `--dry-run` parses and maps everything without ClickHouse. Either way it prints the rows by table and what it skipped,
 // and a real run then prints the database's totals. Check parity on a throwaway database holding the import alone,
-// since production's totals count live rows too, once the server's seed of the App's repositories admitted them there.
+// since production's totals count live rows too, with `--admit-imported`, which admits every repository the log names
+// as the Worker counted them; never pass it against production, where only the App's seed admits repositories.
 
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
@@ -239,7 +240,11 @@ const named = (names: Names, id: number): string => {
  */
 function evidence(names: Names): Record<string, unknown>[] {
 	const byName = new Map<string, { id: number; at: number }[]>();
-	for (const { id, name, at } of names.seen) byName.set(name, [...(byName.get(name) ?? []), { id, at }]);
+	for (const { id, name, at } of names.seen) {
+		let sightings = byName.get(name);
+		if (sightings === undefined) byName.set(name, (sightings = []));
+		sightings.push({ id, at });
+	}
 	const out: Record<string, unknown>[] = [];
 	for (const [name, sightings] of byName) {
 		sightings.sort((a, b) => a.at - b.at || a.id - b.id);
@@ -1088,6 +1093,15 @@ export interface Totals {
 	decisions: number;
 }
 
+/** Admit every repository the import named, for a parity check on a database holding the import alone. */
+export async function admitImported(db: Connection) {
+	await exec(
+		db,
+		`INSERT INTO app_repositories (repository_id, installation, admitted, at)
+		SELECT DISTINCT repository_id, 0, true, now64(3) FROM repository_names WHERE source = 'import'`,
+	);
+}
+
 /**
  * Read the totals from ClickHouse, each table deduplicated. Breakages count only repositories the App admits, so a
  * database holding reports but no admissions, as a throwaway one does until the server's seed of the App's
@@ -1101,7 +1115,7 @@ export async function totals(db: Connection): Promise<Totals> {
 	);
 	if (Number(held!.reports) > 0 && Number(held!.admitted) === 0)
 		throw new Error(
-			"breakages count only repositories the App admits, and none is: start the server against this database with the App configured, whose seed admits them, then read the totals again",
+			"breakages count only admitted repositories, and none is: for a parity check, rerun with --admit-imported against a database holding the import alone",
 		);
 	const [row] = await query<Record<keyof Totals, string | number>>(
 		db,
@@ -1128,10 +1142,13 @@ const required = (name: string): string => {
 if (import.meta.main) {
 	const args = process.argv.slice(2);
 	const dry = args.includes("--dry-run");
+	const admit = args.includes("--admit-imported");
 	const dirAt = args.indexOf("--dir");
-	const unknown = args.filter((a, i) => a !== "--dry-run" && a !== "--dir" && !(dirAt >= 0 && i === dirAt + 1));
-	if (unknown.length > 0 || (dirAt >= 0 && args[dirAt + 1] === undefined))
-		throw new Error("usage: bun src/backfill.ts [--dry-run] [--dir <mirror>]");
+	const unknown = args.filter(
+		(a, i) => !["--dry-run", "--dir", "--admit-imported"].includes(a) && !(dirAt >= 0 && i === dirAt + 1),
+	);
+	if (unknown.length > 0 || (dirAt >= 0 && args[dirAt + 1] === undefined) || (dry && admit))
+		throw new Error("usage: bun src/backfill.ts [--dry-run] [--dir <mirror>] [--admit-imported]");
 	const source =
 		dirAt >= 0
 			? dirSource(args[dirAt + 1]!)
@@ -1154,5 +1171,6 @@ if (import.meta.main) {
 	);
 	await sink?.flush();
 	console.log(JSON.stringify(report, null, "\t"));
+	if (sink !== null && admit) await admitImported(db);
 	if (sink !== null) console.log(JSON.stringify(await totals(db), null, "\t"));
 }

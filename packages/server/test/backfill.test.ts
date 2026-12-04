@@ -4,6 +4,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 
 import * as archive from "../src/archive";
 import {
+	admitImported,
 	BACKFILL_HOST,
 	type Entry,
 	type Source,
@@ -486,7 +487,8 @@ test("the backfill imports every log once, and a second run changes nothing", as
 		"repository metrics the Worker could not read": 1,
 		"retired negative-ID repository log": 1,
 	});
-	await admitAll();
+	await expect(totals(db)).rejects.toThrow("--admit-imported");
+	await admitImported(db);
 	const first = await totals(db);
 	expect(first).toEqual({
 		sessions: 2,

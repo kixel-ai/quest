@@ -62,13 +62,14 @@ export async function repositoryEvent(db: Connection, payload: ObjectValue) {
 		const from = object(object(changes.owner).from);
 		previous = `${string(object(from.user ?? from.organization).login)}/${name}`;
 	}
-	// The old name was the repository's until just before it changed.
+	// The old name was the repository's until just before it changed. The new name's run starts at the change, which
+	// v_repository_aliases reads from the source; the old name's reaches back.
 	if (previous !== null)
 		names.push(
 			observation(
 				{ ...repository, name: previous.toLowerCase() },
 				new Date(Date.parse(since) - 1).toISOString(),
-				source,
+				`${source}.from`,
 			),
 		);
 	await insert(db, "repository_names", names);
@@ -81,12 +82,12 @@ export interface Listing {
 }
 
 /**
- * Record every repository the App holds under an internal owner as of `now`, and withdraw every admission recorded
- * before then that the listing no longer shows, such as one whose removal GitHub never redelivered. An admission a
- * later seed recorded while this one listed stays.
+ * Record every repository the App holds under an internal owner, each installation's as of when its listing returned,
+ * and withdraw every admission recorded before the seed began that the listing no longer shows, such as one whose
+ * removal GitHub never redelivered. An admission a later seed recorded while this one listed stays.
  */
-export async function seed(db: Connection, listing: Listing, owners: string[], now: number) {
-	const at = new Date(now).toISOString();
+export async function seed(db: Connection, listing: Listing, owners: string[], now: () => number) {
+	const began = new Date(now()).toISOString();
 	const names = [];
 	const members = [];
 	for (const installation of await listing.installations()) {
@@ -94,7 +95,10 @@ export async function seed(db: Connection, listing: Listing, owners: string[], n
 		// A suspended installation can read nothing, and one under another owner is never admitted.
 		if (!owners.includes(account) || installation.suspended_at != null) continue;
 		const installationId = id(installation.id);
-		for (const repository of array(await listing.repositories(installationId)).map(identity)) {
+		const repositories = array(await listing.repositories(installationId)).map(identity);
+		// A name the listing shows held by then at the latest, so a handover during the sweep never dates earlier.
+		const at = new Date(now()).toISOString();
+		for (const repository of repositories) {
 			names.push(observation(repository, at, "seed"));
 			members.push({ repository_id: repository.id, installation: installationId, admitted: true, at });
 		}
@@ -103,11 +107,17 @@ export async function seed(db: Connection, listing: Listing, owners: string[], n
 	const admitted = await rows<{ repository_id: number; installation: number }>(
 		db,
 		"SELECT repository_id, installation FROM app_repositories FINAL WHERE admitted AND at < {at:DateTime64(3, 'UTC')}",
-		{ param_at: at.replace("T", " ").replace("Z", ""), output_format_json_quote_64bit_integers: "0" },
+		{ param_at: began.replace("T", " ").replace("Z", ""), output_format_json_quote_64bit_integers: "0" },
 	);
+	const withdrawn = new Date(now()).toISOString();
 	for (const row of admitted)
 		if (!held.has(`${row.repository_id}/${row.installation}`))
-			members.push({ repository_id: row.repository_id, installation: row.installation, admitted: false, at });
+			members.push({
+				repository_id: row.repository_id,
+				installation: row.installation,
+				admitted: false,
+				at: withdrawn,
+			});
 	if (names.length > 0) await insert(db, "repository_names", names);
 	if (members.length > 0) await insert(db, "app_repositories", members);
 }
@@ -124,7 +134,7 @@ export interface Tracker {
 export function tracker(db: Connection, listing: Listing, owners: string[], now: () => number): Tracker {
 	let last: Promise<void> = Promise.resolve();
 	const run = () => {
-		const next = last.catch(() => {}).then(() => seed(db, listing, owners, now()));
+		const next = last.catch(() => {}).then(() => seed(db, listing, owners, now));
 		last = next;
 		return next;
 	};
