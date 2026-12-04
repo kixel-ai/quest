@@ -20,7 +20,6 @@ Decided 2026-12-03 (maintainer, /quest-run): ✅ Fold historical merge-time reco
 ## Required
 
 - [GitHub webhooks](/quest/m0/visibility/webhooks.md) - parses merged PR `## Caused by` breakages into ClickHouse
-- [Cross-repository culprits](/quest/m0/insight/cross-repo-culprits.md) - supplies rename-safe attribution for historical merge-time lookups.
 
 ## Closes
 
