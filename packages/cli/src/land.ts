@@ -148,7 +148,7 @@ const CONTEXTS = `pageInfo { hasNextPage endCursor }
 	nodes {
 		__typename
 		... on CheckRun { databaseId name status conclusion detailsUrl checkSuite { databaseId status app { databaseId } workflowRun { file { path repositoryName } } } }
-		... on StatusContext { context state createdAt targetUrl }
+		... on StatusContext { context state description createdAt targetUrl }
 	}`;
 
 const QUEUE = `query($owner: String!, $name: String!, $base: String!, $qualified: String!, $after: String) {

@@ -47,8 +47,9 @@ fakes("accepting a round whose post failed defers its findings on the PR the acc
 		expect(accepted.code, accepted.stderr).toBe(0);
 		expect(writes.posts).toHaveLength(1);
 		expect(writes.posts[0]!.runs).toMatchObject([
-			{ number: 8, outcome: "findings accepted", rounds: [{ round: 1 }] },
+			{ number: 8, outcome: "findings accepted", status: "SC_2", rounds: [{ round: 1 }] },
 		]);
+		expect(writes.posts[0]!.runs[0]).not.toHaveProperty("order");
 		expect(writes.posts[0]!.outcomes).toMatchObject([
 			{ number: 8, session: "thread-1", round: 1, finding: 1, outcome: "deferred", reason: "Fine." },
 		]);

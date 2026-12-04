@@ -14,7 +14,7 @@ import {
 import { recorded } from "./models-record";
 import { type ClaimDependencies, same, upstream } from "./claims";
 import { landedHeads, pullsFrom } from "@kixel-ai/quest-core/github/claims";
-import { CLOCK_SKEW, GitHub, object, repositoryPath } from "@kixel-ai/quest-core/github/client";
+import { CLOCK_SKEW, GitHub, link, object, repositoryPath, string } from "@kixel-ai/quest-core/github/client";
 import { pullAuthor } from "@kixel-ai/quest-core/github/signals";
 import { REVIEW_CONTEXT, attestation, reviewTarget } from "@kixel-ai/quest-core/github/review-trust";
 import { git } from "./git";
@@ -247,11 +247,19 @@ type Unattested = { skipped: string } | { refused: string };
 /** A `quest review` commit status as GitHub lists it. */
 type ReviewStatus = {
 	id: number;
+	node_id: string;
 	state: string;
 	description: string | null;
 	target_url: string | null;
 	created_at: string;
 };
+
+/** A GitHub commit status's numeric ID, used to compare writes. */
+function statusId(value: unknown): number {
+	if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1)
+		throw new Error("GitHub returned a review status without a valid numeric ID");
+	return value;
+}
 
 /** Why a passing run stored on Kixel Quest set no success: a newer `quest review` status on its head governs it. */
 type Superseded = { superseded: string };
@@ -299,9 +307,9 @@ async function openPull(
 				description: string;
 				/** Run before GitHub is asked again, as after a rate-limit wait; throwing stops the write. */
 				resend?: () => Promise<void>;
-				/** The id of this very write, found stored after a failure that may have hidden it; null when it is not. */
-				landed?: (started: number) => Promise<number | null>;
-			}): Promise<Unattested | { id: number }>;
+				/** This very write, found stored after a failure that may have hidden it; null when it is not. */
+				landed?: (started: number) => Promise<ReviewStatus | null>;
+			}): Promise<Unattested | { id: number; node: string }>;
 			/** The id of the newest `quest review` status GitHub lists on `head` for its diff from the merge base `from`; null when it lists none. */
 			newest(head: string, from: string): Promise<number | null>;
 			/** The newest `quest review` status GitHub lists on `head` for any diff, which the one context shows; null when it lists none. */
@@ -356,13 +364,20 @@ async function openPull(
 						: `several open PRs from ${branch} into ${base} with heads this checkout holds, none from ${head.owner}: ${held.map((each) => each.url).join(", ")}`,
 			canPush: github.push,
 		};
-	// The head's `quest review` statuses, newest first.
-	const reviewStatuses = async (sha: string) => {
-		const response = await github.client.request(
-			`${repositoryPath(repository)}/commits/${sha}/statuses?per_page=100`,
-		);
-		const statuses = (await response.json()) as (ReviewStatus & { context: string })[];
-		return statuses.filter((each) => each.context === REVIEW_CONTEXT);
+	// GitHub lists statuses newest first, across all contexts and diffs. Stop at the first matching status.
+	const latest = async (sha: string, target?: string): Promise<ReviewStatus | null> => {
+		for (
+			let next: string | undefined = `${repositoryPath(repository)}/commits/${sha}/statuses?per_page=100`;
+			next;
+		) {
+			const { rows, response } = await github.client.list(next);
+			const found = rows.find(
+				(each) => each.context === REVIEW_CONTEXT && (target === undefined || each.target_url === target),
+			);
+			if (found !== undefined) return { ...(found as ReviewStatus), id: statusId(found.id) };
+			next = link(response, "next");
+		}
+		return null;
 	};
 	return {
 		url: pull.url,
@@ -406,12 +421,17 @@ async function openPull(
 					landed === undefined
 						? true
 						: async (started) => {
-								const id = await landed(started);
-								return id === null ? undefined : new Response(JSON.stringify({ id }), { status: 201 });
+								const found = await landed(started);
+								return found === null
+									? undefined
+									: new Response(JSON.stringify(found), { status: 201 });
 							},
 				...(resend && { resend }),
 			});
-			if (response.ok) return { id: Number(object(await response.json()).id) };
+			if (response.ok) {
+				const written = object(await response.json());
+				return { id: statusId(written.id), node: string(written.node_id) };
+			}
 			const message = String(object(await response.json()).message);
 			if (response.status === 422)
 				return { refused: `GitHub refused the status on ${sha}: ${message}; push it, then review it again` };
@@ -424,11 +444,8 @@ async function openPull(
 				: { skipped: `you cannot push to ${name}, so only a maintainer's round counts` };
 		},
 		// A PR sharing the head with another merge base has its own diff, which its target names.
-		newest: async (sha, from) => {
-			const target = reviewTarget(repository, from, sha);
-			return (await reviewStatuses(sha)).find((each) => each.target_url === target)?.id ?? null;
-		},
-		latest: async (sha) => (await reviewStatuses(sha))[0] ?? null,
+		newest: async (sha, from) => (await latest(sha, reviewTarget(repository, from, sha)))?.id ?? null,
+		latest,
 	};
 }
 
@@ -627,16 +644,14 @@ export async function recordRounds(
 	}
 	const outcome = runOutcome(reviewed);
 	const mergeBase = git(root, ["merge-base", reviewed.base.sha, reviewed.head]);
-	const description = attestation(
-		{
-			tier: reviewed.risk.tier,
-			riskFile: riskFileId(reviewed.risk.classified.riskFile),
-		},
-		outcome,
-	);
-	const attestId = (state: "success" | "failure") =>
-		pull.attest({ head: reviewed.head, from: mergeBase, state, description });
-	const attest = async (state: "success" | "failure") => unattested(await attestId(state));
+	const risk = { tier: reviewed.risk.tier, riskFile: riskFileId(reviewed.risk.classified.riskFile) };
+	const attest = (state: "success" | "failure", unrecorded = false) =>
+		pull.attest({
+			head: reviewed.head,
+			from: mergeBase,
+			state,
+			description: attestation(risk, outcome, unrecorded),
+		});
 	// The fork's base is the remote's configured name, which a rewritten fetch URL, such as a mirror, may not serve, so
 	// the merge base this checkout reviewed from must be the one the fork's land gate binds the status to.
 	if (pull.fork) {
@@ -659,7 +674,7 @@ export async function recordRounds(
 		}
 		const unposted =
 			token === null ? `this host is not signed in to ${url}` : `${url} does not serve ${pull.repository}`;
-		const status = await attest(outcome === "findings open" ? "failure" : "success");
+		const status = unattested(await attest(outcome === "findings open" ? "failure" : "success"));
 		// A token that cannot push sets no status, which leaves nothing at all recording the run.
 		if (status !== null && "skipped" in status)
 			return { skipped: `nothing recorded on ${pull.url}: ${status.skipped}, and ${unposted}` };
@@ -676,7 +691,7 @@ export async function recordRounds(
 		throw new Error(
 			`${url} does not serve ${pull.repository}, so it would store no review of it; install its GitHub App on the repository first`,
 		);
-	const failed = await attestId("failure");
+	const failed = await attest("failure", true);
 	const status = unattested(failed);
 	// An acceptance no status records has not happened, so nothing posts it.
 	if (status !== null && reviewed.accepted !== undefined) return { ...on, status };
@@ -693,13 +708,17 @@ export async function recordRounds(
 	const upload: ReviewUpload = {
 		repositoryId: pull.repositoryId,
 		runs: [
-			reviewRun(reviewed, {
-				...at,
-				base: pull.base,
-				mergeBase,
-				// An acceptance runs no reviewer, so it starts no session that could replace another.
-				...("id" in failed && reviewed.accepted === undefined && { order: failed.id }),
-			}),
+			{
+				...reviewRun(reviewed, {
+					...at,
+					base: pull.base,
+					mergeBase,
+					// An acceptance runs no reviewer, so it starts no session that could replace another.
+					...("id" in failed && reviewed.accepted === undefined && { order: failed.id }),
+				}),
+				// Readers use the interim status's node ID to check whether its post is stored.
+				...("id" in failed && { status: failed.node }),
+			},
 		],
 		outcomes: outcomes.filter((each) => !unserved.has(each.repository)),
 	};
@@ -714,7 +733,8 @@ export async function recordRounds(
 				(await edited(pull, reviewed.body)))
 			: null;
 		waited = true;
-		return moved ?? ("id" in failed ? newerReview(pull, reviewed.head, mergeBase, failed.id) : null);
+		if (moved !== null || !("id" in failed)) return moved;
+		return newerReview(reviewed.head, await pull.newest(reviewed.head, mergeBase), failed.id);
 	};
 	const sending = await sendReviews(destination, ingest?.token ?? token, deps, upload, superseded);
 	if (sending !== null && "superseded" in sending) throw new Error(`${sending.superseded}, so the run is not sent`);
@@ -744,7 +764,7 @@ export async function recordRounds(
 			head: reviewed.head,
 			from: mergeBase,
 			failure: failed.id,
-			description,
+			description: attestation(risk, outcome),
 		});
 		if (passed !== null) return { ...sent, status: passed };
 	}
@@ -819,7 +839,13 @@ export async function resendRun(
 			: null;
 		if (moved !== null) throw new Error(`${moved}, so the saved run is kept for the next quest review`);
 		waited = true;
-		return failure === undefined ? null : newerReview(pull, run.head, unsent.mergeBase, failure);
+		if (failure === undefined) return null;
+		const listed = await pull.newest(run.head, unsent.mergeBase);
+		if (listed === null || listed < failure)
+			throw new Error(
+				`cannot read the quest review status this run set on ${run.head}; rerun quest review on the reviewing host`,
+			);
+		return newerReview(run.head, listed, failure);
 	};
 	let sent: Awaited<ReturnType<typeof sendReviews>>;
 	try {
@@ -907,7 +933,7 @@ async function attestPass(
 			newest.description === description &&
 			newest.target_url === target &&
 			Date.parse(newest.created_at) >= started - CLOCK_SKEW
-			? newest.id
+			? newest
 			: null;
 	};
 	try {
@@ -923,13 +949,8 @@ async function attestPass(
  * Why a run that set the failing status `failure` on `head`, for its diff from `from`, no longer governs it: a newer
  * status of the same diff, as from another checkout's review; null while none is.
  */
-async function newerReview(
-	pull: { newest(head: string, from: string): Promise<number | null> },
-	head: string,
-	from: string,
-	failure: number,
-): Promise<string | null> {
-	return newer(await pull.newest(head, from), failure)
+function newerReview(head: string, listed: number | null, failure: number): string | null {
+	return newer(listed, failure)
 		? `a newer quest review status on ${head} for the same diff than the one this run set governs it`
 		: null;
 }
