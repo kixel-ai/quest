@@ -1512,8 +1512,11 @@ A running command's load can lull, as between a build's phases, though it will
 soon take the whole host again. So where a systemd scope owns the command, its
 gate samples the scope's CPU use every 5 seconds and records the most CPUs the
 command kept busy over one sample in the last minute. While gated commands run,
-the load counts as at least the sum of those records, and nothing starts while
-they kept every CPU busy. Its memory can lull the same way, so on Linux 5.19
+the load counts as at least the sum of those records, capped on Linux at the
+most CPUs the host kept busy over any 5-second span in the last minute, so
+builds that take turns on the same CPUs count them once, and a command that
+ended counts for nothing. Nothing starts while they kept every CPU busy. Its
+memory can lull the same way, so on Linux 5.19
 or later the gate also records the scope's cgroup, from which every gate reads
 the command's peak memory, and available memory counts less what each running
 command's peak adds beyond what it holds now, inactive file cache excluded. A
@@ -1524,6 +1527,11 @@ Windows and Linux without a systemd user manager have no scope to measure, so
 available memory less one budget per recent command decides there, with the
 busy CPUs on Linux. macOS counts reclaimable cache as used, so the gate reads no
 memory there and the load average alone decides.
+
+An outermost gate's line in the waits log (`$XDG_STATE_HOME/quest/waits`, see
+`quest usage`) also records `waited`: the milliseconds its admission waited
+because the CPUs (`load`) or `memory` had no room for it and the commands queued
+ahead of it. It stays on the host and is left out of session records.
 
 A user's admissions on one host are recorded under
 `~/.cache/quest/admissions-v2/<hostname>`, whatever the caller's environment or

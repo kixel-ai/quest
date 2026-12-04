@@ -43,6 +43,7 @@ import {
 	owner,
 	processStart,
 	memoryRoom,
+	room,
 	RECENT_MS,
 	SETTLE_MS,
 	job,
@@ -241,6 +242,28 @@ test("a running command that kept every CPU busy holds the host through a lull i
 	]);
 });
 
+test("running commands' peaks count at most the host's, so builds taking turns on its CPUs count them once", async () => {
+	// Two builds each kept three of four CPUs busy in the last minute, but took turns: the host peaked at three.
+	const state = { now: 0, load: 1, memory: Infinity };
+	const host = testHost(tempDir(), state);
+	expect(
+		host.publish(host.ledger(), [
+			{ id: "a", at: -10 * RECENT_MS, ...me, cores: 3 },
+			{ id: "b", at: -10 * RECENT_MS, ...me, cores: 3 },
+		]),
+	).toBe(true);
+	let peak: number | undefined = 3;
+	host.peak = () => peak;
+	expect(room({ load: 4, memory: GiB }, host, 0)).toBeNull();
+	// Without the host's history, their peaks add up and fill every CPU.
+	peak = undefined;
+	expect(room({ load: 4, memory: GiB }, host, 0)).toBe("load");
+	// Once one ends, it counts for nothing, whatever the host's peak.
+	peak = Infinity;
+	host.publish(host.ledger(), [{ id: "b", at: -10 * RECENT_MS, ...me, cores: 3 }]);
+	expect(room({ load: 4, memory: GiB }, host, 0)).toBeNull();
+});
+
 /** A fake `/proc/stat` of `cpus` CPUs, whose aggregate line `advance` adds ticks to. */
 function procStat(cpus: number) {
 	const proc = tempDir();
@@ -273,26 +296,46 @@ test("busy CPUs leave out I/O wait, and are measured from samples every gate on 
 	expect(busyCpus(proc, file, 0)).toBeUndefined();
 	// Three of four CPUs wait on disk, which a load average counts as load, and half of one is busy.
 	advance(CPU_SAMPLE_MS, 0.125, 0.75);
-	expect(busyCpus(proc, file, CPU_SAMPLE_MS)).toBeCloseTo(0.5);
+	expect(busyCpus(proc, file, CPU_SAMPLE_MS)?.now).toBeCloseTo(0.5);
 	// A sample less than CPU_SAMPLE_MS newer is not recorded, so another caller measures from the first.
 	advance(CPU_SAMPLE_MS / 2, 0.125, 0.75);
-	expect(busyCpus(proc, file, 1.5 * CPU_SAMPLE_MS)).toBeCloseTo(0.5);
+	expect(busyCpus(proc, file, 1.5 * CPU_SAMPLE_MS)?.now).toBeCloseTo(0.5);
 	expect(JSON.parse(readFileSync(file, "utf8")).map(({ at }: { at: number }) => at)).toEqual([0, CPU_SAMPLE_MS]);
 	// Measured over the last SETTLE_MS once samples reach that far back: 1.5 s at half a CPU, then two CPUs.
 	advance(SETTLE_MS - 1.5 * CPU_SAMPLE_MS, 0.5);
-	expect(busyCpus(proc, file, SETTLE_MS)).toBeCloseTo(1.55);
+	expect(busyCpus(proc, file, SETTLE_MS)?.now).toBeCloseTo(1.55);
 	advance(SETTLE_MS, 0.7);
-	expect(busyCpus(proc, file, 2 * SETTLE_MS)).toBeCloseTo(2.8);
+	expect(busyCpus(proc, file, 2 * SETTLE_MS)?.now).toBeCloseTo(2.8);
 	// Less than one idle CPU may hide any amount of runnable work.
 	advance(SETTLE_MS, 0.76);
-	expect(busyCpus(proc, file, 3 * SETTLE_MS)).toBe(Infinity);
-	// Samples older than twice that, or dated in the future by a clock stepped backward, are dropped.
+	expect(busyCpus(proc, file, 3 * SETTLE_MS)?.now).toBe(Infinity);
+	// The current span needs a sample within twice that, and samples dated in the future by a clock stepped backward are dropped.
 	advance(3 * SETTLE_MS, 0.5);
 	expect(busyCpus(proc, file, 6 * SETTLE_MS)).toBeUndefined();
-	expect(busyCpus(proc, file, SETTLE_MS)).toBeUndefined();
+	expect(busyCpus(proc, file, -SETTLE_MS)).toBeUndefined();
 	// A file cut short reads as no samples.
 	writeFileSync(file, "[");
 	expect(busyCpus(proc, file, SETTLE_MS + CPU_SAMPLE_MS)).toBeUndefined();
+});
+
+test("the host's peak busy CPUs hold its busiest span for a minute", () => {
+	const { proc, advance } = procStat(4);
+	const file = join(tempDir(), "cpu");
+	expect(busyCpus(proc, file, 0)).toBeUndefined();
+	advance(SETTLE_MS, 0.5);
+	expect(busyCpus(proc, file, SETTLE_MS)?.peak).toBeCloseTo(2);
+	advance(SETTLE_MS, 0.75);
+	expect(busyCpus(proc, file, 2 * SETTLE_MS)?.peak).toBeCloseTo(3);
+	// One CPU busy since, which the busiest span outweighs until it is a minute old.
+	for (let now = 3 * SETTLE_MS; now < 2 * SETTLE_MS + RECENT_MS; now += SETTLE_MS) {
+		advance(SETTLE_MS, 0.25);
+		expect(busyCpus(proc, file, now)?.peak).toBeCloseTo(3);
+	}
+	advance(SETTLE_MS, 0.25);
+	expect(busyCpus(proc, file, 2 * SETTLE_MS + RECENT_MS)).toEqual({
+		now: expect.closeTo(1),
+		peak: expect.closeTo(1),
+	});
 });
 
 test("busy CPUs are measured from the sample nearest SETTLE_MS old", () => {
@@ -300,10 +343,10 @@ test("busy CPUs are measured from the sample nearest SETTLE_MS old", () => {
 	const file = join(tempDir(), "cpu");
 	expect(busyCpus(proc, file, 0)).toBeUndefined();
 	advance(SETTLE_MS, 0);
-	expect(busyCpus(proc, file, SETTLE_MS)).toBe(0);
+	expect(busyCpus(proc, file, SETTLE_MS)?.now).toBe(0);
 	// Of samples 9.9 and 4.9 seconds old, the younger spans only the burst since.
 	advance(SETTLE_MS - 100, 0.9);
-	expect(busyCpus(proc, file, 2 * SETTLE_MS - 100)).toBe(Infinity);
+	expect(busyCpus(proc, file, 2 * SETTLE_MS - 100)?.now).toBe(Infinity);
 });
 
 test("a host whose CPUs wait on disk admits, and one whose CPUs are all busy waits", async () => {
@@ -314,7 +357,7 @@ test("a host whose CPUs wait on disk admits, and one whose CPUs are all busy wai
 	// Half a CPU busy and three waiting on disk, which a load average counts as load.
 	const events: string[] = [];
 	const host = testHost(tempDir(), state, events);
-	host.load = () => busyCpus(proc, file, state.now);
+	host.load = () => busyCpus(proc, file, state.now)?.now;
 	host.sleep = async (ms) => {
 		events.push(`sleep ${ms}`);
 		state.now += ms;
@@ -573,6 +616,36 @@ test("waiting callers start in arrival order, a later one first only while the h
 	await admit(limits, roomy, signal, (reason) => events.push(reason));
 	expect(events).toEqual([]);
 	expect(roomy.ledger().admissions).toEqual([build, earlier, { id: expect.any(String), at: 0, ...me }]);
+});
+
+test("an admission reports how long CPUs and memory held it, but not the spacing", async () => {
+	const limits = { load: 4, memory: GiB };
+	const build = { id: "build", at: -10 * RECENT_MS, ...me };
+	const state = { now: 0, load: 5, memory: GiB / 2 };
+	const host = testHost(tempDir(), state);
+	expect(host.publish(host.ledger(), [build])).toBe(true);
+	// Both short for one sleep, then memory alone for one, then room.
+	const steps = [{ load: 1 }, { memory: Infinity }];
+	const settle = host.sleep;
+	host.sleep = async (ms, abort) => {
+		await settle(ms, abort);
+		Object.assign(state, steps.shift());
+	};
+	const { waited } = await admit(limits, host, signal);
+	expect(waited).toEqual({ load: SETTLE_MS, memory: 2 * SETTLE_MS });
+
+	// Behind a queued caller, the queue's wait counts toward the CPUs that lack room for both; spacing counts toward neither.
+	const queued = testHost(tempDir(), { now: 0, load: 3, memory: Infinity });
+	expect(queued.publish(queued.ledger(), [build, { id: "earlier", at: 0, ...me, queued: true }])).toBe(true);
+	const sleep = queued.sleep;
+	queued.sleep = async (ms, abort) => {
+		await sleep(ms, abort);
+		const ledger = queued.ledger();
+		const rest = ledger.admissions.filter(({ id }) => id !== "earlier");
+		if (rest.length < ledger.admissions.length)
+			expect(queued.publish(ledger, [...rest, { id: "started", at: SETTLE_MS, ...me }])).toBe(true);
+	};
+	expect((await admit(limits, queued, signal)).waited).toEqual({ load: SETTLE_MS, memory: 0 });
 });
 
 test("a place frees once its gate ends or its caller cancels, or a minute after its last refresh without a start", async () => {
