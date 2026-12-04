@@ -13,10 +13,10 @@ Decided 2026-11-28 (maintainer, `/quest-run` on [kixel-ai/quest#999](https://git
 - Levels? ✅ A PR's review level is its size (`XS`..`XL`), one step down for low risk, one up for high risk, and one up on a first stall, at most `XXL` ([stall detection](/quest/m0/advise-stop.md) hands a later stall, or any at `XXL`, back to the maintainer, as decided on [kixel-ai/quest#1009](https://github.com/kixel-ai/quest/pull/1009#issuecomment-7246837307)); `XXS` and `XXL` come only from those steps, and no quest or PR is sized either (rejected: the `0`–`6` `(size + risk)` rung numbering).
 - Effort equivalence? ✅ Neon and Fable run at the same effort and every Codex model one step higher (Fable medium ≈ Astra high); Neon and Fable never run at low.
 - Vendor preference? ✅ Codex first for reviews, Neon then Fable for advice, Claude (Opus) for writing.
-- Fallbacks? ✅ A plain priority order, not conditions: a level fills its seats left to right from the models that can run, with a vendor's second model last on the list, so at `XL` with Claude at its usage limit Sol fills Opus's seat ([2026-11-28](https://github.com/kixel-ai/quest/pull/999#issuecomment-7247240651); rejected: the literal "only without Neon" and "only without Codex" conditions, and seating one model per vendor before any second).
-- Availability? ✅ Each ladder fills its seats left to right from the models that can run, falling through on not installed, logged out, or usage limit, recording the skip in the report and telemetry, and failing as an outage only when fewer can run than the level has seats; a writer at its usage limit waits instead (rejected: waiting on usage limits for reviews, advice, and audits).
+- Fallbacks? ✅ A plain priority order, not conditions: a level fills its seats left to right from the models that can run, with a vendor's second model last on the list, so at `XL` with Claude at its usage limit Sol fills Opus's seat ([2026-11-28](https://github.com/kixel-ai/quest/pull/999#issuecomment-7247240651); rejected: the literal "only without Neon" and "only without Codex" conditions, and seating one model per vendor before any second). Superseded for `M` and up by the 2026-12-03 amendment below, where those levels have no fallback.
+- Availability? ✅ Each ladder fills its seats left to right from the models that can run, falling through on not installed, logged out, or usage limit, recording the skip in the report and telemetry, and failing as an outage only when fewer can run than the level has seats; a writer at its usage limit waits instead (rejected: waiting on usage limits for reviews, advice, and audits; amended 2026-12-03: a writer at its usage limit hands its quest or PR to the next writer, and an armed PR counts in its arm whoever continues it, [kixel-ai/quest#1310](https://github.com/kixel-ai/quest/pull/1310)).
 - Exploration? ✅ On every ladder, 25% of PRs skip the first model, decided once per PR from a hash so its arm holds across rounds, while the level and which models can run still decide who reviews (rejected: reviews, advice, and audits only; reviews only). No arm or skip field goes on the wire: each posted round names the model and effort that ran, and readouts attribute its results to that reviewer, not to the one its arm would have seated, so the skip only generates samples for the other models ([2026-11-28](https://github.com/kixel-ai/quest/pull/1014#issuecomment-7248801040); [kixel-ai/quest#1009](https://github.com/kixel-ai/quest/pull/1009#issuecomment-7246837307), [kixel-ai/quest#999](https://github.com/kixel-ai/quest/pull/999#issuecomment-7247640505); rejected: `explored` and `skipped` on `ReviewRun`).
-- Review ladder (seats; models; fallbacks, in order)? ✅
+- Review ladder (seats; models; fallbacks, in order)? ✅ (Neon's and Fable's seats below were dropped 2026-12-03, as amended at the end)
   - `XXS`: 1; Sol medium; Opus medium
   - `XS`: 1; Sol high; Opus medium
   - `S`: 1; Sol xhigh; Opus high
@@ -25,6 +25,7 @@ Decided 2026-11-28 (maintainer, `/quest-run` on [kixel-ai/quest#999](https://git
   - `XL`: 3; Astra high + Opus high + Neon medium; Sol xhigh, then Fable medium
   - `XXL` (the ceiling; a stall here hands back to the maintainer): 3; Astra xhigh + Fable high + Neon high; Sol xhigh, then Opus xhigh
   - (rejected: Sol and Astra both seated at `XL`; Sol at `XL` with Astra first appearing at `XXL`; Astra ahead of Sol on `M`–`L`; no Neon on any level)
+  - Amended 2026-12-03 (maintainer): Codex and Claude only, keeping Neon's usage for the maintainer. On heads two or more seats reviewed since 2026-11-30, Neon raised 0.30 valid findings per PR that no other seat raised, against Sol's 1.76, Astra's 1.46, and Opus's 1.07, and returned none on 69% of them; on three-seat heads Fable raised 0.44 to Opus's 0.60 at several times the cost, while Sol beside Astra raised 1.62, so the third seat stays as a second Codex seat. `M`: Sol xhigh + Opus medium; `L`: Sol xhigh + Opus high; `XL`: Astra high + Opus xhigh + Sol xhigh; `XXL`: Astra xhigh + Opus xhigh + Sol xhigh; no level from `M` up falls back. Neon and Fable still advise.
 
 Standing from 2026-11-28: a PR's level never lowers mid-PR; unique valid findings are tracked per seat; the ceiling is recalibrated every N PRs.
 
@@ -40,7 +41,7 @@ Tests: a posted run carries what `Reviewed` holds; `quest usage` counts a findin
 
 ## Waiting
 
-- ClickHouse ingest rollout: before enabling the sender, verify against `POST /ingest/reviews` (with `QUEST_INGEST_TOKEN`) and `POST /api/query` (with `QUEST_QUERY_TOKEN`) in [push-first ingest](/quest/m0/visibility/ingest.md) that a review run carrying `level` is stored and read back cleanly.
+- ClickHouse ingest rollout: before enabling the sender, verify against `POST /ingest/reviews` (with `QUEST_INGEST_TOKEN`) and `POST /api/query` (with `QUEST_QUERY_TOKEN`) in [push-first ingest](https://github.com/kixel-ai/quest/pull/1258) that a review run carrying `level` is stored and read back cleanly.
 
 ## Required
 
@@ -49,4 +50,4 @@ Tests: a posted run carries what `Reviewed` holds; `quest usage` counts a findin
 ## Related
 
 - [Score-progress and dispute stall detection](/quest/m0/advise-stop.md) - steps a stalled PR up a level and persists it across hosts
-- [Routing evidence](/quest/m1/routing-evidence/README.md) - tracks per-level findings, fix rate, spend, and escapes
+- [Model check](/quest/m1/model-check.md) - tracks findings, fix rate, spend, and escapes

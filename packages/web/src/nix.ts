@@ -1,5 +1,5 @@
 import { nixCredential } from "../../cache/src/auth";
-import { HOST, serve as serveCache } from "../../cache/src/nix";
+import { bucket, HOST, serve as serveCache } from "../../cache/src/nix";
 import { json } from "../../cache/src/response";
 import { tagGuarded } from "../../cache/src/tags";
 import { Access, holds } from "./access";
@@ -79,7 +79,7 @@ async function admit(env: Env, authorization: string | undefined, now: number): 
 const refused = new Map<string, number>();
 const REFUSAL_AGE = 60 * 1000;
 
-async function push(env: Env, claims: oidc.Claims, now: number) {
+async function admitPush(env: Env, claims: oidc.Claims, now: number) {
 	// Under the account the App's installation is allowed for, since a transferred repository keeps its id.
 	const row = await env.DB.prepare(
 		`SELECT r.private, r.installation_id, r.owner, r.name FROM repositories r
@@ -112,9 +112,16 @@ async function push(env: Env, claims: oidc.Claims, now: number) {
 
 /** Serves Nix through the legacy Worker's repository index until route cutover. */
 export function serve(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+	const privateBucket = () => bucket(env, "NIX_B2_PRIVATE", "private", "nix-private", env.NIX_SIGNING_KEY_PRIVATE);
 	return serveCache(request, env, ctx, {
-		read: (authorization, now) => admit(env, authorization, now),
-		push: (claims, now) => push(env, claims, now),
+		async read(authorization, now) {
+			return (await admit(env, authorization, now)) ?? [privateBucket()];
+		},
+		async push(claims, now) {
+			const allowed = await admitPush(env, claims, now);
+			if (allowed instanceof Response || claims.visibility === "public") return allowed;
+			return { ...allowed, privateBucket: privateBucket() };
+		},
 		lost: (error) =>
 			alert.reportRequest({
 				route: `${request.method} nix`,

@@ -82,6 +82,8 @@ export function nixLog(named: readonly string[]) {
 			} catch {
 				return line;
 			}
+			// JSON that is no object, such as `@nix null`, is no Nix event either.
+			if (typeof event !== "object" || event === null) return line;
 			const { action, id, type, level } = event;
 			const fields = Array.isArray(event.fields) ? event.fields : [];
 			const shown = typeof level === "number" && level <= INFO;

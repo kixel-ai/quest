@@ -420,6 +420,13 @@ export interface Pick {
 	direct: boolean;
 }
 
+/** The disposition the forge observed for the requested landing head. */
+export interface LandingReceipt {
+	head: string;
+	/** `armed` means auto-merge is enabled. `queued` means a merge queue has the head. */
+	outcome: "armed" | "queued" | "merged";
+}
+
 /**
  * The writes quest makes to a forge. A refusal the caller should report rather than retry, such as another session
  * holding the PR, is a `Refusal`.
@@ -448,8 +455,8 @@ export interface ForgeWrites {
 	ready(pull: PullRequest, token: string | null): Promise<Hold | null>;
 	/** Give up the hold `token` names; one already gone counts as given up. Works on a merged or closed PR too. */
 	release(pull: PullRequest, token: string): Promise<Hold>;
-	/** Queue the PR's head to land, refusing once it moved or while a session holds the PR. */
-	pick(pull: PullRequest, pick: Pick): Promise<void>;
+	/** Land the PR's head or request its landing, returning the observed disposition. */
+	pick(pull: PullRequest, pick: Pick): Promise<LandingReceipt>;
 }
 
 /** Each call Kixel Quest serves at `POST /forge/<call>`: the request it takes and the value it answers. */
@@ -818,6 +825,7 @@ const reviewRun = shape<ReviewRun>({
 			escalatedLevel: nullable(oneOf(LEVELS)),
 		}),
 	),
+	order: maybe(count),
 	status: maybe(name),
 });
 

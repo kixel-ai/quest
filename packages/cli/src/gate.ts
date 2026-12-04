@@ -78,6 +78,11 @@ export interface Host {
 	 * the 1-minute load average.
 	 */
 	load(): number | undefined;
+	/**
+	 * The most CPUs the host kept busy over a span in the last minute on Linux (see `busyCpus`), which caps the sum
+	 * of the running commands' own peaks; undefined where the host keeps no such history, which leaves it uncapped.
+	 */
+	peak(): number | undefined;
 	/** Bytes available to a new command without swapping. */
 	memory(): number;
 	/** Wall-clock milliseconds, shared by every process on the host. */
@@ -116,6 +121,16 @@ export interface Limits {
 }
 
 export type Waiting = WaitReason;
+
+/**
+ * Milliseconds a caller waited while the host's CPUs, or its memory, had no room for it and every caller queued
+ * ahead of it; a wait both lacked counts toward each. A `queue` wait counts toward what held the queue; the spacing
+ * between admissions and the first CPU sample count toward neither.
+ */
+export interface Waited {
+	load: number;
+	memory: number;
+}
 
 /**
  * Admissions that only fit the host's raw load and memory, not its headroom,
@@ -317,16 +332,16 @@ interface CpuSample {
 }
 
 /**
- * The CPUs busy over the span closest to SETTLE_MS, from `proc`'s `stat` and the samples every gate on
- * the host shares in `file`, which this call adds to: user, nice, system, IRQ, and steal time count,
- * idle and I/O wait do not, so tasks blocked on disk leave their CPUs free. Undefined while no
- * sample is at least CPU_SAMPLE_MS old.
+ * The CPUs busy now, over the span closest to SETTLE_MS, and at peak, the most over any such span in the last
+ * RECENT_MS, the current one included, from `proc`'s `stat` and the samples every gate on the host shares in `file`,
+ * which this call adds to: user, nice, system, IRQ, and steal time count, idle and I/O wait do not, so tasks blocked
+ * on disk leave their CPUs free. Undefined while no sample is at least CPU_SAMPLE_MS old.
  *
  * Busy CPUs top out at the CPU count however much more work is runnable, so less than one idle CPU
  * reads as unbounded load: the host may be oversubscribed by any amount, and has no CPU for one
  * more command.
  */
-export function busyCpus(proc: string, file: string, now: number): number | undefined {
+export function busyCpus(proc: string, file: string, now: number): { now: number; peak: number } | undefined {
 	const stat = readFileSync(join(proc, "stat"), "utf8");
 	// user nice system idle iowait irq softirq steal; guest time is already in user and nice.
 	const fields = /^cpu +(\d+(?: +\d+){7})/m.exec(stat)?.[1]?.split(/ +/).map(Number);
@@ -336,17 +351,9 @@ export function busyCpus(proc: string, file: string, now: number): number | unde
 	const total = fields.reduce((sum, ticks) => sum + ticks, 0);
 	const current: CpuSample = { at: now, busy: total - fields[3]! - fields[4]!, total };
 	// A clock stepped backward dates samples in the future; they are dropped with the stale ones.
-	const samples = readSamples(file).filter((sample) => sample.at <= now && sample.at > now - 2 * SETTLE_MS);
-	// The sample closest to SETTLE_MS old, so the span is about SETTLE_MS wherever samples allow.
-	const base = samples
-		.filter((sample) => sample.at <= now - CPU_SAMPLE_MS)
-		.reduce<CpuSample | undefined>(
-			(best, sample) =>
-				best === undefined || Math.abs(now - sample.at - SETTLE_MS) < Math.abs(now - best.at - SETTLE_MS)
-					? sample
-					: best,
-			undefined,
-		);
+	const samples = readSamples(file).filter(
+		(sample) => sample.at <= now && sample.at > now - RECENT_MS - 2 * SETTLE_MS,
+	);
 	const newest = samples.at(-1);
 	if (newest === undefined || newest.at <= now - CPU_SAMPLE_MS) {
 		mkdirSync(dirname(file), { recursive: true });
@@ -355,10 +362,33 @@ export function busyCpus(proc: string, file: string, now: number): number | unde
 		// Concurrent callers each replace the file whole, so a lost sample only shortens the history.
 		renameSync(draft, file);
 	}
+	const busy = (end: CpuSample) => busyBefore(samples, end, cpus);
+	const latest = busy(current);
+	if (latest === undefined) return undefined;
+	const peak = samples
+		.filter((sample) => sample.at > now - RECENT_MS)
+		.reduce((most, sample) => Math.max(most, busy(sample) ?? 0), latest);
+	return { now: latest, peak };
+}
+
+/**
+ * The CPUs busy over the span ending at `end`, from the earlier sample closest to SETTLE_MS before it, at least
+ * CPU_SAMPLE_MS and at most twice SETTLE_MS older; undefined without one, or for counters that ran backward, as in
+ * a sample from another boot. Less than one idle CPU reads as Infinity (see `busyCpus`).
+ */
+function busyBefore(samples: CpuSample[], end: CpuSample, cpus: number): number | undefined {
+	const base = samples
+		.filter((sample) => sample.at <= end.at - CPU_SAMPLE_MS && sample.at > end.at - 2 * SETTLE_MS)
+		.reduce<CpuSample | undefined>(
+			(best, sample) =>
+				best === undefined || Math.abs(end.at - sample.at - SETTLE_MS) < Math.abs(end.at - best.at - SETTLE_MS)
+					? sample
+					: best,
+			undefined,
+		);
 	if (base === undefined) return undefined;
-	const ticks = current.total - base.total;
-	const busy = current.busy - base.busy;
-	// Counters that ran backward, as in a sample from another boot, measure nothing.
+	const ticks = end.total - base.total;
+	const busy = end.busy - base.busy;
 	if (ticks <= 0 || busy < 0) return undefined;
 	const used = (busy / ticks) * cpus;
 	return cpus - used < 1 ? Infinity : used;
@@ -599,7 +629,10 @@ export function fileHost(directory: string, now = Date.now, uid?: number): Host 
 		}
 	};
 	return {
-		load: () => (process.platform === "linux" ? busyCpus("/proc", join(directory, CPU_FILE), now()) : loadavg()[0]),
+		load: () =>
+			process.platform === "linux" ? busyCpus("/proc", join(directory, CPU_FILE), now())?.now : loadavg()[0],
+		peak: () =>
+			process.platform === "linux" ? busyCpus("/proc", join(directory, CPU_FILE), now())?.peak : undefined,
 		// macOS counts reclaimable cache as used, so only its load is gated.
 		memory: () =>
 			process.platform === "darwin"
@@ -714,6 +747,17 @@ export function gateSlots(host: Host): { running: number; queued: number } {
 }
 
 /**
+ * The CPUs the running commands count for through a lull: the sum of the most each kept busy in the last minute,
+ * capped at the most the host kept busy then, so commands that took turns on the same CPUs count them once, and a
+ * command that ended counts for nothing.
+ */
+function busiest(host: Host, running: Iterable<Admission>): number {
+	let sum = 0;
+	for (const admission of running) sum += admission.cores ?? 0;
+	return sum === 0 ? 0 : Math.min(sum, host.peak() ?? Infinity);
+}
+
+/**
  * Whether the host's memory has room for a command arriving now even with `reserved` more recent
  * admissions counted against it: work admitted elsewhere that has not reached the gate yet, such
  * as an agent still reading (see admission.ts). Neither load nor the gate's queue counts, so work
@@ -737,7 +781,7 @@ export function room(limits: Limits, host: Host, reserved: number): Waiting | nu
 	const { queued, running, recent } = snapshot(host);
 	const measured = host.load();
 	if (measured === undefined) return "load";
-	const used = running.reduce((sum, admission) => sum + (admission.cores ?? 0), 0);
+	const used = busiest(host, running);
 	const load = running.length > 0 ? Math.max(measured, used) : Math.min(measured, limits.load);
 	const { memory, reserved: recentMemory } = standing(limits, host, running, recent);
 	if (load > limits.load || used >= limits.load) return "load";
@@ -770,8 +814,9 @@ export function room(limits: Limits, host: Host, reserved: number): Waiting | nu
  * A running command's load can lull, as between a build's phases, while it will
  * soon take the whole host again. So where gates measure their commands (see
  * `measure`), the load counts as at least the CPUs those commands kept busy at
- * their busiest in the last minute, and nothing is admitted while they kept
- * every CPU busy. Likewise its memory can lull, so available memory counts
+ * their busiest in the last minute, capped on Linux at the most the host kept
+ * busy then (see `busiest`), and nothing is admitted while they kept every CPU
+ * busy. Likewise its memory can lull, so available memory counts
  * less what each running command's peak adds beyond what it holds now, and a
  * measured recent admission reserves that, or one command's memory if more,
  * rather than one command's memory on top of it.
@@ -787,7 +832,7 @@ export function room(limits: Limits, host: Host, reserved: number): Waiting | nu
  *
  * Each caller decides against the newest ledger and publishes atomically, so
  * concurrent callers never exceed the rule and one always wins while it has
- * room. There is no admission timeout. Resolves with the admission's id.
+ * room. There is no admission timeout. Resolves with the admission's id and what it waited on.
  */
 export async function admit(
 	limits: Limits,
@@ -795,8 +840,9 @@ export async function admit(
 	signal: AbortSignal,
 	waiting?: (reason: Waiting) => void,
 	precedence: Precedence = {},
-): Promise<string> {
+): Promise<{ id: string; waited: Waited }> {
 	const id = randomUUID();
+	const waited: Waited = { load: 0, memory: 0 };
 	// A place in the queue has an id of its own, so publishing the admission adds a new entry.
 	const place = randomUUID();
 	// Every admission names its gate's start, so a reused process ID holds no slot.
@@ -852,18 +898,23 @@ export async function admit(
 			await host.sleep(CPU_SAMPLE_MS, signal);
 			return false;
 		}
-		const used = precedence.priority ? 0 : [...running].reduce((sum, admission) => sum + (admission.cores ?? 0), 0);
+		const used = precedence.priority ? 0 : busiest(host, running);
 		// The load counts as at least the CPUs the running commands kept busy, and without one as having room.
 		const load = running.size > 0 ? Math.max(measured, used) : Math.min(measured, limits.load);
 		const { memory, reserved } = standing(limits, host, [...running], recent);
+		// Every caller queued ahead takes a slot before this one, so it starts first only while
+		// the host has room for them all.
+		const taken = recent.length + ahead;
+		const cpuRoom = load + taken < limits.load;
+		const memoryRoom = memory - reserved - ahead * limits.memory >= limits.memory;
+		// What holds this caller: a resource with no room, or none for those ahead; the spacing alone holds neither.
+		const cpuShort = load > limits.load || used >= limits.load || (ahead > 0 && !cpuRoom);
+		const memoryShort = memory < limits.memory || (ahead > 0 && !memoryRoom);
 		let wait = SETTLE_MS;
 		if (load > limits.load || used >= limits.load) waiting?.("load");
 		else if (memory < limits.memory) waiting?.("memory");
 		else {
-			// Every caller queued ahead takes a slot before this one, so it starts first only while
-			// the host has room for them all.
-			const taken = recent.length + ahead;
-			const headroom = load + taken < limits.load && memory - reserved - ahead * limits.memory >= limits.memory;
+			const headroom = cpuRoom && memoryRoom;
 			if (!headroom && ahead > 0) waiting?.("queue");
 			else {
 				const last = Math.max(-Infinity, ...recent.map((admission) => admission.at));
@@ -877,13 +928,17 @@ export async function admit(
 			}
 		}
 		await host.sleep(wait, signal);
+		// A clock stepped backward measures no wait.
+		const slept = Math.max(0, host.now() - now);
+		if (cpuShort) waited.load += slept;
+		if (memoryShort) waited.memory += slept;
 		return false;
 	};
 
 	try {
 		for (;;) {
 			signal.throwIfAborted();
-			if (await turn()) return id;
+			if (await turn()) return { id, waited };
 		}
 	} finally {
 		// A cancelled caller leaves the queue at once, rather than once its gate ends.
@@ -1260,6 +1315,8 @@ interface Observed {
 	/** The CPU milliseconds the command used, where its owner measured them. */
 	cpu?: number | null;
 	waitReason?: Waiting;
+	/** What its admission waited on. */
+	waited?: Waited;
 	resources?: Partial<CommandMetrics>;
 }
 
@@ -1328,6 +1385,7 @@ export async function gate(command: string[], options: GateOptions = {}): Promis
 						admitted,
 						end: ended,
 						cpu: observed.cpu ?? null,
+						waited: observed.waited ?? null,
 					},
 					{ cwd: directory },
 				),
@@ -1432,8 +1490,10 @@ async function gated(
 			const user = sliceUser(unit);
 			const host = options.host ?? fileHost(claimDirectory(), Date.now, user);
 			const limits = hostLimits(undefined, usableMemory(user));
-			admitted = { host, id: await admit(limits, host, cancel.signal, notice, precedence) };
+			const { id, waited } = await admit(limits, host, cancel.signal, notice, precedence);
+			admitted = { host, id };
 			observed.admitted = Date.now();
+			observed.waited = waited;
 		} catch (error) {
 			if (cancel.signal.aborted) return cancelled(cancel.signal);
 			throw error;

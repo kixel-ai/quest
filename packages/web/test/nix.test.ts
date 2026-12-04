@@ -493,7 +493,7 @@ describe("reads", () => {
 		const ask = () => SELF.fetch(`${CACHE}/private/nix-cache-info`, { headers: { Authorization: basic(token) } });
 		expect((await ask()).status).toBe(200);
 		await env.DB.prepare("DELETE FROM org_memberships WHERE github_id = ?").bind(id).run();
-		expect((await ask()).status).toBe(401);
+		expect((await ask()).status).toBe(403);
 	});
 });
 

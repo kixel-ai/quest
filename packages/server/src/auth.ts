@@ -3,9 +3,14 @@
 
 import { createHash, timingSafeEqual } from "node:crypto";
 
-/** Who an ingest token was issued to: a person's GitHub login and the host it lives on. */
+/**
+ * Who an ingest token was issued to: a person's GitHub login, their GitHub user ID, which names them in every row the
+ * Worker's posts also reach, and the host it lives on.
+ */
 export interface Sender {
 	person: string;
+	/** Null only for a Worker post replayed from before it recorded its sender. */
+	githubId: number | null;
 	host: string;
 }
 
@@ -28,25 +33,28 @@ const entries = (list: string): string[] =>
 		.map((entry) => entry.trim())
 		.filter((entry) => entry !== "");
 
-/** Parse a comma-separated list of hex SHA-256 digests, failing on a malformed or empty list. */
-export function tokenDigests(list: string): Buffer[] {
-	const digests = entries(list).map((hex) => digestOf(hex, "a query token digest"));
-	if (digests.length === 0) throw new Error("no query token digests are configured");
+/** Parse a comma-separated list of hex SHA-256 digests for one setting. */
+export function tokenDigests(list: string, setting = "QUEST_QUERY_TOKEN_SHA256"): Buffer[] {
+	const digests = entries(list).map((hex) => digestOf(hex, setting));
+	if (digests.length === 0) throw new Error(`no digests are configured in ${setting}`);
 	return digests;
 }
 
 /**
- * Parse a comma-separated list of `person@host=<hex SHA-256>` entries, failing on a malformed or empty list or a
+ * Parse a comma-separated list of `login:githubId@host=<hex SHA-256>` entries, failing on a malformed or empty list or a
  * repeated digest. A holder may hold two tokens while one replaces the other.
  */
 export function ingestTokens(list: string): IngestToken[] {
 	const tokens = entries(list).map((entry): IngestToken => {
-		const match = /^([A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))@([A-Za-z0-9][A-Za-z0-9._-]{0,99})=(.*)$/.exec(entry);
+		const match =
+			/^([A-Za-z0-9](?:[A-Za-z0-9-]{0,38})):([1-9]\d{0,15})@([A-Za-z0-9][A-Za-z0-9._-]{0,99})=(.*)$/.exec(entry);
 		if (match === null)
-			throw new Error("an ingest token is not `person@host=<sha256>` with a GitHub login and host");
+			throw new Error(
+				"an ingest token is not `login:githubId@host=<sha256>` with a GitHub login, its user ID, and host",
+			);
 		return {
-			sender: { person: match[1]!, host: match[2]! },
-			digest: digestOf(match[3]!, "an ingest token digest"),
+			sender: { person: match[1]!, githubId: Number(match[2]), host: match[3]! },
+			digest: digestOf(match[4]!, "an ingest token digest"),
 		};
 	});
 	if (tokens.length === 0) throw new Error("no ingest tokens are configured");

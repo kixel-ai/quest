@@ -8,7 +8,7 @@ import { QUOTA_AGE, QUOTA_RESOURCES, type QuotaUpload, parseQuota } from "@kixel
 import type { GitHubDependencies } from "@kixel-ai/quest-core/github/client";
 import { previousGitHubRequests, REQUEST_HOUR } from "./github-requests";
 import { refusal, refuse, stateDirectory, writeFailure } from "./send";
-import { kixelUrl, tokenFor } from "./tokens";
+import { telemetryUrl, telemetryToken, telemetryRecovery } from "./tokens";
 
 /** What sampling and posting need. */
 export interface QuotaDependencies {
@@ -83,8 +83,8 @@ function expire(deps: QuotaDependencies): string[] {
 export async function quotaPass(deps: QuotaDependencies): Promise<string[]> {
 	const { env } = deps;
 	const lines = expire(deps);
-	const url = kixelUrl(env);
-	const token = tokenFor(url, env);
+	const url = telemetryUrl(env);
+	const token = telemetryToken(url, env);
 	if (token === null || existsSync(refusal(env, url, token))) return lines;
 	const queue = join(directory(env, url), "pending");
 	mkdirSync(queue, { recursive: true, mode: 0o700 });
@@ -119,7 +119,7 @@ export async function quotaPass(deps: QuotaDependencies): Promise<string[]> {
 		.filter((name) => name.endsWith(".json"))
 		.sort((a, b) => Number.parseInt(a) - Number.parseInt(b) || a.localeCompare(b));
 	for (const name of files) {
-		const method = name.endsWith(".requests.json") ? "PUT" : "POST";
+		const method = !url.endsWith("/ingest") && name.endsWith(".requests.json") ? "PUT" : "POST";
 		if (deferred.has(method)) continue;
 		const path = join(queue, name);
 		let upload: QuotaUpload;
@@ -153,10 +153,10 @@ export async function quotaPass(deps: QuotaDependencies): Promise<string[]> {
 			lines.push(`sent the quota of ${upload.host} at ${upload.at} to ${url}/quota`);
 		} else if (response.status === 401) {
 			// A token `quest login` replaced during the pass was revoked by that sign-in, so the queue waits for the new one.
-			if (tokenFor(url, env) !== token) break;
+			if (telemetryToken(url, env) !== token) break;
 			refuse(env, url, token);
 			rmSync(queue, { recursive: true, force: true });
-			const notice = `${url} refused this host's token (401), so it is sent no more quota or session records until \`quest login\` signs in again`;
+			const notice = `${url} refused this host's token (401), so it is sent no more quota or session records until ${telemetryRecovery(url)}`;
 			writeFailure(env, notice);
 			lines.push(notice);
 			break;
@@ -168,7 +168,12 @@ export async function quotaPass(deps: QuotaDependencies): Promise<string[]> {
 			);
 			lines.push(`${url}/quota does not serve request counts yet, so they stay queued`);
 			deferred.add(method);
-		} else if (response.status === 403 || response.status === 400 || response.status === 409) {
+		} else if (
+			response.status === 403 ||
+			response.status === 400 ||
+			response.status === 409 ||
+			(url.endsWith("/ingest") && response.status === 413)
+		) {
 			// Only a change in the person's push access, or a different body, would clear these, so retrying cannot.
 			rmSync(path);
 			lines.push(

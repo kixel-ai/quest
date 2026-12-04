@@ -14,6 +14,7 @@ import type {
 	ReviewUpload,
 	SessionRecord,
 } from "@kixel-ai/quest-core/core";
+import { sessionTiming } from "@kixel-ai/quest-core/core";
 
 import type { Sender } from "./auth";
 
@@ -55,6 +56,7 @@ const seat = ({ harness, model, effort }: { harness: string; model: string; effo
 });
 
 function session(r: SessionRecord, host: string): Record<string, unknown> {
+	const timing = sessionTiming(r);
 	const total = (pick: (m: SessionRecord["models"][number]) => number, field: string) =>
 		u64(
 			r.models.reduce((sum, m) => sum + u64(pick(m), field), 0),
@@ -98,15 +100,35 @@ function session(r: SessionRecord, host: string): Record<string, unknown> {
 			end: instant(w.end, "a wait's end"),
 			until: w.until,
 		})),
+		timing: {
+			active_ms: timing.active,
+			wait_ms: timing.waiting,
+			unknown_ms: timing.unknown,
+			cpu_ms: timing.cpu,
+			waits_by_kind_ms: timing.byKind,
+		},
+		shell_groups: (r.shell ?? []).map((group) => ({
+			group_id: group.groupId ?? null,
+			cpu_ms: group.cpu,
+			shared: group.shared,
+			calls: group.calls.map((call) => ({
+				command: call.command,
+				start: instant(call.start, "a shell call's start"),
+				end: instant(call.end, "a shell call's end"),
+				exit: call.exit ?? null,
+			})),
+		})),
 		host,
 		raw: JSON.stringify(r),
 	};
 }
 
-function breakage(b: BreakageRecord): Record<string, unknown> {
+/** A breakage as one sender's report: a host's GitHub user ID, or 0 for a merged fix's own `## Caused by` line. */
+export function breakage(b: BreakageRecord, sender: number): Record<string, unknown> {
 	const merged = b.culprit?.merged ?? null;
 	return {
 		repository: b.repository,
+		sender: u64(sender, "the sender"),
 		culprit: b.culprit === null ? 0 : u32(b.culprit.number, "the culprit"),
 		culprit_merged: merged === null ? null : instant(merged, "the culprit's merge"),
 		culprit_tier: b.culprit?.tier ?? null,
@@ -126,17 +148,26 @@ function breakage(b: BreakageRecord): Record<string, unknown> {
 	};
 }
 
-/** A record upload's sessions and breakages. */
+/** A record upload's sessions and breakage reports. */
 export function records(upload: RecordUpload, sender: Sender): Rows {
-	return {
-		sessions: upload.records.map((r) => session(r, sender.host)),
-		breakages: upload.breakages.map(breakage),
-	};
+	const reports = upload.breakages.map((b) => {
+		// Sender 0 is a merged fix's own `## Caused by` line, which no post may stand in for.
+		if (!sender.githubId) throw new Error("a posted breakage report needs its sender's GitHub user ID");
+		return breakage(b, sender.githubId);
+	});
+	return { sessions: upload.records.map((r) => session(r, sender.host)), breakage_reports: reports };
 }
 
 /** A review post's runs, rounds, findings, and outcomes. */
 export function reviews(upload: ReviewUpload, sender: Sender): Rows {
-	const rows: Rows = { review_runs: [], review_rounds: [], review_findings: [], finding_outcomes: [] };
+	const rows: Rows = {
+		review_runs: [],
+		review_rounds: [],
+		review_findings: [],
+		review_round_orders: [],
+		finding_outcomes: [],
+		finding_supersessions: [],
+	};
 	for (const r of upload.runs) {
 		const number = u32(r.number, "a run's number");
 		const first = r.rounds[0];
@@ -188,6 +219,15 @@ export function reviews(upload: ReviewUpload, sender: Sender): Rows {
 				findings: u16(round.findings.length, "a round's findings"),
 				notes: u16(notes.length, "a round's notes"),
 			});
+			// An acceptance runs no reviewer, so its order would move a round it only repeats.
+			// Keyed by GitHub user ID, as the Worker's posts name their sender, so one round never has two owners.
+			if (r.order !== undefined && r.outcome !== "findings accepted" && sender.githubId !== null)
+				rows.review_round_orders!.push({
+					...key,
+					seat: round.seat,
+					github_id: sender.githubId,
+					review_order: r.order,
+				});
 			for (const [note, list] of [
 				[false, round.findings],
 				[true, notes],
@@ -207,17 +247,19 @@ export function reviews(upload: ReviewUpload, sender: Sender): Rows {
 				);
 		}
 	}
-	for (const o of upload.outcomes)
-		rows.finding_outcomes!.push({
+	for (const o of upload.outcomes) {
+		const key = {
 			repository: o.repository,
 			number: u32(o.number, "an outcome's number"),
 			harness: o.harness,
 			session: o.session,
 			round: u16(o.round, "an outcome's round"),
 			finding: u16(o.finding, "an outcome's finding"),
-			outcome: o.outcome,
-			reason: o.reason,
-		});
+		};
+		// A supersession keys apart, so it never replaces a verdict however the rows merge.
+		if (o.outcome === "superseded") rows.finding_supersessions!.push({ ...key, reason: o.reason });
+		else rows.finding_outcomes!.push({ ...key, outcome: o.outcome, reason: o.reason });
+	}
 	return rows;
 }
 
@@ -311,13 +353,14 @@ export function queue(upload: QueueUpload, sender: Sender): Rows {
 	};
 }
 
-/** A CI post's run attempt, tests, and benchmark points, posted from `host`. */
+/** A CI post's job, tests, and benchmark points, posted from `host`. */
 export function ci(upload: CiUpload, host: string): Rows {
 	const { run } = upload;
 	const key = {
 		repository: run.repository,
 		run_id: u64(run.runId, "the run's ID"),
 		attempt: u16(run.attempt, "the run's attempt"),
+		job: run.job,
 	};
 	const startedAt = instant(run.startedAt, "the run's start");
 	return {

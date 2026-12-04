@@ -60,14 +60,19 @@ export async function rows<T = Record<string, unknown>>(
 		.map((line) => JSON.parse(line) as T);
 }
 
-/** Insert `values` into `table` as `JSONEachRow`. */
-export async function insert(connection: Connection, table: string, values: Record<string, unknown>[]): Promise<void> {
+/** Insert `values` as `JSONEachRow`, optionally sharing an acknowledged server-side batch with other posts. */
+export async function insert(
+	connection: Connection,
+	table: string,
+	values: Record<string, unknown>[],
+	buffered = false,
+): Promise<void> {
 	if (!/^[a-z_][a-z0-9_]*$/.test(table)) throw new Error(`not a table name: ${table}`);
 	const body = values.map((value) => JSON.stringify(value)).join("\n");
-	// ISO 8601 instants, as the records carry them, parse only with best-effort date parsing. A synchronous insert is
-	// visible as soon as it returns, where an async one waits for a buffer flush.
+	// ISO 8601 instants need best-effort parsing. Even buffered writes must be visible when the insert returns.
 	await exec(connection, `INSERT INTO ${table} FORMAT JSONEachRow\n${body}`, {
 		date_time_input_format: "best_effort",
-		async_insert: "0",
+		async_insert: buffered ? "1" : "0",
+		wait_for_async_insert: "1",
 	});
 }

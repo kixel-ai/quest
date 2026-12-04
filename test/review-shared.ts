@@ -47,6 +47,10 @@ export function onGitHub(
 	forkBaseTip: string | undefined;
 	/** Whether GitHub refuses the token's statuses, as for a user who cannot push. */
 	forbidden: boolean;
+	/** How many of the newest statuses GitHub's listing leaves out, as a read just after a write can. */
+	lagging: number;
+	/** Per-repository `permissions.push` reported by `GET /repos/<owner>/<repo>`, when set. */
+	pushAccess: Record<string, boolean>;
 	/** How many times upstream's PRs were listed. */
 	upstreamLists: number;
 	/** Called as upstream's PRs are listed, with the count so far, to change them between a run's reads. */
@@ -67,6 +71,8 @@ export function onGitHub(
 		forkMergeBase: undefined as string | undefined,
 		forkBaseTip: undefined as string | undefined,
 		forbidden: false,
+		lagging: 0,
+		pushAccess: {} as Record<string, boolean>,
 		upstreamLists: 0,
 		listing: undefined as ((count: number) => void) | undefined,
 		served: [`${fork ? "upstream" : "acme"}/widget`],
@@ -82,6 +88,9 @@ export function onGitHub(
 		default_branch: "main",
 		clone_url: `https://github.com/${login}/widget.git`,
 		ssh_url: `git@github.com:${login}/widget.git`,
+		...(`${login}/widget` in writes.pushAccess
+			? { permissions: { push: writes.pushAccess[`${login}/widget`] } }
+			: {}),
 	});
 	stubEnv("GH_TOKEN", "token");
 	stubEnv("QUEST_FORGE", "github");
@@ -158,6 +167,7 @@ export function onGitHub(
 		if (statusList && (init?.method ?? "GET") === "GET")
 			return json(
 				writes.statuses
+					.slice(0, writes.statuses.length - writes.lagging)
 					.map((status, i) => ({ ...status, id: i + 1, created_at: created[i] ?? new Date().toISOString() }))
 					.filter((status) => status.sha === statusList[2])
 					.reverse(),

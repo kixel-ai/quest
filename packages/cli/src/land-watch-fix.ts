@@ -2,9 +2,8 @@
 // the background and re-enqueued at the back of the queue, or handed back to a person.
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
-import { isHoldLabel } from "@kixel-ai/quest-core/core";
+import { type LandingReceipt, Refusal } from "@kixel-ai/quest-core/core";
 import {
-	array,
 	GitHub,
 	type GitHubDependencies,
 	GitHubGraphQLError,
@@ -12,11 +11,11 @@ import {
 	type ObjectValue,
 	string,
 } from "@kixel-ai/quest-core/github/client";
-import { type Queued, lacksApproval, queueHead } from "@kixel-ai/quest-core/github/merge";
+import { lacksApproval, queueHead } from "@kixel-ai/quest-core/github/merge";
 import { UNREFUSED } from "./hold";
 import { unreviewedHigh } from "@kixel-ai/quest-core/github/review-trust";
 import { type Carried, describe, pullAuthor, readSignals, tookOver } from "@kixel-ai/quest-core/github/signals";
-import { baseRemote, enqueue, type Entry, type LandMethod, mergeBase, type RemoteRead } from "./land";
+import { baseRemote, enqueue, type Entry, isHeld, type LandMethod, mergeBase, readPull, type RemoteRead } from "./land";
 import { resolutionSection, type Resolution } from "./land-apply";
 import { checksSection } from "./land-checks";
 import { type Cause, EFFORT_VARIABLE, type FixResult, knownFlaky, parseFixResult, readFixResult } from "./land-fix";
@@ -109,7 +108,7 @@ interface WatchJob extends Process {
 	/** The head being put back in the queue, recorded before asking GitHub, so a restart finds its own request. */
 	requeuing?: string;
 	/** How GitHub took the head back, once it did: the round succeeded, and only its comments may remain. */
-	requeued?: Queued;
+	requeued?: LandingReceipt["outcome"];
 	/** Why the round ended in a handback, recorded before posting it, so a restart keeps the reason. */
 	handback?: string;
 	/** A finding or decision on the head handed it back, so its marker says `unanswered_signal`. */
@@ -140,16 +139,6 @@ const JUDGED: Record<Cause, string> = {
 	environment: "traced the failure to the runner's environment",
 };
 
-const PULL = `query($id: ID!) { node(id: $id) { ... on PullRequest {
-	number body repository { nameWithOwner } state baseRefName headRefOid mergeStateStatus reviewDecision mergeQueueEntry { enqueuedAt } autoMergeRequest { enabledAt }
-	labels(first: 100) { nodes { name } }
-	headRepository { nameWithOwner }
-} } }`;
-
-export async function readPull(github: GitHub, id: string): Promise<ObjectValue> {
-	return object((await github.graphql(PULL, { id })).node);
-}
-
 /**
  * Refuse to run the fixer on a contributor's head, unless a writer picked a takeover: the author cannot push to the base,
  * and its checks would run their code and its repair would requeue it with no security pass having read it, so the PR
@@ -172,10 +161,6 @@ export async function refuseContributor(
 			"fix it yourself, or a maintainer can take it over with a comment opening `Maintainer decision: takeover`.",
 	);
 }
-
-/** Whether another session holds the PR with a hold label, such as `/quest-iterate`'s `quest:active`. */
-export const isHeld = (pull: ObjectValue): boolean =>
-	array(object(pull.labels).nodes).some((label) => isHoldLabel(string(label.name)));
 
 /** What the watcher says on a held PR, whatever step found the hold and whether a fix was pushed. */
 export const HELD =
@@ -631,8 +616,12 @@ async function collect(
 			);
 	};
 	// Say how the round went back to the queue, once GitHub took it.
-	const announce = async (requeued: Queued, result: FixResult): Promise<string[]> => {
+	const announce = async (requeued: LandingReceipt["outcome"], result: FixResult): Promise<string[]> => {
 		await note();
+		if (requeued === "merged") {
+			finish(path, job);
+			return [`dropped ${number} closed`];
+		}
 		const what = job.merged
 			? `with ${job.base.ref} at ${job.base.sha} merged in by the quest merge driver`
 			: result.action === "fixed"
@@ -827,7 +816,8 @@ async function collect(
 		plan,
 		marked,
 		handback
-			? `${clip(handback, 300, ".")} Recommendation: ${
+			? // An unreviewed head's handback names each status the gate rejected and why, which takes more room.
+				`${clip(handback, job.unreviewed ? 1000 : 300, ".")} Recommendation: ${
 					// A wrapper that names its own failure fails every pick until repaired, whatever the PR needs.
 					// "Repair", since `fixerText` breaks up "fix" as a closing keyword.
 					handback === job.error && job.wrapperError
@@ -868,11 +858,12 @@ async function requeue(
 	dropped: string,
 	queue: QueueMode,
 	carried?: Carried,
-): Promise<Queued> {
-	const how = (pull: ObjectValue): Queued => (pull.mergeQueueEntry != null ? "enqueued" : "armed");
+): Promise<LandingReceipt["outcome"]> {
+	const how = (pull: ObjectValue) => (pull.mergeQueueEntry != null ? "queued" : "armed");
 	let pull = await readPull(github, id);
 	if (string(pull.baseRefName) !== base) throw new FixerRefusal(`retargeted from ${base} before it was re-enqueued`);
 	if (string(pull.headRefOid) !== head) throw new FixerRefusal("head moved before it was re-enqueued");
+	if (pull.state === "MERGED") return "merged";
 	if (!queued(pull, dropped) && isHeld(pull)) throw new Held();
 	// A finding or decision that arrived while the fixer ran holds the head as it would a writer's pick, even one a
 	// workflow already queued. The fixer's own commit, which read neither, answers none on the pick it replaces.
@@ -910,24 +901,27 @@ async function requeue(
 	}
 	if (!queued(pull, dropped)) {
 		try {
-			if (queue.kind === "own") await enqueue(github, id, head, queue.method);
-			else
-				await queueHead((query, variables) => github.graphql(query, variables), {
+			if (queue.kind === "own") return (await enqueue(github, id, head, queue.method)).outcome;
+			return (
+				await queueHead(github, {
 					id,
 					head,
 					mergeState: string(pull.mergeStateStatus),
 					unapproved: lacksApproval(pull.reviewDecision),
 					method: "merge",
-				});
+				})
+			).outcome;
 		} catch (error) {
+			if (error instanceof Refusal) throw new FixerRefusal(error.message);
 			if (!(error instanceof GitHubGraphQLError) || error.types.some((type) => UNREFUSED.includes(type ?? "")))
 				throw error;
 			pull = await readPull(github, id);
-			if (string(pull.headRefOid) !== head || !queued(pull, dropped))
-				throw new FixerRefusal(`GitHub refused to re-enqueue ${head}: ${error.message}`);
-			return how(pull);
+			if (string(pull.headRefOid) === head) {
+				if (pull.state === "MERGED") return "merged";
+				if (queued(pull, dropped)) return how(pull);
+			}
+			throw new FixerRefusal(`GitHub refused to re-enqueue ${head}: ${error.message}`);
 		}
-		pull = await readPull(github, id);
 	}
 	return how(pull);
 }

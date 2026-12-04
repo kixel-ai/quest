@@ -1,10 +1,10 @@
 // `quest review` sends a post Kixel Quest refuses for now once more, then saves the run for the next one to send.
 
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, test } from "bun:test";
 
-import { sessionFile } from "../packages/cli/src/review";
+import { sessionFile, type Unsent } from "../packages/cli/src/review";
 import { RETRY_DEFAULT_MS, sendReviews } from "../packages/cli/src/review-record";
 import { FINDING, KIXEL, fakes, git, quest, setup, write } from "./review-fakes";
 import { type FakePull, onGitHub } from "./review-shared";
@@ -38,7 +38,7 @@ function refusing(refusals: (Response | (() => Response | null))[]): { attempts:
 }
 
 const unsent = (repo: string) =>
-	JSON.parse(readFileSync(sessionFile(join(repo, ".git"), "feature"), "utf8")).unsent as unknown;
+	JSON.parse(readFileSync(sessionFile(join(repo, ".git"), "feature"), "utf8")).unsent as Unsent | undefined;
 
 const SUPERSEDED = "; status superseded: a newer quest review status on ";
 const NEXT_SUPERSEDED = "next stop: a newer quest review of this head governs it; run quest status";
@@ -131,19 +131,30 @@ fakes("a run refused twice is saved, and the next run on its head sends it with 
 	expect(unsent(s.repo)).toBeUndefined();
 });
 
-fakes("a saved passing run sets the head's status to success once it is stored", async () => {
+fakes("a saved passing run survives a 503 on resend and sets success once stored", async () => {
 	const s = setup();
 	const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
 	stubEnv("FAKE_REPLY", PASS);
-	refusing([busy(503), busy(503)]);
+	const seen = refusing([busy(503), busy(503), busy(503), busy(503)]);
 	expect((await quest("--root", s.repo, "review")).code).toBe(1);
+	const upload = unsent(s.repo)?.upload;
+	expect(upload).toMatchObject({ runs: [{ order: expect.any(Number), outcome: "passed" }] });
+	const calls = s.calls().length;
+	const pending = await quest("--root", s.repo, "review");
+	expect(pending.code).toBe(1);
+	expect(pending.stderr).toContain("is still not stored, so no reviewer ran:");
+	expect(seen.attempts).toBe(4);
+	expect(unsent(s.repo)?.upload).toEqual(upload);
+	expect(writes.posts).toHaveLength(0);
 	expect(writes.statuses.map((status) => status.state)).toEqual(["failure"]);
-	const second = await quest("--root", s.repo, "review");
-	expect(second.code, second.stderr).toBe(0);
-	expect(second.stdout).toMatch(/\nnext done: /);
-	expect(writes.posts[0]!.runs).toMatchObject([{ outcome: "passed" }]);
+	const resent = await quest("--root", s.repo, "review");
+	expect(resent.code, resent.stderr).toBe(0);
+	expect(resent.stdout).toMatch(/\nnext done: /);
+	expect(s.calls()).toHaveLength(calls);
+	expect(writes.posts).toEqual([upload]);
 	expect(writes.statuses.map((status) => status.state)).toEqual(["failure", "success"]);
 	expect(writes.statuses[1]!.description).toBe(writes.statuses[0]!.description.replace("findings open", "passed"));
+	expect(unsent(s.repo)).toBeUndefined();
 });
 
 fakes("a run on a newer head sends the saved run first, then its own round settles the saved finding", async () => {
@@ -208,6 +219,36 @@ fakes("a saved run whose PR was replaced is dropped, keeping its outcomes", asyn
 	expect(writes.posts[1]!.runs).toMatchObject([{ number: 8, rounds: [{ round: 2 }] }]);
 	expect(writes.posts[1]!.outcomes).toMatchObject([{ number: 7, round: 1, finding: 1, outcome: "fixed" }]);
 	expect(unsent(s.repo)).toBeUndefined();
+});
+
+fakes("a dropped saved run that carried a finding keeps its posted copy held, not superseded", async () => {
+	const s = setup();
+	onGitHub(s.repo, [{ number: 7, body: "" }]);
+	expect((await quest("--root", s.repo, "review")).code).toBe(0);
+	write(s.repo, "src/lib.ts", "export const x = 4;\n");
+	git(s.repo, "commit", "-qam", "try");
+	write(s.repo, ".tmp/responses.md", "1. Fixed.\n");
+	stubEnv("FAKE_DISPOSITION", "open");
+	refusing([busy(429), busy(429), new Response('{"error":"Not served."}', { status: 404 })]);
+	expect((await quest("--root", s.repo, "review", "--responses", join(s.repo, ".tmp", "responses.md"))).code).toBe(1);
+	expect(unsent(s.repo)).toMatchObject({ upload: { outcomes: [{ round: 1, finding: 1, outcome: "superseded" }] } });
+	// A post that left the carry's supersession for a repository it could not serve kept it pending too.
+	const file = sessionFile(join(s.repo, ".git"), "feature");
+	const state = JSON.parse(readFileSync(file, "utf8")) as {
+		pending?: unknown[];
+		unsent: { upload: { outcomes: unknown[] } };
+	};
+	writeFileSync(file, JSON.stringify({ ...state, pending: state.unsent.upload.outcomes }));
+	// Refused for good, the round that carried the finding is dropped unstored, so its posted copy stays held for the
+	// round that settles it rather than superseded.
+	const dropped = await quest("--root", s.repo, "review");
+	expect(dropped.stderr).toContain("is dropped, keeping its outcomes");
+	const saved = JSON.parse(readFileSync(sessionFile(join(s.repo, ".git"), "feature"), "utf8")) as {
+		pending?: unknown[];
+		sessions: { held?: unknown[] }[];
+	};
+	expect(saved.pending).toBeUndefined();
+	expect(saved.sessions[0]!.held).toEqual([expect.objectContaining({ number: 7, round: 1, finding: 1 })]);
 });
 
 fakes("a saved run is never sent over a newer review's status on its head", async () => {
@@ -517,6 +558,69 @@ fakes("a success status GitHub stored before its answer was lost is not read as 
 	expect(writes.statuses.map((status) => status.state)).toEqual(["failure", "success"]);
 });
 
+for (const earlier of [false, true])
+	fakes(
+		`a pass is set when GitHub's listing lacks the failure just set${earlier ? " over an earlier run's" : ""}`,
+		async () => {
+			const s = setup();
+			const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
+			stubEnv("FAKE_REPLY", PASS);
+			if (earlier) {
+				const head = git(s.repo, "rev-parse", "HEAD");
+				const from = git(s.repo, "merge-base", "main", "HEAD");
+				writes.statuses.push({
+					sha: head,
+					state: "failure",
+					context: "quest review",
+					description: "Risk low, risk file none: passed",
+					target_url: `https://github.com/acme/widget/compare/${from}...${head}`,
+				});
+			}
+			// A read just after a write can miss it, so this run's own failure never shows in the listing.
+			writes.lagging = 1;
+			const result = await quest("--root", s.repo, "review");
+			expect(result.code, result.stdout + result.stderr).toBe(0);
+			expect(result.stdout + result.stderr).not.toContain("governs it");
+			expect(writes.posts).toHaveLength(1);
+			expect(writes.statuses.map((status) => status.state)).toEqual(
+				earlier ? ["failure", "failure", "success"] : ["failure", "success"],
+			);
+		},
+	);
+
+fakes("an earlier run's identical success is not read as this run's lost success write", async () => {
+	const s = setup();
+	const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
+	stubEnv("FAKE_REPLY", PASS);
+	const head = git(s.repo, "rev-parse", "HEAD");
+	const from = git(s.repo, "merge-base", "main", "HEAD");
+	writes.statuses.push({
+		sha: head,
+		state: "success",
+		context: "quest review",
+		description: "Risk low, risk file none: passed",
+		target_url: `https://github.com/acme/widget/compare/${from}...${head}`,
+	});
+	// The listing still shows only that success, and the first success write is lost before GitHub stores it.
+	writes.lagging = 1;
+	const github = globalThis.fetch;
+	let lost = 0;
+	stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
+		if (
+			new URL(input).pathname.includes("/statuses/") &&
+			init?.method === "POST" &&
+			JSON.parse(String(init.body)).state === "success" &&
+			lost++ === 0
+		)
+			return new Response("{}", { status: 502, headers: { "retry-after": "0" } });
+		return github(input, init);
+	});
+	const result = await quest("--root", s.repo, "review");
+	expect(result.code, result.stdout + result.stderr).toBe(0);
+	expect(lost).toBe(2);
+	expect(writes.statuses.map((status) => status.state)).toEqual(["success", "failure", "success"]);
+});
+
 fakes("another checkout's identical pass set before this run's success is a newer review", async () => {
 	const s = setup();
 	const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
@@ -716,3 +820,68 @@ fakes("a contributor's PR body edited during a saved run's resend wait keeps the
 	expect(writes.posts).toHaveLength(0);
 	expect(unsent(s.repo)).toBeDefined();
 });
+
+fakes("review retries a temporary ingest refusal using only the host token for the post", async () => {
+	const s = setup();
+	const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
+	stubEnv("QUEST_INGEST_URL", "https://visibility.example");
+	stubEnv("QUEST_INGEST_TOKEN", "host-token");
+	const worker = globalThis.fetch;
+	const attempts: string[] = [];
+	stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
+		if (String(input) !== "https://visibility.example/ingest/reviews") return worker(input, init);
+		attempts.push(new Headers(init?.headers).get("authorization") ?? "");
+		return attempts.length === 1 ? busy(502) : Response.json({ rows: {} });
+	});
+	const result = await quest("--root", s.repo, "review");
+	expect(result.code, result.stderr).toBe(0);
+	expect(attempts).toEqual(["Bearer host-token", "Bearer host-token"]);
+	expect(writes.posts).toHaveLength(0);
+});
+
+fakes("a run saved for Kixel Quest is not resent to an ingest server configured since", async () => {
+	const s = setup();
+	const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
+	refusing([busy(429), busy(429)]);
+	expect((await quest("--root", s.repo, "review")).code).toBe(1);
+	expect(unsent(s.repo)).toBeDefined();
+	stubEnv("QUEST_INGEST_URL", "https://visibility.example");
+	stubEnv("QUEST_INGEST_TOKEN", "host-token");
+	const second = await quest("--root", s.repo, "review");
+	expect(second.code).toBe(1);
+	expect(second.stderr).toContain(
+		`the saved run is for ${KIXEL}, but this host now posts to https://visibility.example/ingest`,
+	);
+	expect(writes.posts).toHaveLength(0);
+	expect(unsent(s.repo)).toBeDefined();
+});
+
+fakes(
+	"a PR opened during the round in a repository Kixel Quest does not serve posts nothing to ingest and sets no status",
+	async () => {
+		const s = setup();
+		const pulls: FakePull[] = [];
+		const writes = onGitHub(s.repo, pulls);
+		writes.served = [];
+		stubEnv("QUEST_INGEST_URL", "https://visibility.example");
+		stubEnv("QUEST_INGEST_TOKEN", "host-token");
+		const lists: number[] = [];
+		writes.listing = (count) => {
+			lists.push(count);
+			if (lists.length === 2) pulls.push({ number: 7, body: "" });
+		};
+		const worker = globalThis.fetch;
+		const ingested: string[] = [];
+		stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
+			if (new URL(input).origin !== "https://visibility.example") return worker(input, init);
+			ingested.push(String(input));
+			return Response.json({ rows: {} });
+		});
+		const result = await quest("--root", s.repo, "review");
+		expect(result.code).toBe(1);
+		expect(result.stderr).toContain(`${KIXEL} does not serve acme/widget, so it would store no review of it`);
+		expect(ingested).toEqual([]);
+		// Checked before the run's failing status, so a refused run leaves the head's status alone.
+		expect(writes.statuses).toEqual([]);
+	},
+);

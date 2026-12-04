@@ -101,12 +101,19 @@ the installed executable or Node script. Base instructions are passed to Claude
 Code in a file, including instructions with percent signs or multiple lines.
 
 Quest passes over Codex on Windows until it can verify the read-only, offline
-sandbox with user configuration disabled. Grok's sandbox supports Linux and
-macOS, and Antigravity requires case-sensitive paths. A review reports an
+sandbox with user configuration disabled. Antigravity requires case-sensitive
+paths. A review reports an
 outage if the remaining models cannot fill its required seats. The merge
 queue's land daemon still runs on Linux or macOS.
 
 ## Update or remove
+
+Run `quest records install` to start uploading queued agent session records. It
+starts the per-user sender now and at each logon through Windows Task Scheduler.
+For a mise pin, run `mise exec -- quest records install` from the pinned checkout
+so the task runs the selected `quest.exe` at logon. Rerun the install command
+after an upgrade. Run `quest records uninstall` to stop the sender before
+replacing or removing the executable.
 
 For mise, update or remove the repository's Quest entry with the same tool
 manager. For an archive install, stop active Quest processes and replace
@@ -121,9 +128,13 @@ explicitly choose to discard it.
 
 ## Build and verify from source
 
-[Bun](https://bun.sh) is required for a source build. From the checkout, run
-`bun install --frozen-lockfile`, `bun run check`, `bun run test`, and
-`bun run build`. Then run `bun scripts/lifecycle-check.mjs dist/quest.js dev`. The shared lifecycle checks
+A source build needs [Bun](https://bun.sh), and the checks also need
+[just](https://just.systems), [jq](https://jqlang.org), and Git for Windows' Bash.
+From the checkout, run `just install` first, then `just check`, which runs
+`bun run check`, and `just test`, which also runs `bun run test`, `bun run build`, and
+`bun scripts/lifecycle-check.mjs dist/quest.js dev`: the native suite's tasks in
+`quest.toml`, which stand in for the Nix gate on Windows. Each runs only when the
+branch changed something; `just gate --all` runs the whole suite on a fresh checkout. The shared lifecycle checks
 paths containing spaces, actual Git worktrees, CRLF plans/instructions, existing
 custom skills, conflicts, and repeated setup/removal without remote writes.
 Windows tests do not require symlink privileges; symlink-specific legacy cases

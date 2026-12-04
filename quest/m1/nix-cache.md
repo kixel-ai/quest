@@ -8,6 +8,8 @@
 - An authenticated private B2 bucket (`nix-private`), signed by a separate private Ed25519 key, readable only with a valid Kixel Quest token (via Nix `netrc-file`), and writable only by authenticated private repository runs.
 - Private repositories read signed `nix-public` closures (for `nixpkgs`, `quest`, `rust-overlay`, and open-source toolchains) plus `nix-private`, and write exclusively to `nix-private`. Public repositories hold zero credentials for `nix-private`, and private repositories hold zero write credentials for `nix-public`, so neither side can pollute or leak into the other.
 
+The [per-account cutover plan](/quest/m1/nix-private-per-org.md) replaces the shared private bucket, signing key, and Kixel Quest token reads described here. Its Worker has served `nix.kixel.quest` since 2026-12-03, so the Goal's private-cache description is legacy. Use that plan for private cache provisioning and rollout.
+
 Cachix (`kixelated.cachix.org`) and `magic-nix-cache-action` are retired for active builds.
 
 the earlier change built the cache and its OIDC push exchange in `src/nix.ts` (README, "Nix cache"), and the earlier change proved the exchange end to end and copied `nix-moq-dev` into `nix-public-release`. It also deleted the credentials the exchange replaced, and the earlier change re-signed the copied releases with `nix.kixel.quest-2`. What remains: move `the legacy cache hostname` here once `moq-dev/moq` pushes through the exchange.
