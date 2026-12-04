@@ -1092,13 +1092,22 @@ export function heading(pulls: Pull[]): (reached: Reached) => boolean {
 }
 
 /**
+ * A fork as lowercase `owner/repo` and its GitHub ID, resolved when its PR was found, so its sessions stay its own if
+ * another repository takes the name before they are sent.
+ */
+export interface Fork {
+	repository: string;
+	id: number;
+}
+
+/**
  * The PR `quest review` or `quest advise` recorded a session it started on, by URL so a same-numbered PR in another
  * repository never claims it, or null when it recorded on none; its branch; and its role.
  */
 export interface Reviewed {
 	pull: string | null;
-	/** The fork, as `owner/repo`, when `pull` is its own PR, whose sessions are sent there rather than upstream. */
-	base?: string;
+	/** The fork when `pull` is its own PR, whose sessions are sent there rather than upstream. */
+	base?: Fork;
 	branch: string;
 	role: "classifying" | "reviewing" | "advising";
 }

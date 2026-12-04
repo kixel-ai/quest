@@ -116,6 +116,7 @@ class FakeGitHub {
 	repo(name: string, extra: ObjectValue): void {
 		const [owner, repo] = name.split("/");
 		this.repos.set(name, {
+			id: this.repos.size + 1,
 			owner: { login: owner },
 			name: repo,
 			full_name: name,

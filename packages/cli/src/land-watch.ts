@@ -24,6 +24,7 @@ import {
 	apiDependencies,
 	daemonLoop,
 	defaultBranch,
+	repositoryId,
 	EXCERPT,
 	excerpt,
 	installationToken,
@@ -1072,7 +1073,13 @@ export async function watch(
 					read,
 				}
 			: undefined;
-		const report = queueReporter(`${repository.owner}/${repository.repo}`, base, process.env, { ...now, warn });
+		const report = queueReporter(
+			`${repository.owner}/${repository.repo}`,
+			() => repositoryId(new GitHub(probe), repository),
+			base,
+			process.env,
+			{ ...now, warn },
+		);
 		const observe = report && observeQueue(report, warn);
 		const queue: OwnQueue = {
 			report,

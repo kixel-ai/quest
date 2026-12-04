@@ -4,7 +4,7 @@
 import { join } from "node:path";
 import { expect } from "bun:test";
 
-import { type ReviewUpload, parseReviews } from "../packages/core/src/core";
+import { type WorkerReviewUpload, parseWorkerReviews } from "../packages/core/src/core";
 import { KIXEL, type Call, git } from "./review-fakes";
 import { stubEnv, stubGlobal } from "./stubs";
 
@@ -57,7 +57,7 @@ export function onGitHub(
 	listing: ((count: number) => void) | undefined;
 	/** The repositories Kixel Quest serves. */
 	served: string[];
-	posts: ReviewUpload[];
+	posts: WorkerReviewUpload[];
 } {
 	const upstreamPulls = pulls;
 	const local = git(repo, "remote", "get-url", "origin");
@@ -67,7 +67,7 @@ export function onGitHub(
 	const writes = Object.assign([] as { body: string }[], {
 		statuses: [] as { sha: string; state: string; context: string; description: string; target_url: string }[],
 		attestedIn: [] as string[],
-		posts: [] as ReviewUpload[],
+		posts: [] as WorkerReviewUpload[],
 		forkMergeBase: undefined as string | undefined,
 		forkBaseTip: undefined as string | undefined,
 		forbidden: false,
@@ -81,6 +81,7 @@ export function onGitHub(
 	const created: string[] = [];
 	const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status });
 	const info = (login: string, parent: string | null) => ({
+		id: login === "acme" ? 3001 : login === "upstream" ? 3002 : 3003,
 		owner: { login },
 		name: "widget",
 		fork: parent !== null,
@@ -101,7 +102,7 @@ export function onGitHub(
 			// It serves the repository, whose reads QUEST_FORGE keeps on GitHub.
 			if (url.pathname === "/forge") return json({ login: "agent", repositories: writes.served });
 			if (url.pathname === "/reviews" && init?.method === "POST") {
-				const upload = parseReviews(JSON.parse(String(init.body)));
+				const upload = parseWorkerReviews(JSON.parse(String(init.body)));
 				writes.posts.push(upload);
 				return json({ runs: upload.runs.length, outcomes: upload.outcomes.length });
 			}

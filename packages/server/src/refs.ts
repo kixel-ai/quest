@@ -2,29 +2,32 @@
 // its next version, and consult GitHub whenever the stored and incoming transitions cannot be linked.
 import { array, object, string, type ObjectValue } from "@kixel-ai/quest-core/github/client";
 import { exec, insert, type Connection } from "./clickhouse";
+import { identity, type Identity } from "./repositories";
 
 const ZERO = "0".repeat(40);
-type ReadTip = (repository: string, branch: string, installation: number) => Promise<string | null>;
-type ReadTree = (repository: string, sha: string, at: string, installation: number) => Promise<void>;
+type ReadTip = (repository: number, branch: string, installation: number) => Promise<string | null>;
+type ReadTree = (repository: Identity, sha: string, at: string, installation: number) => Promise<void>;
 
 /** Handle pushes and deletes using the current upstream tip only to resolve ambiguous transitions. */
 export function refEvents(db: Connection, readTip: ReadTip, snapshot: ReadTree) {
 	const pending = new Map<string, Promise<void>>();
 	return async (event: string, payload: ObjectValue, delivery: string) => {
 		const repo = object(payload.repository);
-		const repository = string(repo.full_name).toLowerCase();
+		const self = identity(repo);
+		const repository = self.name;
 		const ref = string(payload.ref);
 		const installation = Number(object(payload.installation).id);
 		const deletion = event === "delete";
 		if (deletion ? payload.ref_type !== "branch" : !ref.startsWith("refs/heads/")) return;
 		const branch = deletion ? ref : ref.slice("refs/heads/".length);
 		if (branch.startsWith("quest/")) {
-			const key = JSON.stringify([repository, branch]);
+			// By ID, so a ref observed across a rename is one ref with one version sequence.
+			const key = JSON.stringify([self.id, branch]);
 			const apply = async () => {
 				const result = await exec(
 					db,
-					"SELECT head_sha, deleted, toString(version) AS sequence FROM claim_branches FINAL WHERE repository={repo:String} AND head_ref={branch:String} FORMAT JSONEachRow",
-					{ param_repo: repository, param_branch: branch },
+					"SELECT head_sha, deleted, toString(version) AS sequence FROM claim_branches FINAL WHERE repository_id={id:UInt64} AND head_ref={branch:String} FORMAT JSONEachRow",
+					{ param_id: String(self.id), param_branch: branch },
 				);
 				const prior = result.trim()
 					? (JSON.parse(result) as { head_sha: string; deleted: boolean; sequence: string })
@@ -32,11 +35,12 @@ export function refEvents(db: Connection, readTip: ReadTip, snapshot: ReadTree) 
 				const linked =
 					!deletion &&
 					(prior ? !prior.deleted && prior.head_sha === payload.before : payload.before === ZERO);
-				const next = linked ? string(payload.after) : await readTip(repository, branch, installation);
+				const next = linked ? string(payload.after) : await readTip(self.id, branch, installation);
 				const deleted = next === null || next === ZERO;
 				await insert(db, "claim_branches", [
 					{
 						repository,
+						repository_id: self.id,
 						head_ref: branch,
 						head_sha: deleted ? (prior?.head_sha ?? ZERO) : next,
 						deleted,
@@ -62,14 +66,14 @@ export function refEvents(db: Connection, readTip: ReadTip, snapshot: ReadTree) 
 			),
 		);
 		if (!touched && commits.length < 20 && !(Number(payload.size) > commits.length) && !payload.forced) {
-			const seeded = await exec(db, "SELECT 1 FROM quest_trees WHERE repository={repo:String} LIMIT 1", {
-				param_repo: repository,
+			const seeded = await exec(db, "SELECT 1 FROM quest_trees WHERE repository_id={id:UInt64} LIMIT 1", {
+				param_id: String(self.id),
 			});
 			if (seeded.trim()) return;
 		}
 		const pushed = repo.pushed_at;
 		if (typeof pushed !== "number" || !Number.isFinite(pushed))
 			throw new Error("push payload lacks repository.pushed_at");
-		await snapshot(repository, string(payload.after), new Date(pushed * 1000).toISOString(), installation);
+		await snapshot(self, string(payload.after), new Date(pushed * 1000).toISOString(), installation);
 	};
 }

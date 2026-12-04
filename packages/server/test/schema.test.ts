@@ -7,7 +7,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { ClickHouseError, type Connection, exec, insert, rows } from "../src/clickhouse";
 import { DATABASE, READONLY_USER, migrate, migrations, statements } from "../src/migrate";
 import { startClickHouse, type TestServer } from "./clickhouse";
-import { DAY, breakage, iso, pull, reviewRun, round, session, sha, snapshot } from "./seed";
+import { DAY, admit, breakage, iso, pull, repositoryId, reviewRun, round, session, sha, snapshot } from "./seed";
 
 const PASSWORD = "reader-secret";
 
@@ -73,11 +73,13 @@ test("migration files are numbered from 1 without gaps and split into statements
 		"-- only a comment\nSELECT 2",
 	]);
 	expect(() => statements("SELECT 1;\nSELECT 2")).toThrow(/lacks its `;`/);
-	// Every shipped migration splits cleanly, each statement idempotent so a failed run can run again.
+	// Every shipped migration splits cleanly, each statement idempotent so a failed run can run again; a guard only reads.
 	for (const file of readdirSync(join(import.meta.dir, "..", "migrations"))) {
 		const sql = readFileSync(join(import.meta.dir, "..", "migrations", file), "utf8");
 		for (const statement of statements(sql))
-			expect(statement).toMatch(/\b(IF NOT EXISTS|IF EXISTS|OR REPLACE|GRANT|ALTER USER|MATERIALIZE COLUMN)\b/);
+			expect(statement).toMatch(
+				/\b(IF NOT EXISTS|IF EXISTS|OR REPLACE|GRANT|ALTER USER|MATERIALIZE COLUMN|throwIf)\b/,
+			);
 	}
 });
 
@@ -316,9 +318,10 @@ test("v_milestones counts current quests by state and size and its 7-day burn; v
 	]);
 });
 
-test("v_open_prs keeps each open PR's newest state and the review on its current head", async () => {
+test("v_open_prs keeps each open PR's newest state and the review on its current head, an imported one's included", async () => {
 	const repository = "prs/a";
 	const now = Date.now();
+	await admit(db, repository);
 	await insert(db, "pulls", [
 		pull({
 			repository,
@@ -340,6 +343,8 @@ test("v_open_prs keeps each open PR's newest state and the review on its current
 	await insert(db, "review_runs", [
 		reviewRun({ repository, number: 1, head: sha(10), outcome: "findings open" }),
 		reviewRun({ repository, number: 1, head: sha(11), outcome: "passed", tier: "low" }),
+		// An import from before reviews named their repository's ID resolves by the name it was posted under.
+		reviewRun({ repository, repository_id: 0, number: 3, head: sha(30), outcome: "findings open", tier: "high" }),
 	]);
 	expect(
 		await read(
@@ -360,8 +365,8 @@ test("v_open_prs keeps each open PR's newest state and the review on its current
 			title: "A PR",
 			draft: true,
 			waiting: 0,
-			review_outcome: null,
-			review_tier: null,
+			review_outcome: "findings open",
+			review_tier: "high",
 			url: "https://github.com/prs/a/pull/3",
 		},
 	]);
@@ -370,6 +375,7 @@ test("v_open_prs keeps each open PR's newest state and the review on its current
 test("v_pr_cost splits spend by role and charges follow-up fixes to their culprits, across repositories", async () => {
 	const a = "cost/a";
 	const b = "cost/b";
+	await admit(db, a, b);
 	await insert(db, "sessions", [
 		session({ repository: a, session: "w", role: "implementing", pulls: [1], cost: 2 }),
 		session({ repository: a, session: "r", role: "reviewing", pulls: [1, 3], cost: 1 }),
@@ -433,6 +439,7 @@ test("v_pr_cost splits spend by role and charges follow-up fixes to their culpri
 test("v_escaped_bugs joins culprit writers, reviewers, finder, and a cross-repository fix; a fix closes its incident", async () => {
 	const a = "bugs/a";
 	const b = "bugs/b";
+	await admit(db, a, b);
 	const merged = Date.now() - 10 * DAY;
 	await insert(db, "sessions", [
 		session({
@@ -508,6 +515,7 @@ test("v_model_cells reports a cell's spend, review rounds, first-round findings,
 	const repository = "cells/a";
 	const now = Date.now();
 	const model = "cells-model";
+	await admit(db, repository, "kixel-ai/quest");
 	await insert(db, "sessions", [
 		session({ repository, session: "1", pulls: [1], cost: 1, model, size: "S", effort: "low" }),
 		session({ repository, session: "2", pulls: [2], cost: 3, model, size: "S", effort: "low" }),
@@ -528,6 +536,7 @@ test("v_model_cells reports a cell's spend, review rounds, first-round findings,
 		"queue_landings",
 		[4, 5].map((number) => ({
 			repository,
+			repository_id: repositoryId(repository),
 			number,
 			base: "main",
 			candidate: sha(number === 4 ? 1 : 9),
@@ -644,7 +653,7 @@ test("v_host_health derives utilization, gate waits, cache savings, and the lowe
 	]);
 });
 
-test("0012 rebuilds pulls in place, keeping its rows, and a rerun leaves the same table", async () => {
+test("0012 rebuilds pulls in place, keeping its rows, a rerun leaves the same table, and 0017 refuses them without IDs", async () => {
 	const other = await startClickHouse();
 	try {
 		const odb = { ...other.admin, database: DATABASE };
@@ -678,10 +687,15 @@ test("0012 rebuilds pulls in place, keeping its rows, and a rerun leaves the sam
 				rank: Date.parse(at) * 2 + 1,
 			},
 		];
-		await migrate(other.admin, PASSWORD, list);
+		const before17 = list.filter((m) => m.version < 17);
+		await migrate(other.admin, PASSWORD, before17);
 		expect(await read()).toEqual(expected);
 		for (const statement of statements(list.find((m) => m.version === 12)!.sql)) await exec(odb, statement);
 		expect(await read()).toEqual(expected);
+		// 0017 keys PRs by repository ID, so it refuses a store holding them without one rather than splitting them.
+		await expect(migrate(other.admin, PASSWORD, list)).rejects.toThrow(
+			/pulls holds rows from before repository IDs/,
+		);
 	} finally {
 		other.stop();
 	}

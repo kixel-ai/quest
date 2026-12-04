@@ -13,10 +13,6 @@ Decided 2026-12-04 (maintainer, `/quest-import` of [#1375](https://github.com/ki
 - Builds on [kixel-ai/quest#1370](https://github.com/kixel-ai/quest/pull/1370), which adds `repository_id` to `ui_queue` and the name marks; every review round there found another way two labels could collide.
 - Imported rows that carry no ID still group by ID plus name.
 
-## Required
-
-- [Cross-repo culprits](/quest/m0/insight/cross-repo-culprits.md) - adds `repository_id` to `ui_queue` and the name marks this keys on
-
 ## Closes
 
 - [#1375](https://github.com/kixel-ai/quest/issues/1375)

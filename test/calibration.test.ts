@@ -14,6 +14,7 @@ import {
 	parseAudits,
 	parseDecisions,
 	parseReviews,
+	parseWorkerReviews,
 } from "../packages/core/src/core";
 
 const A = "a".repeat(40);
@@ -74,7 +75,21 @@ const calibrated: Partial<ReviewRun> = {
 	escalation: { cohort: "levels-2026-11", arm: "A", startingLevel: "M", escalatedLevel: "L" },
 };
 
-const upload = (runs: ReviewRun[], outcomes: FindingOutcome[] = []): ReviewUpload => ({ runs, outcomes });
+const upload = (runs: ReviewRun[], outcomes: FindingOutcome[] = []): ReviewUpload => ({
+	repositoryId: 7,
+	runs,
+	outcomes,
+});
+
+test("a review post carries one repository's ID for all its runs, which the legacy Worker's body omits", () => {
+	const { repositoryId: _, ...worker } = upload([run()]);
+	expect(() => parseReviews(worker)).toThrow(/repository ID/);
+	expect(parseWorkerReviews(worker)).toEqual(worker);
+	expect(() => parseWorkerReviews(upload([run()]))).toThrow(/unknown field repositoryId/);
+	expect(() => parseReviews(upload([run(), { ...run(), repository: "acme/other" }]))).toThrow(
+		/more than one repository/,
+	);
+});
 
 describe("parseReviews calibration fields", () => {
 	test("a run without them parses as it was posted, never gaining keys", () => {

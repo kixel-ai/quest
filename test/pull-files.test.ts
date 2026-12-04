@@ -63,6 +63,7 @@ describe("quest pr list in a fork on GitHub", () => {
 	const info = (full: string, extra: object = {}) => {
 		const [owner, repo] = full.split("/");
 		return {
+			id: 1 + [...full].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 1_000_000_007, 7),
 			owner: { login: owner },
 			name: repo,
 			default_branch: "main",

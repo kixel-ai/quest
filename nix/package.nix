@@ -104,6 +104,7 @@ stdenvNoCC.mkDerivation {
       ../packages/server/src/webhook.ts
       ../packages/server/src/http.ts
       ../packages/server/src/github.ts
+      ../packages/server/src/repositories.ts
       ../packages/cache/src/app-key.ts
       ../packages/cache/src/crypto.ts
       ../assets

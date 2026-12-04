@@ -4,6 +4,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, test } from "bun:test";
 
+import { parseReviews } from "../packages/core/src/core";
 import { sessionFile, type Unsent } from "../packages/cli/src/review";
 import { RETRY_DEFAULT_MS, sendReviews } from "../packages/cli/src/review-record";
 import { FINDING, KIXEL, fakes, git, quest, setup, write } from "./review-fakes";
@@ -46,7 +47,7 @@ const NEXT_SUPERSEDED = "next stop: a newer quest review of this head governs it
 const PASS = JSON.stringify({ score: 9, rationale: "Lands.", recommendation: null, findings: [] });
 
 test("a temporary refusal waits its Retry-After, once, and a long one waits for the next run", async () => {
-	const upload = { runs: [], outcomes: [] };
+	const upload = { repositoryId: 7, runs: [], outcomes: [] };
 	const answers = [busy(429, "30"), new Response("{}")];
 	const slept: number[] = [];
 	const deps = {
@@ -138,7 +139,8 @@ fakes("a saved passing run survives a 503 on resend and sets success once stored
 	const seen = refusing([busy(503), busy(503), busy(503), busy(503)]);
 	expect((await quest("--root", s.repo, "review")).code).toBe(1);
 	const upload = unsent(s.repo)?.upload;
-	expect(upload).toMatchObject({ runs: [{ order: expect.any(Number), outcome: "passed" }] });
+	// Saved with the repository's ID, which only an ingest server is sent.
+	expect(upload).toMatchObject({ repositoryId: 3001, runs: [{ order: expect.any(Number), outcome: "passed" }] });
 	const calls = s.calls().length;
 	const pending = await quest("--root", s.repo, "review");
 	expect(pending.code).toBe(1);
@@ -151,7 +153,8 @@ fakes("a saved passing run survives a 503 on resend and sets success once stored
 	expect(resent.code, resent.stderr).toBe(0);
 	expect(resent.stdout).toMatch(/\nnext done: /);
 	expect(s.calls()).toHaveLength(calls);
-	expect(writes.posts).toEqual([upload]);
+	const { repositoryId: _repositoryId, ...worker } = upload!;
+	expect(writes.posts).toEqual([worker]);
 	expect(writes.statuses.map((status) => status.state)).toEqual(["failure", "success"]);
 	expect(writes.statuses[1]!.description).toBe(writes.statuses[0]!.description.replace("findings open", "passed"));
 	expect(unsent(s.repo)).toBeUndefined();
@@ -821,22 +824,53 @@ fakes("a contributor's PR body edited during a saved run's resend wait keeps the
 	expect(unsent(s.repo)).toBeDefined();
 });
 
-fakes("review retries a temporary ingest refusal using only the host token for the post", async () => {
+fakes(
+	"review retries a temporary ingest refusal using only the host token for the post, naming the repository's ID",
+	async () => {
+		const s = setup();
+		const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
+		stubEnv("QUEST_INGEST_URL", "https://visibility.example");
+		stubEnv("QUEST_INGEST_TOKEN", "host-token");
+		const worker = globalThis.fetch;
+		const attempts: string[] = [];
+		const ids: number[] = [];
+		stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
+			if (String(input) !== "https://visibility.example/ingest/reviews") return worker(input, init);
+			attempts.push(new Headers(init?.headers).get("authorization") ?? "");
+			ids.push(parseReviews(JSON.parse(String(init?.body))).repositoryId);
+			return attempts.length === 1 ? busy(502) : Response.json({ rows: {} });
+		});
+		const result = await quest("--root", s.repo, "review");
+		expect(result.code, result.stderr).toBe(0);
+		expect(attempts).toEqual(["Bearer host-token", "Bearer host-token"]);
+		expect(ids).toEqual([3001, 3001]);
+		expect(writes.posts).toHaveLength(0);
+	},
+);
+
+fakes("a run saved before uploads named the repository's ID resends with its PR's", async () => {
 	const s = setup();
 	const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
 	stubEnv("QUEST_INGEST_URL", "https://visibility.example");
 	stubEnv("QUEST_INGEST_TOKEN", "host-token");
+	stubEnv("FAKE_REPLY", PASS);
 	const worker = globalThis.fetch;
-	const attempts: string[] = [];
+	const ids: number[] = [];
 	stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
 		if (String(input) !== "https://visibility.example/ingest/reviews") return worker(input, init);
-		attempts.push(new Headers(init?.headers).get("authorization") ?? "");
-		return attempts.length === 1 ? busy(502) : Response.json({ rows: {} });
+		ids.push(parseReviews(JSON.parse(String(init?.body))).repositoryId);
+		return ids.length <= 2 ? busy(429) : Response.json({ rows: {} });
 	});
-	const result = await quest("--root", s.repo, "review");
-	expect(result.code, result.stderr).toBe(0);
-	expect(attempts).toEqual(["Bearer host-token", "Bearer host-token"]);
+	expect((await quest("--root", s.repo, "review")).code).toBe(1);
+	const file = sessionFile(join(s.repo, ".git"), "feature");
+	const state = JSON.parse(readFileSync(file, "utf8"));
+	delete state.unsent.upload.repositoryId;
+	writeFileSync(file, JSON.stringify(state));
+	const resent = await quest("--root", s.repo, "review");
+	expect(resent.code, resent.stderr).toBe(0);
+	expect(ids).toEqual([3001, 3001, 3001]);
 	expect(writes.posts).toHaveLength(0);
+	expect(unsent(s.repo)).toBeUndefined();
 });
 
 fakes("a run saved for Kixel Quest is not resent to an ingest server configured since", async () => {

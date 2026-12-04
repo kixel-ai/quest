@@ -3,8 +3,12 @@
 
 import { type Connection, exec } from "../src/clickhouse";
 import { aggregates } from "../src/ui/panels";
+import { admit, repositoryId } from "./seed";
 
-const repos = "['kixel-ai/quest', 'kixel-ai/site', 'moq-dev/moq', 'kixelated/dotfiles']";
+const names = ["kixel-ai/quest", "kixel-ai/site", "moq-dev/moq", "kixelated/dotfiles"];
+const repos = `[${names.map((name) => `'${name}'`).join(", ")}]`;
+// Each repository's ID at the same index, which writers carry beside its name.
+const ids = `[${names.map(repositoryId).join(", ")}]`;
 const hosts = "['workstation', 'build', 'laptop', 'runner']";
 const days = 90;
 
@@ -19,19 +23,19 @@ export async function populate(db: Connection, scale = 1): Promise<void> {
 	const pulls = 40 * days * scale;
 	const statements = [
 		// Four main pushes a day per repository, each a full tree of 150 quests in three milestones.
-		`INSERT INTO quest_trees (repository, commit, pushed_at, quests)
-		SELECT ${pick(repos, "number")}, leftPad(toString(number), 40, '0'), ${ago(`intDiv(number, 4) * ${day / 4} + 1000`)}, 150
+		`INSERT INTO quest_trees (repository, repository_id, commit, pushed_at, quests)
+		SELECT ${pick(repos, "number")}, ${pick(ids, "number")}, leftPad(toString(number), 40, '0'), ${ago(`intDiv(number, 4) * ${day / 4} + 1000`)}, 150
 		FROM numbers(${4 * 4 * days})`,
-		`INSERT INTO quest_snapshots (repository, commit, pushed_at, path, milestone, title, size, kind, state_after_schedule, scheduled_until, waits)
-		SELECT ${pick(repos, "t")}, leftPad(toString(t), 40, '0'), ${ago(`intDiv(t, 4) * ${day / 4} + 1000`)},
+		`INSERT INTO quest_snapshots (repository, repository_id, commit, pushed_at, path, milestone, title, size, kind, state_after_schedule, scheduled_until, waits)
+		SELECT ${pick(repos, "t")}, ${pick(ids, "t")}, leftPad(toString(t), 40, '0'), ${ago(`intDiv(t, 4) * ${day / 4} + 1000`)},
 			concat('quest/m', toString(q % 3), '/q', toString(q), '.md'), concat('m', toString(q % 3)), concat('Quest ', toString(q)),
 			${pick("['XS', 'S', 'M', 'L', 'XL']", "q")}, if(q % 10 = 0, 'epic', 'quest'),
 			${pick("['ready', 'ready', 'waiting', 'blocked', 'parked', 'ready']", "q + t")}, if((q + t) % 6 = 5, today() + 1, NULL),
 			if((q + t) % 6 = 2, ['decide'], [])
 		FROM (SELECT intDiv(number, 150) AS t, number % 150 AS q FROM numbers(${4 * 4 * days * 150}))
 		WHERE q < 150 - intDiv(t, 16)`,
-		`INSERT INTO sessions (harness, session, repository, quest, pulls, role, size, model, effort, models, cost, complete, start, end, waits, host, raw, shell_groups)
-		SELECT ${pick("['claude', 'codex']", "number")}, toString(number), ${pick(repos, "number")},
+		`INSERT INTO sessions (harness, session, repository, repository_id, quest, pulls, role, size, model, effort, models, cost, complete, start, end, waits, host, raw, shell_groups)
+		SELECT ${pick("['claude', 'codex']", "number")}, toString(number), ${pick(repos, "number")}, ${pick(ids, "number")},
 			if(number % 3 = 0, NULL, concat('quest/m0/q', toString(number % 150), '.md')),
 			if(number % 5 = 0, [], [toUInt32(number % ${pulls} + 1)]),
 			${pick("['implementing', 'reviewing', 'iterating', 'planning', 'classifying']", "number")},
@@ -45,8 +49,8 @@ export async function populate(db: Connection, scale = 1): Promise<void> {
 			[(NULL, 250., false, [('git status', ${ago(`(number * ${Math.floor((days * day) / sessions)})`)},
 				${ago(`(number * ${Math.floor((days * day) / sessions)}) - 5000`)}, toInt64(0))])]
 		FROM numbers(${sessions})`,
-		`INSERT INTO pulls (repository, number, title, state, draft, head_ref, head_sha, base, author, quest, size, waits, body, opened_at, merged_at, closed_at, updated_at)
-		SELECT ${pick(repos, "number")}, number + 1, concat('PR ', toString(number + 1)),
+		`INSERT INTO pulls (repository, repository_id, number, title, state, draft, head_ref, head_sha, base, author, quest, size, waits, body, opened_at, merged_at, closed_at, updated_at)
+		SELECT ${pick(repos, "number")}, ${pick(ids, "number")}, number + 1, concat('PR ', toString(number + 1)),
 			if(number % 20 = 0, 'open', if(number % 7 = 0, 'closed', 'merged')), number % 3 = 0, concat('quest/m0/q', toString(number % 150)),
 			leftPad(toString(number), 40, '0'), 'main', 'kixelated', concat('quest/m0/q', toString(number % 150), '.md'),
 			${pick("['XS', 'S', 'M', 'L']", "number")}, if(number % 4 = 0, ['decide'], []),
@@ -55,12 +59,12 @@ export async function populate(db: Connection, scale = 1): Promise<void> {
 			if(number % 20 = 0 OR number % 7 = 0, NULL, ${ago(`number * ${Math.floor((days * day) / pulls)}`)}),
 			NULL, ${ago(`number * ${Math.floor((days * day) / pulls)}`)}
 		FROM numbers(${pulls})`,
-		`INSERT INTO review_runs (repository, number, head, run, base_ref, base_sha, level, tier, classified, risk_reason, outcome, host)
-		SELECT ${pick(repos, "intDiv(number, 2)")}, intDiv(number, 2) + 1, leftPad(toString(intDiv(number, 2)), 40, '0'), toString(number % 2),
+		`INSERT INTO review_runs (repository, repository_id, number, head, run, base_ref, base_sha, level, tier, classified, risk_reason, outcome, host)
+		SELECT ${pick(repos, "intDiv(number, 2)")}, ${pick(ids, "intDiv(number, 2)")}, intDiv(number, 2) + 1, leftPad(toString(intDiv(number, 2)), 40, '0'), toString(number % 2),
 			'main', leftPad('0', 40, '0'), 'M', ${pick("['low', 'medium', 'high']", "number")}, 'medium', 'reason', 'passed', 'workstation'
 		FROM numbers(${2 * pulls})`,
-		`INSERT INTO review_rounds (repository, number, head, run, harness, session, round, model, effort, seat, findings, notes)
-		SELECT ${pick(repos, "intDiv(number, 4)")}, intDiv(number, 4) + 1, leftPad(toString(intDiv(number, 4)), 40, '0'), '',
+		`INSERT INTO review_rounds (repository, repository_id, number, head, run, harness, session, round, model, effort, seat, findings, notes)
+		SELECT ${pick(repos, "intDiv(number, 4)")}, ${pick(ids, "intDiv(number, 4)")}, intDiv(number, 4) + 1, leftPad(toString(intDiv(number, 4)), 40, '0'), '',
 			'codex', toString(number % ${sessions}), number % 2 + 1, 'gpt-6.2-astra', 'high', ${pick("['pick', 'shadow', 'second']", "number")},
 			number % 4, 0
 		FROM numbers(${4 * pulls})`,
@@ -73,8 +77,8 @@ export async function populate(db: Connection, scale = 1): Promise<void> {
 			${pick(repos, "number * 37 + 1")}, number * 37 + 2, '', ${pick("['check', 'reviewer', 'queue', 'person']", "number")},
 			if(number % 4 = 1, 'shadow', NULL), ${ago(`number * 37 * ${Math.floor((days * day) / pulls)} - ${day}`)}
 		FROM numbers(${Math.floor(pulls / 37)})`,
-		`INSERT INTO queue_events (repository, base, number, candidate, state, at, duration_ms, reason, host)
-		SELECT ${pick(repos, "intDiv(number, 3)")}, 'main', intDiv(number, 3) + 1, leftPad(toString(number), 40, '0'),
+		`INSERT INTO queue_events (repository, repository_id, base, number, candidate, state, at, duration_ms, reason, host)
+		SELECT ${pick(repos, "intDiv(number, 3)")}, ${pick(ids, "intDiv(number, 3)")}, 'main', intDiv(number, 3) + 1, leftPad(toString(number), 40, '0'),
 			${pick("['testing', 'landed', 'dropped']", "number")}, ${ago(`intDiv(number, 3) * ${Math.floor((days * day) / pulls)}`)},
 			if(number % 3 = 0, 60000, NULL), if(number % 3 = 2, 'failed', NULL), 'build'
 		FROM numbers(${3 * pulls})`,
@@ -116,6 +120,7 @@ export async function populate(db: Connection, scale = 1): Promise<void> {
 		FROM numbers(${8 * 12 * 24 * days})`,
 	];
 	for (const sql of statements) await exec(db, sql);
+	await admit(db, ...names);
 }
 
 /** Refresh every dashboard aggregate now, resolving once each refresh succeeds. */

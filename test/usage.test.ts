@@ -1193,6 +1193,7 @@ describe("usage", () => {
 			}
 			if (url.pathname === "/repos/acme/proj")
 				return json({
+					id: 1001,
 					owner: { login: "acme" },
 					name: "proj",
 					default_branch: "main",

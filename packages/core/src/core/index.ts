@@ -164,6 +164,7 @@ export {
 	PASSED_REASONS,
 	type PassedReason,
 	type RecordUpload,
+	type WorkerUpload,
 	ROLES,
 	type Role,
 	type RoutedModel,
@@ -185,6 +186,7 @@ export {
 	sessionTiming,
 	parseRouting,
 	parseUpload,
+	parseWorkerUpload,
 } from "./record";
 export {
 	DECISION_CATEGORIES,
@@ -227,6 +229,7 @@ export {
 	RUN_OUTCOMES,
 	type ReviewRun,
 	type ReviewUpload,
+	type WorkerReviewUpload,
 	type RunOutcome,
 	SEATS,
 	SETTLED,
@@ -235,6 +238,7 @@ export {
 	type Settled,
 	type Severity,
 	parseReviews,
+	parseWorkerReviews,
 } from "./reviews";
 export {
 	ALERT_BODY_LIMIT,

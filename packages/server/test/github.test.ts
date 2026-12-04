@@ -1,0 +1,79 @@
+import { generateKeyPairSync } from "node:crypto";
+import { afterEach, expect, spyOn, test } from "bun:test";
+import { github } from "../src/github";
+
+afterEach(() => {
+	(globalThis.fetch as unknown as { mockRestore?(): void }).mockRestore?.();
+});
+
+test("each repository listing and name lookup mints its own installation token, which only other reads may reuse", async () => {
+	const { privateKey } = generateKeyPairSync("rsa", {
+		modulusLength: 2048,
+		privateKeyEncoding: { type: "pkcs1", format: "pem" },
+		publicKeyEncoding: { type: "spki", format: "pem" },
+	});
+	let minted = 0;
+	const used: string[] = [];
+	spyOn(globalThis, "fetch").mockImplementation((async (input: URL, init?: RequestInit) => {
+		const path = new URL(input).pathname;
+		if (path === "/app/installations/5/access_tokens") {
+			minted++;
+			return Response.json({ token: `t${minted}`, expires_at: new Date(Date.now() + 3_600_000).toISOString() });
+		}
+		used.push(`${path} ${new Headers(init?.headers).get("authorization")}`);
+		if (path === "/installation/repositories") return Response.json({ repositories: [] });
+		if (path === "/repos/old/name") return Response.json({ id: 7, full_name: "new/name" });
+		return Response.json({ object: { sha: "a".repeat(40) } });
+	}) as typeof fetch);
+	const gh = await github(1, privateKey);
+	await gh.tip(7, "main", 5);
+	await gh.listing.repositories(5);
+	await gh.listing.repositories(5);
+	await gh.resolve("old/name", 5);
+	await gh.tip(7, "main", 5);
+	expect(used).toEqual([
+		"/repositories/7/git/ref/heads/main Bearer t1",
+		"/installation/repositories Bearer t2",
+		"/installation/repositories Bearer t3",
+		"/repos/old/name Bearer t4",
+		"/repositories/7/git/ref/heads/main Bearer t4",
+	]);
+});
+
+test("a name resolves to the repository GitHub serves it as, by a moved repository's redirect without following it", async () => {
+	const { privateKey } = generateKeyPairSync("rsa", {
+		modulusLength: 2048,
+		privateKeyEncoding: { type: "pkcs1", format: "pem" },
+		publicKeyEncoding: { type: "spki", format: "pem" },
+	});
+	const redirects: RequestInit["redirect"][] = [];
+	spyOn(globalThis, "fetch").mockImplementation((async (input: URL, init?: RequestInit) => {
+		const path = new URL(input).pathname;
+		if (path === "/app/installations/5/access_tokens")
+			return Response.json({
+				token: "t",
+				expires_at: new Date(Date.now() + 3_600_000).toISOString(),
+			});
+		redirects.push(init?.redirect);
+		const moved = (location: string) => new Response(null, { status: 301, headers: { location } });
+		switch (path) {
+			case "/repos/old/moved":
+				return moved("https://api.github.com/repositories/42");
+			case "/repos/old/elsewhere":
+				return moved("https://example.com/repositories/42");
+			case "/repos/new/here":
+				return Response.json({ id: 7, full_name: "new/here" });
+			case "/repos/old/gone":
+				return new Response(null, { status: 404 });
+			default:
+				return new Response(null, { status: 500 });
+		}
+	}) as typeof fetch);
+	const gh = await github(1, privateKey);
+	expect(await gh.resolve("old/moved", 5)).toBe(42);
+	expect(await gh.resolve("new/here", 5)).toBe(7);
+	expect(await gh.resolve("old/gone", 5)).toBeNull();
+	expect(gh.resolve("old/elsewhere", 5)).rejects.toThrow("unexpected redirect");
+	expect(gh.resolve("old/broken", 5)).rejects.toThrow("HTTP 500");
+	expect(redirects.every((r) => r === "manual")).toBe(true);
+});

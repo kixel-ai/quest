@@ -30,7 +30,7 @@ import {
 	savedRounds,
 	sessionBranch,
 } from "./review";
-import type { Pins, Session, Spent } from "./usage";
+import type { Fork, Pins, Session, Spent } from "./usage";
 
 /**
  * What an advisor recommends doing with the PR: revise it, however far, accept the review's open findings as they
@@ -133,8 +133,8 @@ export interface Advising {
 	start: number;
 	branch: string;
 	pull: string | null;
-	/** The fork, as `owner/repo`, when `pull` is its own PR, whose sessions are sent there rather than upstream. */
-	base?: string;
+	/** The fork when `pull` is its own PR, whose sessions are sent there rather than upstream. */
+	base?: Fork;
 	role: "advising";
 	untracked?: Untracked;
 }
@@ -146,7 +146,7 @@ export interface AdviseDependencies {
 		root: string,
 		base: string,
 		branch: string,
-	): Promise<{ url: string; body: string; repository: string; number: number; fork?: string } | null>;
+	): Promise<{ url: string; body: string; repository: string; number: number; fork?: Fork } | null>;
 	/** Whether a PR merged, as `quest review` asks it of the PR its saved rounds belong to; throws where the forge cannot say, and none is merged without it. */
 	merged?(pull: { repository: string; number: number }): Promise<boolean>;
 	/** Queues a session for the record sender; must not throw. */

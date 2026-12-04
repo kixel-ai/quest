@@ -119,6 +119,18 @@ export async function defaultBranch(github: GitHub, repository: Repository): Pro
 	return string(object(object(data.repository).defaultBranchRef).name);
 }
 
+/** `repository`'s GitHub ID. */
+export async function repositoryId(github: GitHub, repository: Repository): Promise<number> {
+	const data = await github.graphql(
+		"query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { databaseId } }",
+		{ owner: repository.owner, name: repository.repo },
+	);
+	const id = object(data.repository).databaseId;
+	if (typeof id !== "number" || !Number.isSafeInteger(id) || id < 1)
+		throw new Error(`GitHub names no ID for ${repository.owner}/${repository.repo}`);
+	return id;
+}
+
 /** Refresh before expiry and retry a revoked token once; callers never retain an expired token. */
 export function apiDependencies(
 	mint: () => Promise<string>,

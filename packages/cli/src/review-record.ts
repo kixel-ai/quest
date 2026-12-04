@@ -18,6 +18,7 @@ import { CLOCK_SKEW, GitHub, object, repositoryPath } from "@kixel-ai/quest-core
 import { pullAuthor } from "@kixel-ai/quest-core/github/signals";
 import { REVIEW_CONTEXT, attestation, reviewTarget } from "@kixel-ai/quest-core/github/review-trust";
 import { git } from "./git";
+import type { Fork } from "./usage";
 import { contains } from "./land";
 import { requireRemote } from "./github";
 import { type ForgeDependencies, KixelQuest, Refused } from "./forge";
@@ -231,8 +232,8 @@ export type Recorded =
 			status?: Unattested | Superseded;
 			/** Why nothing was posted, so the status alone records the run. */
 			post?: { skipped: string };
-			/** The fork, as `owner/repo`, when the PR is its own rather than upstream's. */
-			fork?: string;
+			/** The fork when the PR is its own rather than upstream's. */
+			fork?: Fork;
 			/** The outcomes left out of the post, for repositories Kixel Quest does not serve, to keep for a later one. */
 			left?: FindingOutcome[];
 			/** Why Kixel Quest has not stored the post yet, which the branch keeps for its next run to send. */
@@ -273,6 +274,8 @@ async function openPull(
 			url: string;
 			/** The base repository as lowercase `owner/repo`, and the PR's number, as Kixel Quest names it. */
 			repository: string;
+			/** The base repository's GitHub ID. */
+			repositoryId: number;
 			number: number;
 			/** The PR's base branch. */
 			base: string;
@@ -364,6 +367,7 @@ async function openPull(
 	return {
 		url: pull.url,
 		repository: `${repository.owner}/${repository.repo}`.toLowerCase(),
+		repositoryId: fork ? github.headId : github.repositoryId,
 		number: pull.number,
 		base,
 		fork,
@@ -498,7 +502,7 @@ export async function pullBody(
 	baseRef: string,
 	branch: string,
 	deps: ClaimDependencies,
-): Promise<{ url: string; body: string; repository: string; number: number; fork?: string } | null> {
+): Promise<{ url: string; body: string; repository: string; number: number; fork?: Fork } | null> {
 	const pull = await openPull(root, baseRef, branch, deps);
 	return "skipped" in pull
 		? null
@@ -507,7 +511,7 @@ export async function pullBody(
 				body: await pull.body(),
 				repository: pull.repository,
 				number: pull.number,
-				...(pull.fork && { fork: pull.repository }),
+				...(pull.fork && { fork: { repository: pull.repository, id: pull.repositoryId } }),
 			};
 }
 
@@ -640,14 +644,14 @@ export async function recordRounds(
 		if (theirs !== null && theirs !== mergeBase)
 			return {
 				url: pull.url,
-				fork: pull.repository,
+				fork: { repository: pull.repository, id: pull.repositoryId },
 				status: {
 					refused: `GitHub's merge base of ${reviewed.head} with ${pull.repository}'s ${pull.base} is ${theirs}, but this checkout reviewed it from ${mergeBase}; fetch ${pull.base} from ${pull.repository} itself, then review it again`,
 				},
 			};
 	}
 	const at = { repository: pull.repository, number: pull.number };
-	const on = { url: pull.url, ...(pull.fork && { fork: pull.repository }) };
+	const on = { url: pull.url, ...(pull.fork && { fork: { repository: pull.repository, id: pull.repositoryId } }) };
 	// With nothing to post, a non-writer skips recording altogether and a fork's status is set once, as it ends.
 	if (token === null || unservedTarget) {
 		if (pull.canPush === false) {
@@ -686,7 +690,8 @@ export async function recordRounds(
 		const [owner, repo] = other.split("/") as [string, string];
 		if (!(await kixel.serves({ owner, repo }))) unserved.add(other);
 	}
-	const upload = {
+	const upload: ReviewUpload = {
+		repositoryId: pull.repositoryId,
 		runs: [
 			reviewRun(reviewed, {
 				...at,
@@ -772,7 +777,12 @@ export async function resendRun(
 		);
 	// The PR's base now, which a retarget may have changed since the run.
 	const pull = await openPull(root, baseRef, branch, deps);
-	if ("skipped" in pull || pull.repository !== unsent.pull.repository || pull.number !== unsent.pull.number)
+	if (
+		"skipped" in pull ||
+		pull.repository !== unsent.pull.repository ||
+		(unsent.upload.repositoryId !== undefined && pull.repositoryId !== unsent.upload.repositoryId) ||
+		pull.number !== unsent.pull.number
+	)
 		throw new Error(
 			`the saved run is for ${unsent.pull.repository}#${unsent.pull.number}, but ${branch}'s open PR is now ${"skipped" in pull ? "none" : pull.url}`,
 		);
@@ -813,7 +823,14 @@ export async function resendRun(
 	};
 	let sent: Awaited<ReturnType<typeof sendReviews>>;
 	try {
-		sent = await sendReviews(destination, token, deps, unsent.upload, superseded);
+		// A run an older quest saved names no repository ID, so it takes the ID of the PR it was found on again.
+		sent = await sendReviews(
+			destination,
+			token,
+			deps,
+			{ ...unsent.upload, repositoryId: pull.repositoryId },
+			superseded,
+		);
 	} catch (error) {
 		// A sign-in Kixel Quest refuses is this host's to fix, and a server error may pass, so the run waits for either;
 		// a non-writer needs no sign-in, so a revoked token drops the saved run cleanly.
@@ -1055,6 +1072,8 @@ async function postReviews(
 	upload: ReviewUpload,
 ): Promise<void> {
 	const endpoint = `${url}/reviews`;
+	// The legacy Worker, whose URL is no ingest server's, predates repository IDs and refuses fields outside its format.
+	const { repositoryId: _repositoryId, ...worker } = upload;
 	let response: Response;
 	let text: string;
 	try {
@@ -1068,7 +1087,7 @@ async function postReviews(
 				"Content-Type": "application/json",
 				"User-Agent": "quest",
 			},
-			body: JSON.stringify(upload),
+			body: JSON.stringify(url.endsWith("/ingest") ? upload : worker),
 		});
 		text = await response.text();
 	} catch (error) {

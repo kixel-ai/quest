@@ -15,13 +15,15 @@
 // Retired entries stay behind: negative-ID repository logs, `hosted-closed-pull` reads, and what no ClickHouse table
 // holds (quest trees, a closed PR's review threads and scores, and the D1 tables a session record already carries).
 //
-// Usage: bun src/backfill.ts [--dry-run] [--dir <mirror>]
+// Usage: bun src/backfill.ts [--dry-run] [--dir <mirror>] [--admit <snapshot>]
 // - R2_ENDPOINT, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_BUCKET: the bucket over R2's S3 API (read-only suffices),
 //   unless `--dir` reads a local copy of it, as `aws s3 sync s3://<bucket>/log/ <mirror>/log/` writes one
 // - CLICKHOUSE_URL, CLICKHOUSE_USER, CLICKHOUSE_PASSWORD: ClickHouse as a user that may insert, its schema migrated
 // `--dry-run` parses and maps everything without ClickHouse. Either way it prints the rows by table and what it skipped,
 // and a real run then prints the database's totals. Check parity on a throwaway database holding the import alone,
-// since production's totals count live rows too.
+// since production's totals count live rows too, with `--admit <snapshot>`: a file of the repository IDs the Worker
+// indexed at the snapshot (see `snapshotRepositories`), which it admits as the Worker counted them. It refuses a
+// database holding any admission, as production does once the App's seed ran, where only that seed admits repositories.
 
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
@@ -37,8 +39,8 @@ import {
 	parseDecisions,
 	parseHeartbeat,
 	parseRecord,
-	parseReviews,
-	parseUpload,
+	parseWorkerReviews,
+	parseWorkerUpload,
 	parseBreakage,
 	SIZES,
 	TEST_RANK,
@@ -204,26 +206,67 @@ const stamped = (at: number, mapped: rows.Rows): rows.Rows =>
 		]),
 	);
 
-/** Repository names by GitHub ID, as entries' contexts name them, each the latest, since a repository may move. */
-type Names = Map<number, { name: string; at: number }>;
+/**
+ * Repository names by GitHub ID, as entries' contexts name them: each one's latest, since a repository may move, and
+ * every sighting of an ID under a name, which becomes its repository identity evidence.
+ */
+interface Names {
+	latest: Map<number, { name: string; at: number }>;
+	seen: { id: number; name: string; at: number }[];
+}
 
 const learn = (names: Names, id: number, name: string, at: number) => {
-	const had = names.get(id);
-	if (had === undefined || had.at <= at) names.set(id, { name: name.toLowerCase(), at });
+	name = name.toLowerCase();
+	const had = names.latest.get(id);
+	if (had === undefined || had.at <= at) names.latest.set(id, { name, at });
+	names.seen.push({ id, name, at });
+};
+
+/** The latest name of repository `id`, for rows keyed by its ID, which another holder of the name never merges. */
+const latest = (names: Names, id: number): string => {
+	const had = names.latest.get(id);
+	if (had === undefined) throw new Error(`no entry names repository ${id}`);
+	return had.name;
 };
 
 /**
- * The latest name of repository `id`, refusing one another repository took as late or later: the log never says where `id` moved,
- * and writing both under one name would merge their rows.
+ * {@link latest}, refusing a name another repository last went by as late or later, for rows keyed by name (breakage
+ * reports and CI): the log never says where `id` moved, and writing both under one name would merge their rows. One
+ * that took the name and left it again writes under its own latest name, so it merges nothing.
  */
 const named = (names: Names, id: number): string => {
-	const had = names.get(id);
-	if (had === undefined) throw new Error(`no entry names repository ${id}`);
-	for (const [other, { name, at }] of names)
-		if (other !== id && name === had.name && at >= had.at)
+	const name = latest(names, id);
+	const at = names.latest.get(id)!.at;
+	for (const [other, held] of names.latest)
+		if (other !== id && held.name === name && held.at >= at)
 			throw new Error(`repository ${id} last went by ${name}, which repository ${other} took as late or later`);
-	return had.name;
+	return name;
 };
+
+/**
+ * The repository_names rows of what the log saw: under each name, the first and last sighting of each consecutive run
+ * of one ID, so a name another ID took between keeps both handovers.
+ */
+function evidence(names: Names): Record<string, unknown>[] {
+	const byName = new Map<string, { id: number; at: number }[]>();
+	for (const { id, name, at } of names.seen) {
+		let sightings = byName.get(name);
+		if (sightings === undefined) byName.set(name, (sightings = []));
+		sightings.push({ id, at });
+	}
+	const out: Record<string, unknown>[] = [];
+	for (const [name, sightings] of byName) {
+		sightings.sort((a, b) => a.at - b.at || a.id - b.id);
+		sightings.forEach((sighting, i) => {
+			const before = sightings[i - 1];
+			const after = sightings[i + 1];
+			// A run's ends, as v_repository_aliases reads runs.
+			if (before?.id !== sighting.id || after?.id !== sighting.id)
+				out.push({ repository_id: sighting.id, name, at: iso(sighting.at), source: "import" });
+		});
+	}
+	return out;
+}
 
 /** A record from before records carried their routing, which it now names as null. */
 const upgradeRecord = (record: Record<string, unknown>) =>
@@ -252,9 +295,10 @@ const INDEX_SENDER = 0;
  * repository by ID alone, which a later post may be the first to name.
  */
 class Reports {
-	#queued: (() => [BreakageRecord, number])[] = [];
+	#queued: (() => [BreakageRecord, number, number])[] = [];
 
-	queue(next: () => [BreakageRecord, number]) {
+	/** Queue a report: its record, sender, and its repository's GitHub ID. */
+	queue(next: () => [BreakageRecord, number, number]) {
 		this.#queued.push(next);
 	}
 
@@ -265,7 +309,8 @@ class Reports {
 	rows(version: number): Record<string, unknown>[] {
 		const kept = new Map<string, Record<string, unknown>>();
 		for (const next of this.#queued) {
-			const row = rows.breakage(...next());
+			const [record, sender, repositoryId] = next();
+			const row = rows.breakage(record, sender, { repositoryId });
 			const at = Date.parse(row.at as string);
 			const key = JSON.stringify([
 				row.repository,
@@ -305,26 +350,36 @@ const COVERED = new Set(["session_models", "session_times", "session_pulls", "se
 function postRows(entry: Entry, names: Names, skipped: Record<string, number>, reports: Reports): rows.Rows {
 	const context = (entry.context ?? {}) as PostContext;
 	// A breakage merges by its repository's GitHub ID, under the latest name, as the Worker keyed it, so a repository
-	// renamed between two reports of one incident keeps one row.
-	const current = (b: BreakageRecord): BreakageRecord => {
+	// renamed between two reports of one incident keeps one row. The ID goes with it, as the Worker's own evidence.
+	const current = (b: BreakageRecord): [BreakageRecord, number] => {
 		const id = context.repositories?.[b.repository];
-		return id === undefined ? b : { ...b, repository: named(names, id) };
+		return id === undefined ? [b, 0] : [{ ...b, repository: named(names, id) }, id];
 	};
 	// The Worker names a sender by GitHub user ID alone; its login is not kept with the post.
 	const sender: Sender = { person: "", githubId: context.sender ?? null, host: context.host ?? BACKFILL_HOST };
 	const body = () => JSON.parse(entry.body as string) as Record<string, unknown>;
+	// Each name a post read resolves by the ID the Worker recorded for it, else as of when the Worker took the post,
+	// whatever order the log replays it in.
+	const ids = context.repositories ?? {};
+	const namedAt = iso(entry.at);
 	switch (entry.kind) {
 		case "records": {
 			const value = body();
-			const upload = parseUpload({
+			const upload = parseWorkerUpload({
 				...value,
 				records: (value.records as Record<string, unknown>[]).map(upgradeRecord),
 			});
-			for (const b of upload.breakages) reports.queue(() => [current(b), context.sender ?? INDEX_SENDER]);
-			return rows.records({ records: upload.records, breakages: [] }, sender);
+			for (const b of upload.breakages)
+				reports.queue(() => {
+					const [record, id] = current(b);
+					return [record, context.sender ?? INDEX_SENDER, id];
+				});
+			return {
+				sessions: upload.records.map((r) => rows.session(r, sender.host, ids[r.repository] ?? 0, namedAt)),
+			};
 		}
 		case "reviews":
-			return rows.reviews(parseReviews(body()), sender);
+			return rows.reviews(parseWorkerReviews(body()), sender, namedAt, ids);
 		case "decision-records": {
 			const value = body();
 			return rows.decisions(
@@ -341,16 +396,20 @@ function postRows(entry: Entry, names: Names, skipped: Record<string, number>, r
 			const { table } = entry.context as { table: string };
 			const list = entry.body as Record<string, unknown>[];
 			if (table === "session_records") {
-				const records = list.map((r) => {
+				const sessions = list.map((r) => {
 					const record = parseRecord(upgradeRecord(JSON.parse(r.record as string)));
 					learn(names, r.repository_id as number, record.repository, entry.at);
-					return record;
+					return rows.session(record, sender.host, r.repository_id as number, namedAt);
 				});
-				return rows.records({ records, breakages: [] }, sender);
+				return { sessions };
 			}
 			if (table === "breakages") {
 				for (const r of list)
-					reports.queue(() => [parseBreakage(seededBreakage(r, names)), r.sender as number]);
+					reports.queue(() => [
+						parseBreakage(seededBreakage(r, names)),
+						r.sender as number,
+						r.repository_id as number,
+					]);
 				return {};
 			}
 			if (COVERED.has(table)) {
@@ -668,13 +727,48 @@ function seededEnd(row: Record<string, unknown>): number {
 	return Math.max(row.started_at as number, ...jobs.map((j) => (j.completed === null ? 0 : Date.parse(j.completed))));
 }
 
+/** The names a repository entry shows its repository by: as of `at`, its version, or a seed's own time. */
+function sightings(entry: Entry, at: number, id: number): { name: string; at: number }[] {
+	switch (entry.kind) {
+		case "closed-pull": {
+			const { repository } = entry.context as { repository: { owner: string; name: string } };
+			return [{ name: `${repository.owner}/${repository.name}`, at }];
+		}
+		case "run": {
+			const { run } = entry.body as { run: GitHubRun };
+			return run.repository === undefined ? [] : [{ name: run.repository.full_name, at }];
+		}
+		case "rows":
+			if ((entry.context as { table: string }).table !== "closed_pulls") return [];
+			return (entry.body as Record<string, unknown>[]).map((r) => {
+				const url = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/\d+$/.exec(r.url as string);
+				if (url === null) throw new Error(`repository ${id} seeds a closed PR at ${r.url}`);
+				return { name: url[1]!, at: entry.at };
+			});
+		default:
+			return [];
+	}
+}
+
+/** Each repository log's keys in key order, with its repository's ID; a retired negative-ID log's are passed over. */
+async function* repositoryKeys(source: Source, skipped: Record<string, number>) {
+	for await (const key of source.keys("log/repository/")) {
+		const match = /^log\/repository\/(-?\d+)\//.exec(key);
+		if (match === null) throw new Error(`${key} is not in a repository's log`);
+		const id = Number(match[1]);
+		if (id < 0) {
+			bump(skipped, "retired negative-ID repository log");
+			continue;
+		}
+		yield { key, id };
+	}
+}
+
 /** Apply one repository entry to the replayed state. */
-function replay(state: Replayed, entry: Entry, at: number, names: Names, id: number, skipped: Record<string, number>) {
+function replay(state: Replayed, entry: Entry, at: number, id: number, skipped: Record<string, number>) {
 	if (entry.kind !== "rows") settleSeeds(state, id, skipped);
 	switch (entry.kind) {
 		case "closed-pull": {
-			const context = entry.context as { repository: { owner: string; name: string } };
-			learn(names, id, `${context.repository.owner}/${context.repository.name}`, at);
 			const { pull } = entry.body as { pull: GitHubPull };
 			state.pulls.set(pull.number, { at, row: closedPull(pull) });
 			return;
@@ -687,7 +781,6 @@ function replay(state: Replayed, entry: Entry, at: number, names: Names, id: num
 		case "run": {
 			const { run } = entry.body as { run: GitHubRun };
 			const { linked } = entry.context as { linked: number[] };
-			if (run.repository !== undefined) learn(names, id, run.repository.full_name, at);
 			link(state, run.id, linked);
 			const key = attemptKey(run.id, run.run_attempt);
 			const status = run.status === "completed" ? ciStatus(run.conclusion) : null;
@@ -743,7 +836,7 @@ function replay(state: Replayed, entry: Entry, at: number, names: Names, id: num
 			return;
 		}
 		case "rows": {
-			replaySeed(state, entry, at, names, id, skipped);
+			replaySeed(state, entry, at, id, skipped);
 			return;
 		}
 		case "unsent":
@@ -767,14 +860,7 @@ interface Seeds {
 
 const seedsOf = new WeakMap<Replayed, Seeds>();
 
-function replaySeed(
-	state: Replayed,
-	entry: Entry,
-	at: number,
-	names: Names,
-	id: number,
-	skipped: Record<string, number>,
-) {
+function replaySeed(state: Replayed, entry: Entry, at: number, id: number, skipped: Record<string, number>) {
 	const { table } = entry.context as { table: string };
 	const list = entry.body as Record<string, unknown>[];
 	const seeds: Seeds = seedsOf.get(state) ?? { series: new Map(), runs: new Map(), points: [] };
@@ -782,9 +868,6 @@ function replaySeed(
 	switch (table) {
 		case "closed_pulls":
 			for (const r of list) {
-				const url = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/\d+$/.exec(r.url as string);
-				if (url === null) throw new Error(`repository ${id} seeds a closed PR at ${r.url}`);
-				learn(names, id, url[1]!, entry.at);
 				const closed = r.closed_at as number;
 				state.pulls.set(r.number as number, {
 					at,
@@ -901,10 +984,19 @@ function settleSeeds(state: Replayed, id: number, skipped: Record<string, number
 	}
 }
 
-/** Write what a repository's replay left. */
-async function writeRepository(sink: Sink, report: Report, state: Replayed, repository: string) {
+/**
+ * Write what a repository's replay left: its PRs, keyed by ID, under its latest name, and its CI rows, keyed by name,
+ * only under a name no other repository last went by as late or later in any log.
+ */
+async function writeRepository(sink: Sink, report: Report, state: Replayed, names: Names, id: number) {
 	for (const { at, row } of state.pulls.values())
-		await write(sink, report, stamped(at, { pulls: [{ repository, ...row }] }));
+		await write(
+			sink,
+			report,
+			stamped(at, { pulls: [{ repository: latest(names, id), repository_id: id, ...row }] }),
+		);
+	if (state.runs.size + state.results.size + state.gone.length === 0) return;
+	const repository = named(names, id);
 	for (const { at, attempt: a } of state.runs.values()) {
 		const pulls = [...(state.links.get(a.runId) ?? [])].sort((x, y) => x - y);
 		const upload = parseCi({
@@ -955,7 +1047,7 @@ async function writeRepository(sink: Sink, report: Report, state: Replayed, repo
 /** Import every log under `log/` from `source` into `sink`. */
 export async function backfill(source: Source, sink: Sink, now = Date.now()): Promise<Report> {
 	const report: Report = { rows: {}, skipped: {}, removed: {} };
-	const names: Names = new Map();
+	const names: Names = { latest: new Map(), seen: [] };
 	const reports = new Reports();
 	const post = async (key: string, entry: Entry, version: number) => {
 		try {
@@ -975,6 +1067,22 @@ export async function backfill(source: Source, sink: Sink, now = Date.now()): Pr
 		await post(key, entry, version);
 	}
 	if (posted === 0) throw new Error("the posts log is empty");
+	// The bucket is listed once and both passes walk that listing, since a key the Worker writes between two listings
+	// would reach the replay without its names.
+	const logged = [];
+	for await (const key of repositoryKeys(source, report.skipped)) logged.push(key);
+	// Every repository log's names come first, so a repository's CI rows, which key by name, are checked against every
+	// other repository's latest name, whichever log comes later.
+	let ticking = null as { id: number; clock: (at: number) => number } | null;
+	for (const { key, id } of logged) {
+		if (ticking?.id !== id) ticking = { id, clock: clock() };
+		try {
+			const entry = await entryAt(source, key);
+			for (const seen of sightings(entry, ticking.clock(entry.at), id)) learn(names, id, seen.name, seen.at);
+		} catch (error) {
+			throw new Error(`${key}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+		}
+	}
 	// Each repository's keys are contiguous, as they share its prefix.
 	let current = null as { id: number; state: Replayed; clock: (at: number) => number } | null;
 	const finish = async () => {
@@ -982,16 +1090,9 @@ export async function backfill(source: Source, sink: Sink, now = Date.now()): Pr
 		const { id, state } = current;
 		settleSeeds(state, id, report.skipped);
 		if (state.pulls.size + state.runs.size + state.results.size + state.gone.length > 0)
-			await writeRepository(sink, report, state, named(names, id));
+			await writeRepository(sink, report, state, names, id);
 	};
-	for await (const key of source.keys("log/repository/")) {
-		const match = /^log\/repository\/(-?\d+)\//.exec(key);
-		if (match === null) throw new Error(`${key} is not in a repository's log`);
-		const id = Number(match[1]);
-		if (id < 0) {
-			bump(report.skipped, "retired negative-ID repository log");
-			continue;
-		}
+	for (const { key, id } of logged) {
 		if (current?.id !== id) {
 			await finish();
 			current = {
@@ -1002,7 +1103,7 @@ export async function backfill(source: Source, sink: Sink, now = Date.now()): Pr
 		}
 		try {
 			const entry = await entryAt(source, key);
-			replay(current.state, entry, current.clock(entry.at), names, id, report.skipped);
+			replay(current.state, entry, current.clock(entry.at), id, report.skipped);
 		} catch (error) {
 			throw new Error(`${key}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
 		}
@@ -1027,7 +1128,7 @@ export async function backfill(source: Source, sink: Sink, now = Date.now()): Pr
 	const imported = reports.rows(version);
 	if (version + imported.length - HISTORY >= Date.UTC(2000, 0, 1))
 		throw new Error("imported breakages have run into the live range");
-	await write(sink, report, { breakage_reports: imported });
+	await write(sink, report, { repository_names: evidence(names), breakage_reports: imported });
 	bump(report.removed, "breakage_reports");
 	await sink.remove(
 		"breakage_reports",
@@ -1049,14 +1150,70 @@ export interface Totals {
 	decisions: number;
 }
 
-/** Read the totals from ClickHouse, each table deduplicated. */
+/**
+ * The repository IDs a snapshot of the Worker's indexed repositories lists in `text`, one per line, as
+ * `wrangler d1 execute kixel-quest --remote --json --command 'SELECT id FROM repositories' | jq '.[0].results[].id'`
+ * writes them.
+ */
+export function snapshotRepositories(text: string): number[] {
+	const ids = text
+		.split("\n")
+		.map((line) => line.trim())
+		.filter((line) => line !== "")
+		.map((line) => {
+			const id = Number(line);
+			if (!/^\d+$/.test(line) || !Number.isSafeInteger(id) || id < 1)
+				throw new Error(`the repository snapshot holds ${JSON.stringify(line)}, not a repository ID`);
+			return id;
+		});
+	if (ids.length === 0) throw new Error("the repository snapshot lists no repository");
+	return ids;
+}
+
+/** Fail unless `db` holds no admission, as only a database the App's seed never ran against does. */
+export async function unadmitted(db: Connection) {
+	const [held] = await query<{ n: string | number }>(db, "SELECT count() AS n FROM app_repositories");
+	if (Number(held!.n) > 0)
+		throw new Error(
+			"app_repositories already holds admissions, as the App's seed writes them; admit a snapshot's repositories only in a database holding the import alone",
+		);
+}
+
+/**
+ * Admit exactly the repositories the Worker indexed at the parity snapshot, the ones its breakages count, so a
+ * repository removed before the snapshot stays out however much of its history the log keeps.
+ */
+export async function admitSnapshot(db: Connection, ids: number[], now = Date.now()) {
+	await unadmitted(db);
+	const at = iso(now);
+	await insert(
+		db,
+		"app_repositories",
+		ids.map((repository_id) => ({ repository_id, installation: 0, admitted: true, at })),
+	);
+}
+
+/**
+ * Read the totals from ClickHouse, each table deduplicated. Breakages count only repositories the App admits, so a
+ * database holding reports but no admissions, as a throwaway one does until the server's seed of the App's
+ * repositories ran against it, is refused rather than reported as having none.
+ */
 export async function totals(db: Connection): Promise<Totals> {
+	const [held] = await query<{ reports: string | number; admitted: string | number }>(
+		db,
+		`SELECT (SELECT count() FROM breakage_reports) AS reports,
+			(SELECT count() FROM app_repositories FINAL WHERE admitted) AS admitted`,
+	);
+	if (Number(held!.reports) > 0 && Number(held!.admitted) === 0)
+		throw new Error(
+			"breakages count only admitted repositories, and none is: for a parity check, import into a database holding the import alone with --admit <snapshot>, the Worker's indexed repositories",
+		);
 	const [row] = await query<Record<keyof Totals, string | number>>(
 		db,
 		`SELECT
 			(SELECT count() FROM sessions FINAL) AS sessions,
 			(SELECT round(sum(cost), 2) FROM sessions FINAL) AS cost,
-			(SELECT count() FROM pulls FINAL WHERE state = 'merged') AS merged,
+			(SELECT count() FROM v_pulls WHERE state = 'merged') AS merged,
 			(SELECT count() FROM v_breakages) AS breakages,
 			(SELECT count() FROM review_runs FINAL) AS reviewRuns,
 			(SELECT uniqExact(repository, branch, benchmark, measure, unit) FROM benchmarks FINAL) AS benchmarkSeries,
@@ -1075,14 +1232,24 @@ const required = (name: string): string => {
 
 if (import.meta.main) {
 	const args = process.argv.slice(2);
+	const usage = "usage: bun src/backfill.ts [--dry-run] [--dir <mirror>] [--admit <snapshot>]";
+	const value = (flag: string) => {
+		const at = args.indexOf(flag);
+		if (at < 0) return null;
+		const given = args[at + 1];
+		if (given === undefined || given.startsWith("--")) throw new Error(usage);
+		return given;
+	};
 	const dry = args.includes("--dry-run");
-	const dirAt = args.indexOf("--dir");
-	const unknown = args.filter((a, i) => a !== "--dry-run" && a !== "--dir" && !(dirAt >= 0 && i === dirAt + 1));
-	if (unknown.length > 0 || (dirAt >= 0 && args[dirAt + 1] === undefined))
-		throw new Error("usage: bun src/backfill.ts [--dry-run] [--dir <mirror>]");
+	const dir = value("--dir");
+	const snapshot = value("--admit");
+	const known = new Set(["--dry-run", "--dir", "--admit", dir, snapshot]);
+	if (args.some((a) => !known.has(a)) || (dry && snapshot !== null)) throw new Error(usage);
+	// Read before anything is imported, so a bad snapshot fails first.
+	const admitted = snapshot === null ? null : snapshotRepositories(readFileSync(snapshot, "utf8"));
 	const source =
-		dirAt >= 0
-			? dirSource(args[dirAt + 1]!)
+		dir !== null
+			? dirSource(dir)
 			: s3Source({
 					endpoint: required("R2_ENDPOINT"),
 					accessKeyId: required("R2_ACCESS_KEY_ID"),
@@ -1095,6 +1262,7 @@ if (import.meta.main) {
 		password: process.env.CLICKHOUSE_PASSWORD ?? "",
 		database: DATABASE,
 	};
+	if (admitted !== null) await unadmitted(db);
 	const sink = dry ? null : clickhouseSink(db);
 	const report = await backfill(
 		source,
@@ -1102,5 +1270,6 @@ if (import.meta.main) {
 	);
 	await sink?.flush();
 	console.log(JSON.stringify(report, null, "\t"));
+	if (sink !== null && admitted !== null) await admitSnapshot(db, admitted);
 	if (sink !== null) console.log(JSON.stringify(await totals(db), null, "\t"));
 }

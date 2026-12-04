@@ -7,6 +7,7 @@ import { isQuest } from "@kixel-ai/quest-core/core";
 import { array, link, object, string } from "@kixel-ai/quest-core/github/client";
 import { gitAuthentication } from "../../cli/src/land-git";
 import { appJwt, appKey } from "../../cache/src/app-key";
+import { identity } from "./repositories";
 
 const run = promisify(execFile);
 
@@ -14,13 +15,19 @@ const run = promisify(execFile);
 export async function github(id: number, pem: string) {
 	if (!Number.isSafeInteger(id) || id < 1) throw new Error("invalid GitHub App ID");
 	const key = await appKey(pem);
-	async function request(path: string, method: string, token: string, body?: object) {
+	async function request(
+		path: string,
+		method: string,
+		token: string,
+		body?: object,
+		redirect: "manual" | "error" = "error",
+	) {
 		const url = new URL(path, "https://api.github.com");
 		if (url.origin !== "https://api.github.com") throw new Error("invalid GitHub API origin");
 		return fetch(url, {
 			method,
 			body: body ? JSON.stringify(body) : undefined,
-			redirect: "error",
+			redirect,
 			signal: AbortSignal.timeout(30_000),
 			headers: {
 				Accept: "application/vnd.github+json",
@@ -34,10 +41,11 @@ export async function github(id: number, pem: string) {
 	const app = async (path: string, method: string, body?: object) =>
 		request(path, method, await appJwt(id, key, Date.now()), body);
 	const credentials = new Map<number, { value: string; expires: number }>();
-	async function token(installation: number) {
+	/** An installation token, cached until a minute before it expires unless `fresh`. */
+	async function token(installation: number, fresh = false) {
 		if (!Number.isSafeInteger(installation) || installation < 1) throw new Error("invalid installation ID");
 		const cached = credentials.get(installation);
-		if (cached && cached.expires > Date.now() + 60_000) return cached.value;
+		if (!fresh && cached && cached.expires > Date.now() + 60_000) return cached.value;
 		const response = await app(`/app/installations/${installation}/access_tokens`, "POST", {
 			permissions: { contents: "read", pull_requests: "read" },
 		});
@@ -52,20 +60,30 @@ export async function github(id: number, pem: string) {
 		if (!response.ok) throw new Error(`GitHub GET ${path}: HTTP ${response.status}`);
 		return object(await response.json());
 	}
-	async function list(path: string, credential: string) {
-		const rows = [];
+	/**
+	 * Every page of a list, each with when its response returned (epoch ms), read from `key` of an object page when
+	 * GitHub wraps it in one.
+	 */
+	async function pages(path: string, credential: string, key?: string) {
+		const read = [];
 		let next: string | undefined = path;
 		while (next) {
 			const response = await request(next, "GET", credential);
 			if (!response.ok) throw new Error(`GitHub GET ${path}: HTTP ${response.status}`);
-			rows.push(...array(await response.json()));
+			const page: unknown = await response.json();
+			read.push({ at: Date.now(), rows: array(key === undefined ? page : object(page)[key]) });
 			next = link(response, "next");
 		}
-		return rows;
+		return read;
 	}
-	async function tip(repository: string, branch: string, installation: number) {
+	/** Every row of a list. */
+	async function list(path: string, credential: string) {
+		return (await pages(path, credential)).flatMap((page) => page.rows);
+	}
+	/** The tip of `branch` in the repository with ID `repository`, by ID so a name another repository took never answers. */
+	async function tip(repository: number, branch: string, installation: number) {
 		const response = await request(
-			`/repos/${repository}/git/ref/heads/${branch.split("/").map(encodeURIComponent).join("/")}`,
+			`/repositories/${repository}/git/ref/heads/${branch.split("/").map(encodeURIComponent).join("/")}`,
 			"GET",
 			await token(installation),
 		);
@@ -73,7 +91,33 @@ export async function github(id: number, pem: string) {
 		if (!response.ok) throw new Error(`read ref: HTTP ${response.status}`);
 		return string(object(object(await response.json()).object).sha);
 	}
-	return { app, token, get, list, tip };
+	/**
+	 * The ID of the repository GitHub serves `name` as to an installation, or null where it serves none. GitHub answers a
+	 * moved repository's former name with a redirect to `/repositories/<id>`, which names the ID without following it.
+	 * A token reads only the repositories its installation held when it was minted, so this mints its own: a cached
+	 * one would answer 404 for a private repository transferred in since.
+	 */
+	async function resolve(name: string, installation: number) {
+		const response = await request(`/repos/${name}`, "GET", await token(installation, true), undefined, "manual");
+		if (response.status === 404) return null;
+		if (response.status === 301) {
+			await response.body?.cancel();
+			const location = response.headers.get("location") ?? "";
+			const moved = /^https:\/\/api\.github\.com\/repositories\/([1-9]\d*)$/.exec(location);
+			if (!moved) throw new Error(`GitHub GET /repos/${name}: unexpected redirect`);
+			return Number(moved[1]);
+		}
+		if (!response.ok) throw new Error(`GitHub GET /repos/${name}: HTTP ${response.status}`);
+		return identity(await response.json()).id;
+	}
+	const listing = {
+		installations: async () => list("/app/installations?per_page=100", await appJwt(id, key, Date.now())),
+		// A token lists only the repositories its installation held when it was minted, so one created in or transferred
+		// into an installation on all repositories since needs a new one.
+		repositories: async (installation: number) =>
+			pages("/installation/repositories?per_page=100", await token(installation, true), "repositories"),
+	};
+	return { app, token, get, list, tip, resolve, listing };
 }
 
 /** Read regular Markdown files in a shallow sparse checkout of the pushed SHA. */

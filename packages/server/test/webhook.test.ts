@@ -9,7 +9,7 @@ import { writeTree } from "../src/tree";
 import { routes } from "../src/main";
 import { ingestTokens } from "../src/auth";
 import { startClickHouse, type TestServer } from "./clickhouse";
-import { sha } from "./seed";
+import { admit, repositoryId, sha } from "./seed";
 
 let server: TestServer;
 let worker: ReturnType<typeof Bun.serve>;
@@ -17,11 +17,13 @@ let db: Connection;
 let api: ReturnType<typeof Bun.serve>;
 let status = 204;
 let refWrite: Promise<void> | undefined;
+let seeds = 0;
 const calls: { headers: Headers; bytes: Buffer }[] = [];
 beforeAll(async () => {
 	server = await startClickHouse();
 	db = { ...server.admin, database: DATABASE };
 	await migrate(server.admin, "reader");
+	await admit(db, "org/base", "other/project", "other/lib", "org/a", "org/b", "org/c", "third/c");
 	worker = Bun.serve({
 		port: 0,
 		hostname: "127.0.0.1",
@@ -46,6 +48,10 @@ beforeAll(async () => {
 				db,
 				secret: "secret",
 				worker: worker.url.href,
+				seed: async () => {
+					seeds++;
+				},
+				resolve: async () => null,
 				onRef: async () => {
 					if (!refWrite) throw new Error("unexpected ref request");
 					await refWrite;
@@ -89,7 +95,7 @@ test("only authenticated bytes reach the Worker, including ignored event types; 
 	for (const invalid of [null, "0".repeat(64)])
 		expect((await deliver("installation", bytes, "i", { signature: invalid })).status).toBe(401);
 	expect(calls).toHaveLength(0);
-	expect((await deliver("installation", bytes, "i")).status).toBe(204);
+	expect((await deliver("workflow_run", bytes, "i")).status).toBe(204);
 	expect(calls[0]?.bytes).toEqual(bytes);
 	expect(calls[0]?.headers.get("x-github-delivery")).toBe("i");
 	status = 503;
@@ -98,6 +104,26 @@ test("only authenticated bytes reach the Worker, including ignored event types; 
 	} finally {
 		status = 204;
 	}
+});
+
+test("a repository created, transferred or deleted reseeds, since an all-repositories installation hears of it no other way", async () => {
+	const before = seeds;
+	for (const action of ["created", "edited", "transferred", "renamed", "deleted"]) {
+		const changes =
+			action === "renamed"
+				? { repository: { name: { from: "old" } } }
+				: action === "transferred"
+					? { owner: { from: { organization: { login: "other" } } } }
+					: undefined;
+		const payload = {
+			action,
+			repository: { id: 9001, full_name: "org/moved", updated_at: "2026-12-01T00:00:00Z" },
+			installation: { id: 1 },
+			...(changes && { changes }),
+		};
+		expect((await deliver("repository", Buffer.from(JSON.stringify(payload)), `repo-${action}`)).status).toBe(204);
+	}
+	expect(seeds - before).toBe(3);
 });
 
 test.each([
@@ -135,7 +161,7 @@ const fix = {
 	title: "fix",
 	state: "open",
 	draft: true,
-	head: { ref: "quest/m0/a", sha: sha(1), repo: { full_name: repo } },
+	head: { ref: "quest/m0/a", sha: sha(1), repo: { id: repositoryId(repo), full_name: repo } },
 	base: { ref: "main" },
 	user: { login: "actor" },
 	body: "## Models\n- Size: M\n\n## Waiting\n- Maintainer (action): check\n\n## Caused by\n- other/project#3 - wrong (found by check; severity high; replaces https://github.com/other/project/pull/4)",
@@ -150,7 +176,7 @@ const event = (pr: object, action: string, review?: object) =>
 			action,
 			pull_request: pr,
 			review,
-			repository: { full_name: repo },
+			repository: { id: repositoryId(repo), full_name: repo },
 			sender: { login: "actor" },
 		}),
 	);
@@ -183,6 +209,7 @@ test("PR and review deliveries deduplicate, older payloads lose and a merged cro
 	await insert(db, "pulls", [
 		{
 			repository: repo,
+			repository_id: repositoryId(repo),
 			number: 5,
 			state: "merged",
 			head_ref: "x",
@@ -250,7 +277,7 @@ test("a named incident keeps only its latest-merged fix's replacement, in either
 				pull_request: {
 					...fix,
 					number: 7,
-					head: { ref: "fix", sha: sha(7), repo: { full_name: repository } },
+					head: { ref: "fix", sha: sha(7), repo: { id: repositoryId(repository), full_name: repository } },
 					body: `## Caused by\n- other/lib#3 - wrong (${line})`,
 					state: "closed",
 					created_at: opened,
@@ -258,7 +285,7 @@ test("a named incident keeps only its latest-merged fix's replacement, in either
 					merged_at: merged,
 					closed_at: merged,
 				},
-				repository: { full_name: repository },
+				repository: { id: repositoryId(repository), full_name: repository },
 				sender: { login: "actor" },
 			}),
 		);
@@ -346,7 +373,11 @@ test("a named incident's finder and severity follow merge order in every deliver
 					pull_request: {
 						...fix,
 						number,
-						head: { ref: "fix", sha: sha(number), repo: { full_name: repository } },
+						head: {
+							ref: "fix",
+							sha: sha(number),
+							repo: { id: repositoryId(repository), full_name: repository },
+						},
 						body: `## Caused by\n- other/lib#3 - wrong (${said === "" ? "" : `${said}; `}incident ${incident})`,
 						state: "closed",
 						created_at: merged,
@@ -354,7 +385,7 @@ test("a named incident's finder and severity follow merge order in every deliver
 						merged_at: merged,
 						closed_at: merged,
 					},
-					repository: { full_name: repository },
+					repository: { id: repositoryId(repository), full_name: repository },
 					sender: { login: "actor" },
 				}),
 			);
@@ -383,6 +414,7 @@ test("an incident reads the same whether its fixes arrive by webhook or import, 
 	const T = Date.parse("2026-06-01T00:00:00Z");
 	const at = (ms: number) => new Date(ms).toISOString();
 	const QUEST = 1377544394;
+	await insert(db, "app_repositories", [{ repository_id: QUEST, installation: 1, admitted: true, at: at(0) }]);
 	// Three fixes of one incident, opened in reverse and landing in this order: the first names a finder and severity,
 	// the second newer ones, and the third neither. The import knows the third only as a PR the merge queue closed. A
 	// host reported the incident first, with a finder and severity of its own that only fill in what no fix names.
@@ -401,7 +433,7 @@ test("an incident reads the same whether its fixes arrive by webhook or import, 
 	const github = (number: number, k: number, incident: string) => ({
 		...fix,
 		number,
-		head: { ref: "fix", sha: sha(number), repo: { full_name: "kixel-ai/quest" } },
+		head: { ref: "fix", sha: sha(number), repo: { id: QUEST, full_name: "kixel-ai/quest" } },
 		draft: false,
 		body: `## Caused by\n- kixel-ai/quest#3 - wrong (${said[k]!.line === "" ? "" : `${said[k]!.line}; `}incident ${incident})`,
 		state: "closed",
@@ -472,7 +504,7 @@ test("an incident reads the same whether its fixes arrive by webhook or import, 
 						JSON.stringify({
 							action: "closed",
 							pull_request: github(number, k, incident),
-							repository: { full_name: "kixel-ai/quest" },
+							repository: { id: QUEST, full_name: "kixel-ai/quest" },
 							sender: { login: "actor" },
 						}),
 					);
@@ -519,7 +551,14 @@ test("a frozen tree reflects PR and ref transitions, trusted queue landings and 
 		["quest/m0/epic/d.md", "# [S] D"],
 		["quest/m0/undated.md", "# [S] Undated\n## Scheduled\n- after launch"],
 	]);
-	await writeTree(db, repository, sha(7), "1999-12-31T00:00:00Z", files, new Map());
+	await writeTree(
+		db,
+		{ name: repository, id: repositoryId(repository), created: null },
+		sha(7),
+		"1999-12-31T00:00:00Z",
+		files,
+		new Map(),
+	);
 	const observed = () =>
 		rows(db, "SELECT path,state,claim_url FROM v_quests WHERE repository='org/live' ORDER BY path");
 	const counts = () =>
@@ -539,14 +578,19 @@ test("a frozen tree reflects PR and ref transitions, trusted queue landings and 
 		},
 	);
 	const payload = {
-		repository: { full_name: repository, default_branch: "main", pushed_at: 1234567890 },
+		repository: {
+			id: repositoryId(repository),
+			full_name: repository,
+			default_branch: "main",
+			pushed_at: 1234567890,
+		},
 		installation: { id: 1 },
 		before: sha(0),
 		after: sha(1),
 	};
 	for (const name of ["a", "b"])
 		await refs("push", { ...payload, ref: "refs/heads/quest/m0/" + name }, "create" + name);
-	const pr = { ...fix, head: { ...fix.head, repo: { full_name: repository } } };
+	const pr = { ...fix, head: { ...fix.head, repo: { id: repositoryId(repository), full_name: repository } } };
 	const post = (p: object, action: string) =>
 		deliver(
 			"pull_request",
@@ -554,7 +598,7 @@ test("a frozen tree reflects PR and ref transitions, trusted queue landings and 
 				JSON.stringify({
 					action,
 					pull_request: p,
-					repository: { full_name: repository },
+					repository: { id: repositoryId(repository), full_name: repository },
 					sender: { login: "actor" },
 				}),
 			),
@@ -570,6 +614,7 @@ test("a frozen tree reflects PR and ref transitions, trusted queue landings and 
 			method: "POST",
 			headers: { Authorization: "Bearer " + host },
 			body: JSON.stringify({
+				repositoryId: repositoryId(repository),
 				events: [
 					{
 						repository,
@@ -610,7 +655,7 @@ test("merged and queue-landed PRs stay terminal against same-second open snapsho
 		number,
 		draft: false,
 		body: "",
-		head: { ref: `quest/m0/q${number}`, sha: head, repo: { full_name: repository } },
+		head: { ref: `quest/m0/q${number}`, sha: head, repo: { id: repositoryId(repository), full_name: repository } },
 		updated_at: opened,
 	});
 	const open = (number: number, updated_at = at) => ({ ...pr(number), updated_at });
@@ -624,16 +669,26 @@ test("merged and queue-landed PRs stay terminal against same-second open snapsho
 				JSON.stringify({
 					action,
 					pull_request: p,
-					repository: { full_name: repository },
+					repository: { id: repositoryId(repository), full_name: repository },
 					sender: { login: "actor" },
 				}),
 			),
 			id,
 		);
-	await insert(db, "queue_landings", [{ repository, base: "main", number: 4, candidate: sha(4), at }]);
+	await insert(db, "queue_landings", [
+		{ repository, repository_id: repositoryId(repository), base: "main", number: 4, candidate: sha(4), at },
+	]);
 	// The landed head's branch still exists upstream, so only the landing evidence keeps it from claiming the quest.
 	await insert(db, "claim_branches", [
-		{ repository, head_ref: "quest/m0/q4", head_sha: sha(4), deleted: false, version: 1, delivery: "push" },
+		{
+			repository,
+			repository_id: repositoryId(repository),
+			head_ref: "quest/m0/q4",
+			head_sha: sha(4),
+			deleted: false,
+			version: 1,
+			delivery: "push",
+		},
 	]);
 	for (const number of [1, 2, 3, 4]) await post(pr(number), "opened");
 	// 1: the merge arrives before a delayed same-second open snapshot; 2: after it, and both are redelivered.

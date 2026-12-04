@@ -796,7 +796,9 @@ malformed `--since`, which `quest` reports as a usage error. `quest/core` export
 a repository's history for `quest/core`'s `BaseMerges`, and `reviewStatuses` with `countedReview` read the `quest review`
 status that counts for a head, each as `quest status` does.
 `quest review` posts each run to `POST /reviews` with the same token, its body
-`{"runs", "outcomes"}` as `parseReviews` in `quest/core` reads it. A run's
+`{"runs", "outcomes"}` as `parseWorkerReviews` in `quest/core` reads it; an
+ingest server's `/ingest/reviews` also takes the runs' repository's GitHub ID,
+`{"repositoryId", "runs", "outcomes"}`, as `parseReviews` reads it. A run's
 `order`, when present, must be the id of a `quest review` status its sender set
 on its head, which Kixel Quest checks with GitHub; the newest ordered session a
 person posts in a seat supersedes the open findings of their older ones there,
@@ -3077,7 +3079,8 @@ records, incidents, heartbeats, quota samples (`POST` only), and decision
 records (only after `quest setup --decisions`) to that server's `/ingest/*`
 with the ingest token, and uploads no transcripts; `quest review` posts its
 runs to `/ingest/reviews`, and `quest land` reports queue transitions to
-`/ingest/queue` without waiting on them. The ingest server lists no
+`/ingest/queue` (`{"repositoryId", "events"}`, the repository's GitHub ID read
+once, at its first event) without waiting on them. The ingest server lists no
 repositories, so records and reviews still need this host's `quest login`:
 Kixel Quest's `GET /forge` decides which repositories they cover, and a
 refused or missing sign-in drops queued records as on Kixel Quest. Each queued
@@ -3172,9 +3175,16 @@ user manager's `background.slice`), `worktree` (`quest-worktree-*` scopes),
 Each pass runs token-max on this host from the earliest queued session's first
 instant, reads the PRs updated since then, or since its last upload for that
 repository read them, if earlier, so a PR opened since on a sent session's
-branch is seen, and posts `{"records": [...], "breakages": []}` with
-`Authorization: Bearer <token>`, one upload per repository, each
-queued session with its sub-agents.
+branch is seen, and posts `{"repositoryId": <id>, "records": [...], "breakages": []}`
+with `Authorization: Bearer <token>`, one upload per repository, each
+queued session with its sub-agents. `repositoryId` is the repository's GitHub ID
+as the sender resolved its name, or for a review on a fork's own PR as `quest
+review` found it, so a name another repository takes before the upload arrives
+never moves its sessions; the legacy Kixel Quest Worker, which predates it, is
+posted the upload without it. Such a fork review reads its PRs under the name
+GitHub gives that ID when it is sent, so a fork renamed while it waits keeps its
+own PRs; one whose fork GitHub no longer shows, or that an older `quest` queued
+without the ID, is dropped, and the next stop says so once.
 Breakages are left to Kixel Quest, which reads each merged PR's `## Caused by`
 from the body it indexes, so a Kixel Quest that predates that index records none.
 Each upload is checked with `parseUpload` before it is posted. A 2xx clears the

@@ -11,7 +11,7 @@ import type {
 	QueueUpload,
 	QuotaUpload,
 	RecordUpload,
-	ReviewUpload,
+	WorkerReviewUpload,
 	SessionRecord,
 } from "@kixel-ai/quest-core/core";
 import { sessionTiming } from "@kixel-ai/quest-core/core";
@@ -55,7 +55,16 @@ const seat = ({ harness, model, effort }: { harness: string; model: string; effo
 	effort,
 });
 
-function session(r: SessionRecord, host: string): Record<string, unknown> {
+/**
+ * A session's row, its repository named by the ID its sender resolved, else 0 to resolve the name as of `namedAt`, when
+ * the sender read it.
+ */
+export function session(
+	r: SessionRecord,
+	host: string,
+	repositoryId: number,
+	namedAt: string,
+): Record<string, unknown> {
 	const timing = sessionTiming(r);
 	const total = (pick: (m: SessionRecord["models"][number]) => number, field: string) =>
 		u64(
@@ -67,6 +76,8 @@ function session(r: SessionRecord, host: string): Record<string, unknown> {
 		session: r.session,
 		parent: r.parent,
 		repository: r.repository,
+		repository_id: u64(repositoryId, "the repository ID"),
+		named_at: namedAt,
 		branch: r.branch,
 		quest: r.quest,
 		pulls: r.pulls.map((n) => u32(n, "a PR number")),
@@ -123,11 +134,20 @@ function session(r: SessionRecord, host: string): Record<string, unknown> {
 	};
 }
 
-/** A breakage as one sender's report: a host's GitHub user ID, or 0 for a merged fix's own `## Caused by` line. */
-export function breakage(b: BreakageRecord, sender: number): Record<string, unknown> {
+/**
+ * A breakage as one sender's report: a host's GitHub user ID, or 0 for a merged fix's own `## Caused by` line. The
+ * repository ID, when the sender's evidence carried it, covers its fix and replaced fix too, which are in the same
+ * repository; 0 leaves v_breakage_references to resolve the name as of `namedAt`, by default when it was observed.
+ */
+export function breakage(
+	b: BreakageRecord,
+	sender: number,
+	{ repositoryId = 0, namedAt }: { repositoryId?: number; namedAt?: string } = {},
+): Record<string, unknown> {
 	const merged = b.culprit?.merged ?? null;
 	return {
 		repository: b.repository,
+		repository_id: repositoryId,
 		sender: u64(sender, "the sender"),
 		culprit: b.culprit === null ? 0 : u32(b.culprit.number, "the culprit"),
 		culprit_merged: merged === null ? null : instant(merged, "the culprit's merge"),
@@ -137,29 +157,48 @@ export function breakage(b: BreakageRecord, sender: number): Record<string, unkn
 		culprit_reviewers: (b.culprit?.reviewers ?? []).map(seat),
 		// A posted breakage's fix is in its culprit's repository; only a merged fix's `## Caused by` names another.
 		fix_repository: b.fix === null ? "" : b.repository,
+		fix_repository_id: b.fix === null ? 0 : repositoryId,
 		fix: b.fix === null ? 0 : u32(b.fix, "the fix"),
 		incident: b.incident ?? "",
 		found: b.found,
 		reviewer: b.reviewer ?? null,
 		severity: b.severity ?? null,
 		replaces_repository: b.replaces == null ? null : b.repository,
+		replaces_repository_id: b.replaces == null ? 0 : repositoryId,
 		replaces: b.replaces == null ? null : u32(b.replaces, "the fix it replaces"),
 		at: instant(b.at, "a breakage's time"),
+		...(namedAt !== undefined && { named_at: namedAt }),
 	};
 }
 
-/** A record upload's sessions and breakage reports. */
-export function records(upload: RecordUpload, sender: Sender): Rows {
+/** A record upload's sessions and breakage reports, in the repository its ID names, received at `now`. */
+export function records(upload: RecordUpload, sender: Sender, now: number): Rows {
+	const namedAt = new Date(now).toISOString();
+	const repositoryId = u64(upload.repositoryId, "the repository ID");
 	const reports = upload.breakages.map((b) => {
 		// Sender 0 is a merged fix's own `## Caused by` line, which no post may stand in for.
 		if (!sender.githubId) throw new Error("a posted breakage report needs its sender's GitHub user ID");
-		return breakage(b, sender.githubId);
+		// Only a signed merge attributes a fix, so a post may report an incident and its culprit but not what fixed it.
+		if (b.fix !== null || b.replaces != null)
+			throw new Error("a posted breakage report cannot name a fix; the merged fix's own ## Caused by line does");
+		return breakage(b, sender.githubId, { repositoryId, namedAt });
 	});
-	return { sessions: upload.records.map((r) => session(r, sender.host)), breakage_reports: reports };
+	return {
+		sessions: upload.records.map((r) => session(r, sender.host, repositoryId, namedAt)),
+		breakage_reports: reports,
+	};
 }
 
-/** A review post's runs, rounds, findings, and outcomes. */
-export function reviews(upload: ReviewUpload, sender: Sender): Rows {
+/**
+ * A review post's runs, rounds, findings, and outcomes, each run's repository by its ID in `ids` when the post carried
+ * one, else resolved by name as of `namedAt`, when the post read it.
+ */
+export function reviews(
+	upload: WorkerReviewUpload,
+	sender: Sender,
+	namedAt: string,
+	ids: Readonly<Record<string, number>> = {},
+): Rows {
 	const rows: Rows = {
 		review_runs: [],
 		review_rounds: [],
@@ -173,8 +212,10 @@ export function reviews(upload: ReviewUpload, sender: Sender): Rows {
 		const first = r.rounds[0];
 		const run = first === undefined ? "" : `${first.harness}:${first.session}:${first.round}`;
 		const classifier = r.risk.classifier;
+		const named = { repository_id: u64(ids[r.repository] ?? 0, "the repository ID"), named_at: namedAt };
 		rows.review_runs!.push({
 			repository: r.repository,
+			...named,
 			number,
 			head: r.head,
 			run,
@@ -209,6 +250,7 @@ export function reviews(upload: ReviewUpload, sender: Sender): Rows {
 			const notes = round.notes ?? [];
 			rows.review_rounds!.push({
 				...key,
+				...named,
 				head: r.head,
 				run,
 				model: round.model,
@@ -258,7 +300,14 @@ export function reviews(upload: ReviewUpload, sender: Sender): Rows {
 		};
 		// A supersession keys apart, so it never replaces a verdict however the rows merge.
 		if (o.outcome === "superseded") rows.finding_supersessions!.push({ ...key, reason: o.reason });
-		else rows.finding_outcomes!.push({ ...key, outcome: o.outcome, reason: o.reason });
+		else
+			rows.finding_outcomes!.push({
+				...key,
+				repository_id: u64(ids[o.repository] ?? 0, "the repository ID"),
+				named_at: namedAt,
+				outcome: o.outcome,
+				reason: o.reason,
+			});
 	}
 	return rows;
 }
@@ -336,11 +385,13 @@ export function heartbeat(beat: Heartbeat, sender: Sender, now: number): Rows {
 	};
 }
 
-/** A queue post's events. */
+/** A queue post's events, in the repository its ID names. */
 export function queue(upload: QueueUpload, sender: Sender): Rows {
+	const repositoryId = u64(upload.repositoryId, "the repository ID");
 	return {
 		queue_events: upload.events.map((e) => ({
 			repository: e.repository,
+			repository_id: repositoryId,
 			base: e.base,
 			number: u32(e.number, "an event's number"),
 			candidate: e.candidate,

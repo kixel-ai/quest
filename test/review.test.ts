@@ -177,6 +177,7 @@ test("review levels move the size by risk, and their ladders fill seats left to 
 
 	// `parseReviews` accepts `seat: "third"` so Kixel Quest can pin and deploy it before third-seat reviews ship.
 	const thirdPayload: ReviewUpload = {
+		repositoryId: 7,
 		runs: [
 			{
 				repository: "acme/widget",

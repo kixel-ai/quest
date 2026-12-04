@@ -4,6 +4,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 
 import * as archive from "../src/archive";
 import {
+	admitSnapshot,
 	BACKFILL_HOST,
 	type Entry,
 	type Source,
@@ -13,9 +14,10 @@ import {
 	clickhouseSink,
 	dirSource,
 	modelsSize,
+	snapshotRepositories,
 	totals,
 } from "../src/backfill";
-import { type Connection, rows } from "../src/clickhouse";
+import { type Connection, exec, rows } from "../src/clickhouse";
 import { DATABASE, migrate } from "../src/migrate";
 import { startClickHouse, type TestServer } from "./clickhouse";
 
@@ -460,7 +462,15 @@ const memory = (objects: Map<string, Entry>): Source => ({
 	read: async (key) => JSON.stringify(objects.get(key)),
 });
 
-const select = (sql: string) => rows(db, sql);
+/** Admit every repository the imports named, as the App's seed admits the installed ones. */
+const admitAll = () =>
+	exec(db, "INSERT INTO app_repositories SELECT DISTINCT repository_id, 1, true, '2000-01-01' FROM repository_names");
+
+/** Read `sql` once every named repository is admitted. */
+const select = async (sql: string) => {
+	await admitAll();
+	return rows(db, sql);
+};
 
 test("the backfill imports every log once, and a second run changes nothing", async () => {
 	const source = memory(bucket());
@@ -478,6 +488,10 @@ test("the backfill imports every log once, and a second run changes nothing", as
 		"repository metrics the Worker could not read": 1,
 		"retired negative-ID repository log": 1,
 	});
+	await expect(totals(db)).rejects.toThrow("--admit <snapshot>");
+	// The Worker indexed only kixel-ai/quest at the snapshot; another repository the log names stays out.
+	await admitSnapshot(db, snapshotRepositories(`${QUEST}\n`));
+	await expect(admitSnapshot(db, [QUEST])).rejects.toThrow("already holds admissions");
 	const first = await totals(db);
 	expect(first).toEqual({
 		sessions: 2,
@@ -644,6 +658,52 @@ test("a PR body's size is its `## Models` entry", () => {
 	expect(modelsSize("## Summary\n\nSize: L\n\n## Models\n\n- Implementer: x\n")).toBeNull();
 });
 
+test("imported sessions and reviews keep the repository ID and post time of their entry, not its replay order", async () => {
+	await select("TRUNCATE ALL TABLES FROM quest");
+	const objects = new Map<string, Entry>();
+	let stamp = 0;
+	const append = (at: number, kind: string, body: unknown, repositories: Record<string, number>) =>
+		objects.set(`log/posts/${String(1795900000000 + ++stamp).padStart(16, "0")}.json`, {
+			kind,
+			at,
+			context: { sender: 1, repositories },
+			body: JSON.stringify(body),
+		});
+	append(T0 + 10_000, "reviews", { runs: [review(7)], outcomes: [] }, { "kixel-ai/quest": QUEST });
+	// The Worker's clock went back, so replay versions this one after the first, while it was posted earlier.
+	append(T0 + 5_000, "reviews", { runs: [review(8)], outcomes: [] }, {});
+	append(T0 + 4_000, "records", { records: [record("s7")], breakages: [] }, { "kixel-ai/quest": QUEST });
+	const sink = clickhouseSink(db);
+	await imported(memory(objects), sink);
+	await sink.flush();
+	const at = (ms: number) => iso(ms).replace("T", " ").replace("Z", "");
+	expect(
+		await rows(
+			db,
+			"SELECT number, repository_id, toString(named_at) AS named_at FROM review_runs FINAL ORDER BY number",
+			{
+				output_format_json_quote_64bit_integers: "0",
+			},
+		),
+	).toEqual([
+		{ number: 7, repository_id: QUEST, named_at: at(T0 + 10_000) },
+		{ number: 8, repository_id: 0, named_at: at(T0 + 5_000) },
+	]);
+	expect(
+		await rows(db, "SELECT DISTINCT number, repository_id FROM review_rounds FINAL ORDER BY number", {
+			output_format_json_quote_64bit_integers: "0",
+		}),
+	).toEqual([
+		{ number: 7, repository_id: QUEST },
+		{ number: 8, repository_id: 0 },
+	]);
+	expect(
+		await rows(db, "SELECT session, repository_id, toString(named_at) AS named_at FROM sessions FINAL", {
+			output_format_json_quote_64bit_integers: "0",
+		}),
+	).toEqual([{ session: "s7", repository_id: QUEST, named_at: at(T0 + 4_000) }]);
+});
+
 test("replay follows the Worker's log order, merges, links, and takes back lost runs on a later import", async () => {
 	await select("TRUNCATE ALL TABLES FROM quest");
 	const objects = new Map<string, Entry>();
@@ -777,7 +837,12 @@ test("a later import replaces the last one's reports, an incident hides its copy
 		at: iso(T0),
 	});
 	const post = (body: unknown) =>
-		append("posts", { kind: "records", at: T0 + stamp, context: { sender: 1 }, body: JSON.stringify(body) });
+		append("posts", {
+			kind: "records",
+			at: T0 + stamp,
+			context: { sender: 1, repositories: { "kixel-ai/quest": 77 } },
+			body: JSON.stringify(body),
+		});
 	post({ records: [], breakages: [fix(null)] });
 	append(`repository/${RIND}`, {
 		kind: "run",
@@ -1297,6 +1362,111 @@ test("a later import moves a breakage to its repository's new name, and refuses 
 	);
 });
 
+test("a repository's PR history imports under its ID after another repository takes its last name, and its CI rows are refused", async () => {
+	await select("TRUNCATE ALL TABLES FROM quest");
+	const objects = new Map<string, Entry>();
+	objects.set(`log/repository/${QUEST}/${String(1795900000001).padStart(16, "0")}.json`, {
+		kind: "closed-pull",
+		at: T0 + 1,
+		context: { repository: { owner: "kixel-ai", name: "quest" }, own: [], landed: null },
+		body: { pull: pull(50, true, { merged_at: iso(T0 + 1000) }), reviews: [], events: [], files: [] },
+	});
+	// The log never says where the first repository moved; its PRs key by ID, so they need no name of their own.
+	objects.set(`log/posts/${String(1795900000002).padStart(16, "0")}.json`, {
+		kind: "records",
+		at: T0 + 2,
+		context: { sender: 1, repositories: { "kixel-ai/quest": QUEST + 1 } },
+		body: JSON.stringify({ records: [], breakages: [] }),
+	});
+	const sink = clickhouseSink(db);
+	await imported(memory(objects), sink);
+	await sink.flush();
+	expect(await select("SELECT repository_id, number FROM pulls FINAL")).toEqual([
+		{ repository_id: QUEST, number: 50 },
+	]);
+
+	// Its CI rows key by name, so they would merge with the new holder's: the import refuses them.
+	objects.set(`log/repository/${QUEST}/${String(1795900000003).padStart(16, "0")}.json`, {
+		kind: "run",
+		at: T0 + 1,
+		context: { linked: [], defaultBranch: "main" },
+		body: { run: run(40, 1, { repository: { full_name: "kixel-ai/quest" } }), jobs: [] },
+	});
+	await expect(imported(memory(objects), clickhouseSink(db))).rejects.toThrow(
+		`repository ${QUEST} last went by kixel-ai/quest, which repository ${QUEST + 1} took as late or later`,
+	);
+});
+
+test("CI rows are refused under a name a later repository's log shows another repository took", async () => {
+	await select("TRUNCATE ALL TABLES FROM quest");
+	const objects = new Map<string, Entry>();
+	objects.set(`log/posts/${String(1795900000001).padStart(16, "0")}.json`, {
+		kind: "records",
+		at: T0 + 1,
+		context: { sender: 1, repositories: { "kixel-ai/quest": QUEST } },
+		body: JSON.stringify({ records: [], breakages: [] }),
+	});
+	objects.set(`log/repository/${QUEST}/${String(1795900000002).padStart(16, "0")}.json`, {
+		kind: "run",
+		at: T0 + 2,
+		context: { linked: [], defaultBranch: "main" },
+		body: { run: run(40, 1, { repository: { full_name: "kixel-ai/quest" } }), jobs: [] },
+	});
+	// Only the next repository's log, replayed after the first's, shows it took the name.
+	objects.set(`log/repository/${QUEST + 1}/${String(1795900000003).padStart(16, "0")}.json`, {
+		kind: "closed-pull",
+		at: T0 + 3,
+		context: { repository: { owner: "kixel-ai", name: "quest" }, own: [], landed: null },
+		body: { pull: pull(51, true, { merged_at: iso(T0 + 1000) }), reviews: [], events: [], files: [] },
+	});
+	await expect(imported(memory(objects), clickhouseSink(db))).rejects.toThrow(
+		`repository ${QUEST} last went by kixel-ai/quest, which repository ${QUEST + 1} took as late or later`,
+	);
+	expect(await select("SELECT count() AS runs FROM ci_runs")).toEqual([{ runs: 0 }]);
+});
+
+test("a key the Worker writes while a pass runs waits for the next pass", async () => {
+	await select("TRUNCATE ALL TABLES FROM quest");
+	const objects = new Map<string, Entry>();
+	objects.set(`log/posts/${String(1795900000001).padStart(16, "0")}.json`, {
+		kind: "records",
+		at: T0 + 1,
+		context: { sender: 1, repositories: { "kixel-ai/quest": QUEST } },
+		body: JSON.stringify({ records: [], breakages: [] }),
+	});
+	const closed = (id: number, name: string, number: number, at: number) =>
+		objects.set(`log/repository/${id}/${String(at).padStart(16, "0")}.json`, {
+			kind: "closed-pull",
+			at,
+			context: { repository: { owner: "kixel-ai", name }, own: [], landed: null },
+			body: { pull: pull(number, true, { merged_at: iso(T0 + 1000) }), reviews: [], events: [], files: [] },
+		});
+	closed(QUEST, "quest", 50, 1795900000002);
+	// A repository's first archived PR lands once the pass has listed the repository logs.
+	const source = memory(objects);
+	const racing: Source = {
+		async *keys(prefix) {
+			yield* source.keys(prefix);
+			if (prefix === "log/repository/") closed(QUEST + 2, "fresh", 60, 1795900000003);
+		},
+		read: source.read,
+	};
+	const sink = clickhouseSink(db);
+	await imported(racing, sink);
+	await sink.flush();
+	expect(await select("SELECT repository_id, number FROM pulls FINAL ORDER BY repository_id")).toEqual([
+		{ repository_id: QUEST, number: 50 },
+	]);
+
+	const next = clickhouseSink(db);
+	await imported(memory(objects), next);
+	await next.flush();
+	expect(await select("SELECT repository_id, number FROM pulls FINAL ORDER BY repository_id")).toEqual([
+		{ repository_id: QUEST, number: 50 },
+		{ repository_id: QUEST + 2, number: 60 },
+	]);
+});
+
 test("a failed or empty pass keeps the breakages an earlier one imported, and a tied name is refused", async () => {
 	await select("TRUNCATE ALL TABLES FROM quest");
 	const objects = new Map<string, Entry>();
@@ -1387,9 +1557,10 @@ test("a later pass replaces an earlier one's row at a key the slug's next owner 
 	post(2, "kixel-ai/quest", QUEST + 1, "canary");
 	post(6, "kixel-ai/old", QUEST, null);
 	await once();
+	// The log saw the old owner with the slug last, so the slug still redirects there and the other shows marked.
 	expect(await select("SELECT repository, found FROM v_breakages ORDER BY repository")).toEqual([
 		{ repository: "kixel-ai/old", found: "check" },
-		{ repository: "kixel-ai/quest", found: "canary" },
+		{ repository: `kixel-ai/quest (id ${QUEST + 1})`, found: "canary" },
 	]);
 });
 

@@ -23,20 +23,22 @@ const event = (fields: Record<string, unknown> = {}) => ({
 	...fields,
 });
 
-test("parseQueue keeps a post exactly and refuses one past its bounds or with an unknown field", () => {
+test("parseQueue keeps a post exactly and refuses one past its bounds, with an unknown field, or not in one repository", () => {
 	const post = {
+		repositoryId: 7,
 		events: [event(), event({ state: "dropped", reason: "x".repeat(QUEUE_REASON_LIMIT), durationMs: 5 })],
 	};
 	expect(parseQueue(JSON.parse(JSON.stringify(post)))).toEqual(post);
-	expect(() => parseQueue({ events: Array.from({ length: QUEUE_EVENT_LIMIT + 1 }, () => event()) })).toThrow(
-		/more than/,
-	);
-	expect(() => parseQueue({ events: [event({ reason: "x".repeat(QUEUE_REASON_LIMIT + 1) })] })).toThrow(/reason/);
-	expect(() => parseQueue({ events: [event({ state: "merged" })] })).toThrow(/state/);
-	expect(() => parseQueue({ events: [event({ durationMs: 1.5 })] })).toThrow(/duration/);
-	expect(() => parseQueue({ events: [event({ candidate: "abc" })] })).toThrow(/SHA/);
-	expect(() => parseQueue({ events: [{ ...event(), extra: 1 }] })).toThrow(/unknown field extra/);
-	expect(() => parseQueue({ events: [event(), event({ reason: "again" })] })).toThrow(/twice/);
+	const queue = (events: unknown[]) => () => parseQueue({ repositoryId: 7, events });
+	expect(queue(Array.from({ length: QUEUE_EVENT_LIMIT + 1 }, () => event()))).toThrow(/more than/);
+	expect(queue([event({ reason: "x".repeat(QUEUE_REASON_LIMIT + 1) })])).toThrow(/reason/);
+	expect(queue([event({ state: "merged" })])).toThrow(/state/);
+	expect(queue([event({ durationMs: 1.5 })])).toThrow(/duration/);
+	expect(queue([event({ candidate: "abc" })])).toThrow(/SHA/);
+	expect(queue([{ ...event(), extra: 1 }])).toThrow(/unknown field extra/);
+	expect(queue([event(), event({ reason: "again" })])).toThrow(/twice/);
+	expect(queue([event(), event({ repository: "kixel-ai/other", number: 8 })])).toThrow(/more than one repository/);
+	expect(() => parseQueue({ events: [event()] })).toThrow(/repository ID/);
 });
 
 const run = (fields: Record<string, unknown> = {}) => ({
