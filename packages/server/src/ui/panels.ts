@@ -53,6 +53,12 @@ export function filters(params: URLSearchParams) {
 	if (number && (!/^[1-9][0-9]{0,9}$/.test(number) || Number(number) > 0xffffffff))
 		throw new Error("Invalid pull request number");
 	if (lookups !== "authenticated" && lookups !== "all") throw new Error("Invalid remote cache lookup filter");
+	// Sources carrying a repository ID filter by it: a shown `<name> (id N)` selects ID N whatever its rows' names, and a
+	// plain name, which only one ID shows, selects that ID's rows plus unresolved (ID 0) rows written under it.
+	const repo = params.get("repo");
+	const marked = repo?.match(/ \(id ([1-9][0-9]{0,19})\)$/)?.[1];
+	if (marked && BigInt(marked) > 0xffffffffffffffffn) throw new Error("Invalid repository ID");
+	const repositoryId = marked ? ` AND repository_id = ${marked}` : repo ? ` AND repository = ${literal(repo)}` : "";
 	// Hex literals keep arbitrary repository and quest names literal in both ClickHouse and the shell command.
 	const equals = (key: string, column: string) => {
 		const value = params.get(key);
@@ -72,6 +78,7 @@ export function filters(params: URLSearchParams) {
 				TO ifNull(toDate(${observed}, 'UTC') + 1, toDate(0))`;
 		},
 		repo: equals("repo", "repository"),
+		repositoryId,
 		host: equals("host", "host"),
 		milestone: equals("milestone", "milestone"),
 		state: equals("state", "state"),
@@ -300,17 +307,21 @@ export const panels: Record<(typeof pages)[keyof typeof pages]["panels"][number]
 		description: "Daily landings and drops. Queue wait uses the recorded duration on transitions into testing.",
 		chart: { x: "day", y: ["landed", "dropped"] },
 		sources: ["ui_queue"],
-		sql: ({ window, repo, fill }) => `SELECT day, sumIf(events, state = 'landed') AS landed,
+		sql: ({ window, repositoryId, fill }) => `SELECT day, sumIf(events, state = 'landed') AS landed,
 			sumIf(events, state = 'dropped') AS dropped,
 			sumIf(duration_sum, state = 'testing') / nullIf(sumIf(durations, state = 'testing'), 0) AS mean_queue_ms
-			FROM ui_queue WHERE ${window}${repo} GROUP BY day ${fill("ui_queue")}`,
+			FROM ui_queue WHERE ${window}${repositoryId} GROUP BY day ${fill("ui_queue")}`,
 	},
 	drops: {
 		title: "Queue drops",
 		sources: ["ui_queue"],
-		sql: ({ window, repo }) => `SELECT repository, base, reason, sum(events) AS drops FROM ui_queue
-			WHERE ${window} AND state = 'dropped'${repo} GROUP BY repository, base, reason
-			ORDER BY drops DESC, repository, base, reason`,
+		// Rows group by repository ID, and unresolved (ID 0) rows by their name too; an ID posted under several names
+		// shows its latest.
+		sql: ({ window, repositoryId }) => `SELECT shown AS repository, base, reason, drops FROM (
+				SELECT repository_id, if(repository_id = 0, repository, '') AS unresolved, argMax(repository, (day, repository)) AS shown,
+					base, reason, sum(events) AS drops FROM ui_queue WHERE ${window} AND state = 'dropped'${repositoryId}
+				GROUP BY repository_id, unresolved, base, reason
+			) ORDER BY drops DESC, repository, repository_id, unresolved, base, reason`,
 	},
 	benchmarks: {
 		title: "Benchmark changes",

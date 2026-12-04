@@ -9,6 +9,7 @@ import { INGEST } from "@kixel-ai/quest-core/core";
 import { ingestTokens } from "../src/auth";
 import { type Connection, exec, insert, rows } from "../src/clickhouse";
 import { routes } from "../src/main";
+import { panelRead } from "../src/ui/panels";
 import { DATABASE, migrate } from "../src/migrate";
 import type { ObjectValue } from "@kixel-ai/quest-core/github/client";
 import { refEvents } from "../src/refs";
@@ -1362,6 +1363,46 @@ test("a name its taker renamed away from stays the taker's, and an unnamed ID or
 		{ repository_id: ID.unnamed, repository: `kq/hopped (id ${ID.unnamed})`, events: 1 },
 		{ repository_id: ID.unnamed, repository: `kq/nobody (id ${ID.unnamed})`, events: 1 },
 		{ repository_id: ID.alsoUnnamed, repository: `kq/nobody (id ${ID.alsoUnnamed})`, events: 1 },
+	]);
+
+	// The /ops queue panels group and filter by ID: an ID posted under two names drops into one row, and a drop posted
+	// before kq/hopped's holder took the name stays unresolved (ID 0), apart from that holder's under the same label.
+	const dropped = (repository: string, repository_id: number, at: number, reason: string) => ({
+		...queued(repository, repository_id),
+		state: "dropped",
+		at: iso(at),
+		reason,
+	});
+	await insert(db, "queue_events", [
+		dropped("kq/hopped", ID.unnamed, now - 2000, "hop-drop"),
+		dropped("kq/nobody", ID.unnamed, now - 1000, "hop-drop"),
+		dropped("kq/hopped", ID.hopper, now - 1000, "hop-drop"),
+		dropped("kq/hopped", 0, now - 4 * DAY, "hop-drop"),
+	]);
+	await exec(db, "SYSTEM REFRESH VIEW ui_queue");
+	await exec(db, "SYSTEM WAIT VIEW ui_queue");
+	const drops = async (repo?: string) =>
+		(
+			await rows<{ repository: string; reason: string; drops: number }>(
+				db,
+				panelRead("drops", new URLSearchParams({ days: "7", ...(repo ? { repo } : {}) })).sql,
+				numbers,
+			)
+		)
+			.filter(({ reason }) => reason === "hop-drop")
+			.map(({ repository, drops }) => ({ repository, drops }))
+			.sort((a, b) => a.repository.localeCompare(b.repository) || a.drops - b.drops);
+	expect(await drops()).toEqual([
+		{ repository: "kq/hopped", drops: 1 },
+		{ repository: "kq/hopped", drops: 1 },
+		{ repository: `kq/nobody (id ${ID.unnamed})`, drops: 2 },
+	]);
+	expect(await drops(`kq/hopped (id ${ID.unnamed})`)).toEqual([
+		{ repository: `kq/nobody (id ${ID.unnamed})`, drops: 2 },
+	]);
+	expect(await drops("kq/hopped")).toEqual([
+		{ repository: "kq/hopped", drops: 1 },
+		{ repository: "kq/hopped", drops: 1 },
 	]);
 
 	// A round posted while kq/hop was its first holder's, then outcomes sent after the rename naming the round's name:
