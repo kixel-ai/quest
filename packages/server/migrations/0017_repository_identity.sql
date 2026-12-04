@@ -1,0 +1,423 @@
+-- Repository identity: breakages, spend and landings join by GitHub repository ID, resolved from the names signed
+-- evidence shows each ID went by, so a rename keeps a repository's history and a reused name never moves it. Only
+-- repositories the App holds under an internal owner are admitted to breakages.
+
+-- Each piece of signed evidence that a repository ID went by a name at an instant.
+CREATE TABLE IF NOT EXISTS repository_names (
+	repository_id UInt64,
+	name LowCardinality(String) COMMENT 'Lowercase owner/repo.',
+	at DateTime64(3, 'UTC') COMMENT 'When the evidence shows the repository held the name.',
+	source LowCardinality(String) COMMENT 'The evidence: the signed webhook event that carried it, `seed` for the App''s own listing, or `import` for the legacy store.',
+	ingested_at DateTime64(3, 'UTC') DEFAULT now64(3)
+) ENGINE = ReplacingMergeTree(ingested_at)
+ORDER BY (name, at, repository_id, source)
+COMMENT 'Which repository ID went by which name when; read v_repository_aliases';
+
+-- The latest signed addition or removal of each repository on each App installation.
+CREATE TABLE IF NOT EXISTS app_repositories (
+	repository_id UInt64,
+	installation UInt64,
+	admitted Bool COMMENT 'Installed on this installation, whose account is an internal owner.',
+	at DateTime64(3, 'UTC') COMMENT 'When the server observed it.'
+) ENGINE = ReplacingMergeTree(at)
+ORDER BY (repository_id, installation)
+COMMENT 'The Kixel Quest App''s repositories per installation; a repository is admitted while any installation admits it';
+
+-- What a report's names resolved to when it was written; 0 resolves the name from repository_names at `named_at`.
+ALTER TABLE breakage_reports
+	ADD COLUMN IF NOT EXISTS repository_id UInt64 DEFAULT 0 COMMENT 'The culprit''s repository ID when the report''s evidence carried it; 0 resolves `repository` by name.' AFTER repository,
+	ADD COLUMN IF NOT EXISTS fix_repository_id UInt64 DEFAULT 0 COMMENT 'The signed delivery''s repository ID for a merged fix''s line; 0 resolves `fix_repository` by name.' AFTER fix_repository,
+	ADD COLUMN IF NOT EXISTS replaces_repository_id UInt64 DEFAULT 0 COMMENT '0 resolves `replaces_repository` by name.' AFTER replaces_repository,
+	ADD COLUMN IF NOT EXISTS named_at DateTime64(3, 'UTC') DEFAULT at COMMENT 'When the report named its repositories: a merged fix''s merge, else when it observed the breakage.' AFTER at;
+
+-- Each run of a name by one repository: the name resolves to `repository_id` from `since` until the next run's. The
+-- first run reaches back to 1970, so a reference older than all evidence resolves to the first known holder; a
+-- rename never ends a run, as GitHub redirects the old name until another repository takes it.
+CREATE OR REPLACE VIEW v_repository_aliases AS
+SELECT name, repository_id, if(row_number() OVER w = 1, toDateTime64(0, 3, 'UTC'), at) AS since,
+	uniqExact(repository_id) OVER (PARTITION BY name) AS holders
+FROM (
+	SELECT name, repository_id, at,
+		lagInFrame(toNullable(repository_id)) OVER (PARTITION BY name ORDER BY at, repository_id
+			ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS previous
+	FROM repository_names FINAL
+)
+WHERE previous IS NULL OR previous != repository_id
+WINDOW w AS (PARTITION BY name ORDER BY at, repository_id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)
+COMMENT 'Which repository ID each name resolves to from `since`; holders > 1 marks a name more than one repository went by';
+
+CREATE OR REPLACE VIEW v_repositories AS
+SELECT n.repository_id AS repository_id, n.name AS name, n.repository_id IN (
+	SELECT repository_id FROM app_repositories FINAL WHERE admitted
+) AS admitted
+FROM (SELECT repository_id, argMax(name, at) AS name FROM repository_names FINAL GROUP BY repository_id) AS n
+COMMENT 'Each known repository ID, its latest name, and whether the App holds it under an internal owner';
+
+-- The views below resolve names through one row of lookups instead of joins, each of which costs a hash table per
+-- thread: `aliases[name]` lists a name's runs by `since`, so the last run starting by an instant holds the name then.
+CREATE OR REPLACE VIEW v_repository_lookup AS
+SELECT
+	(SELECT mapFromArrays(groupArray(name), groupArray(runs)) FROM (
+		SELECT name, arraySort(groupArray((since, repository_id))) AS runs FROM v_repository_aliases GROUP BY name
+	)) AS aliases,
+	(SELECT mapFromArrays(groupArray(repository_id), groupArray(name)) FROM v_repositories) AS names,
+	(SELECT groupArray(repository_id) FROM v_repositories WHERE admitted) AS admitted
+COMMENT 'One row: each name''s runs as (since, repository_id) in order, each repository ID''s latest name, and the admitted IDs';
+
+-- Landed PRs, as 0011 defined them, with the repository ID their name resolved to when they landed.
+CREATE OR REPLACE VIEW v_landed AS
+WITH (SELECT aliases FROM v_repository_lookup) AS aliases
+SELECT repository, tupleElement(arrayLast(x -> tupleElement(x, 1) <= landed_at, aliases[repository]), 2) AS repository_id, number, title, quest, head_sha, body, landed_at
+FROM (
+	SELECT repository, number, title, quest, head_sha, body, assumeNotNull(merged_at) AS landed_at
+	FROM pulls FINAL WHERE state = 'merged' AND merged_at IS NOT NULL
+	UNION ALL
+	SELECT p.repository, p.number, p.title, p.quest, p.head_sha, p.body, q.at AS landed_at
+	FROM pulls AS p FINAL INNER JOIN queue_landings AS q FINAL
+		ON (p.repository, p.base, p.number, p.head_sha) = (q.repository, q.base, q.number, q.candidate)
+	WHERE p.state = 'closed'
+)
+COMMENT 'Landed PRs and their GitHub merge or trusted queue landing time; repository_id is 0 for a name no evidence resolves';
+
+-- Each session's share of cost on each PR it worked on, with the repository ID its name resolved to when it started.
+CREATE OR REPLACE VIEW v_session_pulls AS
+WITH (SELECT aliases FROM v_repository_lookup) AS aliases
+SELECT
+	harness, session, repository, tupleElement(arrayLast(x -> tupleElement(x, 1) <= start, aliases[repository]), 2) AS repository_id, arrayJoin(pulls) AS number, cost / length(pulls) AS cost,
+	cost_complete, role, size, model, effort, arm, cohort, start, end, host
+FROM v_priced_sessions
+WHERE notEmpty(pulls)
+COMMENT 'One row per (session, PR), cost = the session''s share on that PR; repository_id is 0 for a name no evidence resolves';
+
+-- Each PR once per repository ID, from its latest row under any of the repository's names. A name no evidence
+-- resolves keeps its own rows under repository_id 0.
+CREATE OR REPLACE VIEW v_pulls AS
+WITH (SELECT aliases FROM v_repository_lookup) AS aliases
+SELECT tupleElement(arrayLast(x -> tupleElement(x, 1) <= updated_at, aliases[repository]), 2) AS repository_id, repository, number, title, state, author, quest, size, opened_at, merged_at, closed_at,
+	updated_at
+FROM pulls FINAL
+ORDER BY updated_at DESC
+LIMIT 1 BY repository_id, if(repository_id = 0, repository, ''), number
+COMMENT 'Each PR once by repository ID across its repository''s names, as its latest row records it';
+
+-- Each breakage report with the repository IDs its names resolve to at `named_at`, unless the report carried them.
+-- A report is pending until evidence resolves every repository it names, then admitted only while the App holds its
+-- culprit's repository and any fix's under an internal owner. A replaced fix outside them is dropped, not the report.
+CREATE OR REPLACE VIEW v_breakage_references AS
+WITH (SELECT aliases FROM v_repository_lookup) AS aliases, (SELECT admitted FROM v_repository_lookup) AS admitted
+SELECT repository, if(r.repository_id != 0, r.repository_id, tupleElement(arrayLast(x -> tupleElement(x, 1) <= named_at, aliases[repository]), 2)) AS repository_id,
+	incident, sender, fix_repository,
+	if(fix = 0, 0, if(r.fix_repository_id != 0, r.fix_repository_id, tupleElement(arrayLast(x -> tupleElement(x, 1) <= named_at, aliases[fix_repository]), 2))) AS fix_repository_id, fix,
+	culprit, culprit_merged, culprit_tier, culprit_size, culprit_writers, culprit_reviewers, found, reviewer, severity,
+	replaces_repository,
+	if(replaces IS NULL, 0, if(r.replaces_repository_id != 0, r.replaces_repository_id, tupleElement(arrayLast(x -> tupleElement(x, 1) <= named_at, aliases[ifNull(replaces_repository, '')]), 2))) AS replaces_repository_id,
+	replaces, at, named_at, ingested_at,
+	(r.repository_id = 0 AND length(arrayDistinct(arrayMap(x -> tupleElement(x, 2), aliases[repository]))) > 1)
+		OR (fix != 0 AND r.fix_repository_id = 0 AND length(arrayDistinct(arrayMap(x -> tupleElement(x, 2), aliases[fix_repository]))) > 1)
+		OR (replaces IS NOT NULL AND r.replaces_repository_id = 0
+			AND length(arrayDistinct(arrayMap(x -> tupleElement(x, 2), aliases[ifNull(replaces_repository, '')]))) > 1) AS ambiguous,
+	multiIf(repository_id = 0 OR (fix != 0 AND fix_repository_id = 0), 'pending',
+		has(admitted, repository_id) AND (fix = 0 OR has(admitted, fix_repository_id)), 'admitted', 'excluded') AS state,
+	replaces IS NOT NULL AND has(admitted, replaces_repository_id) AS replaces_admitted
+FROM breakage_reports AS r FINAL
+COMMENT 'Each breakage report with its resolved repository IDs: state is pending, admitted or excluded; ambiguous marks a name more than one repository went by';
+
+-- 0013's fold, keyed by repository ID: each breakage once, a named incident by its culprit repository and incident,
+-- else by its culprit and fix. Each field comes from the latest report naming one, a merged fix's own line before any
+-- host's. Reports order by when their fix landed (its merge, else its close for a fix the merge queue landed), else
+-- when they observed it, then a host's later post first, then by sender, fix, culprit and observation: only hosts'
+-- revisions of an observation depend on arrival. The fix and its replacement come as a pair, the culprit's record from
+-- the latest reports of the chosen culprit that hold each part, else its PR, and the breakage keeps when it was first
+-- observed. A report naming no incident joins the incident whose chosen culprit and fix it names.
+CREATE OR REPLACE VIEW v_breakages AS
+WITH
+	(SELECT names FROM v_repository_lookup) AS names,
+	reports AS (
+		SELECT r.repository_id AS repository_id, r.incident AS incident, r.fix_repository_id AS fix_repository_id,
+			r.fix AS fix, r.culprit AS culprit, r.found AS found, r.reviewer AS reviewer, r.severity AS severity, r.at AS at,
+			if(r.replaces_admitted, (r.replaces_repository_id, r.replaces), (toUInt64(0), CAST(NULL, 'Nullable(UInt32)')))
+				AS replacement,
+			(r.culprit_merged, r.culprit_tier, r.culprit_size, r.culprit_writers, r.culprit_reviewers) AS record,
+			(r.sender = 0, coalesce(p.merged_at, p.closed_at, r.at),
+				if(r.sender = 0, toDateTime64(0, 3, 'UTC'), r.ingested_at), r.sender, r.fix_repository_id, r.fix, r.culprit,
+				r.at) AS rank
+		FROM v_breakage_references AS r
+		LEFT JOIN v_pulls AS p ON p.repository_id = r.fix_repository_id AND p.number = r.fix
+		WHERE r.state = 'admitted'
+	),
+	-- Each incident's chosen culprit and fix from its own reports, and the first incident to choose each pair.
+	choices AS (
+		SELECT repository_id, incident, argMaxIf(culprit, rank, culprit != 0) AS choice,
+			argMaxIf((fix_repository_id, fix), rank, fix != 0) AS pair
+		FROM reports
+		WHERE incident != ''
+		GROUP BY repository_id, incident
+	),
+	pairs AS (
+		SELECT repository_id, choice AS culprit, tupleElement(pair, 1) AS fix_repository_id, tupleElement(pair, 2) AS fix,
+			min(incident) AS first_incident
+		FROM choices
+		WHERE choice != 0 AND tupleElement(pair, 2) != 0
+		GROUP BY repository_id, culprit, fix_repository_id, fix
+	),
+	grouped AS (
+		SELECT r.repository_id AS repository_id, if(r.incident = '', q.first_incident, r.incident) AS incident,
+			r.fix_repository_id AS fix_repository_id, r.fix AS fix, r.culprit AS culprit, r.found AS found,
+			r.reviewer AS reviewer, r.severity AS severity, r.at AS at, r.replacement AS replacement, r.record AS record,
+			r.rank AS rank
+		FROM reports AS r
+		LEFT JOIN pairs AS q ON q.repository_id = r.repository_id AND q.culprit = r.culprit
+			AND q.fix_repository_id = r.fix_repository_id AND q.fix = r.fix
+	),
+	folded AS (
+		SELECT repository_id, incident,
+			argMaxIf((fix_repository_id, fix, replacement), rank, fix != 0) AS owner,
+			argMaxIf(culprit, rank, culprit != 0) AS chosen,
+			arrayReverseSort(x -> tupleElement(x, 1), groupArrayIf((rank, culprit, record), culprit != 0)) AS records,
+			argMaxIf((found, reviewer), rank, found IS NOT NULL) AS finder,
+			argMaxIf(severity, rank, severity IS NOT NULL) AS latest_severity,
+			min(at) AS first_at
+		FROM grouped
+		GROUP BY repository_id, incident, if(incident = '', fix_repository_id, 0) AS fix_repository_key,
+			if(incident = '', fix, 0) AS fix_key, if(incident = '', culprit, 0) AS culprit_key
+	),
+	culprits AS (
+		SELECT *, arrayMap(x -> tupleElement(x, 3), arrayFilter(x -> tupleElement(x, 2) = chosen, records)) AS held,
+			tupleElement(owner, 1) AS owner_repository_id, tupleElement(tupleElement(owner, 3), 1) AS replaces_id
+		FROM folded
+	)
+SELECT
+	names[f.repository_id] AS repository, f.repository_id AS repository_id, f.chosen AS culprit,
+	coalesce(tupleElement(arrayFirst(x -> tupleElement(x, 1) IS NOT NULL, f.held), 1), c.merged_at) AS culprit_merged,
+	tupleElement(arrayFirst(x -> tupleElement(x, 2) IS NOT NULL, f.held), 2) AS culprit_tier,
+	coalesce(tupleElement(arrayFirst(x -> tupleElement(x, 3) IS NOT NULL, f.held), 3), c.size) AS culprit_size,
+	tupleElement(arrayFirst(x -> notEmpty(tupleElement(x, 4)), f.held), 4) AS culprit_writers,
+	tupleElement(arrayFirst(x -> notEmpty(tupleElement(x, 5)), f.held), 5) AS culprit_reviewers,
+	names[f.owner_repository_id] AS fix_repository, f.owner_repository_id AS fix_repository_id,
+	tupleElement(f.owner, 2) AS fix, f.incident AS incident,
+	tupleElement(f.finder, 1) AS found, tupleElement(f.finder, 2) AS reviewer, f.latest_severity AS severity,
+	if(f.replaces_id = 0, NULL, names[f.replaces_id]) AS replaces_repository, f.replaces_id AS replaces_repository_id,
+	tupleElement(tupleElement(f.owner, 3), 2) AS replaces, f.first_at AS at
+FROM culprits AS f
+LEFT JOIN v_pulls AS c ON c.repository_id = f.repository_id AND c.number = f.chosen
+COMMENT 'Escaped bugs, one row per breakage folded from admitted breakage_reports: culprit PR, fix PR (possibly another repository), and finder, each repository by its ID and latest name';
+
+-- Each PR's agent spend by role, and the spend of the later fixes naming it as their culprit, a fix's spend split
+-- equally over the distinct culprits it names (in any repository). Spend joins by repository ID across a repository's
+-- names; a name no evidence resolves keeps its own key.
+CREATE OR REPLACE VIEW v_pr_cost AS
+WITH (SELECT names FROM v_repository_lookup) AS names,
+spend AS (
+	SELECT repository_id, if(repository_id = 0, repository, '') AS unresolved, number, count() AS sessions,
+		sum(cost) AS spent, countIf(NOT cost_complete) AS incomplete,
+		sumIf(cost, role IN ('planning', 'implementing')) AS writing_cost,
+		sumIf(cost, role IN ('reviewing', 'classifying')) AS review_cost,
+		sumIf(cost, role = 'iterating') AS iterate_cost,
+		sumIf(cost, role NOT IN ('planning', 'implementing', 'reviewing', 'classifying', 'iterating')) AS other_cost
+	FROM v_session_pulls
+	GROUP BY repository_id, unresolved, number
+),
+-- Distinct culprit-fix pairs: one fix closing several incidents of a culprit counts once.
+named AS (
+	SELECT repository_id, culprit, fix_repository_id, fix,
+		count() OVER (PARTITION BY fix_repository_id, fix) AS culprits
+	FROM (SELECT DISTINCT repository_id, culprit, fix_repository_id, fix FROM v_breakages WHERE fix != 0 AND culprit != 0)
+),
+fixes AS (
+	SELECT n.repository_id AS repository_id, '' AS unresolved, n.culprit AS number, count() AS fixes,
+		sum(s.spent / n.culprits) AS fix_cost,
+		-- A fix with no recorded sessions yet has unknown spend, not $0.
+		countIf(s.sessions = 0 OR s.incomplete > 0) AS incomplete_fixes
+	FROM named AS n
+	LEFT JOIN spend AS s ON s.repository_id = n.fix_repository_id AND s.unresolved = '' AND s.number = n.fix
+	GROUP BY repository_id, number
+),
+keys AS (
+	SELECT DISTINCT repository_id, unresolved, number
+	FROM (SELECT repository_id, unresolved, number FROM spend UNION ALL SELECT repository_id, unresolved, number FROM fixes)
+)
+SELECT
+	if(k.repository_id = 0, k.unresolved, names[k.repository_id]) AS repository, k.repository_id AS repository_id, k.number AS number,
+	nullIf(p.title, '') AS title, nullIf(p.state, '') AS state, p.merged_at AS merged_at, p.quest AS quest, p.size AS size,
+	s.sessions AS sessions, s.spent AS cost, s.writing_cost AS writing_cost, s.review_cost AS review_cost,
+	s.iterate_cost AS iterate_cost, s.other_cost AS other_cost,
+	f.fixes AS fixes, f.fix_cost AS fix_cost, s.spent + f.fix_cost AS total_cost,
+	-- A culprit known only through a fix has no recorded spend of its own, so its spend is a lower bound.
+	(s.sessions > 0 AND s.incomplete = 0)::Bool AS cost_complete, (f.incomplete_fixes = 0)::Bool AS fix_cost_complete,
+	(cost_complete AND fix_cost_complete)::Bool AS total_cost_complete
+FROM keys AS k
+LEFT JOIN spend AS s ON s.repository_id = k.repository_id AND s.unresolved = k.unresolved AND s.number = k.number
+LEFT JOIN fixes AS f ON f.repository_id = k.repository_id AND f.unresolved = k.unresolved AND f.number = k.number
+LEFT JOIN v_pulls AS p ON p.repository_id = k.repository_id AND if(p.repository_id = 0, p.repository, '') = k.unresolved
+	AND p.number = k.number
+COMMENT 'Per-PR spend by role plus follow-up fix spend (## Caused by), total_cost = cost + fix_cost, by repository ID across its names';
+
+CREATE OR REPLACE VIEW v_model_cells AS
+WITH
+	rounds AS (
+		SELECT repository, number,
+			uniqExactIf((harness, session, round), seat != 'shadow') AS rounds,
+			sumIf(findings, round = 1 AND seat != 'shadow') AS first_round_findings
+		FROM review_rounds FINAL
+		GROUP BY repository, number
+	),
+	reviewed AS (
+		SELECT DISTINCT repository, number FROM review_runs FINAL
+	),
+	mature AS (
+		SELECT repository, repository_id, number, landed_at FROM v_landed WHERE landed_at <= now64(3) - INTERVAL 7 DAY
+	),
+	-- Each culprit PR found within 7 days of landing, once however many breakages name it.
+	escaped AS (
+		SELECT DISTINCT b.repository_id AS repository_id, b.culprit AS number FROM v_breakages AS b
+		INNER JOIN mature AS l ON l.repository_id = b.repository_id AND l.number = b.culprit
+		WHERE b.at BETWEEN l.landed_at AND l.landed_at + INTERVAL 7 DAY
+	),
+	cells AS (
+		SELECT size, role, model, effort, count() AS sessions, sum(cost) AS cost, min(cost_complete) AS cost_complete
+		FROM v_priced_sessions
+		WHERE model IS NOT NULL
+		GROUP BY size, role, model, effort
+	),
+	-- Each PR a cell worked on once across its repository's names, under one of them for the name-keyed reviews.
+	worked AS (
+		SELECT size, role, model, effort, repository_id, if(repository_id = 0, repository, '') AS unresolved, number,
+			any(repository) AS name
+		FROM v_session_pulls
+		WHERE model IS NOT NULL
+		GROUP BY size, role, model, effort, repository_id, unresolved, number
+	),
+	per_pull AS (
+		SELECT w.size AS size, w.role AS role, w.model AS model, w.effort AS effort, count() AS pulls,
+			countIf((w.name, w.number) IN reviewed) AS reviewed_pulls,
+			if(reviewed_pulls = 0, NULL, avgIf(ifNull(r.rounds, 0), (w.name, w.number) IN reviewed)) AS rounds_per_pull,
+			if(reviewed_pulls = 0, NULL, avgIf(ifNull(r.first_round_findings, 0), (w.name, w.number) IN reviewed))
+				AS first_round_findings_per_pull,
+			countIf((w.repository_id, w.unresolved, w.number) IN (
+				SELECT repository_id, if(repository_id = 0, repository, ''), number FROM mature
+			)) AS merged_7d,
+			countIf((w.repository_id, w.number) IN escaped) AS escaped_7d
+		FROM worked AS w
+		LEFT JOIN rounds AS r ON r.repository = w.name AND r.number = w.number
+		GROUP BY size, role, model, effort
+	)
+SELECT
+	c.size AS size, c.role AS role, c.model AS model, c.effort AS effort, c.sessions AS sessions, c.cost AS cost,
+	c.cost_complete AS cost_complete, c.cost / c.sessions AS cost_per_session, c.cost_complete AS cost_per_session_complete,
+	p.pulls AS pulls, p.reviewed_pulls AS reviewed_pulls, p.rounds_per_pull AS rounds_per_pull,
+	p.first_round_findings_per_pull AS first_round_findings_per_pull, p.merged_7d AS merged_7d,
+	p.escaped_7d AS escaped_7d, if(p.merged_7d = 0, NULL, p.escaped_7d / p.merged_7d) AS escaped_rate_7d
+FROM cells AS c
+LEFT JOIN per_pull AS p
+	ON p.size = c.size AND p.role = c.role AND p.model = c.model AND p.effort = c.effort
+COMMENT 'Cost, review rounds and first-round findings per reviewed PR, and 7-day escaped-bug rate from trusted landing by (size, role, model, effort)';
+
+-- Escaped bugs with their culprit's writers and reviewers (as its PR body recorded them and as sessions and review
+-- rounds observed them), their finder, and their fix, which may be in another repository, each joined by repository ID.
+CREATE OR REPLACE VIEW v_escaped_bugs AS
+WITH
+	(SELECT aliases FROM v_repository_lookup) AS aliases,
+	writers AS (
+		SELECT repository_id, number, groupUniqArray(CAST((harness, assumeNotNull(model), assumeNotNull(effort)), 'Tuple(harness String, model String, effort String)')) AS writers
+		FROM v_session_pulls
+		WHERE role = 'implementing' AND model IS NOT NULL AND repository_id != 0
+		GROUP BY repository_id, number
+	),
+	reviewers AS (
+		-- A round records no time but its post, by when the repository still went by the name it posted.
+		SELECT tupleElement(arrayLast(x -> tupleElement(x, 1) <= ingested_at, aliases[repository]), 2) AS repository_id, number,
+			groupUniqArrayIf(CAST((harness, model, effort), 'Tuple(harness String, model String, effort String)'), seat != 'shadow') AS reviewers
+		FROM review_rounds FINAL
+		GROUP BY repository_id, number
+	),
+	fix_spend AS (
+		SELECT repository_id, number, sum(cost) AS cost FROM v_session_pulls WHERE repository_id != 0
+		GROUP BY repository_id, number
+	)
+SELECT
+	b.repository AS culprit_repository, b.repository_id AS culprit_repository_id, nullIf(b.culprit, 0) AS culprit,
+	nullIf(c.title, '') AS culprit_title, nullIf(c.author, '') AS culprit_author, b.culprit_merged AS culprit_merged,
+	b.culprit_tier AS culprit_tier, b.culprit_size AS culprit_size, b.culprit_writers AS recorded_writers,
+	b.culprit_reviewers AS recorded_reviewers, w.writers AS session_writers, r.reviewers AS round_reviewers,
+	b.fix_repository AS fix_repository, b.fix_repository_id AS fix_repository_id, nullIf(b.fix, 0) AS fix,
+	nullIf(b.incident, '') AS incident, b.found AS found, b.reviewer AS finder_reviewer, b.severity AS severity,
+	b.replaces_repository AS replaces_repository, b.replaces_repository_id AS replaces_repository_id,
+	b.replaces AS replaces, b.at AS found_at,
+	if(b.culprit_merged IS NULL, NULL, dateDiff('second', b.culprit_merged, b.at) / 86400) AS days_to_find,
+	if(b.fix = 0, NULL, s.cost) AS fix_cost,
+	toBool(b.fix != 0 AND b.fix_repository_id != b.repository_id) AS cross_repository
+FROM v_breakages AS b
+LEFT JOIN v_pulls AS c ON c.repository_id = b.repository_id AND c.number = b.culprit
+LEFT JOIN writers AS w ON w.repository_id = b.repository_id AND w.number = b.culprit
+LEFT JOIN reviewers AS r ON r.repository_id = b.repository_id AND r.number = b.culprit
+LEFT JOIN fix_spend AS s ON s.repository_id = b.fix_repository_id AND s.number = b.fix
+COMMENT 'Breakages joined to culprit writers/reviewers (recorded and observed), finder, and fix, by repository ID';
+
+-- The dashboard aggregates that compare breakages with landings, recreated to match them by repository ID.
+DROP VIEW IF EXISTS ui_merges;
+
+-- Landed PRs per window and day, with those a breakage names as its fix and those carrying a revert marker.
+CREATE MATERIALIZED VIEW IF NOT EXISTS ui_merges
+REFRESH EVERY 1 MINUTE
+ENGINE = MergeTree ORDER BY (observed_ms, days, repository, day)
+AS WITH toUnixTimestamp64Milli(now64(3)) AS stamp
+SELECT 0::Int64 AS observed_ms, days, toDate(landed_at) AS day, repository, count() AS merged, countIf(fixes) AS fix_count,
+	countIf(reverts) AS revert_count
+FROM (
+	SELECT landed_at, repository,
+		(repository_id, number) IN (SELECT fix_repository_id, fix FROM v_breakages WHERE fix != 0 AND at <= now64(3)) AS fixes,
+		match(body, '(?m)^(?i:Reverts) [^[:space:]]+#[0-9]+[[:blank:]]*\\r?$|This reverts commit [0-9a-f]{40}') AS reverts
+	FROM v_landed
+) ARRAY JOIN [1, 7, 30] AS days
+WHERE landed_at BETWEEN now64(3) - toIntervalDay(days) AND now64(3)
+GROUP BY days, day, repository
+ORDER BY observed_ms WITH FILL FROM stamp TO stamp + 1
+COMMENT 'Dashboard: landed, fix, and revert PRs per window, day, and repository';
+
+DROP VIEW IF EXISTS ui_culprits;
+
+-- PRs landed in each window by writer model and review tier, and how many a breakage names as its culprit. Writers are
+-- the implementing and iterating sessions. Only a review naming the landed head can establish its tier.
+CREATE MATERIALIZED VIEW IF NOT EXISTS ui_culprits
+REFRESH EVERY 1 MINUTE
+ENGINE = MergeTree ORDER BY (observed_ms, days, repository)
+AS WITH toUnixTimestamp64Milli(now64(3)) AS stamp, writers AS (
+	SELECT DISTINCT repository, number, model FROM v_session_pulls
+	WHERE role IN ('implementing', 'iterating') AND notEmpty(model)
+), heads AS (
+	SELECT repository, number, head, argMax(tier, ingested_at) AS tier FROM review_runs FINAL GROUP BY repository, number, head
+)
+SELECT 0::Int64 AS observed_ms, days, repository, model, risk_tier, count() AS merged, countIf(culprit) AS culprit_count
+FROM (
+	SELECT l.repository AS repository, l.landed_at AS at, nullIf(w.model, '') AS model,
+		nullIf(h.tier, '') AS risk_tier,
+		(l.repository_id, l.number) IN (SELECT repository_id, culprit FROM v_breakages WHERE at <= now64(3)) AS culprit
+	FROM v_landed AS l
+	LEFT JOIN writers AS w ON w.repository = l.repository AND w.number = l.number
+	LEFT JOIN heads AS h ON h.repository = l.repository AND h.number = l.number AND h.head = l.head_sha
+) ARRAY JOIN [1, 7, 30] AS days
+WHERE at BETWEEN now64(3) - toIntervalDay(days) AND now64(3)
+GROUP BY days, repository, model, risk_tier
+ORDER BY observed_ms WITH FILL FROM stamp TO stamp + 1
+COMMENT 'Dashboard: landed and culprit PRs per window, repository, writer model, and risk tier';
+
+DROP VIEW IF EXISTS ui_bugs;
+
+-- Escaped bugs per window (0 is lifetime), as 0016 defined them, with the culprit's landing matched by repository ID.
+CREATE MATERIALIZED VIEW IF NOT EXISTS ui_bugs
+REFRESH EVERY 1 MINUTE
+ENGINE = MergeTree ORDER BY (observed_ms, days, repository, found_at)
+AS WITH toUnixTimestamp64Milli(now64(3)) AS stamp
+SELECT 0::Int64 AS observed_ms, days, culprit_repository AS repository, found_at, incident, culprit_title, found, finder_reviewer, culprit_tier,
+	culprit, fix_repository, fix,
+	concat('https://github.com/', culprit_repository, '/pull/', toString(culprit)) AS culprit_url,
+	concat('https://github.com/', fix_repository, '/pull/', toString(fix)) AS fix_url
+FROM (
+	SELECT b.*, coalesce(l.landed_at, b.culprit_merged) AS culprit_landed FROM v_escaped_bugs AS b
+	LEFT JOIN (SELECT repository_id, number, toNullable(landed_at) AS landed_at FROM v_landed WHERE repository_id != 0) AS l
+		ON l.repository_id = b.culprit_repository_id AND l.number = b.culprit
+) ARRAY JOIN [0, 1, 7, 30] AS days
+WHERE found_at <= now64(3) AND (days = 0 OR found_at >= now64(3) - toIntervalDay(days))
+	AND (culprit_landed IS NULL OR found_at >= culprit_landed)
+ORDER BY observed_ms WITH FILL FROM stamp TO stamp + 1
+COMMENT 'Dashboard: escaped bugs per window (0 is lifetime) and culprit repository';

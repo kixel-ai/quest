@@ -16,6 +16,7 @@ import { owners, routes } from "../src/main";
 import { DATABASE, READONLY_USER, migrate } from "../src/migrate";
 import { ISSUER, verifier } from "../src/oidc";
 import { startClickHouse, type TestServer } from "./clickhouse";
+import { admit } from "./seed";
 
 const TOKEN = "laptop-token";
 const QUEUE_TOKEN = "land-token";
@@ -150,6 +151,7 @@ const record = (fields: Record<string, unknown> = {}) => ({
 });
 
 test("records land as sessions and breakages under the token's host, and a retry replaces them", async () => {
+	await admit(db, "kixel-ai/quest");
 	const incident = {
 		repository: "kixel-ai/quest",
 		culprit: null,
@@ -196,6 +198,18 @@ test("records land as sessions and breakages under the token's host, and a retry
 			found: "canary",
 		},
 	]);
+	const culprit = { merged: null, tier: null, size: null, writers: [], reviewers: [] };
+	// Only a signed merge attributes a fix: a post naming one, or a fix it replaced, lands nothing at all.
+	for (const claim of [
+		{ ...incident, repository: "outside/repo", culprit: { ...culprit, number: 1 }, fix: 3 },
+		{ ...incident, incident: "https://alerts.example/2", culprit: { ...culprit, number: 1 }, replaces: 2 },
+	]) {
+		const refused = await post(INGEST.records.path, { records: [record({ session: "claim" })], breakages: [claim] });
+		expect(refused.status).toBe(400);
+		expect(await refused.text()).toContain("cannot name a fix");
+	}
+	expect(await select("SELECT count() AS n FROM breakage_reports FINAL")).toEqual([{ n: 1 }]);
+	expect(await select("SELECT count() AS n FROM sessions WHERE session = 'claim'")).toEqual([{ n: 0 }]);
 	// An unrouted session leaves its routing columns null.
 	await postTwice(INGEST.records.path, { records: [record({ session: "s2", routing: null })], breakages: [] });
 	expect(await select("SELECT size, model, arm FROM sessions FINAL WHERE session = 's2'")).toEqual([

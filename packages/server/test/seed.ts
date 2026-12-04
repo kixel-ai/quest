@@ -1,5 +1,7 @@
 // Row builders for the schema's tables, each filling what a test leaves out.
 
+import { type Connection, insert } from "../src/clickhouse";
+
 const sha = (n: number | string): string => String(n).padStart(40, "0");
 
 const iso = (ms: number): string => new Date(ms).toISOString();
@@ -158,3 +160,38 @@ export function reviewRun(fields: Record<string, unknown>): Record<string, unkno
 }
 
 export { iso, sha };
+
+/** A stable test repository ID for `name`. */
+export function repositoryId(name: string): number {
+	let hash = 7;
+	for (const c of name) hash = (hash * 31 + c.charCodeAt(0)) % 2_147_483_647;
+	return hash + 1;
+}
+
+/**
+ * The rows that make `names` known since 2000 and admitted, as the App's seed of its internal installations records
+ * them, each under {@link repositoryId}.
+ */
+export function admitted(...names: string[]) {
+	return {
+		repository_names: names.map((name) => ({
+			repository_id: repositoryId(name),
+			name,
+			at: "2000-01-01T00:00:00Z",
+			source: "seed",
+		})),
+		app_repositories: names.map((name) => ({
+			repository_id: repositoryId(name),
+			installation: 1,
+			admitted: true,
+			at: "2000-01-01T00:00:00Z",
+		})),
+	};
+}
+
+/** Record `names` as admitted repositories (see {@link admitted}). */
+export async function admit(db: Connection, ...names: string[]): Promise<void> {
+	const rows = admitted(...names);
+	await insert(db, "repository_names", rows.repository_names as Record<string, unknown>[]);
+	await insert(db, "app_repositories", rows.app_repositories as Record<string, unknown>[]);
+}

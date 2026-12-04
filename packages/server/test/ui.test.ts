@@ -18,7 +18,7 @@ import { dashboard } from "../src/ui/app";
 import { pages, panels } from "../src/ui/panels";
 import { startClickHouse, type TestServer } from "./clickhouse";
 import { refresh } from "./fixture";
-import { DAY, breakage, iso, pull, reviewRun, round, session, sha, snapshot } from "./seed";
+import { DAY, admit, breakage, iso, pull, reviewRun, round, session, sha, snapshot } from "./seed";
 
 let clickhouse: TestServer;
 let db: Connection;
@@ -73,6 +73,12 @@ beforeAll(async () => {
 	clickhouse = await startClickHouse();
 	db = { ...clickhouse.admin, database: DATABASE };
 	await migrate(clickhouse.admin, "reader");
+	// Every repository a test's breakages name, as the App's seed admits them.
+	await admit(
+		db,
+		...["kixel-ai/quest", "kixel-ai/other", "cost/lifetime", "cost/edges", "cost/spanning"],
+		...["example/paged", "example/rules", "example/month", "example/edges", "example/stale"],
+	);
 	await refresh(db);
 	const pair = await generateKeyPair("RS256");
 	signer = pair.privateKey;

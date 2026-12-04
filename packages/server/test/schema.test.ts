@@ -7,7 +7,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { ClickHouseError, type Connection, exec, insert, rows } from "../src/clickhouse";
 import { DATABASE, READONLY_USER, migrate, migrations, statements } from "../src/migrate";
 import { startClickHouse, type TestServer } from "./clickhouse";
-import { DAY, breakage, iso, pull, reviewRun, round, session, sha, snapshot } from "./seed";
+import { DAY, admit, breakage, iso, pull, reviewRun, round, session, sha, snapshot } from "./seed";
 
 const PASSWORD = "reader-secret";
 
@@ -370,6 +370,7 @@ test("v_open_prs keeps each open PR's newest state and the review on its current
 test("v_pr_cost splits spend by role and charges follow-up fixes to their culprits, across repositories", async () => {
 	const a = "cost/a";
 	const b = "cost/b";
+	await admit(db, a, b);
 	await insert(db, "sessions", [
 		session({ repository: a, session: "w", role: "implementing", pulls: [1], cost: 2 }),
 		session({ repository: a, session: "r", role: "reviewing", pulls: [1, 3], cost: 1 }),
@@ -433,6 +434,7 @@ test("v_pr_cost splits spend by role and charges follow-up fixes to their culpri
 test("v_escaped_bugs joins culprit writers, reviewers, finder, and a cross-repository fix; a fix closes its incident", async () => {
 	const a = "bugs/a";
 	const b = "bugs/b";
+	await admit(db, a, b);
 	const merged = Date.now() - 10 * DAY;
 	await insert(db, "sessions", [
 		session({
@@ -508,6 +510,7 @@ test("v_model_cells reports a cell's spend, review rounds, first-round findings,
 	const repository = "cells/a";
 	const now = Date.now();
 	const model = "cells-model";
+	await admit(db, repository, "kixel-ai/quest");
 	await insert(db, "sessions", [
 		session({ repository, session: "1", pulls: [1], cost: 1, model, size: "S", effort: "low" }),
 		session({ repository, session: "2", pulls: [2], cost: 3, model, size: "S", effort: "low" }),

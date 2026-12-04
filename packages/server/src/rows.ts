@@ -123,11 +123,16 @@ function session(r: SessionRecord, host: string): Record<string, unknown> {
 	};
 }
 
-/** A breakage as one sender's report: a host's GitHub user ID, or 0 for a merged fix's own `## Caused by` line. */
-export function breakage(b: BreakageRecord, sender: number): Record<string, unknown> {
+/**
+ * A breakage as one sender's report: a host's GitHub user ID, or 0 for a merged fix's own `## Caused by` line. The
+ * repository ID, when the sender's evidence carried it, covers its fix and replaced fix too, which are in the same
+ * repository; 0 leaves v_breakage_references to resolve the name.
+ */
+export function breakage(b: BreakageRecord, sender: number, repositoryId = 0): Record<string, unknown> {
 	const merged = b.culprit?.merged ?? null;
 	return {
 		repository: b.repository,
+		repository_id: repositoryId,
 		sender: u64(sender, "the sender"),
 		culprit: b.culprit === null ? 0 : u32(b.culprit.number, "the culprit"),
 		culprit_merged: merged === null ? null : instant(merged, "the culprit's merge"),
@@ -137,12 +142,14 @@ export function breakage(b: BreakageRecord, sender: number): Record<string, unkn
 		culprit_reviewers: (b.culprit?.reviewers ?? []).map(seat),
 		// A posted breakage's fix is in its culprit's repository; only a merged fix's `## Caused by` names another.
 		fix_repository: b.fix === null ? "" : b.repository,
+		fix_repository_id: b.fix === null ? 0 : repositoryId,
 		fix: b.fix === null ? 0 : u32(b.fix, "the fix"),
 		incident: b.incident ?? "",
 		found: b.found,
 		reviewer: b.reviewer ?? null,
 		severity: b.severity ?? null,
 		replaces_repository: b.replaces == null ? null : b.repository,
+		replaces_repository_id: b.replaces == null ? 0 : repositoryId,
 		replaces: b.replaces == null ? null : u32(b.replaces, "the fix it replaces"),
 		at: instant(b.at, "a breakage's time"),
 	};
@@ -153,6 +160,9 @@ export function records(upload: RecordUpload, sender: Sender): Rows {
 	const reports = upload.breakages.map((b) => {
 		// Sender 0 is a merged fix's own `## Caused by` line, which no post may stand in for.
 		if (!sender.githubId) throw new Error("a posted breakage report needs its sender's GitHub user ID");
+		// Only a signed merge attributes a fix, so a post may report an incident and its culprit but not what fixed it.
+		if (b.fix !== null || b.replaces != null)
+			throw new Error("a posted breakage report cannot name a fix; the merged fix's own ## Caused by line does");
 		return breakage(b, sender.githubId);
 	});
 	return { sessions: upload.records.map((r) => session(r, sender.host)), breakage_reports: reports };

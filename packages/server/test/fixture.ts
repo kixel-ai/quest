@@ -3,6 +3,7 @@
 
 import { type Connection, exec } from "../src/clickhouse";
 import { aggregates } from "../src/ui/panels";
+import { admit } from "./seed";
 
 const repos = "['kixel-ai/quest', 'kixel-ai/site', 'moq-dev/moq', 'kixelated/dotfiles']";
 const hosts = "['workstation', 'build', 'laptop', 'runner']";
@@ -116,6 +117,7 @@ export async function populate(db: Connection, scale = 1): Promise<void> {
 		FROM numbers(${8 * 12 * 24 * days})`,
 	];
 	for (const sql of statements) await exec(db, sql);
+	await admit(db, ...(JSON.parse(repos.replaceAll("'", '"')) as string[]));
 }
 
 /** Refresh every dashboard aggregate now, resolving once each refresh succeeds. */

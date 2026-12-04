@@ -15,7 +15,7 @@ import {
 	modelsSize,
 	totals,
 } from "../src/backfill";
-import { type Connection, rows } from "../src/clickhouse";
+import { type Connection, exec, rows } from "../src/clickhouse";
 import { DATABASE, migrate } from "../src/migrate";
 import { startClickHouse, type TestServer } from "./clickhouse";
 
@@ -460,7 +460,15 @@ const memory = (objects: Map<string, Entry>): Source => ({
 	read: async (key) => JSON.stringify(objects.get(key)),
 });
 
-const select = (sql: string) => rows(db, sql);
+/** Admit every repository the imports named, as the App's seed admits the installed ones. */
+const admitAll = () =>
+	exec(db, "INSERT INTO app_repositories SELECT DISTINCT repository_id, 1, true, '2000-01-01' FROM repository_names");
+
+/** Read `sql` once every named repository is admitted. */
+const select = async (sql: string) => {
+	await admitAll();
+	return rows(db, sql);
+};
 
 test("the backfill imports every log once, and a second run changes nothing", async () => {
 	const source = memory(bucket());
@@ -478,6 +486,7 @@ test("the backfill imports every log once, and a second run changes nothing", as
 		"repository metrics the Worker could not read": 1,
 		"retired negative-ID repository log": 1,
 	});
+	await admitAll();
 	const first = await totals(db);
 	expect(first).toEqual({
 		sessions: 2,
@@ -777,7 +786,12 @@ test("a later import replaces the last one's reports, an incident hides its copy
 		at: iso(T0),
 	});
 	const post = (body: unknown) =>
-		append("posts", { kind: "records", at: T0 + stamp, context: { sender: 1 }, body: JSON.stringify(body) });
+		append("posts", {
+			kind: "records",
+			at: T0 + stamp,
+			context: { sender: 1, repositories: { "kixel-ai/quest": 77 } },
+			body: JSON.stringify(body),
+		});
 	post({ records: [], breakages: [fix(null)] });
 	append(`repository/${RIND}`, {
 		kind: "run",

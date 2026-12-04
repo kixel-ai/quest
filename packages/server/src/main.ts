@@ -12,7 +12,8 @@
 // - CF_ACCESS_TEAM, CF_ACCESS_AUD: configure both to serve dashboards (team name and Access application audience)
 // - GITHUB_APP_ID, GITHUB_APP_PRIVATE_KEY, GITHUB_WEBHOOK_SECRET: the existing GitHub App's credentials
 // - GITHUB_WEBHOOK_FORWARD_URL: the legacy Worker's /github/webhook URL
-//   (all four or none: unset, `/webhooks/github` answers 404 and no redelivery sweep runs)
+// - QUEST_INTERNAL_OWNERS: comma-separated GitHub owners whose repositories the App admits to breakages
+//   (all five or none: unset, `/webhooks/github` answers 404 and no redelivery or repository sweep runs)
 // - QUEST_QUEUE_SENDER: the person@host whose queue events can confirm a PR landed; unset, none can
 // - HOST, PORT: where to listen (default 127.0.0.1:8080)
 
@@ -21,6 +22,7 @@ import { INGEST, QUERY_PATH } from "@kixel-ai/quest-core/core";
 import { github } from "./github";
 import { recovery } from "./redelivery";
 import { refEvents } from "./refs";
+import { tracking } from "./repositories";
 import { snapshot } from "./sync-tree";
 import { WEBHOOK_LIMIT, handleWebhook, type Webhook } from "./webhook";
 import { ingestTokens, tokenDigests } from "./auth";
@@ -91,18 +93,28 @@ if (import.meta.main) {
 			: access(required("CF_ACCESS_TEAM"), required("CF_ACCESS_AUD"));
 	const db = { ...admin, database: DATABASE };
 	// Optional as a whole, so the server deploys before the App's credentials are provisioned.
-	const app = ["GITHUB_APP_ID", "GITHUB_APP_PRIVATE_KEY", "GITHUB_WEBHOOK_SECRET", "GITHUB_WEBHOOK_FORWARD_URL"];
+	const app = [
+		"GITHUB_APP_ID",
+		"GITHUB_APP_PRIVATE_KEY",
+		"GITHUB_WEBHOOK_SECRET",
+		"GITHUB_WEBHOOK_FORWARD_URL",
+		"QUEST_INTERNAL_OWNERS",
+	];
 	const missing = app.filter((name) => !process.env[name]);
 	if (missing.length > 0 && missing.length < app.length) throw new Error(`${missing.join(", ")} not set`);
 	const gh =
 		missing.length === 0
 			? await github(Number(required("GITHUB_APP_ID")), required("GITHUB_APP_PRIVATE_KEY"))
 			: null;
+	const internal = gh ? owners(required("QUEST_INTERNAL_OWNERS")) : [];
+	if (gh && internal.length === 0) throw new Error("QUEST_INTERNAL_OWNERS names no owner");
 	const webhook: Webhook | undefined = gh
 		? {
 				secret: required("GITHUB_WEBHOOK_SECRET"),
 				worker: required("GITHUB_WEBHOOK_FORWARD_URL"),
 				db,
+				owners: internal,
+				now: Date.now,
 				onRef: refEvents(db, gh.tip, async (repository, sha, at, id) =>
 					snapshot(db, repository, sha, at, await gh.token(id)),
 				),
@@ -134,6 +146,9 @@ if (import.meta.main) {
 			},
 		}),
 	});
-	if (gh) recovery(gh.app);
+	if (gh) {
+		recovery(gh.app);
+		tracking(db, gh.listing, internal);
+	}
 	console.log(`listening on ${server.url}`);
 }

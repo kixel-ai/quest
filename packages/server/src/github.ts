@@ -52,13 +52,15 @@ export async function github(id: number, pem: string) {
 		if (!response.ok) throw new Error(`GitHub GET ${path}: HTTP ${response.status}`);
 		return object(await response.json());
 	}
-	async function list(path: string, credential: string) {
+	/** Every page of a list, read from `key` of an object page when GitHub wraps it in one. */
+	async function list(path: string, credential: string, key?: string) {
 		const rows = [];
 		let next: string | undefined = path;
 		while (next) {
 			const response = await request(next, "GET", credential);
 			if (!response.ok) throw new Error(`GitHub GET ${path}: HTTP ${response.status}`);
-			rows.push(...array(await response.json()));
+			const page: unknown = await response.json();
+			rows.push(...array(key === undefined ? page : object(page)[key]));
 			next = link(response, "next");
 		}
 		return rows;
@@ -73,7 +75,12 @@ export async function github(id: number, pem: string) {
 		if (!response.ok) throw new Error(`read ref: HTTP ${response.status}`);
 		return string(object(object(await response.json()).object).sha);
 	}
-	return { app, token, get, list, tip };
+	const listing = {
+		installations: async () => list("/app/installations?per_page=100", await appJwt(id, key, Date.now())),
+		repositories: async (installation: number) =>
+			list("/installation/repositories?per_page=100", await token(installation), "repositories"),
+	};
+	return { app, token, get, list, tip, listing };
 }
 
 /** Read regular Markdown files in a shallow sparse checkout of the pushed SHA. */

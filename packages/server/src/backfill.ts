@@ -204,12 +204,26 @@ const stamped = (at: number, mapped: rows.Rows): rows.Rows =>
 		]),
 	);
 
-/** Repository names by GitHub ID, as entries' contexts name them, each the latest, since a repository may move. */
-type Names = Map<number, { name: string; at: number }>;
+/**
+ * Repository names by GitHub ID, as entries' contexts name them: each one's latest, since a repository may move, and
+ * the first and last time the log saw each ID under each name, which becomes its repository identity evidence.
+ */
+interface Names {
+	latest: Map<number, { name: string; at: number }>;
+	seen: Map<string, { id: number; name: string; first: number; last: number }>;
+}
 
 const learn = (names: Names, id: number, name: string, at: number) => {
-	const had = names.get(id);
-	if (had === undefined || had.at <= at) names.set(id, { name: name.toLowerCase(), at });
+	name = name.toLowerCase();
+	const had = names.latest.get(id);
+	if (had === undefined || had.at <= at) names.latest.set(id, { name, at });
+	const key = JSON.stringify([id, name]);
+	const seen = names.seen.get(key);
+	if (seen === undefined) names.seen.set(key, { id, name, first: at, last: at });
+	else {
+		seen.first = Math.min(seen.first, at);
+		seen.last = Math.max(seen.last, at);
+	}
 };
 
 /**
@@ -217,13 +231,19 @@ const learn = (names: Names, id: number, name: string, at: number) => {
  * and writing both under one name would merge their rows.
  */
 const named = (names: Names, id: number): string => {
-	const had = names.get(id);
+	const had = names.latest.get(id);
 	if (had === undefined) throw new Error(`no entry names repository ${id}`);
-	for (const [other, { name, at }] of names)
+	for (const [other, { name, at }] of names.latest)
 		if (other !== id && name === had.name && at >= had.at)
 			throw new Error(`repository ${id} last went by ${name}, which repository ${other} took as late or later`);
 	return had.name;
 };
+
+/** The repository_names rows of what the log saw: each ID under each name when first and last seen. */
+const evidence = (names: Names): Record<string, unknown>[] =>
+	[...names.seen.values()].flatMap(({ id, name, first, last }) =>
+		[...new Set([first, last])].map((at) => ({ repository_id: id, name, at: iso(at), source: "import" })),
+	);
 
 /** A record from before records carried their routing, which it now names as null. */
 const upgradeRecord = (record: Record<string, unknown>) =>
@@ -252,9 +272,10 @@ const INDEX_SENDER = 0;
  * repository by ID alone, which a later post may be the first to name.
  */
 class Reports {
-	#queued: (() => [BreakageRecord, number])[] = [];
+	#queued: (() => [BreakageRecord, number, number])[] = [];
 
-	queue(next: () => [BreakageRecord, number]) {
+	/** Queue a report: its record, sender, and its repository's GitHub ID. */
+	queue(next: () => [BreakageRecord, number, number]) {
 		this.#queued.push(next);
 	}
 
@@ -305,10 +326,10 @@ const COVERED = new Set(["session_models", "session_times", "session_pulls", "se
 function postRows(entry: Entry, names: Names, skipped: Record<string, number>, reports: Reports): rows.Rows {
 	const context = (entry.context ?? {}) as PostContext;
 	// A breakage merges by its repository's GitHub ID, under the latest name, as the Worker keyed it, so a repository
-	// renamed between two reports of one incident keeps one row.
-	const current = (b: BreakageRecord): BreakageRecord => {
+	// renamed between two reports of one incident keeps one row. The ID goes with it, as the Worker's own evidence.
+	const current = (b: BreakageRecord): [BreakageRecord, number] => {
 		const id = context.repositories?.[b.repository];
-		return id === undefined ? b : { ...b, repository: named(names, id) };
+		return id === undefined ? [b, 0] : [{ ...b, repository: named(names, id) }, id];
 	};
 	// The Worker names a sender by GitHub user ID alone; its login is not kept with the post.
 	const sender: Sender = { person: "", githubId: context.sender ?? null, host: context.host ?? BACKFILL_HOST };
@@ -320,7 +341,11 @@ function postRows(entry: Entry, names: Names, skipped: Record<string, number>, r
 				...value,
 				records: (value.records as Record<string, unknown>[]).map(upgradeRecord),
 			});
-			for (const b of upload.breakages) reports.queue(() => [current(b), context.sender ?? INDEX_SENDER]);
+			for (const b of upload.breakages)
+				reports.queue(() => {
+					const [record, id] = current(b);
+					return [record, context.sender ?? INDEX_SENDER, id];
+				});
 			return rows.records({ records: upload.records, breakages: [] }, sender);
 		}
 		case "reviews":
@@ -350,7 +375,11 @@ function postRows(entry: Entry, names: Names, skipped: Record<string, number>, r
 			}
 			if (table === "breakages") {
 				for (const r of list)
-					reports.queue(() => [parseBreakage(seededBreakage(r, names)), r.sender as number]);
+					reports.queue(() => [
+						parseBreakage(seededBreakage(r, names)),
+						r.sender as number,
+						r.repository_id as number,
+					]);
 				return {};
 			}
 			if (COVERED.has(table)) {
@@ -955,7 +984,7 @@ async function writeRepository(sink: Sink, report: Report, state: Replayed, repo
 /** Import every log under `log/` from `source` into `sink`. */
 export async function backfill(source: Source, sink: Sink, now = Date.now()): Promise<Report> {
 	const report: Report = { rows: {}, skipped: {}, removed: {} };
-	const names: Names = new Map();
+	const names: Names = { latest: new Map(), seen: new Map() };
 	const reports = new Reports();
 	const post = async (key: string, entry: Entry, version: number) => {
 		try {
@@ -1027,7 +1056,7 @@ export async function backfill(source: Source, sink: Sink, now = Date.now()): Pr
 	const imported = reports.rows(version);
 	if (version + imported.length - HISTORY >= Date.UTC(2000, 0, 1))
 		throw new Error("imported breakages have run into the live range");
-	await write(sink, report, { breakage_reports: imported });
+	await write(sink, report, { repository_names: evidence(names), breakage_reports: imported });
 	bump(report.removed, "breakage_reports");
 	await sink.remove(
 		"breakage_reports",

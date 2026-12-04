@@ -3,6 +3,7 @@ import { branchQuest, causedBy, handBackWaits, recordedSize } from "@kixel-ai/qu
 import { object, string, type ObjectValue } from "@kixel-ai/quest-core/github/client";
 import { type Connection, insert } from "./clickhouse";
 import { boundedBytes, text } from "./http";
+import { identity, membershipEvent, observation } from "./repositories";
 
 /** GitHub’s maximum delivery size in bytes. */
 export const WEBHOOK_LIMIT = 25 * 1024 * 1024;
@@ -13,6 +14,9 @@ export interface Webhook {
 	worker: string;
 	db: Connection;
 	onRef: (event: string, payload: ObjectValue, delivery: string) => Promise<void>;
+	/** The lowercase owners whose repositories the App admits to breakages. */
+	owners: string[];
+	now(): number;
 }
 
 /** The PR row used by both the initial seed and payload-only updates. */
@@ -43,8 +47,10 @@ export function pullRow(repository: string, pull: ObjectValue) {
 }
 
 async function pullEvent(db: Connection, payload: ObjectValue, event: string, delivery: string) {
-	const repository = string(object(payload.repository).full_name).toLowerCase();
+	const signed = identity(payload.repository);
+	const repository = signed.name;
 	const row = pullRow(repository, object(payload.pull_request));
+	await insert(db, "repository_names", [observation(signed, string(row.updated_at), event)]);
 	const review = event === "pull_request_review" ? object(payload.review) : null;
 	await insert(db, "pull_events", [
 		{
@@ -70,23 +76,29 @@ async function pullEvent(db: Connection, payload: ObjectValue, event: string, de
 		return true;
 	});
 	if (lines.length === 0) return;
-	// Each line is this fix's own report, sender 0; v_breakages folds it with every other report of its breakage.
+	// Each line is this fix's own report, sender 0; v_breakages folds it with every other report of its breakage. Only
+	// the fix's own repository comes with its ID; v_breakage_references resolves another's name as of the merge.
+	const own = (name: string | undefined) => (name === repository ? signed.id : 0);
 	await insert(
 		db,
 		"breakage_reports",
 		lines.map((line) => ({
 			repository: line.repository,
+			repository_id: own(line.repository),
 			incident: line.incident ?? "",
 			sender: 0,
 			fix_repository: repository,
+			fix_repository_id: signed.id,
 			fix: row.number,
 			culprit: line.culprit,
 			found: line.found,
 			reviewer: line.reviewer,
 			severity: line.severity,
 			replaces_repository: line.replaces?.repository ?? null,
+			replaces_repository_id: own(line.replaces?.repository),
 			replaces: line.replaces?.number ?? null,
 			at: row.opened_at,
+			named_at: row.merged_at,
 		})),
 	);
 }
@@ -145,6 +157,9 @@ async function apply(headers: Headers, bytes: Buffer, config: Webhook): Promise<
 		const payload = object(JSON.parse(bytes.toString("utf8")));
 		if (event === "push" || event === "delete") await config.onRef(event, payload, delivery);
 		else await pullEvent(config.db, payload, event, delivery);
+	} else if (["repository", "installation", "installation_repositories"].includes(event)) {
+		const payload = object(JSON.parse(bytes.toString("utf8")));
+		await membershipEvent(config.db, event, payload, config.owners, config.now());
 	}
 	return null;
 }

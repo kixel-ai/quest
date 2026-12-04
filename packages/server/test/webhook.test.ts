@@ -9,7 +9,7 @@ import { writeTree } from "../src/tree";
 import { routes } from "../src/main";
 import { ingestTokens } from "../src/auth";
 import { startClickHouse, type TestServer } from "./clickhouse";
-import { sha } from "./seed";
+import { admit, repositoryId, sha } from "./seed";
 
 let server: TestServer;
 let worker: ReturnType<typeof Bun.serve>;
@@ -17,11 +17,13 @@ let db: Connection;
 let api: ReturnType<typeof Bun.serve>;
 let status = 204;
 let refWrite: Promise<void> | undefined;
+let clock = Date.parse("2026-01-01T00:00:00Z");
 const calls: { headers: Headers; bytes: Buffer }[] = [];
 beforeAll(async () => {
 	server = await startClickHouse();
 	db = { ...server.admin, database: DATABASE };
 	await migrate(server.admin, "reader");
+	await admit(db, "org/base", "other/project", "other/lib", "org/a", "org/b", "org/c", "third/c");
 	worker = Bun.serve({
 		port: 0,
 		hostname: "127.0.0.1",
@@ -46,6 +48,8 @@ beforeAll(async () => {
 				db,
 				secret: "secret",
 				worker: worker.url.href,
+				owners: ["internal"],
+				now: () => clock,
 				onRef: async () => {
 					if (!refWrite) throw new Error("unexpected ref request");
 					await refWrite;
@@ -89,7 +93,7 @@ test("only authenticated bytes reach the Worker, including ignored event types; 
 	for (const invalid of [null, "0".repeat(64)])
 		expect((await deliver("installation", bytes, "i", { signature: invalid })).status).toBe(401);
 	expect(calls).toHaveLength(0);
-	expect((await deliver("installation", bytes, "i")).status).toBe(204);
+	expect((await deliver("workflow_run", bytes, "i")).status).toBe(204);
 	expect(calls[0]?.bytes).toEqual(bytes);
 	expect(calls[0]?.headers.get("x-github-delivery")).toBe("i");
 	status = 503;
@@ -150,7 +154,7 @@ const event = (pr: object, action: string, review?: object) =>
 			action,
 			pull_request: pr,
 			review,
-			repository: { full_name: repo },
+			repository: { id: repositoryId(repo), full_name: repo },
 			sender: { login: "actor" },
 		}),
 	);
@@ -258,7 +262,7 @@ test("a named incident keeps only its latest-merged fix's replacement, in either
 					merged_at: merged,
 					closed_at: merged,
 				},
-				repository: { full_name: repository },
+				repository: { id: repositoryId(repository), full_name: repository },
 				sender: { login: "actor" },
 			}),
 		);
@@ -354,7 +358,7 @@ test("a named incident's finder and severity follow merge order in every deliver
 						merged_at: merged,
 						closed_at: merged,
 					},
-					repository: { full_name: repository },
+					repository: { id: repositoryId(repository), full_name: repository },
 					sender: { login: "actor" },
 				}),
 			);
@@ -383,6 +387,7 @@ test("an incident reads the same whether its fixes arrive by webhook or import, 
 	const T = Date.parse("2026-06-01T00:00:00Z");
 	const at = (ms: number) => new Date(ms).toISOString();
 	const QUEST = 1377544394;
+	await insert(db, "app_repositories", [{ repository_id: QUEST, installation: 1, admitted: true, at: at(0) }]);
 	// Three fixes of one incident, opened in reverse and landing in this order: the first names a finder and severity,
 	// the second newer ones, and the third neither. The import knows the third only as a PR the merge queue closed. A
 	// host reported the incident first, with a finder and severity of its own that only fill in what no fix names.
@@ -472,7 +477,7 @@ test("an incident reads the same whether its fixes arrive by webhook or import, 
 						JSON.stringify({
 							action: "closed",
 							pull_request: github(number, k, incident),
-							repository: { full_name: "kixel-ai/quest" },
+							repository: { id: QUEST, full_name: "kixel-ai/quest" },
 							sender: { login: "actor" },
 						}),
 					);
@@ -554,7 +559,7 @@ test("a frozen tree reflects PR and ref transitions, trusted queue landings and 
 				JSON.stringify({
 					action,
 					pull_request: p,
-					repository: { full_name: repository },
+					repository: { id: repositoryId(repository), full_name: repository },
 					sender: { login: "actor" },
 				}),
 			),
@@ -624,7 +629,7 @@ test("merged and queue-landed PRs stay terminal against same-second open snapsho
 				JSON.stringify({
 					action,
 					pull_request: p,
-					repository: { full_name: repository },
+					repository: { id: repositoryId(repository), full_name: repository },
 					sender: { login: "actor" },
 				}),
 			),
