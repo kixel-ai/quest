@@ -34,7 +34,7 @@ Each round (at start and when an agent reports): queue all non-decision PR work,
 
 - Read `quest waiting --json` (pass `--no-pc` when user says remote/phone; ask `Maintainer (PC):` first when at PC). Skip held drafts; rewrite prose waits into structured `## Waiting` items.
 - Check outside conditions in subagents (ask user only if they can advance one). Ask maintainer items in ranked order, saying what each unblocks (give exact steps + verification check for actions; use host secret prompt for secrets).
-- Settle draft waits via `/quest-iterate` (per Contributors if not taken over); when the user answers a decision with `/quest-advice`, run it inline and keep the decision open; apply quest wait resolutions (`Decided <date> (maintainer, /quest-run): ...` in the affected quests' Plans, never a milestone or epic README, or delete wait-only quests with reason in PR `## Decisions`) in one `quest-run/<slug>` draft PR -> `quest check` -> `/quest-review`.
+- Settle draft waits via `/quest-iterate` (per Contributors if not taken over); when the user answers a decision with `/quest-advice`, run it inline and keep the decision open; apply quest wait resolutions (`Decided <date> (maintainer, /quest-run): ...` in the Plan of the quest or epic whose wait it resolves, a decision spanning several quests also in PR `## Decisions` and each affected quest's Plan rather than a milestone or epic README, or delete wait-only quests with reason in PR `## Decisions`) in one `quest-run/<slug>` draft PR -> `quest check` -> `/quest-review`.
 
 ## Loop
 
