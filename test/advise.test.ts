@@ -418,11 +418,11 @@ fakes("a call on a fork's own PR queues its sessions for that fork", async () =>
 		body: "",
 		repository: "ann/proj",
 		number: 3,
-		fork: "ann/proj",
+		fork: { repository: "ann/proj", id: 7 },
 	});
 	const { queued } = await asked(s, {}, { pull });
 	expect(queued.length).toBeGreaterThan(0);
-	expect(queued.every((each) => each.base === "ann/proj")).toBe(true);
+	expect(queued.every((each) => each.base?.repository === "ann/proj" && each.base.id === 7)).toBe(true);
 	// Upstream's PR names no fork, so its sessions keep the base the sender resolves.
 	expect((await asked(s)).queued.every((each) => each.base === undefined)).toBe(true);
 });

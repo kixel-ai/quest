@@ -15,14 +15,15 @@
 // Retired entries stay behind: negative-ID repository logs, `hosted-closed-pull` reads, and what no ClickHouse table
 // holds (quest trees, a closed PR's review threads and scores, and the D1 tables a session record already carries).
 //
-// Usage: bun src/backfill.ts [--dry-run] [--dir <mirror>] [--admit-imported]
+// Usage: bun src/backfill.ts [--dry-run] [--dir <mirror>] [--admit <snapshot>]
 // - R2_ENDPOINT, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_BUCKET: the bucket over R2's S3 API (read-only suffices),
 //   unless `--dir` reads a local copy of it, as `aws s3 sync s3://<bucket>/log/ <mirror>/log/` writes one
 // - CLICKHOUSE_URL, CLICKHOUSE_USER, CLICKHOUSE_PASSWORD: ClickHouse as a user that may insert, its schema migrated
 // `--dry-run` parses and maps everything without ClickHouse. Either way it prints the rows by table and what it skipped,
 // and a real run then prints the database's totals. Check parity on a throwaway database holding the import alone,
-// since production's totals count live rows too, with `--admit-imported`, which admits every repository the log names
-// as the Worker counted them; never pass it against production, where only the App's seed admits repositories.
+// since production's totals count live rows too, with `--admit <snapshot>`: a file of the repository IDs the Worker
+// indexed at the snapshot (see `snapshotRepositories`), which it admits as the Worker counted them. It refuses a
+// database holding any admission, as production does once the App's seed ran, where only that seed admits repositories.
 
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
@@ -39,7 +40,7 @@ import {
 	parseHeartbeat,
 	parseRecord,
 	parseReviews,
-	parseUpload,
+	parseWorkerUpload,
 	parseBreakage,
 	SIZES,
 	TEST_RANK,
@@ -349,10 +350,14 @@ function postRows(entry: Entry, names: Names, skipped: Record<string, number>, r
 	// The Worker names a sender by GitHub user ID alone; its login is not kept with the post.
 	const sender: Sender = { person: "", githubId: context.sender ?? null, host: context.host ?? BACKFILL_HOST };
 	const body = () => JSON.parse(entry.body as string) as Record<string, unknown>;
+	// Each name a post read resolves by the ID the Worker recorded for it, else as of when the Worker took the post,
+	// whatever order the log replays it in.
+	const ids = context.repositories ?? {};
+	const namedAt = iso(entry.at);
 	switch (entry.kind) {
 		case "records": {
 			const value = body();
-			const upload = parseUpload({
+			const upload = parseWorkerUpload({
 				...value,
 				records: (value.records as Record<string, unknown>[]).map(upgradeRecord),
 			});
@@ -361,10 +366,12 @@ function postRows(entry: Entry, names: Names, skipped: Record<string, number>, r
 					const [record, id] = current(b);
 					return [record, context.sender ?? INDEX_SENDER, id];
 				});
-			return rows.records({ records: upload.records, breakages: [] }, sender, entry.at);
+			return {
+				sessions: upload.records.map((r) => rows.session(r, sender.host, ids[r.repository] ?? 0, namedAt)),
+			};
 		}
 		case "reviews":
-			return rows.reviews(parseReviews(body()), sender);
+			return rows.reviews(parseReviews(body()), sender, namedAt, ids);
 		case "decision-records": {
 			const value = body();
 			return rows.decisions(
@@ -381,12 +388,12 @@ function postRows(entry: Entry, names: Names, skipped: Record<string, number>, r
 			const { table } = entry.context as { table: string };
 			const list = entry.body as Record<string, unknown>[];
 			if (table === "session_records") {
-				const records = list.map((r) => {
+				const sessions = list.map((r) => {
 					const record = parseRecord(upgradeRecord(JSON.parse(r.record as string)));
 					learn(names, r.repository_id as number, record.repository, entry.at);
-					return record;
+					return rows.session(record, sender.host, r.repository_id as number, namedAt);
 				});
-				return rows.records({ records, breakages: [] }, sender, entry.at);
+				return { sessions };
 			}
 			if (table === "breakages") {
 				for (const r of list)
@@ -1093,12 +1100,46 @@ export interface Totals {
 	decisions: number;
 }
 
-/** Admit every repository the import named, for a parity check on a database holding the import alone. */
-export async function admitImported(db: Connection) {
-	await exec(
+/**
+ * The repository IDs a snapshot of the Worker's indexed repositories lists in `text`, one per line, as
+ * `wrangler d1 execute kixel-quest --remote --json --command 'SELECT id FROM repositories' | jq '.[0].results[].id'`
+ * writes them.
+ */
+export function snapshotRepositories(text: string): number[] {
+	const ids = text
+		.split("\n")
+		.map((line) => line.trim())
+		.filter((line) => line !== "")
+		.map((line) => {
+			const id = Number(line);
+			if (!/^\d+$/.test(line) || !Number.isSafeInteger(id) || id < 1)
+				throw new Error(`the repository snapshot holds ${JSON.stringify(line)}, not a repository ID`);
+			return id;
+		});
+	if (ids.length === 0) throw new Error("the repository snapshot lists no repository");
+	return ids;
+}
+
+/** Fail unless `db` holds no admission, as only a database the App's seed never ran against does. */
+export async function unadmitted(db: Connection) {
+	const [held] = await query<{ n: string | number }>(db, "SELECT count() AS n FROM app_repositories");
+	if (Number(held!.n) > 0)
+		throw new Error(
+			"app_repositories already holds admissions, as the App's seed writes them; admit a snapshot's repositories only in a database holding the import alone",
+		);
+}
+
+/**
+ * Admit exactly the repositories the Worker indexed at the parity snapshot, the ones its breakages count, so a
+ * repository removed before the snapshot stays out however much of its history the log keeps.
+ */
+export async function admitSnapshot(db: Connection, ids: number[], now = Date.now()) {
+	await unadmitted(db);
+	const at = iso(now);
+	await insert(
 		db,
-		`INSERT INTO app_repositories (repository_id, installation, admitted, at)
-		SELECT DISTINCT repository_id, 0, true, now64(3) FROM repository_names WHERE source = 'import'`,
+		"app_repositories",
+		ids.map((repository_id) => ({ repository_id, installation: 0, admitted: true, at })),
 	);
 }
 
@@ -1115,7 +1156,7 @@ export async function totals(db: Connection): Promise<Totals> {
 	);
 	if (Number(held!.reports) > 0 && Number(held!.admitted) === 0)
 		throw new Error(
-			"breakages count only admitted repositories, and none is: for a parity check, rerun with --admit-imported against a database holding the import alone",
+			"breakages count only admitted repositories, and none is: for a parity check, import into a database holding the import alone with --admit <snapshot>, the Worker's indexed repositories",
 		);
 	const [row] = await query<Record<keyof Totals, string | number>>(
 		db,
@@ -1141,17 +1182,24 @@ const required = (name: string): string => {
 
 if (import.meta.main) {
 	const args = process.argv.slice(2);
+	const usage = "usage: bun src/backfill.ts [--dry-run] [--dir <mirror>] [--admit <snapshot>]";
+	const value = (flag: string) => {
+		const at = args.indexOf(flag);
+		if (at < 0) return null;
+		const given = args[at + 1];
+		if (given === undefined || given.startsWith("--")) throw new Error(usage);
+		return given;
+	};
 	const dry = args.includes("--dry-run");
-	const admit = args.includes("--admit-imported");
-	const dirAt = args.indexOf("--dir");
-	const unknown = args.filter(
-		(a, i) => !["--dry-run", "--dir", "--admit-imported"].includes(a) && !(dirAt >= 0 && i === dirAt + 1),
-	);
-	if (unknown.length > 0 || (dirAt >= 0 && args[dirAt + 1] === undefined) || (dry && admit))
-		throw new Error("usage: bun src/backfill.ts [--dry-run] [--dir <mirror>] [--admit-imported]");
+	const dir = value("--dir");
+	const snapshot = value("--admit");
+	const known = new Set(["--dry-run", "--dir", "--admit", dir, snapshot]);
+	if (args.some((a) => !known.has(a)) || (dry && snapshot !== null)) throw new Error(usage);
+	// Read before anything is imported, so a bad snapshot fails first.
+	const admitted = snapshot === null ? null : snapshotRepositories(readFileSync(snapshot, "utf8"));
 	const source =
-		dirAt >= 0
-			? dirSource(args[dirAt + 1]!)
+		dir !== null
+			? dirSource(dir)
 			: s3Source({
 					endpoint: required("R2_ENDPOINT"),
 					accessKeyId: required("R2_ACCESS_KEY_ID"),
@@ -1164,6 +1212,7 @@ if (import.meta.main) {
 		password: process.env.CLICKHOUSE_PASSWORD ?? "",
 		database: DATABASE,
 	};
+	if (admitted !== null) await unadmitted(db);
 	const sink = dry ? null : clickhouseSink(db);
 	const report = await backfill(
 		source,
@@ -1171,6 +1220,6 @@ if (import.meta.main) {
 	);
 	await sink?.flush();
 	console.log(JSON.stringify(report, null, "\t"));
-	if (sink !== null && admit) await admitImported(db);
+	if (sink !== null && admitted !== null) await admitSnapshot(db, admitted);
 	if (sink !== null) console.log(JSON.stringify(await totals(db), null, "\t"));
 }

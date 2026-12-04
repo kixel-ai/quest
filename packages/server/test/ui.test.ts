@@ -1275,6 +1275,7 @@ test("host uploads, late events and record retries reach the distilled operation
 		routing: null,
 	});
 	const records = {
+		repositoryId: 1,
 		records: [
 			record(sessionId, null, [identified, historical], [model]),
 			record("middle", sessionId, []),

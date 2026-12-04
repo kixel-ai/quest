@@ -10,6 +10,7 @@ import {
 	parseBreakage,
 	parseRecord,
 	parseUpload,
+	parseWorkerUpload,
 } from "../packages/core/src/core";
 import { buildRecords } from "../packages/cli/src/records";
 import { transcriptFacts } from "../packages/cli/src/transcript";
@@ -195,13 +196,22 @@ describe("parseRecord", () => {
 		expect(() => parseRecord(value)).toThrow(message);
 	});
 
-	test("an upload fails whole on one bad record or a session sent twice", () => {
-		const upload = (records: unknown[]) => ({ records, breakages: [] });
+	test("an upload fails whole on one bad record, a session sent twice, or more than one repository", () => {
+		const upload = (records: unknown[]) => ({ repositoryId: 7, records, breakages: [] });
 		expect(parseUpload(upload([record(), record({ session: "s2" })])).records).toHaveLength(2);
 		expect(() => parseUpload(upload([record(), record({ session: "s2", cost: Number.NaN })]))).toThrow("cost");
 		expect(() => parseUpload(upload([record(), record()]))).toThrow("twice");
 		expect(() => parseUpload({ ...upload([]), more: true })).toThrow("unknown field");
-		expect(() => parseUpload({ records: [] })).toThrow("no breakage list");
+		expect(() => parseUpload({ repositoryId: 7, records: [] })).toThrow("no breakage list");
+		// The repository ID is the sender's resolution of the one repository the upload names.
+		expect(() => parseUpload({ records: [], breakages: [] })).toThrow("repository ID");
+		expect(() => parseUpload({ ...upload([]), repositoryId: 0 })).toThrow("repository ID");
+		expect(() => parseUpload(upload([record(), record({ session: "s2", repository: "acme/other" })]))).toThrow(
+			"more than one repository",
+		);
+		// The legacy Worker's body carries none.
+		expect(parseWorkerUpload({ records: [record()], breakages: [] }).records).toHaveLength(1);
+		expect(() => parseWorkerUpload(upload([]))).toThrow("unknown field repositoryId");
 		// A record may name no session, but no upload carries one, since the store replaces records by session.
 		expect(parseRecord(record({ session: null })).session).toBeNull();
 		expect(() => parseUpload(upload([record({ session: null })]))).toThrow("names no session");
@@ -267,14 +277,19 @@ describe("parseBreakage", () => {
 		const closed = breakage({ fix: null, incident: "i1" });
 		const open = breakage({ fix: null, incident: "i1", culprit: null });
 		expect(
-			parseUpload({ records: [], breakages: [breakage(), breakage({ fix: 10 }), closed] }).breakages,
+			parseUpload({ repositoryId: 7, records: [], breakages: [breakage(), breakage({ fix: 10 }), closed] })
+				.breakages,
 		).toHaveLength(3);
-		expect(() => parseUpload({ records: [], breakages: [breakage(), breakage()] })).toThrow("breakage twice");
-		expect(() => parseUpload({ records: [], breakages: [closed, open] })).toThrow("breakage twice");
-		// A fix closing the incident replaces it, so the two never travel together.
-		expect(() => parseUpload({ records: [], breakages: [open, breakage({ incident: "i1" })] })).toThrow(
+		expect(() => parseUpload({ repositoryId: 7, records: [], breakages: [breakage(), breakage()] })).toThrow(
 			"breakage twice",
 		);
+		expect(() => parseUpload({ repositoryId: 7, records: [], breakages: [closed, open] })).toThrow(
+			"breakage twice",
+		);
+		// A fix closing the incident replaces it, so the two never travel together.
+		expect(() =>
+			parseUpload({ repositoryId: 7, records: [], breakages: [open, breakage({ incident: "i1" })] }),
+		).toThrow("breakage twice");
 	});
 });
 

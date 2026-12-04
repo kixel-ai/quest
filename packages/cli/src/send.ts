@@ -48,7 +48,7 @@ import {
 	sessionAnswers,
 } from "./decisions";
 import { CLOCK_SKEW, type GitHubDependencies, GitHub } from "@kixel-ai/quest-core/github/client";
-import { baseRepository, destination } from "./claims";
+import { destination } from "./claims";
 import { KixelQuest, Refused } from "./forge";
 import { discoveryEnv } from "./git";
 import { readRemote, remoteRepository } from "./github";
@@ -59,6 +59,7 @@ import {
 	type Pins,
 	type Pull,
 	type Reached,
+	type Fork,
 	type Reviewed,
 	type Session,
 	currentNamer,
@@ -604,11 +605,18 @@ async function sendOnce(deps: SendDependencies, dir: string): Promise<Sent[]> {
 	return due || out.failures.length || out.notes.length ? finish(deps, dir, out) : out.sent;
 }
 
+/** A fork as a queued review names it. */
+function forkRepository(fork: Fork): { repository: Repository; id: number } {
+	const [owner, repo] = fork.repository.split("/") as [string, string];
+	return { repository: { owner, repo }, id: fork.id };
+}
+
 interface Prepared {
 	url: string;
 	token: string;
 	client: GitHub;
-	groups: Map<string, { repository: Repository; group: QueuedStop[] }>;
+	/** Each group's repository, with the GitHub ID its name resolved to when its sessions' PR was found or now. */
+	groups: Map<string, { repository: Repository; id: number; group: QueuedStop[] }>;
 	since: number;
 	failed(id: string, origin: string, error: unknown, skipNextPass?: boolean): void;
 	refuseAll(status: number, repository: string, records: number): void;
@@ -690,17 +698,19 @@ async function prepare(deps: SendDependencies, url: string, queued: QueuedStop[]
 		const { origin, prefix, reviewed } = group[0]!.pending;
 		try {
 			const [owner, repo] = origin.split("/") as [string, string];
-			// A review recorded on a fork's own PR is sent on that fork, where its PR opened.
-			const fork = reviewed?.base?.split("/") as [string, string] | undefined;
-			const { repository, fixed } = fork
-				? { repository: { owner: fork[0], repo: fork[1] }, fixed: true }
-				: await destination(client, { owner, repo }, prefix);
+			// A review recorded on a fork's own PR is sent on that fork, where its PR opened, by the ID it had then.
+			const fork = reviewed?.base;
+			const {
+				repository,
+				id: repositoryId,
+				fixed,
+			} = fork ? { ...forkRepository(fork), fixed: true } : await destination(client, { owner, repo }, prefix);
 			if (await kixel.serves(repository)) {
 				if (fixed) writeServed(deps.env, id, key(repository));
 				// Named as soon as its repository is known served, before anything can fail to build or send its
 				// record, so a host whose records stop reaching the store still names what it saw end.
 				noteGroup(deps.env, url, group, key(repository));
-				resolved.set(id, { repository, group });
+				resolved.set(id, { repository, id: repositoryId, group });
 				continue;
 			}
 			// Dropped, not kept: an unserved repository's stops would otherwise pile up in `pending/` and cost a GitHub
@@ -755,7 +765,7 @@ async function sendTo(deps: SendDependencies, dir: string, ready: Prepared, out:
 	const current = currentNamer(client);
 	const waits = deps.waits(since);
 	const calls = deps.calls(since);
-	for (const [id, { repository, group }] of groups) {
+	for (const [id, { repository, id: repositoryId, group }] of groups) {
 		if (url.endsWith("/ingest") && existsSync(refusal(deps.env, url, token))) break;
 		const { origin } = group[0]!.pending;
 		const roots = new Set(group.map((q) => q.pending.root));
@@ -875,6 +885,7 @@ async function sendTo(deps: SendDependencies, dir: string, ready: Prepared, out:
 			// The legacy Worker rejects fields outside its record format.
 			const legacy = ({ turns: _turns, ...record }: SessionRecord) => record;
 			const upload: RecordUpload = {
+				repositoryId,
 				records: [...records.values()].map((record) => (ingest ? record : legacy(record))),
 				breakages: [],
 			};
@@ -1108,7 +1119,7 @@ export async function reportIncident(
 		encoding: "utf8",
 		env: discoveryEnv(),
 	}).stdout.trim();
-	const repository = await baseRepository(client, origin, prefix);
+	const { repository, id: repositoryId } = await destination(client, origin, prefix);
 	let culprit: BreakageRecord["culprit"] = null;
 	if (incident.pull !== null) {
 		const found = await readPull(client, repository, incident.pull);
@@ -1124,7 +1135,7 @@ export async function reportIncident(
 		at: new Date(incident.at).toISOString(),
 	};
 	const endpoint = `${url}/records`;
-	const response = await post(deps.fetch, endpoint, token, { records: [], breakages: [breakage] });
+	const response = await post(deps.fetch, endpoint, token, { repositoryId, records: [], breakages: [breakage] });
 	if (!response.ok)
 		throw new Error(`${endpoint} answered ${response.status}: ${(await response.text()).slice(0, 500)}`);
 	return breakage;
@@ -1210,7 +1221,11 @@ export async function postIngest(
 	return { response: stored, oversized, ...(refused && { refused }) };
 }
 
-/** POST `upload` to `endpoint` with `token`, after checking it is one the store's own `parseUpload` takes. */
+/**
+ * POST `upload` to `endpoint` with `token`, after checking it is one the store's own `parseUpload` takes. The legacy
+ * Worker, whose endpoint is no ingest server's, predates repository IDs and refuses fields outside its format, so it
+ * is sent the upload without one.
+ */
 async function post(
 	fetch: typeof globalThis.fetch,
 	endpoint: string,
@@ -1222,10 +1237,11 @@ async function post(
 	} catch (error) {
 		throw new Error(`this quest built an upload its own parseUpload refuses: ${(error as Error).message}`);
 	}
+	const { repositoryId: _repositoryId, ...worker } = upload;
 	return fetch(endpoint, {
 		method: "POST",
 		headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-		body: JSON.stringify(upload),
+		body: JSON.stringify(endpoint.endsWith(INGEST.records.path) ? upload : worker),
 		// The token is Kixel Quest's alone, and a redirect that turns the POST into a GET could answer a 200
 		// that settles records the endpoint never received.
 		redirect: "error",

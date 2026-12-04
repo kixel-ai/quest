@@ -78,12 +78,13 @@ export async function repositoryEvent(db: Connection, payload: ObjectValue) {
 /** The App's own view of its installations and their repositories. */
 export interface Listing {
 	installations(): Promise<ObjectValue[]>;
-	repositories(installation: number): Promise<ObjectValue[]>;
+	/** An installation's repositories, page by page, each with when its response returned (epoch ms). */
+	repositories(installation: number): Promise<{ at: number; rows: unknown[] }[]>;
 }
 
 /**
- * Record every repository the App holds under an internal owner, each installation's as of when its listing returned,
- * and withdraw every admission recorded before the seed began that the listing no longer shows, such as one whose
+ * Record every repository the App holds under an internal owner, each as of when the page listing it returned, and
+ * withdraw every admission recorded before the seed began that the listing no longer shows, such as one whose
  * removal GitHub never redelivered. An admission a later seed recorded while this one listed stays.
  */
 export async function seed(db: Connection, listing: Listing, owners: string[], now: () => number) {
@@ -95,12 +96,14 @@ export async function seed(db: Connection, listing: Listing, owners: string[], n
 		// A suspended installation can read nothing, and one under another owner is never admitted.
 		if (!owners.includes(account) || installation.suspended_at != null) continue;
 		const installationId = id(installation.id);
-		const repositories = array(await listing.repositories(installationId)).map(identity);
-		// A name the listing shows held by then at the latest, so a handover during the sweep never dates earlier.
-		const at = new Date(now()).toISOString();
-		for (const repository of repositories) {
-			names.push(observation(repository, at, "seed"));
-			members.push({ repository_id: repository.id, installation: installationId, admitted: true, at });
+		// A page shows each name held by when it returned, so a handover while it was read never dates earlier, and one
+		// while a later page was read never dates this page's sighting after it.
+		for (const page of await listing.repositories(installationId)) {
+			const at = new Date(page.at).toISOString();
+			for (const repository of array(page.rows).map(identity)) {
+				names.push(observation(repository, at, "seed"));
+				members.push({ repository_id: repository.id, installation: installationId, admitted: true, at });
+			}
 		}
 	}
 	const held = new Set(members.map((m) => `${m.repository_id}/${m.installation}`));

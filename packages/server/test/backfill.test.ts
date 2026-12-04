@@ -4,7 +4,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 
 import * as archive from "../src/archive";
 import {
-	admitImported,
+	admitSnapshot,
 	BACKFILL_HOST,
 	type Entry,
 	type Source,
@@ -14,6 +14,7 @@ import {
 	clickhouseSink,
 	dirSource,
 	modelsSize,
+	snapshotRepositories,
 	totals,
 } from "../src/backfill";
 import { type Connection, exec, rows } from "../src/clickhouse";
@@ -487,8 +488,10 @@ test("the backfill imports every log once, and a second run changes nothing", as
 		"repository metrics the Worker could not read": 1,
 		"retired negative-ID repository log": 1,
 	});
-	await expect(totals(db)).rejects.toThrow("--admit-imported");
-	await admitImported(db);
+	await expect(totals(db)).rejects.toThrow("--admit <snapshot>");
+	// The Worker indexed only kixel-ai/quest at the snapshot; another repository the log names stays out.
+	await admitSnapshot(db, snapshotRepositories(`${QUEST}\n`));
+	await expect(admitSnapshot(db, [QUEST])).rejects.toThrow("already holds admissions");
 	const first = await totals(db);
 	expect(first).toEqual({
 		sessions: 2,
@@ -653,6 +656,52 @@ test("a PR body's size is its `## Models` entry", () => {
 	expect(modelsSize("## Models\n\n- Size: L\n- Implementer: x")).toBe("L");
 	expect(modelsSize("## Models\n\n- Size: huge\n")).toBeNull();
 	expect(modelsSize("## Summary\n\nSize: L\n\n## Models\n\n- Implementer: x\n")).toBeNull();
+});
+
+test("imported sessions and reviews keep the repository ID and post time of their entry, not its replay order", async () => {
+	await select("TRUNCATE ALL TABLES FROM quest");
+	const objects = new Map<string, Entry>();
+	let stamp = 0;
+	const append = (at: number, kind: string, body: unknown, repositories: Record<string, number>) =>
+		objects.set(`log/posts/${String(1795900000000 + ++stamp).padStart(16, "0")}.json`, {
+			kind,
+			at,
+			context: { sender: 1, repositories },
+			body: JSON.stringify(body),
+		});
+	append(T0 + 10_000, "reviews", { runs: [review(7)], outcomes: [] }, { "kixel-ai/quest": QUEST });
+	// The Worker's clock went back, so replay versions this one after the first, while it was posted earlier.
+	append(T0 + 5_000, "reviews", { runs: [review(8)], outcomes: [] }, {});
+	append(T0 + 4_000, "records", { records: [record("s7")], breakages: [] }, { "kixel-ai/quest": QUEST });
+	const sink = clickhouseSink(db);
+	await imported(memory(objects), sink);
+	await sink.flush();
+	const at = (ms: number) => iso(ms).replace("T", " ").replace("Z", "");
+	expect(
+		await rows(
+			db,
+			"SELECT number, repository_id, toString(named_at) AS named_at FROM review_runs FINAL ORDER BY number",
+			{
+				output_format_json_quote_64bit_integers: "0",
+			},
+		),
+	).toEqual([
+		{ number: 7, repository_id: QUEST, named_at: at(T0 + 10_000) },
+		{ number: 8, repository_id: 0, named_at: at(T0 + 5_000) },
+	]);
+	expect(
+		await rows(db, "SELECT DISTINCT number, repository_id FROM review_rounds FINAL ORDER BY number", {
+			output_format_json_quote_64bit_integers: "0",
+		}),
+	).toEqual([
+		{ number: 7, repository_id: QUEST },
+		{ number: 8, repository_id: 0 },
+	]);
+	expect(
+		await rows(db, "SELECT session, repository_id, toString(named_at) AS named_at FROM sessions FINAL", {
+			output_format_json_quote_64bit_integers: "0",
+		}),
+	).toEqual([{ session: "s7", repository_id: QUEST, named_at: at(T0 + 4_000) }]);
 });
 
 test("replay follows the Worker's log order, merges, links, and takes back lost runs on a later import", async () => {

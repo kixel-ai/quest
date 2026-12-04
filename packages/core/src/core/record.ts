@@ -228,11 +228,19 @@ export interface SessionRecord {
 	routing: Routing | null;
 }
 
-/** The body of a record upload: sessions' records, and the breakages the uploading host knows of. */
+/**
+ * The body of a record upload: sessions' records, and the breakages the uploading host knows of, all in the one
+ * repository whose GitHub ID it carries, as the sender resolved its name, so a name another repository takes before
+ * the upload arrives never moves them.
+ */
 export interface RecordUpload {
+	repositoryId: number;
 	records: SessionRecord[];
 	breakages: BreakageRecord[];
 }
+
+/** An upload as the legacy Worker takes it, which predates repository IDs. */
+export type WorkerUpload = Omit<RecordUpload, "repositoryId">;
 
 const {
 	fail,
@@ -537,10 +545,21 @@ function parseSplit(value: unknown): TimeSplit {
 export const NOTE_LIMIT = 300;
 
 /**
- * An upload's body, failing whole on any malformed record, one naming no session, or a session or breakage sent
- * twice.
+ * An upload's body, failing whole on any malformed record, one naming no session, a session or breakage sent twice, or
+ * records and breakages naming more than one repository.
  */
 export function parseUpload(value: unknown): RecordUpload {
+	if (!isObject(value)) return fail("the upload is not an object");
+	exact(value, ["repositoryId", "records", "breakages"], "the upload");
+	const repositoryId = pull(value.repositoryId, "the upload's repository ID");
+	const upload = parseWorkerUpload({ records: value.records, breakages: value.breakages });
+	const named = new Set([...upload.records, ...upload.breakages].map((each) => each.repository));
+	if (named.size > 1) fail("the upload names more than one repository");
+	return { repositoryId, ...upload };
+}
+
+/** {@link parseUpload} for the legacy Worker's body, which names no repository ID. */
+export function parseWorkerUpload(value: unknown): WorkerUpload {
 	if (!isObject(value)) return fail("the upload is not an object");
 	exact(value, ["records", "breakages"], "the upload");
 	if (!Array.isArray(value.records)) return fail("the upload has no record list");

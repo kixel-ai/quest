@@ -52,18 +52,25 @@ export async function github(id: number, pem: string) {
 		if (!response.ok) throw new Error(`GitHub GET ${path}: HTTP ${response.status}`);
 		return object(await response.json());
 	}
-	/** Every page of a list, read from `key` of an object page when GitHub wraps it in one. */
-	async function list(path: string, credential: string, key?: string) {
-		const rows = [];
+	/**
+	 * Every page of a list, each with when its response returned (epoch ms), read from `key` of an object page when
+	 * GitHub wraps it in one.
+	 */
+	async function pages(path: string, credential: string, key?: string) {
+		const read = [];
 		let next: string | undefined = path;
 		while (next) {
 			const response = await request(next, "GET", credential);
 			if (!response.ok) throw new Error(`GitHub GET ${path}: HTTP ${response.status}`);
 			const page: unknown = await response.json();
-			rows.push(...array(key === undefined ? page : object(page)[key]));
+			read.push({ at: Date.now(), rows: array(key === undefined ? page : object(page)[key]) });
 			next = link(response, "next");
 		}
-		return rows;
+		return read;
+	}
+	/** Every row of a list. */
+	async function list(path: string, credential: string) {
+		return (await pages(path, credential)).flatMap((page) => page.rows);
 	}
 	async function tip(repository: string, branch: string, installation: number) {
 		const response = await request(
@@ -78,7 +85,7 @@ export async function github(id: number, pem: string) {
 	const listing = {
 		installations: async () => list("/app/installations?per_page=100", await appJwt(id, key, Date.now())),
 		repositories: async (installation: number) =>
-			list("/installation/repositories?per_page=100", await token(installation), "repositories"),
+			pages("/installation/repositories?per_page=100", await token(installation), "repositories"),
 	};
 	return { app, token, get, list, tip, listing };
 }

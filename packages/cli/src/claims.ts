@@ -54,6 +54,9 @@ export interface Upstream {
 		| (Hosting & {
 				client: GitHub;
 				fetched: Repository;
+				/** The GitHub IDs of the upstream and head repositories. */
+				repositoryId: number;
+				headId: number;
 				push: boolean | null;
 				headPush: boolean | null;
 		  })
@@ -97,7 +100,9 @@ export async function upstream(root: string, remote: Remote, deps: ClaimDependen
 		client,
 		fetched: self.repository,
 		repository: up.repository,
+		repositoryId: up.id,
 		head,
+		headId: headInfo.id,
 		push: up.push,
 		headPush: headInfo.push,
 		defaultBranch: up.defaultBranch,
@@ -140,24 +145,29 @@ export async function baseRepository(client: GitHub, repository: Repository, pre
 }
 
 /**
- * {@link baseRepository}, and whether it is `fixed`: only a repository that is no fork opens its PRs on itself
- * whatever its parents adopt, where a fork's moves to its upstream once that keeps the quest tree.
+ * {@link baseRepository} with its GitHub ID, and whether it is `fixed`: only a repository that is no fork opens its PRs
+ * on itself whatever its parents adopt, where a fork's moves to its upstream once that keeps the quest tree.
  */
 export async function destination(
 	client: GitHub,
 	repository: Repository,
 	prefix: string,
-): Promise<{ repository: Repository; fixed: boolean }> {
+): Promise<{ repository: Repository; id: number; fixed: boolean }> {
 	const self = await repositoryInfo(client, repository);
-	return { repository: (await base(client, self, prefix)).repository, fixed: self.parent === null };
+	const up = await base(client, self, prefix);
+	return { repository: up.repository, id: up.id, fixed: self.parent === null };
 }
 
-/** A repository as GitHub names it, its default branch and clone URLs, its parent when it is a fork, and push permission. */
+/**
+ * A repository as GitHub names it, its ID, default branch and clone URLs, its parent when it is a fork, and push
+ * permission.
+ */
 async function repositoryInfo(
 	client: GitHub,
 	named: Repository,
 ): Promise<{
 	repository: Repository;
+	id: number;
 	defaultBranch: string;
 	https: string;
 	ssh: string;
@@ -168,8 +178,11 @@ async function repositoryInfo(
 	const parent = info.fork === true && info.parent !== undefined && info.parent !== null ? object(info.parent) : null;
 	const permissions =
 		info.permissions != null && typeof info.permissions === "object" ? object(info.permissions) : null;
+	if (typeof info.id !== "number" || !Number.isSafeInteger(info.id) || info.id < 1)
+		throw new Error(`GitHub names no ID for ${repositoryPath(named)}`);
 	return {
 		repository: { owner: string(object(info.owner).login), repo: string(info.name) },
+		id: info.id,
 		defaultBranch: string(info.default_branch),
 		https: string(info.clone_url),
 		ssh: string(info.ssh_url),

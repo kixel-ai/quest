@@ -3172,9 +3172,13 @@ user manager's `background.slice`), `worktree` (`quest-worktree-*` scopes),
 Each pass runs token-max on this host from the earliest queued session's first
 instant, reads the PRs updated since then, or since its last upload for that
 repository read them, if earlier, so a PR opened since on a sent session's
-branch is seen, and posts `{"records": [...], "breakages": []}` with
-`Authorization: Bearer <token>`, one upload per repository, each
-queued session with its sub-agents.
+branch is seen, and posts `{"repositoryId": <id>, "records": [...], "breakages": []}`
+with `Authorization: Bearer <token>`, one upload per repository, each
+queued session with its sub-agents. `repositoryId` is the repository's GitHub ID
+as the sender resolved its name, or for a review on a fork's own PR as `quest
+review` found it, so a name another repository takes before the upload arrives
+never moves its sessions; the legacy Kixel Quest Worker, which predates it, is
+posted the upload without it.
 Breakages are left to Kixel Quest, which reads each merged PR's `## Caused by`
 from the body it indexes, so a Kixel Quest that predates that index records none.
 Each upload is checked with `parseUpload` before it is posted. A 2xx clears the

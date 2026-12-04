@@ -24,6 +24,7 @@ import {
 	parseDecisions,
 	parseHeartbeat,
 	parseUpload,
+	parseWorkerUpload,
 } from "../packages/core/src/core";
 import { hook, runHook } from "../packages/cli/src/hooks";
 import { logCall, readCalls } from "../packages/cli/src/calls";
@@ -171,6 +172,7 @@ function sender(
 		const named = /^\/repos\/(?:acme|old)\/(proj|other)$/.exec(url.pathname)?.[1];
 		if (named)
 			return json({
+				id: named === "proj" ? 1001 : 1002,
 				owner: { login: "acme" },
 				name: named,
 				default_branch: "main",
@@ -270,7 +272,7 @@ function sender(
 			});
 			during();
 			const answered = typeof status === "number" ? status : status();
-			const body = parseUpload(JSON.parse(String(init?.body)));
+			const body = parseWorkerUpload(JSON.parse(String(init?.body)));
 			return answered === 200
 				? json({ records: body.records.length, breakages: body.breakages.length, refused: refusedRecords })
 				: new Response("", { status: answered });
@@ -317,16 +319,18 @@ test.each([
 	const first = sender(env, 200, [parent, child]);
 	const before = pending(env);
 	await sendPass(first.deps);
-	expect(parseUpload(first.uploads[0]!.body).records.find((row) => row.session === "child")?.models[0]?.input).toBe(
-		1,
-	);
+	expect(
+		parseWorkerUpload(first.uploads[0]!.body).records.find((row) => row.session === "child")?.models[0]?.input,
+	).toBe(1);
 	expect(pending(env)).toEqual(before);
 
 	writeFileSync(file, `${prefix}{"type":"assistant"}\n`);
 	const full = { ...child, complete: true, skippedLines: 0, models: [{ ...child.models[0]!, input: 8 }] };
 	const next = sender(env, 200, [parent, full]);
 	await sendPass(next.deps);
-	expect(parseUpload(next.uploads[0]!.body).records.find((row) => row.session === "child")?.models[0]?.input).toBe(8);
+	expect(
+		parseWorkerUpload(next.uploads[0]!.body).records.find((row) => row.session === "child")?.models[0]?.input,
+	).toBe(8);
 	expect(pending(env)).toEqual([]);
 });
 
@@ -362,7 +366,7 @@ test("the sender settles a fully read session and a transcript-free advisor with
 	};
 	await sendPass(deps);
 	expect(
-		parseUpload(uploads[0]!.body).records.map(({ session, complete, models }) => ({
+		parseWorkerUpload(uploads[0]!.body).records.map(({ session, complete, models }) => ({
 			session,
 			complete,
 			input: models[0]?.input,
@@ -398,7 +402,7 @@ test("a permanently skipped line gets one retry without holding back other stops
 	expect(pending(env)).toEqual([broken!]);
 	const next = sender(env, 200, sessions);
 	await sendPass(next.deps);
-	expect(parseUpload(next.uploads[0]!.body).records.map((row) => row.session)).toEqual(["s1", "child"]);
+	expect(parseWorkerUpload(next.uploads[0]!.body).records.map((row) => row.session)).toEqual(["s1", "child"]);
 	expect(pending(env)).toEqual([]);
 	expect(readFileSync(join(env.XDG_STATE_HOME!, "quest", "records", "failure"), "utf8")).toContain(
 		"claude session child was sent with unreadable transcript data after a retry",
@@ -421,7 +425,7 @@ test("the sender posts each queued session with its sub-agents, from its transcr
 	expect(windows).toEqual([new Date("2026-11-06T10:00:00Z")]);
 	expect(uploads).toHaveLength(1);
 	expect(uploads[0]!.token).toBe("Bearer secret");
-	const { records } = parseUpload(uploads[0]!.body);
+	const { records } = parseWorkerUpload(uploads[0]!.body);
 	expect(records.map((r) => [r.session, r.pulls, r.role, r.quest])).toEqual([
 		["s1", [7], "implementing", "quest/m0/a.md"],
 		["sub", [7], "implementing", "quest/m0/a.md"],
@@ -661,7 +665,7 @@ test("a session `quest review` queued is sent on the PR it recorded on, as the r
 	const { deps, uploads } = sender(env, 200, sessions, () => {}, [fork, stranger]);
 	await sendPass(deps);
 	// No PR body names the classifier, as for one whose reply was unusable.
-	expect(parseUpload(uploads[0]!.body).records.map((r) => [r.session, r.pulls, r.role, r.branch])).toEqual([
+	expect(parseWorkerUpload(uploads[0]!.body).records.map((r) => [r.session, r.pulls, r.role, r.branch])).toEqual([
 		["rev", [7], "reviewing", "quest/m0/a"],
 		["cls", [8], "classifying", "fix/y"],
 		["sub", [8], "classifying", "fix/y"],
@@ -693,7 +697,7 @@ test("a session that recorded a transferred repository's former name is sent on 
 	queue(stopped(root), env);
 	const { deps, uploads } = sender(env, 200, [session("s1", "quest/m0/a", { repositories: ["old/proj"] })]);
 	await sendPass(deps);
-	const { records } = parseUpload(uploads[0]!.body);
+	const { records } = parseWorkerUpload(uploads[0]!.body);
 	expect(records.map((r) => [r.session, r.pulls])).toEqual([["s1", [7]]]);
 });
 
@@ -738,6 +742,7 @@ function forkOfAcme(deps: SendDependencies): void {
 			if (url.pathname === "/repos/me/proj")
 				return new Response(
 					JSON.stringify({
+						id: 2001,
 						owner: { login: "me" },
 						name: "proj",
 						default_branch: "main",
@@ -780,52 +785,79 @@ test("a fork's stops are named once its next attempt finds where they go, not wh
 	).toEqual(["acme/proj s1", "acme/proj s2"]);
 });
 
-test("a review recorded on a fork's own PR is sent on that fork, where its PR opened", async () => {
-	const env = home();
-	const root = checkout();
-	queue(
-		{
-			harness: "claude",
-			session: "rev",
-			cwd: root,
-			start: Date.parse("2026-11-06T10:00:00Z"),
-			pull: "https://github.com/ann/proj/pull/3",
-			branch: "fix/y",
-			role: "reviewing",
-			base: "ann/proj",
-		},
-		env,
-	);
-	const pass = sender(env, 200, [session("rev", "kix-review/1")], undefined, [], ["ann/proj"]);
-	const github = pass.deps.github;
-	pass.deps.github = () => ({
-		...github(),
-		fetch: (async (input: string | URL | Request, init?: RequestInit) => {
-			if (new URL(String(input)).pathname === "/repos/ann/proj/pulls")
-				return new Response(
-					JSON.stringify([
-						{
-							number: 3,
-							html_url: "https://github.com/ann/proj/pull/3",
-							title: "Y",
-							head: { ref: "fix/y", repo: { full_name: "ann/proj" } },
-							state: "open",
-							draft: false,
-							merged_at: null,
-							created_at: "2026-11-06T10:10:00Z",
-							updated_at: "2026-11-06T11:00:00Z",
-							closed_at: null,
-							body: "",
-						},
-					]),
-				);
-			return (github().fetch as typeof fetch)(input, init);
-		}) as typeof fetch,
-	});
-	const [sent] = await sendPass(pass.deps);
-	expect(sent).toMatchObject({ repository: "ann/proj", records: 1 });
-	expect(parseUpload(pass.uploads[0]!.body).records.map((r) => [r.session, r.pulls])).toEqual([["rev", [3]]]);
-});
+test.each([false, true])(
+	"a review recorded on a fork's own PR is sent on that fork, where its PR opened (ingest %p)",
+	async (ingest) => {
+		const env = home();
+		if (ingest) {
+			env.QUEST_INGEST_URL = URL_;
+			env.QUEST_INGEST_TOKEN = "static";
+		}
+		const root = checkout();
+		queue(
+			{
+				harness: "claude",
+				session: "rev",
+				cwd: root,
+				start: Date.parse("2026-11-06T10:00:00Z"),
+				pull: "https://github.com/ann/proj/pull/3",
+				branch: "fix/y",
+				role: "reviewing",
+				base: { repository: "ann/proj", id: 9 },
+			},
+			env,
+		);
+		const pass = sender(env, 200, [session("rev", "kix-review/1")], undefined, [], ["ann/proj"]);
+		const github = pass.deps.github;
+		pass.deps.github = () => ({
+			...github(),
+			fetch: (async (input: string | URL | Request, init?: RequestInit) => {
+				if (new URL(String(input)).pathname === "/repos/ann/proj/pulls")
+					return new Response(
+						JSON.stringify([
+							{
+								number: 3,
+								html_url: "https://github.com/ann/proj/pull/3",
+								title: "Y",
+								head: { ref: "fix/y", repo: { full_name: "ann/proj" } },
+								state: "open",
+								draft: false,
+								merged_at: null,
+								created_at: "2026-11-06T10:10:00Z",
+								updated_at: "2026-11-06T11:00:00Z",
+								closed_at: null,
+								body: "",
+							},
+						]),
+					);
+				return (github().fetch as typeof fetch)(input, init);
+			}) as typeof fetch,
+		});
+		const bodies: unknown[] = [];
+		if (ingest) {
+			const worker = pass.deps.fetch;
+			pass.deps.fetch = (async (input, init) => {
+				if (String(input) === URL_ + "/forge") return worker(input, init);
+				if (String(input) === URL_ + "/ingest/records") bodies.push(JSON.parse(String(init?.body)));
+				return Response.json({ rows: {} });
+			}) as typeof fetch;
+		}
+		const [sent] = await sendPass(pass.deps);
+		expect(sent).toMatchObject({ repository: "ann/proj", records: 1 });
+		if (ingest) {
+			// Sent by the ID the fork had when its PR was found, whoever holds its name by now.
+			const upload = parseUpload(bodies[0]);
+			expect(upload.repositoryId).toBe(9);
+			expect(upload.records.map((r) => [r.repository, r.session, r.pulls])).toEqual([["ann/proj", "rev", [3]]]);
+		} else {
+			expect(parseWorkerUpload(pass.uploads[0]!.body).records.map((r) => [r.session, r.pulls])).toEqual([
+				["rev", [3]],
+			]);
+			// The legacy Worker predates repository IDs, so it is sent none.
+			expect(pass.uploads[0]!.body).not.toHaveProperty("repositoryId");
+		}
+	},
+);
 
 test("a token Kixel Quest refuses at GET /forge drops the queue and stops sending until it changes", async () => {
 	const env = home();
@@ -996,7 +1028,7 @@ test("a session token-max no longer lists is dropped and said, without holding b
 	expect(await sendPass(deps)).toEqual([
 		{ endpoint: ENDPOINT, repository: "acme/proj", records: 1, decisions: 0, refused: false },
 	]);
-	expect(parseUpload(uploads[0]!.body).records.map((r) => r.session)).toEqual(["s1"]);
+	expect(parseWorkerUpload(uploads[0]!.body).records.map((r) => r.session)).toEqual(["s1"]);
 	expect(pending(env)).toEqual([]);
 	expect(queue(stopped(root), env).notices).toEqual([
 		expect.stringContaining("lists no claude session gone on this host, so its record was dropped"),
@@ -1034,7 +1066,7 @@ test("a sub-agent is sent only where its own checkout routes it", async () => {
 	];
 	const { deps, uploads } = sender(env, 200, sessions);
 	await sendPass(deps);
-	expect(parseUpload(uploads[0]!.body).records.map((r) => r.session)).toEqual([
+	expect(parseWorkerUpload(uploads[0]!.body).records.map((r) => r.session)).toEqual([
 		"s1",
 		"here",
 		"twin",
@@ -1275,7 +1307,7 @@ test("an upload names no breakage a merged fix's body holds, leaving them to Kix
 	expect(await sendPass(deps)).toEqual([
 		{ endpoint: ENDPOINT, repository: "acme/proj", records: 1, decisions: 0, refused: false },
 	]);
-	expect(parseUpload(uploads[0]!.body).breakages).toEqual([]);
+	expect(parseWorkerUpload(uploads[0]!.body).breakages).toEqual([]);
 });
 
 test("an incident is posted at once, open until reported again with its culprit, and fails loud", async () => {
@@ -1295,7 +1327,7 @@ test("an incident is posted at once, open until reported again with its culprit,
 		);
 	expect((await report(null)).culprit).toBeNull();
 	expect((await report(3)).culprit).toMatchObject({ number: 3, size: "M" });
-	expect(uploads.map((u) => parseUpload(u.body))).toEqual([
+	expect(uploads.map((u) => parseWorkerUpload(u.body))).toEqual([
 		{
 			records: [],
 			breakages: [
@@ -1393,7 +1425,7 @@ test("a session sent before its branch's PR opened is resent with the PR on its 
 	const first = session("s1", "fix/x", { files: [transcript()] });
 	const before = sender(env, 200, [first]);
 	await sendPass(before.deps);
-	expect(parseUpload(before.uploads[0]!.body).records.map((r) => [r.session, r.pulls])).toEqual([["s1", []]]);
+	expect(parseWorkerUpload(before.uploads[0]!.body).records.map((r) => [r.session, r.pulls])).toEqual([["s1", []]]);
 	expect(remembered(env)).toEqual(["s1"]);
 	// The PR opens; nothing reads it until the repository's next session is sent, which queues s1 again.
 	const s2 = later(env, root, "s2");
@@ -1401,13 +1433,13 @@ test("a session sent before its branch's PR opened is resent with the PR on its 
 	const next = sender(env, 200, [first, s2], () => {}, [pr]);
 	next.clock.now = Date.parse("2026-11-06T14:00:00Z");
 	await sendPass(next.deps);
-	expect(parseUpload(next.uploads[0]!.body).records.map((r) => r.session)).toEqual(["s2"]);
+	expect(parseWorkerUpload(next.uploads[0]!.body).records.map((r) => r.session)).toEqual(["s2"]);
 	expect(pending(env)).toHaveLength(1);
 	// Its resend widens token-max's window back to its start, once, and names the PR; nothing waits after it.
 	const resend = sender(env, 200, [first, s2], () => {}, [pr]);
 	await sendPass(resend.deps);
 	expect(resend.windows).toEqual([new Date("2026-11-06T10:00:00Z")]);
-	expect(parseUpload(resend.uploads[0]!.body).records.map((r) => [r.session, r.pulls, r.role])).toEqual([
+	expect(parseWorkerUpload(resend.uploads[0]!.body).records.map((r) => [r.session, r.pulls, r.role])).toEqual([
 		["s1", [9], "implementing"],
 	]);
 	expect(pending(env)).toEqual([]);
@@ -1472,7 +1504,7 @@ test("a session whose checkout is deleted names the repository and PR it started
 	const pulls = [opened(9, "fix/x", "2026-11-06T10:20:00Z"), opened(10, "fix/y", "2026-11-06T10:20:00Z")];
 	const { deps, uploads } = sender(env, 200, sessions, () => {}, pulls);
 	await sendPass(deps);
-	expect(parseUpload(uploads[0]!.body).records.map((r) => [r.session, r.pulls, r.branch])).toEqual([
+	expect(parseWorkerUpload(uploads[0]!.body).records.map((r) => [r.session, r.pulls, r.branch])).toEqual([
 		["s1", [9], "fix/x"],
 		["s2", [10], "fix/y"],
 		["s3", [], "fix/x"],
@@ -1503,7 +1535,7 @@ test("a session sent before a PR opened on the branch it started on is resent wi
 	await sendPass(next.deps);
 	const resend = sender(env, 200, [first, s2], () => {}, [pr]);
 	await sendPass(resend.deps);
-	expect(parseUpload(resend.uploads[0]!.body).records.map((r) => [r.session, r.pulls])).toEqual([["s1", [9]]]);
+	expect(parseWorkerUpload(resend.uploads[0]!.body).records.map((r) => [r.session, r.pulls])).toEqual([["s1", [9]]]);
 });
 
 test("a session remembered under a repository's former name is resent once a PR opens on its branch there", async () => {
@@ -1585,7 +1617,7 @@ test("a pass that fails before its resends are queued reads their PRs again, eve
 	expect(pending(env)).toHaveLength(1);
 	const resend = sender(env, 200, [first, s2], () => {}, [pr]);
 	await sendPass(resend.deps);
-	expect(parseUpload(resend.uploads[0]!.body).records.map((r) => [r.session, r.pulls])).toEqual([["s1", [9]]]);
+	expect(parseWorkerUpload(resend.uploads[0]!.body).records.map((r) => [r.session, r.pulls])).toEqual([["s1", [9]]]);
 });
 
 test("a resend names every PR its earlier upload did, even one its own window misses", async () => {
@@ -1610,7 +1642,7 @@ test("a resend names every PR its earlier upload did, even one its own window mi
 	});
 	const first = sender(env, 200, [s0, s1, sub]);
 	await sendPass(first.deps);
-	expect(parseUpload(first.uploads[0]!.body).records.map((r) => [r.session, r.pulls])).toEqual([
+	expect(parseWorkerUpload(first.uploads[0]!.body).records.map((r) => [r.session, r.pulls])).toEqual([
 		["s0", []],
 		["s1", [7]],
 		["sub", [7]],
@@ -1624,7 +1656,7 @@ test("a resend names every PR its earlier upload did, even one its own window mi
 	const resend = sender(env, 200, [s0, s1, sub, s2], () => {}, [pr]);
 	await sendPass(resend.deps);
 	expect(resend.windows).toEqual([new Date(late.start)]);
-	expect(parseUpload(resend.uploads[0]!.body).records.map((r) => [r.session, r.pulls])).toEqual([
+	expect(parseWorkerUpload(resend.uploads[0]!.body).records.map((r) => [r.session, r.pulls])).toEqual([
 		["s1", [7]],
 		["sub", [11]],
 	]);
@@ -1646,7 +1678,7 @@ test("a moved session and a sub-agent's fresh branch wait for their own PRs; a P
 	const sub = session("sub", "fix/sub", { parent: "s1" });
 	const first = sender(env, 200, [s1, sub]);
 	await sendPass(first.deps);
-	expect(parseUpload(first.uploads[0]!.body).records.map((r) => [r.session, r.pulls])).toEqual([
+	expect(parseWorkerUpload(first.uploads[0]!.body).records.map((r) => [r.session, r.pulls])).toEqual([
 		["s1", [7]],
 		["sub", [7]],
 	]);
@@ -1657,7 +1689,7 @@ test("a moved session and a sub-agent's fresh branch wait for their own PRs; a P
 		await sendPass(each.deps);
 		const resend = sender(env, 200, [s1, sub, s], () => {}, pulls);
 		await sendPass(resend.deps);
-		return resend.uploads.map((u) => parseUpload(u.body).records.map((r) => [r.session, r.pulls]));
+		return resend.uploads.map((u) => parseWorkerUpload(u.body).records.map((r) => [r.session, r.pulls]));
 	};
 	// Newest update first, as GitHub lists them.
 	const pulls = [
@@ -1764,7 +1796,10 @@ test.each([
 		[URL_, "Bearer one"],
 		[OTHER, "Bearer two"],
 	]);
-	expect(uploads.map((u) => parseUpload(u.body).records.map((r) => r.session)).sort()).toEqual([["s1"], ["s2"]]);
+	expect(uploads.map((u) => parseWorkerUpload(u.body).records.map((r) => r.session)).sort()).toEqual([
+		["s1"],
+		["s2"],
+	]);
 	expect(pending(env)).toEqual([]);
 });
 
@@ -1796,7 +1831,7 @@ test("a resumed session's uploaded cost is independent of another destination's 
 
 	const costs = uploads
 		.filter((upload) => upload.token === "Bearer two")
-		.flatMap((upload) => parseUpload(upload.body).records.map((record) => record.models[0]?.cost));
+		.flatMap((upload) => parseWorkerUpload(upload.body).records.map((record) => record.models[0]?.cost));
 	expect(costs).toEqual([2, 2]);
 });
 
@@ -1865,7 +1900,7 @@ test("a Kixel Quest that refuses its token drops only its own records", async ()
 		[ENDPOINT, false],
 		[`${OTHER}/records`, true],
 	]);
-	expect(uploads.map((u) => parseUpload(u.body).records.map((r) => r.session))).toEqual([["s1"]]);
+	expect(uploads.map((u) => parseWorkerUpload(u.body).records.map((r) => r.session))).toEqual([["s1"]]);
 	expect(pending(env)).toEqual([]);
 });
 
@@ -1921,7 +1956,7 @@ test("an agy advisor's session, which token-max cannot read, is priced from its 
 	advising("early", null, "fix/x");
 	const first = sender(env, 200, []);
 	await sendPass(first.deps);
-	const records = parseUpload(first.uploads[0]!.body).records;
+	const records = parseWorkerUpload(first.uploads[0]!.body).records;
 	// The queue lists its files in no set order, so sessions that start together go by their IDs.
 	expect(records.map((r) => [r.harness, r.session, r.pulls, r.role, r.models[0]!.cacheRead])).toEqual([
 		["agy", "early", [], "advising", 400],
@@ -1939,7 +1974,7 @@ test("an agy advisor's session, which token-max cannot read, is priced from its 
 	await sendPass(sender(env, 200, [s2, s3], () => {}, [pr]).deps);
 	const resend = sender(env, 200, [s2, s3], () => {}, [pr]);
 	await sendPass(resend.deps);
-	expect(parseUpload(resend.uploads[0]!.body).records.map((r) => [r.session, r.pulls, r.role])).toEqual([
+	expect(parseWorkerUpload(resend.uploads[0]!.body).records.map((r) => [r.session, r.pulls, r.role])).toEqual([
 		["early", [9], "advising"],
 	]);
 });
@@ -2307,7 +2342,7 @@ test.each([
 			session("sub", "quest/m0/a", { parent: "s1" }),
 		]);
 		await sendPass(deps);
-		const records = parseUpload(uploads[0]!.body).records;
+		const records = parseWorkerUpload(uploads[0]!.body).records;
 		expect(Object.fromEntries(records.map((r) => [r.session, r.routing]))).toEqual({ s1: null, sub: routing });
 	},
 );
@@ -2407,6 +2442,9 @@ test("ingest posts records and opted-in decisions with the static token while tr
 			expect(new Headers(init?.headers).get("authorization")).toBe("Bearer static");
 			expect(init?.method).toBe("POST");
 			posted.push(new URL(String(input)).pathname);
+			// Records carry the ID of the repository the sender resolved their name to.
+			if (String(input).endsWith("/ingest/records"))
+				expect(parseUpload(JSON.parse(String(init?.body))).repositoryId).toBe(1001);
 			return Response.json({ rows: {} });
 		}) as typeof fetch;
 		const [sent] = await sendPass(deps);

@@ -81,6 +81,7 @@ export function onGitHub(
 	const created: string[] = [];
 	const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status });
 	const info = (login: string, parent: string | null) => ({
+		id: login === "acme" ? 3001 : login === "upstream" ? 3002 : 3003,
 		owner: { login },
 		name: "widget",
 		fork: parent !== null,

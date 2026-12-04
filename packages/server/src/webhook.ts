@@ -50,8 +50,13 @@ async function pullEvent(db: Connection, payload: ObjectValue, event: string, de
 	const signed = identity(payload.repository);
 	const repository = signed.name;
 	const row = pullRow(repository, signed.id, object(payload.pull_request));
-	await insert(db, "repository_names", [observation(signed, string(row.updated_at), event)]);
 	const review = event === "pull_request_review" ? object(payload.review) : null;
+	// The event held the name when it happened: a review's at its submission, which can be later than its PR's last
+	// update, and anything else at that update. v_repository_aliases drops what a later signed rename contradicts.
+	const updated = string(row.updated_at);
+	const submitted = typeof review?.submitted_at === "string" ? review.submitted_at : null;
+	const held = submitted !== null && Date.parse(submitted) > Date.parse(updated) ? submitted : updated;
+	await insert(db, "repository_names", [observation(signed, held, event)]);
 	await insert(db, "pull_events", [
 		{
 			repository,

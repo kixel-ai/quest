@@ -11,9 +11,9 @@ import { type Connection, exec, insert, rows } from "../src/clickhouse";
 import { routes } from "../src/main";
 import { DATABASE, migrate } from "../src/migrate";
 import type { ObjectValue } from "@kixel-ai/quest-core/github/client";
-import { type Listing, seed, tracker } from "../src/repositories";
+import { type Listing, repositoryEvent, seed, tracker } from "../src/repositories";
 import { startClickHouse, type TestServer } from "./clickhouse";
-import { DAY, iso, pull, session, sha } from "./seed";
+import { DAY, iso, pull, session, sha, snapshot } from "./seed";
 
 let server: TestServer;
 let db: Connection;
@@ -29,7 +29,7 @@ const installations = new Map<number, { account: string; repositories: Map<numbe
 const listing: Listing = {
 	installations: async () =>
 		[...installations].map(([id, { account }]) => ({ id, account: { login: account }, suspended_at: null })),
-	repositories: async (id) => [...installations.get(id)!.repositories.values()],
+	repositories: async (id) => [{ at: clock, rows: [...installations.get(id)!.repositories.values()] }],
 };
 
 beforeAll(async () => {
@@ -94,6 +94,9 @@ const ID = {
 	outsideFix: 107,
 	young: 108,
 	mover: 109,
+	signed: 110,
+	paged: 111,
+	pager: 112,
 };
 
 /** Change what the App lists, then deliver the membership event that says so, a second after the last change. */
@@ -146,11 +149,12 @@ const merged = (repository: [number, string], number: number, body: string, open
 	sender: { login: "actor" },
 });
 
-const post = (breakages: object[]) =>
+/** A host's post of `breakages` in the repository with ID `repositoryId`. */
+const post = (repositoryId: number, breakages: object[]) =>
 	fetch(new URL(INGEST.records.path, api.url), {
 		method: "POST",
 		headers: { Authorization: "Bearer host" },
-		body: JSON.stringify({ records: [], breakages }),
+		body: JSON.stringify({ repositoryId, records: [], breakages }),
 	});
 
 const now = Date.now();
@@ -232,7 +236,7 @@ test("one signed fix charges distinct culprits across repositories, and a rename
 	// An ordinary report of the same incident, observed earlier and naming no fix, keeps the signed fix.
 	expect(
 		(
-			await post([
+			await post(ID.a, [
 				{
 					repository: "kq/a",
 					culprit: null,
@@ -451,6 +455,53 @@ test("a PR's row from before its ID was known, or under its old name, reads as o
 			updated_at: iso(now - DAY),
 		}),
 	]);
+	// A quest branch observed under kq/a before its rename, which the queue landed there, while the only row of its
+	// closed PR is under kq/renamed.
+	await insert(db, "claim_branches", [
+		{
+			repository: "kq/a",
+			head_ref: "quest/branchy",
+			head_sha: sha(43),
+			deleted: false,
+			version: 1,
+			delivery: "push-43",
+			observed_at: iso(now - 5 * DAY),
+		},
+	]);
+	await insert(db, "queue_landings", [
+		{ repository: "kq/a", base: "main", number: 43, candidate: sha(43), at: iso(now - 4 * DAY) },
+	]);
+	await insert(db, "pulls", [
+		pull({
+			repository: "kq/renamed",
+			repository_id: ID.a,
+			number: 43,
+			head_repository: "kq/renamed",
+			head_ref: "quest/branchy",
+			head_sha: sha(43),
+			state: "closed",
+			closed_at: iso(now - 4 * DAY),
+			updated_at: iso(now - DAY),
+		}),
+	]);
+	// The tree last pushed before the rename still names kq/a; a PR opened since under kq/renamed claims its quest.
+	const tree = snapshot("kq/a", 44, now - 4 * DAY, [{ path: "quest/claimed-after-rename.md" }]);
+	await insert(db, "quest_trees", [tree.tree]);
+	await insert(db, "quest_snapshots", tree.quests);
+	await insert(db, "pulls", [
+		pull({
+			repository: "kq/renamed",
+			repository_id: ID.a,
+			number: 44,
+			quest: "quest/claimed-after-rename.md",
+			opened_at: iso(now - DAY),
+			updated_at: iso(now - DAY),
+		}),
+	]);
+	expect(await rows(db, "SELECT quest FROM v_claims WHERE quest = 'quest/branchy.md'")).toEqual([]);
+	expect(
+		await rows(db, "SELECT state, claim_url FROM v_quests WHERE path = 'quest/claimed-after-rename.md'"),
+	).toEqual([{ state: "claimed", claim_url: "https://github.com/kq/renamed/pull/44" }]);
 	expect(await rows(db, "SELECT number FROM v_open_prs WHERE number IN (40, 41)")).toEqual([]);
 	expect(await rows(db, "SELECT quest FROM v_claims WHERE quest IN ('quest/legacy.md', 'quest/moved.md')")).toEqual(
 		[],
@@ -613,7 +664,7 @@ test("ordinary incident updates keep the first observation and known culprit in 
 			),
 		);
 	const send = async (list: object[]) => {
-		for (const report of list) expect((await post([report])).status).toBe(200);
+		for (const report of list) expect((await post(ID.b, [report])).status).toBe(200);
 	};
 	await send(reports("forward"));
 	await send(reports("backward").reverse());
@@ -674,6 +725,71 @@ test("ordinary incident updates keep the first observation and known culprit in 
 	expect(await state()).toEqual(expected);
 });
 
+test("a signed rename outranks a review delivery dated before it", async () => {
+	const renamed = now - 3 * DAY;
+	// A fix merged while some unknown repository held kq/signed-new.
+	await deliver(
+		"pull_request",
+		merged([ID.fix, "kq/fix"], 50, "- kq/signed-new#3 - wrong (found by check)", now - 6 * DAY, now - 5 * DAY),
+	);
+	// A review dismissed after the rename names the new name, dated by its PR's update and its submission, both earlier.
+	const reviewed = merged([ID.signed, "kq/signed-new"], 3, "", now - 5 * DAY, now - 4 * DAY);
+	await deliver("pull_request_review", {
+		...reviewed,
+		action: "dismissed",
+		pull_request: { ...reviewed.pull_request, state: "open", merged_at: null, closed_at: null },
+		review: { state: "dismissed", submitted_at: iso(now - 4 * DAY) },
+	});
+	await deliver("repository", {
+		action: "renamed",
+		repository: { id: ID.signed, full_name: "kq/signed-new", updated_at: iso(renamed) },
+		changes: { repository: { name: { from: "signed-old" } } },
+	});
+	expect(
+		await rows(
+			db,
+			"SELECT repository_id, toString(since) AS since FROM v_repository_aliases WHERE name = 'kq/signed-new'",
+		),
+	).toEqual([{ repository_id: ID.signed, since: iso(renamed).replace("T", " ").replace("Z", "") }]);
+	expect(await rows(db, "SELECT repository_id, state FROM v_breakage_references WHERE fix = 50")).toEqual([
+		{ repository_id: 0, state: "pending" },
+	]);
+});
+
+test("the seed dates each page of a listing by when that page returned", async () => {
+	// Page one shows kq/paged's first holder; it then renames away, and page two shows the repository that took it.
+	const first = now - 3 * DAY;
+	const renamed = first + 60_000;
+	const second = renamed + 60_000;
+	await repositoryEvent(db, {
+		action: "renamed",
+		repository: { id: ID.paged, full_name: "kq/paged-away", updated_at: iso(renamed) },
+		changes: { repository: { name: { from: "paged" } } },
+	});
+	await seed(
+		db,
+		{
+			installations: async () => [{ id: 9, account: { login: "kq" }, suspended_at: null }],
+			repositories: async () => [
+				{ at: first, rows: [{ id: ID.paged, full_name: "kq/paged" }] },
+				{ at: second, rows: [{ id: ID.pager, full_name: "kq/paged" }] },
+			],
+		},
+		["kq"],
+		() => second + 1000,
+	);
+	const holder = (t: number) =>
+		rows<{ id: number }>(
+			db,
+			`WITH (SELECT aliases FROM v_repository_lookup) AS aliases
+			SELECT tupleElement(arrayLast(x -> tupleElement(x, 1) <= toDateTime64('${iso(t).replace("T", " ").replace("Z", "")}', 3, 'UTC'), aliases['kq/paged']), 2) AS id`,
+			{ output_format_json_quote_64bit_integers: "0" },
+		);
+	// Between the pages the name was still the first holder's, which GitHub redirected after its rename.
+	expect(await holder(renamed + 1000)).toEqual([{ id: ID.paged }]);
+	expect(await holder(second + 500)).toEqual([{ id: ID.pager }]);
+});
+
 test("the App's seed admits its internal repositories and withdraws what it no longer lists", async () => {
 	const listing = (repositories: [number, string][]) => ({
 		installations: async () => [
@@ -682,7 +798,7 @@ test("the App's seed admits its internal repositories and withdraws what it no l
 		],
 		repositories: async (installation: number) => {
 			if (installation !== 1) throw new Error("listed an outside installation");
-			return repositories.map(([id, full_name]) => ({ id, full_name }));
+			return [{ at: now + DAY, rows: repositories.map(([id, full_name]) => ({ id, full_name })) }];
 		},
 	});
 	const admitted = () =>
@@ -708,11 +824,32 @@ test("the App's seed admits its internal repositories and withdraws what it no l
 	]);
 });
 
-/** The name's holder at `t` as a model reads it: its latest observation by then, else its earliest. */
-function holder(observations: { id: number; name: string; at: number }[], name: string, t: number): number {
-	const seen = observations.filter((o) => o.name === name).sort((x, y) => x.at - y.at || x.id - y.id);
+/** A piece of name evidence for the model: `from` marks a signed rename's old name, `to` its new one. */
+interface Observation {
+	id: number;
+	name: string;
+	at: number;
+	rename?: "from" | "to";
+}
+
+/**
+ * The name's holder at `t` as a model reads it. Evidence a later signed rename of its repository contradicts, naming
+ * anything but the name that rename left, is dropped. Then the holder is the latest by `t`, else the earliest, unless
+ * that one took the name by a rename, before which no one held it.
+ */
+function holder(observations: Observation[], name: string, t: number): number {
+	const kept = observations.filter((o) => {
+		if (o.rename !== undefined) return true;
+		const left = observations
+			.filter((r) => r.id === o.id && r.rename === "from" && r.at > o.at)
+			.sort((x, y) => x.at - y.at)[0];
+		return left === undefined || left.name === o.name;
+	});
+	const seen = kept.filter((o) => o.name === name).sort((x, y) => x.at - y.at || x.id - y.id);
 	if (seen.length === 0) return 0;
-	return (seen.filter((o) => o.at <= t).at(-1) ?? seen[0]!).id;
+	const latest = seen.filter((o) => o.at <= t).at(-1);
+	if (latest !== undefined) return latest.id;
+	return seen[0]!.rename === "to" ? 0 : seen[0]!.id;
 }
 
 test("name resolution matches a model over random rename and reuse histories", async () => {
@@ -723,11 +860,23 @@ test("name resolution matches a model over random rename and reuse histories", a
 		return state % n;
 	};
 	const names = ["m/a", "m/b", "m/c"];
-	const observations = Array.from({ length: 60 }, () => ({
+	// Distinct instants, so no two pieces of evidence tie.
+	const minutes = Array.from({ length: 200 }, (_, i) => i);
+	const instant = () => Date.UTC(2026, 0, 1) + minutes.splice(random(minutes.length), 1)[0]! * 60_000;
+	const observations: Observation[] = Array.from({ length: 60 }, () => ({
 		id: 1 + random(4),
 		name: names[random(names.length)]!,
-		at: Date.UTC(2026, 0, 1) + random(50) * 60_000,
+		at: instant(),
 	}));
+	// Signed renames, each its old name a millisecond before its new one.
+	for (let i = 0; i < 8; i++) {
+		const id = 1 + random(4);
+		const from = names[random(names.length)]!;
+		const to = names[random(names.length)]!;
+		const at = instant() + 30_000;
+		observations.push({ id, name: from, at: at - 1, rename: "from" }, { id, name: to, at, rename: "to" });
+	}
+	const source = { from: "repository.renamed.from", to: "repository.renamed" } as const;
 	await insert(
 		db,
 		"repository_names",
@@ -735,12 +884,12 @@ test("name resolution matches a model over random rename and reuse histories", a
 			repository_id: o.id,
 			name: o.name,
 			at: iso(o.at),
-			source: "test",
+			source: o.rename === undefined ? "test" : source[o.rename],
 		})),
 	);
-	const probes = Array.from({ length: 200 }, () => ({
+	const probes = Array.from({ length: 300 }, () => ({
 		name: [...names, "m/none"][random(names.length + 1)]!,
-		t: Date.UTC(2026, 0, 1) + (random(60) - 5) * 60_000 + random(2) * 30_000,
+		t: Date.UTC(2026, 0, 1) + (random(210) - 5) * 60_000 + random(4) * 15_000,
 	}));
 	await exec(db, "CREATE TABLE probes (i UInt32, name String, t DateTime64(3, 'UTC')) ENGINE = Memory");
 	await insert(

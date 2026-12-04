@@ -55,7 +55,16 @@ const seat = ({ harness, model, effort }: { harness: string; model: string; effo
 	effort,
 });
 
-function session(r: SessionRecord, host: string): Record<string, unknown> {
+/**
+ * A session's row, its repository named by the ID its sender resolved, else 0 to resolve the name as of `namedAt`, when
+ * the sender read it.
+ */
+export function session(
+	r: SessionRecord,
+	host: string,
+	repositoryId: number,
+	namedAt: string,
+): Record<string, unknown> {
 	const timing = sessionTiming(r);
 	const total = (pick: (m: SessionRecord["models"][number]) => number, field: string) =>
 		u64(
@@ -67,6 +76,8 @@ function session(r: SessionRecord, host: string): Record<string, unknown> {
 		session: r.session,
 		parent: r.parent,
 		repository: r.repository,
+		repository_id: u64(repositoryId, "the repository ID"),
+		named_at: namedAt,
 		branch: r.branch,
 		quest: r.quest,
 		pulls: r.pulls.map((n) => u32(n, "a PR number")),
@@ -160,24 +171,34 @@ export function breakage(
 	};
 }
 
-/**
- * A record upload's sessions and breakage reports, received at `now`. The sender read each report's repository name
- * as it posted, whenever it observed the breakage, so the name resolves as of receipt.
- */
+/** A record upload's sessions and breakage reports, in the repository its ID names, received at `now`. */
 export function records(upload: RecordUpload, sender: Sender, now: number): Rows {
+	const namedAt = new Date(now).toISOString();
+	const repositoryId = u64(upload.repositoryId, "the repository ID");
 	const reports = upload.breakages.map((b) => {
 		// Sender 0 is a merged fix's own `## Caused by` line, which no post may stand in for.
 		if (!sender.githubId) throw new Error("a posted breakage report needs its sender's GitHub user ID");
 		// Only a signed merge attributes a fix, so a post may report an incident and its culprit but not what fixed it.
 		if (b.fix !== null || b.replaces != null)
 			throw new Error("a posted breakage report cannot name a fix; the merged fix's own ## Caused by line does");
-		return breakage(b, sender.githubId, { namedAt: new Date(now).toISOString() });
+		return breakage(b, sender.githubId, { repositoryId, namedAt });
 	});
-	return { sessions: upload.records.map((r) => session(r, sender.host)), breakage_reports: reports };
+	return {
+		sessions: upload.records.map((r) => session(r, sender.host, repositoryId, namedAt)),
+		breakage_reports: reports,
+	};
 }
 
-/** A review post's runs, rounds, findings, and outcomes. */
-export function reviews(upload: ReviewUpload, sender: Sender): Rows {
+/**
+ * A review post's runs, rounds, findings, and outcomes, each repository by its ID in `ids` when the post's evidence
+ * carried one, else resolved by name as of `namedAt`, when the post read it.
+ */
+export function reviews(
+	upload: ReviewUpload,
+	sender: Sender,
+	namedAt: string,
+	ids: Readonly<Record<string, number>> = {},
+): Rows {
 	const rows: Rows = {
 		review_runs: [],
 		review_rounds: [],
@@ -191,8 +212,10 @@ export function reviews(upload: ReviewUpload, sender: Sender): Rows {
 		const first = r.rounds[0];
 		const run = first === undefined ? "" : `${first.harness}:${first.session}:${first.round}`;
 		const classifier = r.risk.classifier;
+		const named = { repository_id: u64(ids[r.repository] ?? 0, "the repository ID"), named_at: namedAt };
 		rows.review_runs!.push({
 			repository: r.repository,
+			...named,
 			number,
 			head: r.head,
 			run,
@@ -227,6 +250,7 @@ export function reviews(upload: ReviewUpload, sender: Sender): Rows {
 			const notes = round.notes ?? [];
 			rows.review_rounds!.push({
 				...key,
+				...named,
 				head: r.head,
 				run,
 				model: round.model,

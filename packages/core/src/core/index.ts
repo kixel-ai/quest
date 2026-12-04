@@ -164,6 +164,7 @@ export {
 	PASSED_REASONS,
 	type PassedReason,
 	type RecordUpload,
+	type WorkerUpload,
 	ROLES,
 	type Role,
 	type RoutedModel,
@@ -185,6 +186,7 @@ export {
 	sessionTiming,
 	parseRouting,
 	parseUpload,
+	parseWorkerUpload,
 } from "./record";
 export {
 	DECISION_CATEGORIES,

@@ -57,7 +57,7 @@ const ENDPOINTS: {
 	[K in IngestKind]: (body: unknown, poster: K extends "ci" ? Poster : Sender, now: number) => rows.Rows | string;
 } = {
 	records: (body, sender, now) => rows.records(parseUpload(body), sender, now),
-	reviews: (body, sender) => rows.reviews(parseReviews(body), sender),
+	reviews: (body, sender, now) => rows.reviews(parseReviews(body), sender, new Date(now).toISOString()),
 	decisions: (body) => rows.decisions(parseDecisions(body)),
 	quota: (body, sender, now) => rows.quota(parseQuota(body, now), sender),
 	heartbeats: (body, sender, now) => rows.heartbeat(parseHeartbeat(body), sender, now),
