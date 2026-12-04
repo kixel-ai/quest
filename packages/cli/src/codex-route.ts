@@ -22,6 +22,9 @@ type Table = Record<string, unknown>;
 const table = (value: unknown) =>
 	typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Table) : undefined;
 
+/** The providers Codex defines itself, which a user's `model_providers` table cannot replace. */
+const BUILT_IN = new Set(["openai", "oss", "ollama", "lmstudio"]);
+
 /** The route a merged Codex config selects, through its active profile. */
 export function codexSelection(config: Table): CodexSelection {
 	const profile = config.profile;
@@ -29,8 +32,10 @@ export function codexSelection(config: Table): CodexSelection {
 	const selected = active?.model_provider ?? config.model_provider;
 	if (selected !== undefined && typeof selected !== "string")
 		throw new CodexConfigError("model_provider is not a string");
-	// The entry is returned as it is, for the caller to check it is a table.
-	const provider = selected === undefined ? undefined : table(config.model_providers)?.[selected];
+	// Codex keeps its built-in providers over a user table of the same id. The entry is returned as it is, for the
+	// caller to check it is a table.
+	const provider =
+		selected === undefined || BUILT_IN.has(selected) ? undefined : table(config.model_providers)?.[selected];
 	if (selected !== undefined && provider !== undefined) return { provider: selected, table: provider };
 	// openai_base_url configures only the OpenAI provider.
 	if (selected !== undefined && selected !== "openai") return undefined;

@@ -236,7 +236,7 @@ const codex: Harness = {
 				session,
 				// A turn that failed before replying reports why, as `claude -p` does.
 				reply: reply ?? error,
-				limited: limited || LIMIT.test(stderr),
+				limited: limited || LIMIT.test(stderr) || (routed === true && RETRIED_429.test(stderr)),
 				unauthorized: unauthorized || LOGINS.codex.unauthorized.test(stderr),
 				failed: turnFailed || reply === undefined,
 			}),

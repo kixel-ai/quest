@@ -134,6 +134,10 @@ if (process.env.FAKE_MODE === "logged-out") {
 	event({ type: "turn.failed", error: { message } });
 	process.exit(1);
 }
+if (process.env.FAKE_MODE === "retried-429-stderr") {
+	process.stderr.write("exceeded retry limit, last status: 429 Too Many Requests\\n");
+	process.exit(1);
+}
 if (process.env.FAKE_MODE === "retried-429") {
 	// A gateway or custom provider's pool sets Retry-After to its reset, which Codex sleeps through.
 	event({ type: "error", message: "Reconnecting... 1/5 (exceeded retry limit, last status: 429 Too Many Requests)" });
@@ -762,6 +766,11 @@ for (const [route, configure] of [
 for (const [route, configure] of [
 	["native", () => {}],
 	["an openai provider without a gateway", () => codexConfig('model_provider = "openai"\n')],
+	[
+		"native, as a table under the built-in openai id",
+		() =>
+			codexConfig('model_provider = "openai"\n[model_providers.openai]\nbase_url = "http://127.0.0.1:8317/v1"\n'),
+	],
 	["unknown, as an unparseable config", () => codexConfig("model_provider = \n")],
 	[
 		"unknown, as a project's provider whose trust is unset",
@@ -787,6 +796,16 @@ for (const [route, configure] of [
 		const result = await running;
 		expect(result.stdout).toBe(`session thread-1\noutcome stopped\n\n${RETRIED}\n`);
 	});
+
+posix("a routed codex run that gives up on a 429 only on stderr ends limited", async () => {
+	const s = await managed();
+	stubEnv("OPENAI_BASE_URL", undefined);
+	codexConfig(PROVIDER);
+	stubEnv("FAKE_MODE", "retried-429-stderr");
+	const result = await turn("agent", "start", ...launch("codex"), s.worktree, "go");
+	expect(result.code).toBe(3);
+	expect(result.stdout).toBe("session thread-1\noutcome limited\n");
+});
 
 posix("a routed codex turn that reconnects still finishes", async () => {
 	const s = await managed();
