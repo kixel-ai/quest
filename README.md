@@ -1518,13 +1518,15 @@ the load counts as at least the sum of those records, capped on Linux at the
 most CPUs the host kept busy over any 5-second span in the last minute, so
 builds that take turns on the same CPUs count them once, and a command that
 ended counts for nothing. Nothing starts while they kept every CPU busy. Its
-memory can lull the same way, so on Linux 5.19
-or later the gate also records the scope's cgroup, from which every gate reads
-the command's peak memory, and available memory counts less what each running
-command's peak adds beyond what it holds now, inactive file cache excluded. A
-command admitted in the last minute that has a peak takes that, or one budget if
-more, instead of a budget on top of it. The peak includes file cache the command
-wrote, so a build that writes large artifacts counts at their size too.
+memory can lull the same way, so on Linux with cgroup v2 memory accounting the
+gate also records the scope's cgroup, from which every gate reads what the
+command holds now, and samples it every 5 seconds to record in the admission
+the most it held, rounded up to 64 MiB, both less inactive file cache. Available memory counts
+less what each running command's peak adds beyond what it holds now. A command
+admitted in the last minute that has a peak takes that, or one budget if more,
+instead of a budget on top of it. The kernel's own peak is not used: it counts
+every file a command read or wrote as held, which for a build fills its slice.
+A spike shorter than 5 seconds can go unseen.
 Windows and Linux without a systemd user manager have no scope to measure, so
 available memory less one budget per recent command decides there, with the
 busy CPUs on Linux. macOS counts reclaimable cache as used, so the gate reads no
