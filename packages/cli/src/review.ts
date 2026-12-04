@@ -85,7 +85,7 @@ import {
 	unfit,
 	weaker,
 } from "./models";
-import { directProgram, programEnvironment, requireProgram, signalProcess, spawnPiped } from "./program";
+import { directProgram, programEnvironment, requireProgram, signalProcess, spawnPiped, system32 } from "./program";
 import { canonicalModel, type recorded, sameModel } from "./models-record";
 import { save, saveText } from "./worktree";
 
@@ -1465,6 +1465,62 @@ const CODEX_NO_TOOLS = [
 	"--skip-git-repo-check",
 ];
 
+/**
+ * Codex's Windows sandbox backend: Microsoft's MXC, the only one that keeps a turn read-only and offline without device
+ * setup. Ignoring the user config also drops its own pick, so every turn names it.
+ */
+const CODEX_WINDOWS_SANDBOX = ["-c", 'windows.sandbox="mxc"', "-c", "windows.allow_mxc=true"];
+
+/**
+ * Throws unless Codex's MXC sandbox can start a command on this host and denies it a write: it cannot start one in a
+ * non-interactive session, such as over SSH, where every tool call a review makes would fail instead. `codex sandbox`
+ * has no `--ignore-user-config`, so it runs on an empty home, needing no login, and the review's stripped environment.
+ */
+async function windowsSandbox(userEnv: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<void> {
+	// A Codex that is not installed passes the seat on as missing before its workspace can fail the run.
+	installed("codex", userEnv);
+	const dir = workspace({ "home/.keep": "" }, userEnv, "codex");
+	const env = { ...strippedEnvironment(userEnv), CODEX_HOME: join(dir, "home") };
+	try {
+		const sandboxed = (command: string) =>
+			run(
+				[
+					"codex",
+					"sandbox",
+					"-c",
+					'sandbox_mode="read-only"',
+					...CODEX_WINDOWS_SANDBOX,
+					"--",
+					system32(env, "cmd.exe"),
+					"/d",
+					"/c",
+					command,
+				],
+				dir,
+				env,
+				"",
+				undefined,
+				signal,
+			);
+		const unavailable = (reason: string) =>
+			new ReviewerUnavailableError("codex", "not supported", `Codex's MXC sandbox ${reason}`);
+		const started = await sandboxed("exit 0");
+		if (started.code !== 0) {
+			const code = started.code >>> 0;
+			const shown = code > 0xffff ? `0x${code.toString(16).toUpperCase()}` : String(code);
+			const said = started.stderr.trim();
+			throw unavailable(
+				`could not start a command (exit ${shown}${said ? `: ${said}` : ""}), as in a non-interactive ` +
+					"session such as over SSH, or with a Codex too old for it",
+			);
+		}
+		await sandboxed("echo written>probe");
+		if (existsSync(join(dir, "probe"))) throw unavailable("let a read-only command write");
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+}
+
 /** Codex takes model settings as TOML values; a JSON string is a valid TOML string. */
 export function codexFlags(context: Context): string[] {
 	return [
@@ -1489,6 +1545,7 @@ export function codexFlags(context: Context): string[] {
 		"-c",
 		"features.unbounded_connection_retries=false",
 		...(context.tools === "" ? CODEX_NO_TOOLS : []),
+		...(process.platform === "win32" ? CODEX_WINDOWS_SANDBOX : []),
 		"-m",
 		context.model,
 		"-c",
@@ -2196,7 +2253,7 @@ function run(
 		const failed = (error: NodeJS.ErrnoException) =>
 			error.code === "ENOENT"
 				? new ReviewerUnavailableError(argv[0] as AskHarness, "not installed", `${argv[0]} is not installed`)
-				: error.code === "E2BIG"
+				: error.code === "E2BIG" || error.code === "ENAMETOOLONG"
 					? new ReviewerUnavailableError(
 							argv[0] as AskHarness,
 							"not supported",
@@ -2322,14 +2379,7 @@ async function prepare(
 	userEnv: NodeJS.ProcessEnv,
 	signal?: AbortSignal,
 ): Promise<Cli> {
-	// Ignoring the user config also skips its Windows sandbox selection. An explicit elevated backend needs
-	// device setup, and the native runner could not start even a read-only command in verification.
-	if (process.platform === "win32" && harness === "codex")
-		throw new ReviewerUnavailableError(
-			harness,
-			"not supported",
-			"quest cannot verify the Codex read-only, offline sandbox on native Windows",
-		);
+	if (process.platform === "win32" && harness === "codex") await windowsSandbox(userEnv, signal);
 	const reviewer = CLIS[harness];
 	// A host-managed provider's route and credentials bill the review through the host, so it runs on the stored login.
 	const managed = reviewer.managed?.(userEnv) ?? false;

@@ -222,6 +222,15 @@ const model = argv.includes("--model") ? argv[argv.indexOf("--model") + 1] : arg
 const only = process.env.FAKE_FAILS?.split(",");
 const fake = (name) => (!only || only.includes("codex") || only.includes(model) ? process.env[name] : undefined);
 if (argv[0] === "login") process.exit(fake("FAKE_LOGGED_OUT") && !process.env.CODEX_ACCESS_TOKEN ? 1 : 0);
+// Windows' sandbox check: FAKE_SANDBOX "broken" cannot start a command, as in a non-interactive session, and "open"
+// runs it unconfined; otherwise it starts and denies every write.
+if (argv[0] === "sandbox") {
+	const command = argv.slice(argv.indexOf("--") + 1);
+	if (process.env.FAKE_SANDBOX === "broken") process.exit(3);
+	if (process.env.FAKE_SANDBOX === "open")
+		process.exit(require("node:child_process").spawnSync(command[0], command.slice(1), { stdio: "inherit" }).status);
+	process.exit(command.at(-1) === "exit 0" ? 0 : 1);
+}
 const event = (value) => console.log(JSON.stringify(value));
 const pid = process.env.FAKE_HANG;
 const ready = process.env.FAKE_HANG_CODEX;
