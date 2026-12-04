@@ -12,7 +12,7 @@ Decided 2026-12-04 (maintainer, `/quest-import` of [#1373](https://github.com/ki
 
 - Both commits must resolve to local objects with a readable merge base; fail loudly otherwise, with no fallback to PR discovery, saved sessions, or another reviewer.
 - A named reviewer skips classifier routing, never the sandbox or confinement checks.
-- Readiness includes confinement, not just login: Codex on native Windows is not ready ([codex-windows-sandbox](/quest/m1/codex-windows-sandbox.md)).
+- Readiness includes confinement, not just login: a harness is ready only when the host passes its confinement preflight (Codex on native Windows fails it until its sandbox is verified there).
 - Acceptance from the issue: on a bare repository holding two commits and no remotes, a stub harness reviews the range under denied network, prints `--json` findings, and leaves no session or record behind.
 
 ## Closes
