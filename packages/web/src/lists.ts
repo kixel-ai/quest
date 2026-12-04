@@ -45,7 +45,7 @@ export interface Resolution {
 
 /**
  * What a merge queue does to quest documents that GitHub's merges API, which runs no merge driver, cannot: merge the
- * link lists both sides changed, as Quest's merge driver does, and drop links to quests the base finished, as
+ * link lists and links both sides changed, as Quest's merge driver does, and drop links to quests the base finished, as
  * `quest land` does. Reads are cached for one pass.
  */
 export class Lists {
@@ -90,7 +90,7 @@ export class Lists {
 	}
 
 	/**
-	 * Resolves the quest documents both `tip` and `head` changed, each merged by lines with only link list conflicts,
+	 * Resolves the quest documents both `tip` and `head` changed, each merged by lines with only conflicts
 	 * which Quest's merge driver resolves. Returns commits on each side that carry the resolved documents, so GitHub
 	 * merges them, and the files both changed outside them, cleanly unless something else conflicts; null when no
 	 * quest document needs resolving or one cannot be.

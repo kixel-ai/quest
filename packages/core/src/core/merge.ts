@@ -142,11 +142,18 @@ export function render(chunks: Chunk[], size: number, diff3: boolean, labels = L
 
 /**
  * Resolve every conflict the quest merge driver settles: one that only edits
- * the entries of one link list, and then one that only changes different
- * inline links. Every other conflict is returned as it was.
+ * the entries of one link list, and then one outside headings and link lists
+ * that only changes different inline links. Every other conflict is returned
+ * as it was.
  */
 export function resolveConflicts(path: string, merged: Chunk[]): Chunk[] {
-	return resolveLists(path, merged).map((chunk) => (Array.isArray(chunk) ? chunk : (mergeLinks(chunk) ?? chunk)));
+	const resolved = resolveLists(path, merged);
+	const [ours, base, theirs] = SIDES.map((side) => linked(path, resolved, side));
+	return resolved.map((chunk, index) => {
+		if (Array.isArray(chunk)) return chunk;
+		const [o, b, t] = [ours.get(index), base.get(index), theirs.get(index)];
+		return (o && b && t && mergeLinks(o, b, t)) || chunk;
+	});
 }
 
 /**
@@ -377,27 +384,70 @@ function same(a: Item, b: Item): boolean {
  */
 const LINK = /\[(?:[^[\]]|\[[^[\]]*\])*\]\([^()\s]*\)/g;
 
+/** A conflict's side split at its inline links: the text around them, and the links between. */
+interface Linked {
+	text: string[];
+	links: string[];
+}
+
+/**
+ * For the document with every conflict taken from `side`, each conflict's side split at its inline links, keyed by
+ * the conflict's index, or `null` when it holds a heading or a link Markdown does not parse as one outside the link
+ * lists, such as one in a code span or a `Required` entry.
+ */
+function linked(path: string, merged: Chunk[], side: Side): Map<number, Linked | null> {
+	const lines: string[] = [];
+	// Each conflict's first and last 1-based lines, and its offset in the document.
+	const ranges = new Map<number, [number, number, number]>();
+	let offset = 0;
+	merged.forEach((chunk, index) => {
+		const own = Array.isArray(chunk) ? chunk : chunk[side];
+		if (!Array.isArray(chunk)) ranges.set(index, [lines.length + 1, lines.length + own.length, offset]);
+		for (const line of own) {
+			lines.push(line);
+			offset += line.length + 1;
+		}
+	});
+	const doc = parse(path, lines.join("\n"));
+	const headings = [...doc.headings, ...doc.offLevel].map((heading) => heading.line);
+	// Each prose link's end, mapped to where its label ends.
+	const prose = new Map(
+		doc.links
+			.filter((link) => link.section === null || !LIST_SECTIONS.includes(link.section))
+			.map((link) => [link.span[1], link.span[0]]),
+	);
+
+	const out = new Map<number, Linked | null>();
+	for (const [index, [first, last, start]] of ranges) {
+		const text = (merged[index] as Conflict)[side].join("\n");
+		const valid =
+			!headings.some((line) => line >= first && line <= last) &&
+			[...text.matchAll(LINK)].every((match) => {
+				const at = start + match.index;
+				return prose.get(at + match[0].length) === at + match[0].lastIndexOf("](");
+			});
+		out.set(index, valid ? { text: text.split(LINK), links: text.match(LINK) ?? [] } : null);
+	}
+	return out;
+}
+
 /**
  * A conflict's lines when the sides changed only different inline links: the text around the links is the same in all
  * three, and each link (label and target together) is the base's on at least one side. Each link comes from the side
  * that changed it. Otherwise `null`.
  */
-function mergeLinks(conflict: Conflict): string[] | null {
-	const [o, b, t] = SIDES.map((side) => {
-		const text = conflict[side].join("\n");
-		return { text: text.split(LINK), links: text.match(LINK) ?? [] };
-	});
-	const same = (side: string[]) => side.length === b.text.length && side.every((text, i) => text === b.text[i]);
-	if (b.links.length === 0 || !same(o.text) || !same(t.text)) return null;
+function mergeLinks(o: Linked, b: Linked, t: Linked): string[] | null {
+	const unchanged = (side: string[]) => side.length === b.text.length && side.every((text, i) => text === b.text[i]);
+	if (b.links.length === 0 || !unchanged(o.text) || !unchanged(t.text)) return null;
 	const links: string[] = [];
 	for (let i = 0; i < b.links.length; i++) {
-		const [mine, base, other] = [o.links[i], b.links[i], t.links[i]];
+		const [mine, base, other] = [o.links[i]!, b.links[i]!, t.links[i]!];
 		if (mine === other || other === base) links.push(mine);
 		else if (mine === base) links.push(other);
 		else return null;
 	}
 	return b.text
-		.flatMap((text, i) => (i < links.length ? [text, links[i]] : [text]))
+		.flatMap((text, i) => (i < links.length ? [text, links[i]!] : [text]))
 		.join("")
 		.split("\n");
 }

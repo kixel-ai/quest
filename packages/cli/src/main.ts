@@ -980,7 +980,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"Plain output prints one record per line, its type first and any free text (a check name or path) last: " +
 				"url, author, state, draft, head, mergeable, merge-state, review-decision, review-record, risk, review-unrecorded, auto-merge, merge-queue, " +
 				"landing-stopped, and checks, whose state and counts follow the checks that count, pending while an open PR's base requires a check or workflow nothing reports; review-record gives whether the review that counts " +
-				"covers the head, as current, diff-identical (git diff <base>...<head> prints the same as for the head it reviewed, or the head only merged the base since, each merge the clean merge of its parents, quest link-list conflicts resolved as quest resolve does), " +
+				"covers the head, as current, diff-identical (git diff <base>...<head> prints the same as for the head it reviewed, or the head only merged the base since, each merge the clean merge of its parents, quest conflicts resolved as quest resolve does), " +
 				"stale, or unknown when the forge cannot compare them, or - when none counts, then the head it reviewed, then local-review or no-local-review for whether a local reviewer's round passed it. " +
 				"The review that counts, through Kixel Quest or from GitHub alike, is the newest passing quest review commit status a user who can push set on a commit of the PR whose diff from the base is the head's, or that the head only merged the base since, " +
 				"as the land gate reads it: current when it is on the head, diff-identical on another such commit, stale when only an older diff passed, unknown when GitHub cannot compare them, " +
@@ -2864,14 +2864,16 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 
 	program
 		.command("resolve")
-		.summary("Merge driver: resolve concurrent edits to a quest's link lists")
+		.summary("Merge driver: resolve concurrent edits to a quest's link lists and links")
 		.description(
 			"Merge driver: merge <theirs> into <ours> from <base> by lines, as git merge-file does, and write the " +
 				"result to <ours>. A conflict that only edits the entries of one Required, Related, or Closes list is " +
 				"resolved: entries either side removed stay removed, entries either side added are kept in their " +
 				"place, ours before theirs, and an entry only one side changed takes that change. Entries match by " +
-				"their opening link. Any other conflict, including prose, a heading, an entry both sides changed, or a " +
-				"reordered list, keeps standard conflict markers, showing the base when merge.conflictStyle is diff3 " +
+				"their opening link. A conflict outside those lists and headings whose text outside inline [label](target) " +
+				"links is the same on all three versions, each link changed on at most one side, takes each link from " +
+				"the side that changed it. Any other conflict, including other prose, a heading, an entry both sides " +
+				"changed, or a reordered list, keeps standard conflict markers, showing the base when merge.conflictStyle is diff3 " +
 				"or zdiff3. Exits 1 when a conflict remains. A binary or non-UTF-8 file fails, leaving <ours> as it " +
 				"was, so the driver falls back to git merge-file.\n\n" +
 				"quest init registers it for quest/** as the merge.quest driver. Any other command registers the driver " +

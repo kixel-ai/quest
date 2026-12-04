@@ -534,6 +534,27 @@ describe("a prose line whose links changed", () => {
 		});
 	}
 
+	test("takes links from a bullet in a prose section", () => {
+		const { text, conflicts } = merge(
+			doc(`- ${line(link("a"), link("b"))}`),
+			doc(`- ${line(pr(1), link("b"))}`),
+			doc(`- ${line(link("a"), pr(2))}`),
+		);
+		expect({ text, conflicts }).toEqual({ text: doc(`- ${line(pr(1), pr(2))}`), conflicts: 0 });
+	});
+
+	for (const [name, wrap] of [
+		// The note's link may hold only for the entry's old quest.
+		["a link-list entry", (a: string, b: string) => quest([`- ${line(a, b)}`])],
+		["a link in a code span", (a: string, b: string) => doc(line(`\`${a}\``, b))],
+		["a heading", (a: string, b: string) => doc(`### ${line(a, b)}`)],
+	] as const) {
+		test(`keeps markers for ${name}`, () => {
+			const result = merge(wrap(link("a"), link("b")), wrap(pr(1), link("b")), wrap(link("a"), pr(2)));
+			expect(result.conflicts).toBe(1);
+		});
+	}
+
 	/** A deterministic generator, so a failure reproduces from its seed. */
 	function random(seed: number): (n: number) => number {
 		let state = seed >>> 0 || 1;
