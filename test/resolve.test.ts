@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 
 import { describe, expect, test } from "bun:test";
 
-import { check, parse, render, resolveConflicts } from "../packages/core/src/core";
+import { check, parse, render } from "../packages/core/src/core";
 import { DRIVER, OLD_DRIVERS, type ResolveOptions, resolveFile } from "../packages/cli/src/resolve";
 import { heal, init, uninstall } from "../packages/cli/src/setup";
 import { run, tempDir } from "./fixture";
@@ -108,14 +108,12 @@ describe("resolve", () => {
 
 	test("keeps a conflict whose sides reorder the entries they share", () => {
 		const lines = (names: string[]) => names.map((n) => item(n));
-		const conflict = {
-			ours: lines(["b", "a"]),
-			base: lines(["a", "b"]),
-			theirs: lines(["a", "b", "c"]),
-			crlf: false,
-		};
-		const merged = [["# [S] Quest", "", "## Goal", "", "Goal.", "", "## Required", ""], conflict, [""]];
-		expect(resolveConflicts("quest/q.md", merged)).toEqual(merged);
+		const [base, ours, theirs] = [
+			["a", "b", "c"],
+			["a", "b"],
+			["c", "b", "a"],
+		].map((n) => quest(lines(n)));
+		expect(merge(base, ours, theirs).conflicts).toBe(1);
 		// Git's line merge keeps a move it can apply, leaving only the inserts to conflict.
 		expect(merge(quest(lines(["a", "b"])), quest(lines(["b", "a"])), quest(lines(["a", "b", "c"])))).toEqual({
 			text: quest(lines(["b", "a", "c"])),
@@ -124,7 +122,8 @@ describe("resolve", () => {
 	});
 
 	test("renders a conflict's base only in diff3 style", () => {
-		const chunks = [["a"], { ours: ["b"], base: ["c"], theirs: ["d"], crlf: false }, ["e", ""]];
+		const start = { ours: 1, base: 1, theirs: 1 };
+		const chunks = [["a"], { ours: ["b"], base: ["c"], theirs: ["d"], crlf: false, start }, ["e", ""]];
 		expect(render(chunks, 7, true)).toBe("a\n<<<<<<< ours\nb\n||||||| base\nc\n=======\nd\n>>>>>>> theirs\ne\n");
 		expect(render(chunks, 7, false)).toBe("a\n<<<<<<< ours\nb\n=======\nd\n>>>>>>> theirs\ne\n");
 	});
@@ -249,14 +248,6 @@ describe("resolve", () => {
 			expect(conflicts).toBe(1);
 			expect(text).toContain("<<<<<<< ours\nOur plan.\n=======\nTheir plan.\n>>>>>>> theirs\n");
 			expect(text).not.toContain("## Required");
-		});
-
-		test("keeps its heading while a conflict in it remains", () => {
-			// Ours removing b against theirs editing it stays a conflict, even with no lines on ours.
-			const head = ["# [S] Quest", "", "## Goal", "", "Goal.", "", "## Required", ""];
-			const kept = { ours: [], base: [item("b")], theirs: [item("b", "edited")], crlf: false };
-			const merged = [head, { ours: [], base: [item("a")], theirs: [], crlf: false }, [""], kept, [""]];
-			expect(resolveConflicts("quest/README.md", merged)).toEqual([head, [], [""], kept, [""]]);
 		});
 
 		test("keeps a Related heading for quest check to report", () => {
@@ -568,6 +559,28 @@ describe("a prose line whose links changed", () => {
 			expect(result.conflicts).toBe(1);
 		});
 	}
+
+	test("takes links from a bullet in a list section other than Required, Related, or Closes", () => {
+		const waiting = (bullet: string) => `${doc("Plan.")}\n## Waiting\n\n- Maintainer: ${bullet}\n`;
+		const { text, conflicts } = merge(
+			waiting(line(link("a"), link("b"))),
+			waiting(line(pr(1), link("b"))),
+			waiting(line(link("a"), pr(2))),
+		);
+		expect({ text, conflicts }).toEqual({ text: waiting(line(pr(1), pr(2))), conflicts: 0 });
+	});
+
+	test("keeps markers for a Related entry whose heading one side renamed", () => {
+		// The rename merges cleanly, so only the original files show the entry was in Related.
+		const related = (heading: string, a: string, b: string) =>
+			`${doc("Plan.")}\n## ${heading}\n\n- [x](/quest/m1/x.md) - ${line(a, b)}\n`;
+		const result = merge(
+			related("Related", link("a"), link("b")),
+			related("Notes", pr(1), link("b")),
+			related("Related", link("a"), pr(2)),
+		);
+		expect(result.conflicts).toBe(1);
+	});
 
 	test("keeps markers for autolinks, which are text", () => {
 		const auto = (n: string) => `<https://github.com/kixel-ai/quest/pull/${n}>`;

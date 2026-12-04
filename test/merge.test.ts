@@ -226,7 +226,13 @@ describe("merge", () => {
 		const [o, b, t] = ["a\r\nours", "a\r\nbase", "a\r\ntheirs"];
 		expect(merge(o, b, t)).toEqual([
 			["a\r"],
-			{ ours: ["ours\r"], base: ["base\r"], theirs: ["theirs\r"], crlf: true },
+			{
+				ours: ["ours\r"],
+				base: ["base\r"],
+				theirs: ["theirs\r"],
+				crlf: true,
+				start: { ours: 1, base: 1, theirs: 1 },
+			},
 			[""],
 		]);
 		expect(render(merge(o, b, t), 7, true)).toBe(git(o, b, t));
@@ -241,7 +247,13 @@ describe("merge", () => {
 	test("conflicts on edits that touch, as git does", () => {
 		expect(merge("a\nB\nc\n", "a\nb\nc\n", "a\nb\nC\n")).toEqual([
 			["a"],
-			{ ours: ["B", "c"], base: ["b", "c"], theirs: ["b", "C"], crlf: false },
+			{
+				ours: ["B", "c"],
+				base: ["b", "c"],
+				theirs: ["b", "C"],
+				crlf: false,
+				start: { ours: 1, base: 1, theirs: 1 },
+			},
 			[""],
 		]);
 	});

@@ -14,7 +14,7 @@
 // one would block its quest forever.
 
 import { parse } from "./doc";
-import { LIST_SECTIONS } from "./rules";
+import { LINK_LISTS, LIST_SECTIONS } from "./rules";
 import { diff, records, regions } from "./xdiff";
 
 /** Lines on which neither side conflicts, without their `\n`. */
@@ -27,6 +27,8 @@ export interface Conflict {
 	theirs: string[];
 	/** Whether its markers end in `\r\n`, as git decides from the lines around it. */
 	crlf: boolean;
+	/** The 0-based line each side's lines start at in that side's own file. */
+	start: Record<Side, number>;
 }
 
 /** A file merged by lines: clean regions and conflicts, in order. */
@@ -89,6 +91,7 @@ export function merge(ours: string, base: string, theirs: string, strategy: Stra
 				base: side(b.slice(m.i0, m.i0 + m.chg0).join(""), cr),
 				theirs: side(t.slice(m.i2, m.i2 + m.chg2).join(""), cr),
 				crlf: cr,
+				start: { ours: m.i1, base: m.i0, theirs: m.i2 },
 			});
 		}
 		i = m.i1 + m.chg1;
@@ -141,22 +144,25 @@ export function render(chunks: Chunk[], size: number, diff3: boolean, labels = L
 }
 
 /**
- * Resolve every conflict the quest merge driver settles: one that only edits
- * the entries of one link list, and then one that only changes different
+ * Merge `theirs` into `ours` from `base` as `git merge-file` does, then resolve
+ * every conflict the quest merge driver settles: one that only edits the
+ * entries of one link list, and then one that only changes different
  * `[label](target)` links, none opening a list entry or in a heading, outside
- * any link-list entry. Every other conflict is returned as it was.
+ * any `Required`, `Related`, or `Closes` entry in the three files. Every other
+ * conflict is returned as it was.
  */
-export function resolveConflicts(path: string, merged: Chunk[]): Chunk[] {
-	const resolved = resolveLists(path, merged);
-	const [ours, base, theirs] = SIDES.map((side) => linked(path, resolved, side));
+export function resolveConflicts(path: string, ours: string, base: string, theirs: string): Chunk[] {
+	const resolved = resolveLists(path, merge(ours, base, theirs));
+	const files: Record<Side, string> = { ours, base, theirs };
+	const [o, b, t] = SIDES.map((side) => linked(path, resolved, side, files[side]));
 	return resolved.map((chunk, index) =>
-		Array.isArray(chunk) ? chunk : (mergeLinks(ours.get(index)!, base.get(index)!, theirs.get(index)!) ?? chunk),
+		Array.isArray(chunk) ? chunk : (mergeLinks(o.get(index)!, b.get(index)!, t.get(index)!) ?? chunk),
 	);
 }
 
 /**
- * Resolve every conflict that only edits the entries of one link list
- * (`Required`, `Related`, or `Closes`). Kept are the base entries neither side
+ * Resolve every conflict that only edits the entries of one list section
+ * (`LIST_SECTIONS`), each opening with a link. Kept are the base entries neither side
  * removed, with the one side's edit when only one side changed one, and
  * inserted are the entries either side added, after the entry that precedes
  * them on that side, ours before theirs. Entries are matched by their opening
@@ -380,39 +386,44 @@ function same(a: Item, b: Item): boolean {
 interface Linked {
 	text: string[];
 	links: { source: string; fixed: boolean }[];
-	/** Whether it overlaps a link-list entry, which only the list merge may settle. */
+	/** Whether it overlaps a `Required`, `Related`, or `Closes` entry, which only the list merge may settle. */
 	listed: boolean;
 }
 
 /**
  * For the document with every conflict taken from `side`, each conflict's side split at the `[label](target)` links
  * Markdown parses wholly inside it, keyed by the conflict's index. A link is fixed, never taken from the other side,
- * when it opens a list entry, whose notes may hold only for its old destination, or sits in a heading.
+ * when it opens a list entry, whose notes may hold only for its old destination, or sits in a heading. Whether it
+ * overlaps a link-list entry is read from `file`, that side's own file, since the clean regions may hold the other
+ * side's edits, such as a renamed heading.
  */
-function linked(path: string, merged: Chunk[], side: Side): Map<number, Linked> {
+function linked(path: string, merged: Chunk[], side: Side, file: string): Map<number, Linked> {
 	const lines: string[] = [];
-	// Each conflict's offsets in the document, then its 1-based first and last lines.
-	const ranges = new Map<number, [number, number, number, number]>();
+	// Each conflict's offsets in the document.
+	const ranges = new Map<number, [number, number]>();
 	let offset = 0;
 	merged.forEach((chunk, index) => {
 		const own = Array.isArray(chunk) ? chunk : chunk[side];
 		const start = offset;
-		const first = lines.length + 1;
 		for (const line of own) {
 			lines.push(line);
 			offset += line.length + 1;
 		}
-		if (!Array.isArray(chunk)) ranges.set(index, [start, start + own.join("\n").length, first, lines.length]);
+		if (!Array.isArray(chunk)) ranges.set(index, [start, start + own.join("\n").length]);
 	});
 	const text = lines.join("\n");
 	const doc = parse(path, text);
 	// A reference-style link's destination is its definition's, which the clean regions show only as merged; an
 	// autolink's label is its destination, so its text and target are one edit.
 	const inline = doc.links.filter((link) => link.span[1] === link.range[1] && text[link.range[0]] === "[");
-	const listEntries = doc.entries.filter((entry) => entry.section !== null && LIST_SECTIONS.includes(entry.section));
+	const listEntries = parse(path, file).entries.filter(
+		(entry) => entry.section !== null && LINK_LISTS.includes(entry.section),
+	);
 
 	const out = new Map<number, Linked>();
-	for (const [index, [start, end, first, last]] of ranges) {
+	for (const [index, [start, end]] of ranges) {
+		const conflict = merged[index] as Conflict;
+		const [first, last] = [conflict.start[side] + 1, conflict.start[side] + conflict[side].length];
 		const listed = listEntries.some((entry) => entry.end >= first && entry.line <= last);
 		const linked: Linked = { text: [], links: [], listed };
 		let at = start;

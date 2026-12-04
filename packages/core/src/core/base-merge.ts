@@ -227,9 +227,9 @@ class TreeMerge {
 		// resolved, and without it, as on GitHub, git falls back to its own.
 		if (driver !== "quest") return ort;
 		if (!ort) this.#modes.delete("ort");
-		if (!matches(resolveConflicts(path, merge(ot, bt, tt)))) this.#modes.delete("driver");
+		if (!matches(resolveConflicts(path, ot, bt, tt))) this.#modes.delete("driver");
 		// The land watcher merges the PR into the base, yet records the PR head as the first parent.
-		if (!matches(resolveConflicts(path, merge(tt, bt, ot)))) this.#modes.delete("driver-base");
+		if (!matches(resolveConflicts(path, tt, bt, ot))) this.#modes.delete("driver-base");
 		return this.#modes.size > 0;
 	}
 

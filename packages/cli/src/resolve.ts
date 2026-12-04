@@ -4,7 +4,7 @@
 import { spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 
-import { LABELS, merge, render, resolveConflicts } from "@kixel-ai/quest-core/core";
+import { LABELS, render, resolveConflicts } from "@kixel-ai/quest-core/core";
 
 /** Git's default conflict marker length. */
 const MARKER_SIZE = 7;
@@ -100,7 +100,7 @@ export function resolveFile(ours: string, base: string, theirs: string, options:
 		}
 	});
 
-	const resolved = resolveConflicts(ours, merge(o, b, t));
+	const resolved = resolveConflicts(ours, o, b, t);
 	writeFileSync(ours, render(resolved, markerSize, diff3(), labels));
 	return resolved.filter((chunk) => !Array.isArray(chunk)).length;
 }
