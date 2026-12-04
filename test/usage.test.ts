@@ -135,6 +135,16 @@ describe("parseSessions", () => {
 		expect([unknown!.id, unknown!.repositories, unknown!.models[0]!.model]).toEqual([null, null, null]);
 	});
 
+	test("leaves out sessions of harnesses quest cannot read, which saved advice covers for agy", () => {
+		const rows = parse(
+			exported(THREAD, "gpt-6.2-sol", "high", 1),
+			{ ...exported(THREAD, "gemini", "high", 1), harness: "antigravity" },
+			{ ...exported(THREAD, "x", "high", 1), harness: "opencode" },
+		);
+		expect(rows.map((row) => row.harness)).toEqual(["codex"]);
+		expect(() => parse({ ...exported(THREAD, "x", "high", 1), harness: null })).toThrow(/a harness/);
+	});
+
 	test("fails on a session missing a field, and on a line that is not JSON", () => {
 		const { skippedLines: _, ...missing } = exported(THREAD, "gpt-6.2-sol", "high", 1);
 		expect(() => parse(missing)).toThrow(/skipped line count/);
