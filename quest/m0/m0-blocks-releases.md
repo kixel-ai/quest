@@ -2,7 +2,7 @@
 
 ## Goal
 
-kixel-ai/quest's `quest/m0/` holds only real breakage: this quest, [scheduled green](/quest/m0/scheduled-green/README.md), and [shared forge read quota](/quest/m0/forge-read-quota.md). The epics still in m0 only because open PRs claimed quests in them move to `quest/m1/` with `quest mv`: `ci/`, `visibility/`, `telemetry/`, `insight/`, `host-metrics/`, plus [stall detection](/quest/m0/advise-stop.md) and [review levels](/quest/m0/review-third-seat.md), which telemetry's dispute rulings require and so move with it.
+kixel-ai/quest's `quest/m0/` holds only real breakage: this quest and [shared forge read quota](/quest/m0/forge-read-quota.md). The epics still in m0 only because open PRs claimed quests in them move to `quest/m1/` with `quest mv`: `ci/`, `visibility/`, `telemetry/`, `insight/`, `host-metrics/`, plus [stall detection](/quest/m0/advise-stop.md) and [review levels](/quest/m0/review-third-seat.md), which telemetry's dispute rulings require and so move with it.
 
 ## Plan
 
