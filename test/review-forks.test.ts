@@ -749,7 +749,7 @@ fakes("accepting a head no round reviewed is a usage error, and runs no reviewer
 	}
 });
 
-fakes("--accept refuses another base's rounds, a high head without its second round, and nothing open", async () => {
+fakes("--accept refuses another base's rounds and a head with nothing open", async () => {
 	const models = "## Models\n\n- Size: S\n- Implementer: Claude Code, claude-opus-5-5, high effort";
 	const s = setup();
 	const pull = { number: 7, body: models };
@@ -790,53 +790,67 @@ fakes("--accept refuses another base's rounds, a high head without its second ro
 		unstubAllEnvs();
 		unstubAllGlobals();
 	}
+});
 
-	// The maintainer holds the head high, and a --harness run reviews it alone, so only the pick reviewed it.
-	const high = setup();
-	onGitHub(high.repo, [{ number: 7, body: models }]);
+fakes("--accept records the findings of a lone harness's level L round", async () => {
+	const s = setup();
+	const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
+	const head = git(s.repo, "rev-parse", "HEAD");
+	stubEnv("FAKE_RISK", JSON.stringify({ tier: "high", reason: "It rewrites the wire format peers read." }));
 	try {
-		const held = ["--override", "high", "--reason", "It ships tonight."];
-		const out = await quest("--root", high.repo, "review", "--harness", "codex", ...held);
-		expect(out.code, out.stderr).toBe(0);
-		expect(out.stdout).not.toContain(" second\n");
-		const lone = await quest("--root", high.repo, "review", "--accept", "Fine.");
-		expect(lone.code, lone.stderr).toBe(2);
-		expect(lone.stderr).toContain("needs its second reviewer's round");
+		const lone = await quest("--root", s.repo, "review", "--harness", "codex", "--json");
+		expect(lone.code, lone.stderr).toBe(0);
+		const reviewed = JSON.parse(lone.stdout);
+		expect(reviewed.level).toBe("L");
+		const calls = s.calls().length;
+		const accepted = await quest("--root", s.repo, "review", "--accept", "Fine.");
+		expect(accepted.code, accepted.stderr).toBe(0);
+		expect(s.calls()).toHaveLength(calls);
+		expect(reviewed.rounds).toMatchObject([{ reviewer: "codex", head }]);
+		expect(writes.posts.at(-1)!.runs).toMatchObject([
+			{ head, outcome: "findings accepted", rounds: [{ round: 1 }] },
+		]);
+		expect(writes.statuses.at(-1)).toMatchObject({ sha: head, state: "success" });
 	} finally {
-		unstubAllEnvs();
 		unstubAllGlobals();
 	}
+});
 
-	// A two-seat level (such as M medium's) reviewed by --harness alone also needs its second round before --accept.
-	const mid = setup();
-	onGitHub(mid.repo, [
-		{ number: 7, body: "## Models\n\n- Size: M\n- Implementer: Claude Code, claude-opus-5-5, high effort" },
-	]);
-	stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes behavior." }));
+fakes("--accept requires the second seat after resizing a one-seat ladder review to level L", async () => {
+	const s = setup();
+	const pull = { number: 7, body: "" };
+	const writes = onGitHub(s.repo, [pull]);
 	try {
-		const out = await quest("--root", mid.repo, "review", "--harness", "codex");
-		expect(out.code, out.stderr).toBe(0);
-		expect(out.stdout).not.toContain(" second\n");
-		const lone = await quest("--root", mid.repo, "review", "--accept", "Fine.");
-		expect(lone.code, lone.stderr).toBe(2);
-		expect(lone.stderr).toContain("a head at level M needs its second reviewer's round");
+		const picked = await quest("--root", s.repo, "review");
+		expect(picked.code, picked.stderr).toBe(0);
+		expect(picked.stdout).toContain("\nlevel S\n");
+		pull.body = "## Models\n\nSize: XL";
+		const refused = await quest("--root", s.repo, "review", "--accept", "Fine.");
+		expect(refused.code, refused.stderr).toBe(2);
+		expect(refused.stderr).toContain("a head at level L needs its second reviewer's round");
+		expect(writes.posts).toHaveLength(1);
 	} finally {
-		unstubAllEnvs();
 		unstubAllGlobals();
 	}
+});
 
-	// A low head reviewed under `--size L --harness codex` cannot bypass its second-seat requirement via a plain `--accept` defaulting to M.
-	const sized = setup();
-	onGitHub(sized.repo, [{ number: 7, body: "" }]);
+fakes("--accept requires the second seat when the head has both lone and ladder rounds", async () => {
+	const s = setup();
+	const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
 	try {
-		const out = await quest("--root", sized.repo, "review", "--size", "L", "--harness", "codex");
-		expect(out.code, out.stderr).toBe(0);
-		expect(out.stdout).not.toContain(" second\n");
-		const lone = await quest("--root", sized.repo, "review", "--accept", "Fine.");
-		expect(lone.code, lone.stderr).toBe(2);
-		expect(lone.stderr).toContain("a head at level M needs its second reviewer's round");
+		stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Ready.", findings: [] }));
+		const picked = await quest("--root", s.repo, "review", "--model", "gpt-6.2-sol");
+		expect(picked.code, picked.stderr).toBe(0);
+		// The lone run keeps the ladder's settled round on the same head.
+		stubEnv("FAKE_REPLY", undefined);
+		const lone = await quest("--root", s.repo, "review", "--size", "XL", "--harness", "claude");
+		expect(lone.code, lone.stderr).toBe(0);
+		expect(lone.stdout).toContain("\nlevel L\n");
+		const refused = await quest("--root", s.repo, "review", "--accept", "Fine.");
+		expect(refused.code, refused.stderr).toBe(2);
+		expect(refused.stderr).toContain("a head at level L needs its second reviewer's round");
+		expect(writes.posts).toHaveLength(2);
 	} finally {
-		unstubAllEnvs();
 		unstubAllGlobals();
 	}
 });
