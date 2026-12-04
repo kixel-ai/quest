@@ -986,6 +986,7 @@ fakes(
 	async () => {
 		const s = setup();
 		const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
+		stubEnv("FAKE_REPLY", PASS);
 		stubEnv("QUEST_INGEST_URL", "https://visibility.example");
 		stubEnv("QUEST_INGEST_TOKEN", "host-token");
 		const worker = globalThis.fetch;
