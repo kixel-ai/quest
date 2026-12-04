@@ -1475,6 +1475,8 @@ const CODEX_WINDOWS_SANDBOX = ["-c", 'windows.sandbox="mxc"', "-c", "windows.all
  * has no `--ignore-user-config`, so it runs on an empty home, needing no login, and the review's stripped environment.
  */
 async function windowsSandbox(userEnv: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<void> {
+	// A Codex that is not installed passes the seat on as missing before its workspace can fail the run.
+	installed("codex", userEnv);
 	const dir = workspace({ "home/.keep": "" }, userEnv, "codex");
 	const env = { ...strippedEnvironment(userEnv), CODEX_HOME: join(dir, "home") };
 	try {
