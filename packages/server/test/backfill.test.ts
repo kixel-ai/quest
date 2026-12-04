@@ -1362,7 +1362,7 @@ test("a later import moves a breakage to its repository's new name, and refuses 
 	);
 });
 
-test("a repository's PR history imports under its ID after another repository takes its last name", async () => {
+test("a repository's PR history imports under its ID after another repository takes its last name, and its CI rows are refused", async () => {
 	await select("TRUNCATE ALL TABLES FROM quest");
 	const objects = new Map<string, Entry>();
 	objects.set(`log/repository/${QUEST}/${String(1795900000001).padStart(16, "0")}.json`, {
@@ -1384,6 +1384,17 @@ test("a repository's PR history imports under its ID after another repository ta
 	expect(await select("SELECT repository_id, number FROM pulls FINAL")).toEqual([
 		{ repository_id: QUEST, number: 50 },
 	]);
+
+	// Its CI rows key by name, so they would merge with the new holder's: the import refuses them.
+	objects.set(`log/repository/${QUEST}/${String(1795900000003).padStart(16, "0")}.json`, {
+		kind: "run",
+		at: T0 + 1,
+		context: { linked: [], defaultBranch: "main" },
+		body: { run: run(40, 1, { repository: { full_name: "kixel-ai/quest" } }), jobs: [] },
+	});
+	await expect(imported(memory(objects), clickhouseSink(db))).rejects.toThrow(
+		`repository ${QUEST} last went by kixel-ai/quest, which repository ${QUEST + 1} took as late or later`,
+	);
 });
 
 test("a failed or empty pass keeps the breakages an earlier one imported, and a tied name is refused", async () => {

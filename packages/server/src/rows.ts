@@ -300,7 +300,14 @@ export function reviews(
 		};
 		// A supersession keys apart, so it never replaces a verdict however the rows merge.
 		if (o.outcome === "superseded") rows.finding_supersessions!.push({ ...key, reason: o.reason });
-		else rows.finding_outcomes!.push({ ...key, outcome: o.outcome, reason: o.reason });
+		else
+			rows.finding_outcomes!.push({
+				...key,
+				repository_id: u64(ids[o.repository] ?? 0, "the repository ID"),
+				named_at: namedAt,
+				outcome: o.outcome,
+				reason: o.reason,
+			});
 	}
 	return rows;
 }

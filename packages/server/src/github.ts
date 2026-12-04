@@ -34,10 +34,11 @@ export async function github(id: number, pem: string) {
 	const app = async (path: string, method: string, body?: object) =>
 		request(path, method, await appJwt(id, key, Date.now()), body);
 	const credentials = new Map<number, { value: string; expires: number }>();
-	async function token(installation: number) {
+	/** An installation token, cached until a minute before it expires unless `fresh`. */
+	async function token(installation: number, fresh = false) {
 		if (!Number.isSafeInteger(installation) || installation < 1) throw new Error("invalid installation ID");
 		const cached = credentials.get(installation);
-		if (cached && cached.expires > Date.now() + 60_000) return cached.value;
+		if (!fresh && cached && cached.expires > Date.now() + 60_000) return cached.value;
 		const response = await app(`/app/installations/${installation}/access_tokens`, "POST", {
 			permissions: { contents: "read", pull_requests: "read" },
 		});
@@ -85,8 +86,10 @@ export async function github(id: number, pem: string) {
 	}
 	const listing = {
 		installations: async () => list("/app/installations?per_page=100", await appJwt(id, key, Date.now())),
+		// A token lists only the repositories its installation held when it was minted, so one created in or transferred
+		// into an installation on all repositories since needs a new one.
 		repositories: async (installation: number) =>
-			pages("/installation/repositories?per_page=100", await token(installation), "repositories"),
+			pages("/installation/repositories?per_page=100", await token(installation, true), "repositories"),
 	};
 	return { app, token, get, list, tip, listing };
 }

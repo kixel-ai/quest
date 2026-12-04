@@ -222,7 +222,7 @@ const learn = (names: Names, id: number, name: string, at: number) => {
 	names.seen.push({ id, name, at });
 };
 
-/** The latest name of repository `id`, for rows keyed by its ID (or a run's), which another holder of it never merges. */
+/** The latest name of repository `id`, for rows keyed by its ID, which another holder of the name never merges. */
 const latest = (names: Names, id: number): string => {
 	const had = names.latest.get(id);
 	if (had === undefined) throw new Error(`no entry names repository ${id}`);
@@ -230,7 +230,7 @@ const latest = (names: Names, id: number): string => {
 };
 
 /**
- * {@link latest}, refusing a name another repository took as late or later, for breakage reports, which key by name: the
+ * {@link latest}, refusing a name another repository took as late or later, for rows keyed by name (breakage reports and CI): the
  * log never says where `id` moved, and writing both under one name would merge their rows.
  */
 const named = (names: Names, id: number): string => {
@@ -959,10 +959,19 @@ function settleSeeds(state: Replayed, id: number, skipped: Record<string, number
 	}
 }
 
-/** Write what a repository's replay left. */
-async function writeRepository(sink: Sink, report: Report, state: Replayed, repository: string, id: number) {
+/**
+ * Write what a repository's replay left: its PRs, keyed by ID, under its latest name, and its CI rows, keyed by name,
+ * only under a name no other repository took as late or later.
+ */
+async function writeRepository(sink: Sink, report: Report, state: Replayed, names: Names, id: number) {
 	for (const { at, row } of state.pulls.values())
-		await write(sink, report, stamped(at, { pulls: [{ repository, repository_id: id, ...row }] }));
+		await write(
+			sink,
+			report,
+			stamped(at, { pulls: [{ repository: latest(names, id), repository_id: id, ...row }] }),
+		);
+	if (state.runs.size + state.results.size + state.gone.length === 0) return;
+	const repository = named(names, id);
 	for (const { at, attempt: a } of state.runs.values()) {
 		const pulls = [...(state.links.get(a.runId) ?? [])].sort((x, y) => x - y);
 		const upload = parseCi({
@@ -1040,7 +1049,7 @@ export async function backfill(source: Source, sink: Sink, now = Date.now()): Pr
 		const { id, state } = current;
 		settleSeeds(state, id, report.skipped);
 		if (state.pulls.size + state.runs.size + state.results.size + state.gone.length > 0)
-			await writeRepository(sink, report, state, latest(names, id), id);
+			await writeRepository(sink, report, state, names, id);
 	};
 	for await (const key of source.keys("log/repository/")) {
 		const match = /^log\/repository\/(-?\d+)\//.exec(key);

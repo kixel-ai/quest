@@ -164,6 +164,9 @@ ALTER TABLE review_runs
 ALTER TABLE review_rounds
 	ADD COLUMN IF NOT EXISTS repository_id UInt64 DEFAULT 0 COMMENT 'As review_runs.repository_id.' AFTER repository,
 	ADD COLUMN IF NOT EXISTS named_at DateTime64(3, 'UTC') DEFAULT if(ingested_at < toDateTime64('2000-01-01', 3, 'UTC'), addMilliseconds(ingested_at, 3155760000000), ingested_at) COMMENT 'As review_runs.named_at.' AFTER repository_id;
+ALTER TABLE finding_outcomes
+	ADD COLUMN IF NOT EXISTS repository_id UInt64 DEFAULT 0 COMMENT 'As review_runs.repository_id, for an outcome naming its post''s repository; 0 otherwise.' AFTER repository,
+	ADD COLUMN IF NOT EXISTS named_at DateTime64(3, 'UTC') DEFAULT if(ingested_at < toDateTime64('2000-01-01', 3, 'UTC'), addMilliseconds(ingested_at, 3155760000000), ingested_at) COMMENT 'As review_runs.named_at.' AFTER repository_id;
 
 -- Each run of a name by one repository: the name resolves to `repository_id` from `since` until the next run's. Only
 -- what names no ID at its source reads it: a merged fix's free-text `## Caused by` names, and rows imported or written
@@ -196,19 +199,24 @@ WHERE previous IS NULL OR previous != o.repository_id
 WINDOW w AS (PARTITION BY name ORDER BY at, NOT o.acquired, o.repository_id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)
 COMMENT 'Which repository ID each name resolves to from `since`; holders > 1 marks a name more than one repository went by';
 
+-- A name two IDs last went by, as when one was deleted or renamed unseen and the other took its name, belongs to the one
+-- seen with it last; the other shows apart, so neither's rows or links ever appear as the other's.
 CREATE OR REPLACE VIEW v_repositories AS
-SELECT n.repository_id AS repository_id, n.name AS name, n.repository_id IN (
-	SELECT repository_id FROM app_repositories FINAL WHERE admitted
-) AS admitted
-FROM (SELECT repository_id, argMax(name, at) AS name FROM repository_names FINAL GROUP BY repository_id) AS n
-COMMENT 'Each known repository ID, its latest name, and whether the App holds it under an internal owner';
+SELECT n.repository_id AS repository_id, n.name AS name,
+	if(row_number() OVER (PARTITION BY n.name ORDER BY n.last DESC, n.repository_id DESC) = 1, n.name,
+		concat(n.name, ' (id ', toString(n.repository_id), ')')) AS shown,
+	n.repository_id IN (SELECT repository_id FROM app_repositories FINAL WHERE admitted) AS admitted
+FROM (
+	SELECT repository_id, argMax(name, at) AS name, max(at) AS last FROM repository_names FINAL GROUP BY repository_id
+) AS n
+COMMENT 'Each known repository ID, its latest name, how views show it (marked with its ID once another repository holds that name), and whether the App holds it under an internal owner';
 
 -- The views below look repositories up through one row instead of joins, each of which costs a hash table per thread.
 CREATE OR REPLACE VIEW v_repository_lookup AS
 SELECT
-	(SELECT mapFromArrays(groupArray(repository_id), groupArray(name)) FROM v_repositories) AS names,
+	(SELECT mapFromArrays(groupArray(repository_id), groupArray(shown)) FROM v_repositories) AS names,
 	(SELECT groupArray(repository_id) FROM v_repositories WHERE admitted) AS admitted
-COMMENT 'One row: each repository ID''s latest name, and the admitted IDs';
+COMMENT 'One row: each repository ID''s shown name, and the admitted IDs';
 
 -- Apart from v_repository_lookup, so only views resolving names written without their ID build it: `aliases[name]`
 -- lists a name's runs by `since`, so the last run starting by an instant holds the name then.
@@ -217,6 +225,17 @@ SELECT mapFromArrays(groupArray(name), groupArray(runs)) AS aliases FROM (
 	SELECT name, arraySort(groupArray((since, repository_id))) AS runs FROM v_repository_aliases GROUP BY name
 )
 COMMENT 'One row: each name''s runs as (since, repository_id) in order';
+
+-- Review rounds once each by resolved repository ID, PR, seat session and round: `quest review --accept` reposts a
+-- round under its repository's name then, which keys apart in review_rounds once the repository is renamed.
+CREATE OR REPLACE VIEW v_review_rounds AS
+WITH (SELECT aliases FROM v_alias_lookup) AS aliases
+SELECT *, if(repository_id != 0, repository_id, tupleElement(arrayLast(x -> tupleElement(x, 1) <= named_at, aliases[repository]), 2)) AS id,
+	if(id = 0, repository, '') AS unresolved
+FROM review_rounds FINAL
+ORDER BY ingested_at DESC
+LIMIT 1 BY id, unresolved, number, harness, session, round
+COMMENT 'Review rounds, each once by its resolved repository ID (`id`, else its name as `unresolved`), PR, session and round';
 
 -- 0006's sessions with the repository ID their sender carried, else 0, and when their repository's name was read.
 CREATE OR REPLACE VIEW v_sessions AS
@@ -654,10 +673,10 @@ WITH
 	(SELECT aliases FROM v_alias_lookup) AS aliases,
 	-- Reviews resolve by the ID their post carried, else by the name as of when it was read.
 	rounds AS (
-		SELECT if(repository_id != 0, repository_id, tupleElement(arrayLast(x -> tupleElement(x, 1) <= named_at, aliases[repository]), 2)) AS id, if(id = 0, repository, '') AS unresolved, number,
+		SELECT id, unresolved, number,
 			uniqExactIf((harness, session, round), seat != 'shadow') AS rounds,
 			sumIf(findings, round = 1 AND seat != 'shadow') AS first_round_findings
-		FROM review_rounds FINAL
+		FROM v_review_rounds
 		GROUP BY id, unresolved, number
 	),
 	reviewed AS (
@@ -723,9 +742,9 @@ WITH
 		GROUP BY repository_id, number
 	),
 	reviewers AS (
-		SELECT if(r.repository_id != 0, r.repository_id, tupleElement(arrayLast(x -> tupleElement(x, 1) <= r.named_at, aliases[r.repository]), 2)) AS id, r.number AS number,
-			groupUniqArrayIf(CAST((r.harness, r.model, r.effort), 'Tuple(harness String, model String, effort String)'), r.seat != 'shadow') AS reviewers
-		FROM review_rounds AS r FINAL
+		SELECT id, number,
+			groupUniqArrayIf(CAST((harness, model, effort), 'Tuple(harness String, model String, effort String)'), seat != 'shadow') AS reviewers
+		FROM v_review_rounds
 		GROUP BY id, number
 	),
 	fix_spend AS (
@@ -751,18 +770,15 @@ LEFT JOIN reviewers AS r ON r.id = b.repository_id AND r.number = b.culprit
 LEFT JOIN fix_spend AS s ON s.repository_id = b.fix_repository_id AND s.number = b.fix
 COMMENT 'Breakages joined to culprit writers/reviewers (recorded and observed), finder, and fix, by repository ID';
 
--- 0016's review rounds, each by the repository ID its post carried, else its name as of when it was read, under the
--- repository's current name, so a rename keeps a PR's rounds and a reused name never shows them.
+-- 0016's review rounds, once each by the repository ID its post carried, else its name as of when it was read, under
+-- the repository's shown name, so a rename keeps a PR's rounds and a reused name never shows them.
 CREATE OR REPLACE VIEW v_pr_review_rounds AS
-WITH (SELECT aliases FROM v_alias_lookup) AS aliases, (SELECT names FROM v_repository_lookup) AS names
+WITH (SELECT names FROM v_repository_lookup) AS names
 SELECT if(r.id != 0 AND mapContains(names, r.id), names[r.id], r.repository) AS repository, r.number AS number,
 	toString(r.head) AS head, r.run AS run, r.harness AS harness, r.session AS session, r.model AS model,
 	r.effort AS effort, r.seat AS seat, r.round AS round, r.score AS score, r.findings AS findings,
 	concat('https://github.com/', repository, '/pull/', toString(r.number)) AS pr_url
-FROM (
-	SELECT *, if(repository_id != 0, repository_id, tupleElement(arrayLast(x -> tupleElement(x, 1) <= named_at, aliases[repository]), 2)) AS id
-	FROM review_rounds FINAL
-) AS r
+FROM v_review_rounds AS r
 COMMENT 'Each recorded PR review round with its seat, model, score, and finding count';
 
 -- 0011's queue transitions, each under its repository's current name by the ID its post carried, else its name as of
@@ -789,9 +805,9 @@ GROUP BY days, day, repository, base, state, reason
 ORDER BY observed_ms WITH FILL FROM stamp TO stamp + 1
 COMMENT 'Dashboard: queue transitions per window, day, repository, base, state, and drop reason';
 
--- 0011's reviewer costs, with rounds and their reviewing sub-agents matched by repository ID, so a sub-agent sent after
--- a rename still charges its reviewer, under the repository's current name. A round's outcomes match it by its session
--- and round, which no other repository's round shares.
+-- 0011's reviewer costs, with rounds, their outcomes and their reviewing sub-agents matched by repository ID, so an
+-- outcome or sub-agent sent after a rename still counts for its round, under the repository's shown name. A round
+-- reposted under a later name counts once, as does an outcome; a copy on another repository's PR keeps its own.
 DROP VIEW IF EXISTS ui_reviewers;
 
 CREATE MATERIALIZED VIEW IF NOT EXISTS ui_reviewers
@@ -799,20 +815,20 @@ REFRESH EVERY 1 MINUTE
 ENGINE = MergeTree ORDER BY (observed_ms, repository)
 AS WITH toUnixTimestamp64Milli(now64(3)) AS stamp, (SELECT aliases FROM v_alias_lookup) AS aliases,
 	(SELECT names FROM v_repository_lookup) AS names,
-by_round AS (
-	SELECT number, harness, session, round, count() AS settled,
+outcomes AS (
+	SELECT if(repository_id != 0, repository_id, tupleElement(arrayLast(x -> tupleElement(x, 1) <= named_at, aliases[repository]), 2)) AS id,
+		if(id = 0, repository, '') AS unresolved, number, harness, session, round, finding, argMax(outcome, ingested_at) AS outcome
+	FROM finding_outcomes FINAL GROUP BY id, unresolved, number, harness, session, round, finding
+), by_round AS (
+	SELECT id, unresolved, number, harness, session, round, count() AS settled,
 		countIf(outcome = 'fixed') AS fixed, countIf(outcome = 'refuted') AS refuted
-	FROM finding_outcomes FINAL GROUP BY number, harness, session, round
-), resolved AS (
-	SELECT *, if(repository_id != 0, repository_id, tupleElement(arrayLast(x -> tupleElement(x, 1) <= named_at, aliases[repository]), 2)) AS id,
-		if(id = 0, repository, '') AS unresolved
-	FROM review_rounds FINAL
+	FROM outcomes GROUP BY id, unresolved, number, harness, session, round
 ), rounds AS (
 	SELECT *, if(id != 0 AND mapContains(names, id), names[id], repository) AS shown,
 		count() OVER (PARTITION BY harness, session) AS session_rounds,
 		count() OVER (PARTITION BY harness, session, id, unresolved) AS repository_rounds,
 		count() OVER (PARTITION BY harness, session, id, unresolved, number) AS pull_rounds
-	FROM resolved
+	FROM v_review_rounds
 ),
 -- A reviewer's cost includes its reviewing sub-agents' shares on the reviewed PR, as quest usage counts them; each
 -- is recorded as its own session naming the reviewer as parent. A child naming PRs splits over the rounds on those
@@ -838,7 +854,7 @@ SELECT 0::Int64 AS observed_ms, r.shown AS repository, s.size AS size, r.harness
 	countIf(s.session = '' OR NOT s.cost_complete OR (c.reviewer != '' AND NOT c.cost_complete)
 		OR (u.reviewer != '' AND NOT u.cost_complete)) AS incomplete_rounds,
 	sum(s.cost / r.session_rounds + c.cost / r.pull_rounds + u.cost / r.repository_rounds) AS cost
-FROM rounds AS r LEFT JOIN by_round AS o USING (number, harness, session, round)
+FROM rounds AS r LEFT JOIN by_round AS o USING (id, unresolved, number, harness, session, round)
 LEFT JOIN v_priced_sessions AS s ON s.harness = r.harness AND s.session = r.session
 LEFT JOIN children AS c ON c.harness = r.harness AND c.reviewer = r.session AND c.id = r.id
 	AND c.unresolved = r.unresolved AND c.number = r.number

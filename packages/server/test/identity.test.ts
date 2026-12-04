@@ -100,6 +100,9 @@ const ID = {
 	pager: 112,
 	tie: 113,
 	gap: 114,
+	gone: 115,
+	taker: 116,
+	fork: 117,
 };
 
 /** Change what the App lists, then deliver the membership event that says so, a second after the last change. */
@@ -1083,6 +1086,105 @@ function holder(observations: Observation[], name: string, t: number): number {
 	if (latest !== undefined) return latest.id;
 	return seen[0]!.rename === "to" ? 0 : seen[0]!.id;
 }
+
+test("a repository whose last name another took shows apart, and a reposted round or outcome counts once", async () => {
+	const numbers = { output_format_json_quote_64bit_integers: "0" };
+	// kq/gone was deleted, or renamed where the App never saw, and another repository took its name since.
+	await insert(db, "repository_names", [
+		{ repository_id: ID.gone, name: "kq/gone", at: iso(now - 10 * DAY), source: "seed" },
+		{ repository_id: ID.taker, name: "kq/gone", at: iso(now - 5 * DAY), source: "seed" },
+		{ repository_id: ID.fork, name: "kq/fork", at: iso(now - 10 * DAY), source: "seed" },
+	]);
+	await insert(db, "pulls", [
+		pull({ repository: "kq/gone", repository_id: ID.gone, number: 61 }),
+		pull({ repository: "kq/gone", repository_id: ID.taker, number: 61 }),
+	]);
+	expect(
+		await rows(
+			db,
+			"SELECT repository, repository_id FROM v_pulls WHERE number = 61 ORDER BY repository_id",
+			numbers,
+		),
+	).toEqual([
+		{ repository: `kq/gone (id ${ID.gone})`, repository_id: ID.gone },
+		{ repository: "kq/gone", repository_id: ID.taker },
+	]);
+	const queued = (repository_id: number) => ({
+		repository: "kq/gone",
+		repository_id,
+		base: "main",
+		number: 61,
+		candidate: sha(repository_id),
+		state: "landed",
+		at: iso(now - 1000),
+		duration_ms: null,
+		reason: null,
+	});
+	await insert(db, "queue_events", [queued(ID.gone), queued(ID.taker)]);
+	await exec(db, "SYSTEM REFRESH VIEW ui_queue");
+	await exec(db, "SYSTEM WAIT VIEW ui_queue");
+	expect(
+		await rows(
+			db,
+			"SELECT repository, sum(events) AS events FROM ui_queue WHERE days = 1 AND repository LIKE 'kq/gone%' GROUP BY repository ORDER BY repository",
+			numbers,
+		),
+	).toEqual([
+		{ repository: "kq/gone", events: 1 },
+		{ repository: `kq/gone (id ${ID.gone})`, events: 1 },
+	]);
+
+	// `quest review --accept` reposts a round under its repository's name then, and may copy one to another PR.
+	const reviewed = (repository: string, repository_id: number, session: string, model: string) =>
+		round({ repository, repository_id, number: 61, session, model, findings: 1 });
+	await insert(db, "review_rounds", [
+		reviewed("kq/gone", ID.gone, "rq-gone", "gone"),
+		reviewed("kq/fork-old", ID.fork, "rq-repost", "repost"),
+		reviewed("kq/fork", ID.fork, "rq-repost", "repost"),
+		reviewed("kq/fork", ID.fork, "rq-copy", "copy"),
+		reviewed("kq/gone", ID.taker, "rq-copy", "copy"),
+	]);
+	expect(
+		await rows(
+			db,
+			"SELECT session, repository FROM v_pr_review_rounds WHERE session LIKE 'rq-%' ORDER BY session, repository",
+		),
+	).toEqual([
+		{ session: "rq-copy", repository: "kq/fork" },
+		{ session: "rq-copy", repository: "kq/gone" },
+		{ session: "rq-gone", repository: `kq/gone (id ${ID.gone})` },
+		{ session: "rq-repost", repository: "kq/fork" },
+	]);
+	const outcome = (repository: string, repository_id: number, outcome: string) => ({
+		repository,
+		repository_id,
+		number: 61,
+		harness: "codex",
+		session: "rq-copy",
+		round: 1,
+		finding: 1,
+		outcome,
+		reason: "",
+	});
+	await insert(db, "finding_outcomes", [
+		outcome("kq/fork", ID.fork, "fixed"),
+		outcome("kq/gone", ID.taker, "refuted"),
+		outcome("kq/gone-renamed", ID.taker, "refuted"),
+	]);
+	await exec(db, "SYSTEM REFRESH VIEW ui_reviewers");
+	await exec(db, "SYSTEM WAIT VIEW ui_reviewers");
+	expect(
+		await rows(
+			db,
+			"SELECT repository, model, sum(finding_count) AS findings, sum(settled) AS settled, sum(fixed) AS fixed, sum(refuted) AS refuted FROM ui_reviewers WHERE model IN ('copy', 'repost') GROUP BY repository, model ORDER BY repository, model",
+			numbers,
+		),
+	).toEqual([
+		{ repository: "kq/fork", model: "copy", findings: 1, settled: 1, fixed: 1, refuted: 0 },
+		{ repository: "kq/fork", model: "repost", findings: 1, settled: 0, fixed: 0, refuted: 0 },
+		{ repository: "kq/gone", model: "copy", findings: 1, settled: 1, fixed: 0, refuted: 1 },
+	]);
+});
 
 test("name resolution matches a model over random rename and reuse histories", async () => {
 	await exec(db, "TRUNCATE TABLE repository_names");
