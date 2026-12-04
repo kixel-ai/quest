@@ -5,6 +5,8 @@ on:
     branches: [main]
     paths:
       - "packages/web/**"
+      # packages/web bundles the cache Worker's Nix, mbx and auth modules by relative import.
+      - "packages/cache/src/**"
       - "packages/core/**"
       - "bun.lock"
       - "flake.lock"
