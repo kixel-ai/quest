@@ -6,7 +6,7 @@ afterEach(() => {
 	(globalThis.fetch as unknown as { mockRestore?(): void }).mockRestore?.();
 });
 
-test("each repository listing mints its own installation token, which only reads may reuse", async () => {
+test("each repository listing and name lookup mints its own installation token, which only other reads may reuse", async () => {
 	const { privateKey } = generateKeyPairSync("rsa", {
 		modulusLength: 2048,
 		privateKeyEncoding: { type: "pkcs1", format: "pem" },
@@ -22,18 +22,21 @@ test("each repository listing mints its own installation token, which only reads
 		}
 		used.push(`${path} ${new Headers(init?.headers).get("authorization")}`);
 		if (path === "/installation/repositories") return Response.json({ repositories: [] });
+		if (path === "/repos/old/name") return Response.json({ id: 7, full_name: "new/name" });
 		return Response.json({ object: { sha: "a".repeat(40) } });
 	}) as typeof fetch);
 	const gh = await github(1, privateKey);
 	await gh.tip(7, "main", 5);
 	await gh.listing.repositories(5);
 	await gh.listing.repositories(5);
+	await gh.resolve("old/name", 5);
 	await gh.tip(7, "main", 5);
 	expect(used).toEqual([
 		"/repositories/7/git/ref/heads/main Bearer t1",
 		"/installation/repositories Bearer t2",
 		"/installation/repositories Bearer t3",
-		"/repositories/7/git/ref/heads/main Bearer t3",
+		"/repos/old/name Bearer t4",
+		"/repositories/7/git/ref/heads/main Bearer t4",
 	]);
 });
 

@@ -36,8 +36,11 @@ const listing: Listing = {
 /** The repository ID GitHub serves each name as, and the reads asked of it as `<installation> <name>`. */
 const served = new Map<string, number>();
 const resolved: string[] = [];
+/** Names whose lookup fails, as on a GitHub outage. */
+const unavailable = new Set<string>();
 const resolve = async (name: string, installation: number) => {
 	resolved.push(`${installation} ${name}`);
+	if (unavailable.has(name)) throw new Error(`GitHub GET /repos/${name}: HTTP 503`);
 	return served.get(name) ?? null;
 };
 
@@ -53,6 +56,8 @@ beforeAll(async () => {
 	api = Bun.serve({
 		port: 0,
 		hostname: "127.0.0.1",
+		// A delivery the server fails to apply answers 500, as GitHub sees it, rather than Bun's development page.
+		error: () => new Response(null, { status: 500 }),
 		fetch: routes({
 			query: { readonly: db, tokens: [] },
 			ingest: {
@@ -79,7 +84,7 @@ afterAll(async () => {
 });
 
 let deliveries = 0;
-async function deliver(event: string, payload: object, id = `d${++deliveries}`) {
+async function deliver(event: string, payload: object, id = `d${++deliveries}`, status = 204) {
 	const bytes = Buffer.from(JSON.stringify(payload));
 	const response = await fetch(new URL("/webhooks/github", api.url), {
 		method: "POST",
@@ -90,7 +95,7 @@ async function deliver(event: string, payload: object, id = `d${++deliveries}`) 
 			"x-hub-signature-256": "sha256=" + createHmac("sha256", "secret").update(bytes).digest("hex"),
 		},
 	});
-	expect(response.status).toBe(204);
+	expect(response.status).toBe(status);
 }
 
 /** Repository IDs, one per repository whatever its name. */
@@ -120,6 +125,7 @@ const ID = {
 	gizmo: 123,
 	squatted: 124,
 	squatter: 125,
+	unlooked: 126,
 };
 
 /** Change what the App lists, then deliver the membership event that says so, a second after the last change. */
@@ -1119,6 +1125,43 @@ test("a transfer records its former name only while GitHub still serves it as th
 			`SELECT name, repository_id FROM repository_names FINAL WHERE repository_id IN (${ID.widget}, ${ID.gizmo}, ${ID.squatted}) AND startsWith(name, 'outside/') ORDER BY name`,
 		),
 	).toEqual([{ name: "outside/widget", repository_id: ID.widget }]);
+});
+
+test("a transfer whose former-name lookup fails still records its current name and admission, then fails for a redelivery", async () => {
+	const transferred = now - DAY;
+	installations
+		.get(1)!
+		.repositories.set(ID.unlooked, { id: ID.unlooked, full_name: "kq/unlooked", created_at: null });
+	unavailable.add("outside/unlooked");
+	try {
+		await deliver(
+			"repository",
+			{
+				action: "transferred",
+				repository: { id: ID.unlooked, full_name: "kq/unlooked", updated_at: iso(transferred) },
+				changes: { owner: { from: { organization: { login: "outside" } } } },
+				installation: { id: 1 },
+			},
+			undefined,
+			500,
+		);
+	} finally {
+		unavailable.clear();
+	}
+	expect(
+		await rows(
+			db,
+			`SELECT name, source FROM repository_names FINAL WHERE repository_id = ${ID.unlooked} ORDER BY source`,
+		),
+	).toEqual([
+		{ name: "kq/unlooked", source: "repository.transferred" },
+		{ name: "kq/unlooked", source: "seed" },
+	]);
+	expect(
+		await rows(db, `SELECT repository_id FROM v_repositories WHERE admitted AND repository_id = ${ID.unlooked}`, {
+			output_format_json_quote_64bit_integers: "0",
+		}),
+	).toEqual([{ repository_id: ID.unlooked }]);
 });
 
 test("a session imported before named_at existed reads it at its entry's own time", async () => {

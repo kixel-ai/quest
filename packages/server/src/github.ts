@@ -94,9 +94,11 @@ export async function github(id: number, pem: string) {
 	/**
 	 * The ID of the repository GitHub serves `name` as to an installation, or null where it serves none. GitHub answers a
 	 * moved repository's former name with a redirect to `/repositories/<id>`, which names the ID without following it.
+	 * A token reads only the repositories its installation held when it was minted, so this mints its own: a cached
+	 * one would answer 404 for a private repository transferred in since.
 	 */
 	async function resolve(name: string, installation: number) {
-		const response = await request(`/repos/${name}`, "GET", await token(installation), undefined, "manual");
+		const response = await request(`/repos/${name}`, "GET", await token(installation, true), undefined, "manual");
 		if (response.status === 404) return null;
 		if (response.status === 301) {
 			await response.body?.cancel();

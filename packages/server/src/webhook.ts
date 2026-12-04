@@ -171,10 +171,14 @@ async function apply(headers: Headers, bytes: Buffer, config: Webhook): Promise<
 		else await pullEvent(config.db, payload, event, delivery);
 	} else if (event === "repository") {
 		const payload = object(JSON.parse(bytes.toString("utf8")));
-		await repositoryEvent(config.db, payload, config.resolve);
 		// An installation on all of an owner's repositories gains or loses one without an installation_repositories
-		// delivery when it is created, transferred or deleted.
-		if (["created", "transferred", "deleted"].includes(String(payload.action))) await config.seed();
+		// delivery when it is created, transferred or deleted. Seed even when recording names fails (such as a
+		// transfer's former-name lookup), which still fails the delivery so GitHub redelivers it.
+		try {
+			await repositoryEvent(config.db, payload, config.resolve);
+		} finally {
+			if (["created", "transferred", "deleted"].includes(String(payload.action))) await config.seed();
+		}
 	} else if (event === "installation" || event === "installation_repositories") await config.seed();
 	return null;
 }

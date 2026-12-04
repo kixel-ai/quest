@@ -65,14 +65,16 @@ export async function repositoryEvent(db: Connection, payload: ObjectValue, reso
 		const from = string(object(object(object(payload.changes).repository).name).from);
 		names.push(former(`${owner}/${from}`.toLowerCase()));
 	}
+	// Record what the payload signs before asking GitHub anything, so a failed lookup loses only the former name.
+	await insert(db, "repository_names", names);
 	// A transfer names only the old owner and may rename too, so the old owner with the current name is the old name
 	// only while GitHub still serves it as this repository.
 	if (payload.action === "transferred" && payload.changes != null) {
 		const from = object(object(object(payload.changes).owner).from);
 		const name = `${string(object(from.organization ?? from.user).login)}/${current}`.toLowerCase();
-		if ((await resolve(name, id(object(payload.installation).id))) === repository.id) names.push(former(name));
+		if ((await resolve(name, id(object(payload.installation).id))) === repository.id)
+			await insert(db, "repository_names", [former(name)]);
 	}
-	await insert(db, "repository_names", names);
 }
 
 /** The App's own view of its installations and their repositories. */
