@@ -51,6 +51,7 @@ beforeAll(async () => {
 				seed: async () => {
 					seeds++;
 				},
+				resolve: async () => null,
 				onRef: async () => {
 					if (!refWrite) throw new Error("unexpected ref request");
 					await refWrite;
@@ -117,6 +118,7 @@ test("a repository created, transferred or deleted reseeds, since an all-reposit
 		const payload = {
 			action,
 			repository: { id: 9001, full_name: "org/moved", updated_at: "2026-12-01T00:00:00Z" },
+			installation: { id: 1 },
 			...(changes && { changes }),
 		};
 		expect((await deliver("repository", Buffer.from(JSON.stringify(payload)), `repo-${action}`)).status).toBe(204);

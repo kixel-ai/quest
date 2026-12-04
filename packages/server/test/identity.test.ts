@@ -33,6 +33,14 @@ const listing: Listing = {
 	repositories: async (id) => [{ at: clock, rows: [...installations.get(id)!.repositories.values()] }],
 };
 
+/** The repository ID GitHub serves each name as, and the reads asked of it as `<installation> <name>`. */
+const served = new Map<string, number>();
+const resolved: string[] = [];
+const resolve = async (name: string, installation: number) => {
+	resolved.push(`${installation} ${name}`);
+	return served.get(name) ?? null;
+};
+
 beforeAll(async () => {
 	server = await startClickHouse();
 	db = { ...server.admin, database: DATABASE };
@@ -58,6 +66,7 @@ beforeAll(async () => {
 				secret: "secret",
 				worker: worker.url.href,
 				seed: tracker(db, listing, ["kq"], () => clock).seed,
+				resolve,
 				onRef: async () => {},
 			},
 		}),
@@ -107,6 +116,10 @@ const ID = {
 	hopper: 119,
 	unnamed: 120,
 	alsoUnnamed: 121,
+	widget: 122,
+	gizmo: 123,
+	squatted: 124,
+	squatter: 125,
 };
 
 /** Change what the App lists, then deliver the membership event that says so, a second after the last change. */
@@ -924,11 +937,15 @@ test("the seed dates each page of a listing by when that page returned", async (
 	const first = now - 3 * DAY;
 	const renamed = first + 60_000;
 	const second = renamed + 60_000;
-	await repositoryEvent(db, {
-		action: "renamed",
-		repository: { id: ID.paged, full_name: "kq/paged-away", updated_at: iso(renamed) },
-		changes: { repository: { name: { from: "paged" } } },
-	});
+	await repositoryEvent(
+		db,
+		{
+			action: "renamed",
+			repository: { id: ID.paged, full_name: "kq/paged-away", updated_at: iso(renamed) },
+			changes: { repository: { name: { from: "paged" } } },
+		},
+		resolve,
+	);
 	await seed(
 		db,
 		{
@@ -998,11 +1015,15 @@ test("a PR delivery is dated by its repository's update, and ties with a signed 
 		pull_request: { ...delivered.pull_request, state: "open", merged_at: null, closed_at: null },
 		repository: { ...delivered.repository, updated_at: iso(renamed) },
 	});
-	await repositoryEvent(db, {
-		action: "renamed",
-		repository: { id: ID.tie, full_name: "kq/tie-new", updated_at: iso(renamed) },
-		changes: { repository: { name: { from: "tie-old" } } },
-	});
+	await repositoryEvent(
+		db,
+		{
+			action: "renamed",
+			repository: { id: ID.tie, full_name: "kq/tie-new", updated_at: iso(renamed) },
+			changes: { repository: { name: { from: "tie-old" } } },
+		},
+		resolve,
+	);
 	expect(
 		await rows(
 			db,
@@ -1026,11 +1047,15 @@ test("a rename the App never saw leaves earlier names standing beside a later si
 	await insert(db, "repository_names", [
 		{ repository_id: ID.gap, name: "kq/gap-a", at: iso(now - 20 * DAY), source: "import" },
 	]);
-	await repositoryEvent(db, {
-		action: "renamed",
-		repository: { id: ID.gap, full_name: "kq/gap-c", updated_at: iso(now - 2 * DAY) },
-		changes: { repository: { name: { from: "gap-b" } } },
-	});
+	await repositoryEvent(
+		db,
+		{
+			action: "renamed",
+			repository: { id: ID.gap, full_name: "kq/gap-c", updated_at: iso(now - 2 * DAY) },
+			changes: { repository: { name: { from: "gap-b" } } },
+		},
+		resolve,
+	);
 	expect(
 		await rows(
 			db,
@@ -1042,6 +1067,58 @@ test("a rename the App never saw leaves earlier names standing beside a later si
 		{ name: "kq/gap-b", repository_id: ID.gap },
 		{ name: "kq/gap-c", repository_id: ID.gap },
 	]);
+});
+
+test("a transfer records its former name only while GitHub still serves it as the transferred repository", async () => {
+	const transferred = now - 2 * DAY;
+	// GitHub redirects outside/widget to the repository that moved; a transfer that also renamed leaves outside/gizmo
+	// serving nothing; another repository holds outside/squatted.
+	served.set("outside/widget", ID.widget);
+	served.set("outside/squatted", ID.squatter);
+	resolved.length = 0;
+	for (const [repository, name, from] of [
+		[ID.widget, "kq/widget", { organization: { login: "Outside" } }],
+		[ID.gizmo, "kq/gizmo", { user: { login: "outside" } }],
+		[ID.squatted, "kq/squatted", { organization: { login: "outside" } }],
+	] as const)
+		await deliver("repository", {
+			action: "transferred",
+			repository: { id: repository, full_name: name, updated_at: iso(transferred) },
+			changes: { owner: { from } },
+			installation: { id: 1 },
+		});
+	expect(resolved).toEqual(["1 outside/widget", "1 outside/gizmo", "1 outside/squatted"]);
+	await installed("kq", [
+		[ID.widget, "kq/widget", now - 30 * DAY],
+		[ID.gizmo, "kq/gizmo", now - 30 * DAY],
+		[ID.squatted, "kq/squatted", now - 30 * DAY],
+	]);
+	// A fix citing a former name the server never saw before the transfer attributes it to the repository that moved.
+	await deliver(
+		"pull_request",
+		merged(
+			[ID.fix, "kq/fix"],
+			60,
+			["- outside/widget#42 - wrong (found by check)", "- outside/gizmo#43 - wrong (found by check)"].join("\n"),
+			now - DAY,
+			now - DAY / 2,
+		),
+	);
+	expect(
+		await rows(
+			db,
+			"SELECT repository, repository_id, state FROM v_breakage_references WHERE fix = 60 ORDER BY repository",
+		),
+	).toEqual([
+		{ repository: "outside/gizmo", repository_id: 0, state: "pending" },
+		{ repository: "outside/widget", repository_id: ID.widget, state: "admitted" },
+	]);
+	expect(
+		await rows(
+			db,
+			`SELECT name, repository_id FROM repository_names FINAL WHERE repository_id IN (${ID.widget}, ${ID.gizmo}, ${ID.squatted}) AND startsWith(name, 'outside/') ORDER BY name`,
+		),
+	).toEqual([{ name: "outside/widget", repository_id: ID.widget }]);
 });
 
 test("a session imported before named_at existed reads it at its entry's own time", async () => {

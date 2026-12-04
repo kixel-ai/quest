@@ -3,7 +3,7 @@ import { branchQuest, causedBy, handBackWaits, recordedSize } from "@kixel-ai/qu
 import { object, string, type ObjectValue } from "@kixel-ai/quest-core/github/client";
 import { type Connection, insert } from "./clickhouse";
 import { boundedBytes, text } from "./http";
-import { identity, observation, repositoryEvent } from "./repositories";
+import { identity, observation, type Resolve, repositoryEvent } from "./repositories";
 
 /** GitHub’s maximum delivery size in bytes. */
 export const WEBHOOK_LIMIT = 25 * 1024 * 1024;
@@ -16,6 +16,8 @@ export interface Webhook {
 	onRef: (event: string, payload: ObjectValue, delivery: string) => Promise<void>;
 	/** Seed the App's repositories from its own listing, as a membership delivery says they changed. */
 	seed(): Promise<void>;
+	/** Which repository GitHub serves a name as, to check a transferred repository's former name. */
+	resolve: Resolve;
 }
 
 /** The PR row used by both the initial seed and payload-only updates, in the repository with ID `repositoryId`. */
@@ -169,7 +171,7 @@ async function apply(headers: Headers, bytes: Buffer, config: Webhook): Promise<
 		else await pullEvent(config.db, payload, event, delivery);
 	} else if (event === "repository") {
 		const payload = object(JSON.parse(bytes.toString("utf8")));
-		await repositoryEvent(config.db, payload);
+		await repositoryEvent(config.db, payload, config.resolve);
 		// An installation on all of an owner's repositories gains or loses one without an installation_repositories
 		// delivery when it is created, transferred or deleted.
 		if (["created", "transferred", "deleted"].includes(String(payload.action))) await config.seed();

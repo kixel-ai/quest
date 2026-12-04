@@ -116,6 +116,7 @@ if (import.meta.main) {
 					worker: required("GITHUB_WEBHOOK_FORWARD_URL"),
 					db,
 					seed: repositories.seed,
+					resolve: gh.resolve,
 					onRef: refEvents(db, gh.tip, async (repository, sha, at, id) =>
 						snapshot(db, repository, sha, at, await gh.token(id)),
 					),

@@ -7,6 +7,7 @@ import { isQuest } from "@kixel-ai/quest-core/core";
 import { array, link, object, string } from "@kixel-ai/quest-core/github/client";
 import { gitAuthentication } from "../../cli/src/land-git";
 import { appJwt, appKey } from "../../cache/src/app-key";
+import { identity } from "./repositories";
 
 const run = promisify(execFile);
 
@@ -14,13 +15,19 @@ const run = promisify(execFile);
 export async function github(id: number, pem: string) {
 	if (!Number.isSafeInteger(id) || id < 1) throw new Error("invalid GitHub App ID");
 	const key = await appKey(pem);
-	async function request(path: string, method: string, token: string, body?: object) {
+	async function request(
+		path: string,
+		method: string,
+		token: string,
+		body?: object,
+		redirect: "manual" | "error" = "error",
+	) {
 		const url = new URL(path, "https://api.github.com");
 		if (url.origin !== "https://api.github.com") throw new Error("invalid GitHub API origin");
 		return fetch(url, {
 			method,
 			body: body ? JSON.stringify(body) : undefined,
-			redirect: "error",
+			redirect,
 			signal: AbortSignal.timeout(30_000),
 			headers: {
 				Accept: "application/vnd.github+json",
@@ -84,6 +91,23 @@ export async function github(id: number, pem: string) {
 		if (!response.ok) throw new Error(`read ref: HTTP ${response.status}`);
 		return string(object(object(await response.json()).object).sha);
 	}
+	/**
+	 * The ID of the repository GitHub serves `name` as to an installation, or null where it serves none. GitHub answers a
+	 * moved repository's former name with a redirect to `/repositories/<id>`, which names the ID without following it.
+	 */
+	async function resolve(name: string, installation: number) {
+		const response = await request(`/repos/${name}`, "GET", await token(installation), undefined, "manual");
+		if (response.status === 404) return null;
+		if (response.status === 301) {
+			await response.body?.cancel();
+			const location = response.headers.get("location") ?? "";
+			const moved = /^https:\/\/api\.github\.com\/repositories\/([1-9]\d*)$/.exec(location);
+			if (!moved) throw new Error(`GitHub GET /repos/${name}: unexpected redirect`);
+			return Number(moved[1]);
+		}
+		if (!response.ok) throw new Error(`GitHub GET /repos/${name}: HTTP ${response.status}`);
+		return identity(await response.json()).id;
+	}
 	const listing = {
 		installations: async () => list("/app/installations?per_page=100", await appJwt(id, key, Date.now())),
 		// A token lists only the repositories its installation held when it was minted, so one created in or transferred
@@ -91,7 +115,7 @@ export async function github(id: number, pem: string) {
 		repositories: async (installation: number) =>
 			pages("/installation/repositories?per_page=100", await token(installation, true), "repositories"),
 	};
-	return { app, token, get, list, tip, listing };
+	return { app, token, get, list, tip, resolve, listing };
 }
 
 /** Read regular Markdown files in a shallow sparse checkout of the pushed SHA. */

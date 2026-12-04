@@ -46,26 +46,31 @@ export function observation(repository: Identity, at: string, source: string) {
 	};
 }
 
+/** The ID of the repository GitHub serves `name` as to an installation, or null where it serves none. */
+export type Resolve = (name: string, installation: number) => Promise<number | null>;
+
 /** Record the names a `repository` delivery shows, at the instant its payload dates them. */
-export async function repositoryEvent(db: Connection, payload: ObjectValue) {
+export async function repositoryEvent(db: Connection, payload: ObjectValue, resolve: Resolve) {
 	const repository = identity(payload.repository);
 	// The payload's repository is as the event left it, so its last update is when it took this name.
 	const since = string(object(payload.repository).updated_at);
 	const source = `repository.${String(payload.action)}`;
 	const names = [observation(repository, since, source)];
 	// The old name was the repository's until just before it changed. The new name's run starts at the change, which
-	// v_repository_aliases reads from the source; the old name's reaches back. A transfer names only the old owner, and
-	// may rename too, so its old name comes from earlier evidence alone.
+	// v_repository_aliases reads from the source; the old name's reaches back.
+	const before = new Date(Date.parse(since) - 1).toISOString();
+	const former = (name: string) => observation({ ...repository, name }, before, `${source}.from`);
+	const [owner, current] = repository.name.split("/") as [string, string];
 	if (payload.action === "renamed" && payload.changes != null) {
-		const owner = repository.name.split("/")[0]!;
 		const from = string(object(object(object(payload.changes).repository).name).from);
-		names.push(
-			observation(
-				{ ...repository, name: `${owner}/${from}`.toLowerCase() },
-				new Date(Date.parse(since) - 1).toISOString(),
-				`${source}.from`,
-			),
-		);
+		names.push(former(`${owner}/${from}`.toLowerCase()));
+	}
+	// A transfer names only the old owner and may rename too, so the old owner with the current name is the old name
+	// only while GitHub still serves it as this repository.
+	if (payload.action === "transferred" && payload.changes != null) {
+		const from = object(object(object(payload.changes).owner).from);
+		const name = `${string(object(from.organization ?? from.user).login)}/${current}`.toLowerCase();
+		if ((await resolve(name, id(object(payload.installation).id))) === repository.id) names.push(former(name));
 	}
 	await insert(db, "repository_names", names);
 }
