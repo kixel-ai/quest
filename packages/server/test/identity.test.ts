@@ -1404,6 +1404,74 @@ test("a name its taker renamed away from stays the taker's, and an unnamed ID or
 		{ repository: `kq/nobody (id ${ID.unnamed})`, drops: 2 },
 	]);
 
+	// The session-backed /ops panels key the same way.
+	const hopSession = (name: string, repository: string, repository_id: number, at: number) =>
+		session({
+			session: name,
+			repository,
+			repository_id,
+			named_at: iso(at),
+			start: iso(at - 1000),
+			end: iso(at),
+			models: [
+				{
+					model: "hop-model",
+					effort: "high",
+					input: 0,
+					cache_write: 0,
+					cache_read: 100,
+					output: 0,
+					cost: 0,
+					complete: true,
+				},
+			],
+			raw: JSON.stringify({
+				shell: [
+					{
+						cpu: 1,
+						shared: false,
+						calls: [{ command: "hop-cmd", start: iso(at - 500), end: iso(at - 400) }],
+					},
+				],
+			}),
+		});
+	await insert(db, "sessions", [
+		hopSession("hop-a", "kq/hopped", ID.unnamed, now - 2000),
+		hopSession("hop-b", "kq/nobody", ID.unnamed, now - 1000),
+		hopSession("hop-c", "kq/hopped", ID.hopper, now - 1000),
+		hopSession("hop-d", "kq/hopped", 0, now - 4 * DAY),
+	]);
+	for (const view of ["ui_shell_exits", "ui_prompt_cache"]) {
+		await exec(db, `SYSTEM REFRESH VIEW ${view}`);
+		await exec(db, `SYSTEM WAIT VIEW ${view}`);
+	}
+	const panel = async (id: "shellExits" | "promptCache", repo?: string) =>
+		(
+			await rows<{
+				repository: string;
+				command?: string;
+				model?: string;
+				calls?: number;
+				cache_read_tokens?: number;
+			}>(db, panelRead(id, new URLSearchParams({ days: "7", ...(repo ? { repo } : {}) })).sql, numbers)
+		)
+			.filter(({ command, model }) => command === "hop-cmd" || model === "hop-model")
+			.map(({ repository, calls, cache_read_tokens }) => ({ repository, count: calls ?? cache_read_tokens }))
+			.sort((a, b) => a.repository.localeCompare(b.repository));
+	for (const [id, unit] of [
+		["shellExits", 1],
+		["promptCache", 100],
+	] as const) {
+		const all = [
+			{ repository: "kq/hopped", count: unit },
+			{ repository: "kq/hopped (id 0)", count: unit },
+			{ repository: `kq/nobody (id ${ID.unnamed})`, count: 2 * unit },
+		];
+		expect(await panel(id)).toEqual(all);
+		for (const { repository } of all)
+			expect(await panel(id, repository)).toEqual(all.filter((row) => row.repository === repository));
+	}
+
 	// A round posted while kq/hop was its first holder's, then outcomes sent after the rename naming the round's name:
 	// one its post's ID does not cover, and one a post by the name's next holder carried with that holder's ID. Each
 	// settles that round, not one of kq/hop's holder now.

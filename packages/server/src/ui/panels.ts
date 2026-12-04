@@ -53,17 +53,16 @@ export function filters(params: URLSearchParams) {
 	if (number && (!/^[1-9][0-9]{0,9}$/.test(number) || Number(number) > 0xffffffff))
 		throw new Error("Invalid pull request number");
 	if (lookups !== "authenticated" && lookups !== "all") throw new Error("Invalid remote cache lookup filter");
-	// Sources carrying a repository ID filter by it: a shown `<name> (id N)` selects ID N whatever its rows' names, a plain
-	// name selects the one ID shown under it, and unresolved (ID 0) rows written under a name an ID shows are told apart as
-	// `<name> (id 0)`. Name-only sources compare the label as written, since they cannot tell which repository wrote a name.
+	// Sources carrying a repository ID filter by it: `<name> (id N)` selects ID N whatever its rows' names, `<name> (id 0)`
+	// the unresolved rows written under that name, and a plain name the one ID shown under it. Name-only sources compare
+	// the label as written, since they cannot tell which repository wrote a name.
 	const repo = params.get("repo");
 	const marked = repo?.match(/^(.*) \(id (0|[1-9][0-9]{0,19})\)$/);
 	if (marked && BigInt(marked[2]!) > 0xffffffffffffffffn) throw new Error("Invalid repository ID");
-	const resolved = `(SELECT repository FROM ui_queue WHERE repository_id != 0)`;
 	const repositoryId = !repo
 		? ""
 		: !marked
-			? ` AND repository = ${literal(repo)} AND (repository_id != 0 OR repository NOT IN ${resolved})`
+			? ` AND repository_id != 0 AND repository = ${literal(repo)}`
 			: marked[2] === "0"
 				? ` AND repository_id = 0 AND repository = ${literal(marked[1]!)}`
 				: ` AND repository_id = ${marked[2]}`;
@@ -92,6 +91,12 @@ export function filters(params: URLSearchParams) {
 		state: equals("state", "state"),
 		pr: (column = "number") => (number ? ` AND ${column} = ${number}` : ""),
 	};
+}
+
+/** The label of an ID-keyed row: its repository's, or an unresolved row's name marked `(id 0)`, which the filter reads.
+ * Apply it outside the filtered read, so the label never shadows the `repository` column a filter compares. */
+function shown(label = "repository") {
+	return `if(repository_id = 0, concat(${label}, ' (id 0)'), ${label})`;
 }
 
 /** Encode a string as a ClickHouse expression safe to paste into the query helper. */
@@ -323,10 +328,9 @@ export const panels: Record<(typeof pages)[keyof typeof pages]["panels"][number]
 	drops: {
 		title: "Queue drops",
 		sources: ["ui_queue"],
-		// Rows group by repository ID, and unresolved (ID 0) rows by their name too, marked `(id 0)` where an ID shows
-		// that name; an ID posted under several names shows its latest.
-		sql: ({ window, repositoryId }) => `SELECT if(repository_id = 0 AND shown IN (SELECT repository FROM ui_queue
-				WHERE repository_id != 0), concat(shown, ' (id 0)'), shown) AS repository, base, reason, drops FROM (
+		// Rows group by repository ID, and unresolved (ID 0) rows by their name too; an ID posted under several names
+		// shows its latest.
+		sql: ({ window, repositoryId }) => `SELECT ${shown("shown")} AS repository, base, reason, drops FROM (
 				SELECT repository_id, if(repository_id = 0, repository, '') AS unresolved, argMax(repository, (day, repository)) AS shown,
 					base, reason, sum(events) AS drops FROM ui_queue WHERE ${window} AND state = 'dropped'${repositoryId}
 				GROUP BY repository_id, unresolved, base, reason
@@ -420,8 +424,9 @@ export const panels: Record<(typeof pages)[keyof typeof pages]["panels"][number]
 		title: "Shell exit statuses by command",
 		description: "Exit totals cover calls with a status reported by the harness and host metrics enabled.",
 		sources: ["ui_shell_exits"],
-		sql: ({ window, host, repo }) => `SELECT host, repository, command, calls, measured_exits, nonzero_exits
-			FROM ui_shell_exits WHERE ${window}${host}${repo} ORDER BY nonzero_exits DESC, calls DESC, host, command`,
+		sql: ({ window, host, repositoryId }) => `SELECT host, ${shown()} AS repository, command, calls, measured_exits,
+			nonzero_exits FROM (SELECT * FROM ui_shell_exits WHERE ${window}${host}${repositoryId})
+			ORDER BY nonzero_exits DESC, calls DESC, host, command, repository`,
 	},
 	hostCacheEstimates: {
 		title: "Estimated task CPU and wall savings",
@@ -450,9 +455,9 @@ export const panels: Record<(typeof pages)[keyof typeof pages]["panels"][number]
 		sql: ({
 			window,
 			host,
-			repo,
-		}) => `SELECT host, repository, harness, model, cache_read_tokens, unpriced_cache_read_tokens,
-			estimated_savings_usd, estimated_savings_usd_complete FROM ui_prompt_cache WHERE ${window}${host}${repo}
+			repositoryId,
+		}) => `SELECT host, ${shown()} AS repository, harness, model, cache_read_tokens, unpriced_cache_read_tokens,
+			estimated_savings_usd, estimated_savings_usd_complete FROM (SELECT * FROM ui_prompt_cache WHERE ${window}${host}${repositoryId})
 			ORDER BY cache_read_tokens DESC, host, repository, harness, model`,
 	},
 	caches: {
