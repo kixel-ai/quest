@@ -18,7 +18,7 @@ Decided 2026-12-03 (maintainer, /quest-run): ✅ Land the B2 diagnostics first a
 
 ## Waiting
 
-- Maintainer (action): deploy the `kixel-quest-cache` Worker (`packages/cache`) so it serves `nix.kixel.quest`, then let a cold publish run. Verify with `curl -sI https://nix.kixel.quest/nix-cache-info`, which shows `X-Cache-Worker-Version`, and with a Workers Logs entry from `kixel-quest-cache` containing `to a ranged GET`.
+- Maintainer (action): let a cold publish (an uncached closure) run through the `kixel-quest-cache` Worker, which serves `nix.kixel.quest` since 2026-12-04 (`curl -sI https://nix.kixel.quest/nix-cache-info` shows `X-Cache-Worker-Version`). Verify with a Workers Logs entry from `kixel-quest-cache` containing `to a ranged GET`; none appeared in the three days to 2026-12-04.
 
 ## Closes
 
