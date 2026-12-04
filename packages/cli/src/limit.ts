@@ -16,6 +16,13 @@ export const EXHAUSTED = /credit balance is too low|insufficient_quota|exceeded 
  * OpenAI-style formats; the proxy has already retried every credential, so it
  * is no brief throttle.
  */
+/**
+ * Codex's failure once it gave up retrying a 429. From OpenAI that may be a
+ * brief throttle, but a gateway or custom provider such as CLIProxyAPI has
+ * already retried every credential it pools, so there it is the pool's usage limit.
+ */
+export const RETRIED_429 = /exceeded retry limit, last status: 429\b/;
+
 export const LIMIT = new RegExp(
 	[
 		"(?<!not your )usage (?:credit )?limit",

@@ -38,7 +38,8 @@ import { admission, processAdmission } from "./admission";
 import { processStart } from "./gate";
 import { discoveryEnv, git } from "./git";
 import { cancelled, interrupts } from "./interrupt";
-import { LIMIT } from "./limit";
+import { codexRouted } from "./codex-route";
+import { LIMIT, RETRIED_429 } from "./limit";
 import { alive, programCommand, programEnvironment, requireProgram, signalProcess, questExecutable } from "./program";
 import { questScope } from "./supervise";
 import { saveRouting } from "./routing";
@@ -113,13 +114,16 @@ interface Harness {
 	/** Argv for a new session, given a session id to assign where the CLI accepts one. */
 	start(launch: Launch, session: string): string[];
 	resume(launch: Launch, session: string): string[];
-	/** A reader for one run's stdout, fed line by line so a long run is never held in memory. */
-	reader(): Reader;
+	/**
+	 * A reader for one run's stdout, fed line by line so a long run is never held in memory. `routed` says whether
+	 * the run goes through a gateway or custom provider, if known.
+	 */
+	reader(routed?: boolean): Reader;
 }
 
 interface Reader {
-	/** Read one line of stdout, returning the session id if the line announces it. */
-	line(line: string): string | undefined;
+	/** Read one line of stdout, returning the session id if the line announces it, and whether it settles the run. */
+	line(line: string): { session?: string; end?: true };
 	/** The run's result, given the tail of its stderr. */
 	result(stderr: string): Result;
 }
@@ -146,7 +150,7 @@ const claude: Harness = {
 			line(line) {
 				const value = json(line);
 				if (value?.type === "result") result = value;
-				return undefined;
+				return {};
 			},
 			result(stderr) {
 				const reply = text(result?.result);
@@ -195,7 +199,7 @@ function claudeFlags(launch: Launch): string[] {
 const codex: Harness = {
 	start: (launch) => ["codex", "exec", "--json", ...codexFlags(launch), "-"],
 	resume: (launch, session) => ["codex", "exec", "resume", "--json", ...codexFlags(launch), session, "-"],
-	reader() {
+	reader(routed) {
 		let session: string | undefined;
 		let reply: string | undefined;
 		let error: string | undefined;
@@ -205,7 +209,7 @@ const codex: Harness = {
 		return {
 			line(line) {
 				const event = json(line);
-				if (event === undefined) return undefined;
+				if (event === undefined) return {};
 				const item = event.item as Record<string, unknown> | undefined;
 				if (event.type === "item.completed" && item?.type === "agent_message") reply = text(item.text) ?? reply;
 				// Codex also reports retryable stream errors, such as reconnects, as `error`
@@ -216,10 +220,17 @@ const codex: Harness = {
 					limited ||= LIMIT.test(error);
 					unauthorized ||= LOGINS.codex.unauthorized.test(error);
 					turnFailed ||= event.type === "turn.failed";
+					// Behind a gateway or provider, the first 429 Codex gives up on is the pool's limit, and Codex would next
+					// sleep through the pool's Retry-After, which CLIProxyAPI sets to the reset, days away.
+					if (routed && RETRIED_429.test(error)) {
+						limited = true;
+						turnFailed = true;
+						return { end: true };
+					}
 				}
-				if (event.type !== "thread.started") return undefined;
+				if (event.type !== "thread.started") return {};
 				session = text(event.thread_id) ?? session;
-				return session;
+				return { session };
 			},
 			result: (stderr) => ({
 				session,
@@ -620,7 +631,9 @@ export async function runAgent(
 	const program = requireProgram(name, deps.env);
 	const command = checkouts ? undefined : programCommand(program, args, deps.env);
 
-	const reader = harness.reader();
+	const reader = harness.reader(
+		launch.harness === "codex" ? codexRouted(deps.env, worktree, codexFlags(launch)) : undefined,
+	);
 	// Claude Code takes the id this command assigns; Codex announces its own.
 	const known = launch.harness === "claude" ? id : session;
 	const record = claim(dir, worktree);
@@ -674,6 +687,14 @@ export async function runAgent(
 			}
 	};
 
+	// A line that settles the run stops the agent as `stop` does, killing it after the grace period.
+	let killing: ReturnType<typeof setTimeout> | undefined;
+	const settle = () => {
+		if (killing !== undefined) return;
+		terminate("SIGTERM");
+		killing = setTimeout(() => terminate("SIGKILL"), STOP_GRACE_MS);
+	};
+
 	const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
 	let interrupted = 0;
 	const forward = (signal: (typeof signals)[number]) => {
@@ -693,7 +714,11 @@ export async function runAgent(
 					announce(known);
 					let out = "";
 					let err = "";
-					const lines = boundedLines(LINE_LIMIT, (line) => announce(reader.line(line)));
+					const lines = boundedLines(LINE_LIMIT, (line) => {
+						const read = reader.line(line);
+						announce(read.session);
+						if (read.end) settle();
+					});
 					agent.stdout.setEncoding("utf8").on("data", (chunk: string) => {
 						out = tail(out + chunk);
 						lines.data(chunk);
@@ -769,6 +794,7 @@ export async function runAgent(
 		if (result.reply !== undefined) deps.stdout(`\n${result.reply}\n`);
 		return interrupted || EXIT[outcome];
 	} finally {
+		clearTimeout(killing);
 		for (const [name, handler] of handlers) process.off(name, handler);
 		rmSync(stopPath(record), { force: true });
 		rmSync(record, { force: true });

@@ -3431,7 +3431,9 @@ or `resume` in the worktree retires it. `wait` exits 0 when the agent finished,
 3 when its account hit a usage limit or ran out of credit, 4 when the CLI is
 logged out (printing its login command), 2 for invalid arguments, 128 plus the
 signal number when interrupted, and 1 otherwise, so a spawn can skip a harness
-that cannot run. `stop` signals the agent, or ends a turn still queued for
+that cannot run. A Codex turn whose config routes it through a gateway or custom
+provider is stopped and reported `limited` at the first 429 Codex gives up
+retrying, rather than left to sleep through the pool's `Retry-After`. `stop` signals the agent, or ends a turn still queued for
 admission, and waits until its turn has reported.
 
 The agent CLI runs from its absolute path on `PATH`, skipping relative entries,

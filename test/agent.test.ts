@@ -134,6 +134,17 @@ if (process.env.FAKE_MODE === "logged-out") {
 	event({ type: "turn.failed", error: { message } });
 	process.exit(1);
 }
+if (process.env.FAKE_MODE === "retried-429") {
+	// A gateway or custom provider's pool sets Retry-After to its reset, which Codex sleeps through.
+	event({ type: "error", message: "Reconnecting... 1/5 (exceeded retry limit, last status: 429 Too Many Requests)" });
+	fs.appendFileSync(process.env.FAKE_LOG, JSON.stringify({ retried: true }) + "\\n");
+	process.on("SIGTERM", () => {
+		fs.appendFileSync(process.env.FAKE_LOG, JSON.stringify({ terminated: true }) + "\\n");
+		process.exit(143);
+	});
+	setInterval(() => {}, 1000);
+	return;
+}
 if (process.env.FAKE_MODE === "reconnect") event({ type: "error", message: "Reconnecting... 1/5" });
 event({ type: "item.completed", item: { id: "item_0", type: "agent_message", text: "first" } });
 event({ type: "item.completed", item: { id: "item_1", type: "agent_message", text: "final reply" } });
@@ -700,6 +711,87 @@ test("a finished turn whose reply mentions a usage limit is not limited", async 
 
 posix("a retried codex stream error does not fail a completed turn", async () => {
 	const s = await managed();
+	stubEnv("FAKE_MODE", "reconnect");
+	const result = await turn("agent", "start", ...launch("codex"), s.worktree, "go");
+	expect(result).toEqual({ code: 0, stdout: "session thread-1\noutcome finished\n\nfinal reply\n", stderr: "" });
+});
+
+/** Write Codex's user config, and optionally the checkout's project config. */
+function codexConfig(user: string, project?: { worktree: string; config: string }): void {
+	const home = process.env.CODEX_HOME!;
+	mkdirSync(home, { recursive: true });
+	writeFileSync(join(home, "config.toml"), user);
+	if (project === undefined) return;
+	mkdirSync(join(project.worktree, ".codex"), { recursive: true });
+	writeFileSync(join(project.worktree, ".codex", "config.toml"), project.config);
+}
+
+const RETRIED = "Reconnecting... 1/5 (exceeded retry limit, last status: 429 Too Many Requests)";
+const PROVIDER = 'model_provider = "pool"\n[model_providers.pool]\nbase_url = "http://127.0.0.1:8317/v1"\n';
+
+for (const [route, configure] of [
+	["a custom provider", () => codexConfig(PROVIDER)],
+	[
+		"a profile's provider",
+		() =>
+			codexConfig(
+				`profile = "pooled"\n[profiles.pooled]\nmodel_provider = "pool"\n${PROVIDER.split("\n").slice(1).join("\n")}`,
+			),
+	],
+	["a configured gateway", () => codexConfig('openai_base_url = "http://127.0.0.1:8317/v1"\n')],
+	["a gateway in the environment", () => stubEnv("OPENAI_BASE_URL", "http://127.0.0.1:8317/v1")],
+	[
+		"a trusted project's provider",
+		(worktree: string) =>
+			codexConfig(`[projects.${JSON.stringify(worktree)}]\ntrust_level = "trusted"\n`, {
+				worktree,
+				config: PROVIDER,
+			}),
+	],
+] as const)
+	posix(`a codex run routed through ${route} ends limited at the 429 it gives up on`, async () => {
+		const s = await managed();
+		stubEnv("OPENAI_BASE_URL", undefined);
+		configure(s.worktree);
+		stubEnv("FAKE_MODE", "retried-429");
+		const result = await turn("agent", "start", ...launch("codex"), s.worktree, "go");
+		expect(result).toEqual({ code: 3, stdout: `session thread-1\noutcome limited\n\n${RETRIED}\n`, stderr: "" });
+		expect(s.calls().slice(1)).toEqual([{ retried: true }, { terminated: true }]);
+	});
+
+for (const [route, configure] of [
+	["native", () => {}],
+	["an openai provider without a gateway", () => codexConfig('model_provider = "openai"\n')],
+	["unknown, as an unparseable config", () => codexConfig("model_provider = \n")],
+	[
+		"unknown, as a project's provider whose trust is unset",
+		(worktree: string) => codexConfig("", { worktree, config: PROVIDER }),
+	],
+	[
+		"native, as an untrusted project's provider",
+		(worktree: string) =>
+			codexConfig(`[projects.${JSON.stringify(worktree)}]\ntrust_level = "untrusted"\n`, {
+				worktree,
+				config: PROVIDER,
+			}),
+	],
+] as const)
+	posix(`a codex run whose route is ${route} waits out a retried 429`, async () => {
+		const s = await managed();
+		stubEnv("OPENAI_BASE_URL", undefined);
+		configure(s.worktree);
+		stubEnv("FAKE_MODE", "retried-429");
+		const running = turn("agent", "start", ...launch("codex"), s.worktree, "go");
+		await waitFor(() => expect(s.calls()).toContainEqual({ retried: true }));
+		expect((await quest("agent", "stop", s.worktree)).code).toBe(0);
+		const result = await running;
+		expect(result.stdout).toBe(`session thread-1\noutcome stopped\n\n${RETRIED}\n`);
+	});
+
+posix("a routed codex turn that reconnects still finishes", async () => {
+	const s = await managed();
+	stubEnv("OPENAI_BASE_URL", undefined);
+	codexConfig(PROVIDER);
 	stubEnv("FAKE_MODE", "reconnect");
 	const result = await turn("agent", "start", ...launch("codex"), s.worktree, "go");
 	expect(result).toEqual({ code: 0, stdout: "session thread-1\noutcome finished\n\nfinal reply\n", stderr: "" });
