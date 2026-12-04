@@ -61,6 +61,8 @@ fakes.each([
 	expect(calls.map((call) => call.argv.slice(0, 2).join(" "))).toEqual(["exec review", "exec resume"]);
 	for (const call of calls) {
 		expect(call.argv).toContain("--ignore-user-config");
+		// An unreachable gateway fails the turn within the provider's retry budget instead of hanging the seat.
+		expect(call.argv).toContain("features.unbounded_connection_retries=false");
 		expect(call.argv.join(" ")).toContain(`-c openai_base_url=${JSON.stringify(url)}`);
 		expect(call.env[credential]).toBe("gateway-credential");
 	}
@@ -98,17 +100,6 @@ fakes.each([
 	expect(s.calls()).toEqual([]);
 });
 
-fakes("a configured Codex gateway's persistent 429 is the pool's usage limit", async () => {
-	const s = setup();
-	await classified(s);
-	write(dirname(s.repo), ".codex/config.toml", BASE_URL_CONFIG);
-	stubEnv("CODEX_API_KEY", "gateway-key");
-	stubEnv("FAKE_LIMITED", "retried");
-	const result = await quest("--root", s.repo, "review", "--harness", "codex");
-	expect(result.code).toBe(3);
-	expect(result.stderr).toContain("codex hit its usage limit; resets unknown");
-});
-
 /** A Codex config whose default is a gateway that runs its own auth command, beside settings the review ignores. */
 const GATEWAY_CONFIG = `model = "gpt-user"
 model_provider = "gateway"
@@ -133,6 +124,40 @@ const gatewayFlags = (home: string) => [
 	'model_providers.gateway={name="Gateway",base_url="http://127.0.0.1:8317/v1",wire_api="responses",' +
 		`env_http_headers={X-Gateway-Org="CODEX_GATEWAY_ORG"},auth={command="cat",args=["/run/gateway/client-key"],cwd=${JSON.stringify(home)}}}`,
 ];
+
+// Codex would otherwise sleep through the pool's Retry-After, which counts down to its reset.
+fakes.each([
+	["gateway", BASE_URL_CONFIG],
+	["custom provider", GATEWAY_CONFIG],
+])("a configured Codex %s's first given-up 429 is the pool's usage limit, ending the turn", async (_, config) => {
+	const s = setup();
+	await classified(s);
+	write(dirname(s.repo), ".codex/config.toml", config);
+	stubEnv("CODEX_API_KEY", "gateway-key");
+	stubEnv("FAKE_LIMITED", "retried");
+	const result = await quest("--root", s.repo, "review", "--harness", "codex");
+	expect(result.stderr).toBe("error: codex hit its usage limit; resets unknown\n");
+	expect(result.code).toBe(3);
+});
+
+fakes("a Codex provider that refuses connections passes the seat on once Codex's retries run out", async () => {
+	const s = setup();
+	await classified(s);
+	write(dirname(s.repo), ".codex/config.toml", GATEWAY_CONFIG);
+	stubEnv("FAKE_UNREACHABLE", "1");
+	const queued: { harness: string; session: string }[] = [];
+	await review({ root: s.repo }, { env: process.env, queue: (session) => queued.push(session) });
+	expect(s.calls().filter((call) => call.argv[0] === "exec")).toHaveLength(1);
+	// The session Codex opened before its connection failed may have spent tokens, so it is queued too.
+	expect(queued).toContainEqual(expect.objectContaining({ harness: "codex", session: "thread-1" }));
+
+	const t = setup();
+	await classified(t);
+	write(dirname(t.repo), ".codex/config.toml", GATEWAY_CONFIG);
+	const only = await quest("--root", t.repo, "review", "--harness", "codex");
+	expect(only.stderr).toContain("codex failed: Connection failed: error sending request");
+	expect(only.code).toBe(3);
+});
 
 fakes(
 	"Codex carries the custom provider its own config selects, skipping the stored login it never sends",

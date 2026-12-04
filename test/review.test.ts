@@ -24,7 +24,6 @@ import {
 	only,
 	quest,
 	setup,
-	without,
 	write,
 } from "./review-fakes";
 import { stubEnv, unstubAllEnvs } from "./stubs";
@@ -60,72 +59,36 @@ test("review levels move the size by risk, and their ladders fill seats left to 
 	// Each level's seats, then the models that fill them in order.
 	const named = (models: readonly Asked[]) => models.map((e) => `${e.harness} ${e.model} ${e.effort}`);
 	expect(LEVELS.map((level) => [level, REVIEWS[level].seats, named(REVIEWS[level].models)])).toEqual([
-		["XXS", 1, ["grok grok-4.7 medium", "codex gpt-6.2-sol medium", "claude claude-opus-5-5 medium"]],
+		["XXS", 1, ["codex gpt-6.2-sol medium", "claude claude-opus-5-5 medium"]],
 		["XS", 1, ["codex gpt-6.2-sol high", "claude claude-opus-5-5 medium"]],
 		["S", 1, ["codex gpt-6.2-sol xhigh", "claude claude-opus-5-5 high"]],
-		["M", 2, ["codex gpt-6.2-sol xhigh", "claude claude-opus-5-5 medium", "agy gemini-4-neon medium"]],
-		["L", 2, ["codex gpt-6.2-sol xhigh", "claude claude-opus-5-5 high", "agy gemini-4-neon high"]],
-		[
-			"XL",
-			3,
-			[
-				"codex gpt-6.2-astra high",
-				"claude claude-opus-5-5 high",
-				"agy gemini-4-neon medium",
-				"codex gpt-6.2-sol xhigh",
-				"claude claude-fable-5-2 medium",
-			],
-		],
-		[
-			"XXL",
-			3,
-			[
-				"codex gpt-6.2-astra xhigh",
-				"claude claude-fable-5-2 high",
-				"agy gemini-4-neon high",
-				"codex gpt-6.2-sol xhigh",
-				"claude claude-opus-5-5 xhigh",
-			],
-		],
+		["M", 2, ["codex gpt-6.2-sol xhigh", "claude claude-opus-5-5 medium"]],
+		["L", 2, ["codex gpt-6.2-sol xhigh", "claude claude-opus-5-5 high"]],
+		["XL", 3, ["codex gpt-6.2-astra high", "claude claude-opus-5-5 xhigh", "codex gpt-6.2-sol xhigh"]],
+		["XXL", 3, ["codex gpt-6.2-astra xhigh", "claude claude-opus-5-5 xhigh", "codex gpt-6.2-sol xhigh"]],
 	]);
 	for (const { models } of Object.values(REVIEWS)) {
-		// Neon and Fable never run at low, nor does any reviewer.
 		expect(models.every((e) => e.effort !== "low")).toBe(true);
 	}
 
-	// A model on a CLI that cannot run passes its seat on: without Neon, XL takes Sol; without Codex, Fable; and fewer
-	// models left than seats fill fewer seats, which the run fails as an outage.
+	// A model on a CLI that cannot run passes its seat on where a level has a fallback, as S does; M and up have none,
+	// so fewer models left than seats fill fewer seats, which the run fails as an outage.
 	const without =
 		(...harnesses: string[]) =>
 		(e: Asked) =>
 			!harnesses.includes(e.harness);
 	const seated = (level: Level, explore: boolean, runs: (e: Asked) => boolean) =>
 		named(fill(REVIEWS[level], explore, runs)).map((each) => each.split(" ")[1]);
-	expect(seated("XL", false, () => true)).toEqual(["gpt-6.2-astra", "claude-opus-5-5", "gemini-4-neon"]);
-	expect(seated("XL", false, without("agy"))).toEqual(["gpt-6.2-astra", "claude-opus-5-5", "gpt-6.2-sol"]);
-	expect(seated("XL", false, without("codex"))).toEqual(["claude-opus-5-5", "gemini-4-neon", "claude-fable-5-2"]);
-	expect(seated("XXL", false, without("claude"))).toEqual(["gpt-6.2-astra", "gemini-4-neon", "gpt-6.2-sol"]);
-	expect(seated("M", false, without("codex"))).toEqual(["claude-opus-5-5", "gemini-4-neon"]);
-	expect(seated("M", false, without("codex", "agy"))).toEqual(["claude-opus-5-5"]);
+	expect(seated("XL", false, () => true)).toEqual(["gpt-6.2-astra", "claude-opus-5-5", "gpt-6.2-sol"]);
+	expect(seated("XL", false, without("codex"))).toEqual(["claude-opus-5-5"]);
+	expect(seated("XXL", false, without("claude"))).toEqual(["gpt-6.2-astra", "gpt-6.2-sol"]);
+	expect(seated("M", false, without("codex"))).toEqual(["claude-opus-5-5"]);
 	expect(seated("S", false, without("codex"))).toEqual(["claude-opus-5-5"]);
-	// Grok leads XXS alone, falling through to Sol, then Opus.
-	expect(LEVELS.filter((level) => REVIEWS[level].models.some((e) => e.harness === "grok"))).toEqual(["XXS"]);
-	expect(seated("XXS", false, () => true)).toEqual(["grok-4.7"]);
-	expect(seated("XXS", false, without("grok"))).toEqual(["gpt-6.2-sol"]);
-	expect(seated("XXS", false, without("grok", "codex"))).toEqual(["claude-opus-5-5"]);
-	// The fallbacks are a plain priority order: with Opus at its limit, XL's next model, Sol, takes its seat.
 	const but = (model: string) => (e: Asked) => e.model !== model;
-	expect(seated("XL", false, but("claude-opus-5-5"))).toEqual(["gpt-6.2-astra", "gemini-4-neon", "gpt-6.2-sol"]);
-	expect(seated("XXL", false, but("claude-fable-5-2"))).toEqual(["gpt-6.2-astra", "gemini-4-neon", "gpt-6.2-sol"]);
+	expect(seated("XL", false, but("claude-opus-5-5"))).toEqual(["gpt-6.2-astra", "gpt-6.2-sol"]);
 	// An explored PR moves the first model last, so it runs only in place of one that cannot.
 	expect(seated("S", true, () => true)).toEqual(["claude-opus-5-5"]);
 	expect(seated("S", true, but("claude-opus-5-5"))).toEqual(["gpt-6.2-sol"]);
-	// An explored XXS PR starts on Sol, and seats Grok only once Sol and Opus both cannot run.
-	expect(seated("XXS", true, () => true)).toEqual(["gpt-6.2-sol"]);
-	expect(seated("XXS", true, without("codex", "claude"))).toEqual(["grok-4.7"]);
-	expect(seated("M", true, without("agy"))).toEqual(["claude-opus-5-5", "gpt-6.2-sol"]);
-	expect(seated("XL", true, () => true)).toEqual(["claude-opus-5-5", "gemini-4-neon", "gpt-6.2-sol"]);
-	expect(seated("XXL", true, without("agy"))).toEqual(["claude-fable-5-2", "gpt-6.2-sol", "claude-opus-5-5"]);
 
 	// A quarter of PRs explore, drawn per ladder and PR, so a PR's draw holds across rounds and differs by ladder.
 	const pulls = Array.from({ length: 4000 }, (_, i) => `kixel-ai/quest#${i + 1}`);
@@ -143,7 +106,7 @@ test("review levels move the size by risk, and their ladders fill seats left to 
 		const { harness, model, effort } = pickReviewer(level, {}, wrote).picked;
 		return `${harness} ${model} ${effort}`;
 	};
-	expect(at("XXS", none)).toBe("grok grok-4.7 medium");
+	expect(at("XXS", none)).toBe("codex gpt-6.2-sol medium");
 	expect(at("XS", none)).toBe("codex gpt-6.2-sol high");
 	expect(at("S", none)).toBe("codex gpt-6.2-sol xhigh");
 	expect(at("L", none)).toBe("codex gpt-6.2-sol xhigh");
@@ -207,13 +170,14 @@ test("review levels move the size by risk, and their ladders fill seats left to 
 	expect(() => pickReviewer("S", { model: "claude-opus-5-5" }, opusExcluded)).toThrow("claude-opus-5-5 is avoided");
 	// --model and --effort override the picked entry.
 	expect(pickReviewer("XXS", { effort: "high" }, none).picked).toEqual({
-		harness: "grok",
-		model: "grok-4.7",
+		harness: "codex",
+		model: "gpt-6.2-sol",
 		effort: "high",
 	});
 
 	// `parseReviews` accepts `seat: "third"` so Kixel Quest can pin and deploy it before third-seat reviews ship.
 	const thirdPayload: ReviewUpload = {
+		repositoryId: 7,
 		runs: [
 			{
 				repository: "acme/widget",
@@ -352,11 +316,11 @@ fakes("--exclude-model avoids each model it names, and every model weaker than i
 	const all = ["gpt-6.2-sol", "claude-opus-5-5"].flatMap((m) => ["--exclude-model", m]);
 	const none = await quest("--root", s.repo, "review", ...all, "--new");
 	expect(none.code).toBe(2);
-	expect(none.stderr).toContain("level M seats 2 reviewers, and only 1 of its models are not avoided");
+	expect(none.stderr).toContain("level M seats 2 reviewers, and only 0 of its models are not avoided");
 
 	// Exclusions that leave no tier's level enough models fail before spending a classifier turn.
 	const twoSeat = setup(null);
-	const avoided = ["gpt-6.2-sol", "gemini-4-neon", "claude-fable-5-2"].flatMap((m) => ["--exclude-model", m]);
+	const avoided = ["gpt-6.2-sol", "claude-fable-5-2"].flatMap((m) => ["--exclude-model", m]);
 	const excluded = await quest("--root", twoSeat.repo, "review", "--size", "L", ...avoided);
 	expect(excluded.code).toBe(2);
 	expect(excluded.stderr).toContain("level L seats 2 reviewers, and only 1 of its models are not avoided");
@@ -504,8 +468,6 @@ fakes("a seat cancelled by its sibling's usage limit queues no session but its o
 	// Sol hits its limit after opening thread-1, once Claude's review turn is running.
 	stubEnv("FAKE_FAILS", "gpt-6.2-sol");
 	stubEnv("FAKE_LIMITED", "reset");
-	// Without agy, Neon cannot stand in for Sol, so the limit ends the run.
-	without(s, "agy");
 	const started = join(s.bin, "..", "claude-turn");
 	execFileSync("mkfifo", [started]);
 	stubEnv("FAKE_HANG_CLAUDE", started);
@@ -524,8 +486,6 @@ fakes("a seat cancelled by its sibling's usage limit still queues the session it
 	// Opus hits its limit on its findings turn, once Sol has opened its thread and while its first turn is still running.
 	stubEnv("FAKE_FAILS", "claude-opus-5-5");
 	stubEnv("FAKE_LIMITED", "reset");
-	// Without agy, Neon cannot stand in for Opus, so the limit ends the run.
-	without(s, "agy");
 	const opened = join(s.bin, "..", "codex-thread");
 	execFileSync("mkfifo", [opened]);
 	stubEnv("FAKE_HANG_CODEX", opened);

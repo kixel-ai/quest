@@ -305,6 +305,11 @@ test("saved sessions are read only in the current format, or refused naming --ne
 	expect(
 		parseState({ ...current, sessions: [session, retired], tallies: [tally, { ...tally, reviewer: "opencode" }] }),
 	).toEqual({ ...current, sessions: [session, retired] });
+	// A state saved since, such as after a resend, still reads.
+	expect(parseState({ ...current, sessions: [session, retired] })).toEqual({
+		...current,
+		sessions: [session, retired],
+	});
 	for (const older of [
 		null,
 		// One reviewer's session alone, outside a sessions list.

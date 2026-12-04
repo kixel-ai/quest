@@ -98,18 +98,46 @@ export async function unreviewedHigh(
 	const head = sha.toLowerCase();
 	const risk = await baseRisk(github, pr);
 	const statuses = await reviewStatuses(github, pr);
-	const { counted, unread } = await countedReview(github, pr, head, statuses, { report: false, merged: false });
-	const covered = counted?.state === "current" || counted?.state === "diff-identical";
-	const currentRisk = counted?.attested.riskFile === riskFileId(risk?.blob ?? null);
-	if (counted?.passed && covered && currentRisk) return null;
+	// `skipped` also says why reading the head's merges of the base failed, when it did.
+	const { counted, skipped } = await countedReview(github, pr, head, statuses, {
+		report: false,
+		merged: false,
+	});
+	const riskFile = riskFileId(risk?.blob ?? null);
+	const uncovered = uncoveredBy(pr, head, statuses, counted, skipped, riskFile);
+	if (uncovered === null) return null;
 	const high = statusHigh(statuses) ?? (await pathHigh(github, pr, head, risk?.text ?? null));
 	if (high === null) return null;
-	const why = unread === undefined ? "" : ` (reading its merges of the base failed: ${unread})`;
-	const review =
-		covered && currentRisk && counted.attested.unrecorded
-			? `the quest review status on ${counted.oid} says ${counted.attested.outcome}, unrecorded`
-			: "no quest review status covers it";
-	return `${sha} is high, since ${high}, and ${review}${why}`;
+	return `${sha} is high, since ${high}, and ${uncovered}`;
+}
+
+/**
+ * Why the review {@link countedReview} found leaves `head` uncovered, or null when it passed, covers the head, and was
+ * set against `riskFile`, the base's risk file now. A handback names it, since the PR's checks list each status GitHub
+ * kept while the gate reads only each commit's newest, and also checks its signer, diff and risk file.
+ */
+function uncoveredBy(
+	pr: PullRequest & { base: string },
+	head: string,
+	statuses: ReviewStatus[],
+	counted: Counted | null,
+	skipped: string[],
+	riskFile: string,
+): string | null {
+	const also = skipped.length === 0 ? "" : ` (${skipped.join("; ")})`;
+	if (counted === null) {
+		const listed = statuses.some((each) => each.oid === head) ? "" : ` (GitHub lists none on ${head})`;
+		return `no ${REVIEW_CONTEXT} status covers it${listed}${also}`;
+	}
+	const on = `the ${REVIEW_CONTEXT} status on ${counted.oid}`;
+	const verdict = `${String(counted.status.state).toLowerCase()}: ${String(counted.status.description)}`;
+	// Which status is newest on the head's diff is unresolved, so the message claims none is.
+	if (counted.state !== "current" && counted.state !== "diff-identical")
+		return `${on}, ${verdict}, may be outweighed by a newer status on a diff GitHub cannot compare${also}`;
+	if (!counted.passed) return `${on}, the newest on its diff, is ${verdict}${also}`;
+	if (counted.attested.riskFile !== riskFile)
+		return `${on} was set against risk file ${counted.attested.riskFile}, but ${pr.base}'s is ${riskFile} now`;
+	return null;
 }
 
 /** The review that counts for a head: a writer's `quest review` status, and how its diff relates to the head's. */
@@ -191,7 +219,11 @@ export async function countedReview(
 			const theirs = own === null ? null : await diffOf(each.oid);
 			if ((own === null || theirs !== own) && !(await carried(each.oid))) {
 				// A walk that failed may have stopped short of this commit, so it leaves the relation unknown.
-				rest.push({ each, known: own !== null && theirs !== null && unread === undefined });
+				const known = own !== null && theirs !== null && unread === undefined;
+				// The gate names it, since a handback otherwise hides why an earlier pass stopped counting; a report expects it.
+				if (known && !report)
+					skipped.push(`the ${REVIEW_CONTEXT} status on ${each.oid} covers another diff than ${head}'s`);
+				rest.push({ each, known });
 				continue;
 			}
 		}

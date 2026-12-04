@@ -4,7 +4,7 @@
 import { join } from "node:path";
 import { expect } from "bun:test";
 
-import { type ReviewUpload, parseReviews } from "../packages/core/src/core";
+import { type WorkerReviewUpload, parseWorkerReviews } from "../packages/core/src/core";
 import { KIXEL, type Call, git } from "./review-fakes";
 import { stubEnv, stubGlobal } from "./stubs";
 
@@ -47,13 +47,17 @@ export function onGitHub(
 	forkBaseTip: string | undefined;
 	/** Whether GitHub refuses the token's statuses, as for a user who cannot push. */
 	forbidden: boolean;
+	/** How many of the newest statuses GitHub's listing leaves out, as a read just after a write can. */
+	lagging: number;
+	/** Per-repository `permissions.push` reported by `GET /repos/<owner>/<repo>`, when set. */
+	pushAccess: Record<string, boolean>;
 	/** How many times upstream's PRs were listed. */
 	upstreamLists: number;
 	/** Called as upstream's PRs are listed, with the count so far, to change them between a run's reads. */
 	listing: ((count: number) => void) | undefined;
 	/** The repositories Kixel Quest serves. */
 	served: string[];
-	posts: ReviewUpload[];
+	posts: WorkerReviewUpload[];
 } {
 	const upstreamPulls = pulls;
 	const local = git(repo, "remote", "get-url", "origin");
@@ -63,10 +67,12 @@ export function onGitHub(
 	const writes = Object.assign([] as { body: string }[], {
 		statuses: [] as { sha: string; state: string; context: string; description: string; target_url: string }[],
 		attestedIn: [] as string[],
-		posts: [] as ReviewUpload[],
+		posts: [] as WorkerReviewUpload[],
 		forkMergeBase: undefined as string | undefined,
 		forkBaseTip: undefined as string | undefined,
 		forbidden: false,
+		lagging: 0,
+		pushAccess: {} as Record<string, boolean>,
 		upstreamLists: 0,
 		listing: undefined as ((count: number) => void) | undefined,
 		served: [`${fork ? "upstream" : "acme"}/widget`],
@@ -75,6 +81,7 @@ export function onGitHub(
 	const created: string[] = [];
 	const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status });
 	const info = (login: string, parent: string | null) => ({
+		id: login === "acme" ? 3001 : login === "upstream" ? 3002 : 3003,
 		owner: { login },
 		name: "widget",
 		fork: parent !== null,
@@ -82,6 +89,9 @@ export function onGitHub(
 		default_branch: "main",
 		clone_url: `https://github.com/${login}/widget.git`,
 		ssh_url: `git@github.com:${login}/widget.git`,
+		...(`${login}/widget` in writes.pushAccess
+			? { permissions: { push: writes.pushAccess[`${login}/widget`] } }
+			: {}),
 	});
 	stubEnv("GH_TOKEN", "token");
 	stubEnv("QUEST_FORGE", "github");
@@ -92,7 +102,7 @@ export function onGitHub(
 			// It serves the repository, whose reads QUEST_FORGE keeps on GitHub.
 			if (url.pathname === "/forge") return json({ login: "agent", repositories: writes.served });
 			if (url.pathname === "/reviews" && init?.method === "POST") {
-				const upload = parseReviews(JSON.parse(String(init.body)));
+				const upload = parseWorkerReviews(JSON.parse(String(init.body)));
 				writes.posts.push(upload);
 				return json({ runs: upload.runs.length, outcomes: upload.outcomes.length });
 			}
@@ -158,6 +168,7 @@ export function onGitHub(
 		if (statusList && (init?.method ?? "GET") === "GET")
 			return json(
 				writes.statuses
+					.slice(0, writes.statuses.length - writes.lagging)
 					.map((status, i) => ({
 						...status,
 						id: i + 1,

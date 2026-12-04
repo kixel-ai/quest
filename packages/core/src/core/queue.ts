@@ -30,8 +30,9 @@ export interface QueueEvent {
 	reason: string | null;
 }
 
-/** What the daemon posts at once. */
+/** What the daemon posts at once: events in the one repository whose GitHub ID it carries. */
 export interface QueueUpload {
+	repositoryId: number;
 	events: QueueEvent[];
 }
 
@@ -58,14 +59,19 @@ function event(value: unknown): QueueEvent {
 	};
 }
 
-/** A queue post's body, failing whole on any malformed event or more than {@link QUEUE_EVENT_LIMIT}. */
+/**
+ * A queue post's body, failing whole on any malformed event, more than {@link QUEUE_EVENT_LIMIT}, or events naming more
+ * than one repository.
+ */
 export function parseQueue(value: unknown): QueueUpload {
 	if (!isObject(value)) return fail("not an object");
-	exact(value, ["events"], "the post");
+	exact(value, ["repositoryId", "events"], "the post");
+	const repositoryId = pull(value.repositoryId, "the post's repository ID");
 	if (!Array.isArray(value.events)) return fail("the post has no event list");
 	if (value.events.length > QUEUE_EVENT_LIMIT) fail(`the post holds more than ${QUEUE_EVENT_LIMIT} events`);
 	const events = value.events.map(event);
 	const key = (e: QueueEvent) => JSON.stringify([e.repository, e.base, e.number, e.at, e.candidate, e.state]);
 	if (new Set(events.map(key)).size !== events.length) fail("the post holds an event twice");
-	return { events };
+	if (new Set(events.map((e) => e.repository)).size > 1) fail("the post names more than one repository");
+	return { repositoryId, events };
 }

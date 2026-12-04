@@ -12,15 +12,16 @@ import {
 	waits,
 } from "@kixel-ai/quest-core/core";
 import { type Connection, insert } from "./clickhouse";
+import type { Identity } from "./repositories";
 
-/** Publish a complete snapshot only after every document has been stored. */
+/** Publish a complete snapshot of `repository`'s tree only after every document has been stored. */
 export async function writeTree(
 	db: Connection,
-	repository: string,
+	{ name: repository, id: repository_id }: Identity,
 	commit: string,
 	pushed_at: string,
 	files: ReadonlyMap<string, string>,
-	claims: ReadonlyMap<string, string>,
+	claims: ReadonlyMap<string, string | null>,
 ) {
 	const docs = [...files]
 		.filter(([path]) => path.startsWith("quest/") && isQuest(path))
@@ -51,6 +52,7 @@ export async function writeTree(
 						: state_after_schedule;
 		return {
 			repository,
+			repository_id,
 			commit,
 			pushed_at,
 			path: doc.path,
@@ -68,5 +70,5 @@ export async function writeTree(
 		};
 	});
 	if (rows.length) await insert(db, "quest_snapshots", rows);
-	await insert(db, "quest_trees", [{ repository, commit, pushed_at, quests: rows.length }]);
+	await insert(db, "quest_trees", [{ repository, repository_id, commit, pushed_at, quests: rows.length }]);
 }

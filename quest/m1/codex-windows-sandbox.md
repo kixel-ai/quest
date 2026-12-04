@@ -8,6 +8,8 @@ Non-goals: relaxing read-only or offline isolation, enabling untrusted repositor
 
 ## Plan
 
+Decided 2026-12-04 (maintainer, `/quest-import` of [#1372](https://github.com/kixel-ai/quest/issues/1372)): ✅ fold #1372's level-M outage on native Windows into this quest, since `M` and up seat Sol and Opus with no fallback by design (rejected: Claude filling both seats, which drops harness diversity; moving this quest to `m0`). Until it lands, Windows level-M reviews run from a Linux host.
+
 Deferred from [kixel-ai/quest#1182](https://github.com/kixel-ai/quest/pull/1182): `packages/cli/src/review.ts` currently returns `ReviewerUnavailableError("codex", "not supported", ...)` on `win32` because Codex CLI 0.172.0 on Windows 11 rejected harmless read-only PowerShell commands under `--ignore-user-config` + `sandbox_mode=read-only`, and selecting the elevated backend hit a runner pipe timeout over native SSH.
 
 - On a native Windows host (reusing `just review-sandbox` / a local mock model endpoint so tests do not burn account quota), test Codex CLI's Windows sandbox backends with `--ignore-user-config` and identify a backend that works cleanly in both interactive and SSH sessions.
@@ -25,3 +27,4 @@ Tests: unit tests for Windows Codex argv/sandbox flags and unavailable-backend p
 ## Closes
 
 - [#1186](https://github.com/kixel-ai/quest/issues/1186)
+- [#1372](https://github.com/kixel-ai/quest/issues/1372)

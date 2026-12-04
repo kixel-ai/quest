@@ -15,7 +15,7 @@ import {
 } from "@kixel-ai/quest-core/github/client";
 import type { Repository } from "@kixel-ai/quest-core/core";
 import { lacksApproval } from "@kixel-ai/quest-core/github/merge";
-import { type Entry, git, type LandMethod, type Plan } from "./land";
+import { type Entry, git, isHeld, type LandMethod, type Plan, readPull } from "./land";
 import type { Reason } from "@kixel-ai/quest-core/github/land";
 import { authenticatedRead } from "./land-git";
 import { jobLog } from "./land-checks";
@@ -24,6 +24,7 @@ import {
 	apiDependencies,
 	daemonLoop,
 	defaultBranch,
+	repositoryId,
 	EXCERPT,
 	excerpt,
 	installationToken,
@@ -32,16 +33,7 @@ import {
 	save,
 	startDaemon,
 } from "./land-daemon";
-import {
-	advanceFixes,
-	endPick,
-	type FixContext,
-	HELD,
-	isHeld,
-	readPull,
-	readRemoval,
-	requeuedHeads,
-} from "./land-watch-fix";
+import { advanceFixes, endPick, type FixContext, HELD, readRemoval, requeuedHeads } from "./land-watch-fix";
 import { queueReporter, type QueueReporter } from "./land-events";
 import { leaveOwnQueue, type OwnQueue, ownPass } from "./land-queue";
 import {
@@ -54,7 +46,7 @@ import {
 	latestRelease,
 } from "./land-bump";
 import { pruneLogs } from "./land-prune";
-import { enabledHead, headBefore } from "@kixel-ai/quest-core/github/status";
+import { enabledHead, headBefore } from "@kixel-ai/quest-core/github/activity";
 import { describe, readSignals } from "@kixel-ai/quest-core/github/signals";
 
 export { readRemoval } from "./land-watch-fix";
@@ -1081,7 +1073,13 @@ export async function watch(
 					read,
 				}
 			: undefined;
-		const report = queueReporter(`${repository.owner}/${repository.repo}`, base, process.env, { ...now, warn });
+		const report = queueReporter(
+			`${repository.owner}/${repository.repo}`,
+			() => repositoryId(new GitHub(probe), repository),
+			base,
+			process.env,
+			{ ...now, warn },
+		);
 		const observe = report && observeQueue(report, warn);
 		const queue: OwnQueue = {
 			report,

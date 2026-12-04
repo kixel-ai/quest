@@ -26,12 +26,14 @@ import {
 	type Seat,
 	type Routing,
 	type SessionRecord,
+	sessionTiming,
 	type Size,
 	SIZES,
 	type Tier,
 	riskier,
 	TIERS,
 	WAIT_KINDS,
+	type WaitKind,
 } from "@kixel-ai/quest-core/core";
 import { savedAdvice } from "./advise";
 import { type Started, readRemoteStarts, readRouting, readStarted } from "./routing";
@@ -155,6 +157,7 @@ export interface PullRow {
 	/** Each online reviewer's passes and findings, as GitHub shows them. */
 	online: OnlineReview[];
 	sessions: SessionRow[];
+	benchmark: ReturnType<typeof benchmark> | null;
 }
 
 export interface SpendRow extends Tokens {
@@ -223,7 +226,7 @@ export interface ReviewerRow {
 	spent: Spend;
 }
 
-/** One writer A/B arm at one size in one cohort, over the PRs every Implementer line of which names both. */
+/** One writer A/B arm at one size in one cohort, over the PRs whose first Implementer line names both. */
 export interface ArmRow extends Omit<AccuracyRow, "size" | "spent"> {
 	/** The A/B the PRs were drawn in, null for lines written before cohorts were named, so no readout mixes two. */
 	cohort: string | null;
@@ -235,6 +238,8 @@ export interface ArmRow extends Omit<AccuracyRow, "size" | "spent"> {
 	/** Merged PRs old enough to judge their 7-day escape, and how many escaped. */
 	judged: number;
 	escaped: number;
+	/** Its PRs a later writer continued off the arm, as when the arm's model hit its usage limit. */
+	offArm: number;
 	/**
 	 * Spend in every role on the merged PRs with sessions, plus their share of each merged fix's spend; incomplete
 	 * when a fix whose merge-time attribution is unavailable merged after one of them.
@@ -316,6 +321,8 @@ export interface Usage {
 	 * it falls; narrowed, those whose culprit or fix is reported. Incidents reach only the store.
 	 */
 	breakages: Breakage[];
+	/** Culprit PRs GitHub could not return for the report. */
+	unreadCauses: number[];
 	/** Merged PRs whose merge-time attribution is unavailable. Their claims are excluded from the report. */
 	unreadFixes: number[];
 	/** The sessions on no PR reported here, from every repository and agent token-max reads; null when narrowed. */
@@ -660,49 +667,48 @@ export const causes = (body: string, repository: Repository): number[] => [
 	...new Set(culprits(body, repository).map((cause) => cause.number)),
 ];
 
-/** PR `number` of `repository`, or null when GitHub has none, as for a mistyped `## Caused by` link. */
-export async function readPull(client: GitHub, repository: Repository, number: number): Promise<Pull | null> {
-	const response = await client.request(`${repositoryPath(repository)}/pulls/${number}`, { allow: [404] });
-	return response.status === 404 ? null : pull(object(await response.json()));
+function pullResponse(client: GitHub, repository: Repository, number: number, allow: number[]): Promise<Response> {
+	return client.request(`${repositoryPath(repository)}/pulls/${number}`, { allow });
 }
+
+/** PR `number` of `repository`, or null when GitHub returns 404. */
+export async function readPull(client: GitHub, repository: Repository, number: number): Promise<Pull | null> {
+	const response = await pullResponse(client, repository, number, [404]);
+	return response.ok ? pull(object(await response.json())) : null;
+}
+
+type ReadCulprit = (number: number) => Promise<Pull | "missing" | "inaccessible">;
 
 /** Read a named culprit outside the report window once, including a missing PR. */
 function culpritReader(client: GitHub, repository: Repository, pulls: Pull[]) {
-	const known = new Map(pulls.map((pull) => [pull.number, Promise.resolve<Pull | null>(pull)]));
-	return (number: number): Promise<Pull | null> => {
+	const known = new Map<number, ReturnType<ReadCulprit>>(pulls.map((pull) => [pull.number, Promise.resolve(pull)]));
+	const unreadCauses = new Set<number>();
+	const readCulprit: ReadCulprit = (number) => {
 		let found = known.get(number);
-		if (found === undefined) known.set(number, (found = readPull(client, repository, number)));
+		if (found === undefined) {
+			found = pullResponse(client, repository, number, [403, 404, 451]).then(async (response) => {
+				if (response.ok) return pull(object(await response.json()));
+				unreadCauses.add(number);
+				return response.status === 404 ? "missing" : "inaccessible";
+			});
+			known.set(number, found);
+		}
 		return found;
 	};
-}
-
-/** What {@link fixBreakages} reads. */
-interface FixSources {
-	client: GitHub;
-	repository: Repository;
-	pulls: Pull[];
-	/** Merge-time bodies of fixes, leaving the culprit's current record in `pulls`. */
-	attribution: Pull[];
-	/** The PRs a narrowed report shows; unset, every breakage. */
-	only?: Set<number>;
-	readCulprit?: ReturnType<typeof culpritReader>;
+	return { readCulprit, unreadCauses };
 }
 
 /**
- * A breakage for each culprit the merged PRs among `pulls` name under `## Caused by`, found when the fix opened, with
- * the incident its line closes. A culprit outside `pulls` is read from GitHub, once each; a link to no PR names no
- * culprit. An incident several lines close keeps the line of the fix updated last, so no incident counts twice.
- * Given `only`, it keeps only the breakages whose fix or culprit `only` names.
+ * Breakages named in merged fixes' merge-time descriptions, found when the fix opened. An incident several fixes
+ * close keeps the fix updated last. Given `only`, keep the breakages whose fix or culprit it names.
  */
-async function fixBreakages({
-	client,
-	repository,
-	pulls,
-	attribution,
-	only,
-	readCulprit = culpritReader(client, repository, pulls),
-}: FixSources): Promise<BreakageRecord[]> {
-	const breakages: BreakageRecord[] = [];
+async function fixBreakages(
+	attribution: Pull[],
+	repository: Repository,
+	readCulprit: ReadCulprit,
+	only: ReadonlySet<number> | null,
+): Promise<Breakage[]> {
+	const breakages: Breakage[] = [];
 	const seen = new Set<string>();
 	// GitHub lists the newest update first.
 	for (const fix of attribution.filter((each) => each.state === "merged"))
@@ -711,13 +717,14 @@ async function fixBreakages({
 			// A narrowed report reads no culprit of a breakage it leaves out.
 			if (only && !only.has(fix.number) && !only.has(cause.number)) continue;
 			const culprit = await readCulprit(cause.number);
-			if (!culprit) continue;
-			const breakage: BreakageRecord = {
+			if (typeof culprit === "string") continue;
+			const breakage: Breakage = {
 				repository: key(repository),
 				culprit: culpritOf(culprit),
 				fix: fix.number,
 				incident: cause.incident,
 				found: cause.found,
+				reviewer: cause.reviewer,
 				at: new Date(fix.created).toISOString(),
 			};
 			if (!seen.has(breakageKey(breakage))) breakages.push(breakage);
@@ -1009,6 +1016,7 @@ function pullRow(each: Pull, fixedBy: Map<number, number[]>, escaped: PullRow["e
 		escaped,
 		online: [],
 		sessions: [],
+		benchmark: null,
 	};
 }
 
@@ -1084,13 +1092,22 @@ export function heading(pulls: Pull[]): (reached: Reached) => boolean {
 }
 
 /**
+ * A fork as lowercase `owner/repo` and its GitHub ID, resolved when its PR was found, so its sessions stay its own if
+ * another repository takes the name before they are sent.
+ */
+export interface Fork {
+	repository: string;
+	id: number;
+}
+
+/**
  * The PR `quest review` or `quest advise` recorded a session it started on, by URL so a same-numbered PR in another
  * repository never claims it, or null when it recorded on none; its branch; and its role.
  */
 export interface Reviewed {
 	pull: string | null;
-	/** The fork, as `owner/repo`, when `pull` is its own PR, whose sessions are sent there rather than upstream. */
-	base?: string;
+	/** The fork when `pull` is its own PR, whose sessions are sent there rather than upstream. */
+	base?: Fork;
 	branch: string;
 	role: "classifying" | "reviewing" | "advising";
 }
@@ -1553,42 +1570,37 @@ function reviewerRows(pulls: PullRow[]): ReviewerRow[] {
 }
 
 /**
- * The writer A/B's rollup: each sized PR whose every Implementer line names the same arm, cohort, writer, and advisor
- * counts in it, under the cohort, size, and writer its first line names, with every session's spend on it, the
- * advisor's included, an effort of `unknown` matching any but making the row's effort `unknown`; a writer off its arm, such as a fallback that names none or an iterate on another model, effort, or
- * advisor, leaves its PR in neither.
+ * The writer A/B's rollup: each sized PR whose first Implementer line names an arm counts in it, under the cohort,
+ * size, arm, writer, effort, and advisor that line names, with every session's spend on it, the advisor's included.
+ * Iterates hand an armed PR to the next writer at the arm's usage limit, so a later line off the arm (another arm,
+ * cohort, writer, advisor, or known effort) keeps the PR in its arm, lest the arm that hits more limits lose its
+ * harder PRs, and counts it in `offArm`.
  */
 async function armRows(
 	pulls: PullRow[],
 	all: Map<number, PullRow>,
 	fixCauses: Map<number, number[]>,
-	readCulprit: ReturnType<typeof culpritReader>,
+	readCulprit: ReadCulprit,
 	mergedAt: Map<number, number>,
 	unreadFixes: number[],
 ): Promise<ArmRow[]> {
 	const rows = new Map<string, ArmRow>();
 	const seen = new Map<ArmRow, Set<string>>();
-	const fixShares = new Map<number, number>();
+	const fixShares = new Map<number, number | null>();
 	const latest = tallied(pulls, (each) => each.implementers.length > 0);
 	for (const each of pulls) {
 		const first = each.implementers[0];
 		if (!first?.arm || each.size === null || each.unread.length > 0) continue;
-		const { harness, model, advisor, arm, cohort } = first;
-		// A line that did not report its effort leaves the PR's treatment unverified.
-		const effort = each.implementers.some((other) => other.effort === "unknown") ? "unknown" : first.effort;
-		const efforts = new Set(each.implementers.map((other) => other.effort).filter((e) => e !== "unknown"));
-		if (
-			efforts.size > 1 ||
-			each.implementers.some(
-				(other) =>
-					other.arm !== arm ||
-					other.cohort !== cohort ||
-					other.harness !== harness ||
-					other.model !== model ||
-					other.advisor !== advisor,
-			)
-		)
-			continue;
+		const { harness, model, advisor, arm, cohort, effort } = first;
+		const offArm = each.implementers.some(
+			(other) =>
+				other.arm !== arm ||
+				other.cohort !== cohort ||
+				other.harness !== harness ||
+				other.model !== model ||
+				other.advisor !== advisor ||
+				(other.effort !== "unknown" && effort !== "unknown" && other.effort !== effort),
+		);
 		const id = JSON.stringify([cohort, each.size, arm, harness, model, effort, advisor]);
 		let row = rows.get(id);
 		if (!row) {
@@ -1605,10 +1617,12 @@ async function armRows(
 				spend: zero(),
 				judged: 0,
 				escaped: 0,
+				offArm: 0,
 				mergedSpend: { pulls: 0, cost: 0, complete: true },
 			};
 			rows.set(id, row);
 		}
+		if (offArm) row.offArm++;
 		outcome(row, each, latest);
 		sessionsOn(row, seen, each);
 		const escaped = each.escaped[7];
@@ -1624,10 +1638,15 @@ async function armRows(
 				let shares = fixShares.get(fix);
 				if (shares === undefined) {
 					shares = 0;
-					for (const cause of fixCauses.get(fix)!) if (await readCulprit(cause)) shares++;
+					for (const cause of fixCauses.get(fix)!) {
+						const culprit = await readCulprit(cause);
+						if (culprit === "inaccessible") shares = null;
+						else if (shares !== null && culprit !== "missing") shares++;
+					}
 					fixShares.set(fix, shares);
 				}
-				addPullCost(row.mergedSpend, all.get(fix)!, shares);
+				if (shares === null) row.mergedSpend.complete = false;
+				else addPullCost(row.mergedSpend, all.get(fix)!, shares);
 			}
 		}
 	}
@@ -1768,16 +1787,38 @@ function riskNote(risk: RecordedRisk): string {
 
 /** How long `sessions` waited on a person's answer, in milliseconds, a shared session's in its share. */
 function personWait(sessions: SessionRow[]): number {
-	return waitsByKind(sessions).get("person") ?? 0;
+	return sessions.reduce((sum, s) => sum + (sessionTiming(s).byKind.person ?? 0) / s.pulls.length, 0);
 }
 
-/** How long `sessions` waited, in milliseconds by kind, a shared session's waits counted in its share. */
-function waitsByKind(sessions: SessionRow[]): Map<string, number> {
-	const totals = new Map<string, number>();
-	for (const s of sessions)
-		for (const w of s.waits ?? [])
-			totals.set(w.kind, (totals.get(w.kind) ?? 0) + (Date.parse(w.end) - Date.parse(w.start)) / s.pulls.length);
-	return totals;
+/** Measured per-PR totals, dividing shared sessions over their PRs as ClickHouse does. */
+function benchmark(sessions: SessionRow[]) {
+	const spend = zero();
+	const byKind: Partial<Record<WaitKind, number>> = {};
+	let active: number | null = null;
+	let wait: number | null = null;
+	let cpu: number | null = null;
+	let unknown = 0;
+	let sessionsWithoutTurns = 0;
+	let sessionsWithoutWaits = 0;
+	for (const s of sessions) {
+		const share = s.pulls.length;
+		for (const m of s.models) add(spend, portion(s, m));
+		const timing = sessionTiming(s);
+		if (timing.active === null) sessionsWithoutTurns++;
+		else active = (active ?? 0) + timing.active / share;
+		if (timing.waiting === null) sessionsWithoutWaits++;
+		else wait = (wait ?? 0) + timing.waiting / share;
+		if (timing.cpu !== null) cpu = (cpu ?? 0) + timing.cpu / share;
+		unknown += timing.unknown / share;
+		for (const kind of WAIT_KINDS) {
+			const ms = timing.byKind[kind];
+			if (ms !== undefined) byKind[kind] = (byKind[kind] ?? 0) + ms / share;
+		}
+	}
+	// Session pricing can include requests that the model breakdown cannot identify.
+	spend.cost = sessions.reduce((sum, s) => sum + s.cost / s.pulls.length, 0);
+	spend.complete &&= sessions.every((s) => s.complete);
+	return { ...spend, active, wait, unknown, cpu, byKind, sessionsWithoutTurns, sessionsWithoutWaits };
 }
 
 function onlineRows(pulls: PullRow[]): OnlineRow[] {
@@ -1911,7 +1952,7 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 	const allRows = all.map((pull) => pullRow(pull, fixedBy, escaped.get(pull.number)!));
 	const rows = only === null ? allRows : allRows.filter((row) => only.has(row.number));
 	const byNumber = new Map(allRows.map((row) => [row.number, row]));
-	const readCulprit = culpritReader(client, repository, all);
+	const { readCulprit, unreadCauses } = culpritReader(client, repository, all);
 	const ssh = options.ssh ?? [];
 	const read = deps.sessions(new Date(since), ssh);
 	const current = currentNamer(client);
@@ -2013,6 +2054,7 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 	for (const row of rows) {
 		const read = online.get(row.number);
 		row.online = read?.online ?? [];
+		if (row.sessions.length) row.benchmark = benchmark(row.sessions);
 		// `quest ready` and hand edits drop the section before merge, so an earlier body counts too.
 		if (read?.bodies.some(handedBack)) row.handedBack = true;
 	}
@@ -2022,18 +2064,7 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 		repository,
 		rows.filter((row) => row.state === "merged").map((row) => row.number),
 	);
-	const breakages = named(
-		await fixBreakages({
-			client,
-			repository,
-			pulls: all,
-			attribution,
-			only: only ?? undefined,
-			readCulprit,
-		}),
-		attribution,
-		repository,
-	);
+	const breakages = await fixBreakages(attribution, repository, readCulprit, only);
 	return {
 		repository: key(repository),
 		since: options.since,
@@ -2062,6 +2093,7 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 		decisions,
 		unreadDecisions,
 		breakages,
+		unreadCauses: [...unreadCauses],
 		unreadFixes,
 		unattributed,
 		folded: { copies: folded.length, hosts: [...new Set(folded.map((session) => session.host))] },
@@ -2100,21 +2132,8 @@ const answers = (r: Omit<OnlineReview, "reviewer" | "finalHead">) =>
 
 const seat = ({ model, effort }: Seat) => `${model} ${effort}`;
 
-/** A fix's breakage: its culprit's tier, size, writers, and reviewers, then who found it, and when after the merge. */
-/** A breakage as `quest usage` reports it, with the reviewer its fix's line names, which no upload carries. */
+/** A breakage as `quest usage` reports it, with the named reviewer or null. */
 export type Breakage = BreakageRecord & { reviewer: string | null };
-
-/** Each of `breakages` with the reviewer its fix's `## Caused by` line names, read from that fix among `pulls`. */
-function named(breakages: BreakageRecord[], pulls: Pull[], repository: Repository): Breakage[] {
-	const fixes = new Map(pulls.map((each) => [each.number, each]));
-	return breakages.map((b) => {
-		const fix = b.fix === null ? undefined : fixes.get(b.fix);
-		const cause = culprits(fix?.body ?? "", repository).find(
-			(c) => c.number === b.culprit?.number && c.incident === b.incident,
-		);
-		return { ...b, reviewer: cause?.reviewer ?? null };
-	});
-}
 
 function breakageText(b: Breakage): string {
 	const c = b.culprit!;
@@ -2141,18 +2160,6 @@ const duration = (ms: number) =>
 		: ms >= 7_200_000
 			? `${(ms / 3_600_000).toFixed(1)}h`
 			: `${Math.round(ms / 60_000)}m`;
-
-/**
- * The time a PR's sessions spent in each kind of wait, a shared session's in its share, and how many sessions'
- * waits are unknown, as for those read on another host; empty when there is nothing to say.
- */
-function waitTotals(sessions: SessionRow[]): string {
-	const totals = waitsByKind(sessions);
-	const unknown = sessions.filter((s) => s.waits === null).length;
-	const parts = WAIT_KINDS.filter((kind) => totals.has(kind)).map((kind) => `${kind} ${duration(totals.get(kind)!)}`);
-	if (unknown) parts.push(`unknown for ${unknown} session${unknown === 1 ? "" : "s"} on other hosts`);
-	return parts.join(", ");
-}
 
 /** Rows of cells, each column padded to its widest cell. */
 function table(rows: string[][]): string[] {
@@ -2219,8 +2226,22 @@ export function usageLines(report: Usage): string[] {
 			]),
 		);
 		if (sessions.length) lines.push("  sessions:", ...table(sessions));
-		const waited = waitTotals(row.sessions);
-		if (waited) lines.push(`  waits: ${waited}`);
+		if (row.benchmark) {
+			const b = row.benchmark;
+			const measured = (ms: number | null) => (ms === null ? "unknown" : duration(ms));
+			lines.push(
+				`  total: ${tokens(b)}, observed CPU ${measured(b.cpu)}`,
+				`  time: active ${measured(b.active)}, timed waits ${measured(b.wait)}, unknown remainder ${duration(b.unknown)}`,
+			);
+			if (b.sessionsWithoutTurns || b.sessionsWithoutWaits)
+				lines.push(
+					`  timing coverage: ${b.sessionsWithoutTurns} sessions without measured turns, ${b.sessionsWithoutWaits} without wait data`,
+				);
+			const kinds = WAIT_KINDS.flatMap((kind) =>
+				b.byKind[kind] === undefined ? [] : [`${kind} ${duration(b.byKind[kind]!)}`],
+			);
+			if (kinds.length) lines.push(`  waits by kind (may overlap): ${kinds.join(", ")}`);
+		}
 	}
 	if (report.spend.length)
 		lines.push(
@@ -2288,7 +2309,7 @@ export function usageLines(report: Usage): string[] {
 				const a = report.arms[index]!;
 				return [
 					line,
-					`     7-day escapes ${a.escaped}/${a.judged} (${percent(a.escaped, a.judged)}), ${armCost(a)}`,
+					`     7-day escapes ${a.escaped}/${a.judged} (${percent(a.escaped, a.judged)}), ${armCost(a)}; ${a.offArm} continued off the arm`,
 				];
 			}),
 		);
@@ -2371,6 +2392,8 @@ export function usageLines(report: Usage): string[] {
 			"Breakages, by the merged fix naming its culprit under ## Caused by:",
 			...table(report.breakages.map((b) => [" ", `#${b.culprit!.number}`, breakageText(b)])),
 		);
+	if (report.unreadCauses.length)
+		lines.push("", `Culprit PRs unread: ${report.unreadCauses.map((n) => `#${n}`).join(", ")}.`);
 	if (report.unreadFixes.length)
 		lines.push(
 			"",

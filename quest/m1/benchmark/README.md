@@ -4,8 +4,8 @@
 
 Software development in moq-dev's and Kixel's repositories is run as a
 benchmark with several axes. Every change records its risk tier, what it
-cost (tokens, compute, and time split into working and blocked on CI,
-GitHub, git, or a person), who wrote and reviewed it, and what it later
+cost (tokens, observed CPU, active turn time, tool-timed waits, and unknown
+time), who wrote and reviewed it, and what it later
 broke. The tier, set from the change itself, scales its guardrails: review
 depth and human approval, never CI. The maintainer
 steers from a report of all of it without reading code, and adds or removes
@@ -14,7 +14,7 @@ toward zero.
 
 This epic's own work is the end-to-end check: one real PR, taken from its
 first session to a week after its merge, shows in Kixel Quest's
-[visibility web UI](/quest/m0/visibility/ui.md) (`/`, `/routing`, `/quality`) and `quest query` with its tier and reason, its cost on every axis, its reviews, and
+[visibility web UI](/packages/server/src/ui/panels.ts) (`/`, `/routing`, `/quality`) and `quest query` with its tier and reason, its cost on every axis, its reviews, and
 anything it broke, and the numbers match what `quest usage` prints for it.
 
 Non-goals: storing records in PR bodies or git; a dashboard in `quest`
@@ -59,9 +59,9 @@ maintainer's typed messages since 2026-10-01):
   puts private cost in public repositories; rebuilding from each host's
   transcripts on demand, which is slow and lost when transcripts are
   pruned).
-- How is time classified? ✅ Exact where a tool already times the wait, a
-  cheap model for the rest of the transcript (rejected: the model alone;
-  tool timings alone).
+- How is time measured? ✅ Measure active turns and tool-timed waits, and
+  report the remaining time as unknown (rejected: restore the model-based
+  time split). [Maintainer decision, 2026-12-03](https://github.com/kixel-ai/quest/pull/1350#issuecomment-7386013435)
 - Who sets the risk tier? ✅ The diff (user: "effort is for writing the
   code, and risk is for merging it"). Size keeps routing the writer.
   Rejected: set at planning and re-judged from the diff; a separate score
@@ -132,17 +132,49 @@ Per axis, on #819, #832, #849, #850, #871, and #887:
   (run 45521382739); `quest usage` counts only `## Caused by` lines and
   reports nothing for it.
 
+### Check of 2026-12-03
+
+The ClickHouse cutover is still pending. The live `/routing` and `/quality`
+routes returned 404. The dashboard on `main` can show per-PR spend, open PRs,
+aggregate reviewer totals, and recorded culprits. Its per-PR spend panel omits
+tokens, CPU, and waits. Its reviewer totals do not identify a PR's rounds,
+scores, or findings. The underlying SQL exposes session tokens and recorded waits,
+review runs and rounds, and recorded breakages. That coverage does not yet
+provide the comparison across `/`, `/routing`, `/quality`, and `quest query`.
+
+`quest usage --since 2026-11-23 --pr 850 --json` on this host reported medium
+risk with a reason, two reviewers, and no seven-day escape. It attributed no
+sessions to the PR here. Run the full comparison with usage exports from the
+host that recorded its sessions. [Candidate PR](https://github.com/kixel-ai/quest/pull/850)
+
+The [Worker move](https://github.com/kixel-ai/quest/pull/1057) removed the
+model-based split. Reports now use recorded turn boundaries and tool-timed
+waits. Missing boundaries leave time unknown. Overlapping waits count once
+in the combined total. `quest wait` measures time waiting for PR or queue
+activity. Shell command duration alone cannot distinguish time blocked by
+git or GitHub from time doing work.
+
+The comparison uses the PR's lifetime cost and measurements on `/routing`,
+the PR measurements on `/`, its review rounds and culprits on `/quality`,
+and the corresponding `quest query` views. Apply the repository and PR
+filters on each page. Use `quest usage` locally on each recording host
+with a window covering the complete PR, since its SSH session export
+includes token counts and leaves transcript timing and wait logs unavailable.
+
+## Waiting
+
+- Host configuration: Finish the [visibility cutover](/quest/m0/visibility/README.md)
+  and [historical backfill](/quest/m0/visibility/r2-backfill.md). Then compare the
+  dashboard and `quest query` with `quest usage` for one mature PR whose
+  first-session records are available, starting with the candidate above.
+  Historical R2 records have timed waits and may have CPU samples. Turn
+  timings require records rebuilt and resent from their retained transcripts.
+
 ## Scheduled
 
 - 2026-12-02 - the first day, in any timezone, that a PR whose every session reached Kixel Quest, such as #850 (merged 2026-11-24 03:02 UTC), is a full week past its merge
 
-## Required
-
-- [Thin visibility web UI](/quest/m0/visibility/ui.md) - replaces `/factory` with the ClickHouse visibility views validated here
-
 ## Related
 
-- [Routing evidence](/quest/m1/routing-evidence/README.md) - measures what
-  each writer and reviewer effort buys; its tallies become records here
 - [Model check](/quest/m1/model-check.md) - retunes routing each milestone
   from the same records

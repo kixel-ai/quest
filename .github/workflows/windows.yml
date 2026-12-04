@@ -1,6 +1,6 @@
 name: Windows
 
-# The native Windows suite, quest.toml's nightly `windows` task, runs nightly on
+# The native Windows suite, quest.toml's nightly `windows-*` tasks, runs nightly on
 # main through platform.yml, outside pull requests and the merge queue, so a
 # Windows regression may land and the next run catches it. GitHub reports a
 # failed scheduled run only to the account that last changed the cron schedule
@@ -22,12 +22,18 @@ jobs:
   # This repository's own copy, so a change to it runs here first.
   x64:
     uses: ./.github/workflows/platform.yml # zizmor: ignore[self-repository] actionlint 1.7.12 cannot read `$/`.
+    permissions:
+      contents: read
+      id-token: write
     with:
       tier: nightly
       os: '["windows"]'
       timeout-minutes: 20
   arm64:
     uses: ./.github/workflows/platform.yml # zizmor: ignore[self-repository] actionlint 1.7.12 cannot read `$/`.
+    permissions:
+      contents: read
+      id-token: write
     with:
       tier: nightly
       os: '["windows"]'

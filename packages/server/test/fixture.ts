@@ -1,0 +1,134 @@
+// A populated store for measuring the dashboards: about 90 days of telemetry across four repositories and four hosts,
+// generated inside ClickHouse so the volume costs no client round trips. `scale` multiplies the per-day volume.
+
+import { type Connection, exec } from "../src/clickhouse";
+import { aggregates } from "../src/ui/panels";
+import { admit, repositoryId } from "./seed";
+
+const names = ["kixel-ai/quest", "kixel-ai/site", "moq-dev/moq", "kixelated/dotfiles"];
+const repos = `[${names.map((name) => `'${name}'`).join(", ")}]`;
+// Each repository's ID at the same index, which writers carry beside its name.
+const ids = `[${names.map(repositoryId).join(", ")}]`;
+const hosts = "['workstation', 'build', 'laptop', 'runner']";
+const days = 90;
+
+/** Insert the populated fixture, its instants relative to now. */
+export async function populate(db: Connection, scale = 1): Promise<void> {
+	const pick = (list: string, n: string) => `${list}[(${n}) % length(${list}) + 1]`;
+	// One instant for every statement, so rows that must match across tables (a tree and its quests) do.
+	const now = Date.now();
+	const ago = (ms: string) => `fromUnixTimestamp64Milli(toInt64(${now}), 'UTC') - toIntervalMillisecond(${ms})`;
+	const day = 86_400_000;
+	const sessions = 200 * days * scale;
+	const pulls = 40 * days * scale;
+	const statements = [
+		// Four main pushes a day per repository, each a full tree of 150 quests in three milestones.
+		`INSERT INTO quest_trees (repository, repository_id, commit, pushed_at, quests)
+		SELECT ${pick(repos, "number")}, ${pick(ids, "number")}, leftPad(toString(number), 40, '0'), ${ago(`intDiv(number, 4) * ${day / 4} + 1000`)}, 150
+		FROM numbers(${4 * 4 * days})`,
+		`INSERT INTO quest_snapshots (repository, repository_id, commit, pushed_at, path, milestone, title, size, kind, state_after_schedule, scheduled_until, waits)
+		SELECT ${pick(repos, "t")}, ${pick(ids, "t")}, leftPad(toString(t), 40, '0'), ${ago(`intDiv(t, 4) * ${day / 4} + 1000`)},
+			concat('quest/m', toString(q % 3), '/q', toString(q), '.md'), concat('m', toString(q % 3)), concat('Quest ', toString(q)),
+			${pick("['XS', 'S', 'M', 'L', 'XL']", "q")}, if(q % 10 = 0, 'epic', 'quest'),
+			${pick("['ready', 'ready', 'waiting', 'blocked', 'parked', 'ready']", "q + t")}, if((q + t) % 6 = 5, today() + 1, NULL),
+			if((q + t) % 6 = 2, ['decide'], [])
+		FROM (SELECT intDiv(number, 150) AS t, number % 150 AS q FROM numbers(${4 * 4 * days * 150}))
+		WHERE q < 150 - intDiv(t, 16)`,
+		`INSERT INTO sessions (harness, session, repository, repository_id, quest, pulls, role, size, model, effort, models, cost, complete, start, end, waits, host, raw, shell_groups)
+		SELECT ${pick("['claude', 'codex']", "number")}, toString(number), ${pick(repos, "number")}, ${pick(ids, "number")},
+			if(number % 3 = 0, NULL, concat('quest/m0/q', toString(number % 150), '.md')),
+			if(number % 5 = 0, [], [toUInt32(number % ${pulls} + 1)]),
+			${pick("['implementing', 'reviewing', 'iterating', 'planning', 'classifying']", "number")},
+			${pick("['XS', 'S', 'M', 'L']", "number")}, ${pick("['claude-opus-5-5', 'claude-sonnet-5-5', 'gpt-6.2-astra']", "number")},
+			${pick("['low', 'medium', 'high']", "number")},
+			[(if(number % 2 = 0, 'claude-opus-4-8', 'gpt-6.2-astra'), 'high', 0, 0, 10000, 0, (number % 97) / 20, true)],
+			(number % 97) / 10, number % 11 != 0,
+			${ago(`(number * ${Math.floor((days * day) / sessions)})`)}, ${ago(`(number * ${Math.floor((days * day) / sessions)}) - 600000`)},
+			[('gate-queue', ${ago(`(number * ${Math.floor((days * day) / sessions)})`)}, ${ago(`(number * ${Math.floor((days * day) / sessions)}) - 5000`)}, NULL)],
+			${pick(hosts, "number")}, '{}',
+			[(NULL, 250., false, [('git status', ${ago(`(number * ${Math.floor((days * day) / sessions)})`)},
+				${ago(`(number * ${Math.floor((days * day) / sessions)}) - 5000`)}, toInt64(0))])]
+		FROM numbers(${sessions})`,
+		`INSERT INTO pulls (repository, repository_id, number, title, state, draft, head_ref, head_sha, base, author, quest, size, waits, body, opened_at, merged_at, closed_at, updated_at)
+		SELECT ${pick(repos, "number")}, ${pick(ids, "number")}, number + 1, concat('PR ', toString(number + 1)),
+			if(number % 20 = 0, 'open', if(number % 7 = 0, 'closed', 'merged')), number % 3 = 0, concat('quest/m0/q', toString(number % 150)),
+			leftPad(toString(number), 40, '0'), 'main', 'kixelated', concat('quest/m0/q', toString(number % 150), '.md'),
+			${pick("['XS', 'S', 'M', 'L']", "number")}, if(number % 4 = 0, ['decide'], []),
+			if(number % 50 = 0, concat('This reverts commit ', leftPad('1', 40, '0')), 'Body'),
+			${ago(`number * ${Math.floor((days * day) / pulls)} + ${day}`)},
+			if(number % 20 = 0 OR number % 7 = 0, NULL, ${ago(`number * ${Math.floor((days * day) / pulls)}`)}),
+			NULL, ${ago(`number * ${Math.floor((days * day) / pulls)}`)}
+		FROM numbers(${pulls})`,
+		`INSERT INTO review_runs (repository, repository_id, number, head, run, base_ref, base_sha, level, tier, classified, risk_reason, outcome, host)
+		SELECT ${pick(repos, "intDiv(number, 2)")}, ${pick(ids, "intDiv(number, 2)")}, intDiv(number, 2) + 1, leftPad(toString(intDiv(number, 2)), 40, '0'), toString(number % 2),
+			'main', leftPad('0', 40, '0'), 'M', ${pick("['low', 'medium', 'high']", "number")}, 'medium', 'reason', 'passed', 'workstation'
+		FROM numbers(${2 * pulls})`,
+		`INSERT INTO review_rounds (repository, repository_id, number, head, run, harness, session, round, model, effort, seat, findings, notes)
+		SELECT ${pick(repos, "intDiv(number, 4)")}, ${pick(ids, "intDiv(number, 4)")}, intDiv(number, 4) + 1, leftPad(toString(intDiv(number, 4)), 40, '0'), '',
+			'codex', toString(number % ${sessions}), number % 2 + 1, 'gpt-6.2-astra', 'high', ${pick("['pick', 'shadow', 'second']", "number")},
+			number % 4, 0
+		FROM numbers(${4 * pulls})`,
+		`INSERT INTO finding_outcomes (repository, number, harness, session, round, finding, outcome, reason)
+		SELECT ${pick(repos, "intDiv(number, 4)")}, intDiv(number, 4) + 1, 'codex', toString(number % ${sessions}), number % 2 + 1, 1,
+			${pick("['fixed', 'refuted', 'deferred']", "number")}, ''
+		FROM numbers(${4 * pulls})`,
+		`INSERT INTO breakage_reports (repository, culprit, culprit_merged, culprit_tier, fix_repository, fix, incident, found, reviewer, at)
+		SELECT ${pick(repos, "number * 37")}, number * 37 + 1, ${ago(`number * 37 * ${Math.floor((days * day) / pulls)}`)}, 'medium',
+			${pick(repos, "number * 37 + 1")}, number * 37 + 2, '', ${pick("['check', 'reviewer', 'queue', 'person']", "number")},
+			if(number % 4 = 1, 'shadow', NULL), ${ago(`number * 37 * ${Math.floor((days * day) / pulls)} - ${day}`)}
+		FROM numbers(${Math.floor(pulls / 37)})`,
+		`INSERT INTO queue_events (repository, repository_id, base, number, candidate, state, at, duration_ms, reason, host)
+		SELECT ${pick(repos, "intDiv(number, 3)")}, ${pick(ids, "intDiv(number, 3)")}, 'main', intDiv(number, 3) + 1, leftPad(toString(number), 40, '0'),
+			${pick("['testing', 'landed', 'dropped']", "number")}, ${ago(`intDiv(number, 3) * ${Math.floor((days * day) / pulls)}`)},
+			if(number % 3 = 0, 60000, NULL), if(number % 3 = 2, 'failed', NULL), 'build'
+		FROM numbers(${3 * pulls})`,
+		`INSERT INTO junit_results (repository, run_id, attempt, started_at, branch, commit, task, suite, test, status)
+		SELECT ${pick(repos, "intDiv(number, 200)")}, intDiv(number, 200), 1, ${ago(`intDiv(number, 200) * ${Math.floor((days * day) / (20 * days * scale))}`)},
+			'main', leftPad('0', 40, '0'), 'ci', 'unit', concat('test', toString(number % 200)),
+			if(number % 97 = 0, 'flaky', if(number % 50 = 0, 'skipped', 'passed'))
+		FROM numbers(${200 * 20 * days * scale})`,
+		`INSERT INTO benchmarks (repository, branch, commit, run_id, attempt, at, benchmark, measure, unit, value)
+		SELECT ${pick(repos, "intDiv(number, 10)")}, 'main', leftPad('0', 40, '0'), intDiv(number, 10), 1,
+			${ago(`intDiv(number, 10) * ${Math.floor((days * day) / (20 * days * scale))}`)}, concat('bench', toString(number % 10)),
+			'latency', 'ms', 10 + (number % 13)
+		FROM numbers(${10 * 20 * days * scale})`,
+		`INSERT INTO host_metrics (host, hour, cores, memory_bytes, cpu_ms, memory_avg_bytes, memory_peak_bytes, psi_cpu_ms, psi_memory_ms, psi_io_ms,
+			disk_read_bytes, disk_write_bytes, net_rx_bytes, net_tx_bytes, groups)
+		SELECT ${pick(hosts, "number")}, toStartOfHour(toDateTime(${Math.floor(now / 1000)}, 'UTC') - toIntervalHour(intDiv(number, 4))), 16, 64000000000, (number % 50) * 1000000,
+			32000000000, 48000000000, 0, 0, 0, 0, 0, 0, 0,
+			[('gated', (number % 30) * 1000000, 10., 20., 0., 0., 0., NULL, 0., NULL, 0., NULL)]
+		FROM numbers(${4 * 24 * days})`,
+		`INSERT INTO host_gate_runs (host, start, end, admitted, event_id, context, repository, command, wait_reason, cpu_ms, exit, cancelled)
+		SELECT host, hour + INTERVAL 1 MINUTE, hour + INTERVAL 3 MINUTE, hour + INTERVAL 2 MINUTE,
+			toString(hour), 'ci', 'kixel-ai/quest', 'bun test', 'load', 100000., 0, false
+		FROM host_metrics FINAL`,
+		`INSERT INTO cache_savings (host, hour, cache, hits, misses, saved_ms, bytes, outcome, provenance, estimated_cpu_ms,
+			estimated_wall_seconds, counter, counter_value)
+		SELECT ${pick(hosts, "number")}, toStartOfHour(toDateTime(${Math.floor(now / 1000)}, 'UTC') - toIntervalHour(intDiv(number, 8))), ${pick("['tasks', 'nix']", "intDiv(number, 4)")} AS cache,
+			number % 40, number % 7, (number % 40) * 3000, 0, if(cache = 'tasks', 'hit-local', NULL), if(cache = 'tasks', 'local', NULL),
+			if(cache = 'tasks', (number % 40) * 1000, NULL), if(cache = 'tasks', (number % 40) * 3, NULL),
+			if(cache = 'nix', 'narinfoHits', ''), if(cache = 'nix', number % 40, NULL)
+		FROM numbers(${8 * 24 * days})`,
+		`INSERT INTO task_cache_events (hour, repository, task, authenticated, requests, lookups, hits, saved_seconds)
+		SELECT toStartOfHour(toDateTime(${Math.floor(now / 1000)}, 'UTC') - toIntervalHour(intDiv(number, 40))),
+			${pick(repos, "intDiv(number, 10)")}, concat('task-', toString(number % 10)),
+			intDiv(number, 40) % 2, 5, 20, number % 20, (number % 20) * 2.5
+		FROM numbers(${40 * 24 * 31})`,
+		`INSERT INTO quota_samples (person, host, resource, at, limit, used, reset)
+		SELECT 'dev', ${pick(hosts, "number")}, ${pick("['core', 'graphql']", "intDiv(number, 4)")},
+			toDateTime(${Math.floor(now / 1000)}, 'UTC') - toIntervalMinute(intDiv(number, 8) * 5), 5000, number % 5000, toDateTime(${Math.floor(now / 1000)}, 'UTC')
+		FROM numbers(${8 * 12 * 24 * days})`,
+	];
+	for (const sql of statements) await exec(db, sql);
+	await admit(db, ...names);
+}
+
+/** Refresh every dashboard aggregate now, resolving once each refresh succeeds. */
+export async function refresh(db: Connection): Promise<void> {
+	await Promise.all(
+		aggregates.map(async (view) => {
+			await exec(db, `SYSTEM REFRESH VIEW ${view}`);
+			await exec(db, `SYSTEM WAIT VIEW ${view}`);
+		}),
+	);
+}

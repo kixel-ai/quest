@@ -30,7 +30,7 @@ import {
 	savedRounds,
 	sessionBranch,
 } from "./review";
-import type { Pins, Session, Spent } from "./usage";
+import type { Fork, Pins, Session, Spent } from "./usage";
 
 /**
  * What an advisor recommends doing with the PR: revise it, however far, accept the review's open findings as they
@@ -103,7 +103,8 @@ interface State {
 export const RATES: Record<string, { input: number; cached: number; output: number }> = {
 	// Google's paid-tier standard rates, as published pricing summaries listed them on 2026-11-28.
 	"gemini-4-neon": { input: 3, cached: 0.15, output: 15 },
-	// xAI's rates below 200k input tokens, as https://x.ai/api and pricing summaries listed them on 2026-11-28.
+	// xAI's rates below 200k input tokens, as https://x.ai/api and pricing summaries listed them on 2026-11-28. No
+	// reviewer runs Grok, but the sender rebuilds remembered Grok sessions and would replace their priced records.
 	"grok-4.7": { input: 2, cached: 0.5, output: 6 },
 };
 
@@ -132,8 +133,8 @@ export interface Advising {
 	start: number;
 	branch: string;
 	pull: string | null;
-	/** The fork, as `owner/repo`, when `pull` is its own PR, whose sessions are sent there rather than upstream. */
-	base?: string;
+	/** The fork when `pull` is its own PR, whose sessions are sent there rather than upstream. */
+	base?: Fork;
 	role: "advising";
 	untracked?: Untracked;
 }
@@ -145,7 +146,7 @@ export interface AdviseDependencies {
 		root: string,
 		base: string,
 		branch: string,
-	): Promise<{ url: string; body: string; repository: string; number: number; fork?: string } | null>;
+	): Promise<{ url: string; body: string; repository: string; number: number; fork?: Fork } | null>;
 	/** Whether a PR merged, as `quest review` asks it of the PR its saved rounds belong to; throws where the forge cannot say, and none is merged without it. */
 	merged?(pull: { repository: string; number: number }): Promise<boolean>;
 	/** Queues a session for the record sender; must not throw. */

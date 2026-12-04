@@ -13,7 +13,7 @@ Every point shows its PR count, opens the PRs behind it, and stays on the chart 
 
 ## Plan
 
-Decided in the [epic](/quest/m0/insight/README.md) and shared with [routing evidence](/quest/m1/routing-evidence/README.md), which the maintainer decided on 2026-11-22:
+The maintainer first set these measurement rules on 2026-11-22. Later decisions are dated below. [Insight epic](/quest/m0/insight/README.md) · [Routing evidence archive](https://github.com/kixel-ai/quest/blob/00ccce59737cbe982152be3e9d2916aebf9520eb/quest/m1/routing-evidence/README.md)
 
 - Cost is the mean per merged PR including later fix PRs, with a bootstrap interval and the median beside it, not the median alone. At M the median ranked Opus medium cheaper ($1.55 against $5.41) while the mean ranked it dearer ($8.45 against $7.00, plus $1.89 against $0.15 of fixes).
 - Decide writer arms on first-round findings, with 0.25 per PR as the difference worth acting on, and report cost beside them; per-PR cost is too heavy-tailed to separate arms within months. Escapes are too rare to decide on, so show them alongside. Amended 2026-11-28 (maintainer, kixel-ai/quest's `/quest-plan` of its agent audit, [kixel-ai/quest#988](https://github.com/kixel-ai/quest/pull/988)): ✅ the second-seat ablation, the M writer A/B, and the advisor trigger A/B decide on 7-day escapes, with findings and cost beside them (rejected: first-round findings at 0.25 per PR for those arms); every other writer arm keeps this rule. An experiment whose own quest names its decision rule decides by that instead, such as kixel-ai/quest's [level escalation A/B](https://github.com/kixel-ai/quest/blob/main/quest/m1/rung-escalation-ab.md), on the share of stalled PRs that merge without the maintainer stepping in, its 7-day escape guardrail, its 100 enrolled stalled PRs per arm, and its stop date.
@@ -31,9 +31,9 @@ Agent's choices (aligned with the 2026-12-01 visibility reset):
 
 Agent's choices:
 
-- Read escape attribution from PRs' `## Caused by` lines using the eligibility rules below. Only a merged fix records a breakage, since a breakage closes its incident.
+- For merged fixes, use the effective breakages behind `v_escaped_bugs`, including [maintainer corrections](/quest/m0/insight/breakage-corrections.md). Show eligible unmerged reports separately from confirmed breakages so their contribution to the windowed rate remains visible. Only a merged fix records a breakage, since a breakage closes its incident.
 - Count an open or closed-unmerged fix only when it is in the culprit's own repository and its author can push there, taking its attribution (culprit, incident, `replaces`, severity) from its current body, which only that repository's writers and its author can edit. A fix in another repository, or by an outside contributor, counts only once merged, from its opening date, with its body as merged, since a maintainer landed that body. Decided 2026-11-28 (maintainer, review of the earlier change): ✅ outside fixes count once merged (rejected: counting one once a writer approves it, which needs trust tracked through every body edit, since GitHub keeps an approval across them). Why: only writers post breakages, and an outside contributor's unreviewed claim could otherwise move an experiment's readout; outside contributors are rare in these repositories.
-- A merged fix's attribution is its body as merged, not a later edit.
+- The body as merged supplies the original evidence. Only a maintainer correction can override it.
 - An eligible fix whose `replaces` names a closed fix takes that fix's opening date, whatever the closed fix's own eligibility, keeping its own body for attribution.
 - Align kixel-ai/quest's escape window with these rules.
 
@@ -41,7 +41,8 @@ Tests: with seeded PRs, a fix opened on day 6 and still open counts as a 7-day e
 
 Amended 2026-12-01 (maintainer, `/quest-plan`, see [visibility epic](/quest/m0/visibility/README.md)): build `/routing` directly in the thin ClickHouse visibility web app (`packages/server`, client charting library over `v_model_cells` and `v_pr_cost`) rather than server-side SVG in the retired Cloudflare Worker.
 
+For eligible unmerged fixes, resolve push access with the existing forge permission check outside webhook processing. Test that a missing or unknown permission cannot qualify an unmerged fix. Keep the ClickHouse merged-fix series as the confirmed count. [Retrospective](https://github.com/kixel-ai/quest/issues/1238)
+
 ## Required
 
-- [Thin visibility web UI](/quest/m0/visibility/ui.md) - hosts `/routing` on ClickHouse
 - [Finder](/quest/m0/insight/finder.md) - which seat missed each escape

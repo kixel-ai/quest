@@ -338,12 +338,14 @@ test("a person's samples older than spend is kept are forgotten", async () => {
 	expect(await rows()).toEqual([]);
 });
 
-test("only a member of an allowed account sends samples", async () => {
+test("only a member of an allowed account stores samples", async () => {
 	const carol = await issue(CAROL, "laptop", NOW);
 	expect((await send(carol, { host: "fedora", samples: [sample("core", 1)] })).status).toBe(200);
 	await env.DB.prepare("DELETE FROM org_memberships WHERE github_id = ?").bind(CAROL).run();
 	await env.DB.prepare("DELETE FROM github_samples").run();
-	expect((await send(carol, { host: "fedora", samples: [sample("core", 1)] })).status).toBe(401);
+	const res = await send(carol, { host: "fedora", samples: [sample("core", 1)] });
+	expect(res.status).toBe(200);
+	expect(await res.json()).toEqual({ samples: 0 });
 	expect(await rows()).toEqual([]);
 });
 

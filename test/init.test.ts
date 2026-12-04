@@ -505,23 +505,20 @@ test("stub check adds nothing in a repository that does not use Quest", () => {
 	expect(hook({ hook_event_name: "SessionStart", cwd: dir })).toBe("");
 });
 
+// Runs the CLI entry point directly: `bun run` through WinGet's launcher warns on stderr, which would mask Quest's own.
+const cli = (args: string[]) =>
+	spawnSync(process.execPath, ["--no-env-file", "packages/cli/src/bin.ts", ...args], { encoding: "utf8" });
+
 test("quest check reports stubs from a relative root", () => {
 	const dir = tempDir();
 	mkdirSync(join(dir, ".git"));
 	write(dir, "AGENTS.md", `${REFERENCE_LINE}\n`);
 	write(dir, "quest/README.md", "# Quests\n\n## Goal\n\nx\n");
-	const run = (cwd: string) =>
-		spawnSync("bun", ["run", "--silent", "quest", "--root", relative(process.cwd(), cwd), "check"], {
-			encoding: "utf8",
-		});
+	const run = (cwd: string) => cli(["--root", relative(process.cwd(), cwd), "check"]);
 	const missing = run(dir);
 	expect(missing.status).toBe(1);
 	expect(missing.stderr).toContain("is missing");
-	const skipped = spawnSync(
-		"bun",
-		["run", "--silent", "quest", "--root", relative(process.cwd(), dir), "check", "--no-stubs"],
-		{ encoding: "utf8" },
-	);
+	const skipped = cli(["--root", relative(process.cwd(), dir), "check", "--no-stubs"]);
 	expect(skipped.status).toBe(0);
 	expect(skipped.stderr).toBe("");
 	init(dir);
@@ -533,10 +530,7 @@ test("quest check reports a malformed risk file at the repository's root", () =>
 	mkdirSync(join(dir, ".git"));
 	write(dir, "AGENTS.md", `${REFERENCE_LINE}\n`);
 	write(dir, "quest/README.md", "# Quests\n\n## Goal\n\nx\n");
-	const run = () =>
-		spawnSync("bun", ["run", "--silent", "quest", "--root", relative(process.cwd(), dir), "check", "--no-stubs"], {
-			encoding: "utf8",
-		});
+	const run = () => cli(["--root", relative(process.cwd(), dir), "check", "--no-stubs"]);
 	write(dir, "RISK.md", "# Risk\n\n## High\n\n- `/etc` - absolute\n- `src/` charges customers\n");
 	const broken = run();
 	expect(broken.status).toBe(1);

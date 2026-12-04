@@ -1,4 +1,4 @@
-import { current } from "./auth";
+import { failing, settle } from "./auth";
 import { randomToken, seal, sha256, unseal } from "./crypto";
 import { parseLabel, revokeHash } from "./records";
 
@@ -117,8 +117,7 @@ export interface Approver {
 /**
  * Approves `code` for the person, replacing any code they approved before, until it is collected or expires. False when
  * it is not a code, another person approved the same one, or the session approving it ended meanwhile, as signing out
- * everywhere does, so it cannot be outrun by an approval already under way. Collecting it issues a token only while the
- * approver still belongs to an allowed account.
+ * everywhere does, so it cannot be outrun by an approval already under way.
  */
 export async function approve(env: Env, approver: Approver, typed: unknown, now: number): Promise<boolean> {
 	const code = parseCode(typed);
@@ -170,16 +169,18 @@ export async function collect(env: Env, body: string): Promise<Collected> {
 		.bind(sealed.code, now)
 		.first<{ pending: number }>();
 	if (approval?.pending !== 0) return pending;
-	// The approver may have left every allowed account since approving: read again if stale, and keep their host's
-	// token as it was unless they still belong, so a lapse cannot sign a machine out.
+	// Refresh membership when needed so a member whose org access changed gets current access without polling for confirmed nonmembers.
 	const who = await env.DB.prepare(
-		`SELECT l.github_id, p.members_at FROM logins l JOIN people p ON p.github_id = l.github_id
+		`SELECT l.github_id, p.members_at,
+			EXISTS (SELECT 1 FROM org_memberships m WHERE m.github_id = l.github_id) AS eligible,
+			${failing("l.github_id")} AS failing
+		FROM logins l JOIN people p ON p.github_id = l.github_id
 		WHERE l.user_code = ? AND l.expires_at > ?`,
 	)
 		.bind(sealed.code, now)
-		.first<{ github_id: number; members_at: number | null }>();
+		.first<{ github_id: number; members_at: number | null; eligible: number; failing: number }>();
 	if (who === null) return pending;
-	await current(env, who.github_id, who.members_at, now);
+	await settle(env, who.github_id, who.eligible === 1, who.members_at, who.failing === 1, now);
 	const token = randomToken();
 	const hash = await sha256(token);
 	// Check the deadline where the write runs, since the request to D1 can also arrive late.
@@ -188,8 +189,7 @@ export async function collect(env: Env, body: string): Promise<Collected> {
 	const [issued] = await env.DB.batch([
 		env.DB.prepare(
 			`INSERT INTO record_tokens (hash, github_id, label, created_at) SELECT ?4, ${approver}, ?3, ?2
-			WHERE unixepoch('subsec') * 1000 < ?5 AND ${approver} IS NOT NULL
-			AND EXISTS (SELECT 1 FROM org_memberships WHERE github_id = ${approver})`,
+			WHERE unixepoch('subsec') * 1000 < ?5 AND ${approver} IS NOT NULL`,
 		).bind(sealed.code, now, sealed.label, hash, expires),
 		env.DB.prepare(`DELETE FROM record_tokens WHERE github_id = ${owner} AND label = ?2 AND hash <> ?1`).bind(
 			hash,

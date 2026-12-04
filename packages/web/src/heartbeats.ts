@@ -35,6 +35,13 @@ export async function store(env: Env, authorization: string | undefined, body: s
 	} catch (err) {
 		return { status: 400, error: err instanceof Error ? err.message : String(err) };
 	}
+	// External contributors belong to no allowed account, so keep nothing in the raw log or heartbeats table.
+	if (!held.member) {
+		const refused = ended.map(
+			(e) => `session ${e.harness} ${e.session}: ${e.repository} is not indexed here, or not readable by its sender`,
+		);
+		return { status: 200, ended: 0, refused };
+	}
 	const names = [...new Set(ended.map((e) => e.repository))];
 	const found = names.length === 0 ? [] : await readable(env, held.githubId, names);
 	const pushes = new Map(found.filter((row) => row.level >= Access.write).map((row) => [row.name, row.id]));

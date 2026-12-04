@@ -1,30 +1,35 @@
 import { createHash, createHmac } from "node:crypto";
-import { afterAll, beforeAll, expect, test } from "bun:test";
-import { type Connection, insert, rows } from "../src/clickhouse";
+import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
+import { type Connection, exec, insert, rows } from "../src/clickhouse";
 import { DATABASE, migrate } from "../src/migrate";
+import { type Entry, type Source, backfill, clickhouseSink } from "../src/backfill";
 import { redeliver } from "../src/redelivery";
 import { refEvents } from "../src/refs";
 import { writeTree } from "../src/tree";
 import { routes } from "../src/main";
 import { ingestTokens } from "../src/auth";
 import { startClickHouse, type TestServer } from "./clickhouse";
-import { sha } from "./seed";
+import { admit, repositoryId, sha } from "./seed";
 
 let server: TestServer;
 let worker: ReturnType<typeof Bun.serve>;
 let db: Connection;
 let api: ReturnType<typeof Bun.serve>;
 let status = 204;
+let refWrite: Promise<void> | undefined;
+let seeds = 0;
 const calls: { headers: Headers; bytes: Buffer }[] = [];
 beforeAll(async () => {
 	server = await startClickHouse();
 	db = { ...server.admin, database: DATABASE };
 	await migrate(server.admin, "reader");
+	await admit(db, "org/base", "other/project", "other/lib", "org/a", "org/b", "org/c", "third/c");
 	worker = Bun.serve({
 		port: 0,
 		hostname: "127.0.0.1",
 		async fetch(r) {
 			calls.push({ headers: r.headers, bytes: Buffer.from(await r.arrayBuffer()) });
+			if (status === 302) return Response.redirect(r.url);
 			return new Response(null, { status });
 		},
 	});
@@ -43,8 +48,13 @@ beforeAll(async () => {
 				db,
 				secret: "secret",
 				worker: worker.url.href,
+				seed: async () => {
+					seeds++;
+				},
+				resolve: async () => null,
 				onRef: async () => {
-					throw new Error("unexpected ref request");
+					if (!refWrite) throw new Error("unexpected ref request");
+					await refWrite;
 				},
 			},
 		}),
@@ -60,11 +70,18 @@ function deliver(
 	event: string,
 	bytes: Buffer,
 	id: string,
-	signature: string | null = createHmac("sha256", "secret").update(bytes).digest("hex"),
+	{
+		signature = createHmac("sha256", "secret").update(bytes).digest("hex"),
+		signal,
+	}: {
+		signature?: string | null;
+		signal?: AbortSignal;
+	} = {},
 ) {
 	return fetch(new URL("/webhooks/github", api.url), {
 		method: "POST",
 		body: new Uint8Array(bytes),
+		signal,
 		headers: {
 			"x-github-delivery": id,
 			"x-github-event": event,
@@ -76,9 +93,9 @@ function deliver(
 test("only authenticated bytes reach the Worker, including ignored event types; a failed forward fails the delivery", async () => {
 	const bytes = Buffer.from([255, 0, 65]);
 	for (const invalid of [null, "0".repeat(64)])
-		expect((await deliver("installation", bytes, "i", invalid)).status).toBe(401);
+		expect((await deliver("installation", bytes, "i", { signature: invalid })).status).toBe(401);
 	expect(calls).toHaveLength(0);
-	expect((await deliver("installation", bytes, "i")).status).toBe(204);
+	expect((await deliver("workflow_run", bytes, "i")).status).toBe(204);
 	expect(calls[0]?.bytes).toEqual(bytes);
 	expect(calls[0]?.headers.get("x-github-delivery")).toBe("i");
 	status = 503;
@@ -86,6 +103,53 @@ test("only authenticated bytes reach the Worker, including ignored event types; 
 		expect((await deliver("workflow_run", bytes, "w")).status).toBe(502);
 	} finally {
 		status = 204;
+	}
+});
+
+test("a repository created, transferred or deleted reseeds, since an all-repositories installation hears of it no other way", async () => {
+	const before = seeds;
+	for (const action of ["created", "edited", "transferred", "renamed", "deleted"]) {
+		const changes =
+			action === "renamed"
+				? { repository: { name: { from: "old" } } }
+				: action === "transferred"
+					? { owner: { from: { organization: { login: "other" } } } }
+					: undefined;
+		const payload = {
+			action,
+			repository: { id: 9001, full_name: "org/moved", updated_at: "2026-12-01T00:00:00Z" },
+			installation: { id: 1 },
+			...(changes && { changes }),
+		};
+		expect((await deliver("repository", Buffer.from(JSON.stringify(payload)), `repo-${action}`)).status).toBe(204);
+	}
+	expect(seeds - before).toBe(3);
+});
+
+test.each([
+	[302, "Worker forward failed"],
+	[503, "Worker refused delivery"],
+] as const)("a Worker %i fails the delivery before a late local error is logged", async (workerStatus, message) => {
+	const { promise, resolve, reject } = Promise.withResolvers<void>();
+	const error = new Error("local ref write failed");
+	const logged = spyOn(console, "error").mockImplementation(() => {});
+	refWrite = promise;
+	status = workerStatus;
+	try {
+		const response = await deliver("push", Buffer.from("{}"), "pending-ref", { signal: AbortSignal.timeout(2000) });
+		expect(response.status).toBe(502);
+		expect(await response.text()).toContain(message);
+		reject(error);
+		await new Promise<void>((done) => setImmediate(done));
+		expect(logged).toHaveBeenCalledWith(
+			"GitHub webhook local processing failed after a Worker forward failure",
+			error,
+		);
+	} finally {
+		resolve();
+		refWrite = undefined;
+		status = 204;
+		logged.mockRestore();
 	}
 });
 
@@ -97,7 +161,7 @@ const fix = {
 	title: "fix",
 	state: "open",
 	draft: true,
-	head: { ref: "quest/m0/a", sha: sha(1), repo: { full_name: repo } },
+	head: { ref: "quest/m0/a", sha: sha(1), repo: { id: repositoryId(repo), full_name: repo } },
 	base: { ref: "main" },
 	user: { login: "actor" },
 	body: "## Models\n- Size: M\n\n## Waiting\n- Maintainer (action): check\n\n## Caused by\n- other/project#3 - wrong (found by check; severity high; replaces https://github.com/other/project/pull/4)",
@@ -112,7 +176,7 @@ const event = (pr: object, action: string, review?: object) =>
 			action,
 			pull_request: pr,
 			review,
-			repository: { full_name: repo },
+			repository: { id: repositoryId(repo), full_name: repo },
 			sender: { login: "actor" },
 		}),
 	);
@@ -125,11 +189,12 @@ test("PR and review deliveries deduplicate, older payloads lose and a merged cro
 		closed_at: newer,
 		updated_at: newer,
 	};
-	// A host's earlier record of the same breakage, whose culprit record the fix's own read lacks, and a culprit PR
+	// A host's earlier report of the same breakage, whose culprit record the fix's own line lacks, and a culprit PR
 	// known only from its webhook.
-	await insert(db, "breakages", [
+	await insert(db, "breakage_reports", [
 		{
 			repository: "other/project",
+			sender: 2,
 			culprit: 3,
 			culprit_merged: "2025-12-01T00:00:00Z",
 			culprit_size: "S",
@@ -144,6 +209,7 @@ test("PR and review deliveries deduplicate, older payloads lose and a merged cro
 	await insert(db, "pulls", [
 		{
 			repository: repo,
+			repository_id: repositoryId(repo),
 			number: 5,
 			state: "merged",
 			head_ref: "x",
@@ -173,7 +239,7 @@ test("PR and review deliveries deduplicate, older payloads lose and a merged cro
 		await rows(
 			db,
 			`SELECT repository,culprit,toString(culprit_merged) AS culprit_merged,culprit_size,length(culprit_writers) AS writers,
-				fix_repository,fix,severity,replaces_repository,replaces FROM breakages FINAL ORDER BY repository`,
+				fix_repository,fix,severity,replaces_repository,replaces FROM v_breakages ORDER BY repository`,
 		),
 	).toEqual([
 		{
@@ -203,6 +269,278 @@ test("PR and review deliveries deduplicate, older payloads lose and a merged cro
 	]);
 });
 
+test("a named incident keeps only its latest-merged fix's replacement, in either delivery order", async () => {
+	const merge = (repository: string, opened: string, merged: string, line: string) =>
+		Buffer.from(
+			JSON.stringify({
+				action: "closed",
+				pull_request: {
+					...fix,
+					number: 7,
+					head: { ref: "fix", sha: sha(7), repo: { id: repositoryId(repository), full_name: repository } },
+					body: `## Caused by\n- other/lib#3 - wrong (${line})`,
+					state: "closed",
+					created_at: opened,
+					updated_at: merged,
+					merged_at: merged,
+					closed_at: merged,
+				},
+				repository: { id: repositoryId(repository), full_name: repository },
+				sender: { login: "actor" },
+			}),
+		);
+	// Two fixes numbered 7 in different repositories; the first redoes a fix in a third.
+	const first = (incident: string) =>
+		merge(
+			"org/a",
+			"2026-02-01T00:00:00Z",
+			"2026-02-02T00:00:00Z",
+			`found by check; incident ${incident}; replaces https://github.com/third/c/pull/2`,
+		);
+	const second = (incident: string, line: string) =>
+		merge("org/b", "2026-03-01T00:00:00Z", "2026-03-02T00:00:00Z", `incident ${incident}${line}`);
+	const row = (incident: string) =>
+		rows(
+			db,
+			`SELECT fix_repository, fix, found, replaces_repository, replaces, toString(found_at) AS at FROM v_escaped_bugs
+			WHERE culprit_repository = 'other/lib' AND incident = {incident:String}`,
+			{ param_incident: incident },
+		);
+	const expected = ([replaces_repository, replaces]: readonly [string | null, number | null]) => [
+		{
+			fix_repository: "org/b",
+			fix: 7,
+			found: "check",
+			replaces_repository,
+			replaces,
+			at: "2026-02-01 00:00:00.000",
+		},
+	];
+	let id = 0;
+	const send = async (bytes: Buffer) =>
+		expect((await deliver("pull_request", bytes, `replaced-${++id}`)).status).toBe(204);
+	for (const [suffix, line, replaced] of [
+		["cleared", "", [null, null]],
+		["explicit", "; replaces https://github.com/third/c/pull/5", ["third/c", 5]],
+	] as const) {
+		await send(first(`in-order-${suffix}`));
+		expect(await row(`in-order-${suffix}`)).toEqual([
+			{
+				fix_repository: "org/a",
+				fix: 7,
+				found: "check",
+				replaces_repository: "third/c",
+				replaces: 2,
+				at: "2026-02-01 00:00:00.000",
+			},
+		]);
+		await send(second(`in-order-${suffix}`, line));
+		expect(await row(`in-order-${suffix}`)).toEqual(expected(replaced));
+		// A redelivered older fix cannot restore its replacement.
+		await send(first(`in-order-${suffix}`));
+		expect(await row(`in-order-${suffix}`)).toEqual(expected(replaced));
+		await send(second(`reversed-${suffix}`, line));
+		await send(first(`reversed-${suffix}`));
+		expect(await row(`reversed-${suffix}`)).toEqual(expected(replaced));
+	}
+});
+
+test("a named incident's finder and severity follow merge order in every delivery order", async () => {
+	// Three fixes of one incident, merged a, b, c: a and b name a finder and severity, c names neither.
+	const fixes = [
+		["org/a", "2026-04-01T00:00:00Z", "found by check; severity low"],
+		["org/b", "2026-04-02T00:00:00Z", "found by reviewer Pullfrog; severity high"],
+		["org/c", "2026-04-03T00:00:00Z", ""],
+	] as const;
+	const orders = [
+		[0, 1, 2],
+		[0, 2, 1],
+		[1, 0, 2],
+		[1, 2, 0],
+		[2, 0, 1],
+		[2, 1, 0],
+	];
+	let id = 0;
+	for (const [n, order] of orders.entries()) {
+		const incident = `merge-order-${order.join("")}`;
+		// Each order's fixes get their own numbers, since a payload no newer than the stored one is ignored.
+		const number = 10 + n;
+		for (const index of order) {
+			const [repository, merged, said] = fixes[index]!;
+			const bytes = Buffer.from(
+				JSON.stringify({
+					action: "closed",
+					pull_request: {
+						...fix,
+						number,
+						head: {
+							ref: "fix",
+							sha: sha(number),
+							repo: { id: repositoryId(repository), full_name: repository },
+						},
+						body: `## Caused by\n- other/lib#3 - wrong (${said === "" ? "" : `${said}; `}incident ${incident})`,
+						state: "closed",
+						created_at: merged,
+						updated_at: merged,
+						merged_at: merged,
+						closed_at: merged,
+					},
+					repository: { id: repositoryId(repository), full_name: repository },
+					sender: { login: "actor" },
+				}),
+			);
+			expect((await deliver("pull_request", bytes, `merge-order-${++id}`)).status).toBe(204);
+		}
+		expect(
+			await rows(
+				db,
+				`SELECT fix_repository, found, finder_reviewer, severity, toString(found_at) AS at FROM v_escaped_bugs
+				WHERE culprit_repository = 'other/lib' AND incident = {incident:String}`,
+				{ param_incident: incident },
+			),
+		).toEqual([
+			{
+				fix_repository: "org/c",
+				found: "reviewer",
+				finder_reviewer: "Pullfrog",
+				severity: "high",
+				at: "2026-04-01 00:00:00.000",
+			},
+		]);
+	}
+});
+
+test("an incident reads the same whether its fixes arrive by webhook or import, in any order, before or after it", async () => {
+	const T = Date.parse("2026-06-01T00:00:00Z");
+	const at = (ms: number) => new Date(ms).toISOString();
+	const QUEST = 1377544394;
+	await insert(db, "app_repositories", [{ repository_id: QUEST, installation: 1, admitted: true, at: at(0) }]);
+	// Three fixes of one incident, opened in reverse and landing in this order: the first names a finder and severity,
+	// the second newer ones, and the third neither. The import knows the third only as a PR the merge queue closed. A
+	// host reported the incident first, with a finder and severity of its own that only fill in what no fix names.
+	const said = [
+		{ line: "found by check; severity low", found: "check", reviewer: null, severity: "low" },
+		{
+			line: "found by reviewer Pullfrog; severity high",
+			found: "reviewer",
+			reviewer: "Pullfrog",
+			severity: "high",
+		},
+		{ line: "", found: null, reviewer: null, severity: null },
+	] as const;
+	const opened = (k: number) => at(T + 100 * (3 - k));
+	const merged = (k: number) => at(T + 1000 * (k + 1));
+	const github = (number: number, k: number, incident: string) => ({
+		...fix,
+		number,
+		head: { ref: "fix", sha: sha(number), repo: { id: QUEST, full_name: "kixel-ai/quest" } },
+		draft: false,
+		body: `## Caused by\n- kixel-ai/quest#3 - wrong (${said[k]!.line === "" ? "" : `${said[k]!.line}; `}incident ${incident})`,
+		state: "closed",
+		created_at: opened(k),
+		updated_at: merged(k),
+		merged_at: merged(k),
+		closed_at: merged(k),
+	});
+	const objects = new Map<string, Entry>();
+	let stamp = 0;
+	const log = (path: string, entry: Entry) =>
+		objects.set(`log/${path}/${String(1795900000000 + ++stamp).padStart(16, "0")}.json`, entry);
+	const posted = (sender: number, breakage: Record<string, unknown>) =>
+		log("posts", {
+			kind: "records",
+			at: T + stamp,
+			context: { sender, repositories: { "kixel-ai/quest": QUEST } },
+			body: JSON.stringify({ records: [], breakages: [breakage] }),
+		});
+	const cases: { incident: string; before: boolean; webhooks: [number, number][] }[] = [];
+	for (let mask = 0; mask < 8; mask++)
+		for (const before of [true, false]) {
+			const incident = `mixed-${mask}-${before ? "before" : "after"}`;
+			const base = 400 + 10 * cases.length;
+			posted(1, {
+				repository: "kixel-ai/quest",
+				culprit: null,
+				fix: null,
+				incident,
+				found: "canary",
+				severity: "medium",
+				at: at(T),
+			});
+			const webhooks: [number, number][] = [];
+			for (let k = 2; k >= 0; k--) {
+				if ((mask & (1 << k)) === 0) {
+					// Delivered newest first.
+					webhooks.push([base + k, k]);
+					continue;
+				}
+				const { found, reviewer, severity } = said[k]!;
+				const culprit = { number: 3, merged: null, tier: null, size: null, writers: [], reviewers: [] };
+				posted(0, {
+					repository: "kixel-ai/quest",
+					culprit,
+					fix: base + k,
+					incident,
+					found,
+					reviewer,
+					severity,
+					at: opened(k),
+				});
+				const read = github(base + k, k, incident);
+				log(`repository/${QUEST}`, {
+					kind: "closed-pull",
+					at: T + stamp,
+					context: { repository: { owner: "kixel-ai", name: "quest" }, own: [], landed: null },
+					body: { pull: k < 2 ? read : { ...read, merged_at: null }, reviews: [], events: [], files: [] },
+				});
+			}
+			cases.push({ incident, before, webhooks });
+		}
+	const send = async (phase: boolean) => {
+		for (const { incident, before, webhooks } of cases)
+			if (before === phase)
+				for (const [number, k] of webhooks) {
+					const bytes = Buffer.from(
+						JSON.stringify({
+							action: "closed",
+							pull_request: github(number, k, incident),
+							repository: { id: QUEST, full_name: "kixel-ai/quest" },
+							sender: { login: "actor" },
+						}),
+					);
+					expect((await deliver("pull_request", bytes, `${incident}-${number}`)).status).toBe(204);
+				}
+	};
+	await send(true);
+	const source: Source = {
+		async *keys(prefix) {
+			yield* [...objects.keys()].filter((k) => k.startsWith(prefix)).sort();
+		},
+		read: async (key) => JSON.stringify(objects.get(key)),
+	};
+	const sink = clickhouseSink(db);
+	await backfill(source, sink);
+	await sink.flush();
+	await send(false);
+	const found = await rows<{ incident: string }>(
+		db,
+		`SELECT incident, fix, found, finder_reviewer, severity, toString(found_at) AS at FROM v_escaped_bugs
+			WHERE incident LIKE 'mixed-%' ORDER BY incident`,
+	);
+	expect(found).toEqual(
+		cases
+			.map(({ incident }, i) => ({
+				incident,
+				fix: 400 + 10 * i + 2,
+				found: "reviewer",
+				finder_reviewer: "Pullfrog",
+				severity: "high",
+				at: "2026-06-01 00:00:00.000",
+			}))
+			.sort((a, b) => (a.incident < b.incident ? -1 : 1)),
+	);
+});
+
 test("a frozen tree reflects PR and ref transitions, trusted queue landings and expired inherited schedules", async () => {
 	const repository = "org/live";
 	const files = new Map([
@@ -213,7 +551,14 @@ test("a frozen tree reflects PR and ref transitions, trusted queue landings and 
 		["quest/m0/epic/d.md", "# [S] D"],
 		["quest/m0/undated.md", "# [S] Undated\n## Scheduled\n- after launch"],
 	]);
-	await writeTree(db, repository, sha(7), "1999-12-31T00:00:00Z", files, new Map());
+	await writeTree(
+		db,
+		{ name: repository, id: repositoryId(repository), created: null },
+		sha(7),
+		"1999-12-31T00:00:00Z",
+		files,
+		new Map(),
+	);
 	const observed = () =>
 		rows(db, "SELECT path,state,claim_url FROM v_quests WHERE repository='org/live' ORDER BY path");
 	const counts = () =>
@@ -233,14 +578,19 @@ test("a frozen tree reflects PR and ref transitions, trusted queue landings and 
 		},
 	);
 	const payload = {
-		repository: { full_name: repository, default_branch: "main", pushed_at: 1234567890 },
+		repository: {
+			id: repositoryId(repository),
+			full_name: repository,
+			default_branch: "main",
+			pushed_at: 1234567890,
+		},
 		installation: { id: 1 },
 		before: sha(0),
 		after: sha(1),
 	};
 	for (const name of ["a", "b"])
 		await refs("push", { ...payload, ref: "refs/heads/quest/m0/" + name }, "create" + name);
-	const pr = { ...fix, head: { ...fix.head, repo: { full_name: repository } } };
+	const pr = { ...fix, head: { ...fix.head, repo: { id: repositoryId(repository), full_name: repository } } };
 	const post = (p: object, action: string) =>
 		deliver(
 			"pull_request",
@@ -248,7 +598,7 @@ test("a frozen tree reflects PR and ref transitions, trusted queue landings and 
 				JSON.stringify({
 					action,
 					pull_request: p,
-					repository: { full_name: repository },
+					repository: { id: repositoryId(repository), full_name: repository },
 					sender: { login: "actor" },
 				}),
 			),
@@ -264,6 +614,7 @@ test("a frozen tree reflects PR and ref transitions, trusted queue landings and 
 			method: "POST",
 			headers: { Authorization: "Bearer " + host },
 			body: JSON.stringify({
+				repositoryId: repositoryId(repository),
 				events: [
 					{
 						repository,
@@ -292,6 +643,98 @@ test("a frozen tree reflects PR and ref transitions, trusted queue landings and 
 	await refs("push", { ...main, commits: [{ removed: ["quest/m0/a.md"] }] }, "touch");
 	await refs("push", { ...main, commits: Array(20).fill({ modified: [] }) }, "truncated");
 	expect(snapshots).toBe(2);
+});
+
+test("merged and queue-landed PRs stay terminal against same-second open snapshots in either order, after compaction", async () => {
+	const repository = "org/order";
+	const opened = "2026-01-01T00:00:00Z";
+	const at = "2026-01-02T00:00:00Z";
+	const later = "2026-01-03T00:00:00Z";
+	const pr = (number: number, head = sha(number)) => ({
+		...fix,
+		number,
+		draft: false,
+		body: "",
+		head: { ref: `quest/m0/q${number}`, sha: head, repo: { id: repositoryId(repository), full_name: repository } },
+		updated_at: opened,
+	});
+	const open = (number: number, updated_at = at) => ({ ...pr(number), updated_at });
+	const closed = (number: number) => ({ ...pr(number), state: "closed", closed_at: at, updated_at: at });
+	const merged = (number: number) => ({ ...closed(number), merged_at: at });
+	let deliveries = 0;
+	const post = (p: object, action: string, id = `order-${++deliveries}`) =>
+		deliver(
+			"pull_request",
+			Buffer.from(
+				JSON.stringify({
+					action,
+					pull_request: p,
+					repository: { id: repositoryId(repository), full_name: repository },
+					sender: { login: "actor" },
+				}),
+			),
+			id,
+		);
+	await insert(db, "queue_landings", [
+		{ repository, repository_id: repositoryId(repository), base: "main", number: 4, candidate: sha(4), at },
+	]);
+	// The landed head's branch still exists upstream, so only the landing evidence keeps it from claiming the quest.
+	await insert(db, "claim_branches", [
+		{
+			repository,
+			repository_id: repositoryId(repository),
+			head_ref: "quest/m0/q4",
+			head_sha: sha(4),
+			deleted: false,
+			version: 1,
+			delivery: "push",
+		},
+	]);
+	for (const number of [1, 2, 3, 4]) await post(pr(number), "opened");
+	// 1: the merge arrives before a delayed same-second open snapshot; 2: after it, and both are redelivered.
+	await post(merged(1), "closed");
+	await post(open(1), "synchronize", "stale-1");
+	await post(open(2), "synchronize", "stale-2");
+	await post(merged(2), "closed", "merge-2");
+	await post(merged(2), "closed", "merge-2");
+	await post(open(2), "synchronize", "stale-2");
+	// 3: closed unmerged, then genuinely reopened.
+	await post(closed(3), "closed");
+	await post(open(3, later), "reopened");
+	// 4: the queue landed its tested head and GitHub closed it unmerged; a same-second open snapshot arrives last.
+	await post(closed(4), "closed");
+	await post(open(4), "synchronize");
+	const observe = async () => ({
+		pulls: await rows(
+			db,
+			`SELECT number, state FROM pulls FINAL WHERE repository = '${repository}' ORDER BY number`,
+		),
+		open: await rows(db, `SELECT number FROM v_open_prs WHERE repository = '${repository}' ORDER BY number`),
+		claims: await rows(
+			db,
+			`SELECT quest, claim_url FROM v_claims WHERE repository = '${repository}' ORDER BY quest`,
+		),
+	});
+	const url = (n: number) => `https://github.com/${repository}/pull/${n}`;
+	const expected = {
+		pulls: [
+			{ number: 1, state: "merged" },
+			{ number: 2, state: "merged" },
+			{ number: 3, state: "open" },
+			{ number: 4, state: "open" },
+		],
+		open: [{ number: 3 }],
+		claims: [{ quest: "quest/m0/q3.md", claim_url: url(3) }],
+	};
+	expect(await observe()).toEqual(expected);
+	await exec(db, "OPTIMIZE TABLE pulls FINAL");
+	expect(await observe()).toEqual(expected);
+	// A genuine reopen of 4 on a new head claims again.
+	await post({ ...pr(4, sha(14)), updated_at: later }, "reopened");
+	expect((await observe()).claims).toEqual([
+		{ quest: "quest/m0/q3.md", claim_url: url(3) },
+		{ quest: "quest/m0/q4.md", claim_url: url(4) },
+	]);
 });
 
 test("recovery groups all pages by GUID and retries only outstanding failures", async () => {

@@ -5,7 +5,8 @@ import { join } from "node:path";
 import { afterEach, expect, test } from "bun:test";
 import { REVIEW_CONTEXT, reviewTarget } from "@kixel-ai/quest-core/github/review-trust";
 
-import { sessionFile } from "../packages/cli/src/review";
+import { parseReviews } from "../packages/core/src/core";
+import { sessionFile, type Unsent } from "../packages/cli/src/review";
 import { RETRY_DEFAULT_MS, sendReviews } from "../packages/cli/src/review-record";
 import { FINDING, KIXEL, fakes, git, quest, setup, write } from "./review-fakes";
 import { type FakePull, onGitHub } from "./review-shared";
@@ -39,7 +40,7 @@ function refusing(refusals: (Response | (() => Response | null))[]): { attempts:
 }
 
 const unsent = (repo: string) =>
-	JSON.parse(readFileSync(sessionFile(join(repo, ".git"), "feature"), "utf8")).unsent as unknown;
+	JSON.parse(readFileSync(sessionFile(join(repo, ".git"), "feature"), "utf8")).unsent as Unsent | undefined;
 
 const SUPERSEDED = "; status superseded: a newer quest review status on ";
 const NEXT_SUPERSEDED = "next stop: a newer quest review of this head governs it; run quest status";
@@ -47,7 +48,7 @@ const NEXT_SUPERSEDED = "next stop: a newer quest review of this head governs it
 const PASS = JSON.stringify({ score: 9, rationale: "Lands.", recommendation: null, findings: [] });
 
 test("a temporary refusal waits its Retry-After, once, and a long one waits for the next run", async () => {
-	const upload = { runs: [], outcomes: [] };
+	const upload = { repositoryId: 7, runs: [], outcomes: [] };
 	const answers = [busy(429, "30"), new Response("{}")];
 	const slept: number[] = [];
 	const deps = {
@@ -133,21 +134,33 @@ fakes("a run refused twice is saved, and the next run on its head sends it with 
 	expect(unsent(s.repo)).toBeUndefined();
 });
 
-fakes("a saved passing run sets the head's status to success once it is stored", async () => {
+fakes("a saved passing run survives a 503 on resend and sets success once stored", async () => {
 	const s = setup();
 	const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
 	stubEnv("FAKE_REPLY", PASS);
-	refusing([busy(503), busy(503)]);
+	const seen = refusing([busy(503), busy(503), busy(503), busy(503)]);
 	expect((await quest("--root", s.repo, "review")).code).toBe(1);
+	const upload = unsent(s.repo)?.upload;
+	// Saved with the repository's ID, which only an ingest server is sent.
+	expect(upload).toMatchObject({ repositoryId: 3001, runs: [{ order: 1, status: "SC_1", outcome: "passed" }] });
+	const calls = s.calls().length;
+	const pending = await quest("--root", s.repo, "review");
+	expect(pending.code).toBe(1);
+	expect(pending.stderr).toContain("is still not stored, so no reviewer ran:");
+	expect(seen.attempts).toBe(4);
+	expect(unsent(s.repo)?.upload).toEqual(upload);
+	expect(writes.posts).toHaveLength(0);
 	expect(writes.statuses.map((status) => status.state)).toEqual(["failure"]);
 	expect(writes.statuses[0]!.description).toEndWith(": passed, unrecorded");
-	const second = await quest("--root", s.repo, "review");
-	expect(second.code, second.stderr).toBe(0);
-	expect(second.stdout).toMatch(/\nnext done: /);
-	// The resent run names the interim status it set, the first on the repository, so a reader can tell it is stored.
-	expect(writes.posts[0]!.runs).toMatchObject([{ outcome: "passed", status: "SC_1" }]);
+	const resent = await quest("--root", s.repo, "review");
+	expect(resent.code, resent.stderr).toBe(0);
+	expect(resent.stdout).toMatch(/\nnext done: /);
+	expect(s.calls()).toHaveLength(calls);
+	const { repositoryId: _repositoryId, ...worker } = upload!;
+	expect(writes.posts).toEqual([worker]);
 	expect(writes.statuses.map((status) => status.state)).toEqual(["failure", "success"]);
 	expect(writes.statuses[1]!.description).toBe(writes.statuses[0]!.description.replace(/, unrecorded$/, ""));
+	expect(unsent(s.repo)).toBeUndefined();
 });
 
 fakes("a saved passing run finds its status past the first page", async () => {
@@ -215,6 +228,7 @@ fakes("GitHub listing only an older status keeps a passing run queued through a 
 	};
 	writes.statuses.push(older);
 	stubEnv("FAKE_REPLY", PASS);
+	refusing([busy(503), busy(503)]);
 	const github = globalThis.fetch;
 	let visible = false;
 	stubGlobal("fetch", async (input: URL, init?: RequestInit) =>
@@ -224,7 +238,7 @@ fakes("GitHub listing only an older status keeps a passing run queued through a 
 	);
 	const first = await quest("--root", s.repo, "review");
 	expect(first.code).toBe(1);
-	expect(first.stdout).toContain("record queued: cannot read the quest review status");
+	expect(first.stdout).toContain("record queued:");
 	expect(writes.posts).toHaveLength(0);
 	const saved = unsent(s.repo);
 	expect(saved).toBeDefined();
@@ -239,7 +253,7 @@ fakes("GitHub listing only an older status keeps a passing run queued through a 
 	expect(unsent(s.repo)).toBeUndefined();
 });
 
-fakes("an interim status that becomes unreadable after a resend leaves the post stored", async () => {
+fakes("an interim status missing from the listing after a resend still sets the stored pass", async () => {
 	const s = setup();
 	const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
 	stubEnv("FAKE_REPLY", PASS);
@@ -252,11 +266,9 @@ fakes("an interim status that becomes unreadable after a resend leaves the post 
 			: github(input, init),
 	);
 	const second = await quest("--root", s.repo, "review");
-	expect(second.code).toBe(1);
-	expect(second.stdout).toContain("status refused: cannot read the quest review status");
-	expect(second.stdout).not.toContain("superseded");
+	expect(second.code, second.stdout + second.stderr).toBe(0);
 	expect(writes.posts).toHaveLength(1);
-	expect(writes.statuses.map(({ state }) => state)).toEqual(["failure"]);
+	expect(writes.statuses.map(({ state }) => state)).toEqual(["failure", "success"]);
 	expect(unsent(s.repo)).toBeUndefined();
 });
 
@@ -264,7 +276,15 @@ fakes("an unrecorded acceptance is retried by accepting again", async () => {
 	const s = setup();
 	const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
 	expect((await quest("--root", s.repo, "review")).code).toBe(0);
-	refusing([busy(503), busy(503)]);
+	writes.lagging = 1;
+	refusing([
+		busy(503),
+		busy(503),
+		() => {
+			expect(writes.statuses.map(({ state }) => state)).toEqual(["failure", "failure", "failure"]);
+			return null;
+		},
+	]);
 	const accept = () => quest("--root", s.repo, "review", "--accept", "Accepted in the test.");
 	const first = await accept();
 	expect(first.code).toBe(1);
@@ -278,6 +298,23 @@ fakes("an unrecorded acceptance is retried by accepting again", async () => {
 	expect(writes.posts).toHaveLength(2);
 	expect(writes.statuses.at(-1)?.state).toBe("success");
 	expect(writes.statuses.at(-1)?.description).toEndWith(": findings accepted");
+});
+
+fakes("a genuinely newer status for the same diff stops an acceptance", async () => {
+	const s = setup();
+	const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
+	expect((await quest("--root", s.repo, "review")).code).toBe(0);
+	const github = globalThis.fetch;
+	stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
+		if (new URL(input).pathname.endsWith("/statuses") && writes.statuses.length === 2)
+			writes.statuses.push({ ...writes.statuses[0]! });
+		return github(input, init);
+	});
+	const accepted = await quest("--root", s.repo, "review", "--accept", "Accepted in the test.");
+	expect(accepted.code).toBe(1);
+	expect(accepted.stderr).toContain("for the same diff than the one this run set governs it");
+	expect(writes.posts).toHaveLength(1);
+	expect(writes.statuses.map(({ state }) => state)).toEqual(["failure", "failure", "failure"]);
 });
 
 fakes("a run on a newer head sends the saved run first, then its own round settles the saved finding", async () => {
@@ -681,6 +718,69 @@ fakes("a success status GitHub stored before its answer was lost is not read as 
 	expect(writes.statuses.map((status) => status.state)).toEqual(["failure", "success"]);
 });
 
+for (const earlier of [false, true])
+	fakes(
+		`a pass is set when GitHub's listing lacks the failure just set${earlier ? " over an earlier run's" : ""}`,
+		async () => {
+			const s = setup();
+			const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
+			stubEnv("FAKE_REPLY", PASS);
+			if (earlier) {
+				const head = git(s.repo, "rev-parse", "HEAD");
+				const from = git(s.repo, "merge-base", "main", "HEAD");
+				writes.statuses.push({
+					sha: head,
+					state: "failure",
+					context: "quest review",
+					description: "Risk low, risk file none: passed",
+					target_url: `https://github.com/acme/widget/compare/${from}...${head}`,
+				});
+			}
+			// A read just after a write can miss it, so this run's own failure never shows in the listing.
+			writes.lagging = 1;
+			const result = await quest("--root", s.repo, "review");
+			expect(result.code, result.stdout + result.stderr).toBe(0);
+			expect(result.stdout + result.stderr).not.toContain("governs it");
+			expect(writes.posts).toHaveLength(1);
+			expect(writes.statuses.map((status) => status.state)).toEqual(
+				earlier ? ["failure", "failure", "success"] : ["failure", "success"],
+			);
+		},
+	);
+
+fakes("an earlier run's identical success is not read as this run's lost success write", async () => {
+	const s = setup();
+	const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
+	stubEnv("FAKE_REPLY", PASS);
+	const head = git(s.repo, "rev-parse", "HEAD");
+	const from = git(s.repo, "merge-base", "main", "HEAD");
+	writes.statuses.push({
+		sha: head,
+		state: "success",
+		context: "quest review",
+		description: "Risk low, risk file none: passed",
+		target_url: `https://github.com/acme/widget/compare/${from}...${head}`,
+	});
+	// The listing still shows only that success, and the first success write is lost before GitHub stores it.
+	writes.lagging = 1;
+	const github = globalThis.fetch;
+	let lost = 0;
+	stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
+		if (
+			new URL(input).pathname.includes("/statuses/") &&
+			init?.method === "POST" &&
+			JSON.parse(String(init.body)).state === "success" &&
+			lost++ === 0
+		)
+			return new Response("{}", { status: 502, headers: { "retry-after": "0" } });
+		return github(input, init);
+	});
+	const result = await quest("--root", s.repo, "review");
+	expect(result.code, result.stdout + result.stderr).toBe(0);
+	expect(lost).toBe(2);
+	expect(writes.statuses.map((status) => status.state)).toEqual(["success", "failure", "success"]);
+});
+
 fakes("another checkout's identical pass set before this run's success is a newer review", async () => {
 	const s = setup();
 	const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
@@ -881,29 +981,57 @@ fakes("a contributor's PR body edited during a saved run's resend wait keeps the
 	expect(unsent(s.repo)).toBeDefined();
 });
 
-fakes("review retries a temporary ingest refusal using only the host token for the post", async () => {
+fakes(
+	"review retries a temporary ingest refusal using only the host token for the post, naming the repository's ID",
+	async () => {
+		const s = setup();
+		const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
+		stubEnv("QUEST_INGEST_URL", "https://visibility.example");
+		stubEnv("QUEST_INGEST_TOKEN", "host-token");
+		const worker = globalThis.fetch;
+		const attempts: string[] = [];
+		const posts: ReturnType<typeof parseReviews>[] = [];
+		stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
+			if (String(input) !== "https://visibility.example/ingest/reviews") return worker(input, init);
+			attempts.push(new Headers(init?.headers).get("authorization") ?? "");
+			posts.push(parseReviews(JSON.parse(String(init?.body))));
+			return attempts.length === 1 ? busy(502) : Response.json({ rows: {} });
+		});
+		const result = await quest("--root", s.repo, "review");
+		expect(result.code, result.stderr).toBe(0);
+		expect(attempts).toEqual(["Bearer host-token", "Bearer host-token"]);
+		expect(posts).toHaveLength(2);
+		for (const post of posts)
+			expect(post).toMatchObject({ repositoryId: 3001, runs: [{ status: "SC_1", order: 1 }] });
+		expect(writes.statuses[0]!.description).toEndWith(": passed, unrecorded");
+		expect(writes.statuses[1]!.description).toEndWith(": passed");
+		expect(writes.posts).toHaveLength(0);
+	},
+);
+
+fakes("a run saved before uploads named the repository's ID resends with its PR's", async () => {
 	const s = setup();
 	const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
 	stubEnv("FAKE_REPLY", PASS);
 	stubEnv("QUEST_INGEST_URL", "https://visibility.example");
 	stubEnv("QUEST_INGEST_TOKEN", "host-token");
 	const worker = globalThis.fetch;
-	const attempts: { authorization: string | null; upload: unknown }[] = [];
+	const ids: number[] = [];
 	stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
 		if (String(input) !== "https://visibility.example/ingest/reviews") return worker(input, init);
-		attempts.push({
-			authorization: new Headers(init?.headers).get("authorization"),
-			upload: JSON.parse(String(init?.body)),
-		});
-		return attempts.length === 1 ? busy(502) : Response.json({ rows: {} });
+		ids.push(parseReviews(JSON.parse(String(init?.body))).repositoryId);
+		return ids.length <= 2 ? busy(429) : Response.json({ rows: {} });
 	});
-	const result = await quest("--root", s.repo, "review");
-	expect(result.code, result.stderr).toBe(0);
-	const posted = { authorization: "Bearer host-token", upload: { runs: [{ status: "SC_1", order: 1 }] } };
-	expect(attempts).toMatchObject([posted, posted]);
-	expect(writes.statuses[0]!.description).toEndWith(": passed, unrecorded");
-	expect(writes.statuses[1]!.description).toEndWith(": passed");
+	expect((await quest("--root", s.repo, "review")).code).toBe(1);
+	const file = sessionFile(join(s.repo, ".git"), "feature");
+	const state = JSON.parse(readFileSync(file, "utf8"));
+	delete state.unsent.upload.repositoryId;
+	writeFileSync(file, JSON.stringify(state));
+	const resent = await quest("--root", s.repo, "review");
+	expect(resent.code, resent.stderr).toBe(0);
+	expect(ids).toEqual([3001, 3001, 3001]);
 	expect(writes.posts).toHaveLength(0);
+	expect(unsent(s.repo)).toBeUndefined();
 });
 
 fakes("a run saved for Kixel Quest is not resent to an ingest server configured since", async () => {

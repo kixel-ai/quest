@@ -21,10 +21,41 @@ export async function discard(response: Response): Promise<void> {
 /** How many B2 requests one Worker request keeps in flight: a Worker opens six connections at once. */
 const PARALLEL = 6;
 
-/** Runs `work` over `items`, {@link PARALLEL} at a time, keeping their order. */
+/** Runs `work` over `items`, {@link PARALLEL} at a time, keeping their order. None starts after one fails. */
 export async function each<T, R>(items: T[], work: (item: T) => Promise<R>): Promise<R[]> {
-	const out: R[] = [];
-	for (let i = 0; i < items.length; i += PARALLEL)
-		out.push(...(await Promise.all(items.slice(i, i + PARALLEL).map(work))));
+	const out: R[] = new Array(items.length);
+	let next = 0;
+	let failed = false;
+	const worker = async () => {
+		while (!failed && next < items.length) {
+			const i = next++;
+			try {
+				out[i] = await work(items[i] as T);
+			} catch (error) {
+				failed = true;
+				throw error;
+			}
+		}
+	};
+	await Promise.all(Array.from({ length: Math.min(PARALLEL, items.length) }, worker));
 	return out;
+}
+
+/** B2's `Code: Message` from an S3 error body, which a bare status hides, else nothing. */
+export function errorCode(body: string): string | undefined {
+	const code = /<Code>([^<]*)<\/Code>/.exec(body)?.[1];
+	if (code === undefined) return undefined;
+	const message = /<Message>([^<]*)<\/Message>/.exec(body)?.[1];
+	return (message ? `${code}: ${message}` : code).slice(0, 200);
+}
+
+/** `response`'s status, with B2's error code or a success's `Content-Range`, once its body is consumed. */
+export async function answer(response: Response): Promise<string> {
+	if (response.ok) {
+		await discard(response);
+		const range = response.headers.get("Content-Range");
+		return range === null ? String(response.status) : `${response.status} (${range})`;
+	}
+	const code = errorCode(await response.text().catch(() => ""));
+	return code === undefined ? String(response.status) : `${response.status} (${code})`;
 }
