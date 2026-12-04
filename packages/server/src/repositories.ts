@@ -53,25 +53,20 @@ export async function repositoryEvent(db: Connection, payload: ObjectValue) {
 	const since = string(object(payload.repository).updated_at);
 	const source = `repository.${String(payload.action)}`;
 	const names = [observation(repository, since, source)];
-	const changes = payload.changes == null ? null : object(payload.changes);
-	const [owner, name] = repository.name.split("/") as [string, string];
-	let previous: string | null = null;
-	if (payload.action === "renamed" && changes)
-		previous = `${owner}/${string(object(object(changes.repository).name).from)}`;
-	if (payload.action === "transferred" && changes) {
-		const from = object(object(changes.owner).from);
-		previous = `${string(object(from.user ?? from.organization).login)}/${name}`;
-	}
 	// The old name was the repository's until just before it changed. The new name's run starts at the change, which
-	// v_repository_aliases reads from the source; the old name's reaches back.
-	if (previous !== null)
+	// v_repository_aliases reads from the source; the old name's reaches back. A transfer names only the old owner, and
+	// may rename too, so its old name comes from earlier evidence alone.
+	if (payload.action === "renamed" && payload.changes != null) {
+		const owner = repository.name.split("/")[0]!;
+		const from = string(object(object(object(payload.changes).repository).name).from);
 		names.push(
 			observation(
-				{ ...repository, name: previous.toLowerCase() },
+				{ ...repository, name: `${owner}/${from}`.toLowerCase() },
 				new Date(Date.parse(since) - 1).toISOString(),
 				`${source}.from`,
 			),
 		);
+	}
 	await insert(db, "repository_names", names);
 }
 

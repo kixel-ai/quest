@@ -1244,8 +1244,9 @@ test("a name its taker renamed away from stays the taker's, and an unnamed ID or
 		{ repository_id: ID.alsoUnnamed, repository: `kq/nobody (id ${ID.alsoUnnamed})`, events: 1 },
 	]);
 
-	// A round posted while kq/hop was its first holder's, then an outcome sent after the rename naming the round's name,
-	// which its post's ID does not cover: it settles that round, not one of kq/hop's holder now.
+	// A round posted while kq/hop was its first holder's, then outcomes sent after the rename naming the round's name:
+	// one its post's ID does not cover, and one a post by the name's next holder carried with that holder's ID. Each
+	// settles that round, not one of kq/hop's holder now.
 	await insert(db, "review_rounds", [
 		round({
 			repository: "kq/hop",
@@ -1253,7 +1254,7 @@ test("a name its taker renamed away from stays the taker's, and an unnamed ID or
 			number: 62,
 			session: "rq-late",
 			model: "late",
-			findings: 1,
+			findings: 2,
 		}),
 	]);
 	await insert(db, "finding_outcomes", [
@@ -1269,16 +1270,28 @@ test("a name its taker renamed away from stays the taker's, and an unnamed ID or
 			outcome: "fixed",
 			reason: "",
 		},
+		{
+			repository: "kq/hop",
+			repository_id: ID.hopper,
+			named_at: iso(now - 4 * DAY),
+			number: 62,
+			harness: "codex",
+			session: "rq-late",
+			round: 1,
+			finding: 2,
+			outcome: "refuted",
+			reason: "",
+		},
 	]);
 	await exec(db, "SYSTEM REFRESH VIEW ui_reviewers");
 	await exec(db, "SYSTEM WAIT VIEW ui_reviewers");
 	expect(
 		await rows(
 			db,
-			"SELECT repository, sum(settled) AS settled, sum(fixed) AS fixed FROM ui_reviewers WHERE model = 'late' GROUP BY repository",
+			"SELECT repository, sum(settled) AS settled, sum(fixed) AS fixed, sum(refuted) AS refuted FROM ui_reviewers WHERE model = 'late' GROUP BY repository",
 			numbers,
 		),
-	).toEqual([{ repository: `kq/hop (id ${ID.hop})`, settled: 1, fixed: 1 }]);
+	).toEqual([{ repository: `kq/hop (id ${ID.hop})`, settled: 2, fixed: 1, refuted: 1 }]);
 });
 
 /** A random history of 4 repositories (IDs from `base` + 1) sighted and renamed among 3 names under `prefix`. */

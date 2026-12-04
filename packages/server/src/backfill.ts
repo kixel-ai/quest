@@ -230,8 +230,9 @@ const latest = (names: Names, id: number): string => {
 };
 
 /**
- * {@link latest}, refusing a name another repository took as late or later, for rows keyed by name (breakage reports and CI): the
- * log never says where `id` moved, and writing both under one name would merge their rows.
+ * {@link latest}, refusing a name another repository last went by as late or later, for rows keyed by name (breakage
+ * reports and CI): the log never says where `id` moved, and writing both under one name would merge their rows. One
+ * that took the name and left it again writes under its own latest name, so it merges nothing.
  */
 const named = (names: Names, id: number): string => {
 	const name = latest(names, id);
@@ -985,7 +986,7 @@ function settleSeeds(state: Replayed, id: number, skipped: Record<string, number
 
 /**
  * Write what a repository's replay left: its PRs, keyed by ID, under its latest name, and its CI rows, keyed by name,
- * only under a name no other repository took as late or later in any log.
+ * only under a name no other repository last went by as late or later in any log.
  */
 async function writeRepository(sink: Sink, report: Report, state: Replayed, names: Names, id: number) {
 	for (const { at, row } of state.pulls.values())

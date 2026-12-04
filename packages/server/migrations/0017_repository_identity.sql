@@ -842,14 +842,15 @@ REFRESH EVERY 1 MINUTE
 ENGINE = MergeTree ORDER BY (observed_ms, repository)
 AS WITH toUnixTimestamp64Milli(now64(3)) AS stamp, (SELECT aliases FROM v_alias_lookup) AS aliases,
 	(SELECT names FROM v_repository_lookup) AS names, (SELECT holders FROM v_repository_lookup) AS holders,
--- An outcome naming a name other than its post's, as one settling a round posted before a rename does, takes the ID
--- of the round it settles, posted under that name, before the name's holder when the outcome was read.
+-- An outcome takes the ID of the round it settles, posted under the name it gives, before its post's: a later post may
+-- carry an outcome for a round posted before a rename, or under another repository's name that its own now holds.
+-- An outcome whose round no post holds takes its post's ID, else the name's holder when it was read.
 posted AS (
 	SELECT repository, number, harness, session, round,
 		if(repository_id != 0, repository_id, tupleElement(arrayLast(x -> tupleElement(x, 1) <= named_at, aliases[repository]), 2)) AS id
 	FROM review_rounds FINAL
 ), outcomes AS (
-	SELECT multiIf(o.repository_id != 0, o.repository_id, p.id != 0, p.id,
+	SELECT multiIf(p.id != 0, p.id, o.repository_id != 0, o.repository_id,
 			tupleElement(arrayLast(x -> tupleElement(x, 1) <= o.named_at, aliases[o.repository]), 2)) AS id,
 		if(id = 0, o.repository, '') AS unresolved, o.number AS number, o.harness AS harness, o.session AS session,
 		o.round AS round, o.finding AS finding, argMax(o.outcome, o.ingested_at) AS outcome

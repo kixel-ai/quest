@@ -42,14 +42,16 @@ export async function syncTree(repository: string) {
 	const installation = await gh.app(`/repos/${repository}/installation`, "GET");
 	if (!installation.ok) throw new Error(`repository installation: HTTP ${installation.status}`);
 	const token = await gh.token(Number(object(await installation.json()).id));
-	const path = `/repos/${repository}`;
-	const meta = await gh.get(path, token);
+	const meta = await gh.get(`/repos/${repository}`, token);
+	const seen = new Date().toISOString();
+	const self = identity(meta);
+	// Every later read goes by the ID, so rows carrying it never take another repository's under a name it took since.
+	const path = `/repositories/${self.id}`;
 	const branch = string(meta.default_branch).split("/").map(encodeURIComponent).join("/");
 	const tip = await gh.get(`${path}/git/ref/heads/${branch}`, token);
 	const sha = string(object(tip.object).sha);
-	const self = identity(meta);
 	// The rows carry the ID, so the name evidence goes with them; sessions resolve their names through it.
-	await insert(db, "repository_names", [observation(self, new Date().toISOString(), "sync-tree")]);
+	await insert(db, "repository_names", [observation(self, seen, "sync-tree")]);
 	const pulls = (await gh.list(`${path}/pulls?state=open&per_page=100`, token)).map((p) =>
 		pullRow(self.name, self.id, p),
 	);
