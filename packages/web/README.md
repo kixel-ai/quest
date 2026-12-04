@@ -91,7 +91,7 @@ node ../../node_modules/wrangler/bin/wrangler.js secret put ALERT_WEBHOOK
 
 ## Nix cache
 
-The routes below document the legacy Worker through cutover. See the [Cache Worker](../cache/README.md) for branch admission, static tokens, and the stateless task API.
+The [Cache Worker](../cache/README.md) serves `nix.kixel.quest`, `kixel.quest/mbx/*` and `kixel.quest/tasks/*` through its zone routes, which take precedence over this Worker. This section, [mbx cache](#mbx-cache) and [Task result cache](#task-result-cache) describe this Worker's unreachable handlers until the [per-account cutover](../../quest/m1/nix-private-per-org.md) removes them. Build clients against the Cache Worker's README instead.
 
 The same Worker serves a Nix binary cache at `nix.kixel.quest` ([`src/nix.ts`](src/nix.ts)) from three private Backblaze B2 buckets in `us-east-005`, whose egress to Cloudflare is free: `nix-public-release` and `nix-public-ci` (which a lifecycle rule hides 30 days after an object's last upload, and a refresh uploads it again) serve anyone at `https://nix.kixel.quest`, signed by `nix.kixel.quest-2:VxG5pPqlpBKsAoH+pudaBvTehL5DRBbkMtblKZnK8qY=`, and `nix-private` serves `https://nix.kixel.quest/private`, signed by `nix.kixel.quest-private-2:3vrSRUMXpRqYJ6AzA0CSsA+MyD2973dFccRrc0+h378=`, to a `quest login` token whose holder can read a private repository here. Nix sends that token, the one `quest login` keeps in `~/.config/quest/login.json` for https://kixel.quest, from its `netrc-file` (`machine nix.kixel.quest login quest password <token>`). The private cache answers public paths too, so a private repository's machine lists only it, trusting both keys. A public request never reads `nix-private`. Each Cloudflare data center keeps the public narinfos (5 minutes) and NARs (up to 512 MB, a year) it serves in its Cache API, so a closure many hosts substitute is read from B2 about once per data center. The private cache never reads or writes it, and its answers say `private, no-store`.
 
@@ -109,6 +109,8 @@ From the workspace root, `nix develop` provides the tools. Run `just install`, t
 `just test` covers the CLI and Worker suites. The Worker gate runs the Node unit tests in `test/unit/`, the integration suite, and the runtime contract tests in `test/workers/` as separate tasks. The integration and contract suites currently both use workerd. `just preview` serves the Worker with GitHub faked and seeded repositories, pull requests, prompts, and history. The plan is in the workspace's [quest tree](../../quest/README.md).
 
 ## mbx cache
+
+Legacy: the [Cache Worker](../cache/README.md) serves this route (see [Nix cache](#nix-cache)).
 
 `mbx-public`, a private B2 bucket in the same `us-east-005` account, is the remote mbx Rust compilation cache every public repository's GitHub-hosted jobs share ([`src/mbx.ts`](src/mbx.ts)). mbx talks to B2's S3 endpoint directly; the Worker only hands out keys. A lifecycle rule hides an object 30 days after its upload and deletes it a day later.
 
@@ -139,6 +141,8 @@ A public repository the App is installed on, under an allowed account, gets `rea
 The Worker mints each key with `MBX_B2_KEY{_ID,}` (`mbx-public-mint`), a Worker secret that a deploy requires. B2 allows `writeKeys` only on an account-wide key, so it could mint a key for any bucket in the account.
 
 ## Task result cache
+
+Legacy: the [Cache Worker](../cache/README.md) serves this route (see [Nix cache](#nix-cache)).
 
 `POST /tasks/lookup` and `POST /tasks/upload` serve the passes of tasks and crates whose inputs a trusted run already passed, so a run on any host can skip them ([`src/tasks.ts`](src/tasks.ts), shapes and limits in `@kixel-ai/quest-core`'s `task-cache.ts`). `quest run` reads only its own host's cache until [its client](../../quest/m0/ci/task-cache-remote.md) lands. Two private B2 buckets in `us-east-005` hold the passes, one per visibility, and nothing reads across them: a public repository's passes live only in `tasks-public` and a private one's only in `tasks-private`. A lifecycle rule hides an object 30 days after its upload, as in `nix-public-ci`. Each pass is stored at `<repository id>/<os>/<arch>/<task>/<crate or ->/<digest>.json`, so one repository's writer never answers another's lookups, whatever digest it names.
 
