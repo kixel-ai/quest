@@ -1366,7 +1366,7 @@ test("a name its taker renamed away from stays the taker's, and an unnamed ID or
 	]);
 
 	// The /ops queue panels group and filter by ID: an ID posted under two names drops into one row, and a drop posted
-	// before kq/hopped's holder took the name stays unresolved (ID 0), apart from that holder's under the same label.
+	// before kq/hopped's holder took the name stays unresolved (ID 0), marked apart from that holder's under the same name.
 	const dropped = (repository: string, repository_id: number, at: number, reason: string) => ({
 		...queued(repository, repository_id),
 		state: "dropped",
@@ -1394,15 +1394,14 @@ test("a name its taker renamed away from stays the taker's, and an unnamed ID or
 			.sort((a, b) => a.repository.localeCompare(b.repository) || a.drops - b.drops);
 	expect(await drops()).toEqual([
 		{ repository: "kq/hopped", drops: 1 },
-		{ repository: "kq/hopped", drops: 1 },
+		{ repository: "kq/hopped (id 0)", drops: 1 },
 		{ repository: `kq/nobody (id ${ID.unnamed})`, drops: 2 },
 	]);
+	// Each row's label selects only that row.
+	for (const label of ["kq/hopped", "kq/hopped (id 0)", `kq/nobody (id ${ID.unnamed})`])
+		expect(await drops(label)).toEqual((await drops()).filter(({ repository }) => repository === label));
 	expect(await drops(`kq/hopped (id ${ID.unnamed})`)).toEqual([
 		{ repository: `kq/nobody (id ${ID.unnamed})`, drops: 2 },
-	]);
-	expect(await drops("kq/hopped")).toEqual([
-		{ repository: "kq/hopped", drops: 1 },
-		{ repository: "kq/hopped", drops: 1 },
 	]);
 
 	// A round posted while kq/hop was its first holder's, then outcomes sent after the rename naming the round's name:

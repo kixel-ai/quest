@@ -53,12 +53,20 @@ export function filters(params: URLSearchParams) {
 	if (number && (!/^[1-9][0-9]{0,9}$/.test(number) || Number(number) > 0xffffffff))
 		throw new Error("Invalid pull request number");
 	if (lookups !== "authenticated" && lookups !== "all") throw new Error("Invalid remote cache lookup filter");
-	// Sources carrying a repository ID filter by it: a shown `<name> (id N)` selects ID N whatever its rows' names, and a
-	// plain name, which only one ID shows, selects that ID's rows plus unresolved (ID 0) rows written under it.
+	// Sources carrying a repository ID filter by it: a shown `<name> (id N)` selects ID N whatever its rows' names, a plain
+	// name selects the one ID shown under it, and unresolved (ID 0) rows written under a name an ID shows are told apart as
+	// `<name> (id 0)`. Name-only sources compare the label as written, since they cannot tell which repository wrote a name.
 	const repo = params.get("repo");
-	const marked = repo?.match(/ \(id ([1-9][0-9]{0,19})\)$/)?.[1];
-	if (marked && BigInt(marked) > 0xffffffffffffffffn) throw new Error("Invalid repository ID");
-	const repositoryId = marked ? ` AND repository_id = ${marked}` : repo ? ` AND repository = ${literal(repo)}` : "";
+	const marked = repo?.match(/^(.*) \(id (0|[1-9][0-9]{0,19})\)$/);
+	if (marked && BigInt(marked[2]!) > 0xffffffffffffffffn) throw new Error("Invalid repository ID");
+	const resolved = `(SELECT repository FROM ui_queue WHERE repository_id != 0)`;
+	const repositoryId = !repo
+		? ""
+		: !marked
+			? ` AND repository = ${literal(repo)} AND (repository_id != 0 OR repository NOT IN ${resolved})`
+			: marked[2] === "0"
+				? ` AND repository_id = 0 AND repository = ${literal(marked[1]!)}`
+				: ` AND repository_id = ${marked[2]}`;
 	// Hex literals keep arbitrary repository and quest names literal in both ClickHouse and the shell command.
 	const equals = (key: string, column: string) => {
 		const value = params.get(key);
@@ -315,9 +323,10 @@ export const panels: Record<(typeof pages)[keyof typeof pages]["panels"][number]
 	drops: {
 		title: "Queue drops",
 		sources: ["ui_queue"],
-		// Rows group by repository ID, and unresolved (ID 0) rows by their name too; an ID posted under several names
-		// shows its latest.
-		sql: ({ window, repositoryId }) => `SELECT shown AS repository, base, reason, drops FROM (
+		// Rows group by repository ID, and unresolved (ID 0) rows by their name too, marked `(id 0)` where an ID shows
+		// that name; an ID posted under several names shows its latest.
+		sql: ({ window, repositoryId }) => `SELECT if(repository_id = 0 AND shown IN (SELECT repository FROM ui_queue
+				WHERE repository_id != 0), concat(shown, ' (id 0)'), shown) AS repository, base, reason, drops FROM (
 				SELECT repository_id, if(repository_id = 0, repository, '') AS unresolved, argMax(repository, (day, repository)) AS shown,
 					base, reason, sum(events) AS drops FROM ui_queue WHERE ${window} AND state = 'dropped'${repositoryId}
 				GROUP BY repository_id, unresolved, base, reason
