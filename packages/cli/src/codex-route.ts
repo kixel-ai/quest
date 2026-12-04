@@ -5,11 +5,9 @@
 
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 
 import { TomlError, parse as parseToml } from "smol-toml";
-
-import { GitError, git } from "./git";
 
 /** A route setting Codex cannot use, named by its key. */
 export class CodexConfigError extends Error {}
@@ -23,7 +21,7 @@ const table = (value: unknown) =>
 	typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Table) : undefined;
 
 /** The providers Codex defines itself, which a user's `model_providers` table cannot replace. */
-const BUILT_IN = new Set(["openai", "oss", "ollama", "lmstudio"]);
+const BUILT_IN = new Set(["openai", "ollama", "lmstudio"]);
 
 /** The route a merged Codex config selects, through its active profile. */
 export function codexSelection(config: Table): CodexSelection {
@@ -51,27 +49,16 @@ export function codexConfigFile(env: NodeJS.ProcessEnv): string {
 }
 
 /**
- * Whether `codex exec`, run in `worktree` with the user's config and the `-c` overrides in `args`, sends its turns
- * through a gateway or custom provider; undefined when its config cannot tell, as when it does not parse or a
- * project config that changes the route is neither trusted nor untrusted.
+ * Whether `codex exec`, run with the user's config and the `-c` overrides in `args`, sends its turns through a gateway
+ * or custom provider; undefined when its config cannot tell, as when it does not parse. Codex reads no
+ * `OPENAI_BASE_URL` and drops route keys from project configs, so neither can change the route.
  */
-export function codexRouted(env: NodeJS.ProcessEnv, worktree: string, args: string[]): boolean | undefined {
-	if (env.OPENAI_BASE_URL) return true;
+export function codexRouted(env: NodeJS.ProcessEnv, args: string[]): boolean | undefined {
 	try {
 		const user = readToml(codexConfigFile(env)) ?? {};
-		// The agent runs Codex at the checkout's root, so only its own project config applies.
-		const project = readToml(join(worktree, ".codex", "config.toml"));
-		const overrides = codexOverrides(args);
-		const routed = (layers: Table[]) => codexSelection(layers.reduce(merge, {})) !== undefined;
-		const without = routed([user, ...overrides]);
-		if (project === undefined) return without;
-		const within = routed([user, project, ...overrides]);
-		if (within === without) return without;
-		const trust = projectTrust(user, worktree);
-		return trust === "trusted" ? within : trust === "untrusted" ? without : undefined;
+		return codexSelection([user, ...codexOverrides(args)].reduce(merge, {})) !== undefined;
 	} catch (error) {
-		if (error instanceof TomlError || error instanceof CodexConfigError || error instanceof GitError)
-			return undefined;
+		if (error instanceof TomlError || error instanceof CodexConfigError) return undefined;
 		if (typeof (error as NodeJS.ErrnoException).code === "string") return undefined;
 		throw error;
 	}
@@ -117,19 +104,4 @@ function merge(base: Table, over: Table): Table {
 		merged[key] = below && above ? merge(below, above) : value;
 	}
 	return merged;
-}
-
-/**
- * The trust the user's config gives the project `worktree` belongs to, which decides whether Codex loads its
- * project config. Codex keys a linked worktree's trust by its main checkout.
- */
-function projectTrust(user: Table, worktree: string): unknown {
-	const projects = table(user.projects) ?? {};
-	const common = git(worktree, ["rev-parse", "--path-format=absolute", "--git-common-dir"]).trim();
-	const top = git(worktree, ["rev-parse", "--show-toplevel"]).trim();
-	for (const root of [worktree, top, dirname(common)]) {
-		const trust = table(projects[root])?.trust_level;
-		if (trust !== undefined) return trust;
-	}
-	return undefined;
 }

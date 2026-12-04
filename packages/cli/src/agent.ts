@@ -631,9 +631,7 @@ export async function runAgent(
 	const program = requireProgram(name, deps.env);
 	const command = checkouts ? undefined : programCommand(program, args, deps.env);
 
-	const reader = harness.reader(
-		launch.harness === "codex" ? codexRouted(deps.env, worktree, codexFlags(launch)) : undefined,
-	);
+	const reader = harness.reader(launch.harness === "codex" ? codexRouted(deps.env, codexFlags(launch)) : undefined);
 	// Claude Code takes the id this command assigns; Codex announces its own.
 	const known = launch.harness === "claude" ? id : session;
 	const record = claim(dir, worktree);

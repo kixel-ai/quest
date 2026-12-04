@@ -139,13 +139,14 @@ if (process.env.FAKE_MODE === "retried-429-stderr") {
 	process.exit(1);
 }
 if (process.env.FAKE_MODE === "retried-429") {
-	// A gateway or custom provider's pool sets Retry-After to its reset, which Codex sleeps through.
-	event({ type: "error", message: "Reconnecting... 1/5 (exceeded retry limit, last status: 429 Too Many Requests)" });
-	fs.appendFileSync(process.env.FAKE_LOG, JSON.stringify({ retried: true }) + "\\n");
+	// A gateway or custom provider's pool sets Retry-After to its reset, which Codex sleeps through. The handler is
+	// set before the event, which the parent answers with SIGTERM.
 	process.on("SIGTERM", () => {
 		fs.appendFileSync(process.env.FAKE_LOG, JSON.stringify({ terminated: true }) + "\\n");
 		process.exit(143);
 	});
+	fs.appendFileSync(process.env.FAKE_LOG, JSON.stringify({ retried: true }) + "\\n");
+	event({ type: "error", message: "Reconnecting... 1/5 (exceeded retry limit, last status: 429 Too Many Requests)" });
 	setInterval(() => {}, 1000);
 	return;
 }
@@ -743,20 +744,12 @@ for (const [route, configure] of [
 			),
 	],
 	["a configured gateway", () => codexConfig('openai_base_url = "http://127.0.0.1:8317/v1"\n')],
-	["a gateway in the environment", () => stubEnv("OPENAI_BASE_URL", "http://127.0.0.1:8317/v1")],
-	[
-		"a trusted project's provider",
-		(worktree: string) =>
-			codexConfig(`[projects.${JSON.stringify(worktree)}]\ntrust_level = "trusted"\n`, {
-				worktree,
-				config: PROVIDER,
-			}),
-	],
+	["a custom provider named oss", () => codexConfig(PROVIDER.replaceAll("pool", "oss"))],
 ] as const)
 	posix(`a codex run routed through ${route} ends limited at the 429 it gives up on`, async () => {
 		const s = await managed();
 		stubEnv("OPENAI_BASE_URL", undefined);
-		configure(s.worktree);
+		configure();
 		stubEnv("FAKE_MODE", "retried-429");
 		const result = await turn("agent", "start", ...launch("codex"), s.worktree, "go");
 		expect(result).toEqual({ code: 3, stdout: `session thread-1\noutcome limited\n\n${RETRIED}\n`, stderr: "" });
@@ -772,14 +765,12 @@ for (const [route, configure] of [
 			codexConfig('model_provider = "openai"\n[model_providers.openai]\nbase_url = "http://127.0.0.1:8317/v1"\n'),
 	],
 	["unknown, as an unparseable config", () => codexConfig("model_provider = \n")],
+	// Codex reads no OPENAI_BASE_URL, and drops route keys from even a trusted project's config.
+	["native, with a gateway only in the environment", () => stubEnv("OPENAI_BASE_URL", "http://127.0.0.1:8317/v1")],
 	[
-		"unknown, as a project's provider whose trust is unset",
-		(worktree: string) => codexConfig("", { worktree, config: PROVIDER }),
-	],
-	[
-		"native, as an untrusted project's provider",
+		"native, as a trusted project's provider",
 		(worktree: string) =>
-			codexConfig(`[projects.${JSON.stringify(worktree)}]\ntrust_level = "untrusted"\n`, {
+			codexConfig(`[projects.${JSON.stringify(worktree)}]\ntrust_level = "trusted"\n`, {
 				worktree,
 				config: PROVIDER,
 			}),
