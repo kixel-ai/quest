@@ -805,21 +805,20 @@ COMMENT 'Each recorded PR review round with its seat, model, score, and finding 
 
 -- 0011's queue transitions by the repository ID their post carried, else their name's as of the transition, under its
 -- shown name, so a rename inside a window keeps its history and a reused name never takes it. An ID no evidence names,
--- as a deleted repository's may be, shows its posted name, marked with its ID while another holds that name, so it never
--- merges with the name's later holder.
+-- as a deleted repository's or one posting before the App is configured may be, always shows its posted name marked
+-- with its ID: the /ops panels filter and group by this label, so two such IDs posting one name must never share it.
 DROP VIEW IF EXISTS ui_queue;
 
 CREATE MATERIALIZED VIEW IF NOT EXISTS ui_queue
 REFRESH EVERY 1 MINUTE
 ENGINE = MergeTree ORDER BY (observed_ms, days, repository, day)
 AS WITH toUnixTimestamp64Milli(now64(3)) AS stamp, (SELECT aliases FROM v_alias_lookup) AS aliases,
-	(SELECT names FROM v_repository_lookup) AS names, (SELECT holders FROM v_repository_lookup) AS holders
+	(SELECT names FROM v_repository_lookup) AS names
 SELECT 0::Int64 AS observed_ms, days, toDate(at) AS day, id AS repository_id, repository, base, state, reason,
 	count() AS events, sum(duration_ms) AS duration_sum, count(duration_ms) AS durations
 FROM (
 	SELECT q.id AS id,
-		multiIf(q.id = 0, q.posted, mapContains(names, q.id), names[q.id],
-				holders[q.posted] IN (0, q.id), q.posted, concat(q.posted, ' (id ', toString(q.id), ')'))
+		multiIf(q.id = 0, q.posted, mapContains(names, q.id), names[q.id], concat(q.posted, ' (id ', toString(q.id), ')'))
 			AS repository,
 		q.base AS base, q.state AS state, q.reason AS reason, q.at AS at, q.duration_ms AS duration_ms
 	FROM (

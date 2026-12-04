@@ -106,6 +106,7 @@ const ID = {
 	hop: 118,
 	hopper: 119,
 	unnamed: 120,
+	alsoUnnamed: 121,
 };
 
 /** Change what the App lists, then deliver the membership event that says so, a second after the last change. */
@@ -1221,18 +1222,26 @@ test("a name its taker renamed away from stays the taker's, and an unnamed ID or
 		duration_ms: null,
 		reason: null,
 	});
-	await insert(db, "queue_events", [queued("kq/hopped", ID.unnamed), queued("kq/hopped", ID.hopper)]);
+	// Two IDs no evidence names, posting one name nobody holds, never share a label the /ops panels group by.
+	await insert(db, "queue_events", [
+		queued("kq/hopped", ID.unnamed),
+		queued("kq/hopped", ID.hopper),
+		queued("kq/nobody", ID.unnamed),
+		queued("kq/nobody", ID.alsoUnnamed),
+	]);
 	await exec(db, "SYSTEM REFRESH VIEW ui_queue");
 	await exec(db, "SYSTEM WAIT VIEW ui_queue");
 	expect(
 		await rows(
 			db,
-			"SELECT repository_id, repository, sum(events) AS events FROM ui_queue WHERE days = 1 AND repository LIKE 'kq/hopped%' GROUP BY repository_id, repository ORDER BY repository_id",
+			"SELECT repository_id, repository, sum(events) AS events FROM ui_queue WHERE days = 1 AND (repository LIKE 'kq/hopped%' OR repository LIKE 'kq/nobody%') GROUP BY repository_id, repository ORDER BY repository_id, repository",
 			numbers,
 		),
 	).toEqual([
 		{ repository_id: ID.hopper, repository: "kq/hopped", events: 1 },
 		{ repository_id: ID.unnamed, repository: `kq/hopped (id ${ID.unnamed})`, events: 1 },
+		{ repository_id: ID.unnamed, repository: `kq/nobody (id ${ID.unnamed})`, events: 1 },
+		{ repository_id: ID.alsoUnnamed, repository: `kq/nobody (id ${ID.alsoUnnamed})`, events: 1 },
 	]);
 
 	// A round posted while kq/hop was its first holder's, then an outcome sent after the rename naming the round's name,

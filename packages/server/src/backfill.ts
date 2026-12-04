@@ -750,13 +750,13 @@ function sightings(entry: Entry, at: number, id: number): { name: string; at: nu
 }
 
 /** Each repository log's keys in key order, with its repository's ID; a retired negative-ID log's are passed over. */
-async function* repositoryKeys(source: Source, skipped: Record<string, number> | null) {
+async function* repositoryKeys(source: Source, skipped: Record<string, number>) {
 	for await (const key of source.keys("log/repository/")) {
 		const match = /^log\/repository\/(-?\d+)\//.exec(key);
 		if (match === null) throw new Error(`${key} is not in a repository's log`);
 		const id = Number(match[1]);
 		if (id < 0) {
-			if (skipped !== null) bump(skipped, "retired negative-ID repository log");
+			bump(skipped, "retired negative-ID repository log");
 			continue;
 		}
 		yield { key, id };
@@ -1066,10 +1066,14 @@ export async function backfill(source: Source, sink: Sink, now = Date.now()): Pr
 		await post(key, entry, version);
 	}
 	if (posted === 0) throw new Error("the posts log is empty");
+	// The bucket is listed once and both passes walk that listing, since a key the Worker writes between two listings
+	// would reach the replay without its names.
+	const logged = [];
+	for await (const key of repositoryKeys(source, report.skipped)) logged.push(key);
 	// Every repository log's names come first, so a repository's CI rows, which key by name, are checked against every
 	// other repository's latest name, whichever log comes later.
 	let ticking = null as { id: number; clock: (at: number) => number } | null;
-	for await (const { key, id } of repositoryKeys(source, null)) {
+	for (const { key, id } of logged) {
 		if (ticking?.id !== id) ticking = { id, clock: clock() };
 		try {
 			const entry = await entryAt(source, key);
@@ -1087,7 +1091,7 @@ export async function backfill(source: Source, sink: Sink, now = Date.now()): Pr
 		if (state.pulls.size + state.runs.size + state.results.size + state.gone.length > 0)
 			await writeRepository(sink, report, state, names, id);
 	};
-	for await (const { key, id } of repositoryKeys(source, report.skipped)) {
+	for (const { key, id } of logged) {
 		if (current?.id !== id) {
 			await finish();
 			current = {

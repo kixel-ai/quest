@@ -1425,6 +1425,48 @@ test("CI rows are refused under a name a later repository's log shows another re
 	expect(await select("SELECT count() AS runs FROM ci_runs")).toEqual([{ runs: 0 }]);
 });
 
+test("a key the Worker writes while a pass runs waits for the next pass", async () => {
+	await select("TRUNCATE ALL TABLES FROM quest");
+	const objects = new Map<string, Entry>();
+	objects.set(`log/posts/${String(1795900000001).padStart(16, "0")}.json`, {
+		kind: "records",
+		at: T0 + 1,
+		context: { sender: 1, repositories: { "kixel-ai/quest": QUEST } },
+		body: JSON.stringify({ records: [], breakages: [] }),
+	});
+	const closed = (id: number, name: string, number: number, at: number) =>
+		objects.set(`log/repository/${id}/${String(at).padStart(16, "0")}.json`, {
+			kind: "closed-pull",
+			at,
+			context: { repository: { owner: "kixel-ai", name }, own: [], landed: null },
+			body: { pull: pull(number, true, { merged_at: iso(T0 + 1000) }), reviews: [], events: [], files: [] },
+		});
+	closed(QUEST, "quest", 50, 1795900000002);
+	// A repository's first archived PR lands once the pass has listed the repository logs.
+	const source = memory(objects);
+	const racing: Source = {
+		async *keys(prefix) {
+			yield* source.keys(prefix);
+			if (prefix === "log/repository/") closed(QUEST + 2, "fresh", 60, 1795900000003);
+		},
+		read: source.read,
+	};
+	const sink = clickhouseSink(db);
+	await imported(racing, sink);
+	await sink.flush();
+	expect(await select("SELECT repository_id, number FROM pulls FINAL ORDER BY repository_id")).toEqual([
+		{ repository_id: QUEST, number: 50 },
+	]);
+
+	const next = clickhouseSink(db);
+	await imported(memory(objects), next);
+	await next.flush();
+	expect(await select("SELECT repository_id, number FROM pulls FINAL ORDER BY repository_id")).toEqual([
+		{ repository_id: QUEST, number: 50 },
+		{ repository_id: QUEST + 2, number: 60 },
+	]);
+});
+
 test("a failed or empty pass keeps the breakages an earlier one imported, and a tied name is refused", async () => {
 	await select("TRUNCATE ALL TABLES FROM quest");
 	const objects = new Map<string, Entry>();
