@@ -543,11 +543,23 @@ describe("a prose line whose links changed", () => {
 		expect({ text, conflicts }).toEqual({ text: doc(`- ${line(pr(1), pr(2))}`), conflicts: 0 });
 	});
 
+	test("takes links around an unchanged code example", () => {
+		const code = (a: string, b: string) => `${line(a, b)} Write \`[x](/quest/x.md)\` for a link.`;
+		const { text, conflicts } = merge(
+			doc(code(link("a"), link("b"))),
+			doc(code(pr(1), link("b"))),
+			doc(code(link("a"), pr(2))),
+		);
+		expect({ text, conflicts }).toEqual({ text: doc(code(pr(1), pr(2))), conflicts: 0 });
+	});
+
 	for (const [name, wrap] of [
-		// The note's link may hold only for the entry's old quest.
-		["a link-list entry", (a: string, b: string) => quest([`- ${line(a, b)}`])],
+		// The entry's notes may hold only for its old quest, whatever its section.
+		["a list entry's opening link", (a: string, b: string) => quest([`- ${a} - split from ${b}`])],
+		["an opening link in a prose section", (a: string, b: string) => doc(`- ${a} - split from ${b}`)],
 		["a link in a code span", (a: string, b: string) => doc(line(`\`${a}\``, b))],
 		["a heading", (a: string, b: string) => doc(`### ${line(a, b)}`)],
+		["a Setext heading's second line", (a: string, b: string) => doc(`Split\n${line(a, b)}\n=====`)],
 	] as const) {
 		test(`keeps markers for ${name}`, () => {
 			const result = merge(wrap(link("a"), link("b")), wrap(pr(1), link("b")), wrap(link("a"), pr(2)));
@@ -568,7 +580,7 @@ describe("a prose line whose links changed", () => {
 
 	const LABELS = ["a", "[S] Quest title", "#10", "`code`"];
 	const TARGETS = ["/quest/m2/a.md", "https://github.com/o/r/pull/10", "/quest/m2/b/README.md", "#goal"];
-	const TEXT = [" and ", ", then ", " (see ", "). ", " - ", " [S] ", "\n"];
+	const TEXT = [" and ", ", then ", " (see ", "). ", " – ", " [S] ", "\n"];
 
 	/** A random line of `count` links between text, with the text and links apart. */
 	function paragraph(next: (n: number) => number, count: number, wrap: boolean) {

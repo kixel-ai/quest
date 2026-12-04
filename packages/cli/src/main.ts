@@ -2870,9 +2870,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"result to <ours>. A conflict that only edits the entries of one Required, Related, or Closes list is " +
 				"resolved: entries either side removed stay removed, entries either side added are kept in their " +
 				"place, ours before theirs, and an entry only one side changed takes that change. Entries match by " +
-				"their opening link. A conflict outside those lists and headings whose text outside inline [label](target) " +
-				"links is the same on all three versions, each link changed on at most one side, takes each link from " +
-				"the side that changed it. Any other conflict, including other prose, a heading, an entry both sides " +
+				"their opening link. Any other conflict whose text outside inline [label](target) links is the same on " +
+				"all three versions, each link changed on at most one side and none of the changed ones opening a list " +
+				"entry or in a heading, takes each link from the side that changed it. Any other conflict, including other prose, a heading, an entry both sides " +
 				"changed, or a reordered list, keeps standard conflict markers, showing the base when merge.conflictStyle is diff3 " +
 				"or zdiff3. Exits 1 when a conflict remains. A binary or non-UTF-8 file fails, leaving <ours> as it " +
 				"was, so the driver falls back to git merge-file.\n\n" +

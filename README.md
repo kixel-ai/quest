@@ -490,13 +490,14 @@ in the clone's git config, so a local `git merge` resolves those conflicts.
 Inside a conflicting `Required`, `Related`, or `Closes` list, `quest resolve`
 keeps the entries neither side removed and adds the ones either side
 inserted, ours before theirs at the same place, matching entries by their
-opening link. A conflict outside such a list merges when the sides changed
-only different inline links, as when two PRs each rewrite the link to the quest
-they finished on one prose line: its text outside `[label](target)` links is
-the same in all three versions, and each whole link comes from the side that
-changed it. Other prose, headings, a link both sides changed differently, an
-entry both sides rewrote, or one side removed while the other edited, keep the
-usual conflict markers. Any `quest`
+opening link. Any other conflict merges when the sides changed only different
+inline links, as when two PRs each rewrite the link to the quest they finished
+on one prose line: its text outside `[label](target)` links is the same in all
+three versions, and each whole link comes from the side that changed it. A
+changed link that opens a list entry or sits in a heading, a link both sides
+changed differently, other edits to prose or headings, an entry both sides
+rewrote, or one side removed while the other edited, keep the usual conflict
+markers. Any `quest`
 command registers the driver in a fresh clone or worktree whose
 `.gitattributes` names it. Without `quest` on the merge's PATH, the driver
 falls back to `git merge-file` and, when conflicts remain, prints to stderr
