@@ -364,7 +364,7 @@ fakes("a low finding is a note: printed, never posted, numbered, answered, or he
 		);
 		expect(second.stdout).toMatch(/\nnext done: no finding holds this head; its notes are yours to take or leave/);
 		const head = git(s.repo, "rev-parse", "HEAD");
-		expect(writes.posts[1]!.runs[0]).toMatchObject({ head, outcome: "passed" });
+		expect(writes.posts[1]!.runs[0]).toMatchObject({ head, outcome: "passed", rulesVersion: "dev" });
 		expect(writes.posts[1]!.runs[0]!.rounds[0]!.session).not.toBe("thread-1");
 		expect(writes.posts[1]!.runs[0]!.rounds[0]!.findings).toEqual([]);
 		expect(writes.posts[1]!.outcomes).toMatchObject([

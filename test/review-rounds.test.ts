@@ -159,6 +159,7 @@ fakes(
 					classifier,
 					riskFile: "none",
 				},
+				rulesVersion: "dev",
 			});
 			// The body's `## Models` record sizes the PR S (level S on medium: Sol xhigh).
 			const seat = {
