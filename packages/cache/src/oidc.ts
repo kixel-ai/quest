@@ -1,7 +1,7 @@
 // GitHub Actions OIDC tokens: a job with `id-token: write` asks GitHub for a JWT naming its repository, ref, and event,
 // signed by GitHub, which it sends here in place of a stored credential.
 
-import { fromBase64 } from "./crypto";
+import { fromBase64 } from "./shared/crypto";
 
 /** The issuer of every Actions token. */
 export const ISSUER = "https://token.actions.githubusercontent.com";

@@ -10,7 +10,7 @@ import {
 import { exportJWK, generateKeyPair, SignJWT, type JWTPayload } from "jose";
 
 import { ingestTokens } from "../src/auth";
-import { type Connection, exec, insert, rows } from "../src/clickhouse";
+import { type Connection, exec, insert, rows } from "../src/shared/clickhouse";
 import { routes } from "../src/main";
 import { DATABASE, READONLY_USER, migrate } from "../src/migrate";
 import { access } from "../src/ui/access";

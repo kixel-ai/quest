@@ -1,11 +1,11 @@
 import { createHash, createHmac } from "node:crypto";
 import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
-import { type Connection, exec, insert, rows } from "../src/clickhouse";
+import { type Connection, exec, insert, rows } from "../src/shared/clickhouse";
 import { DATABASE, migrate } from "../src/migrate";
 import { type Entry, type Source, backfill, clickhouseSink } from "../src/backfill";
 import { redeliver } from "../src/redelivery";
 import { refEvents } from "../src/refs";
-import { writeTree } from "../src/tree";
+import { writeTree } from "../src/shared/tree";
 import { routes } from "../src/main";
 import { ingestTokens } from "../src/auth";
 import { startClickHouse, type TestServer } from "./clickhouse";

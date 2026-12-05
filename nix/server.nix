@@ -34,8 +34,7 @@ stdenvNoCC.mkDerivation {
       ../packages/cli/package.json
       ../packages/cli/src
       # The GitHub App's key handling, shared with the cache Worker.
-      ../packages/cache/src/app-key.ts
-      ../packages/cache/src/crypto.ts
+      ../packages/cache/src/shared
       # The CLI modules the server imports load these as text.
       ../assets
     ];

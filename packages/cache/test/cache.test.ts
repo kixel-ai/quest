@@ -6,7 +6,7 @@ import {
 	parseTaskPass,
 } from "@kixel-ai/quest-core/core";
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
-import { base64url, fromBase64 } from "../src/crypto";
+import { base64url, fromBase64 } from "../src/shared/crypto";
 import worker from "../src/index";
 import { AUDIENCE, ISSUER } from "../src/oidc";
 

@@ -5,8 +5,8 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { isQuest } from "@kixel-ai/quest-core/core";
 import { array, link, object, string } from "@kixel-ai/quest-core/github/client";
-import { gitAuthentication } from "../../cli/src/land-git";
-import { appJwt, appKey } from "../../cache/src/app-key";
+import { gitAuthentication } from "../../../cli/src/land-git";
+import { appJwt, appKey } from "../../../cache/src/shared/app-key";
 import { identity } from "./repositories";
 
 const run = promisify(execFile);

@@ -1,7 +1,7 @@
 // A populated store for measuring the dashboards: about 90 days of telemetry across four repositories and four hosts,
 // generated inside ClickHouse so the volume costs no client round trips. `scale` multiplies the per-day volume.
 
-import { type Connection, exec } from "../src/clickhouse";
+import { type Connection, exec } from "../src/shared/clickhouse";
 import { aggregates } from "../src/ui/panels";
 import { admit, repositoryId } from "./seed";
 

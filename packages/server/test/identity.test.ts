@@ -7,13 +7,13 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { INGEST } from "@kixel-ai/quest-core/core";
 
 import { ingestTokens } from "../src/auth";
-import { type Connection, exec, insert, rows } from "../src/clickhouse";
+import { type Connection, exec, insert, rows } from "../src/shared/clickhouse";
 import { routes } from "../src/main";
 import { panelRead } from "../src/ui/panels";
 import { DATABASE, migrate } from "../src/migrate";
 import type { ObjectValue } from "@kixel-ai/quest-core/github/client";
 import { refEvents } from "../src/refs";
-import { type Listing, repositoryEvent, seed, tracker } from "../src/repositories";
+import { type Listing, repositoryEvent, seed, tracker } from "../src/shared/repositories";
 import { startClickHouse, type TestServer } from "./clickhouse";
 import { DAY, iso, pull, round, session, sha, snapshot } from "./seed";
 

@@ -1,8 +1,8 @@
 // GitHub supplies no timestamp or previous tip on delete events. Serialize each ref's observations before assigning
 // its next version, and consult GitHub whenever the stored and incoming transitions cannot be linked.
 import { array, object, string, type ObjectValue } from "@kixel-ai/quest-core/github/client";
-import { exec, insert, type Connection } from "./clickhouse";
-import { identity, type Identity } from "./repositories";
+import { exec, insert, type Connection } from "./shared/clickhouse";
+import { identity, type Identity } from "./shared/repositories";
 
 const ZERO = "0".repeat(40);
 type ReadTip = (repository: number, branch: string, installation: number) => Promise<string | null>;

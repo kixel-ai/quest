@@ -1,4 +1,4 @@
-import { appJwt, appKey } from "../../cache/src/app-key";
+import { appJwt, appKey } from "../../cache/src/shared/app-key";
 import { seal, unseal } from "./crypto";
 import { Api } from "./github";
 

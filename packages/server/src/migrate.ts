@@ -8,7 +8,7 @@ import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { type Connection, exec, rows } from "./clickhouse";
+import { type Connection, exec, rows } from "./shared/clickhouse";
 
 /** The one database the schema lives in; the read-only role's grants name it. */
 export const DATABASE = "quest";
