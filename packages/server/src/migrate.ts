@@ -19,7 +19,7 @@ export const READONLY_USER = "quest_ro";
 const DIRECTORY = join(import.meta.dir, "..", "migrations");
 
 /** One migration file. */
-export interface Migration {
+interface Migration {
 	version: number;
 	name: string;
 	sql: string;

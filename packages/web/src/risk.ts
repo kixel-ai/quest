@@ -25,8 +25,7 @@ export const returning = (pattern: string) => `return \`${pattern}\` to a tap`;
 
 /**
  * What a base's risk file says of landing on its own: its held-high and low paths, and each mistake that keeps it from
- * being read. A retired `## Automatic` section grants nothing and is no mistake here, so the change converting a
- * repository's file can still land; `quest check` reports it.
+ * being read.
  */
 export interface Rules {
 	high: HighPath[];
@@ -42,8 +41,7 @@ export interface Rules {
 export function covering(rules: Rules | null, paths: readonly string[]): LowPath[] | null {
 	// A file that cannot be read lets nothing land on its own, so nothing counts as covered by it either.
 	if (rules !== null && rules.problems.length > 0) return null;
-	const file = rules && { ...rules, retired: [] };
-	return lowCovering(lowPaths(file), heldHigh(file), paths);
+	return lowCovering(lowPaths(rules), heldHigh(rules), paths);
 }
 
 /** The risk file's entry in `commit`'s tree: its blob, or its link when its mode is a symlink's; null without one. */

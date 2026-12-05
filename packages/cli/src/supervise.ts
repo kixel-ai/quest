@@ -324,52 +324,6 @@ export function measuredRun(unit: string, cwd: string, command: string[], option
 	return scoped(unit, cwd, command, options, true);
 }
 
-function scoped(unit: string, cwd: string, command: string[], options: RunOptions, measure: boolean) {
-	// Once the enclosing owner kills everything it holds, systemd kills this scope too.
-	const enclosing = options.within === undefined ? questScope()?.unit : options.within;
-	const bound = enclosing ? [`--property=BindsTo=${enclosing}`, "--property=KillSignal=SIGKILL"] : [];
-	return contain(
-		[
-			"systemd-run",
-			"--user",
-			"--scope",
-			"--quiet",
-			"--collect",
-			`--unit=${unit}`,
-			...bound,
-			...(options.slice ? [`--slice=${options.slice}`] : []),
-			"--expand-environment=no",
-			"--",
-			"/bin/sh",
-			"-c",
-			handshake(measure),
-			"quest-worktree",
-		],
-		(path) => path.endsWith(`/${unit}`),
-		{
-			name: unit,
-			unsupported: UNSUPPORTED,
-			launcher: "systemd-run",
-			emptied: () => stopBound(unit),
-			abandon() {
-				// Cancels a queued start job outright, so systemd-run exits on its own. Its failure, such
-				// as a manager too stuck to answer, leaves systemd-run waiting, which `contain` handles.
-				const cancel = spawn("systemctl", ["--user", "stop", "--no-block", unit], {
-					env: options.env,
-					stdio: "ignore",
-				});
-				cancel.on("error", () => {});
-				cancel.unref();
-			},
-			bound: Boolean(enclosing),
-			measure,
-		},
-		cwd,
-		command,
-		options,
-	);
-}
-
 /** The CPU microseconds the cgroup used, or null once it is gone. */
 export function cgroupUsage(group: string): number | null {
 	let stat: string;
@@ -442,48 +396,51 @@ export function cgroupMetrics(group: string): Partial<CommandMetrics> {
 	};
 }
 
-/** How `contain` names, signals, and shares its run's cgroup. */
-interface Containment {
-	/** The run's scope or cgroup. */
-	name: string;
-	/** Why the command cannot run, prefixed to every failure before it starts. */
-	unsupported: string;
-	/** The program that starts the handshake shell. */
-	launcher: string;
-	/** Stop what the cgroup's end leaves to systemd, once the cgroup is empty. */
-	emptied(): Promise<void>;
-	/** Cancel, without waiting, a start of the cgroup that has not happened yet, so the launcher exits. */
-	abandon(): void;
-	/**
-	 * Whether an enclosing Quest owner kills this cgroup at its own second signal, so a repeated
-	 * signal this process receives, which may be a copy of that owner's, leaves the kill to it.
-	 */
-	bound: boolean;
-	/** Whether to read the CPU the cgroup used once the command exits, holding the cgroup until then (see `HOLD`). */
-	measure: boolean;
-}
-
-/**
- * Start the handshake shell through `launch`, admit the command once the shell reports a cgroup
- * that `owns` accepts, and once the command exits, kill whatever is left in that cgroup and wait
- * until it is empty (see `Scopes.run`).
- */
-function contain(
-	launch: string[],
-	owns: (path: string) => boolean,
-	describe: Containment,
+function scoped(
+	unit: string,
 	cwd: string,
 	command: string[],
 	options: RunOptions,
+	measure: boolean,
 ): Promise<Measured> {
+	// Once the enclosing owner kills everything it holds, systemd kills this scope too.
+	const enclosing = options.within === undefined ? questScope()?.unit : options.within;
+	const bound = enclosing ? [`--property=BindsTo=${enclosing}`, "--property=KillSignal=SIGKILL"] : [];
+	const launch = [
+		"--user",
+		"--scope",
+		"--quiet",
+		"--collect",
+		`--unit=${unit}`,
+		...bound,
+		...(options.slice ? [`--slice=${options.slice}`] : []),
+		"--expand-environment=no",
+		"--",
+		"/bin/sh",
+		"-c",
+		handshake(measure),
+		"quest-worktree",
+	];
+	// Cancels a queued start job outright, so systemd-run exits on its own. Its failure, such as a manager too stuck
+	// to answer, leaves systemd-run waiting, which the start deadline handles.
+	const abandon = () => {
+		const cancel = spawn("systemctl", ["--user", "stop", "--no-block", unit], {
+			env: options.env,
+			stdio: "ignore",
+		});
+		cancel.on("error", () => {});
+		cancel.unref();
+	};
+	// Start the handshake shell, admit the command once the shell reports the scope's cgroup, and once the command
+	// exits, kill whatever is left in that cgroup and wait until it is empty (see `Scopes.run`).
 	return new Promise((resolve, reject) => {
 		const own = options.cancel ? undefined : interrupts();
 		const cancel = options.cancel ?? own!;
 		const pipe = options.spawned ? "pipe" : "inherit";
-		const child = spawn(launch[0], [...launch.slice(1), ...command], {
+		const child = spawn("systemd-run", [...launch, ...command], {
 			cwd,
 			env: options.env,
-			stdio: [pipe, pipe, pipe, "pipe", "pipe", ...(describe.measure ? ["pipe" as const] : [])],
+			stdio: [pipe, pipe, pipe, "pipe", "pipe", ...(measure ? ["pipe" as const] : [])],
 		});
 		options.spawned?.(child as ChildProcessWithoutNullStreams);
 		const report = child.stdio[3] as Readable;
@@ -504,7 +461,7 @@ function contain(
 			if (!admitted) {
 				// The shell reads end-of-file and never starts the command.
 				admission.destroy();
-				if (group === undefined) describe.abandon();
+				if (group === undefined) abandon();
 				return;
 			}
 			if (!forwards(cancel.signal)) return;
@@ -514,17 +471,15 @@ function contain(
 				signalGroup(group!, name);
 			} catch (error) {
 				// Such as EPERM from a process running as another user: signal what this process can.
-				process.stderr.write(
-					`quest: cannot signal every process in ${describe.name}, only its command: ${error}\n`,
-				);
+				process.stderr.write(`quest: cannot signal every process in ${unit}, only its command: ${error}\n`);
 				child.kill(name);
 				drain.abort();
 			}
 		};
 		const terminate = () => {
 			stop();
-			// The enclosing owner kills this cgroup at its own second signal (see `bound`).
-			if (describe.bound && received(cancel.signal)) return;
+			// The enclosing owner kills this cgroup at its own second signal, which a repeated one may copy.
+			if (enclosing && received(cancel.signal)) return;
 			drain.abort();
 			if (group) kill(group);
 		};
@@ -537,7 +492,7 @@ function contain(
 			if (group !== undefined) return;
 			abandoned = true;
 			admission.destroy();
-			if (!interrupted) describe.abandon();
+			if (!interrupted) abandon();
 			cleanup();
 			for (const stream of child.stdio) stream?.destroy();
 			child.unref();
@@ -545,7 +500,7 @@ function contain(
 			else
 				reject(
 					new Error(
-						`the systemd user manager did not start ${describe.name} within ${START_LIMIT / 1000} seconds; see \`systemctl --user list-jobs\``,
+						`the systemd user manager did not start ${unit} within ${START_LIMIT / 1000} seconds; see \`systemctl --user list-jobs\``,
 					),
 				);
 		}, START_LIMIT);
@@ -565,8 +520,8 @@ function contain(
 			if (group !== undefined || !text.endsWith("\n")) return;
 			const path = text.slice(0, -1);
 			// A unique name can never name a later cgroup, so this path stays this run's.
-			if (!path.startsWith("/") || path.includes("\n") || !owns(path)) {
-				failure = new Error(`${describe.unsupported}: the command ran outside its cgroup (${path})`);
+			if (!path.startsWith("/") || path.includes("\n") || !path.endsWith(`/${unit}`)) {
+				failure = new Error(`${UNSUPPORTED}: the command ran outside its cgroup (${path})`);
 				admission.destroy();
 				return;
 			}
@@ -582,7 +537,7 @@ function contain(
 			cleanup();
 			reject(
 				(error as NodeJS.ErrnoException).code === "ENOENT"
-					? new Error(`${describe.unsupported}: ${describe.launcher} is missing`)
+					? new Error(`${UNSUPPORTED}: systemd-run is missing`)
 					: error,
 			);
 		});
@@ -591,16 +546,16 @@ function contain(
 			let cpu: number | null = null;
 			try {
 				// Read before anything else, while the holder keeps the cgroup; a run cancelled hard may have lost it.
-				if (describe.measure && group) cpu = (options.usage ?? cgroupUsage)(group);
+				if (measure && group) cpu = (options.usage ?? cgroupUsage)(group);
 			} catch (error) {
 				// The reading only informs the record, so it never changes how the run ends.
-				process.stderr.write(`quest: cannot read the CPU ${describe.name} used: ${error}\n`);
+				process.stderr.write(`quest: cannot read the CPU ${unit} used: ${error}\n`);
 			}
-			if (describe.measure && admitted && group && options.resources) {
+			if (measure && admitted && group && options.resources) {
 				try {
 					options.resources(group);
 				} catch (error) {
-					process.stderr.write(`quest: cannot read resources from ${describe.name}: ${error}\n`);
+					process.stderr.write(`quest: cannot read resources from ${unit}: ${error}\n`);
 				}
 			}
 			hold?.destroy();
@@ -613,17 +568,17 @@ function contain(
 						if (signalled) await vacated(group, drain.signal);
 						kill(group);
 						await vacated(group);
-						await describe.emptied();
+						await stopBound(unit);
 					} catch (error) {
 						throw new Retained(
-							`cannot confirm that ${describe.name} stopped: ${error instanceof Error ? error.message : error}`,
+							`cannot confirm that ${unit} stopped: ${error instanceof Error ? error.message : error}`,
 						);
 					}
 				}
 				if (failure) throw failure;
 				if (!admitted && !interrupted)
 					throw new Error(
-						`${describe.unsupported}: ${describe.launcher} exited with ${code ?? signal} before the command started`,
+						`${UNSUPPORTED}: systemd-run exited with ${code ?? signal} before the command started`,
 					);
 				resolve({ status: interrupted || (code ?? 128 + constants.signals[signal!]), cpu });
 			} catch (error) {

@@ -1,13 +1,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "bun:test";
-import {
-	type AdmissionDependencies,
-	PENDING_MS,
-	admissionMode,
-	admit,
-	processAdmission,
-} from "../packages/cli/src/admission";
+import { type AdmissionDependencies, PENDING_MS, admit, processAdmission } from "../packages/cli/src/admission";
 import { type Admission, type Host, RECENT_MS, SETTLE_MS, fileHost, processStart } from "../packages/cli/src/gate";
 import { tempDir } from "./fixture";
 
@@ -99,13 +93,6 @@ test("agents start whatever the load and the gate's queue, while memory has room
 	state.now += PENDING_MS;
 	gated([{ id: "test", at: state.now, ...me }]);
 	expect([await atOnce(), await atOnce()]).toEqual([true, false]);
-});
-
-test("only Linux bounds agents by memory alone, reading the user's background slice as the gate does", () => {
-	expect(admissionMode("linux", 1000)).toEqual({ load: false, uid: 1000 });
-	// macOS and Windows keep `room`, whose CPU count bounds pending agents and queued commands; neither has a slice.
-	expect(admissionMode("darwin", 501)).toEqual({ load: true });
-	expect(admissionMode("win32", undefined)).toEqual({ load: true });
 });
 
 test("on macOS, agents fill the load's headroom as the gate's callers would", async () => {

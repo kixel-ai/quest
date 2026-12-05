@@ -12,11 +12,11 @@ import { afterEach, beforeEach, expect } from "bun:test";
 import { checkFixers, track } from "./fixers";
 import { type Pull, type World, fakeGitHub } from "./github";
 import { type GitHubDependencies } from "../packages/core/src/github/client";
-import { type Target, readRemote } from "../packages/cli/src/land";
+import { type Target } from "../packages/cli/src/land";
 import { pin } from "../packages/core/src/github/land";
 import { type OwnQueue, ownPass, QUEUE_CHECK, queueBranch } from "../packages/cli/src/land-queue";
 import type { FixContext } from "../packages/cli/src/land-watch-fix";
-import { GIT_SETTINGS, configure, eventFile, initRepository, template, tempDir } from "./fixture";
+import { GIT_SETTINGS, configure, eventFile, initRepository, readRemote, template, tempDir } from "./fixture";
 
 export { eventFile } from "./fixture";
 
@@ -118,7 +118,6 @@ export class Forge {
 					pulls: [],
 					branches: { main: forgeBase! },
 					commits: {},
-					trees: {},
 					required: ["quest land", "test"],
 				},
 			],

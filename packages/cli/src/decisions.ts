@@ -2,8 +2,7 @@
 // question becomes a `DecisionRecord`, saying who asked, what they recommended, what the person picked, and how long
 // the person took, for the record sender to post and `quest usage` to roll up, beside the escapes of the PRs they
 // were asked on. Unasked choices and dispute rulings are not read here.
-import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { readdirSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 
 import {
@@ -20,6 +19,7 @@ import { recorded, sameModel } from "./models-record";
 import { RECOMMENDED } from "./rules";
 import { type GitHubReader, type ObjectValue, object } from "@kixel-ai/quest-core/github/client";
 import { transcriptFacts } from "./transcript";
+import { digest, readObject, writeObject } from "./user-config";
 import type { Pull, Session } from "./usage";
 
 /** One answer a session's transcript holds, and when its question was asked, epoch ms, where the transcript says. */
@@ -289,8 +289,6 @@ const firstSentPath = (dir: string, decision: DecisionRecord) =>
 /** Days a session's first-sent context is kept untouched, beyond which a resend reads it afresh. */
 const KEEP_DAYS = 90;
 
-const digest = (text: string) => createHash("sha256").update(text).digest("hex").slice(0, 32);
-
 /**
  * `decisions`, one session's, with the PR, load, arm, and rules each was first sent with, from `dir`, so a resend after
  * an upgrade, or once the PR's newest edits no longer reach back to the answer, rewrites none of them. With `keep`,
@@ -300,12 +298,7 @@ export function firstSent(decisions: DecisionRecord[], dir: string, keep: boolea
 	const first = decisions[0];
 	if (!first) return decisions;
 	const path = firstSentPath(dir, first);
-	let kept: Record<string, FirstSent> = {};
-	try {
-		kept = JSON.parse(readFileSync(path, "utf8")) as Record<string, FirstSent>;
-	} catch {
-		// None kept yet, or a file left unreadable, which only loses what an earlier send knew.
-	}
+	const kept = readObject(path) as Record<string, FirstSent>;
 	let added = false;
 	const out = decisions.map((d) => {
 		let was = kept[d.index];
@@ -329,11 +322,7 @@ export function firstSent(decisions: DecisionRecord[], dir: string, keep: boolea
 			rulesVersion: was.rulesVersion,
 		};
 	});
-	if (keep && added) {
-		mkdirSync(dir, { recursive: true, mode: 0o700 });
-		writeFileSync(`${path}.new`, JSON.stringify(kept));
-		renameSync(`${path}.new`, path);
-	}
+	if (keep && added) writeObject(path, kept);
 	return out;
 }
 
@@ -356,10 +345,7 @@ export function pruneFirstSent(dir: string, now: number): void {
 export function unsent(decisions: DecisionRecord[], dir: string): DecisionRecord[] {
 	const first = decisions[0];
 	if (!first) return [];
-	let kept: Record<string, FirstSent> = {};
-	try {
-		kept = JSON.parse(readFileSync(firstSentPath(dir, first), "utf8")) as Record<string, FirstSent>;
-	} catch {}
+	const kept = readObject(firstSentPath(dir, first));
 	return decisions.filter((d) => !kept[d.index]);
 }
 

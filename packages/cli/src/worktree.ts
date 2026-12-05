@@ -494,13 +494,7 @@ export class Worktrees {
 			const registry: Registry = existsSync(file)
 				? JSON.parse(readFileSync(file, "utf8"))
 				: { version: 1, records: [] };
-			// Retired: a registry written before it keeps no key that nothing reads.
-			delete (registry as { capacity?: number }).capacity;
 			if (registry.version !== 1) throw new Error("unsupported worktree registry version");
-			for (const record of registry.records) {
-				record.scratch ??= [];
-				record.runs ??= [];
-			}
 			try {
 				this.reconcile(registry);
 				return action(registry);

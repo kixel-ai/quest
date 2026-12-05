@@ -9,7 +9,6 @@ import { beforeEach, describe, expect, mock, test, vi } from "bun:test";
 import { GitHub, type GitHubDependencies, requirements } from "../packages/core/src/github/client";
 import { land } from "../packages/cli/src/hold";
 import { Refusal } from "../packages/core/src/core";
-import { readRemote } from "../packages/cli/src/land";
 import {
 	BUMP_BRANCH,
 	type BumpContext,
@@ -24,7 +23,7 @@ import {
 	questInput,
 	unpin,
 } from "../packages/cli/src/land-bump";
-import { configure, eventFile, GIT_SETTINGS, tempDir } from "./fixture";
+import { configure, eventFile, GIT_SETTINGS, readRemote, tempDir } from "./fixture";
 import { mocked } from "./stubs";
 
 mock.module("../packages/cli/src/hold", () => ({ land: vi.fn(async () => {}) }));

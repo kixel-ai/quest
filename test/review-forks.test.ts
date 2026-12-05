@@ -75,26 +75,9 @@ fakes(
 			expect(writes.statuses).toHaveLength(0);
 			stubGlobal("fetch", baseFetch);
 
-			// A queued upload with an active Retry-After does not block a local-only review when the token is revoked or
-			// removed: it drops the saved upload and completes the local review without waiting or resending.
 			writes.served = ["upstream/widget"];
-			stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
-				const url = new URL(input);
-				if (url.origin === KIXEL && url.pathname === "/reviews" && init?.method === "POST")
-					return new Response(JSON.stringify({ error: "busy" }), {
-						status: 503,
-						headers: { "Retry-After": "3600" },
-					});
-				return baseFetch(input, init);
-			});
-			const queued = await quest("--root", s.repo, "review", "--new");
-			expect(queued.code, queued.stderr).toBe(1);
-			expect(queued.stdout).toContain("record queued:");
-			const savedPath = sessionFile(join(s.repo, ".git"), "feature");
-			const queuedState = JSON.parse(readFileSync(savedPath, "utf8")) as { unsent?: { until?: number } };
-			expect(queuedState.unsent?.until).toBeGreaterThan(Date.now());
 			// When `/forge` fails temporarily (503), the optional probe is bounded by an AbortSignal and the local review
-			// proceeds while retaining `saved.unsent` so a later run after recovery can still resend it.
+			// proceeds.
 			let probeSignal: AbortSignal | null | undefined;
 			stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
 				const url = new URL(input);
@@ -110,24 +93,6 @@ fakes(
 				"record skipped: you cannot push to upstream/widget, so only a maintainer's round counts\n",
 			);
 			expect(probeSignal).toBeDefined();
-			expect((JSON.parse(readFileSync(savedPath, "utf8")) as { unsent?: { until?: number } }).unsent?.until).toBe(
-				queuedState.unsent?.until,
-			);
-			// Once `/forge` permanently refuses the token (401), the saved upload is dropped and the local review proceeds.
-			writes.served = [];
-			stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
-				const url = new URL(input);
-				if (url.origin === KIXEL && url.pathname === "/forge")
-					return new Response(JSON.stringify({ error: "revoked" }), { status: 401 });
-				return baseFetch(input, init);
-			});
-			const pastQueue = await quest("--root", s.repo, "review");
-			expect(pastQueue.code, pastQueue.stderr).toBe(0);
-			expect(pastQueue.stdout).toContain(
-				"record skipped: you cannot push to upstream/widget, so only a maintainer's round counts\n",
-			);
-			const after = JSON.parse(readFileSync(savedPath, "utf8")) as { unsent?: unknown };
-			expect(after.unsent).toBeUndefined();
 			stubGlobal("fetch", baseFetch);
 
 			// Before opening a PR, still runs locally without requiring `quest login`.
@@ -518,7 +483,7 @@ fakes("the PR's Models record sizes the review and names its latest writer", asy
 		pull.body = body("- Size: S", "- Size: M");
 		expect((await quest("--root", s.repo, "review", "--new")).stderr).toContain("names 2 sizes");
 
-		// A blank, multi-token, or malformed duplicate Size line fails too, rather than falling back to M.
+		// A blank or multi-token Size line fails too, rather than falling back to M.
 		pull.body = body("- Size:");
 		const blank = await quest("--root", s.repo, "review", "--new");
 		expect(blank.code).toBe(2);
@@ -527,12 +492,6 @@ fakes("the PR's Models record sizes the review and names its latest writer", asy
 		const extra = await quest("--root", s.repo, "review", "--new");
 		expect(extra.code).toBe(2);
 		expect(extra.stderr).toContain("names size L extra, not one of");
-		pull.body = body("- Size: S", "- Size: S extra");
-		const duplicate = await quest("--root", s.repo, "review", "--new");
-		expect(duplicate.code).toBe(2);
-		expect(duplicate.stderr).toContain("names 2 sizes");
-		pull.body = body("- Size:");
-		expect((await quest("--root", s.repo, "review", "--new", "--size", "S")).stdout).toContain("size S --size\n");
 	} finally {
 		unstubAllGlobals();
 	}
@@ -949,7 +908,7 @@ for (const disposition of ["fixed", "open"] as const)
 		}
 	});
 
-for (const settle of ["fix", "accept", "accept, then a newer status"] as const)
+for (const settle of ["fix", "accept"] as const)
 	fakes(`a carry on a fork's unposted PR holds the posted copy until an upstream ${settle} settles it`, async () => {
 		const s = setup();
 		const upstream: FakePull[] = [{ number: 7, body: "" }];
@@ -983,21 +942,9 @@ for (const settle of ["fix", "accept", "accept, then a newer status"] as const)
 			// the carried round, deferring its copy and superseding the one it carries.
 			own.length = 0;
 			upstream.push({ number: 7, body: "" });
-			if (settle !== "fix") {
-				// A newer review's status set right after the post leaves the acceptance unattested, though it is stored.
-				if (settle !== "accept") {
-					const fetch = globalThis.fetch;
-					stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
-						const answer = await fetch(input, init);
-						if (new URL(input).pathname === "/reviews")
-							writes.statuses.push({ ...writes.statuses.at(-1)! });
-						return answer;
-					});
-				}
+			if (settle === "accept") {
 				const accepted = await quest("--root", s.repo, "review", "--accept", "Fine.");
-				expect(accepted.code, accepted.stderr).toBe(settle === "accept" ? 0 : 1);
-				if (settle !== "accept")
-					expect(accepted.stdout).toContain("status superseded: a newer quest review status");
+				expect(accepted.code, accepted.stderr).toBe(0);
 				expect(writes.posts).toHaveLength(2);
 				expect(writes.posts[1]!.outcomes).toEqual([
 					expect.objectContaining({ number: 7, finding: 1, outcome: "deferred", reason: "Fine." }),
@@ -1170,7 +1117,7 @@ fakes("the outcomes a failed post settled survive --new, which drops the session
 		const failed = await quest("--root", s.repo, "review", "--responses", join(s.repo, ".tmp", "responses.md"));
 		expect(failed.code).toBe(1);
 		stubGlobal("fetch", github);
-		// --new drops the saved run, and the new session's round carries its outcome.
+		// --new drops the sessions, and the new session's round carries the failed post's outcome.
 		const fresh = await quest("--root", s.repo, "review", "--new");
 		expect(fresh.code, fresh.stderr).toBe(0);
 		expect(writes.posts).toHaveLength(2);
