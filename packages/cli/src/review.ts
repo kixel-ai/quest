@@ -2986,10 +2986,11 @@ export function laterPrompt(round: LaterRound): string {
 	];
 	if (round.round >= 3) {
 		parts.push(
-			`This is round ${round.round}. A healthy review converges in a few rounds: raise a new finding only for ` +
-				"high-severity regressions or irreversible loss (drop speculative or marginal new medium nits), while " +
-				"keeping verified earlier findings open until fixed, refuted, or accepted by the maintainer. If fixes keep " +
-				"spawning issues or bloating the diff, stop listing patches and recommend a simpler approach or rework.",
+			`This is round ${round.round}. A healthy review converges in a few rounds: raise a new finding only for a ` +
+				"verified regression directly caused by the fix or merge resolution, or irreversible loss (drop speculative " +
+				"or marginal new medium nits, defensive hardening, and extra tests), while keeping verified earlier findings " +
+				"open until fixed, refuted, or accepted by the maintainer. If fixes keep spawning issues or bloating the " +
+				"diff, stop listing patches and recommend a simpler approach or rework.",
 		);
 	}
 	if (round.earlier.length > 0) parts.push(earlierList(round.earlier, round.first ?? 1), settling("in `earlier`"));
