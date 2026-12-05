@@ -438,8 +438,7 @@ that ships a new audit with its stub; with it, any audit name passes, and the
 PR's own binary checks them in its own `quest check`. This repository's merge queue and
 `quest merge` do so. It also reads the repository's [`RISK.md`](#risk-tiers),
 if any, and reports each `## High` or `## Low` item it cannot read,
-which would otherwise fail the next `quest review` on a branch from it, and
-an `## Automatic` section, whose classes the `## Low` list replaced.
+which would otherwise fail the next `quest review` on a branch from it.
 
 A link into a submodule that is not checked out, as in a fresh worktree or
 `actions/checkout` by default, resolves at the commit its gitlink pins when a
@@ -675,7 +674,7 @@ comes last, and a missing value prints as `-`:
 | `mergeable`, `merge-state`, `review-decision` | GitHub's values, lowercased. |
 | `review-record` | Whether the review that counts still covers the head, and the head it reviewed: `current` when it is the head, `diff-identical` when `git diff <base>...<head>` prints the same as for it, or when the head only merged the base since, each merge the clean merge of its parents with quest conflicts resolved as `quest resolve` does, `stale` otherwise, or `unknown` when the forge cannot compare them, such as a diff too large; then `local-review`, or `no-local-review` for an older run from before every tier ran a local reviewer. `-` when none counts. Through Kixel Quest or from GitHub alike, the review that counts is the newest passing [`quest review`](#review-locally) commit status a user who can push set on a commit of the PR whose diff from the base is the head's, or that the head only cleanly merged the base since, the walk the land gate reads, so no edit of the PR body drops it: `current` when the status is on the head, `diff-identical` on another such commit, `stale` when only an older diff passed, and `unknown` when GitHub cannot compare the diffs. A later failing status on the head's diff, a non-writer's status, one bound to another base, or one on a commit a force-push dropped from the PR counts for none, each with a warning saying why when the walk reaches it (printed only when read from GitHub, as with `QUEST_FORGE=github`), and the record is `stale`, with a warning, once `RISK.md` at the base's tip is not the file the status names. |
 | `risk` | The counted review's [risk tier](#risk-tiers), `low`, `medium`, or `high`; the same state as `review-record`; the tier its classifier set; and the reason. `-` when none counts. The status carries the final tier after any reviewer raised it, and not the classifier's own tier or its reason, which print `-`. |
-| `review-unrecorded` | The head's counted `quest review` status when its run passed or accepted its findings but its Kixel Quest post was not yet stored, so the status stays failing: the commit it is on; `awaiting-record` when Kixel Quest holds no writer's push-verified post naming that status, `recorded` when it holds one but GitHub refused the success status, or `unknown` when read from GitHub, which cannot tell; then free text, the outcome and the fix: rerun `quest review --base <remote>/<base>` in the checkout that reviewed it, which resends its saved run or sets the success status, adding `--accept <reason>` for an acceptance, which is never saved. `-` otherwise. The land gate counts the head as unreviewed until the status turns to success. |
+| `review-unrecorded` | The head's counted `quest review` status when its run passed or accepted its findings but its Kixel Quest post was not yet stored, so the status stays failing: the commit it is on; `awaiting-record` when Kixel Quest holds no writer's push-verified post naming that status, `recorded` when it holds one but GitHub refused the success status, or `unknown` when read from GitHub, which cannot tell; then free text, the outcome and the fix: rerun `quest review --base <remote>/<base>` in the checkout that reviewed it, which posts its kept round and sets the success status, adding `--accept <reason>` for an acceptance, which is never saved. `-` otherwise. The land gate counts the head as unreviewed until the status turns to success. |
 | `auto-merge` | Method, who enabled it, when, and the head it was enabled on. |
 | `merge-queue` | Queue state, position, and when it was enqueued. |
 | `landing-stopped` | The reason the latest merge-queue entry, auto-merge, or [`quest land`](#the-watchers-own-queue) queue entry ended (such as `merge_conflict`, `failed_checks`, `unreviewed`, `manual`, `manually_disabled`, or `merged`), who ended it, and when; `-` once the PR has entered the merge queue or auto-merge again since. |
@@ -2519,34 +2518,15 @@ posts nothing and prints `record skipped: <why>`. A branch whose open PR was rep
 after the round was sized, as by one opening upstream mid-round, records nothing
 and fails. A post Kixel Quest refuses for now (HTTP 429 or 503, or no
 answer) is sent once more after the `Retry-After` it names, unless that is
-over a minute. If it still is not stored, the branch keeps the whole run and
-the command prints `record queued: <why>` and exits 1. The next `quest review`
-on the branch sends that run to the PR it was meant for before any classifier
-or reviewer runs, failing with nothing spent while it still cannot. When the
-head, base, and merge base are the saved run's, and no `--responses`,
-`--override`, `--accept`, `--size`, `--harness`, `--model`, `--effort`, or
-`--exclude-model` asks for more, that send is the whole run: it prints
-the saved report with a `resent round <n> of this head, ...` line per round and
-`record <url>`, setting the status to success once stored when it passed.
-Otherwise the run reviews the current diff after it. A contributor's PR body
-edited since the saved run read it drops the run, keeping its outcomes, and
-the branch is reviewed again. Until a `Retry-After` Kixel Quest named ends, a
-run on a branch with an open PR sends or drops nothing and fails with nothing
-spent; with no PR open, the saved run is dropped, keeping its outcomes. A PR replaced or retargeted,
-or a contributor's PR body edited, during a retry's wait stops the send, keeping a saved run. A run whose branch
-has no open PR on its base fails, naming the `--base` the saved run's PR is
-open on, while it is still open on another. A status GitHub refused or
-skipped before the saved run's post is reported once it is sent. A branch whose open PR is now another drops
-the saved run, keeping its outcomes, and so does a refusal other than a
-temporary one, a server error, or a 401; `--new` drops it too, once any Retry-After wait ends, before any
-send. Before each send, a run or saved run
-that set a failing status checks that GitHub lists no `quest review` status of
-its diff (matched by its target URL) set after it, by GitHub's ascending status
-ids, and never overturns a newer one: one found before a send fails it unsent,
-keeping its outcomes. GitHub's listing can lag a write, so a read that does not
-yet list the run's own status is not itself a newer one; only a listed status
-with a higher id is. A saved run that still cannot read its interim status stays
-saved for the next `quest review`. A passing run sets
+over a minute. If it still is not stored, the run fails, keeping its rounds in
+their sessions and its outcomes for the branch's next post. A PR replaced, or
+a contributor's PR body edited, during a retry's wait stops the send. Before
+each send, a run that set a failing status checks that GitHub lists no `quest
+review` status of its diff (matched by its target URL) set after it, by
+GitHub's ascending status ids, and never overturns a newer one: one found
+before a send fails it unsent, keeping its outcomes. GitHub's listing can lag
+a write, so a read that does not yet list the run's own status is not itself a
+newer one; only a listed status with a higher id is. A passing run sets
 success once stored only while GitHub lists no `quest review` status on the head
 for any diff set after its failing one, checking again before GitHub is asked
 again after a rate limit. Otherwise it leaves the status as it is, prints `;
@@ -2661,10 +2641,8 @@ any path held high, is ever low, and neither is a change adding to plans,
 whatever tier an override records: only a removed plan, or one GitHub counts as
 cutting lines and adding none, adds nothing. Any other
 head waits for the maintainer's pick, dependency and pin bumps included. The
-land gate reads the list from the base's tip, so a change cannot widen its own;
-a base still listing the retired `## Automatic` classes is read with that
-section ignored, granting nothing, so the change converting it can be reviewed,
-and `quest check` rejects it. The factory page counts each pattern's merged low PRs
+land gate reads the list from the base's tip, so a change cannot widen its own.
+The factory page counts each pattern's merged low PRs
 that add nothing to plans, and their culprits, and its tap to return one to a pick opens a PR removing that
 item, naming any other item that still covers the same paths.
 

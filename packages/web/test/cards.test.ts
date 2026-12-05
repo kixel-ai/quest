@@ -1739,17 +1739,6 @@ test("a plan edit lands on its own only where GitHub shows it cutting lines and 
 	expect(await entry(2)).toBeNull();
 });
 
-test("a base risk file still listing the retired `## Automatic` classes grants nothing from them, and reads", async () => {
-	await riskFile("# Risk\n\n## Automatic\n\n- `docs` (`docs/**`) - prose\n");
-	const head = await open(1, { "docs/a.md": "a\n" });
-	expect(await cards()).toEqual({ 1: head });
-	expect(await entry(1)).toBeNull();
-	expect(await alice.page("/inbox")).not.toContain("It cannot merge on its own");
-	// Its built-in low path still lands, so the file reads.
-	await open(2, { "quest/m0/owner.md": null });
-	expect(await entry(2)).toMatchObject({ source: "class", picked_by: "quest/" });
-});
-
 test("a low change lands on its own only into the default branch", async () => {
 	await riskFile(RISK);
 	// A release branch holding the same risk file: the record names no base, so a PR reviewed against the default branch

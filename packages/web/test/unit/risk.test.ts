@@ -30,15 +30,6 @@ test("low paths cover a change when every path, both sides of a rename, falls un
 	expect(covered(read, [])).toBeNull();
 });
 
-test("a retired ## Automatic section grants nothing and keeps the file readable", () => {
-	const text = "# Risk\n\n## Automatic\n\n- `docs` (`docs/**`) - prose\n";
-	const parsed = parseRiskFile(text);
-	expect(parsed.problems).toEqual([]);
-	expect(parsed.retired).toHaveLength(1);
-	expect(covered(rules(text), ["docs/a.md"])).toBeNull();
-	expect(covered(rules(text), ["quest/a.md"])).toEqual(["quest/"]);
-});
-
 test("removing a low path drops its whole item, wrapped lines too, and leaves the rest of the file as it was", () => {
 	const text = file("- `docs/` - prose\n  nothing runs\n- `test/` - tests\n");
 	const edited = withoutLow(text, "docs/");
@@ -46,9 +37,8 @@ test("removing a low path drops its whole item, wrapped lines too, and leaves th
 	expect(patterns(edited ?? "")).toEqual(["test/"]);
 	expect(withoutLow(text, "test/")).toBe(file("- `docs/` - prose\n  nothing runs\n"));
 	expect(withoutLow(text, "docs")).toBeNull();
-	// A pattern listed only under another section, or the retired one, is not a low path.
+	// A pattern listed only under another section is not a low path.
 	expect(withoutLow("## High\n\n- `docs/` - x\n", "docs/")).toBeNull();
-	expect(withoutLow("## Automatic\n\n- `docs/` - x\n", "docs/")).toBeNull();
 	// A heading indented as `parseRiskFile` still reads it.
 	const indented = "  ## Low\n\n- `docs/` - x\n- `test/` - y\n";
 	expect(patterns(indented)).toEqual(["docs/", "test/"]);

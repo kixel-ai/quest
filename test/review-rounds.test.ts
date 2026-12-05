@@ -804,23 +804,6 @@ fakes(
 	20_000,
 );
 
-fakes("a base risk file still listing the retired ## Automatic classes is reviewed, granting nothing", async () => {
-	const s = setup();
-	moveBase(s.repo, (dir) =>
-		write(dir, "RISK.md", `${riskFile([])}\n## Automatic\n\n- \`code\` (\`src/**\`) - only code\n- not a class\n`),
-	);
-	stubEnv("FAKE_RISK", JSON.stringify({ tier: "low", reason: "Only code." }));
-	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
-	const result = await quest("--root", s.repo, "review");
-	expect(result.code, result.stderr).toBe(0);
-	expect(result.stdout).toContain("\nrisk low Only code.\n");
-	const call = classifying(s.calls()).at(-1)!;
-	expect(Object.keys(JSON.parse(call.argv[call.argv.indexOf("--json-schema") + 1]!).properties).sort()).toEqual([
-		"reason",
-		"tier",
-	]);
-});
-
 fakes(
 	"a base with no risk file classifies a change removing plans",
 	async () => {
