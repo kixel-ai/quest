@@ -4,7 +4,7 @@
 
 On review levels `M` and `L` (`S high`, `M medium`, `L low`; `M high`, `L medium`, `XL low`), half of PRs run Sol alone instead of Sol plus the Opus second seat, drawn per PR so every head of a PR stays in one arm. `quest usage` reports each arm's 7-day escapes, first-round findings, the findings only Opus raised, and review cost, so a readout can decide whether the second seat, and the high risk tier that buys it, earns its cost.
 
-Non-goals: levels `XXS`–`S` and `XL`–`XXL`, whose seat counts (1 and 2, per [review third seat](/quest/m0/review-third-seat.md)) stay as they are; writer arms.
+Non-goals: levels `XXS`–`S` and `XL`–`XXL`, whose seat counts (all 2 cross-family seats, per [two cross-family seats](/quest/m0/review-two-seats-explore.md)) stay as they are; writer arms.
 
 ## Plan
 

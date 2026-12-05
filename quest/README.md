@@ -84,16 +84,14 @@ make writers adversarial in review and replace the fixed round-3 cap with
 cross-session score-progress (judged strictly by review score, never findings
 count: `>= 9/10` requires zero open `high`/`medium` findings in the verdict
 parser, and one lowest-effort review round on the nit fixes completes review,
-leaving the PR ready for `/quest-merge`, while any seat below `9/10` with `score <= prev` or keeping a
-refuted finding open stalls) and unresolved-dispute stalling
-that steps up `+1` level (ceiling `XXL`, never lowering a PR's level mid-PR,
-parking [second-seat ablation](/quest/m1/second-seat-ablation.md))
-([stall detection and level step-up](/quest/m0/advise-stop.md), [level escalation A/B](/quest/m1/rung-escalation-ab.md));
+leaving the PR ready for `/quest-merge`, while any seat below `9/10` with `score <= prev` stalls), parking [second-seat ablation](/quest/m1/second-seat-ablation.md)
+([cross-host stall detection](/quest/m0/advise-stop.md));
 make `quest advise` strictly manual and offer `/quest-advice` in decision/pick
 prompts (landed); and consolidate all new
 calibration wire shapes into one schema PR ([kixel-ai/quest#1006](https://github.com/kixel-ai/quest/pull/1006))
 so Kixel Quest pins once before ingesting structured decision/agreement telemetry
 ([unasked decisions](/quest/m0/telemetry/unasked-decisions.md), [dispute rulings](/quest/m0/telemetry/dispute-rulings.md)).
+Amended 2026-12-05 (maintainer, `/quest-plan` after the 5-host review and advisor audit): ✅ Hard-require 2 cross-family review seats (1 Codex + 1 Claude, zero fallback, never mixing Opus+Fable or Sol+Astra, no Neon on reviews) on every level `XXS`–`XXL` (`XXS`: Sol `medium` + Opus `low`; `XS`: Sol `medium` + Opus `medium`; `S`: Sol `high` + Opus `medium`; `M`–`XXL` unchanged) and replace the `REVIEWS` first-model skip with deterministic per-PR `25% -1 / 25% +1 / 50% nominal` rung exploration ([two cross-family seats](/quest/m0/review-two-seats-explore.md)); enforce local Round-3 checkpoints and `--accept` immediately with `QUEST_USER_ASKED=1` (2-round unlock per authorization, re-locking at Rounds 5, 7, ..., [local checkpoint enforcement](/quest/m0/review-checkpoint-enforce.md)); and replace `+1` level step-up arbitration (deleting `quest/m1/rung-escalation-ab.md`) with a Round 2+ anonymized peer cross-check and scoped `Neon -> Fable` tiebreaker (no `Astra`, `high` on `L`–`XXL`, `medium` on `XXS`–`M`, exit 3 outage if neither can run) when seats refute each other, auto-dismissing `medium` non-irreversible disputes while handing `high` and `redesign` flags back to the maintainer ([Round 2+ cross-check and tiebreaker](/quest/m0/review-disagreement-tiebreaker.md)) (rejected: keeping `XXS`–`S` or `XXS`–`XS` at 1 seat; seating Sonnet `high`; Round-1 cross-check; Astra on tiebreaker; leaving disputes open without outage; keeping `+1` level step-up and `rung-escalation-ab.md`).
 Amended 2026-11-28 (maintainer, `/quest-run`), replacing the 7-rung ladder
 above, the 2026-11-25 rule that a head fails as an outage while either of
 its seats cannot run, and the 2026-11-25 and 2026-11-26 writer and advisor

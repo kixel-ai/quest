@@ -4,7 +4,7 @@
 
 Kixel Quest receives, with every `quest review` run, the level it reviewed at. `quest usage` then reads the posted runs back to report each seat's unique valid findings, each level's results by the model and effort that reviewed, and the `XXL` panel's cost and quality every 30 PRs reviewed at `XXL`, so the maintainer recalibrates the ceiling from evidence.
 
-Non-goals: the advice ladder, landed with manual `quest advise`; the writer ladder; stepping a stalled PR up a level ([stall detection](/quest/m0/advise-stop.md)).
+Non-goals: the advice ladder, landed with manual `quest advise`; the writer ladder; Round 2+ tiebreaking and cross-host stall detection ([cross-host stall detection](/quest/m0/advise-stop.md)).
 
 ## Plan
 
@@ -27,6 +27,7 @@ Decided 2026-11-28 (maintainer, `/quest-run` on [kixel-ai/quest#999](https://git
   - (rejected: Sol and Astra both seated at `XL`; Sol at `XL` with Astra first appearing at `XXL`; Astra ahead of Sol on `M`–`L`; no Neon on any level)
   - Amended 2026-12-03 (maintainer): Codex and Claude only, keeping Neon's usage for the maintainer. On heads two or more seats reviewed since 2026-11-30, Neon raised 0.30 valid findings per PR that no other seat raised, against Sol's 1.76, Astra's 1.46, and Opus's 1.07, and returned none on 69% of them; on three-seat heads Fable raised 0.44 to Opus's 0.60 at several times the cost, while Sol beside Astra raised 1.62, so the third seat stays as a second Codex seat. `M`: Sol xhigh + Opus medium; `L`: Sol xhigh + Opus high; `XL`: Astra high + Opus xhigh + Sol xhigh; `XXL`: Astra xhigh + Opus xhigh + Sol xhigh; no level from `M` up falls back. Neon and Fable still advise.
   - Amended 2026-12-04 (maintainer): Cap `XL` and `XXL` at two seats (one Codex + one Claude), dropping Sol's third seat, and run Round 2+ in fresh scoped CLI sessions rather than resuming prior-round transcripts. Across 79 shared PRs where both Astra and Sol ran, 61.3% of Sol's findings overlapped with Astra and Sol added only 5 unique `high` findings against 132 unique `medium` findings (77 in Round 2+) and 16 sole Round 2+ blocker rounds; meanwhile resumed later-round transcripts grew 3.6x-3.8x in token spend per round by Round 7-8. `XL`: Astra high + Opus xhigh; `XXL`: Astra xhigh + Opus xhigh. Keep `third` in parsers and historical telemetry only.
+  - Amended 2026-12-05 (maintainer, `/quest-plan`, see [two cross-family seats](/quest/m0/review-two-seats-explore.md)): Seat two cross-family reviewers (1 Codex + 1 Claude, zero fallback, never mixing Opus+Fable or Sol+Astra, no Neon on reviews) on every level `XXS`–`XXL` (`XXS`: Sol medium + Opus low; `XS`: Sol medium + Opus medium; `S`: Sol high + Opus medium; `M`–`XXL` unchanged) and replace the first-model skip on `REVIEWS` with deterministic per-PR `25% -1 / 25% +1 / 50% nominal` rung exploration (clamped to `XXS`..`XXL`). No arm field goes on the wire because each posted round already names its `level`, `model`, and `effort`.
 
 Standing from 2026-11-28: a PR's level never lowers mid-PR; unique valid findings are tracked per seat; the ceiling is recalibrated every N PRs.
 
@@ -50,5 +51,6 @@ Tests: a posted run carries what `Reviewed` holds; `quest usage` counts a findin
 
 ## Related
 
-- [Score-progress and dispute stall detection](/quest/m0/advise-stop.md) - steps a stalled PR up a level and persists it across hosts
+- [Cross-host score-progress stall detection](/quest/m0/advise-stop.md) - persists scores, levels, and tiebreaker disputes across hosts
+- [Two cross-family review seats on every level with symmetric rung exploration](/quest/m0/review-two-seats-explore.md) - extends the 2-seat cross-family ladder to `XXS`–`S` with `±1` rung exploration
 - [Model check](/quest/m1/model-check.md) - tracks findings, fix rate, spend, and escapes

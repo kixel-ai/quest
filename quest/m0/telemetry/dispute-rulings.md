@@ -2,7 +2,7 @@
 
 ## Goal
 
-`quest usage` and Kixel Quest report, per reviewer seat model, how often the ruling on a refuted finding sided with the writer or the reviewer, with N and a Wilson 95% interval, so a gate on reviewer findings is relaxed only on evidence. A ruling is a higher level's arbitration after a stall, or the maintainer's attested `quest review --accept`.
+`quest usage` and Kixel Quest report, per reviewer seat model, how often the ruling on a disputed finding sided with the writer/peer or the raising reviewer, with N and a Wilson 95% interval, so a gate on reviewer findings is relaxed only on evidence. A ruling is a Round 2+ tiebreaker dismissal or uphold ([Round 2+ cross-check and tiebreaker](/quest/m0/review-disagreement-tiebreaker.md)), or the maintainer's attested `quest review --accept`.
 
 Non-goals: the Worker's storage and views.
 
@@ -12,20 +12,16 @@ Split 2026-11-30 from the decision telemetry quest, whose asked decisions landed
 
 Decided 2026-11-30 (maintainer, /quest-run on [#1061](https://github.com/kixel-ai/quest/pull/1061#issuecomment-7269933238)): ✅ derive rulings from the `/reviews` posts, sending nothing new: `quest usage` joins each run's disputes to the rulings posted after them, as the Worker does on its side, and the decision schema drops its dispute fields ([decision schema](/quest/m0/telemetry/decision-schema.md)) (rejected: a `review-dispute` decision posted per ruling, duplicating the run under a writer session `quest review` does not know; dropping the quest).
 
-Nothing rules on a dispute yet: [stall detection](/quest/m0/advise-stop.md) adds the `disputes[]` entries a run posts to `/reviews` and the binding arbitration that closes a finding as `refuted` in the same post, while an attested `--accept` already posts its run as `findings accepted`.
+Nothing persists tiebreaker disputes on `/reviews` yet: [Round 2+ cross-check and tiebreaker](/quest/m0/review-disagreement-tiebreaker.md) produces the local tiebreaker rulings, [cross-host stall detection](/quest/m0/advise-stop.md) adds the `disputes[]` entries and same-upload `"refuted"` outcomes posted to `/reviews`, and an attested `--accept` already posts its run as `findings accepted`.
 
 Agent's choices:
 
-- **Attribution:** each ruling, as `quest usage` derives it, names the disputed finding's round as `harness:session:round` and both seats, the reviewer's from its round and the writer's from the PR's newest `Implementer:` line at the ruling.
-- **Stall escalations count too:** a step-up that adds no seat rules on nothing, and a hand-back the maintainer then answers is ruled by the maintainer.
+- **Attribution:** each ruling, as `quest usage` derives it, names the disputed finding's round as `harness:session:round`, the raising seat from its round, the cross-checking peer and tiebreaker model (when ruled by tiebreaker), and the writer from the PR's newest `Implementer:` line at the ruling.
+- **Maintainer hand-backs count too:** a hand-back on a `high` finding or `redesign` flag that the maintainer then settles via attested `--accept` is ruled by the maintainer.
 
-Tests: each ruling links to its round and both seats; `quest usage --json` reports writer-vs-reviewer win rates per reviewer seat model with N and their intervals.
+Tests: each ruling links to its round and seats; `quest usage --json` reports per-reviewer-seat dispute win rates with N and their intervals.
 
 ## Required
 
-- [Score-progress and dispute stall detection](/quest/m0/advise-stop.md) - posts the disputes and binding rulings this reads
+- [Cross-host score-progress stall detection and verdict invariant](/quest/m0/advise-stop.md) - posts the tiebreaker disputes and binding rulings this reads
 - [Quest usage reads posted reviews from Kixel Quest](/quest/m0/telemetry/usage-reviews.md) - gives `quest usage` the posted runs a ruling is read from
-
-## Related
-
-- [Level-escalation A/B test](/quest/m1/rung-escalation-ab.md) - reads dispute outcomes in its readout

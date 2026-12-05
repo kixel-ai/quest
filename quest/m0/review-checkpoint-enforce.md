@@ -1,0 +1,33 @@
+# [S] Enforce local Round-3 review checkpoints and accept attestation
+
+## Goal
+
+`quest review` locally enforces its Round-3 (`next decide`) design checkpoint and `--accept` gate without waiting on ClickHouse: once any reviewing seat still holds open blocking findings at Round 3 (or at a subsequent checkpoint), `quest review` locks the branch locally and refuses further review rounds and every `--accept` unless `QUEST_USER_ASKED=1` is set. Authorizing a locked checkpoint with `QUEST_USER_ASKED=1` unlocks 2 more rounds before re-locking (at Round 5, Round 7, ...), while `--accept` always requires `QUEST_USER_ASKED=1`.
+
+Non-goals: cross-host ClickHouse score-progress stall detection and `>= 9/10` verdict-parser enforcement ([cross-host stall detection](/quest/m0/advise-stop.md)); Round 2+ peer cross-checking and advisor tiebreaking ([Round 2+ cross-check and tiebreaker](/quest/m0/review-disagreement-tiebreaker.md)).
+
+## Plan
+
+Decided 2026-12-05 (maintainer, `/quest-plan` after the 5-host audit showed 98/121 Dec 3–5 Round-3 PRs ran Round 4+, including ~10% silent `next decide` bypasses with no maintainer decision):
+
+- **Hard local enforcement now?** ✅ Ship local checkpoint and `--accept` enforcement in `m0` immediately rather than waiting on ClickHouse ingest in [quest/m0/advise-stop.md](/quest/m0/advise-stop.md) (rejected: leaving enforcement blocked on ClickHouse; keeping `next decide` advisory-only).
+- **Authorization window?** ✅ Each `QUEST_USER_ASKED=1` authorization on a locked checkpoint unlocks **2 rounds** (so Round 3 locks, authorization allows Rounds 4 and 5, and remaining findings at Round 5 re-lock before Round 6, and so on at Round 7, ...), and every `--accept` requires `QUEST_USER_ASKED=1` (rejected: one-shot 1-round unlock; hard-requiring `Design change:` / `--new` or `/quest-advice` past Round 4).
+- **Escape hatches?** ✅ No `--level` or `Design change:` escape hatches clear a checkpoint lock without `QUEST_USER_ASKED=1` (consistent with the 2026-11-28 decision in [quest/m0/advise-stop.md](/quest/m0/advise-stop.md)). Running `quest review --new` on a locked branch also requires `QUEST_USER_ASKED=1`, which starts fresh sessions and resets the local checkpoint window.
+
+This decision authorizes updating `assets/skills/review.md`, `assets/skills/iterate.md`, `assets/skills/advice.md`, `README.md`, and `USER_ASKED`'s doc comment in `packages/cli/src/rules.ts`.
+
+Agent's choices, for the implementer to revisit:
+
+- **Persisted local checkpoint state:** Store the checkpoint gate in the branch's saved review state under `.git/quest/review/` (for example `checkpoint: { lockedAtRound: number; unlockedUntilRound: number }` or equivalent). When any seat finishes Round 3 (or any round `>= unlockedUntilRound`) with open blocking findings (after any tiebreaker dismissals), lock the branch at that round and print `next decide`.
+- **Enforcement checks in `packages/cli/src/review.ts`:**
+  - Refuse `quest review --accept` unless `env.QUEST_USER_ASKED === "1"`, printing a clear usage error explaining that only the maintainer's explicit acceptance pick authorizes `--accept`.
+  - When a branch is locked at a checkpoint, refuse any ordinary `quest review` round or `--new` unless `env.QUEST_USER_ASKED === "1"`. When `QUEST_USER_ASKED=1` is present on an ordinary round, advance `unlockedUntilRound = currentMaxRound + 2` (so locking at Round 3 allows Rounds 4 and 5, re-locking if Round 5 still has open findings) and clear the lock; on `--new` with `QUEST_USER_ASKED=1`, clear the lock and reset rounds to 1 (re-locking at Round 3 again).
+  - Do not lock a clean round (zero open blocking findings), and do not count an unchanged-head re-print (`unchanged: true`) as advancing rounds or triggering a refusal.
+- **Rules & skill alignment:** Widen `USER_ASKED` in `packages/cli/src/rules.ts` from force-pushes/rebases to also cover maintainer-authorized `--accept` and post-checkpoint `quest review` rounds (and check whether `quest hook` needs to allow `QUEST_USER_ASKED=1` on `quest review` without warning). Document the attestation requirement in `assets/skills/review.md`, `assets/skills/iterate.md`, `assets/skills/advice.md`, and `README.md`.
+
+Tests: Round 3 with open findings locks the branch and prints `next decide`; a subsequent `quest review` (including with `--level` or `--new`) without `QUEST_USER_ASKED=1` fails and runs no reviewer; `QUEST_USER_ASKED=1` unlocks Rounds 4 and 5, and open findings at Round 5 re-lock before Round 6; `QUEST_USER_ASKED=1 quest review --new` resets the lock cleanly; `quest review --accept` without `QUEST_USER_ASKED=1` fails while `QUEST_USER_ASKED=1 quest review --accept` passes; a clean Round 3 (0 open findings) never locks.
+
+## Related
+
+- [Cross-host score-progress stall detection](/quest/m0/advise-stop.md) - extends this local checkpoint across hosts once ClickHouse ingest lands
+- [Round 2+ cross-check and tiebreaker](/quest/m0/review-disagreement-tiebreaker.md) - resolves lone-seat Round 2+ disputes before they hit Round 3
