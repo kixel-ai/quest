@@ -10,6 +10,7 @@ import {
 	linkSync,
 	lstatSync,
 	mkdirSync,
+	mkdtempSync,
 	readlinkSync,
 	readdirSync,
 	readFileSync,
@@ -18,7 +19,7 @@ import {
 	statSync,
 	writeFileSync,
 } from "node:fs";
-import { availableParallelism, constants, cpus, hostname, loadavg, totalmem, userInfo } from "node:os";
+import { availableParallelism, constants, cpus, hostname, loadavg, tmpdir, totalmem, userInfo } from "node:os";
 import { dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import type { Readable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -39,7 +40,17 @@ import { hostMetricsConsent, warnHostMetrics } from "./telemetry-config";
 import { type CommandMetrics, type WaitReason, argvName } from "@kixel-ai/quest-core/core";
 import { runs } from "./program";
 import { envSessions, logWait } from "./waits";
-import { cgroupMetrics, cgroupUsage, measuredRun, questScope, scopeGroup, startTime, systemdScopes } from "./supervise";
+import {
+	cgroupMetrics,
+	cgroupUsage,
+	measuredRun,
+	questScope,
+	scopeGroup,
+	startTime,
+	subgroup,
+	systemdScopes,
+} from "./supervise";
+import { DEFAULT_TIMEOUT, EXPIRED, gateLifetime } from "./gate-lifetime";
 
 /**
  * One admitted command: a unique id, the wall-clock time it was admitted, and the process ID of
@@ -1101,7 +1112,7 @@ function background(unit: string, enclosing: string | null): Measuring {
 	let used: number | null = null;
 	const run: Owner = async (command, env, cancel, report) => {
 		const { status, cpu } = await measuredRun(unit, process.cwd(), command, {
-			env,
+			env: { ...env, [GROUP]: undefined },
 			cancel,
 			within: enclosing,
 			slice: BACKGROUND_SLICE,
@@ -1147,7 +1158,70 @@ export const job: Owner = (command, env, cancel, report) =>
  * own cleanup before the rest of the group is killed, unless a second signal kills it first.
  */
 export const group: Owner = async (command, env, cancel, report) => {
-	const { pid, exit, token } = groupChild(["nice", "-n", "10", ...command], { ...env, [GROUP]: "1" }, report);
+	const enclosing = env[GROUP_TREE];
+	const tree = mkdtempSync(enclosing ? join(enclosing, "group-") : resolve(tmpdir(), "quest-gate-"));
+	try {
+		writeFileSync(join(tree, "open"), "");
+		// A nested command already inherits the enclosing gate's niceness, which would otherwise add up.
+		const argv = enclosing ? command : ["nice", "-n", "10", ...command];
+		return await runGroup(
+			enclosing ? ["/bin/sh", "-c", REGISTER_GROUP, "quest-gate", ...argv] : argv,
+			{ ...env, [GROUP]: "1", [GROUP_TREE]: tree },
+			cancel,
+			report,
+		);
+	} finally {
+		rmSync(tree, { recursive: true, force: true });
+	}
+};
+
+/** A private directory through which nested gates attach their groups to the enclosing gate. */
+export const GROUP_TREE = "QUEST_GATE_GROUP_TREE";
+
+// Record the group before checking that every owner is open. Teardown closes its marker before reading
+// registrations, so a concurrently starting group either appears in the tree or never runs user code.
+const REGISTER_GROUP =
+	'dir=$QUEST_GATE_GROUP_TREE; mkdir "$dir/$$" || exit 125; ' +
+	'while [ -f "$dir/open" ]; do case ${dir##*/} in group-*) dir=${dir%/*};; *) exec "$@";; esac; done; exit 125';
+
+function stopGroups(tree: string, pid: number): void {
+	rmSync(join(tree, "open"), { force: true });
+	signalGroup(pid, "SIGKILL");
+	for (const entry of readdirSync(tree)) {
+		if (!entry.startsWith("group-")) continue;
+		const child = join(tree, entry);
+		let registered: string[];
+		try {
+			registered = readdirSync(child);
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+			throw error;
+		}
+		const group = registered.find((name) => /^[1-9]\d*$/.test(name));
+		if (group !== undefined) {
+			// The nested owner might have removed its directory after cleaning up its group.
+			try {
+				stopGroups(child, Number(group));
+			} catch (error) {
+				if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+			}
+		}
+	}
+}
+
+/** A cancelled command can close descriptor 3 before its group or nested gates exit. */
+function groupStillRuns(tree: string, pid: number): boolean {
+	try {
+		process.kill(-pid, 0);
+		return true;
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+	}
+	return readdirSync(tree).some((name) => name.startsWith("group-"));
+}
+
+async function runGroup(command: string[], env: NodeJS.ProcessEnv, cancel: Cancellation, report?: ReportMetrics) {
+	const { pid, exit, token } = groupChild(command, env, report);
 	const released = new Promise<void>((resolve) => {
 		token.once("end", resolve);
 		token.once("close", resolve);
@@ -1163,7 +1237,12 @@ export const group: Owner = async (command, env, cancel, report) => {
 		signalled = true;
 		signalGroup(pid, requested(cancel.signal));
 	};
-	const terminate = () => signalGroup(pid, "SIGKILL");
+	let terminated = false;
+	const terminate = () => {
+		if (terminated) return;
+		terminated = true;
+		stopGroups(env[GROUP_TREE]!, pid);
+	};
 	const cleanup = follow(cancel, stop, terminate);
 	let releaseKill: () => void;
 	const killed = new Promise<void>((resolve) => {
@@ -1175,6 +1254,7 @@ export const group: Owner = async (command, env, cancel, report) => {
 		const status = await exit;
 		// Every process in the group got the signal, so let each holder finish its own cleanup.
 		if (signalled) await Promise.race([released, killed]);
+		if (signalled && !received(cancel.signal) && !terminated && groupStillRuns(env[GROUP_TREE]!, pid)) await killed;
 		// The group outlives its leader while any member remains, so its ID is not reused yet.
 		terminate();
 		return status;
@@ -1183,7 +1263,7 @@ export const group: Owner = async (command, env, cancel, report) => {
 		cancel.kill.removeEventListener("abort", releaseKill!);
 		token.destroy();
 	}
-};
+}
 
 function groupChild(command: string[], env: NodeJS.ProcessEnv, report?: ReportMetrics) {
 	if (report) {
@@ -1206,19 +1286,38 @@ function groupChild(command: string[], env: NodeJS.ProcessEnv, report?: ReportMe
 const TOKEN = 3;
 
 /**
- * The strongest owner this host offers. A nested call runs inside its admitted command, which an
- * enclosing Quest owner also signals when it is Quest's group or a Quest scope (see `inside`). A
- * call inside a Quest scope runs its command in a background scope bound to it. Linux owns descendants through a systemd scope, and settles for a process group,
- * like macOS, without a systemd user manager. Windows owns them through a Job Object. A systemd
- * scope also lets the gate measure its command's CPU use (see `measure`), so `unit` names it.
+ * Pick the host's process owner, attaching it to any enclosing gate. Linux normally uses a
+ * background scope, which also accounts for CPU and memory. macOS and Linux without a systemd
+ * user manager use process groups. Windows uses nested Job Objects.
  */
-export function owner(env = process.env, cgroup = "/proc/self/cgroup"): { run: Owner | Measuring; unit?: string } {
+export function owner(
+	env = process.env,
+	cgroup = "/proc/self/cgroup",
+	explicit = false,
+): { run: Owner | Measuring; unit?: string } {
 	// A Quest scope around this process holds the command too, since it shares the cgroup or an ancestor.
 	const enclosing = process.platform === "linux" ? questScope(cgroup) : undefined;
-	if (env[ADMITTED] === "1") return { run: env[GROUP] === "1" || enclosing ? inside : direct };
 	if (process.platform === "win32") return { run: job };
-	const unit = `quest-gate-${randomUUID()}.scope`;
+	const name = `quest-gate-${randomUUID()}`;
+	if (env[GROUP_TREE]) return { run: group };
+	if (enclosing && env[ADMITTED] === "1") {
+		return {
+			run: async (command, env, cancel, report) => {
+				const { status } = await subgroup(enclosing.group, process.cwd(), command, {
+					env,
+					cancel,
+					resources:
+						report &&
+						((group, peakMemBytes) =>
+							report({ ...cgroupMetrics(group), ...(peakMemBytes !== undefined && { peakMemBytes }) })),
+				});
+				return status;
+			},
+		};
+	}
+	const unit = `${name}.scope`;
 	if (enclosing) return { run: bound(unit, enclosing.unit), unit };
+	if (env[ADMITTED] === "1") return { run: explicit ? group : env[GROUP] === "1" ? inside : direct };
 	if (process.platform !== "linux") return { run: group };
 	try {
 		systemdScopes.check();
@@ -1250,6 +1349,8 @@ export interface GateOptions {
 	host?: Host;
 	/** An internal file for per-unit metrics from an opted-in gate. */
 	metricsOut?: string;
+	/** Command budget in milliseconds, starting once it is admitted. */
+	timeout?: number;
 }
 
 /** What one gate observed of its run, for its logs. */
@@ -1294,7 +1395,12 @@ export async function gate(command: string[], options: GateOptions = {}): Promis
 		let status: number;
 		let failure: unknown;
 		try {
-			status = await gated(command, options, outermost, cancel, observed, collect);
+			const lifetime = gateLifetime(cancel);
+			try {
+				status = await gated(command, options, outermost, cancel, observed, collect, lifetime.start);
+			} finally {
+				lifetime.close();
+			}
 		} catch (error) {
 			failure = error;
 			// The status the CLI exits with for a gate's own failure.
@@ -1379,8 +1485,9 @@ async function gated(
 	cancel: ReturnType<typeof interrupts>,
 	observed: Observed,
 	collect: boolean,
+	startDeadline: (timeout: number | undefined) => void,
 ): Promise<number> {
-	const { run, unit } = owner();
+	const { run, unit } = owner(process.env, undefined, options.timeout !== undefined);
 	let admitted: { host: Host; id: string } | undefined;
 	// A nested invocation executes inside the already admitted command.
 	if (outermost) {
@@ -1404,6 +1511,8 @@ async function gated(
 			throw error;
 		}
 	}
+	startDeadline(options.timeout ?? (outermost ? DEFAULT_TIMEOUT : undefined));
+	if (cancel.signal.aborted) return cancelled(cancel.signal);
 	const stop = new AbortController();
 	// Held as a value until the command ends, so a failure never goes unhandled meanwhile.
 	const measuring =
@@ -1433,7 +1542,7 @@ async function gated(
 		if ("cpu" in run) observed.cpu = run.cpu();
 	}
 	const failed = await measuring;
-	if (cancel.signal.aborted) return cancelled(cancel.signal);
+	if (cancel.signal.aborted) return cancel.signal.reason === EXPIRED ? 124 : cancelled(cancel.signal);
 	if (failed) throw failed.error;
 	return result;
 }
