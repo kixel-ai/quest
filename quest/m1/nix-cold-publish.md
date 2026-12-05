@@ -10,7 +10,9 @@ Diagnosed 2026-12-03 from Workers Logs (the legacy `kixel-quest` Worker then ser
 
 The cache Worker now follows a refused NAR `HEAD` with a one-byte ranged `GET` and logs its status and B2's `Code: Message`, and names B2's code on every other failed push read or write. After a partial narinfo write, resending the batch stores the rest and leaves the stored ones unchanged (`packages/cache/test/cache.test.ts`). `quest cache push` keeps dependency order: it starts a new batch before any path that references one already in the batch, and stops at a failed batch (`narinfos` in `packages/cli/src/cache-push.ts`, covered by `test/cache-push.test.ts`).
 
-Remaining: read the logged reason from the next cold publish (`kixel-ai/rust2` hits it on each one), fix that cause, then verify an uncached private publish and substitution.
+Checked 2026-12-05 (agent): cold publishes through `kixel-quest-cache` still fail transiently. Of `kixel-ai/rust2`'s `Publish Nix cache` runs since the cutover, six failed (for example [47469648163](https://github.com/kixel-ai/rust2/actions/runs/47469648163) and [47440319020](https://github.com/kixel-ai/rust2/actions/runs/47440319020)), each on `500 to POST /push/missing`, and the rest succeeded. Between December 4 00:00 and December 5 08:00 UTC, Workers Logs holds at least 100 `Nix cache push failed` entries (the query's cap) from `kixel-ai/rust2`, `moq-dev/moq.pro`, and `kixel-ai/quest`. They come from every B2 call a push makes: `/push/missing`'s narinfo and NAR `GET`s (most), `/push/narinfo`'s NAR `HEAD` (the `403` path that also runs the ranged `GET`), and `/push/refresh`'s copy. They cluster in bursts, such as 24 between 15:17 and 15:25 on December 4. Reads from the same buckets in the same bursts logged `503`s (23 `Nix cache read unavailable … answered 503`, for example at 22:44:19 December 4, 27 s before [47440319020](https://github.com/kixel-ai/rust2/actions/runs/47440319020) failed). B2's reason is still unknown: Workers Logs keeps a logged `Error`'s stack frames but drops its message, so no entry reads `to a ranged GET`, and the read path logged only the status. The Worker now writes each error's message into the logged line and names B2's code for a refused read (`logError` in `packages/cache/src/response.ts`).
+
+Remaining: once that logging deploys, read B2's codes from the next failing cold publish, choose the repair, then verify an uncached private publish and substitution.
 
 Decided 2026-12-03 (maintainer, /quest-run): ✅ Plan diagnosis of the cold publisher independently of the hostname move. Five protected builds failed, and the publisher survives cutover. Identify the failing operation before choosing a repair. (Rejected: close.) [Maintainer decision](https://github.com/kixel-ai/quest/pull/1308#issuecomment-7367456846)
 
@@ -18,7 +20,7 @@ Decided 2026-12-03 (maintainer, /quest-run): ✅ Land the B2 diagnostics first a
 
 ## Waiting
 
-- Maintainer (action): let a cold publish (an uncached closure, as each `kixel-ai/rust2` `nix-public-ci` publish is) run through the `kixel-quest-cache` Worker, which serves `nix.kixel.quest` since 2026-12-03 (`curl -sI https://nix.kixel.quest/nix-cache-info` shows `X-Cache-Worker-Version`). Verify that it succeeds, or read B2's reason from a Workers Logs entry from `kixel-quest-cache` containing `to a ranged GET`, which it logs only when B2 refuses a NAR `HEAD`.
+- Maintainer (action): once this quest's logging fix deploys to `kixel-quest-cache`, wait for a failed `kixel-ai/rust2` `Publish Nix cache` run (`gh run list -R kixel-ai/rust2 --workflow 'Publish Nix cache' --status failure`) and read the `Nix cache push failed` and `Nix cache read unavailable` entries from its minute in `kixel-quest-cache`'s Workers Logs, which now end with B2's `status (Code: Message)`. Record the codes in the Plan.
 
 ## Closes
 

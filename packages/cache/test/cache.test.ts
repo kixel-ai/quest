@@ -248,6 +248,15 @@ test("Nix private objects require a static credential and are never served publi
 	expect(await res.text()).toBe("private narinfo");
 	expect(new TextDecoder().decode(await (await route(`${NIX}/${NAR}`)).arrayBuffer())).toBe(NAR_BODY);
 	expect(outbound.every((url) => url.includes(B2))).toBe(true);
+
+	// An unavailable bucket's log line names B2's reason.
+	const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+	const xml = "<Error><Code>ServiceUnavailable</Code><Message>slow down</Message></Error>";
+	faults.set(`GET /nix-public-ci/${NARINFO}`, new Response(xml, { status: 503 }));
+	await route(`${NIX}/${NARINFO}`);
+	expect(errors.mock.calls.map((call) => call[0])).toContain(
+		`Nix cache read unavailable: nix-public-ci/${NARINFO} answered 503 (ServiceUnavailable: slow down)`,
+	);
 });
 
 test("Nix private reads search only the token's accounts, in fixed order before the public buckets", async () => {
@@ -371,7 +380,7 @@ test("Nix names B2's reason when it refuses a NAR check, and a resent batch stor
 	// A HEAD's 403 says nothing more; the ranged GET after it shows the object is there.
 	faults.set(`HEAD ${bucket}/${NAR}`, new Response(null, { status: 403 }));
 	expect((await post(`${NIX}/push/narinfo`, narinfos, oidc)).status).toBe(500);
-	expect(String(errors.mock.calls.at(-1)?.[1])).toContain(
+	expect(errors.mock.calls.at(-1)?.[0]).toContain(
 		`nix-private-moq-dev answered 403 to HEAD ${NAR}, then 206 (bytes 0-0/${NAR_BODY.length}) to a ranged GET`,
 	);
 	expect(objects.has(`${bucket}/${NARINFO}`)).toBe(false);
@@ -380,7 +389,7 @@ test("Nix names B2's reason when it refuses a NAR check, and a resent batch stor
 	const xml = "<Error><Code>InternalError</Code><Message>retry</Message></Error>";
 	faults.set(`PUT ${bucket}/${"1".repeat(32)}.narinfo`, new Response(xml, { status: 500 }));
 	expect((await post(`${NIX}/push/narinfo`, narinfos, oidc)).status).toBe(500);
-	expect(String(errors.mock.calls.at(-1)?.[1])).toContain("answered 500 (InternalError: retry) to PUT");
+	expect(errors.mock.calls.at(-1)?.[0]).toContain("answered 500 (InternalError: retry) to PUT");
 	const first = objects.get(`${bucket}/${NARINFO}`)?.body;
 	expect(first).toContain("Sig: nix.test-moq-dev-1:");
 	expect(objects.has(`${bucket}/${"1".repeat(32)}.narinfo`)).toBe(false);
@@ -524,10 +533,7 @@ test("failed lookups emit nothing and an ingest failure leaves the answer intact
 
 	cacheEventResponse = new Response(null, { status: 502 });
 	expect(await (await post(lookup, query, "moq-reader")).json()).toEqual({ results: [null] });
-	expect(errors).toHaveBeenLastCalledWith(
-		"Task cache lookup metrics failed",
-		expect.objectContaining({ message: "ingest answered HTTP 502" }),
-	);
+	expect(errors.mock.calls.at(-1)?.[0]).toBe("Task cache lookup metrics failed: ingest answered HTTP 502");
 	expect(cacheEvents.map(parseTaskCacheEvent)).toEqual([
 		{ repository: scope.repository, authenticated: true, units: [{ task: unit.task, seconds: null }] },
 	]);
