@@ -437,9 +437,11 @@ each audit its binary ships that no quest names and `## Skipped audits` does
 not list, so an upgrade that adds an audit asks for `quest init`. A job that
 checks a PR with a binary built from the base passes `--no-stubs`, since that
 binary's skills would reject a PR that changes a stub, and its audit list one
-that ships a new audit with its stub; with it, any audit name passes, and the
-PR's own binary checks them in its own `quest check`. This repository's merge queue and
-`quest merge` do so. It also reads the repository's [`RISK.md`](#risk-tiers),
+that ships a new audit with its stub, and its manifest parser a `quest.toml` in
+a format it predates; with it, any audit name passes, `quest.toml` goes
+unchecked, and the PR's own binary checks them in its own `quest check`. This
+repository's merge queue and `quest merge` do so, though `quest merge` still
+checks `quest.toml` itself, below. It also reads the repository's [`RISK.md`](#risk-tiers),
 if any, and reports each `## High` or `## Low` item it cannot read,
 which would otherwise fail the next `quest review` on a branch from it.
 
@@ -892,7 +894,9 @@ It also refuses a head that fails `quest check --no-stubs --base <base> --branch
 <head branch>`, which it runs on git objects it fetches, so nothing from the
 head runs, and ignores findings the base or the head's merge base with it
 already has in a list entry or line the head left unchanged, so being behind
-the base adds none, while an entry the head edits owns its findings; run a `quest` the PR
+the base adds none, while an entry the head edits owns its findings. It also
+refuses a head whose `quest.toml` fails the check `--no-stubs` skips, read the
+same way; run a `quest` the PR
 cannot modify, since the head's own build could skip the check. A head without
 quests skips it when the base or its merge base has none, and one whose quest
 documents cannot be read is refused. While the base requires an approval the PR lacks, such as an
@@ -1756,7 +1760,7 @@ value, that each `after` names a task of the same or an earlier tier that runs
 on every OS the task does, without a cycle, and the root `flake.nix` below.
 `quest/core` exports the parser, `parseQuestManifest`, with no
 Node or Nix dependency, so a service such as Kixel Quest can validate a
-manifest straight from a git tree.
+manifest straight from a git tree. `quest check --no-stubs` skips this check.
 
 A `quest.toml` opts the repository into Kixel Quest, which needs Nix, so
 `quest check` also requires a regular root `flake.nix`, even when every task
