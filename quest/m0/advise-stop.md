@@ -32,8 +32,8 @@ This decision authorizes the edits needed in `assets/skills/review.md`, `assets/
 
 Agent's choices, for the implementer to revisit:
 
-- **Wire schema updates (`packages/core/src/core/reviews.ts`, `packages/core/src/core/decisions.ts`, `packages/server/src/rows.ts`):**
-  - Extend `PostedDispute` in `packages/core/src/core/reviews.ts` (and matching ClickHouse ingestion/storage) to carry peer cross-check refutation and tiebreaker ruling/model/reason alongside writer refutation/reply, and update `DISPUTE_RULERS` in `packages/core/src/core/decisions.ts` (replacing `"level"` with `"tiebreaker"` if still present).
+- **Wire schema updates (`packages/core/src/core/reviews.ts`, `packages/server/src/rows.ts`):**
+  - Extend `PostedDispute` in `packages/core/src/core/reviews.ts` (and matching ClickHouse ingestion/storage) to carry peer cross-check refutation and tiebreaker ruling/model/reason alongside writer refutation/reply. Leave legacy `DISPUTE_RULERS` in `packages/core/src/core/decisions.ts` untouched so historical `/decisions` replay stays intact.
   - Delete dead `PostedEscalation` / `ReviewRun.escalation` in `packages/core/src/core/reviews.ts`, `forge.ts`, `packages/server/src/rows.ts`, and their fixtures/tests now that `quest/m1/rung-escalation-ab.md` is deleted.
 - **Cross-session state:** Read the PR's posted review runs (`level`, `disputes`, `rulesVersion`, per-seat scores, findings with bodies, and low-severity notes) from Kixel Quest (via [Usage reviews](/quest/m0/telemetry/usage-reviews.md)) merged with `.git/quest/review/` so session restarts (host changes, base merges, `REVIEW.md` edits, tier rises) never reset the score trajectory, dispute history, checkpoint lock, or highest level reached. Persist per-round `score` and `level` in local `.git/quest/review/` round records as well.
 - **Monotonic level floor:** Compute the PR's effective level as `max(exploredLevel, highestLevelEverRunOnPr)`, comparing by index in the level order (`XXS`..`XXL`) and skipping absent or null posted values. Never drop to a lower level on a later head even if its diff shrinks or reclassifies lower.
