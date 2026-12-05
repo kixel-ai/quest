@@ -569,7 +569,7 @@ function contain(
 		let admitted = false;
 		let interrupted = 0;
 		let failure: Error | undefined;
-		// Set once every process in the cgroup was asked to stop; aborted once they no longer get time to.
+		// Set once the command's processes were asked to stop; aborted once they no longer get time to.
 		let signalled = false;
 		const drain = new AbortController();
 		let abandonStart: (() => void) | undefined;
@@ -582,7 +582,11 @@ function contain(
 				if (group === undefined) describe.abandon();
 				return;
 			}
-			if (!forwards(cancel.signal, describe.local ? false : undefined)) return;
+			if (!forwards(cancel.signal, describe.local ? false : undefined)) {
+				// In a foreground nested gate, the terminal already signalled its command and foreground descendants.
+				signalled = describe.local === true;
+				return;
+			}
 			const name = requested(cancel.signal);
 			signalled = true;
 			try {
@@ -702,8 +706,8 @@ function contain(
 				// Descendants that outlive the command are orphans of this run: stop them.
 				if (group) {
 					try {
-						// Every process got the signal, so let each finish its own cleanup, even one that
-						// outlives the wrappers that exited first, until a second signal kills them.
+						// Let signalled descendants finish their cleanup, even when their wrappers exit first,
+						// until a second signal kills them.
 						if (signalled) await vacated(group, drain.signal);
 						kill(group);
 						await vacated(group);

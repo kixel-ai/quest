@@ -2066,6 +2066,47 @@ test.if(process.platform === "linux")("a terminal Ctrl-C reaches the gated comma
 	expect(result.code).toBe(128 + constants.signals.SIGINT);
 });
 
+test.if(process.platform === "linux")("a foreground nested gate lets descendants finish SIGINT cleanup", async () => {
+	const dir = tempDir();
+	const wrapper = join(dir, "wrapper.js");
+	const leaf = join(dir, "leaf.js");
+	writeFileSync(
+		wrapper,
+		`process.on('SIGINT', () => process.exit(0));
+		require('node:child_process').spawn(process.execPath, [${quote(leaf)}], { stdio: 'inherit' });`,
+	);
+	writeFileSync(
+		leaf,
+		`let signals = 0;
+		process.on('SIGINT', () => {
+			if (++signals === 1) setTimeout(() => { console.log('cleanup=' + signals); process.exit(0); }, 200);
+		});
+		console.log('ready');
+		setInterval(() => {}, 1000);`,
+	);
+	const unit = `quest-gate-${randomUUID()}.scope`;
+	const command = [
+		"systemd-run",
+		"--user",
+		"--scope",
+		"--quiet",
+		"--collect",
+		`--unit=${unit}`,
+		"--",
+		process.execPath,
+		config,
+		bin,
+		"gate",
+		process.execPath,
+		wrapper,
+	];
+	const env: NodeJS.ProcessEnv = { ...process.env, QUEST_GATE_ADMITTED: "1" };
+	delete env[GROUP_TREE];
+	const result = await onTerminal(command, "\x03", env);
+	expect(result.output).toContain("cleanup=1");
+	expect(result.code).toBe(128 + constants.signals.SIGINT);
+});
+
 test("the gated command keeps its own flags, even ones Quest also parses", () => {
 	expect(argumentBoundary(["gate", "bun", "--help", "--root", "x"])).toEqual([
 		"gate",
