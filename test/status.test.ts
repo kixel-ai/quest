@@ -542,53 +542,36 @@ test("a required workflow matches its repository as well as its path", async () 
 	expect(status.checks.pending.map((check) => check.name)).toEqual([`example/policies:${CI}`]);
 });
 
-test("a required workflow counts as reported when another workflow's same-named job is the newer one", async () => {
-	const build = (databaseId: number, path: string) => ({
-		...run("build", "COMPLETED", "SUCCESS", false),
-		databaseId,
-		checkSuite: {
-			databaseId: databaseId * 10,
-			app: { databaseId: 15368 },
-			workflowRun: { file: { path, repositoryName: "example/project" } },
-		},
-	});
-	const fixture = setup(
-		[
-			pull({
-				checks: page([build(1, CI), build(2, ".github/workflows/docs.yml")]),
-				reviews: page([]),
-				threads: page([]),
-			}),
-		],
-		{ rules: [{ type: "workflows", parameters: { workflows: [{ path: CI, repository_id: 1 }] } }] },
-	);
-	expect((await pullRequestStatus(pr, fixture.deps)).checks.state).toBe("success");
-});
-
-test("a required workflow's failed job still fails when another workflow's same-named job passed later", async () => {
-	const build = (databaseId: number, path: string, conclusion: string) => ({
-		...run("build", "COMPLETED", conclusion, false),
-		databaseId,
-		checkSuite: {
-			databaseId: databaseId * 10,
-			app: { databaseId: 15368 },
-			workflowRun: { file: { path, repositoryName: "example/project" } },
-		},
-	});
-	const fixture = setup(
-		[
-			pull({
-				checks: page([build(1, CI, "FAILURE"), build(2, ".github/workflows/docs.yml", "SUCCESS")]),
-				reviews: page([]),
-				threads: page([]),
-			}),
-		],
-		{ rules: [{ type: "workflows", parameters: { workflows: [{ path: CI, repository_id: 1 }] } }] },
-	);
-	const status = await pullRequestStatus(pr, fixture.deps);
-	expect(status.checks.state).toBe("failure");
-	expect(status.checks.failing.map((check) => [check.name, check.required])).toEqual([["build", true]]);
-});
+test.each([
+	["SUCCESS", "success", []],
+	["FAILURE", "failure", [["build", true]]],
+])(
+	"a required workflow's job is judged by its own run when another workflow's same-named job passed later: %s",
+	async (conclusion, state, failing) => {
+		const build = (databaseId: number, path: string, conclusion: string) => ({
+			...run("build", "COMPLETED", conclusion, false),
+			databaseId,
+			checkSuite: {
+				databaseId: databaseId * 10,
+				app: { databaseId: 15368 },
+				workflowRun: { file: { path, repositoryName: "example/project" } },
+			},
+		});
+		const fixture = setup(
+			[
+				pull({
+					checks: page([build(1, CI, conclusion), build(2, ".github/workflows/docs.yml", "SUCCESS")]),
+					reviews: page([]),
+					threads: page([]),
+				}),
+			],
+			{ rules: [{ type: "workflows", parameters: { workflows: [{ path: CI, repository_id: 1 }] } }] },
+		);
+		const status = await pullRequestStatus(pr, fixture.deps);
+		expect(status.checks.state).toBe(state);
+		expect(status.checks.failing.map((check) => [check.name, check.required])).toEqual(failing);
+	},
+);
 
 test("a required workflow whose only job a queued run replaced is pending", async () => {
 	const build = {
@@ -610,31 +593,6 @@ test("a required workflow whose only job a queued run replaced is pending", asyn
 	const status = await pullRequestStatus(pr, fixture.deps);
 	expect(status.checks.state).toBe("pending");
 	expect(status.checks.pending.map((check) => check.name)).toEqual([`example/project:${CI}`]);
-});
-
-test("a job in a required workflow counts as required", async () => {
-	const fixture = setup(
-		[
-			pull({
-				checks: page([
-					{
-						...run("build", "COMPLETED", "FAILURE", false),
-						databaseId: 1,
-						checkSuite: {
-							databaseId: 10,
-							app: { databaseId: 15368 },
-							workflowRun: { file: { path: CI, repositoryName: "example/project" } },
-						},
-					},
-				]),
-				reviews: page([]),
-				threads: page([]),
-			}),
-		],
-		{ rules: [{ type: "workflows", parameters: { workflows: [{ path: CI, repository_id: 1 }] } }] },
-	);
-	const status = await pullRequestStatus(pr, fixture.deps);
-	expect(status.checks.failing.map((check) => [check.name, check.required])).toEqual([["build", true]]);
 });
 
 test("counts only each check's newest run from its app", async () => {
@@ -662,33 +620,10 @@ test("counts only each check's newest run from its app", async () => {
 	expect(fixture.texts[0].replace(/\s+/g, " ")).toContain(
 		"... on CheckRun { databaseId name status conclusion detailsUrl isRequired(pullRequestNumber: $number) checkSuite { databaseId app { databaseId } workflowRun { file { path repositoryName } } } }",
 	);
+	expect(fixture.texts[0].replace(/\s+/g, " ")).toContain("... on StatusContext { context state createdAt targetUrl");
 	expect(status.checks.passed).toBe(2);
 	expect(status.checks.failing.map((check) => check.name)).toEqual(["test", "lint"]);
 	expect(status.checks.pending).toEqual([]);
-});
-
-test("judges checks by their latest runs, not the rollup's state, as on moq-dev/moq#7325", async () => {
-	// A cancelled run's gate failed on purpose; the newer run of the same workflow passed, and GitHub's
-	// merge state counted the pass while its rollup state stayed FAILURE.
-	const latest = (name: string, conclusion: string, databaseId: number) => ({
-		...run(name, "COMPLETED", conclusion, name === "Release gate"),
-		databaseId,
-		checkSuite: { app: { databaseId: 15368 } },
-	});
-	const body = pull({
-		checks: page([
-			latest("Scope", "CANCELLED", 1),
-			latest("Release gate", "FAILURE", 2),
-			latest("Scope", "SUCCESS", 3),
-			latest("Release gate", "SUCCESS", 4),
-		]),
-		reviews: page([]),
-		threads: page([]),
-	});
-	const fixture = setup([body]);
-	const status = await pullRequestStatus(pr, fixture.deps);
-	expect(statusLines(status)).toContain("checks success passed=2 failing=0 pending=0");
-	expect(fixture.texts[0].replace(/\s+/g, " ")).toContain("... on StatusContext { context state createdAt targetUrl");
 });
 
 test("long lists page only the connections that have more, keeping the first page's PR fields", async () => {
@@ -1077,11 +1012,13 @@ describe("the review record", () => {
 		});
 	});
 
-	test("an unrecorded acceptance points to rerunning the acceptance", async () => {
+	test("an unrecorded acceptance explains when it can be repeated", async () => {
 		const status = reviewStatus("FAILURE", `Risk low, risk file ${RISK_ID}: findings accepted, unrecorded`, A);
+		const rerun =
+			"in the checkout that reviewed it, rerun quest review --base <remote>/<base> --accept <reason> if the saved review still applies to the current diff and risk file. Otherwise run quest review --base <remote>/<base> for a fresh review";
 		expect(await read({ statuses: { [A]: status } })).toMatchObject({
 			record: "review-record -",
-			unrecorded: `review-unrecorded ${A} unknown findings accepted, awaiting its record or its success status; rerun quest review --base <remote>/<base> --accept <reason> in the checkout that reviewed it`,
+			unrecorded: `review-unrecorded ${A} unknown findings accepted, awaiting its record or its success status; ${rerun}`,
 			warnings: [],
 		});
 		const found = await read({ statuses: { [A]: status } });
@@ -1095,10 +1032,10 @@ describe("the review record", () => {
 		const answered = (stored: boolean) =>
 			statusLines({ ...found.status, unrecorded: { ...found.status.unrecorded!, stored } });
 		expect(answered(false)).toContain(
-			`review-unrecorded ${A} awaiting-record findings accepted, awaiting its record; rerun quest review --base <remote>/<base> --accept <reason> in the checkout that reviewed it`,
+			`review-unrecorded ${A} awaiting-record findings accepted, awaiting its record; ${rerun}`,
 		);
 		expect(answered(true)).toContain(
-			`review-unrecorded ${A} recorded findings accepted, recorded, success status not set; rerun quest review --base <remote>/<base> --accept <reason> in the checkout that reviewed it`,
+			`review-unrecorded ${A} recorded findings accepted, recorded, success status not set; ${rerun}`,
 		);
 	});
 

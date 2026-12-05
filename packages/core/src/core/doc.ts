@@ -1,13 +1,6 @@
-// Parsing one quest document into the facts every rule reads.
-//
-// This is a real Markdown AST rather than line matching. The shell version
-// that came before it was defeated by a fence longer than three backticks
-// (which inverted its fence tracking and silently skipped the rest of the
-// file), by a `Required` bullet that wrapped onto a second line (which moved
-// the link out of reach of the check that exists to catch it), and by
-// reference-style links (which produced a rendered dependency with no edge).
-// None of those are special cases here; the parser simply reports the
-// structure that Markdown actually has.
+// Parsing one quest document into the facts every rule reads, from a real
+// Markdown AST rather than line matching, so long fences, wrapped bullets, and
+// reference-style links read as GitHub renders them.
 
 import type { ListItem, Nodes, Root } from "mdast";
 import { fromMarkdown } from "mdast-util-from-markdown";
@@ -45,6 +38,10 @@ export interface Link {
 	 * definition a reference-style link uses. An edit searches it for `target`.
 	 */
 	span: [number, number];
+	/** Source offsets of the whole link, from its opening `[` to past its end. */
+	range: [number, number];
+	/** Whether it sits in a heading's text. */
+	heading: boolean;
 }
 
 /** One top-level list entry: the shape a `Required` blocker has. */
@@ -396,8 +393,6 @@ export function itemParts(item: ListItem): Part[] {
 
 /** Markdown's tree as GitHub renders it, for quests and PR bodies alike. */
 export function markdown(text: string): Root {
-	// GitHub renders strikethrough and tables, and the Rust parser this replaced
-	// enabled both. It enabled no other GFM syntax.
 	return fromMarkdown(text, {
 		extensions: [gfmStrikethrough(), gfmTable()],
 		mdastExtensions: [gfmStrikethroughFromMarkdown(), gfmTableFromMarkdown()],
@@ -470,7 +465,15 @@ export function parse(path: string, text: string): Doc {
 			itemDepth === 0 ? "prose" : fresh && itemDepth === 1 && quoteDepth === 0 ? "entry" : "inside";
 		fresh = false;
 		if (position === "entry" && entry) entry.target = target;
-		links.push({ line: lineOf(node), section, target, position, span });
+		links.push({
+			line: lineOf(node),
+			section,
+			target,
+			position,
+			span,
+			range: [offsetOf(node), endOf(node)],
+			heading: heading !== null,
+		});
 	};
 
 	const enter = (node: Nodes) => {
@@ -533,9 +536,6 @@ export function parse(path: string, text: string): Doc {
 				addText(node.value);
 				break;
 			case "image":
-				other();
-				addText(node.alt ?? "");
-				break;
 			case "imageReference":
 				other();
 				addText(node.alt ?? "");

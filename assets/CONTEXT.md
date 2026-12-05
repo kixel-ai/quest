@@ -11,9 +11,9 @@ Hooks inject this context and load matching topic packs and rules; `quest contex
 - Treat network input as hostile and bound peer-controlled resources by design, not constants. Run no code from a PR whose author lacks write access except as the guide's Contributors allows.
 - Land core functionality whole, refactor what stands in the way, and verify it a second independent way (property/differential test, model, or measurement). Handle real cases; error loudly on double-failure or unsupported setups instead of adding machinery. Keep non-core work minimal.
 - Default to deleting and simplifying over adding: before adding anything, look for what to delete or reuse instead, keep only what earns its cost, and note what was dropped.
-- Measure before and after optimizing. Favor bold structural fixes over incremental patches, and automate recurring manual operations.
+- Push back skeptically on reviewer findings, plans, and abstractions: never absorb out-of-scope features, defensive machinery for implausible compound failures, or complexity that outweighs the risk just to satisfy a reviewer; refute, file a follow-up, or escalate instead.
+- Measure before and after optimizing. Prefer changes that cut CI and local check CPU, memory, or wall time; they decide how many agents run at once. Favor bold structural fixes over incremental patches, and automate recurring manual operations.
 - Make changes independently deployable, exercised on their real surface, reversible across mixed versions (expand before contract; call out irreversible steps), and covered by an automated breakage signal.
-- Unit tests mock time and cover edge cases, not trivial values or old bugs; delete or move post-merge any test whose cost outweighs the bugs it prevents.
 - Add dependencies only for nontrivial non-core functionality, at the newest stable version; don't bump versions unless asked.
 - Public API: change `foo` directly rather than adding `foo_with_x` or shims; let types make misuse unrepresentable (return handles over callbacks, take structs over 4+ args); use short module-scoped names (`http::Client`).
 - Comments explain the non-obvious why, never history; give each export one plain line.
@@ -38,5 +38,5 @@ Hooks inject this context and load matching topic packs and rules; `quest contex
 
 ## Pull requests & Quests
 
-- Run checks locally before pushing (PRs run no CI; the merge queue is the gate), confirm a PR is still open before pushing to its branch (pushing after merge recreates it), and run `/quest-review` before marking a PR ready. Other PR conventions load via `quest context pr`.
+- Before pushing, run the checks your changes affect locally (PRs run no CI; the merge queue is the gate) and confirm a PR is still open (pushing after merge recreates it). Before marking a PR ready, run the full local checks once on its final head and `/quest-review`. Other PR conventions load via `quest context pr`.
 - In a repo with `quest/`, run `quest guide` before touching quests outside `/quest-*` skills. File follow-ups as GitHub issues, never as session tasks or quests (outside planning, only this repository's release blockers become quests, each in its own PR as `quest guide` Creation says): search open issues first, file in this repository, its owner's repositories, or orgs the user authorized (ask before posting elsewhere, listing it unfiled in PR `## Follow-ups` when you cannot ask; strip private details from public posts), and link them in PR `## Follow-ups`.

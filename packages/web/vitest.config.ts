@@ -66,31 +66,6 @@ export default defineConfig(async () => {
 									GITHUB_ORG: organization,
 									TOKEN_KEY: btoa("test-key-test-key-test-key-test!"),
 									ALERT_WEBHOOK: "https://discord.test/api/webhooks/1/alert",
-									// Test-only B2 keys, each naming itself, and Nix signing keys made for these tests.
-									...Object.fromEntries(
-										["PUBLIC_RELEASE", "PUBLIC_CI", "PRIVATE"].flatMap((bucket) =>
-											["READ", "WRITE"].flatMap((access) => [
-												[`NIX_B2_${bucket}_${access}_KEY_ID`, `${bucket}_${access}`],
-												[`NIX_B2_${bucket}_${access}_KEY`, `${bucket}_${access}_SECRET`],
-											]),
-										),
-									),
-									NIX_SIGNING_KEY_PUBLIC:
-										"nix.test-1:OIcrHhDzzL2WqsV++6ETgBD4koUkHG5paGeNaCY+VnaLeHp3riERyN3avcSEjvzDzLWHopHaNY3hRM2R1EXThA==",
-									NIX_SIGNING_KEY_PRIVATE:
-										"nix.test-private-1:w1bEyMF6dB65PsDA66SgVxk82/ts14x0qRBDNipq3/wcskNiQW9rN5Pn6jgahCpp32DfL4LyFq6NLKH3moL4Jw==",
-									MBX_B2_KEY_ID: "MINT",
-									MBX_B2_KEY: "MINT_SECRET",
-									...Object.fromEntries(
-										["PUBLIC", "PRIVATE"].flatMap((bucket) =>
-											["READ", "WRITE"].flatMap((access) => [
-												[`TASKS_B2_${bucket}_${access}_KEY_ID`, `TASKS_${bucket}_${access}`],
-												[`TASKS_B2_${bucket}_${access}_KEY`, `TASKS_${bucket}_${access}_SECRET`],
-											]),
-										),
-									),
-									// The SHA-256 of "runner-token".
-									TASKS_RUNNER_TOKEN_SHA256: "447b7514af61c88a422274f581deb10cf5bae817a7809b3e762412fe01dca462",
 								},
 							},
 						}),

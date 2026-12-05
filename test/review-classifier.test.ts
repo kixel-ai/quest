@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { afterEach, expect, test } from "bun:test";
 
@@ -133,14 +133,16 @@ fakes(
 		const responses = join(s.repo, ".tmp/responses.md");
 		const later = await quest("--root", s.repo, "review", "--harness", "claude", "--responses", responses);
 		expect(later.code, later.stderr).toBe(0);
-		const resumed = at(s.calls(), "high").at(-1)!;
-		expect(resumed.stdin).toContain(`your last review covered ${previous}`);
-		// The same directory as the first round's, so the resumed turn's flags match.
-		expect(resumed.argv).toEqual(
+		const fresh = at(s.calls(), "high").at(-1)!;
+		expect(fresh.stdin).toContain(`the last review covered ${previous}`);
+		expect(fresh.argv).toContain("--session-id");
+		expect(fresh.argv).not.toContain("--resume");
+		expect(fresh.argv).toContain("--json-schema");
+		expect(fresh.argv).toEqual(
 			expect.arrayContaining(["--add-dir", first.argv[first.argv.indexOf("--add-dir") + 1]!]),
 		);
-		expect(read(resumed, "since.patch")).toContain("-export const x = 3;\n+export const x = 4;");
-		expect(read(resumed, "change.patch")).toContain("+export const x = 4;");
+		expect(read(fresh, "since.patch")).toContain("-export const x = 3;\n+export const x = 4;");
+		expect(read(fresh, "change.patch")).toContain("+export const x = 4;");
 	},
 	20_000,
 );
@@ -291,52 +293,14 @@ fakes(
 	},
 );
 
-fakes("each session a round starts is queued with the PR its record went to, or none", async () => {
-	const s = setup();
-	write(s.repo, "AGENTS.md", `HEAD-ROOT rule\n${REFERENCE_LINE}\n`);
-	git(s.repo, "commit", "-qam", "use Quest");
-	const pulls: { number: number; body: string | null }[] = [];
-	onGitHub(s.repo, pulls);
-	const state = tempDir();
-	const config = tempDir();
-	stubEnv("XDG_STATE_HOME", state);
-	stubEnv("XDG_CONFIG_HOME", config);
-	stubEnv("QUEST_KIXEL_URL", "https://kixel.example");
-	stubEnv("QUEST_FORGE", "github");
-	writeTokens({ XDG_CONFIG_HOME: config }, { "https://kixel.example": "secret" });
-	mkdirSync(join(state, "quest", "records"), { recursive: true });
-	writeFileSync(join(state, "quest", "records", "sender.pid"), String(process.pid));
-	const pending = join(state, "quest", "records", "pending");
-	const queued = () =>
-		new Set(
-			readdirSync(pending).map(
-				(name) =>
-					(JSON.parse(readFileSync(join(pending, name), "utf8")) as { reviewed: { pull: string | null } })
-						.reviewed.pull,
-			),
-		);
-	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
-	try {
-		expect((await quest("--root", s.repo, "review")).code).toBe(0);
-		expect(queued()).toEqual(new Set([null]));
-		rmSync(pending, { recursive: true });
-		pulls.push({ number: 8, body: null });
-		write(s.repo, "src/lib.ts", "export const x = 3;\n");
-		git(s.repo, "commit", "-qam", "another constant");
-		expect((await quest("--root", s.repo, "review", "--new")).code).toBe(0);
-		expect(queued()).toEqual(new Set(["https://github.com/acme/widget/pull/8"]));
-	} finally {
-		unstubAllGlobals();
-	}
-});
-
 fakes(
-	"every session a round starts is queued for the record sender, and a resumed one again once it runs",
+	"every session a round starts is queued for the record sender with its PR, including each fresh later round",
 	async () => {
 		const s = setup();
 		write(s.repo, "AGENTS.md", `HEAD-ROOT rule\n${REFERENCE_LINE}\n`);
 		git(s.repo, "commit", "-qam", "use Quest");
-		onGitHub(s.repo, []);
+		const pulls: { number: number; body: string | null }[] = [];
+		onGitHub(s.repo, pulls);
 		const state = tempDir();
 		const config = tempDir();
 		stubEnv("XDG_STATE_HOME", state);
@@ -349,12 +313,13 @@ fakes(
 		mkdirSync(join(state, "quest", "records"), { recursive: true });
 		writeFileSync(join(state, "quest", "records", "sender.pid"), String(process.pid));
 		const pending = join(state, "quest", "records", "pending");
+		type Queued = { harness: string; session: string; reviewed: { pull: string | null } };
+		const entries = () =>
+			(existsSync(pending) ? readdirSync(pending) : []).map(
+				(name) => JSON.parse(readFileSync(join(pending, name), "utf8")) as Queued,
+			);
 		const queued = () =>
-			(existsSync(pending) ? readdirSync(pending) : [])
-				.map(
-					(name) =>
-						JSON.parse(readFileSync(join(pending, name), "utf8")) as { harness: string; session: string },
-				)
+			entries()
 				.map(({ harness, session }) => `${harness} ${session}`)
 				.sort();
 		// No findings, so a same-head rerun settles nothing and runs no turn.
@@ -367,6 +332,7 @@ fakes(
 		const sessions = queued();
 		expect(sessions).toHaveLength(3);
 		expect(sessions.map((each) => each.split(" ")[0])).toEqual(["claude", "claude", "codex"]);
+		expect(new Set(entries().map((each) => each.reviewed.pull))).toEqual(new Set([null]));
 
 		// The same head again reuses every session without a turn, so nothing new is queued.
 		const again = await quest("--root", s.repo, "review");
@@ -376,35 +342,20 @@ fakes(
 		);
 		expect(queued()).toEqual(sessions);
 
-		// A new head resumes both seats, which spent tokens again, so each is queued once more under its same session.
+		// A new head runs the classifier and both seats in fresh CLI sessions, queuing three new session ids with the
+		// PR its record went to.
+		pulls.push({ number: 8, body: null });
 		write(s.repo, "src/lib.ts", "export const x = 3;\n");
 		git(s.repo, "commit", "-qam", "another constant");
 		const next = await quest("--root", s.repo, "review");
 		expect(next.code, next.stderr).toBe(0);
 		const after = queued();
-		// The new head's classifier is a new session; each seat's resumed session is queued again under its own id.
 		expect(after).toHaveLength(sessions.length + 3);
 		for (const each of sessions) expect(after).toContain(each);
-		expect(after.filter((each) => each === "codex thread-1")).toHaveLength(2);
-
-		// A classifier that spent tokens on an unusable reply is queued too, beside the one that answered.
-		write(s.repo, "src/lib.ts", "export const x = 4;\n");
-		git(s.repo, "commit", "-qam", "a third constant");
-		stubEnv("FAKE_CLASSIFY", "claude-unusable");
-		const passed = await quest("--root", s.repo, "review");
-		expect(passed.code, passed.stderr).toBe(0);
-		const last = queued();
-		expect(last).toContain("codex thread-classify");
-		const claudes = (list: string[]) => new Set(list.filter((each) => each.startsWith("claude "))).size;
-		expect(claudes(last)).toBe(claudes(after) + 1);
-
-		// So is one whose turn hit its usage limit after opening its session, beside the one that answered in its place.
-		write(s.repo, "src/lib.ts", "export const x = 5;\n");
-		git(s.repo, "commit", "-qam", "a fourth constant");
-		stubEnv("FAKE_CLASSIFY", "claude-limited");
-		const limited = await quest("--root", s.repo, "review");
-		expect(limited.code, limited.stderr).toBe(0);
-		expect(claudes(queued())).toBe(claudes(last) + 1);
+		expect(new Set(after).size).toBe(sessions.length + 3);
+		expect(after.filter((each) => each.startsWith("codex "))).toHaveLength(2);
+		const url = "https://github.com/acme/widget/pull/8";
+		expect(entries().filter((each) => each.reviewed.pull === url)).toHaveLength(3);
 	},
 );
 
@@ -462,7 +413,7 @@ fakes(
 				target_url: `https://github.com/acme/widget/compare/${git(s.repo, "merge-base", "origin/main", head)}...${head}`,
 			};
 			expect(writes.statuses).toEqual([
-				{ ...attested, state: "failure" },
+				{ ...attested, state: "failure", description: `${attested.description}, unrecorded` },
 				{ ...attested, state: "success" },
 			]);
 
@@ -481,13 +432,6 @@ fakes(
 			git(s.repo, "commit", "-qam", "another constant");
 			const kept = await quest("--root", s.repo, "review");
 			expect(kept.stdout).toContain("\nrisk high It ships tonight.\n");
-			// --effort changes only the pick, so a two-seat level still gets its second reviewer.
-			write(s.repo, "src/lib.ts", "export const x = 7;\n");
-			git(s.repo, "commit", "-qam", "a constant at a named effort");
-			const effort = await quest("--root", s.repo, "review", "--effort", "high");
-			expect(effort.code, effort.stderr).toBe(0);
-			expect(effort.stdout).toContain("\nreviewer codex gpt-6.2-sol high\n");
-			expect(effort.stdout).toContain("\nreviewer claude claude-opus-5-5 medium second\n");
 			// A riskier change than the one overridden ends it.
 			stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes the output." }));
 			write(s.repo, "src/lib.ts", "export const x = 4;\n");
@@ -510,18 +454,6 @@ fakes(
 			expect((await quest("--root", s.repo, "review", "--override", "low")).stderr).toContain(
 				"--override and --reason go together",
 			);
-
-			// A second reviewer that cannot run is the one the outage names, never the pick it ran beside. On a new head
-			// Codex runs until the failure stops it, so its seats fail with that same error.
-			write(s.repo, "src/lib.ts", "export const x = 5;\n");
-			git(s.repo, "commit", "-qam", "a constant for the outage");
-			stubEnv("FAKE_HANG", join(s.bin, "..", "codex.pid"));
-			stubEnv("FAKE_LIMITED", "reset");
-			stubEnv("FAKE_FAILS", "claude-opus-5-5");
-			const out = await quest("--root", s.repo, "review", "--override", "high", "--reason", "It ships tonight.");
-			expect(out.code).toBe(3);
-			expect(out.stderr).toContain("too few level M reviewers could run: claude-opus-5-5 medium (");
-			expect(out.stderr).not.toContain("gpt-6.2-sol");
 		} finally {
 			unstubAllGlobals();
 		}

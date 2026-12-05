@@ -22,6 +22,7 @@ import { promisify } from "node:util";
 import { afterAll, afterEach, expect } from "bun:test";
 
 import { blockers, check, formatFinding, lookup, ready, renderBlocker } from "../packages/core/src/core";
+import { git, type RemoteRead } from "../packages/cli/src/land";
 import { type Output, main } from "../packages/cli/src/main";
 import { type Terminal } from "../packages/cli/src/theme";
 import { checkout, load } from "../packages/cli/src/tree";
@@ -124,6 +125,9 @@ export const GIT_SETTINGS: Record<string, string> = {
 	"commit.gpgsign": "false",
 	"maintenance.auto": "false",
 };
+
+/** A remote read with plain local Git, for fixture remotes that need no credentials. */
+export const readRemote: RemoteRead = async (root, args) => git(root, args);
 
 /**
  * Add `settings`, by `section[.subsection].name`, to the config of the

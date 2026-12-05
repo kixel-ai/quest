@@ -9,7 +9,7 @@ import { configDirectory, isObject, readObject, writeObject } from "./user-confi
 import { acquire, unlock, waiting } from "./worktree";
 
 /** Kixel Quest's own URL. */
-export const KIXEL_QUEST = "https://kixel.quest";
+const KIXEL_QUEST = "https://kixel.quest";
 /** The variable naming another Kixel Quest, such as one running locally. */
 export const KIXEL_QUEST_URL = "QUEST_KIXEL_URL";
 
@@ -113,11 +113,6 @@ export function requireToken(url: string, env: NodeJS.ProcessEnv = process.env):
 /** What a host holding no token for `url` is told. */
 export const notSignedIn = (url: string) => `this host is not signed in to ${url}; run \`quest login\``;
 
-/** Pair `login` with `url`, replacing any earlier entry there. */
-export function saveLogin(url: string, login: Login, env: NodeJS.ProcessEnv = process.env): void {
-	changeLogin(url, env, () => login);
-}
-
 /** Read and update one origin together, preserving changes from other Quest commands. */
 export function updateLogin(
 	url: string,
@@ -156,16 +151,6 @@ export async function holdingLogins<T>(
 	const owner = await waiting(() => acquire(lock, "sign-ins file"));
 	try {
 		return await action((url, update) => applyLogin(url, env, update, readDeclines(env)[url]));
-	} finally {
-		unlock(lock, owner);
-	}
-}
-
-function changeLogin(url: string, env: NodeJS.ProcessEnv, update: (current: Login | null) => Login | null): void {
-	const lock = lockPath(tokensPath(env));
-	const owner = acquire(lock, "sign-ins file");
-	try {
-		applyLogin(url, env, update, readDeclines(env)[url]);
 	} finally {
 		unlock(lock, owner);
 	}

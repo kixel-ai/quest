@@ -75,6 +75,9 @@ export const LIST_SECTIONS = [
 	"Related",
 ];
 
+/** List sections whose entries link the quests and issues the quest depends on or relates to. */
+export const LINK_LISTS = ["Required", "Related", "Closes"];
+
 /** The permanent root epic; the one document nothing has to list. */
 export const ROOT = "quest/README.md";
 

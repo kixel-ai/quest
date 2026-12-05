@@ -134,6 +134,22 @@ if (process.env.FAKE_MODE === "logged-out") {
 	event({ type: "turn.failed", error: { message } });
 	process.exit(1);
 }
+if (process.env.FAKE_MODE === "retried-429-stderr") {
+	process.stderr.write("exceeded retry limit, last status: 429 Too Many Requests\\n");
+	process.exit(1);
+}
+if (process.env.FAKE_MODE === "retried-429") {
+	// A gateway or custom provider's pool sets Retry-After to its reset, which Codex sleeps through. The handler is
+	// set before the event, which the parent answers with SIGTERM.
+	process.on("SIGTERM", () => {
+		fs.appendFileSync(process.env.FAKE_LOG, JSON.stringify({ terminated: true }) + "\\n");
+		process.exit(143);
+	});
+	fs.appendFileSync(process.env.FAKE_LOG, JSON.stringify({ retried: true }) + "\\n");
+	event({ type: "error", message: "Reconnecting... 1/5 (exceeded retry limit, last status: 429 Too Many Requests)" });
+	setInterval(() => {}, 1000);
+	return;
+}
 if (process.env.FAKE_MODE === "reconnect") event({ type: "error", message: "Reconnecting... 1/5" });
 event({ type: "item.completed", item: { id: "item_0", type: "agent_message", text: "first" } });
 event({ type: "item.completed", item: { id: "item_1", type: "agent_message", text: "final reply" } });
@@ -700,6 +716,56 @@ test("a finished turn whose reply mentions a usage limit is not limited", async 
 
 posix("a retried codex stream error does not fail a completed turn", async () => {
 	const s = await managed();
+	stubEnv("FAKE_MODE", "reconnect");
+	const result = await turn("agent", "start", ...launch("codex"), s.worktree, "go");
+	expect(result).toEqual({ code: 0, stdout: "session thread-1\noutcome finished\n\nfinal reply\n", stderr: "" });
+});
+
+/** Write Codex's user config. */
+function codexConfig(user: string): void {
+	const home = process.env.CODEX_HOME!;
+	mkdirSync(home, { recursive: true });
+	writeFileSync(join(home, "config.toml"), user);
+}
+
+const RETRIED = "Reconnecting... 1/5 (exceeded retry limit, last status: 429 Too Many Requests)";
+const PROVIDER = 'model_provider = "pool"\n[model_providers.pool]\nbase_url = "http://127.0.0.1:8317/v1"\n';
+
+posix("a codex run routed through a custom provider ends limited at the 429 it gives up on", async () => {
+	const s = await managed();
+	stubEnv("OPENAI_BASE_URL", undefined);
+	codexConfig(PROVIDER);
+	stubEnv("FAKE_MODE", "retried-429");
+	const result = await turn("agent", "start", ...launch("codex"), s.worktree, "go");
+	expect(result).toEqual({ code: 3, stdout: `session thread-1\noutcome limited\n\n${RETRIED}\n`, stderr: "" });
+	expect(s.calls().slice(1)).toEqual([{ retried: true }, { terminated: true }]);
+});
+
+posix("a native codex run waits out a retried 429", async () => {
+	const s = await managed();
+	stubEnv("OPENAI_BASE_URL", undefined);
+	stubEnv("FAKE_MODE", "retried-429");
+	const running = turn("agent", "start", ...launch("codex"), s.worktree, "go");
+	await waitFor(() => expect(s.calls()).toContainEqual({ retried: true }));
+	expect((await quest("agent", "stop", s.worktree)).code).toBe(0);
+	const result = await running;
+	expect(result.stdout).toBe(`session thread-1\noutcome stopped\n\n${RETRIED}\n`);
+});
+
+posix("a routed codex run that gives up on a 429 only on stderr ends limited", async () => {
+	const s = await managed();
+	stubEnv("OPENAI_BASE_URL", undefined);
+	codexConfig(PROVIDER);
+	stubEnv("FAKE_MODE", "retried-429-stderr");
+	const result = await turn("agent", "start", ...launch("codex"), s.worktree, "go");
+	expect(result.code).toBe(3);
+	expect(result.stdout).toBe("session thread-1\noutcome limited\n");
+});
+
+posix("a routed codex turn that reconnects still finishes", async () => {
+	const s = await managed();
+	stubEnv("OPENAI_BASE_URL", undefined);
+	codexConfig(PROVIDER);
 	stubEnv("FAKE_MODE", "reconnect");
 	const result = await turn("agent", "start", ...launch("codex"), s.worktree, "go");
 	expect(result).toEqual({ code: 0, stdout: "session thread-1\noutcome finished\n\nfinal reply\n", stderr: "" });

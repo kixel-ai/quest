@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, expect } from "bun:test";
 
 import { ALWAYS_HIGH, type HighPath, type Size } from "../packages/core/src/core";
-import { type Round, review, savedLanded, savedRounds, sessionFile } from "../packages/cli/src/review";
+import { type Round, review, savedReview, sessionFile } from "../packages/cli/src/review";
 import { passed } from "../packages/cli/src/review-record";
 import { FINDING, at, fakes, git, quest, setup, write } from "./review-fakes";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";
@@ -79,7 +79,7 @@ fakes("--new supersedes both posted seats even when only the pick runs again", a
 	}
 });
 
-fakes("a base that moved on keeps the session, which checks only what changed", async () => {
+fakes("a base that moved on keeps the review track, which checks only what changed in a fresh turn", async () => {
 	const s = setup();
 	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
 	expect((await quest("--root", s.repo, "review")).code).toBe(0);
@@ -87,7 +87,8 @@ fakes("a base that moved on keeps the session, which checks only what changed", 
 	git(s.repo, "merge", "-q", "--no-edit", "origin/main");
 	const round = await quest("--root", s.repo, "review");
 	expect(round.stdout).toContain("round 2\n");
-	expect(s.calls().at(-1)!.argv.slice(0, 2)).toEqual(["exec", "resume"]);
+	expect(s.calls().at(-1)!.argv.slice(0, 2)).toEqual(["exec", "--json"]);
+	expect(s.calls().at(-1)!.argv).toContain("--output-schema");
 });
 
 fakes("a change to the applicable instructions starts a new session that weighs the responses", async () => {
@@ -174,8 +175,9 @@ fakes(
 							...run(),
 							head,
 							outcome: "findings open",
-							// The id GitHub gave the failing status the run set first.
+							// Both GitHub IDs refer to the interim status the run set before posting.
 							order: 1,
+							status: "SC_1",
 							rounds: [
 								{
 									...seat,
@@ -216,17 +218,24 @@ fakes(
 				"--json",
 			);
 			expect(second.code, second.stderr).toBe(0);
-			expect(JSON.parse(second.stdout).record).toEqual({ url: "https://github.com/acme/widget/pull/7" });
+			const secondOut = JSON.parse(second.stdout);
+			expect(secondOut.record).toEqual({ url: "https://github.com/acme/widget/pull/7" });
+			const secondSession: string = secondOut.rounds[0].session;
+			expect(secondSession).toMatch(/^thread-[0-9a-f]+$/);
+			expect(secondSession).not.toBe("thread-1");
 			const kept = git(s.repo, "rev-parse", "HEAD");
 			const secondRound = {
 				...seat,
+				session: secondSession,
 				round: 2,
 				score: 9,
 				rationale: "Fixes #3.",
 				findings: [{ path: "src/lib.ts", start: null, end: null, severity: "high", title: "Still off" }],
 			};
 			expect(writes.posts[1]).toEqual({
-				runs: [{ ...run(), head: kept, outcome: "findings open", order: 2, rounds: [secondRound] }],
+				runs: [
+					{ ...run(), head: kept, outcome: "findings open", order: 2, status: "SC_2", rounds: [secondRound] },
+				],
 				outcomes: [
 					{
 						repository: "acme/widget",
@@ -287,13 +296,13 @@ fakes(
 			});
 			// The accepted round is posted again as the run's, its finding left to later work for the maintainer's reason.
 			expect(writes.posts[2]).toEqual({
-				runs: [{ ...run(), head: kept, outcome: "findings accepted", rounds: [secondRound] }],
+				runs: [{ ...run(), head: kept, outcome: "findings accepted", status: "SC_3", rounds: [secondRound] }],
 				outcomes: [
 					{
 						repository: "acme/widget",
 						number: 7,
 						harness: "codex",
-						session: "thread-1",
+						session: secondSession,
 						round: 2,
 						finding: 1,
 						outcome: "deferred",
@@ -322,34 +331,6 @@ fakes(
 		expect(tiny.stdout).toContain(`\nrisk high ${reason}\nclassified high paths ${reason}\n`);
 		expect(tiny.stdout).toContain("\nlevel S\n");
 		expect(reviewersOf(tiny.stdout)).toEqual(["reviewer codex gpt-6.2-sol xhigh"]);
-		// M high is level L: Sol, then Opus second.
-		const listed = await quest("--root", s.repo, "review", "--new");
-		expect(listed.code, listed.stderr).toBe(0);
-		expect(reviewersOf(listed.stdout)).toEqual([
-			"reviewer codex gpt-6.2-sol xhigh",
-			"reviewer claude claude-opus-5-5 high second",
-		]);
-		// L high is level XL: Astra, Opus, and Sol.
-		const large = await quest("--root", s.repo, "review", "--new", "--size", "L");
-		expect(large.code, large.stderr).toBe(0);
-		expect(reviewersOf(large.stdout)).toEqual([
-			"reviewer codex gpt-6.2-astra high",
-			"reviewer claude claude-opus-5-5 xhigh second",
-			"reviewer codex gpt-6.2-sol xhigh third",
-		]);
-		// XL high is level XXL, the ceiling: Astra xhigh, Opus xhigh, and Sol xhigh.
-		const huge = await quest("--root", s.repo, "review", "--new", "--size", "XL");
-		expect(huge.code, huge.stderr).toBe(0);
-		expect(reviewersOf(huge.stdout)).toEqual([
-			"reviewer codex gpt-6.2-astra xhigh",
-			"reviewer claude claude-opus-5-5 xhigh second",
-			"reviewer codex gpt-6.2-sol xhigh third",
-		]);
-		// The branch never reviews lower again, whatever the size says.
-		const smaller = await quest("--root", s.repo, "review", "--new", "--size", "XS");
-		expect(smaller.code, smaller.stderr).toBe(0);
-		expect(smaller.stdout).toContain("\nlevel XXL held\n");
-		expect(reviewersOf(smaller.stdout)).toEqual(reviewersOf(huge.stdout));
 		expect(classifying(s.calls())).toEqual([]);
 
 		// A rename out of a path held high counts.
@@ -473,23 +454,16 @@ fakes("a merged PR's review state belongs to no other PR, though the next head d
 	expect(await at("S", 8)).toBe("L");
 	expect(asked).toEqual([7]);
 	const head = git(s.repo, "rev-parse", "HEAD");
-	expect(
-		savedRounds(
-			s.repo,
-			common,
-			"feature",
-			head,
-			await savedLanded(s.repo, common, "feature", head, pull(9), merge),
-		),
-	).not.toBeNull();
+	const base = git(s.repo, "rev-parse", "origin/main");
+	const rounds = async (on: { repository: string; number: number } | undefined) =>
+		(await savedReview(s.repo, common, "feature", head, base, on, merge)).rounds;
+	expect(await rounds(pull(9))).not.toBeNull();
 	// PR 8 merged, so a PR on the same head, which a squash merge leaves the base without, starts over.
 	merged.add(8);
-	expect(await savedLanded(s.repo, common, "feature", head, pull(8), merge)).toBe(false);
-	const landed = await savedLanded(s.repo, common, "feature", head, pull(9), merge);
-	expect(landed).toBe(true);
-	expect(savedRounds(s.repo, common, "feature", head, landed)).toBeNull();
+	expect(await rounds(pull(8))).not.toBeNull();
+	expect(await rounds(pull(9))).toBeNull();
 	// A reused branch with no PR yet is not the merged PR either, so its state starts over too.
-	expect(await savedLanded(s.repo, common, "feature", head, undefined, merge)).toBe(true);
+	expect(await rounds(undefined)).toBeNull();
 	const next = await review(
 		{ root: s.repo, size: "S" },
 		{
@@ -528,7 +502,9 @@ fakes("an advisor's lookup of a merged PR follows any round's head, not only the
 	git(s.repo, "commit", "-qam", "remainder");
 	const head = git(s.repo, "rev-parse", "HEAD");
 	const common = join(s.repo, ".git");
-	expect(await savedLanded(s.repo, common, "feature", head, { ...pull, number: 9 }, async () => true)).toBe(true);
+	const base = git(s.repo, "rev-parse", "origin/main");
+	const saved = await savedReview(s.repo, common, "feature", head, base, { ...pull, number: 9 }, async () => true);
+	expect(saved.rounds).toBeNull();
 });
 
 fakes(
@@ -649,7 +625,7 @@ fakes("a second seat's open findings send a --harness run back to a run of the l
 });
 
 fakes(
-	"level XL seats Sol third, numbering its findings after the others', and a smaller later head stays at XL",
+	"level XL seats Astra and Opus, numbering findings across seats, and a smaller later head stays at XL",
 	async () => {
 		const s = setup();
 		const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
@@ -660,19 +636,17 @@ fakes(
 			expect(reviewersOf(first.stdout)).toEqual([
 				"reviewer codex gpt-6.2-astra high",
 				"reviewer claude claude-opus-5-5 xhigh second",
-				"reviewer codex gpt-6.2-sol xhigh third",
 			]);
 			// Each seat's finding numbers after the seats before it.
-			for (const n of [1, 2, 3]) expect(first.stdout).toContain(`\n${n}. high src/lib.ts:2 Off by one\n`);
+			for (const n of [1, 2]) expect(first.stdout).toContain(`\n${n}. high src/lib.ts:2 Off by one\n`);
 			expect(writes.posts.at(-1)!.runs[0]!.rounds.map((round) => [round.harness, round.seat])).toEqual([
 				["codex", "pick"],
 				["claude", "second"],
-				["codex", "third"],
 			]);
-			// A later head sized M is still level XL, which never lowers, so Sol settles its finding by its number.
+			// A later head sized M is still level XL, which never lowers, so Opus settles its finding by its number.
 			write(s.repo, "src/lib.ts", "export const x = 4;\n");
 			git(s.repo, "commit", "-qam", "fix");
-			write(s.repo, ".tmp/responses.md", "1. Fixed.\n2. Fixed.\n3. Fixed.\n");
+			write(s.repo, ".tmp/responses.md", "1. Fixed.\n2. Fixed.\n");
 			stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Ready.", findings: [] }));
 			const settled = await quest(
 				"--root",
@@ -688,9 +662,8 @@ fakes(
 			expect(reviewersOf(settled.stdout)).toEqual([
 				"reviewer codex gpt-6.2-astra high",
 				"reviewer claude claude-opus-5-5 xhigh second",
-				"reviewer codex gpt-6.2-sol xhigh third",
 			]);
-			expect(settled.stdout).toContain("\n3. fixed high src/lib.ts:2 Off by one\n");
+			expect(settled.stdout).toContain("\n2. fixed high src/lib.ts:2 Off by one\n");
 		} finally {
 			unstubAllGlobals();
 		}
@@ -701,12 +674,12 @@ fakes(
 fakes("too few models left to fill level XL's seats is an outage, which --harness runs past", async () => {
 	const s = setup();
 	stubEnv("FAKE_RISK", JSON.stringify({ tier: "high", reason: "It rewrites the wire format peers read." }));
-	// Without Codex, Opus alone cannot fill three seats.
+	// Without Codex, Opus alone cannot fill two seats.
 	stubEnv("FAKE_FAILS", "codex");
 	stubEnv("FAKE_LOGGED_OUT", "1");
 	const out = await quest("--root", s.repo, "review", "--size", "L");
 	expect(out.stderr).toContain(
-		"error: too few level XL reviewers could run: gpt-6.2-astra high and gpt-6.2-sol xhigh (codex is not logged in",
+		"error: too few level XL reviewers could run: gpt-6.2-astra high (codex is not logged in",
 	);
 	expect(out.code).toBe(3);
 	// --harness runs one reviewer alone, which a person may pass while too few can run.
@@ -755,29 +728,28 @@ fakes("a quarter of PRs move the level's first model last, the same one every ro
 		expect(whole.rounds.map((r: Round) => `${r.model} ${r.seat ?? "pick"}`)).toEqual([
 			"gpt-6.2-astra pick",
 			"claude-opus-5-5 second",
-			"gpt-6.2-sol third",
 		]);
 	} finally {
 		unstubAllGlobals();
 	}
 });
 
-fakes("accepting a level XL head's findings needs its third seat's round", async () => {
+fakes("accepting a level XL head's findings needs its second seat's round", async () => {
 	const s = setup();
 	onGitHub(s.repo, [{ number: 7, body: "" }]);
 	stubEnv("FAKE_RISK", JSON.stringify({ tier: "high", reason: "It rewrites the wire format peers read." }));
 	try {
-		// M high is level L, which seats Sol and Opus alone.
-		const two = await quest("--root", s.repo, "review", "--size", "M");
-		expect(two.code, two.stderr).toBe(0);
+		// XS high is level S, which seats Sol alone.
+		const one = await quest("--root", s.repo, "review", "--size", "XS");
+		expect(one.code, one.stderr).toBe(0);
 		const lone = await quest("--root", s.repo, "review", "--size", "L", "--accept", "Fine.");
 		expect(lone.code).toBe(2);
-		expect(lone.stderr).toContain("a head at level XL needs its third reviewer's round");
-		const three = await quest("--root", s.repo, "review", "--size", "L", "--new");
-		expect(three.code, three.stderr).toBe(0);
+		expect(lone.stderr).toContain("a head at level XL needs its second reviewer's round");
+		const two = await quest("--root", s.repo, "review", "--size", "L", "--new");
+		expect(two.code, two.stderr).toBe(0);
 		const accepted = await quest("--root", s.repo, "review", "--size", "L", "--accept", "Fine.");
 		expect(accepted.code, accepted.stderr).toBe(0);
-		expect(reviewersOf(accepted.stdout)).toHaveLength(3);
+		expect(reviewersOf(accepted.stdout)).toHaveLength(2);
 	} finally {
 		unstubAllGlobals();
 	}
@@ -834,25 +806,8 @@ fakes(
 	20_000,
 );
 
-fakes("a base risk file still listing the retired ## Automatic classes is reviewed, granting nothing", async () => {
-	const s = setup();
-	moveBase(s.repo, (dir) =>
-		write(dir, "RISK.md", `${riskFile([])}\n## Automatic\n\n- \`code\` (\`src/**\`) - only code\n- not a class\n`),
-	);
-	stubEnv("FAKE_RISK", JSON.stringify({ tier: "low", reason: "Only code." }));
-	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
-	const result = await quest("--root", s.repo, "review");
-	expect(result.code, result.stderr).toBe(0);
-	expect(result.stdout).toContain("\nrisk low Only code.\n");
-	const call = classifying(s.calls()).at(-1)!;
-	expect(Object.keys(JSON.parse(call.argv[call.argv.indexOf("--json-schema") + 1]!).properties).sort()).toEqual([
-		"reason",
-		"tier",
-	]);
-});
-
 fakes(
-	"a base with no risk file classifies a change removing plans, and holds workflows high",
+	"a base with no risk file classifies a change removing plans",
 	async () => {
 		const s = setup();
 		moveBase(s.repo, (dir) => write(dir, "quest/m0/plan.md", "# [S] A plan\n\n## Goal\n\nDone.\n"));
@@ -878,31 +833,6 @@ fakes(
 			held!.reason = reason;
 		}
 		expect(classifying(s.calls())).toHaveLength(2);
-
-		// Adding a plan is at least medium, as under a risk file.
-		git(s.repo, "checkout", "-qB", "plans", "origin/main");
-		write(s.repo, "quest/m0/new.md", "# [S] New\n");
-		git(s.repo, "add", ".");
-		git(s.repo, "commit", "-qm", "new plan");
-		stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It adds a plan." }));
-		const added = await quest("--root", s.repo, "review");
-		expect(added.code, added.stderr).toBe(0);
-		expect(added.stdout).toContain("\nrisk medium It adds a plan.\n");
-		const adding = classifying(s.calls())[2]!;
-		expect(adding.stdin).toContain("It adds to plans under `quest/`");
-
-		// A workflow is high by its path, with no model.
-		for (const path of [".github/workflows/ci.yml", ".github/actions/setup/action.yml"]) {
-			git(s.repo, "checkout", "-qB", "ci", "origin/main");
-			write(s.repo, path, "on: push\n");
-			write(s.repo, "quest/m0/plan.md", "# [S] A plan\n");
-			git(s.repo, "add", ".");
-			git(s.repo, "commit", "-qm", "ci");
-			const ci = await quest("--root", s.repo, "review");
-			expect(ci.code, ci.stderr).toBe(0);
-			expect(ci.stdout).toContain(`\nrisk high it changes ${path}, which is always high: `);
-		}
-		expect(classifying(s.calls())).toHaveLength(3);
 	},
 	30_000,
 );

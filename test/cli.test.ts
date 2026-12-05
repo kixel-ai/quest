@@ -112,10 +112,6 @@ test("unblocked rejects ranking options with a path", () => {
 	}
 });
 
-test("the ready command is gone", () => {
-	expect(Tree.baseline().run("ready").code).toBe(2);
-});
-
 test("the root option is accepted after the command", () => {
 	const tree = Tree.baseline();
 	expect(run("unblocked", "--root", tree.path).stdout).toBe("1\tquest/m0/epic/one.md\n");

@@ -2,7 +2,7 @@
 
 ## Goal
 
-kixel-ai/quest's `quest/m0/` holds only real breakage: this quest and [shared forge read quota](/quest/m0/forge-read-quota.md). The epics still in m0 only because open PRs claimed quests in them move to `quest/m1/` with `quest mv`: `ci/`, `visibility/`, `telemetry/`, `insight/`, `host-metrics/`, plus [stall detection](/quest/m0/advise-stop.md) and [review levels](/quest/m0/review-third-seat.md), which telemetry's dispute rulings require and so move with it.
+kixel-ai/quest's `quest/m0/` holds only real breakage: this quest. The epics still in m0 only because open PRs claimed quests in them move to `quest/m1/` with `quest mv`: `ci/`, `visibility/`, `telemetry/`, `insight/`, `host-metrics/`, plus [stall detection](/quest/m0/advise-stop.md) and [review levels](/quest/m0/review-third-seat.md), which telemetry's dispute rulings require and so move with it.
 
 ## Plan
 
@@ -13,7 +13,3 @@ Decided 2026-12-02 (maintainer, `/quest-run` on [kixel-ai/quest#1176](https://gi
 ## Waiting
 
 - kixel-ai/quest: open PRs hold claims in `ci/` (kixel-ai/quest#1092), `visibility/` (kixel-ai/quest#1180), `telemetry/` (kixel-ai/quest#1084, kixel-ai/quest#1189, kixel-ai/quest#1190), and `insight/` (kixel-ai/quest#1140); `quest unblocked --unclaimed` stderr and `git ls-remote origin 'refs/heads/quest/m0/*'` show which remain
-
-## Related
-
-- [Hold every PR into stable while main's quest/m0/ holds a quest](/quest/m0/ci/m0-gate.md) - enforces the rule this applies

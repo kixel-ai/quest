@@ -116,31 +116,6 @@ test("setup replaces an earlier version's entries, including one sharing a group
 	expect(Object.keys(read(path).hooks)).toEqual(["PreToolUse", "Stop"]);
 });
 
-test("setup widens an earlier version's tool matchers to the question dialogs", () => {
-	const dir = tempDir();
-	const path = join(dir, "settings.json");
-	writeFileSync(
-		path,
-		JSON.stringify({ hooks: { PreToolUse: [{ matcher: "Bash|Write|Edit|MultiEdit", hooks: [ours] }] } }),
-	);
-	expect(setup(claude(path))).toContain(`${path}: installed Quest's hooks`);
-	expect(read(path).hooks.PreToolUse).toEqual([
-		{ matcher: "Bash|Read|Write|Edit|MultiEdit|AskUserQuestion", hooks: [ours] },
-	]);
-	const hooks = join(dir, "hooks.json");
-	writeFileSync(hooks, JSON.stringify({ hooks: { PreToolUse: [{ matcher: "Bash|apply_patch", hooks: [ours] }] } }));
-	expect(setup({ name: "Codex", path: hooks, hooks: CODEX_HOOKS, claude: false })).toEqual([
-		`${hooks}: installed Quest's hooks`,
-	]);
-	// An earlier version's Codex entries ran the Claude Code command; the rerun gives them Codex's.
-	expect(read(hooks).hooks.PreToolUse).toEqual([
-		{
-			matcher: "Bash|apply_patch|request_user_input|request_user_input_async",
-			hooks: [{ ...codexOurs, additionalContextLimit: CONTEXT_LIMIT }],
-		},
-	]);
-});
-
 test("Codex's hooks file gets its hooks and their settings, but no timeout", () => {
 	const path = join(tempDir(), "hooks.json");
 	const codex: Target = { name: "Codex", path, hooks: CODEX_HOOKS, claude: false };

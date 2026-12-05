@@ -117,27 +117,22 @@ export const agentsDirectory = (gate: string) =>
 	join(dirname(dirname(gate)), `agents-v${LEDGER_VERSION}`, basename(gate));
 
 /**
- * How agents are admitted on a platform: only Linux bounds them by memory alone. macOS's gate reads
- * no memory and Windows reports no load, so both keep `room`'s count of pending agents and queued
- * commands against the CPUs. Where the gate runs commands in the user's `background.slice` (see
- * `sliceUser`), agents read its memory cap with that `uid`, as the gate does.
- */
-export function admissionMode(platform: NodeJS.Platform, uid: number | undefined): { load: boolean; uid?: number } {
-	return platform === "linux" ? { load: false, uid } : { load: true };
-}
-
-/**
  * The admission `quest agent` runs with: the host's own limits and ledgers. `env` is the agent's
  * environment, which decides whether its builds run in the gate's scope or inside an admitted command.
  */
 export function processAdmission(env: NodeJS.ProcessEnv, notice: (text: string) => void): AdmissionDependencies {
 	const gate = claimDirectory();
-	const { load, uid } = admissionMode(process.platform, sliceUser(owner(env).unit));
+	// Only Linux bounds agents by memory alone. macOS's gate reads no memory and Windows reports no
+	// load, so both keep `room`'s count of pending agents and queued commands against the CPUs. Where
+	// the gate runs commands in the user's `background.slice` (see `sliceUser`), agents read its
+	// memory cap with that uid, as the gate does.
+	const linux = process.platform === "linux";
+	const uid = linux ? sliceUser(owner(env).unit) : undefined;
 	const consent = hostMetricsConsent(env);
 	return {
 		limits: hostLimits(undefined, usableMemory(uid)),
 		gate: fileHost(gate, Date.now, uid),
-		load,
+		load: !linux,
 		agents: fileHost(agentsDirectory(gate)),
 		notice,
 		waited: consent

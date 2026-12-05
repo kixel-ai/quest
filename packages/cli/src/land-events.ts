@@ -12,14 +12,7 @@ export function queueReporter(
 	env: NodeJS.ProcessEnv,
 	deps: { fetch: typeof fetch; now(): number; warn(line: string): void },
 ) {
-	let target: ReturnType<typeof ingestTarget>;
-	try {
-		target = ingestTarget(env);
-	} catch (error) {
-		// Telemetry never stops landing, a misconfigured one included.
-		deps.warn(`quest land: not reporting queue events: ${error instanceof Error ? error.message : String(error)}`);
-		return undefined;
-	}
+	const target = ingestTarget(env);
 	if (!target) return undefined;
 	const { url, token } = target;
 	const active = new Map<number, { candidate: string; state: QueueEvent["state"]; since: number }>();

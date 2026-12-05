@@ -5,14 +5,11 @@
 import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
-	closeSync,
-	constants as fs,
 	createReadStream,
 	existsSync,
 	linkSync,
 	lstatSync,
 	mkdirSync,
-	openSync,
 	readlinkSync,
 	readdirSync,
 	readFileSync,
@@ -20,7 +17,6 @@ import {
 	rmSync,
 	statSync,
 	writeFileSync,
-	writeSync,
 } from "node:fs";
 import { availableParallelism, constants, cpus, hostname, loadavg, totalmem, userInfo } from "node:os";
 import { dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
@@ -51,8 +47,9 @@ import { cgroupMetrics, cgroupUsage, measuredRun, questScope, scopeGroup, startT
  * (see `processStart`), so a reused process ID holds nothing. `queued` marks a caller still
  * waiting for its turn instead, as of `at`: it holds a place in the queue, the ledger's order of
  * queued entries, and no slot. `cores` is the most CPUs the command kept busy over any
- * SETTLE_MS of the last RECENT_MS, and `group` the cgroup of its systemd scope, from which other
- * gates read its memory, where its gate measures them (see `measure`).
+ * SETTLE_MS of the last RECENT_MS, `group` the cgroup of its systemd scope, from which other
+ * gates read the memory it holds now, and `memory` the most bytes it held at a sample, where its
+ * gate measures them (see `measure`).
  */
 export interface Admission {
 	id: string;
@@ -62,6 +59,7 @@ export interface Admission {
 	start?: string;
 	cores?: number;
 	group?: string;
+	memory?: number;
 }
 
 /** One version of the host's admission ledger and queue. Versions only grow; 0 is the empty ledger. */
@@ -99,18 +97,13 @@ export interface Host {
 	sleep(ms: number, signal: AbortSignal): Promise<void>;
 	/** CPU microseconds the processes in systemd scope `unit` have used, or undefined while it does not exist. */
 	usage(unit: string): number | undefined;
-	/** The cgroup of systemd scope `unit`, or undefined while it does not exist or the kernel keeps no peak memory. */
+	/** The cgroup of systemd scope `unit`, or undefined while it does not exist or the kernel accounts it no memory. */
 	memoryGroup(unit: string): string | undefined;
-	/** The memory cgroup `group` holds, or undefined once it is gone. */
-	footprint(group: string): Footprint | undefined;
-}
-
-/** Bytes of memory a cgroup holds. */
-export interface Footprint {
-	/** Held now, less the inactive file cache that available memory already counts as free. */
-	current: number;
-	/** The most it has held, file cache included. */
-	peak: number;
+	/**
+	 * Bytes cgroup `group` holds now, less the inactive file cache that available memory already counts as free, or
+	 * undefined once it is gone.
+	 */
+	held(group: string): number | undefined;
 }
 
 export interface Limits {
@@ -145,20 +138,11 @@ export const SETTLE_MS = 5000;
  */
 export const RECENT_MS = 60_000;
 
+/** The step a command's recorded memory peak rounds up to, so a growing build rewrites the ledger only per step. */
+export const MEMORY_STEP = 64 * 1024 * 1024;
+
 /** The shortest span busy CPUs are measured over; a caller with no sample this old waits this long for one. */
 export const CPU_SAMPLE_MS = 1000;
-
-/**
- * How a caller is admitted ahead of the rest.
- *
- * - `priority`: wait only for memory, never for load, whether or not another
- *   gated command runs. Its admissions still count against every other caller's
- *   headroom, so it goes first while the host is loaded. For work whose own
- *   runner bounds it, such as a check that lands PRs.
- */
-export interface Precedence {
-	priority?: boolean;
-}
 
 /** The memory one gated build or test stack is assumed to need. */
 export const COMMAND_MEMORY = 4 * 2 ** 30;
@@ -258,14 +242,7 @@ export function linuxMemory({
 	 * Bound `total` and the headroom by the limits of the cgroup at `path` under `root` and of each ancestor.
 	 * Returns whether it read the cgroup's own limits, which a missing cgroup has none of.
 	 */
-	const bound = (root: string, path: string, unified: boolean): boolean => {
-		const usage = unified ? "memory.current" : "memory.usage_in_bytes";
-		// Usage includes inactive file cache, which the kernel reclaims without
-		// swapping; subtract it, as container runtimes do for their working set.
-		const cache = unified ? "inactive_file" : "total_inactive_file";
-		const limits = unified
-			? ["memory.max", "memory.high"]
-			: ["memory.limit_in_bytes", "memory.soft_limit_in_bytes"];
+	const bound = (root: string, path: string): boolean => {
 		// Child cgroups inherit their parents' limits and shared memory usage. The
 		// walk ends at the mount point, which a container without a cgroup
 		// namespace bind-mounts from its own cgroup: its membership path may not
@@ -276,17 +253,19 @@ export function linuxMemory({
 		if (inside === ".." || inside.startsWith(`..${sep}`)) return false;
 		let own = false;
 		for (let group = start; ; group = dirname(group)) {
-			for (const file of limits) {
+			for (const file of ["memory.max", "memory.high"]) {
 				try {
 					const limit = Number(readFileSync(join(group, file), "utf8").trim());
 					if (!Number.isFinite(limit) || limit <= 0) {
-						own ||= group === start; // "max", or an unset v1 soft limit.
+						own ||= group === start; // "max"
 						continue;
 					}
-					const current = Number(readFileSync(join(group, usage), "utf8").trim());
+					const current = Number(readFileSync(join(group, "memory.current"), "utf8").trim());
 					if (!Number.isFinite(current) || current < 0)
 						throw new Error("gate cannot read Linux cgroup memory usage");
-					const used = Math.max(0, current - cgroupStat(group, cache));
+					// Usage includes inactive file cache, which the kernel reclaims without
+					// swapping; subtract it, as container runtimes do for their working set.
+					const used = Math.max(0, current - cgroupStat(group, "inactive_file"));
 					total = Math.min(total, limit);
 					available = Math.min(available, Math.max(0, limit - used));
 					own ||= group === start;
@@ -299,15 +278,10 @@ export function linuxMemory({
 		}
 		return own;
 	};
-	for (const line of readFileSync(join(proc, "self/cgroup"), "utf8").trim().split("\n")) {
-		const [, controllers, path] = line.match(/^\d+:([^:]*):(.*)$/) ?? [];
-		if (controllers === undefined || path === undefined) throw new Error("gate cannot read Linux memory cgroups");
-		const unified = controllers === "";
-		if (!unified && !controllers?.split(",").includes("memory")) continue;
-		bound(resolve(cgroups, unified ? "" : "memory"), path, unified);
-	}
+	const path = /^0::(.*)$/m.exec(readFileSync(join(proc, "self/cgroup"), "utf8"))?.[1];
+	if (path === undefined) throw new Error("gate needs the unified cgroup hierarchy (cgroup v2)");
+	bound(resolve(cgroups), path);
 	// The slice need not enclose the caller, as for a login session outside the user manager.
-	// Only the unified hierarchy has systemd's scopes.
 	if (uid !== undefined && existsSync(join(cgroups, "cgroup.controllers"))) {
 		const slice = `/user.slice/user-${uid}.slice/user@${uid}.service/${BACKGROUND_SLICE}`;
 		// The slice has no cgroup until a scope first runs in it, as after login, though systemd
@@ -315,7 +289,7 @@ export function linuxMemory({
 		// unread. Nothing runs in it then, so its cap is all its headroom. Once it exists its
 		// files answer, sparing every later poll the spawn. A walk from a slice that does not
 		// exist still reads its ancestors' limits.
-		if (!bound(resolve(cgroups), slice, true)) {
+		if (!bound(resolve(cgroups), slice)) {
 			const cap = sliceCap(show(uid));
 			total = Math.min(total, cap);
 			available = Math.min(available, cap);
@@ -412,25 +386,26 @@ function readSamples(file: string): CpuSample[] {
 }
 
 /**
- * Whether the kernel keeps a cgroup's peak memory (`memory.peak`, Linux 5.19), as read from this
+ * Whether the kernel accounts memory to cgroups (cgroup v2's `memory.current`), as read from this
  * process's own cgroup, so a gate decides once rather than at each scope's every sample.
  */
-export function memoryPeaks(proc = "/proc", cgroups = "/sys/fs/cgroup"): boolean {
+export function memoryCgroups(proc = "/proc", cgroups = "/sys/fs/cgroup"): boolean {
 	if (process.platform !== "linux") return false;
 	const path = /^0::(\/.*)$/m.exec(readFileSync(join(proc, "self/cgroup"), "utf8"))?.[1];
-	return path !== undefined && existsSync(join(cgroups, path, "memory.peak"));
+	return path !== undefined && existsSync(join(cgroups, path, "memory.current"));
 }
 
-/** What a scope's cgroup holds, or undefined once systemd removed it. */
-function cgroupFootprint(group: string): Footprint | undefined {
+/**
+ * What a scope's cgroup holds, less inactive file cache, or undefined once systemd removed it. Not `memory.peak`,
+ * which counts every file the command read or wrote as held: a build's file cache alone fills its slice.
+ */
+function cgroupHeld(group: string): number | undefined {
 	try {
-		const read = (file: string) => {
-			const bytes = Number(readFileSync(join(group, file), "utf8").trim());
-			if (!Number.isSafeInteger(bytes) || bytes < 0) throw new Error(`cannot read ${join(group, file)}`);
-			return bytes;
-		};
-		const current = Math.max(0, read("memory.current") - cgroupStat(group, "inactive_file"));
-		return { current, peak: read("memory.peak") };
+		const file = join(group, "memory.current");
+		const current = Number(readFileSync(file, "utf8").trim());
+		if (!Number.isSafeInteger(current) || current < 0) throw new Error(`cannot read ${file}`);
+		// Cache reclaimed after the total is read only overcounts what the command holds, which admits less.
+		return Math.max(0, current - cgroupStat(group, "inactive_file"));
 	} catch (error) {
 		if (["ENOENT", "ENODEV"].includes((error as NodeJS.ErrnoException).code ?? "")) return undefined;
 		throw error;
@@ -530,6 +505,7 @@ function parse(text: string): Admission[] {
 				(entry.queued === undefined || entry.queued === true) &&
 				(entry.start === undefined || typeof entry.start === "string") &&
 				(entry.cores === undefined || (Number.isSafeInteger(entry.cores) && entry.cores >= 0)) &&
+				(entry.memory === undefined || (Number.isSafeInteger(entry.memory) && entry.memory >= 0)) &&
 				// Only a gate scope's cgroup, which other gates read memory files from.
 				(entry.group === undefined ||
 					(typeof entry.group === "string" &&
@@ -605,7 +581,7 @@ export function fileHost(directory: string, now = Date.now, uid?: number): Host 
 		if (group !== undefined) groups.set(unit, group);
 		return group;
 	};
-	let peaks: boolean | undefined;
+	let accounted: boolean | undefined;
 	const latest = (): number => {
 		let names: string[];
 		try {
@@ -691,20 +667,20 @@ export function fileHost(directory: string, now = Date.now, uid?: number): Host 
 			return group === undefined ? undefined : (cgroupUsage(group) ?? undefined);
 		},
 		memoryGroup(unit) {
-			peaks ??= memoryPeaks();
-			return peaks ? scoped(unit) : undefined;
+			accounted ??= memoryCgroups();
+			return accounted ? scoped(unit) : undefined;
 		},
-		footprint: cgroupFootprint,
+		held: cgroupHeld,
 	};
 }
 
 /**
  * The memory a caller is admitted against while the `running` admissions hold the host and the
  * `recent` ones are not yet reflected in it. `memory` is the host's available memory less what each
- * running command's peak adds beyond what it holds now, which available memory already reflects.
- * `reserved` is what the recent admissions take from it on top: one command's memory each, or for
- * a measured one, what the larger of that and its peak adds beyond what it holds now, less what
- * `memory` already took.
+ * running command's peak, the most its gate saw it hold, adds beyond what it holds now, which
+ * available memory already reflects. `reserved` is what the recent admissions take from it on top:
+ * one command's memory each, or for a measured one, what the larger of that and its peak adds
+ * beyond what it holds now, less what `memory` already took.
  */
 function standing(limits: Limits, host: Host, running: Admission[], recent: Admission[]) {
 	let grows = 0;
@@ -712,14 +688,14 @@ function standing(limits: Limits, host: Host, running: Admission[], recent: Admi
 	for (const admission of new Set([...running, ...recent])) {
 		const isRecent = recent.includes(admission);
 		// Only a running command still holds its scope; one not measured yet keeps the constant.
-		const footprint =
-			admission.group !== undefined && running.includes(admission) ? host.footprint(admission.group) : undefined;
-		if (footprint === undefined) {
+		const current =
+			admission.group !== undefined && running.includes(admission) ? host.held(admission.group) : undefined;
+		if (current === undefined) {
 			if (isRecent) reserved += limits.memory;
 			continue;
 		}
-		const { current, peak } = footprint;
-		const growth = Math.max(0, peak - current);
+		const peak = Math.max(current, admission.memory ?? 0);
+		const growth = peak - current;
 		grows += growth;
 		if (isRecent) reserved += Math.max(0, Math.max(peak, limits.memory) - current) - growth;
 	}
@@ -828,7 +804,11 @@ export function room(limits: Limits, host: Host, reserved: number): Waiting | nu
  * lasts until its caller is admitted, cancelled, or its gate ends; one whose
  * gate's start time is unknown, as on Windows, could pass for a reused process
  * ID, so its caller refreshes it, and it frees a minute after the last refresh.
- * A priority caller goes ahead of the queue (see `Precedence`).
+ * A `priority` caller goes ahead of the queue and waits only for memory, never
+ * for load, whether or not another gated command runs. Its admissions still
+ * count against every other caller's headroom, so it goes first while the host
+ * is loaded. It is for work whose own runner bounds it, such as a check that
+ * lands PRs.
  *
  * Each caller decides against the newest ledger and publishes atomically, so
  * concurrent callers never exceed the rule and one always wins while it has
@@ -839,7 +819,7 @@ export async function admit(
 	host: Host,
 	signal: AbortSignal,
 	waiting?: (reason: Waiting) => void,
-	precedence: Precedence = {},
+	priority = false,
 ): Promise<{ id: string; waited: Waited }> {
 	const id = randomUUID();
 	const waited: Waited = { load: 0, memory: 0 };
@@ -876,10 +856,7 @@ export async function admit(
 		}
 		const position = kept.findIndex((admission) => admission.id === place);
 		const mine = kept[position];
-		if (
-			!precedence.priority &&
-			(mine === undefined || (mine.start === undefined && mine.at <= now - RECENT_MS / 2))
-		) {
+		if (!priority && (mine === undefined || (mine.start === undefined && mine.at <= now - RECENT_MS / 2))) {
 			// Take a place at the back, or refresh one that would otherwise expire where it stands.
 			const entry = { id: place, at: now, ...self, queued: true };
 			host.publish(
@@ -893,12 +870,12 @@ export async function admit(
 		const admitted = (at: number) =>
 			host.publish(ledger, [...kept.filter((admission) => admission.id !== place), { id, at, ...self }]);
 		// Priority ignores load, whether or not a gated command runs; memory still applies.
-		const measured = precedence.priority ? 0 : host.load();
+		const measured = priority ? 0 : host.load();
 		if (measured === undefined) {
 			await host.sleep(CPU_SAMPLE_MS, signal);
 			return false;
 		}
-		const used = precedence.priority ? 0 : busiest(host, running);
+		const used = priority ? 0 : busiest(host, running);
 		// The load counts as at least the CPUs the running commands kept busy, and without one as having room.
 		const load = running.size > 0 ? Math.max(measured, used) : Math.min(measured, limits.load);
 		const { memory, reserved } = standing(limits, host, [...running], recent);
@@ -956,23 +933,19 @@ export async function admit(
 }
 
 /**
- * Until `signal` aborts, sample the CPU use of the admitted command in systemd scope `unit` every
- * SETTLE_MS, and keep its admission's `cores` at the most CPUs it kept busy over one sample in the
- * last RECENT_MS, rounded, and record the scope's cgroup, from which other callers read its peak
- * memory, so they count it at its busiest rather than at a lull.
+ * Until `signal` aborts, sample the CPU use and memory of the admitted command in systemd scope
+ * `unit` every SETTLE_MS, keep its admission's `cores` at the most CPUs it kept busy over one
+ * sample in the last RECENT_MS, rounded, and `memory` at the most bytes it held at a sample,
+ * rounded up to MEMORY_STEP, and
+ * record the scope's cgroup, from which other callers read what it holds now, so they count it at
+ * its busiest rather than at a lull.
  */
-export async function measure(
-	host: Host,
-	admission: { id: string; unit: string },
-	signal: AbortSignal,
-	lost?: (id: string) => void,
-) {
+export async function measure(host: Host, admission: { id: string; unit: string }, signal: AbortSignal) {
 	const samples: { at: number; cores: number }[] = [];
 	// The command's scope starts with no CPU use, so a burst before the first sample still counts.
 	let previous = { at: host.now(), usage: 0 };
-	// The admission as last read, to record again should another gate drop it.
-	let known: Admission = { id: admission.id, at: host.now(), pid: process.pid, start: processStart(process.pid) };
 	let group: string | undefined;
+	let memory: number | undefined;
 	for (;;) {
 		try {
 			await host.sleep(SETTLE_MS, signal);
@@ -993,20 +966,16 @@ export async function measure(
 		const cores = Math.round(Math.max(0, ...samples.map((sample) => sample.cores)));
 		// Other gates read the scope's memory live from its cgroup, once it exists.
 		group ??= host.memoryGroup(admission.unit);
-		const measured = group === undefined ? { cores } : { cores, group };
-		// Checked every sample, so an admission another gate dropped counts again within one.
+		const held = group === undefined ? undefined : host.held(group);
+		if (held !== undefined) memory = Math.max(memory ?? 0, Math.ceil(held / MEMORY_STEP) * MEMORY_STEP);
+		const measured = { cores, ...(group !== undefined && { group }), ...(memory !== undefined && { memory }) };
 		for (let ledger = host.ledger(); ; ledger = host.ledger()) {
 			const mine = ledger.admissions.find(({ id }) => id === admission.id);
-			if (mine !== undefined) known = mine;
-			if (mine !== undefined && (mine.cores ?? 0) === cores && mine.group === group) break;
-			const updated =
-				mine === undefined
-					? [...ledger.admissions, { ...known, ...measured }]
-					: ledger.admissions.map((other) => (other === mine ? { ...mine, ...measured } : other));
-			if (host.publish(ledger, updated)) {
-				if (mine === undefined) lost?.(admission.id);
-				break;
-			}
+			// Gates sharing a ledger share a PID namespace, so none drops a live gate's admission.
+			if (mine === undefined) throw new Error(`admission ${admission.id} left the ledger while its command ran`);
+			if ((mine.cores ?? 0) === cores && mine.group === group && mine.memory === memory) break;
+			const updated = ledger.admissions.map((other) => (other === mine ? { ...mine, ...measured } : other));
+			if (host.publish(ledger, updated)) break;
 		}
 	}
 }
@@ -1017,7 +986,7 @@ const ADMITTED = "QUEST_GATE_ADMITTED";
 /**
  * Set to 1 by whatever runs a check that lands PRs, such as a merge queue build
  * or the land daemon's sandbox, so every gate inside the check is admitted with
- * priority (see `Precedence`).
+ * priority (see `admit`).
  */
 export const PRIORITY = "QUEST_GATE_PRIORITY";
 
@@ -1273,29 +1242,6 @@ const notices: Record<Waiting, string> = {
 	queue: "quest gate: waiting for commands queued earlier to start",
 };
 
-/**
- * Names a file to which every outermost gate appends one JSON line describing its run, however it
- * ends (see `gate`). A nested gate runs inside a command its outermost gate already covers.
- */
-const RECORD = "QUEST_GATE_RECORD";
-
-/** Open the file `RECORD` names for appending, before anything runs; undefined while it is unset or empty. */
-function recordFile(env: NodeJS.ProcessEnv): { path: string; fd: number } | undefined {
-	const path = env[RECORD];
-	if (!path) return undefined;
-	// Windows has no O_NOFOLLOW, and no reader there yet.
-	if (process.platform === "win32") throw new Error(`gate cannot record its run on Windows (${RECORD})`);
-	// The command's shells change directory, so a relative path would scatter one reader's lines.
-	if (!isAbsolute(path)) throw new Error(`${RECORD} must be an absolute path: ${path}`);
-	try {
-		// Private to the user, and never through a symlink someone else planted at a shared path.
-		const flags = fs.O_WRONLY | fs.O_APPEND | fs.O_CREAT | fs.O_NOFOLLOW;
-		return { path, fd: openSync(path, flags, 0o600) };
-	} catch (error) {
-		throw new Error(`gate cannot record its run in ${path}: ${message(error)}`);
-	}
-}
-
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 /** How `gate` admits its command. */
@@ -1306,12 +1252,10 @@ export interface GateOptions {
 	metricsOut?: string;
 }
 
-/** What one gate observed of its run, for its record. */
+/** What one gate observed of its run, for its logs. */
 interface Observed {
 	/** Wall-clock milliseconds when the command was admitted. */
 	admitted?: number;
-	/** The systemd scope the command ran in, whose journal lines hold its CPU time and peak memory. */
-	unit?: string;
 	/** The CPU milliseconds the command used, where its owner measured them. */
 	cpu?: number | null;
 	waitReason?: Waiting;
@@ -1323,9 +1267,7 @@ interface Observed {
 /**
  * Run from the CLI. A failure to measure the command is fatal even when the command succeeded,
  * since every other gate on the host relies on that accounting; a cancelled command still
- * reports its cancellation. With `RECORD` set, an outermost gate appends its run's line in one
- * write, so concurrent gates leave only whole lines; a line it cannot write fails the gate, except
- * that a cancelled run keeps its cancelled status.
+ * reports its cancellation.
  */
 export async function gate(command: string[], options: GateOptions = {}): Promise<number> {
 	const outermost = process.env[ADMITTED] !== "1";
@@ -1336,7 +1278,7 @@ export async function gate(command: string[], options: GateOptions = {}): Promis
 	if (metricsOut !== undefined && !isAbsolute(metricsOut)) throw new Error("--metrics-out must be an absolute path");
 	const waits = outermost && envSessions().length > 0;
 	// Read now: the command may remove its own directory.
-	const directory = waits || (outermost && process.env[RECORD]) ? process.cwd() : "";
+	const directory = waits ? process.cwd() : "";
 	let source: ReturnType<typeof gateSource> | undefined;
 	if (outermost && consent) {
 		try {
@@ -1345,7 +1287,6 @@ export async function gate(command: string[], options: GateOptions = {}): Promis
 			warnHostMetrics(error);
 		}
 	}
-	const record = outermost ? recordFile(process.env) : undefined;
 	const cancel = interrupts();
 	const observed: Observed = {};
 	const collect = source !== undefined || metricsOut !== undefined;
@@ -1423,39 +1364,6 @@ export async function gate(command: string[], options: GateOptions = {}): Promis
 			// Host metrics never change the measured command's outcome; a task runner reads a missing file as unmeasured.
 			await write().catch(warnHostMetrics);
 		}
-		if (!record) {
-			if (failure !== undefined) throw failure;
-			return status;
-		}
-		const line = Buffer.from(
-			`${JSON.stringify({
-				command,
-				directory,
-				started: start,
-				admitted,
-				ended,
-				cpu: observed.cpu ?? null,
-				unit: observed.unit ?? null,
-				exit: status,
-				cancelled: cancel.signal.aborted,
-				error: failure === undefined ? null : message(failure),
-			})}\n`,
-		);
-		try {
-			const written = writeSync(record.fd, line);
-			if (written !== line.length) throw new Error(`wrote ${written} of ${line.length} bytes`);
-		} catch (error) {
-			const unrecorded = `gate cannot record its run in ${record.path}: ${message(error)}`;
-			// A cancelled run exits as it would have, recorded or not.
-			if (cancel.signal.aborted) {
-				process.stderr.write(`quest ${unrecorded}\n`);
-				if (failure !== undefined) throw failure;
-				return status;
-			}
-			throw new Error(failure === undefined ? unrecorded : `${message(failure)}; ${unrecorded}`);
-		} finally {
-			closeSync(record.fd);
-		}
 		if (failure !== undefined) throw failure;
 		return status;
 	} finally {
@@ -1463,7 +1371,7 @@ export async function gate(command: string[], options: GateOptions = {}): Promis
 	}
 }
 
-/** Admit the command unless nested, then run it, noting what the record needs in `observed`. */
+/** Admit the command unless nested, then run it, noting what the logs need in `observed`. */
 async function gated(
 	command: string[],
 	options: GateOptions,
@@ -1484,13 +1392,10 @@ async function gated(
 				shown.add(reason);
 				process.stderr.write(`${notices[reason]}\n`);
 			};
-			const precedence = {
-				priority: process.env[PRIORITY] === "1",
-			};
 			const user = sliceUser(unit);
 			const host = options.host ?? fileHost(claimDirectory(), Date.now, user);
 			const limits = hostLimits(undefined, usableMemory(user));
-			const { id, waited } = await admit(limits, host, cancel.signal, notice, precedence);
+			const { id, waited } = await admit(limits, host, cancel.signal, notice, process.env[PRIORITY] === "1");
 			admitted = { host, id };
 			observed.admitted = Date.now();
 			observed.waited = waited;
@@ -1503,9 +1408,7 @@ async function gated(
 	// Held as a value until the command ends, so a failure never goes unhandled meanwhile.
 	const measuring =
 		admitted !== undefined && unit !== undefined
-			? measure(admitted.host, { id: admitted.id, unit }, stop.signal, (id) =>
-					process.stderr.write(`quest gate: recorded admission ${id} again after another gate dropped it\n`),
-				).then(
+			? measure(admitted.host, { id: admitted.id, unit }, stop.signal).then(
 					() => undefined,
 					(error: unknown) => ({ error }),
 				)
@@ -1513,7 +1416,6 @@ async function gated(
 	const env: NodeJS.ProcessEnv = { ...process.env, [ADMITTED]: "1" };
 	// mbx otherwise takes its configured priority, which agents' hosts may lower.
 	if (process.env[PRIORITY] === "1") env.MBX_SCHEDULER_PRIORITY ??= "normal";
-	observed.unit = unit;
 	let result: number;
 	try {
 		result = await run(

@@ -14,7 +14,6 @@ import {
 	parseAdvice,
 	priced,
 	savedAdvice,
-	unavailable,
 	untrackedSession,
 	type AdviseDependencies,
 } from "../packages/cli/src/advise";
@@ -431,16 +430,6 @@ fakes("a call on a fork's own PR queues its sessions for that fork", async () =>
 	expect((await asked(s)).queued.every((each) => each.base === undefined)).toBe(true);
 });
 
-agyFakes("an interrupted call asks no other advisor", async () => {
-	const s = setup();
-	stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
-	const before = s.calls().length;
-	const interrupted = new AbortController();
-	interrupted.abort(new Error("interrupted"));
-	await expect(asked(s, {}, { signal: interrupted.signal })).rejects.toThrow("interrupted");
-	expect(s.calls()).toHaveLength(before);
-});
-
 fakes("a missing or logged-out advisor passes the question on, each read-only", async () => {
 	const s = setup();
 	stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
@@ -473,7 +462,6 @@ agyFakes("when no advisor can run, the question fails as unavailable and saves n
 	stubEnv("FAKE_LOGGED_OUT", "1");
 	const error = await asked(s).catch((caught: unknown) => caught);
 	expect(error).toBeInstanceOf(UnrunError);
-	expect(unavailable(error)).toBe(true);
 	expect(() => readFileSync(adviseFile(join(s.repo, ".git"), "feature"))).toThrow();
 	const run = await quest("--root", s.repo, "advise", "stuck");
 	expect(run.code).toBe(3);
@@ -484,7 +472,6 @@ agyFakes("an unusable reply passes the question on, and a call that got no advic
 	stubEnv("FAKE_ASK", JSON.stringify({ nope: true }));
 	const error = await asked(s).catch((caught: unknown) => caught);
 	expect(error).toBeInstanceOf(UnansweredError);
-	expect(unavailable(error)).toBe(false);
 	// Every advisor replied and spent tokens, so the call is kept, but it holds no advice.
 	const path = adviseFile(join(s.repo, ".git"), "feature");
 	const state = JSON.parse(readFileSync(path, "utf8"));

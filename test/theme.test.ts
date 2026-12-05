@@ -93,16 +93,6 @@ describe("unblocked <path>", () => {
 		);
 	});
 
-	test("a legacy Claim section has no terminal status", () => {
-		const tree = Tree.baseline().append(
-			"quest/m0/epic/one.md",
-			"\n## Claim\n\n- Jane Doe (github:jdoe) on jdoe/quest since 2026-10-02\n",
-		);
-		expect(tree.runOn(NO_COLOUR, "unblocked", "quest/m0/epic/one.md").stdout).toBe(
-			"! [S] One  quest/m0/epic/one.md\n  Ready\n",
-		);
-	});
-
 	test("an entry that is not a quest prints as written", () => {
 		const tree = Tree.baseline().append("quest/m0/epic/one.md", "\n## Required\n\n- the design review\n");
 		expect(tree.runOn(NO_COLOUR, "unblocked", "quest/m0/epic/one.md").stdout).toBe(

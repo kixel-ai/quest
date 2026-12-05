@@ -53,6 +53,19 @@ export function filters(params: URLSearchParams) {
 	if (number && (!/^[1-9][0-9]{0,9}$/.test(number) || Number(number) > 0xffffffff))
 		throw new Error("Invalid pull request number");
 	if (lookups !== "authenticated" && lookups !== "all") throw new Error("Invalid remote cache lookup filter");
+	// Sources carrying a repository ID filter by it: `<name> (id N)` selects ID N whatever its rows' names, `<name> (id 0)`
+	// the unresolved rows written under that name, and a plain name the one ID shown under it. Name-only sources compare
+	// the label as written, since they cannot tell which repository wrote a name.
+	const repo = params.get("repo");
+	const marked = repo?.match(/^(.*) \(id (0|[1-9][0-9]{0,19})\)$/);
+	if (marked && BigInt(marked[2]!) > 0xffffffffffffffffn) throw new Error("Invalid repository ID");
+	const repositoryId = !repo
+		? ""
+		: !marked
+			? ` AND repository_id != 0 AND repository = ${literal(repo)}`
+			: marked[2] === "0"
+				? ` AND repository_id = 0 AND repository = ${literal(marked[1]!)}`
+				: ` AND repository_id = ${marked[2]}`;
 	// Hex literals keep arbitrary repository and quest names literal in both ClickHouse and the shell command.
 	const equals = (key: string, column: string) => {
 		const value = params.get(key);
@@ -72,11 +85,18 @@ export function filters(params: URLSearchParams) {
 				TO ifNull(toDate(${observed}, 'UTC') + 1, toDate(0))`;
 		},
 		repo: equals("repo", "repository"),
+		repositoryId,
 		host: equals("host", "host"),
 		milestone: equals("milestone", "milestone"),
 		state: equals("state", "state"),
 		pr: (column = "number") => (number ? ` AND ${column} = ${number}` : ""),
 	};
+}
+
+/** The label of an ID-keyed row: its repository's, or an unresolved row's name marked `(id 0)`, which the filter reads.
+ * Apply it outside the filtered read, so the label never shadows the `repository` column a filter compares. */
+function shown(label = "repository") {
+	return `if(repository_id = 0, concat(${label}, ' (id 0)'), ${label})`;
 }
 
 /** Encode a string as a ClickHouse expression safe to paste into the query helper. */
@@ -300,17 +320,21 @@ export const panels: Record<(typeof pages)[keyof typeof pages]["panels"][number]
 		description: "Daily landings and drops. Queue wait uses the recorded duration on transitions into testing.",
 		chart: { x: "day", y: ["landed", "dropped"] },
 		sources: ["ui_queue"],
-		sql: ({ window, repo, fill }) => `SELECT day, sumIf(events, state = 'landed') AS landed,
+		sql: ({ window, repositoryId, fill }) => `SELECT day, sumIf(events, state = 'landed') AS landed,
 			sumIf(events, state = 'dropped') AS dropped,
 			sumIf(duration_sum, state = 'testing') / nullIf(sumIf(durations, state = 'testing'), 0) AS mean_queue_ms
-			FROM ui_queue WHERE ${window}${repo} GROUP BY day ${fill("ui_queue")}`,
+			FROM ui_queue WHERE ${window}${repositoryId} GROUP BY day ${fill("ui_queue")}`,
 	},
 	drops: {
 		title: "Queue drops",
 		sources: ["ui_queue"],
-		sql: ({ window, repo }) => `SELECT repository, base, reason, sum(events) AS drops FROM ui_queue
-			WHERE ${window} AND state = 'dropped'${repo} GROUP BY repository, base, reason
-			ORDER BY drops DESC, repository, base, reason`,
+		// Rows group by repository ID, and unresolved (ID 0) rows by their name too; an ID posted under several names
+		// shows its latest.
+		sql: ({ window, repositoryId }) => `SELECT ${shown("shown")} AS repository, base, reason, drops FROM (
+				SELECT repository_id, if(repository_id = 0, repository, '') AS unresolved, argMax(repository, (day, repository)) AS shown,
+					base, reason, sum(events) AS drops FROM ui_queue WHERE ${window} AND state = 'dropped'${repositoryId}
+				GROUP BY repository_id, unresolved, base, reason
+			) ORDER BY drops DESC, repository, repository_id, unresolved, base, reason`,
 	},
 	benchmarks: {
 		title: "Benchmark changes",
@@ -400,8 +424,9 @@ export const panels: Record<(typeof pages)[keyof typeof pages]["panels"][number]
 		title: "Shell exit statuses by command",
 		description: "Exit totals cover calls with a status reported by the harness and host metrics enabled.",
 		sources: ["ui_shell_exits"],
-		sql: ({ window, host, repo }) => `SELECT host, repository, command, calls, measured_exits, nonzero_exits
-			FROM ui_shell_exits WHERE ${window}${host}${repo} ORDER BY nonzero_exits DESC, calls DESC, host, command`,
+		sql: ({ window, host, repositoryId }) => `SELECT host, ${shown()} AS repository, command, calls, measured_exits,
+			nonzero_exits FROM (SELECT * FROM ui_shell_exits WHERE ${window}${host}${repositoryId})
+			ORDER BY nonzero_exits DESC, calls DESC, host, command, repository`,
 	},
 	hostCacheEstimates: {
 		title: "Estimated task CPU and wall savings",
@@ -430,9 +455,9 @@ export const panels: Record<(typeof pages)[keyof typeof pages]["panels"][number]
 		sql: ({
 			window,
 			host,
-			repo,
-		}) => `SELECT host, repository, harness, model, cache_read_tokens, unpriced_cache_read_tokens,
-			estimated_savings_usd, estimated_savings_usd_complete FROM ui_prompt_cache WHERE ${window}${host}${repo}
+			repositoryId,
+		}) => `SELECT host, ${shown()} AS repository, harness, model, cache_read_tokens, unpriced_cache_read_tokens,
+			estimated_savings_usd, estimated_savings_usd_complete FROM (SELECT * FROM ui_prompt_cache WHERE ${window}${host}${repositoryId})
 			ORDER BY cache_read_tokens DESC, host, repository, harness, model`,
 	},
 	caches: {

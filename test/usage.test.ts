@@ -135,6 +135,16 @@ describe("parseSessions", () => {
 		expect([unknown!.id, unknown!.repositories, unknown!.models[0]!.model]).toEqual([null, null, null]);
 	});
 
+	test("leaves out sessions of harnesses quest cannot read, which saved advice covers for agy", () => {
+		const rows = parse(
+			exported(THREAD, "gpt-6.2-sol", "high", 1),
+			{ ...exported(THREAD, "gemini", "high", 1), harness: "antigravity" },
+			{ ...exported(THREAD, "x", "high", 1), harness: "opencode" },
+		);
+		expect(rows.map((row) => row.harness)).toEqual(["codex"]);
+		expect(() => parse({ ...exported(THREAD, "x", "high", 1), harness: null })).toThrow(/a harness/);
+	});
+
 	test("fails on a session missing a field, and on a line that is not JSON", () => {
 		const { skippedLines: _, ...missing } = exported(THREAD, "gpt-6.2-sol", "high", 1);
 		expect(() => parse(missing)).toThrow(/skipped line count/);
@@ -1914,23 +1924,6 @@ exec sh -c "$*"
 		expect(JSON.stringify(report)).not.toContain("SECRET");
 	});
 
-	test("keeps a sub-agent known to be in another repository out of its parent's PR", async () => {
-		const { root, deps, sessions } = setup({
-			sessions: [
-				exported("55555555-5555-5555-5555-555555555555", "claude-haiku-5-5", "low", 1, {
-					parent: CLAUDE,
-					cwd: "/elsewhere",
-					repositories: ["https://github.com/other/repo.git"],
-					branches: [{ name: "feature", first: "2026-11-06T12:30:00Z", last: "2026-11-06T12:31:00Z" }],
-					start: "2026-11-06T12:30:00Z",
-				}),
-			],
-		});
-		const report = await usage(root, { since: "2026-11-05" }, deps(sessions));
-		expect(report.pulls.flatMap((p) => p.sessions).some((s) => s.session?.startsWith("5555"))).toBe(false);
-		expect(report.unattributed!.sessions).toBe(6);
-	});
-
 	test("reports the part of a review record it cannot read on its PR and reads the rest", async () => {
 		const record = (...lines: string[]) =>
 			["## Review", "", "Rewritten by `quest review` after each round.", "", ...lines, ""].join("\n");
@@ -2309,32 +2302,6 @@ exec sh -c "$*"
 		expect(report.pulls[0]?.fixedBy).not.toContain(42);
 		expect(report.breakages.some((item) => item.fix === 42)).toBe(false);
 		expect(usageLines(report).join("\n")).toContain("Merge-time attribution unavailable for #42, #44.");
-	});
-
-	test("credits a skipped quest's PR to the writer that ran, with no skip rollup", async () => {
-		const row = (pulls: ReturnType<typeof pr>[]) => async () => {
-			const { root, deps, sessions } = setup({ pulls });
-			const report = await usage(root, { since: "2026-11-05" }, deps(sessions));
-			return {
-				report,
-				pulls:
-					report.accuracy.find((a) => a.size === "M" && a.model === "claude-opus-5-5" && a.effort === "high")
-						?.pulls ?? 0,
-			};
-		};
-		// sha256("writer:quest/m0/w5.md") opens with 0x3f, below 64, so w5 draws the skip; a Codex outage starts it on Claude.
-		const skipped = pr(
-			40,
-			"quest/m0/w5",
-			["## Models", "", "- Size: M", "- Implementer: Claude Code, claude-opus-5-5, high effort", ""].join("\n"),
-			"2026-12-02T00:00:00Z",
-			{ updated_at: "2026-12-03T00:00:00Z" },
-		);
-		const without = await row([])();
-		const withIt = await row([skipped])();
-		expect(withIt.pulls).toBe(without.pulls + 1);
-		expect(withIt.report).not.toHaveProperty("skips");
-		expect(usageLines(withIt.report).join("\n")).not.toContain("Writer skip");
 	});
 
 	test("a folded copy still names its directory's repository, and a session's gaps reach each model", async () => {

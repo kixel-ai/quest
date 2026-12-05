@@ -2,7 +2,7 @@
 // a time. It holds the `quest:active` label, and the ID of the timeline event
 // that added the label is its hold token, since sessions often share an account.
 // `quest merge` takes no label: the pinned auto-merge or merge-queue entry it creates is the queue signal.
-import { REVIEW_CONTEXT, unreviewedHigh } from "@kixel-ai/quest-core/github/review-trust";
+import { REVIEW_CONTEXT, unrecordedOutcome, unreviewedHigh } from "@kixel-ai/quest-core/github/review-trust";
 import {
 	ACTIVE_LABEL,
 	formatFinding,
@@ -30,6 +30,7 @@ import {
 	repositoryPath,
 } from "@kixel-ai/quest-core/github/client";
 import { ALLOWS, METHOD_NAMES, contexts, enqueue } from "./land";
+import { rerunUnrecorded } from "./status";
 import { LAND_CHECK } from "@kixel-ai/quest-core/github/land";
 import { QUEUE_CHECK } from "./land-queue";
 import type { LandingCheck } from "./landed";
@@ -309,13 +310,20 @@ export async function land(pr: PullRequest, request: LandRequest, deps: GitHubDe
 async function passing(github: GitHub, pr: PullRequest, url: string, sha: string): Promise<void> {
 	const failed = (await currentChecks(github, pr, sha, await contexts(github, pr, sha))).checks
 		.filter((context) => context.name !== QUEUE_CHECK)
-		.map(classifyCheck)
+		.map((context) => ({ ...classifyCheck(context), context }))
 		.filter(({ outcome }) => outcome === "failing");
 	const failing = failed.map(({ check }) => (check.url === null ? check.name : `${check.name} (${check.url})`));
 	// A commit status cannot be rerun: a failing review needs another round or the maintainer's acceptance.
-	const reviewed = failed.some(({ check }) => check.name === REVIEW_CONTEXT)
-		? "; a failing quest review needs another quest review round or quest review --accept"
-		: "";
+	const review = failed.find(
+		({ context }) => context.__typename === "StatusContext" && context.context === REVIEW_CONTEXT,
+	);
+	const unrecorded = unrecordedOutcome(review?.context.description);
+	const reviewed =
+		unrecorded !== null
+			? `; the quest review status says ${unrecorded}, unrecorded; ${rerunUnrecorded(unrecorded)}`
+			: failed.some(({ check }) => check.name === REVIEW_CONTEXT)
+				? "; a failing quest review needs another quest review round or quest review --accept"
+				: "";
 	if (failing.length > 0)
 		throw new Refusal(
 			`${url} head ${sha} failed ${failing.length === 1 ? "a check" : "checks"}: ${failing.sort().join(", ")}; fix the PR or rerun the check, then land it again${reviewed}`,

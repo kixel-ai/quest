@@ -29,8 +29,13 @@ export type Outcome = "passed" | "passed with no local reviewer" | "findings acc
 /**
  * The status description `quest review` sets: the head's risk, the base's risk file it was set against, and its outcome.
  */
-export function attestation(risk: Pick<RecordedRisk, "tier" | "riskFile">, outcome: Outcome): string {
-	return `Risk ${risk.tier}, risk file ${risk.riskFile}: ${outcome}`;
+export function attestation(
+	risk: Pick<RecordedRisk, "tier" | "riskFile">,
+	outcome: Outcome,
+	unrecorded = false,
+): string {
+	const suffix = unrecorded && outcome !== "findings open" ? ", unrecorded" : "";
+	return `Risk ${risk.tier}, risk file ${risk.riskFile}: ${outcome}${suffix}`;
 }
 
 /**
@@ -44,6 +49,12 @@ export function reviewTarget(repository: Repository, from: string, sha: string):
 const ATTESTED =
 	// A `quest` before the `## Low` list names the class its classifier found, which counts for nothing now.
 	/^Risk (low|medium|high)(?:, class [a-z0-9-]+)?(?:, risk file ([0-9a-f]{12}|none))?: (?:(passed(?: with no local reviewer)?|findings accepted)(, unrecorded)?|findings open)$/;
+
+/** The outcome of an unrecorded review status, when its description names one. */
+export function unrecordedOutcome(description: unknown): Exclude<Outcome, "findings open"> | null {
+	const match = typeof description === "string" ? ATTESTED.exec(description) : null;
+	return match?.[4] === undefined ? null : (match[3] as Exclude<Outcome, "findings open">);
+}
 
 /** Repository permissions that can push. */
 const WRITE = ["admin", "maintain", "write"];
