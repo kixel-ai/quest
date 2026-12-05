@@ -231,7 +231,7 @@ test("the next step hands the user the findings a reviewer's third round still r
 		/^next decide: .*until the user picks to fix them as the reviewer recommends/,
 	);
 	// Advice is the user's to ask for: the stop runs none itself.
-	expect(nextStep([round(3, 1)])).toMatch(/or ask \/quest-advice, as \/quest-review describes$/);
+	expect(nextStep([round(3, 1)])).toMatch(/or ask \/quest-advice, as \/quest-review describes; .*QUEST_USER_ASKED=1/);
 	expect(nextStep([round(3, 1)])).not.toMatch(/run `quest advise`/);
 	expect(nextStep([round(4, 2)])).toMatch(/^next decide: /);
 	expect(nextStep([round(2, 1)])).toMatch(/^next respond: /);
@@ -243,6 +243,10 @@ test("the next step hands the user the findings a reviewer's third round still r
 	expect(nextStep([round(3, 0), round(1, 1)])).toMatch(/^next respond: /);
 	expect(nextStep([round(1, 1), round(3, 1)])).toMatch(/^next decide: /);
 	expect(nextStep([round(3, 0), round(1, 0)])).toBe("next done: no findings remain on this head");
+	// An attested checkpoint moves the next one two rounds on.
+	expect(nextStep([round(4, 1)], 5)).toMatch(/^next respond: /);
+	expect(nextStep([round(5, 1)], 5)).toMatch(/^next decide: /);
+	expect(nextStep([{ ...round(5, 1), unchanged: true }], 5)).toMatch(/^next respond: /);
 });
 
 fakes("a reviewer a --harness run left with findings is named for its own run", async () => {

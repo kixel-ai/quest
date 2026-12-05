@@ -2392,11 +2392,18 @@ build the change another way reports that approach as its recommendation, which
 informs the author's choice but holds nothing. The score informs; the findings
 and their refutations still decide when the loop ends. Later rounds take
 `--responses`, the author's free-text fixes and refutations, which a round that
-reported findings requires. From a reviewer's third round on, a round that
-still reports findings prints `next decide`: the author stops, and the user
-picks fixing them as recommended, accepting them, dropping the PR, or asking
-the [advisor](#ask-for-advice-when-stuck) with `/quest-advice`, which no
-author runs on its own. Every
+reported findings requires. A reviewer's round that still reports findings at
+the branch's checkpoint, Round 3 at first, prints `next decide`: the author
+stops, and the user picks fixing them as recommended, accepting them, dropping
+the PR, or asking the [advisor](#ask-for-advice-when-stuck) with
+`/quest-advice`, which no author runs on its own. The checkpoint locks the
+branch in its saved review state: every later `quest review` on it, `--new`
+and `--accept` included, is a usage error that runs nothing unless prefixed with
+`QUEST_USER_ASKED=1` for the user's pick. That attestation unlocks two more
+rounds, so after a Round 3 lock, Rounds 4 and 5 run and findings left at Round 5
+lock it again; an attested `--new` starts the checkpoint over at Round 3, and
+the prefix on an unlocked branch moves nothing. A PR's own build is never
+locked. Every
 prompt lists the findings the branch settled without a fix, those refuted and
 those the maintainer accepted, with their reasons, so no reviewer reports them
 again; `--new` keeps that list. A later round starts a fresh CLI session and checks only
@@ -2666,7 +2673,9 @@ counts overrides as a reading of the tier's accuracy.
 
 `--accept <reason>` records the maintainer's acceptance of the findings the
 head's last rounds left open, as when they side with the author against a
-reviewer that keeps a finding, or at a `next decide`. It
+reviewer that keeps a finding, or at a `next decide`. It needs the
+`QUEST_USER_ASKED=1` prefix, attesting that the user picked acceptance, and is
+a usage error without it. It
 runs no reviewer and no classifier: it repeats each reviewer's last round of
 the same head, base, and merge base, sets the `quest review` status to
 `failure`, described `findings accepted, unrecorded`, posts the rounds again as
