@@ -87,8 +87,8 @@ function actionsRun(env: NodeJS.ProcessEnv, options: CiPostOptions, now: number)
 }
 
 /**
- * The tests and the benchmark points measured at `head` in a `quest run --report` directory: each `<task>/` and, for a
- * Cargo task, `<task>/<crate>/` holding a `junit.xml`, a `metrics.json`, or both, a measure sampled twice keeping the
+ * The tests and the benchmark points measured at `head` in a `quest run --report` directory: each `<task>/` and
+ * `<task>/<unit>/` holding a `junit.xml`, a `metrics.json`, or both, a measure sampled twice keeping the
  * later point in file and path order. Fails on a report it cannot read or one at the root.
  */
 export function readReports(dir: string, head: string): { tests: CiTest[]; benchmarks: CiBenchmark[] } {

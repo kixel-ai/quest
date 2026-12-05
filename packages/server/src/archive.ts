@@ -1,6 +1,6 @@
 // The `kixel-metrics` artifacts the legacy Worker kept in R2, read as `/ingest/ci` takes a run's results: each zip's
 // `metrics.json` (Bencher Metric Format samples) and `junit.xml` reports, at the root or under `<task>/` or
-// `<task>/<crate>/`, as `quest run --report` writes them. Only the backfill reads these; a CI job posts its results
+// `<task>/<unit>/`, as `quest run --report` writes them. Only the backfill reads these; a CI job posts its results
 // itself.
 
 import { createHash } from "node:crypto";
@@ -101,8 +101,8 @@ export function unzip(zip: Uint8Array): Archive {
 export type Report = ReportDir;
 
 /**
- * The reports among an archive's paths, by directory: `<task>/` and `<task>/<crate>/` name theirs, and one at the root
- * takes `root` as its task. Refuses a report deeper than two directories.
+ * The reports among an archive's paths, by directory: `<task>/` and `<task>/<unit>/` name theirs, and one at the root
+ * takes `root` as its task. Decodes scoped units from one directory segment and refuses malformed report paths.
  */
 export function reports(names: string[], root: string): Report[] {
 	try {

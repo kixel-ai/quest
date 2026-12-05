@@ -25,7 +25,7 @@ Public GitHub Actions jobs use `POST https://kixel.quest/mbx/credentials` with t
 
 ## Task results
 
-Use the wire types in `@kixel-ai/quest-core/core`. Each pass lives at `<owner>/<repo>/<os>/<arch>/<task>/<crate or ->/<digest>.json` in `tasks-public` or `tasks-private`. The repository name is lowercase. Numeric repository IDs are absent from this format.
+Use the wire types in `@kixel-ai/quest-core/core`. Each pass lives at `<owner>/<repo>/<os>/<arch>/<task>/<unit>/<digest>.json` in `tasks-public` or `tasks-private`. The repository name is lowercase. The wire field `crate` supplies the unit name. A bare crate keeps its name, a scoped npm package uses a single segment such as `%40moq%2Flite`, and `null` uses `-`. Deploy the Worker before clients start sending scoped package names.
 
 - `POST /tasks/lookup` takes a repository, OS, architecture, a list of units, and optional `visibility`. It returns an ordered list of misses or hits with the run time and a 15-minute, version-pinned B2 download URL.
 - Anonymous callers and static tokens look in `tasks-public` by default. A static token may request `visibility: "private"` for its own organizations. The runner must specify visibility. OIDC uses its signed repository and visibility, and requires a protected push or schedule on `main`, `nightly`, or `stable` to read private passes.

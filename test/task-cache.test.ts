@@ -13,10 +13,54 @@ import {
 	treeFiles,
 	workspaceManifest,
 } from "../packages/cli/src/task-cache";
-import type { ManifestTask } from "../packages/core/src/core";
+import { type ManifestTask, parseTaskLookup, parseTaskUpload } from "../packages/core/src/core";
 import { initRepository, tempDir } from "./fixture";
 
 const posix = process.platform !== "win32";
+
+test("the task cache wire carries Cargo and npm unit names in crate on lookup and upload", () => {
+	const scope = { repository: "moq-dev/moq", os: "linux", arch: "x86_64" };
+	const digest = "a".repeat(64);
+	const lookup = (crate: string | null) => ({ ...scope, units: [{ task: "check", crate, digest }] });
+	const upload = (crate: string | null) => ({
+		...scope,
+		visibility: "public",
+		digest,
+		result: { task: "check", crate, seconds: 0, reports: [] },
+	});
+	for (const name of [
+		null,
+		"_Cargo_Crate-1",
+		"one.js",
+		"@moq/lite",
+		"@kixel-ai/quest-core",
+		`@a/${"b".repeat(197)}`,
+	]) {
+		expect(parseTaskLookup(lookup(name))).toEqual(lookup(name));
+		expect(parseTaskUpload(upload(name))).toEqual(upload(name));
+	}
+	for (const name of [
+		"-",
+		"../x",
+		"/x",
+		"@a/b/c",
+		"@/x",
+		"@a/",
+		"@a//x",
+		"@../x",
+		"@a/b..c",
+		"@a/x/",
+		"@a\\x",
+		"@a/x%2Fy",
+		"@a/x y",
+		"@a/x\n",
+		"@a/\u0000x",
+		`@a/${"b".repeat(198)}`,
+	]) {
+		expect(() => parseTaskLookup(lookup(name))).toThrow(/crate/);
+		expect(() => parseTaskUpload(upload(name))).toThrow(/crate/);
+	}
+});
 
 /** A repository holding a file, an executable, and a symlink, uncommitted. */
 function files(): string {

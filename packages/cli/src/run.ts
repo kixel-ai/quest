@@ -28,6 +28,7 @@ import {
 	type UnitSaving,
 	parseQuestManifest,
 	pickTasks,
+	unitNameSegment,
 } from "@kixel-ai/quest-core/core";
 import { blankSaving, hitSaving, logCacheSavings, reportBytes } from "./cache-savings";
 import { git } from "./git";
@@ -1169,10 +1170,12 @@ function unitMeasures(path: string): UnitMetrics | null {
 	}
 }
 
-/** Where `--report` copies `unit`'s reports: `<dir>/<task>`, then `/<crate>` for one crate's. */
+/** Where `--report` copies reports: `<dir>/<task>` with one more segment for a package unit. */
 function reportDir(report: string | null, unit: Unit): string | null {
 	if (report === null) return null;
-	return unit.crate === null ? join(report, unit.task.name) : join(report, unit.task.name, unit.crate.name);
+	return unit.crate === null
+		? join(report, unit.task.name)
+		: join(report, unit.task.name, unitNameSegment(unit.crate.name));
 }
 
 /** The reports `task` declares, each with the name `--report` gives its copy. */

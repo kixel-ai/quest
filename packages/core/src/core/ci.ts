@@ -54,7 +54,7 @@ export interface CiRun {
 export interface CiTest {
 	/** The `quest.toml` task that ran it. */
 	task: string;
-	/** The Rust crate it is in, or `""`. */
+	/** The package unit (Cargo crate or npm package) it is in, or `""`. */
 	crate: string;
 	/** Its JUnit `classname` or `testsuite` name, or `""` where the report names none. */
 	suite: string;
