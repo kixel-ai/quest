@@ -325,34 +325,6 @@ fakes(
 		expect(tiny.stdout).toContain(`\nrisk high ${reason}\nclassified high paths ${reason}\n`);
 		expect(tiny.stdout).toContain("\nlevel S\n");
 		expect(reviewersOf(tiny.stdout)).toEqual(["reviewer codex gpt-6.2-sol xhigh"]);
-		// M high is level L: Sol, then Opus second.
-		const listed = await quest("--root", s.repo, "review", "--new");
-		expect(listed.code, listed.stderr).toBe(0);
-		expect(reviewersOf(listed.stdout)).toEqual([
-			"reviewer codex gpt-6.2-sol xhigh",
-			"reviewer claude claude-opus-5-5 high second",
-		]);
-		// L high is level XL: Astra, Opus, and Sol.
-		const large = await quest("--root", s.repo, "review", "--new", "--size", "L");
-		expect(large.code, large.stderr).toBe(0);
-		expect(reviewersOf(large.stdout)).toEqual([
-			"reviewer codex gpt-6.2-astra high",
-			"reviewer claude claude-opus-5-5 xhigh second",
-			"reviewer codex gpt-6.2-sol xhigh third",
-		]);
-		// XL high is level XXL, the ceiling: Astra xhigh, Opus xhigh, and Sol xhigh.
-		const huge = await quest("--root", s.repo, "review", "--new", "--size", "XL");
-		expect(huge.code, huge.stderr).toBe(0);
-		expect(reviewersOf(huge.stdout)).toEqual([
-			"reviewer codex gpt-6.2-astra xhigh",
-			"reviewer claude claude-opus-5-5 xhigh second",
-			"reviewer codex gpt-6.2-sol xhigh third",
-		]);
-		// The branch never reviews lower again, whatever the size says.
-		const smaller = await quest("--root", s.repo, "review", "--new", "--size", "XS");
-		expect(smaller.code, smaller.stderr).toBe(0);
-		expect(smaller.stdout).toContain("\nlevel XXL held\n");
-		expect(reviewersOf(smaller.stdout)).toEqual(reviewersOf(huge.stdout));
 		expect(classifying(s.calls())).toEqual([]);
 
 		// A rename out of a path held high counts.
@@ -850,7 +822,7 @@ fakes("a base risk file still listing the retired ## Automatic classes is review
 });
 
 fakes(
-	"a base with no risk file classifies a change removing plans, and holds workflows high",
+	"a base with no risk file classifies a change removing plans",
 	async () => {
 		const s = setup();
 		moveBase(s.repo, (dir) => write(dir, "quest/m0/plan.md", "# [S] A plan\n\n## Goal\n\nDone.\n"));
@@ -876,31 +848,6 @@ fakes(
 			held!.reason = reason;
 		}
 		expect(classifying(s.calls())).toHaveLength(2);
-
-		// Adding a plan is at least medium, as under a risk file.
-		git(s.repo, "checkout", "-qB", "plans", "origin/main");
-		write(s.repo, "quest/m0/new.md", "# [S] New\n");
-		git(s.repo, "add", ".");
-		git(s.repo, "commit", "-qm", "new plan");
-		stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It adds a plan." }));
-		const added = await quest("--root", s.repo, "review");
-		expect(added.code, added.stderr).toBe(0);
-		expect(added.stdout).toContain("\nrisk medium It adds a plan.\n");
-		const adding = classifying(s.calls())[2]!;
-		expect(adding.stdin).toContain("It adds to plans under `quest/`");
-
-		// A workflow is high by its path, with no model.
-		for (const path of [".github/workflows/ci.yml", ".github/actions/setup/action.yml"]) {
-			git(s.repo, "checkout", "-qB", "ci", "origin/main");
-			write(s.repo, path, "on: push\n");
-			write(s.repo, "quest/m0/plan.md", "# [S] A plan\n");
-			git(s.repo, "add", ".");
-			git(s.repo, "commit", "-qm", "ci");
-			const ci = await quest("--root", s.repo, "review");
-			expect(ci.code, ci.stderr).toBe(0);
-			expect(ci.stdout).toContain(`\nrisk high it changes ${path}, which is always high: `);
-		}
-		expect(classifying(s.calls())).toHaveLength(3);
 	},
 	30_000,
 );

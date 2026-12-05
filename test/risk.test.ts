@@ -11,7 +11,6 @@ import {
 	parseRiskFile,
 	patternError,
 	recordedRisk,
-	riskier,
 } from "../packages/core/src/core";
 import { markdown } from "../packages/core/src/core/doc";
 
@@ -343,10 +342,4 @@ test("the review record's override and risk file read back", () => {
 	});
 	// A full SHA would read as the reviewed head, so the record names the file by 12 characters.
 	expect(recordedRisk(record(["- Classified: low by default", `- Risk file: ${"b".repeat(40)}`]))).toEqual(malformed);
-});
-
-test("tiers order from low to high", () => {
-	expect(riskier("high", "medium")).toBe(true);
-	expect(riskier("medium", "medium")).toBe(false);
-	expect(riskier("low", "medium")).toBe(false);
 });

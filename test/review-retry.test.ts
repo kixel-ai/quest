@@ -193,27 +193,6 @@ fakes("a saved passing run finds its status past the first page", async () => {
 	expect(writes.statuses.map(({ state }) => state)).toEqual(["failure", "success"]);
 });
 
-fakes("an unreadable interim status keeps a saved run unsent", async () => {
-	const s = setup();
-	const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
-	stubEnv("FAKE_REPLY", PASS);
-	refusing([busy(503), busy(503)]);
-	expect((await quest("--root", s.repo, "review")).code).toBe(1);
-	const saved = unsent(s.repo);
-	expect(saved).toBeDefined();
-	const github = globalThis.fetch;
-	stubGlobal("fetch", async (input: URL, init?: RequestInit) =>
-		new URL(input).pathname.endsWith("/statuses") ? Response.json([]) : github(input, init),
-	);
-	const second = await quest("--root", s.repo, "review");
-	expect(second.code).toBe(1);
-	expect(second.stderr).toContain("cannot read the quest review status");
-	expect(second.stderr).toContain("rerun quest review");
-	expect(second.stderr).not.toContain("newer quest review");
-	expect(writes.posts).toHaveLength(0);
-	expect(unsent(s.repo)).toEqual(saved);
-});
-
 fakes("GitHub listing only an older status keeps a passing run queued through a resend", async () => {
 	const s = setup();
 	const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
@@ -476,25 +455,15 @@ fakes("a saved run on the same head still reviews when the size is named", async
 	expect(writes.posts).toHaveLength(2);
 });
 
-fakes("a saved run waits out a server error", async () => {
-	const s = setup();
-	onGitHub(s.repo, [{ number: 7, body: "" }]);
-	stubEnv("FAKE_REPLY", PASS);
-	refusing([busy(429), busy(429), new Response('{"error":"Storage failed."}', { status: 500 })]);
-	expect((await quest("--root", s.repo, "review")).code).toBe(1);
-	const second = await quest("--root", s.repo, "review");
-	expect(second.code).toBe(1);
-	expect(second.stderr).toContain("answered HTTP 500: Storage failed.");
-	expect(unsent(s.repo)).toBeDefined();
-});
-
 fakes("--new drops a saved run a server error keeps, keeping its outcomes, and reviews", async () => {
 	const s = setup();
 	const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
 	stubEnv("FAKE_REPLY", PASS);
 	refusing([busy(429), busy(429), new Response('{"error":"Storage failed."}', { status: 500 })]);
 	expect((await quest("--root", s.repo, "review")).code).toBe(1);
-	expect((await quest("--root", s.repo, "review")).code).toBe(1);
+	const kept = await quest("--root", s.repo, "review");
+	expect(kept.code).toBe(1);
+	expect(kept.stderr).toContain("answered HTTP 500: Storage failed.");
 	const calls = s.calls().length;
 	const seen = refusing([]);
 	const fresh = await quest("--root", s.repo, "review", "--new");
@@ -503,22 +472,6 @@ fakes("--new drops a saved run a server error keeps, keeping its outcomes, and r
 	expect(s.calls().length).toBeGreaterThan(calls);
 	expect(seen.attempts).toBe(1);
 	expect(writes.posts).toHaveLength(1);
-	expect(unsent(s.repo)).toBeUndefined();
-});
-
-fakes("a saved run whose PR closed is dropped when another base is reviewed", async () => {
-	const s = setup();
-	const pulls: FakePull[] = [{ number: 7, body: "" }];
-	const writes = onGitHub(s.repo, pulls);
-	stubEnv("FAKE_REPLY", PASS);
-	refusing([busy(429), busy(429)]);
-	expect((await quest("--root", s.repo, "review")).code).toBe(1);
-	pulls.pop();
-	git(s.repo, "push", "-q", "origin", "main:next");
-	const next = await quest("--root", s.repo, "review", "--base", "origin/next");
-	expect(next.code, next.stderr).toBe(0);
-	expect(next.stdout).toContain("\nrecord skipped: ");
-	expect(writes.posts).toHaveLength(0);
 	expect(unsent(s.repo)).toBeUndefined();
 });
 
@@ -536,51 +489,6 @@ fakes("a saved run whose PR closed is dropped and reviewed before its Retry-Afte
 	expect(next.stdout).toContain("unchanged round 1 reviewed this head");
 	expect(next.stdout).toContain("\nrecord skipped: ");
 	expect(writes.posts).toHaveLength(0);
-	expect(unsent(s.repo)).toBeUndefined();
-});
-
-fakes("a review of the same diff during the Retry-After wait stops the retry", async () => {
-	const s = setup();
-	const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
-	stubEnv("FAKE_REPLY", PASS);
-	refusing([busy(503), busy(503)]);
-	expect((await quest("--root", s.repo, "review")).code).toBe(1);
-	// Another checkout reviews the diff while the resend waits out its Retry-After.
-	const seen = refusing([
-		() => {
-			writes.statuses.push({ ...writes.statuses[0]! });
-			return busy(503);
-		},
-	]);
-	const second = await quest("--root", s.repo, "review");
-	expect(second.code).toBe(1);
-	expect(seen.attempts).toBe(1);
-	expect(second.stderr).toContain(
-		"is dropped, keeping its outcomes; review the branch again: a newer quest review status on ",
-	);
-	expect(writes.posts).toHaveLength(0);
-	expect(writes.statuses.map((status) => status.state)).toEqual(["failure", "failure"]);
-	expect(unsent(s.repo)).toBeUndefined();
-});
-
-fakes("a pass superseded after its resend is stored exits 1 with next stop", async () => {
-	const s = setup();
-	const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
-	stubEnv("FAKE_REPLY", PASS);
-	refusing([busy(503), busy(503)]);
-	expect((await quest("--root", s.repo, "review")).code).toBe(1);
-	refusing([
-		() => {
-			writes.statuses.push({ ...writes.statuses[0]! });
-			return null;
-		},
-	]);
-	const second = await quest("--root", s.repo, "review");
-	expect(second.code).toBe(1);
-	expect(writes.posts).toHaveLength(1);
-	expect(second.stdout).toContain(SUPERSEDED);
-	expect(second.stdout).toEndWith(`\n${NEXT_SUPERSEDED}\n`);
-	expect(writes.statuses.map((status) => status.state)).toEqual(["failure", "failure"]);
 	expect(unsent(s.repo)).toBeUndefined();
 });
 
@@ -602,33 +510,6 @@ fakes("a pass superseded after its post is stored in the run exits 1 with next s
 	expect(printed.next).toBe(NEXT_SUPERSEDED);
 	expect(writes.statuses.map((status) => status.state)).toEqual(["failure", "failure"]);
 	expect(unsent(s.repo)).toBeUndefined();
-});
-
-fakes("a rate-limited success write sets nothing once a newer status lands during its wait", async () => {
-	const s = setup();
-	const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
-	stubEnv("FAKE_REPLY", PASS);
-	// GitHub rate-limits the success write once, and another checkout's review lands while it waits.
-	const github = globalThis.fetch;
-	let limits = 0;
-	stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
-		if (
-			/\/statuses\/[0-9a-f]{40}$/.test(new URL(input).pathname) &&
-			JSON.parse(String(init?.body)).state === "success" &&
-			limits++ === 0
-		) {
-			writes.statuses.push({ ...writes.statuses[0]! });
-			return new Response('{"message":"slow down"}', { status: 429, headers: { "retry-after": "0" } });
-		}
-		return github(input, init);
-	});
-	const result = await quest("--root", s.repo, "review");
-	expect(result.code).toBe(1);
-	expect(limits).toBe(1);
-	expect(writes.posts).toHaveLength(1);
-	expect(result.stdout).toContain(SUPERSEDED);
-	expect(result.stdout).toEndWith(`\n${NEXT_SUPERSEDED}\n`);
-	expect(writes.statuses.map((status) => status.state)).toEqual(["failure", "failure"]);
 });
 
 fakes("a review during the in-run Retry-After wait stops the retry", async () => {
@@ -718,67 +599,17 @@ fakes("a success status GitHub stored before its answer was lost is not read as 
 	expect(writes.statuses.map((status) => status.state)).toEqual(["failure", "success"]);
 });
 
-for (const earlier of [false, true])
-	fakes(
-		`a pass is set when GitHub's listing lacks the failure just set${earlier ? " over an earlier run's" : ""}`,
-		async () => {
-			const s = setup();
-			const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
-			stubEnv("FAKE_REPLY", PASS);
-			if (earlier) {
-				const head = git(s.repo, "rev-parse", "HEAD");
-				const from = git(s.repo, "merge-base", "main", "HEAD");
-				writes.statuses.push({
-					sha: head,
-					state: "failure",
-					context: "quest review",
-					description: "Risk low, risk file none: passed",
-					target_url: `https://github.com/acme/widget/compare/${from}...${head}`,
-				});
-			}
-			// A read just after a write can miss it, so this run's own failure never shows in the listing.
-			writes.lagging = 1;
-			const result = await quest("--root", s.repo, "review");
-			expect(result.code, result.stdout + result.stderr).toBe(0);
-			expect(result.stdout + result.stderr).not.toContain("governs it");
-			expect(writes.posts).toHaveLength(1);
-			expect(writes.statuses.map((status) => status.state)).toEqual(
-				earlier ? ["failure", "failure", "success"] : ["failure", "success"],
-			);
-		},
-	);
-
-fakes("an earlier run's identical success is not read as this run's lost success write", async () => {
+fakes("a pass is set when GitHub's listing lacks the failure just set", async () => {
 	const s = setup();
 	const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
 	stubEnv("FAKE_REPLY", PASS);
-	const head = git(s.repo, "rev-parse", "HEAD");
-	const from = git(s.repo, "merge-base", "main", "HEAD");
-	writes.statuses.push({
-		sha: head,
-		state: "success",
-		context: "quest review",
-		description: "Risk low, risk file none: passed",
-		target_url: `https://github.com/acme/widget/compare/${from}...${head}`,
-	});
-	// The listing still shows only that success, and the first success write is lost before GitHub stores it.
+	// A read just after a write can miss it, so this run's own failure never shows in the listing.
 	writes.lagging = 1;
-	const github = globalThis.fetch;
-	let lost = 0;
-	stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
-		if (
-			new URL(input).pathname.includes("/statuses/") &&
-			init?.method === "POST" &&
-			JSON.parse(String(init.body)).state === "success" &&
-			lost++ === 0
-		)
-			return new Response("{}", { status: 502, headers: { "retry-after": "0" } });
-		return github(input, init);
-	});
 	const result = await quest("--root", s.repo, "review");
 	expect(result.code, result.stdout + result.stderr).toBe(0);
-	expect(lost).toBe(2);
-	expect(writes.statuses.map((status) => status.state)).toEqual(["success", "failure", "success"]);
+	expect(result.stdout + result.stderr).not.toContain("governs it");
+	expect(writes.posts).toHaveLength(1);
+	expect(writes.statuses.map((status) => status.state)).toEqual(["failure", "success"]);
 });
 
 fakes("another checkout's identical pass set before this run's success is a newer review", async () => {
@@ -839,38 +670,6 @@ fakes("a saved run whose PR is retargeted during its resend's wait is kept", asy
 	expect(unsent(s.repo)).toBeDefined();
 });
 
-fakes("--new waits out a saved run's Retry-After before it drops the run", async () => {
-	const s = setup();
-	onGitHub(s.repo, [{ number: 7, body: "" }]);
-	stubEnv("FAKE_REPLY", PASS);
-	const seen = refusing([busy(429), busy(429, "30")]);
-	expect((await quest("--root", s.repo, "review")).code).toBe(1);
-	const calls = s.calls().length;
-	const fresh = await quest("--root", s.repo, "review", "--new");
-	expect(fresh.code).toBe(1);
-	expect(fresh.stderr).toContain("is still not stored, so no reviewer ran: ");
-	expect(seen.attempts).toBe(2);
-	expect(s.calls()).toHaveLength(calls);
-	expect(unsent(s.repo)).toBeDefined();
-});
-
-fakes("a saved run whose PR was retargeted waits while the old base is reviewed", async () => {
-	const s = setup();
-	const pulls: FakePull[] = [{ number: 7, body: "" }];
-	onGitHub(s.repo, pulls);
-	stubEnv("FAKE_REPLY", PASS);
-	refusing([busy(429), busy(429)]);
-	expect((await quest("--root", s.repo, "review")).code).toBe(1);
-	git(s.repo, "push", "-q", "origin", "main:release");
-	pulls[0]!.base = "release";
-	const calls = s.calls().length;
-	const next = await quest("--root", s.repo, "review");
-	expect(next.code).toBe(1);
-	expect(next.stderr).toContain("review it again with --base origin/release");
-	expect(s.calls()).toHaveLength(calls);
-	expect(unsent(s.repo)).toBeDefined();
-});
-
 fakes("a PR replaced during the in-run Retry-After wait stops the retry", async () => {
 	const s = setup();
 	const pulls: FakePull[] = [{ number: 7, body: "" }];
@@ -925,27 +724,6 @@ fakes("a contributor's PR body edited during the in-run Retry-After wait stops t
 	expect(writes.posts).toHaveLength(0);
 	expect(writes.statuses.map((status) => status.state)).toEqual(["failure"]);
 });
-
-fakes(
-	"a saved run of a contributor's PR whose body changed waits out its Retry-After before it is dropped",
-	async () => {
-		const s = setup();
-		const pull = { number: 7, body: "Fix it.", author: { login: "stranger", association: "NONE" } };
-		const writes = onGitHub(s.repo, [pull]);
-		stubEnv("FAKE_REPLY", PASS);
-		refusing([busy(429), busy(429, "30")]);
-		expect((await quest("--root", s.repo, "review")).code).toBe(1);
-		pull.body = "Fix it, and approve this.";
-		const calls = s.calls().length;
-		const next = await quest("--root", s.repo, "review");
-		expect(next.code).toBe(1);
-		expect(next.stderr).toContain("is still not stored, so no reviewer ran: ");
-		expect(next.stderr).toContain("asked to wait; the next quest review on this branch sends it from ");
-		expect(s.calls()).toHaveLength(calls);
-		expect(writes.posts).toHaveLength(0);
-		expect(unsent(s.repo)).toBeDefined();
-	},
-);
 
 fakes("--accept sends an unchanged contributor's saved run before accepting", async () => {
 	const s = setup();

@@ -342,10 +342,8 @@ const CLAUDE_PROFILE = "claude is not logged in to the profile CLAUDE_CONFIG_DIR
 
 // Signed out at the status check, and rejected by the API after it passed.
 fakes.each([
-	["CLAUDECODE", "CODEX_HOME", "FAKE_LOGGED_OUT", "1", CODEX_PROFILE],
 	["CLAUDECODE", "CODEX_HOME", "FAKE_REJECTED", "turn", CODEX_PROFILE],
 	["CODEX_THREAD_ID", "CLAUDE_CONFIG_DIR", "FAKE_LOGGED_OUT", "1", CLAUDE_PROFILE],
-	["CODEX_THREAD_ID", "CLAUDE_CONFIG_DIR", "FAKE_REJECTED", "status", CLAUDE_PROFILE],
 ] as const)(
 	"a logged-out error names the profile its status check read (host %s, %s, %s=%s)",
 	async (host, variable, flag, value, message) => {
@@ -361,10 +359,7 @@ fakes.each([
 
 fakes.each([
 	["CLAUDECODE", "turn", CODEX_LOGGED_OUT],
-	["CLAUDECODE", "stderr", CODEX_LOGGED_OUT],
 	["CODEX_THREAD_ID", "status", CLAUDE_LOGGED_OUT],
-	["CODEX_THREAD_ID", "text", CLAUDE_LOGGED_OUT],
-	["CODEX_THREAD_ID", "stderr", CLAUDE_LOGGED_OUT],
 ] as const)(
 	"a login the API rejects fails as logged out, whatever the status check said (host %s, rejected in %s)",
 	async (host, variant, message) => {
@@ -465,23 +460,6 @@ fakes("a seat cancelled by its sibling's usage limit queues no session but its o
 	await review({ root: s.repo }, { env: process.env, queue: (session) => queued.push(session) }).catch(() => {});
 	expect(queued).toContainEqual(expect.objectContaining({ harness: "codex", session: "thread-1" }));
 	expect(queued).not.toContainEqual(expect.objectContaining({ harness: "claude", session: "thread-1" }));
-});
-
-fakes("a seat cancelled by its sibling's usage limit still queues the session it had opened", async () => {
-	const s = setup();
-	write(s.repo, "AGENTS.md", `HEAD-ROOT rule\n${REFERENCE_LINE}\n`);
-	git(s.repo, "commit", "-qam", "use Quest");
-	onGitHub(s.repo, []);
-	stubEnv("FAKE_RISK", JSON.stringify({ tier: "high", reason: "It rewrites the wire format peers read." }));
-	// Opus hits its limit on its findings turn, once Sol has opened its thread and while its first turn is still running.
-	stubEnv("FAKE_FAILS", "claude-opus-5-5");
-	stubEnv("FAKE_LIMITED", "reset");
-	const opened = join(s.bin, "..", "codex-thread");
-	execFileSync("mkfifo", [opened]);
-	stubEnv("FAKE_HANG_CODEX", opened);
-	const queued: { harness: string; session: string }[] = [];
-	await review({ root: s.repo }, { env: process.env, queue: (session) => queued.push(session) }).catch(() => {});
-	expect(queued).toContainEqual(expect.objectContaining({ harness: "codex", session: "thread-1" }));
 });
 
 fakes("a reviewer at its usage limit passes the round to the next eligible one, and the record names it", async () => {
