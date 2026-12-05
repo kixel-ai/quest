@@ -662,8 +662,13 @@ test("each local reviewer's findings, fixes, and refutations are a point, and a 
 	});
 });
 
-test("each sweep snapshots the open PRs and m0's quests by age, replacing the day's earlier snapshot", async () => {
-	// The quest already there as the repository was installed has no known age; one added since does.
+test("each sweep snapshots the open PRs and the first milestone's quests by age, replacing the day's earlier snapshot", async () => {
+	// The quest already there as the repository was installed has no known age; one added since does. A later
+	// milestone's quests are not counted.
+	await github.push(EXAMPLE, {
+		"quest/m10/README.md": "# Later\n\n## Goal\n\nLater.\n",
+		"quest/m10/later.md": "# [S] Later\n\n## Goal\n\nLater.\n",
+	});
 	await pushQuest("quest/m0/fresh.md");
 	github.setPull(EXAMPLE, { number: 5 });
 	await pullEvent("opened", 5);
@@ -681,9 +686,9 @@ test("each sweep snapshots the open PRs and m0's quests by age, replacing the da
 		"ship/open-pulls/count/": 1,
 		"ship/open-pull-age-median/ms/": 3,
 		"ship/open-pull-age-max/ms/": 3,
-		"ship/m0-quests/count/": 2,
-		"ship/m0-quest-age-median/ms/": 3,
-		"ship/m0-quest-age-max/ms/": 3,
+		"ship/first-milestone-quests/count/": 2,
+		"ship/first-milestone-quest-age-median/ms/": 3,
+		"ship/first-milestone-quest-age-max/ms/": 3,
 	});
 	vi.setSystemTime(NOW + 4 * 60 * MIN);
 	await sweep();
@@ -821,6 +826,6 @@ test("a conflict drop and the base merge after it count once; a merge with no dr
 test("a snapshot of nothing open counts zero and has no age", () => {
 	expect(snapshotPoints([], [null], NOW).map((p) => [p.measure, p.value])).toEqual([
 		["open-pulls", 0],
-		["m0-quests", 1],
+		["first-milestone-quests", 1],
 	]);
 });

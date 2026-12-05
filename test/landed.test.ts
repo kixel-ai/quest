@@ -114,7 +114,7 @@ describe("new quests on a quest branch", () => {
 		expect(out.code).toBe(1);
 		expect(out.stderr).toContain(
 			`quest: quest/m0/epic/committed.md: branch quest/m0/epic/one ${ADDS}; do the work in this PR, file a ` +
-				"GitHub issue for it, or add an m0 release blocker in its own PR; add quests only on quest-plan/* or quest-import/* branches\n",
+				"GitHub issue for it, or add a release blocker in its own PR; add quests only on quest-plan/* or quest-import/* branches\n",
 		);
 		expect(adds(tree).sort()).toEqual([
 			"quest/m0/epic/committed.md",
@@ -179,6 +179,16 @@ describe("new quests on a quest branch", () => {
 		tree.write("quest/m1/audit-nope.md", stub("nope"));
 		tree.write("quest/m1/audit-ci-weekly.md", NEW).write("quest/m1/audit-other.md", stub("deps"));
 		expect(adds(tree, "--no-stubs").sort()).toEqual(["quest/m1/audit-ci-weekly.md", "quest/m1/audit-other.md"]);
+	});
+
+	test("allows an audit's stub in any milestone, but not one nested below a milestone", () => {
+		const tree = repo("quest/m0/epic/one");
+		tree.append("quest/m0/epic/one.md", "\nMore.\n");
+		tree.write("quest/0.22.x/README.md", "# Next\n\n## Goal\n\nLater.\n");
+		tree.write("quest/0.22.x/audit-deps.md", stub("deps")).write("quest/0.22.x/audit-nope.md", stub("nope"));
+		tree.write("quest/m0/epic/audit-tree.md", stub("tree"));
+		expect(adds(tree).sort()).toEqual(["quest/0.22.x/audit-nope.md", "quest/m0/epic/audit-tree.md"]);
+		expect(adds(tree, "--no-stubs")).toEqual(["quest/m0/epic/audit-tree.md"]);
 	});
 
 	test("allows renaming another quest, as quest mv to a new file name does", () => {

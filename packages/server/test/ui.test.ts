@@ -743,6 +743,23 @@ test("a panel returns its whole result up to a bound, with the whole filtered qu
 	expect(none.truncated).toBe(false);
 });
 
+test("milestone panels sort milestones in path order, numbers by value", async () => {
+	const repository = "example/milestones";
+	const milestones = ["m10", "m9", "backlog", "0.23.0", "0.22.x", "0.3.0"];
+	const tree = snapshot(
+		repository,
+		1,
+		Date.now(),
+		milestones.map((milestone) => ({ path: `quest/${milestone}/a.md`, milestone })),
+	);
+	await insert(db, "quest_trees", [tree.tree]);
+	await insert(db, "quest_snapshots", tree.quests);
+	await refresh(db);
+	const sorted = ["0.3.0", "0.22.x", "0.23.0", "backlog", "m9", "m10"];
+	for (const id of ["milestones", "quests"])
+		expect((await data(id, "?repo=example%2Fmilestones")).rows.map((row) => row.milestone)).toEqual(sorted);
+});
+
 test("landing, escape, claim, waiting, spend and tier rules", async () => {
 	const repository = "example/rules";
 	const now = Date.now();

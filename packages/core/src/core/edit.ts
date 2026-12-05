@@ -189,7 +189,7 @@ function drop(text: string, doc: Doc, dropping: (entry: Entry) => boolean): stri
  * A repository-relative path as a root-absolute Markdown destination's path.
  * Parentheses are encoded too, since an unmatched one ends an inline link.
  */
-function encode(path: string): string {
+export function encode(path: string): string {
 	return path
 		.split("/")
 		.map((name) => encodeURIComponent(name).replace(/\(/g, "%28").replace(/\)/g, "%29"))

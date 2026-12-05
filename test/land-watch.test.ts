@@ -20,10 +20,12 @@ import { jobsSection, readRemoval, SETTLE, watchPass, watchPermissions } from ".
 import { clip, endPick, type FixContext, HELD, refuseContributor } from "../packages/cli/src/land-watch-fix";
 import {
 	type FlakyTest,
+	firstMilestone,
 	flakyName,
 	flakyQuest,
 	RECENT,
 	readFlaky,
+	recordFlaky,
 	saveFlaky,
 	writeKnownFlaky,
 } from "../packages/cli/src/land-watch-flaky";
@@ -1199,6 +1201,11 @@ test("a round is told the most recently seen flaky tests not yet disabled, withi
 	const state = tempDir();
 	const checkout = tempDir();
 	mkdirSync(join(checkout, ".git"));
+	const root = initRepository();
+	mkdirSync(join(root, "quest/m0"), { recursive: true });
+	writeFileSync(join(root, "quest/m0/README.md"), "# M0\n\n## Goal\n\nWork.\n");
+	execFileSync("git", ["-C", root, "add", "-A"]);
+	execFileSync("git", ["-C", root, "commit", "-q", "-m", "tree"]);
 	// Long-lived flakes that never got a valid disable keep collecting verdicts.
 	const tests: FlakyTest[] = Array.from({ length: 200 }, (_, index) => ({
 		failure: `just test: flaky_${index}`,
@@ -1217,13 +1224,81 @@ test("a round is told the most recently seen flaky tests not yet disabled, withi
 		attribution: "Codex",
 	};
 	saveFlaky(state, tests);
-	writeKnownFlaky(state, checkout);
+	writeKnownFlaky(state, checkout, root, "HEAD");
 	const text = readFileSync(join(checkout, ".git", FLAKY_INPUT), "utf8");
 	expect(text.length).toBeLessThan(100_000);
 	const known = JSON.parse(text) as KnownFlaky[];
 	expect(known[0]).toMatchObject({ failure: "just test: flaky_199", quest: "quest/m0/flaky/flaky-199.md" });
 	expect(known.every((item) => item.jobs.length === RECENT)).toBe(true);
 	expect(known.some((item) => item.failure === "just test: flaky_0")).toBe(false);
+});
+
+test("a flaky test's follow-up quest goes in the base's first milestone in path order, and nowhere without one", () => {
+	const root = initRepository();
+	const commit = (files: Record<string, string>) => {
+		for (const [path, text] of Object.entries(files)) {
+			mkdirSync(join(root, path, ".."), { recursive: true });
+			writeFileSync(join(root, path), text);
+		}
+		execFileSync("git", ["-C", root, "add", "-A"]);
+		execFileSync("git", ["-C", root, "commit", "-q", "--allow-empty", "-m", "tree"]);
+		return execFileSync("git", ["-C", root, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+	};
+	const readme = "# M\n\n## Goal\n\nWork.\n";
+	const round = (sha: string, failure: string, extra: { quest?: string; disable?: string } = {}) => ({
+		job: `job-${failure}-${extra.quest}.json`,
+		number: 5,
+		dropped: at(1),
+		jobs: [],
+		base: { ref: "main", sha },
+		checkout: root,
+		failure,
+		result: {
+			number: 5,
+			action: "requeue" as const,
+			reason: "healthy; flaky test",
+			cause: "flaky" as const,
+			...extra,
+		},
+		attribution: "Claude",
+	});
+	const state = tempDir();
+	const none = commit({ "quest/README.md": readme, "quest/notes.md": "# [S] Loose\n\n## Goal\n\nG.\n" });
+	expect(firstMilestone(root, none)).toBeNull();
+	expect(recordFlaky(root, state, round(none, "just test: render_timeout"))).toEqual([
+		"flaky unfiled 5: the base keeps no milestone under quest/",
+	]);
+	expect(readFlaky(state)).toMatchObject([{ failure: "just test: render_timeout", verdicts: [{ number: 5 }] }]);
+	expect(readFlaky(state)[0].quest).toBeUndefined();
+
+	const named = commit({
+		"quest/m10/README.md": readme,
+		"quest/m9/README.md": readme,
+		"quest/0.23.0/README.md": readme,
+		"quest/0.22.x/README.md": readme,
+		"quest/0.22.x/epic/README.md": readme,
+	});
+	expect(firstMilestone(root, named)).toBe("quest/0.22.x");
+	expect(recordFlaky(root, state, round(named, "just test: render_timeout"))).toEqual([]);
+	expect(readFlaky(state)[0].quest).toBe("quest/0.22.x/flaky/render-timeout.md");
+	execFileSync("git", ["-C", root, "rm", "-q", "-r", "quest/0.22.x", "quest/0.23.0"]);
+	const retired = commit({});
+	expect(firstMilestone(root, retired)).toBe("quest/m9");
+	// Its milestone retired before a disable, the pending test moves, refusing the disable whose skip names the old path.
+	const old = { quest: "quest/0.22.x/flaky/render-timeout.md", disable: "a".repeat(40) };
+	expect(recordFlaky(root, state, round(retired, "render_timeout", old))).toEqual([
+		"disable refused 5: its quest moved to quest/m9/flaky/render-timeout.md",
+	]);
+	expect(readFlaky(state)[0].quest).toBe("quest/m9/flaky/render-timeout.md");
+	// A round's known tests are moved off a retired milestone before its fixer is told them.
+	execFileSync("git", ["-C", root, "rm", "-q", "-r", "quest/m9"]);
+	const checkout = tempDir();
+	mkdirSync(join(checkout, ".git"));
+	writeKnownFlaky(state, checkout, root, commit({}));
+	expect(JSON.parse(readFileSync(join(checkout, ".git", FLAKY_INPUT), "utf8"))).toMatchObject([
+		{ quest: "quest/m10/flaky/render-timeout.md" },
+	]);
+	expect(readFlaky(state)[0].quest).toBe("quest/m10/flaky/render-timeout.md");
 });
 
 const bin = fileURLToPath(new URL("../packages/cli/src/bin.ts", import.meta.url));
