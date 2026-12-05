@@ -922,8 +922,8 @@ export async function run(options: RunOptions, io: RunIO): Promise<number> {
 				if (outcome === "failed" && options.failFast && !stopping) {
 					stopping = true;
 					signalAll("SIGTERM");
-					// A nested Linux gate can still be draining a task's cgroup after its wrapper exits.
-					if (sharedScope) failFastKill = setTimeout(() => signalAll("SIGTERM"), CANCEL_GRACE);
+					// A nested gate can still be draining its task's cgroup or token holders after its wrapper exits.
+					if (sharedScope || sharedGroup) failFastKill = setTimeout(() => signalAll("SIGTERM"), CANCEL_GRACE);
 				}
 			};
 			/**

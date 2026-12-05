@@ -1162,7 +1162,8 @@ export const group: Owner = async (command, env, cancel, report) => {
 	const tree = mkdtempSync(enclosing ? join(enclosing, "group-") : resolve(tmpdir(), "quest-gate-"));
 	try {
 		writeFileSync(join(tree, "open"), "");
-		const argv = ["nice", "-n", "10", ...command];
+		// A nested command already inherits the enclosing gate's niceness, which would otherwise add up.
+		const argv = enclosing ? command : ["nice", "-n", "10", ...command];
 		return await runGroup(
 			enclosing ? ["/bin/sh", "-c", REGISTER_GROUP, "quest-gate", ...argv] : argv,
 			{ ...env, [GROUP]: "1", [GROUP_TREE]: tree },

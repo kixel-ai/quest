@@ -248,6 +248,24 @@ test.if(process.platform === "linux")("fail-fast stops a detached descendant in 
 	expect(ps.status !== 0 || ps.stdout.trim().startsWith("Z")).toBe(true);
 });
 
+// The task's shell and its child keep the nested gate's token open, so only the follow-up signal stops them. Run
+// inside a Linux Quest scope, the run also takes the scope's path, which arms the same follow-up.
+test.if(posix)("fail-fast stops a task that ignores SIGTERM under a process-group gate", async () => {
+	const fifo = join(tempDir(), "started");
+	execFileSync("mkfifo", [fifo]);
+	const dir = repository({
+		"quest.toml": [
+			task("slow", `trap '' TERM; echo ready > ${quote(fifo)}; sleep 300 & wait`),
+			task("broken", `read -r _ < ${quote(fifo)}; exit 1`),
+		].join(""),
+	});
+	const bin = realQuest();
+	const command = [join(bin, "quest"), "--root", dir, "run", "--tier", "pr", "--all", "--no-cache", "--fail-fast"];
+	const cancel = { signal: new AbortController().signal, kill: new AbortController().signal };
+	const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, QUEST_GATE_ADMITTED: "1" };
+	expect(await group(command, env, cancel)).toBe(1);
+});
+
 // The outer gate's scope owner interrupts the detached task gates, since the terminal reaches only its foreground
 // group. Under a job-control shell, which gives `quest run` a foreground group of its own, `quest run` relays it.
 for (const [via, shell] of [

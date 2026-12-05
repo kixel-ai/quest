@@ -305,7 +305,11 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"write fails the gate.",
 		)
 		.addOption(new Option("--metrics-out <path>").hideHelp())
-		.option("--timeout <duration>", "Time from admission, such as 90m, 2h, or 250ms (default: 55m)", gateTimeout)
+		.option(
+			"--timeout <duration>",
+			"Time from admission, such as 90m, 2h, or 250ms (default: 55m; none for a nested gate)",
+			gateTimeout,
+		)
 		.argument("<command>", "Executable to run")
 		.argument("[args...]", "Arguments forwarded verbatim")
 		.action((command: string, args: string[], options: { metricsOut?: string; timeout?: number }) => {
