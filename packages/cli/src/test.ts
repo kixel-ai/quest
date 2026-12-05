@@ -30,7 +30,7 @@ import {
 	parseQuestManifest,
 	pickTasks,
 	splitJunit,
-	touches,
+	reachedPaths,
 	unitMatches,
 	unitNameSegment,
 } from "@kixel-ai/quest-core/core";
@@ -682,12 +682,8 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 		);
 	// A task also takes every crate when another task runs after it, which needs all its work, or when a change reached
 	// it through a task it runs after, such as generated code no crate's files hold.
-	const byName = new Map(manifest.tasks.map((task) => [task.name, task]));
-	const producerChanged = (task: ManifestTask): boolean =>
-		task.after.some((name) => {
-			const producer = byName.get(name)!;
-			return changed!.some((path) => touches(producer, path)) || producerChanged(producer);
-		});
+	const reached = changed === null ? null : reachedPaths(manifest.tasks, changed);
+	const producerChanged = (task: ManifestTask) => reached!.viaProducers(task).size > 0;
 	const prerequisites = new Set(tasks.flatMap((task) => task.after));
 	const units = tasks.flatMap<Unit>((task) => {
 		if (task.workspace === null) return [{ task, crate: null, name: task.name, digest: null }];

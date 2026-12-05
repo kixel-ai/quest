@@ -1007,7 +1007,7 @@ test.if(posix)("a change reaching a workspace task through a task it runs after 
 		"proto/x.proto": "",
 		"quest.toml":
 			'[setup.codegen]\ninputs = ["proto/"]\nrun = "true"\n\n' +
-			'[tests.test]\ntier = "pr"\nrun = \'echo "$QUEST_UNITS"\'\nworkspace = "cargo"\npaths = ["a/**", "b/**"]\nafter = ["codegen"]\n',
+			'[tests.test]\ntier = "pr"\nrun = \'echo "$QUEST_UNITS"\'\nworkspace = "cargo"\npaths = ["a/**", "b/**"]\nafter = ["codegen"]\nexclude = ["proto/README.md"]\n',
 	});
 	const file = join(dir, ".git", "stub-metadata.json");
 	writeFileSync(file, metadata(dir, { a: {}, b: {} }));
@@ -1018,6 +1018,14 @@ test.if(posix)("a change reaching a workspace task through a task it runs after 
 	execFileSync("git", ["-C", dir, "checkout", "--", "."], { stdio: "ignore" });
 	write(dir, { "b/src/lib.rs": "fn b() {}" });
 	expect(ran(await runIn(dir, {}, env))).toEqual(["test    | b"]);
+	// Nor does a producer's input the task excludes widen it.
+	write(dir, { "proto/README.md": "docs" });
+	expect(ran(await runIn(dir, {}, env))).toEqual(["test    | b"]);
+	// The root lockfile picks the task though its paths leave it out.
+	execFileSync("git", ["-C", dir, "checkout", "--", "."], { stdio: "ignore" });
+	rmSync(join(dir, "proto", "README.md"));
+	write(dir, { "Cargo.lock": "# changed" });
+	expect(ran(await runIn(dir, {}, env))).toEqual(["test    | a b"]);
 });
 
 test.if(posix)(

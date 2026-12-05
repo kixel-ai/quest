@@ -9,6 +9,15 @@ import { matches, patternError } from "./risk";
 /** The manifest's path from the repository root. */
 export const MANIFEST_FILE = "quest.toml";
 
+/** Files at a Cargo workspace's root that every crate builds or tests with, besides its manifest and lockfile. */
+export const CARGO_SHARED = [
+	".cargo/config.toml",
+	".cargo/config",
+	"rust-toolchain.toml",
+	"rust-toolchain",
+	".config/nextest.toml",
+];
+
 /**
  * The tiers a test runs in: each PR push, the merge gate, nightly, and the gate before a release. A run of a tier also
  * runs every tier before it.
@@ -530,33 +539,56 @@ export interface TaskPick {
 	os: readonly Host[];
 }
 
-/** Whether a change to `path` reaches `task` through its own paths and inputs, before its producers'. */
-export function touches(task: ManifestTask, path: string): boolean {
+/**
+ * Whether a change to `path` reaches `task` through its own paths and inputs, before its producers'. A Cargo workspace
+ * task also reads the workspace's root files, whose effect on each crate its digest tells.
+ */
+function touches(task: ManifestTask, path: string): boolean {
 	const scope = task.paths === null ? null : [...task.paths, ...task.inputs];
 	return (
-		(scope === null || scope.some((pattern) => matches(pattern, path))) &&
+		(scope === null ||
+			scope.some((pattern) => matches(pattern, path)) ||
+			(task.workspace === "cargo" &&
+				(path === "Cargo.toml" || path === "Cargo.lock" || CARGO_SHARED.includes(path)))) &&
 		!task.exclude.some((pattern) => matches(pattern, path))
 	);
 }
 
-/** Find tasks affected by their own inputs or by changes that reached a producer. */
-function affectedTasks(tasks: ManifestTask[], changed: readonly string[]): ManifestTask[] {
+/**
+ * The changed paths that reach each of `tasks`: through its own paths and inputs, and through the tasks it runs after,
+ * past its own exclusions.
+ */
+export function reachedPaths(
+	tasks: readonly ManifestTask[],
+	changed: readonly string[],
+): { all(task: ManifestTask): Set<string>; viaProducers(task: ManifestTask): Set<string> } {
 	const byName = new Map(tasks.map((task) => [task.name, task]));
-	const affected = new Map<string, Set<string>>();
-	const paths = (task: ManifestTask): Set<string> => {
-		const known = affected.get(task.name);
-		if (known !== undefined) return known;
-		const excludes = (path: string) => task.exclude.some((pattern) => matches(pattern, path));
-		const files = new Set(changed.filter((path) => touches(task, path)));
+	const known = new Map<string, Set<string>>();
+	const viaProducers = (task: ManifestTask): Set<string> => {
+		const files = new Set<string>();
 		for (const name of task.after) {
 			const producer = byName.get(name);
 			if (producer === undefined) continue;
-			for (const path of paths(producer)) if (!excludes(path)) files.add(path);
+			for (const path of all(producer))
+				if (!task.exclude.some((pattern) => matches(pattern, path))) files.add(path);
 		}
-		affected.set(task.name, files);
 		return files;
 	};
-	return tasks.filter((task) => paths(task).size > 0);
+	const all = (task: ManifestTask): Set<string> => {
+		let files = known.get(task.name);
+		if (files === undefined) {
+			files = new Set([...changed.filter((path) => touches(task, path)), ...viaProducers(task)]);
+			known.set(task.name, files);
+		}
+		return files;
+	};
+	return { all, viaProducers };
+}
+
+/** Find tasks affected by their own inputs or by changes that reached a producer. */
+function affectedTasks(tasks: ManifestTask[], changed: readonly string[]): ManifestTask[] {
+	const { all } = reachedPaths(tasks, changed);
+	return tasks.filter((task) => all(task).size > 0);
 }
 
 /**

@@ -71,6 +71,7 @@ export {
 	riskFileId,
 } from "./risk";
 export {
+	CARGO_SHARED,
 	MANIFEST_FILE,
 	type Manifest,
 	type ManifestFmt,
@@ -80,7 +81,7 @@ export {
 	type TaskTier,
 	parseQuestManifest,
 	pickTasks,
-	touches,
+	reachedPaths,
 	unitMatches,
 } from "./manifest";
 export { type Moved, type Source, move, promote, relocate, remove } from "./edit";

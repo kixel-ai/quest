@@ -254,7 +254,12 @@ test("a declared path dependency the resolve graph has no edge to still joins th
 			],
 		},
 	});
-	expect(cargoWorkspace(alone, top).crates[0]).toMatchObject({ dirs: ["a", "b"], unlisted: ["c"] });
+	const workspace = cargoWorkspace(alone, top);
+	expect(workspace.crates[0]).toMatchObject({ dirs: ["a", "b"], unlisted: ["c"] });
+	// An edit to the unlisted crate still selects the crate that may build it.
+	const task = { paths: null, inputs: [], exclude: ["c/README.md"] } as unknown as ManifestTask;
+	expect(crateSelected(task, [], workspace.crates[0]!, workspace, ["c/src/lib.rs"])).toBe(true);
+	expect(crateSelected(task, [], workspace.crates[0]!, workspace, ["c/README.md"])).toBe(false);
 });
 
 /** A crate of a hand-written workspace, as `cargoWorkspace` would read it. */

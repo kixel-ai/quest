@@ -8,7 +8,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import { type TomlTable, parse } from "smol-toml";
 
-import { type ManifestTask, type TaskResult, matches, parseTaskResult } from "@kixel-ai/quest-core/core";
+import { CARGO_SHARED, type ManifestTask, type TaskResult, matches, parseTaskResult } from "@kixel-ai/quest-core/core";
 import { type DiskCache, diskCache } from "./disk-cache";
 import { git } from "./git";
 import { NIX_JSON_LOG, type NixLog } from "./nix-log";
@@ -495,15 +495,6 @@ export function cargoWorkspace(output: string, top: string): CargoWorkspace {
 	return { crates: crates.sort((a, b) => (a.name < b.name ? -1 : 1)), dirs: [...dirs].sort() };
 }
 
-/** Files at a Cargo workspace's root that every crate builds or tests with. */
-const CARGO_SHARED = [
-	".cargo/config.toml",
-	".cargo/config",
-	"rust-toolchain.toml",
-	"rust-toolchain",
-	".config/nextest.toml",
-];
-
 /**
  * The root `Cargo.toml` as a crate reads it: `[workspace.dependencies]` keeps only the entries for packages in its
  * closure, which `names` lists, so bumping or retuning one crate's dependency leaves the others' digests alone.
@@ -584,8 +575,14 @@ export function crateSelected(
 	changed: readonly string[],
 ): boolean {
 	const read = reads(task, invalidateAll, { crate, workspace });
+	// A path dependency Cargo's metadata leaves out, such as one a feature flag enables, still reaches the crate.
+	const unlisted = (path: string) =>
+		crate.unlisted.some((dir) => path.startsWith(`${dir}/`)) &&
+		!task.exclude.some((pattern) => matches(pattern, path));
 	// A diff names a bumped submodule by its path alone, so each path is read as one might be.
-	return changed.some((path) => path === "Cargo.toml" || path === "Cargo.lock" || read(path, "160000"));
+	return changed.some(
+		(path) => path === "Cargo.toml" || path === "Cargo.lock" || read(path, "160000") || unlisted(path),
+	);
 }
 
 /** The hex SHA-256 of `material`, which must serialize the same way for the same inputs. */
