@@ -652,7 +652,9 @@ export function pickTasks(manifest: Manifest, pick: TaskPick): ManifestTask[] {
 		// Setup steps stay in for `affectedTasks` to carry their inputs to their consumers, then drop out.
 		const tested = (task: ManifestTask) => task.tier !== null && includes(pick.tier, task.tier);
 		const eligible = manifest.tasks.filter((task) => (task.tier === null || tested(task)) && runsHere(task));
-		chosen = (everything ? eligible : affectedTasks(eligible, changed, shellPatterns(manifest.repo))).filter(tested);
+		chosen = (everything ? eligible : affectedTasks(eligible, changed, shellPatterns(manifest.repo))).filter(
+			tested,
+		);
 	}
 	// Add prerequisites after picking affected tasks so one consumer's prerequisites cannot select its siblings.
 	const wanted = new Set<string>();
