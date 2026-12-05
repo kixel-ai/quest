@@ -40,8 +40,8 @@ What this project is working toward.
 
 Invoke `/quest-plan` in Claude Code or `$quest-plan` in Codex with an outcome you
 want to work toward. The skill helps settle the scope, then writes the quests,
-grouped into epics and milestones, with what each one requires. `m0` holds only
-what blocks your next release; later milestones hold the rest. Init already
+grouped into epics and milestones, with what each one requires. Milestones run
+in path order (`m0` before `m1`, or `0.22.0` before `0.23.0`). Init already
 planted one quest per [recurring audit](../README.md#run-recurring-audits),
 such as `quest/m1/audit-deps.md`. In a fresh tree they are ready at once; to hold
 one until other work lands, add a `Required` link to that work. See the

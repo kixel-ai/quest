@@ -1,3 +1,4 @@
+import { comparePaths } from "@kixel-ai/quest-core/core";
 import { CULPRITS, chunks, FOUND, REPOSITORY, REVERTS } from "./records";
 import type { LocalReview } from "./review";
 import * as rounds from "./rounds";
@@ -336,8 +337,8 @@ export function median(values: number[]): number | null {
 }
 
 /**
- * Today's snapshot of what is still open: its open PRs and its m0's quests, how many and how old, each age from when
- * it opened or was first seen, where that is known. A later snapshot the same UTC day replaces it.
+ * Today's snapshot of what is still open: its open PRs and its first milestone's quests, how many and how old, each
+ * age from when it opened or was first seen, where that is known. A later snapshot the same UTC day replaces it.
  */
 export function snapshotPoints(open: (number | null)[], quests: (number | null)[], now: number): Point[] {
 	const points: Point[] = [];
@@ -363,7 +364,7 @@ export function snapshotPoints(open: (number | null)[], quests: (number | null)[
 			points.push({ axis: "ship", measure, unit: "ms", group: "", subject, pull: null, at: now, value });
 	};
 	counted("open-pulls", "open-pull", open);
-	counted("m0-quests", "m0-quest", quests);
+	counted("first-milestone-quests", "first-milestone-quest", quests);
 	return points;
 }
 
@@ -648,11 +649,11 @@ async function escaped(env: Env, repositoryId: number): Promise<Bug[]> {
 }
 
 /**
- * Today's snapshot of the repository's open PRs and m0's quests as of `now`: the sweep's reads may store one opened or
- * first seen after it, which is left out rather than given a negative age.
+ * Today's snapshot of the repository's open PRs and its first milestone's quests, in path order, as of `now`: the
+ * sweep's reads may store one opened or first seen after it, which is left out rather than given a negative age.
  */
 async function snapshot(db: Db, repositoryId: number, now: number): Promise<Point[]> {
-	const [open, quests] = await db.batch<{ at: number | null }>([
+	const [open, quests, milestones] = await db.batch<{ at: number | null; path: string }>([
 		db
 			.prepare(
 				`SELECT open_pull ->> '$.created' AS at FROM pulls WHERE repository_id = ?1
@@ -661,15 +662,23 @@ async function snapshot(db: Db, repositoryId: number, now: number): Promise<Poin
 			.bind(repositoryId, now),
 		db
 			.prepare(
-				`SELECT CASE WHEN h.observed = 1 THEN h.seen_at END AS at FROM quests q
+				`SELECT q.path, CASE WHEN h.observed = 1 THEN h.seen_at END AS at FROM quests q
 			LEFT JOIN quest_history h ON h.repository_id = q.repository_id AND h.path = q.path AND h.gone_at IS NULL
-			WHERE q.repository_id = ?1 AND q.kind = 'quest' AND q.path GLOB 'quest/m0/*' AND coalesce(h.seen_at <= ?2, true)`,
+			WHERE q.repository_id = ?1 AND q.kind = 'quest' AND q.path GLOB 'quest/*/*' AND coalesce(h.seen_at <= ?2, true)`,
 			)
 			.bind(repositoryId, now),
+		db
+			.prepare(
+				`SELECT path FROM quests WHERE repository_id = ?1 AND path GLOB 'quest/*/README.md'
+			AND path NOT GLOB 'quest/*/*/*'`,
+			)
+			.bind(repositoryId),
 	]);
+	const first = (milestones?.results ?? []).map((r) => r.path).sort(comparePaths)[0];
+	const dir = first === undefined ? null : first.slice(0, -"README.md".length);
 	return snapshotPoints(
 		(open?.results ?? []).map((r) => r.at),
-		(quests?.results ?? []).map((r) => r.at),
+		(quests?.results ?? []).filter((r) => dir !== null && r.path.startsWith(dir)).map((r) => r.at),
 		now,
 	);
 }

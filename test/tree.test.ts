@@ -781,6 +781,23 @@ describe("Required links to a later milestone", () => {
 		]);
 	});
 
+	test("named milestones order by path, numbers by value, with no special case for m0", () => {
+		const t = tree()
+			.write("quest/0.22.x/README.md", "# 0.22.x\n\n## Goal\n\nPatch.\n")
+			.write("quest/0.22.x/a.md", "# [S] A\n\n## Goal\n\nA.\n")
+			.write("quest/backlog/README.md", "# Backlog\n\n## Goal\n\nSomeday.\n")
+			.write("quest/backlog/b.md", "# [S] B\n\n## Goal\n\nB.\n\n## Required\n\n- [A](/quest/0.22.x/a.md)\n")
+			.append("quest/m0/epic/two.md", "\n## Required\n\n- [B](/quest/backlog/b.md)\n");
+		t.accepts();
+		t.write("quest/0.22.x/a.md", "# [S] A\n\n## Goal\n\nA.\n\n## Required\n\n- [B](/quest/backlog/b.md)\n").write(
+			"quest/backlog/b.md",
+			"# [S] B\n\n## Goal\n\nB.\n",
+		);
+		expect(t.findings()).toEqual([
+			"quest/0.22.x/a.md:9: in milestone 0.22.x, requires quest/backlog/b.md in later milestone backlog; move quest/backlog/b.md to 0.22.x or move quest/0.22.x/a.md to backlog with `quest mv`, or remove the link",
+		]);
+	});
+
 	test("earlier and same-milestone links pass", () => {
 		later()
 			.write("quest/m1/other.md", "# [S] Other\n\n## Goal\n\nSame milestone.\n")

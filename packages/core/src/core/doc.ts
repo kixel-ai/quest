@@ -237,6 +237,11 @@ export function permanent(path: string): boolean {
 	return isReadme(path) && depth(path) <= 3;
 }
 
+/** Whether `path` is a milestone's README, a README directly in a directory under `quest/`, as `quest/m0/README.md`. */
+export function isMilestone(path: string): boolean {
+	return isReadme(path) && depth(path) === 3;
+}
+
 /**
  * The epic directory this document belongs to. An epic is a
  * DIRECTORY, so its own entry sits one level further out than a quest's:

@@ -472,11 +472,80 @@ describe("quest rm", () => {
 		expect(existsSync(join(tree.path, "quest/m0/epic/a.md"))).toBe(true);
 	});
 
-	test("refuses the root epic and milestones", async () => {
+	test("refuses the root epic", async () => {
 		const tree = Tree.committed();
-		for (const path of ["quest/m0", "quest/m0/README.md", "quest/README.md"]) {
-			expect((await quest(tree, "rm", "-r", path)).stderr).toContain("is permanent");
+		for (const path of ["quest", "quest/README.md"]) {
+			expect((await quest(tree, "rm", "-r", path)).stderr).toBe(
+				`quest: ${path} is permanent; the root epic is never removed\n`,
+			);
 		}
+		expect(staged(tree)).toEqual([]);
+	});
+
+	test("refuses a milestone that holds other quests, even with -r, tracked or untracked", async () => {
+		const tree = Tree.committed();
+		for (const args of [["quest/m0"], ["-r", "quest/m0"], ["quest/m0/README.md"], ["-r", "quest/m0/README.md"]]) {
+			const path = args.at(-1)!;
+			expect(await quest(tree, "rm", ...args)).toEqual({
+				code: 1,
+				stdout: "",
+				stderr: `quest: ${path} is a milestone holding 3 other quest documents; move or remove them before removing it\n`,
+			});
+		}
+		tree.write("quest/m1/README.md", "# M1\n\n## Goal\n\nNext.\n");
+		git(tree.path, "add", "quest/m1/README.md");
+		git(tree.path, "commit", "-q", "-m", "m1");
+		tree.write("quest/m1/draft.md", "# [S] Draft\n\n## Goal\n\nNot added yet.\n");
+		expect((await quest(tree, "rm", "quest/m1")).stderr).toContain(
+			"quest/m1 is a milestone holding 1 other quest documents",
+		);
+		expect(staged(tree)).toEqual(["?? quest/m1/draft.md"]);
+		// A milestone README deleted in the editor but still tracked keeps the guard.
+		rmSync(join(tree.path, "quest/m1/README.md"));
+		expect((await quest(tree, "rm", "-r", "quest/m1")).stderr).toContain(
+			"quest/m1 is a milestone holding 1 other quest documents",
+		);
+	});
+
+	test("removes an empty milestone, m0 included, and the links to it", async () => {
+		for (const path of ["quest/m0", "quest/m0/README.md"]) {
+			const tree = committed(
+				new Tree()
+					.write("quest/README.md", ROOT_README)
+					.write("quest/m0/README.md", "# M0\n\n## Goal\n\nFirst.\n\n## Scheduled\n\n- 2030-01-01 - later\n")
+					.write("quest/m0/notes.txt", "See quest/m0/README.md.\n")
+					.write("quest/m1/README.md", "# M1\n\n## Goal\n\nNext.\n")
+					.write(
+						"quest/m1/later.md",
+						"# [S] Later\n\n## Goal\n\nAfter m0.\n\n## Required\n\n- [M0](/quest/m0/README.md)\n",
+					),
+			);
+			const out = await quest(tree, "rm", path);
+			expect(out).toEqual({
+				code: 0,
+				stdout: "D quest/m0/README.md\nM quest/m1/later.md\n",
+				stderr:
+					"quest: no origin remote, so claims were not checked\n" +
+					"quest: quest/m0/notes.txt is not a quest document, so rm kept it; delete it with git rm if it should go too\n" +
+					"quest: quest/m0/notes.txt:1: mentions quest/m0; update it by hand\n",
+			});
+			expect(tree.read("quest/m1/later.md")).toBe("# [S] Later\n\n## Goal\n\nAfter m0.\n");
+			expect(staged(tree)).toEqual(["D  quest/m0/README.md", "M  quest/m1/later.md"]);
+		}
+	});
+
+	test("refuses a claimed milestone", async () => {
+		const tree = committed(
+			new Tree().write("quest/README.md", ROOT_README).write("quest/backlog/README.md", M0_README),
+		);
+		const remote = initRepository(undefined, { bare: true });
+		git(tree.path, "remote", "add", "origin", remote);
+		git(tree.path, "push", "-q", "origin", "HEAD:refs/heads/quest/backlog/README");
+		const out = await quest(tree, "rm", "quest/backlog");
+		expect(out.code).toBe(1);
+		expect(out.stderr).toContain("quest: refusing to remove claimed milestone: quest/backlog/README;");
+		expect(existsSync(join(tree.path, "quest/backlog/README.md"))).toBe(true);
+		expect(staged(tree)).toEqual([]);
 	});
 
 	test("refuses a directory that holds no quest documents", async () => {

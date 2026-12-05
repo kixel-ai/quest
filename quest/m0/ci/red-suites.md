@@ -8,7 +8,7 @@ Non-goals: skipping, retrying, or reverting anything automatically; deleting a q
 
 ## Plan
 
-Decided 2026-12-04 (maintainer, `/quest-import` of [kixel-ai/quest#1391](https://github.com/kixel-ai/quest/issues/1391), amending the `m0`-by-name and release-gating assumptions below): ✅ Use pure `comparePaths` sort order everywhere with no special-casing of `m0` and drop `quest/m0/ci/m0-gate.md` (`quest check --release`), so neither milestones nor flaky/red-suite quests gate releases into `stable`. File red-suite quests under `<first-milestone>/red/` (the first top-level milestone under `quest/` in sort order, e.g. `quest/m0/red/` when `m0` sorts first), and file port quests in the next milestone after `<first>` (or in `<first>` if no later milestone exists) rather than hard-coding `m0`/`m1` (rejected: hard-coding `quest/m0/`; keeping `quest check --release` to hold `stable` on open quests). See [arbitrary sortable milestones](/quest/m1/sortable-milestones.md).
+Decided 2026-12-04 (maintainer, `/quest-import` of [kixel-ai/quest#1391](https://github.com/kixel-ai/quest/issues/1391), amending the `m0`-by-name and release-gating assumptions below): ✅ Use pure `comparePaths` sort order everywhere with no special-casing of `m0` and drop `quest/m0/ci/m0-gate.md` (`quest check --release`), so neither milestones nor flaky/red-suite quests gate releases into `stable`. File red-suite quests under `<first-milestone>/red/` (the first top-level milestone under `quest/` in sort order, e.g. `quest/m0/red/` when `m0` sorts first), and file port quests in the next milestone after `<first>` (or in `<first>` if no later milestone exists) rather than hard-coding `m0`/`m1` (rejected: hard-coding `quest/m0/`; keeping `quest check --release` to hold `stable` on open quests).
 
 Decided 2026-12-01 (maintainer, `/quest-plan` of the m0 release rule, from moq's rule in [moq-dev/moq#10141](https://github.com/moq-dev/moq/pull/10141) that a regression or flake a Nightly batch or a release check finds is filed in m0):
 
@@ -39,7 +39,3 @@ Test that a restart or rescan after the maintainer deletes a red-suite quest doe
 ## Closes
 
 - [#1211](https://github.com/kixel-ai/quest/issues/1211)
-
-## Related
-
-- [Support arbitrary sortable milestone names](/quest/m1/sortable-milestones.md) - generalizes milestone sort order and first-milestone resolution
