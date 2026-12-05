@@ -133,14 +133,16 @@ fakes(
 		const responses = join(s.repo, ".tmp/responses.md");
 		const later = await quest("--root", s.repo, "review", "--harness", "claude", "--responses", responses);
 		expect(later.code, later.stderr).toBe(0);
-		const resumed = at(s.calls(), "high").at(-1)!;
-		expect(resumed.stdin).toContain(`your last review covered ${previous}`);
-		// The same directory as the first round's, so the resumed turn's flags match.
-		expect(resumed.argv).toEqual(
+		const fresh = at(s.calls(), "high").at(-1)!;
+		expect(fresh.stdin).toContain(`the last review covered ${previous}`);
+		expect(fresh.argv).toContain("--session-id");
+		expect(fresh.argv).not.toContain("--resume");
+		expect(fresh.argv).toContain("--json-schema");
+		expect(fresh.argv).toEqual(
 			expect.arrayContaining(["--add-dir", first.argv[first.argv.indexOf("--add-dir") + 1]!]),
 		);
-		expect(read(resumed, "since.patch")).toContain("-export const x = 3;\n+export const x = 4;");
-		expect(read(resumed, "change.patch")).toContain("+export const x = 4;");
+		expect(read(fresh, "since.patch")).toContain("-export const x = 3;\n+export const x = 4;");
+		expect(read(fresh, "change.patch")).toContain("+export const x = 4;");
 	},
 	20_000,
 );
@@ -292,7 +294,7 @@ fakes(
 );
 
 fakes(
-	"every session a round starts is queued for the record sender with its PR, and a resumed one again once it runs",
+	"every session a round starts is queued for the record sender with its PR, including each fresh later round",
 	async () => {
 		const s = setup();
 		write(s.repo, "AGENTS.md", `HEAD-ROOT rule\n${REFERENCE_LINE}\n`);
@@ -340,18 +342,18 @@ fakes(
 		);
 		expect(queued()).toEqual(sessions);
 
-		// A new head resumes both seats, which spent tokens again, so each is queued once more under its same session,
-		// with the PR its record went to.
+		// A new head runs the classifier and both seats in fresh CLI sessions, queuing three new session ids with the
+		// PR its record went to.
 		pulls.push({ number: 8, body: null });
 		write(s.repo, "src/lib.ts", "export const x = 3;\n");
 		git(s.repo, "commit", "-qam", "another constant");
 		const next = await quest("--root", s.repo, "review");
 		expect(next.code, next.stderr).toBe(0);
 		const after = queued();
-		// The new head's classifier is a new session; each seat's resumed session is queued again under its own id.
 		expect(after).toHaveLength(sessions.length + 3);
 		for (const each of sessions) expect(after).toContain(each);
-		expect(after.filter((each) => each === "codex thread-1")).toHaveLength(2);
+		expect(new Set(after).size).toBe(sessions.length + 3);
+		expect(after.filter((each) => each.startsWith("codex "))).toHaveLength(2);
 		const url = "https://github.com/acme/widget/pull/8";
 		expect(entries().filter((each) => each.reviewed.pull === url)).toHaveLength(3);
 	},

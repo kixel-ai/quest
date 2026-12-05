@@ -119,7 +119,8 @@ fakes("a detached checkout continues the session of the branch --branch names", 
 	const responses = join(s.repo, ".tmp", "responses.md");
 	const round = await quest("--root", s.repo, "review", "--branch", "feature", "--responses", responses);
 	expect(round.stderr).toBe("");
-	expect(round.stdout).toContain("session thread-1\nround 2\n");
+	expect(round.stdout).toMatch(/session thread-[0-9a-f]+\nround 2\n/);
+	expect(round.stdout).not.toContain("session thread-1\n");
 	expect(at(s.calls(), "xhigh").filter((c) => c.argv[1] === "review")).toHaveLength(1);
 });
 
@@ -367,9 +368,10 @@ test("contributorPrompt shows a contributor's whole body, and a later round show
 	});
 	expect(first).toContain("cannot push to the base");
 	expect(first).toContain('"Fix."');
-	// A later round shows the body as it is now, so editing it needs no new session.
+	// A later round shows the body as it is now, so editing it needs no new full review.
 	const later = laterPrompt({
 		...change,
+		rules: null,
 		previous: "ccc",
 		diff: "/d/change.patch",
 		since: "/d/since.patch",
@@ -383,6 +385,7 @@ test("contributorPrompt shows a contributor's whole body, and a later round show
 	expect(
 		laterPrompt({
 			...change,
+			rules: null,
 			previous: "ccc",
 			diff: "/d/change.patch",
 			since: "/d/since.patch",
@@ -490,7 +493,7 @@ fakes("claude reviews read-only with the base's instructions, then reports in th
 		expect(call.instructions).toContain("BASE-ROOT rule");
 		expect(call.instructions).not.toContain("HEAD-ROOT rule");
 		expect(call.env.CODEX_THREAD_ID).toBeUndefined();
-		expect(call.env.CLAUDE_CODE_PROMPT_CACHE_TTL).toBe("1h");
+		expect(call.env.CLAUDE_CODE_PROMPT_CACHE_TTL).toBeUndefined();
 	}
 });
 
@@ -510,47 +513,53 @@ fakes("a review is a usage error with a Git older than 2.41, which has no --attr
 	expect(s.calls()).toEqual([]);
 });
 
-fakes("a later round resumes the session with the new head and the author's responses", async () => {
-	const s = setup();
-	expect((await quest("--root", s.repo, "review")).code).toBe(0);
-	const missing = await quest("--root", s.repo, "review");
-	expect(missing.code).toBe(2);
-	expect(missing.stderr).toContain("pass --responses");
+fakes(
+	"a later round starts a fresh CLI session with the new head, rules, finding details, and the author's responses",
+	async () => {
+		const s = setup();
+		expect((await quest("--root", s.repo, "review")).code).toBe(0);
+		const missing = await quest("--root", s.repo, "review");
+		expect(missing.code).toBe(2);
+		expect(missing.stderr).toContain("pass --responses");
 
-	write(s.repo, "src/lib.ts", "export const x = 4;\n");
-	git(s.repo, "commit", "-qam", "fix");
-	const responses = join(s.repo, ".tmp", "responses.md");
-	write(s.repo, ".tmp/responses.md", "Fixed at src/lib.ts:1.\n");
-	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
-	const later = await quest("--root", s.repo, "review", "--responses", responses);
-	expect(later.code, later.stderr).toBe(0);
-	expect(later.stdout).toContain("round 2\n");
-	expect(later.stdout).toContain("findings 0\n");
-	expect(later.stdout).toMatch(/\nnext done: no findings remain on this head\n$/);
-	// The round settles the last round's finding, by its number in the prompt.
-	const first = git(s.repo, "rev-parse", "HEAD~1");
-	expect(later.stdout).toContain(
-		`earlier 1 ${first}\n\n1. fixed high src/lib.ts:2 Off by one\n  Checked against the head.\n`,
-	);
-	expect(at(s.calls(), "high")).toEqual([]);
+		write(s.repo, "src/lib.ts", "export const x = 4;\n");
+		git(s.repo, "commit", "-qam", "fix");
+		const responses = join(s.repo, ".tmp", "responses.md");
+		write(s.repo, ".tmp/responses.md", "Fixed at src/lib.ts:1.\n");
+		stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
+		const later = await quest("--root", s.repo, "review", "--responses", responses);
+		expect(later.code, later.stderr).toBe(0);
+		expect(later.stdout).toContain("round 2\n");
+		expect(later.stdout).toContain("findings 0\n");
+		expect(later.stdout).toMatch(/\nnext done: no findings remain on this head\n$/);
+		// The round settles the last round's finding, by its number in the prompt.
+		const first = git(s.repo, "rev-parse", "HEAD~1");
+		expect(later.stdout).toContain(
+			`earlier 1 ${first}\n\n1. fixed high src/lib.ts:2 Off by one\n  Checked against the head.\n`,
+		);
+		expect(at(s.calls(), "high")).toEqual([]);
 
-	const calls = at(s.calls(), "xhigh");
-	const resumed = calls.at(-1)!;
-	expect(resumed.argv.slice(0, 2)).toEqual(["exec", "resume"]);
-	expect(resumed.argv.at(-2)).toBe("thread-1");
-	const bounded = JSON.parse(readFileSync(resumed.argv[resumed.argv.indexOf("--output-schema") + 1], "utf8"));
-	expect(bounded.required).toEqual(["score", "rationale", "recommendation", "findings", "earlier"]);
-	// Nothing was settled without a fix, so the prompt lists no settled findings.
-	expect(resumed.stdin).not.toContain("<settled-findings>");
-	expect(resumed.stdin).toContain("Fixed at src/lib.ts:1.");
-	expect(resumed.stdin).toContain("<earlier-findings>\n1. high src/lib.ts:2 Off by one\n</earlier-findings>");
-	// The session was given the rules already, and they have not changed.
-	expect(resumed.stdin).not.toContain("BASE-REVIEW rule");
-	expect(resumed.stdin).not.toContain("differ from those you were given");
-	const head = git(s.repo, "rev-parse", "HEAD");
-	expect(resumed.stdin).toContain(`\`${git(s.repo, "rev-parse", "origin/main")}..${head}\``);
-	expect(calls.filter((c) => c.argv[1] === "review")).toHaveLength(1);
-});
+		const calls = at(s.calls(), "xhigh");
+		const fresh = calls.at(-1)!;
+		expect(fresh.argv.slice(0, 2)).toEqual(["exec", "--json"]);
+		expect(fresh.argv).not.toContain("resume");
+		const bounded = JSON.parse(readFileSync(fresh.argv[fresh.argv.indexOf("--output-schema") + 1], "utf8"));
+		expect(bounded.required).toEqual(["score", "rationale", "recommendation", "findings", "earlier"]);
+		// Nothing was settled without a fix, so the prompt lists no settled findings.
+		expect(fresh.stdin).not.toContain("<settled-findings>");
+		expect(fresh.stdin).toContain("Fixed at src/lib.ts:1.");
+		expect(fresh.stdin).toContain(
+			"<earlier-findings>\n1. high src/lib.ts:2 Off by one\n  average([3]) is 0.\n</earlier-findings>",
+		);
+		// Fresh sessions receive both the shared review rules and the base's REVIEW.md.
+		expect(fresh.stdin).toContain("<shared-review-rules>");
+		expect(fresh.stdin).toContain("BASE-REVIEW rule");
+		expect(fresh.stdin).not.toContain("differ from those you were given");
+		const head = git(s.repo, "rev-parse", "HEAD");
+		expect(fresh.stdin).toContain(`\`${git(s.repo, "rev-parse", "origin/main")}..${head}\``);
+		expect(calls.filter((c) => c.argv[1] === "review")).toHaveLength(1);
+	},
+);
 
 fakes("--new starts over, and a first round takes no responses", async () => {
 	const s = setup();

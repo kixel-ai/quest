@@ -64,8 +64,8 @@ test("review levels move the size by risk, and their ladders fill seats left to 
 		["S", 1, ["codex gpt-6.2-sol xhigh", "claude claude-opus-5-5 high"]],
 		["M", 2, ["codex gpt-6.2-sol xhigh", "claude claude-opus-5-5 medium"]],
 		["L", 2, ["codex gpt-6.2-sol xhigh", "claude claude-opus-5-5 high"]],
-		["XL", 3, ["codex gpt-6.2-astra high", "claude claude-opus-5-5 xhigh", "codex gpt-6.2-sol xhigh"]],
-		["XXL", 3, ["codex gpt-6.2-astra xhigh", "claude claude-opus-5-5 xhigh", "codex gpt-6.2-sol xhigh"]],
+		["XL", 2, ["codex gpt-6.2-astra high", "claude claude-opus-5-5 xhigh"]],
+		["XXL", 2, ["codex gpt-6.2-astra xhigh", "claude claude-opus-5-5 xhigh"]],
 	]);
 	for (const { models } of Object.values(REVIEWS)) {
 		expect(models.every((e) => e.effort !== "low")).toBe(true);
@@ -79,13 +79,13 @@ test("review levels move the size by risk, and their ladders fill seats left to 
 			!harnesses.includes(e.harness);
 	const seated = (level: Level, explore: boolean, runs: (e: Asked) => boolean) =>
 		named(fill(REVIEWS[level], explore, runs)).map((each) => each.split(" ")[1]);
-	expect(seated("XL", false, () => true)).toEqual(["gpt-6.2-astra", "claude-opus-5-5", "gpt-6.2-sol"]);
+	expect(seated("XL", false, () => true)).toEqual(["gpt-6.2-astra", "claude-opus-5-5"]);
 	expect(seated("XL", false, without("codex"))).toEqual(["claude-opus-5-5"]);
-	expect(seated("XXL", false, without("claude"))).toEqual(["gpt-6.2-astra", "gpt-6.2-sol"]);
+	expect(seated("XXL", false, without("claude"))).toEqual(["gpt-6.2-astra"]);
 	expect(seated("M", false, without("codex"))).toEqual(["claude-opus-5-5"]);
 	expect(seated("S", false, without("codex"))).toEqual(["claude-opus-5-5"]);
 	const but = (model: string) => (e: Asked) => e.model !== model;
-	expect(seated("XL", false, but("claude-opus-5-5"))).toEqual(["gpt-6.2-astra", "gpt-6.2-sol"]);
+	expect(seated("XL", false, but("claude-opus-5-5"))).toEqual(["gpt-6.2-astra"]);
 	// An explored PR moves the first model last, so it runs only in place of one that cannot.
 	expect(seated("S", true, () => true)).toEqual(["claude-opus-5-5"]);
 	expect(seated("S", true, but("claude-opus-5-5"))).toEqual(["gpt-6.2-sol"]);
@@ -310,7 +310,7 @@ fakes("--exclude-model avoids each model it names, and every model weaker than i
 
 	// Exclusions that leave no tier's level enough models fail before spending a classifier turn.
 	const twoSeat = setup(null);
-	const avoided = ["gpt-6.2-sol", "claude-fable-5-2"].flatMap((m) => ["--exclude-model", m]);
+	const avoided = ["claude-opus-5-5", "claude-fable-5-2"].flatMap((m) => ["--exclude-model", m]);
 	const excluded = await quest("--root", twoSeat.repo, "review", "--size", "L", ...avoided);
 	expect(excluded.code).toBe(2);
 	expect(excluded.stderr).toContain("level L seats 2 reviewers, and only 1 of its models are not avoided");

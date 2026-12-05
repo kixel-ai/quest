@@ -1226,7 +1226,7 @@ const required = (name: string): string => {
 
 if (import.meta.main) {
 	const args = process.argv.slice(2);
-	const usage = "usage: bun src/backfill.ts [--dry-run] [--dir <mirror>] [--admit <snapshot>]";
+	const usage = "usage: backfill [--dry-run] [--dir <mirror>] [--admit <snapshot>]";
 	const value = (flag: string) => {
 		const at = args.indexOf(flag);
 		if (at < 0) return null;
