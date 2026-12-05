@@ -119,6 +119,13 @@ interface Panel {
 	sql: (filters: Filters, includeRunKey?: boolean) => string;
 }
 
+/**
+ * The key ordering milestones as `comparePaths` does: each run of digits zero-padded so it compares by value, `m10`
+ * after `m9`, then the raw name.
+ */
+const MILESTONE_ORDER = `arrayStringConcat(arrayMap(t -> if(match(t, '^[0-9]'), leftPad(t, 20, '0'), t),
+	extractAll(milestone, '[0-9]+|[^0-9]+'))), milestone`;
+
 export const panels: Record<(typeof pages)[keyof typeof pages]["panels"][number] | "caches", Panel> = {
 	pulse: {
 		title: "Cross-repository pulse",
@@ -138,20 +145,20 @@ export const panels: Record<(typeof pages)[keyof typeof pages]["panels"][number]
 		description: "Net progress from the open quest count seven days ago. A missing baseline has no percentage.",
 		sources: ["ui_milestones"],
 		sql: ({ repo, milestone }) => `SELECT repository, milestone, open_quests, ready, claimed, blocked, waiting,
-			quests_7d_ago, burned_7d, progress_pct FROM ui_milestones WHERE observed_ms = 0${repo}${milestone} ORDER BY repository, milestone`,
+			quests_7d_ago, burned_7d, progress_pct FROM ui_milestones WHERE observed_ms = 0${repo}${milestone} ORDER BY repository, ${MILESTONE_ORDER}`,
 	},
 	burndown: {
 		title: "Milestone burndown",
 		chart: { x: "day", y: ["open_quests"], group: ["repository", "milestone"] },
 		sources: ["ui_burndown"],
 		sql: ({ window, repo, milestone }) => `SELECT day, repository, milestone, open_quests FROM ui_burndown
-			WHERE ${window}${repo}${milestone} ORDER BY repository, milestone, day DESC`,
+			WHERE ${window}${repo}${milestone} ORDER BY repository, ${MILESTONE_ORDER}, day DESC`,
 	},
 	quests: {
 		title: "Quests",
 		sources: ["ui_quests"],
 		sql: ({ repo, milestone, state }) => `SELECT repository, milestone, title, state, size, quest_url, claim_url
-			FROM ui_quests WHERE kind = 'quest'${repo}${milestone}${state} ORDER BY repository, milestone, path`,
+			FROM ui_quests WHERE kind = 'quest'${repo}${milestone}${state} ORDER BY repository, ${MILESTONE_ORDER}, path`,
 	},
 	claims: {
 		title: "Quiet claims",

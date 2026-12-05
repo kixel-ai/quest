@@ -1,6 +1,6 @@
 # Pull requests
 
-- Merge the base only on conflict or when `quest merge`/the merge queue refuses the head. Confirm the PR is still open before pushing (pushing after merge recreates the branch).
+- Merge the base only on conflict or when `quest merge`/the merge queue refuses the head.
 - Before marking ready, exercise the change on its real surface, run `/quest-review`, and record in the PR body:
   - `## Validation`: checks and real-surface verification run (note any merge-queue slowdown and why it is worth it).
   - `## Models`: `Size: <size>` (matching the quest or skill PR) plus `Implementer: <harness>, <model-id>, <effort>` per session, newest last: paste the line `quest implementer` prints, or if it fails write it yourself with `unknown` for what the session doesn't report.

@@ -1,5 +1,5 @@
 ---
-description: Use when the user asks to finish up or wind down a /quest-run, letting running agents finish without starting new quests. Not for starting or continuing quest work.
+description: Use when the user asks to finish up or wind down a /quest-run without starting new quests. Not for starting or continuing quest work.
 skills: run
 ---
 

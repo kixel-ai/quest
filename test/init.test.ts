@@ -582,6 +582,47 @@ test("init plants each audit in the milestone after the lowest one with work lef
 	expect(ready(load(dir), "2026-11-10")).toEqual(["quest/m1/work.md"]);
 });
 
+test("init plants each audit in the next named milestone in path order after the lowest open one", () => {
+	const dir = tempDir();
+	write(dir, "quest/README.md", "# Quests\n\n## Goal\n\nWork.\n");
+	for (const name of ["0.22.0", "0.22.x", "0.23.0", "backlog"])
+		write(dir, `quest/${name}/README.md`, `# ${name}\n\n## Goal\n\nWork.\n`);
+	// 0.22.0 is finished; 0.22.x holds work, so the stubs wait for it in 0.23.0.
+	write(dir, "quest/0.22.x/work.md", QUEST);
+	write(dir, "quest/backlog/later.md", QUEST);
+	expect(init(dir).filter((path) => path.startsWith("quest/"))).toEqual(stubs("0.23.0"));
+	expect(read(dir, "quest/0.23.0/audit-tree.md")).toContain(
+		"\n## Required\n\n- [0.22.x](/quest/0.22.x/README.md) - the audit runs after it\n",
+	);
+	expect(findings(dir)).toEqual([]);
+	expect(ready(load(dir), "2026-11-10")).toEqual(["quest/0.22.x/work.md", "quest/backlog/later.md"]);
+});
+
+test("init encodes a milestone name in the link a stub requires it by", () => {
+	const dir = tempDir();
+	write(dir, "quest/README.md", "# Quests\n\n## Goal\n\nWork.\n");
+	write(dir, "quest/release#1/README.md", "# One\n\n## Goal\n\nWork.\n");
+	write(dir, "quest/release#1/work.md", QUEST);
+	write(dir, "quest/release#2/README.md", "# Two\n\n## Goal\n\nWork.\n");
+	expect(init(dir).filter((path) => path.startsWith("quest/"))).toEqual(stubs("release#2"));
+	expect(read(dir, "quest/release#2/audit-tree.md")).toContain(
+		"- [release#1](/quest/release%231/README.md) - the audit runs after it\n",
+	);
+	expect(findings(dir)).toEqual([]);
+});
+
+test("init plants each audit unblocked in the lowest open milestone when no milestone follows it", () => {
+	const dir = tempDir();
+	write(dir, "quest/README.md", "# Quests\n\n## Goal\n\nWork.\n");
+	write(dir, "quest/0.22.0/README.md", "# Done\n\n## Goal\n\nShipped.\n");
+	write(dir, "quest/backlog/README.md", "# Backlog\n\n## Goal\n\nSomeday.\n");
+	write(dir, "quest/backlog/work.md", QUEST);
+	expect(init(dir).filter((path) => path.startsWith("quest/"))).toEqual(stubs("backlog"));
+	expect(read(dir, "quest/backlog/audit-tree.md")).not.toContain("## Required");
+	expect(findings(dir)).toEqual([]);
+	expect(ready(load(dir), "2026-11-10")).toEqual(["quest/backlog/work.md", ...stubs("backlog")].sort());
+});
+
 test("init plants no audit a quest names or the root skips, and never edits a planted stub", () => {
 	const dir = tempDir();
 	write(

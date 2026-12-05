@@ -11,6 +11,6 @@ This quest stub runs the audit above. The stub's Plan holds repo-specific learni
 
 Plan the next run in the same PR, then run `quest check`:
 1. Delete this stub with `quest rm` (clears `Required` links to it).
-2. Recreate the same filename in the next milestone (e.g. `quest/m1/audit-deps.md` -> `quest/m2/audit-deps.md`, creating that milestone's `README.md` with a one-line Goal if missing).
-3. Use the title and size from `quest audit`, keep Goal and `## Audit`, add `## Required` on the milestone this run sat in (unless deleting this stub finished it, or the stub used a different trigger), and add `## Scheduled` one week from today.
+2. Recreate the same filename in the next milestone in path order (e.g. `quest/m1/audit-deps.md` -> `quest/m2/audit-deps.md`, creating an `mN` milestone's `README.md` with a one-line Goal if missing; with no later milestone after another name, in the same one).
+3. Use the title and size from `quest audit`, keep Goal and `## Audit`, add `## Required` on the milestone this run sat in (unless the next run stays in it, deleting this stub finished it, or the stub used a different trigger), and add `## Scheduled` one week from today.
 4. Carry forward in Plan only repo-specific baselines, exclusions, and check-first notes (findings stay in the PR).

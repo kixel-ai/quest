@@ -499,7 +499,7 @@ async function take(
 			// Start at the base: the agent loads its instructions and tooling only from code already landed.
 			base,
 		);
-		if (!conflict) writeKnownFlaky(state, checkout);
+		if (!conflict) writeKnownFlaky(state, checkout, context.root, base.sha);
 		const job: WatchJob = {
 			checkout,
 			started: deps.now(),

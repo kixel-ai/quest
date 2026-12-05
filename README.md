@@ -44,7 +44,7 @@ That file sits in your quest log, a tree under `quest/`:
 quest/
   README.md           # The roadmap
   m0/
-    README.md         # What blocks the next release
+    README.md         # The first milestone
     export.md         # Ready
     download.md       # Required: export.md
 ```
@@ -53,20 +53,21 @@ Folders are **epics**, and the quests in a folder are its children; its
 README lists only what blocks it, never its children, and holds back every quest
 under it until that clears. The README is the epic's
 own quest, and it becomes ready once its children have merged. The top folders
-(`m0`, `m1`, ...) are **milestones**. `m0` holds only release blockers, filed
-regressions and flakes included: any quest in it holds every release until a PR
-fixes it or a maintainer deletes its quest to accept it. Later milestones give
-the rest of the work a delivery horizon, including work that can only run after
-a release, such as porting a fix onto a release branch.
+are **milestones**, priority buckets run in path order, each run of digits by
+value: `m0`, `m1`, ..., `m10`, or release names such as `0.22.0`, `0.22.x`,
+`0.23.0`. Names sort as text otherwise, so `backlog` comes before `m0`; pick
+names that sort in the order the work should run. Milestones gate nothing, a
+release included; they rank ready work and tell `quest init` where to plant
+audits.
 Finishing a quest deletes its file and edits no README, so PRs that finish
 sibling quests do not conflict.
 
 When a quest is complete, its PR removes the plan and the links that depended
 on it, so the quests that required it can become ready. A PR that leaves work
-rewrites the plan to what remains. Milestones are never
-deleted, so a PR that finishes one (its folder holds no other quest and its
+rewrites the plan to what remains. Finishing a milestone does not
+delete it, so a PR that finishes one (its folder holds no other quest and its
 README has no `Required` left) removes the links to that milestone too;
-`quest check` flags any it misses. The
+`quest check` flags any it misses. `quest rm` retires an empty one. The
 finished plan stays in Git history, beside the code that completed it.
 
 Work is taken through an open change on the forge. On GitHub, a draft PR
@@ -264,10 +265,12 @@ Run the `deps` audit: `quest audit deps` prints what it checks, what each findin
 ```
 
 `quest init` plants this stub for each audit no quest names, in the milestone
-after the lowest one with work left, requiring it, and creates that milestone
-when missing; with no work left, the stubs are ready at once. It never edits a
+after the lowest one with work left, requiring it: after `mN` that is m(N+1),
+created when missing, and after any other name the next milestone in path
+order, or, with none after it, that milestone itself, with no `Required` of
+its own. With no work left, the stubs are ready at once. It never edits a
 stub afterwards. The run's PR deletes the stub and creates the next one a
-milestone later, titled and sized as `quest audit` lists it, scheduled a week out, so improving a definition reaches every
+milestone later (or in the same one when none follows), titled and sized as `quest audit` lists it, scheduled a week out, so improving a definition reaches every
 repository on its next run. To opt out, list the audit in the root
 `quest/README.md`:
 
@@ -470,7 +473,10 @@ it. They run `quest check` on the result and exit 1 if it fails, for example
 when a quest moved into a folder with no README.
 
 An epic is its directory or README; removing one that holds other tracked
-quests needs `-r`. The root and milestones are never moved or removed. `rm`
+quests needs `-r`. The root is never moved or removed, and milestones are
+never moved. `rm` retires a milestone only once it holds no other quest
+(tracked or untracked) and its README has no claim branch or open PR, as `mv`
+checks; an open PR that adds quests into it is not checked. `rm`
 deletes only the quest documents git tracks: an epic's other tracked files,
 such as designs, and its untracked drafts stay and are named on stderr, and it
 refuses an untracked draft on its own. `mv` refuses a destination that exists,
@@ -1105,9 +1111,9 @@ hide a real bug. When a listed test flakes again, the fixer also commits its
 disabling on a `disable` branch from the base: only the skip in the test
 framework's own form, naming that follow-up quest. The watcher validates that
 commit as it does a fix, against the base's protected paths, refusing any edit under `quest/`, then commits
-the follow-up quest on top from a fixed template, `quest/m0/flaky/<name>.md`
-in the repository's m0 `flaky` epic, to fix or delete the test, creating the
-epic's README when the base has none. It pushes the result to `quest-land/flaky-<sha>`, opens it as a pull
+the follow-up quest on top from a fixed template, `quest/<milestone>/flaky/<name>.md`
+in a `flaky` epic of the base's first milestone in path order, to fix or delete the test, creating the
+epic's README when the base has none. With no milestone, the test is recorded but never disabled. It pushes the result to `quest-land/flaky-<sha>`, opens it as a pull
 request with its Review recorded, and enqueues it like any other, with no
 maintainer's pick. A refused disable waits for the test's next flake, and a
 pull request GitHub refuses to enqueue says so and waits for a maintainer.
@@ -3800,7 +3806,7 @@ losing your plans. The binary carries the skills, your tool manager (mise or nix
 pins its version, and your repository's instructions stay yours. Quest supports
 macOS, Linux, and [native Windows](docs/windows.md).
 
-[`m0`](quest/m0/) holds what blocks the next release, and [the quest tree](quest/README.md) the rest of the roadmap.
+[`m0`](quest/m0/) holds the most urgent work, and [the quest tree](quest/README.md) the rest of the roadmap.
 
 ## Contributing
 
