@@ -1,5 +1,5 @@
 // quest fmt: the dev shell's treefmt, run directly inside that shell and through nix develop outside it, or the
-// fmt task quest.toml declares instead.
+// [fmt] table quest.toml declares instead.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
