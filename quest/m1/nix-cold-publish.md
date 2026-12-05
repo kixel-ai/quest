@@ -18,9 +18,11 @@ Decided 2026-12-03 (maintainer, /quest-run): ✅ Plan diagnosis of the cold publ
 
 Decided 2026-12-03 (maintainer, /quest-run): ✅ Land the B2 diagnostics first and keep this quest open; the repair follows once the deployed cache Worker logs B2's reason. (Rejected: grant a B2 read key first; repair blind by trusting a `206` ranged `GET`.) [Maintainer decision](https://github.com/kixel-ai/quest/pull/1327#issuecomment-7382195729)
 
+Decided 2026-12-05 (maintainer, /quest-run): ✅ Land the logging fix without retries and keep this quest open; choose the repair from B2's error codes once they appear in Workers Logs. (Rejected: add Worker retries for B2 `429`/`5xx` now; delete the quest.) [Maintainer decision](https://github.com/kixel-ai/quest/pull/1409#issuecomment-7439894514)
+
 ## Waiting
 
-- Maintainer (action): once this quest's logging fix deploys to `kixel-quest-cache`, wait for a failed `kixel-ai/rust2` `Publish Nix cache` run (`gh run list -R kixel-ai/rust2 --workflow 'Publish Nix cache' --status failure`) and read the `Nix cache push failed` and `Nix cache read unavailable` entries from its minute in `kixel-quest-cache`'s Workers Logs, which now end with B2's `status (Code: Message)`. Record the codes in the Plan.
+- Maintainer (action): once this quest's logging fix deploys to `kixel-quest-cache`, wait for a failed `kixel-ai/rust2` `Publish Nix cache` run (`gh run list -R kixel-ai/rust2 --workflow 'Publish Nix cache' --status failure`) and read the `Nix cache push failed` and `Nix cache read unavailable` entries from its minute in `kixel-quest-cache`'s Workers Logs, which now end with B2's `status (Code: Message)`. Record the codes in the Plan, then choose the repair from them.
 
 ## Closes
 
