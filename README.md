@@ -64,8 +64,8 @@ sibling quests do not conflict.
 
 When a quest is complete, its PR removes the plan and the links that depended
 on it, so the quests that required it can become ready. A PR that leaves work
-rewrites the plan to what remains. Milestones are never
-deleted, so a PR that finishes one (its folder holds no other quest and its
+rewrites the plan to what remains. Finishing a milestone does not
+delete it, so a PR that finishes one (its folder holds no other quest and its
 README has no `Required` left) removes the links to that milestone too;
 `quest check` flags any it misses. `quest rm` retires an empty one. The
 finished plan stays in Git history, beside the code that completed it.
@@ -267,10 +267,10 @@ Run the `deps` audit: `quest audit deps` prints what it checks, what each findin
 `quest init` plants this stub for each audit no quest names, in the milestone
 after the lowest one with work left, requiring it: after `mN` that is m(N+1),
 created when missing, and after any other name the next milestone in path
-order, or, with none after it, that milestone itself, unblocked. With no work
-left, the stubs are ready at once. It never edits a
+order, or, with none after it, that milestone itself, with no `Required` of
+its own. With no work left, the stubs are ready at once. It never edits a
 stub afterwards. The run's PR deletes the stub and creates the next one a
-milestone later, titled and sized as `quest audit` lists it, scheduled a week out, so improving a definition reaches every
+milestone later (or in the same one when none follows), titled and sized as `quest audit` lists it, scheduled a week out, so improving a definition reaches every
 repository on its next run. To opt out, list the audit in the root
 `quest/README.md`:
 
@@ -476,7 +476,8 @@ when a quest moved into a folder with no README.
 An epic is its directory or README; removing one that holds other tracked
 quests needs `-r`. The root is never moved or removed, and milestones are
 never moved. `rm` retires a milestone only once it holds no other quest
-(tracked or untracked) and has no claim branch or open PR, as `mv` checks. `rm`
+(tracked or untracked) and its README has no claim branch or open PR, as `mv`
+checks; an open PR that adds quests into it is not checked. `rm`
 deletes only the quest documents git tracks: an epic's other tracked files,
 such as designs, and its untracked drafts stay and are named on stderr, and it
 refuses an untracked draft on its own. `mv` refuses a destination that exists,

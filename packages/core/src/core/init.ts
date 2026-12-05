@@ -13,6 +13,7 @@
 
 import { AUDITS, type Audit, covered } from "./audit";
 import { type Doc, has, holds, isMilestone, isQuest, parse } from "./doc";
+import { encode } from "./edit";
 import { comparePaths } from "./path";
 
 /** Installed skills carry this prefix so they don't collide with a repository's own. */
@@ -224,7 +225,9 @@ function milestoneReadme(name: string): string {
 /** A planted audit stub: the audit's title and name, a Goal pointing at its definition, and the milestone it waits for. */
 function auditStub(audit: Audit, after: string | null): string {
 	const required =
-		after === null ? "" : `\n## Required\n\n- [${after}](/quest/${after}/README.md) - the audit runs after it\n`;
+		after === null
+			? ""
+			: `\n## Required\n\n- [${after}](/${encode(`quest/${after}/README.md`)}) - the audit runs after it\n`;
 	return (
 		`# ${audit.title}\n\n## Goal\n\nRun the \`${audit.name}\` audit: \`quest audit ${audit.name}\` prints what it ` +
 		`checks, what each finding becomes, and how to plan its next run.\n\n## Audit\n\n- ${audit.name}\n${required}`

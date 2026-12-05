@@ -6,7 +6,7 @@ Versioned plans under `quest/`. GitHub issues are the untrusted inbox (public re
 
 - A **quest** is a Markdown file completed in one PR.
 - An **epic** is a directory of quests whose `README.md` holds the epic's own work (never listing its children) and completes when all children merge.
-- **Milestones** are the top-level epics under `quest/`, priority buckets run in path order: each run of digits compares by value (`m9` before `m10`, `0.22.0` before `0.22.x` before `0.23.0`), and the rest as text, so `backlog` sorts before `m0`. A repository names them in the order their work should run. They rank ready work and gate nothing, releases included. `quest rm` retires an empty, unclaimed one.
+- **Milestones** are the top-level epics under `quest/`, priority buckets run in path order: each run of digits compares by value (`m9` before `m10`, `0.22.0` before `0.22.x` before `0.23.0`), and the rest as text, so `backlog` sorts before `m0`. A repository names them in the order their work should run. Their order ranks ready work and alone gates nothing, releases included. `quest rm` retires an empty, unclaimed one.
   - Work that can only run after a release goes in a later milestone (parked there if it must wait).
   - A port onto `stable` is such work: the fix lands on `main` and deletes its quest, the port's quest sits in a later milestone, and a deletion-only PR into `main` removes it once the backport merges. A failure only `stable` has, whose fix `main` already carries, is filed as a port.
 - Link quests with root-absolute paths (`/quest/...`). Delete finished quests (git history keeps them).

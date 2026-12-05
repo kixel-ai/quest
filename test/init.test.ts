@@ -598,6 +598,19 @@ test("init plants each audit in the next named milestone in path order after the
 	expect(ready(load(dir), "2026-11-10")).toEqual(["quest/0.22.x/work.md", "quest/backlog/later.md"]);
 });
 
+test("init encodes a milestone name in the link a stub requires it by", () => {
+	const dir = tempDir();
+	write(dir, "quest/README.md", "# Quests\n\n## Goal\n\nWork.\n");
+	write(dir, "quest/release#1/README.md", "# One\n\n## Goal\n\nWork.\n");
+	write(dir, "quest/release#1/work.md", QUEST);
+	write(dir, "quest/release#2/README.md", "# Two\n\n## Goal\n\nWork.\n");
+	expect(init(dir).filter((path) => path.startsWith("quest/"))).toEqual(stubs("release#2"));
+	expect(read(dir, "quest/release#2/audit-tree.md")).toContain(
+		"- [release#1](/quest/release%231/README.md) - the audit runs after it\n",
+	);
+	expect(findings(dir)).toEqual([]);
+});
+
 test("init plants each audit unblocked in the lowest open milestone when no milestone follows it", () => {
 	const dir = tempDir();
 	write(dir, "quest/README.md", "# Quests\n\n## Goal\n\nWork.\n");

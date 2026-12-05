@@ -1240,15 +1240,21 @@ test("a flaky test's follow-up quest goes in the base's first milestone in path 
 		return execFileSync("git", ["-C", root, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
 	};
 	const readme = "# M\n\n## Goal\n\nWork.\n";
-	const round = (sha: string, failure: string) => ({
-		job: `job-${failure}.json`,
+	const round = (sha: string, failure: string, extra: { quest?: string; disable?: string } = {}) => ({
+		job: `job-${failure}-${extra.quest}.json`,
 		number: 5,
 		dropped: at(1),
 		jobs: [],
 		base: { ref: "main", sha },
 		checkout: root,
 		failure,
-		result: { number: 5, action: "requeue" as const, reason: "healthy; flaky test", cause: "flaky" as const },
+		result: {
+			number: 5,
+			action: "requeue" as const,
+			reason: "healthy; flaky test",
+			cause: "flaky" as const,
+			...extra,
+		},
 		attribution: "Claude",
 	});
 	const state = tempDir();
@@ -1271,7 +1277,14 @@ test("a flaky test's follow-up quest goes in the base's first milestone in path 
 	expect(recordFlaky(root, state, round(named, "just test: render_timeout"))).toEqual([]);
 	expect(readFlaky(state)[0].quest).toBe("quest/0.22.x/flaky/render-timeout.md");
 	execFileSync("git", ["-C", root, "rm", "-q", "-r", "quest/0.22.x", "quest/0.23.0"]);
-	expect(firstMilestone(root, commit({}))).toBe("quest/m9");
+	const retired = commit({});
+	expect(firstMilestone(root, retired)).toBe("quest/m9");
+	// Its milestone retired before a disable, the pending test moves, refusing the disable whose skip names the old path.
+	const old = { quest: "quest/0.22.x/flaky/render-timeout.md", disable: "a".repeat(40) };
+	expect(recordFlaky(root, state, round(retired, "render_timeout", old))).toEqual([
+		"disable refused 5: its quest moved to quest/m9/flaky/render-timeout.md",
+	]);
+	expect(readFlaky(state)[0].quest).toBe("quest/m9/flaky/render-timeout.md");
 });
 
 const bin = fileURLToPath(new URL("../packages/cli/src/bin.ts", import.meta.url));

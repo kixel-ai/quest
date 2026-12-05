@@ -2855,7 +2855,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"to untracked drafts.\n\n" +
 				"Refuses outside a git work tree. An epic is its directory or README; removing one that holds other " +
 				"tracked quests requires -r. The root epic is permanent. A milestone is removed only once it holds no " +
-				"other quest and has no claim branch or open PR on origin or its upstream. Only quest documents git " +
+				"other quest and its README has no claim branch or open PR on origin or its upstream. Only quest documents git " +
 				"tracks are deleted: an epic's other tracked files and its untracked drafts stay, each named on stderr, " +
 				"and an untracked draft alone is refused.\n\n" +
 				"Prints D for each deleted quest and M for each edited document. Mentions that are not list entries, " +

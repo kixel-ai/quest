@@ -207,6 +207,12 @@ export function recordFlaky(root: string, state: string, round: FlakyRound): str
 		tests.push(test);
 	}
 	const output: string[] = [];
+	// A pending test's quest moves once the base no longer keeps its milestone, as after `quest rm` retires it, so the
+	// next round's fixer is told a path it can name.
+	if (test.quest !== undefined && test.disable === undefined) {
+		const readme = `${posix.dirname(posix.dirname(test.quest))}/README.md`;
+		if (tryGit(root, ["cat-file", "-e", `${round.base.sha}:${readme}`]).status !== 0) test.quest = undefined;
+	}
 	// With no milestone to hold its follow-up quest, the test is never listed as known, so nothing disables it.
 	test.quest ??= questFor(root, round.base.sha, tests, round.failure) ?? undefined;
 	if (test.quest === undefined)
@@ -218,6 +224,8 @@ export function recordFlaky(root: string, state: string, round: FlakyRound): str
 	const head = round.result.disable;
 	if (head !== undefined && test.disable === undefined && test.quest !== undefined) {
 		if (test.verdicts.length < FLAKY_VERDICTS) output.push(`disable ignored ${round.number}: first flaky verdict`);
+		// Its skip names the old path; a later flake disables it under the new one.
+		else if (test.quest !== quest) output.push(`disable refused ${round.number}: its quest moved to ${test.quest}`);
 		else
 			try {
 				const quest = test.quest;

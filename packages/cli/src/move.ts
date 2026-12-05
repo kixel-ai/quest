@@ -131,7 +131,7 @@ export async function removeQuest(
 	const trackedInside = [...tracked].filter((path) => isQuest(path) && under(path)).sort();
 	const holding = new Set([...inside.map((doc) => doc.path), ...trackedInside]);
 	// A milestone goes only once empty, so retiring one never deletes the work in it, even with -r.
-	const milestone = isMilestone(readme) ? posix.dirname(readme) : null;
+	const milestone = isMilestone(readme) && exists(root, readme) ? posix.dirname(readme) : null;
 	const others = [...holding].filter((path) => path !== readme).length;
 	if (milestone !== null && others > 0)
 		throw new Error(
