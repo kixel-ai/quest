@@ -406,11 +406,7 @@ function live(record: string): Running | undefined {
 	return undefined;
 }
 
-/**
- * Claim `worktree` for this launch. It records itself before looking for
- * other launches, so of two concurrent launches at least one sees the other
- * and refuses; neither ever runs alongside the other.
- */
+/** Record this launch in `worktree`, so `stop` can find it; a run's launch lock already keeps it alone there. */
 function claim(dir: string, worktree: string): string {
 	const record = join(dir, "agents", `${digest(worktree)}.${randomUUID()}.json`);
 	save(record, { pid: process.pid, worktree } satisfies Running);
@@ -420,10 +416,6 @@ function claim(dir: string, worktree: string): string {
 	if (ending !== undefined && alive(ending)) {
 		rmSync(record, { force: true });
 		throw new Error("the spawn is ending; `quest agent stop --all` is running");
-	}
-	if (records(dir, worktree).some((other) => other !== record && live(other) !== undefined)) {
-		rmSync(record, { force: true });
-		throw new Error(`an agent is already running in ${worktree}; stop it with \`quest agent stop\``);
 	}
 	return record;
 }

@@ -1,6 +1,6 @@
 // `quest implementer`: the running agent session's own writer, read from its transcript on this host, so a PR's
 // `Implementer:` line names the effort the session really ran at. token-max prices the session for the pair with the
-// most spend; the transcript gives the latest turn's pair, which wrote the newest commit.
+// most spend.
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 
@@ -15,17 +15,12 @@ export interface Pair {
 	effort: string;
 }
 
-/** The running session and the pairs that wrote it. */
+/** The running session and the pair that wrote it. */
 export interface SessionWriter {
 	harness: "claude" | "codex";
 	session: string;
 	/** The pair with the most spend so far, which the `Implementer:` line names. */
 	spent: Pair;
-	/**
-	 * The pair the latest turn ran, which can differ from `spent` after a model or effort switch; null when that turn
-	 * records no model or effort.
-	 */
-	latest: Pair | null;
 }
 
 export interface WriterDependencies {
@@ -33,14 +28,6 @@ export interface WriterDependencies {
 	home: string;
 	/** token-max's sessions on this host with a request since an instant, or null when it is not installed. */
 	sessions: (since: Date) => Session[] | null;
-}
-
-/** What a transcript records of its turns. */
-export interface Turns {
-	/** Each turn's pair in order, null where the transcript names none. */
-	turns: { model: string | null; effort: string | null }[];
-	/** Whether a tool call running `quest implementer` is still waiting on its result. */
-	calling: boolean;
 }
 
 /**
@@ -80,12 +67,12 @@ export function sessionWriter(deps: WriterDependencies): SessionWriter {
 			each.harness === "claude" ? here.filter((s) => s.harness === "claude" && s.parent === each.session) : [];
 		return [own, ...children];
 	});
-	const read = candidates.map((session) => ({ session, ...readTurns(session.harness, session.files) }));
-	const calling = read.filter((each) => each.calling);
-	const own = read.length === 1 ? read[0]! : calling.length === 1 ? calling[0]! : null;
+	const read = candidates.map((session) => ({ session, calling: calling(session.harness, session.files) }));
+	const waiting = read.filter((each) => each.calling);
+	const own = read.length === 1 ? read[0]! : waiting.length === 1 ? waiting[0]! : null;
 	if (!own)
 		throw new Error(
-			`cannot tell which of ${read.length} sessions is running: ${calling.length} of their transcripts hold a ` +
+			`cannot tell which of ${read.length} sessions is running: ${waiting.length} of their transcripts hold a ` +
 				"quest implementer call waiting on its result",
 		);
 	const { session } = own;
@@ -94,12 +81,10 @@ export function sessionWriter(deps: WriterDependencies): SessionWriter {
 	if (!top) throw new Error(`${name} has no priced requests`);
 	if (top.model === null) throw new Error(`${name}'s most-spend requests record no model`);
 	if (top.effort === null) throw new Error(`${name}'s most-spend requests record no effort`);
-	const last = own.turns.at(-1);
 	return {
 		harness: session.harness as SessionWriter["harness"],
 		session: session.id!,
 		spent: { model: top.model, effort: top.effort },
-		latest: last?.model && last.effort ? { model: last.model, effort: last.effort } : null,
 	};
 }
 
@@ -145,7 +130,6 @@ function firstTime(path: string): number {
 	return first;
 }
 
-const text = (value: unknown): string | null => (typeof value === "string" && value !== "" ? value : null);
 const CALL = "quest implementer";
 /**
  * The tools that run shell commands, whose calls can be this command's: an agent tool's prompt can name it too.
@@ -155,43 +139,33 @@ const CLAUDE_SHELLS = new Set(["Bash", "PowerShell"]);
 const CODEX_SHELLS = new Set(["exec", "exec_command", "shell", "shell_command", "local_shell"]);
 
 /**
- * The turns of a session's transcript files, read as token-max reads them: a Claude reply's model and its record's
- * `effort`, and a Codex turn's model and effort as its `turn_context` or the settings applied before it set them.
+ * Whether a session's transcript files hold a tool call running `quest implementer` still waiting on its result.
  * Unreadable lines are skipped, as token-max skips them.
  */
-export function readTurns(harness: string, files: string[]): Turns {
+function calling(harness: string, files: string[]): boolean {
 	if (harness !== "claude" && harness !== "codex") throw new Error(`quest cannot read a ${harness} transcript`);
-	const turns: Turns["turns"] = [];
 	const open = new Set<string>();
-	const context: { model: string | null; effort: string | null } = { model: null, effort: null };
-	const markers =
-		harness === "claude"
-			? ['"assistant"', '"tool_result"']
-			: ['"turn_context"', '"thread_settings_applied"', '"call_id"'];
+	const markers = harness === "claude" ? ['"assistant"', '"tool_result"'] : ['"call_id"'];
 	for (const path of files)
 		eachLine(path, (line, complete) => {
-			// Transcripts reach gigabytes, so only the lines that can hold a turn or a call are parsed.
+			// Transcripts reach gigabytes, so only the lines that can hold a call are parsed.
 			if (!markers.some((marker) => line.includes(marker))) return;
 			const record = parseLine(path, line, complete, () => {});
 			if (!record) return;
-			if (harness === "claude") readClaude(record, turns, open);
-			else readCodex(record, turns, open, context);
+			if (harness === "claude") readClaude(record, open);
+			else readCodex(record, open);
 		});
-	return { turns, calling: open.size > 0 };
+	return open.size > 0;
 }
 
-function readClaude(record: Record<string, unknown>, turns: Turns["turns"], open: Set<string>): void {
-	const message = record.message as { model?: unknown; content?: unknown } | undefined;
+function readClaude(record: Record<string, unknown>, open: Set<string>): void {
+	const message = record.message as { content?: unknown } | undefined;
 	const blocks = Array.isArray(message?.content) ? (message.content as Record<string, unknown>[]) : [];
 	if (record.type === "user") {
 		for (const block of blocks) if (block?.type === "tool_result") open.delete(String(block.tool_use_id));
 		return;
 	}
 	if (record.type !== "assistant") return;
-	const model = text(message?.model);
-	// Claude Code writes its own notices, such as an API error, as replies from this placeholder model.
-	if (model === "<synthetic>") return;
-	turns.push({ model, effort: text(record.effort) });
 	for (const block of blocks)
 		if (
 			block?.type === "tool_use" &&
@@ -201,12 +175,7 @@ function readClaude(record: Record<string, unknown>, turns: Turns["turns"], open
 			open.add(String(block.id));
 }
 
-function readCodex(
-	record: Record<string, unknown>,
-	turns: Turns["turns"],
-	open: Set<string>,
-	context: { model: string | null; effort: string | null },
-): void {
+function readCodex(record: Record<string, unknown>, open: Set<string>): void {
 	const payload = record.payload as Record<string, unknown> | undefined;
 	if (!payload) return;
 	if (record.type === "response_item" && payload.call_id !== undefined) {
@@ -217,14 +186,5 @@ function readCodex(
 			JSON.stringify(payload.arguments ?? payload.input ?? payload.action ?? null).includes(CALL)
 		)
 			open.add(id);
-	} else if (record.type === "event_msg" && payload.type === "thread_settings_applied") {
-		const settings = payload.thread_settings as Record<string, unknown> | undefined;
-		context.model = text(settings?.model) ?? context.model;
-		context.effort = text(settings?.reasoning_effort) ?? context.effort;
-	} else if (record.type === "turn_context") {
-		const mode = (payload.collaboration_mode as { settings?: Record<string, unknown> } | undefined)?.settings;
-		context.model = text(payload.model) ?? context.model;
-		context.effort = text(payload.effort) ?? text(mode?.reasoning_effort) ?? context.effort;
-		turns.push({ ...context });
 	}
 }

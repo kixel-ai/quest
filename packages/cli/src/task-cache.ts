@@ -245,18 +245,13 @@ export function nixSystem(platform: NodeJS.Platform = process.platform, arch: st
 	return `${cpu}-${os}`;
 }
 
-/** The shell `nix develop` enters for a flake. */
-export interface DevShell {
-	/** The store path of its derivation, which pins every tool a Nix task runs with. */
-	derivation: string;
-}
-
 /**
- * The shell `nix develop` enters for the flake at `top`, trying the outputs it tries in its order. `path-info
+ * The store path of the derivation of the shell `nix develop` enters for the flake at `top`, which pins every tool a
+ * Nix task runs with, trying the outputs it tries in its order. `path-info
  * --derivation` answers from Nix's evaluation cache like `nix develop` does, about 60 ms warm, where `nix eval
  * ...drvPath` re-evaluates the flake for 2 to 3 s on every run.
  */
-export function devShell(nix: string, top: string, env: NodeJS.ProcessEnv, log?: NixLog): DevShell {
+export function devShell(nix: string, top: string, env: NodeJS.ProcessEnv, log?: NixLog): string {
 	const system = nixSystem();
 	const outputs = [
 		`devShells.${system}.default`,
@@ -275,7 +270,7 @@ export function devShell(nix: string, top: string, env: NodeJS.ProcessEnv, log?:
 		const stderr = log ? log.read(result.stderr) : result.stderr;
 		if (result.status === 0) {
 			const drv = result.stdout.trim();
-			if (/^\/\S+\.drv$/.test(drv)) return { derivation: drv };
+			if (/^\/\S+\.drv$/.test(drv)) return drv;
 		}
 		if (result.status !== 0 && /does not provide attribute/.test(stderr)) continue;
 		throw new Error(
@@ -543,14 +538,6 @@ export function taskCache(env: NodeJS.ProcessEnv): DiskCache<TaskResult> {
 		throw new Error(
 			`${directory} must belong to this user and be writable by no one else, since quest run trusts every pass it holds`,
 		);
-	return diskCache(directory, parseResult, LIMIT);
-}
-
-/** A stored pass, or undefined for an entry no current `quest` wrote, which then reads as a miss. */
-function parseResult(value: unknown): TaskResult | undefined {
-	try {
-		return parseTaskResult(value);
-	} catch {
-		return undefined;
-	}
+	// An entry no current `quest` wrote fails to parse, which reads as a miss.
+	return diskCache(directory, parseTaskResult, LIMIT);
 }

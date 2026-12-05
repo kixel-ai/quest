@@ -400,11 +400,7 @@ function marker(key: string): string {
 /** Clear recorded pack injections for a session, e.g. on startup, clear, or compact. */
 export function resetSessionPacks(session: string, agent: string | null, env: NodeJS.ProcessEnv = process.env): void {
 	if (!session) return;
-	try {
-		rmSync(stateDirectory(session, agent, env), { recursive: true, force: true });
-	} catch {
-		// Nothing to clear when the state directory does not exist yet.
-	}
+	rmSync(stateDirectory(session, agent, env), { recursive: true, force: true });
 }
 
 /**
