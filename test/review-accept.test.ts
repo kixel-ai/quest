@@ -239,14 +239,19 @@ test("the next step hands the user the findings a reviewer's third round still r
 	// Notes hold nothing, and the done step says they need no answer.
 	expect(nextStep([round(3, 0, 2)])).toMatch(/^next done: .*its notes are yours to take or leave/);
 	expect(nextStep([round(1, 1, 2)])).toMatch(/^next respond: /);
-	// Across reviewers: a clean third round is no reason to stop.
-	expect(nextStep([round(3, 0), round(1, 1)])).toMatch(/^next respond: /);
+	// Across reviewers: the branch's third round stops on any seat's findings, even a seat's new session's first.
+	expect(nextStep([round(3, 0), round(1, 1)])).toMatch(/^next decide: /);
+	expect(nextStep([round(2, 0), round(1, 1)])).toMatch(/^next respond: /);
 	expect(nextStep([round(1, 1), round(3, 1)])).toMatch(/^next decide: /);
 	expect(nextStep([round(3, 0), round(1, 0)])).toBe("next done: no findings remain on this head");
 	// An attested checkpoint moves the next one two rounds on.
-	expect(nextStep([round(4, 1)], 5)).toMatch(/^next respond: /);
-	expect(nextStep([round(5, 1)], 5)).toMatch(/^next decide: /);
-	expect(nextStep([{ ...round(5, 1), unchanged: true }], 5)).toMatch(/^next respond: /);
+	expect(nextStep([round(4, 1)], { round: 4, until: 5 })).toMatch(/^next respond: /);
+	expect(nextStep([round(5, 1)], { round: 5, until: 5 })).toMatch(/^next decide: /);
+	expect(nextStep([{ ...round(5, 1), unchanged: true }], { round: 5, until: 5 })).toMatch(/^next respond: /);
+	// The branch's round counts, not a restarted session's own.
+	expect(nextStep([round(1, 1)], { round: 3, until: 3 })).toMatch(/^next decide: .*the branch is locked/);
+	// A PR's own build is never locked, so its stop says nothing of a lock.
+	expect(nextStep([round(3, 1)], { round: 3, until: 3 }, false)).not.toMatch(/locked|QUEST_USER_ASKED/);
 });
 
 fakes("a reviewer a --harness run left with findings is named for its own run", async () => {

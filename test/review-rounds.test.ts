@@ -962,3 +962,59 @@ fakes("an acceptance needs the user's attestation, and a clean Round 3 never loc
 		unstubAllGlobals();
 	}
 });
+
+fakes("a reviewer's new session gains no rounds past the branch's checkpoint", async () => {
+	const s = setup();
+	const { repo } = s;
+	onGitHub(repo, [{ number: 7, body: "" }]);
+	const responses = join(repo, ".tmp", "responses.md");
+	write(repo, ".tmp/responses.md", "1. The fix is in src/lib.ts.\n");
+	stubEnv("FAKE_DISPOSITION", "open");
+	const run = async (...args: string[]) => {
+		const result = await quest("--root", repo, "review", "--json", ...args);
+		expect(result.code, result.stderr).toBe(0);
+		return JSON.parse(result.stdout) as { rounds: Round[]; next: string };
+	};
+	try {
+		await run();
+		expect((await run("--responses", responses)).next).toMatch(/^next respond: /);
+		// New base instructions start every seat's session over at its Round 1, yet this is the branch's third round.
+		moveBase(repo, (dir) => write(dir, "AGENTS.md", "BASE-ROOT rule, revised\n"));
+		const third = await run("--responses", responses);
+		expect(third.rounds.map((round) => round.round)).toEqual(third.rounds.map(() => 1));
+		expect(third.next).toMatch(/^next decide: /);
+		expect((await quest("--root", repo, "review", "--responses", responses)).code).toBe(2);
+	} finally {
+		unstubAllGlobals();
+	}
+});
+
+fakes("an acceptance no status attests leaves the checkpoint locked", async () => {
+	const s = setup();
+	const { repo } = s;
+	const github = onGitHub(repo, [{ number: 7, body: "" }]);
+	const responses = join(repo, ".tmp", "responses.md");
+	write(repo, ".tmp/responses.md", "1. The fix is in src/lib.ts.\n");
+	stubEnv("FAKE_DISPOSITION", "open");
+	try {
+		for (const args of [[], ["--responses", responses], ["--responses", responses]])
+			expect((await quest("--root", repo, "review", ...args)).code).toBe(0);
+		const fetching = globalThis.fetch;
+		stubGlobal("fetch", async (input: URL, init?: RequestInit) =>
+			init?.method === "POST" &&
+			new URL(input).pathname.includes("/statuses/") &&
+			String(init.body).includes('"success"')
+				? new Response('{"message":"Resource not accessible by integration"}', { status: 403 })
+				: fetching(input, init),
+		);
+		const before = github.posts.length;
+		const unattested = await asked("--root", repo, "review", "--accept", "Fine.");
+		expect(unattested.code).toBe(1);
+		// The post stored the accepted rounds before GitHub refused the success status.
+		expect(github.posts.length).toBe(before + 1);
+		stubGlobal("fetch", fetching);
+		expect((await quest("--root", repo, "review", "--responses", responses)).code).toBe(2);
+	} finally {
+		unstubAllGlobals();
+	}
+});

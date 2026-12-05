@@ -65,7 +65,7 @@ export function statusLines(status: Status, shortUrl?: string): string[] {
 export function rerunUnrecorded(outcome: NonNullable<Status["unrecorded"]>["outcome"]): string {
 	const review = "quest review --base <remote>/<base>";
 	if (outcome === "findings accepted") {
-		return `in the checkout that reviewed it, rerun ${review} --accept <reason> if the saved review still applies to the current diff and risk file. Otherwise run ${review} for a fresh review`;
+		return `in the checkout that reviewed it, rerun QUEST_USER_ASKED=1 ${review} --accept <reason> if the saved review still applies to the current diff and risk file. Otherwise run ${review} for a fresh review`;
 	}
 	return `rerun ${review} in the checkout that reviewed it`;
 }
