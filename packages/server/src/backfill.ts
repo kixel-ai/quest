@@ -105,19 +105,11 @@ export function s3Source(options: {
 export function dirSource(root: string): Source {
 	return {
 		async *keys(prefix) {
-			const dir = join(root, prefix);
-			let names: string[];
-			try {
-				names = readdirSync(dir, { recursive: true, withFileTypes: true })
-					.filter((d) => d.isFile())
-					.map((d) => relative(root, join(d.parentPath, d.name)));
-			} catch (error) {
-				// A mirror missing a log would read as empty, and replace every imported breakage with nothing.
-				if ((error as NodeJS.ErrnoException).code === "ENOENT")
-					throw new Error(`${dir} is missing`, { cause: error });
-				throw error;
-			}
-			yield* names.sort();
+			// Throws on a missing log: reading it as empty would replace every imported breakage with nothing.
+			yield* readdirSync(join(root, prefix), { recursive: true, withFileTypes: true })
+				.filter((d) => d.isFile())
+				.map((d) => relative(root, join(d.parentPath, d.name)))
+				.sort();
 		},
 		read: async (key) => readFileSync(join(root, key), "utf8"),
 	};

@@ -72,18 +72,16 @@ export type Failure = {
 	version: string;
 	ray: string | undefined;
 	error: unknown;
-	/** Which pager it goes to: the Nix cache's has a quiet hour of its own, so an outage of one never mutes the other. */
-	pager?: "site" | "nix";
 };
 
 /** Pages, beside the request, that it failed with an error no route handled, unless D1 is overloaded, which logging the
  * error already pages; never throws, as the request already failed. */
 export function reportRequest(failure: Failure): void {
 	if (overloaded(failure.error)) return;
-	const { route, version, ray, error, pager: which = "site" } = failure;
+	const { route, version, ray, error } = failure;
 	const text = error instanceof Error ? `${error.name}: ${error.message}` : String(error);
 	try {
-		const pager = env.PAGER.get(env.PAGER.idFromName(which === "nix" ? "pager:nix" : "pager"));
+		const pager = env.PAGER.get(env.PAGER.idFromName("pager"));
 		const detail = `route ${route}, version ${version}, ray ${ray ?? "none"}\n${text}`;
 		waitUntil(pager.page("request", detail, Date.now()).catch((e) => log("paging a failed request failed:", e)));
 	} catch (e) {
@@ -110,8 +108,7 @@ const HEADLINES = {
 export type Kind = keyof typeof HEADLINES;
 
 /**
- * An object that remembers when it last paged each kind, so a burst of failed requests sends one message: the site's,
- * or the Nix cache's, kept apart so an outage of one never mutes the other.
+ * An object that remembers when it last paged each kind, so a burst of failed requests sends one message.
  */
 export class Pager extends DurableObject<Env> {
 	/** Posts the detail to the alert webhook unless a page of the kind went out within `QUIET`; returns whether it posted. */

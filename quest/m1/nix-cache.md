@@ -12,7 +12,7 @@ The [per-account cutover plan](/quest/m1/nix-private-per-org.md) replaces the sh
 
 Cachix (`kixelated.cachix.org`) and `magic-nix-cache-action` are retired for active builds.
 
-the earlier change built the cache and its OIDC push exchange in `src/nix.ts` (README, "Nix cache"), and the earlier change proved the exchange end to end and copied `nix-moq-dev` into `nix-public-release`. It also deleted the credentials the exchange replaced, and the earlier change re-signed the copied releases with `nix.kixel.quest-2`. What remains: move `the legacy cache hostname` here once `moq-dev/moq` pushes through the exchange.
+the earlier change built the cache and its OIDC push exchange, now in `packages/cache/src/nix.ts` (its README), and the earlier change proved the exchange end to end and copied `nix-moq-dev` into `nix-public-release`. It also deleted the credentials the exchange replaced, and the earlier change re-signed the copied releases with `nix.kixel.quest-2`. What remains: move `the legacy cache hostname` here once `moq-dev/moq` pushes through the exchange.
 
 ## Plan
 
@@ -35,7 +35,7 @@ Decided 2026-11-27 (maintainer, on the earlier change):
 
 Decided 2026-12-01 (maintainer, `/quest-run`, on #1120):
 
-- ✅ A tag not named `v*` writes the public Nix caches only if the repository's tag rulesets, read through the App, restrict both creating and updating (moving) it (rejected: admitting GitHub-protected `<name>-v*` tags, since `ref_protected` also covers a rule that only blocks deletion; moq pushing release builds from `main`). #1120 built it in `src/nix.ts` (`tagGuarded`), counting a ruleset only when everyone who may bypass it is an owner, an Admin or Maintain role, or an App other than GitHub Actions, so moq's package-tag releases (`moq-relay-v*`, …, under its "release tags" ruleset) may push once moq switches.
+- ✅ A tag not named `v*` writes the public Nix caches only if the repository's tag rulesets, read through the App, restrict both creating and updating (moving) it (rejected: admitting GitHub-protected `<name>-v*` tags, since `ref_protected` also covers a rule that only blocks deletion; moq pushing release builds from `main`). #1120 built it as `tagGuarded`, now in `packages/cache/src/tags.ts`, counting a ruleset only when everyone who may bypass it is an owner, an Admin or Maintain role, or an App other than GitHub Actions, so moq's package-tag releases (`moq-relay-v*`, …, under its "release tags" ruleset) may push once moq switches.
 - ✅ moq's `retire-infra-nix.md` stays in its m3, and this quest waits on it (rejected: raising it to m0).
 
 Decided 2026-12-01 (maintainer, `/quest-run`, on #1167): ✅ park this quest (see `## Parked`) until moq-dev/moq stops reading the old `NIX_SIGNING_KEY`/`NIX_B2_*` secrets and trusts `nix.kixel.quest-2` (rejected: leave it ready, which kept `/quest-run` claiming it with nothing to do).
