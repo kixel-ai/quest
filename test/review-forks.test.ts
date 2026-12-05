@@ -322,21 +322,20 @@ fakes("a round on the head the last round passed runs no reviewer and repeats th
 	expect(JSON.parse(again.stdout).rounds).toEqual(
 		rounds.map((round: object) => ({ ...round, usage: [], unchanged: true })),
 	);
-	// XL medium (level XL) seats Astra in Sol's place, Opus at xhigh in a session of its own, since its effort
-	// changed, and Sol third, all of which review the head.
+	// XL medium (level XL) seats Astra in Sol's place and Opus at xhigh in a session of its own, since its effort
+	// changed, both of which review the head.
 	const resized = await quest("--root", s.repo, "review", "--json", "--size", "XL");
 	expect(resized.code, resized.stderr).toBe(0);
 	const grown: Round[] = JSON.parse(resized.stdout).rounds;
 	expect(grown.map((round) => [round.model, round.seat ?? "pick", round.unchanged ?? false])).toEqual([
 		["gpt-6.2-astra", "pick", false],
 		["claude-opus-5-5", "second", false],
-		["gpt-6.2-sol", "third", false],
 	]);
 	expect(grown[1]).toMatchObject({ size: "XL", sizeFrom: "--size" });
 	const thirdCalls = s.calls().length;
 	const repeated = (await quest("--root", s.repo, "review", "--size", "XL")).stdout;
 	expect(s.calls()).toHaveLength(thirdCalls);
-	expect(repeated.split("unchanged round 1 reviewed this head and found nothing; no reviewer ran\n")).toHaveLength(4);
+	expect(repeated.split("unchanged round 1 reviewed this head and found nothing; no reviewer ran\n")).toHaveLength(3);
 
 	// A round with findings to settle runs on the same head, since a refutation needs no new commit.
 	stubEnv("FAKE_REPLY", undefined);
@@ -346,7 +345,7 @@ fakes("a round on the head the last round passed runs no reviewer and repeats th
 	write(t.repo, ".tmp/responses.md", "1. Refuted: src/lib.ts:1 sets it.\n");
 	const refuted = await quest("--root", t.repo, "review", "--responses", join(t.repo, ".tmp", "responses.md"));
 	expect(refuted.code, refuted.stderr).toBe(0);
-	expect(refuted.stdout).toContain("session thread-1\nround 2\n");
+	expect(refuted.stdout).toMatch(/session thread-[0-9a-f]+\nround 2\n/);
 	expect(refuted.stdout).not.toContain("unchanged");
 	expect(at(t.calls(), "xhigh").at(-1)!.stdin).toContain("Refuted: src/lib.ts:1 sets it.");
 });
@@ -393,13 +392,19 @@ fakes("a low finding is a note: printed, never posted, numbered, answered, or he
 		expect(second.code, second.stderr).toBe(0);
 		expect(second.stdout).toContain("\nfindings 0\n\nnotes 1\n");
 		expect(at(s.calls(), "xhigh").at(-1)!.stdin).toContain(
-			"<earlier-findings>\n1. high src/lib.ts:2 Off by one\n</earlier-findings>",
+			"<earlier-findings>\n1. high src/lib.ts:2 Off by one\n  average([3]) is 0.\n</earlier-findings>",
+		);
+		expect(at(s.calls(), "xhigh").at(-1)!.stdin).toContain(
+			"<earlier-notes>\n- src/lib.ts:1 Name the constant\n</earlier-notes>",
 		);
 		expect(second.stdout).toMatch(/\nnext done: no finding holds this head; its notes are yours to take or leave/);
 		const head = git(s.repo, "rev-parse", "HEAD");
 		expect(writes.posts[1]!.runs[0]).toMatchObject({ head, outcome: "passed" });
+		expect(writes.posts[1]!.runs[0]!.rounds[0]!.session).not.toBe("thread-1");
 		expect(writes.posts[1]!.runs[0]!.rounds[0]!.findings).toEqual([]);
-		expect(writes.posts[1]!.outcomes).toMatchObject([{ round: 1, finding: 1, outcome: "fixed" }]);
+		expect(writes.posts[1]!.outcomes).toMatchObject([
+			{ session: "thread-1", round: 1, finding: 1, outcome: "fixed" },
+		]);
 		expect(writes.statuses.at(-1)).toMatchObject({ sha: head, state: "success" });
 
 		// The note is carried to no later round, so the next head needs no responses.
@@ -437,9 +442,9 @@ fakes("what the branch settled without a fix reaches every later prompt, even af
 		stubEnv("FAKE_REPLY", JSON.stringify({ score: 8, rationale: "Fix it.", findings: [accepted] }));
 		expect((await quest("--root", s.repo, "review", "--responses", responses)).code).toBe(0);
 		const refuted = "- refuted src/lib.ts:2 Off by one: Checked against the head.";
-		const resumed = at(s.calls(), "xhigh").at(-1)!;
-		expect(resumed.argv[1]).toBe("resume");
-		expect(resumed.stdin).toContain(`<settled-findings>\n${refuted}\n</settled-findings>`);
+		const later = at(s.calls(), "xhigh").at(-1)!;
+		expect(later.argv.slice(0, 2)).toEqual(["exec", "--json"]);
+		expect(later.stdin).toContain(`<settled-findings>\n${refuted}\n</settled-findings>`);
 
 		// The maintainer accepts the open finding, and --new keeps both for the new session's review turn.
 		expect((await quest("--root", s.repo, "review", "--accept", "It pings no one.")).code).toBe(0);

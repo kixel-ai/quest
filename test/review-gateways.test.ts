@@ -428,14 +428,13 @@ fakes.each([
 	expect(first.code, first.stderr).toBe(0);
 	write(s.repo, "src/lib.ts", "export const x = 4;\n");
 	git(s.repo, "commit", "-qam", "more");
-	const resumed = await quest("--root", s.repo, "review", "--harness", "claude", "--json");
-	expect(resumed.code, resumed.stderr).toBe(0);
-	expect(JSON.parse(resumed.stdout).rounds[0]).toMatchObject({
-		round: 2,
-		session: JSON.parse(first.stdout).rounds[0].session,
-	});
+	const later = await quest("--root", s.repo, "review", "--harness", "claude", "--json");
+	expect(later.code, later.stderr).toBe(0);
+	const secondRound = JSON.parse(later.stdout).rounds[0];
+	expect(secondRound.round).toBe(2);
+	expect(secondRound.session).not.toBe(JSON.parse(first.stdout).rounds[0].session);
 	const calls = s.calls();
-	// Opus high reviews and reports, then resumes once; each run checks its login for Haiku's classifying and the review.
+	// Opus high reviews and reports, then runs a fresh round 2; each run checks its login for Haiku's classifying and the review.
 	expect(at(calls, "high").map((c) => c.argv[0])).toEqual(["-p", "-p", "-p"]);
 	expect(at(calls, "low").map((c) => c.argv[0])).toEqual(["-p", "-p"]);
 	expect(calls.filter((c) => effortOf(c) === null)).toHaveLength(4);

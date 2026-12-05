@@ -375,7 +375,7 @@ fakes(
 		expect(later.stdout.match(/^reviewer /gm)).toHaveLength(1);
 		expect(at(s.calls(), "medium")).toEqual([]);
 		expect(at(s.calls(), "xhigh").at(-1)!.stdin).toContain(
-			"<earlier-findings>\n1. high src/lib.ts:2 Off by one\n</earlier-findings>",
+			"<earlier-findings>\n1. high src/lib.ts:2 Off by one\n  average([3]) is 0.\n</earlier-findings>",
 		);
 		expect(later.stdout).not.toContain("opencode");
 		const after = JSON.parse(readFileSync(path, "utf8"));
