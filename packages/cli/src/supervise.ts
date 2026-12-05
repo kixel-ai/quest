@@ -21,6 +21,7 @@ import { join } from "node:path/posix";
 import type { Readable, Writable } from "node:stream";
 import type { CommandMetrics } from "@kixel-ai/quest-core/core";
 import { type Cancellation, cancelled, follow, forwards, interrupts, received, requested } from "./interrupt";
+import { withPeak } from "./job";
 
 /** A process, identified so that a reused PID never looks like its predecessor. */
 export interface Owner {
@@ -88,7 +89,7 @@ export interface RunOptions {
 	/** Reads the CPU microseconds a measured run's cgroup used; `cgroupUsage` when omitted. */
 	usage?(group: string): number | null;
 	/** Sample additional opted-in resources before the cgroup is released. */
-	resources?(group: string): void;
+	resources?(group: string, peakMemBytes?: number): void;
 }
 
 export interface Scopes {
@@ -124,13 +125,13 @@ export const UNSUPPORTED =
  * The shell proves it runs in the scope's own v2 cgroup, then waits for the supervisor before it
  * executes the command. A supervisor that died never acknowledges, so the command never starts.
  */
-const handshake = (hold: boolean) =>
+const handshake = (hold: boolean, peak = false) =>
 	"IFS=: read -r hierarchy controllers path </proc/self/cgroup || exit 125; " +
 	'[ "$hierarchy:$controllers" = 0: ] || exit 125; ' +
 	(hold ? HOLD : "") +
 	'printf "%s\\n" "$path" >&3; ' +
 	"read -r admitted <&4 || exit 125; " +
-	`exec 3>&- 4<&-${hold ? " 5<&-" : ""}; exec "$@"`;
+	`exec ${peak ? "" : "3>&- "}4<&-${hold ? " 5<&-" : ""}; exec "$@"`;
 
 /**
  * Keeps the scope's cgroup until the supervisor has read what it used: systemd removes an empty scope's cgroup as
@@ -339,11 +340,14 @@ export function measuredRun(unit: string, cwd: string, command: string[], option
 export async function subgroup(group: string, cwd: string, command: string[], options: RunOptions): Promise<Measured> {
 	mkdirSync(group);
 	try {
+		// A child cgroup has no memory controller while its parent also holds processes.
+		const peak = options.resources !== undefined;
+		const [argv, env] = peak ? withPeak(command, options.env ?? process.env) : [command, options.env];
 		return await contain(
 			[
 				"/bin/sh",
 				"-c",
-				'printf "%s\\n" "$$" >"$1/cgroup.procs" || exit 125; shift; ' + handshake(true),
+				'printf "%s\\n" "$$" >"$1/cgroup.procs" || exit 125; shift; ' + handshake(true, peak),
 				"quest-gate",
 				group,
 			],
@@ -357,10 +361,11 @@ export async function subgroup(group: string, cwd: string, command: string[], op
 				bound: true,
 				held: true,
 				measure: true,
+				peak,
 			},
 			cwd,
-			command,
-			options,
+			argv,
+			{ ...options, env },
 		);
 	} finally {
 		removeGroup(group);
@@ -517,6 +522,8 @@ interface Containment {
 	held?: boolean;
 	/** Whether to read the CPU the cgroup used once the command exits, holding the cgroup until then (see `HOLD`). */
 	measure: boolean;
+	/** Read the nested command's peak RSS from the launcher once it exits. */
+	peak?: boolean;
 }
 
 /**
@@ -622,11 +629,18 @@ function contain(
 			if (error.code !== "EPIPE") failure = error;
 		});
 		let text = "";
+		let peakMemBytes: number | undefined;
 		report.setEncoding("utf8");
 		report.on("data", (data: string) => {
 			text += data;
-			if (group !== undefined || !text.endsWith("\n")) return;
+			if (!text.endsWith("\n")) return;
+			if (group !== undefined) {
+				if (describe.peak && /^\d+\n$/.test(text)) peakMemBytes = Number(text);
+				text = "";
+				return;
+			}
 			const path = text.slice(0, -1);
+			text = "";
 			// A unique name can never name a later cgroup, so this path stays this run's.
 			if (!path.startsWith("/") || path.includes("\n") || !owns(path)) {
 				failure = new Error(`${describe.unsupported}: the command ran outside its cgroup (${path})`);
@@ -661,7 +675,10 @@ function contain(
 			}
 			if (describe.measure && admitted && group && options.resources) {
 				try {
-					options.resources(group);
+					// The launcher writes RSS before it exits, but the pipe's last read can arrive after exit.
+					if (describe.peak && !report.readableEnded && !report.destroyed)
+						await new Promise<void>((resolve) => report.once("close", resolve));
+					options.resources(group, peakMemBytes);
 				} catch (error) {
 					process.stderr.write(`quest: cannot read resources from ${describe.name}: ${error}\n`);
 				}

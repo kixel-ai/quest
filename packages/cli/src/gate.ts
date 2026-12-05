@@ -1353,7 +1353,10 @@ export function owner(
 				const { status } = await subgroup(join(enclosing.group, name), process.cwd(), command, {
 					env,
 					cancel,
-					resources: report && ((group) => report(cgroupMetrics(group))),
+					resources:
+						report &&
+						((group, peakMemBytes) =>
+							report({ ...cgroupMetrics(group), ...(peakMemBytes !== undefined && { peakMemBytes }) })),
 				});
 				return status;
 			},

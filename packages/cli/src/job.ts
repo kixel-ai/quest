@@ -83,10 +83,32 @@ export const STUB = [
 	.map((line) => line.trim())
 	.join(" ");
 
+// An opted-in nested Linux gate uses the same stub protocol to recover peak RSS without a memory controller.
+const PEAK_STUB = [
+	"const { keep, command } = JSON.parse(process.env.QUEST_GATE_JOB);",
+	"delete process.env.QUEST_GATE_JOB;",
+	"if (keep === null) delete process.env.BUN_BE_BUN; else process.env.BUN_BE_BUN = keep;",
+	"for (const name of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(name, () => {});",
+	"const child = Bun.spawn(command, { stdio: ['inherit', 'inherit', 'inherit'] });",
+	"child.exited.then((status) => {",
+	"const peak = child.resourceUsage()?.maxRSS;",
+	"if (peak !== undefined) require('node:fs').writeSync(3, peak + String.fromCharCode(10));",
+	"process.exit(status);",
+	"});",
+].join(" ");
+
 /** The stub's command line and environment for running `command` with `env` in a job of its own. */
-export function stubbed(command: string[], env: NodeJS.ProcessEnv, measure = false): [string[], NodeJS.ProcessEnv] {
+export function stubbed(
+	command: string[],
+	env: NodeJS.ProcessEnv,
+	measure = false,
+	stub = STUB,
+): [string[], NodeJS.ProcessEnv] {
 	return [
-		[process.execPath, "--no-env-file", "-e", STUB],
+		[process.execPath, "--no-env-file", "-e", stub],
 		{ ...env, BUN_BE_BUN: "1", QUEST_GATE_JOB: JSON.stringify({ keep: env.BUN_BE_BUN ?? null, command, measure }) },
 	];
 }
+
+/** Run a command and report Bun's peak RSS on descriptor 3. */
+export const withPeak = (command: string[], env: NodeJS.ProcessEnv) => stubbed(command, env, false, PEAK_STUB);

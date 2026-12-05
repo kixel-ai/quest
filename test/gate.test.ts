@@ -1265,7 +1265,9 @@ describe.each(process.platform === "win32" ? [["a Job Object", job] as const] : 
 				writeFileSync(
 					leaf,
 					`process.on("SIGTERM", () => {});
-					require("node:fs").writeFileSync(${quote(ready)}, String(process.pid));
+					const fs = require("node:fs");
+					fs.writeFileSync(${quote(ready + ".tmp")}, String(process.pid));
+					fs.renameSync(${quote(ready + ".tmp")}, ${quote(ready)});
 					setInterval(() => {}, 1000);`,
 				);
 				const wrapper = join(dir, "wrapper.js");
@@ -2417,7 +2419,7 @@ test.if(process.platform === "linux")(
 		const outer = ["/bin/sh", "-c", 'cat /proc/self/cgroup >> "$1"; shift; exec "$@"', "sh", cgroups, ...nested];
 		expect(await gate(outer, { host })).toBe(0);
 		const [enclosing, child] = readFileSync(cgroups, "utf8").trim().split("\n");
-		expect(child).toBe(enclosing!);
+		expect(child).toStartWith(`${enclosing!}/quest-gate-`);
 		expect(JSON.parse(readFileSync(output, "utf8"))).toEqual({
 			cpuMs: expect.any(Number),
 			peakMemBytes: expect.any(Number),
