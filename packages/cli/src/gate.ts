@@ -5,14 +5,11 @@
 import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
-	closeSync,
-	constants as fs,
 	createReadStream,
 	existsSync,
 	linkSync,
 	lstatSync,
 	mkdirSync,
-	openSync,
 	readlinkSync,
 	readdirSync,
 	readFileSync,
@@ -20,7 +17,6 @@ import {
 	rmSync,
 	statSync,
 	writeFileSync,
-	writeSync,
 } from "node:fs";
 import { availableParallelism, constants, cpus, hostname, loadavg, totalmem, userInfo } from "node:os";
 import { dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
@@ -1246,29 +1242,6 @@ const notices: Record<Waiting, string> = {
 	queue: "quest gate: waiting for commands queued earlier to start",
 };
 
-/**
- * Names a file to which every outermost gate appends one JSON line describing its run, however it
- * ends (see `gate`). A nested gate runs inside a command its outermost gate already covers.
- */
-const RECORD = "QUEST_GATE_RECORD";
-
-/** Open the file `RECORD` names for appending, before anything runs; undefined while it is unset or empty. */
-function recordFile(env: NodeJS.ProcessEnv): { path: string; fd: number } | undefined {
-	const path = env[RECORD];
-	if (!path) return undefined;
-	// Windows has no O_NOFOLLOW, and no reader there yet.
-	if (process.platform === "win32") throw new Error(`gate cannot record its run on Windows (${RECORD})`);
-	// The command's shells change directory, so a relative path would scatter one reader's lines.
-	if (!isAbsolute(path)) throw new Error(`${RECORD} must be an absolute path: ${path}`);
-	try {
-		// Private to the user, and never through a symlink someone else planted at a shared path.
-		const flags = fs.O_WRONLY | fs.O_APPEND | fs.O_CREAT | fs.O_NOFOLLOW;
-		return { path, fd: openSync(path, flags, 0o600) };
-	} catch (error) {
-		throw new Error(`gate cannot record its run in ${path}: ${message(error)}`);
-	}
-}
-
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 /** How `gate` admits its command. */
@@ -1279,12 +1252,10 @@ export interface GateOptions {
 	metricsOut?: string;
 }
 
-/** What one gate observed of its run, for its record. */
+/** What one gate observed of its run, for its logs. */
 interface Observed {
 	/** Wall-clock milliseconds when the command was admitted. */
 	admitted?: number;
-	/** The systemd scope the command ran in, whose journal lines hold its CPU time and peak memory. */
-	unit?: string;
 	/** The CPU milliseconds the command used, where its owner measured them. */
 	cpu?: number | null;
 	waitReason?: Waiting;
@@ -1296,9 +1267,7 @@ interface Observed {
 /**
  * Run from the CLI. A failure to measure the command is fatal even when the command succeeded,
  * since every other gate on the host relies on that accounting; a cancelled command still
- * reports its cancellation. With `RECORD` set, an outermost gate appends its run's line in one
- * write, so concurrent gates leave only whole lines; a line it cannot write fails the gate, except
- * that a cancelled run keeps its cancelled status.
+ * reports its cancellation.
  */
 export async function gate(command: string[], options: GateOptions = {}): Promise<number> {
 	const outermost = process.env[ADMITTED] !== "1";
@@ -1309,7 +1278,7 @@ export async function gate(command: string[], options: GateOptions = {}): Promis
 	if (metricsOut !== undefined && !isAbsolute(metricsOut)) throw new Error("--metrics-out must be an absolute path");
 	const waits = outermost && envSessions().length > 0;
 	// Read now: the command may remove its own directory.
-	const directory = waits || (outermost && process.env[RECORD]) ? process.cwd() : "";
+	const directory = waits ? process.cwd() : "";
 	let source: ReturnType<typeof gateSource> | undefined;
 	if (outermost && consent) {
 		try {
@@ -1318,7 +1287,6 @@ export async function gate(command: string[], options: GateOptions = {}): Promis
 			warnHostMetrics(error);
 		}
 	}
-	const record = outermost ? recordFile(process.env) : undefined;
 	const cancel = interrupts();
 	const observed: Observed = {};
 	const collect = source !== undefined || metricsOut !== undefined;
@@ -1396,39 +1364,6 @@ export async function gate(command: string[], options: GateOptions = {}): Promis
 			// Host metrics never change the measured command's outcome; a task runner reads a missing file as unmeasured.
 			await write().catch(warnHostMetrics);
 		}
-		if (!record) {
-			if (failure !== undefined) throw failure;
-			return status;
-		}
-		const line = Buffer.from(
-			`${JSON.stringify({
-				command,
-				directory,
-				started: start,
-				admitted,
-				ended,
-				cpu: observed.cpu ?? null,
-				unit: observed.unit ?? null,
-				exit: status,
-				cancelled: cancel.signal.aborted,
-				error: failure === undefined ? null : message(failure),
-			})}\n`,
-		);
-		try {
-			const written = writeSync(record.fd, line);
-			if (written !== line.length) throw new Error(`wrote ${written} of ${line.length} bytes`);
-		} catch (error) {
-			const unrecorded = `gate cannot record its run in ${record.path}: ${message(error)}`;
-			// A cancelled run exits as it would have, recorded or not.
-			if (cancel.signal.aborted) {
-				process.stderr.write(`quest ${unrecorded}\n`);
-				if (failure !== undefined) throw failure;
-				return status;
-			}
-			throw new Error(failure === undefined ? unrecorded : `${message(failure)}; ${unrecorded}`);
-		} finally {
-			closeSync(record.fd);
-		}
 		if (failure !== undefined) throw failure;
 		return status;
 	} finally {
@@ -1436,7 +1371,7 @@ export async function gate(command: string[], options: GateOptions = {}): Promis
 	}
 }
 
-/** Admit the command unless nested, then run it, noting what the record needs in `observed`. */
+/** Admit the command unless nested, then run it, noting what the logs need in `observed`. */
 async function gated(
 	command: string[],
 	options: GateOptions,
@@ -1481,7 +1416,6 @@ async function gated(
 	const env: NodeJS.ProcessEnv = { ...process.env, [ADMITTED]: "1" };
 	// mbx otherwise takes its configured priority, which agents' hosts may lower.
 	if (process.env[PRIORITY] === "1") env.MBX_SCHEDULER_PRIORITY ??= "normal";
-	observed.unit = unit;
 	let result: number;
 	try {
 		result = await run(

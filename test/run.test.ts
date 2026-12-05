@@ -1266,8 +1266,6 @@ test.if(posix)("an opted-in run attributes its task through its own gate even wi
 				XDG_STATE_HOME: state,
 				QUEST_GATE_ADMITTED: undefined,
 				QUEST_GATE_PRIORITY: "1",
-				// The caller's record still gets the gate's line beside the run's own measures.
-				QUEST_GATE_RECORD: join(state, "record.jsonl"),
 			},
 			encoding: "utf8",
 		},
@@ -1275,7 +1273,6 @@ test.if(posix)("an opted-in run attributes its task through its own gate even wi
 	expect(result.status, result.stderr).toBe(0);
 	// The task's gate admitted it through the entry's ledger, not the host's.
 	expect(readdirSync(join(state, "ledger"))).not.toEqual([]);
-	expect(readFileSync(join(state, "record.jsonl"), "utf8").trim().split("\n")).toHaveLength(1);
 	const logs = join(state, "quest", "host-runs");
 	const records = readdirSync(logs).flatMap((file) => readFileSync(join(logs, file), "utf8").trim().split("\n"));
 	expect(records.map((line) => JSON.parse(line))).toEqual([

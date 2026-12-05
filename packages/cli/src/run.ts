@@ -418,7 +418,7 @@ const CARRIED_VARIABLES = [
 ];
 
 /**
- * Prefixes of carried variables: Quest's gate (admission, priority, its record), mbx's cache configuration, and AWS
+ * Prefixes of carried variables: Quest's gate (admission and priority), mbx's cache configuration, and AWS
  * credentials and profiles, such as mbx's remote reads.
  */
 const CARRIED_PREFIXES = ["QUEST_GATE_", "MBX_", "AWS_"];
