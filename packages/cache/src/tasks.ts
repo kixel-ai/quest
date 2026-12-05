@@ -14,7 +14,7 @@ import {
 import type { AwsClient } from "aws4fetch";
 import { allowedOwner, identify, visibilityOf, type Caller, type Owners, type Tokens } from "./auth";
 import { amzDate, client, discard, ENDPOINT, each } from "./b2";
-import { json, parseJson } from "./response";
+import { json, logError, parseJson } from "./response";
 import type * as oidc from "./oidc";
 
 type Env = Record<`TASKS_B2_${"PUBLIC" | "PRIVATE"}_${"READ" | "WRITE"}_KEY${"" | "_ID"}`, string>;
@@ -82,7 +82,7 @@ async function storage(work: () => Promise<Response>): Promise<Response> {
 		return await work();
 	} catch (err) {
 		if (!(err instanceof Unavailable)) throw err;
-		console.error("task cache storage unavailable", err);
+		logError("task cache storage unavailable", err);
 		return json({ error: "Storage is unavailable; send the same request again shortly." }, 503, {
 			"Retry-After": "5",
 		});
@@ -143,7 +143,7 @@ async function reportLookup(token: string, event: TaskCacheEvent): Promise<void>
 		await discard(response);
 		if (!response.ok) throw new Error(`ingest answered HTTP ${response.status}`);
 	} catch (error) {
-		console.error("Task cache lookup metrics failed", error);
+		logError("Task cache lookup metrics failed", error);
 	} finally {
 		clearTimeout(timer);
 	}

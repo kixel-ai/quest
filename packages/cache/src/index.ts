@@ -5,7 +5,7 @@ import { allowedOwner, job, nixCredential, orgsFor } from "./auth";
 import { rulesets } from "./github";
 import { mint } from "./mbx";
 import * as nix from "./nix";
-import { json } from "./response";
+import { json, logError } from "./response";
 import { tagGuarded } from "./tags";
 import * as tasks from "./tasks";
 
@@ -13,10 +13,7 @@ const SITE = "kixel.quest";
 const app = new Hono<{ Bindings: Env }>();
 
 app.onError((error, c) => {
-	console.error(
-		`Cache request failed: ${c.req.method} ${c.req.path} (ray ${c.req.header("cf-ray") ?? "none"})`,
-		error,
-	);
+	logError(`Cache request failed: ${c.req.method} ${c.req.path} (ray ${c.req.header("cf-ray") ?? "none"})`, error);
 	return json({ error: "Cache request failed." }, 500);
 });
 app.notFound(() => json({ error: "Not Found" }, 404));
@@ -80,7 +77,7 @@ export default {
 		if (hostname === SITE) return app.fetch(request, env, ctx);
 		if (hostname !== nix.HOST) return json({ error: "Not Found" }, 404);
 		const report = (error: unknown) =>
-			console.error(
+			logError(
 				`Nix cache request failed: ${request.method} ${pathname} (ray ${request.headers.get("cf-ray") ?? "none"})`,
 				error,
 			);
