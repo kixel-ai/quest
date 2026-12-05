@@ -2,6 +2,7 @@ import {
 	ARMS,
 	type BreakageRecord,
 	breakageKey,
+	isCommandName,
 	parseBreakage,
 	parseRouting,
 	ROLES,
@@ -59,71 +60,6 @@ export {
 	parseBreakage,
 	type Seat,
 } from "@kixel-ai/quest-core/core";
-
-// What a session record keeps of a command it ran: each program's name and, where it takes one, its subcommand, such
-// as `cd; cargo build; tail`. The sender keeps arguments on the host, since a command line can carry a secret, and
-// this check refuses a record that carries one anyway: a program is a plain short name, and a subcommand only one of
-// the fixed `VERBS` of a program that takes one. Keep these lists equal to the sender's.
-
-/** The longest name a record keeps, in characters. */
-const COMMAND_LIMIT = 200;
-
-/** A program's name: a path's last part, short and of plain characters, or `?` for one written otherwise. */
-const PROGRAM = /^(?:[A-Za-z0-9._+][A-Za-z0-9._+-]{0,31}|\?)$/;
-
-/** The subcommands a record keeps, a fixed list rather than any word's shape, so no data read as one is stored. */
-const VERBS = new Set(
-	`add all api apply audit auth bench blame branch build check checkout cherry-pick ci clean clippy clone commit
-	compose config coverage create daemon delete deploy describe dev develop diff disable doc enable eval exec fetch
-	flake fmt format gate gc generate get grep init install issue lint lock log logs merge metadata mod mv nextest
-	outdated pr ps publish pull push rebase release remove repo reset restart restore rev-parse review rm run search serve
-	shell show start stash status stop switch sync tag test tidy tree typecheck uninstall update upgrade usage vet
-	watch workflow worktree x`.split(/\s+/),
-);
-
-/** Programs whose first argument names what they do, kept as its subcommand; any other program's is data. */
-const SUBCOMMANDS = new Set([
-	"apt",
-	"brew",
-	"bun",
-	"bunx",
-	"cargo",
-	"deno",
-	"dnf",
-	"docker",
-	"gh",
-	"git",
-	"go",
-	"just",
-	"kubectl",
-	"make",
-	"nix",
-	"npm",
-	"npx",
-	"pnpm",
-	"podman",
-	"quest",
-	"rustup",
-	"systemctl",
-	"uv",
-	"yarn",
-]);
-
-/** Whether `name` is program names alone: each `; `-separated part a program and, where it takes one, a subcommand. */
-function isCommandName(name: string): boolean {
-	return (
-		name.length > 0 &&
-		name.length <= COMMAND_LIMIT &&
-		name.split("; ").every((part) => {
-			const [program = "", sub, ...rest] = part.split(" ");
-			return (
-				rest.length === 0 &&
-				PROGRAM.test(program) &&
-				(sub === undefined || (SUBCOMMANDS.has(program) && VERBS.has(sub)))
-			);
-		})
-	);
-}
 
 /**
  * What a session waited on, timed by the tool that waited: queued in `quest gate`, running a gated command, waiting
