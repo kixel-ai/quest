@@ -20,3 +20,11 @@ export function parseJson<T>(text: string, parse: (value: unknown) => T): T | Re
 		return json({ error: (err as Error).message }, 400);
 	}
 }
+
+/**
+ * Logs `context` and `error`'s message as one line, then the error for its stack: Workers Logs keeps an `Error`
+ * argument's stack frames but drops its message.
+ */
+export function logError(context: string, error: unknown): void {
+	console.error(`${context}: ${error instanceof Error ? error.message : String(error)}`, error);
+}
