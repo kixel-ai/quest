@@ -20,10 +20,12 @@ import { jobsSection, readRemoval, SETTLE, watchPass, watchPermissions } from ".
 import { clip, endPick, type FixContext, HELD, refuseContributor } from "../packages/cli/src/land-watch-fix";
 import {
 	type FlakyTest,
+	firstMilestone,
 	flakyName,
 	flakyQuest,
 	RECENT,
 	readFlaky,
+	recordFlaky,
 	saveFlaky,
 	writeKnownFlaky,
 } from "../packages/cli/src/land-watch-flaky";
@@ -1224,6 +1226,52 @@ test("a round is told the most recently seen flaky tests not yet disabled, withi
 	expect(known[0]).toMatchObject({ failure: "just test: flaky_199", quest: "quest/m0/flaky/flaky-199.md" });
 	expect(known.every((item) => item.jobs.length === RECENT)).toBe(true);
 	expect(known.some((item) => item.failure === "just test: flaky_0")).toBe(false);
+});
+
+test("a flaky test's follow-up quest goes in the base's first milestone in path order, and nowhere without one", () => {
+	const root = initRepository();
+	const commit = (files: Record<string, string>) => {
+		for (const [path, text] of Object.entries(files)) {
+			mkdirSync(join(root, path, ".."), { recursive: true });
+			writeFileSync(join(root, path), text);
+		}
+		execFileSync("git", ["-C", root, "add", "-A"]);
+		execFileSync("git", ["-C", root, "commit", "-q", "--allow-empty", "-m", "tree"]);
+		return execFileSync("git", ["-C", root, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+	};
+	const readme = "# M\n\n## Goal\n\nWork.\n";
+	const round = (sha: string, failure: string) => ({
+		job: `job-${failure}.json`,
+		number: 5,
+		dropped: at(1),
+		jobs: [],
+		base: { ref: "main", sha },
+		checkout: root,
+		failure,
+		result: { number: 5, action: "requeue" as const, reason: "healthy; flaky test", cause: "flaky" as const },
+		attribution: "Claude",
+	});
+	const state = tempDir();
+	const none = commit({ "quest/README.md": readme, "quest/notes.md": "# [S] Loose\n\n## Goal\n\nG.\n" });
+	expect(firstMilestone(root, none)).toBeNull();
+	expect(recordFlaky(root, state, round(none, "just test: render_timeout"))).toEqual([
+		"flaky unfiled 5: the base keeps no milestone under quest/",
+	]);
+	expect(readFlaky(state)).toMatchObject([{ failure: "just test: render_timeout", verdicts: [{ number: 5 }] }]);
+	expect(readFlaky(state)[0].quest).toBeUndefined();
+
+	const named = commit({
+		"quest/m10/README.md": readme,
+		"quest/m9/README.md": readme,
+		"quest/0.23.0/README.md": readme,
+		"quest/0.22.x/README.md": readme,
+		"quest/0.22.x/epic/README.md": readme,
+	});
+	expect(firstMilestone(root, named)).toBe("quest/0.22.x");
+	expect(recordFlaky(root, state, round(named, "just test: render_timeout"))).toEqual([]);
+	expect(readFlaky(state)[0].quest).toBe("quest/0.22.x/flaky/render-timeout.md");
+	execFileSync("git", ["-C", root, "rm", "-q", "-r", "quest/0.22.x", "quest/0.23.0"]);
+	expect(firstMilestone(root, commit({}))).toBe("quest/m9");
 });
 
 const bin = fileURLToPath(new URL("../packages/cli/src/bin.ts", import.meta.url));

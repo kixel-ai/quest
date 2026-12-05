@@ -27,6 +27,7 @@ export {
 	hosts,
 	isQuest,
 	isEpic,
+	isMilestone,
 	owner,
 	parse,
 	permanent,

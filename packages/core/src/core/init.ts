@@ -12,7 +12,8 @@
 // contributor.
 
 import { AUDITS, type Audit, covered } from "./audit";
-import { type Doc, has, holds, isQuest, parse } from "./doc";
+import { type Doc, has, holds, isMilestone, isQuest, parse } from "./doc";
+import { comparePaths } from "./path";
 
 /** Installed skills carry this prefix so they don't collide with a repository's own. */
 export const PREFIX = "quest-";
@@ -151,16 +152,19 @@ export function planInit(repo: Checkout, stubs: readonly Stub[], options: { goal
 	return changes;
 }
 
-/** A milestone's README, capturing its number. */
-const MILESTONE = /^quest\/m(0|[1-9]\d*)\/README\.md$/;
+/** A milestone named `mN`, capturing N. */
+const NUMBERED = /^m(0|[1-9]\d*)$/;
 
 /**
  * The stubs for every shipped audit no quest names and the root README does
- * not skip, with any milestone they need. Each first run waits for the work
- * under way: it goes in m(N+1), creating it when missing, with `Required` on
- * the lowest open milestone mN. Where no milestone is open, nothing is under
- * way to wait for, and a link to a finished milestone would fail `quest
- * check`, so the stubs go in m(N+1) after the lowest milestone, m0 created
+ * not skip, with any milestone they need. Milestones run in path order. Each
+ * first run waits for the work under way: it goes in the milestone after the
+ * lowest open one, with `Required` on it. After an `mN` that is m(N+1),
+ * created when missing; after any other name it is the next milestone there
+ * is, or, with none after it, the open milestone itself, unblocked, since a
+ * milestone cannot require itself. Where no milestone is open, nothing is
+ * under way to wait for, and a link to a finished milestone would fail `quest
+ * check`, so the stubs go after the lowest milestone, m1 after an m0 created
  * when there is none, and are ready at once.
  */
 export function planAudits(repo: Checkout): InitChange[] {
@@ -169,33 +173,33 @@ export function planAudits(repo: Checkout): InitChange[] {
 	const missing = AUDITS.filter((audit) => !done.has(audit.name));
 	if (missing.length === 0) return [];
 
-	const milestones = new Map<number, Doc>();
-	for (const doc of docs) {
-		const match = MILESTONE.exec(doc.path);
-		if (match) milestones.set(Number(match[1]), doc);
-	}
-	const open = [...milestones]
-		.filter(([, milestone]) => has(milestone, "Required") || paths.some((path) => holds(milestone.path, path)))
-		.map(([number]) => number);
-	const after = open.length > 0 ? Math.min(...open) : milestones.size > 0 ? Math.min(...milestones.keys()) : 0;
-	const next = after + 1;
+	const byName = new Map(docs.filter((doc) => isMilestone(doc.path)).map((doc) => [doc.path.split("/")[1], doc]));
+	const milestones = [...byName.keys()].sort(comparePaths);
+	const open = milestones.filter((name) => {
+		const milestone = byName.get(name)!;
+		return has(milestone, "Required") || paths.some((path) => holds(milestone.path, path));
+	});
+	const after = open[0] ?? milestones[0] ?? "m0";
+	const number = NUMBERED.exec(after)?.[1];
+	const target =
+		number !== undefined
+			? `m${Number(number) + 1}`
+			: (milestones.find((name) => comparePaths(name, after) > 0) ?? after);
+	const required = open.length > 0 && target !== after ? after : null;
 
 	const changes: InitChange[] = [];
-	for (const [number, content] of [
-		[after, milestoneReadme(after)],
-		[next, milestoneReadme(next)],
-	] as const) {
-		const path = `quest/m${number}/README.md`;
-		if (milestones.has(number)) continue;
+	for (const name of [after, target]) {
+		const path = `quest/${name}/README.md`;
+		if (byName.has(name) || changes.some((change) => change.path === path)) continue;
 		checkPath(repo, path, "file");
 		if (repo.lstat(path) !== null) refuse(path, "is not a quest document");
-		// Its branch, `quest/mN`, cannot exist beside the milestone's.
-		if (repo.lstat(`quest/m${number}.md`) !== null)
-			refuse(`quest/m${number}.md`, `is in the way of milestone m${number}, which an audit's stub needs`);
-		changes.push({ path, content });
+		// Its branch, `quest/<name>`, cannot exist beside the milestone's.
+		if (repo.lstat(`quest/${name}.md`) !== null)
+			refuse(`quest/${name}.md`, `is in the way of milestone ${name}, which an audit's stub needs`);
+		changes.push({ path, content: milestoneReadme(name) });
 	}
 	for (const audit of missing) {
-		const path = `quest/m${next}/audit-${audit.name}.md`;
+		const path = `quest/${target}/audit-${audit.name}.md`;
 		checkPath(repo, path, "file");
 		// No quest names the audit, so whatever sits here is other work, and its branch would nest a stub's.
 		for (const taken of [path, path.slice(0, -".md".length)])
@@ -204,22 +208,23 @@ export function planAudits(repo: Checkout): InitChange[] {
 					taken,
 					`${taken} is in the way of the \`${audit.name}\` audit's stub, which no quest names; move it, or, if the maintainer declines the audit, list \`${audit.name}\` under \`## Skipped audits\` in \`quest/README.md\`, before running \`quest init\``,
 				);
-		changes.push({ path, content: auditStub(audit, open.length > 0 ? after : null) });
+		changes.push({ path, content: auditStub(audit, required) });
 	}
 	return changes;
 }
 
-/** A milestone README `quest init` creates for a stub to sit in, with a one-line Goal. */
-function milestoneReadme(number: number): string {
+/** A milestone README `quest init` creates for a stub to sit in, `mN` alone, with a one-line Goal. */
+function milestoneReadme(name: string): string {
+	const number = Number(NUMBERED.exec(name)![1]);
 	return number === 0
-		? "# Release blockers\n\n## Goal\n\nWhat blocks the next release.\n"
+		? "# m0\n\n## Goal\n\nThe work to do first.\n"
 		: `# After m${number - 1}\n\n## Goal\n\nThe work that follows m${number - 1}.\n`;
 }
 
 /** A planted audit stub: the audit's title and name, a Goal pointing at its definition, and the milestone it waits for. */
-function auditStub(audit: Audit, after: number | null): string {
+function auditStub(audit: Audit, after: string | null): string {
 	const required =
-		after === null ? "" : `\n## Required\n\n- [m${after}](/quest/m${after}/README.md) - the audit runs after it\n`;
+		after === null ? "" : `\n## Required\n\n- [${after}](/quest/${after}/README.md) - the audit runs after it\n`;
 	return (
 		`# ${audit.title}\n\n## Goal\n\nRun the \`${audit.name}\` audit: \`quest audit ${audit.name}\` prints what it ` +
 		`checks, what each finding becomes, and how to plan its next run.\n\n## Audit\n\n- ${audit.name}\n${required}`
@@ -243,7 +248,7 @@ function questDocs(repo: Checkout): { paths: string[]; docs: Doc[] } {
 				paths.push(path);
 				const text = repo.read(path);
 				const plain = text.replace(/[*_`\\]/g, "");
-				if (MILESTONE.test(path) || plain.includes("Audit") || /Skipped\s+audits/.test(plain))
+				if (isMilestone(path) || plain.includes("Audit") || /Skipped\s+audits/.test(plain))
 					docs.push(parse(path, text));
 			}
 		}

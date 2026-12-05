@@ -2854,7 +2854,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"and every epic's Required entry naming a quest in its own directory. The change is staged, except edits " +
 				"to untracked drafts.\n\n" +
 				"Refuses outside a git work tree. An epic is its directory or README; removing one that holds other " +
-				"tracked quests requires -r. The root epic and milestones are permanent. Only quest documents git " +
+				"tracked quests requires -r. The root epic is permanent. A milestone is removed only once it holds no " +
+				"other quest and has no claim branch or open PR on origin or its upstream. Only quest documents git " +
 				"tracks are deleted: an epic's other tracked files and its untracked drafts stay, each named on stderr, " +
 				"and an untracked draft alone is refused.\n\n" +
 				"Prints D for each deleted quest and M for each edited document. Mentions that are not list entries, " +
@@ -2864,7 +2865,13 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.argument("<path>", "Quest file, or epic directory or README")
 		.option("-r, --recursive", "Remove an epic with the quests under it")
 		.action((path: string, options: { recursive?: boolean }) => {
-			code = report(removeQuest(root(), path, options.recursive ?? false));
+			pending = removeQuest(root(), path, options.recursive ?? false, claimDependencies()).then(
+				report,
+				(error: unknown) => {
+					warn(error instanceof Error ? error.message : String(error));
+					return 1;
+				},
+			);
 		});
 
 	program
