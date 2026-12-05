@@ -13,6 +13,10 @@ Observed on 2026-12-05 bouncing [kixel-ai/quest#1408](https://github.com/kixel-a
 
 Tests: repeated cold runs of `nix build --rebuild .#checks.x86_64-linux.server` (or equivalent) pass reliably, and a forced failure inside `start()` or an explicit `exit 1` branch prints diagnostics.
 
+## Hosts
+
+- linux - `checks.x86_64-linux.server` runs only on Linux
+
 ## Closes
 
 - [#1427](https://github.com/kixel-ai/quest/issues/1427)

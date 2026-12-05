@@ -15,9 +15,9 @@ Tests: unit/integration tests covering a Codex session that starts on one branch
 ## Waiting
 
 - Maintainer: How should Quest capture post-start branch switches for Codex sessions (used by both `quest usage` local/`--ssh` and `quest records`)?
-  - Record in Quest state + file token-max issue (Recommended) - Quest's Codex Stop hook and `quest start` append reached branches to `$XDG_STATE_HOME/quest/started` (authoritative going forward, already fetched over `--ssh` via `readRemoteStarts`), and file a `kixel-ai/token-max` issue to parse `git push`/branch-switch commands from Codex rollouts so historical sessions recover retroactively
-  - Quest state only - update `$XDG_STATE_HOME/quest/started` from hooks and `quest start` for future sessions without heuristic rollout parsing
-  - token-max only - file a cross-repo issue in `kixel-ai/token-max` to extract branch switches from Codex rollouts into `session.branches`, covering past and unhooked sessions with no Quest state change
+  - Record in Quest state + file token-max issue (Recommended) - Quest's Codex Stop hook and `quest start` append reached `HEAD` branches to `$XDG_STATE_HOME/quest/started` (authoritative going forward, already fetched over `--ssh` via `readRemoteStarts`), and a `kixel-ai/token-max` issue covers parsing `git push` refspecs and branch switches from Codex rollouts (handling both historical sessions and direct pushes without checking out the target branch)
+  - Quest state only - update `$XDG_STATE_HOME/quest/started` from hooks and `quest start` for future sessions without heuristic rollout parsing (misses direct `git push` to a ref never checked out as `HEAD` unless push recording is added too)
+  - token-max only - file a cross-repo issue in `kixel-ai/token-max` to extract `git push` refspecs and branch switches from Codex rollouts into `session.branches`, covering past, unhooked, and push-without-checkout sessions with no Quest state change
 
 ## Closes
 
