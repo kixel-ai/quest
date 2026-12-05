@@ -8,7 +8,7 @@ Non-goals: levels `XXS`–`S` and `XL`–`XXL`, whose seat counts (all 2 cross-f
 
 ## Plan
 
-Parked 2026-11-28 (maintainer, `/quest-plan` raising the bar: "Never lower rungs"): ✅ park this ablation until maintainer agreement data justify testing 1-seat levels `M`–`L` (rejected: keeping it active in m0 while raising the bar).
+Parked 2026-11-28 (maintainer, `/quest-plan` raising the bar: "Never lower rungs"; superseded 2026-12-05 by [two cross-family seats](/quest/m0/review-two-seats-explore.md), which hard-requires 2 cross-family seats on every level `XXS`–`XXL` and remains parked unless the maintainer reopens 1-seat testing): ✅ park this ablation until maintainer agreement data justify testing 1-seat levels `M`–`L` (rejected: keeping it active in m0 while raising the bar).
 
 Decided 2026-11-28 (maintainer, `/quest-plan` of the agent audit's follow-ups):
 
