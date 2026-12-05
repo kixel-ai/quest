@@ -10,7 +10,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { CI_AUDIENCE, INGEST, OIDC_AUDIENCE } from "@kixel-ai/quest-core/core";
 
 import { ingestTokens, tokenDigests } from "../src/auth";
-import { type Connection, exec, insert, rows } from "../src/clickhouse";
+import { type Connection, exec, insert, rows } from "../src/shared/clickhouse";
 import { ACTIONS_HOST } from "../src/ingest";
 import { owners, routes } from "../src/main";
 import { DATABASE, READONLY_USER, migrate } from "../src/migrate";

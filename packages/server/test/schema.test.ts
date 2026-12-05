@@ -4,7 +4,7 @@ import { join } from "node:path";
 
 import { afterAll, beforeAll, expect, test } from "bun:test";
 
-import { ClickHouseError, type Connection, exec, insert, rows } from "../src/clickhouse";
+import { ClickHouseError, type Connection, exec, insert, rows } from "../src/shared/clickhouse";
 import { DATABASE, READONLY_USER, migrate, migrations, statements } from "../src/migrate";
 import { startClickHouse, type TestServer } from "./clickhouse";
 import { DAY, admit, breakage, iso, pull, repositoryId, reviewRun, round, session, sha, snapshot } from "./seed";

@@ -7,7 +7,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { QUERY_LIMIT } from "@kixel-ai/quest-core/core";
 
 import { SCHEMA_SQL, query } from "../../cli/src/query";
-import { insert } from "../src/clickhouse";
+import { insert } from "../src/shared/clickhouse";
 import { routes } from "../src/main";
 import { DATABASE, READONLY_USER, migrate } from "../src/migrate";
 import { handleQuery } from "../src/query";
