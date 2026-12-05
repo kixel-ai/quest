@@ -185,7 +185,9 @@ export async function serve(request: Request, env: Env, ctx: ExecutionContext, a
 		if (response.status !== 200) {
 			// Another bucket may still serve the path; an unavailable one is remembered for the answer if none does.
 			if (response.status === 429 || response.status >= 500) {
-				console.error(`Nix cache read unavailable: ${source.name}/${key} answered ${await answer(response)}`);
+				// Logged after the answer, so a slow error body never holds up the next bucket.
+				const unavailable = `Nix cache read unavailable: ${source.name}/${key}`;
+				ctx.waitUntil(answer(response).then((status) => console.error(`${unavailable} answered ${status}`)));
 				failed = true;
 			} else {
 				await discard(response);
