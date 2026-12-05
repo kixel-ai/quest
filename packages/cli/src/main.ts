@@ -135,7 +135,7 @@ import { RECORDS_INTERVAL, SEND_INTERVAL, background, parseInstant, queue, repor
 import { runQuota } from "./quota";
 import { ledgerSlots, nixStoreBytes, runHostMetrics } from "./host-metrics";
 import { type RouteOptions, routeCommand, routeOptions } from "./route-command";
-import { saveRouting } from "./routing";
+import { noteClaim, saveRouting } from "./routing";
 import { installSender, recordSender, uninstallSender } from "./service";
 import { heal, init, stubFindings, uninstall } from "./setup";
 import { notUpstream, releaseQuest, skipped, startQuest } from "./start";
@@ -875,6 +875,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"with a warning.\n\n" +
 				"--release deletes the quest's branch on the remote, with a lease on its tip, and closes its PR, only " +
 				"while that tip is still an empty commit.\n\n" +
+				"Run by a lone Codex session (CODEX_THREAD_ID set without CLAUDE_CODE_SESSION_ID) whose start " +
+				"Quest's hooks kept, it notes the claimed branch in $XDG_STATE_HOME/quest/started, so the session's " +
+				"record names the PR though its rollout names only the branch it started on.\n\n" +
 				"Uses GH_TOKEN, GITHUB_TOKEN, or gh auth token on GitHub. " +
 				FORGE_READS.replace("these reads", "the check for an existing claim") +
 				"Exits 0 when done, 3 when refused " +
@@ -909,6 +912,14 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				})(),
 				(started) => {
 					if (typeof started === "number") return started;
+					try {
+						noteClaim(process.env, started.branch);
+					} catch (error) {
+						// The claim stands; only its session's record may name no PR.
+						warn(
+							`cannot note ${started.branch} for this session's record: ${error instanceof Error ? error.message : String(error)}`,
+						);
+					}
 					print(started.url ?? started.branch);
 					if (started.worktree !== null) print(started.worktree);
 				},
@@ -3119,7 +3130,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"describes. A new session's SessionStart (startup or clear) and SubagentStart also keep the GitHub " +
 				"repositories the checkout's origin fetches from and pushes to, and its branch, under " +
 				"$XDG_STATE_HOME/quest/started while its transcript stays, so its record names its repository and PR once " +
-				"the checkout is deleted. With --codex, the event is Codex's, which loads no rule files itself. PreToolUse denies a call that breaks a checked rule, naming the rule: an edit " +
+				"the checkout is deleted. Codex's Stop and SubagentStop also note there each branch a turn ends on in its " +
+				"checkout, which a Codex rollout never records. With --codex, the event is Codex's, which loads no rule files itself. PreToolUse denies a call that breaks a checked rule, naming the rule: an edit " +
 				"or a commit message or new GitHub post that adds an em dash outside a `>` quote line, a `git push` " +
 				"whose refspecs lack a `:`, a force-push, a `git rebase` or `git pull --rebase`, a new GitHub post " +
 				"whose body lacks a `(Written by ...)` line, a file written under /tmp, " +

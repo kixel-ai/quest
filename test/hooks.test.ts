@@ -33,7 +33,7 @@ import { readRouting } from "../packages/cli/src/routing";
 import { logDirectory } from "../packages/cli/src/waits";
 import { initRepository, run, tempDir } from "./fixture";
 import { git } from "../packages/cli/src/git";
-import { readStarted, saveStarted } from "../packages/cli/src/routing";
+import { noteClaim, readStarted, saveStarted } from "../packages/cli/src/routing";
 
 const ours = { type: "command", command: HOOK_COMMAND };
 const codexOurs = { type: "command", command: CODEX_HOOK_COMMAND };
@@ -323,6 +323,57 @@ test("SessionStart adds nothing where the repository does not use Quest", () => 
 	expect(hook({ hook_event_name: "SessionStart", cwd: checkout("# Agents\n\nRun the tests.\n") })).toBe("");
 	expect(hook({ hook_event_name: "SessionStart", cwd: checkout(null) })).toBe("");
 	expect(hook({ hook_event_name: "SessionStart", cwd: tempDir() })).toBe("");
+});
+
+test("a Codex session notes each branch its turns end on and each quest it claims", () => {
+	const env = { XDG_STATE_HOME: tempDir() };
+	const root = initRepository();
+	writeFileSync(join(root, "AGENTS.md"), `# Agents\n\n${REFERENCE_LINE}\n`);
+	init(root);
+	execFileSync("git", ["-C", root, "remote", "add", "origin", "https://github.com/acme/proj.git"]);
+	execFileSync("git", ["-C", root, "commit", "-q", "--allow-empty", "-m", "base"]);
+	execFileSync("git", ["-C", root, "checkout", "-q", "-b", "t3code/start"]);
+	const transcript = join(tempDir(), "rollout.jsonl");
+	writeFileSync(transcript, "");
+	const codex = { env, codex: true };
+	const base = { cwd: root, session_id: "x1", turn_id: "t1", transcript_path: transcript };
+	hook({ ...base, hook_event_name: "SessionStart", source: "startup" }, codex);
+	const stop = () => hook({ ...base, hook_event_name: "Stop" }, codex);
+	const reached = () => readStarted(env, "codex", "x1")?.branches?.map((b) => b.name);
+	// A turn ending on the branch it started on notes it too, so a session that leaves and comes back orders it last.
+	stop();
+	expect(reached()).toEqual(["t3code/start"]);
+	execFileSync("git", ["-C", root, "checkout", "-q", "-b", "quest/m0/a"]);
+	stop();
+	stop();
+	const started = readStarted(env, "codex", "x1")!;
+	expect(started).toMatchObject({ origin: "acme/proj", branch: "t3code/start" });
+	expect(started.branches!.map((b) => b.name)).toEqual(["t3code/start", "quest/m0/a"]);
+	const [, moved] = started.branches!;
+	expect(moved!.first).toBeLessThanOrEqual(moved!.last);
+	// A detached HEAD names no branch.
+	execFileSync("git", ["-C", root, "checkout", "-q", "--detach"]);
+	stop();
+	expect(reached()).toEqual(["t3code/start", "quest/m0/a"]);
+	// A Codex child is named by its agent ID; one with no kept start notes nothing.
+	execFileSync("git", ["-C", root, "checkout", "-q", "quest/m0/a"]);
+	hook({ ...base, hook_event_name: "SubagentStop", agent_id: "child", agent_transcript_path: transcript }, codex);
+	expect(readStarted(env, "codex", "child")).toBeNull();
+	// `quest start` notes the claim for a lone Codex session, but not where a Claude Code session is named too.
+	expect(noteClaim({ ...env, CODEX_THREAD_ID: "x1" }, "quest/m0/b", 1)).toBe(true);
+	expect(noteClaim({ ...env, CODEX_THREAD_ID: "x1", CLAUDE_CODE_SESSION_ID: "c1" }, "quest/m0/c")).toBe(false);
+	expect(noteClaim({ ...env, CLAUDE_CODE_SESSION_ID: "c1" }, "quest/m0/c")).toBe(false);
+	expect(noteClaim({ ...env, CODEX_THREAD_ID: "unknown" }, "quest/m0/c")).toBe(false);
+	expect(reached()).toEqual(["t3code/start", "quest/m0/a", "quest/m0/b"]);
+	expect(readStarted(env, "codex", "x1")!.branches!.at(-1)).toEqual({ name: "quest/m0/b", first: 1, last: 1 });
+	// A start whose noted branches are malformed reads as none.
+	const dir = join(env.XDG_STATE_HOME, "quest", "started");
+	for (const name of readdirSync(dir)) {
+		if (!name.endsWith(".json")) continue;
+		const kept = JSON.parse(readFileSync(join(dir, name), "utf8"));
+		writeFileSync(join(dir, name), JSON.stringify({ ...kept, branches: [{ name: "a", first: 2, last: 1 }] }));
+	}
+	expect(readStarted(env, "codex", "x1")).toBeNull();
 });
 
 /** Hook dependencies writing to a fresh state directory, sampling a fixed counter, with `cat` and `ls` on PATH. */

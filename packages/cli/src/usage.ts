@@ -70,7 +70,7 @@ import {
 } from "./review-record";
 import { SEVERITIES } from "./review";
 import { stateDirectory } from "./send";
-import { buildRecords } from "./records";
+import { buildRecords, reachedBranches } from "./records";
 import { type LoggedWait, readWaits } from "./waits";
 import { type CallLine, readCalls } from "./calls";
 
@@ -388,8 +388,8 @@ export async function currentStarts(
 		const origin = start.origin === null ? null : await current(start.origin);
 		copies.set(session.host, { ...start, origin, repositories });
 	}
-	const where = ({ origin, repositories, branch }: Started) =>
-		JSON.stringify([origin, [...repositories].sort(), branch]);
+	const where = ({ origin, repositories, branch, branches }: Started) =>
+		JSON.stringify([origin, [...repositories].sort(), branch, branches ?? []]);
 	return (harness, session, host = null) => {
 		const copies = starts.get(id(harness, session));
 		if (copies === undefined) return null;
@@ -1142,7 +1142,7 @@ function reaches(session: Session, known: string[] | null, pins: Pins | undefine
 		...(pushed.length > 0 ? [{ name, first, repositories: pushed }] : []),
 	];
 	const began = start?.branch == null ? [] : [at(start.branch, session.start)];
-	const seen = [...session.branches].sort((a, b) => b.last - a.last);
+	const seen = reachedBranches(session, start);
 	return [...pinned, ...seen.map((b) => at(b.name, b.first)), ...began];
 }
 

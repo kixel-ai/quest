@@ -3756,7 +3756,11 @@ says when. A new session's `SessionStart` (startup or clear) and a Claude Code
 fetches from and pushes to, and its branch, under
 `$XDG_STATE_HOME/quest/started` for as long as its transcript stays, so its
 [record](#session-records) still names its repository and PR once the checkout
-is deleted.
+is deleted. A Codex rollout names only the branch a session started on, so
+Codex's `Stop` and `SubagentStop` hooks also note there each branch a turn ends
+on in the hook's checkout, and `quest start` notes the branch it claims for a
+lone Codex session (`CODEX_THREAD_ID` set without `CLAUDE_CODE_SESSION_ID`);
+`quest usage` and its records match those branches to PRs too.
 `quest setup --worktrees` also installs Claude Code's
 [worktree hooks](#claude-code-checkouts).
 
