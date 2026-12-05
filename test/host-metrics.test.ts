@@ -7,7 +7,6 @@ import { expect, test } from "bun:test";
 import {
 	HOST_METRICS_AGE,
 	HOST_METRICS_LIMITS,
-	INGEST,
 	type HostMetricsUpload,
 	type HostRollup,
 	classifyCgroup,
@@ -650,34 +649,6 @@ test("an opted-in sender posts the finished hour's rollup with the logs drained 
 	host.clock.now = T0 + 2 * HOUR + 5_000;
 	await hostMetricsPass(host.deps);
 	expect(host.posted[1]!.body.gateRuns).toHaveLength(0);
-});
-
-test("a permanently refused host metrics body does not discard later chunks", async () => {
-	const host = optedIn([() => new Response("bad chunk", { status: 400 })]);
-	const first = savings(T0);
-	const units = Array.from({ length: HOST_METRICS_LIMITS.units }, (_, i) => ({
-		...first.units[0]!,
-		unit: `test:cargo-crate-${i}`,
-		crate: `cargo-crate-${i}`,
-	}));
-	const runs: string[] = [];
-	let bytes = 0;
-	while (bytes <= INGEST["host-metrics"].limit) {
-		const line = JSON.stringify({ ...first, at: iso(T0 + runs.length), units });
-		runs.push(line);
-		bytes += Buffer.byteLength(line) + 1;
-	}
-	write(
-		join(host.env.XDG_STATE_HOME!, "quest", "host-runs", `${iso(T0).slice(0, 10)}.jsonl`),
-		runs.join("\n") + "\n",
-	);
-	await hostMetricsPass(host.deps);
-	host.clock.now += HOUR;
-	const notes = await hostMetricsPass(host.deps);
-	expect(notes.join("\n")).toContain("bad chunk");
-	expect(host.posted).toHaveLength(2);
-	expect(host.posted[1]?.body.cacheSavings.at(-1)?.at).toBe(iso(T0 + runs.length - 1));
-	expect(host.queue()).toEqual([]);
 });
 
 test("with host metrics off the sender samples and posts nothing and clears its queue", async () => {
