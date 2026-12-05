@@ -4,9 +4,12 @@
 # skips unrelated tests and a test can reuse its pass for the same inputs.
 
 [repo]
-# What every test reads without a path of its own: the dev shell (flake, its lock, and the Nix it imports), the dependencies, and the
-# runtime's config. A change to this manifest runs every test too.
-invalidate_all = ["flake.nix", "flake.lock", "nix/", "package.json", "bun.lock", "bunfig.toml", "packages/web/bunfig.toml"]
+# What every test reads without a path of its own: the root-installed dependencies and the runtime's config. A change to
+# this manifest runs every test too.
+invalidate_all = ["package.json", "bun.lock", "bunfig.toml", "packages/web/bunfig.toml"]
+# The Nix the flake imports. A change to it, flake.nix, or flake.lock runs every Nix test, whose digest names the dev
+# shell's derivation rather than these files, so one that leaves the shell alone reuses its passes.
+shell = ["nix/"]
 # The flake outputs .github/workflows/nix-cache.yml publishes to nix.kixel.quest after each main push.
 cache = ["devShells.default"]
 
@@ -114,9 +117,9 @@ bash scripts/lifecycle-check.sh "$PWD/dist/quest" dev
 """
 
 # The flake's package, as the merge queue's `nix flake check` builds it, so a file its source set misses fails here.
-# Its paths are the source set's own; `invalidate_all` already covers the flake, nix/, and the root manifests. The flake
-# reads only files Git tracks, so stage a new file before the gate, and Nix rather than the pass cache, which also hashes
-# untracked files, decides whether to rebuild.
+# Its paths are the source set's own; `shell` and `invalidate_all` already select it for the flake, nix/, and the root
+# manifests. The flake reads only files Git tracks, so stage a new file before the gate, and Nix rather than the pass
+# cache, which also hashes untracked files, decides whether to rebuild.
 [tests.package]
 tier = "gate"
 paths = ["packages/server/src/shared/", "packages/cache/src/shared/", "packages/cli/", "packages/core/", "assets/", "tsconfig.json"]

@@ -1673,7 +1673,8 @@ the `justfile`.
 merge = "main"                    # the branch PRs merge into; main unless set
 release = "release"               # the branch release PRs merge into, if any
 cache = ["devShells.default"]     # flake outputs `quest cache push` publishes
-invalidate_all = ["flake.lock"]   # a change here runs every task
+invalidate_all = ["package.json"] # a change here runs every task, and every digest reads it
+shell = ["nix/"]                  # what the dev shell reads; a change here runs every Nix task
 
 [tests.lint]
 tier = "pr"                       # pr, gate, nightly, or release-gate
@@ -1727,7 +1728,11 @@ survives the exclusions of each one along the chain in the selected tier and
 platform. With `paths = []`, `inputs` and affected producers can still select
 a test. `--only` selects the named tests or setup steps and their
 prerequisites. A change to `quest.toml` itself, or to a path `invalidate_all`
-matches, runs every test of the tier. `--all` skips the diff. A run of `pr`,
+matches, runs every test of the tier. A change to `flake.nix`, `flake.lock`, or
+a path `[repo] shell` matches runs every Nix test and setup step, and what runs
+after them, though only those whose own `paths` or `inputs` match it read its
+bytes: the rest name the dev shell by its derivation, so a change that leaves
+the shell alone takes their cached passes. `--all` skips the diff. A run of `pr`,
 `gate`, `nightly`, or `release-gate` also runs the tiers before it, so the gate
 repeats the PR's checks and a nightly on macOS runs the Linux gate's tests
 there.

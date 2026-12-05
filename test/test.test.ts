@@ -999,6 +999,61 @@ test.if(posix)(
 	},
 );
 
+test.if(posix)(
+	"a change to the flake picks every Nix test, and only a new shell or the test's own files miss its pass",
+	async () => {
+		const dir = repository({
+			"flake.nix": "{}\n",
+			"flake.lock": "{}\n",
+			"nix/shell.nix": "{}\n",
+			"package.json": "{}\n",
+			"quest.toml": [
+				'[repo]\ninvalidate_all = ["package.json"]\nshell = ["nix/"]\n',
+				'[tests.check]\ntier = "pr"\nrun = "echo checked"\npaths = ["src/"]\n',
+				'[tests.format]\ntier = "pr"\nrun = "echo formatted"\npaths = ["**/*.nix"]\n',
+				task("host", "echo host", 'paths = ["src/"]'),
+			].join(""),
+			"src/a": "1",
+		});
+		const env = { XDG_CACHE_HOME: tempDir() };
+		const go = (extra: NodeJS.ProcessEnv = {}) => runIn(dir, { cache: true }, { ...env, ...extra });
+		const cached = (out: { stderr: string }) =>
+			out.stderr
+				.split("\n")
+				.filter((line) => line.startsWith("quest: cached (hit) "))
+				.sort();
+		expect(ran(await runIn(dir, { all: true, cache: true }, env))).toEqual([
+			"check  | checked",
+			"format | formatted",
+			"host   | host",
+		]);
+		// The shell's derivation is unchanged, so check takes its pass while format, whose paths name the files, reruns.
+		for (const [path, text] of [
+			["flake.nix", "# a comment\n{}\n"],
+			["flake.lock", '{"nodes": {}}\n'],
+			["nix/shell.nix", "# a comment\n{}\n"],
+		]) {
+			write(dir, { [path!]: text! });
+			const out = await go();
+			expect(ran(out), path).toEqual(path === "flake.lock" ? [] : ["format | formatted"]);
+			expect(cached(out), path).toEqual(
+				path === "flake.lock"
+					? ["quest: cached (hit) check", "quest: cached (hit) format"]
+					: ["quest: cached (hit) check"],
+			);
+		}
+		// A change to the shell's derivation misses every Nix test's pass, and still leaves the task without Nix alone.
+		expect(ran(await go({ STUB_SHELL: "/nix/store/other-shell.drv" }))).toEqual([
+			"check  | checked",
+			"format | formatted",
+		]);
+		// An invalidate_all file is in every digest.
+		execFileSync("git", ["-C", dir, "checkout", "-q", "--", "."]);
+		write(dir, { "package.json": '{"name": "a"}\n' });
+		expect(ran(await go())).toEqual(["check  | checked", "format | formatted", "host   | host"]);
+	},
+);
+
 test.if(posix)("a setup step runs uncached before its tests, and a change to its inputs reruns them", async () => {
 	const dir = repository({
 		"flake.nix": "{}",

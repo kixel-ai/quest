@@ -50,9 +50,20 @@ export interface ManifestRepo {
 	release: string | null;
 	/** The flake outputs `quest cache push` publishes. */
 	cache: string[];
-	/** Path patterns whose change selects every task; a change to the manifest itself always does. */
+	/**
+	 * Path patterns whose change selects every task and whose files every task's digest reads; a change to the
+	 * manifest itself always selects every task.
+	 */
 	invalidateAll: string[];
+	/**
+	 * Path patterns the dev shell reads beyond `flake.nix` and `flake.lock`, such as Nix files it imports: a change to
+	 * one, as to those two, selects every Nix task, while its digest names the shell by its derivation, not their bytes.
+	 */
+	shell: string[];
 }
+
+/** The files every flake's dev shell reads, which select every Nix task as `[repo] shell` paths do. */
+const FLAKE_FILES = ["flake.nix", "flake.lock"];
 
 /**
  * One `[tests.<name>]` table, a verification picked by tier and change, or `[setup.<name>]` table, an uncached
@@ -111,7 +122,7 @@ const RESERVED = ["QUEST_BASE", "QUEST_CRATE", "QUEST_TIER"];
 const NAME = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
 const LABEL = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
 const VARIABLE = /^[A-Za-z_][A-Za-z0-9_]*$/;
-const REPO_KEYS = ["merge", "release", "cache", "invalidate_all"];
+const REPO_KEYS = ["merge", "release", "cache", "invalidate_all", "shell"];
 const SETUP_KEYS = [
 	"run",
 	"after",
@@ -261,7 +272,7 @@ export function parseQuestManifest(text: string): ParsedManifest {
 }
 
 function readRepo(read: Reader, table: unknown): ManifestRepo {
-	const repo: ManifestRepo = { merge: "main", release: null, cache: [], invalidateAll: [] };
+	const repo: ManifestRepo = { merge: "main", release: null, cache: [], invalidateAll: [], shell: [] };
 	if (!isTable(table)) {
 		read.problem("repo", "expected a table");
 		return repo;
@@ -272,6 +283,7 @@ function readRepo(read: Reader, table: unknown): ManifestRepo {
 	if (table.cache !== undefined) repo.cache = read.labels("[repo] cache", table.cache);
 	if (table.invalidate_all !== undefined)
 		repo.invalidateAll = read.patterns("[repo] invalidate_all", table.invalidate_all);
+	if (table.shell !== undefined) repo.shell = read.patterns("[repo] shell", table.shell);
 	return repo;
 }
 
@@ -482,8 +494,11 @@ export interface TaskPick {
 	os: readonly Host[];
 }
 
-/** Find tasks affected by their own inputs or by changes that reached a producer. */
-function affectedTasks(tasks: ManifestTask[], changed: readonly string[]): ManifestTask[] {
+/**
+ * Find tasks affected by their own inputs, by a change to the dev shell when they run in it, or by changes that reached
+ * a producer.
+ */
+function affectedTasks(tasks: ManifestTask[], changed: readonly string[], shell: readonly string[]): ManifestTask[] {
 	const byName = new Map(tasks.map((task) => [task.name, task]));
 	const affected = new Map<string, Set<string>>();
 	const paths = (task: ManifestTask): Set<string> => {
@@ -496,6 +511,8 @@ function affectedTasks(tasks: ManifestTask[], changed: readonly string[]): Manif
 				(path) => (scope === null || scope.some((pattern) => matches(pattern, path))) && !excludes(path),
 			),
 		);
+		// The shell's own files reach a Nix task whatever its exclusions, since its tools change with them.
+		if (task.nix) for (const path of changed) if (shell.some((pattern) => matches(pattern, path))) files.add(path);
 		for (const name of task.after) {
 			const producer = byName.get(name);
 			if (producer === undefined) continue;
@@ -510,7 +527,8 @@ function affectedTasks(tasks: ManifestTask[], changed: readonly string[]): Manif
 /**
  * Pick tests affected by a change and their consumers, then add prerequisites and order them before their consumers.
  * A setup step is never picked on its own: its inputs reach only the tests that run after it. A change to the
- * manifest or an `invalidate_all` path picks every test of the tier.
+ * manifest or an `invalidate_all` path picks every test of the tier, and one to `flake.nix`, `flake.lock`, or a
+ * `[repo] shell` path picks every Nix task.
  * Throws when `only` names a task the manifest lacks or that runs on none of `os`.
  */
 export function pickTasks(manifest: Manifest, pick: TaskPick): ManifestTask[] {
@@ -535,7 +553,8 @@ export function pickTasks(manifest: Manifest, pick: TaskPick): ManifestTask[] {
 		// Setup steps stay in for `affectedTasks` to carry their inputs to their consumers, then drop out.
 		const tested = (task: ManifestTask) => task.tier !== null && includes(pick.tier, task.tier);
 		const eligible = manifest.tasks.filter((task) => (task.tier === null || tested(task)) && runsHere(task));
-		chosen = (everything ? eligible : affectedTasks(eligible, changed)).filter(tested);
+		const shell = [...FLAKE_FILES, ...manifest.repo.shell];
+		chosen = (everything ? eligible : affectedTasks(eligible, changed, shell)).filter(tested);
 	}
 	// Add prerequisites after picking affected tasks so one consumer's prerequisites cannot select its siblings.
 	const wanted = new Set<string>();
