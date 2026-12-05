@@ -118,7 +118,6 @@ export class Forge {
 					pulls: [],
 					branches: { main: forgeBase! },
 					commits: {},
-					trees: {},
 					required: ["quest land", "test"],
 				},
 			],
