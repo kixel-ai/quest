@@ -17,13 +17,24 @@ Implementation notes:
 - Scan workspace JS/TS sources for relative cross-tree file reads (`../` paths escaping the package directory, following `moq/sh/js/workspace.py`'s model), **following imported JS/TS source files transitively** (so a package importing another package's un-declared source file, like `packages/cli` importing `packages/server/src/sync-tree.ts` -> `./webhook.ts`, covers the full transitive import graph rather than only the first hop), and combine them with explicit `inputs` in `quest.toml`. Treat package-local `bench/` edits as selecting only the owning package.
 - Document that `workspace = "js"` commands (including wrapper scripts that read `QUEST_UNITS` or `QUEST_BUN_FILTERS` internally) must honor the supplied selection without statically requiring literal variable names in `run`, and bypass unit-level diff filtering on `--all`, `--only`, or workspace-wide triggers while still honoring `exclude_units`.
 - Apply existing report validation before caching passes from exit-0 batches, and use `unitNameSegment` to encode scoped package names (such as `@kixel-ai/quest-core`) as one report directory segment.
+- Update `packages/core/src/core/host-metrics.ts` (`gate` and `unit` `crate` positions) to accept scoped npm package names up to 200 characters (reusing `isPackageUnitName` while preserving legacy dotted identifiers and keeping `NAME` for `task`), and preserve composite `task:crate` unit keys across sender, parser, and storage.
 - Migrate member-package tests in this repository's `quest.toml` (`packages/core`, `packages/cache`, `packages/server`, `packages/web`) onto `workspace = "js"` where applicable, while keeping root-level tests that run outside `workspaces: ["packages/*"]` (such as root `test`, `tsc`, `lifecycle-js`, and `lifecycle-bin`) as explicit-`paths` tests with root `package.json`/`bun.lock` inputs. Enable Vitest 5.1 `fsModuleCache` and `experimental.recordDependencies` for fast local inner-loop runs where compatible with deterministic cache keys.
 
-Tests: unit and integration tests for workspace discovery, reverse-dep diff selection (`--all`, `--only` on clean checkout, `exclude_units`), per-package `bun.lock` closure isolation, transitive cross-tree relative import and fixture tracking, batched miss execution with `QUEST_UNITS`/`QUEST_BUN_FILTERS`, scoped `@org/pkg` cache keys and report directories, exit-0 report validation, and strict-completeness partial-failure JUnit caching (local-only / no merge-queue partial upload).
+Tests: unit and integration tests for workspace discovery, reverse-dep diff selection (`--all`, `--only` on clean checkout, `exclude_units`), per-package `bun.lock` closure isolation, transitive cross-tree relative import and fixture tracking, batched miss execution with `QUEST_UNITS`/`QUEST_BUN_FILTERS`, scoped `@org/pkg` cache keys, host-metrics uploads (including >64-char scoped names and legacy dotted IDs), and report directories, exit-0 report validation, and strict-completeness partial-failure JUnit caching (local-only / no merge-queue partial upload).
+
+## Waiting
+
+- Maintainer: How should `workspace = "js"` discovery handle legacy npm package names with uppercase letters (such as `@Kixel/Tools`)?
+  - Reject at discovery (Recommended) - fail loudly with an error naming the workspace member, matching npm's rule for new packages and avoiding case-folding collisions in `unitNameSegment`
+  - Accept and encode - allow uppercase npm names and update `isPackageUnitName` and `unitNameSegment` to preserve them without collisions
 
 ## Required
 
 - [Diff-scoped Cargo workspace selection and batched miss execution](/quest/m1/quest-test/cargo-batch-selection.md) - establishes the `workspace = "..."` batch runner and strict JUnit partial-failure caching
+
+## Closes
+
+- [#1418](https://github.com/kixel-ai/quest/issues/1418)
 
 ## Related
 
