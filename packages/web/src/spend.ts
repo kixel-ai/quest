@@ -35,7 +35,9 @@ export type Caller =
 	/** Listing an installation's repositories. */
 	| "installation"
 	/** Reading a person's membership in an allowed account. */
-	| "members";
+	| "members"
+	/** Only the previous deploy's Nix handler reports it; remove once no running Worker has that handler. */
+	| "nix";
 
 /** A person's forge read or review permission check, charged to their GitHub id. */
 export interface Asker {
