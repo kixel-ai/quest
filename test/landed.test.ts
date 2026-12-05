@@ -114,7 +114,7 @@ describe("new quests on a quest branch", () => {
 		expect(out.code).toBe(1);
 		expect(out.stderr).toContain(
 			`quest: quest/m0/epic/committed.md: branch quest/m0/epic/one ${ADDS}; do the work in this PR, file a ` +
-				"GitHub issue for it, or add an m0 release blocker in its own PR; add quests only on quest-plan/* or quest-import/* branches\n",
+				"GitHub issue for it, or add a release blocker in its own PR; add quests only on quest-plan/* or quest-import/* branches\n",
 		);
 		expect(adds(tree).sort()).toEqual([
 			"quest/m0/epic/committed.md",
@@ -179,6 +179,16 @@ describe("new quests on a quest branch", () => {
 		tree.write("quest/m1/audit-nope.md", stub("nope"));
 		tree.write("quest/m1/audit-ci-weekly.md", NEW).write("quest/m1/audit-other.md", stub("deps"));
 		expect(adds(tree, "--no-stubs").sort()).toEqual(["quest/m1/audit-ci-weekly.md", "quest/m1/audit-other.md"]);
+	});
+
+	test("allows an audit's stub in any milestone, but not one nested below a milestone", () => {
+		const tree = repo("quest/m0/epic/one");
+		tree.append("quest/m0/epic/one.md", "\nMore.\n");
+		tree.write("quest/0.22.x/README.md", "# Next\n\n## Goal\n\nLater.\n");
+		tree.write("quest/0.22.x/audit-deps.md", stub("deps")).write("quest/0.22.x/audit-nope.md", stub("nope"));
+		tree.write("quest/m0/epic/audit-tree.md", stub("tree"));
+		expect(adds(tree).sort()).toEqual(["quest/0.22.x/audit-nope.md", "quest/m0/epic/audit-tree.md"]);
+		expect(adds(tree, "--no-stubs")).toEqual(["quest/m0/epic/audit-tree.md"]);
 	});
 
 	test("allows renaming another quest, as quest mv to a new file name does", () => {
@@ -461,12 +471,12 @@ describe("quest merge's landing check", () => {
 		"reports a malformed quest.toml in the head's tree, and Nix tasks without its flake.nix",
 		async () => {
 			const tree = repo("fix/manifest");
-			tree.write("quest.toml", '[tasks.a]\ntier = "pr"\nrun = "x"\nbogus = 1\n');
+			tree.write("quest.toml", '[tests.a]\ntier = "pr"\nrun = "x"\nbogus = 1\n');
 			commit(tree, "manifest");
 			expect((await inspect(tree, "fix/manifest")).map((finding) => [finding.path, finding.message])).toEqual([
-				["quest.toml", "[tasks.a]: unknown key `bogus`"],
+				["quest.toml", "[tests.a]: unknown key `bogus`"],
 			]);
-			tree.write("quest.toml", '[tasks.a]\ntier = "pr"\nrun = "x"\n');
+			tree.write("quest.toml", '[tests.a]\ntier = "pr"\nrun = "x"\n');
 			commit(tree, "valid manifest");
 			expect((await inspect(tree, "fix/manifest")).map((finding) => finding.message)).toEqual([
 				expect.stringContaining("which needs Nix, but there is no flake.nix at its root"),
@@ -489,7 +499,7 @@ describe("quest merge's landing check", () => {
 			commit(tree, "cached flake");
 			expect(await inspect(tree, "fix/manifest")).toEqual([]);
 			// The commit holds a symlink as its target's path, which quest check refuses too.
-			tree.write("ci/tasks.toml", '[tasks.a]\ntier = "pr"\nrun = "x"\n');
+			tree.write("ci/tasks.toml", '[tests.a]\ntier = "pr"\nrun = "x"\n');
 			rmSync(join(tree.path, "quest.toml"));
 			symlinkSync("ci/tasks.toml", join(tree.path, "quest.toml"));
 			commit(tree, "linked manifest");

@@ -27,6 +27,7 @@ export {
 	hosts,
 	isQuest,
 	isEpic,
+	isMilestone,
 	owner,
 	parse,
 	permanent,
@@ -72,6 +73,7 @@ export {
 export {
 	MANIFEST_FILE,
 	type Manifest,
+	type ManifestFmt,
 	type ManifestTask,
 	TASK_TIERS,
 	type TaskPick,
@@ -328,5 +330,6 @@ export {
 	readMetrics,
 	reportDirs,
 } from "./ci-reports";
+export { unitNameSegment } from "./unit-name";
 export { QUEUE_EVENT_LIMIT, QUEUE_REASON_LIMIT, type QueueEvent, type QueueUpload, parseQueue } from "./queue";
 export { type Caused, type Fix, breakagesOf, causedBy, refused } from "./caused";

@@ -44,7 +44,7 @@ That file sits in your quest log, a tree under `quest/`:
 quest/
   README.md           # The roadmap
   m0/
-    README.md         # What blocks the next release
+    README.md         # The first milestone
     export.md         # Ready
     download.md       # Required: export.md
 ```
@@ -53,20 +53,21 @@ Folders are **epics**, and the quests in a folder are its children; its
 README lists only what blocks it, never its children, and holds back every quest
 under it until that clears. The README is the epic's
 own quest, and it becomes ready once its children have merged. The top folders
-(`m0`, `m1`, ...) are **milestones**. `m0` holds only release blockers, filed
-regressions and flakes included: any quest in it holds every release until a PR
-fixes it or a maintainer deletes its quest to accept it. Later milestones give
-the rest of the work a delivery horizon, including work that can only run after
-a release, such as porting a fix onto a release branch.
+are **milestones**, priority buckets run in path order, each run of digits by
+value: `m0`, `m1`, ..., `m10`, or release names such as `0.22.0`, `0.22.x`,
+`0.23.0`. Names sort as text otherwise, so `backlog` comes before `m0`; pick
+names that sort in the order the work should run. Milestones gate nothing, a
+release included; they rank ready work and tell `quest init` where to plant
+audits.
 Finishing a quest deletes its file and edits no README, so PRs that finish
 sibling quests do not conflict.
 
 When a quest is complete, its PR removes the plan and the links that depended
 on it, so the quests that required it can become ready. A PR that leaves work
-rewrites the plan to what remains. Milestones are never
-deleted, so a PR that finishes one (its folder holds no other quest and its
+rewrites the plan to what remains. Finishing a milestone does not
+delete it, so a PR that finishes one (its folder holds no other quest and its
 README has no `Required` left) removes the links to that milestone too;
-`quest check` flags any it misses. The
+`quest check` flags any it misses. `quest rm` retires an empty one. The
 finished plan stays in Git history, beside the code that completed it.
 
 Work is taken through an open change on the forge. On GitHub, a draft PR
@@ -264,10 +265,12 @@ Run the `deps` audit: `quest audit deps` prints what it checks, what each findin
 ```
 
 `quest init` plants this stub for each audit no quest names, in the milestone
-after the lowest one with work left, requiring it, and creates that milestone
-when missing; with no work left, the stubs are ready at once. It never edits a
+after the lowest one with work left, requiring it: after `mN` that is m(N+1),
+created when missing, and after any other name the next milestone in path
+order, or, with none after it, that milestone itself, with no `Required` of
+its own. With no work left, the stubs are ready at once. It never edits a
 stub afterwards. The run's PR deletes the stub and creates the next one a
-milestone later, titled and sized as `quest audit` lists it, scheduled a week out, so improving a definition reaches every
+milestone later (or in the same one when none follows), titled and sized as `quest audit` lists it, scheduled a week out, so improving a definition reaches every
 repository on its next run. To opt out, list the audit in the root
 `quest/README.md`:
 
@@ -434,9 +437,11 @@ each audit its binary ships that no quest names and `## Skipped audits` does
 not list, so an upgrade that adds an audit asks for `quest init`. A job that
 checks a PR with a binary built from the base passes `--no-stubs`, since that
 binary's skills would reject a PR that changes a stub, and its audit list one
-that ships a new audit with its stub; with it, any audit name passes, and the
-PR's own binary checks them in its own `quest check`. This repository's merge queue and
-`quest merge` do so. It also reads the repository's [`RISK.md`](#risk-tiers),
+that ships a new audit with its stub, and its manifest parser a `quest.toml` in
+a format it predates; with it, any audit name passes, `quest.toml` goes
+unchecked, and the PR's own binary checks them in its own `quest check`. This
+repository's merge queue and `quest merge` do so, though `quest merge` still
+checks `quest.toml` itself, below. It also reads the repository's [`RISK.md`](#risk-tiers),
 if any, and reports each `## High` or `## Low` item it cannot read,
 which would otherwise fail the next `quest review` on a branch from it.
 
@@ -470,7 +475,10 @@ it. They run `quest check` on the result and exit 1 if it fails, for example
 when a quest moved into a folder with no README.
 
 An epic is its directory or README; removing one that holds other tracked
-quests needs `-r`. The root and milestones are never moved or removed. `rm`
+quests needs `-r`. The root is never moved or removed, and milestones are
+never moved. `rm` retires a milestone only once it holds no other quest
+(tracked or untracked) and its README has no claim branch or open PR, as `mv`
+checks; an open PR that adds quests into it is not checked. `rm`
 deletes only the quest documents git tracks: an epic's other tracked files,
 such as designs, and its untracked drafts stay and are named on stderr, and it
 refuses an untracked draft on its own. `mv` refuses a destination that exists,
@@ -886,7 +894,9 @@ It also refuses a head that fails `quest check --no-stubs --base <base> --branch
 <head branch>`, which it runs on git objects it fetches, so nothing from the
 head runs, and ignores findings the base or the head's merge base with it
 already has in a list entry or line the head left unchanged, so being behind
-the base adds none, while an entry the head edits owns its findings; run a `quest` the PR
+the base adds none, while an entry the head edits owns its findings. It also
+refuses a head whose `quest.toml` fails the check `--no-stubs` skips, read the
+same way; run a `quest` the PR
 cannot modify, since the head's own build could skip the check. A head without
 quests skips it when the base or its merge base has none, and one whose quest
 documents cannot be read is refused. While the base requires an approval the PR lacks, such as an
@@ -1105,9 +1115,9 @@ hide a real bug. When a listed test flakes again, the fixer also commits its
 disabling on a `disable` branch from the base: only the skip in the test
 framework's own form, naming that follow-up quest. The watcher validates that
 commit as it does a fix, against the base's protected paths, refusing any edit under `quest/`, then commits
-the follow-up quest on top from a fixed template, `quest/m0/flaky/<name>.md`
-in the repository's m0 `flaky` epic, to fix or delete the test, creating the
-epic's README when the base has none. It pushes the result to `quest-land/flaky-<sha>`, opens it as a pull
+the follow-up quest on top from a fixed template, `quest/<milestone>/flaky/<name>.md`
+in a `flaky` epic of the base's first milestone in path order, to fix or delete the test, creating the
+epic's README when the base has none. With no milestone, the test is recorded but never disabled. It pushes the result to `quest-land/flaky-<sha>`, opens it as a pull
 request with its Review recorded, and enqueues it like any other, with no
 maintainer's pick. A refused disable waits for the test's next flake, and a
 pull request GitHub refuses to enqueue says so and waits for a maintainer.
@@ -1443,19 +1453,40 @@ whose permission GitHub reports as write or higher. A bot is never one.
 
 ## Gate CPU-heavy commands
 
-`quest gate <command> [args...]` holds a CPU-heavy command until the host has
+`quest gate [--timeout <duration>] <command> [args...]` holds a CPU-heavy command until the host has
 room for it, across all of a user's repositories and worktrees:
 
 ```sh
 quest gate bun run test
 quest gate cargo build --release
+quest gate --timeout 90m cargo test --workspace
 ```
 
 Gate a command by the CPU it may use, not by how long it runs. Leave model
 calls, such as `quest review`, long-running servers, and quick tools such as
 formatters out of the gate: the first two wait rather than compute, a server
-never exits, so it would hold its admission forever, and a quick tool would
+would hold its admission for its lifetime, and a quick tool would
 only wait for room it barely uses.
+
+The default deadline is 55 minutes from admission. Time spent queued for
+resources is outside that budget. Pass `--timeout` to override it. A nested
+gate runs immediately and has a deadline only when given `--timeout`.
+Gate exits 124 if the deadline expires and also passes through 124 if the
+command returns it. At expiry or when the gate's parent exits, gate asks the
+command to stop and forcibly stops remaining processes after a short grace
+period. Windows terminates the job immediately.
+
+Over SSH, gate the remote command on its own non-pty connection. In a POSIX
+shell, use `exec` so the gate replaces the shell as the last command:
+
+```sh
+ssh -S none host 'cd <dir> && exec quest gate cargo test'
+```
+
+With cmd.exe or PowerShell, run plain `quest gate` as the session's last
+command. The local SSH client runs outside the gate. If the SSH server leaves
+the gate's parent running after disconnect, the deadline still bounds the
+remote command.
 
 Like every command Quest runs, the gated command gets the environment Quest was
 started with. Quest never loads the working directory's `.env` files, as Bun
@@ -1585,13 +1616,17 @@ on the host:
   and owns every descendant, including ones that start their own process group
   or session. Only a process that asks another service manager to start it
   escapes.
-  A cancelled gate waits until the scope is empty. A gate whose scope the user
+  A cancelled gate waits until the scope is empty. A terminal's Ctrl-C reaches
+  only its foreground process group, so the gate interrupts the scope's other
+  processes once itself, and kills whatever is left two seconds after the
+  command exits. A gate whose scope the user
   manager has not started within 60 seconds fails, naming the scope, and
   cancels its start job; a healthy manager starts one in well under that.
 - macOS, and Linux without such a user manager (as in most containers and on
   Ubuntu 22.04), run the command as the leader of a new session and own its
-  process group. A descendant that moves to another process group or session,
-  as a daemon does, is outside it. The command runs under `nice -n 10`. The session has no controlling terminal: the
+  process group. Nested gates register their process groups with the enclosing
+  gate so an enclosing kill reaches them too. Other descendants that move to
+  another process group or session are outside it. The command runs under `nice -n 10`. The session has no controlling terminal: the
   command keeps the terminal as its streams, but cannot open `/dev/tty`, and
   Ctrl-Z suspends only Quest. Nothing reports that a process group emptied, so
   the command gets a pipe on descriptor 3, which every descendant inherits
@@ -1606,37 +1641,32 @@ on the host:
   Ctrl-C reaches every process on the console, and killing the gate
   terminates the job.
 
-A nested invocation runs immediately inside the admitted command. A gate inside
-another Quest scope, such as `quest worktree run`, still runs its command in a
-background scope of its own, so only the gated command yields the CPU, not the
-rest of the enclosing scope. That scope is bound to the enclosing one, so the
-enclosing owner's kill stops it too, and the gate forwards that owner's signals
-to it. Internal compiler or test worker parallelism remains
-the command's responsibility.
+A nested invocation runs immediately inside the admitted command. It forwards
+signals to its own process group or Linux child cgroup. The enclosing gate can
+still kill all nested commands. Outside an admission, a gate inside another
+Quest scope, such as `quest worktree run`, runs its command in a separate
+background scope, so only the gated command yields the CPU. The new scope is
+bound to the enclosing one, whose kill stops it too. Internal compiler or test
+worker parallelism remains the command's responsibility.
 
 This repository's `just check` and `just test` run through the gate.
 
 Arguments, working directory, environment, terminal streams, and the exit
-status pass through, and waiting happens before the command starts. Each
-process gets a cancelling signal once from Quest: a nested gate, or one inside
-another Quest scope, leaves both the signal and the second signal's kill to
-the enclosing owner, which already delivers them to everything it holds. A
-signal sent with `kill` to such a gate alone therefore does not reach its
-command. Just forwards SIGTERM to the command it runs, so that command gets it
+status pass through. There is no deadline for the wait for admission. Just
+forwards SIGTERM to the command it runs, so that command gets it
 a second time. A gate that Just runs therefore takes one more SIGTERM after a
 first one as Just's copy, not as a second signal: a SIGTERM to Just's process
 group reaches the gate both directly and through Just. A repeated SIGTERM still
 kills, though when sent to Just or the gate alone, or when the two copies
 arrive together, it takes a third; a repeated Ctrl-C, which Just does not
-forward, kills at the second. There is no timeout: a command waits its turn for as long
-as the host stays busy.
+forward, kills at the second.
 
-## Run CI tasks from quest.toml
+## Run CI tests from quest.toml
 
-A repository declares its CI, caching, and release tasks in a root
-`quest.toml`, and `quest run` runs the ones a change affects, in place of a
-dispatch script of its own. Interactive development recipes stay in the
-`justfile`.
+A repository declares its CI tests, the setup steps they need, and its caching
+in a root `quest.toml`, and `quest test` runs the tests a change affects, in
+place of a dispatch script of its own. Interactive development recipes stay in
+the `justfile`.
 
 ```toml
 [repo]
@@ -1645,15 +1675,15 @@ release = "release"               # the branch release PRs merge into, if any
 cache = ["devShells.default"]     # flake outputs `quest cache push` publishes
 invalidate_all = ["flake.lock"]   # a change here runs every task
 
-[tasks.build]
-tier = "pr"                       # pr, gate, nightly, release-gate, or release
-run = "cargo build --locked"      # a Bash script, run from the repository root
+[tests.lint]
+tier = "pr"                       # pr, gate, nightly, or release-gate
+run = "cargo clippy --locked"     # a Bash script, run from the repository root
 paths = ["rs/", "Cargo.*"]        # run when a change touches one; any change when unset
 
-[tasks.test]
+[tests.test]
 tier = "gate"
 run = 'cargo nextest run --profile ci -p "$QUEST_CRATE"'
-after = ["build"]                 # starts once build passes, and pulls it in
+after = ["codegen"]               # starts once codegen passes, and pulls it in
 paths = ["rs/", "Cargo.*"]
 exclude = ["rs/**/*.md"]          # never selects the task
 inputs = ["test/vectors/"]        # read outside paths, so selects it too
@@ -1666,41 +1696,55 @@ cargo = true                      # run once per workspace crate, with QUEST_CRA
 cache = true                      # reuse a pass for the same inputs; see below for the default
 junit = "target/nextest/ci/junit.xml"
 
-[tasks.windows]
+[tests.windows]
 tier = "nightly"
 run = "cargo build --target x86_64-pc-windows-msvc"
 nix = false                       # runs on the host's own tools
 os = ["windows"]
+
+# Uncached; runs only when a picked test runs after it, or --only names it.
+[setup.codegen]
+run = "cargo run -p codegen"      # writes files the tests after it read
+inputs = ["schema/"]              # a change here reaches only those tests
 ```
 
 ```sh
-quest run                                 # this host's pr tasks the branch affects
-quest run --tier gate --fail-fast         # the merge gate
-quest run --tier nightly --all            # every nightly task for this host
-quest run --only test                     # one task, whatever its tier
-quest run --no-cache                      # run every task, taking no cached pass
-quest run --tier gate --query --os linux --os macos   # a runner's matrix
+quest test                                 # this host's pr tests the branch affects
+quest test --tier gate --fail-fast         # the merge gate
+quest test --tier nightly --all            # every nightly test for this host
+quest test --only test                     # one test, whatever its tier
+quest test --no-cache                      # run every test, taking no cached pass
+quest test --tier gate --query --os linux --os macos   # a runner's matrix
 ```
 
-`quest run` diffs the working tree, untracked files included, against the
+`quest test` diffs the working tree, untracked files included, against the
 merge base of `HEAD` and a base ref: `--base`, else `$QUEST_LAND_BASE`, else
-`origin/` and `[repo] merge`. A task runs when a changed path matches one of
+`origin/` and `[repo] merge`. A test runs when a changed path matches one of
 its `paths` or `inputs`, written as [`RISK.md`'s patterns](#risk-tiers) are,
-and none of its `exclude` patterns. A changed path can also select tasks that
-depend on an affected task through `after`, as long as it survives the
-exclusions of each task along the chain in the selected tier and platform.
-With `paths = []`, `inputs` and affected producers can still select a task.
-`--only` selects the named tasks and their prerequisites. A change to
-`quest.toml` itself, or to a path `invalidate_all` matches, runs every task of
-the tier. `--all` skips the diff. A run of `pr`, `gate`, `nightly`, or
-`release-gate` also runs the tiers before it, so the gate repeats the PR's
-checks and a nightly on macOS runs the Linux gate's tests there. A `release`
-run selects release tasks and their prerequisites.
+and none of its `exclude` patterns. A changed path can also select tests that
+depend on an affected test or setup step through `after`, as long as it
+survives the exclusions of each one along the chain in the selected tier and
+platform. With `paths = []`, `inputs` and affected producers can still select
+a test. `--only` selects the named tests or setup steps and their
+prerequisites. A change to `quest.toml` itself, or to a path `invalidate_all`
+matches, runs every test of the tier. `--all` skips the diff. A run of `pr`,
+`gate`, `nightly`, or `release-gate` also runs the tiers before it, so the gate
+repeats the PR's checks and a nightly on macOS runs the Linux gate's tests
+there.
+
+A `[setup.<name>]` step, such as code generation or a dependency install, is a
+prerequisite rather than a verification: it takes no `tier`, `paths`, or
+`cache`, runs only when a selected test runs `after` it (or `--only` names
+it), and runs uncached every time, since a reused pass would restore none of
+the files it writes. Its `inputs`, less its `exclude` patterns, select and key
+only the tests after it. A setup step runs after only other setup steps, and
+tests and setup steps share one name space, so each `after` entry names one.
+In this section, a task is either.
 
 Each task runs through [`quest gate`](#gate-cpu-heavy-commands), so independent
 tasks start together and wait only for the host's room. A task that sets
 `nix = false` runs on the host's own tools; every other task needs the
-repository's `flake.nix`, a regular file, and runs in its dev shell: directly when `quest run`
+repository's `flake.nix`, a regular file, and runs in its dev shell: directly when `quest test`
 is already inside it (with no Nix evaluation, unless it uses [the cache](#cached-passes)), and through `nix develop
 --command` otherwise. The dev shell says it is the repository's by setting
 `QUEST_DEV_SHELL` to the repository's root, as [`quest.lib.mkFlake`'s](#share-flake-boilerplate-with-questlibmkflake) does; a
@@ -1735,22 +1779,23 @@ A terminal JUnit failure or error fails the task even if it exits 0. The run
 names the failed testcases and keeps the valid report under `--report`.
 Failures from retries that eventually passed do not fail the task.
 
-`quest run` executes only the host operating system's tasks. `--query`
+`quest test` executes only the host operating system's tasks. `--query`
 accepts any supported operating system and prints the picked tasks without
 running them, so a CI runner can plan its legs before installing a
-toolchain. Its JSON is one entry per task and operating system, under
+toolchain. Its JSON is one entry per task and operating system (`tier` is
+null for a setup step), under
 `include` for a GitHub Actions matrix:
 
 ```json
-{"include":[{"task":"test","os":"linux","tier":"gate","after":["build"],"nix":true,"capabilities":["kvm"],"caches":["mbx"]}]}
+{"include":[{"task":"codegen","os":"linux","tier":null,"after":[],"nix":true,"capabilities":[],"caches":[]},{"task":"test","os":"linux","tier":"gate","after":["codegen"],"nix":true,"capabilities":["kvm"],"caches":["mbx"]}]}
 ```
 
 `quest check` validates `quest.toml` beside the quest tree: every key and
-value, that each `after` names a task of the same or an earlier tier that runs
-on every OS the task does, without a cycle, and the root `flake.nix` below.
+value, that each `after` names a test of the same or an earlier tier or a
+setup step that runs on every OS the task does, without a cycle, and the root `flake.nix` below.
 `quest/core` exports the parser, `parseQuestManifest`, with no
 Node or Nix dependency, so a service such as Kixel Quest can validate a
-manifest straight from a git tree.
+manifest straight from a git tree. `quest check --no-stubs` skips this check.
 
 A `quest.toml` opts the repository into Kixel Quest, which needs Nix, so
 `quest check` also requires a regular root `flake.nix`, even when every task
@@ -1777,14 +1822,15 @@ count says how many passes were cached. A hit writes the reports it recorded
 to the task's `junit` and `metrics` paths and under `--report`. A pass with a
 terminal JUnit failure or error is a cache miss.
 
-`cache` is on by default for a Nix task, with four exceptions:
+`cache` is on by default for a Nix test, with three exceptions:
 
-- a task that others run `after`, since a cached pass restores none of the
+- a test that others run `after`, since a cached pass restores none of the
   files it wrote
-- a `nightly` task, such as a benchmark or live interop suite, which must
+- a `nightly` test, such as a benchmark or live interop suite, which must
   run again on the same code
-- a `release` task, which publishes
-- a task declaring `metrics`, which describe the run that wrote them
+- a test declaring `metrics`, which describe the run that wrote them
+
+A setup step is never cached.
 
 A task without Nix is never cached, since nothing pins the host's toolchain.
 A cached task, and every task its digest covers through `after`, is keyed: it
@@ -1792,7 +1838,7 @@ runs with only the variables its digest names or the dev shell sets, so nothing
 outside the digest reaches it, such as a `SECRET` the caller sets. A task
 without Nix has no digest, so a task after one is not cached.
 
-Once per run, `quest run` captures the dev shell's environment with `nix
+Once per run, `quest test` captures the dev shell's environment with `nix
 develop --command env -0`, after the shell's hook runs, starting from only the
 carried variables below, less the temporary directories `nix develop` removes
 when it exits. Each keyed task, and `cargo metadata` while the run uses the
@@ -1857,7 +1903,7 @@ A task with `cargo = true` runs once per crate of the Cargo workspace at the
 repository root, one crate at a time, with `QUEST_CRATE` naming it, such as
 `cargo nextest run -p "$QUEST_CRATE"`. Its output and reports carry
 `<task>:<crate>`, and `--report` copies them to `<dir>/<task>/<crate>/`.
-`quest run` reads the workspace with `cargo metadata --locked
+`quest test` reads the workspace with `cargo metadata --locked
 --all-features`, so a stale `Cargo.lock` fails the run and optional
 dependencies count. Each crate's digest reads:
 
@@ -1882,7 +1928,7 @@ such as a workspace-wide build.
 Passes live in `$XDG_CACHE_HOME/quest/tasks`, or `~/.cache/quest/tasks`, at
 most 256 MiB, least recently used first out. A cached pass is trusted as if
 the task ran, so the cache is trusted only as far as the user account that
-holds it, and `quest run` refuses a directory another user owns or can write.
+holds it, and `quest test` refuses a directory another user owns or can write.
 A host's merge queue keeps its passes under its runner's own user, and runs
 `--no-cache` when that user also runs code no one reviewed.
 
@@ -1932,7 +1978,7 @@ A request Kixel Quest answers `500` or `503`, or an upload storage answers `500`
 `cancelled`, or `skipped`), its `--started-at` time, and its `--ended-at` time
 (now unless given, for a later job posting another's end). Each
 job of a run attempt posts under its own `--job`, such as its platform, as a
-post replaces an earlier one of the same job. With `--report <dir>`, the directory `quest run --report` wrote,
+post replaces an earlier one of the same job. With `--report <dir>`, the directory `quest test --report` wrote,
 it also posts each test of every `junit.xml`, its status `failed`, `flaky`
 (failed, then passed on retry), `passed`, or `skipped`, a test reported twice
 keeping its worst, with its failure message cut to 16 KiB, and each benchmark
@@ -1953,7 +1999,7 @@ only trusted code posts itself:
 - id: start
   run: echo "at=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
 - id: run
-  run: quest run --tier nightly --all --report "$RUNNER_TEMP/quest-report"
+  run: quest test --tier nightly --all --report "$RUNNER_TEMP/quest-report"
 - if: ${{ always() && steps.run.outcome != 'skipped' }}
   continue-on-error: true
   env:
@@ -1962,7 +2008,7 @@ only trusted code posts itself:
     STARTED: ${{ steps.start.outputs.at }}
   run: |
     args=(--job nightly --status "$STATUS" --started-at "$STARTED")
-    # quest run writes no reports when it stops before running anything.
+    # quest test writes no reports when it stops before running anything.
     if [ -d "$RUNNER_TEMP/quest-report" ]; then args+=(--report "$RUNNER_TEMP/quest-report"); fi
     quest ci post "${args[@]}"
 ```
@@ -2046,7 +2092,7 @@ It adds to what `perSystem` returns, for each of `systems` (`x86_64-linux`,
 - `devShells.default`, `pkgs.mkShell` called with `shell`, holding `quest`
   and the repository's `treefmt`. It sets `QUEST_DEV_SHELL` to the nearest
   directory up holding `flake.nix` when that `flake.nix` and its `flake.lock`
-  are the ones the shell was built from, so `quest run` and `quest fmt` run
+  are the ones the shell was built from, so `quest test` and `quest fmt` run
   there without entering the shell again, and a shell entered from another
   checkout names none. It checks them only as the shell is entered.
   Last, after `shell.shellHook`, it runs `quest.lib.mbxShellHook`, which puts
@@ -2085,9 +2131,16 @@ included (`quest help fmt` prints its own help, and Quest's `--root` goes
 before `fmt`), and runs that `treefmt`, which finds the repository
 root itself and reads paths from the current directory: directly inside the dev shell, with
 no Nix evaluation, and through `nix develop --command` outside it. A
-`[tasks.fmt]` in `quest.toml` replaces it: `quest fmt` runs the task's `run`
-script from the repository root, with its `environment`, the arguments as
-`$1` onward, and the dev shell unless it sets `nix = false`.
+`[fmt]` table in `quest.toml` replaces it: `quest fmt` runs its `run` script
+from the repository root, with its `environment`, the arguments as `$1`
+onward, and the dev shell unless it sets `nix = false`, on the `os` it lists
+(Linux and macOS by default, or all three with `nix = false`):
+
+```toml
+[fmt]
+run = 'prettier --write "${@:-.}"'
+nix = false
+```
 
 ## Route work by size
 
@@ -3780,7 +3833,7 @@ losing your plans. The binary carries the skills, your tool manager (mise or nix
 pins its version, and your repository's instructions stay yours. Quest supports
 macOS, Linux, and [native Windows](docs/windows.md).
 
-[`m0`](quest/m0/) holds what blocks the next release, and [the quest tree](quest/README.md) the rest of the roadmap.
+[`m0`](quest/m0/) holds the most urgent work, and [the quest tree](quest/README.md) the rest of the roadmap.
 
 ## Contributing
 

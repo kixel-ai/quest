@@ -1,4 +1,4 @@
-// The checks `quest run` makes of a task's JUnit XML and metrics, by the readers `quest ci post` sends them with, so no
+// The checks `quest test` makes of a task's JUnit XML and metrics, by the readers `quest ci post` sends them with, so no
 // report the ingest server would refuse leaves a run unnoticed.
 import { readJunit, readMetrics } from "@kixel-ai/quest-core/core";
 

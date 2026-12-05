@@ -123,7 +123,7 @@ runs:
 
     # The shim is how mbx reaches Cargo, so a setup that installed none would
     # build every job uncached and still pass. A dev shell puts its own Cargo
-    # ahead of everything on PATH, so `quest run` puts
+    # ahead of everything on PATH, so `quest test` puts
     # MBX_CARGO_SHIM_DIR back in front inside `nix develop`.
     - name: Put mbx's Cargo shim on PATH
       if: inputs.mbx-remote != ''

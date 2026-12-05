@@ -7,6 +7,7 @@ import { join, posix, relative, resolve, sep } from "node:path";
 import {
 	check,
 	formatFinding,
+	isMilestone,
 	isQuest,
 	move,
 	normalize,
@@ -98,16 +99,23 @@ function literal(path: string): string {
 
 /**
  * Delete a quest, or an epic with the quests under it, and drop every list
- * entry that links to what was deleted, as `remove` does. The root and
- * milestones are permanent.
+ * entry that links to what was deleted, as `remove` does. The root is
+ * permanent; a milestone goes only once it holds no other quest and is not
+ * claimed, so retiring one never deletes work with it.
  */
-export function removeQuest(root: string, arg: string, recursive: boolean): Report {
+export async function removeQuest(
+	root: string,
+	arg: string,
+	recursive: boolean,
+	deps: ClaimDependencies,
+): Promise<Report> {
 	workTree(root);
 	const target = treePath(root, arg);
 	if (!exists(root, target)) throw new Error(`${arg} does not exist`);
 	const directory = statSync(join(root, target)).isDirectory();
-	if (target === "quest" || permanent(directory ? `${target}/README.md` : target)) {
-		throw new Error(`${arg} is permanent; the root epic and milestones are never removed`);
+	const readme = directory ? `${target}/README.md` : target;
+	if (target === "quest" || (permanent(readme) && !isMilestone(readme))) {
+		throw new Error(`${arg} is permanent; the root epic is never removed`);
 	}
 	if (!directory && !isQuest(target)) throw new Error(`${arg} is not a quest document`);
 
@@ -121,8 +129,16 @@ export function removeQuest(root: string, arg: string, recursive: boolean): Repo
 	const under = (path: string) => epic !== null && relocate(path, epic, epic) !== null;
 	const inside = docs.filter((doc) => under(doc.path));
 	const trackedInside = [...tracked].filter((path) => isQuest(path) && under(path)).sort();
-	const whole =
-		epic !== null && (directory || new Set([...inside.map((doc) => doc.path), ...trackedInside]).size > 1);
+	const holding = new Set([...inside.map((doc) => doc.path), ...trackedInside]);
+	// A milestone goes only once empty, so retiring one never deletes the work in it, even with -r.
+	const milestone =
+		isMilestone(readme) && (exists(root, readme) || tracked.has(readme)) ? posix.dirname(readme) : null;
+	const others = [...holding].filter((path) => path !== readme).length;
+	if (milestone !== null && others > 0)
+		throw new Error(
+			`${arg} is a milestone holding ${others} other quest documents; move or remove them before removing it`,
+		);
+	const whole = epic !== null && (directory || holding.size > 1);
 	const doomed = whole ? inside : docs.filter((doc) => doc.path === target);
 	const removed = whole ? trackedInside : tracked.has(target) ? [target] : [];
 	if (doomed.length === 0 && removed.length === 0) throw new Error(`${arg} holds no quest documents`);
@@ -136,6 +152,13 @@ export function removeQuest(root: string, arg: string, recursive: boolean): Repo
 	}
 	if (whole && removed.length > 1 && !recursive) {
 		throw new Error(`${arg} is an epic holding ${removed.length} quest documents; pass -r to remove them all`);
+	}
+	if (milestone !== null) {
+		const held = await claims(root, "origin", [questBranch(readme)], deps);
+		if (held.length > 0) {
+			const list = held.map((claim) => (claim.url ? `${claim.branch} (${claim.url})` : claim.branch)).join(", ");
+			throw new Error(`refusing to remove claimed milestone: ${list}; remove it once the claim is released`);
+		}
 	}
 
 	const gone = new Set(removed);
@@ -158,7 +181,7 @@ export function removeQuest(root: string, arg: string, recursive: boolean): Repo
 	);
 	return {
 		changes: [...removed.map((path) => `D ${path}`), ...modified(edited)],
-		warnings: [...keptDrafts, ...kept, ...mentions(root, whole ? epic! : target)],
+		warnings: [...keptDrafts, ...kept, ...mentions(root, milestone ?? (whole ? epic! : target))],
 		findings: findings(root),
 	};
 }

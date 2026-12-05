@@ -25,7 +25,7 @@ import type { AwsClient } from "aws4fetch";
 import { amzDate, answer, client, discard, ENDPOINT, each, errorCode } from "./b2";
 import { NAR, NARINFO, type NarInfo, narChecksum, parseNarInfo, signNarInfo, storedSignatures } from "./narinfo";
 import * as oidc from "./oidc";
-import { json } from "./response";
+import { json, logError } from "./response";
 
 type BucketKeys<Prefix extends string> = Record<`${Prefix}_${"READ" | "WRITE"}_KEY${"" | "_ID"}`, string>;
 type Env = BucketKeys<"NIX_B2_PUBLIC_RELEASE" | "NIX_B2_PUBLIC_CI"> & { NIX_SIGNING_KEY_PUBLIC: string };
@@ -173,7 +173,7 @@ export async function serve(request: Request, env: Env, ctx: ExecutionContext, a
 			// A GET even for a HEAD, whose body is dropped: B2 answers a read key's HEAD of a missing NAR with a 403.
 			response = await b2.fetch(url);
 		} catch (error) {
-			console.error(`Nix cache read unavailable: ${source.name}/${key}`, error);
+			logError(`Nix cache read unavailable: ${source.name}/${key}`, error);
 			failed = true;
 			continue;
 		}
@@ -183,11 +183,14 @@ export async function serve(request: Request, env: Env, ctx: ExecutionContext, a
 			throw new Error(`${source.name} rejected the read of ${key}: ${response.status}`);
 		}
 		if (response.status !== 200) {
-			await discard(response);
 			// Another bucket may still serve the path; an unavailable one is remembered for the answer if none does.
 			if (response.status === 429 || response.status >= 500) {
-				console.error(`Nix cache read unavailable: ${source.name}/${key} answered ${response.status}`);
+				// Logged after the answer, so a slow error body never holds up the next bucket.
+				const unavailable = `Nix cache read unavailable: ${source.name}/${key}`;
+				ctx.waitUntil(answer(response).then((status) => console.error(`${unavailable} answered ${status}`)));
 				failed = true;
+			} else {
+				await discard(response);
 			}
 			continue;
 		}
@@ -250,7 +253,7 @@ async function keep(b2: AwsClient, url: string, edge: Request, etag: string, hea
 		await caches.default.put(edge, new Response(response.body, { headers }));
 	} catch (error) {
 		// Nothing waits on it: the read was answered, and the next one reads B2 again.
-		console.error(`Nix cache edge fill failed: ${edge.url}`, error);
+		logError(`Nix cache edge fill failed: ${edge.url}`, error);
 	}
 }
 
@@ -282,11 +285,11 @@ function resume(
 					// Every byte already arrived; only the end of the stream was lost.
 					if (sent === first.size) return controller.close();
 					if (resumes++ >= RESUMES) {
-						console.error(`Nix cache body failed at byte ${sent}, out of resumes: ${key}`, error);
+						logError(`Nix cache body failed at byte ${sent}, out of resumes: ${key}`, error);
 						first.lost(error);
 						return controller.error(error);
 					}
-					console.error(`Nix cache body read failed at byte ${sent}, resuming: ${key}`, error);
+					logError(`Nix cache body read failed at byte ${sent}, resuming: ${key}`, error);
 				}
 				if (chunk?.done) return controller.close();
 				if (chunk) {
@@ -309,7 +312,7 @@ function resume(
 					if (cancelled) return next.body.cancel();
 					reader = next.body.getReader();
 				} catch (error) {
-					console.error(`Nix cache resume failed at byte ${sent}: ${key}`, error);
+					logError(`Nix cache resume failed at byte ${sent}: ${key}`, error);
 				}
 			}
 		},
@@ -375,7 +378,7 @@ async function push(
 		try {
 			guarded = await allowed.tagGuarded();
 		} catch (err) {
-			console.error(`Reading ${claims.repository}'s tag rulesets failed`, err);
+			logError(`Reading ${claims.repository}'s tag rulesets failed`, err);
 			return json({ error: `Kixel Quest could not read ${claims.repository}'s tag rulesets; push again.` }, 503);
 		}
 		if (!guarded) {
@@ -406,7 +409,7 @@ async function push(
 			now,
 		);
 	} catch (err) {
-		console.error(`Nix cache push failed for ${claims.repository}`, err);
+		logError(`Nix cache push failed for ${claims.repository}`, err);
 		return json({ error: "Storage failed partway; send the same request again." }, 500);
 	}
 }

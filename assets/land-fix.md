@@ -58,7 +58,7 @@ A PR requeued unchanged for the logged failure names `cause` (omit `cause` when 
 
 Only `"flaky"` failures listed in the input's known flaky tests may be disabled: create a `disable` branch from `base`, commit only the framework's skip referencing the listed `quest` path (e.g. `#[ignore = "flaky: /quest/m0/flaky/<name>.md"]`, `test.skip` + comment, `pytest.mark.skip(reason=...)`), never edit `quest/` (quest land creates the quest), verify checks pass and the runner reports the test skipped (rerunning the failing test only on the unskipped scratch merge), and include `"quest"` (exact) and `"disable":"<40-char SHA>"`:
 `{"number":123,"action":"requeue","cause":"flaky","reason":"healthy; flaky test; ran just check and the failing test on a scratch merge; ran just check on the disable branch and saw the test skipped","failure":"moq-relay interop::render_timeout","quest":"quest/m0/flaky/render-timeout.md","disable":"full 40-character SHA"}`
-Skip `disable` if unlisted, no `quest/m0/` exists, or disabling requires a protected path or non-mechanical edit.
+Skip `disable` if the test is unlisted (a listed test's `quest` already names the milestone it goes in) or disabling requires a protected path or non-mechanical edit.
 
 ## Blame
 

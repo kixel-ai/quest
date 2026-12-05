@@ -111,7 +111,7 @@ jobs:
           git -C "$GITHUB_WORKSPACE" checkout --quiet --detach "$SHA"
       - name: Install dependencies
         run: nix develop --command just install
-      # The gate tasks in quest.toml that the group changes since the base affects, run in parallel; a task that
+      # The gate tests in quest.toml that the group changes since the base affects, run in parallel; a test that
       # already passed on the same files here is not run again.
       - name: Check and test
         env:

@@ -9,11 +9,12 @@ import {
 	type TaskUnit,
 	type TaskUpload,
 	type TaskVisibility,
+	unitNameSegment,
 } from "@kixel-ai/quest-core/core";
 import type { AwsClient } from "aws4fetch";
 import { allowedOwner, identify, visibilityOf, type Caller, type Owners, type Tokens } from "./auth";
 import { amzDate, client, discard, ENDPOINT, each } from "./b2";
-import { json, parseJson } from "./response";
+import { json, logError, parseJson } from "./response";
 import type * as oidc from "./oidc";
 
 type Env = Record<`TASKS_B2_${"PUBLIC" | "PRIVATE"}_${"READ" | "WRITE"}_KEY${"" | "_ID"}`, string>;
@@ -50,9 +51,12 @@ function writer(env: Env, visibility: TaskVisibility): AwsClient {
 		: client(env.TASKS_B2_PRIVATE_WRITE_KEY_ID, env.TASKS_B2_PRIVATE_WRITE_KEY);
 }
 
-/** Where one unit's pass lives in its repository's bucket. Every part matches a pattern core checks, so none escapes. */
-const objectUrl = (visibility: TaskVisibility, repository: string, scope: TaskScope, unit: TaskUnit) =>
-	`${ENDPOINT}/${BUCKET[visibility]}/${repository}/${scope.os}/${scope.arch}/${unit.task}/${unit.crate ?? "-"}/${unit.digest}.json`;
+/** Where one unit's pass lives in its repository's bucket. */
+function objectUrl(visibility: TaskVisibility, repository: string, scope: TaskScope, unit: TaskUnit): string {
+	// Keep the key's percent escapes literal when S3 decodes the request URL.
+	const segment = encodeURIComponent(unitNameSegment(unit.crate ?? "-"));
+	return `${ENDPOINT}/${BUCKET[visibility]}/${repository}/${scope.os}/${scope.arch}/${unit.task}/${segment}/${unit.digest}.json`;
+}
 
 /** B2 could not answer now; the caller retries rather than run everything. */
 class Unavailable extends Error {}
@@ -78,7 +82,7 @@ async function storage(work: () => Promise<Response>): Promise<Response> {
 		return await work();
 	} catch (err) {
 		if (!(err instanceof Unavailable)) throw err;
-		console.error("task cache storage unavailable", err);
+		logError("task cache storage unavailable", err);
 		return json({ error: "Storage is unavailable; send the same request again shortly." }, 503, {
 			"Retry-After": "5",
 		});
@@ -139,7 +143,7 @@ async function reportLookup(token: string, event: TaskCacheEvent): Promise<void>
 		await discard(response);
 		if (!response.ok) throw new Error(`ingest answered HTTP ${response.status}`);
 	} catch (error) {
-		console.error("Task cache lookup metrics failed", error);
+		logError("Task cache lookup metrics failed", error);
 	} finally {
 		clearTimeout(timer);
 	}

@@ -1,10 +1,12 @@
-// The reports `quest run --report <dir>` writes, read as `POST /ingest/ci` takes a run's results: each task's (or Cargo
-// crate's) `junit.xml` and `metrics.json` (Bencher Metric Format samples), under `<task>/` or `<task>/<crate>/`. The
-// rules are the legacy Worker's (packages/web/src/junit.ts and src/metrics.ts), so `quest run` refuses what it would.
+// The reports `quest test --report <dir>` writes, read as `POST /ingest/ci` takes a run's results: each task's (or Cargo
+// crate's or npm package's) `junit.xml` and `metrics.json` (Bencher Metric Format samples), under `<task>/` or
+// `<task>/<unit>/`. The rules are the legacy Worker's (packages/web/src/junit.ts and src/metrics.ts), so `quest test`
+// refuses what it would.
 
 import { SaxesParser } from "saxes";
 
 import { CI_MESSAGE_LIMIT, CI_NAME_LIMIT, type CiBenchmark, type CiTest, type TestStatus } from "./ci";
+import { isPackageUnitName, unitNameSegment } from "./unit-name";
 
 /** One report directory: its task and crate, and its files' paths. */
 export interface ReportDir {
@@ -17,8 +19,8 @@ export interface ReportDir {
 }
 
 /**
- * The reports among `names`, by directory: `<task>/` and `<task>/<crate>/` name theirs, and one at the root takes `root`
- * as its task. Throws on a report deeper than two directories.
+ * The reports among `names`, by directory: `<task>/` and `<task>/<unit>/` name theirs, and one at the root takes `root`
+ * as its task. Scoped and dot-terminated package names are decoded from a single segment. Throws on a malformed report path.
  */
 export function reportDirs(names: string[], root: string): ReportDir[] {
 	const found = new Map<string, ReportDir>();
@@ -32,7 +34,7 @@ export function reportDirs(names: string[], root: string): ReportDir[] {
 		const report = found.get(dir) ?? {
 			dir,
 			task: parts[0] ?? root,
-			crate: parts[1] ?? "",
+			crate: reportUnit(parts[1] ?? "", name),
 			metrics: null,
 			junit: null,
 		};
@@ -40,6 +42,19 @@ export function reportDirs(names: string[], root: string): ReportDir[] {
 		found.set(dir, report);
 	}
 	return [...found.values()];
+}
+
+// Only segments `unitNameSegment` escapes are decoded; any other `%` passes through as the legacy reports did.
+function reportUnit(segment: string, path: string): string {
+	if (!segment.startsWith("%40") && !segment.endsWith("%2E")) return segment;
+	let name: string;
+	try {
+		name = decodeURIComponent(segment);
+	} catch (cause) {
+		throw new Error(`${path} is not a report path`, { cause });
+	}
+	if (!isPackageUnitName(name) || unitNameSegment(name) !== segment) throw new Error(`${path} is not a report path`);
+	return name;
 }
 
 const isObject = (value: unknown): value is Record<string, unknown> =>

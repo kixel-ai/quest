@@ -1,4 +1,4 @@
-// `quest run`: the tasks a repository's quest.toml declares, picked for a tier and a change, each through
+// `quest test`: the tasks a repository's quest.toml declares, picked for a tier and a change, each through
 // `quest gate` and, for a Nix task, in the repository's dev shell, with every task whose `after` tasks passed
 // running at once, and a task whose inputs this host already saw pass taking that pass instead of running.
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
@@ -28,14 +28,18 @@ import {
 	type UnitSaving,
 	parseQuestManifest,
 	pickTasks,
+	unitNameSegment,
 } from "@kixel-ai/quest-core/core";
 import { blankSaving, hitSaving, logCacheSavings, reportBytes } from "./cache-savings";
+import { GROUP_TREE } from "./gate";
+import { CANCEL_GRACE } from "./gate-lifetime";
 import { git } from "./git";
 import { type UnitMetrics, gateContext, isoTime, repository } from "./host-runs";
 import { GROUP, cancelled, follow, interrupts, requested, signalGroup } from "./interrupt";
 import { programCommand, questExecutable, requireProgram } from "./program";
 import { NIX_JSON_LOG, type NixLog, nixLog } from "./nix-log";
 import { junitReport, reportProblem } from "./reports";
+import { missedOwner, questScope } from "./supervise";
 import {
 	type CargoCrate,
 	type CargoWorkspace,
@@ -54,8 +58,8 @@ import {
 
 import { hostMetricsConsent, warnHostMetrics } from "./telemetry-config";
 
-/** What `quest run` was asked for. */
-export interface RunOptions {
+/** What `quest test` was asked for. */
+export interface TestOptions {
 	/** A directory in the repository. */
 	root: string;
 	tier: TaskTier;
@@ -76,8 +80,8 @@ export interface RunOptions {
 	cache: boolean;
 }
 
-/** Where `quest run` writes, what it runs with, and its clock. */
-export interface RunIO {
+/** Where `quest test` writes, what it runs with, and its clock. */
+export interface TestIO {
 	stdout(text: string): void;
 	stderr(text: string): void;
 	env: NodeJS.ProcessEnv;
@@ -91,7 +95,7 @@ export function nativeOs(platform: NodeJS.Platform = process.platform): Host {
 	if (platform === "linux") return "linux";
 	if (platform === "darwin") return "macos";
 	if (platform === "win32") return "windows";
-	throw new Error(`quest run supports linux, macos, and windows, not ${platform}`);
+	throw new Error(`quest test supports linux, macos, and windows, not ${platform}`);
 }
 
 /**
@@ -476,13 +480,13 @@ function changes(top: string, ref: string): { base: string; changed: string[] } 
 }
 
 /** Run, or with `query` print, the tasks `options` picks, returning the exit status. */
-export async function run(options: RunOptions, io: RunIO): Promise<number> {
+export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	if (!options.query) {
 		const host = nativeOs();
 		const foreign = options.os.filter((os) => os !== host);
 		if (foreign.length > 0)
 			throw new Error(
-				`quest run executes only this host's (${host}) tasks, not ${foreign.map((os) => `${os}'s`).join(" or ")}; --query lists any operating system's`,
+				`quest test executes only this host's (${host}) tasks, not ${foreign.map((os) => `${os}'s`).join(" or ")}; --query lists any operating system's`,
 			);
 	}
 	const top = git(options.root, ["rev-parse", "--show-toplevel"]);
@@ -601,9 +605,9 @@ export async function run(options: RunOptions, io: RunIO): Promise<number> {
 	// This repository's dev shell, already entered, runs a Nix task the cache keys none of directly, and a keyed one in
 	// the captured environment, the shell its digest names however stale the entered one is.
 	const direct = inDevShell(io.env, top);
-	// This Quest's own gate measures each unit for the log; an older one on PATH may not take --metrics-out. Windows
-	// finds only a `quest.exe` on PATH, never the shim a run from source puts there, so it always takes its own.
-	const own = (capture || process.platform === "win32") && io.entry !== undefined;
+	// Task gates follow this run's signalling and take --metrics-out, which another Quest on PATH, such as a dev shell's
+	// pinned one, may not. Windows finds only a `quest.exe` on PATH, never the shim a run from source puts there.
+	const own = io.entry !== undefined;
 	const [gateExe, ...gatePrefix] = own ? questExecutable(io.entry!) : [requireProgram("quest", io.env)];
 	const programs = {
 		bash: requireProgram("bash", io.env),
@@ -787,11 +791,13 @@ export async function run(options: RunOptions, io: RunIO): Promise<number> {
 	if (base !== null) quest.QUEST_BASE = base;
 	const callers: NodeJS.ProcessEnv = { ...io.env };
 	delete callers.QUEST_BASE;
-	// Each task's gate leads a process group of its own, out of reach of a terminal's or an enclosing owner's group
-	// signals, and this run stands in for them as Quest's group owner does (see `GROUP`): it signals the whole group,
-	// so a gate whose enclosing owner holds its command, which then passes on nothing, still stops. Windows has no
-	// process groups; its console delivers Ctrl-C to every process.
-	const detached = process.platform !== "win32";
+	const nested = io.env.QUEST_GATE_ADMITTED === "1";
+	// Inside an enclosing process group, keep the supervisors in that group so they receive its first
+	// signal. Task gates register their separate command groups with it. In an enclosing cgroup, each
+	// task can use its own process group and its gate signals the command's child cgroup.
+	const sharedGroup = nested && Boolean(io.env[GROUP_TREE]);
+	const sharedScope = nested && process.platform === "linux" && questScope() !== undefined;
+	const detached = process.platform !== "win32" && !sharedGroup;
 	if (detached) quest[GROUP] = "1";
 	const envOf = (unit: Unit): NodeJS.ProcessEnv => ({
 		...(keyed.has(unit) ? { ...keyedEnv, ...Object.fromEntries(variables(io.env, unit.task.pass)) } : callers),
@@ -846,36 +852,40 @@ export async function run(options: RunOptions, io: RunIO): Promise<number> {
 		if (!publishing) await cache!.set(key, pass);
 	};
 	let stopping = false;
-	// Where each unit's gate writes its measures, private to this run; Windows gates measure none.
+	// Where each unit's gate writes its measures for a consenting run, private to it; Windows gates measure none.
 	let metricsDir: string | null = null;
-	if (own && process.platform !== "win32") {
+	if (capture && own && process.platform !== "win32") {
 		try {
-			metricsDir = mkdtempSync(join(tmpdir(), "quest-run-"));
+			metricsDir = mkdtempSync(join(tmpdir(), "quest-test-"));
 		} catch (error) {
 			// The measures are optional, so a scratch directory that cannot be made must not fail the tasks.
 			warnHostMetrics(error);
 		}
 	}
 	const cancel = interrupts();
-	/** Signal every task: each gate's whole process group, or on Windows end the gate, whose job ends the rest. */
+	let failFastKill: ReturnType<typeof setTimeout> | undefined;
+	/** Signal each task's gate, or its whole group when this run owns the group. */
 	const signalAll = (signal: NodeJS.Signals) => {
 		for (const child of running.values()) {
-			if (!detached || child.pid === undefined) child.kill(signal);
+			if (sharedScope || !detached || child.pid === undefined) child.kill(signal);
 			else signalGroup(child.pid, signal);
 		}
 	};
-	// As a group owner, the first signal goes to every group and a second kills them. A nested gate leaves that kill
-	// to this run, since its command is in its group; an outermost one owns its command in a group or scope of its
-	// own, which it kills at its own second signal, so it gets the signal again instead.
-	const nested = io.env.QUEST_GATE_ADMITTED === "1";
+	// A Linux cgroup owner signals the detached task gates, interrupting them itself when Ctrl-C reaches only
+	// the terminal's foreground group. A second Ctrl-C reaches the owner, which kills the whole tree. When a
+	// job-control shell gave this run a foreground group of its own, Ctrl-C misses the owner, so this run
+	// relays each one to the gates, whose second one kills their own cgroups.
+	let relay = false;
 	const unfollow = follow(
 		cancel,
 		() => {
 			stopping = true;
-			if (detached) signalAll(requested(cancel.signal));
+			relay = sharedScope && cancel.signal.reason === "SIGINT" && missedOwner(io.env);
+			if (detached && (!sharedScope || relay)) signalAll(requested(cancel.signal));
 		},
 		() => {
-			if (detached) signalAll(nested ? "SIGKILL" : requested(cancel.signal));
+			if (relay) signalAll(requested(cancel.signal));
+			else if (detached && !sharedScope) signalAll(nested ? "SIGKILL" : requested(cancel.signal));
 		},
 	);
 	try {
@@ -913,6 +923,8 @@ export async function run(options: RunOptions, io: RunIO): Promise<number> {
 				if (outcome === "failed" && options.failFast && !stopping) {
 					stopping = true;
 					signalAll("SIGTERM");
+					// A nested gate can still be draining its task's cgroup or token holders after its wrapper exits.
+					if (sharedScope || sharedGroup) failFastKill = setTimeout(() => signalAll("SIGTERM"), CANCEL_GRACE);
 				}
 			};
 			/**
@@ -1076,6 +1088,7 @@ export async function run(options: RunOptions, io: RunIO): Promise<number> {
 			schedule();
 		});
 	} finally {
+		clearTimeout(failFastKill);
 		unfollow();
 		cancel.close();
 		try {
@@ -1169,10 +1182,12 @@ function unitMeasures(path: string): UnitMetrics | null {
 	}
 }
 
-/** Where `--report` copies `unit`'s reports: `<dir>/<task>`, then `/<crate>` for one crate's. */
+/** Where `--report` copies reports: `<dir>/<task>` with one more segment for a package unit. */
 function reportDir(report: string | null, unit: Unit): string | null {
 	if (report === null) return null;
-	return unit.crate === null ? join(report, unit.task.name) : join(report, unit.task.name, unit.crate.name);
+	return unit.crate === null
+		? join(report, unit.task.name)
+		: join(report, unit.task.name, unitNameSegment(unit.crate.name));
 }
 
 /** The reports `task` declares, each with the name `--report` gives its copy. */

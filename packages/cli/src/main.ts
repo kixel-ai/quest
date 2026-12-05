@@ -69,7 +69,7 @@ import { PENDING_MS } from "./admission";
 import { push as cachePush, realNix } from "./cache-push";
 import { fmt } from "./fmt";
 import { gate } from "./gate";
-import { manifestProblems, nativeOs, run as runTasks, workingTree } from "./run";
+import { manifestProblems, nativeOs, test as runTests, workingTree } from "./test";
 import { gitHubDependencies, pullRequest, readRemote, remoteRepository, requireRemote } from "./github";
 import { attributeGitHubRequests } from "./github-requests";
 import { type GitHubDependencies, mergedHolds } from "@kixel-ai/quest-core/github/client";
@@ -283,48 +283,61 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"those fill every CPU, so a lull between a command's phases does not free its CPUs. Gate by CPU, " +
 				"not run time: leave model calls, such as " +
 				"quest review, long-running servers, and quick tools such as formatters out of the gate. Nested gate " +
-				"calls run immediately. Limits come from the host; there is " +
+				"calls run immediately and only have a deadline if given --timeout. Limits come from the host; there is " +
 				"no configuration.\n\n" +
 				"With QUEST_GATE_PRIORITY=1 in the environment, as a check " +
 				"that lands PRs should set, the command waits for memory but never for load, and gets " +
 				"MBX_SCHEDULER_PRIORITY=normal unless it sets its own.\n\n" +
+				"A command has 55 minutes from admission by default. At the deadline or when the gate's parent exits, " +
+				"the gate cancels the command and forcibly stops anything left after a short grace period. " +
 				"Once the command exits, or is cancelled and exits, its remaining descendants are killed; a second " +
 				"signal kills them all at once. Linux with a systemd 254+ user manager owns every descendant through " +
 				"a systemd user scope, inside a Quest scope one bound to it. macOS, and Linux " +
 				"without one, own the command's process group in a new session without a controlling terminal, so a " +
 				"descendant that leaves the group or session escapes. Windows owns every descendant through a " +
-				"kill-on-close Job Object. Exits with the command's status, or 128 plus the signal's number once " +
-				"cancelled.\n\n" +
+				"kill-on-close Job Object. Exits with the command's status (including 124 if the command itself exits 124), " +
+				"124 when the deadline expires, or 128 plus the signal's number once cancelled.\n\n" +
+				"For SSH, gate the remote command on its own connection without a pty. Use " +
+				"`ssh -S none host 'cd <dir> && exec quest gate <command>'` in a POSIX shell, " +
+				"or run `quest gate <command>` as the last command in cmd.exe or PowerShell.\n\n" +
 				"In an agent session, where CLAUDE_CODE_SESSION_ID or CODEX_THREAD_ID is set, an outermost gate logs " +
 				"its time queued and running under $XDG_STATE_HOME/quest/waits for the session's record; a log it cannot " +
 				"write fails the gate.",
 		)
 		.addOption(new Option("--metrics-out <path>").hideHelp())
+		.option(
+			"--timeout <duration>",
+			"Time from admission, such as 90m, 2h, or 250ms (default: 55m; none for a nested gate)",
+			gateTimeout,
+		)
 		.argument("<command>", "Executable to run")
 		.argument("[args...]", "Arguments forwarded verbatim")
-		.action((command: string, args: string[], { metricsOut }: { metricsOut?: string }) => {
-			pending = gate([command, ...args], { metricsOut }).catch((error: unknown) => {
+		.action((command: string, args: string[], options: { metricsOut?: string; timeout?: number }) => {
+			pending = gate([command, ...args], options).catch((error: unknown) => {
 				warn(error instanceof Error ? error.message : String(error));
 				return 1;
 			});
 		});
 
 	program
-		.command("run")
-		.summary("Run the CI tasks quest.toml declares that a change affects")
+		.command("test")
+		.summary("Run the CI tests quest.toml declares that a change affects")
 		.description(
-			"Run the tasks the repository's quest.toml declares for a tier, each through quest gate, and in the " +
-				"repository's Nix dev shell unless the task sets nix = false. A task starts once every task it runs " +
-				"after passed, so independent tasks run at once, and each line it prints is prefixed with its name.\n\n" +
+			"Run the tests the repository's quest.toml declares in [tests.<name>] for a tier, and the [setup.<name>] " +
+				"steps they run after, each through quest gate, and in the repository's Nix dev shell unless it sets " +
+				"nix = false. A task (a test or a setup step) starts once every task it runs after passed, so " +
+				"independent tasks run at once, and each line it prints is prefixed with its name.\n\n" +
 				"Without --all, it diffs the working tree, untracked files included, against the merge base of HEAD " +
 				"and a base ref: --base, else $QUEST_LAND_BASE, else origin/ and [repo] merge (main unless set). A " +
-				"task is affected when a changed path matches one of its paths or inputs, or any path when it declares no " +
-				"paths, and none of its exclude patterns. The same path can affect tasks through an after chain if each " +
-				"task is eligible for the tier and platform and allows the path through its exclusions. A change to " +
-				"quest.toml or a path [repo] invalidate_all matches selects every task of the tier. The tiers are pr, " +
-				"gate, nightly, release-gate, and release. A run of one of the first four includes the tiers before it. " +
-				"A release run selects release tasks. --only selects the named tasks whatever their tier or the change. " +
-				"A selected task also runs every task it runs after.\n\n" +
+				"test is affected when a changed path matches one of its paths or inputs, or any path when it declares no " +
+				"paths, and none of its exclude patterns. The same path can affect tests through an after chain if each " +
+				"test is eligible for the tier and platform and allows the path through its exclusions. A setup step has " +
+				"no tier, paths, or cache: it runs only when a selected test runs after it, or --only names it, and a " +
+				"change to its inputs, less its exclude patterns, reaches only the tests after it. A change to " +
+				"quest.toml or a path [repo] invalidate_all matches selects every test of the tier. The tiers are pr, " +
+				"gate, nightly, and release-gate, and a run of one includes the tiers before it. --only selects the " +
+				"named tests or setup steps whatever their tier or the change. A selected task also runs every task it " +
+				"runs after.\n\n" +
 				"Each task runs its run script with bash -eo pipefail -c from the repository root, with QUEST_TIER, " +
 				"QUEST_BASE (the merge base, unless --all), and its environment table exported. A Nix task needs " +
 				"flake.nix there, a regular file; inside the repository's dev shell, where QUEST_DEV_SHELL names its " +
@@ -349,7 +362,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"A task with cargo = true runs once per crate of the Cargo workspace at the repository root, which " +
 				"cargo metadata --locked --all-features lists, with QUEST_CRATE naming the crate, one crate at a " +
 				"time; its reports copy to <dir>/<task>/<crate>/.\n\n" +
-				"A task with cache, by default a Nix task outside the nightly and release tiers that declares no " +
+				"A test with cache, by default a Nix test outside the nightly tier that declares no " +
 				"metrics and that no other task runs after, takes a pass this user recorded on this host for the " +
 				"same inputs instead of running, and records each pass whose inputs did not change as it ran, under " +
 				"$XDG_CACHE_HOME/quest/tasks (~/.cache/quest/tasks unless set), which must be writable by no other " +
@@ -373,13 +386,13 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"and what Nix substituted, by public cache host name or peer.\n\n" +
 				"--query prints the picked tasks as JSON for a CI runner's matrix and runs nothing: " +
 				"{include: [{task, os, tier, after, nix, capabilities, caches}]}, one entry per task and operating " +
-				"system, each picking its own tasks and what they run after.",
+				"system (tier is null for a setup step), each picking its own tasks and what they run after.",
 		)
 		.addOption(new Option("--tier <tier>", "The tier to run").choices(TASK_TIERS).default("pr"))
-		.addOption(new Option("--all", "Run every task of the tier, whatever changed").conflicts("base"))
+		.addOption(new Option("--all", "Run every test of the tier, whatever changed").conflicts("base"))
 		.option(
 			"--only <task>",
-			"Run this task whatever its tier or the change (repeatable)",
+			"Run this test or setup step whatever its tier or the change (repeatable)",
 			(value: string, previous: string[]) => [...previous, value],
 			[],
 		)
@@ -409,7 +422,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				report?: string;
 				cache: boolean;
 			}) => {
-				pending = runTasks(
+				pending = runTests(
 					{
 						root: root(),
 						tier: options.tier,
@@ -440,12 +453,12 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"repository's dev shell, where QUEST_DEV_SHELL names its root, treefmt runs directly with no Nix " +
 				"evaluation; otherwise through nix develop --command, which needs flake.nix at the root. nix fmt runs " +
 				"the same treefmt.\n\n" +
-				"When quest.toml declares a fmt task, quest fmt runs its run script instead, from the repository root " +
+				"When quest.toml declares a [fmt] table, quest fmt runs its run script instead, from the repository root " +
 				"with bash -eo pipefail -c, its environment table, the arguments as $1 onward, and the dev shell " +
 				"unless it sets nix = false. " +
 				"Exits with the formatter's status.",
 		)
-		.argument("[args...]", "Arguments for treefmt, or the fmt task's script")
+		.argument("[args...]", "Arguments for treefmt, or the [fmt] script")
 		.action((args: string[]) => {
 			try {
 				code = fmt(root(), args, process.env);
@@ -516,10 +529,11 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"names and the root README does not skip, whose stub quest init would plant. --no-stubs skips both, " +
 				"and accepts any audit name in ## Audit and ## Skipped audits and any audit's stub a quest branch adds, " +
 				"for a binary built from a base that " +
-				"checks a PR whose stubs follow the PR's own skills and audits. It also reads the repository's RISK.md, if " +
+				"checks a PR whose stubs follow the PR's own skills and audits, and also skips the quest.toml " +
+				"check below, since the PR's quest.toml may use a format that binary predates. It also reads the repository's RISK.md, if " +
 				"any, as quest review reads the base's, and reports each item of its ## High list that is not a " +
 				"backticked path pattern, ` - `, and a reason, and each item of its ## Low list that is not one. " +
-				"It also reads the repository's quest.toml, if any, as quest run does, and reports " +
+				"It also reads the repository's quest.toml, if any, as quest test does, and reports " +
 				"each problem with it, a missing or symlinked root flake.nix, which opting into Kixel Quest needs, and a nixConfig that " +
 				"does not list https://nix.kixel.quest in extra-substituters or trust its key, " +
 				"nix.kixel.quest-2:VxG5pPqlpBKsAoH+pudaBvTehL5DRBbkMtblKZnK8qY=, in extra-trusted-public-keys.\n\n" +
@@ -540,7 +554,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.option("--branch <name>", "The PR's head branch, when it differs from the current branch (needs --base)")
 		.option(
 			"--no-stubs",
-			"Skip the comparison of the repository's skill and audit stubs with this binary's, and accept any audit name",
+			"Skip the comparison of the repository's skill and audit stubs with this binary's, accept any audit name, and skip the quest.toml check",
 		)
 		.option(
 			"--fix",
@@ -569,7 +583,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			const repository = [
 				...(options.stubs && own ? stubFindings(root()) : []),
 				...(own && existsSync(risk) ? parseRiskFile(readFileSync(risk, "utf8")).problems : []),
-				...(manifest ? manifestProblems(workingTree(root())) : []),
+				...(options.stubs && manifest ? manifestProblems(workingTree(root())) : []),
 			];
 			if (findings.length === 0 && repository.length === 0) {
 				const count = collect(root()).length;
@@ -1086,7 +1100,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"lacks (GitHub's review decision is review_required or changes_requested), it only arms auto-merge, which waits " +
 				"for it, and refuses where nothing would wait, since an admin's token merges or enqueues past the requirement. It refuses a head on which quest check " +
 				"--no-stubs --base <base> --branch <head branch> finds anything, read from git objects fetched from the base repository, " +
-				"so nothing from the head runs, except findings the base or the head's merge base with it already has in a list entry or line the head left unchanged; a head without quests skips it when the base or its merge base has none, and one whose quest documents cannot be read is refused. It refuses a PR body that closes an issue whose quest survives the merge, including moved quests. It also refuses while an unanswered finding on the head from an online reviewer " +
+				"so nothing from the head runs, except findings the base or the head's merge base with it already has in a list entry or line the head left unchanged; a head without quests skips it when the base or its merge base has none, and one whose quest documents cannot be read is refused. It also refuses a head whose quest.toml quest check reports, which --no-stubs skips. It refuses a PR body that closes an issue whose quest survives the merge, including moved quests. It also refuses while an unanswered finding on the head from an online reviewer " +
 				"whose check the base requires, or a newer comment opening with 'Maintainer decision', holds it. It uses the method --squash or --rebase names, refusing one " +
 				"the repository disallows; otherwise the only method the repository allows, or else a merge commit. " +
 				"On a base with GitHub's merge queue, which applies its own method, it enqueues that head, or arms " +
@@ -1910,7 +1924,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				`visibility server's /ingest/ci at the origin ${SERVER_URL} names, with its status, its start, and its end ` +
 				"(--ended-at, else now). Each job of an attempt posts under its own --job, as a post replaces an earlier one of the " +
 				"same job. With --report, it also posts each test of every junit.xml, and each benchmark point of every " +
-				"metrics.json measured at GITHUB_SHA, in the directory quest run --report wrote: a test reported twice " +
+				"metrics.json measured at GITHUB_SHA, in the directory quest test --report wrote: a test reported twice " +
 				"keeps its worst status (failed, flaky, passed, skipped), a failure's message is cut to 16 KiB, and a " +
 				"benchmark measure sampled twice keeps its later point in file and path order.\n\n" +
 				`It authenticates with the host's ingest token in ${INGEST_TOKEN} when set, else with the job's OIDC ` +
@@ -1919,7 +1933,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"and exits 1 when a report cannot be read or the server refuses a post; a workflow that must not fail " +
 				"for it runs it with continue-on-error.",
 		)
-		.option("--report <dir>", "The directory quest run --report wrote")
+		.option("--report <dir>", "The directory quest test --report wrote")
 		.addOption(new Option("--status <status>", "How the job ended").choices(CI_STATUSES).makeOptionMandatory())
 		.requiredOption("--started-at <time>", "When the job started, as an ISO 8601 time")
 		.option("--ended-at <time>", "When the job ended, as an ISO 8601 time, for a later job posting it; default now")
@@ -2801,7 +2815,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"and every epic's Required entry naming a quest in its own directory. The change is staged, except edits " +
 				"to untracked drafts.\n\n" +
 				"Refuses outside a git work tree. An epic is its directory or README; removing one that holds other " +
-				"tracked quests requires -r. The root epic and milestones are permanent. Only quest documents git " +
+				"tracked quests requires -r. The root epic is permanent. A milestone is removed only once it holds no " +
+				"other quest and its README has no claim branch or open PR on origin or its upstream. Only quest documents git " +
 				"tracks are deleted: an epic's other tracked files and its untracked drafts stay, each named on stderr, " +
 				"and an untracked draft alone is refused.\n\n" +
 				"Prints D for each deleted quest and M for each edited document. Mentions that are not list entries, " +
@@ -2811,7 +2826,13 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.argument("<path>", "Quest file, or epic directory or README")
 		.option("-r, --recursive", "Remove an epic with the quests under it")
 		.action((path: string, options: { recursive?: boolean }) => {
-			code = report(removeQuest(root(), path, options.recursive ?? false));
+			pending = removeQuest(root(), path, options.recursive ?? false, claimDependencies()).then(
+				report,
+				(error: unknown) => {
+					warn(error instanceof Error ? error.message : String(error));
+					return 1;
+				},
+			);
 		});
 
 	program
@@ -3236,6 +3257,15 @@ export function argumentBoundary(argv: string[]): string[] {
 	const command = gateBoundary(argv, index + 1);
 	if (!argv[command] || argv[command].startsWith("-")) return argv;
 	return [...argv.slice(0, command), "--", ...argv.slice(command)];
+}
+
+function gateTimeout(value: string): number {
+	const match = /^(\d+(?:\.\d+)?)(ms|s|m|h|d)?$/.exec(value);
+	const factors = { ms: 1, s: 1_000, m: 60_000, h: 3_600_000, d: 86_400_000 };
+	const ms = match ? Number(match[1]) * factors[(match[2] ?? "s") as keyof typeof factors] : NaN;
+	if (!Number.isSafeInteger(ms) || ms <= 0 || ms > 2 ** 31 - 1)
+		throw new InvalidArgumentError("expected a duration from 1ms to 2147483647ms, such as 90m or 2h");
+	return ms;
 }
 
 /**

@@ -26,7 +26,7 @@ import {
 } from "@kixel-ai/quest-core/core";
 import { discoveryEnv } from "./git";
 import { conflicted } from "./land";
-import { type RootFile, manifestProblems } from "./run";
+import { type RootFile, manifestProblems } from "./test";
 import { type CommittedSource, committedSources, hasQuests } from "./tree";
 
 /**
@@ -58,7 +58,7 @@ export function landed(
 		line: null,
 		message:
 			`branch ${name} adds a quest since ${base}; do the work in this PR, file a GitHub issue for it, ` +
-			"or add an m0 release blocker in its own PR; add quests only on quest-plan/* or quest-import/* branches",
+			"or add a release blocker in its own PR; add quests only on quest-plan/* or quest-import/* branches",
 	}));
 	if (path === null) return findings;
 	const diff = git(root, ["diff", "--quiet", "--no-ext-diff", commit, ...heads, "--", `${relative}${path}`]);
@@ -104,7 +104,7 @@ function added(
 	};
 	// A stub is named for the audit its `## Audit` section names, as `quest init` plants it.
 	const stub = (file: string) => {
-		const audit = /^quest\/m\d+\/audit-([^/]+)\.md$/.exec(file)?.[1];
+		const audit = /^quest\/[^/]+\/audit-([^/]+)\.md$/.exec(file)?.[1];
 		if (audit === undefined || (stubs && !AUDITS.some((known) => known.name === audit))) return false;
 		return entries(parse(file, text(file)), AUDIT).some((entry) => entry.text === audit);
 	};

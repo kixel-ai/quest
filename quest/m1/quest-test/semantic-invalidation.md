@@ -20,7 +20,3 @@ Implementation notes:
 - Update this repository's `quest.toml` to remove `flake.nix`, `flake.lock`, and `nix/` from raw `invalidate_all`, while retaining explicit root `package.json` and `bun.lock` inputs for generic root-tool tests.
 
 Tests: unit and integration tests proving (1) a `flake.nix` comment edit or `nix/` edit that leaves `devShells.default`'s `.drv` unchanged gets cache hits on Nix tests that consume the shell indirectly, while a test whose own `paths` match the edited file (such as `format`) misses and re-runs; (2) a `flake.nix` edit that changes `devShells.default`'s `.drv` misses and re-runs Nix tests; (3) a root `package.json`/`bun.lock` bump still invalidates generic root-tool tests such as `tsc` and `format`.
-
-## Required
-
-- [Replace quest run with quest test and split tests and setup tables](/quest/m1/quest-test/rename-quest-test.md) - establishes the `quest test` manifest and runner layout
