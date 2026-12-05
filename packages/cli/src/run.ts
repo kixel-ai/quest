@@ -851,9 +851,9 @@ export async function run(options: RunOptions, io: RunIO): Promise<number> {
 		if (!publishing) await cache!.set(key, pass);
 	};
 	let stopping = false;
-	// Where each unit's gate writes its measures, private to this run; Windows gates measure none.
+	// Where each unit's gate writes its measures for a consenting run, private to it; Windows gates measure none.
 	let metricsDir: string | null = null;
-	if (own && process.platform !== "win32") {
+	if (capture && own && process.platform !== "win32") {
 		try {
 			metricsDir = mkdtempSync(join(tmpdir(), "quest-run-"));
 		} catch (error) {

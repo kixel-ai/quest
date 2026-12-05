@@ -31,7 +31,7 @@ _run pattern *args:
     fi
     # Script-mode Bun puts a Bun-backed node on PATH. The Worker requires Node for Wrangler and Vitest.
     quest() { bun --no-env-file packages/cli/src/bin.ts "$@"; }
-    # `quest run` gates each task through the `quest` on PATH, which must be this checkout's, not the dev shell's pinned one.
+    # Anything a task runs as `quest`, such as a nested `quest gate`, must be this checkout's, not the dev shell's pinned one.
     mkdir -p .tmp/shim
     # Written aside and renamed, so a run beside this one never executes a half-written shim.
     printf '#!/bin/sh\nexec bun --no-env-file "%s/packages/cli/src/bin.ts" "$@"\n' "$PWD" >.tmp/shim/quest.$$
