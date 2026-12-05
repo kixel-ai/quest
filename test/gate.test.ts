@@ -15,7 +15,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { constants, hostname } from "node:os";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import * as fs from "node:fs";
@@ -26,6 +26,7 @@ import {
 	busyCpus,
 	CPU_SAMPLE_MS,
 	COMMAND_MEMORY,
+	GROUP_TREE,
 	claimDirectory,
 	direct,
 	fileHost,
@@ -1133,6 +1134,17 @@ test("a nested gate runs at once and keeps the exact exit status", async () => {
 	// A gated recipe that calls another one must not wait for admission twice.
 	stubEnv("QUEST_GATE_ADMITTED", "1");
 	expect(await gate([process.execPath, "-e", "process.exit(23)"])).toBe(23);
+});
+
+test.skipIf(process.platform === "win32")("a nested group can change directories with a relative TMPDIR", async () => {
+	const scratch = tempDir();
+	const cwd = tempDir();
+	stubEnv("TMPDIR", relative(process.cwd(), scratch));
+	const env: NodeJS.ProcessEnv = { ...process.env, QUEST_GATE_ADMITTED: "1" };
+	delete env[GROUP_TREE];
+	const command = ["/bin/sh", "-c", 'cd "$1" && shift && exec "$@"', "quest-test", cwd];
+	command.push(process.execPath, config, bin, "gate", process.execPath, "-e", "process.exit(23)");
+	expect(await group(command, env, cancellation().cancel)).toBe(23);
 });
 
 test("a priority gate schedules mbx at normal priority unless the command sets its own", async () => {

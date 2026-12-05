@@ -1207,7 +1207,7 @@ export const job: Owner = (command, env, cancel, report) =>
  */
 export const group: Owner = async (command, env, cancel, report) => {
 	const enclosing = env[GROUP_TREE];
-	const tree = mkdtempSync(enclosing ? join(enclosing, "group-") : join(tmpdir(), "quest-gate-"));
+	const tree = mkdtempSync(enclosing ? join(enclosing, "group-") : resolve(tmpdir(), "quest-gate-"));
 	try {
 		writeFileSync(join(tree, "open"), "");
 		const argv = ["nice", "-n", "10", ...command];
@@ -1350,7 +1350,7 @@ export function owner(
 	if (enclosing && env[ADMITTED] === "1") {
 		return {
 			run: async (command, env, cancel, report) => {
-				const { status } = await subgroup(join(enclosing.group, name), process.cwd(), command, {
+				const { status } = await subgroup(enclosing.group, process.cwd(), command, {
 					env,
 					cancel,
 					resources:

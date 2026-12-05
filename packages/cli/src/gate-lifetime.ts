@@ -7,7 +7,9 @@ export const DEFAULT_TIMEOUT = 55 * 60_000;
 export const EXPIRED = Symbol("gate deadline");
 
 const PARENT_EXITED = Symbol("gate parent exited");
-const GRACE = 2_000;
+
+/** Time for a POSIX command to clean up before automatic cancellation kills it. */
+export const CANCEL_GRACE = 2_000;
 
 // The CLI uses Node's globals. Importing Bun's FFI declarations would also change those globals.
 interface Ffi {
@@ -25,7 +27,7 @@ export function gateLifetime(cancel: Interrupts, parent = watchParent()) {
 	let deadline: ReturnType<typeof setTimeout> | undefined;
 	const stop = (reason: unknown) => {
 		// Arm before forwarding, and keep it armed even if the command exits before its descendants.
-		grace ??= setTimeout(() => cancel.force(reason), GRACE);
+		grace ??= setTimeout(() => cancel.force(reason), CANCEL_GRACE);
 		cancel.stop(reason);
 	};
 	const check = () => {

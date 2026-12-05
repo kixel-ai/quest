@@ -1637,30 +1637,25 @@ on the host:
   Ctrl-C reaches every process on the console, and killing the gate
   terminates the job.
 
-A nested invocation runs immediately inside the admitted command. A gate inside
-another Quest scope, such as `quest worktree run`, still runs its command in a
-background scope of its own, so only the gated command yields the CPU, not the
-rest of the enclosing scope. That scope is bound to the enclosing one, so the
-enclosing owner's kill stops it too, and the gate forwards that owner's signals
-to it. Internal compiler or test worker parallelism remains
-the command's responsibility.
+A nested invocation runs immediately inside the admitted command. It forwards
+signals to its own process group or Linux child cgroup. The enclosing gate can
+still kill all nested commands. Outside an admission, a gate inside another
+Quest scope, such as `quest worktree run`, runs its command in a separate
+background scope, so only the gated command yields the CPU. The new scope is
+bound to the enclosing one, whose kill stops it too. Internal compiler or test
+worker parallelism remains the command's responsibility.
 
 This repository's `just check` and `just test` run through the gate.
 
 Arguments, working directory, environment, terminal streams, and the exit
-status pass through, and waiting happens before the command starts. Each
-process gets a cancelling signal once from Quest: a nested gate, or one inside
-another Quest scope, leaves both the signal and the second signal's kill to
-the enclosing owner, which already delivers them to everything it holds. A
-signal sent with `kill` to such a gate alone therefore does not reach its
-command. Just forwards SIGTERM to the command it runs, so that command gets it
+status pass through. There is no deadline for the wait for admission. Just
+forwards SIGTERM to the command it runs, so that command gets it
 a second time. A gate that Just runs therefore takes one more SIGTERM after a
 first one as Just's copy, not as a second signal: a SIGTERM to Just's process
 group reaches the gate both directly and through Just. A repeated SIGTERM still
 kills, though when sent to Just or the gate alone, or when the two copies
 arrive together, it takes a third; a repeated Ctrl-C, which Just does not
-forward, kills at the second. There is no timeout: a command waits its turn for as long
-as the host stays busy.
+forward, kills at the second.
 
 ### Record each run
 

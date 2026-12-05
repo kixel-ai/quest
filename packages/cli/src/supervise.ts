@@ -3,6 +3,7 @@
 // not ask another service manager to start it. macOS tracks a checkout run's process tree instead
 // (see tracked.ts), and the gate settles for a process group there (see `group` in gate.ts).
 import { type ChildProcessWithoutNullStreams, execFileSync, spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import {
 	closeSync,
 	existsSync,
@@ -22,6 +23,8 @@ import type { Readable, Writable } from "node:stream";
 import type { CommandMetrics } from "@kixel-ai/quest-core/core";
 import { type Cancellation, cancelled, follow, forwards, interrupts, received, requested } from "./interrupt";
 import { withPeak } from "./job";
+
+const NESTED_GATE = "quest-gate-";
 
 /** A process, identified so that a reused PID never looks like its predecessor. */
 export interface Owner {
@@ -231,7 +234,7 @@ function signalGroup(group: string, signal: NodeJS.Signals): void {
 	const signalled = new Set<number>();
 	for (let fresh = true; fresh;) {
 		fresh = false;
-		for (const pid of members(group)) {
+		for (const pid of members(group, true)) {
 			if (signalled.has(pid)) continue;
 			signalled.add(pid);
 			fresh = true;
@@ -244,12 +247,14 @@ function signalGroup(group: string, signal: NodeJS.Signals): void {
 	}
 }
 
-/** The processes in the cgroup and every cgroup below it; none once it is removed. */
-export function members(group: string): number[] {
+/** The processes in the cgroup tree, optionally leaving signals to nested gate supervisors. */
+export function members(group: string, skipGates = false): number[] {
 	try {
 		const own = readFileSync(join(group, "cgroup.procs"), "utf8").split("\n").filter(Boolean).map(Number);
-		const children = readdirSync(group, { withFileTypes: true }).filter((entry) => entry.isDirectory());
-		return [...own, ...children.flatMap((child) => members(join(group, child.name)))];
+		const children = readdirSync(group, { withFileTypes: true }).filter(
+			(entry) => entry.isDirectory() && !(skipGates && entry.name.startsWith(NESTED_GATE)),
+		);
+		return [...own, ...children.flatMap((child) => members(join(group, child.name), skipGates))];
 	} catch (error) {
 		if (["ENOENT", "ENODEV"].includes((error as NodeJS.ErrnoException).code ?? "")) return [];
 		throw error;
@@ -337,7 +342,8 @@ export function measuredRun(unit: string, cwd: string, command: string[], option
 }
 
 /** Own a nested command without moving any of its resource use out of the admitted cgroup. */
-export async function subgroup(group: string, cwd: string, command: string[], options: RunOptions): Promise<Measured> {
+export async function subgroup(parent: string, cwd: string, command: string[], options: RunOptions): Promise<Measured> {
+	const group = join(parent, `${NESTED_GATE}${randomUUID()}`);
 	mkdirSync(group);
 	try {
 		// A child cgroup has no memory controller while its parent also holds processes.
@@ -358,8 +364,8 @@ export async function subgroup(group: string, cwd: string, command: string[], op
 				launcher: "/bin/sh",
 				emptied: async () => {},
 				abandon() {},
-				bound: true,
-				held: true,
+				bound: false,
+				local: true,
 				measure: true,
 				peak,
 			},
@@ -368,6 +374,11 @@ export async function subgroup(group: string, cwd: string, command: string[], op
 			{ ...options, env },
 		);
 	} finally {
+		// The launcher can enter the cgroup before its handshake is read.
+		if (populated(group)) {
+			kill(group);
+			await vacated(group);
+		}
 		removeGroup(group);
 	}
 }
@@ -518,8 +529,8 @@ interface Containment {
 	 * signal this process receives, which may be a copy of that owner's, leaves the kill to it.
 	 */
 	bound: boolean;
-	/** The enclosing owner delivers the first signal to this cgroup itself. */
-	held?: boolean;
+	/** A child cgroup with a direct launcher that can be killed during startup. */
+	local?: boolean;
 	/** Whether to read the CPU the cgroup used once the command exits, holding the cgroup until then (see `HOLD`). */
 	measure: boolean;
 	/** Read the nested command's peak RSS from the launcher once it exits. */
@@ -571,10 +582,7 @@ function contain(
 				if (group === undefined) describe.abandon();
 				return;
 			}
-			if (!forwards(cancel.signal, describe.held)) {
-				signalled = describe.held === true;
-				return;
-			}
+			if (!forwards(cancel.signal, describe.local ? false : undefined)) return;
 			const name = requested(cancel.signal);
 			signalled = true;
 			try {
@@ -604,8 +612,14 @@ function contain(
 		// admission closed and exits. So the run settles without the launcher, unwatched.
 		abandonStart = () => {
 			if (group !== undefined) return;
-			abandoned = true;
 			admission.destroy();
+			if (describe.local) {
+				if (!interrupted)
+					failure = new Error(`${describe.unsupported}: the launcher did not report its cgroup`);
+				child.kill("SIGKILL");
+				return;
+			}
+			abandoned = true;
 			if (!interrupted) describe.abandon();
 			cleanup();
 			for (const stream of child.stdio) stream?.destroy();

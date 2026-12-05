@@ -31,9 +31,10 @@ import {
 } from "@kixel-ai/quest-core/core";
 import { blankSaving, hitSaving, logCacheSavings, reportBytes } from "./cache-savings";
 import { GROUP_TREE } from "./gate";
+import { CANCEL_GRACE } from "./gate-lifetime";
 import { git } from "./git";
 import { type UnitMetrics, gateContext, isoTime, repository } from "./host-runs";
-import { GROUP, cancelled, follow, interrupts, requested, signalGroup } from "./interrupt";
+import { GROUP, cancelled, follow, forwards, interrupts, requested, signalGroup } from "./interrupt";
 import { programCommand, questExecutable, requireProgram } from "./program";
 import { NIX_JSON_LOG, type NixLog, nixLog } from "./nix-log";
 import { junitReport, reportProblem } from "./reports";
@@ -792,7 +793,7 @@ export async function run(options: RunOptions, io: RunIO): Promise<number> {
 	const nested = io.env.QUEST_GATE_ADMITTED === "1";
 	// Inside an enclosing process group, keep the supervisors in that group so they receive its first
 	// signal. Task gates register their separate command groups with it. In an enclosing cgroup, each
-	// task can use its own process group for fail-fast and still receive the cgroup owner's signals.
+	// task can use its own process group and its gate signals the command's child cgroup.
 	const sharedGroup = nested && Boolean(io.env[GROUP_TREE]);
 	const sharedScope = nested && process.platform === "linux" && questScope() !== undefined;
 	const detached = process.platform !== "win32" && !sharedGroup;
@@ -861,21 +862,21 @@ export async function run(options: RunOptions, io: RunIO): Promise<number> {
 		}
 	}
 	const cancel = interrupts();
-	/** Signal every task: each gate's whole process group, or on Windows end the gate, whose job ends the rest. */
+	let failFastKill: ReturnType<typeof setTimeout> | undefined;
+	/** Signal each task's gate, or its whole group when this run owns the group. */
 	const signalAll = (signal: NodeJS.Signals) => {
 		for (const child of running.values()) {
-			if (!detached || child.pid === undefined) child.kill(signal);
+			if (sharedScope || !detached || child.pid === undefined) child.kill(signal);
 			else signalGroup(child.pid, signal);
 		}
 	};
-	// As a group owner, the first signal goes to every group and a second kills them. A nested gate leaves that kill
-	// to this run, since its command is in its group; an outermost one owns its command in a group or scope of its
-	// own, which it kills at its own second signal, so it gets the signal again instead.
+	// A Linux cgroup owner already signals the detached task gates, except when Ctrl-C reaches only
+	// the terminal's foreground group. A second Ctrl-C reaches the owner, which kills the whole tree.
 	const unfollow = follow(
 		cancel,
 		() => {
 			stopping = true;
-			if (detached && !sharedScope) signalAll(requested(cancel.signal));
+			if (detached && (!sharedScope || !forwards(cancel.signal, false))) signalAll(requested(cancel.signal));
 		},
 		() => {
 			if (detached && !sharedScope) signalAll(nested ? "SIGKILL" : requested(cancel.signal));
@@ -916,6 +917,8 @@ export async function run(options: RunOptions, io: RunIO): Promise<number> {
 				if (outcome === "failed" && options.failFast && !stopping) {
 					stopping = true;
 					signalAll("SIGTERM");
+					// A nested Linux gate can still be draining a task's cgroup after its wrapper exits.
+					if (sharedScope) failFastKill = setTimeout(() => signalAll("SIGTERM"), CANCEL_GRACE);
 				}
 			};
 			/**
@@ -1079,6 +1082,7 @@ export async function run(options: RunOptions, io: RunIO): Promise<number> {
 			schedule();
 		});
 	} finally {
+		clearTimeout(failFastKill);
 		unfollow();
 		cancel.close();
 		try {
