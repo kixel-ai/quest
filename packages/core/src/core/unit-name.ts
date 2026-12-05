@@ -7,7 +7,7 @@ export const isPackageUnitName = (name: string): boolean =>
 
 /** A single report directory or object key segment for a package unit. */
 export function unitNameSegment(name: string): string {
-	// A scoped name starts with @, which becomes a marker no bare package name can contain.
-	// Escape a terminal dot too, since Windows strips it from directory names.
-	return name.startsWith("@") ? encodeURIComponent(name).replace(/\.$/, "%2E") : name;
+	// Escaping adds a %, which no package name contains: a scoped name's @ becomes %40, and a
+	// terminal dot becomes %2E because Windows strips it from directory names.
+	return name.startsWith("@") || name.endsWith(".") ? encodeURIComponent(name).replace(/\.$/, "%2E") : name;
 }

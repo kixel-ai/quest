@@ -45,7 +45,7 @@ export function reportDirs(names: string[], root: string): ReportDir[] {
 }
 
 function reportUnit(segment: string, path: string): string {
-	if (!segment.startsWith("%40")) return segment;
+	if (!segment.includes("%")) return segment;
 	let name: string;
 	try {
 		name = decodeURIComponent(segment);

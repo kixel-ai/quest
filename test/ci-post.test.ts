@@ -185,9 +185,9 @@ test("a host's ingest token wins over the job's OIDC token, and a run without re
 	});
 });
 
-test("scoped report unit names round trip through a single directory", () => {
+test("scoped and dot-terminated report unit names round trip through a single directory", () => {
 	const files = Object.fromEntries(
-		["@kixel-ai/quest-core", "@moq/lite."].map((name) => [
+		["@kixel-ai/quest-core", "@moq/lite.", "one", "one."].map((name) => [
 			`check/${unitNameSegment(name)}/junit.xml`,
 			'<testsuite name="unit"><testcase name="passes"/></testsuite>',
 		]),
@@ -195,12 +195,14 @@ test("scoped report unit names round trip through a single directory", () => {
 	expect(Object.keys(files)).toEqual([
 		"check/%40kixel-ai%2Fquest-core/junit.xml",
 		"check/%40moq%2Flite%2E/junit.xml",
+		"check/one/junit.xml",
+		"check/one%2E/junit.xml",
 	]);
 	expect(
 		readReports(reports(files), HEAD)
 			.tests.map(({ crate }) => crate)
 			.sort(),
-	).toEqual(["@kixel-ai/quest-core", "@moq/lite."]);
+	).toEqual(["@kixel-ai/quest-core", "@moq/lite.", "one", "one."]);
 });
 
 test("fails before posting without a credential, outside a job, or on a report it cannot read", async () => {
@@ -221,6 +223,9 @@ test("fails before posting without a credential, outside a job, or on a report i
 	);
 	await expect(post(token, { report: reports({ "a/b/c/junit.xml": JUNIT }) })).rejects.toThrow(/not a report path/);
 	await expect(post(token, { report: reports({ "a/%40a%2F..%2Fx/junit.xml": JUNIT }) })).rejects.toThrow(
+		/not a report path/,
+	);
+	await expect(post(token, { report: reports({ "a/one%2Ejs/junit.xml": JUNIT }) })).rejects.toThrow(
 		/not a report path/,
 	);
 	await expect(post(token, { report: join(tempDir(), "missing") })).rejects.toThrow(/ENOENT/);
