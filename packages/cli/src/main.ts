@@ -1774,17 +1774,21 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"running agent session's model and effort with the most spend so far, as token-max prices its transcript " +
 				"on this host. The session is the one CLAUDE_CODE_SESSION_ID or CODEX_THREAD_ID names; when those and a " +
 				"Claude Code session's sub-agents, whose commands carry its ID, name several, it is the one whose " +
-				"transcript holds this command's shell call still waiting on its result. The effort comes from the " +
+				"transcript holds this command's shell call still waiting on its result, unless Claude Code's PreToolUse " +
+				"hook `quest setup` installs supplies the calling agent's ID to a standalone call, which tells concurrent " +
+				"sibling sub-agents apart. The effort comes from the " +
 				"transcript, not CLAUDE_EFFORT, which keeps the startup value after /effort. Fails outside an agent " +
 				"session, without token-max, when it cannot tell which session runs it, and when the session's spend " +
 				"records no model or effort; the agent then writes the line itself, with unknown for what the session " +
 				"does not report.",
 		)
-		.action(() => {
+		.addOption(new Option("--claude-session <id>").argParser(nonEmpty).hideHelp())
+		.action((options: { claudeSession?: string }) => {
 			const writer = sessionWriter({
 				env: process.env,
 				home: homedir(),
 				sessions: (since) => runTokenMax(since, []),
+				...(options.claudeSession !== undefined && { claudeSession: options.claudeSession }),
 			});
 			print(implementerLine(writer));
 		});

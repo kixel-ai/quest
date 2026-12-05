@@ -2165,8 +2165,10 @@ Implementer: Claude Code, claude-opus-5-5, medium
 
 It finds the session from `CLAUDE_CODE_SESSION_ID` or `CODEX_THREAD_ID`.
 When those and a Claude Code session's sub-agents, whose commands carry its
-ID, name several, it picks the one whose transcript holds this command's shell
-call still waiting on its result. It takes the effort from the transcript
+ID, name several, it picks the one Claude Code's `PreToolUse` hook names for a
+standalone call, which tells concurrent sibling sub-agents apart; without the
+hook, the one whose transcript holds this command's shell call still waiting on
+its result. It takes the effort from the transcript
 rather than `CLAUDE_EFFORT`, which keeps its startup value after `/effort`. It
 fails outside an agent session, without token-max, when it cannot tell which
 session runs it, and when the session's spend records no model or effort; the
@@ -3745,9 +3747,10 @@ subagent, or session ends, Claude Code's and Codex's hooks queue the session's
 `PostToolUse` hook on shell commands, with Claude Code's `PostToolUseFailure`,
 also sample the CPU each shell call used, and Claude Code's `Stop` and
 `SubagentStop` which background commands still run.
-For a standalone `quest records route` call, Claude Code's `PreToolUse` hook
-appends the calling agent's ID as an argument. Bash permission rules can
-match the command's prefix, such as `Bash(quest records route *)`.
+For a standalone `quest records route` or `quest implementer` call, Claude
+Code's `PreToolUse` hook appends the calling agent's ID as an argument. Bash
+permission rules can match the command's prefix, such as
+`Bash(quest records route *)`.
 Codex's trusted `PreToolUse` hook checks the literal routing arguments, saves
 them under the session ID from the hook event, and replaces the command with
 a confirmation.

@@ -162,6 +162,42 @@ describe("sessionWriter", () => {
 		expect(implementerLine(writer)).toBe("Implementer: Claude Code, claude-sonnet-5-5, high");
 	});
 
+	test("tells concurrent sibling sub-agents apart by the hook's ID", () => {
+		const home = tempDir();
+		const parent = claudeLog(
+			home,
+			"c1",
+			claudeReply(1, "claude-opus-5-5", "high", [
+				{ type: "tool_use", id: "t1", name: "Agent", input: { prompt: "write it" } },
+				{ type: "tool_use", id: "t2", name: "Agent", input: { prompt: "write that" } },
+			]),
+		);
+		// Both siblings run `quest implementer` at once, so both transcripts hold a waiting call.
+		const first = claudeLog(home, "a1", claudeCall(2, "s1", "quest implementer", false), "c1");
+		const second = claudeLog(home, "a2", claudeCall(3, "s2", "quest implementer", false), "c1");
+		const sessions = () => [
+			session("claude", "c1", [parent], { models: [spent("claude-opus-5-5", "high", 9)] }),
+			session("claude", "a1", [first], { parent: "c1", models: [spent("claude-opus-5-5", "medium", 1)] }),
+			session("claude", "a2", [second], { parent: "c1", models: [spent("claude-sonnet-5-5", "xhigh", 1)] }),
+		];
+		const env = { CLAUDE_CODE_SESSION_ID: "c1" };
+		expect(() => sessionWriter({ env, home, sessions })).toThrow(
+			/cannot tell which of 3 sessions is running: 2 of their transcripts .* `quest setup`'s hook/,
+		);
+		expect(sessionWriter({ env, home, sessions, claudeSession: "a2" })).toEqual({
+			harness: "claude",
+			session: "a2",
+			spent: { model: "claude-sonnet-5-5", effort: "xhigh" },
+		});
+		expect(sessionWriter({ env, home, sessions, claudeSession: "a1" }).spent.effort).toBe("medium");
+		// A parent's own call names the parent, though its sub-agents wait on theirs.
+		expect(sessionWriter({ env, home, sessions, claudeSession: "c1" }).session).toBe("c1");
+		// An ID that is neither the environment's session nor its sub-agent's fails rather than falling back.
+		expect(() => sessionWriter({ env, home, sessions, claudeSession: "other" })).toThrow(
+			/claude session other is neither the environment's session nor one of its sub-agents/,
+		);
+	});
+
 	test("fails loudly rather than guess", () => {
 		const home = tempDir();
 		const path = claudeLog(home, "c1", claudeReply(1, "claude-opus-5-5", "high"));

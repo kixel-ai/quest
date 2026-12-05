@@ -446,7 +446,7 @@ export function hook(
 					...(freshPacks.length > 0 ? [contextPacks(freshPacks)] : []),
 					...(freshRules.length > 0 ? [ruleBodies(freshRules)] : []),
 				].join("\n");
-				const updatedInput = deps.codex ? undefined : claudeRoute(value);
+				const updatedInput = deps.codex ? undefined : claudeIdentity(value);
 				if (context === "" && updatedInput === undefined) return "";
 				return JSON.stringify({
 					hookSpecificOutput: {
@@ -589,8 +589,11 @@ function codexRoute(
 	}
 }
 
-/** Claude Bash inherits the parent ID. Append the hook's identity to a standalone routing call. */
-function claudeRoute(value: Partial<HookInput>): Record<string, unknown> | undefined {
+/**
+ * Claude Bash inherits the parent ID. Append the hook's identity to a standalone call that needs the calling agent:
+ * a routing call, and `quest implementer`, which cannot otherwise tell concurrent sibling sub-agents apart.
+ */
+function claudeIdentity(value: Partial<HookInput>): Record<string, unknown> | undefined {
 	const input = value.tool_input;
 	const command = input?.command;
 	const session = value.agent_id || value.session_id;
@@ -598,7 +601,7 @@ function claudeRoute(value: Partial<HookInput>): Record<string, unknown> | undef
 	const call = standaloneCommand(command);
 	if (!call || basename(call.argv[0]!) !== "quest") return undefined;
 	const [group, action] = questCommand(call.argv.slice(1));
-	if (group !== "records" || action !== "route") return undefined;
+	if (group !== "implementer" && (group !== "records" || action !== "route")) return undefined;
 
 	const quoted = `'${session.replaceAll("'", "'\\''")}'`;
 	return { ...input, command: `${command.slice(0, call.end)} --claude-session ${quoted}${command.slice(call.end)}` };

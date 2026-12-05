@@ -28,6 +28,8 @@ export interface WriterDependencies {
 	home: string;
 	/** token-max's sessions on this host with a request since an instant, or null when it is not installed. */
 	sessions: (since: Date) => Session[] | null;
+	/** The calling Claude Code agent's own session or sub-agent ID, as Quest's PreToolUse hook supplies it. */
+	claudeSession?: string;
 }
 
 /**
@@ -35,8 +37,9 @@ export interface WriterDependencies {
  * tell which session is running, and when the session's spend records no model or effort.
  *
  * A Claude Code sub-agent's commands name its parent's session, and a session one harness starts inherits the other's
- * variable, so when the environment and its sub-agents name several sessions, the running one is the one whose
- * transcript holds this command's tool call, still waiting on its result.
+ * variable, so when the environment and its sub-agents name several sessions, the running one is the one the hook's
+ * `claudeSession` names, else the one whose transcript holds this command's tool call, still waiting on its result.
+ * Concurrent sibling sub-agents can both be waiting, so only the hook's ID tells them apart.
  */
 export function sessionWriter(deps: WriterDependencies): SessionWriter {
 	const named = envSessions(deps.env);
@@ -67,15 +70,8 @@ export function sessionWriter(deps: WriterDependencies): SessionWriter {
 			each.harness === "claude" ? here.filter((s) => s.harness === "claude" && s.parent === each.session) : [];
 		return [own, ...children];
 	});
-	const read = candidates.map((session) => ({ session, calling: calling(session.harness, session.files) }));
-	const waiting = read.filter((each) => each.calling);
-	const own = read.length === 1 ? read[0]! : waiting.length === 1 ? waiting[0]! : null;
-	if (!own)
-		throw new Error(
-			`cannot tell which of ${read.length} sessions is running: ${waiting.length} of their transcripts hold a ` +
-				"quest implementer call waiting on its result",
-		);
-	const { session } = own;
+	const session =
+		deps.claudeSession === undefined ? waitingSession(candidates) : namedSession(candidates, deps.claudeSession);
 	const name = `${session.harness} session ${session.id}`;
 	const top = session.models.reduce((a, b) => (b.cost > a.cost ? b : a), session.models[0]!);
 	if (!top) throw new Error(`${name} has no priced requests`);
@@ -86,6 +82,26 @@ export function sessionWriter(deps: WriterDependencies): SessionWriter {
 		session: session.id!,
 		spent: { model: top.model, effort: top.effort },
 	};
+}
+
+/** The candidate the hook's ID names, which must be the environment's Claude Code session or one of its sub-agents. */
+function namedSession(candidates: Session[], id: string): Session {
+	const own = candidates.find((s) => s.harness === "claude" && s.id === id);
+	if (!own) throw new Error(`claude session ${id} is neither the environment's session nor one of its sub-agents`);
+	return own;
+}
+
+/** The only candidate, else the only one whose transcript holds a `quest implementer` call waiting on its result. */
+function waitingSession(candidates: Session[]): Session {
+	if (candidates.length === 1) return candidates[0]!;
+	const waiting = candidates.filter((session) => calling(session.harness, session.files));
+	if (waiting.length !== 1)
+		throw new Error(
+			`cannot tell which of ${candidates.length} sessions is running: ${waiting.length} of their transcripts hold a ` +
+				"quest implementer call waiting on its result; run it as a standalone Bash call with `quest setup`'s hook " +
+				"installed, which names the calling agent",
+		);
+	return waiting[0]!;
 }
 
 /** The `Implementer:` line naming the session's most-spend pair, as a PR's `## Models` record takes it. */
