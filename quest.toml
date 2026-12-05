@@ -104,6 +104,8 @@ bun run build
 bash scripts/lifecycle-check.sh "$PWD/dist/quest.js" dev
 """
 
+# `bun run compile` runs in the ignored dist/, where `bun build --compile` stages its `.*.bun-build` temporary file in
+# the working directory: in the root, the task cache's untracked-file scan could list it and fail to hash it once gone.
 [tasks.lifecycle-bin]
 tier = "gate"
 paths = ["packages/server/src/shared/", "packages/cache/src/shared/", "packages/cli/", "packages/core/", "assets/", "scripts/lifecycle-check.sh", "scripts/lifecycle-check.mjs"]
