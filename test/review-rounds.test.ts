@@ -218,10 +218,15 @@ fakes(
 				"--json",
 			);
 			expect(second.code, second.stderr).toBe(0);
-			expect(JSON.parse(second.stdout).record).toEqual({ url: "https://github.com/acme/widget/pull/7" });
+			const secondOut = JSON.parse(second.stdout);
+			expect(secondOut.record).toEqual({ url: "https://github.com/acme/widget/pull/7" });
+			const secondSession: string = secondOut.rounds[0].session;
+			expect(secondSession).toMatch(/^thread-[0-9a-f]+$/);
+			expect(secondSession).not.toBe("thread-1");
 			const kept = git(s.repo, "rev-parse", "HEAD");
 			const secondRound = {
 				...seat,
+				session: secondSession,
 				round: 2,
 				score: 9,
 				rationale: "Fixes #3.",
@@ -297,7 +302,7 @@ fakes(
 						repository: "acme/widget",
 						number: 7,
 						harness: "codex",
-						session: "thread-1",
+						session: secondSession,
 						round: 2,
 						finding: 1,
 						outcome: "deferred",

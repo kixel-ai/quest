@@ -154,7 +154,7 @@ if (rejected) {
 	process.exit(1);
 }
 const schemaText = argv.includes("--json-schema") ? at("--json-schema") : "";
-const findingsTurn = argv.includes("--resume") || (argv.includes("--json-schema") && schemaText.includes('"findings"'));
+const findingsTurn = argv.includes("--resume") || (schemaText !== "" && JSON.parse(schemaText).required?.includes("findings"));
 const sessionId = argv.includes("--resume") ? at("--resume") : at("--session-id");
 // A turn that fails without the CLI's error, its reply only quoting a limit's message.
 if (process.env.FAKE_QUOTED && findingsTurn) {
@@ -303,7 +303,7 @@ if (fake("FAKE_LIMITED")) {
 const message = (text) => event({ type: "item.completed", item: { type: "agent_message", text } });
 const zero = { input_tokens: 0, cached_input_tokens: 0, output_tokens: 0 };
 const schemaPath = argv.includes("--output-schema") ? argv[argv.indexOf("--output-schema") + 1] : undefined;
-const findingsTurn = argv[1] === "resume" || (schemaPath !== undefined && fs.readFileSync(schemaPath, "utf8").includes('"findings"'));
+const findingsTurn = argv[1] === "resume" || (schemaPath !== undefined && JSON.parse(fs.readFileSync(schemaPath, "utf8")).required?.includes("findings"));
 if (argv[1] === "review") {
 	event({ type: "thread.started", thread_id: model === "gpt-6.2-astra" ? "thread-astra" : "thread-1" });
 	message("Found an off-by-one.");

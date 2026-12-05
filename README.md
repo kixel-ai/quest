@@ -2488,8 +2488,8 @@ It then posts the run to Kixel Quest's `POST /reviews` and prints `record
 <url>`: the PR, its head, base branch, and merge base, the head's risk tier and
 reason, the tier its classifier set, and the classifier model and
 session, the run's outcome as the status names it, and each reviewer's round
-with its harness, model, effort, seat (`pick` for the first, then `second` and
-`third` on levels with more seats), session, round number, score and rationale, and findings,
+with its harness, model, effort, seat (`pick` for the first, then `second` on
+two-seat levels, with `third` retained for historical records), session, round number, score and rationale, and findings,
 each with its file, line, severity, and title. The interim status's node ID lets
 `quest status` identify the stored post. Kixel Quest checks the status's numeric
 ID and uses it to order one person's reviewer sessions in a seat across hosts. Notes are not

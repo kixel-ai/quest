@@ -119,7 +119,8 @@ fakes("a detached checkout continues the session of the branch --branch names", 
 	const responses = join(s.repo, ".tmp", "responses.md");
 	const round = await quest("--root", s.repo, "review", "--branch", "feature", "--responses", responses);
 	expect(round.stderr).toBe("");
-	expect(round.stdout).toContain("session thread-1\nround 2\n");
+	expect(round.stdout).toMatch(/session thread-[0-9a-f]+\nround 2\n/);
+	expect(round.stdout).not.toContain("session thread-1\n");
 	expect(at(s.calls(), "xhigh").filter((c) => c.argv[1] === "review")).toHaveLength(1);
 });
 

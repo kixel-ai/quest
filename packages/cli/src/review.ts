@@ -224,7 +224,7 @@ export interface Usage {
 }
 
 /**
- * A seat beside the pick, on a level of two or three seats.
+ * A seat beside the pick, on a multi-seat level (`third` is kept for historical records).
  */
 export type ExtraSeat = "second" | "third";
 const EXTRA_SEATS: readonly ExtraSeat[] = ["second", "third"];
@@ -966,10 +966,10 @@ interface Session {
 	/** The seat's session, absent for the pick's; the branch keeps at most one per seat. */
 	seat?: ExtraSeat;
 	session: string;
-	/** The instant, epoch ms, before its first turn, so the record sender reads all of it. */
+	/** The instant, epoch ms, before its latest round's turn, so the record sender reads all of it. */
 	started: number;
-	/** Each round's head, merge base, whether `--harness` ran it alone, and findings. */
-	rounds: { head: string; mergeBase: string; alone?: true; findings: Finding[] }[];
+	/** Each round's head, merge base, whether `--harness` ran it alone, findings, and optional low-severity notes. */
+	rounds: { head: string; mergeBase: string; alone?: true; findings: Finding[]; notes?: Finding[] }[];
 	/** The session's last round, which a round on the same head with nothing to settle repeats. */
 	last: Round;
 	/**
@@ -983,10 +983,10 @@ interface Session {
 	 */
 	held?: (Copy | null)[];
 	/**
-	 * Digests of the instruction files and the REVIEW.md the session started
-	 * with. A resumed session keeps its first instructions and rules, so a change
-	 * to either starts a new session. `body` digests the contributor's PR body the last round read, which a session
-	 * takes anew each round, so only a round repeated unreviewed needs it unchanged.
+	 * Digests of the instruction files and the REVIEW.md the review track started
+	 * with. A change to either triggers a full review under the new instructions or rules.
+	 * `body` digests the contributor's PR body the last round read, which a round
+	 * takes anew each time, so only a round repeated unreviewed needs it unchanged.
 	 */
 	given: { instructions: string; rules: string | null; body: string | null };
 }
@@ -2796,6 +2796,16 @@ function pastParts(past: Past[]): string[] {
 	];
 }
 
+/** What earlier rounds left as non-blocking low-severity notes, so a fresh later round does not repeat them. */
+function notedParts(notes: Finding[]): string[] {
+	if (notes.length === 0) return [];
+	const list = notes.map((f) => `- ${located(f)} ${f.title}`).join("\n");
+	return [
+		"Earlier rounds already left these non-blocking low-severity notes. Report none of them again, at any severity, " +
+			`unless what changed since the last round introduces a new bug there.\n\n<earlier-notes>\n${list}\n</earlier-notes>`,
+	];
+}
+
 /** How a round settles the last round's findings, `where`: in the review's text, or in the reply's `earlier`. */
 const settling = (where: string) =>
 	`Settle each ${where} by its number: \`fixed\` when the head fixes it, \`refuted\` when the author's ` +
@@ -2973,6 +2983,8 @@ export interface LaterRound extends Change {
 	responses?: string;
 	/** What the branch's earlier rounds settled without a fix. */
 	past?: Past[];
+	/** Low-severity notes earlier rounds left, so a fresh session does not repeat them. */
+	noted?: Finding[];
 	/** The PR author who cannot push to the base, with the body as it is now. */
 	contributor?: Contributor | null;
 }
@@ -2991,7 +3003,9 @@ export function laterPrompt(round: LaterRound): string {
 		`Check only what changed since ${previous} and the findings below; the rest of the change was reviewed ` +
 			`already. The diff from ${previous} to ${head} is in ${round.since}; it shows what changed along with any base commits ` +
 			"merged in since, which are not part of the change. Use the whole diff only to verify refutations or merge-conflict " +
-			"resolutions when the merge base moved; do not re-audit untouched code or mine fresh edge cases on the same surface.",
+			"resolutions when the merge base moved; do not re-audit untouched code or mine fresh edge cases on the same surface. " +
+			`If what changed since ${previous} alters a contract (a signature, key, default, format, guard, or documented behavior), ` +
+			"search beyond the diff for dependents left on the old one and report each at the dependent's line.",
 	];
 	if (round.round >= 3) {
 		parts.push(
@@ -3006,6 +3020,7 @@ export function laterPrompt(round: LaterRound): string {
 	parts.push(
 		...responseParts(responses),
 		...pastParts(round.past ?? []),
+		...notedParts(round.noted ?? []),
 		...(round.contributor ? [contributorPrompt(round.contributor)] : []),
 		`Report as JSON matching the response schema every finding that holds at ${head}: those still open, and any new ` +
 			`one that what changed since ${previous} (or a merge resolution) directly causes.`,
@@ -4479,9 +4494,14 @@ function seatsFor({ seated: [routed, ...extra], auto, sessions, firsts, response
 	const held = unsettled(others);
 	if (held.length > 0) {
 		const names = held.map((each) => `${each.reviewer}${each.seat ? ` (${each.seat})` : ""}`).join(" and ");
-		// A run of the level's reviewers fills every seat its level had, which never lowers, so what it holds is a pick
-		// only --harness runs. --harness reaches only a pick of its own harness, never a second or third seat.
+		// A run of the level's reviewers fills every seat its level has, so an unseated extra seat (such as a retired
+		// third seat from an earlier release) cannot be filled by --harness and needs --new.
 		const alone = held.every((each) => each.seat === undefined);
+		if (auto && !alone) {
+			throw new ReviewInputError(
+				`${names} still ${held.length > 1 ? "have" : "has"} findings to settle on this branch, in a seat this level no longer runs; pass --new to start a fresh review`,
+			);
+		}
 		const run = auto
 			? `${[...new Set(held.map((each) => `--harness ${each.reviewer}`))].join(" or ")}, adding --model or --exclude-model when its level's model is avoided,`
 			: `the level's reviewers, without --harness,${alone ? " or of that reviewer with --harness," : ""}`;
@@ -4741,14 +4761,11 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 	};
 
 	const usage: Usage[] = [];
-	const turnStarted = Date.now();
-	// A session's record is sent whatever its turns end in, since each spent tokens.
-	const started = same ? stored!.started : turnStarted;
-	// Round 1 opens the logical review session kept on `Round.session` and `Session.session` so later rounds link
-	// outcomes and tallies together; later rounds run in a fresh CLI session (`turnSession`) so they never carry
-	// prior-round transcript bloat, and queue that fresh CLI session for the record sender.
-	let session: string | undefined = same ? stored!.session : undefined;
-	let turnSession: string | undefined;
+	// Every round runs in a fresh CLI session, queued for the record sender whatever its turns end in, since each spent
+	// tokens. Recording each round under its own CLI session ID lets Kixel Quest join every round's spend and sub-agents
+	// directly while `copyOf(stored)` still settles the earlier round's findings under its own session and round number.
+	const started = Date.now();
+	let session: string | undefined;
 	// One turn, its tokens counted in the round's usage under `phase`.
 	const step = async (call: Turn, phase: Usage["turn"]): Promise<Reply> => {
 		cli.failed = undefined;
@@ -4771,10 +4788,17 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 			const opened = await step(reviewer.review(context, randomUUID(), prompts.review), "review");
 			if (opened.session === undefined) throw new Error(`${cli.harness} did not report its session`);
 			session = opened.session;
-			turnSession = opened.session;
 			reply = await step(reviewer.resume(context, session, prompts.report), "findings");
 		} else {
 			const since = `${previous!.head} ${change.head}`;
+			// Collect earlier low-severity notes from prior rounds (falling back to `last.notes` for older state files).
+			const seen = new Set<string>();
+			const noted = [...stored!.rounds.flatMap((r) => r.notes ?? []), ...stored!.last.notes].filter((note) => {
+				const key = `${located(note)}\0${note.title}`;
+				if (seen.has(key)) return false;
+				seen.add(key);
+				return true;
+			});
 			const prompt = laterPrompt({
 				...change,
 				rules,
@@ -4786,22 +4810,24 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 				first,
 				responses: answered,
 				past: shared.past,
+				noted,
 				contributor: shared.contributor,
 			});
 			reply = await step(reviewer.ask(context, randomUUID(), prompt), "findings");
-			turnSession = reply.session;
+			if (reply.session === undefined) throw new Error(`${cli.harness} did not report its session`);
+			session = reply.session;
 		}
 	} catch (error) {
 		// A turn that failed or was cancelled after its session opened still spent tokens.
-		turnSession ??= cli.failed;
+		session ??= cli.failed;
 		throw error;
 	} finally {
-		if (turnSession !== undefined)
+		if (session !== undefined)
 			shared.queued({
 				harness,
-				session: turnSession,
+				session,
 				cwd: root,
-				start: turnStarted,
+				start: started,
 				role: "reviewing",
 				...(shared.routing && { routing: shared.routing(picked) }),
 			});
@@ -4820,7 +4846,13 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 
 	const rounds: Session["rounds"] = [
 		...(same ? stored!.rounds : []),
-		{ head: change.head, mergeBase: change.mergeBase, ...(shared.alone && { alone: true }), findings: found },
+		{
+			head: change.head,
+			mergeBase: change.mergeBase,
+			...(shared.alone && { alone: true }),
+			findings: found,
+			...(notes.length > 0 && { notes }),
+		},
 	];
 	const round: Round = {
 		reviewer: harness,
