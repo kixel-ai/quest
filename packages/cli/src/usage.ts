@@ -1238,13 +1238,16 @@ export interface RecordSources {
 	pins?: Pins;
 	/** What `quest` routed a session on this host for, or null. */
 	routing?: (harness: string, session: string) => Routing | null;
+	/** The version of the `quest` whose rules a session ran under; by default, `unknown`. */
+	rulesVersion?: (session: Session) => string;
 	/** Where a session started on the host that exported it, or null. */
 	started?: StartedOf;
 }
 
 /** Each session's record, attributed to the PRs in the window, whose review records name their reviewers and classifier. */
 export function sessionRecords(sources: RecordSources): Map<Session, SessionRecord> {
-	const { repository, sessions, evidence, pulls, waits, calls, emit, since, pins, routing, started } = sources;
+	const { repository, sessions, evidence, pulls, waits, calls, emit, since, pins, routing, rulesVersion, started } =
+		sources;
 	// Only the reviewer sessions are read, so no PR author can stop every session's record with a body this version
 	// cannot parse.
 	const reviewers = new Set(pulls.flatMap((pull) => reviewSessions(pull.body)));
@@ -1261,6 +1264,7 @@ export function sessionRecords(sources: RecordSources): Map<Session, SessionReco
 		emit,
 		since,
 		routing,
+		rulesVersion,
 		started: (s) => startOf(s, started),
 	});
 }
@@ -1897,9 +1901,7 @@ async function reportedDecisions(report: DecisionReport): Promise<DecisionRecord
 		}
 	}
 	const build = (history: Map<number, BodyVersion[]>) =>
-		asked.map((each) =>
-			askedDecisions({ repository: key(repository), ...each, pulls, history, rulesVersion: "unknown" }),
-		);
+		asked.map((each) => askedDecisions({ repository: key(repository), ...each, pulls, history }));
 	const numbers = build(new Map()).flatMap((list) => list.flatMap((d) => (d.number === null ? [] : [d.number])));
 	const history = numbers.length ? await bodyHistory(client, repository, numbers) : new Map();
 	const kept = join(stateDirectory(process.env), "decisions");
