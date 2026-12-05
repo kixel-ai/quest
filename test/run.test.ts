@@ -248,44 +248,54 @@ test.if(process.platform === "linux")("fail-fast stops a detached descendant in 
 	expect(ps.status !== 0 || ps.stdout.trim().startsWith("Z")).toBe(true);
 });
 
-// The outer gate's scope owner interrupts the detached task gates, since the terminal reaches only its foreground group.
-test.if(process.platform === "linux")("terminal Ctrl-C reaches tasks under an outer gate's scope", async () => {
-	const dir = repository({
-		"quest.toml": task("task", `exec ${quote(process.execPath)} leaf.js`),
-		"leaf.js": `let signals = 0;
-			process.on('SIGINT', () => signals++);
-			console.log('ready');
-			setTimeout(() => console.log('interrupts=' + signals), 1000);`,
-	});
-	const bin = realQuest();
-	const owner = join(tempDir(), "owner.ts");
-	const source = (path: string) => JSON.stringify(fileURLToPath(new URL(path, import.meta.url)));
-	writeFileSync(
-		owner,
-		`import { scope } from ${source("../packages/cli/src/gate.ts")};
-		import { interrupts } from ${source("../packages/cli/src/interrupt.ts")};
-		const [unit, ...command] = process.argv.slice(2);
-		process.exit(await scope(unit)(command, process.env, interrupts()));`,
+// The outer gate's scope owner interrupts the detached task gates, since the terminal reaches only its foreground
+// group. Under a job-control shell, which gives `quest run` a foreground group of its own, `quest run` relays it.
+for (const [via, shell] of [
+	["", []],
+	[" through a job-control shell", ["bash", "-c", 'set -m; "$@"; exit $?', "bash"]],
+] as const) {
+	test.if(process.platform === "linux")(
+		`terminal Ctrl-C reaches tasks under an outer gate's scope${via}`,
+		async () => {
+			const dir = repository({
+				"quest.toml": task("task", `exec ${quote(process.execPath)} leaf.js`),
+				"leaf.js": `let signals = 0;
+				process.on('SIGINT', () => signals++);
+				console.log('ready');
+				setTimeout(() => console.log('interrupts=' + signals), 1000);`,
+			});
+			const bin = realQuest();
+			const owner = join(tempDir(), "owner.ts");
+			const source = (path: string) => JSON.stringify(fileURLToPath(new URL(path, import.meta.url)));
+			writeFileSync(
+				owner,
+				`import { scope } from ${source("../packages/cli/src/gate.ts")};
+			import { interrupts } from ${source("../packages/cli/src/interrupt.ts")};
+			const [unit, ...command] = process.argv.slice(2);
+			process.exit(await scope(unit)(command, process.env, interrupts()));`,
+			);
+			const command = [
+				process.execPath,
+				`--config=${fileURLToPath(new URL("../bunfig.toml", import.meta.url))}`,
+				owner,
+				`quest-gate-${randomUUID()}.scope`,
+				...shell,
+				join(bin, "quest"),
+				"--root",
+				dir,
+				"run",
+				"--tier",
+				"pr",
+				"--all",
+				"--no-cache",
+			];
+			const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, QUEST_GATE_ADMITTED: "1" };
+			const result = await onTerminal(command, "\x03", env);
+			expect(result.output).toContain("interrupts=1");
+			expect(result.code).toBe(130);
+		},
 	);
-	const command = [
-		process.execPath,
-		`--config=${fileURLToPath(new URL("../bunfig.toml", import.meta.url))}`,
-		owner,
-		`quest-gate-${randomUUID()}.scope`,
-		join(bin, "quest"),
-		"--root",
-		dir,
-		"run",
-		"--tier",
-		"pr",
-		"--all",
-		"--no-cache",
-	];
-	const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, QUEST_GATE_ADMITTED: "1" };
-	const result = await onTerminal(command, "\x03", env);
-	expect(result.output).toContain("interrupts=1");
-	expect(result.code).toBe(130);
-});
+}
 
 test.if(posix)("expiry of an enclosing process group gate kills a stubborn quest run task", async () => {
 	const ready = join(tempDir(), "pid");

@@ -38,7 +38,7 @@ import { GROUP, cancelled, follow, interrupts, requested, signalGroup } from "./
 import { programCommand, questExecutable, requireProgram } from "./program";
 import { NIX_JSON_LOG, type NixLog, nixLog } from "./nix-log";
 import { junitReport, reportProblem } from "./reports";
-import { questScope } from "./supervise";
+import { missedOwner, questScope } from "./supervise";
 import {
 	type CargoCrate,
 	type CargoWorkspace,
@@ -871,15 +871,20 @@ export async function run(options: RunOptions, io: RunIO): Promise<number> {
 		}
 	};
 	// A Linux cgroup owner signals the detached task gates, interrupting them itself when Ctrl-C reaches only
-	// the terminal's foreground group. A second Ctrl-C reaches the owner, which kills the whole tree.
+	// the terminal's foreground group. A second Ctrl-C reaches the owner, which kills the whole tree. When a
+	// job-control shell gave this run a foreground group of its own, Ctrl-C misses the owner, so this run
+	// relays each one to the gates, whose second one kills their own cgroups.
+	let relay = false;
 	const unfollow = follow(
 		cancel,
 		() => {
 			stopping = true;
-			if (detached && !sharedScope) signalAll(requested(cancel.signal));
+			relay = sharedScope && cancel.signal.reason === "SIGINT" && missedOwner(io.env);
+			if (detached && (!sharedScope || relay)) signalAll(requested(cancel.signal));
 		},
 		() => {
-			if (detached && !sharedScope) signalAll(nested ? "SIGKILL" : requested(cancel.signal));
+			if (relay) signalAll(requested(cancel.signal));
+			else if (detached && !sharedScope) signalAll(nested ? "SIGKILL" : requested(cancel.signal));
 		},
 	);
 	try {

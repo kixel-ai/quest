@@ -26,6 +26,7 @@ import {
 	type Cancellation,
 	cancelled,
 	follow,
+	foregroundStat,
 	forwards,
 	GROUP,
 	interrupts,
@@ -260,11 +261,28 @@ function signalGroup(group: string, signal: NodeJS.Signals, only: (pid: number) 
 }
 
 /**
+ * Set for a command a Linux cgroup owner runs: the owner's process group. The owner interrupts the
+ * rest of its cgroup on a terminal's Ctrl-C only when the terminal reached that group (see `contain`).
+ */
+export const OWNER_GROUP = "QUEST_GATE_OWNER_GROUP";
+
+const ownGroup = () => statProcess(readFileSync("/proc/self/stat", "utf8")).group;
+
+/**
+ * Whether this process is in its terminal's foreground group but its cgroup owner is not, as when a
+ * job-control shell gives a job a foreground group of its own, so a Ctrl-C it got missed the owner.
+ */
+export function missedOwner(env: NodeJS.ProcessEnv): boolean {
+	const stat = readFileSync("/proc/self/stat", "utf8");
+	return foregroundStat(stat) && statProcess(stat).group !== env[OWNER_GROUP];
+}
+
+/**
  * Whether a process runs outside this process's group, which a terminal's Ctrl-C reached when this
  * process is in its foreground group. A process that has exited is skipped.
  */
 function outsideForeground(): (pid: number) => boolean {
-	const foreground = statProcess(readFileSync("/proc/self/stat", "utf8")).group;
+	const foreground = ownGroup();
 	return (pid) => {
 		try {
 			return statProcess(readFileSync(`/proc/${pid}/stat`, "utf8")).group !== foreground;
@@ -584,7 +602,7 @@ function contain(
 		const pipe = options.spawned ? "pipe" : "inherit";
 		const child = spawn(launch[0], [...launch.slice(1), ...command], {
 			cwd,
-			env: options.env,
+			env: { ...(options.env ?? process.env), [OWNER_GROUP]: ownGroup() },
 			stdio: [pipe, pipe, pipe, "pipe", "pipe", ...(describe.measure ? ["pipe" as const] : [])],
 		});
 		options.spawned?.(child as ChildProcessWithoutNullStreams);
