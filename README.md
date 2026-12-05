@@ -1750,10 +1750,14 @@ Each task runs through [`quest gate`](#gate-cpu-heavy-commands), so independent
 tasks start together and wait only for the host's room. A task that sets
 `nix = false` runs on the host's own tools; every other task needs the
 repository's `flake.nix`, a regular file, and runs in its dev shell: directly when `quest test`
-is already inside it (with no Nix evaluation, unless it uses [the cache](#cached-passes)), and through `nix develop
---command` otherwise. The dev shell says it is the repository's by setting
-`QUEST_DEV_SHELL` to the repository's root, as [`quest.lib.mkFlake`'s](#share-flake-boilerplate-with-questlibmkflake) does; a
-shell without it, such as another repository's, gets `nix develop` all the
+is already inside it, and through `nix develop
+--command` otherwise. The dev shell names the repository it was entered for by setting
+`QUEST_DEV_SHELL` to its root, as [`quest.lib.mkFlake`'s](#share-flake-boilerplate-with-questlibmkflake) does, and
+`quest test` checks that its `stdenv`, `buildInputs`, `nativeBuildInputs`, and
+`shellHook` match `nix derivation show` of the repository's dev shell, reusing
+[the cache's](#cached-passes) evaluation of it or making one. A shell without
+`QUEST_DEV_SHELL`, or another flake's, such as `nix develop ../other` run from
+the repository, or one entered before a toolchain change, gets `nix develop` all the
 same. A task [the cache](#cached-passes) keys runs in the dev shell's captured
 environment instead. Each task gets `QUEST_TIER`, `QUEST_BASE` (the merge base, unless
 `--all`), and its `environment`, exported inside the dev shell, and every line
@@ -2096,10 +2100,10 @@ It adds to what `perSystem` returns, for each of `systems` (`x86_64-linux`,
 
 - `devShells.default`, `pkgs.mkShell` called with `shell`, holding `quest`
   and the repository's `treefmt`. It sets `QUEST_DEV_SHELL` to the nearest
-  directory up holding `flake.nix` when that `flake.nix` and its `flake.lock`
-  are the ones the shell was built from, so `quest test` and `quest fmt` run
-  there without entering the shell again, and a shell entered from another
-  checkout names none. It checks them only as the shell is entered.
+  directory up holding `flake.nix`, so `quest test` and `quest fmt` run
+  there without entering the shell again once they confirm its toolchain is
+  that checkout's. Its derivation holds no bytes of `flake.nix` or
+  `flake.lock`, so an edit that keeps the toolchain keeps every cached pass.
   Last, after `shell.shellHook`, it runs `quest.lib.mbxShellHook`, which puts
   the Cargo shim `mbx setup` installed ahead of the shell's toolchain, so a
   bare `cargo` compiles through mbx; without
@@ -2134,8 +2138,8 @@ quest fmt --fail-on-change src/  # treefmt's own arguments
 `quest fmt` passes every argument after `fmt` on, `--help` and `--root`
 included (`quest help fmt` prints its own help, and Quest's `--root` goes
 before `fmt`), and runs that `treefmt`, which finds the repository
-root itself and reads paths from the current directory: directly inside the dev shell, with
-no Nix evaluation, and through `nix develop --command` outside it. A
+root itself and reads paths from the current directory: directly inside the dev shell, after
+one cached Nix evaluation confirms its toolchain, and through `nix develop --command` outside it. A
 `[fmt]` table in `quest.toml` replaces it: `quest fmt` runs its `run` script
 from the repository root, with its `environment`, the arguments as `$1`
 onward, and the dev shell unless it sets `nix = false`, on the `os` it lists

@@ -342,7 +342,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"Each task runs its run script with bash -eo pipefail -c from the repository root, with QUEST_TIER, " +
 				"QUEST_BASE (the merge base, unless --all), and its environment table exported. A Nix task needs " +
 				"flake.nix there, a regular file; inside the repository's dev shell, where QUEST_DEV_SHELL names its " +
-				"root, it runs directly; otherwise it runs through nix develop --command. A cached Nix task, and each Nix " +
+				"root and the toolchain is the one nix derivation show reads for its flake's shell, it runs directly; " +
+				"otherwise it runs through nix develop --command. A cached Nix task, and each Nix " +
 				"task it runs after, runs directly in the dev shell's environment, captured once per run with nix develop " +
 				"--command env -0 from the caller's PATH, home, temporary and XDG directories, credentials, and gate, " +
 				"Nix, and mbx settings, plus its environment table, its pass list, QUEST_TIER, QUEST_BASE, QUEST_CRATE, " +
@@ -451,7 +452,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			"Format the repository with the treefmt that quest.lib.mkFlake puts in its Nix dev shell, passing on " +
 				"every argument after fmt, such as paths from the current directory, " +
 				"--fail-on-change, --help (quest help fmt prints this), or --root; Quest's own --root goes before fmt. Inside the " +
-				"repository's dev shell, where QUEST_DEV_SHELL names its root, treefmt runs directly with no Nix " +
+				"repository's dev shell, where QUEST_DEV_SHELL names its root and the toolchain is the one nix " +
+				"derivation show reads for its flake's shell, treefmt runs directly after that one cached Nix " +
 				"evaluation; otherwise through nix develop --command, which needs flake.nix at the root. nix fmt runs " +
 				"the same treefmt.\n\n" +
 				"When quest.toml declares a [fmt] table, quest fmt runs its run script instead, from the repository root " +

@@ -26,6 +26,5 @@ Tests: unit and integration tests covering diff filtering (leaf crate edit, base
 
 ## Related
 
-- [Separate diff-selection triggers from cache digests for flake and lockfiles](/quest/m1/quest-test/semantic-invalidation.md) - complements Cargo caching with semantic Nix devShell invalidation
 - [Share task results across hosts through Kixel Quest](/quest/m0/ci/task-cache-remote.md) - shares per-crate passes across worktrees and after merging `main`
 - [Diff-scoped JS/TS workspace selection and batched miss execution](/quest/m1/quest-test/js-workspace-selection.md) - implements the `"js"` side of `workspace = "cargo" | "js"`
