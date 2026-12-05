@@ -25,7 +25,7 @@ import {
 	parse,
 } from "@kixel-ai/quest-core/core";
 import { discoveryEnv } from "./git";
-import { conflicted } from "./land-apply";
+import { conflicted } from "./land";
 import { type RootFile, manifestProblems } from "./run";
 import { type CommittedSource, committedSources, hasQuests } from "./tree";
 

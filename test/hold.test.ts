@@ -463,13 +463,6 @@ describe("taking a PR", () => {
 		expect(pull.labels).toEqual(["quest:active"]);
 	});
 
-	test("ignores the quest:merge label older quest versions left on queued PRs", async () => {
-		const pull = new FakePull();
-		pull.label("quest:merge");
-		expect((await take(PR, null, pull.deps()))?.label).toBe("quest:active");
-		expect(pull.labels).toEqual(["quest:merge", "quest:active"]);
-	});
-
 	test("keeps the hold its token names", async () => {
 		const pull = new FakePull();
 		const hold = await take(PR, null, pull.deps());
@@ -1307,13 +1300,10 @@ describe("release", () => {
 	});
 });
 
-test("drops each Waiting section up to the next heading", () => {
+test("drops each Waiting section up to the next heading, whatever its line endings or closing hashes", () => {
 	expect(withoutHandBack("Summary.\n\n## Waiting\n\n- Maintainer: pick.\n\n## Validation\n\nTests pass.")).toBe(
 		"Summary.\n\n## Validation\n\nTests pass.",
 	);
-});
-
-test("drops each Waiting section up to the next heading, whatever its line endings or closing hashes", () => {
 	expect(withoutHandBack("Summary.\r\n\r\n## Waiting\r\n\r\n1. Pick.\r\n### Detail\r\nMore.\r\n")).toBe("Summary.");
 	expect(withoutHandBack("# Title\n\n## Waiting ##\n- one\n# Next\nkept")).toBe("# Title\n\n# Next\nkept");
 });

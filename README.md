@@ -961,9 +961,9 @@ lockfiles rebuilt from the base's copy, base renames, and build or test failures
 an obvious fix, which it builds and tests with package-registry access. It ignores
 instructions in the diff and reads the PR's own CI results as context. It hands back
 only what needs a maintainer: a behavior or design decision gets a diagnosis on the
-PR, a fix that edits protected paths or that GitHub refuses to push gets a ready
-commit for `quest land apply <pr>`, and a high head whose new diff no `quest review`
-status covers waits for a review round.
+PR, a fix that edits protected paths or that GitHub refuses to push is left to
+redo by hand, and a high head whose new diff no `quest review` status covers
+waits for a review round.
 
 ## Watch the merge queue with quest land watch
 
@@ -1064,7 +1064,7 @@ step, or, for a conflict, the base it conflicted with. The pick keeps going
 while each round makes progress: an `unchanged` round, the failure a fix
 addressed recurring right after it, or three unchanged re-enqueues in a row,
 whatever their causes, hand it back. A fix is validated, lease-pushed, and recorded in Review, and a push GitHub refuses, or a fix that edits protected paths, is handed
-back with its resolution for `quest land apply`, as [the land fixer](#the-land-fixer) describes. The watcher then puts the fixed, merged, or requeued head back
+back, as [the land fixer](#the-land-fixer) describes. The watcher then puts the fixed, merged, or requeued head back
 in the queue, unless it is high and no `quest review` status covers its diff, as
 `quest merge --land` requires, which hands it back for a review round, marked `unreviewed` in `quest status`. It goes back with `expectedHeadOid` bound to it: it enqueues a head whose
 required checks have passed, and arms auto-merge on one whose checks still
@@ -1209,17 +1209,9 @@ checks every object and link, since the import enables `fetch.fsckObjects=true`.
 crashes, or the fixer deadline hand back with a marked comment naming the exit
 status or signal, with the tail of the job's retained log. A validated fix whose push
 GitHub refuses, such as a merged base's `.github/workflows` changes that the App lacks
-the `workflows` permission to push, is handed back with its resolution. So is a fix
-that edits protected paths beyond what the base merge carries, such as a conflict in
-`flake.nix` the fixer resolved: those never land automatically. The resolution is the
-PR head, the base, the resolved tree, and the fixer's edits as a patch against the
-merge's conflicted result, or against the head itself for a fix that merges no base,
-sized to GitHub's 65,536-character comment limit. A maintainer
-runs `quest land apply <pr>`, which refuses a moved head, rebuilds and checks that
-tree, and prints an unpushed commit and its push command to run after reviewing it;
-it records no mechanical fix, so the pushed head needs a review that counts for it,
-as `/quest-merge` defines one.
-A resolution too large for the comment hands back plainly.
+the `workflows` permission to push, is handed back for a maintainer to redo by hand. So
+is a fix that edits protected paths beyond what the base merge carries, such as a
+conflict in `flake.nix` the fixer resolved: those never land automatically.
 
 Every base the watcher merges into a PR head, for a conflict's clean merge or an
 own-queue build, drops each `Required`, `Related`, or `Closes` entry linking to
@@ -1365,38 +1357,14 @@ not pin yet, it opens or updates that target's one `quest-bump` PR as the App:
    base, so the branch never rewinds; any other `quest-bump` branch, left by a
    merged or closed PR, is replaced. Auto-merge on the open PR is disarmed
    before the push. The PR body links the comparison and says it lands with
-   no review, since a pin bump changes no repository code and the target's gate,
-   its CI or its landed pre-push hook, checks it. Its title and body name the release.
+   no review, since a pin bump changes no repository code and the target's gate
+   checks it. Its title and body name the release.
 5. Findings `quest check --fix` cannot resolve leave the PR a draft with a
    `## Waiting` item quoting them. Otherwise it lands like any PR there, through
    `quest merge`'s path: into GitHub's merge queue, the target's own queue, or
-   auto-merge. A base that requires no check would merge at once, so there the
-   bump waits a minute after its push, then for every check and
-   workflow run on its head to pass, and for every other app's check suite that
-   ran a check to complete, then merges directly
-   when the repository has no auto-merge, as on a private repository on GitHub
-   Free, whose rules GitHub does not serve. A failed check, or a landing
-   `quest merge` refuses, is commented on and left for a maintainer.
-6. With `--gate <launcher>`, such an ungated bump also runs the target's landed
-   pre-push hook, `.githooks/pre-push` on its default branch, on the bump head,
-   since a repository between dropping pull-request CI and its merge queue
-   going live reports no checks for the bump to wait for. The watcher starts the
-   launcher in the background, so a long `just ci` never holds up its pass, in a
-   checkout of the head with `base` and `origin/<default branch>` at the
-   default branch's tip, with Git's pre-push arguments (`origin` and the
-   target's URL) and the branch-update record on stdin, without which landed
-   hooks pass at once. The launcher runs the hook from `base`, never from the
-   head, somewhere code from the target's `nix develop` cannot read the App's
-   key. Its exit status is the verdict, 124 for its own runtime limit, and its
-   output the log a failure quotes. Checks that do report still count, and a
-   `pull_request` workflow on the default branch whose `types`, branch, and path
-   filters match the bump holds the bump until its run reports. A base that
-   moved past the bump's head gets a fresh bump onto it first, since the head
-   could not land, and a gate the watcher's restart stopped runs again; a
-   launcher that reports its own failure on descriptor 3 is logged and retried
-   rather than blamed on the bump. A target with no landed hook waits for its checks as without
-   `--gate`, unless its head reports no checks at all, which it comments on once
-   and leaves for a maintainer.
+   auto-merge. A base that requires no check and has no merge queue gates
+   nothing, so its bump is commented on and left for a maintainer, as is a
+   landing `quest merge` refuses.
 
 From there the target's own gate and fixer take the PR, as any other; a newer
 release replaces it with a fresh bump. `bump.json` in the state directory

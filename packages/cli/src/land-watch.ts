@@ -49,8 +49,6 @@ import { pruneLogs } from "./land-prune";
 import { enabledHead, headBefore } from "@kixel-ai/quest-core/github/activity";
 import { describe, readSignals } from "@kixel-ai/quest-core/github/signals";
 
-export { readRemoval } from "./land-watch-fix";
-
 export interface WatchOptions {
 	base?: string;
 	/** How the own queue lands each PR; GitHub's merge queue applies its own method. */
@@ -72,8 +70,6 @@ export interface WatchOptions {
 	fixerBranch: string[];
 	/** Bump every repository the App is installed on whose flake input locks this repository, to this repository's base. */
 	bump?: boolean;
-	/** The credential-free launcher that runs an ungated bump target's landed pre-push hook on the bump. */
-	gate?: string;
 	/** On the own queue, eject fork picks before pushing their build, so a fork's code never reaches a private runner. */
 	refuseForks?: boolean;
 }
@@ -206,6 +202,14 @@ export const account = (login: string) => login.replace(/\[bot\]$/, "");
 export const login = (value: unknown) => (value == null ? "" : string(object(value).login));
 
 /** Every removal on `pull` since `since`, oldest first: its first page, then the rest by node. */
+/** When `pull` was picked: its auto-merge's arming, else its merge queue entry's, or null when it is in neither. */
+const pickedAt = (pull: ObjectValue) =>
+	pull.autoMergeRequest != null
+		? string(object(pull.autoMergeRequest).enabledAt)
+		: pull.mergeQueueEntry != null
+			? string(object(pull.mergeQueueEntry).enqueuedAt)
+			: null;
+
 async function removalsOf(github: GitHub, pull: ObjectValue, since: string): Promise<ObjectValue[]> {
 	let page = object(pull.removals);
 	const nodes = array(page.nodes);
@@ -366,12 +370,7 @@ async function dequeueSignaled(
 		if (!found || found.head !== head || found.signals.length === 0) continue;
 		const now = await readPull(github, string(pull.id));
 		if (now.state !== "OPEN" || string(now.baseRefName) !== base || string(now.headRefOid) !== head) continue;
-		const pick =
-			now.autoMergeRequest != null
-				? string(object(now.autoMergeRequest).enabledAt)
-				: now.mergeQueueEntry != null
-					? string(object(now.mergeQueueEntry).enqueuedAt)
-					: null;
+		const pick = pickedAt(now);
 		if (pick === null) continue;
 		// The ejection ends a paused pick, which any enqueue would otherwise continue; ended before GitHub is
 		// asked, so a crash after it cannot keep the pick.
@@ -454,12 +453,7 @@ async function sayUnsaid(
 			saveProgress();
 		};
 		const now = await readPull(github, entry.id);
-		const pick =
-			now.autoMergeRequest != null
-				? string(object(now.autoMergeRequest).enabledAt)
-				: now.mergeQueueEntry != null
-					? string(object(now.mergeQueueEntry).enqueuedAt)
-					: null;
+		const pick = pickedAt(now);
 		if (now.state !== "OPEN" || string(now.headRefOid) !== entry.head || (pick !== null && pick !== entry.pick)) {
 			drop();
 			continue;
@@ -946,7 +940,6 @@ export function observeQueue(report: QueueReporter, warn: (line: string) => void
 	};
 }
 
-/** The repository's default branch. */
 /**
  * Whether `base` lands through the watcher's own queue, since its rules have no `merge_queue` rule.
  * Rules GitHub does not answer with fail the pass, which then does nothing.
@@ -1035,12 +1028,6 @@ export async function watch(
 				`--fixer needs Git 2.39 or later, whose merge-tree -z structures its messages; ${version} is installed`,
 			);
 	}
-	if (options.gate) {
-		if (!options.bump) throw new Error("--gate gates bumps, so it needs --bump");
-		// The launcher runs in the gate's checkout, where a relative path would name the target's own file.
-		options.gate = resolve(options.gate);
-		accessSync(options.gate, constants.X_OK);
-	}
 	if (options.bump) checkTools();
 	const now = { fetch, now: Date.now };
 	const mint = (wanted: Permissions) => installationToken(repository, options, wanted, now);
@@ -1108,8 +1095,6 @@ export async function watch(
 					state: options.state,
 					reader: () => mint({ contents: "read" }),
 					tools: hostTools(repository, options.state),
-					now: now.now,
-					gate: options.gate,
 					connect: (target) => {
 						const key = `${target.owner}/${target.repo}`;
 						let connection = connections.get(key);

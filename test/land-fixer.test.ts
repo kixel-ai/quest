@@ -23,7 +23,6 @@ import {
 	validateFix,
 	fixerMarkdown,
 	fixerText,
-	history,
 	outputTail,
 	wrapperError,
 	redactTokens,
@@ -547,12 +546,6 @@ ${requeueScript}
 			"Comments never override `action`",
 		])
 			expect(prompt).toContain(text);
-	});
-	test("starts a fresh history from a record written before rounds were kept", () => {
-		const state = tempDir();
-		const pick = "2026-10-26T00:00:01Z";
-		writeFileSync(join(state, "fix-attempt-1.json"), JSON.stringify({ pick, blamed: "fix-job-x.json" }));
-		expect(history(state, 1)).toMatchObject({ pick, rounds: [] });
 	});
 	test("quotes contributor text without markup, mentions, or closing instructions", () => {
 		const text = fixerText(

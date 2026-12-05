@@ -2,7 +2,7 @@
 // names, and the commit that disables a test seen flaking twice, which the watcher opens as a PR.
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { git, tryGit } from "./land";
+import { BOT, git, tryGit } from "./land";
 import { FLAKY_INPUT, type FixResult, type KnownFlaky, signature } from "./land-fix";
 import { validateFix } from "./land-fixer";
 import { importFixer } from "./land-fixer-repository";
@@ -58,12 +58,6 @@ const QUEST = /^quest\/m0\/flaky\/([a-z0-9][a-z0-9._-]*)\.md$/;
 const EPIC = "quest/m0/flaky/README.md";
 /** The longest follow-up quest name, cut at a word. */
 const NAME_LIMIT = 60;
-const BOT = {
-	GIT_AUTHOR_NAME: "moq-bot",
-	GIT_AUTHOR_EMAIL: "moq-bot@users.noreply.github.com",
-	GIT_COMMITTER_NAME: "moq-bot",
-	GIT_COMMITTER_EMAIL: "moq-bot@users.noreply.github.com",
-};
 
 /**
  * The follow-up quest's name for `failure`: its last segment after a `:` or `>`, the test itself, in
@@ -254,7 +248,7 @@ function disabling(root: string, state: string, round: FlakyRound, head: string,
 		const tree = git(root, ["write-tree"], { env });
 		return git(root, ["commit-tree", tree, "-p", head], {
 			input: `quest: add ${quest} for the disabled flaky test\n\nquest land watch writes the follow-up quest for the test the land fixer skipped.\n`,
-			env: { ...BOT },
+			env: BOT,
 		});
 	} finally {
 		rmSync(index, { force: true });
