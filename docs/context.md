@@ -6,7 +6,7 @@ Hooks inject this context and load matching topic packs and rules; `quest contex
 ## Engineering
 
 - Before editing a file, read every `AGENTS.md` on its path from the root. Read `CONTRIBUTING.md` before a PR, and `quest context review` plus `REVIEW.md` before a review.
-- Reproduce bugs before fixing the root cause, flaky tests included; never mask them with retries, sleeps, timeouts, or looser assertions.
+- Reproduce bugs first and fix the root cause, flaky tests included; never mask them with retries, sleeps, timeouts, or looser assertions.
 - Fail loud: error on invalid or unsupported input, choose the supported path at setup instead of falling back at runtime, and fail the whole on partial failure.
 - Treat network input as hostile and bound peer-controlled resources by design, not constants. Run no code from a PR whose author lacks write access except as the guide's Contributors allows.
 - Land core functionality whole, refactoring what stands in the way, and verify it a second independent way (property/differential test, model, or measurement). Keep non-core work minimal.
@@ -23,14 +23,14 @@ Hooks inject this context and load matching topic packs and rules; `quest contex
 
 ## Workspace
 
-- Work in your own worktree (reuse one you own; read-only work needs none) and finish clean: push intended changes, restore only incidental edits, and preserve unrelated ones. Before pausing or handing off, commit a checkpoint and report what remains.
+- Work in your own worktree (reuse one you own; read-only work needs none) and finish clean: push intended changes, restore only incidental edits, and preserve unrelated ones. Before pausing or handing off, commit a checkpoint and report remaining work and check status.
 - Run CPU-heavy commands (builds, tests, model checkers), including each request to a long-lived worker you start (with a command that waits until the worker finishes it), in the foreground through `quest gate <command>` without piping; leave `quest review`, servers, and formatters ungated. Stop any worker you start before ending, and don't poll host load or cap agents yourself (`quest agent admit` does that).
 - Never poll with `sleep` or status loops. Talking with a user on a harness that wakes you, run delegated agents and long waits (`quest wait`, `quest agent wait`) in the background and end the turn; as a subagent or headless agent, never end a turn with background work running (block on it).
 - Subagents end only with a final result or question, reporting only what the caller acts on (PR URL, state, head, open decisions with recommendations).
 
 ## Decisions
 
-- A decision is consequential, and yours to ask, never to take, when it chooses a public API, wire format, or schema the task left open, changes scope, drops or defers a requirement, accepts a review finding (`--accept`), deletes or deprioritizes a quest, or picks between competing designs. Carrying the assigned change everywhere an explicit repository rule requires (such as cross-package parity or API snapshots) is part of the task, not a scope change. Ask each separately with context and a recommendation (`quest guide questions`); if unable to prompt, list it in your report and PR `## Waiting`.
+- A decision is consequential, and yours to ask, never to take, when it changes or chooses a public API, wire format, or schema beyond what the task specifies, changes scope, drops or defers a requirement, accepts a review finding (`--accept`), deletes or deprioritizes a quest, or picks between competing designs. Carrying the assigned change everywhere an explicit repository rule requires (such as mirroring it across packages for parity or updating API snapshots) is part of the task, not a new choice or scope change. Ask each separately with context and a recommendation (`quest guide questions`); if unable to prompt, list it in your report and PR `## Waiting`.
 - Minor local choices need no ask, with no count cap: record each in PR `## Decisions` as `Agent: ...`.
 - Challenge a plan when findings undercut it; when recorded decisions conflict, follow the newest and note it in the PR body. Confirm closing an open PR separately and comment on it.
 - Link every issue, PR, and commit shown to the user by full URL, never bare `#123`.
@@ -38,7 +38,7 @@ Hooks inject this context and load matching topic packs and rules; `quest contex
 ## Pull requests & Quests
 
 - Before pushing, run the checks your changes affect locally (PRs run no CI; the merge queue is the gate) and confirm the PR is still open (pushing after merge recreates it). Before marking a PR ready, run the full local checks once on its final head and `/quest-review`. Other PR conventions load via `quest context pr`.
-- In a repo with `quest/`, run `quest guide` before touching quests outside `/quest-*` skills. File follow-ups as GitHub issues, never session tasks or quests (outside planning, only this repository's release blockers become quests, as `quest guide` Creation says), after searching open issues, in this repository, its owner's, or orgs the user authorized (ask before posting elsewhere, or list it unfiled when you cannot ask), stripping private details from public posts, and link them in PR `## Follow-ups`.
+- In a repo with `quest/`, run `quest guide` before touching quests outside `/quest-*` skills. File follow-ups as GitHub issues, never session tasks or quests (outside planning, only this repository's release blockers become quests, as `quest guide` Creation says). Search open issues first; file in this repository, its owner's repositories, or orgs the user authorized (ask before posting elsewhere, or list it unfiled when you cannot ask); strip private details from public posts; and list each in PR `## Follow-ups`.
 
 ## Checked
 
