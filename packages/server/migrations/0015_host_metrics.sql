@@ -231,15 +231,19 @@ WITH RECURSIVE
 		SELECT host, first_start, cpu_ms, count() AS copies,
 			if(uniqExact(session) > 1 AND NOT cycle, 'deduplicated', 'historical shared (ambiguous)') AS attribution
 		FROM roots GROUP BY host, harness, root_session, first_start, last_end, cpu_ms, cycle
+	),
+	-- A union inside a CTE: ClickHouse 26.8 loses a recursive CTE's scope in a top-level UNION ALL branch.
+	parts AS (
+		SELECT host, min(first_start) AS start, max(g.cpu_ms) AS cpu_ms, 'deduplicated' AS attribution, count() AS copies
+		FROM v_shell_groups AS g WHERE group_id IS NOT NULL AND g.cpu_ms IS NOT NULL AND first_start >= now64(3) - INTERVAL 30 DAY
+		GROUP BY host, group_id
+		UNION ALL
+		SELECT host, first_start, cpu_ms, 'deduplicated', 1
+		FROM v_shell_groups WHERE NOT shared AND group_id IS NULL AND cpu_ms IS NOT NULL AND first_start >= now64(3) - INTERVAL 30 DAY
+		UNION ALL
+		SELECT host, first_start, cpu_ms, attribution, copies FROM legacy
 	)
-SELECT host, min(first_start) AS start, max(g.cpu_ms) AS cpu_ms, 'deduplicated' AS attribution, count() AS copies
-FROM v_shell_groups AS g WHERE group_id IS NOT NULL AND g.cpu_ms IS NOT NULL AND first_start >= now64(3) - INTERVAL 30 DAY
-GROUP BY host, group_id
-UNION ALL
-SELECT host, first_start, cpu_ms, 'deduplicated', 1
-FROM v_shell_groups WHERE NOT shared AND group_id IS NULL AND cpu_ms IS NOT NULL AND first_start >= now64(3) - INTERVAL 30 DAY
-UNION ALL
-SELECT host, first_start, cpu_ms, attribution, copies FROM legacy;
+SELECT host, start, cpu_ms, attribution, copies FROM parts;
 
 CREATE MATERIALIZED VIEW IF NOT EXISTS ui_host_saturation
 REFRESH EVERY 1 MINUTE
