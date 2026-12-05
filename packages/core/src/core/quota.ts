@@ -47,7 +47,7 @@ const quota = parser("quota upload");
  * none. `at` is when the host sampled, so a sample queued through an outage still counts under its own hour.
  */
 export function parseQuota(value: unknown, now: number): QuotaUpload {
-	const { fail, isObject, exact } = quota;
+	const { fail, isObject, exact, whole } = quota;
 	if (!isObject(value)) return fail("not an object");
 	exact(value, ["host", "at", "samples", "requests", "partial"], "the upload");
 	const requests = value.requests;
@@ -69,16 +69,14 @@ export function parseQuota(value: unknown, now: number): QuotaUpload {
 	if (typeof at !== "number" || !Number.isSafeInteger(at) || at < (now - QUOTA_AGE) / 1000 || at > now / 1000 + SKEW)
 		fail("at is not a time in the last week");
 	const sampled = at as number;
-	const whole = (n: unknown, name: string): number =>
-		typeof n === "number" && Number.isSafeInteger(n) && n >= 0 ? n : fail(`a sample's ${name}`);
 	const samples = (value.samples as unknown[]).map((s): QuotaSample => {
 		if (!isObject(s)) return fail("a sample is not an object");
 		exact(s, ["resource", "limit", "used", "reset"], "a sample");
 		const resource = QUOTA_RESOURCES.find((r) => r === s.resource);
 		if (resource === undefined) return fail("a sample's resource is neither core nor graphql");
-		const limit = whole(s.limit, "limit");
-		const used = whole(s.used, "used");
-		const reset = whole(s.reset, "reset");
+		const limit = whole(s.limit, "a sample's limit");
+		const used = whole(s.used, "a sample's used");
+		const reset = whole(s.reset, "a sample's reset");
 		if (limit === 0 || used > limit) fail("a sample uses more than its limit");
 		if (reset < sampled - SKEW || reset > sampled + HOUR + SKEW)
 			fail("a sample's reset is not within an hour of at");

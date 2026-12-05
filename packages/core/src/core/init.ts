@@ -120,12 +120,7 @@ export function planInit(repo: Checkout, stubs: readonly Stub[], options: { goal
 				if (content.replaceAll("\r\n", "\n") === stub) return [];
 				if (repo.lstat(dir) !== "dir" || repo.lstat(path) !== "file") return [];
 				return [{ path, content: stub.replaceAll("\n", newline(content)) }];
-			} else if (repo.lstat(dir) !== null) {
-				throw new InitRefused(
-					dir,
-					`${dir} exists without SKILL.md; remove or rename it before running \`quest init\``,
-				);
-			}
+			} else if (repo.lstat(dir) !== null) refuse(dir, "exists without SKILL.md");
 			return [{ path, content: stub }];
 		}),
 	);

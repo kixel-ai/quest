@@ -740,7 +740,7 @@ export interface T3Project {
  * can resume one outside T3 Code long after its last run there. A provider row SQLite cannot read maps nothing;
  * `readT3Messages` fails on one whose messages it reads.
  */
-export function readT3Projects(path: string): Map<string, T3Project> {
+function readT3Projects(path: string): Map<string, T3Project> {
 	const db = new DatabaseSync(path, { readOnly: true });
 	try {
 		const rows = db

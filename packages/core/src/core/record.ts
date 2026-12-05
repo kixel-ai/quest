@@ -444,7 +444,7 @@ function command(value: unknown, field: string): string {
 const cpu = (value: unknown, field: string): number | null => (value === null ? null : count(value, field));
 
 /** A gated run, failing on an admission outside its run. */
-function parseGated(value: unknown): GatedRun {
+export function parseGated(value: unknown): GatedRun {
 	if (!isObject(value)) return fail("a gated run");
 	exact(value, ["command", "start", "admitted", "end", "cpu"], "a gated run");
 	const run: GatedRun = {
