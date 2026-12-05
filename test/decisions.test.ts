@@ -312,6 +312,24 @@ describe("askedDecisions", () => {
 			[null, 1, 0, null],
 		]);
 	});
+
+	test("names the PR of a branch its kept start noted, as a Codex rollout records only its first", () => {
+		const at = (time: string) => Date.parse(time);
+		const path = transcript(
+			...asked("q1", "2026-11-06T10:05:00Z", 1_000, [question("A?", "A", ["x (Recommended)"])], { "A?": "x" }),
+		);
+		const branches = [{ name: "scratch", first: at("2026-11-06T09:00:00Z"), last: at("2026-11-06T09:00:00Z") }];
+		const claimed = { name: "quest/m0/a", first: at("2026-11-06T10:00:00Z"), last: at("2026-11-06T10:30:00Z") };
+		const start = { origin: "acme/proj", repositories: ["acme/proj"], branch: "scratch", branches: [claimed] };
+		const on = (more: Partial<Parameters<typeof askedDecisions>[0]>) =>
+			build([path], "implementing", { branches }, { pulls: [pull(7, BODY)], ...more }).map((d) => d.number);
+		expect(on({ start })).toEqual([7]);
+		expect(on({})).toEqual([null]);
+		// A branch noted only after the answer names none.
+		expect(on({ start: { ...start, branches: [{ ...claimed, first: at("2026-11-06T10:10:00Z") }] } })).toEqual([
+			null,
+		]);
+	});
 });
 
 test("a typed acceptance of the recommendation agrees, and an Accept option is a review acceptance", () => {

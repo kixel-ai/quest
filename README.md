@@ -2810,8 +2810,9 @@ those either gave another session in that exact directory, as a Codex log record
 (never a parent's, which a nested clone may not share); otherwise it stays
 unattributed. A Codex session whose log recorded the upstream its origin fetched
 from also counts toward a PR headed from the fork its origin pushed to, when no
-PR from the upstream heads its branch. A session whose transcript names no branch heading a PR is tied by
-the branch it started on. A session on no such branch, such as a sub-agent in a detached
+PR from the upstream heads its branch. A session's branches are those its transcript names with those
+Quest's Codex hooks and `quest start` noted with its start, on its own host or over `--ssh`. A session whose
+branches head no PR is tied by the branch it started on. A session on no such branch, such as a sub-agent in a detached
 checkout, belongs to its parent's PRs unless its own repository is known to be
 another, and a coordinator whose sub-agents worked on several PRs belongs to all
 of them, its cost counting equally toward each, so a PR's sessions add up to its

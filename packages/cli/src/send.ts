@@ -68,6 +68,8 @@ import {
 	key,
 	readPull,
 	currentStarts,
+	startOf,
+	type StartedOf,
 	ownRepositories,
 	owners,
 	sessionRecords,
@@ -900,6 +902,7 @@ async function sendTo(deps: SendDependencies, dir: string, ready: Prepared, out:
 				pulls,
 				queued: bySession(group),
 				notes,
+				started,
 			});
 			const due = await resendsDue(deps.env, id, pulls, group, current);
 			const endpoint = `${url}/records`;
@@ -1266,6 +1269,8 @@ interface GroupDecisions {
 	/** The group's queued stops, by `harness\0session`, whose `rules` name the quest each session's hooks ran. */
 	queued: Map<string, Pending>;
 	notes: string[];
+	/** Where each session started. */
+	started: StartedOf;
 }
 
 /**
@@ -1275,7 +1280,7 @@ interface GroupDecisions {
  * this host. Without the origin's transcript consent there are none, and no PR body history is read for them.
  */
 async function groupDecisions(read: GroupDecisions): Promise<DecisionRecord[]> {
-	const { env, repository, records, pulls, queued, notes } = read;
+	const { env, repository, records, pulls, queued, notes, started } = read;
 	if (!read.consented) return [];
 	const name = key(repository);
 	const dir = join(stateDirectory(env), "decisions");
@@ -1297,7 +1302,9 @@ async function groupDecisions(read: GroupDecisions): Promise<DecisionRecord[]> {
 	}
 	if (sessions.length === 0) return [];
 	const build = (history: Map<number, BodyVersion[]>) =>
-		sessions.map((each) => askedDecisions({ repository: name, ...each, pulls, history }));
+		sessions.map((each) =>
+			askedDecisions({ repository: name, ...each, pulls, history, start: startOf(each.session, started) }),
+		);
 	// Only a decision not yet kept needs its PR's body history, so a resend of a kept session reads none.
 	const numbers = build(new Map()).flatMap((decisions) =>
 		unsent(decisions, dir).flatMap((d) => (d.number === null ? [] : [d.number])),

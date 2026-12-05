@@ -359,7 +359,7 @@ type SessionStart = Started & { copied?: true };
 export type StartedOf = (harness: string, session: string, host?: string | null) => SessionStart | null;
 
 /** Where `session` started, when one of its exporting hosts kept it. */
-const startOf = (session: Session, started: StartedOf | undefined): SessionStart | null =>
+export const startOf = (session: Session, started: StartedOf | undefined): SessionStart | null =>
 	session.id === null ? null : (started?.(session.harness, session.id, session.host) ?? null);
 
 /**
@@ -1865,6 +1865,8 @@ interface DecisionReport {
 	only: Set<number> | null;
 	/** Where the sessions whose decisions cannot be read are listed. */
 	unread: Usage["unreadDecisions"];
+	/** Where each session started. */
+	started?: StartedOf;
 }
 
 /**
@@ -1873,7 +1875,7 @@ interface DecisionReport {
  * ran is not known here.
  */
 async function reportedDecisions(report: DecisionReport): Promise<DecisionRecord[]> {
-	const { client, repository, pulls, since, records, only, unread } = report;
+	const { client, repository, pulls, since, records, only, unread, started } = report;
 	const asked: { session: Session; record: SessionRecord; answers: Asked[] }[] = [];
 	for (const [session, record] of records) {
 		if (session.host !== null) continue;
@@ -1898,7 +1900,14 @@ async function reportedDecisions(report: DecisionReport): Promise<DecisionRecord
 	}
 	const build = (history: Map<number, BodyVersion[]>) =>
 		asked.map((each) =>
-			askedDecisions({ repository: key(repository), ...each, pulls, history, rulesVersion: "unknown" }),
+			askedDecisions({
+				repository: key(repository),
+				...each,
+				pulls,
+				history,
+				rulesVersion: "unknown",
+				start: startOf(each.session, started),
+			}),
 		);
 	const numbers = build(new Map()).flatMap((list) => list.flatMap((d) => (d.number === null ? [] : [d.number])));
 	const history = numbers.length ? await bodyHistory(client, repository, numbers) : new Map();
@@ -2015,6 +2024,7 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 				records: new Map([...records, ...unplaced]),
 				only,
 				unread: unreadDecisions,
+				started,
 			}),
 			new Map(
 				all.flatMap((each) =>

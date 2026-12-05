@@ -21,6 +21,8 @@ import { type GitHubReader, type ObjectValue, object } from "@kixel-ai/quest-cor
 import { transcriptFacts } from "./transcript";
 import { digest, readObject, writeObject } from "./user-config";
 import type { Pull, Session } from "./usage";
+import { reachedBranches } from "./records";
+import type { Started } from "./routing";
 
 /** One answer a session's transcript holds, and when its question was asked, epoch ms, where the transcript says. */
 export interface Asked {
@@ -69,6 +71,8 @@ export interface DecisionSources {
 	history: Map<number, BodyVersion[]>;
 	/** The rules the session ran under, as the `quest` its stop hook ran names its version, or `unknown`. */
 	rulesVersion: string;
+	/** Where the session started, whose noted branches a Codex rollout lacks, or null when unknown. */
+	start?: Started | null;
 }
 
 /** The roles whose `Implementer:` line names the session, and so its writer A/B arm and cohort. */
@@ -109,13 +113,13 @@ const defers = (text: string) =>
  * session's answers on that PR up to it.
  */
 export function askedDecisions(sources: DecisionSources): DecisionRecord[] {
-	const { repository, session, record, answers, pulls, history, rulesVersion } = sources;
+	const { repository, session, record, answers, pulls, history, rulesVersion, start = null } = sources;
 	if (session.id === null) return [];
 	const { model, effort } = mainModel(session);
 	const prompts = new Map<number | null, number>();
 	return answers.map(({ answer: a, asked }, i) => {
 		const end = Date.parse(a.time);
-		const number = pullAt(session, record, pulls, end);
+		const number = pullAt(session, start, record, pulls, end);
 		const body = number === null ? null : bodyAt(number, pulls, history, end);
 		const writer = WRITING.includes(record.role) && body !== null ? armOf(body, model) : null;
 		prompts.set(number, (prompts.get(number) ?? 0) + 1);
@@ -154,14 +158,22 @@ export function askedDecisions(sources: DecisionSources): DecisionRecord[] {
 }
 
 /** The branch the session last began naming at or before `at`, epoch ms, or null where it named none by then. */
-function branchAt(session: Session, at: number): string | null {
-	const begun = session.branches.filter((b) => b.first <= at).sort((x, y) => y.first - x.first);
+function branchAt(session: Session, start: Started | null, at: number): string | null {
+	const begun = reachedBranches(session, start)
+		.filter((b) => b.first <= at)
+		.sort((x, y) => y.first - x.first);
 	return begun[0]?.name ?? null;
 }
 
 /** The PR an answer at `at` concerns, as `askedDecisions` says. */
-function pullAt(session: Session, record: SessionRecord, pulls: Pull[], at: number): number | null {
-	const branch = branchAt(session, at);
+function pullAt(
+	session: Session,
+	start: Started | null,
+	record: SessionRecord,
+	pulls: Pull[],
+	at: number,
+): number | null {
+	const branch = branchAt(session, start, at);
 	const detached = branch === null || branch === "HEAD";
 	if (!detached) {
 		const heads = pulls.filter((p) => p.branch === branch && p.created <= at).sort((x, y) => y.created - x.created);
