@@ -22,7 +22,6 @@ import { type Cause, EFFORT_VARIABLE, type FixResult, knownFlaky, parseFixResult
 import {
 	author,
 	COLLECTION_ATTEMPTS,
-	comment,
 	conflictFailure,
 	FixerRefusal,
 	ReviewRefusal,
@@ -40,6 +39,7 @@ import {
 	outputSection,
 	type Outcome,
 	post,
+	redactTokens,
 	prepare,
 	type Process,
 	publishHead,
@@ -51,7 +51,7 @@ import {
 	stopRule,
 } from "./land-fixer";
 import { push, remoteHead } from "./land-head";
-import { save } from "./land-daemon";
+import { excerpt, save } from "./land-daemon";
 import type { Removal } from "./land-watch";
 import {
 	type Disable,
@@ -129,7 +129,6 @@ export type QueueMode = { kind: "github" } | { kind: "own"; method: LandMethod }
 
 const JOB = /^watch-job-.*\.json$/;
 const REMOVAL = /^removal-\d+\.json$/;
-/** The merge driver's own result, not an agent's: it is recorded in the PR's Review under this name. */
 /** How the watcher signs the base merges it makes itself, with no model. */
 export const MERGER = "quest land watch";
 /** How a requeue comment says the fixer found the failure was not the PR's, by its cause. */
@@ -248,17 +247,13 @@ function jobFailure(removal: Removal): string {
 	return `${job.workflow} / ${job.name}${job.step ? `: ${job.step}` : ""}`;
 }
 
-/** The running jobs, by file name. Unreadable ones are reported, and wait for a person. */
-function jobs(state: string, deps: Pick<GitHubDependencies, "warn">): Map<string, WatchJob> {
-	const found = new Map<string, WatchJob>();
-	for (const name of readdirSync(state).filter((name) => JOB.test(name))) {
-		try {
-			found.set(name, JSON.parse(readFileSync(join(state, name), "utf8")) as WatchJob);
-		} catch (error) {
-			deps.warn(`quest land watch: unreadable fixer job ${name}: ${String(error)}`);
-		}
-	}
-	return found;
+/** The running jobs, by file name. */
+function jobs(state: string): Map<string, WatchJob> {
+	return new Map(
+		readdirSync(state)
+			.filter((name) => JOB.test(name))
+			.map((name) => [name, JSON.parse(readFileSync(join(state, name), "utf8")) as WatchJob]),
+	);
 }
 
 /**
@@ -281,7 +276,7 @@ export async function advanceFixes(
 		.map((name) => JSON.parse(readFileSync(join(state, name), "utf8")) as Removal)
 		.filter((removal) => removal.failure && removal.taken === undefined)
 		.sort((a, b) => a.at.localeCompare(b.at) || a.number - b.number);
-	let running = [...jobs(state, deps).values()].filter((job) => !job.merged).length;
+	let running = [...jobs(state).values()].filter((job) => !job.merged).length;
 	for (const removal of waiting) {
 		const line = await take(github, repository, base, state, context, deps, removal, running < context.jobs);
 		if (line?.startsWith("fixing ")) running++;
@@ -305,7 +300,7 @@ async function collectAll(
 	merges = false,
 ): Promise<string[]> {
 	const output: string[] = [];
-	for (const [name, job] of jobs(state, deps)) {
+	for (const [name, job] of jobs(state)) {
 		if (merges && !job.merged) continue;
 		const path = join(state, name);
 		try {
@@ -378,7 +373,7 @@ async function take(
 		return `dropped ${number} ${why}`;
 	}
 	// A job already started on it, as before a crash that lost this record, takes it.
-	const started = [...jobs(state, deps).entries()].find(
+	const started = [...jobs(state).entries()].find(
 		([, job]) => job.entry.number === number && job.dropped === removal.at,
 	);
 	if (started) {
@@ -810,28 +805,29 @@ async function collect(
 		job.handback = handback;
 		save(path, job);
 	}
+	const text = handback
+		? // An unreviewed head's handback names each status the gate rejected and why, which takes more room.
+			`${clip(handback, job.unreviewed ? 1000 : 300, ".")} Recommendation: ${
+				// A wrapper that names its own failure fails every pick until repaired, whatever the PR needs.
+				// "Repair", since `fixerText` breaks up "fix" as a closing keyword.
+				handback === job.error && job.wrapperError
+					? "repair the land fixer's wrapper on the watcher's host, then pick it again."
+					: job.unreviewed
+						? "run /quest-review on its head before picking it again."
+						: "run /quest-iterate before picking it again."
+			}`
+		: result?.action === "handback"
+			? `${clip(result.diagnosis, 200, ".")} Recommendation: ${clip(result.recommendation, 200)}`
+			: "missing result; run /quest-iterate";
+	const log = handbackLog(job.log, !handback && result?.action === "handback" ? result.log : undefined);
 	// The marker `quest status` reads for why the PR stopped landing.
-	await comment(
+	await post(
 		github,
 		plan,
 		marked,
-		handback
-			? // An unreviewed head's handback names each status the gate rejected and why, which takes more room.
-				`${clip(handback, job.unreviewed ? 1000 : 300, ".")} Recommendation: ${
-					// A wrapper that names its own failure fails every pick until repaired, whatever the PR needs.
-					// "Repair", since `fixerText` breaks up "fix" as a closing keyword.
-					handback === job.error && job.wrapperError
-						? "repair the land fixer's wrapper on the watcher's host, then pick it again."
-						: job.unreviewed
-							? "run /quest-review on its head before picking it again."
-							: "run /quest-iterate before picking it again."
-				}`
-			: result?.action === "handback"
-				? `${clip(result.diagnosis, 200, ".")} Recommendation: ${clip(result.recommendation, 200)}`
-				: "missing result; run /quest-iterate",
+		`${attribution} land fixer: ${fixerText(text, Number.POSITIVE_INFINITY)}${log ? `\n\n<pre>${excerpt(redactTokens(log))}</pre>` : ""}`,
 		`handback ${name}`,
 		attribution,
-		handbackLog(job.log, !handback && result?.action === "handback" ? result.log : undefined),
 		job.signaled ? "unanswered_signal" : job.unreviewed ? "unreviewed" : job.reason,
 		(room) => {
 			const output = job.output ? outputSection(job.output, room) : "";

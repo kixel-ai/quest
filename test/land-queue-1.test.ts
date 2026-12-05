@@ -20,7 +20,7 @@ import {
 } from "../packages/cli/src/land-fixer";
 import { apply, parseResolution, pushCommand, resolutionSection } from "../packages/cli/src/land-apply";
 import { QUEUE_CHECK, queueBranch } from "../packages/cli/src/land-queue";
-import { readRemoval } from "../packages/cli/src/land-watch";
+import { readRemoval } from "../packages/cli/src/land-watch-fix";
 import type {} from "../packages/cli/src/land-watch-fix";
 import { createHash } from "node:crypto";
 import { tempDir } from "./fixture";

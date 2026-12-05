@@ -9,7 +9,6 @@ import {
 	readSync,
 	readdirSync,
 	readFileSync,
-	renameSync,
 	writeFileSync,
 } from "node:fs";
 import { constants as osConstants } from "node:os";
@@ -22,7 +21,7 @@ import { CAUSES, type Cause, signature, type FixResult } from "./land-fix";
 import type { RemoteRead } from "./land";
 import { importFixer } from "./land-fixer-repository";
 import { push } from "./land-head";
-import { excerpt } from "./land-daemon";
+import { excerpt, save } from "./land-daemon";
 import type { Carried } from "@kixel-ai/quest-core/github/signals";
 import { type Reason } from "@kixel-ai/quest-core/github/land";
 
@@ -153,30 +152,18 @@ export interface Round {
 	rule?: StopRule;
 }
 
-/**
- * A maintainer pick's history of fixer rounds; a fixed head's requeue keeps the pick as `requeued`.
- * A record without `rounds`, written before rounds were kept, starts a fresh history.
- */
+/** A maintainer pick's history of fixer rounds. */
 export interface History {
-	agent?: string;
-	model?: string;
 	pick: string;
-	requeued?: string;
-	head?: string;
 	/** The head an `unreviewed` handback paused the pick at: from then on anyone's enqueue of a head the pick put back continues it. */
 	paused?: string;
 	rounds: Round[];
-}
-function save(path: string, data: unknown): void {
-	writeFileSync(`${path}.new`, JSON.stringify(data), { mode: 0o600 });
-	renameSync(`${path}.new`, path);
 }
 export const historyPath = (state: string, number: number) => join(state, `fix-attempt-${number}.json`);
 export function history(state: string, number: number): History | undefined {
 	const path = historyPath(state, number);
 	if (!existsSync(path)) return undefined;
-	const record = JSON.parse(readFileSync(path, "utf8")) as Omit<History, "rounds"> & { rounds?: Round[] };
-	return { ...record, rounds: record.rounds ?? [] };
+	return JSON.parse(readFileSync(path, "utf8")) as History;
 }
 const carryPath = (state: string, number: number, head: string) => join(state, `carry-${number}-${head}.json`);
 /**
@@ -322,21 +309,6 @@ export async function post(
 	const tail = `\n\n${marker}${reason ? `\n<!-- quest land: ${reason} -->` : ""}\n\n(written by ${attribution})`;
 	const extra = section?.(COMMENT_LIMIT - content.length - tail.length) ?? "";
 	await github.request(path, { body: { body: `${content}${extra}${tail}` } });
-}
-export async function comment(
-	github: GitHub,
-	plan: Pick<Plan, "repository">,
-	entry: Pick<Entry, "number" | "enabledAt">,
-	text: string,
-	suffix: string,
-	attribution = "Claude",
-	log = "",
-	reason?: Reason,
-	section?: (room: number) => string,
-): Promise<void> {
-	// The caller clips `text` to its own budget, keeping room for the recommendation that ends it.
-	const content = `${attribution} land fixer: ${fixerText(text, Number.POSITIVE_INFINITY)}${log ? `\n\n<pre>${excerpt(redactTokens(log))}</pre>` : ""}`;
-	await post(github, plan, entry, content, suffix, attribution, reason, section);
 }
 
 /** How many one-second pauses to wait for GitHub to show a pushed head. */

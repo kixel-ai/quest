@@ -4,13 +4,9 @@ import { basename, dirname, join, resolve } from "node:path";
 /** How long a finished log stays, so a person can still read what a recent comment cites. */
 export const LOG_RETENTION = 7 * 24 * 3_600_000;
 
-/**
- * Every log the watcher writes to its state directory's top level, by whole name, and those the
- * retired `quest land serve` left there (`base-`, `check-`, `batch-`, `fix-job-` and `fix-base-`),
- * so they still expire.
- */
+/** Every log the watcher writes to its state directory's top level, by whole name. */
 const LOG =
-	/^(?:base-\d+-[0-9a-f]+|check-\d+-\d+|batch-\d+-\d+|removal-\d+-[0-9TZ]+|conflict-\d+-[0-9a-f]+|fixer-input-\d+-[0-9a-z]+|(?:fix-job|fix-base|watch-job)-[^/]+\.json)\.log$|^watch-job-[^/]+\.json\.error$/;
+	/^(?:removal-\d+-[0-9TZ]+|conflict-\d+-[0-9a-f]+|fixer-input-\d+-[0-9a-z]+|watch-job-[^/]+\.json)\.log$|^watch-job-[^/]+\.json\.error$/;
 /** The watcher's job records a later pass reads a log from; each also owns `<record>.log` and `<record>.error`. */
 const JOB = /^watch-job-[^/]+\.json$/;
 const REMOVAL = /^removal-(\d+)\.json$/;

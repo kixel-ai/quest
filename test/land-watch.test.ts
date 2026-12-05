@@ -11,13 +11,19 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { riskFileId } from "../packages/core/src/core";
 import { GitHub, type GitHubDependencies } from "../packages/core/src/github/client";
 import { reviewTarget } from "../packages/core/src/github/review-trust";
-import { readRemote } from "../packages/cli/src/land";
 import { parseResolution } from "../packages/cli/src/land-apply";
 import { CHECK_LOG } from "../packages/cli/src/land-checks";
 import { COLLECTION_ATTEMPTS, REQUEUE_LIMIT, carriedBy, history } from "../packages/cli/src/land-fixer";
 import { privateRepository } from "../packages/cli/src/land-daemon";
-import { jobsSection, readRemoval, SETTLE, watchPass, watchPermissions } from "../packages/cli/src/land-watch";
-import { clip, endPick, type FixContext, HELD, refuseContributor } from "../packages/cli/src/land-watch-fix";
+import { jobsSection, SETTLE, watchPass, watchPermissions } from "../packages/cli/src/land-watch";
+import {
+	clip,
+	endPick,
+	type FixContext,
+	HELD,
+	readRemoval,
+	refuseContributor,
+} from "../packages/cli/src/land-watch-fix";
 import {
 	type FlakyTest,
 	flakyName,
@@ -28,7 +34,7 @@ import {
 	writeKnownFlaky,
 } from "../packages/cli/src/land-watch-flaky";
 import { FLAKY_INPUT, type KnownFlaky } from "../packages/cli/src/land-fix";
-import { configure, GIT_SETTINGS, initRepository, tempDir } from "./fixture";
+import { configure, GIT_SETTINGS, initRepository, readRemote, tempDir } from "./fixture";
 import { checkFixers, track } from "./fixers";
 
 const REPOSITORY = { owner: "upstream", repo: "project" };
