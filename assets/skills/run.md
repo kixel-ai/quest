@@ -1,5 +1,5 @@
 ---
-description: Use when orchestrating a repository's quest work in a loop, starting ready quests, advancing open PRs, and settling waits. Not for working on a single quest or PR directly.
+description: Use to orchestrate a repository's quest work in a loop, starting ready quests, advancing open PRs, and settling waits. Not for a single quest or PR.
 guide: Creation, Deletion, Coordination, Contributors, Summaries, Questions
 skills: grill, merge
 ---

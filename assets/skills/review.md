@@ -1,5 +1,5 @@
 ---
-description: Use when a PR's committed branch needs local adversarial review and marking ready for review. Not for queueing merges or settling open design decisions.
+description: Use to adversarially review a PR's committed branch locally and mark it ready. Not for queueing merges or settling open decisions.
 guide: Creation, Execution, Contributors, Summaries, Questions
 ---
 
