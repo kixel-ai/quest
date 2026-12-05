@@ -133,14 +133,16 @@ fakes(
 		const responses = join(s.repo, ".tmp/responses.md");
 		const later = await quest("--root", s.repo, "review", "--harness", "claude", "--responses", responses);
 		expect(later.code, later.stderr).toBe(0);
-		const resumed = at(s.calls(), "high").at(-1)!;
-		expect(resumed.stdin).toContain(`your last review covered ${previous}`);
-		// The same directory as the first round's, so the resumed turn's flags match.
-		expect(resumed.argv).toEqual(
+		const fresh = at(s.calls(), "high").at(-1)!;
+		expect(fresh.stdin).toContain(`the last review covered ${previous}`);
+		expect(fresh.argv).toContain("--session-id");
+		expect(fresh.argv).not.toContain("--resume");
+		expect(fresh.argv).toContain("--json-schema");
+		expect(fresh.argv).toEqual(
 			expect.arrayContaining(["--add-dir", first.argv[first.argv.indexOf("--add-dir") + 1]!]),
 		);
-		expect(read(resumed, "since.patch")).toContain("-export const x = 3;\n+export const x = 4;");
-		expect(read(resumed, "change.patch")).toContain("+export const x = 4;");
+		expect(read(fresh, "since.patch")).toContain("-export const x = 3;\n+export const x = 4;");
+		expect(read(fresh, "change.patch")).toContain("+export const x = 4;");
 	},
 	20_000,
 );
@@ -330,83 +332,81 @@ fakes("each session a round starts is queued with the PR its record went to, or 
 	}
 });
 
-fakes(
-	"every session a round starts is queued for the record sender, and a resumed one again once it runs",
-	async () => {
-		const s = setup();
-		write(s.repo, "AGENTS.md", `HEAD-ROOT rule\n${REFERENCE_LINE}\n`);
-		git(s.repo, "commit", "-qam", "use Quest");
-		onGitHub(s.repo, []);
-		const state = tempDir();
-		const config = tempDir();
-		stubEnv("XDG_STATE_HOME", state);
-		stubEnv("XDG_CONFIG_HOME", config);
-		stubEnv("QUEST_KIXEL_URL", "https://kixel.example");
-		// The token is for the sender; the forge stays GitHub.
-		stubEnv("QUEST_FORGE", "github");
-		writeTokens({ XDG_CONFIG_HOME: config }, { "https://kixel.example": "secret" });
-		// A sender that runs, so the person is told nothing.
-		mkdirSync(join(state, "quest", "records"), { recursive: true });
-		writeFileSync(join(state, "quest", "records", "sender.pid"), String(process.pid));
-		const pending = join(state, "quest", "records", "pending");
-		const queued = () =>
-			(existsSync(pending) ? readdirSync(pending) : [])
-				.map(
-					(name) =>
-						JSON.parse(readFileSync(join(pending, name), "utf8")) as { harness: string; session: string },
-				)
-				.map(({ harness, session }) => `${harness} ${session}`)
-				.sort();
-		// No findings, so a same-head rerun settles nothing and runs no turn.
-		stubEnv("FAKE_REPLY", JSON.stringify({ score: 9, rationale: "Nothing holds this head.", findings: [] }));
+fakes("every session a round starts is queued for the record sender, including each fresh later round", async () => {
+	const s = setup();
+	write(s.repo, "AGENTS.md", `HEAD-ROOT rule\n${REFERENCE_LINE}\n`);
+	git(s.repo, "commit", "-qam", "use Quest");
+	onGitHub(s.repo, []);
+	const state = tempDir();
+	const config = tempDir();
+	stubEnv("XDG_STATE_HOME", state);
+	stubEnv("XDG_CONFIG_HOME", config);
+	stubEnv("QUEST_KIXEL_URL", "https://kixel.example");
+	// The token is for the sender; the forge stays GitHub.
+	stubEnv("QUEST_FORGE", "github");
+	writeTokens({ XDG_CONFIG_HOME: config }, { "https://kixel.example": "secret" });
+	// A sender that runs, so the person is told nothing.
+	mkdirSync(join(state, "quest", "records"), { recursive: true });
+	writeFileSync(join(state, "quest", "records", "sender.pid"), String(process.pid));
+	const pending = join(state, "quest", "records", "pending");
+	const queued = () =>
+		(existsSync(pending) ? readdirSync(pending) : [])
+			.map(
+				(name) => JSON.parse(readFileSync(join(pending, name), "utf8")) as { harness: string; session: string },
+			)
+			.map(({ harness, session }) => `${harness} ${session}`)
+			.sort();
+	// No findings, so a same-head rerun settles nothing and runs no turn.
+	stubEnv("FAKE_REPLY", JSON.stringify({ score: 9, rationale: "Nothing holds this head.", findings: [] }));
 
-		// A high head: the classifier and both seats.
-		stubEnv("FAKE_RISK", JSON.stringify({ tier: "high", reason: "It rewrites the wire format peers read." }));
-		const first = await quest("--root", s.repo, "review");
-		expect(first.code, first.stderr).toBe(0);
-		const sessions = queued();
-		expect(sessions).toHaveLength(3);
-		expect(sessions.map((each) => each.split(" ")[0])).toEqual(["claude", "claude", "codex"]);
+	// A high head: the classifier and both seats.
+	stubEnv("FAKE_RISK", JSON.stringify({ tier: "high", reason: "It rewrites the wire format peers read." }));
+	const first = await quest("--root", s.repo, "review");
+	expect(first.code, first.stderr).toBe(0);
+	const sessions = queued();
+	expect(sessions).toHaveLength(3);
+	expect(sessions.map((each) => each.split(" ")[0])).toEqual(["claude", "claude", "codex"]);
 
-		// The same head again reuses every session without a turn, so nothing new is queued.
-		const again = await quest("--root", s.repo, "review");
-		// The override reads GitHub where the paired token could have read Kixel Quest, which a run says once.
-		expect(again.stderr).toBe(
-			"quest: QUEST_FORGE=github spends your GitHub quota on reads Kixel Quest (https://kixel.example) may serve; set it only to rerun a command Kixel Quest failed\n",
-		);
-		expect(queued()).toEqual(sessions);
+	// The same head again reuses every session without a turn, so nothing new is queued.
+	const again = await quest("--root", s.repo, "review");
+	// The override reads GitHub where the paired token could have read Kixel Quest, which a run says once.
+	expect(again.stderr).toBe(
+		"quest: QUEST_FORGE=github spends your GitHub quota on reads Kixel Quest (https://kixel.example) may serve; set it only to rerun a command Kixel Quest failed\n",
+	);
+	expect(queued()).toEqual(sessions);
 
-		// A new head resumes both seats, which spent tokens again, so each is queued once more under its same session.
-		write(s.repo, "src/lib.ts", "export const x = 3;\n");
-		git(s.repo, "commit", "-qam", "another constant");
-		const next = await quest("--root", s.repo, "review");
-		expect(next.code, next.stderr).toBe(0);
-		const after = queued();
-		// The new head's classifier is a new session; each seat's resumed session is queued again under its own id.
-		expect(after).toHaveLength(sessions.length + 3);
-		for (const each of sessions) expect(after).toContain(each);
-		expect(after.filter((each) => each === "codex thread-1")).toHaveLength(2);
+	// A new head runs the classifier and both seats in fresh CLI sessions, queuing three new session ids.
+	write(s.repo, "src/lib.ts", "export const x = 3;\n");
+	git(s.repo, "commit", "-qam", "another constant");
+	const next = await quest("--root", s.repo, "review");
+	expect(next.code, next.stderr).toBe(0);
+	const after = queued();
+	expect(after).toHaveLength(sessions.length + 3);
+	for (const each of sessions) expect(after).toContain(each);
+	expect(new Set(after).size).toBe(sessions.length + 3);
+	expect(after.filter((each) => each.startsWith("codex "))).toHaveLength(2);
 
-		// A classifier that spent tokens on an unusable reply is queued too, beside the one that answered.
-		write(s.repo, "src/lib.ts", "export const x = 4;\n");
-		git(s.repo, "commit", "-qam", "a third constant");
-		stubEnv("FAKE_CLASSIFY", "claude-unusable");
-		const passed = await quest("--root", s.repo, "review");
-		expect(passed.code, passed.stderr).toBe(0);
-		const last = queued();
-		expect(last).toContain("codex thread-classify");
-		const claudes = (list: string[]) => new Set(list.filter((each) => each.startsWith("claude "))).size;
-		expect(claudes(last)).toBe(claudes(after) + 1);
+	// A classifier that spent tokens on an unusable reply is queued too, beside the one that answered.
+	write(s.repo, "src/lib.ts", "export const x = 4;\n");
+	git(s.repo, "commit", "-qam", "a third constant");
+	stubEnv("FAKE_CLASSIFY", "claude-unusable");
+	const passed = await quest("--root", s.repo, "review");
+	expect(passed.code, passed.stderr).toBe(0);
+	const last = queued();
+	expect(last).toContain("codex thread-classify");
+	const claudes = (list: string[]) => new Set(list.filter((each) => each.startsWith("claude "))).size;
+	// Claude's unusable classifier + Claude's fresh round 3 review seat.
+	expect(claudes(last)).toBe(claudes(after) + 2);
 
-		// So is one whose turn hit its usage limit after opening its session, beside the one that answered in its place.
-		write(s.repo, "src/lib.ts", "export const x = 5;\n");
-		git(s.repo, "commit", "-qam", "a fourth constant");
-		stubEnv("FAKE_CLASSIFY", "claude-limited");
-		const limited = await quest("--root", s.repo, "review");
-		expect(limited.code, limited.stderr).toBe(0);
-		expect(claudes(queued())).toBe(claudes(last) + 1);
-	},
-);
+	// So is one whose turn hit its usage limit after opening its session, beside the one that answered in its place.
+	write(s.repo, "src/lib.ts", "export const x = 5;\n");
+	git(s.repo, "commit", "-qam", "a fourth constant");
+	stubEnv("FAKE_CLASSIFY", "claude-limited");
+	const limited = await quest("--root", s.repo, "review");
+	expect(limited.code, limited.stderr).toBe(0);
+	// Claude's limited classifier + Claude's fresh round 4 review seat.
+	expect(claudes(queued())).toBe(claudes(last) + 2);
+});
 
 fakes(
 	"a low head runs a local reviewer, and the maintainer's override sets the tier until the change grows",

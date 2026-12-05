@@ -4,10 +4,11 @@
 // A branch's first round runs the reviewer CLI's own review, given the scope, the
 // base's REVIEW.md, and any responses up front, then resumes that session for one
 // turn that only reports the review in the schema, since neither CLI's built-in
-// review returns a schema itself. Later rounds resume the same session with the new
-// head and the author's responses, checking only what changed and the open findings,
-// so the reviewer keeps its context and its prompt cache, and a finding the author
-// refuted with evidence does not recur.
+// review returns a schema itself. Later rounds start a fresh session with the new
+// head, the rules, the open findings, and the author's responses, checking only
+// what changed since the last round and those findings, so each round starts from
+// a clean context instead of re-sending prior-round transcripts, and a finding
+// the author refuted with evidence does not recur.
 import { type ChildProcessWithoutNullStreams, spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
@@ -1234,16 +1235,16 @@ const claude: Reviewer = {
 	unauthorized: LOGINS.claude.unauthorized,
 	// The command's level sets its own effort, overriding `--effort`, so it is given the same one. It takes
 	// text after its target as one double-quoted argument. It runs nothing under `--json-schema`, so the
-	// schema waits for the next turn.
+	// schema waits for the next turn, which runs right after it within the default cache window.
 	review: (context, session, prompt) => ({
 		argv: [...claudeFlags(context), "--session-id", session],
 		stdin: `/code-review ${context.effort} ${context.mergeBase}...HEAD "${prompt.replace(/["\\]/g, "\\$&")}"`,
-		env: claudeEnv(),
+		env: {},
 	}),
 	resume: (context, session, prompt) => ({
 		argv: [...claudeFlags(context), "--resume", session, "--json-schema", JSON.stringify(context.schema)],
 		stdin: prompt,
-		env: claudeEnv(),
+		env: {},
 	}),
 	// One turn, so the default cache is enough.
 	ask: (context, session, prompt) => ({
@@ -1343,9 +1344,6 @@ export function claudeFlags(context: Context): string[] {
 		context.effort,
 	];
 }
-
-/** Rounds come minutes apart, beyond the default 5-minute cache. */
-const claudeEnv = () => ({ CLAUDE_CODE_PROMPT_CACHE_TTL: "1h" });
 
 /**
  * Codex runs in its read-only sandbox and never asks for approval, ignoring
@@ -2781,7 +2779,9 @@ export const located = (finding: Finding) => (finding.line === null ? finding.fi
 
 /** The last round's findings, numbered from `first`, after the other reviewers' before them, which a round settles. */
 function earlierList(earlier: Finding[], first: number): string {
-	const list = earlier.map((f, i) => `${first + i}. ${f.severity} ${located(f)} ${f.title}`).join("\n");
+	const list = earlier
+		.map((f, i) => `${first + i}. ${f.severity} ${located(f)} ${f.title}\n  ${flat(f.body)}`)
+		.join("\n");
 	return `The last review reported these findings, numbered:\n\n<earlier-findings>\n${list}\n</earlier-findings>`;
 }
 
@@ -2891,6 +2891,22 @@ export function contributorPrompt({ login, body }: Contributor): string {
 	].join("\n\n");
 }
 
+/** The shared and repository review rules, which outrank the reviewer CLI's defaults. */
+function rulesParts(rules: Rules | null): string[] {
+	return [
+		"The shared review rules follow. They take precedence over the review's defaults: drop the findings they exclude, " +
+			"and check anything they ask for.",
+		`<shared-review-rules>\n${REVIEW.trim()}\n</shared-review-rules>`,
+		...(rules === null
+			? []
+			: [
+					`The repository's review rules follow, read from REVIEW.md at the base branch's tip ${rules.sha}. ` +
+						"They add to and take precedence over the shared rules and the review's defaults: drop the findings they exclude, and check anything they ask for.",
+					`<review-rules>\n${rules.text}\n</review-rules>`,
+				]),
+	];
+}
+
 /**
  * A session's review turn, which the CLI's own review runs with everything the round needs up front: the
  * change, the base's REVIEW.md, and the findings and responses of an earlier session it answers.
@@ -2908,17 +2924,7 @@ export function reviewPrompt(
 	return [
 		scope(change),
 		reading(diff),
-		// The shared and repository rules outrank the built-in review's defaults; a session that resumes keeps them.
-		"The shared review rules follow. They take precedence over the review's defaults: drop the findings they exclude, " +
-			"and check anything they ask for.",
-		`<shared-review-rules>\n${REVIEW.trim()}\n</shared-review-rules>`,
-		...(rules === null
-			? []
-			: [
-					`The repository's review rules follow, read from REVIEW.md at the base branch's tip ${rules.sha}. ` +
-						"They add to and take precedence over the shared rules and the review's defaults: drop the findings they exclude, and check anything they ask for.",
-					`<review-rules>\n${rules.text}\n</review-rules>`,
-				]),
+		...rulesParts(rules),
 		...(earlier.length > 0 ? [earlierList(earlier, first), settling("in your review")] : []),
 		...responseParts(responses),
 		...pastParts(past),
@@ -2950,8 +2956,10 @@ const TIER_SCALE =
 	"repository's own checks and contributors meet first. A step a revert cannot undo makes a change high only when " +
 	"what it harms is users or their data.";
 
-/** What a later round tells the resumed session, which reviewed the same range under the same rules. */
+/** What a later round tells its fresh session, which checks only what changed since `previous` and the open findings. */
 export interface LaterRound extends Change {
+	/** The base's REVIEW.md, if any. */
+	rules: Rules | null;
 	previous: string;
 	/** The files holding the whole change's diff, and the diff from `previous`, as the prompt names them. */
 	diff: string;
@@ -2970,15 +2978,16 @@ export interface LaterRound extends Change {
 }
 
 /**
- * A later round's only turn: check what changed since the last review and the open findings, weighing the
- * author's responses. The rest of the change was reviewed already, by this reviewer under these rules.
+ * A later round's only turn, in a fresh CLI session: check what changed since the last review and the open findings,
+ * weighing the author's responses. The rest of the change was reviewed already under these rules.
  */
 export function laterPrompt(round: LaterRound): string {
 	const { head, previous, responses } = round;
 	const parts = [
-		`The branch is now at ${head}; your last review covered ${previous}.`,
+		`The branch is now at ${head}; the last review covered ${previous}.`,
 		scope(round),
 		reading(round.diff),
+		...rulesParts(round.rules),
 		`Check only what changed since ${previous} and the findings below; the rest of the change was reviewed ` +
 			`already. The diff from ${previous} to ${head} is in ${round.since}; it shows what changed along with any base commits ` +
 			"merged in since, which are not part of the change. Use the whole diff only to verify refutations or merge-conflict " +
@@ -4665,7 +4674,7 @@ interface Seated {
 	session: Session;
 }
 
-/** One reviewer's round, resuming its session when nothing but the head changed. */
+/** One reviewer's round, running a fresh scoped check when nothing but the head changed. */
 async function reviewWith(shared: Shared, seat: Seat, responses: string | undefined): Promise<Seated> {
 	const { root, change, given, rules } = shared;
 	const { reviewer: picked, session: stored, first, seat: role } = seat;
@@ -4677,7 +4686,7 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 	const answered = earlier.length > 0 ? responses : undefined;
 	// A round checks only what changed since the last one when nothing but the head changed: the same reviewer, base,
 	// instructions, and REVIEW.md, a range the last round's covers, and its head still here to diff against. Anything
-	// else starts a new session that reviews the whole change, since a resumed one keeps its first instructions.
+	// else starts a new review session that audits the whole change under the new rules, model, or base.
 	const last = stored?.last;
 	const same =
 		previous !== undefined &&
@@ -4710,7 +4719,7 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 
 	const replySchema = schema(earlier.length);
 	const schemaFile = saveSchema(shared.dir, replySchema);
-	// The same directory every round of the seat, since it is one of Claude's flags, which the prompt cache keys on.
+	// The same directory across a round's turns, since it is one of Claude's flags, which the prompt cache keys on.
 	const readable = `${shared.diffs}-${harness}${role ? `-${role}` : ""}`;
 	// Written by Git itself, since a head that adds large binaries makes a patch no string holds.
 	const write = (name: string, range: string) => {
@@ -4732,9 +4741,14 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 	};
 
 	const usage: Usage[] = [];
+	const turnStarted = Date.now();
 	// A session's record is sent whatever its turns end in, since each spent tokens.
-	const started = same ? stored!.started : Date.now();
+	const started = same ? stored!.started : turnStarted;
+	// Round 1 opens the logical review session kept on `Round.session` and `Session.session` so later rounds link
+	// outcomes and tallies together; later rounds run in a fresh CLI session (`turnSession`) so they never carry
+	// prior-round transcript bloat, and queue that fresh CLI session for the record sender.
 	let session: string | undefined = same ? stored!.session : undefined;
+	let turnSession: string | undefined;
 	// One turn, its tokens counted in the round's usage under `phase`.
 	const step = async (call: Turn, phase: Usage["turn"]): Promise<Reply> => {
 		cli.failed = undefined;
@@ -4757,11 +4771,13 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 			const opened = await step(reviewer.review(context, randomUUID(), prompts.review), "review");
 			if (opened.session === undefined) throw new Error(`${cli.harness} did not report its session`);
 			session = opened.session;
+			turnSession = opened.session;
 			reply = await step(reviewer.resume(context, session, prompts.report), "findings");
 		} else {
 			const since = `${previous!.head} ${change.head}`;
 			const prompt = laterPrompt({
 				...change,
+				rules,
 				previous: previous!.head,
 				diff,
 				since: write("since.patch", since),
@@ -4772,22 +4788,22 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 				past: shared.past,
 				contributor: shared.contributor,
 			});
-			reply = await step(reviewer.resume(context, session!, prompt), "findings");
+			reply = await step(reviewer.ask(context, randomUUID(), prompt), "findings");
+			turnSession = reply.session;
 		}
 	} catch (error) {
-		// A first turn that failed or was cancelled after its session opened still spent tokens.
-		session ??= cli.failed;
+		// A turn that failed or was cancelled after its session opened still spent tokens.
+		turnSession ??= cli.failed;
 		throw error;
 	} finally {
-		if (session !== undefined)
+		if (turnSession !== undefined)
 			shared.queued({
 				harness,
-				session,
+				session: turnSession,
 				cwd: root,
-				start: started,
+				start: turnStarted,
 				role: "reviewing",
-				// A resumed session keeps the routing it opened with.
-				...(shared.routing && !same && { routing: shared.routing(picked) }),
+				...(shared.routing && { routing: shared.routing(picked) }),
 			});
 		rmSync(readable, { recursive: true, force: true });
 	}

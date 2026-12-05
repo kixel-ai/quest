@@ -2246,8 +2246,8 @@ left to right from its models that can run, the same for every repository:
 | `S` | `XS high`, `S medium`, `M low` | 1 | Codex `gpt-6.2-sol` xhigh | Claude Code `claude-opus-5-5` high |
 | `M` | `S high`, `M medium`, `L low` | 2 | Codex `gpt-6.2-sol` xhigh + Claude Code `claude-opus-5-5` medium | none |
 | `L` | `M high`, `L medium`, `XL low` | 2 | Codex `gpt-6.2-sol` xhigh + Claude Code `claude-opus-5-5` high | none |
-| `XL` | `L high`, `XL medium` | 3 | Codex `gpt-6.2-astra` high + Claude Code `claude-opus-5-5` xhigh + Codex `gpt-6.2-sol` xhigh | none |
-| `XXL` | `XL high` | 3 | Codex `gpt-6.2-astra` xhigh + Claude Code `claude-opus-5-5` xhigh + Codex `gpt-6.2-sol` xhigh | none |
+| `XL` | `L high`, `XL medium` | 2 | Codex `gpt-6.2-astra` high + Claude Code `claude-opus-5-5` xhigh | none |
+| `XXL` | `XL high` | 2 | Codex `gpt-6.2-astra` xhigh + Claude Code `claude-opus-5-5` xhigh | none |
 
 Only Codex and Claude Code review, and no reviewer runs at `low`. A level fills
 its seats left to right from the models that can run, a plain priority order,
@@ -2396,16 +2396,15 @@ the [advisor](#ask-for-advice-when-stuck) with `/quest-advice`, which no
 author runs on its own. Every
 prompt lists the findings the branch settled without a fix, those refuted and
 those the maintainer accepted, with their reasons, so no reviewer reports them
-again; `--new` keeps that list. A later round resumes the session and checks only
-what changed since the last round's head and its findings when nothing but the
-head changed: the same model, effort, and base, a merge base the last round's
-covers, as when the base moved on, the same applicable `AGENTS.md`,
-`CLAUDE.md`, shipped shared review rules, and `REVIEW.md`, and the last round's
-head still in the clone, which an amend and a prune can remove. Otherwise it
-starts a new session that reviews
-the whole change and still weighs the responses. A round that would resume on
-the head the last round reviewed, when that round found nothing, runs no
-reviewer and repeats that round, marked `unchanged`. A refutation stands only
+again; `--new` keeps that list. A later round starts a fresh CLI session and checks only
+what changed since the last round's head and its findings (with the review rules and
+earlier finding descriptions in the prompt) when nothing but the head changed: the same
+model, effort, and base, a merge base the last round's covers, as when the base moved on,
+the same applicable `AGENTS.md`, `CLAUDE.md`, shipped shared review rules, and `REVIEW.md`,
+and the last round's head still in the clone, which an amend and a prune can remove.
+Otherwise it starts a new review session that audits the whole change and still weighs the
+responses. A round that would check the head the last round reviewed, when that round found
+nothing, runs no reviewer and repeats that round, marked `unchanged`. A refutation stands only
 when it cites evidence the reviewer can check. Findings are numbered across the
 reviewers, in the order the round printed them. The prompt numbers the last
 round's findings, and the reply settles each by its number as fixed, refuted,
@@ -2413,12 +2412,11 @@ or still open, with a one-sentence reason; a reply that skips or repeats one,
 or keeps more open than it reports, fails like any malformed reply. A first
 round's schema has no such list. Each reviewer settles only its own findings,
 and gets `--responses` only when it has some, so on the same head only a
-reviewer with findings runs. Resuming keeps the reviewer's prompt cache; Claude
-Code is asked for its 1-hour cache, and Codex keeps its default. Each
-reviewer's session is kept per branch in the clone's common Git directory, so
-any worktree of the clone resumes it; `--new` starts new sessions, but
-continues each reviewer's tally of its findings on the branch, less those it
-drops unsettled, unless the saved state is one this quest cannot read.
+reviewer with findings runs. Each reviewer's state is kept per branch in the
+clone's common Git directory, so any worktree of the clone continues it; `--new`
+starts new review sessions, but continues each reviewer's tally of its findings
+on the branch, less those it drops unsettled, unless the saved state is one this
+quest cannot read.
 `--branch` names the branch instead of the checked-out one, which a detached
 `HEAD` requires, such as a checkout of a branch another worktree holds, so its
 rounds continue that branch's session.
@@ -2582,8 +2580,8 @@ run catches what those miss.
 | Tier | Local review | Lands on |
 |---|---|---|
 | Low | Level `XXS`–`L` (`XS`–`M`: one seat; `L`–`XL`: two) | Its own, once its local review passes, its author can push, and every path it changes is a [low path](#low-paths); else the maintainer's pick |
-| Medium | Level `XS`–`XL` (`XS`–`S`: one seat; `M`–`L`: two; `XL`: three) | The maintainer's pick |
-| High | Level `S`–`XXL` (`XS`: one seat; `S`–`M`: two; `L`–`XL`: three) | The maintainer's pick, with the full brief |
+| Medium | Level `XS`–`XL` (`XS`–`S`: one seat; `M`–`XL`: two) | The maintainer's pick |
+| High | Level `S`–`XXL` (`XS`: one seat; `S`–`XL`: two) | The maintainer's pick, with the full brief |
 
 `/quest-run` carries the picks.
 
@@ -2668,10 +2666,10 @@ and `quest check` rejects it. The factory page counts each pattern's merged low 
 that add nothing to plans, and their culprits, and its tap to return one to a pick opens a PR removing that
 item, naming any other item that still covers the same paths.
 
-Every tier runs a local review. Levels `XXS`–`S` run one reviewer, `M` and `L`
-two, and `XL` and `XXL` three. Each seat past the first is marked `second` or
-`third`, in a session of its own that reviews every head, and a seat whose
-model changes starts a new session that settles the earlier one's findings.
+Every tier runs a local review. Levels `XXS`–`S` run one reviewer, and `M`–`XXL`
+run two. Each seat past the first is marked `second` (or `third` in historical
+records), in a review track of its own that reviews every head, and a seat whose
+model changes starts a new review session that settles the earlier one's findings.
 `--model` and `--effort` pin the first reviewer and fill the level's other
 seats from the rest of its models in order, so the seat count holds, though the
 reviewer it displaces may move to another seat; the one reviewer `--harness`
@@ -3065,10 +3063,10 @@ The hook queues each record with that URL, and the sender sends it there with th
 its own environment names, so one queue can serve several Kixel Quests; it drops a record only when the
 host signed out of that Kixel Quest or it refused the token.
 
-No hook runs in a reviewer, so `quest review` queues each Claude Code and Codex session it starts or resumes
+No hook runs in a reviewer, so `quest review` queues each Claude Code and Codex session it starts
 the same way, its classifier's and each reviewer's, once the round's record names them, so reviewer spend reaches Kixel Quest
-beside the writer's. A round that reuses its sessions runs no turn and queues nothing; one that resumes a
-session queues it again, and its record replaces the earlier copy. A failure to queue is said on stderr and never fails the round.
+beside the writer's. A round that reuses its sessions runs no turn and queues nothing; each later round starts a
+fresh CLI session and queues it. A failure to queue is said on stderr and never fails the round.
 Each carries the PR the round recorded on, the branch it reviewed, and its role, classifier or reviewer, which the
 sender takes over what it infers, so a session from the runner's review checkout or a detached one is sent on that PR, a
 fork's included, and sent on the fork itself for a fork's own PR, as is a sub-agent it starts anywhere in that checkout, and a classifier whose reply was unusable is still
