@@ -1,6 +1,16 @@
 // Trusted host side: durable background jobs, validation, and credentialed publication.
 import { spawn } from "node:child_process";
-import { closeSync, constants, existsSync, fstatSync, openSync, readSync, readdirSync, readFileSync } from "node:fs";
+import {
+	closeSync,
+	constants,
+	existsSync,
+	fstatSync,
+	openSync,
+	readSync,
+	readdirSync,
+	readFileSync,
+	writeFileSync,
+} from "node:fs";
 import { constants as osConstants } from "node:os";
 import { join } from "node:path";
 import { reviewSection } from "@kixel-ai/quest-core/core";
@@ -316,14 +326,14 @@ export function prepare(root: string, checkout: string, refs: string[], base: { 
  * Save `job`, then start `command`, a wrapper and its arguments, on it under a supervisor that survives
  * a daemon restart and atomically records the wrapper's exit status. Its state path is never passed to
  * the wrapper or mounted in its container; the wrapper reports its own failure on descriptor 3, as does
- * the supervisor for a wrapper it cannot run, naming it as `name`.
+ * the supervisor for a wrapper it cannot run, naming it as `name`. `input`, when given, is its stdin.
  */
 export async function launch(
 	path: string,
 	job: Process,
 	name: string,
 	command: string[],
-	options: { env?: NodeJS.ProcessEnv } = {},
+	options: { env?: NodeJS.ProcessEnv; input?: string } = {},
 ): Promise<void> {
 	const output = openSync(
 		`${path}.log`,
@@ -342,8 +352,13 @@ export async function launch(
 		closeSync(output);
 		throw failure;
 	}
+	let input: number | "ignore" = "ignore";
 	let child: ReturnType<typeof spawn>;
 	try {
+		if (options.input !== undefined) {
+			writeFileSync(`${path}.in`, options.input, { mode: 0o600 });
+			input = openSync(`${path}.in`, constants.O_RDONLY | constants.O_NOFOLLOW);
+		}
 		save(path, job);
 		child = spawn(
 			"sh",
@@ -358,12 +373,13 @@ export async function launch(
 				cwd: job.checkout,
 				detached: true,
 				env: { ...commandEnvironment(), ...options.env },
-				stdio: ["ignore", output, output, channel],
+				stdio: [input, output, output, channel],
 			},
 		);
 	} finally {
 		closeSync(output);
 		closeSync(channel);
+		if (input !== "ignore") closeSync(input);
 	}
 	try {
 		await new Promise<void>((done, reject) => {
