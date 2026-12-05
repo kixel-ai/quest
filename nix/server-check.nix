@@ -39,7 +39,10 @@ runCommand "kixel-quest-server-check"
     EOF
     clickhouse server --config-file=$dir/config.yaml > clickhouse.log 2>&1 &
     clickhouse=$!
+    server=
     trap 'kill $clickhouse $server 2>/dev/null || true' EXIT
+    # Every failing step names itself and shows both logs, as a silent exit would not.
+    trap 'echo "failed at line $LINENO" >&2; tail -n 40 clickhouse.log server.log >&2' ERR
     for _ in $(seq 120); do
       curl -sf http://127.0.0.1:18123/ping >/dev/null && break
       sleep 0.5

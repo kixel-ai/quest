@@ -771,10 +771,7 @@ describe("messages", () => {
 
 	test("names a T3 Code session by its project, a Codex one by its directory's origin, and skips what the base skipped", () => {
 		const home = tempDir();
-		// Fetches go through a mirror of another owner/name.
-		const proj = checkout(join(home, "proj"), "https://github.com/acme/proj.git", {
-			"url.https://kixel.quest/mirrors/.insteadOf": "https://github.com/acme/",
-		});
+		const proj = checkout(join(home, "proj"), "https://github.com/acme/proj.git");
 		const other = checkout(join(home, "other"), "https://github.com/acme/other.git");
 		const scratch = join(home, "scratch");
 		mkdirSync(scratch);
@@ -798,8 +795,8 @@ describe("messages", () => {
 		writeFileSync(
 			join(home, ".codex", "sessions", `rollout-2026-11-06T10-00-00-${THREAD}.jsonl`),
 			lines(
-				// Codex recorded the URL the rewrite gave, not the origin the checkout names.
-				codexMeta({ cwd: proj, git: { repository_url: "https://kixel.quest/mirrors/proj" } }),
+				// The directory's origin names it, whatever URL Codex recorded.
+				codexMeta({ cwd: proj, git: { repository_url: "https://github.com/acme/old.git" } }),
 				codexTurn("2026-11-06T11:00:00Z", [["and test", "user"]]),
 			),
 		);
@@ -807,8 +804,8 @@ describe("messages", () => {
 		writeFileSync(
 			join(home, ".codex", "sessions", `rollout-2026-11-06T10-00-00-${reused}.jsonl`),
 			lines(
-				// The directory held another repository's checkout when Codex recorded it.
-				codexMeta({ id: reused, cwd: proj, git: { repository_url: "https://github.com/Acme/Old.git" } }),
+				// A directory no GitHub origin names takes the repository Codex recorded.
+				codexMeta({ id: reused, cwd: scratch, git: { repository_url: "https://github.com/Acme/Old.git" } }),
 				codexTurn("2026-11-06T11:30:00Z", [["old work", "user"]]),
 			),
 		);
@@ -816,8 +813,8 @@ describe("messages", () => {
 		writeFileSync(
 			join(home, ".codex", "sessions", `rollout-2026-11-06T10-00-00-${moved}.jsonl`),
 			lines(
-				// The directory held a checkout on Kixel Quest, which names no repository, before it held this one.
-				codexMeta({ id: moved, cwd: other, git: { repository_url: "https://kixel.quest/acme/other" } }),
+				// Kixel Quest names no repository, so the directory stands for it.
+				codexMeta({ id: moved, cwd: scratch, git: { repository_url: "https://kixel.quest/acme/other" } }),
 				codexTurn("2026-11-06T11:40:00Z", [["hosted work", "user"]]),
 			),
 		);
@@ -842,13 +839,13 @@ describe("messages", () => {
 			["message", "codex", "acme/proj", "and test"],
 		]);
 		expect(notes).toEqual([
-			"printed acme/proj's entries only, leaving out 4 other repositories', 3 of them directories no GitHub origin names",
+			"printed acme/proj's entries only, leaving out 3 other repositories', 2 of them directories no GitHub origin names",
 		]);
 		const all = messages({ since: "2026-11-01", repository: null }, { env: {}, home });
 		expect(all.map((m) => m.kind === "message" && [m.repository, m.text]).filter(Boolean)).toEqual([
 			["acme/proj", "and test"],
 			["Acme/Old", "old work"],
-			[other, "hosted work"],
+			[scratch, "hosted work"],
 		]);
 		// A provider row SQLite cannot read, with no message of its own, maps no session and fails no read.
 		const broken = new DatabaseSync(state);
@@ -881,22 +878,14 @@ describe("messages", () => {
 		// A forge but GitHub names no repository, so the directory stands for it.
 		expect(scope.name(join(home, "hosted"))).toBe(join(home, "hosted"));
 		expect(scope.name(join(home, "mirrored"))).toBe("acme/proj");
-		expect(scope.origin("https://kixel.quest/acme/proj")).toBeNull();
-		expect(scope.origin("/srv/mirror/proj")).toBeNull();
 		const broken = join(home, "broken");
 		mkdirSync(broken);
 		writeFileSync(join(broken, ".git"), "gitdir: /nonexistent\n");
 		expect(scope.name(broken)).toBe(broken);
-		// A remote with two URLs: the configured last one names it, and git fetches from the first, which is what
-		// Codex records (`git remote get-url origin`), so both are its own.
+		// A remote with two URLs: the configured last one names it.
 		const two = checkout(join(home, "two"), "https://github.com/acme/first.git");
 		configure(two, { "remote.origin.url": "https://github.com/acme/second.git" });
 		expect(scope.name(two)).toBe("acme/second");
-		expect(["acme/first", "acme/second", "acme/other"].map((one) => scope.names(two, undefined, one))).toEqual([
-			true,
-			true,
-			false,
-		]);
 	});
 
 	test("the command prints only its checkout's repository, every one with --all, and needs a named origin", () => {

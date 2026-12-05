@@ -128,11 +128,6 @@ async function holdingHostMetrics(env: NodeJS.ProcessEnv, action: () => void | P
 	});
 }
 
-/** The local choices, including a pre-login transcript choice. Uploads also need a current, unrefused token. */
-export function telemetryConfig(url: string, env: NodeJS.ProcessEnv = process.env) {
-	return { hostMetrics: hostMetricsEnabled(env), transcripts: loginFor(url, env)?.transcripts ?? false };
-}
-
 /** Apply any explicit or first-run telemetry choices made at setup. */
 export async function setupTelemetry(
 	options: { decisions?: boolean; hostMetrics?: boolean; transcripts?: boolean; reconfigure?: boolean },

@@ -169,16 +169,6 @@ fakes("a branch tracking the PR's branch continues its session, and one tracking
 	expect(base.stderr).toContain("has none to resume");
 });
 
-fakes("a detached checkout names the branches at its head to pass as --branch", async () => {
-	const s = setup();
-	git(s.repo, "checkout", "-q", "--detach");
-	const detached = await quest("--root", s.repo, "review");
-	expect(detached.code).toBe(2);
-	expect(detached.stderr).toContain(
-		"pass --branch to name the branch whose review session this continues, such as --branch feature",
-	);
-});
-
 fakes.each(["codex", "claude"] as const)(
 	"a branch behind its base is reviewed from its merge base (%s)",
 	async (harness) => {

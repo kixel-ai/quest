@@ -2,8 +2,12 @@ import {
 	ARMS,
 	type BreakageRecord,
 	breakageKey,
+	type GatedRun,
+	isCommandName,
 	parseBreakage,
+	parseGated,
 	parseRouting,
+	parser,
 	ROLES,
 	type Role,
 	type Routing,
@@ -11,43 +15,6 @@ import {
 
 // What `quest` sends Kixel Quest: each agent session's record and each breakage, strictly parsed so the store never
 // keeps one in part. `quest` writes these shapes, so a change here is a wire change: update both ends together.
-
-/** Checks that throw `malformed <what>: <field>` on any missing, extra, or ill-typed field. */
-function parser(what: string) {
-	const fail = (field: string): never => {
-		throw new Error(`malformed ${what}: ${field}`);
-	};
-	const isObject = (value: unknown): value is Record<string, unknown> =>
-		typeof value === "object" && value !== null && !Array.isArray(value);
-	const text = (value: unknown, field: string): string =>
-		typeof value === "string" && value !== "" ? value : fail(field);
-	const maybe = (value: unknown, field: string): string | null => (value === null ? null : text(value, field));
-	const count = (value: unknown, field: string): number =>
-		typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : fail(field);
-	const flag = (value: unknown, field: string): boolean => (typeof value === "boolean" ? value : fail(field));
-	const instant = (value: unknown, field: string): string => {
-		const at = text(value, field);
-		const match = /^(\d{4})-(\d\d)-(\d\d)T\d\d:\d\d:\d\d(\.\d+)?Z$/.exec(at);
-		if (!match || Number.isNaN(Date.parse(at))) return fail(field);
-		const date = new Date(0);
-		date.setUTCFullYear(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
-		const valid = date.getUTCMonth() === Number(match[2]) - 1 && date.getUTCDate() === Number(match[3]);
-		return valid ? at : fail(field);
-	};
-	const oneOf = <T extends string>(value: unknown, options: readonly T[], field: string): T =>
-		options.includes(value as T) ? (value as T) : fail(field);
-	const exact = (value: Record<string, unknown>, keys: string[], field: string) => {
-		const extra = Object.keys(value).find((key) => !keys.includes(key));
-		if (extra !== undefined) fail(`${field} has an unknown field ${extra}`);
-	};
-	const pull = (value: unknown, field: string): number =>
-		Number.isSafeInteger(value) && (value as number) > 0 ? (value as number) : fail(field);
-	const repository = (value: unknown, field: string): string => {
-		const name = text(value, field);
-		return /^[a-z\d._-]+\/[a-z\d._-]+$/.test(name) ? name : fail(`${field} is not a lowercase owner/repo`);
-	};
-	return { fail, isObject, text, maybe, count, flag, instant, oneOf, exact, pull, repository };
-}
 
 // A breakage, as `quest` and the index's own reads of merged PRs send it: the shape and parser are Quest's.
 export {
@@ -59,71 +26,6 @@ export {
 	parseBreakage,
 	type Seat,
 } from "@kixel-ai/quest-core/core";
-
-// What a session record keeps of a command it ran: each program's name and, where it takes one, its subcommand, such
-// as `cd; cargo build; tail`. The sender keeps arguments on the host, since a command line can carry a secret, and
-// this check refuses a record that carries one anyway: a program is a plain short name, and a subcommand only one of
-// the fixed `VERBS` of a program that takes one. Keep these lists equal to the sender's.
-
-/** The longest name a record keeps, in characters. */
-const COMMAND_LIMIT = 200;
-
-/** A program's name: a path's last part, short and of plain characters, or `?` for one written otherwise. */
-const PROGRAM = /^(?:[A-Za-z0-9._+][A-Za-z0-9._+-]{0,31}|\?)$/;
-
-/** The subcommands a record keeps, a fixed list rather than any word's shape, so no data read as one is stored. */
-const VERBS = new Set(
-	`add all api apply audit auth bench blame branch build check checkout cherry-pick ci clean clippy clone commit
-	compose config coverage create daemon delete deploy describe dev develop diff disable doc enable eval exec fetch
-	flake fmt format gate gc generate get grep init install issue lint lock log logs merge metadata mod mv nextest
-	outdated pr ps publish pull push rebase release remove repo reset restart restore rev-parse review rm run search serve
-	shell show start stash status stop switch sync tag test tidy tree typecheck uninstall update upgrade usage vet
-	watch workflow worktree x`.split(/\s+/),
-);
-
-/** Programs whose first argument names what they do, kept as its subcommand; any other program's is data. */
-const SUBCOMMANDS = new Set([
-	"apt",
-	"brew",
-	"bun",
-	"bunx",
-	"cargo",
-	"deno",
-	"dnf",
-	"docker",
-	"gh",
-	"git",
-	"go",
-	"just",
-	"kubectl",
-	"make",
-	"nix",
-	"npm",
-	"npx",
-	"pnpm",
-	"podman",
-	"quest",
-	"rustup",
-	"systemctl",
-	"uv",
-	"yarn",
-]);
-
-/** Whether `name` is program names alone: each `; `-separated part a program and, where it takes one, a subcommand. */
-function isCommandName(name: string): boolean {
-	return (
-		name.length > 0 &&
-		name.length <= COMMAND_LIMIT &&
-		name.split("; ").every((part) => {
-			const [program = "", sub, ...rest] = part.split(" ");
-			return (
-				rest.length === 0 &&
-				PROGRAM.test(program) &&
-				(sub === undefined || (SUBCOMMANDS.has(program) && VERBS.has(sub)))
-			);
-		})
-	);
-}
 
 /**
  * What a session waited on, timed by the tool that waited: queued in `quest gate`, running a gated command, waiting
@@ -142,18 +44,7 @@ export interface SessionWait {
 	until: string | null;
 }
 
-/** One outermost `quest gate` run, its instants ISO 8601 UTC. */
-export interface GatedRun {
-	/** The programs it ran: no arguments. */
-	command: string;
-	/** When it asked to be admitted. */
-	start: string;
-	/** When it was admitted; null for a run that ended while queued. */
-	admitted: string | null;
-	end: string;
-	/** The CPU milliseconds its command used; null where the gate ran it outside a systemd scope. */
-	cpu: number | null;
-}
+export type { GatedRun };
 
 /** One shell call a session's harness ran, its instants ISO 8601 UTC. */
 export interface ShellCall {
@@ -376,25 +267,6 @@ function command(value: unknown, field: string): string {
 
 /** CPU milliseconds, or null. */
 const cpu = (value: unknown, field: string): number | null => (value === null ? null : record.count(value, field));
-
-/** A gated run, failing on an admission outside its run. */
-function parseGated(value: unknown): GatedRun {
-	const { fail, isObject, instant, exact } = record;
-	if (!isObject(value)) return fail("a gated run");
-	exact(value, ["command", "start", "admitted", "end", "cpu"], "a gated run");
-	const run: GatedRun = {
-		command: command(value.command, "a gated command"),
-		start: instant(value.start, "a gated run's start"),
-		admitted: value.admitted === null ? null : instant(value.admitted, "a gated run's admission"),
-		end: instant(value.end, "a gated run's end"),
-		cpu: cpu(value.cpu, "a gated run's CPU"),
-	};
-	const [start, end] = [Date.parse(run.start), Date.parse(run.end)];
-	const admitted = run.admitted === null ? start : Date.parse(run.admitted);
-	if (admitted < start || end < admitted) fail("a gated run's instants are out of order");
-	if (run.admitted === null && run.cpu !== null) fail("a gated run that never started used CPU");
-	return run;
-}
 
 /** A shell group, failing on one without calls or a call that ends before it starts. */
 function parseGroup(value: unknown): ShellGroup {

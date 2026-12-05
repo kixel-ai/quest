@@ -1,4 +1,4 @@
-import { ALERT_BODY_LIMIT, QUOTA_RESOURCES, TASK_UPLOAD_LIMIT } from "@kixel-ai/quest-core/core";
+import { ALERT_BODY_LIMIT, QUOTA_RESOURCES } from "@kixel-ai/quest-core/core";
 import { Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
@@ -26,10 +26,8 @@ import * as incidents from "./incidents";
 import { appClient, type Credentials, credentials } from "./installation";
 import * as live from "./live";
 import * as login from "./login";
-import * as mbx from "./mbx";
 import * as members from "./members";
 import * as metrics from "./metrics";
-import * as nix from "./nix";
 import * as overview from "./overview";
 import * as queues from "./queue";
 import * as quota from "./quota";
@@ -41,7 +39,6 @@ import { browsing, Metrics, Series } from "./series";
 import * as shortLinks from "./short-links";
 import { numberOf } from "./slugs";
 import * as spend from "./spend";
-import * as tasks from "./tasks";
 import * as timing from "./timing";
 import * as transcripts from "./transcripts";
 import * as trends from "./trends";
@@ -68,36 +65,6 @@ const FLOW_AGE = 10 * 60;
 
 // GitHub signs its deliveries instead, and caps a payload at 25 MB.
 app.post("/github/webhook", bodyLimit({ maxSize: 25 * 1024 * 1024 }), (c) => receive(c.env, c.req.raw, Date.now()));
-
-// A GitHub Actions job's key for the shared mbx Rust cache, traded for its OIDC token (src/mbx.ts). The answer holds a
-// secret, so nothing may keep it.
-app.post("/mbx/credentials", async (c) => {
-	c.header("Cache-Control", "no-store");
-	const outcome = await mbx.credentials(c.env, c.req.header("Authorization"), Date.now());
-	if (outcome.status !== 200) return c.json({ error: outcome.error }, outcome.status);
-	return c.json(outcome.body);
-});
-
-// `quest run`'s task result cache (src/tasks.ts): a lookup names a run's digests, and an upload holds one pass with its
-// reports, whose JUnit XML can run to megabytes.
-for (const [path, limit, handle] of [
-	["/tasks/lookup", tasks.LOOKUP_LIMIT, tasks.lookup],
-	["/tasks/upload", TASK_UPLOAD_LIMIT, tasks.upload],
-] as const) {
-	app.post(
-		path,
-		bodyLimit({ maxSize: limit, onError: (c) => c.json({ error: `Over ${limit} bytes.` }, 413) }),
-		async (c) => {
-			let body: string;
-			try {
-				body = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(await c.req.arrayBuffer());
-			} catch {
-				return c.json({ error: "Not UTF-8." }, 400);
-			}
-			return handle(c.env, c.req.header("Authorization"), body, Date.now());
-		},
-	);
-}
 
 // `quest`'s record sender, with a token from `quest login` rather than a cookie. One upload holds the sessions a host queued
 // for one repository, which comes to kilobytes each; the limit keeps a Worker from parsing more than it can hold.
@@ -2228,23 +2195,7 @@ export { Tokens } from "./tokens";
 alert.watch();
 
 export default {
-	// The Nix cache shares the Worker for its tokens and repository index, but none of the site's routes.
-	async fetch(request, env, ctx) {
-		if (new URL(request.url).hostname !== nix.HOST) return app.fetch(request, env, ctx);
-		let res: Response;
-		try {
-			res = await nix.serve(request, env, ctx);
-		} catch (err) {
-			// Paged as the site's routes are, since a broken cache only shows as every host building what it would fetch.
-			const ray = request.headers.get("cf-ray") ?? undefined;
-			const path = new URL(request.url).pathname;
-			console.error(`the Nix cache failed: ${request.method} ${path} (ray ${ray ?? "none"}):`, err);
-			alert.reportRequest({ route: `${request.method} nix`, version: env.VERSION.id, ray, error: err, pager: "nix" });
-			res = new Response("Something went wrong.\n", { status: 500, headers: { "Cache-Control": "no-store" } });
-		}
-		res.headers.set(VERSION_HEADER, env.VERSION.id);
-		return res;
-	},
+	fetch: app.fetch,
 	async scheduled(_controller, env, ctx) {
 		// The posts log, and each alerts log, is replayed for an entry whose derive failed after it was appended.
 		const now = Date.now();

@@ -36,7 +36,7 @@ export type CallLine = Sample &
 	);
 
 /** Where the call samples are logged. */
-export const callsDirectory = (env: NodeJS.ProcessEnv = process.env) => logDirectory("calls", env);
+const callsDirectory = (env: NodeJS.ProcessEnv = process.env) => logDirectory("calls", env);
 
 /** Append `line` to today's call log. Throws when it cannot write. */
 export function logCall(line: CallLine, env: NodeJS.ProcessEnv = process.env, now = Date.parse(line.at)): void {

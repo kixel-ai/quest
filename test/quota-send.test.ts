@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { expect, test } from "bun:test";
@@ -211,8 +211,6 @@ test("each attempt records the command that made it, its route without IDs, and 
 	await quotaPass(h.deps);
 	expect(h.counts.map((p) => p.requests)).toEqual([9]);
 	h.clock.now += QUOTA_AGE + 2 * HOUR;
-	// An older quest starts the new hour's counter first.
-	appendFileSync(join(h.env.XDG_STATE_HOME, "quest", "github-requests", String(Math.floor(h.clock.now / HOUR))), ".");
 	await count("https://api.github.com/user");
 	expect(existsSync(hour)).toBe(false);
 	expect(existsSync(`${hour}.routes`)).toBe(false);

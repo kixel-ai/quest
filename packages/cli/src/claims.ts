@@ -139,14 +139,10 @@ async function base(client: GitHub, self: Info, prefix: string): Promise<Info> {
 	return up;
 }
 
-/** The repository a checkout of `repository`, whose tree sits at `prefix`, opens its PRs on, as `upstream` finds it. */
-export async function baseRepository(client: GitHub, repository: Repository, prefix: string): Promise<Repository> {
-	return (await destination(client, repository, prefix)).repository;
-}
-
 /**
- * {@link baseRepository} with its GitHub ID, and whether it is `fixed`: only a repository that is no fork opens its PRs
- * on itself whatever its parents adopt, where a fork's moves to its upstream once that keeps the quest tree.
+ * The repository a checkout of `repository`, whose tree sits at `prefix`, opens its PRs on, as `upstream` finds it,
+ * with its GitHub ID, and whether it is `fixed`: only a repository that is no fork opens its PRs on itself whatever its
+ * parents adopt, where a fork's moves to its upstream once that keeps the quest tree.
  */
 export async function destination(
 	client: GitHub,
@@ -318,7 +314,7 @@ export async function target(root: string, remote: string, deps: ClaimDependenci
 }
 
 /** What the upstream holds, read with one `ls-remote`. */
-export interface UpstreamRefs {
+interface UpstreamRefs {
 	/** The default branch's tip, fetched so it can be read and built on. */
 	base: string;
 	/** The `quest/*` branches, with their tips. */
