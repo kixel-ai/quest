@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -12,6 +12,9 @@ export function configDirectory(env: NodeJS.ProcessEnv): string {
 export function isObject(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
+
+/** A short, stable file name for `text`. */
+export const digest = (text: string) => createHash("sha256").update(text).digest("hex").slice(0, 32);
 
 /** Read a configuration object, with no settings when the file is missing. */
 export function readObject(path: string, fd?: number): Record<string, unknown> {

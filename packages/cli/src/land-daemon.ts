@@ -5,7 +5,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { array, GitHub, type GitHubDependencies, object, string } from "@kixel-ai/quest-core/github/client";
 import type { Repository } from "@kixel-ai/quest-core/core";
-import { git } from "./land";
+import { BOT, git } from "./land";
 import { lockFile } from "./lock";
 
 /** A request to GitHub's API as the App itself, signed with its key. */
@@ -81,8 +81,8 @@ export function privateRepository(state: string): string {
 	if (!existsSync(path)) {
 		mkdirSync(path, { mode: 0o700 });
 		git(path, ["init", "--bare", "--quiet"]);
-		git(path, ["config", "user.name", "moq-bot"]);
-		git(path, ["config", "user.email", "moq-bot@users.noreply.github.com"]);
+		git(path, ["config", "user.name", BOT.GIT_AUTHOR_NAME]);
+		git(path, ["config", "user.email", BOT.GIT_AUTHOR_EMAIL]);
 	}
 	return path;
 }

@@ -40,7 +40,7 @@ export interface Claims {
 export class Refused extends Error {}
 
 /** What a verifier reads: GitHub's keys over `fetch`, and the time. */
-export interface VerifierOptions {
+interface VerifierOptions {
 	fetch?: typeof fetch;
 	now?: () => number;
 }

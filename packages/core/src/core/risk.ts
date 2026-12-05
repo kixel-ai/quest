@@ -181,11 +181,6 @@ export interface RiskFile {
 	high: HighPath[];
 	low: LowPath[];
 	problems: string[];
-	/**
-	 * Why a retired section, `## Automatic`, may not stay: `quest check` reports it, but a read of the base's file ignores
-	 * it, granting nothing from it, so the change converting a repository's file can still be reviewed.
-	 */
-	retired: string[];
 }
 
 /**
@@ -224,11 +219,7 @@ export function parseRiskFile(text: string): RiskFile {
 		});
 	const high = items("High", (item) => pathItem(text, item, "High", "why its change is high"));
 	const low = items("Low", (item) => pathItem(text, item, "Low", "why a low change there needs no pick"));
-	const retired =
-		section("Automatic") === null
-			? []
-			: [`${RISK_FILE}'s ## Automatic classes are retired: list the paths a low change may touch under ## Low`];
-	return { high, low, problems, retired };
+	return { high, low, problems };
 }
 
 function headingText(text: string, node: RootContent): string {

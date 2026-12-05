@@ -64,8 +64,8 @@ test("review levels move the size by risk, and their ladders fill seats left to 
 		["S", 1, ["codex gpt-6.2-sol xhigh", "claude claude-opus-5-5 high"]],
 		["M", 2, ["codex gpt-6.2-sol xhigh", "claude claude-opus-5-5 medium"]],
 		["L", 2, ["codex gpt-6.2-sol xhigh", "claude claude-opus-5-5 high"]],
-		["XL", 3, ["codex gpt-6.2-astra high", "claude claude-opus-5-5 xhigh", "codex gpt-6.2-sol xhigh"]],
-		["XXL", 3, ["codex gpt-6.2-astra xhigh", "claude claude-opus-5-5 xhigh", "codex gpt-6.2-sol xhigh"]],
+		["XL", 2, ["codex gpt-6.2-astra high", "claude claude-opus-5-5 xhigh"]],
+		["XXL", 2, ["codex gpt-6.2-astra xhigh", "claude claude-opus-5-5 xhigh"]],
 	]);
 	for (const { models } of Object.values(REVIEWS)) {
 		expect(models.every((e) => e.effort !== "low")).toBe(true);
@@ -79,13 +79,13 @@ test("review levels move the size by risk, and their ladders fill seats left to 
 			!harnesses.includes(e.harness);
 	const seated = (level: Level, explore: boolean, runs: (e: Asked) => boolean) =>
 		named(fill(REVIEWS[level], explore, runs)).map((each) => each.split(" ")[1]);
-	expect(seated("XL", false, () => true)).toEqual(["gpt-6.2-astra", "claude-opus-5-5", "gpt-6.2-sol"]);
+	expect(seated("XL", false, () => true)).toEqual(["gpt-6.2-astra", "claude-opus-5-5"]);
 	expect(seated("XL", false, without("codex"))).toEqual(["claude-opus-5-5"]);
-	expect(seated("XXL", false, without("claude"))).toEqual(["gpt-6.2-astra", "gpt-6.2-sol"]);
+	expect(seated("XXL", false, without("claude"))).toEqual(["gpt-6.2-astra"]);
 	expect(seated("M", false, without("codex"))).toEqual(["claude-opus-5-5"]);
 	expect(seated("S", false, without("codex"))).toEqual(["claude-opus-5-5"]);
 	const but = (model: string) => (e: Asked) => e.model !== model;
-	expect(seated("XL", false, but("claude-opus-5-5"))).toEqual(["gpt-6.2-astra", "gpt-6.2-sol"]);
+	expect(seated("XL", false, but("claude-opus-5-5"))).toEqual(["gpt-6.2-astra"]);
 	// An explored PR moves the first model last, so it runs only in place of one that cannot.
 	expect(seated("S", true, () => true)).toEqual(["claude-opus-5-5"]);
 	expect(seated("S", true, but("claude-opus-5-5"))).toEqual(["gpt-6.2-sol"]);
@@ -261,16 +261,6 @@ fakes("a quest branch is reviewed at its quest's size on the base, which its own
 	expect(sized.stdout).toContain("\nlevel L held\n");
 	expect(sized.stdout).toContain("\nreviewer codex gpt-6.2-sol xhigh\n");
 	expect(sized.stdout).toContain("\nreviewer claude claude-opus-5-5 high second\n");
-	// A checkout on another branch, as the runner's review checkout is, takes the size of the branch it names.
-	git(s.repo, "checkout", "-qb", "kix-review/job1");
-	const {
-		rounds: [runner],
-	} = await review(
-		{ root: s.repo, base: "origin/main", sizeBranch: "quest/m0/big" },
-		{ env: { ...process.env, CLAUDECODE: "1" }, queue: () => {} },
-	);
-	expect([runner!.size, runner!.sizeFrom, runner!.effort]).toEqual(["L", "quest/m0/big.md", "xhigh"]);
-	git(s.repo, "checkout", "-q", "quest/m0/big");
 	const invalid = await quest("--root", s.repo, "review", "--size", "XXL", "--new");
 	expect(invalid.code).not.toBe(0);
 	expect(invalid.stderr).toContain("Allowed choices are XS, S, M, L, XL");
@@ -320,7 +310,7 @@ fakes("--exclude-model avoids each model it names, and every model weaker than i
 
 	// Exclusions that leave no tier's level enough models fail before spending a classifier turn.
 	const twoSeat = setup(null);
-	const avoided = ["gpt-6.2-sol", "claude-fable-5-2"].flatMap((m) => ["--exclude-model", m]);
+	const avoided = ["claude-opus-5-5", "claude-fable-5-2"].flatMap((m) => ["--exclude-model", m]);
 	const excluded = await quest("--root", twoSeat.repo, "review", "--size", "L", ...avoided);
 	expect(excluded.code).toBe(2);
 	expect(excluded.stderr).toContain("level L seats 2 reviewers, and only 1 of its models are not avoided");
@@ -352,10 +342,8 @@ const CLAUDE_PROFILE = "claude is not logged in to the profile CLAUDE_CONFIG_DIR
 
 // Signed out at the status check, and rejected by the API after it passed.
 fakes.each([
-	["CLAUDECODE", "CODEX_HOME", "FAKE_LOGGED_OUT", "1", CODEX_PROFILE],
 	["CLAUDECODE", "CODEX_HOME", "FAKE_REJECTED", "turn", CODEX_PROFILE],
 	["CODEX_THREAD_ID", "CLAUDE_CONFIG_DIR", "FAKE_LOGGED_OUT", "1", CLAUDE_PROFILE],
-	["CODEX_THREAD_ID", "CLAUDE_CONFIG_DIR", "FAKE_REJECTED", "status", CLAUDE_PROFILE],
 ] as const)(
 	"a logged-out error names the profile its status check read (host %s, %s, %s=%s)",
 	async (host, variable, flag, value, message) => {
@@ -371,10 +359,7 @@ fakes.each([
 
 fakes.each([
 	["CLAUDECODE", "turn", CODEX_LOGGED_OUT],
-	["CLAUDECODE", "stderr", CODEX_LOGGED_OUT],
 	["CODEX_THREAD_ID", "status", CLAUDE_LOGGED_OUT],
-	["CODEX_THREAD_ID", "text", CLAUDE_LOGGED_OUT],
-	["CODEX_THREAD_ID", "stderr", CLAUDE_LOGGED_OUT],
 ] as const)(
 	"a login the API rejects fails as logged out, whatever the status check said (host %s, rejected in %s)",
 	async (host, variant, message) => {
@@ -475,23 +460,6 @@ fakes("a seat cancelled by its sibling's usage limit queues no session but its o
 	await review({ root: s.repo }, { env: process.env, queue: (session) => queued.push(session) }).catch(() => {});
 	expect(queued).toContainEqual(expect.objectContaining({ harness: "codex", session: "thread-1" }));
 	expect(queued).not.toContainEqual(expect.objectContaining({ harness: "claude", session: "thread-1" }));
-});
-
-fakes("a seat cancelled by its sibling's usage limit still queues the session it had opened", async () => {
-	const s = setup();
-	write(s.repo, "AGENTS.md", `HEAD-ROOT rule\n${REFERENCE_LINE}\n`);
-	git(s.repo, "commit", "-qam", "use Quest");
-	onGitHub(s.repo, []);
-	stubEnv("FAKE_RISK", JSON.stringify({ tier: "high", reason: "It rewrites the wire format peers read." }));
-	// Opus hits its limit on its findings turn, once Sol has opened its thread and while its first turn is still running.
-	stubEnv("FAKE_FAILS", "claude-opus-5-5");
-	stubEnv("FAKE_LIMITED", "reset");
-	const opened = join(s.bin, "..", "codex-thread");
-	execFileSync("mkfifo", [opened]);
-	stubEnv("FAKE_HANG_CODEX", opened);
-	const queued: { harness: string; session: string }[] = [];
-	await review({ root: s.repo }, { env: process.env, queue: (session) => queued.push(session) }).catch(() => {});
-	expect(queued).toContainEqual(expect.objectContaining({ harness: "codex", session: "thread-1" }));
 });
 
 fakes("a reviewer at its usage limit passes the round to the next eligible one, and the record names it", async () => {

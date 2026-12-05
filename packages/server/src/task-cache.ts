@@ -1,8 +1,8 @@
 import { TASK_CACHE_EVENTS_LIMIT, parseTaskCacheEvent, type TaskCacheEvent } from "@kixel-ai/quest-core/core";
 
 import { bearer, match } from "./auth";
-import { type Connection, insert, rows } from "./clickhouse";
-import { bounded, json } from "./http";
+import { type Connection, insert, rows } from "./shared/clickhouse";
+import { bounded, json } from "./shared/http";
 import type { IngestConfig } from "./ingest";
 
 /** A metrics bucket outside the accepted owner/repository name space. */

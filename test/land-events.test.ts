@@ -122,9 +122,9 @@ test("a failed ID read is read again by the next event", async () => {
 	expect(ids).toEqual([7]);
 });
 
-test("a misconfigured ingest server leaves the queue running without reporting", () => {
-	const warnings: string[] = [];
-	const deps = { now: () => 0, warn: (line: string) => warnings.push(line), fetch };
-	expect(queueReporter("acme/proj", async () => 7, "main", { QUEST_INGEST_TOKEN: "host" }, deps)).toBeUndefined();
-	expect(warnings).toEqual([expect.stringContaining("QUEST_INGEST_TOKEN is set without QUEST_INGEST_URL")]);
+test("a misconfigured ingest server fails at startup", () => {
+	const deps = { now: () => 0, warn: () => {}, fetch };
+	expect(() => queueReporter("acme/proj", async () => 7, "main", { QUEST_INGEST_TOKEN: "host" }, deps)).toThrow(
+		"QUEST_INGEST_TOKEN is set without QUEST_INGEST_URL",
+	);
 });

@@ -1,6 +1,6 @@
 import { generateKeyPairSync } from "node:crypto";
 import { afterEach, expect, spyOn, test } from "bun:test";
-import { github } from "../src/github";
+import { github } from "../src/shared/github";
 
 afterEach(() => {
 	(globalThis.fetch as unknown as { mockRestore?(): void }).mockRestore?.();

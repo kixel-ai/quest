@@ -6,11 +6,10 @@ import { join } from "node:path";
 import { describe, expect, test } from "bun:test";
 
 import { track } from "./fixers";
-import { readRemote } from "../packages/cli/src/land";
 import { pin } from "../packages/core/src/github/land";
 import { QUEUE_CHECK } from "../packages/cli/src/land-queue";
 import type { FixContext } from "../packages/cli/src/land-watch-fix";
-import { tempDir } from "./fixture";
+import { readRemote, tempDir } from "./fixture";
 import { git, eventFile, queued, report, shown, queueSetup, behind } from "./land-shared";
 
 describe.skipIf(process.platform === "win32")("the watcher's own queue", () => {

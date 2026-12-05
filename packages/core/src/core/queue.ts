@@ -36,10 +36,7 @@ export interface QueueUpload {
 	events: QueueEvent[];
 }
 
-const { fail, isObject, text, maybe, instant, oneOf, exact, pull, repository, sha } = parser("queue post");
-
-const ms = (value: unknown, field: string): number =>
-	Number.isSafeInteger(value) && (value as number) >= 0 ? (value as number) : fail(field);
+const { fail, isObject, text, maybe, instant, oneOf, exact, pull, repository, sha, whole } = parser("queue post");
 
 function event(value: unknown): QueueEvent {
 	if (!isObject(value)) return fail("an event");
@@ -54,7 +51,7 @@ function event(value: unknown): QueueEvent {
 		candidate: sha(value.candidate, "an event's candidate"),
 		state: oneOf(value.state, QUEUE_STATES, "an event's state"),
 		at: instant(value.at, "an event's time"),
-		durationMs: value.durationMs === null ? null : ms(value.durationMs, "an event's duration"),
+		durationMs: value.durationMs === null ? null : whole(value.durationMs, "an event's duration"),
 		reason,
 	};
 }

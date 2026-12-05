@@ -22,7 +22,7 @@ import {
 } from "@kixel-ai/quest-core/github/client";
 import type { Repository } from "@kixel-ai/quest-core/core";
 import { land } from "./hold";
-import { commandEnvironment, contexts, git, type RemoteRead, tryGit } from "./land";
+import { BOT, commandEnvironment, contexts, git, type RemoteRead, tryGit } from "./land";
 import { push, remoteHead } from "./land-head";
 import { Refusal } from "@kixel-ai/quest-core/core";
 import { excerpt, save } from "./land-daemon";
@@ -464,7 +464,7 @@ async function bump(
 		// A newer bump merges the open PR's head with the base, with the fresh bump as its tree, so the
 		// branch only moves forward and the squash lands just the bump.
 		const parents = previous ? ["-p", previous, "-p", baseSha] : ["-p", baseSha];
-		const commit = git(checkout, ["commit-tree", tree, ...parents, "-m", title], { env: IDENTITY });
+		const commit = git(checkout, ["commit-tree", tree, ...parents, "-m", title], { env: BOT });
 
 		const id = open ? string(open.node_id) : undefined;
 		// GitHub keeps auto-merge armed across a push, which would land the new head unchecked by this pass.
@@ -542,13 +542,6 @@ function bumpCache(state: string, target: Repository): string {
 	}
 	return cache;
 }
-
-const IDENTITY = {
-	GIT_AUTHOR_NAME: "moq-bot",
-	GIT_AUTHOR_EMAIL: "moq-bot@users.noreply.github.com",
-	GIT_COMMITTER_NAME: "moq-bot",
-	GIT_COMMITTER_EMAIL: "moq-bot@users.noreply.github.com",
-};
 
 /**
  * Land a bump whose head is `record.head`. A base that requires checks, or has a merge queue, gates the

@@ -51,7 +51,7 @@ export function attributeGitHubRequests(name: string): void {
  * A request's route without IDs, such as `GET /repos/kixel-ai/quest/pulls/:n`, or a GraphQL query's operation name,
  * else its first three nested fields, so the same repository's queries stay apart.
  */
-export function requestRoute(input: string | URL | Request, init?: RequestInit): string {
+function requestRoute(input: string | URL | Request, init?: RequestInit): string {
 	const url = new URL(input instanceof Request ? input.url : input);
 	const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
 	if (url.pathname === "/graphql" && typeof init?.body === "string") {
@@ -123,22 +123,19 @@ export function countGitHubRequests(
 			const path = join(dir, String(hour));
 			if (lastHour !== hour) {
 				observe(dir, at);
-				// An older quest on the host may have started the hour's counter, so the routes file marks the hour.
-				if (!existsSync(`${path}.routes`)) {
+				// The first process to count in an hour prunes the hours past the quota's age.
+				if (!existsSync(path))
 					for (const name of readdirSync(dir)) {
 						const named = /^(\d+)(?:\.routes)?$/.exec(name);
 						if (named && Number(named[1]) < hour - QUOTA_AGE / REQUEST_HOUR)
 							rmSync(join(dir, name), { force: true });
 					}
-				}
 				lastHour = hour;
 			}
 			// One byte with O_APPEND lets concurrent CLI processes increment without a read-modify-write race, and one
 			// short line appends the same way. The count stays a byte per attempt for an older sender on the host.
 			appendFileSync(path, ".", { mode: 0o600 });
 			routes = `${path}.routes`;
-			// Create the routes file now, so it marks the hour before the first answer.
-			appendFileSync(routes, "", { mode: 0o600 });
 		} catch (error) {
 			failed(error);
 		}

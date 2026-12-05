@@ -421,7 +421,7 @@ const CARRIED_VARIABLES = [
 ];
 
 /**
- * Prefixes of carried variables: Quest's gate (admission, priority, its record), mbx's cache configuration, and AWS
+ * Prefixes of carried variables: Quest's gate (admission and priority), mbx's cache configuration, and AWS
  * credentials and profiles, such as mbx's remote reads.
  */
 const CARRIED_PREFIXES = ["QUEST_GATE_", "MBX_", "AWS_"];
@@ -717,7 +717,7 @@ export async function run(options: RunOptions, io: RunIO): Promise<number> {
 				// Raised whenever the digest's material changes meaning, so no earlier pass matches.
 				version: 5,
 				system: `${process.arch}-${process.platform}`,
-				shell: shell!.derivation,
+				shell: shell!,
 				run: task.run,
 				environment: Object.entries(task.environment).sort(),
 				variables: keyedEffective,
@@ -1166,28 +1166,12 @@ function cargoBaselines(
 
 /** What a unit's gate measured, from the file its `--metrics-out` wrote, or null when it wrote none it could read. */
 function unitMeasures(path: string): UnitMetrics | null {
-	let text: string;
 	try {
-		text = readFileSync(path, "utf8");
+		// This run's own gate wrote it (see `own`).
+		return JSON.parse(readFileSync(path, "utf8")) as UnitMetrics;
 	} catch (error) {
 		// A gate that measured nothing, as one nested in an enclosing gate's scope, writes no file.
 		if ((error as NodeJS.ErrnoException).code !== "ENOENT") warnHostMetrics(error);
-		return null;
-	}
-	try {
-		const value = JSON.parse(text) as Record<string, unknown>;
-		const reading = (field: keyof UnitMetrics) => {
-			const each = value[field];
-			return typeof each === "number" && Number.isFinite(each) && each >= 0 ? each : null;
-		};
-		return {
-			cpuMs: reading("cpuMs"),
-			peakMemBytes: reading("peakMemBytes"),
-			ioReadBytes: reading("ioReadBytes"),
-			ioWriteBytes: reading("ioWriteBytes"),
-		};
-	} catch (error) {
-		warnHostMetrics(error);
 		return null;
 	}
 }

@@ -46,7 +46,7 @@ export interface CiPostDependencies {
 }
 
 /** The job in its run attempt, as GitHub Actions' environment and the job's OIDC token both name the attempt. */
-export function actionsRun(env: NodeJS.ProcessEnv, options: CiPostOptions, now: number): CiRun {
+function actionsRun(env: NodeJS.ProcessEnv, options: CiPostOptions, now: number): CiRun {
 	const need = (name: string): string => {
 		const value = env[name];
 		if (!value) throw new Error(`quest ci post runs in a GitHub Actions job, but ${name} is unset`);

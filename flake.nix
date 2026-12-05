@@ -102,7 +102,10 @@
         { pkgs, system }:
         let
           # A flake build cannot see tags, so it reports its commit.
-          quest = pkgs.callPackage ./nix/package.nix { rev = self.shortRev or self.dirtyShortRev or null; };
+          rev = self.shortRev or self.dirtyShortRev or null;
+          quest = pkgs.callPackage ./nix/package.nix { inherit rev; };
+          # The kixel.quest visibility server, which the host configuration runs.
+          server = pkgs.callPackage ./nix/server.nix { };
           # A pin from before builds took `rev` reads its version from package.json instead.
           pinnedPackage = "${quest-pinned}/nix/package.nix";
           questPinned = pkgs.callPackage pinnedPackage (
@@ -118,7 +121,7 @@
           # The dev shell's: `quest resolve` for the merge driver; `just` and `bun run quest` run the checkout.
           quest = questPinned;
           packages = {
-            inherit quest;
+            inherit quest server;
             default = quest;
           };
           apps.default = flake-utils.lib.mkApp { drv = quest; };
@@ -153,6 +156,12 @@
           shell.env.TZDIR = "${pkgs.tzdata}/share/zoneinfo";
           checks = {
             package = quest;
+          }
+          # Linux, where the server is deployed and the sandbox runs ClickHouse.
+          // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+            server = pkgs.callPackage ./nix/server-check.nix { inherit server; };
+          }
+          // {
             # The checkout's build checks the tree, since its rules may be newer than the pinned quest's.
             quest = pkgs.runCommand "quest-check" { nativeBuildInputs = [ quest ]; } ''
               quest --root ${self} check

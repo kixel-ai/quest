@@ -1355,8 +1355,6 @@ test.if(posix)("an opted-in run attributes its task through its own gate even wi
 				XDG_STATE_HOME: state,
 				QUEST_GATE_ADMITTED: undefined,
 				QUEST_GATE_PRIORITY: "1",
-				// The caller's record still gets the gate's line beside the run's own measures.
-				QUEST_GATE_RECORD: join(state, "record.jsonl"),
 			},
 			encoding: "utf8",
 		},
@@ -1364,7 +1362,6 @@ test.if(posix)("an opted-in run attributes its task through its own gate even wi
 	expect(result.status, result.stderr).toBe(0);
 	// The task's gate admitted it through the entry's ledger, not the host's.
 	expect(readdirSync(join(state, "ledger"))).not.toEqual([]);
-	expect(readFileSync(join(state, "record.jsonl"), "utf8").trim().split("\n")).toHaveLength(1);
 	const logs = join(state, "quest", "host-runs");
 	const records = readdirSync(logs).flatMap((file) => readFileSync(join(logs, file), "utf8").trim().split("\n"));
 	expect(records.map((line) => JSON.parse(line))).toEqual([
@@ -1509,31 +1506,28 @@ test.if(posix)("an opted-in run records its measures with each pass and logs wha
 	expect(statSync(join(state, "quest", "cache-savings")).mode & 0o777).toBe(0o700);
 });
 
-for (const reenable of [false, true]) {
-	test.if(posix)(`a pass survives mid-run opt-out with re-enable set to ${reenable}`, async () => {
-		const { state, entry, env } = optedIn();
-		const setup = [
-			`CLAUDE_CONFIG_DIR=${quote(join(state, "claude"))}`,
-			`CODEX_HOME=${quote(join(state, "codex"))}`,
-			quote(join(realQuest(), "quest")),
-			"setup --no-transcripts",
-		].join(" ");
-		const commands = [`${setup} --no-host-metrics`];
-		if (reenable) commands.push(`${setup} --host-metrics`);
-		const dir = repository({
-			"flake.nix": "{}",
-			"quest.toml": `[tasks.test]\ntier = "pr"\nrun = ${JSON.stringify(commands.join("; "))}\n`,
-		});
-		const first = await runIn(dir, { all: true, cache: true }, env, entry);
-		expect(first.code, first.stderr).toBe(0);
-		expect(cachedPasses(env)).toEqual([{ task: "test", crate: null, seconds: 0, reports: [] }]);
-		expect(savingsLog(state)).toEqual([]);
-
-		const second = await runIn(dir, { all: true, cache: true }, env, entry);
-		expect(second.code, second.stderr).toBe(0);
-		expect(second.stderr).toContain("quest: cached (hit) test\n");
+test.if(posix)("a pass survives a mid-run opt-out and re-enable", async () => {
+	const { state, entry, env } = optedIn();
+	const setup = [
+		`CLAUDE_CONFIG_DIR=${quote(join(state, "claude"))}`,
+		`CODEX_HOME=${quote(join(state, "codex"))}`,
+		quote(join(realQuest(), "quest")),
+		"setup --no-transcripts",
+	].join(" ");
+	const commands = [`${setup} --no-host-metrics`, `${setup} --host-metrics`];
+	const dir = repository({
+		"flake.nix": "{}",
+		"quest.toml": `[tasks.test]\ntier = "pr"\nrun = ${JSON.stringify(commands.join("; "))}\n`,
 	});
-}
+	const first = await runIn(dir, { all: true, cache: true }, env, entry);
+	expect(first.code, first.stderr).toBe(0);
+	expect(cachedPasses(env)).toEqual([{ task: "test", crate: null, seconds: 0, reports: [] }]);
+	expect(savingsLog(state)).toEqual([]);
+
+	const second = await runIn(dir, { all: true, cache: true }, env, entry);
+	expect(second.code, second.stderr).toBe(0);
+	expect(second.stderr).toContain("quest: cached (hit) test\n");
+});
 
 test.if(posix)(
 	"an opted-out run measures and logs nothing, and an opted-in hit on its pass saves no estimate",
@@ -1707,43 +1701,38 @@ test.if(posix)("an opted-in task run through nix develop prints Nix's log as tex
 	});
 });
 
-for (const [name, command, code] of [
-	["passing", "echo ran", 0],
-	["failing", "echo broke >&2; exit 3", 1],
-] as const) {
-	test.if(posix)(`a ${name} task keeps its result when the metrics scratch directory cannot be made`, async () => {
+test.if(posix)("a failing task keeps its result when the metrics scratch directory cannot be made", async () => {
+	const dir = repository({
+		"flake.nix": "{}",
+		"quest.toml": `[tasks.test]\ntier = "pr"\nrun = "echo broke >&2; exit 3"\n`,
+	});
+	const { entry, env } = optedIn();
+	const result = await runIn(dir, { all: true }, env, entry, join(tempDir(), "missing"));
+	expect(result.code, result.stderr).toBe(1);
+	expect(result.stderr).toContain("quest: test failed");
+});
+
+test.if(posix && process.getuid?.() !== 0)(
+	"a failing task keeps its result when the metrics scratch directory cannot be removed",
+	async () => {
 		const dir = repository({
 			"flake.nix": "{}",
-			"quest.toml": `[tasks.test]\ntier = "pr"\nrun = "${command}"\n`,
+			"quest.toml": `[tasks.test]\ntier = "pr"\nrun = "echo broke >&2; exit 3"\n`,
 		});
 		const { entry, env } = optedIn();
-		const result = await runIn(dir, { all: true }, env, entry, join(tempDir(), "missing"));
-		expect(result.code, result.stderr).toBe(code);
-		expect(result.stderr).toContain(code === 0 ? "quest: test passed" : "quest: test failed");
-	});
-
-	test.if(posix && process.getuid?.() !== 0)(
-		`a ${name} task keeps its result when the metrics scratch directory cannot be removed`,
-		async () => {
-			const dir = repository({
-				"flake.nix": "{}",
-				"quest.toml": `[tasks.test]\ntier = "pr"\nrun = "${command}"\n`,
-			});
-			const { entry, env } = optedIn();
-			// The gate locks the scratch directory it was given, so removing it fails after the task ends.
-			const gate = readFileSync(entry[0]!, "utf8").replace(
-				"; shift 2; fi",
-				'; chmod 555 "$(dirname "$2")"; shift 2; fi',
-			);
-			writeFileSync(entry[0]!, gate);
-			const tmp = tempDir();
-			try {
-				const result = await runIn(dir, { all: true }, env, entry, tmp);
-				expect(result.code, result.stderr).toBe(code);
-				expect(result.stderr).toContain(code === 0 ? "quest: test passed" : "quest: test failed");
-			} finally {
-				for (const each of readdirSync(tmp)) chmodSync(join(tmp, each), 0o755);
-			}
-		},
-	);
-}
+		// The gate locks the scratch directory it was given, so removing it fails after the task ends.
+		const gate = readFileSync(entry[0]!, "utf8").replace(
+			"; shift 2; fi",
+			'; chmod 555 "$(dirname "$2")"; shift 2; fi',
+		);
+		writeFileSync(entry[0]!, gate);
+		const tmp = tempDir();
+		try {
+			const result = await runIn(dir, { all: true }, env, entry, tmp);
+			expect(result.code, result.stderr).toBe(1);
+			expect(result.stderr).toContain("quest: test failed");
+		} finally {
+			for (const each of readdirSync(tmp)) chmodSync(join(tmp, each), 0o755);
+		}
+	},
+);

@@ -71,6 +71,12 @@ git tag v0.3.0
 expect $'version=0.3.1\nrelease=false' next v0.3.0 HEAD
 expect $'version=0.3.1\nrelease=false' next v0.3.0 HEAD~1
 
+# The CLI bundles the server's and cache's shared modules, not the rest of either.
+commit packages/server/src/ui/app.ts 'fix(server): page'
+expect $'version=0.3.1\nrelease=false' next v0.3.0 HEAD
+commit packages/cache/src/shared/crypto.ts 'fix(cache): key'
+expect $'version=0.3.1\nrelease=true' next v0.3.0 HEAD
+
 # A subject merely mentioning `!` is not breaking; after 1.0, `!` bumps the major.
 git tag v1.4.2
 commit packages/cli/src/c.ts 'fix: handle "a!: b"'

@@ -1,5 +1,5 @@
 // `quest cache push`: build the flake outputs quest.toml's `[repo] cache` lists and publish the store paths Kixel
-// Quest's Nix cache lacks through its push exchange (packages/web/src/nix.ts), holding no B2 key and no signing key.
+// Quest's Nix cache lacks through its push exchange (packages/cache/src/nix.ts), holding no B2 key and no signing key.
 // The job's GitHub Actions OIDC token authorizes each request, each NAR goes straight to B2 through a presigned URL,
 // and the Worker signs and stores each narinfo, then keeps the paths a public `main` build reused another 30 days.
 import { spawn } from "node:child_process";

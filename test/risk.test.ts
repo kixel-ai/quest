@@ -11,7 +11,6 @@ import {
 	parseRiskFile,
 	patternError,
 	recordedRisk,
-	riskier,
 } from "../packages/core/src/core";
 import { markdown } from "../packages/core/src/core/doc";
 
@@ -107,13 +106,11 @@ test("a risk file's ## High list is each backticked pattern and its reason; the 
 		],
 		low: [],
 		problems: [],
-		retired: [],
 	});
 	expect(parseRiskFile("# Risk\n\nNothing is always high here.\n")).toEqual({
 		high: [],
 		low: [],
 		problems: [],
-		retired: [],
 	});
 
 	const broken = parseRiskFile(
@@ -213,7 +210,6 @@ test("a risk file's ## Low list is each backticked pattern and why a low change 
 			{ pattern: "**/*.test.ts", reason: "tests, which run before anything ships" },
 		],
 		problems: [],
-		retired: [],
 	});
 	const broken = parseRiskFile(["## Low", "", "- `/docs` - rooted", "- docs/ - not backticked"].join("\n"));
 	expect(broken.low).toEqual([]);
@@ -221,16 +217,6 @@ test("a risk file's ## Low list is each backticked pattern and why a low change 
 		"RISK.md:3: `/docs` is no pattern: it starts with /, but a pattern is a path from the repository root",
 		"RISK.md:4: a `## Low` item is a backticked pattern, ` - `, and why a low change there needs no pick",
 	]);
-	// The retired classes grant nothing and are kept apart from the problems, so a base still listing them reads.
-	const retired = parseRiskFile(
-		["## Automatic", "", "- `test` (`test/**`) - only tests", "- not a class"].join("\n"),
-	);
-	expect(retired).toEqual({
-		high: [],
-		low: [],
-		problems: [],
-		retired: ["RISK.md's ## Automatic classes are retired: list the paths a low change may touch under ## Low"],
-	});
 });
 
 test("a change is low-covered only when a low path names every path it changes, none held high or never low", () => {
@@ -343,10 +329,4 @@ test("the review record's override and risk file read back", () => {
 	});
 	// A full SHA would read as the reviewed head, so the record names the file by 12 characters.
 	expect(recordedRisk(record(["- Classified: low by default", `- Risk file: ${"b".repeat(40)}`]))).toEqual(malformed);
-});
-
-test("tiers order from low to high", () => {
-	expect(riskier("high", "medium")).toBe(true);
-	expect(riskier("medium", "medium")).toBe(false);
-	expect(riskier("low", "medium")).toBe(false);
 });

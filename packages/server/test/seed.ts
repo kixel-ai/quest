@@ -1,6 +1,6 @@
 // Row builders for the schema's tables, each filling what a test leaves out.
 
-import { type Connection, insert } from "../src/clickhouse";
+import { type Connection, insert } from "../src/shared/clickhouse";
 
 const sha = (n: number | string): string => String(n).padStart(40, "0");
 
