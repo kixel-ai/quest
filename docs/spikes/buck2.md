@@ -78,7 +78,7 @@ Cargo has no cutoff: it recompiles every dependent. mbx does not look workspace 
 Buck2's one structural win, library `.rmeta` cutoff, saved three small compiles here, while test binaries still rebuild and every test re-runs.
 
 - With the same 5700 tests, an edit costs about the same under lean Buck2 as under `cargo-ws` (555-584 against 563-649 CPU-s), and a cold build costs more (738 against 651).
-- Against per-crate `quest run`, Buck2 costs 2-3.5× per edit and about 450 CPU-s per no-op against 1-4. That gap comes from per-crate features and pass caching, which `quest test` keeps and Buck2's model gives up.
+- Against per-crate `quest run`, lean Buck2 (`buck2t`) costs 2-3.5× per edit and about 450 CPU-s per no-op against 1-4. That gap comes from per-crate feature sets (2571 tests against 5700) and pass caching. `quest test` keeps the pass caching but unifies features within each batch of missed crates, so it gives up part of the test-count saving.
 - Its daemon conflicts with `quest gate`, so every gated run is cold without a REAPI server.
 - Its sync and fixup burden grows with moq's native dependencies.
 
