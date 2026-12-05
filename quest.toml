@@ -29,13 +29,13 @@ listed '*.nix' | xargs -0 nixfmt --check
 
 [tasks.tsc]
 tier = "gate"
-paths = ["packages/server/src/sync-tree.ts", "packages/server/src/tree.ts", "packages/server/src/clickhouse.ts", "packages/server/src/webhook.ts", "packages/server/src/http.ts", "packages/server/src/github.ts", "packages/server/src/repositories.ts", "packages/cache/src/app-key.ts", "packages/cache/src/crypto.ts", "packages/cli/", "packages/core/", "test/", "scripts/test.ts", "scripts/release-lock.ts", "tsconfig.json"]
+paths = ["packages/server/src/shared/", "packages/cache/src/shared/", "packages/cli/", "packages/core/", "test/", "scripts/test.ts", "scripts/release-lock.ts", "tsconfig.json"]
 run = "bun run tsc"
 
 # The visibility server, which runs on Bun and so takes Bun's types.
 [tasks.tsc-server]
 tier = "gate"
-paths = ["packages/cache/src/app-key.ts", "packages/cache/src/crypto.ts", "packages/server/", "packages/cli/", "packages/core/", "tsconfig.json"]
+paths = ["packages/cache/src/shared/", "packages/server/", "packages/cli/", "packages/core/", "tsconfig.json"]
 run = "bun run tsc -p packages/server"
 
 # The Worker-safe readers, held to narrower types than the root project's.
@@ -84,7 +84,7 @@ bash scripts/release-plan.test.sh
 # from the workspace packages and assets/.
 [tasks.test]
 tier = "gate"
-paths = ["packages/server/src/sync-tree.ts", "packages/server/src/tree.ts", "packages/server/src/clickhouse.ts", "packages/server/src/webhook.ts", "packages/server/src/http.ts", "packages/server/src/github.ts", "packages/server/src/repositories.ts", "packages/cache/src/app-key.ts", "packages/cache/src/crypto.ts", "packages/cli/", "packages/core/", "test/", "assets/", ".claude/skills/", ".agents/skills/", "scripts/test.ts", "docs/context.md", "tsconfig.json"]
+paths = ["packages/server/src/shared/", "packages/cache/src/shared/", "packages/cli/", "packages/core/", "test/", "assets/", ".claude/skills/", ".agents/skills/", "scripts/test.ts", "docs/context.md", "tsconfig.json"]
 run = "bun run test"
 
 # The visibility server's migrations, views, read-only user, and /api/query, each test file against its own throwaway
@@ -92,13 +92,13 @@ run = "bun run test"
 [tasks.test-server]
 tier = "gate"
 # The CLI is in its paths since the tests run the `quest` binary; the root bunfig.toml preloads test/.
-paths = ["packages/cache/src/app-key.ts", "packages/cache/src/crypto.ts", "packages/server/", "packages/cli/", "packages/core/", "bunfig.toml", "test/preload.ts", "test/state.ts", "test/budget.ts"]
+paths = ["packages/cache/src/shared/", "packages/server/", "packages/cli/", "packages/core/", "bunfig.toml", "test/preload.ts", "test/state.ts", "test/budget.ts"]
 run = "bun test --timeout 60000 packages/server"
 
 # The installed lifecycle of both builds, in parallel: the bundle, dist/quest.js, and the compiled dist/quest.
 [tasks.lifecycle-js]
 tier = "gate"
-paths = ["packages/server/src/sync-tree.ts", "packages/server/src/tree.ts", "packages/server/src/clickhouse.ts", "packages/server/src/webhook.ts", "packages/server/src/http.ts", "packages/server/src/github.ts", "packages/server/src/repositories.ts", "packages/cache/src/app-key.ts", "packages/cache/src/crypto.ts", "packages/cli/", "packages/core/", "assets/", "scripts/executable.mjs", "scripts/lifecycle-check.sh", "scripts/lifecycle-check.mjs"]
+paths = ["packages/server/src/shared/", "packages/cache/src/shared/", "packages/cli/", "packages/core/", "assets/", "scripts/executable.mjs", "scripts/lifecycle-check.sh", "scripts/lifecycle-check.mjs"]
 run = """
 bun run build
 bash scripts/lifecycle-check.sh "$PWD/dist/quest.js" dev
@@ -106,11 +106,21 @@ bash scripts/lifecycle-check.sh "$PWD/dist/quest.js" dev
 
 [tasks.lifecycle-bin]
 tier = "gate"
-paths = ["packages/server/src/sync-tree.ts", "packages/server/src/tree.ts", "packages/server/src/clickhouse.ts", "packages/server/src/webhook.ts", "packages/server/src/http.ts", "packages/server/src/github.ts", "packages/server/src/repositories.ts", "packages/cache/src/app-key.ts", "packages/cache/src/crypto.ts", "packages/cli/", "packages/core/", "assets/", "scripts/lifecycle-check.sh", "scripts/lifecycle-check.mjs"]
+paths = ["packages/server/src/shared/", "packages/cache/src/shared/", "packages/cli/", "packages/core/", "assets/", "scripts/lifecycle-check.sh", "scripts/lifecycle-check.mjs"]
 run = """
 bun run compile
 bash scripts/lifecycle-check.sh "$PWD/dist/quest" dev
 """
+
+# The flake's package, as the merge queue's `nix flake check` builds it, so a file its source set misses fails here.
+# Its paths are the source set's own; `invalidate_all` already covers the flake, nix/, and the root manifests. The flake
+# reads only files Git tracks, so stage a new file before the gate, and Nix rather than the pass cache, which also hashes
+# untracked files, decides whether to rebuild.
+[tasks.package]
+tier = "gate"
+paths = ["packages/server/src/shared/", "packages/cache/src/shared/", "packages/cli/", "packages/core/", "assets/", "tsconfig.json"]
+cache = false
+run = "nix build --no-link --print-build-logs .#quest"
 
 # These write ignored build products. The pass cache records their input digests for downstream tasks, but a clean
 # checkout needs the generators themselves to run. Tailwind scans all of src/, including the browser code.

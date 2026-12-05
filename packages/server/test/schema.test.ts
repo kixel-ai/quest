@@ -9,7 +9,7 @@ import { QUERY_LIMIT } from "@kixel-ai/quest-core/core";
 
 import { SCHEMA_SQL, query } from "../../cli/src/query";
 import { ingestTokens, tokenDigests } from "../src/auth";
-import { ClickHouseError, type Connection, exec, insert, rows } from "../src/clickhouse";
+import { ClickHouseError, type Connection, exec, insert, rows } from "../src/shared/clickhouse";
 import { routes } from "../src/main";
 import { DATABASE, READONLY_USER, migrate, migrations, statements } from "../src/migrate";
 import { handleQuery } from "../src/query";

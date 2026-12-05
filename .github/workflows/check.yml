@@ -8,6 +8,8 @@ on:
     paths:
       - "packages/cli/**"
       - "packages/core/**"
+      - "packages/server/src/shared/**"
+      - "packages/cache/src/shared/**"
       - "assets/**"
       - "nix/**"
       - scripts/lifecycle-check.sh

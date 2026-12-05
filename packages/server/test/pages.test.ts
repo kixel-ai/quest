@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 
-import { type Connection, rows, send } from "../src/clickhouse";
+import { type Connection, rows, send } from "../src/shared/clickhouse";
 import { DATABASE, READONLY_USER, migrate } from "../src/migrate";
 import { filters, panels } from "../src/ui/panels";
 import { startClickHouse, type TestServer } from "./clickhouse";

@@ -1861,7 +1861,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		)
 		.action((repository: string) => {
 			settle(
-				import("../../server/src/sync-tree").then(({ syncTree }) => syncTree(repository)),
+				import("../../server/src/shared/sync-tree").then(({ syncTree }) => syncTree(repository)),
 				() => {},
 			);
 		});

@@ -7,7 +7,7 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import type { Connection } from "../src/clickhouse";
+import type { Connection } from "../src/shared/clickhouse";
 
 /** A running server, and how to stop it. */
 export interface TestServer {

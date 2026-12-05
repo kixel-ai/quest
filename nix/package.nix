@@ -24,16 +24,10 @@ stdenvNoCC.mkDerivation {
       ../tsconfig.json
       ../packages/cli
       ../packages/core
-      # The host-local sync-tree command uses the server's readers and GitHub App credentials.
-      ../packages/server/src/sync-tree.ts
-      ../packages/server/src/tree.ts
-      ../packages/server/src/clickhouse.ts
-      ../packages/server/src/webhook.ts
-      ../packages/server/src/http.ts
-      ../packages/server/src/github.ts
-      ../packages/server/src/repositories.ts
-      ../packages/cache/src/app-key.ts
-      ../packages/cache/src/crypto.ts
+      # The host-local sync-tree command bundles the server's readers and GitHub App credentials, kept
+      # in these directories so an import between them needs no list here.
+      ../packages/server/src/shared
+      ../packages/cache/src/shared
       ../assets
     ];
   };

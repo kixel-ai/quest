@@ -48,7 +48,7 @@ import {
 
 import * as archive from "./archive";
 import type { Sender } from "./auth";
-import { type Connection, exec, insert, rows as query } from "./clickhouse";
+import { type Connection, exec, insert, rows as query } from "./shared/clickhouse";
 import { DATABASE } from "./migrate";
 import * as rows from "./rows";
 

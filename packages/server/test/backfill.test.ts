@@ -17,7 +17,7 @@ import {
 	snapshotRepositories,
 	totals,
 } from "../src/backfill";
-import { type Connection, exec, rows } from "../src/clickhouse";
+import { type Connection, exec, rows } from "../src/shared/clickhouse";
 import { DATABASE, migrate } from "../src/migrate";
 import { startClickHouse, type TestServer } from "./clickhouse";
 

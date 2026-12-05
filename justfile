@@ -48,8 +48,11 @@ _run pattern *args:
     fi
     # Not piped, so a failed query fails the recipe instead of reading as no affected task.
     picked=$(quest run --tier "$tier" --query ${args[@]+"${args[@]}"})
+    # Without Nix, skip the flake package build, which the merge queue's `nix flake check` still runs.
+    skip='^$'
+    if ((${#extra[@]})); then skip='^package$'; fi
     # Assigned first too, since a failed jq inside a process substitution would read as no task.
-    names=$(jq -r '.include[].task | select(test("{{pattern}}"))' <<<"$picked")
+    names=$(jq -r --arg skip "$skip" '.include[].task | select(test("{{pattern}}")) | select(test($skip) | not)' <<<"$picked")
     only=()
     while read -r task; do [[ -z $task ]] || only+=(--only "$task"); done <<<"$names"
     if ((${#only[@]} == 0)); then echo "quest: no {{pattern}} task is affected"; exit 0; fi
