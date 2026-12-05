@@ -2755,12 +2755,14 @@ const SCALE =
 
 /** What each severity means: high and medium hold the head, and low is a note that never does. */
 const SEVERITY =
-	"Rate each finding high when it breaks behavior, security, or data in a case users will hit, medium when it is a " +
-	"real bug someone will hit less often, with the input or sequence and the wrong result named, a loss nothing " +
-	"undoes even when unlikely, or a wrong direction the change will need replacing for, and low when it is anything else worth saying once, such as hardening, a speculative " +
-	"case, one that needs two things to fail at once, a challenge to a decision the base's quest Plan settled, " +
-	"naming, or wording. High and medium findings hold the head until fixed or refuted. " +
-	"Low ones are notes: the author takes or leaves them unanswered, so never report one again in a later round.";
+	"Rate each finding high when it breaks behavior, security, or data in a case users will hit, medium when fixing it " +
+	"clearly beats shipping as-is: a real bug someone will hit less often (with a realistic input or sequence and wrong " +
+	"result, not a contrived compound failure chain), a loss nothing undoes even when unlikely, or a wrong direction or " +
+	"bloat (defensive machinery, abstractions, or unit tests whose cost outweighs their value), and low when it is " +
+	"anything else worth saying once, such as hardening, missing tests, a speculative or compound-failure case, a " +
+	"challenge to a decision the base's quest Plan settled, naming, or wording. High and medium findings hold the head " +
+	"until fixed or refuted. Low ones are notes: the author takes or leaves them unanswered, so never report one again " +
+	"in a later round.";
 
 const REPORT =
 	`${SCALE} ${SEVERITY} Name each finding's file by its repository-relative path and its line at that head, or null ` +
@@ -2807,9 +2809,13 @@ function responseParts(responses: string | undefined): string[] {
 	return [
 		`The author responded to the findings of an earlier review:\n\n<responses>\n${responses}\n</responses>`,
 		"A response to a number outside your findings answers another reviewer's; weigh it only as context.",
-		"Verify each response. A fix holds only if the head fixes the problem. A refutation holds only when it " +
-			"cites evidence you can check and cannot rebut: a `path:line`, a command's output, or a recorded maintainer " +
-			"decision. An uncited refutation is a claim to verify; keep its finding unless you verify the claim yourself.",
+		"Verify each response. A fix holds only if the head fixes the problem. A refutation holds when it cites " +
+			"verifiable evidence you cannot rebut (a `path:line`, command output, or recorded maintainer decision), or " +
+			"for a medium finding that asks for an out-of-scope feature/cleanup or disproportionate machinery (not a " +
+			"verified regression introduced by this PR), when the author justifies the scope/complexity pushback or " +
+			"defers it to a follow-up. High-severity findings, irreversible-loss findings, and verified regressions " +
+			"introduced by this PR stay open until fixed, factually refuted, or accepted by the maintainer. An " +
+			"unsupported factual claim still needs checking before you accept it.",
 	];
 }
 
@@ -2950,6 +2956,8 @@ export interface LaterRound extends Change {
 	/** The files holding the whole change's diff, and the diff from `previous`, as the prompt names them. */
 	diff: string;
 	since: string;
+	/** The 1-based round number in this session (2 for the first later round). */
+	round: number;
 	/** The findings of the review of `previous`. */
 	earlier: Finding[];
 	/** The number of the first of `earlier`; 1 unless another reviewer's findings come before them. */
@@ -2973,15 +2981,25 @@ export function laterPrompt(round: LaterRound): string {
 		reading(round.diff),
 		`Check only what changed since ${previous} and the findings below; the rest of the change was reviewed ` +
 			`already. The diff from ${previous} to ${head} is in ${round.since}; it shows what changed along with any base commits ` +
-			"merged in since, which are not part of the change.",
+			"merged in since, which are not part of the change. Use the whole diff only to verify refutations or merge-conflict " +
+			"resolutions when the merge base moved; do not re-audit untouched code or mine fresh edge cases on the same surface.",
 	];
+	if (round.round >= 3) {
+		parts.push(
+			`This is round ${round.round}. A healthy review converges in a few rounds: raise a new finding only for a ` +
+				"verified regression directly caused by the fix or merge resolution, or irreversible loss (drop speculative " +
+				"or marginal new medium nits, defensive hardening, and extra tests), while keeping verified earlier findings " +
+				"open until fixed, refuted, or accepted by the maintainer. If fixes keep spawning issues or bloating the " +
+				"diff, stop listing patches and recommend a simpler approach or rework.",
+		);
+	}
 	if (round.earlier.length > 0) parts.push(earlierList(round.earlier, round.first ?? 1), settling("in `earlier`"));
 	parts.push(
 		...responseParts(responses),
 		...pastParts(round.past ?? []),
 		...(round.contributor ? [contributorPrompt(round.contributor)] : []),
 		`Report as JSON matching the response schema every finding that holds at ${head}: those still open, and any new ` +
-			`one that what changed since ${previous} causes.`,
+			`one that what changed since ${previous} (or a merge resolution) directly causes.`,
 		REPORT,
 	);
 	return parts.join("\n\n");
@@ -4747,6 +4765,7 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 				previous: previous!.head,
 				diff,
 				since: write("since.patch", since),
+				round: stored!.rounds.length + 1,
 				earlier,
 				first,
 				responses: answered,
@@ -4848,7 +4867,7 @@ export function nextStep(rounds: Round[]): string {
 			: "next done: no findings remain on this head";
 	if (rounds.some((round) => round.findings.length > 0 && round.round >= 3))
 		return "next decide: two rounds of fixes did not settle these findings, so stop this approach: run no further round until the user picks to fix them as the reviewer recommends, accept them, drop the PR, or ask /quest-advice, as /quest-review describes";
-	return "next respond: fix each finding as its body recommends, or refute it with evidence the reviewer cannot rebut, commit, rerun the checks the fixes affect, push, then run the next round with --responses, one response per finding by its number";
+	return "next respond: evaluate each finding skeptically; fix real bugs with the smallest change (or deletion), or refute with evidence or scope/complexity pushback, commit, rerun the checks the fixes affect, push, then run the next round with --responses, one response per finding by its number";
 }
 
 /** Model text on one line, for a report line's free text. */
