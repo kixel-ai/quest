@@ -247,7 +247,7 @@ export function nixSystem(platform: NodeJS.Platform = process.platform, arch: st
 
 /**
  * The store path of the derivation of the shell `nix develop` enters for the flake at `top`, which pins every tool a
- * Nix task runs with, trying the outputs it tries in its order. `path-info
+ * Nix task runs with and tells whether an entered shell is that one, trying the outputs it tries in its order. `path-info
  * --derivation` answers from Nix's evaluation cache like `nix develop` does, about 60 ms warm, where `nix eval
  * ...drvPath` re-evaluates the flake for 2 to 3 s on every run.
  */
@@ -273,11 +273,26 @@ export function devShell(nix: string, top: string, env: NodeJS.ProcessEnv, log?:
 			if (/^\/\S+\.drv$/.test(drv)) return drv;
 		}
 		if (result.status !== 0 && /does not provide attribute/.test(stderr)) continue;
-		throw new Error(
-			`cannot evaluate ${output} to fingerprint the dev shell for the task cache; pass --no-cache to run without it:\n${stderr.trim()}`,
-		);
+		throw new Error(`cannot evaluate ${output} to identify the dev shell:\n${stderr.trim()}`);
 	}
 	throw new Error(`the flake provides none of ${outputs.join(", ")} for nix develop to enter`);
+}
+
+/**
+ * The variables of the derivation `drv`, read from the store with no evaluation, that `nix develop` exports as they
+ * are: all but its name and output paths, which it rewrites, and the list of those outputs.
+ */
+export function shellVariables(nix: string, drv: string, env: NodeJS.ProcessEnv): Record<string, string> {
+	const result = spawnSync(nix, ["derivation", "show", drv], { env, encoding: "utf8", maxBuffer: 1 << 24 });
+	if (result.error) throw result.error;
+	if (result.status !== 0) throw new Error(`cannot read the dev shell's derivation ${drv}:\n${result.stderr.trim()}`);
+	// Newer Nix nests the derivations under `derivations`; older Nix keys them at the top.
+	const shown = JSON.parse(result.stdout) as Record<string, unknown>;
+	const derivations = (shown.derivations ?? shown) as Record<string, { env?: Record<string, string> }>;
+	const [only] = Object.values(derivations);
+	if (only?.env === undefined) throw new Error(`nix derivation show ${drv} printed no derivation`);
+	const rewritten = new Set(["name", "outputs", ...(only.env.outputs ?? "out").split(" ")]);
+	return Object.fromEntries(Object.entries(only.env).filter(([name]) => !rewritten.has(name)));
 }
 
 /** Variables `nix develop` points at a directory of its session's, which it removes as the session ends. */

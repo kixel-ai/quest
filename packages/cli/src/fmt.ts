@@ -1,5 +1,6 @@
 // `quest fmt`: format the repository with its quest.toml's `[fmt]`, or else with the treefmt that
-// `quest.lib.mkFlake` puts in its dev shell, run directly inside that shell so a format costs no Nix evaluation.
+// `quest.lib.mkFlake` puts in its dev shell, run directly inside that shell, which costs one cached Nix evaluation to
+// confirm the entered shell's toolchain, rather than entering it again.
 import { spawnSync } from "node:child_process";
 import { lstatSync } from "node:fs";
 import { constants } from "node:os";

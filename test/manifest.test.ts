@@ -21,6 +21,7 @@ merge = "trunk"
 release = "release"
 cache = ["devShells.default", "packages.default"]
 invalidate_all = ["flake.lock"]
+shell = ["nix/"]
 
 [tests.lint]
 tier = "pr"
@@ -54,6 +55,7 @@ nix = false
 		release: "release",
 		cache: ["devShells.default", "packages.default"],
 		invalidateAll: ["flake.lock"],
+		shell: ["nix/"],
 	});
 	expect(parsed.tasks.map((task) => task.name)).toEqual(["lint", "test", "windows"]);
 	expect(parsed.tasks[0]).toEqual({
@@ -177,7 +179,7 @@ test("a workspace test runs its selected units at once, so QUEST_CRATE and per-u
 
 test("an empty manifest has the default repo and no tasks", () => {
 	expect(manifest("")).toEqual({
-		repo: { merge: "main", release: null, cache: [], invalidateAll: [] },
+		repo: { merge: "main", release: null, cache: [], invalidateAll: [], shell: [] },
 		tasks: [],
 		fmt: null,
 	});
@@ -400,6 +402,44 @@ test("the release tier and the [tasks.*] table are gone", () => {
 test("a change to quest.toml or an invalidate_all path picks every task of the tier", () => {
 	expect(pick({ changed: ["quest.toml"] })).toEqual(["build", "test", "lint", "docs"]);
 	expect(pick({ changed: ["flake.lock"] })).toEqual(["build", "test", "lint", "docs"]);
+});
+
+test("a change to the flake or a [repo] shell path picks every Nix task and what runs after it", () => {
+	const shelled = `
+[repo]
+shell = ["nix/"]
+
+[tests.check]
+tier = "pr"
+run = "check"
+paths = ["src/"]
+exclude = ["flake.nix", "nix/"]
+
+[tests.host]
+tier = "pr"
+run = "host"
+nix = false
+paths = ["src/"]
+
+[tests.generated]
+tier = "pr"
+run = "generated"
+nix = false
+os = ["linux"]
+paths = ["src/"]
+after = ["gen"]
+
+[setup.gen]
+run = "gen"
+inputs = ["schema/"]
+`;
+	const selected = (changed: string[]) =>
+		pickTasks(manifest(shelled), { tier: "pr", only: null, changed, os: ["linux"] }).map((task) => task.name);
+	// A Nix task's exclusions never hide the shell it runs in; a task without Nix reads it only through a Nix step.
+	for (const path of ["flake.nix", "flake.lock", "nix/shell.nix"])
+		expect(selected([path]), path).toEqual(["check", "gen", "generated"]);
+	expect(selected(["other/flake.nix"])).toEqual([]);
+	expect(selected(["src/a"])).toEqual(["check", "host", "gen", "generated"]);
 });
 
 test("a task runs only for the operating systems it lists", () => {
