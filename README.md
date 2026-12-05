@@ -1361,8 +1361,8 @@ not pin yet, it opens or updates that target's one `quest-bump` PR as the App:
 5. Findings `quest check --fix` cannot resolve leave the PR a draft with a
    `## Waiting` item quoting them. Otherwise it lands like any PR there, through
    `quest merge`'s path: into GitHub's merge queue, the target's own queue, or
-   auto-merge. A base that requires no check and has no merge queue gates
-   nothing, so its bump is commented on and left for a maintainer, as is a
+   auto-merge. A base that requires no check or workflow and has no merge
+   queue gates nothing, so its bump is commented on and left for a maintainer, as is a
    landing `quest merge` refuses.
 
 From there the target's own gate and fixer take the PR, as any other; a newer
@@ -1516,7 +1516,7 @@ A user's admissions on one host are recorded under
 login session. A gate judges whether another still runs by its process ID, so
 on Linux each PID namespace, such as a sandbox's, keeps a ledger of its own,
 named `<hostname>-pid<inode>`, and its gates do not count the host's. A gate
-that finds its running admission dropped records it again and warns. The home
+that finds its running admission dropped fails. The home
 directory comes from the user database, not `$HOME`; an account missing from
 it, as in arbitrary-UID containers, uses
 `/tmp/quest-<uid>/admissions-v2/<hostname>`, and refuses that directory unless
@@ -3099,8 +3099,8 @@ review` found it, so a name another repository takes before the upload arrives
 never moves its sessions; the legacy Kixel Quest Worker, which predates it, is
 posted the upload without it. Such a fork review reads its PRs under the name
 GitHub gives that ID when it is sent, so a fork renamed while it waits keeps its
-own PRs; one whose fork GitHub no longer shows, or that an older `quest` queued
-without the ID, is dropped, and the next stop says so once.
+own PRs; one whose fork GitHub no longer shows is dropped, and the next stop
+says so once.
 Breakages are left to Kixel Quest, which reads each merged PR's `## Caused by`
 from the body it indexes, so a Kixel Quest that predates that index records none.
 Each upload is checked with `parseUpload` before it is posted. A 2xx clears the
@@ -3113,9 +3113,7 @@ pass leave their own entries for the next pass. A 401 or
 again; a token a new sign-in replaced during the pass keeps them queued.
 Any other failure keeps them queued, and the next stop says so once. A failing
 repository retries on the first records pass after its backoff, which starts
-at one minute and doubles up to six hours. If a scan fails, the groups that set
-its cutoff also sit out the next pass so the destination can scan a narrower
-window. The sender checks for a missing token-max again on the next pass.
+at one minute and doubles up to six hours. The sender checks for a missing token-max again on the next pass.
 
 After a repository's records, and only while the person's transcript consent holds (on ingest, while `quest setup --decisions` holds), the sender posts the decisions its sessions put to a person to Kixel Quest's
 `/decisions` as `{"decisions": [...]}`, each a `DecisionRecord` from `quest/core`, checked with `parseDecisions`

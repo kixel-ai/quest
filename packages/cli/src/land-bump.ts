@@ -537,8 +537,12 @@ async function settle(target: Repository, record: Bump, connection: BumpConnecti
 		output.push(`bump failed ${name(target)} ${pr}`);
 		return { ...record, status: "failed" as const };
 	};
-	if (needs.checks.length === 0 && !needs.rules.some((rule) => rule.type === "merge_queue"))
-		return fail(`nothing gates this bump: ${into} requires no check and has no merge queue`);
+	if (
+		needs.checks.length === 0 &&
+		needs.workflows.length === 0 &&
+		!needs.rules.some((rule) => rule.type === "merge_queue")
+	)
+		return fail(`nothing gates this bump: ${into} requires no check or workflow and has no merge queue`);
 	try {
 		// The bump PR is this process's own commit of version files, so it has no quest to check.
 		await land({ ...target, number: pr }, { sha: head, check: async () => [] }, connection.deps);

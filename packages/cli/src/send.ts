@@ -1407,7 +1407,7 @@ interface Backoff {
 	next: number;
 }
 
-const cursorPath = (env: NodeJS.ProcessEnv, id: string) => join(stateDirectory(env), "read", digest(id));
+const cursorPath = (env: NodeJS.ProcessEnv, id: string) => join(stateDirectory(env), "cursor", digest(id));
 
 /** When group `id`'s last successful upload read its PRs, epoch ms, or null. */
 function readCursor(env: NodeJS.ProcessEnv, id: string): number | null {

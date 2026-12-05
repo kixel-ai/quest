@@ -419,7 +419,7 @@ describe("bumpPass", () => {
 			"bump failed moq-dev/widget 7",
 		]);
 		expect(target.comments).toEqual([
-			"quest land watch: nothing gates this bump: main requires no check and has no merge queue, so this bump waits for a maintainer to fix and land it.",
+			"quest land watch: nothing gates this bump: main requires no check or workflow and has no merge queue, so this bump waits for a maintainer to fix and land it.",
 		]);
 		target.requests.length = 0;
 		expect(await bumpPass(ctx, release(NEW))).toEqual([]);

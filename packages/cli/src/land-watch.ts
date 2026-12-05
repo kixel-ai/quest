@@ -201,7 +201,6 @@ const ENQUEUES = `query($id: ID!) {
 export const account = (login: string) => login.replace(/\[bot\]$/, "");
 export const login = (value: unknown) => (value == null ? "" : string(object(value).login));
 
-/** Every removal on `pull` since `since`, oldest first: its first page, then the rest by node. */
 /** When `pull` was picked: its auto-merge's arming, else its merge queue entry's, or null when it is in neither. */
 const pickedAt = (pull: ObjectValue) =>
 	pull.autoMergeRequest != null
@@ -210,6 +209,7 @@ const pickedAt = (pull: ObjectValue) =>
 			? string(object(pull.mergeQueueEntry).enqueuedAt)
 			: null;
 
+/** Every removal on `pull` since `since`, oldest first: its first page, then the rest by node. */
 async function removalsOf(github: GitHub, pull: ObjectValue, since: string): Promise<ObjectValue[]> {
 	let page = object(pull.removals);
 	const nodes = array(page.nodes);

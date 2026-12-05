@@ -391,6 +391,22 @@ test("start runs claude with every launch setting on its own login", async () =>
 	expect(result.stdout).toBe(`session ${session}\noutcome finished\n\ndone\n`);
 });
 
+test("a launch that died leaves no record that blocks the next launch", async () => {
+	const s = setup();
+	const dir = spawnDirectory(join(s.runtime, "quest", "agent"), s.worktree);
+	mkdirSync(join(dir, "agents"), { recursive: true });
+	const dead = spawnSync(process.execPath, ["-e", ""]).pid!;
+	// A record named as a launch names it: the worktree's digest, then the run.
+	const records = join(dir, "agents");
+	const worktree = createHash("sha256").update(realpathSync(s.worktree)).digest("hex").slice(0, 16);
+	writeFileSync(
+		join(records, `${worktree}.stale.json`),
+		JSON.stringify({ pid: dead, child: dead, worktree: s.worktree }),
+	);
+	expect((await turn("agent", "start", ...launch("claude"), s.worktree, "go")).code).toBe(0);
+	expect(readdirSync(records)).toEqual([]);
+});
+
 test("an account at its usage limit exits 3, and the session resumes once it resets", async () => {
 	const s = setup();
 	stubEnv("FAKE_MODE", "limited");
