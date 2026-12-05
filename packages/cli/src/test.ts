@@ -1,4 +1,4 @@
-// `quest run`: the tasks a repository's quest.toml declares, picked for a tier and a change, each through
+// `quest test`: the tasks a repository's quest.toml declares, picked for a tier and a change, each through
 // `quest gate` and, for a Nix task, in the repository's dev shell, with every task whose `after` tasks passed
 // running at once, and a task whose inputs this host already saw pass taking that pass instead of running.
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
@@ -55,8 +55,8 @@ import {
 
 import { hostMetricsConsent, warnHostMetrics } from "./telemetry-config";
 
-/** What `quest run` was asked for. */
-export interface RunOptions {
+/** What `quest test` was asked for. */
+export interface TestOptions {
 	/** A directory in the repository. */
 	root: string;
 	tier: TaskTier;
@@ -77,8 +77,8 @@ export interface RunOptions {
 	cache: boolean;
 }
 
-/** Where `quest run` writes, what it runs with, and its clock. */
-export interface RunIO {
+/** Where `quest test` writes, what it runs with, and its clock. */
+export interface TestIO {
 	stdout(text: string): void;
 	stderr(text: string): void;
 	env: NodeJS.ProcessEnv;
@@ -92,7 +92,7 @@ export function nativeOs(platform: NodeJS.Platform = process.platform): Host {
 	if (platform === "linux") return "linux";
 	if (platform === "darwin") return "macos";
 	if (platform === "win32") return "windows";
-	throw new Error(`quest run supports linux, macos, and windows, not ${platform}`);
+	throw new Error(`quest test supports linux, macos, and windows, not ${platform}`);
 }
 
 /**
@@ -477,13 +477,13 @@ function changes(top: string, ref: string): { base: string; changed: string[] } 
 }
 
 /** Run, or with `query` print, the tasks `options` picks, returning the exit status. */
-export async function run(options: RunOptions, io: RunIO): Promise<number> {
+export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	if (!options.query) {
 		const host = nativeOs();
 		const foreign = options.os.filter((os) => os !== host);
 		if (foreign.length > 0)
 			throw new Error(
-				`quest run executes only this host's (${host}) tasks, not ${foreign.map((os) => `${os}'s`).join(" or ")}; --query lists any operating system's`,
+				`quest test executes only this host's (${host}) tasks, not ${foreign.map((os) => `${os}'s`).join(" or ")}; --query lists any operating system's`,
 			);
 	}
 	const top = git(options.root, ["rev-parse", "--show-toplevel"]);
@@ -851,7 +851,7 @@ export async function run(options: RunOptions, io: RunIO): Promise<number> {
 	let metricsDir: string | null = null;
 	if (own && process.platform !== "win32") {
 		try {
-			metricsDir = mkdtempSync(join(tmpdir(), "quest-run-"));
+			metricsDir = mkdtempSync(join(tmpdir(), "quest-test-"));
 		} catch (error) {
 			// The measures are optional, so a scratch directory that cannot be made must not fail the tasks.
 			warnHostMetrics(error);

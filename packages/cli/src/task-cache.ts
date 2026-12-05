@@ -1,4 +1,4 @@
-// `quest run`'s task result cache: a digest of everything a task reads, and the passes recorded under it on this host,
+// `quest test`'s task result cache: a digest of everything a task reads, and the passes recorded under it on this host,
 // so a task whose inputs a pass already covered is not run again.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -536,7 +536,7 @@ export function taskCache(env: NodeJS.ProcessEnv): DiskCache<TaskResult> {
 	const info = statSync(directory);
 	if (process.getuid !== undefined && (info.uid !== process.getuid() || (info.mode & 0o022) !== 0))
 		throw new Error(
-			`${directory} must belong to this user and be writable by no one else, since quest run trusts every pass it holds`,
+			`${directory} must belong to this user and be writable by no one else, since quest test trusts every pass it holds`,
 		);
 	// An entry no current `quest` wrote fails to parse, which reads as a miss.
 	return diskCache(directory, parseTaskResult, LIMIT);

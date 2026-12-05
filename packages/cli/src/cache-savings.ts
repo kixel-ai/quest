@@ -1,4 +1,4 @@
-// The opted-in local log of what caching and path skipping saved: one line per `quest run` and per hourly scrape of a
+// The opted-in local log of what caching and path skipping saved: one line per `quest test` and per hourly scrape of a
 // configured cache's `/metrics`, under `$XDG_STATE_HOME/quest/cache-savings/`, which the host-metrics sender drains.
 import type {
 	CacheSavingsSummary,

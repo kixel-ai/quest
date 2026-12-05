@@ -73,6 +73,7 @@ export {
 export {
 	MANIFEST_FILE,
 	type Manifest,
+	type ManifestFmt,
 	type ManifestTask,
 	TASK_TIERS,
 	type TaskPick,

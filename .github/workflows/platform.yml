@@ -1,11 +1,11 @@
 name: Platform
 
-# Runs a repository's macOS and Windows tasks from its quest.toml on
+# Runs a repository's macOS and Windows tests from its quest.toml on
 # GitHub-hosted runners, one job per operating system, uploading each job's
 # reports as `kixel-metrics-<os>-<arch>`. A small `post` job per operating
 # system then posts that job's result, JUnit results, and benchmark points to
 # Kixel Quest's /ingest/ci with its own OIDC token. Only `post` holds
-# `id-token: write`, so the tasks and their dependencies never can mint a token
+# `id-token: write`, so the tests and their dependencies never can mint a token
 # that Kixel Quest's caches take. Linux stays on the repository's own hosts;
 # this covers only what they cannot run yet.
 #
@@ -21,10 +21,10 @@ name: Platform
 #       with:
 #         tier: nightly
 #
-# A nightly runs every task (`--all`). A release gate, such as a `release`
+# A nightly runs every test (`--all`). A release gate, such as a `release`
 # branch's merge group, passes `base: ${{ github.event.merge_group.base_sha }}`
-# to run only the tasks the change affects. A Windows task (`nix = false`)
-# installs its own tools, such as through a task it runs after.
+# to run only the tests the change affects. A Windows test (`nix = false`)
+# installs its own tools, such as through a setup step it runs after.
 on:
   workflow_call:
     inputs:
@@ -37,7 +37,7 @@ on:
         default: '["macos", "windows"]'
         type: string
       base:
-        description: Run only the tasks a change since this commit affects; empty runs every task.
+        description: Run only the tests a change since this commit affects; empty runs every test.
         default: ""
         type: string
       macos-runner:
@@ -167,7 +167,7 @@ jobs:
         id: start
         run: echo "at=$(bun -e 'console.log(new Date().toISOString())')" >> "$GITHUB_OUTPUT"
       # A hosted runner never sees a pass again, so recording one only costs the digests.
-      - name: Run the tasks
+      - name: Run the tests
         id: run
         working-directory: repo
         env:
@@ -177,7 +177,7 @@ jobs:
         run: |
           args=(--tier "$TIER" --os "$OS" --no-cache --report "$RUNNER_TEMP/quest-report")
           if [ -n "$BASE" ]; then args+=(--base "$BASE"); else args+=(--all); fi
-          quest run "${args[@]}"
+          quest test "${args[@]}"
       # The post job reads the reports from this artifact, as the legacy Worker
       # does until it retires. A run whose tasks declare none uploads nothing.
       - name: Upload the reports

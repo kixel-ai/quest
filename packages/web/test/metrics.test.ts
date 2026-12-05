@@ -447,7 +447,7 @@ test("an artifact of per-task reports reads each as its own unit, beside a root 
 	if (!repo) throw new Error("no repo");
 	const one = (value: number) =>
 		JSON.stringify({ units: { latency: "ns" }, samples: [{ metrics: { b: { latency: { value } } } }] });
-	// `quest run --report`'s directory: a plain task, and a Cargo task with two crates.
+	// `quest test --report`'s directory: a plain task, and a Cargo task with two crates.
 	const files = {
 		"lint/junit.xml": suite(["t", "same", true]),
 		"lint/metrics.json": one(1),
@@ -488,13 +488,13 @@ test("an artifact of per-task reports reads each as its own unit, beside a root 
 	expect(await indexed("SELECT id, attempt FROM judged_runs")).toEqual([{ id: 900, attempt: 1 }]);
 });
 
-// The directory `quest run --all --report out` wrote for a plain task, `lint`, and a Cargo task, `test`, over a two-crate
+// The directory `quest test --all --report out` wrote for a plain task, `lint`, and a Cargo task, `test`, over a two-crate
 // workspace, zipped with `zip -r` from inside it (so with directory entries): each junit.xml holds one passing test, and
 // lint's metrics.json one point.
 const REAL_REPORT =
 	"UEsDBAoAAAAAAI22e10AAAAAAAAAAAAAAAAFABwAbGludC9VVAkAAyl6CmsqegprdXgLAAEE6AMAAAToAwAAUEsDBBQAAAAIAI22e105iybOLwAAAD0AAAAOABwAbGludC9qdW5pdC54bWxVVAkAAyl6CmspegprdXgLAAEE6AMAAAToAwAAsylJLS4pLs0sSbWzATGTE4tTFZJzEouL8xJzU22VSpQUIIxiIKmkb2ejj9DABQBQSwMEFAAAAAgAjbZ7XU86DchCAAAAUQAAABEAHABsaW50L21ldHJpY3MuanNvblVUCQADKXoKayl6Cmt1eAsAAQToAwAABOgDAACrVirNyywpVrKqVspJLEnNS65UslLKK1aq1VEqTswtyEkFSkVXK+WmlhRlJoOVJaGorVYqS8wpTVWyMqwFgthaLgBQSwMECgAAAAAAjbZ7XQAAAAAAAAAAAAAAAAUAHAB0ZXN0L1VUCQADKXoKayp6Cmt1eAsAAQToAwAABOgDAABQSwMECgAAAAAAjbZ7XQAAAAAAAAAAAAAAAAcAHAB0ZXN0L2IvVVQJAAMpegprKnoKa3V4CwABBOgDAAAE6AMAAFBLAwQUAAAACACNtntdOYsmzi8AAAA9AAAAEAAcAHRlc3QvYi9qdW5pdC54bWxVVAkAAyl6CmspegprdXgLAAEE6AMAAAToAwAAsylJLS4pLs0sSbWzATGTE4tTFZJzEouL8xJzU22VSpQUIIxiIKmkb2ejj9DABQBQSwMECgAAAAAAjbZ7XQAAAAAAAAAAAAAAAAcAHAB0ZXN0L2EvVVQJAAMpegprKnoKa3V4CwABBOgDAAAE6AMAAFBLAwQUAAAACACNtntdOYsmzi8AAAA9AAAAEAAcAHRlc3QvYS9qdW5pdC54bWxVVAkAAyl6CmspegprdXgLAAEE6AMAAAToAwAAsylJLS4pLs0sSbWzATGTE4tTFZJzEouL8xJzU22VSpQUIIxiIKmkb2ejj9DABQBQSwECHgMKAAAAAACNtntdAAAAAAAAAAAAAAAABQAYAAAAAAAAABAA7UEAAAAAbGludC9VVAUAAyl6Cmt1eAsAAQToAwAABOgDAABQSwECHgMUAAAACACNtntdOYsmzi8AAAA9AAAADgAYAAAAAAABAAAApIE/AAAAbGludC9qdW5pdC54bWxVVAUAAyl6Cmt1eAsAAQToAwAABOgDAABQSwECHgMUAAAACACNtntdTzoNyEIAAABRAAAAEQAYAAAAAAABAAAApIG2AAAAbGludC9tZXRyaWNzLmpzb25VVAUAAyl6Cmt1eAsAAQToAwAABOgDAABQSwECHgMKAAAAAACNtntdAAAAAAAAAAAAAAAABQAYAAAAAAAAABAA7UFDAQAAdGVzdC9VVAUAAyl6Cmt1eAsAAQToAwAABOgDAABQSwECHgMKAAAAAACNtntdAAAAAAAAAAAAAAAABwAYAAAAAAAAABAA7UGCAQAAdGVzdC9iL1VUBQADKXoKa3V4CwABBOgDAAAE6AMAAFBLAQIeAxQAAAAIAI22e105iybOLwAAAD0AAAAQABgAAAAAAAEAAACkgcMBAAB0ZXN0L2IvanVuaXQueG1sVVQFAAMpegprdXgLAAEE6AMAAAToAwAAUEsBAh4DCgAAAAAAjbZ7XQAAAAAAAAAAAAAAAAcAGAAAAAAAAAAQAO1BPAIAAHRlc3QvYS9VVAUAAyl6Cmt1eAsAAQToAwAABOgDAABQSwECHgMUAAAACACNtntdOYsmzi8AAAA9AAAAEAAYAAAAAAABAAAApIF9AgAAdGVzdC9hL2p1bml0LnhtbFVUBQADKXoKa3V4CwABBOgDAAAE6AMAAFBLBQYAAAAACAAIAIcCAAD2AgAAAAA=";
 
-test("a zip of a real quest run --report directory reads one report per task and crate", async () => {
+test("a zip of a real quest test --report directory reads one report per task and crate", async () => {
 	const repo = github.repos.get(EXAMPLE);
 	if (!repo) throw new Error("no repo");
 	const real = await artifact("kixel-metrics-linux", at(5), {});

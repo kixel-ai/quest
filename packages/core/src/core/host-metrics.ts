@@ -269,7 +269,7 @@ export interface CargoBaseline {
 	cpuMs: number | null;
 }
 
-/** One `quest run`, as `cache-savings/` logs it. */
+/** One `quest test`, as `cache-savings/` logs it. */
 export interface CacheSavingsSummary {
 	kind: "run";
 	at: string;
