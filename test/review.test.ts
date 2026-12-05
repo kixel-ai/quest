@@ -261,16 +261,6 @@ fakes("a quest branch is reviewed at its quest's size on the base, which its own
 	expect(sized.stdout).toContain("\nlevel L held\n");
 	expect(sized.stdout).toContain("\nreviewer codex gpt-6.2-sol xhigh\n");
 	expect(sized.stdout).toContain("\nreviewer claude claude-opus-5-5 high second\n");
-	// A checkout on another branch, as the runner's review checkout is, takes the size of the branch it names.
-	git(s.repo, "checkout", "-qb", "kix-review/job1");
-	const {
-		rounds: [runner],
-	} = await review(
-		{ root: s.repo, base: "origin/main", sizeBranch: "quest/m0/big" },
-		{ env: { ...process.env, CLAUDECODE: "1" }, queue: () => {} },
-	);
-	expect([runner!.size, runner!.sizeFrom, runner!.effort]).toEqual(["L", "quest/m0/big.md", "xhigh"]);
-	git(s.repo, "checkout", "-q", "quest/m0/big");
 	const invalid = await quest("--root", s.repo, "review", "--size", "XXL", "--new");
 	expect(invalid.code).not.toBe(0);
 	expect(invalid.stderr).toContain("Allowed choices are XS, S, M, L, XL");

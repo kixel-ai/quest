@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, expect } from "bun:test";
 
 import { ALWAYS_HIGH, type HighPath, type Size } from "../packages/core/src/core";
-import { type Round, review, savedLanded, savedRounds, sessionFile } from "../packages/cli/src/review";
+import { type Round, review, savedReview, sessionFile } from "../packages/cli/src/review";
 import { passed } from "../packages/cli/src/review-record";
 import { FINDING, at, fakes, git, quest, setup, write } from "./review-fakes";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";
@@ -476,23 +476,16 @@ fakes("a merged PR's review state belongs to no other PR, though the next head d
 	expect(await at("S", 8)).toBe("L");
 	expect(asked).toEqual([7]);
 	const head = git(s.repo, "rev-parse", "HEAD");
-	expect(
-		savedRounds(
-			s.repo,
-			common,
-			"feature",
-			head,
-			await savedLanded(s.repo, common, "feature", head, pull(9), merge),
-		),
-	).not.toBeNull();
+	const base = git(s.repo, "rev-parse", "origin/main");
+	const rounds = async (on: { repository: string; number: number } | undefined) =>
+		(await savedReview(s.repo, common, "feature", head, base, on, merge)).rounds;
+	expect(await rounds(pull(9))).not.toBeNull();
 	// PR 8 merged, so a PR on the same head, which a squash merge leaves the base without, starts over.
 	merged.add(8);
-	expect(await savedLanded(s.repo, common, "feature", head, pull(8), merge)).toBe(false);
-	const landed = await savedLanded(s.repo, common, "feature", head, pull(9), merge);
-	expect(landed).toBe(true);
-	expect(savedRounds(s.repo, common, "feature", head, landed)).toBeNull();
+	expect(await rounds(pull(8))).not.toBeNull();
+	expect(await rounds(pull(9))).toBeNull();
 	// A reused branch with no PR yet is not the merged PR either, so its state starts over too.
-	expect(await savedLanded(s.repo, common, "feature", head, undefined, merge)).toBe(true);
+	expect(await rounds(undefined)).toBeNull();
 	const next = await review(
 		{ root: s.repo, size: "S" },
 		{
@@ -531,7 +524,9 @@ fakes("an advisor's lookup of a merged PR follows any round's head, not only the
 	git(s.repo, "commit", "-qam", "remainder");
 	const head = git(s.repo, "rev-parse", "HEAD");
 	const common = join(s.repo, ".git");
-	expect(await savedLanded(s.repo, common, "feature", head, { ...pull, number: 9 }, async () => true)).toBe(true);
+	const base = git(s.repo, "rev-parse", "origin/main");
+	const saved = await savedReview(s.repo, common, "feature", head, base, { ...pull, number: 9 }, async () => true);
+	expect(saved.rounds).toBeNull();
 });
 
 fakes(

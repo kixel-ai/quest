@@ -122,7 +122,7 @@ import {
 	resendRun,
 	requirePosting,
 } from "./review-record";
-import { AdviseBusyError, advise, adviceLines, unavailable } from "./advise";
+import { AdviseBusyError, advise, adviceLines } from "./advise";
 import {
 	BASH_MAX_TIMEOUT_MS,
 	CLAUDE_HOOKS,
@@ -2794,8 +2794,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 								out.stderr(`error: ${error.message}\n`);
 								return 1;
 							}
-							if (unavailable(error)) {
-								out.stderr(`error: ${(error as Error).message}\n`);
+							if (error instanceof ReviewerUnavailableError) {
+								out.stderr(`error: ${error.message}\n`);
 								return 3;
 							}
 							// Every advisor ran but none answered usably: a failure, not a usage error.

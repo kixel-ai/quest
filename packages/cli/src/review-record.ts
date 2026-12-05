@@ -532,6 +532,9 @@ export async function pullBody(
 			};
 }
 
+/** How long a non-writer's optional `/forge` probe waits before falling back to a local-only review. */
+const OPTIONAL_PROBE_MS = 5_000;
+
 /**
  * Fail unless this host can record a run on `branch`'s open PR into `baseRef` before any reviewer spends a round: it
  * must be signed in to Kixel Quest, and Kixel Quest must serve the PR's repository, since it stores no post for one it
@@ -539,9 +542,6 @@ export async function pullBody(
  * push to the repository skips recording and needs no Kixel Quest sign-in. A branch with no open PR needs only the
  * sign-in when the caller can push. Returns the PR, or null without one.
  */
-/** How long a non-writer's optional `/forge` probe waits before falling back to a local-only review. */
-const OPTIONAL_PROBE_MS = 5_000;
-
 export async function requirePosting(
 	root: string,
 	baseRef: string,
@@ -800,7 +800,7 @@ export async function resendRun(
 	if (
 		"skipped" in pull ||
 		pull.repository !== unsent.pull.repository ||
-		(unsent.upload.repositoryId !== undefined && pull.repositoryId !== unsent.upload.repositoryId) ||
+		pull.repositoryId !== unsent.upload.repositoryId ||
 		pull.number !== unsent.pull.number
 	)
 		throw new Error(
@@ -849,14 +849,7 @@ export async function resendRun(
 	};
 	let sent: Awaited<ReturnType<typeof sendReviews>>;
 	try {
-		// A run an older quest saved names no repository ID, so it takes the ID of the PR it was found on again.
-		sent = await sendReviews(
-			destination,
-			token,
-			deps,
-			{ ...unsent.upload, repositoryId: pull.repositoryId },
-			superseded,
-		);
+		sent = await sendReviews(destination, token, deps, unsent.upload, superseded);
 	} catch (error) {
 		// A sign-in Kixel Quest refuses is this host's to fix, and a server error may pass, so the run waits for either;
 		// a non-writer needs no sign-in, so a revoked token drops the saved run cleanly.

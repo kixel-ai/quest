@@ -1010,31 +1010,6 @@ fakes(
 	},
 );
 
-fakes("a run saved before uploads named the repository's ID resends with its PR's", async () => {
-	const s = setup();
-	const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
-	stubEnv("FAKE_REPLY", PASS);
-	stubEnv("QUEST_INGEST_URL", "https://visibility.example");
-	stubEnv("QUEST_INGEST_TOKEN", "host-token");
-	const worker = globalThis.fetch;
-	const ids: number[] = [];
-	stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
-		if (String(input) !== "https://visibility.example/ingest/reviews") return worker(input, init);
-		ids.push(parseReviews(JSON.parse(String(init?.body))).repositoryId);
-		return ids.length <= 2 ? busy(429) : Response.json({ rows: {} });
-	});
-	expect((await quest("--root", s.repo, "review")).code).toBe(1);
-	const file = sessionFile(join(s.repo, ".git"), "feature");
-	const state = JSON.parse(readFileSync(file, "utf8"));
-	delete state.unsent.upload.repositoryId;
-	writeFileSync(file, JSON.stringify(state));
-	const resent = await quest("--root", s.repo, "review");
-	expect(resent.code, resent.stderr).toBe(0);
-	expect(ids).toEqual([3001, 3001, 3001]);
-	expect(writes.posts).toHaveLength(0);
-	expect(unsent(s.repo)).toBeUndefined();
-});
-
 fakes("a run saved for Kixel Quest is not resent to an ingest server configured since", async () => {
 	const s = setup();
 	const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
