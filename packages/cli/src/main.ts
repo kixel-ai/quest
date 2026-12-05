@@ -342,7 +342,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"Each task runs its run script with bash -eo pipefail -c from the repository root, with QUEST_TIER, " +
 				"QUEST_BASE (the merge base, unless --all), and its environment table exported. A Nix task needs " +
 				"flake.nix there, a regular file; inside the repository's dev shell, where QUEST_DEV_SHELL names its " +
-				"root and the toolchain is the one nix derivation show reads for its flake's shell, it runs directly; " +
+				"root and every variable nix derivation show gives for its flake's shell matches, it runs directly; " +
 				"otherwise it runs through nix develop --command. A cached Nix task, and each Nix " +
 				"task it runs after, runs directly in the dev shell's environment, captured once per run with nix develop " +
 				"--command env -0 from the caller's PATH, home, temporary and XDG directories, credentials, and gate, " +
@@ -350,7 +350,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"and the caller's locale, TZ, CI, and Cargo, rustc, and nextest flags, over the shell's, and its digest " +
 				"records each such variable it ends up with, so nothing its digest leaves out reaches it. " +
 				"quest and bash must be on PATH, env when a task run outside nix develop has an environment table, " +
-				"and nix outside that dev shell or while the run uses the cache.\n\n" +
+				"and nix outside that dev shell, to confirm it, or while the run uses the cache.\n\n" +
 				"A task that passes must write the junit and metrics files it declares; --report copies them to " +
 				"<dir>/<task>/junit.xml and <dir>/<task>/metrics.json, where <dir> must not exist yet. Each must pass " +
 				"Kixel Quest's reader: UTF-8 JUnit XML whose root is testsuites or testsuite, with no DTD and a named " +
@@ -452,8 +452,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			"Format the repository with the treefmt that quest.lib.mkFlake puts in its Nix dev shell, passing on " +
 				"every argument after fmt, such as paths from the current directory, " +
 				"--fail-on-change, --help (quest help fmt prints this), or --root; Quest's own --root goes before fmt. Inside the " +
-				"repository's dev shell, where QUEST_DEV_SHELL names its root and the toolchain is the one nix " +
-				"derivation show reads for its flake's shell, treefmt runs directly after that one cached Nix " +
+				"repository's dev shell, where QUEST_DEV_SHELL names its root and every variable nix derivation show " +
+				"gives for its flake's shell matches, treefmt runs directly after that one cached Nix " +
 				"evaluation; otherwise through nix develop --command, which needs flake.nix at the root. nix fmt runs " +
 				"the same treefmt.\n\n" +
 				"When quest.toml declares a [fmt] table, quest fmt runs its run script instead, from the repository root " +

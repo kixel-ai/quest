@@ -36,7 +36,7 @@ import { CANCEL_GRACE } from "./gate-lifetime";
 import { git } from "./git";
 import { type UnitMetrics, gateContext, isoTime, repository } from "./host-runs";
 import { GROUP, cancelled, follow, interrupts, requested, signalGroup } from "./interrupt";
-import { programCommand, questExecutable, requireProgram } from "./program";
+import { programCommand, questExecutable, requireProgram, which } from "./program";
 import { NIX_JSON_LOG, type NixLog, nixLog } from "./nix-log";
 import { junitReport, reportProblem } from "./reports";
 import { missedOwner, questScope } from "./supervise";
@@ -44,7 +44,6 @@ import {
 	type CargoCrate,
 	type CargoWorkspace,
 	DIRTY,
-	TOOLCHAIN,
 	type TreeFile,
 	cargoConfigs,
 	cargoWorkspace,
@@ -52,8 +51,8 @@ import {
 	digest,
 	inputFiles,
 	shellEnvironment,
+	shellVariables,
 	taskCache,
-	toolchain,
 	treeFiles,
 	workspaceManifest,
 } from "./task-cache";
@@ -453,8 +452,9 @@ function variables(
 }
 
 /**
- * Whether `env` is a dev shell entered for the repository at `top` with its toolchain: one whose derivation, `drv` if
- * already evaluated, has the toolchain attributes `env` holds, so `nix develop ../other` run here claims no checkout.
+ * Whether `env` is a dev shell entered for the repository at `top` with its toolchain: one holding every variable of
+ * that shell's derivation, `drv` if already evaluated, so `nix develop ../other` run here claims no checkout. Without
+ * Nix, no other flake's shell can have been entered, and the marker alone names host tools, as the `justfile` sets it.
  */
 export function inDevShell(env: NodeJS.ProcessEnv, top: string, drv?: string, log?: NixLog): boolean {
 	const shell = env[DEV_SHELL];
@@ -464,9 +464,10 @@ export function inDevShell(env: NodeJS.ProcessEnv, top: string, drv?: string, lo
 	} catch {
 		return false;
 	}
-	const nix = requireProgram("nix", env);
-	const attributes = toolchain(nix, drv ?? devShell(nix, top, env, log), env);
-	return TOOLCHAIN.every((name) => env[name] === attributes[name]);
+	const nix = which("nix", env);
+	if (nix === undefined) return true;
+	const exported = shellVariables(nix, drv ?? devShell(nix, top, env, log), env);
+	return Object.entries(exported).every(([name, value]) => env[name] === value);
 }
 
 /** The merge base of `ref` and HEAD, and every path changed since, tracked or untracked, both sides of a rename. */

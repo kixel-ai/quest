@@ -16,7 +16,7 @@ const posix = process.platform !== "win32";
 
 const quote = (text: string) => `'${text.replace(/'/g, `'\\''`)}'`;
 
-/** The toolchain of the stub dev shell's derivation, which a shell entered for it holds too. */
+/** The variables of the stub dev shell's derivation, which a shell entered for it holds too. */
 const TOOLCHAIN = {
 	stdenv: "/nix/store/stdenv",
 	buildInputs: "",
@@ -44,7 +44,8 @@ function setup(
 		"nix",
 		[
 			'if [ "$1" = path-info ]; then echo /nix/store/shell.drv; exit 0; fi',
-			`if [ "$1 $2" = "derivation show" ]; then echo '${JSON.stringify({ version: 4, derivations: { shell: { env: TOOLCHAIN } } })}'; exit 0; fi`,
+			// `nix develop` rewrites the name and outputs, which an entered shell then lacks.
+			`if [ "$1 $2" = "derivation show" ]; then echo '${JSON.stringify({ version: 4, derivations: { shell: { env: { ...TOOLCHAIN, name: "nix-shell", outputs: "out dev", out: "/nix/store/out", dev: "/nix/store/dev" } } } })}'; exit 0; fi`,
 			'[ "$1" = develop ] && [ "$3" = --command ] || exit 98',
 			"shift 3",
 			'exec "$@"',
@@ -91,6 +92,10 @@ test.if(posix)(
 			expect.stringMatching(/^nix derivation show /),
 			...throughNix,
 		]);
+		// Without Nix, as the justfile runs host tools, the marker alone counts.
+		const host = tempDir();
+		writeFileSync(join(host, "treefmt"), "#!/bin/sh\nexit 4\n", { mode: 0o755 });
+		expect(fmt(inside.dir, [], { PATH: host, QUEST_DEV_SHELL: inside.dir })).toBe(4);
 	},
 );
 

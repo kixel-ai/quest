@@ -56,7 +56,7 @@ export interface ManifestRepo {
 	 */
 	invalidateAll: string[];
 	/**
-	 * Path patterns the dev shell reads beyond `flake.nix` and `flake.lock`, such as Nix files it imports: a change to
+	 * Path patterns the dev shell evaluates beyond `flake.nix` and `flake.lock`, such as Nix files it imports: a change to
 	 * one, as to those two, selects every Nix task, while its digest names the shell by its derivation, not their bytes.
 	 */
 	shell: string[];

@@ -1674,7 +1674,7 @@ merge = "main"                    # the branch PRs merge into; main unless set
 release = "release"               # the branch release PRs merge into, if any
 cache = ["devShells.default"]     # flake outputs `quest cache push` publishes
 invalidate_all = ["package.json"] # a change here runs every task, and every digest reads it
-shell = ["nix/"]                  # what the dev shell reads; a change here runs every Nix task
+shell = ["nix/"]                  # Nix files the dev shell evaluates; a change here runs every Nix task
 
 [tests.lint]
 tier = "pr"                       # pr, gate, nightly, or release-gate
@@ -1732,7 +1732,9 @@ matches, runs every test of the tier. A change to `flake.nix`, `flake.lock`, or
 a path `[repo] shell` matches runs every Nix test and setup step, and what runs
 after them, though only those whose own `paths` or `inputs` match it read its
 bytes: the rest name the dev shell by its derivation, so a change that leaves
-the shell alone takes their cached passes. `--all` skips the diff. A run of `pr`,
+the shell alone takes their cached passes. So `[repo] shell` suits files the
+flake evaluates, whose effect reaches the derivation; a file the shell's hook
+reads as it runs belongs in `invalidate_all` or the tasks' `inputs`. `--all` skips the diff. A run of `pr`,
 `gate`, `nightly`, or `release-gate` also runs the tiers before it, so the gate
 repeats the PR's checks and a nightly on macOS runs the Linux gate's tests
 there.
@@ -1753,9 +1755,10 @@ repository's `flake.nix`, a regular file, and runs in its dev shell: directly wh
 is already inside it, and through `nix develop
 --command` otherwise. The dev shell names the repository it was entered for by setting
 `QUEST_DEV_SHELL` to its root, as [`quest.lib.mkFlake`'s](#share-flake-boilerplate-with-questlibmkflake) does, and
-`quest test` checks that its `stdenv`, `buildInputs`, `nativeBuildInputs`, and
-`shellHook` match `nix derivation show` of the repository's dev shell, reusing
-[the cache's](#cached-passes) evaluation of it or making one. A shell without
+`quest test` checks that it holds every variable `nix derivation show` gives for
+the repository's dev shell (all but its name and outputs), reusing
+[the cache's](#cached-passes) evaluation of it or making one. Without `nix` on
+`PATH`, the variable alone counts, as the `justfile` sets it to run host tools. A shell without
 `QUEST_DEV_SHELL`, or another flake's, such as `nix develop ../other` run from
 the repository, or one entered before a toolchain change, gets `nix develop` all the
 same. A task [the cache](#cached-passes) keys runs in the dev shell's captured

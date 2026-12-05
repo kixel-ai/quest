@@ -278,11 +278,11 @@ export function devShell(nix: string, top: string, env: NodeJS.ProcessEnv, log?:
 	throw new Error(`the flake provides none of ${outputs.join(", ")} for nix develop to enter`);
 }
 
-/** The attributes of a dev shell's derivation that pin its toolchain, which `nix develop` exports unchanged. */
-export const TOOLCHAIN = ["stdenv", "buildInputs", "nativeBuildInputs", "shellHook"] as const;
-
-/** The toolchain attributes of the derivation `drv`, read from the store with no evaluation. */
-export function toolchain(nix: string, drv: string, env: NodeJS.ProcessEnv): Record<string, string | undefined> {
+/**
+ * The variables of the derivation `drv`, read from the store with no evaluation, that `nix develop` exports as they
+ * are: all but its name and output paths, which it rewrites, and the list of those outputs.
+ */
+export function shellVariables(nix: string, drv: string, env: NodeJS.ProcessEnv): Record<string, string> {
 	const result = spawnSync(nix, ["derivation", "show", drv], { env, encoding: "utf8", maxBuffer: 1 << 24 });
 	if (result.error) throw result.error;
 	if (result.status !== 0) throw new Error(`cannot read the dev shell's derivation ${drv}:\n${result.stderr.trim()}`);
@@ -291,7 +291,8 @@ export function toolchain(nix: string, drv: string, env: NodeJS.ProcessEnv): Rec
 	const derivations = (shown.derivations ?? shown) as Record<string, { env?: Record<string, string> }>;
 	const [only] = Object.values(derivations);
 	if (only?.env === undefined) throw new Error(`nix derivation show ${drv} printed no derivation`);
-	return Object.fromEntries(TOOLCHAIN.map((name) => [name, only.env![name]]));
+	const rewritten = new Set(["name", "outputs", ...(only.env.outputs ?? "out").split(" ")]);
+	return Object.fromEntries(Object.entries(only.env).filter(([name]) => !rewritten.has(name)));
 }
 
 /** Variables `nix develop` points at a directory of its session's, which it removes as the session ends. */
