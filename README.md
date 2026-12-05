@@ -1758,11 +1758,12 @@ Failures from retries that eventually passed do not fail the task.
 `quest test` executes only the host operating system's tasks. `--query`
 accepts any supported operating system and prints the picked tasks without
 running them, so a CI runner can plan its legs before installing a
-toolchain. Its JSON is one entry per task and operating system, under
+toolchain. Its JSON is one entry per task and operating system (`tier` is
+null for a setup step), under
 `include` for a GitHub Actions matrix:
 
 ```json
-{"include":[{"task":"test","os":"linux","tier":"gate","after":["build"],"nix":true,"capabilities":["kvm"],"caches":["mbx"]}]}
+{"include":[{"task":"codegen","os":"linux","tier":null,"after":[],"nix":true,"capabilities":[],"caches":[]},{"task":"test","os":"linux","tier":"gate","after":["codegen"],"nix":true,"capabilities":["kvm"],"caches":["mbx"]}]}
 ```
 
 `quest check` validates `quest.toml` beside the quest tree: every key and

@@ -364,7 +364,9 @@ test("the release tier and the [tasks.*] table are gone", () => {
 	expect(problems('[tests.a]\ntier = "release"\nrun = "x"\n')).toEqual([
 		"quest.toml: [tests.a] tier: expected one of pr, gate, nightly, release-gate",
 	]);
-	expect(problems('[tasks.a]\ntier = "pr"\nrun = "x"\n')).toEqual(["quest.toml: top level: unknown key `tasks`"]);
+	expect(problems('[tasks.a]\ntier = "pr"\nrun = "x"\n')).toEqual([
+		"quest.toml: top level: `[tasks.<name>]` is now `[tests.<name>]`, or `[setup.<name>]` for an uncached prerequisite, and `[tasks.fmt]` is `[fmt]`",
+	]);
 });
 
 test("a change to quest.toml or an invalidate_all path picks every task of the tier", () => {
@@ -480,10 +482,13 @@ test("[fmt] replaces treefmt with a script, its Nix, operating systems, and envi
 		os: ["windows"],
 		environment: { A: "1" },
 	});
-	expect(problems('[fmt]\ntier = "pr"\nenvironment = { QUEST_TIER = "x" }\n')).toEqual([
+	expect(problems('[fmt]\ntier = "pr"\n')).toEqual([
 		"quest.toml: [fmt]: unknown key `tier`",
 		"quest.toml: [fmt]: missing `run`",
-		"quest.toml: [fmt] environment: quest test sets `QUEST_TIER` itself",
 	]);
+	// quest fmt sets none of the variables quest test reserves.
+	expect(manifest('[fmt]\nrun = "x"\nenvironment = { QUEST_TIER = "x" }\n').fmt?.environment).toEqual({
+		QUEST_TIER: "x",
+	});
 	expect(problems("fmt = 1\n")).toEqual(["quest.toml: [fmt]: expected a table"]);
 });

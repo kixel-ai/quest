@@ -2,7 +2,7 @@
 
 ## Goal
 
-This repository's release checks run on our self-hosted runner classes wherever we have one and no leg needs a hosted image, use every cache that covers their tasks, and finish in about 20 minutes, with their measured job times recorded. The release checks are `stable`'s merge-queue check (`quest run --tier release-gate --all` on each platform, which here is the gate tier plus the Windows suite) and the build and per-target binary checks `release.yml` runs before each scheduled publish from `stable`. About 20 minutes is a target, not a hard gate.
+This repository's release checks run on our self-hosted runner classes wherever we have one and no leg needs a hosted image, use every cache that covers their tasks, and finish in about 20 minutes, with their measured job times recorded. The release checks are `stable`'s merge-queue check (`quest test --tier release-gate --all` on each platform, which here is the gate tier plus the Windows suite) and the build and per-target binary checks `release.yml` runs before each scheduled publish from `stable`. About 20 minutes is a target, not a hard gate.
 
 ## Plan
 

@@ -204,8 +204,9 @@ class Reader {
 }
 
 /**
- * Parse and validate a `quest.toml`: its TOML, every key and value, and that each task's `after` names a declared
- * task, of the same tier or an earlier one, that runs on every OS this one does, without a cycle.
+ * Parse and validate a `quest.toml`: its TOML, every key and value, and that each `after` entry names a declared
+ * test of the same tier or an earlier one, or a setup step (the only kind a setup step may name), that runs on every
+ * OS this one does, without a cycle.
  */
 export function parseQuestManifest(text: string): ParsedManifest {
 	let root: Table;
@@ -217,7 +218,13 @@ export function parseQuestManifest(text: string): ParsedManifest {
 		return { ok: false, problems: [`${MANIFEST_FILE}:${error.line}:${error.column}: ${message}`] };
 	}
 	const read = new Reader();
-	read.keys("top level", root, ["repo", "tests", "setup", "fmt"]);
+	// Named apart from other unknown keys, so a manifest written for `quest run` says where its tables went.
+	if (root.tasks !== undefined)
+		read.problem(
+			"top level",
+			"`[tasks.<name>]` is now `[tests.<name>]`, or `[setup.<name>]` for an uncached prerequisite, and `[tasks.fmt]` is `[fmt]`",
+		);
+	read.keys("top level", root, ["repo", "tests", "setup", "fmt", "tasks"]);
 	const repo = readRepo(read, root.repo ?? Object.create(null));
 	const fmt = root.fmt === undefined ? null : readFmt(read, root.fmt);
 	const tasks: ManifestTask[] = [];
@@ -273,6 +280,8 @@ function readCommand(
 	read: Reader,
 	where: string,
 	table: Table,
+	/** The variables the caller sets itself, which `environment` cannot replace. */
+	reserved: readonly string[],
 ): { run: string; nix: boolean; os: Host[]; environment: Record<string, string> } {
 	const field = (key: string) => `${where} ${key}`;
 	let run: string | undefined;
@@ -296,7 +305,7 @@ function readCommand(
 		else
 			for (const [key, value] of Object.entries(table.environment)) {
 				if (!VARIABLE.test(key)) read.problem(field("environment"), `\`${key}\` is not a variable name`);
-				else if (RESERVED.includes(key))
+				else if (reserved.includes(key))
 					read.problem(field("environment"), `quest test sets \`${key}\` itself`);
 				if (typeof value !== "string") read.problem(field("environment"), `\`${key}\` is not a string`);
 				else environment[key] = value;
@@ -311,7 +320,7 @@ function readFmt(read: Reader, table: unknown): ManifestFmt | null {
 		return null;
 	}
 	read.keys("[fmt]", table, FMT_KEYS);
-	return readCommand(read, "[fmt]", table);
+	return readCommand(read, "[fmt]", table, []);
 }
 
 function readTask(read: Reader, kind: ManifestTask["kind"], name: string, table: unknown): ManifestTask | null {
@@ -330,7 +339,7 @@ function readTask(read: Reader, kind: ManifestTask["kind"], name: string, table:
 		else if (TASK_TIERS.includes(table.tier as TaskTier)) tier = table.tier as TaskTier;
 		else read.problem(field("tier"), `expected one of ${TASK_TIERS.join(", ")}`);
 	}
-	const { run, nix, os, environment } = readCommand(read, where, table);
+	const { run, nix, os, environment } = readCommand(read, where, table, RESERVED);
 
 	const list = (key: string, parse: (where: string, value: unknown) => string[]) =>
 		table[key] === undefined ? [] : parse(field(key), table[key]);
