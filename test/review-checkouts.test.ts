@@ -381,16 +381,25 @@ test("contributorPrompt shows a contributor's whole body, and a later round show
 	const later = laterPrompt({
 		...change,
 		previous: "ccc",
+		diff: "/d/change.patch",
 		since: "/d/since.patch",
+		round: 2,
 		earlier: [],
 		contributor: { login: "stranger", body: "Edited." },
 	});
 	expect(later).toContain("Edited.");
 	expect(later).toContain("Security pass: <what>");
 	expect(later).not.toContain("This is round");
-	expect(laterPrompt({ ...change, previous: "ccc", since: "/d/since.patch", round: 3, earlier: [] })).toContain(
-		"This is round 3.",
-	);
+	expect(
+		laterPrompt({
+			...change,
+			previous: "ccc",
+			diff: "/d/change.patch",
+			since: "/d/since.patch",
+			round: 3,
+			earlier: [],
+		}),
+	).toContain("This is round 3.");
 });
 
 fakes(

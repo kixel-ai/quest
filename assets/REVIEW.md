@@ -12,7 +12,7 @@ Review keeps changes minimal, safe, and pointed in the right direction. Ship saf
 
 Findings (high or medium) hold the head only when fixing them clearly beats shipping as-is:
 
-- **A real bug someone will hit**: name who, the realistic input/sequence, and the wrong result in the project's actual hosts, callers, inputs, and scale (network and PR-author input are always reachable). A technically true scenario that requires chaining several unlikely events, an exotic setup this repo lacks, or a one-time migration/cleanup race is at most a low note, never a blocking finding.
+- **A real bug someone will hit**: name who, the realistic input/sequence, and the wrong result in the project's actual hosts, callers, inputs, and scale (network and PR-author input are always reachable). Except for irreversible loss below, a technically true scenario that requires chaining several unlikely events, an exotic setup this repo lacks, or a one-time migration/cleanup race is at most a low note, never a blocking finding.
 - **Irreversible loss**: data, money, secrets, security boundary breach, or a bad merge, even if unlikely.
 - **Wrong direction or bloat**: patches a symptom of a design problem, will need replacing, or adds code, defensive machinery, abstractions, or unit tests whose maintenance and CI cost outweigh their value. Check recent `git log` on touched files: repeated patches mean the design is the finding.
 
@@ -31,7 +31,6 @@ For agent-instruction changes, a blocking bug is a rule an agent will misread or
 
 - Caps, timeouts, or retries for unbounded cost or hangs (name the design bound or root cause instead).
 - Defensive checks types or callers already enforce, test-only paths, or requests to add unit tests (unless a high-risk path has zero automated signal; flag redundant or brittle tests for deletion instead).
-- Contrived multi-step failure chains, one-time cleanup/rollback races, or speculative edge cases in unimplemented plans.
 - Implementation details omitted from a quest plan.
 - CI-caught issues (formatting, lints, type errors), generated code, or lockfiles.
 - Pre-existing untouched issues unless this PR fixes the same class or worsens them.
@@ -49,7 +48,7 @@ For agent-instruction changes, a blocking bug is a rule an agent will misread or
 A healthy review converges in a few rounds; dragging past that means either nitpicking or a broken design. Check only the fixes and direct regressions they introduce:
 
 - A fix that resolves the scenario is fixed, even if written differently.
-- Raise a new finding only if the fix directly caused a real bug; never audit untouched code or mine fresh edge cases on the same surface.
-- Past early rounds, raise the bar further: hold the head only for high-severity regressions or irreversible loss; drop marginal medium corner cases, defensive hardening, and extra tests.
-- Refutations and maintainer decisions stand without new evidence (inventing unsupported setups is not evidence). Accept author pushback when fixing a finding would expand PR scope into a new feature or subsystem, or add more complexity than the risk warrants.
+- Raise a new finding only if the fix (or a merge resolution) directly caused a real bug; never audit untouched code or mine fresh edge cases on the same surface.
+- Past early rounds, raise a new finding only for high-severity regressions or irreversible loss (drop speculative or marginal new medium nits); keep verified earlier findings open until fixed, refuted, or accepted by the maintainer.
+- Refutations and maintainer decisions stand without new evidence (inventing unsupported setups is not evidence). Accept author pushback on out-of-scope feature/cleanup requests or disproportionate medium nits; never let a scope or complexity objection close a high-severity or irreversible-loss finding, or close a verified regression introduced by this PR without fixing it or escalating to the maintainer.
 - If fixes keep spawning new findings or growing the diff, stop listing patches and recommend a simpler approach or rework.

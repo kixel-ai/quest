@@ -2810,10 +2810,12 @@ function responseParts(responses: string | undefined): string[] {
 		`The author responded to the findings of an earlier review:\n\n<responses>\n${responses}\n</responses>`,
 		"A response to a number outside your findings answers another reviewer's; weigh it only as context.",
 		"Verify each response. A fix holds only if the head fixes the problem. A refutation holds when it cites " +
-			"verifiable evidence you cannot rebut (a `path:line`, command output, or recorded maintainer decision) or " +
-			"shows the fix would expand PR scope into a new feature or subsystem (e.g., deferred to a follow-up) or " +
-			"add more complexity than the risk warrants. An unsupported factual claim still needs checking before you " +
-			"accept it.",
+			"verifiable evidence you cannot rebut (a `path:line`, command output, or recorded maintainer decision), or " +
+			"for a medium finding that asks for an out-of-scope feature/cleanup or disproportionate machinery (not a " +
+			"verified regression introduced by this PR), when the author justifies the scope/complexity pushback or " +
+			"defers it to a follow-up. High-severity findings, irreversible-loss findings, and verified regressions " +
+			"introduced by this PR stay open until fixed, factually refuted, or accepted by the maintainer. An " +
+			"unsupported factual claim still needs checking before you accept it.",
 	];
 }
 
@@ -2951,10 +2953,11 @@ const TIER_SCALE =
 /** What a later round tells the resumed session, which reviewed the same range under the same rules. */
 export interface LaterRound extends Change {
 	previous: string;
-	/** The file holding the diff from `previous` to `head`, as the prompt names it. */
+	/** The files holding the whole change's diff, and the diff from `previous`, as the prompt names them. */
+	diff: string;
 	since: string;
 	/** The 1-based round number in this session (2 for the first later round). */
-	round?: number;
+	round: number;
 	/** The findings of the review of `previous`. */
 	earlier: Finding[];
 	/** The number of the first of `earlier`; 1 unless another reviewer's findings come before them. */
@@ -2972,22 +2975,21 @@ export interface LaterRound extends Change {
  */
 export function laterPrompt(round: LaterRound): string {
 	const { head, previous, responses } = round;
-	const late = (round.round ?? 2) >= 3;
 	const parts = [
 		`The branch is now at ${head}; your last review covered ${previous}.`,
 		scope(round),
+		reading(round.diff),
 		`Check only what changed since ${previous} and the findings below; the rest of the change was reviewed ` +
-			`already. The diff from ${previous} to ${head} is in ${round.since}, written with ` +
-			`\`git --attr-source=<empty tree> diff ${DIFF_FLAGS.join(" ")}\`; it shows what changed along with any base commits ` +
-			"merged in since, which are not part of the change. Read the change from that diff file, never a plain `git diff`, " +
-			"`git show`, or `git log -p`, and do not re-audit untouched code or mine fresh edge cases on the same surface.",
+			`already. The diff from ${previous} to ${head} is in ${round.since}; it shows what changed along with any base commits ` +
+			"merged in since, which are not part of the change. Use the whole diff only to verify refutations or merge-conflict " +
+			"resolutions when the merge base moved; do not re-audit untouched code or mine fresh edge cases on the same surface.",
 	];
-	if (late) {
+	if (round.round >= 3) {
 		parts.push(
-			`This is round ${round.round}. A healthy review converges in a few rounds: hold the head only for ` +
-				"high-severity regressions or irreversible loss, dropping marginal medium corner cases, defensive " +
-				"hardening, and extra tests. If fixes keep spawning issues or bloating the diff, stop listing patches " +
-				"and recommend a simpler approach or rework.",
+			`This is round ${round.round}. A healthy review converges in a few rounds: raise a new finding only for ` +
+				"high-severity regressions or irreversible loss (drop speculative or marginal new medium nits), while " +
+				"keeping verified earlier findings open until fixed, refuted, or accepted by the maintainer. If fixes keep " +
+				"spawning issues or bloating the diff, stop listing patches and recommend a simpler approach or rework.",
 		);
 	}
 	if (round.earlier.length > 0) parts.push(earlierList(round.earlier, round.first ?? 1), settling("in `earlier`"));
@@ -2996,7 +2998,7 @@ export function laterPrompt(round: LaterRound): string {
 		...pastParts(round.past ?? []),
 		...(round.contributor ? [contributorPrompt(round.contributor)] : []),
 		`Report as JSON matching the response schema every finding that holds at ${head}: those still open, and any new ` +
-			`one that what changed since ${previous} directly causes.`,
+			`one that what changed since ${previous} (or a merge resolution) directly causes.`,
 		REPORT,
 	);
 	return parts.join("\n\n");
@@ -4744,9 +4746,9 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 	try {
 		rmSync(readable, { recursive: true, force: true });
 		mkdirSync(readable, { recursive: true });
+		const whole = `${change.mergeBase}..${change.head}`;
+		const diff = write("change.patch", whole);
 		if (!same) {
-			const whole = `${change.mergeBase}..${change.head}`;
-			const diff = write("change.patch", whole);
 			const prompts = {
 				review: reviewPrompt(change, diff, rules, earlier, answered, first, shared.past, shared.contributor),
 				report: reportPrompt(change.head, earlier, first),
@@ -4760,6 +4762,7 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 			const prompt = laterPrompt({
 				...change,
 				previous: previous!.head,
+				diff,
 				since: write("since.patch", since),
 				round: stored!.rounds.length + 1,
 				earlier,

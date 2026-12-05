@@ -139,10 +139,8 @@ fakes(
 		expect(resumed.argv).toEqual(
 			expect.arrayContaining(["--add-dir", first.argv[first.argv.indexOf("--add-dir") + 1]!]),
 		);
-		const delta = read(resumed, "since.patch");
-		expect(delta).toContain("-export const x = 3;\n+export const x = 4;");
-		expect(delta).toContain("+Subproject commit");
-		expect(resumed.readable!["change.patch"]).toBeUndefined();
+		expect(read(resumed, "since.patch")).toContain("-export const x = 3;\n+export const x = 4;");
+		expect(read(resumed, "change.patch")).toContain("+export const x = 4;");
 	},
 	20_000,
 );
