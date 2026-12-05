@@ -12,6 +12,7 @@ import {
 	readdirSync,
 	readFileSync,
 	readSync,
+	renameSync,
 	rmSync,
 	writeFileSync,
 } from "node:fs";
@@ -975,7 +976,7 @@ async function sendTo(deps: SendDependencies, dir: string, ready: Prepared, out:
 			for (const path of due.forget) rmSync(path, { force: true });
 			for (const pending of due.resend) enqueue(deps.env, { ...pending, queued: randomUUID() });
 			// Only once every resend these PRs call for is queued, so a pass that fails before then reads them again.
-			writeObject(cursorPath(deps.env, id), { at: read });
+			writeCursor(deps.env, id, read);
 			const exhausted = new Set<Session>();
 			for (const q of group) {
 				const stop = byId.get(`${q.pending.harness}\0${q.pending.session}`);
@@ -1407,15 +1408,23 @@ interface Backoff {
 	next: number;
 }
 
-const cursorPath = (env: NodeJS.ProcessEnv, id: string) => join(stateDirectory(env), "cursor", digest(id));
+const cursorPath = (env: NodeJS.ProcessEnv, id: string) => join(stateDirectory(env), "read", digest(id));
 
 /** When group `id`'s last successful upload read its PRs, epoch ms, or null. */
 function readCursor(env: NodeJS.ProcessEnv, id: string): number | null {
 	const path = cursorPath(env, id);
-	const { at } = readObject(path);
-	if (at === undefined) return null;
-	if (typeof at !== "number" || !Number.isFinite(at) || at <= 0) throw new Error(`${path} holds no read cursor`);
+	if (!existsSync(path)) return null;
+	const at = Number(readFileSync(path, "utf8"));
+	if (!Number.isFinite(at) || at <= 0) throw new Error(`${path} holds no read cursor`);
 	return at;
+}
+
+/** Record group `id`'s read cursor as a bare number, written whole and renamed. */
+function writeCursor(env: NodeJS.ProcessEnv, id: string, at: number): void {
+	const path = cursorPath(env, id);
+	mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+	writeFileSync(`${path}.new`, String(at));
+	renameSync(`${path}.new`, path);
 }
 
 const backoffPath = (env: NodeJS.ProcessEnv, id: string) => join(stateDirectory(env), "backoff", digest(id));
