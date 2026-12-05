@@ -27,7 +27,7 @@ Implementation guidance:
   - For non-trivial or contract-touching changes, trace past symbol grep across wire formats, JSON/DB schemas, FFI/UniFFI boundaries, teardown/async order, feature flags, and pinned dependency behavior.
   - Under `## Validation`, record the key assumption that makes the change safe and how far it was proven (line citation, walked path, executed check/script, or live-surface repro).
 - **`assets/REVIEW.md`**:
-  - Under `## Evidence`, widen caller/callee tracing so reviewers also follow cross-boundary dependents that symbol grep misses (wire/schema formats, FFI/bindings, downstream consumers, teardown/async order, pinned dependency behavior) before clearing a contract change.
+  - Under `## Evidence`, add the concrete cross-boundary surfaces that symbol grep misses (wire/schema formats, FFI/bindings, teardown/async order, pinned dependency behavior) without duplicating the generic caller/consumer wording already appended by `DEPENDENTS` in `packages/cli/src/review.ts`.
 
 ## Required
 
