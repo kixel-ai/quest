@@ -241,7 +241,7 @@ agyFakes("the advisor reads the quest as the base assigned it, not as the branch
 	git(s.repo, "push", "-q", "origin", "main");
 	git(s.repo, "checkout", "-qb", "quest/m0/a");
 	write(s.repo, "quest/m0/a.md", "# [S] HEAD-QUEST remainder\n");
-	git(s.repo, "commit", "-qam", "rewrite");
+	git(s.repo, "commit", "-qam", "Rewrite the quest as its remainder");
 	stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
 	// A blank limit is no limit.
 	const { advised } = await asked(s, { limit: " " });
@@ -249,6 +249,10 @@ agyFakes("the advisor reads the quest as the base assigned it, not as the branch
 	const [turn] = s.calls().filter((call) => call.argv[0] !== "models");
 	expect(turn!.stdin).toContain("BASE-QUEST goal");
 	expect(turn!.stdin).not.toContain("HEAD-QUEST");
+	// The branch's commits tell what it tried along the way.
+	expect(turn!.stdin).toMatch(
+		/## The branch's commits, oldest first\n\n- [0-9a-f]+ Rewrite the quest as its remainder/,
+	);
 	expect(turn!.stdin).toContain("None: the request sets no limit");
 });
 

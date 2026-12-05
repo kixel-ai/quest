@@ -250,13 +250,15 @@ export function adviseInstructions(sha: string, files: { path: string; text: str
 	return `${role}\n\n${head}\n\n${blocks.join("\n\n")}`;
 }
 
-/** What the advisor is given: the caller's question, the quest, the PR, and the saved review rounds. */
+/** What the advisor is given: the caller's question, the branch's commits, the quest, the PR, and the saved review rounds. */
 export function advisePrompt(input: {
 	branch: string;
 	base: { ref: string; sha: string };
 	mergeBase: string;
 	head: string;
 	question: string;
+	/** The branch's commit messages, oldest first, which tell what it tried along the way. */
+	commits: string;
 	quest: { path: string; text: string } | null;
 	pull: { url: string; body: string } | null;
 	rounds: string | null;
@@ -272,9 +274,11 @@ export function advisePrompt(input: {
 			"concrete steps it takes. Its verdict is `revise` to change the PR, however far, even past the quest's " +
 			"settled scope or architecture when that is what converges; `accept` to keep the change and accept the " +
 			"review's open findings as they stand; or `drop` to close the PR. Set `beyond` when the recommendation " +
-			"goes past the request's limit below, and false when there is none. Do not edit code.",
+			"goes past the request's limit below, and false when there is none. Read what the quest and PR link to, " +
+			"such as the quests it requires, where it bears on the goal. Do not edit code.",
 		`The change is \`git diff ${input.mergeBase}..${input.head}\`, branch ${input.branch} against ${input.base.ref} at ${input.base.sha}.`,
 		`## What the agent tried and where it is stuck\n\n${input.question}`,
+		`## The branch's commits, oldest first\n\n${input.commits || "None."}`,
 		`## The request's limit\n\n${input.limit ?? "None: the request sets no limit, so `beyond` is false."}`,
 		input.quest
 			? `## Quest ${input.quest.path}\n\n${input.quest.text}`
@@ -379,6 +383,7 @@ export async function advise(options: AdviseOptions, deps: AdviseDependencies): 
 			mergeBase,
 			head,
 			question,
+			commits: git(root, ["log", "--reverse", "--format=- %h %B", `${mergeBase}..${head}`]),
 			quest: questText(root, branch, [base.sha, head]),
 			pull,
 			rounds: saved.rounds,
