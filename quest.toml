@@ -113,10 +113,13 @@ bash scripts/lifecycle-check.sh "$PWD/dist/quest" dev
 """
 
 # The flake's package, as the merge queue's `nix flake check` builds it, so a file its source set misses fails here.
-# Its paths are the source set's own; `invalidate_all` already covers the flake, nix/, and the root manifests.
+# Its paths are the source set's own; `invalidate_all` already covers the flake, nix/, and the root manifests. The flake
+# reads only files Git tracks, so stage a new file before the gate, and Nix rather than the pass cache, which also hashes
+# untracked files, decides whether to rebuild.
 [tasks.package]
 tier = "gate"
 paths = ["packages/server/src/shared/", "packages/cache/src/shared/", "packages/cli/", "packages/core/", "assets/", "tsconfig.json"]
+cache = false
 run = "nix build --no-link --print-build-logs .#quest"
 
 # These write ignored build products. The pass cache records their input digests for downstream tasks, but a clean
