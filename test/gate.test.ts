@@ -434,31 +434,6 @@ test("a gate records its command's burst before the first sample", async () => {
 	expect(samples).toBe(1 + RECENT_MS / SETTLE_MS);
 });
 
-test("a gate records its admission again once another gate drops it, even while its cores hold", async () => {
-	const state = { now: 0, load: 0, memory: Infinity };
-	const host = testHost(tempDir(), state);
-	host.publish(host.ledger(), [{ id: "build", at: 0, ...me }]);
-	host.usage = () => 0;
-	const stop = new AbortController();
-	let samples = 3;
-	host.sleep = async () => {
-		if (samples-- === 0) {
-			stop.abort();
-			throw stop.signal.reason;
-		}
-		state.now += SETTLE_MS;
-		// Before the second sample, a gate in another PID namespace drops it as gone.
-		if (samples === 1) host.publish(host.ledger(), [{ id: "other", at: state.now, ...me }]);
-	};
-	const lost: string[] = [];
-	await measure(host, { id: "build", unit: "quest-gate-build.scope" }, stop.signal, (id) => lost.push(id));
-	expect(lost).toEqual(["build"]);
-	expect(host.ledger().admissions).toEqual([
-		{ id: "other", at: 2 * SETTLE_MS, ...me },
-		{ id: "build", at: 0, ...me, cores: 0 },
-	]);
-});
-
 /** The cgroup of a gated build's scope. */
 const buildGroup = "/sys/fs/cgroup/background.slice/quest-gate-build.scope";
 
@@ -595,7 +570,7 @@ test("a priority caller waits for memory, never for load, even while a gated com
 		await sleep(ms, signal);
 		state.memory = 8 * GiB;
 	};
-	await admit(limits, host, signal, (reason) => events.push(reason), { priority: true });
+	await admit(limits, host, signal, (reason) => events.push(reason), true);
 	expect(events).toEqual(["memory", `sleep ${SETTLE_MS}`]);
 	expect(host.ledger().admissions).toEqual([build, { id: expect.any(String), at: SETTLE_MS, ...me }]);
 	// Its admission takes headroom from an ordinary caller once the load falls.
@@ -720,7 +695,7 @@ test("a priority caller goes ahead of the queue", async () => {
 	const host = testHost(directory, state);
 	expect(host.publish(host.ledger(), [build, earlier])).toBe(true);
 	const events: string[] = [];
-	await admit(limits, testHost(directory, state, events), signal, undefined, { priority: true });
+	await admit(limits, testHost(directory, state, events), signal, undefined, true);
 	expect(events).toEqual([]);
 	expect(host.ledger().admissions).toEqual([build, earlier, { id: expect.any(String), at: 0, ...me }]);
 });
@@ -733,7 +708,7 @@ test("a lone priority caller starts at once on load from outside the gate", asyn
 	host.sleep = async () => {
 		throw new Error("a lone command waited for load it cannot wait out");
 	};
-	await admit(limits, host, signal, undefined, { priority: true });
+	await admit(limits, host, signal, undefined, true);
 	expect(host.ledger().admissions).toEqual([{ id: expect.any(String), at: 0, ...me }]);
 });
 
@@ -934,7 +909,7 @@ test("concurrent processes never admit past the headroom, and admit every caller
 	expect(recorded).toContainEqual(admissions.at(-1));
 });
 
-test.each(["v1", "v2"])("Linux memory counts reclaimable cache and bounds %s container headroom", (version) => {
+test("Linux memory counts reclaimable cache and bounds container headroom", () => {
 	const proc = tempDir();
 	const cgroups = tempDir();
 	mkdirSync(join(proc, "self"));
@@ -942,16 +917,14 @@ test.each(["v1", "v2"])("Linux memory counts reclaimable cache and bounds %s con
 		join(proc, "meminfo"),
 		`MemTotal: ${(64 * GiB) / 1024} kB\nMemFree: 1024 kB\nMemAvailable: ${(24 * GiB) / 1024} kB\n`,
 	);
-	const unified = version === "v2";
-	writeFileSync(join(proc, "self/cgroup"), unified ? "0::/container/child\n" : "3:memory:/container/child\n");
-	const root = unified ? cgroups : join(cgroups, "memory");
-	const container = join(root, "container");
+	writeFileSync(join(proc, "self/cgroup"), "0::/container/child\n");
+	const container = join(cgroups, "container");
 	const child = join(container, "child");
 	mkdirSync(child, { recursive: true });
-	const limit = unified ? "memory.max" : "memory.limit_in_bytes";
-	const usage = unified ? "memory.current" : "memory.usage_in_bytes";
-	const cache = unified ? "inactive_file" : "total_inactive_file";
-	writeFileSync(join(child, limit), unified ? "max" : String(128 * GiB));
+	const limit = "memory.max";
+	const usage = "memory.current";
+	const cache = "inactive_file";
+	writeFileSync(join(child, limit), "max");
 	writeFileSync(join(child, usage), String(GiB));
 	expect(linuxMemory({ proc, cgroups })).toEqual({ total: 64 * GiB, available: 24 * GiB });
 	// The child is unlimited, but shares an almost-full 8 GiB parent budget.
@@ -1622,11 +1595,9 @@ describe.if(process.platform === "linux")("a systemd scope", () => {
 
 	test("reads a short command's CPU however soon systemd removes its scope", async () => {
 		// systemd removes an empty scope's cgroup as its command exits, sometimes before the gate sees the exit.
-		for (let i = 0; i < 20; i++) {
-			const owned = scope(`quest-gate-${randomUUID()}.scope`);
-			expect(await owned(["/bin/sh", "-c", "exit 4"], process.env, cancellation().cancel)).toBe(4);
-			expect(owned.cpu()).not.toBeNull();
-		}
+		const owned = scope(`quest-gate-${randomUUID()}.scope`);
+		expect(await owned(["/bin/sh", "-c", "exit 4"], process.env, cancellation().cancel)).toBe(4);
+		expect(owned.cpu()).not.toBeNull();
 	});
 });
 

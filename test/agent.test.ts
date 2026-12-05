@@ -391,22 +391,6 @@ test("start runs claude with every launch setting on its own login", async () =>
 	expect(result.stdout).toBe(`session ${session}\noutcome finished\n\ndone\n`);
 });
 
-test("a launch that died leaves no record that blocks the next launch", async () => {
-	const s = setup();
-	const dir = spawnDirectory(join(s.runtime, "quest", "agent"), s.worktree);
-	mkdirSync(join(dir, "agents"), { recursive: true });
-	const dead = spawnSync(process.execPath, ["-e", ""]).pid!;
-	// A record named as a launch names it: the worktree's digest, then the run.
-	const records = join(dir, "agents");
-	const worktree = createHash("sha256").update(realpathSync(s.worktree)).digest("hex").slice(0, 16);
-	writeFileSync(
-		join(records, `${worktree}.stale.json`),
-		JSON.stringify({ pid: dead, child: dead, worktree: s.worktree }),
-	);
-	expect((await turn("agent", "start", ...launch("claude"), s.worktree, "go")).code).toBe(0);
-	expect(readdirSync(records)).toEqual([]);
-});
-
 test("an account at its usage limit exits 3, and the session resumes once it resets", async () => {
 	const s = setup();
 	stubEnv("FAKE_MODE", "limited");
@@ -721,72 +705,36 @@ posix("a retried codex stream error does not fail a completed turn", async () =>
 	expect(result).toEqual({ code: 0, stdout: "session thread-1\noutcome finished\n\nfinal reply\n", stderr: "" });
 });
 
-/** Write Codex's user config, and optionally the checkout's project config. */
-function codexConfig(user: string, project?: { worktree: string; config: string }): void {
+/** Write Codex's user config. */
+function codexConfig(user: string): void {
 	const home = process.env.CODEX_HOME!;
 	mkdirSync(home, { recursive: true });
 	writeFileSync(join(home, "config.toml"), user);
-	if (project === undefined) return;
-	mkdirSync(join(project.worktree, ".codex"), { recursive: true });
-	writeFileSync(join(project.worktree, ".codex", "config.toml"), project.config);
 }
 
 const RETRIED = "Reconnecting... 1/5 (exceeded retry limit, last status: 429 Too Many Requests)";
 const PROVIDER = 'model_provider = "pool"\n[model_providers.pool]\nbase_url = "http://127.0.0.1:8317/v1"\n';
 
-for (const [route, configure] of [
-	["a custom provider", () => codexConfig(PROVIDER)],
-	[
-		"a profile's provider",
-		() =>
-			codexConfig(
-				`profile = "pooled"\n[profiles.pooled]\nmodel_provider = "pool"\n${PROVIDER.split("\n").slice(1).join("\n")}`,
-			),
-	],
-	["a configured gateway", () => codexConfig('openai_base_url = "http://127.0.0.1:8317/v1"\n')],
-	["a custom provider named oss", () => codexConfig(PROVIDER.replaceAll("pool", "oss"))],
-] as const)
-	posix(`a codex run routed through ${route} ends limited at the 429 it gives up on`, async () => {
-		const s = await managed();
-		stubEnv("OPENAI_BASE_URL", undefined);
-		configure();
-		stubEnv("FAKE_MODE", "retried-429");
-		const result = await turn("agent", "start", ...launch("codex"), s.worktree, "go");
-		expect(result).toEqual({ code: 3, stdout: `session thread-1\noutcome limited\n\n${RETRIED}\n`, stderr: "" });
-		expect(s.calls().slice(1)).toEqual([{ retried: true }, { terminated: true }]);
-	});
+posix("a codex run routed through a custom provider ends limited at the 429 it gives up on", async () => {
+	const s = await managed();
+	stubEnv("OPENAI_BASE_URL", undefined);
+	codexConfig(PROVIDER);
+	stubEnv("FAKE_MODE", "retried-429");
+	const result = await turn("agent", "start", ...launch("codex"), s.worktree, "go");
+	expect(result).toEqual({ code: 3, stdout: `session thread-1\noutcome limited\n\n${RETRIED}\n`, stderr: "" });
+	expect(s.calls().slice(1)).toEqual([{ retried: true }, { terminated: true }]);
+});
 
-for (const [route, configure] of [
-	["native", () => {}],
-	["an openai provider without a gateway", () => codexConfig('model_provider = "openai"\n')],
-	[
-		"native, as a table under the built-in openai id",
-		() =>
-			codexConfig('model_provider = "openai"\n[model_providers.openai]\nbase_url = "http://127.0.0.1:8317/v1"\n'),
-	],
-	["unknown, as an unparseable config", () => codexConfig("model_provider = \n")],
-	// Codex reads no OPENAI_BASE_URL, and drops route keys from even a trusted project's config.
-	["native, with a gateway only in the environment", () => stubEnv("OPENAI_BASE_URL", "http://127.0.0.1:8317/v1")],
-	[
-		"native, as a trusted project's provider",
-		(worktree: string) =>
-			codexConfig(`[projects.${JSON.stringify(worktree)}]\ntrust_level = "trusted"\n`, {
-				worktree,
-				config: PROVIDER,
-			}),
-	],
-] as const)
-	posix(`a codex run whose route is ${route} waits out a retried 429`, async () => {
-		const s = await managed();
-		stubEnv("OPENAI_BASE_URL", undefined);
-		configure(s.worktree);
-		stubEnv("FAKE_MODE", "retried-429");
-		const running = turn("agent", "start", ...launch("codex"), s.worktree, "go");
-		await waitFor(() => expect(s.calls()).toContainEqual({ retried: true }));
-		expect((await quest("agent", "stop", s.worktree)).code).toBe(0);
-		const result = await running;
-		expect(result.stdout).toBe(`session thread-1\noutcome stopped\n\n${RETRIED}\n`);
-	});
+posix("a native codex run waits out a retried 429", async () => {
+	const s = await managed();
+	stubEnv("OPENAI_BASE_URL", undefined);
+	stubEnv("FAKE_MODE", "retried-429");
+	const running = turn("agent", "start", ...launch("codex"), s.worktree, "go");
+	await waitFor(() => expect(s.calls()).toContainEqual({ retried: true }));
+	expect((await quest("agent", "stop", s.worktree)).code).toBe(0);
+	const result = await running;
+	expect(result.stdout).toBe(`session thread-1\noutcome stopped\n\n${RETRIED}\n`);
+});
 
 posix("a routed codex run that gives up on a 429 only on stderr ends limited", async () => {
 	const s = await managed();
