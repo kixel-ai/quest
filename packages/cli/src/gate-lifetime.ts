@@ -31,7 +31,7 @@ export function gateLifetime(cancel: Interrupts, parent = watchParent()) {
 	const check = () => {
 		if (!parent.alive()) stop(PARENT_EXITED);
 	};
-	const watcher = setInterval(check, 250);
+	let watcher: ReturnType<typeof setInterval> | undefined = setInterval(check, 250);
 	check();
 	return {
 		start(timeout: number | undefined) {
@@ -39,7 +39,9 @@ export function gateLifetime(cancel: Interrupts, parent = watchParent()) {
 			if (timeout !== undefined) deadline = setTimeout(() => stop(EXPIRED), timeout);
 		},
 		close() {
+			if (watcher === undefined) return;
 			clearInterval(watcher);
+			watcher = undefined;
 			clearTimeout(deadline);
 			clearTimeout(grace);
 			parent.close();
