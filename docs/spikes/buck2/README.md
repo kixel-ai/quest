@@ -22,18 +22,18 @@ quest gate docs/spikes/buck2/bench.sh cargo .tmp/slice .tmp/results.tsv   # also
 
 ## Results
 
-Wall seconds / CPU seconds. Ranges cover repeated series.
+Wall seconds / CPU seconds. Ranges cover repeated series (three for `quest run`, the last from the committed `setup.sh` and `bench.sh`).
 `buck2` runs `buck2 build //rs/...` then `buck2 test //rs/...`.
 `buck2t` runs only `buck2 test //rs/...` plus the two examples, skipping the `check` and `diag` subtargets.
 
 | Scenario                        | `quest run` + mbx  | `cargo-ws` + mbx | `buck2`             | `buck2t`  |
 | ------------------------------- | ------------------ | ---------------- | ------------------- | --------- |
 | 1. Cold build and test          | 115-200 / 290-446  | 97 / 651         | 82-142 / 865-1025   | 93 / 738  |
-| 2. Warm no-op                   | 4.5-9 / 1-4        | 30 / 514         | 23-24 / 453-455     | 28 / 469  |
+| 2. Warm no-op                   | 3-9 / 1-4          | 30 / 514         | 23-24 / 453-455     | 28 / 469  |
 | 2b. No-op after daemon restart  | (no daemon)        | (no daemon)      | 78-91 / 837-925     | 77 / 733  |
-| 3. Private edit (nested)        | 118-156 / 282-289  | 98 / 649         | 89-93 / 675-679     | 75 / 584  |
-| 3. Private edit (plain)         | 65 / 202           | 58 / 582         | 95 / 688            | 65 / 555  |
-| 4. Public edit                  | 60-79 / 178-179    | 58 / 563         | 68-72 / 619         | 70 / 571  |
+| 3. Private edit (nested)        | 90-156 / 243-289   | 98 / 649         | 89-93 / 675-679     | 75 / 584  |
+| 3. Private edit (plain)         | 37-65 / 166-202    | 58 / 582         | 95 / 688            | 65 / 555  |
+| 4. Public edit                  | 36-79 / 162-179    | 58 / 563         | 68-72 / 619         | 70 / 571  |
 | Revert an edit                  | 1-15 / 1           | 25-31 / 487-499  | 65-93 / 598-699     | 71-75 / 565-592 |
 
 What ran:
@@ -83,7 +83,7 @@ Cargo has no cutoff: it recompiles every dependent. mbx does not look workspace 
 Buck2's one structural win, library `.rmeta` cutoff, saved three small compiles here, while test binaries still rebuild and every test re-runs.
 
 - With the same 5700 tests, an edit costs about the same under lean Buck2 as under `cargo-ws` (555-584 against 563-649 CPU-s), and a cold build costs more (738 against 651).
-- Against per-crate `quest run`, Buck2 costs 2-3× per edit and about 450 CPU-s per no-op against 1-4. That gap comes from per-crate features and pass caching, which `quest test` keeps and Buck2's model gives up.
+- Against per-crate `quest run`, Buck2 costs 2-3.5× per edit and about 450 CPU-s per no-op against 1-4. That gap comes from per-crate features and pass caching, which `quest test` keeps and Buck2's model gives up.
 - Its daemon conflicts with `quest gate`, so every gated run is cold without a REAPI server.
 - Its sync and fixup burden grows with moq's native dependencies.
 
