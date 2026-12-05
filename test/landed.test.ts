@@ -471,12 +471,12 @@ describe("quest merge's landing check", () => {
 		"reports a malformed quest.toml in the head's tree, and Nix tasks without its flake.nix",
 		async () => {
 			const tree = repo("fix/manifest");
-			tree.write("quest.toml", '[tasks.a]\ntier = "pr"\nrun = "x"\nbogus = 1\n');
+			tree.write("quest.toml", '[tests.a]\ntier = "pr"\nrun = "x"\nbogus = 1\n');
 			commit(tree, "manifest");
 			expect((await inspect(tree, "fix/manifest")).map((finding) => [finding.path, finding.message])).toEqual([
-				["quest.toml", "[tasks.a]: unknown key `bogus`"],
+				["quest.toml", "[tests.a]: unknown key `bogus`"],
 			]);
-			tree.write("quest.toml", '[tasks.a]\ntier = "pr"\nrun = "x"\n');
+			tree.write("quest.toml", '[tests.a]\ntier = "pr"\nrun = "x"\n');
 			commit(tree, "valid manifest");
 			expect((await inspect(tree, "fix/manifest")).map((finding) => finding.message)).toEqual([
 				expect.stringContaining("which needs Nix, but there is no flake.nix at its root"),
@@ -499,7 +499,7 @@ describe("quest merge's landing check", () => {
 			commit(tree, "cached flake");
 			expect(await inspect(tree, "fix/manifest")).toEqual([]);
 			// The commit holds a symlink as its target's path, which quest check refuses too.
-			tree.write("ci/tasks.toml", '[tasks.a]\ntier = "pr"\nrun = "x"\n');
+			tree.write("ci/tasks.toml", '[tests.a]\ntier = "pr"\nrun = "x"\n');
 			rmSync(join(tree.path, "quest.toml"));
 			symlinkSync("ci/tasks.toml", join(tree.path, "quest.toml"));
 			commit(tree, "linked manifest");

@@ -24,10 +24,6 @@ Implementation notes:
 
 Tests: unit and integration tests covering diff filtering (leaf crate edit, base-crate reverse-dep expansion, external target `src_path`, `benches/`-only edit, `exclude_units`, `--all`, `--only` on a clean checkout, unambiguous package IDs), manifest rejection of `QUEST_CRATE` while accepting wrapper commands without literal batch-variable names in `run`, batched miss execution (all-hit skips Cargo, mixed hit/miss runs only misses in one invocation, exit 0 rejects missing/malformed/failing JUnit before caching anything), and strict-completeness partial-failure caching (caches locally only crates whose complete target set passed; caches nothing on compile error, signal/abort, missing test binary, or non-JUnit test; never uploads partial passes from merge-queue runs).
 
-## Required
-
-- [Replace quest run with quest test and split tests and setup tables](/quest/m1/quest-test/rename-quest-test.md) - establishes the `quest test` schema and runner
-
 ## Related
 
 - [Separate diff-selection triggers from cache digests for flake and lockfiles](/quest/m1/quest-test/semantic-invalidation.md) - complements Cargo caching with semantic Nix devShell invalidation

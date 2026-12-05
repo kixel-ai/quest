@@ -7,7 +7,7 @@
 // An agent session's ID would log the gates tests run as that session's waits (packages/cli/src/waits.ts).
 // The developer's own quest login would send reads to Kixel Quest where it serves this repository.
 // An exported QUEST_FORGE=github would skip the Kixel Quest fakes the forge tests serve.
-// A `quest run` task inherits QUEST_GATE_GROUP=1, which would tell the gates under test that an
+// A `quest test` task inherits QUEST_GATE_GROUP=1, which would tell the gates under test that an
 // enclosing owner signals their group, so the signal tests would wait for signals that never come.
 process.env.GIT_CONFIG_GLOBAL = "/dev/null";
 process.env.QUEST_FORGE = "";

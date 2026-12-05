@@ -634,7 +634,7 @@ function contain(
 			if (!forwards(cancel.signal, held)) {
 				if (held) return;
 				// A terminal's Ctrl-C reached only its foreground group, which holds this process and its command.
-				// Interrupt the rest once, such as `quest run`'s detached task gates and services in their own session.
+				// Interrupt the rest once, such as `quest test`'s detached task gates and services in their own session.
 				signalled = bounded = true;
 				try {
 					signalGroup(group!, "SIGINT", outsideForeground());

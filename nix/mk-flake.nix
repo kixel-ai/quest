@@ -54,7 +54,7 @@ let
             treefmt
           ]
           ++ shell.packages or [ ];
-          # Names the repository's root, the nearest directory up that holds flake.nix, so `quest run` and
+          # Names the repository's root, the nearest directory up that holds flake.nix, so `quest test` and
           # `quest fmt` run here without entering the shell again: only when its flake.nix and flake.lock
           # are the ones this shell was built from, so `nix develop ../other` names no checkout. It checks
           # them once, as the shell is entered. mbx's Cargo shim goes in front last, after the repository's hook.
