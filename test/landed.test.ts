@@ -467,17 +467,47 @@ describe("quest merge's landing check", () => {
 		expect(findings.map((finding) => finding.path)).toEqual(["quest/m0/epic/one.md"]);
 	});
 
-	test("skips quest.toml, as quest check --no-stubs does, since the head's own gate validates it", async () => {
-		const tree = repo("fix/manifest");
-		// Malformed, with the unknown key a format change adds, and Nix tasks without their flake.nix.
-		tree.write("quest.toml", '[tasks.a]\ntier = "pr"\nrun = "x"\nbogus = 1\n');
-		commit(tree, "manifest");
-		expect(await inspect(tree, "fix/manifest")).toEqual([]);
-		rmSync(join(tree.path, "quest.toml"));
-		symlinkSync("ci/tasks.toml", join(tree.path, "quest.toml"));
-		commit(tree, "linked manifest");
-		expect(await inspect(tree, "fix/manifest")).toEqual([]);
-	});
+	test.skipIf(process.platform === "win32")(
+		"reports a malformed quest.toml in the head's tree, and Nix tasks without its flake.nix",
+		async () => {
+			const tree = repo("fix/manifest");
+			tree.write("quest.toml", '[tasks.a]\ntier = "pr"\nrun = "x"\nbogus = 1\n');
+			commit(tree, "manifest");
+			expect((await inspect(tree, "fix/manifest")).map((finding) => [finding.path, finding.message])).toEqual([
+				["quest.toml", "[tasks.a]: unknown key `bogus`"],
+			]);
+			tree.write("quest.toml", '[tasks.a]\ntier = "pr"\nrun = "x"\n');
+			commit(tree, "valid manifest");
+			expect((await inspect(tree, "fix/manifest")).map((finding) => finding.message)).toEqual([
+				expect.stringContaining("which needs Nix, but there is no flake.nix at its root"),
+			]);
+			symlinkSync("missing.nix", join(tree.path, "flake.nix"));
+			commit(tree, "dangling flake");
+			expect((await inspect(tree, "fix/manifest")).map((finding) => finding.message)).toEqual([
+				expect.stringContaining("which needs Nix, but flake.nix is a symlink, not a regular file at its root"),
+			]);
+			rmSync(join(tree.path, "flake.nix"));
+			tree.write("flake.nix", "{}\n");
+			commit(tree, "flake");
+			expect((await inspect(tree, "fix/manifest")).map((finding) => finding.message)).toEqual([
+				expect.stringContaining("flake.nix's nixConfig must list https://nix.kixel.quest"),
+			]);
+			tree.write(
+				"flake.nix",
+				'{ nixConfig.extra-substituters = [ "https://nix.kixel.quest" ]; nixConfig.extra-trusted-public-keys = [ "nix.kixel.quest-2:VxG5pPqlpBKsAoH+pudaBvTehL5DRBbkMtblKZnK8qY=" ]; }\n',
+			);
+			commit(tree, "cached flake");
+			expect(await inspect(tree, "fix/manifest")).toEqual([]);
+			// The commit holds a symlink as its target's path, which quest check refuses too.
+			tree.write("ci/tasks.toml", '[tasks.a]\ntier = "pr"\nrun = "x"\n');
+			rmSync(join(tree.path, "quest.toml"));
+			symlinkSync("ci/tasks.toml", join(tree.path, "quest.toml"));
+			commit(tree, "linked manifest");
+			expect((await inspect(tree, "fix/manifest")).map((finding) => finding.message)).toEqual([
+				"must be a regular file, not a symlink",
+			]);
+		},
+	);
 
 	/** A tree whose `main` had a dangling link when `branch` left it, checked out on `branch`. */
 	function brokenAtFork(branch: string): Tree {

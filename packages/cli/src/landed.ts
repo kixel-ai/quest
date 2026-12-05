@@ -15,6 +15,7 @@ import {
 	AUDITS,
 	type Doc,
 	type Finding,
+	MANIFEST_FILE,
 	branchQuest,
 	check,
 	entries,
@@ -25,6 +26,7 @@ import {
 } from "@kixel-ai/quest-core/core";
 import { discoveryEnv } from "./git";
 import { conflicted } from "./land";
+import { type RootFile, manifestProblems } from "./run";
 import { type CommittedSource, committedSources, hasQuests } from "./tree";
 
 /**
@@ -436,9 +438,24 @@ function treeCheck(dir: string, commit: string): Keyed[] {
 			{ lines: source.text.split(/\r\n?|\n/), entries: docs[index].entries },
 		]),
 	);
-	// As `--no-stubs` does: a head may ship an audit this binary does not, with its stub, and a quest.toml in a
-	// format this binary does not read, which the head's own `quest check` in its gate validates.
-	return check(docs, exists, { auditNames: false }).map((finding) => {
+	// The repository's quest.toml and flake.nix, as `quest check` reads them from the working tree.
+	const blob = (path: string): RootFile => {
+		const entry = git(dir, ["ls-tree", commit, "--", path]);
+		if (entry.status !== 0) throw new Error(`git ls-tree ${commit} -- ${path}: ${entry.stderr.trim()}`);
+		if (entry.stdout === "") return null;
+		// A link, as `quest check` reads it, is the link and not its target.
+		if (entry.stdout.startsWith("120000 ")) return { kind: "link" };
+		const read = git(dir, ["cat-file", "blob", `${commit}:${path}`]);
+		if (read.status !== 0) throw new Error(`git cat-file ${commit}:${path}: ${read.stderr.trim()}`);
+		return { kind: "file", text: read.stdout };
+	};
+	const manifest = manifestProblems(blob).map((problem): Keyed => {
+		const [, line, message] = /^[^:]+(?::(\d+):\d+)?: (.*)$/s.exec(problem)!;
+		const finding = { path: MANIFEST_FILE, line: line === undefined ? null : Number(line), message: message! };
+		return { finding, key: `${MANIFEST_FILE}\0${message}\0` };
+	});
+	// As `--no-stubs` does: a head may ship an audit this binary does not, with its stub.
+	const quests = check(docs, exists, { auditNames: false }).map((finding) => {
 		const file = files.get(finding.path);
 		const line = finding.line;
 		if (line === null || file === undefined) return { finding, key: `${finding.path}\0${finding.message}\0` };
@@ -446,6 +463,7 @@ function treeCheck(dir: string, commit: string): Keyed[] {
 		const text = file.lines.slice((entry?.line ?? line) - 1, entry?.end ?? line).join("\n");
 		return { finding, key: `${finding.path}\0${finding.message}\0${text}` };
 	});
+	return [...quests, ...manifest];
 }
 
 /** `treeCheck` on a commit the head is screened against, where an unreadable tree screens nothing. */
