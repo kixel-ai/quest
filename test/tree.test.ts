@@ -3,9 +3,7 @@
 //
 // A validator that silently stopped enforcing a rule is indistinguishable from
 // a clean tree, so each case starts from the same valid fixture and breaks
-// exactly one thing. The cases that must still PASS matter just as much: the
-// shell version this replaced was rewritten precisely because it rejected
-// legitimate Markdown and accepted the shapes it was written to catch.
+// exactly one thing. The cases that must still PASS matter just as much.
 
 import { basename } from "node:path";
 
@@ -30,27 +28,6 @@ test("an empty permanent root is valid and has no ready work", () => {
 	const t = new Tree().write("quest/README.md", "# Quests\n\n## Goal\n\nNew repository.\n");
 	t.accepts();
 	expect(t.ready()).toEqual([]);
-});
-
-const CLAIM = "\n## Claim\n\n- Jane Doe (github:jdoe) on https://example.com/jdoe/repo since 2026-10-02";
-
-describe("retired claims", () => {
-	test.each([CLAIM, "\n## Claim\n", "\n## Claim\n\n- Jane\n"])(
-		"a Claim section is unknown and does not block readiness: %j",
-		(claim) => {
-			const t = tree().append("quest/m0/epic/one.md", claim);
-			t.rejects("unknown '## Claim'");
-			expect(t.ready()).toEqual(["quest/m0/epic/one.md"]);
-			expect(t.blockers("quest/m0/epic/one.md")).toEqual([]);
-			expect(t.run("unblocked", "quest/m0/epic/one.md")).toEqual({ code: 0, stdout: "", stderr: "" });
-		},
-	);
-
-	test("Required entries remain the only blockers when a legacy claim exists", () => {
-		const t = tree().append("quest/m0/epic/two.md", CLAIM);
-		t.rejects("unknown '## Claim'");
-		expect(t.blockers("quest/m0/epic/two.md")).toEqual(["quest/m0/epic/one.md"]);
-	});
 });
 
 test("CRLF documents preserve validation and readiness", () => {
@@ -164,97 +141,73 @@ describe("links", () => {
 });
 
 describe("headings", () => {
-	test("a missing goal", () => {
-		tree()
-			.write("quest/m0/epic/one.md", "# [S] One\n\n## Plan\n\nA quest with no stated outcome.\n")
-			.rejects("missing '## Goal'");
+	const entry = "- [Two](/quest/m0/epic/two.md) - must finish first\n";
+	const literal = "must be written literally as '## Required'";
+	// Readiness reads `## Required` written literally, so any other spelling of
+	// it would leave a blocked quest reading as ready.
+	test.each([
+		["a missing goal", "one", "# [S] One\n\n## Plan\n\nA quest with no stated outcome.\n", "missing '## Goal'"],
+		[
+			"a title without a size",
+			"one",
+			ONE.replace("# [S] One", "# One"),
+			"quest title must be '# [XS|S|M|L|XL] Title'",
+		],
+		["an XXL title", "one", ONE.replace("# [S] One", "# [XXL] One"), "quest title must be '# [XS|S|M|L|XL] Title'"],
+		["a typo in a heading", "two", TWO.replace("## Required", "## Requires"), "unknown '## Requires'"],
+		["a setext heading", "one", `${ONE}\nRequired\n--------\n\n${entry}`, literal],
+		[
+			"a wrapped setext heading",
+			"one",
+			`${ONE}\nRe\nquired\n--------\n\n${entry}`,
+			"'Required' must be written literally",
+		],
+		["a decorated heading", "one", `${ONE}\n## \`Required\`\n\n${entry}`, literal],
+		[
+			"a struck-through heading",
+			"one",
+			`${ONE}\n## ~~Required~~\n\n${entry}`,
+			"'Required' must be written literally",
+		],
+		["a heading with a trailing space", "one", `${ONE}\n## Required  \n\n${entry}`, literal],
+		// grep sees a CR-only file as one line, so `^## Required$` matches nothing in it.
+		["a CR-only document", "two", TWO.replaceAll("\n", "\r"), "'Required' must be written literally"],
+		["an empty Related section", "one", `${ONE}\n## Related\n`, "'## Related' is empty"],
+		["an empty Closes section", "one", `${ONE}\n## Closes\n`, "'## Closes' is empty"],
+		// Readiness and `quest waiting` read only `## ` sections.
+		[
+			"a Waiting section one level too deep",
+			"one",
+			`${ONE}\n### Waiting\n\n- Maintainer: pick the name\n`,
+			"'### Waiting' must be '## Waiting'",
+		],
+		["a Waiting heading above the title", "one", `# Waiting\n\n${ONE}`, "'# Waiting' must be '## Waiting'"],
+		[
+			"a Required section one level too deep",
+			"one",
+			`${ONE}\n### Required\n\n${entry}`,
+			"'### Required' must be '## Required'",
+		],
+		["a Goal one level too deep", "one", ONE.replace("## Goal", "### Goal"), "missing '## Goal'"],
+		// `//host/path` is protocol-relative on GitHub, not a file in this tree.
+		[
+			"a protocol-relative link",
+			"one",
+			`${ONE}\n## Related\n\n- [Two](//quest/m0/epic/two.md) - wrong link\n`,
+			"link does not resolve: //quest/m0/epic/two.md",
+		],
+	])("rejects %s", (_, name, document, expected) => {
+		const t = tree().write(`quest/m0/epic/${name}.md`, document);
+		t.rejects(expected);
+		expect(t.findings().every((f) => !f.includes("\n"))).toBe(true);
 	});
 
-	test("a quest title needs a size", () => {
-		tree()
-			.write("quest/m0/epic/one.md", ONE.replace("# [S] One", "# One"))
-			.rejects("quest title must be '# [XS|S|M|L|XL] Title'");
-	});
-
-	test("a quest title accepts XL", () => {
-		tree().write("quest/m0/epic/one.md", ONE.replace("# [S] One", "# [XL] One")).accepts();
-	});
-
-	test("a quest title rejects XXL", () => {
-		tree()
-			.write("quest/m0/epic/one.md", ONE.replace("# [S] One", "# [XXL] One"))
-			.rejects("quest title must be '# [XS|S|M|L|XL] Title'");
-	});
-
-	// The closed vocabulary exists for this: readiness greps `## Required`
-	// literally, so a typo makes a blocked quest read as ready and fails nowhere.
-	test("a typo in a heading", () => {
-		tree()
-			.write("quest/m0/epic/two.md", TWO.replace("## Required", "## Requires"))
-			.rejects("unknown '## Requires'");
-	});
-
-	// A setext underline renders as an H2 and this validator would read the quest
-	// as blocked - but readiness greps `^## Required$` and would call it READY.
-	// Two tools disagreeing about the same file is the whole failure.
-	test("a setext heading", () => {
-		tree()
-			.append(
-				"quest/m0/epic/one.md",
-				"\nRequired\n--------\n\n- [Two](/quest/m0/epic/two.md) - must finish first\n",
-			)
-			.rejects("must be written literally as '## Required'");
-	});
-
-	test("a decorated heading", () => {
-		tree()
-			.append("quest/m0/epic/one.md", "\n## `Required`\n\n- [Two](/quest/m0/epic/two.md) - must finish first\n")
-			.rejects("must be written literally as '## Required'");
-	});
-
-	// Trailing whitespace is invisible in a diff and `rg '^## Required$'` does
-	// not match it either, so accepting it recreates the same disagreement a
-	// setext heading does.
-	test("a heading with a trailing space", () => {
-		tree()
-			.append("quest/m0/epic/one.md", "\n## Required  \n\n- [Two](/quest/m0/epic/two.md) - must finish first\n")
-			.rejects("must be written literally as '## Required'");
-	});
-
-	test("an empty Related section", () => {
-		tree().append("quest/m0/epic/one.md", "\n## Related\n").rejects("'## Related' is empty");
-	});
-
-	test("an empty Closes section", () => {
-		tree().append("quest/m0/epic/one.md", "\n## Closes\n").rejects("'## Closes' is empty");
-	});
-
-	// Readiness and `quest waiting` read only `## ` sections, so a section name
-	// one level down would drop its items out silently.
-	test("a Waiting section one level too deep", () => {
-		tree()
-			.append("quest/m0/epic/one.md", "\n### Waiting\n\n- Maintainer: pick the name\n")
-			.rejects("'### Waiting' must be '## Waiting'");
-	});
-
-	test("a Waiting heading above the title", () => {
-		tree()
-			.write("quest/m0/epic/one.md", "# Waiting\n\n" + ONE)
-			.rejects("'# Waiting' must be '## Waiting'");
-	});
-
-	test("a Required section one level too deep", () => {
-		tree()
-			.append("quest/m0/epic/one.md", "\n### Required\n\n- [Two](/quest/m0/epic/two.md) - must finish first\n")
-			.rejects("'### Required' must be '## Required'");
-	});
-
-	test("a Goal one level too deep does not satisfy the Goal rule", () => {
-		tree().write("quest/m0/epic/one.md", ONE.replace("## Goal", "### Goal")).rejects("missing '## Goal'");
-	});
-
-	test("a free-form heading below ## is prose", () => {
-		tree().append("quest/m0/epic/one.md", "\n### Notes\n\nAny structure here.\n").accepts();
+	test.each([
+		["an XL title", ONE.replace("# [S] One", "# [XL] One")],
+		["a free-form heading below ##", `${ONE}\n### Notes\n\nAny structure here.\n`],
+		["an email autolink", `${ONE}\nWrite to <a@b.c>.\n`],
+	])("accepts %s", (_, document) => {
+		tree().write("quest/m0/epic/one.md", document).accepts();
 	});
 });
 
@@ -454,17 +407,52 @@ describe("finished milestones", () => {
 });
 
 describe("Required", () => {
-	test("a direct cycle", () => {
-		tree()
-			.append("quest/m0/epic/one.md", "\n## Required\n\n- [Two](/quest/m0/epic/two.md) - must finish first\n")
-			.rejects("Required cycle:");
+	const cycle = "Required cycle:";
+	const prose = "mid-sentence";
+	test.each([
+		["a direct cycle", "- [Two](/quest/m0/epic/two.md) - must finish first\n", cycle],
+		// A `#fragment` addresses a place inside a file, not a different file.
+		["a cycle through an anchored link", "- [Two](/quest/m0/epic/two.md#plan) - must finish first\n", cycle],
+		[
+			"a cycle through a reference-style link",
+			"- [Two][two] - must finish first\n\n[two]: /quest/m0/epic/two.md\n",
+			cycle,
+		],
+		["a cycle through an unnormalized link", "- [Two](/quest/m0/epic/../epic/two.md) - must finish first\n", cycle],
+		["a cycle through a link with emphasis", "- **[Two](/quest/m0/epic/two.md)** - must finish first\n", cycle],
+		// Blank text renders as nothing, so it does not displace an opening link.
+		["a cycle through a link after a non-breaking space", "- &nbsp;[Two](/quest/m0/epic/two.md)\n", cycle],
+		["a cycle through a link after blank code", "- ` ` [Two](/quest/m0/epic/two.md)\n", cycle],
+		["a link mid-sentence", "- A customer who also justifies [the epic](/quest/m0/epic/README.md).\n", prose],
+		[
+			"a link on a wrapped bullet",
+			"- A customer who also justifies\n  [the epic](/quest/m0/epic/README.md).\n",
+			prose,
+		],
+		[
+			"a link in a later paragraph",
+			"- A customer who justifies the work.\n\n  [The epic](/quest/m0/epic/README.md) would follow.\n",
+			prose,
+		],
+		["a nested entry", "- Customer evidence:\n  - [The epic](/quest/m0/epic/README.md)\n", prose],
+		["a blockquoted entry", "- Quoting the old plan:\n\n  > - [The epic](/quest/m0/epic/README.md)\n", prose],
+		["a link in a table cell", "- [Two](/quest/m0/epic/two.md) | note\n  --- | ---\n", prose],
+		// An outside condition is its own quest, so it keeps surfacing as ready.
+		[
+			"an external condition",
+			"- A `moq-video` release that carries\n  the encoder\n",
+			"requires A moq-video release that carries the encoder, which is not a quest document",
+		],
+		[
+			"an external link",
+			"- [#1](https://github.com/OWNER/REPO/issues/1) - upstream fix\n",
+			"requires https://github.com/OWNER/REPO/issues/1, which is not a quest document",
+		],
+	])("rejects %s", (_, entries, expected) => {
+		tree().append("quest/m0/epic/one.md", `\n## Required\n\n${entries}`).rejects(expected);
 	});
 
-	// A quest may require a whole epic, so the deadlock can span the
-	// README. The cycle here runs strictly OUTSIDE-IN: `outer` (in m0) requires
-	// the epic, and `three` inside that epic requires `outer`
-	// back. No quest requires its own epic, so containment edges are the
-	// only thing that can close it.
+	// A quest may require a whole epic, so the cycle can close only through containment.
 	test("a cycle through an epic", () => {
 		tree()
 			.write(
@@ -480,128 +468,22 @@ describe("Required", () => {
 			);
 	});
 
-	// A `#fragment` addresses a place inside a file, not a different file.
-	// Keeping it on made a phantom graph node that no quest could match, so a
-	// cycle through an anchored link went unreported.
-	test("a cycle through an anchored link", () => {
-		tree()
-			.append(
-				"quest/m0/epic/one.md",
-				"\n## Required\n\n- [Two](/quest/m0/epic/two.md#plan) - must finish first\n",
-			)
-			.rejects("Required cycle:");
-	});
-
-	// Reference-style links render as real dependencies, so they must carry real
-	// edges. A line-oriented parser saw no `](` here and produced none.
-	test("a cycle through a reference-style link", () => {
-		tree()
-			.append(
-				"quest/m0/epic/one.md",
-				"\n## Required\n\n- [Two][two] - must finish first\n\n[two]: /quest/m0/epic/two.md\n",
-			)
-			.rejects("Required cycle:");
-	});
-
-	// The index and the cycle walk key on the same normalized path. A `..` left
-	// in either makes a node nothing can match, so the cycle through it
-	// disappears.
-	test("a cycle through an unnormalized link", () => {
-		tree()
-			.append(
-				"quest/m0/epic/one.md",
-				"\n## Required\n\n- [Two](/quest/m0/epic/../epic/two.md) - must finish first\n",
-			)
-			.rejects("Required cycle:");
-	});
-
-	// A sentence mentioning an epic mid-line may look like context and still add a dependency.
-	test("a link mid-sentence", () => {
-		tree()
-			.append(
-				"quest/m0/epic/one.md",
-				"\n## Required\n\n- A customer who also justifies [the epic](/quest/m0/epic/README.md).\n",
-			)
-			.rejects("mid-sentence");
-	});
-
-	// The same failure, reflowed onto a second line. The link is no longer on the
-	// bullet's first line, which is all it took to slip past the shell version.
-	test("a link on a wrapped bullet", () => {
-		tree()
-			.append(
-				"quest/m0/epic/one.md",
-				"\n## Required\n\n- A customer who also justifies\n  [the epic](/quest/m0/epic/README.md).\n",
-			)
-			.rejects("mid-sentence");
-	});
-
-	// An outside condition is its own quest, so it keeps surfacing as ready
-	// instead of hiding the quest it blocks from every ready listing. The bullet
-	// wraps here because that is what such bullets in trees actually looked like.
-	test("an external condition", () => {
-		tree()
-			.append("quest/m0/epic/one.md", "\n## Required\n\n- A `moq-video` release that carries\n  the encoder\n")
-			.rejects("requires A moq-video release that carries the encoder, which is not a quest document");
-	});
-
-	// An issue or release link is outside the tree too; only a quest can clear.
-	test("an external link", () => {
-		tree()
-			.append(
-				"quest/m0/epic/one.md",
-				"\n## Required\n\n- [#1](https://github.com/OWNER/REPO/issues/1) - upstream fix\n",
-			)
-			.rejects("requires https://github.com/OWNER/REPO/issues/1, which is not a quest document");
-	});
-
 	test("a loose Required list", () => {
 		const t = tree().append(
 			"quest/m0/epic/one.md",
 			"\n## Required\n\n- [Two](/quest/m0/epic/two.md) - must finish first\n\n- [Epic](/quest/m0/epic/README.md) - the whole epic\n",
 		);
 		// Both edges registered (hence the cycle) without reading as prose.
-		t.rejects("Required cycle:");
-		t.without("mid-sentence");
+		t.rejects(cycle);
+		t.without(prose);
 	});
 
-	// The other side of the same seam: a link opening a SECOND paragraph is
-	// inside the item, not opening it.
-	test("a link in a later paragraph", () => {
-		tree()
-			.append(
-				"quest/m0/epic/one.md",
-				"\n## Required\n\n- A customer who justifies the work.\n\n  [The epic](/quest/m0/epic/README.md) would follow.\n",
-			)
-			.rejects("mid-sentence");
-	});
-
-	// A blocker written with emphasis still opens its bullet. Rejecting it would
-	// be a false positive on legitimate Markdown.
-	test("a link with emphasis", () => {
-		tree()
-			.append("quest/m0/epic/one.md", "\n## Required\n\n- **[Two](/quest/m0/epic/two.md)** - must finish first\n")
-			.rejects("Required cycle:");
-	});
-
-	// A bullet nested under a prose lead-in is illustration, not a blocker.
-	// Reading it as one is #1170 again, wearing an indent.
-	test("a nested entry", () => {
-		tree()
-			.append(
-				"quest/m0/epic/one.md",
-				"\n## Required\n\n- Customer evidence:\n  - [The epic](/quest/m0/epic/README.md)\n",
-			)
-			.rejects("mid-sentence");
-	});
-
-	test("a blockquoted entry", () => {
-		tree()
-			.append(
-				"quest/m0/epic/one.md",
-				"\n## Required\n\n- Quoting the old plan:\n\n  > - [The epic](/quest/m0/epic/README.md)\n",
-			)
-			.rejects("mid-sentence");
+	test.each([
+		["- ~~Old~~ plain blocker\n", "Old plain blocker"],
+		["- Customer evidence:\n  - [The epic](/quest/m0/epic/README.md)\n", "Customer evidence: The epic"],
+	])("blocker text renders as plain text: %j", (entries, blocker) => {
+		const t = tree().append("quest/m0/epic/one.md", `\n## Required\n\n${entries}`);
+		expect(t.blockers("quest/m0/epic/one.md")).toEqual([blocker]);
 	});
 });
 
@@ -699,70 +581,6 @@ describe("ready", () => {
 			"quest/m2/one.md",
 			"quest/m10/one.md",
 		]);
-	});
-});
-
-// Shapes the Rust parser handled that a plain CommonMark port would not. Each
-// was found by running both implementations over the same documents.
-describe("parser parity", () => {
-	// Blank text renders as nothing, so it does not displace an opening link.
-	test.each(["&nbsp;", "` ` "])("a link after blank text still opens its entry: %j", (lead) => {
-		tree()
-			.append("quest/m0/epic/one.md", `\n## Required\n\n- ${lead}[Two](/quest/m0/epic/two.md)\n`)
-			.rejects("Required cycle:");
-	});
-
-	test("a struck-through heading is the heading, and not literal", () => {
-		tree()
-			.append("quest/m0/epic/one.md", "\n## ~~Required~~\n\n- [Two](/quest/m0/epic/two.md)\n")
-			.rejects("'Required' must be written literally");
-	});
-
-	test("struck-through blocker text renders without its markers", () => {
-		const t = tree().append("quest/m0/epic/one.md", "\n## Required\n\n- ~~Old~~ plain blocker\n");
-		expect(t.blockers("quest/m0/epic/one.md")).toEqual(["Old plain blocker"]);
-	});
-
-	test("a link in a table cell does not open its entry", () => {
-		tree()
-			.append("quest/m0/epic/one.md", "\n## Required\n\n- [Two](/quest/m0/epic/two.md) | note\n  --- | ---\n")
-			.rejects("mid-sentence");
-	});
-
-	test("a wrapped setext heading reads as one line", () => {
-		const t = tree().append("quest/m0/epic/one.md", "\nRe\nquired\n--------\n\n- [Two](/quest/m0/epic/two.md)\n");
-		t.rejects("'Required' must be written literally");
-		expect(t.findings().every((f) => !f.includes("\n"))).toBe(true);
-	});
-
-	// `//host/path` is protocol-relative on GitHub, not a file in this tree.
-	test("a protocol-relative link does not resolve", () => {
-		tree()
-			.append("quest/m0/epic/one.md", "\n## Related\n\n- [Two](//quest/m0/epic/two.md) - same file, wrong link\n")
-			.rejects("link does not resolve: //quest/m0/epic/two.md");
-	});
-
-	// grep sees a CR-only file as one line, so `^## Required$` matches nothing
-	// in it; the literal-heading rule has to agree.
-	test("a CR-only document's headings are not literal", () => {
-		const t = tree();
-		t.write("quest/m0/epic/two.md", t.read("quest/m0/epic/two.md").replaceAll("\n", "\r"));
-		t.rejects("'Required' must be written literally");
-	});
-});
-
-// Intended changes from the Rust parser, listed in the TypeScript port's PR.
-describe("parser changes", () => {
-	test("blocker text separates the blocks it spans", () => {
-		const t = tree().append(
-			"quest/m0/epic/one.md",
-			"\n## Required\n\n- Customer evidence:\n  - [The epic](/quest/m0/epic/README.md)\n",
-		);
-		expect(t.blockers("quest/m0/epic/one.md")).toEqual(["Customer evidence: The epic"]);
-	});
-
-	test("an email autolink is skipped like mailto:", () => {
-		tree().append("quest/m0/epic/one.md", "\nWrite to <a@b.c>.\n").accepts();
 	});
 });
 

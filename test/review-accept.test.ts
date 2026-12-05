@@ -13,7 +13,7 @@ import {
 	codexFlags,
 	nextStep,
 	parseState,
-	savedRounds,
+	savedReview,
 	sessionFile,
 	tallied,
 	verdict,
@@ -259,7 +259,7 @@ fakes("a reviewer a --harness run left with findings is named for its own run", 
 	);
 });
 
-test("saved sessions are read only in the current format, or refused naming --new", () => {
+test("saved sessions are read only in the current format, or refused naming --new", async () => {
 	const finding = { severity: "low", file: "a.ts", line: 1, title: "t", body: "b" };
 	const session = {
 		reviewer: "codex",
@@ -280,44 +280,28 @@ test("saved sessions are read only in the current format, or refused naming --ne
 	};
 	const floor = { level: "S", head: "a" };
 	const current = { branch: "feature", sessions: [session], tallies: [tally], floor };
-	expect(parseState(current)).toEqual(current);
-	// State with no level floor, as an earlier release saved it, needs --new rather than losing its open findings.
-	const { floor: __, ...floorless } = current;
-	expect(() => parseState(floorless)).toThrow("pass --new");
+	const history = [{ ...finding, disposition: "refuted", reason: "r" }];
+	expect(parseState({ ...current, history })).toEqual({ ...current, history });
 	// `quest advise`, which reads the rounds and has no --new, names the review's.
+	const { floor: __, ...floorless } = current;
 	const common = tempDir();
 	mkdirSync(join(common, "quest", "review"), { recursive: true });
 	writeFileSync(sessionFile(common, "feature"), JSON.stringify(floorless));
-	expect(() => savedRounds(common, common, "feature", "a", false)).toThrow("run `quest review --new`");
-	const history = [{ ...finding, disposition: "refuted", reason: "r" }];
-	expect(parseState({ ...current, history })).toEqual({ ...current, history });
-	// A session saved before its start was kept cannot be queued whole, so it needs --new.
+	await expect(savedReview(common, common, "feature", "a", "a", undefined, undefined)).rejects.toThrow(
+		"run `quest review --new`",
+	);
 	const { started: _, ...unstarted } = session;
-	expect(() => parseState({ ...current, sessions: [unstarted] })).toThrow("pass --new");
-	// A shadow, the pick one effort away, no longer runs, so state holding its session or tally needs --new.
-	for (const shadowed of [
-		{ ...current, sessions: [session, { ...session, shadow: true }] },
-		{ ...current, tallies: [tally, { ...tally, shadow: true }] },
-	])
-		expect(() => parseState(shadowed)).toThrow("pass --new");
-	// A retired reviewer's tally is dropped so the record never names it; its session stays for the run's numbering.
 	const retired = { ...session, reviewer: "opencode", session: "ses_1" };
-	expect(
-		parseState({ ...current, sessions: [session, retired], tallies: [tally, { ...tally, reviewer: "opencode" }] }),
-	).toEqual({ ...current, sessions: [session, retired] });
-	// A state saved since, such as after a resend, still reads.
-	expect(parseState({ ...current, sessions: [session, retired] })).toEqual({
-		...current,
-		sessions: [session, retired],
-	});
 	for (const older of [
 		null,
+		floorless,
+		{ ...current, sessions: [unstarted] },
+		{ ...current, sessions: [session, retired], tallies: [tally, { ...tally, reviewer: "opencode" }] },
 		// One reviewer's session alone, outside a sessions list.
 		{ branch: "feature", ...session },
 		{ sessions: [{ ...session, rounds: [{ head: "a", findings: 1 }] }] },
 		{ sessions: [{ ...session, rounds: [] }] },
 		{ sessions: [{ ...session, last: undefined }] },
-		// Saved before notes, or with a malformed history.
 		{ branch: "feature", floor, sessions: [{ ...session, last: {} }], tallies: [tally] },
 		{ branch: "feature", floor, sessions: [session], tallies: [tally], history: [{ ...finding, reason: 1 }] },
 		{ sessions: [{ ...session, given: undefined }] },
@@ -326,63 +310,9 @@ test("saved sessions are read only in the current format, or refused naming --ne
 		{ branch: "feature", floor, sessions: [session] },
 		{ branch: "feature", floor, sessions: [session], tallies: [] },
 		{ branch: "feature", floor, sessions: [session], tallies: [{ ...tally, findings: { high: 0, low: 1 } }] },
-		// Any shadow mark, even a malformed one.
-		{ branch: "feature", floor, sessions: [{ ...session, shadow: false }], tallies: [tally] },
 	])
 		expect(() => parseState(older)).toThrow(/--new/);
 });
-
-fakes(
-	"a retired reviewer's open findings are dropped, keeping the numbers of the rest, and an old shadow needs --new",
-	async () => {
-		const s = setup();
-		expect((await quest("--root", s.repo, "review")).code).toBe(0);
-		// An opencode session from before its removal, with a finding open after the pick's.
-		const path = sessionFile(join(s.repo, ".git"), "feature");
-		const saved = JSON.parse(readFileSync(path, "utf8"));
-		const [pick] = saved.sessions;
-		const opencode = { ...pick, reviewer: "opencode", session: "ses_1" };
-		const write_ = (extra: { sessions: unknown[]; tallies: unknown[] }) =>
-			writeFileSync(
-				path,
-				JSON.stringify({
-					...saved,
-					sessions: [pick, opencode, ...extra.sessions],
-					tallies: [...saved.tallies, { ...saved.tallies[0], reviewer: "opencode" }, ...extra.tallies],
-				}),
-			);
-
-		write(s.repo, "src/lib.ts", "export const x = 4;\n");
-		git(s.repo, "commit", "-qam", "fix");
-		write(s.repo, ".tmp/responses.md", "1. Fixed at src/lib.ts:1.\n2. Refuted.\n");
-		stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
-		const responses = join(s.repo, ".tmp", "responses.md");
-		// A shadow, the pick one effort away, from before it stopped running, is refused before any reviewer runs.
-		write_({
-			sessions: [{ ...pick, shadow: true, session: "thread-2" }],
-			tallies: [{ ...saved.tallies[0], shadow: true }],
-		});
-		const calls = s.calls().length;
-		const shadowed = await quest("--root", s.repo, "review", "--responses", responses);
-		expect(shadowed.code).toBe(2);
-		expect(shadowed.stderr).toContain("pass --new");
-		expect(s.calls()).toHaveLength(calls);
-
-		write_({ sessions: [], tallies: [] });
-		const later = await quest("--root", s.repo, "review", "--responses", responses);
-		expect(later.code, later.stderr).toBe(0);
-		// Only the pick runs, settling its own finding.
-		expect(later.stdout.match(/^reviewer /gm)).toHaveLength(1);
-		expect(at(s.calls(), "medium")).toEqual([]);
-		expect(at(s.calls(), "xhigh").at(-1)!.stdin).toContain(
-			"<earlier-findings>\n1. high src/lib.ts:2 Off by one\n</earlier-findings>",
-		);
-		expect(later.stdout).not.toContain("opencode");
-		const after = JSON.parse(readFileSync(path, "utf8"));
-		expect(after.sessions.map((each: { reviewer: string }) => each.reviewer)).toEqual(["codex"]);
-		expect(after.tallies.map((each: { reviewer: string }) => each.reviewer)).not.toContain("opencode");
-	},
-);
 
 fakes("a session saved by an older quest is refused before the reviewer runs", async () => {
 	const s = setup();

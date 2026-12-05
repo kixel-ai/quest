@@ -19,14 +19,14 @@
 
 import { INGEST, QUERY_PATH } from "@kixel-ai/quest-core/core";
 
-import { github } from "./github";
+import { github } from "./shared/github";
 import { recovery } from "./redelivery";
 import { refEvents } from "./refs";
-import { tracker } from "./repositories";
-import { snapshot } from "./sync-tree";
-import { WEBHOOK_LIMIT, handleWebhook, type Webhook } from "./webhook";
+import { tracker } from "./shared/repositories";
+import { snapshot } from "./shared/sync-tree";
+import { WEBHOOK_LIMIT, handleWebhook, type Webhook } from "./shared/webhook";
 import { ingestTokens, tokenDigests } from "./auth";
-import { type Connection } from "./clickhouse";
+import { type Connection } from "./shared/clickhouse";
 import { type IngestConfig, handleIngest, isIngest } from "./ingest";
 import { DATABASE, READONLY_USER, migrate } from "./migrate";
 import { verifier } from "./oidc";

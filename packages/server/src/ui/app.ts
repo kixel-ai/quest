@@ -1,7 +1,7 @@
 import { Hono } from "hono";
 import { html } from "hono/html";
 
-import { type Connection, send } from "../clickhouse";
+import { type Connection, send } from "../shared/clickhouse";
 import { cacheLookupScopes, chartFor, pages, panelRead, panels } from "./panels";
 
 const assets = new Map([

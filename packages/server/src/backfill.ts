@@ -48,7 +48,7 @@ import {
 
 import * as archive from "./archive";
 import type { Sender } from "./auth";
-import { type Connection, exec, insert, rows as query } from "./clickhouse";
+import { type Connection, exec, insert, rows as query } from "./shared/clickhouse";
 import { DATABASE } from "./migrate";
 import * as rows from "./rows";
 
@@ -105,19 +105,11 @@ export function s3Source(options: {
 export function dirSource(root: string): Source {
 	return {
 		async *keys(prefix) {
-			const dir = join(root, prefix);
-			let names: string[];
-			try {
-				names = readdirSync(dir, { recursive: true, withFileTypes: true })
-					.filter((d) => d.isFile())
-					.map((d) => relative(root, join(d.parentPath, d.name)));
-			} catch (error) {
-				// A mirror missing a log would read as empty, and replace every imported breakage with nothing.
-				if ((error as NodeJS.ErrnoException).code === "ENOENT")
-					throw new Error(`${dir} is missing`, { cause: error });
-				throw error;
-			}
-			yield* names.sort();
+			// Throws on a missing log: reading it as empty would replace every imported breakage with nothing.
+			yield* readdirSync(join(root, prefix), { recursive: true, withFileTypes: true })
+				.filter((d) => d.isFile())
+				.map((d) => relative(root, join(d.parentPath, d.name)))
+				.sort();
 		},
 		read: async (key) => readFileSync(join(root, key), "utf8"),
 	};
@@ -268,9 +260,11 @@ function evidence(names: Names): Record<string, unknown>[] {
 	return out;
 }
 
-/** A record from before records carried their routing, which it now names as null. */
-const upgradeRecord = (record: Record<string, unknown>) =>
-	"routing" in record ? record : { ...record, routing: null };
+/**
+ * A record as this release parses it: from before records carried their routing, a null one, and with no split, which
+ * no sender fills any longer, though older ones sent classified ones.
+ */
+const upgradeRecord = (record: Record<string, unknown>) => ({ routing: null, ...record, split: null });
 
 /** A decision without the fields no sender fills any longer, which earlier ones sent empty. */
 function upgradeDecision(decision: Record<string, unknown>): Record<string, unknown> {
@@ -1232,7 +1226,7 @@ const required = (name: string): string => {
 
 if (import.meta.main) {
 	const args = process.argv.slice(2);
-	const usage = "usage: bun src/backfill.ts [--dry-run] [--dir <mirror>] [--admit <snapshot>]";
+	const usage = "usage: backfill [--dry-run] [--dir <mirror>] [--admit <snapshot>]";
 	const value = (flag: string) => {
 		const at = args.indexOf(flag);
 		if (at < 0) return null;

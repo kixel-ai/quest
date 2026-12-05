@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
 import {
-	type AuditRecord,
 	type DecisionRecord,
 	type FindingOutcome,
 	type PostedFinding,
@@ -9,9 +8,7 @@ import {
 	ROLES,
 	type ReviewRun,
 	type ReviewUpload,
-	auditKey,
 	decisionKey,
-	parseAudits,
 	parseDecisions,
 	parseReviews,
 	parseWorkerReviews,
@@ -379,133 +376,5 @@ describe("parseDecisions", () => {
 		expect(() => parseDecisions({ decisions: {} })).toThrow("no decision list");
 		expect(() => parseDecisions({ decisions: [], extra: 1 })).toThrow("unknown field");
 		expect(parseDecisions({ decisions: [] })).toEqual({ decisions: [] });
-	});
-});
-
-const audit = (extra: Partial<AuditRecord> = {}): AuditRecord => ({
-	repository: "acme/widget",
-	number: 7,
-	mergeSha: A,
-	at: "2026-11-28T12:00:00.000Z",
-	auditor: seat,
-	session: "a1",
-	fellBack: false,
-	evidenceComplete: true,
-	bundle: {
-		blinded: true,
-		labels: [
-			{ label: "Seat A", harness: "claude", model: "claude-opus-5-5", effort: "xhigh", arm: null, cohort: null },
-			{
-				label: "Writer",
-				harness: "claude",
-				model: "claude-sonnet-5-5",
-				effort: "high",
-				arm: "B",
-				cohort: "advisor-2026-11",
-			},
-		],
-	},
-	rulesVersion: "abc123",
-	auditPromptVersion: "v1",
-	plan: 8,
-	decisions: [
-		{
-			title: "Split the schema",
-			actor: { role: "implementing", ...seat, arm: null, cohort: null },
-			score: 9,
-			surfaced: false,
-			pressured: false,
-			shouldHaveAsked: true,
-		},
-	],
-	findings: [{ roundId: "codex:s1:1", finding: 1, seat, level: "S", score: 7, severity: "noise" }],
-	missedFindings: [
-		{ path: "src/a.ts", start: null, end: null, severity: "medium", title: "Leak", body: "It leaks." },
-	],
-	recommendations: [{ path: null, title: "Split it", body: "Smaller." }],
-	overall: 8,
-	flagForCalibration: false,
-	...extra,
-});
-
-describe("parseAudits", () => {
-	test("keeps valid audits, with and without a plan or evidence", () => {
-		const post = {
-			audits: [
-				audit(),
-				audit({
-					auditor: { ...seat, effort: "medium" },
-					plan: null,
-					evidenceComplete: false,
-					decisions: [],
-					findings: [],
-					missedFindings: [],
-					recommendations: [],
-					overall: 0,
-					flagForCalibration: true,
-				}),
-			],
-		};
-		expect(parseAudits(post)).toEqual(post);
-		expect(new Set(post.audits.map(auditKey)).size).toBe(2);
-	});
-
-	const bad: [string, unknown][] = [
-		["a plan score of 11", audit({ plan: 11 })],
-		["a fractional plan score", audit({ plan: 7.5 })],
-		["a negative overall score", audit({ overall: -1 })],
-		["a missing evidenceComplete", { ...audit(), evidenceComplete: undefined }],
-		["a non-boolean evidenceComplete", { ...audit(), evidenceComplete: "yes" }],
-		["an extra field", { ...audit(), extra: 1 }],
-		["a short merge SHA", audit({ mergeSha: "abc" })],
-		["an uppercase merge SHA", audit({ mergeSha: "A".repeat(40) })],
-		["an empty prompt version", audit({ auditPromptVersion: "" })],
-		["a decision score of 11", audit({ decisions: [{ ...audit().decisions[0]!, score: 11 }] })],
-		[
-			"a decision with an unknown role",
-			audit({
-				decisions: [
-					{ ...audit().decisions[0]!, actor: { ...audit().decisions[0]!.actor, role: "x" as never } },
-				],
-			}),
-		],
-		["a finding score of 11", audit({ findings: [{ ...audit().findings[0]!, score: 11 }] })],
-		[
-			"a finding severity of critical",
-			audit({ findings: [{ ...audit().findings[0]!, severity: "critical" as never }] }),
-		],
-		["a finding level of 7", audit({ findings: [{ ...audit().findings[0]!, level: 7 as never }] })],
-		["a finding with a malformed round", audit({ findings: [{ ...audit().findings[0]!, roundId: "x" }] })],
-		["a finding rated twice", audit({ findings: [audit().findings[0]!, audit().findings[0]!] })],
-		[
-			"a missed finding of severity noise",
-			audit({ missedFindings: [{ ...audit().missedFindings[0]!, severity: "noise" as never }] }),
-		],
-		["a missed finding without a body", audit({ missedFindings: [{ ...audit().missedFindings[0]!, body: "" }] })],
-		[
-			"a missed finding with one line bound",
-			audit({ missedFindings: [{ ...audit().missedFindings[0]!, start: 4 }] }),
-		],
-		[
-			"a recommendation with an extra field",
-			audit({ recommendations: [{ ...audit().recommendations[0]!, x: 1 } as never] }),
-		],
-		[
-			"a bundle labelling twice",
-			audit({ bundle: { blinded: true, labels: [audit().bundle.labels[0]!, audit().bundle.labels[0]!] } }),
-		],
-		["an unblinded flag that is not a boolean", audit({ bundle: { blinded: 1 as never, labels: [] } })],
-		["decisions that are not a list", audit({ decisions: {} as never })],
-	];
-	test.each(bad)("rejects %s", (_, record) => {
-		expect(() => parseAudits({ audits: [record] })).toThrow(/malformed audit post/);
-	});
-
-	test("rejects the same auditor twice on one merge, but not another auditor or effort", () => {
-		expect(() => parseAudits({ audits: [audit(), audit({ session: "a2" })] })).toThrow("twice");
-		expect(
-			parseAudits({ audits: [audit(), audit({ auditor: { ...seat, model: "gemini-4-neon" } })] }).audits,
-		).toHaveLength(2);
-		expect(() => parseAudits({ audits: {} })).toThrow("no audit list");
 	});
 });

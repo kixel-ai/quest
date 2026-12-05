@@ -17,7 +17,7 @@ import {
 	snapshotRepositories,
 	totals,
 } from "../src/backfill";
-import { type Connection, exec, rows } from "../src/clickhouse";
+import { type Connection, exec, rows } from "../src/shared/clickhouse";
 import { DATABASE, migrate } from "../src/migrate";
 import { startClickHouse, type TestServer } from "./clickhouse";
 
@@ -1510,7 +1510,7 @@ test("a failed or empty pass keeps the breakages an earlier one imported, and a 
 
 	// A missing mirror or an empty posts log is refused rather than read as having no breakages.
 	const noop = { insert: async () => {}, remove: async () => {}, newest: async () => null };
-	await expect(imported(dirSource(".tmp/no-such-mirror"), noop)).rejects.toThrow("is missing");
+	await expect(imported(dirSource(".tmp/no-such-mirror"), noop)).rejects.toThrow("ENOENT");
 	await expect(imported(memory(new Map()), noop)).rejects.toThrow("the posts log is empty");
 	expect(await incidents()).toEqual(["it's-1"]);
 

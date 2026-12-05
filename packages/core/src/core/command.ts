@@ -196,6 +196,24 @@ function simple(command: string[], runs: (program: string) => boolean): string |
 	return sub !== undefined && VERBS.has(sub) ? `${program} ${sub}` : program;
 }
 
+/** A pending here-document's delimiter, and whether `<<-` lets tabs lead it. */
+type Heredoc = { delimiter: string; tabs: boolean };
+
+/**
+ * Skip the bodies of `heredocs` in `script` from `at`, each up to and including the line that is its delimiter alone,
+ * returning where the skip stopped; a body the script never ends stays in `heredocs`.
+ */
+function skipBodies(script: string, at: number, heredocs: Heredoc[]): number {
+	while (heredocs.length && at < script.length) {
+		const eol = script.indexOf("\n", at);
+		const line = script.slice(at, eol === -1 ? script.length : eol);
+		at = eol === -1 ? script.length : eol + 1;
+		const { delimiter, tabs } = heredocs[0]!;
+		if ((tabs ? line.replace(/^\t+/, "") : line) === delimiter) heredocs.shift();
+	}
+	return at;
+}
+
 /**
  * The simple commands of a shell script, each as its words with quotes removed. Redirections and their targets,
  * here-document bodies, and comments are dropped; text inside `$(…)` or backticks counts as commands of its own.
@@ -205,8 +223,7 @@ function words(script: string): string[][] {
 	const commands: string[][] = [];
 	let current: string[] = [];
 	let word: string | null = null;
-	/** Pending here-documents' delimiters, and whether `<<-` lets tabs lead them. */
-	const heredocs: { delimiter: string; tabs: boolean }[] = [];
+	const heredocs: Heredoc[] = [];
 	const endWord = () => {
 		if (word !== null) current.push(word);
 		word = null;
@@ -253,15 +270,7 @@ function words(script: string): string[][] {
 		const c = script[i]!;
 		if (c === "\n") {
 			endCommand();
-			i++;
-			// A here-document's body runs to the line that is its delimiter alone.
-			while (heredocs.length && i < n) {
-				const eol = script.indexOf("\n", i);
-				const line = script.slice(i, eol === -1 ? n : eol);
-				i = eol === -1 ? n : eol + 1;
-				const { delimiter, tabs } = heredocs[0]!;
-				if ((tabs ? line.replace(/^\t+/, "") : line) === delimiter) heredocs.shift();
-			}
+			i = skipBodies(script, i + 1, heredocs);
 		} else if (c === " " || c === "\t") {
 			endWord();
 			i++;
@@ -331,7 +340,7 @@ function words(script: string): string[][] {
  */
 function closing(script: string, from: number): number {
 	let depth = 1;
-	const heredocs: { delimiter: string; tabs: boolean }[] = [];
+	const heredocs: Heredoc[] = [];
 	for (let i = from; i < script.length; i++) {
 		const c = script[i]!;
 		const wordStart = i === from || /[\s;&|()]/.test(script[i - 1]!);
@@ -361,15 +370,7 @@ function closing(script: string, from: number): number {
 				i += (tabs ? 3 : 2) + match[0].length - 1;
 			}
 		} else if (c === "\n" && heredocs.length) {
-			// Skip each pending body, up to and including its delimiter's line.
-			let at = i + 1;
-			while (heredocs.length && at < script.length) {
-				const eol = script.indexOf("\n", at);
-				const line = script.slice(at, eol === -1 ? script.length : eol);
-				at = eol === -1 ? script.length : eol + 1;
-				const { delimiter, tabs } = heredocs[0]!;
-				if ((tabs ? line.replace(/^\t+/, "") : line) === delimiter) heredocs.shift();
-			}
+			const at = skipBodies(script, i + 1, heredocs);
 			if (heredocs.length) return -1;
 			i = at - 1;
 		} else if (c === "(") depth++;

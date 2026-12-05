@@ -14,7 +14,6 @@ import {
 	parseAdvice,
 	priced,
 	savedAdvice,
-	unavailable,
 	untrackedSession,
 	type AdviseDependencies,
 } from "../packages/cli/src/advise";
@@ -242,7 +241,7 @@ agyFakes("the advisor reads the quest as the base assigned it, not as the branch
 	git(s.repo, "push", "-q", "origin", "main");
 	git(s.repo, "checkout", "-qb", "quest/m0/a");
 	write(s.repo, "quest/m0/a.md", "# [S] HEAD-QUEST remainder\n");
-	git(s.repo, "commit", "-qam", "rewrite");
+	git(s.repo, "commit", "-qam", "Rewrite the quest as its remainder");
 	stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
 	// A blank limit is no limit.
 	const { advised } = await asked(s, { limit: " " });
@@ -250,6 +249,10 @@ agyFakes("the advisor reads the quest as the base assigned it, not as the branch
 	const [turn] = s.calls().filter((call) => call.argv[0] !== "models");
 	expect(turn!.stdin).toContain("BASE-QUEST goal");
 	expect(turn!.stdin).not.toContain("HEAD-QUEST");
+	// The branch's commits tell what it tried along the way.
+	expect(turn!.stdin).toMatch(
+		/## The branch's commits, oldest first\n\n- [0-9a-f]+ Rewrite the quest as its remainder/,
+	);
 	expect(turn!.stdin).toContain("None: the request sets no limit");
 });
 
@@ -427,16 +430,6 @@ fakes("a call on a fork's own PR queues its sessions for that fork", async () =>
 	expect((await asked(s)).queued.every((each) => each.base === undefined)).toBe(true);
 });
 
-agyFakes("an interrupted call asks no other advisor", async () => {
-	const s = setup();
-	stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
-	const before = s.calls().length;
-	const interrupted = new AbortController();
-	interrupted.abort(new Error("interrupted"));
-	await expect(asked(s, {}, { signal: interrupted.signal })).rejects.toThrow("interrupted");
-	expect(s.calls()).toHaveLength(before);
-});
-
 fakes("a missing or logged-out advisor passes the question on, each read-only", async () => {
 	const s = setup();
 	stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
@@ -469,7 +462,6 @@ agyFakes("when no advisor can run, the question fails as unavailable and saves n
 	stubEnv("FAKE_LOGGED_OUT", "1");
 	const error = await asked(s).catch((caught: unknown) => caught);
 	expect(error).toBeInstanceOf(UnrunError);
-	expect(unavailable(error)).toBe(true);
 	expect(() => readFileSync(adviseFile(join(s.repo, ".git"), "feature"))).toThrow();
 	const run = await quest("--root", s.repo, "advise", "stuck");
 	expect(run.code).toBe(3);
@@ -480,7 +472,6 @@ agyFakes("an unusable reply passes the question on, and a call that got no advic
 	stubEnv("FAKE_ASK", JSON.stringify({ nope: true }));
 	const error = await asked(s).catch((caught: unknown) => caught);
 	expect(error).toBeInstanceOf(UnansweredError);
-	expect(unavailable(error)).toBe(false);
 	// Every advisor replied and spent tokens, so the call is kept, but it holds no advice.
 	const path = adviseFile(join(s.repo, ".git"), "feature");
 	const state = JSON.parse(readFileSync(path, "utf8"));

@@ -21,8 +21,8 @@ import {
 } from "@kixel-ai/quest-core/core";
 
 import { type IngestToken, type Sender, bearer, match } from "./auth";
-import { type Connection, insert } from "./clickhouse";
-import { bounded, json } from "./http";
+import { type Connection, insert } from "./shared/clickhouse";
+import { bounded, json } from "./shared/http";
 import { hostMetrics } from "./host-metrics";
 import { type Claims, Refused, isJwt } from "./oidc";
 import * as rows from "./rows";

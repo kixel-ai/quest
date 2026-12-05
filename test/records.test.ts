@@ -119,56 +119,17 @@ describe("parseRecord", () => {
 		["a mixed-case repository", record({ repository: "Acme/Proj" }), "lowercase"],
 		[
 			"a gated run admitted after it ended",
-			record({
-				gated: [
-					{
-						...{
-							command: "just check",
-							start: "2026-11-06T10:21:00.000Z",
-							admitted: "2026-11-06T10:22:00.000Z",
-							end: "2026-11-06T10:30:00.000Z",
-							cpu: 1200,
-						},
-						admitted: "2026-11-06T10:31:00.000Z",
-					},
-				],
-			}),
+			record({ gated: [{ ...record().gated![0]!, admitted: "2026-11-06T10:31:00.000Z" }] }),
 			"out of order",
 		],
 		[
 			"a gated run that never started but used CPU",
-			record({
-				gated: [
-					{
-						...{
-							command: "just check",
-							start: "2026-11-06T10:21:00.000Z",
-							admitted: "2026-11-06T10:22:00.000Z",
-							end: "2026-11-06T10:30:00.000Z",
-							cpu: 1200,
-						},
-						admitted: null,
-					},
-				],
-			}),
+			record({ gated: [{ ...record().gated![0]!, admitted: null }] }),
 			"never started",
 		],
 		[
 			"a gated command with its arguments",
-			record({
-				gated: [
-					{
-						...{
-							command: "just check",
-							start: "2026-11-06T10:21:00.000Z",
-							admitted: "2026-11-06T10:22:00.000Z",
-							end: "2026-11-06T10:30:00.000Z",
-							cpu: 1200,
-						},
-						command: "gh pr view 1",
-					},
-				],
-			}),
+			record({ gated: [{ ...record().gated![0]!, command: "gh pr view 1" }] }),
 			"program names alone",
 		],
 		["a shell group without calls", record({ shell: [{ calls: [], cpu: 1, shared: false }] }), "calls"],

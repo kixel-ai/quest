@@ -128,7 +128,7 @@ export async function seed(db: Connection, listing: Listing, owners: string[], n
 }
 
 /** Seeds of the App's repositories, one at a time. */
-export interface Tracker {
+interface Tracker {
 	/** Seed now, after any seed already running, failing as it fails. */
 	seed(): Promise<void>;
 	/** Seed now and each hour thereafter, logging a failed sweep for the next to retry. */

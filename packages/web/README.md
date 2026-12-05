@@ -89,76 +89,11 @@ A D1 overload, which fails every query until its 10 second window passes, and a 
 node ../../node_modules/wrangler/bin/wrangler.js secret put ALERT_WEBHOOK
 ```
 
-## Nix cache
-
-The [Cache Worker](../cache/README.md) serves `nix.kixel.quest`, `kixel.quest/mbx/*` and `kixel.quest/tasks/*` through its zone routes, which take precedence over this Worker. This section, [mbx cache](#mbx-cache) and [Task result cache](#task-result-cache) describe this Worker's unreachable handlers until the [per-account cutover](../../quest/m1/nix-private-per-org.md) removes them. Build clients against the Cache Worker's README instead.
-
-The same Worker serves a Nix binary cache at `nix.kixel.quest` ([`src/nix.ts`](src/nix.ts)) from three private Backblaze B2 buckets in `us-east-005`, whose egress to Cloudflare is free: `nix-public-release` and `nix-public-ci` (which a lifecycle rule hides 30 days after an object's last upload, and a refresh uploads it again) serve anyone at `https://nix.kixel.quest`, signed by `nix.kixel.quest-2:VxG5pPqlpBKsAoH+pudaBvTehL5DRBbkMtblKZnK8qY=`, and `nix-private` serves `https://nix.kixel.quest/private`, signed by `nix.kixel.quest-private-2:3vrSRUMXpRqYJ6AzA0CSsA+MyD2973dFccRrc0+h378=`, to a `quest login` token whose holder can read a private repository here. Nix sends that token, the one `quest login` keeps in `~/.config/quest/login.json` for https://kixel.quest, from its `netrc-file` (`machine nix.kixel.quest login quest password <token>`). The private cache answers public paths too, so a private repository's machine lists only it, trusting both keys. A public request never reads `nix-private`. Each Cloudflare data center keeps the public narinfos (5 minutes) and NARs (up to 512 MB, a year) it serves in its Cache API, so a closure many hosts substitute is read from B2 about once per data center. The private cache never reads or writes it, and its answers say `private, no-store`.
-
-CI writes with its GitHub Actions OIDC token, minted with `id-token: write` for the audience `kixel.quest`, so no repository holds a B2 key or a signing key. Only a run of a repository the App is installed on, under an allowed account, on a protected `main` or release tag and started by `push`, `schedule`, `workflow_dispatch`, or `release`, may write: a public repository to `public-ci` or `public-release`, a private one only to `private`. A release tag is a `v*` tag, which the organizations' shared ruleset lets only admins create or move, or any other tag the repository's active tag rulesets (its organization's included), read through the App on each push, restrict both creating and updating for everyone but organization or enterprise owners, its Admin and Maintain roles, and Apps other than GitHub Actions; a tag a rule guards only against deletion, or one a writer, team, deploy key, or GitHub Actions may bypass, is refused, a ruleset whose bypass list the App cannot read (an organization's) counts for none, a failed ruleset read answers `503`, and a refused tag stays refused a minute without reading again. Each call is a `POST` with `Authorization: Bearer <token>` and a JSON body of at most 1 MiB, its `Content-Length` given:
-
-- `/push/missing` takes `{"cache", "hashes": ["<store path hash>", ...]}`, at most 1000, and answers `{"missing": [...]}`, those whose narinfo no bucket the cache's readers ask holds: `public-ci` both public buckets, `private` all three, and `public-release` only its own, so a release uploads every path it lacks even when `public-ci` holds it. The first bucket holding a path's narinfo decides, and a `nix-public-ci` narinfo counts only while the NAR it names is there too, since the lifecycle can hide a NAR before its narinfo. `public-ci` asks its own bucket first, since `/push/refresh` needs both of its copies, so it re-uploads such a path even when a release holds it. `quest cache push` asks it first, so an unchanged closure uploads nothing.
-- `/push/upload` takes `{"cache", "nars": ["nar/<filehash>.nar.<ext>", ...]}` and answers `{"uploads": {"<nar>": {"url": "<presigned PUT URL>", "headers": {"Content-Encoding": "identity", "x-amz-checksum-sha256": "..."}}}, "expiresAt"}`, each URL good for an hour. `PUT` each NAR to its URL directly, with its headers, since a Worker request caps at 100 MB. The URL is bound to the SHA-256 the key names, so B2 refuses any other bytes (`400 BadDigest`), and a URL can never overwrite a stored NAR with other contents. It is also bound to `Content-Encoding: identity`, so an upload can't store an encoding that reads would undo.
-- `/push/narinfo` takes `{"cache", "narinfos": ["StorePath: ...", ...]}`, as `nix copy` writes them, checks that each one's NAR is in the same bucket at its `FileSize` and with the checksum B2 verified on upload (in `public-ci`, one uploaded over an hour ago is copied onto itself first, so the lifecycle never drops a NAR long before its narinfo) and that no bucket its readers ask already names other contents for its path (for `public-release`, only `public-release`, so a release keeps its own build of a path `public-ci` holds), then signs and stores each. Any `Sig` sent is dropped. A `409` stores nothing and names the NARs to upload (`missing`) or the paths to drop, since the first build of a path stays the one served (`conflicts`). A storage failure while storing (`500`) may leave some stored: send the same batch again.
-- `/push/refresh` takes `{"hashes": ["<store path hash>", ...]}`, at most 1000, naming the paths a public repository's build reused, and copies each one's NAR, then its narinfo, onto themselves in `nix-public-ci`, which B2 stores as a new upload, so the lifecycle keeps them another 30 days. It answers `{"hashes": {"<hash>": "refreshed" | "release"}}`, `release` for a path only `nix-public-release` holds, which never expires. A `409` names each path held in neither bucket, or whose `nix-public-ci` copies did not both succeed, even if a release also holds it (`missing`): push those anew. A private repository's push refreshes nothing, since `nix-private` keeps every path.
-
-The B2 keys (`NIX_B2_{PUBLIC_RELEASE,PUBLIC_CI,PRIVATE}_{READ,WRITE}_KEY{_ID,}`, each scoped to its bucket) and both caches' secret keys (`NIX_SIGNING_KEY_{PUBLIC,PRIVATE}`) are Worker secrets, which a deploy requires.
+## Development
 
 From the workspace root, `nix develop` provides the tools. Run `just install`, then `just check` to typecheck, lint, compare Durable Object RPC across versions, and run the Worker suites affected by the branch. Use `just check --all` to select every check or `just check <base>` to select checks against a different base. To select every check and compare RPC against another ref locally, use `QUEST_LAND_BASE=<ref> just check --all`. The gate tasks in [quest.toml](../../quest.toml) reuse passing results for identical inputs and regenerate the Worker assets and types as needed.
 
 `just test` covers the CLI and Worker suites. The Worker gate runs the Node unit tests in `test/unit/`, the integration suite, and the runtime contract tests in `test/workers/` as separate tasks. The integration and contract suites currently both use workerd. `just preview` serves the Worker with GitHub faked and seeded repositories, pull requests, prompts, and history. The plan is in the workspace's [quest tree](../../quest/README.md).
-
-## mbx cache
-
-Legacy: the [Cache Worker](../cache/README.md) serves this route (see [Nix cache](#nix-cache)).
-
-`mbx-public`, a private B2 bucket in the same `us-east-005` account, is the remote mbx Rust compilation cache every public repository's GitHub-hosted jobs share ([`src/mbx.ts`](src/mbx.ts)). mbx talks to B2's S3 endpoint directly; the Worker only hands out keys. A lifecycle rule hides an object 30 days after its upload and deletes it a day later.
-
-A job with `id-token: write` trades its GitHub Actions OIDC token, minted for the audience `kixel.quest`, for a B2 key of its own, which expires after 6 hours. The answer is `{"bucket": "mbx-public", "endpoint": "https://s3.us-east-005.backblazeb2.com", "region": "us-east-005", "mode": "read-write" | "read-only", "accessKeyId", "secretAccessKey", "expires"}`. Keep it out of the log by masking the secret before anything prints it. Run the exchange as its own Bash step before the one that runs mbx, since `$GITHUB_ENV` reaches only later steps:
-
-```yaml
-- name: mbx credentials
-  shell: bash
-  run: |
-    token=$(curl -sSf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=kixel.quest" | jq -r .value)
-    echo "::add-mask::$token"
-    creds=$(curl -sSf -X POST -H "Authorization: Bearer $token" https://kixel.quest/mbx/credentials)
-    secret=$(jq -r .secretAccessKey <<<"$creds")
-    echo "::add-mask::$secret"
-    mode=$(jq -r .mode <<<"$creds")
-    {
-      echo "AWS_ACCESS_KEY_ID=$(jq -r .accessKeyId <<<"$creds")"
-      echo "AWS_SECRET_ACCESS_KEY=$secret"
-      echo "MBX_REMOTE_MODE=$mode"
-      echo "MBX_REMOTE_S3_CONDITIONAL_WRITES=off" # B2 refuses conditional writes.
-      # The Worker already decided this run may write; mbx's own policy would let only a push write, not a schedule.
-      if [ "$mode" = read-write ]; then echo "MBX_REMOTE_TRUST_WRITES=true"; fi
-    } >>"$GITHUB_ENV"
-```
-
-A public repository the App is installed on, under an allowed account, gets `read-write` on a protected `main` run started by `push` or `schedule`, and `read-only` on any other ref or event, merge queues, pull requests, and `workflow_dispatch` (whose inputs no review covered) included. A private repository gets nothing (`403`), and a fork's pull request, which GitHub gives no OIDC token, builds cold. Share one namespace per runner platform (such as `${{ runner.os }}-${{ runner.arch }}`), not per repository, so one repository's `main` builds serve the others.
-
-The Worker mints each key with `MBX_B2_KEY{_ID,}` (`mbx-public-mint`), a Worker secret that a deploy requires. B2 allows `writeKeys` only on an account-wide key, so it could mint a key for any bucket in the account.
-
-## Task result cache
-
-Legacy: the [Cache Worker](../cache/README.md) serves this route (see [Nix cache](#nix-cache)).
-
-`POST /tasks/lookup` and `POST /tasks/upload` serve the passes of tasks and crates whose inputs a trusted run already passed, so a run on any host can skip them ([`src/tasks.ts`](src/tasks.ts), shapes and limits in `@kixel-ai/quest-core`'s `task-cache.ts`). `quest run` reads only its own host's cache until [its client](../../quest/m0/ci/task-cache-remote.md) lands. Two private B2 buckets in `us-east-005` hold the passes, one per visibility, and nothing reads across them: a public repository's passes live only in `tasks-public` and a private one's only in `tasks-private`. A lifecycle rule hides an object 30 days after its upload, as in `nix-public-ci`. Each pass is stored at `<repository id>/<os>/<arch>/<task>/<crate or ->/<digest>.json`, so one repository's writer never answers another's lookups, whatever digest it names.
-
-- `/tasks/lookup` takes `{"repository": "<owner/repo, lowercase>", "os": "linux" | "darwin", "arch": "x86_64" | "aarch64", "units": [{"task", "crate": "<name>" | null, "digest": "<hex SHA-256>"}, ...]}`, at most 256 units and 256 KiB, and answers `{"results": [{"seconds", "url"} | null, ...]}` in the order asked. Each hit names how long its recording run took and a presigned URL, good for 15 minutes, that `GET`s the pass straight from B2, pinned to the object version the lookup saw, so a lookup never holds a pass in the Worker. A pass is `{"task", "crate", "seconds", "reports": [{"name": "junit.xml" | "metrics.json", "base64"}]}`, as `quest run` records it on disk; check it with `parseTaskPass`, and run the unit as a miss when it fails, so the next trusted run replaces it.
-- `/tasks/upload` takes `{"repository", "repositoryId", "os", "arch", "visibility": "public" | "private", "digest", "result": <pass>}`, at most 16 MiB, stores it with its `seconds` as B2 metadata (replacing any pass under the same key), and answers `{"stored": true}`. `repositoryId` and `visibility` are the repository's GitHub id and visibility as the recording run saw them; when Kixel Quest now knows the name as another id or visibility, such as after a publish mid-run, it answers `409` and stores nothing. A producer skips uploading a pass larger than the limit, or whose task or crate name is over 200 characters, rather than fail.
-
-Who may do what, by `Authorization`:
-
-- A GitHub Actions OIDC token, minted for the audience `kixel.quest`, reads and records its own repository's passes from a protected `main`, `nightly`, or `release` run started by `push` or `schedule`. Any other run, such as a pull request's, a merge-queue candidate's, or a `workflow_dispatch` (whose inputs no review covered), only reads, and only a public repository's passes (`403` for a private one, whose candidates look up through the queue runner).
-- The merge queue's outer runner, with `Bearer <runner token>`, reads and records any repository's passes. It holds the token outside every candidate's sandbox and records only the exit-0 outcomes it verified and watched itself. The Worker holds only the token's hex SHA-256 (`TASKS_RUNNER_TOKEN_SHA256`).
-- A `quest login` token reads the passes of any repository its holder can read here, and never records one (`403`).
-- Anyone reads a public repository's passes, with no credential. A private repository the caller may not read answers `404`, as one Kixel Quest does not know does.
-
-A credential that does not check out is `401`, never read as none. A B2 outage, an unanswered connection included, is a `503` with `Retry-After`, never a miss, so a caller fails loud or retries instead of quietly running everything.
-
-The B2 keys (`TASKS_B2_{PUBLIC,PRIVATE}_{READ,WRITE}_KEY{_ID,}`, each scoped to its bucket) and `TASKS_RUNNER_TOKEN_SHA256` are Worker secrets, which a deploy requires. Each read key (`tasks-{public,private}-read`) holds `listBuckets,listFiles,readFiles`, and each write key adds `writeFiles`. The runner token is 32 random bytes, base64url without padding, kept in Bitwarden as `tasks-runner-token`; to rotate it, set `TASKS_RUNNER_TOKEN_SHA256` to `printf %s "$token" | sha256sum | cut -d' ' -f1` and hand the runner the new token.
 
 ## Production deployment
 
