@@ -3291,6 +3291,10 @@ Server administrators run `quest sync-tree <owner/repo>` on the visibility serve
 webhook cutover. It reads the server's GitHub App and ClickHouse environment to seed the default branch's quest
 tree, open PRs, and upstream claim refs that did not land.
 
+The flake's `server` package is what a host runs: `kixel-quest-server`, configured by the environment
+[`packages/server/src/main.ts`](packages/server/src/main.ts) lists, and `kixel-quest-backfill`, the one-time import
+of the legacy Worker's R2 store.
+
 ### Typed messages
 
 `quest messages` prints the messages a person typed to agents on this host
