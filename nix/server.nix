@@ -5,7 +5,6 @@
   stdenvNoCC,
   callPackage,
   bun,
-  rev ? null,
 }:
 let
   lock = callPackage ./lock.nix { };
@@ -17,8 +16,8 @@ let
   ];
 in
 stdenvNoCC.mkDerivation {
-  pname = "kixel-quest-server";
-  version = if rev == null then "dev" else rev;
+  # No commit in the name, so the derivation and its check rebuild only when the server's sources change.
+  name = "kixel-quest-server";
 
   src = lib.fileset.toSource {
     root = ../.;

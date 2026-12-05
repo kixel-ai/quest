@@ -105,7 +105,7 @@
           rev = self.shortRev or self.dirtyShortRev or null;
           quest = pkgs.callPackage ./nix/package.nix { inherit rev; };
           # The kixel.quest visibility server, which the host configuration runs.
-          server = pkgs.callPackage ./nix/server.nix { inherit rev; };
+          server = pkgs.callPackage ./nix/server.nix { };
           # A pin from before builds took `rev` reads its version from package.json instead.
           pinnedPackage = "${quest-pinned}/nix/package.nix";
           questPinned = pkgs.callPackage pinnedPackage (

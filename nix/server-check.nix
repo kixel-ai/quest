@@ -76,7 +76,8 @@ runCommand "kixel-quest-server-check"
 
     start
     grep -q "^applied migrations" server.log || { cat server.log; exit 1; }
-    who=$(curl -sf -H 'Authorization: Bearer query-token' --data 'SELECT currentUser() AS user'       'http://127.0.0.1:18080/api/query?format=json')
+    who=$(curl -sf -H 'Authorization: Bearer query-token' --data 'SELECT currentUser() AS user' \
+      'http://127.0.0.1:18080/api/query?format=json')
     [ "$who" = '{"user":"quest_ro"}' ] || { echo "the query ran as $who" >&2; exit 1; }
     expect 401 --data 'SELECT 1' http://127.0.0.1:18080/api/query
     expect 401 http://127.0.0.1:18080/
