@@ -1284,7 +1284,10 @@ describe.each(process.platform === "win32" ? [["a Job Object", job] as const] : 
 					}
 					vi.advanceTimersByTime(2_000);
 					await result;
-					expect(process.platform === "win32" ? !running(pid) : stopped(pid)).toBe(true);
+					vi.useRealTimers();
+					// A process group's SIGKILL takes effect once the kernel next runs the descendant.
+					if (process.platform === "win32") expect(running(pid)).toBe(false);
+					else await until(() => stopped(pid));
 				} finally {
 					cancel.force();
 					await result;
@@ -2037,22 +2040,30 @@ test.if(process.platform === "linux")("a terminal Ctrl-C reaches the gated comma
 	expect(result.code).toBe(128 + constants.signals.SIGINT);
 });
 
-test.if(process.platform === "linux")("a foreground nested gate lets descendants finish SIGINT cleanup", async () => {
+// Ctrl-C reaches the wrapper and one descendant in the terminal's foreground group. The gate interrupts a descendant in
+// its own session itself, and kills one that ignores SIGINT, as a shell's `&` job does, once its grace ends.
+test.if(process.platform === "linux")("a foreground nested gate interrupts each descendant once", async () => {
 	const dir = tempDir();
 	const wrapper = join(dir, "wrapper.js");
 	const leaf = join(dir, "leaf.js");
 	writeFileSync(
 		wrapper,
 		`process.on('SIGINT', () => process.exit(0));
-		require('node:child_process').spawn(process.execPath, [${quote(leaf)}], { stdio: 'inherit' });`,
+		const { spawn } = require('node:child_process');
+		let up = 0;
+		for (const [name, detached] of [['foreground', false], ['detached', true], ['stubborn', false]])
+			spawn(process.execPath, [${quote(leaf)}, name], { detached, stdio: ['ignore', 'inherit', 'inherit', 'ipc'] })
+				.on('message', () => ++up === 3 && console.log('ready'));`,
 	);
 	writeFileSync(
 		leaf,
-		`let signals = 0;
+		`const name = process.argv[2];
+		let signals = 0;
 		process.on('SIGINT', () => {
-			if (++signals === 1) setTimeout(() => { console.log('cleanup=' + signals); process.exit(0); }, 200);
+			if (name !== 'stubborn' && ++signals === 1)
+				setTimeout(() => { console.log(name + '=' + signals); process.exit(0); }, 200);
 		});
-		console.log('ready');
+		process.send('up', () => process.disconnect());
 		setInterval(() => {}, 1000);`,
 	);
 	const unit = `quest-gate-${randomUUID()}.scope`;
@@ -2074,7 +2085,8 @@ test.if(process.platform === "linux")("a foreground nested gate lets descendants
 	const env: NodeJS.ProcessEnv = { ...process.env, QUEST_GATE_ADMITTED: "1" };
 	delete env[GROUP_TREE];
 	const result = await onTerminal(command, "\x03", env);
-	expect(result.output).toContain("cleanup=1");
+	expect(result.output).toContain("foreground=1");
+	expect(result.output).toContain("detached=1");
 	expect(result.code).toBe(128 + constants.signals.SIGINT);
 });
 

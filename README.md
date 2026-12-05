@@ -1606,7 +1606,10 @@ on the host:
   and owns every descendant, including ones that start their own process group
   or session. Only a process that asks another service manager to start it
   escapes.
-  A cancelled gate waits until the scope is empty. A gate whose scope the user
+  A cancelled gate waits until the scope is empty. A terminal's Ctrl-C reaches
+  only its foreground process group, so the gate interrupts the scope's other
+  processes once itself, and kills whatever is left two seconds after the
+  command exits. A gate whose scope the user
   manager has not started within 60 seconds fails, naming the scope, and
   cancels its start job; a healthy manager starts one in well under that.
 - macOS, and Linux without such a user manager (as in most containers and on

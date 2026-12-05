@@ -248,7 +248,8 @@ test.if(process.platform === "linux")("fail-fast stops a detached descendant in 
 	expect(ps.status !== 0 || ps.stdout.trim().startsWith("Z")).toBe(true);
 });
 
-test.if(process.platform === "linux")("terminal Ctrl-C reaches tasks under an enclosing scope", async () => {
+// The outer gate's scope owner interrupts the detached task gates, since the terminal reaches only its foreground group.
+test.if(process.platform === "linux")("terminal Ctrl-C reaches tasks under an outer gate's scope", async () => {
 	const dir = repository({
 		"quest.toml": task("task", `exec ${quote(process.execPath)} leaf.js`),
 		"leaf.js": `let signals = 0;
@@ -257,15 +258,20 @@ test.if(process.platform === "linux")("terminal Ctrl-C reaches tasks under an en
 			setTimeout(() => console.log('interrupts=' + signals), 1000);`,
 	});
 	const bin = realQuest();
-	const unit = `quest-gate-${randomUUID()}.scope`;
+	const owner = join(tempDir(), "owner.ts");
+	const source = (path: string) => JSON.stringify(fileURLToPath(new URL(path, import.meta.url)));
+	writeFileSync(
+		owner,
+		`import { scope } from ${source("../packages/cli/src/gate.ts")};
+		import { interrupts } from ${source("../packages/cli/src/interrupt.ts")};
+		const [unit, ...command] = process.argv.slice(2);
+		process.exit(await scope(unit)(command, process.env, interrupts()));`,
+	);
 	const command = [
-		"systemd-run",
-		"--user",
-		"--scope",
-		"--quiet",
-		"--collect",
-		`--unit=${unit}`,
-		"--",
+		process.execPath,
+		`--config=${fileURLToPath(new URL("../bunfig.toml", import.meta.url))}`,
+		owner,
+		`quest-gate-${randomUUID()}.scope`,
 		join(bin, "quest"),
 		"--root",
 		dir,

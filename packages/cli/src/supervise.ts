@@ -21,7 +21,18 @@ import { constants, hostname } from "node:os";
 import { join } from "node:path/posix";
 import type { Readable, Writable } from "node:stream";
 import type { CommandMetrics } from "@kixel-ai/quest-core/core";
-import { type Cancellation, cancelled, follow, forwards, interrupts, received, requested } from "./interrupt";
+import { CANCEL_GRACE } from "./gate-lifetime";
+import {
+	type Cancellation,
+	cancelled,
+	follow,
+	forwards,
+	GROUP,
+	interrupts,
+	received,
+	requested,
+	statProcess,
+} from "./interrupt";
 import { withPeak } from "./job";
 
 const NESTED_GATE = "quest-gate-";
@@ -228,9 +239,9 @@ export function kill(group: string): void {
  * which handles the signal, rather than through a helper such as `systemctl kill`: inside a Quest
  * scope, a helper starts in the enclosing cgroup while that scope's owner may still be signalling
  * it, and would die of the very signal it forwards. Like systemd, it repeats until a pass finds no
- * process it has not signalled, so one forked meanwhile gets it too.
+ * process it has not signalled, so one forked meanwhile gets it too. `only` picks which processes get it.
  */
-function signalGroup(group: string, signal: NodeJS.Signals): void {
+function signalGroup(group: string, signal: NodeJS.Signals, only: (pid: number) => boolean = () => true): void {
 	const signalled = new Set<number>();
 	for (let fresh = true; fresh;) {
 		fresh = false;
@@ -238,6 +249,7 @@ function signalGroup(group: string, signal: NodeJS.Signals): void {
 			if (signalled.has(pid)) continue;
 			signalled.add(pid);
 			fresh = true;
+			if (!only(pid)) continue;
 			try {
 				process.kill(pid, signal);
 			} catch (error) {
@@ -245,6 +257,22 @@ function signalGroup(group: string, signal: NodeJS.Signals): void {
 			}
 		}
 	}
+}
+
+/**
+ * Whether a process runs outside this process's group, which a terminal's Ctrl-C reached when this
+ * process is in its foreground group. A process that has exited is skipped.
+ */
+function outsideForeground(): (pid: number) => boolean {
+	const foreground = statProcess(readFileSync("/proc/self/stat", "utf8")).group;
+	return (pid) => {
+		try {
+			return statProcess(readFileSync(`/proc/${pid}/stat`, "utf8")).group !== foreground;
+		} catch (error) {
+			if (["ENOENT", "ESRCH"].includes((error as NodeJS.ErrnoException).code ?? "")) return false;
+			throw error;
+		}
+	};
 }
 
 /** The processes in the cgroup tree, optionally leaving signals to nested gate supervisors. */
@@ -571,6 +599,8 @@ function contain(
 		let failure: Error | undefined;
 		// Set once the command's processes were asked to stop; aborted once they no longer get time to.
 		let signalled = false;
+		// Set when a terminal's Ctrl-C asked them, so whatever outlives the command gets `CANCEL_GRACE` to finish.
+		let bounded = false;
 		const drain = new AbortController();
 		let abandonStart: (() => void) | undefined;
 		const stop = () => {
@@ -582,9 +612,18 @@ function contain(
 				if (group === undefined) describe.abandon();
 				return;
 			}
-			if (!forwards(cancel.signal, describe.local ? false : undefined)) {
-				// In a foreground nested gate, the terminal already signalled its command and foreground descendants.
-				signalled = describe.local === true;
+			const held = !describe.local && process.env[GROUP] === "1";
+			if (!forwards(cancel.signal, held)) {
+				if (held) return;
+				// A terminal's Ctrl-C reached only its foreground group, which holds this process and its command.
+				// Interrupt the rest once, such as `quest run`'s detached task gates and services in their own session.
+				signalled = bounded = true;
+				try {
+					signalGroup(group!, "SIGINT", outsideForeground());
+				} catch (error) {
+					process.stderr.write(`quest: cannot interrupt every process in ${describe.name}: ${error}\n`);
+					drain.abort();
+				}
 				return;
 			}
 			const name = requested(cancel.signal);
@@ -707,8 +746,13 @@ function contain(
 				if (group) {
 					try {
 						// Let signalled descendants finish their cleanup, even when their wrappers exit first,
-						// until a second signal kills them.
-						if (signalled) await vacated(group, drain.signal);
+						// until a second signal kills them. Ctrl-C may never reach some, such as a shell's `&` jobs.
+						const grace = bounded ? setTimeout(() => drain.abort(), CANCEL_GRACE) : undefined;
+						try {
+							if (signalled) await vacated(group, drain.signal);
+						} finally {
+							clearTimeout(grace);
+						}
 						kill(group);
 						await vacated(group);
 						await describe.emptied();

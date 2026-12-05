@@ -34,7 +34,7 @@ import { GROUP_TREE } from "./gate";
 import { CANCEL_GRACE } from "./gate-lifetime";
 import { git } from "./git";
 import { type UnitMetrics, gateContext, isoTime, repository } from "./host-runs";
-import { GROUP, cancelled, follow, forwards, interrupts, requested, signalGroup } from "./interrupt";
+import { GROUP, cancelled, follow, interrupts, requested, signalGroup } from "./interrupt";
 import { programCommand, questExecutable, requireProgram } from "./program";
 import { NIX_JSON_LOG, type NixLog, nixLog } from "./nix-log";
 import { junitReport, reportProblem } from "./reports";
@@ -870,13 +870,13 @@ export async function run(options: RunOptions, io: RunIO): Promise<number> {
 			else signalGroup(child.pid, signal);
 		}
 	};
-	// A Linux cgroup owner already signals the detached task gates, except when Ctrl-C reaches only
+	// A Linux cgroup owner signals the detached task gates, interrupting them itself when Ctrl-C reaches only
 	// the terminal's foreground group. A second Ctrl-C reaches the owner, which kills the whole tree.
 	const unfollow = follow(
 		cancel,
 		() => {
 			stopping = true;
-			if (detached && (!sharedScope || !forwards(cancel.signal, false))) signalAll(requested(cancel.signal));
+			if (detached && !sharedScope) signalAll(requested(cancel.signal));
 		},
 		() => {
 			if (detached && !sharedScope) signalAll(nested ? "SIGKILL" : requested(cancel.signal));
