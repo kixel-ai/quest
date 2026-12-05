@@ -2,7 +2,7 @@
 
 ## Goal
 
-Replace the `quest run` command with `quest test`, split `quest.toml`'s `[tasks.*]` table into `[tests.*]` (verifications cached by default) and `[setup.*]` (uncached artifact-producing prerequisites pulled in via `after`), and drop the unused `release` publish tier from `quest.toml`.
+Replace the `quest run` command with `quest test`, split `quest.toml`'s `[tasks.*]` table into `[tests.*]` (verifications cached by default) and `[setup.*]` (uncached artifact-producing prerequisites pulled in via `after`), move the `quest fmt` override out of `[tasks.fmt]` into `[fmt]`, and drop the unused `release` publish tier from `quest.toml`.
 
 ## Plan
 
@@ -13,11 +13,12 @@ Decided 2026-12-04 (maintainer, `/quest-plan`):
 
 Implementation notes:
 
-- Pre-production: change `packages/core/src/core/manifest.ts`, `packages/cli/src/main.ts`, `packages/cli/src/run.ts` (renamed/updated to `test`), `quest.toml`, `justfile`, `.github/workflows/`, `README.md`, and tests directly without shims or migrations.
-- Keep `[setup.*]` entries strictly uncached (reject `cache` on `[setup.*]`) and share one unique name space with `[tests.*]` so `after` references stay unambiguous. `[setup.*]` entries run only when a selected `[tests.*]` entry depends on them via `after` (or via `--only`), and downstream test digests continue to cover their prerequisites' inputs.
+- Pre-production: change `packages/core/src/core/manifest.ts`, `packages/cli/src/main.ts`, `packages/cli/src/run.ts` (renamed/updated to `test`), `packages/cli/src/fmt.ts`, `quest.toml`, `justfile`, `.github/workflows/`, `README.md`, and tests directly without shims or migrations.
+- `[setup.*]` entries reject `tier`, `paths`, and `cache`: they are strictly uncached prerequisites that run only when a selected `[tests.*]` entry pulls them in through `after` (or via `--only`), and their declared `inputs` (less `exclude`) reach diff selection and cache digests only through their consumers. `[setup.*]` and `[tests.*]` share one unique name space so `after` references stay unambiguous.
+- Move the `quest fmt` command override (`packages/cli/src/fmt.ts`, currently `[tasks.fmt]`) to a dedicated `[fmt]` table in `quest.toml` (`run`, `nix`, `os`, `environment`) so removing `[tasks.*]` preserves custom formatters cleanly without pretending a file-rewriting formatter is a verification or setup step.
 - Keep `pr`, `gate`, `nightly`, and `release-gate` tiers (and align cleanly with [release-check-target.md](/quest/m0/ci/release-check-target.md)'s `weekly` tier and `release_gate = false` opt-out if landed first).
 
-Tests: manifest parser and validator tests (reject `[tasks.*]`, reject `tier = "release"`, reject `cache` on `[setup.*]`, reject name collisions across `[tests.*]` and `[setup.*]`, verify `after` pulls `[setup.*]` prerequisites and includes their inputs in downstream digests), CLI `quest test` tests, and `just check` / `just test` running through `quest test` on this repository's migrated `quest.toml`.
+Tests: manifest parser and validator tests (reject `[tasks.*]`, reject `tier = "release"`, reject `tier`/`paths`/`cache` on `[setup.*]`, reject name collisions across `[tests.*]` and `[setup.*]`, validate `[fmt]`, verify `after` pulls `[setup.*]` prerequisites and includes their inputs in downstream selection and digests), `quest fmt` override tests, CLI `quest test` tests, and `just check` / `just test` running through `quest test` on this repository's migrated `quest.toml`.
 
 ## Related
 
