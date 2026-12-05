@@ -20,7 +20,7 @@ import {
 } from "../packages/cli/src/review";
 import { runsFromCheckout, runsFromHead } from "../packages/cli/src/own-build";
 import { tempDir } from "./fixture";
-import { FINDING, KIXEL, at, fakes, git, quest, questFrom, setup, write } from "./review-fakes";
+import { FINDING, KIXEL, at, asked, fakes, git, quest, questFrom, setup, write } from "./review-fakes";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";
 import { type FakePull, onGitHub } from "./review-shared";
 
@@ -43,7 +43,7 @@ fakes("accepting a round whose post failed defers its findings on the PR the acc
 		stubGlobal("fetch", github);
 		// The PR was replaced since, so the acceptance posts the round, and defers its finding, on the new one.
 		pulls[0]!.number = 8;
-		const accepted = await quest("--root", s.repo, "review", "--accept", "Fine.");
+		const accepted = await asked("--root", s.repo, "review", "--accept", "Fine.");
 		expect(accepted.code, accepted.stderr).toBe(0);
 		expect(writes.posts).toHaveLength(1);
 		expect(writes.posts[0]!.runs).toMatchObject([

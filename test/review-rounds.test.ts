@@ -6,7 +6,7 @@ import { afterEach, expect } from "bun:test";
 import { ALWAYS_HIGH, type HighPath, type Size } from "../packages/core/src/core";
 import { type Round, review, savedReview, sessionFile } from "../packages/cli/src/review";
 import { passed } from "../packages/cli/src/review-record";
-import { FINDING, at, fakes, git, quest, setup, write } from "./review-fakes";
+import { FINDING, at, asked, fakes, git, quest, setup, write } from "./review-fakes";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";
 import { codexReset, OVERRIDDEN, onGitHub, riskFile, classifying, reviewersOf, moveBase } from "./review-shared";
 
@@ -251,7 +251,7 @@ fakes(
 			});
 
 			// The maintainer accepts the finding the reviewer keeps: no reviewer runs, and the head passes.
-			const refused = await quest(
+			const refused = await asked(
 				"--root",
 				s.repo,
 				"review",
@@ -273,14 +273,14 @@ fakes(
 					JSON.stringify({ ...((await response.json()) as object), permissions: { push: false } }),
 				);
 			});
-			const unpushed = await quest("--root", s.repo, "review", "--accept", "Fine.");
+			const unpushed = await asked("--root", s.repo, "review", "--accept", "Fine.");
 			expect(unpushed.code).toBe(1);
 			expect(unpushed.stdout).toContain("\nnext stop: an acceptance counts only once a maintainer's token sets");
 			expect(writes.posts).toHaveLength(2);
 			// Nor does the branch remember its findings as accepted, which a later reviewer would then omit.
 			expect(readFileSync(sessionFile(join(s.repo, ".git"), "feature"), "utf8")).not.toContain('"accepted"');
 			stubGlobal("fetch", github);
-			const accepted = await quest("--root", s.repo, "review", "--accept", "  It pings  no one. ");
+			const accepted = await asked("--root", s.repo, "review", "--accept", "  It pings  no one. ");
 			expect(accepted.code, accepted.stderr).toBe(0);
 			expect(s.calls()).toHaveLength(calls);
 			expect(accepted.stdout).toContain(
@@ -742,12 +742,12 @@ fakes("accepting a level XL head's findings needs its second seat's round", asyn
 		// XS high is level S, which seats Sol alone.
 		const one = await quest("--root", s.repo, "review", "--size", "XS");
 		expect(one.code, one.stderr).toBe(0);
-		const lone = await quest("--root", s.repo, "review", "--size", "L", "--accept", "Fine.");
+		const lone = await asked("--root", s.repo, "review", "--size", "L", "--accept", "Fine.");
 		expect(lone.code).toBe(2);
 		expect(lone.stderr).toContain("a head at level XL needs its second reviewer's round");
 		const two = await quest("--root", s.repo, "review", "--size", "L", "--new");
 		expect(two.code, two.stderr).toBe(0);
-		const accepted = await quest("--root", s.repo, "review", "--size", "L", "--accept", "Fine.");
+		const accepted = await asked("--root", s.repo, "review", "--size", "L", "--accept", "Fine.");
 		expect(accepted.code, accepted.stderr).toBe(0);
 		expect(reviewersOf(accepted.stdout)).toHaveLength(2);
 	} finally {

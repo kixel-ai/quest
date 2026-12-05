@@ -2593,9 +2593,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 							status !== undefined && "superseded" in status
 								? "next stop: a newer quest review of this head governs it; run quest status"
 								: !accepting
-									? own && nextStep(rounds).startsWith("next done")
+									? own && nextStep(rounds, reviewed.until).startsWith("next done")
 										? `next stop: nothing was recorded, so ${OWN_REVIEW}`
-										: nextStep(rounds)
+										: nextStep(rounds, reviewed.until)
 									: attested
 										? "next done: the maintainer accepted the findings left open on this head"
 										: failure !== undefined
