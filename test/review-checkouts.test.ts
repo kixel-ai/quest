@@ -238,7 +238,7 @@ fakes("codex reviews read-only with the base's instructions, then reports in the
 			"  average([3]) is 0.",
 			// The fixture's origin is a local path, which can have no PR.
 			"record skipped: origin is not on GitHub",
-			"next respond: fix each finding as its body recommends, or refute it with evidence the reviewer cannot rebut, commit, rerun the checks the fixes affect, push, then run the next round with --responses, one response per finding by its number",
+			"next respond: evaluate each finding skeptically; fix real bugs with the smallest change (or deletion), or refute with evidence or scope/complexity pushback, commit, rerun the checks the fixes affect, push, then run the next round with --responses, one response per finding by its number",
 			"",
 		].join("\n"),
 	);
@@ -381,13 +381,16 @@ test("contributorPrompt shows a contributor's whole body, and a later round show
 	const later = laterPrompt({
 		...change,
 		previous: "ccc",
-		diff: "/d/change.patch",
 		since: "/d/since.patch",
 		earlier: [],
 		contributor: { login: "stranger", body: "Edited." },
 	});
 	expect(later).toContain("Edited.");
 	expect(later).toContain("Security pass: <what>");
+	expect(later).not.toContain("This is round");
+	expect(laterPrompt({ ...change, previous: "ccc", since: "/d/since.patch", round: 3, earlier: [] })).toContain(
+		"This is round 3.",
+	);
 });
 
 fakes(
