@@ -14,7 +14,6 @@ Hooks inject this context and load matching topic packs and rules; `quest contex
 - Push back skeptically on reviewer findings, plans, and abstractions: never absorb out-of-scope features, defensive machinery for implausible compound failures, or complexity that outweighs the risk just to satisfy a reviewer; refute, file a follow-up, or escalate instead.
 - Measure before and after optimizing. Prefer changes that cut CI and local check CPU, memory, or wall time; they decide how many agents run at once. Favor bold structural fixes over incremental patches, and automate recurring manual operations.
 - Make changes independently deployable, exercised on their real surface, reversible across mixed versions (expand before contract; call out irreversible steps), and covered by an automated breakage signal.
-- Unit tests mock time and cover public contracts and real failure modes, not trivial values, internal helpers, or every review fix; delete or move post-merge any test whose cost outweighs the bugs it prevents.
 - Add dependencies only for nontrivial non-core functionality, at the newest stable version; don't bump versions unless asked.
 - Public API: change `foo` directly rather than adding `foo_with_x` or shims; let types make misuse unrepresentable (return handles over callbacks, take structs over 4+ args); use short module-scoped names (`http::Client`).
 - Comments explain the non-obvious why, never history; give each export one plain line.
