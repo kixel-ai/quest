@@ -82,32 +82,14 @@ interface ScrapeState {
 
 const statePath = (env: NodeJS.ProcessEnv) => join(cacheSavingsDirectory(env), "scrape.json");
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-	typeof value === "object" && value !== null && !Array.isArray(value);
-
-/** The saved state, keeping each well-formed baseline; anything else starts fresh, so a damaged file heals. */
+/** The saved state, or a fresh one; a file a crash cut short starts fresh, so it heals. */
 function readState(env: NodeJS.ProcessEnv): ScrapeState {
-	let saved: unknown;
 	try {
-		saved = JSON.parse(readFileSync(statePath(env), "utf8"));
+		return JSON.parse(readFileSync(statePath(env), "utf8")) as ScrapeState;
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code !== "ENOENT" && !(error instanceof SyntaxError)) throw error;
+		return { attempted: 0, baselines: {} };
 	}
-	const state: ScrapeState = { attempted: 0, baselines: {} };
-	if (!isRecord(saved)) return state;
-	if (typeof saved.attempted === "number" && Number.isFinite(saved.attempted)) state.attempted = saved.attempted;
-	for (const source of ["mbx", "nix"] as const) {
-		const baseline = isRecord(saved.baselines) ? saved.baselines[source] : undefined;
-		if (
-			isRecord(baseline) &&
-			typeof baseline.url === "string" &&
-			typeof baseline.at === "number" &&
-			isRecord(baseline.counters) &&
-			Object.values(baseline.counters).every((value) => typeof value === "number")
-		)
-			state.baselines[source] = baseline as unknown as Baseline;
-	}
-	return state;
 }
 
 /**

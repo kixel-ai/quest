@@ -82,7 +82,7 @@ export interface CiUpload {
 	benchmarks: CiBenchmark[];
 }
 
-const { fail, isObject, text, instant, oneOf, exact, pull, repository, sha } = parser("CI post");
+const { fail, isObject, text, instant, oneOf, exact, pull, repository, sha, whole } = parser("CI post");
 
 const name = (value: unknown, field: string): string => {
 	const found = text(value, field);
@@ -91,9 +91,6 @@ const name = (value: unknown, field: string): string => {
 
 const bounded = (value: unknown, field: string, limit: number): string =>
 	typeof value === "string" && value.length <= limit ? value : fail(field);
-
-const whole = (value: unknown, field: string, max = Number.MAX_SAFE_INTEGER): number =>
-	Number.isSafeInteger(value) && (value as number) >= 0 && (value as number) <= max ? (value as number) : fail(field);
 
 const finite = (value: unknown, field: string): number =>
 	typeof value === "number" && Number.isFinite(value) ? value : fail(field);

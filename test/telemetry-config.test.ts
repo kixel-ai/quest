@@ -5,9 +5,15 @@ import { fileURLToPath } from "node:url";
 
 import { expect, test } from "bun:test";
 
-import { hostMetricsEnabled, setupTelemetry, telemetryConfig } from "../packages/cli/src/telemetry-config";
-import { loginFor, saveLogin, tokenFor, tokensPath } from "../packages/cli/src/tokens";
+import { hostMetricsEnabled, setupTelemetry } from "../packages/cli/src/telemetry-config";
+import { loginFor, tokenFor, tokensPath, updateLogin } from "../packages/cli/src/tokens";
 import { onTestEnd, tempDir } from "./fixture";
+
+/** The local choices, including a pre-login transcript choice. */
+const telemetryConfig = (url: string, env: NodeJS.ProcessEnv) => ({
+	hostMetrics: hostMetricsEnabled(env),
+	transcripts: loginFor(url, env)?.transcripts ?? false,
+});
 
 // Only this fixture needs Bun's PTY. Keep the project's shared Node types for fetch and the CLI.
 declare const Bun: {
@@ -159,10 +165,10 @@ test("setup can disable an active token's transcript uploads, and re-enabling as
 	expect(loginFor(origin, env)).toMatchObject({ token: "active", transcripts: false });
 });
 
-test("explicit opt-outs take effect despite a malformed settings file or another host's lock", () => {
+test("explicit opt-outs take effect despite a malformed settings file or another host's lock", async () => {
 	const env = user();
 	const queues = pendingMetrics(env);
-	saveLogin(origin, { token: "active", transcripts: true }, env);
+	await updateLogin(origin, env, () => ({ token: "active", transcripts: true }));
 	writeFileSync(configPath(env), JSON.stringify({ telemetry: { hostMetrics: true } }));
 	mkdirSync(env.CODEX_HOME, { recursive: true });
 	writeFileSync(join(env.CODEX_HOME, "hooks.json"), "not json");
@@ -190,9 +196,9 @@ test("a host-metrics opt-out takes effect despite a malformed Kixel Quest URL", 
 	for (const path of queues) expect(existsSync(path)).toBe(false);
 });
 
-test("a transcript decline takes effect even when the host-metrics change fails", () => {
+test("a transcript decline takes effect even when the host-metrics change fails", async () => {
 	const env = user();
-	saveLogin(origin, { token: "active", transcripts: true }, env);
+	await updateLogin(origin, env, () => ({ token: "active", transcripts: true }));
 	writeFileSync(configPath(env), "not json");
 	const result = setup(env, "--host-metrics", "--no-transcripts");
 	expect(result.code).toBe(1);
@@ -201,7 +207,7 @@ test("a transcript decline takes effect even when the host-metrics change fails"
 
 test("explicit transcript opt-out takes effect before the host-metrics prompt", async () => {
 	const env = user();
-	saveLogin(origin, { token: "active", transcripts: true }, env);
+	await updateLogin(origin, env, () => ({ token: "active", transcripts: true }));
 	let asked = false;
 	await setupTelemetry(
 		{ transcripts: false },
@@ -221,7 +227,7 @@ test("explicit transcript opt-out takes effect before the host-metrics prompt", 
 
 test("a foreign sign-ins lock stops setup before prompting and still allows an explicit decline", async () => {
 	const env = user();
-	saveLogin(origin, { token: "active", transcripts: true }, env);
+	await updateLogin(origin, env, () => ({ token: "active", transcripts: true }));
 	const lock = `${tokensPath(env)}.lock`;
 	mkdirSync(lock);
 	writeFileSync(join(lock, "owner.json"), JSON.stringify({ host: "old-container", pid: 1 }));

@@ -11,13 +11,18 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { riskFileId } from "../packages/core/src/core";
 import { GitHub, type GitHubDependencies } from "../packages/core/src/github/client";
 import { reviewTarget } from "../packages/core/src/github/review-trust";
-import { readRemote } from "../packages/cli/src/land";
-import { parseResolution } from "../packages/cli/src/land-apply";
 import { CHECK_LOG } from "../packages/cli/src/land-checks";
 import { COLLECTION_ATTEMPTS, REQUEUE_LIMIT, carriedBy, history } from "../packages/cli/src/land-fixer";
 import { privateRepository } from "../packages/cli/src/land-daemon";
-import { jobsSection, readRemoval, SETTLE, watchPass, watchPermissions } from "../packages/cli/src/land-watch";
-import { clip, endPick, type FixContext, HELD, refuseContributor } from "../packages/cli/src/land-watch-fix";
+import { jobsSection, SETTLE, watchPass, watchPermissions } from "../packages/cli/src/land-watch";
+import {
+	clip,
+	endPick,
+	type FixContext,
+	HELD,
+	readRemoval,
+	refuseContributor,
+} from "../packages/cli/src/land-watch-fix";
 import {
 	type FlakyTest,
 	flakyName,
@@ -28,7 +33,7 @@ import {
 	writeKnownFlaky,
 } from "../packages/cli/src/land-watch-flaky";
 import { FLAKY_INPUT, type KnownFlaky } from "../packages/cli/src/land-fix";
-import { configure, GIT_SETTINGS, initRepository, tempDir } from "./fixture";
+import { configure, GIT_SETTINGS, initRepository, readRemote, tempDir } from "./fixture";
 import { checkFixers, track } from "./fixers";
 
 const REPOSITORY = { owner: "upstream", repo: "project" };
@@ -1558,109 +1563,6 @@ describe.skipIf(process.platform === "win32")("the watcher's land fixer", () => 
 		expect(history(state, 5)!.rounds[1].rule).toBe("repeated");
 	});
 
-	test("a fix whose dropped head drew a finding while the fixer ran is handed back, not re-enqueued", async () => {
-		const { repo, state, fix, context } = setup();
-		const base = repo.main();
-		const head = repo.pull(5, { "feature.txt": "new\n" });
-		const pull: Pull = {
-			number: 5,
-			head,
-			enqueues: [{ createdAt: at(1), actor: "maintainer" }],
-			removals: [
-				{ id: "R1", createdAt: at(5), reason: "failed_checks", actor: "github-merge-queue", before: head },
-			],
-		};
-		const github = { ...world([pull], [failedRun(5, at(3), base)]), origin: repo.origin };
-		github.now = Date.parse(at(6));
-		fix.round(5, fixScript("fixed.txt"));
-		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([
-			"removed 5 failed_checks fix",
-			"fixing 5",
-		]);
-		await exited(state);
-		// The fixer's commit read none of it, so it answers nothing on the head it replaces.
-		pull.activity = {
-			reviews: {
-				pageInfo: { hasNextPage: false, endCursor: null },
-				nodes: [
-					{
-						id: "r1",
-						url: "https://github.com/upstream/project/pull/5#pullrequestreview-1",
-						author: { __typename: "Bot", login: "rabbit" },
-						body: "[P1] Drops the last frame",
-						submittedAt: at(7),
-						commit: { oid: head },
-					},
-				],
-			},
-		};
-		pull.requiredBy = { [head]: ["rabbit[bot]"] };
-		github.now = Date.parse(at(10));
-		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual(["handback 5"]);
-		expect(github.mutations).toEqual([]);
-		expect(github.comments[5].at(-1)!.body).toContain("finding by rabbit[bot]: drops the last frame");
-		// `quest status` reports why the pick stopped as the signal, not the failure the fixer took on.
-		expect(github.comments[5].at(-1)!.body).toContain("<!-- quest land: unanswered_signal -->");
-		// The handed-back fix still carries the dropped head, should anyone pick it again unanswered.
-		const pushed = git(repo.origin, "rev-parse", "refs/heads/branch-5");
-		expect(pushed).not.toBe(head);
-		expect(carriedBy(state, 5, pushed)?.heads).toEqual([head]);
-		// Ending the pick, as a hold or a person's removal does, leaves it too.
-		endPick(state, 5, history(state, 5)!.pick);
-		expect(history(state, 5)).toBeUndefined();
-		expect(carriedBy(state, 5, pushed)?.heads).toEqual([head]);
-	});
-
-	test("a fix a workflow queued and armed is dequeued once its dropped head draws a finding, without disarming twice", async () => {
-		const { repo, state, fix, context } = setup();
-		const base = repo.main();
-		const head = repo.pull(5, { "feature.txt": "new\n" });
-		const pull: Pull = {
-			number: 5,
-			head,
-			enqueues: [{ createdAt: at(1), actor: "maintainer" }],
-			removals: [
-				{ id: "R1", createdAt: at(5), reason: "failed_checks", actor: "github-merge-queue", before: head },
-			],
-		};
-		const github = { ...world([pull], [failedRun(5, at(3), base)]), origin: repo.origin };
-		github.now = Date.parse(at(6));
-		fix.round(5, fixScript("fixed.txt"));
-		await watchPass(REPOSITORY, { state }, deps(github), context);
-		await exited(state);
-		// A workflow queues and arms the fixer's push once it lands, before the fixer's requeue reads the PR.
-		github.onPull = (read) => {
-			const requeuing = readdirSync(state)
-				.filter((name) => /^watch-job-.*\.json$/.test(name))
-				.some((name) => JSON.parse(readFileSync(join(state, name), "utf8")).requeuing !== undefined);
-			if (requeuing && read.queued === undefined && !github.mutations.length) {
-				read.queued = at(8);
-				read.armed = at(8);
-			}
-		};
-		pull.activity = {
-			reviews: {
-				pageInfo: { hasNextPage: false, endCursor: null },
-				nodes: [
-					{
-						id: "r1",
-						url: "https://github.com/upstream/project/pull/5#pullrequestreview-1",
-						author: { __typename: "Bot", login: "rabbit" },
-						body: "[P1] Drops the last frame",
-						submittedAt: at(7),
-						commit: { oid: head },
-					},
-				],
-			},
-		};
-		pull.requiredBy = { [head]: ["rabbit[bot]"] };
-		github.now = Date.parse(at(10));
-		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual(["handback 5"]);
-		// Leaving the queue disarmed it, so nothing asks GitHub to disarm a request that is gone.
-		expect(github.mutations).toEqual(["dequeuePullRequest 5"]);
-		expect(github.comments[5].at(-1)!.body).toContain("<!-- quest land: unanswered_signal -->");
-	});
-
 	test("a fix queued without its finding still carries the dropped head's, and leaves the queue once one arrives", async () => {
 		const { repo, state, fix, context } = setup();
 		const base = repo.main();
@@ -1703,9 +1605,14 @@ describe.skipIf(process.platform === "win32")("the watcher's land fixer", () => 
 			`dequeued 5 ${fixed()} 1 signals`,
 		]);
 		expect(github.mutations.at(-1)).toBe("dequeuePullRequest 5");
+		// The fix carries the dropped head, and ending the pick, as a hold or a person's removal does, leaves it.
+		expect(carriedBy(state, 5, fixed())?.heads).toEqual([head]);
+		endPick(state, 5, history(state, 5)!.pick);
+		expect(history(state, 5)).toBeUndefined();
+		expect(carriedBy(state, 5, fixed())?.heads).toEqual([head]);
 	});
 
-	test("a fix that edits a protected path is handed back unpushed, as a ready commit", async () => {
+	test("a fix that edits a protected path is handed back unpushed", async () => {
 		const { repo, state, fix, context } = setup();
 		const base = repo.main();
 		const head = repo.pull(5, { "feature.txt": "new\n" });
@@ -1731,8 +1638,6 @@ describe.skipIf(process.platform === "win32")("the watcher's land fixer", () => 
 		expect(github.mutations).toEqual([]);
 		const handback = github.comments[5].at(-1)!.body;
 		expect(handback).toContain("off-limits fixer edit");
-		expect(handback).toContain("`quest land apply 5`");
-		expect(parseResolution(handback)).toMatchObject({ head, base: head });
 	});
 
 	test("a fixed head that touches a high path is pushed but waits for a review", async () => {
@@ -2199,145 +2104,127 @@ printf '[{"number":%s,"action":"fixed","head":"%s","reason":"preserve both confl
 		expect(readFlaky(state)[0].verdicts).toHaveLength(1);
 	});
 
-	test.each([false, true])(
-		"a test seen flaking twice is disabled in its own pull request, which the watcher enqueues unless it is held (held: %s)",
-		async (held) => {
-			const { repo, state, fix, context } = setup();
-			const base = repo.main();
-			const heads = [5, 6, 7, 8].map((number) => repo.pull(number, { [`feature-${number}.txt`]: "new\n" }));
-			const github = { ...world([], []), origin: repo.origin };
-			/** The first flaky requeue, naming render_timeout with the command that ran it. */
-			const first = `[ ! -e .git/quest-land-flaky.json ]
+	test("a test seen flaking twice is disabled in its own pull request, which the watcher enqueues", async () => {
+		const { repo, state, fix, context } = setup();
+		const base = repo.main();
+		const heads = [5, 6, 7, 8].map((number) => repo.pull(number, { [`feature-${number}.txt`]: "new\n" }));
+		const github = { ...world([], []), origin: repo.origin };
+		/** The first flaky requeue, naming render_timeout with the command that ran it. */
+		const first = `[ ! -e .git/quest-land-flaky.json ]
 printf '[{"number":%s,"action":"requeue","reason":"healthy; flaky test","cause":"flaky","failure":"cargo nextest run --locked --tests: render_timeout"}]' "$2" > quest-land-result.json
 `;
-			/** A requeue naming render_timeout by its known quest, disabling it at the checkout's HEAD after `script`. */
-			const flaky = (script: string) => `${script}
+		/** A requeue naming render_timeout by its known quest, disabling it at the checkout's HEAD after `script`. */
+		const flaky = (script: string) => `${script}
 printf '[{"number":%s,"action":"requeue","reason":"healthy; flaky test","cause":"flaky","failure":"%s","quest":"quest/m0/flaky/render-timeout.md","disable":"%s"}]' "$2" "$FAILURE" "$(git rev-parse HEAD)" > quest-land-result.json
 `;
-			/** A disabling commit on base that skips the test, naming the quest it was told, and writes `extra`. */
-			const disabling = (
-				extra: string,
-			) => `grep -q '"quest":"quest/m0/flaky/render-timeout.md"' .git/quest-land-flaky.json
+		/** A disabling commit on base that skips the test, naming the quest it was told, and writes `extra`. */
+		const disabling = (
+			extra: string,
+		) => `grep -q '"quest":"quest/m0/flaky/render-timeout.md"' .git/quest-land-flaky.json
 git checkout -q -b disable base
 printf 'skip render_timeout: /quest/m0/flaky/render-timeout.md\\n' > skip.txt
 ${extra}
 git add -A
 git commit -qm 'disable render_timeout'`;
-			// The first verdict cannot disable: the test is not yet known. The second's disable edits a protected
-			// path and is refused, the third's edits quest/, and the fourth's is opened as its own pull request.
-			// Each later one names the test differently, as fixers did on moq-dev/moq, and its quest keeps it one test.
-			fix.round(5, first);
-			fix.round(6, flaky(`${disabling("printf 'changed\\n' > flake.nix")}\nFAILURE='moq-relay render_timeout'`));
-			fix.round(
-				7,
-				flaky(
-					`${disabling("mkdir -p quest/m0/flaky\nprintf '# x\\n' > quest/m0/flaky/render-timeout.md")}\nFAILURE='render_timeout'`,
-				),
-			);
-			fix.round(8, flaky(`${disabling("")}\nFAILURE='cargo nextest run --locked --tests: render_timeout'`));
-			const said: string[][] = [];
-			for (const [index, number] of [5, 6, 7, 8].entries()) {
-				const minute = (index + 1) * 10;
-				github.pulls.push({
-					number,
-					head: heads[index],
-					enqueues: [{ createdAt: at(minute - 5), actor: "maintainer" }],
-					removals: [
-						{
-							id: `R${number}`,
-							createdAt: at(minute),
-							reason: "failed_checks",
-							actor: "github-merge-queue",
-							before: heads[index],
-						},
-					],
-				});
-				github.runs.push({ ...failedRun(number, at(minute - 2), base), id: number * 10 });
-				github.now = Date.parse(at(minute + 1));
-				expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([
-					`removed ${number} failed_checks fix`,
-					`fixing ${number}`,
-				]);
-				await exited(state);
-				github.now = Date.parse(at(minute + 2));
-				// A session takes the disable's pull request as soon as it opens.
-				if (held && number === 8)
-					github.onPull = (pull) => {
-						if (pull.number === 9) pull.labels = ["quest:active"];
-					};
-				said.push(await watchPass(REPOSITORY, { state }, deps(github), context));
-			}
-			const branch = github.pulls.find((pull) => pull.number === 9)?.branch;
-			expect(branch).toMatch(/^quest-land\/flaky-[0-9a-f]{12}$/);
-			const head = git(repo.origin, "rev-parse", `refs/heads/${branch}`);
-			expect(said).toEqual([
-				[`requeued 5 ${heads[0]}`],
-				[expect.stringMatching(/^disable refused 6: Error: off-limits fixer edit/), `requeued 6 ${heads[1]}`],
-				[
-					"disable refused 7: Error: a disable must leave quest/ as the base has it; quest land watch adds its quest",
-					`requeued 7 ${heads[2]}`,
-				],
-				[
-					`disable 8 ${head}`,
-					`requeued 8 ${heads[3]}`,
-					held ? "disable held render-timeout 9" : "disabled render-timeout 9",
-				],
-			]);
-			if (held) {
-				// Left for a maintainer, even once the hold clears.
-				github.onPull = undefined;
-				github.pulls.find((pull) => pull.number === 9)!.labels = [];
-				expect(github.comments[9].map((comment) => comment.body)).toEqual([expect.stringContaining(HELD)]);
-			}
-			// The disable is the fixer's skip on the base and the watcher's quest from its template on top, with
-			// the epic it creates, enqueued like any other pull request with no pick.
-			expect(git(repo.origin, "rev-parse", `${head}^^`)).toBe(base);
-			expect(git(repo.origin, "diff", "--name-only", base, `${head}^`)).toBe("skip.txt");
-			expect(git(repo.origin, "diff", "--name-only", `${head}^`, head).split("\n")).toEqual([
-				"quest/m0/flaky/README.md",
-				"quest/m0/flaky/render-timeout.md",
-			]);
-			const quest = git(repo.origin, "show", `${head}:quest/m0/flaky/render-timeout.md`);
-			expect(quest).toContain("# [S] Fix the flaky test render-timeout");
-			expect(quest).toContain("- [Job 1](https://github.com/upstream/project/actions/runs/50/job/71)");
-			expect(git(repo.origin, "show", `${head}:quest/m0/flaky/README.md`)).toContain("## Goal");
-			expect(github.mutations).toEqual([
-				`enqueuePullRequest 5 ${heads[0]}`,
-				`enqueuePullRequest 6 ${heads[1]}`,
-				`enqueuePullRequest 7 ${heads[2]}`,
-				`enqueuePullRequest 8 ${heads[3]}`,
-				...(held ? [] : [`enqueuePullRequest 9 ${head}`]),
-			]);
-			const opened = github.pulls.find((pull) => pull.number === 9)!;
-			expect(opened.title).toBe("quest land: disable the flaky test render-timeout");
-			expect(opened.body).toContain(
-				"The land fixer judged `cargo nextest run --locked --tests: render_timeout` flaky 4 times, most recently in",
-			);
-			expect(opened.body).toContain(
-				"#6 ([job 1](https://github.com/upstream/project/actions/runs/60/job/71)), #7 ([job 1](https://github.com/upstream/project/actions/runs/70/job/71))",
-			);
-			expect(opened.body).toContain("adds its follow-up quest, `quest/m0/flaky/render-timeout.md`");
-			expect(opened.body).toContain(`## Review\n\nmechanical fix by Claude: \``);
-			expect(opened.body).toContain(`(head ${head})`);
-			expect(readFlaky(state)).toMatchObject([
-				{
-					failure: "cargo nextest run --locked --tests: render_timeout",
-					quest: "quest/m0/flaky/render-timeout.md",
-					verdicts: [{ number: 5 }, { number: 6 }, { number: 7 }, { number: 8 }],
-					disable: {
-						head,
-						quest: "quest/m0/flaky/render-timeout.md",
-						number: 9,
-						done: held ? "held" : "queued",
+		// The first verdict cannot disable: the test is not yet known. The second's disable edits a protected
+		// path and is refused, the third's edits quest/, and the fourth's is opened as its own pull request.
+		// Each later one names the test differently, as fixers did on moq-dev/moq, and its quest keeps it one test.
+		fix.round(5, first);
+		fix.round(6, flaky(`${disabling("printf 'changed\\n' > flake.nix")}\nFAILURE='moq-relay render_timeout'`));
+		fix.round(
+			7,
+			flaky(
+				`${disabling("mkdir -p quest/m0/flaky\nprintf '# x\\n' > quest/m0/flaky/render-timeout.md")}\nFAILURE='render_timeout'`,
+			),
+		);
+		fix.round(8, flaky(`${disabling("")}\nFAILURE='cargo nextest run --locked --tests: render_timeout'`));
+		const said: string[][] = [];
+		for (const [index, number] of [5, 6, 7, 8].entries()) {
+			const minute = (index + 1) * 10;
+			github.pulls.push({
+				number,
+				head: heads[index],
+				enqueues: [{ createdAt: at(minute - 5), actor: "maintainer" }],
+				removals: [
+					{
+						id: `R${number}`,
+						createdAt: at(minute),
+						reason: "failed_checks",
+						actor: "github-merge-queue",
+						before: heads[index],
 					},
-				},
+				],
+			});
+			github.runs.push({ ...failedRun(number, at(minute - 2), base), id: number * 10 });
+			github.now = Date.parse(at(minute + 1));
+			expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([
+				`removed ${number} failed_checks fix`,
+				`fixing ${number}`,
 			]);
+			await exited(state);
+			github.now = Date.parse(at(minute + 2));
+			said.push(await watchPass(REPOSITORY, { state }, deps(github), context));
+		}
+		const branch = github.pulls.find((pull) => pull.number === 9)?.branch;
+		expect(branch).toMatch(/^quest-land\/flaky-[0-9a-f]{12}$/);
+		const head = git(repo.origin, "rev-parse", `refs/heads/${branch}`);
+		expect(said).toEqual([
+			[`requeued 5 ${heads[0]}`],
+			[expect.stringMatching(/^disable refused 6: Error: off-limits fixer edit/), `requeued 6 ${heads[1]}`],
+			[
+				"disable refused 7: Error: a disable must leave quest/ as the base has it; quest land watch adds its quest",
+				`requeued 7 ${heads[2]}`,
+			],
+			[`disable 8 ${head}`, `requeued 8 ${heads[3]}`, "disabled render-timeout 9"],
+		]);
+		// The disable is the fixer's skip on the base and the watcher's quest from its template on top, with
+		// the epic it creates, enqueued like any other pull request with no pick.
+		expect(git(repo.origin, "rev-parse", `${head}^^`)).toBe(base);
+		expect(git(repo.origin, "diff", "--name-only", base, `${head}^`)).toBe("skip.txt");
+		expect(git(repo.origin, "diff", "--name-only", `${head}^`, head).split("\n")).toEqual([
+			"quest/m0/flaky/README.md",
+			"quest/m0/flaky/render-timeout.md",
+		]);
+		const quest = git(repo.origin, "show", `${head}:quest/m0/flaky/render-timeout.md`);
+		expect(quest).toContain("# [S] Fix the flaky test render-timeout");
+		expect(quest).toContain("- [Job 1](https://github.com/upstream/project/actions/runs/50/job/71)");
+		expect(git(repo.origin, "show", `${head}:quest/m0/flaky/README.md`)).toContain("## Goal");
+		expect(github.mutations).toEqual([
+			`enqueuePullRequest 5 ${heads[0]}`,
+			`enqueuePullRequest 6 ${heads[1]}`,
+			`enqueuePullRequest 7 ${heads[2]}`,
+			`enqueuePullRequest 8 ${heads[3]}`,
+			`enqueuePullRequest 9 ${head}`,
+		]);
+		const opened = github.pulls.find((pull) => pull.number === 9)!;
+		expect(opened.title).toBe("quest land: disable the flaky test render-timeout");
+		expect(opened.body).toContain(
+			"The land fixer judged `cargo nextest run --locked --tests: render_timeout` flaky 4 times, most recently in",
+		);
+		expect(opened.body).toContain(
+			"#6 ([job 1](https://github.com/upstream/project/actions/runs/60/job/71)), #7 ([job 1](https://github.com/upstream/project/actions/runs/70/job/71))",
+		);
+		expect(opened.body).toContain("adds its follow-up quest, `quest/m0/flaky/render-timeout.md`");
+		expect(opened.body).toContain(`## Review\n\nmechanical fix by Claude: \``);
+		expect(opened.body).toContain(`(head ${head})`);
+		expect(readFlaky(state)).toMatchObject([
+			{
+				failure: "cargo nextest run --locked --tests: render_timeout",
+				quest: "quest/m0/flaky/render-timeout.md",
+				verdicts: [{ number: 5 }, { number: 6 }, { number: 7 }, { number: 8 }],
+				disable: {
+					head,
+					quest: "quest/m0/flaky/render-timeout.md",
+					number: 9,
+					done: "queued",
+				},
+			},
+		]);
 
-			// A restart neither opens nor enqueues it again, and the disabled test is no longer offered as known.
-			expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([]);
-			expect(github.mutations).toHaveLength(held ? 4 : 5);
-		},
-	);
+		// A restart neither opens nor enqueues it again, and the disabled test is no longer offered as known.
+		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([]);
+		expect(github.mutations).toHaveLength(5);
+	});
 
 	test("a pick that ends while the fixer runs is left alone, and every handback ends the pick", async () => {
 		const { repo, state, fix, context } = setup(5);
@@ -2584,68 +2471,6 @@ git commit -qm 'disable render_timeout'`;
 			`requeued 6 ${github.pulls[1].head}`,
 		]);
 	});
-	test("a person's removal ends the pick, even of a round re-enqueued just before a restart", async () => {
-		const { repo, state, fix, context } = setup();
-		const base = repo.main();
-		const head = repo.pull(12, { "Cargo.lock": "bumped\n" });
-		const pull: Pull = {
-			number: 12,
-			head,
-			enqueues: [{ createdAt: at(1), actor: APP }],
-			removals: [
-				{ id: "R1", createdAt: at(5), reason: "failed_checks", actor: "github-merge-queue", before: head },
-			],
-		};
-		const github = { ...world([pull], [failedRun(12, at(3), base)]), origin: repo.origin };
-		github.now = Date.parse(at(6));
-		fix.round(12, flakyScript);
-		await watchPass(REPOSITORY, { state }, deps(github), context);
-		await exited(state);
-		// The daemon re-enqueued the round's head, then stopped before it finished the job; a maintainer
-		// removed the PR from the queue before it restarted.
-		const [job] = readdirSync(state).filter((name) => /^watch-job-.*\.json$/.test(name));
-		const record = JSON.parse(readFileSync(join(state, job), "utf8"));
-		const result = JSON.parse(readFileSync(join(record.checkout, "quest-land-result.json"), "utf8"))[0];
-		writeFileSync(join(state, job), JSON.stringify({ ...record, result, requeuing: head }));
-		writeFileSync(
-			join(state, "fix-attempt-12.json"),
-			JSON.stringify({
-				pick: at(1),
-				rounds: [{ job, outcome: "flaky", before: head, after: head, failure: "just test: render_timeout" }],
-			}),
-		);
-		pull.enqueues.push({ createdAt: at(7), actor: APP });
-		pull.removals.push({ id: "R2", createdAt: at(8), reason: "manual", actor: "maintainer", before: head });
-		github.now = Date.parse(at(9));
-		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([
-			"removed 12 manual removed",
-			`requeued 12 ${head}`,
-		]);
-		// Nothing enqueued it again, and the pick's history is gone with it.
-		expect(github.mutations).toEqual([]);
-		expect(history(state, 12)).toBeUndefined();
-
-		// The workflow's next enqueue of the same head is a new pick, with no flaky rounds behind it.
-		pull.enqueues.push({ createdAt: at(20), actor: APP });
-		pull.removals.push({
-			id: "R3",
-			createdAt: at(25),
-			reason: "failed_checks",
-			actor: "github-merge-queue",
-			before: head,
-		});
-		github.runs.push({ ...failedRun(12, at(23), base), id: 13 });
-		github.now = Date.parse(at(26));
-		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([
-			"removed 12 failed_checks fix",
-			"fixing 12",
-		]);
-		expect(readRemoval(state, 12)!.pick).toEqual({ by: `${APP}[bot]`, at: at(20) });
-		expect(history(state, 12)).toEqual({ pick: at(20), rounds: [] });
-		await exited(state);
-		github.now = Date.parse(at(27));
-		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([`requeued 12 ${head}`]);
-	});
 	test("a held PR is neither fixed nor re-enqueued, whenever the hold is taken", async () => {
 		const { repo, state, fix, context } = setup(3);
 		const base = repo.main();
@@ -2667,8 +2492,8 @@ git commit -qm 'disable render_timeout'`;
 				},
 			],
 		});
-		// 5 is held when the queue drops it; `quest:merge`, an older pin's leftover, holds nothing.
-		const pulls = [removed(5, ["quest:active"]), removed(6, ["quest:merge"]), removed(7), removed(8), removed(9)];
+		// 5 is held when the queue drops it.
+		const pulls = [removed(5, ["quest:active"]), removed(6), removed(7), removed(8), removed(9)];
 		const github = {
 			...world(
 				pulls,

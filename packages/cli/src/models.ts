@@ -95,10 +95,10 @@ export interface Ladder<T extends Asked = Asked> {
 }
 
 /**
- * The review ladder: Codex and Claude only, Codex first, and no reviewer at low. M and up have no fallback: M and L
- * seat Sol and Opus, and XL and XXL both Codex models and Opus. Neon and Fable advise but never review: Neon raised
- * few valid findings the other seats missed and its usage is the maintainer's own, and Fable raised fewer than Opus
- * at several times the cost.
+ * The review ladder: Codex and Claude only, Codex first, and no reviewer at low. M and up have no fallback and seat
+ * two models: M and L seat Sol and Opus, and XL and XXL seat Astra and Opus. Neon and Fable advise but never review:
+ * Neon raised few valid findings the other seats missed and its usage is the maintainer's own, and Fable raised fewer
+ * than Opus at several times the cost.
  */
 export const REVIEWS: Record<Level, Ladder<Model>> = {
 	XXS: { seats: 1, models: [sol("medium"), opus("medium")] },
@@ -106,9 +106,9 @@ export const REVIEWS: Record<Level, Ladder<Model>> = {
 	S: { seats: 1, models: [sol("xhigh"), opus("high")] },
 	M: { seats: 2, models: [sol("xhigh"), opus("medium")] },
 	L: { seats: 2, models: [sol("xhigh"), opus("high")] },
-	XL: { seats: 3, models: [astra("high"), opus("xhigh"), sol("xhigh")] },
+	XL: { seats: 2, models: [astra("high"), opus("xhigh")] },
 	// The ceiling: a stall here hands the PR back to the maintainer.
-	XXL: { seats: 3, models: [astra("xhigh"), opus("xhigh"), sol("xhigh")] },
+	XXL: { seats: 2, models: [astra("xhigh"), opus("xhigh")] },
 };
 
 /** The share of work, in 256ths, that skips each ladder's first model to measure the ones after it. */

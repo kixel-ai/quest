@@ -658,9 +658,6 @@ function decodeCursor(value: string, pr: string): Cursor {
 		const parsed = object(JSON.parse(text));
 		const marks = object(parsed.marks);
 		const checks = object(parsed.checks);
-		// Older resumable cursors predate edited-comment tracking. Start that
-		// source at the original baseline so an edit is never silently skipped.
-		marks.edits ??= { time: checks.since, ids: [] };
 		if (
 			parsed.pr !== pr ||
 			!SOURCES.every((source) => {

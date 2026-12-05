@@ -226,15 +226,13 @@ export function setup(target: Target, options: { remove?: boolean; worktrees?: b
 
 /**
  * `settings` with exactly `entries` as Quest's hooks, each in its own matcher
- * group, or `settings` itself when it already has them. Entries other tools or
- * the user wrote stay where they are; a group or event Quest's removal empties
- * goes with it.
+ * group after the event's other groups, or `settings` itself when it already
+ * has them so. Entries other tools or the user wrote stay where they are; a
+ * group or event Quest's removal empties goes with it.
  */
 function withHooks(settings: Json, entries: readonly HookEntry[], path: string): Json {
 	const hooks = settings.hooks ?? {};
 	if (!isObject(hooks)) throw new Error(`${path}: hooks is not an object`);
-	const installed: HookEntry[] = [];
-	let scattered = false;
 	const kept: Json = {};
 	for (const [event, groups] of Object.entries(hooks)) {
 		if (!Array.isArray(groups)) throw new Error(`${path}: hooks.${event} is not an array`);
@@ -243,22 +241,10 @@ function withHooks(settings: Json, entries: readonly HookEntry[], path: string):
 				throw new Error(`${path}: hooks.${event} holds a group without a hooks array`);
 			const handlers = group.hooks.filter((handler: unknown) => !isOurs(handler));
 			if (handlers.length === group.hooks.length) return [group];
-			const only =
-				group.hooks.length === 1 && Object.keys(group).every((key) => ["matcher", "hooks"].includes(key));
-			if (only && (group.matcher === undefined || typeof group.matcher === "string")) {
-				const { type: _, command, ...settings } = group.hooks[0] as Json & { command: string };
-				installed.push({
-					event,
-					...(group.matcher === undefined ? {} : { matcher: group.matcher as string }),
-					command,
-					...(Object.keys(settings).length === 0 ? {} : { settings }),
-				});
-			} else scattered = true;
 			return handlers.length > 0 ? [{ ...group, hooks: handlers }] : [];
 		});
 		if (left.length > 0 || groups.length === 0) kept[event] = left;
 	}
-	if (!scattered && sameEntries(installed, entries)) return settings;
 	for (const { event, matcher, command = HOOK_COMMAND, settings: extra } of entries) {
 		const group = {
 			...(matcher === undefined ? {} : { matcher }),
@@ -266,10 +252,9 @@ function withHooks(settings: Json, entries: readonly HookEntry[], path: string):
 		};
 		kept[event] = [...((kept[event] as unknown[] | undefined) ?? []), group];
 	}
-	if (Object.keys(kept).length > 0) return { ...settings, hooks: kept };
-	const rest = { ...settings };
-	delete rest.hooks;
-	return rest;
+	const updated: Json = { ...settings, hooks: kept };
+	if (Object.keys(kept).length === 0) delete updated.hooks;
+	return JSON.stringify(updated) === JSON.stringify(settings) ? settings : updated;
 }
 
 /** Whether a hook handler is Quest's: one `quest setup` wrote, or a worktree entry pasted from an older README. */
@@ -297,19 +282,6 @@ function hasWorktreeHooks(settings: Json): boolean {
 					group.hooks.some((handler) => isOurs(handler) && handler.command.endsWith(WORKTREE_COMMAND)),
 			),
 	);
-}
-
-function sameEntries(a: readonly HookEntry[], b: readonly HookEntry[]): boolean {
-	const key = (entry: HookEntry) =>
-		[
-			entry.event,
-			entry.matcher ?? "",
-			entry.command ?? HOOK_COMMAND,
-			JSON.stringify(Object.entries(entry.settings ?? {}).sort()),
-		].join("\0");
-	const left = a.map(key).sort();
-	const right = b.map(key).sort();
-	return left.length === right.length && left.every((value, i) => value === right[i]);
 }
 
 function isObject(value: unknown): value is Json {

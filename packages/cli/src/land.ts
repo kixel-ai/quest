@@ -415,6 +415,7 @@ export async function resolveQueue(
 	for (const node of landing) {
 		const request = object(node.autoMergeRequest);
 		const head = string(node.headRefOid);
+		const approved = pinned(typeof request.commitBody === "string" ? request.commitBody : "");
 		const entry: Entry = {
 			id: string(node.id),
 			number: Number(node.number),
@@ -422,21 +423,12 @@ export async function resolveQueue(
 			title: string(node.title),
 			enabledAt: string(request.enabledAt),
 			head,
-			approved: pinned(typeof request.commitBody === "string" ? request.commitBody : "") ?? head,
+			approved: approved ?? head,
 			maintainerCanModify: node.maintainerCanModify === true,
 			repository: node.headRepository === null ? name : string(object(node.headRepository).nameWithOwner),
 			branch: string(node.headRefName),
 		};
-		const eject = (reason: Reason, detail: string) =>
-			plan.eject.push({
-				id: entry.id,
-				number: entry.number,
-				url: entry.url,
-				enabledAt: entry.enabledAt,
-				reason,
-				detail,
-			});
-		const approved = pinned(typeof request.commitBody === "string" ? request.commitBody : "");
+		const eject = (reason: Reason, detail: string) => plan.eject.push(ejection(entry, reason, detail));
 		if (approved === null) {
 			eject("not_pinned", "auto-merge was enabled without `quest merge --land`, which pins the head to land");
 		} else if (approved !== head && !acceptHead?.(entry)) {
@@ -675,16 +667,19 @@ export function mergeBase(
 			: "quest land: merge tested base\n";
 		const commit = git(dir, ["commit-tree", tree, "-p", head, "-p", base], {
 			input: message,
-			env: {
-				GIT_AUTHOR_NAME: "moq-bot",
-				GIT_AUTHOR_EMAIL: "moq-bot@users.noreply.github.com",
-				GIT_COMMITTER_NAME: "moq-bot",
-				GIT_COMMITTER_EMAIL: "moq-bot@users.noreply.github.com",
-			},
+			env: BOT,
 		});
 		return { head: commit, tree };
 	});
 }
+
+/** The identity the land daemons author and commit as. */
+export const BOT = {
+	GIT_AUTHOR_NAME: "moq-bot",
+	GIT_AUTHOR_EMAIL: "moq-bot@users.noreply.github.com",
+	GIT_COMMITTER_NAME: "moq-bot",
+	GIT_COMMITTER_EMAIL: "moq-bot@users.noreply.github.com",
+};
 
 /** Remove `entry` from the queue for `reason`. */
 export function ejection(entry: Entry, reason: Reason, detail: string): Ejection {
@@ -745,6 +740,44 @@ export function gitEnvironment(): NodeJS.ProcessEnv {
 	};
 }
 
+/**
+ * Settings the merge's conflicted result depends on, pinned so it never depends on the repository's own config.
+ * Attributes would pick merge drivers and conversions, so they come from the empty tree.
+ */
+function pinnedMerge(root: string): string[] {
+	const empty = git(root, ["mktree"], { input: "" });
+	return [
+		`--attr-source=${empty}`,
+		"-c",
+		"merge.default=text",
+		"-c",
+		"merge.conflictStyle=merge",
+		"-c",
+		"merge.renames=true",
+		"-c",
+		"merge.directoryRenames=conflict",
+		"-c",
+		"merge.renormalize=false",
+	];
+}
+
+/** The tree `git merge-tree` writes for merging `base` into `head`, conflict markers included. */
+export function conflicted(root: string, head: string, base: string): string {
+	const merged = tryGit(root, [
+		...pinnedMerge(root),
+		"merge-tree",
+		"--write-tree",
+		"--name-only",
+		"--no-messages",
+		head,
+		base,
+	]);
+	const tree = merged.stdout.split("\n")[0];
+	if ((merged.status !== 0 && merged.status !== 1) || !/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(tree))
+		throw new Error(`cannot merge ${base} into ${head}: ${merged.stderr.trim()}`);
+	return tree;
+}
+
 /** Run git without the repository's hooks, returning its status and output. */
 export function tryGit(
 	cwd: string,
@@ -775,4 +808,3 @@ export function git(
 
 /** A remote read is injected separately from local Git work, so credentials cannot reach child clones. */
 export type RemoteRead = (root: string, args: string[]) => Promise<string>;
-export const readRemote: RemoteRead = async (root, args) => git(root, args);

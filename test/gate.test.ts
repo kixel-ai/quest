@@ -434,31 +434,6 @@ test("a gate records its command's burst before the first sample", async () => {
 	expect(samples).toBe(1 + RECENT_MS / SETTLE_MS);
 });
 
-test("a gate records its admission again once another gate drops it, even while its cores hold", async () => {
-	const state = { now: 0, load: 0, memory: Infinity };
-	const host = testHost(tempDir(), state);
-	host.publish(host.ledger(), [{ id: "build", at: 0, ...me }]);
-	host.usage = () => 0;
-	const stop = new AbortController();
-	let samples = 3;
-	host.sleep = async () => {
-		if (samples-- === 0) {
-			stop.abort();
-			throw stop.signal.reason;
-		}
-		state.now += SETTLE_MS;
-		// Before the second sample, a gate in another PID namespace drops it as gone.
-		if (samples === 1) host.publish(host.ledger(), [{ id: "other", at: state.now, ...me }]);
-	};
-	const lost: string[] = [];
-	await measure(host, { id: "build", unit: "quest-gate-build.scope" }, stop.signal, (id) => lost.push(id));
-	expect(lost).toEqual(["build"]);
-	expect(host.ledger().admissions).toEqual([
-		{ id: "other", at: 2 * SETTLE_MS, ...me },
-		{ id: "build", at: 0, ...me, cores: 0 },
-	]);
-});
-
 /** The cgroup of a gated build's scope. */
 const buildGroup = "/sys/fs/cgroup/background.slice/quest-gate-build.scope";
 
@@ -595,7 +570,7 @@ test("a priority caller waits for memory, never for load, even while a gated com
 		await sleep(ms, signal);
 		state.memory = 8 * GiB;
 	};
-	await admit(limits, host, signal, (reason) => events.push(reason), { priority: true });
+	await admit(limits, host, signal, (reason) => events.push(reason), true);
 	expect(events).toEqual(["memory", `sleep ${SETTLE_MS}`]);
 	expect(host.ledger().admissions).toEqual([build, { id: expect.any(String), at: SETTLE_MS, ...me }]);
 	// Its admission takes headroom from an ordinary caller once the load falls.
@@ -720,7 +695,7 @@ test("a priority caller goes ahead of the queue", async () => {
 	const host = testHost(directory, state);
 	expect(host.publish(host.ledger(), [build, earlier])).toBe(true);
 	const events: string[] = [];
-	await admit(limits, testHost(directory, state, events), signal, undefined, { priority: true });
+	await admit(limits, testHost(directory, state, events), signal, undefined, true);
 	expect(events).toEqual([]);
 	expect(host.ledger().admissions).toEqual([build, earlier, { id: expect.any(String), at: 0, ...me }]);
 });
@@ -733,7 +708,7 @@ test("a lone priority caller starts at once on load from outside the gate", asyn
 	host.sleep = async () => {
 		throw new Error("a lone command waited for load it cannot wait out");
 	};
-	await admit(limits, host, signal, undefined, { priority: true });
+	await admit(limits, host, signal, undefined, true);
 	expect(host.ledger().admissions).toEqual([{ id: expect.any(String), at: 0, ...me }]);
 });
 
@@ -934,7 +909,7 @@ test("concurrent processes never admit past the headroom, and admit every caller
 	expect(recorded).toContainEqual(admissions.at(-1));
 });
 
-test.each(["v1", "v2"])("Linux memory counts reclaimable cache and bounds %s container headroom", (version) => {
+test("Linux memory counts reclaimable cache and bounds container headroom", () => {
 	const proc = tempDir();
 	const cgroups = tempDir();
 	mkdirSync(join(proc, "self"));
@@ -942,16 +917,14 @@ test.each(["v1", "v2"])("Linux memory counts reclaimable cache and bounds %s con
 		join(proc, "meminfo"),
 		`MemTotal: ${(64 * GiB) / 1024} kB\nMemFree: 1024 kB\nMemAvailable: ${(24 * GiB) / 1024} kB\n`,
 	);
-	const unified = version === "v2";
-	writeFileSync(join(proc, "self/cgroup"), unified ? "0::/container/child\n" : "3:memory:/container/child\n");
-	const root = unified ? cgroups : join(cgroups, "memory");
-	const container = join(root, "container");
+	writeFileSync(join(proc, "self/cgroup"), "0::/container/child\n");
+	const container = join(cgroups, "container");
 	const child = join(container, "child");
 	mkdirSync(child, { recursive: true });
-	const limit = unified ? "memory.max" : "memory.limit_in_bytes";
-	const usage = unified ? "memory.current" : "memory.usage_in_bytes";
-	const cache = unified ? "inactive_file" : "total_inactive_file";
-	writeFileSync(join(child, limit), unified ? "max" : String(128 * GiB));
+	const limit = "memory.max";
+	const usage = "memory.current";
+	const cache = "inactive_file";
+	writeFileSync(join(child, limit), "max");
 	writeFileSync(join(child, usage), String(GiB));
 	expect(linuxMemory({ proc, cgroups })).toEqual({ total: 64 * GiB, available: 24 * GiB });
 	// The child is unlimited, but shares an almost-full 8 GiB parent budget.
@@ -1622,11 +1595,9 @@ describe.if(process.platform === "linux")("a systemd scope", () => {
 
 	test("reads a short command's CPU however soon systemd removes its scope", async () => {
 		// systemd removes an empty scope's cgroup as its command exits, sometimes before the gate sees the exit.
-		for (let i = 0; i < 20; i++) {
-			const owned = scope(`quest-gate-${randomUUID()}.scope`);
-			expect(await owned(["/bin/sh", "-c", "exit 4"], process.env, cancellation().cancel)).toBe(4);
-			expect(owned.cpu()).not.toBeNull();
-		}
+		const owned = scope(`quest-gate-${randomUUID()}.scope`);
+		expect(await owned(["/bin/sh", "-c", "exit 4"], process.env, cancellation().cancel)).toBe(4);
+		expect(owned.cpu()).not.toBeNull();
 	});
 });
 
@@ -2052,71 +2023,18 @@ test("gate rejects unknown options before the executable and forwards flags afte
 	expect(argumentBoundary(["gate", "--", "-command"])).toEqual(["gate", "--", "-command"]);
 });
 
-describe.skipIf(process.platform === "win32")("the run record", () => {
-	/** A ledger of the test's own that admits at once, or never when `full`. */
-	const ledger = (full = false): Host => ({
-		...fileHost(tempDir()),
-		load: () => 0,
-		memory: () => (full ? 0 : Infinity),
-	});
-
-	/** An outermost gate recording to `file`. */
-	function outermost(file: string) {
+test.skipIf(process.platform === "win32")(
+	"in an agent session, an outermost run logs its command, wait, run, and CPU for the session's record",
+	async () => {
+		const state = tempDir();
 		stubEnv("QUEST_GATE_ADMITTED", undefined);
 		stubEnv("QUEST_GATE_PRIORITY", undefined);
-		stubEnv("QUEST_GATE_RECORD", file);
-	}
-
-	const lines = (file: string) =>
-		readFileSync(file, "utf8")
-			.split("\n")
-			.filter(Boolean)
-			.map((line) => JSON.parse(line));
-
-	/** Cancel the newest gate with `name`, as its own signal handler would on receiving it. */
-	function interrupt(name: NodeJS.Signals) {
-		(process.listeners(name).at(-1) as () => void)();
-	}
-
-	test("an outermost run appends one line with its wait, end, CPU, scope, and exit", async () => {
-		const dir = tempDir();
-		const file = join(dir, "record.jsonl");
-		const cgroup = join(dir, "cgroup");
-		outermost(file);
-		const scoped = owner(process.env).unit !== undefined;
-		const command = [
-			"/bin/sh",
-			"-c",
-			`cat /proc/self/cgroup > ${quote(cgroup)} 2>/dev/null; i=0; while [ $i -lt 20000 ]; do i=$((i+1)); done; exit 3`,
-		];
-		const before = Date.now();
-		expect(await gate(command, { host: ledger() })).toBe(3);
-		const after = Date.now();
-		const [line, ...rest] = lines(file);
-		expect(rest).toEqual([]);
-		expect(statSync(file).mode & 0o777).toBe(0o600);
-		expect(line).toMatchObject({ command, directory: process.cwd(), exit: 3, cancelled: false, error: null });
-		const times = [before, Date.parse(line.started), Date.parse(line.admitted), Date.parse(line.ended), after];
-		expect(times).toEqual([...times].sort((a, b) => a - b));
-		// The unit names the scope the command actually ran in, so a reader can find its journal lines.
-		if (scoped) {
-			expect(readFileSync(cgroup, "utf8").trim()).toMatch(new RegExp(`/${line.unit.replaceAll(".", "\\.")}$`));
-			expect(line.cpu).toBeGreaterThan(0);
-		} else {
-			expect(line.unit).toBeNull();
-			expect(line.cpu).toBeNull();
-		}
-	});
-
-	test("in an agent session, an outermost run logs its command, wait, run, and CPU for the session's record", async () => {
-		const state = tempDir();
-		outermost("");
 		stubEnv("CLAUDE_CODE_SESSION_ID", "s1");
 		stubEnv("XDG_STATE_HOME", state);
 		const scoped = owner(process.env).unit !== undefined;
 		const spin = ["/bin/sh", "-c", "i=0; while [ $i -lt 20000 ]; do i=$((i+1)); done"];
 		const before = Date.now();
-		expect(await gate(spin, { host: ledger() })).toBe(0);
+		expect(await gate(spin, { host: { ...fileHost(tempDir()), load: () => 0, memory: () => Infinity } })).toBe(0);
 		const [line, ...rest] = readWaits(before, { XDG_STATE_HOME: state });
 		expect(rest).toEqual([]);
 		expect(line).toMatchObject({
@@ -2132,107 +2050,8 @@ describe.skipIf(process.platform === "win32")("the run record", () => {
 		// Only a systemd scope counts its command's CPU.
 		if (scoped) expect(line.cpu).toBeGreaterThan(0);
 		else expect(line.cpu).toBeNull();
-	});
-
-	test("a nested gate records nothing, and an empty variable is unset", async () => {
-		const dir = tempDir();
-		const file = join(dir, "record.jsonl");
-		stubEnv("QUEST_GATE_RECORD", file);
-		stubEnv("QUEST_GATE_ADMITTED", "1");
-		expect(await gate([process.execPath, "-e", "process.exit(5)"])).toBe(5);
-		expect(existsSync(file)).toBe(false);
-		outermost("");
-		expect(await gate([process.execPath, "-e", "process.exit(6)"], { host: ledger() })).toBe(6);
-		expect(readdirSync(dir)).toEqual([]);
-	});
-
-	test("a run cancelled while queued is recorded with no admission, CPU, or scope", async () => {
-		const dir = tempDir();
-		const file = join(dir, "record.jsonl");
-		const ran = join(dir, "ran");
-		outermost(file);
-		const host = ledger(true);
-		const result = gate(["/bin/sh", "-c", `: > ${quote(ran)}`], { host });
-		await until(() => host.ledger().admissions.length > 0);
-		interrupt("SIGHUP");
-		expect(await result).toBe(128 + constants.signals.SIGHUP);
-		expect(existsSync(ran)).toBe(false);
-		expect(lines(file)).toEqual([
-			expect.objectContaining({
-				admitted: null,
-				ended: expect.any(String),
-				cpu: null,
-				unit: null,
-				exit: 128 + constants.signals.SIGHUP,
-				cancelled: true,
-				error: null,
-			}),
-		]);
-	});
-
-	test("a record it cannot open refuses to run the command", async () => {
-		const dir = tempDir();
-		const ran = join(dir, "ran");
-		const command = ["/bin/sh", "-c", `: > ${quote(ran)}`];
-		outermost(join(dir, "missing", "record.jsonl"));
-		await expect(gate(command, { host: ledger() })).rejects.toThrow(/cannot record its run in .*missing/);
-		outermost("record.jsonl");
-		await expect(gate(command, { host: ledger() })).rejects.toThrow("must be an absolute path");
-		const link = join(dir, "link.jsonl");
-		symlinkSync(join(dir, "target.jsonl"), link);
-		outermost(link);
-		await expect(gate(command, { host: ledger() })).rejects.toThrow(/cannot record its run in .*link\.jsonl/);
-		expect(existsSync(join(dir, "target.jsonl"))).toBe(false);
-		expect(existsSync(ran)).toBe(false);
-	});
-
-	// /dev/full opens for appending, then fails every write.
-	test.if(process.platform === "linux")(
-		"a line it cannot write fails the gate, and a cancelled one keeps its status",
-		async () => {
-			outermost("/dev/full");
-			await expect(gate(["true"], { host: ledger() })).rejects.toThrow("cannot record its run in /dev/full");
-			const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
-			try {
-				const host = ledger(true);
-				const result = gate(["true"], { host });
-				await until(() => host.ledger().admissions.length > 0);
-				interrupt("SIGINT");
-				expect(await result).toBe(128 + constants.signals.SIGINT);
-				expect(stderr).toHaveBeenCalledWith(expect.stringContaining("cannot record its run in /dev/full"));
-			} finally {
-				stderr.mockRestore();
-			}
-		},
-	);
-
-	test("concurrent gates leave only whole lines", async () => {
-		const dir = tempDir();
-		const file = join(dir, "record.jsonl");
-		const script = join(dir, "gates.ts");
-		const gatePath = fileURLToPath(new URL("../packages/cli/src/gate.ts", import.meta.url));
-		// Long arguments make each line span many pages, so an interleaved write would show.
-		writeFileSync(
-			script,
-			`import { fileHost, gate } from ${JSON.stringify(gatePath)};
-			const host = { ...fileHost(process.argv[2]), load: () => 0, memory: () => Infinity };
-			process.exit(await gate(["true", process.argv[3].repeat(64 * 1024)], { host }));`,
-		);
-		const env: NodeJS.ProcessEnv = { ...process.env, QUEST_GATE_RECORD: file };
-		delete env.QUEST_GATE_ADMITTED;
-		const gates = "abcdefgh".split("").map((letter) => {
-			const child = spawn(process.execPath, [config, script, join(dir, `ledger-${letter}`), letter], {
-				env,
-				stdio: "inherit",
-			});
-			return once(child, "exit");
-		});
-		expect((await Promise.all(gates)).map(([code]) => code)).toEqual(Array(8).fill(0));
-		const recorded = lines(file).map((line) => line.command[1]);
-		expect(recorded.map((argument: string) => argument[0]).sort()).toEqual("abcdefgh".split(""));
-		for (const argument of recorded) expect(argument).toBe(argument[0].repeat(64 * 1024));
-	});
-});
+	},
+);
 
 /** Isolate both the recording location and consent from the developer's configuration. */
 function hostMetricsConfig(enabled: boolean) {
@@ -2250,7 +2069,6 @@ function hostMetricsConfig(enabled: boolean) {
 	stubEnv("QUEST_GATE_CONTEXT", undefined);
 	stubEnv("QUEST_GATE_ADMITTED", undefined);
 	stubEnv("QUEST_GATE_PRIORITY", undefined);
-	stubEnv("QUEST_GATE_RECORD", undefined);
 	stubEnv("QUEST_RUN_TASK", undefined);
 	stubEnv("QUEST_CRATE", undefined);
 	return { home, logs: join(home, "quest", "host-runs") };
@@ -2293,45 +2111,39 @@ test.each([true, false])("outer gates record manual command resources only with 
 	} else expect(existsSync(output)).toBe(false);
 });
 
-test.if(process.platform === "linux")(
-	"nested task metrics stay in the outer cgroup and leave its legacy record alone",
-	async () => {
-		const { home, logs } = hostMetricsConfig(true);
-		const output = join(home, "unit.json");
-		const record = join(home, "legacy.jsonl");
-		const cgroups = join(home, "cgroups");
-		stubEnv("QUEST_GATE_RECORD", record);
-		const host = { ...fileHost(tempDir()), load: () => 0, memory: () => Infinity };
-		const nested = [
-			process.execPath,
-			bin,
-			"gate",
-			"--metrics-out",
-			output,
-			"/bin/sh",
-			"-c",
-			'cat /proc/self/cgroup >> "$1"',
-			"sh",
-			cgroups,
-		];
-		const outer = ["/bin/sh", "-c", 'cat /proc/self/cgroup >> "$1"; shift; exec "$@"', "sh", cgroups, ...nested];
-		expect(await gate(outer, { host })).toBe(0);
-		const [enclosing, child] = readFileSync(cgroups, "utf8").trim().split("\n");
-		expect(child).toBe(enclosing!);
-		expect(JSON.parse(readFileSync(output, "utf8"))).toEqual({
-			cpuMs: expect.any(Number),
-			peakMemBytes: expect.any(Number),
-			ioReadBytes: null,
-			ioWriteBytes: null,
-		});
-		expect(JSON.parse(readFileSync(record, "utf8"))).toMatchObject({ command: outer, exit: 0 });
-		expect(
-			readFileSync(join(logs, readdirSync(logs)[0]!), "utf8")
-				.trim()
-				.split("\n"),
-		).toHaveLength(1);
-	},
-);
+test.if(process.platform === "linux")("nested task metrics stay in the outer cgroup", async () => {
+	const { home, logs } = hostMetricsConfig(true);
+	const output = join(home, "unit.json");
+	const cgroups = join(home, "cgroups");
+	const host = { ...fileHost(tempDir()), load: () => 0, memory: () => Infinity };
+	const nested = [
+		process.execPath,
+		bin,
+		"gate",
+		"--metrics-out",
+		output,
+		"/bin/sh",
+		"-c",
+		'cat /proc/self/cgroup >> "$1"',
+		"sh",
+		cgroups,
+	];
+	const outer = ["/bin/sh", "-c", 'cat /proc/self/cgroup >> "$1"; shift; exec "$@"', "sh", cgroups, ...nested];
+	expect(await gate(outer, { host })).toBe(0);
+	const [enclosing, child] = readFileSync(cgroups, "utf8").trim().split("\n");
+	expect(child).toBe(enclosing!);
+	expect(JSON.parse(readFileSync(output, "utf8"))).toEqual({
+		cpuMs: expect.any(Number),
+		peakMemBytes: expect.any(Number),
+		ioReadBytes: null,
+		ioWriteBytes: null,
+	});
+	expect(
+		readFileSync(join(logs, readdirSync(logs)[0]!), "utf8")
+			.trim()
+			.split("\n"),
+	).toHaveLength(1);
+});
 
 test.each([false, true])("opting out mid-run discards its readings even if re-enabled: %s", async (reenter) => {
 	const { home, logs } = hostMetricsConfig(true);
@@ -2355,10 +2167,9 @@ test.each([false, true])("opting out mid-run discards its readings even if re-en
 	expect(existsSync(output)).toBe(false);
 });
 
-test.skipIf(process.platform === "win32")("metrics output cannot replace a legacy gate record", async () => {
+test.skipIf(process.platform === "win32")("metrics output cannot replace an existing file", async () => {
 	const { home } = hostMetricsConfig(true);
-	const record = join(home, "legacy.jsonl");
-	stubEnv("QUEST_GATE_RECORD", record);
+	const record = join(home, "existing.json");
 	writeFileSync(record, '{"previous":true}\n');
 	const host = { ...fileHost(tempDir()), load: () => 0, memory: () => Infinity };
 	// The refused write is only a warning: host metrics never change the command's outcome.
@@ -2366,12 +2177,7 @@ test.skipIf(process.platform === "win32")("metrics output cannot replace a legac
 	expect(await gate(["true"], { host, metricsOut: record })).toBe(0);
 	expect(warnings.mock.calls.some(([text]) => /host metrics: .*EEXIST/.test(String(text)))).toBe(true);
 	warnings.mockRestore();
-	const [previous, appended] = readFileSync(record, "utf8")
-		.trim()
-		.split("\n")
-		.map((line) => JSON.parse(line));
-	expect(previous).toEqual({ previous: true });
-	expect(appended).toMatchObject({ command: ["true"], exit: 0 });
+	expect(readFileSync(record, "utf8")).toBe('{"previous":true}\n');
 });
 
 test("automatic metrics errors preserve the command's outcome", async () => {

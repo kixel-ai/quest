@@ -153,13 +153,16 @@ if (rejected) {
 	}
 	process.exit(1);
 }
+const schemaText = argv.includes("--json-schema") ? at("--json-schema") : "";
+const findingsTurn = argv.includes("--resume") || (schemaText !== "" && JSON.parse(schemaText).required?.includes("findings"));
+const sessionId = argv.includes("--resume") ? at("--resume") : at("--session-id");
 // A turn that fails without the CLI's error, its reply only quoting a limit's message.
-if (process.env.FAKE_QUOTED && argv.includes("--resume")) {
-	result({ session_id: at("--resume"), result: "The diff prints: You've hit your weekly limit · resets Nov 5, 3pm (UTC)" });
+if (process.env.FAKE_QUOTED && findingsTurn) {
+	result({ session_id: sessionId, result: "The diff prints: You've hit your weekly limit · resets Nov 5, 3pm (UTC)" });
 	process.exit(1);
 }
 // The limit hits the findings turn, after the review turn passed.
-if (fake("FAKE_LIMITED") && argv.includes("--resume")) {
+if (fake("FAKE_LIMITED") && findingsTurn) {
 	const ready = process.env.FAKE_HANG_CODEX;
 	if (ready) {
 		if (process.env.FAKE_HANG) fs.writeFileSync(ready + ".waiting", "");
@@ -168,12 +171,12 @@ if (fake("FAKE_LIMITED") && argv.includes("--resume")) {
 	if (fake("FAKE_LIMITED") !== "unknown") {
 		console.log(JSON.stringify({ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: 1900000000 } }));
 	}
-	result({ session_id: at("--resume"), is_error: true, result: "You've hit your weekly limit · resets Nov 5, 3pm (UTC)" });
+	result({ session_id: sessionId, is_error: true, result: "You've hit your weekly limit · resets Nov 5, 3pm (UTC)" });
 	process.exit(1);
 }
 const usage = { input_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 0 };
 const failing = (process.env.FAKE_CLASSIFY ?? "").split(",");
-if (argv.includes("--session-id") && argv.includes("--json-schema")) {
+if (argv.includes("--session-id") && argv.includes("--json-schema") && !findingsTurn) {
 	if (failing.includes("claude-rejected")) {
 		result({ session_id: at("--session-id"), is_error: true, api_error_status: 401, result: "Failed to authenticate. API Error: 401 Invalid bearer token" });
 		process.exit(1);
@@ -190,7 +193,7 @@ if (argv.includes("--session-id") && argv.includes("--json-schema")) {
 		structured_output: JSON.parse(reply),
 		usage: { ...usage, input_tokens: 40, output_tokens: 3 },
 	});
-} else if (argv.includes("--session-id")) {
+} else if (argv.includes("--session-id") && !argv.includes("--json-schema")) {
 	result({
 		session_id: at("--session-id"),
 		result: "Found an off-by-one.",
@@ -203,7 +206,7 @@ if (argv.includes("--session-id") && argv.includes("--json-schema")) {
 } else {
 	${REPLY}
 	result({
-		session_id: at("--resume"),
+		session_id: sessionId,
 		result: reply,
 		structured_output: process.env.FAKE_REPLY ? undefined : JSON.parse(reply),
 		usage: { ...usage, input_tokens: 5, cache_read_input_tokens: 80, cache_creation_input_tokens: 15, output_tokens: 7 },
@@ -299,12 +302,13 @@ if (fake("FAKE_LIMITED")) {
 }
 const message = (text) => event({ type: "item.completed", item: { type: "agent_message", text } });
 const zero = { input_tokens: 0, cached_input_tokens: 0, output_tokens: 0 };
+const schemaPath = argv.includes("--output-schema") ? argv[argv.indexOf("--output-schema") + 1] : undefined;
+const findingsTurn = argv[1] === "resume" || (schemaPath !== undefined && JSON.parse(fs.readFileSync(schemaPath, "utf8")).required?.includes("findings"));
 if (argv[1] === "review") {
-	// Level XL seats Astra and Sol in one run, whose threads differ as Codex's own do.
 	event({ type: "thread.started", thread_id: model === "gpt-6.2-astra" ? "thread-astra" : "thread-1" });
 	message("Found an off-by-one.");
 	event({ type: "turn.completed", usage: zero });
-} else if (argv[1] !== "resume") {
+} else if (!findingsTurn) {
 	event({ type: "thread.started", thread_id: "thread-classify" });
 	const failing = (process.env.FAKE_CLASSIFY ?? "").split(",");
 	if (failing.includes("codex-rejected")) {
@@ -319,7 +323,8 @@ if (argv[1] === "review") {
 	message(failing.includes("codex-unusable") ? "not JSON" : ${RISK_REPLY});
 	event({ type: "turn.completed", usage: { input_tokens: 40, cached_input_tokens: 0, output_tokens: 3 } });
 } else {
-	event({ type: "thread.started", thread_id: argv[argv.length - 2] });
+	const threadId = argv[1] === "resume" ? argv[argv.length - 2] : "thread-" + require("node:crypto").randomUUID().slice(0, 8);
+	event({ type: "thread.started", thread_id: threadId });
 	message("Checking the findings.");
 	${REPLY}
 	message(reply);

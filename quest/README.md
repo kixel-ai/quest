@@ -113,9 +113,9 @@ writer at its usage limit waits (amended 2026-12-03: a writer at its usage limit
 from a hash only to give the other models samples, and readouts attribute each result to the model and effort that ran, so no arm field goes on the wire. Review levels, as seats then fallbacks in order: `XXS` Sol `medium`, then
 Opus `medium` (amended 2026-12-03: Grok dropped from the ladder and its reviewer removed); `XS` Sol `high`, then Opus `medium`; `S` Sol
 `xhigh`, then Opus `high`; `M` Sol `xhigh` + Opus `medium`; `L` Sol `xhigh` + Opus `high`; `XL` Astra `high` +
-Opus `xhigh` + Sol `xhigh`; and `XXL`, the ceiling, Astra `xhigh` + Opus `xhigh` + Sol `xhigh` (amended 2026-12-03: Neon and Fable dropped
+Opus `xhigh`; and `XXL`, the ceiling, Astra `xhigh` + Opus `xhigh` (amended 2026-12-03: Neon and Fable dropped
 from every review level and no level from `M` up falls back, keeping Neon's usage for the maintainer, since Neon raised few valid findings the
-other seats missed and Fable fewer than Opus at several times the cost)
+other seats missed and Fable fewer than Opus at several times the cost; amended 2026-12-04: Sol's third seat dropped from `XL` and `XXL`, capping every level at two seats, and Round 2+ runs in fresh scoped CLI sessions)
 ([review levels](/quest/m0/review-third-seat.md)); advice runs Neon, then
 Fable, then Astra (landed in `packages/cli/src/models.ts`); and
 Opus or Sonnet writes, with Sol only where Claude can't run or the skip picks

@@ -212,14 +212,6 @@ describe("worktrees", () => {
 		// A released checkout keeps its source, so only its rebuild needs space, and that fails loudly with ENOSPC.
 		expect(worktrees.restore(record.id).phase).toBe("active");
 	});
-	it("writes the registry without a capacity retired by an earlier version", async () => {
-		const { repo, home, worktrees } = fixture();
-		await worktrees.create(repo, "work", 1_000_000);
-		const file = join(home, "registry.json");
-		writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), capacity: 100 }));
-		worktrees.status();
-		expect(JSON.parse(readFileSync(file, "utf8"))).not.toHaveProperty("capacity");
-	});
 	it("drops the record once its checkout is removed", async () => {
 		const { repo, worktrees } = fixture();
 		const record = await worktrees.create(repo, "work", 10_000_000, "HEAD", ["missing"]);
