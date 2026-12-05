@@ -51,9 +51,10 @@ in
 {
   inherit tarball;
 
-  # Unpacks into ./node_modules every lock entry the workspaces reach through their
-  # npm dependencies, skipping the workspace packages themselves. The lockfile also
-  # covers the Worker and the test tooling, which no Nix build needs.
+  # Links each workspace into ./node_modules and unpacks every lock entry the workspaces
+  # reach through their npm dependencies, a dependency nested under a workspace into
+  # that workspace's own node_modules. The lockfile also covers the Worker and the test
+  # tooling, which no Nix build needs.
   unpack =
     workspaces:
     let
@@ -79,6 +80,17 @@ in
       };
     in
     lib.concatMapStrings (
+      dir:
+      let
+        name = (lib.importJSON (dir + "/package.json")).name;
+        up = lib.concatStrings (lib.replicate (lib.length (lib.splitString "/" name)) "../");
+      in
+      ''
+        mkdir -p node_modules/${dirOf name}
+        ln -s ${up}${lib.removePrefix "./" (lib.path.removePrefix ../. dir)} node_modules/${name}
+      ''
+    ) workspaces
+    + lib.concatMapStrings (
       { key }:
       let
         dir = lib.concatMapStringsSep "/" (name: "node_modules/${name}") (segments key);

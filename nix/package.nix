@@ -45,9 +45,6 @@ stdenvNoCC.mkDerivation {
 
   configurePhase = ''
     runHook preConfigure
-    mkdir -p node_modules/@kixel-ai
-    ln -s ../../packages/core node_modules/@kixel-ai/quest-core
-    ln -s ../../packages/cli node_modules/@kixel-ai/quest-cli
     ${lock.unpack [
       ../packages/cli
       ../packages/core

@@ -5,6 +5,7 @@
   stdenvNoCC,
   callPackage,
   bun,
+  git,
 }:
 let
   lock = callPackage ./lock.nix { };
@@ -16,7 +17,7 @@ let
   ];
 in
 stdenvNoCC.mkDerivation {
-  # No commit in the name, so the derivation and its check rebuild only when the server's sources change.
+  # No commit in the name, so the derivation and its check rebuild only when the files it reads change.
   name = "kixel-quest-server";
 
   src = lib.fileset.toSource {
@@ -42,15 +43,14 @@ stdenvNoCC.mkDerivation {
 
   configurePhase = ''
     runHook preConfigure
-    mkdir -p node_modules/@kixel-ai
-    ln -s ../../packages/core node_modules/@kixel-ai/quest-core
     ${lock.unpack workspaces}
     runHook postConfigure
   '';
 
   dontBuild = true;
 
-  # bunfig.toml's text loader for Markdown and its refusal of `.env` files apply from any working directory.
+  # bunfig.toml's text loader for Markdown and its refusal of `.env` files apply from any working directory, and git,
+  # which push webhooks fetch quest trees with, is on the PATH even where a service's lacks it.
   installPhase = ''
     runHook preInstall
     share=$out/share/kixel-quest
@@ -58,8 +58,8 @@ stdenvNoCC.mkDerivation {
     cp -r . $share
     for entry in server:main backfill:backfill; do
       bin=$out/bin/kixel-quest-''${entry%%:*}
-      printf '#!%s\nexec %s --config=%s --no-env-file %s "$@"\n' \
-        "${stdenvNoCC.shell}" "${lib.getExe bun}" "$share/bunfig.toml" \
+      printf '#!%s\nPATH=%s:$PATH exec %s --config=%s --no-env-file %s "$@"\n' \
+        "${stdenvNoCC.shell}" "${lib.getBin git}/bin" "${lib.getExe bun}" "$share/bunfig.toml" \
         "$share/packages/server/src/''${entry#*:}.ts" > "$bin"
       chmod +x "$bin"
     done

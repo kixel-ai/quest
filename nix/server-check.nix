@@ -75,6 +75,9 @@ runCommand "kixel-quest-server-check"
     }
 
     start
+    # Push webhooks snapshot quest trees with git, which neither this sandbox's PATH nor a service's has.
+    if command -v git; then exit 1; fi
+    PATH=$(tr '\0' '\n' < /proc/$server/environ | sed -n 's/^PATH=//p') command -v git
     grep -q "^applied migrations" server.log || { cat server.log; exit 1; }
     who=$(curl -sf -H 'Authorization: Bearer query-token' --data 'SELECT currentUser() AS user' \
       'http://127.0.0.1:18080/api/query?format=json')
@@ -91,6 +94,6 @@ runCommand "kixel-quest-server-check"
     grep -q "^schema is current" server.log || { cat server.log; exit 1; }
     # The backfill's entry point loads and parses its arguments.
     refused=$(kixel-quest-backfill --bogus 2>&1 || true)
-    [[ $refused == *"usage: bun src/backfill.ts"* ]] || { echo "$refused"; exit 1; }
+    [[ $refused == *"usage: backfill"* ]] || { echo "$refused"; exit 1; }
     touch $out
   ''
