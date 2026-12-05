@@ -516,7 +516,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"names and the root README does not skip, whose stub quest init would plant. --no-stubs skips both, " +
 				"and accepts any audit name in ## Audit and ## Skipped audits and any audit's stub a quest branch adds, " +
 				"for a binary built from a base that " +
-				"checks a PR whose stubs follow the PR's own skills and audits. It also reads the repository's RISK.md, if " +
+				"checks a PR whose stubs follow the PR's own skills and audits, and also skips the quest.toml " +
+				"check below, since the PR's quest.toml may use a format that binary predates. It also reads the repository's RISK.md, if " +
 				"any, as quest review reads the base's, and reports each item of its ## High list that is not a " +
 				"backticked path pattern, ` - `, and a reason, and each item of its ## Low list that is not one. " +
 				"It also reads the repository's quest.toml, if any, as quest run does, and reports " +
@@ -540,7 +541,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.option("--branch <name>", "The PR's head branch, when it differs from the current branch (needs --base)")
 		.option(
 			"--no-stubs",
-			"Skip the comparison of the repository's skill and audit stubs with this binary's, and accept any audit name",
+			"Skip the comparison of the repository's skill and audit stubs with this binary's, accept any audit name, and skip the quest.toml check",
 		)
 		.option(
 			"--fix",
@@ -569,7 +570,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			const repository = [
 				...(options.stubs && own ? stubFindings(root()) : []),
 				...(own && existsSync(risk) ? parseRiskFile(readFileSync(risk, "utf8")).problems : []),
-				...(manifest ? manifestProblems(workingTree(root())) : []),
+				...(options.stubs && manifest ? manifestProblems(workingTree(root())) : []),
 			];
 			if (findings.length === 0 && repository.length === 0) {
 				const count = collect(root()).length;

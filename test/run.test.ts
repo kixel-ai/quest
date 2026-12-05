@@ -640,9 +640,11 @@ test.if(posix)("quest check reports a malformed quest.toml, and Nix tasks withou
 	const dir = tempDir();
 	mkdirSync(join(dir, ".git"));
 	write(dir, { "AGENTS.md": `${REFERENCE_LINE}\n`, "quest/README.md": "# Quests\n\n## Goal\n\nWork.\n" });
-	const check = async (root = dir) => {
+	// Without --no-stubs, which skips quest.toml, a repository's stubs must be current too.
+	expect(await main(["--root", dir, "init"], { stdout: () => {}, stderr: () => {} })).toBe(0);
+	const check = async (root = dir, ...flags: string[]) => {
 		let stderr = "";
-		const code = await main(["--root", root, "check", "--no-stubs"], {
+		const code = await main(["--root", root, "check", ...flags], {
 			stdout: () => {},
 			stderr: (text) => void (stderr += text),
 		});
@@ -650,6 +652,8 @@ test.if(posix)("quest check reports a malformed quest.toml, and Nix tasks withou
 	};
 	write(dir, { "quest.toml": '[tasks.a]\ntier = "pr"\n' });
 	expect(await check()).toEqual({ code: 1, stderr: "quest: quest.toml: [tasks.a]: missing `run`\n" });
+	// A binary built from the merge queue's base passes --no-stubs, and may predate the PR's quest.toml format.
+	expect(await check(dir, "--no-stubs")).toMatchObject({ code: 0, stderr: "" });
 	write(dir, { "quest.toml": '[tasks.a]\ntier = "pr"\nrun = "x"\n' });
 	expect(await check()).toEqual({
 		code: 1,
