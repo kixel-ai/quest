@@ -1,5 +1,5 @@
 ---
-description: Use only when the user invokes /quest-import or asks to triage open GitHub issues into the quest tree; no skill or agent runs it on its own. Not for planning work that has no GitHub issue.
+description: Use only when the user asks to triage open GitHub issues into quests. Not for planning work with no issue (/quest-plan).
 guide: Creation, Summaries, Questions
 skills: plan
 ---

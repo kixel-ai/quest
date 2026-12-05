@@ -1,5 +1,5 @@
 ---
-description: Use when the user invokes /quest-plan, asks to plan a quest, or wants unsettled work scoped and split into quests. Not for implementing an existing quest.
+description: Use when the user asks to plan a quest or scope unsettled work into quests. Not for implementing an existing quest.
 guide: Model, Format, Creation, Summaries
 skills: grill
 ---
