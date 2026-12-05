@@ -310,8 +310,6 @@ export interface Usage {
 	/** Merged PRs whose changed paths GitHub lists cut short, which count toward no low path. */
 	unreadPaths: number[];
 	online: OnlineRow[];
-	/** Legacy time-split rollup. New reports always leave it empty. */
-	splits: [];
 	/** The decisions this host's reported sessions asked in the window, and how the maintainer answered them. */
 	decisions: DecisionRow[];
 	/** The sessions whose transcripts quest could not read for decisions, which `decisions` leaves out. */
@@ -2079,7 +2077,6 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 		low: lowRows(rows, risk, files),
 		unreadPaths: rows.flatMap((row) => (files.get(row.number) === null ? [row.number] : [])),
 		online: onlineRows(rows),
-		splits: [],
 		decisions,
 		unreadDecisions,
 		breakages,

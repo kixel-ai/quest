@@ -124,15 +124,6 @@ export interface MessagesQuery {
 export interface Repositories {
 	/** The repository the directory `dir`, where `session` ran, belongs to, as the output names it. */
 	name(dir: string, session?: string): string;
-	/** The GitHub repository a recorded origin URL names, as `name` would, or null for none. */
-	origin(url: string): string | null;
-	/**
-	 * Whether `repository` is the one the checkout naming `dir`, where `session` ran, names by its configured origin
-	 * or by the URL git fetches that origin from, after `insteadOf` rewrites.
-	 */
-	names(dir: string, session: string | undefined, repository: string): boolean;
-	/** Whether `url` is the configured origin of the checkout naming `dir`, or the URL git fetches it from. */
-	fetches(dir: string, session: string | undefined, url: string): boolean;
 }
 
 export interface MessagesDependencies {
@@ -187,33 +178,20 @@ const folded = (name: string) => (isAbsolute(name) ? name : name.toLowerCase());
  */
 export function repositories(projects: ReadonlyMap<string, T3Project> = new Map()): Repositories {
 	// By checkout, so its subdirectories and removed worktrees share one lookup: the repository its origin names, as
-	// `remoteRepository` picks it, and the names of its configured URL and of the URL git uses, case-folded.
-	const origins = new Map<string, { name: string | null; aliases: string[]; urls: string[] }>();
-	const origin = (checkout: string) => {
-		let found = origins.get(checkout);
-		if (found === undefined) {
+	// `remoteRepository` picks it.
+	const origins = new Map<string, string | null>();
+	const origin = (checkout: string): string | null => {
+		if (!origins.has(checkout)) {
 			let remote: Remote | null = null;
-			let used: string | null = null;
 			try {
 				remote = readRemote(checkout, "origin");
-				used = remote?.used().fetch ?? null;
 			} catch {
 				// A directory git cannot read, such as a worktree whose repository moved or whose origin is removed
 				// while it is read, is named by itself: a session's recorded directory is history, not input to validate.
-				remote = null;
 			}
-			const urls = remote === null || used === null ? [] : [remote.configured.fetch, used];
-			found = {
-				urls,
-				name: remote === null ? null : forgeName(remoteRepository(remote).repository),
-				aliases: urls.flatMap((url) => {
-					const one = forgeName(githubRepository(url));
-					return one === null ? [] : [folded(one)];
-				}),
-			};
-			origins.set(checkout, found);
+			origins.set(checkout, remote === null ? null : forgeName(remoteRepository(remote).repository));
 		}
-		return found;
+		return origins.get(checkout)!;
 	};
 	// By directory, the checkout that names it, if any, and whether the directory is gone.
 	const checkouts = new Map<string, string | null>();
@@ -235,28 +213,16 @@ export function repositories(projects: ReadonlyMap<string, T3Project> = new Map(
 	// worktree, such as where a person resumed it, is not the project's.
 	const source = (dir: string, session: string | undefined): string => {
 		const own = checkout(dir);
-		if (own !== null && origin(own).name !== null) return dir;
+		if (own !== null && origin(own) !== null) return dir;
 		const project = session === undefined ? undefined : projects.get(session);
 		const inside = (root: string | null) => root !== null && (dir === root || dir.startsWith(`${root}${sep}`));
 		return project !== undefined && removed.has(dir) && inside(project.worktree) ? project.root : dir;
 	};
 	const name = (dir: string): string => {
 		const own = checkout(dir);
-		return (own === null ? null : origin(own).name) ?? dir;
+		return (own === null ? null : origin(own)) ?? dir;
 	};
-	return {
-		name: (dir, session) => name(source(dir, session)),
-		origin: (url) => forgeName(githubRepository(url)),
-		names(dir, session, repository) {
-			const own = checkout(source(dir, session));
-			return own !== null && origin(own).aliases.includes(folded(repository));
-		},
-		fetches(dir, session, url) {
-			const own = checkout(source(dir, session));
-			const bare = (each: string) => each.replace(/\/?(?:\.git)?\/?$/, "");
-			return own !== null && origin(own).urls.some((each) => bare(each) === bare(url));
-		},
-	};
+	return { name: (dir, session) => name(source(dir, session)) };
 }
 
 /**
@@ -488,26 +454,13 @@ export function readCodexMessages(path: string, since: number, repositories: Rep
 			typed = payload.originator !== T3_CODEX;
 			unmarked = writesNoProvenance(payload.cli_version);
 			session = payload.id;
-			// The directory's origin names it as other harnesses' sessions there are named when the URL Codex recorded,
-			// from `git remote get-url origin`, is that origin or the URL git fetches it from after `insteadOf` rewrites;
-			// a recorded repository it names neither way means the directory has since held another checkout.
+			// The directory's current GitHub origin names it, as other harnesses' sessions there are named; else the
+			// GitHub repository of the URL Codex recorded from `git remote get-url origin`; else the directory.
 			const cwd = typeof payload.cwd === "string" ? payload.cwd : null;
 			const dir = cwd === null ? null : repositories.name(cwd, payload.id);
 			const url = (payload.git as Record<string, unknown> | undefined)?.repository_url;
-			const recorded = typeof url === "string" ? repositories.origin(url) : null;
-			const current = cwd !== null && dir !== null && !isAbsolute(dir);
-			// A recorded URL that names no GitHub repository and is not the checkout's own, such as a Kixel Quest one the
-			// directory held before, is another repository's, so the directory stands for it.
-			const foreign =
-				recorded === null &&
-				typeof url === "string" &&
-				url !== "" &&
-				!(cwd !== null && repositories.fetches(cwd, payload.id, url));
-			const repository = foreign
-				? (cwd ?? dir)
-				: current && (recorded === null || repositories.names(cwd, payload.id, recorded))
-					? dir
-					: (recorded ?? dir);
+			const recorded = typeof url === "string" ? forgeName(githubRepository(url)) : null;
+			const repository = dir !== null && !isAbsolute(dir) ? dir : (recorded ?? dir);
 			if (repository === null) throw new Error(`${path} names no directory`);
 			where = repository;
 			return true;
