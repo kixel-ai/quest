@@ -25,7 +25,6 @@ import {
 	parseRiskFile,
 	questBranch,
 	RISK_FILE,
-	type RiskFile,
 	TIERS,
 	type Tier,
 	renderBlocker,
@@ -101,8 +100,6 @@ import {
 	ReviewInputError,
 	ReviewOutageError,
 	type Started,
-	type PostedOn,
-	type Unsent,
 	ReviewerUnavailableError,
 	UnansweredError,
 	review,
@@ -114,14 +111,12 @@ import {
 	pullBody,
 	pullContributor,
 	pullMerged,
-	pullBase,
 	pullModels,
 	pullOn,
 	recordRounds,
-	resendRun,
 	requirePosting,
 } from "./review-record";
-import { AdviseBusyError, advise, adviceLines, unavailable } from "./advise";
+import { AdviseBusyError, advise, adviceLines } from "./advise";
 import {
 	BASH_MAX_TIMEOUT_MS,
 	CLAUDE_HOOKS,
@@ -523,8 +518,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"for a binary built from a base that " +
 				"checks a PR whose stubs follow the PR's own skills and audits. It also reads the repository's RISK.md, if " +
 				"any, as quest review reads the base's, and reports each item of its ## High list that is not a " +
-				"backticked path pattern, ` - `, and a reason, each item of its ## Low list that is not one, and a " +
-				"## Automatic section, whose classes the ## Low list replaced. It also reads the repository's quest.toml, if any, as quest run does, and reports " +
+				"backticked path pattern, ` - `, and a reason, and each item of its ## Low list that is not one. " +
+				"It also reads the repository's quest.toml, if any, as quest run does, and reports " +
 				"each problem with it, a missing or symlinked root flake.nix, which opting into Kixel Quest needs, and a nixConfig that " +
 				"does not list https://nix.kixel.quest in extra-substituters or trust its key, " +
 				"nix.kixel.quest-2:VxG5pPqlpBKsAoH+pudaBvTehL5DRBbkMtblKZnK8qY=, in extra-trusted-public-keys.\n\n" +
@@ -573,7 +568,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			const risk = join(root(), RISK_FILE);
 			const repository = [
 				...(options.stubs && own ? stubFindings(root()) : []),
-				...(own && existsSync(risk) ? riskProblems(parseRiskFile(readFileSync(risk, "utf8"))) : []),
+				...(own && existsSync(risk) ? parseRiskFile(readFileSync(risk, "utf8")).problems : []),
 				...(manifest ? manifestProblems(workingTree(root())) : []),
 			];
 			if (findings.length === 0 && repository.length === 0) {
@@ -2401,13 +2396,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"or a checkout that cannot be reviewed, 3 when too few reviewers could run to fill the level's seats, or no classifier could, each not installed, logged " +
 				"out, its login rejected, at its usage limit, or unable to run on this host, and 1 for other failures, including a PR GitHub will not show, a post Kixel Quest " +
 				"refuses, or a status GitHub refuses. A post Kixel Quest refuses for now (HTTP 429 or 503, or no answer) is sent once more after its Retry-After, unless that is over a minute; " +
-				"if it still is not stored, the branch keeps the run, which prints `record queued: <why>` and exits 1, and the next run on the branch sends it to the PR it was meant for before any classifier or reviewer runs. " +
-				"When the head, base, and merge base are the saved run's and no --responses, --override, --accept, --size, --harness, --model, --effort, or --exclude-model asks for more, that send is the whole run, printing its saved report with a " +
-				"`resent round <n> of this head, which an earlier run could not post; no reviewer ran` line per round; otherwise the run reviews the current diff after it. A contributor's PR body edited since the saved run read it drops the run, keeping its outcomes, and the branch is reviewed again. " +
-				"Until a Retry-After Kixel Quest named ends, a run on a branch with an open PR sends or drops nothing and fails with nothing spent; with no PR open, the saved run is dropped, keeping its outcomes. A PR replaced or retargeted during a retry's wait stops the send, keeping a saved run. " +
-				"A run whose branch has no open PR on its base fails, naming the --base the saved run's PR is open on, while it is still open on another. A status GitHub refused or skipped before the saved run's post is reported once it is sent. A branch whose open PR is now another drops the saved run, keeping its outcomes, and so does a refusal other than a temporary one, a server error, or a 401; --new drops it too, once any Retry-After wait ends, before any send. " +
-				"Before each send, a run or saved run that set a failing status checks that GitHub lists no quest review status of its diff (matched by its target URL) set after it, by GitHub's ascending status ids, and never overturns a newer one: " +
-				"one found before a send fails it unsent, keeping its outcomes. GitHub's listing can lag a write, so a read that does not yet list the run's own status is not itself a newer one; only a listed status with a higher id is. If a saved run does not see its interim status yet, it stays saved for the next quest review. " +
+				"if it still is not stored, the run fails, keeping its rounds in their sessions and its outcomes for the branch's next post. " +
+				"A PR replaced, or a contributor's PR body edited, during a retry's wait stops the send. " +
+				"Before each send, a run that set a failing status checks that GitHub lists no quest review status of its diff (matched by its target URL) set after it, by GitHub's ascending status ids, and never overturns a newer one: " +
+				"one found before a send fails it unsent, keeping its outcomes. GitHub's listing can lag a write, so a read that does not yet list the run's own status is not itself a newer one; only a listed status with a higher id is. " +
 				"A passing run sets success once stored only while GitHub lists no quest review status on the head for any diff set after its failing one, checking again before GitHub is asked again after a rate limit; " +
 				"otherwise it leaves the status as it is, prints `; status superseded: <why>` and `next stop: a newer quest review of this head governs it; run quest status`, and exits 1. A malformed `## Models` field the round reads, such as a Size line naming no size or an " +
 				"Implementer line naming no model it can read, is a usage error, unless --size or --exclude-model replaces it. A reviewer " +
@@ -2551,17 +2543,6 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 								pullOn(dir, base, branch, github).catch(() => null),
 						}),
 						queue: (session) => started.push(session),
-						// A PR's own build posts nothing, so it leaves a saved run for a build that does.
-						...(!own && {
-							resend: (
-								dir: string,
-								base: string,
-								branch: string,
-								unsent: Unsent,
-								body: string | undefined,
-							) => resendRun(dir, base, branch, unsent, body, { ...forgeDependencies(), ...github }),
-							open: (pull: PostedOn) => pullBase(pull, github),
-						}),
 					},
 				);
 				pending = run.then(
@@ -2573,12 +2554,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 						try {
 							record = own
 								? { skipped: OWN_REVIEW }
-								: reviewed.resent?.whole
-									? {
-											url: reviewed.resent.url,
-											...(reviewed.resent.status && { status: reviewed.resent.status }),
-										}
-									: await recordRounds(root(), reviewed, { ...forgeDependencies(), ...github });
+								: await recordRounds(root(), reviewed, { ...forgeDependencies(), ...github });
 						} catch (error) {
 							failure = error;
 						}
@@ -2626,19 +2602,14 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 							if (record !== undefined)
 								print(
 									"url" in record
-										? record.queued !== undefined
-											? `record queued: ${record.queued}`
-											: `record ${record.url}${status === undefined ? "" : "skipped" in status ? `; status skipped: ${status.skipped}` : "superseded" in status ? `; status superseded: ${status.superseded}` : `; status refused: ${status.refused}`}${record.post === undefined ? "" : `; post skipped: ${record.post.skipped}`}`
+										? `record ${record.url}${status === undefined ? "" : "skipped" in status ? `; status skipped: ${status.skipped}` : "superseded" in status ? `; status superseded: ${status.superseded}` : `; status refused: ${status.refused}`}${record.post === undefined ? "" : `; post skipped: ${record.post.skipped}`}`
 										: `record skipped: ${record.skipped}`,
 								);
 							print(next);
 						}
-						if (reviewed.resent !== undefined && !reviewed.resent.whole)
-							warn(`sent the run saved for an earlier head to ${reviewed.resent.url}`);
 						if (failure === undefined)
 							return (status !== undefined && ("refused" in status || "superseded" in status)) ||
-								(accepting && !attested) ||
-								(record !== undefined && "url" in record && record.queued !== undefined)
+								(accepting && !attested)
 								? 1
 								: 0;
 						warn(
@@ -2766,8 +2737,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 								out.stderr(`error: ${error.message}\n`);
 								return 1;
 							}
-							if (unavailable(error)) {
-								out.stderr(`error: ${(error as Error).message}\n`);
+							if (error instanceof ReviewerUnavailableError) {
+								out.stderr(`error: ${error.message}\n`);
 								return 3;
 							}
 							// Every advisor ran but none answered usably: a failure, not a usage error.
@@ -3289,9 +3260,4 @@ function positiveInteger(name: string): (value: string) => number {
 		}
 		return count;
 	};
-}
-
-/** What `quest check` reports of a risk file: what keeps it from being read, and any retired section it still holds. */
-function riskProblems(file: RiskFile): string[] {
-	return [...file.problems, ...file.retired];
 }

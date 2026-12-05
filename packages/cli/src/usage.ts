@@ -1715,7 +1715,6 @@ async function defaultRisk(client: GitHub, repository: Repository): Promise<Risk
 	if (response.status === 404) return null;
 	const content = object(await response.json()).content;
 	if (typeof content !== "string") throw new Error(`the default branch's ${RISK_FILE} is not a file`);
-	// The retired `## Automatic` section grants nothing, as the land gate reads the base.
 	const file = parseRiskFile(Buffer.from(content, "base64").toString("utf8"));
 	if (file.problems.length > 0)
 		throw new Error(`the default branch's ${RISK_FILE} cannot be read: ${file.problems.join("; ")}`);
