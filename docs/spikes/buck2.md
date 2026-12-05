@@ -3,6 +3,8 @@
 Does Buck2's action-level `.rmeta` early cutoff justify its maintenance and contributor cost against `quest run` (per-crate cached `cargo nextest`) plus mbx?
 Measured 2026-12-05 for the `quest test` epic's Buck2 spike.
 
+**Decision (maintainer, 2026-12-05):** [drop](https://github.com/kixel-ai/quest/pull/1416#issuecomment-7439893947) Buck2 for `quest test` and keep `quest test` plus mbx, with no Buck2 pilot and no mbx `.rmeta` cutoff work.
+
 ## Setup
 
 - **Slice:** `moq-dev/moq` at `2a6256fba7`, trimmed to 10 crates: `kio` (the shared base), `kio-macros` (proc-macro), `moq-net`, `moq-json`, `moq-loc`, `moq-msf`, `moq-stats`, `kongest`, `test-env`, `bench-harness`. It has real features, a proc-macro, 148 third-party crates (20 with build scripts, one compiling C), 17 test binaries, and 2 examples. `workspace-hack` (cargo hakari) is dropped on both sides because it lists the whole workspace's dependency graph.
@@ -13,12 +15,7 @@ Measured 2026-12-05 for the `quest test` epic's Buck2 spike.
 - **Native code:** no slice crate links a Nix-provided system library. The only C path exercised is alloca's `cc` build compiled by the dev shell's GCC. moq-video's pkg-config `libvpx` was not prototyped within the time box.
 - **Parity:** trybuild's UI test is excluded on both sides, since it runs Cargo itself. Buck2 targets carry one feature set per crate (the workspace union from `cargo metadata`), so Buck2 runs 5700 tests where per-crate Cargo runs 2571. `cargo nextest run --workspace` (`cargo-ws`) unifies features the same way, so it isolates build-system cost from that difference.
 
-Reproduce with [`setup.sh`](setup.sh) (scratch checkout; verified to regenerate the measured tree's manifests, lockfiles, and `BUCK` files exactly) and [`bench.sh`](bench.sh) (one series per invocation):
-
-```sh
-docs/spikes/buck2/setup.sh https://github.com/moq-dev/moq.git .tmp/slice
-quest gate docs/spikes/buck2/bench.sh cargo .tmp/slice .tmp/results.tsv   # also cargo-ws, buck2, buck2t
-```
+The reproduction kit (not kept in the tree) is [`setup.sh`](https://github.com/kixel-ai/quest/blob/7860704eff7a7db221ea597f68036a120d577770/docs/spikes/buck2/setup.sh), which builds the scratch checkout and regenerates the measured tree's manifests, lockfiles, and `BUCK` files exactly, and [`bench.sh`](https://github.com/kixel-ai/quest/blob/7860704eff7a7db221ea597f68036a120d577770/docs/spikes/buck2/bench.sh), which runs one series per invocation.
 
 ## Results
 
@@ -61,7 +58,7 @@ Cargo has no cutoff: it recompiles every dependent. mbx does not look workspace 
 - **Per-checkout state.** `buck-out` belongs to one checkout, so every new agent worktree starts cold unless a REAPI cache is set up. mbx shares compiled work across all checkouts on a host with no setup.
 - **`Cargo.toml` to `BUCK` sync.**
   - reindeer's hybrid mode (`manifest_path` set to the workspace `Cargo.toml`) buckified only normal dependencies with default features. It missed dev-dependencies (proptest, trybuild, json-patch, cpu-time, stats_alloc) and optional dependencies behind features (futures).
-  - The slice needed [`gen_buck.py`](gen_buck.py), which writes a pinned `third-party/Cargo.toml` from `cargo metadata`'s resolved features plus every first-party `BUCK` file. It has to rerun on every manifest or lock change, and would need a staleness check.
+  - The slice needed [`gen_buck.py`](https://github.com/kixel-ai/quest/blob/7860704eff7a7db221ea597f68036a120d577770/docs/spikes/buck2/gen_buck.py), which writes a pinned `third-party/Cargo.toml` from `cargo metadata`'s resolved features plus every first-party `BUCK` file. It has to rerun on every manifest or lock change, and would need a staleness check.
   - Fixups: 20 crates needed an explicit `buildscript.run`, and all 199 needed `cargo_env = true` (thiserror-impl, serde_derive, jsonptr, and criterion read `CARGO_PKG_*` at compile time).
   - alloca's `cc` build script fails because Buck runs build scripts in an empty working directory, so it needed a hand-written `cxx_library` fixup.
   - moq's `[profile.dev.package]` opt-levels have to be restated as fixups.
@@ -76,9 +73,7 @@ Cargo has no cutoff: it recompiles every dependent. mbx does not look workspace 
 - **REAPI on Backblaze B2.** Buck2 speaks only REAPI (gRPC). B2 is S3-compatible blob storage, so a REAPI server with an S3 backend (bazel-remote, NativeLink, or BuildBuddy) would have to run in front of it. Actions also call `rustc` and `cc` by name from `PATH`, so a shared cache's keys would not capture the toolchain until toolchains are pinned by Nix store path. Not deployed.
 - **OSS contributors and agents.** Buck2 adds two tools (buck2 and reindeer), a generated `BUCK` file per crate, about 200 fixup files, and daemon state on top of Cargo, which contributors and rust-analyzer still need. Agents would need gate integration for the daemon and a REAPI cache before their many worktrees stop building cold.
 
-## Recommendation
-
-**Drop**, and keep `quest test` plus mbx.
+## Why drop
 
 Buck2's one structural win, library `.rmeta` cutoff, saved three small compiles here, while test binaries still rebuild and every test re-runs.
 
