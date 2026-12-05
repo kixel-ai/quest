@@ -557,6 +557,44 @@ test("task uploads require the runner or a protected OIDC job and use name-based
 	).toBe(403);
 });
 
+test("bare crates and scoped packages get distinct task objects at the same digest", async () => {
+	const cases = [
+		[null, "-"],
+		["moq-lite", "moq-lite"],
+		["@moq/lite", "%40moq%2Flite"],
+		["@kixel-ai/quest-core", "%40kixel-ai%2Fquest-core"],
+	] as const;
+	const units = cases.map(([crate]) => ({ ...unit, crate }));
+	const passes = units.map(({ crate }, seconds) => ({ ...result, crate, seconds }));
+	for (const result of passes)
+		expect((await post(`${SITE}/tasks/upload`, { ...pass, result }, "runner")).status).toBe(200);
+
+	const response = await post(`${SITE}/tasks/lookup`, { ...query, units });
+	const { results } = parseTaskLookupAnswer(await response.json(), units);
+	for (const [index, [, key]] of cases.entries()) {
+		const hit = results[index];
+		if (hit == null) throw new Error(`Task lookup missed ${key}`);
+		const signed = new URL(hit.url);
+		// S3 decodes the URL once to read the key. The unit must still be a single segment after that decode.
+		expect(decodeURIComponent(signed.pathname)).toBe(
+			`/tasks-public/${scope.repository}/linux/x86_64/check/${key}/${unit.digest}.json`,
+		);
+		expect(signed.searchParams.get("versionId")).toBe("version");
+		expect(hit.seconds).toBe(index);
+		expect(parseTaskPass(await (await fetch(signed)).json(), units[index]!)).toEqual(passes[index]);
+	}
+});
+
+test("malformed package names are refused before reaching task storage", async () => {
+	for (const crate of ["../x", "@a/b/c", "@/x", "@a/x\n", `@a/${"x".repeat(198)}`]) {
+		expect((await post(`${SITE}/tasks/lookup`, { ...query, units: [{ ...unit, crate }] })).status).toBe(400);
+		expect((await post(`${SITE}/tasks/upload`, { ...pass, result: { ...result, crate } }, "runner")).status).toBe(
+			400,
+		);
+	}
+	expect(outbound).toEqual([]);
+});
+
 test("protected stable jobs replace legacy release jobs for private task passes", async () => {
 	const upload = `${SITE}/tasks/upload`;
 	const lookup = `${SITE}/tasks/lookup`;

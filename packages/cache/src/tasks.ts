@@ -9,6 +9,7 @@ import {
 	type TaskUnit,
 	type TaskUpload,
 	type TaskVisibility,
+	unitNameSegment,
 } from "@kixel-ai/quest-core/core";
 import type { AwsClient } from "aws4fetch";
 import { allowedOwner, identify, visibilityOf, type Caller, type Owners, type Tokens } from "./auth";
@@ -50,9 +51,12 @@ function writer(env: Env, visibility: TaskVisibility): AwsClient {
 		: client(env.TASKS_B2_PRIVATE_WRITE_KEY_ID, env.TASKS_B2_PRIVATE_WRITE_KEY);
 }
 
-/** Where one unit's pass lives in its repository's bucket. Every part matches a pattern core checks, so none escapes. */
-const objectUrl = (visibility: TaskVisibility, repository: string, scope: TaskScope, unit: TaskUnit) =>
-	`${ENDPOINT}/${BUCKET[visibility]}/${repository}/${scope.os}/${scope.arch}/${unit.task}/${unit.crate ?? "-"}/${unit.digest}.json`;
+/** Where one unit's pass lives in its repository's bucket. */
+function objectUrl(visibility: TaskVisibility, repository: string, scope: TaskScope, unit: TaskUnit): string {
+	// Keep the key's percent escapes literal when S3 decodes the request URL.
+	const segment = encodeURIComponent(unitNameSegment(unit.crate ?? "-"));
+	return `${ENDPOINT}/${BUCKET[visibility]}/${repository}/${scope.os}/${scope.arch}/${unit.task}/${segment}/${unit.digest}.json`;
+}
 
 /** B2 could not answer now; the caller retries rather than run everything. */
 class Unavailable extends Error {}
