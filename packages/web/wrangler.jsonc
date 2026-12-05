@@ -14,7 +14,12 @@
 	// tests read the binding, since the pool's SELF calls the Worker directly.
 	"build": { "command": "bun scripts/assets.ts", "watch_dir": "src" },
 	"assets": { "directory": "dist", "binding": "ASSETS" },
-	"routes": [{ "pattern": "kixel.quest", "custom_domain": true }],
+	// The cache Worker's zone route serves nix.kixel.quest ahead of this custom domain, which stays until the
+	// per-account cutover confirms dropping it leaves the hostname's DNS record proxied.
+	"routes": [
+		{ "pattern": "kixel.quest", "custom_domain": true },
+		{ "pattern": "nix.kixel.quest", "custom_domain": true }
+	],
 	// The organization that owns the GitHub App.
 	"vars": { "GITHUB_ORG": "kixel-ai" },
 	// TOKEN_KEY: 32 random bytes, base64, sealing tokens and App secrets in D1 (`openssl rand -base64 32`).
