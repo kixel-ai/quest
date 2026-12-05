@@ -9,6 +9,16 @@ export const EXPIRED = Symbol("gate deadline");
 const PARENT_EXITED = Symbol("gate parent exited");
 const GRACE = 2_000;
 
+// The CLI uses Node's globals. Importing Bun's FFI declarations would also change those globals.
+interface Ffi {
+	FFIType: Record<"u64" | "u32" | "i32" | "ptr", number>;
+	ptr(buffer: Uint8Array): number;
+	dlopen<Name extends string>(
+		path: string,
+		symbols: Record<Name, { args: number[]; returns: number }>,
+	): { symbols: Record<Name, (...args: (number | bigint)[]) => number | bigint>; close(): void };
+}
+
 /** Follow the gate's caller until supervision ends, including while queued. */
 export function gateLifetime(cancel: Interrupts, parent = watchParent()) {
 	let grace: ReturnType<typeof setTimeout> | undefined;
@@ -42,7 +52,7 @@ function watchParent(): { alive(): boolean; close(): void } {
 	const pid = process.ppid;
 	if (process.platform !== "win32") return { alive: () => process.ppid === pid, close() {} };
 
-	const { dlopen, FFIType, ptr } = require("bun:ffi") as typeof import("bun:ffi");
+	const { dlopen, FFIType, ptr } = require("bun:ffi") as Ffi;
 	const handle = FFIType.u64;
 	const library = dlopen("kernel32.dll", {
 		OpenProcess: { args: [FFIType.u32, FFIType.i32, FFIType.u32], returns: handle },

@@ -19,7 +19,6 @@
 		"test",
 		"scripts/test.ts",
 		"scripts/release-lock.ts",
-		"node_modules/bun-types/ffi.d.ts",
 		"node_modules/bun-types/test.d.ts",
 		"node_modules/bun-types/sqlite.d.ts"
 	]
