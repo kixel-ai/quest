@@ -77,11 +77,12 @@ import {
 	type Ladder,
 	type Model,
 	REVIEWS,
-	explores,
+	type Shift,
 	fill,
 	higher,
-	ranked,
 	reviewLevel,
+	reviewShift,
+	shifted,
 	unfit,
 	weaker,
 } from "./models";
@@ -432,34 +433,31 @@ export function pickReviewer(
 	return { picked, at: entry === undefined ? -1 : list.indexOf(entry) };
 }
 
-/** The ladder a run at a level seats from, whether it moves its first model last, and the reviewer the options name. */
+/** The ladder a run at a level seats from, and the reviewer the options name. */
 interface Lineup {
 	ladder: Ladder<Model>;
-	explore: boolean;
 	/** The reviewer the options name, which must run in the first seat, since a run that names one never measures another. */
 	named?: Model;
 }
 
 /**
  * What a run at `level` seats from: `--harness`'s reviewer alone; the ladder with the reviewer `--model` or
- * `--effort` names first, in place of the entry it stands in for; or the ladder as it is, its first model moved last when
- * the PR `explore`s. Too few models left once the avoided ones are, to fill its seats, is a usage error.
+ * `--effort` names first, in place of the entry it stands in for; or the ladder as it is. Too few models left once the
+ * avoided ones are, to fill its seats, is a usage error.
  */
-function seating(level: Level, choice: Choice, avoided: (entry: Asked) => boolean, explore: boolean): Lineup {
+function seating(level: Level, choice: Choice, avoided: (entry: Asked) => boolean): Lineup {
 	const ladder = REVIEWS[level];
 	const lineup = ((): Lineup => {
 		if (choice.harness !== undefined) {
 			const { picked } = pickReviewer(level, choice, avoided);
-			return { ladder: { seats: 1, models: [picked] }, explore: false, named: picked };
+			return { ladder: { seats: 1, models: [picked] }, named: picked };
 		}
-		// A ladder with no fallback seats every model whatever the order, so moving its first last measures nothing.
-		if (choice.model === undefined && choice.effort === undefined)
-			return { ladder, explore: explore && ladder.models.length > ladder.seats };
+		if (choice.model === undefined && choice.effort === undefined) return { ladder };
 		const { picked, at } = pickReviewer(level, choice, avoided);
 		const rest = ladder.models.filter((_, i) => i !== at);
-		return { ladder: { seats: ladder.seats, models: [picked, ...rest] }, explore: false, named: picked };
+		return { ladder: { seats: ladder.seats, models: [picked, ...rest] }, named: picked };
 	})();
-	const left = fill(lineup.ladder, lineup.explore, (entry) => !avoided(entry)).length;
+	const left = fill(lineup.ladder, false, (entry) => !avoided(entry)).length;
 	if (left >= lineup.ladder.seats) return lineup;
 	throw new ReviewInputError(
 		`level ${level} seats ${lineup.ladder.seats} reviewers, and only ${left} of its models are not avoided, as excluded or weaker than the latest writer; pass --harness to run one reviewer alone`,
@@ -699,8 +697,8 @@ export interface Reviewed {
 	risk: Risk;
 	/** The level the run reviewed at: the size moved by the risk, or the branch's earlier level, which never lowers. */
 	level: Level;
-	/** The ladder's first model, which this PR moves last to measure the ones after it. */
-	explored?: Asked;
+	/** The rungs this PR's draw moved its level from the size and risk's, before the level's floor holds it. */
+	explored: Shift;
 	/** The level's reviewers passed over before the last one seated, since they could not run, in the ladder's order. */
 	skipped: Skip[];
 	/** The branch whose session the run continued, and the head, base, and size it reviewed. */
@@ -3660,8 +3658,8 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 	const avoided = authored(options, recordedLatest(record, options));
 	// A named reviewer runs alone, as for a repository whose instructions name its own.
 	const auto = options.harness === undefined;
-	// Drawn from the PR, so every round and host of it seats the same reviewers; a branch with no PR yet draws none.
-	const explore = pull !== undefined && explores("review", `${pull.repository}#${pull.number}`);
+	// Drawn from the PR, so every round and host of it reviews at the same level; a branch with no PR yet draws none.
+	const explored: Shift = pull === undefined ? 0 : reviewShift(`${pull.repository}#${pull.number}`);
 
 	const statePath = sessionFile(
 		git(root, ["rev-parse", "--path-format=absolute", "--git-common-dir"]),
@@ -3708,8 +3706,8 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 	// Keyed by canonical ID, so a saved session's other spelling of a model is the same model.
 	const passedOver = new Map<string, ReviewerUnavailableError>();
 	const plan = (seated: Model[]) => seatsFor({ seated, auto, sessions, firsts, responses: options.responses });
-	// A PR's level never lowers, whatever a later head classifies at or the maintainer overrides to.
-	const levelAt = (size: Size, tier: Tier) => higher(reviewLevel(size, tier), floor);
+	// A PR's level never lowers, whatever a later head classifies at, the maintainer overrides to, or its draw moves it to.
+	const levelAt = (size: Size, tier: Tier) => higher(shifted(reviewLevel(size, tier), explored), floor);
 
 	let mergeBase: string;
 	try {
@@ -3727,7 +3725,7 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 	if (options.accept === undefined) {
 		const tried = (["medium", "low", "high"] as const).map((tier) => {
 			try {
-				return seating(levelAt(sized.size, tier), options, avoided, explore);
+				return seating(levelAt(sized.size, tier), options, avoided);
 			} catch (error) {
 				if (error instanceof ReviewInputError) return error;
 				throw error;
@@ -3735,7 +3733,7 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 		});
 		const usable = tried.find((each): each is Lineup => !(each instanceof ReviewInputError));
 		if (usable === undefined) throw tried[0]!;
-		plan(fill(usable.ladder, usable.explore, (entry) => !avoided(entry)));
+		plan(fill(usable.ladder, false, (entry) => !avoided(entry)));
 	}
 
 	// Both sides of a rename, so moving a file out of a high path or an instructed directory counts,
@@ -3926,6 +3924,7 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 			tallies,
 			risk,
 			level,
+			explored,
 			skipped: [],
 			branch,
 			head,
@@ -3951,16 +3950,16 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 		};
 	}
 
-	const lineup = seating(level, options, avoided, explore);
+	const lineup = seating(level, options, avoided);
 	const skipped: Skip[] = [];
 	const messages: string[] = [];
 	const failed = (entry: Asked) => down.get(entry.harness) ?? passedOver.get(canonicalModel(entry.model));
-	const order = ranked(lineup.ladder, lineup.explore).filter((entry) => !avoided(entry));
+	const order = lineup.ladder.models.filter((entry) => !avoided(entry));
 	// The ladder's models that can run fill its seats; each that cannot is named once in the report, in the ladder's
 	// order whichever failed first, wherever it ranks, since a CLI that cannot run rules out its models ranked after the
 	// last seated too, and too few left is an outage.
 	const seat = (): Model[] => {
-		const seated = fill(lineup.ladder, lineup.explore, (entry) => !avoided(entry) && failed(entry) === undefined);
+		const seated = fill(lineup.ladder, false, (entry) => !avoided(entry) && failed(entry) === undefined);
 		const passed = order.flatMap((each) => {
 			const why = failed(each);
 			return why === undefined ? [] : [{ skip: { ...each, reason: why.reason }, message: why.message }];
@@ -4037,8 +4036,7 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 		tallies: after,
 		risk,
 		level,
-		// An excluded first model was never going to run, so moving it last measured nothing.
-		...(lineup.explore && !avoided(lineup.ladder.models[0]!) && { explored: lineup.ladder.models[0]! }),
+		explored,
 		skipped,
 		branch,
 		head,
@@ -4577,7 +4575,7 @@ const flat = (text: string) => text.replace(/\s+/g, " ").trim();
 
 /**
  * The plain report: the size, base, and head the reviewers share, the head's risk and how it was classified, its
- * level and the first model the PR moves last, if any, each reviewer skipped since it could not run, then
+ * level and the rungs the PR's draw moved it, if any, each reviewer skipped since it could not run, then
  * each reviewer's round, one record per line, and its findings, numbered across the reviewers in order, each with its
  * body indented.
  */
@@ -4603,9 +4601,9 @@ export function roundLines({
 		`classified ${classified.tier} ${by.kind} ${flat(classified.reason)}`,
 		...(by.kind === "model" ? [`classifier ${by.harness} ${by.model} ${by.effort} ${by.session}`] : []),
 		...classified.usage.map((u) => `usage ${u.turn} input ${u.input} cached ${u.cached} output ${u.output}`),
-		// Held when an earlier head of the branch reviewed higher than this one's size and risk reach.
-		`level ${level}${reviewLevel(sized.size, risk.tier) === level ? "" : " held"}`,
-		...(explored === undefined ? [] : [`explored ${explored.harness} ${explored.model} ${explored.effort}`]),
+		// Held when an earlier head of the branch reviewed higher than this one's size, risk, and draw reach.
+		`level ${level}${shifted(reviewLevel(sized.size, risk.tier), explored) === level ? "" : " held"}`,
+		...(explored === 0 ? [] : [`explored ${explored > 0 ? "+" : ""}${explored}`]),
 		...skipped.map((skip) => `skipped ${skip.harness} ${skip.model} ${skip.effort} ${skip.reason}`),
 	];
 	let number = 0;

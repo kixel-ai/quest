@@ -2608,7 +2608,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 									tallies,
 									risk,
 									level: reviewed.level,
-									explored: reviewed.explored ?? null,
+									explored: reviewed.explored,
 									skipped,
 									accepted: reviewed.accepted ?? null,
 									record: record ?? null,

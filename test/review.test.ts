@@ -3,7 +3,16 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, test } from "bun:test";
 
-import { type Asked, REVIEWS, explores, fill, higher, reviewLevel, weaker } from "../packages/cli/src/models";
+import {
+	type Asked,
+	REVIEWS,
+	fill,
+	higher,
+	reviewLevel,
+	reviewShift,
+	shifted,
+	weaker,
+} from "../packages/cli/src/models";
 import {
 	LEVELS,
 	type Level,
@@ -56,50 +65,71 @@ test("review levels move the size by risk, and their ladders fill seats left to 
 	expect(higher("L", "M")).toBe("L");
 	expect(higher("M", "XXL")).toBe("XXL");
 
-	// Each level's seats, then the models that fill them in order.
+	// Each level seats one Codex and one Claude model, with no fallback, strictly stronger rung over rung.
 	const named = (models: readonly Asked[]) => models.map((e) => `${e.harness} ${e.model} ${e.effort}`);
 	expect(LEVELS.map((level) => [level, REVIEWS[level].seats, named(REVIEWS[level].models)])).toEqual([
-		["XXS", 1, ["codex gpt-6.2-sol medium", "claude claude-opus-5-5 medium"]],
-		["XS", 1, ["codex gpt-6.2-sol high", "claude claude-opus-5-5 medium"]],
-		["S", 1, ["codex gpt-6.2-sol xhigh", "claude claude-opus-5-5 high"]],
+		["XXS", 2, ["codex gpt-6.2-sol medium", "claude claude-opus-5-5 low"]],
+		["XS", 2, ["codex gpt-6.2-sol medium", "claude claude-opus-5-5 medium"]],
+		["S", 2, ["codex gpt-6.2-sol high", "claude claude-opus-5-5 medium"]],
 		["M", 2, ["codex gpt-6.2-sol xhigh", "claude claude-opus-5-5 medium"]],
 		["L", 2, ["codex gpt-6.2-sol xhigh", "claude claude-opus-5-5 high"]],
 		["XL", 2, ["codex gpt-6.2-astra high", "claude claude-opus-5-5 xhigh"]],
 		["XXL", 2, ["codex gpt-6.2-astra xhigh", "claude claude-opus-5-5 xhigh"]],
 	]);
-	for (const { models } of Object.values(REVIEWS)) {
-		expect(models.every((e) => e.effort !== "low")).toBe(true);
+	const EFFORTS = ["low", "medium", "high", "xhigh"];
+	const rank = (e: Asked) => EFFORTS.indexOf(e.effort);
+	for (const [i, level] of LEVELS.entries()) {
+		const { seats, models } = REVIEWS[level];
+		expect(models.map((e) => e.harness)).toEqual(["codex", "claude"]);
+		expect(models).toHaveLength(seats);
+		expect(models.map((e) => e.model)).not.toContain("claude-sonnet-5-5");
+		if (i === 0) continue;
+		// No seat weakens and at least one strengthens, Astra counting above Sol.
+		const [codex, claude] = models;
+		const [lowerCodex, lowerClaude] = REVIEWS[LEVELS[i - 1]!].models;
+		const codexRank = (e: Asked) => rank(e) + (e.model === "gpt-6.2-astra" ? 2 : 0);
+		expect(codexRank(codex!)).toBeGreaterThanOrEqual(codexRank(lowerCodex!));
+		expect(rank(claude!)).toBeGreaterThanOrEqual(rank(lowerClaude!));
+		expect(codexRank(codex!) + rank(claude!)).toBeGreaterThan(codexRank(lowerCodex!) + rank(lowerClaude!));
 	}
 
-	// A model on a CLI that cannot run passes its seat on where a level has a fallback, as S does; M and up have none,
-	// so fewer models left than seats fill fewer seats, which the run fails as an outage.
+	// With no fallback, a model that cannot run leaves its seat empty, which the run fails as an outage.
 	const without =
 		(...harnesses: string[]) =>
 		(e: Asked) =>
 			!harnesses.includes(e.harness);
-	const seated = (level: Level, explore: boolean, runs: (e: Asked) => boolean) =>
-		named(fill(REVIEWS[level], explore, runs)).map((each) => each.split(" ")[1]);
-	expect(seated("XL", false, () => true)).toEqual(["gpt-6.2-astra", "claude-opus-5-5"]);
-	expect(seated("XL", false, without("codex"))).toEqual(["claude-opus-5-5"]);
-	expect(seated("XXL", false, without("claude"))).toEqual(["gpt-6.2-astra"]);
-	expect(seated("M", false, without("codex"))).toEqual(["claude-opus-5-5"]);
-	expect(seated("S", false, without("codex"))).toEqual(["claude-opus-5-5"]);
-	const but = (model: string) => (e: Asked) => e.model !== model;
-	expect(seated("XL", false, but("claude-opus-5-5"))).toEqual(["gpt-6.2-astra"]);
-	// An explored PR moves the first model last, so it runs only in place of one that cannot.
-	expect(seated("S", true, () => true)).toEqual(["claude-opus-5-5"]);
-	expect(seated("S", true, but("claude-opus-5-5"))).toEqual(["gpt-6.2-sol"]);
+	const seated = (level: Level, runs: (e: Asked) => boolean) =>
+		named(fill(REVIEWS[level], false, runs)).map((each) => each.split(" ")[1]);
+	for (const level of LEVELS) {
+		expect(seated(level, without("codex"))).toEqual(["claude-opus-5-5"]);
+		expect(seated(level, without("claude"))).toHaveLength(1);
+	}
+	expect(seated("XL", () => true)).toEqual(["gpt-6.2-astra", "claude-opus-5-5"]);
 
-	// A quarter of PRs explore, drawn per ladder and PR, so a PR's draw holds across rounds and differs by ladder.
+	// A quarter of PRs review a rung down and a quarter a rung up, drawn per PR so every round of it draws the same.
 	const pulls = Array.from({ length: 4000 }, (_, i) => `kixel-ai/quest#${i + 1}`);
-	const share = pulls.filter((pull) => explores("review", pull)).length / pulls.length;
-	expect(share).toBeGreaterThan(0.22);
-	expect(share).toBeLessThan(0.28);
-	expect(pulls.some((pull) => explores("review", pull) !== explores("writer", pull))).toBe(true);
-	// Kixel Quest recomputes the arm as the first byte of sha256("review:kixel-ai/quest#1002") (0x0c) below 64, as
-	// `sha256sum` gives it; #999's is 0xb2.
-	expect(explores("review", "kixel-ai/quest#1002")).toBe(true);
-	expect(explores("review", "kixel-ai/quest#999")).toBe(false);
+	const share = (shift: number) => pulls.filter((pull) => reviewShift(pull) === shift).length / pulls.length;
+	for (const [shift, expected] of [
+		[-1, 0.25],
+		[1, 0.25],
+		[0, 0.5],
+	] as const) {
+		expect(Math.abs(share(shift) - expected)).toBeLessThan(0.03);
+	}
+	// The first byte of sha256("review:<PR>"), as `sha256sum` gives it: #1002's 0x0c moves down, acme/widget#6's
+	// 0x71 up, and #999's 0xb2 stays.
+	expect(reviewShift("kixel-ai/quest#1002")).toBe(-1);
+	expect(reviewShift("acme/widget#6")).toBe(1);
+	expect(reviewShift("kixel-ai/quest#999")).toBe(0);
+	expect(LEVELS.map((level) => [shifted(level, -1), shifted(level, 1)])).toEqual([
+		["XXS", "XS"],
+		["XXS", "S"],
+		["XS", "M"],
+		["S", "L"],
+		["M", "XL"],
+		["L", "XXL"],
+		["XL", "XXL"],
+	]);
 
 	const none = authored({});
 	const at = (level: Level, wrote: typeof none) => {
@@ -107,25 +137,25 @@ test("review levels move the size by risk, and their ladders fill seats left to 
 		return `${harness} ${model} ${effort}`;
 	};
 	expect(at("XXS", none)).toBe("codex gpt-6.2-sol medium");
-	expect(at("XS", none)).toBe("codex gpt-6.2-sol high");
-	expect(at("S", none)).toBe("codex gpt-6.2-sol xhigh");
+	expect(at("XS", none)).toBe("codex gpt-6.2-sol medium");
+	expect(at("S", none)).toBe("codex gpt-6.2-sol high");
 	expect(at("L", none)).toBe("codex gpt-6.2-sol xhigh");
 	expect(at("XXL", none)).toBe("codex gpt-6.2-astra xhigh");
 
 	// The writer's own model may review: Opus's and Sol's work keep each level's first entry.
 	const byOpus = authored({}, "claude-opus-5-5");
-	expect(at("XS", byOpus)).toBe("codex gpt-6.2-sol high");
-	expect(at("XS", authored({}, "gpt-6.2-sol"))).toBe("codex gpt-6.2-sol high");
+	expect(at("XS", byOpus)).toBe("codex gpt-6.2-sol medium");
+	expect(at("XS", authored({}, "gpt-6.2-sol"))).toBe("codex gpt-6.2-sol medium");
 	expect(byOpus({ harness: "claude", model: "claude-opus-5-5", effort: "high" })).toBe(false);
 	// An unknown latest writer avoids nothing.
 	expect(at("M", authored({}, "unknown"))).toBe("codex gpt-6.2-sol xhigh");
 	expect(pickReviewer("M", { harness: "claude" }, byOpus).picked.model).toBe("claude-opus-5-5");
-	expect(at("XS", authored({ exclude: ["claude-opus-5-5"] }))).toBe("codex gpt-6.2-sol high");
+	expect(at("XS", authored({ exclude: ["claude-opus-5-5"] }))).toBe("codex gpt-6.2-sol medium");
 	expect(at("XS", authored({ exclude: ["gpt-6.2-sol"] }))).toBe("claude claude-opus-5-5 medium");
 	// A provider-qualified spelling of a listed model is that model, whether a record or --exclude-model names it.
 	expect(at("XS", authored({ exclude: ["openai/gpt-6.2-sol"] }))).toBe("claude claude-opus-5-5 medium");
 	// Sol reviews what any model wrote; only Sonnet is too weak for another's work.
-	expect(at("XS", authored({}, "anthropic/claude-fable-5-2"))).toBe("codex gpt-6.2-sol high");
+	expect(at("XS", authored({}, "anthropic/claude-fable-5-2"))).toBe("codex gpt-6.2-sol medium");
 	expect(weaker("gpt-6.2-sol", "claude-fable-5-2")).toBe(false);
 	expect(weaker("claude-sonnet-5-5", "claude-opus-5-5")).toBe(true);
 	// A qualified --model keeps its spelling yet matches its entry.
@@ -137,7 +167,7 @@ test("review levels move the size by risk, and their ladders fill seats left to 
 	expect(
 		authored({ exclude: ["gpt-6.2-astra"] })({ harness: "codex", model: "openai/gpt-6.2-astra", effort: "medium" }),
 	).toBe(true);
-	expect(at("S", authored({ exclude: ["other-model"] }))).toBe("codex gpt-6.2-sol xhigh");
+	expect(at("S", authored({ exclude: ["other-model"] }))).toBe("codex gpt-6.2-sol high");
 	// --exclude-model avoids every model weaker than one it names too.
 	const sonnet = { harness: "claude" as const, model: "claude-sonnet-5-5", effort: "high" };
 	expect(authored({ exclude: ["claude-opus-5-5"] })(sonnet)).toBe(true);
