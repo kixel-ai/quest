@@ -1,6 +1,7 @@
 // quest test: picking tasks from a change, running them in their order through the gate and the Nix dev shell,
 // and collecting their reports.
 import { execFileSync, spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import {
 	chmodSync,
 	existsSync,
@@ -15,13 +16,16 @@ import {
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { expect, test } from "bun:test";
+import { expect, test, vi } from "bun:test";
 
+import { group, scope } from "../packages/cli/src/gate";
+import { gateLifetime } from "../packages/cli/src/gate-lifetime";
+import { interrupts } from "../packages/cli/src/interrupt";
 import { main } from "../packages/cli/src/main";
 import { HOST_METRICS_LIMITS, REFERENCE_LINE, argvName, parseHostLogEntry } from "../packages/core/src/core";
 import { reportProblem } from "../packages/cli/src/reports";
 import { type TestOptions, manifestProblems, nativeOs, test as questTest } from "../packages/cli/src/test";
-import { initRepository, tempDir } from "./fixture";
+import { initRepository, onTerminal, pipeReceipt, tempDir } from "./fixture";
 
 // The stubs are shell scripts.
 const posix = process.platform !== "win32";
@@ -218,6 +222,125 @@ test.if(posix)("fail-fast stops a task's command under an enclosing gate", async
 	);
 	expect(out.code).toBe(1);
 	expect(out.stderr).toContain("quest: slow cancelled in 0.0s: exit 143\n");
+});
+
+test.if(process.platform === "linux")("fail-fast stops a detached descendant in an enclosed task", async () => {
+	const fifo = join(tempDir(), "started");
+	execFileSync("mkfifo", [fifo]);
+	const dir = repository({
+		"quest.toml": [
+			task("slow", `trap 'exit 0' TERM; setsid ${quote(process.execPath)} leaf.js & wait`),
+			task("broken", `read -r _ < ${quote(fifo)}; exit 1`),
+		].join(""),
+		"leaf.js": `const fs = require('node:fs');
+			process.on('SIGTERM', () => fs.writeFileSync('.git/received', String(process.pid)));
+			fs.writeFileSync(${JSON.stringify(fifo)}, 'ready\\n');
+			setInterval(() => {}, 1000);`,
+	});
+	const bin = realQuest();
+	const command = [join(bin, "quest"), "--root", dir, "test", "--tier", "pr", "--all", "--no-cache", "--fail-fast"];
+	const cancel = { signal: new AbortController().signal, kill: AbortSignal.timeout(5_000) };
+	const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, QUEST_GATE_ADMITTED: "1" };
+	const status = await scope(`quest-gate-${randomUUID()}.scope`)(command, env, cancel);
+	expect(status).toBe(1);
+	const pid = readFileSync(join(dir, ".git/received"), "utf8");
+	const ps = spawnSync("ps", ["-p", pid, "-o", "stat="], { encoding: "utf8" });
+	expect(ps.status !== 0 || ps.stdout.trim().startsWith("Z")).toBe(true);
+});
+
+// The task's shell and its child keep the nested gate's token open, so only the follow-up signal stops them. Run
+// inside a Linux Quest scope, the run also takes the scope's path, which arms the same follow-up.
+test.if(posix)("fail-fast stops a task that ignores SIGTERM under a process-group gate", async () => {
+	const fifo = join(tempDir(), "started");
+	execFileSync("mkfifo", [fifo]);
+	const dir = repository({
+		"quest.toml": [
+			task("slow", `trap '' TERM; echo ready > ${quote(fifo)}; sleep 300 & wait`),
+			task("broken", `read -r _ < ${quote(fifo)}; exit 1`),
+		].join(""),
+	});
+	const bin = realQuest();
+	const command = [join(bin, "quest"), "--root", dir, "test", "--tier", "pr", "--all", "--no-cache", "--fail-fast"];
+	const cancel = { signal: new AbortController().signal, kill: new AbortController().signal };
+	const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, QUEST_GATE_ADMITTED: "1" };
+	expect(await group(command, env, cancel)).toBe(1);
+});
+
+// The outer gate's scope owner interrupts the detached task gates, since the terminal reaches only its foreground
+// group. Under a job-control shell, which gives `quest test` a foreground group of its own, `quest test` relays it.
+for (const [via, shell] of [
+	["", []],
+	[" through a job-control shell", ["bash", "-c", 'set -m; "$@"; exit $?', "bash"]],
+] as const) {
+	test.if(process.platform === "linux")(
+		`terminal Ctrl-C reaches tasks under an outer gate's scope${via}`,
+		async () => {
+			const dir = repository({
+				"quest.toml": task("task", `exec ${quote(process.execPath)} leaf.js`),
+				"leaf.js": `let signals = 0;
+				process.on('SIGINT', () => signals++);
+				console.log('ready');
+				setTimeout(() => console.log('interrupts=' + signals), 1000);`,
+			});
+			const bin = realQuest();
+			const owner = join(tempDir(), "owner.ts");
+			const source = (path: string) => JSON.stringify(fileURLToPath(new URL(path, import.meta.url)));
+			writeFileSync(
+				owner,
+				`import { scope } from ${source("../packages/cli/src/gate.ts")};
+			import { interrupts } from ${source("../packages/cli/src/interrupt.ts")};
+			const [unit, ...command] = process.argv.slice(2);
+			process.exit(await scope(unit)(command, process.env, interrupts()));`,
+			);
+			const command = [
+				process.execPath,
+				`--config=${fileURLToPath(new URL("../bunfig.toml", import.meta.url))}`,
+				owner,
+				`quest-gate-${randomUUID()}.scope`,
+				...shell,
+				join(bin, "quest"),
+				"--root",
+				dir,
+				"test",
+				"--tier",
+				"pr",
+				"--all",
+				"--no-cache",
+			];
+			const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, QUEST_GATE_ADMITTED: "1" };
+			const result = await onTerminal(command, "\x03", env);
+			expect(result.output).toContain("interrupts=1");
+			expect(result.code).toBe(130);
+		},
+	);
+}
+
+test.if(posix)("expiry of an enclosing process group gate kills a stubborn quest test task", async () => {
+	const ready = join(tempDir(), "pid");
+	const receipt = pipeReceipt(ready);
+	const dir = repository({
+		"quest.toml": task("stubborn", `trap '' TERM; echo "$$" > ${quote(ready)}; exec sleep 300`),
+	});
+	const quest = join(realQuest(), "quest");
+	const cancel = interrupts();
+	vi.useFakeTimers();
+	const lifetime = gateLifetime(cancel, { alive: () => true, close() {} });
+	const env = { ...process.env, QUEST_GATE_ADMITTED: "1" };
+	const result = group([quest, "--root", dir, "test", "--tier", "pr", "--all", "--no-cache"], env, cancel);
+	try {
+		lifetime.start(1_000);
+		const pid = (await receipt).trim();
+		vi.advanceTimersByTime(3_000);
+		await result;
+		const ps = spawnSync("ps", ["-p", pid, "-o", "stat="], { encoding: "utf8" });
+		expect(ps.status !== 0 || ps.stdout.trim().startsWith("Z")).toBe(true);
+	} finally {
+		cancel.force();
+		await result;
+		lifetime.close();
+		cancel.close();
+		vi.useRealTimers();
+	}
 });
 
 test.if(posix)("tasks get the tier, the merge base, and their environment inside the shell", async () => {
@@ -640,9 +763,11 @@ test.if(posix)("quest check reports a malformed quest.toml, and Nix tasks withou
 	const dir = tempDir();
 	mkdirSync(join(dir, ".git"));
 	write(dir, { "AGENTS.md": `${REFERENCE_LINE}\n`, "quest/README.md": "# Quests\n\n## Goal\n\nWork.\n" });
-	const check = async (root = dir) => {
+	// Without --no-stubs, which skips quest.toml, a repository's stubs must be current too.
+	expect(await main(["--root", dir, "init"], { stdout: () => {}, stderr: () => {} })).toBe(0);
+	const check = async (root = dir, ...flags: string[]) => {
 		let stderr = "";
-		const code = await main(["--root", root, "check", "--no-stubs"], {
+		const code = await main(["--root", root, "check", ...flags], {
 			stdout: () => {},
 			stderr: (text) => void (stderr += text),
 		});
@@ -650,6 +775,8 @@ test.if(posix)("quest check reports a malformed quest.toml, and Nix tasks withou
 	};
 	write(dir, { "quest.toml": '[tests.a]\ntier = "pr"\n' });
 	expect(await check()).toEqual({ code: 1, stderr: "quest: quest.toml: [tests.a]: missing `run`\n" });
+	// A binary built from the merge queue's base passes --no-stubs, and may predate the PR's quest.toml format.
+	expect(await check(dir, "--no-stubs")).toMatchObject({ code: 0, stderr: "" });
 	write(dir, { "quest.toml": '[tests.a]\ntier = "pr"\nrun = "x"\n' });
 	expect(await check()).toEqual({
 		code: 1,

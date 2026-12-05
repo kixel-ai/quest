@@ -437,9 +437,11 @@ each audit its binary ships that no quest names and `## Skipped audits` does
 not list, so an upgrade that adds an audit asks for `quest init`. A job that
 checks a PR with a binary built from the base passes `--no-stubs`, since that
 binary's skills would reject a PR that changes a stub, and its audit list one
-that ships a new audit with its stub; with it, any audit name passes, and the
-PR's own binary checks them in its own `quest check`. This repository's merge queue and
-`quest merge` do so. It also reads the repository's [`RISK.md`](#risk-tiers),
+that ships a new audit with its stub, and its manifest parser a `quest.toml` in
+a format it predates; with it, any audit name passes, `quest.toml` goes
+unchecked, and the PR's own binary checks them in its own `quest check`. This
+repository's merge queue and `quest merge` do so, though `quest merge` still
+checks `quest.toml` itself, below. It also reads the repository's [`RISK.md`](#risk-tiers),
 if any, and reports each `## High` or `## Low` item it cannot read,
 which would otherwise fail the next `quest review` on a branch from it.
 
@@ -892,7 +894,9 @@ It also refuses a head that fails `quest check --no-stubs --base <base> --branch
 <head branch>`, which it runs on git objects it fetches, so nothing from the
 head runs, and ignores findings the base or the head's merge base with it
 already has in a list entry or line the head left unchanged, so being behind
-the base adds none, while an entry the head edits owns its findings; run a `quest` the PR
+the base adds none, while an entry the head edits owns its findings. It also
+refuses a head whose `quest.toml` fails the check `--no-stubs` skips, read the
+same way; run a `quest` the PR
 cannot modify, since the head's own build could skip the check. A head without
 quests skips it when the base or its merge base has none, and one whose quest
 documents cannot be read is refused. While the base requires an approval the PR lacks, such as an
@@ -1449,19 +1453,40 @@ whose permission GitHub reports as write or higher. A bot is never one.
 
 ## Gate CPU-heavy commands
 
-`quest gate <command> [args...]` holds a CPU-heavy command until the host has
+`quest gate [--timeout <duration>] <command> [args...]` holds a CPU-heavy command until the host has
 room for it, across all of a user's repositories and worktrees:
 
 ```sh
 quest gate bun run test
 quest gate cargo build --release
+quest gate --timeout 90m cargo test --workspace
 ```
 
 Gate a command by the CPU it may use, not by how long it runs. Leave model
 calls, such as `quest review`, long-running servers, and quick tools such as
 formatters out of the gate: the first two wait rather than compute, a server
-never exits, so it would hold its admission forever, and a quick tool would
+would hold its admission for its lifetime, and a quick tool would
 only wait for room it barely uses.
+
+The default deadline is 55 minutes from admission. Time spent queued for
+resources is outside that budget. Pass `--timeout` to override it. A nested
+gate runs immediately and has a deadline only when given `--timeout`.
+Gate exits 124 if the deadline expires and also passes through 124 if the
+command returns it. At expiry or when the gate's parent exits, gate asks the
+command to stop and forcibly stops remaining processes after a short grace
+period. Windows terminates the job immediately.
+
+Over SSH, gate the remote command on its own non-pty connection. In a POSIX
+shell, use `exec` so the gate replaces the shell as the last command:
+
+```sh
+ssh -S none host 'cd <dir> && exec quest gate cargo test'
+```
+
+With cmd.exe or PowerShell, run plain `quest gate` as the session's last
+command. The local SSH client runs outside the gate. If the SSH server leaves
+the gate's parent running after disconnect, the deadline still bounds the
+remote command.
 
 Like every command Quest runs, the gated command gets the environment Quest was
 started with. Quest never loads the working directory's `.env` files, as Bun
@@ -1591,13 +1616,17 @@ on the host:
   and owns every descendant, including ones that start their own process group
   or session. Only a process that asks another service manager to start it
   escapes.
-  A cancelled gate waits until the scope is empty. A gate whose scope the user
+  A cancelled gate waits until the scope is empty. A terminal's Ctrl-C reaches
+  only its foreground process group, so the gate interrupts the scope's other
+  processes once itself, and kills whatever is left two seconds after the
+  command exits. A gate whose scope the user
   manager has not started within 60 seconds fails, naming the scope, and
   cancels its start job; a healthy manager starts one in well under that.
 - macOS, and Linux without such a user manager (as in most containers and on
   Ubuntu 22.04), run the command as the leader of a new session and own its
-  process group. A descendant that moves to another process group or session,
-  as a daemon does, is outside it. The command runs under `nice -n 10`. The session has no controlling terminal: the
+  process group. Nested gates register their process groups with the enclosing
+  gate so an enclosing kill reaches them too. Other descendants that move to
+  another process group or session are outside it. The command runs under `nice -n 10`. The session has no controlling terminal: the
   command keeps the terminal as its streams, but cannot open `/dev/tty`, and
   Ctrl-Z suspends only Quest. Nothing reports that a process group emptied, so
   the command gets a pipe on descriptor 3, which every descendant inherits
@@ -1612,30 +1641,25 @@ on the host:
   Ctrl-C reaches every process on the console, and killing the gate
   terminates the job.
 
-A nested invocation runs immediately inside the admitted command. A gate inside
-another Quest scope, such as `quest worktree run`, still runs its command in a
-background scope of its own, so only the gated command yields the CPU, not the
-rest of the enclosing scope. That scope is bound to the enclosing one, so the
-enclosing owner's kill stops it too, and the gate forwards that owner's signals
-to it. Internal compiler or test worker parallelism remains
-the command's responsibility.
+A nested invocation runs immediately inside the admitted command. It forwards
+signals to its own process group or Linux child cgroup. The enclosing gate can
+still kill all nested commands. Outside an admission, a gate inside another
+Quest scope, such as `quest worktree run`, runs its command in a separate
+background scope, so only the gated command yields the CPU. The new scope is
+bound to the enclosing one, whose kill stops it too. Internal compiler or test
+worker parallelism remains the command's responsibility.
 
 This repository's `just check` and `just test` run through the gate.
 
 Arguments, working directory, environment, terminal streams, and the exit
-status pass through, and waiting happens before the command starts. Each
-process gets a cancelling signal once from Quest: a nested gate, or one inside
-another Quest scope, leaves both the signal and the second signal's kill to
-the enclosing owner, which already delivers them to everything it holds. A
-signal sent with `kill` to such a gate alone therefore does not reach its
-command. Just forwards SIGTERM to the command it runs, so that command gets it
+status pass through. There is no deadline for the wait for admission. Just
+forwards SIGTERM to the command it runs, so that command gets it
 a second time. A gate that Just runs therefore takes one more SIGTERM after a
 first one as Just's copy, not as a second signal: a SIGTERM to Just's process
 group reaches the gate both directly and through Just. A repeated SIGTERM still
 kills, though when sent to Just or the gate alone, or when the two copies
 arrive together, it takes a third; a repeated Ctrl-C, which Just does not
-forward, kills at the second. There is no timeout: a command waits its turn for as long
-as the host stays busy.
+forward, kills at the second.
 
 ## Run CI tests from quest.toml
 
@@ -1771,7 +1795,7 @@ value, that each `after` names a test of the same or an earlier tier or a
 setup step that runs on every OS the task does, without a cycle, and the root `flake.nix` below.
 `quest/core` exports the parser, `parseQuestManifest`, with no
 Node or Nix dependency, so a service such as Kixel Quest can validate a
-manifest straight from a git tree.
+manifest straight from a git tree. `quest check --no-stubs` skips this check.
 
 A `quest.toml` opts the repository into Kixel Quest, which needs Nix, so
 `quest check` also requires a regular root `flake.nix`, even when every task
