@@ -402,6 +402,7 @@ export {
 	readMetrics,
 	reportDirs,
 } from "./ci-reports";
+export { unitNameSegment } from "./unit-name";
 export {
 	QUEUE_EVENT_LIMIT,
 	QUEUE_REASON_LIMIT,

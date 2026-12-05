@@ -1,4 +1,5 @@
 import { parser } from "./parse";
+import { isPackageUnitName } from "./unit-name";
 
 // The wire shapes of Kixel Quest's task result cache: `POST /tasks/lookup` asks which units a run's digests have a
 // recorded pass for, answering each hit with a URL to download it from, and `POST /tasks/upload` records one pass. A
@@ -39,8 +40,6 @@ const NAME_LIMIT = 200;
 
 /** A task name, as `quest.toml` allows one. */
 const TASK = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
-/** A Cargo package name, ASCII only. */
-const CRATE = /^[A-Za-z0-9_][A-Za-z0-9_-]*$/;
 /** `quest run`'s digest: a hex SHA-256. */
 const DIGEST = /^[0-9a-f]{64}$/;
 const BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
@@ -64,7 +63,7 @@ export interface TaskResources {
 /** A recorded pass: what `quest run` replays on a hit. */
 export interface TaskResult {
 	task: string;
-	/** The crate of a Cargo task's run, else null. */
+	/** The Cargo crate or npm package of a task's run, else null. */
 	crate: string | null;
 	/** How long the run that recorded it took. */
 	seconds: number;
@@ -151,11 +150,16 @@ function scope(value: Record<string, unknown>): TaskScope {
 	};
 }
 
-/** A name that is part of a storage key: short, and matching `pattern`, so no key escapes its prefix. */
+/** A name that is short and matches the pattern for its part of a storage key. */
 const named = (value: unknown, pattern: RegExp, field: string): string =>
 	typeof value === "string" && value.length <= NAME_LIMIT && pattern.test(value) ? value : wire.fail(field);
 
-const crateOf = (value: unknown, field: string): string | null => (value === null ? null : named(value, CRATE, field));
+function crateOf(value: unknown, field: string): string | null {
+	if (value === null) return null;
+	return typeof value === "string" && value.length <= NAME_LIMIT && isPackageUnitName(value)
+		? value
+		: wire.fail(field);
+}
 
 function lookupUnits<T>(value: unknown, parse: (unit: Record<string, unknown>) => T): T[] {
 	if (!Array.isArray(value) || value.length === 0 || value.length > TASK_LOOKUP_LIMIT)

@@ -5,7 +5,14 @@ import { dirname, join } from "node:path";
 
 import { expect, test } from "bun:test";
 
-import { CI_MESSAGE_LIMIT, CI_NAME_LIMIT, type CiUpload, parseCi, readJunit } from "@kixel-ai/quest-core/core";
+import {
+	CI_MESSAGE_LIMIT,
+	CI_NAME_LIMIT,
+	type CiUpload,
+	parseCi,
+	readJunit,
+	unitNameSegment,
+} from "@kixel-ai/quest-core/core";
 
 import { type CiPostOptions, batches, ciPost, readReports } from "../packages/cli/src/ci-post";
 import { tempDir } from "./fixture";
@@ -94,6 +101,7 @@ test("posts a run's tests and benchmark points, checked as the server checks the
 	const dir = reports({
 		"test/junit.xml": JUNIT,
 		"test/moq-relay/junit.xml": '<testsuite name="relay"><testcase name="connects" time="2"/></testsuite>',
+		"test/%40moq%2Flite/junit.xml": '<testsuite name="lite"><testcase name="connects"/></testsuite>',
 		"bench/metrics.json": METRICS,
 	});
 	const fake = server();
@@ -104,7 +112,7 @@ test("posts a run's tests and benchmark points, checked as the server checks the
 	};
 	const line = await ciPost(options({ report: dir }), { env, fetch: fake.fetch, now: () => NOW });
 	expect(line).toBe(
-		"posted kixel-ai/quest run 123456789 attempt 2 job windows-X64 (failure): 6 tests and 2 benchmark points",
+		"posted kixel-ai/quest run 123456789 attempt 2 job windows-X64 (failure): 7 tests and 2 benchmark points",
 	);
 	expect(fake.tokenRequests).toEqual([
 		"https://token.actions.example/?x=1&audience=kixel.quest%2Fci bearer request-token",
@@ -145,6 +153,7 @@ test("posts a run's tests and benchmark points, checked as the server checks the
 	// A testcase with no class files under its suite.
 	expect(byName["test//moq/suiteless"]!.status).toBe("passed");
 	expect(byName["test/moq-relay/relay/connects"]).toMatchObject({ crate: "moq-relay", durationMs: 2000 });
+	expect(byName["test/@moq/lite/lite/connects"]).toMatchObject({ task: "test", crate: "@moq/lite" });
 	// The base's sample describes another commit and is left out.
 	expect(body.benchmarks).toEqual([
 		{ benchmark: "parse", measure: "latency", unit: "ns", value: 12.5, lower: 11, upper: null },
@@ -176,6 +185,24 @@ test("a host's ingest token wins over the job's OIDC token, and a run without re
 	});
 });
 
+test("scoped report unit names round trip through a single directory", () => {
+	const files = Object.fromEntries(
+		["@kixel-ai/quest-core", "@moq/lite."].map((name) => [
+			`check/${unitNameSegment(name)}/junit.xml`,
+			'<testsuite name="unit"><testcase name="passes"/></testsuite>',
+		]),
+	);
+	expect(Object.keys(files)).toEqual([
+		"check/%40kixel-ai%2Fquest-core/junit.xml",
+		"check/%40moq%2Flite%2E/junit.xml",
+	]);
+	expect(
+		readReports(reports(files), HEAD)
+			.tests.map(({ crate }) => crate)
+			.sort(),
+	).toEqual(["@kixel-ai/quest-core", "@moq/lite."]);
+});
+
 test("fails before posting without a credential, outside a job, or on a report it cannot read", async () => {
 	const fake = server();
 	const post = (env: Record<string, string>, fields: Partial<CiPostOptions> = {}) =>
@@ -193,6 +220,9 @@ test("fails before posting without a credential, outside a job, or on a report i
 		"a: its root is report, not testsuites or testsuite",
 	);
 	await expect(post(token, { report: reports({ "a/b/c/junit.xml": JUNIT }) })).rejects.toThrow(/not a report path/);
+	await expect(post(token, { report: reports({ "a/%40a%2F..%2Fx/junit.xml": JUNIT }) })).rejects.toThrow(
+		/not a report path/,
+	);
 	await expect(post(token, { report: join(tempDir(), "missing") })).rejects.toThrow(/ENOENT/);
 	expect(fake.posts).toEqual([]);
 });
