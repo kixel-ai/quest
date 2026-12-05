@@ -500,6 +500,11 @@ describe("quest rm", () => {
 			"quest/m1 is a milestone holding 1 other quest documents",
 		);
 		expect(staged(tree)).toEqual(["?? quest/m1/draft.md"]);
+		// A milestone README deleted in the editor but still tracked keeps the guard.
+		rmSync(join(tree.path, "quest/m1/README.md"));
+		expect((await quest(tree, "rm", "-r", "quest/m1")).stderr).toContain(
+			"quest/m1 is a milestone holding 1 other quest documents",
+		);
 	});
 
 	test("removes an empty milestone, m0 included, and the links to it", async () => {

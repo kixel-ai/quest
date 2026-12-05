@@ -151,14 +151,33 @@ export function saveFlaky(state: string, tests: FlakyTest[]): void {
 }
 
 /**
- * Tell a round's fixer, in its `checkout`'s `.git`, which tests flaked before and are not yet disabled,
- * by the signature it should reuse, so a second flake of one is recognized and disabled.
+ * Move each of `pending`'s quests, not yet disabled, whose milestone the base at `base` no longer keeps, as after `quest rm` retires
+ * it, so the fixer names a path the base can hold. Returns whether any moved.
  */
-export function writeKnownFlaky(state: string, checkout: string): void {
+function refresh(root: string, base: string, tests: FlakyTest[], pending = tests): boolean {
+	let moved = false;
+	for (const test of pending) {
+		if (test.quest === undefined || test.disable !== undefined) continue;
+		const readme = `${posix.dirname(posix.dirname(test.quest))}/README.md`;
+		if (tryGit(root, ["cat-file", "-e", `${base}:${readme}`]).status === 0) continue;
+		test.quest = questFor(root, base, tests, test.failure) ?? undefined;
+		moved = true;
+	}
+	return moved;
+}
+
+/**
+ * Tell a round's fixer, in its `checkout`'s `.git`, which tests flaked before and are not yet disabled,
+ * by the signature it should reuse, so a second flake of one is recognized and disabled. Each quest path
+ * is one the base at `base`, in the daemon's `root`, can hold.
+ */
+export function writeKnownFlaky(state: string, checkout: string, root: string, base: string): void {
 	const latest = (test: FlakyTest) => test.verdicts.reduce((at, verdict) => (verdict.at > at ? verdict.at : at), "");
 	const known: KnownFlaky[] = [];
 	let bytes = 2;
-	for (const test of readFlaky(state)
+	const tests = readFlaky(state);
+	if (refresh(root, base, tests)) saveFlaky(state, tests);
+	for (const test of tests
 		.filter((test) => test.disable === undefined && test.verdicts.length > 0)
 		.sort((a, b) => latest(b).localeCompare(latest(a)))) {
 		if (test.quest === undefined) continue;
@@ -207,12 +226,7 @@ export function recordFlaky(root: string, state: string, round: FlakyRound): str
 		tests.push(test);
 	}
 	const output: string[] = [];
-	// A pending test's quest moves once the base no longer keeps its milestone, as after `quest rm` retires it, so the
-	// next round's fixer is told a path it can name.
-	if (test.quest !== undefined && test.disable === undefined) {
-		const readme = `${posix.dirname(posix.dirname(test.quest))}/README.md`;
-		if (tryGit(root, ["cat-file", "-e", `${round.base.sha}:${readme}`]).status !== 0) test.quest = undefined;
-	}
+	refresh(root, round.base.sha, tests, [test]);
 	// With no milestone to hold its follow-up quest, the test is never listed as known, so nothing disables it.
 	test.quest ??= questFor(root, round.base.sha, tests, round.failure) ?? undefined;
 	if (test.quest === undefined)
