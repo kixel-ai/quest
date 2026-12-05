@@ -1,7 +1,7 @@
 // quest.toml: its schema, the problems a malformed one reports, and the tests and setup steps a run picks from it.
 import { expect, test } from "bun:test";
 
-import { type Manifest, type TaskPick, parseQuestManifest, pickTasks } from "../packages/core/src/core";
+import { type Manifest, type TaskPick, parseQuestManifest, pickTasks, unitMatches } from "../packages/core/src/core";
 
 const manifest = (text: string): Manifest => {
 	const parsed = parseQuestManifest(text);
@@ -70,7 +70,8 @@ nix = false
 		os: ["linux", "macos"],
 		capabilities: [],
 		nix: true,
-		cargo: false,
+		workspace: null,
+		excludeUnits: [],
 		// test runs after it, and a reused pass would restore none of its files.
 		cache: false,
 		environment: {},
@@ -107,7 +108,7 @@ run = "x"
 tier = "pr"
 run = "x"
 after = ["build"]
-cargo = true
+workspace = "cargo"
 
 [tests.kept]
 tier = "pr"
@@ -130,21 +131,48 @@ tier = "pr"
 run = "x"
 metrics = "out/bench.json"
 `);
-	expect(parsed.tasks.map(({ name, cache, cargo }) => ({ name, cache, cargo }))).toEqual([
-		{ name: "build", cache: false, cargo: false },
-		{ name: "test", cache: true, cargo: true },
-		{ name: "kept", cache: true, cargo: false },
-		{ name: "host", cache: false, cargo: false },
+	expect(parsed.tasks.map(({ name, cache, workspace }) => ({ name, cache, workspace }))).toEqual([
+		{ name: "build", cache: false, workspace: null },
+		{ name: "test", cache: true, workspace: "cargo" },
+		{ name: "kept", cache: true, workspace: null },
+		{ name: "host", cache: false, workspace: null },
 		// A reused pass would skip a live suite's rerun or fresh metrics.
-		{ name: "interop", cache: false, cargo: false },
-		{ name: "bench", cache: false, cargo: false },
+		{ name: "interop", cache: false, workspace: null },
+		{ name: "bench", cache: false, workspace: null },
 	]);
 	expect(
-		problems('[tests.a]\ntier = "pr"\nrun = "x"\nnix = false\ncache = true\nenvironment = { QUEST_CRATE = "a" }\n'),
+		problems('[tests.a]\ntier = "pr"\nrun = "x"\nnix = false\ncache = true\nenvironment = { QUEST_UNITS = "a" }\n'),
 	).toEqual([
-		"quest.toml: [tests.a] environment: quest test sets `QUEST_CRATE` itself",
+		"quest.toml: [tests.a] environment: quest test sets `QUEST_UNITS` itself",
 		"quest.toml: [tests.a] cache: nothing pins the toolchain of a task without Nix, so its result cannot be reused",
 	]);
+});
+
+test("a workspace test runs its selected units at once, so QUEST_CRATE and per-unit metrics are refused", () => {
+	expect(
+		manifest(
+			'[tests.t]\ntier = "pr"\nrun = "bash scripts/test-crates.sh"\nworkspace = "cargo"\nexclude_units = ["*-fuzz"]\n',
+		).tasks[0],
+	).toMatchObject({ workspace: "cargo", excludeUnits: ["*-fuzz"] });
+	expect(
+		problems(
+			'[tests.a]\ntier = "pr"\nrun = \'cargo nextest run -p "$QUEST_CRATE"\'\nworkspace = "cargo"\nmetrics = "m.json"\n',
+		),
+	).toEqual([
+		"quest.toml: [tests.a] metrics: a workspace task runs many units at once, so no metrics file can be one unit's",
+		"quest.toml: [tests.a] run: `QUEST_CRATE` is gone: a workspace task runs every selected unit at once, named by `QUEST_UNITS` and, for Cargo, `QUEST_CARGO_PACKAGES`",
+	]);
+	expect(problems('[tests.a]\ntier = "pr"\nrun = "x"\ncargo = true\nexclude_units = ["a b"]\n')).toEqual([
+		'quest.toml: [tests.a] cargo: `cargo = true` is now `workspace = "cargo"`, which runs only the crates a change reaches, at once',
+		"quest.toml: [tests.a] exclude_units: `a b`: expected a unit name, with `*` and `?` wildcards",
+		"quest.toml: [tests.a] exclude_units: applies only to a task with `workspace`",
+	]);
+	expect(problems('[tests.a]\ntier = "pr"\nrun = "x"\nworkspace = "go"\n')).toEqual([
+		'quest.toml: [tests.a] workspace: expected "cargo"',
+	]);
+	expect(unitMatches("*-fuzz", "moq-fuzz")).toBe(true);
+	expect(unitMatches("*-fuzz", "moq-fuzzy")).toBe(false);
+	expect(unitMatches("moq.?", "moq-a")).toBe(false);
 });
 
 test("an empty manifest has the default repo and no tasks", () => {

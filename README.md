@@ -1682,7 +1682,7 @@ paths = ["rs/", "Cargo.*"]        # run when a change touches one; any change wh
 
 [tests.test]
 tier = "gate"
-run = 'cargo nextest run --profile ci -p "$QUEST_CRATE"'
+run = 'cargo nextest run --profile ci $QUEST_CARGO_PACKAGES'
 after = ["codegen"]               # starts once codegen passes, and pulls it in
 paths = ["rs/", "Cargo.*"]
 exclude = ["rs/**/*.md"]          # never selects the task
@@ -1692,7 +1692,8 @@ os = ["linux", "macos"]           # default: linux and macos, or all three with 
 capabilities = ["kvm"]            # what a dispatcher routes the task's host on
 environment = { RUST_BACKTRACE = "1" }
 pass = ["GITHUB_STEP_SUMMARY"]    # the caller's, which a cached task also gets
-cargo = true                      # run once per workspace crate, with QUEST_CRATE set
+workspace = "cargo"               # cache per crate, running the missed ones at once
+exclude_units = ["*-fuzz"]        # crates it never runs
 cache = true                      # reuse a pass for the same inputs; see below for the default
 junit = "target/nextest/ci/junit.xml"
 
@@ -1846,7 +1847,8 @@ cache, runs directly in that environment, without entering the shell again, so
 it gets the toolchain its digest names even inside a stale entered shell. A
 keyed task gets:
 
-- its `environment`, `QUEST_TIER`, `QUEST_BASE`, and `QUEST_CRATE`
+- its `environment`, `QUEST_TIER`, `QUEST_BASE`, and, for a workspace task,
+  `QUEST_UNITS` and `QUEST_CARGO_PACKAGES`
 - the caller's `LANG`, `LC_ALL`, `LC_CTYPE`, `TZ`, `CI`, `RUSTFLAGS`,
   `RUSTDOCFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, `CARGO_ENCODED_RUSTDOCFLAGS`,
   `CARGO_INCREMENTAL`, `CARGO_NET_OFFLINE`, and `CARGO_PROFILE_*`,
@@ -1899,16 +1901,40 @@ after it.
 The digest leaves out `QUEST_TIER` and `QUEST_BASE`, so a pass holds across
 tiers and rebases; a task whose outcome depends on either sets `cache = false`.
 
-A task with `cargo = true` runs once per crate of the Cargo workspace at the
-repository root, one crate at a time, with `QUEST_CRATE` naming it, such as
-`cargo nextest run -p "$QUEST_CRATE"`. Its output and reports carry
-`<task>:<crate>`, and `--report` copies them to `<dir>/<task>/<crate>/`.
-`quest test` reads the workspace with `cargo metadata --locked
---all-features`, so a stale `Cargo.lock` fails the run and optional
-dependencies count. Each crate's digest reads:
+A task with `workspace = "cargo"` has a unit per crate of the Cargo workspace
+at the repository root, less the crates its `exclude_units` patterns match,
+such as `*-fuzz`. `quest test` reads the workspace with `cargo metadata
+--locked --all-features`, so a stale `Cargo.lock` fails the run and optional
+dependencies count.
+
+A change selects the crates it reaches: those whose files it touches, and the
+crates that depend on them. A crate's own `benches/`, and examples, tests, or
+binaries whose source lies outside its directory (such as
+`test/interop/clients/rust/`), reach that crate alone. `--all`, `--only`, and a
+change to `quest.toml`, an `invalidate_all` path, or the root `Cargo.toml` or
+`Cargo.lock` take every crate, whose digests then tell which ones changed.
+
+Each selected crate takes its own cached pass. The crates that miss run at
+once, in one run of the task, so one Cargo builds them in parallel, with
+`QUEST_UNITS` naming them, space-separated, and `QUEST_CARGO_PACKAGES` holding
+a `-p <package ID>` for each, such as `cargo nextest run
+$QUEST_CARGO_PACKAGES`. A package ID names a workspace crate even where a
+registry package shares its name. The command, or a script it runs, must test
+exactly those crates. When that run exits 0 and its `junit` report is valid
+and records no failure, each crate passes and records its pass under its own
+digest, with the testsuites of the report whose nextest test binary names it
+(`crate`, or `crate::target`), which `--report` copies to
+`<dir>/<task>/<crate>/junit.xml`. A report naming a crate the run was not
+given fails every crate of the run. A failed run records no pass, so its
+crates all run again. The task's declared report holds the last run's whole
+report, while a hit replays its pass's share under `--report` alone. A
+workspace task cannot declare `metrics`, which no crate could own.
+
+Each crate's digest reads:
 
 - its own directory, and those of the path crates it depends on, without
-  their dev-dependencies
+  their dev-dependencies or their `benches/`, plus the directories of targets
+  they build that lie outside them
 - the registry and git packages they resolve to, with their features
 - the root `Cargo.toml`, with only the `[workspace.dependencies]` entries its closure uses
 - `.cargo/config.toml`, `rust-toolchain.toml`, and `.config/nextest.toml`

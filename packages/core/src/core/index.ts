@@ -80,6 +80,7 @@ export {
 	type TaskTier,
 	parseQuestManifest,
 	pickTasks,
+	unitMatches,
 } from "./manifest";
 export { type Moved, type Source, move, promote, relocate, remove } from "./edit";
 export { comparePaths, normalize } from "./path";
@@ -329,6 +330,7 @@ export {
 	readJunit,
 	readMetrics,
 	reportDirs,
+	splitJunit,
 } from "./ci-reports";
 export { unitNameSegment } from "./unit-name";
 export { QUEUE_EVENT_LIMIT, QUEUE_REASON_LIMIT, type QueueEvent, type QueueUpload, parseQueue } from "./queue";

@@ -344,7 +344,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"root, it runs directly; otherwise it runs through nix develop --command. A cached Nix task, and each Nix " +
 				"task it runs after, runs directly in the dev shell's environment, captured once per run with nix develop " +
 				"--command env -0 from the caller's PATH, home, temporary and XDG directories, credentials, and gate, " +
-				"Nix, and mbx settings, plus its environment table, its pass list, QUEST_TIER, QUEST_BASE, QUEST_CRATE, " +
+				"Nix, and mbx settings, plus its environment table, its pass list, QUEST_TIER, QUEST_BASE, QUEST_UNITS, " +
 				"and the caller's locale, TZ, CI, and Cargo, rustc, and nextest flags, over the shell's, and its digest " +
 				"records each such variable it ends up with, so nothing its digest leaves out reaches it. " +
 				"quest and bash must be on PATH, env when a task run outside nix develop has an environment table, " +
@@ -359,9 +359,17 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"failure is a miss. A failed task skips the tasks after it, and " +
 				"with --fail-fast also stops every running task. Exits 1 when a task fails or a report is " +
 				"malformed.\n\n" +
-				"A task with cargo = true runs once per crate of the Cargo workspace at the repository root, which " +
-				"cargo metadata --locked --all-features lists, with QUEST_CRATE naming the crate, one crate at a " +
-				"time; its reports copy to <dir>/<task>/<crate>/.\n\n" +
+				'A task with workspace = "cargo" has a unit per crate of the Cargo workspace at the repository root, ' +
+				"which cargo metadata --locked --all-features lists, less those exclude_units patterns such as " +
+				"*-fuzz match. A change selects the crates whose files it touches, with the crates depending on " +
+				"them, a crate's own benches/, and examples, tests, or binaries outside its directory, reaching it alone, unless --all, --only, or a change to " +
+				"quest.toml, invalidate_all, or the root Cargo.toml or Cargo.lock takes every crate. Each crate takes " +
+				"its own cached pass, and the crates that miss run at once, in one run of the task with QUEST_UNITS " +
+				"naming them and QUEST_CARGO_PACKAGES holding a -p <package ID> for each, which its command must " +
+				"honor. Once that run exits 0 with a valid junit report, each crate passes and records its own " +
+				"pass with the report's testsuites its nextest test binaries name (crate or crate::target), " +
+				"copied to <dir>/<task>/<crate>/junit.xml; a report naming a crate the run was not given fails " +
+				"them all, and a failed run caches none.\n\n" +
 				"A test with cache, by default a Nix test outside the nightly tier that declares no " +
 				"metrics and that no other task runs after, takes a pass this user recorded on this host for the " +
 				"same inputs instead of running, and records each pass whose inputs did not change as it ran, under " +

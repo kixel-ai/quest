@@ -343,8 +343,18 @@ export function shellEnvironment(
 /** One crate of a Cargo workspace and everything its tests build from. */
 export interface CargoCrate {
 	name: string;
-	/** The directories, from the workspace root, of the crate and each workspace crate it depends on. */
+	/** Cargo's package ID, a spec `-p` takes even where a dependency from a registry shares the crate's name. */
+	id: string;
+	/**
+	 * The directories, from the workspace root, of the crate and each path crate it depends on, with any directory
+	 * outside them holding the source of a target that a dependent builds too, such as a library.
+	 */
 	dirs: string[];
+	/**
+	 * The directories only the crate's own tests read: its `benches/`, and any outside its directory holding only
+	 * examples, benchmarks, tests, or binaries, which no dependent builds. A change there selects no dependent.
+	 */
+	local: string[];
 	/** Each registry or git package it depends on, by name, version, source, and enabled features. */
 	packages: string[];
 	/** The name of every package in its closure, itself included. */
@@ -356,7 +366,7 @@ export interface CargoCrate {
 	unlisted: string[];
 }
 
-/** A workspace's crates, and the directory of every crate with a path source, members or not. */
+/** A workspace's crates, and every directory a file belongs to the crate of: path crates' own, members or not, and their targets'. */
 export interface CargoWorkspace {
 	crates: CargoCrate[];
 	dirs: string[];
@@ -372,16 +382,20 @@ interface Metadata {
 		source: string | null;
 		manifest_path: string;
 		dependencies?: { kind: string | null; path?: string }[];
+		targets?: { kind: string[]; src_path: string; name: string }[];
 	}[];
 	resolve: {
 		nodes: { id: string; features: string[]; deps: { pkg: string; dep_kinds: { kind: string | null }[] }[] }[];
 	};
 }
 
+/** Target kinds no dependent builds, whose sources a change can reach only their own crate's tests through. */
+const LOCAL_KINDS = new Set(["example", "bench", "test", "bin"]);
+
 /**
  * The crates of the workspace at `top`, from `cargo metadata --locked --format-version 1`'s output: each member,
  * the crates it depends on through every kind of dependency, and what those depend on to build, without their
- * dev-dependencies. A path crate outside the repository is an error, since nothing would hash its source.
+ * dev-dependencies. A path crate or target source outside the repository is an error, since nothing would hash it.
  */
 export function cargoWorkspace(output: string, top: string): CargoWorkspace {
 	const metadata = JSON.parse(output) as Metadata;
@@ -389,27 +403,39 @@ export function cargoWorkspace(output: string, top: string): CargoWorkspace {
 		throw new Error("cargo metadata printed no packages and resolve graph");
 	if (relative(top, metadata.workspace_root) !== "")
 		throw new Error(
-			`cargo = true needs the Cargo workspace at the repository root, not ${metadata.workspace_root}`,
+			`workspace = "cargo" needs the Cargo workspace at the repository root, not ${metadata.workspace_root}`,
 		);
 	const packages = new Map(metadata.packages.map((each) => [each.id, each]));
 	const nodes = new Map(metadata.resolve.nodes.map((node) => [node.id, node]));
-	const dir = (id: string): string | null => {
-		const found = packages.get(id)!;
-		if (found.source !== null) return null;
-		const path = relative(metadata.workspace_root, dirname(found.manifest_path));
-		if (path.startsWith("..") || isAbsolute(path))
-			throw new Error(
-				`crate ${found.name} is a path dependency outside the repository, at ${found.manifest_path}`,
-			);
-		return path.split(sep).join("/");
+	const inside = (path: string, what: string): string => {
+		const found = relative(metadata.workspace_root, path);
+		if (found.startsWith("..") || isAbsolute(found)) throw new Error(`${what} outside the repository, at ${path}`);
+		return found.split(sep).join("/");
 	};
+	/** A path crate's directory, the target directories its dependents read, and those only its own tests read. */
+	const layout = new Map<string, { dir: string; shared: string[]; local: string[] }>();
+	for (const each of metadata.packages) {
+		if (each.source !== null) continue;
+		const dir = inside(dirname(each.manifest_path), `crate ${each.name} is a path dependency`);
+		const shared = new Set<string>();
+		const local = new Set<string>([dir === "" ? "benches" : `${dir}/benches`]);
+		for (const target of each.targets ?? []) {
+			const at = inside(
+				dirname(target.src_path),
+				`crate ${each.name} has the source of its target ${target.name}`,
+			);
+			if (dir === "" || at === dir || at.startsWith(`${dir}/`)) continue;
+			(target.kind.every((kind) => LOCAL_KINDS.has(kind)) ? local : shared).add(at);
+		}
+		layout.set(each.id, { dir, shared: [...shared], local: [...local] });
+	}
 	// A path crate by its directory, so a declared path dependency the resolve graph has no edge to, such as an
 	// optional one a task's feature flags enable on a crate outside the workspace while another crate needs it anyway,
 	// still joins the closure.
 	const byDir = new Map(
 		metadata.packages.flatMap((each) => (each.source === null ? [[dirname(each.manifest_path), each.id]] : [])),
 	);
-	const crates = metadata.workspace_members.map((member) => {
+	const crates = metadata.workspace_members.map((member): CargoCrate => {
 		const seen = new Set<string>();
 		const unlisted = new Set<string>();
 		const visit = (id: string, root: boolean) => {
@@ -426,31 +452,34 @@ export function cargoWorkspace(output: string, top: string): CargoWorkspace {
 			}
 		};
 		visit(member, true);
-		const dirs: string[] = [];
+		const dirs = new Set<string>();
 		const external: string[] = [];
 		for (const id of seen) {
-			const path = dir(id);
-			if (path !== null) dirs.push(path);
-			else {
+			const path = layout.get(id);
+			if (path !== undefined) {
+				dirs.add(path.dir);
+				for (const each of path.shared) dirs.add(each);
+			} else {
 				const { name, version, source } = packages.get(id)!;
 				const features = [...(nodes.get(id)?.features ?? [])].sort().join(",");
 				external.push(`${name} ${version} ${source} [${features}]`);
 			}
 		}
 		const names = [...new Set([...seen].map((id) => packages.get(id)!.name))].sort();
+		const own = packages.get(member)!;
 		return {
-			name: packages.get(member)!.name,
-			dirs: dirs.sort(),
+			name: own.name,
+			id: own.id,
+			dirs: [...dirs].sort(),
+			local: [...layout.get(member)!.local].sort(),
 			packages: external.sort(),
 			names,
 			unlisted: [...unlisted].sort(),
 		};
 	});
-	const dirs = metadata.packages.flatMap((each) => {
-		const path = dir(each.id);
-		return path === null ? [] : [path];
-	});
-	return { crates: crates.sort((a, b) => (a.name < b.name ? -1 : 1)), dirs };
+	const dirs = new Set<string>();
+	for (const { dir, shared, local } of layout.values()) for (const each of [dir, ...shared, ...local]) dirs.add(each);
+	return { crates: crates.sort((a, b) => (a.name < b.name ? -1 : 1)), dirs: [...dirs].sort() };
 }
 
 /** Files at a Cargo workspace's root that every crate builds or tests with. */
@@ -479,13 +508,15 @@ export function workspaceManifest(text: string, names: readonly string[]): strin
 	return JSON.stringify(manifest);
 }
 
-/** The files `task` reads, where `crate` names the crate of a Cargo task's run, from the files `files` lists. */
-export function inputFiles(
+/**
+ * Whether `task` reads the file at `path`, of Git mode `mode`, where `cargo` names the crate of a Cargo workspace
+ * task's unit: what its digest hashes, and, for a changed path, what selects the unit.
+ */
+export function reads(
 	task: ManifestTask,
-	files: TreeFile[],
 	invalidateAll: string[],
 	cargo: { crate: CargoCrate; workspace: CargoWorkspace } | null,
-): TreeFile[] {
+): (path: string, mode: string) => boolean {
 	const owner = (path: string): string | undefined => {
 		let found: string | undefined;
 		for (const dir of cargo!.workspace.dirs)
@@ -493,15 +524,16 @@ export function inputFiles(
 				found = dir;
 		return found;
 	};
-	const reads = ({ path, mode }: TreeFile): boolean => {
+	const own = (path: string, mode: string): boolean => {
 		if (task.inputs.some((pattern) => matches(pattern, path))) return true;
 		if (cargo === null) return task.paths === null || task.paths.some((pattern) => matches(pattern, path));
 		if (CARGO_SHARED.includes(path)) return true;
+		const { dirs, local } = cargo.crate;
 		// A submodule holding one of the crate's directories, whose files Git lists only as its commit.
-		if (mode === "160000" && cargo.crate.dirs.some((dir) => dir === path || dir.startsWith(`${path}/`)))
+		if (mode === "160000" && [...dirs, ...local].some((dir) => dir === path || dir.startsWith(`${path}/`)))
 			return true;
 		const dir = owner(path);
-		if (dir !== undefined && cargo.crate.dirs.includes(dir)) return true;
+		if (dir !== undefined && (dirs.includes(dir) || local.includes(dir))) return true;
 		// Outside the member crates, even where a root package owns it: a file the task's paths select, such as test
 		// configuration. The workspace's manifest and lockfile count only as far as the crate's closure reads them.
 		return (
@@ -511,11 +543,35 @@ export function inputFiles(
 			(task.paths?.some((pattern) => matches(pattern, path)) ?? false)
 		);
 	};
-	return files.filter(
-		(file) =>
-			invalidateAll.some((pattern) => matches(pattern, file.path)) ||
-			(reads(file) && !task.exclude.some((pattern) => matches(pattern, file.path))),
-	);
+	return (path, mode) =>
+		invalidateAll.some((pattern) => matches(pattern, path)) ||
+		(own(path, mode) && !task.exclude.some((pattern) => matches(pattern, path)));
+}
+
+/** The files `task` reads, where `crate` names the crate of a Cargo task's unit, from the files `files` lists. */
+export function inputFiles(
+	task: ManifestTask,
+	files: TreeFile[],
+	invalidateAll: string[],
+	cargo: { crate: CargoCrate; workspace: CargoWorkspace } | null,
+): TreeFile[] {
+	const read = reads(task, invalidateAll, cargo);
+	return files.filter((file) => read(file.path, file.mode));
+}
+
+/**
+ * Whether a change to `changed` can reach `crate`'s tests: a file its digest reads, or the root `Cargo.toml` or
+ * `Cargo.lock`, whose effect on each crate only its resolved closure, compared against the cache, tells.
+ */
+export function crateSelected(
+	task: ManifestTask,
+	invalidateAll: string[],
+	crate: CargoCrate,
+	workspace: CargoWorkspace,
+	changed: readonly string[],
+): boolean {
+	const read = reads(task, invalidateAll, { crate, workspace });
+	return changed.some((path) => path === "Cargo.toml" || path === "Cargo.lock" || read(path, ""));
 }
 
 /** The hex SHA-256 of `material`, which must serialize the same way for the same inputs. */
