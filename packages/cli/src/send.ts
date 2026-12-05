@@ -12,13 +12,12 @@ import {
 	readdirSync,
 	readFileSync,
 	readSync,
-	renameSync,
 	rmSync,
 	writeFileSync,
 } from "node:fs";
 import { homedir, setPriority } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 
 import {
 	type BreakageRecord,
@@ -59,7 +58,6 @@ import {
 	type Pins,
 	type Pull,
 	type Reached,
-	type Fork,
 	type Reviewed,
 	type Session,
 	currentNamer,
@@ -79,6 +77,7 @@ import { readShellExits, withShellExits } from "./shell-exits";
 import { decisionsEnabled, hostMetricsConsent, hostMetricsEnabled } from "./telemetry-config";
 import { kixelUrl, notSignedIn, telemetryRecovery, telemetryToken, telemetryUrl, tokenFor } from "./tokens";
 import { sendTranscripts, transcriptsAllowed } from "./transcripts";
+import { digest, readObject, writeObject } from "./user-config";
 import { version } from "./version";
 import { type LoggedWait } from "./waits";
 import type { CallLine } from "./calls";
@@ -136,8 +135,6 @@ function once(env: NodeJS.ProcessEnv, key: string, notice: string): string | nul
 	writeFileSync(marker, `${key}\n`);
 	return notice;
 }
-
-const digest = (text: string) => createHash("sha256").update(text).digest("hex").slice(0, 32);
 
 /** The first instant a transcript records, epoch ms, or null when it records none. */
 function transcriptStart(path: string): number | null {
@@ -200,20 +197,19 @@ export function queue(stopped: Stopped, env: NodeJS.ProcessEnv = process.env, { 
 	const workerToken = url === worker ? token : tokenFor(worker, env);
 	if (workerToken === null)
 		return said(`login:${worker}`, `quest: ${notSignedIn(worker)}, so it sends no session records until then.`);
-	if (url !== worker && existsSync(refusal(env, worker, workerToken))) {
-		const notice = `quest: ${worker} refused this host's token, so it sends no session records until \`quest login\` signs in again.`;
-		const key = `refused:${refusal(env, worker, workerToken)}`;
-		if (!failure?.includes(`${worker} refused this host's token`)) return said(key, notice);
-		once(env, key, notice);
-		return { notices, queued: false };
-	}
 	// Said here, once per refused token, since the sender's failure notice may be replaced before a stop reads it;
 	// marked said, not repeated, when that notice was just said.
-	if (existsSync(refusal(env, url, token))) {
-		const notice = `quest: ${url} refused this host's token, so it sends no session records until ${telemetryRecovery(url)}.`;
-		if (failure?.includes(`${url} refused this host's token`))
-			once(env, `refused:${refusal(env, url, token)}`, notice);
-		else return said(`refused:${refusal(env, url, token)}`, notice);
+	for (const [at, held] of url === worker
+		? [[url, token]]
+		: [
+				[worker, workerToken],
+				[url, token],
+			]) {
+		const marker = refusal(env, at!, held!);
+		if (!existsSync(marker)) continue;
+		const notice = `quest: ${at} refused this host's token, so it sends no session records until ${telemetryRecovery(at!)}.`;
+		if (failure?.includes(`${at} refused this host's token`)) once(env, `refused:${marker}`, notice);
+		else said(`refused:${marker}`, notice);
 		return { notices, queued: false };
 	}
 	let start: number;
@@ -271,17 +267,11 @@ export function queue(stopped: Stopped, env: NodeJS.ProcessEnv = process.env, { 
  */
 function enqueue(env: NodeJS.ProcessEnv, pending: Pending): string {
 	const dir = join(stateDirectory(env), "pending");
-	mkdirSync(dir, { recursive: true, mode: 0o700 });
-	writePending(join(dir, `${pending.queued}.json`), pending);
+	writeObject(join(dir, `${pending.queued}.json`), pending);
 	return dir;
 }
 
 type PendingFile = Pending & { retriedRead?: boolean };
-
-function writePending(path: string, pending: PendingFile): void {
-	writeFileSync(`${path}.new`, JSON.stringify(pending));
-	renameSync(`${path}.new`, path);
-}
 
 /** The sender's last failure when the person has not seen it yet, marking it seen. */
 function unseenFailure(env: NodeJS.ProcessEnv): string | null {
@@ -419,10 +409,7 @@ function readBeat(env: NodeJS.ProcessEnv, url: string): Beat {
 }
 
 function writeBeat(env: NodeJS.ProcessEnv, beat: Beat): void {
-	mkdirSync(beatDirectory(env), { recursive: true, mode: 0o700 });
-	const path = beatPath(env, beat.url);
-	writeFileSync(`${path}.new`, JSON.stringify(beat));
-	renameSync(`${path}.new`, path);
+	writeObject(beatPath(env, beat.url), beat);
 }
 
 /**
@@ -618,8 +605,8 @@ interface Prepared {
 	/** Each group's repository, with the GitHub ID its name resolved to when its sessions' PR was found or now. */
 	groups: Map<string, { repository: Repository; id: number; group: QueuedStop[] }>;
 	since: number;
-	failed(id: string, origin: string, error: unknown, skipNextPass?: boolean): void;
-	refuseAll(status: number, repository: string, records: number): void;
+	failed(id: string, origin: string, error: unknown): void;
+	refuseAll(status: number, at: string, repository: string, records: number): void;
 }
 
 /** Resolve one URL's upload groups and name their stops for the next heartbeat. */
@@ -651,17 +638,15 @@ async function prepare(deps: SendDependencies, url: string, queued: QueuedStop[]
 	// a fork's wait for its next attempt, which finds where they go.
 	for (const [id, group] of groups) {
 		const backoff = readBackoff(deps.env, id);
-		if (backoff === null || (backoff.skipNextPass !== true && backoff.next <= deps.now())) continue;
-		if (backoff.skipNextPass === true)
-			writeBackoff(deps.env, id, { failures: backoff.failures, next: backoff.next });
+		if (backoff === null || backoff.next <= deps.now()) continue;
 		const served = readServed(deps.env, id);
 		if (served !== null) noteGroup(deps.env, url, group, served);
 		groups.delete(id);
 	}
 	const client = new GitHub(deps.github());
-	const failed = (id: string, origin: string, error: unknown, skipNextPass = false) => {
+	const failed = (id: string, origin: string, error: unknown) => {
 		const message = `${origin} to ${url}: ${error instanceof Error ? error.message : String(error)}`;
-		failures.push({ message, deadline: backOff(deps, id, skipNextPass) });
+		failures.push({ message, deadline: backOff(deps, id) });
 	};
 	// Records name the repository PRs open on, which a fork's is not. Kixel Quest refuses a whole upload naming one it
 	// does not index, so a group it does not serve is dropped without running token-max.
@@ -681,35 +666,29 @@ async function prepare(deps: SendDependencies, url: string, queued: QueuedStop[]
 		github: deps.github,
 		remedy: "its records stay queued",
 	});
-	/** Kixel Quest refused the token, which every group shares: nothing more is sent, and what is queued is dropped. */
-	const refuseAll = (status: number, repository: string, records: number) => {
+	/**
+	 * `at`, this URL or the Kixel Quest deciding what it serves, refused its token, which every group shares: nothing
+	 * more is sent, and what is queued is dropped.
+	 */
+	const refuseAll = (status: number, at: string, repository: string, records: number) => {
+		const [held, current] =
+			at === url ? [token, telemetryToken(url, deps.env)] : [workerToken, tokenFor(worker, deps.env)];
 		// A token `quest login` replaced during the pass was revoked by that sign-in, so the queue waits for the new one.
-		if (telemetryToken(url, deps.env) !== token) return;
-		refuse(deps.env, url, token);
-		for (const q of queued) settle(q);
-		for (const q of queued) clearBackoff(deps.env, groupId(q.pending));
+		if (current !== held) return;
+		refuse(deps.env, at, held);
+		for (const q of queued) {
+			settle(q);
+			clearBackoff(deps.env, groupId(q.pending));
+		}
 		notes.push(
-			`${url} refused this host's token (${status}), so it is sent no more session records until ${telemetryRecovery(url)}`,
+			`${at} refused this host's token (${status}), so it is sent no more session records until ${telemetryRecovery(at)}`,
 		);
-		sent.push({ endpoint: `${url}/records`, repository, records, decisions: 0, refused: true });
+		if (at === url) sent.push({ endpoint: `${url}/records`, repository, records, decisions: 0, refused: true });
 	};
 	const resolved: Prepared["groups"] = new Map();
 	for (const [id, group] of groups) {
 		const { origin, prefix, reviewed } = group[0]!.pending;
-		// An older quest queued a fork review naming its fork without the ID that keeps it its own, so it can never
-		// be sent; dropped and said once rather than failing every pass.
-		const fork: Fork | string | undefined = reviewed?.base;
-		if (typeof fork === "string") {
-			for (const q of group) settle(q);
-			clearBackoff(deps.env, id);
-			const lost = once(
-				deps.env,
-				`unnamed-fork:${url}:${fork}`,
-				`a review an older quest queued on ${fork}'s own PR names no repository ID, so its sessions' records are dropped on this host.`,
-			);
-			if (lost !== null) notes.push(lost);
-			continue;
-		}
+		const fork = reviewed?.base;
 		try {
 			const [owner, repo] = origin.split("/") as [string, string];
 			// A review recorded on a fork's own PR is sent on that fork, where its PR opened, by the ID it had then and
@@ -753,18 +732,8 @@ async function prepare(deps: SendDependencies, url: string, queued: QueuedStop[]
 			);
 			if (unserved !== null) notes.push(unserved);
 		} catch (error) {
-			if (error instanceof Refused && worker === url) {
-				refuseAll(error.status, origin, 0);
-				return null;
-			}
 			if (error instanceof Refused) {
-				if (tokenFor(worker, deps.env) !== workerToken) return null;
-				refuse(deps.env, worker, workerToken);
-				for (const q of queued) settle(q);
-				for (const q of queued) clearBackoff(deps.env, groupId(q.pending));
-				notes.push(
-					`${worker} refused this host's token (${error.status}), so it is sent no more session records until \`quest login\` signs in again`,
-				);
+				refuseAll(error.status, worker, origin, 0);
 				return null;
 			}
 			failed(id, origin, error);
@@ -782,9 +751,7 @@ async function sendTo(deps: SendDependencies, dir: string, ready: Prepared, out:
 	try {
 		sessions = deps.sessions(new Date(since));
 	} catch (error) {
-		// Let this destination's newer groups scan a narrower window on the next pass.
-		for (const [id, { group }] of groups)
-			if (group.some(({ pending }) => pending.start === since)) failed(id, group[0]!.pending.origin, error, true);
+		for (const [id, { group }] of groups) failed(id, group[0]!.pending.origin, error);
 		return;
 	}
 	if (sessions === null)
@@ -920,13 +887,7 @@ async function sendTo(deps: SendDependencies, dir: string, ready: Prepared, out:
 			});
 			// Kixel Quest derives breakages from each merged fix's indexed body, so the upload carries none.
 			const ingest = url.endsWith("/ingest");
-			// The legacy Worker rejects fields outside its record format.
-			const legacy = ({ turns: _turns, ...record }: SessionRecord) => record;
-			const upload: RecordUpload = {
-				repositoryId,
-				records: [...records.values()].map((record) => (ingest ? record : legacy(record))),
-				breakages: [],
-			};
+			const upload: RecordUpload = { repositoryId, records: [...records.values()], breakages: [] };
 			const consent = () => (ingest ? decisionsEnabled(deps.env) : transcriptsAllowed(url, token, deps.env));
 			const decisions = await groupDecisions({
 				consented: consent(),
@@ -946,15 +907,7 @@ async function sendTo(deps: SendDependencies, dir: string, ready: Prepared, out:
 				: {
 						response: await post(deps.fetch, endpoint, token, {
 							...upload,
-							// The old Worker endpoint predates both fields.
-							records: upload.records.map((record) => ({
-								...record,
-								shell:
-									record.shell?.map(({ groupId: _groupId, calls, ...group }) => ({
-										...group,
-										calls: calls.map(({ exit: _exit, ...call }) => call),
-									})) ?? null,
-							})),
+							records: upload.records.map(legacy),
 						}),
 						oversized: 0,
 						refused: undefined,
@@ -964,7 +917,7 @@ async function sendTo(deps: SendDependencies, dir: string, ready: Prepared, out:
 					`${endpoint} takes no session record over ${INGEST.records.limit} bytes; dropped ${oversized}`,
 				);
 			if (response !== null && (response.status === 401 || response.status === 403)) {
-				refuseAll(response.status, key(repository), upload.records.length);
+				refuseAll(response.status, url, key(repository), upload.records.length);
 				break;
 			}
 			if (response !== null && !response.ok)
@@ -1022,7 +975,7 @@ async function sendTo(deps: SendDependencies, dir: string, ready: Prepared, out:
 			for (const path of due.forget) rmSync(path, { force: true });
 			for (const pending of due.resend) enqueue(deps.env, { ...pending, queued: randomUUID() });
 			// Only once every resend these PRs call for is queued, so a pass that fails before then reads them again.
-			writeCursor(deps.env, id, read);
+			writeObject(cursorPath(deps.env, id), { at: read });
 			const exhausted = new Set<Session>();
 			for (const q of group) {
 				const stop = byId.get(`${q.pending.harness}\0${q.pending.session}`);
@@ -1031,7 +984,7 @@ async function sendTo(deps: SendDependencies, dir: string, ready: Prepared, out:
 					// Give the harness another pass to finish writing. Keep this per stop so a new hook event
 					// always gets a fresh read, and a corrupt line cannot force resends indefinitely.
 					if (!q.retriedRead) {
-						writePending(q.path, { ...q.pending, read: from, retriedRead: true });
+						writeObject(q.path, { ...q.pending, read: from, retriedRead: true } satisfies PendingFile);
 						continue;
 					}
 					exhausted.add(unread);
@@ -1052,6 +1005,19 @@ async function sendTo(deps: SendDependencies, dir: string, ready: Prepared, out:
 		}
 	}
 }
+
+/**
+ * `record` as the Worker's `/records` takes it: its record format has no `turns` or shell `groupId`, which it refuses,
+ * and no call's exit status is sent there.
+ */
+const legacy = ({ turns: _turns, shell, ...record }: SessionRecord): SessionRecord => ({
+	...record,
+	shell:
+		shell?.map(({ groupId: _groupId, calls, ...group }) => ({
+			...group,
+			calls: calls.map(({ exit: _exit, ...call }) => call),
+		})) ?? null,
+});
 
 /** Map each affected session to an incomplete transcript it brings into the upload. */
 function incompleteTrees(emit: Set<Session>, byId: Map<string, Session>): Map<Session, Session> {
@@ -1180,7 +1146,7 @@ export async function reportIncident(
 }
 
 /** The records of ingest posts refused for good, with the first refusal's status and reason. */
-export interface IngestRefusal {
+interface IngestRefusal {
 	records: Set<SessionRecord>;
 	status: number;
 	reason: string;
@@ -1439,61 +1405,41 @@ const MAX_BACKOFF = 6 * 3_600_000;
 interface Backoff {
 	failures: number;
 	next: number;
-	/** A scan failure sits out one pass even if that pass starts after the deadline. */
-	skipNextPass?: true;
 }
 
 const cursorPath = (env: NodeJS.ProcessEnv, id: string) => join(stateDirectory(env), "read", digest(id));
 
-/** When group `id`'s last successful upload read its PRs, epoch ms, or null; an unreadable file reads as none. */
+/** When group `id`'s last successful upload read its PRs, epoch ms, or null. */
 function readCursor(env: NodeJS.ProcessEnv, id: string): number | null {
-	try {
-		const at = Number(readFileSync(cursorPath(env, id), "utf8"));
-		return Number.isFinite(at) && at > 0 ? at : null;
-	} catch {
-		return null;
-	}
-}
-
-function writeCursor(env: NodeJS.ProcessEnv, id: string, at: number): void {
-	mkdirSync(join(stateDirectory(env), "read"), { recursive: true, mode: 0o700 });
 	const path = cursorPath(env, id);
-	writeFileSync(`${path}.new`, String(at));
-	renameSync(`${path}.new`, path);
+	const { at } = readObject(path);
+	if (at === undefined) return null;
+	if (typeof at !== "number" || !Number.isFinite(at) || at <= 0) throw new Error(`${path} holds no read cursor`);
+	return at;
 }
 
 const backoffPath = (env: NodeJS.ProcessEnv, id: string) => join(stateDirectory(env), "backoff", digest(id));
 
-/** A group's backoff, or null without one; an unreadable file reads as none, so it can never block every group. */
+/** A group's backoff, or null without one. */
 function readBackoff(env: NodeJS.ProcessEnv, id: string): Backoff | null {
-	try {
-		const value = JSON.parse(readFileSync(backoffPath(env, id), "utf8")) as Partial<Backoff> | null;
-		return Number.isSafeInteger(value?.failures) && Number.isFinite(value?.next) ? (value as Backoff) : null;
-	} catch {
-		return null;
-	}
+	const path = backoffPath(env, id);
+	const value = readObject(path);
+	if (Object.keys(value).length === 0) return null;
+	if (!Number.isSafeInteger(value.failures) || !Number.isFinite(value.next))
+		throw new Error(`${path} holds no backoff`);
+	return value as unknown as Backoff;
 }
 
 /**
  * Record another failure of group `id`, doubling its wait from one interval up to `MAX_BACKOFF`, so a rejection that
  * resending cannot fix, such as a store refusing a newer record, costs a pass a few times a day while its records
- * stay queued. After a failed scan, the next pass can use a narrower window even if the timer already expired.
- * Returns the backoff deadline.
+ * stay queued. Returns the backoff deadline.
  */
-function backOff(deps: SendDependencies, id: string, skipNextPass: boolean): number {
+function backOff(deps: SendDependencies, id: string): number {
 	const failures = (readBackoff(deps.env, id)?.failures ?? 0) + 1;
-	const wait = Math.min(deps.interval * 2 ** Math.min(failures - 1, 30), MAX_BACKOFF);
-	const next = deps.now() + (skipNextPass ? RECORDS_INTERVAL : 0) + wait;
-	writeBackoff(deps.env, id, { failures, next, ...(skipNextPass && { skipNextPass: true }) });
+	const next = deps.now() + Math.min(deps.interval * 2 ** Math.min(failures - 1, 30), MAX_BACKOFF);
+	writeObject(backoffPath(deps.env, id), { failures, next } satisfies Backoff);
 	return next;
-}
-
-function writeBackoff(env: NodeJS.ProcessEnv, id: string, backoff: Backoff): void {
-	mkdirSync(join(stateDirectory(env), "backoff"), { recursive: true, mode: 0o700 });
-	// Written whole, then renamed, as queue files are, so a crash mid-write leaves the old file or none.
-	const path = backoffPath(env, id);
-	writeFileSync(`${path}.new`, JSON.stringify(backoff));
-	renameSync(`${path}.new`, path);
 }
 
 function clearBackoff(env: NodeJS.ProcessEnv, id: string): void {
@@ -1577,16 +1523,11 @@ function remember(
 			rmSync(path, { force: true });
 			continue;
 		}
-		mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-		writeFileSync(
-			`${path}.new`,
-			JSON.stringify({
-				pending: { ...pending, read: sent.from },
-				files: root.files,
-				waiting,
-			} satisfies Remembered),
-		);
-		renameSync(`${path}.new`, path);
+		writeObject(path, {
+			pending: { ...pending, read: sent.from },
+			files: root.files,
+			waiting,
+		} satisfies Remembered);
 	}
 }
 
@@ -1620,10 +1561,8 @@ async function resendsDue(
 		const path = join(dir, name);
 		if (!name.endsWith(".json") || fresh.has(path)) continue;
 		const kept = readRemembered(path);
-		// An unreadable file loses only the resend of a record already sent once, so it never blocks the group. A
-		// session with no transcript, as an agy advisor's, carries its own tokens, so it waits for its PR.
-		const gone = kept !== null && kept.pending.untracked === undefined && !kept.files.some((f) => existsSync(f));
-		if (kept === null || gone) due.forget.push(path);
+		// A session with no transcript, as an agy advisor's, carries its own tokens, so it waits for its PR.
+		if (kept.pending.untracked === undefined && !kept.files.some((f) => existsSync(f))) due.forget.push(path);
 		else {
 			// A branch remembered before its repository moved names the old one, which GitHub's PRs no longer do.
 			const waiting = await Promise.all(
@@ -1638,26 +1577,24 @@ async function resendsDue(
 	return due;
 }
 
-function readRemembered(path: string): Remembered | null {
-	try {
-		const value = JSON.parse(readFileSync(path, "utf8")) as Partial<Remembered> | null;
-		return typeof value?.pending === "object" &&
-			value.pending !== null &&
-			Array.isArray(value.files) &&
-			value.files.every((file) => typeof file === "string") &&
-			Array.isArray(value.waiting) &&
-			value.waiting.every(
-				(each) =>
-					typeof each?.name === "string" &&
-					typeof each.first === "number" &&
-					Array.isArray(each.repositories) &&
-					each.repositories.every((r) => typeof r === "string"),
-			)
-			? (value as Remembered)
-			: null;
-	} catch {
-		return null;
-	}
+function readRemembered(path: string): Remembered {
+	const value = readObject(path) as Partial<Remembered>;
+	if (
+		typeof value.pending === "object" &&
+		value.pending !== null &&
+		Array.isArray(value.files) &&
+		value.files.every((file) => typeof file === "string") &&
+		Array.isArray(value.waiting) &&
+		value.waiting.every(
+			(each) =>
+				typeof each?.name === "string" &&
+				typeof each.first === "number" &&
+				Array.isArray(each.repositories) &&
+				each.repositories.every((r) => typeof r === "string"),
+		)
+	)
+		return value as Remembered;
+	throw new Error(`${path} holds no remembered session`);
 }
 
 /** Whether a checkout still holds `dir` or the nearest of its parents that exists, as `questRoot` finds it. */

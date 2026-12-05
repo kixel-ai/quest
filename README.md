@@ -2951,7 +2951,7 @@ latest upload, since one sender sends a session's uploads in order. The type is
   only as a shell builtin or one the host can run, on `PATH` or by its path,
   so a variable, or a word Quest's reading of the script mistook for a
   program, is `?`.
-- `split` is a legacy field. New records send null.
+- `split` is always null.
 
 The record holds no prompt, reply, or transcript text, which only a
 [transcript upload](#read-through-kixel-quest) the person agreed to sends: skills and questions
@@ -3217,9 +3217,9 @@ Each message shows its time, harness, repository (the checkout's `origin` on
 GitHub as `owner/name`, compared without case, else its
 directory; a removed worktree under a checkout's `.worktrees/` or
 `.claude/worktrees/` takes that checkout's, one T3 Code removed takes its
-project's; a Codex session takes the origin Codex recorded unless that is
-the directory's configured origin or the URL git fetches it from, after
-`insteadOf` rewrites, and any other keeps its directory), and session, then its text. It also prints each
+project's; a Codex session in a directory no GitHub origin names takes the
+GitHub repository of the origin Codex recorded, if any), and session, then
+its text. It also prints each
 answer a person gave an agent's blocking question, such as Claude Code's
 `AskUserQuestion` or Codex's `request_user_input`, marked `answer` with the
 skill the session last ran, then the question, the options the agent marked

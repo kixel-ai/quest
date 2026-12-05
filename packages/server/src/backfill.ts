@@ -260,9 +260,11 @@ function evidence(names: Names): Record<string, unknown>[] {
 	return out;
 }
 
-/** A record from before records carried their routing, which it now names as null. */
-const upgradeRecord = (record: Record<string, unknown>) =>
-	"routing" in record ? record : { ...record, routing: null };
+/**
+ * A record as this release parses it: from before records carried their routing, a null one, and with no split, which
+ * no sender fills any longer, though older ones sent classified ones.
+ */
+const upgradeRecord = (record: Record<string, unknown>) => ({ routing: null, ...record, split: null });
 
 /** A decision without the fields no sender fills any longer, which earlier ones sent empty. */
 function upgradeDecision(decision: Record<string, unknown>): Record<string, unknown> {

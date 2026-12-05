@@ -37,8 +37,12 @@ export function parser(what: string) {
 		const extra = Object.keys(value).find((key) => !keys.includes(key));
 		if (extra !== undefined) fail(`${field} has an unknown field ${extra}`);
 	};
-	const pull = (value: unknown, field: string): number =>
-		Number.isSafeInteger(value) && (value as number) > 0 ? (value as number) : fail(field);
+	/** A whole number from `min` to `max`. */
+	const whole = (value: unknown, field: string, max = Number.MAX_SAFE_INTEGER, min = 0): number =>
+		Number.isSafeInteger(value) && (value as number) >= min && (value as number) <= max
+			? (value as number)
+			: fail(field);
+	const ordinal = (value: unknown, field: string): number => whole(value, field, Number.MAX_SAFE_INTEGER, 1);
 	const repository = (value: unknown, field: string): string => {
 		const name = text(value, field);
 		return /^[a-z\d._-]+\/[a-z\d._-]+$/.test(name) ? name : fail(`${field} is not a lowercase owner/repo`);
@@ -47,8 +51,6 @@ export function parser(what: string) {
 		typeof value === "string" && /^[0-9a-f]{40}$/.test(value)
 			? value
 			: fail(`${field} is not a full lowercase SHA`);
-	const ordinal = (value: unknown, field: string): number =>
-		Number.isSafeInteger(value) && (value as number) > 0 ? (value as number) : fail(field);
 	const score = (value: unknown, field: string): number =>
 		Number.isInteger(value) && (value as number) >= 0 && (value as number) <= 10
 			? (value as number)
@@ -76,7 +78,8 @@ export function parser(what: string) {
 		instant,
 		oneOf,
 		exact,
-		pull,
+		whole,
+		pull: ordinal,
 		repository,
 		sha,
 		ordinal,
