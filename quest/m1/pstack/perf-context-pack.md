@@ -1,0 +1,33 @@
+# [S] Add on-demand perf context pack and benchmark hook triggers
+
+## Goal
+
+Ship an on-demand `perf` context pack at `assets/context/perf.md` (`quest context perf`) covering a 7-question benchmark vetting checklist, cheapest-first performance mantras, and the frozen-harness hillclimb loop; register it in `packages/cli/src/context.ts` with lazy `PreToolUse` hook triggers for benchmark paths and commands; reference `quest context perf` from `assets/audits/cost.md` and `assets/audits/ci.md`; keep `README.md` consistent with `quest context --help`; and cover the new pack and hook triggers with unit tests.
+
+Non-goals: modifying `assets/CONTEXT.md` (handled in [Add steering hooks to CONTEXT.md and blast-radius proof rules](/quest/m1/pstack/context-and-blast-radius.md)), adding benchmarking tools to the flake, or changing merge-queue checks.
+
+## Plan
+
+Decided 2026-12-05 (maintainer, `/quest-plan`):
+
+- Delivery of benchmark and perf guidance: ✅ Add `assets/context/perf.md` to `CONTEXT_PACKS` (explicit `quest context perf`, referenced from `CONTEXT.md` and `cost`/`ci` audits) plus lazy hook triggers on benchmark paths and commands (rejected: explicit pack only without hook triggers; fold into `assets/audits/cost.md` only; drop).
+
+This decision authorizes the edits needed in `assets/context/perf.md`, `assets/audits/cost.md`, and `assets/audits/ci.md`.
+
+Implementation guidance:
+
+- **`assets/context/perf.md`** (keep brief, around 15-20 lines following `quest guide prompting`):
+  - **7-question benchmark checklist** (vet every reported speedup, regression, or perf choice): (1) *Why not double?* Name the profiled limiter, not a source guess. (2) *Was it tuned?* Match production builds, flags, and cache state on both sides. (3) *Did it break limits?* Sanity-check against Amdahl's law, cores, and disk/network bandwidth. (4) *Did it error?* Print error counts and verify output correctness. (5) *Does it reproduce?* Run at least 5 alternating A/B trials and report median and range; gaps inside noise are inconclusive. (6) *Does it matter?* Report microbenchmark impact as a share of the end-to-end path. (7) *Did it even happen?* Confirm lazy work, promises, or JIT dead-code elimination did not skip the timed region.
+  - **7 performance mantras** in cheapest-first order (stop once an earlier mantra meets the target): don't do it, don't do it again, do it less, do it later, do it when nobody is looking, do it concurrently, do it cheaper.
+  - **Hillclimb loop** for sustained optimization: freeze a repeatable harness emitting the metric, error count, and work count; test one grounded hypothesis per iteration; keep only wins past noise with regression tests green (one commit per accepted win), reverting everything else in full.
+- **`packages/cli/src/context.ts`**:
+  - Import `assets/context/perf.md` and add `{ name: "perf", ... }` to `CONTEXT_PACKS` in alphabetical order (between `nix` and `pr`).
+  - In `packsForPath`, trigger `perf` on benchmark paths (such as `benches/` directories and `*.bench.*` files) without false positives on ordinary source files.
+  - In `packsForCommand`, trigger `perf` when `shellCommands` finds `hyperfine`, `perf` (as a command name, not an arbitrary substring), or `cargo bench` (and `flamegraph` / `cargo flamegraph` if clean).
+- **`assets/audits/cost.md` and `assets/audits/ci.md`**: add a brief pointer to `quest context perf` when vetting measured speedups or regressions.
+- **`README.md` & tests**: keep `README.md` examples matching `quest context --help`, and add unit tests in `test/hooks.test.ts` and `test/skills.test.ts` (or the existing context-pack tests) verifying `CONTEXT_PACKS`, `quest context perf`, positive benchmark path/command triggers, and negative non-benchmark paths/commands.
+
+## Related
+
+- [Add steering hooks to CONTEXT.md and blast-radius proof rules](/quest/m1/pstack/context-and-blast-radius.md) - points `assets/CONTEXT.md` at `quest context perf`
+- [Mistake audit](/quest/m1/mistake-audit.md) - tracks hot-path perf escapes
