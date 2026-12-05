@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { expect, test } from "bun:test";
 
 import { fmt } from "../packages/cli/src/fmt";
+import { nixSystem } from "../packages/cli/src/task-cache";
 import { nativeOs } from "../packages/cli/src/test";
 import { argumentBoundary } from "../packages/cli/src/main";
 import { initRepository, tempDir } from "./fixture";
@@ -14,6 +15,14 @@ import { initRepository, tempDir } from "./fixture";
 const posix = process.platform !== "win32";
 
 const quote = (text: string) => `'${text.replace(/'/g, `'\\''`)}'`;
+
+/** The variables of the stub dev shell's derivation, which a shell entered for it holds too. */
+const TOOLCHAIN = {
+	stdenv: "/nix/store/stdenv",
+	buildInputs: "",
+	nativeBuildInputs: "/nix/store/treefmt",
+	shellHook: "hook",
+};
 
 /**
  * A repository holding `files`, and a PATH directory whose `nix develop <flake> --command` runs its command and whose
@@ -31,7 +40,17 @@ function setup(
 		writeFileSync(join(bin, name), `#!/bin/sh\necho "${name} $* in $PWD" >> ${quote(log)}\n${body}\n`, {
 			mode: 0o755,
 		});
-	stub("nix", '[ "$1" = develop ] && [ "$3" = --command ] || exit 98\nshift 3\nexec "$@"');
+	stub(
+		"nix",
+		[
+			'if [ "$1" = path-info ]; then echo /nix/store/shell.drv; exit 0; fi',
+			// `nix develop` rewrites the name and outputs, which an entered shell then lacks.
+			`if [ "$1 $2" = "derivation show" ]; then echo '${JSON.stringify({ version: 4, derivations: { shell: { env: { ...TOOLCHAIN, name: "nix-shell", outputs: "out dev", out: "/nix/store/out", dev: "/nix/store/dev" } } } })}'; exit 0; fi`,
+			'[ "$1" = develop ] && [ "$3" = --command ] || exit 98',
+			"shift 3",
+			'exec "$@"',
+		].join("\n"),
+	);
 	if (treefmt) stub("treefmt", 'exit "${TREEFMT_EXIT:-0}"');
 	return {
 		dir,
@@ -53,12 +72,30 @@ test.if(posix)(
 			`treefmt --fail-on-change a.ts in ${join(dir, "sub")}`,
 		]);
 
+		// Inside, after Nix confirms the entered shell's toolchain is the flake's.
 		const inside = setup({ "flake.nix": "{}" });
-		expect(fmt(inside.dir, [], { ...inside.env, QUEST_DEV_SHELL: inside.dir, TREEFMT_EXIT: "3" })).toBe(3);
-		expect(inside.log()).toEqual([`treefmt  in ${inside.dir}`]);
-		// Another repository's dev shell holds another formatter.
-		expect(fmt(inside.dir, [], { ...inside.env, QUEST_DEV_SHELL: tempDir() })).toBe(0);
-		expect(inside.log()[1]).toMatch(/^nix develop /);
+		const shell = { ...inside.env, ...TOOLCHAIN, QUEST_DEV_SHELL: inside.dir };
+		expect(fmt(inside.dir, [], { ...shell, TREEFMT_EXIT: "3" })).toBe(3);
+		expect(inside.log()).toEqual([
+			`nix path-info --derivation ${inside.dir}#devShells.${nixSystem()}.default in ${inside.dir}`,
+			expect.stringMatching(/^nix derivation show \/nix\/store\/shell\.drv in /),
+			`treefmt  in ${inside.dir}`,
+		]);
+		// Another repository's dev shell holds another formatter, with no evaluation, and so does another flake's
+		// entered here, such as `nix develop ../other`.
+		expect(fmt(inside.dir, [], { ...shell, QUEST_DEV_SHELL: tempDir() })).toBe(0);
+		const throughNix = [expect.stringMatching(/^nix develop /), `treefmt  in ${inside.dir}`];
+		expect(inside.log().slice(3)).toEqual(throughNix);
+		expect(fmt(inside.dir, [], { ...shell, nativeBuildInputs: "/nix/store/other-treefmt" })).toBe(0);
+		expect(inside.log().slice(5)).toEqual([
+			expect.stringMatching(/^nix path-info /),
+			expect.stringMatching(/^nix derivation show /),
+			...throughNix,
+		]);
+		// Without Nix, as the justfile runs host tools, the marker alone counts.
+		const host = tempDir();
+		writeFileSync(join(host, "treefmt"), "#!/bin/sh\nexit 4\n", { mode: 0o755 });
+		expect(fmt(inside.dir, [], { PATH: host, QUEST_DEV_SHELL: inside.dir })).toBe(4);
 	},
 );
 
@@ -68,10 +105,10 @@ test.if(posix)("treefmt needs flake.nix outside the dev shell, and treefmt insid
 		`quest fmt runs treefmt in the repository's Nix dev shell, but ${bare.dir} has no flake.nix; declare [fmt] in quest.toml to format without it`,
 	);
 	const shell = setup({ "flake.nix": "{}" }, false);
-	expect(() => fmt(shell.dir, [], { ...shell.env, QUEST_DEV_SHELL: shell.dir })).toThrow(
+	expect(() => fmt(shell.dir, [], { ...shell.env, ...TOOLCHAIN, QUEST_DEV_SHELL: shell.dir })).toThrow(
 		"no treefmt on PATH in this repository's dev shell; build it with quest.lib.mkFlake, or declare [fmt] in quest.toml",
 	);
-	expect(shell.log()).toEqual([]);
+	expect(shell.log().filter((line) => !line.startsWith("nix "))).toEqual([]);
 });
 
 test.if(posix)("quest.toml's [fmt] replaces treefmt, with its environment and the arguments", () => {

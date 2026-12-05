@@ -24,6 +24,7 @@ import { interrupts } from "../packages/cli/src/interrupt";
 import { main } from "../packages/cli/src/main";
 import { HOST_METRICS_LIMITS, REFERENCE_LINE, argvName, parseHostLogEntry } from "../packages/core/src/core";
 import { reportProblem } from "../packages/cli/src/reports";
+import { nixSystem } from "../packages/cli/src/task-cache";
 import { type TestOptions, manifestProblems, nativeOs, test as questTest } from "../packages/cli/src/test";
 import { initRepository, onTerminal, pipeReceipt, tempDir } from "./fixture";
 
@@ -51,11 +52,12 @@ function write(dir: string, files: Record<string, string>): void {
 
 /**
  * A PATH directory with a `quest` whose gate runs its command at once, a `nix` whose `develop <flake> --command`
- * runs its command in a dev shell exporting `RUSTFLAGS=shell` (or what `.git/stub-rustflags` holds), a session `TMPDIR`, a Cargo home of its own in the
- * repository's `.git/cargo-home`, and `STUB_METADATA` (unless set, the repository's `.git/stub-metadata.json`), whose
- * hook prints a line before the capture of its environment, and whose `path-info --derivation` prints the derivation `$STUB_SHELL` of
- * the shell it enters, and a `cargo` whose `metadata` prints the file `$STUB_METADATA` names, each logging its
- * arguments.
+ * runs its command in a dev shell exporting `RUSTFLAGS=shell` (or what `.git/stub-rustflags` holds), a session
+ * `TMPDIR`, a Cargo home of its own in the repository's `.git/cargo-home`, and `STUB_METADATA` (unless set, the
+ * repository's `.git/stub-metadata.json`), whose hook prints a line before the capture of its environment, whose
+ * `path-info --derivation` prints the derivation `$STUB_SHELL` of the shell it enters, and whose `derivation show`
+ * prints the toolchain `entered` holds for that derivation, and a `cargo` whose `metadata` prints the file
+ * `$STUB_METADATA` names, each logging its arguments.
  */
 function stubs(): { bin: string; log: string } {
 	const bin = tempDir();
@@ -69,6 +71,8 @@ function stubs(): { bin: string; log: string } {
 				// An opted-in run asks for Nix's JSON log, which the repository's `.git/stub-nix-log` holds.
 				'if [ "$2" = --log-format ]; then sub=$1; shift 3; set -- "$sub" "$@"; repo=$2; [ "$1" = path-info ] && repo=${3%%#*}; cat "$repo/.git/stub-nix-log" >&2 2>/dev/null; fi',
 				`if [ "$1" = path-info ]; then printf '%s\\n' "\${STUB_SHELL:-/nix/store/stub-shell.drv}"; exit 0; fi`,
+				// A shell's toolchain is its derivation's path, as `entered` holds it.
+				`if [ "$1 $2" = "derivation show" ]; then printf '{"version":4,"derivations":{"shell":{"env":{"name":"nix-shell","outputs":"out","out":"/nix/store/stub-out","stdenv":"/nix/store/stub-stdenv","buildInputs":"","nativeBuildInputs":"%s","shellHook":"hook"}}}}\\n' "$3"; exit 0; fi`,
 				'[ "$1" = develop ] && [ "$3" = --command ] || exit 98',
 				'export STUB_METADATA="${STUB_METADATA:-$2/.git/stub-metadata.json}"',
 				// A dev shell that sets a flag of its own.
@@ -104,6 +108,16 @@ function realQuest(): string {
 	);
 	return bin;
 }
+
+/** The variables of the dev shell entered for the repository at `dir`, with the toolchain of the derivation `drv`. */
+const entered = (dir: string, drv = "/nix/store/stub-shell.drv"): NodeJS.ProcessEnv => ({
+	IN_NIX_SHELL: "impure",
+	QUEST_DEV_SHELL: dir,
+	stdenv: "/nix/store/stub-stdenv",
+	buildInputs: "",
+	nativeBuildInputs: drv,
+	shellHook: "hook",
+});
 
 const task = (name: string, script: string, extra = "") =>
 	`[tests.${name}]\ntier = "pr"\nrun = ${JSON.stringify(script)}\nnix = false\n${extra}\n`;
@@ -442,13 +456,23 @@ test.if(posix)("a Nix task enters the dev shell unless already in this repositor
 	expect(outside.code, outside.stderr).toBe(0);
 	expect(outside.stdout.split("\n").sort()).toEqual(["", "nixed | shell=impure", "plain | shell="]);
 	expect(outside.log).toContain(`nix develop ${dir} --command bash -eo pipefail -c echo shell=$IN_NIX_SHELL`);
-	// Inside this repository's dev shell, no task calls nix.
-	const inside = await runIn(dir, { all: true }, { IN_NIX_SHELL: "impure", QUEST_DEV_SHELL: dir });
+	// Inside this repository's dev shell, Nix only confirms its toolchain, and no task enters the shell.
+	const nixCalls = (out: { log: string[] }) => out.log.filter((line) => line.startsWith("nix "));
+	const inside = await runIn(dir, { all: true }, entered(dir));
 	expect(inside.code).toBe(0);
-	expect(inside.log.filter((line) => line.startsWith("nix "))).toEqual([]);
-	// Another repository's dev shell has the wrong toolchain.
-	const other = await runIn(dir, { all: true }, { IN_NIX_SHELL: "impure", QUEST_DEV_SHELL: tempDir() });
-	expect(other.log.filter((line) => line.startsWith("nix "))).toHaveLength(1);
+	expect(nixCalls(inside)).toEqual([
+		`nix path-info --derivation ${dir}#devShells.${nixSystem()}.default`,
+		"nix derivation show /nix/store/stub-shell.drv",
+	]);
+	// Another repository's dev shell has the wrong toolchain, and so does another flake's entered from this one, such
+	// as `nix develop ../other`, or this one's entered before its toolchain changed.
+	const other = await runIn(dir, { all: true }, entered(tempDir()));
+	expect(nixCalls(other)).toEqual([expect.stringMatching(/^nix develop /)]);
+	const stale = await runIn(dir, { all: true }, entered(dir, "/nix/store/other-shell.drv"));
+	expect(nixCalls(stale).slice(2)).toEqual([expect.stringMatching(/^nix develop /)]);
+	// A shell entered with no toolchain to compare, such as one older than the check, gets nix develop too.
+	const older = await runIn(dir, { all: true }, { IN_NIX_SHELL: "impure", QUEST_DEV_SHELL: dir });
+	expect(nixCalls(older).slice(2)).toEqual([expect.stringMatching(/^nix develop /)]);
 
 	const bare = repository({ "quest.toml": nixTask + task("plain", "echo plain") });
 	await expect(runIn(bare, { all: true })).rejects.toThrow(
@@ -936,13 +960,13 @@ test.if(posix)("a Cargo task runs once per crate, and reruns only the crates a c
 
 	// Inside the entered dev shell, cargo and each keyed crate still run in the captured environment of the shell the
 	// digests name, entering it once; without the cache both run directly.
-	const entered = { IN_NIX_SHELL: "impure", QUEST_DEV_SHELL: dir };
+	const inShell = entered(dir);
 	const develops = (out: { log: string[] }) => out.log.filter((line) => line.startsWith("nix develop"));
 	write(dir, { "b/src/lib.rs": "fn b() { 1 }" });
-	const inside = await go(entered);
+	const inside = await go(inShell);
 	expect(ran(inside)).toEqual(["test:b | testing b"]);
 	expect(develops(inside)).toEqual([expect.stringContaining("quest-env")]);
-	const uncached = await runIn(dir, { all: true, cache: false }, { ...env, ...entered });
+	const uncached = await runIn(dir, { all: true, cache: false }, { ...env, ...inShell });
 	expect(ran(uncached)).toHaveLength(3);
 	expect(develops(uncached)).toEqual([]);
 });
@@ -978,11 +1002,7 @@ test.if(posix)(
 		// Inside the dev shell, the cached task and the build it reads still run in the captured environment of the
 		// shell the digests name, entering it once, while lint, which no digest keys, runs directly.
 		write(dir, { "src/a": "3" });
-		const inside = await runIn(
-			dir,
-			{ all: true, cache: true },
-			{ ...env, IN_NIX_SHELL: "impure", QUEST_DEV_SHELL: dir },
-		);
+		const inside = await runIn(dir, { all: true, cache: true }, { ...env, ...entered(dir) });
 		expect(ran(inside)).toContain("test  | built");
 		expect(inside.log.filter((line) => line.startsWith("nix develop"))).toEqual([
 			expect.stringContaining("quest-env"),
@@ -996,6 +1016,61 @@ test.if(posix)(
 		// A cache another user can write is refused, since every pass in it is trusted.
 		chmodSync(join(env.XDG_CACHE_HOME, "quest", "tasks"), 0o777);
 		await expect(go()).rejects.toThrow("must belong to this user and be writable by no one else");
+	},
+);
+
+test.if(posix)(
+	"a change to the flake picks every Nix test, and only a new shell or the test's own files miss its pass",
+	async () => {
+		const dir = repository({
+			"flake.nix": "{}\n",
+			"flake.lock": "{}\n",
+			"nix/shell.nix": "{}\n",
+			"package.json": "{}\n",
+			"quest.toml": [
+				'[repo]\ninvalidate_all = ["package.json"]\nshell = ["nix/"]\n',
+				'[tests.check]\ntier = "pr"\nrun = "echo checked"\npaths = ["src/"]\n',
+				'[tests.format]\ntier = "pr"\nrun = "echo formatted"\npaths = ["**/*.nix"]\n',
+				task("host", "echo host", 'paths = ["src/"]'),
+			].join(""),
+			"src/a": "1",
+		});
+		const env = { XDG_CACHE_HOME: tempDir() };
+		const go = (extra: NodeJS.ProcessEnv = {}) => runIn(dir, { cache: true }, { ...env, ...extra });
+		const cached = (out: { stderr: string }) =>
+			out.stderr
+				.split("\n")
+				.filter((line) => line.startsWith("quest: cached (hit) "))
+				.sort();
+		expect(ran(await runIn(dir, { all: true, cache: true }, env))).toEqual([
+			"check  | checked",
+			"format | formatted",
+			"host   | host",
+		]);
+		// The shell's derivation is unchanged, so check takes its pass while format, whose paths name the files, reruns.
+		for (const [path, text] of [
+			["flake.nix", "# a comment\n{}\n"],
+			["flake.lock", '{"nodes": {}}\n'],
+			["nix/shell.nix", "# a comment\n{}\n"],
+		]) {
+			write(dir, { [path!]: text! });
+			const out = await go();
+			expect(ran(out), path).toEqual(path === "flake.lock" ? [] : ["format | formatted"]);
+			expect(cached(out), path).toEqual(
+				path === "flake.lock"
+					? ["quest: cached (hit) check", "quest: cached (hit) format"]
+					: ["quest: cached (hit) check"],
+			);
+		}
+		// A change to the shell's derivation misses every Nix test's pass, and still leaves the task without Nix alone.
+		expect(ran(await go({ STUB_SHELL: "/nix/store/other-shell.drv" }))).toEqual([
+			"check  | checked",
+			"format | formatted",
+		]);
+		// An invalidate_all file is in every digest.
+		execFileSync("git", ["-C", dir, "checkout", "-q", "--", "."]);
+		write(dir, { "package.json": '{"name": "a"}\n' });
+		expect(ran(await go())).toEqual(["check  | checked", "format | formatted", "host   | host"]);
 	},
 );
 
