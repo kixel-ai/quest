@@ -15,13 +15,16 @@ import {
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { expect, test } from "bun:test";
+import { expect, test, vi } from "bun:test";
 
+import { group } from "../packages/cli/src/gate";
+import { gateLifetime } from "../packages/cli/src/gate-lifetime";
+import { interrupts } from "../packages/cli/src/interrupt";
 import { main } from "../packages/cli/src/main";
 import { HOST_METRICS_LIMITS, REFERENCE_LINE, argvName, parseHostLogEntry } from "../packages/core/src/core";
 import { reportProblem } from "../packages/cli/src/reports";
 import { type RunOptions, manifestProblems, nativeOs, run } from "../packages/cli/src/run";
-import { initRepository, tempDir } from "./fixture";
+import { initRepository, pipeReceipt, tempDir } from "./fixture";
 
 // The stubs are shell scripts.
 const posix = process.platform !== "win32";
@@ -218,6 +221,34 @@ test.if(posix)("fail-fast stops a task's command under an enclosing gate", async
 	);
 	expect(out.code).toBe(1);
 	expect(out.stderr).toContain("quest: slow cancelled in 0.0s: exit 143\n");
+});
+
+test.if(posix)("expiry of an enclosing process group gate kills a stubborn quest run task", async () => {
+	const ready = join(tempDir(), "pid");
+	const receipt = pipeReceipt(ready);
+	const dir = repository({
+		"quest.toml": task("stubborn", `trap '' TERM; echo "$$" > ${quote(ready)}; exec sleep 300`),
+	});
+	const quest = join(realQuest(), "quest");
+	const cancel = interrupts();
+	vi.useFakeTimers();
+	const lifetime = gateLifetime(cancel, { alive: () => true, close() {} });
+	const env = { ...process.env, QUEST_GATE_ADMITTED: "1" };
+	const result = group([quest, "--root", dir, "run", "--tier", "pr", "--all", "--no-cache"], env, cancel);
+	try {
+		lifetime.start(1_000);
+		const pid = (await receipt).trim();
+		vi.advanceTimersByTime(3_000);
+		await result;
+		const ps = spawnSync("ps", ["-p", pid, "-o", "stat="], { encoding: "utf8" });
+		expect(ps.status !== 0 || ps.stdout.trim().startsWith("Z")).toBe(true);
+	} finally {
+		cancel.force();
+		await result;
+		lifetime.close();
+		cancel.close();
+		vi.useRealTimers();
+	}
 });
 
 test.if(posix)("tasks get the tier, the merge base, and their environment inside the shell", async () => {

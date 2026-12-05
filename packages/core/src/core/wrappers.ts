@@ -114,8 +114,9 @@ export function unwrap(
 export function gateBoundary(args: string[], index: number): number {
 	for (;;) {
 		const arg = args[index];
-		if (arg === "--root" || arg === "--metrics-out") index += 2;
-		else if (arg?.startsWith("--root=") || arg?.startsWith("--metrics-out=")) index++;
+		if (arg === "--root" || arg === "--metrics-out" || arg === "--timeout") index += 2;
+		else if (arg?.startsWith("--root=") || arg?.startsWith("--metrics-out=") || arg?.startsWith("--timeout="))
+			index++;
 		else return index;
 	}
 }

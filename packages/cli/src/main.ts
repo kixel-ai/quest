@@ -289,18 +289,23 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"those fill every CPU, so a lull between a command's phases does not free its CPUs. Gate by CPU, " +
 				"not run time: leave model calls, such as " +
 				"quest review, long-running servers, and quick tools such as formatters out of the gate. Nested gate " +
-				"calls run immediately. Limits come from the host; there is " +
+				"calls run immediately and only have a deadline if given --timeout. Limits come from the host; there is " +
 				"no configuration.\n\n" +
 				"With QUEST_GATE_PRIORITY=1 in the environment, as a check " +
 				"that lands PRs should set, the command waits for memory but never for load, and gets " +
 				"MBX_SCHEDULER_PRIORITY=normal unless it sets its own.\n\n" +
+				"A command has 55 minutes from admission by default. At the deadline or when the gate's parent exits, " +
+				"the gate cancels the command and forcibly stops anything left after a short grace period. " +
 				"Once the command exits, or is cancelled and exits, its remaining descendants are killed; a second " +
 				"signal kills them all at once. Linux with a systemd 254+ user manager owns every descendant through " +
 				"a systemd user scope, inside a Quest scope one bound to it. macOS, and Linux " +
 				"without one, own the command's process group in a new session without a controlling terminal, so a " +
 				"descendant that leaves the group or session escapes. Windows owns every descendant through a " +
-				"kill-on-close Job Object. Exits with the command's status, or 128 plus the signal's number once " +
-				"cancelled.\n\n" +
+				"kill-on-close Job Object. Exits with the command's status (including 124 if the command itself exits 124), " +
+				"124 when the deadline expires, or 128 plus the signal's number once cancelled.\n\n" +
+				"For SSH, gate the remote command on its own connection without a pty. Use " +
+				"`ssh -S none host 'cd <dir> && exec quest gate <command>'` in a POSIX shell, " +
+				"or run `quest gate <command>` as the last command in cmd.exe or PowerShell.\n\n" +
 				"With QUEST_GATE_RECORD naming an absolute path, an outermost gate on Linux or macOS appends one JSON " +
 				"line per run to that file, however the run ends: its command, directory, when it started, was " +
 				"admitted, and ended, its CPU milliseconds (null without a systemd scope), its systemd scope, whose " +
@@ -311,10 +316,11 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"write fails the gate.",
 		)
 		.addOption(new Option("--metrics-out <path>").hideHelp())
+		.option("--timeout <duration>", "Time from admission, such as 90m, 2h, or 250ms (default: 55m)", gateTimeout)
 		.argument("<command>", "Executable to run")
 		.argument("[args...]", "Arguments forwarded verbatim")
-		.action((command: string, args: string[], { metricsOut }: { metricsOut?: string }) => {
-			pending = gate([command, ...args], { metricsOut }).catch((error: unknown) => {
+		.action((command: string, args: string[], options: { metricsOut?: string; timeout?: number }) => {
+			pending = gate([command, ...args], options).catch((error: unknown) => {
 				warn(error instanceof Error ? error.message : String(error));
 				return 1;
 			});
@@ -3289,6 +3295,15 @@ export function argumentBoundary(argv: string[]): string[] {
 	const command = gateBoundary(argv, index + 1);
 	if (!argv[command] || argv[command].startsWith("-")) return argv;
 	return [...argv.slice(0, command), "--", ...argv.slice(command)];
+}
+
+function gateTimeout(value: string): number {
+	const match = /^(\d+(?:\.\d+)?)(ms|s|m|h|d)?$/.exec(value);
+	const factors = { ms: 1, s: 1_000, m: 60_000, h: 3_600_000, d: 86_400_000 };
+	const ms = match ? Number(match[1]) * factors[(match[2] ?? "s") as keyof typeof factors] : NaN;
+	if (!Number.isSafeInteger(ms) || ms <= 0 || ms > 2 ** 31 - 1)
+		throw new InvalidArgumentError("expected a duration from 1ms to 2147483647ms, such as 90m or 2h");
+	return ms;
 }
 
 /**

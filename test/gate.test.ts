@@ -50,7 +50,8 @@ import {
 	job,
 	scope,
 } from "../packages/cli/src/gate";
-import { forwards, foregroundStat, statProcess } from "../packages/cli/src/interrupt";
+import { EXPIRED, gateLifetime } from "../packages/cli/src/gate-lifetime";
+import { forwards, foregroundStat, interrupts, statProcess } from "../packages/cli/src/interrupt";
 import { argumentBoundary, main } from "../packages/cli/src/main";
 import { measuredRun, alive as ownerAlive, questScope, START_LIMIT } from "../packages/cli/src/supervise";
 import { readWaits } from "../packages/cli/src/waits";
@@ -1180,7 +1181,7 @@ test.skipIf(process.platform === "win32")("cancellation forwards the received si
 	expect(result).toBe(128 + constants.signals.SIGHUP);
 });
 
-test("a nested call, or one inside a Quest scope, leaves its command to the enclosing owner", () => {
+test("a nested gate can own its descendants without admitting them again", () => {
 	const dir = tempDir();
 	const slice = "/user.slice/user-1000.slice/user@1000.service/app.slice";
 	const cgroup = (path: string) => {
@@ -1202,13 +1203,13 @@ test("a nested call, or one inside a Quest scope, leaves its command to the encl
 	});
 	expect(questScope(terminal)).toBeUndefined();
 	expect(questScope(cgroup(`${unit}-not`))).toBeUndefined();
-	if (process.platform === "win32") return expect(owner({ QUEST_GATE_ADMITTED: "1" }).run).toBe(direct);
+	if (process.platform === "win32") return expect(owner({ QUEST_GATE_ADMITTED: "1" }).run).toBe(job);
 	// The enclosing owner signals the command too unless it was not one of Quest's.
 	expect(owner({ QUEST_GATE_ADMITTED: "1" }, terminal)).toEqual({ run: direct });
 	expect(owner({ QUEST_GATE_ADMITTED: "1", QUEST_GATE_GROUP: "1" }, terminal)).toEqual({ run: inside });
 	if (process.platform !== "linux") return;
-	expect(owner({ QUEST_GATE_ADMITTED: "1" }, gated)).toEqual({ run: inside });
-	expect(owner({ QUEST_GATE_ADMITTED: "1" }, child)).toEqual({ run: inside });
+	expect([direct, inside]).not.toContain(owner({ QUEST_GATE_ADMITTED: "1" }, gated).run);
+	expect([direct, inside]).not.toContain(owner({ QUEST_GATE_ADMITTED: "1" }, child).run);
 	// An unadmitted call runs beside the enclosing scope, not inside it, in a scope the gate names.
 	const beside = owner({}, worktree);
 	expect([direct, inside]).not.toContain(beside.run);
@@ -1251,6 +1252,63 @@ const owners: [string, Owner][] =
 		: process.platform === "win32"
 			? []
 			: [["a process group", group]];
+
+describe.each(process.platform === "win32" ? [["a Job Object", job] as const] : owners)(
+	"automatic cancellation using %s",
+	(_name, run) => {
+		for (const cause of ["deadline", "parent exit"] as const) {
+			test(`stops a descendant that outlives the wrapper on ${cause}`, async () => {
+				const dir = tempDir();
+				const ready = join(dir, "pid");
+				const exiting = join(dir, "exiting");
+				const leaf = join(dir, "leaf.js");
+				writeFileSync(
+					leaf,
+					`process.on("SIGTERM", () => {});
+					require("node:fs").writeFileSync(${quote(ready)}, String(process.pid));
+					setInterval(() => {}, 1000);`,
+				);
+				const wrapper = join(dir, "wrapper.js");
+				writeFileSync(
+					wrapper,
+					`process.on("SIGTERM", () => {
+						require("node:fs").writeFileSync(${quote(exiting)}, "");
+						process.exit(0);
+					});
+					require("node:child_process").spawn(process.execPath, [${quote(leaf)}], { stdio: "inherit" });`,
+				);
+				const cancel = interrupts();
+				let parentAlive = true;
+				vi.useFakeTimers();
+				const lifetime = gateLifetime(cancel, { alive: () => parentAlive, close() {} });
+				let result: Promise<number> | undefined;
+				try {
+					lifetime.start(cause === "deadline" ? 1_000 : undefined);
+					result = run([process.execPath, wrapper], process.env, cancel);
+					await created(ready);
+					const pid = Number(readFileSync(ready, "utf8"));
+					parentAlive = cause !== "parent exit";
+					vi.advanceTimersByTime(1_000);
+					expect(cancel.signal.aborted).toBe(true);
+					expect(cancel.signal.reason === EXPIRED).toBe(cause === "deadline");
+					if (process.platform !== "win32") {
+						await created(exiting);
+						expect(stopped(pid)).toBe(false);
+					}
+					vi.advanceTimersByTime(2_000);
+					await result;
+					expect(process.platform === "win32" ? !running(pid) : stopped(pid)).toBe(true);
+				} finally {
+					cancel.force();
+					await result;
+					lifetime.close();
+					cancel.close();
+					vi.useRealTimers();
+				}
+			});
+		}
+	},
+);
 
 const bin = fileURLToPath(new URL("../packages/cli/src/bin.ts", import.meta.url));
 // Bun reads the checkout's config only from its working directory, which Just changes.
@@ -2044,6 +2102,21 @@ test("gate has command help and requires an executable", () => {
 	expect(run("gate").code).toBe(2);
 });
 
+test("gate accepts a deadline before the command and passes its own 124 through", async () => {
+	expect(argumentBoundary(["gate", "--timeout", "1m", "echo", "--timeout"])).toEqual([
+		"gate",
+		"--timeout",
+		"1m",
+		"--",
+		"echo",
+		"--timeout",
+	]);
+	expect(run("gate", "--timeout=0s", "echo").code).toBe(2);
+	stubEnv("QUEST_GATE_ADMITTED", "1");
+	expect(await gate([process.execPath, "-e", "process.exit(124)"])).toBe(124);
+	expect(await gate([process.execPath, "-e", "setInterval(() => {}, 1000)"], { timeout: 20 })).toBe(124);
+});
+
 test("gate rejects unknown options before the executable and forwards flags after it", () => {
 	const result = run("gate", "--host", process.execPath, "-e", "process.exit(0)");
 	expect(result.code).toBe(2);
@@ -2066,6 +2139,33 @@ describe.skipIf(process.platform === "win32")("the run record", () => {
 		stubEnv("QUEST_GATE_PRIORITY", undefined);
 		stubEnv("QUEST_GATE_RECORD", file);
 	}
+
+	test("the deadline starts at admission rather than when the gate enters the queue", async () => {
+		const dir = tempDir();
+		outermost("");
+		const ready = join(dir, "ready");
+		let waited = false;
+		const host = ledger();
+		host.memory = () => (waited ? Infinity : 0);
+		const sleep = host.sleep;
+		host.sleep = async (ms, signal) => {
+			if (waited) return sleep(ms, signal);
+			vi.advanceTimersByTime(10_000);
+			signal.throwIfAborted();
+			waited = true;
+		};
+		const child = `require("node:fs").writeFileSync(${quote(ready)}, ""); setInterval(() => {}, 1000);`;
+		vi.useFakeTimers();
+		try {
+			const result = gate([process.execPath, "-e", child], { host, timeout: 2_000 });
+			await created(ready);
+			expect(waited).toBe(true);
+			vi.advanceTimersByTime(4_000);
+			expect(await result).toBe(124);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
 
 	const lines = (file: string) =>
 		readFileSync(file, "utf8")

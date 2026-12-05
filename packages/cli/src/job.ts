@@ -17,8 +17,8 @@
  *
  * The stub waits out console signals, which reach the command directly, so the command's own
  * handling runs. It exits with the command's status, or 127 when the command cannot start, as a
- * shell would, and 128 plus the signal's number for a command a signal stopped. Without a job it
- * warns and still runs the command, as `direct` would.
+ * shell would, and 128 plus the signal's number for a command a signal stopped. If job setup fails
+ * it exits before starting the command.
  *
  * Joined onto one line of single-quoted strings, so it stays one plain command-line argument.
  */
@@ -65,6 +65,7 @@ export const STUB = [
 	"    };",
 	"  } catch (error) {",
 	"    process.stderr.write('quest gate: cannot own descendants of the command: ' + error.message + String.fromCharCode(10));",
+	"    process.exit(1);",
 	"  }",
 	"}",
 	"for (const name of ['SIGINT', 'SIGBREAK', 'SIGHUP']) process.on(name, () => {});",

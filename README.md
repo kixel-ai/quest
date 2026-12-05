@@ -1452,19 +1452,40 @@ whose permission GitHub reports as write or higher. A bot is never one.
 
 ## Gate CPU-heavy commands
 
-`quest gate <command> [args...]` holds a CPU-heavy command until the host has
+`quest gate [--timeout <duration>] <command> [args...]` holds a CPU-heavy command until the host has
 room for it, across all of a user's repositories and worktrees:
 
 ```sh
 quest gate bun run test
 quest gate cargo build --release
+quest gate --timeout 90m cargo test --workspace
 ```
 
 Gate a command by the CPU it may use, not by how long it runs. Leave model
 calls, such as `quest review`, long-running servers, and quick tools such as
 formatters out of the gate: the first two wait rather than compute, a server
-never exits, so it would hold its admission forever, and a quick tool would
+would hold its admission for its lifetime, and a quick tool would
 only wait for room it barely uses.
+
+The default deadline is 55 minutes from admission. Time spent queued for
+resources is outside that budget. Pass `--timeout` to override it. A nested
+gate runs immediately and has a deadline only when given `--timeout`.
+Gate exits 124 if the deadline expires and also passes through 124 if the
+command returns it. At expiry or when the gate's parent exits, gate asks the
+command to stop and forcibly stops remaining processes after a short grace
+period. Windows terminates the job immediately.
+
+Over SSH, gate the remote command on its own non-pty connection. In a POSIX
+shell, use `exec` so the gate replaces the shell as the last command:
+
+```sh
+ssh -S none host 'cd <dir> && exec quest gate cargo test'
+```
+
+With cmd.exe or PowerShell, run plain `quest gate` as the session's last
+command. The local SSH client runs outside the gate. If the SSH server leaves
+the gate's parent running after disconnect, the deadline still bounds the
+remote command.
 
 Like every command Quest runs, the gated command gets the environment Quest was
 started with. Quest never loads the working directory's `.env` files, as Bun
@@ -1599,8 +1620,9 @@ on the host:
   cancels its start job; a healthy manager starts one in well under that.
 - macOS, and Linux without such a user manager (as in most containers and on
   Ubuntu 22.04), run the command as the leader of a new session and own its
-  process group. A descendant that moves to another process group or session,
-  as a daemon does, is outside it. The command runs under `nice -n 10`. The session has no controlling terminal: the
+  process group. Nested gates register their process groups with the enclosing
+  gate so an enclosing kill reaches them too. Other descendants that move to
+  another process group or session are outside it. The command runs under `nice -n 10`. The session has no controlling terminal: the
   command keeps the terminal as its streams, but cannot open `/dev/tty`, and
   Ctrl-Z suspends only Quest. Nothing reports that a process group emptied, so
   the command gets a pipe on descriptor 3, which every descendant inherits

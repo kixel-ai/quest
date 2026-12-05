@@ -11,12 +11,18 @@ export interface Cancellation {
 	kill: AbortSignal;
 }
 
+export interface Interrupts extends Cancellation {
+	stop(reason: unknown): void;
+	force(reason?: unknown): void;
+	close(): void;
+}
+
 /**
  * Follow Quest's own SIGINT, SIGTERM, and SIGHUP until closed: the first aborts `signal` with its
  * name, and any later one aborts `kill`. When the first is a SIGTERM that Just may also forward (see
  * `relayedByJust`), one more SIGTERM is taken as that copy rather than as a second signal.
  */
-export function interrupts(): Cancellation & { close(): void } {
+export function interrupts(): Interrupts {
 	const signal = new AbortController();
 	const kill = new AbortController();
 	let copy = false; // Whether one more SIGTERM may still be Just's copy of the first.
@@ -32,6 +38,8 @@ export function interrupts(): Cancellation & { close(): void } {
 	return {
 		signal: signal.signal,
 		kill: kill.signal,
+		stop: (reason) => signal.abort(reason),
+		force: (reason) => kill.abort(reason),
 		close() {
 			for (const [name, handler] of handlers) process.off(name, handler);
 		},

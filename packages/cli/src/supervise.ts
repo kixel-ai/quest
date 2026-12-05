@@ -3,7 +3,18 @@
 // not ask another service manager to start it. macOS tracks a checkout run's process tree instead
 // (see tracked.ts), and the gate settles for a process group there (see `group` in gate.ts).
 import { type ChildProcessWithoutNullStreams, execFileSync, spawn } from "node:child_process";
-import { closeSync, existsSync, constants as fs, openSync, readdirSync, readFileSync, watch, writeSync } from "node:fs";
+import {
+	closeSync,
+	existsSync,
+	constants as fs,
+	mkdirSync,
+	openSync,
+	readdirSync,
+	readFileSync,
+	rmdirSync,
+	watch,
+	writeSync,
+} from "node:fs";
 import { constants, hostname } from "node:os";
 // Cgroup paths are POSIX paths, also in the tests that parse them on Windows.
 import { join } from "node:path/posix";
@@ -324,6 +335,49 @@ export function measuredRun(unit: string, cwd: string, command: string[], option
 	return scoped(unit, cwd, command, options, true);
 }
 
+/** Own a nested command without moving any of its resource use out of the admitted cgroup. */
+export async function subgroup(group: string, cwd: string, command: string[], options: RunOptions): Promise<Measured> {
+	mkdirSync(group);
+	try {
+		return await contain(
+			[
+				"/bin/sh",
+				"-c",
+				'printf "%s\\n" "$$" >"$1/cgroup.procs" || exit 125; shift; ' + handshake(true),
+				"quest-gate",
+				group,
+			],
+			(path) => join("/sys/fs/cgroup", path) === group,
+			{
+				name: group,
+				unsupported: "cannot enter the nested gate cgroup",
+				launcher: "/bin/sh",
+				emptied: async () => {},
+				abandon() {},
+				bound: true,
+				held: true,
+				measure: true,
+			},
+			cwd,
+			command,
+			options,
+		);
+	} finally {
+		removeGroup(group);
+	}
+}
+
+/** Remove a vacated subgroup and any subgroups whose supervisors did not survive the enclosing kill. */
+function removeGroup(group: string): void {
+	try {
+		for (const entry of readdirSync(group, { withFileTypes: true }))
+			if (entry.isDirectory()) removeGroup(join(group, entry.name));
+		rmdirSync(group);
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+	}
+}
+
 function scoped(unit: string, cwd: string, command: string[], options: RunOptions, measure: boolean) {
 	// Once the enclosing owner kills everything it holds, systemd kills this scope too.
 	const enclosing = options.within === undefined ? questScope()?.unit : options.within;
@@ -459,6 +513,8 @@ interface Containment {
 	 * signal this process receives, which may be a copy of that owner's, leaves the kill to it.
 	 */
 	bound: boolean;
+	/** The enclosing owner delivers the first signal to this cgroup itself. */
+	held?: boolean;
 	/** Whether to read the CPU the cgroup used once the command exits, holding the cgroup until then (see `HOLD`). */
 	measure: boolean;
 }
@@ -498,6 +554,7 @@ function contain(
 		// Set once every process in the cgroup was asked to stop; aborted once they no longer get time to.
 		let signalled = false;
 		const drain = new AbortController();
+		let abandonStart: (() => void) | undefined;
 		const stop = () => {
 			if (interrupted) return;
 			interrupted = cancelled(cancel.signal);
@@ -507,7 +564,10 @@ function contain(
 				if (group === undefined) describe.abandon();
 				return;
 			}
-			if (!forwards(cancel.signal)) return;
+			if (!forwards(cancel.signal, describe.held)) {
+				signalled = describe.held === true;
+				return;
+			}
 			const name = requested(cancel.signal);
 			signalled = true;
 			try {
@@ -521,19 +581,21 @@ function contain(
 				drain.abort();
 			}
 		};
+		const enclosingKill = () => describe.bound && received(cancel.signal) && typeof cancel.kill.reason !== "symbol";
 		const terminate = () => {
 			stop();
 			// The enclosing owner kills this cgroup at its own second signal (see `bound`).
-			if (describe.bound && received(cancel.signal)) return;
+			if (enclosingKill()) return;
 			drain.abort();
 			if (group) kill(group);
+			else abandonStart?.();
 		};
 		const unfollow = follow(cancel, stop, terminate);
 		let abandoned = false;
 		// Never killed, the launcher keeps its PID, which a start job queued with it may still adopt
 		// (systemd 254 passes the PID alone); if the cgroup ever starts, its shell finds the
 		// admission closed and exits. So the run settles without the launcher, unwatched.
-		const deadline = setTimeout(() => {
+		abandonStart = () => {
 			if (group !== undefined) return;
 			abandoned = true;
 			admission.destroy();
@@ -548,7 +610,8 @@ function contain(
 						`the systemd user manager did not start ${describe.name} within ${START_LIMIT / 1000} seconds; see \`systemctl --user list-jobs\``,
 					),
 				);
-		}, START_LIMIT);
+		};
+		const deadline = setTimeout(abandonStart, START_LIMIT);
 		const cleanup = () => {
 			clearTimeout(deadline);
 			unfollow();
@@ -632,6 +695,7 @@ function contain(
 				cleanup();
 			}
 		});
+		if (cancel.kill.aborted && !enclosingKill()) abandonStart();
 	});
 }
 
