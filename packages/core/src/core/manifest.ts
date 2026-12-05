@@ -530,6 +530,15 @@ export interface TaskPick {
 	os: readonly Host[];
 }
 
+/** Whether a change to `path` reaches `task` through its own paths and inputs, before its producers'. */
+export function touches(task: ManifestTask, path: string): boolean {
+	const scope = task.paths === null ? null : [...task.paths, ...task.inputs];
+	return (
+		(scope === null || scope.some((pattern) => matches(pattern, path))) &&
+		!task.exclude.some((pattern) => matches(pattern, path))
+	);
+}
+
 /** Find tasks affected by their own inputs or by changes that reached a producer. */
 function affectedTasks(tasks: ManifestTask[], changed: readonly string[]): ManifestTask[] {
 	const byName = new Map(tasks.map((task) => [task.name, task]));
@@ -537,13 +546,8 @@ function affectedTasks(tasks: ManifestTask[], changed: readonly string[]): Manif
 	const paths = (task: ManifestTask): Set<string> => {
 		const known = affected.get(task.name);
 		if (known !== undefined) return known;
-		const scope = task.paths === null ? null : [...task.paths, ...task.inputs];
 		const excludes = (path: string) => task.exclude.some((pattern) => matches(pattern, path));
-		const files = new Set(
-			changed.filter(
-				(path) => (scope === null || scope.some((pattern) => matches(pattern, path))) && !excludes(path),
-			),
-		);
+		const files = new Set(changed.filter((path) => touches(task, path)));
 		for (const name of task.after) {
 			const producer = byName.get(name);
 			if (producer === undefined) continue;

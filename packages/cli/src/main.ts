@@ -345,7 +345,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"task it runs after, runs directly in the dev shell's environment, captured once per run with nix develop " +
 				"--command env -0 from the caller's PATH, home, temporary and XDG directories, credentials, and gate, " +
 				"Nix, and mbx settings, plus its environment table, its pass list, QUEST_TIER, QUEST_BASE, QUEST_UNITS, " +
-				"and the caller's locale, TZ, CI, and Cargo, rustc, and nextest flags, over the shell's, and its digest " +
+				"QUEST_CARGO_PACKAGES, and the caller's locale, TZ, CI, and Cargo, rustc, and nextest flags, over the shell's, and its digest " +
 				"records each such variable it ends up with, so nothing its digest leaves out reaches it. " +
 				"quest and bash must be on PATH, env when a task run outside nix develop has an environment table, " +
 				"and nix outside that dev shell or while the run uses the cache.\n\n" +
@@ -363,13 +363,14 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"which cargo metadata --locked --all-features lists, less those exclude_units patterns such as " +
 				"*-fuzz match. A change selects the crates whose files it touches, with the crates depending on " +
 				"them, a crate's own benches/, and examples, tests, or binaries outside its directory, reaching it alone, unless --all, --only, or a change to " +
-				"quest.toml, invalidate_all, or the root Cargo.toml or Cargo.lock takes every crate. Each crate takes " +
+				"quest.toml, invalidate_all, or the root Cargo.toml or Cargo.lock takes every crate, as does a task " +
+				"another task runs after or that a change reaches through a task it runs after. Each crate takes " +
 				"its own cached pass, and the crates that miss run at once, in one run of the task with QUEST_UNITS " +
 				"naming them and QUEST_CARGO_PACKAGES holding a -p <package ID> for each, which its command must " +
 				"honor. Once that run exits 0 with a valid junit report, each crate passes and records its own " +
 				"pass with the report's testsuites its nextest test binaries name (crate or crate::target), " +
 				"copied to <dir>/<task>/<crate>/junit.xml; a report naming a crate the run was not given fails " +
-				"them all, and a failed run caches none.\n\n" +
+				"them all, and a failed run caches none, though --report still gets its report's shares.\n\n" +
 				"A test with cache, by default a Nix test outside the nightly tier that declares no " +
 				"metrics and that no other task runs after, takes a pass this user recorded on this host for the " +
 				"same inputs instead of running, and records each pass whose inputs did not change as it ran, under " +

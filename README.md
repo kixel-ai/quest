@@ -1912,7 +1912,10 @@ crates that depend on them. A crate's own `benches/`, and examples, tests, or
 binaries whose source lies outside its directory (such as
 `test/interop/clients/rust/`), reach that crate alone. `--all`, `--only`, and a
 change to `quest.toml`, an `invalidate_all` path, or the root `Cargo.toml` or
-`Cargo.lock` take every crate, whose digests then tell which ones changed.
+`Cargo.lock` take every crate, whose digests then tell which ones changed. So
+does a task another task runs after, which needs all its work, and a task a
+change reaches through a task it runs after, such as generated code no crate's
+files hold.
 
 Each selected crate takes its own cached pass. The crates that miss run at
 once, in one run of the task, so one Cargo builds them in parallel, with
@@ -1926,7 +1929,8 @@ digest, with the testsuites of the report whose nextest test binary names it
 (`crate`, or `crate::target`), which `--report` copies to
 `<dir>/<task>/<crate>/junit.xml`. A report naming a crate the run was not
 given fails every crate of the run. A failed run records no pass, so its
-crates all run again. The task's declared report holds the last run's whole
+crates all run again, though `--report` still gets each crate's share of its
+report. The task's declared report holds the last run's whole
 report, while a hit replays its pass's share under `--report` alone. A
 workspace task cannot declare `metrics`, which no crate could own.
 

@@ -30,6 +30,7 @@ import {
 	parseQuestManifest,
 	pickTasks,
 	splitJunit,
+	touches,
 	unitMatches,
 	unitNameSegment,
 } from "@kixel-ai/quest-core/core";
@@ -529,6 +530,9 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	const capture = consent !== undefined;
 	/** Each unit's record for the cache-savings log, by unit. */
 	const savings = new Map<Unit, UnitSaving>();
+	/** The workspace tasks the diff left some crates of out, and those crates' records for the cache-savings log. */
+	const narrowed = new Set<string>();
+	const deselected: UnitSaving[] = [];
 	let devShellEvalMs: number | null = null;
 	let devShellCaptureMs: number | null = null;
 	let nixStats: NixLog | null = null;
@@ -540,9 +544,11 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 				? []
 				: pickTasks(manifest, { tier: options.tier, only: null, changed: null, os: options.os })
 						.filter((each) => !tasks.some((task) => task.name === each.name))
-						.map((each) => blankSaving({ unit: each.name, task: each.name, crate: null }, "skipped-diff"));
+						.map((each) => blankSaving({ unit: each.name, task: each.name, crate: null }, "skipped-diff"))
+						.concat(deselected);
 		const measured = units.flatMap((unit) => savings.get(unit) ?? []);
-		const baselines = cargoBaselines(units, savings, outcomes);
+		// A baseline stands for the whole task, which a diff-narrowed run is not.
+		const baselines = cargoBaselines(units, savings, outcomes).filter(({ task }) => !narrowed.has(task));
 		await consent(() =>
 			logCacheSavings(
 				{
@@ -674,16 +680,38 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 		changed.some(
 			(path) => path === MANIFEST_FILE || manifest.repo.invalidateAll.some((pattern) => matches(pattern, path)),
 		);
+	// A task also takes every crate when another task runs after it, which needs all its work, or when a change reached
+	// it through a task it runs after, such as generated code no crate's files hold.
+	const byName = new Map(manifest.tasks.map((task) => [task.name, task]));
+	const producerChanged = (task: ManifestTask): boolean =>
+		task.after.some((name) => {
+			const producer = byName.get(name)!;
+			return changed!.some((path) => touches(producer, path)) || producerChanged(producer);
+		});
+	const prerequisites = new Set(tasks.flatMap((task) => task.after));
 	const units = tasks.flatMap<Unit>((task) => {
 		if (task.workspace === null) return [{ task, crate: null, name: task.name, digest: null }];
 		const crates = workspace!.crates.filter(
 			(crate) => !task.excludeUnits.some((pattern) => unitMatches(pattern, crate.name)),
 		);
-		const selected = wide
-			? crates
-			: crates.filter((crate) => crateSelected(task, manifest.repo.invalidateAll, crate, workspace!, changed!));
-		if (selected.length < workspace!.crates.length)
-			io.stderr(`quest: ${task.name} selects ${selected.length} of ${workspace!.crates.length} crates\n`);
+		const selected =
+			wide || prerequisites.has(task.name) || producerChanged(task)
+				? crates
+				: crates.filter((crate) =>
+						crateSelected(task, manifest.repo.invalidateAll, crate, workspace!, changed!),
+					);
+		if (selected.length < crates.length) {
+			narrowed.add(task.name);
+			io.stderr(`quest: ${task.name} selects ${selected.length} of ${crates.length} crates\n`);
+			for (const crate of crates)
+				if (!selected.includes(crate))
+					deselected.push(
+						blankSaving(
+							{ unit: `${task.name}:${crate.name}`, task: task.name, crate: crate.name },
+							"skipped-diff",
+						),
+					);
+		}
 		return selected.map((crate) => ({ task, crate, name: `${task.name}:${crate.name}`, digest: null }));
 	});
 	if (units.length === 0) {
@@ -1104,7 +1132,12 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 								first,
 								collected.valid.map(({ name, bytes }) => ({ name, base64: bytes.toString("base64") })),
 							);
-						else if (status === null && problems.length === 0 && malformed.length === 0) {
+						// A failed run's report goes to --report too, so its failed tests reach Kixel Quest.
+						else if (
+							malformed.length === 0 &&
+							((status === null && problems.length === 0) ||
+								collected.valid.some((each) => each.name === "junit.xml"))
+						) {
 							const attributed = attribute(batch, collected.valid);
 							if ("problem" in attributed) problems.push(attributed.problem);
 							else {
@@ -1193,12 +1226,9 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 						}
 					} else {
 						const why = [...(status === null ? [] : [status]), ...problems].join("; ");
-						for (const unit of batch)
-							finish(
-								unit,
-								stopping && status !== null ? "cancelled" : "failed",
-								` in ${seconds.toFixed(1)}s: ${why}`,
-							);
+						// Decided once, since the batch's own first failure starts --fail-fast's stop.
+						const outcome = stopping && status !== null ? "cancelled" : "failed";
+						for (const unit of batch) finish(unit, outcome, ` in ${seconds.toFixed(1)}s: ${why}`);
 					}
 					schedule();
 				});

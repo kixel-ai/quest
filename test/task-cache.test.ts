@@ -334,6 +334,35 @@ test("a target outside its crate's directory belongs to it, and only the crate's
 	);
 });
 
+test("a target inside another crate's directory leaves that crate its own files", () => {
+	const id = (name: string) => `path+file:///repo/${name}#0.1.0`;
+	const crate = (name: string, src: string) => ({
+		id: id(name),
+		name,
+		version: "0.1.0",
+		source: null,
+		manifest_path: `/repo/rs/${name}/Cargo.toml`,
+		targets: [{ kind: ["lib"], name, src_path: `/repo/rs/${src}` }],
+	});
+	const workspace = cargoWorkspace(
+		JSON.stringify({
+			workspace_root: "/repo",
+			workspace_members: [id("base"), id("wasm")],
+			packages: [crate("base", "base/src/lib.rs"), crate("wasm", "base/src/lib.rs")],
+			resolve: { nodes: [id("base"), id("wasm")].map((each) => ({ id: each, features: [], deps: [] })) },
+		}),
+		"/repo",
+	);
+	const task = { paths: null, inputs: [], exclude: [] } as unknown as ManifestTask;
+	const selects = (path: string) =>
+		workspace.crates.filter((crate) => crateSelected(task, [], crate, workspace, [path])).map(({ name }) => name);
+	expect(selects("rs/base/src/lib.rs")).toEqual(["base", "wasm"]);
+	expect(selects("rs/base/Cargo.toml")).toEqual(["base"]);
+	const [base] = workspace.crates;
+	const files = [{ path: "rs/base/src/lib.rs", mode: "100644", oid: "1" }];
+	expect(inputFiles(task, files, [], { crate: base!, workspace })).toEqual(files);
+});
+
 test("a batch's JUnit report splits into each crate's testsuites", () => {
 	const report = `<?xml version="1.0"?>
 <testsuites name="nextest-run" tests="3">
@@ -364,7 +393,9 @@ test("a crate inside a submodule reads the submodule's commit", () => {
 	expect(inputFiles(task, files, [], { crate, workspace }).map(({ path }) => path)).toEqual([
 		"a/src/lib.rs",
 		"vendor",
-	]);
+	]); // A diff lists the bumped submodule by its path alone.
+	expect(crateSelected(task, [], crate, workspace, ["vendor"])).toBe(true);
+	expect(crateSelected(task, [], crate, workspace, ["vendor-lib"])).toBe(false);
 });
 
 test("a crate reads shared Cargo files and the task's selected files even where a root package owns them", () => {

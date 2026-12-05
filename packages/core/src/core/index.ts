@@ -80,6 +80,7 @@ export {
 	type TaskTier,
 	parseQuestManifest,
 	pickTasks,
+	touches,
 	unitMatches,
 } from "./manifest";
 export { type Moved, type Source, move, promote, relocate, remove } from "./edit";

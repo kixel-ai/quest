@@ -429,6 +429,19 @@ export function cargoWorkspace(output: string, top: string): CargoWorkspace {
 		}
 		layout.set(each.id, { dir, shared: [...shared], local: [...local] });
 	}
+	// A target directory inside another path crate's directory stays that crate's too, since a file belongs to the
+	// longest directory holding it.
+	const paths = [...layout.values()];
+	for (const at of paths.flatMap(({ shared, local }) => [...shared, ...local])) {
+		const under = (dir: string) => dir === "" || at === dir || at.startsWith(`${dir}/`);
+		let container: (typeof paths)[number] | undefined;
+		for (const each of paths)
+			if (under(each.dir) && (container === undefined || each.dir.length > container.dir.length))
+				container = each;
+		if (container === undefined) continue;
+		const list = container.local.some(under) ? container.local : container.shared;
+		if (!list.includes(at)) list.push(at);
+	}
 	// A path crate by its directory, so a declared path dependency the resolve graph has no edge to, such as an
 	// optional one a task's feature flags enable on a crate outside the workspace while another crate needs it anyway,
 	// still joins the closure.
@@ -571,7 +584,8 @@ export function crateSelected(
 	changed: readonly string[],
 ): boolean {
 	const read = reads(task, invalidateAll, { crate, workspace });
-	return changed.some((path) => path === "Cargo.toml" || path === "Cargo.lock" || read(path, ""));
+	// A diff names a bumped submodule by its path alone, so each path is read as one might be.
+	return changed.some((path) => path === "Cargo.toml" || path === "Cargo.lock" || read(path, "160000"));
 }
 
 /** The hex SHA-256 of `material`, which must serialize the same way for the same inputs. */

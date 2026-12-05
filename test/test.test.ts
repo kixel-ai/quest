@@ -981,7 +981,7 @@ test.if(posix)(
 		// A leaf's edit selects it alone; a base crate's, the crates that depend on it too.
 		write(dir, { "b/src/lib.rs": "fn b() {}" });
 		const leaf = await runIn(dir, {}, env);
-		expect(leaf.stderr).toContain("quest: test selects 1 of 4 crates\n");
+		expect(leaf.stderr).toContain("quest: test selects 1 of 3 crates\n");
 		expect(ran(leaf)).toEqual([`test | b ${id("b")}`]);
 		write(dir, { "a/src/lib.rs": "fn a() {}" });
 		expect(ran(await runIn(dir, {}, env))).toEqual([`test | a b c ${id("a")} ${id("b")} ${id("c")}`]);
@@ -989,7 +989,7 @@ test.if(posix)(
 		execFileSync("git", ["-C", dir, "checkout", "--", "."], { stdio: "ignore" });
 		write(dir, { "README.md": "docs" });
 		expect((await runIn(dir, {}, env)).stderr).toContain(
-			"quest: test selects 0 of 4 crates\nquest: no unit to run\n",
+			"quest: test selects 0 of 3 crates\nquest: no unit to run\n",
 		);
 		// A change to the manifest reaches every crate, still less the excluded ones.
 		execFileSync("git", ["-C", dir, "checkout", "--", "."], { stdio: "ignore" });
@@ -997,6 +997,28 @@ test.if(posix)(
 		expect(ran(await runIn(dir, {}, env))).toEqual([`test | a b c ${id("a")} ${id("b")} ${id("c")}`]);
 	},
 );
+
+test.if(posix)("a change reaching a workspace task through a task it runs after takes every crate", async () => {
+	const dir = repository({
+		"flake.nix": "{}",
+		"Cargo.toml": '[workspace]\nmembers = ["a", "b"]\n',
+		"a/src/lib.rs": "",
+		"b/src/lib.rs": "",
+		"proto/x.proto": "",
+		"quest.toml":
+			'[setup.codegen]\ninputs = ["proto/"]\nrun = "true"\n\n' +
+			'[tests.test]\ntier = "pr"\nrun = \'echo "$QUEST_UNITS"\'\nworkspace = "cargo"\npaths = ["a/**", "b/**"]\nafter = ["codegen"]\n',
+	});
+	const file = join(dir, ".git", "stub-metadata.json");
+	writeFileSync(file, metadata(dir, { a: {}, b: {} }));
+	const env = { STUB_METADATA: file };
+	write(dir, { "proto/x.proto": "message X {}" });
+	expect(ran(await runIn(dir, {}, env))).toEqual(["test    | a b"]);
+	// A crate's own edit still selects it alone.
+	execFileSync("git", ["-C", dir, "checkout", "--", "."], { stdio: "ignore" });
+	write(dir, { "b/src/lib.rs": "fn b() {}" });
+	expect(ran(await runIn(dir, {}, env))).toEqual(["test    | b"]);
+});
 
 test.if(posix)(
 	"a batch's JUnit report is split into each crate's pass, and refused when it names another crate",
