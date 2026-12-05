@@ -11,7 +11,6 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { riskFileId } from "../packages/core/src/core";
 import { GitHub, type GitHubDependencies } from "../packages/core/src/github/client";
 import { reviewTarget } from "../packages/core/src/github/review-trust";
-import { parseResolution } from "../packages/cli/src/land-apply";
 import { CHECK_LOG } from "../packages/cli/src/land-checks";
 import { COLLECTION_ATTEMPTS, REQUEUE_LIMIT, carriedBy, history } from "../packages/cli/src/land-fixer";
 import { privateRepository } from "../packages/cli/src/land-daemon";
@@ -1613,7 +1612,7 @@ describe.skipIf(process.platform === "win32")("the watcher's land fixer", () => 
 		expect(carriedBy(state, 5, fixed())?.heads).toEqual([head]);
 	});
 
-	test("a fix that edits a protected path is handed back unpushed, as a ready commit", async () => {
+	test("a fix that edits a protected path is handed back unpushed", async () => {
 		const { repo, state, fix, context } = setup();
 		const base = repo.main();
 		const head = repo.pull(5, { "feature.txt": "new\n" });
@@ -1639,8 +1638,6 @@ describe.skipIf(process.platform === "win32")("the watcher's land fixer", () => 
 		expect(github.mutations).toEqual([]);
 		const handback = github.comments[5].at(-1)!.body;
 		expect(handback).toContain("off-limits fixer edit");
-		expect(handback).toContain("`quest land apply 5`");
-		expect(parseResolution(handback)).toMatchObject({ head, base: head });
 	});
 
 	test("a fixed head that touches a high path is pushed but waits for a review", async () => {

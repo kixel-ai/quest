@@ -1,22 +1,11 @@
 // Trusted host side: durable background jobs, validation, and credentialed publication.
 import { spawn } from "node:child_process";
-import {
-	closeSync,
-	constants,
-	existsSync,
-	fstatSync,
-	openSync,
-	readSync,
-	readdirSync,
-	readFileSync,
-	writeFileSync,
-} from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, openSync, readSync, readdirSync, readFileSync } from "node:fs";
 import { constants as osConstants } from "node:os";
 import { join } from "node:path";
 import { reviewSection } from "@kixel-ai/quest-core/core";
 import { GitHub, type GitHubDependencies, type ObjectValue, object, string } from "@kixel-ai/quest-core/github/client";
 import { baseRemote, commandEnvironment, contains, git, tryGit, type Entry, type Plan } from "./land";
-import { COMMENT_LIMIT, resolution, type Resolution } from "./land-apply";
 import { CAUSES, type Cause, signature, type FixResult } from "./land-fix";
 import type { RemoteRead } from "./land";
 import { importFixer } from "./land-fixer-repository";
@@ -25,24 +14,12 @@ import { excerpt, save } from "./land-daemon";
 import type { Carried } from "@kixel-ai/quest-core/github/signals";
 import { type Reason } from "@kixel-ai/quest-core/github/land";
 
-/**
- * Why a fixer's result cannot be published, which hands its PR back. A push GitHub refused, or a fix
- * that edits protected paths, carries the validated resolution, for `quest land apply` to rebuild.
- */
-export class FixerRefusal extends Error {
-	constructor(
-		message: string,
-		readonly resolution?: Resolution,
-	) {
-		super(message);
-	}
-}
+/** Why a fixer's result cannot be published, which hands its PR back. */
+export class FixerRefusal extends Error {}
 /** A refusal because a finding or decision holds the head, which `quest status` reports as `unanswered_signal`. */
 export class SignalRefusal extends FixerRefusal {}
 /** A refusal because the head is high and no `quest review` status covers it, so it waits for a new round, which `quest status` reports as `unreviewed`. */
 export class ReviewRefusal extends FixerRefusal {}
-/** A fix that edits protected paths beyond what the base merge carries: only a maintainer's push lands it. */
-export class ProtectedEdit extends Error {}
 
 /**
  * The failure log a handback quotes: the lines the fixer cited, else the tail of the gate's failing
@@ -286,6 +263,9 @@ export function identity(pid: number): string | undefined {
 		return undefined;
 	}
 }
+/** GitHub refuses a comment body longer than this many characters. */
+const COMMENT_LIMIT = 65_536;
+
 /** Post `content` once per pick and kind: a retry finds the bot's own marker and posts nothing. */
 export async function post(
 	github: GitHub,
@@ -336,14 +316,14 @@ export function prepare(root: string, checkout: string, refs: string[], base: { 
  * Save `job`, then start `command`, a wrapper and its arguments, on it under a supervisor that survives
  * a daemon restart and atomically records the wrapper's exit status. Its state path is never passed to
  * the wrapper or mounted in its container; the wrapper reports its own failure on descriptor 3, as does
- * the supervisor for a wrapper it cannot run, naming it as `name`. `input`, when given, is its stdin.
+ * the supervisor for a wrapper it cannot run, naming it as `name`.
  */
 export async function launch(
 	path: string,
 	job: Process,
 	name: string,
 	command: string[],
-	options: { env?: NodeJS.ProcessEnv; input?: string } = {},
+	options: { env?: NodeJS.ProcessEnv } = {},
 ): Promise<void> {
 	const output = openSync(
 		`${path}.log`,
@@ -362,13 +342,8 @@ export async function launch(
 		closeSync(output);
 		throw failure;
 	}
-	let input: number | "ignore" = "ignore";
 	let child: ReturnType<typeof spawn>;
 	try {
-		if (options.input !== undefined) {
-			writeFileSync(`${path}.in`, options.input, { mode: 0o600 });
-			input = openSync(`${path}.in`, constants.O_RDONLY | constants.O_NOFOLLOW);
-		}
 		save(path, job);
 		child = spawn(
 			"sh",
@@ -383,13 +358,12 @@ export async function launch(
 				cwd: job.checkout,
 				detached: true,
 				env: { ...commandEnvironment(), ...options.env },
-				stdio: [input, output, output, channel],
+				stdio: ["ignore", output, output, channel],
 			},
 		);
 	} finally {
 		closeSync(output);
 		closeSync(channel);
-		if (input !== "ignore") closeSync(input);
 	}
 	try {
 		await new Promise<void>((done, reject) => {
@@ -528,7 +502,7 @@ export function validateFix(root: string, entry: Pick<Entry, "head">, head: stri
 	}
 
 	const protectedPath = (path: string) => BUILD.some((prefix) => path === prefix || path.startsWith(`${prefix}/`));
-	const refuse = (what: string, path: string) => new ProtectedEdit(`off-limits fixer edit: ${what}, at ${path}`);
+	const refuse = (what: string, path: string) => new Error(`off-limits fixer edit: ${what}, at ${path}`);
 	const merged = tryGit(root, ["merge-tree", "--write-tree", "--name-only", "-z", entry.head, base]);
 	if (merged.status !== 0 && merged.status !== 1) throw new Error("cannot compute protected merge result");
 	const { tree, conflicts, unlisted } = mergeResult(merged.stdout);
@@ -651,35 +625,10 @@ export function fixes(body: string): string[] {
 }
 
 /**
- * The ready commit a handback carries for a validated `head` the daemon cannot publish on `entry`'s PR,
- * while the PR stands at its pinned head: `quest land apply` rebuilds only on the head the fixer worked
- * from.
- */
-function ready(
-	root: string,
-	plan: Pick<Plan, "base">,
-	entry: Pick<Entry, "number" | "head">,
-	standing: string,
-	head: string,
-	warn: (message: string) => void,
-	cause?: Resolution["cause"],
-): Resolution | undefined {
-	if (standing !== entry.head) return undefined;
-	try {
-		return resolution(root, entry.head, plan.base.sha, head, cause);
-	} catch (error) {
-		warn(`quest land fixer: cannot hand back #${entry.number}'s resolution: ${String(error)}`);
-		return undefined;
-	}
-}
-
-/**
  * Check a fixer's `fixed` head before publishing it on `entry`'s PR: a fork must allow maintainer
  * edits, the head's objects are imported from the fixer's `checkout`, and it must descend from the
  * pinned head and keep the protected paths, judged against the base the fixer was given rather than
- * the current one, since other PRs may land protected changes while the result waits. A fix that edits
- * them is refused with its resolution, for a maintainer to review and push with `quest land apply`, when the PR
- * stands at `entry`'s pinned head.
+ * the current one, since other PRs may land protected changes while the result waits.
  */
 export async function importFix(
 	root: string,
@@ -690,8 +639,6 @@ export async function importFix(
 	packs: string[] | undefined,
 	head: string,
 	read: RemoteRead,
-	standing: string,
-	warn: (message: string) => void,
 ): Promise<void> {
 	if (entry.repository !== plan.repository && !entry.maintainerCanModify)
 		throw new FixerRefusal("fork does not allow maintainer edits");
@@ -704,18 +651,14 @@ export async function importFix(
 	try {
 		validateFix(root, entry, head, plan.base.sha);
 	} catch (error) {
-		throw new FixerRefusal(
-			String(error),
-			error instanceof ProtectedEdit ? ready(root, plan, entry, standing, head, warn, "protected") : undefined,
-		);
+		throw new FixerRefusal(String(error));
 	}
 }
 
 /**
  * Publish `head` on `entry`'s PR in place of `standing`, the head it stands at: lease-push it, unless
  * the PR is already at it (`current`), wait for GitHub to show it, and record it as a mechanical fix
- * in the PR body's Review. A refused push throws a `FixerRefusal` carrying the resolution when `head`
- * merges `plan`'s base on the pinned head, for `quest land apply`.
+ * in the PR body's Review. A refused push throws a `FixerRefusal`.
  */
 export async function publishHead(
 	github: GitHub,
@@ -725,7 +668,6 @@ export async function publishHead(
 	standing: string,
 	current: string,
 	head: string,
-	deps: GitHubDependencies,
 	token: (workflows: boolean) => Promise<string>,
 	record: { reason: string; attribution: string },
 ): Promise<void> {
@@ -742,10 +684,7 @@ export async function publishHead(
 		if (pushed.status !== 0) {
 			// GitHub refuses an App's push of a workflow change it lacks the permission for, and a fork's
 			// branch rules may refuse any. The maintainer's own push may still pass.
-			throw new FixerRefusal(
-				`fixer push refused: ${pushed.stderr.trim()}`,
-				ready(root, plan, entry, standing, head, deps.warn),
-			);
+			throw new FixerRefusal(`fixer push refused: ${pushed.stderr.trim()}`);
 		}
 	}
 	// GitHub shows a push a moment later. Wait for our own head; only a third head is a real move.

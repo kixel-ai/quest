@@ -16,7 +16,6 @@ import { UNREFUSED } from "./hold";
 import { unreviewedHigh } from "@kixel-ai/quest-core/github/review-trust";
 import { type Carried, describe, pullAuthor, readSignals, tookOver } from "@kixel-ai/quest-core/github/signals";
 import { baseRemote, enqueue, type Entry, isHeld, type LandMethod, mergeBase, readPull, type RemoteRead } from "./land";
-import { resolutionSection, type Resolution } from "./land-apply";
 import { checksSection } from "./land-checks";
 import { type Cause, EFFORT_VARIABLE, type FixResult, knownFlaky, parseFixResult, readFixResult } from "./land-fix";
 import {
@@ -115,8 +114,6 @@ interface WatchJob extends Process {
 	signaled?: boolean;
 	/** The head is high and no `quest review` status covers it, so its marker says `unreviewed` and the handback asks for a review round. */
 	unreviewed?: boolean;
-	/** A validated fix whose push GitHub refused, handed back for `quest land apply`. */
-	resolution?: Resolution;
 	/** Passes that failed to collect it, so one that keeps failing is set aside rather than holding a fixer slot. */
 	failures?: number;
 }
@@ -736,18 +733,7 @@ async function collect(
 						if (entry.repository !== job.repository && !entry.maintainerCanModify)
 							throw new FixerRefusal("fork does not allow maintainer edits");
 					} else
-						await importFix(
-							context.root,
-							state,
-							job,
-							entry,
-							job.checkout,
-							job.packs,
-							head,
-							context.read,
-							entry.head,
-							deps.warn,
-						);
+						await importFix(context.root, state, job, entry, job.checkout, job.packs, head, context.read);
 					job.published = head;
 					save(path, job);
 				}
@@ -757,7 +743,7 @@ async function collect(
 				// The launch-time check may be stale by now, such as a takeover comment since deleted, and a restart
 				// resumes here with the push still owed, so any push of a model's fix is checked just before.
 				if (!job.merged && current !== head) await refuseContributor(github, job.repository, entry);
-				await publishHead(github, context.root, job, entry, entry.head, current, head, deps, context.token, {
+				await publishHead(github, context.root, job, entry, entry.head, current, head, context.token, {
 					reason: result.reason,
 					attribution,
 				});
@@ -780,7 +766,6 @@ async function collect(
 			if (failure instanceof Held) return [...said, ...(await leave())];
 			if (!(failure instanceof FixerRefusal)) throw failure;
 			handback = failure.message;
-			if (failure.resolution) job.resolution = failure.resolution;
 			if (failure instanceof SignalRefusal) job.signaled = true;
 			if (failure instanceof ReviewRefusal) job.unreviewed = true;
 		}
@@ -829,10 +814,7 @@ async function collect(
 		`handback ${name}`,
 		attribution,
 		job.signaled ? "unanswered_signal" : job.unreviewed ? "unreviewed" : job.reason,
-		(room) => {
-			const output = job.output ? outputSection(job.output, room) : "";
-			return output + (job.resolution ? resolutionSection(number, job.resolution, room - output.length) : "");
-		},
+		(room) => (job.output ? outputSection(job.output, room) : ""),
 	);
 	finish(path, job);
 	return [...said, `handback ${number}`];

@@ -77,7 +77,6 @@ import { type GitHubDependencies, mergedHolds } from "@kixel-ai/quest-core/githu
 import { setTimeout as sleep } from "node:timers/promises";
 import { LAND_CHECK } from "@kixel-ai/quest-core/github/land";
 import { audit } from "./audits";
-import { apply, pushCommand } from "./land-apply";
 import { EFFORT_VARIABLE, EFFORTS, fix, FixerAgentError } from "./land-fix";
 import { watch, type WatchOptions } from "./land-watch";
 import { currentBranch, landed, landingCheck } from "./landed";
@@ -1178,24 +1177,6 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			},
 		);
 	landCommand
-		.command("apply")
-		.description(
-			"Rebuild the commit a quest land fixer handed back unpushed: GitHub refused its push, such as a merge of a " +
-				"base that changed .github/workflows, which the App lacks the permission to push, or it edits protected " +
-				"paths, which only a maintainer's push lands. Reads the latest " +
-				"resolution an App posted on the PR and refuses (exit 3) when the PR's head is no longer the one it " +
-				"resolved. Fetches that head and base, recomputes the merge's conflicted result as the daemon did, " +
-				"applies the fixer's patch, and checks the resolved tree before committing with your identity. Prints the commit and the push command; " +
-				"nothing is pushed and the working tree is untouched. The commit is no recorded mechanical fix, so the pushed head needs a review that counts for it.",
-		)
-		.argument("<pr>", "GitHub PR URL, or a PR number in origin")
-		.action((value: string) => {
-			settle(apply(root(), pullRequest(value, root()), gitHubDependencies(warn)), (applied) => {
-				print(applied.commit);
-				print(`review it, then push: ${pushCommand(applied)}`);
-			});
-		});
-	landCommand
 		.command("watch")
 		.description(
 			"Watch the base's queue as a daemon, one per base branch of a repository, resolved once at startup from --base or the default branch: GitHub's merge queue where the base's rules have a merge_queue rule, otherwise the watcher's own serial queue, decided again each pass from GET /rules/branches/<base>, so enabling GitHub's queue switches the watcher with no host change; a pass that cannot read the rules does nothing. On GitHub's queue, once a minute, read the base's open PRs and the merge queue's removals since the last pass, and comment once on each PR the queue dropped unmerged, naming GitHub's reason and, for a failed `merge_group` build, the failing jobs and their logs' tails. A failed build or a conflict is recorded for the land fixer; a push since the removal, a person's removal, or an unknown reason ends the pick. A PR whose auto-merge was armed, by a writer or by the watcher, that is ready (its required checks passed and it does not conflict) but that GitHub never added to the queue is enqueued at the head auto-merge was armed on, never at a head pushed since. A pick is the latest enqueue by anyone, the App included (as for Dependabot's PRs), except the App's enqueues of heads the watcher itself put back in the queue for the pick. A queued or armed PR whose head draws a signal, an unanswered finding from an online reviewer whose check the base requires or a newer maintainer decision, is taken out of the queue and its auto-merge disarmed, with a comment; the own queue ejects it, and the fixer hands it back rather than re-enqueue it, counting those on the head its fix replaced. " +
@@ -1240,10 +1221,6 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			"Fetch the branches matching this pattern (repeatable), such as `release`, from GitHub into each fixer checkout as `origin/<branch>`, so checks that diff against them run there as in the queue's build; the base is always there as `origin/<base>`",
 			refPattern("branch", "release"),
 			[] as string[],
-		)
-		.option(
-			"--gate <command>",
-			"With --bump, the credential-free launcher that runs a target's landed .githooks/pre-push on its bump when the target's base requires no check: run in a checkout of the bump with `base` and `origin/<default branch>` at the default branch, with Git's pre-push arguments (origin and the target's URL) and the branch-update record on stdin; exit 0 passes, any other status fails, 124 for its runtime limit",
 		)
 		.option(
 			"--refuse-forks",

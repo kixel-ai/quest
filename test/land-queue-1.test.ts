@@ -18,7 +18,6 @@ import {
 	stopReason,
 	stopRule,
 } from "../packages/cli/src/land-fixer";
-import { apply, parseResolution, pushCommand, resolutionSection } from "../packages/cli/src/land-apply";
 import { QUEUE_CHECK, queueBranch } from "../packages/cli/src/land-queue";
 import { readRemoval } from "../packages/cli/src/land-watch-fix";
 import type {} from "../packages/cli/src/land-watch-fix";
@@ -112,103 +111,13 @@ done
 	);
 }
 
-describe.skipIf(process.platform === "win32")("quest land apply", () => {
-	const PR = { owner: "upstream", repo: "project", number: 1 };
-	async function refused() {
-		const fixture = await fixerFixture(fixedScript(), { conflict: true, workflowBase: true });
-		await fixture.finished;
-		refuseWorkflows(fixture.forge);
-		expect(await fixture.collect()).toEqual(["handback 1"]);
-		const comment = fixture.forge.comment(1)!;
-		expect(comment).toContain("without workflows permission");
-		expect(fixture.pull.head).toBe(fixture.head);
-		return { ...fixture, comment };
-	}
-
-	test("rebuilds the fixer's commit from a refused workflow push, for the maintainer to push", async () => {
-		const fixture = await refused();
-		expect(fixture.comment).toContain("`quest land apply 1`");
-		const resolution = parseResolution(fixture.comment)!;
-		expect(resolution).toMatchObject({ head: fixture.head, base: fixture.base });
-
-		// A maintainer's checkout whose own merge settings differ from the daemon's.
-		const checkout = fixture.forge.clone();
-		git(checkout, "config", "merge.conflictStyle", "zdiff3");
-		const applied = await apply(checkout, PR, await fixture.forge.deps());
-		expect(git(checkout, "rev-parse", `${applied.commit}^{tree}`)).toBe(resolution.tree);
-		expect(git(checkout, "show", "-s", "--format=%P", applied.commit)).toBe(
-			`${resolution.head} ${resolution.base}`,
-		);
-		expect(git(checkout, "show", `${applied.commit}:code.txt`)).toBe("one\nII and 2\nthree");
-		expect(git(checkout, "show", `${applied.commit}:.github/workflows/alert.yml`)).toBe("on: push");
-		expect(applied).toEqual({
-			commit: applied.commit,
-			remote: "https://github.com/upstream/project.git",
-			branch: "topic-1",
-		});
-		expect(git(checkout, "status", "--porcelain")).toBe("");
-		// The maintainer's push is no App's, so GitHub takes it as a fast-forward of the PR branch.
-		rmSync(join(fixture.forge.origin, "hooks", "pre-receive"));
-		git(checkout, "push", "--quiet", applied.remote, `${applied.commit}:refs/heads/${applied.branch}`);
-		expect(fixture.forge.ref("upstream/project", "refs/heads/topic-1")).toBe(applied.commit);
-	});
-
-	test("refuses a PR whose head moved since the handback", async () => {
-		const fixture = await refused();
-		git(fixture.forge.origin, "update-ref", "refs/heads/topic-1", fixture.base);
-		await expect(apply(fixture.forge.clone(), PR, await fixture.forge.deps())).rejects.toThrow("head moved");
-	});
-
-	test("trusts only an App's resolution", async () => {
-		const fixture = await refused();
-		fixture.pull.comments = fixture.pull.comments!.map((item) => ({ ...item, author: "outsider" }));
-		await expect(apply(fixture.forge.clone(), PR, await fixture.forge.deps())).rejects.toThrow(
-			"carries no quest land fixer resolution",
-		);
-	});
-
-	test("refuses a resolution whose tree the rebuild does not reach", async () => {
-		const fixture = await refused();
-		const resolution = parseResolution(fixture.comment)!;
-		const forged = fixture.comment.replace(`tree=${resolution.tree}`, `tree=${"0".repeat(40)}`);
-		fixture.pull.comments!.at(-1)!.body = forged;
-		await expect(apply(fixture.forge.clone(), PR, await fixture.forge.deps())).rejects.toThrow(
-			"differs from the fixer's",
-		);
-	});
-
-	test("quotes a contributor's branch in the push command", () => {
-		const branch = "topic;echo${IFS}injected'x";
-		const command = pushCommand({ commit: "a".repeat(40), remote: "https://github.com/o/r.git", branch });
-		const echoed = execFileSync("sh", ["-c", `eval "set -- $1"; printf '%s\\n' "$@"`, "sh", command], {
-			encoding: "utf8",
-		});
-		expect(echoed).toBe(`git\npush\nhttps://github.com/o/r.git\n${"a".repeat(40)}:refs/heads/${branch}\n`);
-	});
-
-	test("hands back plainly when the resolution does not fit in a comment", () => {
-		const resolution = { head: "a".repeat(40), base: "b".repeat(40), tree: "c".repeat(40), patch: "x".repeat(100) };
-		const fits = resolutionSection(1, resolution, 1_000);
-		expect(parseResolution(fits)).toEqual(resolution);
-		const plain = resolutionSection(1, resolution, 300);
-		expect(parseResolution(plain)).toBeUndefined();
-		expect(plain).toContain("too large for a comment");
-	});
-
-	test("says why a resolution was handed back, and when it merges no base", () => {
-		const head = "a".repeat(40);
-		const pushed = resolutionSection(1, { head, base: "b".repeat(40), tree: "c".repeat(40), patch: "" }, 1_000);
-		expect(pushed).toContain("GitHub refused the fixer's push");
-		expect(pushed).toContain(`base \`${"b".repeat(40)}\``);
-		const edited = resolutionSection(
-			1,
-			{ head, base: head, tree: "c".repeat(40), patch: "", cause: "protected" },
-			1_000,
-		);
-		expect(edited).toContain("edits protected paths");
-		expect(edited).toContain("no base merge");
-		expect(parseResolution(edited)).toEqual({ head, base: head, tree: "c".repeat(40), patch: "" });
-	});
+test.skipIf(process.platform === "win32")("hands back a fix whose workflow push GitHub refuses", async () => {
+	const fixture = await fixerFixture(fixedScript(), { conflict: true, workflowBase: true });
+	await fixture.finished;
+	refuseWorkflows(fixture.forge);
+	expect(await fixture.collect()).toEqual(["handback 1"]);
+	expect(fixture.forge.comment(1)).toContain("without workflows permission");
+	expect(fixture.pull.head).toBe(fixture.head);
 });
 
 describe("land fixer stop rules", () => {
