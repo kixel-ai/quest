@@ -20,7 +20,7 @@ export interface ReportDir {
 
 /**
  * The reports among `names`, by directory: `<task>/` and `<task>/<unit>/` name theirs, and one at the root takes `root`
- * as its task. Scoped package names are decoded from a single segment. Throws on a malformed report path.
+ * as its task. Scoped and dot-terminated package names are decoded from a single segment. Throws on a malformed report path.
  */
 export function reportDirs(names: string[], root: string): ReportDir[] {
 	const found = new Map<string, ReportDir>();
@@ -44,8 +44,9 @@ export function reportDirs(names: string[], root: string): ReportDir[] {
 	return [...found.values()];
 }
 
+// Only segments `unitNameSegment` escapes are decoded; any other `%` passes through as the legacy reports did.
 function reportUnit(segment: string, path: string): string {
-	if (!segment.includes("%")) return segment;
+	if (!segment.startsWith("%40") && !segment.endsWith("%2E")) return segment;
 	let name: string;
 	try {
 		name = decodeURIComponent(segment);

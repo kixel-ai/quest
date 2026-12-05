@@ -205,6 +205,11 @@ test("scoped and dot-terminated report unit names round trip through a single di
 	).toEqual(["@kixel-ai/quest-core", "@moq/lite.", "one", "one."]);
 });
 
+test("a report segment unitNameSegment never escapes keeps its literal %", () => {
+	const files = { "bench/foo%20bar/junit.xml": '<testsuite name="unit"><testcase name="passes"/></testsuite>' };
+	expect(readReports(reports(files), HEAD).tests.map(({ crate }) => crate)).toEqual(["foo%20bar"]);
+});
+
 test("fails before posting without a credential, outside a job, or on a report it cannot read", async () => {
 	const fake = server();
 	const post = (env: Record<string, string>, fields: Partial<CiPostOptions> = {}) =>
@@ -225,7 +230,7 @@ test("fails before posting without a credential, outside a job, or on a report i
 	await expect(post(token, { report: reports({ "a/%40a%2F..%2Fx/junit.xml": JUNIT }) })).rejects.toThrow(
 		/not a report path/,
 	);
-	await expect(post(token, { report: reports({ "a/one%2Ejs/junit.xml": JUNIT }) })).rejects.toThrow(
+	await expect(post(token, { report: reports({ "a/one%2Ejs%2E/junit.xml": JUNIT }) })).rejects.toThrow(
 		/not a report path/,
 	);
 	await expect(post(token, { report: join(tempDir(), "missing") })).rejects.toThrow(/ENOENT/);
