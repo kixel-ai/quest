@@ -23,3 +23,17 @@ Implementation notes:
 - Record the measurements and a clear adopt/narrow/drop recommendation in a concise report for the maintainer.
 
 Tests: reproducible benchmark commands and measured results recorded from clean checkouts, with no production workflow or repository build-system changes.
+
+Spike result 2026-12-05 (agent; full report, commands, and numbers in `docs/spikes/buck2/`), on a 10-crate `moq` slice around `kio`:
+
+- Buck2's `.rmeta` cutoff skipped only three small library compiles one level below `kio`. Private and public edits ran the same actions, because test binaries recompile and every test re-runs.
+- With the same tests, an edit costs about the same as `cargo nextest --workspace` + mbx (555-584 against 563-649 CPU-s). Against per-crate `quest run` + mbx it costs 2-3× (178-289 CPU-s), and a no-op costs about 450 CPU-s against 1-4, since Buck2 keeps no test results.
+- `quest gate` kills the buck2 daemon at exit, and OSS Buck2 keeps no action cache across daemon restarts, so every gated run is a cold build (733-925 CPU-s) unless a REAPI server fronts B2.
+- Sync needs a `cargo metadata` generator plus about 200 reindeer fixups, and Buck2's single feature set per target ran 5700 tests where per-crate Cargo ran 2571.
+
+## Waiting
+
+- Maintainer: Adopt, narrow, or drop Buck2 for `quest test`, given the spike's measurements in `docs/spikes/buck2/README.md`?
+  - Drop (Recommended) - keep `quest test` + mbx; Buck2 matched feature-unified Cargo on edits, cost 2-3x per-crate `quest run`, re-ran every test on a no-op, and its daemon makes every gated run cold
+  - Narrow - no Buck2 migration; file an mbx issue to try cache lookups for workspace crates keyed on dependencies' `.rmeta` digests, Buck2's one structural advantage, which saved little here
+  - Adopt - pilot Buck2 on `moq` behind a REAPI server (bazel-remote or NativeLink on B2) with gate-aware daemon handling, owning the generator and fixups as the workspace grows
