@@ -4,7 +4,7 @@ Goal: all repository code (including scripts, recipes, flags, config keys, and r
 
 Look for:
 - **Dead code**: unused exports, flags, config keys, routes, and recipes (trace reads in code, not docs; give dead-code tools all real entry points).
-- **Overbuilt code**: duplicate logic (search by body, not name), single-use abstractions/traits/generics, and duplicate message types, starting with the largest modules.
+- **Overbuilt code**: duplicate logic (search by body, not name), architectural layers or single-use abstractions/traits/generics that don't earn their cost, needless branching, and duplicate message types, starting with the largest modules.
 - **Lint suppressions**: drop one at a time and re-lint across all target platforms/targets to verify each is still needed and explains why.
 - **Deprecated calls**: APIs deprecated on the oldest supported toolchain/runtime.
 
