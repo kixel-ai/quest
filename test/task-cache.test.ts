@@ -6,9 +6,12 @@ import { join } from "node:path";
 import { expect, test } from "bun:test";
 
 import {
+	type CargoCrate,
+	type CargoWorkspace,
 	DIRTY,
+	type WorkspaceUnit,
 	cargoWorkspace,
-	crateSelected,
+	unitSelected,
 	inputFiles,
 	nixSystem,
 	treeFiles,
@@ -16,6 +19,12 @@ import {
 } from "../packages/cli/src/task-cache";
 import { type ManifestTask, parseTaskLookup, parseTaskUpload, readJunit, splitJunit } from "../packages/core/src/core";
 import { initRepository, tempDir } from "./fixture";
+
+const cargoUnit = (crate: CargoCrate, workspace: CargoWorkspace): WorkspaceUnit => ({
+	kind: "cargo",
+	member: crate,
+	dirs: workspace.dirs,
+});
 
 const posix = process.platform !== "win32";
 
@@ -163,6 +172,7 @@ test("a crate's closure takes every kind of its own dependencies, and only what 
 			local: ["app/benches"],
 			packages: ["serde 1.0.0 registry+https://github.com/rust-lang/crates.io-index [derive,std]"],
 			names: ["app", "lib", "serde"],
+			reads: [],
 			unlisted: [],
 		},
 		{
@@ -172,6 +182,7 @@ test("a crate's closure takes every kind of its own dependencies, and only what 
 			local: ["lib/fixtures/benches"],
 			packages: [],
 			names: ["fixtures"],
+			reads: [],
 			unlisted: [],
 		},
 		{
@@ -181,6 +192,7 @@ test("a crate's closure takes every kind of its own dependencies, and only what 
 			local: ["lib/benches"],
 			packages: ["serde 1.0.0 registry+https://github.com/rust-lang/crates.io-index [derive,std]"],
 			names: ["fixtures", "lib", "serde"],
+			reads: [],
 			unlisted: [],
 		},
 	]);
@@ -258,8 +270,8 @@ test("a declared path dependency the resolve graph has no edge to still joins th
 	expect(workspace.crates[0]).toMatchObject({ dirs: ["a", "b"], unlisted: ["c"] });
 	// An edit to the unlisted crate still selects the crate that may build it.
 	const task = { paths: null, inputs: [], exclude: ["c/README.md"] } as unknown as ManifestTask;
-	expect(crateSelected(task, [], workspace.crates[0]!, workspace, ["c/src/lib.rs"])).toBe(true);
-	expect(crateSelected(task, [], workspace.crates[0]!, workspace, ["c/README.md"])).toBe(false);
+	expect(unitSelected(task, [], cargoUnit(workspace.crates[0]!, workspace), ["c/src/lib.rs"])).toBe(true);
+	expect(unitSelected(task, [], cargoUnit(workspace.crates[0]!, workspace), ["c/README.md"])).toBe(false);
 });
 
 /** A crate of a hand-written workspace, as `cargoWorkspace` would read it. */
@@ -268,6 +280,7 @@ const crateOf = (name: string, dirs: string[], local: string[] = []) => ({
 	id: `path+file:///repo/${name}#0.1.0`,
 	dirs,
 	local,
+	reads: [],
 	packages: [],
 	names: [name],
 	unlisted: [],
@@ -312,7 +325,9 @@ test("a target outside its crate's directory belongs to it, and only the crate's
 	});
 	const task = { paths: null, inputs: [], exclude: [] } as unknown as ManifestTask;
 	const selects = (path: string) =>
-		workspace.crates.filter((crate) => crateSelected(task, [], crate, workspace, [path])).map(({ name }) => name);
+		workspace.crates
+			.filter((crate) => unitSelected(task, [], cargoUnit(crate, workspace), [path]))
+			.map(({ name }) => name);
 	// A leaf crate's edit selects it alone; a base crate's, its reverse dependencies too.
 	expect(selects("rs/app/src/lib.rs")).toEqual(["app"]);
 	expect(selects("rs/base/src/x.rs")).toEqual(["app", "base"]);
@@ -329,7 +344,7 @@ test("a target outside its crate's directory belongs to it, and only the crate's
 		mode: "100644",
 		oid: path,
 	}));
-	expect(inputFiles(task, files, [], { crate: app!, workspace }).map(({ path }) => path)).toEqual([
+	expect(inputFiles(task, files, [], cargoUnit(app!, workspace)).map(({ path }) => path)).toEqual([
 		"rs/base/src/x.rs",
 	]);
 
@@ -360,12 +375,14 @@ test("a target inside another crate's directory leaves that crate its own files"
 	);
 	const task = { paths: null, inputs: [], exclude: [] } as unknown as ManifestTask;
 	const selects = (path: string) =>
-		workspace.crates.filter((crate) => crateSelected(task, [], crate, workspace, [path])).map(({ name }) => name);
+		workspace.crates
+			.filter((crate) => unitSelected(task, [], cargoUnit(crate, workspace), [path]))
+			.map(({ name }) => name);
 	expect(selects("rs/base/src/lib.rs")).toEqual(["base", "wasm"]);
 	expect(selects("rs/base/Cargo.toml")).toEqual(["base"]);
 	const [base] = workspace.crates;
 	const files = [{ path: "rs/base/src/lib.rs", mode: "100644", oid: "1" }];
-	expect(inputFiles(task, files, [], { crate: base!, workspace })).toEqual(files);
+	expect(inputFiles(task, files, [], cargoUnit(base!, workspace))).toEqual(files);
 });
 
 test("a batch's JUnit report splits into each crate's testsuites", () => {
@@ -395,12 +412,12 @@ test("a crate inside a submodule reads the submodule's commit", () => {
 		{ path: "vendor", mode: "160000", oid: DIRTY },
 		{ path: "vendor-lib", mode: "160000", oid: "3" },
 	];
-	expect(inputFiles(task, files, [], { crate, workspace }).map(({ path }) => path)).toEqual([
+	expect(inputFiles(task, files, [], cargoUnit(crate, workspace)).map(({ path }) => path)).toEqual([
 		"a/src/lib.rs",
 		"vendor",
 	]); // A diff lists the bumped submodule by its path alone.
-	expect(crateSelected(task, [], crate, workspace, ["vendor"])).toBe(true);
-	expect(crateSelected(task, [], crate, workspace, ["vendor-lib"])).toBe(false);
+	expect(unitSelected(task, [], cargoUnit(crate, workspace), ["vendor"])).toBe(true);
+	expect(unitSelected(task, [], cargoUnit(crate, workspace), ["vendor-lib"])).toBe(false);
 });
 
 test("a crate reads shared Cargo files and the task's selected files even where a root package owns them", () => {
@@ -416,7 +433,7 @@ test("a crate reads shared Cargo files and the task's selected files even where 
 		"src/main.rs",
 		"tests/vectors",
 	].map((path) => ({ path, mode: "100644", oid: path }));
-	expect(inputFiles(task, files, [], { crate, workspace }).map(({ path }) => path)).toEqual([
+	expect(inputFiles(task, files, [], cargoUnit(crate, workspace)).map(({ path }) => path)).toEqual([
 		".cargo/config.toml",
 		".config/nextest.toml",
 		"a/src/lib.rs",

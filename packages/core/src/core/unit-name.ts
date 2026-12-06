@@ -11,3 +11,6 @@ export function unitNameSegment(name: string): string {
 	// terminal dot becomes %2E because Windows strips it from directory names.
 	return name.startsWith("@") || name.endsWith(".") ? encodeURIComponent(name).replace(/\.$/, "%2E") : name;
 }
+
+/** Whether `name` is a valid npm package name: lowercase, with at most one `@scope/`. */
+export const isNpmPackageName = (name: string): boolean => NPM.test(name) && !name.includes("..");
