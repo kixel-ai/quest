@@ -2,6 +2,7 @@
 // hold, and queue state, claims, activity to wait on, and a PR's discussion; and opening, editing, readying, commenting on, holding,
 // and picking PRs. The reads' types are the wire format Kixel Quest serves them in, so both sides parse the same shapes
 // and neither guesses. Writes go to the forge itself, so they have no wire.
+import { ACTIVE_LABEL } from "./hold";
 import { LEVELS } from "./parse";
 import {
 	type FindingOutcome,
@@ -253,8 +254,48 @@ export interface OpenPull {
 	body: string;
 }
 
-/** An open PR and the paths it changes, as `quest pr list` prints them. */
-export interface PullFiles {
+/**
+ * An open PR's state as one sweep over every open PR reads it, enough to triage without a `quest status` per PR. It
+ * trusts nothing: `quest status` still decides whether a review counts or a PR may land.
+ */
+export interface PullTriage {
+	draft: boolean;
+	/** The branch it merges into. */
+	base: string;
+	/** The head branch's name. */
+	headRef: string;
+	headSha: string;
+	/** Null once the author's account is deleted. */
+	author: string | null;
+	/** ISO time of the last push, comment, edit, or label. */
+	updatedAt: string;
+	/** GitHub's `MERGEABLE`, `CONFLICTING`, or `UNKNOWN` while it computes. */
+	mergeable: string;
+	/** Its body has a `## Waiting` section, so it waits on the maintainer. */
+	handedBack: boolean;
+	/** The hold label on it, if any. */
+	hold: typeof ACTIVE_LABEL | null;
+	/**
+	 * ISO time the hold label was last added; null without a hold, or when the event is past the timeline window read,
+	 * so a later comment or edit never makes a stale hold look fresh.
+	 */
+	holdTakenAt: string | null;
+	/** Auto-merge is enabled, as `quest merge` does when the base has no merge queue. */
+	autoMerge: boolean;
+	/** It is in its base's native merge queue. */
+	inMergeQueue: boolean;
+	/**
+	 * The `quest review` commit status on the head, raw: its GitHub state (`SUCCESS`, `FAILURE`, `PENDING`, `ERROR`) and
+	 * description. Advisory only, since anyone with commit-status access can set it; null when the head has none.
+	 */
+	reviewStatus: { state: string; description: string | null } | null;
+}
+
+/**
+ * An open PR, its triage state, and the paths it changes, as `quest pr list` prints them. Triage fields are absent
+ * from a Kixel Quest predating them.
+ */
+export interface PullFiles extends Partial<PullTriage> {
 	number: number;
 	url: string;
 	/** Every path the PR adds, changes, or removes; a rename lists its new path. */
@@ -860,7 +901,27 @@ const numbers: Parse<number[]> = (value, at, strict) => {
 	return listed;
 };
 
-const pullFiles = shape<PullFiles>({ number: count, url: string, files: list(name) });
+// Triage fields are optional: a Kixel Quest predating them sends none, and a client then reads their state as unknown.
+const pullFiles = shape<PullFiles>({
+	number: count,
+	url: string,
+	draft: maybe(boolean),
+	base: maybe(name),
+	headRef: maybe(name),
+	headSha: maybe(sha),
+	author: maybe(nullable(name)),
+	updatedAt: maybe(time),
+	mergeable: maybe(name),
+	handedBack: maybe(boolean),
+	hold: maybe(nullable(oneOf([ACTIVE_LABEL] as const))),
+	holdTakenAt: maybe(nullable(time)),
+	autoMerge: maybe(boolean),
+	inMergeQueue: maybe(boolean),
+	reviewStatus: maybe(
+		nullable(shape<NonNullable<PullFiles["reviewStatus"]>>({ state: name, description: nullable(string) })),
+	),
+	files: list(name),
+});
 
 const comment = shape<Comment>({ author: string, body: string, createdAt: time, url: string });
 

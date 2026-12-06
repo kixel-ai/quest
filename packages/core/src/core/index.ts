@@ -291,6 +291,7 @@ export {
 	type OpenPull,
 	type PostedReview,
 	type PullFiles,
+	type PullTriage,
 	type PullRequest,
 	type PullView,
 	type Writer,

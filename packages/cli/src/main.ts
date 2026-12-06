@@ -1348,7 +1348,12 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"GitHub: what gh pr list --json number,url,files gives, without its cap of 100 files " +
 				"a PR; it fails on a PR with 3,000 files or more, which GitHub cuts. Plain output prints a file <url> <path> line per " +
 				"changed path, by PR number, so a grep for a path names the PRs changing it. --json prints a deterministic " +
-				"array of {number, url, files}, listing a PR without files too.",
+				"array by number, listing a PR without files too, of {number, url, draft, base, headRef, headSha, author, " +
+				"updatedAt, mergeable, handedBack, hold, holdTakenAt, autoMerge, inMergeQueue, reviewStatus, files}: " +
+				"mergeable is GitHub's MERGEABLE, CONFLICTING, or UNKNOWN; handedBack means the body has ## Waiting; hold is " +
+				"quest:active or null, and holdTakenAt when that label was last added, null if unread; reviewStatus is the " +
+				"head's raw quest review commit status, {state, description} or null, advisory only, since quest status " +
+				"decides whether a review counts.",
 		)
 		.option("--json", "Print a deterministic JSON array")
 		.action((options: { json?: boolean }) => {
