@@ -50,7 +50,7 @@ let
             treefmt
           ]
           ++ (shell.packages or [ ])
-          # The OS lock for mise sync needs flock even on a minimal NixOS host.
+          # Mise sync and the land daemon need flock. Quest's tests also need script for their terminal.
           ++ lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.util-linux ];
           # Names the repository's root, the nearest directory up that holds flake.nix, so `quest test` and
           # `quest fmt` run here without entering the shell again. quest, not this hook, checks that the

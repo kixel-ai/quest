@@ -120,9 +120,9 @@ so the task runs the selected `quest.exe` at logon. Rerun the install command
 after an upgrade. Run `quest records uninstall` to stop the sender before
 replacing or removing the executable.
 
-For mise, update or remove the repository's Quest entry with the same tool
-manager. For an archive install, stop active Quest processes and replace
-`quest.exe` with a verified newer archive.
+For mise, update or remove the Quest entry where you installed it, in the
+repository or in the global mise config. For an archive install, stop active
+Quest processes and replace `quest.exe` with a verified newer archive.
 
 Before removing the executable, follow [SETUP.md's removal workflow](../SETUP.md#remove)
 to export active quests if requested and run `quest uninstall`. It removes

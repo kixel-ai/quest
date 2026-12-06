@@ -189,6 +189,18 @@ test.if(process.platform !== "win32")("syncs from a selected shell and checks wi
 	await mise(subdir, { ...selected, lock: false, check: true }, prefixed);
 });
 
+test.if(process.platform !== "win32")("preserves an unchanged lock when all tools are declared in tasks", async () => {
+	const { root, env } = setup();
+	const options = { shell: "default", lock: true };
+	const taskEnv = { ...env, NIX_PACKAGES: '[{"pname":"rustc"}]' };
+	const lockPath = join(root, "mise.lock");
+	writeFileSync(join(root, "mise.toml"), '[tasks.compat]\ntools.bun = "1.4.4"\nrun = "bun --version"\n');
+	await mise(root, options, taskEnv);
+	await mise(root, options, taskEnv);
+	await mise(root, { ...options, check: true }, taskEnv);
+	expect(readFileSync(lockPath, "utf8")).toBe(bunLock);
+});
+
 test.if(process.platform !== "win32")(
 	"refuses unknown packages and restores the files if mise lock fails",
 	async () => {

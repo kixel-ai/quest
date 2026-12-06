@@ -392,7 +392,8 @@ function sync(top: string, tools: ReadonlyMap<string, Tool>, options: Options, e
 		if (result.error) throw result.error;
 		if (result.status !== 0) throw new Error(`mise lock failed (${result.signal ?? result.status})`);
 		// mise leaves the old lock untouched when there are no tools to lock.
-		if (tools.size === 0 && readFile(lockPath) === previousLock) writeFileSync(lockPath, "# No tools to lock.\n");
+		if (tools.size === 0 && taskRequests(parsed).size === 0 && readFile(lockPath) === previousLock)
+			writeFileSync(lockPath, "# No tools to lock.\n");
 		const text = readFile(lockPath);
 		if (text === undefined) throw new Error("mise lock did not create mise.lock");
 		checkLock(text, tools, { config: parsed, platforms });
