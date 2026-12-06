@@ -137,7 +137,8 @@ real dependencies on an epic still reach its remaining work. Other prerequisites
 may remain for a dependent after the selected quest finishes. A ready quest
 with a `## Waiting` item on it or an epic above it is left out, since nobody
 can finish it until that wait clears; `quest unblocked <path>` names each item
-as a `Waiting:` line, and `quest waiting` lists them all.
+as a `Waiting:` line, and `quest waiting` lists each item under the quest or
+epic that holds it.
 
 ```console
 $ quest --root examples/export unblocked
@@ -164,8 +165,9 @@ upstream repository, or an open PR from that branch in any repository, forks
 included. A branch whose tip is the head of a merged PR holds nothing, since
 its work landed, as is one Kixel Quest's queue closed after landing it (see
 `quest start`); any other closed, unmerged PR's branch still holds its quest. It
-lists each one it skips on stderr with its PR and how long ago that PR was
-last active, so you can decide whether a stale claim should be taken over.
+lists each one it skips on stderr, a held waiting quest included (a
+`--cleared` claim leaves its waits on the base until it lands), with its PR and
+how long ago that PR was last active, so you can decide whether a stale claim should be taken over.
 Claims by PR authors who cannot push to the upstream come last, grouped under
 one line per contributor with their newest activity, so you can decide once
 per author; where the reading token cannot see collaborator permissions, they

@@ -26,6 +26,7 @@ import {
 	parked,
 	parseRiskFile,
 	questBranch,
+	ready,
 	RISK_FILE,
 	TIERS,
 	type Tier,
@@ -731,7 +732,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"unmerged PR's branch still does. A " +
 				"GitHub remote's upstream is its repository, or the furthest parent up its fork chain reached " +
 				"through parents whose default branch has quest/README.md, so a fork with its own quests is its own " +
-				"upstream. The branches and PRs of the fork the remote pushes to count too. Each skipped quest is listed on stderr with its PR and how long ago that PR was last " +
+				"upstream. The branches and PRs of the fork the remote pushes to count too. Each skipped quest, a held waiting one included, is listed on stderr with its PR and how long ago that PR was last " +
 				"active, so a stale claim can be offered for takeover. A claim whose PR author cannot push to the upstream is a " +
 				"contributor's: those are grouped under a line per author with their newest activity, so one answer can take " +
 				"over all of them; where the reading token cannot see collaborator permissions, they are listed like the rest. " +
@@ -795,15 +796,17 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 						const tree = refs === null ? checkout(root(), warn) : snapshot(root(), refs.base, warn);
 						if (!valid(tree)) return null;
 						const ranked = unblocked(tree.docs, today());
-						const branches = ranked.map((quest) => questBranch(quest.path));
+						// A `--cleared` claim leaves its waits on the base until it lands, so claims on ready
+						// waiting quests are read too, to offer a stale one for takeover.
+						const paths = ready(tree.docs, today());
+						const branches = paths.map(questBranch);
 						const holdings = up === null ? [] : (await held(root(), up, branches, refs?.branches)).claims;
-						return { ranked, holdings, docs: tree.docs };
+						return { ranked, paths, holdings, docs: tree.docs };
 					})(),
 					(result) => {
 						if (result === null) return 1;
 						const byBranch = new Map(result.holdings.map((claim) => [claim.branch, claim]));
-						const paths = result.ranked.map((quest) => quest.path);
-						for (const line of skipped(paths, result.holdings, Date.now())) warn(line);
+						for (const line of skipped(result.paths, result.holdings, Date.now())) warn(line);
 						show(
 							result.ranked.filter((quest) => !byBranch.has(questBranch(quest.path))),
 							result.docs,

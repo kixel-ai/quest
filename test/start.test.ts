@@ -1246,6 +1246,10 @@ describe("start on another forge", () => {
 		const cleared = await cli("--root", work, "start", "--cleared", ONE);
 		expect(cleared.code, cleared.stderr).toBe(0);
 		expect(tip(bare)).not.toBe("");
+		// Its waits stay on the base until the claim lands, and the claim is still offered for takeover.
+		expect((await cli("--root", work, "unblocked", "--unclaimed")).stderr).toContain(
+			`quest: skipped ${ONE}: held by branch ${BRANCH}, with no open PR\n`,
+		);
 	});
 
 	test.each(["quest", `${BRANCH}/extra`])("refuses with exit 3 while branch %s is in the way", async (blocker) => {
