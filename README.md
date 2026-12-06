@@ -338,9 +338,10 @@ remote, off GitHub, or when GitHub cannot be read, it lists the tree's items
 and warns that drafts were skipped. `/quest-run` walks you through them.
 
 `quest waiting --check` also flags stale references, reading each item's
-text and link destinations: GitHub PRs and issues (URLs, `owner/repo#N`, and
-the upstream's bare `#N`) merged or closed, a draft's `/quest/...` paths gone
-from the upstream default branch, and dates passed that a condition names with
+text (a decision's question, not its choices) and link destinations: GitHub PRs
+and issues (URLs, `owner/repo#N`, and bare `#N` in the outside party's
+repository, else the upstream's) merged or closed, a draft's `/quest/...`
+paths the upstream default branch deleted, and dates passed that a condition names with
 `until`, `after`, `no earlier than`, or `before`. Each wait gains `evidence:
 [{kind, ref, detail}]` (`pr-merged`, `pr-closed`, `issue-closed`, `quest-done`,
 or `date-passed`), and plain output adds a column listing it. Evidence shows a

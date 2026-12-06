@@ -223,10 +223,12 @@ function read(entry: Pick<Entry, "line" | "parts">, draft: boolean): ReadWait {
 /** A wait with what `quest waiting --check` reads its references from. */
 export interface WaitItem {
 	wait: Wait;
-	/** The whole item's rendered text, a decision's choices included. */
+	/** The item's rendered text: a decision's question, or the whole of any other item. */
 	source: string;
 	/** The destinations of the links the item holds, which its rendered text drops. */
 	links: string[];
+	/** The malformed choice lists that made a draft's item prose; a quest's are `quest check`'s, so it has none. */
+	problems: WaitProblem[];
 }
 
 /** `doc`'s waits, in source order, with their sources; an item without a party is left to `quest check`. */
@@ -237,7 +239,8 @@ export function waitItems(doc: Doc): WaitItem[] {
 		const links = doc.links
 			.filter((link) => link.section === WAITING && link.line >= entry.line && link.line <= entry.end)
 			.map((link) => link.target);
-		return [{ wait, source: entry.text, links }];
+		// A decision's choices are options, not what it waits on.
+		return [{ wait, source: wait.kind === "decision" ? wait.text : entry.text, links, problems: [] }];
 	});
 }
 

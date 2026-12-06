@@ -160,7 +160,7 @@ export function waiting(docs: Doc[], today: string, options: WaitingOptions = {}
 	const priority = (quest: WaitingQuest) => (quest.path === null ? Infinity : rank.priority(quest.path));
 	const byPath = new Map(docs.map((doc) => [doc.path, doc]));
 	type Listed = WaitingQuest & { items: WaitItem[] };
-	const entry = (path: string | null, pr: string | null, found: WaitItem[], problems: WaitProblem[]): Listed => {
+	const entry = (path: string | null, pr: string | null, found: WaitItem[]): Listed => {
 		const items = found.filter(kept);
 		return {
 			path,
@@ -168,7 +168,7 @@ export function waiting(docs: Doc[], today: string, options: WaitingOptions = {}
 			dependents: path === null ? 0 : rank.impact(path),
 			ready: path === null || startable.has(path),
 			waits: items.map((item) => item.wait),
-			problems,
+			problems: items.flatMap((item) => item.problems),
 			items,
 		};
 	};
@@ -177,16 +177,10 @@ export function waiting(docs: Doc[], today: string, options: WaitingOptions = {}
 	const quests = treeOrder(docs)
 		.map((path) => byPath.get(path)!)
 		.filter((doc) => !parked(docs, doc))
-		.map((doc) => entry(doc.path, null, waitItems(doc), []));
+		.map((doc) => entry(doc.path, null, waitItems(doc)));
 	const pulls = drafts.map((draft) => {
 		const quest = branchQuest(draft.branch);
-		const items = handBackItems(draft.body);
-		return entry(
-			byPath.has(quest) ? quest : null,
-			draft.url,
-			items,
-			items.flatMap((item) => item.problems),
-		);
+		return entry(byPath.has(quest) ? quest : null, draft.url, handBackItems(draft.body));
 	});
 	// The sort is stable, so ties keep tree order, as they do in `unblocked`.
 	const listed = [...quests, ...pulls]
@@ -208,11 +202,17 @@ export function waiting(docs: Doc[], today: string, options: WaitingOptions = {}
 						...item.wait,
 						evidence: checking.evidence(
 							references(item.source, item.links, {
-								repository: checking.repository,
+								repository: partyRepository(item.wait) ?? checking.repository,
 								quests: quest.pr !== null,
 							}),
 						),
 					})),
 				},
 	);
+}
+
+// The repository an outside party such as `moq-dev/moq:` names, where its bare `#12` lives.
+function partyRepository(wait: Wait): Repository | null {
+	const match = /^([A-Za-z0-9][\w-]*)\/([\w.-]+)$/.exec(wait.party);
+	return match ? { owner: match[1], repo: match[2] } : null;
 }

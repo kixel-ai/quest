@@ -100,13 +100,13 @@ test("evidence reports stale references and passes over live or unreadable ones"
 		today: TODAY,
 		now: Date.parse(`${TODAY}T12:00:00Z`),
 		github,
-		quests: new Set(["quest/m0/here.md"]),
+		finished: new Set(["quest/m0/gone.md"]),
 	};
 	expect(evidence(refs, facts)).toEqual([
 		{ kind: "pr-merged", ref: "a/b#1", detail: "merged 2026-11-01T00:00:00Z" },
 		{ kind: "pr-closed", ref: "a/b#2", detail: "closed unmerged" },
 		{ kind: "issue-closed", ref: "a/b#4", detail: "closed as not planned 2026-11-02T00:00:00Z" },
-		{ kind: "quest-done", ref: "/quest/m0/gone.md", detail: "gone from the upstream default branch" },
+		{ kind: "quest-done", ref: "/quest/m0/gone.md", detail: "deleted from the upstream default branch" },
 		{ kind: "date-passed", ref: TODAY, detail: `until ${TODAY}` },
 		{ kind: "date-passed", ref: "2026-11-09T00:00:00Z", detail: "until 2026-11-09T00:00:00Z" },
 	]);
@@ -260,4 +260,37 @@ test("lookupReferences batches each repository's numbers into one query, and rea
 		"c/d#4": { type: "pull", state: "closed", at: "2026-11-03T00:00:00Z" },
 		"c/d#5": { type: "unreadable", reason: "GitHub HTTP 404" },
 	});
+});
+
+test("references keep a bare number beside a shorthand one, read dot-named repositories, and normalize quest links", () => {
+	expect(labels(references("after #42 and moq-dev/moq#42 merge", [], DRAFT))).toEqual([
+		"moq-dev/moq#42",
+		"kixel-ai/quest#42",
+	]);
+	expect(labels(references("owner/.github#3", ["https://github.com/owner/.github/pull/4"], DRAFT))).toEqual([
+		"owner/.github#4",
+		"owner/.github#3",
+	]);
+	expect(
+		labels(references("see these", ["/quest/m0/./fix.md", "/quest/m0/new%20plan.md", "/docs/x.md"], DRAFT)),
+	).toEqual(["quest/m0/fix.md", "quest/m0/new plan.md"]);
+});
+
+test("a check reads an outside party's bare numbers in its repository, skips a decision's choices, and keeps only kept items' problems", () => {
+	const docs = tree({ "a.md": "\n## Waiting\n\n- moq-dev/moq: #812 merges.\n" });
+	const draft = {
+		url: "https://github.com/kixel-ai/quest/pull/9",
+		branch: "quest/m0/a",
+		body:
+			"## Waiting\n\n- Maintainer: ship after #3?\n  - Now (Recommended)\n  - Wait until 2026-11-01 for #4\n" +
+			"- Maintainer (PC): which camera?\n  - Front (Recommended)\n  - Back\n",
+	};
+	const seen: string[][] = [];
+	const found = waiting(docs, TODAY, {
+		drafts: [draft],
+		pc: false,
+		check: { repository: HERE, evidence: (refs) => (seen.push(labels(refs)), []) },
+	});
+	expect(seen).toEqual([["kixel-ai/quest#3"], ["moq-dev/moq#812"]]);
+	expect(found.map((quest) => quest.problems)).toEqual([[], []]);
 });

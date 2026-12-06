@@ -3,7 +3,7 @@ import { expect, test } from "bun:test";
 import {
 	type Doc,
 	check,
-	handBackProblems,
+	handBackItems,
 	handBackWaits,
 	handedBack,
 	onMaintainer,
@@ -15,6 +15,8 @@ import {
 	withoutHandBack,
 } from "../packages/core/src/core";
 import { TODAY } from "./fixture";
+
+const handBackProblems = (body: string) => handBackItems(body).flatMap((item) => item.problems);
 
 /** A tree of two milestones and their quests. */
 function tree(m0: Record<string, string>, m1: Record<string, string> = {}): Doc[] {

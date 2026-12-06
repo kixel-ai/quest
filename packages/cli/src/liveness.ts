@@ -13,7 +13,7 @@ import {
 import { lookupReferences } from "@kixel-ai/quest-core/github/references";
 import { type ClaimDependencies, upstream, upstreamRefs } from "./claims";
 import { requireRemote } from "./github";
-import { snapshot } from "./tree";
+import { git } from "./git";
 
 /** What `checkedWaiting` lists, as `waiting` takes it beyond the tree and drafts. */
 export interface CheckOptions {
@@ -56,10 +56,30 @@ export async function checkedWaiting(
 	for (const [label, fact] of facts)
 		if (fact.type === "unreadable")
 			deps.warn(`cannot read ${label} (${fact.reason}), so waits naming it are unverified`);
-	const quests = wanted.some((ref) => ref.kind === "quest")
-		? new Set(snapshot(root, upstreamRefs(root, up.git).base, deps.warn).docs.map((doc) => doc.path))
-		: new Set<string>();
-	return listed((refs) => evidence(refs, { today, now, github: facts, quests }));
+	const paths = [...new Set(wanted.flatMap((ref) => (ref.kind === "quest" ? [ref.path] : [])))];
+	const finished = paths.length === 0 ? new Set<string>() : deleted(root, upstreamRefs(root, up.git).base, paths);
+	return listed((refs) => evidence(refs, { today, now, github: facts, finished }));
+}
+
+/**
+ * Which of `paths`, relative to `root`, `base` deleted and holds no longer: finished quests, unlike a path a draft or
+ * a sibling PR has yet to add. A shallow history that misses the deletion leaves the path unfinished.
+ */
+function deleted(root: string, base: string, paths: string[]): Set<string> {
+	const held = new Set(git(root, ["ls-tree", "-r", "--name-only", base, "--", ...paths]).split("\n"));
+	const gone = paths.filter((path) => !held.has(path));
+	if (gone.length === 0) return new Set();
+	const removed = git(root, [
+		"log",
+		"--diff-filter=D",
+		"--name-only",
+		"--relative",
+		"--format=",
+		base,
+		"--",
+		...gone,
+	]);
+	return new Set(removed.split("\n").filter((path) => gone.includes(path)));
 }
 
 /** `quest waiting`'s plain-output marker for a checked wait: each piece of evidence, or `-` for none. */

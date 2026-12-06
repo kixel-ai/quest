@@ -1367,6 +1367,9 @@ test("waiting --check adds evidence from GitHub, the upstream tree, and dates, a
 	const github = new FakeGitHub();
 	const work = clone(UPSTREAM, { [UPSTREAM]: bare });
 	const merged = github.closed("example/project", "fix", "a".repeat(40), true);
+	// Upstream finished Gone, while New is one the draft has yet to add.
+	land(work, { "quest/m0/epic/gone.md": "# [S] Gone\n\n## Goal\n\nGone.\n" });
+	land(work, { "quest/m0/epic/gone.md": null });
 	appendFileSync(
 		join(work, ONE),
 		`\n## Waiting\n\n- moq-dev/moq: [the fix](https://github.com/example/project/pull/${merged.number}) merges, ` +
@@ -1374,7 +1377,7 @@ test("waiting --check adds evidence from GitHub, the upstream tree, and dates, a
 	);
 	const draft = github.open("example/project", "quest/m0/epic/two", "example/project", {
 		body:
-			"Work.\n\n## Waiting\n\n- Maintainer: retry once [one](/quest/m0/epic/one.md) and [gone](/quest/m0/epic/gone.md) land, after #7.\n" +
+			"Work.\n\n## Waiting\n\n- Maintainer: retry once [one](/quest/m0/epic/one.md), [new](/quest/m0/epic/./new.md), and [gone](/quest/m0/epic/gone.md) land, after #7.\n" +
 			"- Maintainer: pick.\n  - A (Recommended)\n  - B (Recommended)\n",
 	});
 	stubEnv("GH_TOKEN", "token");
@@ -1397,12 +1400,12 @@ test("waiting --check adds evidence from GitHub, the upstream tree, and dates, a
 						line: 5,
 						party: "Maintainer",
 						kind: "prose",
-						text: "retry once one and gone land, after #7.",
+						text: "retry once one, new, and gone land, after #7.",
 						evidence: [
 							{
 								kind: "quest-done",
 								ref: "/quest/m0/epic/gone.md",
-								detail: "gone from the upstream default branch",
+								detail: "deleted from the upstream default branch",
 							},
 						],
 					},
@@ -1442,7 +1445,7 @@ test("waiting --check adds evidence from GitHub, the upstream tree, and dates, a
 		]);
 		const plain = await cli("--root", work, "waiting", "--check");
 		expect(plain.stdout).toBe(
-			`0\tblocked\t${draft.html_url}\tquest-done /quest/m0/epic/gone.md\tMaintainer: retry once one and gone land, after #7.\n` +
+			`0\tblocked\t${draft.html_url}\tquest-done /quest/m0/epic/gone.md\tMaintainer: retry once one, new, and gone land, after #7.\n` +
 				`0\tblocked\t${draft.html_url}\t-\tMaintainer: pick. A (Recommended) B (Recommended)\n` +
 				`1\tready\t${ONE}\tpr-merged example/project#${merged.number}, date-passed 2026-01-01\tmoq-dev/moq: the fix merges, no earlier than 2026-01-01, as of 2099-01-01.\n`,
 		);

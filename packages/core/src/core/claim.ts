@@ -5,7 +5,7 @@
 import type { Nodes, Root, RootContent } from "mdast";
 
 import { collectDefinitions, itemParts, markdown, rendered } from "./doc";
-import { MAINTAINER, type Wait, type WaitItem, type WaitProblem, readDraftWait } from "./waiting";
+import { MAINTAINER, type Wait, type WaitItem, readDraftWait } from "./waiting";
 
 // The heading that hands a draft back to the maintainer.
 const HAND_BACK = /^waiting$/i;
@@ -52,17 +52,12 @@ export function handedBack(body: string): boolean {
 	return handBacks(body).length > 0;
 }
 
-/** One hand-back item: the wait it reads as with its sources, and any choice list problem that made it prose. */
-export interface HandBackItem extends WaitItem {
-	problems: WaitProblem[];
-}
-
 /**
  * Each item a PR body hands back, as `handBackWaits` reads it, with its rendered text, the destinations of the links
  * it holds, and any choice list problem that made it prose.
  */
-export function handBackItems(body: string): HandBackItem[] {
-	const found: HandBackItem[] = [];
+export function handBackItems(body: string): WaitItem[] {
+	const found: WaitItem[] = [];
 	const collapse = (value: string) => value.replace(/\s+/g, " ").trim();
 	const tree = markdown(body);
 	const definitions = collectDefinitions(tree, body);
@@ -80,12 +75,14 @@ export function handBackItems(body: string): HandBackItem[] {
 		const items = nodes
 			.filter((node) => node.type === "list")
 			.flatMap((list) => list.children)
-			.map((item): HandBackItem => {
+			.map((item): WaitItem => {
 				// GitHub renders a leading `[ ]` or `[x]` as a task-list checkbox, so the item's text follows it.
 				const parts = itemParts(item);
 				if (typeof parts[0] === "string") parts[0] = parts[0].replace(TASK, "");
-				const read = readDraftWait({ line: item.position?.start.line ?? 1, parts });
-				return { ...read, source: collapse(rendered(item)), links: links([item]) };
+				const { wait, problems } = readDraftWait({ line: item.position?.start.line ?? 1, parts });
+				// A decision's choices are options, not what it waits on.
+				const source = wait.kind === "decision" ? wait.text : collapse(rendered(item));
+				return { wait, problems, source, links: links([item]) };
 			});
 		if (items.length === 0) {
 			const source = collapse(nodes.map(rendered).join(" "));
@@ -112,15 +109,10 @@ export function handBackItems(body: string): HandBackItem[] {
  * maintainer, so an item that names no party is theirs. A section without
  * items still hands the draft back, so it reads as one maintainer item
  * holding its prose. An item with a malformed choice list reads as prose,
- * since nothing checks a PR body; `handBackProblems` names what broke it.
+ * since nothing checks a PR body; `handBackItems` names what broke it.
  */
 export function handBackWaits(body: string): Wait[] {
 	return handBackItems(body).map((item) => item.wait);
-}
-
-/** The malformed choice lists in a PR body's hand-back, which `quest waiting` warns about. */
-export function handBackProblems(body: string): WaitProblem[] {
-	return handBackItems(body).flatMap((item) => item.problems);
 }
 
 /** `body` without its hand-back sections, which `quest ready` drops as it marks a draft ready. */
