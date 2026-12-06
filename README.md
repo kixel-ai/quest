@@ -1693,8 +1693,8 @@ os = ["linux", "macos"]           # default: linux and macos, or all three with 
 capabilities = ["kvm"]            # what a dispatcher routes the task's host on
 environment = { RUST_BACKTRACE = "1" }
 pass = ["GITHUB_STEP_SUMMARY"]    # the caller's, which a cached task also gets
-workspace = "cargo"               # cache per crate, running the missed ones at once
-exclude_units = ["*-fuzz"]        # crates it never runs
+workspace = "cargo"               # cache per crate, running the missed ones at once; or "js"
+exclude_units = ["*-fuzz"]        # crates or packages it never runs
 cache = true                      # reuse a pass for the same inputs; see below for the default
 junit = "target/nextest/ci/junit.xml"
 
@@ -1860,7 +1860,7 @@ it gets the toolchain its digest names even inside a stale entered shell. A
 keyed task gets:
 
 - its `environment`, `QUEST_TIER`, `QUEST_BASE`, and, for a workspace task,
-  `QUEST_UNITS` and `QUEST_CARGO_PACKAGES`
+  `QUEST_UNITS` and `QUEST_CARGO_PACKAGES` or `QUEST_BUN_FILTERS`
 - the caller's `LANG`, `LC_ALL`, `LC_CTYPE`, `TZ`, `CI`, `RUSTFLAGS`,
   `RUSTDOCFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, `CARGO_ENCODED_RUSTDOCFLAGS`,
   `CARGO_INCREMENTAL`, `CARGO_NET_OFFLINE`, and `CARGO_PROFILE_*`,
@@ -1967,6 +1967,49 @@ crate outside the workspace, runs uncached.
 Editing crate B or bumping its dependency leaves crate A's pass in place
 unless A depends on B, or the task runs `after` one whose inputs B is among,
 such as a workspace-wide build.
+
+A task with `workspace = "js"` works the same way over the packages the root
+`package.json`'s `workspaces` lists, by directory or with `*` and `**` globs,
+less those its `exclude_units` patterns match. Each package's name must be a
+valid lowercase npm name, and `bun.lock` must hold every package's
+dependencies as its `package.json` declares them, as `bun install
+--frozen-lockfile` checks. A change selects the packages whose files it
+touches, and the packages that depend on them through any kind of dependency,
+by name or through a `workspace:` path under an alias;
+a package's own `bench/` reaches that package alone. A change to the root
+`bun.lock` takes every package, whose digests then tell which ones changed, as
+does a change that takes every crate above. The packages that miss run at once,
+in one run of the task, with `QUEST_UNITS` naming them and `QUEST_BUN_FILTERS`
+holding a `--filter=<package>` for each, such as `bun run --elide-lines=0
+$QUEST_BUN_FILTERS test`, which runs each package's `test` script. The
+command, or a wrapper script reading either variable, must test exactly those
+packages; Bun skips a filtered package without the script, so leave such
+packages out with `exclude_units`. A run's `junit` report, written from the
+repository root as `bun test --reporter=junit` and Vitest write it, gives each
+package the testsuites whose file lies in its directory, which `--report`
+copies to `<dir>/<task>/<package>/junit.xml`, a scoped name's `@` escaped as
+`%40`; a testsuite outside the run's packages fails them all.
+
+Each package's digest reads:
+
+- its own directory, and those of the workspace packages it depends on, without
+  their dev-dependencies or their `bench/`
+- the files its sources, and those of the workspace packages it depends on
+  but their `bench/`, name outside their directories by a relative path, such
+  as `../../cli/src/bin.ts` or a fixture directory, and each source file those
+  import by a relative path in turn, wherever it lies, a `.js` specifier
+  loading its TypeScript source
+- the `bun.lock` packages its closure resolves to, and those of the root
+  package and of each workspace package whose source it reaches that way, since
+  any package may load them
+- the root `package.json`, `bunfig.toml`, and `.npmrc`
+- files outside the member packages that the task's `paths` select
+- the task's `inputs`, such as a preload `bunfig.toml` names
+- the digests of the tasks it runs `after`
+
+A file a test reads only through a path its source builds at runtime, such as
+`join(dir, "..", "cli")`, is no literal, so name it in `inputs` or spell it as
+one relative literal.
 
 Passes live in `$XDG_CACHE_HOME/quest/tasks`, or `~/.cache/quest/tasks`, at
 most 256 MiB, least recently used first out. A cached pass is trusted as if

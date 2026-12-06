@@ -530,6 +530,21 @@ test("parseHostMetrics keeps a valid upload whole and refuses any malformed or s
 	expect(broken((c) => (c.gateRuns[0].recipe = "check; rm"))).toThrow("recipe");
 	expect(broken((c) => (c.gateRuns[0].repository = "https://x@github.com/a/b"))).toThrow("repository");
 	expect(broken((c) => (c.cacheSavings[0].units[0].unit = "other"))).toThrow("unit's name");
+	// A unit or gate run names a scoped npm package up to 200 characters, or a legacy dotted identifier.
+	const named = (crate: string) => {
+		const copy: any = structuredClone(upload);
+		copy.gateRuns[0].crate = crate;
+		copy.cacheSavings[0].units[0] = { ...copy.cacheSavings[0].units[0], unit: `test:${crate}`, crate };
+		return parseHostMetrics(copy, now);
+	};
+	const scoped = `@kixel-ai/${"p".repeat(120)}`;
+	expect(named(scoped).cacheSavings[0]!.units[0]!.crate).toBe(scoped);
+	expect(named(scoped).gateRuns[0]!.crate).toBe(scoped);
+	expect(named("legacy.crate.v1").cacheSavings[0]!.units[0]!.crate).toBe("legacy.crate.v1");
+	expect(() => named(`@kixel-ai/${"p".repeat(200)}`)).toThrow("crate is malformed");
+	expect(() => named("@Kixel/Upper")).toThrow("crate is malformed");
+	expect(() => named("../secret")).toThrow("crate is malformed");
+	expect(broken((c) => (c.gateRuns[0].task = "@s/task"))).toThrow("task is malformed");
 	const baseline = { task: "test", seconds: 2, cpuMs: 2500 };
 	expect(
 		broken(

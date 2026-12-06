@@ -18,6 +18,23 @@ export const CARGO_SHARED = [
 	".config/nextest.toml",
 ];
 
+/** Files at a JS workspace's root that every package installs or tests with, besides its lockfile. */
+export const JS_SHARED = ["package.json", "bunfig.toml", ".npmrc"];
+
+/** Each workspace kind's root files whose effect on each unit only its resolved closure, in its digest, tells. */
+export const WORKSPACE_LOCKS = { cargo: ["Cargo.toml", "Cargo.lock"], js: ["bun.lock"] } as const;
+
+/** Each workspace kind's root files that every unit reads whole. */
+export const WORKSPACE_SHARED = { cargo: CARGO_SHARED, js: JS_SHARED } as const;
+
+/** Whether `path` is one of a `kind` workspace's root files, which every unit reads in part or whole. */
+export const workspaceRoot = (kind: WorkspaceKind, path: string): boolean =>
+	(WORKSPACE_LOCKS[kind] as readonly string[]).includes(path) || WORKSPACE_SHARED[kind].includes(path);
+
+/** The kinds of workspace a task's units can come from. */
+export const WORKSPACES = ["cargo", "js"] as const;
+export type WorkspaceKind = (typeof WORKSPACES)[number];
+
 /**
  * The tiers a test runs in: each PR push, the merge gate, nightly, and the gate before a release. A run of a tier also
  * runs every tier before it.
@@ -102,11 +119,12 @@ export interface ManifestTask {
 	/** Whether the task runs in the repository's Nix dev shell. */
 	nix: boolean;
 	/**
-	 * The workspace whose units the task runs, `cargo` for the crates of the root Cargo workspace, each selected by the
-	 * diff and cached under its own digest, with every cache miss run at once through `QUEST_UNITS` and
-	 * `QUEST_CARGO_PACKAGES`; or null for a task that runs as one unit.
+	 * The workspace whose units the task runs, `cargo` for the crates of the root Cargo workspace or `js` for the
+	 * packages of the root `package.json` workspaces, each selected by the diff and cached under its own digest, with
+	 * every cache miss run at once through `QUEST_UNITS` and `QUEST_CARGO_PACKAGES` or `QUEST_BUN_FILTERS`; or null
+	 * for a task that runs as one unit.
 	 */
-	workspace: "cargo" | null;
+	workspace: WorkspaceKind | null;
 	/** Patterns of unit names, such as `*-fuzz`, a workspace task never runs. */
 	excludeUnits: string[];
 	/**
@@ -132,7 +150,7 @@ export interface ManifestTask {
 export type ParsedManifest = { ok: true; manifest: Manifest } | { ok: false; problems: string[] };
 
 /** The variables `quest test` sets for every task, which a task's `environment` cannot replace. */
-const RESERVED = ["QUEST_BASE", "QUEST_CARGO_PACKAGES", "QUEST_TIER", "QUEST_UNITS"];
+const RESERVED = ["QUEST_BASE", "QUEST_BUN_FILTERS", "QUEST_CARGO_PACKAGES", "QUEST_TIER", "QUEST_UNITS"];
 
 const NAME = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
 const LABEL = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
@@ -418,8 +436,9 @@ function readTask(read: Reader, kind: ManifestTask["kind"], name: string, table:
 			'`cargo = true` is now `workspace = "cargo"`, which runs only the crates a change reaches, at once',
 		);
 	if (table.workspace !== undefined) {
-		if (table.workspace === "cargo") task.workspace = "cargo";
-		else read.problem(field("workspace"), 'expected "cargo"');
+		const kind = WORKSPACES.find((each) => each === table.workspace);
+		if (kind !== undefined) task.workspace = kind;
+		else read.problem(field("workspace"), 'expected "cargo" or "js"');
 	}
 	if (table.exclude_units !== undefined) {
 		task.excludeUnits = read.list(field("exclude_units"), table.exclude_units, (item) =>
@@ -437,7 +456,7 @@ function readTask(read: Reader, kind: ManifestTask["kind"], name: string, table:
 		if (/\bQUEST_CRATE\b/.test(run))
 			read.problem(
 				field("run"),
-				"`QUEST_CRATE` is gone: a workspace task runs every selected unit at once, named by `QUEST_UNITS` and, for Cargo, `QUEST_CARGO_PACKAGES`",
+				"`QUEST_CRATE` is gone: a workspace task runs every selected unit at once, named by `QUEST_UNITS` and, for Cargo, `QUEST_CARGO_PACKAGES`, or for JS, `QUEST_BUN_FILTERS`",
 			);
 	}
 	return task;
@@ -552,16 +571,15 @@ export interface TaskPick {
 }
 
 /**
- * Whether a change to `path` reaches `task` through its own paths and inputs, before its producers'. A Cargo workspace
- * task also reads the workspace's root files, whose effect on each crate its digest tells.
+ * Whether a change to `path` reaches `task` through its own paths and inputs, before its producers'. A workspace task
+ * also reads the workspace's root files, whose effect on each unit its digest tells.
  */
 function touches(task: ManifestTask, path: string): boolean {
 	const scope = task.paths === null ? null : [...task.paths, ...task.inputs];
 	return (
 		(scope === null ||
 			scope.some((pattern) => matches(pattern, path)) ||
-			(task.workspace === "cargo" &&
-				(path === "Cargo.toml" || path === "Cargo.lock" || CARGO_SHARED.includes(path)))) &&
+			(task.workspace !== null && workspaceRoot(task.workspace, path))) &&
 		!task.exclude.some((pattern) => matches(pattern, path))
 	);
 }
