@@ -2,6 +2,7 @@
 // its cap, in one paginated sweep.
 import { type PullFiles, type PullTriage, type Repository, handedBack, isHoldLabel } from "../core";
 import { type GitHubReader, type ObjectValue, array, object, repositoryPath, string } from "./client";
+import { login } from "./online-review";
 import { REVIEW_CONTEXT } from "./review-trust";
 
 /** The most files GitHub's REST API lists for a PR. */
@@ -19,7 +20,7 @@ const OPEN = `query OpenFiles($owner: String!, $repo: String!, $after: String) {
 			pageInfo { hasNextPage endCursor }
 			nodes {
 				number url isDraft baseRefName headRefName headRefOid updatedAt mergeable body
-				author { login }
+				author { __typename login }
 				labels(first: 100) { nodes { name } }
 				timelineItems(last: 100, itemTypes: [LABELED_EVENT]) {
 					nodes { ... on LabeledEvent { createdAt label { name } } }
@@ -58,7 +59,7 @@ function triage(node: ObjectValue): PullTriage {
 		base: string(node.baseRefName),
 		headRef: string(node.headRefName),
 		headSha,
-		author: node.author == null ? null : string(object(node.author).login),
+		author: login(node.author),
 		updatedAt: string(node.updatedAt),
 		mergeable: string(node.mergeable).toLowerCase(),
 		handedBack: handedBack(typeof node.body === "string" ? node.body : ""),
