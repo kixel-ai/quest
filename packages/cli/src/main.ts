@@ -365,7 +365,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"which cargo metadata --locked --all-features lists, less those exclude_units patterns such as " +
 				"*-fuzz match. A change selects the crates whose files it touches, with the crates depending on " +
 				"them, a crate's own benches/, and examples, tests, or binaries outside its directory, reaching it alone, unless --all, --only, or a change to " +
-				"quest.toml, invalidate_all, or the root Cargo.toml or Cargo.lock takes every crate, as does a task " +
+				"quest.toml, invalidate_all, the dev shell (flake.nix, flake.lock, or a [repo] shell path), or the root " +
+				"Cargo.toml or Cargo.lock takes every crate, as does a task " +
 				"another task runs after or that a change reaches through a task it runs after. Each crate takes " +
 				"its own cached pass, and the crates that miss run at once, in one run of the task with QUEST_UNITS " +
 				"naming them and QUEST_CARGO_PACKAGES holding a -p <package ID> for each, which its command must " +
