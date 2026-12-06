@@ -1121,6 +1121,48 @@ const pinOf = (session: Session, pins: Pins | undefined) =>
 	session.id === null ? undefined : pins?.get(`${session.harness}\0${session.id}`);
 
 /**
+ * Branch `name`, reached at `first`, epoch ms, in each of `known` to try in order: those the session fetched from, then
+ * the fork origin it pushes to, which counts only where none headed from the repository a Codex log recorded does, as
+ * a branch of the same name may be the upstream's.
+ */
+function inRepositories(
+	session: Session,
+	known: string[],
+	start: Started | null,
+	name: string,
+	first: number,
+): Reached[] {
+	const pushed = pushedTo(session, start);
+	const fetched = known.filter((r) => !pushed.includes(r));
+	return [
+		{ name, first, repositories: fetched },
+		...(pushed.length > 0 ? [{ name, first, repositories: pushed }] : []),
+	];
+}
+
+/**
+ * The PR branch `name` headed at `at`, epoch ms, for `session`, by the repositories and preference {@link attribute}
+ * uses among the PRs opened by then, or null when none did or the session's repositories `known` are unknown, since a
+ * branch name alone may be another fork's.
+ */
+export function headedAt(
+	pulls: Pull[],
+	session: Session,
+	known: string[] | null,
+	start: Started | null,
+	name: string,
+	at: number,
+): Pull | null {
+	if (known === null) return null;
+	const branches = byBranch(pulls.filter((each) => each.created <= at));
+	for (const reached of inRepositories(session, known, start, name, at)) {
+		const found = headed(branches, reached);
+		if (found) return found;
+	}
+	return null;
+}
+
+/**
  * The branches a session reached, latest first, as matching it to a PR tries them, each as the repositories to try it
  * in, in order: for a review that recorded on no PR, its pinned branch in its checkout's repository, so a PR opening on
  * it later counts but a stranger fork's of the same name, which the review skipped, does not; then each its transcript
@@ -1133,14 +1175,7 @@ function reaches(session: Session, known: string[] | null, pins: Pins | undefine
 		pin && pin.pull === null ? [[{ name: pin.branch, first: session.start, repositories: [pin.origin] }]] : [];
 	// A kept start names repositories, so `known` is null only for a session with none.
 	if (known === null) return pinned;
-	// A PR headed from the fork origin pushes to counts only where none headed from the repository a Codex log
-	// recorded does, as a branch of the same name may be the upstream's.
-	const pushed = pushedTo(session, start);
-	const fetched = known.filter((r) => !pushed.includes(r));
-	const at = (name: string, first: number): Reached[] => [
-		{ name, first, repositories: fetched },
-		...(pushed.length > 0 ? [{ name, first, repositories: pushed }] : []),
-	];
+	const at = (name: string, first: number) => inRepositories(session, known, start, name, first);
 	const began = start?.branch == null ? [] : [at(start.branch, session.start)];
 	const seen = reachedBranches(session, start);
 	return [...pinned, ...seen.map((b) => at(b.name, b.first)), ...began];
@@ -1867,6 +1902,8 @@ interface DecisionReport {
 	unread: Usage["unreadDecisions"];
 	/** Where each session started. */
 	started?: StartedOf;
+	/** The repositories each session's checkout belongs to, as {@link owners} gives them. */
+	known: (session: Session) => string[] | null;
 }
 
 /**
@@ -1875,7 +1912,7 @@ interface DecisionReport {
  * ran is not known here.
  */
 async function reportedDecisions(report: DecisionReport): Promise<DecisionRecord[]> {
-	const { client, repository, pulls, since, records, only, unread, started } = report;
+	const { client, repository, pulls, since, records, only, unread, started, known } = report;
 	const asked: { session: Session; record: SessionRecord; answers: Asked[] }[] = [];
 	for (const [session, record] of records) {
 		if (session.host !== null) continue;
@@ -1907,6 +1944,7 @@ async function reportedDecisions(report: DecisionReport): Promise<DecisionRecord
 				history,
 				rulesVersion: "unknown",
 				start: startOf(each.session, started),
+				known: known(each.session),
 			}),
 		);
 	const numbers = build(new Map()).flatMap((list) => list.flatMap((d) => (d.number === null ? [] : [d.number])));
@@ -2025,6 +2063,7 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 				only,
 				unread: unreadDecisions,
 				started,
+				known,
 			}),
 			new Map(
 				all.flatMap((each) =>

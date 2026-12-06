@@ -144,6 +144,7 @@ function build(
 				pulls: [pull(7, BODY)],
 				history: new Map(),
 				rulesVersion: "v1",
+				known: ["acme/proj"],
 				...more,
 			});
 }
@@ -329,6 +330,29 @@ describe("askedDecisions", () => {
 		expect(on({ start: { ...start, branches: [{ ...claimed, first: at("2026-11-06T10:10:00Z") }] } })).toEqual([
 			null,
 		]);
+	});
+
+	test("names only a PR headed from the session's own repositories, as session attribution does", () => {
+		const at = (time: string) => Date.parse(time);
+		const path = transcript(
+			...asked("q1", "2026-11-06T10:05:00Z", 1_000, [question("A?", "A", ["x (Recommended)"])], { "A?": "x" }),
+		);
+		const branches = [{ name: "main", first: at("2026-11-06T09:00:00Z"), last: at("2026-11-06T10:30:00Z") }];
+		const own = { ...pull(7, BODY), branch: "main" };
+		// Another fork's newer PR from a branch of the same name, opened before the answer.
+		const stranger = {
+			...pull(9, ""),
+			url: "https://github.com/acme/proj/pull/9",
+			branch: "main",
+			repository: "stranger/proj",
+			created: at("2026-11-06T10:00:00Z"),
+		};
+		const on = (pulls: Pull[], more: Partial<Parameters<typeof askedDecisions>[0]> = {}) =>
+			build([path], "implementing", { branches }, { pulls, ...more }).map((d) => d.number);
+		expect(on([own, stranger])).toEqual([7]);
+		expect(on([stranger])).toEqual([null]);
+		// Without the session's repositories, a branch name alone names none.
+		expect(on([own], { known: null })).toEqual([null]);
 	});
 });
 
