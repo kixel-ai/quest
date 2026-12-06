@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -64,6 +65,21 @@ describe("ETag revalidation", () => {
 		// The 304's own headers win; the ones it omits, such as Link, come from the cached answer.
 		expect(response.headers.get("x-ratelimit-remaining")).toBe("4999");
 		expect(response.headers.get("link")).toBe('<x>; rel="last"');
+	});
+
+	test("a digest read is cached apart from a text read of the same URL, and revalidates to the same digest", async () => {
+		const cache = diskResponseCache(directory());
+		const diff = "diff --git a/x b/x\n+y\n";
+		const reply = (etag: string) => new Response(diff, { status: 200, headers: { etag } });
+		const { github, sent } = client(cache, [reply('"d"'), reply('"d"'), notModified()]);
+		const path = `${repo}/compare/main...head`;
+		const accept = "application/vnd.github.diff";
+		const digest = await github.digest(path, { accept });
+		// A text read of the same URL and media type neither revalidates nor serves the digest.
+		expect(await (await github.request(path, { accept })).text()).toBe(diff);
+		expect(await github.digest(path, { accept })).toBe(digest);
+		expect(sent).toEqual([null, null, '"d"']);
+		expect(digest).toBe(createHash("sha256").update(diff).digest("hex"));
 	});
 
 	test("a changed answer replaces the cached one", async () => {
