@@ -22,7 +22,7 @@ import { group, scope } from "../packages/cli/src/gate";
 import { gateLifetime } from "../packages/cli/src/gate-lifetime";
 import { interrupts } from "../packages/cli/src/interrupt";
 import { main } from "../packages/cli/src/main";
-import { HOST_METRICS_LIMITS, REFERENCE_LINE, argvName, parseHostLogEntry } from "../packages/core/src/core";
+import { HOST_METRICS_LIMITS, REFERENCE_LINE, argvName, parseHostLogEntry, readJunit } from "../packages/core/src/core";
 import { reportProblem } from "../packages/cli/src/reports";
 import { nixSystem } from "../packages/cli/src/task-cache";
 import { type TestOptions, manifestProblems, nativeOs, test as questTest } from "../packages/cli/src/test";
@@ -903,73 +903,234 @@ function metadata(
 
 const ran = (out: { stdout: string }) => out.stdout.split("\n").filter(Boolean).sort();
 
-test.if(posix)("a Cargo task runs once per crate, and reruns only the crates a change reaches", async () => {
+test.if(posix)(
+	"a Cargo workspace task runs its missed crates at once, and reruns only the crates a change reaches",
+	async () => {
+		const dir = repository({
+			"flake.nix": "{}",
+			"Cargo.toml": '[workspace]\nmembers = ["a", "b", "c"]\n\n[workspace.dependencies]\nserde = "1"\n',
+			"a/Cargo.toml": "",
+			"a/src/lib.rs": "",
+			"b/Cargo.toml": "",
+			"b/src/lib.rs": "",
+			"c/Cargo.toml": "",
+			"README.md": "docs",
+			"quest.toml": `[tests.test]\ntier = "pr"\nrun = 'echo "testing $QUEST_UNITS"'\nworkspace = "cargo"\n`,
+		});
+		const crates = { a: {}, b: { registry: { rand: "0.8.0" } }, c: { deps: ["a"] } };
+		const file = join(dir, ".git", "stub-metadata.json");
+		writeFileSync(file, metadata(dir, crates));
+		const env = { XDG_CACHE_HOME: tempDir(), STUB_METADATA: file };
+		const go = (extra: NodeJS.ProcessEnv = {}) => runIn(dir, { all: true, cache: true }, { ...env, ...extra });
+
+		const first = await go();
+		expect(first.code, first.stderr).toBe(0);
+		expect(ran(first)).toEqual(["test | testing a b c"]);
+		expect(first.stderr).toContain("quest: test (a, b, c) started\n");
+		expect(first.stderr).toContain(
+			"quest: ran test:a (0.0s)\nquest: ran test:b (0.0s)\nquest: ran test:c (0.0s)\n",
+		);
+		// Cargo runs once in the dev shell's captured environment, whose hook may print first.
+		expect(first.log.filter((line) => line.startsWith("nix develop"))).toEqual([
+			expect.stringContaining("quest-env"),
+		]);
+		expect(first.log).toContain("cargo metadata --locked --all-features --format-version 1");
+
+		// An unchanged tree takes every pass, without running the task.
+		const second = await go();
+		expect(ran(second)).toEqual([]);
+		expect(second.stderr).toContain("quest: test:a passed, cached (hit)\n");
+		expect(second.stderr).toContain(
+			"quest: cached (hit) test:a\nquest: cached (hit) test:b\nquest: cached (hit) test:c\n",
+		);
+		expect(second.stderr).toContain("quest: 3 passed (3 cached)\n");
+
+		// An edit reruns its crate and the crates that depend on it, in one run, untracked files counting as they are.
+		write(dir, { "b/src/lib.rs": "fn b() {}" });
+		expect(ran(await go())).toEqual(["test | testing b"]);
+		write(dir, { "a/src/new.rs": "" });
+		expect(ran(await go())).toEqual(["test | testing a c"]);
+		// Neither a file no crate owns nor the workspace's dependency table reruns anything.
+		write(dir, {
+			"README.md": "more docs",
+			"Cargo.toml": '[workspace]\nmembers = ["a", "b", "c"]\n\n[workspace.dependencies]\nserde = "1.0.1"\n',
+		});
+		expect(ran(await go())).toEqual([]);
+		// Bumping b's registry dependency reruns b alone.
+		writeFileSync(file, metadata(dir, { ...crates, b: { registry: { rand: "0.8.1" } } }));
+		expect(ran(await go())).toEqual(["test | testing b"]);
+		// So does a shared test configuration outside every crate.
+		write(dir, { ".config/nextest.toml": "[profile.ci]\n" });
+		expect(ran(await go())).toEqual(["test | testing a b c"]);
+		// Another dev shell reruns every crate.
+		expect(ran(await go({ STUB_SHELL: "/nix/store/other-shell.drv" }))).toEqual(["test | testing a b c"]);
+
+		// Inside the entered dev shell, cargo and each keyed crate still run in the captured environment of the shell the
+		// digests name, entering it once; without the cache both run directly.
+		const inShell = entered(dir);
+		const develops = (out: { log: string[] }) => out.log.filter((line) => line.startsWith("nix develop"));
+		write(dir, { "b/src/lib.rs": "fn b() { 1 }" });
+		const inside = await go(inShell);
+		expect(ran(inside)).toEqual(["test | testing b"]);
+		expect(develops(inside)).toEqual([expect.stringContaining("quest-env")]);
+		const uncached = await runIn(dir, { all: true, cache: false }, { ...env, ...inShell });
+		expect(ran(uncached)).toEqual(["test | testing a b c"]);
+		expect(develops(uncached)).toEqual([]);
+	},
+);
+
+test.if(posix)(
+	"a change selects the crates it reaches, unless --only or a workspace-wide change takes them all",
+	async () => {
+		const dir = repository({
+			"flake.nix": "{}",
+			"Cargo.toml": '[workspace]\nmembers = ["a", "b", "c", "c-fuzz"]\n',
+			"a/src/lib.rs": "",
+			"b/src/lib.rs": "",
+			"c/src/lib.rs": "",
+			"c-fuzz/src/lib.rs": "",
+			"quest.toml":
+				'[tests.test]\ntier = "pr"\nrun = \'echo "$QUEST_UNITS" "$QUEST_CARGO_PACKAGES"\'\nworkspace = "cargo"\nexclude_units = ["*-fuzz"]\n',
+		});
+		const file = join(dir, ".git", "stub-metadata.json");
+		writeFileSync(file, metadata(dir, { a: {}, b: {}, c: { deps: ["a"] }, "c-fuzz": { deps: ["c"] } }));
+		const env = { STUB_METADATA: file };
+		const id = (name: string) => `-p path+file://${dir}/${name}#${name}@0.1.0`;
+
+		// A clean checkout selects nothing, and --only takes every crate but the excluded ones.
+		expect((await runIn(dir, {}, env)).stderr).toContain("quest: no task to run\n");
+		const only = await runIn(dir, { only: ["test"] }, env);
+		expect(ran(only)).toEqual([`test | a b c ${id("a")} ${id("b")} ${id("c")}`]);
+
+		// A leaf's edit selects it alone; a base crate's, the crates that depend on it too.
+		write(dir, { "b/src/lib.rs": "fn b() {}" });
+		const leaf = await runIn(dir, {}, env);
+		expect(leaf.stderr).toContain("quest: test selects 1 of 3 crates\n");
+		expect(ran(leaf)).toEqual([`test | b ${id("b")}`]);
+		write(dir, { "a/src/lib.rs": "fn a() {}" });
+		expect(ran(await runIn(dir, {}, env))).toEqual([`test | a b c ${id("a")} ${id("b")} ${id("c")}`]);
+		// A change no crate reads selects none of them.
+		execFileSync("git", ["-C", dir, "checkout", "--", "."], { stdio: "ignore" });
+		write(dir, { "README.md": "docs" });
+		expect((await runIn(dir, {}, env)).stderr).toContain(
+			"quest: test selects 0 of 3 crates\nquest: no unit to run\n",
+		);
+		// A change to the manifest reaches every crate, still less the excluded ones.
+		execFileSync("git", ["-C", dir, "checkout", "--", "."], { stdio: "ignore" });
+		write(dir, { "quest.toml": `${readFileSync(join(dir, "quest.toml"), "utf8")}\n` });
+		expect(ran(await runIn(dir, {}, env))).toEqual([`test | a b c ${id("a")} ${id("b")} ${id("c")}`]);
+		// So does a change to the dev shell, whose tools build every crate.
+		execFileSync("git", ["-C", dir, "checkout", "--", "."], { stdio: "ignore" });
+		write(dir, { "flake.nix": "{ }" });
+		expect(ran(await runIn(dir, {}, env))).toEqual([`test | a b c ${id("a")} ${id("b")} ${id("c")}`]);
+	},
+);
+
+test.if(posix)("a change reaching a workspace task through a task it runs after takes every crate", async () => {
 	const dir = repository({
 		"flake.nix": "{}",
-		"Cargo.toml": '[workspace]\nmembers = ["a", "b", "c"]\n\n[workspace.dependencies]\nserde = "1"\n',
-		"a/Cargo.toml": "",
+		"Cargo.toml": '[workspace]\nmembers = ["a", "b"]\n',
 		"a/src/lib.rs": "",
-		"b/Cargo.toml": "",
 		"b/src/lib.rs": "",
-		"c/Cargo.toml": "",
-		"README.md": "docs",
-		"quest.toml": `[tests.test]\ntier = "pr"\nrun = 'echo "testing $QUEST_CRATE"'\ncargo = true\n`,
+		"proto/x.proto": "",
+		"quest.toml":
+			'[setup.codegen]\ninputs = ["proto/"]\nrun = "true"\n\n' +
+			'[tests.test]\ntier = "pr"\nrun = \'echo "$QUEST_UNITS"\'\nworkspace = "cargo"\npaths = ["a/**", "b/**"]\nafter = ["codegen"]\nexclude = ["proto/README.md"]\n',
 	});
-	const crates = { a: {}, b: { registry: { rand: "0.8.0" } }, c: { deps: ["a"] } };
 	const file = join(dir, ".git", "stub-metadata.json");
-	writeFileSync(file, metadata(dir, crates));
-	const env = { XDG_CACHE_HOME: tempDir(), STUB_METADATA: file };
-	const go = (extra: NodeJS.ProcessEnv = {}) => runIn(dir, { all: true, cache: true }, { ...env, ...extra });
-
-	const first = await go();
-	expect(first.code, first.stderr).toBe(0);
-	expect(ran(first)).toEqual(["test:a | testing a", "test:b | testing b", "test:c | testing c"]);
-	expect(first.stderr).toContain("quest: ran test:a (0.0s)\nquest: ran test:b (0.0s)\nquest: ran test:c (0.0s)\n");
-	// Cargo runs once in the dev shell's captured environment, whose hook may print first.
-	expect(first.log.filter((line) => line.startsWith("nix develop"))).toEqual([expect.stringContaining("quest-env")]);
-	expect(first.log).toContain("cargo metadata --locked --all-features --format-version 1");
-
-	// An unchanged tree takes every pass.
-	const second = await go();
-	expect(ran(second)).toEqual([]);
-	expect(second.stderr).toContain("quest: test:a passed, cached (hit)\n");
-	expect(second.stderr).toContain(
-		"quest: cached (hit) test:a\nquest: cached (hit) test:b\nquest: cached (hit) test:c\n",
-	);
-	expect(second.stderr).toContain("quest: 3 passed (3 cached)\n");
-
-	// An edit reruns its crate and the crates that depend on it, untracked files counting as they are.
+	writeFileSync(file, metadata(dir, { a: {}, b: {} }));
+	const env = { STUB_METADATA: file };
+	write(dir, { "proto/x.proto": "message X {}" });
+	expect(ran(await runIn(dir, {}, env))).toEqual(["test    | a b"]);
+	// A crate's own edit still selects it alone.
+	execFileSync("git", ["-C", dir, "checkout", "--", "."], { stdio: "ignore" });
 	write(dir, { "b/src/lib.rs": "fn b() {}" });
-	expect(ran(await go())).toEqual(["test:b | testing b"]);
-	write(dir, { "a/src/new.rs": "" });
-	expect(ran(await go())).toEqual(["test:a | testing a", "test:c | testing c"]);
-	// Neither a file no crate owns nor the workspace's dependency table reruns anything.
-	write(dir, {
-		"README.md": "more docs",
-		"Cargo.toml": '[workspace]\nmembers = ["a", "b", "c"]\n\n[workspace.dependencies]\nserde = "1.0.1"\n',
-	});
-	expect(ran(await go())).toEqual([]);
-	// Bumping b's registry dependency reruns b alone.
-	writeFileSync(file, metadata(dir, { ...crates, b: { registry: { rand: "0.8.1" } } }));
-	expect(ran(await go())).toEqual(["test:b | testing b"]);
-	// So does a shared test configuration outside every crate.
-	write(dir, { ".config/nextest.toml": "[profile.ci]\n" });
-	expect(ran(await go())).toHaveLength(3);
-	// Another dev shell reruns every crate.
-	expect(ran(await go({ STUB_SHELL: "/nix/store/other-shell.drv" }))).toHaveLength(3);
-
-	// Inside the entered dev shell, cargo and each keyed crate still run in the captured environment of the shell the
-	// digests name, entering it once; without the cache both run directly.
-	const inShell = entered(dir);
-	const develops = (out: { log: string[] }) => out.log.filter((line) => line.startsWith("nix develop"));
-	write(dir, { "b/src/lib.rs": "fn b() { 1 }" });
-	const inside = await go(inShell);
-	expect(ran(inside)).toEqual(["test:b | testing b"]);
-	expect(develops(inside)).toEqual([expect.stringContaining("quest-env")]);
-	const uncached = await runIn(dir, { all: true, cache: false }, { ...env, ...inShell });
-	expect(ran(uncached)).toHaveLength(3);
-	expect(develops(uncached)).toEqual([]);
+	expect(ran(await runIn(dir, {}, env))).toEqual(["test    | b"]);
+	// Nor does a producer's input the task excludes widen it.
+	write(dir, { "proto/README.md": "docs" });
+	expect(ran(await runIn(dir, {}, env))).toEqual(["test    | b"]);
+	// The root lockfile picks the task though its paths leave it out.
+	execFileSync("git", ["-C", dir, "checkout", "--", "."], { stdio: "ignore" });
+	rmSync(join(dir, "proto", "README.md"));
+	write(dir, { "Cargo.lock": "# changed" });
+	expect(ran(await runIn(dir, {}, env))).toEqual(["test    | a b"]);
 });
+
+test.if(posix)(
+	"a batch's JUnit report is split into each crate's pass, and refused when it names another crate",
+	async () => {
+		const dir = repository({
+			"flake.nix": "{}",
+			"Cargo.toml": '[workspace]\nmembers = ["a", "b", "c"]\n',
+			"a/src/lib.rs": "",
+			"b/src/lib.rs": "",
+			"c/src/lib.rs": "",
+			// c has no tests, so the report names no suite of it.
+			"run.sh": `echo "testing $QUEST_UNITS"\nmkdir -p out\nunits=\${QUEST_UNITS% c}\nprintf '<testsuites>%s%s</testsuites>' "$(for u in $units; do printf '<testsuite name="%s::it"><testcase name="t"/></testsuite>' "$u"; done)" "$(cat extra.xml 2>/dev/null)" > out/junit.xml\nexit "$(cat status 2>/dev/null || echo 0)"\n`,
+			".gitignore": "out/\nextra.xml\nstatus\n",
+			"quest.toml":
+				'[tests.test]\ntier = "pr"\nrun = "bash run.sh"\nworkspace = "cargo"\njunit = "out/junit.xml"\npaths = ["a/", "b/", "c/"]\n',
+		});
+		const file = join(dir, ".git", "stub-metadata.json");
+		writeFileSync(file, metadata(dir, { a: {}, b: {}, c: {} }));
+		const env = { XDG_CACHE_HOME: tempDir(), STUB_METADATA: file };
+		const go = (report?: string) => runIn(dir, { all: true, cache: true, report }, env);
+		const reportOf = (report: string, crate: string) =>
+			readJunit(readFileSync(join(report, "test", crate, "junit.xml"), "utf8"), "", "").tests.map(
+				({ suite, test }) => `${suite} ${test}`,
+			);
+
+		// A report naming a crate the batch did not run fails every crate of it and caches none.
+		write(dir, { "extra.xml": '<testsuite name="z"><testcase name="t"/></testsuite>' });
+		const stranger = await go();
+		expect(stranger.code).toBe(1);
+		expect(stranger.stderr).toContain(
+			'quest: test:a failed in 0.0s: its JUnit report has tests of "z", which it was not asked to run',
+		);
+		expect(cachedPasses(env)).toEqual([]);
+
+		// A failing testcase in an exit-zero batch caches nothing either.
+		write(dir, { "extra.xml": '<testsuite name="b"><testcase name="u"><failure/></testcase></testsuite>' });
+		const failing = await go();
+		expect(failing.code).toBe(1);
+		expect(failing.stderr).toContain('quest: test:a failed in 0.0s: out/junit.xml records failed testcases: "u"');
+		expect(cachedPasses(env)).toEqual([]);
+
+		// A malformed report caches nothing and fails the run.
+		write(dir, { "extra.xml": "<testsuite" });
+		expect((await go()).code).toBe(1);
+		expect(cachedPasses(env)).toEqual([]);
+
+		// A passing batch records each crate under its own digest with its own share of the report.
+		rmSync(join(dir, "extra.xml"));
+		const report = join(tempDir(), "report");
+		const passed = await go(report);
+		expect(passed.code, passed.stderr).toBe(0);
+		expect(reportOf(report, "a")).toEqual(["a::it t"]);
+		expect(reportOf(report, "b")).toEqual(["b::it t"]);
+		expect(reportOf(report, "c")).toEqual([]);
+		expect(
+			cachedPasses(env)
+				.map((pass) => pass.crate)
+				.sort(),
+		).toEqual(["a", "b", "c"]);
+
+		// A later batch replays the hits' reports and runs only the misses.
+		write(dir, { "b/src/lib.rs": "fn b() {}" });
+		const later = join(tempDir(), "report");
+		const mixed = await go(later);
+		expect(ran(mixed)).toEqual(["test | testing b"]);
+		expect(reportOf(later, "a")).toEqual(["a::it t"]);
+		expect(reportOf(later, "b")).toEqual(["b::it t"]);
+		expect(readFileSync(join(dir, "out", "junit.xml"), "utf8")).not.toContain('"a::it"');
+
+		// A failed batch caches none of its crates.
+		write(dir, { "b/src/lib.rs": "fn b() { 1 }", status: "100" });
+		const nonzero = await go();
+		expect(nonzero.stderr).toContain("quest: test:b failed in 0.0s: exit 100");
+		expect(cachedPasses(env)).toHaveLength(4);
+	},
+);
 
 test.if(posix)(
 	"a pass is reused for the same inputs, except under cache = false, --no-cache, or a change to what it runs after",
@@ -1322,7 +1483,7 @@ test.if(posix)("a crate that may build a path crate cargo metadata lists nowhere
 		"flake.nix": "{}",
 		"Cargo.toml": '[workspace]\nmembers = ["a"]\n',
 		"a/Cargo.toml": "",
-		"quest.toml": `[tests.test]\ntier = "pr"\nrun = 'echo "testing $QUEST_CRATE"'\ncargo = true\n`,
+		"quest.toml": `[tests.test]\ntier = "pr"\nrun = 'echo "testing $QUEST_UNITS"'\nworkspace = "cargo"\n`,
 	});
 	// a declares b, which a task's --features may enable while Cargo, building with every feature of the workspace's
 	// own crates only, resolves no b.
@@ -1335,7 +1496,7 @@ test.if(posix)("a crate that may build a path crate cargo metadata lists nowhere
 	expect(first.stderr).toContain(
 		"quest: test:a is not cached, since cargo metadata lists no crate at b, a path dependency it may build\n",
 	);
-	expect(ran(await runIn(dir, { all: true, cache: true }, env))).toEqual(["test:a | testing a"]);
+	expect(ran(await runIn(dir, { all: true, cache: true }, env))).toEqual(["test | testing a"]);
 });
 
 test.if(posix)("a pass whose inputs cannot be read again is not recorded, and the run finishes", async () => {
@@ -1572,7 +1733,7 @@ function cachedPasses(env: NodeJS.ProcessEnv): Record<string, unknown>[] {
 
 test.if(posix)("a complete Cargo task retains its baseline when the outcome list is full", async () => {
 	const manifest = [
-		task("test", "bash a/check.sh", 'cargo = true\npaths = ["a/"]'),
+		task("test", "bash a/check.sh", 'workspace = "cargo"\npaths = ["a/"]'),
 		...Array.from({ length: HOST_METRICS_LIMITS.units - 2 }, (_, i) =>
 			task(`skip-${i}`, "exit 99", 'paths = ["other/"]'),
 		),
@@ -1584,10 +1745,11 @@ test.if(posix)("a complete Cargo task retains its baseline when the outcome list
 		"quest.toml": manifest,
 	});
 	const file = join(dir, ".git", "stub-metadata.json");
-	writeFileSync(file, metadata(dir, { a: {}, b: {} }));
+	// b depends on a, so a change to a selects both.
+	writeFileSync(file, metadata(dir, { a: {}, b: { deps: ["a"] } }));
 	const { state, entry, env } = optedIn();
 	const go = () => runIn(dir, { failFast: true }, { ...env, STUB_METADATA: file }, entry);
-	write(dir, { "a/check.sh": '[ "$QUEST_CRATE" != a ]' });
+	write(dir, { "a/check.sh": "false" });
 	const incomplete = await go();
 	expect(incomplete.code, incomplete.stderr).toBe(1);
 	write(dir, { "a/check.sh": "true" });
@@ -1597,11 +1759,12 @@ test.if(posix)("a complete Cargo task retains its baseline when the outcome list
 	if (failed?.kind !== "run" || passed?.kind !== "run") throw new Error("expected both logged runs");
 	expect(failed).not.toHaveProperty("cargoBaselines");
 	expect(passed.units).toHaveLength(HOST_METRICS_LIMITS.units);
+	// The batch's one run is split evenly between its crates.
 	expect(passed.units.slice(0, 2)).toMatchObject([
-		{ unit: "test:a", outcome: "ran", cpuMs: 1500 },
-		{ unit: "test:b", outcome: "ran", cpuMs: 1500 },
+		{ unit: "test:a", outcome: "ran", cpuMs: 750 },
+		{ unit: "test:b", outcome: "ran", cpuMs: 750 },
 	]);
-	expect(passed.cargoBaselines).toEqual([{ task: "test", cpuMs: 3000, seconds: 0 }]);
+	expect(passed.cargoBaselines).toEqual([{ task: "test", cpuMs: 1500, seconds: 0 }]);
 });
 
 test.if(posix)("an opted-in run records its measures with each pass and logs what each hit saved", async () => {
