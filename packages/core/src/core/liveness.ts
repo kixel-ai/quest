@@ -122,11 +122,13 @@ export function references(text: string, links: readonly ItemLink[], context: Re
 		}
 	}
 	if (context.quests) {
-		for (const match of prose.matchAll(QUEST_PATH)) add({ kind: "quest", path: match[1] });
-		for (const link of links) {
-			const path = rooted(link.url);
+		// Prose paths normalize like link destinations, so `quest/../x.md` names nothing outside the quest tree.
+		const quest = (target: string) => {
+			const path = rooted(target);
 			if (path !== null && QUEST_FILE.test(path)) add({ kind: "quest", path });
-		}
+		};
+		for (const match of prose.matchAll(QUEST_PATH)) quest(`/${match[1]}`);
+		for (const link of links) quest(link.url);
 	}
 	for (const match of text.matchAll(DATE)) {
 		const value = match[2];

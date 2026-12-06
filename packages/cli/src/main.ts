@@ -849,12 +849,12 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"--check also reads what each listed item references (a decision's question, not its choices) and reports stale " +
 				"references as evidence: GitHub PR and issue URLs in its text or link destinations, owner/repo#N, and bare #N " +
 				"(in the repository an outside party such as moq-dev/moq: names, else the upstream), " +
-				"looked up on GitHub with one GraphQL query per repository and over REST where GraphQL refuses; in a " +
+				"looked up on GitHub with batched GraphQL queries per repository and over REST where GraphQL refuses; in a " +
 				"draft's hand-back, /quest/... paths, checked against the fetched upstream default branch; and " +
 				"YYYY-MM-DD dates or RFC 3339 timestamps a condition names with until, after, no earlier than, or " +
 				"before (a date with no such word, as in Decided 2026-12-01, is history). Each wait then carries " +
 				"evidence: [{kind, ref, detail}], kind pr-merged, pr-closed (unmerged), issue-closed, quest-done (the " +
-				"upstream deleted the path, unlike one never added), or date-passed (on or past it, strictly past it for after), ref the reference " +
+				"upstream's last change to the path deleted it, unlike a move or a path never added), or date-passed (on or past it, strictly past it for after), ref the reference " +
 				"as owner/repo#N, /quest/..., or the date as written, and detail what was seen; plain output adds a " +
 				"column before the item listing each as kind ref, or - for none. Evidence shows a reference went " +
 				"stale, never that the item's whole condition cleared. A PR or issue GitHub cannot show is left " +

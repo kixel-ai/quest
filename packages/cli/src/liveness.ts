@@ -63,23 +63,32 @@ export async function checkedWaiting(
 
 /**
  * Which of `paths`, relative to `root`, `base` deleted and holds no longer: finished quests, unlike a path a draft or
- * a sibling PR has yet to add. A shallow history that misses the deletion leaves the path unfinished.
+ * a sibling PR has yet to add, or one `quest mv` moved. Only the last commit to touch each path counts, so a path
+ * deleted long ago and now reused is judged by its latest change. A shallow history that misses it, or a merge that
+ * made it, leaves the path unfinished.
  */
 function deleted(root: string, base: string, paths: string[]): Set<string> {
-	const held = new Set(git(root, ["ls-tree", "-r", "--name-only", base, "--", ...paths]).split("\n"));
-	const gone = paths.filter((path) => !held.has(path));
-	if (gone.length === 0) return new Set();
-	const removed = git(root, [
-		"log",
-		"--diff-filter=D",
-		"--name-only",
-		"--relative",
-		"--format=",
-		base,
-		"--",
-		...gone,
-	]);
-	return new Set(removed.split("\n").filter((path) => gone.includes(path)));
+	const held = new Set(git(root, ["ls-tree", "-r", "-z", "--name-only", base, "--", ...paths]).split("\0"));
+	const finished = new Set<string>();
+	for (const path of paths.filter((path) => !held.has(path))) {
+		const commit = git(root, ["log", "-1", "--format=%H", base, "--", path]);
+		if (commit === "") continue;
+		// The commit's whole diff, unlike one limited to `path`, shows a move as a rename rather than a deletion.
+		const fields = git(root, [
+			"diff-tree",
+			"-r",
+			"-M",
+			"-z",
+			"--name-status",
+			"--relative",
+			"--root",
+			"--no-commit-id",
+			commit,
+		]).split("\0");
+		for (let i = 0; i + 1 < fields.length; i += /^[RC]/.test(fields[i]) ? 3 : 2)
+			if (fields[i] === "D" && fields[i + 1] === path) finished.add(path);
+	}
+	return finished;
 }
 
 /** `quest waiting`'s plain-output marker for a checked wait: each piece of evidence, or `-` for none. */
