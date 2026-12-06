@@ -6,7 +6,7 @@ import type { Repository } from "./forge";
 import { type Evidence, type Ref, references } from "./liveness";
 import { parked, ready, treeOrder } from "./ready";
 import { ROOT, check, formatFinding } from "./rules";
-import { type Wait, type WaitItem, type WaitProblem, onMaintainer, waitItems } from "./waiting";
+import { type Wait, type WaitItem, type WaitProblem, onMaintainer, standingWaits, waitItems } from "./waiting";
 
 export interface RankedQuest {
 	path: string;
@@ -81,13 +81,16 @@ export function ranking(docs: Doc[]): Ranking {
 }
 
 /**
- * The quests ready on `today`, a `YYYY-MM-DD` date: milestone order, descending
+ * The quests ready on `today`, a `YYYY-MM-DD` date, that neither they nor an
+ * epic above them wait on under `## Waiting`: milestone order, descending
  * downstream impact, then existing ready order. Readiness and impact are local
- * facts, independent of claims or outside conditions.
+ * facts, independent of claims or whether an outside condition has cleared.
  */
 export function unblocked(docs: Doc[], today: string): RankedQuest[] {
 	const rank = ranking(docs);
+	const byPath = new Map(docs.map((doc) => [doc.path, doc]));
 	return ready(docs, today)
+		.filter((path) => standingWaits(docs, byPath.get(path)!).length === 0)
 		.map((path) => ({ path, dependents: rank.impact(path) }))
 		.sort((a, b) => rank.priority(a.path) - rank.priority(b.path) || b.dependents - a.dependents);
 }

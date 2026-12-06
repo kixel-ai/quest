@@ -134,6 +134,7 @@ export {
 	readWait,
 	waitItems,
 	waitLine,
+	standingWaits,
 	waits,
 } from "./waiting";
 export {

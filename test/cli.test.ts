@@ -5,9 +5,8 @@ import { join } from "node:path";
 
 import { expect, setSystemTime, test } from "bun:test";
 
-import { parse } from "../packages/core/src/core";
-import { WRITERS, questWriters, rankedSize } from "../packages/cli/src/models";
-import { Tree, run, tempDir } from "./fixture";
+import { WRITERS } from "../packages/cli/src/models";
+import { ONE, Tree, run, tempDir } from "./fixture";
 
 test("check reports the document count", () => {
 	expect(Tree.baseline().run("check")).toEqual({ code: 0, stdout: "quest: 5 documents ok\n", stderr: "" });
@@ -222,24 +221,32 @@ test("unblocked reports the hosts a quest names", () => {
 	expect(JSON.parse(tree.run("unblocked", "--json").stdout)[0].hosts).toEqual(["macos", "windows"]);
 });
 
-test("unblocked routes a quest with a decision open one size up, and XL stays XL", () => {
-	const models = (tree: Tree) =>
-		JSON.parse(tree.run("unblocked", "--json").stdout).map(
-			(quest: { arm: string | null; cohort: string | null; models: { effort: string }[] }) =>
-				[String(quest.arm), String(quest.cohort), ...quest.models.map((entry) => entry.effort)].join(" "),
-		);
-	// An action is only a step for the maintainer, so it keeps the size's own list.
-	const tree = Tree.baseline().append(
-		"quest/m0/epic/one.md",
-		"\n## Waiting\n\n- moq-dev/moq: a release.\n- Maintainer (action): approve the install.\n- Maintainer (PC): log in.\n",
+test("unblocked leaves out a quest waiting on its own or an epic's ## Waiting, and its path names each item", () => {
+	const paths = (tree: Tree) =>
+		JSON.parse(tree.run("unblocked", "--json").stdout).map((quest: { path: string }) => quest.path);
+	const tree = Tree.baseline();
+	expect(JSON.parse(tree.run("unblocked", "--json").stdout)[0]).toMatchObject({
+		path: "quest/m0/epic/one.md",
+		size: "S",
+		models: WRITERS.S,
+	});
+	tree.append("quest/m0/epic/one.md", "\n## Waiting\n\n- moq-dev/moq: a release.\n");
+	expect(paths(tree)).toEqual([]);
+	expect(tree.run("unblocked", "quest/m0/epic/one.md")).toEqual({
+		code: 0,
+		stdout: "Waiting: moq-dev/moq: a release.\n",
+		stderr: expect.stringContaining("quest start --cleared"),
+	});
+
+	tree.write("quest/m0/epic/one.md", ONE).append(
+		"quest/m0/epic/README.md",
+		"\n## Waiting\n\n- Maintainer: pick a name.\n",
 	);
-	expect(models(tree)).toEqual(["null null medium high"]);
-	tree.append("quest/m0/epic/one.md", "- Maintainer: pick a name.\n");
-	expect(models(tree)).toEqual(["null null high xhigh"]);
-	tree.write("quest/m0/epic/one.md", "# [L] One\n\n## Goal\n\nWork.\n");
-	expect(models(tree)).toEqual(["null null high xhigh"]);
-	tree.write("quest/m0/epic/one.md", "# [XL] One\n\n## Goal\n\nWork.\n\n## Waiting\n\n- Maintainer: pick.\n");
-	expect(models(tree)).toEqual(["null null xhigh xhigh"]);
+	expect(paths(tree)).toEqual([]);
+	const explained = tree.run("unblocked", "quest/m0/epic/one.md");
+	expect(explained.stdout).toBe("quest/m0/epic/README.md\n  Waiting: Maintainer: pick a name.\n");
+	expect(explained.stderr).toContain("waiting on the maintainer");
+	expect(explained.stderr).not.toContain("--cleared");
 });
 
 test("unblocked ranks a quest whose path draws the writer skip with Sol first and Claude last", () => {
@@ -256,16 +263,6 @@ test("unblocked ranks a quest whose path draws the writer skip with Sol first an
 		models: [
 			{ harness: "codex", model: "gpt-6.2-sol", effort: "high" },
 			{ harness: "claude", model: "claude-opus-5-5", effort: "medium" },
-		],
-	});
-	// A decision left open ranks the next size's list the same way.
-	tree.append("quest/m0/epic/six.md", "\n## Waiting\n\n- Maintainer: pick a name.\n");
-	expect(quest(tree)).toMatchObject({
-		arm: null,
-		explore: true,
-		models: [
-			{ harness: "codex", model: "gpt-6.2-sol", effort: "xhigh" },
-			{ harness: "claude", model: "claude-opus-5-5", effort: "high" },
 		],
 	});
 });
@@ -332,12 +329,6 @@ test("unblocked splits M quests deterministically between Opus high and medium",
 		);
 	}
 	expect(counts).toEqual({ A: 16, B: 13, null: 11 });
-	// An open maintainer decision leaves the arm and routes one size up.
-	const decided = parse(
-		"quest/m0/epic/one.md",
-		"# [M] One\n\n## Goal\n\nWork.\n\n## Waiting\n\n- Maintainer: pick.\n",
-	);
-	expect(questWriters(decided)).toMatchObject({ arm: null, cohort: null });
 });
 
 test("unblocked explains the count on a terminal, including NO_COLOR", () => {
@@ -345,14 +336,6 @@ test("unblocked explains the count on a terminal, including NO_COLOR", () => {
 	expect(result.code).toBe(0);
 	expect(result.stdout).toContain("other prerequisites may remain");
 	expect(result.stdout).toContain("1\tquest/m0/epic/one.md\n");
-});
-
-test("unblocked --json names the size whose writers rank a quest, one up while a decision is open", () => {
-	const tree = Tree.baseline().append("quest/m0/epic/one.md", "\n## Waiting\n\n- Maintainer: pick.\n");
-	expect(JSON.parse(tree.run("unblocked", "--json").stdout)[0]).toMatchObject({ size: "M", models: WRITERS.M });
-	expect(
-		rankedSize(parse("quest/m0/x.md", "# [XL] X\n\n## Goal\n\nWork.\n\n## Waiting\n\n- Maintainer: pick.\n")),
-	).toBe("XL");
 });
 
 test("unblocked returns an empty JSON array for an empty milestone", () => {

@@ -571,7 +571,7 @@ function branchOf(worktree: string): string | null {
 
 /**
  * The entries routed starts of `size` in `worktree`'s current branch fell past, or none: a start ranked for another
- * size, as a quest dispatched again after a decision opened, follows another ranking, and a start on another branch,
+ * size, as a quest dispatched again after it was resized, follows another ranking, and a start on another branch,
  * as another quest in a reused checkout, is another dispatch, so each starts afresh. The branch is read when an entry
  * falls, so a session that claimed its quest before falling leaves it to the next start on that claim.
  */
