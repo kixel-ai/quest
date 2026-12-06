@@ -125,6 +125,7 @@ import {
 	WORKTREE_HOOKS,
 	runHook,
 	setup,
+	startContext,
 	targets,
 } from "./hooks";
 import { CHECKED_CONTEXT, USER_ASKED, checkoutRoot, questRoot } from "./rules";
@@ -2925,8 +2926,11 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"(those without `paths:` frontmatter) and on reads and edits (those whose `paths:` globs match the file, " +
 				"relative to the checkout, or absolute for an absolute glob). Codex loads none, so its hooks add all of " +
 				"them: at session start and when `apply_patch` edits a matching file, once per session. " +
+				"A file under ~/.agents/repo-rules must name in `repos:` frontmatter the GitHub `origin` repositories it " +
+				"applies to (`owner/repo` or `owner/*`, ignoring case), and loads only in a checkout whose origin matches, " +
+				"composing with `paths:`; `repos:` anywhere else is an error, so an older quest never loads it everywhere. " +
 				"Unconditional rules that do not fit the hook's context limit are named instead. Without a name, this " +
-				"also names the unconditional rules for agents whose harness runs no hook.",
+				"also prints the unconditional rules, within the same limit, for agents whose harness runs no hook.",
 		)
 		.argument("[name...]", "Topic packs, ignoring case, and `rule:<name>` rule files to print")
 		.option("--list", "List available topic packs and rule files")
@@ -2941,22 +2945,18 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 					const scope =
 						"error" in rule
 							? `skipped: ${rule.error}`
-							: rule.paths.length > 0
-								? `paths: ${rule.paths.join(", ")}`
-								: "always";
+							: [
+									...(rule.repos.length > 0 ? [`repos: ${rule.repos.join(", ")}`] : []),
+									rule.paths.length > 0 ? `paths: ${rule.paths.join(", ")}` : "always",
+								].join("; ");
 					print(`rule:${rule.name} - ${rule.path} (${scope})`);
 				}
 				return;
 			}
 			if (names.length === 0) {
-				const always = rules.flatMap((rule) =>
-					"paths" in rule && rule.paths.length === 0 ? [`rule:${rule.name}`] : [],
-				);
-				const note =
-					always.length > 0
-						? `\nRules for every task here, which \`quest context <name>\` prints unless your harness loads them: ${always.join(", ")}.\n`
-						: "";
-				return out.stdout(`${CONTEXT}\n${CHECKED_CONTEXT}${note}`);
+				// The rules a Codex start hook adds, within its budget, so a hookless harness gets them in one call.
+				const started = startContext(CONTEXT, rules);
+				return out.stdout(`${CONTEXT}\n${CHECKED_CONTEXT}${started.slice(CONTEXT.length)}`);
 			}
 			const packs = new Set<string>();
 			const named = new Set<(typeof rules)[number]>();

@@ -3740,7 +3740,8 @@ Follow https://github.com/kixel-ai/quest/blob/main/SETUP.md to set up Quest here
 
 The [getting started guide](docs/getting-started.md) covers what happens next.
 
-`quest context` prints the rules agents follow in every task, `quest context <pack...>`
+`quest context` prints the rules agents follow in every task with the unconditional
+rule files that fit its limit, `quest context <pack...>`
 prints on-demand topic packs and `quest context rule:<name>` standard rule files
 (`--list` lists both), and `quest guide`
 prints the quest format and workflow agents read before working on a quest outside a skill;
@@ -3791,7 +3792,10 @@ the session in a repository whose root `AGENTS.md` or `CLAUDE.md` has the
 `Quests: ` line, and nothing elsewhere. Codex holds the rules in full, rather
 than spilling them to a file, through the hook's `additionalContextLimit`.
 The hooks also give Codex the standard rule files (`.claude/rules/*.md` and
-`~/.claude/rules/*.md`) that Claude Code loads itself; `quest context --help`
+`~/.claude/rules/*.md`) that Claude Code loads itself, and both harnesses the
+user's `~/.agents/rules` and the repository's `.agents/rules`. Rules under
+`~/.agents/repo-rules` load only in checkouts whose GitHub `origin` their
+required `repos:` frontmatter names (`owner/repo` or `owner/*`); `quest context --help`
 says when. A new session's `SessionStart` (startup or clear) and a Claude Code
 `SubagentStart` also keep the GitHub repositories the checkout's origin
 fetches from and pushes to, and its branch, under
