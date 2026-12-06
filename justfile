@@ -51,11 +51,6 @@ _test pattern *args:
     # Without Nix, skip the flake package build, which the merge queue's `nix flake check` still runs.
     skip='^$'
     if ((${#extra[@]})); then skip='^package$'; fi
-    # The whole gate runs the tier as the diff picks it, since --only would take every unit of a workspace task.
-    if [[ '{{pattern}}' == . && $skip == '^$' ]]; then
-        quest test --tier "$tier" ${args[@]+"${args[@]}"}
-        exit
-    fi
     # Assigned first too, since a failed jq inside a process substitution would read as no test. Setup steps, which have
     # no tier, are left to the tests that run after them.
     names=$(jq -r --arg skip "$skip" '.include[] | select(.tier != null) | .task | select(test("{{pattern}}")) | select(test($skip) | not)' <<<"$picked")
@@ -75,7 +70,7 @@ alias ci := gate
 # Check code, repository tooling, the quest tree, and affected Worker suites.
 [positional-arguments]
 check *args:
-    @just _test '^(format|tsc|quest-check|actionlint|shellcheck|web-|test-web-|windows-check)' "$@"
+    @just _test '^(format|tsc|quest-check|actionlint|shellcheck|web-|test-web-|test-cache|windows-check)' "$@"
 
 # Run tests, including the install scripts and the lifecycle of both builds.
 [positional-arguments]

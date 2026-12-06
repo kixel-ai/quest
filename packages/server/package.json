@@ -4,8 +4,7 @@
 	"type": "module",
 	"scripts": {
 		"start": "bun src/main.ts",
-		"backfill": "bun src/backfill.ts",
-		"test": "cd ../.. && bun test --timeout 60000 packages/server"
+		"backfill": "bun src/backfill.ts"
 	},
 	"dependencies": {
 		"@kixel-ai/quest-core": "workspace:*",
