@@ -172,6 +172,7 @@ test("a crate's closure takes every kind of its own dependencies, and only what 
 			local: ["app/benches"],
 			packages: ["serde 1.0.0 registry+https://github.com/rust-lang/crates.io-index [derive,std]"],
 			names: ["app", "lib", "serde"],
+			reads: [],
 			unlisted: [],
 		},
 		{
@@ -181,6 +182,7 @@ test("a crate's closure takes every kind of its own dependencies, and only what 
 			local: ["lib/fixtures/benches"],
 			packages: [],
 			names: ["fixtures"],
+			reads: [],
 			unlisted: [],
 		},
 		{
@@ -190,6 +192,7 @@ test("a crate's closure takes every kind of its own dependencies, and only what 
 			local: ["lib/benches"],
 			packages: ["serde 1.0.0 registry+https://github.com/rust-lang/crates.io-index [derive,std]"],
 			names: ["fixtures", "lib", "serde"],
+			reads: [],
 			unlisted: [],
 		},
 	]);
