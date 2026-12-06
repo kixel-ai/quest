@@ -1120,7 +1120,11 @@ in a `flaky` epic of the base's first milestone in path order, to fix or delete 
 epic's README when the base has none. With no milestone, the test is recorded but never disabled. It pushes the result to `quest-land/flaky-<sha>`, opens it as a pull
 request with its Review recorded, and enqueues it like any other, with no
 maintainer's pick. A refused disable waits for the test's next flake, and a
-pull request GitHub refuses to enqueue says so and waits for a maintainer.
+pull request GitHub refuses to enqueue says so and waits for a maintainer. Once
+a disable's cycle ends, the watcher forgets the test, so its next flakes count
+from zero and can disable it again: when its follow-up quest, added to the base
+since the disable was committed, is gone from it again, as after the fix, or
+when the disable's pull request closes unmerged.
 
 Its token asks for `contents: write`, which disarming a signaled pull
 request's auto-merge needs, `pull_requests: write`, `actions: read`, which

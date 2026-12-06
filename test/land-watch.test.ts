@@ -1348,6 +1348,8 @@ function upstream() {
 		main,
 		/** Open PR `number` on main as it is now. Returns its head. */
 		pull(number: number, files: Record<string, string>): string {
+			// The base may have moved on in the origin alone.
+			git(work, "fetch", "--quiet", origin, "refs/heads/main");
 			git(work, "checkout", "--quiet", "-B", `branch-${number}`, main());
 			const head = commit(files, `PR ${number}`);
 			git(
@@ -2299,6 +2301,101 @@ git commit -qm 'disable render_timeout'`;
 		// A restart neither opens nor enqueues it again, and the disabled test is no longer offered as known.
 		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([]);
 		expect(github.mutations).toHaveLength(5);
+
+		// Landed, with its follow-up quest still on the base, it stays disabled.
+		git(repo.origin, "update-ref", "refs/heads/main", head);
+		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([]);
+		expect(readFlaky(state)[0].disable).toMatchObject({ number: 9 });
+		// A fix removes the skip and deletes the follow-up quest, ending the cycle: the record goes, and the test's next flakes disable it anew.
+		const index = join(tempDir(), "index");
+		const env = { ...process.env, GIT_INDEX_FILE: index };
+		execFileSync("git", ["-C", repo.origin, "read-tree", head], { env });
+		execFileSync(
+			"git",
+			["-C", repo.origin, "rm", "--cached", "-q", "skip.txt", "quest/m0/flaky/render-timeout.md"],
+			{ env },
+		);
+		const tree = execFileSync("git", ["-C", repo.origin, "write-tree"], { env, encoding: "utf8" }).trim();
+		const fixed = git(repo.origin, "commit-tree", tree, "-p", head, "-m", "fix render_timeout");
+		git(repo.origin, "update-ref", "refs/heads/main", fixed);
+		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([
+			"reset render-timeout: quest/m0/flaky/render-timeout.md left main",
+		]);
+		expect(readFlaky(state)).toEqual([]);
+		const again = [10, 11].map((number) => repo.pull(number, { [`again-${number}.txt`]: "new\n" }));
+		fix.round(10, first);
+		fix.round(11, flaky(`${disabling("")}\nFAILURE='render_timeout'`));
+		const later: string[][] = [];
+		for (const [index, number] of [10, 11].entries()) {
+			const minute = (index + 6) * 10;
+			github.pulls.push({
+				number,
+				head: again[index],
+				enqueues: [{ createdAt: at(minute - 5), actor: "maintainer" }],
+				removals: [
+					{
+						id: `R${number}`,
+						createdAt: at(minute),
+						reason: "failed_checks",
+						actor: "github-merge-queue",
+						before: again[index],
+					},
+				],
+			});
+			github.runs.push({ ...failedRun(number, at(minute - 2), fixed), id: number * 10 });
+			github.now = Date.parse(at(minute + 1));
+			expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([
+				`removed ${number} failed_checks fix`,
+				`fixing ${number}`,
+			]);
+			await exited(state);
+			github.now = Date.parse(at(minute + 2));
+			later.push(await watchPass(REPOSITORY, { state }, deps(github), context));
+		}
+		const redisabled = github.pulls.find((pull) => pull.number === 12)!;
+		expect(later).toEqual([
+			[`requeued 10 ${again[0]}`],
+			[
+				expect.stringMatching(/^disable 11 [0-9a-f]{40}$/),
+				`requeued 11 ${again[1]}`,
+				"disabled render-timeout 12",
+			],
+		]);
+		expect(redisabled.title).toBe("quest land: disable the flaky test render-timeout");
+		expect(readFlaky(state)).toMatchObject([
+			{ verdicts: [{ number: 10 }, { number: 11 }], disable: { number: 12, done: "queued" } },
+		]);
+	});
+
+	test("a disable whose pull request closes unmerged is forgotten, and one still open is kept", async () => {
+		const { repo, state, context } = setup();
+		const base = repo.main();
+		const disable = repo.pull(9, { "skip.txt": "skip\n" });
+		const pull: Pull = { number: 9, head: disable, enqueues: [], removals: [] };
+		const github = { ...world([pull], []), origin: repo.origin };
+		const record = (ref: string): FlakyTest => ({
+			failure: "just test: render_timeout",
+			quest: "quest/m0/flaky/render-timeout.md",
+			verdicts: [{ job: "watch-job-a.json", number: 5, at: at(1), jobs: [] }],
+			disable: {
+				head: disable,
+				base: { ref, sha: base },
+				quest: "quest/m0/flaky/render-timeout.md",
+				attribution: "Claude",
+				number: 9,
+				id: "PR_9",
+				done: "queued",
+			},
+		});
+		// Another base's disable is left to the watcher of that base.
+		saveFlaky(state, [record("main"), record("stable")]);
+		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([]);
+		expect(readFlaky(state)).toHaveLength(2);
+		pull.state = "CLOSED";
+		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([
+			"reset render-timeout: 9 closed unmerged",
+		]);
+		expect(readFlaky(state)).toMatchObject([{ disable: { base: { ref: "stable" } } }]);
 	});
 
 	test("a pick that ends while the fixer runs is left alone, and every handback ends the pick", async () => {
