@@ -37,17 +37,41 @@ runCommand "kixel-quest-server-check"
       default: { password: "", networks: { ip: "127.0.0.1" }, profile: default, quota: default, access_management: 1 }
     quotas: { default: {} }
     EOF
+    # Inherited by functions and subshells, so no failing command exits without naming itself.
+    set -E
+    # Each start of the server writes its own log, so a restart keeps the first run's output.
+    runs=0
+    fail() {
+      trap - ERR
+      echo "server check failed: $*" >&2
+      for log in clickhouse.log $(seq -f server-%g.log 1 $runs); do
+        if [ ! -e $log ]; then
+          echo "== $log is missing" >&2
+        elif [ ! -s $log ]; then
+          echo "== $log is empty" >&2
+        else
+          echo "== $log (last 60 lines)" >&2
+          tail -n 60 $log >&2
+        fi
+      done
+      exit 1
+    }
+    trap 'fail "line $LINENO exited $?"' ERR
     clickhouse server --config-file=$dir/config.yaml > clickhouse.log 2>&1 &
     clickhouse=$!
     server=
     trap 'kill $clickhouse $server 2>/dev/null || true' EXIT
-    # Every failing step names itself and shows both logs, as a silent exit would not.
-    trap 'echo "failed at line $LINENO" >&2; tail -n 40 clickhouse.log server.log >&2' ERR
-    for _ in $(seq 120); do
-      curl -sf http://127.0.0.1:18123/ping >/dev/null && break
-      sleep 0.5
-    done
-    curl -sf http://127.0.0.1:18123/ping >/dev/null || { cat clickhouse.log; exit 1; }
+    # Waits until `$1` succeeds, failing once process `$2` exits. A loaded host stretches ClickHouse's start and a
+    # fresh schema's migrations far past an idle one's, so only a hang, not a slow start, hits the bound.
+    await() {
+      local deadline=$((SECONDS + 600))
+      until eval "$1"; do
+        kill -0 $2 2>/dev/null || fail "$3 exited before \`$1\` held"
+        ((SECONDS < deadline)) || fail "$3 hung for 600 s before \`$1\` held"
+        sleep 0.5
+      done
+    }
+    await "curl -sf http://127.0.0.1:18123/ping >/dev/null" $clickhouse ClickHouse
 
     sha() { printf %s "$1" | sha256sum | cut -d' ' -f1; }
     export CLICKHOUSE_URL=http://127.0.0.1:18123
@@ -58,33 +82,31 @@ runCommand "kixel-quest-server-check"
     export PORT=18080
 
     start() {
-      kixel-quest-server > server.log 2>&1 &
+      runs=$((runs + 1))
+      log=server-$runs.log
+      kixel-quest-server > $log 2>&1 &
       server=$!
-      for _ in $(seq 120); do
-        grep -q "^listening on" server.log && return
-        kill -0 $server 2>/dev/null || break
-        sleep 0.5
-      done
-      cat server.log
-      exit 1
+      await "grep -qs '^listening on' $log" $server "the server (start $runs)"
     }
-    status() { curl -s -o /dev/null -w '%{http_code}' "$@"; }
+    # curl's own failure (refused, reset) shows as status 000, which no expectation names.
+    status() { curl -s -o /dev/null -w '%{http_code}' "$@" || true; }
     expect() {
       local want=$1
       shift
       local got
       got=$(status "$@")
-      [ "$got" = "$want" ] || { echo "$* answered $got, not $want" >&2; cat server.log; exit 1; }
+      [ "$got" = "$want" ] || fail "$* answered $got, not $want"
     }
 
     start
     # Push webhooks snapshot quest trees with git, which neither this sandbox's PATH nor a service's has.
-    if command -v git; then exit 1; fi
-    PATH=$(tr '\0' '\n' < /proc/$server/environ | sed -n 's/^PATH=//p') command -v git
-    grep -q "^applied migrations" server.log || { cat server.log; exit 1; }
+    if command -v git >/dev/null; then fail "git is on the sandbox's PATH, so the server's own PATH goes untested"; fi
+    PATH=$(tr '\0' '\n' < /proc/$server/environ | sed -n 's/^PATH=//p') command -v git >/dev/null ||
+      fail "the server's PATH lacks git"
+    grep -q "^applied migrations" $log || fail "the first start applied no migrations"
     who=$(curl -sf -H 'Authorization: Bearer query-token' --data 'SELECT currentUser() AS user' \
-      'http://127.0.0.1:18080/api/query?format=json')
-    [ "$who" = '{"user":"quest_ro"}' ] || { echo "the query ran as $who" >&2; exit 1; }
+      'http://127.0.0.1:18080/api/query?format=json') || fail "the authenticated query failed"
+    [ "$who" = '{"user":"quest_ro"}' ] || fail "the query ran as $who"
     expect 401 --data 'SELECT 1' http://127.0.0.1:18080/api/query
     expect 401 http://127.0.0.1:18080/
     expect 401 http://127.0.0.1:18080/ui/uplot.js
@@ -94,9 +116,9 @@ runCommand "kixel-quest-server-check"
     kill $server
     wait $server || true
     start
-    grep -q "^schema is current" server.log || { cat server.log; exit 1; }
+    grep -q "^schema is current" $log || fail "the restart found the schema out of date"
     # The backfill's entry point loads and parses its arguments.
     refused=$(kixel-quest-backfill --bogus 2>&1 || true)
-    [[ $refused == *"usage: backfill"* ]] || { echo "$refused"; exit 1; }
+    [[ $refused == *"usage: backfill"* ]] || fail "the backfill accepted --bogus: $refused"
     touch $out
   ''
