@@ -220,13 +220,20 @@ function read(entry: Pick<Entry, "line" | "parts">, draft: boolean): ReadWait {
 	return { wait: { ...base, kind: "decision", text: question, choices }, problems: [] };
 }
 
+/** A link in a wait item. */
+export interface ItemLink {
+	url: string;
+	/** Its rendered text, whitespace collapsed. */
+	text: string;
+}
+
 /** A wait with what `quest waiting --check` reads its references from. */
 export interface WaitItem {
 	wait: Wait;
 	/** The item's rendered text: a decision's question, or the whole of any other item. */
 	source: string;
-	/** The destinations of the links the item holds, which its rendered text drops. */
-	links: string[];
+	/** The links the item holds: their destinations, which its rendered text drops, and their text. */
+	links: ItemLink[];
 	/** The malformed choice lists that made a draft's item prose; a quest's are `quest check`'s, so it has none. */
 	problems: WaitProblem[];
 }
@@ -238,10 +245,18 @@ export function waitItems(doc: Doc): WaitItem[] {
 		if (wait === null) return [];
 		const links = doc.links
 			.filter((link) => link.section === WAITING && link.line >= entry.line && link.line <= entry.end)
-			.map((link) => link.target);
-		// A decision's choices are options, not what it waits on.
-		return [{ wait, source: wait.kind === "decision" ? wait.text : entry.text, links, problems: [] }];
+			.map((link) => ({ url: link.target, text: link.text }));
+		return [question(wait, entry.text, links)];
 	});
+}
+
+/**
+ * `wait` with its sources, from the whole item's rendered text and links. A decision's choices are options, not what it
+ * waits on, so it keeps its question and the links whose text the question shows.
+ */
+export function question(wait: Wait, source: string, links: ItemLink[], problems: WaitProblem[] = []): WaitItem {
+	if (wait.kind !== "decision") return { wait, source, links, problems };
+	return { wait, source: wait.text, links: links.filter((link) => wait.text.includes(link.text)), problems };
 }
 
 /** `doc`'s waits, in source order; an item without a party is left to `quest check`. */

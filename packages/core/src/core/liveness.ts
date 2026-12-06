@@ -4,6 +4,7 @@
 
 import { rooted } from "./doc";
 import type { Repository } from "./forge";
+import type { ItemLink } from "./waiting";
 
 /** A GitHub PR or issue, as the item names it; which one it is comes from GitHub. */
 export interface GitHubRef {
@@ -62,7 +63,8 @@ const GITHUB_URL = new RegExp(`https?://github\\.com/(${OWNER})/(${REPO})/(?:pul
 const ANY_URL = /https?:\/\/\S+/g;
 const SHORTHAND = new RegExp(`(?<![\\w./-])(${OWNER})/(${REPO})#(\\d+)\\b`, "g");
 const BARE = /(?<![\w/&#-])#(\d+)\b/g;
-const QUEST_FILE = /^quest\/.+\.md$/;
+// A decoded control character, such as NUL, names no file git can be asked about.
+const QUEST_FILE = /^quest\/[^\x00-\x1f]+\.md$/;
 const QUEST_PATH = /(?<![\w/.-])\/?(quest\/(?:[\w.-]+\/)*[\w.-]+\.md)(?![\w/-])/g;
 // Only a date a condition names is one the wait waits for; `Decided 2026-12-01` or `as of 2026-12-04` is history.
 const DATE =
@@ -84,11 +86,11 @@ export interface ReferenceContext {
 }
 
 /**
- * What a wait item references, deduplicated in the order found: GitHub PR and issue URLs in `text` or among `links`,
- * the item's link destinations, which its rendered text drops; `owner/repo#12` and bare `#12` in `text`; quest paths
- * in either when `context.quests`; and dates its conditions name in `text`.
+ * What a wait item references, deduplicated in the order found: GitHub PR and issue URLs in `text` or among `links`'
+ * destinations, which the rendered text drops; `owner/repo#12` and bare `#12` in `text`, less each bare number a
+ * link to it shows as its text; quest paths in either when `context.quests`; and dates its conditions name in `text`.
  */
-export function references(text: string, links: readonly string[], context: ReferenceContext): Ref[] {
+export function references(text: string, links: readonly ItemLink[], context: ReferenceContext): Ref[] {
 	const found = new Map<string, Ref>();
 	const add = (ref: Ref) => {
 		const key = `${ref.kind}:${refLabel(ref)}`;
@@ -98,19 +100,31 @@ export function references(text: string, links: readonly string[], context: Refe
 		add({ kind: "github", repository: { owner, repo }, number: Number(number) });
 	// A URL's path or fragment is no shorthand, bare number, or quest path.
 	const prose = text.replace(ANY_URL, " ");
-	for (const source of [text, ...links])
+	for (const source of [text, ...links.map((link) => link.url)])
 		for (const match of source.matchAll(GITHUB_URL)) github(match[1], match[2], match[3]);
 	for (const match of prose.matchAll(SHORTHAND)) github(match[1], match[2], match[3]);
-	// A bare number is often a link's text, as in `[#12](https://github.com/moq-dev/moq/pull/12)`, so one a link's
-	// destination names is that link.
-	const linked = new Set(links.flatMap((link) => [...link.matchAll(GITHUB_URL)].map((match) => Number(match[3]))));
-	if (context.repository !== null)
-		for (const match of prose.matchAll(BARE))
-			if (!linked.has(Number(match[1]))) github(context.repository.owner, context.repository.repo, match[1]);
+	if (context.repository !== null) {
+		// A bare number is often a link's text, as in `[#12](https://github.com/moq-dev/moq/pull/12)`: each time a
+		// link to that number shows it is that link, and only a bare number written beyond those is the repository's.
+		const labels = new Map<number, number>();
+		for (const link of links) {
+			const named = new Set([...link.url.matchAll(GITHUB_URL)].map((match) => Number(match[3])));
+			for (const match of link.text.matchAll(BARE)) {
+				const number = Number(match[1]);
+				if (named.has(number)) labels.set(number, (labels.get(number) ?? 0) + 1);
+			}
+		}
+		for (const match of prose.matchAll(BARE)) {
+			const number = Number(match[1]);
+			const shown = labels.get(number) ?? 0;
+			if (shown > 0) labels.set(number, shown - 1);
+			else github(context.repository.owner, context.repository.repo, match[1]);
+		}
+	}
 	if (context.quests) {
 		for (const match of prose.matchAll(QUEST_PATH)) add({ kind: "quest", path: match[1] });
 		for (const link of links) {
-			const path = rooted(link);
+			const path = rooted(link.url);
 			if (path !== null && QUEST_FILE.test(path)) add({ kind: "quest", path });
 		}
 	}

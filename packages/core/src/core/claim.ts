@@ -5,7 +5,7 @@
 import type { Nodes, Root, RootContent } from "mdast";
 
 import { collectDefinitions, itemParts, markdown, rendered } from "./doc";
-import { MAINTAINER, type Wait, type WaitItem, readDraftWait } from "./waiting";
+import { type ItemLink, MAINTAINER, type Wait, type WaitItem, question, readDraftWait } from "./waiting";
 
 // The heading that hands a draft back to the maintainer.
 const HAND_BACK = /^waiting$/i;
@@ -61,7 +61,7 @@ export function handBackItems(body: string): WaitItem[] {
 	const collapse = (value: string) => value.replace(/\s+/g, " ").trim();
 	const tree = markdown(body);
 	const definitions = collectDefinitions(tree, body);
-	const links = (nodes: Nodes[]): string[] =>
+	const links = (nodes: Nodes[]): ItemLink[] =>
 		nodes.flatMap((node) => {
 			const url =
 				node.type === "link"
@@ -69,7 +69,8 @@ export function handBackItems(body: string): WaitItem[] {
 					: node.type === "linkReference"
 						? definitions.get(node.identifier)?.url
 						: undefined;
-			return [...(url === undefined ? [] : [url]), ...("children" in node ? links(node.children) : [])];
+			const own = url === undefined ? [] : [{ url, text: collapse(rendered(node)) }];
+			return [...own, ...("children" in node ? links(node.children) : [])];
 		});
 	for (const { start, nodes } of handBacks(body, tree)) {
 		const items = nodes
@@ -80,9 +81,7 @@ export function handBackItems(body: string): WaitItem[] {
 				const parts = itemParts(item);
 				if (typeof parts[0] === "string") parts[0] = parts[0].replace(TASK, "");
 				const { wait, problems } = readDraftWait({ line: item.position?.start.line ?? 1, parts });
-				// A decision's choices are options, not what it waits on.
-				const source = wait.kind === "decision" ? wait.text : collapse(rendered(item));
-				return { wait, problems, source, links: links([item]) };
+				return question(wait, collapse(rendered(item)), links([item]), problems);
 			});
 		if (items.length === 0) {
 			const source = collapse(nodes.map(rendered).join(" "));

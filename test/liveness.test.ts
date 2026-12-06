@@ -42,7 +42,7 @@ test("references read link destinations the rendered text drops", () => {
 			"[the epic][epic] goes on.\n  - and [the follow-up](/quest/m1/next.md#plan)\n\n[epic]: /quest/m0/epic/README.md\n",
 	);
 	expect(item.wait.text).toBe("the fix ships, then the epic goes on. and the follow-up");
-	expect(item.links).toEqual([
+	expect(item.links.map((link) => link.url)).toEqual([
 		"https://github.com/moq-dev/moq/pull/12",
 		"/quest/m0/epic/README.md",
 		"/quest/m1/next.md#plan",
@@ -119,9 +119,10 @@ test("a quest's waits keep their link destinations, without its other sections' 
 			"- Maintainer: pick.\n  - [One](https://github.com/a/b/issues/1) (Recommended)\n  - Two\n\n" +
 			"## Related\n\n- [Other](https://github.com/a/b/pull/9)\n",
 	}).slice(-1);
-	expect(waitItems(doc).map((item) => [item.wait.kind, item.links])).toEqual([
+	expect(waitItems(doc).map((item) => [item.wait.kind, item.links.map((link) => link.url)])).toEqual([
 		["prose", ["https://github.com/moq-dev/moq/pull/12"]],
-		["decision", ["https://github.com/a/b/issues/1"]],
+		// A decision keeps only the links its question shows.
+		["decision", []],
 	]);
 });
 
@@ -267,12 +268,22 @@ test("references keep a bare number beside a shorthand one, read dot-named repos
 		"moq-dev/moq#42",
 		"kixel-ai/quest#42",
 	]);
-	expect(labels(references("owner/.github#3", ["https://github.com/owner/.github/pull/4"], DRAFT))).toEqual([
-		"owner/.github#4",
-		"owner/.github#3",
-	]);
 	expect(
-		labels(references("see these", ["/quest/m0/./fix.md", "/quest/m0/new%20plan.md", "/docs/x.md"], DRAFT)),
+		labels(
+			references("owner/.github#3", [{ url: "https://github.com/owner/.github/pull/4", text: "four" }], DRAFT),
+		),
+	).toEqual(["owner/.github#4", "owner/.github#3"]);
+	expect(
+		labels(
+			references(
+				"see these",
+				["/quest/m0/./fix.md", "/quest/m0/new%20plan.md", "/docs/x.md", "/quest/m0/bad%00.md"].map((url) => ({
+					url,
+					text: "x",
+				})),
+				DRAFT,
+			),
+		),
 	).toEqual(["quest/m0/fix.md", "quest/m0/new plan.md"]);
 });
 
@@ -293,4 +304,23 @@ test("a check reads an outside party's bare numbers in its repository, skips a d
 	});
 	expect(seen).toEqual([["kixel-ai/quest#3"], ["moq-dev/moq#812"]]);
 	expect(found.map((quest) => quest.problems)).toEqual([[], []]);
+});
+
+test("a bare number a link shows as its text is that link's, and one written beside it is the repository's", () => {
+	const link = { url: "https://github.com/moq-dev/moq/pull/42", text: "#42" };
+	expect(labels(references("wait for #42", [link], DRAFT))).toEqual(["moq-dev/moq#42"]);
+	expect(labels(references("wait for #42 and #42", [link], DRAFT))).toEqual(["moq-dev/moq#42", "kixel-ai/quest#42"]);
+	expect(labels(references("wait for #42", [{ ...link, text: "the moq fix" }], DRAFT))).toEqual([
+		"moq-dev/moq#42",
+		"kixel-ai/quest#42",
+	]);
+});
+
+test("a draft decision's choice links are options, not references", () => {
+	const [decision] = handBackItems(
+		"## Waiting\n\n- Maintainer: backport [the fix](https://github.com/a/b/pull/1)?\n" +
+			"  - Yes (Recommended) - reuse [the backport](https://github.com/a/b/pull/2)\n  - No\n",
+	);
+	expect(decision.wait.kind).toBe("decision");
+	expect(decision.links).toEqual([{ url: "https://github.com/a/b/pull/1", text: "the fix" }]);
 });
