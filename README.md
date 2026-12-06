@@ -2672,8 +2672,10 @@ accepted, each open finding deferred for the maintainer's reason on the PR it
 posts to and on a since-replaced PR its round was posted on, and only once the
 post is stored sets the status to `success`, described `findings accepted`. It is a usage error when no round
 classified and reviewed that diff, when a level lacks its second or third
-reviewer's round, or when no finding is open. If every round being accepted
-ran alone under `--harness`, acceptance skips the seat requirement.
+reviewer's round, when the head needs a higher level than it was last reviewed
+at, as after a resize, which takes another review, or when no finding is open.
+If every round being accepted ran alone under `--harness`, acceptance skips the
+seat and level requirements.
 `--accept` takes no option that would run or reset a round. Its status goes
 first, so a token that cannot push records nothing, printing `next stop` and
 exiting 1.
