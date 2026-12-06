@@ -2919,7 +2919,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				`Name one or more topic packs to print only those, in order (${CONTEXT_PACKS.map((p) => p.name).join(", ")}). ` +
 				"PreToolUse hooks inject matching packs once per session when Claude Code reads or edits matching files (edits and writes only for `prompting`), Codex edits them with `apply_patch`, or an agent runs matching commands; a Codex shell read triggers no language pack.\n\n" +
 				"`rule:<name>` prints a standard rule file, named by its path under its rules directory without `.md`: " +
-				"the user's in $CLAUDE_CONFIG_DIR/rules (else ~/.claude/rules) and ~/.agents/rules, and in a repository " +
+				"the user's in $CLAUDE_CONFIG_DIR/rules (else ~/.claude/rules), ~/.agents/rules, and ~/.agents/repo-rules, and in a repository " +
 				"that uses Quest its .claude/rules and .agents/rules, each walked recursively, counting a linked copy once. " +
 				"A repository's rule file must resolve inside its checkout, and one reached through a link must be a file " +
 				"git tracks. Claude Code loads the .claude/rules files itself, so the hooks add the others at session start " +
@@ -2954,9 +2954,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				return;
 			}
 			if (names.length === 0) {
-				// The rules a Codex start hook adds, within its budget, so a hookless harness gets them in one call.
-				const started = startContext(CONTEXT, rules);
-				return out.stdout(`${CONTEXT}\n${CHECKED_CONTEXT}${started.slice(CONTEXT.length)}`);
+				// The unconditional rules within the hook's limit, so a hookless harness gets them in one call.
+				return out.stdout(startContext(`${CONTEXT}\n${CHECKED_CONTEXT}`, rules));
 			}
 			const packs = new Set<string>();
 			const named = new Set<(typeof rules)[number]>();

@@ -68,7 +68,8 @@ const UNIFFI_PATH = /(^|[/_-])(uniffi|ffi)([/_.-]|$)|\.udl$/i;
 const NIX_EXTS = new Set([".nix", ".just"]);
 const JUSTFILES = new Set(["justfile", ".justfile"]);
 const PROMPTING_FILES = new Set(["AGENTS.md", "CLAUDE.md", "REVIEW.md", "CONTRIBUTING.md", "CONTEXT.md", "SKILL.md"]);
-const PROMPTING_DIR = /(^|\/)(\.(claude|agents)\/(rules|skills|agents|commands)|assets\/(skills|context|audits))\//;
+const PROMPTING_DIR =
+	/(^|\/)(\.(claude|agents)\/(rules|repo-rules|skills|agents|commands)|assets\/(skills|context|audits))\//;
 
 /** The context packs relevant to a file path being read, created, or edited. */
 function packsForPath(path: string, found: Set<string>, writing: boolean, cwd?: string, root?: string): void {
@@ -185,7 +186,7 @@ function real(path: string): string | null {
 const YAML = (globalThis as unknown as { Bun: { YAML: { parse(text: string): unknown } } }).Bun.YAML;
 
 /** A `repos:` pattern: a GitHub `owner/repo`, or `owner/*` for every repository of the owner. */
-const REPO_PATTERN = /^[A-Za-z0-9-]+\/(?:[A-Za-z0-9._-]+|\*)$/;
+const REPO_PATTERN = /^[A-Za-z0-9_-]+\/(?:[A-Za-z0-9._-]+|\*)$/;
 
 /**
  * Split a rule file into its `paths:` globs, `repos:` patterns, and body, or say why its frontmatter is

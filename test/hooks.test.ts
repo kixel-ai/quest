@@ -708,6 +708,7 @@ test("PreToolUse lazily injects matching topic packs once per session and resets
 		["s-edit-skill", "skills/foo/SKILL.md"],
 		["s-edit-rule", ".claude/rules/custom.md"],
 		["s-edit-agents-rule", ".agents/rules/style.md"],
+		["s-edit-repo-rule", ".agents/repo-rules/kixel.md"],
 		["s-edit-asset-skill", "assets/skills/run.md"],
 		["s-edit-asset-audit", "assets/audits/instructions.md"],
 	] as const) {
