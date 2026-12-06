@@ -138,6 +138,7 @@ test("a package reads the files its sources name outside its tree, and the sourc
 		"packages/server/src/sync-tree.ts",
 		"packages/server/src/webhook",
 		"packages/server/src/webhook.ts",
+		"shared/x",
 		"shared/x.js",
 	]);
 	// Only the files it reached, not the server's whole directory.
@@ -186,8 +187,20 @@ test("a dependent reads what its workspace dependencies' sources read outside th
 	};
 	const byName = Object.fromEntries(discover(files).packages.map((each) => [each.name, each]));
 	// A `.js` specifier loads the TypeScript source.
-	expect(byName.a!.reads).toEqual(["bench-data/x", "bench-data/x.ts", "shared/util.js", "shared/util.ts"]);
-	expect(byName.c!.reads).toEqual(["shared/util.js", "shared/util.ts"]);
+	expect(byName.a!.reads).toEqual([
+		"bench-data/x",
+		"bench-data/x.ts",
+		"shared/util",
+		"shared/util.js",
+		"shared/util.ts",
+	]);
+	expect(byName.c!.reads).toEqual(["shared/util", "shared/util.js", "shared/util.ts"]);
+	// Deleting the TypeScript source still reaches its importers, through the specifier's stem.
+	const { "shared/util.ts": _, ...deleted } = files;
+	const c = discover(deleted).packages.find(({ name }) => name === "c")!;
+	const task = { paths: null, inputs: [], exclude: [] } as unknown as ManifestTask;
+	const unit: WorkspaceUnit = { kind: "js", member: c, dirs: ["packages/a", "packages/c"] };
+	expect(unitSelected(task, [], unit, ["shared/util.ts"])).toBe(true);
 });
 
 test("a workspace: path spec links the package it names, under an alias", () => {

@@ -311,6 +311,9 @@ export function jsWorkspace(top: string, listed: readonly string[]): JsWorkspace
 				)
 					continue;
 				reads.add(path);
+				// A `.js` specifier may load a TypeScript source, which its stem matches even once deleted.
+				const stem = path.replace(/\.(?:js|jsx|mjs|cjs)$/, "");
+				if (stem !== path) reads.add(stem);
 				const source = sourceAt(path);
 				if (source === undefined || inside(source)) continue;
 				reads.add(source);
@@ -367,10 +370,7 @@ export function jsWorkspace(top: string, listed: readonly string[]): JsWorkspace
 			dir,
 			dirs: [...whole].map((each) => members.get(each)!.dir).sort(),
 			local: [`${dir}/bench`],
-			// A path inside a package it loads whole needs no entry of its own.
-			reads: [...reads]
-				.filter((path) => ![...whole].some((each) => path.startsWith(`${members.get(each)!.dir}/`)))
-				.sort(),
+			reads: [...reads].sort(),
 			packages: external(loads),
 			unlisted: [],
 		};
