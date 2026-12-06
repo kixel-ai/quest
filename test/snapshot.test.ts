@@ -1,16 +1,33 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+	mkdirSync,
+	readFileSync,
+	renameSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { basename, dirname, join } from "node:path";
 
 import { afterEach, describe, expect, test } from "bun:test";
 
 import { checkout, snapshot } from "../packages/cli/src/tree";
 import { check, formatFinding } from "../packages/core/src/core";
-import { GIT_SETTINGS, Tree, configure, initRepository, run, tempDir, template } from "./fixture";
+import {
+	GIT_SETTINGS,
+	Tree,
+	configure,
+	initRepository,
+	run,
+	tempDir,
+	template,
+} from "./fixture";
 import { stubEnv, unstubAllEnvs } from "./stubs";
 
 function git(root: string, ...args: string[]): string {
-	return execFileSync("git", ["-C", root, ...args], { encoding: "utf8", stdio: "pipe" }).trim();
+	return execFileSync("git", ["-C", root, ...args], {
+		encoding: "utf8",
+		stdio: "pipe",
+	}).trim();
 }
 
 function commit(root: string): string {
@@ -36,7 +53,16 @@ const fixtures = template((dir) => {
 		)
 		.copy(tree);
 	initRepository(tree);
-	git(tree, "-c", "protocol.file.allow=always", "submodule", "add", "-q", dependency, "dependency");
+	git(
+		tree,
+		"-c",
+		"protocol.file.allow=always",
+		"submodule",
+		"add",
+		"-q",
+		dependency,
+		"dependency",
+	);
 	configure(join(tree, ".git", "modules", "dependency"), GIT_SETTINGS);
 	const head = commit(tree);
 	writeFileSync(join(dir, "commits.json"), JSON.stringify({ head, pin }));
@@ -44,9 +70,17 @@ const fixtures = template((dir) => {
 
 function fixture() {
 	const dir = fixtures();
-	const { head, pin } = JSON.parse(readFileSync(join(dir, "commits.json"), "utf8")) as { head: string; pin: string };
+	const { head, pin } = JSON.parse(
+		readFileSync(join(dir, "commits.json"), "utf8"),
+	) as { head: string; pin: string };
 	const tree = new Tree(join(dir, "tree"));
-	return { tree, head, pin, dependency: join(dir, "dependency"), module: join(tree.path, "dependency") };
+	return {
+		tree,
+		head,
+		pin,
+		dependency: join(dir, "dependency"),
+		module: join(tree.path, "dependency"),
+	};
 }
 
 /** A note callback that records what it is called with. */
@@ -55,8 +89,10 @@ function notes(): { note: (message: string) => void; seen: string[] } {
 	return { note: (message) => seen.push(message), seen };
 }
 
-const LINK = "quest/m0/epic/one.md:11: link does not resolve: ../../../dependency/missing.md";
-const SKIPPED = "skipped links into submodule dependency: no local git directory holds its pinned commit";
+const LINK =
+	"quest/m0/epic/one.md:11: link does not resolve: ../../../dependency/missing.md";
+const SKIPPED =
+	"skipped links into submodule dependency: no local git directory holds its pinned commit";
 
 describe("committed submodule links", () => {
 	test("snapshot validation resolves links inside an initialized gitlink", () => {
@@ -67,9 +103,14 @@ describe("committed submodule links", () => {
 		expect(check(at.docs, at.exists).map(formatFinding)).toEqual([]);
 		expect(at.exists("dependency")).toBe(true);
 		expect(at.exists("dependency/missing.md")).toBe(false);
-		tree.append("quest/m0/epic/one.md", "\nMissing [source](../../../dependency/missing.md).\n");
+		tree.append(
+			"quest/m0/epic/one.md",
+			"\nMissing [source](../../../dependency/missing.md).\n",
+		);
 		const missing = snapshot(tree.path, commit(tree.path), note);
-		expect(check(missing.docs, missing.exists).map(formatFinding)).toEqual([LINK]);
+		expect(check(missing.docs, missing.exists).map(formatFinding)).toEqual([
+			LINK,
+		]);
 		expect(seen).toEqual([]);
 	});
 
@@ -93,7 +134,16 @@ describe("committed submodule links", () => {
 		writeFileSync(join(nested, "quest", "README.md"), "not a valid quest\n");
 		writeFileSync(join(nested, "README.md"), "# Nested\n");
 		commit(nested);
-		git(module, "-c", "protocol.file.allow=always", "submodule", "add", "-q", nested, "nested");
+		git(
+			module,
+			"-c",
+			"protocol.file.allow=always",
+			"submodule",
+			"add",
+			"-q",
+			nested,
+			"nested",
+		);
 		commit(module);
 		const head = commit(tree.path);
 		const at = snapshot(tree.path, head, () => {});
@@ -118,7 +168,9 @@ describe("committed submodule links", () => {
 		const at = snapshot(tree.path, head, note);
 		expect(at.exists("dependency/README.md")).toBe(true);
 		expect(at.exists("dependency/missing.md")).toBe(true);
-		expect(seen).toEqual([`${SKIPPED} ${pin}; run git submodule update --init --recursive to check them`]);
+		expect(seen).toEqual([
+			`${SKIPPED} ${pin}; run git submodule update --init --recursive to check them`,
+		]);
 	});
 
 	test("notes and skips a pinned commit absent from an initialized submodule", () => {
@@ -131,7 +183,9 @@ describe("committed submodule links", () => {
 		const at = snapshot(tree.path, git(tree.path, "rev-parse", "HEAD"), note);
 		expect(at.exists("dependency/new.md")).toBe(true);
 		expect(at.exists("dependency/missing.md")).toBe(true);
-		expect(seen).toEqual([`${SKIPPED} ${pin}; run git submodule update --init --recursive to check them`]);
+		expect(seen).toEqual([
+			`${SKIPPED} ${pin}; run git submodule update --init --recursive to check them`,
+		]);
 	});
 });
 
@@ -146,15 +200,23 @@ describe("checkout submodule links", () => {
 		const { note, seen } = notes();
 		const at = checkout(tree.path, note);
 		expect(at.exists("dependency/dirty.md")).toBe(true);
-		tree.append("quest/m0/epic/one.md", "\nMissing [source](../../../dependency/missing.md).\n");
+		tree.append(
+			"quest/m0/epic/one.md",
+			"\nMissing [source](../../../dependency/missing.md).\n",
+		);
 		const missing = checkout(tree.path, note);
-		expect(check(missing.docs, missing.exists).map(formatFinding)).toEqual([LINK]);
+		expect(check(missing.docs, missing.exists).map(formatFinding)).toEqual([
+			LINK,
+		]);
 		expect(seen).toEqual([]);
 	});
 
 	test("resolves an uninitialized submodule in a fresh worktree at its pin", () => {
 		const { tree } = fixture();
-		tree.append("quest/m0/epic/one.md", "\nMissing [source](../../../dependency/missing.md).\n");
+		tree.append(
+			"quest/m0/epic/one.md",
+			"\nMissing [source](../../../dependency/missing.md).\n",
+		);
 		commit(tree.path);
 		const worktree = join(tempDir(), "worktree");
 		git(tree.path, "worktree", "add", "-q", worktree);
@@ -171,7 +233,16 @@ describe("checkout submodule links", () => {
 		const nested = initRepository();
 		writeFileSync(join(nested, "README.md"), "# Nested\n");
 		commit(nested);
-		git(module, "-c", "protocol.file.allow=always", "submodule", "add", "-q", nested, "nested");
+		git(
+			module,
+			"-c",
+			"protocol.file.allow=always",
+			"submodule",
+			"add",
+			"-q",
+			nested,
+			"nested",
+		);
 		commit(module);
 		commit(tree.path);
 		git(module, "submodule", "deinit", "-q", "-f", "nested");
@@ -188,7 +259,16 @@ describe("checkout submodule links", () => {
 		const nested = initRepository();
 		writeFileSync(join(nested, "README.md"), "# Nested\n");
 		commit(nested);
-		git(module, "-c", "protocol.file.allow=always", "submodule", "add", "-q", nested, "nested");
+		git(
+			module,
+			"-c",
+			"protocol.file.allow=always",
+			"submodule",
+			"add",
+			"-q",
+			nested,
+			"nested",
+		);
 		commit(module);
 		git(module, "submodule", "deinit", "-q", "-f", "nested");
 		tree.append(
@@ -210,9 +290,15 @@ describe("checkout submodule links", () => {
 	test("finds a deinitialized submodule's git directory by its name", () => {
 		const { tree } = fixture();
 		git(tree.path, "submodule", "deinit", "-q", "-f", "dependency");
-		renameSync(join(tree.path, ".git", "modules", "dependency"), join(tree.path, ".git", "modules", "renamed"));
+		renameSync(
+			join(tree.path, ".git", "modules", "dependency"),
+			join(tree.path, ".git", "modules", "renamed"),
+		);
 		const gitmodules = join(tree.path, ".gitmodules");
-		writeFileSync(gitmodules, readFileSync(gitmodules, "utf8").replace('"dependency"', '"renamed"'));
+		writeFileSync(
+			gitmodules,
+			readFileSync(gitmodules, "utf8").replace('"dependency"', '"renamed"'),
+		);
 		const { note, seen } = notes();
 		const at = checkout(tree.path, note);
 		expect(at.exists("dependency/.git")).toBe(false);
@@ -223,7 +309,10 @@ describe("checkout submodule links", () => {
 
 	test("notes and skips an uninitialized submodule whose commit is unavailable", () => {
 		const { tree, pin } = fixture();
-		tree.append("quest/m0/epic/one.md", "\nMissing [source](../../../dependency/missing.md).\n");
+		tree.append(
+			"quest/m0/epic/one.md",
+			"\nMissing [source](../../../dependency/missing.md).\n",
+		);
 		git(tree.path, "submodule", "deinit", "-q", "-f", "dependency");
 		rmSync(join(tree.path, ".git", "modules"), { recursive: true });
 		// A relative root, which git must not resolve twice once it runs there.
@@ -236,6 +325,8 @@ describe("checkout submodule links", () => {
 			process.chdir(cwd);
 		}
 		expect(result.code).toBe(0);
-		expect(result.stderr).toContain(`${SKIPPED} ${pin}; run git submodule update --init --recursive to check them`);
+		expect(result.stderr).toContain(
+			`${SKIPPED} ${pin}; run git submodule update --init --recursive to check them`,
+		);
 	});
 });

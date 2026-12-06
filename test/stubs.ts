@@ -24,8 +24,14 @@ export function unstubAllEnvs(): void {
 
 /** Replaces a global until `unstubAllGlobals`. */
 export function stubGlobal(name: string, value: unknown): void {
-	if (!globals.has(name)) globals.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
-	Object.defineProperty(globalThis, name, { value, writable: true, configurable: true, enumerable: true });
+	if (!globals.has(name))
+		globals.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
+	Object.defineProperty(globalThis, name, {
+		value,
+		writable: true,
+		configurable: true,
+		enumerable: true,
+	});
 }
 
 /** Restores every global `stubGlobal` replaced. */
@@ -38,7 +44,10 @@ export function unstubAllGlobals(): void {
 }
 
 /** Retries `check` every `interval` ms until it stops throwing, or throws its last error after `timeout` ms. */
-export async function waitFor<T>(check: () => T | Promise<T>, { timeout = 1000, interval = 10 } = {}): Promise<T> {
+export async function waitFor<T>(
+	check: () => T | Promise<T>,
+	{ timeout = 1000, interval = 10 } = {},
+): Promise<T> {
 	const deadline = Date.now() + timeout;
 	for (;;) {
 		try {
@@ -51,6 +60,8 @@ export async function waitFor<T>(check: () => T | Promise<T>, { timeout = 1000, 
 }
 
 /** Types a function a module mock or spy replaced as the mock it is. */
-export function mocked<T extends (...args: never[]) => unknown>(fn: T): Mock<T> {
+export function mocked<T extends (...args: never[]) => unknown>(
+	fn: T,
+): Mock<T> {
 	return fn as unknown as Mock<T>;
 }

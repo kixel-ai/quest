@@ -14,7 +14,12 @@ import {
 	unitNameSegment,
 } from "@kixel-ai/quest-core/core";
 
-import { type CiPostOptions, batches, ciPost, readReports } from "../packages/cli/src/ci-post";
+import {
+	type CiPostOptions,
+	batches,
+	ciPost,
+	readReports,
+} from "../packages/cli/src/ci-post";
 import { tempDir } from "./fixture";
 
 const HEAD = "9".repeat(40);
@@ -65,7 +70,10 @@ const METRICS = JSON.stringify({
 	samples: [
 		{ metrics: { parse: { latency: { value: 12.5, lower_value: 11 } } } },
 		{ commit: BASE, metrics: { parse: { latency: { value: 99 } } } },
-		{ commit: HEAD, metrics: { parse: { throughput: { value: 1000, upper_value: 1100 } } } },
+		{
+			commit: HEAD,
+			metrics: { parse: { throughput: { value: 1000, upper_value: 1100 } } },
+		},
 	],
 });
 
@@ -79,7 +87,9 @@ const options = (fields: Partial<CiPostOptions> = {}): CiPostOptions => ({
 });
 
 /** A fake ingest server, and GitHub's token service when `oidc` is set, recording each post. */
-function server(answer: (post: CiUpload) => Response = () => Response.json({ rows: {} })) {
+function server(
+	answer: (post: CiUpload) => Response = () => Response.json({ rows: {} }),
+) {
 	const posts: { auth: string | null; body: CiUpload }[] = [];
 	const tokenRequests: string[] = [];
 	const fetch = async (url: string, init: RequestInit) => {
@@ -100,8 +110,10 @@ function server(answer: (post: CiUpload) => Response = () => Response.json({ row
 test("posts a run's tests and benchmark points, checked as the server checks them, with the job's OIDC token", async () => {
 	const dir = reports({
 		"test/junit.xml": JUNIT,
-		"test/moq-relay/junit.xml": '<testsuite name="relay"><testcase name="connects" time="2"/></testsuite>',
-		"test/%40moq%2Flite/junit.xml": '<testsuite name="lite"><testcase name="connects"/></testsuite>',
+		"test/moq-relay/junit.xml":
+			'<testsuite name="relay"><testcase name="connects" time="2"/></testsuite>',
+		"test/%40moq%2Flite/junit.xml":
+			'<testsuite name="lite"><testcase name="connects"/></testsuite>',
 		"bench/metrics.json": METRICS,
 	});
 	const fake = server();
@@ -110,7 +122,11 @@ test("posts a run's tests and benchmark points, checked as the server checks the
 		ACTIONS_ID_TOKEN_REQUEST_URL: "https://token.actions.example/?x=1",
 		ACTIONS_ID_TOKEN_REQUEST_TOKEN: "request-token",
 	};
-	const line = await ciPost(options({ report: dir }), { env, fetch: fake.fetch, now: () => NOW });
+	const line = await ciPost(options({ report: dir }), {
+		env,
+		fetch: fake.fetch,
+		now: () => NOW,
+	});
 	expect(line).toBe(
 		"posted kixel-ai/quest run 123456789 attempt 2 job windows-X64 (failure): 7 tests and 2 benchmark points",
 	);
@@ -135,7 +151,9 @@ test("posts a run's tests and benchmark points, checked as the server checks the
 		startedAt: "2030-03-04T12:20:00.000Z",
 		endedAt: "2030-03-04T12:30:00.000Z",
 	});
-	const byName = Object.fromEntries(body.tests.map((t) => [`${t.task}/${t.crate}/${t.suite}/${t.test}`, t]));
+	const byName = Object.fromEntries(
+		body.tests.map((t) => [`${t.task}/${t.crate}/${t.suite}/${t.test}`, t]),
+	);
 	expect(byName["test//moq::send/retries"]).toEqual({
 		task: "test",
 		crate: "",
@@ -146,18 +164,44 @@ test("posts a run's tests and benchmark points, checked as the server checks the
 		message: "",
 	});
 	expect(byName["test//moq::send/breaks"]!.status).toBe("failed");
-	expect(byName["test//moq::send/breaks"]!.message).toBe("x".repeat(CI_MESSAGE_LIMIT));
+	expect(byName["test//moq::send/breaks"]!.message).toBe(
+		"x".repeat(CI_MESSAGE_LIMIT),
+	);
 	expect(byName["test//moq::send/ignored"]!.status).toBe("skipped");
 	// Run twice, it keeps its worst.
-	expect(byName["test//moq::send/twice"]).toMatchObject({ status: "failed", durationMs: 2, message: "second" });
+	expect(byName["test//moq::send/twice"]).toMatchObject({
+		status: "failed",
+		durationMs: 2,
+		message: "second",
+	});
 	// A testcase with no class files under its suite.
 	expect(byName["test//moq/suiteless"]!.status).toBe("passed");
-	expect(byName["test/moq-relay/relay/connects"]).toMatchObject({ crate: "moq-relay", durationMs: 2000 });
-	expect(byName["test/@moq/lite/lite/connects"]).toMatchObject({ task: "test", crate: "@moq/lite" });
+	expect(byName["test/moq-relay/relay/connects"]).toMatchObject({
+		crate: "moq-relay",
+		durationMs: 2000,
+	});
+	expect(byName["test/@moq/lite/lite/connects"]).toMatchObject({
+		task: "test",
+		crate: "@moq/lite",
+	});
 	// The base's sample describes another commit and is left out.
 	expect(body.benchmarks).toEqual([
-		{ benchmark: "parse", measure: "latency", unit: "ns", value: 12.5, lower: 11, upper: null },
-		{ benchmark: "parse", measure: "throughput", unit: "ops/s", value: 1000, lower: null, upper: 1100 },
+		{
+			benchmark: "parse",
+			measure: "latency",
+			unit: "ns",
+			value: 12.5,
+			lower: 11,
+			upper: null,
+		},
+		{
+			benchmark: "parse",
+			measure: "throughput",
+			unit: "ops/s",
+			value: 1000,
+			lower: null,
+			upper: 1100,
+		},
 	]);
 });
 
@@ -179,7 +223,13 @@ test("a host's ingest token wins over the job's OIDC token, and a run without re
 	expect(fake.tokenRequests).toEqual([]);
 	expect(fake.posts.map((p) => p.auth)).toEqual(["Bearer land-token"]);
 	expect(fake.posts[0]!.body).toMatchObject({
-		run: { branch: "main", number: null, status: "cancelled", workflow: "Windows", job: "windows-ARM64" },
+		run: {
+			branch: "main",
+			number: null,
+			status: "cancelled",
+			workflow: "Windows",
+			job: "windows-ARM64",
+		},
 		tests: [],
 		benchmarks: [],
 	});
@@ -206,43 +256,70 @@ test("scoped and dot-terminated report unit names round trip through a single di
 });
 
 test("a report segment unitNameSegment never escapes keeps its literal %", () => {
-	const files = { "bench/foo%20bar/junit.xml": '<testsuite name="unit"><testcase name="passes"/></testsuite>' };
-	expect(readReports(reports(files), HEAD).tests.map(({ crate }) => crate)).toEqual(["foo%20bar"]);
+	const files = {
+		"bench/foo%20bar/junit.xml":
+			'<testsuite name="unit"><testcase name="passes"/></testsuite>',
+	};
+	expect(
+		readReports(reports(files), HEAD).tests.map(({ crate }) => crate),
+	).toEqual(["foo%20bar"]);
 });
 
 test("fails before posting without a credential, outside a job, or on a report it cannot read", async () => {
 	const fake = server();
-	const post = (env: Record<string, string>, fields: Partial<CiPostOptions> = {}) =>
-		ciPost(options(fields), { env, fetch: fake.fetch, now: () => NOW });
-	await expect(post(ACTIONS)).rejects.toThrow(/QUEST_INGEST_TOKEN or the job's GitHub Actions OIDC token/);
+	const post = (
+		env: Record<string, string>,
+		fields: Partial<CiPostOptions> = {},
+	) => ciPost(options(fields), { env, fetch: fake.fetch, now: () => NOW });
+	await expect(post(ACTIONS)).rejects.toThrow(
+		/QUEST_INGEST_TOKEN or the job's GitHub Actions OIDC token/,
+	);
 	const { GITHUB_RUN_ID: _, ...noRun } = ACTIONS;
 	await expect(post(noRun)).rejects.toThrow("GITHUB_RUN_ID is unset");
 	const token = { ...ACTIONS, QUEST_INGEST_TOKEN: "t" };
-	await expect(post(token, { startedAt: "yesterday" })).rejects.toThrow("--started-at yesterday is not a time");
-	await expect(post(token, { endedAt: "later" })).rejects.toThrow("--ended-at later is not a time");
-	await expect(post(token, { endedAt: "2030-03-04T12:19:59Z" })).rejects.toThrow(/is before --started-at/);
+	await expect(post(token, { startedAt: "yesterday" })).rejects.toThrow(
+		"--started-at yesterday is not a time",
+	);
+	await expect(post(token, { endedAt: "later" })).rejects.toThrow(
+		"--ended-at later is not a time",
+	);
+	await expect(
+		post(token, { endedAt: "2030-03-04T12:19:59Z" }),
+	).rejects.toThrow(/is before --started-at/);
 	await expect(post(token, { job: "" })).rejects.toThrow("--job is empty");
-	await expect(post(token, { report: reports({ "junit.xml": JUNIT }) })).rejects.toThrow(/at its root/);
-	await expect(post(token, { report: reports({ "a/junit.xml": "<report/>" }) })).rejects.toThrow(
-		"a: its root is report, not testsuites or testsuite",
-	);
-	await expect(post(token, { report: reports({ "a/b/c/junit.xml": JUNIT }) })).rejects.toThrow(/not a report path/);
-	await expect(post(token, { report: reports({ "a/%40a%2F..%2Fx/junit.xml": JUNIT }) })).rejects.toThrow(
-		/not a report path/,
-	);
-	await expect(post(token, { report: reports({ "a/one%2Ejs%2E/junit.xml": JUNIT }) })).rejects.toThrow(
-		/not a report path/,
-	);
-	await expect(post(token, { report: join(tempDir(), "missing") })).rejects.toThrow(/ENOENT/);
+	await expect(
+		post(token, { report: reports({ "junit.xml": JUNIT }) }),
+	).rejects.toThrow(/at its root/);
+	await expect(
+		post(token, { report: reports({ "a/junit.xml": "<report/>" }) }),
+	).rejects.toThrow("a: its root is report, not testsuites or testsuite");
+	await expect(
+		post(token, { report: reports({ "a/b/c/junit.xml": JUNIT }) }),
+	).rejects.toThrow(/not a report path/);
+	await expect(
+		post(token, { report: reports({ "a/%40a%2F..%2Fx/junit.xml": JUNIT }) }),
+	).rejects.toThrow(/not a report path/);
+	await expect(
+		post(token, { report: reports({ "a/one%2Ejs%2E/junit.xml": JUNIT }) }),
+	).rejects.toThrow(/not a report path/);
+	await expect(
+		post(token, { report: join(tempDir(), "missing") }),
+	).rejects.toThrow(/ENOENT/);
 	expect(fake.posts).toEqual([]);
 });
 
 test("a benchmark measure sampled twice, in one file or two, keeps its later point", () => {
-	const twice = (value: number) => ({ metrics: { parse: { latency: { value } } } });
-	const metrics = (...values: number[]) => JSON.stringify({ units: { latency: "ns" }, samples: values.map(twice) });
-	const value = (files: Record<string, string>) => readReports(reports(files), HEAD).benchmarks.map((b) => b.value);
+	const twice = (value: number) => ({
+		metrics: { parse: { latency: { value } } },
+	});
+	const metrics = (...values: number[]) =>
+		JSON.stringify({ units: { latency: "ns" }, samples: values.map(twice) });
+	const value = (files: Record<string, string>) =>
+		readReports(reports(files), HEAD).benchmarks.map((b) => b.value);
 	expect(value({ "a/metrics.json": metrics(1, 2) })).toEqual([2]);
-	expect(value({ "a/metrics.json": metrics(1), "b/metrics.json": metrics(3) })).toEqual([3]);
+	expect(
+		value({ "a/metrics.json": metrics(1), "b/metrics.json": metrics(3) }),
+	).toEqual([3]);
 });
 
 test("a name past the limit keeps its start and a hash of the whole, within the UTF-16 limit", () => {
@@ -283,14 +360,24 @@ test("a later job posts another job's end rather than its own now", async () => 
 		fetch: fake.fetch,
 		now: () => NOW,
 	});
-	expect(fake.posts.map((p) => p.body.run.endedAt)).toEqual(["2030-03-04T12:25:00.000Z"]);
+	expect(fake.posts.map((p) => p.body.run.endedAt)).toEqual([
+		"2030-03-04T12:25:00.000Z",
+	]);
 });
 
 test("a refused post fails with the server's reason", async () => {
-	const fake = server(() => Response.json({ error: "the token is for another run" }, { status: 403 }));
+	const fake = server(() =>
+		Response.json({ error: "the token is for another run" }, { status: 403 }),
+	);
 	await expect(
-		ciPost(options(), { env: { ...ACTIONS, QUEST_INGEST_TOKEN: "t" }, fetch: fake.fetch, now: () => NOW }),
-	).rejects.toThrow("https://ingest.example/ingest/ci answered 403: the token is for another run");
+		ciPost(options(), {
+			env: { ...ACTIONS, QUEST_INGEST_TOKEN: "t" },
+			fetch: fake.fetch,
+			now: () => NOW,
+		}),
+	).rejects.toThrow(
+		"https://ingest.example/ingest/ci answered 403: the token is for another run",
+	);
 });
 
 test("a run past one post's bytes splits across posts, each naming the run", () => {
@@ -326,5 +413,7 @@ test("a run past one post's bytes splits across posts, each naming the run", () 
 	}
 	expect(posts.flatMap((p) => p.tests)).toEqual(upload.tests);
 	expect(posts.flatMap((p) => p.benchmarks)).toEqual(upload.benchmarks);
-	expect(batches({ ...upload, tests: [], benchmarks: [] })).toEqual([{ ...upload, tests: [], benchmarks: [] }]);
+	expect(batches({ ...upload, tests: [], benchmarks: [] })).toEqual([
+		{ ...upload, tests: [], benchmarks: [] },
+	]);
 });

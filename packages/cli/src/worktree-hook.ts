@@ -49,14 +49,23 @@ interface HookInput {
 
 function parse(input: unknown): HookInput {
 	const value = input as Partial<HookInput> | null;
-	if (typeof value?.hook_event_name !== "string" || typeof value.cwd !== "string")
-		throw new Error("expected a Claude Code hook's JSON input with hook_event_name and cwd");
+	if (
+		typeof value?.hook_event_name !== "string" ||
+		typeof value.cwd !== "string"
+	)
+		throw new Error(
+			"expected a Claude Code hook's JSON input with hook_event_name and cwd",
+		);
 	return value as HookInput;
 }
 
-function field(input: HookInput, key: "name" | "worktree_path" | "agent_id" | "session_id"): string {
+function field(
+	input: HookInput,
+	key: "name" | "worktree_path" | "agent_id" | "session_id",
+): string {
 	const value = input[key];
-	if (typeof value !== "string" || value === "") throw new Error(`${input.hook_event_name} input lacks ${key}`);
+	if (typeof value !== "string" || value === "")
+		throw new Error(`${input.hook_event_name} input lacks ${key}`);
 	return value;
 }
 
@@ -75,7 +84,12 @@ function toplevel(cwd: string): string | undefined {
  */
 function base(cwd: string): string {
 	try {
-		return git(cwd, ["rev-parse", "--verify", "--quiet", "refs/remotes/origin/HEAD^{commit}"]);
+		return git(cwd, [
+			"rev-parse",
+			"--verify",
+			"--quiet",
+			"refs/remotes/origin/HEAD^{commit}",
+		]);
 	} catch {
 		return git(cwd, ["rev-parse", "HEAD"]);
 	}
@@ -102,7 +116,11 @@ function pullRequest(cwd: string, name: string): string | undefined {
 		[`refs/merge-requests/${number}/head`, `refs/remotes/origin/mr/${number}`],
 	]);
 	const heads = new Map<string, string>();
-	for (const line of git(cwd, ["ls-remote", "origin", ...tracking.keys()]).split("\n")) {
+	for (const line of git(cwd, [
+		"ls-remote",
+		"origin",
+		...tracking.keys(),
+	]).split("\n")) {
 		const [sha, ref] = line.split("\t");
 		if (sha && ref && tracking.has(ref)) heads.set(ref, sha);
 	}
@@ -114,7 +132,14 @@ function pullRequest(cwd: string, name: string): string | undefined {
 	const [ref] = heads.keys();
 	if (ref === undefined) return undefined;
 	const local = tracking.get(ref)!;
-	git(cwd, ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "origin", `+${ref}:${local}`]);
+	git(cwd, [
+		"fetch",
+		"--quiet",
+		"--no-tags",
+		"--no-write-fetch-head",
+		"origin",
+		`+${ref}:${local}`,
+	]);
 	return git(cwd, ["rev-parse", "--verify", "--quiet", `${local}^{commit}`]);
 }
 
@@ -126,7 +151,10 @@ function superproject(checkout: string): string | undefined {
 }
 
 /** The registered checkout holding `cwd`, looking through the submodules it sits in. */
-async function enclosing(worktrees: Worktrees, cwd: string): Promise<WorktreeRecord | undefined> {
+async function enclosing(
+	worktrees: Worktrees,
+	cwd: string,
+): Promise<WorktreeRecord | undefined> {
 	let path = toplevel(cwd);
 	let record: WorktreeRecord | undefined;
 	while (path && !record) {
@@ -146,7 +174,10 @@ function forSubagent(name: string): boolean {
 }
 
 /** The context telling an agent that a release deleted `scratch` from its checkout while it was stopped. */
-function reinstall(event: string, scratch: readonly string[]): string | undefined {
+function reinstall(
+	event: string,
+	scratch: readonly string[],
+): string | undefined {
 	const deleted = scratch.filter((path) => path !== WORKSPACE);
 	if (!deleted.length) return undefined;
 	const additionalContext =
@@ -161,13 +192,20 @@ function reinstall(event: string, scratch: readonly string[]): string | undefine
  * agent's worktree is named for its run instead, so it is bound to the first subagent that starts in
  * it, which is the workflow agent itself; one that later runs there without isolation never matches.
  */
-async function subagentCheckout(worktrees: Worktrees, input: HookInput): Promise<WorktreeRecord | undefined> {
+async function subagentCheckout(
+	worktrees: Worktrees,
+	input: HookInput,
+): Promise<WorktreeRecord | undefined> {
 	const record = await enclosing(worktrees, input.cwd);
 	const agent = field(input, "agent_id");
 	if (record?.name === `agent-${agent}`) return record;
-	if (record === undefined || !WORKFLOW_CHECKOUT.test(record.name)) return undefined;
+	if (record === undefined || !WORKFLOW_CHECKOUT.test(record.name))
+		return undefined;
 	const { id } = record;
-	const bound = input.hook_event_name === "SubagentStart" ? await waiting(() => worktrees.bind(id, agent)) : record;
+	const bound =
+		input.hook_event_name === "SubagentStart"
+			? await waiting(() => worktrees.bind(id, agent))
+			: record;
 	return bound.agent === agent ? bound : undefined;
 }
 
@@ -192,7 +230,8 @@ export async function claudeHook(
 		case "WorktreeCreate": {
 			const name = field(hook, "name");
 			let cwd = toplevel(hook.cwd);
-			if (!cwd) throw new Error(`hook cwd is not in a Git checkout: ${hook.cwd}`);
+			if (!cwd)
+				throw new Error(`hook cwd is not in a Git checkout: ${hook.cwd}`);
 			// The hook's project anchors ownership when cwd is inside a submodule, without
 			// changing which repository a session opened directly in a vendored project owns.
 			if (project && toplevel(project)) {
@@ -206,17 +245,27 @@ export async function claudeHook(
 				if (mainCheckout(enclosing) === main) cwd = enclosing;
 			}
 			const main = mainCheckout(cwd);
-			const existing = await waiting(() => worktrees.registered(join(main, ".worktrees", name)));
+			const existing = await waiting(() =>
+				worktrees.registered(join(main, ".worktrees", name)),
+			);
 			if (existing?.name === name) {
 				// Claude reuses a name, such as a resumed workflow run's, for an agent that binds afresh.
 				await waiting(() => worktrees.bind(existing.id));
-				if (!forSubagent(name)) await waiting(() => worktrees.attach(existing.id, field(hook, "session_id")));
+				if (!forSubagent(name))
+					await waiting(() =>
+						worktrees.attach(existing.id, field(hook, "session_id")),
+					);
 				return `${(await waiting(() => worktrees.restore(existing.id))).path}\n`;
 			}
 			const { reserve, scratch } = derivedDefaults(main);
 			const ref = pullRequest(cwd, name) ?? base(cwd);
-			const created = await waiting(() => worktrees.create(main, name, reserve, ref, scratch));
-			if (!forSubagent(name)) await waiting(() => worktrees.attach(created.id, field(hook, "session_id")));
+			const created = await waiting(() =>
+				worktrees.create(main, name, reserve, ref, scratch),
+			);
+			if (!forSubagent(name))
+				await waiting(() =>
+					worktrees.attach(created.id, field(hook, "session_id")),
+				);
 			return `${created.path}\n`;
 		}
 		case "WorktreeRemove": {
@@ -225,39 +274,53 @@ export async function claudeHook(
 			if (record) await waiting(() => worktrees.remove(record.id, merged));
 			// Claude counts a path that is gone as removed, and keeps one that remains after a failure.
 			else if (existsSync(path))
-				throw new Error(`not a checkout quest worktree owns; remove it by hand: ${path}`);
+				throw new Error(
+					`not a checkout quest worktree owns; remove it by hand: ${path}`,
+				);
 			return undefined;
 		}
 		case "SubagentStart": {
 			const record = await subagentCheckout(worktrees, hook);
 			if (!record) return undefined;
 			await waiting(() => worktrees.restore(record.id));
-			return record.phase === "released" ? reinstall("SubagentStart", record.scratch) : undefined;
+			return record.phase === "released"
+				? reinstall("SubagentStart", record.scratch)
+				: undefined;
 		}
 		case "SubagentStop": {
 			// `quest hook` refuses this stop, and Claude continues the subagent without a SubagentStart.
 			if (runningTasks(hook as StopInput, true).length > 0) return undefined;
 			const record = await subagentCheckout(worktrees, hook);
-			if (record) await waiting(() => worktrees.release(record.id, [WORKSPACE]));
+			if (record)
+				await waiting(() => worktrees.release(record.id, [WORKSPACE]));
 			return undefined;
 		}
 		case "SessionStart": {
 			const session = field(hook, "session_id");
 			// Resuming starts in the directory Claude was launched from before it enters the session's checkout.
-			const ids = new Set((await waiting(() => worktrees.held(session))).map((record) => record.id));
+			const ids = new Set(
+				(await waiting(() => worktrees.held(session))).map(
+					(record) => record.id,
+				),
+			);
 			const here = await enclosing(worktrees, hook.cwd);
 			if (here?.sessions) ids.add(here.id);
 			const deleted = new Set<string>();
 			for (const id of ids) {
 				const before = await waiting(() => worktrees.attach(id, session));
 				// A failure means a release may have deleted part of the scratch before it failed or was cut short.
-				if (before.phase === "released" || before.failure) for (const item of before.scratch) deleted.add(item);
+				if (before.phase === "released" || before.failure)
+					for (const item of before.scratch) deleted.add(item);
 			}
 			return reinstall("SessionStart", [...deleted]);
 		}
 		case "SessionEnd":
 			// `/clear` ends the session only to start another in the same checkout, which claims it then.
-			await worktrees.detach(field(hook, "session_id"), hook.reason !== "clear", [WORKSPACE]);
+			await worktrees.detach(
+				field(hook, "session_id"),
+				hook.reason !== "clear",
+				[WORKSPACE],
+			);
 			return undefined;
 		default:
 			throw new Error(`unsupported hook event: ${hook.hook_event_name}`);

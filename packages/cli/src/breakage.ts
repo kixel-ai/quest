@@ -33,18 +33,19 @@ export interface Line extends Cause {
 /** Each culprit in the body's shared Caused by parse that belongs to this repository. */
 export function causeLines(body: string, repository: Repository): Line[] {
 	const name = `${repository.owner}/${repository.repo}`.toLowerCase();
-	return causedBy(body).flatMap(({ repository, culprit, found, reviewer, incident, replaces }) =>
-		repository === name
-			? [
-					{
-						number: culprit,
-						found,
-						reviewer,
-						incident,
-						replaces: replaces?.repository === name ? replaces.number : null,
-					},
-				]
-			: [],
+	return causedBy(body).flatMap(
+		({ repository, culprit, found, reviewer, incident, replaces }) =>
+			repository === name
+				? [
+						{
+							number: culprit,
+							found,
+							reviewer,
+							incident,
+							replaces: replaces?.repository === name ? replaces.number : null,
+						},
+					]
+				: [],
 	);
 }
 
@@ -54,13 +55,21 @@ export function causeLines(body: string, repository: Repository): Line[] {
  */
 export function culprits(body: string, repository: Repository): Cause[] {
 	const found = new Map<string, Cause>();
-	for (const { number, found: by, reviewer, incident } of causeLines(body, repository)) {
+	for (const { number, found: by, reviewer, incident } of causeLines(
+		body,
+		repository,
+	)) {
 		const id = JSON.stringify([number, incident]);
-		if (!found.has(id)) found.set(id, { number, found: by, reviewer, incident });
+		if (!found.has(id))
+			found.set(id, { number, found: by, reviewer, incident });
 	}
 	// A line naming an incident records its culprit's breakage, so the culprit's line naming none would count it twice.
-	const named = new Set([...found.values()].filter((c) => c.incident !== null).map((c) => c.number));
-	return [...found.values()].filter((c) => c.incident !== null || !named.has(c.number));
+	const named = new Set(
+		[...found.values()].filter((c) => c.incident !== null).map((c) => c.number),
+	);
+	return [...found.values()].filter(
+		(c) => c.incident !== null || !named.has(c.number),
+	);
 }
 
 /**
@@ -79,10 +88,18 @@ export function culpritOf(pull: Pull): Culprit {
 	}
 	return {
 		number: pull.number,
-		merged: pull.state === "merged" && pull.closed !== null ? new Date(pull.closed).toISOString() : null,
+		merged:
+			pull.state === "merged" && pull.closed !== null
+				? new Date(pull.closed).toISOString()
+				: null,
 		tier,
-		size: (own.sizes.find((s) => (SIZES as readonly string[]).includes(s)) as Size | undefined) ?? null,
-		writers: distinct(own.implementers.flatMap(({ fields }) => (fields ? [fields] : []))),
+		size:
+			(own.sizes.find((s) => (SIZES as readonly string[]).includes(s)) as
+				| Size
+				| undefined) ?? null,
+		writers: distinct(
+			own.implementers.flatMap(({ fields }) => (fields ? [fields] : [])),
+		),
 		reviewers: distinct(reviewers),
 	};
 }

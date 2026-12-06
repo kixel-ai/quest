@@ -41,7 +41,9 @@ export interface WriterDependencies {
 export function sessionWriter(deps: WriterDependencies): SessionWriter {
 	const named = envSessions(deps.env);
 	if (named.length === 0)
-		throw new Error("not in an agent session: neither CLAUDE_CODE_SESSION_ID nor CODEX_THREAD_ID is set");
+		throw new Error(
+			"not in an agent session: neither CLAUDE_CODE_SESSION_ID nor CODEX_THREAD_ID is set",
+		);
 	// An inherited variable can name a session with no transcript here, which cannot be the one running this.
 	const located = named.flatMap((each) => {
 		const path = transcriptPath(deps, each);
@@ -59,17 +61,29 @@ export function sessionWriter(deps: WriterDependencies): SessionWriter {
 		);
 	const here = sessions.filter((s) => s.host === null);
 	const candidates = located.flatMap((each) => {
-		const own = here.find((s) => s.harness === each.harness && s.id === each.session);
+		const own = here.find(
+			(s) => s.harness === each.harness && s.id === each.session,
+		);
 		if (!own)
-			throw new Error(`token-max lists no ${each.harness} session ${each.session} since ${since.toISOString()}`);
+			throw new Error(
+				`token-max lists no ${each.harness} session ${each.session} since ${since.toISOString()}`,
+			);
 		// Only Claude Code's sub-agents run under their parent's ID; Codex gives each thread its own.
 		const children =
-			each.harness === "claude" ? here.filter((s) => s.harness === "claude" && s.parent === each.session) : [];
+			each.harness === "claude"
+				? here.filter(
+						(s) => s.harness === "claude" && s.parent === each.session,
+					)
+				: [];
 		return [own, ...children];
 	});
-	const read = candidates.map((session) => ({ session, calling: calling(session.harness, session.files) }));
+	const read = candidates.map((session) => ({
+		session,
+		calling: calling(session.harness, session.files),
+	}));
 	const waiting = read.filter((each) => each.calling);
-	const own = read.length === 1 ? read[0]! : waiting.length === 1 ? waiting[0]! : null;
+	const own =
+		read.length === 1 ? read[0]! : waiting.length === 1 ? waiting[0]! : null;
 	if (!own)
 		throw new Error(
 			`cannot tell which of ${read.length} sessions is running: ${waiting.length} of their transcripts hold a ` +
@@ -77,10 +91,15 @@ export function sessionWriter(deps: WriterDependencies): SessionWriter {
 		);
 	const { session } = own;
 	const name = `${session.harness} session ${session.id}`;
-	const top = session.models.reduce((a, b) => (b.cost > a.cost ? b : a), session.models[0]!);
+	const top = session.models.reduce(
+		(a, b) => (b.cost > a.cost ? b : a),
+		session.models[0]!,
+	);
 	if (!top) throw new Error(`${name} has no priced requests`);
-	if (top.model === null) throw new Error(`${name}'s most-spend requests record no model`);
-	if (top.effort === null) throw new Error(`${name}'s most-spend requests record no effort`);
+	if (top.model === null)
+		throw new Error(`${name}'s most-spend requests record no model`);
+	if (top.effort === null)
+		throw new Error(`${name}'s most-spend requests record no effort`);
 	return {
 		harness: session.harness as SessionWriter["harness"],
 		session: session.id!,
@@ -94,8 +113,12 @@ export function implementerLine(writer: SessionWriter): string {
 }
 
 /** The session's transcript file on this host, or null when it has none. */
-function transcriptPath(deps: WriterDependencies, named: EnvSession): string | null {
-	if (named.harness === "claude") return claudeLogs(deps).get(named.session) ?? null;
+function transcriptPath(
+	deps: WriterDependencies,
+	named: EnvSession,
+): string | null {
+	if (named.harness === "claude")
+		return claudeLogs(deps).get(named.session) ?? null;
 	const codex = deps.env.CODEX_HOME || join(deps.home, ".codex");
 	for (const dir of ["sessions", "archived_sessions"]) {
 		const path = findRollout(join(codex, dir), `-${named.session}.jsonl`);
@@ -111,7 +134,8 @@ function findRollout(dir: string, suffix: string): string | null {
 		if (entry.isDirectory()) {
 			const found = findRollout(path, suffix);
 			if (found) return found;
-		} else if (entry.name.startsWith("rollout-") && entry.name.endsWith(suffix)) return path;
+		} else if (entry.name.startsWith("rollout-") && entry.name.endsWith(suffix))
+			return path;
 	}
 	return null;
 }
@@ -121,7 +145,10 @@ function firstTime(path: string): number {
 	let first: number | null = null;
 	eachLine(path, (line, complete) => {
 		const record = parseLine(path, line, complete, () => {});
-		const at = typeof record?.timestamp === "string" ? Date.parse(record.timestamp) : NaN;
+		const at =
+			typeof record?.timestamp === "string"
+				? Date.parse(record.timestamp)
+				: NaN;
 		if (Number.isNaN(at)) return true;
 		first = at;
 		return false;
@@ -136,16 +163,24 @@ const CALL = "quest implementer";
  * Codex runs commands through `exec`'s script or, before it, `exec_command` and `shell`.
  */
 const CLAUDE_SHELLS = new Set(["Bash", "PowerShell"]);
-const CODEX_SHELLS = new Set(["exec", "exec_command", "shell", "shell_command", "local_shell"]);
+const CODEX_SHELLS = new Set([
+	"exec",
+	"exec_command",
+	"shell",
+	"shell_command",
+	"local_shell",
+]);
 
 /**
  * Whether a session's transcript files hold a tool call running `quest implementer` still waiting on its result.
  * Unreadable lines are skipped, as token-max skips them.
  */
 function calling(harness: string, files: string[]): boolean {
-	if (harness !== "claude" && harness !== "codex") throw new Error(`quest cannot read a ${harness} transcript`);
+	if (harness !== "claude" && harness !== "codex")
+		throw new Error(`quest cannot read a ${harness} transcript`);
 	const open = new Set<string>();
-	const markers = harness === "claude" ? ['"assistant"', '"tool_result"'] : ['"call_id"'];
+	const markers =
+		harness === "claude" ? ['"assistant"', '"tool_result"'] : ['"call_id"'];
 	for (const path of files)
 		eachLine(path, (line, complete) => {
 			// Transcripts reach gigabytes, so only the lines that can hold a call are parsed.
@@ -160,9 +195,12 @@ function calling(harness: string, files: string[]): boolean {
 
 function readClaude(record: Record<string, unknown>, open: Set<string>): void {
 	const message = record.message as { content?: unknown } | undefined;
-	const blocks = Array.isArray(message?.content) ? (message.content as Record<string, unknown>[]) : [];
+	const blocks = Array.isArray(message?.content)
+		? (message.content as Record<string, unknown>[])
+		: [];
 	if (record.type === "user") {
-		for (const block of blocks) if (block?.type === "tool_result") open.delete(String(block.tool_use_id));
+		for (const block of blocks)
+			if (block?.type === "tool_result") open.delete(String(block.tool_use_id));
 		return;
 	}
 	if (record.type !== "assistant") return;
@@ -182,8 +220,12 @@ function readCodex(record: Record<string, unknown>, open: Set<string>): void {
 		const id = String(payload.call_id);
 		if (String(payload.type).endsWith("_output")) open.delete(id);
 		else if (
-			CODEX_SHELLS.has(String(payload.name ?? payload.type).replace(/_call$/, "")) &&
-			JSON.stringify(payload.arguments ?? payload.input ?? payload.action ?? null).includes(CALL)
+			CODEX_SHELLS.has(
+				String(payload.name ?? payload.type).replace(/_call$/, ""),
+			) &&
+			JSON.stringify(
+				payload.arguments ?? payload.input ?? payload.action ?? null,
+			).includes(CALL)
 		)
 			open.add(id);
 	}

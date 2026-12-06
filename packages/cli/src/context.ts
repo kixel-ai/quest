@@ -3,9 +3,26 @@
 // `quest hook` so language and PR rules pay no startup token tax.
 
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+	mkdirSync,
+	readFileSync,
+	readdirSync,
+	realpathSync,
+	rmSync,
+	statSync,
+	writeFileSync,
+} from "node:fs";
 import { homedir } from "node:os";
-import { basename, extname, isAbsolute, join, matchesGlob, relative, resolve, sep } from "node:path";
+import {
+	basename,
+	extname,
+	isAbsolute,
+	join,
+	matchesGlob,
+	relative,
+	resolve,
+	sep,
+} from "node:path";
 
 import nix from "../../../assets/context/nix.md";
 import pr from "../../../assets/context/pr.md";
@@ -32,24 +49,54 @@ export interface ContextPack {
 
 /** Every context pack Quest ships, sorted by name. */
 export const CONTEXT_PACKS: readonly ContextPack[] = [
-	{ name: "nix", description: "Nix dev shells and installing tools", body: nix },
-	{ name: "pr", description: "Pull request hygiene, review records, and culprit attribution", body: pr },
+	{
+		name: "nix",
+		description: "Nix dev shells and installing tools",
+		body: nix,
+	},
+	{
+		name: "pr",
+		description:
+			"Pull request hygiene, review records, and culprit attribution",
+		body: pr,
+	},
 	{
 		name: "prompting",
 		description: "Writing and trimming agent instructions and skills",
 		body: guideSections(["Prompting"]),
 	},
-	{ name: "review", description: "Shared adversarial code review rules", body: review },
-	{ name: "rust", description: "Rust crate conventions, async polls, semver, and testing", body: rust },
-	{ name: "ts", description: "TypeScript/Bun boundaries, teardown, packaging, and browser verification", body: ts },
-	{ name: "uniffi", description: "UniFFI exports, cross-language wrappers, and Python bindings", body: uniffi },
+	{
+		name: "review",
+		description: "Shared adversarial code review rules",
+		body: review,
+	},
+	{
+		name: "rust",
+		description: "Rust crate conventions, async polls, semver, and testing",
+		body: rust,
+	},
+	{
+		name: "ts",
+		description:
+			"TypeScript/Bun boundaries, teardown, packaging, and browser verification",
+		body: ts,
+	},
+	{
+		name: "uniffi",
+		description: "UniFFI exports, cross-language wrappers, and Python bindings",
+		body: uniffi,
+	},
 ];
 
 /** The pack called `name` (case-insensitive), or throws listing the available packs. */
 export function contextPack(name: string): ContextPack {
-	const found = CONTEXT_PACKS.find((pack) => pack.name === name.trim().toLowerCase());
+	const found = CONTEXT_PACKS.find(
+		(pack) => pack.name === name.trim().toLowerCase(),
+	);
 	if (!found) {
-		throw new Error(`no context pack named ${name} (have: ${CONTEXT_PACKS.map((p) => p.name).join(", ")})`);
+		throw new Error(
+			`no context pack named ${name} (have: ${CONTEXT_PACKS.map((p) => p.name).join(", ")})`,
+		);
 	}
 	return found;
 }
@@ -63,32 +110,67 @@ export function contextPacks(names: readonly string[]): string {
 }
 
 const RUST_EXTS = new Set([".rs"]);
-const TS_EXTS = new Set([".ts", ".tsx", ".mts", ".cts", ".svelte", ".js", ".jsx", ".mjs", ".cjs"]);
+const TS_EXTS = new Set([
+	".ts",
+	".tsx",
+	".mts",
+	".cts",
+	".svelte",
+	".js",
+	".jsx",
+	".mjs",
+	".cjs",
+]);
 const UNIFFI_PATH = /(^|[/_-])(uniffi|ffi)([/_.-]|$)|\.udl$/i;
 const NIX_EXTS = new Set([".nix", ".just"]);
 const JUSTFILES = new Set(["justfile", ".justfile"]);
-const PROMPTING_FILES = new Set(["AGENTS.md", "CLAUDE.md", "REVIEW.md", "CONTRIBUTING.md", "CONTEXT.md", "SKILL.md"]);
+const PROMPTING_FILES = new Set([
+	"AGENTS.md",
+	"CLAUDE.md",
+	"REVIEW.md",
+	"CONTRIBUTING.md",
+	"CONTEXT.md",
+	"SKILL.md",
+]);
 const PROMPTING_DIR =
 	/(^|\/)(\.(claude|agents)\/(rules|repo-rules|skills|agents|commands)|assets\/(skills|context|audits))\//;
 
 /** The context packs relevant to a file path being read, created, or edited. */
-function packsForPath(path: string, found: Set<string>, writing: boolean, cwd?: string, root?: string): void {
+function packsForPath(
+	path: string,
+	found: Set<string>,
+	writing: boolean,
+	cwd?: string,
+	root?: string,
+): void {
 	const abs = cwd ? resolve(cwd, path) : path;
 	const normAbs = abs.replaceAll("\\", "/");
-	const rel = root && inside(abs, root) ? relative(root, abs).replaceAll("\\", "/") : null;
+	const rel =
+		root && inside(abs, root)
+			? relative(root, abs).replaceAll("\\", "/")
+			: null;
 	const base = basename(normAbs);
 	const ext = extname(base).toLowerCase();
 	if (RUST_EXTS.has(ext) || base === "Cargo.toml") found.add("rust");
-	if (TS_EXTS.has(ext) || base === "package.json" || base === "tsconfig.json") found.add("ts");
+	if (TS_EXTS.has(ext) || base === "package.json" || base === "tsconfig.json")
+		found.add("ts");
 	if (UNIFFI_PATH.test(rel ?? path.replaceAll("\\", "/"))) found.add("uniffi");
 	if (NIX_EXTS.has(ext) || JUSTFILES.has(base.toLowerCase())) found.add("nix");
-	if (writing && (PROMPTING_FILES.has(base) || (ext === ".md" && PROMPTING_DIR.test(rel ?? normAbs))))
+	if (
+		writing &&
+		(PROMPTING_FILES.has(base) ||
+			(ext === ".md" && PROMPTING_DIR.test(rel ?? normAbs)))
+	)
 		found.add("prompting");
 }
 
 /** The file paths a Read, Write, Edit, MultiEdit, or Codex `apply_patch` call touches, as given. */
-export function toolPaths(tool: string, input: Record<string, unknown>): string[] {
-	const text = (key: string) => (typeof input[key] === "string" ? (input[key] as string) : undefined);
+export function toolPaths(
+	tool: string,
+	input: Record<string, unknown>,
+): string[] {
+	const text = (key: string) =>
+		typeof input[key] === "string" ? (input[key] as string) : undefined;
 	switch (tool) {
 		case "Read":
 		case "Write":
@@ -123,21 +205,33 @@ function packsForCommand(command: string, found: Set<string>): void {
 		if (name === "gh" && args[0] === "pr") found.add("pr");
 		if (
 			name === "quest" &&
-			["pr", "ready", "merge", "review", "start", "iterate", "status"].includes(questCommand(args)[0] ?? "")
+			["pr", "ready", "merge", "review", "start", "iterate", "status"].includes(
+				questCommand(args)[0] ?? "",
+			)
 		)
 			found.add("pr");
-		if (name === "nix" || name.startsWith("nix-") || name === "just") found.add("nix");
+		if (name === "nix" || name.startsWith("nix-") || name === "just")
+			found.add("nix");
 	}
 	if (wrappers.has("nix") || wrappers.has("nix-shell")) found.add("nix");
 }
 
 /** The context pack names triggered by a `PreToolUse` tool call, in canonical order. */
-export function packsForToolCall(tool: string, input: Record<string, unknown>, cwd?: string, root?: string): string[] {
+export function packsForToolCall(
+	tool: string,
+	input: Record<string, unknown>,
+	cwd?: string,
+	root?: string,
+): string[] {
 	const found = new Set<string>();
 	const writing = tool !== "Read";
-	for (const path of toolPaths(tool, input)) packsForPath(path, found, writing, cwd, root);
-	if (tool === "Bash" && typeof input.command === "string") packsForCommand(input.command, found);
-	return CONTEXT_PACKS.filter((pack) => found.has(pack.name)).map((pack) => pack.name);
+	for (const path of toolPaths(tool, input))
+		packsForPath(path, found, writing, cwd, root);
+	if (tool === "Bash" && typeof input.command === "string")
+		packsForCommand(input.command, found);
+	return CONTEXT_PACKS.filter((pack) => found.has(pack.name)).map(
+		(pack) => pack.name,
+	);
 }
 
 /**
@@ -168,7 +262,9 @@ export type Rule = {
 
 /** Whether `path` is `root` or inside it; both resolved. */
 function inside(path: string, root: string): boolean {
-	return path === root || path.startsWith(root.endsWith(sep) ? root : root + sep);
+	return (
+		path === root || path.startsWith(root.endsWith(sep) ? root : root + sep)
+	);
 }
 
 /** The resolved path, or null when nothing is there (a missing directory or a dangling link). */
@@ -183,7 +279,9 @@ function real(path: string): string | null {
 }
 
 /** Bun's YAML parser; the CLI runs only on Bun, whose global types stay out of the program's. */
-const YAML = (globalThis as unknown as { Bun: { YAML: { parse(text: string): unknown } } }).Bun.YAML;
+const YAML = (
+	globalThis as unknown as { Bun: { YAML: { parse(text: string): unknown } } }
+).Bun.YAML;
 
 /** A `repos:` pattern: a GitHub `owner/repo`, or `owner/*` for every repository of the owner. */
 const REPO_PATTERN = /^[A-Za-z0-9_-]+\/(?:[A-Za-z0-9._-]+|\*)$/;
@@ -200,40 +298,62 @@ export function parseRule(
 	const missing = { error: "`repos` is required under ~/.agents/repo-rules" };
 	// Some Windows editors start a file with a byte-order mark, which would hide its frontmatter.
 	const text = raw.startsWith("\uFEFF") ? raw.slice(1) : raw;
-	if (!/^---\r?\n/.test(text)) return scoped ? missing : { paths: [], repos: [], body: text };
+	if (!/^---\r?\n/.test(text))
+		return scoped ? missing : { paths: [], repos: [], body: text };
 	const match = /^---\r?\n(?:([\s\S]*?)\r?\n)?---[ \t]*(?:\r?\n|$)/.exec(text);
 	if (!match) return { error: "frontmatter has no closing `---` line" };
 	let front: unknown;
 	try {
 		front = YAML.parse(match[1] ?? "");
 	} catch (error) {
-		return { error: `frontmatter is not YAML: ${error instanceof Error ? error.message : String(error)}` };
+		return {
+			error: `frontmatter is not YAML: ${error instanceof Error ? error.message : String(error)}`,
+		};
 	}
 	const body = text.slice(match[0].length);
-	if (front === null || front === undefined) return scoped ? missing : { paths: [], repos: [], body };
-	if (typeof front !== "object" || Array.isArray(front)) return { error: "frontmatter is not a YAML mapping" };
+	if (front === null || front === undefined)
+		return scoped ? missing : { paths: [], repos: [], body };
+	if (typeof front !== "object" || Array.isArray(front))
+		return { error: "frontmatter is not a YAML mapping" };
 	const fields = front as Record<string, unknown>;
 	let repos: string[] = [];
 	if (!scoped) {
-		if ("repos" in fields) return { error: "`repos` is read only under ~/.agents/repo-rules" };
+		if ("repos" in fields)
+			return { error: "`repos` is read only under ~/.agents/repo-rules" };
 	} else {
 		const value = fields.repos;
 		if (value === undefined || value === null) return missing;
-		repos = typeof value === "string" ? [value] : Array.isArray(value) ? value : [];
-		if (repos.length === 0 || !repos.every((repo) => typeof repo === "string" && REPO_PATTERN.test(repo)))
-			return { error: "`repos` is not an `owner/repo` or `owner/*`, or a non-empty list of them" };
+		repos =
+			typeof value === "string" ? [value] : Array.isArray(value) ? value : [];
+		if (
+			repos.length === 0 ||
+			!repos.every(
+				(repo) => typeof repo === "string" && REPO_PATTERN.test(repo),
+			)
+		)
+			return {
+				error:
+					"`repos` is not an `owner/repo` or `owner/*`, or a non-empty list of them",
+			};
 	}
 	const paths = fields.paths;
 	if (paths === undefined || paths === null) return { paths: [], repos, body };
 	if (typeof paths === "string") return { paths: [paths], repos, body };
-	if (Array.isArray(paths) && paths.every((glob) => typeof glob === "string")) return { paths, repos, body };
+	if (Array.isArray(paths) && paths.every((glob) => typeof glob === "string"))
+		return { paths, repos, body };
 	return { error: "`paths` is not a glob or a list of globs" };
 }
 
 /** Whether a `repos:` pattern names `origin`, ignoring case. */
-function matchesRepo(pattern: string, origin: { owner: string; repo: string }): boolean {
+function matchesRepo(
+	pattern: string,
+	origin: { owner: string; repo: string },
+): boolean {
 	const [owner, repo] = pattern.toLowerCase().split("/");
-	return owner === origin.owner.toLowerCase() && (repo === "*" || repo === origin.repo.toLowerCase());
+	return (
+		owner === origin.owner.toLowerCase() &&
+		(repo === "*" || repo === origin.repo.toLowerCase())
+	);
 }
 
 /**
@@ -258,25 +378,50 @@ export function discoverRules(
 	const home = env.HOME || homedir();
 	const claude = env.CLAUDE_CONFIG_DIR || join(home, ".claude");
 	const checkout = root === null ? null : realpathSync(root);
-	const sources: { top: string; native: boolean; repo: boolean; scoped?: boolean }[] = [
+	const sources: {
+		top: string;
+		native: boolean;
+		repo: boolean;
+		scoped?: boolean;
+	}[] = [
 		{ top: join(claude, "rules"), native: true, repo: false },
-		...(root === null ? [] : [{ top: join(root, ".claude", "rules"), native: true, repo: true }]),
+		...(root === null
+			? []
+			: [{ top: join(root, ".claude", "rules"), native: true, repo: true }]),
 		{ top: join(home, ".agents", "rules"), native: false, repo: false },
-		{ top: join(home, ".agents", "repo-rules"), native: false, repo: false, scoped: true },
-		...(root === null ? [] : [{ top: join(root, ".agents", "rules"), native: false, repo: true }]),
+		{
+			top: join(home, ".agents", "repo-rules"),
+			native: false,
+			repo: false,
+			scoped: true,
+		},
+		...(root === null
+			? []
+			: [{ top: join(root, ".agents", "rules"), native: false, repo: true }]),
 	];
 	// Every route to a rule file in discovery order, deduplicated only once the linked ones are vouched for.
-	type Found = { name: string; path: string; native: boolean; scoped: boolean } & (
-		{ target: string; linked: boolean } | { error: string; key: string }
-	);
+	type Found = {
+		name: string;
+		path: string;
+		native: boolean;
+		scoped: boolean;
+	} & ({ target: string; linked: boolean } | { error: string; key: string });
 	const found: Found[] = [];
 	for (const { top, native, repo, scoped = false } of sources) {
 		const confine = repo ? checkout : null;
-		const name = (path: string) => relative(top, path).replace(/\.md$/, "").split(sep).join("/") || ".";
+		const name = (path: string) =>
+			relative(top, path).replace(/\.md$/, "").split(sep).join("/") || ".";
 		// `key` is where the entry resolves to as far as it can, so a mirror reports it once.
 		const failed = (path: string, key: string, error: unknown) => {
 			const message = error instanceof Error ? error.message : String(error);
-			found.push({ name: name(path), path, native, scoped, key, error: `cannot read: ${message}` });
+			found.push({
+				name: name(path),
+				path,
+				native,
+				scoped,
+				key,
+				error: `cannot read: ${message}`,
+			});
 		};
 		// Directories this walk entered, so a link back up ends instead of looping.
 		const visited = new Set<string>();
@@ -294,12 +439,14 @@ export function discoverRules(
 				const path = join(dir, entry);
 				try {
 					const target = real(path);
-					if (target === null || (confine !== null && !inside(target, confine))) continue;
+					if (target === null || (confine !== null && !inside(target, confine)))
+						continue;
 					const linked = viaLink || target !== join(resolved, entry);
 					const stat = statSync(target);
 					// An alias into this tree adds no file the walk does not reach directly, where it needs no vouching.
 					if (stat.isDirectory()) {
-						if (!(target !== join(resolved, entry) && inside(target, tree))) walk(path, target, linked);
+						if (!(target !== join(resolved, entry) && inside(target, tree)))
+							walk(path, target, linked);
 					} else if (stat.isFile() && entry.endsWith(".md"))
 						found.push({
 							name: name(path),
@@ -316,20 +463,29 @@ export function discoverRules(
 		};
 		try {
 			const resolved = real(top);
-			if (resolved === null || (confine !== null && !inside(resolved, confine))) continue;
-			const lexical = confine === null ? resolved : join(confine, relative(root!, top));
+			if (resolved === null || (confine !== null && !inside(resolved, confine)))
+				continue;
+			const lexical =
+				confine === null ? resolved : join(confine, relative(root!, top));
 			tree = resolved;
-			if (statSync(resolved).isDirectory()) walk(top, resolved, resolved !== lexical);
+			if (statSync(resolved).isDirectory())
+				walk(top, resolved, resolved !== lexical);
 		} catch (error) {
 			failed(top, top, error);
 		}
 	}
 	// A file some route reaches without a link needs no vouching; git vouches for the rest.
-	const direct = new Set(found.flatMap((route) => ("target" in route && !route.linked ? [route.target] : [])));
+	const direct = new Set(
+		found.flatMap((route) =>
+			"target" in route && !route.linked ? [route.target] : [],
+		),
+	);
 	const unvouched = [
 		...new Set(
 			found.flatMap((route) =>
-				"target" in route && route.linked && !direct.has(route.target) ? [route.target] : [],
+				"target" in route && route.linked && !direct.has(route.target)
+					? [route.target]
+					: [],
 			),
 		),
 	];
@@ -357,8 +513,11 @@ export function discoverRules(
 	// The checkout's GitHub `origin`, read once and only when a `repos:` rule needs it.
 	let origin: { owner: string; repo: string } | null | undefined;
 	const originMatches = (repos: readonly string[]) => {
-		if (origin === undefined) origin = checkout === null ? null : originRepository(checkout);
-		return origin !== null && repos.some((pattern) => matchesRepo(pattern, origin!));
+		if (origin === undefined)
+			origin = checkout === null ? null : originRepository(checkout);
+		return (
+			origin !== null && repos.some((pattern) => matchesRepo(pattern, origin!))
+		);
 	};
 	const seen = new Set<string>();
 	const rules: Rule[] = [];
@@ -368,7 +527,8 @@ export function discoverRules(
 		if ("error" in route) {
 			if (seen.has(route.key)) continue;
 			seen.add(route.key);
-			if (include) rules.push({ name, path, real: path, native, error: route.error });
+			if (include)
+				rules.push({ name, path, real: path, native, error: route.error });
 			continue;
 		}
 		const { target } = route;
@@ -390,11 +550,18 @@ export function discoverRules(
 		if (!include) continue;
 		try {
 			const parsed = parseRule(readFileSync(target, "utf8"), route.scoped);
-			if ("repos" in parsed && route.scoped && !originMatches(parsed.repos)) continue;
+			if ("repos" in parsed && route.scoped && !originMatches(parsed.repos))
+				continue;
 			rules.push({ name, path, real: target, native, ...parsed });
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error);
-			rules.push({ name, path, real: target, native, error: `cannot read: ${message}` });
+			rules.push({
+				name,
+				path,
+				real: target,
+				native,
+				error: `cannot read: ${message}`,
+			});
 		}
 	}
 	return rules;
@@ -410,17 +577,27 @@ export function ruleKey(rule: Rule): string {
  * tool call's in `cwd`: a relative glob matches a path inside the checkout at
  * `root`, relative to it, and an absolute glob matches any absolute path.
  */
-export function rulesForPaths(rules: readonly Rule[], paths: readonly string[], cwd: string, root: string): Rule[] {
+export function rulesForPaths(
+	rules: readonly Rule[],
+	paths: readonly string[],
+	cwd: string,
+	root: string,
+): Rule[] {
 	const absolute = paths.map((path) => resolve(cwd, path));
 	const local = absolute.flatMap((path) => {
 		const within = relative(root, path);
-		const outside = within === ".." || within.startsWith(`..${sep}`) || isAbsolute(within);
+		const outside =
+			within === ".." || within.startsWith(`..${sep}`) || isAbsolute(within);
 		return outside ? [] : [within.split(sep).join("/")];
 	});
 	return rules.filter(
 		(rule) =>
 			"paths" in rule &&
-			rule.paths.some((glob) => (isAbsolute(glob) ? absolute : local).some((path) => matchesGlob(path, glob))),
+			rule.paths.some((glob) =>
+				(isAbsolute(glob) ? absolute : local).some((path) =>
+					matchesGlob(path, glob),
+				),
+			),
 	);
 }
 
@@ -433,7 +610,11 @@ export function ruleBodies(rules: readonly Rule[]): string {
 const KEEP_MS = 7 * 86_400_000;
 
 /** Directory for one session (or subagent) under the context state directory, named by a hash so no ID can escape it; it holds a marker file per injected pack. */
-function stateDirectory(session: string, agent: string | null, env: NodeJS.ProcessEnv): string {
+function stateDirectory(
+	session: string,
+	agent: string | null,
+	env: NodeJS.ProcessEnv,
+): string {
 	const hash = createHash("sha256")
 		.update(`${session}\0${agent ?? ""}`)
 		.digest("hex")
@@ -447,7 +628,11 @@ function marker(key: string): string {
 }
 
 /** Clear recorded pack injections for a session, e.g. on startup, clear, or compact. */
-export function resetSessionPacks(session: string, agent: string | null, env: NodeJS.ProcessEnv = process.env): void {
+export function resetSessionPacks(
+	session: string,
+	agent: string | null,
+	env: NodeJS.ProcessEnv = process.env,
+): void {
 	if (!session) return;
 	rmSync(stateDirectory(session, agent, env), { recursive: true, force: true });
 }
@@ -485,7 +670,8 @@ export function claimSessionPacks(
 		const path = join(root, name);
 		if (path === dir) continue;
 		try {
-			if (now - statSync(path).mtimeMs > KEEP_MS) rmSync(path, { recursive: true, force: true });
+			if (now - statSync(path).mtimeMs > KEEP_MS)
+				rmSync(path, { recursive: true, force: true });
 		} catch {
 			// Another hook pruned it first.
 		}

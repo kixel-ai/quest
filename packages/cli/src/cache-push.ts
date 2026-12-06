@@ -4,7 +4,13 @@
 // and the Worker signs and stores each narinfo, then keeps the paths a public `main` build reused another 30 days.
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { createWriteStream, mkdtempSync, openAsBlob, realpathSync, rmSync } from "node:fs";
+import {
+	createWriteStream,
+	mkdtempSync,
+	openAsBlob,
+	realpathSync,
+	rmSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { pipeline } from "node:stream/promises";
@@ -104,7 +110,9 @@ function narHash(text: string): string {
 	const hex = /^sha256:([0-9a-f]{64})$/.exec(text)?.[1];
 	if (hex !== undefined) return `sha256:${nix32(Buffer.from(hex, "hex"))}`;
 	if (/^sha256:[0-9a-df-np-sv-z]{52}$/.test(text)) return text;
-	throw new Error(`nix path-info reported a NarHash quest cannot read: ${text}`);
+	throw new Error(
+		`nix path-info reported a NarHash quest cannot read: ${text}`,
+	);
 }
 
 /** The closure `nix path-info --json` reports: an object from each store path to its metadata. */
@@ -112,29 +120,41 @@ export function parsePathInfo(json: string): PathInfo[] {
 	const value: unknown = JSON.parse(json);
 	if (typeof value !== "object" || value === null || Array.isArray(value))
 		throw new Error("nix path-info --json printed no object of store paths");
-	return Object.entries(value as Record<string, unknown>).map(([path, entry]) => {
-		const info = entry as Record<string, unknown> | null;
-		if (!path.startsWith("/nix/store/") || info === null || typeof info !== "object")
-			throw new Error(`nix path-info reported no valid path for ${path}`);
-		const { narSize, references, deriver, ca } = info;
-		if (
-			typeof info.narHash !== "string" ||
-			typeof narSize !== "number" ||
-			!Array.isArray(references) ||
-			!references.every((ref) => typeof ref === "string" && ref.startsWith("/nix/store/")) ||
-			(deriver !== null && deriver !== undefined && typeof deriver !== "string") ||
-			(ca !== null && ca !== undefined && typeof ca !== "string")
-		)
-			throw new Error(`nix path-info reported metadata quest cannot read for ${path}`);
-		return {
-			path,
-			narHash: narHash(info.narHash),
-			narSize,
-			references: references as string[],
-			deriver: deriver ?? null,
-			ca: ca ?? null,
-		};
-	});
+	return Object.entries(value as Record<string, unknown>).map(
+		([path, entry]) => {
+			const info = entry as Record<string, unknown> | null;
+			if (
+				!path.startsWith("/nix/store/") ||
+				info === null ||
+				typeof info !== "object"
+			)
+				throw new Error(`nix path-info reported no valid path for ${path}`);
+			const { narSize, references, deriver, ca } = info;
+			if (
+				typeof info.narHash !== "string" ||
+				typeof narSize !== "number" ||
+				!Array.isArray(references) ||
+				!references.every(
+					(ref) => typeof ref === "string" && ref.startsWith("/nix/store/"),
+				) ||
+				(deriver !== null &&
+					deriver !== undefined &&
+					typeof deriver !== "string") ||
+				(ca !== null && ca !== undefined && typeof ca !== "string")
+			)
+				throw new Error(
+					`nix path-info reported metadata quest cannot read for ${path}`,
+				);
+			return {
+				path,
+				narHash: narHash(info.narHash),
+				narSize,
+				references: references as string[],
+				deriver: deriver ?? null,
+				ca: ca ?? null,
+			};
+		},
+	);
 }
 
 /** A store path's hash part, which names its narinfo. */
@@ -219,7 +239,11 @@ async function dump(nix: Nix, info: PathInfo, dir: string): Promise<Dumped> {
  * Runs `work` over `items`, at most `limit` at once, in order. The first failure aborts the signal every item got,
  * starts no other item, and throws at once without waiting for the rest to settle.
  */
-async function each<T, R>(items: T[], limit: number, work: (item: T, signal: AbortSignal) => Promise<R>): Promise<R[]> {
+async function each<T, R>(
+	items: T[],
+	limit: number,
+	work: (item: T, signal: AbortSignal) => Promise<R>,
+): Promise<R[]> {
 	const out: R[] = new Array(items.length);
 	const abort = new AbortController();
 	let next = 0;
@@ -235,14 +259,17 @@ async function each<T, R>(items: T[], limit: number, work: (item: T, signal: Abo
 			}
 		}
 	};
-	await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+	await Promise.all(
+		Array.from({ length: Math.min(limit, items.length) }, worker),
+	);
 	return out;
 }
 
 /** `items` in consecutive slices of at most `size`. */
 function chunks<T>(items: T[], size: number): T[][] {
 	const out: T[][] = [];
-	for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
+	for (let i = 0; i < items.length; i += size)
+		out.push(items.slice(i, i + size));
 	return out;
 }
 
@@ -284,7 +311,8 @@ class Token {
 	/** The job's token source, failing before anything is built when the job cannot ask GitHub for one. */
 	static async open(io: PushIO): Promise<Token> {
 		const request = tokenRequest(io.env);
-		if (request === null) throw new Error(noTokenRequest("quest cache push", OIDC_AUDIENCE));
+		if (request === null)
+			throw new Error(noTokenRequest("quest cache push", OIDC_AUDIENCE));
 		const token = new Token(io, request);
 		await token.get();
 		return token;
@@ -292,7 +320,8 @@ class Token {
 
 	async get(): Promise<string> {
 		// A minute's margin, so a token never expires between this and the Worker's check.
-		if (this.value !== null && this.expires - this.io.now() > 60_000) return this.value;
+		if (this.value !== null && this.expires - this.io.now() > 60_000)
+			return this.value;
 		this.renewal ??= this.renew().finally(() => {
 			this.renewal = null;
 		});
@@ -300,14 +329,20 @@ class Token {
 	}
 
 	private async renew(): Promise<string> {
-		const value = await actionsToken(this.request, OIDC_AUDIENCE, this.io.fetch);
+		const value = await actionsToken(
+			this.request,
+			OIDC_AUDIENCE,
+			this.io.fetch,
+		);
 		// Read only to pick the cache and when to ask again; Kixel Quest verifies the token.
-		const claims = JSON.parse(Buffer.from(value.split(".")[1] ?? "", "base64url").toString("utf8")) as Record<
-			string,
-			unknown
-		>;
+		const claims = JSON.parse(
+			Buffer.from(value.split(".")[1] ?? "", "base64url").toString("utf8"),
+		) as Record<string, unknown>;
 		if (this.value === null)
-			this.claims = { visibility: String(claims.repository_visibility), ref: String(claims.ref) };
+			this.claims = {
+				visibility: String(claims.repository_visibility),
+				ref: String(claims.ref),
+			};
 		this.value = value;
 		this.expires = Number(claims.exp) * 1000;
 		return value;
@@ -318,7 +353,10 @@ class Token {
  * Selects `private` for private or internal repositories. The cache Worker routes it to the owner's bucket.
  * Public tags select `public-release` and public branches select `public-ci`.
  */
-export function targetCache(claims: { visibility: string; ref: string }): Cache {
+export function targetCache(claims: {
+	visibility: string;
+	ref: string;
+}): Cache {
 	if (claims.visibility !== "public") return "private";
 	return claims.ref.startsWith("refs/tags/") ? "public-release" : "public-ci";
 }
@@ -328,12 +366,19 @@ async function refusal(path: string, response: Response): Promise<Error> {
 	const text = await response.text();
 	let reason = text.trim();
 	try {
-		const body = JSON.parse(text) as { error?: unknown; missing?: unknown; conflicts?: unknown };
+		const body = JSON.parse(text) as {
+			error?: unknown;
+			missing?: unknown;
+			conflicts?: unknown;
+		};
 		if (typeof body.error === "string") reason = body.error;
 		for (const list of [body.missing, body.conflicts])
-			if (Array.isArray(list) && list.length > 0) reason += `\n  ${list.join("\n  ")}`;
+			if (Array.isArray(list) && list.length > 0)
+				reason += `\n  ${list.join("\n  ")}`;
 	} catch {}
-	return new Error(`Kixel Quest answered ${response.status} to POST ${path}: ${reason}`);
+	return new Error(
+		`Kixel Quest answered ${response.status} to POST ${path}: ${reason}`,
+	);
 }
 
 /**
@@ -353,7 +398,10 @@ async function post(
 		async () =>
 			io.fetch(`${NIX_CACHE}${path}`, {
 				method: "POST",
-				headers: { Authorization: `Bearer ${await token.get()}`, "Content-Type": "application/json" },
+				headers: {
+					Authorization: `Bearer ${await token.get()}`,
+					"Content-Type": "application/json",
+				},
 				body: text,
 				signal,
 			}),
@@ -365,14 +413,22 @@ async function post(
 }
 
 /** Uploads each dumped NAR through the URL Kixel Quest presigns for it. */
-async function upload(io: PushIO, token: Token, cache: Cache, dumped: Dumped[]): Promise<void> {
+async function upload(
+	io: PushIO,
+	token: Token,
+	cache: Cache,
+	dumped: Dumped[],
+): Promise<void> {
 	const keys = [...new Set(dumped.map((nar) => nar.key))];
 	const answer = await post(io, token, "/push/upload", { cache, nars: keys });
-	const uploads = answer.uploads as Record<string, { url: string; headers: Record<string, string> }> | undefined;
+	const uploads = answer.uploads as
+		| Record<string, { url: string; headers: Record<string, string> }>
+		| undefined;
 	const files = new Map(dumped.map((nar) => [nar.key, nar.file]));
 	await each(keys, UPLOADS, async (key, signal) => {
 		const target = uploads?.[key];
-		if (target === undefined) throw new Error(`Kixel Quest presigned no upload for ${key}`);
+		if (target === undefined)
+			throw new Error(`Kixel Quest presigned no upload for ${key}`);
 		// B2 answers 500 or 503 when it asks for the same request again.
 		const response = await resend(
 			io,
@@ -387,7 +443,10 @@ async function upload(io: PushIO, token: Token, cache: Cache, dumped: Dumped[]):
 			signal,
 		);
 		const text = await response.text();
-		if (!response.ok) throw new Error(`B2 answered ${response.status} to the upload of ${key}: ${text.trim()}`);
+		if (!response.ok)
+			throw new Error(
+				`B2 answered ${response.status} to the upload of ${key}: ${text.trim()}`,
+			);
 	});
 }
 
@@ -396,18 +455,28 @@ async function upload(io: PushIO, token: Token, cache: Cache, dumped: Dumped[]):
  * batch's narinfos in parallel, so a path referencing another in the batch starts the next one: no narinfo is stored
  * before its references', and a failed batch stops the push before any path referencing it.
  */
-async function narinfos(io: PushIO, token: Token, cache: Cache, dumped: Dumped[]): Promise<void> {
+async function narinfos(
+	io: PushIO,
+	token: Token,
+	cache: Cache,
+	dumped: Dumped[],
+): Promise<void> {
 	let batch: string[] = [];
 	const paths = new Set<string>();
 	let bytes = 0;
 	const flush = async () => {
-		if (batch.length > 0) await post(io, token, "/push/narinfo", { cache, narinfos: batch });
+		if (batch.length > 0)
+			await post(io, token, "/push/narinfo", { cache, narinfos: batch });
 		batch = [];
 		paths.clear();
 		bytes = 0;
 	};
 	for (const { info, narinfo } of dumped) {
-		if (bytes + narinfo.length > NARINFO_BYTES || info.references.some((ref) => paths.has(ref))) await flush();
+		if (
+			bytes + narinfo.length > NARINFO_BYTES ||
+			info.references.some((ref) => paths.has(ref))
+		)
+			await flush();
 		batch.push(narinfo);
 		paths.add(info.path);
 		bytes += narinfo.length;
@@ -416,29 +485,47 @@ async function narinfos(io: PushIO, token: Token, cache: Cache, dumped: Dumped[]
 }
 
 /** The hash part of each path in `hashes` Kixel Quest's `cache` lacks. */
-async function lacking(io: PushIO, token: Token, cache: Cache, hashes: string[]): Promise<Set<string>> {
+async function lacking(
+	io: PushIO,
+	token: Token,
+	cache: Cache,
+	hashes: string[],
+): Promise<Set<string>> {
 	const out = new Set<string>();
 	await each(chunks(hashes, HASH_BATCH), QUERIES, async (batch, signal) => {
-		const answer = await post(io, token, "/push/missing", { cache, hashes: batch }, signal);
+		const answer = await post(
+			io,
+			token,
+			"/push/missing",
+			{ cache, hashes: batch },
+			signal,
+		);
 		if (!Array.isArray(answer.missing))
-			throw new Error("Kixel Quest's /push/missing answer lists no missing paths");
+			throw new Error(
+				"Kixel Quest's /push/missing answer lists no missing paths",
+			);
 		for (const hash of answer.missing) out.add(String(hash));
 	});
 	return out;
 }
 
 /** Keeps each reused path in nix-public-ci another 30 days, and counts how many only a release holds. */
-async function refresh(io: PushIO, token: Token, hashes: string[]): Promise<{ refreshed: number; release: number }> {
+async function refresh(
+	io: PushIO,
+	token: Token,
+	hashes: string[],
+): Promise<{ refreshed: number; release: number }> {
 	const counts = { refreshed: 0, release: 0 };
 	await each(chunks(hashes, HASH_BATCH), QUERIES, async (batch, signal) => {
-		const answer = (await post(io, token, "/push/refresh", { hashes: batch }, signal)).hashes as Record<
-			string,
-			unknown
-		>;
+		const answer = (
+			await post(io, token, "/push/refresh", { hashes: batch }, signal)
+		).hashes as Record<string, unknown>;
 		for (const hash of batch) {
 			const outcome = answer?.[hash];
 			if (outcome !== "refreshed" && outcome !== "release")
-				throw new Error(`Kixel Quest's /push/refresh answered ${String(outcome)} for ${hash}`);
+				throw new Error(
+					`Kixel Quest's /push/refresh answered ${String(outcome)} for ${hash}`,
+				);
 			counts[outcome]++;
 		}
 	});
@@ -462,7 +549,9 @@ export async function push(root: string, io: PushIO): Promise<void> {
 	const token = await Token.open(io);
 	const cache = targetCache(token.claims);
 
-	const work = mkdtempSync(join(io.env.RUNNER_TEMP || tmpdir(), "quest-cache-"));
+	const work = mkdtempSync(
+		join(io.env.RUNNER_TEMP || tmpdir(), "quest-cache-"),
+	);
 	try {
 		const system = await io.nix.system();
 		const roots: string[] = [];
@@ -471,7 +560,8 @@ export async function push(root: string, io: PushIO): Promise<void> {
 			io.stderr(`quest: building ${attr}\n`);
 			// Rooted in the work directory, so a garbage collection while the push runs keeps them.
 			const link = join(work, `root-${i}`);
-			if (entry.split(".")[0] === "devShells") roots.push(await io.nix.develop(top, attr, link));
+			if (entry.split(".")[0] === "devShells")
+				roots.push(await io.nix.develop(top, attr, link));
 			else roots.push(...(await io.nix.build(top, attr, link)));
 		}
 
@@ -482,12 +572,18 @@ export async function push(root: string, io: PushIO): Promise<void> {
 			cache,
 			closure.map((info) => hashOf(info.path)),
 		);
-		const pending = referencesFirst(closure.filter((info) => missing.has(hashOf(info.path))));
-		io.stderr(`quest: ${closure.length} paths in the closure, ${pending.length} for ${cache} to upload\n`);
+		const pending = referencesFirst(
+			closure.filter((info) => missing.has(hashOf(info.path))),
+		);
+		io.stderr(
+			`quest: ${closure.length} paths in the closure, ${pending.length} for ${cache} to upload\n`,
+		);
 
 		let uploaded = 0;
 		for (const round of chunks(pending, ROUND)) {
-			const dumped = await each(round, DUMPS, (info) => dump(io.nix, info, work));
+			const dumped = await each(round, DUMPS, (info) =>
+				dump(io.nix, info, work),
+			);
 			await upload(io, token, cache, dumped);
 			await narinfos(io, token, cache, dumped);
 			for (const nar of dumped) rmSync(nar.file, { force: true });
@@ -497,9 +593,13 @@ export async function push(root: string, io: PushIO): Promise<void> {
 
 		// Only nix-public-ci expires: a release keeps every path, and a private push leaves the rest to public pushes.
 		if (cache === "public-ci" && missing.size < closure.length) {
-			const reused = closure.map((info) => hashOf(info.path)).filter((hash) => !missing.has(hash));
+			const reused = closure
+				.map((info) => hashOf(info.path))
+				.filter((hash) => !missing.has(hash));
 			const { refreshed, release } = await refresh(io, token, reused);
-			io.stderr(`quest: refreshed ${refreshed} reused paths, ${release} held by a release\n`);
+			io.stderr(
+				`quest: refreshed ${refreshed} reused paths, ${release} held by a release\n`,
+			);
 		}
 		io.stderr(`quest: pushed ${pending.length} paths to ${cache}\n`);
 	} finally {
@@ -510,28 +610,57 @@ export async function push(root: string, io: PushIO): Promise<void> {
 /** Runs `nix` with `args` from `cwd`, its log on this process's stderr, and returns what it printed. */
 function nix(args: string[], cwd?: string): Promise<string> {
 	return new Promise((resolve, reject) => {
-		const child = spawn("nix", args, { cwd, stdio: ["ignore", "pipe", "inherit"] });
+		const child = spawn("nix", args, {
+			cwd,
+			stdio: ["ignore", "pipe", "inherit"],
+		});
 		let out = "";
-		child.stdout.setEncoding("utf8").on("data", (text: string) => void (out += text));
+		child.stdout
+			.setEncoding("utf8")
+			.on("data", (text: string) => void (out += text));
 		child.on("error", reject);
 		child.on("close", (code) =>
-			code === 0 ? resolve(out) : reject(new Error(`nix ${args.join(" ")} exited with ${code}`)),
+			code === 0
+				? resolve(out)
+				: reject(new Error(`nix ${args.join(" ")} exited with ${code}`)),
 		);
 	});
 }
 
 /** The Nix on PATH. */
 export const realNix: Nix = {
-	system: async () => (await nix(["eval", "--impure", "--raw", "--expr", "builtins.currentSystem"])).trim(),
+	system: async () =>
+		(
+			await nix([
+				"eval",
+				"--impure",
+				"--raw",
+				"--expr",
+				"builtins.currentSystem",
+			])
+		).trim(),
 	build: async (top, attr, link) =>
-		(await nix(["build", "--print-out-paths", "--out-link", link, `.#${attr}`], top)).split("\n").filter(Boolean),
+		(
+			await nix(
+				["build", "--print-out-paths", "--out-link", link, `.#${attr}`],
+				top,
+			)
+		)
+			.split("\n")
+			.filter(Boolean),
 	develop: async (top, attr, profile) => {
-		await nix(["develop", "--profile", profile, `.#${attr}`, "--command", "true"], top);
+		await nix(
+			["develop", "--profile", profile, `.#${attr}`, "--command", "true"],
+			top,
+		);
 		return realpathSync(profile);
 	},
-	closure: async (paths) => parsePathInfo(await nix(["path-info", "--recursive", "--json", ...paths])),
+	closure: async (paths) =>
+		parsePathInfo(await nix(["path-info", "--recursive", "--json", ...paths])),
 	dump: async function* (path) {
-		const child = spawn("nix", ["store", "dump-path", path], { stdio: ["ignore", "pipe", "inherit"] });
+		const child = spawn("nix", ["store", "dump-path", path], {
+			stdio: ["ignore", "pipe", "inherit"],
+		});
 		const closed = new Promise<number | null>((resolve, reject) => {
 			child.on("error", reject);
 			child.on("close", resolve);
@@ -543,6 +672,7 @@ export const realNix: Nix = {
 			if (child.exitCode === null) child.kill();
 		}
 		const code = await closed;
-		if (code !== 0) throw new Error(`nix store dump-path ${path} exited with ${code}`);
+		if (code !== 0)
+			throw new Error(`nix store dump-path ${path} exited with ${code}`);
 	},
 };

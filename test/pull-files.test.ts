@@ -4,7 +4,12 @@ import { execFileSync } from "node:child_process";
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 
-import { type PullFiles, forgeJson, parseForgeAnswer, parseForgeRequest } from "../packages/core/src/core";
+import {
+	type PullFiles,
+	forgeJson,
+	parseForgeAnswer,
+	parseForgeRequest,
+} from "../packages/core/src/core";
 import { type Output, main } from "../packages/cli/src/main";
 import type { GitHub } from "../packages/core/src/github/client";
 import { openPullFiles } from "../packages/core/src/github/files";
@@ -25,10 +30,15 @@ afterEach(() => {
 	unstubAllGlobals();
 });
 
-async function cli(...args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
+async function cli(
+	...args: string[]
+): Promise<{ code: number; stdout: string; stderr: string }> {
 	let stdout = "";
 	let stderr = "";
-	const out: Output = { stdout: (text) => void (stdout += text), stderr: (text) => void (stderr += text) };
+	const out: Output = {
+		stdout: (text) => void (stdout += text),
+		stderr: (text) => void (stderr += text),
+	};
 	const code = await main(args, out);
 	return { code, stdout, stderr };
 }
@@ -36,7 +46,8 @@ async function cli(...args: string[]): Promise<{ code: number; stdout: string; s
 /** A checkout whose origin is `url`. */
 function checkout(url: string): string {
 	const work = tempDir();
-	const run = (...args: string[]) => execFileSync("git", args, { cwd: work, stdio: "ignore" });
+	const run = (...args: string[]) =>
+		execFileSync("git", args, { cwd: work, stdio: "ignore" });
 	run("init", "-q");
 	run("remote", "add", "origin", url);
 	return work;
@@ -45,7 +56,10 @@ function checkout(url: string): string {
 describe("quest pr list off GitHub", () => {
 	test("outside a checkout, or with an origin on another forge, Kixel Quest's included, fails", async () => {
 		expect((await cli("--root", tempDir(), "pr", "list")).code).toBe(1);
-		for (const url of ["https://example.com/example/project.git", `${KIXEL}/example/project.git`]) {
+		for (const url of [
+			"https://example.com/example/project.git",
+			`${KIXEL}/example/project.git`,
+		]) {
 			const elsewhere = checkout(url);
 			expect(await cli("--root", elsewhere, "pr", "list")).toEqual({
 				code: 2,
@@ -59,11 +73,18 @@ describe("quest pr list off GitHub", () => {
 
 describe("quest pr list in a fork on GitHub", () => {
 	const json = (body: unknown) =>
-		new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } });
+		new Response(JSON.stringify(body), {
+			headers: { "content-type": "application/json" },
+		});
 	const info = (full: string, extra: object = {}) => {
 		const [owner, repo] = full.split("/");
 		return {
-			id: 1 + [...full].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 1_000_000_007, 7),
+			id:
+				1 +
+				[...full].reduce(
+					(h, c) => (h * 31 + c.charCodeAt(0)) % 1_000_000_007,
+					7,
+				),
 			owner: { login: owner },
 			name: repo,
 			default_branch: "main",
@@ -78,36 +99,51 @@ describe("quest pr list in a fork on GitHub", () => {
 		stubEnv("GH_TOKEN", "token");
 		stubEnv("XDG_CACHE_HOME", tempDir());
 		const asked: string[] = [];
-		stubGlobal("fetch", async (input: URL | string, init?: RequestInit & { body?: string }) => {
-			const url = new URL(input);
-			// Kixel Quest does not serve this repository, so the person's own token reads it.
-			if (url.origin === KIXEL) return kixel.fetch(input, init);
-			asked.push(url.pathname);
-			if (url.pathname === "/repos/me/project")
-				return json(info("me/project", { fork: true, parent: info("example/project") }));
-			if (url.pathname === "/repos/example/project") return json(info("example/project"));
-			if (url.pathname === "/repos/example/project/contents/quest/README.md") return json({});
-			if (url.pathname === "/graphql") {
-				const { variables } = JSON.parse(init!.body!) as { variables: { owner: string; repo: string } };
-				asked.push(`graphql ${variables.owner}/${variables.repo}`);
-				const nodes =
-					variables.owner === "example"
-						? [
-								{
-									number: 7,
-									url: "https://github.com/example/project/pull/7",
-									headRefOid: "h".repeat(40),
-									files: {
-										pageInfo: { hasNextPage: false },
-										nodes: [{ path: "quest/m0/a.md", changeType: "ADDED" }],
+		stubGlobal(
+			"fetch",
+			async (input: URL | string, init?: RequestInit & { body?: string }) => {
+				const url = new URL(input);
+				// Kixel Quest does not serve this repository, so the person's own token reads it.
+				if (url.origin === KIXEL) return kixel.fetch(input, init);
+				asked.push(url.pathname);
+				if (url.pathname === "/repos/me/project")
+					return json(
+						info("me/project", { fork: true, parent: info("example/project") }),
+					);
+				if (url.pathname === "/repos/example/project")
+					return json(info("example/project"));
+				if (url.pathname === "/repos/example/project/contents/quest/README.md")
+					return json({});
+				if (url.pathname === "/graphql") {
+					const { variables } = JSON.parse(init!.body!) as {
+						variables: { owner: string; repo: string };
+					};
+					asked.push(`graphql ${variables.owner}/${variables.repo}`);
+					const nodes =
+						variables.owner === "example"
+							? [
+									{
+										number: 7,
+										url: "https://github.com/example/project/pull/7",
+										headRefOid: "h".repeat(40),
+										files: {
+											pageInfo: { hasNextPage: false },
+											nodes: [{ path: "quest/m0/a.md", changeType: "ADDED" }],
+										},
 									},
-								},
-							]
-						: [];
-				return json({ data: { repository: { pullRequests: { pageInfo: { hasNextPage: false }, nodes } } } });
-			}
-			throw new Error(`unexpected request ${url.pathname}`);
-		});
+								]
+							: [];
+					return json({
+						data: {
+							repository: {
+								pullRequests: { pageInfo: { hasNextPage: false }, nodes },
+							},
+						},
+					});
+				}
+				throw new Error(`unexpected request ${url.pathname}`);
+			},
+		);
 		const work = checkout("https://github.com/me/project.git");
 
 		expect(await cli("--root", work, "pr", "list")).toEqual({
@@ -129,8 +165,10 @@ describe("quest pr list in a fork on GitHub", () => {
 			const url = new URL(input);
 			if (url.origin === KIXEL) return kixel.fetch(input, init);
 			asked.push(url.pathname);
-			if (url.pathname === "/repos/example/project") return json(info("example/project"));
-			if (url.pathname === "/repos/example/project/contents/quest/README.md") return json({});
+			if (url.pathname === "/repos/example/project")
+				return json(info("example/project"));
+			if (url.pathname === "/repos/example/project/contents/quest/README.md")
+				return json({});
 			throw new Error(`unexpected request ${url.pathname}`);
 		});
 		const work = checkout("https://github.com/example/project.git");
@@ -149,14 +187,29 @@ describe("the files wire", () => {
 	const pulls: PullFiles[] = [{ number: 3, url: "u", files: ["a", "b/c"] }];
 
 	test("round-trips, and refuses what Kixel Quest would", () => {
-		expect(parseForgeRequest("files", JSON.parse(forgeJson({ repository: REPOSITORY })))).toEqual({
+		expect(
+			parseForgeRequest(
+				"files",
+				JSON.parse(forgeJson({ repository: REPOSITORY })),
+			),
+		).toEqual({
 			repository: REPOSITORY,
 		});
-		expect(parseForgeAnswer("files", JSON.parse(forgeJson({ value: pulls, asOf: null }))).value).toEqual(pulls);
-		expect(() => parseForgeAnswer("files", { value: [{ ...pulls[0], files: [""] }], asOf: null })).toThrow(
-			"answer.value[0].files[0]",
-		);
-		expect(() => parseForgeRequest("files", { repository: REPOSITORY, state: "open" })).toThrow("no such field");
+		expect(
+			parseForgeAnswer(
+				"files",
+				JSON.parse(forgeJson({ value: pulls, asOf: null })),
+			).value,
+		).toEqual(pulls);
+		expect(() =>
+			parseForgeAnswer("files", {
+				value: [{ ...pulls[0], files: [""] }],
+				asOf: null,
+			}),
+		).toThrow("answer.value[0].files[0]");
+		expect(() =>
+			parseForgeRequest("files", { repository: REPOSITORY, state: "open" }),
+		).toThrow("no such field");
 	});
 });
 
@@ -180,9 +233,15 @@ describe("GitHub's files", () => {
 				return {
 					repository: {
 						pullRequests: {
-							pageInfo: { hasNextPage: first, endCursor: first ? "next" : null },
+							pageInfo: {
+								hasNextPage: first,
+								endCursor: first ? "next" : null,
+							},
 							nodes: first
-								? [node(9, [["src/z.ts", "MODIFIED"]]), node(2, [["quest/m0/a.md", "ADDED"]], true)]
+								? [
+										node(9, [["src/z.ts", "MODIFIED"]]),
+										node(2, [["quest/m0/a.md", "ADDED"]], true),
+									]
 								: [node(5, [["README.md", "DELETED"]])],
 						},
 					},
@@ -197,36 +256,61 @@ describe("GitHub's files", () => {
 			},
 		} as unknown as GitHub;
 
-		expect(await openPullFiles(github, { owner: "acme", repo: "proj" })).toEqual([
+		expect(
+			await openPullFiles(github, { owner: "acme", repo: "proj" }),
+		).toEqual([
 			{
 				number: 2,
 				url: "https://github.com/acme/proj/pull/2",
 				files: ["quest/m0/a.md", "src/renamed.ts"],
 			},
-			{ number: 5, url: "https://github.com/acme/proj/pull/5", files: ["README.md"] },
-			{ number: 9, url: "https://github.com/acme/proj/pull/9", files: ["src/z.ts"] },
+			{
+				number: 5,
+				url: "https://github.com/acme/proj/pull/5",
+				files: ["README.md"],
+			},
+			{
+				number: 9,
+				url: "https://github.com/acme/proj/pull/9",
+				files: ["src/z.ts"],
+			},
 		]);
-		expect(requests).toEqual(["graphql null", "/repos/acme/proj/pulls/2/files?per_page=100", "graphql next"]);
+		expect(requests).toEqual([
+			"graphql null",
+			"/repos/acme/proj/pulls/2/files?per_page=100",
+			"graphql next",
+		]);
 	});
 
 	test("a PR GitHub's REST cap may have cut fails", async () => {
 		const github = {
 			graphql: async () => ({
 				repository: {
-					pullRequests: { pageInfo: { hasNextPage: false }, nodes: [node(4, [["a", "ADDED"]], true)] },
+					pullRequests: {
+						pageInfo: { hasNextPage: false },
+						nodes: [node(4, [["a", "ADDED"]], true)],
+					},
 				},
 			}),
-			all: async () => Array.from({ length: 3000 }, (_, i) => ({ filename: `f${i}`, status: "added" })),
+			all: async () =>
+				Array.from({ length: 3000 }, (_, i) => ({
+					filename: `f${i}`,
+					status: "added",
+				})),
 		} as unknown as GitHub;
-		await expect(openPullFiles(github, { owner: "acme", repo: "proj" })).rejects.toThrow(
+		await expect(
+			openPullFiles(github, { owner: "acme", repo: "proj" }),
+		).rejects.toThrow(
 			"PR #4 changes at least 3000 files, more than GitHub lists",
 		);
 	});
 
 	test("a repository the token cannot read fails", async () => {
-		const github = { graphql: async () => ({ repository: null }) } as unknown as GitHub;
-		await expect(openPullFiles(github, { owner: "acme", repo: "proj" })).rejects.toThrow(
-			"cannot read acme/proj; check the repository and token",
-		);
+		const github = {
+			graphql: async () => ({ repository: null }),
+		} as unknown as GitHub;
+		await expect(
+			openPullFiles(github, { owner: "acme", repo: "proj" }),
+		).rejects.toThrow("cannot read acme/proj; check the repository and token");
 	});
 });

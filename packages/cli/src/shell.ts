@@ -37,9 +37,18 @@ const SEPARATORS = new Set([";", "&", "|", "(", ")", "\n"]);
  * The simple commands in `line`, in order, and whether the script uses a
  * background operator. Command substitutions stay inside their word.
  */
-export function parse(line: string): { commands: Simple[]; background: boolean } {
+export function parse(line: string): {
+	commands: Simple[];
+	background: boolean;
+} {
 	const commands: Simple[] = [];
-	const heredocs: { command: Simple; delimiter: string; tabs: boolean; literal: boolean; stdin: boolean }[] = [];
+	const heredocs: {
+		command: Simple;
+		delimiter: string;
+		tabs: boolean;
+		literal: boolean;
+		stdin: boolean;
+	}[] = [];
 	let command: Simple = { argv: [], redirects: [] };
 	let word: string | null = null;
 	let redirect: string | null = null;
@@ -57,7 +66,13 @@ export function parse(line: string): { commands: Simple[]; background: boolean }
 			command.argv.push(word);
 			command.argvEnd = i;
 		} else if (redirect === "<<" || redirect === "<<-")
-			heredocs.push({ command, delimiter: word, tabs: redirect === "<<-", literal: quoted, stdin: !fd });
+			heredocs.push({
+				command,
+				delimiter: word,
+				tabs: redirect === "<<-",
+				literal: quoted,
+				stdin: !fd,
+			});
 		else if (redirect === "<<<") {
 			// One on another descriptor, as in `3<<<`, is not the command's stdin.
 			if (!fd) {
@@ -79,7 +94,11 @@ export function parse(line: string): { commands: Simple[]; background: boolean }
 	};
 	const endCommand = () => {
 		endWord();
-		if (command.argv.length > 0 || command.redirects.length > 0 || heredocs.some((h) => h.command === command))
+		if (
+			command.argv.length > 0 ||
+			command.redirects.length > 0 ||
+			heredocs.some((h) => h.command === command)
+		)
 			commands.push(command);
 		command = { argv: [], redirects: [] };
 	};
@@ -93,7 +112,11 @@ export function parse(line: string): { commands: Simple[]; background: boolean }
 		while (j < line.length && depth > 0) {
 			const c = line[j]!;
 			if (c === "\\") j++;
-			else if (c === "'") j = line.indexOf("'", j + 1) === -1 ? line.length : line.indexOf("'", j + 1);
+			else if (c === "'")
+				j =
+					line.indexOf("'", j + 1) === -1
+						? line.length
+						: line.indexOf("'", j + 1);
 			else if (c === "(") depth++;
 			else if (c === ")") depth--;
 			j++;
@@ -104,7 +127,13 @@ export function parse(line: string): { commands: Simple[]; background: boolean }
 	while (i < line.length) {
 		const c = line[i]!;
 		if (c === "'" || c === '"' || c === "\\") quoted = true;
-		if ((c === "$" && line[i + 1] !== "'" && EXPANSION.test(line.slice(i, i + 2))) || c === "`") expands = true;
+		if (
+			(c === "$" &&
+				line[i + 1] !== "'" &&
+				EXPANSION.test(line.slice(i, i + 2))) ||
+			c === "`"
+		)
+			expands = true;
 		if (c === "`" || (c === "$" && line[i + 1] === "(")) command.runs = true;
 		if (c === "\\") {
 			if (line[i + 1] === "\n") i += 2;
@@ -140,11 +169,14 @@ export function parse(line: string): { commands: Simple[]; background: boolean }
 		} else if (c === "$" && line[i + 1] === "'") {
 			quoted = true;
 			let end = i + 2;
-			while (end < line.length && line[end] !== "'") end += line[end] === "\\" ? 2 : 1;
+			while (end < line.length && line[end] !== "'")
+				end += line[end] === "\\" ? 2 : 1;
 			append(
 				line
 					.slice(i + 2, end)
-					.replace(/\\([\\'n])/g, (_match, escaped: string) => (escaped === "n" ? "\n" : escaped)),
+					.replace(/\\([\\'n])/g, (_match, escaped: string) =>
+						escaped === "n" ? "\n" : escaped,
+					),
 			);
 			i = end + 1;
 		} else if (c === "$" && line[i + 1] === "(") {
@@ -167,12 +199,15 @@ export function parse(line: string): { commands: Simple[]; background: boolean }
 				word = null;
 			}
 			endWord();
-			const op = /^(&>>|&>|>>|>\||>&|>|<<<|<<-|<<|<&|<>|<)/.exec(line.slice(i))![1]!;
+			const op = /^(&>>|&>|>>|>\||>&|>|<<<|<<-|<<|<&|<>|<)/.exec(
+				line.slice(i),
+			)![1]!;
 			i += op.length;
 			redirect = op;
 		} else if (SEPARATORS.has(c)) {
 			endCommand();
-			const separator = /^(;;&|;;|;&|&&|\|\||\|&)/.exec(line.slice(i, i + 3))?.[0] ?? c;
+			const separator =
+				/^(;;&|;;|;&|&&|\|\||\|&)/.exec(line.slice(i, i + 3))?.[0] ?? c;
 			background ||= separator === "&";
 			i += separator.length;
 			if (c === "\n") i = readHeredocs(i);
@@ -187,7 +222,13 @@ export function parse(line: string): { commands: Simple[]; background: boolean }
 	/** Read the bodies of the here-documents opened on the line just ended, returning the index after them. */
 	function readHeredocs(from: number): number {
 		let at = from;
-		for (const { command: owner, delimiter, tabs, literal, stdin } of heredocs.splice(0)) {
+		for (const {
+			command: owner,
+			delimiter,
+			tabs,
+			literal,
+			stdin,
+		} of heredocs.splice(0)) {
 			const body: string[] = [];
 			while (at < line.length) {
 				const end = line.indexOf("\n", at);

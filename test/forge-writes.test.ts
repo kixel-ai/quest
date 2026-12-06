@@ -15,27 +15,47 @@ import { tempDir } from "./fixture";
 /** A checkout whose origin is `url`. */
 function checkout(url: string): string {
 	const work = tempDir();
-	const run = (...args: string[]) => execFileSync("git", args, { cwd: work, stdio: "ignore" });
+	const run = (...args: string[]) =>
+		execFileSync("git", args, { cwd: work, stdio: "ignore" });
 	run("init", "-q", "-b", "main");
-	run("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init");
+	run(
+		"-c",
+		"user.name=t",
+		"-c",
+		"user.email=t@t",
+		"commit",
+		"-q",
+		"--allow-empty",
+		"-m",
+		"init",
+	);
 	run("remote", "add", "origin", url);
 	return work;
 }
 
 describe("where a PR lives", () => {
 	test("only a GitHub PR URL names a PR", () => {
-		expect(pullRequest("https://github.com/example/project/pull/12", ".")).toEqual({ ...REPOSITORY, number: 12 });
-		for (const url of [`${KIXEL}/example/project/pull/12`, "https://kixel.quest/example/project/12"])
+		expect(
+			pullRequest("https://github.com/example/project/pull/12", "."),
+		).toEqual({ ...REPOSITORY, number: 12 });
+		for (const url of [
+			`${KIXEL}/example/project/pull/12`,
+			"https://kixel.quest/example/project/12",
+		])
 			expect(() => pullRequest(url, ".")).toThrow(InputError);
 	});
 
 	test("a number names a PR on GitHub's origin alone", () => {
-		expect(pullRequest("7", checkout("https://github.com/example/project.git"))).toEqual({
+		expect(
+			pullRequest("7", checkout("https://github.com/example/project.git")),
+		).toEqual({
 			...REPOSITORY,
 			number: 7,
 		});
 		const work = checkout(`${KIXEL}/example/project.git`);
-		expect(() => pullRequest("7", work)).toThrow("origin does not name a github.com repository");
+		expect(() => pullRequest("7", work)).toThrow(
+			"origin does not name a github.com repository",
+		);
 		expect(originRepository(work)).toBeNull();
 	});
 
@@ -47,15 +67,31 @@ describe("where a PR lives", () => {
 		const remote = {
 			name: "origin",
 			configured: { fetch: `${KIXEL}/example/project.git`, push: null },
-			used: () => ({ fetch: `${KIXEL}/example/project.git`, push: `${KIXEL}/example/project.git` }),
+			used: () => ({
+				fetch: `${KIXEL}/example/project.git`,
+				push: `${KIXEL}/example/project.git`,
+			}),
 		};
-		expect((await upstream(work, remote, { github, forge: github, warn: () => undefined })).github).toBeNull();
+		expect(
+			(
+				await upstream(work, remote, {
+					github,
+					forge: github,
+					warn: () => undefined,
+				})
+			).github,
+		).toBeNull();
 		let stderr = "";
-		const out = { stdout: () => undefined, stderr: (text: string) => void (stderr += text) };
+		const out = {
+			stdout: () => undefined,
+			stderr: (text: string) => void (stderr += text),
+		};
 		expect(await main(["--root", work, "pr", "list"], out)).toBe(2);
 		expect(stderr).toContain("origin does not name a github.com repository");
 		stderr = "";
-		expect(await main(["status", `${KIXEL}/example/project/pull/12`], out)).toBe(2);
+		expect(
+			await main(["status", `${KIXEL}/example/project/pull/12`], out),
+		).toBe(2);
 		expect(stderr).toContain("expected a GitHub pull request URL");
 	});
 });
@@ -67,21 +103,36 @@ describe("GitHub's writes", () => {
 		const deps: GitHubDependencies = {
 			fetch: async (input, init) => {
 				const url = new URL(String(input));
-				const body = init?.body === undefined ? undefined : JSON.parse(String(init.body));
-				requests.push({ path: `${init?.method ?? "GET"} ${url.pathname}`, body });
+				const body =
+					init?.body === undefined ? undefined : JSON.parse(String(init.body));
+				requests.push({
+					path: `${init?.method ?? "GET"} ${url.pathname}`,
+					body,
+				});
 				if (url.pathname === "/graphql") {
 					const query = String(body.query);
-					if (query.includes("node(id")) return Response.json({ data: { node } });
+					if (query.includes("node(id"))
+						return Response.json({ data: { node } });
 					if (query.includes("addPullRequestReviewThreadReply"))
 						return Response.json({
-							data: { addPullRequestReviewThreadReply: { comment: { url: "https://github.com/c/1" } } },
+							data: {
+								addPullRequestReviewThreadReply: {
+									comment: { url: "https://github.com/c/1" },
+								},
+							},
 						});
-					return Response.json({ data: { resolveReviewThread: { thread: { id: "T" } } } });
+					return Response.json({
+						data: { resolveReviewThread: { thread: { id: "T" } } },
+					});
 				}
 				// The client lists the comments already there, to tell its own from a repeat's.
-				if (url.pathname.endsWith("/comments") && init?.method === undefined) return Response.json([]);
+				if (url.pathname.endsWith("/comments") && init?.method === undefined)
+					return Response.json([]);
 				if (url.pathname.endsWith("/comments"))
-					return Response.json({ html_url: "https://github.com/example/project/pull/3#issuecomment-1" });
+					return Response.json({
+						html_url:
+							"https://github.com/example/project/pull/3#issuecomment-1",
+					});
 				return Response.json({});
 			},
 			now: () => 0,
@@ -94,7 +145,10 @@ describe("GitHub's writes", () => {
 	}
 	const onPull = {
 		__typename: "PullRequestReviewThread",
-		pullRequest: { number: 3, repository: { nameWithOwner: "Example/Project" } },
+		pullRequest: {
+			number: 3,
+			repository: { nameWithOwner: "Example/Project" },
+		},
 	};
 
 	test("comments on the PR, replies in a thread on it, and resolves it", async () => {
@@ -102,7 +156,9 @@ describe("GitHub's writes", () => {
 		expect(await writes.comment(pull(), { body: "Hi", thread: null })).toBe(
 			"https://github.com/example/project/pull/3#issuecomment-1",
 		);
-		expect(await writes.comment(pull(), { body: "Fixed", thread: "T" })).toBe("https://github.com/c/1");
+		expect(await writes.comment(pull(), { body: "Fixed", thread: "T" })).toBe(
+			"https://github.com/c/1",
+		);
 		await writes.resolve(pull(), "T");
 		await writes.edit(pull(), { title: null, body: "New" });
 		expect(requests.map(({ path }) => path)).toEqual([
@@ -118,20 +174,40 @@ describe("GitHub's writes", () => {
 	});
 
 	test.each([
-		["another PR's", { ...onPull, pullRequest: { number: 4, repository: { nameWithOwner: "example/project" } } }],
+		[
+			"another PR's",
+			{
+				...onPull,
+				pullRequest: {
+					number: 4,
+					repository: { nameWithOwner: "example/project" },
+				},
+			},
+		],
 		["a missing", null],
 		["a non-thread", { __typename: "IssueComment" }],
 	])("refuses %s thread before writing", async (_, node) => {
 		const { writes, requests } = github(node);
-		await expect(writes.resolve(pull(), "T")).rejects.toThrow("T is not a review thread on example/project#3");
+		await expect(writes.resolve(pull(), "T")).rejects.toThrow(
+			"T is not a review thread on example/project#3",
+		);
 		expect(requests).toHaveLength(1);
 	});
 
 	test("opens a PR from a fork, naming its repository for one owner's two repositories", async () => {
 		const { writes, requests } = github(onPull);
-		const opening = { repository: REPOSITORY, branch: "b", base: "main", title: "T", body: "", draft: true };
+		const opening = {
+			repository: REPOSITORY,
+			branch: "b",
+			base: "main",
+			title: "T",
+			body: "",
+			draft: true,
+		};
 		// The fake answers `{}`, which the PR row's parse refuses; only the request matters here.
-		await writes.open({ ...opening, head: { owner: "example", repo: "fork" } }).catch(() => undefined);
+		await writes
+			.open({ ...opening, head: { owner: "example", repo: "fork" } })
+			.catch(() => undefined);
 		await writes.open({ ...opening, head: REPOSITORY }).catch(() => undefined);
 		expect(requests.map(({ body }) => [body.head, body.head_repo])).toEqual([
 			["example:b", "example/fork"],

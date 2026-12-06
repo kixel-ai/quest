@@ -28,13 +28,17 @@ test("a lock refuses a second holder until released, and a killed holder leaves 
 			],
 			{ stdio: ["ignore", "pipe", "inherit"] },
 		);
-		const exited = new Promise<void>((done) => holder.once("close", () => done()));
+		const exited = new Promise<void>((done) =>
+			holder.once("close", () => done()),
+		);
 		try {
 			await new Promise<void>((done, reject) => {
 				holder.stdout.once("data", () => done());
 				holder.once("error", reject);
 				holder.once("close", (code) =>
-					reject(new Error(`the holder exited without acquiring its lock: ${code}`)),
+					reject(
+						new Error(`the holder exited without acquiring its lock: ${code}`),
+					),
 				);
 			});
 			expect(await lockFile(path)).toBeNull();
@@ -54,7 +58,9 @@ test("a lock refuses a second holder until released, and a killed holder leaves 
 			);
 		} else {
 			const [tool, ...flags] =
-				process.platform === "darwin" ? ["lockf", "-k", "-t", "10"] : ["flock", "--timeout", "10"];
+				process.platform === "darwin"
+					? ["lockf", "-k", "-t", "10"]
+					: ["flock", "--timeout", "10"];
 			expect(spawnSync(tool!, [...flags, path, "true"]).status).toBe(0);
 			const after = await lockFile(path);
 			expect(after).not.toBeNull();

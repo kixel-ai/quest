@@ -15,7 +15,11 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 
-import { InputError, type Routing, parseRouting } from "@kixel-ai/quest-core/core";
+import {
+	InputError,
+	type Routing,
+	parseRouting,
+} from "@kixel-ai/quest-core/core";
 import { envSessions, logDirectory } from "./waits";
 import { writeObject } from "./user-config";
 
@@ -56,11 +60,20 @@ type Kind = "routing" | "started";
 const stateFile = (harness: string, session: string) =>
 	`${createHash("sha256").update(`${harness}\0${session}`).digest("hex").slice(0, 32)}.json`;
 
-const path = (env: NodeJS.ProcessEnv, kind: Kind, harness: string, session: string) =>
-	join(logDirectory(kind, env), stateFile(harness, session));
+const path = (
+	env: NodeJS.ProcessEnv,
+	kind: Kind,
+	harness: string,
+	session: string,
+) => join(logDirectory(kind, env), stateFile(harness, session));
 
 /** The session's state of `kind` as parsed JSON, or undefined when none is kept. */
-function read(env: NodeJS.ProcessEnv, kind: Kind, harness: string, session: string): unknown {
+function read(
+	env: NodeJS.ProcessEnv,
+	kind: Kind,
+	harness: string,
+	session: string,
+): unknown {
 	let text: string;
 	try {
 		text = readFileSync(path(env, kind, harness, session), "utf8");
@@ -90,7 +103,8 @@ export function saveRouting(
 	for (const name of readdirSync(dir)) {
 		const each = join(dir, name);
 		try {
-			if (now - statSync(each).mtimeMs > ROUTING_AGE) rmSync(each, { force: true });
+			if (now - statSync(each).mtimeMs > ROUTING_AGE)
+				rmSync(each, { force: true });
 		} catch {
 			// Removed meanwhile by another writer's sweep.
 		}
@@ -99,7 +113,11 @@ export function saveRouting(
 }
 
 /** The routing kept for the session, or null when `quest` kept none, as for a session a person opened. */
-export function readRouting(env: NodeJS.ProcessEnv, harness: string, session: string): Routing | null {
+export function readRouting(
+	env: NodeJS.ProcessEnv,
+	harness: string,
+	session: string,
+): Routing | null {
 	const value = read(env, "routing", harness, session);
 	return value === undefined ? null : parseRouting(value);
 }
@@ -116,7 +134,8 @@ export function saveStarted(
 	now = Date.now(),
 ): void {
 	const value = parseStarted(started);
-	if (value === null) throw new Error(`malformed session start: ${JSON.stringify(started)}`);
+	if (value === null)
+		throw new Error(`malformed session start: ${JSON.stringify(started)}`);
 	const dir = logDirectory("started", env);
 	mkdirSync(dir, { recursive: true, mode: 0o700 });
 	const marker = join(dir, ".swept");
@@ -134,7 +153,8 @@ export function saveStarted(
 			const each = join(dir, name);
 			try {
 				const kept = parseStarted(JSON.parse(readFileSync(each, "utf8")));
-				if (kept === null || !transcriptStays(kept.transcript)) rmSync(each, { force: true });
+				if (kept === null || !transcriptStays(kept.transcript))
+					rmSync(each, { force: true });
 			} catch {
 				// Removed meanwhile by another writer's sweep, or unreadable JSON, which goes too.
 				rmSync(each, { force: true });
@@ -144,11 +164,20 @@ export function saveStarted(
 	writeStart(env, harness, session, value);
 }
 
-function writeStart(env: NodeJS.ProcessEnv, harness: string, session: string, start: KeptStart): void {
+function writeStart(
+	env: NodeJS.ProcessEnv,
+	harness: string,
+	session: string,
+	start: KeptStart,
+): void {
 	const file = path(env, "started", harness, session);
 	// Absent when it reached none, so a start that never moved keeps its first form.
 	const { branches = [], ...rest } = start;
-	writeFileSync(`${file}.new`, JSON.stringify(branches.length > 0 ? { ...rest, branches } : rest), { mode: 0o600 });
+	writeFileSync(
+		`${file}.new`,
+		JSON.stringify(branches.length > 0 ? { ...rest, branches } : rest),
+		{ mode: 0o600 },
+	);
 	renameSync(`${file}.new`, file);
 }
 
@@ -176,7 +205,9 @@ export function reachBranch(
 	const reached = kept.branches ?? [];
 	const seen = reached.find((each) => each.name === branch);
 	const branches = seen
-		? reached.map((each) => (each === seen ? { ...each, last: Math.max(each.last, now) } : each))
+		? reached.map((each) =>
+				each === seen ? { ...each, last: Math.max(each.last, now) } : each,
+			)
 		: [...reached, { name: branch, first: now, last: now }];
 	writeStart(env, harness, session, { ...kept, branches });
 	return true;
@@ -186,7 +217,11 @@ export function reachBranch(
  * Where the session started, or null when no start hook kept it, as for one that started before Quest's hooks. A
  * start it cannot parse is null too, since a start only stands in for what token-max cannot resolve.
  */
-export function readStarted(env: NodeJS.ProcessEnv, harness: string, session: string): Started | null {
+export function readStarted(
+	env: NodeJS.ProcessEnv,
+	harness: string,
+	session: string,
+): Started | null {
 	try {
 		return startedFields(read(env, "started", harness, session));
 	} catch (error) {
@@ -200,10 +235,13 @@ export function readRemoteStarts(
 	host: string,
 	sessions: { harness: string; id: string }[],
 ): (harness: string, session: string) => Started | null {
-	const files = [...new Set(sessions.map(({ harness, id }) => stateFile(harness, id)))];
+	const files = [
+		...new Set(sessions.map(({ harness, id }) => stateFile(harness, id))),
+	];
 	const header = "quest-starts";
 	// A single command line lets non-POSIX login shells pass the script to sh. Base64 keeps file bytes out of the framing.
-	const command = `sh -c 'dir=\${XDG_STATE_HOME:-$HOME/.local/state}/quest/started;
+	const command =
+		`sh -c 'dir=\${XDG_STATE_HOME:-$HOME/.local/state}/quest/started;
 printf "${header}\\000" || exit 1;
 while IFS= read -r name; do
   file="$dir/$name";
@@ -239,7 +277,10 @@ done'`.replaceAll("\n", " ");
 		{ input: files.join("\n") + "\n", encoding: "utf8", maxBuffer: 1 << 30 },
 	);
 	const failure = `Cannot read session starts on SSH host ${JSON.stringify(host)}`;
-	if (result.error) throw new Error(`${failure}: ${result.error.message}`, { cause: result.error });
+	if (result.error)
+		throw new Error(`${failure}: ${result.error.message}`, {
+			cause: result.error,
+		});
 	if (result.status !== 0) {
 		const stderr = result.stderr.trim().slice(0, 1000);
 		throw new Error(
@@ -250,13 +291,18 @@ done'`.replaceAll("\n", " ");
 	const marker = `${header}\0`;
 	const at = result.stdout.indexOf(marker);
 	if (at === -1) throw new Error(`${failure}: missing response header`);
-	const frames = result.stdout.slice(at + marker.length).split("\0", files.length + 2);
-	if (frames.pop() !== "" || frames.length !== files.length) throw new Error(`${failure}: incomplete response`);
+	const frames = result.stdout
+		.slice(at + marker.length)
+		.split("\0", files.length + 2);
+	if (frames.pop() !== "" || frames.length !== files.length)
+		throw new Error(`${failure}: incomplete response`);
 	const starts = new Map<string, Started>();
 	for (const [index, bytes] of frames.entries()) {
 		if (bytes === "") continue;
 		try {
-			const start = startedFields(JSON.parse(Buffer.from(bytes, "base64").toString("utf8")));
+			const start = startedFields(
+				JSON.parse(Buffer.from(bytes, "base64").toString("utf8")),
+			);
 			if (start !== null) starts.set(files[index]!, start);
 		} catch (error) {
 			if (!(error instanceof SyntaxError)) throw error;
@@ -269,25 +315,47 @@ function startedFields(value: unknown): Started | null {
 	const kept = parseStarted(value);
 	if (kept === null) return null;
 	const { origin, repositories, branch, branches = [] } = kept;
-	return { origin, repositories, branch, ...(branches.length > 0 && { branches }) };
+	return {
+		origin,
+		repositories,
+		branch,
+		...(branches.length > 0 && { branches }),
+	};
 }
 
 /** Whether `transcript` is still there, or, for a Codex rollout, archived to `archived_sessions`, which token-max reads too. */
 function transcriptStays(transcript: string): boolean {
 	if (existsSync(transcript)) return true;
 	// Either separator, since a Windows Codex records its rollout path with backslashes.
-	const archived = /^(.*)[\\/]sessions[\\/](?:\d{4}[\\/]\d{2}[\\/]\d{2}[\\/])?(rollout-[^\\/]+)$/.exec(transcript);
-	return archived !== null && existsSync(join(archived[1]!, "archived_sessions", archived[2]!));
+	const archived =
+		/^(.*)[\\/]sessions[\\/](?:\d{4}[\\/]\d{2}[\\/]\d{2}[\\/])?(rollout-[^\\/]+)$/.exec(
+			transcript,
+		);
+	return (
+		archived !== null &&
+		existsSync(join(archived[1]!, "archived_sessions", archived[2]!))
+	);
 }
 
 function parseStarted(value: unknown): KeptStart | null {
-	const { origin, repositories, branch, transcript, branches = [] } = (value ?? {}) as Partial<KeptStart>;
+	const {
+		origin,
+		repositories,
+		branch,
+		transcript,
+		branches = [],
+	} = (value ?? {}) as Partial<KeptStart>;
 	if (
 		(origin !== null && typeof origin !== "string") ||
 		!Array.isArray(repositories) ||
 		(origin !== null && !repositories.includes(origin)) ||
 		repositories.length === 0 ||
-		!repositories.every((r) => typeof r === "string" && /^[^/\s]+\/[^/\s]+$/.test(r) && r === r.toLowerCase()) ||
+		!repositories.every(
+			(r) =>
+				typeof r === "string" &&
+				/^[^/\s]+\/[^/\s]+$/.test(r) &&
+				r === r.toLowerCase(),
+		) ||
 		(branch !== null && (typeof branch !== "string" || branch === "")) ||
 		typeof transcript !== "string" ||
 		transcript === "" ||
@@ -312,7 +380,11 @@ function parseStarted(value: unknown): KeptStart | null {
  * environment names sessions of both harnesses, as when one started the other, which one claimed is unknown, so
  * only a lone Codex session is noted. Returns whether one was.
  */
-export function noteClaim(env: NodeJS.ProcessEnv, branch: string, now = Date.now()): boolean {
+export function noteClaim(
+	env: NodeJS.ProcessEnv,
+	branch: string,
+	now = Date.now(),
+): boolean {
 	const named = envSessions(env);
 	const [only] = named;
 	if (named.length !== 1 || only!.harness !== "codex") return false;

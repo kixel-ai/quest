@@ -1,7 +1,17 @@
 import { describe, expect, test } from "bun:test";
-import { type Held, type Proc, adopt, parse } from "../packages/cli/src/tracked";
+import {
+	type Held,
+	type Proc,
+	adopt,
+	parse,
+} from "../packages/cli/src/tracked";
 
-const proc = (pid: number, ppid: number, pgid: number, extra: Partial<Proc> = {}): Proc => ({
+const proc = (
+	pid: number,
+	ppid: number,
+	pgid: number,
+	extra: Partial<Proc> = {},
+): Proc => ({
 	pid,
 	ppid,
 	pgid,
@@ -11,7 +21,10 @@ const proc = (pid: number, ppid: number, pgid: number, extra: Partial<Proc> = {}
 });
 
 /** A run rooted at process 10, which shares the supervisor's group 1. */
-const rooted = (): Held => ({ processes: new Map([[10, "start-10"]]), groups: new Set() });
+const rooted = (): Held => ({
+	processes: new Map([[10, "start-10"]]),
+	groups: new Set(),
+});
 
 const pids = (procs: Proc[]) => procs.map((p) => p.pid).sort((a, b) => a - b);
 
@@ -24,8 +37,20 @@ describe("parse", () => {
 			"",
 		].join("\n");
 		expect(parse(output, 501)).toEqual([
-			{ pid: 10, ppid: 1, pgid: 10, start: "Sat Nov 28 19:36:26 2026", zombie: false },
-			{ pid: 12, ppid: 10, pgid: 10, start: "Sat Nov 28 19:36:28 2026", zombie: true },
+			{
+				pid: 10,
+				ppid: 1,
+				pgid: 10,
+				start: "Sat Nov 28 19:36:26 2026",
+				zombie: false,
+			},
+			{
+				pid: 12,
+				ppid: 10,
+				pgid: 10,
+				start: "Sat Nov 28 19:36:28 2026",
+				zombie: true,
+			},
 		]);
 	});
 });
@@ -33,7 +58,13 @@ describe("parse", () => {
 describe("adopt", () => {
 	test("holds descendants listed before their parents, and none of the supervisor's group", () => {
 		const held = rooted();
-		const procs = [proc(30, 20, 1), proc(20, 10, 1), proc(10, 5, 1), proc(5, 1, 1), proc(40, 1, 1)];
+		const procs = [
+			proc(30, 20, 1),
+			proc(20, 10, 1),
+			proc(10, 5, 1),
+			proc(5, 1, 1),
+			proc(40, 1, 1),
+		];
 		expect(pids(adopt(held, procs))).toEqual([10, 20, 30]);
 		expect([...held.groups]).toEqual([]);
 	});
@@ -44,13 +75,17 @@ describe("adopt", () => {
 		adopt(held, [proc(10, 5, 1), proc(20, 10, 20), proc(21, 20, 20)]);
 		expect([...held.groups]).toEqual([20]);
 		// The command and the root exit; the child is orphaned, and a grandchild it forked later is too.
-		expect(pids(adopt(held, [proc(21, 1, 20), proc(22, 1, 20)]))).toEqual([21, 22]);
+		expect(pids(adopt(held, [proc(21, 1, 20), proc(22, 1, 20)]))).toEqual([
+			21, 22,
+		]);
 	});
 
 	test("forgets an exited process whose PID was reused", () => {
 		const held = rooted();
 		adopt(held, [proc(10, 5, 1), proc(20, 10, 1)]);
-		expect(adopt(held, [proc(20, 1, 1, { start: "later" }), proc(30, 20, 1)])).toEqual([]);
+		expect(
+			adopt(held, [proc(20, 1, 1, { start: "later" }), proc(30, 20, 1)]),
+		).toEqual([]);
 		expect(held.processes.size).toBe(0);
 	});
 
@@ -59,13 +94,17 @@ describe("adopt", () => {
 		adopt(held, [proc(10, 5, 1), proc(20, 10, 20)]);
 		expect(adopt(held, [proc(10, 5, 1)])).toHaveLength(1);
 		expect([...held.groups]).toEqual([]);
-		expect(pids(adopt(held, [proc(10, 5, 1), proc(20, 1, 20, { start: "later" })]))).toEqual([10]);
+		expect(
+			pids(adopt(held, [proc(10, 5, 1), proc(20, 1, 20, { start: "later" })])),
+		).toEqual([10]);
 	});
 
 	test("keeps a group while only a zombie belongs to it, but never counts a zombie as running", () => {
 		const held = rooted();
 		adopt(held, [proc(10, 5, 1), proc(20, 10, 20)]);
-		expect(pids(adopt(held, [proc(10, 5, 1), proc(20, 10, 20, { zombie: true })]))).toEqual([10]);
+		expect(
+			pids(adopt(held, [proc(10, 5, 1), proc(20, 10, 20, { zombie: true })])),
+		).toEqual([10]);
 		expect([...held.groups]).toEqual([20]);
 	});
 });
@@ -103,14 +142,25 @@ describe("adopt by the run's mark", () => {
 
 	test("an unwatched tree drops a saved group no held process still belongs to", () => {
 		// The supervisor saved group 20; after a crash its members exited and an unrelated group took the ID.
-		const held: Held = { processes: new Map([[20, "start-20"]]), groups: new Set([20]) };
-		const procs = [proc(20, 1, 20, { start: "later" }), proc(21, 20, 20, { start: "later" })];
+		const held: Held = {
+			processes: new Map([[20, "start-20"]]),
+			groups: new Set([20]),
+		};
+		const procs = [
+			proc(20, 1, 20, { start: "later" }),
+			proc(21, 20, 20, { start: "later" }),
+		];
 		expect(adopt(held, procs, mark, true)).toEqual([]);
 		expect([...held.groups]).toEqual([]);
 	});
 
 	test("an unwatched tree keeps a saved group a held process still belongs to", () => {
-		const held: Held = { processes: new Map([[21, "start-21"]]), groups: new Set([20]) };
-		expect(pids(adopt(held, [proc(21, 1, 20), proc(22, 1, 20)], mark, true))).toEqual([21, 22]);
+		const held: Held = {
+			processes: new Map([[21, "start-21"]]),
+			groups: new Set([20]),
+		};
+		expect(
+			pids(adopt(held, [proc(21, 1, 20), proc(22, 1, 20)], mark, true)),
+		).toEqual([21, 22]);
 	});
 });

@@ -15,10 +15,18 @@ const REMOVAL = /^removal-(\d+)\.json$/;
 function inUse(state: string, names: string[]): Set<string> {
 	const used = new Set<string>();
 	const cite = (path: unknown) => {
-		if (typeof path === "string" && path && resolve(state, dirname(path)) === resolve(state))
+		if (
+			typeof path === "string" &&
+			path &&
+			resolve(state, dirname(path)) === resolve(state)
+		)
 			used.add(basename(path));
 	};
-	const read = (name: string) => JSON.parse(readFileSync(join(state, name), "utf8")) as Record<string, unknown>;
+	const read = (name: string) =>
+		JSON.parse(readFileSync(join(state, name), "utf8")) as Record<
+			string,
+			unknown
+		>;
 	for (const name of names) {
 		if (JOB.test(name)) {
 			used.add(`${name}.log`);
@@ -42,11 +50,17 @@ function inUse(state: string, names: string[]): Set<string> {
  * `LOG_RETENTION` before `now`. Returns the names deleted. Failing to prune, such as on an unreadable record, warns and deletes
  * nothing, so it never blocks the queue.
  */
-export function pruneLogs(state: string, now: number, warn: (message: string) => void): string[] {
+export function pruneLogs(
+	state: string,
+	now: number,
+	warn: (message: string) => void,
+): string[] {
 	try {
 		return prune(state, now);
 	} catch (error) {
-		warn(`quest land: pruning logs failed: ${error instanceof Error ? error.message : String(error)}`);
+		warn(
+			`quest land: pruning logs failed: ${error instanceof Error ? error.message : String(error)}`,
+		);
 		return [];
 	}
 }

@@ -1,18 +1,40 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import {
+	existsSync,
+	mkdirSync,
+	readFileSync,
+	statSync,
+	writeFileSync,
+} from "node:fs";
 import { dirname, join } from "node:path";
 
 import { expect, test } from "bun:test";
 
-import { type LoginDependencies, TRANSCRIPTS_QUESTION, login, logout } from "../packages/cli/src/login";
+import {
+	type LoginDependencies,
+	TRANSCRIPTS_QUESTION,
+	login,
+	logout,
+} from "../packages/cli/src/login";
 import { setupTelemetry } from "../packages/cli/src/telemetry-config";
-import { kixelUrl, loginFor, tokenFor, tokensPath, updateLogin } from "../packages/cli/src/tokens";
+import {
+	kixelUrl,
+	loginFor,
+	tokenFor,
+	tokensPath,
+	updateLogin,
+} from "../packages/cli/src/tokens";
 import { tempDir } from "./fixture";
 import { FakeLogin, KIXEL, writeTokens } from "./kixel-fakes";
 
 /** A host about to sign in to the fake, answering `answer` to the transcripts question, approved after `pending` polls. */
-function host(server: FakeLogin, answer: string | null = "n", env: NodeJS.ProcessEnv = user(), pending = 2) {
+function host(
+	server: FakeLogin,
+	answer: string | null = "n",
+	env: NodeJS.ProcessEnv = user(),
+	pending = 2,
+) {
 	let now = 0;
 	const said: string[] = [];
 	const asked: string[] = [];
@@ -35,7 +57,8 @@ function host(server: FakeLogin, answer: string | null = "n", env: NodeJS.Proces
 }
 
 /** Logs `env`'s user out against `server`, which holds its token's revocation. */
-const signOut = (env: NodeJS.ProcessEnv, server = new FakeLogin()) => logout({ env, fetch: server.fetch });
+const signOut = (env: NodeJS.ProcessEnv, server = new FakeLogin()) =>
+	logout({ env, fetch: server.fetch });
 
 /** A user signing in to the fake, with none of the caller's environment. */
 const user = (): NodeJS.ProcessEnv => {
@@ -73,11 +96,14 @@ test("an approved code stores a token named after the host", async () => {
 });
 
 // Windows has no POSIX modes: a file reads as 0o666 whatever it was created with.
-test.skipIf(process.platform === "win32")("the token file is readable only by the user", async () => {
-	const { deps, env } = host(new FakeLogin());
-	await login(deps);
-	expect(statSync(tokensPath(env)).mode & 0o777).toBe(0o600);
-});
+test.skipIf(process.platform === "win32")(
+	"the token file is readable only by the user",
+	async () => {
+		const { deps, env } = host(new FakeLogin());
+		await login(deps);
+		expect(statSync(tokensPath(env)).mode & 0o777).toBe(0o600);
+	},
+);
 
 test("only a yes uploads transcripts, and no answer signs nothing in", async () => {
 	for (const [answer, transcripts] of [
@@ -91,11 +117,15 @@ test("only a yes uploads transcripts, and no answer signs nothing in", async () 
 		expect((await login(deps)).transcripts).toBe(transcripts);
 		// Kixel Quest stores transcripts only for a person whose code said they agreed.
 		expect(server.transcripts).toEqual([transcripts]);
-		expect(JSON.parse(readFileSync(tokensPath(env), "utf8"))[KIXEL].transcripts).toBe(transcripts);
+		expect(
+			JSON.parse(readFileSync(tokensPath(env), "utf8"))[KIXEL].transcripts,
+		).toBe(transcripts);
 	}
 	const server = new FakeLogin();
 	const { deps, env } = host(server, null);
-	await expect(login(deps)).rejects.toThrow("no answer to whether to upload transcripts");
+	await expect(login(deps)).rejects.toThrow(
+		"no answer to whether to upload transcripts",
+	);
 	expect(server.labels).toEqual([]);
 	expect(existsSync(tokensPath(env))).toBe(false);
 });
@@ -103,7 +133,9 @@ test("only a yes uploads transcripts, and no answer signs nothing in", async () 
 test("a code nobody approves expires, storing nothing", async () => {
 	const server = new FakeLogin();
 	const { deps, env, clock } = host(server, "n", user(), Infinity);
-	await expect(login(deps)).rejects.toThrow("the code expired before sign-in completed; run `quest login` again");
+	await expect(login(deps)).rejects.toThrow(
+		"the code expired before sign-in completed; run `quest login` again",
+	);
 	expect(server.polls).toBe(119);
 	expect(server.deadlines.at(-1)).toBe(600_000);
 	expect(clock()).toBe(600_000);
@@ -121,11 +153,18 @@ test("an answer quest cannot trust or read fails the login", async () => {
 	}
 	const { deps } = host(new FakeLogin());
 	deps.hostname = "";
-	await expect(login(deps)).rejects.toThrow(`${KIXEL}/login/device answered HTTP 400: invalid_request`);
+	await expect(login(deps)).rejects.toThrow(
+		`${KIXEL}/login/device answered HTTP 400: invalid_request`,
+	);
 	const expired = host(new FakeLogin());
-	expired.deps.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
+	expired.deps.fetch = (async (
+		input: string | URL | Request,
+		init?: RequestInit,
+	) =>
 		String(input).endsWith("/login/token")
-			? new Response(JSON.stringify({ error: "expired_token" }), { status: 400 })
+			? new Response(JSON.stringify({ error: "expired_token" }), {
+					status: 400,
+				})
 			: new FakeLogin().fetch(input, init)) as typeof fetch;
 	await expect(login(expired.deps)).rejects.toThrow("the code expired");
 });
@@ -153,8 +192,16 @@ test("only a pre-login choice for the same origin skips the prompt", async () =>
 	expect(saved.said[0]).toContain(`${other} (yes)`);
 	expect(server.transcripts).toEqual([true]);
 
-	const digest = createHash("sha256").update(`${other}\0issued-1`).digest("hex").slice(0, 32);
-	const refused = join(env.XDG_STATE_HOME!, "quest", "records", "transcripts-refused");
+	const digest = createHash("sha256")
+		.update(`${other}\0issued-1`)
+		.digest("hex")
+		.slice(0, 32);
+	const refused = join(
+		env.XDG_STATE_HOME!,
+		"quest",
+		"records",
+		"transcripts-refused",
+	);
 	mkdirSync(refused, { recursive: true });
 	writeFileSync(join(refused, digest), "");
 	const again = host(server, "", saved.env, server.polls);
@@ -171,7 +218,9 @@ test("explicit consent overrides both a setup choice and an active token's conse
 		const { deps, asked } = host(server, null, env, server.polls);
 		expect((await login(deps, choice)).transcripts).toBe(choice);
 		expect(asked).toEqual([]);
-		expect(JSON.parse(readFileSync(tokensPath(env), "utf8"))[KIXEL].transcripts).toBe(choice);
+		expect(
+			JSON.parse(readFileSync(tokensPath(env), "utf8"))[KIXEL].transcripts,
+		).toBe(choice);
 	}
 	expect(server.transcripts).toEqual([true, false]);
 });
@@ -185,9 +234,14 @@ test("a decline made while a device code is pending stops login before it collec
 		await setupTelemetry({ transcripts: false }, { env, say: () => {} });
 		server.approve();
 	};
-	await expect(login(deps)).rejects.toThrow("run `quest login --no-transcripts`");
+	await expect(login(deps)).rejects.toThrow(
+		"run `quest login --no-transcripts`",
+	);
 	expect(server.polls).toBe(0);
-	expect(loginFor(KIXEL, env)).toMatchObject({ token: "active", transcripts: false });
+	expect(loginFor(KIXEL, env)).toMatchObject({
+		token: "active",
+		transcripts: false,
+	});
 });
 
 test("setup declines while a token collection is still in flight and the new token keeps the decline", async () => {
@@ -200,31 +254,56 @@ test("setup declines while a token collection is still in flight and the new tok
 		if (new URL(String(input)).pathname === "/login/token") {
 			const result = spawnSync(
 				process.execPath,
-				["--no-env-file", "packages/cli/src/bin.ts", "setup", "--no-transcripts"],
+				[
+					"--no-env-file",
+					"packages/cli/src/bin.ts",
+					"setup",
+					"--no-transcripts",
+				],
 				{ env, encoding: "utf8", timeout: 2_000 },
 			);
 			expect(result.status, result.error?.message ?? result.stderr).toBe(0);
-			expect(loginFor(KIXEL, env)).toMatchObject({ token: null, transcripts: false });
+			expect(loginFor(KIXEL, env)).toMatchObject({
+				token: null,
+				transcripts: false,
+			});
 			// Another host's decline lock cannot block saving the replacement token.
-			const lock = join(dirname(tokensPath(env)), "transcript-declines.json.lock");
+			const lock = join(
+				dirname(tokensPath(env)),
+				"transcript-declines.json.lock",
+			);
 			mkdirSync(lock);
-			writeFileSync(join(lock, "owner.json"), JSON.stringify({ host: "old-container", pid: 1 }));
+			writeFileSync(
+				join(lock, "owner.json"),
+				JSON.stringify({ host: "old-container", pid: 1 }),
+			);
 		}
 		return server.fetch(input, init);
 	};
 	expect((await login(deps)).transcripts).toBe(false);
-	expect(loginFor(KIXEL, env)).toMatchObject({ token: "issued-1", transcripts: false });
+	expect(loginFor(KIXEL, env)).toMatchObject({
+		token: "issued-1",
+		transcripts: false,
+	});
 });
 
 test("a sign-ins lock held from another host fails login before it asks or requests a code", async () => {
 	const env = user();
-	await updateLogin(KIXEL, env, () => ({ token: "active", transcripts: false }));
+	await updateLogin(KIXEL, env, () => ({
+		token: "active",
+		transcripts: false,
+	}));
 	const lock = `${tokensPath(env)}.lock`;
 	mkdirSync(lock);
-	writeFileSync(join(lock, "owner.json"), JSON.stringify({ host: "old-container", pid: 1 }));
+	writeFileSync(
+		join(lock, "owner.json"),
+		JSON.stringify({ host: "old-container", pid: 1 }),
+	);
 	const server = new FakeLogin();
 	const { deps, asked } = host(server, "y", env);
-	await expect(login(deps)).rejects.toThrow(`on another host (old-container); remove ${lock}`);
+	await expect(login(deps)).rejects.toThrow(
+		`on another host (old-container); remove ${lock}`,
+	);
 	expect(asked).toEqual([]);
 	expect(server.labels).toEqual([]);
 	expect(tokenFor(KIXEL, env)).toBe("active");
@@ -232,8 +311,12 @@ test("a sign-ins lock held from another host fails login before it asks or reque
 
 test("repeating an already saved decline overrides a pending affirmative login for that origin", async () => {
 	const env = user();
-	await updateLogin(KIXEL, env, () => ({ token: "active", transcripts: false }));
-	const decline = () => setupTelemetry({ transcripts: false }, { env, say: () => {} });
+	await updateLogin(KIXEL, env, () => ({
+		token: "active",
+		transcripts: false,
+	}));
+	const decline = () =>
+		setupTelemetry({ transcripts: false }, { env, say: () => {} });
 	await decline();
 	const previous = loginFor(KIXEL, env)!.decline;
 	const server = new FakeLogin();
@@ -242,9 +325,14 @@ test("repeating an already saved decline overrides a pending affirmative login f
 		await decline();
 		server.approve();
 	};
-	await expect(login(deps, true)).rejects.toThrow("were declined while this code was pending");
+	await expect(login(deps, true)).rejects.toThrow(
+		"were declined while this code was pending",
+	);
 	expect(server.transcripts).toEqual([true]);
-	expect(loginFor(KIXEL, env)).toMatchObject({ token: "active", transcripts: false });
+	expect(loginFor(KIXEL, env)).toMatchObject({
+		token: "active",
+		transcripts: false,
+	});
 	expect(loginFor(KIXEL, env)!.decline).not.toBe(previous);
 });
 
@@ -252,11 +340,21 @@ test("logout revokes the token, then removes it, after which a command needing K
 	const env = user();
 	await login(host(new FakeLogin(), "n", env).deps);
 	writeTokens(env, { [KIXEL]: "mine", "https://kixel.quest": "theirs" });
-	expect(await signOut(env)).toEqual({ url: KIXEL, removed: true, revoked: true });
+	expect(await signOut(env)).toEqual({
+		url: KIXEL,
+		removed: true,
+		revoked: true,
+	});
 	expect(tokenFor(KIXEL, env)).toBeNull();
 	expect(tokenFor("https://kixel.quest", env)).toBe("theirs");
-	expect(await signOut(env)).toEqual({ url: KIXEL, removed: false, revoked: false });
-	expect((await signOut({ ...env, QUEST_KIXEL_URL: "https://kixel.quest" })).removed).toBe(true);
+	expect(await signOut(env)).toEqual({
+		url: KIXEL,
+		removed: false,
+		revoked: false,
+	});
+	expect(
+		(await signOut({ ...env, QUEST_KIXEL_URL: "https://kixel.quest" })).removed,
+	).toBe(true);
 	expect(JSON.parse(readFileSync(tokensPath(env), "utf8"))).toEqual({});
 });
 
@@ -265,7 +363,11 @@ test("logout clears a pre-login transcript choice without requesting a revoke", 
 	const server = new FakeLogin();
 	for (const transcripts of [true, false]) {
 		await setupTelemetry({ transcripts }, { env, say: () => {} });
-		expect(await signOut(env, server)).toEqual({ url: KIXEL, removed: true, revoked: false });
+		expect(await signOut(env, server)).toEqual({
+			url: KIXEL,
+			removed: true,
+			revoked: false,
+		});
 		expect(server.revoked).toEqual([]);
 		expect(loginFor(KIXEL, env)).toBeNull();
 		expect(JSON.parse(readFileSync(tokensPath(env), "utf8"))).toEqual({});
@@ -278,7 +380,9 @@ test("a refused revoke fails logout, keeping the token, and running it again ret
 	await login(host(server, "n", env).deps);
 	const before = readFileSync(tokensPath(env), "utf8");
 	server.refuseRevoke = 503;
-	await expect(signOut(env, server)).rejects.toThrow(`${KIXEL}/login/revoke answered HTTP 503: server_error`);
+	await expect(signOut(env, server)).rejects.toThrow(
+		`${KIXEL}/login/revoke answered HTTP 503: server_error`,
+	);
 	expect(readFileSync(tokensPath(env), "utf8")).toBe(before);
 	expect(server.revoked).toEqual([]);
 	// An unreachable Kixel Quest fails the same way.
@@ -290,7 +394,11 @@ test("a refused revoke fails logout, keeping the token, and running it again ret
 	);
 	expect(tokenFor(KIXEL, env)).toBe("issued-1");
 	server.refuseRevoke = null;
-	expect(await signOut(env, server)).toEqual({ url: KIXEL, removed: true, revoked: true });
+	expect(await signOut(env, server)).toEqual({
+		url: KIXEL,
+		removed: true,
+		revoked: true,
+	});
 	expect(server.revoked).toEqual(["issued-1"]);
 	expect(tokenFor(KIXEL, env)).toBeNull();
 });
@@ -304,9 +412,15 @@ test("a sign-in saved while logout revokes survives it, and running logout again
 		writeTokens(env, { [KIXEL]: "replacement" });
 		return answer;
 	}) as typeof fetch;
-	await expect(logout({ env, fetch: racing })).rejects.toThrow(`signed in to ${KIXEL} again while logging out`);
+	await expect(logout({ env, fetch: racing })).rejects.toThrow(
+		`signed in to ${KIXEL} again while logging out`,
+	);
 	expect(tokenFor(KIXEL, env)).toBe("replacement");
-	expect(await signOut(env, server)).toEqual({ url: KIXEL, removed: true, revoked: true });
+	expect(await signOut(env, server)).toEqual({
+		url: KIXEL,
+		removed: true,
+		revoked: true,
+	});
 	expect(server.revoked).toEqual(["issued-1", "replacement"]);
 });
 
@@ -316,9 +430,18 @@ test("a malformed sign-ins file fails, naming it", () => {
 	for (const [content, error] of [
 		["{", "is not JSON"],
 		["[]", "does not hold a JSON object"],
-		[JSON.stringify({ [KIXEL]: "bare" }), `the sign-in to ${KIXEL} is not {"token"`],
-		[JSON.stringify({ [KIXEL]: { token: "t" } }), `the sign-in to ${KIXEL} is not {"token"`],
-		[JSON.stringify({ [KIXEL]: { token: "", transcripts: false } }), `the sign-in to ${KIXEL} is not {"token"`],
+		[
+			JSON.stringify({ [KIXEL]: "bare" }),
+			`the sign-in to ${KIXEL} is not {"token"`,
+		],
+		[
+			JSON.stringify({ [KIXEL]: { token: "t" } }),
+			`the sign-in to ${KIXEL} is not {"token"`,
+		],
+		[
+			JSON.stringify({ [KIXEL]: { token: "", transcripts: false } }),
+			`the sign-in to ${KIXEL} is not {"token"`,
+		],
 	]) {
 		writeFileSync(tokensPath(env), content!);
 		expect(() => tokenFor(KIXEL, env)).toThrow(`${tokensPath(env)}`);
@@ -337,7 +460,11 @@ test("login with an explicit transcript choice fails before requesting a code if
 });
 
 test("a Kixel Quest URL is its origin", () => {
-	expect(kixelUrl({ QUEST_KIXEL_URL: "https://Kixel.Quest:443/" })).toBe("https://kixel.quest");
+	expect(kixelUrl({ QUEST_KIXEL_URL: "https://Kixel.Quest:443/" })).toBe(
+		"https://kixel.quest",
+	);
 	expect(kixelUrl({ QUEST_KIXEL_URL: "http://localhost:8787" })).toBe(KIXEL);
-	expect(() => kixelUrl({ QUEST_KIXEL_URL: "https://kixel.quest/prefix" })).toThrow("is not an origin");
+	expect(() =>
+		kixelUrl({ QUEST_KIXEL_URL: "https://kixel.quest/prefix" }),
+	).toThrow("is not an origin");
 });

@@ -1,19 +1,38 @@
 // The host daemon's shared plumbing: App tokens, state, locks, and the retry loop.
 import { createPrivateKey, createSign } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import {
+	existsSync,
+	mkdirSync,
+	readFileSync,
+	renameSync,
+	writeFileSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
-import { array, GitHub, type GitHubDependencies, object, string } from "@kixel-ai/quest-core/github/client";
+import {
+	array,
+	GitHub,
+	type GitHubDependencies,
+	object,
+	string,
+} from "@kixel-ai/quest-core/github/client";
 import type { Repository } from "@kixel-ai/quest-core/core";
 import { BOT, git } from "./land";
 import { lockFile } from "./lock";
 
 /** A request to GitHub's API as the App itself, signed with its key. */
-function appRequest(options: { appId: string }, deps: Pick<GitHubDependencies, "fetch" | "now">) {
-	const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString("base64url");
+function appRequest(
+	options: { appId: string },
+	deps: Pick<GitHubDependencies, "fetch" | "now">,
+) {
+	const encode = (value: unknown) =>
+		Buffer.from(JSON.stringify(value)).toString("base64url");
 	const now = Math.floor(deps.now() / 1000);
 	const payload = `${encode({ alg: "RS256", typ: "JWT" })}.${encode({ iat: now - 60, exp: now + 540, iss: options.appId })}`;
-	const signature = createSign("RSA-SHA256").update(payload).sign(readFileSync(keyPath())).toString("base64url");
+	const signature = createSign("RSA-SHA256")
+		.update(payload)
+		.sign(readFileSync(keyPath()))
+		.toString("base64url");
 	return async (path: string, body?: unknown): Promise<unknown> => {
 		const response = await deps.fetch(`https://api.github.com${path}`, {
 			method: body === undefined ? "GET" : "POST",
@@ -24,7 +43,8 @@ function appRequest(options: { appId: string }, deps: Pick<GitHubDependencies, "
 			},
 			...(body === undefined ? {} : { body: JSON.stringify(body) }),
 		});
-		if (!response.ok) throw new Error(`GitHub App request failed: HTTP ${response.status}`);
+		if (!response.ok)
+			throw new Error(`GitHub App request failed: HTTP ${response.status}`);
 		return response.json();
 	};
 }
@@ -37,13 +57,18 @@ export async function installationToken(
 	deps: Pick<GitHubDependencies, "fetch" | "now">,
 ): Promise<string> {
 	const request = appRequest(options, deps);
-	const installation = object(await request(`/repos/${repository.owner}/${repository.repo}/installation`));
+	const installation = object(
+		await request(`/repos/${repository.owner}/${repository.repo}/installation`),
+	);
 	return string(
 		object(
-			await request(`/app/installations/${Number(installation.id)}/access_tokens`, {
-				repositories: [repository.repo],
-				permissions,
-			}),
+			await request(
+				`/app/installations/${Number(installation.id)}/access_tokens`,
+				{
+					repositories: [repository.repo],
+					permissions,
+				},
+			),
 		).token,
 	);
 }
@@ -52,19 +77,34 @@ export async function installationToken(
 export async function installations(
 	options: { appId: string },
 	deps: Pick<GitHubDependencies, "fetch" | "now">,
-): Promise<((permissions: Record<string, "read" | "write">) => Promise<string>)[]> {
+): Promise<
+	((permissions: Record<string, "read" | "write">) => Promise<string>)[]
+> {
 	const ids: number[] = [];
 	for (let page = 1; ; page++) {
-		const rows = array(await appRequest(options, deps)(`/app/installations?per_page=100&page=${page}`));
+		const rows = array(
+			await appRequest(
+				options,
+				deps,
+			)(`/app/installations?per_page=100&page=${page}`),
+		);
 		// GitHub lists a suspended installation but refuses to mint its tokens.
-		ids.push(...rows.filter((row) => row.suspended_at == null).map((row) => Number(row.id)));
+		ids.push(
+			...rows
+				.filter((row) => row.suspended_at == null)
+				.map((row) => Number(row.id)),
+		);
 		if (rows.length < 100) break;
 	}
 	return ids.map(
 		(id) => async (permissions) =>
 			string(
-				object(await appRequest(options, deps)(`/app/installations/${id}/access_tokens`, { permissions }))
-					.token,
+				object(
+					await appRequest(options, deps)(
+						`/app/installations/${id}/access_tokens`,
+						{ permissions },
+					),
+				).token,
 			),
 	);
 }
@@ -91,8 +131,13 @@ export function privateRepository(state: string): string {
 export function keyPath(): string {
 	const path =
 		process.env.QUEST_LAND_KEY ||
-		(process.env.CREDENTIALS_DIRECTORY ? join(process.env.CREDENTIALS_DIRECTORY, "github-app-key") : undefined);
-	if (!path) throw new Error("set QUEST_LAND_KEY or provide the github-app-key systemd credential");
+		(process.env.CREDENTIALS_DIRECTORY
+			? join(process.env.CREDENTIALS_DIRECTORY, "github-app-key")
+			: undefined);
+	if (!path)
+		throw new Error(
+			"set QUEST_LAND_KEY or provide the github-app-key systemd credential",
+		);
 	return path;
 }
 
@@ -106,12 +151,18 @@ const baseKey = (base: string) => encodeURIComponent(base);
 export function defaultState(repository: Repository, base: string): string {
 	const home =
 		process.env.STATE_DIRECTORY ??
-		join(process.env.XDG_STATE_HOME ?? join(homedir(), ".local", "state"), "quest-land");
+		join(
+			process.env.XDG_STATE_HOME ?? join(homedir(), ".local", "state"),
+			"quest-land",
+		);
 	return join(home, `${repository.owner}-${repository.repo}@${baseKey(base)}`);
 }
 
 /** The repository's default branch, which a daemon started without `--base` lands onto. */
-export async function defaultBranch(github: GitHub, repository: Repository): Promise<string> {
+export async function defaultBranch(
+	github: GitHub,
+	repository: Repository,
+): Promise<string> {
 	const data = await github.graphql(
 		"query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { defaultBranchRef { name } } }",
 		{ owner: repository.owner, name: repository.repo },
@@ -120,14 +171,19 @@ export async function defaultBranch(github: GitHub, repository: Repository): Pro
 }
 
 /** `repository`'s GitHub ID. */
-export async function repositoryId(github: GitHub, repository: Repository): Promise<number> {
+export async function repositoryId(
+	github: GitHub,
+	repository: Repository,
+): Promise<number> {
 	const data = await github.graphql(
 		"query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { databaseId } }",
 		{ owner: repository.owner, name: repository.repo },
 	);
 	const id = object(data.repository).databaseId;
 	if (typeof id !== "number" || !Number.isSafeInteger(id) || id < 1)
-		throw new Error(`GitHub names no ID for ${repository.owner}/${repository.repo}`);
+		throw new Error(
+			`GitHub names no ID for ${repository.owner}/${repository.repo}`,
+		);
 	return id;
 }
 
@@ -143,7 +199,8 @@ export function apiDependencies(
 		fetch: (async (input, init) => {
 			// A merge's fresh, PR-scoped token must not be replaced by the cached queue token.
 			const authorization = new Headers(init?.headers).get("Authorization");
-			if (authorization && authorization !== "Bearer quest-api") return base.fetch(input, init);
+			if (authorization && authorization !== "Bearer quest-api")
+				return base.fetch(input, init);
 			const request = async () => {
 				if (!cached || base.now() >= cached.until)
 					cached = { token: await mint(), until: base.now() + 50 * 60_000 };
@@ -173,12 +230,16 @@ export function excerpt(tail: string, limit = EXCERPT): string {
 /** An OS lock on `path`, which disappears even after SIGKILL; refuses while another daemon holds it. */
 export async function lockCheckout(path: string): Promise<() => void> {
 	const release = await lockFile(path);
-	if (release === null) throw new Error("another quest land daemon holds this checkout");
+	if (release === null)
+		throw new Error("another quest land daemon holds this checkout");
 	return () => void release();
 }
 
 /** Every linked worktree resolves to the same lock per base in the common git directory. */
-export function lockRepository(root: string, base: string): Promise<() => void> {
+export function lockRepository(
+	root: string,
+	base: string,
+): Promise<() => void> {
 	return lockCheckout(
 		join(
 			git(root, ["rev-parse", "--path-format=absolute", "--git-common-dir"]),
@@ -203,13 +264,18 @@ export async function startDaemon(
 	// These are startup configuration failures; transient network failures in the loop are recoverable.
 	createPrivateKey(readFileSync(keyPath()));
 	const base = (options.base ||= await defaultBase());
-	options.state = resolve(root, options.state || defaultState(repository, base));
+	options.state = resolve(
+		root,
+		options.state || defaultState(repository, base),
+	);
 	mkdirSync(options.state, { recursive: true, mode: 0o700 });
 	const unlockRepository = await lockRepository(root, base);
-	const unlockState = await lockCheckout(join(options.state, "lock")).catch((error: unknown) => {
-		unlockRepository();
-		throw error;
-	});
+	const unlockState = await lockCheckout(join(options.state, "lock")).catch(
+		(error: unknown) => {
+			unlockRepository();
+			throw error;
+		},
+	);
 	return () => {
 		unlockState();
 		unlockRepository();

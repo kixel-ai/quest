@@ -20,10 +20,24 @@ function git(ours: string, base: string, theirs: string): string {
 	writeFileSync(t, theirs);
 	const merged = spawnSync(
 		"git",
-		["merge-file", "-p", "--diff3", "-L", "ours", "-L", "base", "-L", "theirs", o, b, t],
+		[
+			"merge-file",
+			"-p",
+			"--diff3",
+			"-L",
+			"ours",
+			"-L",
+			"base",
+			"-L",
+			"theirs",
+			o,
+			b,
+			t,
+		],
 		{ encoding: "utf8" },
 	);
-	if (merged.status === null || merged.status > 127) throw new Error(merged.stderr);
+	if (merged.status === null || merged.status > 127)
+		throw new Error(merged.stderr);
 	return merged.stdout;
 }
 
@@ -32,7 +46,9 @@ function git(ours: string, base: string, theirs: string): string {
  * clean text, or null where it conflicts. Each case is a file in three trees one `git fast-import` writes, so the
  * cases cost a few spawns, not a few each.
  */
-async function ortMerges(cases: readonly (readonly [string, string, string])[]): Promise<(string | null)[]> {
+async function ortMerges(
+	cases: readonly (readonly [string, string, string])[],
+): Promise<(string | null)[]> {
 	const dir = repository();
 	const chunks: Buffer[] = [];
 	for (const [side, at] of [
@@ -41,21 +57,45 @@ async function ortMerges(cases: readonly (readonly [string, string, string])[]):
 		["theirs", 2],
 	] as const) {
 		chunks.push(
-			Buffer.from(`commit refs/heads/${side}\ncommitter Quest test <test@example.invalid> 0 +0000\ndata 0\n`),
+			Buffer.from(
+				`commit refs/heads/${side}\ncommitter Quest test <test@example.invalid> 0 +0000\ndata 0\n`,
+			),
 		);
 		cases.forEach((texts, i) => {
 			const body = Buffer.from(texts[at]);
-			chunks.push(Buffer.from(`M 100644 inline case-${i}\ndata ${body.length}\n`), body, Buffer.from("\n"));
+			chunks.push(
+				Buffer.from(`M 100644 inline case-${i}\ndata ${body.length}\n`),
+				body,
+				Buffer.from("\n"),
+			);
 		});
 		chunks.push(Buffer.from("\n"));
 	}
-	execFileSync("git", ["-C", dir, "fast-import", "--quiet"], { input: Buffer.concat(chunks) });
+	execFileSync("git", ["-C", dir, "fast-import", "--quiet"], {
+		input: Buffer.concat(chunks),
+	});
 	// Renames off, since cases that share a text would otherwise pair up across paths.
-	const args = ["merge-tree", "--write-tree", "-z", "--name-only", "--no-messages", "-X", "no-renames"];
-	const merged = spawnSync("git", ["-C", dir, ...args, "--merge-base=base", "ours", "theirs"], { encoding: "utf8" });
-	if (merged.status !== 0 && merged.status !== 1) throw new Error(merged.stderr);
+	const args = [
+		"merge-tree",
+		"--write-tree",
+		"-z",
+		"--name-only",
+		"--no-messages",
+		"-X",
+		"no-renames",
+	];
+	const merged = spawnSync(
+		"git",
+		["-C", dir, ...args, "--merge-base=base", "ours", "theirs"],
+		{ encoding: "utf8" },
+	);
+	if (merged.status !== 0 && merged.status !== 1)
+		throw new Error(merged.stderr);
 	// The merged tree, then each conflicted path.
-	const [tree, ...paths] = merged.stdout.split("\0").filter(Boolean) as [string, ...string[]];
+	const [tree, ...paths] = merged.stdout.split("\0").filter(Boolean) as [
+		string,
+		...string[],
+	];
 	const conflicted = new Set(paths);
 	const history = gitHistory(dir);
 	const entries = await history.tree(tree);
@@ -63,7 +103,9 @@ async function ortMerges(cases: readonly (readonly [string, string, string])[]):
 		cases.map(async (_, i) => {
 			const path = `case-${i}`;
 			if (conflicted.has(path)) return null;
-			return Buffer.from(await history.blob(entries.get(path)!.oid)).toString("utf8");
+			return Buffer.from(await history.blob(entries.get(path)!.oid)).toString(
+				"utf8",
+			);
 		}),
 	);
 }
@@ -73,20 +115,37 @@ function gitHistogram(a: string, b: string): Change[] {
 	const dir = tempDir();
 	writeFileSync(join(dir, "a"), a);
 	writeFileSync(join(dir, "b"), b);
-	const args = ["diff", "--no-index", "--histogram", "--no-indent-heuristic", "-U0", "a", "b"];
+	const args = [
+		"diff",
+		"--no-index",
+		"--histogram",
+		"--no-indent-heuristic",
+		"-U0",
+		"a",
+		"b",
+	];
 	const out = spawnSync("git", args, { cwd: dir, encoding: "utf8" });
 	if (out.status !== 0 && out.status !== 1) throw new Error(out.stderr);
-	return [...out.stdout.matchAll(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/gm)].map((m) => {
+	return [
+		...out.stdout.matchAll(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/gm),
+	].map((m) => {
 		const [chg1, chg2] = [Number(m[2] ?? 1), Number(m[4] ?? 1)];
 		// An empty side names the line before it.
-		return { i1: Number(m[1]) - (chg1 === 0 ? 0 : 1), i2: Number(m[3]) - (chg2 === 0 ? 0 : 1), chg1, chg2 };
+		return {
+			i1: Number(m[1]) - (chg1 === 0 ? 0 : 1),
+			i2: Number(m[3]) - (chg2 === 0 ? 0 : 1),
+			chg1,
+			chg2,
+		};
 	});
 }
 
 /** The core's merge as merge-ort's: its clean text, or null when it conflicts. */
 function ort(ours: string, base: string, theirs: string): string | null {
 	const chunks = merge(ours, base, theirs, "ort");
-	return chunks.every((chunk) => Array.isArray(chunk)) ? render(chunks, 7, false) : null;
+	return chunks.every((chunk) => Array.isArray(chunk))
+		? render(chunks, 7, false)
+		: null;
 }
 
 /** A deterministic generator, so a failure reproduces from its seed. */
@@ -134,7 +193,12 @@ function edit(next: (n: number) => number, base: string[]): string[] {
 	for (let edits = next(4); edits > 0; edits--) {
 		const at = next(out.length + 1);
 		const op = next(3);
-		if (op === 0 || out.length === 0) out.splice(at, 0, ...Array.from({ length: 1 + next(3) }, () => word(next)));
+		if (op === 0 || out.length === 0)
+			out.splice(
+				at,
+				0,
+				...Array.from({ length: 1 + next(3) }, () => word(next)),
+			);
 		else if (op === 1) out.splice(at, 1 + next(3));
 		else out.splice(at, 1, word(next));
 	}
@@ -150,8 +214,14 @@ describe("merge", () => {
 		for (let seed = 1; seed <= 300; seed++) {
 			const next = random(seed);
 			const base = Array.from({ length: next(25) }, () => word(next));
-			const [o, b, t] = [text(next, edit(next, base)), text(next, base), text(next, edit(next, base))];
-			expect(render(merge(o, b, t), 7, true), `seed ${seed}`).toBe(git(o, b, t));
+			const [o, b, t] = [
+				text(next, edit(next, base)),
+				text(next, base),
+				text(next, edit(next, base)),
+			];
+			expect(render(merge(o, b, t), 7, true), `seed ${seed}`).toBe(
+				git(o, b, t),
+			);
 		}
 	});
 
@@ -159,7 +229,11 @@ describe("merge", () => {
 		const cases = Array.from({ length: 1500 }, (_, i) => {
 			const next = random(i + 1);
 			const base = Array.from({ length: next(25) }, () => word(next));
-			return [text(next, edit(next, base)), text(next, base), text(next, edit(next, base))] as const;
+			return [
+				text(next, edit(next, base)),
+				text(next, base),
+				text(next, edit(next, base)),
+			] as const;
 		});
 		const merged = await ortMerges(cases);
 		let differs = 0;
@@ -167,7 +241,12 @@ describe("merge", () => {
 			const expected = merged[i];
 			expect(ort(o, b, t), `seed ${i + 1}`).toBe(expected);
 			const myers = merge(o, b, t);
-			if ((myers.every((chunk) => Array.isArray(chunk)) ? render(myers, 7, false) : null) !== expected) differs++;
+			if (
+				(myers.every((chunk) => Array.isArray(chunk))
+					? render(myers, 7, false)
+					: null) !== expected
+			)
+				differs++;
 		}
 		// The histories reach cases where the two diffs part.
 		expect(differs).toBeGreaterThan(0);
@@ -177,49 +256,72 @@ describe("merge", () => {
 		const words = ["a", "b", "c", "", "}", "x"];
 		for (let seed = 1; seed <= 400; seed++) {
 			const next = random(seed);
-			const a = Array.from({ length: 3 + next(10) }, () => `${words[next(words.length)]}\n`);
+			const a = Array.from(
+				{ length: 3 + next(10) },
+				() => `${words[next(words.length)]}\n`,
+			);
 			const b = [...a];
 			for (let k = next(4) + 1; k > 0; k--) {
 				const at = next(b.length + 1);
 				if (next(2)) b.splice(at, 1);
 				else b.splice(at, 0, `${words[next(words.length)]}\n`);
 			}
-			expect(diff(a, b, "histogram"), `seed ${seed}`).toEqual(gitHistogram(a.join(""), b.join("")));
+			expect(diff(a, b, "histogram"), `seed ${seed}`).toEqual(
+				gitHistogram(a.join(""), b.join("")),
+			);
 		}
 	});
 
 	test("settles a conflict whose sides end up the same, as merge-ort does and merge-file --diff3 does not", async () => {
 		// Each found by search: the sides change overlapping base lines differently into the same lines.
 		const cases = [
-			["x\n\nc\nc\n}\nc\n", "x\nx\n\nb\nc\n}\n}\nc\n", "x\nx\n\nb\n}\nc\n}\nc\n"],
+			[
+				"x\n\nc\nc\n}\nc\n",
+				"x\nx\n\nb\nc\n}\n}\nc\n",
+				"x\nx\n\nb\n}\nc\n}\nc\n",
+			],
 			["b\nb\nx\n}\nb\nx\nb\n", "b\nb\n}\nb\nb\nx\nb\n", "b\n}\nb\nx\nb\n"],
 			["c\nc\n}\n}\nc\nb\nc\n", "c\n\n}\nc\nc\nb\nc\n", "c\n\n}\nc\nb\nc\n"],
 			["x\nb\nb\nb\n\nb\nc\n", "}\na\nb\n\n\nb\nc\n", "}\na\nb\n\nb\nc\n"],
-			["c\nc\nc\n\n}\n}\n", "c\nc\n\n\n}\nx\n}\nx\n", "c\nc\nc\n\n}\nx\n}\nx\n"],
+			[
+				"c\nc\nc\n\n}\n}\n",
+				"c\nc\n\n\n}\nx\n}\nx\n",
+				"c\nc\nc\n\n}\nx\n}\nx\n",
+			],
 		] as const;
-		expect(cases.map(([o, b, t]) => ort(o, b, t))).toEqual(await ortMerges(cases));
+		expect(cases.map(([o, b, t]) => ort(o, b, t))).toEqual(
+			await ortMerges(cases),
+		);
 	});
 
 	test("merges long, mostly rewritten files as git's histogram merge does", async () => {
 		const cases = [7, 8].map((seed) => {
 			const next = random(seed);
 			// Few distinct lines, so many occur too often to anchor on and histogram falls back to Myers.
-			const base = Array.from({ length: 3000 }, () => String(next(seed === 7 ? 40 : 4)));
-			const side = () => base.map((line) => (next(3) === 0 ? String(next(40)) : line));
+			const base = Array.from({ length: 3000 }, () =>
+				String(next(seed === 7 ? 40 : 4)),
+			);
+			const side = () =>
+				base.map((line) => (next(3) === 0 ? String(next(40)) : line));
 			const join = (lines: string[]) => `${lines.join("\n")}\n`;
 			return [join(side()), join(base), join(side())] as const;
 		});
-		expect(cases.map(([o, b, t]) => ort(o, b, t))).toEqual(await ortMerges(cases));
+		expect(cases.map(([o, b, t]) => ort(o, b, t))).toEqual(
+			await ortMerges(cases),
+		);
 	});
 
 	test("matches git where its heuristics cut a costly diff", () => {
 		// Long files, mostly rewritten, push the edit cost past the point git stops searching for the shortest diff.
 		const next = random(7);
 		const base = Array.from({ length: 3000 }, () => String(next(40)));
-		const side = () => base.map((line) => (next(3) === 0 ? String(next(40)) : line));
+		const side = () =>
+			base.map((line) => (next(3) === 0 ? String(next(40)) : line));
 		const [o, t] = [side(), side()];
 		const join = (lines: string[]) => `${lines.join("\n")}\n`;
-		expect(render(merge(join(o), join(base), join(t)), 7, true)).toBe(git(join(o), join(base), join(t)));
+		expect(render(merge(join(o), join(base), join(t)), 7, true)).toBe(
+			git(join(o), join(base), join(t)),
+		);
 	});
 
 	test("ends a CRLF file's conflict markers in CRLF as git does, even after a last line without one", () => {

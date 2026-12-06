@@ -46,15 +46,23 @@ export interface CiPostDependencies {
 }
 
 /** The job in its run attempt, as GitHub Actions' environment and the job's OIDC token both name the attempt. */
-function actionsRun(env: NodeJS.ProcessEnv, options: CiPostOptions, now: number): CiRun {
+function actionsRun(
+	env: NodeJS.ProcessEnv,
+	options: CiPostOptions,
+	now: number,
+): CiRun {
 	const need = (name: string): string => {
 		const value = env[name];
-		if (!value) throw new Error(`quest ci post runs in a GitHub Actions job, but ${name} is unset`);
+		if (!value)
+			throw new Error(
+				`quest ci post runs in a GitHub Actions job, but ${name} is unset`,
+			);
 		return value;
 	};
 	const whole = (name: string): number => {
 		const value = need(name);
-		if (!/^[1-9]\d*$/.test(value)) throw new Error(`${name} is ${value}, not a whole number`);
+		if (!/^[1-9]\d*$/.test(value))
+			throw new Error(`${name} is ${value}, not a whole number`);
 		return Number(value);
 	};
 	if (options.job === "") throw new Error("--job is empty");
@@ -64,9 +72,12 @@ function actionsRun(env: NodeJS.ProcessEnv, options: CiPostOptions, now: number)
 		return at;
 	};
 	const started = time("--started-at", options.startedAt);
-	const ended = options.endedAt === null ? now : time("--ended-at", options.endedAt);
+	const ended =
+		options.endedAt === null ? now : time("--ended-at", options.endedAt);
 	if (options.endedAt !== null && ended < started)
-		throw new Error(`--ended-at ${options.endedAt} is before --started-at ${options.startedAt}`);
+		throw new Error(
+			`--ended-at ${options.endedAt} is before --started-at ${options.startedAt}`,
+		);
 	const ref = need("GITHUB_REF");
 	const pull = /^refs\/pull\/(\d+)\//.exec(ref);
 	return {
@@ -77,7 +88,9 @@ function actionsRun(env: NodeJS.ProcessEnv, options: CiPostOptions, now: number)
 		job: options.job,
 		event: need("GITHUB_EVENT_NAME"),
 		// As the server reads the token's `ref`: a branch without `refs/heads/`, anything else whole.
-		branch: ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : ref,
+		branch: ref.startsWith("refs/heads/")
+			? ref.slice("refs/heads/".length)
+			: ref,
 		commit: need("GITHUB_SHA"),
 		number: pull === null ? null : Number(pull[1]),
 		status: options.status,
@@ -91,8 +104,12 @@ function actionsRun(env: NodeJS.ProcessEnv, options: CiPostOptions, now: number)
  * `<task>/<unit>/` holding a `junit.xml`, a `metrics.json`, or both, a measure sampled twice keeping the
  * later point in file and path order. Fails on a report it cannot read or one at the root.
  */
-export function readReports(dir: string, head: string): { tests: CiTest[]; benchmarks: CiBenchmark[] } {
-	if (!statSync(dir).isDirectory()) throw new Error(`--report ${dir} is not a directory`);
+export function readReports(
+	dir: string,
+	head: string,
+): { tests: CiTest[]; benchmarks: CiBenchmark[] } {
+	if (!statSync(dir).isDirectory())
+		throw new Error(`--report ${dir} is not a directory`);
 	// In path order, so which of two reports giving one measure wins never depends on the filesystem's.
 	const names = readdirSync(dir, { recursive: true, encoding: "utf8" })
 		.map((name) => name.split(sep).join("/"))
@@ -105,20 +122,34 @@ export function readReports(dir: string, head: string): { tests: CiTest[]; bench
 		return read;
 	};
 	for (const report of reportDirs(names, "")) {
-		if (report.dir === "") throw new Error(`${dir} holds a report at its root, which names no task`);
+		if (report.dir === "")
+			throw new Error(`${dir} holds a report at its root, which names no task`);
 		try {
 			// One at a time: a large report's tests would pass the engine's argument limit spread into one call.
 			if (report.junit !== null)
-				for (const test of readJunit(text(report.junit), report.task, report.crate).tests) tests.push(test);
+				for (const test of readJunit(
+					text(report.junit),
+					report.task,
+					report.crate,
+				).tests)
+					tests.push(test);
 			if (report.metrics !== null)
-				for (const { commit, ...point } of readMetrics(text(report.metrics), head)) {
+				for (const { commit, ...point } of readMetrics(
+					text(report.metrics),
+					head,
+				)) {
 					// Another commit's sample, such as a paired comparison's base, describes that commit, not this run.
 					if (commit !== head) continue;
 					// A measure sampled twice, in one file or two, keeps the later point in path order, as the Worker kept it.
-					benchmarks.set(JSON.stringify([point.benchmark, point.measure, point.unit]), point);
+					benchmarks.set(
+						JSON.stringify([point.benchmark, point.measure, point.unit]),
+						point,
+					);
 				}
 		} catch (error) {
-			throw new Error(`${report.dir}: ${(error as Error).message}`, { cause: error });
+			throw new Error(`${report.dir}: ${(error as Error).message}`, {
+				cause: error,
+			});
 		}
 	}
 	return { tests, benchmarks: [...benchmarks.values()] };
@@ -131,15 +162,26 @@ const OVERHEAD = 64 * 1024;
  * `upload` split into posts within the server's body and list limits, each with the run, so a large run lands whole
  * across several. One without tests or benchmarks is one post of its run.
  */
-export function batches(upload: CiUpload, limit: number = INGEST.ci.limit): CiUpload[] {
-	const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value)) + 1;
+export function batches(
+	upload: CiUpload,
+	limit: number = INGEST.ci.limit,
+): CiUpload[] {
+	const bytes = (value: unknown) =>
+		Buffer.byteLength(JSON.stringify(value)) + 1;
 	const room = limit - OVERHEAD - bytes(upload.run);
 	const out: CiUpload[] = [];
 	let current: CiUpload = { run: upload.run, tests: [], benchmarks: [] };
 	let size = 0;
-	const add = <K extends "tests" | "benchmarks">(list: K, item: CiUpload[K][number], max: number) => {
+	const add = <K extends "tests" | "benchmarks">(
+		list: K,
+		item: CiUpload[K][number],
+		max: number,
+	) => {
 		const n = bytes(item);
-		if (n > room) throw new Error(`a ${list === "tests" ? "test" : "benchmark"} takes ${n} bytes, past a post's`);
+		if (n > room)
+			throw new Error(
+				`a ${list === "tests" ? "test" : "benchmark"} takes ${n} bytes, past a post's`,
+			);
 		if (size + n > room || current[list].length === max) {
 			out.push(current);
 			current = { run: upload.run, tests: [], benchmarks: [] };
@@ -149,13 +191,16 @@ export function batches(upload: CiUpload, limit: number = INGEST.ci.limit): CiUp
 		size += n;
 	};
 	for (const test of upload.tests) add("tests", test, CI_TEST_LIMIT);
-	for (const point of upload.benchmarks) add("benchmarks", point, CI_BENCHMARK_LIMIT);
+	for (const point of upload.benchmarks)
+		add("benchmarks", point, CI_BENCHMARK_LIMIT);
 	out.push(current);
 	return out;
 }
 
 /** Where to post and the bearer token to post with: the host's ingest token, else the job's OIDC token. */
-async function credential(deps: CiPostDependencies): Promise<{ url: string; token: string }> {
+async function credential(
+	deps: CiPostDependencies,
+): Promise<{ url: string; token: string }> {
 	const target = ingestTarget(deps.env);
 	if (target !== null) return target;
 	const request = tokenRequest(deps.env);
@@ -169,9 +214,15 @@ async function credential(deps: CiPostDependencies): Promise<{ url: string; toke
 }
 
 /** Post the job and its reports, returning a line saying what landed. */
-export async function ciPost(options: CiPostOptions, deps: CiPostDependencies): Promise<string> {
+export async function ciPost(
+	options: CiPostOptions,
+	deps: CiPostDependencies,
+): Promise<string> {
 	const run = actionsRun(deps.env, options, deps.now());
-	const read = options.report === null ? { tests: [], benchmarks: [] } : readReports(options.report, run.commit);
+	const read =
+		options.report === null
+			? { tests: [], benchmarks: [] }
+			: readReports(options.report, run.commit);
 	// Checked whole before anything is sent, as the server will, so a post never lands in part.
 	const posts = batches({ run, ...read }).map((post) => parseCi(post));
 	const { url, token } = await credential(deps);
@@ -180,7 +231,10 @@ export async function ciPost(options: CiPostOptions, deps: CiPostDependencies): 
 			method: "POST",
 			redirect: "error",
 			signal: AbortSignal.timeout(60_000),
-			headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+			headers: {
+				authorization: `Bearer ${token}`,
+				"content-type": "application/json",
+			},
 			body: JSON.stringify(post),
 		});
 		const body = await response.text();
@@ -189,7 +243,9 @@ export async function ciPost(options: CiPostOptions, deps: CiPostDependencies): 
 			try {
 				why = String((JSON.parse(body) as { error?: unknown }).error ?? body);
 			} catch {}
-			throw new Error(`${url}${INGEST.ci.path} answered ${response.status}: ${why.slice(0, 500)}`);
+			throw new Error(
+				`${url}${INGEST.ci.path} answered ${response.status}: ${why.slice(0, 500)}`,
+			);
 		}
 	}
 	const many = posts.length === 1 ? "" : ` in ${posts.length} posts`;

@@ -1,6 +1,8 @@
 // A GitHub Actions job's OIDC token, which Kixel Quest takes in place of a stored credential.
 /** Where a job asks GitHub for its token, or null outside a job granted `permissions: id-token: write`. */
-export function tokenRequest(env: NodeJS.ProcessEnv): { url: string; bearer: string } | null {
+export function tokenRequest(
+	env: NodeJS.ProcessEnv,
+): { url: string; bearer: string } | null {
 	const url = env.ACTIONS_ID_TOKEN_REQUEST_URL;
 	const bearer = env.ACTIONS_ID_TOKEN_REQUEST_TOKEN;
 	return url && bearer ? { url, bearer } : null;
@@ -25,8 +27,12 @@ export async function actionsToken(
 		signal: AbortSignal.timeout(30_000),
 	});
 	const text = await response.text();
-	if (!response.ok) throw new Error(`GitHub answered ${response.status} to the OIDC token request: ${text}`);
+	if (!response.ok)
+		throw new Error(
+			`GitHub answered ${response.status} to the OIDC token request: ${text}`,
+		);
 	const value = (JSON.parse(text) as { value?: unknown }).value;
-	if (typeof value !== "string") throw new Error("GitHub's OIDC token answer holds no token");
+	if (typeof value !== "string")
+		throw new Error("GitHub's OIDC token answer holds no token");
 	return value;
 }

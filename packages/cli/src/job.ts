@@ -111,9 +111,18 @@ export function stubbed(
 ): [string[], NodeJS.ProcessEnv] {
 	return [
 		[process.execPath, "--no-env-file", "-e", stub],
-		{ ...env, BUN_BE_BUN: "1", QUEST_GATE_JOB: JSON.stringify({ keep: env.BUN_BE_BUN ?? null, command, measure }) },
+		{
+			...env,
+			BUN_BE_BUN: "1",
+			QUEST_GATE_JOB: JSON.stringify({
+				keep: env.BUN_BE_BUN ?? null,
+				command,
+				measure,
+			}),
+		},
 	];
 }
 
 /** Run a command and report Bun's peak RSS on descriptor 3. */
-export const withPeak = (command: string[], env: NodeJS.ProcessEnv) => stubbed(command, env, false, PEAK_STUB);
+export const withPeak = (command: string[], env: NodeJS.ProcessEnv) =>
+	stubbed(command, env, false, PEAK_STUB);

@@ -1,10 +1,22 @@
 // Posting GitHub account headroom and this host's Quest requests to Kixel Quest's `/quota` once an hour.
 // `GET /rate_limit` costs no quota. Samples stay queued on disk until sent or a week old.
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+	existsSync,
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 
-import { QUOTA_AGE, QUOTA_RESOURCES, type QuotaUpload, parseQuota } from "@kixel-ai/quest-core/core";
+import {
+	QUOTA_AGE,
+	QUOTA_RESOURCES,
+	type QuotaUpload,
+	parseQuota,
+} from "@kixel-ai/quest-core/core";
 import type { GitHubDependencies } from "@kixel-ai/quest-core/github/client";
 import { previousGitHubRequests, REQUEST_HOUR } from "./github-requests";
 import { refusal, refuse, stateDirectory, writeFailure } from "./send";
@@ -26,10 +38,18 @@ export interface QuotaDependencies {
 
 // Kept per Kixel Quest URL, so a sample taken for a test server is never posted to production, nor the reverse.
 const directory = (env: NodeJS.ProcessEnv, url: string) =>
-	join(stateDirectory(env), "quota", createHash("sha256").update(url).digest("hex").slice(0, 32));
-const lastPath = (env: NodeJS.ProcessEnv, url: string) => join(directory(env, url), "last");
-const nextPath = (env: NodeJS.ProcessEnv, url: string, method: "POST" | "PUT") =>
-	join(directory(env, url), method === "POST" ? "next" : "next-requests");
+	join(
+		stateDirectory(env),
+		"quota",
+		createHash("sha256").update(url).digest("hex").slice(0, 32),
+	);
+const lastPath = (env: NodeJS.ProcessEnv, url: string) =>
+	join(directory(env, url), "last");
+const nextPath = (
+	env: NodeJS.ProcessEnv,
+	url: string,
+	method: "POST" | "PUT",
+) => join(directory(env, url), method === "POST" ? "next" : "next-requests");
 
 /** The epoch ms in `path`, or null when it is missing or unreadable. */
 function readInstant(path: string): number | null {
@@ -42,14 +62,23 @@ function readInstant(path: string): number | null {
 }
 
 /** The account limits GitHub reports for the token. */
-async function sample(deps: QuotaDependencies, at: number): Promise<QuotaUpload> {
+async function sample(
+	deps: QuotaDependencies,
+	at: number,
+): Promise<QuotaUpload> {
 	const { token } = deps.github();
 	const response = await deps.fetch("https://api.github.com/rate_limit", {
-		headers: { authorization: `Bearer ${token}`, accept: "application/vnd.github+json" },
+		headers: {
+			authorization: `Bearer ${token}`,
+			accept: "application/vnd.github+json",
+		},
 		redirect: "error",
 	});
-	if (!response.ok) throw new Error(`GitHub's rate_limit answered ${response.status}`);
-	const { resources } = (await response.json()) as { resources?: Record<string, Record<string, unknown>> };
+	if (!response.ok)
+		throw new Error(`GitHub's rate_limit answered ${response.status}`);
+	const { resources } = (await response.json()) as {
+		resources?: Record<string, Record<string, unknown>>;
+	};
 	const samples = QUOTA_RESOURCES.map((resource) => {
 		const { limit, used, reset } = resources?.[resource] ?? {};
 		return { resource, limit, used, reset };
@@ -90,13 +119,22 @@ export async function quotaPass(deps: QuotaDependencies): Promise<string[]> {
 	mkdirSync(queue, { recursive: true, mode: 0o700 });
 	const last = readInstant(lastPath(env, url));
 	const now = deps.now();
-	if (last === null || Math.floor(now / REQUEST_HOUR) > Math.floor(last / REQUEST_HOUR)) {
+	if (
+		last === null ||
+		Math.floor(now / REQUEST_HOUR) > Math.floor(last / REQUEST_HOUR)
+	) {
 		const at = Math.floor(now / 1000);
 		try {
 			const count = previousGitHubRequests(env, now);
 			if (count !== undefined) {
-				const upload = parseQuota({ host: deps.host, at, samples: [], ...count }, now);
-				writeFileSync(join(queue, `${at}.requests.json`), JSON.stringify(upload));
+				const upload = parseQuota(
+					{ host: deps.host, at, samples: [], ...count },
+					now,
+				);
+				writeFileSync(
+					join(queue, `${at}.requests.json`),
+					JSON.stringify(upload),
+				);
 			}
 		} catch (error) {
 			lines.push(
@@ -109,17 +147,26 @@ export async function quotaPass(deps: QuotaDependencies): Promise<string[]> {
 			const upload = await sample(deps, at);
 			writeFileSync(join(queue, `${upload.at}.json`), JSON.stringify(upload));
 		} catch (error) {
-			lines.push(`quota not sampled: ${error instanceof Error ? error.message : String(error)}`);
+			lines.push(
+				`quota not sampled: ${error instanceof Error ? error.message : String(error)}`,
+			);
 		}
 	}
 	const deferred = new Set(
-		(["POST", "PUT"] as const).filter((method) => deps.now() < (readInstant(nextPath(env, url, method)) ?? 0)),
+		(["POST", "PUT"] as const).filter(
+			(method) => deps.now() < (readInstant(nextPath(env, url, method)) ?? 0),
+		),
 	);
 	const files = readdirSync(queue)
 		.filter((name) => name.endsWith(".json"))
-		.sort((a, b) => Number.parseInt(a) - Number.parseInt(b) || a.localeCompare(b));
+		.sort(
+			(a, b) => Number.parseInt(a) - Number.parseInt(b) || a.localeCompare(b),
+		);
 	for (const name of files) {
-		const method = !url.endsWith("/ingest") && name.endsWith(".requests.json") ? "PUT" : "POST";
+		const method =
+			!url.endsWith("/ingest") && name.endsWith(".requests.json")
+				? "PUT"
+				: "POST";
 		if (deferred.has(method)) continue;
 		const path = join(queue, name);
 		let upload: QuotaUpload;
@@ -136,7 +183,10 @@ export async function quotaPass(deps: QuotaDependencies): Promise<string[]> {
 		try {
 			response = await deps.fetch(`${url}/quota`, {
 				method,
-				headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+				headers: {
+					authorization: `Bearer ${token}`,
+					"content-type": "application/json",
+				},
 				body: JSON.stringify(upload),
 				// The token is Kixel Quest's alone, and a redirect that turns the POST into a GET could settle a sample it never took.
 				redirect: "error",
@@ -150,7 +200,9 @@ export async function quotaPass(deps: QuotaDependencies): Promise<string[]> {
 		}
 		if (response.ok) {
 			rmSync(path);
-			lines.push(`sent the quota of ${upload.host} at ${upload.at} to ${url}/quota`);
+			lines.push(
+				`sent the quota of ${upload.host} at ${upload.at} to ${url}/quota`,
+			);
 		} else if (response.status === 401) {
 			// A token `quest login` replaced during the pass was revoked by that sign-in, so the queue waits for the new one.
 			if (telemetryToken(url, env) !== token) break;
@@ -166,7 +218,9 @@ export async function quotaPass(deps: QuotaDependencies): Promise<string[]> {
 				nextPath(env, url, method),
 				String((Math.floor(deps.now() / REQUEST_HOUR) + 1) * REQUEST_HOUR),
 			);
-			lines.push(`${url}/quota does not serve request counts yet, so they stay queued`);
+			lines.push(
+				`${url}/quota does not serve request counts yet, so they stay queued`,
+			);
 			deferred.add(method);
 		} else if (
 			response.status === 403 ||
@@ -182,8 +236,13 @@ export async function quotaPass(deps: QuotaDependencies): Promise<string[]> {
 		} else {
 			const after = Number(response.headers.get("retry-after"));
 			if (Number.isFinite(after) && after > 0)
-				writeFileSync(nextPath(env, url, method), String(deps.now() + after * 1000));
-			lines.push(`${url}/quota answered ${response.status}, so quota samples stay queued`);
+				writeFileSync(
+					nextPath(env, url, method),
+					String(deps.now() + after * 1000),
+				);
+			lines.push(
+				`${url}/quota answered ${response.status}, so quota samples stay queued`,
+			);
 			deferred.add(method);
 		}
 	}
@@ -191,7 +250,10 @@ export async function quotaPass(deps: QuotaDependencies): Promise<string[]> {
 }
 
 /** Run `quotaPass` every `interval` until stopped; a failed pass is logged and the next one tries again. */
-export async function runQuota(deps: QuotaDependencies, log: (line: string) => void): Promise<never> {
+export async function runQuota(
+	deps: QuotaDependencies,
+	log: (line: string) => void,
+): Promise<never> {
 	for (;;) {
 		try {
 			for (const line of await quotaPass(deps)) log(line);

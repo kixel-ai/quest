@@ -14,8 +14,22 @@ import {
 import { constants as osConstants } from "node:os";
 import { join } from "node:path";
 import { reviewSection } from "@kixel-ai/quest-core/core";
-import { GitHub, type GitHubDependencies, type ObjectValue, object, string } from "@kixel-ai/quest-core/github/client";
-import { baseRemote, commandEnvironment, contains, git, tryGit, type Entry, type Plan } from "./land";
+import {
+	GitHub,
+	type GitHubDependencies,
+	type ObjectValue,
+	object,
+	string,
+} from "@kixel-ai/quest-core/github/client";
+import {
+	baseRemote,
+	commandEnvironment,
+	contains,
+	git,
+	tryGit,
+	type Entry,
+	type Plan,
+} from "./land";
 import { CAUSES, type Cause, signature, type FixResult } from "./land-fix";
 import type { RemoteRead } from "./land";
 import { importFixer } from "./land-fixer-repository";
@@ -37,7 +51,8 @@ export class ReviewRefusal extends FixerRefusal {}
  * own output's tail follows in `outputSection`; the whole stays in its job log on the host.
  */
 export function handbackLog(log: string, lines?: [number, number]): string {
-	if (!lines) return readLog(log, "tail").trimEnd().split("\n").slice(-100).join("\n");
+	if (!lines)
+		return readLog(log, "tail").trimEnd().split("\n").slice(-100).join("\n");
 	if (!existsSync(log)) return "";
 	const [first, last] = lines;
 	return readFileSync(log, "utf8")
@@ -54,7 +69,10 @@ export function handbackLog(log: string, lines?: [number, number]): string {
  */
 function readLog(path: string, window: "head" | "tail"): string {
 	if (!path || !existsSync(path)) return "";
-	const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+	const fd = openSync(
+		path,
+		constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+	);
 	try {
 		const stat = fstatSync(fd);
 		if (!stat.isFile()) return "";
@@ -82,17 +100,29 @@ export const ADMITTED = "quest land fixer: admitted";
  * keeps its whole run. Waiting counts against a total of twice that from the spawn, which also
  * bounds a launcher that never admits the job and a wrapper that never reports admission.
  */
-function deadline(path: string, job: Process, now: number, timeout: number): number {
+function deadline(
+	path: string,
+	job: Process,
+	now: number,
+	timeout: number,
+): number {
 	if (job.admitted === undefined) {
-		const match = new RegExp(`^${ADMITTED} (\\d{1,15})$`, "m").exec(readLog(`${path}.log`, "head"));
+		const match = new RegExp(`^${ADMITTED} (\\d{1,15})$`, "m").exec(
+			readLog(`${path}.log`, "head"),
+		);
 		if (match) {
 			// Kept within [started, now], so a wrong clock or a forged line cannot move it out of the run.
-			job.admitted = Math.min(Math.max(Number(match[1]) * 1000, job.started), now);
+			job.admitted = Math.min(
+				Math.max(Number(match[1]) * 1000, job.started),
+				now,
+			);
 			save(path, job);
 		}
 	}
 	const total = job.started + 2 * timeout * 60_000;
-	return job.admitted === undefined ? total : Math.min(job.admitted + timeout * 60_000, total);
+	return job.admitted === undefined
+		? total
+		: Math.min(job.admitted + timeout * 60_000, total);
 }
 
 /** A fixer process the daemon tracks across restarts, and how it ended. */
@@ -146,22 +176,30 @@ export interface History {
 	paused?: string;
 	rounds: Round[];
 }
-export const historyPath = (state: string, number: number) => join(state, `fix-attempt-${number}.json`);
+export const historyPath = (state: string, number: number) =>
+	join(state, `fix-attempt-${number}.json`);
 export function history(state: string, number: number): History | undefined {
 	const path = historyPath(state, number);
 	if (!existsSync(path)) return undefined;
 	return JSON.parse(readFileSync(path, "utf8")) as History;
 }
-const carryPath = (state: string, number: number, head: string) => join(state, `carry-${number}-${head}.json`);
+const carryPath = (state: string, number: number, head: string) =>
+	join(state, `carry-${number}-${head}.json`);
 /**
  * What the fixer's `head` of PR `number` carries from the pick it replaces: the heads its rounds replaced, with the
  * pins the gate's base merges stood on, and when the pick was made. Its own record, written once when a round puts the
  * head back, outlives handbacks, holds, and removals, since the person who picks the head again has answered nothing;
  * a head no round put back, such as a writer's push, carries nothing.
  */
-export function carriedBy(state: string, number: number, head: string): Carried | undefined {
+export function carriedBy(
+	state: string,
+	number: number,
+	head: string,
+): Carried | undefined {
 	const path = carryPath(state, number, head);
-	return existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as Carried) : undefined;
+	return existsSync(path)
+		? (JSON.parse(readFileSync(path, "utf8")) as Carried)
+		: undefined;
 }
 /** Record what the head `round` put back carries, unless a record already holds it: a carry is never rewritten. */
 export function saveCarry(
@@ -177,29 +215,46 @@ export function saveCarry(
 	// The heads it replaced, a gate merge's pin included, may carry an earlier pick's signals, which picking them
 	// again answered none of. An unchanged requeue of a gate merge still carries its pin's.
 	const replaced = round.pin ? [round.before, round.pin] : [round.before];
-	const earlier = replaced.flatMap((head) => carriedBy(state, number, head) ?? []);
-	const heads = [...new Set([...earlier.flatMap((carry) => carry.heads), ...replaced])].filter(
-		(head) => head !== after,
+	const earlier = replaced.flatMap(
+		(head) => carriedBy(state, number, head) ?? [],
 	);
+	const heads = [
+		...new Set([...earlier.flatMap((carry) => carry.heads), ...replaced]),
+	].filter((head) => head !== after);
 	if (heads.length === 0) return;
-	const picked = [pick, ...earlier.map((carry) => carry.picked)].reduce((a, b) =>
-		Date.parse(b) < Date.parse(a) ? b : a,
+	const picked = [pick, ...earlier.map((carry) => carry.picked)].reduce(
+		(a, b) => (Date.parse(b) < Date.parse(a) ? b : a),
 	);
 	save(path, { heads, picked } satisfies Carried);
 }
 /** What each of `pulls`' heads carries from a pick the land fixer replaced, by number. */
-export function carriedOf(state: string, pulls: ObjectValue[]): Map<number, Carried> {
+export function carriedOf(
+	state: string,
+	pulls: ObjectValue[],
+): Map<number, Carried> {
 	return new Map(
 		pulls.flatMap((pull) => {
-			const carried = carriedBy(state, Number(pull.number), string(pull.headRefOid));
+			const carried = carriedBy(
+				state,
+				Number(pull.number),
+				string(pull.headRefOid),
+			);
 			return carried ? [[Number(pull.number), carried] as const] : [];
 		}),
 	);
 }
 
 /** Record `round` in `record`, replacing the same job's earlier one, and save it as PR `number`'s history. */
-export function saveRound(state: string, number: number, record: History, round: Round): History {
-	const next = { ...record, rounds: [...record.rounds.filter((item) => item.job !== round.job), round] };
+export function saveRound(
+	state: string,
+	number: number,
+	record: History,
+	round: Round,
+): History {
+	const next = {
+		...record,
+		rounds: [...record.rounds.filter((item) => item.job !== round.job), round],
+	};
 	saveCarry(state, number, record.pick, round);
 	save(historyPath(state, number), next);
 	return next;
@@ -216,14 +271,18 @@ export type StopRule = "unchanged" | "repeated" | "requeued";
  * base or runner that keeps failing it, reaches a person.
  */
 export const REQUEUE_LIMIT = 3;
-const requeue = (outcome: Outcome): outcome is Cause => (CAUSES as readonly string[]).includes(outcome);
+const requeue = (outcome: Outcome): outcome is Cause =>
+	(CAUSES as readonly string[]).includes(outcome);
 
 /**
  * The stop rule `round` fires after `rounds`, the pick's earlier rounds, if any. A re-enqueue resets
  * neither of the other rules: the failure a fix addressed recurring after flaky rounds is still a
  * repeat. A fixer's own handback needs no rule.
  */
-export function stopRule(rounds: Round[], round: Pick<Round, "outcome" | "failure">): StopRule | undefined {
+export function stopRule(
+	rounds: Round[],
+	round: Pick<Round, "outcome" | "failure">,
+): StopRule | undefined {
 	if (round.outcome === "handback") return undefined;
 	if (round.outcome === "unchanged") return "unchanged";
 	const last = rounds.filter((item) => !requeue(item.outcome)).at(-1);
@@ -234,7 +293,12 @@ export function stopRule(rounds: Round[], round: Pick<Round, "outcome" | "failur
 		return "repeated";
 	if (!requeue(round.outcome)) return undefined;
 	let streak = 1;
-	for (let index = rounds.length - 1; index >= 0 && requeue(rounds[index].outcome); index--) streak++;
+	for (
+		let index = rounds.length - 1;
+		index >= 0 && requeue(rounds[index].outcome);
+		index--
+	)
+		streak++;
 	return streak >= REQUEUE_LIMIT ? "requeued" : undefined;
 }
 
@@ -242,7 +306,10 @@ export function stopRule(rounds: Round[], round: Pick<Round, "outcome" | "failur
  * A handback's reason, naming the stop rule `round` fired; a requeue limit names the last round's cause.
  * Worded so `fixerText` quotes it unchanged.
  */
-export function stopReason(rule: StopRule, round: Pick<Round, "outcome" | "failure">): string {
+export function stopReason(
+	rule: StopRule,
+	round: Pick<Round, "outcome" | "failure">,
+): string {
 	switch (rule) {
 		case "unchanged":
 			return "stop rule (no new commit): the fixer's round produced no new commit and named no cause outside the pull request";
@@ -289,10 +356,16 @@ export async function post(
 ): Promise<void> {
 	const path = `/repos/${plan.repository}/issues/${entry.number}/comments`;
 	const marker = `<!-- quest land fixer: ${entry.enabledAt} ${suffix} -->`;
-	const login = string(object((await github.graphql("query { viewer { login } }", {})).viewer).login);
+	const login = string(
+		object((await github.graphql("query { viewer { login } }", {})).viewer)
+			.login,
+	);
 	if (
 		(await github.all(`${path}?per_page=100`)).some(
-			(item) => item.user != null && object(item.user).login === login && string(item.body).includes(marker),
+			(item) =>
+				item.user != null &&
+				object(item.user).login === login &&
+				string(item.body).includes(marker),
 		)
 	)
 		return;
@@ -308,18 +381,36 @@ const SYNC_PAUSES = 60;
  * A standalone repository in `checkout` holding `refs` fetched from the daemon's, with `base` as both `base` and
  * `origin/<base>`, detached at it. Returns the packs the fetch wrote, whose objects the daemon already has.
  */
-export function prepare(root: string, checkout: string, refs: string[], base: { ref: string; sha: string }): string[] {
+export function prepare(
+	root: string,
+	checkout: string,
+	refs: string[],
+	base: { ref: string; sha: string },
+): string[] {
 	// The checkout has no remote, so checks that diff against `origin/<base>` find the base the round works on.
-	refs = [...refs, `${base.sha}:refs/heads/base`, `${base.sha}:refs/remotes/origin/${base.ref}`];
+	refs = [
+		...refs,
+		`${base.sha}:refs/heads/base`,
+		`${base.sha}:refs/remotes/origin/${base.ref}`,
+	];
 	git(checkout, ["init", "--quiet"]);
 	// No background gc or maintenance may rewrite objects while the daemon imports the fixer's result.
 	git(checkout, ["config", "gc.auto", "0"]);
 	git(checkout, ["config", "maintenance.auto", "false"]);
-	git(checkout, ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", root, ...refs]);
+	git(checkout, [
+		"fetch",
+		"--quiet",
+		"--no-tags",
+		"--no-write-fetch-head",
+		root,
+		...refs,
+	]);
 	git(checkout, ["config", "user.name", "quest fixer"]);
 	git(checkout, ["config", "user.email", "quest-fixer@localhost"]);
 	git(checkout, ["checkout", "--quiet", "--detach", base.sha]);
-	return readdirSync(join(checkout, ".git", "objects", "pack")).filter((name) => name.endsWith(".pack"));
+	return readdirSync(join(checkout, ".git", "objects", "pack")).filter((name) =>
+		name.endsWith(".pack"),
+	);
 }
 
 /**
@@ -337,7 +428,10 @@ export async function launch(
 ): Promise<void> {
 	const output = openSync(
 		`${path}.log`,
-		constants.O_WRONLY | constants.O_CREAT | constants.O_APPEND | constants.O_NOFOLLOW,
+		constants.O_WRONLY |
+			constants.O_CREAT |
+			constants.O_APPEND |
+			constants.O_NOFOLLOW,
 		0o600,
 	);
 	// The wrapper's own error channel, apart from the log its payload also writes, so no agent or check can forge it.
@@ -345,7 +439,11 @@ export async function launch(
 	try {
 		channel = openSync(
 			`${path}.error`,
-			constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | constants.O_APPEND | constants.O_NOFOLLOW,
+			constants.O_WRONLY |
+				constants.O_CREAT |
+				constants.O_TRUNC |
+				constants.O_APPEND |
+				constants.O_NOFOLLOW,
 			0o600,
 		);
 	} catch (failure) {
@@ -406,7 +504,10 @@ export function settle(
 ): boolean {
 	// A restart stops the daemon's whole unit, fixers included, unless the host keeps them running.
 	const daemon = identity(process.pid);
-	const restarted = job.daemon && daemon && job.daemon !== daemon ? "; the daemon restarted while it ran" : "";
+	const restarted =
+		job.daemon && daemon && job.daemon !== daemon
+			? "; the daemon restarted while it ran"
+			: "";
 	if (existsSync(`${path}.exit`)) {
 		const code = readFileSync(`${path}.exit`, "utf8");
 		if (job.terminating === undefined && code === "0")
@@ -420,7 +521,9 @@ export function settle(
 			const cause = exited(code);
 			// Only a plain crash is the wrapper's own: a signal or a restart stopped a wrapper that may be fine.
 			job.wrapperError =
-				job.terminating === undefined && !restarted && cause.startsWith("crashed")
+				job.terminating === undefined &&
+				!restarted &&
+				cause.startsWith("crashed")
 					? wrapperError(path)
 					: undefined;
 			job.error =
@@ -452,7 +555,8 @@ export function settle(
 		job.output = outputTail(path);
 	}
 	// Without a launch identity (an unreadable /proc), only its exit status or the timeout can end the job.
-	else if (!job.identity || (job.pid && identity(job.pid) === job.identity)) return false;
+	else if (!job.identity || (job.pid && identity(job.pid) === job.identity))
+		return false;
 	else {
 		job.error = `fixer stopped without recording an exit status${restarted}; run /quest-iterate`;
 		job.output = outputTail(path);
@@ -470,7 +574,13 @@ const OUTPUT_LIMIT = 2_000;
  * nothing. Redacting before the cut keeps a cut through a token's prefix from posting the rest.
  */
 export function outputTail(path: string): string {
-	const tail = redactTokens(readLog(`${path}.log`, "tail").trimEnd().split("\n").slice(-OUTPUT_LINES).join("\n"));
+	const tail = redactTokens(
+		readLog(`${path}.log`, "tail")
+			.trimEnd()
+			.split("\n")
+			.slice(-OUTPUT_LINES)
+			.join("\n"),
+	);
 	return tail.length > OUTPUT_LIMIT ? tail.slice(-OUTPUT_LIMIT) : tail;
 }
 
@@ -494,12 +604,22 @@ export function outputSection(output: string, room: number): string {
 }
 
 /** The build and CI paths a fixer never edits unread. A high head's every path waits for a review at its requeue instead. */
-const BUILD = ["flake.nix", "flake.lock", "shell.nix", "default.nix", ".gitmodules", ".envrc", "nix", ".github"];
+const BUILD = [
+	"flake.nix",
+	"flake.lock",
+	"shell.nix",
+	"default.nix",
+	".gitmodules",
+	".envrc",
+	"nix",
+	".github",
+];
 
 /** `git <args> -z`'s NUL-separated paths in `root`, untrimmed, since a path may start with a space. */
 function paths(root: string, args: string[]): string[] {
 	const result = tryGit(root, [...args, "-z"]);
-	if (result.status !== 0) throw new Error(`git ${args.join(" ")} failed: ${result.stderr.trim()}`);
+	if (result.status !== 0)
+		throw new Error(`git ${args.join(" ")} failed: ${result.stderr.trim()}`);
 	return result.stdout.split("\0").filter(Boolean);
 }
 
@@ -508,19 +628,40 @@ function paths(root: string, args: string[]): string[] {
  * pin's protected content and modes; one that does merges all of `base`, settles no conflict in a protected path or
  * one naming no conflicted file, and keeps the plain merge's.
  */
-export function validateFix(root: string, entry: Pick<Entry, "head">, head: string, base: string): void {
+export function validateFix(
+	root: string,
+	entry: Pick<Entry, "head">,
+	head: string,
+	base: string,
+): void {
 	if (!contains(root, entry.head, head) || head === entry.head)
 		throw new Error("fixed head must descend from the pinned PR head");
-	for (const commit of git(root, ["rev-list", head, `^${entry.head}`, `^${base}`])
+	for (const commit of git(root, [
+		"rev-list",
+		head,
+		`^${entry.head}`,
+		`^${base}`,
+	])
 		.split("\n")
 		.filter(Boolean)) {
-		if (!contains(root, entry.head, commit)) throw new Error("new fixer commit is not on top of pinned head");
+		if (!contains(root, entry.head, commit))
+			throw new Error("new fixer commit is not on top of pinned head");
 	}
 
-	const protectedPath = (path: string) => BUILD.some((prefix) => path === prefix || path.startsWith(`${prefix}/`));
-	const refuse = (what: string, path: string) => new Error(`off-limits fixer edit: ${what}, at ${path}`);
-	const merged = tryGit(root, ["merge-tree", "--write-tree", "--name-only", "-z", entry.head, base]);
-	if (merged.status !== 0 && merged.status !== 1) throw new Error("cannot compute protected merge result");
+	const protectedPath = (path: string) =>
+		BUILD.some((prefix) => path === prefix || path.startsWith(`${prefix}/`));
+	const refuse = (what: string, path: string) =>
+		new Error(`off-limits fixer edit: ${what}, at ${path}`);
+	const merged = tryGit(root, [
+		"merge-tree",
+		"--write-tree",
+		"--name-only",
+		"-z",
+		entry.head,
+		base,
+	]);
+	if (merged.status !== 0 && merged.status !== 1)
+		throw new Error("cannot compute protected merge result");
 	const { tree, conflicts, unlisted } = mergeResult(merged.stdout);
 	// The plain merge's gitlinks count even for a fix that merges no base, so it cannot take a path the base made a submodule.
 	const gitlinks = new Set(
@@ -532,34 +673,57 @@ export function validateFix(root: string, entry: Pick<Entry, "head">, head: stri
 	);
 	// Only the paths whose entries differ need the protection test, not every path of three trees.
 	const edited = (from: string) =>
-		paths(root, ["diff-tree", "-r", "--name-only", "--no-renames", "--ignore-submodules=none", from, head]).find(
-			(path) => protectedPath(path) || gitlinks.has(path),
-		);
-	const count = (...not: string[]) => git(root, ["rev-list", "--count", head, ...not.map((ref) => `^${ref}`)]);
+		paths(root, [
+			"diff-tree",
+			"-r",
+			"--name-only",
+			"--no-renames",
+			"--ignore-submodules=none",
+			from,
+			head,
+		]).find((path) => protectedPath(path) || gitlinks.has(path));
+	const count = (...not: string[]) =>
+		git(root, ["rev-list", "--count", head, ...not.map((ref) => `^${ref}`)]);
 	if (count(entry.head) === count(entry.head, base)) {
 		const path = edited(entry.head);
-		if (path !== undefined) throw refuse("protected set must equal the pinned head's", path);
+		if (path !== undefined)
+			throw refuse("protected set must equal the pinned head's", path);
 		return;
 	}
 	// With the base's history in the head, the pin's copy of a path the base changed reverts that change.
-	if (!contains(root, base, head)) throw new Error("a head that merges base history must merge all of the base");
+	if (!contains(root, base, head))
+		throw new Error(
+			"a head that merges base history must merge all of the base",
+		);
 	// Some conflicts, such as a directory rename split, name no conflicted file, so one may fall in a protected path.
 	if (unlisted !== undefined || (merged.status === 1 && conflicts.length === 0))
-		throw refuse("it settles a conflict that names no conflicted file", unlisted ?? "an unnamed path");
-	const conflict = conflicts.find((path) => protectedPath(path) || gitlinks.has(path));
-	if (conflict !== undefined) throw refuse("it settles a conflict in a protected path", conflict);
+		throw refuse(
+			"it settles a conflict that names no conflicted file",
+			unlisted ?? "an unnamed path",
+		);
+	const conflict = conflicts.find(
+		(path) => protectedPath(path) || gitlinks.has(path),
+	);
+	if (conflict !== undefined)
+		throw refuse("it settles a conflict in a protected path", conflict);
 	const path = edited(tree);
-	if (path !== undefined) throw refuse("protected set must equal the base merge result's", path);
+	if (path !== undefined)
+		throw refuse("protected set must equal the base merge result's", path);
 }
 
 /**
  * `git merge-tree --write-tree --name-only -z`'s output: the merged tree, the conflicted files, and the first path a
  * conflict message names when none of its paths is a conflicted file.
  */
-function mergeResult(output: string): { tree: string; conflicts: string[]; unlisted?: string } {
+function mergeResult(output: string): {
+	tree: string;
+	conflicts: string[];
+	unlisted?: string;
+} {
 	const fields = output.split("\0");
 	const tree = fields[0];
-	if (!/^[a-f0-9]{40}$/.test(tree)) throw new Error("invalid protected merge tree");
+	if (!/^[a-f0-9]{40}$/.test(tree))
+		throw new Error("invalid protected merge tree");
 	// The conflicted files end at an empty field, which opens the messages.
 	let at = fields.indexOf("", 1);
 	if (at < 0) throw new Error("invalid protected merge output");
@@ -567,12 +731,19 @@ function mergeResult(output: string): { tree: string; conflicts: string[]; unlis
 	const listed = new Set(conflicts);
 	let unlisted: string | undefined;
 	// Each message is its path count, those paths, its type, and its text.
-	for (at++; at < fields.length && fields[at] !== "";) {
+	for (at++; at < fields.length && fields[at] !== ""; ) {
 		const count = Number(fields[at]);
-		if (!Number.isSafeInteger(count) || count < 0 || at + count + 2 >= fields.length)
+		if (
+			!Number.isSafeInteger(count) ||
+			count < 0 ||
+			at + count + 2 >= fields.length
+		)
 			throw new Error("invalid protected merge message");
 		const named = fields.slice(at + 1, at + 1 + count);
-		if (fields[at + 1 + count].startsWith("CONFLICT") && !named.some((path) => listed.has(path)))
+		if (
+			fields[at + 1 + count].startsWith("CONFLICT") &&
+			!named.some((path) => listed.has(path))
+		)
 			unlisted ??= named[0] ?? "an unnamed path";
 		at += count + 3;
 	}
@@ -581,7 +752,10 @@ function mergeResult(output: string): { tree: string; conflicts: string[]; unlis
 
 /** Anything the fixer writes may echo a token it read; GitHub tokens never reach a post. */
 export function redactTokens(text: string): string {
-	return text.replace(/\b(?:gh[oprsu]_|github_pat_)[A-Za-z0-9_]{20,}/g, "[redacted token]");
+	return text.replace(
+		/\b(?:gh[oprsu]_|github_pat_)[A-Za-z0-9_]{20,}/g,
+		"[redacted token]",
+	);
 }
 
 /**
@@ -605,7 +779,10 @@ export function fixerText(text: string, max = 500): string {
 		.replaceAll("<!--", "")
 		.slice(0, max)
 		.replaceAll("@", "[at]")
-		.replace(/\b(close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b/gi, (word) => `${word.slice(0, 2)}·${word.slice(2)}`)
+		.replace(
+			/\b(close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b/gi,
+			(word) => `${word.slice(0, 2)}·${word.slice(2)}`,
+		)
 		.replaceAll("<", "&lt;")
 		.replaceAll("#", "&#35;")
 		.replaceAll("`", "&#96;")
@@ -613,11 +790,17 @@ export function fixerText(text: string, max = 500): string {
 	return `\`${value}\``;
 }
 /** The fixer's harness, model, and effort, as a PR's `## Models` record names a session. */
-export function author(result?: Pick<FixResult, "agent" | "model" | "effort">): string {
+export function author(
+	result?: Pick<FixResult, "agent" | "model" | "effort">,
+): string {
 	const agent = result?.agent ?? "Claude";
 	const model = result?.model;
 	return (
-		[agent, model && model !== agent ? model : undefined, result?.effort && `${result.effort} effort`]
+		[
+			agent,
+			model && model !== agent ? model : undefined,
+			result?.effort && `${result.effort} effort`,
+		]
 			.filter(Boolean)
 			.join(", ")
 			.replace(/[^a-zA-Z0-9 ,._/-]/g, " ")
@@ -625,7 +808,12 @@ export function author(result?: Pick<FixResult, "agent" | "model" | "effort">): 
 	);
 }
 /** The PR body with the fix recorded in its `## Review` section; the line names the agent, and the author's text stays as written. */
-export function review(body: string, head: string, reason: string, attribution: string): string {
+export function review(
+	body: string,
+	head: string,
+	reason: string,
+	attribution: string,
+): string {
 	const line = `mechanical fix by ${attribution}: ${fixerText(reason)} (head ${head})`;
 	if (body.includes(line)) return body;
 	const section = reviewSection(body);
@@ -637,7 +825,11 @@ export function review(body: string, head: string, reason: string, attribution: 
 export function fixes(body: string): string[] {
 	const section = reviewSection(body);
 	if (!section) return [];
-	return [...body.slice(section.start, section.end).matchAll(/^mechanical fix by ([^:\n]+): /gm)].map((m) => m[1]!);
+	return [
+		...body
+			.slice(section.start, section.end)
+			.matchAll(/^mechanical fix by ([^:\n]+): /gm),
+	].map((m) => m[1]!);
 }
 
 /**
@@ -663,7 +855,13 @@ export async function importFix(
 	} catch (error) {
 		throw new FixerRefusal(String(error));
 	}
-	await read(root, ["fetch", "--quiet", "--no-tags", baseRemote(plan), plan.base.sha]);
+	await read(root, [
+		"fetch",
+		"--quiet",
+		"--no-tags",
+		baseRemote(plan),
+		plan.base.sha,
+	]);
 	try {
 		validateFix(root, entry, head, plan.base.sha);
 	} catch (error) {
@@ -705,15 +903,25 @@ export async function publishHead(
 	}
 	// GitHub shows a push a moment later. Wait for our own head; only a third head is a real move.
 	let latest = object(await (await github.request(pullPath)).json());
-	for (let wait = 0; object(latest.head).sha === standing && wait < SYNC_PAUSES; wait++) {
+	for (
+		let wait = 0;
+		object(latest.head).sha === standing && wait < SYNC_PAUSES;
+		wait++
+	) {
 		await github.pause(1000);
 		latest = object(await (await github.request(pullPath)).json());
 	}
-	if (object(latest.head).sha !== head) throw new FixerRefusal("head moved before Review update");
+	if (object(latest.head).sha !== head)
+		throw new FixerRefusal("head moved before Review update");
 	await github.request(pullPath, {
 		method: "PATCH",
 		body: {
-			body: review(typeof latest.body === "string" ? latest.body : "", head, record.reason, record.attribution),
+			body: review(
+				typeof latest.body === "string" ? latest.body : "",
+				head,
+				record.reason,
+				record.attribution,
+			),
 		},
 	});
 }
@@ -727,6 +935,10 @@ export const COLLECTION_ATTEMPTS = 3;
  */
 function exited(code: string): string {
 	if (code === "124") return "timed out (exit 124)";
-	const signal = Object.entries(osConstants.signals).find(([, number]) => 128 + number === Number(code))?.[0];
-	return signal ? `stopped by ${signal} (exit ${code})` : `crashed (exit ${code})`;
+	const signal = Object.entries(osConstants.signals).find(
+		([, number]) => 128 + number === Number(code),
+	)?.[0];
+	return signal
+		? `stopped by ${signal} (exit ${code})`
+		: `crashed (exit ${code})`;
 }

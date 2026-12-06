@@ -21,7 +21,11 @@ export const REQUEST_HOUR = 3_600_000;
 const LINE = 256;
 
 const directory = (env: NodeJS.ProcessEnv) =>
-	join(env.XDG_STATE_HOME || join(homedir(), ".local", "state"), "quest", "github-requests");
+	join(
+		env.XDG_STATE_HOME || join(homedir(), ".local", "state"),
+		"quest",
+		"github-requests",
+	);
 
 function observe(dir: string, at: number): number {
 	const marker = join(dir, "started");
@@ -51,18 +55,27 @@ export function attributeGitHubRequests(name: string): void {
  * A request's route without IDs, such as `GET /repos/kixel-ai/quest/pulls/:n`, or a GraphQL query's operation name,
  * else its first three nested fields, so the same repository's queries stay apart.
  */
-function requestRoute(input: string | URL | Request, init?: RequestInit): string {
+function requestRoute(
+	input: string | URL | Request,
+	init?: RequestInit,
+): string {
 	const url = new URL(input instanceof Request ? input.url : input);
-	const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
+	const method = (
+		init?.method ?? (input instanceof Request ? input.method : "GET")
+	).toUpperCase();
 	if (url.pathname === "/graphql" && typeof init?.body === "string") {
 		let query = "";
 		try {
-			query = String((JSON.parse(init.body) as { query?: unknown }).query ?? "");
+			query = String(
+				(JSON.parse(init.body) as { query?: unknown }).query ?? "",
+			);
 		} catch {}
 		const name = /^\s*(?:query|mutation)\s+(\w+)/.exec(query)?.[1];
 		if (name) return `${method} /graphql ${name}`;
 		// Skip the operation's own header, `query($owner: String!) {`, to name the fields it reads.
-		const fields = [...query.replace(/^[^{]*\{/, "").matchAll(/(\w+)\s*(?:\([^)]*\))?\s*\{/g)]
+		const fields = [
+			...query.replace(/^[^{]*\{/, "").matchAll(/(\w+)\s*(?:\([^)]*\))?\s*\{/g),
+		]
 			.slice(0, 3)
 			.map((m) => m[1]);
 		return `${method} /graphql ${fields.join(".") || "-"}`;
@@ -87,12 +100,17 @@ function requestRoute(input: string | URL | Request, init?: RequestInit): string
  * points by GitHub's formula, as `200 graphql 3`, or ` refused` when GitHub refused it for that spent limit. A 304 and a
  * refusal cost nothing, and an answer without the header names no limit.
  */
-async function charge(response: Response, cost: number | undefined): Promise<string> {
+async function charge(
+	response: Response,
+	cost: number | undefined,
+): Promise<string> {
 	const resource = response.headers.get("x-ratelimit-resource") ?? "-";
 	const charged = `${response.status} ${resource}`;
 	if (response.status === 304) return charged;
 	if (await uncharged(response)) return `${charged} refused`;
-	return resource === "graphql" && cost !== undefined ? `${charged} ${cost}` : charged;
+	return resource === "graphql" && cost !== undefined
+		? `${charged} ${cost}`
+		: charged;
 }
 
 /**
@@ -112,7 +130,10 @@ export function countGitHubRequests(
 	let lastHour: number | undefined;
 	let warned = false;
 	const failed = (error: unknown) => {
-		if (!warned) warn(`could not count GitHub requests: ${error instanceof Error ? error.message : String(error)}`);
+		if (!warned)
+			warn(
+				`could not count GitHub requests: ${error instanceof Error ? error.message : String(error)}`,
+			);
 		warned = true;
 	};
 	return ((input, init) => {
@@ -144,7 +165,8 @@ export function countGitHubRequests(
 		if (
 			routes !== undefined &&
 			typeof init?.body === "string" &&
-			new URL(input instanceof Request ? input.url : input).pathname === "/graphql"
+			new URL(input instanceof Request ? input.url : input).pathname ===
+				"/graphql"
 		) {
 			try {
 				cost = points(init.body);
@@ -157,7 +179,11 @@ export function countGitHubRequests(
 		const file = routes;
 		const record = (outcome: string) => {
 			try {
-				appendFileSync(file, `${route.slice(0, LINE - 2 - outcome.length)}\t${outcome}\n`, { mode: 0o600 });
+				appendFileSync(
+					file,
+					`${route.slice(0, LINE - 2 - outcome.length)}\t${outcome}\n`,
+					{ mode: 0o600 },
+				);
 			} catch (error) {
 				failed(error);
 			}
@@ -183,7 +209,8 @@ export function previousGitHubRequests(
 	const dir = directory(env);
 	const hour = Math.floor(at / REQUEST_HOUR) - 1;
 	const started = observe(dir, at);
-	const bytes = statSync(join(dir, String(hour)), { throwIfNoEntry: false })?.size ?? 0;
+	const bytes =
+		statSync(join(dir, String(hour)), { throwIfNoEntry: false })?.size ?? 0;
 	const requests = Math.min(bytes, QUOTA_REQUEST_LIMIT);
 	if (started <= hour * REQUEST_HOUR) return { requests };
 	return requests > 0 ? { requests, partial: true } : undefined;

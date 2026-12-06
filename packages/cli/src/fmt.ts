@@ -12,14 +12,22 @@ import { requireProgram, which } from "./program";
 import { inDevShell, nativeOs, rootManifest } from "./test";
 
 /** Format the repository holding `root`, passing `args` on, and return the formatter's exit status. */
-export function fmt(root: string, args: string[], env: NodeJS.ProcessEnv): number {
+export function fmt(
+	root: string,
+	args: string[],
+	env: NodeJS.ProcessEnv,
+): number {
 	const top = git(root, ["rev-parse", "--show-toplevel"]);
 	const task = rootManifest(top)?.fmt ?? null;
 	if (task !== null && !task.os.includes(nativeOs()))
-		throw new Error(`${MANIFEST_FILE}: [fmt] runs only on ${task.os.join(", ")}`);
+		throw new Error(
+			`${MANIFEST_FILE}: [fmt] runs only on ${task.os.join(", ")}`,
+		);
 	// The formatter's script gets `args` as $1 onward.
 	const [program, ...rest] =
-		task === null ? ["treefmt", ...args] : ["bash", "-eo", "pipefail", "-c", task.run, "quest-fmt", ...args];
+		task === null
+			? ["treefmt", ...args]
+			: ["bash", "-eo", "pipefail", "-c", task.run, "quest-fmt", ...args];
 	const variables = Object.entries(task?.environment ?? {});
 	let argv: string[];
 	let childEnv = env;
@@ -31,8 +39,19 @@ export function fmt(root: string, args: string[], env: NodeJS.ProcessEnv): numbe
 					: `${MANIFEST_FILE}: [fmt] runs in the Nix dev shell, but ${top} has no flake.nix; set nix = false on it to run without Nix`,
 			);
 		// The environment applies inside the dev shell, as `quest test` sets a task's.
-		const launch = variables.length === 0 ? [] : ["env", ...variables.map(([name, value]) => `${name}=${value}`)];
-		argv = [requireProgram("nix", env), "develop", top, "--command", ...launch, program!, ...rest];
+		const launch =
+			variables.length === 0
+				? []
+				: ["env", ...variables.map(([name, value]) => `${name}=${value}`)];
+		argv = [
+			requireProgram("nix", env),
+			"develop",
+			top,
+			"--command",
+			...launch,
+			program!,
+			...rest,
+		];
 	} else {
 		if (task === null && which("treefmt", env) === undefined)
 			throw new Error(
@@ -43,7 +62,11 @@ export function fmt(root: string, args: string[], env: NodeJS.ProcessEnv): numbe
 	}
 	// treefmt finds the root itself and resolves paths from where it runs; [fmt] runs from the root, as a task does in quest test.
 	const cwd = task === null ? resolve(root) : top;
-	const result = spawnSync(argv[0]!, argv.slice(1), { cwd, env: childEnv, stdio: "inherit" });
+	const result = spawnSync(argv[0]!, argv.slice(1), {
+		cwd,
+		env: childEnv,
+		stdio: "inherit",
+	});
 	if (result.error) throw result.error;
 	if (result.signal !== null) return 128 + constants.signals[result.signal];
 	return result.status ?? 1;

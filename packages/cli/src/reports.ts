@@ -3,7 +3,10 @@
 import { readJunit, readMetrics } from "@kixel-ai/quest-core/core";
 
 /** Why a report named `name`, `junit.xml` or `metrics.json`, would be refused, or null. */
-export function reportProblem(name: "junit.xml" | "metrics.json", bytes: Uint8Array): string | null {
+export function reportProblem(
+	name: "junit.xml" | "metrics.json",
+	bytes: Uint8Array,
+): string | null {
 	if (name === "junit.xml") return junitReport(bytes).problem;
 	const text = decode(bytes);
 	if (text === null) return "it is not UTF-8";
@@ -19,19 +22,28 @@ export function reportProblem(name: "junit.xml" | "metrics.json", bytes: Uint8Ar
 /** Decode a report, rejecting bytes that are not UTF-8. */
 export function decode(bytes: Uint8Array): string | null {
 	try {
-		return new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(bytes);
+		return new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(
+			bytes,
+		);
 	} catch {
 		return null;
 	}
 }
 
 /** The terminally failing testcase names in valid JUnit XML, or why the report is refused. */
-export function junitReport(bytes: Uint8Array): { problem: null; failedTests: string[] } | { problem: string } {
+export function junitReport(
+	bytes: Uint8Array,
+): { problem: null; failedTests: string[] } | { problem: string } {
 	const text = decode(bytes);
 	if (text === null) return { problem: "it is not UTF-8" };
 	try {
 		const { failures } = readJunit(text, "", "");
-		return { problem: null, failedTests: failures.filter((f) => f.status === "failed").map((f) => f.name) };
+		return {
+			problem: null,
+			failedTests: failures
+				.filter((f) => f.status === "failed")
+				.map((f) => f.name),
+		};
 	} catch (error) {
 		return { problem: (error as Error).message };
 	}

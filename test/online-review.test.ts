@@ -14,7 +14,13 @@ import { readSignals } from "../packages/core/src/github/signals";
 const HEAD = "h".repeat(40);
 const bot = (login: string) => ({ __typename: "Bot", login });
 const person = { __typename: "User", login: "maintainer" };
-const review = (id: string, author: object, body: string, at: string, commit = HEAD) => ({
+const review = (
+	id: string,
+	author: object,
+	body: string,
+	at: string,
+	commit = HEAD,
+) => ({
 	id,
 	url: `https://github.com/acme/proj/pull/1#pullrequestreview-${id}`,
 	author,
@@ -22,7 +28,11 @@ const review = (id: string, author: object, body: string, at: string, commit = H
 	submittedAt: at,
 	commit: { oid: commit },
 });
-const comment = (author: object, body: string, review: string) => ({ author, body, pullRequestReview: { id: review } });
+const comment = (author: object, body: string, review: string) => ({
+	author,
+	body,
+	pullRequestReview: { id: review },
+});
 const thread = (comments: object[], resolvedBy: object | null = null) => ({
 	isResolved: resolvedBy !== null,
 	resolvedBy,
@@ -50,10 +60,11 @@ describe("classify", () => {
 
 describe("bodyFindings", () => {
 	test("two findings that share a title in one body stay two", () => {
-		expect(bodyFindings("[P1] Guard null (GET)\n[P2] Guard null (POST)").map((finding) => finding.key)).toEqual([
-			"guard null",
-			"guard null #2",
-		]);
+		expect(
+			bodyFindings("[P1] Guard null (GET)\n[P2] Guard null (POST)").map(
+				(finding) => finding.key,
+			),
+		).toEqual(["guard null", "guard null #2"]);
 	});
 
 	test("reads bracketed and dashed markers, keyed by title", () => {
@@ -78,7 +89,13 @@ describe("onlineReviews", () => {
 	test("a bot's threads are taken, declined, unclassified, or unanswered by their first answer", () => {
 		const pull = activity({
 			reviews: [
-				review("r1", bot("rabbit"), "Actionable comments posted: 5", "2026-11-06T10:00:00Z", "a".repeat(40)),
+				review(
+					"r1",
+					bot("rabbit"),
+					"Actionable comments posted: 5",
+					"2026-11-06T10:00:00Z",
+					"a".repeat(40),
+				),
 				// A reply-only review at the head is no pass over it.
 				review("r2", bot("rabbit"), "", "2026-11-06T12:00:00Z"),
 				review("r3", person, "", "2026-11-06T11:00:00Z"),
@@ -91,11 +108,20 @@ describe("onlineReviews", () => {
 					comment(bot("rabbit"), "Also.", "r2"),
 					comment(person, "Fixed in abc.", "r3"),
 				]),
-				thread([comment(bot("rabbit"), "Bug.", "r1"), comment(person, "Declining: holds.", "r3")]),
-				thread([comment(bot("rabbit"), "Bug.", "r1"), comment(person, "Moot now.", "r3")]),
+				thread([
+					comment(bot("rabbit"), "Bug.", "r1"),
+					comment(person, "Declining: holds.", "r3"),
+				]),
+				thread([
+					comment(bot("rabbit"), "Bug.", "r1"),
+					comment(person, "Moot now.", "r3"),
+				]),
 				thread([comment(bot("rabbit"), "Bug.", "r1")]),
 				// Resolved by the reviewer itself, which reports a bot's login with its suffix there.
-				thread([comment(bot("rabbit"), "Bug.", "r1")], { __typename: "User", login: "rabbit[bot]" }),
+				thread([comment(bot("rabbit"), "Bug.", "r1")], {
+					__typename: "User",
+					login: "rabbit[bot]",
+				}),
 				thread([comment(person, "Nit.", "r4")]),
 			],
 		});
@@ -117,26 +143,55 @@ describe("onlineReviews", () => {
 			review(id, person, `Automated review by dot (X)\n\n${body}`, at, commit);
 		const pull = activity({
 			reviews: [
-				named("d1", "[P2] Keep it — a.rs:1.\n[P3] Rename it — b.rs:2.", "2026-11-06T10:00:00Z", "a".repeat(40)),
+				named(
+					"d1",
+					"[P2] Keep it — a.rs:1.\n[P3] Rename it — b.rs:2.",
+					"2026-11-06T10:00:00Z",
+					"a".repeat(40),
+				),
 				named(
 					"d2",
 					"[P2] Keep it — a.rs:3, still.\n[P1] Guard it — c.rs:4.",
 					"2026-11-06T12:00:00Z",
 					"b".repeat(40),
 				),
-				named("d3", "[P1] Guard it — c.rs:4.\n[P3] Docs — d.md:1.", "2026-11-06T14:00:00Z"),
-				review("p1", bot("frog"), "No issues.", "2026-11-06T09:00:00Z", "a".repeat(40)),
+				named(
+					"d3",
+					"[P1] Guard it — c.rs:4.\n[P3] Docs — d.md:1.",
+					"2026-11-06T14:00:00Z",
+				),
+				review(
+					"p1",
+					bot("frog"),
+					"No issues.",
+					"2026-11-06T09:00:00Z",
+					"a".repeat(40),
+				),
 				// The agent's reply in the Dot's thread posts under the same account, in a review of its own.
 				review("x1", person, "", "2026-11-06T15:00:00Z"),
 			],
 			reviewThreads: [
-				thread([comment(person, "Bug.", "d3"), comment(person, "Agreed and fixed.", "x1")]),
-				thread([comment(person, "Bug.", "d3"), comment(person, "Still.", "d3")]),
+				thread([
+					comment(person, "Bug.", "d3"),
+					comment(person, "Agreed and fixed.", "x1"),
+				]),
+				thread([
+					comment(person, "Bug.", "d3"),
+					comment(person, "Still.", "d3"),
+				]),
 			],
 			comments: [
 				// The bot's own notice answers nothing, nor does a comment that neither links a pass nor takes a side.
-				{ author: bot("frog"), body: "Fixed: credit restored.", createdAt: "2026-11-06T12:30:00Z" },
-				{ author: person, body: "Design change: narrowed.", createdAt: "2026-11-06T12:40:00Z" },
+				{
+					author: bot("frog"),
+					body: "Fixed: credit restored.",
+					createdAt: "2026-11-06T12:30:00Z",
+				},
+				{
+					author: person,
+					body: "Design change: narrowed.",
+					createdAt: "2026-11-06T12:40:00Z",
+				},
 				// Answers the findings of both reviews it links, though d3 came between.
 				{
 					author: person,
@@ -185,7 +240,13 @@ test("a head pushed while later pages are read marks the read moved, which fails
 							object: {
 								statusCheckRollup: {
 									contexts: page(
-										[{ __typename: "StatusContext", isRequired: true, creator: bot("rabbit") }],
+										[
+											{
+												__typename: "StatusContext",
+												isRequired: true,
+												creator: bot("rabbit"),
+											},
+										],
 										false,
 									),
 								},
@@ -197,7 +258,17 @@ test("a head pushed while later pages are read marks the read moved, which fails
 						repository: {
 							pullRequest: {
 								headRefOid: moved ? "m".repeat(40) : HEAD,
-								reviews: page([review("r2", bot("rabbit"), "[P1] New", "2026-11-10T17:06:00Z")], false),
+								reviews: page(
+									[
+										review(
+											"r2",
+											bot("rabbit"),
+											"[P1] New",
+											"2026-11-10T17:06:00Z",
+										),
+									],
+									false,
+								),
 							},
 						},
 					};
@@ -205,8 +276,20 @@ test("a head pushed while later pages are read marks the read moved, which fails
 					repository: {
 						p1: {
 							headRefOid: HEAD,
-							commits: { nodes: [{ commit: { oid: HEAD, committedDate: "2026-11-10T17:00:00Z" } }] },
-							reviews: page([review("r1", bot("rabbit"), "Ok.", "2026-11-10T17:05:00Z")], true),
+							commits: {
+								nodes: [
+									{
+										commit: {
+											oid: HEAD,
+											committedDate: "2026-11-10T17:00:00Z",
+										},
+									},
+								],
+							},
+							reviews: page(
+								[review("r1", bot("rabbit"), "Ok.", "2026-11-10T17:05:00Z")],
+								true,
+							),
 							reviewThreads: page([], false),
 							comments: page([], false),
 						},
@@ -218,11 +301,17 @@ test("a head pushed while later pages are read marks the read moved, which fails
 	const still = (await readActivity(client(false), repository, [1])).get(1)!;
 	expect([still.reviews.length, still.moved]).toEqual([2, undefined]);
 	// Usage tallies take the mixed read; a signal read, which judges findings by the head, refuses it.
-	expect((await readActivity(client(true), repository, [1])).get(1)!.moved).toBe(true);
-	await expect(readSignals(client(true), repository, [1])).rejects.toThrow("head of PR #1 changed while it was read");
-	expect((await readSignals(client(false), repository, [1])).get(1)!.signals.map((signal) => signal.text)).toEqual([
-		"new",
-	]);
+	expect(
+		(await readActivity(client(true), repository, [1])).get(1)!.moved,
+	).toBe(true);
+	await expect(readSignals(client(true), repository, [1])).rejects.toThrow(
+		"head of PR #1 changed while it was read",
+	);
+	expect(
+		(await readSignals(client(false), repository, [1]))
+			.get(1)!
+			.signals.map((signal) => signal.text),
+	).toEqual(["new"]);
 });
 
 test("a head pushed while a long thread's later comments are read marks the read moved", async () => {
@@ -233,7 +322,10 @@ test("a head pushed while a long thread's later comments are read marks the read
 					? {
 							node: {
 								pullRequest: { headRefOid: moved ? "m".repeat(40) : HEAD },
-								comments: { pageInfo: { hasNextPage: false }, nodes: [{ body: "Later." }] },
+								comments: {
+									pageInfo: { hasNextPage: false },
+									nodes: [{ body: "Later." }],
+								},
 							},
 						}
 					: {
@@ -241,7 +333,14 @@ test("a head pushed while a long thread's later comments are read marks the read
 								p1: {
 									headRefOid: HEAD,
 									commits: {
-										nodes: [{ commit: { oid: HEAD, committedDate: "2026-11-10T17:00:00Z" } }],
+										nodes: [
+											{
+												commit: {
+													oid: HEAD,
+													committedDate: "2026-11-10T17:00:00Z",
+												},
+											},
+										],
 									},
 									reviews: { pageInfo: { hasNextPage: false }, nodes: [] },
 									reviewThreads: {
@@ -261,7 +360,13 @@ test("a head pushed while a long thread's later comments are read marks the read
 							},
 						},
 		} as unknown as GitHub;
-		return (await readActivity(client, { owner: "acme", repo: "proj" } as Repository, [1])).get(1)!.moved;
+		return (
+			await readActivity(
+				client,
+				{ owner: "acme", repo: "proj" } as Repository,
+				[1],
+			)
+		).get(1)!.moved;
 	};
 	expect(await read(false)).toBeUndefined();
 	expect(await read(true)).toBe(true);

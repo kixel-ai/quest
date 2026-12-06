@@ -10,10 +10,18 @@ import { main } from "../packages/cli/src/main";
 const argv = process.argv.slice(2);
 if (argv[0] === "gate") {
 	const state = process.env.XDG_STATE_HOME;
-	if (state === undefined) throw new Error("gate-entry needs XDG_STATE_HOME for its ledger");
-	const host = { ...fileHost(join(state, "ledger")), load: () => 0, memory: () => Infinity };
+	if (state === undefined)
+		throw new Error("gate-entry needs XDG_STATE_HOME for its ledger");
+	const host = {
+		...fileHost(join(state, "ledger")),
+		load: () => 0,
+		memory: () => Infinity,
+	};
 	const metricsOut = argv[1] === "--metrics-out" ? argv[2] : undefined;
-	process.exitCode = await gate(argv.slice(metricsOut === undefined ? 1 : 3), { host, metricsOut });
+	process.exitCode = await gate(argv.slice(metricsOut === undefined ? 1 : 3), {
+		host,
+		metricsOut,
+	});
 } else {
 	process.exitCode = await main(argv, {
 		stdout: (text) => void process.stdout.write(text),

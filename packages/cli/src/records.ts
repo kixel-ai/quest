@@ -78,15 +78,21 @@ const iso = (ms: number) => new Date(ms).toISOString();
  * by whether it started before its PR opened. Transcripts and waits are read only for this host's sessions.
  */
 export function buildRecords(input: RecordInput): Map<Session, SessionRecord> {
-	const named = input.sessions.filter((s): s is Session & { id: string } => s.id !== null);
+	const named = input.sessions.filter(
+		(s): s is Session & { id: string } => s.id !== null,
+	);
 	const byId = new Map(named.map((s) => [id(s.harness, s.id), s]));
 	const children = new Map<Session, Session[]>();
 	for (const s of input.sessions) {
-		const parent = s.parent === null ? undefined : byId.get(id(s.harness, s.parent));
-		if (parent && parent !== s) children.set(parent, [...(children.get(parent) ?? []), s]);
+		const parent =
+			s.parent === null ? undefined : byId.get(id(s.harness, s.parent));
+		if (parent && parent !== s)
+			children.set(parent, [...(children.get(parent) ?? []), s]);
 	}
-	const parentOf = (s: Session) => (s.parent === null ? undefined : byId.get(id(s.harness, s.parent)));
-	const pinOf = (s: Session) => (s.id === null ? undefined : input.pins?.get(id(s.harness, s.id)));
+	const parentOf = (s: Session) =>
+		s.parent === null ? undefined : byId.get(id(s.harness, s.parent));
+	const pinOf = (s: Session) =>
+		s.id === null ? undefined : input.pins?.get(id(s.harness, s.id));
 	// The branch it reached last, as its transcript or kept start names it, else the one it started on.
 	const lastBranch = (s: Session) => {
 		const start = input.started?.(s) ?? null;
@@ -94,13 +100,20 @@ export function buildRecords(input: RecordInput): Map<Session, SessionRecord> {
 	};
 
 	// Another host's directories cannot be looked up here, so its sessions compare their exact directories.
-	const rootOf = (s: Session) => (s.cwd === null ? null : s.host === null ? checkoutRoot(s.cwd) : s.cwd);
+	const rootOf = (s: Session) =>
+		s.cwd === null ? null : s.host === null ? checkoutRoot(s.cwd) : s.cwd;
 	// Whether a chain of ancestors in this session's checkout reaches one `quest review` queued, so a grandchild keeps its
 	// PR as a child does. Bounded by the sessions' count, so a cycle in recorded lineage cannot loop.
 	const inReview = (s: Session, depth = 0): boolean => {
 		const parent = parentOf(s);
 		const root = rootOf(s);
-		if (!parent || root === null || root !== rootOf(parent) || depth >= input.sessions.length) return false;
+		if (
+			!parent ||
+			root === null ||
+			root !== rootOf(parent) ||
+			depth >= input.sessions.length
+		)
+			return false;
 		return pinOf(parent) !== undefined || inReview(parent, depth + 1);
 	};
 	// A sub-agent of a review works on the PR the review was queued with, even where its checkout's own branch heads
@@ -111,11 +124,16 @@ export function buildRecords(input: RecordInput): Map<Session, SessionRecord> {
 		return (children.get(s) ?? []).flatMap((child) => {
 			if (seen.has(child)) return [];
 			const own = ownOf(child);
-			return own ? [own, ...descendants(child, seen)] : descendants(child, seen);
+			return own
+				? [own, ...descendants(child, seen)]
+				: descendants(child, seen);
 		});
 	};
 	// Bounded by the sessions' count, so a cycle in recorded lineage cannot loop.
-	const pullsOf = (s: Session, depth = 0): { pulls: Pull[]; via: "own" | "parent" | "children" | "none" } => {
+	const pullsOf = (
+		s: Session,
+		depth = 0,
+	): { pulls: Pull[]; via: "own" | "parent" | "children" | "none" } => {
 		const own = ownOf(s);
 		if (own) return { pulls: [own], via: "own" };
 		const parent = parentOf(s);
@@ -124,13 +142,20 @@ export function buildRecords(input: RecordInput): Map<Session, SessionRecord> {
 			// checkout does. One anywhere in the checkout `quest review` ran in keeps the PR it reviewed, a fork's included.
 			const known = input.known?.(s) ?? null;
 			const inherited = pullsOf(parent, depth + 1).pulls.filter(
-				(p) => known === null || inReview(s) || (p.repository !== null && known.includes(p.repository)),
+				(p) =>
+					known === null ||
+					inReview(s) ||
+					(p.repository !== null && known.includes(p.repository)),
 			);
 			if (inherited.length) return { pulls: inherited, via: "parent" };
 		}
 		const found = descendants(s);
-		const unique = [...new Map(found.map((p) => [p.number, p])).values()].sort((a, b) => a.number - b.number);
-		return unique.length ? { pulls: unique, via: "children" } : { pulls: [], via: "none" };
+		const unique = [...new Map(found.map((p) => [p.number, p])).values()].sort(
+			(a, b) => a.number - b.number,
+		);
+		return unique.length
+			? { pulls: unique, via: "children" }
+			: { pulls: [], via: "none" };
 	};
 
 	const facts = new Map<Session, TranscriptFacts | null>();
@@ -144,9 +169,12 @@ export function buildRecords(input: RecordInput): Map<Session, SessionRecord> {
 		const pinned = pinOf(s)?.role;
 		if (pinned) return pinned;
 		if (s.id !== null && input.classifiers.has(s.id)) return "classifying";
-		if (s.review || (s.id !== null && input.reviewers.has(s.id))) return "reviewing";
+		if (s.review || (s.id !== null && input.reviewers.has(s.id)))
+			return "reviewing";
 		const skills = factsOf(s)?.skills ?? [];
-		const fromSkill = skills.map((name) => SKILL_ROLES[name]).find((role): role is Role => role !== undefined);
+		const fromSkill = skills
+			.map((name) => SKILL_ROLES[name])
+			.find((role): role is Role => role !== undefined);
 		if (fromSkill) return fromSkill;
 		const own = ownOf(s);
 		const parent = parentOf(s);
@@ -156,9 +184,12 @@ export function buildRecords(input: RecordInput): Map<Session, SessionRecord> {
 			if (inherited !== "coordinating") return inherited;
 		}
 		const branch = own?.branch ?? lastBranch(s);
-		if (branch && PLANNING.some((prefix) => branch.startsWith(prefix))) return "planning";
-		if (skills.includes("quest-brainstorm")) return own && s.start < own.created ? "implementing" : "planning";
-		if (!own) return pullsOf(s).via === "children" ? "coordinating" : "implementing";
+		if (branch && PLANNING.some((prefix) => branch.startsWith(prefix)))
+			return "planning";
+		if (skills.includes("quest-brainstorm"))
+			return own && s.start < own.created ? "implementing" : "planning";
+		if (!own)
+			return pullsOf(s).via === "children" ? "coordinating" : "implementing";
 		return s.start < own.created ? "implementing" : "iterating";
 	};
 
@@ -175,7 +206,11 @@ export function buildRecords(input: RecordInput): Map<Session, SessionRecord> {
 		const branch =
 			own?.branch ??
 			pinOf(s)?.branch ??
-			(via === "none" ? lastBranch(s) : pulls.length === 1 ? pulls[0]!.branch : null);
+			(via === "none"
+				? lastBranch(s)
+				: pulls.length === 1
+					? pulls[0]!.branch
+					: null);
 		const local = factsOf(s);
 		const person: SessionWait[] = (local?.questions ?? [])
 			.filter((q) => q.blocking)
@@ -191,14 +226,28 @@ export function buildRecords(input: RecordInput): Map<Session, SessionRecord> {
 				? null
 				: [...logged.flatMap(timedWaits), ...person]
 						.filter((w) => Date.parse(w.end) >= input.since)
-						.map((w) => ({ ...w, start: iso(Math.max(Date.parse(w.start), input.since)) }))
+						.map((w) => ({
+							...w,
+							start: iso(Math.max(Date.parse(w.start), input.since)),
+						}))
 						.sort((a, b) => a.start.localeCompare(b.start));
 		const turns = local?.turns
 			.filter((t) => t.end > input.since)
-			.map((t) => ({ start: iso(Math.max(t.start, input.since)), end: iso(t.end) }));
+			.map((t) => ({
+				start: iso(Math.max(t.start, input.since)),
+				end: iso(t.end),
+			}));
 		const gated: GatedRun[] = logged.flatMap((w) =>
 			w.kind === "gate"
-				? [{ command: w.command, start: w.start, admitted: w.admitted, end: w.end, cpu: w.cpu }]
+				? [
+						{
+							command: w.command,
+							start: w.start,
+							admitted: w.admitted,
+							end: w.end,
+							cpu: w.cpu,
+						},
+					]
 				: [],
 		);
 		records.set(s, {
@@ -234,7 +283,10 @@ export function buildRecords(input: RecordInput): Map<Session, SessionRecord> {
 						? []
 						: null,
 			split: null,
-			routing: s.host === null && s.id !== null ? (input.routing?.(s.harness, s.id) ?? null) : null,
+			routing:
+				s.host === null && s.id !== null
+					? (input.routing?.(s.harness, s.id) ?? null)
+					: null,
 		});
 	}
 	return records;
@@ -242,9 +294,20 @@ export function buildRecords(input: RecordInput): Map<Session, SessionRecord> {
 
 /** The waits a logged line times: a gate run's queue until its admission, and its run from then. */
 function timedWaits(w: LoggedWait): SessionWait[] {
-	if (w.kind !== "gate") return [{ kind: w.kind, start: w.start, end: w.end, until: w.until }];
-	const queued: SessionWait = { kind: "gate-queue", start: w.start, end: w.admitted ?? w.end, until: null };
-	return w.admitted === null ? [queued] : [queued, { kind: "gate-run", start: w.admitted, end: w.end, until: null }];
+	if (w.kind !== "gate")
+		return [{ kind: w.kind, start: w.start, end: w.end, until: w.until }];
+	const queued: SessionWait = {
+		kind: "gate-queue",
+		start: w.start,
+		end: w.admitted ?? w.end,
+		until: null,
+	};
+	return w.admitted === null
+		? [queued]
+		: [
+				queued,
+				{ kind: "gate-run", start: w.admitted, end: w.end, until: null },
+			];
 }
 
 /**
@@ -256,7 +319,11 @@ function readFacts(s: Session): TranscriptFacts | null {
 	try {
 		return transcriptFacts(s.harness, s.files);
 	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === "ENOENT" || s.skippedLines > 0) return null;
+		if (
+			(error as NodeJS.ErrnoException).code === "ENOENT" ||
+			s.skippedLines > 0
+		)
+			return null;
 		throw error;
 	}
 }
@@ -265,13 +332,22 @@ function readFacts(s: Session): TranscriptFacts | null {
  * The branches `session` reached, latest first: those its transcript named with those its kept start noted, which a
  * Codex rollout, naming only the branch it started on, otherwise misses.
  */
-export function reachedBranches(session: Session, start: Started | null): Session["branches"] {
+export function reachedBranches(
+	session: Session,
+	start: Started | null,
+): Session["branches"] {
 	const merged = new Map(session.branches.map((b) => [b.name, b]));
 	for (const b of start?.branches ?? []) {
 		const named = merged.get(b.name);
 		merged.set(
 			b.name,
-			named ? { name: b.name, first: Math.min(named.first, b.first), last: Math.max(named.last, b.last) } : b,
+			named
+				? {
+						name: b.name,
+						first: Math.min(named.first, b.first),
+						last: Math.max(named.last, b.last),
+					}
+				: b,
 		);
 	}
 	return [...merged.values()].sort((a, b) => b.last - a.last);
@@ -298,11 +374,17 @@ function assignWaits(
 		// A session's start is its first request in the window, so before the window no start orders a wait: any
 		// session it names may own it, and a sub-agent owns it by running at any point of it.
 		const clipped = start < since;
-		const named = wait.sessions.flatMap((n) => byId.get(id(n.harness, n.session)) ?? []);
-		const owner = named.filter((s) => clipped || s.start <= start).sort((a, b) => b.start - a.start)[0];
+		const named = wait.sessions.flatMap(
+			(n) => byId.get(id(n.harness, n.session)) ?? [],
+		);
+		const owner = named
+			.filter((s) => clipped || s.start <= start)
+			.sort((a, b) => b.start - a.start)[0];
 		if (!owner) continue;
 		const inside = (dir: string | null) =>
-			dir !== null && (wait.directory === dir || wait.directory.startsWith(dir.endsWith("/") ? dir : `${dir}/`));
+			dir !== null &&
+			(wait.directory === dir ||
+				wait.directory.startsWith(dir.endsWith("/") ? dir : `${dir}/`));
 		const running = local.filter(
 			(s) =>
 				s.harness === "claude" &&

@@ -1,6 +1,12 @@
 // Launch a program that receives credentials by absolute path, never from the
 // directory it runs in, on POSIX and native Windows alike.
-import { accessSync, constants, readFileSync, realpathSync, statSync } from "node:fs";
+import {
+	accessSync,
+	constants,
+	readFileSync,
+	realpathSync,
+	statSync,
+} from "node:fs";
 import { posix, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
@@ -34,17 +40,25 @@ export function spawnPiped<In extends "pipe" | "ignore">(
 	command: string[],
 	options: { env: NodeJS.ProcessEnv; stdin: In; detached: boolean },
 ) {
-	return Bun.spawn(command, { ...options, stdout: "pipe", stderr: "pipe", windowsHide: true });
+	return Bun.spawn(command, {
+		...options,
+		stdout: "pipe",
+		stderr: "pipe",
+		windowsHide: true,
+	});
 }
 
 /** Invoke the current Quest, whether it is compiled, a Bun bundle, or running from source. */
 export function questExecutable(entry: string[]): [string, ...string[]] {
 	const [script = "", executable = process.execPath] = entry;
-	if (/^(\/\$bunfs\/|[A-Za-z]:[\\/]~BUN[\\/])/.test(script)) return [executable];
+	if (/^(\/\$bunfs\/|[A-Za-z]:[\\/]~BUN[\\/])/.test(script))
+		return [executable];
 	// Source imports the bundled Markdown as text, even when the child starts in another repository. The checkout's
 	// config sits beside this source, whichever of its scripts is the entry.
 	const config = script.endsWith(".ts")
-		? [`--config=${fileURLToPath(new URL("../../../bunfig.toml", import.meta.url))}`]
+		? [
+				`--config=${fileURLToPath(new URL("../../../bunfig.toml", import.meta.url))}`,
+			]
 		: [];
 	return [executable, "--no-env-file", ...config, script];
 }
@@ -58,7 +72,11 @@ export interface Command {
 }
 
 /** A variable, matched case-insensitively on Windows as Windows itself matches `Path`. */
-function variable(env: NodeJS.ProcessEnv, name: string, platform: NodeJS.Platform): string | undefined {
+function variable(
+	env: NodeJS.ProcessEnv,
+	name: string,
+	platform: NodeJS.Platform,
+): string | undefined {
 	if (platform !== "win32") return env[name];
 	return Object.entries(env).find(([key]) => key.toUpperCase() === name)?.[1];
 }
@@ -70,7 +88,9 @@ const directory = (entry: string, platform: NodeJS.Platform) =>
 /** PATH's entries naming absolute directories, as written. */
 function absoluteEntries(value: string, platform: NodeJS.Platform): string[] {
 	const path = platform === "win32" ? win32 : posix;
-	return value.split(path.delimiter).filter((entry) => path.isAbsolute(directory(entry, platform)));
+	return value
+		.split(path.delimiter)
+		.filter((entry) => path.isAbsolute(directory(entry, platform)));
 }
 
 /** Extensions Windows can start: programs, and batch files such as npm's `.cmd` shims. */
@@ -93,7 +113,10 @@ function launchable(path: string, platform: NodeJS.Platform): boolean {
  * skipped, and so is the current directory, which Windows searches before
  * PATH: a checkout could otherwise supply its own `claude` and receive a key.
  */
-export function which(name: string, env: NodeJS.ProcessEnv): string | undefined {
+export function which(
+	name: string,
+	env: NodeJS.ProcessEnv,
+): string | undefined {
 	const platform = process.platform;
 	const extensions =
 		platform === "win32"
@@ -106,7 +129,11 @@ export function which(name: string, env: NodeJS.ProcessEnv): string | undefined 
 }
 
 /** The executable on PATH, keeping its link so a service follows upgrades behind the link. */
-export function pathExecutable(name: string, env: NodeJS.ProcessEnv, platform: NodeJS.Platform): string | undefined {
+export function pathExecutable(
+	name: string,
+	env: NodeJS.ProcessEnv,
+	platform: NodeJS.Platform,
+): string | undefined {
 	return findProgram(name, env, [platform === "win32" ? ".exe" : ""], platform);
 }
 
@@ -117,7 +144,10 @@ function findProgram(
 	platform: NodeJS.Platform = process.platform,
 ): string | undefined {
 	const path = platform === "win32" ? win32 : posix;
-	for (const entry of absoluteEntries(variable(env, "PATH", platform) ?? "", platform)) {
+	for (const entry of absoluteEntries(
+		variable(env, "PATH", platform) ?? "",
+		platform,
+	)) {
 		for (const ext of extensions) {
 			const candidate = path.join(directory(entry, platform), name + ext);
 			if (launchable(candidate, platform)) return candidate;
@@ -126,7 +156,8 @@ function findProgram(
 	return undefined;
 }
 
-const NPM_HEADER = "@ECHO off\nGOTO start\n:find_dp0\nSET dp0=%~dp0\nEXIT /b\n:start\nSETLOCAL\nCALL :find_dp0\n";
+const NPM_HEADER =
+	"@ECHO off\nGOTO start\n:find_dp0\nSET dp0=%~dp0\nEXIT /b\n:start\nSETLOCAL\nCALL :find_dp0\n";
 const NPM_PATHEXT = String.raw`SET PATHEXT=%PATHEXT:;\.JS;=;%`;
 const NPM_END_LOCAL = String.raw`endLocal & goto #_undefined_# 2>NUL \|\| title %COMSPEC% & `;
 const NPM_NODE = new RegExp(
@@ -140,7 +171,8 @@ const PNPM_NODE_PATH =
 	/^@IF NOT DEFINED NODE_PATH \(\n@SET "NODE_PATH=([^"%]+)"\n\) ELSE \(\n@SET "NODE_PATH=\1;%NODE_PATH%"\n\)\n/i;
 const PNPM_NODE =
 	/^@IF EXIST "%~dp0\\node\.exe" \(\n"%~dp0\\node\.exe" +(?:(--preserve-symlinks) +)?"([^"%]+|%~dp0\\[^"%]+)" +%\*\n\) ELSE \(\n@SET PATHEXT=%PATHEXT:;\.JS;=;%\nnode +\1 *"\2" +%\*\n\)$/i;
-const PNPM_PINNED_NODE = /^@"([^"%]+\\node\.exe)" +(?:(--preserve-symlinks) +)?"([^"%]+|%~dp0\\[^"%]+)" +%\*$/i;
+const PNPM_PINNED_NODE =
+	/^@"([^"%]+\\node\.exe)" +(?:(--preserve-symlinks) +)?"([^"%]+|%~dp0\\[^"%]+)" +%\*$/i;
 const PNPM_EXE = /^@"([^"%]+|%~dp0\\[^"%]+)" +%\*$/i;
 
 /** Resolve a native reviewer or a cmd-shim target without executing batch code. */
@@ -149,9 +181,13 @@ export function directProgram(
 	args: string[],
 	env: NodeJS.ProcessEnv,
 ): { file: string; args: string[]; env: NodeJS.ProcessEnv } {
-	if (process.platform !== "win32" || !BATCH.test(program)) return { file: program, args, env };
+	if (process.platform !== "win32" || !BATCH.test(program))
+		return { file: program, args, env };
 	const unsupported = () =>
-		new Error(program + " is not a supported npm or pnpm reviewer shim; use the reviewer's native installer");
+		new Error(
+			program +
+				" is not a supported npm or pnpm reviewer shim; use the reviewer's native installer",
+		);
 	if (!/\.cmd$/i.test(program)) throw unsupported();
 	const text = readFileSync(program, "utf8")
 		.split(/\r?\n/)
@@ -167,13 +203,18 @@ export function directProgram(
 		const script = NPM_NODE.exec(body);
 		if (script) node = win32.join(dir, "node.exe");
 		const path = script?.[1] ?? NPM_EXE.exec(body)?.[1];
-		if (path !== undefined && !win32.isAbsolute(path)) target = win32.resolve(dir, path);
+		if (path !== undefined && !win32.isAbsolute(path))
+			target = win32.resolve(dir, path);
 	} else if (text.startsWith("@SETLOCAL\n")) {
 		let body = text.slice("@SETLOCAL\n".length);
 		const nodePath = PNPM_NODE_PATH.exec(body);
 		if (nodePath) {
 			const old = variable(env, "NODE_PATH", "win32");
-			env = Object.fromEntries(Object.entries(env).filter(([name]) => name.toUpperCase() !== "NODE_PATH"));
+			env = Object.fromEntries(
+				Object.entries(env).filter(
+					([name]) => name.toUpperCase() !== "NODE_PATH",
+				),
+			);
 			env.NODE_PATH = [nodePath[1], old].filter(Boolean).join(";");
 			body = body.slice(nodePath[0].length);
 		}
@@ -182,9 +223,12 @@ export function directProgram(
 		node = script ? win32.join(dir, "node.exe") : pinned?.[1];
 		nodeFlag = script?.[1] ?? pinned?.[2];
 		const path = script?.[2] ?? pinned?.[3] ?? PNPM_EXE.exec(body)?.[1];
-		target = path?.startsWith("%~dp0\\") ? win32.resolve(dir, path.slice(6)) : path;
+		target = path?.startsWith("%~dp0\\")
+			? win32.resolve(dir, path.slice(6))
+			: path;
 		if (target !== undefined && !win32.isAbsolute(target)) throw unsupported();
-		if (pinned && (!win32.isAbsolute(node!) || !launchable(node!, "win32"))) throw unsupported();
+		if (pinned && (!win32.isAbsolute(node!) || !launchable(node!, "win32")))
+			throw unsupported();
 	}
 	if (target === undefined || !launchable(target, "win32")) throw unsupported();
 	if (node === undefined) {
@@ -196,8 +240,15 @@ export function directProgram(
 		node = found === undefined ? undefined : realpathSync(found);
 	}
 	if (node === undefined)
-		throw new Error(program + " needs node.exe; install Node.js or use the reviewer's native installer");
-	return { file: node, args: [...(nodeFlag === undefined ? [] : [nodeFlag]), target, ...args], env };
+		throw new Error(
+			program +
+				" needs node.exe; install Node.js or use the reviewer's native installer",
+		);
+	return {
+		file: node,
+		args: [...(nodeFlag === undefined ? [] : [nodeFlag]), target, ...args],
+		env,
+	};
 }
 
 /**
@@ -213,13 +264,17 @@ export function runs(
 	const paths = platform === "win32" ? win32 : posix;
 	const cache = new Map<string, boolean>();
 	return (program, cd, worktree) => {
-		const named = platform === "win32" ? /[\\/]/.test(program) : program.includes("/");
-		const directory = worktree === undefined || !named ? cwd : worktreePath(worktree, env);
+		const named =
+			platform === "win32" ? /[\\/]/.test(program) : program.includes("/");
+		const directory =
+			worktree === undefined || !named ? cwd : worktreePath(worktree, env);
 		if (directory === null) return false;
 		const path = named ? paths.resolve(directory, ...cd, program) : program;
 		let found = cache.get(path);
 		if (found === undefined) {
-			found = named ? launchable(path, platform) : which(program, env) !== undefined;
+			found = named
+				? launchable(path, platform)
+				: which(program, env) !== undefined;
 			cache.set(path, found);
 		}
 		return found;
@@ -229,19 +284,24 @@ export function runs(
 /** `which`, or an error naming the missing program. */
 export function requireProgram(name: string, env: NodeJS.ProcessEnv): string {
 	const found = which(name, env);
-	if (found === undefined) throw new Error(`${name} is not installed: no ${name} on PATH`);
+	if (found === undefined)
+		throw new Error(`${name} is not installed: no ${name} on PATH`);
 	return found;
 }
 
 /** A file in Windows' System32, found from SystemRoot rather than searched for. */
 export function system32(env: NodeJS.ProcessEnv, file: string): string {
 	const root = variable(env, "SYSTEMROOT", "win32") ?? "C:\\Windows";
-	if (!win32.isAbsolute(root)) throw new Error(`SystemRoot is not an absolute path: ${root}`);
+	if (!win32.isAbsolute(root))
+		throw new Error(`SystemRoot is not an absolute path: ${root}`);
 	return win32.join(root, "System32", file);
 }
 
 /** Run an inline script with the copy of Windows PowerShell that ships with Windows. */
-export function encodedPowerShell(env: NodeJS.ProcessEnv, script: string): [string, ...string[]] {
+export function encodedPowerShell(
+	env: NodeJS.ProcessEnv,
+	script: string,
+): [string, ...string[]] {
 	return [
 		system32(env, "WindowsPowerShell\\v1.0\\powershell.exe"),
 		"-NoProfile",
@@ -262,7 +322,10 @@ const META = /([()\][%!^"`<>&|;, *?])/g;
  * before any escape applies, so neither is accepted.
  */
 export function batchArgument(arg: string): string {
-	if (/[\r\n\0%]/.test(arg)) throw new Error(`cannot pass a line break or % to a Windows batch file: ${arg}`);
+	if (/[\r\n\0%]/.test(arg))
+		throw new Error(
+			`cannot pass a line break or % to a Windows batch file: ${arg}`,
+		);
 	const quoted = `"${arg.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\*)$/, "$1$1")}"`;
 	return quoted.replace(META, "^$1").replace(META, "^$1");
 }
@@ -278,8 +341,12 @@ export function programCommand(
 	env: NodeJS.ProcessEnv,
 	platform: NodeJS.Platform = process.platform,
 ): Command {
-	if (platform !== "win32" || !BATCH.test(program)) return { file: program, args, windowsVerbatimArguments: false };
-	if (/[\r\n\0%"]/.test(program)) throw new Error(`cannot run a Windows batch file from this path: ${program}`);
+	if (platform !== "win32" || !BATCH.test(program))
+		return { file: program, args, windowsVerbatimArguments: false };
+	if (/[\r\n\0%"]/.test(program))
+		throw new Error(
+			`cannot run a Windows batch file from this path: ${program}`,
+		);
 	const line = [`"${program}"`, ...args.map(batchArgument)].join(" ");
 	// /d skips AutoRun commands, /v:off keeps `!` literal, and /s takes the quoted line as is.
 	return {
@@ -304,12 +371,15 @@ export function programEnvironment(
 	const path = platform === "win32" ? win32 : posix;
 	const result = Object.fromEntries(
 		Object.entries(env).map(([name, value]) =>
-			value !== undefined && (platform === "win32" ? name.toUpperCase() : name) === "PATH"
+			value !== undefined &&
+			(platform === "win32" ? name.toUpperCase() : name) === "PATH"
 				? [name, absoluteEntries(value, platform).join(path.delimiter)]
 				: [name, value],
 		),
 	);
-	return platform === "win32" ? { ...result, NoDefaultCurrentDirectoryInExePath: "1" } : result;
+	return platform === "win32"
+		? { ...result, NoDefaultCurrentDirectoryInExePath: "1" }
+		: result;
 }
 
 /** Whether process `pid` exists, including one this user may not signal. */
@@ -328,9 +398,17 @@ export function alive(pid: number): boolean {
  * shim started, are terminated at once. A failure to end a process that is
  * still running throws on both.
  */
-export function signalProcess(pid: number, signal: NodeJS.Signals, env: NodeJS.ProcessEnv = process.env): void {
+export function signalProcess(
+	pid: number,
+	signal: NodeJS.Signals,
+	env: NodeJS.ProcessEnv = process.env,
+): void {
 	if (process.platform === "win32") {
-		const result = spawnSync(system32(env, "taskkill.exe"), ["/pid", String(pid), "/t", "/f"], { stdio: "ignore" });
+		const result = spawnSync(
+			system32(env, "taskkill.exe"),
+			["/pid", String(pid), "/t", "/f"],
+			{ stdio: "ignore" },
+		);
 		if (result.status === 0 || !alive(pid)) return;
 		throw new Error(
 			`taskkill could not end process ${pid}: ${result.error?.message ?? `exit code ${result.status ?? result.signal}`}`,

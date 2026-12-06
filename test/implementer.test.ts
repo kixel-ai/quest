@@ -2,12 +2,16 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { implementerLine, sessionWriter } from "../packages/cli/src/implementer";
+import {
+	implementerLine,
+	sessionWriter,
+} from "../packages/cli/src/implementer";
 import type { Session, Spent } from "../packages/cli/src/usage";
 import { tempDir } from "./fixture";
 
 const line = (value: object) => `${JSON.stringify(value)}\n`;
-const at = (minute: number) => `2026-12-01T10:${String(minute).padStart(2, "0")}:00.000Z`;
+const at = (minute: number) =>
+	`2026-12-01T10:${String(minute).padStart(2, "0")}:00.000Z`;
 
 const spent = (model: string, effort: string | null, cost: number): Spent => ({
 	model,
@@ -20,7 +24,12 @@ const spent = (model: string, effort: string | null, cost: number): Spent => ({
 	complete: true,
 });
 
-const session = (harness: string, id: string, files: string[], extra: Partial<Session> = {}): Session => ({
+const session = (
+	harness: string,
+	id: string,
+	files: string[],
+	extra: Partial<Session> = {},
+): Session => ({
 	host: null,
 	harness,
 	id,
@@ -39,7 +48,12 @@ const session = (harness: string, id: string, files: string[], extra: Partial<Se
 	...extra,
 });
 
-const claudeReply = (minute: number, model: string, effort?: string, content: object[] = []) =>
+const claudeReply = (
+	minute: number,
+	model: string,
+	effort?: string,
+	content: object[] = [],
+) =>
 	line({
 		type: "assistant",
 		timestamp: at(minute),
@@ -47,8 +61,15 @@ const claudeReply = (minute: number, model: string, effort?: string, content: ob
 		...(effort === undefined ? {} : { effort }),
 	});
 /** A Claude reply calling Bash with `command`, and optionally its result. */
-const claudeCall = (minute: number, id: string, command: string, answered: boolean) =>
-	claudeReply(minute, "claude-opus-5-5", "high", [{ type: "tool_use", id, name: "Bash", input: { command } }]) +
+const claudeCall = (
+	minute: number,
+	id: string,
+	command: string,
+	answered: boolean,
+) =>
+	claudeReply(minute, "claude-opus-5-5", "high", [
+		{ type: "tool_use", id, name: "Bash", input: { command } },
+	]) +
 	(answered
 		? line({
 				type: "user",
@@ -58,11 +79,25 @@ const claudeCall = (minute: number, id: string, command: string, answered: boole
 		: "");
 
 /** Write a Claude Code transcript for session `id` under `home`, returning its path. */
-function claudeLog(home: string, id: string, body: string, sub?: string): string {
-	const dir = join(home, ".claude", "projects", "-w", ...(sub ? [sub, "subagents"] : []));
+function claudeLog(
+	home: string,
+	id: string,
+	body: string,
+	sub?: string,
+): string {
+	const dir = join(
+		home,
+		".claude",
+		"projects",
+		"-w",
+		...(sub ? [sub, "subagents"] : []),
+	);
 	mkdirSync(dir, { recursive: true });
 	const path = join(dir, `${id}.jsonl`);
-	writeFileSync(path, line({ type: "user", timestamp: at(0), message: { content: "hi" } }) + body);
+	writeFileSync(
+		path,
+		line({ type: "user", timestamp: at(0), message: { content: "hi" } }) + body,
+	);
 	return path;
 }
 
@@ -71,12 +106,19 @@ function codexLog(home: string, id: string, body: string): string {
 	const dir = join(home, ".codex", "sessions", "2026", "12", "01");
 	mkdirSync(dir, { recursive: true });
 	const path = join(dir, `rollout-2026-12-01T10-00-00-${id}.jsonl`);
-	writeFileSync(path, line({ type: "session_meta", timestamp: at(0), payload: { id } }) + body);
+	writeFileSync(
+		path,
+		line({ type: "session_meta", timestamp: at(0), payload: { id } }) + body,
+	);
 	return path;
 }
 
 const turnContext = (minute: number, payload: object) =>
-	line({ type: "turn_context", timestamp: at(minute), payload: { turn_id: `t${minute}`, ...payload } });
+	line({
+		type: "turn_context",
+		timestamp: at(minute),
+		payload: { turn_id: `t${minute}`, ...payload },
+	});
 
 describe("sessionWriter", () => {
 	test("reads a Claude Code session's most-spend pair for the line", () => {
@@ -84,7 +126,8 @@ describe("sessionWriter", () => {
 		const path = claudeLog(
 			home,
 			"c1",
-			claudeReply(1, "claude-opus-5-5", "high") + '{"type":"assistant", not json\n',
+			claudeReply(1, "claude-opus-5-5", "high") +
+				'{"type":"assistant", not json\n',
 		);
 		let asked: Date | undefined;
 		const writer = sessionWriter({
@@ -94,7 +137,10 @@ describe("sessionWriter", () => {
 				asked = since;
 				return [
 					session("claude", "c1", [path], {
-						models: [spent("claude-opus-5-5", "high", 3), spent("claude-opus-5-5", "medium", 1)],
+						models: [
+							spent("claude-opus-5-5", "high", 3),
+							spent("claude-opus-5-5", "medium", 1),
+						],
 					}),
 				];
 			},
@@ -106,7 +152,9 @@ describe("sessionWriter", () => {
 			session: "c1",
 			spent: { model: "claude-opus-5-5", effort: "high" },
 		});
-		expect(implementerLine(writer)).toBe("Implementer: Claude Code, claude-opus-5-5, high");
+		expect(implementerLine(writer)).toBe(
+			"Implementer: Claude Code, claude-opus-5-5, high",
+		);
 	});
 
 	test("picks the session whose transcript holds the waiting call", () => {
@@ -118,10 +166,20 @@ describe("sessionWriter", () => {
 			claudeCall(1, "t1", "quest implementer", true) +
 				// The parent waits on its sub-agent's call, whose prompt names the command.
 				claudeReply(9, "claude-opus-5-5", "high", [
-					{ type: "tool_use", id: "t3", name: "Agent", input: { prompt: "run quest implementer" } },
+					{
+						type: "tool_use",
+						id: "t3",
+						name: "Agent",
+						input: { prompt: "run quest implementer" },
+					},
 				]),
 		);
-		const child = claudeLog(home, "a1", claudeCall(5, "t2", "bun run --silent quest implementer", false), "c1");
+		const child = claudeLog(
+			home,
+			"a1",
+			claudeCall(5, "t2", "bun run --silent quest implementer", false),
+			"c1",
+		);
 		const codex = codexLog(
 			home,
 			"x1",
@@ -155,32 +213,66 @@ describe("sessionWriter", () => {
 					end: Date.parse(at(5)),
 					models: [spent("claude-sonnet-5-5", "high", 1)],
 				}),
-				session("codex", "x1", [codex], { models: [spent("gpt-6.2-sol", "medium", 1)] }),
+				session("codex", "x1", [codex], {
+					models: [spent("gpt-6.2-sol", "medium", 1)],
+				}),
 			],
 		});
 		expect(writer.session).toBe("a1");
-		expect(implementerLine(writer)).toBe("Implementer: Claude Code, claude-sonnet-5-5, high");
+		expect(implementerLine(writer)).toBe(
+			"Implementer: Claude Code, claude-sonnet-5-5, high",
+		);
 	});
 
 	test("fails loudly rather than guess", () => {
 		const home = tempDir();
-		const path = claudeLog(home, "c1", claudeReply(1, "claude-opus-5-5", "high"));
-		const fails = (env: NodeJS.ProcessEnv, sessions: Session[] | null, error: RegExp) =>
-			expect(() => sessionWriter({ env, home, sessions: () => sessions })).toThrow(error);
+		const path = claudeLog(
+			home,
+			"c1",
+			claudeReply(1, "claude-opus-5-5", "high"),
+		);
+		const fails = (
+			env: NodeJS.ProcessEnv,
+			sessions: Session[] | null,
+			error: RegExp,
+		) =>
+			expect(() =>
+				sessionWriter({ env, home, sessions: () => sessions }),
+			).toThrow(error);
 		fails({}, [], /not in an agent session/);
-		fails({ CLAUDE_CODE_SESSION_ID: "c2" }, [], /no transcript on this host of claude session c2/);
+		fails(
+			{ CLAUDE_CODE_SESSION_ID: "c2" },
+			[],
+			/no transcript on this host of claude session c2/,
+		);
 		fails({ CLAUDE_CODE_SESSION_ID: "c1" }, null, /token-max is not installed/);
-		fails({ CLAUDE_CODE_SESSION_ID: "c1" }, [], /token-max lists no claude session c1/);
 		fails(
 			{ CLAUDE_CODE_SESSION_ID: "c1" },
-			[session("claude", "c1", [path], { models: [spent("claude-opus-5-5", null, 1)] })],
+			[],
+			/token-max lists no claude session c1/,
+		);
+		fails(
+			{ CLAUDE_CODE_SESSION_ID: "c1" },
+			[
+				session("claude", "c1", [path], {
+					models: [spent("claude-opus-5-5", null, 1)],
+				}),
+			],
 			/most-spend requests record no effort/,
 		);
 		// With a sub-agent, neither transcript holds a waiting call.
-		const child = claudeLog(home, "a1", claudeReply(2, "claude-sonnet-5-5", "high"), "c1");
+		const child = claudeLog(
+			home,
+			"a1",
+			claudeReply(2, "claude-sonnet-5-5", "high"),
+			"c1",
+		);
 		fails(
 			{ CLAUDE_CODE_SESSION_ID: "c1" },
-			[session("claude", "c1", [path]), session("claude", "a1", [child], { parent: "c1" })],
+			[
+				session("claude", "c1", [path]),
+				session("claude", "a1", [child], { parent: "c1" }),
+			],
 			/cannot tell which of 2 sessions is running: 0 of their transcripts/,
 		);
 	});

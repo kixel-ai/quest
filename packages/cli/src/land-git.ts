@@ -12,14 +12,27 @@ export function gitAuthentication(token: string): Record<string, string> {
 }
 
 /** Refresh before expiry, and retry an authentication refusal once with a newly minted token. */
-export function authenticatedRead(mint: () => Promise<string>, now = Date.now): RemoteRead {
+export function authenticatedRead(
+	mint: () => Promise<string>,
+	now = Date.now,
+): RemoteRead {
 	let cached: { token: string; until: number } | undefined;
 	return async (root, args) => {
-		if (!(["fetch", "ls-remote"].includes(args[0]) && args.some((arg) => arg.startsWith("https://github.com/"))))
-			throw new Error("authenticated reads require a GitHub HTTPS fetch or ls-remote");
+		if (
+			!(
+				["fetch", "ls-remote"].includes(args[0]) &&
+				args.some((arg) => arg.startsWith("https://github.com/"))
+			)
+		)
+			throw new Error(
+				"authenticated reads require a GitHub HTTPS fetch or ls-remote",
+			);
 		for (let attempt = 0; ; attempt++) {
-			if (!cached || now() >= cached.until) cached = { token: await mint(), until: now() + 50 * 60_000 };
-			const result = tryGit(root, args, { env: gitAuthentication(cached.token) });
+			if (!cached || now() >= cached.until)
+				cached = { token: await mint(), until: now() + 50 * 60_000 };
+			const result = tryGit(root, args, {
+				env: gitAuthentication(cached.token),
+			});
 			if (result.status === 0) return result.stdout.trim();
 			if (
 				attempt === 0 &&

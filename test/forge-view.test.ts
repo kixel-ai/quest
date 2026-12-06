@@ -2,7 +2,12 @@
 // answers, and the wire it travels in.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 
-import { type PullView, forgeJson, parseForgeAnswer, parseForgeRequest } from "../packages/core/src/core";
+import {
+	type PullView,
+	forgeJson,
+	parseForgeAnswer,
+	parseForgeRequest,
+} from "../packages/core/src/core";
 import { type Output, main } from "../packages/cli/src/main";
 import type { GitHub } from "../packages/core/src/github/client";
 import { pullView } from "../packages/core/src/github/view";
@@ -22,10 +27,15 @@ afterEach(() => {
 	unstubAllGlobals();
 });
 
-async function cli(...args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
+async function cli(
+	...args: string[]
+): Promise<{ code: number; stdout: string; stderr: string }> {
 	let stdout = "";
 	let stderr = "";
-	const out: Output = { stdout: (text) => void (stdout += text), stderr: (text) => void (stderr += text) };
+	const out: Output = {
+		stdout: (text) => void (stdout += text),
+		stderr: (text) => void (stderr += text),
+	};
 	const code = await main(args, out);
 	return { code, stdout, stderr };
 }
@@ -45,7 +55,12 @@ describe("quest pr view on a GitHub repository Kixel Quest serves", () => {
 	test("a rate-limited read fails, naming when to retry", async () => {
 		kixel.served = ["example/project"];
 		kixel.add({ branch: "feature" });
-		kixel.fail = { status: 429, error: "read budget spent", call: "view", retryAfter: "30" };
+		kixel.fail = {
+			status: 429,
+			error: "read budget spent",
+			call: "view",
+			retryAfter: "30",
+		};
 		expect(await cli("pr", "view", url)).toEqual({
 			code: 1,
 			stdout: "",
@@ -63,29 +78,65 @@ describe("the view wire", () => {
 		state: "merged",
 		draft: false,
 		body: "",
-		comments: [{ author: "a", body: "", createdAt: "2026-11-17T00:00:00Z", url: "c" }],
-		reviews: [
-			{ reviewer: "r", state: "approved", body: "", commit: null, submittedAt: "2026-11-17T00:00:00Z", url: "v" },
+		comments: [
+			{ author: "a", body: "", createdAt: "2026-11-17T00:00:00Z", url: "c" },
 		],
-		threads: [{ id: "t", path: "p", line: null, outdated: true, resolved: false, comments: [] }],
+		reviews: [
+			{
+				reviewer: "r",
+				state: "approved",
+				body: "",
+				commit: null,
+				submittedAt: "2026-11-17T00:00:00Z",
+				url: "v",
+			},
+		],
+		threads: [
+			{
+				id: "t",
+				path: "p",
+				line: null,
+				outdated: true,
+				resolved: false,
+				comments: [],
+			},
+		],
 	};
 
 	test("round-trips, and refuses what Kixel Quest would", () => {
-		expect(parseForgeRequest("view", JSON.parse(forgeJson({ pull })))).toEqual({ pull });
-		expect(() => parseForgeRequest("view", { pull, labels: [] })).toThrow("no such field");
-		expect(parseForgeAnswer("view", JSON.parse(forgeJson({ value: view, asOf: null }))).value).toEqual(view);
-		expect(() => parseForgeAnswer("view", { value: { ...view, state: "draft" }, asOf: null })).toThrow(
-			"answer.value.state",
+		expect(parseForgeRequest("view", JSON.parse(forgeJson({ pull })))).toEqual({
+			pull,
+		});
+		expect(() => parseForgeRequest("view", { pull, labels: [] })).toThrow(
+			"no such field",
 		);
+		expect(
+			parseForgeAnswer(
+				"view",
+				JSON.parse(forgeJson({ value: view, asOf: null })),
+			).value,
+		).toEqual(view);
 		expect(() =>
-			parseForgeAnswer("view", { value: { ...view, threads: [{ ...view.threads[0], line: -1 }] }, asOf: null }),
+			parseForgeAnswer("view", {
+				value: { ...view, state: "draft" },
+				asOf: null,
+			}),
+		).toThrow("answer.value.state");
+		expect(() =>
+			parseForgeAnswer("view", {
+				value: { ...view, threads: [{ ...view.threads[0], line: -1 }] },
+				asOf: null,
+			}),
 		).toThrow("answer.value.threads[0].line");
 	});
 });
 
 describe("GitHub's view", () => {
 	const HEAD = "h".repeat(40);
-	const page = (nodes: object[]) => ({ pageInfo: { hasNextPage: false }, nodes });
+	const page = (nodes: object[]) => ({
+		pageInfo: { hasNextPage: false },
+		nodes,
+	});
 	const github = {
 		graphql: async (query: string) =>
 			query.includes("isDraft")
@@ -105,7 +156,16 @@ describe("GitHub's view", () => {
 						repository: {
 							p1: {
 								headRefOid: HEAD,
-								commits: { nodes: [{ commit: { oid: HEAD, committedDate: "2026-11-10T17:00:00Z" } }] },
+								commits: {
+									nodes: [
+										{
+											commit: {
+												oid: HEAD,
+												committedDate: "2026-11-10T17:00:00Z",
+											},
+										},
+									],
+								},
 								comments: page([
 									{
 										author: { login: "maintainer" },
@@ -157,7 +217,9 @@ describe("GitHub's view", () => {
 	} as unknown as GitHub;
 
 	test("reads the PR, its submitted reviews, and its threads as gh pr view shows them", async () => {
-		expect(await pullView(github, { owner: "acme", repo: "proj", number: 1 })).toEqual({
+		expect(
+			await pullView(github, { owner: "acme", repo: "proj", number: 1 }),
+		).toEqual({
 			url: "https://github.com/acme/proj/pull/1",
 			title: "Fix",
 			author: "-",

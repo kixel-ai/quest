@@ -8,7 +8,18 @@ import { describe, expect, test } from "bun:test";
 import { GitHub } from "../packages/core/src/github/client";
 import { ownQueue, watchPermissions } from "../packages/cli/src/land-watch";
 import type {} from "../packages/cli/src/land-watch-fix";
-import { REPOSITORY, git, QUEST, LAUNCH, Forge, queued, report, shown, queueSetup, behind } from "./land-shared";
+import {
+	REPOSITORY,
+	git,
+	QUEST,
+	LAUNCH,
+	Forge,
+	queued,
+	report,
+	shown,
+	queueSetup,
+	behind,
+} from "./land-shared";
 
 describe.skipIf(process.platform === "win32")("the watcher's own queue", () => {
 	const setup = queueSetup;
@@ -21,17 +32,23 @@ describe.skipIf(process.platform === "win32")("the watcher's own queue", () => {
 			const { forge, pass, pauses } = context;
 			const pull = await behind(context);
 			const pin = pull.head;
-			pull.mergeRefusals = [{ status: 405, message: "Pull Request has merge conflicts" }];
+			pull.mergeRefusals = [
+				{ status: 405, message: "Pull Request has merge conflicts" },
+			];
 			let attempts = 0;
 			forge.beforeMerge = () => {
 				attempts++;
 				// GitHub settles by the second attempt.
 				pull.mergeable = attempts === 1 && mode === "false" ? false : undefined;
-				pull.mergeableState = attempts === 1 && mode === "dirty" ? "dirty" : undefined;
+				pull.mergeableState =
+					attempts === 1 && mode === "dirty" ? "dirty" : undefined;
 			};
 			expect(await pass()).toEqual(["landed 1"]);
 			// Both attempts merge the queue's merge, which GitHub already showed, never the pin.
-			expect(forge.merges.map(({ body }) => body.sha)).toEqual([pull.head, pull.head]);
+			expect(forge.merges.map(({ body }) => body.sha)).toEqual([
+				pull.head,
+				pull.head,
+			]);
 			expect(pull.head).not.toBe(pin);
 			expect(pauses).toEqual([500]);
 			expect(forge.comment(1)).toBeUndefined();
@@ -71,7 +88,9 @@ describe.skipIf(process.platform === "win32")("the watcher's own queue", () => {
 		const pull = forge.pull("One", { "one.txt": "1\n" });
 		await pass();
 		report(forge, 1, "SUCCESS");
-		pull.mergeRefusals = [{ status: 405, message: "Pull Request is not mergeable" }];
+		pull.mergeRefusals = [
+			{ status: 405, message: "Pull Request is not mergeable" },
+		];
 		expect(await pass()).toEqual(["refused 1"]);
 		expect(pauses).toEqual([]);
 	});
@@ -110,7 +129,9 @@ describe.skipIf(process.platform === "win32")("the watcher's own queue", () => {
 		expect(forge.comment(1)).toBeUndefined();
 		forge.mismatch = undefined;
 		expect(await pass()).toEqual(["building 2"]);
-		expect(git(forge.origin, "rev-parse", `${queued(forge, 2)!}^2`)).toBe(one.squash);
+		expect(git(forge.origin, "rev-parse", `${queued(forge, 2)!}^2`)).toBe(
+			one.squash,
+		);
 	});
 
 	test("a merge commit with another second parent logs CRITICAL and stays merged", async () => {
@@ -122,15 +143,23 @@ describe.skipIf(process.platform === "win32")("the watcher's own queue", () => {
 		expect(await pass()).toEqual(["landed 1"]);
 		expect(warnings).toHaveLength(1);
 		expect(warnings[0]).toContain("CRITICAL: GitHub merge #1");
-		expect(warnings[0]).toContain(`its second parent must be the landed head ${one.head}`);
+		expect(warnings[0]).toContain(
+			`its second parent must be the landed head ${one.head}`,
+		);
 		expect(one.merged).toBe(true);
 	});
 
 	test("a prepared tree mismatch logs CRITICAL and ejects tree_mismatch, and the next pick still builds", async () => {
 		const { forge, pass, warnings } = setup();
 		// The PR and the base both edit the epic, so preparing the PR's merge runs the quest merge driver.
-		const one = forge.pull("Add b", { "quest/m0/launch.md": LAUNCH(["a", "b"]), "quest/m0/b.md": QUEST("B") });
-		forge.advance({ "quest/m0/launch.md": LAUNCH(["a", "c"]), "quest/m0/c.md": QUEST("C") });
+		const one = forge.pull("Add b", {
+			"quest/m0/launch.md": LAUNCH(["a", "b"]),
+			"quest/m0/b.md": QUEST("B"),
+		});
+		forge.advance({
+			"quest/m0/launch.md": LAUNCH(["a", "c"]),
+			"quest/m0/c.md": QUEST("C"),
+		});
 		const pin = one.head;
 		forge.pull("Two", { "two.txt": "2\n" });
 		await pass();
@@ -204,6 +233,9 @@ test("the watcher picks its queue from the base's rules each pass", async () => 
 	expect(await ownQueue(new GitHub(deps), REPOSITORY, "main")).toBe(true);
 	forge.repo.rules = [{ type: "merge_queue", parameters: {} }];
 	expect(await ownQueue(new GitHub(deps), REPOSITORY, "main")).toBe(false);
-	expect(watchPermissions(false, true).api).toMatchObject({ checks: "write", actions: "write" });
+	expect(watchPermissions(false, true).api).toMatchObject({
+		checks: "write",
+		actions: "write",
+	});
 	expect(watchPermissions(true).api).not.toHaveProperty("checks", "write");
 });

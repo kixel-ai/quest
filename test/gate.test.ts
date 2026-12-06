@@ -52,18 +52,38 @@ import {
 	scope,
 } from "../packages/cli/src/gate";
 import { EXPIRED, gateLifetime } from "../packages/cli/src/gate-lifetime";
-import { forwards, foregroundStat, interrupts, statProcess } from "../packages/cli/src/interrupt";
+import {
+	forwards,
+	foregroundStat,
+	interrupts,
+	statProcess,
+} from "../packages/cli/src/interrupt";
 import { argumentBoundary, main } from "../packages/cli/src/main";
-import { measuredRun, alive as ownerAlive, questScope, START_LIMIT } from "../packages/cli/src/supervise";
+import {
+	measuredRun,
+	alive as ownerAlive,
+	questScope,
+	START_LIMIT,
+} from "../packages/cli/src/supervise";
 import { readWaits } from "../packages/cli/src/waits";
-import { created, onTerminal, onTestEnd, pipeReceipt, run, signalled, tempDir } from "./fixture";
+import {
+	created,
+	onTerminal,
+	onTestEnd,
+	pipeReceipt,
+	run,
+	signalled,
+	tempDir,
+} from "./fixture";
 import { stubEnv, unstubAllEnvs } from "./stubs";
 
 const GiB = 2 ** 30;
 
 /** `systemctl --user show background.slice -p MemoryMax,MemoryHigh`'s output for these values. */
-const shown = (max: string | number = "infinity", high: string | number = "infinity") =>
-	`MemoryMax=${max}\nMemoryHigh=${high}\n`;
+const shown = (
+	max: string | number = "infinity",
+	high: string | number = "infinity",
+) => `MemoryMax=${max}\nMemoryHigh=${high}\n`;
 
 /** A systemd probe for a test whose slice exists, so its files, not systemd, must answer. */
 const noSlice = () => {
@@ -74,14 +94,19 @@ const noSlice = () => {
 const me = { pid: process.pid, start: processStart(process.pid) };
 
 /** What a ledger file keeps of `me`: JSON drops a start that Windows cannot read. */
-const recorded = Object.fromEntries(Object.entries(me).filter(([, value]) => value !== undefined));
+const recorded = Object.fromEntries(
+	Object.entries(me).filter(([, value]) => value !== undefined),
+);
 
 afterEach(() => unstubAllEnvs());
 
 test("limits derive from the host's CPUs and memory", () => {
 	// The host-wide load average is compared with every host CPU, not the
 	// process's affinity subset, so an idle assigned CPU is not held back.
-	expect(hostLimits(24, 64 * GiB)).toEqual({ load: 24, memory: COMMAND_MEMORY });
+	expect(hostLimits(24, 64 * GiB)).toEqual({
+		load: 24,
+		memory: COMMAND_MEMORY,
+	});
 	// A small host still runs one command, and reserves a quarter of its RAM.
 	expect(hostLimits(4, 2 * GiB)).toEqual({ load: 4, memory: GiB / 2 });
 	expect(hostLimits().load).toBeGreaterThanOrEqual(1);
@@ -153,9 +178,19 @@ test("load and memory pressure wait whatever the ledger holds", async () => {
 		if (state.load > 4) state.load = 3;
 		else state.memory = GiB;
 	};
-	await admit({ load: 4, memory: GiB }, host, signal, (reason) => events.push(reason));
-	expect(events).toEqual(["load", `sleep ${SETTLE_MS}`, "memory", `sleep ${SETTLE_MS}`]);
-	expect(host.ledger().admissions).toEqual([build, { id: expect.any(String), at: 2 * SETTLE_MS, ...me }]);
+	await admit({ load: 4, memory: GiB }, host, signal, (reason) =>
+		events.push(reason),
+	);
+	expect(events).toEqual([
+		"load",
+		`sleep ${SETTLE_MS}`,
+		"memory",
+		`sleep ${SETTLE_MS}`,
+	]);
+	expect(host.ledger().admissions).toEqual([
+		build,
+		{ id: expect.any(String), at: 2 * SETTLE_MS, ...me },
+	]);
 });
 
 test("load from outside the gate admits one command at a time while none runs", async () => {
@@ -185,7 +220,10 @@ test("load from outside the gate admits one command at a time while none runs", 
 	};
 	await admit(limits, next, signal, (reason) => events.push(reason));
 	expect(events).toEqual(["load", `sleep ${SETTLE_MS}`]);
-	expect(next.ledger().admissions.map(({ id }) => id)).toEqual([first.id, expect.any(String)]);
+	expect(next.ledger().admissions.map(({ id }) => id)).toEqual([
+		first.id,
+		expect.any(String),
+	]);
 });
 
 test("a running admission keeps its slot past the minute, and a finished one expires", async () => {
@@ -200,7 +238,9 @@ test("a running admission keeps its slot past the minute, and a finished one exp
 		{ id: "exited", at: 0, pid: exited },
 		{ id: "unknown", at: 0 },
 	]);
-	expect(host.ledger().admissions.map((admission) => host.running(admission))).toEqual([true, false, false]);
+	expect(
+		host.ledger().admissions.map((admission) => host.running(admission)),
+	).toEqual([true, false, false]);
 	const events: string[] = [];
 	// The running build's load is the gate's own, so it waits for the load to fall.
 	const state = { now, load: 2, memory: Infinity };
@@ -209,14 +249,19 @@ test("a running admission keeps its slot past the minute, and a finished one exp
 		events.push(`sleep ${ms}`);
 		state.load = 0;
 	};
-	await admit({ load: 1, memory: 1 }, busy, signal, (reason) => events.push(reason));
+	await admit({ load: 1, memory: 1 }, busy, signal, (reason) =>
+		events.push(reason),
+	);
 	expect(events).toEqual(["load", `sleep ${SETTLE_MS}`]);
 	expect(host.ledger().admissions).toEqual([
 		{ id: "running", at: 0, ...me },
 		{ id: expect.any(String), at: now, ...me },
 	]);
 	// A malformed process ID reads as a version cut short.
-	writeFileSync(join(directory, "100"), JSON.stringify([{ id: "a", at: 0, pid: -1 }]));
+	writeFileSync(
+		join(directory, "100"),
+		JSON.stringify([{ id: "a", at: 0, pid: -1 }]),
+	);
 	expect(host.ledger()).toEqual({ version: 100, admissions: [] });
 });
 
@@ -234,10 +279,14 @@ test("a running command that kept every CPU busy holds the host through a lull i
 		const ledger = host.ledger();
 		host.publish(
 			ledger,
-			ledger.admissions.map((admission) => (admission.id === build.id ? { ...build, cores: 3 } : admission)),
+			ledger.admissions.map((admission) =>
+				admission.id === build.id ? { ...build, cores: 3 } : admission,
+			),
 		);
 	};
-	await admit({ load: 4, memory: GiB }, host, signal, (reason) => events.push(reason));
+	await admit({ load: 4, memory: GiB }, host, signal, (reason) =>
+		events.push(reason),
+	);
 	expect(events).toEqual(["load", `sleep ${SETTLE_MS}`]);
 	expect(host.ledger().admissions).toEqual([
 		{ ...build, cores: 3 },
@@ -263,18 +312,36 @@ test("running commands' peaks count at most the host's, so builds taking turns o
 	expect(room({ load: 4, memory: GiB }, host, 0)).toBe("load");
 	// Once one ends, it counts for nothing, whatever the host's peak.
 	peak = Infinity;
-	host.publish(host.ledger(), [{ id: "b", at: -10 * RECENT_MS, ...me, cores: 3 }]);
+	host.publish(host.ledger(), [
+		{ id: "b", at: -10 * RECENT_MS, ...me, cores: 3 },
+	]);
 	expect(room({ load: 4, memory: GiB }, host, 0)).toBeNull();
 });
 
 /** A fake `/proc/stat` of `cpus` CPUs, whose aggregate line `advance` adds ticks to. */
 function procStat(cpus: number) {
 	const proc = tempDir();
-	const ticks = { user: 0, nice: 0, system: 0, idle: 0, iowait: 0, irq: 0, softirq: 0, steal: 0, guest: 0 };
+	const ticks = {
+		user: 0,
+		nice: 0,
+		system: 0,
+		idle: 0,
+		iowait: 0,
+		irq: 0,
+		softirq: 0,
+		steal: 0,
+		guest: 0,
+	};
 	const write = () => {
-		const line = (name: string) => `${name} ${Object.values(ticks).map(Math.round).join(" ")} 0\n`;
-		const each = Array.from({ length: cpus }, (_, cpu) => line(`cpu${cpu}`)).join("");
-		writeFileSync(join(proc, "stat"), `${line("cpu")}${each}intr 1 0\nprocs_running 90\n`);
+		const line = (name: string) =>
+			`${name} ${Object.values(ticks).map(Math.round).join(" ")} 0\n`;
+		const each = Array.from({ length: cpus }, (_, cpu) =>
+			line(`cpu${cpu}`),
+		).join("");
+		writeFileSync(
+			join(proc, "stat"),
+			`${line("cpu")}${each}intr 1 0\nprocs_running 90\n`,
+		);
 	};
 	write();
 	return {
@@ -303,7 +370,9 @@ test("busy CPUs leave out I/O wait, and are measured from samples every gate on 
 	// A sample less than CPU_SAMPLE_MS newer is not recorded, so another caller measures from the first.
 	advance(CPU_SAMPLE_MS / 2, 0.125, 0.75);
 	expect(busyCpus(proc, file, 1.5 * CPU_SAMPLE_MS)?.now).toBeCloseTo(0.5);
-	expect(JSON.parse(readFileSync(file, "utf8")).map(({ at }: { at: number }) => at)).toEqual([0, CPU_SAMPLE_MS]);
+	expect(
+		JSON.parse(readFileSync(file, "utf8")).map(({ at }: { at: number }) => at),
+	).toEqual([0, CPU_SAMPLE_MS]);
 	// Measured over the last SETTLE_MS once samples reach that far back: 1.5 s at half a CPU, then two CPUs.
 	advance(SETTLE_MS - 1.5 * CPU_SAMPLE_MS, 0.5);
 	expect(busyCpus(proc, file, SETTLE_MS)?.now).toBeCloseTo(1.55);
@@ -330,7 +399,11 @@ test("the host's peak busy CPUs hold its busiest span for a minute", () => {
 	advance(SETTLE_MS, 0.75);
 	expect(busyCpus(proc, file, 2 * SETTLE_MS)?.peak).toBeCloseTo(3);
 	// One CPU busy since, which the busiest span outweighs until it is a minute old.
-	for (let now = 3 * SETTLE_MS; now < 2 * SETTLE_MS + RECENT_MS; now += SETTLE_MS) {
+	for (
+		let now = 3 * SETTLE_MS;
+		now < 2 * SETTLE_MS + RECENT_MS;
+		now += SETTLE_MS
+	) {
 		advance(SETTLE_MS, 0.25);
 		expect(busyCpus(proc, file, now)?.peak).toBeCloseTo(3);
 	}
@@ -416,22 +489,41 @@ async function measured(busy: (number | undefined)[]) {
 		total += cores * ms * 1000;
 		usage = total;
 	};
-	await measure(host, { id: "build", unit: "quest-gate-build.scope" }, stop.signal);
+	await measure(
+		host,
+		{ id: "build", unit: "quest-gate-build.scope" },
+		stop.signal,
+	);
 	return { published, admissions: host.ledger().admissions, samples };
 }
 
 test("a gate records the most CPUs its command kept busy in the last minute", async () => {
 	// Before systemd creates the scope, an idle first reading, a build on four CPUs, then its
 	// tests on one for over a minute.
-	const { published, admissions } = await measured([undefined, 0, 4, 4, ...Array(RECENT_MS / SETTLE_MS).fill(1)]);
+	const { published, admissions } = await measured([
+		undefined,
+		0,
+		4,
+		4,
+		...Array(RECENT_MS / SETTLE_MS).fill(1),
+	]);
 	// The build's last sample, at 20 s, holds its four CPUs for a minute.
-	expect(published).toEqual([`4 at ${3 * SETTLE_MS}`, `1 at ${4 * SETTLE_MS + RECENT_MS}`]);
+	expect(published).toEqual([
+		`4 at ${3 * SETTLE_MS}`,
+		`1 at ${4 * SETTLE_MS + RECENT_MS}`,
+	]);
 	expect(admissions).toEqual([{ id: "build", at: 0, ...me, cores: 1 }]);
 });
 
 test("a gate records its command's burst before the first sample", async () => {
-	const { published, samples } = await measured([4, ...Array(RECENT_MS / SETTLE_MS).fill(0)]);
-	expect(published).toEqual([`4 at ${SETTLE_MS}`, `0 at ${SETTLE_MS + RECENT_MS}`]);
+	const { published, samples } = await measured([
+		4,
+		...Array(RECENT_MS / SETTLE_MS).fill(0),
+	]);
+	expect(published).toEqual([
+		`4 at ${SETTLE_MS}`,
+		`0 at ${SETTLE_MS + RECENT_MS}`,
+	]);
 	// Each sample also samples the host's CPUs, for gates arriving meanwhile.
 	expect(samples).toBe(1 + RECENT_MS / SETTLE_MS);
 });
@@ -453,7 +545,9 @@ test("a running command's peak beyond what it holds now queues a check that avai
 	// The build peaked at 10 GiB and lulls at 2, so 9 GiB are available but only 1 is free of it.
 	const state = { now: 0, load: 0, memory: 9 * GiB };
 	const host = testHost(tempDir(), state, events);
-	expect(host.publish(host.ledger(), [measuredBuild(-10 * RECENT_MS, 10 * GiB)])).toBe(true);
+	expect(
+		host.publish(host.ledger(), [measuredBuild(-10 * RECENT_MS, 10 * GiB)]),
+	).toBe(true);
 	let build: number | undefined = 2 * GiB;
 	host.held = (group) => (group === buildGroup ? build : undefined);
 	const sleep = host.sleep;
@@ -462,7 +556,9 @@ test("a running command's peak beyond what it holds now queues a check that avai
 		// It ends, and its scope with it.
 		build = undefined;
 	};
-	await admit({ load: 4, memory: 4 * GiB }, host, signal, (reason) => events.push(reason));
+	await admit({ load: 4, memory: 4 * GiB }, host, signal, (reason) =>
+		events.push(reason),
+	);
 	expect(events).toEqual(["memory", `sleep ${SETTLE_MS}`]);
 });
 
@@ -493,11 +589,17 @@ test("a measured command reserves only what its peak adds beyond what available 
 	host.held = () => undefined;
 	expect(memoryRoom(limits, host, 0)).toBe(false);
 	// A peak that is not a byte count reads as a version cut short.
-	writeFileSync(join(directory, "99"), JSON.stringify([{ ...measuredBuild(0), memory: -1 }]));
+	writeFileSync(
+		join(directory, "99"),
+		JSON.stringify([{ ...measuredBuild(0), memory: -1 }]),
+	);
 	expect(host.ledger()).toEqual({ version: 99, admissions: [] });
 	// A cgroup other than a gate scope's reads as a version cut short.
 	const outside = `${buildGroup}/../../../../etc/quest-gate-x.scope`;
-	writeFileSync(join(directory, "100"), JSON.stringify([{ id: "build", at: 0, ...me, group: outside }]));
+	writeFileSync(
+		join(directory, "100"),
+		JSON.stringify([{ id: "build", at: 0, ...me, group: outside }]),
+	);
 	expect(host.ledger()).toEqual({ version: 100, admissions: [] });
 });
 
@@ -521,7 +623,9 @@ test("a gate publishes its scope's cgroup once the kernel reports the scope's me
 	const published: string[] = [];
 	const publish = host.publish;
 	host.publish = (base, admissions) => {
-		published.push(`${admissions[0].group} ${(admissions[0].memory ?? 0) / GiB} GiB at ${state.now}`);
+		published.push(
+			`${admissions[0].group} ${(admissions[0].memory ?? 0) / GiB} GiB at ${state.now}`,
+		);
 		return publish(base, admissions);
 	};
 	const stop = new AbortController();
@@ -534,9 +638,18 @@ test("a gate publishes its scope's cgroup once the kernel reports the scope's me
 		state.now += SETTLE_MS;
 		sample = next;
 	};
-	await measure(host, { id: "build", unit: "quest-gate-build.scope" }, stop.signal);
-	expect(published).toEqual([`${buildGroup} 2 GiB at ${2 * SETTLE_MS}`, `${buildGroup} 5 GiB at ${3 * SETTLE_MS}`]);
-	expect(host.ledger().admissions).toEqual([{ ...measuredBuild(0, 5 * GiB), cores: 0 }]);
+	await measure(
+		host,
+		{ id: "build", unit: "quest-gate-build.scope" },
+		stop.signal,
+	);
+	expect(published).toEqual([
+		`${buildGroup} 2 GiB at ${2 * SETTLE_MS}`,
+		`${buildGroup} 5 GiB at ${3 * SETTLE_MS}`,
+	]);
+	expect(host.ledger().admissions).toEqual([
+		{ ...measuredBuild(0, 5 * GiB), cores: 0 },
+	]);
 });
 
 test("a scope's memory is read from cgroup files, less inactive file cache", () => {
@@ -551,7 +664,10 @@ test("a scope's memory is read from cgroup files, less inactive file cache", () 
 	// included, is not read.
 	writeFileSync(join(scope, "memory.current"), `${10 * GiB}\n`);
 	writeFileSync(join(scope, "memory.peak"), `${30 * GiB}\n`);
-	writeFileSync(join(scope, "memory.stat"), `anon ${2 * GiB}\ninactive_file ${8 * GiB}\n`);
+	writeFileSync(
+		join(scope, "memory.stat"),
+		`anon ${2 * GiB}\ninactive_file ${8 * GiB}\n`,
+	);
 	expect(memoryCgroups(proc, cgroups)).toBe(process.platform === "linux");
 	const host = fileHost(tempDir());
 	expect(host.held(scope)).toBe(2 * GiB);
@@ -574,11 +690,16 @@ test("a priority caller waits for memory, never for load, even while a gated com
 	};
 	await admit(limits, host, signal, (reason) => events.push(reason), true);
 	expect(events).toEqual(["memory", `sleep ${SETTLE_MS}`]);
-	expect(host.ledger().admissions).toEqual([build, { id: expect.any(String), at: SETTLE_MS, ...me }]);
+	expect(host.ledger().admissions).toEqual([
+		build,
+		{ id: expect.any(String), at: SETTLE_MS, ...me },
+	]);
 	// Its admission takes headroom from an ordinary caller once the load falls.
 	state.load = 3;
 	const ordinary: string[] = [];
-	await admit(limits, testHost(directory, state, ordinary), signal, (reason) => ordinary.push(reason));
+	await admit(limits, testHost(directory, state, ordinary), signal, (reason) =>
+		ordinary.push(reason),
+	);
 	expect(ordinary).toEqual([`sleep ${SETTLE_MS}`]);
 });
 
@@ -599,7 +720,12 @@ test("waiting callers start in arrival order, a later one first only while the h
 		const ledger = host.ledger();
 		const rest = ledger.admissions.filter(({ id }) => id !== "earlier");
 		if (rest.length < ledger.admissions.length)
-			expect(host.publish(ledger, [...rest, { id: "started", at: state.now, ...me }])).toBe(true);
+			expect(
+				host.publish(ledger, [
+					...rest,
+					{ id: "started", at: state.now, ...me },
+				]),
+			).toBe(true);
 	};
 	// Alone, this caller would start at once; behind the earlier one, it waits, then spaces itself.
 	await admit(limits, host, signal, (reason) => events.push(reason));
@@ -610,12 +736,20 @@ test("waiting callers start in arrival order, a later one first only while the h
 		{ id: expect.any(String), at: 2 * SETTLE_MS, ...me },
 	]);
 	// With room for both, it starts at once and leaves the earlier caller's place.
-	const roomy = testHost(tempDir(), { now: 0, load: 2, memory: Infinity }, events);
+	const roomy = testHost(
+		tempDir(),
+		{ now: 0, load: 2, memory: Infinity },
+		events,
+	);
 	expect(roomy.publish(roomy.ledger(), [build, earlier])).toBe(true);
 	events.length = 0;
 	await admit(limits, roomy, signal, (reason) => events.push(reason));
 	expect(events).toEqual([]);
-	expect(roomy.ledger().admissions).toEqual([build, earlier, { id: expect.any(String), at: 0, ...me }]);
+	expect(roomy.ledger().admissions).toEqual([
+		build,
+		earlier,
+		{ id: expect.any(String), at: 0, ...me },
+	]);
 });
 
 test("an admission reports how long CPUs and memory held it, but not the spacing", async () => {
@@ -636,16 +770,29 @@ test("an admission reports how long CPUs and memory held it, but not the spacing
 
 	// Behind a queued caller, the queue's wait counts toward the CPUs that lack room for both; spacing counts toward neither.
 	const queued = testHost(tempDir(), { now: 0, load: 3, memory: Infinity });
-	expect(queued.publish(queued.ledger(), [build, { id: "earlier", at: 0, ...me, queued: true }])).toBe(true);
+	expect(
+		queued.publish(queued.ledger(), [
+			build,
+			{ id: "earlier", at: 0, ...me, queued: true },
+		]),
+	).toBe(true);
 	const sleep = queued.sleep;
 	queued.sleep = async (ms, abort) => {
 		await sleep(ms, abort);
 		const ledger = queued.ledger();
 		const rest = ledger.admissions.filter(({ id }) => id !== "earlier");
 		if (rest.length < ledger.admissions.length)
-			expect(queued.publish(ledger, [...rest, { id: "started", at: SETTLE_MS, ...me }])).toBe(true);
+			expect(
+				queued.publish(ledger, [
+					...rest,
+					{ id: "started", at: SETTLE_MS, ...me },
+				]),
+			).toBe(true);
 	};
-	expect((await admit(limits, queued, signal)).waited).toEqual({ load: SETTLE_MS, memory: 0 });
+	expect((await admit(limits, queued, signal)).waited).toEqual({
+		load: SETTLE_MS,
+		memory: 0,
+	});
 });
 
 test("a place frees once its gate ends or its caller cancels, or a minute after its last refresh without a start", async () => {
@@ -659,16 +806,32 @@ test("a place frees once its gate ends or its caller cancels, or a minute after 
 		host.publish(host.ledger(), [
 			build,
 			{ id: "ended", at: 0, pid: exited, queued: true },
-			{ id: "reused", at: 0, pid: process.pid, start: "an earlier process", queued: true },
+			{
+				id: "reused",
+				at: 0,
+				pid: process.pid,
+				start: "an earlier process",
+				queued: true,
+			},
 			{ id: "unrefreshed", at: -RECENT_MS, pid: process.pid, queued: true },
 		]),
 	).toBe(true);
 	const events: string[] = [];
-	await admit(limits, testHost(directory, state, events), signal, (reason) => events.push(reason));
+	await admit(limits, testHost(directory, state, events), signal, (reason) =>
+		events.push(reason),
+	);
 	expect(events).toEqual([]);
-	expect(host.ledger().admissions).toEqual([build, { id: expect.any(String), at: 0, ...me }]);
+	expect(host.ledger().admissions).toEqual([
+		build,
+		{ id: expect.any(String), at: 0, ...me },
+	]);
 	// A place refreshed within the minute still holds, and a cancelled caller behind it leaves the queue.
-	const fresh = { id: "fresh", at: -RECENT_MS / 2, pid: process.pid, queued: true };
+	const fresh = {
+		id: "fresh",
+		at: -RECENT_MS / 2,
+		pid: process.pid,
+		queued: true,
+	};
 	const queued = testHost(tempDir(), state);
 	expect(queued.publish(queued.ledger(), [build, fresh])).toBe(true);
 	const controller = new AbortController();
@@ -681,9 +844,9 @@ test("a place frees once its gate ends or its caller cancels, or a minute after 
 		]);
 		controller.abort(new Error("cancelled"));
 	};
-	await expect(admit(limits, queued, controller.signal, (reason) => waited.push(reason))).rejects.toThrow(
-		"cancelled",
-	);
+	await expect(
+		admit(limits, queued, controller.signal, (reason) => waited.push(reason)),
+	).rejects.toThrow("cancelled");
 	expect(waited).toEqual(["queue"]);
 	expect(queued.ledger().admissions).toEqual([build, fresh]);
 });
@@ -697,9 +860,19 @@ test("a priority caller goes ahead of the queue", async () => {
 	const host = testHost(directory, state);
 	expect(host.publish(host.ledger(), [build, earlier])).toBe(true);
 	const events: string[] = [];
-	await admit(limits, testHost(directory, state, events), signal, undefined, true);
+	await admit(
+		limits,
+		testHost(directory, state, events),
+		signal,
+		undefined,
+		true,
+	);
 	expect(events).toEqual([]);
-	expect(host.ledger().admissions).toEqual([build, earlier, { id: expect.any(String), at: 0, ...me }]);
+	expect(host.ledger().admissions).toEqual([
+		build,
+		earlier,
+		{ id: expect.any(String), at: 0, ...me },
+	]);
 });
 
 test("a lone priority caller starts at once on load from outside the gate", async () => {
@@ -711,7 +884,9 @@ test("a lone priority caller starts at once on load from outside the gate", asyn
 		throw new Error("a lone command waited for load it cannot wait out");
 	};
 	await admit(limits, host, signal, undefined, true);
-	expect(host.ledger().admissions).toEqual([{ id: expect.any(String), at: 0, ...me }]);
+	expect(host.ledger().admissions).toEqual([
+		{ id: expect.any(String), at: 0, ...me },
+	]);
 });
 
 test("a burst that all read the ledger before any records admits only what the rule allows", async () => {
@@ -727,7 +902,9 @@ test("a burst that all read the ledger before any records admits only what the r
 		if (!raced) {
 			raced = true;
 			const other = testHost(directory, state);
-			expect(other.publish(other.ledger(), [{ id: "other", at: state.now }])).toBe(true);
+			expect(
+				other.publish(other.ledger(), [{ id: "other", at: state.now }]),
+			).toBe(true);
 		}
 		return publish(base, admissions);
 	};
@@ -749,7 +926,9 @@ test("a caller stalled after sampling the host decides again and records when it
 		return state.memory;
 	};
 	await admit(limits, stalled, signal);
-	expect(stalled.ledger().admissions).toEqual([{ id: expect.any(String), at: SETTLE_MS, ...me }]);
+	expect(stalled.ledger().admissions).toEqual([
+		{ id: expect.any(String), at: SETTLE_MS, ...me },
+	]);
 	// The next caller spaces itself from the publication, not from the stale sample.
 	const events: string[] = [];
 	await admit(limits, testHost(directory, state, events), signal);
@@ -767,7 +946,9 @@ test("a stalled caller cannot publish into a version already pruned", () => {
 	}
 	expect(readdirSync(directory)).toEqual(["3"]);
 	// Version 2 is free again, but outside the ledger's history.
-	expect(host.publish(stale, [...stale.admissions, { id: "stale", at: 0 }])).toBe(false);
+	expect(
+		host.publish(stale, [...stale.admissions, { id: "stale", at: 0 }]),
+	).toBe(false);
 	expect(readdirSync(directory)).toEqual(["3"]);
 	expect(host.ledger().admissions.map(({ id }) => id)).toEqual(["a", "b", "c"]);
 });
@@ -778,13 +959,23 @@ test("a caller that dies mid-admission blocks no one past a minute", async () =>
 	const state = { now: Date.now(), load: 0, memory: Infinity };
 	const host = testHost(directory, state);
 	// One caller died a minute ago after publishing, another before it could link its draft.
-	expect(host.publish(host.ledger(), [{ id: "dead", at: state.now - RECENT_MS }])).toBe(true);
+	expect(
+		host.publish(host.ledger(), [{ id: "dead", at: state.now - RECENT_MS }]),
+	).toBe(true);
 	const draft = join(directory, "dead.tmp");
 	writeFileSync(draft, "[");
-	utimesSync(draft, new Date(state.now - 2 * RECENT_MS), new Date(state.now - 2 * RECENT_MS));
+	utimesSync(
+		draft,
+		new Date(state.now - 2 * RECENT_MS),
+		new Date(state.now - 2 * RECENT_MS),
+	);
 	writeFileSync(join(directory, "live.tmp"), "[");
 	const events: string[] = [];
-	await admit({ load: 1, memory: 1 }, testHost(directory, state, events), signal);
+	await admit(
+		{ load: 1, memory: 1 },
+		testHost(directory, state, events),
+		signal,
+	);
 	expect(events).toEqual([]);
 	// The stale draft is gone; one still being written stays.
 	expect(readdirSync(directory).sort()).toEqual(["3", "live.tmp"]);
@@ -803,10 +994,18 @@ test("expired admissions do not count, wherever they sit in the ledger", async (
 		ages.map((age, i) => ({ id: String(i), at: now - age })),
 	);
 	const events: string[] = [];
-	await admit({ load: 3, memory: 1 }, testHost(directory, { now, load: 0, memory: Infinity }, events), signal);
+	await admit(
+		{ load: 3, memory: 1 },
+		testHost(directory, { now, load: 0, memory: Infinity }, events),
+		signal,
+	);
 	// Two recent admissions plus load 0 stays under 3, so this one starts at once.
 	expect(events).toEqual([]);
-	expect(host.ledger().admissions.map(({ id }) => id)).toEqual(["1", "3", expect.any(String)]);
+	expect(host.ledger().admissions.map(({ id }) => id)).toEqual([
+		"1",
+		"3",
+		expect.any(String),
+	]);
 });
 
 test("a backward clock step dates future admissions now, and they expire a minute later", async () => {
@@ -814,9 +1013,15 @@ test("a backward clock step dates future admissions now, and they expire a minut
 	const state = { now: RECENT_MS, load: 0, memory: Infinity };
 	const host = testHost(directory, state);
 	// Admitted just before the clock stepped back by ten minutes.
-	host.publish(host.ledger(), [{ id: "before", at: state.now + 10 * RECENT_MS }]);
+	host.publish(host.ledger(), [
+		{ id: "before", at: state.now + 10 * RECENT_MS },
+	]);
 	const events: string[] = [];
-	await admit({ load: 1, memory: 1 }, testHost(directory, state, events), signal);
+	await admit(
+		{ load: 1, memory: 1 },
+		testHost(directory, state, events),
+		signal,
+	);
 	// It still spaces the next admission, from the step rather than from the future.
 	expect(events).toEqual([`sleep ${SETTLE_MS}`]);
 	expect(host.ledger().admissions).toEqual([
@@ -825,7 +1030,11 @@ test("a backward clock step dates future admissions now, and they expire a minut
 	]);
 	state.now += RECENT_MS + SETTLE_MS;
 	events.length = 0;
-	await admit({ load: 1, memory: 1 }, testHost(directory, state, events), signal);
+	await admit(
+		{ load: 1, memory: 1 },
+		testHost(directory, state, events),
+		signal,
+	);
 	expect(events).toEqual([]);
 });
 
@@ -848,7 +1057,9 @@ test("concurrent processes never admit past the headroom, and admit every caller
 	const directory = tempDir();
 	const ledger = join(directory, "ledger");
 	const go = join(directory, "go");
-	const gate = fileURLToPath(new URL("../packages/cli/src/gate.ts", import.meta.url));
+	const gate = fileURLToPath(
+		new URL("../packages/cli/src/gate.ts", import.meta.url),
+	);
 	// Each caller waits for the others, then races for one of 4 CPUs' headroom. Their shared clock
 	// runs 20 times faster from the start, so spacing the other 8 takes seconds rather than a minute.
 	// The last version a caller publishes ends with its own admission row. Each caller reports that
@@ -872,7 +1083,9 @@ test("concurrent processes never admit past the headroom, and admit every caller
 		console.log(JSON.stringify({ pid: process.pid, id, admission }));
 	`;
 	const callers = Array.from({ length: 12 }, () => {
-		const child = spawn(process.execPath, ["-e", script], { stdio: ["ignore", "pipe", "inherit"] });
+		const child = spawn(process.execPath, ["-e", script], {
+			stdio: ["ignore", "pipe", "inherit"],
+		});
 		let stdout = "";
 		child.stdout.setEncoding("utf8");
 		const ready = new Promise<void>((resolve) =>
@@ -882,28 +1095,46 @@ test("concurrent processes never admit past the headroom, and admit every caller
 			}),
 		);
 		// `close` waits for stdout to drain, which `exit` does not.
-		return { ready, exited: once(child, "close").then(([code]) => ({ code, stdout })) };
+		return {
+			ready,
+			exited: once(child, "close").then(([code]) => ({ code, stdout })),
+		};
 	});
 	await Promise.all(callers.map(({ ready }) => ready));
 	writeFileSync(`${go}.tmp`, String(Date.now()));
 	renameSync(`${go}.tmp`, go);
 	const results = await Promise.all(callers.map(({ exited }) => exited));
 	expect(results.map(({ code }) => code)).toEqual(Array(12).fill(0));
-	const reports: { pid: number; id: string; admission: { id: string; at: number } }[] = results.map(({ stdout }) =>
-		JSON.parse(stdout.split("\n")[1]),
-	);
-	const evidence = reports.map(({ pid, id, admission }) => `pid ${pid}: admit ${id}, row ${admission.id}`).join("\n");
-	expect(new Set(reports.map(({ id }) => id)).size, `duplicate admission IDs:\n${evidence}`).toBe(12);
+	const reports: {
+		pid: number;
+		id: string;
+		admission: { id: string; at: number };
+	}[] = results.map(({ stdout }) => JSON.parse(stdout.split("\n")[1]));
+	const evidence = reports
+		.map(
+			({ pid, id, admission }) =>
+				`pid ${pid}: admit ${id}, row ${admission.id}`,
+		)
+		.join("\n");
+	expect(
+		new Set(reports.map(({ id }) => id)).size,
+		`duplicate admission IDs:\n${evidence}`,
+	).toBe(12);
 	expect(
 		reports.map(({ admission }) => admission.id),
 		`admission rows differ from admit's IDs:\n${evidence}`,
 	).toEqual(reports.map(({ id }) => id));
-	const admissions = reports.map(({ admission }) => admission).sort((a, b) => a.at - b.at);
+	const admissions = reports
+		.map(({ admission }) => admission)
+		.sort((a, b) => a.at - b.at);
 	// However slowly the callers arrive, one that finds 4 admissions from the last minute
 	// comes SETTLE_MS after the previous one.
 	admissions.forEach(({ at }, i) => {
-		const recent = admissions.slice(0, i).filter((previous) => previous.at > at - RECENT_MS);
-		if (recent.length >= 4) expect(at - admissions[i - 1].at).toBeGreaterThanOrEqual(SETTLE_MS);
+		const recent = admissions
+			.slice(0, i)
+			.filter((previous) => previous.at > at - RECENT_MS);
+		if (recent.length >= 4)
+			expect(at - admissions[i - 1].at).toBeGreaterThanOrEqual(SETTLE_MS);
 	});
 	// The ledger holds only those admissions, up to the last.
 	const recorded = fileHost(ledger).ledger().admissions;
@@ -928,14 +1159,26 @@ test("Linux memory counts reclaimable cache and bounds container headroom", () =
 	const cache = "inactive_file";
 	writeFileSync(join(child, limit), "max");
 	writeFileSync(join(child, usage), String(GiB));
-	expect(linuxMemory({ proc, cgroups })).toEqual({ total: 64 * GiB, available: 24 * GiB });
+	expect(linuxMemory({ proc, cgroups })).toEqual({
+		total: 64 * GiB,
+		available: 24 * GiB,
+	});
 	// The child is unlimited, but shares an almost-full 8 GiB parent budget.
 	writeFileSync(join(container, limit), String(8 * GiB));
 	writeFileSync(join(container, usage), String(8 * GiB - GiB / 4));
-	expect(linuxMemory({ proc, cgroups })).toEqual({ total: 8 * GiB, available: GiB / 4 });
+	expect(linuxMemory({ proc, cgroups })).toEqual({
+		total: 8 * GiB,
+		available: GiB / 4,
+	});
 	// Inactive file cache inside the budget is reclaimable, so it counts as available.
-	writeFileSync(join(container, "memory.stat"), `active_file 1\n${cache} ${6 * GiB}\nanon 2\n`);
-	expect(linuxMemory({ proc, cgroups })).toEqual({ total: 8 * GiB, available: 6 * GiB + GiB / 4 });
+	writeFileSync(
+		join(container, "memory.stat"),
+		`active_file 1\n${cache} ${6 * GiB}\nanon 2\n`,
+	);
+	expect(linuxMemory({ proc, cgroups })).toEqual({
+		total: 8 * GiB,
+		available: 6 * GiB + GiB / 4,
+	});
 	writeFileSync(join(container, "memory.stat"), `${cache} 0\n`);
 	writeFileSync(join(container, usage), String(9 * GiB));
 	expect(linuxMemory({ proc, cgroups }).available).toBe(0);
@@ -945,62 +1188,110 @@ test("Linux memory counts the background slice's headroom wherever the caller ru
 	const proc = tempDir();
 	const cgroups = tempDir();
 	mkdirSync(join(proc, "self"));
-	writeFileSync(join(proc, "meminfo"), `MemTotal: ${(64 * GiB) / 1024} kB\nMemAvailable: ${(24 * GiB) / 1024} kB\n`);
+	writeFileSync(
+		join(proc, "meminfo"),
+		`MemTotal: ${(64 * GiB) / 1024} kB\nMemAvailable: ${(24 * GiB) / 1024} kB\n`,
+	);
 	// A login session, outside the user manager and so outside the slice.
-	writeFileSync(join(proc, "self/cgroup"), "0::/user.slice/user-1000.slice/session-3.scope\n");
+	writeFileSync(
+		join(proc, "self/cgroup"),
+		"0::/user.slice/user-1000.slice/session-3.scope\n",
+	);
 	writeFileSync(join(cgroups, "cgroup.controllers"), "memory\n");
-	const slice = join(cgroups, "user.slice/user-1000.slice/user@1000.service/background.slice");
+	const slice = join(
+		cgroups,
+		"user.slice/user-1000.slice/user@1000.service/background.slice",
+	);
 	mkdirSync(slice, { recursive: true });
 	writeFileSync(join(slice, "memory.max"), "max");
 	writeFileSync(join(slice, "memory.high"), "max");
 	writeFileSync(join(slice, "memory.current"), String(30 * GiB));
 	// An uncapped slice leaves the host's answer.
-	expect(linuxMemory({ proc, cgroups, uid: 1000, show: noSlice })).toEqual({ total: 64 * GiB, available: 24 * GiB });
+	expect(linuxMemory({ proc, cgroups, uid: 1000, show: noSlice })).toEqual({
+		total: 64 * GiB,
+		available: 24 * GiB,
+	});
 	// One at its cap queues the next command while the host has room, and bounds its budget.
 	writeFileSync(join(slice, "memory.high"), String(32 * GiB));
-	expect(linuxMemory({ proc, cgroups, uid: 1000, show: noSlice })).toEqual({ total: 32 * GiB, available: 2 * GiB });
+	expect(linuxMemory({ proc, cgroups, uid: 1000, show: noSlice })).toEqual({
+		total: 32 * GiB,
+		available: 2 * GiB,
+	});
 	// A command that runs outside the slice, as on the process-group fallback, is not held by it.
-	expect(linuxMemory({ proc, cgroups })).toEqual({ total: 64 * GiB, available: 24 * GiB });
+	expect(linuxMemory({ proc, cgroups })).toEqual({
+		total: 64 * GiB,
+		available: 24 * GiB,
+	});
 	// Its inactive file cache is reclaimable, so it counts as free.
 	writeFileSync(join(slice, "memory.stat"), `inactive_file ${10 * GiB}\n`);
-	expect(linuxMemory({ proc, cgroups, uid: 1000, show: noSlice }).available).toBe(12 * GiB);
+	expect(
+		linuxMemory({ proc, cgroups, uid: 1000, show: noSlice }).available,
+	).toBe(12 * GiB);
 	writeFileSync(join(slice, "memory.stat"), "inactive_file 0\n");
 	writeFileSync(join(slice, "memory.max"), String(30 * GiB));
-	expect(linuxMemory({ proc, cgroups, uid: 1000, show: noSlice }).available).toBe(0);
+	expect(
+		linuxMemory({ proc, cgroups, uid: 1000, show: noSlice }).available,
+	).toBe(0);
 	// Another user's slice, or none yet, is not this caller's.
-	expect(linuxMemory({ proc, cgroups, uid: 1001, show: () => shown() })).toEqual({
+	expect(
+		linuxMemory({ proc, cgroups, uid: 1001, show: () => shown() }),
+	).toEqual({
 		total: 64 * GiB,
 		available: 24 * GiB,
 	});
 	// The slice's own memory.high bounds a gate that runs inside the user manager too.
-	writeFileSync(join(proc, "self/cgroup"), "0::/user.slice/user-1000.slice/user@1000.service/background.slice\n");
-	expect(linuxMemory({ proc, cgroups, uid: 1000, show: noSlice }).available).toBe(0);
+	writeFileSync(
+		join(proc, "self/cgroup"),
+		"0::/user.slice/user-1000.slice/user@1000.service/background.slice\n",
+	);
+	expect(
+		linuxMemory({ proc, cgroups, uid: 1000, show: noSlice }).available,
+	).toBe(0);
 });
 
 test("Linux memory asks systemd for the background slice's cap while its cgroup is missing", () => {
 	const proc = tempDir();
 	const cgroups = tempDir();
 	mkdirSync(join(proc, "self"));
-	writeFileSync(join(proc, "meminfo"), `MemTotal: ${(64 * GiB) / 1024} kB\nMemAvailable: ${(24 * GiB) / 1024} kB\n`);
-	writeFileSync(join(proc, "self/cgroup"), "0::/user.slice/user-1000.slice/session-3.scope\n");
+	writeFileSync(
+		join(proc, "meminfo"),
+		`MemTotal: ${(64 * GiB) / 1024} kB\nMemAvailable: ${(24 * GiB) / 1024} kB\n`,
+	);
+	writeFileSync(
+		join(proc, "self/cgroup"),
+		"0::/user.slice/user-1000.slice/session-3.scope\n",
+	);
 	writeFileSync(join(cgroups, "cgroup.controllers"), "memory\n");
 	const manager = join(cgroups, "user.slice/user-1000.slice/user@1000.service");
 	mkdirSync(manager, { recursive: true });
-	const memory = (show: string) => linuxMemory({ proc, cgroups, uid: 1000, show: () => show });
+	const memory = (show: string) =>
+		linuxMemory({ proc, cgroups, uid: 1000, show: () => show });
 	// The cap bounds the budget and, with nothing running in the slice, all of its headroom.
-	expect(memory(shown("infinity", 30 * GiB))).toEqual({ total: 30 * GiB, available: 24 * GiB });
-	expect(memory(shown(8 * GiB, 30 * GiB))).toEqual({ total: 8 * GiB, available: 8 * GiB });
+	expect(memory(shown("infinity", 30 * GiB))).toEqual({
+		total: 30 * GiB,
+		available: 24 * GiB,
+	});
+	expect(memory(shown(8 * GiB, 30 * GiB))).toEqual({
+		total: 8 * GiB,
+		available: 8 * GiB,
+	});
 	// An unset slice leaves the host's answer.
 	expect(memory(shown())).toEqual({ total: 64 * GiB, available: 24 * GiB });
 	// A slice that systemd is removing, its directory left without limit files, is as missing.
 	mkdirSync(join(manager, "background.slice"));
-	expect(memory(shown(8 * GiB))).toEqual({ total: 8 * GiB, available: 8 * GiB });
+	expect(memory(shown(8 * GiB))).toEqual({
+		total: 8 * GiB,
+		available: 8 * GiB,
+	});
 	rmSync(join(manager, "background.slice"), { recursive: true });
 	// The slice's ancestors still bound it, though its own cgroup is missing.
 	writeFileSync(join(manager, "memory.max"), String(16 * GiB));
 	writeFileSync(join(manager, "memory.current"), String(4 * GiB));
 	expect(memory(shown())).toEqual({ total: 16 * GiB, available: 12 * GiB });
-	expect(memory(shown("infinity", 10 * GiB))).toEqual({ total: 10 * GiB, available: 10 * GiB });
+	expect(memory(shown("infinity", 10 * GiB))).toEqual({
+		total: 10 * GiB,
+		available: 10 * GiB,
+	});
 	// A caller outside any user manager, or a command no scope runs, asks nothing.
 	expect(linuxMemory({ proc, cgroups, show: noSlice }).total).toBe(64 * GiB);
 	// Anything but a byte count or infinity, or a missing property, fails the gate.
@@ -1012,16 +1303,23 @@ test("Linux memory asks systemd for the background slice's cap while its cgroup 
 		"",
 		"MemoryHigh=3\n",
 	])
-		expect(() => memory(bad)).toThrow(/gate cannot read background\.slice's Memory(Max|High)/);
+		expect(() => memory(bad)).toThrow(
+			/gate cannot read background\.slice's Memory(Max|High)/,
+		);
 	// The default probe asks only the caller's own user manager.
-	expect(() => linuxMemory({ proc, cgroups, uid: (process.getuid?.() ?? 0) + 1 })).toThrow(/own user/);
+	expect(() =>
+		linuxMemory({ proc, cgroups, uid: (process.getuid?.() ?? 0) + 1 }),
+	).toThrow(/own user/);
 });
 
 test("Linux memory reads the container cgroup mounted as the root", () => {
 	const proc = tempDir();
 	const cgroups = tempDir();
 	mkdirSync(join(proc, "self"));
-	writeFileSync(join(proc, "meminfo"), `MemTotal: ${(64 * GiB) / 1024} kB\nMemAvailable: ${(24 * GiB) / 1024} kB\n`);
+	writeFileSync(
+		join(proc, "meminfo"),
+		`MemTotal: ${(64 * GiB) / 1024} kB\nMemAvailable: ${(24 * GiB) / 1024} kB\n`,
+	);
 	writeFileSync(join(cgroups, "memory.max"), String(8 * GiB));
 	writeFileSync(join(cgroups, "memory.current"), String(2 * GiB));
 	const limited = { total: 8 * GiB, available: 6 * GiB };
@@ -1029,23 +1327,37 @@ test("Linux memory reads the container cgroup mounted as the root", () => {
 	writeFileSync(join(proc, "self/cgroup"), "0::/\n");
 	expect(linuxMemory({ proc, cgroups })).toEqual(limited);
 	// Without one, the host path is absent below the bind-mounted container cgroup.
-	writeFileSync(join(proc, "self/cgroup"), "0::/system.slice/docker-abc.scope\n");
+	writeFileSync(
+		join(proc, "self/cgroup"),
+		"0::/system.slice/docker-abc.scope\n",
+	);
 	expect(linuxMemory({ proc, cgroups })).toEqual(limited);
 	// A cgroup outside the namespace is not mounted, so nothing visible bounds it.
 	writeFileSync(join(proc, "self/cgroup"), "0::/../sibling\n");
-	expect(linuxMemory({ proc, cgroups })).toEqual({ total: 64 * GiB, available: 24 * GiB });
+	expect(linuxMemory({ proc, cgroups })).toEqual({
+		total: 64 * GiB,
+		available: 24 * GiB,
+	});
 });
 
 test("every caller on this host shares one ledger, whatever its environment or sessions", () => {
 	// A home directory shared between machines keeps each host's admissions apart.
 	const ledger = `admissions-v${LEDGER_VERSION}`;
-	expect(claimDirectory("/home/u", "a", 1, "/tmp", null)).toBe(join("/home/u", ".cache", "quest", ledger, "a"));
-	expect(claimDirectory("/home/u", "b")).not.toBe(claimDirectory("/home/u", "a"));
+	expect(claimDirectory("/home/u", "a", 1, "/tmp", null)).toBe(
+		join("/home/u", ".cache", "quest", ledger, "a"),
+	);
+	expect(claimDirectory("/home/u", "b")).not.toBe(
+		claimDirectory("/home/u", "a"),
+	);
 	// So does a PID namespace, such as a sandbox's, whose gates cannot see the others' processes.
-	expect(claimDirectory("/home/u", "a", 1, "/tmp", "7")).toBe(join("/home/u", ".cache", "quest", ledger, "a-pid7"));
+	expect(claimDirectory("/home/u", "a", 1, "/tmp", "7")).toBe(
+		join("/home/u", ".cache", "quest", ledger, "a-pid7"),
+	);
 	// A login session's runtime directory comes and goes; an overridden HOME is still this
 	// account. Runtimes may read both once at startup, so each caller is a new process.
-	const gate = fileURLToPath(new URL("../packages/cli/src/gate.ts", import.meta.url));
+	const gate = fileURLToPath(
+		new URL("../packages/cli/src/gate.ts", import.meta.url),
+	);
 	const script = `const { claimDirectory } = await import(${JSON.stringify(gate)}); console.log(claimDirectory());`;
 	const directory = (env: NodeJS.ProcessEnv) =>
 		spawnSync(process.execPath, ["-e", script], {
@@ -1059,23 +1371,30 @@ test("every caller on this host shares one ledger, whatever its environment or s
 });
 
 // An account missing from the user database has a UID, which Windows lacks.
-test.skipIf(process.platform === "win32")("an account without a home shares a private directory by UID", () => {
-	const uid = process.getuid!();
-	const tmp = tempDir();
-	const root = join(tmp, `quest-${uid}`);
-	expect(claimDirectory(null, "a", uid, tmp, null)).toBe(join(root, `admissions-v${LEDGER_VERSION}`, "a"));
-	expect(statSync(root).mode & 0o777).toBe(0o700);
-	expect(claimDirectory(null, "a", uid, tmp, null)).toBe(join(root, `admissions-v${LEDGER_VERSION}`, "a"));
-	// Another user may create the name first, writable by them or owned by them.
-	chmodSync(root, 0o777);
-	expect(() => claimDirectory(null, "a", uid, tmp)).toThrow("only UID");
-	chmodSync(root, 0o700);
-	expect(() => claimDirectory(null, "a", uid + 1, tmp)).toThrow("only UID");
-	// Or point it elsewhere.
-	const elsewhere = tempDir();
-	symlinkSync(root, join(elsewhere, `quest-${uid}`));
-	expect(() => claimDirectory(null, "a", uid, elsewhere)).toThrow("only UID");
-});
+test.skipIf(process.platform === "win32")(
+	"an account without a home shares a private directory by UID",
+	() => {
+		const uid = process.getuid!();
+		const tmp = tempDir();
+		const root = join(tmp, `quest-${uid}`);
+		expect(claimDirectory(null, "a", uid, tmp, null)).toBe(
+			join(root, `admissions-v${LEDGER_VERSION}`, "a"),
+		);
+		expect(statSync(root).mode & 0o777).toBe(0o700);
+		expect(claimDirectory(null, "a", uid, tmp, null)).toBe(
+			join(root, `admissions-v${LEDGER_VERSION}`, "a"),
+		);
+		// Another user may create the name first, writable by them or owned by them.
+		chmodSync(root, 0o777);
+		expect(() => claimDirectory(null, "a", uid, tmp)).toThrow("only UID");
+		chmodSync(root, 0o700);
+		expect(() => claimDirectory(null, "a", uid + 1, tmp)).toThrow("only UID");
+		// Or point it elsewhere.
+		const elsewhere = tempDir();
+		symlinkSync(root, join(elsewhere, `quest-${uid}`));
+		expect(() => claimDirectory(null, "a", uid, elsewhere)).toThrow("only UID");
+	},
+);
 
 test("cancelling a waiting caller rejects admission", async () => {
 	const controller = new AbortController();
@@ -1087,7 +1406,9 @@ test("cancelling a waiting caller rejects admission", async () => {
 		load: () => 9,
 		sleep: async () => controller.abort(new Error("cancelled")),
 	};
-	await expect(admit({ load: 1, memory: 1 }, busy, controller.signal)).rejects.toThrow("cancelled");
+	await expect(
+		admit({ load: 1, memory: 1 }, busy, controller.signal),
+	).rejects.toThrow("cancelled");
 });
 
 /** A cancellation the test drives: `stop` asks the command to stop, and `kill` stops it outright. */
@@ -1098,9 +1419,12 @@ function cancellation() {
 }
 
 test("a command runs in place with the given environment and its exact exit status", async () => {
-	const script = "process.exit(process.env.QUEST_GATE_ADMITTED === '1' ? 7 : 1)";
+	const script =
+		"process.exit(process.env.QUEST_GATE_ADMITTED === '1' ? 7 : 1)";
 	const env = { ...process.env, QUEST_GATE_ADMITTED: "1" };
-	expect(await direct([process.execPath, "-e", script], env, cancellation().cancel)).toBe(7);
+	expect(
+		await direct([process.execPath, "-e", script], env, cancellation().cancel),
+	).toBe(7);
 });
 
 test("a nested gate runs at once and keeps the exact exit status", async () => {
@@ -1109,22 +1433,40 @@ test("a nested gate runs at once and keeps the exact exit status", async () => {
 	expect(await gate([process.execPath, "-e", "process.exit(23)"])).toBe(23);
 });
 
-test.skipIf(process.platform === "win32")("a nested group can change directories with a relative TMPDIR", async () => {
-	const scratch = tempDir();
-	const cwd = tempDir();
-	stubEnv("TMPDIR", relative(process.cwd(), scratch));
-	const env: NodeJS.ProcessEnv = { ...process.env, QUEST_GATE_ADMITTED: "1" };
-	delete env[GROUP_TREE];
-	const command = ["/bin/sh", "-c", 'cd "$1" && shift && exec "$@"', "quest-test", cwd];
-	command.push(process.execPath, config, bin, "gate", process.execPath, "-e", "process.exit(23)");
-	expect(await group(command, env, cancellation().cancel)).toBe(23);
-});
+test.skipIf(process.platform === "win32")(
+	"a nested group can change directories with a relative TMPDIR",
+	async () => {
+		const scratch = tempDir();
+		const cwd = tempDir();
+		stubEnv("TMPDIR", relative(process.cwd(), scratch));
+		const env: NodeJS.ProcessEnv = { ...process.env, QUEST_GATE_ADMITTED: "1" };
+		delete env[GROUP_TREE];
+		const command = [
+			"/bin/sh",
+			"-c",
+			'cd "$1" && shift && exec "$@"',
+			"quest-test",
+			cwd,
+		];
+		command.push(
+			process.execPath,
+			config,
+			bin,
+			"gate",
+			process.execPath,
+			"-e",
+			"process.exit(23)",
+		);
+		expect(await group(command, env, cancellation().cancel)).toBe(23);
+	},
+);
 
 test("a priority gate schedules mbx at normal priority unless the command sets its own", async () => {
 	stubEnv("QUEST_GATE_ADMITTED", "1");
 	stubEnv("QUEST_GATE_PRIORITY", undefined);
 	stubEnv("MBX_SCHEDULER_PRIORITY", undefined);
-	const exits = "process.exit({ normal: 3, low: 4 }[process.env.MBX_SCHEDULER_PRIORITY] ?? 5)";
+	const exits =
+		"process.exit({ normal: 3, low: 4 }[process.env.MBX_SCHEDULER_PRIORITY] ?? 5)";
 	expect(await gate([process.execPath, "-e", exits])).toBe(5);
 	stubEnv("QUEST_GATE_PRIORITY", "1");
 	expect(await gate([process.execPath, "-e", exits])).toBe(3);
@@ -1134,37 +1476,55 @@ test("a priority gate schedules mbx at normal priority unless the command sets i
 
 // Bun 1.4.2 marked the gate's own piped output O_NONBLOCK, a flag its command shares, and uv
 // aborts on the EAGAIN that follows (astral-sh/uv#22170). Bun 1.4.4 clears it before spawning.
-test.if(process.platform === "linux")("a gated command's piped output blocks", () => {
-	const O_NONBLOCK = 0o4000;
-	const fds = ["/proc/self/fdinfo/1", "/proc/self/fdinfo/2"];
-	const result = spawnSync(process.execPath, [config, bin, "gate", "--", "grep", "-h", "^flags:", ...fds], {
-		env: { ...process.env, QUEST_GATE_ADMITTED: "1" },
-		stdio: ["ignore", "pipe", "pipe"],
-		encoding: "utf8",
-	});
-	expect(result.status, result.stderr).toBe(0);
-	const flags = result.stdout
-		.trim()
-		.split("\n")
-		.map((line) => parseInt(line.split(/\s+/)[1]!, 8));
-	expect(flags).toHaveLength(2);
-	for (const flag of flags) expect(flag & O_NONBLOCK).toBe(0);
-});
+test.if(process.platform === "linux")(
+	"a gated command's piped output blocks",
+	() => {
+		const O_NONBLOCK = 0o4000;
+		const fds = ["/proc/self/fdinfo/1", "/proc/self/fdinfo/2"];
+		const result = spawnSync(
+			process.execPath,
+			[config, bin, "gate", "--", "grep", "-h", "^flags:", ...fds],
+			{
+				env: { ...process.env, QUEST_GATE_ADMITTED: "1" },
+				stdio: ["ignore", "pipe", "pipe"],
+				encoding: "utf8",
+			},
+		);
+		expect(result.status, result.stderr).toBe(0);
+		const flags = result.stdout
+			.trim()
+			.split("\n")
+			.map((line) => parseInt(line.split(/\s+/)[1]!, 8));
+		expect(flags).toHaveLength(2);
+		for (const flag of flags) expect(flag & O_NONBLOCK).toBe(0);
+	},
+);
 
 test("a command cancelled before listener registration still stops", async () => {
 	const { stop, cancel } = cancellation();
 	stop.abort();
-	const result = await direct([process.execPath, "-e", "setInterval(() => {}, 1000)"], process.env, cancel);
+	const result = await direct(
+		[process.execPath, "-e", "setInterval(() => {}, 1000)"],
+		process.env,
+		cancel,
+	);
 	expect(result).not.toBe(0);
 });
 
 // Windows has no POSIX signals to forward; kill() always terminates there.
-test.skipIf(process.platform === "win32")("cancellation forwards the received signal to the command", async () => {
-	const { stop, cancel } = cancellation();
-	stop.abort("SIGHUP");
-	const result = await direct([process.execPath, "-e", "setInterval(() => {}, 1000)"], process.env, cancel);
-	expect(result).toBe(128 + constants.signals.SIGHUP);
-});
+test.skipIf(process.platform === "win32")(
+	"cancellation forwards the received signal to the command",
+	async () => {
+		const { stop, cancel } = cancellation();
+		stop.abort("SIGHUP");
+		const result = await direct(
+			[process.execPath, "-e", "setInterval(() => {}, 1000)"],
+			process.env,
+			cancel,
+		);
+		expect(result).toBe(128 + constants.signals.SIGHUP);
+	},
+);
 
 test("a nested gate can own its descendants without admitting them again", () => {
 	const dir = tempDir();
@@ -1180,21 +1540,35 @@ test("a nested gate can own its descendants without admitting them again", () =>
 	const gated = cgroup("quest-gate-0f18849e-1c60-4b6e-9d2a-7a1c2b3d4e5f.scope");
 	// A gate's child cgroup, and one a gate inside it made, stay in the scope.
 	const child = cgroup(`${unit}/quest-gate-1a2b/quest-gate-3c4d`);
-	expect(questScope(worktree)).toEqual({ unit, group: `/sys/fs/cgroup${slice}/${unit}` });
-	expect(questScope(gated)?.unit).toBe("quest-gate-0f18849e-1c60-4b6e-9d2a-7a1c2b3d4e5f.scope");
+	expect(questScope(worktree)).toEqual({
+		unit,
+		group: `/sys/fs/cgroup${slice}/${unit}`,
+	});
+	expect(questScope(gated)?.unit).toBe(
+		"quest-gate-0f18849e-1c60-4b6e-9d2a-7a1c2b3d4e5f.scope",
+	);
 	expect(questScope(child)).toEqual({
 		unit,
 		group: `/sys/fs/cgroup${slice}/${unit}/quest-gate-1a2b/quest-gate-3c4d`,
 	});
 	expect(questScope(terminal)).toBeUndefined();
 	expect(questScope(cgroup(`${unit}-not`))).toBeUndefined();
-	if (process.platform === "win32") return expect(owner({ QUEST_GATE_ADMITTED: "1" }).run).toBe(job);
+	if (process.platform === "win32")
+		return expect(owner({ QUEST_GATE_ADMITTED: "1" }).run).toBe(job);
 	// The enclosing owner signals the command too unless it was not one of Quest's.
-	expect(owner({ QUEST_GATE_ADMITTED: "1" }, terminal)).toEqual({ run: direct });
-	expect(owner({ QUEST_GATE_ADMITTED: "1", QUEST_GATE_GROUP: "1" }, terminal)).toEqual({ run: inside });
+	expect(owner({ QUEST_GATE_ADMITTED: "1" }, terminal)).toEqual({
+		run: direct,
+	});
+	expect(
+		owner({ QUEST_GATE_ADMITTED: "1", QUEST_GATE_GROUP: "1" }, terminal),
+	).toEqual({ run: inside });
 	if (process.platform !== "linux") return;
-	expect([direct, inside]).not.toContain(owner({ QUEST_GATE_ADMITTED: "1" }, gated).run);
-	expect([direct, inside]).not.toContain(owner({ QUEST_GATE_ADMITTED: "1" }, child).run);
+	expect([direct, inside]).not.toContain(
+		owner({ QUEST_GATE_ADMITTED: "1" }, gated).run,
+	);
+	expect([direct, inside]).not.toContain(
+		owner({ QUEST_GATE_ADMITTED: "1" }, child).run,
+	);
 	// An unadmitted call runs beside the enclosing scope, not inside it, in a scope the gate names.
 	const beside = owner({}, worktree);
 	expect([direct, inside]).not.toContain(beside.run);
@@ -1203,7 +1577,9 @@ test("a nested gate can own its descendants without admitting them again", () =>
 
 /** Gone, or a zombie its new parent has not reaped yet: either way it runs no code. */
 function stopped(pid: number): boolean {
-	const ps = spawnSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" });
+	const ps = spawnSync("ps", ["-o", "stat=", "-p", String(pid)], {
+		encoding: "utf8",
+	});
 	return ps.status !== 0 || ps.stdout.trim().startsWith("Z");
 }
 
@@ -1226,7 +1602,8 @@ function descendant(dir: string, rest: string, { leave = false } = {}) {
 }
 
 /** A systemd scope owner with a new unit, as the gate names one. */
-const scoped: Owner = (command, env, cancel) => scope(`quest-gate-${randomUUID()}.scope`)(command, env, cancel);
+const scoped: Owner = (command, env, cancel) =>
+	scope(`quest-gate-${randomUUID()}.scope`)(command, env, cancel);
 
 const owners: [string, Owner][] =
 	process.platform === "linux"
@@ -1238,69 +1615,73 @@ const owners: [string, Owner][] =
 			? []
 			: [["a process group", group]];
 
-describe.each(process.platform === "win32" ? [["a Job Object", job] as const] : owners)(
-	"automatic cancellation using %s",
-	(_name, run) => {
-		for (const cause of ["deadline", "parent exit"] as const) {
-			test(`stops a descendant that outlives the wrapper on ${cause}`, async () => {
-				const dir = tempDir();
-				const ready = join(dir, "pid");
-				const exiting = join(dir, "exiting");
-				const leaf = join(dir, "leaf.js");
-				writeFileSync(
-					leaf,
-					`process.on("SIGTERM", () => {});
+describe.each(
+	process.platform === "win32" ? [["a Job Object", job] as const] : owners,
+)("automatic cancellation using %s", (_name, run) => {
+	for (const cause of ["deadline", "parent exit"] as const) {
+		test(`stops a descendant that outlives the wrapper on ${cause}`, async () => {
+			const dir = tempDir();
+			const ready = join(dir, "pid");
+			const exiting = join(dir, "exiting");
+			const leaf = join(dir, "leaf.js");
+			writeFileSync(
+				leaf,
+				`process.on("SIGTERM", () => {});
 					const fs = require("node:fs");
 					fs.writeFileSync(${quote(ready + ".tmp")}, String(process.pid));
 					fs.renameSync(${quote(ready + ".tmp")}, ${quote(ready)});
 					setInterval(() => {}, 1000);`,
-				);
-				const wrapper = join(dir, "wrapper.js");
-				writeFileSync(
-					wrapper,
-					`process.on("SIGTERM", () => {
+			);
+			const wrapper = join(dir, "wrapper.js");
+			writeFileSync(
+				wrapper,
+				`process.on("SIGTERM", () => {
 						require("node:fs").writeFileSync(${quote(exiting)}, "");
 						process.exit(0);
 					});
 					require("node:child_process").spawn(process.execPath, [${quote(leaf)}], { stdio: "inherit" });`,
-				);
-				const cancel = interrupts();
-				let parentAlive = true;
-				vi.useFakeTimers();
-				const lifetime = gateLifetime(cancel, { alive: () => parentAlive, close() {} });
-				let result: Promise<number> | undefined;
-				try {
-					lifetime.start(cause === "deadline" ? 1_000 : undefined);
-					result = run([process.execPath, wrapper], process.env, cancel);
-					await created(ready);
-					const pid = Number(readFileSync(ready, "utf8"));
-					parentAlive = cause !== "parent exit";
-					vi.advanceTimersByTime(1_000);
-					expect(cancel.signal.aborted).toBe(true);
-					expect(cancel.signal.reason === EXPIRED).toBe(cause === "deadline");
-					if (process.platform !== "win32") {
-						await created(exiting);
-						expect(stopped(pid)).toBe(false);
-					}
-					vi.advanceTimersByTime(2_000);
-					await result;
-					vi.useRealTimers();
-					// A process group's SIGKILL takes effect once the kernel next runs the descendant.
-					if (process.platform === "win32") expect(running(pid)).toBe(false);
-					else await until(() => stopped(pid));
-				} finally {
-					cancel.force();
-					await result;
-					lifetime.close();
-					cancel.close();
-					vi.useRealTimers();
-				}
+			);
+			const cancel = interrupts();
+			let parentAlive = true;
+			vi.useFakeTimers();
+			const lifetime = gateLifetime(cancel, {
+				alive: () => parentAlive,
+				close() {},
 			});
-		}
-	},
-);
+			let result: Promise<number> | undefined;
+			try {
+				lifetime.start(cause === "deadline" ? 1_000 : undefined);
+				result = run([process.execPath, wrapper], process.env, cancel);
+				await created(ready);
+				const pid = Number(readFileSync(ready, "utf8"));
+				parentAlive = cause !== "parent exit";
+				vi.advanceTimersByTime(1_000);
+				expect(cancel.signal.aborted).toBe(true);
+				expect(cancel.signal.reason === EXPIRED).toBe(cause === "deadline");
+				if (process.platform !== "win32") {
+					await created(exiting);
+					expect(stopped(pid)).toBe(false);
+				}
+				vi.advanceTimersByTime(2_000);
+				await result;
+				vi.useRealTimers();
+				// A process group's SIGKILL takes effect once the kernel next runs the descendant.
+				if (process.platform === "win32") expect(running(pid)).toBe(false);
+				else await until(() => stopped(pid));
+			} finally {
+				cancel.force();
+				await result;
+				lifetime.close();
+				cancel.close();
+				vi.useRealTimers();
+			}
+		});
+	}
+});
 
-const bin = fileURLToPath(new URL("../packages/cli/src/bin.ts", import.meta.url));
+const bin = fileURLToPath(
+	new URL("../packages/cli/src/bin.ts", import.meta.url),
+);
 // Bun reads the checkout's config only from its working directory, which Just changes.
 const config = `--config=${fileURLToPath(new URL("../bunfig.toml", import.meta.url))}`;
 const quote = (word: string) => JSON.stringify(word);
@@ -1337,7 +1718,10 @@ describe.each(owners)("an owner using %s", (_name, run) => {
 		const dir = tempDir();
 		const ready = join(dir, "ready");
 		const started = pipeReceipt(ready);
-		const { command, pid } = descendant(dir, `: > ${JSON.stringify(ready)}; wait`);
+		const { command, pid } = descendant(
+			dir,
+			`: > ${JSON.stringify(ready)}; wait`,
+		);
 		const { stop, cancel } = cancellation();
 		const result = run(command, process.env, cancel);
 		await started;
@@ -1393,7 +1777,16 @@ describe.each(owners)("an owner using %s", (_name, run) => {
 			const { stop, cancel } = cancellation();
 			const env = { ...process.env, QUEST_GATE_ADMITTED: "1" };
 			// Just also forwards SIGTERM to its own child, the nested gate, on top of the owner's.
-			const nested = [process.execPath, config, bin, "gate", process.execPath, leaf.script].map(quote).join(" ");
+			const nested = [
+				process.execPath,
+				config,
+				bin,
+				"gate",
+				process.execPath,
+				leaf.script,
+			]
+				.map(quote)
+				.join(" ");
 			const result = run(just(dir, nested), env, cancel);
 			await leaf.ready;
 			stop.abort(name);
@@ -1435,8 +1828,12 @@ describe.each(owners)("an owner using %s", (_name, run) => {
 function outermostUnderJust(dir: string, command: string[]) {
 	const script = join(dir, "outermost.ts");
 	const pid = join(dir, "gate");
-	const gate = fileURLToPath(new URL("../packages/cli/src/gate.ts", import.meta.url));
-	const interrupt = fileURLToPath(new URL("../packages/cli/src/interrupt.ts", import.meta.url));
+	const gate = fileURLToPath(
+		new URL("../packages/cli/src/gate.ts", import.meta.url),
+	);
+	const interrupt = fileURLToPath(
+		new URL("../packages/cli/src/interrupt.ts", import.meta.url),
+	);
 	writeFileSync(
 		script,
 		`import { writeFileSync, writeSync } from "node:fs";
@@ -1454,8 +1851,15 @@ function outermostUnderJust(dir: string, command: string[]) {
 	const env = { ...process.env };
 	delete env.QUEST_GATE_ADMITTED;
 	delete env.QUEST_GATE_GROUP;
-	const [file, ...args] = just(dir, [process.execPath, config, script].map(quote).join(" "));
-	const child = spawn(file, args, { env, stdio: ["inherit", "pipe", "inherit"], detached: true });
+	const [file, ...args] = just(
+		dir,
+		[process.execPath, config, script].map(quote).join(" "),
+	);
+	const child = spawn(file, args, {
+		env,
+		stdio: ["inherit", "pipe", "inherit"],
+		detached: true,
+	});
 	const lines = createInterface({ input: child.stdout });
 	const receipts = lines[Symbol.asyncIterator]();
 	onTestEnd(async () => lines.close());
@@ -1463,70 +1867,78 @@ function outermostUnderJust(dir: string, command: string[]) {
 		/** Signal Just alone, which forwards SIGTERM to the gate. */
 		just: (name: NodeJS.Signals) => process.kill(child.pid!, name),
 		/** Signal the gate alone. */
-		gate: (name: NodeJS.Signals) => process.kill(Number(readFileSync(pid, "utf8")), name),
+		gate: (name: NodeJS.Signals) =>
+			process.kill(Number(readFileSync(pid, "utf8")), name),
 		/** Signal Just's whole process group, which holds the gate too. */
 		group: (name: NodeJS.Signals) => process.kill(-child.pid!, name),
 		/** Resolves once the gate has handled its nth signal. */
-		handled: async (n: number) => expect(await receipts.next()).toMatchObject({ value: String(n), done: false }),
+		handled: async (n: number) =>
+			expect(await receipts.next()).toMatchObject({
+				value: String(n),
+				done: false,
+			}),
 		exited: once(child, "exit"),
 	};
 }
 
-describe.skipIf(process.platform === "win32")("an outermost gate owning a process group under Just", () => {
-	test("takes Just's copy of a SIGTERM it already handled as the same cancellation", async () => {
-		const dir = tempDir();
-		const leaf = signalled(dir, ["SIGTERM"], 200);
-		const run = outermostUnderJust(dir, [process.execPath, leaf.script]);
-		await leaf.ready;
-		// A SIGTERM to Just's process group reaches the gate directly and again through Just, whose
-		// copy may come only after the gate handled the first.
-		run.gate("SIGTERM");
-		await run.handled(1);
-		run.just("SIGTERM");
-		await run.handled(2);
-		await run.exited;
-		expect(leaf.log()).toEqual(["SIGTERM"]);
-		// The leaf finished its own cleanup: the gate did not take Just's copy as a second signal.
-		expect(existsSync(leaf.done)).toBe(true);
-	});
+describe.skipIf(process.platform === "win32")(
+	"an outermost gate owning a process group under Just",
+	() => {
+		test("takes Just's copy of a SIGTERM it already handled as the same cancellation", async () => {
+			const dir = tempDir();
+			const leaf = signalled(dir, ["SIGTERM"], 200);
+			const run = outermostUnderJust(dir, [process.execPath, leaf.script]);
+			await leaf.ready;
+			// A SIGTERM to Just's process group reaches the gate directly and again through Just, whose
+			// copy may come only after the gate handled the first.
+			run.gate("SIGTERM");
+			await run.handled(1);
+			run.just("SIGTERM");
+			await run.handled(2);
+			await run.exited;
+			expect(leaf.log()).toEqual(["SIGTERM"]);
+			// The leaf finished its own cleanup: the gate did not take Just's copy as a second signal.
+			expect(existsSync(leaf.done)).toBe(true);
+		});
 
-	test("lets the command finish its cleanup after a SIGTERM to Just's process group", async () => {
-		const dir = tempDir();
-		const leaf = signalled(dir, ["SIGTERM"], 200);
-		const run = outermostUnderJust(dir, [process.execPath, leaf.script]);
-		await leaf.ready;
-		run.group("SIGTERM");
-		await run.exited;
-		expect(leaf.log()).toEqual(["SIGTERM"]);
-		expect(existsSync(leaf.done)).toBe(true);
-	});
+		test("lets the command finish its cleanup after a SIGTERM to Just's process group", async () => {
+			const dir = tempDir();
+			const leaf = signalled(dir, ["SIGTERM"], 200);
+			const run = outermostUnderJust(dir, [process.execPath, leaf.script]);
+			await leaf.ready;
+			run.group("SIGTERM");
+			await run.exited;
+			expect(leaf.log()).toEqual(["SIGTERM"]);
+			expect(existsSync(leaf.done)).toBe(true);
+		});
 
-	test("a SIGTERM beyond Just's copy kills a command still cleaning up", async () => {
-		const dir = tempDir();
-		const leaf = signalled(dir, ["SIGTERM"]);
-		const run = outermostUnderJust(dir, [process.execPath, leaf.script]);
-		const pid = Number(await leaf.ready);
-		run.gate("SIGTERM");
-		await run.handled(1);
-		run.just("SIGTERM");
-		await run.handled(2);
-		run.gate("SIGTERM");
-		await run.exited;
-		await until(() => stopped(pid));
-	});
+		test("a SIGTERM beyond Just's copy kills a command still cleaning up", async () => {
+			const dir = tempDir();
+			const leaf = signalled(dir, ["SIGTERM"]);
+			const run = outermostUnderJust(dir, [process.execPath, leaf.script]);
+			const pid = Number(await leaf.ready);
+			run.gate("SIGTERM");
+			await run.handled(1);
+			run.just("SIGTERM");
+			await run.handled(2);
+			run.gate("SIGTERM");
+			await run.exited;
+			await until(() => stopped(pid));
+		});
 
-	test("a repeated SIGINT, which Just does not forward, kills a command still cleaning up", async () => {
-		const dir = tempDir();
-		const leaf = signalled(dir, ["SIGINT"]);
-		const run = outermostUnderJust(dir, [process.execPath, leaf.script]);
-		const pid = Number(await leaf.ready);
-		run.group("SIGINT");
-		await run.handled(1);
-		run.group("SIGINT");
-		await run.exited;
-		await until(() => stopped(pid));
-	});
-});
+		test("a repeated SIGINT, which Just does not forward, kills a command still cleaning up", async () => {
+			const dir = tempDir();
+			const leaf = signalled(dir, ["SIGINT"]);
+			const run = outermostUnderJust(dir, [process.execPath, leaf.script]);
+			const pid = Number(await leaf.ready);
+			run.group("SIGINT");
+			await run.handled(1);
+			run.group("SIGINT");
+			await run.exited;
+			await until(() => stopped(pid));
+		});
+	},
+);
 
 describe.if(process.platform === "linux")("a systemd scope", () => {
 	test("also stops a descendant that left its process group", async () => {
@@ -1557,7 +1969,9 @@ describe.if(process.platform === "linux")("a systemd scope", () => {
 	});
 
 	test("keeps a successful command's exit status when its CPU cannot be read", async () => {
-		const warn = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+		const warn = vi
+			.spyOn(process.stderr, "write")
+			.mockImplementation(() => true);
 		try {
 			const result = await measuredRun(
 				`quest-gate-${randomUUID()}.scope`,
@@ -1567,7 +1981,9 @@ describe.if(process.platform === "linux")("a systemd scope", () => {
 					cancel: cancellation().cancel,
 					within: null,
 					usage: () => {
-						throw Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
+						throw Object.assign(new Error("EACCES: permission denied"), {
+							code: "EACCES",
+						});
 					},
 				},
 			);
@@ -1594,7 +2010,10 @@ describe.if(process.platform === "linux")("a systemd scope", () => {
 		// The test polls for these files, so each appears only once written whole.
 		const write = (file: string, words: string) =>
 			`echo ${words} > ${quote(`${file}.tmp`)} && mv ${quote(`${file}.tmp`)} ${quote(file)}`;
-		writeFileSync(join(bin, "systemd-run"), `#!/bin/sh\n${write(pid, "$$")}\nexec sleep 1000\n`);
+		writeFileSync(
+			join(bin, "systemd-run"),
+			`#!/bin/sh\n${write(pid, "$$")}\nexec sleep 1000\n`,
+		);
 		writeFileSync(
 			join(bin, "systemctl"),
 			`#!/bin/sh\n${write(join(dir, "cancel"), "$$")}\n${write(args, '"$@"')}\n${cancels ? `kill "$(cat ${quote(pid)})"` : "exec sleep 1000"}\n`,
@@ -1607,11 +2026,16 @@ describe.if(process.platform === "linux")("a systemd scope", () => {
 		vi.useFakeTimers();
 		try {
 			let settled = false;
-			const result = measuredRun(unit, process.cwd(), ["/bin/sh", "-c", "exit 0"], {
-				cancel,
-				within: null,
-				env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
-			}).then(
+			const result = measuredRun(
+				unit,
+				process.cwd(),
+				["/bin/sh", "-c", "exit 0"],
+				{
+					cancel,
+					within: null,
+					env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+				},
+			).then(
 				(measured) => measured,
 				(error: Error) => error,
 			);
@@ -1645,7 +2069,10 @@ describe.if(process.platform === "linux")("a systemd scope", () => {
 	}
 
 	test("fails a run whose scope never starts, cancelling its start job without waiting on it", async () => {
-		const { unit, outcome, args, launcherAlive } = await neverStarted(false, false);
+		const { unit, outcome, args, launcherAlive } = await neverStarted(
+			false,
+			false,
+		);
 		expect(outcome).toEqual(
 			new Error(
 				`the systemd user manager did not start ${unit} within 60 seconds; see \`systemctl --user list-jobs\``,
@@ -1671,7 +2098,13 @@ describe.if(process.platform === "linux")("a systemd scope", () => {
 	test("reads a short command's CPU however soon systemd removes its scope", async () => {
 		// systemd removes an empty scope's cgroup as its command exits, sometimes before the gate sees the exit.
 		const owned = scope(`quest-gate-${randomUUID()}.scope`);
-		expect(await owned(["/bin/sh", "-c", "exit 4"], process.env, cancellation().cancel)).toBe(4);
+		expect(
+			await owned(
+				["/bin/sh", "-c", "exit 4"],
+				process.env,
+				cancellation().cancel,
+			),
+		).toBe(4);
 		expect(owned.cpu()).not.toBeNull();
 	});
 });
@@ -1681,11 +2114,16 @@ describe.if(process.platform === "linux")("a systemd scope", () => {
  * command, and reports which one it picked; with `run`, it also runs a command through that owner
  * that leaves a descendant behind and reports what became of it.
  */
-async function insideScope(launch: (command: string[], env: NodeJS.ProcessEnv) => Promise<number>, run: boolean) {
+async function insideScope(
+	launch: (command: string[], env: NodeJS.ProcessEnv) => Promise<number>,
+	run: boolean,
+) {
 	const dir = tempDir();
 	const script = join(dir, "inside.ts");
 	const result = join(dir, "result.json");
-	const gate = fileURLToPath(new URL("../packages/cli/src/gate.ts", import.meta.url));
+	const gate = fileURLToPath(
+		new URL("../packages/cli/src/gate.ts", import.meta.url),
+	);
 	writeFileSync(
 		script,
 		`import { spawnSync } from "node:child_process";
@@ -1716,12 +2154,22 @@ async function insideScope(launch: (command: string[], env: NodeJS.ProcessEnv) =
 
 describe.if(process.platform === "linux")("a gate inside a Quest scope", () => {
 	test("runs its command in a background scope beside the enclosing one", async () => {
-		const report = await insideScope((command, env) => scoped(command, env, cancellation().cancel), true);
-		expect(report).toMatchObject({ kind: "scope", status: 7, stopped: true, removed: true });
+		const report = await insideScope(
+			(command, env) => scoped(command, env, cancellation().cancel),
+			true,
+		);
+		expect(report).toMatchObject({
+			kind: "scope",
+			status: 7,
+			stopped: true,
+			removed: true,
+		});
 		// Bound to the enclosing scope, a gate's scope here, so that scope's owner stops it too.
 		expect(report.binds).toMatch(/^quest-gate-[0-9a-f-]+\.scope$/);
 		// A sibling, so only the gated command yields the CPU, not the rest of the enclosing scope.
-		expect(report.path).toMatch(/\/background\.slice\/quest-gate-[0-9a-f-]+\.scope$/);
+		expect(report.path).toMatch(
+			/\/background\.slice\/quest-gate-[0-9a-f-]+\.scope$/,
+		);
 	});
 
 	test("is stopped when the enclosing scope's owner kills it", async () => {
@@ -1749,10 +2197,18 @@ describe.if(process.platform === "linux")("a gate inside a Quest scope", () => {
 	 * and exits with its status. It follows its own signals as the gate does, unless `abort` names a
 	 * file whose creation makes it cancel the run itself, without a signal.
 	 */
-	function nestedGate(dir: string, command: string[], abort?: string): string[] {
+	function nestedGate(
+		dir: string,
+		command: string[],
+		abort?: string,
+	): string[] {
 		const script = join(dir, "nested.ts");
-		const gate = fileURLToPath(new URL("../packages/cli/src/gate.ts", import.meta.url));
-		const interrupt = fileURLToPath(new URL("../packages/cli/src/interrupt.ts", import.meta.url));
+		const gate = fileURLToPath(
+			new URL("../packages/cli/src/gate.ts", import.meta.url),
+		);
+		const interrupt = fileURLToPath(
+			new URL("../packages/cli/src/interrupt.ts", import.meta.url),
+		);
 		writeFileSync(
 			script,
 			`import { existsSync } from "node:fs";
@@ -1788,7 +2244,11 @@ describe.if(process.platform === "linux")("a gate inside a Quest scope", () => {
 		const dir = tempDir();
 		const leaf = signalled(dir, ["SIGTERM"], 200);
 		const { stop, cancel } = cancellation();
-		const result = scoped(nestedGate(dir, phase(dir, leaf.script)), outside(), cancel);
+		const result = scoped(
+			nestedGate(dir, phase(dir, leaf.script)),
+			outside(),
+			cancel,
+		);
 		await leaf.ready;
 		stop.abort("SIGTERM");
 		expect(await result).toBe(128 + constants.signals.SIGTERM);
@@ -1802,8 +2262,16 @@ describe.if(process.platform === "linux")("a gate inside a Quest scope", () => {
 		const leaf = signalled(dir, ["SIGTERM"], 200);
 		const abort = join(dir, "abort");
 		// The shell waits on the leaf in the background, so only a signal to the whole cgroup reaches it.
-		const command = ["/bin/sh", "-c", `${quote(process.execPath)} ${quote(leaf.script)} & wait`];
-		const result = scoped(nestedGate(dir, command, abort), outside(), cancellation().cancel);
+		const command = [
+			"/bin/sh",
+			"-c",
+			`${quote(process.execPath)} ${quote(leaf.script)} & wait`,
+		];
+		const result = scoped(
+			nestedGate(dir, command, abort),
+			outside(),
+			cancellation().cancel,
+		);
 		await leaf.ready;
 		writeFileSync(abort, "");
 		expect(await result).toBe(128 + constants.signals.SIGTERM);
@@ -1845,30 +2313,39 @@ mock.module("node:fs", () => ({
 	default: realFs,
 	readFileSync: (...args: Parameters<typeof realFs.readFileSync>) => {
 		if (racing.read && args[0] === racing.read.path)
-			throw Object.assign(new Error(`${racing.read.code}: no such process, read`), { code: racing.read.code });
+			throw Object.assign(
+				new Error(`${racing.read.code}: no such process, read`),
+				{ code: racing.read.code },
+			);
 		return realFs.readFileSync(...args);
 	},
 }));
 
-describe.if(process.platform === "linux")("a process that exits while its stat is read", () => {
-	const pid = 4242;
-	const identity = { host: hostname(), pid, start: "1" };
-	afterEach(() => {
-		racing.read = undefined;
-	});
+describe.if(process.platform === "linux")(
+	"a process that exits while its stat is read",
+	() => {
+		const pid = 4242;
+		const identity = { host: hostname(), pid, start: "1" };
+		afterEach(() => {
+			racing.read = undefined;
+		});
 
-	test.each(["ENOENT", "ESRCH"])("reads as gone when the stat read fails with %s", (code) => {
-		racing.read = { path: `/proc/${pid}/stat`, code };
-		expect(processStart(pid)).toBeUndefined();
-		expect(ownerAlive(identity)).toBe(false);
-	});
+		test.each(["ENOENT", "ESRCH"])(
+			"reads as gone when the stat read fails with %s",
+			(code) => {
+				racing.read = { path: `/proc/${pid}/stat`, code };
+				expect(processStart(pid)).toBeUndefined();
+				expect(ownerAlive(identity)).toBe(false);
+			},
+		);
 
-	test("surfaces any other read error", () => {
-		racing.read = { path: `/proc/${pid}/stat`, code: "EACCES" };
-		expect(() => processStart(pid)).toThrow("EACCES");
-		expect(() => ownerAlive(identity)).toThrow("EACCES");
-	});
-});
+		test("surfaces any other read error", () => {
+			racing.read = { path: `/proc/${pid}/stat`, code: "EACCES" };
+			expect(() => processStart(pid)).toThrow("EACCES");
+			expect(() => ownerAlive(identity)).toThrow("EACCES");
+		});
+	},
+);
 
 describe("the Windows job stub", () => {
 	test("passes the exact exit status and restores the caller's environment", async () => {
@@ -1877,19 +2354,30 @@ describe("the Windows job stub", () => {
 		const env: NodeJS.ProcessEnv = { ...process.env, EXPECTED: "keep" };
 		delete env.BUN_BE_BUN;
 		const command = [process.execPath, "-e", script];
-		expect(await job(command, { ...env, BUN_BE_BUN: "keep" }, cancellation().cancel)).toBe(7);
+		expect(
+			await job(command, { ...env, BUN_BE_BUN: "keep" }, cancellation().cancel),
+		).toBe(7);
 		const unset = "process.exit(process.env.BUN_BE_BUN === undefined ? 7 : 1)";
-		expect(await job([process.execPath, "-e", unset], env, cancellation().cancel)).toBe(7);
+		expect(
+			await job([process.execPath, "-e", unset], env, cancellation().cancel),
+		).toBe(7);
 	});
 
 	test("passes the command's arguments as running it directly would", async () => {
 		// Compared with `direct`, since Bun's process.argv for a script passed with -e differs on Windows.
 		const dir = tempDir();
 		const args = ["a b", 'say "hi"', "back\\slash\\", ""];
-		const script = "require('node:fs').writeFileSync(process.env.OUT, JSON.stringify(process.argv.slice(1)))";
+		const script =
+			"require('node:fs').writeFileSync(process.env.OUT, JSON.stringify(process.argv.slice(1)))";
 		const argv = async (owner: Owner, out: string) => {
 			const env = { ...process.env, OUT: join(dir, out) };
-			expect(await owner([process.execPath, "-e", script, ...args], env, cancellation().cancel)).toBe(0);
+			expect(
+				await owner(
+					[process.execPath, "-e", script, ...args],
+					env,
+					cancellation().cancel,
+				),
+			).toBe(0);
 			return JSON.parse(readFileSync(env.OUT, "utf8"));
 		};
 		const expected = await argv(direct, "direct");
@@ -1898,15 +2386,23 @@ describe("the Windows job stub", () => {
 	});
 
 	test("reports a command that cannot start as a shell would", async () => {
-		expect(await job([join(tempDir(), "missing")], process.env, cancellation().cancel)).toBe(127);
+		expect(
+			await job(
+				[join(tempDir(), "missing")],
+				process.env,
+				cancellation().cancel,
+			),
+		).toBe(127);
 	});
 
 	test("hands the command the caller's environment, not the working directory's .env files", async () => {
 		// The stub runs as Bun in the command's directory, where Bun would load `.env` files by default.
 		const dir = tempDir();
-		for (const file of [".env", ".env.development", ".env.local"]) writeFileSync(join(dir, file), "LEAK=1\n");
+		for (const file of [".env", ".env.development", ".env.local"])
+			writeFileSync(join(dir, file), "LEAK=1\n");
 		const out = join(dir, "env.json");
-		const script = "require('node:fs').writeFileSync(process.env.OUT, JSON.stringify(process.env))";
+		const script =
+			"require('node:fs').writeFileSync(process.env.OUT, JSON.stringify(process.env))";
 		const env = { ...process.env, OUT: out, CALLER: "kept" };
 		const cwd = process.cwd();
 		process.chdir(dir);
@@ -1927,13 +2423,18 @@ test("the checkout's Bun config hands a gated command no .env files from its dir
 	// `bun run quest` reads bunfig.toml, which turns Bun's `.env` loading off. The built CLIs opt out
 	// in their shebang and compile flags, which scripts/lifecycle-check.sh covers.
 	const dir = tempDir();
-	for (const file of [".env", ".env.development", ".env.local"]) writeFileSync(join(dir, file), "LEAK=1\n");
+	for (const file of [".env", ".env.development", ".env.local"])
+		writeFileSync(join(dir, file), "LEAK=1\n");
 	const script = "process.stdout.write(JSON.stringify(process.env))";
-	const result = spawnSync(process.execPath, [config, bin, "gate", process.execPath, "--no-env-file", "-e", script], {
-		cwd: dir,
-		encoding: "utf8",
-		env: { ...process.env, QUEST_GATE_ADMITTED: "1", CALLER: "kept" },
-	});
+	const result = spawnSync(
+		process.execPath,
+		[config, bin, "gate", process.execPath, "--no-env-file", "-e", script],
+		{
+			cwd: dir,
+			encoding: "utf8",
+			env: { ...process.env, QUEST_GATE_ADMITTED: "1", CALLER: "kept" },
+		},
+	);
 	expect(result.status, result.stderr).toBe(0);
 	const seen = JSON.parse(result.stdout);
 	expect(seen.CALLER).toBe("kept");
@@ -1984,7 +2485,11 @@ describe.skipIf(process.platform === "win32")("a process group", () => {
 		);
 		const { stop, cancel } = cancellation();
 		const env = { ...process.env, QUEST_GATE_ADMITTED: "1" };
-		const result = group([process.execPath, bin, "gate", process.execPath, child], env, cancel);
+		const result = group(
+			[process.execPath, bin, "gate", process.execPath, child],
+			env,
+			cancel,
+		);
 		await started;
 		stop.abort("SIGINT");
 		expect(await result).toBe(128 + constants.signals.SIGINT);
@@ -2007,58 +2512,74 @@ test("a cancellation without a signal's name always passes, even on Windows", ()
 	expect(forwards(AbortSignal.abort(), true)).toBe(true);
 });
 
-test.skipIf(process.platform === "win32")("a signal is left to reach the child wherever it already did", () => {
-	// Signals that may be sent to Quest alone pass.
-	expect(forwards(AbortSignal.abort("SIGHUP"), false)).toBe(true);
-	expect(forwards(AbortSignal.abort("SIGTERM"), false)).toBe(true);
-	// The group owner, and a Quest scope's owner, deliver each to everything they hold.
-	for (const name of ["SIGINT", "SIGTERM", "SIGHUP"]) expect(forwards(AbortSignal.abort(name), true)).toBe(false);
-	stubEnv("QUEST_GATE_GROUP", "1");
-	expect(forwards(AbortSignal.abort("SIGTERM"))).toBe(false);
-	// pid (comm with spaces) state ppid pgrp session tty_nr tpgid ...
-	expect(foregroundStat("42 (a ) b) S 1 42 42 34816 42 4194560")).toBe(true);
-	expect(foregroundStat("42 (a ) b) S 1 42 42 34816 77 4194560")).toBe(false);
-	// No controlling terminal.
-	expect(foregroundStat("42 (quest) S 1 42 42 0 -1 4194560")).toBe(false);
-	expect(statProcess("42 (a ) b) S 1 7 42 34816 42 4194560")).toEqual({ name: "a ) b", group: "7" });
-});
+test.skipIf(process.platform === "win32")(
+	"a signal is left to reach the child wherever it already did",
+	() => {
+		// Signals that may be sent to Quest alone pass.
+		expect(forwards(AbortSignal.abort("SIGHUP"), false)).toBe(true);
+		expect(forwards(AbortSignal.abort("SIGTERM"), false)).toBe(true);
+		// The group owner, and a Quest scope's owner, deliver each to everything they hold.
+		for (const name of ["SIGINT", "SIGTERM", "SIGHUP"])
+			expect(forwards(AbortSignal.abort(name), true)).toBe(false);
+		stubEnv("QUEST_GATE_GROUP", "1");
+		expect(forwards(AbortSignal.abort("SIGTERM"))).toBe(false);
+		// pid (comm with spaces) state ppid pgrp session tty_nr tpgid ...
+		expect(foregroundStat("42 (a ) b) S 1 42 42 34816 42 4194560")).toBe(true);
+		expect(foregroundStat("42 (a ) b) S 1 42 42 34816 77 4194560")).toBe(false);
+		// No controlling terminal.
+		expect(foregroundStat("42 (quest) S 1 42 42 0 -1 4194560")).toBe(false);
+		expect(statProcess("42 (a ) b) S 1 7 42 34816 42 4194560")).toEqual({
+			name: "a ) b",
+			group: "7",
+		});
+	},
+);
 
-test.if(process.platform === "linux")("a terminal Ctrl-C reaches the gated command once", async () => {
-	const child = join(tempDir(), "child.js");
-	writeFileSync(
-		child,
-		`let interrupts = 0;
+test.if(process.platform === "linux")(
+	"a terminal Ctrl-C reaches the gated command once",
+	async () => {
+		const child = join(tempDir(), "child.js");
+		writeFileSync(
+			child,
+			`let interrupts = 0;
 		process.on("SIGINT", () => interrupts++);
 		console.log("ready");
 		setTimeout(() => console.log("interrupts=" + interrupts), 1000);`,
-	);
-	const result = await onTerminal([process.execPath, bin, "gate", process.execPath, child], "\x03", {
-		...process.env,
-		QUEST_GATE_ADMITTED: "1",
-	});
-	expect(result.output).toContain("interrupts=1");
-	expect(result.code).toBe(128 + constants.signals.SIGINT);
-});
+		);
+		const result = await onTerminal(
+			[process.execPath, bin, "gate", process.execPath, child],
+			"\x03",
+			{
+				...process.env,
+				QUEST_GATE_ADMITTED: "1",
+			},
+		);
+		expect(result.output).toContain("interrupts=1");
+		expect(result.code).toBe(128 + constants.signals.SIGINT);
+	},
+);
 
 // Ctrl-C reaches the wrapper and one descendant in the terminal's foreground group. The gate interrupts a descendant in
 // its own session itself, and kills one that ignores SIGINT, as a shell's `&` job does, once its grace ends. The wrapper
 // exits at once on the same Ctrl-C, which the gate may see before its own SIGINT handler runs.
-test.if(process.platform === "linux")("a foreground nested gate interrupts each descendant once", async () => {
-	const dir = tempDir();
-	const wrapper = join(dir, "wrapper.js");
-	const leaf = join(dir, "leaf.js");
-	writeFileSync(
-		wrapper,
-		`process.on('SIGINT', () => process.exit(0));
+test.if(process.platform === "linux")(
+	"a foreground nested gate interrupts each descendant once",
+	async () => {
+		const dir = tempDir();
+		const wrapper = join(dir, "wrapper.js");
+		const leaf = join(dir, "leaf.js");
+		writeFileSync(
+			wrapper,
+			`process.on('SIGINT', () => process.exit(0));
 		const { spawn } = require('node:child_process');
 		let up = 0;
 		for (const [name, detached] of [['foreground', false], ['detached', true], ['stubborn', false]])
 			spawn(process.execPath, [${quote(leaf)}, name], { detached, stdio: ['ignore', 'inherit', 'inherit', 'ipc'] })
 				.on('message', () => ++up === 3 && console.log('ready'));`,
-	);
-	writeFileSync(
-		leaf,
-		`const name = process.argv[2];
+		);
+		writeFileSync(
+			leaf,
+			`const name = process.argv[2];
 		let signals = 0;
 		process.on('SIGINT', () => {
 			if (name !== 'stubborn' && ++signals === 1)
@@ -2066,30 +2587,31 @@ test.if(process.platform === "linux")("a foreground nested gate interrupts each 
 		});
 		process.send('up', () => process.disconnect());
 		setInterval(() => {}, 1000);`,
-	);
-	const unit = `quest-gate-${randomUUID()}.scope`;
-	const command = [
-		"systemd-run",
-		"--user",
-		"--scope",
-		"--quiet",
-		"--collect",
-		`--unit=${unit}`,
-		"--",
-		process.execPath,
-		config,
-		bin,
-		"gate",
-		process.execPath,
-		wrapper,
-	];
-	const env: NodeJS.ProcessEnv = { ...process.env, QUEST_GATE_ADMITTED: "1" };
-	delete env[GROUP_TREE];
-	const result = await onTerminal(command, "\x03", env);
-	expect(result.output).toContain("foreground=1");
-	expect(result.output).toContain("detached=1");
-	expect(result.code).toBe(128 + constants.signals.SIGINT);
-});
+		);
+		const unit = `quest-gate-${randomUUID()}.scope`;
+		const command = [
+			"systemd-run",
+			"--user",
+			"--scope",
+			"--quiet",
+			"--collect",
+			`--unit=${unit}`,
+			"--",
+			process.execPath,
+			config,
+			bin,
+			"gate",
+			process.execPath,
+			wrapper,
+		];
+		const env: NodeJS.ProcessEnv = { ...process.env, QUEST_GATE_ADMITTED: "1" };
+		delete env[GROUP_TREE];
+		const result = await onTerminal(command, "\x03", env);
+		expect(result.output).toContain("foreground=1");
+		expect(result.output).toContain("detached=1");
+		expect(result.code).toBe(128 + constants.signals.SIGINT);
+	},
+);
 
 test("the gated command keeps its own flags, even ones Quest also parses", () => {
 	expect(argumentBoundary(["gate", "bun", "--help", "--root", "x"])).toEqual([
@@ -2100,19 +2622,53 @@ test("the gated command keeps its own flags, even ones Quest also parses", () =>
 		"--root",
 		"x",
 	]);
-	expect(argumentBoundary(["--root", "r", "gate", "ls"])).toEqual(["--root", "r", "gate", "--", "ls"]);
+	expect(argumentBoundary(["--root", "r", "gate", "ls"])).toEqual([
+		"--root",
+		"r",
+		"gate",
+		"--",
+		"ls",
+	]);
 	expect(argumentBoundary(["gate", "--help"])).toEqual(["gate", "--help"]);
 	expect(argumentBoundary(["check"])).toEqual(["check"]);
 	// Quest's own global options may also follow the subcommand.
-	expect(argumentBoundary(["gate", "--root", "r", "ls"])).toEqual(["gate", "--root", "r", "--", "ls"]);
-	expect(argumentBoundary(["gate", "--root=r", "ls"])).toEqual(["gate", "--root=r", "--", "ls"]);
-	expect(argumentBoundary(["gate", "--version"])).toEqual(["gate", "--version"]);
+	expect(argumentBoundary(["gate", "--root", "r", "ls"])).toEqual([
+		"gate",
+		"--root",
+		"r",
+		"--",
+		"ls",
+	]);
+	expect(argumentBoundary(["gate", "--root=r", "ls"])).toEqual([
+		"gate",
+		"--root=r",
+		"--",
+		"ls",
+	]);
+	expect(argumentBoundary(["gate", "--version"])).toEqual([
+		"gate",
+		"--version",
+	]);
 	// A flag after the executable is the command's.
-	expect(argumentBoundary(["gate", "ls", "--host"])).toEqual(["gate", "--", "ls", "--host"]);
+	expect(argumentBoundary(["gate", "ls", "--host"])).toEqual([
+		"gate",
+		"--",
+		"ls",
+		"--host",
+	]);
 });
 
 test("gate consumes only its own metrics-out option", () => {
-	expect(argumentBoundary(["gate", "--metrics-out", "/metrics", "ls", "--metrics-out", "inner"])).toEqual([
+	expect(
+		argumentBoundary([
+			"gate",
+			"--metrics-out",
+			"/metrics",
+			"ls",
+			"--metrics-out",
+			"inner",
+		]),
+	).toEqual([
 		"gate",
 		"--metrics-out",
 		"/metrics",
@@ -2121,47 +2677,64 @@ test("gate consumes only its own metrics-out option", () => {
 		"--metrics-out",
 		"inner",
 	]);
-	expect(argumentBoundary(["gate", "--metrics-out=/metrics", "--", "ls"])).toEqual([
-		"gate",
-		"--metrics-out=/metrics",
-		"--",
-		"ls",
-	]);
+	expect(
+		argumentBoundary(["gate", "--metrics-out=/metrics", "--", "ls"]),
+	).toEqual(["gate", "--metrics-out=/metrics", "--", "ls"]);
 });
 
 test("global options after gate keep working", async () => {
 	expect(run("gate", "--version").stdout).toMatch(/^quest /);
 	stubEnv("QUEST_GATE_ADMITTED", "1");
 	const out = { stdout: () => {}, stderr: () => {} };
-	expect(await main(["gate", "--root", ".", process.execPath, "-e", "process.exit(5)"], out)).toBe(5);
+	expect(
+		await main(
+			["gate", "--root", ".", process.execPath, "-e", "process.exit(5)"],
+			out,
+		),
+	).toBe(5);
 });
 
 test("gate has command help and requires an executable", () => {
-	expect(run("gate", "--help").stdout).toContain("Arguments forwarded verbatim");
+	expect(run("gate", "--help").stdout).toContain(
+		"Arguments forwarded verbatim",
+	);
 	expect(run("gate").code).toBe(2);
 });
 
 test("gate accepts a deadline before the command and passes its own 124 through", async () => {
-	expect(argumentBoundary(["gate", "--timeout", "1m", "echo", "--timeout"])).toEqual([
-		"gate",
-		"--timeout",
-		"1m",
-		"--",
-		"echo",
-		"--timeout",
-	]);
+	expect(
+		argumentBoundary(["gate", "--timeout", "1m", "echo", "--timeout"]),
+	).toEqual(["gate", "--timeout", "1m", "--", "echo", "--timeout"]);
 	expect(run("gate", "--timeout=0s", "echo").code).toBe(2);
 	stubEnv("QUEST_GATE_ADMITTED", "1");
 	expect(await gate([process.execPath, "-e", "process.exit(124)"])).toBe(124);
-	expect(await gate([process.execPath, "-e", "setInterval(() => {}, 1000)"], { timeout: 20 })).toBe(124);
+	expect(
+		await gate([process.execPath, "-e", "setInterval(() => {}, 1000)"], {
+			timeout: 20,
+		}),
+	).toBe(124);
 });
 
 test("gate rejects unknown options before the executable and forwards flags after it", () => {
-	const result = run("gate", "--host", process.execPath, "-e", "process.exit(0)");
+	const result = run(
+		"gate",
+		"--host",
+		process.execPath,
+		"-e",
+		"process.exit(0)",
+	);
 	expect(result.code).toBe(2);
 	expect(result.stderr).toContain("unknown option '--host'");
-	expect(argumentBoundary(["gate", "--unknown", "ls"])).toEqual(["gate", "--unknown", "ls"]);
-	expect(argumentBoundary(["gate", "--", "-command"])).toEqual(["gate", "--", "-command"]);
+	expect(argumentBoundary(["gate", "--unknown", "ls"])).toEqual([
+		"gate",
+		"--unknown",
+		"ls",
+	]);
+	expect(argumentBoundary(["gate", "--", "-command"])).toEqual([
+		"gate",
+		"--",
+		"-command",
+	]);
 });
 
 test.skipIf(process.platform === "win32")(
@@ -2171,7 +2744,11 @@ test.skipIf(process.platform === "win32")(
 		stubEnv("QUEST_GATE_PRIORITY", undefined);
 		const ready = join(tempDir(), "ready");
 		let waited = false;
-		const host: Host = { ...fileHost(tempDir()), load: () => 0, memory: () => (waited ? Infinity : 0) };
+		const host: Host = {
+			...fileHost(tempDir()),
+			load: () => 0,
+			memory: () => (waited ? Infinity : 0),
+		};
 		const sleep = host.sleep;
 		host.sleep = async (ms, signal) => {
 			if (waited) return sleep(ms, signal);
@@ -2182,7 +2759,10 @@ test.skipIf(process.platform === "win32")(
 		const child = `require("node:fs").writeFileSync(${quote(ready)}, ""); setInterval(() => {}, 1000);`;
 		vi.useFakeTimers();
 		try {
-			const result = gate([process.execPath, "-e", child], { host, timeout: 2_000 });
+			const result = gate([process.execPath, "-e", child], {
+				host,
+				timeout: 2_000,
+			});
 			await created(ready);
 			expect(waited).toBe(true);
 			vi.advanceTimersByTime(4_000);
@@ -2202,9 +2782,17 @@ test.skipIf(process.platform === "win32")(
 		stubEnv("CLAUDE_CODE_SESSION_ID", "s1");
 		stubEnv("XDG_STATE_HOME", state);
 		const scoped = owner(process.env).unit !== undefined;
-		const spin = ["/bin/sh", "-c", "i=0; while [ $i -lt 20000 ]; do i=$((i+1)); done"];
+		const spin = [
+			"/bin/sh",
+			"-c",
+			"i=0; while [ $i -lt 20000 ]; do i=$((i+1)); done",
+		];
 		const before = Date.now();
-		expect(await gate(spin, { host: { ...fileHost(tempDir()), load: () => 0, memory: () => Infinity } })).toBe(0);
+		expect(
+			await gate(spin, {
+				host: { ...fileHost(tempDir()), load: () => 0, memory: () => Infinity },
+			}),
+		).toBe(0);
 		const [line, ...rest] = readWaits(before, { XDG_STATE_HOME: state });
 		expect(rest).toEqual([]);
 		expect(line).toMatchObject({
@@ -2215,7 +2803,12 @@ test.skipIf(process.platform === "win32")(
 			directory: process.cwd(),
 		});
 		if (line?.kind !== "gate") throw new Error("expected a gate line");
-		const times = [before, Date.parse(line.start), Date.parse(line.admitted!), Date.parse(line.end)];
+		const times = [
+			before,
+			Date.parse(line.start),
+			Date.parse(line.admitted!),
+			Date.parse(line.end),
+		];
 		expect(times).toEqual([...times].sort((a, b) => a - b));
 		// Only a systemd scope counts its command's CPU.
 		if (scoped) expect(line.cpu).toBeGreaterThan(0);
@@ -2227,7 +2820,10 @@ test.skipIf(process.platform === "win32")(
 function hostMetricsConfig(enabled: boolean) {
 	const home = tempDir();
 	mkdirSync(join(home, "quest"));
-	writeFileSync(join(home, "quest", "config.json"), JSON.stringify({ telemetry: { hostMetrics: enabled } }));
+	writeFileSync(
+		join(home, "quest", "config.json"),
+		JSON.stringify({ telemetry: { hostMetrics: enabled } }),
+	);
 	stubEnv("XDG_CONFIG_HOME", home);
 	stubEnv("XDG_STATE_HOME", home);
 	stubEnv("CLAUDE_CODE_SESSION_ID", undefined);
@@ -2244,86 +2840,123 @@ function hostMetricsConfig(enabled: boolean) {
 	return { home, logs: join(home, "quest", "host-runs") };
 }
 
-test.each([true, false])("outer gates record manual command resources only with hostMetrics=%s", async (enabled) => {
-	const { home, logs } = hostMetricsConfig(enabled);
-	const output = join(home, "unit.json");
-	const host = { ...fileHost(tempDir()), load: () => 0, memory: () => Infinity };
-	expect(await gate([process.execPath, "-e", "process.exit(7)"], { host, metricsOut: output })).toBe(7);
-	if (!enabled) {
-		expect(existsSync(logs)).toBe(false);
-		expect(existsSync(output)).toBe(false);
-		return;
-	}
-	const file = join(logs, readdirSync(logs)[0]!);
-	const records = readFileSync(file, "utf8")
-		.trim()
-		.split("\n")
-		.map((line) => JSON.parse(line));
-	expect(records).toEqual([
-		expect.objectContaining({
-			kind: "gate",
-			context: "manual",
-			exit: 7,
-			cancelled: false,
-			waitReason: null,
-			recipe: null,
-			task: null,
-			crate: null,
+test.each([true, false])(
+	"outer gates record manual command resources only with hostMetrics=%s",
+	async (enabled) => {
+		const { home, logs } = hostMetricsConfig(enabled);
+		const output = join(home, "unit.json");
+		const host = {
+			...fileHost(tempDir()),
+			load: () => 0,
+			memory: () => Infinity,
+		};
+		expect(
+			await gate([process.execPath, "-e", "process.exit(7)"], {
+				host,
+				metricsOut: output,
+			}),
+		).toBe(7);
+		if (!enabled) {
+			expect(existsSync(logs)).toBe(false);
+			expect(existsSync(output)).toBe(false);
+			return;
+		}
+		const file = join(logs, readdirSync(logs)[0]!);
+		const records = readFileSync(file, "utf8")
+			.trim()
+			.split("\n")
+			.map((line) => JSON.parse(line));
+		expect(records).toEqual([
+			expect.objectContaining({
+				kind: "gate",
+				context: "manual",
+				exit: 7,
+				cancelled: false,
+				waitReason: null,
+				recipe: null,
+				task: null,
+				crate: null,
+				cpuMs: expect.any(Number),
+				peakMemBytes: expect.any(Number),
+			}),
+		]);
+		expect(records[0]).not.toHaveProperty("session");
+		const { cpuMs, peakMemBytes, ioReadBytes, ioWriteBytes } = records[0];
+		if (process.platform !== "win32") {
+			expect(statSync(file).mode & 0o777).toBe(0o600);
+			expect(JSON.parse(readFileSync(output, "utf8"))).toEqual({
+				cpuMs,
+				peakMemBytes,
+				ioReadBytes,
+				ioWriteBytes,
+			});
+		} else expect(existsSync(output)).toBe(false);
+	},
+);
+
+test.if(process.platform === "linux")(
+	"nested task metrics stay in the outer cgroup",
+	async () => {
+		const { home, logs } = hostMetricsConfig(true);
+		const output = join(home, "unit.json");
+		const cgroups = join(home, "cgroups");
+		const host = {
+			...fileHost(tempDir()),
+			load: () => 0,
+			memory: () => Infinity,
+		};
+		const nested = [
+			process.execPath,
+			bin,
+			"gate",
+			"--metrics-out",
+			output,
+			"/bin/sh",
+			"-c",
+			'cat /proc/self/cgroup >> "$1"',
+			"sh",
+			cgroups,
+		];
+		const outer = [
+			"/bin/sh",
+			"-c",
+			'cat /proc/self/cgroup >> "$1"; shift; exec "$@"',
+			"sh",
+			cgroups,
+			...nested,
+		];
+		expect(await gate(outer, { host })).toBe(0);
+		const [enclosing, child] = readFileSync(cgroups, "utf8").trim().split("\n");
+		expect(child).toStartWith(`${enclosing!}/quest-gate-`);
+		expect(JSON.parse(readFileSync(output, "utf8"))).toEqual({
 			cpuMs: expect.any(Number),
 			peakMemBytes: expect.any(Number),
-		}),
-	]);
-	expect(records[0]).not.toHaveProperty("session");
-	const { cpuMs, peakMemBytes, ioReadBytes, ioWriteBytes } = records[0];
-	if (process.platform !== "win32") {
-		expect(statSync(file).mode & 0o777).toBe(0o600);
-		expect(JSON.parse(readFileSync(output, "utf8"))).toEqual({ cpuMs, peakMemBytes, ioReadBytes, ioWriteBytes });
-	} else expect(existsSync(output)).toBe(false);
-});
+			ioReadBytes: null,
+			ioWriteBytes: null,
+		});
+		expect(
+			readFileSync(join(logs, readdirSync(logs)[0]!), "utf8")
+				.trim()
+				.split("\n"),
+		).toHaveLength(1);
+	},
+);
 
-test.if(process.platform === "linux")("nested task metrics stay in the outer cgroup", async () => {
-	const { home, logs } = hostMetricsConfig(true);
-	const output = join(home, "unit.json");
-	const cgroups = join(home, "cgroups");
-	const host = { ...fileHost(tempDir()), load: () => 0, memory: () => Infinity };
-	const nested = [
-		process.execPath,
-		bin,
-		"gate",
-		"--metrics-out",
-		output,
-		"/bin/sh",
-		"-c",
-		'cat /proc/self/cgroup >> "$1"',
-		"sh",
-		cgroups,
-	];
-	const outer = ["/bin/sh", "-c", 'cat /proc/self/cgroup >> "$1"; shift; exec "$@"', "sh", cgroups, ...nested];
-	expect(await gate(outer, { host })).toBe(0);
-	const [enclosing, child] = readFileSync(cgroups, "utf8").trim().split("\n");
-	expect(child).toStartWith(`${enclosing!}/quest-gate-`);
-	expect(JSON.parse(readFileSync(output, "utf8"))).toEqual({
-		cpuMs: expect.any(Number),
-		peakMemBytes: expect.any(Number),
-		ioReadBytes: null,
-		ioWriteBytes: null,
-	});
-	expect(
-		readFileSync(join(logs, readdirSync(logs)[0]!), "utf8")
-			.trim()
-			.split("\n"),
-	).toHaveLength(1);
-});
-
-test.each([false, true])("opting out mid-run discards its readings even if re-enabled: %s", async (reenter) => {
-	const { home, logs } = hostMetricsConfig(true);
-	const output = join(home, "unit.json");
-	const host = { ...fileHost(tempDir()), load: () => 0, memory: () => Infinity };
-	const path = join(home, "quest", "config.json");
-	const command = [
-		process.execPath,
-		"-e",
-		`const { writeFileSync, renameSync } = require("node:fs");
+test.each([false, true])(
+	"opting out mid-run discards its readings even if re-enabled: %s",
+	async (reenter) => {
+		const { home, logs } = hostMetricsConfig(true);
+		const output = join(home, "unit.json");
+		const host = {
+			...fileHost(tempDir()),
+			load: () => 0,
+			memory: () => Infinity,
+		};
+		const path = join(home, "quest", "config.json");
+		const command = [
+			process.execPath,
+			"-e",
+			`const { writeFileSync, renameSync } = require("node:fs");
 		const path = ${JSON.stringify(path)};
 		writeFileSync(path + ".new", '{"telemetry":{"hostMetrics":false}}');
 		renameSync(path + ".new", path);
@@ -2331,34 +2964,56 @@ test.each([false, true])("opting out mid-run discards its readings even if re-en
 			writeFileSync(path + ".new", '{"telemetry":{"hostMetrics":true}}');
 			renameSync(path + ".new", path);
 		}`,
-	];
-	expect(await gate(command, { host, metricsOut: output })).toBe(0);
-	expect(existsSync(logs)).toBe(false);
-	expect(existsSync(output)).toBe(false);
-});
+		];
+		expect(await gate(command, { host, metricsOut: output })).toBe(0);
+		expect(existsSync(logs)).toBe(false);
+		expect(existsSync(output)).toBe(false);
+	},
+);
 
-test.skipIf(process.platform === "win32")("metrics output cannot replace an existing file", async () => {
-	const { home } = hostMetricsConfig(true);
-	const record = join(home, "existing.json");
-	writeFileSync(record, '{"previous":true}\n');
-	const host = { ...fileHost(tempDir()), load: () => 0, memory: () => Infinity };
-	// The refused write is only a warning: host metrics never change the command's outcome.
-	const warnings = spyOn(process.stderr, "write").mockImplementation(() => true);
-	expect(await gate(["true"], { host, metricsOut: record })).toBe(0);
-	expect(warnings.mock.calls.some(([text]) => /host metrics: .*EEXIST/.test(String(text)))).toBe(true);
-	warnings.mockRestore();
-	expect(readFileSync(record, "utf8")).toBe('{"previous":true}\n');
-});
+test.skipIf(process.platform === "win32")(
+	"metrics output cannot replace an existing file",
+	async () => {
+		const { home } = hostMetricsConfig(true);
+		const record = join(home, "existing.json");
+		writeFileSync(record, '{"previous":true}\n');
+		const host = {
+			...fileHost(tempDir()),
+			load: () => 0,
+			memory: () => Infinity,
+		};
+		// The refused write is only a warning: host metrics never change the command's outcome.
+		const warnings = spyOn(process.stderr, "write").mockImplementation(
+			() => true,
+		);
+		expect(await gate(["true"], { host, metricsOut: record })).toBe(0);
+		expect(
+			warnings.mock.calls.some(([text]) =>
+				/host metrics: .*EEXIST/.test(String(text)),
+			),
+		).toBe(true);
+		warnings.mockRestore();
+		expect(readFileSync(record, "utf8")).toBe('{"previous":true}\n');
+	},
+);
 
 test("automatic metrics errors preserve the command's outcome", async () => {
 	const { home, logs } = hostMetricsConfig(true);
-	const host = { ...fileHost(tempDir()), load: () => 0, memory: () => Infinity };
+	const host = {
+		...fileHost(tempDir()),
+		load: () => 0,
+		memory: () => Infinity,
+	};
 	const command = [process.execPath, "-e", "process.exit(7)"];
-	const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+	const stderr = vi
+		.spyOn(process.stderr, "write")
+		.mockImplementation(() => true);
 	try {
 		writeFileSync(logs, "not a directory");
 		expect(await gate(command, { host })).toBe(7);
-		expect(stderr).toHaveBeenCalledWith(expect.stringContaining("host metrics: cannot log"));
+		expect(stderr).toHaveBeenCalledWith(
+			expect.stringContaining("host metrics: cannot log"),
+		);
 		writeFileSync(join(home, "quest", "config.json"), "{");
 		expect(await gate(command, { host })).toBe(7);
 		expect(stderr).toHaveBeenCalledWith(expect.stringContaining("is not JSON"));

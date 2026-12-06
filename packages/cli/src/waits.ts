@@ -1,11 +1,24 @@
 // The waits `quest gate` and `quest wait` time for the agent session that ran them, and the gate's runs, kept on this
 // host so a session's record can add them up. The harness names its session in each command's environment; nothing
 // is logged outside one.
-import { closeSync, constants, mkdirSync, openSync, readdirSync, readFileSync, rmSync, writeSync } from "node:fs";
+import {
+	closeSync,
+	constants,
+	mkdirSync,
+	openSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	writeSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-import { type GatedRun, type SessionWait, WAIT_KINDS } from "@kixel-ai/quest-core/core";
+import {
+	type GatedRun,
+	type SessionWait,
+	WAIT_KINDS,
+} from "@kixel-ai/quest-core/core";
 import type { Waited } from "./gate";
 
 /** A session a harness names in a command's environment. */
@@ -34,20 +47,32 @@ const DAY = 86_400_000;
  * Every session the environment names. A Claude Code sub-agent's commands carry its parent's ID, and an agent one
  * harness starts inherits the other's variable, so a wait may name several; the record builder picks among them.
  */
-export function envSessions(env: NodeJS.ProcessEnv = process.env): EnvSession[] {
+export function envSessions(
+	env: NodeJS.ProcessEnv = process.env,
+): EnvSession[] {
 	const found: EnvSession[] = [];
-	if (env.CLAUDE_CODE_SESSION_ID) found.push({ harness: "claude", session: env.CLAUDE_CODE_SESSION_ID });
-	if (env.CODEX_THREAD_ID) found.push({ harness: "codex", session: env.CODEX_THREAD_ID });
+	if (env.CLAUDE_CODE_SESSION_ID)
+		found.push({ harness: "claude", session: env.CLAUDE_CODE_SESSION_ID });
+	if (env.CODEX_THREAD_ID)
+		found.push({ harness: "codex", session: env.CODEX_THREAD_ID });
 	return found;
 }
 
 /** Where `quest`'s per-session logs on this host live, each one file per UTC day under its own directory. */
-export function logDirectory(name: string, env: NodeJS.ProcessEnv = process.env): string {
-	return join(env.XDG_STATE_HOME || join(homedir(), ".local", "state"), "quest", name);
+export function logDirectory(
+	name: string,
+	env: NodeJS.ProcessEnv = process.env,
+): string {
+	return join(
+		env.XDG_STATE_HOME || join(homedir(), ".local", "state"),
+		"quest",
+		name,
+	);
 }
 
 /** Where the waits are logged. */
-export const waitsDirectory = (env: NodeJS.ProcessEnv = process.env) => logDirectory("waits", env);
+export const waitsDirectory = (env: NodeJS.ProcessEnv = process.env) =>
+	logDirectory("waits", env);
 
 const day = (ms: number) => new Date(ms).toISOString().slice(0, 10);
 
@@ -55,12 +80,20 @@ const day = (ms: number) => new Date(ms).toISOString().slice(0, 10);
  * Append `value` to today's file in `dir` in one write, so concurrent writers leave only whole lines, and drop
  * days past `KEEP_DAYS`. Throws when it cannot write, naming what it logged.
  */
-export function appendLog(dir: string, value: unknown, now: number, what: string): void {
+export function appendLog(
+	dir: string,
+	value: unknown,
+	now: number,
+	what: string,
+): void {
 	try {
 		mkdirSync(dir, { recursive: true, mode: 0o700 });
 		const fd = openSync(
 			join(dir, `${day(now)}.jsonl`),
-			constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW,
+			constants.O_WRONLY |
+				constants.O_APPEND |
+				constants.O_CREAT |
+				constants.O_NOFOLLOW,
 			0o600,
 		);
 		try {
@@ -68,7 +101,8 @@ export function appendLog(dir: string, value: unknown, now: number, what: string
 			// same write costs such a fragment only its own record, even when another writer's lands right after it.
 			const line = Buffer.from(`\n${JSON.stringify(value)}\n`);
 			const written = writeSync(fd, line);
-			if (written !== line.length) throw new Error(`wrote ${written} of ${line.length} bytes`);
+			if (written !== line.length)
+				throw new Error(`wrote ${written} of ${line.length} bytes`);
 		} finally {
 			closeSync(fd);
 		}
@@ -77,7 +111,9 @@ export function appendLog(dir: string, value: unknown, now: number, what: string
 			if (/^\d{4}-\d\d-\d\d\.jsonl$/.test(name) && name.slice(0, 10) < oldest)
 				rmSync(join(dir, name), { force: true });
 	} catch (error) {
-		throw new Error(`cannot log the ${what} in ${dir}: ${error instanceof Error ? error.message : String(error)}`);
+		throw new Error(
+			`cannot log the ${what} in ${dir}: ${error instanceof Error ? error.message : String(error)}`,
+		);
 	}
 }
 
@@ -100,7 +136,12 @@ export function logDays(dir: string): string[] {
  * The lines in `dir`'s files from `since`'s UTC day on, as `parse` reads each, skipping and reporting on stderr each
  * line it cannot read.
  */
-export function readLog<T>(dir: string, since: number, parse: (line: string) => T | null, what: string): T[] {
+export function readLog<T>(
+	dir: string,
+	since: number,
+	parse: (line: string) => T | null,
+	what: string,
+): T[] {
 	return readDays(
 		dir,
 		logDays(dir).filter((name) => name >= day(since)),
@@ -110,7 +151,12 @@ export function readLog<T>(dir: string, since: number, parse: (line: string) => 
 }
 
 /** The lines in `dir`'s files for `days`, as `readLog` reads them. */
-export function readDays<T>(dir: string, days: string[], parse: (line: string) => T | null, what: string): T[] {
+export function readDays<T>(
+	dir: string,
+	days: string[],
+	parse: (line: string) => T | null,
+	what: string,
+): T[] {
 	const read: T[] = [];
 	for (const name of days) {
 		const path = join(dir, `${name}.jsonl`);
@@ -120,7 +166,10 @@ export function readDays<T>(dir: string, days: string[], parse: (line: string) =
 				if (line === "") return;
 				const value = parse(line);
 				// A short write leaves a line cut short, which no one will repair; one bad line must not stop the rest.
-				if (value === null) process.stderr.write(`quest: skipped ${path}:${i + 1}, not ${what} quest logged\n`);
+				if (value === null)
+					process.stderr.write(
+						`quest: skipped ${path}:${i + 1}, not ${what} quest logged\n`,
+					);
 				else read.push(value);
 			});
 	}
@@ -135,13 +184,22 @@ export function logWait(
 	const env = options.env ?? process.env;
 	const sessions = envSessions(env);
 	if (sessions.length === 0) return;
-	const logged: LoggedWait = { ...wait, sessions, directory: options.cwd ?? process.cwd() };
+	const logged: LoggedWait = {
+		...wait,
+		sessions,
+		directory: options.cwd ?? process.cwd(),
+	};
 	appendLog(waitsDirectory(env), logged, options.now ?? Date.now(), "wait");
 }
 
 /** The waits logged on this host that ended at or after `since`, skipping a line it cannot read. */
-export function readWaits(since: number, env: NodeJS.ProcessEnv = process.env): LoggedWait[] {
-	return readLog(waitsDirectory(env), since, parseLogged, "a wait").filter((w) => Date.parse(w.end) >= since);
+export function readWaits(
+	since: number,
+	env: NodeJS.ProcessEnv = process.env,
+): LoggedWait[] {
+	return readLog(waitsDirectory(env), since, parseLogged, "a wait").filter(
+		(w) => Date.parse(w.end) >= since,
+	);
 }
 
 function parseLogged(line: string): LoggedWait | null {
@@ -151,14 +209,17 @@ function parseLogged(line: string): LoggedWait | null {
 	} catch {
 		return null;
 	}
-	const iso = (v: unknown) => typeof v === "string" && !Number.isNaN(Date.parse(v));
+	const iso = (v: unknown) =>
+		typeof v === "string" && !Number.isNaN(Date.parse(v));
 	const sessions = value?.sessions;
 	const shared =
 		iso(value?.start) &&
 		iso(value.end) &&
 		typeof value.directory === "string" &&
 		Array.isArray(sessions) &&
-		sessions.every((s) => typeof s?.harness === "string" && typeof s?.session === "string");
+		sessions.every(
+			(s) => typeof s?.harness === "string" && typeof s?.session === "string",
+		);
 	if (!shared) return null;
 	if (value.kind === "gate")
 		return typeof value.command === "string" &&
@@ -174,5 +235,7 @@ function parseLogged(line: string): LoggedWait | null {
 
 /** The kind of a `quest wait` that ended on `event`: the merge queue's when the PR merged or left the queue. */
 export function pullWaitKind(event: string | null): SessionWait["kind"] {
-	return event === "merged" || event === "removed_from_merge_queue" ? "merge-queue" : "pull";
+	return event === "merged" || event === "removed_from_merge_queue"
+		? "merge-queue"
+		: "pull";
 }

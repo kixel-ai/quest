@@ -1,6 +1,13 @@
 // `quest login`: this host gets a token to post with once a person signed in at Kixel Quest approves the code it shows,
 // as OAuth's device authorization grant (RFC 8628) does, which Kixel Quest's `/login/device` and `/login/token` serve.
-import { type Login, holdingLogins, kixelUrl, loginFor, tokenFor, updateLogin } from "./tokens";
+import {
+	type Login,
+	holdingLogins,
+	kixelUrl,
+	loginFor,
+	tokenFor,
+	updateLogin,
+} from "./tokens";
 
 const REQUEST_TIMEOUT = 30_000;
 // Leave room for the client and database clocks to disagree before the client can time out.
@@ -39,7 +46,10 @@ export interface SignedIn {
 /**
  * Resolve transcript consent, show a code to approve at Kixel Quest, and store the token it issues once approved.
  */
-export async function login(deps: LoginDependencies, transcriptsOverride?: boolean): Promise<SignedIn> {
+export async function login(
+	deps: LoginDependencies,
+	transcriptsOverride?: boolean,
+): Promise<SignedIn> {
 	const url = kixelUrl(deps.env);
 	// Take the sign-ins lock first: one held from another host must fail before a new token revokes the working one.
 	await updateLogin(url, deps.env, (current) => current);
@@ -47,12 +57,22 @@ export async function login(deps: LoginDependencies, transcriptsOverride?: boole
 	// Whether a decline was saved since this login read its choice, which then wins over an opt-in.
 	const declinedSince = (current: Login | null) =>
 		current?.transcripts === false &&
-		(previous?.transcripts !== false || previous.token !== current.token || previous.decline !== current.decline);
-	const transcripts = transcriptsOverride ?? (await chooseTranscripts(deps, url, previous));
+		(previous?.transcripts !== false ||
+			previous.token !== current.token ||
+			previous.decline !== current.decline);
+	const transcripts =
+		transcriptsOverride ?? (await chooseTranscripts(deps, url, previous));
 	const label = deps.hostname;
-	const code = parseCode(await post(deps, url, "/login/device", { label, transcripts }), url);
-	deps.say(`Open ${code.verification_uri}, sign in with GitHub, and enter the code ${code.user_code}.`);
-	deps.say(`Waiting for its approval; the code expires in ${Math.round(code.expires_in / 60)} minutes.`);
+	const code = parseCode(
+		await post(deps, url, "/login/device", { label, transcripts }),
+		url,
+	);
+	deps.say(
+		`Open ${code.verification_uri}, sign in with GitHub, and enter the code ${code.user_code}.`,
+	);
+	deps.say(
+		`Waiting for its approval; the code expires in ${Math.round(code.expires_in / 60)} minutes.`,
+	);
 	const deadline = deps.now() + code.expires_in * 1000;
 	for (;;) {
 		await deps.sleep(code.interval * 1000);
@@ -104,17 +124,24 @@ export async function logout(
 	let removed = false;
 	await updateLogin(url, env, (current) => {
 		if ((current?.token ?? null) !== token)
-			throw new Error(`this host signed in to ${url} again while logging out; run \`quest logout\` again`);
+			throw new Error(
+				`this host signed in to ${url} again while logging out; run \`quest logout\` again`,
+			);
 		removed = current !== null;
 		return null;
 	});
 	return { url, removed, revoked: token !== null };
 }
 
-const expired = "the code expired before sign-in completed; run `quest login` again for a new one";
+const expired =
+	"the code expired before sign-in completed; run `quest login` again for a new one";
 
 /** Reuse a pre-login choice or ask for consent anew when replacing a token. */
-async function chooseTranscripts(deps: LoginDependencies, url: string, saved: Login | null): Promise<boolean> {
+async function chooseTranscripts(
+	deps: LoginDependencies,
+	url: string,
+	saved: Login | null,
+): Promise<boolean> {
 	if (saved?.token === null) {
 		deps.say(
 			`Using the transcript choice saved by \`quest setup\` for ${url} (${saved.transcripts ? "yes" : "no"}).`,
@@ -122,7 +149,10 @@ async function chooseTranscripts(deps: LoginDependencies, url: string, saved: Lo
 		return saved.transcripts;
 	}
 	const answer = await deps.ask(TRANSCRIPTS_QUESTION(url));
-	if (answer === null) throw new Error("no answer to whether to upload transcripts, so this host is not signed in");
+	if (answer === null)
+		throw new Error(
+			"no answer to whether to upload transcripts, so this host is not signed in",
+		);
 	return answeredYes(answer);
 }
 
@@ -133,7 +163,12 @@ interface Answer {
 	body: Record<string, unknown>;
 }
 
-async function post(deps: Pick<LoginDependencies, "fetch">, url: string, path: string, body: unknown): Promise<Answer> {
+async function post(
+	deps: Pick<LoginDependencies, "fetch">,
+	url: string,
+	path: string,
+	body: unknown,
+): Promise<Answer> {
 	let response: Response;
 	let text: string;
 	try {
@@ -142,12 +177,18 @@ async function post(deps: Pick<LoginDependencies, "fetch">, url: string, path: s
 			// The request or answer carries a token, which is Kixel Quest's alone, so it follows no redirect elsewhere.
 			redirect: "error",
 			signal: AbortSignal.timeout(REQUEST_TIMEOUT),
-			headers: { Accept: "application/json", "Content-Type": "application/json", "User-Agent": "quest" },
+			headers: {
+				Accept: "application/json",
+				"Content-Type": "application/json",
+				"User-Agent": "quest",
+			},
 			body: JSON.stringify(body),
 		});
 		text = await response.text();
 	} catch (error) {
-		throw new Error(`${url}${path} failed: ${error instanceof Error ? error.message : String(error)}`);
+		throw new Error(
+			`${url}${path} failed: ${error instanceof Error ? error.message : String(error)}`,
+		);
 	}
 	let parsed: unknown;
 	try {
@@ -156,8 +197,14 @@ async function post(deps: Pick<LoginDependencies, "fetch">, url: string, path: s
 		parsed = null;
 	}
 	if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed))
-		throw new Error(`${url}${path} answered HTTP ${response.status}, not a JSON object: ${text.slice(0, 200)}`);
-	return { path, status: response.status, body: parsed as Record<string, unknown> };
+		throw new Error(
+			`${url}${path} answered HTTP ${response.status}, not a JSON object: ${text.slice(0, 200)}`,
+		);
+	return {
+		path,
+		status: response.status,
+		body: parsed as Record<string, unknown>,
+	};
 }
 
 /** RFC 8628's device authorization response, as `/login/device` answers it. */
@@ -171,10 +218,13 @@ interface Code {
 
 function parseCode(answer: Answer, url: string): Code {
 	const { body } = answer;
-	const malformed = (why: string) => new Error(`${url}${answer.path} answered HTTP ${answer.status}: ${why}`);
-	if (answer.status !== 200) throw malformed(String(body.error ?? "no error named"));
+	const malformed = (why: string) =>
+		new Error(`${url}${answer.path} answered HTTP ${answer.status}: ${why}`);
+	if (answer.status !== 200)
+		throw malformed(String(body.error ?? "no error named"));
 	for (const field of ["device_code", "user_code", "verification_uri"] as const)
-		if (typeof body[field] !== "string" || body[field] === "") throw malformed(`${field} is not a string`);
+		if (typeof body[field] !== "string" || body[field] === "")
+			throw malformed(`${field} is not a string`);
 	for (const field of ["expires_in", "interval"] as const) {
 		const value = body[field];
 		if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1)
@@ -187,11 +237,18 @@ function parseCode(answer: Answer, url: string): Code {
 function issued(answer: Answer, url: string): string | null {
 	const { status, body } = answer;
 	if (status === 200) {
-		if (typeof body.access_token !== "string" || body.access_token === "" || body.token_type !== "Bearer")
+		if (
+			typeof body.access_token !== "string" ||
+			body.access_token === "" ||
+			body.token_type !== "Bearer"
+		)
 			throw new Error(`${url}${answer.path} answered no bearer access_token`);
 		return body.access_token;
 	}
 	if (status === 400 && body.error === "authorization_pending") return null;
-	if (status === 400 && body.error === "expired_token") throw new Error(expired);
-	throw new Error(`${url}${answer.path} answered HTTP ${status}: ${String(body.error ?? "no error named")}`);
+	if (status === 400 && body.error === "expired_token")
+		throw new Error(expired);
+	throw new Error(
+		`${url}${answer.path} answered HTTP ${status}: ${String(body.error ?? "no error named")}`,
+	);
 }

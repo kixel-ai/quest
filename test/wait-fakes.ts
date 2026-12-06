@@ -1,5 +1,8 @@
 // A fake GitHub for `quest wait`: scripted REST pages and GraphQL answers, and a clock that advances as it sleeps.
-import { type CachedResponse, type GitHubReadDependencies } from "../packages/core/src/github/client";
+import {
+	type CachedResponse,
+	type GitHubReadDependencies,
+} from "../packages/core/src/github/client";
 import { GitHubForge } from "../packages/core/src/github/forge";
 import { waitForActivity, type WaitOptions } from "../packages/cli/src/wait";
 
@@ -13,16 +16,34 @@ export const timeline = `${base}/issues/1/timeline?per_page=100`;
 /** The GitHub Actions app, which reports workflow check runs. */
 export const ACTIONS = 15368;
 
-export function response(body: unknown, headers?: Record<string, string>, status = 200): Response {
-	return new Response(status === 304 ? null : JSON.stringify(body), { status, headers });
+export function response(
+	body: unknown,
+	headers?: Record<string, string>,
+	status = 200,
+): Response {
+	return new Response(status === 304 ? null : JSON.stringify(body), {
+		status,
+		headers,
+	});
 }
 
-export function pull(headRepo: unknown = { full_name: "contributor/fork" }, sha = A) {
-	return response({ base: { sha: C }, head: { sha, ref: "feature/a", repo: headRepo } });
+export function pull(
+	headRepo: unknown = { full_name: "contributor/fork" },
+	sha = A,
+) {
+	return response({
+		base: { sha: C },
+		head: { sha, ref: "feature/a", repo: headRepo },
+	});
 }
 
 export function pushed(after = A, time = POINT, type = "push") {
-	return { activity_type: type, after, timestamp: time, actor: { login: "author" } };
+	return {
+		activity_type: type,
+		after,
+		timestamp: time,
+		actor: { login: "author" },
+	};
 }
 
 export function committed(sha: string) {
@@ -47,21 +68,39 @@ export function reviewed(id = 1, time = POINT) {
 export function reactions(
 	pull: unknown[] = [],
 	reviews: unknown[] = [],
-	page: { hasNextPage: boolean; endCursor: string | null } = { hasNextPage: false, endCursor: null },
+	page: { hasNextPage: boolean; endCursor: string | null } = {
+		hasNextPage: false,
+		endCursor: null,
+	},
 ) {
 	return response({
 		data: {
 			viewer: { login: "waiter" },
-			repository: { pullRequest: { reactions: { nodes: pull }, reviews: { pageInfo: page, nodes: reviews } } },
+			repository: {
+				pullRequest: {
+					reactions: { nodes: pull },
+					reviews: { pageInfo: page, nodes: reviews },
+				},
+			},
 		},
 	});
 }
 
-export function reacted(id: string, time = POINT, login = "codex[bot]", content = "THUMBS_UP") {
+export function reacted(
+	id: string,
+	time = POINT,
+	login = "codex[bot]",
+	content = "THUMBS_UP",
+) {
 	return { id, content, createdAt: time, user: { login } };
 }
 
-export function replied(id: number, time = POINT, login = "reviewer", inReplyTo: number | null = 1) {
+export function replied(
+	id: number,
+	time = POINT,
+	login = "reviewer",
+	inReplyTo: number | null = 1,
+) {
 	return {
 		id,
 		in_reply_to_id: inReplyTo,
@@ -93,7 +132,10 @@ export interface CheckFixture {
 export function checks(
 	contexts: CheckFixture[] | null = null,
 	head = A,
-	page: { hasNextPage: boolean; endCursor: string | null } = { hasNextPage: false, endCursor: null },
+	page: { hasNextPage: boolean; endCursor: string | null } = {
+		hasNextPage: false,
+		endCursor: null,
+	},
 	listed = head,
 	extra: Record<string, unknown> = {},
 ) {
@@ -117,7 +159,8 @@ export function checks(
 					detailsUrl: `https://github.com/example/project/actions/runs/1/job/${entry.name.length}`,
 					isRequired: entry.required ?? false,
 					checkSuite: {
-						status: entry.result && !entry.running ? "COMPLETED" : "IN_PROGRESS",
+						status:
+							entry.result && !entry.running ? "COMPLETED" : "IN_PROGRESS",
 						databaseId: entry.suite ?? null,
 						app: { databaseId: entry.app ?? ACTIONS },
 						workflowRun: {
@@ -189,7 +232,10 @@ export function setup(
 	const deps: GitHubReadDependencies = {
 		readToken: "test-token",
 		quota: "wait",
-		cache: { get: async (key) => stored.get(key), set: async (key, entry) => void stored.set(key, entry) },
+		cache: {
+			get: async (key) => stored.get(key),
+			set: async (key, entry) => void stored.set(key, entry),
+		},
 		now: () => now,
 		sleep: async (ms) => {
 			sleeps.push(ms);
@@ -198,7 +244,10 @@ export function setup(
 		warn: (text) => warnings.push(text),
 		fetch: async (url, init) => {
 			const parsed = new URL(String(url));
-			const call = { path: parsed.pathname + parsed.search, headers: new Headers(init?.headers) };
+			const call = {
+				path: parsed.pathname + parsed.search,
+				headers: new Headers(init?.headers),
+			};
 			if (parsed.pathname.endsWith("/issues/1/comments")) {
 				editCalls.push(call);
 				return side.edits?.shift() ?? response([]);
@@ -210,7 +259,9 @@ export function setup(
 			if (parsed.pathname === "/graphql") {
 				const body = JSON.parse(String(init?.body)) as { query: string };
 				if (body.query === "query { viewer { login } }")
-					return side.viewer ?? response({ data: { viewer: { login: "waiter" } } });
+					return (
+						side.viewer ?? response({ data: { viewer: { login: "waiter" } } })
+					);
 				if (body.query.includes("statusCheckRollup")) {
 					checkCalls.push({ ...call, body });
 					return side.checks?.shift() ?? checks();
@@ -218,7 +269,8 @@ export function setup(
 				sideCalls.push({ ...call, body });
 				return side.graphql?.shift() ?? reactions();
 			}
-			if (parsed.pathname === "/repositories/1") return Response.json({ full_name: "example/project" });
+			if (parsed.pathname === "/repositories/1")
+				return Response.json({ full_name: "example/project" });
 			if (parsed.pathname === `${base}/branches/main`) {
 				ruleCalls.push(call);
 				const contexts = side.protected ?? [];
@@ -235,37 +287,70 @@ export function setup(
 			}
 			if (parsed.pathname === `${base}/actions/runs` && side.runs) {
 				ruleCalls.push(call);
-				const listed = side.runs.length > 1 ? side.runs.shift()! : side.runs[0]!;
+				const listed =
+					side.runs.length > 1 ? side.runs.shift()! : side.runs[0]!;
 				return response({ total_count: listed.length, workflow_runs: listed });
 			}
 			if (parsed.pathname === `${base}/rules/branches/main`) {
 				ruleCalls.push(call);
-				if (parsed.searchParams.get("page") === "2") return response(side.rules);
-				const checks = (side.ruled ?? []).map((context) => ({ context, integration_id: ACTIONS }));
+				if (parsed.searchParams.get("page") === "2")
+					return response(side.rules);
+				const checks = (side.ruled ?? []).map((context) => ({
+					context,
+					integration_id: ACTIONS,
+				}));
 				const next = `<https://api.github.com${base}/rules/branches/main?per_page=100&page=2>; rel="next"`;
 				return response(
 					[
 						{ type: "deletion" },
 						...(checks.length
-							? [{ type: "required_status_checks", parameters: { required_status_checks: checks } }]
+							? [
+									{
+										type: "required_status_checks",
+										parameters: { required_status_checks: checks },
+									},
+								]
 							: []),
 					],
 					side.rules ? { link: next } : undefined,
 				);
 			}
 			calls.push(call);
-			if (parsed.pathname.endsWith("/commits")) return response(baseline.map((sha) => ({ sha })));
+			if (parsed.pathname.endsWith("/commits"))
+				return response(baseline.map((sha) => ({ sha })));
 			const next = responses.shift();
-			if (!next) throw new Error(`unexpected request: ${parsed.pathname + parsed.search}`);
+			if (!next)
+				throw new Error(
+					`unexpected request: ${parsed.pathname + parsed.search}`,
+				);
 			return next;
 		},
 	};
-	return { deps, calls, sideCalls, checkCalls, editCalls, ruleCalls, sleeps, warnings, responses };
+	return {
+		deps,
+		calls,
+		sideCalls,
+		checkCalls,
+		editCalls,
+		ruleCalls,
+		sleeps,
+		warnings,
+		responses,
+	};
 }
 
 /** Wait on GitHub, with the fixture's clock. */
-export function waitOn(pull: typeof pr, options: WaitOptions, deps: GitHubReadDependencies): Promise<string[]> {
-	return waitForActivity(pull, options, { choose: async () => new GitHubForge(deps) }, deps);
+export function waitOn(
+	pull: typeof pr,
+	options: WaitOptions,
+	deps: GitHubReadDependencies,
+): Promise<string[]> {
+	return waitForActivity(
+		pull,
+		options,
+		{ choose: async () => new GitHubForge(deps) },
+		deps,
+	);
 }
 
 export function graphql(fixture: ReturnType<typeof setup>) {

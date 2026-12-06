@@ -21,7 +21,14 @@ import { promisify } from "node:util";
 
 import { afterAll, afterEach, expect } from "bun:test";
 
-import { blockers, check, formatFinding, lookup, ready, renderBlocker } from "../packages/core/src/core";
+import {
+	blockers,
+	check,
+	formatFinding,
+	lookup,
+	ready,
+	renderBlocker,
+} from "../packages/core/src/core";
 import { git, type RemoteRead } from "../packages/cli/src/land";
 import { type Output, main } from "../packages/cli/src/main";
 import { type Terminal } from "../packages/cli/src/theme";
@@ -75,7 +82,8 @@ const closers: (() => Promise<void>)[] = [];
 // could not make a process exit before its directory is removed and before the CPU budget (test/budget.ts) samples.
 afterEach(async () => {
 	for (const close of closers.splice(0)) await close();
-	for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+	for (const dir of dirs.splice(0))
+		rmSync(dir, { recursive: true, force: true });
 });
 
 /** Runs `close` when the test ends, before its temporary directories are removed. */
@@ -92,7 +100,8 @@ export function tempDir(): string {
 
 const templates: string[] = [];
 afterAll(() => {
-	for (const dir of templates.splice(0)) rmSync(dir, { recursive: true, force: true });
+	for (const dir of templates.splice(0))
+		rmSync(dir, { recursive: true, force: true });
 });
 
 /**
@@ -101,7 +110,9 @@ afterAll(() => {
  * directory. Every git process is slow to start on Windows, so tests copy
  * repositories rather than spawn git to make each one.
  */
-export function template(build: (dir: string) => void): (dir?: string) => string {
+export function template(
+	build: (dir: string) => void,
+): (dir?: string) => string {
 	let built: string | undefined;
 	return (dir = tempDir()) => {
 		if (built === undefined) {
@@ -140,11 +151,15 @@ export function configure(dir: string, settings: Record<string, string>): void {
 	const sections = Object.entries(settings).map(([key, value]) => {
 		const first = key.indexOf(".");
 		const last = key.lastIndexOf(".");
-		const subsection = first === last ? "" : ` ${quote(key.slice(first + 1, last))}`;
+		const subsection =
+			first === last ? "" : ` ${quote(key.slice(first + 1, last))}`;
 		return `[${key.slice(0, first)}${subsection}]\n\t${key.slice(last + 1)} = ${quote(value)}\n`;
 	});
 	const git = join(dir, ".git");
-	appendFileSync(existsSync(git) ? join(git, "config") : join(dir, "config"), sections.join(""));
+	appendFileSync(
+		existsSync(git) ? join(git, "config") : join(dir, "config"),
+		sections.join(""),
+	);
 }
 
 /** Empty repositories on main, with `GIT_SETTINGS`. */
@@ -154,7 +169,9 @@ const repositories = {
 		configure(dir, GIT_SETTINGS);
 	}),
 	bare: template((dir) => {
-		execFileSync("git", ["init", "-q", "--bare", "-b", "main", dir], { stdio: "ignore" });
+		execFileSync("git", ["init", "-q", "--bare", "-b", "main", dir], {
+			stdio: "ignore",
+		});
 		configure(dir, GIT_SETTINGS);
 	}),
 };
@@ -172,7 +189,9 @@ const committedBaseline = template((dir) => {
 	Tree.baseline().copy(dir);
 	initRepository(dir);
 	execFileSync("git", ["-C", dir, "add", "-A"], { stdio: "ignore" });
-	execFileSync("git", ["-C", dir, "commit", "-q", "-m", "baseline"], { stdio: "ignore" });
+	execFileSync("git", ["-C", dir, "commit", "-q", "-m", "baseline"], {
+		stdio: "ignore",
+	});
 });
 
 export class Tree {
@@ -232,7 +251,9 @@ export class Tree {
 		const docs = load(this.path);
 		const doc = lookup(docs, path);
 		if (doc === null) throw new Error(`${path} is not a quest`);
-		return blockers(docs, doc, today).flatMap((blocker) => renderBlocker(blocker));
+		return blockers(docs, doc, today).flatMap((blocker) =>
+			renderBlocker(blocker),
+		);
 	}
 
 	ready(today = TODAY): string[] {
@@ -245,16 +266,24 @@ export class Tree {
 	}
 
 	/** Run an asynchronous CLI command against this tree and wait for it. */
-	async exec(...args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
+	async exec(
+		...args: string[]
+	): Promise<{ code: number; stdout: string; stderr: string }> {
 		let stdout = "";
 		let stderr = "";
-		const out: Output = { stdout: (text) => void (stdout += text), stderr: (text) => void (stderr += text) };
+		const out: Output = {
+			stdout: (text) => void (stdout += text),
+			stderr: (text) => void (stderr += text),
+		};
 		const code = await main(["--root", this.path, ...args], out);
 		return { code, stdout, stderr };
 	}
 
 	/** Run the CLI against this tree with stdout on a terminal. */
-	runOn(terminal: Terminal, ...args: string[]): { code: number; stdout: string; stderr: string } {
+	runOn(
+		terminal: Terminal,
+		...args: string[]
+	): { code: number; stdout: string; stderr: string } {
 		return runOn(terminal, "--root", this.path, ...args);
 	}
 
@@ -280,7 +309,11 @@ export class Tree {
 }
 
 /** Run the CLI in-process with stdout piped, capturing its output. */
-export function run(...args: string[]): { code: number; stdout: string; stderr: string } {
+export function run(...args: string[]): {
+	code: number;
+	stdout: string;
+	stderr: string;
+} {
 	return runOn(undefined, ...args);
 }
 
@@ -301,7 +334,8 @@ export function runOn(
 		terminal,
 	};
 	const code = main(args, out);
-	if (typeof code !== "number") throw new Error("use await main for asynchronous CLI commands");
+	if (typeof code !== "number")
+		throw new Error("use await main for asynchronous CLI commands");
 	return { code, stdout, stderr };
 }
 
@@ -314,11 +348,17 @@ export async function onTerminal(
 	keys: string,
 	env: NodeJS.ProcessEnv = process.env,
 ): Promise<{ code: number | null; output: string }> {
-	const quoted = command.map((word) => `'${word.replaceAll("'", "'\\''")}'`).join(" ");
-	const child = spawn("script", ["--quiet", "--return", "--flush", "--command", quoted, "/dev/null"], {
-		env: { ...env, SHELL: "/bin/sh" },
-		stdio: ["pipe", "pipe", "inherit"],
-	});
+	const quoted = command
+		.map((word) => `'${word.replaceAll("'", "'\\''")}'`)
+		.join(" ");
+	const child = spawn(
+		"script",
+		["--quiet", "--return", "--flush", "--command", quoted, "/dev/null"],
+		{
+			env: { ...env, SHELL: "/bin/sh" },
+			stdio: ["pipe", "pipe", "inherit"],
+		},
+	);
 	let output = "";
 	let typed = false;
 	child.stdout.setEncoding("utf8");
@@ -366,7 +406,11 @@ export function pipeReceipt(path: string): Promise<string> {
  * exit at once on the same signal, and catches a repeated delivery; it then creates `done` and
  * exits 0. Without `cleanup`, it never finishes.
  */
-export function signalled(dir: string, signals: NodeJS.Signals[], cleanup?: number) {
+export function signalled(
+	dir: string,
+	signals: NodeJS.Signals[],
+	cleanup?: number,
+) {
 	const paths = {
 		script: join(dir, "leaf.js"),
 		ready: join(dir, "ready"),
@@ -394,16 +438,26 @@ export function signalled(dir: string, signals: NodeJS.Signals[], cleanup?: numb
 		...paths,
 		ready: pipeReceipt(paths.ready),
 		/** The signals received so far, in order. */
-		log: () => (existsSync(paths.received) ? readFileSync(paths.received, "utf8").trim().split("\n") : []),
+		log: () =>
+			existsSync(paths.received)
+				? readFileSync(paths.received, "utf8").trim().split("\n")
+				: [],
 	};
 }
 
 /** Resolves once a file `matches` accepts appears in `dir`. */
-export function eventFile(dir: string, matches: (name: string) => boolean): Promise<void> & { cancel: () => void } {
+export function eventFile(
+	dir: string,
+	matches: (name: string) => boolean,
+): Promise<void> & { cancel: () => void } {
 	let watcher: ReturnType<typeof watch>;
 	const promise = new Promise<void>((done) => {
 		watcher = watch(dir, (_event, filename) => {
-			if (filename && matches(String(filename)) && existsSync(join(dir, String(filename)))) {
+			if (
+				filename &&
+				matches(String(filename)) &&
+				existsSync(join(dir, String(filename)))
+			) {
 				watcher.close();
 				done();
 			}

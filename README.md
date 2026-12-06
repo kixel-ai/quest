@@ -2503,7 +2503,30 @@ rounds, so after a Round 3 lock, Rounds 4 and 5 run and findings left at Round 5
 lock it again. The branch counts its rounds across sessions and seats, each run
 that runs a reviewer adding one, so a reviewer's new session gains no rounds; an attested `--new` starts the checkpoint over at Round 3, and
 the prefix on an unlocked branch moves nothing. A PR's own build is never
-locked. Every
+locked.
+
+From the branch's second round on, once both seats have reviewed the head and
+either still holds a finding, each seat judges the other's findings in a fresh
+read-only turn of its own model: anonymized, with no word of which model raised
+them, given its own findings, the review rules, and the author's responses, and
+told to agree or refute each with a `path:line` or concrete behavior rather than
+defer. A finding both seats hold stays open. Each finding one seat refuted goes
+to a tiebreaker, Neon then Fable (never Astra), at `high` effort from level L
+up and `medium` below, which upholds or dismisses each, says whether each is an
+irreversible loss, and may flag that the approach needs a redesign; with
+neither able to run, the run fails as an outage. A dismissed medium finding that
+is not irreversible closes as refuted: it stays on its round, posted with its
+reviewer's score for calibration and printed unnumbered, the same post refutes
+it, it joins the findings later prompts list as settled, and it no longer holds
+the head, which passes once nothing else does. An upheld medium finding stays
+open. Any disputed high or irreversible finding, upheld or dismissed, and any
+redesign flag print `next decide` with the ruling and lock the branch at once,
+whatever its round. The first round never cross-checks, and a `--harness` run
+alone has no peer to. Each cross-check is queued as reviewing and each
+tiebreaker session as advising, and the branch keeps every ruling in its saved
+review state.
+
+Every
 prompt lists the findings the branch settled without a fix, those refuted and
 those the maintainer accepted, with their reasons, so no reviewer reports them
 again; `--new` keeps that list. A later round starts a fresh CLI session and checks only
@@ -2565,11 +2588,16 @@ an `unchanged` line for a repeated round, or an `accepted` line for a round `--a
 the score, a `recommendation` line when the reviewer would build it another way, the
 finding count, then each finding as its number, severity, `path:line`, and title over its
 indented body, then `notes` and each note as `- path:line title` over its body, then `earlier` with the last round's head and its findings, each
-as its number, disposition, severity, `path:line`, and title over its reason; last
+as its number, disposition, severity, `path:line`, and title over its reason. A run
+that cross-checked then prints a `crosscheck` line per seat with its agreed and
+refuted counts, a `skipped tiebreaker` line per tiebreaker that could not run, a
+`tiebreaker` line, a `ruling` line per disputed finding over its refutation and
+ruling, and a `redesign` line when flagged. Last
 come a `record` line and a `next` line. `--json` prints one object with
-`rounds`, one per reviewer, `tallies`, every reviewer's findings across the
+`rounds`, one per reviewer, each with `closed` listing the findings the tiebreaker
+closed, `tallies`, every reviewer's findings across the
 branch's rounds, `risk`, the head's tier with its classification, `skipped`,
-`accepted`, the maintainer's reason under `--accept` or null, `record`, and
+`tiebreak`, the cross-check and rulings or null, `accepted`, the maintainer's reason under `--accept` or null, `record`, and
 `next`.
 
 A fork's own PR can record with a GitHub status alone, and a caller who cannot
@@ -2645,7 +2673,7 @@ post, or a status GitHub refuses, fails the command after the round's report,
 with exit status 1, a status printing `; status refused: <why>`. It exits 0 once the
 round finishes, whatever it found, 2 for invalid arguments or a checkout that
 cannot be reviewed, 3 when too few reviewers could run to fill the level's
-seats, or no classifier could, each not installed, logged out, its login
+seats, no classifier could, or no tiebreaker could rule on a disputed finding, each not installed, logged out, its login
 rejected, at its usage limit, or unable to run on this host, and 1 for other
 failures. A reviewer named with `--harness`, `--model`, or `--effort` that
 cannot run prints its own error, such as

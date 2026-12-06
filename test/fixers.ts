@@ -4,7 +4,13 @@
 // A group is found by its `quest-fixer` leader running a wrapper path only one test created.
 
 import { execFileSync, spawnSync } from "node:child_process";
-import { appendFileSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import {
+	appendFileSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -17,7 +23,10 @@ const wrappers = new Set<string>();
 /** Tracks the fixer wrapper at `path`, so teardown stops the fixers that run it. */
 export function track(path: string): string {
 	const registry = process.env[REGISTRY];
-	if (!registry) throw new Error(`${REGISTRY} is unset: run the tests through "bun run test" (scripts/test.ts)`);
+	if (!registry)
+		throw new Error(
+			`${REGISTRY} is unset: run the tests through "bun run test" (scripts/test.ts)`,
+		);
 	appendFileSync(join(registry, String(process.pid)), `${path}\n`);
 	wrappers.add(path);
 	return path;
@@ -28,22 +37,37 @@ function groups(tracked: string[]): { leader: number; running: boolean }[] {
 	if (!tracked.length) return [];
 	// The leader runs `sh -c <script> quest-fixer <exit> <wrapper> <log> <numbers...>` (packages/cli/src/land-fixer.ts).
 	// pgrep prints only PIDs: every process's arguments, on a busy host, would overflow a buffer.
-	const escaped = tracked.map((wrapper) => wrapper.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
-	const found = spawnSync("pgrep", ["-f", "--", ` quest-fixer .* (${escaped.join("|")}) `], { encoding: "utf8" });
+	const escaped = tracked.map((wrapper) =>
+		wrapper.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
+	);
+	const found = spawnSync(
+		"pgrep",
+		["-f", "--", ` quest-fixer .* (${escaped.join("|")}) `],
+		{ encoding: "utf8" },
+	);
 	// pgrep exits 1 when nothing matches.
 	if (found.status === 1) return [];
-	if (found.status !== 0) throw new Error(`pgrep failed: ${found.error ?? found.stderr}`);
+	if (found.status !== 0)
+		throw new Error(`pgrep failed: ${found.error ?? found.stderr}`);
 	const matched = new Set(found.stdout.split("\n").filter(Boolean).map(Number));
-	const processes = execFileSync("ps", ["-A", "-o", "pid=,pgid=,stat="], { encoding: "utf8" })
+	const processes = execFileSync("ps", ["-A", "-o", "pid=,pgid=,stat="], {
+		encoding: "utf8",
+	})
 		.split("\n")
 		.flatMap((line) => {
 			const match = /^\s*(\d+)\s+(\d+)\s+(\S+)/.exec(line);
 			// A zombie has exited and only waits for its parent to reap it.
-			return match && !match[3].startsWith("Z") ? [{ pid: Number(match[1]), group: Number(match[2]) }] : [];
+			return match && !match[3].startsWith("Z")
+				? [{ pid: Number(match[1]), group: Number(match[2]) }]
+				: [];
 		});
-	const leaders = processes.filter((entry) => entry.pid === entry.group && matched.has(entry.pid));
+	const leaders = processes.filter(
+		(entry) => entry.pid === entry.group && matched.has(entry.pid),
+	);
 	const members = processes.filter(
-		(entry) => entry.pid !== entry.group && leaders.some((leader) => leader.pid === entry.group),
+		(entry) =>
+			entry.pid !== entry.group &&
+			leaders.some((leader) => leader.pid === entry.group),
 	);
 	// Once the wrapper returns, the leader only records its status with `mv` and exits, so neither is a leak.
 	const running = new Set<number>();
@@ -51,18 +75,30 @@ function groups(tracked: string[]): { leader: number; running: boolean }[] {
 		// ps exits 1 when a listed process has gone since, which is no leak either.
 		const listed = spawnSync(
 			"ps",
-			["-ww", "-o", "pid=,stat=,args=", "-p", members.map((entry) => entry.pid).join(",")],
+			[
+				"-ww",
+				"-o",
+				"pid=,stat=,args=",
+				"-p",
+				members.map((entry) => entry.pid).join(","),
+			],
 			{ encoding: "utf8" },
 		);
 		for (const line of listed.stdout.split("\n")) {
 			const match = /^\s*(\d+)\s+(\S+)\s+(.*)$/.exec(line);
-			if (match && !match[2].startsWith("Z") && !/^mv (.+\.exit)\.new \1$/.test(match[3]))
+			if (
+				match &&
+				!match[2].startsWith("Z") &&
+				!/^mv (.+\.exit)\.new \1$/.test(match[3])
+			)
 				running.add(Number(match[1]));
 		}
 	}
 	return leaders.map((leader) => ({
 		leader: leader.pid,
-		running: members.some((entry) => entry.group === leader.pid && running.has(entry.pid)),
+		running: members.some(
+			(entry) => entry.group === leader.pid && running.has(entry.pid),
+		),
 	}));
 }
 
@@ -94,7 +130,10 @@ export function stopFixers(): void {
 export function checkFixers(): void {
 	const leaked = stop([...wrappers]);
 	wrappers.clear();
-	if (leaked.length) throw new Error(`a land fixer outlived its test: process groups ${leaked.join(", ")}`);
+	if (leaked.length)
+		throw new Error(
+			`a land fixer outlived its test: process groups ${leaked.join(", ")}`,
+		);
 }
 
 /** Every wrapper the run's workers tracked. */
@@ -111,7 +150,9 @@ function registered(registry: string): string[] {
 function killWorkers(): void {
 	if (process.platform === "win32") return;
 	const children = new Map<number, number[]>();
-	for (const line of execFileSync("ps", ["-A", "-o", "pid=,ppid="], { encoding: "utf8" }).split("\n")) {
+	for (const line of execFileSync("ps", ["-A", "-o", "pid=,ppid="], {
+		encoding: "utf8",
+	}).split("\n")) {
 		const [pid, parent] = line.trim().split(/\s+/).map(Number);
 		if (Number.isNaN(pid)) continue;
 		children.set(parent, [...(children.get(parent) ?? []), pid]);
@@ -146,7 +187,9 @@ export default function setup(): () => void {
 				killWorkers();
 				sweep();
 			} catch (error) {
-				process.stderr.write(`cannot stop the test run's land fixers: ${error}\n`);
+				process.stderr.write(
+					`cannot stop the test run's land fixers: ${error}\n`,
+				);
 			}
 			// Raised again once this listener is gone, the signal ends the run as it would have without it.
 			setImmediate(() => process.kill(process.pid, signal));

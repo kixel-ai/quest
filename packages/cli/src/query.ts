@@ -1,6 +1,10 @@
 // `quest query`: one read-only SQL statement against the visibility server's ClickHouse, through its `/api/query`.
 
-import { QUERY_LIMIT, QUERY_PATH, type QueryFormat } from "@kixel-ai/quest-core/core";
+import {
+	QUERY_LIMIT,
+	QUERY_PATH,
+	type QueryFormat,
+} from "@kixel-ai/quest-core/core";
 
 /** The variable naming the visibility server's origin, which ingest posts share. */
 export const SERVER_URL = "QUEST_INGEST_URL";
@@ -36,7 +40,10 @@ export interface QueryDependencies {
  */
 export function serverUrl(env: NodeJS.ProcessEnv): string {
 	const named = env[SERVER_URL];
-	if (!named) throw new Error(`${SERVER_URL} is not set; it names the visibility server's origin`);
+	if (!named)
+		throw new Error(
+			`${SERVER_URL} is not set; it names the visibility server's origin`,
+		);
 	let url: URL;
 	try {
 		url = new URL(named);
@@ -46,17 +53,33 @@ export function serverUrl(env: NodeJS.ProcessEnv): string {
 	const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
 	if (url.protocol !== "https:" && !(url.protocol === "http:" && loopback))
 		throw new Error(`${SERVER_URL}: ${named} is not an HTTPS URL`);
-	if (url.pathname !== "/" || url.search || url.hash || url.username || url.password)
-		throw new Error(`${SERVER_URL}: ${named} is not an origin, such as https://kixel.quest`);
+	if (
+		url.pathname !== "/" ||
+		url.search ||
+		url.hash ||
+		url.username ||
+		url.password
+	)
+		throw new Error(
+			`${SERVER_URL}: ${named} is not an origin, such as https://kixel.quest`,
+		);
 	return url.origin;
 }
 
 /** Run `sql` on the server and return its output in `format`, failing with the server's reason when refused. */
-export async function query(sql: string, format: QueryFormat, deps: QueryDependencies): Promise<string> {
+export async function query(
+	sql: string,
+	format: QueryFormat,
+	deps: QueryDependencies,
+): Promise<string> {
 	if (sql.trim() === "") throw new Error("the SQL is empty");
-	if (Buffer.byteLength(sql) > QUERY_LIMIT) throw new Error(`the SQL is longer than ${QUERY_LIMIT} bytes`);
+	if (Buffer.byteLength(sql) > QUERY_LIMIT)
+		throw new Error(`the SQL is longer than ${QUERY_LIMIT} bytes`);
 	const token = deps.env[QUERY_TOKEN];
-	if (!token) throw new Error(`${QUERY_TOKEN} is not set; it holds the read-only token for ${QUERY_PATH}`);
+	if (!token)
+		throw new Error(
+			`${QUERY_TOKEN} is not set; it holds the read-only token for ${QUERY_PATH}`,
+		);
 	const endpoint = `${serverUrl(deps.env)}${QUERY_PATH}?format=${format}`;
 	let response: Response;
 	let body: string;
@@ -75,8 +98,13 @@ export async function query(sql: string, format: QueryFormat, deps: QueryDepende
 		});
 		body = await response.text();
 	} catch (error) {
-		throw new Error(`${endpoint} failed: ${error instanceof Error ? error.message : String(error)}`);
+		throw new Error(
+			`${endpoint} failed: ${error instanceof Error ? error.message : String(error)}`,
+		);
 	}
-	if (!response.ok) throw new Error(`${endpoint} answered HTTP ${response.status}: ${body.trim().slice(0, 2000)}`);
+	if (!response.ok)
+		throw new Error(
+			`${endpoint} answered HTTP ${response.status}: ${body.trim().slice(0, 2000)}`,
+		);
 	return body;
 }

@@ -1,7 +1,16 @@
 // Untrusted agent side. The host wrapper supplies only a model endpoint and its client key; the agent holds no
 // GitHub credential, and the daemon posts the comments it writes into its result.
 import { spawn, spawnSync } from "node:child_process";
-import { constants, closeSync, existsSync, fstatSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+	constants,
+	closeSync,
+	existsSync,
+	fstatSync,
+	openSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import prompt from "../../../assets/land-fix.md";
@@ -46,14 +55,21 @@ class Init {
 				this.done = true;
 				return;
 			}
-			const { subtype, model, plugins } = event as { subtype?: unknown; model?: unknown; plugins?: unknown };
+			const { subtype, model, plugins } = event as {
+				subtype?: unknown;
+				model?: unknown;
+				plugins?: unknown;
+			};
 			if (subtype !== "init") continue;
-			if (typeof model === "string" && /^[a-zA-Z0-9._/-]{1,100}$/.test(model)) this.model = model;
+			if (typeof model === "string" && /^[a-zA-Z0-9._/-]{1,100}$/.test(model))
+				this.model = model;
 			if (Array.isArray(plugins))
 				// Builds name a plugin by `name` and `path` or by `source`, so every one counts.
 				this.plugins = plugins.flatMap((plugin) =>
 					plugin && typeof plugin === "object"
-						? [plugin.name, plugin.source, plugin.path].filter((v): v is string => typeof v === "string")
+						? [plugin.name, plugin.source, plugin.path].filter(
+								(v): v is string => typeof v === "string",
+							)
 						: [],
 				);
 			this.done = true;
@@ -79,10 +95,14 @@ export interface KnownFlaky {
 
 /** A regular file of at most 100 KB, never through a link. */
 function readBounded(path: string, what: string): string {
-	const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+	const fd = openSync(
+		path,
+		constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
+	);
 	try {
 		const stat = fstatSync(fd);
-		if (!stat.isFile() || stat.size > 100_000) throw new Error(`${what} must be a regular file under 100 KB`);
+		if (!stat.isFile() || stat.size > 100_000)
+			throw new Error(`${what} must be a regular file under 100 KB`);
 		return readFileSync(fd, "utf8");
 	} finally {
 		closeSync(fd);
@@ -128,7 +148,8 @@ export type Cause = (typeof CAUSES)[number];
  * `failure` as signatures are compared: without backticks or quotes, with whitespace collapsed, so one
  * test named with and without quoting is still one test.
  */
-export const signature = (failure: string) => failure.replace(/[`'"]/g, "").replace(/\s+/g, " ").trim();
+export const signature = (failure: string) =>
+	failure.replace(/[`'"]/g, "").replace(/\s+/g, " ").trim();
 
 /**
  * The fixer's verdict on one PR. `blame` names a PR whose own change caused the failure; a blamed PR
@@ -148,9 +169,22 @@ export type FixResult = {
 	comment?: string;
 	failure?: string;
 } & (
-	| { number: number; action: "requeue"; reason: string; cause?: Cause; quest?: string; disable?: string }
+	| {
+			number: number;
+			action: "requeue";
+			reason: string;
+			cause?: Cause;
+			quest?: string;
+			disable?: string;
+	  }
 	| { number: number; action: "fixed"; head: string; reason: string }
-	| { number: number; action: "handback"; diagnosis: string; recommendation: string; log?: [number, number] }
+	| {
+			number: number;
+			action: "handback";
+			diagnosis: string;
+			recommendation: string;
+			log?: [number, number];
+	  }
 );
 
 function json(text: string): unknown {
@@ -173,11 +207,18 @@ function validate(item: any, known: KnownFlaky[]): void {
 					? ["number", "action", "diagnosis", "recommendation"]
 					: [];
 	const metadata = ["agent", "model", "effort"].filter((key) => key in item);
-	if (metadata.some((key) => typeof item[key] !== "string" || !/^[a-zA-Z0-9 ._/-]{1,100}$/.test(item[key])))
+	if (
+		metadata.some(
+			(key) =>
+				typeof item[key] !== "string" ||
+				!/^[a-zA-Z0-9 ._/-]{1,100}$/.test(item[key]),
+		)
+	)
 		throw new Error("invalid fixer identity");
 	if ("blame" in item) {
 		if (typeof item.blame !== "boolean") throw new Error("invalid fixer blame");
-		if (item.blame && item.action === "requeue") throw new Error("a blamed PR must be fixed or handed back");
+		if (item.blame && item.action === "requeue")
+			throw new Error("a blamed PR must be fixed or handed back");
 		metadata.push("blame");
 	}
 	if ("log" in item) {
@@ -203,18 +244,26 @@ function validate(item: any, known: KnownFlaky[]): void {
 		metadata.push("failure");
 	}
 	if ("cause" in item) {
-		if (item.action !== "requeue" || !CAUSES.includes(item.cause)) throw new Error("invalid fixer cause");
+		if (item.action !== "requeue" || !CAUSES.includes(item.cause))
+			throw new Error("invalid fixer cause");
 		metadata.push("cause");
 	}
 	if ("quest" in item) {
-		if (item.cause !== "flaky" || !known.some((test) => test.quest === item.quest))
+		if (
+			item.cause !== "flaky" ||
+			!known.some((test) => test.quest === item.quest)
+		)
 			throw new Error("invalid fixer quest: not a known flaky test's");
 		metadata.push("quest");
 	}
 	if (item.cause === "flaky" && !("quest" in item) && !("failure" in item))
 		throw new Error("a flaky requeue must name its test");
 	if ("disable" in item) {
-		if (!("quest" in item) || typeof item.disable !== "string" || !/^[a-f0-9]{40}$/.test(item.disable))
+		if (
+			!("quest" in item) ||
+			typeof item.disable !== "string" ||
+			!/^[a-f0-9]{40}$/.test(item.disable)
+		)
 			throw new Error("invalid fixer disable");
 		metadata.push("disable");
 	}
@@ -244,17 +293,27 @@ function validate(item: any, known: KnownFlaky[]): void {
 		)
 			throw new Error(`invalid fixer ${key}`);
 	}
-	if (item.action === "fixed" && !/^[a-f0-9]{40}$/.test(item.head)) throw new Error("invalid fixer head");
+	if (item.action === "fixed" && !/^[a-f0-9]{40}$/.test(item.head))
+		throw new Error("invalid fixer head");
 }
 
 /** Reject extra fields, duplicate/missing PRs, multiline reasons, oversized comments, and oversized output. */
-export function parseFixResult(text: string, numbers: number[], known: KnownFlaky[]): FixResult[] {
+export function parseFixResult(
+	text: string,
+	numbers: number[],
+	known: KnownFlaky[],
+): FixResult[] {
 	const value = json(text);
 	if (!Array.isArray(value) || value.length !== numbers.length)
 		throw new Error("fixer must return every PR exactly once");
 	const seen = new Set<number>();
 	for (const item of value) {
-		if (!item || typeof item !== "object" || !numbers.includes(item.number) || seen.has(item.number))
+		if (
+			!item ||
+			typeof item !== "object" ||
+			!numbers.includes(item.number) ||
+			seen.has(item.number)
+		)
 			throw new Error("invalid or duplicate fixer PR");
 		seen.add(item.number);
 		validate(item, known);
@@ -280,31 +339,44 @@ export async function fix(
 	model?: string,
 	effort = "medium",
 ): Promise<void> {
-	if (!EFFORTS.includes(effort)) throw new Error(`fix effort must be one of ${EFFORTS.join(", ")}`);
+	if (!EFFORTS.includes(effort))
+		throw new Error(`fix effort must be one of ${EFFORTS.join(", ")}`);
 	if (
 		numbers.length === 0 ||
 		numbers.some((number) => !Number.isSafeInteger(number) || number <= 0) ||
 		new Set(numbers).size !== numbers.length
 	)
 		throw new Error("fix needs one or more distinct positive PR numbers");
-	if (!args && (!process.env.ANTHROPIC_BASE_URL || !process.env.ANTHROPIC_API_KEY))
-		throw new Error("fix needs ANTHROPIC_BASE_URL and ANTHROPIC_API_KEY from the container wrapper");
+	if (
+		!args &&
+		(!process.env.ANTHROPIC_BASE_URL || !process.env.ANTHROPIC_API_KEY)
+	)
+		throw new Error(
+			"fix needs ANTHROPIC_BASE_URL and ANTHROPIC_API_KEY from the container wrapper",
+		);
 	readFileSync(log); // Fail before starting an agent when the wrapper did not expose the log.
 	const flaky = knownFlaky(root);
 	// The daemon pinned each PR's head on its pr-<n> branch; name it so the agent need not look it up.
 	const prs = numbers.map((number) => {
 		const ref = `pr-${number}`;
-		const head = spawnSync("git", ["rev-parse", "--verify", "--quiet", `refs/heads/${ref}^{commit}`], {
-			cwd: root,
-			encoding: "utf8",
-			env: discoveryEnv(),
-		}).stdout.trim();
-		if (!/^[a-f0-9]{40,64}$/.test(head)) throw new Error(`fix needs a ${ref} branch`);
+		const head = spawnSync(
+			"git",
+			["rev-parse", "--verify", "--quiet", `refs/heads/${ref}^{commit}`],
+			{
+				cwd: root,
+				encoding: "utf8",
+				env: discoveryEnv(),
+			},
+		).stdout.trim();
+		if (!/^[a-f0-9]{40,64}$/.test(head))
+			throw new Error(`fix needs a ${ref} branch`);
 		return `- #${number}: branch ${ref} at ${head}`;
 	});
 	// The agent runs in the PRs' checkout, so neither it nor its commands are found there: a name is
 	// looked up in PATH's absolute directories, and a path is resolved here rather than in the checkout.
-	const program = agent.includes("/") ? resolve(agent) : requireProgram(agent, process.env);
+	const program = agent.includes("/")
+		? resolve(agent)
+		: requireProgram(agent, process.env);
 	rmSync(join(root, FIX_RESULT), { force: true });
 	const env: NodeJS.ProcessEnv = {
 		...programEnvironment({ PATH: process.env.PATH }),
@@ -352,15 +424,24 @@ export async function fix(
 		// Relay the agent's output through pipes of its own rather than letting it inherit ours. Once Bun writes
 		// to a pipe it marks that pipe non-blocking, and an inheriting child shares the flag: an agent then fails
 		// with EAGAIN as soon as one command's output outruns the host's reader.
-		const child = spawn(program, argv, { cwd: root, env, stdio: ["pipe", "pipe", "pipe"] });
+		const child = spawn(program, argv, {
+			cwd: root,
+			env,
+			stdio: ["pipe", "pipe", "pipe"],
+		});
 		child.stdout.pipe(process.stdout, { end: false });
 		child.stderr.pipe(process.stderr, { end: false });
 		let refused: Error | undefined;
 		child.stdout.on("data", (chunk: Buffer) => {
 			init.read(chunk);
 			// Fail loud rather than let a renamed or re-enabled built-in feed the agent the checkout's instructions.
-			if (!refused && init.plugins.some((plugin) => /agents-md/i.test(plugin))) {
-				refused = new Error("fixer agent loaded a plugin that injects the checkout's AGENTS.md");
+			if (
+				!refused &&
+				init.plugins.some((plugin) => /agents-md/i.test(plugin))
+			) {
+				refused = new Error(
+					"fixer agent loaded a plugin that injects the checkout's AGENTS.md",
+				);
 				child.kill("SIGTERM");
 			}
 		});
@@ -370,12 +451,19 @@ export async function fix(
 		// A replaced command has no system prompt of its own, so it reads the prompt first.
 		child.stdin.end(args ? `${prompt}\n\n${data}` : data);
 		child.once("close", (code) =>
-			refused ? reject(refused) : code === 0 ? done() : reject(new FixerAgentError(code ?? 1)),
+			refused
+				? reject(refused)
+				: code === 0
+					? done()
+					: reject(new FixerAgentError(code ?? 1)),
 		);
 	});
 	const results = parseFixResult(readFixResult(root), numbers, flaky);
 	const index = argv.findIndex((arg) => arg === "-m" || arg === "--model");
-	const named = index >= 0 ? argv[index + 1] : argv.find((arg) => arg.startsWith("--model="))?.slice(8);
+	const named =
+		index >= 0
+			? argv[index + 1]
+			: argv.find((arg) => arg.startsWith("--model="))?.slice(8);
 	const identity = {
 		agent: basename(agent),
 		// The init event names the model an alias such as `opus` resolved to.
@@ -383,7 +471,9 @@ export async function fix(
 		// Replaced arguments may run the agent at any effort.
 		effort: args ? "unknown" : effort,
 	};
-	const result = JSON.stringify(results.map((item) => ({ ...item, ...identity })));
+	const result = JSON.stringify(
+		results.map((item) => ({ ...item, ...identity })),
+	);
 	parseFixResult(result, numbers, flaky);
 	writeFileSync(join(root, FIX_RESULT), result);
 }

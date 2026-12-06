@@ -1,4 +1,10 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+	existsSync,
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	writeFileSync,
+} from "node:fs";
 import { dirname, join } from "node:path";
 import { Database } from "bun:sqlite";
 
@@ -73,24 +79,37 @@ const base = (): Host => ({
 	vethRx: 777,
 	groups: {
 		"/": { cpu: 100_000_000 },
-		"/system.slice/nix-daemon.service": { cpu: 10_000_000, mem: 100, read: 10, psi: 1000 },
-		"/user.slice/user-1000.slice/user@1000.service/background.slice": { cpu: 20_000_000, mem: 300, read: 0 },
-		"/user.slice/user-1000.slice/user@1000.service/background.slice/quest-gate-1.scope": {
-			cpu: 5_000_000,
-			mem: 50,
+		"/system.slice/nix-daemon.service": {
+			cpu: 10_000_000,
+			mem: 100,
+			read: 10,
+			psi: 1000,
 		},
-		"/user.slice/user-1000.slice/user@1000.service/app.slice/quest-records.service": { cpu: 1_000_000, mem: 20 },
-		"/user.slice/user-1000.slice/user@1000.service/app.slice/agent.scope/quest-worktree-9.scope": {
-			cpu: 2_000_000,
-			mem: 40,
+		"/user.slice/user-1000.slice/user@1000.service/background.slice": {
+			cpu: 20_000_000,
+			mem: 300,
+			read: 0,
 		},
+		"/user.slice/user-1000.slice/user@1000.service/background.slice/quest-gate-1.scope":
+			{
+				cpu: 5_000_000,
+				mem: 50,
+			},
+		"/user.slice/user-1000.slice/user@1000.service/app.slice/quest-records.service":
+			{ cpu: 1_000_000, mem: 20 },
+		"/user.slice/user-1000.slice/user@1000.service/app.slice/agent.scope/quest-worktree-9.scope":
+			{
+				cpu: 2_000_000,
+				mem: 40,
+			},
 		"/ci.slice": { cpu: 3_000_000, mem: 60 },
 	},
 });
 
 /** Write `host` as a `/proc` and `/sys` tree under a fresh root, replacing what an earlier write left. */
 function writeHost(root: string, host: Host) {
-	const proc = (file: string, text: string) => write(join(root, "proc", file), text);
+	const proc = (file: string, text: string) =>
+		write(join(root, "proc", file), text);
 	proc(
 		"stat",
 		`cpu  ${host.user} 0 ${host.system} ${host.idle} 7 0 0 3 0 0\ncpu0 1 1 1 1 1 1 1 1 0 0\nbtime ${host.btime}\n`,
@@ -111,7 +130,8 @@ function writeHost(root: string, host: Host) {
 	proc("diskstats", disk("nvme0n1") + disk("nvme0n1p1") + disk("dm-0"));
 	write(join(root, "sys", "block", "nvme0n1", "device", "uevent"), "");
 	write(join(root, "sys", "block", "dm-0", "uevent"), "");
-	const iface = (name: string, rx: number) => `${name}: ${rx} 0 0 1 0 0 0 0 ${rx * 2} 0 0 2 0 0 0 0\n`;
+	const iface = (name: string, rx: number) =>
+		`${name}: ${rx} 0 0 1 0 0 0 0 ${rx * 2} 0 0 2 0 0 0 0\n`;
 	proc(
 		"net/dev",
 		"Inter-|   Receive\n face |bytes\n" +
@@ -130,19 +150,30 @@ function writeHost(root: string, host: Host) {
 	write(join(mount, "cgroup.controllers"), "cpu memory io\n");
 	for (const [path, group] of Object.entries(host.groups)) {
 		const dir = path === "/" ? mount : join(mount, path);
-		if (group.cpu >= 0) write(join(dir, "cpu.stat"), `usage_usec ${group.cpu}\nuser_usec 0\n`);
+		if (group.cpu >= 0)
+			write(join(dir, "cpu.stat"), `usage_usec ${group.cpu}\nuser_usec 0\n`);
 		if (group.mem !== undefined) {
 			write(join(dir, "memory.current"), `${group.mem + 7}\n`);
 			write(join(dir, "memory.stat"), "anon 1\ninactive_file 7\n");
 		}
-		write(join(dir, "io.stat"), `259:0 rbytes=${group.read ?? 0} wbytes=0 rios=0 wios=0\n`);
+		write(
+			join(dir, "io.stat"),
+			`259:0 rbytes=${group.read ?? 0} wbytes=0 rios=0 wios=0\n`,
+		);
 		if (group.psi !== undefined && path !== "/")
 			for (const resource of ["cpu", "memory", "io"])
-				write(join(dir, `${resource}.pressure`), `some total=${group.psi}\nfull total=0\n`);
+				write(
+					join(dir, `${resource}.pressure`),
+					`some total=${group.psi}\nfull total=0\n`,
+				);
 	}
 }
 
-function linuxDeps(root: string, env: NodeJS.ProcessEnv, clock = { now: T0 }): HostMetricsDependencies {
+function linuxDeps(
+	root: string,
+	env: NodeJS.ProcessEnv,
+	clock = { now: T0 },
+): HostMetricsDependencies {
 	return {
 		env,
 		fetch: (() => {
@@ -184,7 +215,10 @@ function emptyBucket(start: number): Bucket {
 }
 
 /** Roll the given host states, a minute apart from T0, into one hour. */
-function rollHosts(states: Host[], env: NodeJS.ProcessEnv = { XDG_CACHE_HOME: tempDir() }): HostRollup {
+function rollHosts(
+	states: Host[],
+	env: NodeJS.ProcessEnv = { XDG_CACHE_HOME: tempDir() },
+): HostRollup {
 	const root = tempDir();
 	const bucket = emptyBucket(T0);
 	let prev: Sample | null = null;
@@ -197,8 +231,10 @@ function rollHosts(states: Host[], env: NodeJS.ProcessEnv = { XDG_CACHE_HOME: te
 	return rollup(bucket, {})!;
 }
 
-const GATE_SCOPE = "/user.slice/user-1000.slice/user@1000.service/background.slice/quest-gate-1.scope";
-const BACKGROUND = "/user.slice/user-1000.slice/user@1000.service/background.slice";
+const GATE_SCOPE =
+	"/user.slice/user-1000.slice/user@1000.service/background.slice/quest-gate-1.scope";
+const BACKGROUND =
+	"/user.slice/user-1000.slice/user@1000.service/background.slice";
 
 test("cgroups classify by Quest's own scopes, standard units, and configured prefixes first", () => {
 	expect(classifyCgroup("/")).toBe("other");
@@ -207,12 +243,22 @@ test("cgroups classify by Quest's own scopes, standard units, and configured pre
 	expect(classifyCgroup(BACKGROUND)).toBe("gated");
 	expect(classifyCgroup("/user.slice/x/background.slice")).toBeNull();
 	expect(classifyCgroup(GATE_SCOPE)).toBe("gated");
-	expect(classifyCgroup("/user.slice/a/quest-worktree-1.scope")).toBe("worktree");
-	expect(classifyCgroup("/user.slice/user-1000.slice/user@1000.service/app.slice/quest-records.service")).toBe(
-		"sender",
+	expect(classifyCgroup("/user.slice/a/quest-worktree-1.scope")).toBe(
+		"worktree",
 	);
-	expect(classifyCgroup("/ci.slice/runner.service", { ci: ["/ci.slice"] })).toBe("ci");
-	expect(classifyCgroup("/system.slice/nix-daemon.service", { land: ["/system.slice"] })).toBe("land");
+	expect(
+		classifyCgroup(
+			"/user.slice/user-1000.slice/user@1000.service/app.slice/quest-records.service",
+		),
+	).toBe("sender");
+	expect(
+		classifyCgroup("/ci.slice/runner.service", { ci: ["/ci.slice"] }),
+	).toBe("ci");
+	expect(
+		classifyCgroup("/system.slice/nix-daemon.service", {
+			land: ["/system.slice"],
+		}),
+	).toBe("land");
 });
 
 test("the Linux sampler rolls deltas into exclusive workload groups from /proc and /sys alone", () => {
@@ -236,8 +282,12 @@ test("the Linux sampler rolls deltas into exclusive workload groups from /proc a
 	// The gate scope ended in the interval, so its last use stays in background.slice; both are gated.
 	delete g[GATE_SCOPE];
 	// The worktree scope sits inside an ungrouped agent scope, so it starts its own group under the root.
-	g["/user.slice/user-1000.slice/user@1000.service/app.slice/agent.scope/quest-worktree-9.scope"]!.cpu += 500_000;
-	g["/user.slice/user-1000.slice/user@1000.service/app.slice/quest-records.service"]!.cpu += 250_000;
+	g[
+		"/user.slice/user-1000.slice/user@1000.service/app.slice/agent.scope/quest-worktree-9.scope"
+	]!.cpu += 500_000;
+	g[
+		"/user.slice/user-1000.slice/user@1000.service/app.slice/quest-records.service"
+	]!.cpu += 250_000;
 	g["/ci.slice"]!.cpu += 2_000_000;
 	const result = rollHosts([first, second]);
 	expect(result.samples).toBe(2);
@@ -247,7 +297,13 @@ test("the Linux sampler rolls deltas into exclusive workload groups from /proc a
 	expect(result.cpu.iowaitMs).toBe(0);
 	expect(result.cpu.load1mMean).toBe(1.5);
 	const groups = result.cpu.groups!;
-	expect(Object.keys(groups).sort()).toEqual(["gated", "nix", "other", "sender", "worktree"]);
+	expect(Object.keys(groups).sort()).toEqual([
+		"gated",
+		"nix",
+		"other",
+		"sender",
+		"worktree",
+	]);
 	expect(groups.nix!.cpuMs).toBe(1000);
 	expect(groups.nix!.ioReadBytes).toBe(4096);
 	expect(groups.nix!.psiCpuSomeMs).toBe(2);
@@ -276,7 +332,11 @@ test("the Linux sampler rolls deltas into exclusive workload groups from /proc a
 		rxDrops: 0,
 		txDrops: 0,
 	});
-	expect(result.slots).toEqual({ activeAgentsMax: 1, activeGatesMax: 2, queuedGatesMax: 3 });
+	expect(result.slots).toEqual({
+		activeAgentsMax: 1,
+		activeGatesMax: 2,
+		queuedGatesMax: 3,
+	});
 	parseUpload([result]);
 });
 
@@ -287,7 +347,10 @@ test("a configured prefix starts its own group and an unconfigured optional grou
 	second.groups["/ci.slice"]!.cpu += 2_000_000;
 	const root = tempDir();
 	const config = tempDir();
-	write(join(config, "quest", "config.json"), JSON.stringify({ telemetry: { cgroupGroups: { ci: ["/ci.slice"] } } }));
+	write(
+		join(config, "quest", "config.json"),
+		JSON.stringify({ telemetry: { cgroupGroups: { ci: ["/ci.slice"] } } }),
+	);
 	const env = { XDG_CONFIG_HOME: config, XDG_CACHE_HOME: tempDir() };
 	const bucket = emptyBucket(T0);
 	writeHost(root, first);
@@ -324,7 +387,10 @@ test("changing the configured prefixes adds no cgroup deltas for that interval",
 	const bucket = emptyBucket(T0);
 	const a = readSample(linuxDeps(root, env), T0);
 	accumulate(bucket, null, a);
-	write(join(config, "quest", "config.json"), JSON.stringify({ telemetry: { cgroupGroups: { ci: ["/ci.slice"] } } }));
+	write(
+		join(config, "quest", "config.json"),
+		JSON.stringify({ telemetry: { cgroupGroups: { ci: ["/ci.slice"] } } }),
+	);
 	writeHost(root, second);
 	accumulate(bucket, a, readSample(linuxDeps(root, env), T0 + 60_000));
 	const groups = rollup(bucket, { ci: ["/ci.slice"] })!.cpu.groups!;
@@ -458,7 +524,10 @@ const savings = (at: number) => ({
 	devShellEvalMs: 10,
 	devShellCaptureMs: null,
 	nix: {
-		substituters: { "cache.nixos.org": { paths: 2, downloadBytes: 100 }, peer: { paths: 1, downloadBytes: 0 } },
+		substituters: {
+			"cache.nixos.org": { paths: 2, downloadBytes: 100 },
+			peer: { paths: 1, downloadBytes: 0 },
+		},
 		builds: 0,
 	},
 	units: [
@@ -488,7 +557,10 @@ const scrape = (start: number) => ({
 	counters: { actionHits: 4, actionMisses: null },
 });
 
-function parseUpload(rollups: HostRollup[], platform = "linux"): HostMetricsUpload {
+function parseUpload(
+	rollups: HostRollup[],
+	platform = "linux",
+): HostMetricsUpload {
 	return parseHostMetrics(
 		{
 			host: "fixture",
@@ -512,7 +584,14 @@ test("parseHostMetrics keeps a valid upload whole and refuses any malformed or s
 		spec: spec(),
 		rollups: [rollHosts([base(), base()])],
 		gateRuns: [gateRun(T0)],
-		admitWaits: [{ kind: "agent-admit", start: iso(T0), end: iso(T0 + 1), waitReason: "memory" }],
+		admitWaits: [
+			{
+				kind: "agent-admit",
+				start: iso(T0),
+				end: iso(T0 + 1),
+				waitReason: "memory",
+			},
+		],
 		cacheSavings: [savings(T0)],
 		cacheScrapes: [scrape(T0)],
 	};
@@ -523,44 +602,83 @@ test("parseHostMetrics keeps a valid upload whole and refuses any malformed or s
 		return () => parseHostMetrics(copy, now);
 	};
 	expect(broken((c) => (c.extra = 1))).toThrow("unknown field extra");
-	expect(broken((c) => (c.gateRuns[0].argv = ["secret"]))).toThrow("unknown field argv");
+	expect(broken((c) => (c.gateRuns[0].argv = ["secret"]))).toThrow(
+		"unknown field argv",
+	);
 	expect(broken((c) => (c.rollups[0].cpu.userMs = -1))).toThrow("userMs");
-	expect(broken((c) => (c.rollups[0].cpu.groups.build = c.rollups[0].cpu.groups.other))).toThrow("group name");
-	expect(broken((c) => (c.gateRuns[0].command = "curl -H token"))).toThrow("command");
+	expect(
+		broken(
+			(c) => (c.rollups[0].cpu.groups.build = c.rollups[0].cpu.groups.other),
+		),
+	).toThrow("group name");
+	expect(broken((c) => (c.gateRuns[0].command = "curl -H token"))).toThrow(
+		"command",
+	);
 	expect(broken((c) => (c.gateRuns[0].recipe = "check; rm"))).toThrow("recipe");
-	expect(broken((c) => (c.gateRuns[0].repository = "https://x@github.com/a/b"))).toThrow("repository");
-	expect(broken((c) => (c.cacheSavings[0].units[0].unit = "other"))).toThrow("unit's name");
+	expect(
+		broken((c) => (c.gateRuns[0].repository = "https://x@github.com/a/b")),
+	).toThrow("repository");
+	expect(broken((c) => (c.cacheSavings[0].units[0].unit = "other"))).toThrow(
+		"unit's name",
+	);
 	// A unit or gate run names a scoped npm package up to 200 characters, or a legacy dotted identifier.
 	const named = (crate: string) => {
 		const copy: any = structuredClone(upload);
 		copy.gateRuns[0].crate = crate;
-		copy.cacheSavings[0].units[0] = { ...copy.cacheSavings[0].units[0], unit: `test:${crate}`, crate };
+		copy.cacheSavings[0].units[0] = {
+			...copy.cacheSavings[0].units[0],
+			unit: `test:${crate}`,
+			crate,
+		};
 		return parseHostMetrics(copy, now);
 	};
 	const scoped = `@kixel-ai/${"p".repeat(120)}`;
 	expect(named(scoped).cacheSavings[0]!.units[0]!.crate).toBe(scoped);
 	expect(named(scoped).gateRuns[0]!.crate).toBe(scoped);
-	expect(named("legacy.crate.v1").cacheSavings[0]!.units[0]!.crate).toBe("legacy.crate.v1");
-	expect(() => named(`@kixel-ai/${"p".repeat(200)}`)).toThrow("crate is malformed");
+	expect(named("legacy.crate.v1").cacheSavings[0]!.units[0]!.crate).toBe(
+		"legacy.crate.v1",
+	);
+	expect(() => named(`@kixel-ai/${"p".repeat(200)}`)).toThrow(
+		"crate is malformed",
+	);
 	expect(() => named("@Kixel/Upper")).toThrow("crate is malformed");
 	expect(() => named("../secret")).toThrow("crate is malformed");
-	expect(broken((c) => (c.gateRuns[0].task = "@s/task"))).toThrow("task is malformed");
+	expect(broken((c) => (c.gateRuns[0].task = "@s/task"))).toThrow(
+		"task is malformed",
+	);
 	const baseline = { task: "test", seconds: 2, cpuMs: 2500 };
 	expect(
 		broken(
-			(c) => (c.cacheSavings[0].cargoBaselines = Array(HOST_METRICS_LIMITS.cargoBaselines + 1).fill(baseline)),
+			(c) =>
+				(c.cacheSavings[0].cargoBaselines = Array(
+					HOST_METRICS_LIMITS.cargoBaselines + 1,
+				).fill(baseline)),
 		),
 	).toThrow("cargoBaselines is not an array of at most");
-	expect(broken((c) => (c.cacheSavings[0].cargoBaselines = [baseline, baseline]))).toThrow("baseline's task repeats");
-	expect(broken((c) => (c.cacheSavings[0].cargoBaselines = [{ ...baseline, cpuMs: -1 }]))).toThrow(
-		"baseline's cpuMs",
-	);
 	expect(
-		broken((c) => (c.cacheSavings[0].nix.substituters["https://user:pw@cache"] = { paths: 0, downloadBytes: 0 })),
+		broken((c) => (c.cacheSavings[0].cargoBaselines = [baseline, baseline])),
+	).toThrow("baseline's task repeats");
+	expect(
+		broken(
+			(c) => (c.cacheSavings[0].cargoBaselines = [{ ...baseline, cpuMs: -1 }]),
+		),
+	).toThrow("baseline's cpuMs");
+	expect(
+		broken(
+			(c) =>
+				(c.cacheSavings[0].nix.substituters["https://user:pw@cache"] = {
+					paths: 0,
+					downloadBytes: 0,
+				}),
+		),
 	).toThrow("substituter");
 	expect(broken((c) => (c.cacheScrapes[0].source = "redis"))).toThrow("source");
-	expect(broken((c) => (c.gateRuns[0].start = iso(now - HOST_METRICS_AGE - 1)))).toThrow("last week");
-	expect(broken((c) => (c.rollups[0].start = iso(T0 + 1)))).toThrow("clock hour");
+	expect(
+		broken((c) => (c.gateRuns[0].start = iso(now - HOST_METRICS_AGE - 1))),
+	).toThrow("last week");
+	expect(broken((c) => (c.rollups[0].start = iso(T0 + 1)))).toThrow(
+		"clock hour",
+	);
 	expect(broken((c) => (c.spec.host = "other"))).toThrow("spec's host");
 	expect(broken((c) => delete c.rollups[0].psi)).toThrow("lacks psi");
 });
@@ -569,25 +687,48 @@ test("draining reads only top-level daily logs, skips stale and malformed lines,
 	const dir = tempDir();
 	const now = T0 + HOUR;
 	const line = (value: unknown) => `\n${JSON.stringify(value)}\n`;
-	write(join(dir, "2026-11-01.jsonl"), line(gateRun(Date.parse("2026-11-01T00:00:00Z"))));
+	write(
+		join(dir, "2026-11-01.jsonl"),
+		line(gateRun(Date.parse("2026-11-01T00:00:00Z"))),
+	);
 	write(
 		join(dir, "2026-11-30.jsonl"),
-		line(gateRun(T0)) + "\n{not json\n" + line({ kind: "gate", bogus: true }) + line(scrape(T0)) + '{"kind":"gate"',
+		line(gateRun(T0)) +
+			"\n{not json\n" +
+			line({ kind: "gate", bogus: true }) +
+			line(scrape(T0)) +
+			'{"kind":"gate"',
 	);
 	write(join(dir, "exits", "2026-11-30.jsonl"), line(gateRun(T0 + 1)));
 	write(join(dir, "scrape.json"), "{}");
-	const lists = { gateRuns: [], admitWaits: [], cacheSavings: [], cacheScrapes: [] };
+	const lists = {
+		gateRuns: [],
+		admitWaits: [],
+		cacheSavings: [],
+		cacheScrapes: [],
+	};
 	const cursor = drainLog(dir, undefined, now, lists);
 	expect(lists.gateRuns).toHaveLength(1);
 	expect(lists.cacheScrapes).toHaveLength(1);
 	// The unfinished last line waits for its newline.
 	const size = readFileSync(join(dir, "2026-11-30.jsonl")).length;
-	expect(cursor).toEqual({ day: "2026-11-30", offset: size - '{"kind":"gate"'.length });
+	expect(cursor).toEqual({
+		day: "2026-11-30",
+		offset: size - '{"kind":"gate"'.length,
+	});
 	writeFileSync(
 		join(dir, "2026-11-30.jsonl"),
-		readFileSync(join(dir, "2026-11-30.jsonl"), "utf8").replace(/\{"kind":"gate"$/, "") + line(savings(T0)),
+		readFileSync(join(dir, "2026-11-30.jsonl"), "utf8").replace(
+			/\{"kind":"gate"$/,
+			"",
+		) + line(savings(T0)),
 	);
-	const more = { gateRuns: [], admitWaits: [], cacheSavings: [], cacheScrapes: [] };
+	const more = {
+		gateRuns: [],
+		admitWaits: [],
+		cacheSavings: [],
+		cacheScrapes: [],
+	};
 	drainLog(dir, cursor, now, more);
 	expect(more.cacheSavings).toHaveLength(1);
 	expect(more.gateRuns).toHaveLength(0);
@@ -602,7 +743,10 @@ function optedIn(answers: (() => Response)[] = []) {
 		QUEST_INGEST_URL: "https://ingest.example",
 		QUEST_INGEST_TOKEN: "host-token",
 	};
-	write(join(env.XDG_CONFIG_HOME!, "quest", "config.json"), JSON.stringify({ telemetry: { hostMetrics: true } }));
+	write(
+		join(env.XDG_CONFIG_HOME!, "quest", "config.json"),
+		JSON.stringify({ telemetry: { hostMetrics: true } }),
+	);
 	const root = tempDir();
 	writeHost(root, base());
 	const clock = { now: T0 + 30_000 };
@@ -632,7 +776,12 @@ function optedIn(answers: (() => Response)[] = []) {
 	};
 	const log = (value: unknown, at: number) =>
 		write(
-			join(env.XDG_STATE_HOME!, "quest", "host-runs", `${iso(at).slice(0, 10)}.jsonl`),
+			join(
+				env.XDG_STATE_HOME!,
+				"quest",
+				"host-runs",
+				`${iso(at).slice(0, 10)}.jsonl`,
+			),
 			`\n${JSON.stringify(value)}\n`,
 		);
 	return { env, deps, clock, posted, queue, log };
@@ -685,7 +834,9 @@ test("with host metrics off the sender samples and posts nothing and clears its 
 	const bare = optedIn();
 	delete bare.env.QUEST_INGEST_URL;
 	delete bare.env.QUEST_INGEST_TOKEN;
-	expect((await hostMetricsPass(bare.deps))[0]).toContain("name no ingest server");
+	expect((await hostMetricsPass(bare.deps))[0]).toContain(
+		"name no ingest server",
+	);
 	expect(await hostMetricsPass(bare.deps)).toEqual([]);
 	expect(readdirSync(metricsDirectory(bare.env))).toEqual(["untargeted"]);
 	// A URL alone serves `quest query`; a token alone is a mistake.
@@ -693,7 +844,9 @@ test("with host metrics off the sender samples and posts nothing and clears its 
 	expect(await hostMetricsPass(bare.deps)).toEqual([]);
 	delete bare.env.QUEST_INGEST_URL;
 	bare.env.QUEST_INGEST_TOKEN = "host-token";
-	await expect(hostMetricsPass(bare.deps)).rejects.toThrow("without QUEST_INGEST_URL");
+	await expect(hostMetricsPass(bare.deps)).rejects.toThrow(
+		"without QUEST_INGEST_URL",
+	);
 
 	// A config.json that cannot be read fails the pass and keeps the queue and cursors.
 	const broken = optedIn([() => new Response("down", { status: 503 })]);
@@ -708,7 +861,8 @@ test("with host metrics off the sender samples and posts nothing and clears its 
 test("the uploader backs off on 404 and 503, honours Retry-After, expires week-old uploads, and stops on 401", async () => {
 	const host = optedIn([
 		() => new Response("not yet", { status: 404 }),
-		() => new Response("busy", { status: 503, headers: { "retry-after": "600" } }),
+		() =>
+			new Response("busy", { status: 503, headers: { "retry-after": "600" } }),
 		() => new Response("bad token", { status: 401 }),
 	]);
 	await hostMetricsPass(host.deps);

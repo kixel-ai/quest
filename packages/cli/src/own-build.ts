@@ -9,7 +9,8 @@ export const OWN_REVIEW =
 	"this quest runs from the source of the checkout it judges; rerun with an installed quest for the record that counts";
 
 /** Why a source run lands nothing. */
-export const OWN_MERGE = "this quest runs from the source of the checkout it lands; rerun with an installed quest";
+export const OWN_MERGE =
+	"this quest runs from the source of the checkout it lands; rerun with an installed quest";
 
 /**
  * The top level of each checkout holding one of the `entries` the running quest executes from, as `bun packages/cli/src/bin.ts`
@@ -20,7 +21,11 @@ function checkouts(entries: string[] | undefined): string[] {
 	const tops: string[] = [];
 	for (const entry of entries ?? []) {
 		try {
-			tops.push(realpathSync(git(dirname(realpathSync(entry)), ["rev-parse", "--show-toplevel"])));
+			tops.push(
+				realpathSync(
+					git(dirname(realpathSync(entry)), ["rev-parse", "--show-toplevel"]),
+				),
+			);
 		} catch {
 			// A path outside any checkout, or inside a compiled binary's virtual file system.
 		}
@@ -29,7 +34,10 @@ function checkouts(entries: string[] | undefined): string[] {
 }
 
 /** Whether quest runs from the checkout of `root`, the one it would judge. */
-export function runsFromCheckout(root: string, entries: string[] | undefined): boolean {
+export function runsFromCheckout(
+	root: string,
+	entries: string[] | undefined,
+): boolean {
 	let judged: string;
 	try {
 		judged = realpathSync(git(root, ["rev-parse", "--show-toplevel"]));
@@ -41,7 +49,10 @@ export function runsFromCheckout(root: string, entries: string[] | undefined): b
 }
 
 /** Whether quest runs from a checkout whose `HEAD` holds the commit `head`, so it is built from that PR's own code. */
-export function runsFromHead(head: string, entries: string[] | undefined): boolean {
+export function runsFromHead(
+	head: string,
+	entries: string[] | undefined,
+): boolean {
 	return checkouts(entries).some((top) => {
 		try {
 			git(top, ["merge-base", "--is-ancestor", head, "HEAD"]);

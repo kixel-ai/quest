@@ -1,7 +1,13 @@
 // quest.toml: its schema, the problems a malformed one reports, and the tests and setup steps a run picks from it.
 import { expect, test } from "bun:test";
 
-import { type Manifest, type TaskPick, parseQuestManifest, pickTasks, unitMatches } from "../packages/core/src/core";
+import {
+	type Manifest,
+	type TaskPick,
+	parseQuestManifest,
+	pickTasks,
+	unitMatches,
+} from "../packages/core/src/core";
 
 const manifest = (text: string): Manifest => {
 	const parsed = parseQuestManifest(text);
@@ -57,7 +63,11 @@ nix = false
 		invalidateAll: ["flake.lock"],
 		shell: ["nix/"],
 	});
-	expect(parsed.tasks.map((task) => task.name)).toEqual(["lint", "test", "windows"]);
+	expect(parsed.tasks.map((task) => task.name)).toEqual([
+		"lint",
+		"test",
+		"windows",
+	]);
 	expect(parsed.tasks[0]).toEqual({
 		name: "lint",
 		kind: "test",
@@ -133,7 +143,13 @@ tier = "pr"
 run = "x"
 metrics = "out/bench.json"
 `);
-	expect(parsed.tasks.map(({ name, cache, workspace }) => ({ name, cache, workspace }))).toEqual([
+	expect(
+		parsed.tasks.map(({ name, cache, workspace }) => ({
+			name,
+			cache,
+			workspace,
+		})),
+	).toEqual([
 		{ name: "build", cache: false, workspace: null },
 		{ name: "test", cache: true, workspace: "cargo" },
 		{ name: "kept", cache: true, workspace: null },
@@ -143,7 +159,9 @@ metrics = "out/bench.json"
 		{ name: "bench", cache: false, workspace: null },
 	]);
 	expect(
-		problems('[tests.a]\ntier = "pr"\nrun = "x"\nnix = false\ncache = true\nenvironment = { QUEST_UNITS = "a" }\n'),
+		problems(
+			'[tests.a]\ntier = "pr"\nrun = "x"\nnix = false\ncache = true\nenvironment = { QUEST_UNITS = "a" }\n',
+		),
 	).toEqual([
 		"quest.toml: [tests.a] environment: quest test sets `QUEST_UNITS` itself",
 		"quest.toml: [tests.a] cache: nothing pins the toolchain of a task without Nix, so its result cannot be reused",
@@ -164,28 +182,41 @@ test("a workspace test runs its selected units at once, so QUEST_CRATE and per-u
 		"quest.toml: [tests.a] metrics: a workspace task runs many units at once, so no metrics file can be one unit's",
 		"quest.toml: [tests.a] run: `QUEST_CRATE` is gone: a workspace task runs every selected unit at once, named by `QUEST_UNITS` and, for Cargo, `QUEST_CARGO_PACKAGES`, or for JS, `QUEST_BUN_FILTERS`",
 	]);
-	expect(problems('[tests.a]\ntier = "pr"\nrun = "x"\ncargo = true\nexclude_units = ["a b"]\n')).toEqual([
+	expect(
+		problems(
+			'[tests.a]\ntier = "pr"\nrun = "x"\ncargo = true\nexclude_units = ["a b"]\n',
+		),
+	).toEqual([
 		'quest.toml: [tests.a] cargo: `cargo = true` is now `workspace = "cargo"`, which runs only the crates a change reaches, at once',
 		"quest.toml: [tests.a] exclude_units: `a b`: expected a unit name, with `*` and `?` wildcards",
 		"quest.toml: [tests.a] exclude_units: applies only to a task with `workspace`",
 	]);
-	expect(problems('[tests.a]\ntier = "pr"\nrun = "x"\nworkspace = "go"\n')).toEqual([
-		'quest.toml: [tests.a] workspace: expected "cargo" or "js"',
-	]);
+	expect(
+		problems('[tests.a]\ntier = "pr"\nrun = "x"\nworkspace = "go"\n'),
+	).toEqual(['quest.toml: [tests.a] workspace: expected "cargo" or "js"']);
 	const js = manifest(
 		'[tests.t]\ntier = "pr"\nrun = "bun run $QUEST_BUN_FILTERS test"\nworkspace = "js"\npaths = ["packages/"]\nexclude_units = ["@kixel-ai/*"]\n',
 	);
-	expect(js.tasks[0]).toMatchObject({ workspace: "js", excludeUnits: ["@kixel-ai/*"] });
+	expect(js.tasks[0]).toMatchObject({
+		workspace: "js",
+		excludeUnits: ["@kixel-ai/*"],
+	});
 	// The lockfile and root manifest pick a JS workspace task though its paths leave them out; its units' digests
 	// then tell which changed.
 	const picked = (changed: string[]) =>
-		pickTasks(js, { tier: "pr", only: null, changed, os: ["linux"] }).map(({ name }) => name);
+		pickTasks(js, { tier: "pr", only: null, changed, os: ["linux"] }).map(
+			({ name }) => name,
+		);
 	expect(picked(["bun.lock"])).toEqual(["t"]);
 	expect(picked(["package.json"])).toEqual(["t"]);
 	expect(picked(["Cargo.lock"])).toEqual([]);
 	expect(
-		problems('[tests.a]\ntier = "pr"\nrun = "x"\nnix = false\nenvironment = { QUEST_BUN_FILTERS = "a" }\n'),
-	).toEqual(["quest.toml: [tests.a] environment: quest test sets `QUEST_BUN_FILTERS` itself"]);
+		problems(
+			'[tests.a]\ntier = "pr"\nrun = "x"\nnix = false\nenvironment = { QUEST_BUN_FILTERS = "a" }\n',
+		),
+	).toEqual([
+		"quest.toml: [tests.a] environment: quest test sets `QUEST_BUN_FILTERS` itself",
+	]);
 	expect(unitMatches("@kixel-ai/*", "@kixel-ai/quest-core")).toBe(true);
 	expect(unitMatches("*-fuzz", "moq-fuzz")).toBe(true);
 	expect(unitMatches("*-fuzz", "moq-fuzzy")).toBe(false);
@@ -194,14 +225,22 @@ test("a workspace test runs its selected units at once, so QUEST_CRATE and per-u
 
 test("an empty manifest has the default repo and no tasks", () => {
 	expect(manifest("")).toEqual({
-		repo: { merge: "main", release: null, cache: [], invalidateAll: [], shell: [] },
+		repo: {
+			merge: "main",
+			release: null,
+			cache: [],
+			invalidateAll: [],
+			shell: [],
+		},
 		tasks: [],
 		fmt: null,
 	});
 });
 
 test("a TOML syntax error names its line and column", () => {
-	expect(problems("[repo]\nmerge = \n")).toEqual(["quest.toml:2:9: invalid value"]);
+	expect(problems("[repo]\nmerge = \n")).toEqual([
+		"quest.toml:2:9: invalid value",
+	]);
 });
 
 test("every malformed key and value is reported at once", () => {
@@ -259,10 +298,16 @@ after = ["a"]
 });
 
 test("a Nix task cannot run on Windows", () => {
-	expect(problems(`[tests.a]\ntier = "pr"\nrun = "x"\nos = ["windows"]\n`)).toEqual([
+	expect(
+		problems(`[tests.a]\ntier = "pr"\nrun = "x"\nos = ["windows"]\n`),
+	).toEqual([
 		"quest.toml: [tests.a] os: Nix does not run on windows; set `nix = false` for a task that runs there",
 	]);
-	expect(problems(`[tests.a]\ntier = "pr"\nrun = "x"\nos = ["windows"]\nnix = false\n`)).toEqual([]);
+	expect(
+		problems(
+			`[tests.a]\ntier = "pr"\nrun = "x"\nos = ["windows"]\nnix = false\n`,
+		),
+	).toEqual([]);
 });
 
 test("after names a declared task of the same or an earlier tier that runs wherever the task does, without a cycle", () => {
@@ -302,9 +347,11 @@ test("two tasks declare the same report file, without case, only when one runs a
 	]);
 	// c runs after b, which runs after a.
 	expect(reports('["a"]')).toEqual([]);
-	expect(problems(`[tests.a]\ntier = "pr"\nrun = "x"\njunit = "out"\nmetrics = "out"\n`)).toEqual([
-		"quest.toml: [tests.a] metrics: is also the task's junit report",
-	]);
+	expect(
+		problems(
+			`[tests.a]\ntier = "pr"\nrun = "x"\njunit = "out"\nmetrics = "out"\n`,
+		),
+	).toEqual(["quest.toml: [tests.a] metrics: is also the task's junit report"]);
 });
 
 const tasks = `
@@ -346,9 +393,13 @@ run = "bench"
 `;
 
 const pick = (overrides: Partial<TaskPick>): string[] =>
-	pickTasks(manifest(tasks), { tier: "pr", only: null, changed: [], os: ["linux"], ...overrides }).map(
-		(task) => task.name,
-	);
+	pickTasks(manifest(tasks), {
+		tier: "pr",
+		only: null,
+		changed: [],
+		os: ["linux"],
+		...overrides,
+	}).map((task) => task.name);
 
 test("a change picks the tasks whose paths or inputs it touches and none it only excludes", () => {
 	expect(pick({ changed: [] })).toEqual([]);
@@ -356,7 +407,11 @@ test("a change picks the tasks whose paths or inputs it touches and none it only
 	expect(pick({ changed: ["README.md"] })).toEqual(["lint"]);
 	// test runs after build, which a pick of test runs too.
 	expect(pick({ changed: ["test/a.ts"] })).toEqual(["build", "test", "lint"]);
-	expect(pick({ changed: ["fixtures/x.json"] })).toEqual(["build", "test", "lint"]);
+	expect(pick({ changed: ["fixtures/x.json"] })).toEqual([
+		"build",
+		"test",
+		"lint",
+	]);
 	expect(pick({ changed: ["src/a.ts"] })).toEqual(["build", "test", "lint"]);
 	// test excludes src's Markdown, which build still reads.
 	expect(pick({ changed: ["src/notes.md"] })).toEqual(["build", "lint"]);
@@ -391,18 +446,49 @@ after = ["build"]
 paths = ["sibling/"]
 `);
 	const selected = (changed: string[]) =>
-		pickTasks(chain, { tier: "gate", only: null, changed, os: ["linux"] }).map((task) => task.name);
-	expect(selected(["schema/config.json"])).toEqual(["build", "bundle", "verify", "sibling"]);
+		pickTasks(chain, { tier: "gate", only: null, changed, os: ["linux"] }).map(
+			(task) => task.name,
+		);
+	expect(selected(["schema/config.json"])).toEqual([
+		"build",
+		"bundle",
+		"verify",
+		"sibling",
+	]);
 	expect(selected(["README.md"])).toEqual([]);
 	expect(selected(["test/verify.ts"])).toEqual(["build", "bundle", "verify"]);
-	expect(selected(["src/private/key.ts", "README.md"])).toEqual(["build", "sibling"]);
-	expect(selected(["src/notes.md", "src/private/key.ts", "README.md"])).toEqual(["build", "bundle", "sibling"]);
+	expect(selected(["src/private/key.ts", "README.md"])).toEqual([
+		"build",
+		"sibling",
+	]);
+	expect(selected(["src/notes.md", "src/private/key.ts", "README.md"])).toEqual(
+		["build", "bundle", "sibling"],
+	);
 });
 
 test("a run of a tier also runs the tiers before it", () => {
-	expect(pick({ tier: "gate", changed: ["src/a.ts"] })).toEqual(["build", "test", "lint", "e2e"]);
-	expect(pick({ tier: "nightly", changed: null })).toEqual(["build", "test", "lint", "docs", "e2e", "bench"]);
-	expect(pick({ tier: "release-gate", changed: null })).toEqual(["build", "test", "lint", "docs", "e2e", "bench"]);
+	expect(pick({ tier: "gate", changed: ["src/a.ts"] })).toEqual([
+		"build",
+		"test",
+		"lint",
+		"e2e",
+	]);
+	expect(pick({ tier: "nightly", changed: null })).toEqual([
+		"build",
+		"test",
+		"lint",
+		"docs",
+		"e2e",
+		"bench",
+	]);
+	expect(pick({ tier: "release-gate", changed: null })).toEqual([
+		"build",
+		"test",
+		"lint",
+		"docs",
+		"e2e",
+		"bench",
+	]);
 });
 
 test("the release tier and the [tasks.*] table are gone", () => {
@@ -415,8 +501,18 @@ test("the release tier and the [tasks.*] table are gone", () => {
 });
 
 test("a change to quest.toml or an invalidate_all path picks every task of the tier", () => {
-	expect(pick({ changed: ["quest.toml"] })).toEqual(["build", "test", "lint", "docs"]);
-	expect(pick({ changed: ["flake.lock"] })).toEqual(["build", "test", "lint", "docs"]);
+	expect(pick({ changed: ["quest.toml"] })).toEqual([
+		"build",
+		"test",
+		"lint",
+		"docs",
+	]);
+	expect(pick({ changed: ["flake.lock"] })).toEqual([
+		"build",
+		"test",
+		"lint",
+		"docs",
+	]);
 });
 
 test("a change to the flake or a [repo] shell path picks every Nix task and what runs after it", () => {
@@ -449,7 +545,12 @@ run = "gen"
 inputs = ["schema/"]
 `;
 	const selected = (changed: string[]) =>
-		pickTasks(manifest(shelled), { tier: "pr", only: null, changed, os: ["linux"] }).map((task) => task.name);
+		pickTasks(manifest(shelled), {
+			tier: "pr",
+			only: null,
+			changed,
+			os: ["linux"],
+		}).map((task) => task.name);
 	// A Nix task's exclusions never hide the shell it runs in; a task without Nix reads it only through a Nix step.
 	for (const path of ["flake.nix", "flake.lock", "nix/shell.nix"])
 		expect(selected([path]), path).toEqual(["check", "gen", "generated"]);
@@ -458,16 +559,31 @@ inputs = ["schema/"]
 });
 
 test("a task runs only for the operating systems it lists", () => {
-	expect(pick({ tier: "gate", changed: null, os: ["macos"] })).toEqual(["build", "test", "lint", "docs"]);
-	expect(pick({ tier: "gate", changed: ["src/a.ts"], os: ["macos"] })).toEqual(["build", "test", "lint"]);
+	expect(pick({ tier: "gate", changed: null, os: ["macos"] })).toEqual([
+		"build",
+		"test",
+		"lint",
+		"docs",
+	]);
+	expect(pick({ tier: "gate", changed: ["src/a.ts"], os: ["macos"] })).toEqual([
+		"build",
+		"test",
+		"lint",
+	]);
 	expect(pick({ tier: "gate", changed: null, os: ["windows"] })).toEqual([]);
 });
 
 test("only runs the named tasks whatever their tier or the change, with what they run after", () => {
 	expect(pick({ only: ["e2e", "bench"] })).toEqual(["build", "e2e", "bench"]);
-	expect(pick({ tier: "gate", only: ["build"], changed: ["src/a.ts"] })).toEqual(["build"]);
-	expect(() => pick({ only: ["nope"] })).toThrow("quest.toml declares no test or setup step named nope");
-	expect(() => pick({ only: ["e2e"], os: ["macos"] })).toThrow("task e2e runs only on linux");
+	expect(
+		pick({ tier: "gate", only: ["build"], changed: ["src/a.ts"] }),
+	).toEqual(["build"]);
+	expect(() => pick({ only: ["nope"] })).toThrow(
+		"quest.toml declares no test or setup step named nope",
+	);
+	expect(() => pick({ only: ["e2e"], os: ["macos"] })).toThrow(
+		"task e2e runs only on linux",
+	);
 });
 
 const setups = `
@@ -502,14 +618,26 @@ inputs = ["assets/"]
 
 test("a setup step takes no tier, paths, or cache and is never cached", () => {
 	const parsed = manifest(setups);
-	expect(parsed.tasks.map(({ name, kind, tier, paths, cache }) => ({ name, kind, tier, paths, cache }))).toEqual([
+	expect(
+		parsed.tasks.map(({ name, kind, tier, paths, cache }) => ({
+			name,
+			kind,
+			tier,
+			paths,
+			cache,
+		})),
+	).toEqual([
 		{ name: "check", kind: "test", tier: "pr", paths: ["src/"], cache: true },
 		{ name: "unit", kind: "test", tier: "gate", paths: ["test/"], cache: true },
 		{ name: "lint", kind: "test", tier: "pr", paths: ["lint/"], cache: true },
 		{ name: "types", kind: "setup", tier: null, paths: [], cache: false },
 		{ name: "assets", kind: "setup", tier: null, paths: [], cache: false },
 	]);
-	expect(problems('[setup.a]\ntier = "pr"\npaths = ["src/"]\ncache = true\nrun = "x"\n')).toEqual([
+	expect(
+		problems(
+			'[setup.a]\ntier = "pr"\npaths = ["src/"]\ncache = true\nrun = "x"\n',
+		),
+	).toEqual([
 		"quest.toml: [setup.a]: unknown key `tier`",
 		"quest.toml: [setup.a]: unknown key `paths`",
 		"quest.toml: [setup.a]: unknown key `cache`",
@@ -517,10 +645,16 @@ test("a setup step takes no tier, paths, or cache and is never cached", () => {
 });
 
 test("tests and setup steps share one name space, and a setup step runs after only setup steps", () => {
-	expect(problems('[tests.a]\ntier = "pr"\nrun = "x"\n[setup.a]\nrun = "y"\n')).toEqual([
+	expect(
+		problems('[tests.a]\ntier = "pr"\nrun = "x"\n[setup.a]\nrun = "y"\n'),
+	).toEqual([
 		"quest.toml: [setup.a]: [tests.a] has the same name; a setup step needs its own",
 	]);
-	expect(problems('[tests.a]\ntier = "pr"\nrun = "x"\n[setup.b]\nrun = "y"\nafter = ["a"]\n')).toEqual([
+	expect(
+		problems(
+			'[tests.a]\ntier = "pr"\nrun = "x"\n[setup.b]\nrun = "y"\nafter = ["a"]\n',
+		),
+	).toEqual([
 		"quest.toml: [setup.b] after: `a` is a test; a setup step runs after only other setup steps",
 	]);
 	expect(problems('[setup.b]\nrun = "y"\nafter = ["b"]\n')).toEqual([
@@ -530,14 +664,32 @@ test("tests and setup steps share one name space, and a setup step runs after on
 
 test("a setup step runs only for the tests after it, and its inputs select only them", () => {
 	const selected = (changed: string[] | null, tier: TaskPick["tier"] = "pr") =>
-		pickTasks(manifest(setups), { tier, only: null, changed, os: ["linux"] }).map((task) => task.name);
+		pickTasks(manifest(setups), {
+			tier,
+			only: null,
+			changed,
+			os: ["linux"],
+		}).map((task) => task.name);
 	// types runs after assets, so check, which runs after types, inherits both steps' inputs; unit is a gate test.
 	expect(selected(["assets/logo.svg"])).toEqual(["assets", "types", "check"]);
-	expect(selected(["assets/logo.svg"], "gate")).toEqual(["assets", "types", "check", "unit"]);
+	expect(selected(["assets/logo.svg"], "gate")).toEqual([
+		"assets",
+		"types",
+		"check",
+		"unit",
+	]);
 	// A step's input reaches no test that does not run after it.
-	expect(selected(["schema/a.json"], "gate")).toEqual(["assets", "types", "check"]);
+	expect(selected(["schema/a.json"], "gate")).toEqual([
+		"assets",
+		"types",
+		"check",
+	]);
 	expect(selected(["schema/a.json"])).toEqual(["assets", "types", "check"]);
-	expect(selected(["wrangler.jsonc"], "gate")).toEqual(["assets", "types", "check"]);
+	expect(selected(["wrangler.jsonc"], "gate")).toEqual([
+		"assets",
+		"types",
+		"check",
+	]);
 	// The step's own exclusion and its consumer's both hold.
 	expect(selected(["schema/README.md"])).toEqual([]);
 	expect(selected(["schema/private/key.json"])).toEqual([]);
@@ -546,9 +698,12 @@ test("a setup step runs only for the tests after it, and its inputs select only 
 	expect(selected(["lint/a.ts"])).toEqual(["lint"]);
 	// --only may name a step.
 	expect(
-		pickTasks(manifest(setups), { tier: "pr", only: ["types"], changed: [], os: ["linux"] }).map(
-			(task) => task.name,
-		),
+		pickTasks(manifest(setups), {
+			tier: "pr",
+			only: ["types"],
+			changed: [],
+			os: ["linux"],
+		}).map((task) => task.name),
 	).toEqual(["assets", "types"]);
 });
 
@@ -559,7 +714,11 @@ test("[fmt] replaces treefmt with a script, its Nix, operating systems, and envi
 		os: ["linux", "macos"],
 		environment: {},
 	});
-	expect(manifest('[fmt]\nrun = "x"\nnix = false\nos = ["windows"]\nenvironment = { A = "1" }\n').fmt).toEqual({
+	expect(
+		manifest(
+			'[fmt]\nrun = "x"\nnix = false\nos = ["windows"]\nenvironment = { A = "1" }\n',
+		).fmt,
+	).toEqual({
 		run: "x",
 		nix: false,
 		os: ["windows"],
@@ -570,8 +729,13 @@ test("[fmt] replaces treefmt with a script, its Nix, operating systems, and envi
 		"quest.toml: [fmt]: missing `run`",
 	]);
 	// quest fmt sets none of the variables quest test reserves.
-	expect(manifest('[fmt]\nrun = "x"\nenvironment = { QUEST_TIER = "x" }\n').fmt?.environment).toEqual({
+	expect(
+		manifest('[fmt]\nrun = "x"\nenvironment = { QUEST_TIER = "x" }\n').fmt
+			?.environment,
+	).toEqual({
 		QUEST_TIER: "x",
 	});
-	expect(problems("fmt = 1\n")).toEqual(["quest.toml: [fmt]: expected a table"]);
+	expect(problems("fmt = 1\n")).toEqual([
+		"quest.toml: [fmt]: expected a table",
+	]);
 });

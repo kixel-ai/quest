@@ -11,7 +11,15 @@ import { basename, dirname, join } from "node:path";
 import { type Repository, questCommand } from "@kixel-ai/quest-core/core";
 
 import { version } from "./version";
-import { type StopInput, attended, broken, questRoot, runningTasks, standaloneCommand, usesQuest } from "./rules";
+import {
+	type StopInput,
+	attended,
+	broken,
+	questRoot,
+	runningTasks,
+	standaloneCommand,
+	usesQuest,
+} from "./rules";
 import { stubFindings } from "./setup";
 import { CONTEXT } from "./skills";
 import {
@@ -79,7 +87,10 @@ const SESSION_END_TIMEOUT = 60;
 export const CLAUDE_HOOKS: readonly HookEntry[] = [
 	{ event: "SessionStart", matcher: SESSION },
 	{ event: "SubagentStart" },
-	{ event: "PreToolUse", matcher: "Bash|Read|Write|Edit|MultiEdit|AskUserQuestion" },
+	{
+		event: "PreToolUse",
+		matcher: "Bash|Read|Write|Edit|MultiEdit|AskUserQuestion",
+	},
 	{ event: "PostToolUse", matcher: "Bash" },
 	{ event: "PostToolUseFailure", matcher: "Bash" },
 	{ event: "Stop" },
@@ -130,21 +141,38 @@ export interface Target {
  * `~/.codex`.
  */
 export function targets(env: NodeJS.ProcessEnv = process.env): Target[] {
-	const claude = { name: "Claude Code", path: settingsPath(env), hooks: CLAUDE_HOOKS, claude: true };
+	const claude = {
+		name: "Claude Code",
+		path: settingsPath(env),
+		hooks: CLAUDE_HOOKS,
+		claude: true,
+	};
 	const codexHome = env.CODEX_HOME || join(homedir(), ".codex");
 	if (!existsSync(codexHome)) return [claude];
-	return [claude, { name: "Codex", path: join(codexHome, "hooks.json"), hooks: CODEX_HOOKS, claude: false }];
+	return [
+		claude,
+		{
+			name: "Codex",
+			path: join(codexHome, "hooks.json"),
+			hooks: CODEX_HOOKS,
+			claude: false,
+		},
+	];
 }
 
 /**
  * The entries `quest setup --worktrees` adds, handing Claude Code's worktrees,
  * and the subagent and session lifecycles that hold them, to `quest worktree`.
  */
-export const WORKTREE_HOOKS: readonly HookEntry[] = HOOK_EVENTS.map((event) => ({
-	event,
-	command: WORKTREE_COMMAND,
-	...(event === "SessionEnd" ? { settings: { timeout: SESSION_END_TIMEOUT } } : {}),
-}));
+export const WORKTREE_HOOKS: readonly HookEntry[] = HOOK_EVENTS.map(
+	(event) => ({
+		event,
+		command: WORKTREE_COMMAND,
+		...(event === "SessionEnd"
+			? { settings: { timeout: SESSION_END_TIMEOUT } }
+			: {}),
+	}),
+);
 
 /**
  * Claude Code's cap on a foreground command's timeout: 55 minutes, just under the
@@ -179,7 +207,10 @@ type Json = Record<string, unknown>;
  * object, or whose `env` or `hooks` is malformed, throws before anything is
  * written.
  */
-export function setup(target: Target, options: { remove?: boolean; worktrees?: boolean } = {}): string[] {
+export function setup(
+	target: Target,
+	options: { remove?: boolean; worktrees?: boolean } = {},
+): string[] {
 	const { path } = target;
 	const { remove = false } = options;
 	const original = existsSync(path) ? readFileSync(path, "utf8") : null;
@@ -188,19 +219,26 @@ export function setup(target: Target, options: { remove?: boolean; worktrees?: b
 		try {
 			settings = JSON.parse(original);
 		} catch (error) {
-			throw new Error(`${path} is not valid JSON: ${error instanceof Error ? error.message : String(error)}`);
+			throw new Error(
+				`${path} is not valid JSON: ${error instanceof Error ? error.message : String(error)}`,
+			);
 		}
 	}
-	if (!isObject(settings)) throw new Error(`${path} does not hold a JSON object`);
+	if (!isObject(settings))
+		throw new Error(`${path} does not hold a JSON object`);
 	const env = settings.env ?? {};
 	if (!isObject(env)) throw new Error(`${path}: env is not an object`);
-	const worktrees = target.claude && (options.worktrees ?? hasWorktreeHooks(settings));
-	const entries = worktrees ? [...target.hooks, ...WORKTREE_HOOKS] : target.hooks;
+	const worktrees =
+		target.claude && (options.worktrees ?? hasWorktreeHooks(settings));
+	const entries = worktrees
+		? [...target.hooks, ...WORKTREE_HOOKS]
+		: target.hooks;
 	const hooked = withHooks(settings, remove ? [] : entries, path);
 
 	const changes: string[] = [];
 	let updated = hooked;
-	if (hooked !== settings) changes.push(`${path}: ${remove ? "removed" : "installed"} Quest's hooks`);
+	if (hooked !== settings)
+		changes.push(`${path}: ${remove ? "removed" : "installed"} Quest's hooks`);
 	// Only Claude Code's settings hold the timeouts.
 	const next: Json = { ...env };
 	for (const [key, value] of Object.entries(target.claude ? CLAUDE_ENV : {})) {
@@ -211,7 +249,8 @@ export function setup(target: Target, options: { remove?: boolean; worktrees?: b
 			changes.push(`${path}: removed env.${key}`);
 		} else if (current !== value) {
 			next[key] = value;
-			const was = current === undefined ? "" : ` (was ${JSON.stringify(current)})`;
+			const was =
+				current === undefined ? "" : ` (was ${JSON.stringify(current)})`;
 			changes.push(`${path}: env.${key}=${value}${was}`);
 		} else continue;
 		updated = { ...updated, env: next };
@@ -230,22 +269,36 @@ export function setup(target: Target, options: { remove?: boolean; worktrees?: b
  * has them so. Entries other tools or the user wrote stay where they are; a
  * group or event Quest's removal empties goes with it.
  */
-function withHooks(settings: Json, entries: readonly HookEntry[], path: string): Json {
+function withHooks(
+	settings: Json,
+	entries: readonly HookEntry[],
+	path: string,
+): Json {
 	const hooks = settings.hooks ?? {};
 	if (!isObject(hooks)) throw new Error(`${path}: hooks is not an object`);
 	const kept: Json = {};
 	for (const [event, groups] of Object.entries(hooks)) {
-		if (!Array.isArray(groups)) throw new Error(`${path}: hooks.${event} is not an array`);
+		if (!Array.isArray(groups))
+			throw new Error(`${path}: hooks.${event} is not an array`);
 		const left = groups.flatMap((group: unknown) => {
 			if (!isObject(group) || !Array.isArray(group.hooks))
-				throw new Error(`${path}: hooks.${event} holds a group without a hooks array`);
-			const handlers = group.hooks.filter((handler: unknown) => !isOurs(handler));
+				throw new Error(
+					`${path}: hooks.${event} holds a group without a hooks array`,
+				);
+			const handlers = group.hooks.filter(
+				(handler: unknown) => !isOurs(handler),
+			);
 			if (handlers.length === group.hooks.length) return [group];
 			return handlers.length > 0 ? [{ ...group, hooks: handlers }] : [];
 		});
 		if (left.length > 0 || groups.length === 0) kept[event] = left;
 	}
-	for (const { event, matcher, command = HOOK_COMMAND, settings: extra } of entries) {
+	for (const {
+		event,
+		matcher,
+		command = HOOK_COMMAND,
+		settings: extra,
+	} of entries) {
 		const group = {
 			...(matcher === undefined ? {} : { matcher }),
 			hooks: [{ type: "command", command, ...extra }],
@@ -254,7 +307,9 @@ function withHooks(settings: Json, entries: readonly HookEntry[], path: string):
 	}
 	const updated: Json = { ...settings, hooks: kept };
 	if (Object.keys(kept).length === 0) delete updated.hooks;
-	return JSON.stringify(updated) === JSON.stringify(settings) ? settings : updated;
+	return JSON.stringify(updated) === JSON.stringify(settings)
+		? settings
+		: updated;
 }
 
 /** Whether a hook handler is Quest's: one `quest setup` wrote, or a worktree entry pasted from an older README. */
@@ -279,7 +334,10 @@ function hasWorktreeHooks(settings: Json): boolean {
 				(group) =>
 					isObject(group) &&
 					Array.isArray(group.hooks) &&
-					group.hooks.some((handler) => isOurs(handler) && handler.command.endsWith(WORKTREE_COMMAND)),
+					group.hooks.some(
+						(handler) =>
+							isOurs(handler) && handler.command.endsWith(WORKTREE_COMMAND),
+					),
 			),
 	);
 }
@@ -341,15 +399,23 @@ export function hook(
 	onExit?: (exit: ShellExit, now: number) => void,
 ): string {
 	const value = input as Partial<HookInput> | null;
-	if (typeof value?.hook_event_name !== "string" || typeof value.cwd !== "string")
-		throw new Error("expected a Claude Code hook's JSON input with hook_event_name and cwd");
+	if (
+		typeof value?.hook_event_name !== "string" ||
+		typeof value.cwd !== "string"
+	)
+		throw new Error(
+			"expected a Claude Code hook's JSON input with hook_event_name and cwd",
+		);
 	const event = value.hook_event_name;
 	switch (event) {
 		case "SessionStart":
 		case "SubagentStart": {
 			const root = questRoot(value.cwd);
 			if (root === null) return "";
-			if (typeof value.session_id === "string" && (event === "SubagentStart" || value.source !== "resume"))
+			if (
+				typeof value.session_id === "string" &&
+				(event === "SubagentStart" || value.source !== "resume")
+			)
 				resetSessionPacks(
 					value.session_id,
 					typeof value.agent_id === "string" ? value.agent_id : null,
@@ -366,7 +432,9 @@ export function hook(
 				note = `\nQuest could not compare the stubs here with quest ${version}'s; run \`quest check\` for why.\n`;
 			}
 			// Claude Code loads its own rule files; Codex loads none.
-			const rules = discoverRules(root, deps.env, { native: deps.codex === true });
+			const rules = discoverRules(root, deps.env, {
+				native: deps.codex === true,
+			});
 			const context = startContext(`${CONTEXT}${note}`, rules);
 			// A new session or Claude Code subagent keeps where it started; a resumed or compacted one began before,
 			// maybe elsewhere. The session's rules still load when its start cannot be kept; the person is told instead.
@@ -379,12 +447,21 @@ export function hook(
 			let kept: string | null = null;
 			if (typeof id === "string" && typeof value.transcript_path === "string")
 				try {
-					keepStart(root, deps.codex === true ? "codex" : "claude", id, value.transcript_path, deps.env);
+					keepStart(
+						root,
+						deps.codex === true ? "codex" : "claude",
+						id,
+						value.transcript_path,
+						deps.env,
+					);
 				} catch (error) {
 					kept = `quest: cannot keep where this session started, so its record may name no PR once its checkout is deleted: ${error instanceof Error ? error.message : String(error)}`;
 				}
 			return JSON.stringify({
-				hookSpecificOutput: { hookEventName: event, additionalContext: context },
+				hookSpecificOutput: {
+					hookEventName: event,
+					additionalContext: context,
+				},
 				...(kept === null ? {} : { systemMessage: kept }),
 			});
 		}
@@ -394,12 +471,21 @@ export function hook(
 				typeof value.tool_input !== "object" ||
 				value.tool_input === null
 			)
-				throw new Error("expected a PreToolUse hook's JSON input with tool_name and tool_input");
+				throw new Error(
+					"expected a PreToolUse hook's JSON input with tool_name and tool_input",
+				);
 			const root = questRoot(value.cwd);
 			if (root === null) return "";
-			const rules = broken({ tool: value.tool_name, input: value.tool_input, cwd: value.cwd });
+			const rules = broken({
+				tool: value.tool_name,
+				input: value.tool_input,
+				cwd: value.cwd,
+			});
 			if (rules.length === 0) {
-				if (value.tool_name === "Bash" && typeof value.tool_input.command === "string") {
+				if (
+					value.tool_name === "Bash" &&
+					typeof value.tool_input.command === "string"
+				) {
 					logCall(
 						startLine(
 							caller(value),
@@ -418,10 +504,17 @@ export function hook(
 							deps.env,
 						);
 						if (result !== undefined)
-							return JSON.stringify({ hookSpecificOutput: { hookEventName: event, ...result } });
+							return JSON.stringify({
+								hookSpecificOutput: { hookEventName: event, ...result },
+							});
 					}
 				}
-				const packs = packsForToolCall(value.tool_name, value.tool_input, value.cwd, root);
+				const packs = packsForToolCall(
+					value.tool_name,
+					value.tool_input,
+					value.cwd,
+					root,
+				);
 				const touched = toolPaths(value.tool_name, value.tool_input);
 				const matched =
 					touched.length > 0
@@ -468,8 +561,13 @@ export function hook(
 		case "PostToolUse":
 		case "PostToolUseFailure": {
 			if (value.tool_name !== "Bash" || !usesQuest(value.cwd)) return "";
-			const response = isObject(value.tool_response) ? value.tool_response : null;
-			const task = typeof response?.backgroundTaskId === "string" ? response.backgroundTaskId : null;
+			const response = isObject(value.tool_response)
+				? value.tool_response
+				: null;
+			const task =
+				typeof response?.backgroundTaskId === "string"
+					? response.backgroundTaskId
+					: null;
 			const who = caller(value);
 			const call = callId(value);
 			const measured = sample(deps, value);
@@ -477,8 +575,20 @@ export function hook(
 			logCall({ kind: "end", ...who, call, task, ...measured }, deps.env);
 			// Codex can return plain stdout here. Its contents are never a status.
 			const exit = response?.exitCode ?? response?.exit_code;
-			if (task === null && typeof exit === "number" && Number.isSafeInteger(exit))
-				onExit?.({ harness: who.harness, session: who.agent ?? who.session, call, exit }, now);
+			if (
+				task === null &&
+				typeof exit === "number" &&
+				Number.isSafeInteger(exit)
+			)
+				onExit?.(
+					{
+						harness: who.harness,
+						session: who.agent ?? who.session,
+						call,
+						exit,
+					},
+					now,
+				);
 			return "";
 		}
 		case "SessionEnd":
@@ -488,7 +598,8 @@ export function hook(
 			// Codex's stop hooks close the turn, but supply no background command state.
 			if (
 				deps.codex ||
-				(typeof value.turn_id === "string" && !Array.isArray((value as StopInput).background_tasks))
+				(typeof value.turn_id === "string" &&
+					!Array.isArray((value as StopInput).background_tasks))
 			) {
 				if (typeof value.session_id === "string" && usesQuest(value.cwd))
 					logCall(
@@ -496,7 +607,9 @@ export function hook(
 							kind: "stop",
 							harness: "codex",
 							session: value.session_id,
-							...(typeof value.agent_id === "string" && { agent: value.agent_id }),
+							...(typeof value.agent_id === "string" && {
+								agent: value.agent_id,
+							}),
 							running: [],
 							at: new Date().toISOString(),
 							cgroup: null,
@@ -507,11 +620,18 @@ export function hook(
 				const reached = reachHead(value, deps.env);
 				const queued = stopped(value, "codex", deps);
 				if (reached === null) return queued;
-				const notices = queued === "" ? [] : [(JSON.parse(queued) as { systemMessage: string }).systemMessage];
-				return JSON.stringify({ systemMessage: [reached, ...notices].join("\n") });
+				const notices =
+					queued === ""
+						? []
+						: [(JSON.parse(queued) as { systemMessage: string }).systemMessage];
+				return JSON.stringify({
+					systemMessage: [reached, ...notices].join("\n"),
+				});
 			}
 			if (!Array.isArray((value as StopInput).background_tasks))
-				throw new Error(`expected a ${event} hook's JSON input with background_tasks; upgrade Claude Code`);
+				throw new Error(
+					`expected a ${event} hook's JSON input with background_tasks; upgrade Claude Code`,
+				);
 			// Closes the shell calls Claude Code moved to the background (see `shellGroups`).
 			if (typeof value.session_id === "string" && usesQuest(value.cwd))
 				logCall(
@@ -519,7 +639,9 @@ export function hook(
 						kind: "stop",
 						harness: "claude",
 						session: value.session_id,
-						...(typeof value.agent_id === "string" && { agent: value.agent_id }),
+						...(typeof value.agent_id === "string" && {
+							agent: value.agent_id,
+						}),
 						running: (value as StopInput)
 							.background_tasks!.filter((task) => task.type === "shell")
 							.map((task) => task.id),
@@ -538,12 +660,17 @@ export function hook(
 			});
 		}
 		default:
-			throw new Error(`quest hook does not handle ${event}; run \`quest setup\` again to update your hooks`);
+			throw new Error(
+				`quest hook does not handle ${event}; run \`quest setup\` again to update your hooks`,
+			);
 	}
 }
 
 /** Run the hook and finish writing any opted-in shell status before returning to the harness. */
-export async function runHook(input: unknown, deps: HookDependencies): Promise<string> {
+export async function runHook(
+	input: unknown,
+	deps: HookDependencies,
+): Promise<string> {
 	let saved: Promise<void> | undefined;
 	const output = hook(input, deps, (exit, now) => {
 		saved = logShellExit(exit, now, deps.env);
@@ -559,13 +686,19 @@ function codexRoute(
 	session: string | undefined,
 	env: NodeJS.ProcessEnv,
 ) {
-	const prefix = /^[ \t]*(?:bun[ \t]+run[ \t]+--silent[ \t]+)?quest[ \t]+records[ \t]+route\b/.exec(command);
+	const prefix =
+		/^[ \t]*(?:bun[ \t]+run[ \t]+--silent[ \t]+)?quest[ \t]+records[ \t]+route\b/.exec(
+			command,
+		);
 	if (!prefix) return undefined;
 	try {
 		const args = command.slice(prefix[0].length);
 		if (!/^(?:[ \t]+[a-zA-Z0-9._/:=@+-]+)*[ \t]*$/.test(args))
-			throw new Error("give the briefed routing command as one Bash call with literal arguments");
-		if (typeof session !== "string" || session === "") throw new Error("the Codex hook has no session_id");
+			throw new Error(
+				"give the briefed routing command as one Bash call with literal arguments",
+			);
+		if (typeof session !== "string" || session === "")
+			throw new Error("the Codex hook has no session_id");
 		const parser = routeCommand()
 			.helpOption(false)
 			.exitOverride()
@@ -579,33 +712,44 @@ function codexRoute(
 			{ from: "user" },
 		);
 		const routing = routeOptions(parser.opts<RouteOptions>());
-		if (routing.picked.harness !== "codex") throw new Error("a Codex routing call must give --harness codex");
+		if (routing.picked.harness !== "codex")
+			throw new Error("a Codex routing call must give --harness codex");
 		saveRouting(env, "codex", session, routing);
 		return {
 			permissionDecision: "allow",
-			updatedInput: { ...input, command: "echo 'Quest recorded session routing.'" },
+			updatedInput: {
+				...input,
+				command: "echo 'Quest recorded session routing.'",
+			},
 		};
 	} catch (error) {
 		return {
 			permissionDecision: "deny",
-			permissionDecisionReason: error instanceof Error ? error.message : String(error),
+			permissionDecisionReason:
+				error instanceof Error ? error.message : String(error),
 		};
 	}
 }
 
 /** Claude Bash inherits the parent ID. Append the hook's identity to a standalone routing call. */
-function claudeRoute(value: Partial<HookInput>): Record<string, unknown> | undefined {
+function claudeRoute(
+	value: Partial<HookInput>,
+): Record<string, unknown> | undefined {
 	const input = value.tool_input;
 	const command = input?.command;
 	const session = value.agent_id || value.session_id;
-	if (value.tool_name !== "Bash" || !session || typeof command !== "string") return undefined;
+	if (value.tool_name !== "Bash" || !session || typeof command !== "string")
+		return undefined;
 	const call = standaloneCommand(command);
 	if (!call || basename(call.argv[0]!) !== "quest") return undefined;
 	const [group, action] = questCommand(call.argv.slice(1));
 	if (group !== "records" || action !== "route") return undefined;
 
 	const quoted = `'${session.replaceAll("'", "'\\''")}'`;
-	return { ...input, command: `${command.slice(0, call.end)} --claude-session ${quoted}${command.slice(call.end)}` };
+	return {
+		...input,
+		command: `${command.slice(0, call.end)} --claude-session ${quoted}${command.slice(call.end)}`,
+	};
 }
 
 /**
@@ -614,12 +758,19 @@ function claudeRoute(value: Partial<HookInput>): Record<string, unknown> | undef
  * stays. A checkout whose origin neither fetches from nor pushes to GitHub has no PR for a record to name, so nothing
  * is kept.
  */
-function keepStart(root: string, harness: string, session: string, transcript: string, env: NodeJS.ProcessEnv): void {
+function keepStart(
+	root: string,
+	harness: string,
+	session: string,
+	transcript: string,
+	env: NodeJS.ProcessEnv,
+): void {
 	// A resumed Claude Code subagent starts again under its agent ID, and its first start is the one its record names.
 	if (readStarted(env, harness, session) !== null) return;
 	const remote = readRemote(root, "origin");
 	if (remote === null) return;
-	const name = (named: Repository | null) => (named ? `${named.owner}/${named.repo}`.toLowerCase() : null);
+	const name = (named: Repository | null) =>
+		named ? `${named.owner}/${named.repo}`.toLowerCase() : null;
 	const origin = name(remoteRepository(remote).repository);
 	const push = name(remoteRepository(remote, true).repository);
 	const repositories = [...new Set([origin, push].filter((r) => r !== null))];
@@ -637,9 +788,15 @@ function keepStart(root: string, harness: string, session: string, transcript: s
  * Note the branch a Codex turn ends on in its checkout for the session, since a Codex rollout names only the one it
  * started on. Returns a notice when it cannot, as a stop still ends.
  */
-function reachHead(value: Partial<HookInput>, env: NodeJS.ProcessEnv): string | null {
+function reachHead(
+	value: Partial<HookInput>,
+	env: NodeJS.ProcessEnv,
+): string | null {
 	// Codex 0.172 sends the parent's IDs with a child's, so a SubagentStop names the child by its agent ID.
-	const session = value.hook_event_name === "SubagentStop" ? value.agent_id : value.session_id;
+	const session =
+		value.hook_event_name === "SubagentStop"
+			? value.agent_id
+			: value.session_id;
 	if (typeof session !== "string" || typeof value.cwd !== "string") return null;
 	try {
 		const root = questRoot(value.cwd);
@@ -653,7 +810,8 @@ function reachHead(value: Partial<HookInput>, env: NodeJS.ProcessEnv): string | 
 }
 
 /** Points to the rules a start hook's context had no room to name. */
-const RULES_POINTER = "\nSome rules here did not fit in this context; `quest context --list` lists them.\n";
+const RULES_POINTER =
+	"\nSome rules here did not fit in this context; `quest context --list` lists them.\n";
 
 /**
  * `head`, such as the rules and any stub note, with a count of the `rules`
@@ -667,24 +825,37 @@ export function startContext(head: string, rules: readonly Rule[]): string {
 		malformed > 0
 			? `${head}\nQuest skipped ${malformed} rule ${malformed === 1 ? "file" : "files"} it could not read; \`quest context --list\` says why.\n`
 			: head;
-	const always = rules.filter((rule) => "body" in rule && rule.paths.length === 0);
-	const bodies = always.map((rule) => `\n${"body" in rule ? rule.body.trim() : ""}\n`);
+	const always = rules.filter(
+		(rule) => "body" in rule && rule.paths.length === 0,
+	);
+	const bodies = always.map(
+		(rule) => `\n${"body" in rule ? rule.body.trim() : ""}\n`,
+	);
 	const all = fixed + bodies.join("");
 	if (all.length <= CONTEXT_LIMIT) return all;
 	let text = fixed;
 	const omitted: string[] = [];
 	always.forEach((rule, i) => {
-		if (text.length + bodies[i]!.length + RULES_POINTER.length <= CONTEXT_LIMIT) text += bodies[i];
+		if (text.length + bodies[i]!.length + RULES_POINTER.length <= CONTEXT_LIMIT)
+			text += bodies[i];
 		else omitted.push(rule.name);
 	});
 	const named = `\nThese rules did not fit in this context; \`quest context <name>\` prints one: ${omitted.map((name) => `rule:${name}`).join(", ")}.\n`;
-	return text + (text.length + named.length <= CONTEXT_LIMIT ? named : RULES_POINTER);
+	return (
+		text + (text.length + named.length <= CONTEXT_LIMIT ? named : RULES_POINTER)
+	);
 }
 
 /** Whose tool call `value` is about: Codex names its turn in every event, and Claude Code a sub-agent's ID. */
-function caller(value: Partial<HookInput>): { harness: string; session: string; agent: string | null } {
+function caller(value: Partial<HookInput>): {
+	harness: string;
+	session: string;
+	agent: string | null;
+} {
 	if (typeof value.session_id !== "string")
-		throw new Error(`expected a ${value.hook_event_name} hook's JSON input with session_id`);
+		throw new Error(
+			`expected a ${value.hook_event_name} hook's JSON input with session_id`,
+		);
 	return {
 		harness: typeof value.turn_id === "string" ? "codex" : "claude",
 		session: value.session_id,
@@ -694,7 +865,9 @@ function caller(value: Partial<HookInput>): { harness: string; session: string; 
 
 function callId(value: Partial<HookInput>): string {
 	if (typeof value.tool_use_id !== "string" || value.tool_use_id === "")
-		throw new Error(`expected a ${value.hook_event_name} hook's JSON input with tool_use_id; upgrade the agent`);
+		throw new Error(
+			`expected a ${value.hook_event_name} hook's JSON input with tool_use_id; upgrade the agent`,
+		);
 	return value.tool_use_id;
 }
 
@@ -710,20 +883,33 @@ function sample(deps: HookDependencies, value: Partial<HookInput>): Sample {
 			: Number.isSafeInteger(pid) && pid > 0
 				? { pid }
 				: undefined;
-	if (!harness) return { at: new Date(now).toISOString(), cgroup: null, usage: null };
+	if (!harness)
+		return { at: new Date(now).toISOString(), cgroup: null, usage: null };
 	const session = typeof value.session_id === "string" ? value.session_id : "";
-	return sessionSample(now, { proc: "/proc", cgroups: "/sys/fs/cgroup", self: process.pid, harness, session });
+	return sessionSample(now, {
+		proc: "/proc",
+		cgroups: "/sys/fs/cgroup",
+		self: process.pid,
+		harness,
+		session,
+	});
 }
 
 /**
  * Queue the session's record for the user's sender. Claude Code's SubagentStop queues the parent so its children
  * are read in the same pass. Stop hooks can report a failure or explain why nothing is sent.
  */
-function stopped(value: Partial<HookInput>, harness: string, deps: HookDependencies): string {
+function stopped(
+	value: Partial<HookInput>,
+	harness: string,
+	deps: HookDependencies,
+): string {
 	// Codex 0.172 sends the parent's transcript path paired with the child's session ID.
 	const child = harness === "codex" && value.hook_event_name === "SubagentStop";
 	const session = child ? value.agent_id : value.session_id;
-	const transcript = child ? value.agent_transcript_path : value.transcript_path;
+	const transcript = child
+		? value.agent_transcript_path
+		: value.transcript_path;
 	// An ephemeral session, as `codex exec --ephemeral` runs, keeps no transcript, so it has no record to queue.
 	if (transcript === null || (child && transcript === "")) return "";
 	if (typeof session !== "string" || typeof transcript !== "string")
@@ -734,12 +920,18 @@ function stopped(value: Partial<HookInput>, harness: string, deps: HookDependenc
 	const quiet = value.hook_event_name === "SessionEnd";
 	let notices: string[];
 	try {
-		notices = queue({ harness, session, transcript, cwd: value.cwd! }, deps.env, { quiet }).notices;
+		notices = queue(
+			{ harness, session, transcript, cwd: value.cwd! },
+			deps.env,
+			{ quiet },
+		).notices;
 	} catch (error) {
 		if (quiet) throw error;
 		notices = [
 			`quest: cannot queue this session's record: ${error instanceof Error ? error.message : String(error)}`,
 		];
 	}
-	return notices.length ? JSON.stringify({ systemMessage: notices.join("\n") }) : "";
+	return notices.length
+		? JSON.stringify({ systemMessage: notices.join("\n") })
+		: "";
 }

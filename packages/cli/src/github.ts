@@ -2,7 +2,11 @@
 import { execFileSync } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { GitHubDependencies } from "@kixel-ai/quest-core/github/client";
-import { InputError, type PullRequest, type Repository } from "@kixel-ai/quest-core/core";
+import {
+	InputError,
+	type PullRequest,
+	type Repository,
+} from "@kixel-ai/quest-core/core";
 import { GitError, git } from "./git";
 import { countGitHubRequests } from "./github-requests";
 import { diskResponseCache, responseCacheDirectory } from "./response-cache";
@@ -17,13 +21,25 @@ export function pullRequest(value: string, root: string): PullRequest {
 		} catch {
 			origin = null;
 		}
-		if (!origin) throw new InputError(`${root} is not a checkout with an origin remote: ${outside}`);
+		if (!origin)
+			throw new InputError(
+				`${root} is not a checkout with an origin remote: ${outside}`,
+			);
 		const { repository } = remoteRepository(origin);
-		if (!repository) throw new InputError(`origin does not name a github.com repository: ${outside}`);
+		if (!repository)
+			throw new InputError(
+				`origin does not name a github.com repository: ${outside}`,
+			);
 		return { ...repository, number: Number(value) };
 	}
-	const match = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/([1-9]\d*)\/?(?:[?#].*)?$/.exec(value);
-	if (!match) throw new InputError("expected a GitHub pull request URL or a PR number in origin");
+	const match =
+		/^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/([1-9]\d*)\/?(?:[?#].*)?$/.exec(
+			value,
+		);
+	if (!match)
+		throw new InputError(
+			"expected a GitHub pull request URL or a PR number in origin",
+		);
 	return { owner: match[1], repo: match[2], number: Number(match[3]) };
 }
 
@@ -76,13 +92,19 @@ export function readRemote(root: string, name: string): Remote | null {
 }
 
 /** The URLs `git remote get-url [--push]` prints for `name`, from one `git remote -v`. */
-function rewritten(root: string, name: string): { fetch: string; push: string } {
+function rewritten(
+	root: string,
+	name: string,
+): { fetch: string; push: string } {
 	const urls: { fetch?: string; push?: string } = {};
 	// `<name>\t<url> (fetch|push)` for each URL of every remote, a partial clone's fetch followed by
 	// ` [<filter>]`; get-url prints the first of each.
 	for (const line of git(root, ["remote", "-v"]).split("\n")) {
-		const match = /^([^\t]+)\t(.*) \((fetch|push)\)(?: \[[^\]]*\])?$/.exec(line);
-		if (match !== null && match[1] === name) urls[match[3] as "fetch" | "push"] ??= match[2];
+		const match = /^([^\t]+)\t(.*) \((fetch|push)\)(?: \[[^\]]*\])?$/.exec(
+			line,
+		);
+		if (match !== null && match[1] === name)
+			urls[match[3] as "fetch" | "push"] ??= match[2];
 	}
 	if (urls.fetch === undefined) throw new Error(`no ${name} remote`);
 	return { fetch: urls.fetch, push: urls.push ?? urls.fetch };
@@ -100,8 +122,12 @@ export function requireRemote(root: string, name: string): Remote {
  * repository it names. The configured URL comes first, so a rewrite
  * (`insteadOf`) to another host still names GitHub; otherwise the rewritten one.
  */
-export function remoteRepository(remote: Remote, push = false): { url: string; repository: Repository | null } {
-	const configured = (push ? remote.configured.push : null) ?? remote.configured.fetch;
+export function remoteRepository(
+	remote: Remote,
+	push = false,
+): { url: string; repository: Repository | null } {
+	const configured =
+		(push ? remote.configured.push : null) ?? remote.configured.fetch;
 	const named = githubRepository(configured);
 	if (named !== null) return { url: configured, repository: named };
 	const url = push ? remote.used().push : remote.used().fetch;
@@ -144,12 +170,18 @@ export function gitHubDependencies(
 	let token = process.env.GH_TOKEN || process.env.GITHUB_TOKEN;
 	if (!token) {
 		try {
-			token = execFileSync("gh", ["auth", "token", "--hostname", "github.com"], {
-				encoding: "utf8",
-				stdio: ["ignore", "pipe", "pipe"],
-			}).trim();
+			token = execFileSync(
+				"gh",
+				["auth", "token", "--hostname", "github.com"],
+				{
+					encoding: "utf8",
+					stdio: ["ignore", "pipe", "pipe"],
+				},
+			).trim();
 		} catch {
-			throw new Error("set GH_TOKEN or GITHUB_TOKEN, or sign in with gh auth login");
+			throw new Error(
+				"set GH_TOKEN or GITHUB_TOKEN, or sign in with gh auth login",
+			);
 		}
 	}
 	if (!token) throw new Error("GitHub authentication returned an empty token");

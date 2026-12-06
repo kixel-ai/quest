@@ -35,7 +35,9 @@ export function isolated(command: string): string {
  */
 export const DRIVER =
 	"if quest help resolve </dev/null >/dev/null 2>&1; then " +
-	isolated("quest resolve %A %O %B --marker-size=%L --ours-label=%X --base-label=%S --theirs-label=%Y") +
+	isolated(
+		"quest resolve %A %O %B --marker-size=%L --ours-label=%X --base-label=%S --theirs-label=%Y",
+	) +
 	'if [ "$quest_merge_status" -le 1 ]; then exit "$quest_merge_status"; fi; ' +
 	"quest_merge_reason='quest resolve failed'; else quest_merge_reason='no quest resolve on PATH'; fi; " +
 	"git merge-file --marker-size=%L -L %X -L %S -L %Y %A %O %B && exit 0; quest_merge_status=$?; " +
@@ -78,7 +80,12 @@ export interface ResolveOptions {
  * Refuses, as git does, a file that looks binary, and one that is not UTF-8,
  * so the driver falls back to git's own merge rather than rewrite its bytes.
  */
-export function resolveFile(ours: string, base: string, theirs: string, options: ResolveOptions = {}): number {
+export function resolveFile(
+	ours: string,
+	base: string,
+	theirs: string,
+	options: ResolveOptions = {},
+): number {
 	const markerSize = options.markerSize ?? MARKER_SIZE;
 	if (!Number.isSafeInteger(markerSize) || markerSize <= 0)
 		throw new Error("marker size must be a positive safe integer");
@@ -92,7 +99,8 @@ export function resolveFile(ours: string, base: string, theirs: string, options:
 	const [o, b, t] = [ours, base, theirs].map((file) => {
 		const bytes = readFileSync(file);
 		// Git's own test for a binary file: a NUL in its first 8000 bytes.
-		if (bytes.subarray(0, 8000).includes(0)) throw new Error(`cannot merge binary file ${file}`);
+		if (bytes.subarray(0, 8000).includes(0))
+			throw new Error(`cannot merge binary file ${file}`);
 		try {
 			return UTF8.decode(bytes);
 		} catch {
@@ -110,6 +118,8 @@ const UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 /** Whether unresolved conflicts show the base too, as `merge.conflictStyle` says. */
 function diff3(): boolean {
-	const style = spawnSync("git", ["config", "--get", "merge.conflictStyle"], { encoding: "utf8" });
+	const style = spawnSync("git", ["config", "--get", "merge.conflictStyle"], {
+		encoding: "utf8",
+	});
 	return ["diff3", "zdiff3"].includes(style.stdout?.trim() ?? "");
 }

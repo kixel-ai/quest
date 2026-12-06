@@ -1,4 +1,8 @@
-import { INGEST, QUEUE_REASON_LIMIT, type QueueEvent } from "@kixel-ai/quest-core/core";
+import {
+	INGEST,
+	QUEUE_REASON_LIMIT,
+	type QueueEvent,
+} from "@kixel-ai/quest-core/core";
 import { ingestTarget } from "./tokens";
 
 /**
@@ -15,10 +19,18 @@ export function queueReporter(
 	const target = ingestTarget(env);
 	if (!target) return undefined;
 	const { url, token } = target;
-	const active = new Map<number, { candidate: string; state: QueueEvent["state"]; since: number }>();
+	const active = new Map<
+		number,
+		{ candidate: string; state: QueueEvent["state"]; since: number }
+	>();
 	let refused = false;
 	let id: Promise<number> | undefined;
-	return (number: number, candidate: string, state: QueueEvent["state"], reason?: string) => {
+	return (
+		number: number,
+		candidate: string,
+		state: QueueEvent["state"],
+		reason?: string,
+	) => {
 		if (refused) return;
 		const last = active.get(number);
 		if (last?.candidate === candidate && last.state === state) return;
@@ -30,11 +42,13 @@ export function queueReporter(
 			candidate,
 			state,
 			at: new Date(now).toISOString(),
-			durationMs: last?.candidate === candidate ? Math.max(0, now - last.since) : null,
+			durationMs:
+				last?.candidate === candidate ? Math.max(0, now - last.since) : null,
 			reason: reason?.slice(0, QUEUE_REASON_LIMIT) ?? null,
 		};
 		// An older candidate's outcome, resolved late, leaves a newer candidate's timing alone.
-		if (state !== "landed" && state !== "dropped") active.set(number, { candidate, state, since: now });
+		if (state !== "landed" && state !== "dropped")
+			active.set(number, { candidate, state, since: now });
 		else if (last?.candidate === candidate) active.delete(number);
 		void (async () => {
 			// A failed read is read again by the next event, rather than failing every post until a restart.
@@ -47,13 +61,18 @@ export function queueReporter(
 				method: "POST",
 				redirect: "error",
 				signal: AbortSignal.timeout(10_000),
-				headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+				headers: {
+					authorization: `Bearer ${token}`,
+					"content-type": "application/json",
+				},
 				body: JSON.stringify(posted),
 			});
 			if (response.status === 401) refused = true;
 			await response.body?.cancel();
 			if (!response.ok) throw new Error(`HTTP ${response.status}`);
-		})().catch((error: unknown) => deps.warn(`quest land: posting queue event failed: ${String(error)}`));
+		})().catch((error: unknown) =>
+			deps.warn(`quest land: posting queue event failed: ${String(error)}`),
+		);
 	};
 }
 

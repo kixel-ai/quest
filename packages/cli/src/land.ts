@@ -1,8 +1,19 @@
 import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
 
-import { isHoldLabel, isQuest, refused, remove, type Repository } from "@kixel-ai/quest-core/core";
-import { LAND_CHECK, type Reason, pin, pinned } from "@kixel-ai/quest-core/github/land";
+import {
+	isHoldLabel,
+	isQuest,
+	refused,
+	remove,
+	type Repository,
+} from "@kixel-ai/quest-core/core";
+import {
+	LAND_CHECK,
+	type Reason,
+	pin,
+	pinned,
+} from "@kixel-ai/quest-core/github/land";
 import { programEnvironment } from "./program";
 import {
 	GitHub,
@@ -19,8 +30,16 @@ import {
 } from "@kixel-ai/quest-core/github/client";
 import type { WorkflowRun } from "@kixel-ai/quest-core/github/checks";
 import { appOf } from "@kixel-ai/quest-core/github/checks";
-import { classifyCheck, reported, type Needs } from "@kixel-ai/quest-core/github/status";
-import { type Carried, describe, readSignals } from "@kixel-ai/quest-core/github/signals";
+import {
+	classifyCheck,
+	reported,
+	type Needs,
+} from "@kixel-ai/quest-core/github/status";
+import {
+	type Carried,
+	describe,
+	readSignals,
+} from "@kixel-ai/quest-core/github/signals";
 import type { LandingReceipt, Method } from "@kixel-ai/quest-core/core";
 import { committedSources } from "./tree";
 import { isolated } from "./resolve";
@@ -32,18 +51,24 @@ const PULL = `query($id: ID!) { node(id: $id) { ... on PullRequest {
 } } }`;
 
 /** Read the live pull request fields used by the landing watcher. */
-export async function readPull(github: GitHub, id: string): Promise<ObjectValue> {
+export async function readPull(
+	github: GitHub,
+	id: string,
+): Promise<ObjectValue> {
 	return object((await github.graphql(PULL, { id })).node);
 }
 
 /** Whether another session holds the PR with a hold label, such as `/quest-iterate`'s `quest:active`. */
 export const isHeld = (pull: ObjectValue): boolean =>
-	array(object(pull.labels).nodes).some((label) => isHoldLabel(string(label.name)));
+	array(object(pull.labels).nodes).some((label) =>
+		isHoldLabel(string(label.name)),
+	);
 
 /** Why the live PR description blocks landing, or null if it passes. */
 export function causedByRefusal(pull: ObjectValue): string | null {
 	const body = pull.body;
-	if (typeof body !== "string") throw new Error("invalid GitHub response: expected a pull request body");
+	if (typeof body !== "string")
+		throw new Error("invalid GitHub response: expected a pull request body");
 	return refused(body);
 }
 
@@ -81,7 +106,12 @@ export interface Target {
  * Queue `head` for the gate: auto-merge with `method`, a method the base allows, whose commit body
  * pins it. The request only signals the queue, so its method never decides how the gate lands.
  */
-export function enqueue(github: GitHub, id: string, head: string, method: Method): Promise<LandingReceipt> {
+export function enqueue(
+	github: GitHub,
+	id: string,
+	head: string,
+	method: Method,
+): Promise<LandingReceipt> {
 	return github.land({ action: "arm", id, head, method, body: pin(head) });
 }
 
@@ -183,11 +213,14 @@ export const UPHELD: Record<string, string> = {
 	creation: "the gate never creates the base",
 	deletion: "the gate never deletes the base",
 	non_fast_forward: "GitHub merges each PR onto the current base",
-	required_linear_history: "the gate lands squash commits in a line, and refuses merge-commit landing on such a base",
+	required_linear_history:
+		"the gate lands squash commits in a line, and refuses merge-commit landing on such a base",
 	pull_request:
 		"each PR's review decision must not block it, and its review threads must be resolved if the rule says so",
-	required_status_checks: "each required check must pass on each PR's head, from the app the rule names",
-	workflows: "each job of each required workflow must pass on each PR's head, which waits until the workflow reports",
+	required_status_checks:
+		"each required check must pass on each PR's head, from the app the rule names",
+	workflows:
+		"each job of each required workflow must pass on each PR's head, which waits until the workflow reports",
 	copilot_code_review: "it requests a review and blocks nothing",
 };
 
@@ -195,15 +228,19 @@ export const UPHELD: Record<string, string> = {
 function unheld(rule: ObjectValue, method: LandMethod): string | null {
 	const type = string(rule.type);
 	if (!(type in UPHELD)) return type;
-	if (type === "required_linear_history") return method === "merge" ? `${type} (with merge commits)` : null;
+	if (type === "required_linear_history")
+		return method === "merge" ? `${type} (with merge commits)` : null;
 	if (type !== "pull_request") return null;
 	// The review decision covers approvals, code owners, and stale reviews, but not these.
 	const parameters = rule.parameters == null ? {} : object(rule.parameters);
 	const methods = parameters.allowed_merge_methods;
 	const reviewers = parameters.required_reviewers;
 	const settings = [
-		parameters.require_last_push_approval === true && "require_last_push_approval",
-		Array.isArray(methods) && !methods.includes(method) && `allowed_merge_methods without ${method}`,
+		parameters.require_last_push_approval === true &&
+			"require_last_push_approval",
+		Array.isArray(methods) &&
+			!methods.includes(method) &&
+			`allowed_merge_methods without ${method}`,
 		Array.isArray(reviewers) && reviewers.length > 0 && "required_reviewers",
 	].filter((setting) => setting !== false);
 	return settings.length > 0 ? `${type} (${settings.join(", ")})` : null;
@@ -218,7 +255,8 @@ export const UPHELD_CLASSIC: Record<string, string> = {
 		"each required check must pass on each PR's head, from the app it names, and the gate builds each PR on the current base",
 	required_pull_request_reviews: "each PR's review decision must not block it",
 	required_conversation_resolution: "each PR's review threads must be resolved",
-	required_linear_history: "the gate lands squash commits in a line, and refuses merge-commit landing on such a base",
+	required_linear_history:
+		"the gate lands squash commits in a line, and refuses merge-commit landing on such a base",
 	block_creations: "the gate never creates the base",
 	allow_force_pushes: "it only loosens the base",
 	allow_deletions: "it only loosens the base",
@@ -232,9 +270,11 @@ function unheldClassic(protection: ObjectValue, method: LandMethod): string[] {
 		// A setting is on unless it says it is off; one without `enabled`, such as `restrictions`, is on when present.
 		if (value == null || object(value).enabled === false) return [];
 		if (!(setting in UPHELD_CLASSIC)) return [setting];
-		if (setting === "required_linear_history" && method === "merge") return [`${setting} (with merge commits)`];
+		if (setting === "required_linear_history" && method === "merge")
+			return [`${setting} (with merge commits)`];
 		// As for rulesets, the review decision does not cover approval of the last push.
-		return setting === "required_pull_request_reviews" && object(value).require_last_push_approval === true
+		return setting === "required_pull_request_reviews" &&
+			object(value).require_last_push_approval === true
 			? [`${setting} (require_last_push_approval)`]
 			: [];
 	});
@@ -244,7 +284,11 @@ function unheldClassic(protection: ObjectValue, method: LandMethod): string[] {
  * The base's classic protection, or null when it has none. Reading it needs administration read,
  * and an unreadable protection is never taken as none.
  */
-async function classicProtection(github: GitHub, repository: Repository, ref: string): Promise<ObjectValue | null> {
+async function classicProtection(
+	github: GitHub,
+	repository: Repository,
+	ref: string,
+): Promise<ObjectValue | null> {
 	const path = `${repositoryPath(repository)}/branches/${encodeURIComponent(ref)}/protection`;
 	const unreadable = (why: string) =>
 		new Error(
@@ -254,7 +298,8 @@ async function classicProtection(github: GitHub, repository: Repository, ref: st
 	try {
 		response = await github.request(path, { allow: [404] });
 	} catch (error) {
-		if (error instanceof GitHubDeadline || !(error instanceof Error)) throw error;
+		if (error instanceof GitHubDeadline || !(error instanceof Error))
+			throw error;
 		throw unreadable(error.message);
 	}
 	const body = object(await response.json());
@@ -271,9 +316,16 @@ const THREADS = `query($id: ID!, $after: String) {
 /** How many of a PR's review threads are unresolved. */
 async function unresolved(github: GitHub, id: string): Promise<number> {
 	let count = 0;
-	for (let after: string | null = null; ;) {
-		const threads = object(object(object((await github.graphql(THREADS, { id, after })).node).reviewThreads));
-		count += array(threads.nodes).filter((thread) => thread.isResolved !== true).length;
+	for (let after: string | null = null; ; ) {
+		const threads = object(
+			object(
+				object((await github.graphql(THREADS, { id, after })).node)
+					.reviewThreads,
+			),
+		);
+		count += array(threads.nodes).filter(
+			(thread) => thread.isResolved !== true,
+		).length;
 		const info = object(threads.pageInfo);
 		if (info.hasNextPage !== true) return count;
 		after = string(info.endCursor);
@@ -284,13 +336,21 @@ async function unresolved(github: GitHub, id: string): Promise<number> {
  * What a landing PR's head carries unread: a head the gate merged the base into after its pin carries the pin's
  * signals since the pick, and whatever the land fixer's history carries for the pin or the head.
  */
-function carriedFrom(node: ObjectValue, carried: QueueOptions["carried"]): Carried | undefined {
+function carriedFrom(
+	node: ObjectValue,
+	carried: QueueOptions["carried"],
+): Carried | undefined {
 	const request = object(node.autoMergeRequest);
 	const head = string(node.headRefOid);
-	const approved = pinned(typeof request.commitBody === "string" ? request.commitBody : "");
+	const approved = pinned(
+		typeof request.commitBody === "string" ? request.commitBody : "",
+	);
 	const fixed = carried?.(Number(node.number), approved ?? head);
 	if (approved === null || approved === head) return fixed;
-	return { heads: [approved, ...(fixed?.heads ?? [])], picked: fixed?.picked ?? string(request.enabledAt) };
+	return {
+		heads: [approved, ...(fixed?.heads ?? [])],
+		picked: fixed?.picked ?? string(request.enabledAt),
+	};
 }
 
 /** How `resolveQueue` reads its picks beyond what GitHub says. */
@@ -317,7 +377,9 @@ export async function resolveQueue(
 	const { acceptHead, carried } = options;
 	const github = new GitHub(deps);
 	const name = `${repository.owner}/${repository.repo}`;
-	const settings = object(await (await github.request(repositoryPath(repository))).json());
+	const settings = object(
+		await (await github.request(repositoryPath(repository))).json(),
+	);
 	const ref = target.base ?? string(settings.default_branch);
 	// A setting hidden from the token counts as allowed, leaving GitHub to refuse.
 	if (settings[ALLOWS[target.method]] === false) {
@@ -333,7 +395,9 @@ export async function resolveQueue(
 	}
 	const refused = needs.rules.flatMap((rule) => {
 		const what = unheld(rule, target.method);
-		return what === null ? [] : [`${what} from ruleset ${String(rule.ruleset_id)}`];
+		return what === null
+			? []
+			: [`${what} from ruleset ${String(rule.ruleset_id)}`];
 	});
 	if (refused.length > 0) {
 		throw new Error(
@@ -341,15 +405,20 @@ export async function resolveQueue(
 		);
 	}
 	// A workflow from a repository the token cannot read is named by id, which no job can match.
-	const unreadable = needs.workflows.filter((key) => key.startsWith("repository "));
+	const unreadable = needs.workflows.filter((key) =>
+		key.startsWith("repository "),
+	);
 	if (unreadable.length > 0) {
 		throw new Error(
 			`${name}'s ${ref} requires workflows from repositories the gate cannot read, so no job can satisfy them: ${unreadable.join(", ")}`,
 		);
 	}
 	// Classic protection's required checks are already among `needs.checks`.
-	const classic = needs.classic ? await classicProtection(github, repository, ref) : null;
-	const unmodeled = classic === null ? [] : unheldClassic(classic, target.method);
+	const classic = needs.classic
+		? await classicProtection(github, repository, ref)
+		: null;
+	const unmodeled =
+		classic === null ? [] : unheldClassic(classic, target.method);
 	if (unmodeled.length > 0) {
 		throw new Error(
 			`${name}'s ${ref} has classic branch protection settings the gate does not uphold, and its merge bypasses them: ${unmodeled.join(", ")}. It upholds only ${Object.keys(UPHELD_CLASSIC).join(", ")}`,
@@ -380,7 +449,8 @@ export async function resolveQueue(
 			qualified: `refs/heads/${ref}`,
 			after,
 		});
-		if (data.repository === null) throw new Error(`cannot read ${name}; check the repository and token`);
+		if (data.repository === null)
+			throw new Error(`cannot read ${name}; check the repository and token`);
 		const repo = object(data.repository);
 		if (repo.ref === null) throw new Error(`${name} has no branch ${ref}`);
 		sha ??= string(object(object(repo.ref).target).oid);
@@ -398,9 +468,15 @@ export async function resolveQueue(
 		eject: [],
 		waiting: [],
 	};
-	const landing = nodes.filter((node) => node.autoMergeRequest !== null && node.isDraft !== true);
-	const order = (node: ObjectValue) => string(object(node.autoMergeRequest).enabledAt);
-	landing.sort((a, b) => order(a).localeCompare(order(b)) || Number(a.number) - Number(b.number));
+	const landing = nodes.filter(
+		(node) => node.autoMergeRequest !== null && node.isDraft !== true,
+	);
+	const order = (node: ObjectValue) =>
+		string(object(node.autoMergeRequest).enabledAt);
+	landing.sort(
+		(a, b) =>
+			order(a).localeCompare(order(b)) || Number(a.number) - Number(b.number),
+	);
 	const held = await readSignals(
 		github,
 		repository,
@@ -415,7 +491,9 @@ export async function resolveQueue(
 	for (const node of landing) {
 		const request = object(node.autoMergeRequest);
 		const head = string(node.headRefOid);
-		const approved = pinned(typeof request.commitBody === "string" ? request.commitBody : "");
+		const approved = pinned(
+			typeof request.commitBody === "string" ? request.commitBody : "",
+		);
 		const entry: Entry = {
 			id: string(node.id),
 			number: Number(node.number),
@@ -425,34 +503,56 @@ export async function resolveQueue(
 			head,
 			approved: approved ?? head,
 			maintainerCanModify: node.maintainerCanModify === true,
-			repository: node.headRepository === null ? name : string(object(node.headRepository).nameWithOwner),
+			repository:
+				node.headRepository === null
+					? name
+					: string(object(node.headRepository).nameWithOwner),
 			branch: string(node.headRefName),
 		};
-		const eject = (reason: Reason, detail: string) => plan.eject.push(ejection(entry, reason, detail));
+		const eject = (reason: Reason, detail: string) =>
+			plan.eject.push(ejection(entry, reason, detail));
 		if (approved === null) {
-			eject("not_pinned", "auto-merge was enabled without `quest merge --land`, which pins the head to land");
+			eject(
+				"not_pinned",
+				"auto-merge was enabled without `quest merge --land`, which pins the head to land",
+			);
 		} else if (approved !== head && !acceptHead?.(entry)) {
-			eject("head_moved", `its head moved from ${approved} to ${head} after it was queued`);
+			eject(
+				"head_moved",
+				`its head moved from ${approved} to ${head} after it was queued`,
+			);
 		} else if (node.reviewDecision === "CHANGES_REQUESTED") {
 			eject("changes_requested", "a reviewer requested changes");
 		} else if (resolution && (await unresolved(github, entry.id)) > 0) {
-			eject("unresolved_conversations", "it has unresolved review threads; resolve them and land it again");
-		} else if (held.get(entry.number)?.head === head && held.get(entry.number)!.signals.length > 0) {
+			eject(
+				"unresolved_conversations",
+				"it has unresolved review threads; resolve them and land it again",
+			);
+		} else if (
+			held.get(entry.number)?.head === head &&
+			held.get(entry.number)!.signals.length > 0
+		) {
 			eject(
 				"unanswered_signal",
 				`its head is held by ${describe(held.get(entry.number)!.signals)}; push a fix, or answer each by a thread reply or a comment linking its review or decision, then land it again`,
 			);
 		} else {
 			// The queue's first page holds the head's checks, unless the head moved from the pin since.
-			const commit = object(object(array(object(node.commits).nodes)[0]).commit);
-			const rollup = commit.oid === approved ? commit.statusCheckRollup : undefined;
+			const commit = object(
+				object(array(object(node.commits).nodes)[0]).commit,
+			);
+			const rollup =
+				commit.oid === approved ? commit.statusCheckRollup : undefined;
 			const found = await contexts(github, repository, approved, rollup);
 			const current = await currentChecks(github, repository, approved, found);
 			const unmet = checks(current.checks, required, current.runs, found);
 			// An approval can still arrive on the pinned head, such as an automated reviewer's, so it waits like a check.
 			const approval = node.reviewDecision === "REVIEW_REQUIRED";
 			if (unmet.failing.length > 0) {
-				eject("failed_checks", `required checks or workflows failed on its head: ${unmet.failing.join(", ")}`);
+				eject(
+					"failed_checks",
+					`required checks or workflows failed on its head: ${unmet.failing.join(", ")}`,
+				);
 			} else if (unmet.pending.length > 0 || approval) {
 				// It keeps its auto-merge and its place, and is built once its checks pass and it is approved.
 				plan.waiting!.push({
@@ -515,10 +615,20 @@ export async function requiredChecks(
 	sha: string,
 	required: RequiredCheck[],
 ): Promise<{ failing: string[]; pending: string[] }> {
-	return checks((await currentChecks(github, repository, sha, await contexts(github, repository, sha))).checks, {
-		checks: required,
-		workflows: [],
-	});
+	return checks(
+		(
+			await currentChecks(
+				github,
+				repository,
+				sha,
+				await contexts(github, repository, sha),
+			)
+		).checks,
+		{
+			checks: required,
+			workflows: [],
+		},
+	);
 }
 
 /**
@@ -541,24 +651,38 @@ function checks(
 		const jobs = latest.filter((context) => reported(context).workflow === key);
 		const suites = new Set(
 			all
-				.filter((context) => reported(context).workflow === key && context.checkSuite != null)
+				.filter(
+					(context) =>
+						reported(context).workflow === key && context.checkSuite != null,
+				)
 				.map((context) => Number(object(context.checkSuite).databaseId)),
 		);
-		const replaced = new Set(runs.filter((run) => suites.has(run.check_suite_id)).map((run) => run.workflow_id));
-		const failed = jobs.filter((context) => classifyCheck(context).outcome === "failing");
+		const replaced = new Set(
+			runs
+				.filter((run) => suites.has(run.check_suite_id))
+				.map((run) => run.workflow_id),
+		);
+		const failed = jobs.filter(
+			(context) => classifyCheck(context).outcome === "failing",
+		);
 		// A finished job does not finish its run, which may still create jobs, and a run replacing a cancelled one may have none yet.
 		const going =
 			jobs.length === 0 ||
 			jobs.some(
 				(context) =>
 					classifyCheck(context).outcome === "pending" ||
-					(context.checkSuite != null && object(context.checkSuite).status !== "COMPLETED"),
+					(context.checkSuite != null &&
+						object(context.checkSuite).status !== "COMPLETED"),
 			) ||
 			// A run's REST repository and path name where it runs, not its workflow file, so a replacement is
 			// matched by workflow id to a run whose check suite reported one of this workflow's jobs.
-			runs.some((run) => run.status !== "completed" && replaced.has(run.workflow_id));
+			runs.some(
+				(run) => run.status !== "completed" && replaced.has(run.workflow_id),
+			);
 		if (failed.length > 0)
-			failing.push(`${key} (${failed.map((context) => classifyCheck(context).check.name).join(", ")})`);
+			failing.push(
+				`${key} (${failed.map((context) => classifyCheck(context).check.name).join(", ")})`,
+			);
 		else if (going) pending.push(key);
 	}
 	for (const need of required.checks) {
@@ -566,12 +690,17 @@ function checks(
 		let reported = false;
 		for (const context of latest) {
 			const { check, outcome } = classifyCheck(context);
-			if (check.name !== need.name || (need.app !== null && appOf(context) !== need.app)) continue;
+			if (
+				check.name !== need.name ||
+				(need.app !== null && appOf(context) !== need.app)
+			)
+				continue;
 			// A name reported by more than one app, or as both a run and a status, counts only once every report passes.
 			if (!reported || result === "passed") result = outcome;
 			reported = true;
 		}
-		const name = need.app === null ? need.name : `${need.name} (from app ${need.app})`;
+		const name =
+			need.app === null ? need.name : `${need.name} (from app ${need.app})`;
 		if (result === "failing") failing.push(name);
 		else if (result === "pending") pending.push(name);
 	}
@@ -612,25 +741,49 @@ function prune(dir: string, head: string): string[] {
 		// A tree `quest check` cannot read is its finding to report, not this edit's.
 		return [];
 	}
-	const modes = new Map(tree.sources.map((source) => [source.path, source.mode]));
-	const texts = remove(tree.sources, (path) => finished.has(path) && !tree.exists(path));
+	const modes = new Map(
+		tree.sources.map((source) => [source.path, source.mode]),
+	);
+	const texts = remove(
+		tree.sources,
+		(path) => finished.has(path) && !tree.exists(path),
+	);
 	for (const [path, text] of texts) {
-		const oid = git(dir, ["hash-object", "-w", "--no-filters", "--stdin"], { input: text });
-		git(dir, ["update-index", "--cacheinfo", `${modes.get(path)},${oid},${path}`]);
+		const oid = git(dir, ["hash-object", "-w", "--no-filters", "--stdin"], {
+			input: text,
+		});
+		git(dir, [
+			"update-index",
+			"--cacheinfo",
+			`${modes.get(path)},${oid},${path}`,
+		]);
 	}
 	return [...texts.keys()];
 }
 
 /** The trusted merge driver and scratch worktree a PR head is prepared in. */
-export function mergeWorktree<T>(root: string, start: string, run: (dir: string, driver: string) => T): T {
+export function mergeWorktree<T>(
+	root: string,
+	start: string,
+	run: (dir: string, driver: string) => T,
+): T {
 	const probe = spawnSync("quest", ["help", "resolve"], { stdio: "ignore" });
 	if (probe.status !== 0) {
-		throw new Error("quest land merges quest files with `quest resolve`, so `quest` must be on PATH");
+		throw new Error(
+			"quest land merges quest files with `quest resolve`, so `quest` must be on PATH",
+		);
 	}
-	const dir = resolve(root, git(root, ["rev-parse", "--git-path", "quest-land"]));
+	const dir = resolve(
+		root,
+		git(root, ["rev-parse", "--git-path", "quest-land"]),
+	);
 	// The driver runs from the git directory, not the chain's worktree, where a
 	// queued PR's `bunfig.toml` or `.env` would configure the trusted `quest`.
-	const trusted = git(root, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+	const trusted = git(root, [
+		"rev-parse",
+		"--path-format=absolute",
+		"--git-common-dir",
+	]);
 	const driver =
 		`d=$PWD && cd '${trusted.replaceAll("'", "'\\''")}' || exit 2; ` +
 		`${isolated('quest resolve "$d"/%A "$d"/%O "$d"/%B')}exit "$quest_merge_status"`;
@@ -645,8 +798,14 @@ export function mergeWorktree<T>(root: string, start: string, run: (dir: string,
 	}
 }
 
-export function contains(root: string, ancestor: string, head: string): boolean {
-	return tryGit(root, ["merge-base", "--is-ancestor", ancestor, head]).status === 0;
+export function contains(
+	root: string,
+	ancestor: string,
+	head: string,
+): boolean {
+	return (
+		tryGit(root, ["merge-base", "--is-ancestor", ancestor, head]).status === 0
+	);
 }
 
 /** A merge whose first parent remains the approved PR head; no PR hooks or config run. */
@@ -654,12 +813,24 @@ export function mergeBase(
 	root: string,
 	head: string,
 	base: string,
-): { head: string; tree: string } | { reason: "merge_conflict"; detail: string } {
+):
+	| { head: string; tree: string }
+	| { reason: "merge_conflict"; detail: string } {
 	return mergeWorktree(root, base, (dir, driver) => {
 		// The driver orders the base's inserts before the PR's.
-		const result = tryGit(dir, ["-c", `merge.quest.driver=${driver}`, "merge", "--no-ff", "--no-commit", head]);
+		const result = tryGit(dir, [
+			"-c",
+			`merge.quest.driver=${driver}`,
+			"merge",
+			"--no-ff",
+			"--no-commit",
+			head,
+		]);
 		if (result.status !== 0)
-			return { reason: "merge_conflict", detail: `${result.stdout}\n${result.stderr}`.trim() };
+			return {
+				reason: "merge_conflict",
+				detail: `${result.stdout}\n${result.stderr}`.trim(),
+			};
 		const pruned = prune(dir, head);
 		const tree = git(dir, ["write-tree"]);
 		const message = pruned.length
@@ -682,8 +853,19 @@ export const BOT = {
 };
 
 /** Remove `entry` from the queue for `reason`. */
-export function ejection(entry: Entry, reason: Reason, detail: string): Ejection {
-	return { id: entry.id, number: entry.number, url: entry.url, enabledAt: entry.enabledAt, reason, detail };
+export function ejection(
+	entry: Entry,
+	reason: Reason,
+	detail: string,
+): Ejection {
+	return {
+		id: entry.id,
+		number: entry.number,
+		url: entry.url,
+		enabledAt: entry.enabledAt,
+		reason,
+		detail,
+	};
 }
 
 /**
@@ -691,15 +873,21 @@ export function ejection(entry: Entry, reason: Reason, detail: string): Ejection
  * reason. A PR whose auto-merge was enabled again since the queue was read is a
  * new entry and is left alone. Returns whether it ejected.
  */
-export async function eject(github: GitHub, plan: Plan, ejection: Ejection): Promise<boolean> {
+export async function eject(
+	github: GitHub,
+	plan: Plan,
+	ejection: Ejection,
+): Promise<boolean> {
 	const data = await github.graphql(
 		"query($id: ID!) { node(id: $id) { ... on PullRequest { state autoMergeRequest { enabledAt } } } }",
 		{ id: ejection.id },
 	);
 	const pull = object(data.node);
 	if (pull.state !== "OPEN") return false;
-	const request = pull.autoMergeRequest === null ? null : object(pull.autoMergeRequest);
-	if (request !== null && string(request.enabledAt) !== ejection.enabledAt) return false;
+	const request =
+		pull.autoMergeRequest === null ? null : object(pull.autoMergeRequest);
+	if (request !== null && string(request.enabledAt) !== ejection.enabledAt)
+		return false;
 	if (request !== null) {
 		await github.graphql(
 			"mutation($id: ID!) { disablePullRequestAutoMerge(input: { pullRequestId: $id }) { clientMutationId } }",
@@ -773,8 +961,13 @@ export function conflicted(root: string, head: string, base: string): string {
 		base,
 	]);
 	const tree = merged.stdout.split("\n")[0];
-	if ((merged.status !== 0 && merged.status !== 1) || !/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(tree))
-		throw new Error(`cannot merge ${base} into ${head}: ${merged.stderr.trim()}`);
+	if (
+		(merged.status !== 0 && merged.status !== 1) ||
+		!/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(tree)
+	)
+		throw new Error(
+			`cannot merge ${base} into ${head}: ${merged.stderr.trim()}`,
+		);
 	return tree;
 }
 
@@ -792,7 +985,11 @@ export function tryGit(
 		maxBuffer: 1 << 30,
 	});
 	if (result.error) throw result.error;
-	return { status: result.status, stdout: result.stdout, stderr: result.stderr };
+	return {
+		status: result.status,
+		stdout: result.stdout,
+		stderr: result.stderr,
+	};
 }
 
 /** Run git, failing loudly; returns its trimmed output. */
@@ -802,7 +999,8 @@ export function git(
 	options: { input?: string; env?: Record<string, string> } = {},
 ): string {
 	const result = tryGit(cwd, args, options);
-	if (result.status !== 0) throw new Error(`git ${args.join(" ")} failed: ${result.stderr.trim()}`);
+	if (result.status !== 0)
+		throw new Error(`git ${args.join(" ")} failed: ${result.stderr.trim()}`);
 	return result.stdout.trim();
 }
 

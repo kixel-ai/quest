@@ -2,7 +2,11 @@ import { join } from "node:path";
 
 import type { SessionRecord } from "@kixel-ai/quest-core/core";
 import { shellCallKeys } from "./calls";
-import { hostMetricsConsent, hostMetricsEnabled, warnHostMetrics } from "./telemetry-config";
+import {
+	hostMetricsConsent,
+	hostMetricsEnabled,
+	warnHostMetrics,
+} from "./telemetry-config";
 import { appendLog, logDays, logDirectory, readDays } from "./waits";
 
 /** A local exit status, keyed by harness, owning session, and tool call. */
@@ -13,11 +17,17 @@ export interface ShellExit {
 	exit: number;
 }
 
-const directory = (env: NodeJS.ProcessEnv) => logDirectory(join("host-runs", "exits"), env);
-const key = (harness: string, session: string | null, call: string) => JSON.stringify([harness, session, call]);
+const directory = (env: NodeJS.ProcessEnv) =>
+	logDirectory(join("host-runs", "exits"), env);
+const key = (harness: string, session: string | null, call: string) =>
+	JSON.stringify([harness, session, call]);
 
 /** Keep exits only in the sidecar that host metrics opt-out purges. */
-export async function logShellExit(value: ShellExit, now: number, env: NodeJS.ProcessEnv): Promise<void> {
+export async function logShellExit(
+	value: ShellExit,
+	now: number,
+	env: NodeJS.ProcessEnv,
+): Promise<void> {
 	try {
 		const consent = hostMetricsConsent(env);
 		if (consent === undefined || hostMetricsEnabled(env) !== true) return;
@@ -44,7 +54,10 @@ function parse(line: string): ShellExit | null {
 }
 
 /** Read only the sidecar days needed by this post, while the caller holds the consent lock. */
-export function readShellExits(records: readonly SessionRecord[], env: NodeJS.ProcessEnv): Map<string, number> {
+export function readShellExits(
+	records: readonly SessionRecord[],
+	env: NodeJS.ProcessEnv,
+): Map<string, number> {
 	const days = new Set<string>();
 	for (const record of records)
 		for (const group of record.shell ?? [])
@@ -65,7 +78,10 @@ export function readShellExits(records: readonly SessionRecord[], env: NodeJS.Pr
 }
 
 /** Build the wire copy without leaving any status on the retained record. */
-export function withShellExits(record: SessionRecord, exits: ReadonlyMap<string, number> | null): SessionRecord {
+export function withShellExits(
+	record: SessionRecord,
+	exits: ReadonlyMap<string, number> | null,
+): SessionRecord {
 	if (record.shell === null || record.shell.length === 0) return record;
 	return {
 		...record,
@@ -75,7 +91,10 @@ export function withShellExits(record: SessionRecord, exits: ReadonlyMap<string,
 				const local = shellCallKeys.get(call);
 				return {
 					...call,
-					exit: local ? (exits?.get(key(record.harness, record.session, local.call)) ?? null) : null,
+					exit: local
+						? (exits?.get(key(record.harness, record.session, local.call)) ??
+							null)
+						: null,
 				};
 			}),
 		})),

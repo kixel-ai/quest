@@ -1,5 +1,10 @@
 import { Command, InvalidArgumentError, Option } from "commander";
-import { InputError, LEVELS, PASSED_REASONS, type Routing } from "@kixel-ai/quest-core/core";
+import {
+	InputError,
+	LEVELS,
+	PASSED_REASONS,
+	type Routing,
+} from "@kixel-ai/quest-core/core";
 import { HARNESSES } from "./agent";
 import { ARM_NAMES } from "./models";
 
@@ -30,13 +35,22 @@ export function routeCommand(command = new Command("route")): Command {
 				.makeOptionMandatory(),
 		)
 		.addOption(
-			new Option("--harness <name>", "Harness running this session").choices(HARNESSES).makeOptionMandatory(),
+			new Option("--harness <name>", "Harness running this session")
+				.choices(HARNESSES)
+				.makeOptionMandatory(),
 		)
 		.requiredOption("--model <model>", "Model of the selected entry")
-		.requiredOption("--effort <effort>", "Reasoning effort of the selected entry")
+		.requiredOption(
+			"--effort <effort>",
+			"Reasoning effort of the selected entry",
+		)
 		.addOption(new Option("--arm <arm>", "Writer A/B arm").choices(ARM_NAMES))
 		.option("--cohort <cohort>", "Writer A/B cohort")
-		.option("--passed <harness/model/effort=reason>", "An entry passed over, with its reason", passedEntry)
+		.option(
+			"--passed <harness/model/effort=reason>",
+			"An entry passed over, with its reason",
+			passedEntry,
+		)
 		.allowExcessArguments(false);
 }
 
@@ -50,14 +64,24 @@ export function routeOptions({
 	cohort = null,
 	passed = [],
 }: RouteOptions): Routing {
-	if (effort === "max") throw new InputError("max is never run; use a stronger model instead");
+	if (effort === "max")
+		throw new InputError("max is never run; use a stronger model instead");
 	return { size, picked: { harness, model, effort }, arm, cohort, passed };
 }
 
 /** One passed entry, appended in the order the coordinator ranked it. */
-function passedEntry(value: string, previous: Routing["passed"] = []): Routing["passed"] {
+function passedEntry(
+	value: string,
+	previous: Routing["passed"] = [],
+): Routing["passed"] {
 	const match = /^([^/]+)\/(.+)\/([^/=]+)=([^=]+)$/.exec(value);
 	const reason = PASSED_REASONS.find((reason) => reason === match?.[4]);
-	if (!match || !reason) throw new InvalidArgumentError("give harness/model/effort=reason with a listed reason");
-	return [...previous, { harness: match[1]!, model: match[2]!, effort: match[3]!, reason }];
+	if (!match || !reason)
+		throw new InvalidArgumentError(
+			"give harness/model/effort=reason with a listed reason",
+		);
+	return [
+		...previous,
+		{ harness: match[1]!, model: match[2]!, effort: match[3]!, reason },
+	];
 }

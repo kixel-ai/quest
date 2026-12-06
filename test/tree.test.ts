@@ -16,7 +16,11 @@ const tree = Tree.baseline;
 
 test("agent instructions are not quests", () => {
 	const t = tree();
-	for (const path of ["quest/AGENTS.md", "quest/CLAUDE.md", "quest/m0/AGENTS.md"]) {
+	for (const path of [
+		"quest/AGENTS.md",
+		"quest/CLAUDE.md",
+		"quest/m0/AGENTS.md",
+	]) {
 		t.write(path, "# Instructions\n\n## Workflow\n\nNot a quest.\n");
 	}
 	t.accepts();
@@ -25,14 +29,18 @@ test("agent instructions are not quests", () => {
 });
 
 test("an empty permanent root is valid and has no ready work", () => {
-	const t = new Tree().write("quest/README.md", "# Quests\n\n## Goal\n\nNew repository.\n");
+	const t = new Tree().write(
+		"quest/README.md",
+		"# Quests\n\n## Goal\n\nNew repository.\n",
+	);
 	t.accepts();
 	expect(t.ready()).toEqual([]);
 });
 
 test("CRLF documents preserve validation and readiness", () => {
 	const t = tree();
-	for (const path of collect(t.path)) t.write(path, t.read(path).replaceAll("\n", "\r\n"));
+	for (const path of collect(t.path))
+		t.write(path, t.read(path).replaceAll("\n", "\r\n"));
 	t.accepts();
 	expect(t.ready()).toEqual(["quest/m0/epic/one.md"]);
 	expect(t.blockers("quest/m0/epic/two.md")).toEqual(["quest/m0/epic/one.md"]);
@@ -48,14 +56,20 @@ describe("links", () => {
 		const first = "quest/m0/epic/one.md";
 		const second = "quest/m0/epic/two.md";
 		const t = tree()
-			.append(first, "\n## Closes\n\n- [#123](https://github.com/Acme/Project/issues/123)\n")
+			.append(
+				first,
+				"\n## Closes\n\n- [#123](https://github.com/Acme/Project/issues/123)\n",
+			)
 			.append(
 				second,
 				"\n## Closes\n\n- [Track delivery][issue]\n\n[issue]: https://github.com/acme/project/issues/123/#details\n",
 			);
 		t.rejects("acme/project#123");
 		t.rejects(first);
-		t.write(second, t.read(second).replace("## Closes", "## Related")).accepts();
+		t.write(
+			second,
+			t.read(second).replace("## Closes", "## Related"),
+		).accepts();
 	});
 
 	test("a dangling absolute link", () => {
@@ -73,7 +87,10 @@ describe("links", () => {
 	test("a relative link resolves against the linking file", () => {
 		tree()
 			.write("AGENTS.md", "# Guide\n")
-			.append("quest/m0/epic/one.md", "\n## Plan\n\nSee [the guide](../../../AGENTS.md).\n")
+			.append(
+				"quest/m0/epic/one.md",
+				"\n## Plan\n\nSee [the guide](../../../AGENTS.md).\n",
+			)
 			.accepts();
 	});
 
@@ -82,7 +99,10 @@ describe("links", () => {
 		// keeps: it still renders, and points at nothing.
 		tree()
 			.write("AGENTS.md", "# Guide\n")
-			.append("quest/m0/epic/one.md", "\n## Plan\n\nSee [the guide](../../../../AGENTS.md).\n")
+			.append(
+				"quest/m0/epic/one.md",
+				"\n## Plan\n\nSee [the guide](../../../../AGENTS.md).\n",
+			)
 			.rejects("link does not resolve: ../../../../AGENTS.md");
 	});
 
@@ -90,8 +110,13 @@ describe("links", () => {
 	// so nothing else would notice - but it is invisible to the dependency graph.
 	test("a relative link to a quest", () => {
 		tree()
-			.append("quest/m0/epic/one.md", "\n## Related\n\n- [Two](two.md) - a sibling\n")
-			.rejects("link to a quest must be root-absolute: two.md (write /quest/m0/epic/two.md)");
+			.append(
+				"quest/m0/epic/one.md",
+				"\n## Related\n\n- [Two](two.md) - a sibling\n",
+			)
+			.rejects(
+				"link to a quest must be root-absolute: two.md (write /quest/m0/epic/two.md)",
+			);
 	});
 
 	// Templates inside fenced blocks are illustrations. Flagging AGENTS.md's own
@@ -124,7 +149,10 @@ describe("links", () => {
 	test("repeated parent components", () => {
 		tree()
 			.write("AGENTS.md", "# Guide\n")
-			.append("quest/m0/epic/one.md", "\n## Plan\n\nSee [the guide](../../../../../AGENTS.md).\n")
+			.append(
+				"quest/m0/epic/one.md",
+				"\n## Plan\n\nSee [the guide](../../../../../AGENTS.md).\n",
+			)
 			.rejects("link does not resolve: ../../../../../AGENTS.md");
 	});
 
@@ -135,7 +163,10 @@ describe("links", () => {
 	test("an escaped link resolving beside the root", () => {
 		const t = tree().write("AGENTS.md", "# Guide\n");
 		const name = basename(t.path);
-		t.append("quest/m0/epic/one.md", `\n## Plan\n\nSee [the guide](../../../../${name}/AGENTS.md).\n`);
+		t.append(
+			"quest/m0/epic/one.md",
+			`\n## Plan\n\nSee [the guide](../../../../${name}/AGENTS.md).\n`,
+		);
 		t.rejects(`link does not resolve: ../../../../${name}/AGENTS.md`);
 	});
 });
@@ -146,34 +177,79 @@ describe("headings", () => {
 	// Readiness reads `## Required` written literally, so any other spelling of
 	// it would leave a blocked quest reading as ready.
 	test.each([
-		["a missing goal", "one", "# [S] One\n\n## Plan\n\nA quest with no stated outcome.\n", "missing '## Goal'"],
+		[
+			"a missing goal",
+			"one",
+			"# [S] One\n\n## Plan\n\nA quest with no stated outcome.\n",
+			"missing '## Goal'",
+		],
 		[
 			"a title without a size",
 			"one",
 			ONE.replace("# [S] One", "# One"),
 			"quest title must be '# [XS|S|M|L|XL] Title'",
 		],
-		["an XXL title", "one", ONE.replace("# [S] One", "# [XXL] One"), "quest title must be '# [XS|S|M|L|XL] Title'"],
-		["a typo in a heading", "two", TWO.replace("## Required", "## Requires"), "unknown '## Requires'"],
-		["a setext heading", "one", `${ONE}\nRequired\n--------\n\n${entry}`, literal],
+		[
+			"an XXL title",
+			"one",
+			ONE.replace("# [S] One", "# [XXL] One"),
+			"quest title must be '# [XS|S|M|L|XL] Title'",
+		],
+		[
+			"a typo in a heading",
+			"two",
+			TWO.replace("## Required", "## Requires"),
+			"unknown '## Requires'",
+		],
+		[
+			"a setext heading",
+			"one",
+			`${ONE}\nRequired\n--------\n\n${entry}`,
+			literal,
+		],
 		[
 			"a wrapped setext heading",
 			"one",
 			`${ONE}\nRe\nquired\n--------\n\n${entry}`,
 			"'Required' must be written literally",
 		],
-		["a decorated heading", "one", `${ONE}\n## \`Required\`\n\n${entry}`, literal],
+		[
+			"a decorated heading",
+			"one",
+			`${ONE}\n## \`Required\`\n\n${entry}`,
+			literal,
+		],
 		[
 			"a struck-through heading",
 			"one",
 			`${ONE}\n## ~~Required~~\n\n${entry}`,
 			"'Required' must be written literally",
 		],
-		["a heading with a trailing space", "one", `${ONE}\n## Required  \n\n${entry}`, literal],
+		[
+			"a heading with a trailing space",
+			"one",
+			`${ONE}\n## Required  \n\n${entry}`,
+			literal,
+		],
 		// grep sees a CR-only file as one line, so `^## Required$` matches nothing in it.
-		["a CR-only document", "two", TWO.replaceAll("\n", "\r"), "'Required' must be written literally"],
-		["an empty Related section", "one", `${ONE}\n## Related\n`, "'## Related' is empty"],
-		["an empty Closes section", "one", `${ONE}\n## Closes\n`, "'## Closes' is empty"],
+		[
+			"a CR-only document",
+			"two",
+			TWO.replaceAll("\n", "\r"),
+			"'Required' must be written literally",
+		],
+		[
+			"an empty Related section",
+			"one",
+			`${ONE}\n## Related\n`,
+			"'## Related' is empty",
+		],
+		[
+			"an empty Closes section",
+			"one",
+			`${ONE}\n## Closes\n`,
+			"'## Closes' is empty",
+		],
 		// Readiness and `quest waiting` read only `## ` sections.
 		[
 			"a Waiting section one level too deep",
@@ -181,14 +257,24 @@ describe("headings", () => {
 			`${ONE}\n### Waiting\n\n- Maintainer: pick the name\n`,
 			"'### Waiting' must be '## Waiting'",
 		],
-		["a Waiting heading above the title", "one", `# Waiting\n\n${ONE}`, "'# Waiting' must be '## Waiting'"],
+		[
+			"a Waiting heading above the title",
+			"one",
+			`# Waiting\n\n${ONE}`,
+			"'# Waiting' must be '## Waiting'",
+		],
 		[
 			"a Required section one level too deep",
 			"one",
 			`${ONE}\n### Required\n\n${entry}`,
 			"'### Required' must be '## Required'",
 		],
-		["a Goal one level too deep", "one", ONE.replace("## Goal", "### Goal"), "missing '## Goal'"],
+		[
+			"a Goal one level too deep",
+			"one",
+			ONE.replace("## Goal", "### Goal"),
+			"missing '## Goal'",
+		],
 		// `//host/path` is protocol-relative on GitHub, not a file in this tree.
 		[
 			"a protocol-relative link",
@@ -204,7 +290,10 @@ describe("headings", () => {
 
 	test.each([
 		["an XL title", ONE.replace("# [S] One", "# [XL] One")],
-		["a free-form heading below ##", `${ONE}\n### Notes\n\nAny structure here.\n`],
+		[
+			"a free-form heading below ##",
+			`${ONE}\n### Notes\n\nAny structure here.\n`,
+		],
 		["an email autolink", `${ONE}\nWrite to <a@b.c>.\n`],
 	])("accepts %s", (_, document) => {
 		tree().write("quest/m0/epic/one.md", document).accepts();
@@ -217,13 +306,19 @@ describe("epics", () => {
 		const finding =
 			"quest/m0/epic.md: quest path collides with quest/m0/epic/README.md; rename one of these documents";
 		expect(t.findings()).toEqual([finding]);
-		expect(t.run("check")).toEqual({ code: 1, stdout: "", stderr: `quest: ${finding}\n` });
+		expect(t.run("check")).toEqual({
+			code: 1,
+			stdout: "",
+			stderr: `quest: ${finding}\n`,
+		});
 	});
 
 	test("a collision persists after the epic's last child completes", () => {
 		tree()
 			.write("quest/m0/epic/one/README.md", ONE)
-			.rejects("quest/m0/epic/one.md: quest path collides with quest/m0/epic/one/README.md");
+			.rejects(
+				"quest/m0/epic/one.md: quest path collides with quest/m0/epic/one/README.md",
+			);
 	});
 
 	// Git cannot hold the epic's `quest/m0/epic/README` branch beside a nested
@@ -232,22 +327,32 @@ describe("epics", () => {
 	test("a README-named directory collides with its parent README", () => {
 		tree()
 			.write("quest/m0/epic/README/README.md", ONE)
-			.rejects("quest/m0/epic/README.md: quest path collides with quest/m0/epic/README/README.md");
+			.rejects(
+				"quest/m0/epic/README.md: quest path collides with quest/m0/epic/README/README.md",
+			);
 	});
 
 	test("a quest collides with any document under its path", () => {
 		tree()
 			.write("quest/m0/epic/one/README.md", ONE)
 			.write("quest/m0/epic/one/README/two.md", ONE)
-			.rejects("quest/m0/epic/one/README.md: quest path collides with quest/m0/epic/one/README/two.md");
+			.rejects(
+				"quest/m0/epic/one/README.md: quest path collides with quest/m0/epic/one/README/two.md",
+			);
 	});
 
 	// The directory is the epic's list of children: a new quest needs no link
 	// anywhere to be part of it.
 	test("a quest joins the epic whose directory holds it", () => {
-		const t = tree().write("quest/m0/epic/three.md", "# [S] Three\n\n## Goal\n\nA new child.\n");
+		const t = tree().write(
+			"quest/m0/epic/three.md",
+			"# [S] Three\n\n## Goal\n\nA new child.\n",
+		);
 		t.accepts();
-		expect(t.ready()).toEqual(["quest/m0/epic/one.md", "quest/m0/epic/three.md"]);
+		expect(t.ready()).toEqual([
+			"quest/m0/epic/one.md",
+			"quest/m0/epic/three.md",
+		]);
 	});
 
 	// A README whose last child merged is the epic's own remaining work: a leaf
@@ -269,9 +374,14 @@ describe("epics", () => {
 	// Completing a quest's last blocker removes its heading with the entry. A
 	// bare `## Required` would block it forever.
 	test("an empty Required section", () => {
-		tree().append("quest/m0/epic/one.md", "\n## Required\n").rejects("'## Required' is empty");
 		tree()
-			.write("quest/m0/husk/README.md", "# [S] Husk\n\n## Goal\n\nIts last blocker merged.\n\n## Required\n")
+			.append("quest/m0/epic/one.md", "\n## Required\n")
+			.rejects("'## Required' is empty");
+		tree()
+			.write(
+				"quest/m0/husk/README.md",
+				"# [S] Husk\n\n## Goal\n\nIts last blocker merged.\n\n## Required\n",
+			)
 			.rejects("'## Required' is empty");
 	});
 
@@ -285,7 +395,9 @@ describe("epics", () => {
 			);
 		tree()
 			.write("quest/m0/loose/deeper/README.md", ONE)
-			.rejects("quest/m0/loose/deeper/README.md: sits in quest/m0/loose, which has no README.md");
+			.rejects(
+				"quest/m0/loose/deeper/README.md: sits in quest/m0/loose, which has no README.md",
+			);
 	});
 
 	// An epic already waits for everything in its directory, so a link to any of
@@ -311,7 +423,10 @@ describe("epics", () => {
 
 	test("a relative Required entry", () => {
 		tree()
-			.write("quest/m0/epic/two.md", TWO.replace("(/quest/m0/epic/one.md)", "(one.md)"))
+			.write(
+				"quest/m0/epic/two.md",
+				TWO.replace("(/quest/m0/epic/one.md)", "(one.md)"),
+			)
 			.rejects("link to a quest must be root-absolute: one.md");
 	});
 
@@ -326,7 +441,12 @@ describe("epics", () => {
 
 	// `Required` is a list of entries, not prose that happens to link.
 	test("prose under Required", () => {
-		tree().append("quest/m0/epic/two.md", "\nSee also [One](/quest/m0/epic/one.md).\n").rejects("mid-sentence");
+		tree()
+			.append(
+				"quest/m0/epic/two.md",
+				"\nSee also [One](/quest/m0/epic/one.md).\n",
+			)
+			.rejects("mid-sentence");
 	});
 
 	// A blocker is not a child, so a README holding only blockers is a quest
@@ -352,11 +472,14 @@ describe("epics", () => {
 // Milestones are permanent, so a link to one keeps resolving after it
 // finishes. Check forces its removal; readiness stays a grep for the heading.
 describe("finished milestones", () => {
-	const GATE = "# [S] Gate\n\n## Goal\n\nRuns once m0 finishes.\n\n## Required\n\n- [M0](/quest/m0/README.md)\n";
+	const GATE =
+		"# [S] Gate\n\n## Goal\n\nRuns once m0 finishes.\n\n## Required\n\n- [M0](/quest/m0/README.md)\n";
 
 	/** The baseline plus m1, whose gate requires m0. */
 	const gated = () =>
-		tree().write("quest/m1/README.md", "# M1\n\n## Goal\n\nThe next milestone.\n").write("quest/m1/gate.md", GATE);
+		tree()
+			.write("quest/m1/README.md", "# M1\n\n## Goal\n\nThe next milestone.\n")
+			.write("quest/m1/gate.md", GATE);
 
 	test("a link to an open milestone blocks", () => {
 		const t = gated();
@@ -390,7 +513,10 @@ describe("finished milestones", () => {
 	// The root holds every milestone, so its link to one is that finding alone.
 	test("the root's link to a finished milestone is one finding", () => {
 		const t = tree()
-			.append("quest/README.md", "\n## Required\n\n- [M0](/quest/m0/README.md)\n")
+			.append(
+				"quest/README.md",
+				"\n## Required\n\n- [M0](/quest/m0/README.md)\n",
+			)
 			.remove("quest/m0/epic");
 		expect(t.findings()).toEqual([
 			"quest/README.md:9: requires /quest/m0/README.md, which this epic holds; an epic waits for everything in its directory, so remove the entry (quest check --fix does)",
@@ -400,7 +526,10 @@ describe("finished milestones", () => {
 	test("removing the link readies the quest", () => {
 		const t = gated()
 			.remove("quest/m0/epic")
-			.write("quest/m1/gate.md", "# [S] Gate\n\n## Goal\n\nRuns once m0 finishes.\n");
+			.write(
+				"quest/m1/gate.md",
+				"# [S] Gate\n\n## Goal\n\nRuns once m0 finishes.\n",
+			);
 		t.accepts();
 		expect(t.ready()).toEqual(["quest/m1/gate.md"]);
 	});
@@ -410,20 +539,48 @@ describe("Required", () => {
 	const cycle = "Required cycle:";
 	const prose = "mid-sentence";
 	test.each([
-		["a direct cycle", "- [Two](/quest/m0/epic/two.md) - must finish first\n", cycle],
+		[
+			"a direct cycle",
+			"- [Two](/quest/m0/epic/two.md) - must finish first\n",
+			cycle,
+		],
 		// A `#fragment` addresses a place inside a file, not a different file.
-		["a cycle through an anchored link", "- [Two](/quest/m0/epic/two.md#plan) - must finish first\n", cycle],
+		[
+			"a cycle through an anchored link",
+			"- [Two](/quest/m0/epic/two.md#plan) - must finish first\n",
+			cycle,
+		],
 		[
 			"a cycle through a reference-style link",
 			"- [Two][two] - must finish first\n\n[two]: /quest/m0/epic/two.md\n",
 			cycle,
 		],
-		["a cycle through an unnormalized link", "- [Two](/quest/m0/epic/../epic/two.md) - must finish first\n", cycle],
-		["a cycle through a link with emphasis", "- **[Two](/quest/m0/epic/two.md)** - must finish first\n", cycle],
+		[
+			"a cycle through an unnormalized link",
+			"- [Two](/quest/m0/epic/../epic/two.md) - must finish first\n",
+			cycle,
+		],
+		[
+			"a cycle through a link with emphasis",
+			"- **[Two](/quest/m0/epic/two.md)** - must finish first\n",
+			cycle,
+		],
 		// Blank text renders as nothing, so it does not displace an opening link.
-		["a cycle through a link after a non-breaking space", "- &nbsp;[Two](/quest/m0/epic/two.md)\n", cycle],
-		["a cycle through a link after blank code", "- ` ` [Two](/quest/m0/epic/two.md)\n", cycle],
-		["a link mid-sentence", "- A customer who also justifies [the epic](/quest/m0/epic/README.md).\n", prose],
+		[
+			"a cycle through a link after a non-breaking space",
+			"- &nbsp;[Two](/quest/m0/epic/two.md)\n",
+			cycle,
+		],
+		[
+			"a cycle through a link after blank code",
+			"- ` ` [Two](/quest/m0/epic/two.md)\n",
+			cycle,
+		],
+		[
+			"a link mid-sentence",
+			"- A customer who also justifies [the epic](/quest/m0/epic/README.md).\n",
+			prose,
+		],
 		[
 			"a link on a wrapped bullet",
 			"- A customer who also justifies\n  [the epic](/quest/m0/epic/README.md).\n",
@@ -434,9 +591,21 @@ describe("Required", () => {
 			"- A customer who justifies the work.\n\n  [The epic](/quest/m0/epic/README.md) would follow.\n",
 			prose,
 		],
-		["a nested entry", "- Customer evidence:\n  - [The epic](/quest/m0/epic/README.md)\n", prose],
-		["a blockquoted entry", "- Quoting the old plan:\n\n  > - [The epic](/quest/m0/epic/README.md)\n", prose],
-		["a link in a table cell", "- [Two](/quest/m0/epic/two.md) | note\n  --- | ---\n", prose],
+		[
+			"a nested entry",
+			"- Customer evidence:\n  - [The epic](/quest/m0/epic/README.md)\n",
+			prose,
+		],
+		[
+			"a blockquoted entry",
+			"- Quoting the old plan:\n\n  > - [The epic](/quest/m0/epic/README.md)\n",
+			prose,
+		],
+		[
+			"a link in a table cell",
+			"- [Two](/quest/m0/epic/two.md) | note\n  --- | ---\n",
+			prose,
+		],
 		// An outside condition is its own quest, so it keeps surfacing as ready.
 		[
 			"an external condition",
@@ -449,7 +618,9 @@ describe("Required", () => {
 			"requires https://github.com/OWNER/REPO/issues/1, which is not a quest document",
 		],
 	])("rejects %s", (_, entries, expected) => {
-		tree().append("quest/m0/epic/one.md", `\n## Required\n\n${entries}`).rejects(expected);
+		tree()
+			.append("quest/m0/epic/one.md", `\n## Required\n\n${entries}`)
+			.rejects(expected);
 	});
 
 	// A quest may require a whole epic, so the cycle can close only through containment.
@@ -480,9 +651,15 @@ describe("Required", () => {
 
 	test.each([
 		["- ~~Old~~ plain blocker\n", "Old plain blocker"],
-		["- Customer evidence:\n  - [The epic](/quest/m0/epic/README.md)\n", "Customer evidence: The epic"],
+		[
+			"- Customer evidence:\n  - [The epic](/quest/m0/epic/README.md)\n",
+			"Customer evidence: The epic",
+		],
 	])("blocker text renders as plain text: %j", (entries, blocker) => {
-		const t = tree().append("quest/m0/epic/one.md", `\n## Required\n\n${entries}`);
+		const t = tree().append(
+			"quest/m0/epic/one.md",
+			`\n## Required\n\n${entries}`,
+		);
 		expect(t.blockers("quest/m0/epic/one.md")).toEqual([blocker]);
 	});
 });
@@ -497,7 +674,9 @@ describe("ready", () => {
 	});
 
 	test("blocked by a quest", () => {
-		expect(tree().blockers("quest/m0/epic/two.md")).toEqual(["quest/m0/epic/one.md"]);
+		expect(tree().blockers("quest/m0/epic/two.md")).toEqual([
+			"quest/m0/epic/one.md",
+		]);
 	});
 
 	// An epic blocker clears only when the whole epic is complete, so the
@@ -523,7 +702,9 @@ describe("ready", () => {
 			"quest/m0/epic/three.md",
 			"# [S] Three\n\n## Goal\n\nLast in the chain.\n\n## Required\n\n- [Two](/quest/m0/epic/two.md) - must finish first\n",
 		);
-		expect(t.blockers("quest/m0/epic/three.md")).toEqual(["quest/m0/epic/two.md"]);
+		expect(t.blockers("quest/m0/epic/three.md")).toEqual([
+			"quest/m0/epic/two.md",
+		]);
 	});
 
 	// `quest check` reports an empty `## Required` as a defect, and every reader
@@ -551,7 +732,10 @@ describe("ready", () => {
 	// cycle there has to print rather than recurse forever.
 	test("a cycle terminates", () => {
 		const t = tree()
-			.append("quest/m0/epic/README.md", "\n## Required\n\n- [Itself](/quest/m0/epic/README.md)\n")
+			.append(
+				"quest/m0/epic/README.md",
+				"\n## Required\n\n- [Itself](/quest/m0/epic/README.md)\n",
+			)
 			.write(
 				"quest/m0/outer.md",
 				"# [S] Outer\n\n## Goal\n\nBlocked on an epic that requires itself.\n\n## Required\n\n- [Epic](/quest/m0/epic/README.md) - the whole epic must finish\n",
@@ -568,7 +752,10 @@ describe("ready", () => {
 	test("the listing is in path order", () => {
 		const t = tree()
 			.write("quest/m0/epic/two.md", "# [S] Two\n\n## Goal\n\nReady.\n")
-			.write("quest/m0/aaa.md", "# [S] First\n\n## Goal\n\nSorts before the epic.\n")
+			.write(
+				"quest/m0/aaa.md",
+				"# [S] First\n\n## Goal\n\nSorts before the epic.\n",
+			)
 			.write("quest/m10/README.md", "# M10\n\n## Goal\n\nLater.\n")
 			.write("quest/m10/one.md", ONE)
 			.write("quest/m2/README.md", "# M2\n\n## Goal\n\nSooner.\n")
@@ -588,7 +775,10 @@ describe("scheduled", () => {
 	const scheduled = (date: string) => `\n## Scheduled\n\n- ${date}\n`;
 
 	test("a date blocks its quest until that day arrives", () => {
-		const t = tree().append("quest/m0/epic/one.md", scheduled("2026-11-11 - the filing window opens"));
+		const t = tree().append(
+			"quest/m0/epic/one.md",
+			scheduled("2026-11-11 - the filing window opens"),
+		);
 		t.accepts();
 		expect(t.ready("2026-11-10")).toEqual([]);
 		expect(t.blockers("quest/m0/epic/one.md", "2026-11-10")).toEqual([
@@ -631,18 +821,26 @@ describe("scheduled", () => {
 		]);
 	});
 
-	test.each(["2027-1-15", "2027-02-30", "Jan 15 2027", "2027-01-15 why", "after [One](/quest/m0/epic/one.md)"])(
-		"an item that is not a real date is rejected and blocks: %j",
-		(item) => {
-			const t = tree().append("quest/m0/epic/one.md", scheduled(item));
-			t.rejects("'## Scheduled' item must be a date, as 'YYYY-MM-DD' optionally followed by ' - why'");
-			expect(t.ready("2999-01-01")).toEqual([]);
-		},
-	);
+	test.each([
+		"2027-1-15",
+		"2027-02-30",
+		"Jan 15 2027",
+		"2027-01-15 why",
+		"after [One](/quest/m0/epic/one.md)",
+	])("an item that is not a real date is rejected and blocks: %j", (item) => {
+		const t = tree().append("quest/m0/epic/one.md", scheduled(item));
+		t.rejects(
+			"'## Scheduled' item must be a date, as 'YYYY-MM-DD' optionally followed by ' - why'",
+		);
+		expect(t.ready("2999-01-01")).toEqual([]);
+	});
 
 	test("a second date is rejected", () => {
 		tree()
-			.append("quest/m0/epic/one.md", "\n## Scheduled\n\n- 2027-01-15\n- 2027-02-15\n")
+			.append(
+				"quest/m0/epic/one.md",
+				"\n## Scheduled\n\n- 2027-01-15\n- 2027-02-15\n",
+			)
 			.rejects("quest/m0/epic/one.md:10: '## Scheduled' holds one date");
 	});
 
@@ -660,8 +858,12 @@ describe("parked", () => {
 		const t = tree().append("quest/m0/epic/one.md", parked);
 		t.accepts();
 		expect(t.ready()).toEqual([]);
-		expect(t.blockers("quest/m0/epic/one.md")).toEqual(["Parked: until the mesh ships - kept for the demo"]);
-		expect(t.blockers("quest/m0/epic/two.md")).toEqual(["quest/m0/epic/one.md"]);
+		expect(t.blockers("quest/m0/epic/one.md")).toEqual([
+			"Parked: until the mesh ships - kept for the demo",
+		]);
+		expect(t.blockers("quest/m0/epic/two.md")).toEqual([
+			"quest/m0/epic/one.md",
+		]);
 		t.write("quest/m0/epic/one.md", ONE);
 		expect(t.ready()).toEqual(["quest/m0/epic/one.md"]);
 		expect(t.blockers("quest/m0/epic/one.md")).toEqual([]);
@@ -686,8 +888,14 @@ describe("parked", () => {
 
 	test("parking is listed before a date, on the quest and on an epic above it", () => {
 		const t = tree()
-			.append("quest/m0/epic/one.md", `${parked}\n## Scheduled\n\n- 2027-01-15\n`)
-			.append("quest/m0/epic/README.md", `\n## Scheduled\n\n- 2027-01-01\n${parked}`);
+			.append(
+				"quest/m0/epic/one.md",
+				`${parked}\n## Scheduled\n\n- 2027-01-15\n`,
+			)
+			.append(
+				"quest/m0/epic/README.md",
+				`\n## Scheduled\n\n- 2027-01-01\n${parked}`,
+			);
 		t.accepts();
 		expect(t.blockers("quest/m0/epic/one.md")).toEqual([
 			"Parked: until the mesh ships - kept for the demo",
@@ -700,20 +908,30 @@ describe("parked", () => {
 
 	test("a second item is rejected", () => {
 		tree()
-			.append("quest/m0/epic/one.md", "\n## Parked\n\n- until spring\n- until summer\n")
+			.append(
+				"quest/m0/epic/one.md",
+				"\n## Parked\n\n- until spring\n- until summer\n",
+			)
 			.rejects("quest/m0/epic/one.md:10: '## Parked' holds one item");
 	});
 
 	test("a blank item is rejected", () => {
 		tree()
 			.append("quest/m0/epic/one.md", "\n## Parked\n\n-\n")
-			.rejects("quest/m0/epic/one.md:9: '## Parked' item must say why and when to resume");
+			.rejects(
+				"quest/m0/epic/one.md:9: '## Parked' item must say why and when to resume",
+			);
 	});
 
 	test("an item opening with a link is rejected", () => {
 		tree()
-			.append("quest/m0/epic/one.md", "\n## Parked\n\n- [Two](/quest/m0/epic/two.md) - resume once it lands\n")
-			.rejects("quest/m0/epic/one.md:9: '## Parked' item must not open with a link");
+			.append(
+				"quest/m0/epic/one.md",
+				"\n## Parked\n\n- [Two](/quest/m0/epic/two.md) - resume once it lands\n",
+			)
+			.rejects(
+				"quest/m0/epic/one.md:9: '## Parked' item must not open with a link",
+			);
 	});
 
 	test("the root is not parked", () => {
@@ -747,7 +965,9 @@ describe("Required links to a later milestone", () => {
 	test("an epic README requiring a later quest", () => {
 		const findings = later().append("quest/m0/epic/README.md", REQ).findings();
 		expect(findings).toHaveLength(1);
-		expect(findings[0]).toContain("move quest/m1/late.md to m0 or move quest/m0/epic to m1");
+		expect(findings[0]).toContain(
+			"move quest/m1/late.md to m0 or move quest/m0/epic to m1",
+		);
 	});
 
 	test("a milestone README offers only moving the other side", () => {
@@ -760,9 +980,14 @@ describe("Required links to a later milestone", () => {
 
 	test("a later milestone README offers only moving the requirer", () => {
 		const findings = later()
-			.append("quest/m0/epic/two.md", "\n## Required\n\n- [M1](/quest/m1/README.md)\n")
+			.append(
+				"quest/m0/epic/two.md",
+				"\n## Required\n\n- [M1](/quest/m1/README.md)\n",
+			)
 			.findings();
-		expect(findings[0]).toContain("move quest/m0/epic/two.md to m1 with `quest mv`, or remove the link");
+		expect(findings[0]).toContain(
+			"move quest/m0/epic/two.md to m1 with `quest mv`, or remove the link",
+		);
 	});
 
 	test("m10 follows m9", () => {
@@ -770,7 +995,10 @@ describe("Required links to a later milestone", () => {
 			.write("quest/m9/README.md", "# M9\n\n## Goal\n\nNine.\n")
 			.write("quest/m9/nine.md", "# [S] Nine\n\n## Goal\n\nNine.\n")
 			.write("quest/m10/README.md", "# M10\n\n## Goal\n\nTen.\n")
-			.write("quest/m10/a.md", "# [S] A\n\n## Goal\n\nA.\n\n## Required\n\n- [M9](/quest/m9/README.md)\n");
+			.write(
+				"quest/m10/a.md",
+				"# [S] A\n\n## Goal\n\nA.\n\n## Required\n\n- [M9](/quest/m9/README.md)\n",
+			);
 		t.accepts();
 		t.write("quest/m10/a.md", "# [S] A\n\n## Goal\n\nA.\n").write(
 			"quest/m9/b.md",
@@ -786,13 +1014,19 @@ describe("Required links to a later milestone", () => {
 			.write("quest/0.22.x/README.md", "# 0.22.x\n\n## Goal\n\nPatch.\n")
 			.write("quest/0.22.x/a.md", "# [S] A\n\n## Goal\n\nA.\n")
 			.write("quest/backlog/README.md", "# Backlog\n\n## Goal\n\nSomeday.\n")
-			.write("quest/backlog/b.md", "# [S] B\n\n## Goal\n\nB.\n\n## Required\n\n- [A](/quest/0.22.x/a.md)\n")
-			.append("quest/m0/epic/two.md", "\n## Required\n\n- [B](/quest/backlog/b.md)\n");
+			.write(
+				"quest/backlog/b.md",
+				"# [S] B\n\n## Goal\n\nB.\n\n## Required\n\n- [A](/quest/0.22.x/a.md)\n",
+			)
+			.append(
+				"quest/m0/epic/two.md",
+				"\n## Required\n\n- [B](/quest/backlog/b.md)\n",
+			);
 		t.accepts();
-		t.write("quest/0.22.x/a.md", "# [S] A\n\n## Goal\n\nA.\n\n## Required\n\n- [B](/quest/backlog/b.md)\n").write(
-			"quest/backlog/b.md",
-			"# [S] B\n\n## Goal\n\nB.\n",
-		);
+		t.write(
+			"quest/0.22.x/a.md",
+			"# [S] A\n\n## Goal\n\nA.\n\n## Required\n\n- [B](/quest/backlog/b.md)\n",
+		).write("quest/backlog/b.md", "# [S] B\n\n## Goal\n\nB.\n");
 		expect(t.findings()).toEqual([
 			"quest/0.22.x/a.md:9: in milestone 0.22.x, requires quest/backlog/b.md in later milestone backlog; move quest/backlog/b.md to 0.22.x or move quest/0.22.x/a.md to backlog with `quest mv`, or remove the link",
 		]);
@@ -810,8 +1044,10 @@ describe("Required links to a later milestone", () => {
 });
 
 describe("audits", () => {
-	const audit = (...names: string[]) => `\n## Audit\n\n${names.map((name) => `- ${name}\n`).join("")}`;
-	const skipped = (...items: string[]) => `\n## Skipped audits\n\n${items.map((item) => `- ${item}\n`).join("")}`;
+	const audit = (...names: string[]) =>
+		`\n## Audit\n\n${names.map((name) => `- ${name}\n`).join("")}`;
+	const skipped = (...items: string[]) =>
+		`\n## Skipped audits\n\n${items.map((item) => `- ${item}\n`).join("")}`;
 
 	test("a quest names one shipped audit, and the root skips others", () => {
 		tree()
@@ -828,7 +1064,9 @@ describe("audits", () => {
 			);
 		tree()
 			.append("quest/README.md", skipped("perf - not shipped"))
-			.rejects("quest/README.md:9: '## Skipped audits' item must open with the name of an audit quest ships");
+			.rejects(
+				"quest/README.md:9: '## Skipped audits' item must open with the name of an audit quest ships",
+			);
 	});
 
 	test("--no-stubs accepts an audit name this build does not ship, keeping the structure rules", () => {
@@ -837,15 +1075,23 @@ describe("audits", () => {
 			.append("quest/README.md", skipped("lint - not ours"));
 		expect(t.run("check", "--no-stubs").code).toBe(0);
 		t.append("quest/m0/epic/two.md", audit("perf", "lint"));
-		expect(t.run("check", "--no-stubs").stderr).toContain("'## Audit' names one audit");
+		expect(t.run("check", "--no-stubs").stderr).toContain(
+			"'## Audit' names one audit",
+		);
 	});
 
 	test("an Audit section names one audit", () => {
-		tree().append("quest/m0/epic/one.md", audit("deps", "tree")).rejects("'## Audit' names one audit");
-		tree().append("quest/m0/epic/one.md", "\n## Audit\n").rejects("'## Audit' is empty");
+		tree()
+			.append("quest/m0/epic/one.md", audit("deps", "tree"))
+			.rejects("'## Audit' names one audit");
+		tree()
+			.append("quest/m0/epic/one.md", "\n## Audit\n")
+			.rejects("'## Audit' is empty");
 	});
 
 	test("only the root README skips audits", () => {
-		tree().append("quest/m0/README.md", skipped("deps")).rejects("'## Skipped audits' belongs in quest/README.md");
+		tree()
+			.append("quest/m0/README.md", skipped("deps"))
+			.rejects("'## Skipped audits' belongs in quest/README.md");
 	});
 });

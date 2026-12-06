@@ -8,10 +8,17 @@ let located: string[] | undefined;
  * GIT_DIR, GIT_WORK_TREE and GIT_INDEX_FILE, which override discovery from a path. Git drops the same
  * ones when it enters another repository, and keeps `-c` config.
  */
-export function discoveryEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
-	located ??= execFileSync("git", ["rev-parse", "--local-env-vars"], { encoding: "utf8" })
+export function discoveryEnv(
+	env: NodeJS.ProcessEnv = process.env,
+): NodeJS.ProcessEnv {
+	located ??= execFileSync("git", ["rev-parse", "--local-env-vars"], {
+		encoding: "utf8",
+	})
 		.split("\n")
-		.filter((name) => name && name !== "GIT_CONFIG_PARAMETERS" && name !== "GIT_CONFIG_COUNT");
+		.filter(
+			(name) =>
+				name && name !== "GIT_CONFIG_PARAMETERS" && name !== "GIT_CONFIG_COUNT",
+		);
 	const result = { ...env };
 	for (const name of located) delete result[name];
 	return result;

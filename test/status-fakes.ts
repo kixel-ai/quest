@@ -24,7 +24,10 @@ export const page = (nodes: Node[], next?: string) => ({
 export const baseTree = (risk: { oid: string } | null) => ({
 	target: {
 		tree: {
-			entries: [{ name: "README.md", oid: "c".repeat(40) }, ...(risk ? [{ name: "RISK.md", ...risk }] : [])],
+			entries: [
+				{ name: "README.md", oid: "c".repeat(40) },
+				...(risk ? [{ name: "RISK.md", ...risk }] : []),
+			],
 		},
 	},
 });
@@ -41,7 +44,14 @@ export function pull(
 		reactions?: Node[];
 	} & Node = {},
 ) {
-	const { head = A, checks, reviews, threads, reactions = [], ...rest } = fields;
+	const {
+		head = A,
+		checks,
+		reviews,
+		threads,
+		reactions = [],
+		...rest
+	} = fields;
 	return {
 		data: {
 			repository: {
@@ -76,7 +86,10 @@ export function pull(
 									statusCheckRollup:
 										checks === null
 											? null
-											: { state: "FAILURE", ...(checks ? { contexts: checks } : {}) },
+											: {
+													state: "FAILURE",
+													...(checks ? { contexts: checks } : {}),
+												},
 								},
 							},
 						],
@@ -90,7 +103,12 @@ export function pull(
 	};
 }
 
-export function run(name: string, status: string, conclusion: string | null, isRequired: boolean) {
+export function run(
+	name: string,
+	status: string,
+	conclusion: string | null,
+	isRequired: boolean,
+) {
 	return {
 		__typename: "CheckRun",
 		name,
@@ -101,7 +119,13 @@ export function run(name: string, status: string, conclusion: string | null, isR
 	};
 }
 
-export function review(login: string, state: string, commit: string | null, id: number, reactions: Node[] = []) {
+export function review(
+	login: string,
+	state: string,
+	commit: string | null,
+	id: number,
+	reactions: Node[] = [],
+) {
 	return {
 		author: { login },
 		state,
@@ -112,7 +136,12 @@ export function review(login: string, state: string, commit: string | null, id: 
 	};
 }
 
-export function thread(id: string, isResolved: boolean, line: number | null = 3, author = "reviewer") {
+export function thread(
+	id: string,
+	isResolved: boolean,
+	line: number | null = 3,
+	author = "reviewer",
+) {
 	return {
 		id,
 		isResolved,
@@ -120,7 +149,9 @@ export function thread(id: string, isResolved: boolean, line: number | null = 3,
 		path: "src/a.ts",
 		line,
 		originalLine: 2,
-		comments: { nodes: [{ author: { login: author }, url: `${URL_}#discussion_r${id}` }] },
+		comments: {
+			nodes: [{ author: { login: author }, url: `${URL_}#discussion_r${id}` }],
+		},
 	};
 }
 
@@ -177,45 +208,79 @@ export function setup(
 			const routed = options.git?.(path, init);
 			if (routed) return routed;
 			// Without a repository, every commit is an ordinary one, merging nothing.
-			const read = /^\/repos\/example\/project\/git\/commits\/(\w+)$/.exec(path.pathname);
+			const read = /^\/repos\/example\/project\/git\/commits\/(\w+)$/.exec(
+				path.pathname,
+			);
 			if (read)
-				return Response.json({ sha: read[1], tree: { sha: "0".repeat(40) }, parents: [{ sha: MERGE_BASE }] });
+				return Response.json({
+					sha: read[1],
+					tree: { sha: "0".repeat(40) },
+					parents: [{ sha: MERGE_BASE }],
+				});
 			if (path.pathname === "/repos/fork/project/activity") {
 				activityRequests.push(`${path.pathname}${path.search}`);
 				const page = activityPages.shift();
-				if (!page) return Response.json({ message: "Not Found" }, { status: 404 });
+				if (!page)
+					return Response.json({ message: "Not Found" }, { status: 404 });
 				if (page.status === 403)
-					return Response.json({ message: "Resource not accessible by integration" }, { status: 403 });
-				return Response.json(page.rows, { headers: page.next ? { Link: `<${page.next}>; rel="next"` } : {} });
+					return Response.json(
+						{ message: "Resource not accessible by integration" },
+						{ status: 403 },
+					);
+				return Response.json(page.rows, {
+					headers: page.next ? { Link: `<${page.next}>; rel="next"` } : {},
+				});
 			}
 			// Ruleset workflows name their repository by ID: 1 is this one, 2 another.
-			if (path.pathname === "/repositories/1") return Response.json({ full_name: "example/project" });
-			if (path.pathname === "/repositories/2") return Response.json({ full_name: "example/policies" });
+			if (path.pathname === "/repositories/1")
+				return Response.json({ full_name: "example/project" });
+			if (path.pathname === "/repositories/2")
+				return Response.json({ full_name: "example/policies" });
 			if (path.pathname === "/repos/example/project/branches/main")
 				return options.noBase
 					? Response.json({ message: "Branch not found" }, { status: 404 })
 					: Response.json({ protection: { enabled: false } });
 			if (path.pathname === "/repos/example/project/rules/branches/main")
 				return Response.json(options.rules ?? []);
-			const permission = /^\/repos\/example\/project\/collaborators\/([^/]+)\/permission$/.exec(path.pathname);
+			const permission =
+				/^\/repos\/example\/project\/collaborators\/([^/]+)\/permission$/.exec(
+					path.pathname,
+				);
 			if (permission) {
 				const login = decodeURIComponent(permission[1]!);
 				permissionRequests.push(login);
 				const value = (options.permissions ?? { maintainer: "admin" })[login];
-				if (value === undefined) return Response.json({ message: "Not Found" }, { status: 404 });
+				if (value === undefined)
+					return Response.json({ message: "Not Found" }, { status: 404 });
 				return typeof value === "number"
-					? Response.json({ message: "Must have push access" }, { status: value })
+					? Response.json(
+							{ message: "Must have push access" },
+							{ status: value },
+						)
 					: Response.json({ permission: value, user: { login } });
 			}
 			if (path.pathname === "/repos/example/project/actions/runs") {
 				if (!options.runs) throw new Error("unexpected workflow run request");
-				return Response.json({ total_count: options.runs.length, workflow_runs: options.runs });
+				return Response.json({
+					total_count: options.runs.length,
+					workflow_runs: options.runs,
+				});
 			}
-			const compare = /^\/repos\/example\/project\/compare\/main\.\.\.([0-9a-f]{40})$/.exec(path.pathname);
-			if (compare && new Headers(init?.headers).get("Accept") !== "application/vnd.github.diff")
+			const compare =
+				/^\/repos\/example\/project\/compare\/main\.\.\.([0-9a-f]{40})$/.exec(
+					path.pathname,
+				);
+			if (
+				compare &&
+				new Headers(init?.headers).get("Accept") !==
+					"application/vnd.github.diff"
+			)
 				return options.mergeBase === undefined
 					? Response.json({ merge_base_commit: { sha: MERGE_BASE } })
-					: Response.json({ message: "refused" }, { status: options.mergeBase });
+					: Response.json(
+							{ message: "refused" },
+							{ status: options.mergeBase },
+						);
 			if (compare) {
 				const diff = options.diffs?.[compare[1]!];
 				if (diff === undefined) throw new Error("unexpected compare request");
@@ -228,19 +293,33 @@ export function setup(
 				eventRequests.push(String(url));
 				const page = eventPages.shift();
 				if (!page) throw new Error("unexpected event request");
-				return Response.json(page.rows, { headers: page.next ? { Link: `<${page.next}>; rel="next"` } : {} });
+				return Response.json(page.rows, {
+					headers: page.next ? { Link: `<${page.next}>; rel="next"` } : {},
+				});
 			}
 			const request = JSON.parse(String(init?.body));
 			if (request.query.includes("p1: pullRequest(number: 1)")) {
 				if (!last) throw new Error("signals read before PR state");
 				const head = last.data.repository.pullRequest.headRefOid;
-				const empty = { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] };
+				const empty = {
+					pageInfo: { hasNextPage: false, endCursor: null },
+					nodes: [],
+				};
 				return Response.json({
 					data: {
 						repository: {
 							p1: {
 								headRefOid: head,
-								commits: { nodes: [{ commit: { oid: head, committedDate: "2026-10-16T00:00:00Z" } }] },
+								commits: {
+									nodes: [
+										{
+											commit: {
+												oid: head,
+												committedDate: "2026-10-16T00:00:00Z",
+											},
+										},
+									],
+								},
 								reviews: empty,
 								reviewThreads: empty,
 								comments: empty,
@@ -258,8 +337,13 @@ export function setup(
 						? { __typename: "Bot", login: login.slice(0, -5) }
 						: { __typename: "User", login },
 				}));
-				const contexts = { pageInfo: { hasNextPage: false, endCursor: null }, nodes };
-				return Response.json({ data: { repository: { object: { statusCheckRollup: { contexts } } } } });
+				const contexts = {
+					pageInfo: { hasNextPage: false, endCursor: null },
+					nodes,
+				};
+				return Response.json({
+					data: { repository: { object: { statusCheckRollup: { contexts } } } },
+				});
 			}
 			if (request.query.includes("query ReviewTiers(")) {
 				// A later entry was set later, unless the status names its own time.
@@ -280,7 +364,10 @@ export function setup(
 					data: {
 						repository: {
 							pullRequest: {
-								commits: { pageInfo: { hasPreviousPage: false, startCursor: null }, nodes },
+								commits: {
+									pageInfo: { hasPreviousPage: false, startCursor: null },
+									nodes,
+								},
 							},
 						},
 					},
@@ -290,15 +377,22 @@ export function setup(
 				holdQueries.push(request.variables);
 				if (!last) throw new Error("ownership read before PR state");
 				const row = last.data.repository.pullRequest;
-				const events = (row.timelineItems as { nodes: Node[] }).nodes.filter((event) =>
-					["LabeledEvent", "AutoMergeEnabledEvent", "AddedToMergeQueueEvent"].includes(
-						String(event.__typename),
-					),
+				const events = (row.timelineItems as { nodes: Node[] }).nodes.filter(
+					(event) =>
+						[
+							"LabeledEvent",
+							"AutoMergeEnabledEvent",
+							"AddedToMergeQueueEvent",
+						].includes(String(event.__typename)),
 				);
 				return Response.json({
 					data: {
 						repository: {
-							pullRequest: { ...row, timelineItems: { nodes: events }, ...options.holdFields },
+							pullRequest: {
+								...row,
+								timelineItems: { nodes: events },
+								...options.holdFields,
+							},
 						},
 					},
 				});
@@ -311,14 +405,38 @@ export function setup(
 			return Response.json(body);
 		},
 	};
-	return { deps, queries, texts, holdQueries, eventRequests, activityRequests, permissionRequests };
+	return {
+		deps,
+		queries,
+		texts,
+		holdQueries,
+		eventRequests,
+		activityRequests,
+		permissionRequests,
+	};
 }
 
 /**
  * A `quest review` status on `sha` as GitHub's GraphQL `StatusContext` gives it, its target the diff from
  * `MERGE_BASE`, set by `login` of GraphQL type `kind`.
  */
-export function reviewStatus(state: string, description: string, sha: string, login = "maintainer", kind = "User") {
-	const targetUrl = reviewTarget({ owner: "example", repo: "project" }, MERGE_BASE, sha);
-	return { id: `SC_${sha.slice(0, 8)}`, state, description, targetUrl, creator: { __typename: kind, login } };
+export function reviewStatus(
+	state: string,
+	description: string,
+	sha: string,
+	login = "maintainer",
+	kind = "User",
+) {
+	const targetUrl = reviewTarget(
+		{ owner: "example", repo: "project" },
+		MERGE_BASE,
+		sha,
+	);
+	return {
+		id: `SC_${sha.slice(0, 8)}`,
+		state,
+		description,
+		targetUrl,
+		creator: { __typename: kind, login },
+	};
 }

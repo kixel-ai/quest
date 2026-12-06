@@ -24,7 +24,10 @@ import {
 	parseForgeAnswer,
 	parseForgeInfo,
 } from "@kixel-ai/quest-core/core";
-import { type GitHubDependencies, reading } from "@kixel-ai/quest-core/github/client";
+import {
+	type GitHubDependencies,
+	reading,
+} from "@kixel-ai/quest-core/github/client";
 import { GitHubForge } from "@kixel-ai/quest-core/github/forge";
 import { kixelUrl, tokenFor, tokensPath } from "./tokens";
 
@@ -53,7 +56,9 @@ export interface ForgeDependencies {
 export function kixelQuest(deps: ForgeDependencies): KixelQuest | null {
 	const forced = deps.env[FORGE];
 	if (forced !== undefined && forced !== "" && forced !== "github")
-		throw new Error(`${FORGE} is ${forced}; set it to github to read GitHub, or leave it unset`);
+		throw new Error(
+			`${FORGE} is ${forced}; set it to github to read GitHub, or leave it unset`,
+		);
 	if (forced === "github") {
 		overridden(deps);
 		return null;
@@ -84,7 +89,11 @@ function overridden(deps: ForgeDependencies): void {
 /**
  * The forge whose answers `repository`'s reads use: Kixel Quest when it serves the repository to this person. Asking Kixel Quest gives up at `deadline`, epoch milliseconds.
  */
-export async function forgeFor(repository: Repository, deps: ForgeDependencies, deadline = Infinity): Promise<Forge> {
+export async function forgeFor(
+	repository: Repository,
+	deps: ForgeDependencies,
+	deadline = Infinity,
+): Promise<Forge> {
 	const kixel = kixelQuest(deps);
 	return kixel !== null && (await kixel.serves(repository, deadline))
 		? new KixelQuestForge(kixel)
@@ -113,7 +122,12 @@ export class KixelQuest {
 
 	/** The person the token names, and the repositories Kixel Quest serves them, by `deadline`; kept once read. */
 	info(deadline = Infinity): Promise<ForgeInfo> {
-		const read = (this.#info ??= this.#send("GET", "/forge", undefined, deadline).then((json) => {
+		const read = (this.#info ??= this.#send(
+			"GET",
+			"/forge",
+			undefined,
+			deadline,
+		).then((json) => {
 			try {
 				return parseForgeInfo(json);
 			} catch (error) {
@@ -156,7 +170,9 @@ export class KixelQuest {
 
 	/** A failed request, naming the setting that reads GitHub instead. */
 	#failed(method: string, path: string, why: string): Error {
-		return new Error(`Kixel Quest (${this.url}) failed ${method} ${path}: ${why}; ${this.deps.remedy ?? REMEDY}`);
+		return new Error(
+			`Kixel Quest (${this.url}) failed ${method} ${path}: ${why}; ${this.deps.remedy ?? REMEDY}`,
+		);
 	}
 
 	/** The answer to a request, as text; Kixel Quest's refusal of the person's token and any network failure throw. */
@@ -195,24 +211,35 @@ export class KixelQuest {
 		}
 		if (response.status === 401 || response.status === 403)
 			throw new Refused(
-				failed(`it refused the token ${tokensPath(this.deps.env)} pairs with it (HTTP ${response.status})`)
-					.message,
+				failed(
+					`it refused the token ${tokensPath(this.deps.env)} pairs with it (HTTP ${response.status})`,
+				).message,
 				response.status,
 			);
 		return { response, text };
 	}
 
 	/** The JSON answer to a request, or an error naming the setting that reads GitHub instead. */
-	async #send(method: "GET" | "POST", path: string, body: unknown, deadline: number): Promise<unknown> {
+	async #send(
+		method: "GET" | "POST",
+		path: string,
+		body: unknown,
+		deadline: number,
+	): Promise<unknown> {
 		const failed = (why: string) => this.#failed(method, path, why);
 		const { response, text } = await this.#fetch(method, path, body, deadline);
 		// A malformed wait point is the caller's to fix on any forge; the other reads take no free-form argument, so
 		// their 400 means the CLI and Kixel Quest disagree on the wire, which reading GitHub sidesteps.
 		if (response.status === 400 && path === "/forge/watch")
-			throw new InputError(`Kixel Quest refused ${method} ${path}${reason(text) || ", a bad request"}`);
+			throw new InputError(
+				`Kixel Quest refused ${method} ${path}${reason(text) || ", a bad request"}`,
+			);
 		// Past the person's budget of GitHub requests, or below the installation's reserve: retrying sooner is refused too.
 		if (response.status === 429) {
-			const wait = retryAfter(response.headers.get("retry-after"), this.deps.now());
+			const wait = retryAfter(
+				response.headers.get("retry-after"),
+				this.deps.now(),
+			);
 			throw failed(
 				`it is rate limiting your requests (HTTP 429${reason(text)})${wait === null ? "" : `; try again in ${wait} second${wait === 1 ? "" : "s"}`}`,
 			);
@@ -229,7 +256,9 @@ export class KixelQuest {
 /** The whole seconds a `Retry-After` header, in seconds or an HTTP date, says to wait from `now`; null without one. */
 function retryAfter(header: string | null, now: number): number | null {
 	if (header === null || header.trim() === "") return null;
-	const seconds = /^\d+$/.test(header.trim()) ? Number(header) : (Date.parse(header) - now) / 1000;
+	const seconds = /^\d+$/.test(header.trim())
+		? Number(header)
+		: (Date.parse(header) - now) / 1000;
 	return Number.isFinite(seconds) ? Math.max(1, Math.ceil(seconds)) : null;
 }
 
@@ -255,8 +284,12 @@ export class KixelQuestForge implements Forge {
 
 	/** The display link published by this Worker for a GitHub PR. */
 	async shortUrl(pull: PullRequest): Promise<string | undefined> {
-		const slug = (await this.kixel.info()).slugs?.[`${pull.owner}/${pull.repo}`.toLowerCase()];
-		return slug === undefined ? undefined : `${this.kixel.url}/${slug}/${pull.number}`;
+		const slug = (await this.kixel.info()).slugs?.[
+			`${pull.owner}/${pull.repo}`.toLowerCase()
+		];
+		return slug === undefined
+			? undefined
+			: `${this.kixel.url}/${slug}/${pull.number}`;
 	}
 
 	status(pull: PullRequest): Promise<Answer<Status>> {
@@ -275,19 +308,28 @@ export class KixelQuestForge implements Forge {
 		return this.kixel.call("held", { sources, branches });
 	}
 
-	watch(pull: PullRequest, { since, deadline, started: began }: WatchOptions): Watch {
+	watch(
+		pull: PullRequest,
+		{ since, deadline, started: began }: WatchOptions,
+	): Watch {
 		const kixel = this.kixel;
 		let cursor: string | undefined;
 		// Until Kixel Quest first answers, a timeout resumes from when the wait began, so a retry still reports a push
 		// made meanwhile; GitHub's backend resumes from the head, which needs a read that could time out too. GitHub
 		// times activity to the second, so the point rounds down to keep activity in the wait's first second.
-		const started = since ?? new Date(Math.floor((began ?? kixel.now()) / 1000) * 1000).toISOString();
+		const started =
+			since ??
+			new Date(Math.floor((began ?? kixel.now()) / 1000) * 1000).toISOString();
 		return {
 			get resume() {
 				return cursor ?? started;
 			},
 			async poll() {
-				const answer = await kixel.call("watch", { pull, from: cursor ?? since ?? null }, deadline);
+				const answer = await kixel.call(
+					"watch",
+					{ pull, from: cursor ?? since ?? null },
+					deadline,
+				);
 				cursor = answer.value.cursor;
 				return answer;
 			},

@@ -61,7 +61,14 @@ export interface Ruled {
 export interface Tiebreak {
 	head: string;
 	/** Each seat's cross-check turn, in the run's seat order; null where its peer held no finding. */
-	checks: ({ harness: string; model: string; effort: string; session: string; agreed: number; refuted: number } | null)[];
+	checks: ({
+		harness: string;
+		model: string;
+		effort: string;
+		session: string;
+		agreed: number;
+		refuted: number;
+	} | null)[];
 	/** The model that ruled, null when no finding was disputed. */
 	advisor: (Asked & { session: string }) | null;
 	/** The tiebreakers passed over before the one that ruled, each with why. */
@@ -75,12 +82,17 @@ export interface Tiebreak {
 const LETTERS = "ABCDEFGH";
 
 /** The anonymized id of finding `index` (from 0) of the run's round `round`: `A1` for the first seat's first. */
-export const findingId = (round: number, index: number) => `${LETTERS[round]}${index + 1}`;
+export const findingId = (round: number, index: number) =>
+	`${LETTERS[round]}${index + 1}`;
 
 /** Each finding of `round` still open on its head, with its place in the round from 0. */
-export function openIndexed(round: Pick<Round, "findings" | "closed">): { index: number; finding: Finding }[] {
+export function openIndexed(
+	round: Pick<Round, "findings" | "closed">,
+): { index: number; finding: Finding }[] {
 	const closed = new Set((round.closed ?? []).map((each) => each.finding - 1));
-	return round.findings.flatMap((finding, index) => (closed.has(index) ? [] : [{ index, finding }]));
+	return round.findings.flatMap((finding, index) =>
+		closed.has(index) ? [] : [{ index, finding }],
+	);
 }
 
 const STRING = { type: "string" } as const;
@@ -97,7 +109,11 @@ export const CROSS_SCHEMA = {
 				type: "object",
 				additionalProperties: false,
 				required: ["id", "verdict", "reason"],
-				properties: { id: STRING, verdict: { type: "string", enum: [...CROSS_VERDICTS] }, reason: STRING },
+				properties: {
+					id: STRING,
+					verdict: { type: "string", enum: [...CROSS_VERDICTS] },
+					reason: STRING,
+				},
 			},
 		},
 	},
@@ -132,13 +148,16 @@ export const TIEBREAK_SCHEMA = {
 	},
 } as const;
 
-const text = (value: unknown): value is string => typeof value === "string" && value.trim() !== "";
+const text = (value: unknown): value is string =>
+	typeof value === "string" && value.trim() !== "";
 
 /** Whether `rulings` names each of `ids` exactly once and nothing else. */
 function coversOnce(rulings: { id: string }[], ids: string[]): boolean {
 	const named = rulings.map((each) => each.id).sort();
 	const wanted = [...ids].sort();
-	return named.length === wanted.length && named.every((id, i) => id === wanted[i]);
+	return (
+		named.length === wanted.length && named.every((id, i) => id === wanted[i])
+	);
 }
 
 /** A cross-check reply judging each of `ids` once; throws on any other, which fails the turn as unusable. */
@@ -148,11 +167,16 @@ export function parseCross(value: unknown, ids: string[]): CrossRuling[] {
 		!Array.isArray(rulings) ||
 		!rulings.every(
 			(each) =>
-				text(each?.id) && (CROSS_VERDICTS as readonly unknown[]).includes(each.verdict) && text(each.reason),
+				text(each?.id) &&
+				(CROSS_VERDICTS as readonly unknown[]).includes(each.verdict) &&
+				text(each.reason),
 		)
 	)
 		throw new Error("the cross-check reply does not match the schema");
-	if (!coversOnce(rulings, ids)) throw new Error(`the cross-check reply does not judge each of ${ids.join(", ")} once`);
+	if (!coversOnce(rulings, ids))
+		throw new Error(
+			`the cross-check reply does not judge each of ${ids.join(", ")} once`,
+		);
 	return rulings as CrossRuling[];
 }
 
@@ -175,7 +199,10 @@ export function parseTiebreak(value: unknown, ids: string[]): TiebreakReply {
 		(redesign.needed && !text(redesign.reason))
 	)
 		throw new Error("the tiebreaker's reply does not match the schema");
-	if (!coversOnce(rulings, ids)) throw new Error(`the tiebreaker's reply does not rule on each of ${ids.join(", ")} once`);
+	if (!coversOnce(rulings, ids))
+		throw new Error(
+			`the tiebreaker's reply does not rule on each of ${ids.join(", ")} once`,
+		);
 	return { rulings, redesign };
 }
 
@@ -183,7 +210,10 @@ export function parseTiebreak(value: unknown, ids: string[]): TiebreakReply {
 function listed(findings: { id: string; finding: Finding }[]): string {
 	return findings
 		.map(({ id, finding }) => {
-			const at = finding.line === null ? finding.file : `${finding.file}:${finding.line}`;
+			const at =
+				finding.line === null
+					? finding.file
+					: `${finding.file}:${finding.line}`;
 			return `[${id}] ${finding.severity} ${at} ${finding.title}\n  ${finding.body.replace(/\s+/g, " ").trim()}`;
 		})
 		.join("\n");
@@ -219,7 +249,9 @@ export function crossPrompt(input: {
 			"describe different defects, so judge each by the defect it describes, never by where it is.",
 		...(input.own.length === 0
 			? []
-			: [`Your own findings on this head, for reference:\n\n<own-findings>\n${listed(input.own)}\n</own-findings>`]),
+			: [
+					`Your own findings on this head, for reference:\n\n<own-findings>\n${listed(input.own)}\n</own-findings>`,
+				]),
 		`The other reviewer's findings, each to judge by its id:\n\n<peer-findings>\n${listed(input.peer)}\n</peer-findings>`,
 		...responsesPart(input.responses),
 		"Reply with one ruling per peer finding, by its id.",
@@ -262,14 +294,25 @@ export function tiebreakPrompt(input: {
  * The findings the cross-checks dispute: each finding of a round that the other seat's check, `checks[1 - round]`,
  * refuted. `checks[r]` judges the findings of the round other than `r`.
  */
-export function disputed(rounds: Pick<Round, "findings" | "closed">[], checks: (CrossRuling[] | null)[]): Dispute[] {
+export function disputed(
+	rounds: Pick<Round, "findings" | "closed">[],
+	checks: (CrossRuling[] | null)[],
+): Dispute[] {
 	return rounds.flatMap((round, r) => {
 		const check = checks[1 - r];
 		if (check === null || check === undefined) return [];
 		return openIndexed(round).flatMap(({ index, finding }) => {
 			const ruling = check.find((each) => each.id === findingId(r, index));
 			return ruling?.verdict === "refute"
-				? [{ round: r, index, id: findingId(r, index), finding, refutation: ruling.reason }]
+				? [
+						{
+							round: r,
+							index,
+							id: findingId(r, index),
+							finding,
+							refutation: ruling.reason,
+						},
+					]
 				: [];
 		});
 	});
@@ -279,7 +322,10 @@ export function disputed(rounds: Pick<Round, "findings" | "closed">[], checks: (
  * What the tiebreaker's `reply` does to `disputes`: a dismissed medium finding that is not irreversible closes as
  * refuted, while any disputed high or irreversible finding, upheld or dismissed, or a redesign hands the head back.
  */
-export function ruled(disputes: Dispute[], reply: TiebreakReply): { rulings: Ruled[]; decide: boolean } {
+export function ruled(
+	disputes: Dispute[],
+	reply: TiebreakReply,
+): { rulings: Ruled[]; decide: boolean } {
 	const rulings = disputes.map((each): Ruled => {
 		const ruling = reply.rulings.find((r) => r.id === each.id)!;
 		return {
@@ -293,9 +339,14 @@ export function ruled(disputes: Dispute[], reply: TiebreakReply): { rulings: Rul
 			verdict: ruling.verdict,
 			irreversible: ruling.irreversible,
 			reason: ruling.reason,
-			closed: ruling.verdict === "dismiss" && each.finding.severity === "medium" && !ruling.irreversible,
+			closed:
+				ruling.verdict === "dismiss" &&
+				each.finding.severity === "medium" &&
+				!ruling.irreversible,
 		};
 	});
-	const handed = rulings.some((each) => each.severity === "high" || each.irreversible);
+	const handed = rulings.some(
+		(each) => each.severity === "high" || each.irreversible,
+	);
 	return { rulings, decide: handed || reply.redesign.needed };
 }

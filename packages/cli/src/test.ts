@@ -35,13 +35,35 @@ import {
 	unitMatches,
 	unitNameSegment,
 } from "@kixel-ai/quest-core/core";
-import { blankSaving, hitSaving, logCacheSavings, reportBytes } from "./cache-savings";
+import {
+	blankSaving,
+	hitSaving,
+	logCacheSavings,
+	reportBytes,
+} from "./cache-savings";
 import { GROUP_TREE } from "./gate";
 import { CANCEL_GRACE } from "./gate-lifetime";
 import { git } from "./git";
-import { type UnitMetrics, gateContext, isoTime, repository } from "./host-runs";
-import { GROUP, cancelled, follow, interrupts, requested, signalGroup } from "./interrupt";
-import { programCommand, questExecutable, requireProgram, which } from "./program";
+import {
+	type UnitMetrics,
+	gateContext,
+	isoTime,
+	repository,
+} from "./host-runs";
+import {
+	GROUP,
+	cancelled,
+	follow,
+	interrupts,
+	requested,
+	signalGroup,
+} from "./interrupt";
+import {
+	programCommand,
+	questExecutable,
+	requireProgram,
+	which,
+} from "./program";
 import { NIX_JSON_LOG, type NixLog, nixLog } from "./nix-log";
 import { decode, junitReport, reportProblem } from "./reports";
 import { missedOwner, questScope } from "./supervise";
@@ -105,7 +127,9 @@ export function nativeOs(platform: NodeJS.Platform = process.platform): Host {
 	if (platform === "linux") return "linux";
 	if (platform === "darwin") return "macos";
 	if (platform === "win32") return "windows";
-	throw new Error(`quest test supports linux, macos, and windows, not ${platform}`);
+	throw new Error(
+		`quest test supports linux, macos, and windows, not ${platform}`,
+	);
 }
 
 /**
@@ -126,13 +150,20 @@ export function workingTree(top: string): (path: string) => RootFile {
 }
 
 /** The manifest `read` finds, and every problem with it; a symlinked one, which a commit holds only as its target's path, is one. */
-function parseRoot(read: (path: string) => RootFile): { manifest: Manifest | null; problems: string[] } | null {
+function parseRoot(
+	read: (path: string) => RootFile,
+): { manifest: Manifest | null; problems: string[] } | null {
 	const file = read(MANIFEST_FILE);
 	if (file === null) return null;
 	if (file.kind === "link")
-		return { manifest: null, problems: [`${MANIFEST_FILE}: must be a regular file, not a symlink`] };
+		return {
+			manifest: null,
+			problems: [`${MANIFEST_FILE}: must be a regular file, not a symlink`],
+		};
 	const parsed = parseQuestManifest(file.text);
-	return parsed.ok ? { manifest: parsed.manifest, problems: [] } : { manifest: null, problems: parsed.problems };
+	return parsed.ok
+		? { manifest: parsed.manifest, problems: [] }
+		: { manifest: null, problems: parsed.problems };
 }
 
 /** The working tree's manifest, or null when there is none, failing with every problem it has. */
@@ -154,12 +185,18 @@ function readManifest(top: string): Manifest {
  * Why `tasks` cannot run with the root flake.nix `read` finds: Nix tasks need one, as a regular file, since a commit
  * holds a symlink only as its target's path and a dangling one is no flake.
  */
-function flakeProblem(read: (path: string) => RootFile, tasks: ManifestTask[]): string | null {
+function flakeProblem(
+	read: (path: string) => RootFile,
+	tasks: ManifestTask[],
+): string | null {
 	const nix = tasks.filter((task) => task.nix).map((task) => task.name);
 	if (nix.length === 0) return null;
 	const flake = read("flake.nix");
 	if (flake?.kind === "file") return null;
-	const missing = flake === null ? "there is no flake.nix" : "flake.nix is a symlink, not a regular file";
+	const missing =
+		flake === null
+			? "there is no flake.nix"
+			: "flake.nix is a symlink, not a regular file";
 	return `${MANIFEST_FILE}: ${nix.join(", ")} run in the Nix dev shell, but ${missing}; set nix = false on a task that runs without Nix`;
 }
 
@@ -167,7 +204,8 @@ function flakeProblem(read: (path: string) => RootFile, tasks: ManifestTask[]): 
 export const NIX_CACHE = "https://nix.kixel.quest";
 
 /** The public key Kixel Quest signs the public cache's paths with, which a repository opting in trusts. */
-export const NIX_CACHE_KEY = "nix.kixel.quest-2:VxG5pPqlpBKsAoH+pudaBvTehL5DRBbkMtblKZnK8qY=";
+export const NIX_CACHE_KEY =
+	"nix.kixel.quest-2:VxG5pPqlpBKsAoH+pudaBvTehL5DRBbkMtblKZnK8qY=";
 
 /** A Nix token: a name, a string's literal text (interpolations left out), a path, or one punctuation character. */
 type NixToken = { kind: "name" | "string" | "path" | "punct"; text: string };
@@ -176,7 +214,8 @@ type NixToken = { kind: "name" | "string" | "path" | "punct"; text: string };
  * A path literal at the start of the text, such as `./in/default.nix`, `~/x`, or `<nixpkgs>`, or the part of an
  * interpolated one, such as `./profiles/${name}-in`, before its first `${`.
  */
-const NIX_PATH = /^(?:<[\w.+/-]+>|(?:~|[\w.+-]*)(?:\/[\w.+-]+)+\/?|(?:~|[\w.+-]*)(?:\/[\w.+-]+)*\/(?=\$\{))/;
+const NIX_PATH =
+	/^(?:<[\w.+/-]+>|(?:~|[\w.+-]*)(?:\/[\w.+-]+)+\/?|(?:~|[\w.+-]*)(?:\/[\w.+-]+)*\/(?=\$\{))/;
 
 /** The tokens of Nix source outside comments; an interpolation's code yields none. */
 function nixTokens(source: string): NixToken[] {
@@ -188,9 +227,14 @@ function nixTokens(source: string): NixToken[] {
 		while (i < source.length) {
 			const c = source[i]!;
 			if (/\s/.test(c)) i++;
-			else if (c === "#") i = source.indexOf("\n", i) < 0 ? source.length : source.indexOf("\n", i);
+			else if (c === "#")
+				i =
+					source.indexOf("\n", i) < 0 ? source.length : source.indexOf("\n", i);
 			else if (source.startsWith("/*", i))
-				i = source.indexOf("*/", i + 2) < 0 ? source.length : source.indexOf("*/", i + 2) + 2;
+				i =
+					source.indexOf("*/", i + 2) < 0
+						? source.length
+						: source.indexOf("*/", i + 2) + 2;
 			else if (c === '"' || source.startsWith("''", i)) {
 				const text = string(c === '"' ? '"' : "''");
 				if (emit) tokens.push({ kind: "string", text });
@@ -247,10 +291,14 @@ function nixTokens(source: string): NixToken[] {
  * when present, replaces what `extra-<setting>` added; otherwise `extra-<setting>`'s values count. Nix reads
  * `nixConfig` only at the top of the file's attribute set, so one anywhere else counts for nothing.
  */
-function nixSetting(flake: string, setting: string): { key: string; values: string[] } {
+function nixSetting(
+	flake: string,
+	setting: string,
+): { key: string; values: string[] } {
 	const tokens = nixTokens(flake);
 	let p = 0;
-	const at = (text: string) => tokens[p]?.kind === "punct" && tokens[p]!.text === text;
+	const at = (text: string) =>
+		tokens[p]?.kind === "punct" && tokens[p]!.text === text;
 	/**
 	 * Skip a binding's value through its `;`, over every bracket, `let` ... `in`, and each `with` or `assert` and the
 	 * `;` that ends it at its own depth.
@@ -287,12 +335,15 @@ function nixSetting(flake: string, setting: string): { key: string; values: stri
 	let base: string[] | null = null;
 	const extra: string[] = [];
 	const effective = () =>
-		base === null ? { key: `extra-${setting}`, values: extra } : { key: setting, values: base };
+		base === null
+			? { key: `extra-${setting}`, values: extra }
+			: { key: setting, values: base };
 	/** A binding's value, if it is the setting's list, then the rest of the binding. */
 	const value = (key: string | undefined) => {
 		if (key === setting || key === `extra-${setting}`) {
 			const found = key === setting ? (base ??= []) : extra;
-			if (tokens[p]?.kind === "string") found.push(...tokens[p]!.text.split(/\s+/));
+			if (tokens[p]?.kind === "string")
+				found.push(...tokens[p]!.text.split(/\s+/));
 			else if (at("[")) {
 				for (p++; p < tokens.length && !at("]"); p++)
 					if (tokens[p]!.kind === "string") found.push(tokens[p]!.text);
@@ -345,8 +396,13 @@ export function manifestProblems(read: (path: string) => RootFile): string[] {
 	if (parsed.manifest === null) return parsed.problems;
 	const flake = read("flake.nix");
 	if (flake?.kind !== "file") {
-		const missing = flake === null ? "there is no flake.nix" : "flake.nix is a symlink, not a regular file";
-		return [`${MANIFEST_FILE}: the repository opts into Kixel Quest, which needs Nix, but ${missing} at its root`];
+		const missing =
+			flake === null
+				? "there is no flake.nix"
+				: "flake.nix is a symlink, not a regular file";
+		return [
+			`${MANIFEST_FILE}: the repository opts into Kixel Quest, which needs Nix, but ${missing} at its root`,
+		];
 	}
 	const cache = cacheProblem(flake.text);
 	return cache === null ? [] : [cache];
@@ -382,7 +438,12 @@ const KEYED_VARIABLES = [
  * Prefixes of keyed variables, such as `CARGO_PROFILE_DEV_DEBUG`, `CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER`, and
  * `NEXTEST_PROFILE`, less the carried ones that only place or size a build, such as `CARGO_TARGET_DIR`.
  */
-const KEYED_PREFIXES = ["CARGO_PROFILE_", "CARGO_BUILD_", "CARGO_TARGET_", "NEXTEST_"];
+const KEYED_PREFIXES = [
+	"CARGO_PROFILE_",
+	"CARGO_BUILD_",
+	"CARGO_TARGET_",
+	"NEXTEST_",
+];
 
 /**
  * The caller's variables the dev shell's captured environment starts from, unrecorded: where it runs, as whom, and how
@@ -447,7 +508,8 @@ function variables(
 	prefixes: string[] = [],
 	except: string[] = [],
 ): [string, string][] {
-	const fold = (name: string) => (process.platform === "win32" ? name.toUpperCase() : name);
+	const fold = (name: string) =>
+		process.platform === "win32" ? name.toUpperCase() : name;
 	const wanted = new Set(names.map(fold));
 	const unwanted = new Set(except.map(fold));
 	return Object.entries(env)
@@ -455,7 +517,10 @@ function variables(
 			const [name, value] = entry;
 			const folded = fold(name);
 			if (value === undefined || unwanted.has(folded)) return false;
-			return wanted.has(folded) || prefixes.some((prefix) => folded.startsWith(prefix));
+			return (
+				wanted.has(folded) ||
+				prefixes.some((prefix) => folded.startsWith(prefix))
+			);
 		})
 		.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
 }
@@ -465,7 +530,12 @@ function variables(
  * that shell's derivation, `drv` if already evaluated, so `nix develop ../other` run here claims no checkout. Without
  * Nix, no other flake's shell can have been entered, and the marker alone names host tools, as the `justfile` sets it.
  */
-export function inDevShell(env: NodeJS.ProcessEnv, top: string, drv?: string, log?: NixLog): boolean {
+export function inDevShell(
+	env: NodeJS.ProcessEnv,
+	top: string,
+	drv?: string,
+	log?: NixLog,
+): boolean {
 	const shell = env[DEV_SHELL];
 	if (!shell) return false;
 	try {
@@ -475,12 +545,19 @@ export function inDevShell(env: NodeJS.ProcessEnv, top: string, drv?: string, lo
 	}
 	const nix = which("nix", env);
 	if (nix === undefined) return true;
-	const exported = shellVariables(nix, drv ?? devShell(nix, top, env, log), env);
+	const exported = shellVariables(
+		nix,
+		drv ?? devShell(nix, top, env, log),
+		env,
+	);
 	return Object.entries(exported).every(([name, value]) => env[name] === value);
 }
 
 /** The merge base of `ref` and HEAD, and every path changed since, tracked or untracked, both sides of a rename. */
-function changes(top: string, ref: string): { base: string; changed: string[] } {
+function changes(
+	top: string,
+	ref: string,
+): { base: string; changed: string[] } {
 	let base: string;
 	try {
 		base = git(top, ["merge-base", ref, "HEAD"]);
@@ -491,7 +568,14 @@ function changes(top: string, ref: string): { base: string; changed: string[] } 
 	}
 	const paths = (args: string[]) => git(top, args).split("\0").filter(Boolean);
 	const changed = new Set([
-		...paths(["diff", "--name-only", "--no-renames", "--ignore-submodules=none", "-z", base]),
+		...paths([
+			"diff",
+			"--name-only",
+			"--no-renames",
+			"--ignore-submodules=none",
+			"-z",
+			base,
+		]),
 		...paths(["ls-files", "--others", "--exclude-standard", "-z"]),
 	]);
 	return { base, changed: [...changed].sort() };
@@ -512,11 +596,16 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	let base: string | null = null;
 	let changed: string[] | null = null;
 	if (!options.all) {
-		const ref = options.base ?? (io.env.QUEST_LAND_BASE || `origin/${manifest.repo.merge}`);
+		const ref =
+			options.base ??
+			(io.env.QUEST_LAND_BASE || `origin/${manifest.repo.merge}`);
 		({ base, changed } = changes(top, ref));
-		io.stderr(`quest: base ${ref} (${base.slice(0, 12)}), ${changed.length} changed paths\n`);
+		io.stderr(
+			`quest: base ${ref} (${base.slice(0, 12)}), ${changed.length} changed paths\n`,
+		);
 	}
-	const pick = (os: Host[], only: string[] | null) => pickTasks(manifest, { tier: options.tier, only, changed, os });
+	const pick = (os: Host[], only: string[] | null) =>
+		pickTasks(manifest, { tier: options.tier, only, changed, os });
 	// Checks --only against every requested operating system at once.
 	const tasks = pick(options.os, options.only);
 	const startedAt = io.now();
@@ -524,7 +613,10 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	if (options.query) {
 		// Each operating system picks its own tasks, and what they run after.
 		const include = options.os.flatMap((os) => {
-			const here = (name: string) => manifest.tasks.some((task) => task.name === name && task.os.includes(os));
+			const here = (name: string) =>
+				manifest.tasks.some(
+					(task) => task.name === name && task.os.includes(os),
+				);
 			return pick([os], options.only?.filter(here) ?? null).map((task) => ({
 				task: task.name,
 				os,
@@ -549,19 +641,34 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	let devShellEvalMs: number | null = null;
 	let devShellCaptureMs: number | null = null;
 	let nixStats: NixLog | null = null;
-	const logSavings = async (units: Unit[], outcomes?: ReadonlyMap<Unit, Outcome>) => {
+	const logSavings = async (
+		units: Unit[],
+		outcomes?: ReadonlyMap<Unit, Outcome>,
+	) => {
 		if (consent === undefined) return;
 		// The tier's tasks the diff left out, whose savings a server rollup estimates from their history.
 		const skipped =
 			changed === null || options.only !== null
 				? []
-				: pickTasks(manifest, { tier: options.tier, only: null, changed: null, os: options.os })
+				: pickTasks(manifest, {
+						tier: options.tier,
+						only: null,
+						changed: null,
+						os: options.os,
+					})
 						.filter((each) => !tasks.some((task) => task.name === each.name))
-						.map((each) => blankSaving({ unit: each.name, task: each.name, crate: null }, "skipped-diff"))
+						.map((each) =>
+							blankSaving(
+								{ unit: each.name, task: each.name, crate: null },
+								"skipped-diff",
+							),
+						)
 						.concat(deselected);
 		const measured = units.flatMap((unit) => savings.get(unit) ?? []);
 		// A baseline stands for the whole task, which a diff-narrowed run is not.
-		const baselines = cargoBaselines(units, savings, outcomes).filter(({ task }) => !narrowed.has(task));
+		const baselines = cargoBaselines(units, savings, outcomes).filter(
+			({ task }) => !narrowed.has(task),
+		);
 		await consent(() =>
 			logCacheSavings(
 				{
@@ -575,7 +682,12 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 					units: [...measured, ...skipped].slice(0, HOST_METRICS_LIMITS.units),
 					...(baselines.length === 0
 						? {}
-						: { cargoBaselines: baselines.slice(0, HOST_METRICS_LIMITS.cargoBaselines) }),
+						: {
+								cargoBaselines: baselines.slice(
+									0,
+									HOST_METRICS_LIMITS.cargoBaselines,
+								),
+							}),
 				},
 				io.now(),
 				io.env,
@@ -597,22 +709,32 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	const nix = fingerprint ? requireProgram("nix", io.env) : null;
 	// What the run's Nix substitutes, by cache; the repository's own caches keep their names.
 	if (capture && tasks.some((task) => task.nix))
-		nixStats = nixLog(nixSetting(readFileSync(join(top, "flake.nix"), "utf8"), "substituters").values);
+		nixStats = nixLog(
+			nixSetting(readFileSync(join(top, "flake.nix"), "utf8"), "substituters")
+				.values,
+		);
 	const timed = <T>(action: () => T): [T, number] => {
 		const begun = io.now();
 		const value = action();
 		return [value, io.now() - begun];
 	};
 	let shell: ReturnType<typeof devShell> | null = null;
-	if (nix !== null) [shell, devShellEvalMs] = timed(() => devShell(nix, top, io.env, nixStats ?? undefined));
+	if (nix !== null)
+		[shell, devShellEvalMs] = timed(() =>
+			devShell(nix, top, io.env, nixStats ?? undefined),
+		);
 	// The environment a keyed unit runs in directly: the dev shell's, its hook run, captured once from the carried
 	// variables alone, so the shell's own values, a Cargo home its hook sets included, are told apart from the caller's.
 	// The caller's keyed variables go over it, and the digest records the keyed variables that result, whether the
 	// shell or the caller set them, so a hook that reads flags from an untracked file cannot replay a stale pass.
-	const carried = Object.fromEntries(variables(io.env, CARRIED_VARIABLES, CARRIED_PREFIXES));
+	const carried = Object.fromEntries(
+		variables(io.env, CARRIED_VARIABLES, CARRIED_PREFIXES),
+	);
 	let captured: Record<string, string> | null = null;
 	if (shell !== null)
-		[captured, devShellCaptureMs] = timed(() => shellEnvironment(nix!, top, carried, nixStats ?? undefined));
+		[captured, devShellCaptureMs] = timed(() =>
+			shellEnvironment(nix!, top, carried, nixStats ?? undefined),
+		);
 	// mbx's Cargo shim, which Quest's setup-nix action names, goes back in front of the shell's Cargo.
 	if (captured !== null && io.env.MBX_CARGO_SHIM_DIR)
 		captured.PATH = `${io.env.MBX_CARGO_SHIM_DIR}${delimiter}${captured.PATH ?? ""}`;
@@ -621,32 +743,65 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 			? null
 			: {
 					...captured,
-					...Object.fromEntries(variables(io.env, KEYED_VARIABLES, KEYED_PREFIXES, CARRIED_VARIABLES)),
+					...Object.fromEntries(
+						variables(
+							io.env,
+							KEYED_VARIABLES,
+							KEYED_PREFIXES,
+							CARRIED_VARIABLES,
+						),
+					),
 				};
 	const keyedEffective =
-		keyedEnv === null ? [] : variables(keyedEnv, KEYED_VARIABLES, KEYED_PREFIXES, CARRIED_VARIABLES);
+		keyedEnv === null
+			? []
+			: variables(keyedEnv, KEYED_VARIABLES, KEYED_PREFIXES, CARRIED_VARIABLES);
 	// This repository's dev shell, already entered with the toolchain its flake now evaluates to (checked against the
 	// fingerprint's evaluation when the cache made one), runs a Nix task the cache keys none of directly, and a keyed one
 	// in the captured environment, the shell its digest names.
-	const direct = tasks.some((task) => task.nix) && inDevShell(io.env, top, shell ?? undefined, nixStats ?? undefined);
+	const direct =
+		tasks.some((task) => task.nix) &&
+		inDevShell(io.env, top, shell ?? undefined, nixStats ?? undefined);
 	// Task gates follow this run's signalling and take --metrics-out, which another Quest on PATH, such as a dev shell's
 	// pinned one, may not. Windows finds only a `quest.exe` on PATH, never the shim a run from source puts there.
 	const own = io.entry !== undefined;
-	const [gateExe, ...gatePrefix] = own ? questExecutable(io.entry!) : [requireProgram("quest", io.env)];
+	const [gateExe, ...gatePrefix] = own
+		? questExecutable(io.entry!)
+		: [requireProgram("quest", io.env)];
 	const programs = {
 		bash: requireProgram("bash", io.env),
-		nix: nix ?? (!direct && tasks.some((task) => task.nix) ? requireProgram("nix", io.env) : null),
+		nix:
+			nix ??
+			(!direct && tasks.some((task) => task.nix)
+				? requireProgram("nix", io.env)
+				: null),
 	};
 	// Sets the environment of a task run outside `nix develop`, whose dev shell has its own `env`. It runs by name,
 	// since a multi-call coreutils, which its resolved path can be, picks the tool by the name it runs as.
-	if (tasks.some((task) => Object.keys(task.environment).length > 0 && (!task.nix || direct)))
+	if (
+		tasks.some(
+			(task) =>
+				Object.keys(task.environment).length > 0 && (!task.nix || direct),
+		)
+	)
 		requireProgram("env", io.env);
 	// After the subcommand, where `quest gate` still unwraps `nix develop ... --command` to name the task's command.
 	const nixFlags = nixStats === null ? [] : NIX_JSON_LOG;
 	// `nix develop` puts the dev shell's tools first on PATH, so mbx's Cargo shim goes back in front there too.
 	const inShell = (argv: string[]): string[] =>
 		io.env.MBX_CARGO_SHIM_DIR
-			? [programs.nix!, "develop", ...nixFlags, top, "--command", "sh", "-c", SHIM_FIRST, "sh", ...argv]
+			? [
+					programs.nix!,
+					"develop",
+					...nixFlags,
+					top,
+					"--command",
+					"sh",
+					"-c",
+					SHIM_FIRST,
+					"sh",
+					...argv,
+				]
 			: [programs.nix!, "develop", ...nixFlags, top, "--command", ...argv];
 
 	// A Cargo workspace task's units are its crates, read with the dev shell's Cargo for a Nix task. Every feature is
@@ -654,7 +809,14 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	let workspace: CargoWorkspace | null = null;
 	const cargo = tasks.find((task) => task.workspace === "cargo");
 	if (cargo !== undefined) {
-		const metadata = ["cargo", "metadata", "--locked", "--all-features", "--format-version", "1"];
+		const metadata = [
+			"cargo",
+			"metadata",
+			"--locked",
+			"--all-features",
+			"--format-version",
+			"1",
+		];
 		// The cache's digests read it, so it comes from the shell they name, in the environment a Cargo task gets: its
 		// `environment`, and the registry credentials any Cargo task's pass list names. Inside `nix develop`, the task's
 		// settings apply once the shell is entered, as a task's do.
@@ -668,10 +830,18 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 		const shelled = cargo.nix && keyedEnv === null && !direct;
 		const env = shelled
 			? io.env
-			: { ...(keyedMetadata ? { ...keyedEnv, ...passed } : io.env), ...cargo.environment };
-		const assigned = Object.entries(cargo.environment).map(([name, value]) => `${name}=${value}`);
+			: {
+					...(keyedMetadata ? { ...keyedEnv, ...passed } : io.env),
+					...cargo.environment,
+				};
+		const assigned = Object.entries(cargo.environment).map(
+			([name, value]) => `${name}=${value}`,
+		);
 		const argv = shelled
-			? inShell([...(assigned.length === 0 ? [] : ["env", ...assigned]), ...metadata])
+			? inShell([
+					...(assigned.length === 0 ? [] : ["env", ...assigned]),
+					...metadata,
+				])
 			: [requireProgram("cargo", env), ...metadata.slice(1)];
 		const result = spawnSync(argv[0]!, argv.slice(1), {
 			cwd: top,
@@ -681,8 +851,12 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 			stdio: ["ignore", "pipe", "pipe"],
 		});
 		if (result.error) throw result.error;
-		const stderr = shelled && nixStats !== null ? nixStats.read(result.stderr) : result.stderr;
-		if (result.status !== 0) throw new Error(`cargo metadata --locked failed:\n${stderr.trim()}`);
+		const stderr =
+			shelled && nixStats !== null
+				? nixStats.read(result.stderr)
+				: result.stderr;
+		if (result.status !== 0)
+			throw new Error(`cargo metadata --locked failed:\n${stderr.trim()}`);
 		// A dev shell's hook may print before Cargo's one line of JSON.
 		workspace = cargoWorkspace(result.stdout.trim().split("\n").pop()!, top);
 	}
@@ -691,15 +865,28 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	const js: JsWorkspace | null = tasks.some((task) => task.workspace === "js")
 		? jsWorkspace(
 				top,
-				git(top, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"]).split("\0").filter(Boolean),
+				git(top, [
+					"ls-files",
+					"-z",
+					"--cached",
+					"--others",
+					"--exclude-standard",
+				])
+					.split("\0")
+					.filter(Boolean),
 			)
 		: null;
 	/** The members of a workspace task's workspace, and every directory a file belongs to a member of. */
-	const membersOf = (task: ManifestTask): { members: WorkspaceMember[]; dirs: string[] } =>
+	const membersOf = (
+		task: ManifestTask,
+	): { members: WorkspaceMember[]; dirs: string[] } =>
 		task.workspace === "cargo"
 			? { members: workspace!.crates, dirs: workspace!.dirs }
 			: { members: js!.packages, dirs: js!.dirs };
-	const workspaceUnit = (task: ManifestTask, member: WorkspaceMember): WorkspaceUnit => ({
+	const workspaceUnit = (
+		task: ManifestTask,
+		member: WorkspaceMember,
+	): WorkspaceUnit => ({
 		kind: task.workspace!,
 		member,
 		dirs: membersOf(task).dirs,
@@ -710,40 +897,63 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 		changed === null ||
 		options.only !== null ||
 		changed.some(
-			(path) => path === MANIFEST_FILE || manifest.repo.invalidateAll.some((pattern) => matches(pattern, path)),
+			(path) =>
+				path === MANIFEST_FILE ||
+				manifest.repo.invalidateAll.some((pattern) => matches(pattern, path)),
 		);
 	// A task also takes every crate when another task runs after it, which needs all its work, or when a change reached
 	// it through the dev shell, whose tools build every crate, or through a task it runs after, such as generated code
 	// no crate's files hold.
-	const reached = changed === null ? null : reachedPaths(manifest.tasks, changed, shellPatterns(manifest.repo));
+	const reached =
+		changed === null
+			? null
+			: reachedPaths(manifest.tasks, changed, shellPatterns(manifest.repo));
 	const reachedWhole = (task: ManifestTask) =>
 		reached!.viaShell(task).size > 0 || reached!.viaProducers(task).size > 0;
 	const prerequisites = new Set(tasks.flatMap((task) => task.after));
 	const units = tasks.flatMap<Unit>((task) => {
-		if (task.workspace === null) return [{ task, member: null, name: task.name, digest: null }];
+		if (task.workspace === null)
+			return [{ task, member: null, name: task.name, digest: null }];
 		const members = membersOf(task).members.filter(
-			(member) => !task.excludeUnits.some((pattern) => unitMatches(pattern, member.name)),
+			(member) =>
+				!task.excludeUnits.some((pattern) => unitMatches(pattern, member.name)),
 		);
 		const selected =
 			wide || prerequisites.has(task.name) || reachedWhole(task)
 				? members
 				: members.filter((member) =>
-						unitSelected(task, manifest.repo.invalidateAll, workspaceUnit(task, member), changed!),
+						unitSelected(
+							task,
+							manifest.repo.invalidateAll,
+							workspaceUnit(task, member),
+							changed!,
+						),
 					);
 		if (selected.length < members.length) {
 			narrowed.add(task.name);
 			const kind = task.workspace === "cargo" ? "crates" : "packages";
-			io.stderr(`quest: ${task.name} selects ${selected.length} of ${members.length} ${kind}\n`);
+			io.stderr(
+				`quest: ${task.name} selects ${selected.length} of ${members.length} ${kind}\n`,
+			);
 			for (const member of members)
 				if (!selected.includes(member))
 					deselected.push(
 						blankSaving(
-							{ unit: `${task.name}:${member.name}`, task: task.name, crate: member.name },
+							{
+								unit: `${task.name}:${member.name}`,
+								task: task.name,
+								crate: member.name,
+							},
 							"skipped-diff",
 						),
 					);
 		}
-		return selected.map((member) => ({ task, member, name: `${task.name}:${member.name}`, digest: null }));
+		return selected.map((member) => ({
+			task,
+			member,
+			name: `${task.name}:${member.name}`,
+			digest: null,
+		}));
 	});
 	if (units.length === 0) {
 		io.stderr("quest: no unit to run\n");
@@ -752,7 +962,10 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	}
 	// Each package ID goes to Cargo as one word of QUEST_CARGO_PACKAGES.
 	for (const unit of units)
-		if (unit.task.workspace === "cargo" && /\s/.test((unit.member as CargoCrate).id))
+		if (
+			unit.task.workspace === "cargo" &&
+			/\s/.test((unit.member as CargoCrate).id)
+		)
 			throw new Error(
 				`crate ${unit.member!.name}'s package ID holds whitespace, which QUEST_CARGO_PACKAGES cannot pass: ${(unit.member as CargoCrate).id}`,
 			);
@@ -771,7 +984,8 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 		  ) => { digest: string } | { uncached: string })
 		| null = null;
 	if (cache !== null) {
-		const cargoManifest = workspace === null ? null : readFileSync(join(top, "Cargo.toml"), "utf8");
+		const cargoManifest =
+			workspace === null ? null : readFileSync(join(top, "Cargo.toml"), "utf8");
 		digestOf = (unit, files, prior) => {
 			const { task, member } = unit;
 			const read = inputFiles(
@@ -781,7 +995,9 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 				member === null ? null : workspaceUnit(task, member),
 			);
 			// Tasks come after those they run after, whose digests each covers, since it may read what they wrote.
-			const before = units.filter((each) => task.after.includes(each.task.name));
+			const before = units.filter((each) =>
+				task.after.includes(each.task.name),
+			);
 			const after = before.map((each) => prior.get(each) ?? null);
 			if (read.some((file) => file.oid === DIRTY))
 				return { uncached: "it reads a submodule with uncommitted changes" };
@@ -790,7 +1006,10 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 					uncached: `cargo metadata lists no crate at ${member.unlisted.join(", ")}, a path dependency it may build`,
 				};
 			// Nothing pins the host's tools, which is also why the manifest refuses `cache` on such a task.
-			if (!task.nix) return { uncached: "it runs without Nix, which pins none of its tools" };
+			if (!task.nix)
+				return {
+					uncached: "it runs without Nix, which pins none of its tools",
+				};
 			// Cargo reads its configuration from the Cargo home the task runs with: the keyed environment's, then its
 			// pass list's, then its environment table's.
 			const effective: NodeJS.ProcessEnv = {
@@ -798,11 +1017,18 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 				...Object.fromEntries(variables(io.env, task.pass)),
 				...task.environment,
 			};
-			const cargoConfig = cargoConfigs(top, { HOME: effective.HOME, CARGO_HOME: effective.CARGO_HOME });
+			const cargoConfig = cargoConfigs(top, {
+				HOME: effective.HOME,
+				CARGO_HOME: effective.CARGO_HOME,
+			});
 			if ("uncached" in cargoConfig) return cargoConfig;
-			const uncachedBefore = before.find((each) => (prior.get(each) ?? null) === null);
+			const uncachedBefore = before.find(
+				(each) => (prior.get(each) ?? null) === null,
+			);
 			if (uncachedBefore !== undefined)
-				return { uncached: `it runs after ${uncachedBefore.name}, whose inputs no digest names` };
+				return {
+					uncached: `it runs after ${uncachedBefore.name}, whose inputs no digest names`,
+				};
 			const key = digest({
 				// Raised whenever the digest's material changes meaning, so no earlier pass matches.
 				version: 7,
@@ -825,7 +1051,10 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 								// A JS package's root manifest is one of the files it reads whole.
 								manifest:
 									task.workspace === "cargo"
-										? workspaceManifest(cargoManifest!, (member as CargoCrate).names)
+										? workspaceManifest(
+												cargoManifest!,
+												(member as CargoCrate).names,
+											)
 										: null,
 							},
 				files: read.map((file) => [file.path, file.mode, file.oid]),
@@ -849,7 +1078,8 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 			const junit = hit.reports.find((each) => each.name === "junit.xml");
 			if (junit !== undefined) {
 				const checked = junitReport(Buffer.from(junit.base64, "base64"));
-				if (checked.problem !== null || checked.failedTests.length > 0) continue;
+				if (checked.problem !== null || checked.failedTests.length > 0)
+					continue;
 			}
 			hits.set(unit, hit);
 		}
@@ -860,12 +1090,14 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	for (const unit of [...units].reverse())
 		if (
 			unit.digest !== null &&
-			(unit.task.cache || [...keyed].some((each) => each.task.after.includes(unit.task.name)))
+			(unit.task.cache ||
+				[...keyed].some((each) => each.task.after.includes(unit.task.name)))
 		)
 			keyed.add(unit);
 	// A keyed unit runs the dev shell's Bash, and `env` when it has an environment table, found before any task starts.
 	const keyedBash = keyedEnv === null ? null : requireProgram("bash", keyedEnv);
-	if ([...keyed].some((unit) => Object.keys(unit.task.environment).length > 0)) requireProgram("env", keyedEnv!);
+	if ([...keyed].some((unit) => Object.keys(unit.task.environment).length > 0))
+		requireProgram("env", keyedEnv!);
 	// A directory this run creates, so no other run's or earlier run's report passes for this one's, and nothing
 	// else is touched; creating it is atomic, so two runs cannot share it.
 	const report = options.report === undefined ? null : resolve(options.report);
@@ -875,7 +1107,9 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 			mkdirSync(report);
 		} catch (error) {
 			if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-			throw new Error(`--report ${options.report} already exists; name a new directory`);
+			throw new Error(
+				`--report ${options.report} already exists; name a new directory`,
+			);
 		}
 	}
 	// Each unit's environment: the caller's, or for a keyed unit only the variables its digest names or that carry
@@ -890,37 +1124,59 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	// signal. Task gates register their separate command groups with it. In an enclosing cgroup, each
 	// task can use its own process group and its gate signals the command's child cgroup.
 	const sharedGroup = nested && Boolean(io.env[GROUP_TREE]);
-	const sharedScope = nested && process.platform === "linux" && questScope() !== undefined;
+	const sharedScope =
+		nested && process.platform === "linux" && questScope() !== undefined;
 	const detached = process.platform !== "win32" && !sharedGroup;
 	if (detached) quest[GROUP] = "1";
 	// A batch runs keyed when any of its units is, so every pass it records ran in the environment its digest names.
 	const batchKeyed = (batch: Unit[]) => batch.some((unit) => keyed.has(unit));
 	const envOf = (batch: Unit[]): NodeJS.ProcessEnv => {
 		const { task } = batch[0]!;
-		const members = batch.flatMap((unit) => (unit.member === null ? [] : [unit.member]));
+		const members = batch.flatMap((unit) =>
+			unit.member === null ? [] : [unit.member],
+		);
 		return {
-			...(batchKeyed(batch) ? { ...keyedEnv, ...Object.fromEntries(variables(io.env, task.pass)) } : callers),
+			...(batchKeyed(batch)
+				? { ...keyedEnv, ...Object.fromEntries(variables(io.env, task.pass)) }
+				: callers),
 			...quest,
 			...(capture ? { QUEST_RUN_TASK: task.name } : {}),
-			...(task.workspace === null ? {} : { QUEST_UNITS: members.map((member) => member.name).join(" ") }),
+			...(task.workspace === null
+				? {}
+				: { QUEST_UNITS: members.map((member) => member.name).join(" ") }),
 			...(task.workspace === "cargo"
-				? { QUEST_CARGO_PACKAGES: members.map((member) => `-p ${(member as CargoCrate).id}`).join(" ") }
+				? {
+						QUEST_CARGO_PACKAGES: members
+							.map((member) => `-p ${(member as CargoCrate).id}`)
+							.join(" "),
+					}
 				: {}),
 			...(task.workspace === "js"
-				? { QUEST_BUN_FILTERS: members.map((member) => `--filter=${member.name}`).join(" ") }
+				? {
+						QUEST_BUN_FILTERS: members
+							.map((member) => `--filter=${member.name}`)
+							.join(" "),
+					}
 				: {}),
 		};
 	};
 
 	// A workspace task's batch prints under the task's name, a unit of its own under its own.
-	const width = Math.max(...units.map((unit) => (unit.task.workspace === null ? unit.name : unit.task.name).length));
+	const width = Math.max(
+		...units.map(
+			(unit) =>
+				(unit.task.workspace === null ? unit.name : unit.task.name).length,
+		),
+	);
 	const command = (batch: Unit[]): string[] => {
 		const { task } = batch[0]!;
 		// The environment applies inside the dev shell, so the gate and Nix keep the caller's PATH, and before the
 		// task's Bash starts, so it reads a BASH_ENV the task sets. `env` sets it, since a launcher Bash would run an
 		// inherited BASH_ENV a second time.
 		const script = ["-eo", "pipefail", "-c", task.run];
-		const assigned = Object.entries(task.environment).map(([name, value]) => `${name}=${value}`);
+		const assigned = Object.entries(task.environment).map(
+			([name, value]) => `${name}=${value}`,
+		);
 		const launch = assigned.length === 0 ? [] : ["env", ...assigned];
 		if (batchKeyed(batch)) return [...launch, keyedBash!, ...script];
 		if (task.nix && !direct) return inShell([...launch, "bash", ...script]);
@@ -935,7 +1191,11 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	const refused: string[] = [];
 	const writes: Promise<void>[] = [];
 	let writeFailure: unknown;
-	const publishPass = async (key: string, pass: TaskResult, measured: UnitMetrics | null) => {
+	const publishPass = async (
+		key: string,
+		pass: TaskResult,
+		measured: UnitMetrics | null,
+	) => {
 		let publishing = false;
 		await consent?.(() => {
 			publishing = true;
@@ -971,7 +1231,8 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	/** Signal each task's gate, or its whole group when this run owns the group. */
 	const signalAll = (signal: NodeJS.Signals) => {
 		for (const child of new Set(running.values())) {
-			if (sharedScope || !detached || child.pid === undefined) child.kill(signal);
+			if (sharedScope || !detached || child.pid === undefined)
+				child.kill(signal);
 			else signalGroup(child.pid, signal);
 		}
 	};
@@ -984,12 +1245,15 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 		cancel,
 		() => {
 			stopping = true;
-			relay = sharedScope && cancel.signal.reason === "SIGINT" && missedOwner(io.env);
-			if (detached && (!sharedScope || relay)) signalAll(requested(cancel.signal));
+			relay =
+				sharedScope && cancel.signal.reason === "SIGINT" && missedOwner(io.env);
+			if (detached && (!sharedScope || relay))
+				signalAll(requested(cancel.signal));
 		},
 		() => {
 			if (relay) signalAll(requested(cancel.signal));
-			else if (detached && !sharedScope) signalAll(nested ? "SIGKILL" : requested(cancel.signal));
+			else if (detached && !sharedScope)
+				signalAll(nested ? "SIGKILL" : requested(cancel.signal));
 		},
 	);
 	try {
@@ -998,15 +1262,22 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 				for (const unit of units) {
 					if (outcomes.has(unit) || running.has(unit)) continue;
 					const { task } = unit;
-					const before = units.filter((each) => task.after.includes(each.task.name));
+					const before = units.filter((each) =>
+						task.after.includes(each.task.name),
+					);
 					const blocker = before.find((each) => {
 						const outcome = outcomes.get(each);
 						return outcome !== undefined && outcome !== "passed";
 					});
 					if (blocker !== undefined) {
 						outcomes.set(unit, "skipped");
-						io.stderr(`quest: ${unit.name} skipped, since ${blocker.task.name} did not pass\n`);
-					} else if (!stopping && before.every((each) => outcomes.get(each) === "passed")) {
+						io.stderr(
+							`quest: ${unit.name} skipped, since ${blocker.task.name} did not pass\n`,
+						);
+					} else if (
+						!stopping &&
+						before.every((each) => outcomes.get(each) === "passed")
+					) {
 						// A workspace task's units start together: its hits replay, and its misses run as one batch,
 						// since they share its reports and Cargo's build lock, and one Cargo builds them in parallel.
 						if (task.workspace !== null && !clearReports(unit)) continue;
@@ -1030,7 +1301,8 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 					stopping = true;
 					signalAll("SIGTERM");
 					// A nested gate can still be draining its task's cgroup or token holders after its wrapper exits.
-					if (sharedScope || sharedGroup) failFastKill = setTimeout(() => signalAll("SIGTERM"), CANCEL_GRACE);
+					if (sharedScope || sharedGroup)
+						failFastKill = setTimeout(() => signalAll("SIGTERM"), CANCEL_GRACE);
 				}
 			};
 			/**
@@ -1039,12 +1311,17 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 			 */
 			const clearReports = (unit: Unit): boolean => {
 				try {
-					for (const { path } of declared(unit.task)) rmSync(join(top, path), { force: true });
+					for (const { path } of declared(unit.task))
+						rmSync(join(top, path), { force: true });
 					return true;
 				} catch (error) {
 					for (const each of units)
 						if (each.task === unit.task)
-							finish(each, "failed", `: cannot remove an earlier report: ${(error as Error).message}`);
+							finish(
+								each,
+								"failed",
+								`: cannot remove an earlier report: ${(error as Error).message}`,
+							);
 					return false;
 				}
 			};
@@ -1067,15 +1344,26 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 					if (destination !== null) {
 						mkdirSync(destination, { recursive: true });
 						for (const { name, base64 } of hit.reports)
-							writeFileSync(join(destination, name), Buffer.from(base64, "base64"));
+							writeFileSync(
+								join(destination, name),
+								Buffer.from(base64, "base64"),
+							);
 					}
 				} catch (error) {
-					finish(unit, "failed", `: cannot copy its cached reports: ${(error as Error).message}`);
+					finish(
+						unit,
+						"failed",
+						`: cannot copy its cached reports: ${(error as Error).message}`,
+					);
 					return;
 				}
 				outcomes.set(unit, "passed");
 				results.set(unit, "hit");
-				if (capture) savings.set(unit, hitSaving(savingName(unit), "hit-local", hit, null));
+				if (capture)
+					savings.set(
+						unit,
+						hitSaving(savingName(unit), "hit-local", hit, null),
+					);
 				io.stderr(`quest: ${unit.name} passed, cached (hit)\n`);
 			};
 			/**
@@ -1090,14 +1378,19 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 				const fresh = new Map<Unit, string | null>();
 				const prerequisites = new Set<Unit>([unit]);
 				for (const each of [...units].reverse())
-					if ([...prerequisites].some((later) => later.task.after.includes(each.task.name)))
+					if (
+						[...prerequisites].some((later) =>
+							later.task.after.includes(each.task.name),
+						)
+					)
 						prerequisites.add(each);
 				for (const each of units) {
 					if (!prerequisites.has(each)) continue;
 					const again = digestOf!(each, files, fresh);
 					fresh.set(each, "digest" in again ? again.digest : null);
 				}
-				if (fresh.get(unit) !== unit.digest) return "its inputs changed while it ran";
+				if (fresh.get(unit) !== unit.digest)
+					return "its inputs changed while it ran";
 				// A JS package's digest names the lock packages discovery resolved, which an install meanwhile may
 				// have changed under its tests.
 				if (unit.task.workspace === "js") {
@@ -1109,8 +1402,13 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 						);
 						rediscovered.set(files, workspace);
 					}
-					const again = workspace.packages.find(({ name }) => name === unit.member!.name);
-					if (JSON.stringify(again?.packages) !== JSON.stringify(unit.member!.packages))
+					const again = workspace.packages.find(
+						({ name }) => name === unit.member!.name,
+					);
+					if (
+						JSON.stringify(again?.packages) !==
+						JSON.stringify(unit.member!.packages)
+					)
 						return "its locked packages changed while it ran";
 				}
 				return null;
@@ -1123,13 +1421,21 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 				const workspaceTask = task.workspace !== null;
 				if (!workspaceTask)
 					try {
-						for (const { path } of outputs) rmSync(join(top, path), { force: true });
+						for (const { path } of outputs)
+							rmSync(join(top, path), { force: true });
 					} catch (error) {
-						finish(first, "failed", `: cannot remove an earlier report: ${(error as Error).message}`);
+						finish(
+							first,
+							"failed",
+							`: cannot remove an earlier report: ${(error as Error).message}`,
+						);
 						return;
 					}
 				const started = io.now();
-				const metricsOut = metricsDir === null ? null : join(metricsDir, `${units.indexOf(first)}.json`);
+				const metricsOut =
+					metricsDir === null
+						? null
+						: join(metricsDir, `${units.indexOf(first)}.json`);
 				const argv = programCommand(
 					gateExe!,
 					[
@@ -1155,7 +1461,10 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 				const prefix = `${(workspaceTask ? task.name : first.name).padEnd(width)} | `;
 				// Nix's JSON log of a unit run through `nix develop`, tallied and printed as its text. A task's own Nix
 				// logging JSON to the same stderr counts too, its lines printed as text.
-				const nixLine = nixStats !== null && command(batch)[0] === programs.nix ? nixStats.stream() : undefined;
+				const nixLine =
+					nixStats !== null && command(batch)[0] === programs.nix
+						? nixStats.stream()
+						: undefined;
 				const lines = [
 					prefixed(prefix, child.stdout!, io.stdout),
 					prefixed(prefix, child.stderr!, io.stderr, nixLine),
@@ -1169,7 +1478,8 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 					for (const unit of batch) running.delete(unit);
 					const seconds = (io.now() - started) / 1000;
 					for (const unit of batch) results.set(unit, `${seconds.toFixed(1)}s`);
-					const status = failure ?? (code === 0 ? null : `exit ${code ?? signal}`);
+					const status =
+						failure ?? (code === 0 ? null : `exit ${code ?? signal}`);
 					let problems: string[];
 					let malformed: string[] = [];
 					/** Each unit's reports: the task's own, or for a workspace task, the share of the batch's that names it. */
@@ -1185,7 +1495,10 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 						if (!workspaceTask)
 							reports.set(
 								first,
-								collected.valid.map(({ name, bytes }) => ({ name, base64: bytes.toString("base64") })),
+								collected.valid.map(({ name, bytes }) => ({
+									name,
+									base64: bytes.toString("base64"),
+								})),
 							);
 						// A failed run's report goes to --report too, so its failed tests reach Kixel Quest.
 						else if (
@@ -1193,7 +1506,11 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 							((status === null && problems.length === 0) ||
 								collected.valid.some((each) => each.name === "junit.xml"))
 						) {
-							const attributed = attribute(batch, collected.valid, js?.packages ?? []);
+							const attributed = attribute(
+								batch,
+								collected.valid,
+								js?.packages ?? [],
+							);
 							if ("problem" in attributed) problems.push(attributed.problem);
 							else {
 								reports = attributed;
@@ -1202,16 +1519,23 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 									if (destination === null) continue;
 									mkdirSync(destination, { recursive: true });
 									for (const { name, base64 } of each)
-										writeFileSync(join(destination, name), Buffer.from(base64, "base64"));
+										writeFileSync(
+											join(destination, name),
+											Buffer.from(base64, "base64"),
+										);
 								}
 							}
 						}
 					} catch (error) {
-						problems = [`cannot collect its reports: ${(error as Error).message}`];
+						problems = [
+							`cannot collect its reports: ${(error as Error).message}`,
+						];
 					}
-					const measured = metricsOut === null ? null : unitMeasures(metricsOut);
+					const measured =
+						metricsOut === null ? null : unitMeasures(metricsOut);
 					// A batch's run is split evenly among its units, so a task's units add up to what it used.
-					const share = (value: number | null) => (value === null ? null : value / batch.length);
+					const share = (value: number | null) =>
+						value === null ? null : value / batch.length;
 					const unitMeasured: UnitMetrics | null =
 						measured === null
 							? null
@@ -1239,7 +1563,10 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 					if (status === null && problems.length === 0) {
 						// Record only passes with valid reports.
 						const record = (unit: Unit) =>
-							cache !== null && task.cache && unit.digest !== null && malformed.length === 0;
+							cache !== null &&
+							task.cache &&
+							unit.digest !== null &&
+							malformed.length === 0;
 						// Read once for the whole batch: a pass counts for the inputs the digest named only while nothing
 						// changed them as the task ran, such as an edit saved meanwhile. Caught here, since a throw from
 						// this handler would end the run while other tasks still run.
@@ -1255,12 +1582,15 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 							if (!record(unit) || files === null) continue;
 							let changed: string | null;
 							try {
-								changed = typeof files === "string" ? files : changedSince(unit, files);
+								changed =
+									typeof files === "string" ? files : changedSince(unit, files);
 							} catch (error) {
 								changed = `its inputs could not be read again: ${(error as Error).message}`;
 							}
 							if (changed !== null) {
-								io.stderr(`quest: ${unit.name} is not cached, since ${changed}\n`);
+								io.stderr(
+									`quest: ${unit.name} is not cached, since ${changed}\n`,
+								);
 								continue;
 							}
 							// Caught at once, so a failed write fails the run once its tasks finish, not the process.
@@ -1280,10 +1610,15 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 							);
 						}
 					} else {
-						const why = [...(status === null ? [] : [status]), ...problems].join("; ");
+						const why = [
+							...(status === null ? [] : [status]),
+							...problems,
+						].join("; ");
 						// Decided once, since the batch's own first failure starts --fail-fast's stop.
-						const outcome = stopping && status !== null ? "cancelled" : "failed";
-						for (const unit of batch) finish(unit, outcome, ` in ${seconds.toFixed(1)}s: ${why}`);
+						const outcome =
+							stopping && status !== null ? "cancelled" : "failed";
+						for (const unit of batch)
+							finish(unit, outcome, ` in ${seconds.toFixed(1)}s: ${why}`);
 					}
 					schedule();
 				});
@@ -1295,7 +1630,8 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 		unfollow();
 		cancel.close();
 		try {
-			if (metricsDir !== null) rmSync(metricsDir, { recursive: true, force: true });
+			if (metricsDir !== null)
+				rmSync(metricsDir, { recursive: true, force: true });
 		} catch (error) {
 			warnHostMetrics(error);
 		}
@@ -1315,13 +1651,19 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 		const result = results.get(unit);
 		if (result === "hit") io.stderr(`quest: cached (hit) ${unit.name}\n`);
 		else if (result !== undefined)
-			io.stderr(`quest: ran ${unit.name} (${result}${outcome === "passed" ? "" : `, ${outcome}`})\n`);
+			io.stderr(
+				`quest: ran ${unit.name} (${result}${outcome === "passed" ? "" : `, ${outcome}`})\n`,
+			);
 	}
-	const cached = [...results.values()].filter((result) => result === "hit").length;
+	const cached = [...results.values()].filter(
+		(result) => result === "hit",
+	).length;
 	io.stderr(
 		`quest: ${OUTCOMES.flatMap((each) =>
 			counts.has(each)
-				? [`${counts.get(each)} ${each}${each === "passed" && cached > 0 ? ` (${cached} cached)` : ""}`]
+				? [
+						`${counts.get(each)} ${each}${each === "passed" && cached > 0 ? ` (${cached} cached)` : ""}`,
+					]
 				: [],
 		).join(", ")}\n`,
 	);
@@ -1330,7 +1672,9 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 			`quest: ${refused.length} malformed ${refused.length === 1 ? "report" : "reports"} left out:\n${refused.map((each) => `  ${each}\n`).join("")}`,
 		);
 	if (cancel.signal.aborted) return cancelled(cancel.signal);
-	return counts.has("failed") || counts.has("cancelled") || refused.length > 0 ? 1 : 0;
+	return counts.has("failed") || counts.has("cancelled") || refused.length > 0
+		? 1
+		: 0;
 }
 
 const OUTCOMES = ["passed", "failed", "cancelled", "skipped"] as const;
@@ -1346,7 +1690,11 @@ interface Unit {
 	digest: string | null;
 }
 
-const savingName = (unit: Unit) => ({ unit: unit.name, task: unit.task.name, crate: unit.member?.name ?? null });
+const savingName = (unit: Unit) => ({
+	unit: unit.name,
+	task: unit.task.name,
+	crate: unit.member?.name ?? null,
+});
 
 /** A whole workspace task is a baseline only when every expected member ran successfully. */
 function cargoBaselines(
@@ -1356,7 +1704,8 @@ function cargoBaselines(
 ): CargoBaseline[] {
 	const incomplete = new Set<string>();
 	const totals = new Map<string, CargoBaseline>();
-	const add = (a: number | null, b: number | null) => (a === null || b === null ? null : a + b);
+	const add = (a: number | null, b: number | null) =>
+		a === null || b === null ? null : a + b;
 	for (const unit of units) {
 		if (unit.member === null) continue;
 		const task = unit.task.name;
@@ -1380,7 +1729,8 @@ function unitMeasures(path: string): UnitMetrics | null {
 		return JSON.parse(readFileSync(path, "utf8")) as UnitMetrics;
 	} catch (error) {
 		// A gate that measured nothing, as one nested in an enclosing gate's scope, writes no file.
-		if ((error as NodeJS.ErrnoException).code !== "ENOENT") warnHostMetrics(error);
+		if ((error as NodeJS.ErrnoException).code !== "ENOENT")
+			warnHostMetrics(error);
 		return null;
 	}
 }
@@ -1394,10 +1744,16 @@ function reportDir(report: string | null, unit: Unit): string | null {
 }
 
 /** The reports `task` declares, each with the name `--report` gives its copy. */
-function declared(task: ManifestTask): { path: string; name: "junit.xml" | "metrics.json" }[] {
+function declared(
+	task: ManifestTask,
+): { path: string; name: "junit.xml" | "metrics.json" }[] {
 	return [
-		...(task.junit === null ? [] : [{ path: task.junit, name: "junit.xml" as const }]),
-		...(task.metrics === null ? [] : [{ path: task.metrics, name: "metrics.json" as const }]),
+		...(task.junit === null
+			? []
+			: [{ path: task.junit, name: "junit.xml" as const }]),
+		...(task.metrics === null
+			? []
+			: [{ path: task.metrics, name: "metrics.json" as const }]),
 	];
 }
 
@@ -1423,7 +1779,10 @@ function attribute(
 		const path = suite.replace(/^\.\//, "");
 		let found: (typeof dirs)[number] | undefined;
 		for (const each of dirs)
-			if (path.startsWith(`${each[0]}/`) && (found === undefined || each[0].length > found[0].length))
+			if (
+				path.startsWith(`${each[0]}/`) &&
+				(found === undefined || each[0].length > found[0].length)
+			)
 				found = each;
 		return found?.[1] ?? suite;
 	};
@@ -1439,8 +1798,12 @@ function attribute(
 	return new Map(
 		batch.map((unit) => {
 			const xml =
-				groups.get(unit.member!.name) ?? '<?xml version="1.0" encoding="UTF-8"?>\n<testsuites></testsuites>\n';
-			return [unit, [{ name: "junit.xml", base64: Buffer.from(xml).toString("base64") }]];
+				groups.get(unit.member!.name) ??
+				'<?xml version="1.0" encoding="UTF-8"?>\n<testsuites></testsuites>\n';
+			return [
+				unit,
+				[{ name: "junit.xml", base64: Buffer.from(xml).toString("base64") }],
+			];
 		}),
 	);
 }
@@ -1477,7 +1840,9 @@ function collect(
 			continue;
 		}
 		if (junit?.problem === null && junit.failedTests.length > 0) {
-			const names = junit.failedTests.map((test) => JSON.stringify(test)).join(", ");
+			const names = junit.failedTests
+				.map((test) => JSON.stringify(test))
+				.join(", ");
 			collected.problems.push(`${path} records failed testcases: ${names}`);
 		}
 		collected.valid.push({ name, bytes });
@@ -1502,7 +1867,8 @@ function prefixed(
 	let rest = "";
 	const emit = (line: string) => {
 		const text = transform(line);
-		if (text !== null) for (const each of text.split("\n")) write(`${prefix}${each}\n`);
+		if (text !== null)
+			for (const each of text.split("\n")) write(`${prefix}${each}\n`);
 	};
 	stream.setEncoding("utf8");
 	stream.on("data", (chunk: string) => {

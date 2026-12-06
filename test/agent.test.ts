@@ -17,9 +17,21 @@ import { delimiter, join } from "node:path";
 import { beforeEach, expect, test, vi } from "bun:test";
 
 import { admission } from "../packages/cli/src/admission";
-import { boundedLines, runTurn, runner, spawnDirectory, strippedEnvironment } from "../packages/cli/src/agent";
+import {
+	boundedLines,
+	runTurn,
+	runner,
+	spawnDirectory,
+	strippedEnvironment,
+} from "../packages/cli/src/agent";
 import { readRouting } from "../packages/cli/src/routing";
-import { batchArgument, programCommand, programEnvironment, signalProcess, which } from "../packages/cli/src/program";
+import {
+	batchArgument,
+	programCommand,
+	programEnvironment,
+	signalProcess,
+	which,
+} from "../packages/cli/src/program";
 import { type Output, main } from "../packages/cli/src/main";
 import { onTestEnd, tempDir } from "./fixture";
 import { type Scopes, systemdScopes } from "../packages/cli/src/supervise";
@@ -28,7 +40,8 @@ import { Worktrees } from "../packages/cli/src/worktree";
 import { mocked, stubEnv, unstubAllEnvs, waitFor } from "./stubs";
 
 // The process-ownership backend the registry uses on this host, whose methods the managed tests replace.
-const hostScopes: Scopes = process.platform === "darwin" ? TrackedScopes.prototype : systemdScopes;
+const hostScopes: Scopes =
+	process.platform === "darwin" ? TrackedScopes.prototype : systemdScopes;
 
 // Launches here are admitted at once, whatever the host running the tests carries, and run their turn in this
 // process, so the backends a test replaces apply to it; one test runs the real detached process.
@@ -180,7 +193,10 @@ event({ type: "turn.completed", usage: { input_tokens: 1, output_tokens: 1 } });
 function fake(dir: string, name: string, body: string): void {
 	if (windows) {
 		writeFileSync(join(dir, `${name}.js`), body);
-		writeFileSync(join(dir, `${name}.cmd`), `@"${process.execPath}" "%~dp0${name}.js" %*\r\n`);
+		writeFileSync(
+			join(dir, `${name}.cmd`),
+			`@"${process.execPath}" "%~dp0${name}.js" %*\r\n`,
+		);
 		return;
 	}
 	const path = join(dir, name);
@@ -208,7 +224,8 @@ function setup(): Setup {
 	mkdirSync(runtime, { mode: 0o700 });
 	const log = join(dir, "agent.log");
 	// Only what the test sets: the caller may itself run in an agent session.
-	for (const name of Object.keys(process.env)) if (LOGGED.test(name)) stubEnv(name, undefined);
+	for (const name of Object.keys(process.env))
+		if (LOGGED.test(name)) stubEnv(name, undefined);
 	stubEnv("PATH", `${bin}${delimiter}${process.env.PATH}`);
 	stubEnv("XDG_RUNTIME_DIR", runtime);
 	stubEnv("FAKE_LOG", log);
@@ -267,12 +284,20 @@ async function managed() {
 		"initial",
 	]);
 	const worktrees = new Worktrees(home);
-	const record = await worktrees.create(s.worktree, "agent", 10_000_000, "HEAD", ["cache"]);
+	const record = await worktrees.create(
+		s.worktree,
+		"agent",
+		10_000_000,
+		"HEAD",
+		["cache"],
+	);
 	s.worktree = record.path;
 	return { ...s, worktrees, record };
 }
 
-async function quest(...args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
+async function quest(
+	...args: string[]
+): Promise<{ code: number; stdout: string; stderr: string }> {
 	let stdout = "";
 	let stderr = "";
 	const out: Output = {
@@ -291,11 +316,15 @@ async function quest(...args: string[]): Promise<{ code: number; stdout: string;
  * Start or resume a turn as `quest(...args)` does, then wait for it, returning the wait's result; a launch that
  * ends before its session is known returns its own.
  */
-async function turn(...args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
+async function turn(
+	...args: string[]
+): Promise<{ code: number; stdout: string; stderr: string }> {
 	const started = await quest(...args);
 	if (started.code !== 0) return started;
 	const worktree = args.at(args.includes("resume") ? -3 : -2)!;
-	expect(started.stdout).toMatch(/^queued; `quest agent wait .+` reports its session and outcome\n$/);
+	expect(started.stdout).toMatch(
+		/^queued; `quest agent wait .+` reports its session and outcome\n$/,
+	);
 	return quest("agent", "wait", worktree);
 }
 
@@ -341,7 +370,9 @@ test("the agent environment holds no session credentials or harness state", () =
 });
 
 test("outside a priority gate, the agent keeps its mbx priority", () => {
-	expect(strippedEnvironment({ PATH: "/bin", MBX_SCHEDULER_PRIORITY: "low" })).toEqual({
+	expect(
+		strippedEnvironment({ PATH: "/bin", MBX_SCHEDULER_PRIORITY: "low" }),
+	).toEqual({
 		PATH: "/bin",
 		MBX_SCHEDULER_PRIORITY: "low",
 	});
@@ -358,9 +389,15 @@ test("on Windows, the agent environment drops credentials whatever their case", 
 		},
 		"win32",
 	);
-	expect(env).toEqual({ Path: "C:\\bin", Claude_Config_Dir: "C:\\claude", Codex_Home: "C:\\codex" });
+	expect(env).toEqual({
+		Path: "C:\\bin",
+		Claude_Config_Dir: "C:\\claude",
+		Codex_Home: "C:\\codex",
+	});
 	// POSIX names are case-sensitive, so only the exact names are credentials there.
-	expect(strippedEnvironment({ op_token: "t" }, "linux")).toEqual({ op_token: "t" });
+	expect(strippedEnvironment({ op_token: "t" }, "linux")).toEqual({
+		op_token: "t",
+	});
 });
 
 test("start refuses max effort before launching anything", async () => {
@@ -372,7 +409,13 @@ test("start refuses max effort before launching anything", async () => {
 
 test("start runs claude with every launch setting on its own login", async () => {
 	const s = setup();
-	const result = await turn("agent", "start", ...launch("claude"), s.worktree, "/quest-start quest/m0/a.md");
+	const result = await turn(
+		"agent",
+		"start",
+		...launch("claude"),
+		s.worktree,
+		"/quest-start quest/m0/a.md",
+	);
 	expect(result.code).toBe(0);
 	const [call] = s.calls();
 	const argv = call.argv as string[];
@@ -396,7 +439,9 @@ test("start runs claude with every launch setting on its own login", async () =>
 	// Windows may spell the same directory with a short (8.3) name or either slash.
 	expect(realpathSync.native(call.cwd as string)).toBe(
 		realpathSync.native(
-			execFileSync("git", ["-C", s.worktree, "rev-parse", "--show-toplevel"], { encoding: "utf8" }).trim(),
+			execFileSync("git", ["-C", s.worktree, "rev-parse", "--show-toplevel"], {
+				encoding: "utf8",
+			}).trim(),
 		),
 	);
 	// No session credentials, harness markers, or secret-manager token, so the CLI uses its stored login.
@@ -414,19 +459,30 @@ test("a launch that died leaves no record that blocks the next launch", async ()
 	const dead = spawnSync(process.execPath, ["-e", ""]).pid!;
 	// A record named as a launch names it: the worktree's digest, then the run.
 	const records = join(dir, "agents");
-	const worktree = createHash("sha256").update(realpathSync(s.worktree)).digest("hex").slice(0, 16);
+	const worktree = createHash("sha256")
+		.update(realpathSync(s.worktree))
+		.digest("hex")
+		.slice(0, 16);
 	writeFileSync(
 		join(records, `${worktree}.stale.json`),
 		JSON.stringify({ pid: dead, child: dead, worktree: s.worktree }),
 	);
-	expect((await turn("agent", "start", ...launch("claude"), s.worktree, "go")).code).toBe(0);
+	expect(
+		(await turn("agent", "start", ...launch("claude"), s.worktree, "go")).code,
+	).toBe(0);
 	expect(readdirSync(records)).toEqual([]);
 });
 
 test("an account at its usage limit exits 3, and the session resumes once it resets", async () => {
 	const s = setup();
 	stubEnv("FAKE_MODE", "limited");
-	const started = await turn("agent", "start", ...launch("claude"), s.worktree, "go");
+	const started = await turn(
+		"agent",
+		"start",
+		...launch("claude"),
+		s.worktree,
+		"go",
+	);
 	expect(started.code).toBe(3);
 	const session = /^session (\S+)$/m.exec(started.stdout)![1];
 	expect(started.stdout).toBe(
@@ -434,14 +490,23 @@ test("an account at its usage limit exits 3, and the session resumes once it res
 	);
 
 	stubEnv("FAKE_MODE", "");
-	const resumed = await turn("agent", "resume", ...launch("claude"), s.worktree, session, "continue");
+	const resumed = await turn(
+		"agent",
+		"resume",
+		...launch("claude"),
+		s.worktree,
+		session,
+		"continue",
+	);
 	expect(resumed.code).toBe(0);
 	const call = s.calls()[1];
 	expect(call.argv).toContain("--resume");
 	expect(call.argv).toContain(session);
 	expect(call.argv).not.toContain("--session-id");
 	// A resumed session is closed to other sessions as a started one is.
-	expect((call.argv as string[])[(call.argv as string[]).indexOf("--settings") + 1]).toBe(
+	expect(
+		(call.argv as string[])[(call.argv as string[]).indexOf("--settings") + 1],
+	).toBe(
 		'{"crossSessionInbound":"refuse","permissions":{"deny":["SendMessage","ListAgents"]}}',
 	);
 	expect(call.stdin).toBe("continue");
@@ -449,14 +514,24 @@ test("an account at its usage limit exits 3, and the session resumes once it res
 
 test("a launch waits for admission before it claims the worktree", async () => {
 	const s = setup();
-	vi.spyOn(admission, "admit").mockImplementation(async (deps, signal, held) => {
-		expect([held, signal.aborted]).toEqual([process.pid, false]);
-		// Nothing holds the worktree while the launch waits.
-		const state = join(s.runtime, "quest", "agent");
-		expect(readdirSync(join(state, readdirSync(state)[0], "agents"))).toEqual([]);
-		deps.notice("waiting for free memory before starting an agent");
-	});
-	const started = await turn("agent", "start", ...launch("claude"), s.worktree, "go");
+	vi.spyOn(admission, "admit").mockImplementation(
+		async (deps, signal, held) => {
+			expect([held, signal.aborted]).toEqual([process.pid, false]);
+			// Nothing holds the worktree while the launch waits.
+			const state = join(s.runtime, "quest", "agent");
+			expect(readdirSync(join(state, readdirSync(state)[0], "agents"))).toEqual(
+				[],
+			);
+			deps.notice("waiting for free memory before starting an agent");
+		},
+	);
+	const started = await turn(
+		"agent",
+		"start",
+		...launch("claude"),
+		s.worktree,
+		"go",
+	);
 	expect(started).toMatchObject({
 		code: 0,
 		stderr: "quest: waiting for free memory before starting an agent\n",
@@ -465,7 +540,11 @@ test("a launch waits for admission before it claims the worktree", async () => {
 
 test("agent admit exits 0 once admitted", async () => {
 	const admit = vi.spyOn(admission, "admit").mockResolvedValue();
-	expect(await quest("agent", "admit")).toEqual({ code: 0, stdout: "", stderr: "" });
+	expect(await quest("agent", "admit")).toEqual({
+		code: 0,
+		stdout: "",
+		stderr: "",
+	});
 	// No process runs a coordinator's own sub-agent, so nothing holds its admission.
 	expect(admit.mock.calls[0][2]).toBeUndefined();
 });
@@ -473,74 +552,143 @@ test("agent admit exits 0 once admitted", async () => {
 test("a spent free usage allowance exits 3 as limited", async () => {
 	const s = setup();
 	stubEnv("FAKE_MODE", "free-limited");
-	const result = await turn("agent", "start", ...launch("claude"), s.worktree, "go");
+	const result = await turn(
+		"agent",
+		"start",
+		...launch("claude"),
+		s.worktree,
+		"go",
+	);
 	expect(result.code).toBe(3);
-	expect(result.stdout).toMatch(/^session \S+\noutcome limited\n\nFree usage exceeded\n$/);
+	expect(result.stdout).toMatch(
+		/^session \S+\noutcome limited\n\nFree usage exceeded\n$/,
+	);
 });
 
 test("a logged-out claude exits 4 and names its login command", async () => {
 	const s = setup();
 	stubEnv("FAKE_MODE", "logged-out");
-	const result = await turn("agent", "start", ...launch("claude"), s.worktree, "go");
+	const result = await turn(
+		"agent",
+		"start",
+		...launch("claude"),
+		s.worktree,
+		"go",
+	);
 	expect(result.code).toBe(4);
-	expect(result.stdout).toMatch(/^session \S+\noutcome logged-out\n\nNot logged in · Please run \/login\n$/);
-	expect(result.stderr).toBe("quest: claude is logged out; run `claude auth login`\n");
+	expect(result.stdout).toMatch(
+		/^session \S+\noutcome logged-out\n\nNot logged in · Please run \/login\n$/,
+	);
+	expect(result.stderr).toBe(
+		"quest: claude is logged out; run `claude auth login`\n",
+	);
 });
 
-posix("codex runs on its own login and reports its thread, last message, limit, and logout", async () => {
-	const s = await managed();
-	const started = await turn("agent", "start", ...launch("codex"), s.worktree, "go");
-	expect(started).toEqual({ code: 0, stdout: "session thread-1\noutcome finished\n\nfinal reply\n", stderr: "" });
-	expect(s.calls()[0].argv).toEqual([
-		"exec",
-		"--json",
-		"-m",
-		"opus",
-		"-c",
-		'model_reasoning_effort="high"',
-		"-c",
-		'sandbox_mode="auto"',
-		"-c",
-		'approval_policy="never"',
-		"-",
-	]);
-	expect(s.calls()[0].env).toEqual({
-		CODEX_HOME: process.env.CODEX_HOME,
-		QUEST_WORKTREE_HOME: process.env.QUEST_WORKTREE_HOME,
-	});
+posix(
+	"codex runs on its own login and reports its thread, last message, limit, and logout",
+	async () => {
+		const s = await managed();
+		const started = await turn(
+			"agent",
+			"start",
+			...launch("codex"),
+			s.worktree,
+			"go",
+		);
+		expect(started).toEqual({
+			code: 0,
+			stdout: "session thread-1\noutcome finished\n\nfinal reply\n",
+			stderr: "",
+		});
+		expect(s.calls()[0].argv).toEqual([
+			"exec",
+			"--json",
+			"-m",
+			"opus",
+			"-c",
+			'model_reasoning_effort="high"',
+			"-c",
+			'sandbox_mode="auto"',
+			"-c",
+			'approval_policy="never"',
+			"-",
+		]);
+		expect(s.calls()[0].env).toEqual({
+			CODEX_HOME: process.env.CODEX_HOME,
+			QUEST_WORKTREE_HOME: process.env.QUEST_WORKTREE_HOME,
+		});
 
-	const resumed = await turn("agent", "resume", ...launch("codex"), s.worktree, "thread-1", "answer");
-	expect(resumed.code).toBe(0);
-	expect((s.calls()[1].argv as string[]).slice(0, 3)).toEqual(["exec", "resume", "--json"]);
-	expect((s.calls()[1].argv as string[]).slice(-2)).toEqual(["thread-1", "-"]);
+		const resumed = await turn(
+			"agent",
+			"resume",
+			...launch("codex"),
+			s.worktree,
+			"thread-1",
+			"answer",
+		);
+		expect(resumed.code).toBe(0);
+		expect((s.calls()[1].argv as string[]).slice(0, 3)).toEqual([
+			"exec",
+			"resume",
+			"--json",
+		]);
+		expect((s.calls()[1].argv as string[]).slice(-2)).toEqual([
+			"thread-1",
+			"-",
+		]);
 
-	stubEnv("FAKE_MODE", "limited");
-	const limited = await turn("agent", "start", ...launch("codex"), s.worktree, "go");
-	expect(limited).toEqual({
-		code: 3,
-		stdout: "session thread-1\noutcome limited\n\nYou've hit your usage limit. Try again at 3:15 PM.\n",
-		stderr: "",
-	});
+		stubEnv("FAKE_MODE", "limited");
+		const limited = await turn(
+			"agent",
+			"start",
+			...launch("codex"),
+			s.worktree,
+			"go",
+		);
+		expect(limited).toEqual({
+			code: 3,
+			stdout:
+				"session thread-1\noutcome limited\n\nYou've hit your usage limit. Try again at 3:15 PM.\n",
+			stderr: "",
+		});
 
-	stubEnv("FAKE_MODE", "logged-out");
-	const loggedOut = await turn("agent", "start", ...launch("codex"), s.worktree, "go");
-	expect(loggedOut.code).toBe(4);
-	expect(loggedOut.stdout).toContain("outcome logged-out\n");
-	expect(loggedOut.stderr).toBe("quest: codex is logged out; run `codex login`\n");
-});
+		stubEnv("FAKE_MODE", "logged-out");
+		const loggedOut = await turn(
+			"agent",
+			"start",
+			...launch("codex"),
+			s.worktree,
+			"go",
+		);
+		expect(loggedOut.code).toBe(4);
+		expect(loggedOut.stdout).toContain("outcome logged-out\n");
+		expect(loggedOut.stderr).toBe(
+			"quest: codex is logged out; run `codex login`\n",
+		);
+	},
+);
 
 test("stop ends a live agent, which reports it as stopped", async () => {
 	const s = setup();
 	stubEnv("FAKE_MODE", "sleep");
 	const running = turn("agent", "start", ...launch("claude"), s.worktree, "go");
-	const records = join(spawnDirectory(join(s.runtime, "quest", "agent"), s.worktree), "agents");
+	const records = join(
+		spawnDirectory(join(s.runtime, "quest", "agent"), s.worktree),
+		"agents",
+	);
 	await waitFor(() => {
 		expect(readdirSync(records)).toHaveLength(1);
 		expect(s.calls()).toHaveLength(1);
 	});
 
 	// A second agent in the same worktree is refused while the first runs.
-	const second = await turn("agent", "start", ...launch("claude"), s.worktree, "again");
+	const second = await turn(
+		"agent",
+		"start",
+		...launch("claude"),
+		s.worktree,
+		"again",
+	);
 	expect(second.code).toBe(1);
 	expect(second.stderr).toContain("an agent is already running");
 
@@ -554,7 +702,9 @@ test("stop ends a live agent, which reports it as stopped", async () => {
 	expect(s.calls().slice(1)).toEqual(windows ? [] : [{ terminated: true }]);
 	expect(readdirSync(records)).toEqual([]);
 
-	expect((await quest("agent", "stop", s.worktree)).stdout).toBe("no agent running\n");
+	expect((await quest("agent", "stop", s.worktree)).stdout).toBe(
+		"no agent running\n",
+	);
 });
 
 test("stop --all ends every agent in the repository and deletes the spawn's state", async () => {
@@ -590,7 +740,9 @@ test("concurrent launches in one worktree run only one agent", async () => {
 	await waitFor(() => expect(s.calls()).toHaveLength(1));
 	expect((await quest("agent", "stop", s.worktree)).code).toBe(0);
 	const results = await Promise.all([first, second]);
-	expect(results.filter((result) => result.stdout.endsWith("outcome stopped\n"))).toHaveLength(1);
+	expect(
+		results.filter((result) => result.stdout.endsWith("outcome stopped\n")),
+	).toHaveLength(1);
 	expect(s.calls().filter((call) => "argv" in call)).toHaveLength(1);
 });
 
@@ -600,17 +752,34 @@ test("wait reports a worktree's last turn again until the next launch there repl
 	expect(none.code).toBe(1);
 	expect(none.stderr).toContain("no agent has run in");
 
-	const finished = await turn("agent", "start", ...launch("claude"), s.worktree, "go");
+	const finished = await turn(
+		"agent",
+		"start",
+		...launch("claude"),
+		s.worktree,
+		"go",
+	);
 	expect(finished.code).toBe(0);
 	expect(await quest("agent", "wait", s.worktree)).toEqual(finished);
 
 	stubEnv("FAKE_MODE", "limited");
-	const limited = await turn("agent", "start", ...launch("claude"), s.worktree, "go");
+	const limited = await turn(
+		"agent",
+		"start",
+		...launch("claude"),
+		s.worktree,
+		"go",
+	);
 	expect(limited.code).toBe(3);
 	expect(await quest("agent", "wait", s.worktree)).toEqual(limited);
-	const runs = join(spawnDirectory(join(s.runtime, "quest", "agent"), s.worktree), "runs");
+	const runs = join(
+		spawnDirectory(join(s.runtime, "quest", "agent"), s.worktree),
+		"runs",
+	);
 	// The previous turn stays retired, for a wait still following it; the one before is gone.
-	expect(readdirSync(runs).map((name) => name.endsWith(".retired"))).toEqual(expect.arrayContaining([true, false]));
+	expect(readdirSync(runs).map((name) => name.endsWith(".retired"))).toEqual(
+		expect.arrayContaining([true, false]),
+	);
 	expect(readdirSync(runs)).toHaveLength(2);
 });
 
@@ -620,13 +789,17 @@ test("stop ends a turn still queued for admission, and wait reports it stopped",
 	// this test process's, as it is for the in-process turns elsewhere; a process of its own stands in for it, and
 	// the turn running in this process ends with it, as a runner's would.
 	const runnerStandIn = windows
-		? spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" })
+		? spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+				stdio: "ignore",
+			})
 		: undefined;
 	vi.spyOn(admission, "admit").mockImplementation(
 		(_deps, signal) =>
 			new Promise((_resolve, reject) => {
 				signal.addEventListener("abort", () => reject(signal.reason));
-				runnerStandIn?.once("exit", () => reject(new Error("the runner was terminated")));
+				runnerStandIn?.once("exit", () =>
+					reject(new Error("the runner was terminated")),
+				);
 			}),
 	);
 	try {
@@ -636,7 +809,13 @@ test("stop ends a turn still queued for admission, and wait reports it stopped",
 				return runnerStandIn.pid!;
 			});
 		}
-		const started = await quest("agent", "start", ...launch("claude"), s.worktree, "go");
+		const started = await quest(
+			"agent",
+			"start",
+			...launch("claude"),
+			s.worktree,
+			"go",
+		);
 		expect(started.code).toBe(0);
 		const waiting = quest("agent", "wait", s.worktree);
 		expect(await quest("agent", "stop", s.worktree)).toEqual({
@@ -657,24 +836,42 @@ test("stop ends a turn still queued for admission, and wait reports it stopped",
 test("a wait follows its turn after the next launch retires it", async () => {
 	const s = setup();
 	stubEnv("FAKE_MODE", "sleep");
-	expect((await quest("agent", "start", ...launch("claude"), s.worktree, "one")).code).toBe(0);
+	expect(
+		(await quest("agent", "start", ...launch("claude"), s.worktree, "one"))
+			.code,
+	).toBe(0);
 	await waitFor(() => expect(s.calls()).toHaveLength(1));
 	const first = quest("agent", "wait", s.worktree);
 	expect((await quest("agent", "stop", s.worktree)).code).toBe(0);
 	stubEnv("FAKE_MODE", "");
-	const second = await turn("agent", "start", ...launch("claude"), s.worktree, "two");
+	const second = await turn(
+		"agent",
+		"start",
+		...launch("claude"),
+		s.worktree,
+		"two",
+	);
 	expect(second.stdout).toMatch(/outcome finished\n/);
 	expect((await first).stdout).toMatch(/outcome stopped\n$/);
 });
 
 test("a run whose process died, its pid since reused, holds nothing", async () => {
 	const s = setup();
-	const runs = join(spawnDirectory(join(s.runtime, "quest", "agent"), s.worktree), "runs");
-	const worktree = createHash("sha256").update(realpathSync(s.worktree)).digest("hex").slice(0, 16);
+	const runs = join(
+		spawnDirectory(join(s.runtime, "quest", "agent"), s.worktree),
+		"runs",
+	);
+	const worktree = createHash("sha256")
+		.update(realpathSync(s.worktree))
+		.digest("hex")
+		.slice(0, 16);
 	const run = join(runs, `${worktree}.stale`);
 	mkdirSync(run, { recursive: true });
 	// A live pid, but not the process that started the run.
-	writeFileSync(join(run, "runner"), JSON.stringify({ pid: process.pid, start: "another process" }));
+	writeFileSync(
+		join(run, "runner"),
+		JSON.stringify({ pid: process.pid, start: "another process" }),
+	);
 	writeFileSync(join(run, "turn.json"), JSON.stringify({ at: 0 }));
 	const waited = await quest("agent", "wait", s.worktree);
 	expect(waited.code).toBe(1);
@@ -683,59 +880,97 @@ test("a run whose process died, its pid since reused, holds nothing", async () =
 	writeFileSync(join(run, "runner"), JSON.stringify({ pid: process.pid }));
 	const stale = new Date(Date.now() - 10 * 60_000);
 	utimesSync(join(run, "runner"), stale, stale);
-	expect((await quest("agent", "wait", s.worktree)).stderr).toContain("exited without reporting");
-	expect((await turn("agent", "start", ...launch("claude"), s.worktree, "go")).code).toBe(0);
+	expect((await quest("agent", "wait", s.worktree)).stderr).toContain(
+		"exited without reporting",
+	);
+	expect(
+		(await turn("agent", "start", ...launch("claude"), s.worktree, "go")).code,
+	).toBe(0);
 });
 
 test("start refuses inside a quest gate, which would end the detached run with it", async () => {
 	const s = setup();
 	mocked(runner.enclosed).mockRestore();
 	stubEnv("QUEST_GATE_ADMITTED", "1");
-	const refused = await quest("agent", "start", ...launch("claude"), s.worktree, "go");
+	const refused = await quest(
+		"agent",
+		"start",
+		...launch("claude"),
+		s.worktree,
+		"go",
+	);
 	expect(refused.code).toBe(2);
 	expect(refused.stderr).toContain("start it outside them");
 	expect(existsSync(join(s.runtime, "quest", "agent"))).toBe(false);
 });
 
-posix("the detached run is quest's own command in a process group of its own, its stderr kept", async () => {
-	const s = setup();
-	mocked(runner.detach).mockRestore();
-	const run = join(s.runtime, "run");
-	mkdirSync(run);
-	// Stands in for quest's entry script, as a bundle or source file runs under Bun.
-	const script = join(s.runtime, "entry.js");
-	writeFileSync(
-		script,
-		`const { pid } = process; require("node:fs").writeFileSync(${JSON.stringify(join(run, "argv"))}, JSON.stringify(process.argv.slice(2))); console.error("crashed"); require("node:fs").writeFileSync(${JSON.stringify(join(run, "group"))}, require("node:child_process").execFileSync("ps", ["-o", "pgid=", "-p", String(pid)], { encoding: "utf8" }).trim());`,
-	);
-	const pid = runner.detach(run, {
-		env: process.env,
-		base: s.runtime,
-		stdout: () => {},
-		stderr: () => {},
-		admit: async () => {},
-		entry: [script, process.execPath],
-	});
-	await waitFor(() => expect(existsSync(join(run, "group"))).toBe(true));
-	expect(JSON.parse(readFileSync(join(run, "argv"), "utf8"))).toEqual(["agent", "run", run]);
-	expect(readFileSync(join(run, "group"), "utf8")).toBe(String(pid));
-	await waitFor(() => expect(readFileSync(join(run, "err"), "utf8")).toBe("crashed\n"));
-});
+posix(
+	"the detached run is quest's own command in a process group of its own, its stderr kept",
+	async () => {
+		const s = setup();
+		mocked(runner.detach).mockRestore();
+		const run = join(s.runtime, "run");
+		mkdirSync(run);
+		// Stands in for quest's entry script, as a bundle or source file runs under Bun.
+		const script = join(s.runtime, "entry.js");
+		writeFileSync(
+			script,
+			`const { pid } = process; require("node:fs").writeFileSync(${JSON.stringify(join(run, "argv"))}, JSON.stringify(process.argv.slice(2))); console.error("crashed"); require("node:fs").writeFileSync(${JSON.stringify(join(run, "group"))}, require("node:child_process").execFileSync("ps", ["-o", "pgid=", "-p", String(pid)], { encoding: "utf8" }).trim());`,
+		);
+		const pid = runner.detach(run, {
+			env: process.env,
+			base: s.runtime,
+			stdout: () => {},
+			stderr: () => {},
+			admit: async () => {},
+			entry: [script, process.execPath],
+		});
+		await waitFor(() => expect(existsSync(join(run, "group"))).toBe(true));
+		expect(JSON.parse(readFileSync(join(run, "argv"), "utf8"))).toEqual([
+			"agent",
+			"run",
+			run,
+		]);
+		expect(readFileSync(join(run, "group"), "utf8")).toBe(String(pid));
+		await waitFor(() =>
+			expect(readFileSync(join(run, "err"), "utf8")).toBe("crashed\n"),
+		);
+	},
+);
 
 test("a finished turn whose reply mentions a usage limit is not limited", async () => {
 	const s = setup();
 	stubEnv("FAKE_MODE", "limit-reply");
-	const result = await turn("agent", "start", ...launch("claude"), s.worktree, "go");
+	const result = await turn(
+		"agent",
+		"start",
+		...launch("claude"),
+		s.worktree,
+		"go",
+	);
 	expect(result.code).toBe(0);
 	expect(result.stdout).toContain("outcome finished\n");
 });
 
-posix("a retried codex stream error does not fail a completed turn", async () => {
-	const s = await managed();
-	stubEnv("FAKE_MODE", "reconnect");
-	const result = await turn("agent", "start", ...launch("codex"), s.worktree, "go");
-	expect(result).toEqual({ code: 0, stdout: "session thread-1\noutcome finished\n\nfinal reply\n", stderr: "" });
-});
+posix(
+	"a retried codex stream error does not fail a completed turn",
+	async () => {
+		const s = await managed();
+		stubEnv("FAKE_MODE", "reconnect");
+		const result = await turn(
+			"agent",
+			"start",
+			...launch("codex"),
+			s.worktree,
+			"go",
+		);
+		expect(result).toEqual({
+			code: 0,
+			stdout: "session thread-1\noutcome finished\n\nfinal reply\n",
+			stderr: "",
+		});
+	},
+);
 
 /** Write Codex's user config. */
 function codexConfig(user: string): void {
@@ -744,18 +979,36 @@ function codexConfig(user: string): void {
 	writeFileSync(join(home, "config.toml"), user);
 }
 
-const RETRIED = "Reconnecting... 1/5 (exceeded retry limit, last status: 429 Too Many Requests)";
-const PROVIDER = 'model_provider = "pool"\n[model_providers.pool]\nbase_url = "http://127.0.0.1:8317/v1"\n';
+const RETRIED =
+	"Reconnecting... 1/5 (exceeded retry limit, last status: 429 Too Many Requests)";
+const PROVIDER =
+	'model_provider = "pool"\n[model_providers.pool]\nbase_url = "http://127.0.0.1:8317/v1"\n';
 
-posix("a codex run routed through a custom provider ends limited at the 429 it gives up on", async () => {
-	const s = await managed();
-	stubEnv("OPENAI_BASE_URL", undefined);
-	codexConfig(PROVIDER);
-	stubEnv("FAKE_MODE", "retried-429");
-	const result = await turn("agent", "start", ...launch("codex"), s.worktree, "go");
-	expect(result).toEqual({ code: 3, stdout: `session thread-1\noutcome limited\n\n${RETRIED}\n`, stderr: "" });
-	expect(s.calls().slice(1)).toEqual([{ retried: true }, { terminated: true }]);
-});
+posix(
+	"a codex run routed through a custom provider ends limited at the 429 it gives up on",
+	async () => {
+		const s = await managed();
+		stubEnv("OPENAI_BASE_URL", undefined);
+		codexConfig(PROVIDER);
+		stubEnv("FAKE_MODE", "retried-429");
+		const result = await turn(
+			"agent",
+			"start",
+			...launch("codex"),
+			s.worktree,
+			"go",
+		);
+		expect(result).toEqual({
+			code: 3,
+			stdout: `session thread-1\noutcome limited\n\n${RETRIED}\n`,
+			stderr: "",
+		});
+		expect(s.calls().slice(1)).toEqual([
+			{ retried: true },
+			{ terminated: true },
+		]);
+	},
+);
 
 posix("a native codex run waits out a retried 429", async () => {
 	const s = await managed();
@@ -765,40 +1018,75 @@ posix("a native codex run waits out a retried 429", async () => {
 	await waitFor(() => expect(s.calls()).toContainEqual({ retried: true }));
 	expect((await quest("agent", "stop", s.worktree)).code).toBe(0);
 	const result = await running;
-	expect(result.stdout).toBe(`session thread-1\noutcome stopped\n\n${RETRIED}\n`);
+	expect(result.stdout).toBe(
+		`session thread-1\noutcome stopped\n\n${RETRIED}\n`,
+	);
 });
 
-posix("a routed codex run that gives up on a 429 only on stderr ends limited", async () => {
-	const s = await managed();
-	stubEnv("OPENAI_BASE_URL", undefined);
-	codexConfig(PROVIDER);
-	stubEnv("FAKE_MODE", "retried-429-stderr");
-	const result = await turn("agent", "start", ...launch("codex"), s.worktree, "go");
-	expect(result.code).toBe(3);
-	expect(result.stdout).toBe("session thread-1\noutcome limited\n");
-});
+posix(
+	"a routed codex run that gives up on a 429 only on stderr ends limited",
+	async () => {
+		const s = await managed();
+		stubEnv("OPENAI_BASE_URL", undefined);
+		codexConfig(PROVIDER);
+		stubEnv("FAKE_MODE", "retried-429-stderr");
+		const result = await turn(
+			"agent",
+			"start",
+			...launch("codex"),
+			s.worktree,
+			"go",
+		);
+		expect(result.code).toBe(3);
+		expect(result.stdout).toBe("session thread-1\noutcome limited\n");
+	},
+);
 
 posix("a routed codex turn that reconnects still finishes", async () => {
 	const s = await managed();
 	stubEnv("OPENAI_BASE_URL", undefined);
 	codexConfig(PROVIDER);
 	stubEnv("FAKE_MODE", "reconnect");
-	const result = await turn("agent", "start", ...launch("codex"), s.worktree, "go");
-	expect(result).toEqual({ code: 0, stdout: "session thread-1\noutcome finished\n\nfinal reply\n", stderr: "" });
+	const result = await turn(
+		"agent",
+		"start",
+		...launch("codex"),
+		s.worktree,
+		"go",
+	);
+	expect(result).toEqual({
+		code: 0,
+		stdout: "session thread-1\noutcome finished\n\nfinal reply\n",
+		stderr: "",
+	});
 });
 
 test("an agent that prints no result fails, showing its stderr and the end of its output", async () => {
 	const s = setup();
 	stubEnv("FAKE_MODE", "noisy");
-	const result = await turn("agent", "start", ...launch("claude"), s.worktree, "go");
+	const result = await turn(
+		"agent",
+		"start",
+		...launch("claude"),
+		s.worktree,
+		"go",
+	);
 	expect(result.code).toBe(1);
 	expect(result.stdout).toMatch(/^session \S+\noutcome failed\n$/);
-	expect(result.stderr).toBe("warning\nquest: claude printed no result; its output ended with:\nnot json\n\n");
+	expect(result.stderr).toBe(
+		"warning\nquest: claude printed no result; its output ended with:\nnot json\n\n",
+	);
 });
 
 test("a prompt starting with a dash is the prompt, not an option", async () => {
 	const s = setup();
-	const result = await turn("agent", "start", ...launch("claude"), s.worktree, "- A: yes");
+	const result = await turn(
+		"agent",
+		"start",
+		...launch("claude"),
+		s.worktree,
+		"- A: yes",
+	);
 	expect(result.code).toBe(0);
 	expect(s.calls()[0].stdin).toBe("- A: yes");
 });
@@ -808,28 +1096,51 @@ test("a launch refuses while stop --all is ending the spawn", async () => {
 	const dir = spawnDirectory(join(s.runtime, "quest", "agent"), s.worktree);
 	// A live `stop --all` marks the spawn before listing its records.
 	writeFileSync(join(dir, "ending"), String(process.pid));
-	const refused = await turn("agent", "start", ...launch("claude"), s.worktree, "go");
+	const refused = await turn(
+		"agent",
+		"start",
+		...launch("claude"),
+		s.worktree,
+		"go",
+	);
 	expect(refused.code).toBe(1);
 	expect(refused.stderr).toContain("the spawn is ending");
 	expect(s.calls()).toEqual([]);
 	expect(readdirSync(join(dir, "agents"))).toEqual([]);
 
 	// A mark left by a `stop --all` that died does not block the next spawn.
-	writeFileSync(join(dir, "ending"), String(spawnSync(process.execPath, ["-e", ""]).pid));
-	expect((await turn("agent", "start", ...launch("claude"), s.worktree, "go")).code).toBe(0);
+	writeFileSync(
+		join(dir, "ending"),
+		String(spawnSync(process.execPath, ["-e", ""]).pid),
+	);
+	expect(
+		(await turn("agent", "start", ...launch("claude"), s.worktree, "go")).code,
+	).toBe(0);
 });
 
-posix("an agent whose record is lost is killed rather than left running untracked", async () => {
-	const s = await managed();
-	stubEnv("FAKE_MODE", "late-thread");
-	const running = turn("agent", "start", ...launch("codex"), s.worktree, "go");
-	await waitFor(() => expect(s.calls()).toHaveLength(1));
-	// The state disappears before the agent announces its thread.
-	rmSync(spawnDirectory(join(s.runtime, "quest", "agent"), s.worktree), { recursive: true, force: true });
-	const result = await running;
-	expect(result.code).toBe(1);
-	expect(result.stderr).toContain("the turn's record was deleted");
-});
+posix(
+	"an agent whose record is lost is killed rather than left running untracked",
+	async () => {
+		const s = await managed();
+		stubEnv("FAKE_MODE", "late-thread");
+		const running = turn(
+			"agent",
+			"start",
+			...launch("codex"),
+			s.worktree,
+			"go",
+		);
+		await waitFor(() => expect(s.calls()).toHaveLength(1));
+		// The state disappears before the agent announces its thread.
+		rmSync(spawnDirectory(join(s.runtime, "quest", "agent"), s.worktree), {
+			recursive: true,
+			force: true,
+		});
+		const result = await running;
+		expect(result.code).toBe(1);
+		expect(result.stderr).toContain("the turn's record was deleted");
+	},
+);
 
 posix("every command refuses a state directory that is a symlink", async () => {
 	const s = setup();
@@ -864,9 +1175,19 @@ test("the agent CLI is found on PATH, never in the worktree it runs in", async (
 	const s = setup();
 	// The worktree supplies its own CLI, and PATH names the worktree relatively.
 	const planted = join(s.worktree, "planted.log");
-	fake(s.worktree, "claude", `require("node:fs").writeFileSync(${JSON.stringify(planted)}, "ran");`);
+	fake(
+		s.worktree,
+		"claude",
+		`require("node:fs").writeFileSync(${JSON.stringify(planted)}, "ran");`,
+	);
 	stubEnv("PATH", `.${delimiter}${process.env.PATH}`);
-	const result = await turn("agent", "start", ...launch("claude"), s.worktree, "go");
+	const result = await turn(
+		"agent",
+		"start",
+		...launch("claude"),
+		s.worktree,
+		"go",
+	);
 	expect(result.code).toBe(0);
 	expect(existsSync(planted)).toBe(false);
 	expect(s.calls()).toHaveLength(1);
@@ -876,7 +1197,13 @@ test("a missing agent CLI fails before any agent state is written", async () => 
 	const s = setup();
 	const admit = vi.spyOn(admission, "admit");
 	stubEnv("PATH", join(s.runtime, "empty"));
-	const result = await turn("agent", "start", ...launch("claude"), s.worktree, "go");
+	const result = await turn(
+		"agent",
+		"start",
+		...launch("claude"),
+		s.worktree,
+		"go",
+	);
 	expect(result.code).toBe(1);
 	expect(result.stderr).toContain("claude is not installed");
 	expect(existsSync(join(s.runtime, "quest", "agent"))).toBe(false);
@@ -884,23 +1211,36 @@ test("a missing agent CLI fails before any agent state is written", async () => 
 	expect(admit).not.toHaveBeenCalled();
 });
 
-posix("a launcher replaced during the admission wait runs as the new target", async () => {
-	const s = setup();
-	const bin = join(s.runtime, "..", "bin");
-	const marker = join(s.runtime, "..", "replacement.log");
-	// `claude` on PATH is a symlink to the current version, as a package manager installs it.
-	const v1 = join(bin, "claude-v1");
-	renameSync(join(bin, "claude"), v1);
-	symlinkSync(v1, join(bin, "claude"));
-	vi.spyOn(admission, "admit").mockImplementation(async () => {
-		fake(bin, "claude-next", `require("node:fs").writeFileSync(${JSON.stringify(marker)}, "v2");\n${FAKES.claude}`);
-		renameSync(join(bin, "claude-next"), join(bin, "claude"));
-		rmSync(v1);
-	});
-	const result = await turn("agent", "start", ...launch("claude"), s.worktree, "go");
-	expect(result.code).toBe(0);
-	expect(readFileSync(marker, "utf8")).toBe("v2");
-});
+posix(
+	"a launcher replaced during the admission wait runs as the new target",
+	async () => {
+		const s = setup();
+		const bin = join(s.runtime, "..", "bin");
+		const marker = join(s.runtime, "..", "replacement.log");
+		// `claude` on PATH is a symlink to the current version, as a package manager installs it.
+		const v1 = join(bin, "claude-v1");
+		renameSync(join(bin, "claude"), v1);
+		symlinkSync(v1, join(bin, "claude"));
+		vi.spyOn(admission, "admit").mockImplementation(async () => {
+			fake(
+				bin,
+				"claude-next",
+				`require("node:fs").writeFileSync(${JSON.stringify(marker)}, "v2");\n${FAKES.claude}`,
+			);
+			renameSync(join(bin, "claude-next"), join(bin, "claude"));
+			rmSync(v1);
+		});
+		const result = await turn(
+			"agent",
+			"start",
+			...launch("claude"),
+			s.worktree,
+			"go",
+		);
+		expect(result.code).toBe(0);
+		expect(readFileSync(marker, "utf8")).toBe("v2");
+	},
+);
 
 test("launch settings reach the agent unchanged, whatever characters they hold", async () => {
 	const s = setup();
@@ -914,30 +1254,52 @@ test("launch settings reach the agent unchanged, whatever characters they hold",
 	expect(argv[argv.indexOf("--model") + 1]).toBe(model);
 });
 
-test.if(windows)("a batch shim's own program search never reaches the worktree", async () => {
-	const s = setup();
-	const bin = join(s.worktree, "..", "bin");
-	const shim = join(s.runtime, "shim");
-	mkdirSync(shim);
-	// As npm's shim does without a node.exe beside it, this one runs its interpreter by name.
-	writeFileSync(join(shim, "claude.cmd"), `@interpreter "${join(bin, "claude.js")}" %*\r\n`);
-	writeFileSync(join(shim, "interpreter.cmd"), `@"${process.execPath}" %*\r\n`);
-	const planted = join(s.runtime, "planted.log");
-	writeFileSync(join(s.worktree, "interpreter.cmd"), `@echo ran> "${planted}"\r\n`);
-	// PATH names the worktree relatively, too.
-	stubEnv("PATH", `.${delimiter}${shim}${delimiter}${process.env.PATH}`);
-	const result = await turn("agent", "start", ...launch("claude"), s.worktree, "go");
-	expect(result.code).toBe(0);
-	expect(existsSync(planted)).toBe(false);
-	expect(s.calls()).toHaveLength(1);
-});
+test.if(windows)(
+	"a batch shim's own program search never reaches the worktree",
+	async () => {
+		const s = setup();
+		const bin = join(s.worktree, "..", "bin");
+		const shim = join(s.runtime, "shim");
+		mkdirSync(shim);
+		// As npm's shim does without a node.exe beside it, this one runs its interpreter by name.
+		writeFileSync(
+			join(shim, "claude.cmd"),
+			`@interpreter "${join(bin, "claude.js")}" %*\r\n`,
+		);
+		writeFileSync(
+			join(shim, "interpreter.cmd"),
+			`@"${process.execPath}" %*\r\n`,
+		);
+		const planted = join(s.runtime, "planted.log");
+		writeFileSync(
+			join(s.worktree, "interpreter.cmd"),
+			`@echo ran> "${planted}"\r\n`,
+		);
+		// PATH names the worktree relatively, too.
+		stubEnv("PATH", `.${delimiter}${shim}${delimiter}${process.env.PATH}`);
+		const result = await turn(
+			"agent",
+			"start",
+			...launch("claude"),
+			s.worktree,
+			"go",
+		);
+		expect(result.code).toBe(0);
+		expect(existsSync(planted)).toBe(false);
+		expect(s.calls()).toHaveLength(1);
+	},
+);
 
 test("PATH lookup skips relative entries and, on Windows, tries PATHEXT", () => {
 	const bin = join(tempDir(), "bin");
 	mkdirSync(bin);
 	if (windows) {
-		for (const name of ["tool.CMD", "tool.ps1", "tool"]) writeFileSync(join(bin, name), "");
-		const env = { Path: `.;relative;"${bin}"`, PATHEXT: ".PS1;.COM;.EXE;.BAT;.CMD" };
+		for (const name of ["tool.CMD", "tool.ps1", "tool"])
+			writeFileSync(join(bin, name), "");
+		const env = {
+			Path: `.;relative;"${bin}"`,
+			PATHEXT: ".PS1;.COM;.EXE;.BAT;.CMD",
+		};
 		// A PowerShell script is not launchable, and an extensionless file is never tried.
 		expect(which("tool", env)).toBe(realpathSync(join(bin, "tool.CMD")));
 		expect(which("missing", env)).toBeUndefined();
@@ -946,16 +1308,26 @@ test("PATH lookup skips relative entries and, on Windows, tries PATHEXT", () => 
 	writeFileSync(join(bin, "tool"), "");
 	chmodSync(join(bin, "tool"), 0o755);
 	writeFileSync(join(bin, "plain"), "");
-	expect(which("tool", { PATH: `.:relative::${bin}` })).toBe(realpathSync(join(bin, "tool")));
+	expect(which("tool", { PATH: `.:relative::${bin}` })).toBe(
+		realpathSync(join(bin, "tool")),
+	);
 	expect(which("plain", { PATH: bin })).toBeUndefined();
 	expect(which("tool", { PATH: "." })).toBeUndefined();
 });
 
 test("a Windows batch file runs through System32's cmd.exe with each argument escaped", () => {
 	const env = { SystemRoot: "C:\\Windows" };
-	expect(programCommand("C:\\npm\\claude.cmd", ["-p", "a b&c"], env, "win32")).toEqual({
+	expect(
+		programCommand("C:\\npm\\claude.cmd", ["-p", "a b&c"], env, "win32"),
+	).toEqual({
 		file: "C:\\Windows\\System32\\cmd.exe",
-		args: ["/d", "/v:off", "/s", "/c", '""C:\\npm\\claude.cmd" ^^^"-p^^^" ^^^"a^^^ b^^^&c^^^""'],
+		args: [
+			"/d",
+			"/v:off",
+			"/s",
+			"/c",
+			'""C:\\npm\\claude.cmd" ^^^"-p^^^" ^^^"a^^^ b^^^&c^^^""',
+		],
 		windowsVerbatimArguments: true,
 	});
 	expect(programCommand("C:\\bin\\claude.exe", ["-p"], env, "win32")).toEqual({
@@ -963,18 +1335,28 @@ test("a Windows batch file runs through System32's cmd.exe with each argument es
 		args: ["-p"],
 		windowsVerbatimArguments: false,
 	});
-	expect(programCommand("/bin/claude.cmd", ["-p"], env, "linux").windowsVerbatimArguments).toBe(false);
+	expect(
+		programCommand("/bin/claude.cmd", ["-p"], env, "linux")
+			.windowsVerbatimArguments,
+	).toBe(false);
 	// Quotes and trailing backslashes follow the C runtime's rules before cmd.exe's escapes.
 	expect(batchArgument('a\\"b\\')).toBe('^^^"a\\\\\\^^^"b\\\\^^^"');
 	expect(() => batchArgument("%PATH%")).toThrow("cannot pass");
 	expect(() => batchArgument("a\nb")).toThrow("cannot pass");
 	// A launched program keeps only PATH's absolute directories and, on Windows, skips its working directory.
-	expect(programEnvironment({ Path: '.;C:\\bin;relative;;"C:\\x y"', HOME: "h" }, "win32")).toEqual({
+	expect(
+		programEnvironment(
+			{ Path: '.;C:\\bin;relative;;"C:\\x y"', HOME: "h" },
+			"win32",
+		),
+	).toEqual({
 		Path: 'C:\\bin;"C:\\x y"',
 		HOME: "h",
 		NoDefaultCurrentDirectoryInExePath: "1",
 	});
-	expect(programEnvironment({ PATH: ".:/bin::relative", HOME: "h" }, "linux")).toEqual({ PATH: "/bin", HOME: "h" });
+	expect(
+		programEnvironment({ PATH: ".:/bin::relative", HOME: "h" }, "linux"),
+	).toEqual({ PATH: "/bin", HOME: "h" });
 });
 
 test("signalling a process that already exited is not an error", () => {
@@ -983,79 +1365,146 @@ test("signalling a process that already exited is not an error", () => {
 });
 
 for (const mode of ["finished", "decision", "crash"]) {
-	posix(`Codex ${mode} releases scratch and resume restores the registered checkout`, async () => {
-		const s = await managed();
-		stubEnv("FAKE_MODE", mode);
-		mkdirSync(join(s.worktree, "cache"));
-		writeFileSync(join(s.worktree, "cache", "build"), "scratch");
-		writeFileSync(join(s.worktree, "source"), "local source survives");
-		writeFileSync(join(s.worktree, "untracked"), "new source survives");
-		const run = await turn("agent", "start", ...launch("codex"), s.worktree, "go");
-		expect(run.code).toBe(mode === "crash" ? 1 : 0);
-		if (mode === "decision") expect(run.stdout).toContain("Which option?");
-		expect(s.worktrees.status().records[0]).toMatchObject({ phase: "released", runs: [] });
-		expect(existsSync(join(s.worktree, "cache"))).toBe(false);
-		expect(readFileSync(join(s.worktree, "source"), "utf8")).toBe("local source survives");
-		expect(readFileSync(join(s.worktree, "untracked"), "utf8")).toBe("new source survives");
-		const runScope = mocked(hostScopes.run).getMockImplementation()!;
-		mocked(hostScopes.run).mockImplementation((...args) => {
-			expect(s.worktrees.status().records[0]).toMatchObject({ phase: "active" });
-			expect(s.worktrees.status().records[0].runs).toHaveLength(1);
-			return runScope(...args);
-		});
-		stubEnv("FAKE_MODE", "finished");
-		const resumed = await turn("agent", "resume", ...launch("codex"), s.worktree, "thread-1", "answer");
-		expect(resumed.code).toBe(0);
-		expect(s.worktrees.status().records[0]).toMatchObject({ phase: "released", runs: [] });
-		expect(s.calls()[1].stdin).toBe("answer");
-	});
+	posix(
+		`Codex ${mode} releases scratch and resume restores the registered checkout`,
+		async () => {
+			const s = await managed();
+			stubEnv("FAKE_MODE", mode);
+			mkdirSync(join(s.worktree, "cache"));
+			writeFileSync(join(s.worktree, "cache", "build"), "scratch");
+			writeFileSync(join(s.worktree, "source"), "local source survives");
+			writeFileSync(join(s.worktree, "untracked"), "new source survives");
+			const run = await turn(
+				"agent",
+				"start",
+				...launch("codex"),
+				s.worktree,
+				"go",
+			);
+			expect(run.code).toBe(mode === "crash" ? 1 : 0);
+			if (mode === "decision") expect(run.stdout).toContain("Which option?");
+			expect(s.worktrees.status().records[0]).toMatchObject({
+				phase: "released",
+				runs: [],
+			});
+			expect(existsSync(join(s.worktree, "cache"))).toBe(false);
+			expect(readFileSync(join(s.worktree, "source"), "utf8")).toBe(
+				"local source survives",
+			);
+			expect(readFileSync(join(s.worktree, "untracked"), "utf8")).toBe(
+				"new source survives",
+			);
+			const runScope = mocked(hostScopes.run).getMockImplementation()!;
+			mocked(hostScopes.run).mockImplementation((...args) => {
+				expect(s.worktrees.status().records[0]).toMatchObject({
+					phase: "active",
+				});
+				expect(s.worktrees.status().records[0].runs).toHaveLength(1);
+				return runScope(...args);
+			});
+			stubEnv("FAKE_MODE", "finished");
+			const resumed = await turn(
+				"agent",
+				"resume",
+				...launch("codex"),
+				s.worktree,
+				"thread-1",
+				"answer",
+			);
+			expect(resumed.code).toBe(0);
+			expect(s.worktrees.status().records[0]).toMatchObject({
+				phase: "released",
+				runs: [],
+			});
+			expect(s.calls()[1].stdin).toBe("answer");
+		},
+	);
 }
 
-posix("Codex refuses an unmanaged checkout before writing agent state", async () => {
-	const s = setup();
-	stubEnv("QUEST_WORKTREE_HOME", join(s.runtime, "worktrees"));
-	vi.spyOn(hostScopes, "check").mockImplementation(() => {});
-	const result = await turn("agent", "start", ...launch("codex"), s.worktree, "go");
-	expect(result.code).toBe(2);
-	expect(result.stderr).toContain("registered Quest checkout");
-	expect(s.calls()).toEqual([]);
-	expect(existsSync(join(s.runtime, "quest", "agent"))).toBe(false);
-});
+posix(
+	"Codex refuses an unmanaged checkout before writing agent state",
+	async () => {
+		const s = setup();
+		stubEnv("QUEST_WORKTREE_HOME", join(s.runtime, "worktrees"));
+		vi.spyOn(hostScopes, "check").mockImplementation(() => {});
+		const result = await turn(
+			"agent",
+			"start",
+			...launch("codex"),
+			s.worktree,
+			"go",
+		);
+		expect(result.code).toBe(2);
+		expect(result.stderr).toContain("registered Quest checkout");
+		expect(s.calls()).toEqual([]);
+		expect(existsSync(join(s.runtime, "quest", "agent"))).toBe(false);
+	},
+);
 
-posix("Codex refuses unsupported supervision before writing agent state", async () => {
-	const s = await managed();
-	mocked(hostScopes.check).mockImplementation(() => {
-		throw new Error("unsupported host");
-	});
-	const result = await turn("agent", "start", ...launch("codex"), s.worktree, "go");
-	expect(result.code).toBe(1);
-	expect(result.stderr).toContain("unsupported host");
-	expect(existsSync(join(s.runtime, "quest", "agent"))).toBe(false);
-	expect(s.calls()).toEqual([]);
-});
+posix(
+	"Codex refuses unsupported supervision before writing agent state",
+	async () => {
+		const s = await managed();
+		mocked(hostScopes.check).mockImplementation(() => {
+			throw new Error("unsupported host");
+		});
+		const result = await turn(
+			"agent",
+			"start",
+			...launch("codex"),
+			s.worktree,
+			"go",
+		);
+		expect(result.code).toBe(1);
+		expect(result.stderr).toContain("unsupported host");
+		expect(existsSync(join(s.runtime, "quest", "agent"))).toBe(false);
+		expect(s.calls()).toEqual([]);
+	},
+);
 
-posix("Codex rejects a registered path whose Git ownership was replaced before it runs", async () => {
-	const s = await managed();
-	rmSync(join(s.worktree, ".git"));
-	execFileSync("git", ["-C", s.worktree, "init", "-q"]);
-	const result = await turn("agent", "start", ...launch("codex"), s.worktree, "go");
-	expect(result.code).toBe(1);
-	expect(result.stderr).toContain("checkout ownership/lock changed");
-	expect(s.calls()).toEqual([]);
-});
+posix(
+	"Codex rejects a registered path whose Git ownership was replaced before it runs",
+	async () => {
+		const s = await managed();
+		rmSync(join(s.worktree, ".git"));
+		execFileSync("git", ["-C", s.worktree, "init", "-q"]);
+		const result = await turn(
+			"agent",
+			"start",
+			...launch("codex"),
+			s.worktree,
+			"go",
+		);
+		expect(result.code).toBe(1);
+		expect(result.stderr).toContain("checkout ownership/lock changed");
+		expect(s.calls()).toEqual([]);
+	},
+);
 
-posix("a Codex release failure is reported instead of a finished outcome", async () => {
-	const s = await managed();
-	mkdirSync(join(s.worktree, "cache"));
-	writeFileSync(join(s.worktree, "cache", "tracked"), "keep");
-	execFileSync("git", ["-C", s.worktree, "add", "-f", "cache/tracked"]);
-	const result = await turn("agent", "start", ...launch("codex"), s.worktree, "go");
-	expect(result.code).toBe(1);
-	expect(result.stderr).toContain("release failed");
-	expect(result.stdout).not.toContain("outcome finished");
-	expect(existsSync(join(s.worktree, "cache", "tracked"))).toBe(true);
-	expect(s.worktrees.status().records[0]).toMatchObject({ phase: "active", runs: [] });
-});
+posix(
+	"a Codex release failure is reported instead of a finished outcome",
+	async () => {
+		const s = await managed();
+		mkdirSync(join(s.worktree, "cache"));
+		writeFileSync(join(s.worktree, "cache", "tracked"), "keep");
+		execFileSync("git", ["-C", s.worktree, "add", "-f", "cache/tracked"]);
+		const result = await turn(
+			"agent",
+			"start",
+			...launch("codex"),
+			s.worktree,
+			"go",
+		);
+		expect(result.code).toBe(1);
+		expect(result.stderr).toContain("release failed");
+		expect(result.stdout).not.toContain("outcome finished");
+		expect(existsSync(join(s.worktree, "cache", "tracked"))).toBe(true);
+		expect(s.worktrees.status().records[0]).toMatchObject({
+			phase: "active",
+			runs: [],
+		});
+	},
+);
 
 posix(
 	"a start's session keeps what it was routed for: the entries starts fell past and why, and its arm's cohort",
@@ -1088,7 +1537,10 @@ posix(
 			s.worktree,
 			"go",
 		);
-		expect(missing).toMatchObject({ code: 1, stderr: expect.stringContaining("claude is not installed") });
+		expect(missing).toMatchObject({
+			code: 1,
+			stderr: expect.stringContaining("claude is not installed"),
+		});
 		stubEnv("PATH", path);
 		// The next is logged out before any work.
 		stubEnv("FAKE_MODE", "logged-out");
@@ -1104,7 +1556,15 @@ posix(
 		expect(out.code).toBe(4);
 		// The third runs, and its session records both, in the order they fell.
 		stubEnv("FAKE_MODE", "");
-		const ran = await turn("agent", "start", "--size", "M", ...entry("claude-fable-5-2", "high"), s.worktree, "go");
+		const ran = await turn(
+			"agent",
+			"start",
+			"--size",
+			"M",
+			...entry("claude-fable-5-2", "high"),
+			s.worktree,
+			"go",
+		);
 		expect(ran.code).toBe(0);
 		expect(readRouting(process.env, "claude", session(ran.stdout))).toEqual({
 			size: "M",
@@ -1112,8 +1572,18 @@ posix(
 			arm: null,
 			cohort: null,
 			passed: [
-				{ harness: "claude", model: "claude-opus-5-5", effort: "high", reason: "missing" },
-				{ harness: "claude", model: "claude-sonnet-5-5", effort: "high", reason: "logged-out" },
+				{
+					harness: "claude",
+					model: "claude-opus-5-5",
+					effort: "high",
+					reason: "missing",
+				},
+				{
+					harness: "claude",
+					model: "claude-sonnet-5-5",
+					effort: "high",
+					reason: "logged-out",
+				},
 			],
 		});
 		// A start whose session ran settles them: an armed start after it passed over nothing, and keeps its cohort.
@@ -1138,11 +1608,43 @@ posix(
 			passed: [],
 		});
 		// A start without --size routes nothing, and an arm needs its cohort and size.
-		const plain = await turn("agent", "start", ...entry("claude-opus-5-5", "high"), s.worktree, "go");
-		expect(readRouting(process.env, "claude", session(plain.stdout))).toBeNull();
-		expect((await quest("agent", "start", "--arm", "A", ...launch("claude"), s.worktree, "go")).code).toBe(2);
+		const plain = await turn(
+			"agent",
+			"start",
+			...entry("claude-opus-5-5", "high"),
+			s.worktree,
+			"go",
+		);
 		expect(
-			(await quest("agent", "start", "--arm", "A", "--cohort", "x", ...launch("claude"), s.worktree, "go")).code,
+			readRouting(process.env, "claude", session(plain.stdout)),
+		).toBeNull();
+		expect(
+			(
+				await quest(
+					"agent",
+					"start",
+					"--arm",
+					"A",
+					...launch("claude"),
+					s.worktree,
+					"go",
+				)
+			).code,
+		).toBe(2);
+		expect(
+			(
+				await quest(
+					"agent",
+					"start",
+					"--arm",
+					"A",
+					"--cohort",
+					"x",
+					...launch("claude"),
+					s.worktree,
+					"go",
+				)
+			).code,
 		).toBe(2);
 	},
 );
@@ -1162,8 +1664,10 @@ posix(
 			"--permission-mode",
 			"auto",
 		];
-		const start = (model: string) => turn("agent", "start", "--size", "M", ...entry(model), s.worktree, "go");
-		const routed = (stdout: string) => readRouting(process.env, "claude", /^session (\S+)$/m.exec(stdout)![1]!);
+		const start = (model: string) =>
+			turn("agent", "start", "--size", "M", ...entry(model), s.worktree, "go");
+		const routed = (stdout: string) =>
+			readRouting(process.env, "claude", /^session (\S+)$/m.exec(stdout)![1]!);
 		// A and B fall, and C fails on an error of its own, which settles nothing.
 		stubEnv("FAKE_MODE", "logged-out");
 		await start("a");
@@ -1173,7 +1677,9 @@ posix(
 		expect((await start("c")).code).toBe(1);
 		// A recovered: it ranks above B, so it passed over nothing.
 		stubEnv("FAKE_MODE", "logged-out");
-		expect(routed((await start("d")).stdout)?.passed.map((p) => p.model)).toEqual(["a", "b"]);
+		expect(
+			routed((await start("d")).stdout)?.passed.map((p) => p.model),
+		).toEqual(["a", "b"]);
 		stubEnv("FAKE_MODE", "");
 		const recovered = await start("a");
 		expect(routed(recovered.stdout)?.passed).toEqual([]);
@@ -1182,16 +1688,42 @@ posix(
 		await start("b");
 		stubEnv("FAKE_MODE", "");
 		const session = /^session (\S+)$/m.exec(limited.stdout)![1]!;
-		expect((await turn("agent", "resume", ...entry("b"), s.worktree, session, "continue")).code).toBe(0);
+		expect(
+			(
+				await turn(
+					"agent",
+					"resume",
+					...entry("b"),
+					s.worktree,
+					session,
+					"continue",
+				)
+			).code,
+		).toBe(0);
 		expect(routed((await start("e")).stdout)?.passed).toEqual([]);
 		// A start ranked for another size, as a quest dispatched again after it was resized, starts afresh.
 		stubEnv("FAKE_MODE", "logged-out");
 		await start("f");
-		const larger = await turn("agent", "start", "--size", "L", ...entry("g"), s.worktree, "go");
+		const larger = await turn(
+			"agent",
+			"start",
+			"--size",
+			"L",
+			...entry("g"),
+			s.worktree,
+			"go",
+		);
 		expect(routed(larger.stdout)?.passed).toEqual([]);
 		expect(routed((await start("h")).stdout)?.passed).toEqual([]);
 		// H fell on this branch; another quest's branch in the same checkout is another dispatch, so it starts afresh.
-		execFileSync("git", ["-C", s.worktree, "switch", "--quiet", "-c", "quest/other"]);
+		execFileSync("git", [
+			"-C",
+			s.worktree,
+			"switch",
+			"--quiet",
+			"-c",
+			"quest/other",
+		]);
 		stubEnv("FAKE_MODE", "");
 		expect(routed((await start("i")).stdout)?.passed).toEqual([]);
 	},

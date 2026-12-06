@@ -36,16 +36,32 @@ test("a GitHub queue drop requeued between two polls still reports the drop and 
 	const observe = observeQueue(report, () => {});
 	const github = {} as GitHub;
 	const old = { id: "R0", reason: "MANUAL", createdAt: "2026-12-01T09:00:00Z" };
-	const failed = { id: "R1", reason: "FAILED_CHECKS", createdAt: "2026-12-01T10:30:00Z" };
-	const late = { id: "R2", reason: "MANUAL", createdAt: "2026-12-01T10:15:00Z" };
-	const merged = { id: "R3", reason: "MERGED", createdAt: "2026-12-01T11:30:00Z" };
+	const failed = {
+		id: "R1",
+		reason: "FAILED_CHECKS",
+		createdAt: "2026-12-01T10:30:00Z",
+	};
+	const late = {
+		id: "R2",
+		reason: "MANUAL",
+		createdAt: "2026-12-01T10:15:00Z",
+	};
+	const merged = {
+		id: "R3",
+		reason: "MERGED",
+		createdAt: "2026-12-01T11:30:00Z",
+	};
 	// An old removal, from before the daemon saw the entry, drops nothing.
 	observe([pull([old], "2026-12-01T10:00:00Z")], github);
 	observe([pull([old, failed], "2026-12-01T11:00:00Z")], github);
 	// One shown late, from before the requeue, drops nothing either, nor does a merge.
 	observe([pull([old, failed, late, merged], "2026-12-01T11:00:00Z")], github);
 	await settled();
-	expect(events).toEqual(["testing aaa -", "dropped aaa FAILED_CHECKS", "testing aaa -"]);
+	expect(events).toEqual([
+		"testing aaa -",
+		"dropped aaa FAILED_CHECKS",
+		"testing aaa -",
+	]);
 });
 
 test("an older candidate's late outcome keeps the newer candidate's queue timing, each post naming the repository's ID", async () => {
@@ -117,14 +133,22 @@ test("a failed ID read is read again by the next event", async () => {
 	await settled();
 	report(1, "aaa", "landed");
 	await settled();
-	expect(warnings).toEqual(["quest land: posting queue event failed: Error: GitHub is down"]);
+	expect(warnings).toEqual([
+		"quest land: posting queue event failed: Error: GitHub is down",
+	]);
 	expect(reads).toBe(2);
 	expect(ids).toEqual([7]);
 });
 
 test("a misconfigured ingest server fails at startup", () => {
 	const deps = { now: () => 0, warn: () => {}, fetch };
-	expect(() => queueReporter("acme/proj", async () => 7, "main", { QUEST_INGEST_TOKEN: "host" }, deps)).toThrow(
-		"QUEST_INGEST_TOKEN is set without QUEST_INGEST_URL",
-	);
+	expect(() =>
+		queueReporter(
+			"acme/proj",
+			async () => 7,
+			"main",
+			{ QUEST_INGEST_TOKEN: "host" },
+			deps,
+		),
+	).toThrow("QUEST_INGEST_TOKEN is set without QUEST_INGEST_URL");
 });

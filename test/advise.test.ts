@@ -20,9 +20,24 @@ import {
 import { lockFile } from "../packages/cli/src/lock";
 import { LEVELS } from "../packages/core/src/core";
 import { ADVICE as LADDER, explores } from "../packages/cli/src/models";
-import { ReviewInputError, UnansweredError, UnrunError, review } from "../packages/cli/src/review";
+import {
+	ReviewInputError,
+	UnansweredError,
+	UnrunError,
+	review,
+} from "../packages/cli/src/review";
 import { type Pull, sessionRecords } from "../packages/cli/src/usage";
-import { type Setup, agyFakes, caseInsensitive, fakes, git, quest, setup, without, write } from "./review-fakes";
+import {
+	type Setup,
+	agyFakes,
+	caseInsensitive,
+	fakes,
+	git,
+	quest,
+	setup,
+	without,
+	write,
+} from "./review-fakes";
 import { stubEnv, unstubAllEnvs } from "./stubs";
 
 afterEach(() => {
@@ -31,8 +46,16 @@ afterEach(() => {
 
 const ADVICE: Advice = {
 	approaches: [
-		{ name: "Patch", summary: "Fix the off-by-one.", tradeoffs: "Leaves the loop." },
-		{ name: "Redesign", summary: "Reduce over the list.", tradeoffs: "A larger diff." },
+		{
+			name: "Patch",
+			summary: "Fix the off-by-one.",
+			tradeoffs: "Leaves the loop.",
+		},
+		{
+			name: "Redesign",
+			summary: "Reduce over the list.",
+			tradeoffs: "A larger diff.",
+		},
 	],
 	recommendation: "Redesign",
 	verdict: "revise",
@@ -55,11 +78,20 @@ async function asked(
 			repository: "acme/proj",
 			number,
 		}),
-	}: { number?: number; body?: string; signal?: AbortSignal; pull?: AdviseDependencies["pull"] } = {},
+	}: {
+		number?: number;
+		body?: string;
+		signal?: AbortSignal;
+		pull?: AdviseDependencies["pull"];
+	} = {},
 ) {
 	const queued: Advising[] = [];
 	const advised = await advise(
-		{ root: s.repo, question: "Three rounds keep finding off-by-ones.", ...options },
+		{
+			root: s.repo,
+			question: "Three rounds keep finding off-by-ones.",
+			...options,
+		},
 		{
 			env: process.env,
 			pull,
@@ -75,13 +107,26 @@ test("the advice ladder asks Neon, then Fable, then Astra, at medium and high be
 	const ask = (level: (typeof LEVELS)[number], explore = false) =>
 		advisors({}, level, explore).map((e) => `${e.model} ${e.effort}`);
 	for (const level of ["XXS", "XS", "S"] as const)
-		expect(ask(level)).toEqual(["gemini-4-neon medium", "claude-fable-5-2 medium", "gpt-6.2-astra high"]);
+		expect(ask(level)).toEqual([
+			"gemini-4-neon medium",
+			"claude-fable-5-2 medium",
+			"gpt-6.2-astra high",
+		]);
 	for (const level of ["M", "L", "XL", "XXL"] as const)
-		expect(ask(level)).toEqual(["gemini-4-neon high", "claude-fable-5-2 high", "gpt-6.2-astra xhigh"]);
+		expect(ask(level)).toEqual([
+			"gemini-4-neon high",
+			"claude-fable-5-2 high",
+			"gpt-6.2-astra xhigh",
+		]);
 	// An exploring PR asks the first model last, so it answers only where the others cannot.
-	expect(ask("M", true)).toEqual(["claude-fable-5-2 high", "gpt-6.2-astra xhigh", "gemini-4-neon high"]);
+	expect(ask("M", true)).toEqual([
+		"claude-fable-5-2 high",
+		"gpt-6.2-astra xhigh",
+		"gemini-4-neon high",
+	]);
 	// Neither Neon nor Fable ever runs at low.
-	for (const level of LEVELS) expect(LADDER[level].models.every((e) => e.effort !== "low")).toBe(true);
+	for (const level of LEVELS)
+		expect(LADDER[level].models.every((e) => e.effort !== "low")).toBe(true);
 });
 
 test("--harness asks only that harness's entry at the level, over which --model and --effort never fall through", () => {
@@ -91,27 +136,48 @@ test("--harness asks only that harness's entry at the level, over which --model 
 	expect(advisors({ harness: "agy" }, "XL", false)).toEqual([
 		{ harness: "agy", model: "gemini-4-neon", effort: "high" },
 	]);
-	expect(() => advisors({ model: "gpt-6.2-astra" }, "M", false)).toThrow(ReviewInputError);
+	expect(() => advisors({ model: "gpt-6.2-astra" }, "M", false)).toThrow(
+		ReviewInputError,
+	);
 });
 
 test("advice must compare at least two approaches and recommend one of them", () => {
 	expect(parseAdvice(ADVICE)).toEqual(ADVICE);
-	expect(() => parseAdvice({ ...ADVICE, approaches: ADVICE.approaches.slice(1) })).toThrow("schema");
+	expect(() =>
+		parseAdvice({ ...ADVICE, approaches: ADVICE.approaches.slice(1) }),
+	).toThrow("schema");
 	expect(() => parseAdvice({ ...ADVICE, verdict: "maybe" })).toThrow("schema");
 	expect(() => parseAdvice({ ...ADVICE, beyond: "no" })).toThrow("schema");
-	expect(() => parseAdvice({ ...ADVICE, recommendation: "Rewrite" })).toThrow("did not compare");
+	expect(() => parseAdvice({ ...ADVICE, recommendation: "Rewrite" })).toThrow(
+		"did not compare",
+	);
 });
 
-agyFakes("a packaging-only request hands back advice to change the CLI", async () => {
-	const s = setup();
-	stubEnv("FAKE_ASK", JSON.stringify({ ...ADVICE, recommendation: "Patch", beyond: true }));
-	const run = await quest("--root", s.repo, "advise", "--limit", "fix the packaging only", "the build keeps failing");
-	expect(run.code).toBe(0);
-	expect(run.stdout).toContain("verdict revise, beyond the request's limit");
-	expect(run.stdout).not.toMatch(/^next /m);
-	const turn = s.calls().find((call) => call.argv[0] !== "models")!;
-	expect(turn.stdin).toContain("## The request's limit\n\nfix the packaging only");
-});
+agyFakes(
+	"a packaging-only request hands back advice to change the CLI",
+	async () => {
+		const s = setup();
+		stubEnv(
+			"FAKE_ASK",
+			JSON.stringify({ ...ADVICE, recommendation: "Patch", beyond: true }),
+		);
+		const run = await quest(
+			"--root",
+			s.repo,
+			"advise",
+			"--limit",
+			"fix the packaging only",
+			"the build keeps failing",
+		);
+		expect(run.code).toBe(0);
+		expect(run.stdout).toContain("verdict revise, beyond the request's limit");
+		expect(run.stdout).not.toMatch(/^next /m);
+		const turn = s.calls().find((call) => call.argv[0] !== "models")!;
+		expect(turn.stdin).toContain(
+			"## The request's limit\n\nfix the packaging only",
+		);
+	},
+);
 
 test("untracked tokens price at the model's list rate, and are incomplete without one or without tokens", () => {
 	const neon = priced({
@@ -122,17 +188,48 @@ test("untracked tokens price at the model's list rate, and are incomplete withou
 		output: 100_000,
 		end: 0,
 	});
-	expect(neon).toMatchObject({ input: 600_000, cacheRead: 400_000, cacheWrite: 0, output: 100_000, complete: true });
+	expect(neon).toMatchObject({
+		input: 600_000,
+		cacheRead: 400_000,
+		cacheWrite: 0,
+		output: 100_000,
+		complete: true,
+	});
 	expect(neon.cost).toBeCloseTo(1.8 + 0.06 + 1.5);
-	expect(priced({ model: "gemini-9", effort: "high", input: 10, cached: 0, output: 1, end: 0 })).toMatchObject({
+	expect(
+		priced({
+			model: "gemini-9",
+			effort: "high",
+			input: 10,
+			cached: 0,
+			output: 1,
+			end: 0,
+		}),
+	).toMatchObject({
 		cost: 0,
 		complete: false,
 	});
-	expect(priced({ model: "gemini-4-neon", effort: "high", input: 0, cached: 0, output: 0, end: 0 }).complete).toBe(
-		false,
-	);
+	expect(
+		priced({
+			model: "gemini-4-neon",
+			effort: "high",
+			input: 0,
+			cached: 0,
+			output: 0,
+			end: 0,
+		}).complete,
+	).toBe(false);
 	// A CLI that counts cached tokens apart from its input never makes a negative count.
-	expect(priced({ model: "gemini-4-neon", effort: "high", input: 5, cached: 9, output: 0, end: 0 }).input).toBe(0);
+	expect(
+		priced({
+			model: "gemini-4-neon",
+			effort: "high",
+			input: 5,
+			cached: 9,
+			output: 0,
+			end: 0,
+		}).input,
+	).toBe(0);
 });
 
 test("an advising session is attributed to its pinned PR with the advising role", () => {
@@ -170,145 +267,210 @@ test("an advising session is attributed to its pinned PR with the advising role"
 		waits: [],
 		calls: [],
 		since: 0,
-		pins: new Map([["agy\0conv", { pull: pull.url, branch: "quest/m0/a", role: "advising", origin: "acme/proj" }]]),
+		pins: new Map([
+			[
+				"agy\0conv",
+				{
+					pull: pull.url,
+					branch: "quest/m0/a",
+					role: "advising",
+					origin: "acme/proj",
+				},
+			],
+		]),
 	});
 	expect(records.get(session)).toMatchObject({
 		harness: "agy",
 		role: "advising",
 		pulls: [7],
 		quest: "quest/m0/a.md",
-		models: [{ model: "gemini-4-neon", input: 100, cacheRead: 0, output: 10, complete: true }],
+		models: [
+			{
+				model: "gemini-4-neon",
+				input: 100,
+				cacheRead: 0,
+				output: 10,
+				complete: true,
+			},
+		],
 		split: null,
 	});
 });
 
-agyFakes("agy answers first, read-only from a private export, and its tokens are kept and queued", async () => {
-	const s = setup();
-	stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
-	stubEnv("ANTIGRAVITY_CONVERSATION_ID", "outer");
-	const { advised, queued } = await asked(s);
-	expect(advised.entry).toEqual(LADDER.M.models[0]);
-	expect(advised.call.advice).toEqual(ADVICE);
-	const turns = s.calls().filter((call) => call.argv[0] !== "models");
-	expect(turns).toHaveLength(1);
-	const [turn] = turns;
-	expect(turn!.argv).toEqual(
-		expect.arrayContaining([
-			"--agent",
-			"quest-advisor",
-			"--dangerously-skip-permissions",
-			"--disable-slash-commands",
-		]),
-	);
-	// The coordinating session's Antigravity variables never reach it.
-	expect(turn!.env.ANTIGRAVITY_CONVERSATION_ID).toBeUndefined();
-	expect(turn!.cwd.startsWith(s.repo)).toBe(false);
-	const files = turn!.workspace!;
-	expect(files["head/src/lib.ts"]).toBe("export const x = 2;\n");
-	expect(files["diff-1.diff"]).toContain("+export const x = 2;");
-	const rules = JSON.parse(files["settings.json"]!).permissions.deny as string[];
-	expect(rules).toEqual(expect.arrayContaining(["command(*)", "write_file(*)", "read_url(*)", "mcp(*)"]));
-	// The base's instructions, not the head's, and the question, PR, and REVIEW.md reach the advisor.
-	expect(files[".agents/agents/quest-advisor.md"] ?? files["workspace/.agents/agents/quest-advisor.md"]).toContain(
-		"BASE-ROOT rule",
-	);
-	expect(turn!.stdin).toContain("Three rounds keep finding off-by-ones.");
-	expect(turn!.stdin).toContain("PR-BODY text");
-	expect(turn!.stdin).toContain("BASE-REVIEW rule");
-	expect(queued).toEqual([
-		expect.objectContaining({
-			harness: "agy",
-			session: "conversation-ask",
-			branch: "feature",
-			pull: "https://github.com/acme/proj/pull/7",
-			role: "advising",
-			untracked: expect.objectContaining({ model: "gemini-4-neon", input: 1000, cached: 400, output: 90 }),
-		}),
-	]);
-	const saved = savedAdvice(s.repo, "acme/proj", 0);
-	expect([...saved.pins.keys()]).toEqual(["agy\0conversation-ask"]);
-	expect(saved.sessions.map((each) => [each.harness, each.id, each.models[0]!.cacheRead])).toEqual([
-		["agy", "conversation-ask", 400],
-	]);
-});
+agyFakes(
+	"agy answers first, read-only from a private export, and its tokens are kept and queued",
+	async () => {
+		const s = setup();
+		stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
+		stubEnv("ANTIGRAVITY_CONVERSATION_ID", "outer");
+		const { advised, queued } = await asked(s);
+		expect(advised.entry).toEqual(LADDER.M.models[0]);
+		expect(advised.call.advice).toEqual(ADVICE);
+		const turns = s.calls().filter((call) => call.argv[0] !== "models");
+		expect(turns).toHaveLength(1);
+		const [turn] = turns;
+		expect(turn!.argv).toEqual(
+			expect.arrayContaining([
+				"--agent",
+				"quest-advisor",
+				"--dangerously-skip-permissions",
+				"--disable-slash-commands",
+			]),
+		);
+		// The coordinating session's Antigravity variables never reach it.
+		expect(turn!.env.ANTIGRAVITY_CONVERSATION_ID).toBeUndefined();
+		expect(turn!.cwd.startsWith(s.repo)).toBe(false);
+		const files = turn!.workspace!;
+		expect(files["head/src/lib.ts"]).toBe("export const x = 2;\n");
+		expect(files["diff-1.diff"]).toContain("+export const x = 2;");
+		const rules = JSON.parse(files["settings.json"]!).permissions
+			.deny as string[];
+		expect(rules).toEqual(
+			expect.arrayContaining([
+				"command(*)",
+				"write_file(*)",
+				"read_url(*)",
+				"mcp(*)",
+			]),
+		);
+		// The base's instructions, not the head's, and the question, PR, and REVIEW.md reach the advisor.
+		expect(
+			files[".agents/agents/quest-advisor.md"] ??
+				files["workspace/.agents/agents/quest-advisor.md"],
+		).toContain("BASE-ROOT rule");
+		expect(turn!.stdin).toContain("Three rounds keep finding off-by-ones.");
+		expect(turn!.stdin).toContain("PR-BODY text");
+		expect(turn!.stdin).toContain("BASE-REVIEW rule");
+		expect(queued).toEqual([
+			expect.objectContaining({
+				harness: "agy",
+				session: "conversation-ask",
+				branch: "feature",
+				pull: "https://github.com/acme/proj/pull/7",
+				role: "advising",
+				untracked: expect.objectContaining({
+					model: "gemini-4-neon",
+					input: 1000,
+					cached: 400,
+					output: 90,
+				}),
+			}),
+		]);
+		const saved = savedAdvice(s.repo, "acme/proj", 0);
+		expect([...saved.pins.keys()]).toEqual(["agy\0conversation-ask"]);
+		expect(
+			saved.sessions.map((each) => [
+				each.harness,
+				each.id,
+				each.models[0]!.cacheRead,
+			]),
+		).toEqual([["agy", "conversation-ask", 400]]);
+	},
+);
 
-agyFakes("the advisor reads the quest as the base assigned it, not as the branch rewrote it", async () => {
-	const s = setup();
-	git(s.repo, "checkout", "-q", "main");
-	write(s.repo, "quest/m0/a.md", "# [L] BASE-QUEST goal\n");
-	git(s.repo, "add", ".");
-	git(s.repo, "commit", "-qm", "quest");
-	git(s.repo, "push", "-q", "origin", "main");
-	git(s.repo, "checkout", "-qb", "quest/m0/a");
-	write(s.repo, "quest/m0/a.md", "# [S] HEAD-QUEST remainder\n");
-	git(s.repo, "commit", "-qam", "Rewrite the quest as its remainder");
-	stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
-	// A blank limit is no limit.
-	const { advised } = await asked(s, { limit: " " });
-	expect(advised.call.limit).toBeNull();
-	const [turn] = s.calls().filter((call) => call.argv[0] !== "models");
-	expect(turn!.stdin).toContain("BASE-QUEST goal");
-	expect(turn!.stdin).not.toContain("HEAD-QUEST");
-	// The branch's commits tell what it tried along the way.
-	expect(turn!.stdin).toMatch(
-		/## The branch's commits, oldest first\n\n- [0-9a-f]+ Rewrite the quest as its remainder/,
-	);
-	expect(turn!.stdin).toContain("None: the request sets no limit");
-});
+agyFakes(
+	"the advisor reads the quest as the base assigned it, not as the branch rewrote it",
+	async () => {
+		const s = setup();
+		git(s.repo, "checkout", "-q", "main");
+		write(s.repo, "quest/m0/a.md", "# [L] BASE-QUEST goal\n");
+		git(s.repo, "add", ".");
+		git(s.repo, "commit", "-qm", "quest");
+		git(s.repo, "push", "-q", "origin", "main");
+		git(s.repo, "checkout", "-qb", "quest/m0/a");
+		write(s.repo, "quest/m0/a.md", "# [S] HEAD-QUEST remainder\n");
+		git(s.repo, "commit", "-qam", "Rewrite the quest as its remainder");
+		stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
+		// A blank limit is no limit.
+		const { advised } = await asked(s, { limit: " " });
+		expect(advised.call.limit).toBeNull();
+		const [turn] = s.calls().filter((call) => call.argv[0] !== "models");
+		expect(turn!.stdin).toContain("BASE-QUEST goal");
+		expect(turn!.stdin).not.toContain("HEAD-QUEST");
+		// The branch's commits tell what it tried along the way.
+		expect(turn!.stdin).toMatch(
+			/## The branch's commits, oldest first\n\n- [0-9a-f]+ Rewrite the quest as its remainder/,
+		);
+		expect(turn!.stdin).toContain("None: the request sets no limit");
+	},
+);
 
-agyFakes("a branch is advised as often as asked, one call at a time, and the advice only informs", async () => {
-	const s = setup();
-	stubEnv("FAKE_ASK", JSON.stringify({ ...ADVICE, verdict: "accept" }));
-	await asked(s);
-	const { advised } = await asked(s);
-	const state = JSON.parse(readFileSync(adviseFile(join(s.repo, ".git"), "feature"), "utf8"));
-	expect(state.calls).toHaveLength(2);
-	expect(state.calls[1]).toMatchObject({ level: "M", skipped: [] });
-	// Whatever the verdict, the output hands the PR to the asker with no `next` step and no authority to accept.
-	const lines = adviceLines(advised);
-	expect(lines.some((line) => /^next /.test(line) || line.includes("--accept"))).toBe(false);
-	expect(lines).toContain("verdict accept");
-	// A call still running on the branch holds its lock, so another refuses before any advisor runs.
-	const release = await lockFile(`${adviseFile(join(s.repo, ".git"), "feature")}.lock`);
-	const calls = s.calls().length;
-	await expect(asked(s)).rejects.toThrow(AdviseBusyError);
-	expect(s.calls()).toHaveLength(calls);
-	await release!();
-	await asked(s);
-});
+agyFakes(
+	"a branch is advised as often as asked, one call at a time, and the advice only informs",
+	async () => {
+		const s = setup();
+		stubEnv("FAKE_ASK", JSON.stringify({ ...ADVICE, verdict: "accept" }));
+		await asked(s);
+		const { advised } = await asked(s);
+		const state = JSON.parse(
+			readFileSync(adviseFile(join(s.repo, ".git"), "feature"), "utf8"),
+		);
+		expect(state.calls).toHaveLength(2);
+		expect(state.calls[1]).toMatchObject({ level: "M", skipped: [] });
+		// Whatever the verdict, the output hands the PR to the asker with no `next` step and no authority to accept.
+		const lines = adviceLines(advised);
+		expect(
+			lines.some((line) => /^next /.test(line) || line.includes("--accept")),
+		).toBe(false);
+		expect(lines).toContain("verdict accept");
+		// A call still running on the branch holds its lock, so another refuses before any advisor runs.
+		const release = await lockFile(
+			`${adviseFile(join(s.repo, ".git"), "feature")}.lock`,
+		);
+		const calls = s.calls().length;
+		await expect(asked(s)).rejects.toThrow(AdviseBusyError);
+		expect(s.calls()).toHaveLength(calls);
+		await release!();
+		await asked(s);
+	},
+);
 
-agyFakes("the PR's size, or its held review level, picks the advisor's effort", async () => {
-	const s = setup();
-	stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
-	const effort = async (body: string, number = 7) => (await asked(s, {}, { number, body })).advised.entry.effort;
-	// A PR's size in its record, read as a review reads it, gives the level at medium risk.
-	expect(await effort("## Models\n\n- Size: S\n")).toBe("medium");
-	expect(await effort("## Models\n\n- Size: M\n")).toBe("high");
-	expect(await effort("no record")).toBe("high");
-	// A PR with a review holds the level it reached, whatever its size says; a later PR from the branch starts over.
-	stubEnv("FAKE_ASK", undefined);
-	stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes the library." }));
-	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
-	await review(
-		{ root: s.repo, size: "L", fresh: true },
-		{ env: process.env, queue: () => {}, identify: async () => ({ repository: "acme/proj", number: 7 }) },
-	);
-	stubEnv("FAKE_RISK", undefined);
-	stubEnv("FAKE_REPLY", undefined);
-	stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
-	expect(await effort("## Models\n\n- Size: S\n")).toBe("high");
-	// The held level needs no size, so a record that names two breaks nothing.
-	expect(await effort("## Models\n\n- Size: S\n- Size: M\n")).toBe("high");
-	// The first PR merged; its remainder starts the same branch over from the base.
-	git(s.repo, "reset", "-q", "--hard", "origin/main");
-	write(s.repo, "src/lib.ts", "export const x = 3;\n");
-	git(s.repo, "commit", "-qam", "remainder");
-	expect(await effort("## Models\n\n- Size: S\n", 8)).toBe("medium");
-	// A branch with no PR takes its size at medium risk, defaulting to M, even after a review of the branch at L.
-	const none = await asked(s, {}, { pull: async () => null });
-	expect(none.advised.call).toMatchObject({ level: "M" });
-	expect(none.advised.explored).toBe(false);
-});
+agyFakes(
+	"the PR's size, or its held review level, picks the advisor's effort",
+	async () => {
+		const s = setup();
+		stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
+		const effort = async (body: string, number = 7) =>
+			(await asked(s, {}, { number, body })).advised.entry.effort;
+		// A PR's size in its record, read as a review reads it, gives the level at medium risk.
+		expect(await effort("## Models\n\n- Size: S\n")).toBe("medium");
+		expect(await effort("## Models\n\n- Size: M\n")).toBe("high");
+		expect(await effort("no record")).toBe("high");
+		// A PR with a review holds the level it reached, whatever its size says; a later PR from the branch starts over.
+		stubEnv("FAKE_ASK", undefined);
+		stubEnv(
+			"FAKE_RISK",
+			JSON.stringify({ tier: "medium", reason: "It changes the library." }),
+		);
+		stubEnv(
+			"FAKE_REPLY",
+			JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }),
+		);
+		await review(
+			{ root: s.repo, size: "L", fresh: true },
+			{
+				env: process.env,
+				queue: () => {},
+				identify: async () => ({ repository: "acme/proj", number: 7 }),
+			},
+		);
+		stubEnv("FAKE_RISK", undefined);
+		stubEnv("FAKE_REPLY", undefined);
+		stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
+		expect(await effort("## Models\n\n- Size: S\n")).toBe("high");
+		// The held level needs no size, so a record that names two breaks nothing.
+		expect(await effort("## Models\n\n- Size: S\n- Size: M\n")).toBe("high");
+		// The first PR merged; its remainder starts the same branch over from the base.
+		git(s.repo, "reset", "-q", "--hard", "origin/main");
+		write(s.repo, "src/lib.ts", "export const x = 3;\n");
+		git(s.repo, "commit", "-qam", "remainder");
+		expect(await effort("## Models\n\n- Size: S\n", 8)).toBe("medium");
+		// A branch with no PR takes its size at medium risk, defaulting to M, even after a review of the branch at L.
+		const none = await asked(s, {}, { pull: async () => null });
+		expect(none.advised.call).toMatchObject({ level: "M" });
+		expect(none.advised.explored).toBe(false);
+	},
+);
 
 agyFakes(
 	"a quarter of PRs ask Neon last, by the advice ladder's own hash, and a branch with no PR draws none",
@@ -316,11 +478,20 @@ agyFakes(
 		const s = setup();
 		stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
 		const pick = (explore: boolean) => {
-			for (let number = 1; ; number++) if (explores("advice", `acme/proj#${number}`) === explore) return number;
+			for (let number = 1; ; number++)
+				if (explores("advice", `acme/proj#${number}`) === explore)
+					return number;
 		};
-		const sampled = (n: number) => Array.from({ length: n }, (_, i) => explores("advice", `acme/proj#${i + 1}`));
+		const sampled = (n: number) =>
+			Array.from({ length: n }, (_, i) =>
+				explores("advice", `acme/proj#${i + 1}`),
+			);
 		// The draw is its own: it does not follow the review's, which hashes under another name.
-		expect(sampled(256).some((x, i) => x !== explores("review", `acme/proj#${i + 1}`))).toBe(true);
+		expect(
+			sampled(256).some(
+				(x, i) => x !== explores("review", `acme/proj#${i + 1}`),
+			),
+		).toBe(true);
 		const first = await asked(s, {}, { number: pick(false) });
 		expect(first.advised.entry.harness).toBe("agy");
 		expect(first.advised.explored).toBe(false);
@@ -333,61 +504,85 @@ agyFakes(
 			expect(adviceLines(advised)).toContain("explored agy gemini-4-neon high");
 		}
 		// An explicit harness never explores.
-		expect((await asked(s, { harness: "agy" }, { number: drawn })).advised.explored).toBe(false);
+		expect(
+			(await asked(s, { harness: "agy" }, { number: drawn })).advised.explored,
+		).toBe(false);
 	},
 );
 
-agyFakes("each model passed over is recorded and printed, and the ladder falls on to the next that runs", async () => {
-	const s = setup();
-	stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
-	stubEnv("FAKE_OFFLINE", "1");
-	const { advised } = await asked(s);
-	expect(advised.entry).toEqual(LADDER.M.models[1]);
-	expect(advised.call.skipped).toHaveLength(1);
-	expect(advised.call.skipped[0]).toMatchObject({ harness: "agy", model: "gemini-4-neon", effort: "high" });
-	expect(adviceLines(advised)).toContain(`skipped agy gemini-4-neon high ${advised.call.skipped[0]!.reason}`);
-	// --harness never falls through: its one model failing is the outage.
-	await expect(asked(s, { harness: "agy" })).rejects.toThrow();
-});
+agyFakes(
+	"each model passed over is recorded and printed, and the ladder falls on to the next that runs",
+	async () => {
+		const s = setup();
+		stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
+		stubEnv("FAKE_OFFLINE", "1");
+		const { advised } = await asked(s);
+		expect(advised.entry).toEqual(LADDER.M.models[1]);
+		expect(advised.call.skipped).toHaveLength(1);
+		expect(advised.call.skipped[0]).toMatchObject({
+			harness: "agy",
+			model: "gemini-4-neon",
+			effort: "high",
+		});
+		expect(adviceLines(advised)).toContain(
+			`skipped agy gemini-4-neon high ${advised.call.skipped[0]!.reason}`,
+		);
+		// --harness never falls through: its one model failing is the outage.
+		await expect(asked(s, { harness: "agy" })).rejects.toThrow();
+	},
+);
 
-agyFakes("an interrupt during a stalled PR lookup ends the call at once and frees the branch", async () => {
-	const s = setup();
-	stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
-	const interrupted = new AbortController();
-	// A lookup backing off from a rate limit, which the interrupt arrives during.
-	const stalled = () => {
-		interrupted.abort(new Error("quest advise was interrupted"));
-		return new Promise<never>(() => {});
-	};
-	await expect(asked(s, {}, { signal: interrupted.signal, pull: stalled })).rejects.toThrow("interrupted");
-	expect(s.calls()).toHaveLength(0);
-	await asked(s);
-});
+agyFakes(
+	"an interrupt during a stalled PR lookup ends the call at once and frees the branch",
+	async () => {
+		const s = setup();
+		stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
+		const interrupted = new AbortController();
+		// A lookup backing off from a rate limit, which the interrupt arrives during.
+		const stalled = () => {
+			interrupted.abort(new Error("quest advise was interrupted"));
+			return new Promise<never>(() => {});
+		};
+		await expect(
+			asked(s, {}, { signal: interrupted.signal, pull: stalled }),
+		).rejects.toThrow("interrupted");
+		expect(s.calls()).toHaveLength(0);
+		await asked(s);
+	},
+);
 
-agyFakes("agy offline, too old, or on a host that cannot confine it, passes the question on", async () => {
-	const s = setup();
-	stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
-	stubEnv("FAKE_OFFLINE", "1");
-	const offline = await asked(s);
-	expect(offline.advised.entry.harness).toBe("claude");
-	// Codex reads the change from a diff written as a review's is, not a plain `git diff`.
-	const codex =
-		(await asked(s, { harness: "codex" })).advised && s.calls().find((call) => call.argv.includes("exec"));
-	expect(codex!.stdin).toMatch(/diff-1\.diff` holds `git diff [0-9a-f]+\.\.[0-9a-f]+`/);
-	stubEnv("FAKE_OFFLINE", undefined);
-	// An agy older than 1.5.18 reads a `file://` URI past its read rules.
-	stubEnv("FAKE_AGY_VERSION", "1.5.17");
-	expect((await asked(s)).advised.entry.harness).toBe("claude");
-	stubEnv("FAKE_AGY_VERSION", undefined);
-	// A workspace inside a repository would load that repository's agent configuration.
-	const inside = join(s.repo, ".tmp", "run");
-	mkdirSync(inside, { recursive: true, mode: 0o700 });
-	stubEnv("XDG_RUNTIME_DIR", inside);
-	const confined = await asked(s);
-	expect(confined.advised.entry.harness).toBe("claude");
-	// agy never ran a turn in either case.
-	expect(s.calls().filter((call) => call.argv.includes("quest-advisor"))).toHaveLength(0);
-});
+agyFakes(
+	"agy offline, too old, or on a host that cannot confine it, passes the question on",
+	async () => {
+		const s = setup();
+		stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
+		stubEnv("FAKE_OFFLINE", "1");
+		const offline = await asked(s);
+		expect(offline.advised.entry.harness).toBe("claude");
+		// Codex reads the change from a diff written as a review's is, not a plain `git diff`.
+		const codex =
+			(await asked(s, { harness: "codex" })).advised &&
+			s.calls().find((call) => call.argv.includes("exec"));
+		expect(codex!.stdin).toMatch(
+			/diff-1\.diff` holds `git diff [0-9a-f]+\.\.[0-9a-f]+`/,
+		);
+		stubEnv("FAKE_OFFLINE", undefined);
+		// An agy older than 1.5.18 reads a `file://` URI past its read rules.
+		stubEnv("FAKE_AGY_VERSION", "1.5.17");
+		expect((await asked(s)).advised.entry.harness).toBe("claude");
+		stubEnv("FAKE_AGY_VERSION", undefined);
+		// A workspace inside a repository would load that repository's agent configuration.
+		const inside = join(s.repo, ".tmp", "run");
+		mkdirSync(inside, { recursive: true, mode: 0o700 });
+		stubEnv("XDG_RUNTIME_DIR", inside);
+		const confined = await asked(s);
+		expect(confined.advised.entry.harness).toBe("claude");
+		// agy never ran a turn in either case.
+		expect(
+			s.calls().filter((call) => call.argv.includes("quest-advisor")),
+		).toHaveLength(0);
+	},
+);
 
 test.if(process.platform !== "win32" && caseInsensitive)(
 	"agy passes the question on where it cannot be confined, as on a case-insensitive volume",
@@ -396,100 +591,143 @@ test.if(process.platform !== "win32" && caseInsensitive)(
 		stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
 		const { advised } = await asked(s);
 		expect(advised.entry.harness).toBe("claude");
-		expect(advised.call.skipped[0]).toMatchObject({ harness: "agy", reason: "not supported" });
+		expect(advised.call.skipped[0]).toMatchObject({
+			harness: "agy",
+			reason: "not supported",
+		});
 	},
 );
 
-agyFakes("an agy turn cut off mid-stream passes the question on and keeps what it spent", async () => {
-	const s = setup();
-	stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
-	stubEnv("FAKE_CUT", "1");
-	const { advised, queued } = await asked(s);
-	expect(advised.entry.harness).toBe("claude");
-	expect(queued[0]).toMatchObject({
-		harness: "agy",
-		session: "conversation-ask",
-		untracked: expect.objectContaining({ input: 300, cached: 0, output: 20 }),
-	});
-});
+agyFakes(
+	"an agy turn cut off mid-stream passes the question on and keeps what it spent",
+	async () => {
+		const s = setup();
+		stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
+		stubEnv("FAKE_CUT", "1");
+		const { advised, queued } = await asked(s);
+		expect(advised.entry.harness).toBe("claude");
+		expect(queued[0]).toMatchObject({
+			harness: "agy",
+			session: "conversation-ask",
+			untracked: expect.objectContaining({ input: 300, cached: 0, output: 20 }),
+		});
+	},
+);
 
-fakes("a call on a fork's own PR queues its sessions for that fork", async () => {
-	const s = setup();
-	stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
-	const pull = async () => ({
-		url: "https://github.com/ann/proj/pull/3",
-		body: "",
-		repository: "ann/proj",
-		number: 3,
-		fork: { repository: "ann/proj", id: 7 },
-	});
-	const { queued } = await asked(s, {}, { pull });
-	expect(queued.length).toBeGreaterThan(0);
-	expect(queued.every((each) => each.base?.repository === "ann/proj" && each.base.id === 7)).toBe(true);
-	// Upstream's PR names no fork, so its sessions keep the base the sender resolves.
-	expect((await asked(s)).queued.every((each) => each.base === undefined)).toBe(true);
-});
+fakes(
+	"a call on a fork's own PR queues its sessions for that fork",
+	async () => {
+		const s = setup();
+		stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
+		const pull = async () => ({
+			url: "https://github.com/ann/proj/pull/3",
+			body: "",
+			repository: "ann/proj",
+			number: 3,
+			fork: { repository: "ann/proj", id: 7 },
+		});
+		const { queued } = await asked(s, {}, { pull });
+		expect(queued.length).toBeGreaterThan(0);
+		expect(
+			queued.every(
+				(each) => each.base?.repository === "ann/proj" && each.base.id === 7,
+			),
+		).toBe(true);
+		// Upstream's PR names no fork, so its sessions keep the base the sender resolves.
+		expect(
+			(await asked(s)).queued.every((each) => each.base === undefined),
+		).toBe(true);
+	},
+);
 
-fakes("a missing or logged-out advisor passes the question on, each read-only", async () => {
-	const s = setup();
-	stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
-	without(s, "agy");
-	// With agy missing, Fable answers.
-	const fable = await asked(s);
-	expect(fable.advised.entry).toEqual(LADDER.M.models[1]);
-	expect(fable.advised.call.skipped.map((skip) => skip.harness)).toEqual(["agy"]);
-	const claude = s.calls().find((call) => call.argv.includes("-p"))!;
-	expect(claude.argv).toEqual(expect.arrayContaining(["--permission-mode", "dontAsk", "--setting-sources", ""]));
-	expect(claude.argv[claude.argv.indexOf("--tools") + 1]).not.toMatch(/Edit|Write/);
-	// Logged out of Claude Code too, Astra answers.
-	stubEnv("FAKE_LOGGED_OUT", "1");
-	stubEnv("FAKE_FAILS", "claude");
-	const { advised, queued } = await asked(s);
-	expect(advised.entry).toEqual(LADDER.M.models[2]);
-	expect(advised.call.skipped.map((skip) => skip.harness)).toEqual(["agy", "claude"]);
-	const codex = s.calls().find((call) => call.argv[0] === "exec")!;
-	expect(codex.argv).toEqual(expect.arrayContaining(['sandbox_mode="read-only"', 'approval_policy="never"']));
-	// The answer's session is queued; Codex's transcript is token-max's to read.
-	expect(queued.map((each) => [each.harness, each.role, each.untracked])).toContainEqual([
-		"codex",
-		"advising",
-		undefined,
-	]);
-});
+fakes(
+	"a missing or logged-out advisor passes the question on, each read-only",
+	async () => {
+		const s = setup();
+		stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
+		without(s, "agy");
+		// With agy missing, Fable answers.
+		const fable = await asked(s);
+		expect(fable.advised.entry).toEqual(LADDER.M.models[1]);
+		expect(fable.advised.call.skipped.map((skip) => skip.harness)).toEqual([
+			"agy",
+		]);
+		const claude = s.calls().find((call) => call.argv.includes("-p"))!;
+		expect(claude.argv).toEqual(
+			expect.arrayContaining([
+				"--permission-mode",
+				"dontAsk",
+				"--setting-sources",
+				"",
+			]),
+		);
+		expect(claude.argv[claude.argv.indexOf("--tools") + 1]).not.toMatch(
+			/Edit|Write/,
+		);
+		// Logged out of Claude Code too, Astra answers.
+		stubEnv("FAKE_LOGGED_OUT", "1");
+		stubEnv("FAKE_FAILS", "claude");
+		const { advised, queued } = await asked(s);
+		expect(advised.entry).toEqual(LADDER.M.models[2]);
+		expect(advised.call.skipped.map((skip) => skip.harness)).toEqual([
+			"agy",
+			"claude",
+		]);
+		const codex = s.calls().find((call) => call.argv[0] === "exec")!;
+		expect(codex.argv).toEqual(
+			expect.arrayContaining([
+				'sandbox_mode="read-only"',
+				'approval_policy="never"',
+			]),
+		);
+		// The answer's session is queued; Codex's transcript is token-max's to read.
+		expect(
+			queued.map((each) => [each.harness, each.role, each.untracked]),
+		).toContainEqual(["codex", "advising", undefined]);
+	},
+);
 
-agyFakes("when no advisor can run, the question fails as unavailable and saves no call", async () => {
-	const s = setup();
-	stubEnv("FAKE_LOGGED_OUT", "1");
-	const error = await asked(s).catch((caught: unknown) => caught);
-	expect(error).toBeInstanceOf(UnrunError);
-	expect(() => readFileSync(adviseFile(join(s.repo, ".git"), "feature"))).toThrow();
-	const run = await quest("--root", s.repo, "advise", "stuck");
-	expect(run.code).toBe(3);
-});
+agyFakes(
+	"when no advisor can run, the question fails as unavailable and saves no call",
+	async () => {
+		const s = setup();
+		stubEnv("FAKE_LOGGED_OUT", "1");
+		const error = await asked(s).catch((caught: unknown) => caught);
+		expect(error).toBeInstanceOf(UnrunError);
+		expect(() =>
+			readFileSync(adviseFile(join(s.repo, ".git"), "feature")),
+		).toThrow();
+		const run = await quest("--root", s.repo, "advise", "stuck");
+		expect(run.code).toBe(3);
+	},
+);
 
-agyFakes("an unusable reply passes the question on, and a call that got no advice is still kept", async () => {
-	const s = setup();
-	stubEnv("FAKE_ASK", JSON.stringify({ nope: true }));
-	const error = await asked(s).catch((caught: unknown) => caught);
-	expect(error).toBeInstanceOf(UnansweredError);
-	// Every advisor replied and spent tokens, so the call is kept, but it holds no advice.
-	const path = adviseFile(join(s.repo, ".git"), "feature");
-	const state = JSON.parse(readFileSync(path, "utf8"));
-	expect(state.calls.map((call: { advice: unknown }) => call.advice)).toEqual([null]);
-	// Each model that replied unusably is recorded as passed over, though none answered.
-	expect(state.calls[0].skipped.map((skip: { reason: string }) => skip.reason)).toEqual([
-		"unusable reply",
-		"unusable reply",
-		"unusable reply",
-	]);
-	// Every advisor ran, so it is a failure, not the usage error a corrupt state file is below.
-	expect((await quest("--root", s.repo, "advise", "stuck")).code).toBe(1);
-	stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
-	const run = await quest("--root", s.repo, "advise", "stuck", "again");
-	expect(run.code).toBe(0);
-	expect(run.stdout).toContain("verdict revise");
-	expect(run.stdout).toContain("level M");
-	expect(run.stdout).toContain("recommendation Redesign");
-	writeFileSync(path, "{");
-	expect((await quest("--root", s.repo, "advise", "again")).code).toBe(2);
-});
+agyFakes(
+	"an unusable reply passes the question on, and a call that got no advice is still kept",
+	async () => {
+		const s = setup();
+		stubEnv("FAKE_ASK", JSON.stringify({ nope: true }));
+		const error = await asked(s).catch((caught: unknown) => caught);
+		expect(error).toBeInstanceOf(UnansweredError);
+		// Every advisor replied and spent tokens, so the call is kept, but it holds no advice.
+		const path = adviseFile(join(s.repo, ".git"), "feature");
+		const state = JSON.parse(readFileSync(path, "utf8"));
+		expect(state.calls.map((call: { advice: unknown }) => call.advice)).toEqual(
+			[null],
+		);
+		// Each model that replied unusably is recorded as passed over, though none answered.
+		expect(
+			state.calls[0].skipped.map((skip: { reason: string }) => skip.reason),
+		).toEqual(["unusable reply", "unusable reply", "unusable reply"]);
+		// Every advisor ran, so it is a failure, not the usage error a corrupt state file is below.
+		expect((await quest("--root", s.repo, "advise", "stuck")).code).toBe(1);
+		stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
+		const run = await quest("--root", s.repo, "advise", "stuck", "again");
+		expect(run.code).toBe(0);
+		expect(run.stdout).toContain("verdict revise");
+		expect(run.stdout).toContain("level M");
+		expect(run.stdout).toContain("recommendation Redesign");
+		writeFileSync(path, "{");
+		expect((await quest("--root", s.repo, "advise", "again")).code).toBe(2);
+	},
+);

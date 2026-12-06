@@ -18,11 +18,23 @@ import { hostname, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "bun:test";
-import { type Owner, Retained, type Scopes, currentOwner, kill, killable } from "../packages/cli/src/supervise";
+import {
+	type Owner,
+	Retained,
+	type Scopes,
+	currentOwner,
+	kill,
+	killable,
+} from "../packages/cli/src/supervise";
 import { GitHub, mergedHolds } from "../packages/core/src/github/client";
 import { REFERENCE_LINE } from "../packages/core/src/core";
 import { main } from "../packages/cli/src/main";
-import { Worktrees, canonical, derivedDefaults, diskUsage } from "../packages/cli/src/worktree";
+import {
+	Worktrees,
+	canonical,
+	derivedDefaults,
+	diskUsage,
+} from "../packages/cli/src/worktree";
 import { claudeHook } from "../packages/cli/src/worktree-hook";
 import { initRepository, run, template } from "./fixture";
 import { stubEnv, unstubAllEnvs } from "./stubs";
@@ -30,7 +42,10 @@ import { stubEnv, unstubAllEnvs } from "./stubs";
 const source = dirname(dirname(fileURLToPath(import.meta.url)));
 const roots: string[] = [];
 function git(root: string, ...args: string[]): string {
-	return execFileSync("git", ["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+	return execFileSync("git", ["-C", root, ...args], {
+		encoding: "utf8",
+		stdio: ["ignore", "pipe", "pipe"],
+	}).trim();
 }
 /** A repository whose main holds one file and ignores scratch, at `path`. */
 const repository: (path: string) => string = template((dir) => {
@@ -43,7 +58,13 @@ const repository: (path: string) => string = template((dir) => {
 
 /** Scopes that are never live and whose runs exit at once, except where `overrides` says otherwise. */
 function stubScopes(overrides: Partial<Scopes>): Scopes {
-	return { check() {}, live: () => false, run: () => Promise.resolve(0), stop: async () => {}, ...overrides };
+	return {
+		check() {},
+		live: () => false,
+		run: () => Promise.resolve(0),
+		stop: async () => {},
+		...overrides,
+	};
 }
 /** Scopes whose runs finish when the test says so, and stay live while listed until stopped. */
 function fakeScopes() {
@@ -73,18 +94,28 @@ function fixture(scopes?: Scopes) {
 }
 /** A process that has exited, identified so it can never match a live one. */
 function deadOwner() {
-	return { host: hostname(), pid: spawnSync(process.execPath, ["-e", ""]).pid!, start: "0" };
+	return {
+		host: hostname(),
+		pid: spawnSync(process.execPath, ["-e", ""]).pid!,
+		start: "0",
+	};
 }
 afterEach(() => {
 	unstubAllEnvs();
-	for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+	for (const root of roots.splice(0))
+		rmSync(root, { recursive: true, force: true });
 });
 
 describe("worktrees", () => {
 	it("excludes .worktrees/ locally once, only when nothing ignores it", async () => {
 		const { repo, worktrees } = fixture();
-		const exclude = join(git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir"), "info", "exclude");
-		const lines = () => (existsSync(exclude) ? readFileSync(exclude, "utf8") : "").split("\n");
+		const exclude = join(
+			git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir"),
+			"info",
+			"exclude",
+		);
+		const lines = () =>
+			(existsSync(exclude) ? readFileSync(exclude, "utf8") : "").split("\n");
 		await worktrees.create(repo, "listed", 1_000_000);
 		expect(lines()).not.toContain("/.worktrees/");
 		writeFileSync(join(repo, ".gitignore"), "cache/\n.env\n");
@@ -96,7 +127,11 @@ describe("worktrees", () => {
 	});
 	it("prunes declared scratch in place and keeps source, Git state, and untracked files", async () => {
 		const { repo, worktrees } = fixture();
-		const record = await worktrees.create(repo, "work", 10_000_000, "HEAD", ["cache/", "cache/nested", "missing"]);
+		const record = await worktrees.create(repo, "work", 10_000_000, "HEAD", [
+			"cache/",
+			"cache/nested",
+			"missing",
+		]);
 		expect(record.scratch).toEqual(["cache", "cache/nested", "missing"]);
 		writeFileSync(join(record.path, "file"), "committed\n");
 		git(record.path, "commit", "-am", "local only");
@@ -107,7 +142,10 @@ describe("worktrees", () => {
 		writeFileSync(join(record.path, "new-source"), "untracked source");
 		writeFileSync(join(record.path, ".env"), "ignored and undeclared");
 		mkdirSync(join(record.path, "cache", "nested"), { recursive: true });
-		writeFileSync(join(record.path, "cache", "nested", "artifact"), "disposable");
+		writeFileSync(
+			join(record.path, "cache", "nested", "artifact"),
+			"disposable",
+		);
 		const status = git(record.path, "status", "--porcelain=v1");
 		expect(worktrees.release(record.id).phase).toBe("released");
 		expect(existsSync(join(record.path, "cache"))).toBe(false);
@@ -115,70 +153,122 @@ describe("worktrees", () => {
 		expect(git(record.path, "rev-parse", "HEAD")).toBe(head);
 		expect(git(record.path, "show", ":file")).toBe("staged");
 		expect(readFileSync(join(record.path, "file"), "utf8")).toBe("unstaged\n");
-		expect(readFileSync(join(record.path, "new-source"), "utf8")).toBe("untracked source");
-		expect(readFileSync(join(record.path, ".env"), "utf8")).toBe("ignored and undeclared");
+		expect(readFileSync(join(record.path, "new-source"), "utf8")).toBe(
+			"untracked source",
+		);
+		expect(readFileSync(join(record.path, ".env"), "utf8")).toBe(
+			"ignored and undeclared",
+		);
 		expect(worktrees.restore(record.id).phase).toBe("active");
 	});
 	it("refuses scratch that is tracked, not ignored, or outside the checkout", async () => {
 		const { repo, worktrees } = fixture();
-		for (const path of ["../outside", ".git", ".GIT", "/absolute", ".", "./", ""])
-			await expect(worktrees.create(repo, "invalid", 10_000_000, "HEAD", [path])).rejects.toThrow(
-				"relative path",
-			);
+		for (const path of [
+			"../outside",
+			".git",
+			".GIT",
+			"/absolute",
+			".",
+			"./",
+			"",
+		])
+			await expect(
+				worktrees.create(repo, "invalid", 10_000_000, "HEAD", [path]),
+			).rejects.toThrow("relative path");
 		let count = 0;
 		const declare = async (scratch: string) => {
-			const record = await worktrees.create(repo, `case-${count++}`, 1_000_000, "HEAD", [scratch]);
+			const record = await worktrees.create(
+				repo,
+				`case-${count++}`,
+				1_000_000,
+				"HEAD",
+				[scratch],
+			);
 			writeFileSync(join(record.path, "new"), "source");
 			mkdirSync(join(record.path, "cache"));
-			writeFileSync(join(record.path, "cache", "forced"), "tracked despite the ignore rule");
+			writeFileSync(
+				join(record.path, "cache", "forced"),
+				"tracked despite the ignore rule",
+			);
 			git(record.path, "add", "-f", "cache/forced");
 			return record;
 		};
 		const tracked = await declare("file");
 		expect(() => worktrees.release(tracked.id)).toThrow("tracked files: file");
 		const cached = await declare("cache");
-		expect(() => worktrees.release(cached.id)).toThrow("tracked files: cache/forced");
+		expect(() => worktrees.release(cached.id)).toThrow(
+			"tracked files: cache/forced",
+		);
 		// Another spelling, which a case-insensitive filesystem resolves to the tracked directory.
 		const aliased = await declare("CACHE");
 		mkdirSync(join(aliased.path, "CACHE"), { recursive: true });
 		appendFileSync(join(repo, ".git", "info", "exclude"), "/CACHE/\n");
-		expect(() => worktrees.release(aliased.id)).toThrow("tracked files: cache/forced");
+		expect(() => worktrees.release(aliased.id)).toThrow(
+			"tracked files: cache/forced",
+		);
 		const unignored = await declare("new");
-		expect(() => worktrees.release(unignored.id)).toThrow("ignored by Git: new");
+		expect(() => worktrees.release(unignored.id)).toThrow(
+			"ignored by Git: new",
+		);
 		// Any other alias of the .git entry, here a hard link that an ignore rule matches.
 		const linked = await declare(".env");
 		linkSync(join(linked.path, ".git"), join(linked.path, ".env"));
 		expect(() => worktrees.release(linked.id)).toThrow(".git entry: .env");
 		expect(readFileSync(join(unignored.path, "new"), "utf8")).toBe("source");
-		expect(readFileSync(join(unignored.path, "cache", "forced"), "utf8")).toBe("tracked despite the ignore rule");
-		expect(worktrees.status().records.every((record) => record.phase === "active")).toBe(true);
+		expect(readFileSync(join(unignored.path, "cache", "forced"), "utf8")).toBe(
+			"tracked despite the ignore rule",
+		);
+		expect(
+			worktrees.status().records.every((record) => record.phase === "active"),
+		).toBe(true);
 	});
-	it.skipIf(process.platform === "win32")("never follows symlinks out of the checkout", async () => {
-		const { root, repo, worktrees } = fixture();
-		const outside = join(root, "outside");
-		mkdirSync(join(outside, "cache"), { recursive: true });
-		writeFileSync(join(outside, "cache", "keep"), "outside");
-		const through = await worktrees.create(repo, "through", 10_000_000, "HEAD", ["linked/cache"]);
-		symlinkSync(outside, join(through.path, "linked"));
-		expect(() => worktrees.release(through.id)).toThrow("reached through a symlink");
-		const record = await worktrees.create(repo, "work", 10_000_000, "HEAD", ["cache", ".env"]);
-		mkdirSync(join(record.path, "cache"));
-		symlinkSync(outside, join(record.path, "cache", "link"));
-		symlinkSync(outside, join(record.path, ".env"));
-		worktrees.release(record.id);
-		expect(existsSync(join(record.path, "cache"))).toBe(false);
-		expect(existsSync(join(record.path, ".env"))).toBe(false);
-		expect(readFileSync(join(outside, "cache", "keep"), "utf8")).toBe("outside");
-	});
-	it.skipIf(process.platform === "win32")("unlinks a scratch symlink to another worktree", async () => {
-		const { repo, worktrees } = fixture();
-		const other = await worktrees.create(repo, "other", 10_000_000);
-		const record = await worktrees.create(repo, "work", 10_000_000, "HEAD", [".env"]);
-		symlinkSync(other.path, join(record.path, ".env"));
-		expect(worktrees.release(record.id).phase).toBe("released");
-		expect(existsSync(join(record.path, ".env"))).toBe(false);
-		expect(existsSync(join(other.path, "file"))).toBe(true);
-	});
+	it.skipIf(process.platform === "win32")(
+		"never follows symlinks out of the checkout",
+		async () => {
+			const { root, repo, worktrees } = fixture();
+			const outside = join(root, "outside");
+			mkdirSync(join(outside, "cache"), { recursive: true });
+			writeFileSync(join(outside, "cache", "keep"), "outside");
+			const through = await worktrees.create(
+				repo,
+				"through",
+				10_000_000,
+				"HEAD",
+				["linked/cache"],
+			);
+			symlinkSync(outside, join(through.path, "linked"));
+			expect(() => worktrees.release(through.id)).toThrow(
+				"reached through a symlink",
+			);
+			const record = await worktrees.create(repo, "work", 10_000_000, "HEAD", [
+				"cache",
+				".env",
+			]);
+			mkdirSync(join(record.path, "cache"));
+			symlinkSync(outside, join(record.path, "cache", "link"));
+			symlinkSync(outside, join(record.path, ".env"));
+			worktrees.release(record.id);
+			expect(existsSync(join(record.path, "cache"))).toBe(false);
+			expect(existsSync(join(record.path, ".env"))).toBe(false);
+			expect(readFileSync(join(outside, "cache", "keep"), "utf8")).toBe(
+				"outside",
+			);
+		},
+	);
+	it.skipIf(process.platform === "win32")(
+		"unlinks a scratch symlink to another worktree",
+		async () => {
+			const { repo, worktrees } = fixture();
+			const other = await worktrees.create(repo, "other", 10_000_000);
+			const record = await worktrees.create(repo, "work", 10_000_000, "HEAD", [
+				".env",
+			]);
+			symlinkSync(other.path, join(record.path, ".env"));
+			expect(worktrees.release(record.id).phase).toBe("released");
+			expect(existsSync(join(record.path, ".env"))).toBe(false);
+			expect(existsSync(join(other.path, "file"))).toBe(true);
+		},
+	);
 	it.skipIf(process.platform === "win32")(
 		"charges allocated blocks of dangling symlinks and sparse files",
 		async () => {
@@ -194,14 +284,16 @@ describe("worktrees", () => {
 			mkdirSync(linked);
 			writeFileSync(join(linked, "a"), Buffer.alloc(1 << 16, 1));
 			linkSync(join(linked, "a"), join(linked, "b"));
-			expect(diskUsage(linked)).toBe((lstatSync(linked).blocks + lstatSync(join(linked, "a")).blocks) * 512);
+			expect(diskUsage(linked)).toBe(
+				(lstatSync(linked).blocks + lstatSync(join(linked, "a")).blocks) * 512,
+			);
 		},
 	);
 	it("refuses a reserve the free space cannot hold at creation, and restores without checking", async () => {
 		const { repo, home, worktrees } = fixture();
-		await expect(worktrees.create(repo, "huge", Number.MAX_SAFE_INTEGER)).rejects.toThrow(
-			"insufficient free space",
-		);
+		await expect(
+			worktrees.create(repo, "huge", Number.MAX_SAFE_INTEGER),
+		).rejects.toThrow("insufficient free space");
 		expect(worktrees.status().records).toEqual([]);
 		const record = await worktrees.create(repo, "work", 1_000_000);
 		worktrees.release(record.id);
@@ -214,19 +306,25 @@ describe("worktrees", () => {
 	});
 	it("drops the record once its checkout is removed", async () => {
 		const { repo, worktrees } = fixture();
-		const record = await worktrees.create(repo, "work", 10_000_000, "HEAD", ["missing"]);
+		const record = await worktrees.create(repo, "work", 10_000_000, "HEAD", [
+			"missing",
+		]);
 		expect(() => worktrees.release(record.id)).not.toThrow();
 		git(repo, "worktree", "unlock", record.path);
 		git(repo, "worktree", "remove", record.path);
 		worktrees.release(record.id);
 		expect(worktrees.status().records).toEqual([]);
 		expect(() => worktrees.restore(record.id)).toThrow("unknown worktree");
-		expect((await worktrees.create(repo, "work", 10_000_000)).phase).toBe("active");
+		expect((await worktrees.create(repo, "work", 10_000_000)).phase).toBe(
+			"active",
+		);
 	});
 	it("removes a finished checkout once a branch or remote-tracking ref reaches its commits", async () => {
 		const { repo, worktrees } = fixture();
 		const forge = vi.fn(async () => false);
-		const record = await worktrees.create(repo, "work", 10_000_000, "HEAD", ["cache"]);
+		const record = await worktrees.create(repo, "work", 10_000_000, "HEAD", [
+			"cache",
+		]);
 		mkdirSync(join(record.path, "cache"));
 		writeFileSync(join(record.path, "cache", "artifact"), "disposable");
 		// Ignored build output nobody declared is scratch too.
@@ -243,9 +341,13 @@ describe("worktrees", () => {
 		expect((await worktrees.remove(record.id, forge)).id).toBe(record.id);
 		expect(forge).not.toHaveBeenCalled();
 		expect(existsSync(record.path)).toBe(false);
-		expect(git(repo, "worktree", "list", "--porcelain")).not.toContain(".worktrees/work");
+		expect(git(repo, "worktree", "list", "--porcelain")).not.toContain(
+			".worktrees/work",
+		);
 		expect(worktrees.status().records).toEqual([]);
-		await expect(worktrees.remove(record.id)).rejects.toThrow("unknown worktree");
+		await expect(worktrees.remove(record.id)).rejects.toThrow(
+			"unknown worktree",
+		);
 		// A branch made in the checkout outlives it, so its commits are preserved.
 		const branched = await worktrees.create(repo, "branched", 10_000_000);
 		git(branched.path, "switch", "-c", "topic");
@@ -268,27 +370,36 @@ describe("worktrees", () => {
 		git(record.path, "commit", "--allow-empty", "-m", "second");
 		const head = git(record.path, "rev-parse", "HEAD");
 		// A merged change whose head is an ancestor leaves the later commit unpreserved.
-		await expect(worktrees.remove(record.id, async (_, commit) => commit === first)).rejects.toThrow(head);
+		await expect(
+			worktrees.remove(record.id, async (_, commit) => commit === first),
+		).rejects.toThrow(head);
 		expect(existsSync(record.path)).toBe(true);
 		await worktrees.remove(
 			record.id,
-			async (repository, commit) => repository === record.repository && commit === head,
+			async (repository, commit) =>
+				repository === record.repository && commit === head,
 		);
 		expect(existsSync(record.path)).toBe(false);
 	});
 	it("refuses to remove a checkout holding work that is not preserved", async () => {
 		const { live, scopes } = fakeScopes();
 		const { root, repo, home, worktrees } = fixture(scopes);
-		const record = await worktrees.create(repo, "work", 10_000_000, "HEAD", ["cache"]);
+		const record = await worktrees.create(repo, "work", 10_000_000, "HEAD", [
+			"cache",
+		]);
 		const kept = () => {
 			expect(existsSync(join(record.path, "file"))).toBe(true);
 			expect(worktrees.status().records).toHaveLength(1);
 		};
 		writeFileSync(join(record.path, "file"), "modified\n");
-		await expect(worktrees.remove(record.id)).rejects.toThrow("modified or untracked files:  M file");
+		await expect(worktrees.remove(record.id)).rejects.toThrow(
+			"modified or untracked files:  M file",
+		);
 		git(record.path, "checkout", "--", "file");
 		writeFileSync(join(record.path, "new"), "untracked");
-		await expect(worktrees.remove(record.id)).rejects.toThrow("modified or untracked files: ?? new");
+		await expect(worktrees.remove(record.id)).rejects.toThrow(
+			"modified or untracked files: ?? new",
+		);
 		rmSync(join(record.path, "new"));
 		kept();
 		// A ref that only this checkout holds, such as a bisect mark, is deleted with it.
@@ -323,11 +434,22 @@ describe("worktrees", () => {
 		kept();
 		orphan(home, "orphan.scope");
 		live.add("orphan.scope");
-		await expect(worktrees.remove(record.id)).rejects.toThrow("supervised runs are live");
+		await expect(worktrees.remove(record.id)).rejects.toThrow(
+			"supervised runs are live",
+		);
 		live.delete("orphan.scope");
 		// A clean submodule whose commits its remote has does not prevent removal.
 		const sub = repository(join(root, "sub"));
-		git(record.path, "-c", "protocol.file.allow=always", "submodule", "add", "--quiet", sub, "sub");
+		git(
+			record.path,
+			"-c",
+			"protocol.file.allow=always",
+			"submodule",
+			"add",
+			"--quiet",
+			sub,
+			"sub",
+		);
 		git(record.path, "commit", "-m", "submodule");
 		git(record.path, "update-ref", "refs/remotes/origin/work", "HEAD");
 		await worktrees.remove(record.id);
@@ -342,67 +464,120 @@ describe("worktrees", () => {
 		git(sub, "commit", "-am", "nested submodule");
 		git(repo, "submodule", "add", "--quiet", sub, "sub");
 		git(repo, "commit", "-am", "submodule");
-		const record = await worktrees.create(repo, "nested", 10_000_000, "HEAD", ["sub/nested/inner/cache"]);
+		const record = await worktrees.create(repo, "nested", 10_000_000, "HEAD", [
+			"sub/nested/inner/cache",
+		]);
 		const nested = join(record.path, "sub", "nested", "inner");
 		// Git checks text out with CRLF where core.autocrlf is set, as on Windows runners.
-		expect(readFileSync(join(nested, "file"), "utf8").replaceAll("\r\n", "\n")).toBe("original\n");
+		expect(
+			readFileSync(join(nested, "file"), "utf8").replaceAll("\r\n", "\n"),
+		).toBe("original\n");
 		const direct = (await claudeHook(
-			{ hook_event_name: "WorktreeCreate", session_id: "session", cwd: nested, name: "direct" },
+			{
+				hook_event_name: "WorktreeCreate",
+				session_id: "session",
+				cwd: nested,
+				name: "direct",
+			},
 			worktrees,
 			async () => false,
 			nested,
 		))!.trim();
 		expect(direct).toBe(join(canonical(nested), ".worktrees", "direct"));
 		const child = (await claudeHook(
-			{ hook_event_name: "WorktreeCreate", session_id: "session", cwd: nested, name: "agent-child" },
+			{
+				hook_event_name: "WorktreeCreate",
+				session_id: "session",
+				cwd: nested,
+				name: "agent-child",
+			},
 			worktrees,
 			async () => false,
 			repo,
 		))!.trim();
 		expect(child).toBe(join(canonical(repo), ".worktrees", "agent-child"));
-		expect(git(child, "rev-parse", "HEAD")).toBe(git(repo, "rev-parse", "HEAD"));
+		expect(git(child, "rev-parse", "HEAD")).toBe(
+			git(repo, "rev-parse", "HEAD"),
+		);
 		await claudeHook(
-			{ hook_event_name: "SubagentStop", cwd: join(child, "sub", "nested", "inner"), agent_id: "child" },
+			{
+				hook_event_name: "SubagentStop",
+				cwd: join(child, "sub", "nested", "inner"),
+				agent_id: "child",
+			},
 			worktrees,
 			async () => false,
 		);
-		expect(worktrees.status().records.find((record) => record.name === "agent-child")?.phase).toBe("released");
+		expect(
+			worktrees.status().records.find((record) => record.name === "agent-child")
+				?.phase,
+		).toBe("released");
 		await claudeHook(
-			{ hook_event_name: "SubagentStart", cwd: join(child, "sub"), agent_id: "child" },
+			{
+				hook_event_name: "SubagentStart",
+				cwd: join(child, "sub"),
+				agent_id: "child",
+			},
 			worktrees,
 			async () => false,
 		);
-		expect(worktrees.status().records.find((record) => record.name === "agent-child")?.phase).toBe("active");
+		expect(
+			worktrees.status().records.find((record) => record.name === "agent-child")
+				?.phase,
+		).toBe("active");
 		// A workflow agent that starts inside a submodule of its checkout binds it there too.
 		const flow = "wf_04c8d372-2e7-1";
 		const workflow = (await claudeHook(
-			{ hook_event_name: "WorktreeCreate", session_id: "session", cwd: nested, name: flow },
+			{
+				hook_event_name: "WorktreeCreate",
+				session_id: "session",
+				cwd: nested,
+				name: flow,
+			},
 			worktrees,
 			async () => false,
 			repo,
 		))!.trim();
 		for (const event of ["SubagentStart", "SubagentStop"])
 			await claudeHook(
-				{ hook_event_name: event, cwd: join(workflow, "sub", "nested", "inner"), agent_id: "flow" },
+				{
+					hook_event_name: event,
+					cwd: join(workflow, "sub", "nested", "inner"),
+					agent_id: "flow",
+				},
 				worktrees,
 				async () => false,
 			);
-		expect(worktrees.status().records.find((record) => record.name === flow)).toMatchObject({
+		expect(
+			worktrees.status().records.find((record) => record.name === flow),
+		).toMatchObject({
 			phase: "released",
 			agent: "flow",
 		});
 		// A session starting inside a submodule of a session's checkout holds the checkout too.
 		const owned = (await claudeHook(
-			{ hook_event_name: "WorktreeCreate", session_id: "a", cwd: repo, name: "owned" },
+			{
+				hook_event_name: "WorktreeCreate",
+				session_id: "a",
+				cwd: repo,
+				name: "owned",
+			},
 			worktrees,
 			async () => false,
 		))!.trim();
 		await claudeHook(
-			{ hook_event_name: "SessionStart", session_id: "b", cwd: join(owned, "sub", "nested", "inner") },
+			{
+				hook_event_name: "SessionStart",
+				session_id: "b",
+				cwd: join(owned, "sub", "nested", "inner"),
+			},
 			worktrees,
 			async () => false,
 		);
-		expect(worktrees.status().records.find((record) => record.name === "owned")?.sessions).toEqual({
+		expect(
+			worktrees.status().records.find((record) => record.name === "owned")
+				?.sessions,
+		).toEqual({
 			a: true,
 			b: true,
 		});
@@ -427,18 +602,27 @@ describe("worktrees", () => {
 		stubEnv("GIT_WORK_TREE", module);
 		stubEnv("GIT_INDEX_FILE", join(store, "index"));
 		const path = (await claudeHook(
-			{ hook_event_name: "WorktreeCreate", session_id: "session", cwd: module, name: "agent-located" },
+			{
+				hook_event_name: "WorktreeCreate",
+				session_id: "session",
+				cwd: module,
+				name: "agent-located",
+			},
 			worktrees,
 			async () => false,
 			repo,
 		))!.trim();
 		expect(path).toBe(join(canonical(repo), ".worktrees", "agent-located"));
-		expect(readFileSync(join(path, "sub", "file"), "utf8").replaceAll("\r\n", "\n")).toBe("original\n");
+		expect(
+			readFileSync(join(path, "sub", "file"), "utf8").replaceAll("\r\n", "\n"),
+		).toBe("original\n");
 		const [record] = worktrees.status().records;
 		expect(record.repository).toBe(canonical(repo));
 		// Removal inspects the checkout itself, not the submodule the variables name.
 		writeFileSync(join(path, "file"), "local work");
-		await expect(worktrees.remove(record.id)).rejects.toThrow("checkout has modified or untracked files:  M file");
+		await expect(worktrees.remove(record.id)).rejects.toThrow(
+			"checkout has modified or untracked files:  M file",
+		);
 		expect(readFileSync(join(path, "file"), "utf8")).toBe("local work");
 	});
 	it("keeps a cloned module store that serves another worktree", async () => {
@@ -455,9 +639,20 @@ describe("worktrees", () => {
 		const record = await worktrees.create(repo, "stores", 1);
 		worktrees.release(record.id);
 		const elsewhere = join(root, "elsewhere");
-		git(join(record.path, "sub"), "worktree", "add", "--quiet", "--detach", elsewhere);
-		await expect(worktrees.remove(record.id)).rejects.toThrow("has linked worktrees that removal would break");
-		expect(git(elsewhere, "rev-parse", "HEAD")).toBe(git(join(record.path, "sub"), "rev-parse", "HEAD"));
+		git(
+			join(record.path, "sub"),
+			"worktree",
+			"add",
+			"--quiet",
+			"--detach",
+			elsewhere,
+		);
+		await expect(worktrees.remove(record.id)).rejects.toThrow(
+			"has linked worktrees that removal would break",
+		);
+		expect(git(elsewhere, "rev-parse", "HEAD")).toBe(
+			git(join(record.path, "sub"), "rev-parse", "HEAD"),
+		);
 		git(join(record.path, "sub"), "worktree", "remove", elsewhere);
 		await worktrees.remove(record.id);
 		expect(existsSync(record.path)).toBe(false);
@@ -467,7 +662,9 @@ describe("worktrees", () => {
 		const creation = worktrees.create(repo, "live", 10_000_000);
 		const [record] = worktrees.status().records;
 		expect(record.phase).toBe("creating");
-		expect(() => worktrees.release(record.id)).toThrow("creation is still running");
+		expect(() => worktrees.release(record.id)).toThrow(
+			"creation is still running",
+		);
 		await creation;
 		expect(worktrees.status().records[0].creator).toBeUndefined();
 	});
@@ -479,15 +676,20 @@ describe("worktrees", () => {
 		const pin = git(sub, "rev-parse", "HEAD");
 		git(sub, "tag", "-a", "published", "-m", "remote tag", pin);
 		git(sub, "reset", "--hard", "HEAD~1");
-		for (const name of ["pinned", "tagged"]) git(repo, "submodule", "add", "--quiet", sub, name);
+		for (const name of ["pinned", "tagged"])
+			git(repo, "submodule", "add", "--quiet", sub, name);
 		git(join(repo, "pinned"), "checkout", "--detach", pin);
 		git(repo, "commit", "-am", "modules");
 		const record = await worktrees.create(repo, "published", 10_000_000);
 		for (const name of ["pinned", "tagged"]) {
 			const module = join(record.path, name);
-			expect(git(module, "rev-list", "HEAD", "--all", "--not", "--remotes")).toBe("");
+			expect(
+				git(module, "rev-list", "HEAD", "--all", "--not", "--remotes"),
+			).toBe("");
 			git(module, "fetch", "--prune", "origin");
-			expect(git(module, "rev-list", "HEAD", "--all", "--not", "--remotes")).toBe("");
+			expect(
+				git(module, "rev-list", "HEAD", "--all", "--not", "--remotes"),
+			).toBe("");
 		}
 		await worktrees.remove(record.id);
 		expect(existsSync(record.path)).toBe(false);
@@ -498,16 +700,27 @@ describe("worktrees", () => {
 		const sub = repository(join(root, "sub"));
 		git(repo, "submodule", "add", "--quiet", sub, "first");
 		git(repo, "submodule", "add", "--quiet", sub, "second");
-		git(repo, "config", "-f", ".gitmodules", "submodule.second.url", join(root, "missing"));
+		git(
+			repo,
+			"config",
+			"-f",
+			".gitmodules",
+			"submodule.second.url",
+			join(root, "missing"),
+		);
 		git(repo, "config", "submodule.second.url", join(root, "missing"));
 		git(repo, "commit", "-am", "submodules");
-		await expect(worktrees.create(repo, "partial", 10_000_000)).rejects.toThrow();
+		await expect(
+			worktrees.create(repo, "partial", 10_000_000),
+		).rejects.toThrow();
 		const [record] = worktrees.status().records;
 		expect(record.phase).toBe("creating");
 		expect(existsSync(join(record.path, "first", ".git"))).toBe(true);
 		expect(() => worktrees.release(record.id)).toThrow("inspect and preserve");
 		expect(() => worktrees.release(record.id)).toThrow("git worktree unlock");
-		expect(() => worktrees.release(record.id)).toThrow("--force for submodules");
+		expect(() => worktrees.release(record.id)).toThrow(
+			"--force for submodules",
+		);
 	});
 	it("keeps nested submodule files and commits, including branches whose HEAD is back at the pin", async () => {
 		const { root, repo, worktrees } = fixture();
@@ -523,7 +736,9 @@ describe("worktrees", () => {
 		git(record.path, "submodule", "update", "--init", "--recursive");
 		const nested = join(record.path, "sub", "nested", "inner");
 		writeFileSync(join(nested, "file"), "local work");
-		await expect(worktrees.remove(record.id)).rejects.toThrow("modified or untracked");
+		await expect(worktrees.remove(record.id)).rejects.toThrow(
+			"modified or untracked",
+		);
 		git(nested, "checkout", "--", "file");
 		const clone = join(nested, "cache", "clone");
 		mkdirSync(clone, { recursive: true });
@@ -553,8 +768,12 @@ describe("worktrees", () => {
 		// Deinitializing does not make the repository's local refs disposable.
 		git(record.path, "submodule", "deinit", "--all");
 		writeFileSync(join(record.path, "sub", "untracked"), "kept after deinit");
-		await expect(worktrees.remove(record.id)).rejects.toThrow("uninitialized submodule contains files");
-		expect(readFileSync(join(record.path, "sub", "untracked"), "utf8")).toBe("kept after deinit");
+		await expect(worktrees.remove(record.id)).rejects.toThrow(
+			"uninitialized submodule contains files",
+		);
+		expect(readFileSync(join(record.path, "sub", "untracked"), "utf8")).toBe(
+			"kept after deinit",
+		);
 		rmSync(join(record.path, "sub", "untracked"));
 		await expect(worktrees.remove(record.id)).rejects.toThrow(local);
 		expect(worktrees.status().records).toHaveLength(1);
@@ -582,20 +801,34 @@ describe("worktrees", () => {
 		const { root, repo, worktrees } = fixture();
 		const second = repository(join(root, "second"));
 		await worktrees.create(repo, "first", 12_000_000);
-		await expect(worktrees.create(second, "failed", 1_000_000, "nonexistent-ref")).rejects.toThrow();
-		expect(worktrees.status().records.find((record) => record.name === "failed")?.phase).toBe("creating");
+		await expect(
+			worktrees.create(second, "failed", 1_000_000, "nonexistent-ref"),
+		).rejects.toThrow();
+		expect(
+			worktrees.status().records.find((record) => record.name === "failed")
+				?.phase,
+		).toBe("creating");
 		worktrees.release("failed");
-		expect(worktrees.status().records.map((record) => record.name)).toEqual(["first"]);
+		expect(worktrees.status().records.map((record) => record.name)).toEqual([
+			"first",
+		]);
 	});
 	it("never steals a live registry lock and reclaims one whose owner exited", async () => {
 		const { home, worktrees } = fixture();
 		const lock = join(home, "lock");
 		mkdirSync(lock);
 		writeFileSync(join(lock, "live.json"), JSON.stringify(currentOwner()));
-		expect(() => worktrees.status()).toThrow(`locked by process ${process.pid}`);
+		expect(() => worktrees.status()).toThrow(
+			`locked by process ${process.pid}`,
+		);
 		// Another host's process cannot be checked, so its lock fails at once instead of waiting forever.
-		writeFileSync(join(lock, "live.json"), JSON.stringify({ ...deadOwner(), host: "elsewhere" }));
-		expect(() => worktrees.status()).toThrow(`on another host (elsewhere); remove ${realpathSync(lock)}`);
+		writeFileSync(
+			join(lock, "live.json"),
+			JSON.stringify({ ...deadOwner(), host: "elsewhere" }),
+		);
+		expect(() => worktrees.status()).toThrow(
+			`on another host (elsewhere); remove ${realpathSync(lock)}`,
+		);
 		writeFileSync(join(lock, "live.json"), JSON.stringify(deadOwner()));
 		expect(worktrees.status().records).toEqual([]);
 		expect(existsSync(lock)).toBe(false);
@@ -607,21 +840,27 @@ describe("worktrees", () => {
 	it("records simultaneous creators from separate processes", async () => {
 		const { root, repo, home } = fixture();
 		const second = repository(join(root, "second"));
-		const module = new URL("../packages/cli/src/worktree.ts", import.meta.url).href;
+		const module = new URL("../packages/cli/src/worktree.ts", import.meta.url)
+			.href;
 		const create = (repository: string, name: string) =>
-			new Promise<{ code: number | null; stderr: string }>((resolve, reject) => {
-				const source = `import { Worktrees } from ${JSON.stringify(module)}; await new Worktrees(${JSON.stringify(home)}).create(${JSON.stringify(repository)}, ${JSON.stringify(name)}, 10_000_000);`;
-				const child = spawn(
-					process.execPath,
-					["--experimental-strip-types", "--input-type=module", "-e", source],
-					{ stdio: ["ignore", "ignore", "pipe"] },
-				);
-				let stderr = "";
-				child.stderr.on("data", (chunk) => (stderr += chunk));
-				child.on("error", reject);
-				child.on("close", (code) => resolve({ code, stderr }));
-			});
-		const results = await Promise.all([create(repo, "one"), create(second, "two")]);
+			new Promise<{ code: number | null; stderr: string }>(
+				(resolve, reject) => {
+					const source = `import { Worktrees } from ${JSON.stringify(module)}; await new Worktrees(${JSON.stringify(home)}).create(${JSON.stringify(repository)}, ${JSON.stringify(name)}, 10_000_000);`;
+					const child = spawn(
+						process.execPath,
+						["--experimental-strip-types", "--input-type=module", "-e", source],
+						{ stdio: ["ignore", "ignore", "pipe"] },
+					);
+					let stderr = "";
+					child.stderr.on("data", (chunk) => (stderr += chunk));
+					child.on("error", reject);
+					child.on("close", (code) => resolve({ code, stderr }));
+				},
+			);
+		const results = await Promise.all([
+			create(repo, "one"),
+			create(second, "two"),
+		]);
 		expect(
 			results.map((result) => result.code),
 			results.map((result) => result.stderr).join("\n"),
@@ -636,31 +875,55 @@ describe("worktrees", () => {
 	it("refuses foreign checkouts and changed ownership", async () => {
 		const { repo, worktrees } = fixture();
 		mkdirSync(join(repo, ".worktrees", "foreign"), { recursive: true });
-		await expect(worktrees.create(repo, "foreign", 10_000_000)).rejects.toThrow("refusing to adopt");
+		await expect(worktrees.create(repo, "foreign", 10_000_000)).rejects.toThrow(
+			"refusing to adopt",
+		);
 		const record = await worktrees.create(repo, "work", 10_000_000);
 		git(repo, "worktree", "unlock", record.path);
 		git(repo, "worktree", "lock", "--reason", "another owner", record.path);
-		expect(() => worktrees.release(record.id)).toThrow("ownership/lock changed");
-		expect(() => worktrees.restore(record.id)).toThrow("ownership/lock changed");
+		expect(() => worktrees.release(record.id)).toThrow(
+			"ownership/lock changed",
+		);
+		expect(() => worktrees.restore(record.id)).toThrow(
+			"ownership/lock changed",
+		);
 	});
 	it("refuses scratch that contains another Git repository or worktree", async () => {
 		const { root, repo, worktrees } = fixture();
-		const outer = await worktrees.create(repo, "outer", 10_000_000, "HEAD", [".worktrees"]);
+		const outer = await worktrees.create(repo, "outer", 10_000_000, "HEAD", [
+			".worktrees",
+		]);
 		// Created from inside the outer checkout, so it lands in the outer checkout's ignored .worktrees/.
 		const inner = await worktrees.create(outer.path, "inner", 10_000_000);
 		expect(inner.path).toBe(join(outer.path, ".worktrees", "inner"));
-		expect(() => worktrees.release(outer.id)).toThrow("scratch contains a Git repository or worktree");
+		expect(() => worktrees.release(outer.id)).toThrow(
+			"scratch contains a Git repository or worktree",
+		);
 		expect(existsSync(join(inner.path, "file"))).toBe(true);
 		// A linked worktree of an unrelated repository, such as an agent's checkout under an ignored directory.
-		const other = await worktrees.create(repo, "other", 10_000_000, "HEAD", ["cache"]);
+		const other = await worktrees.create(repo, "other", 10_000_000, "HEAD", [
+			"cache",
+		]);
 		const foreign = repository(join(root, "foreign"));
-		git(foreign, "worktree", "add", "--detach", join(other.path, "cache", "agent"));
-		expect(() => worktrees.release(other.id)).toThrow("scratch contains a Git repository or worktree: cache");
+		git(
+			foreign,
+			"worktree",
+			"add",
+			"--detach",
+			join(other.path, "cache", "agent"),
+		);
+		expect(() => worktrees.release(other.id)).toThrow(
+			"scratch contains a Git repository or worktree: cache",
+		);
 		expect(existsSync(join(other.path, "cache", "agent", "file"))).toBe(true);
 		// A temporary clone is a repository whose commits and files are work too.
-		const cloned = await worktrees.create(repo, "cloned", 10_000_000, "HEAD", ["cache"]);
+		const cloned = await worktrees.create(repo, "cloned", 10_000_000, "HEAD", [
+			"cache",
+		]);
 		repository(join(cloned.path, "cache", "clone"));
-		expect(() => worktrees.release(cloned.id)).toThrow("scratch contains a Git repository or worktree: cache");
+		expect(() => worktrees.release(cloned.id)).toThrow(
+			"scratch contains a Git repository or worktree: cache",
+		);
 		expect(existsSync(join(cloned.path, "cache", "clone", "file"))).toBe(true);
 		expect(worktrees.status().records.map((record) => record.phase)).toEqual([
 			"active",
@@ -669,26 +932,50 @@ describe("worktrees", () => {
 			"active",
 		]);
 	});
-	it.skipIf(process.platform === "win32")("refuses a root replaced by a link to another checkout", async () => {
-		const { repo, worktrees } = fixture();
-		const replaced = await worktrees.create(repo, "first", 10_000_000, "HEAD", ["cache"]);
-		const other = await worktrees.create(repo, "second", 10_000_000);
-		mkdirSync(join(other.path, "cache"));
-		rmSync(replaced.path, { recursive: true });
-		symlinkSync(other.path, replaced.path);
-		expect(() => worktrees.release(replaced.id)).toThrow("ownership/lock changed");
-		expect(existsSync(join(other.path, "cache"))).toBe(true);
-	});
+	it.skipIf(process.platform === "win32")(
+		"refuses a root replaced by a link to another checkout",
+		async () => {
+			const { repo, worktrees } = fixture();
+			const replaced = await worktrees.create(
+				repo,
+				"first",
+				10_000_000,
+				"HEAD",
+				["cache"],
+			);
+			const other = await worktrees.create(repo, "second", 10_000_000);
+			mkdirSync(join(other.path, "cache"));
+			rmSync(replaced.path, { recursive: true });
+			symlinkSync(other.path, replaced.path);
+			expect(() => worktrees.release(replaced.id)).toThrow(
+				"ownership/lock changed",
+			);
+			expect(existsSync(join(other.path, "cache"))).toBe(true);
+		},
+	);
 	it("wires reservation, scratch, stop, and removal through the command line", async () => {
 		const { repo, home } = fixture();
 		stubEnv("QUEST_WORKTREE_HOME", home);
 		expect(run("worktree", "create", "cli", "--root", repo).code).toBe(2);
 		let created = "";
 		expect(
-			await main(["--root", repo, "worktree", "create", "cli", "--reserve", "10000000", "--scratch", "cache"], {
-				stdout: (text) => (created += text),
-				stderr: () => {},
-			}),
+			await main(
+				[
+					"--root",
+					repo,
+					"worktree",
+					"create",
+					"cli",
+					"--reserve",
+					"10000000",
+					"--scratch",
+					"cache",
+				],
+				{
+					stdout: (text) => (created += text),
+					stderr: () => {},
+				},
+			),
 		).toBe(0);
 		const { path } = JSON.parse(created);
 		mkdirSync(join(path, "cache"));
@@ -699,7 +986,10 @@ describe("worktrees", () => {
 		expect(JSON.parse(status.stdout).records[0].phase).toBe("released");
 		// The checkout's commit is on main, so removing it asks no forge, and the fixture has no origin.
 		let stdout = "";
-		const out = { stdout: (text: string) => (stdout += text), stderr: () => {} };
+		const out = {
+			stdout: (text: string) => (stdout += text),
+			stderr: () => {},
+		};
 		expect(await main(["worktree", "stop", "cli"], out)).toBe(0);
 		expect(await main(["worktree", "remove", "cli"], out)).toBe(0);
 		expect(
@@ -717,7 +1007,9 @@ describe("supervised runs", () => {
 	it("keeps scratch while any run is live and prunes it once the last one stops", async () => {
 		const { finish, scopes } = fakeScopes();
 		const { repo, worktrees } = fixture(scopes);
-		const record = await worktrees.create(repo, "work", 10_000_000, "HEAD", ["cache"]);
+		const record = await worktrees.create(repo, "work", 10_000_000, "HEAD", [
+			"cache",
+		]);
 		worktrees.release(record.id);
 		// A run restores a released checkout before it starts.
 		const first = worktrees.run(record.id, ["first"]);
@@ -726,19 +1018,26 @@ describe("supervised runs", () => {
 		expect(units).toHaveLength(2);
 		expect(worktrees.status().records[0].phase).toBe("active");
 		mkdirSync(join(record.path, "cache"));
-		expect(() => worktrees.release(record.id)).toThrow("supervised runs are live");
+		expect(() => worktrees.release(record.id)).toThrow(
+			"supervised runs are live",
+		);
 		finish.get(units[0])!(0);
 		expect(await first).toEqual({ code: 0, failure: undefined });
 		expect(existsSync(join(record.path, "cache"))).toBe(true);
 		finish.get(units[1])!(7);
 		expect(await second).toEqual({ code: 7, failure: undefined });
 		expect(existsSync(join(record.path, "cache"))).toBe(false);
-		expect(worktrees.status().records[0]).toMatchObject({ phase: "released", runs: [] });
+		expect(worktrees.status().records[0]).toMatchObject({
+			phase: "released",
+			runs: [],
+		});
 	});
 	it("leaves a checkout a Claude Code session holds to the session's end", async () => {
 		const { finish, live, scopes } = fakeScopes();
 		const { repo, home, worktrees } = fixture(scopes);
-		const record = await worktrees.create(repo, "work", 10_000_000, "HEAD", ["cache"]);
+		const record = await worktrees.create(repo, "work", 10_000_000, "HEAD", [
+			"cache",
+		]);
 		worktrees.attach(record.id, "session");
 		mkdirSync(join(record.path, "cache"));
 		const running = worktrees.run(record.id, ["build"]);
@@ -750,7 +1049,10 @@ describe("supervised runs", () => {
 		live.add("crashed.scope");
 		worktrees.status();
 		live.delete("crashed.scope");
-		expect(worktrees.status().records[0]).toMatchObject({ phase: "active", runs: [] });
+		expect(worktrees.status().records[0]).toMatchObject({
+			phase: "active",
+			runs: [],
+		});
 		expect(existsSync(join(record.path, "cache"))).toBe(true);
 		await worktrees.detach("session", true);
 		expect(existsSync(join(record.path, "cache"))).toBe(false);
@@ -758,15 +1060,22 @@ describe("supervised runs", () => {
 	it("reconciles a crashed supervisor only once its scope is empty", async () => {
 		const { live, scopes } = fakeScopes();
 		const { repo, home, worktrees } = fixture(scopes);
-		const record = await worktrees.create(repo, "work", 10_000_000, "HEAD", ["cache"]);
+		const record = await worktrees.create(repo, "work", 10_000_000, "HEAD", [
+			"cache",
+		]);
 		mkdirSync(join(record.path, "cache"));
 		orphan(home, "orphan.scope");
 		live.add("orphan.scope");
 		expect(worktrees.status().records[0].runs).toHaveLength(1);
-		expect(() => worktrees.release(record.id)).toThrow("supervised runs are live");
+		expect(() => worktrees.release(record.id)).toThrow(
+			"supervised runs are live",
+		);
 		expect(existsSync(join(record.path, "cache"))).toBe(true);
 		live.delete("orphan.scope");
-		expect(worktrees.status().records[0]).toMatchObject({ phase: "released", runs: [] });
+		expect(worktrees.status().records[0]).toMatchObject({
+			phase: "released",
+			runs: [],
+		});
 		expect(existsSync(join(record.path, "cache"))).toBe(false);
 	});
 	it("treats a run it cannot inspect as live until an inspection succeeds", async () => {
@@ -774,13 +1083,23 @@ describe("supervised runs", () => {
 		let inspect = (): boolean => {
 			throw new Error("no user manager");
 		};
-		const worktrees = new Worktrees(home, stubScopes({ live: () => inspect() }));
-		const record = await worktrees.create(repo, "work", 10_000_000, "HEAD", ["cache"]);
+		const worktrees = new Worktrees(
+			home,
+			stubScopes({ live: () => inspect() }),
+		);
+		const record = await worktrees.create(repo, "work", 10_000_000, "HEAD", [
+			"cache",
+		]);
 		mkdirSync(join(record.path, "cache"));
 		orphan(home, "orphan.scope");
 		expect(worktrees.status().records[0]).toMatchObject({
 			phase: "active",
-			runs: [{ unit: "orphan.scope", failure: expect.stringContaining("no user manager") }],
+			runs: [
+				{
+					unit: "orphan.scope",
+					failure: expect.stringContaining("no user manager"),
+				},
+			],
 		});
 		expect(existsSync(join(record.path, "cache"))).toBe(true);
 		// The next inspection that succeeds clears the stale reason, though the run is still live.
@@ -789,13 +1108,18 @@ describe("supervised runs", () => {
 		expect(run.unit).toBe("orphan.scope");
 		expect(run.failure).toBeUndefined();
 		inspect = () => false;
-		expect(worktrees.status().records[0]).toMatchObject({ phase: "released", runs: [] });
+		expect(worktrees.status().records[0]).toMatchObject({
+			phase: "released",
+			runs: [],
+		});
 	});
 	it("stops a crashed supervisor's processes and leaves a live supervisor's run alone", async () => {
 		const { live, scopes } = fakeScopes();
 		const stop = vi.spyOn(scopes, "stop");
 		const { repo, home, worktrees } = fixture(scopes);
-		const record = await worktrees.create(repo, "work", 10_000_000, "HEAD", ["cache"]);
+		const record = await worktrees.create(repo, "work", 10_000_000, "HEAD", [
+			"cache",
+		]);
 		mkdirSync(join(record.path, "cache"));
 		orphan(home, "crashed.scope");
 		orphan(home, "supervised.scope", currentOwner());
@@ -804,7 +1128,9 @@ describe("supervised runs", () => {
 			`left to it; signal it instead: supervised.scope (process ${process.pid}`,
 		);
 		expect(stop.mock.calls).toEqual([["crashed.scope"]]);
-		expect(worktrees.status().records[0].runs.map((run) => run.unit)).toEqual(["supervised.scope"]);
+		expect(worktrees.status().records[0].runs.map((run) => run.unit)).toEqual([
+			"supervised.scope",
+		]);
 		expect(existsSync(join(record.path, "cache"))).toBe(true);
 		// With only a crashed supervisor's run left, stopping it releases the checkout.
 		const file = join(home, "registry.json");
@@ -814,13 +1140,18 @@ describe("supervised runs", () => {
 		orphan(home, "crashed-again.scope");
 		live.add("crashed-again.scope");
 		expect(worktrees.status().records[0].runs).toHaveLength(1);
-		expect(await worktrees.stop(record.id)).toMatchObject({ phase: "released", runs: [] });
+		expect(await worktrees.stop(record.id)).toMatchObject({
+			phase: "released",
+			runs: [],
+		});
 		expect(existsSync(join(record.path, "cache"))).toBe(false);
 	});
 	it("reports a failed release as a retained reservation", async () => {
 		const { finish, scopes } = fakeScopes();
 		const { repo, worktrees } = fixture(scopes);
-		const record = await worktrees.create(repo, "work", 10_000_000, "HEAD", ["cache"]);
+		const record = await worktrees.create(repo, "work", 10_000_000, "HEAD", [
+			"cache",
+		]);
 		const running = worktrees.run(record.id, ["build"]);
 		mkdirSync(join(record.path, "cache"));
 		writeFileSync(join(record.path, "cache", "forced"), "tracked");
@@ -829,32 +1160,54 @@ describe("supervised runs", () => {
 		const result = await running;
 		expect(result.code).toBe(0);
 		expect(result.failure).toContain("tracked files: cache/forced");
-		expect(worktrees.status().records[0]).toMatchObject({ phase: "active", runs: [] });
+		expect(worktrees.status().records[0]).toMatchObject({
+			phase: "active",
+			runs: [],
+		});
 	});
 	it("keeps scratch when the command never started", async () => {
 		const { repo, home } = fixture();
-		const worktrees = new Worktrees(home, stubScopes({ run: () => Promise.reject(new Error("no user manager")) }));
-		const record = await worktrees.create(repo, "work", 10_000_000, "HEAD", ["cache"]);
+		const worktrees = new Worktrees(
+			home,
+			stubScopes({ run: () => Promise.reject(new Error("no user manager")) }),
+		);
+		const record = await worktrees.create(repo, "work", 10_000_000, "HEAD", [
+			"cache",
+		]);
 		mkdirSync(join(record.path, "cache"));
-		await expect(worktrees.run(record.id, ["build"])).rejects.toThrow("no user manager");
-		expect(worktrees.status().records[0]).toMatchObject({ phase: "active", runs: [] });
+		await expect(worktrees.run(record.id, ["build"])).rejects.toThrow(
+			"no user manager",
+		);
+		expect(worktrees.status().records[0]).toMatchObject({
+			phase: "active",
+			runs: [],
+		});
 		expect(existsSync(join(record.path, "cache"))).toBe(true);
 	});
 	it("keeps a run recorded when its processes cannot be confirmed stopped", async () => {
 		const { repo, home } = fixture();
 		const worktrees = new Worktrees(
 			home,
-			stubScopes({ run: () => Promise.reject(new Retained("cannot confirm that the scope stopped")) }),
+			stubScopes({
+				run: () =>
+					Promise.reject(new Retained("cannot confirm that the scope stopped")),
+			}),
 		);
-		const record = await worktrees.create(repo, "work", 10_000_000, "HEAD", ["cache"]);
+		const record = await worktrees.create(repo, "work", 10_000_000, "HEAD", [
+			"cache",
+		]);
 		mkdirSync(join(record.path, "cache"));
-		await expect(worktrees.run(record.id, ["build"])).rejects.toThrow("cannot confirm");
+		await expect(worktrees.run(record.id, ["build"])).rejects.toThrow(
+			"cannot confirm",
+		);
 		// This process owns the run until it exits; then reconciliation asks the scope.
 		expect(worktrees.status().records[0]).toMatchObject({
 			phase: "active",
 			runs: [{ failure: "cannot confirm that the scope stopped" }],
 		});
-		expect(() => worktrees.release(record.id)).toThrow("supervised runs are live");
+		expect(() => worktrees.release(record.id)).toThrow(
+			"supervised runs are live",
+		);
 		expect(existsSync(join(record.path, "cache"))).toBe(true);
 	});
 	it.skipIf(process.platform === "linux" || process.platform === "darwin")(
@@ -863,20 +1216,36 @@ describe("supervised runs", () => {
 			const { repo, home } = fixture();
 			stubEnv("QUEST_WORKTREE_HOME", home);
 			expect(
-				await main(["--root", repo, "worktree", "create", "cli", "--reserve", "10000000"], {
-					stdout: () => {},
-					stderr: () => {},
-				}),
+				await main(
+					[
+						"--root",
+						repo,
+						"worktree",
+						"create",
+						"cli",
+						"--reserve",
+						"10000000",
+					],
+					{
+						stdout: () => {},
+						stderr: () => {},
+					},
+				),
 			).toBe(0);
 			let stderr = "";
-			const code = await main(["worktree", "run", "cli", "--", "git", "status"], {
-				stdout: () => {},
-				stderr: (text) => {
-					stderr += text;
+			const code = await main(
+				["worktree", "run", "cli", "--", "git", "status"],
+				{
+					stdout: () => {},
+					stderr: (text) => {
+						stderr += text;
+					},
 				},
-			});
+			);
 			expect(code).toBe(1);
-			expect(stderr).toContain("needs macOS, or Linux 5.14 or later with a systemd user manager");
+			expect(stderr).toContain(
+				"needs macOS, or Linux 5.14 or later with a systemd user manager",
+			);
 			expect(new Worktrees(home).status().records[0].runs).toEqual([]);
 		},
 	);
@@ -914,30 +1283,50 @@ describe("merged PR heads on GitHub", () => {
 		};
 	}
 	const repository = { owner: "example", repo: "project" };
-	const pulls = (...nodes: unknown[]) => ({ associatedPullRequests: { nodes } });
+	const pulls = (...nodes: unknown[]) => ({
+		associatedPullRequests: { nodes },
+	});
 
 	it("accepts a merged PR whose head is the commit or descends from it", async () => {
 		const { sent, client } = github(pulls({ merged: true, headRefOid: "abc" }));
 		expect(await mergedHolds(client, repository, "abc")).toBe(true);
 		expect(sent).toEqual([{ owner: "example", name: "project", oid: "abc" }]);
 		// `quest land` merged the base into the head before squashing it.
-		const landed = github(pulls({ merged: false, headRefOid: "open" }, { merged: true, headRefOid: "landed" }), {
-			open: 0,
-			landed: 0,
-		});
+		const landed = github(
+			pulls(
+				{ merged: false, headRefOid: "open" },
+				{ merged: true, headRefOid: "landed" },
+			),
+			{
+				open: 0,
+				landed: 0,
+			},
+		);
 		expect(await mergedHolds(landed.client, repository, "abc")).toBe(true);
 		expect(landed.sent.slice(1)).toEqual(["landed...abc"]);
 		// The merged head no longer reaches the commit, as after a force push, or GitHub cannot compare them.
-		const forced = github(pulls({ merged: true, headRefOid: "later" }), { later: 1 });
+		const forced = github(pulls({ merged: true, headRefOid: "later" }), {
+			later: 1,
+		});
 		expect(await mergedHolds(forced.client, repository, "abc")).toBe(false);
-		expect(await mergedHolds(github(pulls({ merged: true, headRefOid: "later" })).client, repository, "abc")).toBe(
-			false,
-		);
-		expect(await mergedHolds(github(pulls({ merged: false, headRefOid: "abc" })).client, repository, "abc")).toBe(
-			false,
-		);
+		expect(
+			await mergedHolds(
+				github(pulls({ merged: true, headRefOid: "later" })).client,
+				repository,
+				"abc",
+			),
+		).toBe(false);
+		expect(
+			await mergedHolds(
+				github(pulls({ merged: false, headRefOid: "abc" })).client,
+				repository,
+				"abc",
+			),
+		).toBe(false);
 		// GitHub does not have the commit, or the object is not a commit.
-		expect(await mergedHolds(github(null).client, repository, "abc")).toBe(false);
+		expect(await mergedHolds(github(null).client, repository, "abc")).toBe(
+			false,
+		);
 		expect(await mergedHolds(github({}).client, repository, "abc")).toBe(false);
 	});
 });
@@ -974,7 +1363,11 @@ describe("cgroup kill", () => {
 describe("Claude Code hooks", () => {
 	const noForge = async () => false;
 	/** A subagent's hook input, as Claude sends it from inside the subagent's checkout. */
-	const subagent = (event: string, cwd: string, agent: string) => ({ hook_event_name: event, cwd, agent_id: agent });
+	const subagent = (event: string, cwd: string, agent: string) => ({
+		hook_event_name: event,
+		cwd,
+		agent_id: agent,
+	});
 
 	it("derives scratch from the main checkout's ignored entries and its size as the reserve", async () => {
 		const { repo } = fixture();
@@ -988,7 +1381,10 @@ describe("Claude Code hooks", () => {
 		git(join(repo, "vendor", "lib"), "init");
 		mkdirSync(join(repo, ".claude", "worktrees", "old"), { recursive: true });
 		mkdirSync(join(repo, ".worktrees", "big"), { recursive: true });
-		writeFileSync(join(repo, ".worktrees", "big", "blob"), "x".repeat(5_000_000));
+		writeFileSync(
+			join(repo, ".worktrees", "big", "blob"),
+			"x".repeat(5_000_000),
+		);
 		const { reserve, scratch } = derivedDefaults(repo);
 		expect(scratch).toEqual([".env", "cache"]);
 		expect(reserve).toBeGreaterThan(100_000);
@@ -1001,11 +1397,21 @@ describe("Claude Code hooks", () => {
 		git(repo, "worktree", "add", "--detach", session);
 		writeFileSync(join(session, "file"), "session\n");
 		git(session, "commit", "-am", "session work");
-		const created = { hook_event_name: "WorktreeCreate", session_id: "session", cwd: session, name: "agent-1" };
+		const created = {
+			hook_event_name: "WorktreeCreate",
+			session_id: "session",
+			cwd: session,
+			name: "agent-1",
+		};
 		const path = (await claudeHook(created, worktrees, noForge))!.trim();
 		expect(path).toBe(join(canonical(repo), ".worktrees", "agent-1"));
-		expect(git(path, "rev-parse", "HEAD")).toBe(git(session, "rev-parse", "HEAD"));
-		expect(worktrees.status().records[0]).toMatchObject({ name: "agent-1", scratch: ["cache"] });
+		expect(git(path, "rev-parse", "HEAD")).toBe(
+			git(session, "rev-parse", "HEAD"),
+		);
+		expect(worktrees.status().records[0]).toMatchObject({
+			name: "agent-1",
+			scratch: ["cache"],
+		});
 		worktrees.release("agent-1");
 		expect((await claudeHook(created, worktrees, noForge))!.trim()).toBe(path);
 		expect(worktrees.status().records).toHaveLength(1);
@@ -1013,30 +1419,55 @@ describe("Claude Code hooks", () => {
 		// With a known remote default branch, a new checkout starts there, as Claude's do by default.
 		const initial = git(repo, "rev-parse", "main");
 		git(repo, "update-ref", "refs/remotes/origin/main", initial);
-		git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
-		const fresh = (await claudeHook({ ...created, name: "agent-2" }, worktrees, noForge))!.trim();
+		git(
+			repo,
+			"symbolic-ref",
+			"refs/remotes/origin/HEAD",
+			"refs/remotes/origin/main",
+		);
+		const fresh = (await claudeHook(
+			{ ...created, name: "agent-2" },
+			worktrees,
+			noForge,
+		))!.trim();
 		expect(git(fresh, "rev-parse", "HEAD")).toBe(initial);
 		for (const project of [root, repository(join(root, "unrelated"))]) {
 			const name = project === root ? "nonrepo" : "unrelated";
-			const path = (await claudeHook({ ...created, name }, worktrees, noForge, project))!.trim();
+			const path = (await claudeHook(
+				{ ...created, name },
+				worktrees,
+				noForge,
+				project,
+			))!.trim();
 			expect(path).toBe(join(canonical(repo), ".worktrees", name));
 		}
-		await expect(claudeHook({ ...created, cwd: root }, worktrees, noForge)).rejects.toThrow(
-			"not in a Git checkout",
-		);
+		await expect(
+			claudeHook({ ...created, cwd: root }, worktrees, noForge),
+		).rejects.toThrow("not in a Git checkout");
 	});
 	it("releases a stopped subagent's own checkout and restores it on resume", async () => {
 		const { repo, worktrees } = fixture();
 		mkdirSync(join(repo, "cache"));
 		mkdirSync(join(repo, ".tmp"));
 		appendFileSync(join(repo, ".git", "info", "exclude"), ".tmp/\n");
-		const create = { hook_event_name: "WorktreeCreate", session_id: "session", cwd: repo, name: "agent-abc" };
+		const create = {
+			hook_event_name: "WorktreeCreate",
+			session_id: "session",
+			cwd: repo,
+			name: "agent-abc",
+		};
 		const path = (await claudeHook(create, worktrees, noForge))!.trim();
 		mkdirSync(join(path, "cache", "nested"), { recursive: true });
 		mkdirSync(join(path, ".tmp"));
 		writeFileSync(join(path, ".tmp", "report.md"), "findings\n");
 		// A subagent without isolation runs in this checkout too, but stops under another ID.
-		expect(await claudeHook(subagent("SubagentStop", path, "other"), worktrees, noForge)).toBeUndefined();
+		expect(
+			await claudeHook(
+				subagent("SubagentStop", path, "other"),
+				worktrees,
+				noForge,
+			),
+		).toBeUndefined();
 		expect(existsSync(join(path, "cache"))).toBe(true);
 		// `quest hook` refuses the stop of a subagent whose gate still runs, so it keeps its checkout.
 		writeFileSync(join(path, "AGENTS.md"), `${REFERENCE_LINE}\n`);
@@ -1047,30 +1478,62 @@ describe("Claude Code hooks", () => {
 			description: "test",
 			command: "quest gate just test",
 		};
-		const gated = { ...subagent("SubagentStop", path, "abc"), agent_transcript_path: "", background_tasks: [gate] };
+		const gated = {
+			...subagent("SubagentStop", path, "abc"),
+			agent_transcript_path: "",
+			background_tasks: [gate],
+		};
 		expect(await claudeHook(gated, worktrees, noForge)).toBeUndefined();
 		expect(existsSync(join(path, "cache"))).toBe(true);
 		rmSync(join(path, "AGENTS.md"));
-		await claudeHook(subagent("SubagentStop", join(path, "cache", "nested"), "abc"), worktrees, noForge);
+		await claudeHook(
+			subagent("SubagentStop", join(path, "cache", "nested"), "abc"),
+			worktrees,
+			noForge,
+		);
 		expect(existsSync(join(path, "cache"))).toBe(false);
 		expect(worktrees.status().records[0].phase).toBe("released");
 		// The parent reads the stopped subagent's report from its workspace.
-		expect(readFileSync(join(path, ".tmp", "report.md"), "utf8")).toBe("findings\n");
-		const resumed = await claudeHook(subagent("SubagentStart", path, "abc"), worktrees, noForge);
+		expect(readFileSync(join(path, ".tmp", "report.md"), "utf8")).toBe(
+			"findings\n",
+		);
+		const resumed = await claudeHook(
+			subagent("SubagentStart", path, "abc"),
+			worktrees,
+			noForge,
+		);
 		expect(JSON.parse(resumed!).hookSpecificOutput).toMatchObject({
 			hookEventName: "SubagentStart",
 			additionalContext: expect.not.stringContaining(".tmp"),
 		});
-		expect(JSON.parse(resumed!).hookSpecificOutput.additionalContext).toContain("cache");
+		expect(JSON.parse(resumed!).hookSpecificOutput.additionalContext).toContain(
+			"cache",
+		);
 		expect(worktrees.status().records[0].phase).toBe("active");
 		// A fresh subagent's checkout is already active and needs no notice.
-		expect(await claudeHook(subagent("SubagentStart", path, "abc"), worktrees, noForge)).toBeUndefined();
+		expect(
+			await claudeHook(
+				subagent("SubagentStart", path, "abc"),
+				worktrees,
+				noForge,
+			),
+		).toBeUndefined();
 		// Subagents outside any quest checkout are left alone.
-		expect(await claudeHook(subagent("SubagentStop", repo, "abc"), worktrees, noForge)).toBeUndefined();
+		expect(
+			await claudeHook(
+				subagent("SubagentStop", repo, "abc"),
+				worktrees,
+				noForge,
+			),
+		).toBeUndefined();
 		// Once the parent is done, removal deletes the workspace with the checkout.
 		await claudeHook(subagent("SubagentStop", path, "abc"), worktrees, noForge);
 		expect(existsSync(join(path, ".tmp", "report.md"))).toBe(true);
-		await claudeHook({ hook_event_name: "WorktreeRemove", cwd: repo, worktree_path: path }, worktrees, noForge);
+		await claudeHook(
+			{ hook_event_name: "WorktreeRemove", cwd: repo, worktree_path: path },
+			worktrees,
+			noForge,
+		);
 		expect(existsSync(path)).toBe(false);
 		expect(worktrees.status().records).toHaveLength(0);
 	});
@@ -1079,10 +1542,22 @@ describe("Claude Code hooks", () => {
 		mkdirSync(join(repo, "cache"));
 		mkdirSync(join(repo, ".tmp"));
 		appendFileSync(join(repo, ".git", "info", "exclude"), ".tmp/\n");
-		const event = (hook_event_name: string, cwd: string, session_id: string, extra = {}) =>
-			claudeHook({ hook_event_name, cwd, session_id, ...extra }, worktrees, noForge);
-		const path = (await event("WorktreeCreate", repo, "a", { name: "feature" }))!.trim();
-		const record = () => worktrees.status().records.find((item) => item.name === "feature")!;
+		const event = (
+			hook_event_name: string,
+			cwd: string,
+			session_id: string,
+			extra = {},
+		) =>
+			claudeHook(
+				{ hook_event_name, cwd, session_id, ...extra },
+				worktrees,
+				noForge,
+			);
+		const path = (await event("WorktreeCreate", repo, "a", {
+			name: "feature",
+		}))!.trim();
+		const record = () =>
+			worktrees.status().records.find((item) => item.name === "feature")!;
 		const scratch = () => {
 			mkdirSync(join(path, "cache", "deep"), { recursive: true });
 			mkdirSync(join(path, ".tmp"), { recursive: true });
@@ -1091,7 +1566,9 @@ describe("Claude Code hooks", () => {
 		scratch();
 		expect(record().sessions).toEqual({ a: true });
 		// The session that created it starts in it, and a second one joins.
-		expect(await event("SessionStart", join(path, "cache"), "a")).toBeUndefined();
+		expect(
+			await event("SessionStart", join(path, "cache"), "a"),
+		).toBeUndefined();
 		expect(await event("SessionStart", path, "b")).toBeUndefined();
 		expect(record().sessions).toEqual({ a: true, b: true });
 		// Ending a session that holds nothing, or one of two, keeps the scratch.
@@ -1101,15 +1578,22 @@ describe("Claude Code hooks", () => {
 		// /clear hands the checkout to the session it starts, without a release.
 		await event("SessionEnd", path, "b", { reason: "clear" });
 		expect(existsSync(join(path, "cache"))).toBe(true);
-		expect(await event("SessionStart", path, "c", { source: "clear" })).toBeUndefined();
+		expect(
+			await event("SessionStart", path, "c", { source: "clear" }),
+		).toBeUndefined();
 		// The last session's end releases it from wherever it ended, keeping the workspace.
 		await event("SessionEnd", repo, "c", { reason: "prompt_input_exit" });
 		expect(existsSync(join(path, "cache"))).toBe(false);
 		expect(readFileSync(join(path, ".tmp", "log"), "utf8")).toBe("kept\n");
-		expect(record()).toMatchObject({ phase: "released", sessions: { a: false, b: false, c: false } });
+		expect(record()).toMatchObject({
+			phase: "released",
+			sessions: { a: false, b: false, c: false },
+		});
 		expect(record().failure).toBeUndefined();
 		// Resuming starts where Claude was launched, then claims it again and says what to reinstall.
-		const resumed = await event("SessionStart", repo, "c", { source: "resume" });
+		const resumed = await event("SessionStart", repo, "c", {
+			source: "resume",
+		});
 		expect(JSON.parse(resumed!).hookSpecificOutput).toMatchObject({
 			hookEventName: "SessionStart",
 			additionalContext: expect.stringContaining("(cache)"),
@@ -1120,29 +1604,42 @@ describe("Claude Code hooks", () => {
 		scratch();
 		const registry = join(worktrees.home, "registry.json");
 		const saved = JSON.parse(readFileSync(registry, "utf8"));
-		const cut = saved.records.find((item: { name: string }) => item.name === "feature");
+		const cut = saved.records.find(
+			(item: { name: string }) => item.name === "feature",
+		);
 		cut.sessions = { c: false };
 		cut.failure = "release was cut short";
 		writeFileSync(registry, JSON.stringify(saved));
 		rmSync(join(path, "cache", "deep"), { recursive: true });
 		expect(record().phase).toBe("active");
 		const finished = await event("SessionStart", path, "d");
-		expect(JSON.parse(finished!).hookSpecificOutput.additionalContext).toContain("(cache)");
+		expect(
+			JSON.parse(finished!).hookSpecificOutput.additionalContext,
+		).toContain("(cache)");
 		expect(record().failure).toBeUndefined();
 		// A session in a checkout the hook did not make for a session holds nothing.
 		const sub = (await claudeHook(
-			{ hook_event_name: "WorktreeCreate", session_id: "session", cwd: repo, name: "agent-x" },
+			{
+				hook_event_name: "WorktreeCreate",
+				session_id: "session",
+				cwd: repo,
+				name: "agent-x",
+			},
 			worktrees,
 			noForge,
 		))!.trim();
-		const manual = (await worktrees.create(repo, "manual", 1_000_000, "HEAD", ["cache"])).path;
+		const manual = (
+			await worktrees.create(repo, "manual", 1_000_000, "HEAD", ["cache"])
+		).path;
 		for (const checkout of [sub, manual]) {
 			mkdirSync(join(checkout, "cache"), { recursive: true });
 			expect(await event("SessionStart", checkout, "e")).toBeUndefined();
 			await event("SessionEnd", checkout, "e");
 			expect(existsSync(join(checkout, "cache"))).toBe(true);
 		}
-		expect(worktrees.status().records.filter((item) => item.sessions)).toHaveLength(1);
+		expect(
+			worktrees.status().records.filter((item) => item.sessions),
+		).toHaveLength(1);
 		// Its last session ending releases it again.
 		await event("SessionEnd", path, "d");
 		expect(record().phase).toBe("released");
@@ -1151,19 +1648,40 @@ describe("Claude Code hooks", () => {
 		const { root, repo, worktrees } = fixture();
 		const create = (name: string) =>
 			claudeHook(
-				{ hook_event_name: "WorktreeCreate", session_id: "session", cwd: repo, name },
+				{
+					hook_event_name: "WorktreeCreate",
+					session_id: "session",
+					cwd: repo,
+					name,
+				},
 				worktrees,
 				noForge,
 			);
 		// Without an origin, a pr- name is only a name.
 		const plain = (await create("pr-1"))!.trim();
-		expect(git(plain, "rev-parse", "HEAD")).toBe(git(repo, "rev-parse", "HEAD"));
+		expect(git(plain, "rev-parse", "HEAD")).toBe(
+			git(repo, "rev-parse", "HEAD"),
+		);
 		const origin = join(root, "origin.git");
 		git(root, "clone", "--quiet", "--bare", repo, origin);
 		git(repo, "remote", "add", "origin", origin);
 		// A request's head exists only on origin until it is fetched.
-		const identity = ["-c", "user.name=Quest", "-c", "user.email=quest@example.com"];
-		const head = git(origin, ...identity, "commit-tree", "-p", "HEAD", "-m", "feature", "HEAD^{tree}");
+		const identity = [
+			"-c",
+			"user.name=Quest",
+			"-c",
+			"user.email=quest@example.com",
+		];
+		const head = git(
+			origin,
+			...identity,
+			"commit-tree",
+			"-p",
+			"HEAD",
+			"-m",
+			"feature",
+			"HEAD^{tree}",
+		);
 		git(origin, "update-ref", "refs/pull/7/head", head);
 		git(origin, "update-ref", "refs/merge-requests/9/head", head);
 		// The head is fetched, as Claude does for --worktree '#7', not the remote's default branch.
@@ -1171,52 +1689,122 @@ describe("Claude Code hooks", () => {
 			const path = (await create(name))!.trim();
 			expect(git(path, "rev-parse", "HEAD")).toBe(head);
 		}
-		expect(git(repo, "rev-parse", "origin/pr/7", "origin/mr/9")).toBe(`${head}\n${head}`);
+		expect(git(repo, "rev-parse", "origin/pr/7", "origin/mr/9")).toBe(
+			`${head}\n${head}`,
+		);
 		// Its remote-tracking ref preserves the request's commits, so the checkout can be removed.
 		await worktrees.remove("pr-7");
 		// A number origin has no request for starts from the usual base.
 		const missing = (await create("pr-8"))!.trim();
-		expect(git(missing, "rev-parse", "HEAD")).toBe(git(repo, "rev-parse", "HEAD"));
+		expect(git(missing, "rev-parse", "HEAD")).toBe(
+			git(repo, "rev-parse", "HEAD"),
+		);
 		// Both forges' refs at different commits are ambiguous, as Claude reports them.
 		git(origin, "update-ref", "refs/pull/10/head", head);
-		git(origin, "update-ref", "refs/merge-requests/10/head", git(repo, "rev-parse", "HEAD"));
+		git(
+			origin,
+			"update-ref",
+			"refs/merge-requests/10/head",
+			git(repo, "rev-parse", "HEAD"),
+		);
 		await expect(create("pr-10")).rejects.toThrow("at different commits");
 	});
 	it("releases a workflow agent's checkout, bound to the first subagent that starts in it", async () => {
 		const { repo, worktrees } = fixture();
 		mkdirSync(join(repo, "cache"));
 		const name = "wf_04c8d372-2e7-1";
-		const create = { hook_event_name: "WorktreeCreate", session_id: "session", cwd: repo, name };
+		const create = {
+			hook_event_name: "WorktreeCreate",
+			session_id: "session",
+			cwd: repo,
+			name,
+		};
 		const path = (await claudeHook(create, worktrees, noForge))!.trim();
 		mkdirSync(join(path, "cache"));
-		await claudeHook(subagent("SubagentStart", path, "a79f"), worktrees, noForge);
+		await claudeHook(
+			subagent("SubagentStart", path, "a79f"),
+			worktrees,
+			noForge,
+		);
 		// A subagent the workflow agent runs without isolation shares the checkout but never owns it.
-		await claudeHook(subagent("SubagentStart", path, "b123"), worktrees, noForge);
-		await claudeHook(subagent("SubagentStop", path, "b123"), worktrees, noForge);
+		await claudeHook(
+			subagent("SubagentStart", path, "b123"),
+			worktrees,
+			noForge,
+		);
+		await claudeHook(
+			subagent("SubagentStop", path, "b123"),
+			worktrees,
+			noForge,
+		);
 		expect(existsSync(join(path, "cache"))).toBe(true);
-		await claudeHook(subagent("SubagentStop", path, "a79f"), worktrees, noForge);
+		await claudeHook(
+			subagent("SubagentStop", path, "a79f"),
+			worktrees,
+			noForge,
+		);
 		expect(existsSync(join(path, "cache"))).toBe(false);
-		expect(worktrees.status().records[0]).toMatchObject({ phase: "released", agent: "a79f" });
+		expect(worktrees.status().records[0]).toMatchObject({
+			phase: "released",
+			agent: "a79f",
+		});
 		// A resumed run reuses the name for a new agent, which binds afresh.
 		expect((await claudeHook(create, worktrees, noForge))!.trim()).toBe(path);
-		await claudeHook(subagent("SubagentStart", path, "c456"), worktrees, noForge);
+		await claudeHook(
+			subagent("SubagentStart", path, "c456"),
+			worktrees,
+			noForge,
+		);
 		mkdirSync(join(path, "cache"));
-		await claudeHook(subagent("SubagentStop", path, "c456"), worktrees, noForge);
-		expect(worktrees.status().records[0]).toMatchObject({ phase: "released", agent: "c456" });
+		await claudeHook(
+			subagent("SubagentStop", path, "c456"),
+			worktrees,
+			noForge,
+		);
+		expect(worktrees.status().records[0]).toMatchObject({
+			phase: "released",
+			agent: "c456",
+		});
 		// Other checkouts never bind a subagent.
-		const session = (await claudeHook({ ...create, name: "session" }, worktrees, noForge))!.trim();
-		await claudeHook(subagent("SubagentStart", session, "d789"), worktrees, noForge);
-		await claudeHook(subagent("SubagentStop", session, "d789"), worktrees, noForge);
-		expect(worktrees.status().records[1]).toMatchObject({ name: "session", phase: "active" });
+		const session = (await claudeHook(
+			{ ...create, name: "session" },
+			worktrees,
+			noForge,
+		))!.trim();
+		await claudeHook(
+			subagent("SubagentStart", session, "d789"),
+			worktrees,
+			noForge,
+		);
+		await claudeHook(
+			subagent("SubagentStop", session, "d789"),
+			worktrees,
+			noForge,
+		);
+		expect(worktrees.status().records[1]).toMatchObject({
+			name: "session",
+			phase: "active",
+		});
 		expect(worktrees.status().records[1].agent).toBeUndefined();
 	});
 	it("removes a finished checkout, never forcing, and refuses one it does not own", async () => {
 		const { root, repo, worktrees } = fixture();
-		const create = { hook_event_name: "WorktreeCreate", session_id: "session", cwd: repo, name: "session" };
+		const create = {
+			hook_event_name: "WorktreeCreate",
+			session_id: "session",
+			cwd: repo,
+			name: "session",
+		};
 		const path = (await claudeHook(create, worktrees, noForge))!.trim();
-		const remove = { hook_event_name: "WorktreeRemove", cwd: repo, worktree_path: path };
+		const remove = {
+			hook_event_name: "WorktreeRemove",
+			cwd: repo,
+			worktree_path: path,
+		};
 		writeFileSync(join(path, "new"), "untracked work");
-		await expect(claudeHook(remove, worktrees, noForge)).rejects.toThrow("untracked");
+		await expect(claudeHook(remove, worktrees, noForge)).rejects.toThrow(
+			"untracked",
+		);
 		expect(existsSync(path)).toBe(true);
 		rmSync(join(path, "new"));
 		mkdirSync(join(path, "cache"));
@@ -1227,14 +1815,18 @@ describe("Claude Code hooks", () => {
 		await claudeHook(remove, worktrees, noForge);
 		const foreign = join(root, "foreign");
 		git(repo, "worktree", "add", "--detach", foreign);
-		await expect(claudeHook({ ...remove, worktree_path: foreign }, worktrees, noForge)).rejects.toThrow(
-			"not a checkout quest worktree owns",
-		);
-		await expect(claudeHook({ hook_event_name: "Stop", cwd: repo }, worktrees, noForge)).rejects.toThrow(
-			"unsupported hook event",
-		);
 		await expect(
-			claudeHook({ hook_event_name: "WorktreeCreate", session_id: "session", cwd: repo }, worktrees, noForge),
+			claudeHook({ ...remove, worktree_path: foreign }, worktrees, noForge),
+		).rejects.toThrow("not a checkout quest worktree owns");
+		await expect(
+			claudeHook({ hook_event_name: "Stop", cwd: repo }, worktrees, noForge),
+		).rejects.toThrow("unsupported hook event");
+		await expect(
+			claudeHook(
+				{ hook_event_name: "WorktreeCreate", session_id: "session", cwd: repo },
+				worktrees,
+				noForge,
+			),
 		).rejects.toThrow("lacks name");
 	});
 	it("waits out another holder of the registry lock instead of failing", async () => {
@@ -1244,7 +1836,12 @@ describe("Claude Code hooks", () => {
 		writeFileSync(join(lock, "live.json"), JSON.stringify(currentOwner()));
 		let settled = false;
 		const created = claudeHook(
-			{ hook_event_name: "WorktreeCreate", session_id: "session", cwd: repo, name: "agent-wait" },
+			{
+				hook_event_name: "WorktreeCreate",
+				session_id: "session",
+				cwd: repo,
+				name: "agent-wait",
+			},
 			worktrees,
 			noForge,
 		);
@@ -1252,14 +1849,18 @@ describe("Claude Code hooks", () => {
 		await new Promise((resolve) => setTimeout(resolve, 300));
 		expect(settled).toBe(false);
 		rmSync(lock, { recursive: true });
-		expect((await created)!.trim()).toBe(join(canonical(repo), ".worktrees", "agent-wait"));
+		expect((await created)!.trim()).toBe(
+			join(canonical(repo), ".worktrees", "agent-wait"),
+		);
 	});
 	it("keeps names unique per repository, and asks for the ID where several share one", async () => {
 		const { root, repo, worktrees } = fixture();
 		const other = repository(join(root, "other"));
 		const first = await worktrees.create(repo, "feature", 1_000_000);
 		const second = await worktrees.create(other, "feature", 1_000_000);
-		await expect(worktrees.create(repo, "feature", 1_000_000)).rejects.toThrow("already exists in this repository");
+		await expect(worktrees.create(repo, "feature", 1_000_000)).rejects.toThrow(
+			"already exists in this repository",
+		);
 		expect(() => worktrees.release("feature")).toThrow("give the ID instead");
 		expect(worktrees.release(second.id).phase).toBe("released");
 		await worktrees.remove(first.id);
@@ -1283,10 +1884,17 @@ describe("Claude Code hooks", () => {
 				},
 			);
 		const created = cli(
-			JSON.stringify({ hook_event_name: "WorktreeCreate", session_id: "session", cwd: repo, name: "agent-cli" }),
+			JSON.stringify({
+				hook_event_name: "WorktreeCreate",
+				session_id: "session",
+				cwd: repo,
+				name: "agent-cli",
+			}),
 		);
 		expect(created.status).toBe(0);
-		expect(created.stdout).toBe(`${join(canonical(repo), ".worktrees", "agent-cli")}\n`);
+		expect(created.stdout).toBe(
+			`${join(canonical(repo), ".worktrees", "agent-cli")}\n`,
+		);
 		expect(cli("not json").status).toBe(1);
 		expect(
 			cli(

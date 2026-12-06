@@ -10,7 +10,8 @@ import type {
 import { appendLog, logDirectory } from "./waits";
 
 /** The directory of the cache-savings log, which opting out of host metrics removes. */
-export const cacheSavingsDirectory = (env: NodeJS.ProcessEnv) => logDirectory("cache-savings", env);
+export const cacheSavingsDirectory = (env: NodeJS.ProcessEnv) =>
+	logDirectory("cache-savings", env);
 
 /** Append to today's cache-savings log; the caller holds host-metric consent. */
 export function logCacheSavings(
@@ -24,7 +25,10 @@ export function logCacheSavings(
 type UnitName = Pick<UnitSaving, "unit" | "task" | "crate">;
 
 /** A unit's record with every measure null. */
-export function blankSaving(unit: UnitName, outcome: SavingOutcome): UnitSaving {
+export function blankSaving(
+	unit: UnitName,
+	outcome: SavingOutcome,
+): UnitSaving {
 	return {
 		...unit,
 		outcome,
@@ -62,5 +66,8 @@ export function hitSaving(
 /** The decoded size of `reports`, or null for none. */
 export function reportBytes(reports: TaskResult["reports"]): number | null {
 	if (reports.length === 0) return null;
-	return reports.reduce((sum, { base64 }) => sum + Buffer.byteLength(base64, "base64"), 0);
+	return reports.reduce(
+		(sum, { base64 }) => sum + Buffer.byteLength(base64, "base64"),
+		0,
+	);
 }

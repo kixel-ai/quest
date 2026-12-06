@@ -5,7 +5,8 @@
 // "usage limit" skips a negation.
 
 /** Provider messages for an API key whose balance cannot pay for the request. */
-export const EXHAUSTED = /credit balance is too low|insufficient_quota|exceeded your current quota|quota exceeded/i;
+export const EXHAUSTED =
+	/credit balance is too low|insufficient_quota|exceeded your current quota|quota exceeded/i;
 
 /**
  * Codex's failure once it gave up retrying a 429. From OpenAI that may be a
@@ -38,7 +39,20 @@ export const LIMIT = new RegExp(
 	"i",
 );
 
-const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+const MONTHS = [
+	"jan",
+	"feb",
+	"mar",
+	"apr",
+	"may",
+	"jun",
+	"jul",
+	"aug",
+	"sep",
+	"oct",
+	"nov",
+	"dec",
+];
 
 /**
  * When Codex's usage limit resets, in epoch milliseconds, from its "Try again
@@ -47,12 +61,14 @@ const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "
  * in the same time zone, since both run with the user's environment.
  */
 export function codexReset(message: string, now: Date): number | null {
-	const match = /try again at (?:([a-z]{3}) (\d{1,2})(?:st|nd|rd|th), (\d{4}) )?(\d{1,2}):(\d{2}) ([ap]m)\b/i.exec(
-		message,
-	);
+	const match =
+		/try again at (?:([a-z]{3}) (\d{1,2})(?:st|nd|rd|th), (\d{4}) )?(\d{1,2}):(\d{2}) ([ap]m)\b/i.exec(
+			message,
+		);
 	if (match === null) return null;
 	const [, month, day, year, hour, minute, half] = match;
-	const index = month === undefined ? now.getMonth() : MONTHS.indexOf(month.toLowerCase());
+	const index =
+		month === undefined ? now.getMonth() : MONTHS.indexOf(month.toLowerCase());
 	if (index < 0) return null;
 	const date = new Date(
 		year === undefined ? now.getFullYear() : Number(year),
@@ -68,23 +84,38 @@ export function codexReset(message: string, now: Date): number | null {
  * Antigravity's failure for a spent quota or a throttled account, as its Go harness renders a Google API error:
  * `Error 429, Message: ..., Status: RESOURCE_EXHAUSTED, Details: [... reason:QUOTA_EXHAUSTED]`.
  */
-export const AGY_LIMIT = /\breason:QUOTA_EXHAUSTED\b|\bStatus: RESOURCE_EXHAUSTED\b|\bError 429,/;
+export const AGY_LIMIT =
+	/\breason:QUOTA_EXHAUSTED\b|\bStatus: RESOURCE_EXHAUSTED\b|\bError 429,/;
 
 /** A Go duration such as `1h2m3.5s`, as the error's details print one. */
 const GO_DURATION = /^(?:\d+(?:\.\d+)?(?:ns|us|µs|ms|h|m|s))+$/;
-const GO_UNITS: Record<string, number> = { ns: 1e-6, us: 1e-3, µs: 1e-3, ms: 1, s: 1_000, m: 60_000, h: 3_600_000 };
+const GO_UNITS: Record<string, number> = {
+	ns: 1e-6,
+	us: 1e-3,
+	µs: 1e-3,
+	ms: 1,
+	s: 1_000,
+	m: 60_000,
+	h: 3_600_000,
+};
 
 /**
  * When an Antigravity quota resets, in epoch milliseconds: the error's `quotaResetTimeStamp`, else `now` plus its
  * `quotaResetDelay` or a throttle's `retryDelay`, or null when it names none.
  */
 export function agyReset(message: string, now: Date): number | null {
-	const stamp = Date.parse(/\bquotaResetTimeStamp:([^\s\]]+)/.exec(message)?.[1] ?? "");
+	const stamp = Date.parse(
+		/\bquotaResetTimeStamp:([^\s\]]+)/.exec(message)?.[1] ?? "",
+	);
 	if (!Number.isNaN(stamp)) return stamp;
-	const delay = /\b(?:quotaResetDelay|retryDelay):([^\s\]]+)/.exec(message)?.[1];
+	const delay = /\b(?:quotaResetDelay|retryDelay):([^\s\]]+)/.exec(
+		message,
+	)?.[1];
 	if (delay === undefined || !GO_DURATION.test(delay)) return null;
 	let ms = 0;
-	for (const [, amount, unit] of delay.matchAll(/(\d+(?:\.\d+)?)(ns|us|µs|ms|h|m|s)/g))
+	for (const [, amount, unit] of delay.matchAll(
+		/(\d+(?:\.\d+)?)(ns|us|µs|ms|h|m|s)/g,
+	))
 		ms += Number(amount) * GO_UNITS[unit!]!;
 	return now.getTime() + ms;
 }

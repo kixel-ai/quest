@@ -19,7 +19,9 @@ export function spent(): number {
 	// as fields 14 to 17.
 	const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
 	// Linux reports these in USER_HZ, 100 per second on every architecture Node supports.
-	return fields.slice(11, 15).reduce((sum, ticks) => sum + Number(ticks), 0) * 10;
+	return (
+		fields.slice(11, 15).reduce((sum, ticks) => sum + Number(ticks), 0) * 10
+	);
 }
 
 // Only Linux exposes its children's CPU (`/proc`), so elsewhere the wall timeout alone applies.
@@ -30,6 +32,9 @@ if (process.platform === "linux") {
 	});
 	afterEach(() => {
 		const used = spent() - start;
-		if (used > CPU_BUDGET_MS) throw new Error(`test spent ${used} ms of CPU, over its ${CPU_BUDGET_MS} ms budget`);
+		if (used > CPU_BUDGET_MS)
+			throw new Error(
+				`test spent ${used} ms of CPU, over its ${CPU_BUDGET_MS} ms budget`,
+			);
 	});
 }

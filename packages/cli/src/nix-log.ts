@@ -18,13 +18,25 @@ const INFO = 3;
 const PUBLIC_CACHES = ["cache.nixos.org", "nix.kixel.quest"];
 
 /** Suffixes of names only a private network resolves. */
-const PRIVATE_SUFFIXES = [".local", ".lan", ".internal", ".home", ".home.arpa", ".localhost", ".ts.net", ".corp"];
+const PRIVATE_SUFFIXES = [
+	".local",
+	".lan",
+	".internal",
+	".home",
+	".home.arpa",
+	".localhost",
+	".ts.net",
+	".corp",
+];
 
 /**
  * The name a cache-savings log gives `substituter`: its host when it is a public cache, Kixel Quest's or nixpkgs', or
  * one `named` lists (the repository's flake's), else `peer`, so no private, LAN, or IP address leaves the host.
  */
-export function substituterName(substituter: string, named: readonly string[]): string {
+export function substituterName(
+	substituter: string,
+	named: readonly string[],
+): string {
 	let url: URL;
 	try {
 		url = new URL(substituter);
@@ -34,7 +46,8 @@ export function substituterName(substituter: string, named: readonly string[]): 
 	const host = url.hostname.toLowerCase();
 	if (url.protocol !== "https:" && url.protocol !== "http:") return "peer";
 	// An IPv6 literal keeps its brackets; an IPv4 one is all digits and dots.
-	if (host.startsWith("[") || /^[\d.]+$/.test(host) || !host.includes(".")) return "peer";
+	if (host.startsWith("[") || /^[\d.]+$/.test(host) || !host.includes("."))
+		return "peer";
 	if (PRIVATE_SUFFIXES.some((suffix) => host.endsWith(suffix))) return "peer";
 	const listed = named.some((each) => {
 		try {
@@ -67,7 +80,11 @@ export function nixLog(named: readonly string[]) {
 		const servedBy = (activity: Activity): string | undefined => {
 			const seen = new Set<Activity>();
 			let at: Activity | undefined = activity;
-			while (at !== undefined && at.substituter === undefined && !seen.has(at)) {
+			while (
+				at !== undefined &&
+				at.substituter === undefined &&
+				!seen.has(at)
+			) {
 				seen.add(at);
 				at = activities.get(at.parent);
 			}
@@ -87,27 +104,46 @@ export function nixLog(named: readonly string[]) {
 			const { action, id, type, level } = event;
 			const fields = Array.isArray(event.fields) ? event.fields : [];
 			const shown = typeof level === "number" && level <= INFO;
-			if (action === "msg") return shown && typeof event.msg === "string" ? event.msg : null;
+			if (action === "msg")
+				return shown && typeof event.msg === "string" ? event.msg : null;
 			if (typeof id !== "number") return null;
 			if (action === "start" && typeof type === "number") {
-				const activity: Activity = { type, parent: typeof event.parent === "number" ? event.parent : 0 };
+				const activity: Activity = {
+					type,
+					parent: typeof event.parent === "number" ? event.parent : 0,
+				};
 				if (type === SUBSTITUTE && typeof fields[1] === "string") {
 					activity.substituter = substituterName(fields[1], named);
-					(tally.substituters[activity.substituter] ??= { paths: 0, downloadBytes: 0 }).paths++;
+					(tally.substituters[activity.substituter] ??= {
+						paths: 0,
+						downloadBytes: 0,
+					}).paths++;
 				} else if (type === BUILD) tally.builds++;
 				activities.set(id, activity);
-				return shown && typeof event.text === "string" && event.text !== "" ? event.text : null;
+				return shown && typeof event.text === "string" && event.text !== ""
+					? event.text
+					: null;
 			}
 			if (action === "stop") activities.delete(id);
 			else if (action === "result" && type === PROGRESS) {
 				const activity = activities.get(id);
 				const done = fields[0];
-				if (activity?.type !== FILE_TRANSFER || typeof done !== "number" || done < 0) return null;
+				if (
+					activity?.type !== FILE_TRANSFER ||
+					typeof done !== "number" ||
+					done < 0
+				)
+					return null;
 				// A retried download starts again from nothing, and its bytes count again.
-				const added = done - (activity.done !== undefined && done >= activity.done ? activity.done : 0);
+				const added =
+					done -
+					(activity.done !== undefined && done >= activity.done
+						? activity.done
+						: 0);
 				activity.done = done;
 				const substituter = servedBy(activity);
-				if (substituter !== undefined) tally.substituters[substituter]!.downloadBytes += added;
+				if (substituter !== undefined)
+					tally.substituters[substituter]!.downloadBytes += added;
 			}
 			return null;
 		};

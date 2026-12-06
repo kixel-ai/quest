@@ -1,5 +1,11 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+	mkdirSync,
+	readFileSync,
+	renameSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -14,7 +20,8 @@ export function isObject(value: unknown): value is Record<string, unknown> {
 }
 
 /** A short, stable file name for `text`. */
-export const digest = (text: string) => createHash("sha256").update(text).digest("hex").slice(0, 32);
+export const digest = (text: string) =>
+	createHash("sha256").update(text).digest("hex").slice(0, 32);
 
 /** Read a configuration object, with no settings when the file is missing. */
 export function readObject(path: string, fd?: number): Record<string, unknown> {
@@ -40,7 +47,10 @@ export function writeObject(path: string, value: object): void {
 	mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
 	const next = `${path}.${randomUUID()}.new`;
 	try {
-		writeFileSync(next, `${JSON.stringify(value, null, "\t")}\n`, { mode: 0o600, flag: "wx" });
+		writeFileSync(next, `${JSON.stringify(value, null, "\t")}\n`, {
+			mode: 0o600,
+			flag: "wx",
+		});
 		renameSync(next, path);
 	} finally {
 		rmSync(next, { force: true });

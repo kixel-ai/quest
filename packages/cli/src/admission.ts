@@ -64,8 +64,13 @@ const waits: Record<Waiting, string> = {
  * `held` is the process that runs the agent, as `quest agent run` does; without it, as for a
  * coordinator's own sub-agent, nothing reports the agent's end.
  */
-export async function admit(deps: AdmissionDependencies, signal: AbortSignal, held?: number): Promise<void> {
-	const holder = held === undefined ? {} : { pid: held, start: processStart(held) };
+export async function admit(
+	deps: AdmissionDependencies,
+	signal: AbortSignal,
+	held?: number,
+): Promise<void> {
+	const holder =
+		held === undefined ? {} : { pid: held, start: processStart(held) };
 	const shown = new Set<Waiting>();
 	const started = deps.waited ? deps.agents.now() : undefined;
 	let wait: Waiting | undefined;
@@ -78,7 +83,9 @@ export async function admit(deps: AdmissionDependencies, signal: AbortSignal, he
 			if (ledger.admissions.some((entry) => entry.at > now)) {
 				deps.agents.publish(
 					ledger,
-					ledger.admissions.map((entry) => (entry.at > now ? { ...entry, at: now } : entry)),
+					ledger.admissions.map((entry) =>
+						entry.at > now ? { ...entry, at: now } : entry,
+					),
 				);
 				continue;
 			}
@@ -101,14 +108,21 @@ export async function admit(deps: AdmissionDependencies, signal: AbortSignal, he
 			await deps.agents.sleep(SETTLE_MS, signal);
 		}
 	} finally {
-		if (wait !== undefined && started !== undefined) await deps.waited?.(started, deps.agents.now(), wait);
+		if (wait !== undefined && started !== undefined)
+			await deps.waited?.(started, deps.agents.now(), wait);
 	}
 }
 
 /** The agents `ledger` counts against the host at `now`: admitted within PENDING_MS and, if held, still running. */
-export function pendingAgents(agents: Host, ledger = agents.ledger(), now = agents.now()): Admission[] {
+export function pendingAgents(
+	agents: Host,
+	ledger = agents.ledger(),
+	now = agents.now(),
+): Admission[] {
 	return ledger.admissions.filter(
-		(entry) => entry.at > now - PENDING_MS && (entry.pid === undefined || agents.running(entry)),
+		(entry) =>
+			entry.at > now - PENDING_MS &&
+			(entry.pid === undefined || agents.running(entry)),
 	);
 }
 
@@ -120,7 +134,10 @@ export const agentsDirectory = (gate: string) =>
  * The admission `quest agent` runs with: the host's own limits and ledgers. `env` is the agent's
  * environment, which decides whether its builds run in the gate's scope or inside an admitted command.
  */
-export function processAdmission(env: NodeJS.ProcessEnv, notice: (text: string) => void): AdmissionDependencies {
+export function processAdmission(
+	env: NodeJS.ProcessEnv,
+	notice: (text: string) => void,
+): AdmissionDependencies {
 	const gate = claimDirectory();
 	// Only Linux bounds agents by memory alone. macOS's gate reads no memory and Windows reports no
 	// load, so both keep `room`'s count of pending agents and queued commands against the CPUs. Where

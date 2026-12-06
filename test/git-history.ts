@@ -1,5 +1,10 @@
 // A real repository's history, as the core's base-merge check reads it and as GitHub's REST API serves it.
-import { type ChildProcessByStdio, execFileSync, spawn, spawnSync } from "node:child_process";
+import {
+	type ChildProcessByStdio,
+	execFileSync,
+	spawn,
+	spawnSync,
+} from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Readable, Writable } from "node:stream";
@@ -8,16 +13,30 @@ import { fileURLToPath } from "node:url";
 import type { History, TreeEntry } from "../packages/core/src/core";
 import { onTestEnd, tempDir } from "./fixture";
 
-const bin = fileURLToPath(new URL("../packages/cli/src/bin.ts", import.meta.url));
+const bin = fileURLToPath(
+	new URL("../packages/cli/src/bin.ts", import.meta.url),
+);
 const bunfig = fileURLToPath(new URL("../bunfig.toml", import.meta.url));
 
 export function git(dir: string, ...args: string[]): string {
-	return execFileSync("git", ["-C", dir, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+	return execFileSync("git", ["-C", dir, ...args], {
+		encoding: "utf8",
+		stdio: ["ignore", "pipe", "pipe"],
+	}).trim();
 }
 
 /** Whether `ancestor` is reachable from `commit`. */
 function reaches(dir: string, commit: string, ancestor: string): boolean {
-	return spawnSync("git", ["-C", dir, "merge-base", "--is-ancestor", ancestor, commit]).status === 0;
+	return (
+		spawnSync("git", [
+			"-C",
+			dir,
+			"merge-base",
+			"--is-ancestor",
+			ancestor,
+			commit,
+		]).status === 0
+	);
 }
 
 /** A repository on `main`, its `quest` merge driver this checkout's `quest resolve`. */
@@ -26,7 +45,12 @@ export function repository(): string {
 	git(dir, "init", "-q", "-b", "main");
 	git(dir, "config", "user.name", "Quest test");
 	git(dir, "config", "user.email", "test@example.invalid");
-	git(dir, "config", "merge.quest.driver", `bun --config='${bunfig}' '${bin}' resolve %A %O %B`);
+	git(
+		dir,
+		"config",
+		"merge.quest.driver",
+		`bun --config='${bunfig}' '${bin}' resolve %A %O %B`,
+	);
 	// Git's defaults, which a person's own config may change for `git merge`, and GitHub's merges keep.
 	git(dir, "config", "diff.algorithm", "histogram");
 	git(dir, "config", "merge.conflictStyle", "merge");
@@ -34,7 +58,11 @@ export function repository(): string {
 }
 
 /** Commit `files` on the current branch, deleting each null one; returns the commit. */
-export function commit(dir: string, files: Record<string, string | Uint8Array | null>, message = "edit"): string {
+export function commit(
+	dir: string,
+	files: Record<string, string | Uint8Array | null>,
+	message = "edit",
+): string {
 	for (const [path, content] of Object.entries(files)) {
 		const file = join(dir, path);
 		if (content === null) rmSync(file);
@@ -62,7 +90,9 @@ class Objects {
 	#failed: Error | undefined;
 
 	constructor(dir: string) {
-		this.#child = spawn("git", ["-C", dir, "cat-file", "--batch"], { stdio: ["pipe", "pipe", "inherit"] });
+		this.#child = spawn("git", ["-C", dir, "cat-file", "--batch"], {
+			stdio: ["pipe", "pipe", "inherit"],
+		});
 		this.#child.stdout.on("data", (chunk: Buffer) => {
 			this.#buffer = Buffer.concat([this.#buffer, chunk]);
 			this.#drain();
@@ -75,7 +105,9 @@ class Objects {
 			};
 			this.#child.on("error", fail);
 			this.#child.stdin.on("error", fail);
-			this.#child.on("close", (code) => fail(new Error(`git cat-file --batch exited with ${code}`)));
+			this.#child.on("close", (code) =>
+				fail(new Error(`git cat-file --batch exited with ${code}`)),
+			);
 		});
 	}
 
@@ -105,7 +137,9 @@ class Objects {
 			if (size !== undefined && this.#buffer.length < end + 1) return;
 			const read = this.#waiting.shift()!;
 			if (size === undefined || type !== read.type) {
-				this.#buffer = this.#buffer.subarray(size === undefined ? eol + 1 : end + 1);
+				this.#buffer = this.#buffer.subarray(
+					size === undefined ? eol + 1 : end + 1,
+				);
 				read.reject(new Error(`${read.oid} is not a ${read.type}: ${header}`));
 				continue;
 			}
@@ -141,7 +175,9 @@ export function gitHistory(dir: string, base = "main"): History {
 			const body = (await reader.read(sha, "commit")).body.toString("utf8");
 			const headers = body.slice(0, body.indexOf("\n\n")).split("\n");
 			const field = (name: string) =>
-				headers.filter((line) => line.startsWith(`${name} `)).map((line) => line.slice(name.length + 1));
+				headers
+					.filter((line) => line.startsWith(`${name} `))
+					.map((line) => line.slice(name.length + 1));
 			return { tree: field("tree")[0]!, parents: field("parent") };
 		},
 		async tree(oid) {
@@ -150,11 +186,12 @@ export function gitHistory(dir: string, base = "main"): History {
 			const { oid: id, body } = await reader.read(oid, "tree");
 			const width = id.length / 2;
 			const entries = new Map<string, TreeEntry>();
-			for (let at = 0; at < body.length;) {
+			for (let at = 0; at < body.length; ) {
 				const space = body.indexOf(32, at);
 				const nul = body.indexOf(0, space);
 				const mode = body.toString("latin1", at, space).padStart(6, "0");
-				const type = mode === "040000" ? "tree" : mode === "160000" ? "commit" : "blob";
+				const type =
+					mode === "040000" ? "tree" : mode === "160000" ? "commit" : "blob";
 				entries.set(body.toString("utf8", space + 1, nul), {
 					mode,
 					type,
@@ -168,7 +205,9 @@ export function gitHistory(dir: string, base = "main"): History {
 			return new Uint8Array((await reader.read(oid, "blob")).body);
 		},
 		async mergeBase(a, b) {
-			const bases = git(dir, "merge-base", "--all", a, b).split("\n").filter(Boolean);
+			const bases = git(dir, "merge-base", "--all", a, b)
+				.split("\n")
+				.filter(Boolean);
 			return bases.length === 1 ? bases[0]! : null;
 		},
 		async onBase(sha) {
@@ -181,15 +220,25 @@ export function gitHistory(dir: string, base = "main"): History {
  * The GitHub REST routes the base-merge check and the review readers call for `example/project`, answered from
  * `dir`: commits, trees, blobs, and comparisons, as JSON or as a diff. Undefined for any other request.
  */
-export function gitRoutes(dir: string): (url: URL, init?: RequestInit) => Response | undefined {
+export function gitRoutes(
+	dir: string,
+): (url: URL, init?: RequestInit) => Response | undefined {
 	const prefix = "/repos/example/project";
-	const resolve = (ref: string) => git(dir, "rev-parse", decodeURIComponent(ref));
+	const resolve = (ref: string) =>
+		git(dir, "rev-parse", decodeURIComponent(ref));
 	return (url, init) => {
 		if (!url.pathname.startsWith(`${prefix}/`)) return undefined;
 		const route = url.pathname.slice(prefix.length);
 		const object = /^\/git\/(commits|trees|blobs)\/([0-9a-f]{40})$/.exec(route);
 		if (object?.[1] === "commits") {
-			const [, ...parents] = git(dir, "rev-list", "--parents", "-n", "1", object[2]!).split(" ");
+			const [, ...parents] = git(
+				dir,
+				"rev-list",
+				"--parents",
+				"-n",
+				"1",
+				object[2]!,
+			).split(" ");
 			return Response.json({
 				sha: object[2],
 				tree: { sha: git(dir, "rev-parse", `${object[2]}^{tree}`) },
@@ -198,7 +247,9 @@ export function gitRoutes(dir: string): (url: URL, init?: RequestInit) => Respon
 		}
 		if (object?.[1] === "trees") {
 			const tree = [
-				...execFileSync("git", ["-C", dir, "ls-tree", "-z", object[2]!], { encoding: "utf8" }).split("\0"),
+				...execFileSync("git", ["-C", dir, "ls-tree", "-z", object[2]!], {
+					encoding: "utf8",
+				}).split("\0"),
 			]
 				.filter(Boolean)
 				.map((line) => {
@@ -209,14 +260,30 @@ export function gitRoutes(dir: string): (url: URL, init?: RequestInit) => Respon
 			return Response.json({ sha: object[2], tree, truncated: false });
 		}
 		if (object?.[1] === "blobs") {
-			const bytes = execFileSync("git", ["-C", dir, "cat-file", "blob", object[2]!]);
-			return Response.json({ sha: object[2], content: bytes.toString("base64"), encoding: "base64" });
+			const bytes = execFileSync("git", [
+				"-C",
+				dir,
+				"cat-file",
+				"blob",
+				object[2]!,
+			]);
+			return Response.json({
+				sha: object[2],
+				content: bytes.toString("base64"),
+				encoding: "base64",
+			});
 		}
 		const compare = /^\/compare\/(.+)\.\.\.([^.].*)$/.exec(route);
 		if (!compare) return undefined;
 		const [from, to] = [resolve(compare[1]!), resolve(compare[2]!)];
-		if (new Headers(init?.headers).get("Accept") === "application/vnd.github.diff")
-			return new Response(execFileSync("git", ["-C", dir, "diff", `${from}...${to}`], { encoding: "utf8" }));
+		if (
+			new Headers(init?.headers).get("Accept") === "application/vnd.github.diff"
+		)
+			return new Response(
+				execFileSync("git", ["-C", dir, "diff", `${from}...${to}`], {
+					encoding: "utf8",
+				}),
+			);
 		const status =
 			from === to
 				? "identical"
@@ -225,7 +292,8 @@ export function gitRoutes(dir: string): (url: URL, init?: RequestInit) => Respon
 					: reaches(dir, to, from)
 						? "ahead"
 						: "diverged";
-		const count = (range: string) => Number(git(dir, "rev-list", "--count", range));
+		const count = (range: string) =>
+			Number(git(dir, "rev-list", "--count", range));
 		return Response.json({
 			status,
 			// As git counts them, which GitHub's are.

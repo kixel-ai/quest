@@ -3,7 +3,14 @@
 // are one suite split so `bun test --parallel` runs it on every core.
 
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+	chmodSync,
+	existsSync,
+	mkdirSync,
+	readdirSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -14,9 +21,22 @@ import { type Pull, type World, fakeGitHub } from "./github";
 import { type GitHubDependencies } from "../packages/core/src/github/client";
 import { type Target } from "../packages/cli/src/land";
 import { pin } from "../packages/core/src/github/land";
-import { type OwnQueue, ownPass, QUEUE_CHECK, queueBranch } from "../packages/cli/src/land-queue";
+import {
+	type OwnQueue,
+	ownPass,
+	QUEUE_CHECK,
+	queueBranch,
+} from "../packages/cli/src/land-queue";
 import type { FixContext } from "../packages/cli/src/land-watch-fix";
-import { GIT_SETTINGS, configure, eventFile, initRepository, readRemote, template, tempDir } from "./fixture";
+import {
+	GIT_SETTINGS,
+	configure,
+	eventFile,
+	initRepository,
+	readRemote,
+	template,
+	tempDir,
+} from "./fixture";
 
 export { eventFile } from "./fixture";
 
@@ -26,12 +46,17 @@ beforeEach(() => {
 	// The merge driver runs `quest resolve` from PATH, as in CI.
 	const tools = tempDir();
 	ran = join(tools, "ran");
-	writeFileSync(join(tools, "quest"), `#!/bin/sh\npwd >> '${ran}'\nexec bun --config='${bunfig}' '${bin}' "$@"\n`);
+	writeFileSync(
+		join(tools, "quest"),
+		`#!/bin/sh\npwd >> '${ran}'\nexec bun --config='${bunfig}' '${bin}' "$@"\n`,
+	);
 	chmodSync(join(tools, "quest"), 0o755);
 	process.env.PATH = `${tools}:${PATH}`;
 });
 
-export const bin = fileURLToPath(new URL("../packages/cli/src/bin.ts", import.meta.url));
+export const bin = fileURLToPath(
+	new URL("../packages/cli/src/bin.ts", import.meta.url),
+);
 
 export const bunfig = fileURLToPath(new URL("../bunfig.toml", import.meta.url));
 
@@ -47,10 +72,15 @@ export const PATH = process.env.PATH;
 export let ran = "";
 
 export function git(cwd: string, ...args: string[]): string {
-	return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+	return execFileSync("git", args, {
+		cwd,
+		encoding: "utf8",
+		stdio: ["ignore", "pipe", "pipe"],
+	}).trim();
 }
 
-export const QUEST = (title: string) => `# [S] ${title}\n\n## Goal\n\n${title}.\n`;
+export const QUEST = (title: string) =>
+	`# [S] ${title}\n\n## Goal\n\n${title}.\n`;
 
 /** The launch quest, which every quest the PRs plan or finish blocks: the list they all edit. */
 export const LAUNCH = (entries: string[]) =>
@@ -64,7 +94,10 @@ export let forgeBase: string | undefined;
  * origin is its github.com URL, before routing that URL to the copy.
  */
 export const forge = template((dir) => {
-	const origin = initRepository(join(dir, "github", "upstream", "project.git"), { bare: true });
+	const origin = initRepository(
+		join(dir, "github", "upstream", "project.git"),
+		{ bare: true },
+	);
 	const work = initRepository(join(dir, "work"));
 	const files: Record<string, string> = {
 		".gitattributes": "quest/** merge=quest\n",
@@ -81,7 +114,13 @@ export const forge = template((dir) => {
 	git(work, "add", ".");
 	git(work, "commit", "--quiet", "-m", "base");
 	git(work, "push", "--quiet", origin, "HEAD:refs/heads/main");
-	git(work, "remote", "add", "origin", "https://github.com/upstream/project.git");
+	git(
+		work,
+		"remote",
+		"add",
+		"origin",
+		"https://github.com/upstream/project.git",
+	);
 	forgeBase = git(work, "rev-parse", "HEAD");
 });
 
@@ -106,7 +145,14 @@ export class Forge {
 			app: { id: 1, slug: "gate" },
 			installation: 5,
 			owner: 4,
-			users: [{ id: 1, login: "maintainer", name: "Maintainer", email: "maintainer@example.test" }],
+			users: [
+				{
+					id: 1,
+					login: "maintainer",
+					name: "Maintainer",
+					email: "maintainer@example.test",
+				},
+			],
 			repos: [
 				{
 					id: 10,
@@ -136,9 +182,22 @@ export class Forge {
 	/** A fresh clone of upstream, as a CI job checks out, routed and with the fixture settings. */
 	clone(): string {
 		const dir = join(this.dir, `clone-${Math.random().toString(36).slice(2)}`);
-		const settings = { [`url.${this.hub}/.insteadOf`]: "https://github.com/", ...GIT_SETTINGS };
-		const options = Object.entries(settings).flatMap(([key, value]) => ["-c", `${key}=${value}`]);
-		git(this.dir, "clone", "--quiet", ...options, "https://github.com/upstream/project.git", dir);
+		const settings = {
+			[`url.${this.hub}/.insteadOf`]: "https://github.com/",
+			...GIT_SETTINGS,
+		};
+		const options = Object.entries(settings).flatMap(([key, value]) => [
+			"-c",
+			`${key}=${value}`,
+		]);
+		git(
+			this.dir,
+			"clone",
+			"--quiet",
+			...options,
+			"https://github.com/upstream/project.git",
+			dir,
+		);
 		return dir;
 	}
 
@@ -168,8 +227,22 @@ export class Forge {
 			this.main(),
 		);
 		const head = git(this.work, "rev-parse", "HEAD");
-		git(this.work, "push", "--quiet", "--force", "origin", `${head}:refs/heads/${pull.branch}`);
-		git(this.work, "push", "--quiet", "--force", "origin", `${head}:refs/pull/${number}/head`);
+		git(
+			this.work,
+			"push",
+			"--quiet",
+			"--force",
+			"origin",
+			`${head}:refs/heads/${pull.branch}`,
+		);
+		git(
+			this.work,
+			"push",
+			"--quiet",
+			"--force",
+			"origin",
+			`${head}:refs/pull/${number}/head`,
+		);
 		pull.head = head;
 		pull.autoMerge = { ...pull.autoMerge!, commitBody: pin(head) };
 		return head;
@@ -203,7 +276,11 @@ export class Forge {
 	pull(
 		title: string,
 		files: Record<string, string | null>,
-		options: { contributor?: string; edits?: boolean; pull?: Partial<Pull> } = {},
+		options: {
+			contributor?: string;
+			edits?: boolean;
+			pull?: Partial<Pull>;
+		} = {},
 	): Pull {
 		const number = this.nextPull++;
 		const branch = `topic-${number}`;
@@ -233,7 +310,14 @@ export class Forge {
 			git(this.work, "push", "--quiet", fork, `${head}:refs/heads/${branch}`);
 			git(this.work, "push", "--quiet", "origin", keep);
 		} else {
-			git(this.work, "push", "--quiet", "origin", `${head}:refs/heads/${branch}`, keep);
+			git(
+				this.work,
+				"push",
+				"--quiet",
+				"origin",
+				`${head}:refs/heads/${branch}`,
+				keep,
+			);
 		}
 		const pull: Pull = {
 			number,
@@ -246,7 +330,10 @@ export class Forge {
 			runs: [{ name: "test", conclusion: "SUCCESS", url: "https://ci.test/1" }],
 			review: null,
 			landing: true,
-			autoMerge: { enabledAt: `2026-10-26T00:00:0${number}Z`, commitBody: pin(head) },
+			autoMerge: {
+				enabledAt: `2026-10-26T00:00:0${number}Z`,
+				commitBody: pin(head),
+			},
 			contributor: options.contributor,
 			maintainerCanModify: options.edits,
 			...options.pull,
@@ -289,17 +376,29 @@ export class Forge {
 		const pulled = read("upstream/project");
 		const updates: string[] = [];
 		for (const pull of open) {
-			const holder = pull.contributor ? `${pull.contributor}/project` : "upstream/project";
+			const holder = pull.contributor
+				? `${pull.contributor}/project`
+				: "upstream/project";
 			const tip = read(holder).get(`refs/heads/${pull.branch}`);
 			if (tip === undefined) continue;
 			pull.head = tip;
 			const ref = `refs/pull/${pull.number}/head`;
 			if (pulled.get(ref) === tip) continue;
-			if (pull.contributor) git(join(this.hub, `${holder}.git`), "push", "--quiet", this.origin, `${tip}:${ref}`);
+			if (pull.contributor)
+				git(
+					join(this.hub, `${holder}.git`),
+					"push",
+					"--quiet",
+					this.origin,
+					`${tip}:${ref}`,
+				);
 			else updates.push(`update ${ref} ${tip}\n`);
 		}
 		if (updates.length > 0)
-			execFileSync("git", ["update-ref", "--stdin"], { cwd: this.origin, input: updates.join("") });
+			execFileSync("git", ["update-ref", "--stdin"], {
+				cwd: this.origin,
+				input: updates.join(""),
+			});
 	}
 
 	/** Whether GitHub marks a PR merged once a push brings its head into main, before each request. */
@@ -312,37 +411,53 @@ export class Forge {
 		for (const pull of this.repo.pulls) {
 			if (
 				!pull.closed &&
-				spawnSync("git", ["-C", this.origin, "merge-base", "--is-ancestor", pull.head!, main]).status === 0
+				spawnSync("git", [
+					"-C",
+					this.origin,
+					"merge-base",
+					"--is-ancestor",
+					pull.head!,
+					main,
+				]).status === 0
 			) {
 				pull.closed = pull.merged = true;
 			}
 		}
 	}
 
-	readonly merges: { number: number; body: Record<string, unknown>; authorization: string | null }[] = [];
+	readonly merges: {
+		number: number;
+		body: Record<string, unknown>;
+		authorization: string | null;
+	}[] = [];
 	beforeMerge?: (number: number) => void;
 	mismatch?: number;
 	/** The PR whose merge commit GitHub reports with another second parent than the head it merged. */
 	stranger?: number;
 
 	/** A token for the gate, with `permissions` beyond reading and writing the queue. */
-	async deps(permissions: Record<string, string> = {}): Promise<GitHubDependencies> {
+	async deps(
+		permissions: Record<string, string> = {},
+	): Promise<GitHubDependencies> {
 		const fetch = fakeGitHub(this.world);
-		const minted = await fetch("https://api.github.com/app/installations/5/access_tokens", {
-			method: "POST",
-			headers: { Authorization: "Bearer a.b.c" },
-			body: JSON.stringify({
-				repositories: ["project"],
-				permissions: {
-					contents: "write",
-					pull_requests: "write",
-					issues: "write",
-					metadata: "read",
-					actions: "read",
-					...permissions,
-				},
-			}),
-		});
+		const minted = await fetch(
+			"https://api.github.com/app/installations/5/access_tokens",
+			{
+				method: "POST",
+				headers: { Authorization: "Bearer a.b.c" },
+				body: JSON.stringify({
+					repositories: ["project"],
+					permissions: {
+						contents: "write",
+						pull_requests: "write",
+						issues: "write",
+						metadata: "read",
+						actions: "read",
+						...permissions,
+					},
+				}),
+			},
+		);
 		const { token } = (await minted.json()) as { token: string };
 		// The fake refuses a method call, as workerd's fetch does; the CLI calls it as one.
 		let clock = 0;
@@ -350,15 +465,22 @@ export class Forge {
 			quota: "wait",
 			fetch: async (input, init) => {
 				const number = /\/pulls\/(\d+)\/merge$/.exec(String(input))?.[1];
-				if (number && init?.method === "PUT") this.beforeMerge?.(Number(number));
+				if (number && init?.method === "PUT")
+					this.beforeMerge?.(Number(number));
 				if (this.indirect) this.settle();
 				this.sync();
 				// GitHub knows a branch the daemon pushed before it opens a PR from it.
 				if (String(input).endsWith("/pulls") && init?.method === "POST") {
-					const branch = String(JSON.parse(String(init.body)).head).split(":")[1];
-					const tip = spawnSync("git", ["-C", this.origin, "rev-parse", `refs/heads/${branch}`], {
-						encoding: "utf8",
-					});
+					const branch = String(JSON.parse(String(init.body)).head).split(
+						":",
+					)[1];
+					const tip = spawnSync(
+						"git",
+						["-C", this.origin, "rev-parse", `refs/heads/${branch}`],
+						{
+							encoding: "utf8",
+						},
+					);
 					if (tip.status === 0) this.repo.branches[branch] = tip.stdout.trim();
 				}
 				/** main before a squash or merge commit this request made. */
@@ -370,20 +492,27 @@ export class Forge {
 						body,
 						authorization: new Headers(init.headers).get("Authorization"),
 					});
-					const pull = this.repo.pulls.find((pull) => pull.number === Number(number))!;
+					const pull = this.repo.pulls.find(
+						(pull) => pull.number === Number(number),
+					)!;
 					if (pull.head === body.sha && pull.merge === "CLEAN") {
 						// Land in the upstream itself: the merged tree, committed onto main, with the head as a
 						// second parent for a merge commit. `pull.squash` holds either.
 						const main = this.main();
-						const merged = spawnSync("git", ["merge-tree", "--write-tree", main, pull.head!], {
-							cwd: this.origin,
-							encoding: "utf8",
-						});
+						const merged = spawnSync(
+							"git",
+							["merge-tree", "--write-tree", main, pull.head!],
+							{
+								cwd: this.origin,
+								encoding: "utf8",
+							},
+						);
 						if (merged.status !== 0) pull.merge = "DIRTY";
 						else {
 							const tree = merged.stdout.split("\n")[0];
 							const message = `${pull.title} (#${pull.number})`;
-							const parents = body.merge_method === "merge" ? [main, pull.head!] : [main];
+							const parents =
+								body.merge_method === "merge" ? [main, pull.head!] : [main];
 							pull.squash = git(
 								this.origin,
 								"commit-tree",
@@ -405,8 +534,14 @@ export class Forge {
 					}
 				}
 				const response = await fetch(input, init);
-				if (base && response.ok && ((await response.clone().json()) as { merged?: boolean }).merged) {
-					const pull = this.repo.pulls.find((pull) => pull.number === Number(number))!;
+				if (
+					base &&
+					response.ok &&
+					((await response.clone().json()) as { merged?: boolean }).merged
+				) {
+					const pull = this.repo.pulls.find(
+						(pull) => pull.number === Number(number),
+					)!;
 					// A fast-forward, as the push of a squash on main was: it fails if main moved.
 					git(this.origin, "update-ref", "refs/heads/main", pull.squash!, base);
 				}
@@ -422,7 +557,9 @@ export class Forge {
 	}
 
 	comment(number: number): string | undefined {
-		return this.repo.pulls.find((pull) => pull.number === number)?.comments?.at(-1)?.body;
+		return this.repo.pulls
+			.find((pull) => pull.number === number)
+			?.comments?.at(-1)?.body;
 	}
 }
 
@@ -456,7 +593,8 @@ export async function fixerFixture(
 	);
 	const head = pull.head!;
 	if (options.conflict) forge.advance({ "code.txt": "one\n2\nthree\n" });
-	if (options.workflowBase) forge.advance({ ".github/workflows/alert.yml": "on: push\n" });
+	if (options.workflowBase)
+		forge.advance({ ".github/workflows/alert.yml": "on: push\n" });
 	const tools = tempDir();
 	const fifo = join(tools, "release");
 	if (options.blocked) execFileSync("mkfifo", [fifo]);
@@ -504,16 +642,33 @@ ${options.raw ? `exec '${agent}' "$@"` : options.pipe ? `quest land fix --agent 
 	};
 	const base = forge.main();
 	const finished = eventFile(queue.state, (name) => name.endsWith(".exit"));
-	const ready = options.blocked ? eventFile(tools, (name) => name === "ready") : undefined;
+	const ready = options.blocked
+		? eventFile(tools, (name) => name === "ready")
+		: undefined;
 	if (!options.conflict) {
 		expect(await pass(0, fix)).toEqual(["building 1"]);
 		report(forge, 1, "FAILURE", "FAIL gate check\n");
 	}
 	expect(await pass(0, fix)).toContain("fixing 1");
-	const jobs = () => readdirSync(queue.state).filter((name) => /^watch-job-.*\.json$/.test(name));
+	const jobs = () =>
+		readdirSync(queue.state).filter((name) =>
+			/^watch-job-.*\.json$/.test(name),
+		);
 	/** One pass `minutes` after the fixer started, which collects it once it finished. */
 	const collect = (minutes = 0) => pass(minutes, fix);
-	return { forge, pull, head, base, queue, finished, ready, fifo, jobs, collect, wrapper };
+	return {
+		forge,
+		pull,
+		head,
+		base,
+		queue,
+		finished,
+		ready,
+		fifo,
+		jobs,
+		collect,
+		wrapper,
+	};
 }
 
 export const fixedScript = (path = "code.txt") => `git checkout -q pr-1
@@ -526,14 +681,28 @@ printf '[{"number":1,"action":"fixed","head":"%s","reason":"preserve both confli
 
 /** The test commit the own queue pushed for PR `number`, if its branch exists. */
 export function queued(forge: Forge, number: number): string | null {
-	const found = spawnSync("git", ["-C", forge.origin, "rev-parse", `refs/heads/${queueBranch("main", number)}`], {
-		encoding: "utf8",
-	});
+	const found = spawnSync(
+		"git",
+		[
+			"-C",
+			forge.origin,
+			"rev-parse",
+			`refs/heads/${queueBranch("main", number)}`,
+		],
+		{
+			encoding: "utf8",
+		},
+	);
 	return found.status === 0 ? found.stdout.trim() : null;
 }
 
 /** The queue workflow's run on PR `number`'s queue branch, reporting the required `test` check there. */
-export function report(forge: Forge, number: number, conclusion: "SUCCESS" | "FAILURE" | null, log = "") {
+export function report(
+	forge: Forge,
+	number: number,
+	conclusion: "SUCCESS" | "FAILURE" | null,
+	log = "",
+) {
 	const sha = queued(forge, number)!;
 	if (conclusion)
 		forge.repo.commitRuns = {
@@ -556,7 +725,9 @@ export function report(forge: Forge, number: number, conclusion: "SUCCESS" | "FA
 				status: conclusion ? "completed" : "in_progress",
 				conclusion: conclusion?.toLowerCase() ?? null,
 				html_url: `https://github.com/upstream/project/actions/runs/${id}/job/${id * 10}`,
-				steps: [{ name: "Test", conclusion: conclusion?.toLowerCase() ?? null }],
+				steps: [
+					{ name: "Test", conclusion: conclusion?.toLowerCase() ?? null },
+				],
 				log,
 			},
 		],
@@ -568,9 +739,13 @@ export function shown(forge: Forge): Record<number, string> {
 	const found: Record<number, string> = {};
 	for (const pull of forge.repo.pulls) {
 		const run = (forge.repo.checkRuns ?? [])
-			.filter((item) => item.name === QUEUE_CHECK && item.head_sha === pull.head)
+			.filter(
+				(item) => item.name === QUEUE_CHECK && item.head_sha === pull.head,
+			)
 			.at(-1);
-		if (run) found[pull.number] = `${run.status ?? run.conclusion} ${String(run.output.title)}`;
+		if (run)
+			found[pull.number] =
+				`${run.status ?? run.conclusion} ${String(run.output.title)}`;
 	}
 	return found;
 }
@@ -595,7 +770,10 @@ export function queueSetup(
 	/** Requests GitHub refuses, each once. */
 	const refuse: ((url: string, init?: RequestInit) => boolean)[] = [];
 	/** GitHub's answer to a request in place of the fake's, given the fake's, or nothing to keep it. */
-	const intercept: ((url: string, real: () => Promise<Response>) => Promise<Response> | undefined)[] = [];
+	const intercept: ((
+		url: string,
+		real: () => Promise<Response>,
+	) => Promise<Response> | undefined)[] = [];
 	/** Warnings the queue logged, the pauses its retries took, and each scoped token's `workflows` grant. */
 	const warnings: string[] = [];
 	const pauses: number[] = [];
@@ -603,7 +781,8 @@ export function queueSetup(
 	const scopes: boolean[] = [];
 	let latest: boolean | undefined;
 	/** Called as the queue asks for a push or merge token, before it gets one. */
-	const hooks: { token?: (workflows: boolean) => void; pause?: () => void } = {};
+	const hooks: { token?: (workflows: boolean) => void; pause?: () => void } =
+		{};
 	/** One pass at `minutes` after the first, as the daemon runs it, and GitHub's view after it. */
 	const pass = async (minutes = 0, fix?: FixContext) => {
 		const forged = await forge.deps({ checks: "write", actions: "write" });
@@ -616,13 +795,21 @@ export function queueSetup(
 				hooks.pause?.();
 			},
 			fetch: (async (input, init) => {
-				if (/\/pulls\/\d+\/merge$/.test(String(input)) && init?.method === "PUT" && latest !== undefined)
+				if (
+					/\/pulls\/\d+\/merge$/.test(String(input)) &&
+					init?.method === "PUT" &&
+					latest !== undefined
+				)
 					scopes.push(latest);
 				for (const answer of intercept) {
-					const response = answer(String(input), () => forged.fetch(input, init));
+					const response = answer(String(input), () =>
+						forged.fetch(input, init),
+					);
 					if (response) return response;
 				}
-				const index = refuse.findIndex((matches) => matches(String(input), init));
+				const index = refuse.findIndex((matches) =>
+					matches(String(input), init),
+				);
 				if (index < 0) return forged.fetch(input, init);
 				refuse.splice(index, 1);
 				return Response.json({ message: "Validation Failed" }, { status: 422 });
@@ -644,7 +831,17 @@ export function queueSetup(
 		}
 		return result.lines.map((line) => line.split(" ").slice(0, 2).join(" "));
 	};
-	return { forge, queue, pass, refuse, intercept, warnings, pauses, scopes, hooks };
+	return {
+		forge,
+		queue,
+		pass,
+		refuse,
+		intercept,
+		warnings,
+		pauses,
+		scopes,
+		hooks,
+	};
 }
 
 /** One pick behind the base, so landing it pushes the queue's own merge of the base to its branch, built and passing. */

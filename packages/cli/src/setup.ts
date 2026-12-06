@@ -83,7 +83,9 @@ function checkout(root: string): Checkout {
 export function heal(root: string): void {
 	let named = false;
 	try {
-		named = lines(read(root, ".gitattributes")).some((line) => /(^|\s)merge=quest(\s|$)/.test(line));
+		named = lines(read(root, ".gitattributes")).some((line) =>
+			/(^|\s)merge=quest(\s|$)/.test(line),
+		);
 	} catch {
 		// No attributes, so no driver to register.
 	}
@@ -115,10 +117,18 @@ function register(root: string): void {
 function unregister(root: string): void {
 	try {
 		if (git(root, ["rev-parse", "--is-inside-work-tree"]) !== "true") return;
-		const current = git(root, ["config", "--local", "--get", "merge.quest.driver"]);
+		const current = git(root, [
+			"config",
+			"--local",
+			"--get",
+			"merge.quest.driver",
+		]);
 		if (current !== DRIVER && !OLD_DRIVERS.includes(current)) return;
 		git(root, ["config", "--local", "--unset", "merge.quest.driver"]);
-		if (git(root, ["config", "--local", "--get-regexp", "^merge\\.quest\\."]) === "")
+		if (
+			git(root, ["config", "--local", "--get-regexp", "^merge\\.quest\\."]) ===
+			""
+		)
 			git(root, ["config", "--local", "--remove-section", "merge.quest"]);
 	} catch {
 		// Not a repository, or its config is not writable.
@@ -130,7 +140,8 @@ export function uninstall(root: string): string[] {
 	const changes: string[] = [];
 	for (const skills of SKILL_DIRS) {
 		if (!isRealDir(join(root, skills))) continue;
-		for (const dir of installedStubs(checkout(root), skills)) changes.push(removeStub(root, dir));
+		for (const dir of installedStubs(checkout(root), skills))
+			changes.push(removeStub(root, dir));
 		removeIfEmpty(join(root, skills));
 	}
 	// Remove only the conventional link from an older Quest install whose target went away.
@@ -152,7 +163,8 @@ export function uninstall(root: string): string[] {
 	for (const path of ["AGENTS.md", "CLAUDE.md"]) {
 		if (removeLine(root, path, REFERENCE_MARKER)) changes.push(path);
 	}
-	if (removeLine(root, ".gitattributes", ATTRIBUTES_LINE)) changes.push(".gitattributes");
+	if (removeLine(root, ".gitattributes", ATTRIBUTES_LINE))
+		changes.push(".gitattributes");
 	unregister(root);
 	return changes;
 }
@@ -244,7 +256,9 @@ function skillFindings(repo: Checkout): string[] {
 	} catch (error) {
 		// Refusals elsewhere, such as on `quest/README.md`, are not about stubs.
 		if (error instanceof InitRefused)
-			return SKILL_DIRS.some((dir) => error.path === dir || error.path.startsWith(`${dir}/`))
+			return SKILL_DIRS.some(
+				(dir) => error.path === dir || error.path.startsWith(`${dir}/`),
+			)
 				? [error.message]
 				: [];
 		throw error;
@@ -277,7 +291,10 @@ function auditFindings(repo: Checkout): string[] {
 	return changes
 		.filter(({ path }) => !path.endsWith("/README.md"))
 		.map(({ path }) => {
-			const name = path.slice(path.lastIndexOf("/audit-") + "/audit-".length, -".md".length);
+			const name = path.slice(
+				path.lastIndexOf("/audit-") + "/audit-".length,
+				-".md".length,
+			);
 			return `${path}: is missing; ${FIX}, or, if the maintainer declines the audit, list \`${name}\` under \`## Skipped audits\` in \`quest/README.md\``;
 		});
 }

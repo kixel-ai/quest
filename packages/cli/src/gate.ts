@@ -19,8 +19,25 @@ import {
 	statSync,
 	writeFileSync,
 } from "node:fs";
-import { availableParallelism, constants, cpus, hostname, loadavg, tmpdir, totalmem, userInfo } from "node:os";
-import { dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
+import {
+	availableParallelism,
+	constants,
+	cpus,
+	hostname,
+	loadavg,
+	tmpdir,
+	totalmem,
+	userInfo,
+} from "node:os";
+import {
+	dirname,
+	isAbsolute,
+	join,
+	posix,
+	relative,
+	resolve,
+	sep,
+} from "node:path";
 import type { Readable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
@@ -35,9 +52,19 @@ import {
 	signalGroup,
 } from "./interrupt";
 import { stubbed } from "./job";
-import { commandMetrics, gateSource, isoTime, logHostRun, unitMetrics } from "./host-runs";
+import {
+	commandMetrics,
+	gateSource,
+	isoTime,
+	logHostRun,
+	unitMetrics,
+} from "./host-runs";
 import { hostMetricsConsent, warnHostMetrics } from "./telemetry-config";
-import { type CommandMetrics, type WaitReason, argvName } from "@kixel-ai/quest-core/core";
+import {
+	type CommandMetrics,
+	type WaitReason,
+	argvName,
+} from "@kixel-ai/quest-core/core";
 import { runs } from "./program";
 import { envSessions, logWait } from "./waits";
 import {
@@ -206,10 +233,17 @@ interface LinuxMemoryOptions {
 
 /** Asks the caller's own user manager, the only one a gated command's `uid` (see `sliceUser`) names, for the slice's caps. */
 function showSlice(uid: number): string {
-	if (uid !== process.getuid?.()) throw new Error(`gate can only ask systemd for its own user's ${BACKGROUND_SLICE}`);
-	const show = spawnSync("systemctl", ["--user", "show", BACKGROUND_SLICE, "-p", "MemoryMax,MemoryHigh"], {
-		encoding: "utf8",
-	});
+	if (uid !== process.getuid?.())
+		throw new Error(
+			`gate can only ask systemd for its own user's ${BACKGROUND_SLICE}`,
+		);
+	const show = spawnSync(
+		"systemctl",
+		["--user", "show", BACKGROUND_SLICE, "-p", "MemoryMax,MemoryHigh"],
+		{
+			encoding: "utf8",
+		},
+	);
 	if (show.error || show.status !== 0)
 		throw new Error(
 			`gate cannot read ${BACKGROUND_SLICE}'s memory cap: ${show.error?.message ?? show.stderr.trim()}`,
@@ -223,7 +257,9 @@ function sliceCap(shown: string): number {
 		const value = shown.match(new RegExp(`^${key}=(.*)$`, "m"))?.[1]?.trim();
 		if (value === "infinity") return Infinity;
 		if (value === undefined || !/^\d+$/.test(value))
-			throw new Error(`gate cannot read ${BACKGROUND_SLICE}'s ${key} from systemd: ${value ?? "missing"}`);
+			throw new Error(
+				`gate cannot read ${BACKGROUND_SLICE}'s ${key} from systemd: ${value ?? "missing"}`,
+			);
 		return Number(value);
 	});
 	return Math.min(...caps);
@@ -271,12 +307,17 @@ export function linuxMemory({
 						own ||= group === start; // "max"
 						continue;
 					}
-					const current = Number(readFileSync(join(group, "memory.current"), "utf8").trim());
+					const current = Number(
+						readFileSync(join(group, "memory.current"), "utf8").trim(),
+					);
 					if (!Number.isFinite(current) || current < 0)
 						throw new Error("gate cannot read Linux cgroup memory usage");
 					// Usage includes inactive file cache, which the kernel reclaims without
 					// swapping; subtract it, as container runtimes do for their working set.
-					const used = Math.max(0, current - cgroupStat(group, "inactive_file"));
+					const used = Math.max(
+						0,
+						current - cgroupStat(group, "inactive_file"),
+					);
 					total = Math.min(total, limit);
 					available = Math.min(available, Math.max(0, limit - used));
 					own ||= group === start;
@@ -289,8 +330,11 @@ export function linuxMemory({
 		}
 		return own;
 	};
-	const path = /^0::(.*)$/m.exec(readFileSync(join(proc, "self/cgroup"), "utf8"))?.[1];
-	if (path === undefined) throw new Error("gate needs the unified cgroup hierarchy (cgroup v2)");
+	const path = /^0::(.*)$/m.exec(
+		readFileSync(join(proc, "self/cgroup"), "utf8"),
+	)?.[1];
+	if (path === undefined)
+		throw new Error("gate needs the unified cgroup hierarchy (cgroup v2)");
 	bound(resolve(cgroups), path);
 	// The slice need not enclose the caller, as for a login session outside the user manager.
 	if (uid !== undefined && existsSync(join(cgroups, "cgroup.controllers"))) {
@@ -326,15 +370,28 @@ interface CpuSample {
  * reads as unbounded load: the host may be oversubscribed by any amount, and has no CPU for one
  * more command.
  */
-export function busyCpus(proc: string, file: string, now: number): { now: number; peak: number } | undefined {
+export function busyCpus(
+	proc: string,
+	file: string,
+	now: number,
+): { now: number; peak: number } | undefined {
 	const stat = readFileSync(join(proc, "stat"), "utf8");
 	// user nice system idle iowait irq softirq steal; guest time is already in user and nice.
-	const fields = /^cpu +(\d+(?: +\d+){7})/m.exec(stat)?.[1]?.split(/ +/).map(Number);
+	const fields = /^cpu +(\d+(?: +\d+){7})/m
+		.exec(stat)?.[1]
+		?.split(/ +/)
+		.map(Number);
 	const cpus = stat.match(/^cpu\d+ /gm)?.length ?? 0;
 	if (fields === undefined || cpus === 0)
-		throw new Error(`gate cannot read Linux CPU time from ${join(proc, "stat")}`);
+		throw new Error(
+			`gate cannot read Linux CPU time from ${join(proc, "stat")}`,
+		);
 	const total = fields.reduce((sum, ticks) => sum + ticks, 0);
-	const current: CpuSample = { at: now, busy: total - fields[3]! - fields[4]!, total };
+	const current: CpuSample = {
+		at: now,
+		busy: total - fields[3]! - fields[4]!,
+		total,
+	};
 	// A clock stepped backward dates samples in the future; they are dropped with the stale ones.
 	const samples = readSamples(file).filter(
 		(sample) => sample.at <= now && sample.at > now - RECENT_MS - 2 * SETTLE_MS,
@@ -361,12 +418,22 @@ export function busyCpus(proc: string, file: string, now: number): { now: number
  * CPU_SAMPLE_MS and at most twice SETTLE_MS older; undefined without one, or for counters that ran backward, as in
  * a sample from another boot. Less than one idle CPU reads as Infinity (see `busyCpus`).
  */
-function busyBefore(samples: CpuSample[], end: CpuSample, cpus: number): number | undefined {
+function busyBefore(
+	samples: CpuSample[],
+	end: CpuSample,
+	cpus: number,
+): number | undefined {
 	const base = samples
-		.filter((sample) => sample.at <= end.at - CPU_SAMPLE_MS && sample.at > end.at - 2 * SETTLE_MS)
+		.filter(
+			(sample) =>
+				sample.at <= end.at - CPU_SAMPLE_MS &&
+				sample.at > end.at - 2 * SETTLE_MS,
+		)
 		.reduce<CpuSample | undefined>(
 			(best, sample) =>
-				best === undefined || Math.abs(end.at - sample.at - SETTLE_MS) < Math.abs(end.at - best.at - SETTLE_MS)
+				best === undefined ||
+				Math.abs(end.at - sample.at - SETTLE_MS) <
+					Math.abs(end.at - best.at - SETTLE_MS)
 					? sample
 					: best,
 			undefined,
@@ -385,13 +452,19 @@ function readSamples(file: string): CpuSample[] {
 	try {
 		value = JSON.parse(readFileSync(file, "utf8"));
 	} catch (error) {
-		if (error instanceof SyntaxError || (error as NodeJS.ErrnoException).code === "ENOENT") return [];
+		if (
+			error instanceof SyntaxError ||
+			(error as NodeJS.ErrnoException).code === "ENOENT"
+		)
+			return [];
 		throw error;
 	}
 	const valid =
 		Array.isArray(value) &&
 		value.every((sample: Partial<CpuSample>) =>
-			[sample?.at, sample?.busy, sample?.total].every((number) => Number.isFinite(number)),
+			[sample?.at, sample?.busy, sample?.total].every((number) =>
+				Number.isFinite(number),
+			),
 		);
 	return valid ? (value as CpuSample[]) : [];
 }
@@ -400,10 +473,17 @@ function readSamples(file: string): CpuSample[] {
  * Whether the kernel accounts memory to cgroups (cgroup v2's `memory.current`), as read from this
  * process's own cgroup, so a gate decides once rather than at each scope's every sample.
  */
-export function memoryCgroups(proc = "/proc", cgroups = "/sys/fs/cgroup"): boolean {
+export function memoryCgroups(
+	proc = "/proc",
+	cgroups = "/sys/fs/cgroup",
+): boolean {
 	if (process.platform !== "linux") return false;
-	const path = /^0::(\/.*)$/m.exec(readFileSync(join(proc, "self/cgroup"), "utf8"))?.[1];
-	return path !== undefined && existsSync(join(cgroups, path, "memory.current"));
+	const path = /^0::(\/.*)$/m.exec(
+		readFileSync(join(proc, "self/cgroup"), "utf8"),
+	)?.[1];
+	return (
+		path !== undefined && existsSync(join(cgroups, path, "memory.current"))
+	);
 }
 
 /**
@@ -414,11 +494,15 @@ function cgroupHeld(group: string): number | undefined {
 	try {
 		const file = join(group, "memory.current");
 		const current = Number(readFileSync(file, "utf8").trim());
-		if (!Number.isSafeInteger(current) || current < 0) throw new Error(`cannot read ${file}`);
+		if (!Number.isSafeInteger(current) || current < 0)
+			throw new Error(`cannot read ${file}`);
 		// Cache reclaimed after the total is read only overcounts what the command holds, which admits less.
 		return Math.max(0, current - cgroupStat(group, "inactive_file"));
 	} catch (error) {
-		if (["ENOENT", "ENODEV"].includes((error as NodeJS.ErrnoException).code ?? "")) return undefined;
+		if (
+			["ENOENT", "ENODEV"].includes((error as NodeJS.ErrnoException).code ?? "")
+		)
+			return undefined;
 		throw error;
 	}
 }
@@ -442,7 +526,10 @@ export function accountHome(): string | null {
 		encoding: "utf8",
 	});
 	if (lookup.error) throw lookup.error;
-	if (lookup.status !== 0) throw new Error(`gate cannot look up the account's home: ${lookup.stderr.trim()}`);
+	if (lookup.status !== 0)
+		throw new Error(
+			`gate cannot look up the account's home: ${lookup.stderr.trim()}`,
+		);
 	return lookup.stdout || null;
 }
 
@@ -494,7 +581,9 @@ export function claimDirectory(
 	}
 	const stat = lstatSync(root);
 	if (!stat.isDirectory() || stat.uid !== uid || (stat.mode & 0o022) !== 0)
-		throw new Error(`gate cannot trust ${root}: it must be a directory that only UID ${uid} can write`);
+		throw new Error(
+			`gate cannot trust ${root}: it must be a directory that only UID ${uid} can write`,
+		);
 	return join(root, ledger, name);
 }
 
@@ -512,11 +601,14 @@ function parse(text: string): Admission[] {
 			(entry: Partial<Admission>) =>
 				typeof entry?.id === "string" &&
 				Number.isFinite(entry?.at) &&
-				(entry.pid === undefined || (Number.isSafeInteger(entry.pid) && entry.pid > 0)) &&
+				(entry.pid === undefined ||
+					(Number.isSafeInteger(entry.pid) && entry.pid > 0)) &&
 				(entry.queued === undefined || entry.queued === true) &&
 				(entry.start === undefined || typeof entry.start === "string") &&
-				(entry.cores === undefined || (Number.isSafeInteger(entry.cores) && entry.cores >= 0)) &&
-				(entry.memory === undefined || (Number.isSafeInteger(entry.memory) && entry.memory >= 0)) &&
+				(entry.cores === undefined ||
+					(Number.isSafeInteger(entry.cores) && entry.cores >= 0)) &&
+				(entry.memory === undefined ||
+					(Number.isSafeInteger(entry.memory) && entry.memory >= 0)) &&
 				// Only a gate scope's cgroup, which other gates read memory files from.
 				(entry.group === undefined ||
 					(typeof entry.group === "string" &&
@@ -549,7 +641,12 @@ export function processStart(pid: number): string | undefined {
 		try {
 			return `${readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim()} ${startTime(pid)}`;
 		} catch (error) {
-			if (["ENOENT", "ESRCH"].includes((error as NodeJS.ErrnoException).code ?? "")) return undefined;
+			if (
+				["ENOENT", "ESRCH"].includes(
+					(error as NodeJS.ErrnoException).code ?? "",
+				)
+			)
+				return undefined;
 			throw error;
 		}
 	}
@@ -569,7 +666,12 @@ function remove(file: string) {
 	try {
 		rmSync(file, { force: true });
 	} catch (error) {
-		if (!["EPERM", "EBUSY", "EFAULT"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
+		if (
+			!["EPERM", "EBUSY", "EFAULT"].includes(
+				(error as NodeJS.ErrnoException).code ?? "",
+			)
+		)
+			throw error;
 	}
 }
 
@@ -583,7 +685,11 @@ const CPU_FILE = "cpu";
  * that dies at any point leaves nothing that blocks the others. A `uid` says the commands run
  * in that user's `background.slice`, whose headroom bounds the host's memory (see `linuxMemory`).
  */
-export function fileHost(directory: string, now = Date.now, uid?: number): Host {
+export function fileHost(
+	directory: string,
+	now = Date.now,
+	uid?: number,
+): Host {
 	const path = (version: number) => join(directory, String(version));
 	// A scope's cgroup never moves, so systemd is asked for it once.
 	const groups = new Map<string, string>();
@@ -601,14 +707,20 @@ export function fileHost(directory: string, now = Date.now, uid?: number): Host 
 			if ((error as NodeJS.ErrnoException).code === "ENOENT") return 0;
 			throw error;
 		}
-		return names.reduce((max, name) => (/^\d+$/.test(name) ? Math.max(max, Number(name)) : max), 0);
+		return names.reduce(
+			(max, name) => (/^\d+$/.test(name) ? Math.max(max, Number(name)) : max),
+			0,
+		);
 	};
 	const ledger = (): Ledger => {
 		for (;;) {
 			const version = latest();
 			if (version === 0) return { version, admissions: [] };
 			try {
-				return { version, admissions: parse(readFileSync(path(version), "utf8")) };
+				return {
+					version,
+					admissions: parse(readFileSync(path(version), "utf8")),
+				};
 			} catch (error) {
 				// Superseded and pruned since the listing: gone, or on Windows refusing reads while it is removed.
 				if (latest() === version) throw error;
@@ -617,9 +729,13 @@ export function fileHost(directory: string, now = Date.now, uid?: number): Host 
 	};
 	return {
 		load: () =>
-			process.platform === "linux" ? busyCpus("/proc", join(directory, CPU_FILE), now())?.now : loadavg()[0],
+			process.platform === "linux"
+				? busyCpus("/proc", join(directory, CPU_FILE), now())?.now
+				: loadavg()[0],
 		peak: () =>
-			process.platform === "linux" ? busyCpus("/proc", join(directory, CPU_FILE), now())?.peak : undefined,
+			process.platform === "linux"
+				? busyCpus("/proc", join(directory, CPU_FILE), now())?.peak
+				: undefined,
 		// macOS counts reclaimable cache as used, so only its load is gated.
 		memory: () =>
 			process.platform === "darwin"
@@ -631,7 +747,8 @@ export function fileHost(directory: string, now = Date.now, uid?: number): Host 
 		running: (admission) =>
 			admission.pid !== undefined &&
 			alive(admission.pid) &&
-			(admission.start === undefined || processStart(admission.pid) === admission.start),
+			(admission.start === undefined ||
+				processStart(admission.pid) === admission.start),
 		ledger,
 		publish(base, admissions) {
 			mkdirSync(directory, { recursive: true });
@@ -642,7 +759,12 @@ export function fileHost(directory: string, now = Date.now, uid?: number): Host 
 				linkSync(draft, path(version));
 			} catch (error) {
 				// EEXIST: another caller published first. ENOENT: a prune took the draft after a clock step.
-				if (["EEXIST", "ENOENT"].includes((error as NodeJS.ErrnoException).code ?? "")) return false;
+				if (
+					["EEXIST", "ENOENT"].includes(
+						(error as NodeJS.ErrnoException).code ?? "",
+					)
+				)
+					return false;
 				throw error;
 			} finally {
 				remove(draft);
@@ -650,11 +772,15 @@ export function fileHost(directory: string, now = Date.now, uid?: number): Host 
 			// A caller that stalled after reading can recreate a version already pruned below the
 			// newest. That copy is outside the ledger's history, so it admitted no one.
 			const newest = ledger();
-			const added = admissions.filter((admission) => !base.admissions.some(({ id }) => id === admission.id));
+			const added = admissions.filter(
+				(admission) => !base.admissions.some(({ id }) => id === admission.id),
+			);
 			const kept =
 				newest.version === version ||
 				(added.length > 0 &&
-					added.every((admission) => newest.admissions.some(({ id }) => id === admission.id)));
+					added.every((admission) =>
+						newest.admissions.some(({ id }) => id === admission.id),
+					));
 			if (!kept) {
 				remove(path(version));
 				return false;
@@ -663,7 +789,11 @@ export function fileHost(directory: string, now = Date.now, uid?: number): Host 
 			for (const name of readdirSync(directory)) {
 				const file = join(directory, name);
 				try {
-					if (/^\d+$/.test(name) ? Number(name) < newest.version : statSync(file).mtimeMs < now() - RECENT_MS)
+					if (
+						/^\d+$/.test(name)
+							? Number(name) < newest.version
+							: statSync(file).mtimeMs < now() - RECENT_MS
+					)
 						remove(file);
 				} catch (error) {
 					if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
@@ -675,7 +805,9 @@ export function fileHost(directory: string, now = Date.now, uid?: number): Host 
 		usage(unit) {
 			const group = scoped(unit);
 			// Null once the scope ended, and systemd removed its cgroup.
-			return group === undefined ? undefined : (cgroupUsage(group) ?? undefined);
+			return group === undefined
+				? undefined
+				: (cgroupUsage(group) ?? undefined);
 		},
 		memoryGroup(unit) {
 			accounted ??= memoryCgroups();
@@ -693,14 +825,21 @@ export function fileHost(directory: string, now = Date.now, uid?: number): Host 
  * one command's memory each, or for a measured one, what the larger of that and its peak adds
  * beyond what it holds now, less what `memory` already took.
  */
-function standing(limits: Limits, host: Host, running: Admission[], recent: Admission[]) {
+function standing(
+	limits: Limits,
+	host: Host,
+	running: Admission[],
+	recent: Admission[],
+) {
 	let grows = 0;
 	let reserved = 0;
 	for (const admission of new Set([...running, ...recent])) {
 		const isRecent = recent.includes(admission);
 		// Only a running command still holds its scope; one not measured yet keeps the constant.
 		const current =
-			admission.group !== undefined && running.includes(admission) ? host.held(admission.group) : undefined;
+			admission.group !== undefined && running.includes(admission)
+				? host.held(admission.group)
+				: undefined;
 		if (current === undefined) {
 			if (isRecent) reserved += limits.memory;
 			continue;
@@ -708,7 +847,8 @@ function standing(limits: Limits, host: Host, running: Admission[], recent: Admi
 		const peak = Math.max(current, admission.memory ?? 0);
 		const growth = peak - current;
 		grows += growth;
-		if (isRecent) reserved += Math.max(0, Math.max(peak, limits.memory) - current) - growth;
+		if (isRecent)
+			reserved += Math.max(0, Math.max(peak, limits.memory) - current) - growth;
 	}
 	return { memory: host.memory() - grows, reserved };
 }
@@ -719,11 +859,15 @@ function snapshot(host: Host) {
 	const now = host.now();
 	const live = ledger.admissions.filter((admission) => host.running(admission));
 	const queued = live.filter(
-		(admission) => admission.queued && (admission.start !== undefined || admission.at > now - RECENT_MS),
+		(admission) =>
+			admission.queued &&
+			(admission.start !== undefined || admission.at > now - RECENT_MS),
 	).length;
 	const admissions = ledger.admissions.filter((admission) => !admission.queued);
 	const running = admissions.filter((admission) => live.includes(admission));
-	const recent = admissions.filter((admission) => admission.at > now - RECENT_MS);
+	const recent = admissions.filter(
+		(admission) => admission.at > now - RECENT_MS,
+	);
 	return { queued, running, recent };
 }
 
@@ -750,9 +894,18 @@ function busiest(host: Host, running: Iterable<Admission>): number {
  * as an agent still reading (see admission.ts). Neither load nor the gate's queue counts, so work
  * waiting for CPUs never holds back what only needs memory.
  */
-export function memoryRoom(limits: Limits, host: Host, reserved: number): boolean {
+export function memoryRoom(
+	limits: Limits,
+	host: Host,
+	reserved: number,
+): boolean {
 	const { running, recent } = snapshot(host);
-	const { memory, reserved: recentMemory } = standing(limits, host, running, recent);
+	const { memory, reserved: recentMemory } = standing(
+		limits,
+		host,
+		running,
+		recent,
+	);
 	return memory - recentMemory - reserved * limits.memory >= limits.memory;
 }
 
@@ -764,20 +917,36 @@ export function memoryRoom(limits: Limits, host: Host, reserved: number): boolea
  * the gate, it admits a lone arrival whatever the load: with nothing gated running, recent, queued,
  * or reserved, the load is work no gate can wait out.
  */
-export function room(limits: Limits, host: Host, reserved: number): Waiting | null {
+export function room(
+	limits: Limits,
+	host: Host,
+	reserved: number,
+): Waiting | null {
 	const { queued, running, recent } = snapshot(host);
 	const measured = host.load();
 	if (measured === undefined) return "load";
 	const used = busiest(host, running);
-	const load = running.length > 0 ? Math.max(measured, used) : Math.min(measured, limits.load);
-	const { memory, reserved: recentMemory } = standing(limits, host, running, recent);
+	const load =
+		running.length > 0
+			? Math.max(measured, used)
+			: Math.min(measured, limits.load);
+	const { memory, reserved: recentMemory } = standing(
+		limits,
+		host,
+		running,
+		recent,
+	);
 	if (load > limits.load || used >= limits.load) return "load";
 	if (memory < limits.memory) return "memory";
 	const pending = queued + reserved;
 	const taken = recent.length + pending;
 	if (running.length === 0 && taken === 0) return null;
 	if (load + taken >= limits.load) return queued > 0 ? "queue" : "load";
-	return memory - recentMemory - pending * limits.memory >= limits.memory ? null : queued > 0 ? "queue" : "memory";
+	return memory - recentMemory - pending * limits.memory >= limits.memory
+		? null
+		: queued > 0
+			? "queue"
+			: "memory";
 }
 
 /**
@@ -844,42 +1013,63 @@ export async function admit(
 		const ledger = host.ledger();
 		// Sampled after the read, so only a backward clock step dates an admission in the future.
 		const now = host.now();
-		const live = new Set(ledger.admissions.filter((admission) => host.running(admission)));
+		const live = new Set(
+			ledger.admissions.filter((admission) => host.running(admission)),
+		);
 		const kept = ledger.admissions.filter((admission) =>
 			admission.queued
 				? // A place whose gate cannot be told from a reused process ID lasts only while refreshed.
 					admission.id === place ||
-					(live.has(admission) && (admission.start !== undefined || admission.at > now - RECENT_MS))
+					(live.has(admission) &&
+						(admission.start !== undefined || admission.at > now - RECENT_MS))
 				: // A running admission stays in the ledger past the minute, so later callers still see its slot.
 					admission.at > now - RECENT_MS || live.has(admission),
 		);
 		const admissions = kept.filter((admission) => !admission.queued);
-		const running = new Set(admissions.filter((admission) => live.has(admission)));
-		const recent = admissions.filter((admission) => admission.at > now - RECENT_MS);
+		const running = new Set(
+			admissions.filter((admission) => live.has(admission)),
+		);
+		const recent = admissions.filter(
+			(admission) => admission.at > now - RECENT_MS,
+		);
 		if (kept.some((admission) => admission.at > now)) {
 			// Date those now, so they still count and space admissions but expire a minute after
 			// the step. A forward step can only expire admissions up to a minute early.
 			host.publish(
 				ledger,
-				kept.map((admission) => ({ ...admission, at: Math.min(admission.at, now) })),
+				kept.map((admission) => ({
+					...admission,
+					at: Math.min(admission.at, now),
+				})),
 			);
 			return false;
 		}
 		const position = kept.findIndex((admission) => admission.id === place);
 		const mine = kept[position];
-		if (!priority && (mine === undefined || (mine.start === undefined && mine.at <= now - RECENT_MS / 2))) {
+		if (
+			!priority &&
+			(mine === undefined ||
+				(mine.start === undefined && mine.at <= now - RECENT_MS / 2))
+		) {
 			// Take a place at the back, or refresh one that would otherwise expire where it stands.
 			const entry = { id: place, at: now, ...self, queued: true };
 			host.publish(
 				ledger,
-				mine ? kept.map((admission) => (admission === mine ? entry : admission)) : [...kept, entry],
+				mine
+					? kept.map((admission) => (admission === mine ? entry : admission))
+					: [...kept, entry],
 			);
 			return false;
 		}
-		const ahead = kept.slice(0, Math.max(position, 0)).filter((admission) => admission.queued).length;
+		const ahead = kept
+			.slice(0, Math.max(position, 0))
+			.filter((admission) => admission.queued).length;
 		// An admission takes the place of this caller's entry in the queue.
 		const admitted = (at: number) =>
-			host.publish(ledger, [...kept.filter((admission) => admission.id !== place), { id, at, ...self }]);
+			host.publish(ledger, [
+				...kept.filter((admission) => admission.id !== place),
+				{ id, at, ...self },
+			]);
 		// Priority ignores load, whether or not a gated command runs; memory still applies.
 		const measured = priority ? 0 : host.load();
 		if (measured === undefined) {
@@ -888,15 +1078,20 @@ export async function admit(
 		}
 		const used = priority ? 0 : busiest(host, running);
 		// The load counts as at least the CPUs the running commands kept busy, and without one as having room.
-		const load = running.size > 0 ? Math.max(measured, used) : Math.min(measured, limits.load);
+		const load =
+			running.size > 0
+				? Math.max(measured, used)
+				: Math.min(measured, limits.load);
 		const { memory, reserved } = standing(limits, host, [...running], recent);
 		// Every caller queued ahead takes a slot before this one, so it starts first only while
 		// the host has room for them all.
 		const taken = recent.length + ahead;
 		const cpuRoom = load + taken < limits.load;
-		const memoryRoom = memory - reserved - ahead * limits.memory >= limits.memory;
+		const memoryRoom =
+			memory - reserved - ahead * limits.memory >= limits.memory;
 		// What holds this caller: a resource with no room, or none for those ahead; the spacing alone holds neither.
-		const cpuShort = load > limits.load || used >= limits.load || (ahead > 0 && !cpuRoom);
+		const cpuShort =
+			load > limits.load || used >= limits.load || (ahead > 0 && !cpuRoom);
 		const memoryShort = memory < limits.memory || (ahead > 0 && !memoryRoom);
 		let wait = SETTLE_MS;
 		if (load > limits.load || used >= limits.load) waiting?.("load");
@@ -905,7 +1100,10 @@ export async function admit(
 			const headroom = cpuRoom && memoryRoom;
 			if (!headroom && ahead > 0) waiting?.("queue");
 			else {
-				const last = Math.max(-Infinity, ...recent.map((admission) => admission.at));
+				const last = Math.max(
+					-Infinity,
+					...recent.map((admission) => admission.at),
+				);
 				wait = headroom ? 0 : last + SETTLE_MS - now;
 				if (wait <= 0) {
 					// A caller descheduled since sampling would record a stale time, which lets the
@@ -930,7 +1128,10 @@ export async function admit(
 		}
 	} finally {
 		// A cancelled caller leaves the queue at once, rather than once its gate ends.
-		for (let ledger = host.ledger(); ledger.admissions.some((admission) => admission.id === place);) {
+		for (
+			let ledger = host.ledger();
+			ledger.admissions.some((admission) => admission.id === place);
+		) {
 			if (
 				host.publish(
 					ledger,
@@ -951,7 +1152,11 @@ export async function admit(
  * record the scope's cgroup, from which other callers read what it holds now, so they count it at
  * its busiest rather than at a lull.
  */
-export async function measure(host: Host, admission: { id: string; unit: string }, signal: AbortSignal) {
+export async function measure(
+	host: Host,
+	admission: { id: string; unit: string },
+	signal: AbortSignal,
+) {
 	const samples: { at: number; cores: number }[] = [];
 	// The command's scope starts with no CPU use, so a burst before the first sample still counts.
 	let previous = { at: host.now(), usage: 0 };
@@ -970,22 +1175,47 @@ export async function measure(host: Host, admission: { id: string; unit: string 
 		const at = host.now();
 		if (usage !== undefined) {
 			// A clock stepped backward yields no rate for its interval.
-			if (at > previous.at) samples.push({ at, cores: (usage - previous.usage) / ((at - previous.at) * 1000) });
+			if (at > previous.at)
+				samples.push({
+					at,
+					cores: (usage - previous.usage) / ((at - previous.at) * 1000),
+				});
 			previous = { at, usage };
 		}
-		while (samples.length > 0 && samples[0].at <= at - RECENT_MS) samples.shift();
-		const cores = Math.round(Math.max(0, ...samples.map((sample) => sample.cores)));
+		while (samples.length > 0 && samples[0].at <= at - RECENT_MS)
+			samples.shift();
+		const cores = Math.round(
+			Math.max(0, ...samples.map((sample) => sample.cores)),
+		);
 		// Other gates read the scope's memory live from its cgroup, once it exists.
 		group ??= host.memoryGroup(admission.unit);
 		const held = group === undefined ? undefined : host.held(group);
-		if (held !== undefined) memory = Math.max(memory ?? 0, Math.ceil(held / MEMORY_STEP) * MEMORY_STEP);
-		const measured = { cores, ...(group !== undefined && { group }), ...(memory !== undefined && { memory }) };
+		if (held !== undefined)
+			memory = Math.max(
+				memory ?? 0,
+				Math.ceil(held / MEMORY_STEP) * MEMORY_STEP,
+			);
+		const measured = {
+			cores,
+			...(group !== undefined && { group }),
+			...(memory !== undefined && { memory }),
+		};
 		for (let ledger = host.ledger(); ; ledger = host.ledger()) {
 			const mine = ledger.admissions.find(({ id }) => id === admission.id);
 			// Gates sharing a ledger share a PID namespace, so none drops a live gate's admission.
-			if (mine === undefined) throw new Error(`admission ${admission.id} left the ledger while its command ran`);
-			if ((mine.cores ?? 0) === cores && mine.group === group && mine.memory === memory) break;
-			const updated = ledger.admissions.map((other) => (other === mine ? { ...mine, ...measured } : other));
+			if (mine === undefined)
+				throw new Error(
+					`admission ${admission.id} left the ledger while its command ran`,
+				);
+			if (
+				(mine.cores ?? 0) === cores &&
+				mine.group === group &&
+				mine.memory === memory
+			)
+				break;
+			const updated = ledger.admissions.map((other) =>
+				other === mine ? { ...mine, ...measured } : other,
+			);
 			if (host.publish(ledger, updated)) break;
 		}
 	}
@@ -1017,10 +1247,20 @@ export type Owner = (
 type ReportMetrics = (resources: Partial<CommandMetrics>) => void;
 
 /** Bun exposes the exited child's rusage without sampling its PID or descendants. */
-function measuredChild(command: string[], env: NodeJS.ProcessEnv, report: ReportMetrics, detached = false) {
+function measuredChild(
+	command: string[],
+	env: NodeJS.ProcessEnv,
+	report: ReportMetrics,
+	detached = false,
+) {
 	const { Bun } = globalThis as typeof globalThis & {
 		Bun: {
-			spawn(options: { cmd: string[]; env: NodeJS.ProcessEnv; detached: boolean; stdio: string[] }): {
+			spawn(options: {
+				cmd: string[];
+				env: NodeJS.ProcessEnv;
+				detached: boolean;
+				stdio: string[];
+			}): {
 				pid: number;
 				exited: Promise<number>;
 				stdio: (number | null)[];
@@ -1038,7 +1278,9 @@ function measuredChild(command: string[], env: NodeJS.ProcessEnv, report: Report
 		cmd: command,
 		env,
 		detached,
-		stdio: detached ? ["inherit", "inherit", "inherit", "pipe"] : ["inherit", "inherit", "inherit"],
+		stdio: detached
+			? ["inherit", "inherit", "inherit", "pipe"]
+			: ["inherit", "inherit", "inherit"],
 	});
 	const exit = child.exited.then((status) => {
 		const usage = child.resourceUsage();
@@ -1082,15 +1324,24 @@ function plain(held: boolean, ipc = false): Owner {
 	};
 }
 
-function plainChild(command: string[], env: NodeJS.ProcessEnv, receive?: ReportMetrics) {
+function plainChild(
+	command: string[],
+	env: NodeJS.ProcessEnv,
+	receive?: ReportMetrics,
+) {
 	const child = spawn(command[0], command.slice(1), {
 		env,
 		stdio: receive ? ["inherit", "inherit", "inherit", "ipc"] : "inherit",
 	});
-	if (receive) child.on("message", (metrics) => receive(metrics as Partial<CommandMetrics>));
+	if (receive)
+		child.on("message", (metrics) =>
+			receive(metrics as Partial<CommandMetrics>),
+		);
 	const exit = new Promise<number>((resolve, reject) => {
 		child.once("error", reject);
-		child.once("close", (code, killed) => resolve(code ?? (killed ? 128 + constants.signals[killed] : 1)));
+		child.once("close", (code, killed) =>
+			resolve(code ?? (killed ? 128 + constants.signals[killed] : 1)),
+		);
 	});
 	return { child, exit };
 }
@@ -1131,7 +1382,8 @@ export type Measuring = Owner & { cpu(): number | null };
 export const scope = (unit: string): Measuring => background(unit, null);
 
 /** Run the command in background scope `unit`, a new name, bound to the Quest scope `enclosing` (see `background`). */
-export const bound = (unit: string, enclosing: string): Measuring => background(unit, enclosing);
+export const bound = (unit: string, enclosing: string): Measuring =>
+	background(unit, enclosing);
 
 /**
  * On Windows, run the command under a stub in a kill-on-close Job Object that forbids breakaway
@@ -1159,13 +1411,17 @@ export const job: Owner = (command, env, cancel, report) =>
  */
 export const group: Owner = async (command, env, cancel, report) => {
 	const enclosing = env[GROUP_TREE];
-	const tree = mkdtempSync(enclosing ? join(enclosing, "group-") : resolve(tmpdir(), "quest-gate-"));
+	const tree = mkdtempSync(
+		enclosing ? join(enclosing, "group-") : resolve(tmpdir(), "quest-gate-"),
+	);
 	try {
 		writeFileSync(join(tree, "open"), "");
 		// A nested command already inherits the enclosing gate's niceness, which would otherwise add up.
 		const argv = enclosing ? command : ["nice", "-n", "10", ...command];
 		return await runGroup(
-			enclosing ? ["/bin/sh", "-c", REGISTER_GROUP, "quest-gate", ...argv] : argv,
+			enclosing
+				? ["/bin/sh", "-c", REGISTER_GROUP, "quest-gate", ...argv]
+				: argv,
 			{ ...env, [GROUP]: "1", [GROUP_TREE]: tree },
 			cancel,
 			report,
@@ -1220,7 +1476,12 @@ function groupStillRuns(tree: string, pid: number): boolean {
 	return readdirSync(tree).some((name) => name.startsWith("group-"));
 }
 
-async function runGroup(command: string[], env: NodeJS.ProcessEnv, cancel: Cancellation, report?: ReportMetrics) {
+async function runGroup(
+	command: string[],
+	env: NodeJS.ProcessEnv,
+	cancel: Cancellation,
+	report?: ReportMetrics,
+) {
 	const { pid, exit, token } = groupChild(command, env, report);
 	const released = new Promise<void>((resolve) => {
 		token.once("end", resolve);
@@ -1254,7 +1515,13 @@ async function runGroup(command: string[], env: NodeJS.ProcessEnv, cancel: Cance
 		const status = await exit;
 		// Every process in the group got the signal, so let each holder finish its own cleanup.
 		if (signalled) await Promise.race([released, killed]);
-		if (signalled && !received(cancel.signal) && !terminated && groupStillRuns(env[GROUP_TREE]!, pid)) await killed;
+		if (
+			signalled &&
+			!received(cancel.signal) &&
+			!terminated &&
+			groupStillRuns(env[GROUP_TREE]!, pid)
+		)
+			await killed;
 		// The group outlives its leader while any member remains, so its ID is not reused yet.
 		terminate();
 		return status;
@@ -1265,10 +1532,18 @@ async function runGroup(command: string[], env: NodeJS.ProcessEnv, cancel: Cance
 	}
 }
 
-function groupChild(command: string[], env: NodeJS.ProcessEnv, report?: ReportMetrics) {
+function groupChild(
+	command: string[],
+	env: NodeJS.ProcessEnv,
+	report?: ReportMetrics,
+) {
 	if (report) {
 		const { child, exit } = measuredChild(command, env, report, true);
-		return { pid: child.pid, exit, token: createReadStream("", { fd: child.stdio[TOKEN]! }) };
+		return {
+			pid: child.pid,
+			exit,
+			token: createReadStream("", { fd: child.stdio[TOKEN]! }),
+		};
 	}
 	const child = spawn(command[0], command.slice(1), {
 		env,
@@ -1277,7 +1552,9 @@ function groupChild(command: string[], env: NodeJS.ProcessEnv, report?: ReportMe
 	});
 	const exit = new Promise<number>((resolve, reject) => {
 		child.once("error", reject);
-		child.once("exit", (code, name) => resolve(code ?? 128 + constants.signals[name!]));
+		child.once("exit", (code, name) =>
+			resolve(code ?? 128 + constants.signals[name!]),
+		);
 	});
 	return { pid: child.pid, exit, token: child.stdio[TOKEN] as Readable };
 }
@@ -1296,28 +1573,38 @@ export function owner(
 	explicit = false,
 ): { run: Owner | Measuring; unit?: string } {
 	// A Quest scope around this process holds the command too, since it shares the cgroup or an ancestor.
-	const enclosing = process.platform === "linux" ? questScope(cgroup) : undefined;
+	const enclosing =
+		process.platform === "linux" ? questScope(cgroup) : undefined;
 	if (process.platform === "win32") return { run: job };
 	const name = `quest-gate-${randomUUID()}`;
 	if (env[GROUP_TREE]) return { run: group };
 	if (enclosing && env[ADMITTED] === "1") {
 		return {
 			run: async (command, env, cancel, report) => {
-				const { status } = await subgroup(enclosing.group, process.cwd(), command, {
-					env,
-					cancel,
-					resources:
-						report &&
-						((group, peakMemBytes) =>
-							report({ ...cgroupMetrics(group), ...(peakMemBytes !== undefined && { peakMemBytes }) })),
-				});
+				const { status } = await subgroup(
+					enclosing.group,
+					process.cwd(),
+					command,
+					{
+						env,
+						cancel,
+						resources:
+							report &&
+							((group, peakMemBytes) =>
+								report({
+									...cgroupMetrics(group),
+									...(peakMemBytes !== undefined && { peakMemBytes }),
+								})),
+					},
+				);
 				return status;
 			},
 		};
 	}
 	const unit = `${name}.scope`;
 	if (enclosing) return { run: bound(unit, enclosing.unit), unit };
-	if (env[ADMITTED] === "1") return { run: explicit ? group : env[GROUP] === "1" ? inside : direct };
+	if (env[ADMITTED] === "1")
+		return { run: explicit ? group : env[GROUP] === "1" ? inside : direct };
 	if (process.platform !== "linux") return { run: group };
 	try {
 		systemdScopes.check();
@@ -1341,7 +1628,8 @@ const notices: Record<Waiting, string> = {
 	queue: "quest gate: waiting for commands queued earlier to start",
 };
 
-const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
+const message = (error: unknown) =>
+	error instanceof Error ? error.message : String(error);
 
 /** How `gate` admits its command. */
 export interface GateOptions {
@@ -1370,13 +1658,18 @@ interface Observed {
  * since every other gate on the host relies on that accounting; a cancelled command still
  * reports its cancellation.
  */
-export async function gate(command: string[], options: GateOptions = {}): Promise<number> {
+export async function gate(
+	command: string[],
+	options: GateOptions = {},
+): Promise<number> {
 	const outermost = process.env[ADMITTED] !== "1";
 	const started = Date.now();
 	const output = process.platform === "win32" ? undefined : options.metricsOut;
-	const consent = outermost || output !== undefined ? hostMetricsConsent() : undefined;
+	const consent =
+		outermost || output !== undefined ? hostMetricsConsent() : undefined;
 	const metricsOut = consent ? output : undefined;
-	if (metricsOut !== undefined && !isAbsolute(metricsOut)) throw new Error("--metrics-out must be an absolute path");
+	if (metricsOut !== undefined && !isAbsolute(metricsOut))
+		throw new Error("--metrics-out must be an absolute path");
 	const waits = outermost && envSessions().length > 0;
 	// Read now: the command may remove its own directory.
 	const directory = waits ? process.cwd() : "";
@@ -1397,7 +1690,15 @@ export async function gate(command: string[], options: GateOptions = {}): Promis
 		try {
 			const lifetime = gateLifetime(cancel);
 			try {
-				status = await gated(command, options, outermost, cancel, observed, collect, lifetime.start);
+				status = await gated(
+					command,
+					options,
+					outermost,
+					cancel,
+					observed,
+					collect,
+					lifetime.start,
+				);
 			} finally {
 				lifetime.close();
 			}
@@ -1409,15 +1710,20 @@ export async function gate(command: string[], options: GateOptions = {}): Promis
 		const now = Date.now();
 		const ended = isoTime(now);
 		const start = isoTime(started);
-		const admitted = observed.admitted === undefined ? null : isoTime(observed.admitted);
+		const admitted =
+			observed.admitted === undefined ? null : isoTime(observed.admitted);
 		const persist = async (write: () => void | Promise<void>) => {
 			try {
 				await write();
 			} catch (error) {
 				// A cancelled run exits as it would have, logged or not.
-				if (cancel.signal.aborted) process.stderr.write(`quest gate: ${message(error)}\n`);
+				if (cancel.signal.aborted)
+					process.stderr.write(`quest gate: ${message(error)}\n`);
 				else {
-					failure = failure === undefined ? error : new Error(`${message(failure)}; ${message(error)}`);
+					failure =
+						failure === undefined
+							? error
+							: new Error(`${message(failure)}; ${message(error)}`);
 					status = 1;
 				}
 			}
@@ -1427,7 +1733,9 @@ export async function gate(command: string[], options: GateOptions = {}): Promis
 				logWait(
 					{
 						kind: "gate",
-						command: source?.command ?? argvName(command, runs(process.env, directory)),
+						command:
+							source?.command ??
+							argvName(command, runs(process.env, directory)),
 						start,
 						admitted,
 						end: ended,
@@ -1462,10 +1770,14 @@ export async function gate(command: string[], options: GateOptions = {}): Promis
 						warnHostMetrics(error);
 					}
 					if (metricsOut !== undefined && observed.resources !== undefined)
-						writeFileSync(metricsOut, `${JSON.stringify(unitMetrics(resources))}\n`, {
-							mode: 0o600,
-							flag: "wx",
-						});
+						writeFileSync(
+							metricsOut,
+							`${JSON.stringify(unitMetrics(resources))}\n`,
+							{
+								mode: 0o600,
+								flag: "wx",
+							},
+						);
 				});
 			// Host metrics never change the measured command's outcome; a task runner reads a missing file as unmeasured.
 			await write().catch(warnHostMetrics);
@@ -1487,7 +1799,11 @@ async function gated(
 	collect: boolean,
 	startDeadline: (timeout: number | undefined) => void,
 ): Promise<number> {
-	const { run, unit } = owner(process.env, undefined, options.timeout !== undefined);
+	const { run, unit } = owner(
+		process.env,
+		undefined,
+		options.timeout !== undefined,
+	);
 	let admitted: { host: Host; id: string } | undefined;
 	// A nested invocation executes inside the already admitted command.
 	if (outermost) {
@@ -1502,7 +1818,13 @@ async function gated(
 			const user = sliceUser(unit);
 			const host = options.host ?? fileHost(claimDirectory(), Date.now, user);
 			const limits = hostLimits(undefined, usableMemory(user));
-			const { id, waited } = await admit(limits, host, cancel.signal, notice, process.env[PRIORITY] === "1");
+			const { id, waited } = await admit(
+				limits,
+				host,
+				cancel.signal,
+				notice,
+				process.env[PRIORITY] === "1",
+			);
 			admitted = { host, id };
 			observed.admitted = Date.now();
 			observed.waited = waited;
@@ -1542,7 +1864,8 @@ async function gated(
 		if ("cpu" in run) observed.cpu = run.cpu();
 	}
 	const failed = await measuring;
-	if (cancel.signal.aborted) return cancel.signal.reason === EXPIRED ? 124 : cancelled(cancel.signal);
+	if (cancel.signal.aborted)
+		return cancel.signal.reason === EXPIRED ? 124 : cancelled(cancel.signal);
 	if (failed) throw failed.error;
 	return result;
 }

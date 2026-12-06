@@ -1,5 +1,10 @@
 // `quest wait`: poll a pull request's activity through its forge until something happens or the timeout.
-import type { Forge, PullRequest, Repository, Watch } from "@kixel-ai/quest-core/core";
+import type {
+	Forge,
+	PullRequest,
+	Repository,
+	Watch,
+} from "@kixel-ai/quest-core/core";
 
 const POLL = 5 * 60_000;
 /**
@@ -50,14 +55,17 @@ export async function waitForActivity(
 	clock: Clock,
 ): Promise<string[]> {
 	const started = clock.now();
-	const deadline = options.timeout === undefined ? Infinity : started + options.timeout * 1000;
+	const deadline =
+		options.timeout === undefined ? Infinity : started + options.timeout * 1000;
 	let forge: Forge | undefined;
 	let watch: Watch | undefined;
 	let asOf: string | null = null;
 	const timedOut = () =>
 		new WaitTimeout(
 			watch ? watch.resume : options.since,
-			asOf === null || forge === undefined ? undefined : { forge: forge.name, at: asOf },
+			asOf === null || forge === undefined
+				? undefined
+				: { forge: forge.name, at: asOf },
 		);
 	const pause = async (milliseconds: number) => {
 		const remaining = deadline - clock.now();
@@ -80,12 +88,19 @@ export async function waitForActivity(
 			// The forge's poll interval is a floor: the final poll shortens only the default schedule,
 			// and is skipped when that interval runs past it.
 			const remaining = deadline - clock.now();
-			const next = Math.min(Math.max(POLL, pollInterval), remaining - FINAL_POLL);
+			const next = Math.min(
+				Math.max(POLL, pollInterval),
+				remaining - FINAL_POLL,
+			);
 			await pause(next > 0 && next >= pollInterval ? next : remaining);
 		}
 	} catch (error) {
 		// This also covers a deadline expiring inside a read, such as while a response body is read.
-		if (options.timeout !== undefined && clock.now() - started >= options.timeout * 1000) throw timedOut();
+		if (
+			options.timeout !== undefined &&
+			clock.now() - started >= options.timeout * 1000
+		)
+			throw timedOut();
 		throw error;
 	}
 }
