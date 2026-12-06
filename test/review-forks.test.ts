@@ -785,7 +785,7 @@ fakes("--accept records the findings of a lone harness's level L round", async (
 	}
 });
 
-fakes("--accept after resizing a level S review to level L repeats both seats' rounds", async () => {
+fakes("--accept refuses a level S review's rounds once the head is resized to level L", async () => {
 	const s = setup();
 	const pull = { number: 7, body: "" };
 	const writes = onGitHub(s.repo, [pull]);
@@ -794,13 +794,10 @@ fakes("--accept after resizing a level S review to level L repeats both seats' r
 		expect(picked.code, picked.stderr).toBe(0);
 		expect(picked.stdout).toContain("\nlevel S\n");
 		pull.body = "## Models\n\nSize: XL";
-		const accepted = await quest("--root", s.repo, "review", "--accept", "Fine.", "--json");
-		expect(accepted.code, accepted.stderr).toBe(0);
-		expect(JSON.parse(accepted.stdout).rounds.map((round: Round) => round.seat ?? "pick")).toEqual([
-			"pick",
-			"second",
-		]);
-		expect(writes.posts).toHaveLength(2);
+		const refused = await quest("--root", s.repo, "review", "--accept", "Fine.");
+		expect(refused.code).toBe(2);
+		expect(refused.stderr).toContain("a head at level L was last reviewed at level S");
+		expect(writes.posts).toHaveLength(1);
 	} finally {
 		unstubAllGlobals();
 	}

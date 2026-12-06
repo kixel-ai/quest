@@ -2286,9 +2286,9 @@ A reviewer that cannot run fails the run as an outage, exiting 3 with its
 error, since no level has a fallback. That is a failure the CLI or provider reports before any
 finding is saved, never text in the diff or a reply: a CLI that is not
 installed, logged out, or has its login rejected, or sent to a gateway with no
-credential or one it cannot reach, or a model at its usage limit. The run
-prints a `skipped` line for each reviewer that could not run, such as
-`skipped codex gpt-6.2-sol high usage limit, resets 2026-11-18T03:00:00Z`.
+credential or one it cannot reach, or a model at its usage limit. The error
+names each reviewer that could not run, such as
+`too few level S reviewers could run: gpt-6.2-sol high (codex hit its usage limit; resets 2026-11-18T03:00:00Z)`.
 
 A seat's new model, as when a higher level seats another, settles the open
 findings of the one it replaces.
@@ -2319,7 +2319,7 @@ harness and effort, passed to the CLI as given, and one it does not at
 a listed model by any spelling too. A `--harness` run keeps the other
 reviewers' sessions for the pick's next run, and refuses while one has
 findings to settle, so a head never passes one reviewer alone while the other's
-findings are open. Exclusions that leave a level fewer models than it has seats are an error. The reviewer reaches its model as the user's own CLI does:
+findings are open. Every level seats one model of each family, so excluding either family's model is an error unless `--harness` names the other. The reviewer reaches its model as the user's own CLI does:
 Claude Code keeps `ANTHROPIC_BASE_URL`, `ANTHROPIC_CUSTOM_HEADERS`, and its
 cloud providers' `CLAUDE_CODE_USE_*` switches and settings, so a gateway such
 as CLIProxyAPI, Bedrock, Vertex, or Foundry works, and Codex keeps
@@ -2359,7 +2359,7 @@ A logged-out error names the profile the CLI checked, `CLAUDE_CONFIG_DIR` or
 quest review                                  # round 1 against origin's default branch
 quest review --responses .tmp/responses.md    # round 2: the new head, with fixes and refutations
 quest review --base origin/release --new      # a new session against another base
-quest review --size S --exclude-model gpt-6.2-sol  # an S PR, with no record in its body, that Sol must not review
+quest review --size S --harness claude         # an S PR, with no record in its body, that only Claude reviews
 quest review --branch quest/m1/foo --responses .tmp/responses.md  # a detached checkout of that branch's head
 ```
 
@@ -2651,10 +2651,9 @@ item, naming any other item that still covers the same paths.
 Every tier runs a local review, and every level runs two reviewers. The seat past the first is marked `second` (or `third` in historical
 records), in a review track of its own that reviews every head, and a seat whose
 model changes starts a new review session that settles the earlier one's findings.
-`--model` and `--effort` pin the first reviewer and fill the level's other
-seats from the rest of its models in order, so the seat count holds, though the
-reviewer it displaces may move to another seat; the one reviewer `--harness`
-names runs alone.
+`--model` and `--effort` override the entry they name (the first unless
+`--model` names the other's), which takes the first seat beside the level's other
+model, and the one reviewer `--harness` names runs alone.
 
 `--override <tier> --reason <text>` records the maintainer's tier for the
 branch in place of the reviewed one, posted as the run's tier and reason beside

@@ -783,17 +783,20 @@ fakes("a quarter of PRs each review a rung down or up, the same every round, und
 	expect(await at("medium", "M")).toEqual(["M", 0]);
 });
 
-fakes("accepting a level XL head's findings repeats both seats' rounds of a lower level", async () => {
+fakes("accepting a level XL head's findings refuses a lower level's rounds", async () => {
 	const s = setup();
 	onGitHub(s.repo, [{ number: 7, body: "" }]);
 	stubEnv("FAKE_RISK", JSON.stringify({ tier: "high", reason: "It rewrites the wire format peers read." }));
 	try {
-		// XS high is level S, which seats Sol and Opus like every level, so a larger size's acceptance finds both.
+		// XS high is level S, which seats Sol and Opus like every level, so only its level shows it never reviewed at XL.
 		const one = await quest("--root", s.repo, "review", "--size", "XS");
 		expect(one.code, one.stderr).toBe(0);
-		const accepted = await quest("--root", s.repo, "review", "--size", "L", "--accept", "Fine.");
-		expect(accepted.code, accepted.stderr).toBe(0);
-		expect(reviewersOf(accepted.stdout)).toEqual([
+		const refused = await quest("--root", s.repo, "review", "--size", "L", "--accept", "Fine.");
+		expect(refused.code).toBe(2);
+		expect(refused.stderr).toContain("a head at level XL was last reviewed at level S");
+		const same = await quest("--root", s.repo, "review", "--size", "XS", "--accept", "Fine.");
+		expect(same.code, same.stderr).toBe(0);
+		expect(reviewersOf(same.stdout)).toEqual([
 			"reviewer codex gpt-6.2-sol high",
 			"reviewer claude claude-opus-5-5 medium second",
 		]);

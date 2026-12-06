@@ -3614,10 +3614,10 @@ export function overridden(risk: Risk, override: Override | undefined): Risk {
  * Review the checkout's committed branch: one round of each of its level's seats on the same head, or only
  * `--harness`'s, each resuming its session on the branch unless `fresh`. Every reviewer runs at once, and the first to
  * fail stops the others and fails the whole, saving no round. A seat whose model cannot run, logged out, not installed,
- * or at its usage limit, passes to the level's next model that can, unless the options name it; too few left to fill
- * the seats is an outage.
+ * or at its usage limit, is an outage, since no level has a fallback.
  *
- * The level is the head's size moved by its risk, and never lower than the branch's earlier runs reviewed at.
+ * The level is the head's size moved by its risk and the PR's draw, and never lower than the branch's earlier runs
+ * reviewed at.
  */
 export async function review(options: ReviewOptions, deps: ReviewDependencies): Promise<Reviewed> {
 	const root = git(options.root, ["rev-parse", "--show-toplevel"]);
@@ -3858,6 +3858,11 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 		);
 		if (!accepting.every((session) => session.rounds.at(-1)!.alone === true)) {
 			const needed = levelAt(acceptSized.size, risk.tier);
+			// Every level seats two, so only the level the rounds ran at shows a resized head's higher rung never reviewed it.
+			if (LEVELS.indexOf(needed) > LEVELS.indexOf(floor))
+				throw new ReviewInputError(
+					`a head at level ${needed} was last reviewed at level ${floor}; review it again before its findings are accepted`,
+				);
 			const missing = EXTRA_SEATS.slice(0, REVIEWS[needed].seats - 1).find(
 				(seat) => !last.some((round) => round.seat === seat),
 			);
@@ -4603,7 +4608,10 @@ export function roundLines({
 		...classified.usage.map((u) => `usage ${u.turn} input ${u.input} cached ${u.cached} output ${u.output}`),
 		// Held when an earlier head of the branch reviewed higher than this one's size, risk, and draw reach.
 		`level ${level}${shifted(reviewLevel(sized.size, risk.tier), explored) === level ? "" : " held"}`,
-		...(explored === 0 ? [] : [`explored ${explored > 0 ? "+" : ""}${explored}`]),
+		// Only a draw that moved the level, past the XXS..XXL clamp.
+		...(shifted(reviewLevel(sized.size, risk.tier), explored) === reviewLevel(sized.size, risk.tier)
+			? []
+			: [`explored ${explored > 0 ? "+" : ""}${explored}`]),
 		...skipped.map((skip) => `skipped ${skip.harness} ${skip.model} ${skip.effort} ${skip.reason}`),
 	];
 	let number = 0;
