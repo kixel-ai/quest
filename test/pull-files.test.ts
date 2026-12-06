@@ -142,7 +142,7 @@ describe("quest pr list in a fork on GitHub", () => {
 				headSha: "h".repeat(40),
 				author: "agent",
 				updatedAt: "2026-12-01T00:00:00Z",
-				mergeable: "MERGEABLE",
+				mergeable: "mergeable",
 				handedBack: false,
 				hold: null,
 				holdTakenAt: null,
@@ -190,13 +190,13 @@ describe("the files wire", () => {
 			headSha: "a".repeat(40),
 			author: null,
 			updatedAt: "2026-12-01T00:00:00Z",
-			mergeable: "UNKNOWN",
+			mergeable: "unknown",
 			handedBack: true,
 			hold: "quest:active",
 			holdTakenAt: null,
 			autoMerge: false,
 			inMergeQueue: true,
-			reviewStatus: { state: "PENDING", description: null },
+			reviewStatus: { state: "pending", description: null },
 			files: ["a", "b/c"],
 		},
 	];
@@ -205,7 +205,7 @@ describe("the files wire", () => {
 		expect(parseForgeAnswer("files", { value: [{ number: 3, url: "u", files: ["a"] }], asOf: null }).value).toEqual(
 			[{ number: 3, url: "u", files: ["a"] }],
 		);
-		expect(() => parseForgeAnswer("files", { value: [{ ...pulls[0], hold: "quest:other" }], asOf: null })).toThrow(
+		expect(() => parseForgeAnswer("files", { value: [{ ...pulls[0], hold: 1 }], asOf: null })).toThrow(
 			"answer.value[0].hold",
 		);
 	});
@@ -256,7 +256,7 @@ describe("GitHub's files", () => {
 		headSha: HEAD,
 		author: "agent",
 		updatedAt: "2026-12-01T00:00:00Z",
-		mergeable: "MERGEABLE",
+		mergeable: "mergeable",
 		handedBack: false,
 		hold: null,
 		holdTakenAt: null,
@@ -352,15 +352,15 @@ describe("GitHub's files", () => {
 				{
 					...base(1),
 					inMergeQueue: true,
-					reviewStatus: { state: "SUCCESS", description: "quest review passed" },
+					reviewStatus: { state: "success", description: "quest review passed" },
 				},
 			],
 			[2, { ...base(2), draft: true, author: null, handedBack: true }],
-			[3, { ...base(3), draft: true, mergeable: "CONFLICTING" }],
+			[3, { ...base(3), draft: true, mergeable: "conflicting" }],
 			[4, { ...base(4), hold: "quest:active", holdTakenAt: "2026-11-02T00:00:00Z", autoMerge: true }],
 			[5, { ...base(5), hold: "quest:active", holdTakenAt: null }],
 			[6, base(6)],
-			[7, { ...base(7), reviewStatus: { state: "FAILURE", description: null } }],
+			[7, { ...base(7), reviewStatus: { state: "failure", description: null } }],
 			[8, base(8)],
 		]);
 		// No PR body travels in the answer.

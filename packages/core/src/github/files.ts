@@ -1,6 +1,6 @@
 // Every open PR's changed files and triage state, as GitHub lists them: what `gh pr list --json files` gives, without
 // its cap, in one paginated sweep.
-import { ACTIVE_LABEL, type PullFiles, type PullTriage, type Repository, handedBack, isHoldLabel } from "../core";
+import { type PullFiles, type PullTriage, type Repository, handedBack, isHoldLabel } from "../core";
 import { type GitHubReader, type ObjectValue, array, object, repositoryPath, string } from "./client";
 import { REVIEW_CONTEXT } from "./review-trust";
 
@@ -38,10 +38,13 @@ const OPEN = `query OpenFiles($owner: String!, $repo: String!, $after: String) {
 /** The triage state of one `OPEN` node. */
 function triage(node: ObjectValue): PullTriage {
 	const headSha = string(node.headRefOid);
-	const held = array(object(node.labels).nodes).some((label) => isHoldLabel(string(label.name)));
+	const hold =
+		array(object(node.labels).nodes)
+			.map((label) => string(label.name))
+			.find(isHoldLabel) ?? null;
 	// The latest addition of the label; none when it fell outside the events read, so a stale hold is never hidden.
 	const added = array(object(node.timelineItems).nodes)
-		.filter((event) => event.label != null && object(event.label).name === ACTIVE_LABEL)
+		.filter((event) => event.label != null && object(event.label).name === hold)
 		.at(-1);
 	const commit = array(object(node.commits).nodes).map((each) => object(each.commit))[0];
 	// The head's own status only: one on an earlier commit says nothing about it.
@@ -57,17 +60,17 @@ function triage(node: ObjectValue): PullTriage {
 		headSha,
 		author: node.author == null ? null : string(object(node.author).login),
 		updatedAt: string(node.updatedAt),
-		mergeable: string(node.mergeable),
+		mergeable: string(node.mergeable).toLowerCase(),
 		handedBack: handedBack(typeof node.body === "string" ? node.body : ""),
-		hold: held ? ACTIVE_LABEL : null,
-		holdTakenAt: held && added !== undefined ? string(added.createdAt) : null,
+		hold,
+		holdTakenAt: hold !== null && added !== undefined ? string(added.createdAt) : null,
 		autoMerge: node.autoMergeRequest != null,
 		inMergeQueue: node.mergeQueueEntry != null,
 		reviewStatus:
 			status === null
 				? null
 				: {
-						state: string(status.state),
+						state: string(status.state).toLowerCase(),
 						description: typeof status.description === "string" ? status.description : null,
 					},
 	};

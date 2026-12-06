@@ -2,7 +2,6 @@
 // hold, and queue state, claims, activity to wait on, and a PR's discussion; and opening, editing, readying, commenting on, holding,
 // and picking PRs. The reads' types are the wire format Kixel Quest serves them in, so both sides parse the same shapes
 // and neither guesses. Writes go to the forge itself, so they have no wire.
-import { ACTIVE_LABEL } from "./hold";
 import { LEVELS } from "./parse";
 import {
 	type FindingOutcome,
@@ -269,12 +268,12 @@ export interface PullTriage {
 	author: string | null;
 	/** ISO time of the last push, comment, edit, or label. */
 	updatedAt: string;
-	/** GitHub's `MERGEABLE`, `CONFLICTING`, or `UNKNOWN` while it computes. */
+	/** `mergeable`, `conflicting`, or `unknown` while GitHub computes it, as `quest status` reports it. */
 	mergeable: string;
 	/** Its body has a `## Waiting` section, so it waits on the maintainer. */
 	handedBack: boolean;
-	/** The hold label on it, if any. */
-	hold: typeof ACTIVE_LABEL | null;
+	/** The hold label on it, such as `quest:active`, if any. */
+	hold: string | null;
 	/**
 	 * ISO time the hold label was last added; null without a hold, or when the event is past the timeline window read,
 	 * so a later comment or edit never makes a stale hold look fresh.
@@ -285,7 +284,7 @@ export interface PullTriage {
 	/** It is in its base's native merge queue. */
 	inMergeQueue: boolean;
 	/**
-	 * The `quest review` commit status on the head, raw: its GitHub state (`SUCCESS`, `FAILURE`, `PENDING`, `ERROR`) and
+	 * The `quest review` commit status on the head, raw: its state (`success`, `failure`, `pending`, `error`) and
 	 * description. Advisory only, since anyone with commit-status access can set it; null when the head has none.
 	 */
 	reviewStatus: { state: string; description: string | null } | null;
@@ -913,7 +912,7 @@ const pullFiles = shape<PullFiles>({
 	updatedAt: maybe(time),
 	mergeable: maybe(name),
 	handedBack: maybe(boolean),
-	hold: maybe(nullable(oneOf([ACTIVE_LABEL] as const))),
+	hold: maybe(nullable(name)),
 	holdTakenAt: maybe(nullable(time)),
 	autoMerge: maybe(boolean),
 	inMergeQueue: maybe(boolean),
