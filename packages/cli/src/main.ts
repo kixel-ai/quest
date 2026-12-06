@@ -2264,10 +2264,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		});
 
 	const reviewers = LEVELS.map((level) => {
-		const { seats, models } = REVIEWS[level];
-		const named = models.map((e) => `${e.harness} ${e.model} ${e.effort}`);
-		const fallbacks = named.slice(seats);
-		return `${level}, ${seats} seat${seats > 1 ? "s" : ""}: ${named.slice(0, seats).join(" + ")}${fallbacks.length > 0 ? `, falling to ${fallbacks.join(", then ")}` : ""}`;
+		const named = REVIEWS[level].models.map((e) => `${e.harness} ${e.model} ${e.effort}`);
+		return `${level}: ${named.join(" + ")}`;
 	}).join("; ");
 	const classifiers = CLASSIFIERS.map((e) => `${e.harness} ${e.model} ${e.effort}`).join(", then ");
 	/** quest review's exit code for `error`: 2 for a usage error, 3 when no reviewer or classifier could run, else 1. */
@@ -2285,19 +2283,18 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.summary("Have a model no weaker than the latest writer review the committed branch, read-only")
 		.description(
 			"Review the checkout's committed branch against its base with reviewers picked by its review level, never one " +
-				`weaker than the model that changed it last, which may review its own work. The level is the size, one step down for a low risk tier and one up for high, from XXS to XXL, and never lower than an earlier run on the same work reviewed at (the same PR, or a head descending from the one it reviewed, unless that PR merged and this is another), whatever a later head classifies at or an override says. Each level's seats and models (harness, model, effort): ${reviewers}. ` +
-				"The level's models whose model is not avoided fill its seats left to right, a plain priority order, so a later one runs only in place of an earlier one that cannot. A quarter of PRs, drawn from a hash of the PR, move the first model of a level with a fallback last, so the ones after it are measured; the report names it on an explored line. A Git older than 2.41, which has no --attr-source to keep the head's .gitattributes from hiding its hunks from the classifier and reviewers, is a usage error, except under --accept. A reviewer that cannot run, as its CLI or provider reports before any " +
-				"finding is saved, passes its seat to the next model that can: a CLI that is not installed, " +
-				"logged out, or has its login rejected, or sent to a gateway with no credential or one it cannot reach, passes over every model of that CLI, and a model at its usage limit " +
-				"only itself. The run's report names each it passed over and why, and fewer models able to run than the level has seats fail as an outage. A reviewer --harness, --model, " +
-				"or --effort names never passes its seat on. " +
+				`weaker than the model that changed it last, which may review its own work. The level is the size, one step down for a low risk tier and one up for high, from XXS to XXL, moved one more down for a quarter of PRs and one up for another quarter, drawn from a hash of the PR so every round of it draws the same, which the report names on an explored line, and never lower than an earlier run on the same work reviewed at (the same PR, or a head descending from the one it reviewed, unless that PR merged and this is another), whatever a later head classifies at or an override says. Each level seats two reviewers of different families, one Codex and one Claude, with no fallback (harness, model, effort): ${reviewers}. ` +
+				"A Git older than 2.41, which has no --attr-source to keep the head's .gitattributes from hiding its hunks from the classifier and reviewers, is a usage error, except under --accept. A reviewer that cannot run, as its CLI or provider reports before any " +
+				"finding is saved, fails the run as an outage: a CLI that is not installed, " +
+				"logged out, or has its login rejected, or sent to a gateway with no credential or one it cannot reach, or a model at its usage limit. " +
+				"The run's report names each that could not run and why. " +
 				"--exclude-model names each model to avoid, with every model weaker than it; without it, every model " +
 				"weaker than the latest writer is avoided, which only Sonnet is, than any other, " +
 				"so a reviewer is never weaker than the writer: the model the last Implementer line names in the `## Models` record of the body of the branch's open PR. " +
 				"When it names none or an `unknown` model, none is avoided. " +
 				"--harness names the only reviewer instead of the level's seats, at the model and effort of its first entry whose model is not avoided, and --model and " +
 				"--effort override that reviewer's, or without --harness, the first seat's, in place of the entry it names or else the first; a --model the list names, in any spelling such as openai/gpt-6.2-sol, runs on its own entry's harness and effort, passed to the CLI as given, and one it does not at --harness's first entry; a repository whose AGENTS.md names other reviewers " +
-				"passes them. A --harness run keeps the other reviewers' sessions for the next run of the pick, and refuses while one has findings to settle, as a run of the pick does while a reviewer only --harness runs has some. When a seat's model changes, as when the latest writer or a model that cannot run passes the first seat to another CLI, its new session settles the open findings of the reviewer it replaces. The reviewers run at once, and the first to fail stops the others and fails the " +
+				"passes them. A --harness run keeps the other reviewers' sessions for the next run of the pick, and refuses while one has findings to settle, as a run of the pick does while a reviewer only --harness runs has some. When a seat's model changes, as when a higher level seats another model or effort, its new session settles the open findings of the reviewer it replaces. The reviewers run at once, and the first to fail stops the others and fails the " +
 				"run, saving no round. The " +
 				"size is --size, else the size of the quest a quest/ branch names, read from the base's tip so a " +
 				`change cannot lower its own review, else the PR record's Size line, else ${DEFAULT_SIZE}; without --size or --accept, it is raised to the largest size among the leaf quests the change adds or whose title, ## Goal, or ## Plan it edits, each at the larger of its sizes on the merge base and the head, reported as planned. ` +
@@ -2382,7 +2379,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"Prints the size and where it came from, base, and head, its risk tier and reason, the classifier's tier, " +
 				"an overridden line with the tier the maintainer overrode, " +
 				"how it was set (model or paths), and reason, and for a model a classifier line (harness, model, " +
-				"effort, session) and its usage line, a level line, ending in held when an earlier run's level holds it above this head's, an explored line (harness, model, effort) naming the first model the PR moves last, a skipped line (harness, model, effort, reason) for each reviewer passed over, then for each reviewer its harness, model, and " +
+				"effort, session) and its usage line, a level line, ending in held when an earlier run's level holds it above this head's, an explored line, -1 or +1, when the PR's draw moved its level a rung, then for each reviewer its harness, model, and " +
 				"effort, followed by second or third for those seats, session, round, an " +
 				"unchanged line for a repeated round, or an accepted line for a round --accept repeats, a usage line per turn (input tokens, the " +
 				"part read from the prompt cache, and output), a score from 0 to 10 for how ready the head is to land with " +
@@ -2394,7 +2391,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"locking again at Round 5 with findings left); --new so attested starts the checkpoint over at Round 3, and an attestation on an unlocked branch moves nothing. A PR's own build is never locked. " +
 				"`next respond` to fix or refute the findings, or `next done`, and for --accept `next done` or `next stop`. A reply without a valid score " +
 				"fails as any malformed reply does. --json prints " +
-				"one object: `rounds`, one per reviewer, `tallies`, every reviewer's findings across the branch's rounds, `risk`, the head's tier with its classification, `level`, `explored`, the first model moved last or null, `skipped`, each reviewer passed over with its reason, `accepted`, the maintainer's reason under --accept or null, `record`, and `next`.\n\n" +
+				"one object: `rounds`, one per reviewer, `tallies`, every reviewer's findings across the branch's rounds, `risk`, the head's tier with its classification, `level`, `explored`, the PR's draw (-1, 0, or 1) before the XXS..XXL clamp and the level's floor, `skipped`, empty since a reviewer that cannot run fails the run, `accepted`, the maintainer's reason under --accept or null, `record`, and `next`.\n\n" +
 				"When quest runs from the source of the checkout it judges (bun packages/cli/src/bin.ts, or a build there), the round still runs but posts nothing and sets no status: it prints `record skipped: ...` " +
 				"telling you to rerun with an installed quest, and `next stop` where the round found nothing to fix, so a PR can exercise its own review changes without marking itself reviewed.\n\n" +
 				"A fork's own PR can record with a GitHub status alone, and a caller who cannot push to the repository needs no Kixel Quest sign-in and skips recording unless Kixel Quest serves the repository to them. Other recording runs check Kixel Quest sign-in (quest login) and repository coverage before any reviewer runs. " +
@@ -2411,7 +2408,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"with the outcome of each finding of an earlier posted round that this run fixed, refuted, carried forward, or dropped with --new. A carried or dropped finding is marked superseded. Outcomes go to the PR that held the finding and are kept for the branch's next post when the post fails. Notes are not posted. " +
 				"Kixel Quest counts a run toward merging only when its poster can push, and quest status reads the review from its quest review commit status; the PR body is left as is. " +
 				"--accept <reason> needs the QUEST_USER_ASKED=1 prefix, attesting the user's own acceptance pick, else it is a usage error. It runs no reviewer or classifier: it repeats each reviewer's last round of the same head, base, and merge base, failing as a usage error " +
-				"when none classified and reviewed it, when a level lacks its second reviewer's round unless every round ran alone under --harness, or when no finding is open; sets the status to failure " +
+				"when none classified and reviewed it, when a round not run alone under --harness ran at a lower level than the head needs, as after a resize or a lone run that raised the level, when a level lacks its second reviewer's round unless every round ran alone under --harness, or when no finding is open; sets the status to failure " +
 				"described `findings accepted, unrecorded`; posts the rounds as accepted, their findings deferred with the reason; sets the status to success described `findings accepted` once the post is stored; " +
 				"and prints `next done`. When no status is set, as for a token that cannot push, or the post fails, it prints `next stop` and exits 1. With no " +
 				"such PR, several from other repositories that `HEAD` contains, or a remote off GitHub, it prints `record skipped: <why>` and changes nothing.\n\n" +
@@ -2613,7 +2610,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 									tallies,
 									risk,
 									level: reviewed.level,
-									explored: reviewed.explored ?? null,
+									explored: reviewed.explored,
 									skipped,
 									accepted: reviewed.accepted ?? null,
 									record: record ?? null,
