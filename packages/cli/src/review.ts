@@ -3716,10 +3716,6 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 	// The branch's state from before its PR opened, which this PR's head does not continue, as after a rebase or for
 	// unrelated work under a reused name: only the author can say which, with --responses or --new.
 	const unclaimed = earned !== undefined && earned.pull === undefined && pull !== undefined && !continues;
-	if (unclaimed && options.responses === undefined && !options.fresh)
-		throw new ReviewInputError(
-			"the branch's review from before its PR opened is not one this head continues; pass --responses to continue it, or --new to start over",
-		);
 	const prior =
 		earned !== undefined &&
 		(holds(root, earned, head, baseSha, pull, landed) ||
@@ -3734,6 +3730,11 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 	if (held !== null && !asked)
 		throw new ReviewInputError(
 			`the branch is locked at its Round ${held} design checkpoint (next decide), so no reviewer ran; ask the user to pick fixing the findings as recommended, accepting them, dropping the PR, or /quest-advice, then prefix the command with QUEST_USER_ASKED=1 if they picked another round, --new, or --accept`,
+		);
+	// Only once the lock is answered, so a locked branch's first refusal names the user's pick.
+	if (unclaimed && options.responses === undefined && !options.fresh)
+		throw new ReviewInputError(
+			"the branch's review from before its PR opened is not one this head continues; pass --responses to continue it, or --new to start over",
 		);
 	// Unlocking grants two more rounds; an attestation on an unlocked branch moves nothing, so leaving it set never
 	// slides the next checkpoint.
