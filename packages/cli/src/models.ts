@@ -3,18 +3,7 @@
 // the session following it passes as flags. The model check
 // (quest/m1/model-check.md) audits these lists each milestone.
 import { createHash } from "node:crypto";
-import {
-	type Doc,
-	LEVELS,
-	type Level,
-	SIZES,
-	type Size,
-	TIERS,
-	type Tier,
-	onMaintainer,
-	size,
-	waits,
-} from "@kixel-ai/quest-core/core";
+import { type Doc, LEVELS, type Level, SIZES, type Size, TIERS, type Tier, size } from "@kixel-ai/quest-core/core";
 import type { HarnessName } from "./agent";
 
 /** One harness running one model at one effort. */
@@ -207,9 +196,7 @@ export const sameEntry = (a: Model, b: Model): boolean =>
  * the same. An exploring quest ranks the writers with the first last ({@link ranked}), so it starts on Sol and falls to
  * Claude only where Sol cannot run; readouts credit it to the writer that ran. It leaves any running writer A/B, so
  * that readout never counts a quest Sol wrote. Otherwise a quest whose size runs an A/B arm starts
- * on the arm's entry, then the size's list without it; that arm also hashes the path. A `Maintainer:` decision or
- * prose wait leaves it a decision to settle, so it runs the next size's list and no arm, which keeps each arm at its
- * PR's size; an action is only a step for the maintainer, not part of the work.
+ * on the arm's entry, then the size's list without it; that arm also hashes the path.
  */
 export function questWriters(doc: Doc): {
 	arm: Arm | null;
@@ -221,23 +208,10 @@ export function questWriters(doc: Doc): {
 	// `quest check` requires a size of every quest that is not an epic, and only those can be ready.
 	if (sized === null) throw new Error(`${doc.path} has no size`);
 	const explore = explores("writer", doc.path);
-	const decision = waits(doc).some((wait) => onMaintainer(wait) && wait.kind !== "action");
-	const at = rankedSize(doc);
-	if (explore) return { arm: null, cohort: null, explore, models: ranked({ models: WRITERS[at] }, explore) };
-	const arms = decision || COHORT === null ? undefined : ARMS[sized];
-	if (!arms) return { arm: null, cohort: null, explore, models: WRITERS[at] };
+	if (explore) return { arm: null, cohort: null, explore, models: ranked({ models: WRITERS[sized] }, explore) };
+	const arms = COHORT === null ? undefined : ARMS[sized];
+	if (!arms) return { arm: null, cohort: null, explore, models: WRITERS[sized] };
 	const arm = ARM_NAMES[createHash("sha256").update(doc.path).digest()[0]! & 1]!;
 	const entry = arms[arm];
 	return { arm, cohort: COHORT, explore, models: [entry, ...WRITERS[sized].filter((e) => !sameEntry(e, entry))] };
-}
-
-/**
- * The size whose writers rank quest `doc`'s: its own, or the next while a `Maintainer:` decision or prose wait leaves
- * a decision to settle, as {@link questWriters} ranks them.
- */
-export function rankedSize(doc: Doc): Size {
-	const sized = size(doc);
-	if (sized === null) throw new Error(`${doc.path} has no size`);
-	const decision = waits(doc).some((wait) => onMaintainer(wait) && wait.kind !== "action");
-	return decision ? SIZES[Math.min(SIZES.indexOf(sized) + 1, SIZES.length - 1)]! : sized;
 }

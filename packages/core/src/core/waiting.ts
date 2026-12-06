@@ -6,7 +6,7 @@
 // heading hands a draft PR back (claim.ts).
 
 import type { Bullet, Doc, Entry, NestedList, Part } from "./doc";
-import { entries } from "./doc";
+import { ancestors, entries } from "./doc";
 
 /** The section a quest names what it waits on in. */
 export const WAITING = "Waiting";
@@ -225,6 +225,11 @@ export function waits(doc: Doc): Wait[] {
 	return entries(doc, WAITING)
 		.map((entry) => readWait(entry).wait)
 		.filter((wait): wait is Wait => wait !== null);
+}
+
+/** Every `## Waiting` item on `doc` and each epic above it, nearest first: what holds it back from being started. */
+export function standingWaits(docs: readonly Doc[], doc: Doc): Wait[] {
+	return [doc, ...ancestors(docs, doc.path)].flatMap(waits);
 }
 
 /** Whether `wait` is the maintainer's to settle. */

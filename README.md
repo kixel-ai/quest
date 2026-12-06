@@ -134,7 +134,11 @@ value so `m10` follows `m9`. Counts include
 later milestones without moving their candidates ahead of earlier milestones.
 Structural root, milestone, and epic membership does not add to the count;
 real dependencies on an epic still reach its remaining work. Other prerequisites
-may remain for a dependent after the selected quest finishes.
+may remain for a dependent after the selected quest finishes. A ready quest
+with a `## Waiting` item on it or an epic above it is left out, since nobody
+can finish it until that wait clears; `quest unblocked <path>` names each item
+as a `Waiting:` line, and `quest waiting` lists each item under the quest or
+epic that holds it.
 
 ```console
 $ quest --root examples/export unblocked
@@ -161,8 +165,9 @@ upstream repository, or an open PR from that branch in any repository, forks
 included. A branch whose tip is the head of a merged PR holds nothing, since
 its work landed, as is one Kixel Quest's queue closed after landing it (see
 `quest start`); any other closed, unmerged PR's branch still holds its quest. It
-lists each one it skips on stderr with its PR and how long ago that PR was
-last active, so you can decide whether a stale claim should be taken over.
+lists each one it skips on stderr, a held waiting quest included (a
+`--cleared` claim leaves its waits on the base until it lands), with its PR and
+how long ago that PR was last active, so you can decide whether a stale claim should be taken over.
 Claims by PR authors who cannot push to the upstream come last, grouped under
 one line per contributor with their newest activity, so you can decide once
 per author; where the reading token cannot see collaborator permissions, they
@@ -366,7 +371,8 @@ as for `unblocked --unclaimed`, so a fork with its own quests claims on
 itself. It reads
 readiness from the upstream default branch it builds on, not your checkout. It
 fails on a tree `quest check` rejects, which can hide a blocker, and refuses a
-blocked quest and one someone else holds; a rejected push means
+blocked quest, a waiting one (a `## Waiting` item on it or an epic above it),
+and one someone else holds; a rejected push means
 another claimer got there first, and when two PRs race, the earliest open one
 keeps the claim and the later one is closed. A branch left at a merged PR's
 head is replaced, with a lease on that tip. A branch named after the claim
@@ -379,13 +385,19 @@ commit on its base; `quest review` and `quest advise` read a saved review's PR
 the same way. A landing by the retiring host `quest land` daemon, which comments
 under a person's token, does not count. Off GitHub, it pushes the branch without a PR.
 
+`--cleared` claims a waiting quest once you have verified every outside
+party's wait on it and its epics has cleared, without first landing a PR that
+deletes them; the claim's PR deletes them instead. It still refuses while any
+`Maintainer` item remains, decision, action, PC step, or prose: only the
+maintainer settles those, by deleting them on the default branch.
+
 `--release` deletes the branch, with a lease on its tip, and closes its PR, but
 only while the tip is still an empty commit. Once work is on the branch, hand
 the draft back instead: a `## Waiting` section in its body marks it as
 waiting on the maintainer.
 
-`quest start` exits 0 when done, 3 when it refuses (blocked, held, a branch in
-the way, or work on the branch), 2 for invalid arguments, and 1 for other
+`quest start` exits 0 when done, 3 when it refuses (blocked, waiting, held, a
+branch in the way, or work on the branch), 2 for invalid arguments, and 1 for other
 failures. On GitHub it
 uses `GH_TOKEN`, `GITHUB_TOKEN`, or `gh auth token`.
 
@@ -2248,9 +2260,7 @@ Code writes, and Codex's Sol stands behind it:
 | XL | Claude Code `claude-opus-5-5` xhigh, then Codex `gpt-6.2-sol` xhigh |
 
 `quest unblocked --json` lists each ready quest's ranked `models`: its size's
-list, or the next size's while a `Maintainer:` item under its `## Waiting`,
-other than an action, leaves a decision open, since settling it is part of the work; an XL stays
-XL. `/quest-run` starts a quest on the first entry that can run, and falls
+list. `/quest-run` starts a quest on the first entry that can run, and falls
 to the next when its CLI is missing or logged out or it reaches its usage
 limit: it releases a claim with no work and starts again, or records the
 handoff under the draft's `## Waiting` and continues it as an iterate in the
@@ -2261,8 +2271,7 @@ against Claude: a quest explores when the first byte of
 `sha256("writer:<path>")`, its path such as `quest/m0/foo.md`, is below 64, so
 a restart or respawn draws the same. `quest unblocked --json` marks it
 `explore: true` and lists the writers with the first last, so it starts on Sol
-and falls to Claude like any quest where Codex cannot run. An exploring quest
-with a decision open runs the next size's list the same way. It runs no writer
+and falls to Claude like any quest where Codex cannot run. It runs no writer
 A/B arm, so that readout never counts a quest Sol wrote. `quest usage` credits
 each quest to the writer that ran, as it does every other.
 

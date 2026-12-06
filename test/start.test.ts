@@ -1221,6 +1221,37 @@ describe("start on another forge", () => {
 		expect(tip(bare, "quest/m0/epic/two")).toBe("");
 	});
 
+	test("refuses a waiting quest, and --cleared claims it only while every wait is an outside party's", async () => {
+		const { bare, work } = plain();
+		const quest = join(work, ONE);
+		const body = readFileSync(quest, "utf8");
+		land(work, { [ONE]: `${body}\n## Waiting\n\n- moq-dev/moq: a release.\n` });
+		const waiting = await cli("--root", work, "start", ONE);
+		expect(waiting.code).toBe(3);
+		expect(waiting.stdout).toBe("Waiting: moq-dev/moq: a release.\n");
+		expect(waiting.stderr).toContain("quest start --cleared");
+		expect(tip(bare)).toBe("");
+
+		// A Maintainer item on an epic above holds it back whatever --cleared vouches for.
+		const epic = join(work, "quest/m0/epic/README.md");
+		land(work, {
+			"quest/m0/epic/README.md": `${readFileSync(epic, "utf8")}\n## Waiting\n\n- Maintainer (action): log in.\n`,
+		});
+		const maintainer = await cli("--root", work, "start", "--cleared", ONE);
+		expect(maintainer.code).toBe(3);
+		expect(maintainer.stdout).toContain("quest/m0/epic/README.md\n  Waiting: Maintainer (action): log in.\n");
+		expect(tip(bare)).toBe("");
+
+		land(work, { "quest/m0/epic/README.md": EPIC_README });
+		const cleared = await cli("--root", work, "start", "--cleared", ONE);
+		expect(cleared.code, cleared.stderr).toBe(0);
+		expect(tip(bare)).not.toBe("");
+		// Its waits stay on the base until the claim lands, and the claim is still offered for takeover.
+		expect((await cli("--root", work, "unblocked", "--unclaimed")).stderr).toContain(
+			`quest: skipped ${ONE}: held by branch ${BRANCH}, with no open PR\n`,
+		);
+	});
+
 	test.each(["quest", `${BRANCH}/extra`])("refuses with exit 3 while branch %s is in the way", async (blocker) => {
 		const { bare, work } = plain();
 		git(bare, "branch", blocker, "main");
