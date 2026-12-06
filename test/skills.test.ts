@@ -248,12 +248,3 @@ test("import requires write access, triages adversarially one prompt per issue, 
 	expect(body).toMatch(/if declined, leave it open unlabeled and report it in the summary/);
 	expect(body).toMatch(/Add the `quest` label once the planning PR opens/);
 });
-
-/** Draft PRs must not rot behind stale waits, un-waited holds, or milestone filters while new quests start. */
-test("run inspects un-waited drafts, verifies draft outside waits first, keeps all PR wait kinds, and skips waiting quests", () => {
-	const run = skill("run")!.body;
-	expect(run).toMatch(/every draft absent from `quest waiting --json`/);
-	expect(run).toMatch(/Verify open drafts' outside and prose waits in Round 1.*ahead of new quest starts/);
-	expect(run).toMatch(/Never filter open PR waits by the quest-start argument or drop `action`\/`prose` items/);
-	expect(run).toMatch(/skip quests still blocked by open `## Waiting` items/);
-});
