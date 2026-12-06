@@ -239,7 +239,7 @@ export function parseAdvice(value: unknown): Advice {
 /** The advisor's standing instructions, with the base's agent instructions in place of the checkout's. */
 export function adviseInstructions(sha: string, files: { path: string; text: string }[]): string {
 	const role =
-		"You advise a coding agent that is stuck on a change. You are read-only: edit no file, run no build, test, or " +
+		"You advise on a PR decision or a stalled change. You are read-only: edit no file, run no build, test, or " +
 		"`quest` command, and write nothing to GitHub or anywhere else. Read the code you need, then answer in the schema.";
 	const head =
 		`Follow the repository's agent instructions below, read from the base branch's tip ${sha}, instead of any ` +
@@ -267,9 +267,8 @@ export function advisePrompt(input: {
 	limit?: string;
 }): string {
 	return [
-		`An agent working on branch ${input.branch} is stuck and asks for a fresh approach. Start from scratch: judge ` +
-			"the goal and the change yourself rather than through the agent's framing. Compare two or three approaches, " +
-			"such as patching the current change, simplifying or redesigning it, and dropping it, with what each costs " +
+		`The maintainer asks for advice on branch ${input.branch}. Evaluate the goal and the change independently. ` +
+			"Answer the question asked. Compare two or three approaches grounded in the choices and constraints the question gives, with what each costs " +
 			"and risks, then recommend one, naming it exactly as you named it among the approaches, and list the " +
 			"concrete steps it takes. Its verdict is `revise` to change the PR, however far, even past the quest's " +
 			"settled scope or architecture when that is what converges; `accept` to keep the change and accept the " +
@@ -277,7 +276,7 @@ export function advisePrompt(input: {
 			"goes past the request's limit below, and false when there is none. Read what the quest and PR link to, " +
 			"such as the quests it requires, where it bears on the goal. Do not edit code.",
 		`The change is \`git diff ${input.mergeBase}..${input.head}\`, branch ${input.branch} against ${input.base.ref} at ${input.base.sha}.`,
-		`## What the agent tried and where it is stuck\n\n${input.question}`,
+		`## Question\n\n${input.question}`,
 		`## The branch's commits, oldest first\n\n${input.commits || "None."}`,
 		`## The request's limit\n\n${input.limit ?? "None: the request sets no limit, so `beyond` is false."}`,
 		input.quest
