@@ -788,7 +788,8 @@ its `.md` and `.json` variants accept the Bearer token from `quest login`. See
 A read that must not lag the index, such as `quest pr view`, `quest pr list`,
 or the open-PR checks of `quest start`, goes to Kixel Quest's `pulls`, `files`,
 or `view`, which answer from GitHub itself and share an answer between callers
-until a webhook touches its PR or repository, so these reads draw on Kixel
+until a webhook touches its PR or repository (one over 8 MiB is never shared,
+and streams to its caller alone), so these reads draw on Kixel
 Quest's installation rather than the person's quota. A 429 means the person has
 spent their share of those reads, and fails the command, naming its
 `Retry-After`. Writes, such as comments, pushes, and merges, always use the

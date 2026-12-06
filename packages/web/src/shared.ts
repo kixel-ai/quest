@@ -148,10 +148,12 @@ export class Shared {
 			}
 			try {
 				const answer = await this.#wait(key, flight, init?.signal);
+				// One too long to read whole streams to one read, so any other that joined it sends its own.
+				const served = respond(answer);
+				if (served === null) return await this.#alone(reading, api, request, body, init?.signal);
 				// Sent by someone else, perhaps before this read began.
 				if (joined !== undefined) reading.oldest = Math.min(reading.oldest, answer.at);
-				// One too long to read whole streams to one read, so any other that joined it sends its own.
-				return respond(answer) ?? (await this.#alone(reading, api, request, body, init?.signal));
+				return served;
 			} catch (err) {
 				if (err instanceof Refused) reading.refused = err;
 				throw err;
@@ -259,7 +261,11 @@ export class Shared {
 			return answer;
 		}
 		const answered = [...res.headers];
-		if ("stream" in read) return { status: res.status, headers: answered, body: new Streamed(read.stream), at };
+		if ("stream" in read) {
+			// Never served again, as an answer kept from before would be in its place.
+			if (res.status === 200) this.#kept.delete(key);
+			return { status: res.status, headers: answered, body: new Streamed(read.stream), at };
+		}
 		const answer = { status: res.status, headers: answered, body: new TextDecoder().decode(read.whole), at };
 		if (res.status === 200 && !flight.dropped && !failed(request.url, answer.body)) {
 			// Deleted first, so the map stays oldest first for `#expire`.
