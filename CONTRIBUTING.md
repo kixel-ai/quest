@@ -30,11 +30,12 @@ mise exec -- bun run check
 mise exec -- bun run test
 ```
 
+On Unix, the cancellation tests also require GNU `time` on `PATH`.
 The lock covers Linux x64 and arm64, macOS arm64, and Windows x64. Use the Nix
-shell for checks that need ClickHouse, nixfmt, or Nix itself. After a flake
+shell for checks that need ClickHouse, nixfmt, or Nix itself and for the
+commit-pinned token-max used by `quest usage`. After a flake
 tool pin changes, run `bun run --silent quest mise` in `nix develop` and commit
-both mise files. The merge queue's fixer can run the same command when its
-offline check catches drift on a Dependabot PR.
+both mise files. The merge queue checks for drift with cached Nix inputs.
 
 `nix build` builds the package; `nix run -- --help` runs it. `nix flake check`
 builds the Nix package and validates the repository's quest tree.

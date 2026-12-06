@@ -15,6 +15,10 @@ backend = "core:bun"
 specifiers = ["1.4.4"]
 [tools.bun."platforms.linux-x64"]
 url = "https://example.com/bun.zip"
+[tools.bun."platforms.linux-arm64"]
+url = "https://example.com/bun-arm64.zip"
+[tools.bun."platforms.macos-arm64"]
+url = "https://example.com/bun-macos.zip"
 `;
 
 test("maps published versions and tag prefixes, skipping wrappers and explicitly ignored packages", () => {
@@ -28,6 +32,7 @@ test("maps published versions and tag prefixes, skipping wrappers and explicitly
 		{ pname: "bws", version: "2.1.0" },
 		{ pname: null, version: null, name: "bws" },
 		{ pname: "quest", version: "24601ee" },
+		{ pname: "token-max", version: "0.1.1" },
 		{ pname: "mise", version: "2026.10.17" },
 		{ pname: "clickhouse", version: "26.10.4.207-stable" },
 		{ pname: "rustc", version: "1.95.0" },
@@ -96,7 +101,22 @@ test("checks exact lock versions, backends, specifiers, options, and available d
 	expect(() => checkLock(bunLock.replace('url = "https://example.com/bun.zip"', ""), tools)).toThrow(
 		"missing download URLs",
 	);
-	expect(() => checkLock(bunLock + '\n[[tools.node]]\nversion = "24.22.2"\n', tools)).toThrow("stale tools: node");
+	expect(() => checkLock(bunLock, tools, { platforms: ["linux-x64", "windows-x64"] })).toThrow(
+		"mise.lock has no downloads for bun@1.4.4 on windows-x64",
+	);
+	const withTask =
+		bunLock +
+		`[[tools.bun]]
+version = "1.4.3"
+backend = "core:bun"
+specifiers = ["1.4.3"]
+[[tools.node]]
+version = "24.22.2"
+backend = "core:node"
+specifiers = ["24"]
+`;
+	expect(() => checkLock(withTask, tools)).toThrow("stale entry for bun");
+	checkLock(withTask, tools, { config: parse('[tasks.compat]\ntools = { bun = "1.4.3", node = "24" }\n') });
 });
 
 function setup() {
@@ -133,59 +153,65 @@ printf '%s\\n' "$NIX_PACKAGES"`,
 	};
 }
 
-test.if(process.platform !== "win32")("syncs from a selected shell and checks without running mise", () => {
+test.if(process.platform !== "win32")("syncs from a selected shell and checks without running mise", async () => {
 	const { root, subdir, env, runLog, stub } = setup();
 	const selected = { shell: "tools", lock: true };
 	const configPath = join(root, "mise.toml");
 	const lockPath = join(root, "mise.lock");
-	expect(() => mise(subdir, { ...selected, check: true }, env)).toThrow(
+	await expect(mise(subdir, { ...selected, check: true }, env)).rejects.toThrow(
 		"mise.toml is missing\nRegenerate from the repository root with `quest mise --shell tools`",
 	);
 	writeFileSync(configPath, '[settings]\nlockfile_platforms = ["linux-x64"]\n');
-	mise(subdir, selected, env);
+	await mise(subdir, selected, env);
 	expect(runLog()).toContain(`.#devShells.${nixSystem()}.tools`);
 	expect(runLog()).toContain(`mise -y -C ${root} lock --platform linux-x64`);
-	mise(subdir, { ...selected, platform: "linux-arm64, macos-arm64" }, env);
+	await mise(subdir, { ...selected, platform: "linux-arm64, macos-arm64" }, env);
 	expect(runLog()).toContain("lock --platform linux-arm64,macos-arm64");
 
 	stub("mise", "exit 90");
 	const config = readFileSync(configPath, "utf8");
-	mise(subdir, { ...selected, check: true }, env);
+	await mise(subdir, { ...selected, check: true }, env);
+	await expect(mise(subdir, { ...selected, check: true, platform: "windows-x64" }, env)).rejects.toThrow(
+		"quest mise --shell tools --platform windows-x64",
+	);
 	expect(runLog().match(/^mise /gm)).toHaveLength(2);
 	expect(runLog()).toContain("nix eval --no-update-lock-file --offline");
 	expect(readFileSync(configPath, "utf8")).toBe(config);
 	expect(readFileSync(lockPath, "utf8")).toBe(bunLock);
 	rmSync(lockPath);
-	expect(() => mise(subdir, { ...selected, check: true }, env)).toThrow("mise.lock is missing");
-	mise(subdir, { ...selected, lock: false, check: true }, env);
-	mise(subdir, { ...selected, lock: false }, env);
+	await expect(mise(subdir, { ...selected, check: true }, env)).rejects.toThrow("mise.lock is missing");
+	await mise(subdir, { ...selected, lock: false, check: true }, env);
+	await mise(subdir, { ...selected, lock: false }, env);
 	expect(existsSync(lockPath)).toBe(false);
 
 	const prefixed = { ...env, NIX_PACKAGES: '[{"pname":"bws","version":"2.1.0"}]' };
-	mise(subdir, { ...selected, lock: false }, prefixed);
-	mise(subdir, { ...selected, lock: false, check: true }, prefixed);
+	await mise(subdir, { ...selected, lock: false }, prefixed);
+	await mise(subdir, { ...selected, lock: false, check: true }, prefixed);
 });
 
-test.if(process.platform !== "win32")("refuses unknown packages and restores the files if mise lock fails", () => {
-	const { root, env, runLog, stub } = setup();
-	const options = { shell: "default", lock: true };
-	const configPath = join(root, "mise.toml");
-	const lockPath = join(root, "mise.lock");
-	const oldConfig = '[tools]\nbun = "1.2.0"\n';
-	const oldLock = bunLock.replaceAll("1.4.4", "1.2.0");
-	writeFileSync(configPath, oldConfig);
-	writeFileSync(lockPath, oldLock);
-	expect(() => mise(root, { ...options, check: true }, { ...env, NIX_PACKAGES: '[{"pname":"unexpected"}]' })).toThrow(
-		"unclassified dev shell packages: unexpected",
-	);
-	expect(runLog()).not.toContain("\nmise ");
+test.if(process.platform !== "win32")(
+	"refuses unknown packages and restores the files if mise lock fails",
+	async () => {
+		const { root, env, runLog, stub } = setup();
+		const options = { shell: "default", lock: true };
+		const configPath = join(root, "mise.toml");
+		const lockPath = join(root, "mise.lock");
+		const oldConfig = '[tools]\nbun = "1.2.0"\n';
+		const oldLock = bunLock.replaceAll("1.4.4", "1.2.0");
+		writeFileSync(configPath, oldConfig);
+		writeFileSync(lockPath, oldLock);
+		await expect(
+			mise(root, { ...options, check: true }, { ...env, NIX_PACKAGES: '[{"pname":"unexpected"}]' }),
+		).rejects.toThrow("unclassified dev shell packages: unexpected");
+		expect(runLog()).not.toContain("\nmise ");
 
-	writeFileSync(join(root, "package.json"), '{"repository":"github:kixel-ai/quest"}');
-	expect(() => mise(root, { ...options, check: true }, env)).toThrow(
-		"Regenerate from the repository root with `bun run --silent quest mise`",
-	);
-	stub("mise", 'printf "incomplete" > "$3/mise.lock"\nexit 2');
-	expect(() => mise(root, options, env)).toThrow("mise lock failed (2)");
-	expect(readFileSync(configPath, "utf8")).toBe(oldConfig);
-	expect(readFileSync(lockPath, "utf8")).toBe(oldLock);
-});
+		writeFileSync(join(root, "package.json"), '{"repository":"github:kixel-ai/quest"}');
+		await expect(mise(root, { ...options, check: true }, env)).rejects.toThrow(
+			"Regenerate from the repository root with `bun run --silent quest mise`",
+		);
+		stub("mise", 'printf "incomplete" > "$3/mise.lock"\nexit 2');
+		await expect(mise(root, options, env)).rejects.toThrow("mise lock failed (2)");
+		expect(readFileSync(configPath, "utf8")).toBe(oldConfig);
+		expect(readFileSync(lockPath, "utf8")).toBe(oldLock);
+	},
+);

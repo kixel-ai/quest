@@ -125,32 +125,27 @@
             default = quest;
           };
           apps.default = flake-utils.lib.mkApp { drv = quest; };
-          shell.packages =
-            with pkgs;
-            [
-              # Installs dependencies, runs every script and tool, and compiles the release binaries.
-              bun
-              nodejs_24
-              just
-              jq
-              git
-              gh
-              # Exports and prices `quest usage`'s sessions.
-              token-max.packages.${system}.default
-              direnv
-              actionlint
-              zizmor
-              shellcheck
-              shfmt
-              nixfmt
-              # GNU time, which the gate's cancellation tests put between Bash and their leaf.
-              time
-              # The visibility server's database, which packages/server's tests start a throwaway copy of.
-              clickhouse
-            ]
-            # `flock` (the land daemon's repository lock) and `script` (the tests' terminal), which
-            # self-hosted NixOS runners don't otherwise provide.
-            ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.util-linux ];
+          shell.packages = with pkgs; [
+            # Installs dependencies, runs every script and tool, and compiles the release binaries.
+            bun
+            nodejs_24
+            just
+            jq
+            git
+            gh
+            # Exports and prices `quest usage`'s sessions.
+            token-max.packages.${system}.default
+            direnv
+            actionlint
+            zizmor
+            shellcheck
+            shfmt
+            nixfmt
+            # GNU time, which the gate's cancellation tests put between Bash and their leaf.
+            time
+            # The visibility server's database, which packages/server's tests start a throwaway copy of.
+            clickhouse
+          ];
           # The time zone database ClickHouse resolves the local zone against, since self-hosted NixOS runners
           # have no /usr/share/zoneinfo.
           shell.env.TZDIR = "${pkgs.tzdata}/share/zoneinfo";

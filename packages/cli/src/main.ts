@@ -499,17 +499,20 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"Each named package must be mapped to a mise tool or explicitly ignored by Quest. " +
 				"Checking uses locally cached Nix inputs and does not run mise.",
 		)
-		.option("--check", "Verify the config and lockfile without writing or fetching")
+		.option("--check", "Verify the mise files from cached Nix inputs")
 		.option("--no-lock", "Skip generating or checking mise.lock")
-		.option("--platform <list>", "Comma-separated platforms to lock, overriding settings.lockfile_platforms")
+		.option(
+			"--platform <list>",
+			"Comma-separated platforms to lock or check, overriding settings.lockfile_platforms",
+		)
 		.option("--shell <name>", "Nix dev shell to read", "default")
 		.action((opts: Parameters<typeof mise>[1]) => {
-			try {
-				mise(root(), opts, process.env);
-			} catch (error) {
-				warn(error instanceof Error ? error.message : String(error));
-				code = 1;
-			}
+			pending = mise(root(), opts, process.env)
+				.then(() => 0)
+				.catch((error: unknown) => {
+					warn(error instanceof Error ? error.message : String(error));
+					return 1;
+				});
 		});
 
 	program

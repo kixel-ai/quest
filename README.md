@@ -1683,9 +1683,9 @@ Quest are installed separately. Rust still comes from `rust-toolchain.toml`.
 Run sync inside `nix develop` for a shell built with `quest.lib.mkFlake`, which
 provides mise. The default lock platforms are Linux x64 and arm64, macOS arm64,
 and Windows x64. Set `settings.lockfile_platforms` in `mise.toml` to choose
-platforms for the repository, or pass `--platform` for one run. Mise skips
-platforms an upstream release does not provide. `--check` verifies the pinned
-tools and their lock entries without running mise.
+platforms for the repository, or pass `--platform` for one sync or check. Mise
+skips platforms an upstream release does not provide. `--check` verifies the
+pins and requires downloads for mapped tools with known platform support.
 
 ## Run CI tests from quest.toml
 
@@ -2201,8 +2201,9 @@ It adds to what `perSystem` returns, for each of `systems` (`x86_64-linux`,
 `aarch64-linux`, and `aarch64-darwin` unless set), with nixpkgs imported with
 `overlays`:
 
-- `devShells.default`, `pkgs.mkShell` called with `shell`, holding `quest`
-  and the repository's `treefmt`. It sets `QUEST_DEV_SHELL` to the nearest
+- `devShells.default`, `pkgs.mkShell` called with `shell`, holding `quest`,
+  `mise`, the repository's `treefmt`, and `util-linux` on Linux for `flock`.
+  It sets `QUEST_DEV_SHELL` to the nearest
   directory up holding `flake.nix`, so `quest test` and `quest fmt` run
   there without entering the shell again once they confirm its toolchain is
   that checkout's. Its derivation holds no bytes of `flake.nix` or

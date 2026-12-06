@@ -5,18 +5,20 @@ import { isDeepStrictEqual } from "node:util";
 
 import { parse, stringify, TomlError, type TomlTable } from "smol-toml";
 import { git } from "./git";
+import { lockFile } from "./lock";
 import { requireProgram } from "./program";
 import { nixSystem } from "./task-cache";
 
 type ToolOptions = { version_prefix?: string; bin?: string };
-type Mapping = string | ({ backend: string } & ToolOptions);
+type Mapping = string | ({ backend: string; partial?: boolean } & ToolOptions);
 
 const NIX_TO_MISE = new Map<string, Mapping>([
 	["actionlint", "aqua:rhysd/actionlint"],
 	["bun", "core:bun"],
-	["bws", { backend: "github:bitwarden/sdk-sm", version_prefix: "bws-v" }],
-	["cargo-audit", { backend: "github:RustSec/rustsec", version_prefix: "cargo-audit/v" }],
-	["cargo-hakari", { backend: "github:guppy-rs/guppy", version_prefix: "cargo-hakari-" }],
+	// Multi-tool projects have releases with different platform sets.
+	["bws", { backend: "github:bitwarden/sdk-sm", version_prefix: "bws-v", partial: true }],
+	["cargo-audit", { backend: "github:RustSec/rustsec", version_prefix: "cargo-audit/v", partial: true }],
+	["cargo-hakari", { backend: "github:guppy-rs/guppy", version_prefix: "cargo-hakari-", partial: true }],
 	["direnv", { backend: "github:direnv/direnv", bin: "direnv" }],
 	["gh", "aqua:cli/cli"],
 	["jq", "aqua:jqlang/jq"],
@@ -25,17 +27,17 @@ const NIX_TO_MISE = new Map<string, Mapping>([
 	["ShellCheck", "aqua:koalaman/shellcheck"],
 	["shellcheck", "aqua:koalaman/shellcheck"],
 	["shfmt", "aqua:mvdan/sh"],
-	["token-max", "github:kixel-ai/token-max"],
 	["uv", "aqua:astral-sh/uv"],
 	["zizmor", "aqua:zizmorcore/zizmor"],
 ]);
 
 const IGNORED_PNAMES = new Set([
-	// Bootstrap tools and the separately installed Quest, whose merge-driver pin need not be a release.
+	// Bootstrap tools and commit pins that need not correspond to published releases.
 	"git",
 	"mise",
 	"nix",
 	"quest",
+	"token-max",
 	// Rust comes from rust-toolchain.toml, and Python environments from uv.
 	"cargo",
 	"clippy",
@@ -77,7 +79,11 @@ const SHELL_INPUTS = `shell: map
   (p: { pname = p.pname or null; version = p.version or null; name = p.name or null; })
   ((shell.nativeBuildInputs or []) ++ (shell.buildInputs or []))`;
 
-type Tool = { backend: string; version: string; options: ToolOptions };
+type Tool = { backend: string; version: string; options: ToolOptions; supportedPlatforms: readonly string[] };
+
+function toolName(backend: string): string {
+	return backend.replace(/^core:/, "");
+}
 
 /** Classify Nix shell inputs and derive the exact mise requests. */
 export function mappedTools(inputs: unknown): Map<string, Tool> {
@@ -97,9 +103,9 @@ export function mappedTools(inputs: unknown): Map<string, Tool> {
 		}
 		if (typeof version !== "string" || !version.trim())
 			throw new Error(`dev shell package ${pname} has no version`);
-		const { backend, ...options } = typeof mapping === "string" ? { backend: mapping } : mapping;
-		const key = backend.startsWith("core:") ? backend.slice("core:".length) : backend;
-		const tool = { backend, version, options };
+		const { backend, partial, ...options } = typeof mapping === "string" ? { backend: mapping } : mapping;
+		const key = toolName(backend);
+		const tool = { backend, version, options, supportedPlatforms: partial ? [] : DEFAULT_PLATFORMS };
 		if (tools.has(key) && !isDeepStrictEqual(tools.get(key), tool))
 			throw new Error(`dev shell has conflicting versions for mise tool ${key}`);
 		tools.set(key, tool);
@@ -167,36 +173,89 @@ function table(value: unknown): value is TomlTable {
 	return typeof value === "object" && value !== null && Object.getPrototypeOf(value) === null;
 }
 
+// Mise locks task-local requests alongside [tools], including a second version of a shell tool.
+function taskRequests(config: TomlTable | undefined): Map<string, Set<string>> {
+	const result = new Map<string, Set<string>>();
+	for (const group of [config?.tasks, config?.task_templates]) {
+		if (!table(group)) continue;
+		for (const task of Object.values(group)) {
+			if (!table(task) || !table(task.tools)) continue;
+			for (const [name, tool] of Object.entries(task.tools)) {
+				let request = typeof tool === "string" ? tool : undefined;
+				if (table(tool)) {
+					if (typeof tool.version === "string") request = tool.version;
+					for (const kind of ["prefix", "path", "ref"])
+						if (typeof tool[kind] === "string") request = `${kind}:${tool[kind]}`;
+				}
+				if (request === undefined) continue;
+				const key = toolName(name);
+				if (!result.has(key)) result.set(key, new Set());
+				result.get(key)!.add(request);
+			}
+		}
+	}
+	return result;
+}
+
 /** Verify that the lock covers exactly the derived versions, backends, and options. */
-export function checkLock(text: string, tools: ReadonlyMap<string, Tool>): void {
+export function checkLock(
+	text: string,
+	tools: ReadonlyMap<string, Tool>,
+	{ config, platforms = [] }: { config?: TomlTable; platforms?: readonly string[] } = {},
+): void {
 	const lock = parse(text);
-	const entries = lock.tools ?? Object.create(null);
+	const entries: unknown = lock.tools ?? Object.create(null);
 	if (!table(entries)) throw new Error("mise.lock has an invalid tools table");
-	for (const [name, { backend, version, options }] of tools) {
+	const legacy = lock.lockfile_version === undefined || lock.lockfile_version === 0;
+	const specifiers = (entry: TomlTable): string[] => {
+		const specs = legacy ? [entry.version] : entry.specifiers;
+		return Array.isArray(specs) && specs.every((value) => typeof value === "string") ? specs : [];
+	};
+	const matched = new Map<TomlTable, string>();
+	for (const [name, { backend, version, options, supportedPlatforms }] of tools) {
 		const versions = entries[name];
-		const entry = Array.isArray(versions) && versions.length === 1 ? versions[0] : undefined;
 		// mise records resolution options in the lock. bin only names the installed file.
 		const { bin: _, ...resolution } = options;
-		if (
-			!table(entry) ||
-			entry.version !== version ||
-			entry.backend !== backend ||
-			(entry.options !== undefined && !table(entry.options)) ||
-			!isDeepStrictEqual({ ...entry.options }, resolution) ||
-			(lock.lockfile_version !== undefined &&
-				lock.lockfile_version !== 0 &&
-				!isDeepStrictEqual(entry.specifiers, [version]))
-		)
+		const matches = Array.isArray(versions)
+			? versions.filter(
+					(entry): entry is TomlTable =>
+						table(entry) &&
+						entry.version === version &&
+						entry.backend === backend &&
+						(entry.options === undefined || table(entry.options)) &&
+						isDeepStrictEqual({ ...entry.options }, resolution) &&
+						specifiers(entry).includes(version),
+				)
+			: [];
+		if (matches.length !== 1)
 			throw new Error(`mise.lock does not lock ${name}@${version} with its configured backend and options`);
-		const platforms = Object.entries(entry).filter(([key]) => key.startsWith("platforms."));
+		const entry = matches[0]!;
+		matched.set(entry, version);
+		const downloads = Object.entries(entry).filter(([key]) => key.startsWith("platforms."));
 		if (
-			platforms.length === 0 ||
-			platforms.some(([, info]) => !table(info) || typeof info.url !== "string" || !info.url)
+			downloads.length === 0 ||
+			downloads.some(([, info]) => !table(info) || typeof info.url !== "string" || !info.url)
 		)
 			throw new Error(`mise.lock has missing download URLs for ${name}@${version}`);
+		const missing = platforms.filter(
+			(platform) => supportedPlatforms.includes(platform) && !Object.hasOwn(entry, `platforms.${platform}`),
+		);
+		if (missing.length > 0)
+			throw new Error(`mise.lock has no downloads for ${name}@${version} on ${missing.join(", ")}`);
 	}
-	const stale = Object.keys(entries).filter((name) => !tools.has(name));
-	if (stale.length > 0) throw new Error(`mise.lock has stale tools: ${stale.join(", ")}`);
+	const tasks = taskRequests(config);
+	for (const [name, versions] of Object.entries(entries)) {
+		if (!Array.isArray(versions) || versions.length === 0) throw new Error(`mise.lock has no versions for ${name}`);
+		for (const entry of versions) {
+			const specs = table(entry) ? specifiers(entry) : [];
+			if (
+				!table(entry) ||
+				specs.length === 0 ||
+				specs.some((spec) => spec !== matched.get(entry) && !tasks.get(name)?.has(spec))
+			)
+				throw new Error(`mise.lock has a stale entry for ${name}`);
+		}
+	}
 }
 
 function readFile(path: string): string | undefined {
@@ -206,8 +265,8 @@ function readFile(path: string): string | undefined {
 	return readFileSync(path, "utf8");
 }
 
-function lockedPlatforms(config: string, override: string | undefined): string {
-	const settings = parse(config).settings;
+function lockedPlatforms(config: TomlTable, override: string | undefined): string[] {
+	const settings = config.settings;
 	const configured = table(settings) ? settings.lockfile_platforms : undefined;
 	const platforms =
 		override === undefined ? (configured ?? DEFAULT_PLATFORMS) : override.split(",").map((s) => s.trim());
@@ -217,13 +276,13 @@ function lockedPlatforms(config: string, override: string | undefined): string {
 		platforms.some((p) => typeof p !== "string" || !/^[a-z0-9]+(?:-[a-z0-9]+)+$/.test(p))
 	)
 		throw new Error("expected a nonempty list of mise platforms such as linux-x64,macos-arm64");
-	return platforms.join(",");
+	return platforms as string[];
 }
 
 type Options = { check?: boolean; lock: boolean; platform?: string; shell: string };
 
 /** Sync the repository's mise files from its flake, or verify them without reaching the network. */
-export function mise(root: string, options: Options, env: NodeJS.ProcessEnv): void {
+export async function mise(root: string, options: Options, env: NodeJS.ProcessEnv): Promise<void> {
 	const top = git(root, ["rev-parse", "--show-toplevel"]);
 	const { shell, check, lock } = options;
 	if (!/^[A-Za-z0-9_-]+$/.test(shell)) throw new Error("expected a dev shell name, such as default");
@@ -271,15 +330,19 @@ export function mise(root: string, options: Options, env: NodeJS.ProcessEnv): vo
 	const tools = mappedTools(JSON.parse(result.stdout));
 
 	if (check) {
+		let platformArg = "";
 		try {
 			const config = readFile(join(top, "mise.toml"));
 			if (config === undefined) throw new Error("mise.toml is missing");
-			if (!isDeepStrictEqual(parse(config).tools, requests(tools)))
+			const parsed = parse(config);
+			if (!isDeepStrictEqual(parsed.tools, requests(tools)))
 				throw new Error(`mise.toml [tools] differs from ${target} in flake.nix`);
 			if (lock) {
+				const platforms = lockedPlatforms(parsed, options.platform);
+				if (options.platform !== undefined) platformArg = ` --platform ${platforms.join(",")}`;
 				const text = readFile(join(top, "mise.lock"));
 				if (text === undefined) throw new Error("mise.lock is missing");
-				checkLock(text, tools);
+				checkLock(text, tools, { config: parsed, platforms });
 			}
 		} catch (error) {
 			let checkout = false;
@@ -289,18 +352,19 @@ export function mise(root: string, options: Options, env: NodeJS.ProcessEnv): vo
 			} catch {
 				// Only Quest's own package manifest changes the regeneration command.
 			}
-			const command = `${checkout ? "bun run --silent " : ""}quest mise${shell === "default" ? "" : ` --shell ${shell}`}${lock ? "" : " --no-lock"}`;
+			const command = `${checkout ? "bun run --silent " : ""}quest mise${shell === "default" ? "" : ` --shell ${shell}`}${platformArg}${lock ? "" : " --no-lock"}`;
 			throw new Error(`${(error as Error).message}\nRegenerate from the repository root with \`${command}\`.`);
 		}
 		return;
 	}
 
 	const marker = resolve(top, git(top, ["rev-parse", "--git-path", "quest-mise.lock"]));
-	writeFileSync(marker, `${process.pid}\n`, { flag: "wx" });
+	const release = await lockFile(marker);
+	if (release === null) throw new Error("another quest mise sync holds this worktree");
 	try {
 		sync(top, tools, options, env);
 	} finally {
-		rmSync(marker);
+		await release();
 	}
 }
 
@@ -315,11 +379,12 @@ function sync(top: string, tools: ReadonlyMap<string, Tool>, options: Options, e
 	}
 
 	const program = requireProgram("mise", env);
-	const platforms = lockedPlatforms(next, options.platform);
+	const parsed = parse(next);
+	const platforms = lockedPlatforms(parsed, options.platform);
 	const previousLock = readFile(lockPath);
 	try {
 		if (next !== config) writeFileSync(configPath, next);
-		const result = spawnSync(program, ["-y", "-C", top, "lock", "--platform", platforms], {
+		const result = spawnSync(program, ["-y", "-C", top, "lock", "--platform", platforms.join(",")], {
 			cwd: top,
 			env,
 			stdio: ["ignore", "inherit", "inherit"],
@@ -330,7 +395,7 @@ function sync(top: string, tools: ReadonlyMap<string, Tool>, options: Options, e
 		if (tools.size === 0 && readFile(lockPath) === previousLock) writeFileSync(lockPath, "# No tools to lock.\n");
 		const text = readFile(lockPath);
 		if (text === undefined) throw new Error("mise lock did not create mise.lock");
-		checkLock(text, tools);
+		checkLock(text, tools, { config: parsed, platforms });
 	} catch (error) {
 		for (const [path, previous] of [
 			[configPath, config],

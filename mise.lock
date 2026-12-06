@@ -263,35 +263,6 @@ url = "https://github.com/direnv/direnv/releases/download/v2.38.2/direnv.windows
 url_api = "https://api.github.com/repos/direnv/direnv/releases/assets/627455613"
 provenance = "github-attestations"
 
-[[tools."github:kixel-ai/token-max"]]
-version = "0.1.1"
-backend = "github:kixel-ai/token-max"
-specifiers = ["0.1.1"]
-
-[tools."github:kixel-ai/token-max"."platforms.linux-arm64"]
-checksum = "sha256:449852ad21895e0c372b55a46c6748553a4b4ba83a47ea5b715943273850a97d"
-url = "https://github.com/kixel-ai/token-max/releases/download/v0.1.1/token-max-aarch64-unknown-linux-gnu-v0.1.1.tgz"
-url_api = "https://api.github.com/repos/kixel-ai/token-max/releases/assets/819045703"
-provenance = "github-attestations"
-
-[tools."github:kixel-ai/token-max"."platforms.linux-x64"]
-checksum = "sha256:08eabec456e7bdd67d853a9f46313519de0b11dc88a6dd6743a1ac5136c9f1c8"
-url = "https://github.com/kixel-ai/token-max/releases/download/v0.1.1/token-max-x86_64-unknown-linux-gnu-v0.1.1.tgz"
-url_api = "https://api.github.com/repos/kixel-ai/token-max/releases/assets/819045613"
-provenance = "github-attestations"
-
-[tools."github:kixel-ai/token-max"."platforms.macos-arm64"]
-checksum = "sha256:611f017f05d3eb5b90f8305927365dbb1722bad688b691944da2e406f285381b"
-url = "https://github.com/kixel-ai/token-max/releases/download/v0.1.1/token-max-aarch64-apple-darwin-v0.1.1.tgz"
-url_api = "https://api.github.com/repos/kixel-ai/token-max/releases/assets/819046097"
-provenance = "github-attestations"
-
-[tools."github:kixel-ai/token-max"."platforms.windows-x64"]
-checksum = "sha256:1bd4096a4b2046f92749c2a7468b564ed310ee2ba1fe342c8f6894d10ebaffcb"
-url = "https://github.com/kixel-ai/token-max/releases/download/v0.1.1/token-max-x86_64-pc-windows-msvc-v0.1.1.tgz"
-url_api = "https://api.github.com/repos/kixel-ai/token-max/releases/assets/819046182"
-provenance = "github-attestations"
-
 [[tools.node]]
 version = "24.22.2"
 backend = "core:node"
