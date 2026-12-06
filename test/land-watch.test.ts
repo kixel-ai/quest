@@ -2318,6 +2318,9 @@ git commit -qm 'disable render_timeout'`;
 		const tree = execFileSync("git", ["-C", repo.origin, "write-tree"], { env, encoding: "utf8" }).trim();
 		const fixed = git(repo.origin, "commit-tree", tree, "-p", head, "-m", "fix render_timeout");
 		git(repo.origin, "update-ref", "refs/heads/main", fixed);
+		// Not while its pull request still reads as open, as one built on an older base may be.
+		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([]);
+		github.pulls.find((pull) => pull.number === 9)!.state = "MERGED";
 		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([
 			"reset render-timeout: quest/m0/flaky/render-timeout.md left main",
 		]);
