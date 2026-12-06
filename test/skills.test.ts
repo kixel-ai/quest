@@ -172,11 +172,11 @@ test("consequential decisions block and every unasked choice shows at the pick",
 	);
 });
 
-test("questions and grill give each item its own question and batch independent questions into one call", () => {
+test("questions and grill give each item its own question and batch independent questions into multi-question calls", () => {
 	expect(GUIDE).toMatch(/Give each issue, PR, wait, or independent decision its own self-contained question/);
 	expect(GUIDE).toMatch(/batch pending independent questions together into one multi-question dialog call/);
 	expect(skill("plan")!.instructions).toMatch(
-		/batch every decision.*into one multi-question dialog call with each decision as its own question/,
+		/batch every decision.*into multi-question calls up to the tool's per-call cap.*with each decision as its own question/,
 	);
 });
 
