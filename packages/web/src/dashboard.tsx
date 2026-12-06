@@ -47,6 +47,10 @@ const PULL_LABELS: Record<PullState, string> = {
 	draft: "draft",
 };
 
+/** An open pull request's stage, each in exactly one: still a draft, ready, or on its way into the base. */
+export const OPEN_STAGES = ["draft", "ready", "merging"] as const;
+export type OpenStage = (typeof OPEN_STAGES)[number];
+
 /**
  * The lists the stuck counts open: what the queue dropped, and claims by quiet. What waits on the person is the
  * inbox's, which counts it the one way.
@@ -71,6 +75,10 @@ const PULL_STATE = `CASE WHEN p.merge_queue IS NOT NULL THEN 'queued' WHEN p.lan
 	WHEN p.draft = 1 THEN 'draft'
 	WHEN json_extract(p.review_record, '$.state') IN ('current', 'diff-identical') THEN 'reviewed' ELSE 'review' END`;
 
+// Merging covers both ways a PR waits to land: in the merge queue, or picked with auto-merge until its checks pass.
+const OPEN_STAGE = `CASE WHEN p.merge_queue IS NOT NULL OR p.auto_merge IS NOT NULL THEN 'merging'
+	WHEN p.draft = 1 THEN 'draft' ELSE 'ready' END`;
+
 /** A repository the person can read. */
 export interface Repo {
 	id: number;
@@ -81,10 +89,12 @@ export interface Repo {
 	indexed: boolean;
 }
 
-/** How many quests and pull requests are in each state. */
+/** How many quests and pull requests are in each state, open PRs by stage, and open issues no quest tracks. */
 export interface Counts {
 	quests: Record<QuestState, number>;
 	pulls: Record<PullState, number>;
+	open: Record<OpenStage, number>;
+	issues: number;
 }
 
 /** The home page's numbers: every repository's counts and their total, and how many are stuck. */
@@ -98,6 +108,8 @@ function empty(): Counts {
 	return {
 		quests: Object.fromEntries(QUEST_STATES.map((s) => [s, 0])) as Record<QuestState, number>,
 		pulls: Object.fromEntries(PULL_STATES.map((s) => [s, 0])) as Record<PullState, number>,
+		open: Object.fromEntries(OPEN_STAGES.map((s) => [s, 0])) as Record<OpenStage, number>,
+		issues: 0,
 	};
 }
 
@@ -151,12 +163,14 @@ export async function summary(env: Env, person: number): Promise<Summary> {
 				`SELECT (SELECT COUNT(*) FROM quests q WHERE q.claimed = 1 AND q.claim_url IS NULL)
 				+ (SELECT COUNT(*) FROM pulls p WHERE ${PULL_STATE} = 'draft') AS n`,
 			),
+			db.prepare(`SELECT ${OPEN_STAGE} AS state, COUNT(*) AS n FROM pulls p GROUP BY 1`),
+			db.prepare("SELECT COUNT(*) AS n FROM issues"),
 		]),
 	);
 	const total = empty();
 	let quiet = 0;
 	const repos = readable.map((row, i) => {
-		const [quests, pulls, stuck] = parts[i] ?? [];
+		const [quests, pulls, stuck, open, issues] = parts[i] ?? [];
 		const counts = empty();
 		for (const { state, n } of (quests?.results ?? []) as { state: QuestState; n: number }[]) {
 			counts.quests[state] = n;
@@ -166,6 +180,12 @@ export async function summary(env: Env, person: number): Promise<Summary> {
 			counts.pulls[state] = n;
 			total.pulls[state] += n;
 		}
+		for (const { state, n } of (open?.results ?? []) as { state: OpenStage; n: number }[]) {
+			counts.open[state] = n;
+			total.open[state] += n;
+		}
+		counts.issues = (issues?.results[0] as { n: number } | undefined)?.n ?? 0;
+		total.issues += counts.issues;
 		quiet += (stuck?.results[0] as { n: number } | undefined)?.n ?? 0;
 		return { repo: toRepo(row), counts };
 	});
@@ -189,11 +209,15 @@ export interface Item {
 	base: string;
 }
 
-/** Which list to show: a state's quests or pull requests, or one of the stuck lists, in one repository or all. */
-/** A list behind a number: quests of a state, in one milestone when it names one (empty for those outside any), PRs of a state, or a stuck kind. */
+/**
+ * A list behind a number: quests of a state, in one milestone when it names one (empty for those outside any), PRs of a
+ * state or open ones of a stage, open issues no quest tracks, or a stuck kind.
+ */
 export type ListKind =
 	| { kind: "quest"; state: QuestState; milestone?: string }
 	| { kind: "pull"; state: PullState }
+	| { kind: "open"; state: OpenStage }
+	| { kind: "issue" }
 	| { kind: Stuck };
 
 interface QuestRow {
@@ -285,6 +309,16 @@ function dropNotes(row: PullRow): string[] {
 	];
 }
 
+interface IssueRow {
+	owner: string;
+	name: string;
+	number: number;
+	title: string;
+	url: string;
+	author: string | null;
+	created_at: string;
+}
+
 const QUEST_COLUMNS = "q.path, q.title, q.waits, q.claim_url";
 const PULL_COLUMNS = "p.number, p.title, p.url, p.author, p.updated_at, p.waits, p.checks, p.landing_stopped";
 
@@ -342,6 +376,22 @@ export async function list(env: Env, person: number, which: ListKind, repo: Repo
 					...(which.state === "draft" ? [quiet(row)] : []),
 				]),
 			);
+		case "open":
+			return (await pulls(`${OPEN_STAGE} = ?1`)).map((row) =>
+				pullItem(row, [...(row.author ? [`by ${row.author}`] : []), quiet(row)]),
+			);
+		case "issue":
+			return (
+				await read<Omit<IssueRow, "owner" | "name">>(
+					"SELECT number, title, url, author, created_at FROM issues ORDER BY number",
+				)
+			).map((row) => ({
+				repo: `${row.owner}/${row.name}`,
+				title: `#${row.number} ${row.title}`,
+				url: row.url,
+				notes: [`opened ${ago(now, Date.parse(row.created_at))}${row.author ? ` by ${row.author}` : ""}`],
+				base: source(`${row.owner}/${row.name}`),
+			}));
 		case "dropped":
 			return (await pulls(`${PULL_STATE} = 'dropped'`)).map((row) => pullItem(row, dropNotes(row)));
 		case "quiet": {
@@ -370,6 +420,8 @@ export function parseList(kind: string | undefined, state: string | undefined, m
 	if (kind === "quest" && QUEST_STATES.includes(state as QuestState))
 		return { kind, state: state as QuestState, ...(milestone === undefined ? {} : { milestone }) };
 	if (kind === "pull" && PULL_STATES.includes(state as PullState)) return { kind, state: state as PullState };
+	if (kind === "open" && OPEN_STAGES.includes(state as OpenStage)) return { kind, state: state as OpenStage };
+	if (kind === "issue" && state === undefined) return { kind };
 	if (state === undefined && STUCK.includes(kind as Stuck)) return { kind: kind as Stuck };
 	return null;
 }
@@ -396,6 +448,8 @@ export function title(which: ListKind, repo: Repo | null): string {
 		return `Quests ${QUEST_LABELS[which.state]}${milestone}${where}`;
 	}
 	if (which.kind === "pull") return `Pull requests ${PULL_LABELS[which.state]}${where}`;
+	if (which.kind === "open") return `Open pull requests ${which.state}${where}`;
+	if (which.kind === "issue") return `Open issues without the quest label${where}`;
 	return `${STUCK_TITLES[which.kind]}${where}`;
 }
 
@@ -840,6 +894,90 @@ function Health(props: { summary: Summary; tally: Tally }) {
 	);
 }
 
+/** The backlog table's columns: open issues no quest tracks, then open PRs by stage, each opening its list. */
+const BACKLOG: { label: string; title: string; of: (counts: Counts) => number; list: ListKind }[] = [
+	{ label: "Untriaged", title: "open issues without the quest label", of: (c) => c.issues, list: { kind: "issue" } },
+	...OPEN_STAGES.map((state) => ({
+		label: { draft: "Draft", ready: "Ready", merging: "Merging" }[state],
+		title: `open pull requests ${state}`,
+		of: (c: Counts) => c.open[state],
+		list: { kind: "open", state } as const,
+	})),
+];
+
+/** One backlog count, linking its list, faint at zero. */
+function BacklogCell(props: { n: number; title: string; href: string }) {
+	return (
+		<td class="text-end">
+			<a
+				href={props.href}
+				title={`${props.n} ${props.title}`}
+				class={`rounded-md px-1.5 py-0.5 tabular-nums no-underline hover:bg-sunken hover:no-underline ${props.n === 0 ? "text-faint" : "font-semibold text-fg"}`}
+			>
+				{props.n}
+			</a>
+		</td>
+	);
+}
+
+/** Every repository's untriaged issues and open PRs by stage, whether or not anything needs steering. */
+function Backlog(props: { summary: Summary }) {
+	const { repos, total } = props.summary;
+	if (repos.length === 0) return null;
+	return (
+		<section aria-labelledby="backlog">
+			<h3 id="backlog">Backlog</h3>
+			<Table>
+				<thead>
+					<tr>
+						<th rowspan={2}>Repository</th>
+						<th class="border-b-0 pb-0 text-end" title="Open issues without the quest label">
+							Issues
+						</th>
+						<th colspan={OPEN_STAGES.length} class="border-b-0 pb-0 text-center">
+							Open pull requests
+						</th>
+					</tr>
+					<tr>
+						{BACKLOG.map((c) => (
+							<th class="text-end whitespace-nowrap" title={c.title}>
+								{c.label}
+							</th>
+						))}
+					</tr>
+				</thead>
+				<tbody>
+					{repos.map(({ repo, counts }) => {
+						const name = `${repo.owner}/${repo.name}`;
+						return (
+							<tr>
+								<th scope="row" class="text-start font-medium">
+									<RepoName row={{ repo: name }} class="text-fg" />
+								</th>
+								{BACKLOG.map((c) => (
+									<BacklogCell n={c.of(counts)} title={c.title} href={listHref(c.list, name)} />
+								))}
+							</tr>
+						);
+					})}
+				</tbody>
+				{repos.length > 1 && (
+					<tfoot>
+						<tr>
+							<th scope="row" class="text-start">
+								All repositories
+							</th>
+							{BACKLOG.map((c) => (
+								<BacklogCell n={c.of(total)} title={c.title} href={listHref(c.list, null)} />
+							))}
+						</tr>
+					</tfoot>
+				)}
+			</Table>
+		</section>
+	);
+}
+
 /** Everything the home page shows. */
 export interface Home {
 	summary: Summary;
@@ -871,6 +1009,7 @@ export function Overview(props: { home: Home }) {
 			</Live>
 			<Live id="repositories">
 				<Health summary={summary} tally={tally} />
+				<Backlog summary={summary} />
 				<States summary={summary} />
 			</Live>
 		</>

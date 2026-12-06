@@ -303,6 +303,7 @@ const SHAPES = [
 	"/pulls/:x/reviews",
 	"/pulls/:x/comments",
 	"/pulls/:x/commits",
+	"/issues",
 	"/issues/:x",
 	"/issues/:x/comments",
 	"/issues/:x/events",

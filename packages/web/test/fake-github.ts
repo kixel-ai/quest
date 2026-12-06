@@ -243,7 +243,11 @@ export class FakeGitHub {
 	pem = "-----BEGIN RSA PRIVATE KEY-----\nfake\n-----END RSA PRIVATE KEY-----\n";
 	readonly installations = new Map<number, FakeInstallation>();
 	readonly repos = new Map<number, FakeRepo>();
-	readonly issues = new Map<string, { title: string; body: string; state: "OPEN" | "CLOSED"; repositoryId?: number }>();
+	/** Issues by `<repository id>/<number>`, each with the labels it carries. */
+	readonly issues = new Map<
+		string,
+		{ title: string; body: string; state: "OPEN" | "CLOSED"; repositoryId?: number; labels?: string[] }
+	>();
 
 	/** The commit run `id` ran on, which its check suite finishing names. */
 	runSha(id: number): string {
@@ -1082,6 +1086,37 @@ export class FakeGitHub {
 			if (!pull?.autoMerge) return c.json([]);
 			const timestamp = new Date(Date.parse(pull.autoMerge) - 60_000).toISOString();
 			return c.json([{ activity_type: "push", after: pull.sha, ref: `refs/heads/${branch}`, timestamp }]);
+		});
+		// The open issues and pull requests, as REST's issues listing gives both: a pull request's has `pull_request`.
+		repo.get("/issues", (c) => {
+			const r = this.#repo(c) as FakeRepo;
+			if (c.req.query("state") !== "open") throw new Error("the fake lists only open issues");
+			const issues = [...this.issues]
+				.filter(([key, issue]) => key.startsWith(`${r.id}/`) && issue.state === "OPEN")
+				.map(([key, issue]) => {
+					const number = Number(key.slice(`${r.id}/`.length));
+					return {
+						number,
+						title: issue.title,
+						html_url: `https://github.com/${r.owner}/${r.name}/issues/${number}`,
+						created_at: "2030-01-01T00:00:00Z",
+						user: { login: "alice" },
+						labels: (issue.labels ?? []).map((name) => ({ name })),
+					};
+				});
+			const pulls = [...r.pulls.values()]
+				.filter((p) => p.state === "open")
+				.map((p) => {
+					const { number, title, html_url, created_at, user, labels } = this.#pull(r, p);
+					return { number, title, html_url, created_at, user, labels, pull_request: { url: html_url } };
+				});
+			return this.#conditional(
+				c,
+				this.#page(
+					c,
+					[...issues, ...pulls].sort((a, b) => b.number - a.number),
+				),
+			);
 		});
 		// An issue or pull request by number, as REST's issues endpoint gives either: a pull request's has `pull_request`.
 		repo.get("/issues/:number", (c) => {
