@@ -118,7 +118,7 @@ Any PR by another author lacking write access to its base (not `author <login> w
 
 ## Questions
 
-- Ask one issue, PR, wait, or independent decision per prompt (never dump a wall of text or summary table and ask to confirm all N at once; prefer N separate prompts).
+- Give each issue, PR, wait, or independent decision its own self-contained question (never dump a wall of text or summary table and ask to confirm all N in one question), and batch pending independent questions together into one multi-question dialog call (up to the tool's per-call cap) so the user answers them without waiting between rounds.
 - Lead every prompt with self-contained context (what the work is, the problem, what each option changes, and any new terms/files/checks introduced) plus a recommendation and one-line reasons for unrecommended options.
 - Ask synchronously with a blocking question tool (never async). If unavailable, list numbered choices in your final reply and end the turn. Never treat silence, timeouts, or preselected recommendations as approval. An answer like "whatever you recommend" selects your recommendations.
 - Decision and plan dialogs include `"Explain it first"` (walk through trade-offs, then re-ask without it).
