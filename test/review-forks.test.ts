@@ -803,6 +803,29 @@ fakes("--accept refuses a level S review's rounds once the head is resized to le
 	}
 });
 
+fakes("a clean round repeated at a resized level counts toward --accept at that level", async () => {
+	const s = setup();
+	const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
+	try {
+		stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Ready.", findings: [] }));
+		const clean = await quest("--root", s.repo, "review");
+		expect(clean.code, clean.stderr).toBe(0);
+		expect(clean.stdout).toContain("\nlevel S\n");
+		// Level M seats Sol at xhigh, which reviews anew, and Opus at medium as at S, whose clean round repeats.
+		stubEnv("FAKE_REPLY", undefined);
+		const resized = await quest("--root", s.repo, "review", "--size", "L");
+		expect(resized.code, resized.stderr).toBe(0);
+		expect(resized.stdout).toContain("\nlevel M\n");
+		expect(resized.stdout).toContain("found nothing; no reviewer ran");
+		const accepted = await asked("--root", s.repo, "review", "--size", "L", "--accept", "Fine.");
+		expect(accepted.code, accepted.stderr).toBe(0);
+		expect(writes.statuses.at(-1)).toMatchObject({ state: "success" });
+	} finally {
+		unstubAllEnvs();
+		unstubAllGlobals();
+	}
+});
+
 fakes("--accept refuses a lower-level ladder round after a lone run raises the level", async () => {
 	const s = setup();
 	const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);

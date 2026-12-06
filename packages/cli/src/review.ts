@@ -4473,7 +4473,14 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 	) {
 		const { size, from: sizeFrom } = shared.sized;
 		shared.ready().catch(() => {});
-		return { round: { ...last!, base: shared.base, size, sizeFrom, usage: [], unchanged: true }, session: stored! };
+		// The same model and effort reviewed this head, so the repeat covers it at this run's level, which a resize
+		// may have raised; `--accept` checks each round's level.
+		const { alone: _, ...kept } = stored!.rounds.at(-1)!;
+		const stamped = { ...kept, level: shared.level, ...(shared.alone && { alone: true as const }) };
+		return {
+			round: { ...last!, base: shared.base, size, sizeFrom, usage: [], unchanged: true },
+			session: { ...stored!, rounds: [...stored!.rounds.slice(0, -1), stamped] },
+		};
 	}
 
 	const cli = await prepare(harness, root, shared.env, shared.signal);
