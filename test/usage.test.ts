@@ -11,7 +11,7 @@ import { classifierSessions, parseReview, reviewSessions } from "../packages/cli
 import { reviewRecord } from "./review-body";
 import { causeLines, culprits } from "../packages/cli/src/breakage";
 import { wilson } from "../packages/cli/src/decisions";
-import { saveStarted } from "../packages/cli/src/routing";
+import { reachBranch, saveStarted } from "../packages/cli/src/routing";
 import {
 	type Pull,
 	type Session,
@@ -1353,6 +1353,38 @@ describe("usage", () => {
 		expect(kept(report)).toEqual(kept(without));
 	});
 
+	test("counts a Codex session toward the PR of a branch its kept start noted after it started", async () => {
+		const MOVED = "cccccccc-cccc-cccc-cccc-cccccccccccc";
+		const { root, deps, sessions } = setup({
+			sessions: [
+				// A Codex log records only the branch it started on.
+				exported(MOVED, "gpt-6.2-sol", "high", 1, {
+					repositories: ["https://github.com/acme/proj.git"],
+					repositoriesSource: "recorded",
+					branches: [{ name: "t3code/start", first: "2026-11-06T10:00:00Z", last: "2026-11-06T10:00:00Z" }],
+				}),
+			],
+		});
+		const noted = {
+			origin: "acme/proj",
+			repositories: ["acme/proj"],
+			branch: "t3code/start",
+			branches: [
+				{
+					name: "quest/m0/a",
+					first: Date.parse("2026-11-06T10:10:00Z"),
+					last: Date.parse("2026-11-06T10:40:00Z"),
+				},
+			],
+		};
+		const on = async (started: typeof noted | null) =>
+			(await usage(root, { since: "2026-11-05" }, { ...deps(sessions), started: () => () => started })).pulls
+				.find((p) => p.number === 10)!
+				.sessions.map((s) => s.session);
+		expect(await on(noted)).toContain(MOVED);
+		expect(await on({ ...noted, branches: [] })).not.toContain(MOVED);
+	});
+
 	test.skipIf(process.platform === "win32")(
 		"counts a deleted checkout using the SSH host's session start",
 		async () => {
@@ -1382,12 +1414,22 @@ describe("usage", () => {
 			const local = tempDir();
 			const transcript = join(remote, "session.jsonl");
 			const branch = "quest/m0/a";
+			// It moved onto the PR's branch after it started, as only its kept start noted.
 			saveStarted({ XDG_STATE_HOME: remote }, "claude", recovered, {
 				origin: "acme/proj",
 				repositories: ["acme/proj"],
-				branch,
+				branch: "t3/scratch",
 				transcript,
 			});
+			expect(
+				reachBranch(
+					{ XDG_STATE_HOME: remote },
+					"claude",
+					recovered,
+					branch,
+					Date.parse("2026-11-06T10:30:00Z"),
+				),
+			).toBe(true);
 			saveStarted({ XDG_STATE_HOME: remote }, "claude", copied, {
 				origin: "acme/proj",
 				repositories: ["acme/proj"],

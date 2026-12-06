@@ -2900,8 +2900,9 @@ those either gave another session in that exact directory, as a Codex log record
 (never a parent's, which a nested clone may not share); otherwise it stays
 unattributed. A Codex session whose log recorded the upstream its origin fetched
 from also counts toward a PR headed from the fork its origin pushed to, when no
-PR from the upstream heads its branch. A session whose transcript names no branch heading a PR is tied by
-the branch it started on. A session on no such branch, such as a sub-agent in a detached
+PR from the upstream heads its branch. A session's branches are those its transcript names with those
+Quest's Codex hooks and `quest start` noted with its start, on its own host or over `--ssh`. A session whose
+branches head no PR is tied by the branch it started on. A session on no such branch, such as a sub-agent in a detached
 checkout, belongs to its parent's PRs unless its own repository is known to be
 another, and a coordinator whose sub-agents worked on several PRs belongs to all
 of them, its cost counting equally toward each, so a PR's sessions add up to its
@@ -3298,8 +3299,10 @@ first and split into posts under its 1 MB limit. Each answer to a blocking quest
 this host is one decision, keyed by the session and its place there, so a resend replaces it: the asking session's
 role, harness, and main model and effort; its category, from the skill that asked and the words the question uses;
 whether the pick agreed with the recommendation (a typed "whatever you recommend" included), took another option,
-or was typed instead; and the minutes the person took. It names the PR the session's branch headed when the person
-answered (the session's one PR where it ran detached, none on a branch heading no PR yet), and that PR's open
+or was typed instead; and the minutes the person took. It names the PR the branch the session was on when the person
+answered heads from the session's own repositories, opened by the answer and open when the session reached that
+branch, so a follow-up after the merge still names it (the session's one PR where it ran detached, none on a branch
+heading no PR yet or where the session's repositories are unknown), and that PR's open
 `## Waiting` items and the writer's A/B arm and cohort from its `Implementer:` line as its body stood then, read from
 GitHub's record of the body's edits, with the prompts the session had asked on that PR. Its `rulesVersion` is the
 version of the `quest` that queued the session, `unknown` for a session queued before quest recorded it.
@@ -3880,7 +3883,11 @@ says when. A new session's `SessionStart` (startup or clear) and a Claude Code
 fetches from and pushes to, and its branch, under
 `$XDG_STATE_HOME/quest/started` for as long as its transcript stays, so its
 [record](#session-records) still names its repository and PR once the checkout
-is deleted.
+is deleted. A Codex rollout names only the branch a session started on, so
+Codex's `Stop` and `SubagentStop` hooks also note there each branch a turn ends
+on in the hook's checkout, and `quest start` notes the branch it claims for a
+lone Codex session (`CODEX_THREAD_ID` set without `CLAUDE_CODE_SESSION_ID`);
+`quest usage` and its records match those branches to PRs too.
 `quest setup --worktrees` also installs Claude Code's
 [worktree hooks](#claude-code-checkouts).
 
