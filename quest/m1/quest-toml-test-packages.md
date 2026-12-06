@@ -19,4 +19,4 @@ Tests: `just gate`, `just check`, and `just test` pass. A second `just test` tak
 
 ## Waiting
 
-- Maintainer (action): confirm that the installed `quest` on the merge and land hosts includes #1454's merge commit, by checking that `quest --version` names a build at or after it, or that `quest --root <checkout of this quest's PR head> check` passes there. Otherwise those hosts refuse this quest's `quest.toml`.
+- Maintainer (action): confirm that the installed `quest` on the merge and land hosts includes #1454's merge commit, by checking that `quest --version` names a build at or after it, or that `quest --root <checkout of #1454's head 6da957bc0, whose `quest.toml` has `workspace = "js"`> check` passes there (a checkout without the migrated manifest passes whether or not the CLI can parse it). Otherwise those hosts refuse this quest's `quest.toml`.
