@@ -42,7 +42,16 @@ export {
 	size,
 } from "./doc";
 export { AUDIT, AUDITS, type Audit, SKIPPED, auditOf, covered, skippedOf } from "./audit";
-export { type ClosedPull, handBackProblems, handBackWaits, handedBack, landed, withoutHandBack } from "./claim";
+export {
+	type ClosedPull,
+	type HandBackItem,
+	handBackItems,
+	handBackProblems,
+	handBackWaits,
+	handedBack,
+	landed,
+	withoutHandBack,
+} from "./claim";
 export { REVIEW_MARK, reviewSection, section, recordedSize } from "./review";
 export {
 	ALWAYS_HIGH,
@@ -95,7 +104,29 @@ export { comparePaths, normalize } from "./path";
 export { type Blocker, blockers, label, lookup, parked, ready, renderBlocker } from "./ready";
 export { type Finding, ROOT, check, formatFinding } from "./rules";
 export { issueOwners, issueReferences } from "./issues";
-export { type Draft, type RankedQuest, ranking, unblocked, waiting } from "./unblocked";
+export {
+	type CheckedWait,
+	type Draft,
+	type RankedQuest,
+	type WaitingCheck,
+	type WaitingQuest,
+	ranking,
+	unblocked,
+	waiting,
+} from "./unblocked";
+export {
+	type DateRef,
+	type Evidence,
+	type Facts,
+	type GitHubFact,
+	type GitHubRef,
+	type QuestRef,
+	type Ref,
+	type ReferenceContext,
+	evidence,
+	references,
+	refLabel,
+} from "./liveness";
 export {
 	type Action,
 	type Choice,
@@ -104,9 +135,11 @@ export {
 	type Prose,
 	WAITING,
 	type Wait,
+	type WaitItem,
 	type WaitProblem,
 	onMaintainer,
 	readWait,
+	waitItems,
 	waitLine,
 	waits,
 } from "./waiting";

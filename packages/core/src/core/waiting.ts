@@ -220,11 +220,30 @@ function read(entry: Pick<Entry, "line" | "parts">, draft: boolean): ReadWait {
 	return { wait: { ...base, kind: "decision", text: question, choices }, problems: [] };
 }
 
+/** A wait with what `quest waiting --check` reads its references from. */
+export interface WaitItem {
+	wait: Wait;
+	/** The whole item's rendered text, a decision's choices included. */
+	source: string;
+	/** The destinations of the links the item holds, which its rendered text drops. */
+	links: string[];
+}
+
+/** `doc`'s waits, in source order, with their sources; an item without a party is left to `quest check`. */
+export function waitItems(doc: Doc): WaitItem[] {
+	return entries(doc, WAITING).flatMap((entry) => {
+		const { wait } = readWait(entry);
+		if (wait === null) return [];
+		const links = doc.links
+			.filter((link) => link.section === WAITING && link.line >= entry.line && link.line <= entry.end)
+			.map((link) => link.target);
+		return [{ wait, source: entry.text, links }];
+	});
+}
+
 /** `doc`'s waits, in source order; an item without a party is left to `quest check`. */
 export function waits(doc: Doc): Wait[] {
-	return entries(doc, WAITING)
-		.map((entry) => readWait(entry).wait)
-		.filter((wait): wait is Wait => wait !== null);
+	return waitItems(doc).map((item) => item.wait);
 }
 
 /** Whether `wait` is the maintainer's to settle. */
