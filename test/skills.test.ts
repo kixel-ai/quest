@@ -147,7 +147,7 @@ test("finish starts no quests or triage, and run gates import and merge on write
 	expect(run).toMatch(/Without write access, skip `## Issues`.*`\/quest-merge`/);
 	expect(run).toMatch(/`gemini-4-neon`.*`isolation: "worktree"`/);
 	expect(run).toMatch(/If none exist, spawn nothing/);
-	expect(run).toMatch(/one self-contained prompt per issue/);
+	expect(run).toMatch(/one self-contained question per issue.*batched into multi-question calls/);
 	expect(run).toMatch(/no open decisions and no `Agent:` decisions/);
 	expect(run).toMatch(/untagged issues still open.*recommending `\/quest-import`/);
 	for (const body of [finish.body, run]) expect(body).not.toMatch(/`\/quest-plan` unowned follow-ups/);
@@ -169,6 +169,14 @@ test("consequential decisions block and every unasked choice shows at the pick",
 	expect(skill("merge")!.body).toMatch(/quoting every `Agent:` entry of the PR's `## Decisions`/);
 	expect(skill("run")!.instructions).toContain(
 		"`Agent:` decisions gets no standing pick below; it goes to the pick prompt",
+	);
+});
+
+test("questions and grill give each item its own question and batch independent questions into multi-question calls", () => {
+	expect(GUIDE).toMatch(/Give each issue, PR, wait, or independent decision its own self-contained question/);
+	expect(GUIDE).toMatch(/batch pending independent questions together into one multi-question dialog call/);
+	expect(skill("plan")!.instructions).toMatch(
+		/batch every decision.*into multi-question calls up to the tool's per-call cap.*with each decision as its own question/,
 	);
 });
 
@@ -233,7 +241,8 @@ test("import requires write access, triages adversarially one prompt per issue, 
 	expect(body).toMatch(/Requires write access to the target repository/);
 	expect(body).toMatch(/Be adversarial:.*worth fixing/);
 	expect(body).toMatch(/into `Plan` or `Close` \(no `Leave open` bucket/);
-	expect(body).toMatch(/Ask one self-contained prompt per issue/);
+	expect(body).toMatch(/Give each issue its own self-contained question/);
+	expect(body).toMatch(/batching pending issues into multi-question calls/);
 	expect(body).not.toMatch(/in one batch/);
 	expect(body).toMatch(/without a planning PR only when an existing quest already lists it in `## Closes`/);
 	expect(body).toMatch(/if declined, leave it open unlabeled and report it in the summary/);
