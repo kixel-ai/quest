@@ -1,12 +1,13 @@
 -- Append decisions separately from reports so replaying the raw log cannot overwrite them.
--- A decision carries its original key, replacement and any bare pair that folded into the original incident.
+-- A decision carries its original key, replacement and the bare pairs owned by either incident it supersedes.
 CREATE TABLE IF NOT EXISTS breakage_overrides (
 	request FixedString(64),
 	reason Nullable(String),
 	written_at DateTime64(9, 'UTC') DEFAULT now64(9),
 	source Tuple(repository_id UInt64, incident String, culprit UInt32, fix_repository_id UInt64, fix UInt32),
 	destination Tuple(repository_id UInt64, incident String, culprit UInt32, fix_repository_id UInt64, fix UInt32),
-	covered_pair Tuple(repository_id UInt64, incident String, culprit UInt32, fix_repository_id UInt64, fix UInt32),
+	source_pair Tuple(repository_id UInt64, incident String, culprit UInt32, fix_repository_id UInt64, fix UInt32),
+	destination_pair Tuple(repository_id UInt64, incident String, culprit UInt32, fix_repository_id UInt64, fix UInt32),
 	removed Bool,
 	repository_id UInt64,
 	incident String,
@@ -35,8 +36,7 @@ FROM (SELECT * FROM breakage_overrides ORDER BY written_at, request LIMIT 1 BY r
 ORDER BY written_at DESC, request DESC
 LIMIT 1 BY source;
 
--- The latest effect owns each scope. An incident also covers the bare pair it absorbed, while a pair
--- decision covers reports naming that pair even if they later name an incident.
+-- The latest effect owns each exact key. Absorbed pairs suppress raw bare reports only.
 CREATE OR REPLACE VIEW v_breakage_override_effects AS
 SELECT *
 FROM (
@@ -46,8 +46,10 @@ FROM (
 	SELECT *, (destination, false) AS key, true AS replacement
 	FROM v_latest_breakage_overrides WHERE NOT removed
 	UNION ALL
-	SELECT *, (covered_pair, true) AS key, false AS replacement
-	FROM v_latest_breakage_overrides WHERE covered_pair.1 != 0
+	SELECT v_latest_breakage_overrides.*, (pair, true) AS key, false AS replacement
+	FROM v_latest_breakage_overrides
+	ARRAY JOIN [source_pair, destination_pair] AS pair
+	WHERE pair.1 != 0
 )
 ORDER BY written_at DESC, request DESC
 LIMIT 1 BY key;
@@ -67,9 +69,12 @@ WITH
 			culprit_merged, culprit_tier, culprit_size, culprit_writers, culprit_reviewers,
 			sender, ingested_at, toDateTime64(0, 9, 'UTC') AS corrected_at
 		FROM v_breakage_references
-		WHERE state = 'admitted' AND (NOT {corrected:Bool} OR NOT arrayExists(
-			key -> key IN (SELECT key FROM v_breakage_override_effects),
-			[(row_key, false), (pair_key, false), (pair_key, incident = '')]))
+		-- Only an explicit pair target can also suppress named reports of that pair.
+		WHERE state = 'admitted' AND (NOT {corrected:Bool} OR (
+			NOT arrayExists(key -> key IN (SELECT key FROM v_breakage_override_effects),
+				[(row_key, false), (row_key, true)])
+			AND pair_key NOT IN (SELECT source FROM v_latest_breakage_overrides WHERE source.2 = '')
+		))
 		UNION ALL
 		SELECT repository_id, incident, fix_repository_id, fix, culprit, found, reviewer, severity, at,
 			if(has(admitted, replaces_repository_id), (replaces_repository_id, replaces),

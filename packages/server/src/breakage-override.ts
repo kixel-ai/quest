@@ -149,6 +149,19 @@ const unquoted = "SETTINGS output_format_json_quote_64bit_integers = 0";
 const sourceKey =
 	"({repository_id:UInt64}, {incident:String}, {culprit:UInt32}, {fix_repository_id:UInt64}, {fix:UInt32})";
 
+async function absorbedPair(db: Connection, { repository_id, incident }: Key): Promise<Key | undefined> {
+	if (!incident) return;
+	// The raw fold assigns each bare pair to the first incident that chose it.
+	const [pair] = await rows<Pick<Key, "culprit" | "fix_repository_id" | "fix">>(
+		db,
+		`SELECT culprit, fix_repository_id, fix FROM v_reported_breakages
+		WHERE repository_id = {id:UInt64} AND incident != '' AND culprit != 0 AND fix != 0
+		GROUP BY culprit, fix_repository_id, fix HAVING min(incident) = {incident:String} ${unquoted}`,
+		{ param_id: String(repository_id), param_incident: incident },
+	);
+	if (pair) return key(repository_id, "", pair.culprit, pair.fix_repository_id, pair.fix);
+}
+
 /** Append a server-local correction or removal. Re-running the same input file keeps its first decision. */
 export async function override(db: Connection, input: string): Promise<void> {
 	const request = createHash("sha256").update(input).digest("hex");
@@ -163,13 +176,14 @@ export async function override(db: Connection, input: string): Promise<void> {
 	const params = Object.fromEntries(
 		Object.entries(source).map(([field, value]) => [`param_${field}`, String(value)]),
 	);
-	const [previous] = await rows<Reported & { covered_pair: Key; removed: boolean }>(
+	const [previous] = await rows<Reported & { source_pair: Key; removed: boolean }>(
 		db,
 		`SELECT * FROM v_latest_breakage_overrides WHERE source = ${sourceKey} ${unquoted}`,
 		params,
 	);
 	let reported: Reported;
-	let coveredPair = previous?.covered_pair ?? key(0, "");
+	const noPair = key(0, "");
+	let sourcePair = previous?.source_pair ?? noPair;
 	if (previous && !previous.removed) {
 		reported = previous;
 	} else {
@@ -183,23 +197,7 @@ export async function override(db: Connection, input: string): Promise<void> {
 		if (candidates.length !== 1)
 			throw new Error(`target must resolve to one reported breakage, found ${candidates.length}`);
 		reported = candidates[0]!;
-		if (source.incident && reported.culprit && reported.fix) {
-			const [first] = await rows<{ incident: string }>(
-				db,
-				`SELECT incident FROM v_reported_breakages WHERE repository_id = {id:UInt64}
-					AND incident != '' AND (culprit, fix_repository_id, fix) =
-						({culprit:UInt32}, {fixId:UInt64}, {fix:UInt32})
-					ORDER BY incident LIMIT 1`,
-				{
-					param_id: String(source.repository_id),
-					param_culprit: String(reported.culprit),
-					param_fixId: String(reported.fix_repository_id),
-					param_fix: String(reported.fix),
-				},
-			);
-			if (first?.incident === source.incident)
-				coveredPair = key(source.repository_id, "", reported.culprit, reported.fix_repository_id, reported.fix);
-		}
+		sourcePair = (await absorbedPair(db, source)) ?? sourcePair;
 	}
 	const removed = decision.replacement === null;
 	const next = removed ? null : await replacement(db, decision.replacement, reported);
@@ -209,12 +207,17 @@ export async function override(db: Connection, input: string): Promise<void> {
 			: next.incident
 				? key(next.repository_id, next.incident)
 				: key(next.repository_id, "", next.culprit, next.fix_repository_id, next.fix);
+	const destinationPair =
+		source.repository_id === destination.repository_id && source.incident === destination.incident
+			? noPair
+			: ((await absorbedPair(db, destination)) ?? noPair);
 	await insert(db, "breakage_overrides", [
 		{
 			request,
 			source,
 			destination,
-			covered_pair: coveredPair,
+			source_pair: sourcePair,
+			destination_pair: destinationPair,
 			removed,
 			reason: decision.reason ?? null,
 			...next,
