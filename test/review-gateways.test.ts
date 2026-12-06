@@ -331,6 +331,8 @@ fakes("a gateway that rejects Codex's key names the key and the gateway", async 
 	stubEnv("OPENAI_BASE_URL", "http://127.0.0.1:4000/v1");
 	stubEnv("CODEX_API_KEY", "gateway-key");
 	stubEnv("FAKE_REJECTED", "turn");
+	// Only Codex's seat is rejected, so the outage names its key whichever seat finishes first.
+	stubEnv("FAKE_FAILS", "codex");
 	const result = await quest("--root", s.repo, "review");
 	expect(result.code).toBe(3);
 	expect(result.stderr).toContain(
