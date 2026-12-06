@@ -139,7 +139,7 @@ test("finish starts no quests or triage, and run gates import and merge on write
 	const finish = skill("finish")!;
 	expect(finish.skills).toEqual(["run"]);
 	expect(finish.body).toMatch(/dispatch no `\/quest-start`/);
-	expect(finish.body).toMatch(/start no issue triage or `\/quest-import`/);
+	expect(finish.body).toMatch(/start no new issue triage or `\/quest-import`/);
 	expect(finish.body).toMatch(/stop no running agents/);
 	const run = skill("run")!.body;
 	expect(run).toContain('`"finish up"` (run `/quest-finish`)');
