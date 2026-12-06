@@ -95,30 +95,48 @@ export interface Ladder<T extends Asked = Asked> {
 }
 
 /**
- * The review ladder: Codex and Claude only, Codex first, and no reviewer at low. M and up have no fallback and seat
- * two models: M and L seat Sol and Opus, and XL and XXL seat Astra and Opus. Neon and Fable advise but never review:
- * Neon raised few valid findings the other seats missed and its usage is the maintainer's own, and Fable raised fewer
- * than Opus at several times the cost.
+ * The review ladder: every level seats two reviewers of different families, one Codex model and one Claude model,
+ * with no fallback, so either one unable to run is an outage. Efforts rise strictly from rung to rung, and only XXS
+ * runs Opus at low. Neon and Fable advise but never review: Neon raised few valid findings the other seats missed and
+ * its usage is the maintainer's own, and Fable raised fewer than Opus at several times the cost. Sonnet never reviews:
+ * most of its findings were refuted, and it is weaker than every other writer.
  */
 export const REVIEWS: Record<Level, Ladder<Model>> = {
-	XXS: { seats: 1, models: [sol("medium"), opus("medium")] },
-	XS: { seats: 1, models: [sol("high"), opus("medium")] },
-	S: { seats: 1, models: [sol("xhigh"), opus("high")] },
+	XXS: { seats: 2, models: [sol("medium"), opus("low")] },
+	XS: { seats: 2, models: [sol("medium"), opus("medium")] },
+	S: { seats: 2, models: [sol("high"), opus("medium")] },
 	M: { seats: 2, models: [sol("xhigh"), opus("medium")] },
 	L: { seats: 2, models: [sol("xhigh"), opus("high")] },
 	XL: { seats: 2, models: [astra("high"), opus("xhigh")] },
-	// The ceiling: a stall here hands the PR back to the maintainer.
 	XXL: { seats: 2, models: [astra("xhigh"), opus("xhigh")] },
 };
 
-/** The share of work, in 256ths, that skips each ladder's first model to measure the ones after it. */
+/** The share of work, in 256ths, that each exploration draws: a skipped first model, or a review moved down or up a rung. */
 const EXPLORED = 64;
+
+/** How many rungs a PR's review moves from its nominal level, to measure the rungs beside it. */
+export type Shift = -1 | 0 | 1;
+
+/**
+ * The rungs PR `key`, as `owner/repo#number`, moves its review by: the first byte of `sha256("review:<key>")` below
+ * 64 moves it down one, 64 to 127 up one, and the rest not at all, so a quarter of PRs each sample the rung below and
+ * above while every round and host of a PR draws the same. Readouts credit each round to the level it posts, so no
+ * field goes on the wire.
+ */
+export const reviewShift = (key: string): Shift => {
+	const byte = createHash("sha256").update(`review:${key}`).digest()[0]!;
+	return byte < EXPLORED ? -1 : byte < 2 * EXPLORED ? 1 : 0;
+};
+
+/** `level` moved `shift` rungs, held within XXS..XXL. */
+export const shifted = (level: Level, shift: Shift): Level =>
+	LEVELS[Math.min(Math.max(LEVELS.indexOf(level) + shift, 0), LEVELS.length - 1)]!;
 
 /**
  * Whether ladder `name` skips its first model for `key`, the work's identity: a quarter of keys, the first byte of
  * `sha256("<name>:<key>")` below 64, so the draw holds across rounds, restarts, and hosts and each ladder draws apart
  * from the others. It only gives the later models samples: readouts credit each result to the model that ran, so no
- * field goes on the wire. Reviews and advice key on the PR, as `owner/repo#number`; writers on the quest's path, as
+ * field goes on the wire. Advice keys on the PR, as `owner/repo#number`; writers on the quest's path, as
  * `quest/m0/foo.md`.
  */
 export const explores = (name: string, key: string): boolean =>

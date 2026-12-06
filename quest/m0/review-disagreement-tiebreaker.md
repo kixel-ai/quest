@@ -34,10 +34,6 @@ Agent's choices, for the implementer to revisit:
 
 Tests: Round 1 runs neither cross-check nor tiebreaker; Round 2+ skips cross-check when both seats are clean; nearby findings on the same line describing different defects are cross-checked rather than silently treated as agreement; anonymized cross-check omits model/harness names and sends only `"refute"` findings to the tiebreaker; `M` runs `Neon medium -> Fable medium`, `L` runs `Neon high -> Fable high`, and `Astra` is never called; when both Neon and Fable are unavailable, `quest review` exits 3 as an outage; tiebreaker `"dismiss"` on a `medium` non-irreversible finding closes it as `refuted`, adds it to `past`, emits a matching same-upload `"refuted"` `FindingOutcome`, and passes `passed()` / `parseReviews` / the land gate while preserving raw seat findings and scores (and rejecting `"passed"` when any gating finding lacks a `"refuted"` outcome); any disputed `high` or `irreversible: true` finding (both `"uphold"` and `"dismiss"`), or `redesign.needed: true` even with zero open findings, blocks passing and locks the checkpoint immediately with `next decide`; tiebreaker sessions are queued as `advising` with `agy` untracked token usage.
 
-## Required
-
-- [Two cross-family review seats on every level with symmetric rung exploration](/quest/m0/review-two-seats-explore.md) - guarantees every level has 2 cross-family seats to cross-check
-
 ## Related
 
 - [Cross-host score-progress stall detection](/quest/m0/advise-stop.md) - persists tiebreaker dispute records across hosts via ClickHouse
