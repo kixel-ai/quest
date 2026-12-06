@@ -80,7 +80,7 @@ Amended 2026-11-28 (maintainer, `/quest-plan` raising the bar): ✅ Raise the
 decision and review bar across `quest` and `kixel.quest`: delete `afk merge`
 and stop `/quest-afk` from taking unilateral decisions or merges; block
 consequential choices in `## Waiting` and surface all minor local choices
-inline at merge pick with no numeric caps (landed);
+inline at merge pick with no numeric caps (landed; amended 2026-12-06 to keep minor choices in PR `## Decisions` and show a summary and review results at the pick);
 make writers adversarial in review and replace the fixed round-3 cap with
 cross-session score-progress (judged strictly by review score, never findings
 count: `>= 9/10` requires zero open `high`/`medium` findings in the verdict
