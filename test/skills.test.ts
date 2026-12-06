@@ -164,6 +164,12 @@ test("consequential decisions block and every unasked choice shows at the pick",
 	);
 });
 
+test("questions and grill prompt one item at a time instead of bulk confirm-all blobs", () => {
+	expect(GUIDE).toMatch(/Ask one issue, PR, wait, or independent decision per prompt/);
+	expect(skill("plan")!.instructions).toMatch(/in its own prompt/);
+	expect(skill("plan")!.instructions).not.toMatch(/frontier\) in one batch/);
+});
+
 test("review severity makes medium a bug someone will hit, never a settled or speculative case", () => {
 	const prompt = reportPrompt("abc123");
 	expect(prompt).not.toContain("happens less often");

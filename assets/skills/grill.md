@@ -4,7 +4,7 @@ guide: Questions
 ---
 
 Interview the user until you reach a shared understanding.
-Map material decisions as a dependency tree and work in rounds: ask every decision whose prerequisites are settled (the frontier) in one batch, opening each question with the settled choices it depends on. Defer dependent questions to later rounds.
+Map material decisions as a dependency tree and work in rounds: ask each decision whose prerequisites are settled (the frontier) in its own prompt, opening each question with the settled choices it depends on. Defer dependent questions to later rounds.
 
 - Look up facts yourself before asking (use a subagent only for broad searches, without stalling the frontier); leave decisions to the user.
 - Challenge conflicts with settled decisions, existing quests, or existing design.
