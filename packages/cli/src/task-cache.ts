@@ -8,7 +8,16 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import { type TomlTable, parse } from "smol-toml";
 
-import { CARGO_SHARED, type ManifestTask, type TaskResult, matches, parseTaskResult } from "@kixel-ai/quest-core/core";
+import {
+	WORKSPACE_LOCKS,
+	WORKSPACE_SHARED,
+	type ManifestTask,
+	type TaskResult,
+	type WorkspaceKind,
+	matches,
+	parseTaskResult,
+	workspaceRoot,
+} from "@kixel-ai/quest-core/core";
 import { type DiskCache, diskCache } from "./disk-cache";
 import { git } from "./git";
 import { NIX_JSON_LOG, type NixLog } from "./nix-log";
@@ -355,8 +364,30 @@ export function shellEnvironment(
 	return environment;
 }
 
+/** One unit of a workspace task, a Cargo crate or a JS package, and what its tests read. */
+export interface WorkspaceMember {
+	name: string;
+	/** The directories, from the workspace root, whose files it reads, its own and those it depends on. */
+	dirs: string[];
+	/** The directories only its own tests read, such as its benchmarks. A change there selects no dependent. */
+	local: string[];
+	/** Paths outside its directories it reads: files, directories, or an import's path without its extension. */
+	reads: string[];
+	/** Each registry, git, or lock package it depends on, as its digest names it. */
+	packages: string[];
+	/** Directories of path dependencies its workspace's listing leaves out, which no digest can name. */
+	unlisted: string[];
+}
+
+/** A workspace task's unit: its kind, its member, and every directory a file belongs to a member of. */
+export interface WorkspaceUnit {
+	kind: WorkspaceKind;
+	member: WorkspaceMember;
+	dirs: readonly string[];
+}
+
 /** One crate of a Cargo workspace and everything its tests build from. */
-export interface CargoCrate {
+export interface CargoCrate extends WorkspaceMember {
 	name: string;
 	/** Cargo's package ID, a spec `-p` takes even where a dependency from a registry shares the crate's name. */
 	id: string;
@@ -500,6 +531,7 @@ export function cargoWorkspace(output: string, top: string): CargoWorkspace {
 			id: own.id,
 			dirs: [...dirs].sort(),
 			local: [...layout.get(member)!.local].sort(),
+			reads: [],
 			packages: external.sort(),
 			names,
 			unlisted: [...unlisted].sort(),
@@ -528,37 +560,43 @@ export function workspaceManifest(text: string, names: readonly string[]): strin
 }
 
 /**
- * Whether `task` reads the file at `path`, of Git mode `mode`, where `cargo` names the crate of a Cargo workspace
+ * Whether `task` reads the file at `path`, of Git mode `mode`, where `unit` names the crate or package of a workspace
  * task's unit: what its digest hashes, and, for a changed path, what selects the unit.
  */
 export function reads(
 	task: ManifestTask,
 	invalidateAll: string[],
-	cargo: { crate: CargoCrate; workspace: CargoWorkspace } | null,
+	unit: WorkspaceUnit | null,
 ): (path: string, mode: string) => boolean {
 	const owner = (path: string): string | undefined => {
 		let found: string | undefined;
-		for (const dir of cargo!.workspace.dirs)
+		for (const dir of unit!.dirs)
 			if ((dir === "" || path.startsWith(`${dir}/`)) && (found === undefined || dir.length > found.length))
 				found = dir;
 		return found;
 	};
 	const own = (path: string, mode: string): boolean => {
 		if (task.inputs.some((pattern) => matches(pattern, path))) return true;
-		if (cargo === null) return task.paths === null || task.paths.some((pattern) => matches(pattern, path));
-		if (CARGO_SHARED.includes(path)) return true;
-		const { dirs, local } = cargo.crate;
-		// A submodule holding one of the crate's directories, whose files Git lists only as its commit.
-		if (mode === "160000" && [...dirs, ...local].some((dir) => dir === path || dir.startsWith(`${path}/`)))
+		if (unit === null) return task.paths === null || task.paths.some((pattern) => matches(pattern, path));
+		if (WORKSPACE_SHARED[unit.kind].includes(path)) return true;
+		const { dirs, local, reads } = unit.member;
+		// A submodule holding one of the unit's directories or files, whose files Git lists only as its commit.
+		if (
+			mode === "160000" &&
+			[...dirs, ...local, ...reads].some((dir) => dir === path || dir.startsWith(`${path}/`))
+		)
 			return true;
 		const dir = owner(path);
 		if (dir !== undefined && (dirs.includes(dir) || local.includes(dir))) return true;
-		// Outside the member crates, even where a root package owns it: a file the task's paths select, such as test
-		// configuration. The workspace's manifest and lockfile count only as far as the crate's closure reads them.
+		// A file its sources name outside its tree, such as another package's source or a fixture, or one under a
+		// directory they name, or an import's file, which the source names without its extension.
+		const stem = path.replace(/\.[^./]*$/, "");
+		if (reads.some((each) => path === each || path.startsWith(`${each}/`) || stem === each)) return true;
+		// Outside the members, even where a root package owns it: a file the task's paths select, such as test
+		// configuration. The workspace's manifest and lockfile count only as far as the unit's closure reads them.
 		return (
 			(dir === undefined || dir === "") &&
-			path !== "Cargo.toml" &&
-			path !== "Cargo.lock" &&
+			!(WORKSPACE_LOCKS[unit.kind] as readonly string[]).includes(path) &&
 			(task.paths?.some((pattern) => matches(pattern, path)) ?? false)
 		);
 	};
@@ -567,37 +605,34 @@ export function reads(
 		(own(path, mode) && !task.exclude.some((pattern) => matches(pattern, path)));
 }
 
-/** The files `task` reads, where `crate` names the crate of a Cargo task's unit, from the files `files` lists. */
+/** The files `task` reads, where `unit` names the crate or package of a workspace task's unit, from `files`. */
 export function inputFiles(
 	task: ManifestTask,
 	files: TreeFile[],
 	invalidateAll: string[],
-	cargo: { crate: CargoCrate; workspace: CargoWorkspace } | null,
+	unit: WorkspaceUnit | null,
 ): TreeFile[] {
-	const read = reads(task, invalidateAll, cargo);
+	const read = reads(task, invalidateAll, unit);
 	return files.filter((file) => read(file.path, file.mode));
 }
 
 /**
- * Whether a change to `changed` can reach `crate`'s tests: a file its digest reads, or the root `Cargo.toml` or
- * `Cargo.lock`, whose effect on each crate only its resolved closure, compared against the cache, tells.
+ * Whether a change to `changed` can reach `unit`'s tests: a file its digest reads, or its workspace's root manifest or
+ * lockfile, whose effect on each unit only its resolved closure, compared against the cache, tells.
  */
-export function crateSelected(
+export function unitSelected(
 	task: ManifestTask,
 	invalidateAll: string[],
-	crate: CargoCrate,
-	workspace: CargoWorkspace,
+	unit: WorkspaceUnit,
 	changed: readonly string[],
 ): boolean {
-	const read = reads(task, invalidateAll, { crate, workspace });
+	const read = reads(task, invalidateAll, unit);
 	// A path dependency Cargo's metadata leaves out, such as one a feature flag enables, still reaches the crate.
 	const unlisted = (path: string) =>
-		crate.unlisted.some((dir) => path.startsWith(`${dir}/`)) &&
+		unit.member.unlisted.some((dir) => path.startsWith(`${dir}/`)) &&
 		!task.exclude.some((pattern) => matches(pattern, path));
 	// A diff names a bumped submodule by its path alone, so each path is read as one might be.
-	return changed.some(
-		(path) => path === "Cargo.toml" || path === "Cargo.lock" || read(path, "160000") || unlisted(path),
-	);
+	return changed.some((path) => workspaceRoot(unit.kind, path) || read(path, "160000") || unlisted(path));
 }
 
 /** The hex SHA-256 of `material`, which must serialize the same way for the same inputs. */

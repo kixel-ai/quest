@@ -49,10 +49,11 @@ import {
 	type CargoCrate,
 	type CargoWorkspace,
 	DIRTY,
+	type WorkspaceMember,
+	type WorkspaceUnit,
 	type TreeFile,
 	cargoConfigs,
 	cargoWorkspace,
-	crateSelected,
 	devShell,
 	digest,
 	inputFiles,
@@ -60,8 +61,10 @@ import {
 	shellVariables,
 	taskCache,
 	treeFiles,
+	unitSelected,
 	workspaceManifest,
 } from "./task-cache";
+import { type JsPackage, type JsWorkspace, jsWorkspace } from "./js-workspace";
 
 import { hostMetricsConsent, warnHostMetrics } from "./telemetry-config";
 
@@ -683,6 +686,24 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 		// A dev shell's hook may print before Cargo's one line of JSON.
 		workspace = cargoWorkspace(result.stdout.trim().split("\n").pop()!, top);
 	}
+	// A JS workspace task's units are the packages the root package.json's workspaces list, read from the files Git
+	// lists, as the cache's digests are.
+	const js: JsWorkspace | null = tasks.some((task) => task.workspace === "js")
+		? jsWorkspace(
+				top,
+				git(top, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"]).split("\0").filter(Boolean),
+			)
+		: null;
+	/** The members of a workspace task's workspace, and every directory a file belongs to a member of. */
+	const membersOf = (task: ManifestTask): { members: WorkspaceMember[]; dirs: string[] } =>
+		task.workspace === "cargo"
+			? { members: workspace!.crates, dirs: workspace!.dirs }
+			: { members: js!.packages, dirs: js!.dirs };
+	const workspaceUnit = (task: ManifestTask, member: WorkspaceMember): WorkspaceUnit => ({
+		kind: task.workspace!,
+		member,
+		dirs: membersOf(task).dirs,
+	});
 	// A change selects the crates it reaches, unless the run takes every unit: with --all or --only, or after a change
 	// to the manifest or an invalidate_all path, which reaches every task.
 	const wide =
@@ -699,29 +720,30 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 		reached!.viaShell(task).size > 0 || reached!.viaProducers(task).size > 0;
 	const prerequisites = new Set(tasks.flatMap((task) => task.after));
 	const units = tasks.flatMap<Unit>((task) => {
-		if (task.workspace === null) return [{ task, crate: null, name: task.name, digest: null }];
-		const crates = workspace!.crates.filter(
-			(crate) => !task.excludeUnits.some((pattern) => unitMatches(pattern, crate.name)),
+		if (task.workspace === null) return [{ task, member: null, name: task.name, digest: null }];
+		const members = membersOf(task).members.filter(
+			(member) => !task.excludeUnits.some((pattern) => unitMatches(pattern, member.name)),
 		);
 		const selected =
 			wide || prerequisites.has(task.name) || reachedWhole(task)
-				? crates
-				: crates.filter((crate) =>
-						crateSelected(task, manifest.repo.invalidateAll, crate, workspace!, changed!),
+				? members
+				: members.filter((member) =>
+						unitSelected(task, manifest.repo.invalidateAll, workspaceUnit(task, member), changed!),
 					);
-		if (selected.length < crates.length) {
+		if (selected.length < members.length) {
 			narrowed.add(task.name);
-			io.stderr(`quest: ${task.name} selects ${selected.length} of ${crates.length} crates\n`);
-			for (const crate of crates)
-				if (!selected.includes(crate))
+			const kind = task.workspace === "cargo" ? "crates" : "packages";
+			io.stderr(`quest: ${task.name} selects ${selected.length} of ${members.length} ${kind}\n`);
+			for (const member of members)
+				if (!selected.includes(member))
 					deselected.push(
 						blankSaving(
-							{ unit: `${task.name}:${crate.name}`, task: task.name, crate: crate.name },
+							{ unit: `${task.name}:${member.name}`, task: task.name, crate: member.name },
 							"skipped-diff",
 						),
 					);
 		}
-		return selected.map((crate) => ({ task, crate, name: `${task.name}:${crate.name}`, digest: null }));
+		return selected.map((member) => ({ task, member, name: `${task.name}:${member.name}`, digest: null }));
 	});
 	if (units.length === 0) {
 		io.stderr("quest: no unit to run\n");
@@ -730,9 +752,9 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	}
 	// Each package ID goes to Cargo as one word of QUEST_CARGO_PACKAGES.
 	for (const unit of units)
-		if (unit.crate !== null && /\s/.test(unit.crate.id))
+		if (unit.task.workspace === "cargo" && /\s/.test((unit.member as CargoCrate).id))
 			throw new Error(
-				`crate ${unit.crate.name}'s package ID holds whitespace, which QUEST_CARGO_PACKAGES cannot pass: ${unit.crate.id}`,
+				`crate ${unit.member!.name}'s package ID holds whitespace, which QUEST_CARGO_PACKAGES cannot pass: ${(unit.member as CargoCrate).id}`,
 			);
 
 	const cache = caching ? taskCache(io.env) : null;
@@ -751,21 +773,21 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	if (cache !== null) {
 		const cargoManifest = workspace === null ? null : readFileSync(join(top, "Cargo.toml"), "utf8");
 		digestOf = (unit, files, prior) => {
-			const { task, crate } = unit;
+			const { task, member } = unit;
 			const read = inputFiles(
 				task,
 				files,
 				manifest.repo.invalidateAll,
-				crate === null ? null : { crate, workspace: workspace! },
+				member === null ? null : workspaceUnit(task, member),
 			);
 			// Tasks come after those they run after, whose digests each covers, since it may read what they wrote.
 			const before = units.filter((each) => task.after.includes(each.task.name));
 			const after = before.map((each) => prior.get(each) ?? null);
 			if (read.some((file) => file.oid === DIRTY))
 				return { uncached: "it reads a submodule with uncommitted changes" };
-			if (crate !== null && crate.unlisted.length > 0)
+			if (member !== null && member.unlisted.length > 0)
 				return {
-					uncached: `cargo metadata lists no crate at ${crate.unlisted.join(", ")}, a path dependency it may build`,
+					uncached: `cargo metadata lists no crate at ${member.unlisted.join(", ")}, a path dependency it may build`,
 				};
 			// Nothing pins the host's tools, which is also why the manifest refuses `cache` on such a task.
 			if (!task.nix) return { uncached: "it runs without Nix, which pins none of its tools" };
@@ -783,7 +805,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 				return { uncached: `it runs after ${uncachedBefore.name}, whose inputs no digest names` };
 			const key = digest({
 				// Raised whenever the digest's material changes meaning, so no earlier pass matches.
-				version: 6,
+				version: 7,
 				system: `${process.arch}-${process.platform}`,
 				shell: shell!,
 				run: task.run,
@@ -793,13 +815,18 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 				cargoConfig,
 				junit: task.junit,
 				metrics: task.metrics,
-				crate:
-					crate === null
+				unit:
+					member === null
 						? null
 						: {
-								name: crate.name,
-								packages: crate.packages,
-								manifest: workspaceManifest(cargoManifest!, crate.names),
+								kind: task.workspace,
+								name: member.name,
+								packages: member.packages,
+								// A JS package's root manifest is one of the files it reads whole.
+								manifest:
+									task.workspace === "cargo"
+										? workspaceManifest(cargoManifest!, (member as CargoCrate).names)
+										: null,
 							},
 				files: read.map((file) => [file.path, file.mode, file.oid]),
 				after,
@@ -870,17 +897,18 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	const batchKeyed = (batch: Unit[]) => batch.some((unit) => keyed.has(unit));
 	const envOf = (batch: Unit[]): NodeJS.ProcessEnv => {
 		const { task } = batch[0]!;
-		const crates = batch.flatMap((unit) => (unit.crate === null ? [] : [unit.crate]));
+		const members = batch.flatMap((unit) => (unit.member === null ? [] : [unit.member]));
 		return {
 			...(batchKeyed(batch) ? { ...keyedEnv, ...Object.fromEntries(variables(io.env, task.pass)) } : callers),
 			...quest,
 			...(capture ? { QUEST_RUN_TASK: task.name } : {}),
-			...(task.workspace === null
-				? {}
-				: {
-						QUEST_UNITS: crates.map((crate) => crate.name).join(" "),
-						QUEST_CARGO_PACKAGES: crates.map((crate) => `-p ${crate.id}`).join(" "),
-					}),
+			...(task.workspace === null ? {} : { QUEST_UNITS: members.map((member) => member.name).join(" ") }),
+			...(task.workspace === "cargo"
+				? { QUEST_CARGO_PACKAGES: members.map((member) => `-p ${(member as CargoCrate).id}`).join(" ") }
+				: {}),
+			...(task.workspace === "js"
+				? { QUEST_BUN_FILTERS: members.map((member) => `--filter=${member.name}`).join(" ") }
+				: {}),
 		};
 	};
 
@@ -1095,7 +1123,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 					io.env,
 				);
 				const label = workspaceTask
-					? `${task.name} (${batch.map((unit) => unit.crate!.name).join(", ")})`
+					? `${task.name} (${batch.map((unit) => unit.member!.name).join(", ")})`
 					: first.name;
 				io.stderr(`quest: ${label} started\n`);
 				const child = spawn(argv.file, argv.args, {
@@ -1223,7 +1251,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 									unit.digest!,
 									{
 										task: task.name,
-										crate: unit.crate?.name ?? null,
+										crate: unit.member?.name ?? null,
 										seconds: unitSeconds,
 										reports: reports.get(unit) ?? [],
 									},
@@ -1290,19 +1318,19 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 const OUTCOMES = ["passed", "failed", "cancelled", "skipped"] as const;
 type Outcome = (typeof OUTCOMES)[number];
 
-/** What a task is cached and reported by: the task itself, or one crate of a Cargo workspace task. */
+/** What a task is cached and reported by: the task itself, or one crate or package of a workspace task. */
 interface Unit {
 	task: ManifestTask;
-	crate: CargoCrate | null;
-	/** The task's name, then `:` and the crate's for one crate. */
+	member: WorkspaceMember | null;
+	/** The task's name, then `:` and the member's for one member. */
 	name: string;
 	/** The digest of everything it reads, when the run uses the cache. */
 	digest: string | null;
 }
 
-const savingName = (unit: Unit) => ({ unit: unit.name, task: unit.task.name, crate: unit.crate?.name ?? null });
+const savingName = (unit: Unit) => ({ unit: unit.name, task: unit.task.name, crate: unit.member?.name ?? null });
 
-/** A whole Cargo task is a baseline only when every expected crate ran successfully. */
+/** A whole workspace task is a baseline only when every expected member ran successfully. */
 function cargoBaselines(
 	units: Unit[],
 	savings: ReadonlyMap<Unit, UnitSaving>,
@@ -1312,7 +1340,7 @@ function cargoBaselines(
 	const totals = new Map<string, CargoBaseline>();
 	const add = (a: number | null, b: number | null) => (a === null || b === null ? null : a + b);
 	for (const unit of units) {
-		if (unit.crate === null) continue;
+		if (unit.member === null) continue;
 		const task = unit.task.name;
 		const sample = savings.get(unit);
 		if (sample?.outcome !== "ran" || outcomes?.get(unit) !== "passed") {
@@ -1342,9 +1370,9 @@ function unitMeasures(path: string): UnitMetrics | null {
 /** Where `--report` copies reports: `<dir>/<task>` with one more segment for a package unit. */
 function reportDir(report: string | null, unit: Unit): string | null {
 	if (report === null) return null;
-	return unit.crate === null
+	return unit.member === null
 		? join(report, unit.task.name)
-		: join(report, unit.task.name, unitNameSegment(unit.crate.name));
+		: join(report, unit.task.name, unitNameSegment(unit.member.name));
 }
 
 /** The reports `task` declares, each with the name `--report` gives its copy. */
@@ -1356,24 +1384,39 @@ function declared(task: ManifestTask): { path: string; name: "junit.xml" | "metr
 }
 
 /**
- * Each unit's share of a workspace batch's reports: the testsuites of its JUnit report whose test binary, as nextest
- * names it (`crate` or `crate::target`), is the unit's crate, as a report of its own, empty where it has none; or why
- * the report names a crate the batch did not run, such as a command that ignored the selection.
+ * Each unit's share of a workspace batch's reports, as a report of its own, empty where it has none: the testsuites of
+ * its JUnit report whose test binary, as nextest names it (`crate` or `crate::target`), is the unit's crate, or, for a
+ * JS package, whose test file, by its path from the repository root as Bun and Vitest run there name it, lies in the
+ * package's directory; or why the report names a unit the batch did not run, such as a command that ignored the
+ * selection.
  */
 function attribute(batch: Unit[], valid: Collected["valid"]): Map<Unit, TaskResult["reports"]> | { problem: string } {
 	const junit = valid.find((each) => each.name === "junit.xml");
 	if (junit === undefined) return new Map(batch.map((unit) => [unit, []]));
-	const groups = splitJunit(decode(junit.bytes)!, (suite) => suite.split("::")[0]!);
-	const names = new Set(batch.map((unit) => unit.crate!.name));
+	const js = batch[0]!.task.workspace === "js";
+	const dirs = js ? batch.map((unit) => [(unit.member as JsPackage).dir, unit.member!.name] as const) : [];
+	const owner = (suite: string): string => {
+		if (!js) return suite.split("::")[0]!;
+		const path = suite.replace(/^\.\//, "");
+		let found: (typeof dirs)[number] | undefined;
+		for (const each of dirs)
+			if (path.startsWith(`${each[0]}/`) && (found === undefined || each[0].length > found[0].length))
+				found = each;
+		return found?.[1] ?? suite;
+	};
+	const groups = splitJunit(decode(junit.bytes)!, owner);
+	const names = new Set(batch.map((unit) => unit.member!.name));
 	const strangers = [...groups.keys()].filter((name) => !names.has(name));
 	if (strangers.length > 0)
 		return {
-			problem: `its JUnit report has tests of ${strangers.map((name) => JSON.stringify(name)).join(", ")}, which it was not asked to run; a workspace command runs only the crates QUEST_CARGO_PACKAGES names`,
+			problem: js
+				? `its JUnit report has tests of ${strangers.map((name) => JSON.stringify(name)).join(", ")}, outside the packages it was asked to run; a workspace command runs only the packages QUEST_BUN_FILTERS names, from the repository root`
+				: `its JUnit report has tests of ${strangers.map((name) => JSON.stringify(name)).join(", ")}, which it was not asked to run; a workspace command runs only the crates QUEST_CARGO_PACKAGES names`,
 		};
 	return new Map(
 		batch.map((unit) => {
 			const xml =
-				groups.get(unit.crate!.name) ?? '<?xml version="1.0" encoding="UTF-8"?>\n<testsuites></testsuites>\n';
+				groups.get(unit.member!.name) ?? '<?xml version="1.0" encoding="UTF-8"?>\n<testsuites></testsuites>\n';
 			return [unit, [{ name: "junit.xml", base64: Buffer.from(xml).toString("base64") }]];
 		}),
 	);

@@ -72,6 +72,11 @@ export {
 } from "./risk";
 export {
 	CARGO_SHARED,
+	JS_SHARED,
+	WORKSPACE_LOCKS,
+	WORKSPACE_SHARED,
+	type WorkspaceKind,
+	workspaceRoot,
 	MANIFEST_FILE,
 	type Manifest,
 	type ManifestFmt,
@@ -335,6 +340,6 @@ export {
 	reportDirs,
 	splitJunit,
 } from "./ci-reports";
-export { unitNameSegment } from "./unit-name";
+export { isPackageUnitName, unitNameSegment } from "./unit-name";
 export { QUEUE_EVENT_LIMIT, QUEUE_REASON_LIMIT, type QueueEvent, type QueueUpload, parseQueue } from "./queue";
 export { type Caused, type Fix, breakagesOf, causedBy, refused } from "./caused";
