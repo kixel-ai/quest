@@ -15,7 +15,17 @@ import { lacksApproval, queueHead } from "@kixel-ai/quest-core/github/merge";
 import { UNREFUSED } from "./hold";
 import { unreviewedHigh } from "@kixel-ai/quest-core/github/review-trust";
 import { type Carried, describe, pullAuthor, readSignals, tookOver } from "@kixel-ai/quest-core/github/signals";
-import { baseRemote, enqueue, type Entry, isHeld, type LandMethod, mergeBase, readPull, type RemoteRead } from "./land";
+import {
+	baseRemote,
+	enqueue,
+	type Entry,
+	isHeld,
+	type LandMethod,
+	mergeBase,
+	readPull,
+	type RemoteRead,
+	tryGit,
+} from "./land";
 import { checksSection } from "./land-checks";
 import { type Cause, EFFORT_VARIABLE, type FixResult, knownFlaky, parseFixResult, readFixResult } from "./land-fix";
 import {
@@ -54,6 +64,7 @@ import { excerpt, save } from "./land-daemon";
 import type { Removal } from "./land-watch";
 import {
 	type Disable,
+	disableStage,
 	type FlakyTest,
 	questName,
 	readFlaky,
@@ -266,8 +277,10 @@ export async function advanceFixes(
 	queue: QueueMode,
 ): Promise<string[]> {
 	const github = new GitHub(deps);
+	// Reset first, so a reset test's flakes this pass count from zero.
+	const output = await resetDisables(github, repository, base.ref, state, context, deps);
 	// Collect first, so a finished job's slot is free, and a clean merge once it is made.
-	const output = await collectAll(github, state, context, deps, queue);
+	output.push(...(await collectAll(github, state, context, deps, queue)));
 	const waiting = readdirSync(state)
 		.filter((name) => REMOVAL.test(name))
 		.map((name) => JSON.parse(readFileSync(join(state, name), "utf8")) as Removal)
@@ -902,6 +915,70 @@ async function requeue(
 		}
 	}
 	return how(pull);
+}
+
+/**
+ * Forget each disabled test of the watched base whose disable cycle ended, so a later flake counts from zero and can
+ * disable it again: its PR is no longer open and either its follow-up quest landed and a fix since deleted it, or it
+ * closed unmerged. Both read the base's live tip, since the own queue lands a disable by closing its PR mid-pass. A
+ * disable still open or queued is kept, so no second one opens. A failed read leaves the record for the next pass.
+ */
+async function resetDisables(
+	github: GitHub,
+	repository: string,
+	ref: string,
+	state: string,
+	context: FixContext,
+	deps: GitHubDependencies,
+): Promise<string[]> {
+	const tests = readFlaky(state);
+	const advanced = tests.filter((test) => test.disable?.done !== undefined && test.disable.base.ref === ref);
+	if (advanced.length === 0) return [];
+	const remote = baseRemote({ repository });
+	const fetched = async (sha: string) => {
+		if (tryGit(context.root, ["cat-file", "-e", `${sha}^{commit}`]).status !== 0)
+			await context.read(context.root, ["fetch", "--quiet", "--no-tags", remote, sha]);
+	};
+	let base: string;
+	try {
+		const tip = await remoteHead(context.root, remote, `refs/heads/${ref}`, context.read);
+		if (tip === null) throw new Error(`${repository} has no branch ${ref}`);
+		await fetched(tip);
+		base = tip;
+	} catch (error) {
+		deps.warn(`quest land watch: disable resets pending: ${String(error)}`);
+		return [];
+	}
+	const output: string[] = [];
+	const ended = new Set<FlakyTest>();
+	for (const test of advanced) {
+		const disable = test.disable!;
+		try {
+			await fetched(disable.base.sha);
+			const stage = disableStage(context.root, base, disable);
+			if (stage === "landed" || disable.id === undefined) continue;
+			const pull = (await readPull(github, disable.id)).state;
+			const why =
+				pull === "OPEN"
+					? undefined
+					: stage === "fixed"
+						? `${disable.quest} left ${ref}`
+						: pull === "CLOSED"
+							? `${disable.number} closed unmerged`
+							: undefined;
+			if (why === undefined) continue;
+			output.push(`reset ${questName(disable.quest)}: ${why}`);
+			ended.add(test);
+		} catch (error) {
+			deps.warn(`quest land watch: reset of ${disable.quest} pending: ${String(error)}`);
+		}
+	}
+	if (ended.size)
+		saveFlaky(
+			state,
+			tests.filter((test) => !ended.has(test)),
+		);
+	return output;
 }
 
 /**

@@ -14,7 +14,7 @@ import {
 } from "../packages/core/src/core";
 import { buildRecords } from "../packages/cli/src/records";
 import { transcriptFacts } from "../packages/cli/src/transcript";
-import type { Pull, Session } from "../packages/cli/src/usage";
+import { type Pull, type Session, sessionRecords } from "../packages/cli/src/usage";
 import { type LoggedWait, logWait, pullWaitKind, readWaits, waitsDirectory } from "../packages/cli/src/waits";
 import { tempDir } from "./fixture";
 
@@ -599,6 +599,42 @@ describe("buildRecords", () => {
 			["pull", "10:30"],
 			["gate-run", "11:30"],
 		]);
+	});
+
+	test("a Codex session counts toward the PR of a branch its kept start noted after it started", () => {
+		// Its rollout names only the branch it started on; Quest's stop hook and `quest start` noted the rest.
+		const began = [{ name: "t3code/x", first: at("10:00:00"), last: at("10:00:00") }];
+		const writer = session("w", { harness: "codex", branches: began });
+		const planner = session("p", { harness: "codex", branches: began });
+		const p1 = pull(1, "quest/m0/a", "10:30:00");
+		const kept = (s: Session) => ({
+			origin: "acme/proj",
+			repositories: ["acme/proj"],
+			branch: "t3code/x",
+			branches: [
+				...began,
+				{ name: s === writer ? "quest/m0/a" : "quest-plan/x", first: at("10:10:00"), last: at("10:50:00") },
+			],
+		});
+		const build = (started?: (harness: string, session: string) => ReturnType<typeof kept> | null) =>
+			sessionRecords({
+				repository: "acme/proj",
+				sessions: [writer, planner],
+				evidence: [writer, planner],
+				pulls: [p1],
+				waits: [],
+				calls: [],
+				emit: new Set([writer, planner]),
+				since: 0,
+				started,
+			});
+		const records = build((_harness, id) => kept(id === "w" ? writer : planner));
+		expect(records.get(writer)).toMatchObject({ pulls: [1], role: "implementing", branch: "quest/m0/a" });
+		expect(records.get(planner)).toMatchObject({ pulls: [], role: "planning", branch: "quest-plan/x" });
+		// Without them, neither names more than the branch it started on.
+		const without = build();
+		expect(without.get(writer)).toMatchObject({ pulls: [], branch: "t3code/x" });
+		expect(without.get(planner)).toMatchObject({ pulls: [], branch: "t3code/x" });
 	});
 
 	test("reviewers, skills, and the innermost of several sessions a wait names", () => {

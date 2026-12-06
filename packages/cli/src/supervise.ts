@@ -760,6 +760,10 @@ function contain(
 			}
 			hold?.destroy();
 			try {
+				// A terminal's Ctrl-C signals its whole foreground group, this process included, before any
+				// member can exit, so a command that exits at once on it can still report its exit before this
+				// process's own handler runs. That signal is already queued: let it run before deciding.
+				if (group && !signalled) await new Promise((resolve) => setImmediate(resolve));
 				// Descendants that outlive the command are orphans of this run: stop them.
 				if (group) {
 					try {

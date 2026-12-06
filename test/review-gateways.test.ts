@@ -20,7 +20,7 @@ fakes.each([
 	await classified(s);
 	stubEnv("OPENAI_BASE_URL", "http://127.0.0.1:4000/v1");
 	stubEnv(name, value);
-	const result = await quest("--root", s.repo, "review");
+	const result = await quest("--root", s.repo, "review", "--harness", "codex");
 	expect(result.code, result.stderr).toBe(0);
 	const calls = s.calls();
 	expect(calls.length).toBeGreaterThan(1);
@@ -140,24 +140,33 @@ fakes.each([
 	expect(result.code).toBe(3);
 });
 
-fakes("a Codex provider that refuses connections passes the seat on once Codex's retries run out", async () => {
-	const s = setup();
-	await classified(s);
-	write(dirname(s.repo), ".codex/config.toml", GATEWAY_CONFIG);
-	stubEnv("FAKE_UNREACHABLE", "1");
-	const queued: { harness: string; session: string }[] = [];
-	await review({ root: s.repo }, { env: process.env, queue: (session) => queued.push(session) });
-	expect(s.calls().filter((call) => call.argv[0] === "exec")).toHaveLength(1);
-	// The session Codex opened before its connection failed may have spent tokens, so it is queued too.
-	expect(queued).toContainEqual(expect.objectContaining({ harness: "codex", session: "thread-1" }));
+fakes(
+	"a Codex provider that refuses connections fails its seat as an outage once Codex's retries run out",
+	async () => {
+		const s = setup();
+		await classified(s);
+		write(dirname(s.repo), ".codex/config.toml", GATEWAY_CONFIG);
+		stubEnv("FAKE_UNREACHABLE", "1");
+		const queued: { harness: string; session: string }[] = [];
+		// No other Codex model can take the seat, so the level's two seats cannot be filled.
+		await expect(
+			review({ root: s.repo }, { env: process.env, queue: (session) => queued.push(session) }),
+		).rejects.toThrow("too few level S reviewers could run: gpt-6.2-sol high (codex failed: Connection failed");
+		expect(s.calls().filter((call) => call.argv[0] === "exec")).toHaveLength(1);
+		// The session Codex opened before its connection failed may have spent tokens, so it is queued too.
+		expect(queued).toContainEqual(expect.objectContaining({ harness: "codex", session: "thread-1" }));
 
-	const t = setup();
-	await classified(t);
-	write(dirname(t.repo), ".codex/config.toml", GATEWAY_CONFIG);
-	const only = await quest("--root", t.repo, "review", "--harness", "codex");
-	expect(only.stderr).toContain("codex failed: Connection failed: error sending request");
-	expect(only.code).toBe(3);
-});
+		// The CLI reports the outage, exiting 3, on the one reviewer --harness names too.
+		stubEnv("FAKE_UNREACHABLE", "");
+		const t = setup();
+		await classified(t);
+		write(dirname(t.repo), ".codex/config.toml", GATEWAY_CONFIG);
+		stubEnv("FAKE_UNREACHABLE", "1");
+		const only = await quest("--root", t.repo, "review", "--harness", "codex");
+		expect(only.stderr).toContain("codex failed: Connection failed: error sending request");
+		expect(only.code).toBe(3);
+	},
+);
 
 fakes(
 	"Codex carries the custom provider its own config selects, skipping the stored login it never sends",
@@ -169,7 +178,7 @@ fakes(
 		stubEnv("FAKE_LOGGED_OUT", "1");
 		stubEnv("CODEX_GATEWAY_ORG", "org");
 		stubEnv("CODEX_API_KEY", "stray-key");
-		const result = await quest("--root", s.repo, "review");
+		const result = await quest("--root", s.repo, "review", "--harness", "codex");
 		expect(result.code, result.stderr).toBe(0);
 		const calls = s.calls();
 		expect(calls.map((call) => call.argv[0])).not.toContain("login");
@@ -203,7 +212,7 @@ fakes(
 	},
 );
 
-fakes("a carried Codex provider whose key variable is unset passes its seat on before Codex runs", async () => {
+fakes("a carried Codex provider whose key variable is unset fails its seat before Codex runs", async () => {
 	const s = setup();
 	await classified(s);
 	write(
@@ -214,10 +223,10 @@ fakes("a carried Codex provider whose key variable is unset passes its seat on b
 	);
 	stubEnv("CODEX_GATEWAY_KEY", " ");
 	const result = await quest("--root", s.repo, "review");
-	expect(result.code, result.stderr).toBe(0);
-	const calls = s.calls();
-	expect(calls.filter((call) => call.argv[0] === "exec")).toEqual([]);
-	expect(calls.filter((call) => effortOf(call) !== null).length).toBeGreaterThan(0);
+	expect(result.stderr).toContain("reads its key from CODEX_GATEWAY_KEY, which is unset");
+	// Every level seats a Codex model, with no fallback, so the run is an outage.
+	expect(result.code).toBe(3);
+	expect(s.calls().filter((call) => call.argv[0] === "exec")).toEqual([]);
 });
 
 /** The checkout a unit test's provider is read for. */
@@ -335,7 +344,7 @@ fakes("a reviewer with no stored login reviews with the credential its CLI reads
 	stubEnv("FAKE_LOGGED_OUT", "1");
 	stubEnv("CODEX_API_KEY", "codex-key");
 	stubEnv("CLAUDE_CODE_OAUTH_TOKEN", "session-token");
-	const codex = await quest("--root", s.repo, "review");
+	const codex = await quest("--root", s.repo, "review", "--harness", "codex");
 	expect(codex.stderr).toBe("");
 	expect(codex.code).toBe(0);
 	for (const call of s.calls().filter((c) => effortOf(c) !== null)) {
@@ -389,7 +398,7 @@ fakes("an environment credential the API rejects is named in the error", async (
 	stubEnv("FAKE_LOGGED_OUT", "1");
 	stubEnv("CODEX_API_KEY", "codex-key");
 	stubEnv("FAKE_REJECTED", "turn");
-	const result = await quest("--root", s.repo, "review");
+	const result = await quest("--root", s.repo, "review", "--harness", "codex");
 	expect(result.code).toBe(3);
 	expect(result.stderr).toContain("codex rejected CODEX_API_KEY; replace it, or run `codex login`");
 });
@@ -434,8 +443,8 @@ fakes.each([
 	expect(secondRound.round).toBe(2);
 	expect(secondRound.session).not.toBe(JSON.parse(first.stdout).rounds[0].session);
 	const calls = s.calls();
-	// Opus high reviews and reports, then runs a fresh round 2; each run checks its login for Haiku's classifying and the review.
-	expect(at(calls, "high").map((c) => c.argv[0])).toEqual(["-p", "-p", "-p"]);
+	// Opus medium reviews and reports, then runs a fresh round 2; each run checks its login for Haiku's classifying and the review.
+	expect(at(calls, "medium").map((c) => c.argv[0])).toEqual(["-p", "-p", "-p"]);
 	expect(at(calls, "low").map((c) => c.argv[0])).toEqual(["-p", "-p"]);
 	expect(calls.filter((c) => effortOf(c) === null)).toHaveLength(4);
 	for (const call of calls) {

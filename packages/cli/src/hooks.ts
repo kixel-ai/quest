@@ -34,7 +34,7 @@ import { runs } from "./program";
 import { git } from "./git";
 import { readRemote, remoteRepository } from "./github";
 import { type RouteOptions, routeCommand, routeOptions } from "./route-command";
-import { readStarted, saveRouting, saveStarted } from "./routing";
+import { reachBranch, readStarted, saveRouting, saveStarted } from "./routing";
 
 /** The command Claude Code's rule hooks run. */
 export const HOOK_COMMAND = "quest hook";
@@ -504,7 +504,11 @@ export function hook(
 						},
 						deps.env,
 					);
-				return stopped(value, "codex", deps);
+				const reached = reachHead(value, deps.env);
+				const queued = stopped(value, "codex", deps);
+				if (reached === null) return queued;
+				const notices = queued === "" ? [] : [(JSON.parse(queued) as { systemMessage: string }).systemMessage];
+				return JSON.stringify({ systemMessage: [reached, ...notices].join("\n") });
 			}
 			if (!Array.isArray((value as StopInput).background_tasks))
 				throw new Error(`expected a ${event} hook's JSON input with background_tasks; upgrade Claude Code`);
@@ -621,7 +625,31 @@ function keepStart(root: string, harness: string, session: string, transcript: s
 	const repositories = [...new Set([origin, push].filter((r) => r !== null))];
 	if (repositories.length === 0) return;
 	const branch = git(root, ["branch", "--show-current"]);
-	saveStarted(env, harness, session, { origin, repositories, branch: branch === "" ? null : branch, transcript });
+	saveStarted(env, harness, session, {
+		origin,
+		repositories,
+		branch: branch === "" ? null : branch,
+		transcript,
+	});
+}
+
+/**
+ * Note the branch a Codex turn ends on in its checkout for the session, since a Codex rollout names only the one it
+ * started on. Returns a notice when it cannot, as a stop still ends.
+ */
+function reachHead(value: Partial<HookInput>, env: NodeJS.ProcessEnv): string | null {
+	// Codex 0.172 sends the parent's IDs with a child's, so a SubagentStop names the child by its agent ID.
+	const session = value.hook_event_name === "SubagentStop" ? value.agent_id : value.session_id;
+	if (typeof session !== "string" || typeof value.cwd !== "string") return null;
+	try {
+		const root = questRoot(value.cwd);
+		if (root === null) return null;
+		const branch = git(value.cwd, ["branch", "--show-current"]);
+		if (branch !== "") reachBranch(env, "codex", session, branch);
+		return null;
+	} catch (error) {
+		return `quest: cannot note this session's branch, so its record may name no PR: ${error instanceof Error ? error.message : String(error)}`;
+	}
 }
 
 /** Points to the rules a start hook's context had no room to name. */

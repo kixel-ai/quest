@@ -81,6 +81,15 @@ test("just recipe attribution reads declarations, never arguments, assignment va
 	});
 	expect(source).not.toHaveProperty("session");
 	expect(JSON.stringify(source)).not.toContain("secret");
+	// A batch of one crate or package names it, a scoped npm name up to 200 characters included; a batch of several
+	// stays at the task's scope.
+	const unit = (units: string) => gateSource(["true"], cwd, { ...env, QUEST_UNITS: units }).crate;
+	const scoped = `@kixel-ai/${"p".repeat(150)}`;
+	expect(unit(scoped)).toBe(scoped);
+	expect(unit("rand_core")).toBe("rand_core");
+	expect(unit(`@kixel-ai/${"p".repeat(200)}`)).toBeNull();
+	expect(unit("a b")).toBeNull();
+	expect(unit("../../password")).toBeNull();
 	expect(gateSource(["just", "secret"], cwd, env).recipe).toBeNull();
 	writeFileSync(join(subdir, ".justfile"), "sub-only:\n");
 	expect(gateSource(["just", "verify-all"], subdir, env).recipe).toBeNull();

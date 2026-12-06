@@ -27,6 +27,7 @@ import { reportProblem } from "../packages/cli/src/reports";
 import { nixSystem } from "../packages/cli/src/task-cache";
 import { type TestOptions, manifestProblems, nativeOs, test as questTest } from "../packages/cli/src/test";
 import { initRepository, onTerminal, pipeReceipt, tempDir } from "./fixture";
+import { jsFiles } from "./js-fixture";
 
 // The stubs are shell scripts.
 const posix = process.platform !== "win32";
@@ -2038,3 +2039,210 @@ test.if(posix && process.getuid?.() !== 0)(
 		}
 	},
 );
+
+/** A JS workspace of `@s/a`, `b` with a lock package of its own, and `c`, which depends on `@s/a`. */
+const jsWorkspaceFiles = (padVersion = "1.0.0") =>
+	jsFiles(
+		{
+			"packages/a": { name: "@s/a" },
+			"packages/b": { name: "b", dependencies: { "left-pad": padVersion } },
+			"packages/c": { name: "c", dependencies: { "@s/a": "workspace:*" } },
+		},
+		{ "left-pad": { resolution: `left-pad@${padVersion}` } },
+	);
+
+test.if(posix)(
+	"a JS workspace task runs its missed packages at once, and reruns only the packages a change reaches",
+	async () => {
+		const dir = repository({
+			"flake.nix": "{}",
+			...jsWorkspaceFiles(),
+			"packages/a/src/index.ts": "export const a = 1;\n",
+			"packages/b/src/index.ts": "",
+			"packages/c/src/index.ts": 'import { util } from "../../../shared/util";\n',
+			"shared/util.ts": 'export { deep as util } from "./deep";\n',
+			"shared/deep.ts": "export const deep = 1;\n",
+			"README.md": "docs",
+			"quest.toml": `[tests.test]\ntier = "pr"\nrun = 'echo "testing $QUEST_UNITS: $QUEST_BUN_FILTERS"'\nworkspace = "js"\n`,
+		});
+		const env = { XDG_CACHE_HOME: tempDir() };
+		const go = () => runIn(dir, { all: true, cache: true }, env);
+
+		const first = await go();
+		expect(first.code, first.stderr).toBe(0);
+		expect(ran(first)).toEqual(["test | testing @s/a b c: --filter=@s/a --filter=b --filter=c"]);
+		expect(first.stderr).toContain("quest: test (@s/a, b, c) started\n");
+		expect(ran(await go())).toEqual([]);
+
+		// An edit reruns its package and those depending on it, in one run.
+		write(dir, { "packages/b/src/index.ts": "export const b = 1;\n" });
+		expect(ran(await go())).toEqual(["test | testing b: --filter=b"]);
+		write(dir, { "packages/a/src/index.ts": "export const a = 2;\n" });
+		expect(ran(await go())).toEqual(["test | testing @s/a c: --filter=@s/a --filter=c"]);
+		// A cross-tree import, and what it imports in turn, reach the importing package alone.
+		write(dir, { "shared/deep.ts": "export const deep = 2;\n" });
+		expect(ran(await go())).toEqual(["test | testing c: --filter=c"]);
+		// A package's own bench/ reaches it, and none of its dependents.
+		write(dir, { "packages/a/bench/x.ts": "" });
+		expect(ran(await go())).toEqual(["test | testing @s/a: --filter=@s/a"]);
+		// A file no package reads reruns nothing.
+		write(dir, { "README.md": "more docs" });
+		expect(ran(await go())).toEqual([]);
+		// Bumping b's locked package reruns b alone.
+		write(dir, jsWorkspaceFiles("1.0.1"));
+		expect(ran(await go())).toEqual(["test | testing b: --filter=b"]);
+		// The root package.json, which every package reads, reruns them all.
+		write(dir, {
+			"package.json": readFileSync(join(dir, "package.json"), "utf8").replace('"root"', '"renamed"'),
+		});
+		expect(ran(await go())).toEqual(["test | testing @s/a b c: --filter=@s/a --filter=b --filter=c"]);
+	},
+);
+
+test.if(posix)(
+	"a change selects the packages it reaches, unless --only or bun.lock takes them all, less the excluded ones",
+	async () => {
+		const dir = repository({
+			"flake.nix": "{}",
+			...jsWorkspaceFiles(),
+			"packages/a/src/index.ts": "",
+			"packages/b/src/index.ts": "",
+			"packages/c/src/index.ts": "",
+			"quest.toml":
+				'[tests.test]\ntier = "pr"\nrun = \'echo "$QUEST_UNITS"\'\nworkspace = "js"\nexclude_units = ["b"]\n',
+		});
+		expect((await runIn(dir)).stderr).toContain("quest: no task to run\n");
+		expect(ran(await runIn(dir, { only: ["test"] }))).toEqual(["test | @s/a c"]);
+		write(dir, { "packages/c/src/index.ts": "export {};\n" });
+		const leaf = await runIn(dir);
+		expect(leaf.stderr).toContain("quest: test selects 1 of 2 packages\n");
+		expect(ran(leaf)).toEqual(["test | c"]);
+		// An excluded package's edit selects nothing.
+		execFileSync("git", ["-C", dir, "checkout", "--", "."], { stdio: "ignore" });
+		write(dir, { "packages/b/src/index.ts": "export {};\n" });
+		expect((await runIn(dir)).stderr).toContain("quest: test selects 0 of 2 packages\nquest: no unit to run\n");
+		// The lockfile takes every package, whose digests then tell which changed.
+		execFileSync("git", ["-C", dir, "checkout", "--", "."], { stdio: "ignore" });
+		write(dir, jsWorkspaceFiles("1.0.1"));
+		expect(ran(await runIn(dir))).toEqual(["test | @s/a c"]);
+	},
+);
+
+test.if(posix)(
+	"a JS batch's JUnit report is split by package directory, under escaped scoped names, and a failed batch caches nothing",
+	async () => {
+		const dir = repository({
+			"flake.nix": "{}",
+			...jsWorkspaceFiles(),
+			"packages/a/src/index.ts": "",
+			"packages/b/src/index.ts": "",
+			"packages/c/src/index.ts": "",
+			// c has no tests, so the report names no suite of it.
+			"run.sh": `echo "testing $QUEST_UNITS"\nmkdir -p out\nprintf '<testsuites>%s%s</testsuites>' "$(for u in $QUEST_UNITS; do case $u in @s/a) d=a ;; b) d=b ;; *) continue ;; esac; printf '<testsuite name="packages/%s/x.test.ts"><testcase name="t"/></testsuite>' "$d"; done)" "$(cat extra.xml 2>/dev/null)" > out/junit.xml\nexit "$(cat status 2>/dev/null || echo 0)"\n`,
+			".gitignore": "out/\nextra.xml\nstatus\n",
+			"quest.toml": '[tests.test]\ntier = "pr"\nrun = "bash run.sh"\nworkspace = "js"\njunit = "out/junit.xml"\n',
+		});
+		const env = { XDG_CACHE_HOME: tempDir() };
+		const go = (report?: string) => runIn(dir, { all: true, cache: true, report }, env);
+		const reportOf = (report: string, segment: string) =>
+			readJunit(readFileSync(join(report, "test", segment, "junit.xml"), "utf8"), "", "").tests.map(
+				({ suite }) => suite,
+			);
+
+		// A testsuite outside the batch's packages fails every package and caches none.
+		write(dir, { "extra.xml": '<testsuite name="shared/y.test.ts"><testcase name="t"/></testsuite>' });
+		const stranger = await go();
+		expect(stranger.code).toBe(1);
+		expect(stranger.stderr).toContain(
+			'quest: test:@s/a failed in 0.0s: its JUnit report has tests of "shared/y.test.ts", outside the packages it was asked to run',
+		);
+		expect(cachedPasses(env)).toEqual([]);
+
+		// A nonzero batch caches none of its packages, though each still gets its share under --report.
+		rmSync(join(dir, "extra.xml"));
+		write(dir, { status: "3" });
+		const failedReport = join(tempDir(), "report");
+		const failed = await go(failedReport);
+		expect(failed.stderr).toContain("quest: test:b failed in 0.0s: exit 3");
+		expect(reportOf(failedReport, "%40s%2Fa")).toEqual(["packages/a/x.test.ts"]);
+		expect(cachedPasses(env)).toEqual([]);
+
+		// A passing batch records each package under its own digest with its own share.
+		rmSync(join(dir, "status"));
+		const report = join(tempDir(), "report");
+		const passed = await go(report);
+		expect(passed.code, passed.stderr).toBe(0);
+		expect(reportOf(report, "%40s%2Fa")).toEqual(["packages/a/x.test.ts"]);
+		expect(reportOf(report, "b")).toEqual(["packages/b/x.test.ts"]);
+		expect(reportOf(report, "c")).toEqual([]);
+		expect(
+			cachedPasses(env)
+				.map((pass) => pass.crate)
+				.sort(),
+		).toEqual(["@s/a", "b", "c"]);
+		expect(ran(await go())).toEqual([]);
+	},
+);
+
+test.if(posix)("an opted-in JS workspace run logs each scoped package's savings", async () => {
+	const long = `@kixel-ai/${"p".repeat(80)}`;
+	const dir = repository({
+		...jsFiles({ "packages/a": { name: long }, "packages/b": { name: "b" } }, {}),
+		"packages/a/src/index.ts": "",
+		"packages/b/src/index.ts": "",
+		"quest.toml": task("test", 'echo "$QUEST_UNITS"', 'workspace = "js"'),
+	});
+	const { state, entry, env } = optedIn();
+	write(dir, { "packages/a/src/index.ts": "export {};\n" });
+	const out = await runIn(dir, {}, env, entry);
+	expect(out.code, out.stderr).toBe(0);
+	const [run] = savingsLog(state).map((value) => parseHostLogEntry(value, 0));
+	if (run?.kind !== "run") throw new Error("expected a logged run");
+	expect(run.units).toMatchObject([
+		{ unit: `test:${long}`, task: "test", crate: long, outcome: "ran" },
+		{ unit: "test:b", task: "test", crate: "b", outcome: "skipped-diff" },
+	]);
+});
+
+test.if(posix)("a package whose locked packages change while it runs records no pass", async () => {
+	const dir = repository({
+		"flake.nix": "{}",
+		...jsWorkspaceFiles(),
+		"packages/a/src/index.ts": "",
+		"packages/b/src/index.ts": "",
+		"packages/c/src/index.ts": "",
+		// An install meanwhile, which bumps b's lock package without touching any manifest.
+		"quest.toml":
+			'[tests.test]\ntier = "pr"\nworkspace = "js"\nrun = "sed -i.bak s/left-pad@1.0.0/left-pad@1.0.1/g bun.lock && rm bun.lock.bak"\n',
+	});
+	const env = { XDG_CACHE_HOME: tempDir() };
+	const out = await runIn(dir, { all: true, cache: true }, env);
+	expect(out.code, out.stderr).toBe(0);
+	expect(out.stderr).toContain("quest: test:b is not cached, since its locked packages changed while it ran\n");
+	expect(
+		cachedPasses(env)
+			.map((pass) => pass.crate)
+			.sort(),
+	).toEqual(["@s/a", "c"]);
+});
+
+test.if(posix)("a nested package's testsuites never pass for the package holding it", async () => {
+	const dir = repository({
+		"flake.nix": "{}",
+		...jsFiles(
+			{ "packages/a": { name: "a" }, "packages/a/nested": { name: "n" } },
+			{},
+			{ workspaces: ["packages/**"] },
+		),
+		"packages/a/src/index.ts": "",
+		"run.sh": `mkdir -p out\nprintf '<testsuites><testsuite name="packages/a/nested/x.test.ts"><testcase name="t"/></testsuite></testsuites>' > out/junit.xml\n`,
+		".gitignore": "out/\n",
+		"quest.toml":
+			'[tests.test]\ntier = "pr"\nrun = "bash run.sh"\nworkspace = "js"\nexclude_units = ["n"]\njunit = "out/junit.xml"\n',
+	});
+	const out = await runIn(dir, { all: true });
+	expect(out.code).toBe(1);
+	expect(out.stderr).toContain(
+		'quest: test:a failed in 0.0s: its JUnit report has tests of "n", outside the packages',
+	);
+});

@@ -125,6 +125,7 @@ import {
 	WORKTREE_HOOKS,
 	runHook,
 	setup,
+	startContext,
 	targets,
 } from "./hooks";
 import { CHECKED_CONTEXT, USER_ASKED, checkoutRoot, questRoot } from "./rules";
@@ -135,7 +136,7 @@ import { RECORDS_INTERVAL, SEND_INTERVAL, background, parseInstant, queue, repor
 import { runQuota } from "./quota";
 import { ledgerSlots, nixStoreBytes, runHostMetrics } from "./host-metrics";
 import { type RouteOptions, routeCommand, routeOptions } from "./route-command";
-import { saveRouting } from "./routing";
+import { noteClaim, saveRouting } from "./routing";
 import { installSender, recordSender, uninstallSender } from "./service";
 import { heal, init, stubFindings, uninstall } from "./setup";
 import { notUpstream, releaseQuest, skipped, startQuest } from "./start";
@@ -347,7 +348,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"task it runs after, runs directly in the dev shell's environment, captured once per run with nix develop " +
 				"--command env -0 from the caller's PATH, home, temporary and XDG directories, credentials, and gate, " +
 				"Nix, and mbx settings, plus its environment table, its pass list, QUEST_TIER, QUEST_BASE, QUEST_UNITS, " +
-				"QUEST_CARGO_PACKAGES, and the caller's locale, TZ, CI, and Cargo, rustc, and nextest flags, over the shell's, and its digest " +
+				"QUEST_CARGO_PACKAGES, QUEST_BUN_FILTERS, and the caller's locale, TZ, CI, and Cargo, rustc, and nextest flags, over the shell's, and its digest " +
 				"records each such variable it ends up with, so nothing its digest leaves out reaches it. " +
 				"quest and bash must be on PATH, env when a task run outside nix develop has an environment table, " +
 				"and nix outside that dev shell, to confirm it, or while the run uses the cache.\n\n" +
@@ -374,6 +375,15 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"pass with the report's testsuites its nextest test binaries name (crate or crate::target), " +
 				"copied to <dir>/<task>/<crate>/junit.xml; a report naming a crate the run was not given fails " +
 				"them all, and a failed run caches none, though --report still gets its report's shares.\n\n" +
+				'A task with workspace = "js" works the same way over the packages the root package.json\'s workspaces ' +
+				"lists, which must be valid npm names that bun.lock holds as their package.json declares: a change " +
+				"selects the packages whose files it touches and their dependents, a package's own bench/ reaching " +
+				"it alone, and bun.lock takes every package. Each digest reads its directory and those of the " +
+				"workspace packages it depends on, the files its sources name outside it by relative path and the " +
+				"sources those import, and the bun.lock packages its closure resolves to. Misses run at once with " +
+				"QUEST_UNITS naming them and QUEST_BUN_FILTERS holding a --filter=<package> for each, such as bun run " +
+				"--elide-lines=0 $QUEST_BUN_FILTERS test; a junit report written from the repository root gives each package the " +
+				"testsuites whose file lies in its directory.\n\n" +
 				"A test with cache, by default a Nix test outside the nightly tier that declares no " +
 				"metrics and that no other task runs after, takes a pass this user recorded on this host for the " +
 				"same inputs instead of running, and records each pass whose inputs did not change as it ran, under " +
@@ -885,6 +895,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"with a warning.\n\n" +
 				"--release deletes the quest's branch on the remote, with a lease on its tip, and closes its PR, only " +
 				"while that tip is still an empty commit.\n\n" +
+				"Run by a lone Codex session (CODEX_THREAD_ID set without CLAUDE_CODE_SESSION_ID) whose start " +
+				"Quest's hooks kept, it notes the claimed branch in $XDG_STATE_HOME/quest/started, so the session's " +
+				"record names the PR though its rollout names only the branch it started on.\n\n" +
 				"Uses GH_TOKEN, GITHUB_TOKEN, or gh auth token on GitHub. " +
 				FORGE_READS.replace("these reads", "the check for an existing claim") +
 				"Exits 0 when done, 3 when refused " +
@@ -919,6 +932,14 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				})(),
 				(started) => {
 					if (typeof started === "number") return started;
+					try {
+						noteClaim(process.env, started.branch);
+					} catch (error) {
+						// The claim stands; only its session's record may name no PR.
+						warn(
+							`cannot note ${started.branch} for this session's record: ${error instanceof Error ? error.message : String(error)}`,
+						);
+					}
 					print(started.url ?? started.branch);
 					if (started.worktree !== null) print(started.worktree);
 				},
@@ -1823,7 +1844,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			"Report origin's PRs updated since --since and the agent sessions active since then on this host and each " +
 				"--ssh host, as token-max sessions exports and prices them, the cost an estimate at each model's API list " +
 				"price; its sub-agents are sessions of their own. Each Claude Code or Codex session gets the record quest records " +
-				"sender would send for it. It belongs to the PR whose head branch it last names, else the one it started on, when " +
+				"sender would send for it. It belongs to the PR whose head branch it last names or, for Codex, last reached as Quest noted, else the one it started on, when " +
 				"a repository a Codex log recorded at its start, else one its checkout's origin named then (as the start " +
 				"hook keeps it on the session's host), else one " +
 				"token-max resolved for it on its own host, or either gave another session in the same directory there, is " +
@@ -2274,10 +2295,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		});
 
 	const reviewers = LEVELS.map((level) => {
-		const { seats, models } = REVIEWS[level];
-		const named = models.map((e) => `${e.harness} ${e.model} ${e.effort}`);
-		const fallbacks = named.slice(seats);
-		return `${level}, ${seats} seat${seats > 1 ? "s" : ""}: ${named.slice(0, seats).join(" + ")}${fallbacks.length > 0 ? `, falling to ${fallbacks.join(", then ")}` : ""}`;
+		const named = REVIEWS[level].models.map((e) => `${e.harness} ${e.model} ${e.effort}`);
+		return `${level}: ${named.join(" + ")}`;
 	}).join("; ");
 	const classifiers = CLASSIFIERS.map((e) => `${e.harness} ${e.model} ${e.effort}`).join(", then ");
 	/** quest review's exit code for `error`: 2 for a usage error, 3 when no reviewer or classifier could run, else 1. */
@@ -2295,19 +2314,18 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.summary("Have a model no weaker than the latest writer review the committed branch, read-only")
 		.description(
 			"Review the checkout's committed branch against its base with reviewers picked by its review level, never one " +
-				`weaker than the model that changed it last, which may review its own work. The level is the size, one step down for a low risk tier and one up for high, from XXS to XXL, and never lower than an earlier run on the same work reviewed at (the same PR, or a head descending from the one it reviewed, unless that PR merged and this is another), whatever a later head classifies at or an override says. Each level's seats and models (harness, model, effort): ${reviewers}. ` +
-				"The level's models whose model is not avoided fill its seats left to right, a plain priority order, so a later one runs only in place of an earlier one that cannot. A quarter of PRs, drawn from a hash of the PR, move the first model of a level with a fallback last, so the ones after it are measured; the report names it on an explored line. A Git older than 2.41, which has no --attr-source to keep the head's .gitattributes from hiding its hunks from the classifier and reviewers, is a usage error, except under --accept. A reviewer that cannot run, as its CLI or provider reports before any " +
-				"finding is saved, passes its seat to the next model that can: a CLI that is not installed, " +
-				"logged out, or has its login rejected, or sent to a gateway with no credential or one it cannot reach, passes over every model of that CLI, and a model at its usage limit " +
-				"only itself. The run's report names each it passed over and why, and fewer models able to run than the level has seats fail as an outage. A reviewer --harness, --model, " +
-				"or --effort names never passes its seat on. " +
+				`weaker than the model that changed it last, which may review its own work. The level is the size, one step down for a low risk tier and one up for high, from XXS to XXL, moved one more down for a quarter of PRs and one up for another quarter, drawn from a hash of the PR so every round of it draws the same, which the report names on an explored line, and never lower than an earlier run on the same work reviewed at (the same PR, or a head descending from the one it reviewed, unless that PR merged and this is another), whatever a later head classifies at or an override says. Each level seats two reviewers of different families, one Codex and one Claude, with no fallback (harness, model, effort): ${reviewers}. ` +
+				"A Git older than 2.41, which has no --attr-source to keep the head's .gitattributes from hiding its hunks from the classifier and reviewers, is a usage error, except under --accept. A reviewer that cannot run, as its CLI or provider reports before any " +
+				"finding is saved, fails the run as an outage: a CLI that is not installed, " +
+				"logged out, or has its login rejected, or sent to a gateway with no credential or one it cannot reach, or a model at its usage limit. " +
+				"The run's report names each that could not run and why. " +
 				"--exclude-model names each model to avoid, with every model weaker than it; without it, every model " +
 				"weaker than the latest writer is avoided, which only Sonnet is, than any other, " +
 				"so a reviewer is never weaker than the writer: the model the last Implementer line names in the `## Models` record of the body of the branch's open PR. " +
 				"When it names none or an `unknown` model, none is avoided. " +
 				"--harness names the only reviewer instead of the level's seats, at the model and effort of its first entry whose model is not avoided, and --model and " +
 				"--effort override that reviewer's, or without --harness, the first seat's, in place of the entry it names or else the first; a --model the list names, in any spelling such as openai/gpt-6.2-sol, runs on its own entry's harness and effort, passed to the CLI as given, and one it does not at --harness's first entry; a repository whose AGENTS.md names other reviewers " +
-				"passes them. A --harness run keeps the other reviewers' sessions for the next run of the pick, and refuses while one has findings to settle, as a run of the pick does while a reviewer only --harness runs has some. When a seat's model changes, as when the latest writer or a model that cannot run passes the first seat to another CLI, its new session settles the open findings of the reviewer it replaces. The reviewers run at once, and the first to fail stops the others and fails the " +
+				"passes them. A --harness run keeps the other reviewers' sessions for the next run of the pick, and refuses while one has findings to settle, as a run of the pick does while a reviewer only --harness runs has some. When a seat's model changes, as when a higher level seats another model or effort, its new session settles the open findings of the reviewer it replaces. The reviewers run at once, and the first to fail stops the others and fails the " +
 				"run, saving no round. The " +
 				"size is --size, else the size of the quest a quest/ branch names, read from the base's tip so a " +
 				`change cannot lower its own review, else the PR record's Size line, else ${DEFAULT_SIZE}; without --size or --accept, it is raised to the largest size among the leaf quests the change adds or whose title, ## Goal, or ## Plan it edits, each at the larger of its sizes on the merge base and the head, reported as planned. ` +
@@ -2392,7 +2410,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"Prints the size and where it came from, base, and head, its risk tier and reason, the classifier's tier, " +
 				"an overridden line with the tier the maintainer overrode, " +
 				"how it was set (model or paths), and reason, and for a model a classifier line (harness, model, " +
-				"effort, session) and its usage line, a level line, ending in held when an earlier run's level holds it above this head's, an explored line (harness, model, effort) naming the first model the PR moves last, a skipped line (harness, model, effort, reason) for each reviewer passed over, then for each reviewer its harness, model, and " +
+				"effort, session) and its usage line, a level line, ending in held when an earlier run's level holds it above this head's, an explored line, -1 or +1, when the PR's draw moved its level a rung, then for each reviewer its harness, model, and " +
 				"effort, followed by second or third for those seats, session, round, an " +
 				"unchanged line for a repeated round, or an accepted line for a round --accept repeats, a usage line per turn (input tokens, the " +
 				"part read from the prompt cache, and output), a score from 0 to 10 for how ready the head is to land with " +
@@ -2404,7 +2422,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"locking again at Round 5 with findings left); --new so attested starts the checkpoint over at Round 3, and an attestation on an unlocked branch moves nothing. A PR's own build is never locked. " +
 				"`next respond` to fix or refute the findings, or `next done`, and for --accept `next done` or `next stop`. A reply without a valid score " +
 				"fails as any malformed reply does. --json prints " +
-				"one object: `rounds`, one per reviewer, `tallies`, every reviewer's findings across the branch's rounds, `risk`, the head's tier with its classification, `level`, `explored`, the first model moved last or null, `skipped`, each reviewer passed over with its reason, `accepted`, the maintainer's reason under --accept or null, `record`, and `next`.\n\n" +
+				"one object: `rounds`, one per reviewer, `tallies`, every reviewer's findings across the branch's rounds, `risk`, the head's tier with its classification, `level`, `explored`, the PR's draw (-1, 0, or 1) before the XXS..XXL clamp and the level's floor, `skipped`, empty since a reviewer that cannot run fails the run, `accepted`, the maintainer's reason under --accept or null, `record`, and `next`.\n\n" +
 				"When quest runs from the source of the checkout it judges (bun packages/cli/src/bin.ts, or a build there), the round still runs but posts nothing and sets no status: it prints `record skipped: ...` " +
 				"telling you to rerun with an installed quest, and `next stop` where the round found nothing to fix, so a PR can exercise its own review changes without marking itself reviewed.\n\n" +
 				"A fork's own PR can record with a GitHub status alone, and a caller who cannot push to the repository needs no Kixel Quest sign-in and skips recording unless Kixel Quest serves the repository to them. Other recording runs check Kixel Quest sign-in (quest login) and repository coverage before any reviewer runs. " +
@@ -2421,7 +2439,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"with the outcome of each finding of an earlier posted round that this run fixed, refuted, carried forward, or dropped with --new. A carried or dropped finding is marked superseded. Outcomes go to the PR that held the finding and are kept for the branch's next post when the post fails. Notes are not posted. " +
 				"Kixel Quest counts a run toward merging only when its poster can push, and quest status reads the review from its quest review commit status; the PR body is left as is. " +
 				"--accept <reason> needs the QUEST_USER_ASKED=1 prefix, attesting the user's own acceptance pick, else it is a usage error. It runs no reviewer or classifier: it repeats each reviewer's last round of the same head, base, and merge base, failing as a usage error " +
-				"when none classified and reviewed it, when a level lacks its second reviewer's round unless every round ran alone under --harness, or when no finding is open; sets the status to failure " +
+				"when none classified and reviewed it, when a round not run alone under --harness ran at a lower level than the head needs, as after a resize or a lone run that raised the level, when a level lacks its second reviewer's round unless every round ran alone under --harness, or when no finding is open; sets the status to failure " +
 				"described `findings accepted, unrecorded`; posts the rounds as accepted, their findings deferred with the reason; sets the status to success described `findings accepted` once the post is stored; " +
 				"and prints `next done`. When no status is set, as for a token that cannot push, or the post fails, it prints `next stop` and exits 1. With no " +
 				"such PR, several from other repositories that `HEAD` contains, or a remote off GitHub, it prints `record skipped: <why>` and changes nothing.\n\n" +
@@ -2623,7 +2641,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 									tallies,
 									risk,
 									level: reviewed.level,
-									explored: reviewed.explored ?? null,
+									explored: reviewed.explored,
 									skipped,
 									accepted: reviewed.accepted ?? null,
 									record: record ?? null,
@@ -2918,15 +2936,18 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				`Name one or more topic packs to print only those, in order (${CONTEXT_PACKS.map((p) => p.name).join(", ")}). ` +
 				"PreToolUse hooks inject matching packs once per session when Claude Code reads or edits matching files (edits and writes only for `prompting`), Codex edits them with `apply_patch`, or an agent runs matching commands; a Codex shell read triggers no language pack.\n\n" +
 				"`rule:<name>` prints a standard rule file, named by its path under its rules directory without `.md`: " +
-				"the user's in $CLAUDE_CONFIG_DIR/rules (else ~/.claude/rules) and ~/.agents/rules, and in a repository " +
+				"the user's in $CLAUDE_CONFIG_DIR/rules (else ~/.claude/rules), ~/.agents/rules, and ~/.agents/repo-rules, and in a repository " +
 				"that uses Quest its .claude/rules and .agents/rules, each walked recursively, counting a linked copy once. " +
 				"A repository's rule file must resolve inside its checkout, and one reached through a link must be a file " +
 				"git tracks. Claude Code loads the .claude/rules files itself, so the hooks add the others at session start " +
 				"(those without `paths:` frontmatter) and on reads and edits (those whose `paths:` globs match the file, " +
 				"relative to the checkout, or absolute for an absolute glob). Codex loads none, so its hooks add all of " +
 				"them: at session start and when `apply_patch` edits a matching file, once per session. " +
+				"A file under ~/.agents/repo-rules must name in `repos:` frontmatter the GitHub `origin` repositories it " +
+				"applies to (`owner/repo` or `owner/*`, ignoring case), and loads only in a checkout whose origin matches, " +
+				"composing with `paths:`; `repos:` anywhere else is an error, so an older quest never loads it everywhere. " +
 				"Unconditional rules that do not fit the hook's context limit are named instead. Without a name, this " +
-				"also names the unconditional rules for agents whose harness runs no hook.",
+				"also prints the unconditional rules, within the same limit, for agents whose harness runs no hook.",
 		)
 		.argument("[name...]", "Topic packs, ignoring case, and `rule:<name>` rule files to print")
 		.option("--list", "List available topic packs and rule files")
@@ -2941,22 +2962,17 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 					const scope =
 						"error" in rule
 							? `skipped: ${rule.error}`
-							: rule.paths.length > 0
-								? `paths: ${rule.paths.join(", ")}`
-								: "always";
+							: [
+									...(rule.repos.length > 0 ? [`repos: ${rule.repos.join(", ")}`] : []),
+									rule.paths.length > 0 ? `paths: ${rule.paths.join(", ")}` : "always",
+								].join("; ");
 					print(`rule:${rule.name} - ${rule.path} (${scope})`);
 				}
 				return;
 			}
 			if (names.length === 0) {
-				const always = rules.flatMap((rule) =>
-					"paths" in rule && rule.paths.length === 0 ? [`rule:${rule.name}`] : [],
-				);
-				const note =
-					always.length > 0
-						? `\nRules for every task here, which \`quest context <name>\` prints unless your harness loads them: ${always.join(", ")}.\n`
-						: "";
-				return out.stdout(`${CONTEXT}\n${CHECKED_CONTEXT}${note}`);
+				// The unconditional rules within the hook's limit, so a hookless harness gets them in one call.
+				return out.stdout(startContext(`${CONTEXT}\n${CHECKED_CONTEXT}`, rules));
 			}
 			const packs = new Set<string>();
 			const named = new Set<(typeof rules)[number]>();
@@ -3131,7 +3147,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"describes. A new session's SessionStart (startup or clear) and SubagentStart also keep the GitHub " +
 				"repositories the checkout's origin fetches from and pushes to, and its branch, under " +
 				"$XDG_STATE_HOME/quest/started while its transcript stays, so its record names its repository and PR once " +
-				"the checkout is deleted. With --codex, the event is Codex's, which loads no rule files itself. PreToolUse denies a call that breaks a checked rule, naming the rule: an edit " +
+				"the checkout is deleted. Codex's Stop and SubagentStop also note there each branch a turn ends on in its " +
+				"checkout, which a Codex rollout never records. With --codex, the event is Codex's, which loads no rule files itself. PreToolUse denies a call that breaks a checked rule, naming the rule: an edit " +
 				"or a commit message or new GitHub post that adds an em dash outside a `>` quote line, a `git push` " +
 				"whose refspecs lack a `:`, a force-push, a `git rebase` or `git pull --rebase`, a new GitHub post " +
 				"whose body lacks a `(Written by ...)` line, a file written under /tmp, " +

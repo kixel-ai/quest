@@ -162,7 +162,7 @@ test("a workspace test runs its selected units at once, so QUEST_CRATE and per-u
 		),
 	).toEqual([
 		"quest.toml: [tests.a] metrics: a workspace task runs many units at once, so no metrics file can be one unit's",
-		"quest.toml: [tests.a] run: `QUEST_CRATE` is gone: a workspace task runs every selected unit at once, named by `QUEST_UNITS` and, for Cargo, `QUEST_CARGO_PACKAGES`",
+		"quest.toml: [tests.a] run: `QUEST_CRATE` is gone: a workspace task runs every selected unit at once, named by `QUEST_UNITS` and, for Cargo, `QUEST_CARGO_PACKAGES`, or for JS, `QUEST_BUN_FILTERS`",
 	]);
 	expect(problems('[tests.a]\ntier = "pr"\nrun = "x"\ncargo = true\nexclude_units = ["a b"]\n')).toEqual([
 		'quest.toml: [tests.a] cargo: `cargo = true` is now `workspace = "cargo"`, which runs only the crates a change reaches, at once',
@@ -170,8 +170,23 @@ test("a workspace test runs its selected units at once, so QUEST_CRATE and per-u
 		"quest.toml: [tests.a] exclude_units: applies only to a task with `workspace`",
 	]);
 	expect(problems('[tests.a]\ntier = "pr"\nrun = "x"\nworkspace = "go"\n')).toEqual([
-		'quest.toml: [tests.a] workspace: expected "cargo"',
+		'quest.toml: [tests.a] workspace: expected "cargo" or "js"',
 	]);
+	const js = manifest(
+		'[tests.t]\ntier = "pr"\nrun = "bun run $QUEST_BUN_FILTERS test"\nworkspace = "js"\npaths = ["packages/"]\nexclude_units = ["@kixel-ai/*"]\n',
+	);
+	expect(js.tasks[0]).toMatchObject({ workspace: "js", excludeUnits: ["@kixel-ai/*"] });
+	// The lockfile and root manifest pick a JS workspace task though its paths leave them out; its units' digests
+	// then tell which changed.
+	const picked = (changed: string[]) =>
+		pickTasks(js, { tier: "pr", only: null, changed, os: ["linux"] }).map(({ name }) => name);
+	expect(picked(["bun.lock"])).toEqual(["t"]);
+	expect(picked(["package.json"])).toEqual(["t"]);
+	expect(picked(["Cargo.lock"])).toEqual([]);
+	expect(
+		problems('[tests.a]\ntier = "pr"\nrun = "x"\nnix = false\nenvironment = { QUEST_BUN_FILTERS = "a" }\n'),
+	).toEqual(["quest.toml: [tests.a] environment: quest test sets `QUEST_BUN_FILTERS` itself"]);
+	expect(unitMatches("@kixel-ai/*", "@kixel-ai/quest-core")).toBe(true);
 	expect(unitMatches("*-fuzz", "moq-fuzz")).toBe(true);
 	expect(unitMatches("*-fuzz", "moq-fuzzy")).toBe(false);
 	expect(unitMatches("moq.?", "moq-a")).toBe(false);

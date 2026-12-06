@@ -24,7 +24,7 @@ import {
 	startContext,
 	targets,
 } from "../packages/cli/src/hooks";
-import { RULES } from "../packages/cli/src/rules";
+import { CHECKED_CONTEXT, RULES } from "../packages/cli/src/rules";
 import { init } from "../packages/cli/src/setup";
 import { CONTEXT } from "../packages/cli/src/skills";
 import { contextPacks, discoverRules, parseRule } from "../packages/cli/src/context";
@@ -33,7 +33,7 @@ import { readRouting } from "../packages/cli/src/routing";
 import { logDirectory } from "../packages/cli/src/waits";
 import { initRepository, run, tempDir } from "./fixture";
 import { git } from "../packages/cli/src/git";
-import { readStarted, saveStarted } from "../packages/cli/src/routing";
+import { noteClaim, readStarted, saveStarted } from "../packages/cli/src/routing";
 
 const ours = { type: "command", command: HOOK_COMMAND };
 const codexOurs = { type: "command", command: CODEX_HOOK_COMMAND };
@@ -323,6 +323,57 @@ test("SessionStart adds nothing where the repository does not use Quest", () => 
 	expect(hook({ hook_event_name: "SessionStart", cwd: checkout("# Agents\n\nRun the tests.\n") })).toBe("");
 	expect(hook({ hook_event_name: "SessionStart", cwd: checkout(null) })).toBe("");
 	expect(hook({ hook_event_name: "SessionStart", cwd: tempDir() })).toBe("");
+});
+
+test("a Codex session notes each branch its turns end on and each quest it claims", () => {
+	const env = { XDG_STATE_HOME: tempDir() };
+	const root = initRepository();
+	writeFileSync(join(root, "AGENTS.md"), `# Agents\n\n${REFERENCE_LINE}\n`);
+	init(root);
+	execFileSync("git", ["-C", root, "remote", "add", "origin", "https://github.com/acme/proj.git"]);
+	execFileSync("git", ["-C", root, "commit", "-q", "--allow-empty", "-m", "base"]);
+	execFileSync("git", ["-C", root, "checkout", "-q", "-b", "t3code/start"]);
+	const transcript = join(tempDir(), "rollout.jsonl");
+	writeFileSync(transcript, "");
+	const codex = { env, codex: true };
+	const base = { cwd: root, session_id: "x1", turn_id: "t1", transcript_path: transcript };
+	hook({ ...base, hook_event_name: "SessionStart", source: "startup" }, codex);
+	const stop = () => hook({ ...base, hook_event_name: "Stop" }, codex);
+	const reached = () => readStarted(env, "codex", "x1")?.branches?.map((b) => b.name);
+	// A turn ending on the branch it started on notes it too, so a session that leaves and comes back orders it last.
+	stop();
+	expect(reached()).toEqual(["t3code/start"]);
+	execFileSync("git", ["-C", root, "checkout", "-q", "-b", "quest/m0/a"]);
+	stop();
+	stop();
+	const started = readStarted(env, "codex", "x1")!;
+	expect(started).toMatchObject({ origin: "acme/proj", branch: "t3code/start" });
+	expect(started.branches!.map((b) => b.name)).toEqual(["t3code/start", "quest/m0/a"]);
+	const [, moved] = started.branches!;
+	expect(moved!.first).toBeLessThanOrEqual(moved!.last);
+	// A detached HEAD names no branch.
+	execFileSync("git", ["-C", root, "checkout", "-q", "--detach"]);
+	stop();
+	expect(reached()).toEqual(["t3code/start", "quest/m0/a"]);
+	// A Codex child is named by its agent ID; one with no kept start notes nothing.
+	execFileSync("git", ["-C", root, "checkout", "-q", "quest/m0/a"]);
+	hook({ ...base, hook_event_name: "SubagentStop", agent_id: "child", agent_transcript_path: transcript }, codex);
+	expect(readStarted(env, "codex", "child")).toBeNull();
+	// `quest start` notes the claim for a lone Codex session, but not where a Claude Code session is named too.
+	expect(noteClaim({ ...env, CODEX_THREAD_ID: "x1" }, "quest/m0/b", 1)).toBe(true);
+	expect(noteClaim({ ...env, CODEX_THREAD_ID: "x1", CLAUDE_CODE_SESSION_ID: "c1" }, "quest/m0/c")).toBe(false);
+	expect(noteClaim({ ...env, CLAUDE_CODE_SESSION_ID: "c1" }, "quest/m0/c")).toBe(false);
+	expect(noteClaim({ ...env, CODEX_THREAD_ID: "unknown" }, "quest/m0/c")).toBe(false);
+	expect(reached()).toEqual(["t3code/start", "quest/m0/a", "quest/m0/b"]);
+	expect(readStarted(env, "codex", "x1")!.branches!.at(-1)).toEqual({ name: "quest/m0/b", first: 1, last: 1 });
+	// A start whose noted branches are malformed reads as none.
+	const dir = join(env.XDG_STATE_HOME, "quest", "started");
+	for (const name of readdirSync(dir)) {
+		if (!name.endsWith(".json")) continue;
+		const kept = JSON.parse(readFileSync(join(dir, name), "utf8"));
+		writeFileSync(join(dir, name), JSON.stringify({ ...kept, branches: [{ name: "a", first: 2, last: 1 }] }));
+	}
+	expect(readStarted(env, "codex", "x1")).toBeNull();
 });
 
 /** Hook dependencies writing to a fresh state directory, sampling a fixed counter, with `cat` and `ls` on PATH. */
@@ -708,6 +759,7 @@ test("PreToolUse lazily injects matching topic packs once per session and resets
 		["s-edit-skill", "skills/foo/SKILL.md"],
 		["s-edit-rule", ".claude/rules/custom.md"],
 		["s-edit-agents-rule", ".agents/rules/style.md"],
+		["s-edit-repo-rule", ".agents/repo-rules/kixel.md"],
 		["s-edit-asset-skill", "assets/skills/run.md"],
 		["s-edit-asset-audit", "assets/audits/instructions.md"],
 	] as const) {
@@ -952,16 +1004,24 @@ test("rule discovery counts a linked copy once and keeps the repository's to tra
 });
 
 test("rule frontmatter takes standard paths globs and reports what it cannot read", () => {
-	expect(parseRule("# Plain\n")).toEqual({ paths: [], body: "# Plain\n" });
-	expect(parseRule("---\n---\n# Empty\n")).toEqual({ paths: [], body: "# Empty\n" });
-	expect(parseRule("---\r\ndescription: x\r\n---\r\n# CRLF\r\n")).toEqual({ paths: [], body: "# CRLF\r\n" });
-	expect(parseRule('---\npaths: "*.rs"\n---\nbody')).toEqual({ paths: ["*.rs"], body: "body" });
-	expect(parseRule("---\npaths:\n  - a/**\n  - b/*.ts\n---\n")).toEqual({ paths: ["a/**", "b/*.ts"], body: "" });
+	expect(parseRule("# Plain\n")).toEqual({ paths: [], repos: [], body: "# Plain\n" });
+	expect(parseRule("---\n---\n# Empty\n")).toEqual({ paths: [], repos: [], body: "# Empty\n" });
+	expect(parseRule("---\r\ndescription: x\r\n---\r\n# CRLF\r\n")).toEqual({
+		paths: [],
+		repos: [],
+		body: "# CRLF\r\n",
+	});
+	expect(parseRule('---\npaths: "*.rs"\n---\nbody')).toEqual({ paths: ["*.rs"], repos: [], body: "body" });
+	expect(parseRule("---\npaths:\n  - a/**\n  - b/*.ts\n---\n")).toEqual({
+		paths: ["a/**", "b/*.ts"],
+		repos: [],
+		body: "",
+	});
 	expect(parseRule("---\npaths: [a\n---\n")).toHaveProperty("error");
 	expect(parseRule("---\npaths: [1]\n---\n")).toEqual({ error: "`paths` is not a glob or a list of globs" });
 	expect(parseRule("---\n- a\n---\n")).toEqual({ error: "frontmatter is not a YAML mapping" });
 	expect(parseRule("---\npaths: a\n")).toEqual({ error: "frontmatter has no closing `---` line" });
-	expect(parseRule("\uFEFF---\npaths: a\n---\nbody")).toEqual({ paths: ["a"], body: "body" });
+	expect(parseRule("\uFEFF---\npaths: a\n---\nbody")).toEqual({ paths: ["a"], repos: [], body: "body" });
 	// A malformed rule file is counted at session start and skipped, never failing the hook.
 	const { home, start, patch } = ruled();
 	plant({ [join(home, ".agents", "rules", "bad.md")]: "---\npaths: [\n---\n# Bad\n" });
@@ -978,6 +1038,7 @@ test("a start context keeps within the limit, naming the unconditional rules tha
 		real: `/rules/${name}.md`,
 		native: false,
 		paths: [],
+		repos: [],
 		body: "x".repeat(size),
 	});
 	const head = "h".repeat(5_000);
@@ -1015,9 +1076,9 @@ test("quest context lists the rule files and prints one as rule:<name>, apart fr
 	expect(run("--root", root, "context", "rust").stdout).toBe(contextPacks(["rust"]));
 	expect(run("--root", root, "context", "rust", "rule:rust").stdout).toBe(`${contextPacks(["rust"])}\n# User rust\n`);
 	expect(run("--root", root, "context", "rule:web/ts").stdout).toBe("# Repo ts\n");
-	// Without a name, it names the unconditional rules for agents whose harness runs no hook.
-	expect(run("--root", root, "context").stdout).toEndWith(
-		"\nRules for every task here, which `quest context <name>` prints unless your harness loads them: rule:always.\n",
+	// Without a name, it prints the unconditional rules for agents whose harness runs no hook, skipped ones counted.
+	expect(run("--root", root, "context").stdout).toBe(
+		`${CONTEXT}\n${CHECKED_CONTEXT}\nQuest skipped 1 rule file it could not read; \`quest context --list\` says why.\n\n# User always\n`,
 	);
 	// A readable namesake prints even when another of the name cannot be read.
 	plant({ [join(root, ".claude", "rules", "always.md")]: "---\npaths: [\n" });
@@ -1027,4 +1088,108 @@ test("quest context lists the rule files and prints one as rule:<name>, apart fr
 	expect(bad.stderr).toContain("frontmatter has no closing");
 	expect(run("--root", root, "context", "rule:nope").stderr).toContain("no rule named rule:nope");
 	expect(run("--root", root, "context", "nope").stderr).toContain("rule files take `rule:<name>`");
+});
+
+/** A `ruled` checkout whose GitHub `origin` is `url`, with `~/.agents/repo-rules` holding `files`. */
+function repoRuled(url: string | null, files: Record<string, string>) {
+	const ruledCheckout = ruled();
+	git(ruledCheckout.root, ["init", "-q"]);
+	if (url !== null) git(ruledCheckout.root, ["remote", "add", "origin", url]);
+	plant(
+		Object.fromEntries(
+			Object.entries(files).map(([name, text]) => [
+				join(ruledCheckout.home, ".agents", "repo-rules", name),
+				text,
+			]),
+		),
+	);
+	return ruledCheckout;
+}
+
+test("rule frontmatter requires repos under ~/.agents/repo-rules and refuses it elsewhere", () => {
+	expect(parseRule("---\nrepos: Kixel-AI/quest\n---\nbody", true)).toEqual({
+		paths: [],
+		repos: ["Kixel-AI/quest"],
+		body: "body",
+	});
+	expect(parseRule("---\nrepos: [a/*, b/c]\npaths: src/**\n---\n", true)).toEqual({
+		paths: ["src/**"],
+		repos: ["a/*", "b/c"],
+		body: "",
+	});
+	const missing = { error: "`repos` is required under ~/.agents/repo-rules" };
+	expect(parseRule("# Plain\n", true)).toEqual(missing);
+	expect(parseRule("---\n---\n", true)).toEqual(missing);
+	expect(parseRule("---\npaths: a\n---\n", true)).toEqual(missing);
+	const malformed = { error: "`repos` is not an `owner/repo` or `owner/*`, or a non-empty list of them" };
+	for (const repos of ["[]", "quest", "a/b/c", "'*/quest'", "a/q*", "[1]", "https://github.com/a/b"])
+		expect(parseRule(`---\nrepos: ${repos}\n---\n`, true)).toEqual(malformed);
+	expect(parseRule("---\nrepos: a/b\n---\n")).toEqual({ error: "`repos` is read only under ~/.agents/repo-rules" });
+	expect(parseRule("---\nrepos:\n---\n")).toEqual({ error: "`repos` is read only under ~/.agents/repo-rules" });
+});
+
+test("~/.agents/repo-rules load only where repos names the checkout's GitHub origin", () => {
+	const files = {
+		"exact.md": "---\nrepos: KIXEL-AI/Quest\n---\n# Exact\n",
+		"org.md": "---\nrepos: [other/x, kixel-ai/*]\n---\n# Org\n",
+		"elsewhere.md": "---\nrepos: moq-dev/moq\n---\n# Elsewhere\n",
+		"docs.md": "---\nrepos: kixel-ai/quest\npaths: docs/**\n---\n# Scoped docs\n",
+		"bad.md": "# No repos\n",
+	};
+	const { root, home, start, claude } = repoRuled("git@github.com:kixel-ai/quest.git", files);
+	const skipped = "\nQuest skipped 1 rule file it could not read; `quest context --list` says why.\n";
+	expect(start(false)).toBe(`${CONTEXT}${skipped}\n# Exact\n\n# Org\n`);
+	expect(start(true)).toBe(`${CONTEXT}${skipped}\n# User always\n\n# Exact\n\n# Org\n`);
+	// `repos:` composes with `paths:`: both must match.
+	expect(claude("Read", "../../docs/guide.md")).toBe("# Agents docs\n\n# Scoped docs\n");
+	// Misplaced `repos:` in any other rules directory is an error, never a global rule.
+	plant({
+		[join(home, ".agents", "rules", "leak.md")]: "---\nrepos: kixel-ai/quest\n---\n# Leak\n",
+		[join(home, ".claude", "rules", "leak2.md")]: "---\nrepos: kixel-ai/quest\n---\n# Leak\n",
+		[join(root, ".claude", "rules", "leak3.md")]: "---\nrepos: kixel-ai/quest\n---\n# Leak\n",
+	});
+	const env = { HOME: home };
+	const errors = discoverRules(root, env).flatMap((rule) => ("error" in rule ? [[rule.name, rule.error]] : []));
+	expect(errors).toEqual([
+		["leak2", "`repos` is read only under ~/.agents/repo-rules"],
+		["leak3", "`repos` is read only under ~/.agents/repo-rules"],
+		["leak", "`repos` is read only under ~/.agents/repo-rules"],
+		["bad", "`repos` is required under ~/.agents/repo-rules"],
+	]);
+	const repoRules = (r: string, e: NodeJS.ProcessEnv) =>
+		discoverRules(r, e).flatMap((rule) => (rule.path.includes("repo-rules") && "body" in rule ? [rule.name] : []));
+	expect(repoRules(root, env)).toEqual(["docs", "exact", "org"]);
+	// Without a GitHub origin, no `repos:` rule matches.
+	expect(repoRules(repoRuled(null, files).root, env)).toEqual([]);
+	expect(repoRules(repoRuled("https://gitlab.com/kixel-ai/quest.git", files).root, env)).toEqual([]);
+	expect(repoRules(repoRuled("https://github.com/kixel-ai/other", files).root, env)).toEqual(["org"]);
+});
+
+test("quest context lists repos scopes and inlines matching unconditional rules within the limit", () => {
+	const { root } = repoRuled("https://github.com/kixel-ai/quest.git", {});
+	const home = process.env.HOME!;
+	plant({
+		[join(home, ".agents", "repo-rules", "quest.md")]: "---\nrepos: kixel-ai/quest\npaths: src/**\n---\n# Q\n",
+		[join(home, ".agents", "repo-rules", "org.md")]: "---\nrepos: kixel-ai/*\n---\n# Org rule\n",
+		[join(home, ".agents", "repo-rules", "moq.md")]: "---\nrepos: moq-dev/moq\n---\n# Moq\n",
+		[join(home, ".agents", "repo-rules", "big.md")]: `---\nrepos: kixel-ai/*\n---\n${"x".repeat(CONTEXT_LIMIT)}\n`,
+	});
+	try {
+		const list = run("--root", root, "context", "--list").stdout;
+		expect(list).toContain(
+			`\nrule:quest - ${join(home, ".agents", "repo-rules", "quest.md")} (repos: kixel-ai/quest; paths: src/**)\n`,
+		);
+		expect(list).toContain(
+			`\nrule:org - ${join(home, ".agents", "repo-rules", "org.md")} (repos: kixel-ai/*; always)\n`,
+		);
+		expect(list).not.toContain("rule:moq");
+		const printed = run("--root", root, "context").stdout;
+		expect(printed).toStartWith(`${CONTEXT}\n${CHECKED_CONTEXT}`);
+		expect(printed).toContain("\n# Org rule\n");
+		expect(printed).not.toContain("# Moq");
+		expect(printed).not.toContain("# Q\n");
+		expect(printed).toEndWith("`quest context <name>` prints one: rule:big.\n");
+	} finally {
+		rmSync(join(home, ".agents", "repo-rules"), { recursive: true, force: true });
+	}
 });

@@ -70,7 +70,7 @@ import {
 } from "./review-record";
 import { SEVERITIES } from "./review";
 import { stateDirectory } from "./send";
-import { buildRecords } from "./records";
+import { buildRecords, reachedBranches } from "./records";
 import { type LoggedWait, readWaits } from "./waits";
 import { type CallLine, readCalls } from "./calls";
 
@@ -359,7 +359,7 @@ type SessionStart = Started & { copied?: true };
 export type StartedOf = (harness: string, session: string, host?: string | null) => SessionStart | null;
 
 /** Where `session` started, when one of its exporting hosts kept it. */
-const startOf = (session: Session, started: StartedOf | undefined): SessionStart | null =>
+export const startOf = (session: Session, started: StartedOf | undefined): SessionStart | null =>
 	session.id === null ? null : (started?.(session.harness, session.id, session.host) ?? null);
 
 /**
@@ -388,8 +388,8 @@ export async function currentStarts(
 		const origin = start.origin === null ? null : await current(start.origin);
 		copies.set(session.host, { ...start, origin, repositories });
 	}
-	const where = ({ origin, repositories, branch }: Started) =>
-		JSON.stringify([origin, [...repositories].sort(), branch]);
+	const where = ({ origin, repositories, branch, branches }: Started) =>
+		JSON.stringify([origin, [...repositories].sort(), branch, branches ?? []]);
 	return (harness, session, host = null) => {
 		const copies = starts.get(id(harness, session));
 		if (copies === undefined) return null;
@@ -1121,6 +1121,61 @@ const pinOf = (session: Session, pins: Pins | undefined) =>
 	session.id === null ? undefined : pins?.get(`${session.harness}\0${session.id}`);
 
 /**
+ * Branch `name`, reached at `first`, epoch ms, in each of `known` to try in order: those the session fetched from, then
+ * the fork origin it pushes to, which counts only where none headed from the repository a Codex log recorded does, as
+ * a branch of the same name may be the upstream's.
+ */
+function inRepositories(
+	session: Session,
+	known: string[],
+	start: Started | null,
+	name: string,
+	first: number,
+): Reached[] {
+	const pushed = pushedTo(session, start);
+	const fetched = known.filter((r) => !pushed.includes(r));
+	return [
+		{ name, first, repositories: fetched },
+		...(pushed.length > 0 ? [{ name, first, repositories: pushed }] : []),
+	];
+}
+
+/**
+ * The PR branch `name`, reached at `first`, headed for `session` at `at`, epoch ms, by the repositories and preference
+ * {@link attribute} uses among the PRs opened by `at` and still open at `first`, so an answer after the PR merges
+ * still names it; or null when none did or the session's repositories `known` are unknown, since a branch name alone
+ * may be another fork's. A closed PR is skipped once another from its repository and branch opened after it closed
+ * and by `at`, since a session reusing the branch for the rest of the work answers for the replacement.
+ */
+export function headedAt(
+	pulls: Pull[],
+	session: Session,
+	known: string[] | null,
+	start: Started | null,
+	name: string,
+	first: number,
+	at: number,
+): Pull | null {
+	if (known === null) return null;
+	const opened = pulls.filter((each) => each.created <= at);
+	const replaced = (pull: Pull) =>
+		pull.closed !== null &&
+		opened.some(
+			(each) =>
+				each.branch === pull.branch &&
+				each.repository !== null &&
+				each.repository === pull.repository &&
+				each.created > (pull.closed ?? 0),
+		);
+	const branches = byBranch(opened.filter((each) => !replaced(each)));
+	for (const reached of inRepositories(session, known, start, name, first)) {
+		const found = headed(branches, reached);
+		if (found) return found;
+	}
+	return null;
+}
+
+/**
  * The branches a session reached, latest first, as matching it to a PR tries them, each as the repositories to try it
  * in, in order: for a review that recorded on no PR, its pinned branch in its checkout's repository, so a PR opening on
  * it later counts but a stranger fork's of the same name, which the review skipped, does not; then each its transcript
@@ -1133,16 +1188,9 @@ function reaches(session: Session, known: string[] | null, pins: Pins | undefine
 		pin && pin.pull === null ? [[{ name: pin.branch, first: session.start, repositories: [pin.origin] }]] : [];
 	// A kept start names repositories, so `known` is null only for a session with none.
 	if (known === null) return pinned;
-	// A PR headed from the fork origin pushes to counts only where none headed from the repository a Codex log
-	// recorded does, as a branch of the same name may be the upstream's.
-	const pushed = pushedTo(session, start);
-	const fetched = known.filter((r) => !pushed.includes(r));
-	const at = (name: string, first: number): Reached[] => [
-		{ name, first, repositories: fetched },
-		...(pushed.length > 0 ? [{ name, first, repositories: pushed }] : []),
-	];
+	const at = (name: string, first: number) => inRepositories(session, known, start, name, first);
 	const began = start?.branch == null ? [] : [at(start.branch, session.start)];
-	const seen = [...session.branches].sort((a, b) => b.last - a.last);
+	const seen = reachedBranches(session, start);
 	return [...pinned, ...seen.map((b) => at(b.name, b.first)), ...began];
 }
 
@@ -1865,6 +1913,10 @@ interface DecisionReport {
 	only: Set<number> | null;
 	/** Where the sessions whose decisions cannot be read are listed. */
 	unread: Usage["unreadDecisions"];
+	/** Where each session started. */
+	started?: StartedOf;
+	/** The repositories each session's checkout belongs to, as {@link owners} gives them. */
+	known: (session: Session) => string[] | null;
 }
 
 /**
@@ -1873,7 +1925,7 @@ interface DecisionReport {
  * ran is not known here.
  */
 async function reportedDecisions(report: DecisionReport): Promise<DecisionRecord[]> {
-	const { client, repository, pulls, since, records, only, unread } = report;
+	const { client, repository, pulls, since, records, only, unread, started, known } = report;
 	const asked: { session: Session; record: SessionRecord; answers: Asked[] }[] = [];
 	for (const [session, record] of records) {
 		if (session.host !== null) continue;
@@ -1898,7 +1950,15 @@ async function reportedDecisions(report: DecisionReport): Promise<DecisionRecord
 	}
 	const build = (history: Map<number, BodyVersion[]>) =>
 		asked.map((each) =>
-			askedDecisions({ repository: key(repository), ...each, pulls, history, rulesVersion: "unknown" }),
+			askedDecisions({
+				repository: key(repository),
+				...each,
+				pulls,
+				history,
+				rulesVersion: "unknown",
+				start: startOf(each.session, started),
+				known: known(each.session),
+			}),
 		);
 	const numbers = build(new Map()).flatMap((list) => list.flatMap((d) => (d.number === null ? [] : [d.number])));
 	const history = numbers.length ? await bodyHistory(client, repository, numbers) : new Map();
@@ -2015,6 +2075,8 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 				records: new Map([...records, ...unplaced]),
 				only,
 				unread: unreadDecisions,
+				started,
+				known,
 			}),
 			new Map(
 				all.flatMap((each) =>
