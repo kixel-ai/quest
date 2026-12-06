@@ -4,7 +4,7 @@ import { afterEach, expect, test } from "bun:test";
 
 import { parseReviews } from "../packages/core/src/core";
 import { RETRY_DEFAULT_MS, sendReviews } from "../packages/cli/src/review-record";
-import { KIXEL, fakes, quest, setup } from "./review-fakes";
+import { KIXEL, asked, fakes, quest, setup } from "./review-fakes";
 import { type FakePull, onGitHub } from "./review-shared";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";
 
@@ -146,7 +146,7 @@ fakes("an unrecorded acceptance is retried by accepting again", async () => {
 			return null;
 		},
 	]);
-	const accept = () => quest("--root", s.repo, "review", "--accept", "Accepted in the test.");
+	const accept = () => asked("--root", s.repo, "review", "--accept", "Accepted in the test.");
 	const first = await accept();
 	expect(first.code).toBe(1);
 	expect(first.stdout).toContain("the acceptance was not recorded");
@@ -170,7 +170,7 @@ fakes("a genuinely newer status for the same diff stops an acceptance", async ()
 			writes.statuses.push({ ...writes.statuses[0]! });
 		return github(input, init);
 	});
-	const accepted = await quest("--root", s.repo, "review", "--accept", "Accepted in the test.");
+	const accepted = await asked("--root", s.repo, "review", "--accept", "Accepted in the test.");
 	expect(accepted.code).toBe(1);
 	expect(accepted.stderr).toContain("for the same diff than the one this run set governs it");
 	expect(writes.posts).toHaveLength(1);

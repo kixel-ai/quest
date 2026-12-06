@@ -334,21 +334,23 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"test is eligible for the tier and platform and allows the path through its exclusions. A setup step has " +
 				"no tier, paths, or cache: it runs only when a selected test runs after it, or --only names it, and a " +
 				"change to its inputs, less its exclude patterns, reaches only the tests after it. A change to " +
-				"quest.toml or a path [repo] invalidate_all matches selects every test of the tier. The tiers are pr, " +
+				"quest.toml or a path [repo] invalidate_all matches selects every test of the tier, and one to " +
+				"flake.nix, flake.lock, or a path [repo] shell matches selects every Nix task. The tiers are pr, " +
 				"gate, nightly, and release-gate, and a run of one includes the tiers before it. --only selects the " +
 				"named tests or setup steps whatever their tier or the change. A selected task also runs every task it " +
 				"runs after.\n\n" +
 				"Each task runs its run script with bash -eo pipefail -c from the repository root, with QUEST_TIER, " +
 				"QUEST_BASE (the merge base, unless --all), and its environment table exported. A Nix task needs " +
 				"flake.nix there, a regular file; inside the repository's dev shell, where QUEST_DEV_SHELL names its " +
-				"root, it runs directly; otherwise it runs through nix develop --command. A cached Nix task, and each Nix " +
+				"root and every variable nix derivation show gives for its flake's shell matches, it runs directly; " +
+				"otherwise it runs through nix develop --command. A cached Nix task, and each Nix " +
 				"task it runs after, runs directly in the dev shell's environment, captured once per run with nix develop " +
 				"--command env -0 from the caller's PATH, home, temporary and XDG directories, credentials, and gate, " +
 				"Nix, and mbx settings, plus its environment table, its pass list, QUEST_TIER, QUEST_BASE, QUEST_CRATE, " +
 				"and the caller's locale, TZ, CI, and Cargo, rustc, and nextest flags, over the shell's, and its digest " +
 				"records each such variable it ends up with, so nothing its digest leaves out reaches it. " +
 				"quest and bash must be on PATH, env when a task run outside nix develop has an environment table, " +
-				"and nix outside that dev shell or while the run uses the cache.\n\n" +
+				"and nix outside that dev shell, to confirm it, or while the run uses the cache.\n\n" +
 				"A task that passes must write the junit and metrics files it declares; --report copies them to " +
 				"<dir>/<task>/junit.xml and <dir>/<task>/metrics.json, where <dir> must not exist yet. Each must pass " +
 				"Kixel Quest's reader: UTF-8 JUnit XML whose root is testsuites or testsuite, with no DTD and a named " +
@@ -450,7 +452,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			"Format the repository with the treefmt that quest.lib.mkFlake puts in its Nix dev shell, passing on " +
 				"every argument after fmt, such as paths from the current directory, " +
 				"--fail-on-change, --help (quest help fmt prints this), or --root; Quest's own --root goes before fmt. Inside the " +
-				"repository's dev shell, where QUEST_DEV_SHELL names its root, treefmt runs directly with no Nix " +
+				"repository's dev shell, where QUEST_DEV_SHELL names its root and every variable nix derivation show " +
+				"gives for its flake's shell matches, treefmt runs directly after that one cached Nix " +
 				"evaluation; otherwise through nix develop --command, which needs flake.nix at the root. nix fmt runs " +
 				"the same treefmt.\n\n" +
 				"When quest.toml declares a [fmt] table, quest fmt runs its run script instead, from the repository root " +
@@ -991,7 +994,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"and stale, with a warning, once the PR is open and RISK.md at the base's tip is not the file the status names; " +
 				"review-unrecorded gives the counted quest review status whose run passed but whose Kixel Quest post is not yet stored, so it stays failing: its commit, " +
 				"awaiting-record when no writer's post names it, recorded when one is stored but the success status was refused, or unknown when read from GitHub, " +
-				"then free text: the outcome and the fix, to rerun quest review with the base it reviewed against (--accept <reason> again for an acceptance, which is never saved) in the checkout that reviewed it, " +
+				"then free text: the outcome and the fix, to rerun quest review with the base it reviewed against (QUEST_USER_ASKED=1 and --accept <reason> again for an acceptance, which is never saved) in the checkout that reviewed it, " +
 				"or - when none; risk gives the review's risk " +
 				"tier, the same state for its head, the tier its classifier set, and the " +
 				"reason last, - when none counts; the status carries the final tier but not the classifier's tier or the reason, which print -; auto-merge gives its method, who enabled it and when, and the head it was " +
@@ -2382,8 +2385,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"part read from the prompt cache, and output), a score from 0 to 10 for how ready the head is to land with " +
 				"its one-sentence rationale, a recommendation line with the approach the reviewer would build instead when it recommends one, the finding count, each finding by its number, a notes line with the count and each note, then the last round's findings with " +
 				"their numbers and dispositions; then the `record` line below and a last `next` line naming the author's next step: " +
-				"`next decide` when a reviewer's third or later round still reports findings, to stop until the user picks " +
-				"fixing them as recommended, accepting them, dropping the PR, or asking /quest-advice, " +
+				"`next decide` when a run still reports findings at the branch's checkpoint, its third review round at first (counting each run that runs a reviewer, across sessions and seats), to stop until the user picks " +
+				"fixing them as recommended, accepting them, dropping the PR, or asking /quest-advice. It locks the branch: every later run, --new and --accept " +
+				"included, is a usage error that runs nothing unless prefixed with QUEST_USER_ASKED=1 for the user's pick, which unlocks two more rounds (Rounds 4 and 5 after Round 3, " +
+				"locking again at Round 5 with findings left); --new so attested starts the checkpoint over at Round 3, and an attestation on an unlocked branch moves nothing. A PR's own build is never locked. " +
 				"`next respond` to fix or refute the findings, or `next done`, and for --accept `next done` or `next stop`. A reply without a valid score " +
 				"fails as any malformed reply does. --json prints " +
 				"one object: `rounds`, one per reviewer, `tallies`, every reviewer's findings across the branch's rounds, `risk`, the head's tier with its classification, `level`, `explored`, the PR's draw (-1, 0, or 1) before the XXS..XXL clamp and the level's floor, `skipped`, empty since a reviewer that cannot run fails the run, `accepted`, the maintainer's reason under --accept or null, `record`, and `next`.\n\n" +
@@ -2402,8 +2407,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"The interim status's node ID lets quest status identify the stored post. Its numeric ID orders one person's reviewer sessions in a seat. The post goes " +
 				"with the outcome of each finding of an earlier posted round that this run fixed, refuted, carried forward, or dropped with --new. A carried or dropped finding is marked superseded. Outcomes go to the PR that held the finding and are kept for the branch's next post when the post fails. Notes are not posted. " +
 				"Kixel Quest counts a run toward merging only when its poster can push, and quest status reads the review from its quest review commit status; the PR body is left as is. " +
-				"--accept <reason> runs no reviewer or classifier: it repeats each reviewer's last round of the same head, base, and merge base, failing as a usage error " +
-				"when none classified and reviewed it, when a level lacks its second reviewer's round or needs a higher level than the head was last reviewed at, as after a resize, unless every round ran alone under --harness, or when no finding is open; sets the status to failure " +
+				"--accept <reason> needs the QUEST_USER_ASKED=1 prefix, attesting the user's own acceptance pick, else it is a usage error. It runs no reviewer or classifier: it repeats each reviewer's last round of the same head, base, and merge base, failing as a usage error " +
+				"when none classified and reviewed it, when a round not run alone under --harness ran at a lower level than the head needs, as after a resize or a lone run that raised the level, when a level lacks its second reviewer's round unless every round ran alone under --harness, or when no finding is open; sets the status to failure " +
 				"described `findings accepted, unrecorded`; posts the rounds as accepted, their findings deferred with the reason; sets the status to success described `findings accepted` once the post is stored; " +
 				"and prints `next done`. When no status is set, as for a token that cannot push, or the post fails, it prints `next stop` and exits 1. With no " +
 				"such PR, several from other repositories that `HEAD` contains, or a remote off GitHub, it prints `record skipped: <why>` and changes nothing.\n\n" +
@@ -2590,9 +2595,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 							status !== undefined && "superseded" in status
 								? "next stop: a newer quest review of this head governs it; run quest status"
 								: !accepting
-									? own && nextStep(rounds).startsWith("next done")
+									? own && nextStep(rounds, reviewed.checkpoint).startsWith("next done")
 										? `next stop: nothing was recorded, so ${OWN_REVIEW}`
-										: nextStep(rounds)
+										: nextStep(rounds, reviewed.checkpoint, !own)
 									: attested
 										? "next done: the maintainer accepted the findings left open on this head"
 										: failure !== undefined

@@ -682,7 +682,7 @@ comes last, and a missing value prints as `-`:
 | `mergeable`, `merge-state`, `review-decision` | GitHub's values, lowercased. |
 | `review-record` | Whether the review that counts still covers the head, and the head it reviewed: `current` when it is the head, `diff-identical` when `git diff <base>...<head>` prints the same as for it, or when the head only merged the base since, each merge the clean merge of its parents with quest conflicts resolved as `quest resolve` does, `stale` otherwise, or `unknown` when the forge cannot compare them, such as a diff too large; then `local-review`, or `no-local-review` for an older run from before every tier ran a local reviewer. `-` when none counts. Through Kixel Quest or from GitHub alike, the review that counts is the newest passing [`quest review`](#review-locally) commit status a user who can push set on a commit of the PR whose diff from the base is the head's, or that the head only cleanly merged the base since, the walk the land gate reads, so no edit of the PR body drops it: `current` when the status is on the head, `diff-identical` on another such commit, `stale` when only an older diff passed, and `unknown` when GitHub cannot compare the diffs. A later failing status on the head's diff, a non-writer's status, one bound to another base, or one on a commit a force-push dropped from the PR counts for none, each with a warning saying why when the walk reaches it (printed only when read from GitHub, as with `QUEST_FORGE=github`), and the record is `stale`, with a warning, once `RISK.md` at the base's tip is not the file the status names. |
 | `risk` | The counted review's [risk tier](#risk-tiers), `low`, `medium`, or `high`; the same state as `review-record`; the tier its classifier set; and the reason. `-` when none counts. The status carries the final tier after any reviewer raised it, and not the classifier's own tier or its reason, which print `-`. |
-| `review-unrecorded` | The head's counted `quest review` status when its run passed or accepted its findings but its Kixel Quest post was not yet stored, so the status stays failing: the commit it is on; `awaiting-record` when Kixel Quest holds no writer's push-verified post naming that status, `recorded` when it holds one but GitHub refused the success status, or `unknown` when read from GitHub, which cannot tell; then free text, the outcome and the fix: rerun `quest review --base <remote>/<base>` in the checkout that reviewed it, which posts its kept round and sets the success status, adding `--accept <reason>` for an acceptance, which is never saved. `-` otherwise. The land gate counts the head as unreviewed until the status turns to success. |
+| `review-unrecorded` | The head's counted `quest review` status when its run passed or accepted its findings but its Kixel Quest post was not yet stored, so the status stays failing: the commit it is on; `awaiting-record` when Kixel Quest holds no writer's push-verified post naming that status, `recorded` when it holds one but GitHub refused the success status, or `unknown` when read from GitHub, which cannot tell; then free text, the outcome and the fix: rerun `quest review --base <remote>/<base>` in the checkout that reviewed it, which posts its kept round and sets the success status, adding `--accept <reason>` and the `QUEST_USER_ASKED=1` prefix for an acceptance, which is never saved. `-` otherwise. The land gate counts the head as unreviewed until the status turns to success. |
 | `auto-merge` | Method, who enabled it, when, and the head it was enabled on. |
 | `merge-queue` | Queue state, position, and when it was enqueued. |
 | `landing-stopped` | The reason the latest merge-queue entry, auto-merge, or [`quest land`](#the-watchers-own-queue) queue entry ended (such as `merge_conflict`, `failed_checks`, `unreviewed`, `manual`, `manually_disabled`, or `merged`), who ended it, and when; `-` once the PR has entered the merge queue or auto-merge again since. |
@@ -1673,7 +1673,8 @@ the `justfile`.
 merge = "main"                    # the branch PRs merge into; main unless set
 release = "release"               # the branch release PRs merge into, if any
 cache = ["devShells.default"]     # flake outputs `quest cache push` publishes
-invalidate_all = ["flake.lock"]   # a change here runs every task
+invalidate_all = ["package.json"] # a change here runs every task, and every digest reads it
+shell = ["nix/"]                  # Nix files the dev shell evaluates; a change here runs every Nix task
 
 [tests.lint]
 tier = "pr"                       # pr, gate, nightly, or release-gate
@@ -1727,7 +1728,13 @@ survives the exclusions of each one along the chain in the selected tier and
 platform. With `paths = []`, `inputs` and affected producers can still select
 a test. `--only` selects the named tests or setup steps and their
 prerequisites. A change to `quest.toml` itself, or to a path `invalidate_all`
-matches, runs every test of the tier. `--all` skips the diff. A run of `pr`,
+matches, runs every test of the tier. A change to `flake.nix`, `flake.lock`, or
+a path `[repo] shell` matches runs every Nix test and setup step, and what runs
+after them, though only those whose own `paths` or `inputs` match it read its
+bytes: the rest name the dev shell by its derivation, so a change that leaves
+the shell alone takes their cached passes. So `[repo] shell` suits files the
+flake evaluates, whose effect reaches the derivation; a file the shell's hook
+reads as it runs belongs in `invalidate_all` or the tasks' `inputs`. `--all` skips the diff. A run of `pr`,
 `gate`, `nightly`, or `release-gate` also runs the tiers before it, so the gate
 repeats the PR's checks and a nightly on macOS runs the Linux gate's tests
 there.
@@ -1745,10 +1752,15 @@ Each task runs through [`quest gate`](#gate-cpu-heavy-commands), so independent
 tasks start together and wait only for the host's room. A task that sets
 `nix = false` runs on the host's own tools; every other task needs the
 repository's `flake.nix`, a regular file, and runs in its dev shell: directly when `quest test`
-is already inside it (with no Nix evaluation, unless it uses [the cache](#cached-passes)), and through `nix develop
---command` otherwise. The dev shell says it is the repository's by setting
-`QUEST_DEV_SHELL` to the repository's root, as [`quest.lib.mkFlake`'s](#share-flake-boilerplate-with-questlibmkflake) does; a
-shell without it, such as another repository's, gets `nix develop` all the
+is already inside it, and through `nix develop
+--command` otherwise. The dev shell names the repository it was entered for by setting
+`QUEST_DEV_SHELL` to its root, as [`quest.lib.mkFlake`'s](#share-flake-boilerplate-with-questlibmkflake) does, and
+`quest test` checks that it holds every variable `nix derivation show` gives for
+the repository's dev shell (all but its name and outputs), reusing
+[the cache's](#cached-passes) evaluation of it or making one. Without `nix` on
+`PATH`, the variable alone counts, as the `justfile` sets it to run host tools. A shell without
+`QUEST_DEV_SHELL`, or another flake's, such as `nix develop ../other` run from
+the repository, or one entered before a toolchain change, gets `nix develop` all the
 same. A task [the cache](#cached-passes) keys runs in the dev shell's captured
 environment instead. Each task gets `QUEST_TIER`, `QUEST_BASE` (the merge base, unless
 `--all`), and its `environment`, exported inside the dev shell, and every line
@@ -2091,10 +2103,10 @@ It adds to what `perSystem` returns, for each of `systems` (`x86_64-linux`,
 
 - `devShells.default`, `pkgs.mkShell` called with `shell`, holding `quest`
   and the repository's `treefmt`. It sets `QUEST_DEV_SHELL` to the nearest
-  directory up holding `flake.nix` when that `flake.nix` and its `flake.lock`
-  are the ones the shell was built from, so `quest test` and `quest fmt` run
-  there without entering the shell again, and a shell entered from another
-  checkout names none. It checks them only as the shell is entered.
+  directory up holding `flake.nix`, so `quest test` and `quest fmt` run
+  there without entering the shell again once they confirm its toolchain is
+  that checkout's. Its derivation holds no bytes of `flake.nix` or
+  `flake.lock`, so an edit that keeps the toolchain keeps every cached pass.
   Last, after `shell.shellHook`, it runs `quest.lib.mbxShellHook`, which puts
   the Cargo shim `mbx setup` installed ahead of the shell's toolchain, so a
   bare `cargo` compiles through mbx; without
@@ -2129,8 +2141,8 @@ quest fmt --fail-on-change src/  # treefmt's own arguments
 `quest fmt` passes every argument after `fmt` on, `--help` and `--root`
 included (`quest help fmt` prints its own help, and Quest's `--root` goes
 before `fmt`), and runs that `treefmt`, which finds the repository
-root itself and reads paths from the current directory: directly inside the dev shell, with
-no Nix evaluation, and through `nix develop --command` outside it. A
+root itself and reads paths from the current directory: directly inside the dev shell, after
+one cached Nix evaluation confirms its toolchain, and through `nix develop --command` outside it. A
 `[fmt]` table in `quest.toml` replaces it: `quest fmt` runs its `run` script
 from the repository root, with its `environment`, the arguments as `$1`
 onward, and the dev shell unless it sets `nix = false`, on the `os` it lists
@@ -2390,11 +2402,19 @@ build the change another way reports that approach as its recommendation, which
 informs the author's choice but holds nothing. The score informs; the findings
 and their refutations still decide when the loop ends. Later rounds take
 `--responses`, the author's free-text fixes and refutations, which a round that
-reported findings requires. From a reviewer's third round on, a round that
-still reports findings prints `next decide`: the author stops, and the user
-picks fixing them as recommended, accepting them, dropping the PR, or asking
-the [advisor](#ask-for-advice-when-stuck) with `/quest-advice`, which no
-author runs on its own. Every
+reported findings requires. A run that still reports findings at the branch's
+checkpoint, its third review round at first, prints `next decide`: the author
+stops, and the user picks fixing them as recommended, accepting them, dropping
+the PR, or asking the [advisor](#ask-for-advice-when-stuck) with
+`/quest-advice`, which no author runs on its own. The checkpoint locks the
+branch in its saved review state: every later `quest review` on it, `--new`
+and `--accept` included, is a usage error that runs nothing unless prefixed with
+`QUEST_USER_ASKED=1` for the user's pick. That attestation unlocks two more
+rounds, so after a Round 3 lock, Rounds 4 and 5 run and findings left at Round 5
+lock it again. The branch counts its rounds across sessions and seats, each run
+that runs a reviewer adding one, so a reviewer's new session gains no rounds; an attested `--new` starts the checkpoint over at Round 3, and
+the prefix on an unlocked branch moves nothing. A PR's own build is never
+locked. Every
 prompt lists the findings the branch settled without a fix, those refuted and
 those the maintainer accepted, with their reasons, so no reviewer reports them
 again; `--new` keeps that list. A later round starts a fresh CLI session and checks only
@@ -2664,18 +2684,21 @@ counts overrides as a reading of the tier's accuracy.
 
 `--accept <reason>` records the maintainer's acceptance of the findings the
 head's last rounds left open, as when they side with the author against a
-reviewer that keeps a finding, or at a `next decide`. It
+reviewer that keeps a finding, or at a `next decide`. It needs the
+`QUEST_USER_ASKED=1` prefix, attesting that the user picked acceptance, and is
+a usage error without it. It
 runs no reviewer and no classifier: it repeats each reviewer's last round of
 the same head, base, and merge base, sets the `quest review` status to
 `failure`, described `findings accepted, unrecorded`, posts the rounds again as
 accepted, each open finding deferred for the maintainer's reason on the PR it
 posts to and on a since-replaced PR its round was posted on, and only once the
 post is stored sets the status to `success`, described `findings accepted`. It is a usage error when no round
-classified and reviewed that diff, when a level lacks its second or third
-reviewer's round, when the head needs a higher level than it was last reviewed
-at, as after a resize, which takes another review, or when no finding is open.
-If every round being accepted ran alone under `--harness`, acceptance skips the
-seat and level requirements.
+classified and reviewed that diff, when a level lacks its second reviewer's
+round, when a round not run alone under `--harness` ran at a lower level than
+the head needs, as after a resize or a lone `--harness` run that raised the
+level, which takes another review, or when no finding is open. If every round
+being accepted ran alone under `--harness`, acceptance skips the seat
+requirement.
 `--accept` takes no option that would run or reset a round. Its status goes
 first, so a token that cannot push records nothing, printing `next stop` and
 exiting 1.

@@ -179,37 +179,42 @@
             # mbx names one, and it adds the formatter and the tree check.
             mk-flake =
               let
-                fixture = lib.mkFlake {
-                  inherit self nixpkgs;
-                  systems = [ system ];
-                  perSystem = _: {
-                    quest = pkgs.hello;
-                    shell = {
-                      packages = [ (pkgs.writeShellScriptBin "cargo" "echo toolchain") ];
-                      shellHook = "HOOKED=1";
+                fixtureOf =
+                  source:
+                  lib.mkFlake {
+                    inherit nixpkgs;
+                    self = source;
+                    systems = [ system ];
+                    perSystem = _: {
+                      quest = pkgs.hello;
+                      shell = {
+                        packages = [ (pkgs.writeShellScriptBin "cargo" "echo toolchain") ];
+                        shellHook = "HOOKED=1";
+                      };
                     };
                   };
-                };
+                fixture = fixtureOf self;
                 shell = fixture.devShells.${system}.default;
+                # Another flake.nix with the same toolchain.
+                edited = pkgs.writeTextDir "flake.nix" "# edited";
               in
               assert fixture.checks.${system} ? quest;
+              # The shell's derivation, which keys every cached Nix pass, holds no flake bytes.
+              assert (fixtureOf edited).devShells.${system}.default.drvPath == shell.drvPath;
               pkgs.runCommand "mk-flake" { nativeBuildInputs = shell.nativeBuildInputs; } ''
                 hello --version >/dev/null
                 treefmt --version
                 [ "$(${pkgs.lib.getExe fixture.formatter.${system}} --version)" = "$(treefmt --version)" ]
-                mkdir -p repo/sub other
+                mkdir -p repo/sub
                 cp ${self}/flake.nix ${self}/flake.lock repo/
                 cd repo/sub
                 ${shell.shellHook}
                 [ "$QUEST_DEV_SHELL" = "$(dirname "$PWD")" ]
                 [ "$HOOKED" = 1 ]
-                # Another flake's checkout, and none at all.
-                { cat ${self}/flake.nix; echo "# other"; } > ../../other/flake.nix
-                for dir in ../../other /; do
-                  cd "$dir"
-                  ${shell.shellHook}
-                  [ -z "''${QUEST_DEV_SHELL+set}" ]
-                done
+                # No checkout at all; quest, not the hook, tells another flake's checkout apart.
+                cd /
+                ${shell.shellHook}
+                [ -z "''${QUEST_DEV_SHELL+set}" ]
                 # No mbx keeps the toolchain's Cargo.
                 [ "$(cargo)" = toolchain ]
                 # A stand-in mbx: one that names a shim puts it first, failing exit code and all.

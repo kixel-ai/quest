@@ -6,7 +6,7 @@ import { afterEach, expect, test } from "bun:test";
 import { advise } from "../packages/cli/src/advise";
 import { emptyTree, floorPlanned, plannedSize } from "../packages/cli/src/review";
 import { tempDir } from "./fixture";
-import { agyFakes, fakes, git, quest, setup, write } from "./review-fakes";
+import { agyFakes, asked, fakes, git, quest, setup, write } from "./review-fakes";
 import { onGitHub } from "./review-shared";
 import { stubEnv, unstubAllEnvs, unstubAllGlobals } from "./stubs";
 
@@ -139,7 +139,7 @@ fakes("a review floors its size at the largest quest the change plans, unless --
 	expect(result.stdout).toMatch(/^size L planned \(quest\/m0\/follow.md\)\n/);
 	expect(result.stdout).toContain("\nreviewer claude claude-opus-5-5 high second\n");
 	// Accepting reports the size its rounds were reviewed at, reading no diff.
-	const accepted = await quest("--root", s.repo, "review", "--accept", "Fine.");
+	const accepted = await asked("--root", s.repo, "review", "--accept", "Fine.");
 	expect(accepted.code, accepted.stderr).toBe(0);
 	expect(accepted.stdout).toMatch(/^size L planned \(quest\/m0\/follow.md\)\n[^]*\nlevel L\n/);
 	const sized = await quest("--root", s.repo, "review", "--size", "S", "--new");

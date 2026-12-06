@@ -20,7 +20,7 @@ import {
 } from "../packages/cli/src/review";
 import { runsFromCheckout, runsFromHead } from "../packages/cli/src/own-build";
 import { tempDir } from "./fixture";
-import { FINDING, KIXEL, fakes, git, quest, questFrom, setup, write } from "./review-fakes";
+import { FINDING, KIXEL, asked, fakes, git, quest, questFrom, setup, write } from "./review-fakes";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";
 import { type FakePull, onGitHub } from "./review-shared";
 
@@ -43,7 +43,7 @@ fakes("accepting a round whose post failed defers its findings on the PR the acc
 		stubGlobal("fetch", github);
 		// The PR was replaced since, so the acceptance posts the round, and defers its finding, on the new one.
 		pulls[0]!.number = 8;
-		const accepted = await quest("--root", s.repo, "review", "--accept", "Fine.");
+		const accepted = await asked("--root", s.repo, "review", "--accept", "Fine.");
 		expect(accepted.code, accepted.stderr).toBe(0);
 		expect(writes.posts).toHaveLength(1);
 		expect(writes.posts[0]!.runs).toMatchObject([
@@ -237,7 +237,7 @@ test("the next step hands the user the findings a reviewer's third round still r
 		/^next decide: .*until the user picks to fix them as the reviewer recommends/,
 	);
 	// Advice is the user's to ask for: the stop runs none itself.
-	expect(nextStep([round(3, 1)])).toMatch(/or ask \/quest-advice, as \/quest-review describes$/);
+	expect(nextStep([round(3, 1)])).toMatch(/or ask \/quest-advice, as \/quest-review describes; .*QUEST_USER_ASKED=1/);
 	expect(nextStep([round(3, 1)])).not.toMatch(/run `quest advise`/);
 	expect(nextStep([round(4, 2)])).toMatch(/^next decide: /);
 	expect(nextStep([round(2, 1)])).toMatch(/^next respond: /);
@@ -245,10 +245,19 @@ test("the next step hands the user the findings a reviewer's third round still r
 	// Notes hold nothing, and the done step says they need no answer.
 	expect(nextStep([round(3, 0, 2)])).toMatch(/^next done: .*its notes are yours to take or leave/);
 	expect(nextStep([round(1, 1, 2)])).toMatch(/^next respond: /);
-	// Across reviewers: a clean third round is no reason to stop.
-	expect(nextStep([round(3, 0), round(1, 1)])).toMatch(/^next respond: /);
+	// Across reviewers: the branch's third round stops on any seat's findings, even a seat's new session's first.
+	expect(nextStep([round(3, 0), round(1, 1)])).toMatch(/^next decide: /);
+	expect(nextStep([round(2, 0), round(1, 1)])).toMatch(/^next respond: /);
 	expect(nextStep([round(1, 1), round(3, 1)])).toMatch(/^next decide: /);
 	expect(nextStep([round(3, 0), round(1, 0)])).toBe("next done: no findings remain on this head");
+	// An attested checkpoint moves the next one two rounds on.
+	expect(nextStep([round(4, 1)], { round: 4, until: 5 })).toMatch(/^next respond: /);
+	expect(nextStep([round(5, 1)], { round: 5, until: 5 })).toMatch(/^next decide: /);
+	expect(nextStep([{ ...round(5, 1), unchanged: true }], { round: 5, until: 5 })).toMatch(/^next respond: /);
+	// The branch's round counts, not a restarted session's own.
+	expect(nextStep([round(1, 1)], { round: 3, until: 3 })).toMatch(/^next decide: .*the branch is locked/);
+	// A PR's own build is never locked, so its stop says nothing of a lock.
+	expect(nextStep([round(3, 1)], { round: 3, until: 3 }, false)).not.toMatch(/locked|QUEST_USER_ASKED/);
 });
 
 fakes("a reviewer a --harness run left with findings is named for its own run", async () => {

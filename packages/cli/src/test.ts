@@ -36,7 +36,7 @@ import { CANCEL_GRACE } from "./gate-lifetime";
 import { git } from "./git";
 import { type UnitMetrics, gateContext, isoTime, repository } from "./host-runs";
 import { GROUP, cancelled, follow, interrupts, requested, signalGroup } from "./interrupt";
-import { programCommand, questExecutable, requireProgram } from "./program";
+import { programCommand, questExecutable, requireProgram, which } from "./program";
 import { NIX_JSON_LOG, type NixLog, nixLog } from "./nix-log";
 import { junitReport, reportProblem } from "./reports";
 import { missedOwner, questScope } from "./supervise";
@@ -51,6 +51,7 @@ import {
 	digest,
 	inputFiles,
 	shellEnvironment,
+	shellVariables,
 	taskCache,
 	treeFiles,
 	workspaceManifest,
@@ -450,15 +451,23 @@ function variables(
 		.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
 }
 
-/** Whether `env` is a dev shell entered for the repository at `top`. */
-export function inDevShell(env: NodeJS.ProcessEnv, top: string): boolean {
+/**
+ * Whether `env` is a dev shell entered for the repository at `top` with its toolchain: one holding every variable of
+ * that shell's derivation, `drv` if already evaluated, so `nix develop ../other` run here claims no checkout. Without
+ * Nix, no other flake's shell can have been entered, and the marker alone names host tools, as the `justfile` sets it.
+ */
+export function inDevShell(env: NodeJS.ProcessEnv, top: string, drv?: string, log?: NixLog): boolean {
 	const shell = env[DEV_SHELL];
 	if (!shell) return false;
 	try {
-		return realpathSync(shell) === realpathSync(top);
+		if (realpathSync(shell) !== realpathSync(top)) return false;
 	} catch {
 		return false;
 	}
+	const nix = which("nix", env);
+	if (nix === undefined) return true;
+	const exported = shellVariables(nix, drv ?? devShell(nix, top, env, log), env);
+	return Object.entries(exported).every(([name, value]) => env[name] === value);
 }
 
 /** The merge base of `ref` and HEAD, and every path changed since, tracked or untracked, both sides of a rename. */
@@ -602,9 +611,10 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 				};
 	const keyedEffective =
 		keyedEnv === null ? [] : variables(keyedEnv, KEYED_VARIABLES, KEYED_PREFIXES, CARRIED_VARIABLES);
-	// This repository's dev shell, already entered, runs a Nix task the cache keys none of directly, and a keyed one in
-	// the captured environment, the shell its digest names however stale the entered one is.
-	const direct = inDevShell(io.env, top);
+	// This repository's dev shell, already entered with the toolchain its flake now evaluates to (checked against the
+	// fingerprint's evaluation when the cache made one), runs a Nix task the cache keys none of directly, and a keyed one
+	// in the captured environment, the shell its digest names.
+	const direct = tasks.some((task) => task.nix) && inDevShell(io.env, top, shell ?? undefined, nixStats ?? undefined);
 	// Task gates follow this run's signalling and take --metrics-out, which another Quest on PATH, such as a dev shell's
 	// pinned one, may not. Windows finds only a `quest.exe` on PATH, never the shim a run from source puts there.
 	const own = io.entry !== undefined;

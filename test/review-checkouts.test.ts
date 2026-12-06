@@ -5,7 +5,7 @@ import { afterEach, expect, test } from "bun:test";
 
 import { REFERENCE_LINE } from "../packages/core/src/core";
 import { type Started, type Tally, review, laterPrompt, reviewPrompt } from "../packages/cli/src/review";
-import { FINDING, at, classified, effortOf, fakes, git, quest, setup, write } from "./review-fakes";
+import { FINDING, at, classified, effortOf, asked, fakes, git, quest, setup, write } from "./review-fakes";
 import { stubEnv, unstubAllEnvs, unstubAllGlobals } from "./stubs";
 import { onGitHub, moveBase } from "./review-shared";
 
@@ -424,7 +424,7 @@ fakes(
 			expect(writes.statuses).toEqual([]);
 			expect(writes.posts).toEqual([]);
 			// An acceptance's rounds read an earlier body, so it is refused too rather than attesting this one.
-			const accepted = await quest("--root", s.repo, "review", "--accept", "Reviewed.");
+			const accepted = await asked("--root", s.repo, "review", "--accept", "Reviewed.");
 			expect(accepted.code).toBe(2);
 			expect(accepted.stderr).toContain("stranger's PR body is 20001 characters");
 			expect(writes.statuses).toEqual([]);
@@ -454,7 +454,7 @@ fakes("a contributor's edited PR body is reviewed again before its findings are 
 		expect(first.code, first.stderr).toBe(0);
 		const statuses = writes.statuses.length;
 		pull.body = "Swapped after review.";
-		const accepted = await quest("--root", s.repo, "review", "--accept", "Fine.");
+		const accepted = await asked("--root", s.repo, "review", "--accept", "Fine.");
 		expect(accepted.code).toBe(2);
 		expect(accepted.stderr).toContain("the PR body changed since");
 		expect(writes.statuses).toHaveLength(statuses);
