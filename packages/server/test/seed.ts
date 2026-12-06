@@ -15,6 +15,8 @@ const identified = (row: Record<string, unknown>): Record<string, unknown> => ({
 });
 
 export function session(fields: Record<string, unknown>): Record<string, unknown> {
+	// One clock read, so `end - start` is exactly the minute tests expect.
+	const start = Date.now() - DAY;
 	return identified({
 		harness: "claude",
 		session: "s",
@@ -36,8 +38,8 @@ export function session(fields: Record<string, unknown>): Record<string, unknown
 		output_tokens: 0,
 		cost: 0,
 		complete: true,
-		start: iso(Date.now() - DAY),
-		end: iso(Date.now() - DAY + 60_000),
+		start: iso(start),
+		end: iso(start + 60_000),
 		waits: [],
 		host: "workstation",
 		raw: "{}",
