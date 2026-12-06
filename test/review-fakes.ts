@@ -72,10 +72,25 @@ try {
 `;
 
 /**
- * A one-turn question's reply: FAKE_ASK, as an advisor's, else the classifier's, FAKE_RISK, or low (one-seat level S
- * on DEFAULT_SIZE M).
+ * A one-turn question's reply: a cross-check's or tiebreaker's, by the findings its prompt lists; else FAKE_ASK, as an
+ * advisor's, else the classifier's, FAKE_RISK, or low.
  */
-const RISK_REPLY = `(process.env.FAKE_ASK ?? JSON.stringify(process.env.FAKE_RISK ? JSON.parse(process.env.FAKE_RISK) : { tier: "low", reason: "It changes what the library returns." }))`;
+/** The ids a prompt lists between `<tag>` and `</tag>`, as `[A1]` opens each finding. */
+const IDS = (tag: string) =>
+	`[...stdin.split("<${tag}>")[1].split("</${tag}>")[0].matchAll(/^\\[(\\w+)\\]/gm)].map((m) => m[1])`;
+
+/**
+ * A cross-check's reply: `agree` with each peer finding, or the verdict FAKE_CROSS, a JSON object, names for its id.
+ */
+const CROSS_REPLY = `JSON.stringify({ rulings: ${IDS("peer-findings")}.map((id) => ({ id, verdict: JSON.parse(process.env.FAKE_CROSS ?? "{}")[id] ?? "agree", reason: "Checked src/lib.ts:2." })) })`;
+
+/**
+ * A tiebreaker's reply: each disputed finding dismissed as reversible and no redesign, or as FAKE_TIEBREAK, a JSON
+ * object of `verdict`, `irreversible`, and `redesign`, says for every one.
+ */
+const TIEBREAK_REPLY = `(() => { const t = JSON.parse(process.env.FAKE_TIEBREAK ?? "{}"); return JSON.stringify({ rulings: ${IDS("disputed-findings")}.map((id) => ({ id, verdict: t.verdict ?? "dismiss", irreversible: t.irreversible ?? false, reason: "The refutation holds at src/lib.ts:2." })), redesign: t.redesign ?? { needed: false, reason: "" } }); })()`;
+
+const RISK_REPLY = `(stdin.includes("<peer-findings>") ? ${CROSS_REPLY} : stdin.includes("<disputed-findings>") ? ${TIEBREAK_REPLY} : process.env.FAKE_ASK ?? JSON.stringify(process.env.FAKE_RISK ? JSON.parse(process.env.FAKE_RISK) : { tier: "low", reason: "It changes what the library returns." }))`;
 
 /**
  * Records one call as its own file in FAKE_LOG, a directory, renamed into place
@@ -513,6 +528,8 @@ export function setup(
 		"FAKE_ASK",
 		"FAKE_OFFLINE",
 		"FAKE_CUT",
+		"FAKE_CROSS",
+		"FAKE_TIEBREAK",
 		"ANTIGRAVITY_CONVERSATION_ID",
 	]) {
 		stubEnv(name, undefined);
@@ -570,8 +587,9 @@ export function effortOf(call: Call): string | null {
 	return setting ? JSON.parse(setting.slice("model_reasoning_effort=".length)) : null;
 }
 
-/** The turns at `effort`, so two seats on the same CLI read apart. */
-export const at = (calls: Call[], effort: string) => calls.filter((call) => effortOf(call) === effort);
+/** The review turns at `effort`, so two seats on the same CLI read apart, leaving out Round 2+ cross-checks. */
+export const at = (calls: Call[], effort: string) =>
+	calls.filter((call) => effortOf(call) === effort && !call.stdin.includes("<peer-findings>"));
 
 export const quest = (...args: string[]) => questFrom(undefined, ...args);
 

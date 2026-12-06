@@ -110,9 +110,10 @@ fakes("a change to the applicable instructions starts a new session that weighs 
 	const round = await quest("--root", s.repo, "review", "--responses", responses);
 	expect(round.code).toBe(0);
 	expect(round.stdout).toContain("round 1\n");
+	// The Round 2 cross-check's turn comes after the seat's own.
 	const [review, followUp] = s
 		.calls()
-		.filter((call) => call.argv[0] === "exec")
+		.filter((call) => call.argv[0] === "exec" && !call.stdin.includes("<peer-findings>"))
 		.slice(-2);
 	expect(review.argv[1]).toBe("review");
 	expect(review.argv.find((arg) => arg.startsWith("developer_instructions="))).toContain("BASE-SRC new rule");

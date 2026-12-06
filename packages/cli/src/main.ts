@@ -105,6 +105,7 @@ import {
 import {
 	ReviewInputError,
 	ReviewOutageError,
+	TiebreakOutageError,
 	type Started,
 	ReviewerUnavailableError,
 	UnansweredError,
@@ -2342,7 +2343,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 	const classifiers = CLASSIFIERS.map((e) => `${e.harness} ${e.model} ${e.effort}`).join(", then ");
 	/** quest review's exit code for `error`: 2 for a usage error, 3 when no reviewer or classifier could run, else 1. */
 	const reviewFailure = (error: unknown): number => {
-		const outage = error instanceof ReviewerUnavailableError || error instanceof ReviewOutageError;
+		const outage =
+			error instanceof ReviewerUnavailableError ||
+			error instanceof ReviewOutageError ||
+			error instanceof TiebreakOutageError;
 		if (error instanceof ReviewInputError || outage) {
 			out.stderr(`error: ${error.message}\n`);
 			return outage ? 3 : 2;
@@ -2667,9 +2671,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 							status !== undefined && "superseded" in status
 								? "next stop: a newer quest review of this head governs it; run quest status"
 								: !accepting
-									? own && nextStep(rounds, reviewed.checkpoint).startsWith("next done")
+									? own &&
+										nextStep(rounds, reviewed.checkpoint, true, reviewed.tiebreak).startsWith("next done")
 										? `next stop: nothing was recorded, so ${OWN_REVIEW}`
-										: nextStep(rounds, reviewed.checkpoint, !own)
+										: nextStep(rounds, reviewed.checkpoint, !own, reviewed.tiebreak)
 									: attested
 										? "next done: the maintainer accepted the findings left open on this head"
 										: failure !== undefined
@@ -2684,6 +2689,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 									level: reviewed.level,
 									explored: reviewed.explored,
 									skipped,
+									tiebreak: reviewed.tiebreak ?? null,
 									accepted: reviewed.accepted ?? null,
 									record: record ?? null,
 									next,
