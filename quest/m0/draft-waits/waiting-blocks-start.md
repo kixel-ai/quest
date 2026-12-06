@@ -2,9 +2,9 @@
 
 ## Goal
 
-`quest unblocked` excludes quests with a `## Waiting` section, and `quest start` refuses to claim any quest with `## Waiting` (`exit 3`, listing its waits) unless `--cleared` is passed on a quest whose `## Waiting` contains only outside-party waits (zero `Maintainer` waits).
+`quest unblocked` excludes quests with a `## Waiting` section on the quest or any ancestor epic, and `quest start` refuses to claim any such quest (`exit 3`, listing its waits) unless `--cleared` is passed and every `## Waiting` item on the quest and its ancestors is an outside-party wait (zero `Maintainer` waits).
 
-Non-goals: changing how `quest waiting` ranks or lists waiting quests, or weakening `## Required` / `## Parked` / `## Scheduled` checks.
+Non-goals: changing how `quest waiting` ranks or lists waiting quests, changing `blockers()` / `kixel.quest`'s web index readiness state, or weakening `## Required` / `## Parked` / `## Scheduled` checks.
 
 ## Plan
 
@@ -14,7 +14,7 @@ Decided 2026-12-06 (maintainer, `/quest-plan`):
 
 Implementation notes:
 
-- In `packages/core/src/core/ready.ts` and `packages/core/src/core/unblocked.ts`, keep `waiting()`'s `ready` boolean accurate (meaning no `Required`, `Parked`, or future `Scheduled` blocker remains, so clearing `## Waiting` lets the quest start), while excluding any doc with `has(doc, WAITING)` from `unblocked()`'s returned ranking.
-- In `packages/cli/src/main.ts` (`quest start`) and `packages/core/src/core/ready.ts` (`explain` / `blockers`), report `## Waiting` entries when refusing a waiting quest (`exit 3`). With `--cleared`, allow `quest start` only when every `## Waiting` item is an outside wait (`!onMaintainer(wait)`); still refuse if any `Maintainer` wait remains or if `## Required` / `## Parked` / `## Scheduled` blocks it.
-- Update `test/cli.test.ts` (tests that previously verified `rankedSize` via `quest unblocked --json` on a waiting quest should test `rankedSize` directly or via `quest models`/unit tests, and add coverage for excluding waiting quests from `unblocked` and `quest start` / `quest start --cleared`).
-- Update `README.md` `--help` examples and `assets/skills/start.md` / `assets/skills/run.md` to document `--cleared` where appropriate.
+- In `packages/core/src/core/unblocked.ts`, keep `ready()` and `waiting()`'s `ready` boolean unchanged (no `Required`, `Parked`, or future `Scheduled` blocker remains, so clearing `## Waiting` lets the quest start), and exclude any quest where `[doc, ...ancestors(docs, doc.path)]` has `## Waiting` from `unblocked()`.
+- Leave `blockers()` in `packages/core/src/core/ready.ts` untouched (the web index in `packages/web/src/tree.ts` uses it for tree readiness). Add the `## Waiting` refusal and `--cleared` check directly in `quest start` (`packages/cli/src/main.ts`) via a dedicated helper checking `[doc, ...ancestors(docs, doc.path)]`: refuse (`exit 3`) listing the waits whenever any wait exists, except with `--cleared` when every wait is `!onMaintainer(wait)` (still refusing if any `Maintainer` wait remains or if `blockers()` is non-empty).
+- Delete the now-unreachable `Maintainer:`-decision size bump and A/B arm exclusion in `packages/cli/src/models.ts` (`rankedSize` / `questWriters`), its `--help` text in `packages/cli/src/main.ts`, and the obsolete assertions in `test/cli.test.ts`; add tests covering `unblocked` exclusion (self and ancestor epic) and `quest start` / `quest start --cleared` refusals and allowance.
+- Document the verified outside-only `--cleared` start path in `README.md` (`--help` parity), `assets/AGENTS.md` (`## Execution`), `assets/skills/start.md`, and `assets/skills/run.md`.
