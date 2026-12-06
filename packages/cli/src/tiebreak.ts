@@ -60,14 +60,18 @@ export interface Ruled {
 /** What a run's cross-check found and its tiebreaker ruled, kept on the branch for later readers. */
 export interface Tiebreak {
 	head: string;
-	/** Each seat's cross-check turn, in the run's seat order; null where its peer held no finding. */
+	/**
+	 * Each seat's cross-check turn, in the run's seat order; null where its peer held no finding. One that failed or
+	 * replied unusably names why, and disputes nothing, so its peer's findings stay open.
+	 */
 	checks: ({
 		harness: string;
 		model: string;
 		effort: string;
-		session: string;
+		session: string | null;
 		agreed: number;
 		refuted: number;
+		failed?: string;
 	} | null)[];
 	/** The model that ruled, null when no finding was disputed. */
 	advisor: (Asked & { session: string }) | null;
@@ -261,7 +265,7 @@ export function tiebreakPrompt(input: {
 		"Two independent reviewers disagree on the findings below: one raised each, and the other refuted it. Rule on " +
 			"each strictly against the review rules and the code, citing a `path:line` or concrete behavior: `uphold` " +
 			"when it is a real defect the change should fix before landing, `dismiss` when the refutation holds. Set " +
-			"`irreversible` when the finding, if real, loses data, money, or access in a way nothing undoes. Set " +
+			"`irreversible` when the finding, if real, is an irreversible loss as the review rules define it: data, money, secrets, a security boundary breached, or a bad merge. Set " +
 			"`redesign.needed` only when the approach itself is broken, so fixing findings one by one cannot converge, " +
 			"with the reason; never propose rewrites or alternative designs.",
 		`<disputed-findings>\n${disputed}\n</disputed-findings>`,

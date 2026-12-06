@@ -3982,8 +3982,13 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 					`a head at level ${needed} needs its ${missing} reviewer's round before its findings are accepted; review it again`,
 				);
 		}
-		// The tiebreaker's closed findings are settled already, so only the rest are accepted.
-		if (last.every((round) => openFindings(round).length === 0))
+		// The tiebreaker's closed findings are settled already, so only the rest are accepted, along with a tiebreaker's
+		// hand-back of this head, as a redesign flag with every finding closed.
+		const handedBack = prior?.tiebreaks?.at(-1);
+		if (
+			last.every((round) => openFindings(round).length === 0) &&
+			!(handedBack?.decide === true && handedBack.head === head)
+		)
 			throw new ReviewInputError(`no finding is open on ${head}, so there is nothing to accept`);
 		const accepted = last.flatMap((round) =>
 			openFindings(round).map((finding) => ({
@@ -4029,7 +4034,8 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 				}),
 			);
 			// A deferral an earlier unposted acceptance left goes once, as this one's.
-			return mergeOutcomes(carried, deferred);
+			// The tiebreaker's refutations go too, for rounds no earlier post stored.
+			return mergeOutcomes(carried, [...deferred, ...closedOutcomes(last, at)]);
 		};
 		const unsent = () =>
 			mergeOutcomes(
@@ -4312,7 +4318,7 @@ async function crossCheck(
 		entries: readonly Asked[],
 		fields: Pick<
 			Question<T, Asked>,
-			"schema" | "prompt" | "who" | "task" | "parse" | "failover" | "spent" | "skipped"
+			"schema" | "prompt" | "who" | "task" | "parse" | "failover" | "spent" | "skipped" | "signal"
 		>,
 	): Promise<Answer<T, Asked>> => {
 		const readable = mkdtempSync(join(shared.dir, "crosscheck-"));
@@ -4356,13 +4362,18 @@ async function crossCheck(
 			});
 		}
 	};
-	const checked = await Promise.all(
+	// A cross-check that fails or replies unusably disputes nothing, leaving its peer's findings open; any other
+	// failure stops the other check, whose spend is still queued, before failing the run.
+	const controller = new AbortController();
+	const signal = shared.signal ? AbortSignal.any([shared.signal, controller.signal]) : controller.signal;
+	const settled = await Promise.allSettled(
 		seats.map(async (seat, r) => {
 			const peer = lists[1 - r]!;
 			if (peer.length === 0) return null;
 			const ids = peer.map((each) => each.id);
 			const spent: Answer<unknown, Asked>["spent"] = [];
 			const start = Date.now();
+			const { harness, model, effort } = seat.reviewer;
 			try {
 				const answer = await question<CrossRuling[]>([seat.reviewer], {
 					schema: CROSS_SCHEMA,
@@ -4371,26 +4382,56 @@ async function crossCheck(
 					task: "judge its peer's findings",
 					parse: (value) => parseCross(value, ids),
 					spent,
+					signal,
 				});
-				return { answer, rulings: answer.value };
+				const count = (verdict: CrossRuling["verdict"]) =>
+					answer.value.filter((ruling) => ruling.verdict === verdict).length;
+				return {
+					rulings: answer.value,
+					summary: {
+						harness,
+						model,
+						effort,
+						session: answer.session,
+						agreed: count("agree"),
+						refuted: count("refute"),
+					},
+				};
+			} catch (error) {
+				if (!signal.aborted && (error instanceof ReviewerUnavailableError || error instanceof UnansweredError))
+					return {
+						rulings: null,
+						summary: {
+							harness,
+							model,
+							effort,
+							session: null,
+							agreed: 0,
+							refuted: 0,
+							failed: error.message,
+						},
+					};
+				controller.abort(error);
+				throw error;
 			} finally {
 				queue(spent, start, "reviewing");
 			}
 		}),
 	);
-	const checks = checked.map((each) => each?.rulings ?? null);
-	const summary = checked.map((each, r) =>
-		each === null
-			? null
-			: {
-					harness: seats[r]!.reviewer.harness,
-					model: seats[r]!.reviewer.model,
-					effort: seats[r]!.reviewer.effort,
-					session: each.answer.session,
-					agreed: each.rulings.filter((ruling) => ruling.verdict === "agree").length,
-					refuted: each.rulings.filter((ruling) => ruling.verdict === "refute").length,
-				},
+	if (shared.signal?.aborted) throw shared.signal.reason;
+	const rejected = settled.find((each) => each.status === "rejected");
+	if (rejected !== undefined) throw rejected.reason;
+	const checked = settled.map(
+		(each) =>
+			(
+				each as PromiseFulfilledResult<{
+					rulings: CrossRuling[] | null;
+					summary: NonNullable<Tiebreak["checks"][number]>;
+				} | null>
+			).value,
 	);
+	const checks = checked.map((each) => each?.rulings ?? null);
+	const summary = checked.map((each) => each?.summary ?? null);
 	const disputes = disputed(rounds, checks);
 	const none = { needed: false, reason: "" };
 	if (disputes.length === 0)
@@ -4424,6 +4465,7 @@ async function crossCheck(
 			parse: (value) => parseTiebreak(value, ids),
 			spent,
 			skipped,
+			...(shared.signal !== undefined && { signal: shared.signal }),
 		});
 	} catch (error) {
 		if (shared.signal?.aborted) throw error;
@@ -5016,7 +5058,8 @@ export function roundLines({
 			...round.usage.map((u) => `usage ${u.turn} input ${u.input} cached ${u.cached} output ${u.output}`),
 			`score ${round.score} ${flat(round.rationale)}`,
 			...(round.recommendation === null ? [] : [`recommendation ${flat(round.recommendation)}`]),
-			`findings ${round.findings.length}`,
+			// Only open findings take a number and need a response.
+			`findings ${openFindings(round).length}${round.closed?.length ? ` closed ${round.closed.length}` : ""}`,
 		);
 		for (const [index, finding] of round.findings.entries()) {
 			// A closed finding takes no number, since the next round's responses answer only the open ones.
@@ -5055,7 +5098,9 @@ function tiebreakLines(tiebreak: Tiebreak): string[] {
 			check === null
 				? []
 				: [
-						`crosscheck ${check.harness} ${check.model} ${check.effort} agreed ${check.agreed} refuted ${check.refuted}`,
+						check.failed === undefined
+							? `crosscheck ${check.harness} ${check.model} ${check.effort} agreed ${check.agreed} refuted ${check.refuted}`
+							: `crosscheck ${check.harness} ${check.model} ${check.effort} failed ${flat(check.failed)}`,
 					],
 		),
 		...tiebreak.skipped.map(

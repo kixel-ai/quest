@@ -2521,8 +2521,9 @@ it, it joins the findings later prompts list as settled, and it no longer holds
 the head, which passes once nothing else does. An upheld medium finding stays
 open. Any disputed high or irreversible finding, upheld or dismissed, and any
 redesign flag print `next decide` with the ruling and lock the branch at once,
-whatever its round. The first round never cross-checks, and a `--harness` run
-alone has no peer to. Each cross-check is queued as reviewing and each
+whatever its round; an attested `--accept` settles such a hand-back even when
+no finding is left open. The first round never cross-checks, and a `--harness` run
+alone has no peer to check against. Each cross-check is queued as reviewing and each
 tiebreaker session as advising, and the branch keeps every ruling in its saved
 review state.
 
@@ -2592,7 +2593,8 @@ as its number, disposition, severity, `path:line`, and title over its reason. A 
 that cross-checked then prints a `crosscheck` line per seat with its agreed and
 refuted counts, a `skipped tiebreaker` line per tiebreaker that could not run, a
 `tiebreaker` line, a `ruling` line per disputed finding over its refutation and
-ruling, and a `redesign` line when flagged. Last
+ruling, and a `redesign` line when flagged; a round's `findings` line counts its open
+findings and adds `closed` and the count of those the tiebreaker closed. Last
 come a `record` line and a `next` line. `--json` prints one object with
 `rounds`, one per reviewer, each with `closed` listing the findings the tiebreaker
 closed, `tallies`, every reviewer's findings across the
@@ -2813,7 +2815,8 @@ post is stored sets the status to `success`, described `findings accepted`. It i
 classified and reviewed that diff, when a level lacks its second reviewer's
 round, when a round not run alone under `--harness` ran at a lower level than
 the head needs, as after a resize or a lone `--harness` run that raised the
-level, which takes another review, or when no finding is open. If every round
+level, which takes another review, or when no finding is open and no tiebreaker
+hand-back of the head awaits the maintainer. If every round
 being accepted ran alone under `--harness`, acceptance skips the seat
 requirement.
 `--accept` takes no option that would run or reset a round. Its status goes

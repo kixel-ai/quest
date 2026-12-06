@@ -265,3 +265,53 @@ agyFakes("an L tiebreak runs Neon at high, queued as advising with its untracked
 		expect.objectContaining({ harness: "agy", untracked: expect.objectContaining({ model: "gemini-4-neon" }) }),
 	]);
 });
+
+agyFakes("an unusable cross-check reply disputes nothing, leaving the peer's findings open", async () => {
+	// Ids no finding has, which the check must judge once each.
+	const { s, second } = await twoRounds(MEDIUM, { FAKE_CROSS: JSON.stringify({ A1: "refute" }) });
+	expect(second.code, second.stderr).toBe(0);
+	expect(tiebreaks(s.calls())).toHaveLength(1);
+	const broken = setup();
+	onGitHub(broken.repo, [{ number: 7, body: "" }]);
+	stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes what the library returns." }));
+	stubEnv("FAKE_REPLY", JSON.stringify({ score: 7, rationale: "Needs a fix.", findings: [MEDIUM] }));
+	write(broken.repo, ".tmp/responses.md", "1. Refuted.\n2. Refuted.\n");
+	expect((await quest("--root", broken.repo, "review", "--size", "M")).code).toBe(0);
+	stubEnv("FAKE_DISPOSITION", "open");
+	// The fake reads FAKE_CROSS as JSON, so this breaks every cross-check reply.
+	stubEnv("FAKE_CROSS", "not json");
+	const run = await quest(
+		"--root",
+		broken.repo,
+		"review",
+		"--size",
+		"M",
+		"--json",
+		"--responses",
+		join(broken.repo, ".tmp", "responses.md"),
+	);
+	expect(run.code, run.stderr).toBe(0);
+	const out = JSON.parse(run.stdout);
+	expect(out.tiebreak.checks).toMatchObject([
+		{ session: null, failed: expect.any(String) },
+		{ session: null, failed: expect.any(String) },
+	]);
+	expect(out.tiebreak.advisor).toBeNull();
+	expect(out.next).toStartWith("next respond");
+	expect(tiebreaks(broken.calls())).toHaveLength(0);
+});
+
+agyFakes("an attested --accept settles a redesign hand-back with no finding left open", async () => {
+	const { s, github } = await twoRounds(MEDIUM, {
+		FAKE_CROSS: JSON.stringify({ A1: "refute", B1: "refute" }),
+		FAKE_TIEBREAK: JSON.stringify({ redesign: { needed: true, reason: "Rounding belongs in the caller." } }),
+	});
+	stubEnv("QUEST_USER_ASKED", "1");
+	const accepted = await quest("--root", s.repo, "review", "--accept", "The caller keeps rounding for now.");
+	expect(accepted.code, accepted.stderr).toBe(0);
+	expect(accepted.stdout).toContain("next done");
+	const post = github.posts.at(-1)!;
+	expect(post.runs[0]!.outcome).toBe("findings accepted");
+	// The refutations the earlier post carried go again with the accepted rounds.
+	expect(post.outcomes.filter((each) => each.outcome === "refuted")).toHaveLength(2);
+});
