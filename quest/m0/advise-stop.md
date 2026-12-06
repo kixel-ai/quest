@@ -13,6 +13,8 @@ Non-goals: `+1` level step-up arbitration on stall (superseded 2026-12-05 by [Ro
 
 ## Plan
 
+Split 2026-12-06 ([kixel-ai/quest#1483](https://github.com/kixel-ai/quest/issues/1483)): verifying the deployed ClickHouse ingest against this quest's wire changes moved to [its rollout](/quest/m0/advise-stop-rollout.md), so this code quest carries no `## Waiting` item. The server ingest and CLI sender changes land here; the rollout stays in `m0`, so it holds releases until production stores what the sender posts.
+
 Amended 2026-12-05 (maintainer, `/quest-plan` after the 5-host review and advisor audit):
 
 - **Replace `+1` level step-up with Round 2+ cross-check and tiebreaker?** ✅ Drop `+1` level step-up arbitration from this quest and delete `quest/m1/rung-escalation-ab.md`. Split local `QUEST_USER_ASKED=1` checkpoint/`--accept` enforcement and Round 2+ anonymized cross-check + scoped `Neon -> Fable` tiebreaker + same-upload `"refuted"` pass validation ([Round 2+ cross-check and tiebreaker](/quest/m0/review-disagreement-tiebreaker.md)) to ship immediately without waiting on ClickHouse, keeping cross-host score-progress stall tracking, the `>= 9/10` verdict invariant, nit-fix lowest-effort rounds, `PostedDispute` wire updates, dead `escalation` cleanup, and score-drift metrics here (rejected: keeping `+1` level step-up and `rung-escalation-ab.md` alongside the tiebreaker; deleting this quest entirely).
@@ -42,10 +44,6 @@ Agent's choices, for the implementer to revisit:
 - **Score drift (`quest usage`):** Emit per-seat score distributions alongside 7-day escapes.
 
 Tests: verdict parser rejects `score >= 9` with any open `high`/`medium` finding; a converging PR (`5 -> 7 -> 8 -> 10`) runs past 3 rounds without stalling; a PR where seat A scores `10 -> 10` (or `9` with dropped refutations recorded as `refuted`) while seat B improves `5 -> 7` does not stall; unresolved tiebreaker `redesign` blocks passing and locks even with zero open findings; once review passes on `H1`, the round on nit-fix head `H2` runs each seat at its lowest effort on the `H1..H2` diff and posts an ordinary `passed` status the land gate accepts, while a `medium` finding or reported non-nit change returns to full-effort rounds without stalling; a flat/regressing score below 9 (`7 -> 7` or `7 -> 6`) stalls across session/host resets and locks behind `QUEST_USER_ASKED=1`; an authorized 2-round window after a `7 -> 7` stall honors both rounds (a `7` on the first authorized round does not re-lock early); updated `PostedDispute` round-trips tiebreaker rulings and dead `escalation` fields are gone; `quest usage` reports per-seat score calibration; the effective level compares posted levels by index (`XL` above `L`, not by name).
-
-## Waiting
-
-- ClickHouse ingest rollout: verify against `POST /ingest/reviews` (with `QUEST_INGEST_TOKEN`) and `POST /api/query` (with `QUEST_QUERY_TOKEN`) in [push-first ingest](https://github.com/kixel-ai/quest/pull/1258) that a review run carrying `level`, updated `disputes` (peer refutation + tiebreaker ruling/model), `rulesVersion`, finding `body`, and round `notes` is stored and read back cleanly, and that a same-upload `"refuted"` outcome for the sender's own finding succeeds without prior records.
 
 ## Required
 
