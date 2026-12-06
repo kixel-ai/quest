@@ -81,6 +81,8 @@ export interface Tiebreak {
 	redesign: { needed: boolean; reason: string };
 	/** Whether a ruling hands the head back to the maintainer: a disputed high or irreversible finding, or a redesign. */
 	decide: boolean;
+	/** The maintainer's reason for accepting the hand-back, once an attested `--accept` settles it. */
+	accepted?: string;
 }
 
 const LETTERS = "ABCDEFGH";

@@ -3984,11 +3984,10 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 		}
 		// The tiebreaker's closed findings are settled already, so only the rest are accepted, along with a tiebreaker's
 		// hand-back of this head, as a redesign flag with every finding closed.
-		const handedBack = prior?.tiebreaks?.at(-1);
-		if (
-			last.every((round) => openFindings(round).length === 0) &&
-			!(handedBack?.decide === true && handedBack.head === head)
-		)
+		const latest = prior?.tiebreaks?.at(-1);
+		const handedBack =
+			latest?.decide === true && latest.head === head && latest.accepted === undefined ? latest : undefined;
+		if (last.every((round) => openFindings(round).length === 0) && handedBack === undefined)
 			throw new ReviewInputError(`no finding is open on ${head}, so there is nothing to accept`);
 		const accepted = last.flatMap((round) =>
 			openFindings(round).map((finding) => ({
@@ -4070,8 +4069,12 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 			// posted keeps, for the next post, every outcome left before and the deferral of each accepted finding whose
 			// round was posted, on the PR it was posted on, which may be the one attested if it was served then. A posted
 			// one stores its rounds, whose findings then stand for themselves.
-			remember: (unposted, left) =>
-				save(statePath, state(storedSessions(), tallies, risk, kept, unposted ? unsent() : left)),
+			remember: (unposted, left) => {
+				// The hand-back keeps the maintainer's reason, which settles it, so no later run accepts it again.
+				if (handedBack !== undefined)
+					tiebreaks = [...tiebreaks.slice(0, -1), { ...handedBack, accepted: options.accept! }];
+				save(statePath, state(storedSessions(), tallies, risk, kept, unposted ? unsent() : left));
+			},
 		};
 	}
 

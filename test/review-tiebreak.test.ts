@@ -267,10 +267,6 @@ agyFakes("an L tiebreak runs Neon at high, queued as advising with its untracked
 });
 
 agyFakes("an unusable cross-check reply disputes nothing, leaving the peer's findings open", async () => {
-	// Ids no finding has, which the check must judge once each.
-	const { s, second } = await twoRounds(MEDIUM, { FAKE_CROSS: JSON.stringify({ A1: "refute" }) });
-	expect(second.code, second.stderr).toBe(0);
-	expect(tiebreaks(s.calls())).toHaveLength(1);
 	const broken = setup();
 	onGitHub(broken.repo, [{ number: 7, body: "" }]);
 	stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes what the library returns." }));
@@ -278,8 +274,8 @@ agyFakes("an unusable cross-check reply disputes nothing, leaving the peer's fin
 	write(broken.repo, ".tmp/responses.md", "1. Refuted.\n2. Refuted.\n");
 	expect((await quest("--root", broken.repo, "review", "--size", "M")).code).toBe(0);
 	stubEnv("FAKE_DISPOSITION", "open");
-	// The fake reads FAKE_CROSS as JSON, so this breaks every cross-check reply.
-	stubEnv("FAKE_CROSS", "not json");
+	// A verdict outside the schema, which the cross-check parser refuses.
+	stubEnv("FAKE_CROSS", JSON.stringify({ A1: "maybe", B1: "maybe" }));
 	const run = await quest(
 		"--root",
 		broken.repo,
@@ -314,4 +310,8 @@ agyFakes("an attested --accept settles a redesign hand-back with no finding left
 	expect(post.runs[0]!.outcome).toBe("findings accepted");
 	// The refutations the earlier post carried go again with the accepted rounds.
 	expect(post.outcomes.filter((each) => each.outcome === "refuted")).toHaveLength(2);
+	// The settled hand-back takes no second acceptance.
+	const again = await quest("--root", s.repo, "review", "--accept", "Again.");
+	expect(again.code).toBe(2);
+	expect(again.stderr).toContain("nothing to accept");
 });

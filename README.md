@@ -2591,7 +2591,8 @@ finding count, then each finding as its number, severity, `path:line`, and title
 indented body, then `notes` and each note as `- path:line title` over its body, then `earlier` with the last round's head and its findings, each
 as its number, disposition, severity, `path:line`, and title over its reason. A run
 that cross-checked then prints a `crosscheck` line per seat with its agreed and
-refuted counts, a `skipped tiebreaker` line per tiebreaker that could not run, a
+refuted counts, or `failed` and why when an unusable reply left its peer's
+findings open, a `skipped tiebreaker` line per tiebreaker that could not run, a
 `tiebreaker` line, a `ruling` line per disputed finding over its refutation and
 ruling, and a `redesign` line when flagged; a round's `findings` line counts its open
 findings and adds `closed` and the count of those the tiebreaker closed. Last
