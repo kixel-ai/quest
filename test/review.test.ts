@@ -1,5 +1,4 @@
 import { execFileSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, test } from "bun:test";
 
@@ -22,7 +21,7 @@ import {
 	TIERS,
 	parseReviews,
 } from "../packages/core/src/core";
-import { type Round, authored, pickReviewer, review } from "../packages/cli/src/review";
+import { ReviewOutageError, authored, pickReviewer, review } from "../packages/cli/src/review";
 import {
 	CLAUDE_LOGGED_OUT,
 	CODEX_LOGGED_OUT,
@@ -180,7 +179,7 @@ test("review levels move the size by risk, and their ladders fill seats left to 
 	// A listed --model runs on its own entry's harness and effort, standing in for that entry; an unlisted one at
 	// --harness's first entry.
 	expect(pickReviewer("S", { model: "claude-opus-5-5" }, none)).toEqual({
-		picked: { harness: "claude", model: "claude-opus-5-5", effort: "high" },
+		picked: { harness: "claude", model: "claude-opus-5-5", effort: "medium" },
 		at: 1,
 	});
 	expect(pickReviewer("M", { harness: "claude", model: "claude-fable-5-2" }, byOpus).picked).toEqual({
@@ -305,18 +304,33 @@ fakes("a quest branch is reviewed at its quest's size on the base, which its own
 
 fakes("--exclude-model avoids each model it names, and every model weaker than it", async () => {
 	const s = setup(null);
-	const result = await quest("--root", s.repo, "review", "--exclude-model", "gpt-6.2-sol", "--json");
+	// Every level seats Sol or Astra beside Opus, so excluding one family leaves too few to fill its seats.
+	const short = await quest("--root", s.repo, "review", "--exclude-model", "gpt-6.2-sol");
+	expect(short.code).toBe(2);
+	expect(short.stderr).toContain("seats 2 reviewers, and only 1 of its models are not avoided");
+	expect(s.calls()).toEqual([]);
+	// --harness runs the other family's reviewer alone.
+	const result = await quest(
+		"--root",
+		s.repo,
+		"review",
+		"--exclude-model",
+		"gpt-6.2-sol",
+		"--harness",
+		"claude",
+		"--json",
+	);
 	expect(result.stderr).toBe("");
 	const [round] = JSON.parse(result.stdout).rounds;
 	expect([round.reviewer, round.model, round.effort, round.size, round.sizeFrom]).toEqual([
 		"claude",
 		"claude-opus-5-5",
-		"high",
+		"medium",
 		"M",
 		"default",
 	]);
 
-	// Qualified flags compare as the listed model, an unlisted --model runs at the first eligible entry's effort, and
+	// Qualified flags compare as the listed model, an unlisted --model runs at the harness's first entry's effort, and
 	// the CLI still gets the spelling given.
 	const qualified = await quest(
 		"--root",
@@ -324,6 +338,8 @@ fakes("--exclude-model avoids each model it names, and every model weaker than i
 		"review",
 		"--exclude-model",
 		"anthropic/claude-opus-5-5",
+		"--harness",
+		"codex",
 		"--model",
 		"openai/gpt-6.2-astra",
 		"--json",
@@ -331,7 +347,7 @@ fakes("--exclude-model avoids each model it names, and every model weaker than i
 	);
 	expect(qualified.stderr).toBe("");
 	const [astra] = JSON.parse(qualified.stdout).rounds;
-	expect([astra.reviewer, astra.model, astra.effort]).toEqual(["codex", "openai/gpt-6.2-astra", "xhigh"]);
+	expect([astra.reviewer, astra.model, astra.effort]).toEqual(["codex", "openai/gpt-6.2-astra", "high"]);
 
 	const all = ["gpt-6.2-sol", "claude-opus-5-5"].flatMap((m) => ["--exclude-model", m]);
 	const none = await quest("--root", s.repo, "review", ...all, "--new");
@@ -347,23 +363,24 @@ fakes("--exclude-model avoids each model it names, and every model weaker than i
 	expect(twoSeat.calls()).toEqual([]);
 });
 
-fakes("a missing or logged-out reviewer CLI with no reviewer after it is an outage", async () => {
+fakes.each([
+	["codex", "claude", CODEX_LOGGED_OUT],
+	["claude", "codex", CLAUDE_LOGGED_OUT],
+] as const)("a missing or logged-out %s is an outage, though %s can run", async (harness, other, loggedOut) => {
 	const s = setup();
 	await classified(s);
-	only(s);
+	only(s, other);
 	const missing = await quest("--root", s.repo, "review");
 	expect(missing.code).toBe(3);
-	expect(missing.stderr).toContain("codex is not installed");
+	expect(missing.stderr).toContain(`${harness} is not installed`);
 
 	const t = setup();
 	await classified(t);
+	stubEnv("FAKE_FAILS", harness);
 	stubEnv("FAKE_LOGGED_OUT", "1");
 	const out = await quest("--root", t.repo, "review");
 	expect(out.code).toBe(3);
-	expect(out.stderr).toContain(CODEX_LOGGED_OUT);
-	// Each reviewer's CLI checks its login, Codex's and then Claude's, and no turn runs.
-	expect(t.calls().length).toBeGreaterThanOrEqual(1);
-	for (const call of t.calls()) expect(["login status", "auth status"]).toContain(call.argv.join(" "));
+	expect(out.stderr).toContain(loggedOut);
 });
 
 const CODEX_PROFILE = "codex is not logged in to the profile CODEX_HOME=/work; run `codex login`";
@@ -372,14 +389,15 @@ const CLAUDE_PROFILE = "claude is not logged in to the profile CLAUDE_CONFIG_DIR
 
 // Signed out at the status check, and rejected by the API after it passed.
 fakes.each([
-	["CLAUDECODE", "CODEX_HOME", "FAKE_REJECTED", "turn", CODEX_PROFILE],
-	["CODEX_THREAD_ID", "CLAUDE_CONFIG_DIR", "FAKE_LOGGED_OUT", "1", CLAUDE_PROFILE],
+	["CLAUDECODE", "CODEX_HOME", "FAKE_REJECTED", "turn", "codex", CODEX_PROFILE],
+	["CODEX_THREAD_ID", "CLAUDE_CONFIG_DIR", "FAKE_LOGGED_OUT", "1", "claude", CLAUDE_PROFILE],
 ] as const)(
-	"a logged-out error names the profile its status check read (host %s, %s, %s=%s)",
-	async (host, variable, flag, value, message) => {
+	"a logged-out error names the profile its status check read (host %s, %s, %s=%s on %s)",
+	async (host, variable, flag, value, fails, message) => {
 		const s = setup(host);
 		await classified(s);
 		stubEnv(variable, "/work");
+		stubEnv("FAKE_FAILS", fails);
 		stubEnv(flag, value);
 		const result = await quest("--root", s.repo, "review");
 		expect(result.code, result.stderr).toBe(3);
@@ -388,20 +406,20 @@ fakes.each([
 );
 
 fakes.each([
-	["CLAUDECODE", "turn", CODEX_LOGGED_OUT],
-	["CODEX_THREAD_ID", "status", CLAUDE_LOGGED_OUT],
+	["CLAUDECODE", "turn", "codex", CODEX_LOGGED_OUT],
+	["CODEX_THREAD_ID", "status", "claude", CLAUDE_LOGGED_OUT],
 ] as const)(
-	"a login the API rejects fails as logged out, whatever the status check said (host %s, rejected in %s)",
-	async (host, variant, message) => {
+	"a login the API rejects fails as logged out, whatever the status check said (host %s, rejected in %s on %s)",
+	async (host, variant, fails, message) => {
 		const s = setup(host);
 		await classified(s);
+		stubEnv("FAKE_FAILS", fails);
 		stubEnv("FAKE_REJECTED", variant);
 		const result = await quest("--root", s.repo, "review");
 		expect(result.stderr).toContain(message);
 		expect(result.code).toBe(3);
-		// A rejected login rules out every model of its CLI, so Claude's later reviewer never runs. The failing seat's
-		// status check passed, and the first turn to fail stopped the other seat before it
-		// resumed. That seat runs its own status check concurrently, so the abort may stop it before its CLI
+		// A rejected login fails the run, with no fallback seat. The failing seat's status check may pass, and the
+		// first turn to fail stopped the other seat before it resumed. That seat runs its own status check concurrently, so the abort may stop it before its CLI
 		// logs, or before it spawns at all.
 		const calls = s.calls();
 		const checks = calls.filter((c) => effortOf(c) === null).length;
@@ -414,20 +432,23 @@ fakes.each([
 );
 
 // One test per case: each runs two full reviews, and all four in one test outran its timeout on loaded runners.
-// Each model's limit falls through to the next, Codex's and Claude's alike, until none is left.
+// With no fallback, either seat's model at its limit, Codex's or Claude's, is an outage.
 fakes.each([
 	[
 		"reset",
-		`too few level S reviewers could run: gpt-6.2-sol xhigh (codex hit its usage limit; resets ${codexReset}), claude-opus-5-5 high (claude hit its usage limit; resets 2030-03-17T17:46:40Z)`,
+		"gpt-6.2-sol",
+		`too few level S reviewers could run: gpt-6.2-sol high (codex hit its usage limit; resets ${codexReset})`,
 	],
 	[
 		"unknown",
-		"too few level S reviewers could run: gpt-6.2-sol xhigh (codex hit its usage limit; resets unknown), claude-opus-5-5 high (claude hit its usage limit; resets unknown)",
+		"claude-opus-5-5",
+		"too few level S reviewers could run: claude-opus-5-5 medium (claude hit its usage limit; resets unknown)",
 	],
 ] as const)(
-	"a usage limit with no reviewer left exits 3 with its reset, and records no round (%s)",
-	async (variant, message) => {
+	"a usage limit on either seat exits 3 with its reset, and records no round (%s on %s)",
+	async (variant, model, message) => {
 		const s = setup();
+		stubEnv("FAKE_FAILS", model);
 		stubEnv("FAKE_LIMITED", variant);
 		const result = await quest("--root", s.repo, "review");
 		expect(result.stderr).toBe(`error: ${message}\n`);
@@ -439,36 +460,27 @@ fakes.each([
 	},
 );
 
-const OPUS_WROTE = ["--exclude-model", "claude-opus-5-5"];
-
-// Avoids Sol, so a Claude model reviews.
-const CLAUDE_REVIEWS = ["--exclude-model", "gpt-6.2-sol"];
-
 fakes("a reviewer's first turn that hit its usage limit after its session opened is still queued", async () => {
 	const s = setup(null);
 	stubEnv("FAKE_FAILS", "gpt-6.2-sol");
 	stubEnv("FAKE_LIMITED", "reset");
 	const queued: { harness: string; session: string }[] = [];
-	await review({ root: s.repo }, { env: process.env, queue: (session) => queued.push(session) });
-	// Sol's session spent tokens before the limit ended its turn, and Opus then answered in its place.
-	const sol = { harness: "codex", model: "gpt-6.2-sol", effort: "xhigh" };
+	const failed = await review({ root: s.repo }, { env: process.env, queue: (session) => queued.push(session) }).catch(
+		(error: unknown) => error,
+	);
+	// No model stands in for Sol, so the run is an outage.
+	expect(failed).toBeInstanceOf(ReviewOutageError);
+	// Sol's session spent tokens before the limit ended its turn, so it is queued with the level that seated it.
 	expect(queued).toContainEqual(
 		expect.objectContaining({
 			harness: "codex",
 			session: "thread-1",
-			routing: { size: "S", picked: sol, arm: null, cohort: null, passed: [] },
-		}),
-	);
-	// Opus's session records the level whose ladder seated it, and Sol's fall at its usage limit before it.
-	expect(queued).toContainEqual(
-		expect.objectContaining({
-			harness: "claude",
 			routing: {
 				size: "S",
-				picked: { harness: "claude", model: "claude-opus-5-5", effort: "high" },
+				picked: { harness: "codex", model: "gpt-6.2-sol", effort: "high" },
 				arm: null,
 				cohort: null,
-				passed: [{ ...sol, reason: "limited" }],
+				passed: [],
 			},
 		}),
 	);
@@ -492,39 +504,23 @@ fakes("a seat cancelled by its sibling's usage limit queues no session but its o
 	expect(queued).not.toContainEqual(expect.objectContaining({ harness: "claude", session: "thread-1" }));
 });
 
-fakes("a reviewer at its usage limit passes the round to the next eligible one, and the record names it", async () => {
+fakes.each([
+	["gpt-6.2-sol", `gpt-6.2-sol high (codex hit its usage limit; resets ${codexReset})`],
+	["claude-opus-5-5", "claude-opus-5-5 medium (claude hit its usage limit; resets 2030-03-17T17:46:40Z)"],
+] as const)("a reviewer at its usage limit passes its seat to no other model (%s)", async (model, skipped) => {
 	const s = setup(null);
-	stubEnv("FAKE_FAILS", "gpt-6.2-sol");
+	stubEnv("FAKE_FAILS", model);
 	stubEnv("FAKE_LIMITED", "reset");
-	const plain = await quest("--root", s.repo, "review");
-	expect(plain.code, plain.stderr).toBe(0);
-	expect(plain.stdout).toContain(`\nskipped codex gpt-6.2-sol xhigh usage limit, resets ${codexReset}\n`);
-	expect(plain.stdout).toContain("\nreviewer claude claude-opus-5-5 high\nsession ");
-	// Only Opus ran turns after Sol's limit, its review and its report.
-	const turns = s.calls().filter((c) => effortOf(c) !== null);
-	expect(turns.filter((c) => c.argv.join(" ").includes("claude-opus-5-5"))).toHaveLength(2);
-
-	// The responses answer Opus's finding, which Sol settles once it is back, as a replaced reviewer's.
-	stubEnv("FAKE_LIMITED", undefined);
-	const responses = join(s.bin, "..", "responses.md");
-	writeFileSync(responses, "1. Fixed: the average divides by the count.\n");
-	write(s.repo, "src/lib.ts", "export const x = 3;\n");
-	git(s.repo, "commit", "-qam", "fix");
-	const back = await quest("--root", s.repo, "review", "--responses", responses, "--json");
-	expect(back.code, back.stderr).toBe(0);
-	const { rounds, skipped } = JSON.parse(back.stdout);
-	expect(skipped).toEqual([]);
-	expect(rounds.map((r: Round) => `${r.reviewer} ${r.model} ${r.effort}`)).toEqual(["codex gpt-6.2-sol xhigh"]);
-	expect(rounds.map((r: Round) => r.earlier?.findings.map((f) => f.disposition))).toEqual([["fixed"]]);
-});
-
-fakes("a reviewer CLI that is not installed passes the round to the next eligible one", async () => {
-	const s = setup(null);
-	only(s, "claude");
 	const result = await quest("--root", s.repo, "review");
-	expect(result.code, result.stderr).toBe(0);
-	expect(result.stdout).toContain("\nskipped codex gpt-6.2-sol xhigh not installed\n");
-	expect(result.stdout).toContain("\nreviewer claude claude-opus-5-5 high\n");
+	expect(result.stderr).toBe(`error: too few level S reviewers could run: ${skipped}\n`);
+	expect(result.code).toBe(3);
+	expect(result.stdout).toBe("");
+	// No turn runs on any model but the classifier and the level's two.
+	for (const call of s.calls()) {
+		const at = call.argv.findIndex((arg) => arg === "-m" || arg === "--model");
+		if (at !== -1 && effortOf(call) !== null)
+			expect(["claude-haiku-5-5", "gpt-6.2-sol", "claude-opus-5-5"]).toContain(call.argv[at + 1]);
+	}
 });
 
 fakes.each([
@@ -536,17 +532,22 @@ fakes.each([
 	await classified(s);
 	stubEnv("FAKE_FAILS", "codex");
 	stubEnv("FAKE_LIMITED", "reset");
-	const result = await quest("--root", s.repo, "review", ...OPUS_WROTE, flag, value);
+	const result = await quest("--root", s.repo, "review", flag, value);
 	expect(result.stderr).toBe(`error: codex hit its usage limit; resets ${codexReset}\n`);
 	expect(result.code).toBe(3);
-	expect(s.calls().filter((c) => c.argv[0] !== "exec" && c.argv[0] !== "login")).toEqual([]);
+	// Codex never runs another model in the named reviewer's place.
+	const codex = s.calls().filter((c) => c.argv[0] === "exec");
+	expect(codex.length).toBeGreaterThan(0);
+	for (const call of codex) expect(call.argv[call.argv.indexOf("-m") + 1]).toBe("gpt-6.2-sol");
+	if (flag === "--harness")
+		expect(s.calls().filter((c) => c.argv[0] !== "exec" && c.argv[0] !== "login")).toEqual([]);
 });
 
 fakes("a failed turn whose reply only quotes a usage limit is no limit, so no other reviewer runs", async () => {
 	const s = setup();
 	await classified(s);
 	stubEnv("FAKE_QUOTED", "1");
-	const result = await quest("--root", s.repo, "review", ...CLAUDE_REVIEWS);
+	const result = await quest("--root", s.repo, "review", "--harness", "claude");
 	expect(result.code).toBe(1);
 	expect(result.stderr).toContain("claude failed with exit status 1");
 	expect(s.calls().filter((c) => effortOf(c) !== null && !c.argv.includes("claude-opus-5-5"))).toEqual([]);
@@ -555,6 +556,7 @@ fakes("a failed turn whose reply only quotes a usage limit is no limit, so no ot
 fakes("Codex reaches a gateway at OPENAI_BASE_URL, whose persistent 429 is the pool's usage limit", async () => {
 	const s = setup();
 	await classified(s);
+	stubEnv("FAKE_FAILS", "codex");
 	stubEnv("FAKE_LOGGED_OUT", "1");
 	stubEnv("CODEX_API_KEY", "proxy-key");
 	stubEnv("FAKE_LIMITED", "retried");
@@ -565,7 +567,7 @@ fakes("Codex reaches a gateway at OPENAI_BASE_URL, whose persistent 429 is the p
 	stubEnv("OPENAI_BASE_URL", "http://127.0.0.1:4000/v1");
 	const pooled = await quest("--root", s.repo, "review");
 	expect(pooled.stderr).toBe(
-		"error: too few level S reviewers could run: gpt-6.2-sol xhigh (codex hit its usage limit; resets unknown), claude-opus-5-5 high (claude is not logged in to its default profile (CLAUDE_CONFIG_DIR is unset); run `claude auth login`)\n",
+		"error: too few level S reviewers could run: gpt-6.2-sol high (codex hit its usage limit; resets unknown)\n",
 	);
 	expect(pooled.code).toBe(3);
 	stubEnv("FAKE_LIMITED", undefined);

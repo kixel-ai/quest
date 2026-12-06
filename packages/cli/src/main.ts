@@ -2261,10 +2261,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		});
 
 	const reviewers = LEVELS.map((level) => {
-		const { seats, models } = REVIEWS[level];
-		const named = models.map((e) => `${e.harness} ${e.model} ${e.effort}`);
-		const fallbacks = named.slice(seats);
-		return `${level}, ${seats} seat${seats > 1 ? "s" : ""}: ${named.slice(0, seats).join(" + ")}${fallbacks.length > 0 ? `, falling to ${fallbacks.join(", then ")}` : ""}`;
+		const named = REVIEWS[level].models.map((e) => `${e.harness} ${e.model} ${e.effort}`);
+		return `${level}: ${named.join(" + ")}`;
 	}).join("; ");
 	const classifiers = CLASSIFIERS.map((e) => `${e.harness} ${e.model} ${e.effort}`).join(", then ");
 	/** quest review's exit code for `error`: 2 for a usage error, 3 when no reviewer or classifier could run, else 1. */
@@ -2282,19 +2280,18 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.summary("Have a model no weaker than the latest writer review the committed branch, read-only")
 		.description(
 			"Review the checkout's committed branch against its base with reviewers picked by its review level, never one " +
-				`weaker than the model that changed it last, which may review its own work. The level is the size, one step down for a low risk tier and one up for high, from XXS to XXL, and never lower than an earlier run on the same work reviewed at (the same PR, or a head descending from the one it reviewed, unless that PR merged and this is another), whatever a later head classifies at or an override says. Each level's seats and models (harness, model, effort): ${reviewers}. ` +
-				"The level's models whose model is not avoided fill its seats left to right, a plain priority order, so a later one runs only in place of an earlier one that cannot. A quarter of PRs, drawn from a hash of the PR, move the first model of a level with a fallback last, so the ones after it are measured; the report names it on an explored line. A Git older than 2.41, which has no --attr-source to keep the head's .gitattributes from hiding its hunks from the classifier and reviewers, is a usage error, except under --accept. A reviewer that cannot run, as its CLI or provider reports before any " +
-				"finding is saved, passes its seat to the next model that can: a CLI that is not installed, " +
-				"logged out, or has its login rejected, or sent to a gateway with no credential or one it cannot reach, passes over every model of that CLI, and a model at its usage limit " +
-				"only itself. The run's report names each it passed over and why, and fewer models able to run than the level has seats fail as an outage. A reviewer --harness, --model, " +
-				"or --effort names never passes its seat on. " +
+				`weaker than the model that changed it last, which may review its own work. The level is the size, one step down for a low risk tier and one up for high, from XXS to XXL, moved one more down for a quarter of PRs and one up for another quarter, drawn from a hash of the PR so every round of it draws the same, which the report names on an explored line, and never lower than an earlier run on the same work reviewed at (the same PR, or a head descending from the one it reviewed, unless that PR merged and this is another), whatever a later head classifies at or an override says. Each level seats two reviewers of different families, one Codex and one Claude, with no fallback (harness, model, effort): ${reviewers}. ` +
+				"A Git older than 2.41, which has no --attr-source to keep the head's .gitattributes from hiding its hunks from the classifier and reviewers, is a usage error, except under --accept. A reviewer that cannot run, as its CLI or provider reports before any " +
+				"finding is saved, fails the run as an outage: a CLI that is not installed, " +
+				"logged out, or has its login rejected, or sent to a gateway with no credential or one it cannot reach, or a model at its usage limit. " +
+				"The run's report names each that could not run and why. " +
 				"--exclude-model names each model to avoid, with every model weaker than it; without it, every model " +
 				"weaker than the latest writer is avoided, which only Sonnet is, than any other, " +
 				"so a reviewer is never weaker than the writer: the model the last Implementer line names in the `## Models` record of the body of the branch's open PR. " +
 				"When it names none or an `unknown` model, none is avoided. " +
 				"--harness names the only reviewer instead of the level's seats, at the model and effort of its first entry whose model is not avoided, and --model and " +
 				"--effort override that reviewer's, or without --harness, the first seat's, in place of the entry it names or else the first; a --model the list names, in any spelling such as openai/gpt-6.2-sol, runs on its own entry's harness and effort, passed to the CLI as given, and one it does not at --harness's first entry; a repository whose AGENTS.md names other reviewers " +
-				"passes them. A --harness run keeps the other reviewers' sessions for the next run of the pick, and refuses while one has findings to settle, as a run of the pick does while a reviewer only --harness runs has some. When a seat's model changes, as when the latest writer or a model that cannot run passes the first seat to another CLI, its new session settles the open findings of the reviewer it replaces. The reviewers run at once, and the first to fail stops the others and fails the " +
+				"passes them. A --harness run keeps the other reviewers' sessions for the next run of the pick, and refuses while one has findings to settle, as a run of the pick does while a reviewer only --harness runs has some. When a seat's model changes, as when a higher level seats another model or effort, its new session settles the open findings of the reviewer it replaces. The reviewers run at once, and the first to fail stops the others and fails the " +
 				"run, saving no round. The " +
 				"size is --size, else the size of the quest a quest/ branch names, read from the base's tip so a " +
 				`change cannot lower its own review, else the PR record's Size line, else ${DEFAULT_SIZE}; without --size or --accept, it is raised to the largest size among the leaf quests the change adds or whose title, ## Goal, or ## Plan it edits, each at the larger of its sizes on the merge base and the head, reported as planned. ` +

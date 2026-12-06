@@ -20,7 +20,7 @@ import {
 } from "../packages/cli/src/review";
 import { runsFromCheckout, runsFromHead } from "../packages/cli/src/own-build";
 import { tempDir } from "./fixture";
-import { FINDING, KIXEL, at, fakes, git, quest, questFrom, setup, write } from "./review-fakes";
+import { FINDING, KIXEL, fakes, git, quest, questFrom, setup, write } from "./review-fakes";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";
 import { type FakePull, onGitHub } from "./review-shared";
 
@@ -47,11 +47,17 @@ fakes("accepting a round whose post failed defers its findings on the PR the acc
 		expect(accepted.code, accepted.stderr).toBe(0);
 		expect(writes.posts).toHaveLength(1);
 		expect(writes.posts[0]!.runs).toMatchObject([
-			{ number: 8, outcome: "findings accepted", status: "SC_2", rounds: [{ round: 1 }] },
+			{
+				number: 8,
+				outcome: "findings accepted",
+				status: "SC_2",
+				rounds: [{ round: 1 }, { round: 1, seat: "second" }],
+			},
 		]);
 		expect(writes.posts[0]!.runs[0]).not.toHaveProperty("order");
 		expect(writes.posts[0]!.outcomes).toMatchObject([
 			{ number: 8, session: "thread-1", round: 1, finding: 1, outcome: "deferred", reason: "Fine." },
+			{ number: 8, harness: "claude", round: 1, finding: 1, outcome: "deferred", reason: "Fine." },
 		]);
 	} finally {
 		unstubAllGlobals();
@@ -345,35 +351,39 @@ fakes("--harness reviews alone, keeping the size pick's session for its next run
 	// The size pick's next run resumes its kept session on the new head.
 	const picked = await quest("--root", s.repo, "review", "--json");
 	expect(picked.code, picked.stderr).toBe(0);
-	expect(JSON.parse(picked.stdout).rounds.map((r: Round) => [r.reviewer, r.round])).toEqual([["codex", 2]]);
+	expect(JSON.parse(picked.stdout).rounds.map((r: Round) => [r.reviewer, r.round])).toEqual([
+		["codex", 2],
+		["claude", 2],
+	]);
 });
 
 fakes("a new size pick settles the open findings of the reviewer it replaces", async () => {
 	const s = setup();
 	expect((await quest("--root", s.repo, "review")).code).toBe(0);
-	// Sol is excluded, so Opus replaces it as the size's pick.
+	// --model names Astra, which replaces Sol as the size's pick.
 	write(s.repo, "src/lib.ts", "export const x = 4;\n");
 	git(s.repo, "commit", "-qam", "fix");
-	const sol = ["--exclude-model", "gpt-6.2-sol"];
+	const sol = ["--model", "gpt-6.2-astra"];
 	const unanswered = await quest("--root", s.repo, "review", ...sol);
 	expect(unanswered.code).toBe(2);
-	expect(unanswered.stderr).toContain("the last round reported 1 finding(s)");
-	write(s.repo, ".tmp/responses.md", "1. Fixed at src/lib.ts:1.\n");
+	expect(unanswered.stderr).toContain("the last round reported 2 finding(s)");
+	write(s.repo, ".tmp/responses.md", "1. Fixed at src/lib.ts:1.\n2. Fixed at src/lib.ts:1.\n");
 	const responses = join(s.repo, ".tmp", "responses.md");
 	const round = await quest("--root", s.repo, "review", ...sol, "--responses", responses, "--json");
 	expect(round.code, round.stderr).toBe(0);
 	const rounds: Round[] = JSON.parse(round.stdout).rounds;
 	expect(rounds.map((r) => [r.reviewer, r.effort, r.round, r.earlier!.findings.map((f) => f.number)])).toEqual([
-		["claude", "high", 1, [1]],
+		["codex", "high", 1, [1]],
+		["claude", "medium", 2, [2]],
 	]);
-	const review = at(s.calls(), "high").find((call) => call.argv.includes("--session-id"))!;
+	const review = s.calls().find((call) => call.argv.join(" ").includes("gpt-6.2-astra"))!;
 	expect(review.stdin).toContain("Fixed at src/lib.ts:1.");
-	// Sol's finding stays Sol's, fixed, while the pick that replaced it counts its own.
+	// Sol's finding is settled fixed, while the pick that replaced it counts its own on the same harness's tally.
 	expect(
 		JSON.parse(round.stdout).tallies.map((t: Tally) => [t.reviewer, t.rounds, t.findings.high, t.fixed]),
 	).toEqual([
-		["claude", 1, 1, 0],
-		["codex", 1, 1, 1],
+		["codex", 2, 2, 1],
+		["claude", 2, 2, 1],
 	]);
 });
 

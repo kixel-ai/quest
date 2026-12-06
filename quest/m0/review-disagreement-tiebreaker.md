@@ -36,7 +36,6 @@ Tests: Round 1 runs neither cross-check nor tiebreaker; Round 2+ skips cross-che
 
 ## Required
 
-- [Two cross-family review seats on every level with symmetric rung exploration](/quest/m0/review-two-seats-explore.md) - guarantees every level has 2 cross-family seats to cross-check
 - [Enforce local Round-3 review checkpoints and accept attestation](/quest/m0/review-checkpoint-enforce.md) - hands back locked checkpoints on `high` disputes and `redesign` flags
 
 ## Related

@@ -2232,33 +2232,35 @@ report.
 committed and pushed branch before it is marked ready for review, picking seats
 and effort from its review level: the PR's size, one step down for `low` risk
 and one up for `high`, from `XXS` to `XXL`. No PR is sized `XXS` or `XXL`; only
-those steps reach them. A PR's level never lowers: a later head that
+those steps reach them. To measure the rungs beside each one, a quarter of PRs
+review one rung lower and another quarter one rung higher, held within `XXS`..`XXL`:
+the first byte of `sha256("review:<owner/repo>#<number>")` below 64 moves down, 64
+to 127 up, so every round and host of a PR draws the same, and the report names
+the move on an `explored -1` or `explored +1` line. A branch with no PR yet draws
+none. Readouts credit each round to the level it posts, so no field goes on the
+wire. A PR's level never lowers: a later head that
 classifies lower, a smaller `--size`, an override, or `--new` keeps the highest
 level a run on the PR, or on a head it descends from, reviewed at, while a
 later PR that reuses the branch's name from the base, or any PR after one whose earlier PR merged, starts over, and the report's `level` line ends in
 `held` when that is why. It needs Git 2.41 or later, whose `--attr-source` keeps a head's
 `.gitattributes` from hiding its hunks from the risk classifier and the diffs it writes for
 reviewers, and is a usage error
-before it; `--accept` runs no diff and is exempt. Each level fills its seats
-left to right from its models that can run, the same for every repository:
+before it; `--accept` runs no diff and is exempt. Every level seats two
+reviewers of different families, one Codex and one Claude Code, with no
+fallback, the same for every repository:
 
-| Level | `(size, risk)` | Seats | Models | Fallbacks, in order |
-|---|---|---|---|---|
-| `XXS` | `XS low` | 1 | Codex `gpt-6.2-sol` medium | Claude Code `claude-opus-5-5` medium |
-| `XS` | `XS medium`, `S low` | 1 | Codex `gpt-6.2-sol` high | Claude Code `claude-opus-5-5` medium |
-| `S` | `XS high`, `S medium`, `M low` | 1 | Codex `gpt-6.2-sol` xhigh | Claude Code `claude-opus-5-5` high |
-| `M` | `S high`, `M medium`, `L low` | 2 | Codex `gpt-6.2-sol` xhigh + Claude Code `claude-opus-5-5` medium | none |
-| `L` | `M high`, `L medium`, `XL low` | 2 | Codex `gpt-6.2-sol` xhigh + Claude Code `claude-opus-5-5` high | none |
-| `XL` | `L high`, `XL medium` | 2 | Codex `gpt-6.2-astra` high + Claude Code `claude-opus-5-5` xhigh | none |
-| `XXL` | `XL high` | 2 | Codex `gpt-6.2-astra` xhigh + Claude Code `claude-opus-5-5` xhigh | none |
+| Level | `(size, risk)` | Codex | Claude Code |
+|---|---|---|---|
+| `XXS` | `XS low` | `gpt-6.2-sol` medium | `claude-opus-5-5` low |
+| `XS` | `XS medium`, `S low` | `gpt-6.2-sol` medium | `claude-opus-5-5` medium |
+| `S` | `XS high`, `S medium`, `M low` | `gpt-6.2-sol` high | `claude-opus-5-5` medium |
+| `M` | `S high`, `M medium`, `L low` | `gpt-6.2-sol` xhigh | `claude-opus-5-5` medium |
+| `L` | `M high`, `L medium`, `XL low` | `gpt-6.2-sol` xhigh | `claude-opus-5-5` high |
+| `XL` | `L high`, `XL medium` | `gpt-6.2-astra` high | `claude-opus-5-5` xhigh |
+| `XXL` | `XL high` | `gpt-6.2-astra` xhigh | `claude-opus-5-5` xhigh |
 
-Only Codex and Claude Code review, and no reviewer runs at `low`. A level fills
-its seats left to right from the models that can run, a plain priority order,
-so on `XXS`–`S` Opus reviews while Sol cannot. A quarter of
-PRs, drawn from a hash of the PR so the draw holds across rounds, while the
-level and which models can run still decide who reviews, move the first model
-of a level with a fallback (`XXS`–`S`) last, so it runs only in place of one that cannot, to measure the ones after it; the report
-names it on an `explored` line. A branch with no PR yet draws none.
+Only Codex and Claude Code review, each rung stronger than the one below, and
+only `XXS` runs Opus at `low`.
 
 On a PR whose author cannot push to its base (a contributor's: `quest status` prints `author <login> read`), every
 reviewer is told so, shown the PR body as data, and makes the security pass over the diff and body, reading and running nothing:
@@ -2280,20 +2282,16 @@ The reviewers run at once;
 the first to fail, such as on a usage limit, stops the others, and the round
 saves none.
 
-A reviewer that cannot run passes its seat to the level's next model that can,
-so Opus reviews while Sol is out on `XXS`–`S`; `M` and up have no fallback, so any
-of their models out fails the run as an outage. That is a failure the CLI or provider reports before any
+A reviewer that cannot run fails the run as an outage, exiting 3 with its
+error, since no level has a fallback. That is a failure the CLI or provider reports before any
 finding is saved, never text in the diff or a reply: a CLI that is not
 installed, logged out, or has its login rejected, or sent to a gateway with no
-credential or one it cannot reach, passes over every model of that CLI, and a model at its usage limit
-passes over only itself. The run
-prints a `skipped` line for each reviewer it passed over, such as
+credential or one it cannot reach, or a model at its usage limit. The run
+prints a `skipped` line for each reviewer that could not run, such as
 `skipped codex gpt-6.2-sol high usage limit, resets 2026-11-18T03:00:00Z`.
 
-A seat's new model settles the open findings of the one it replaces. When
-fewer models can run than the level has seats, the run fails as an outage,
-exiting 3 with each one's error. A reviewer `--harness`, `--model`, or
-`--effort` names never passes its seat on.
+A seat's new model, as when a higher level seats another, settles the open
+findings of the one it replaces.
 
 A quest branch takes its quest's size, read from the base branch's tip so a
 change cannot lower its own review; any other PR, such as a skill's own, takes
@@ -2563,9 +2561,11 @@ run catches what those miss.
 
 | Tier | Local review | Lands on |
 |---|---|---|
-| Low | Level `XXS`–`L` (`XS`–`M`: one seat; `L`–`XL`: two) | Its own, once its local review passes, its author can push, and every path it changes is a [low path](#low-paths); else the maintainer's pick |
-| Medium | Level `XS`–`XL` (`XS`–`S`: one seat; `M`–`XL`: two) | The maintainer's pick |
-| High | Level `S`–`XXL` (`XS`: one seat; `S`–`XL`: two) | The maintainer's pick, with the full brief |
+| Low | Level `XXS`–`L`, two seats | Its own, once its local review passes, its author can push, and every path it changes is a [low path](#low-paths); else the maintainer's pick |
+| Medium | Level `XS`–`XL`, two seats | The maintainer's pick |
+| High | Level `S`–`XXL`, two seats | The maintainer's pick, with the full brief |
+
+Exploration moves a quarter of PRs one rung below these levels and a quarter one above.
 
 `/quest-run` carries the picks.
 
@@ -2648,8 +2648,7 @@ The factory page counts each pattern's merged low PRs
 that add nothing to plans, and their culprits, and its tap to return one to a pick opens a PR removing that
 item, naming any other item that still covers the same paths.
 
-Every tier runs a local review. Levels `XXS`–`S` run one reviewer, and `M`–`XXL`
-run two. Each seat past the first is marked `second` (or `third` in historical
+Every tier runs a local review, and every level runs two reviewers. The seat past the first is marked `second` (or `third` in historical
 records), in a review track of its own that reviews every head, and a seat whose
 model changes starts a new review session that settles the earlier one's findings.
 `--model` and `--effort` pin the first reviewer and fill the level's other
@@ -2713,7 +2712,7 @@ packaging only", and the advisor says whether its recommendation goes past it.
 
 One model advises, chosen by the PR's review level: its size, one step down
 for low risk, one up for high risk, and held at the level its reviews reached
-(a stall's step-up, once it lands, included). Before any review, or with no PR, the level is
+(its exploration draw included). Before any review, or with no PR, the level is
 its size's at medium risk, the size `quest review` reads, planned quests included. The first model that
 can run answers, past any that is not installed, logged out, at its usage
 limit, or unable to run sandboxed on this host, each named in a `skipped` line:
