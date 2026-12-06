@@ -17,7 +17,7 @@ This decision authorizes the edits needed in `assets/AGENTS.md`, `assets/skills/
 Scope per file (cut aggressively; widen existing bullets rather than adding verbose paragraphs):
 
 - **`assets/audits/invariants.md`**:
-  - Require proving each new formal model or property fails on a scratch broken variant of the code before trusting a pass (complementing `CONTEXT.md`'s general test rule without duplicating it).
+  - Require proving each new formal model or property fails on a scratch broken variant of the artifact it checks (the model for a standalone model, or the code for a model or property that runs against it) before trusting a pass (complementing `CONTEXT.md`'s general test rule without duplicating it).
   - Require replaying every model counterexample against real code: confirm it reproduces, record a coverage gap per `assets/audits/invariants.md` and leave the trace unconfirmed when the harness cannot force the interleaving, and attribute it to model drift only when a concrete mismatch between model and implementation is identified.
 - **`assets/skills/brainstorm.md` and `assets/skills/plan.md`**:
   - Keep `brainstorm.md` read-only until the user picks a spike (`assets/skills/brainstorm.md`), and keep design decisions with the user (`assets/skills/grill.md`). Once the user authorizes a spike in `/quest-brainstorm` or asks to prototype an empirical or UX fork during `/quest-plan`, build quick throwaway variants (2-3 options when useful, in a throwaway worktree for brainstorm or `.tmp/`/throwaway worktree for plan) and use the observed results to inform the user's pick before locking a Plan.
