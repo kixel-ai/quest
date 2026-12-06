@@ -40,12 +40,13 @@ let
           programs.nixfmt.enable = lib.mkDefault true;
         }).config.build.wrapper;
       shell = own.shell or { };
-      # The repository's shell, with quest and treefmt added.
+      # The repository's shell, with quest, mise, and treefmt added.
       default = pkgs.mkShell (
         shell
         // {
           packages = [
             questPackage
+            pkgs.mise
             treefmt
           ]
           ++ shell.packages or [ ];

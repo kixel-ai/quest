@@ -175,7 +175,7 @@
               touch "$out"
             '';
             # `lib.mkFlake` as another repository calls it, with a stand-in quest: its dev shell carries quest and
-            # treefmt and names the root holding this flake, it puts mbx's Cargo shim ahead of the toolchain's when
+            # mise and treefmt and names the root holding this flake, it puts mbx's Cargo shim ahead of the toolchain's when
             # mbx names one, and it adds the formatter and the tree check.
             mk-flake =
               let
@@ -203,6 +203,7 @@
               assert (fixtureOf edited).devShells.${system}.default.drvPath == shell.drvPath;
               pkgs.runCommand "mk-flake" { nativeBuildInputs = shell.nativeBuildInputs; } ''
                 hello --version >/dev/null
+                mise --version >/dev/null
                 treefmt --version
                 [ "$(${pkgs.lib.getExe fixture.formatter.${system}} --version)" = "$(treefmt --version)" ]
                 mkdir -p repo/sub

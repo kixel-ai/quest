@@ -68,6 +68,7 @@ import { type ForgeDependencies, forgeFor, KixelQuestForge } from "./forge";
 import { PENDING_MS } from "./admission";
 import { push as cachePush, realNix } from "./cache-push";
 import { fmt } from "./fmt";
+import { mise } from "./mise";
 import { gate } from "./gate";
 import { manifestProblems, nativeOs, test as runTests, workingTree } from "./test";
 import { gitHubDependencies, pullRequest, readRemote, remoteRepository, requireRemote } from "./github";
@@ -485,6 +486,26 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.action((args: string[]) => {
 			try {
 				code = fmt(root(), args, process.env);
+			} catch (error) {
+				warn(error instanceof Error ? error.message : String(error));
+				code = 1;
+			}
+		});
+
+	program
+		.command("mise")
+		.description(
+			"Sync mise.toml's [tools] and mise.lock from the current system's flake.nix dev shell. " +
+				"Each named package must be mapped to a mise tool or explicitly ignored by Quest. " +
+				"Checking uses locally cached Nix inputs and does not run mise.",
+		)
+		.option("--check", "Verify the config and lockfile without writing or fetching")
+		.option("--no-lock", "Skip generating or checking mise.lock")
+		.option("--platform <list>", "Comma-separated platforms to lock, overriding settings.lockfile_platforms")
+		.option("--shell <name>", "Nix dev shell to read", "default")
+		.action((opts: Parameters<typeof mise>[1]) => {
+			try {
+				mise(root(), opts, process.env);
 			} catch (error) {
 				warn(error instanceof Error ? error.message : String(error));
 				code = 1;
