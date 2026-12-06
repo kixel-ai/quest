@@ -164,13 +164,9 @@ test("consequential decisions block, and pick prompts show summary, rounds, and 
 	expect(GUIDE).toMatch(
 		/Each consequential decision `quest context` names is asked or, when you cannot prompt, left under `## Waiting`/,
 	);
-	// The shared pick prompt in the guide's Questions section shows summary, risk, rounds, and scores, omitting Agent: entries.
-	expect(GUIDE).toMatch(
-		/full PR URL, risk tier, review rounds, each reviewer's score, and a short summary.*omit `Agent:` entries from PR `## Decisions`/,
-	);
-	expect(GUIDE).toMatch(/PR decision dialogs also include `\/quest-advice`/);
-	expect(skill("merge")!.body).not.toContain("`Agent:`");
-	expect(skill("run")!.body).not.toContain("`Agent:`");
+	expect(GUIDE).toMatch(/full PR URL, risk tier, review rounds, each reviewer's score, and a short summary/);
+	expect(GUIDE).toMatch(/Omit minor `Agent:` entries from PR `## Decisions`/);
+	expect(GUIDE).toMatch(/settle a PR decision, also offer `\/quest-advice`/);
 });
 
 test("questions and grill give each item its own question and batch independent questions into multi-question calls", () => {
@@ -193,7 +189,7 @@ test("review severity makes medium a bug someone will hit, never a settled or sp
 test("no skill runs quest advise on its own, and the pick and stall prompts offer /quest-advice", () => {
 	const advice = skill("advice")!;
 	expect(advice.description).toMatch(/Use only when the user asks/);
-	expect(advice.description).toMatch(/no skill or agent runs it on its own/);
+	expect(advice.description).toMatch(/advice on a PR decision or a fresh approach to a stuck branch/);
 	expect(advice.body).not.toMatch(/next apply|next decide|--force/);
 	for (const name of ["review", "iterate", "afk"])
 		expect(skill(name)!.body, name).not.toMatch(
@@ -209,9 +205,9 @@ test("no skill runs quest advise on its own, and the pick and stall prompts offe
 		/run no `quest advise`: hand the PR back for the user's pick, which may be `\/quest-advice`/,
 	);
 	expect(iterate).toMatch(/a merge pick alone is no answer/);
-	expect(GUIDE).toMatch(/Offer your recommended action \(`\/quest-merge`, `\/quest-advice`, skip, or delete\)/);
+	expect(GUIDE).toMatch(/Offer the recommended action \(`\/quest-merge`, `\/quest-advice`, skip, or delete\)/);
 	expect(GUIDE).toMatch(
-		/with skip beside `\/quest-merge`, `\/quest-merge` and `\/quest-advice` beside another recommendation/,
+		/When recommending `\/quest-merge`, offer skip\. Otherwise also offer `\/quest-merge` and `\/quest-advice`/,
 	);
 	expect(GUIDE).toMatch(/offer no bare `\/quest-iterate`/);
 	expect(GUIDE).not.toMatch(/Rethink it/);

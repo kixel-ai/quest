@@ -689,7 +689,7 @@ comes last, and a missing value prints as `-`:
 | `checks` | `failure` if any check fails, else `pending` if any is pending or a requirement is unreported, else `success`, and `passed=`, `failing=`, `pending=` counts, all from the checks that count; `-` when the head has no checks and the base requires none. |
 | `check` | `failing` or `pending`, `required` or `optional`, the result, details URL, and name. A required check or required workflow nothing reports yet prints as `pending required expected -` with its name, followed by `(from app <id>)` when the requirement names an app, or the workflow's repository and path, as `owner/name:path`. |
 | `review` | `current` or `stale` against the head, state, reviewer, time, and URL of each reviewer's latest review. |
-| `checkpoint` | Each bot reviewer that approves or requests changes and that the base requires, as a `finding` signal's reviewer is, its round, and its review's URL, when that review is of the head and its latest verdict there, ignoring plain comments, is neither an approval nor a dismissal, at the end of its third, sixth, ... round, where [`/quest-review` stops](#review-locally) and hands the PR back for the user's decision, who may ask [`/quest-advice`](#ask-for-advice-when-stuck). A round is one commit it reviewed; a dismissed review counts as one that approves or requests changes. Only printed when due. |
+| `checkpoint` | Each bot reviewer that approves or requests changes and that the base requires, as a `finding` signal's reviewer is, its round, and its review's URL, when that review is of the head and its latest verdict there, ignoring plain comments, is neither an approval nor a dismissal, at the end of its third, sixth, ... round, where [`/quest-review` stops](#review-locally) and hands the PR back for the user's decision, who may ask [`/quest-advice`](#ask-for-advice). A round is one commit it reviewed; a dismissed review counts as one that approves or requests changes. Only printed when due. |
 | `reacted:<content>` | Actor, time, and the PR or review reacted to, as `quest wait` names reactions. |
 | `thread` | Node ID, `current` or `outdated`, last commenter, latest comment URL, and `path:line` of each unresolved thread. |
 | `signal` | `finding` or `decision`, its URL, who posted it, and its text, for each [signal](#signals-that-hold-a-head) holding the head. |
@@ -2484,7 +2484,7 @@ and their refutations still decide when the loop ends. Later rounds take
 reported findings requires. A run that still reports findings at the branch's
 checkpoint, its third review round at first, prints `next decide`: the author
 stops, and the user picks fixing them as recommended, accepting them, dropping
-the PR, or asking the [advisor](#ask-for-advice-when-stuck) with
+the PR, or asking the [advisor](#ask-for-advice) with
 `/quest-advice`, which no author runs on its own. The checkpoint locks the
 branch in its saved review state: every later `quest review` on it, `--new`
 and `--accept` included, is a usage error that runs nothing unless prefixed with
@@ -2782,17 +2782,12 @@ requirement.
 first, so a token that cannot push records nothing, printing `next stop` and
 exiting 1.
 
-## Ask for advice when stuck
+## Ask for advice
 
-`quest advise` asks a stronger model, read-only, for a fresh approach when a
-branch is stuck, such as a review that keeps raising findings or an
-implementation loop that does not converge. It is not for routine work or a
-broken environment. The maintainer asks for it, as `/quest-advice`, and
-no skill or agent runs it on its own: `/quest-merge`, `/quest-review`, and
-`/quest-run` offer it among their choices when a PR stalls or its pick is in
-doubt, and an away session never runs it. Its advice is the maintainer's to
-pick from: nothing it says is applied for the asker, closes a PR, or accepts a
-finding.
+`quest advise` asks a stronger model, read-only, about a PR decision or a fresh
+approach when a branch is stuck. The maintainer requests it with `/quest-advice`
+from a PR decision, a stalled review, or a disputed merge pick. The maintainer
+decides whether to act on its advice.
 
 ```console
 $ quest advise "Three rounds keep flagging the cache invalidation; I patched each case and the reviewer finds another."
@@ -2803,9 +2798,9 @@ recommendation Key the cache by content hash
 ...
 ```
 
-The question says what was tried and where it is stuck; `-` reads it from
-stdin. The advisor also reads the change, the quest file its branch names, the
-open PR's body, the review rounds saved for the branch, and the base's
+State the choices and constraints, or what was tried and where it is stuck.
+`-` reads the question from stdin. The advisor also reads the change, the quest
+file its branch names, the open PR's body, the saved review rounds, and the base's
 `AGENTS.md` and `REVIEW.md`. It compares two or three approaches, such as
 patching, redesigning, or dropping the change, and recommends one with a
 verdict: `revise` the PR, however far, past its quest's settled scope or
@@ -3804,7 +3799,7 @@ arrives with the guide sections and other skills it builds on, in one call:
 | `quest-start` | Claim a ready quest, complete it, and open a PR. |
 | `quest-iterate` | Iterate on an open PR to settle its open decisions, fix CI and review findings, and push. |
 | `quest-review` | Review a PR's branch locally with a model no weaker than its latest writer, then mark it ready for review. |
-| `quest-advice` | [Ask a stronger model for a fresh approach](#ask-for-advice-when-stuck) when a branch is stuck; only you run it, or pick it where a PR stalls, and its advice is yours to pick from. |
+| `quest-advice` | [Ask a stronger model for advice](#ask-for-advice) on a PR decision or a stuck branch. |
 | `quest-merge` | Queue a PR to land (maintainers only), running `quest-iterate` first when it needs work. |
 | `quest-run` | Orchestrate a project from one session: triage untagged issues (maintainers only, via Neon High when available), start ready quests, take PRs to merge (maintainers only), and settle what quests and drafts wait on you, in a loop until only your decisions remain. A filter such as `m0`, or `prs` to start none, narrows only which quests start (and `prs` skips issue triage); PR work always covers every open PR. |
 | `quest-finish` | Wind down a `quest-run`: start no quests, let running agents finish, and still take ready PRs to merge. |

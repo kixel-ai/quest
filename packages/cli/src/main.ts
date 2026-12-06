@@ -2691,13 +2691,13 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.join("; ");
 	program
 		.command("advise")
-		.summary("Ask a stronger model, read-only, for a fresh approach when stuck on a branch")
+		.summary("Ask a stronger model, read-only, about a PR decision or a stuck branch")
 		.description(
-			"Ask a stronger model for a fresh approach to the checkout's committed branch, when someone is stuck, " +
-				"such as a review that keeps raising findings or an implementation loop that does not converge; not for " +
+			"Ask a stronger model about a PR decision or a fresh approach to the checkout's committed branch " +
+				"when work stalls, such as a review that keeps raising findings. It is not for " +
 				"routine work or a broken environment. The maintainer asks for it, as /quest-advice; no quest command " +
-				"or skill runs it on its own, and nothing it says is applied for the asker. The question says what was " +
-				"tried and where it is stuck; - reads it from stdin. The advisor also gets the quest file the branch " +
+				"or skill runs it on its own, and nothing it says is applied for the asker. State the choices and constraints, " +
+				"or what was tried and where it is stuck. - reads the question from stdin. The advisor also gets the quest file the branch " +
 				"names, the open PR's body, the review rounds saved for the branch, and the base's agent instructions in " +
 				"place of the checkout's, and is asked to compare two or three approaches, such as patching, redesigning, " +
 				"or dropping the change, and recommend one, with a verdict: revise the PR, however far, accept the " +
@@ -2725,7 +2725,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"Exits 0 with the advice, 1 when another call is running on the branch or on another failure, 2 on a usage " +
 				"error, and 3 when no advisor could run.",
 		)
-		.argument("<question...>", "What you tried and where you are stuck; - reads it from stdin")
+		.argument(
+			"<question...>",
+			"The choices and constraints, or what you tried and where you are stuck. - reads stdin.",
+		)
 		.option("--base <remote/branch>", "Base branch the change is against (default: origin's default branch)")
 		.option(
 			"--branch <name>",
