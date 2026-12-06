@@ -18,3 +18,10 @@ SELECT
 	models, waits, host
 FROM sessions FINAL
 COMMENT 'One row per agent session, with wait totals by kind (ms)';
+
+-- A view's `SELECT *` fixes its columns when it is created, so recreate 0017's v_priced_sessions to pick up
+-- rules_version.
+CREATE OR REPLACE VIEW v_priced_sessions AS
+SELECT *, (complete AND arrayAll(m -> tupleElement(m, 'complete'), models))::Bool AS cost_complete
+FROM v_sessions
+COMMENT 'Session telemetry with the completeness of its recorded price';
