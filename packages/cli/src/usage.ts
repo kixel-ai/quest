@@ -1141,9 +1141,10 @@ function inRepositories(
 }
 
 /**
- * The PR branch `name` headed at `at`, epoch ms, for `session`, by the repositories and preference {@link attribute}
- * uses among the PRs opened by then, or null when none did or the session's repositories `known` are unknown, since a
- * branch name alone may be another fork's.
+ * The PR branch `name`, reached at `first`, headed for `session` at `at`, epoch ms, by the repositories and preference
+ * {@link attribute} uses among the PRs opened by `at` and still open at `first`, so an answer after the PR merges
+ * still names it; or null when none did or the session's repositories `known` are unknown, since a branch name alone
+ * may be another fork's.
  */
 export function headedAt(
 	pulls: Pull[],
@@ -1151,11 +1152,12 @@ export function headedAt(
 	known: string[] | null,
 	start: Started | null,
 	name: string,
+	first: number,
 	at: number,
 ): Pull | null {
 	if (known === null) return null;
 	const branches = byBranch(pulls.filter((each) => each.created <= at));
-	for (const reached of inRepositories(session, known, start, name, at)) {
+	for (const reached of inRepositories(session, known, start, name, first)) {
 		const found = headed(branches, reached);
 		if (found) return found;
 	}

@@ -354,6 +354,19 @@ describe("askedDecisions", () => {
 		// Without the session's repositories, a branch name alone names none.
 		expect(on([own], { known: null })).toEqual([null]);
 	});
+
+	test("names a PR that merged before the answer if it was open when the session reached its branch", () => {
+		const at = (time: string) => Date.parse(time);
+		const path = transcript(
+			...asked("q1", "2026-11-06T10:05:00Z", 1_000, [question("A?", "A", ["x (Recommended)"])], { "A?": "x" }),
+		);
+		const branches = [{ name: "quest/m0/a", first: at("2026-11-06T09:00:00Z"), last: at("2026-11-06T10:30:00Z") }];
+		const merged = (closed: string): Pull => ({ ...pull(7, BODY), state: "merged", closed: at(closed) });
+		const on = (pulls: Pull[]) => build([path], "implementing", { branches }, { pulls }).map((d) => d.number);
+		expect(on([merged("2026-11-06T09:30:00Z")])).toEqual([7]);
+		// One already closed when the session reached the branch names none.
+		expect(on([merged("2026-11-06T08:30:00Z")])).toEqual([null]);
+	});
 });
 
 test("a typed acceptance of the recommendation agrees, and an Accept option is a review acceptance", () => {

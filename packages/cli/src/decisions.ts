@@ -160,12 +160,12 @@ export function askedDecisions(sources: DecisionSources): DecisionRecord[] {
 	});
 }
 
-/** The branch the session last began naming at or before `at`, epoch ms, or null where it named none by then. */
-function branchAt(session: Session, start: Started | null, at: number): string | null {
+/** The branch the session last began naming at or before `at`, epoch ms, and when, or null where it named none by then. */
+function branchAt(session: Session, start: Started | null, at: number): { name: string; first: number } | null {
 	const begun = reachedBranches(session, start)
 		.filter((b) => b.first <= at)
 		.sort((x, y) => y.first - x.first);
-	return begun[0]?.name ?? null;
+	return begun[0] ?? null;
 }
 
 /** The PR an answer at `at` concerns, as `askedDecisions` says. */
@@ -178,8 +178,8 @@ function pullAt(
 	at: number,
 ): number | null {
 	const branch = branchAt(session, start, at);
-	const detached = branch === null || branch === "HEAD";
-	if (!detached) return headedAt(pulls, session, known, start, branch, at)?.number ?? null;
+	if (branch !== null && branch.name !== "HEAD")
+		return headedAt(pulls, session, known, start, branch.name, branch.first, at)?.number ?? null;
 	const only = record.pulls.length === 1 ? pulls.find((p) => p.number === record.pulls[0]) : undefined;
 	return only && only.created <= at ? only.number : null;
 }
