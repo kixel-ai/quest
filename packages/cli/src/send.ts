@@ -884,6 +884,7 @@ async function sendTo(deps: SendDependencies, dir: string, ready: Prepared, out:
 				since,
 				pins,
 				routing: (harness, session) => readRouting(deps.env, harness, session),
+				rulesVersion: rulesOf(bySession(group), byId),
 				started,
 			});
 			// Kixel Quest derives breakages from each merged fix's indexed body, so the upload carries none.
@@ -898,7 +899,6 @@ async function sendTo(deps: SendDependencies, dir: string, ready: Prepared, out:
 				client,
 				records,
 				pulls,
-				queued: bySession(group),
 				notes,
 			});
 			const due = await resendsDue(deps.env, id, pulls, group, current);
@@ -906,10 +906,7 @@ async function sendTo(deps: SendDependencies, dir: string, ready: Prepared, out:
 			const { response, oversized, refused } = ingest
 				? await postIngest(deps.fetch, endpoint, token, upload, INGEST.records.limit, deps.env)
 				: {
-						response: await post(deps.fetch, endpoint, token, {
-							...upload,
-							records: upload.records.map(legacy),
-						}),
+						response: await post(deps.fetch, endpoint, token, upload),
 						oversized: 0,
 						refused: undefined,
 					};
@@ -1008,10 +1005,15 @@ async function sendTo(deps: SendDependencies, dir: string, ready: Prepared, out:
 }
 
 /**
- * `record` as the Worker's `/records` takes it: its record format has no `turns` or shell `groupId`, which it refuses,
- * and no call's exit status is sent there.
+ * `record` as the Worker's `/records` takes it: its record format has no `turns`, `rulesVersion`, or shell `groupId`,
+ * which it refuses, and no call's exit status is sent there.
  */
-const legacy = ({ turns: _turns, shell, ...record }: SessionRecord): SessionRecord => ({
+const legacy = ({
+	turns: _turns,
+	rulesVersion: _rulesVersion,
+	shell,
+	...record
+}: SessionRecord): Omit<SessionRecord, "turns" | "rulesVersion"> => ({
 	...record,
 	shell:
 		shell?.map(({ groupId: _groupId, calls, ...group }) => ({
@@ -1229,7 +1231,7 @@ export async function postIngest(
 /**
  * POST `upload` to `endpoint` with `token`, after checking it is one the store's own `parseUpload` takes. The legacy
  * Worker, whose endpoint is no ingest server's, predates repository IDs and refuses fields outside its format, so it
- * is sent the upload without one.
+ * is sent the upload without one and its records in that format.
  */
 async function post(
 	fetch: typeof globalThis.fetch,
@@ -1242,7 +1244,7 @@ async function post(
 	} catch (error) {
 		throw new Error(`this quest built an upload its own parseUpload refuses: ${(error as Error).message}`);
 	}
-	const { repositoryId: _repositoryId, ...worker } = upload;
+	const worker = { records: upload.records.map(legacy), breakages: upload.breakages };
 	return fetch(endpoint, {
 		method: "POST",
 		headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
@@ -1263,8 +1265,6 @@ interface GroupDecisions {
 	client: GitHub;
 	records: Map<Session, SessionRecord>;
 	pulls: Pull[];
-	/** The group's queued stops, by `harness\0session`, whose `rules` name the quest each session's hooks ran. */
-	queued: Map<string, Pending>;
 	notes: string[];
 }
 
@@ -1275,20 +1275,17 @@ interface GroupDecisions {
  * this host. Without the origin's transcript consent there are none, and no PR body history is read for them.
  */
 async function groupDecisions(read: GroupDecisions): Promise<DecisionRecord[]> {
-	const { env, repository, records, pulls, queued, notes } = read;
+	const { env, repository, records, pulls, notes } = read;
 	if (!read.consented) return [];
 	const name = key(repository);
 	const dir = join(stateDirectory(env), "decisions");
 	pruneFirstSent(dir, read.now);
-	const sessions: { session: Session; record: SessionRecord; answers: Asked[]; rulesVersion: string }[] = [];
+	const sessions: { session: Session; record: SessionRecord; answers: Asked[] }[] = [];
 	for (const [session, record] of records) {
 		try {
 			const answers = sessionAnswers(session, name);
 			if (!answers?.length) continue;
-			// A parent's queued stop names the rules for children without their own queue entries.
-			const stop =
-				queued.get(`${session.harness}\0${session.id}`) ?? queued.get(`${session.harness}\0${session.parent}`);
-			sessions.push({ session, record, answers, rulesVersion: stop?.rules ?? "unknown" });
+			sessions.push({ session, record, answers });
 		} catch (error) {
 			notes.push(
 				`${session.harness} session ${session.id} was sent without its decisions: ${error instanceof Error ? error.message : String(error)}`,
@@ -1480,6 +1477,25 @@ const rememberedPath = (env: NodeJS.ProcessEnv, id: string, pending: Pending) =>
  * record too.
  */
 const recorded = (pending: Pending | undefined) => (pending?.reviewed?.pull ?? null) !== null;
+
+/**
+ * The version of the `quest` whose rules each session ran under: its own queued stop's, else its nearest ancestor's,
+ * as a sub-agent queues none of its own, else `unknown`. `byId` holds the sessions by `harness\0id`.
+ */
+function rulesOf(stops: Map<string, Pending>, byId: Map<string, Session>): (session: Session) => string {
+	return (session) => {
+		// Bounded by the sessions' count, so a cycle in recorded lineage cannot loop.
+		for (let at: Session | undefined = session, depth = 0; at && depth <= byId.size; depth++) {
+			const own = at.id === null ? undefined : stops.get(`${at.harness}\0${at.id}`)?.rules;
+			if (own !== undefined) return own;
+			if (at.parent === null) break;
+			const parent = stops.get(`${at.harness}\0${at.parent}`)?.rules;
+			if (parent !== undefined) return parent;
+			at = byId.get(`${at.harness}\0${at.parent}`);
+		}
+		return "unknown";
+	};
+}
 
 /**
  * Each queued session's pending file, by `harness\0session`. A session that stopped twice is queued twice and either
