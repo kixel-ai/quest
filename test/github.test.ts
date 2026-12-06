@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 import { describe, expect, test, vi } from "bun:test";
 
 import {
@@ -108,6 +110,27 @@ describe("transient failures", () => {
 		expect(calls).toHaveLength(2);
 		expect(sleeps).toEqual([1000]);
 		expect(warnings).toEqual(["body cut off; retrying in 1 seconds"]);
+	});
+
+	test("a digest read hashes a body streamed in chunks, retries one cut off, and gives null for an allowed refusal", async () => {
+		const chunks = ["diff --git a/x b/x\n", "+".repeat(70_000), "\n-é\n"];
+		const encoder = new TextEncoder();
+		const streamed = () =>
+			new Response(
+				new ReadableStream<Uint8Array>({
+					start(controller) {
+						for (const chunk of chunks) controller.enqueue(encoder.encode(chunk));
+						controller.close();
+					},
+				}),
+			);
+		const { github, calls, sleeps } = fixture([cut(), streamed(), bad(406)]);
+		const path = `${repo}/compare/main...${HEAD}`;
+		const digest = await github.digest(path, { accept: "application/vnd.github.diff", allow: [406] });
+		expect(digest).toBe(createHash("sha256").update(chunks.join("")).digest("hex"));
+		expect(calls).toHaveLength(2);
+		expect(sleeps).toEqual([1000]);
+		expect(await github.digest(path, { accept: "application/vnd.github.diff", allow: [406] })).toBeNull();
 	});
 
 	test("an accepted status with no body keeps its status and headers", async () => {

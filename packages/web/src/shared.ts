@@ -1,3 +1,4 @@
+import { bounded } from "./bounded";
 import type { Api } from "./github";
 import { FRESH } from "./reads";
 import * as spend from "./spend";
@@ -18,17 +19,36 @@ interface Tag {
 	pulls: number[] | null;
 }
 
-/** A response read whole, so any number of reads can each be handed a copy. */
+/**
+ * A response, read whole so any number of reads can each be handed a copy, unless it is too long to read whole: then
+ * its body streams to the one read that takes it, never kept.
+ */
 interface Answer {
 	status: number;
 	headers: [string, string][];
-	body: string;
+	body: string | Streamed;
 	/** When the request that read it, or last confirmed it unchanged, was sent: what its age is told from. */
 	at: number;
 }
 
+/** A body too long to read whole, which only the first read to take it is served. */
+class Streamed {
+	#stream: ReadableStream<Uint8Array> | null;
+
+	constructor(stream: ReadableStream<Uint8Array>) {
+		this.#stream = stream;
+	}
+
+	/** The body, to the first read that asks for it; null to any after. */
+	take(): ReadableStream<Uint8Array> | null {
+		const stream = this.#stream;
+		this.#stream = null;
+		return stream;
+	}
+}
+
 interface Kept {
-	answer: Answer;
+	answer: Answer & { body: string };
 	tag: Tag;
 	/** When the request that read it whole was sent: it is dropped `FRESH` after. */
 	read: number;
@@ -99,7 +119,8 @@ export class Shared {
 			// Its own, so it is never kept: a webhook never reaches it to say its answer may be stale.
 			const own: Sending = { tag, dropped: true, signal: init?.signal ?? undefined };
 			try {
-				return respond(await this.#read(reading.asker, api, key, request, body, this.#kept.get(key), own));
+				const answer = await this.#read(reading.asker, api, key, request, body, this.#kept.get(key), own);
+				return respond(answer) ?? (await this.#alone(reading, api, request, body, init?.signal));
 			} catch (err) {
 				if (err instanceof Refused) reading.refused = err;
 				throw err;
@@ -129,12 +150,31 @@ export class Shared {
 				const answer = await this.#wait(key, flight, init?.signal);
 				// Sent by someone else, perhaps before this read began.
 				if (joined !== undefined) reading.oldest = Math.min(reading.oldest, answer.at);
-				return respond(answer);
+				// One too long to read whole streams to one read, so any other that joined it sends its own.
+				return respond(answer) ?? (await this.#alone(reading, api, request, body, init?.signal));
 			} catch (err) {
 				if (err instanceof Refused) reading.refused = err;
 				throw err;
 			}
 		}
+	}
+
+	/** Sends `request` for `reading` alone, charged to its asker, as for an answer another read took the stream of. */
+	#alone(
+		reading: Reading,
+		api: Api,
+		request: Request,
+		body: string,
+		signal: AbortSignal | null | undefined,
+	): Promise<Response> {
+		return spend.charged(this.env, { asker: reading.asker }, () =>
+			api.fetch(request.url, {
+				method: request.method,
+				headers: request.headers,
+				...(signal ? { signal } : {}),
+				...(request.method === "GET" ? {} : { body }),
+			}),
+		);
 	}
 
 	/**
@@ -203,14 +243,14 @@ export class Shared {
 		if (etag !== null) headers.set("If-None-Match", etag);
 		const at = Date.now();
 		const { signal } = flight;
-		const { res, text } = await spend.charged(this.env, { asker }, async () => {
+		const { res, read } = await spend.charged(this.env, { asker }, async () => {
 			const res = await api.fetch(request.url, {
 				method: request.method,
 				headers,
 				...(signal === undefined ? {} : { signal }),
 				...(request.method === "GET" ? {} : { body }),
 			});
-			return { res, text: await res.text() };
+			return { res, read: await bounded(res.body) };
 		});
 		if (res.status === 304 && kept !== undefined) {
 			// Unchanged as of when this was sent: fresh again, unless a webhook came meanwhile.
@@ -218,8 +258,10 @@ export class Shared {
 			if (!flight.dropped && this.#kept.get(key) === kept) this.#kept.set(key, { ...kept, answer, stale: false });
 			return answer;
 		}
-		const answer = { status: res.status, headers: [...res.headers], body: text, at };
-		if (res.status === 200 && !flight.dropped && !failed(request.url, text)) {
+		const answered = [...res.headers];
+		if ("stream" in read) return { status: res.status, headers: answered, body: new Streamed(read.stream), at };
+		const answer = { status: res.status, headers: answered, body: new TextDecoder().decode(read.whole), at };
+		if (res.status === 200 && !flight.dropped && !failed(request.url, answer.body)) {
 			// Deleted first, so the map stays oldest first for `#expire`.
 			this.#kept.delete(key);
 			this.#kept.set(key, { answer, tag: flight.tag, read: at, stale: false });
@@ -277,7 +319,7 @@ function failed(url: string, body: string): boolean {
  * only the body, so a full last page of a listing, whose next page may since have appeared without changing it, is read
  * whole again instead; a page not full changes when anything joins it.
  */
-function whole(answer: Answer, url: string): boolean {
+function whole(answer: Kept["answer"], url: string): boolean {
 	if (/<[^>]*>;\s*rel="next"/.test(new Headers(answer.headers).get("Link") ?? "")) return true;
 	let rows: unknown;
 	try {
@@ -289,9 +331,13 @@ function whole(answer: Answer, url: string): boolean {
 	return !Array.isArray(rows) || rows.length < Math.min(Number(new URL(url).searchParams.get("per_page") ?? 30), 100);
 }
 
-/** A copy of `answer` as a response of its own. */
-function respond(answer: Answer): Response {
-	return new Response(answer.status === 204 || answer.status === 205 ? null : answer.body, {
+/** A copy of `answer` as a response of its own, or null for a streamed body another read already took. */
+function respond(answer: Kept["answer"]): Response;
+function respond(answer: Answer): Response | null;
+function respond(answer: Answer): Response | null {
+	const body = typeof answer.body === "string" ? answer.body : answer.body.take();
+	if (body === null) return null;
+	return new Response(answer.status === 204 || answer.status === 205 ? null : body, {
 		status: answer.status,
 		headers: answer.headers,
 	});

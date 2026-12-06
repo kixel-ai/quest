@@ -1,5 +1,7 @@
 // The GitHub client: authenticated REST and GraphQL requests with paging, retries, rate limits, and a deadline.
 // No Node APIs, so it runs wherever `fetch` does; the caller supplies the token and clock.
+import { sha256 } from "@noble/hashes/sha2.js";
+import { bytesToHex } from "@noble/hashes/utils.js";
 import { type LandingReceipt, type Method, Refusal, type Repository } from "../core";
 import { enabledHead } from "./activity";
 import { cancelled, currentContexts, latestContexts, type RollupContext, type WorkflowRun } from "./checks";
@@ -140,6 +142,11 @@ export interface RequestOptions {
 	 * attempt took effect; it throws to stop the request when what it was sent for no longer holds.
 	 */
 	resend?: () => Promise<void>;
+	/**
+	 * `digest` reads a 2xx body as its hex SHA-256, hashed as it streams, which becomes the response's body, so an
+	 * answer of any size, such as a diff, holds constant memory.
+	 */
+	read?: "text" | "digest";
 }
 
 /** Whether GitHub turned a request away for a rate limit, which any request may wait out and repeat. */
@@ -218,6 +225,12 @@ export class GitHubReader {
 		return this.send(path, options);
 	}
 
+	/** A GET's body as its hex SHA-256, read as it streams so an answer of any size holds constant memory; null for a status `allow` lists. */
+	async digest(path: string, options: ReadOptions = {}): Promise<string | null> {
+		const response = await this.send(path, { ...options, read: "digest" });
+		return response.ok ? await response.text() : null;
+	}
+
 	/**
 	 * A 2xx response, its body already read; anything else fails, with GitHub's reason when it gives
 	 * one, unless `allow` lists its status. A GET revalidates the cached answer by its ETag and serves
@@ -235,7 +248,8 @@ export class GitHubReader {
 		const accept = options.accept ?? "application/vnd.github+json";
 		const get = options.body === undefined && options.method === undefined;
 		const cache = get ? this.cache : undefined;
-		const key = cache && (await cacheKey(this.deps.readToken, accept, url.href));
+		const digest = options.read === "digest";
+		const key = cache && (await cacheKey(this.deps.readToken, digest ? `${accept}; sha256` : accept, url.href));
 		const cached = key === undefined ? undefined : await this.cached(() => cache!.get(key));
 		let limits = 0;
 		let failures = 0;
@@ -266,7 +280,7 @@ export class GitHubReader {
 			if (response) {
 				this.pollInterval = Math.max(this.pollInterval, seconds(response.headers.get("x-poll-interval")) ?? 0);
 				// Read the body here, so a connection that drops mid-body is retried like one that drops before it.
-				const read = await response.text().then(
+				const read = await (digest && response.ok ? sha256Hex(response.body) : response.text()).then(
 					(text) => ({ text }),
 					(error: unknown) => ({ error }),
 				);
@@ -288,7 +302,7 @@ export class GitHubReader {
 						key !== undefined &&
 						status === 200 &&
 						etag &&
-						settled(response, url, read.text)
+						(digest || settled(response, url, read.text))
 					)
 						await this.cached(() => cache!.set(key, { etag, headers: [...headers], body: read.text }));
 					if ("text" in read)
@@ -639,6 +653,16 @@ const PULL_MUTATIONS: Record<string, { fields: string; landed(pull: ObjectValue)
 	},
 	markPullRequestReadyForReview: { fields: "isDraft", landed: (pull) => pull.isDraft === false },
 };
+
+/** `body`'s hex SHA-256, hashed a chunk at a time as it arrives. */
+async function sha256Hex(body: ReadableStream<Uint8Array> | null): Promise<string> {
+	const hash = sha256.create();
+	if (body !== null) {
+		const reader = body.getReader();
+		for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) hash.update(chunk.value);
+	}
+	return bytesToHex(hash.digest());
+}
 
 /** The cache key of a GET: a hex SHA-256 of the token, media type, and URL, so tokens never share answers. */
 async function cacheKey(token: string, accept: string, url: string): Promise<string> {

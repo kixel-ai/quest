@@ -658,11 +658,12 @@ interface Weighed {
 }
 
 /**
- * What one lookup reads of a forge's comparisons with the base, each asked once: a head's merge base, its diff, and the
+ * What one lookup reads of a forge's comparisons with the base, each asked once: a head's merge base, its diff's digest, and the
  * risk file at the base's tip as quest's `riskFileId` names it.
  */
 export interface Reads {
 	mergeBase(sha: string): Promise<string | null>;
+	/** A digest of the head's diff, equal only for the same diff, so a diff of any size holds constant memory. */
 	diff(sha: string): Promise<string | null>;
 	riskFile(): Promise<string>;
 	/** The repository's history with this base branch, which `BaseMerges` walks. */
@@ -733,15 +734,13 @@ function comparisons(github: GitHubReader, repo: { owner: string; name: string }
 			return riskFile;
 		},
 		diff: once(async (sha) => {
-			let response: Response | null;
 			try {
-				response = answered(await github.request(`${path}...${sha}`, { accept: "application/vnd.github.diff", allow }));
+				return await github.digest(`${path}...${sha}`, { accept: "application/vnd.github.diff", allow });
 			} catch (error) {
 				// A diff GitHub fails to serve leaves the run unknown.
 				if (error instanceof GitHubDeadline || !(error instanceof Error)) throw error;
-				response = null;
+				return null;
 			}
-			return response === null ? null : await response.text();
 		}),
 	};
 }

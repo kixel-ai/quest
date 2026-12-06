@@ -45,6 +45,7 @@
     "packages/core": {
       "name": "@kixel-ai/quest-core",
       "dependencies": {
+        "@noble/hashes": "2.5.0",
         "mdast-util-from-markdown": "2.1.0",
         "mdast-util-gfm-strikethrough": "2.0.1",
         "mdast-util-gfm-table": "2.0.1",
@@ -67,6 +68,7 @@
       "name": "@kixel-ai/quest-web",
       "dependencies": {
         "@kixel-ai/quest-core": "workspace:*",
+        "@noble/hashes": "2.5.0",
         "aws4fetch": "1.0.20",
         "hono": "^4.13.23",
         "mdast-util-from-markdown": "2.1.0",
@@ -264,6 +266,8 @@
     "@kixel-ai/quest-web": ["@kixel-ai/quest-web@workspace:packages/web"],
 
     "@napi-rs/wasm-runtime": ["@napi-rs/wasm-runtime@1.2.6", "", { "dependencies": { "@tybys/wasm-util": "^0.10.3" }, "peerDependencies": { "@emnapi/core": "^1.7.1 || 2.0.0-beta.2", "@emnapi/runtime": "^1.7.1 || 2.0.0-beta.2" } }, "sha512-mRyDmEw9/fCDXCGfL1sbgIw/GUK0PVxRW4YwgPN61F3LQ+fSyoBFarJVzgGyhF6kRzEQZ0FejDqm4WLXSeqQmw=="],
+
+    "@noble/hashes": ["@noble/hashes@2.5.0", "", {}, "sha512-SJV8dKyHXdSX3YveupF9LGoP5fzCZVsB0uC9m30zc0b3/K6yElQq4VKAaCnw06yr2/sznoE7FrBBFRVtiUi7nA=="],
 
     "@oxc-project/types": ["@oxc-project/types@0.156.0", "", {}, "sha512-1Duyg48TdJNdyhEB8Xn1L36bT9Pv6GUtlKjHxOys8xkaF/rQq3XJE+bAurSK/AgIz5mGFsb77cn9Pb20+WCScw=="],
 
