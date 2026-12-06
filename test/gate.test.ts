@@ -2041,9 +2041,9 @@ test.if(process.platform === "linux")("a terminal Ctrl-C reaches the gated comma
 });
 
 // Ctrl-C reaches the wrapper and one descendant in the terminal's foreground group. The gate interrupts a descendant in
-// its own session itself, and kills one that ignores SIGINT, as a shell's `&` job does, once its grace ends.
-// flaky: /quest/m0/flaky/test-gate-test-ts-a-foreground-nested-gate-interrupts-each.md
-test.skip("a foreground nested gate interrupts each descendant once", async () => {
+// its own session itself, and kills one that ignores SIGINT, as a shell's `&` job does, once its grace ends. The wrapper
+// exits at once on the same Ctrl-C, which the gate may see before its own SIGINT handler runs.
+test.if(process.platform === "linux")("a foreground nested gate interrupts each descendant once", async () => {
 	const dir = tempDir();
 	const wrapper = join(dir, "wrapper.js");
 	const leaf = join(dir, "leaf.js");
