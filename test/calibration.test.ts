@@ -16,29 +16,14 @@ import {
 
 const A = "a".repeat(40);
 
-const finding: PostedFinding = {
-	path: "src/a.ts",
-	start: 3,
-	end: 4,
-	severity: "high",
-	title: "Leaks",
-};
+const finding: PostedFinding = { path: "src/a.ts", start: 3, end: 4, severity: "high", title: "Leaks" };
 
-const run = (
-	extra: Partial<ReviewRun> = {},
-	findings = [finding],
-): ReviewRun => ({
+const run = (extra: Partial<ReviewRun> = {}, findings = [finding]): ReviewRun => ({
 	repository: "acme/widget",
 	number: 1,
 	head: A,
 	base: { ref: "main", sha: "b".repeat(40) },
-	risk: {
-		tier: "high",
-		reason: "Auth.",
-		classified: "high",
-		classifier: null,
-		riskFile: "none",
-	},
+	risk: { tier: "high", reason: "Auth.", classified: "high", classifier: null, riskFile: "none" },
 	outcome: "findings open",
 	rounds: [
 		{
@@ -84,18 +69,10 @@ const calibrated: Partial<ReviewRun> = {
 	level: "L",
 	disputes: [dispute],
 	rulesVersion: "abc123",
-	escalation: {
-		cohort: "levels-2026-11",
-		arm: "A",
-		startingLevel: "M",
-		escalatedLevel: "L",
-	},
+	escalation: { cohort: "levels-2026-11", arm: "A", startingLevel: "M", escalatedLevel: "L" },
 };
 
-const upload = (
-	runs: ReviewRun[],
-	outcomes: FindingOutcome[] = [],
-): ReviewUpload => ({
+const upload = (runs: ReviewRun[], outcomes: FindingOutcome[] = []): ReviewUpload => ({
 	repositoryId: 7,
 	runs,
 	outcomes,
@@ -105,12 +82,10 @@ test("a review post carries one repository's ID for all its runs, which the lega
 	const { repositoryId: _, ...worker } = upload([run()]);
 	expect(() => parseReviews(worker)).toThrow(/repository ID/);
 	expect(parseWorkerReviews(worker)).toEqual(worker);
-	expect(() => parseWorkerReviews(upload([run()]))).toThrow(
-		/unknown field repositoryId/,
+	expect(() => parseWorkerReviews(upload([run()]))).toThrow(/unknown field repositoryId/);
+	expect(() => parseReviews(upload([run(), { ...run(), repository: "acme/other" }]))).toThrow(
+		/more than one repository/,
 	);
-	expect(() =>
-		parseReviews(upload([run(), { ...run(), repository: "acme/other" }])),
-	).toThrow(/more than one repository/);
 });
 
 describe("parseReviews calibration fields", () => {
@@ -120,9 +95,7 @@ describe("parseReviews calibration fields", () => {
 		expect(parsed).toEqual(post);
 		expect(Object.keys(parsed.runs[0]!)).not.toContain("level");
 		expect(Object.keys(parsed.runs[0]!.rounds[0]!)).not.toContain("notes");
-		expect(Object.keys(parsed.runs[0]!.rounds[0]!.findings[0]!)).not.toContain(
-			"body",
-		);
+		expect(Object.keys(parsed.runs[0]!.rounds[0]!.findings[0]!)).not.toContain("body");
 	});
 
 	test("a run with every one keeps them", () => {
@@ -150,22 +123,10 @@ describe("parseReviews calibration fields", () => {
 
 	test("Arm A steps up exactly one level from any start below the ceiling, across all seven", () => {
 		for (const [i, startingLevel] of LEVELS.slice(0, -1).entries()) {
-			const escalation = {
-				cohort: "c",
-				arm: "A",
-				startingLevel,
-				escalatedLevel: LEVELS[i + 1]!,
-			} as const;
-			expect(
-				parseReviews(upload([run({ escalation })])).runs[0]!.escalation,
-			).toEqual(escalation);
-			const skipped = {
-				...escalation,
-				escalatedLevel: LEVELS[i + 2] ?? startingLevel,
-			};
-			expect(() =>
-				parseReviews(upload([run({ escalation: skipped })])),
-			).toThrow("does not follow its arm");
+			const escalation = { cohort: "c", arm: "A", startingLevel, escalatedLevel: LEVELS[i + 1]! } as const;
+			expect(parseReviews(upload([run({ escalation })])).runs[0]!.escalation).toEqual(escalation);
+			const skipped = { ...escalation, escalatedLevel: LEVELS[i + 2] ?? startingLevel };
+			expect(() => parseReviews(upload([run({ escalation: skipped })]))).toThrow("does not follow its arm");
 		}
 		expect(LEVELS).toEqual(["XXS", "XS", "S", "M", "L", "XL", "XXL"]);
 	});
@@ -178,162 +139,64 @@ describe("parseReviews calibration fields", () => {
 		["empty rules version", { rulesVersion: "" }],
 		["null rules version", { rulesVersion: null as never }],
 		["disputes not a list", { disputes: {} as never }],
-		[
-			"dispute with an extra field",
-			{ disputes: [{ ...dispute, extra: 1 } as never] },
-		],
-		[
-			"dispute with a malformed round id",
-			{ disputes: [{ ...dispute, roundId: "codex:s1" }] },
-		],
-		[
-			"dispute with a round id lacking a round number",
-			{ disputes: [{ ...dispute, roundId: "codex:s1:0" }] },
-		],
-		[
-			"dispute with an empty refutation",
-			{ disputes: [{ ...dispute, refutation: "" }] },
-		],
-		[
-			"dispute whose lines are not a range",
-			{ disputes: [{ ...dispute, start: 5, end: 4 }] },
-		],
-		[
-			"dispute with a missing reply",
-			{ disputes: [{ ...dispute, reviewerReply: undefined } as never] },
-		],
+		["dispute with an extra field", { disputes: [{ ...dispute, extra: 1 } as never] }],
+		["dispute with a malformed round id", { disputes: [{ ...dispute, roundId: "codex:s1" }] }],
+		["dispute with a round id lacking a round number", { disputes: [{ ...dispute, roundId: "codex:s1:0" }] }],
+		["dispute with an empty refutation", { disputes: [{ ...dispute, refutation: "" }] }],
+		["dispute whose lines are not a range", { disputes: [{ ...dispute, start: 5, end: 4 }] }],
+		["dispute with a missing reply", { disputes: [{ ...dispute, reviewerReply: undefined } as never] }],
 		[
 			"escalation with an unknown arm",
-			{
-				escalation: {
-					cohort: "c",
-					arm: "C" as never,
-					startingLevel: "XS",
-					escalatedLevel: "S",
-				},
-			},
+			{ escalation: { cohort: "c", arm: "C" as never, startingLevel: "XS", escalatedLevel: "S" } },
 		],
 		[
 			"escalation that steps down",
-			{
-				escalation: {
-					cohort: "c",
-					arm: "A",
-					startingLevel: "M",
-					escalatedLevel: "M",
-				},
-			},
+			{ escalation: { cohort: "c", arm: "A", startingLevel: "M", escalatedLevel: "M" } },
 		],
 		[
 			"Arm A escalation that jumps levels",
-			{
-				escalation: {
-					cohort: "c",
-					arm: "A",
-					startingLevel: "XS",
-					escalatedLevel: "M",
-				},
-			},
+			{ escalation: { cohort: "c", arm: "A", startingLevel: "XS", escalatedLevel: "M" } },
 		],
 		[
 			"Arm A escalation that never stepped up",
-			{
-				escalation: {
-					cohort: "c",
-					arm: "A",
-					startingLevel: "XS",
-					escalatedLevel: null,
-				},
-			},
+			{ escalation: { cohort: "c", arm: "A", startingLevel: "XS", escalatedLevel: null } },
 		],
 		[
 			"Arm B escalation that stepped up",
-			{
-				escalation: {
-					cohort: "c",
-					arm: "B",
-					startingLevel: "XS",
-					escalatedLevel: "S",
-				},
-			},
+			{ escalation: { cohort: "c", arm: "B", startingLevel: "XS", escalatedLevel: "S" } },
 		],
 		[
 			"escalation from the ceiling",
-			{
-				escalation: {
-					cohort: "c",
-					arm: "B",
-					startingLevel: "XXL",
-					escalatedLevel: null,
-				},
-			},
+			{ escalation: { cohort: "c", arm: "B", startingLevel: "XXL", escalatedLevel: null } },
 		],
 		[
 			"escalation past the ladder",
-			{
-				escalation: {
-					cohort: "c",
-					arm: "A",
-					startingLevel: "XXL",
-					escalatedLevel: "XXXL" as never,
-				},
-			},
+			{ escalation: { cohort: "c", arm: "A", startingLevel: "XXL", escalatedLevel: "XXXL" as never } },
 		],
 		[
 			"escalation with an extra field",
-			{
-				escalation: {
-					cohort: "c",
-					arm: "A",
-					startingLevel: "XS",
-					escalatedLevel: "S",
-					x: 1,
-				} as never,
-			},
+			{ escalation: { cohort: "c", arm: "A", startingLevel: "XS", escalatedLevel: "S", x: 1 } as never },
 		],
 		[
 			"escalation without a cohort",
-			{
-				escalation: {
-					cohort: "",
-					arm: "A",
-					startingLevel: "XS",
-					escalatedLevel: "S",
-				},
-			},
+			{ escalation: { cohort: "", arm: "A", startingLevel: "XS", escalatedLevel: "S" } },
 		],
 	];
 	test.each(bad)("rejects a %s", (_, extra) => {
-		expect(() => parseReviews(upload([run(extra)]))).toThrow(
-			/malformed review post/,
-		);
+		expect(() => parseReviews(upload([run(extra)]))).toThrow(/malformed review post/);
 	});
 
 	test("rejects an empty finding body, and notes that are not findings", () => {
 		const round = run().rounds[0]!;
 		expect(() =>
-			parseReviews(
-				upload([
-					run({ rounds: [{ ...round, findings: [{ ...finding, body: "" }] }] }),
-				]),
-			),
+			parseReviews(upload([run({ rounds: [{ ...round, findings: [{ ...finding, body: "" }] }] })])),
 		).toThrow("body");
+		expect(() => parseReviews(upload([run({ rounds: [{ ...round, notes: {} as never }] })]))).toThrow("notes");
+		expect(() => parseReviews(upload([run({ rounds: [{ ...round, notes: [finding] }] })]))).toThrow(
+			"not low severity",
+		);
 		expect(() =>
-			parseReviews(
-				upload([run({ rounds: [{ ...round, notes: {} as never }] })]),
-			),
-		).toThrow("notes");
-		expect(() =>
-			parseReviews(upload([run({ rounds: [{ ...round, notes: [finding] }] })])),
-		).toThrow("not low severity");
-		expect(() =>
-			parseReviews(
-				upload([
-					run({
-						rounds: [{ ...round, notes: [{ ...finding, x: 1 } as never] }],
-					}),
-				]),
-			),
+			parseReviews(upload([run({ rounds: [{ ...round, notes: [{ ...finding, x: 1 } as never] }] })])),
 		).toThrow("unknown field");
 	});
 });
@@ -343,26 +206,15 @@ describe("parseReviews passed runs", () => {
 		run({ outcome: "passed", ...extra }, findings);
 
 	test("keep a gating finding only when the same post refutes it", () => {
-		expect(() => parseReviews(upload([passed()]))).toThrow(
-			"a run with findings did not pass",
-		);
-		expect(
-			parseReviews(upload([passed()], [refuted()])).runs[0]!.rounds[0]!
-				.findings,
-		).toEqual([finding]);
+		expect(() => parseReviews(upload([passed()]))).toThrow("a run with findings did not pass");
+		expect(parseReviews(upload([passed()], [refuted()])).runs[0]!.rounds[0]!.findings).toEqual([finding]);
 	});
 
 	test("need every gating finding refuted, matched to its place in its round", () => {
 		const two = [finding, { ...finding, title: "Also leaks" }];
-		expect(() => parseReviews(upload([passed(two)], [refuted()]))).toThrow(
-			"did not pass",
-		);
-		expect(() =>
-			parseReviews(upload([passed(two)], [refuted({ finding: 2 })])),
-		).toThrow("did not pass");
-		expect(
-			parseReviews(upload([passed(two)], [refuted(), refuted({ finding: 2 })])),
-		).toBeTruthy();
+		expect(() => parseReviews(upload([passed(two)], [refuted()]))).toThrow("did not pass");
+		expect(() => parseReviews(upload([passed(two)], [refuted({ finding: 2 })]))).toThrow("did not pass");
+		expect(parseReviews(upload([passed(two)], [refuted(), refuted({ finding: 2 })]))).toBeTruthy();
 	});
 
 	test("are not satisfied by another finding's, round's, PR's, or kind of outcome", () => {
@@ -375,9 +227,7 @@ describe("parseReviews passed runs", () => {
 			refuted({ number: 2 }),
 			refuted({ repository: "acme/other" }),
 		])
-			expect(() => parseReviews(upload([passed()], [other]))).toThrow(
-				"did not pass",
-			);
+			expect(() => parseReviews(upload([passed()], [other]))).toThrow("did not pass");
 	});
 
 	test("ignore a shadow seat's findings and a round's notes", () => {
@@ -397,9 +247,7 @@ describe("parseReviews passed runs", () => {
 
 	test("leave other outcomes free to hold findings", () => {
 		expect(parseReviews(upload([run()]))).toBeTruthy();
-		expect(
-			parseReviews(upload([run({ outcome: "findings accepted" })])),
-		).toBeTruthy();
+		expect(parseReviews(upload([run({ outcome: "findings accepted" })]))).toBeTruthy();
 	});
 });
 
@@ -453,12 +301,7 @@ describe("parseDecisions", () => {
 					outcome: null,
 					load: { prompts: 0, waiting: 0, answerMs: null },
 				}),
-				decision({
-					index: 3,
-					category: "review-dispute",
-					disputes: [ruling],
-					outcome: "reworked",
-				}),
+				decision({ index: 3, category: "review-dispute", disputes: [ruling], outcome: "reworked" }),
 			],
 		};
 		expect(parseDecisions(post)).toEqual(post);
@@ -478,9 +321,7 @@ describe("parseDecisions", () => {
 		const post = { decisions: [asked, unasked] };
 		expect(parseDecisions(post)).toEqual(post);
 		expect(new Set(post.decisions.map(decisionKey)).size).toBe(2);
-		expect(() =>
-			parseDecisions({ decisions: [asked, { ...asked, outcome: null }] }),
-		).toThrow(/twice/);
+		expect(() => parseDecisions({ decisions: [asked, { ...asked, outcome: null }] })).toThrow(/twice/);
 	});
 
 	const bad: [string, unknown][] = [
@@ -488,34 +329,18 @@ describe("parseDecisions", () => {
 		["an unknown outcome", decision({ outcome: "shrugged" as never })],
 		["an unknown answer", decision({ answer: "shrugged" as never })],
 		["an answer kept as the outcome", decision({ outcome: "agreed" as never })],
-		[
-			"an unknown role",
-			decision({
-				actor: { ...decision().actor, role: "babysitting" as never },
-			}),
-		],
+		["an unknown role", decision({ actor: { ...decision().actor, role: "babysitting" as never } })],
 		["an extra field", { ...decision(), extra: 1 }],
 		["a missing rules version", { ...decision(), rulesVersion: undefined }],
 		["an empty rules version", decision({ rulesVersion: "" })],
 		["a malformed repository", decision({ repository: "Acme/Widget" })],
 		["an index of zero", decision({ index: 0 })],
-		[
-			"a fractional prompt count",
-			decision({ load: { prompts: 1.5, waiting: 0, answerMs: 1 } }),
-		],
-		[
-			"a negative answer time",
-			decision({ load: { prompts: 1, waiting: 0, answerMs: -1 } }),
-		],
+		["a fractional prompt count", decision({ load: { prompts: 1.5, waiting: 0, answerMs: 1 } })],
+		["a negative answer time", decision({ load: { prompts: 1, waiting: 0, answerMs: -1 } })],
 		["a malformed instant", decision({ at: "yesterday" })],
 		[
 			"an unasked decision with an answer time",
-			decision({
-				surfaced: false,
-				recommended: null,
-				picked: null,
-				answer: null,
-			}),
+			decision({ surfaced: false, recommended: null, picked: null, answer: null }),
 		],
 		[
 			"an unasked decision a person agreed with",
@@ -527,47 +352,29 @@ describe("parseDecisions", () => {
 				load: { prompts: 0, waiting: 0, answerMs: null },
 			}),
 		],
-		[
-			"a dispute category with no ruling",
-			decision({ category: "review-dispute" }),
-		],
+		["a dispute category with no ruling", decision({ category: "review-dispute" })],
 		["a ruling on another category", decision({ disputes: [ruling] })],
 		[
 			"a ruling by nobody",
-			decision({
-				category: "review-dispute",
-				disputes: [{ ...ruling, ruledBy: "coin" } as never],
-			}),
+			decision({ category: "review-dispute", disputes: [{ ...ruling, ruledBy: "coin" } as never] }),
 		],
 		[
 			"a ruling for neither side",
-			decision({
-				category: "review-dispute",
-				disputes: [{ ...ruling, sidedWith: "both" } as never],
-			}),
+			decision({ category: "review-dispute", disputes: [{ ...ruling, sidedWith: "both" } as never] }),
 		],
 		[
 			"a ruling with a malformed round",
-			decision({
-				category: "review-dispute",
-				disputes: [{ ...ruling, roundId: "s2" }],
-			}),
+			decision({ category: "review-dispute", disputes: [{ ...ruling, roundId: "s2" }] }),
 		],
 	];
 	test.each(bad)("rejects %s", (_, record) => {
-		expect(() => parseDecisions({ decisions: [record] })).toThrow(
-			/malformed decision post/,
-		);
+		expect(() => parseDecisions({ decisions: [record] })).toThrow(/malformed decision post/);
 	});
 
 	test("rejects a decision sent twice, or a post that is not a list of them", () => {
-		expect(() =>
-			parseDecisions({ decisions: [decision(), decision({ title: "Again" })] }),
-		).toThrow("twice");
+		expect(() => parseDecisions({ decisions: [decision(), decision({ title: "Again" })] })).toThrow("twice");
 		expect(() => parseDecisions({ decisions: {} })).toThrow("no decision list");
-		expect(() => parseDecisions({ decisions: [], extra: 1 })).toThrow(
-			"unknown field",
-		);
+		expect(() => parseDecisions({ decisions: [], extra: 1 })).toThrow("unknown field");
 		expect(parseDecisions({ decisions: [] })).toEqual({ decisions: [] });
 	});
 });

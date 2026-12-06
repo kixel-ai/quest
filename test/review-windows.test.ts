@@ -10,9 +10,7 @@ import { FAKES, quest, setup, write } from "./review-fakes";
 import { stubEnv, unstubAllEnvs, waitFor } from "./stubs";
 
 const windows = test.if(process.platform === "win32");
-const instructions =
-	"Use 100% of the evidence.\n" +
-	"Keep reviewer arguments intact.\n".repeat(1200);
+const instructions = "Use 100% of the evidence.\n" + "Keep reviewer arguments intact.\n".repeat(1200);
 const clean = { score: 10, rationale: "The change is sound.", findings: [] };
 
 afterEach(unstubAllEnvs);
@@ -36,10 +34,7 @@ IF EXIST "%dp0%\node.exe" (
 endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & set PATHEXT=%PATHEXT:;.JS;=;% & "%_prog%"  "%dp0%\review fixture.cjs" %*
 `;
 const npm8 = npm9
-	.replace(
-		'SET "_prog=node"\n',
-		'SET "_prog=node"\n  SET PATHEXT=%PATHEXT:;.JS;=;%\n',
-	)
+	.replace('SET "_prog=node"\n', 'SET "_prog=node"\n  SET PATHEXT=%PATHEXT:;.JS;=;%\n')
 	.replace(" & set PATHEXT=%PATHEXT:;.JS;=;%", "");
 
 const pnpm = String.raw`@SETLOCAL
@@ -62,83 +57,43 @@ for (const [install, shim] of [
 	["npm cmd-shim 9", npm9],
 	["pnpm shim", pnpm],
 ] as const) {
-	windows(
-		"review runs Claude through its " +
-			install +
-			" with a long, multiline base prompt",
-		async () => {
-			const s = setup(null, instructions);
-			const script = join(s.bin, "review fixture.cjs");
-			writeFileSync(script, FAKES.claude!);
-			if (shim === null) {
-				execFileSync(
-					process.execPath,
-					[
-						"build",
-						"--compile",
-						"--no-compile-autoload-dotenv",
-						script,
-						"--outfile",
-						join(s.bin, "claude.exe"),
-					],
-					{ stdio: "pipe" },
-				);
-			} else {
-				write(s.bin, "claude.cmd", shim.replaceAll("\n", "\r\n"));
-			}
-			stubEnv("FAKE_REPLY", JSON.stringify(clean));
-			const result = await quest(
-				"--root",
-				s.repo,
-				"review",
-				"--base",
-				"origin/main",
-				"--harness",
-				"claude",
+	windows("review runs Claude through its " + install + " with a long, multiline base prompt", async () => {
+		const s = setup(null, instructions);
+		const script = join(s.bin, "review fixture.cjs");
+		writeFileSync(script, FAKES.claude!);
+		if (shim === null) {
+			execFileSync(
+				process.execPath,
+				["build", "--compile", "--no-compile-autoload-dotenv", script, "--outfile", join(s.bin, "claude.exe")],
+				{ stdio: "pipe" },
 			);
-			expect(result.code, result.stderr).toBe(0);
-			const [classifier, review, findings] = s
-				.calls()
-				.filter((call) => call.argv.includes("-p"));
-			expect(classifier?.instructions).toContain(
-				"You set a pull request's risk tier",
-			);
-			expect(review?.instructions).toContain(instructions.trimEnd());
-			expect(findings?.instructions).toBe(review?.instructions);
-			expect(review?.argv).toContain("--append-system-prompt-file");
-			expect(review?.argv[review.argv.indexOf("--setting-sources") + 1]).toBe(
-				"",
-			);
-			expect(review?.argv[review.argv.indexOf("--settings") + 1]).toBe(
-				'{"crossSessionInbound":"refuse"}',
-			);
-			expect(findings?.argv).toContain("--resume");
-		},
-	);
+		} else {
+			write(s.bin, "claude.cmd", shim.replaceAll("\n", "\r\n"));
+		}
+		stubEnv("FAKE_REPLY", JSON.stringify(clean));
+		const result = await quest("--root", s.repo, "review", "--base", "origin/main", "--harness", "claude");
+		expect(result.code, result.stderr).toBe(0);
+		const [classifier, review, findings] = s.calls().filter((call) => call.argv.includes("-p"));
+		expect(classifier?.instructions).toContain("You set a pull request's risk tier");
+		expect(review?.instructions).toContain(instructions.trimEnd());
+		expect(findings?.instructions).toBe(review?.instructions);
+		expect(review?.argv).toContain("--append-system-prompt-file");
+		expect(review?.argv[review.argv.indexOf("--setting-sources") + 1]).toBe("");
+		expect(review?.argv[review.argv.indexOf("--settings") + 1]).toBe('{"crossSessionInbound":"refuse"}');
+		expect(findings?.argv).toContain("--resume");
+	});
 }
 
 windows("review rejects arbitrary batch code before running it", async () => {
 	const s = setup();
 	const marker = join(s.bin, "ran-batch");
 	// Both, so neither the classifier nor a seat reaches the host's own CLI.
-	for (const name of ["claude", "codex"])
-		write(s.bin, name + ".cmd", '@echo started>"' + marker + '"\r\n');
+	for (const name of ["claude", "codex"]) write(s.bin, name + ".cmd", '@echo started>"' + marker + '"\r\n');
 	for (const name of ["claude", "codex"]) {
-		const unsupported = await quest(
-			"--root",
-			s.repo,
-			"review",
-			"--base",
-			"origin/main",
-			"--harness",
-			name,
-		);
+		const unsupported = await quest("--root", s.repo, "review", "--base", "origin/main", "--harness", name);
 		expect(unsupported.code).toBe(3);
 		expect(unsupported.stderr).toMatch(
-			new RegExp(
-				name + "\\.cmd is not a supported npm or pnpm reviewer shim",
-				"i",
-			),
+			new RegExp(name + "\\.cmd is not a supported npm or pnpm reviewer shim", "i"),
 		);
 	}
 	expect(existsSync(marker)).toBe(false);
@@ -149,165 +104,103 @@ function shimmed() {
 	const s = setup();
 	write(s.bin, "claude.cmd", npm9);
 	write(s.bin, "review fixture.cjs", FAKES.claude!);
-	write(
-		s.bin,
-		"codex.cmd",
-		npm9.replace("review fixture.cjs", "codex fixture.cjs"),
-	);
+	write(s.bin, "codex.cmd", npm9.replace("review fixture.cjs", "codex fixture.cjs"));
 	write(s.bin, "codex fixture.cjs", FAKES.codex!);
 	stubEnv("FAKE_REPLY", JSON.stringify(clean));
 	return s;
 }
 
-windows(
-	"review runs Codex in its MXC sandbox once the sandbox starts and denies a write",
-	async () => {
-		const s = shimmed();
-		const result = await quest(
-			"--root",
-			s.repo,
-			"review",
-			"--base",
-			"origin/main",
-			"--harness",
-			"codex",
-		);
-		expect(result.code, result.stderr).toBe(0);
-		const calls = s.calls();
-		const probes = calls.filter((call) => call.argv[0] === "sandbox");
-		expect(probes.map((call) => call.argv.at(-1))).toEqual([
-			"exit 0",
-			"echo written>probe",
-		]);
-		for (const probe of probes) {
-			expect(probe.argv).toContain('windows.sandbox="mxc"');
-			expect(probe.cwd).not.toBe(s.repo);
-			// An empty home, so no user config of Codex's reaches the check.
-			expect(probe.env.CODEX_HOME).toBe(join(probe.cwd, "home"));
-		}
-		const turns = calls.filter((call) => call.argv[0] === "exec");
-		expect(turns.length).toBeGreaterThan(0);
-		for (const turn of turns) {
-			expect(turn.argv).toContain('windows.sandbox="mxc"');
-			expect(turn.argv).toContain("windows.allow_mxc=true");
-			expect(turn.argv).toContain('sandbox_mode="read-only"');
-		}
-	},
-);
+windows("review runs Codex in its MXC sandbox once the sandbox starts and denies a write", async () => {
+	const s = shimmed();
+	const result = await quest("--root", s.repo, "review", "--base", "origin/main", "--harness", "codex");
+	expect(result.code, result.stderr).toBe(0);
+	const calls = s.calls();
+	const probes = calls.filter((call) => call.argv[0] === "sandbox");
+	expect(probes.map((call) => call.argv.at(-1))).toEqual(["exit 0", "echo written>probe"]);
+	for (const probe of probes) {
+		expect(probe.argv).toContain('windows.sandbox="mxc"');
+		expect(probe.cwd).not.toBe(s.repo);
+		// An empty home, so no user config of Codex's reaches the check.
+		expect(probe.env.CODEX_HOME).toBe(join(probe.cwd, "home"));
+	}
+	const turns = calls.filter((call) => call.argv[0] === "exec");
+	expect(turns.length).toBeGreaterThan(0);
+	for (const turn of turns) {
+		expect(turn.argv).toContain('windows.sandbox="mxc"');
+		expect(turn.argv).toContain("windows.allow_mxc=true");
+		expect(turn.argv).toContain('sandbox_mode="read-only"');
+	}
+});
 
 for (const [sandbox, reason] of [
 	["broken", "Codex's MXC sandbox could not start a command (exit 3)"],
 	["open", "Codex's MXC sandbox let a read-only command write"],
 ] as const) {
-	windows(
-		`review passes over Codex when its MXC sandbox is ${sandbox}`,
-		async () => {
-			const s = shimmed();
-			stubEnv("FAKE_SANDBOX", sandbox);
-			const refused = await quest(
-				"--root",
-				s.repo,
-				"review",
-				"--base",
-				"origin/main",
-				"--harness",
-				"codex",
-			);
-			expect(refused.code).toBe(3);
-			expect(refused.stderr).toContain(reason);
-			expect(s.calls().filter((call) => call.argv[0] === "exec")).toEqual([]);
-		},
-	);
+	windows(`review passes over Codex when its MXC sandbox is ${sandbox}`, async () => {
+		const s = shimmed();
+		stubEnv("FAKE_SANDBOX", sandbox);
+		const refused = await quest("--root", s.repo, "review", "--base", "origin/main", "--harness", "codex");
+		expect(refused.code).toBe(3);
+		expect(refused.stderr).toContain(reason);
+		expect(s.calls().filter((call) => call.argv[0] === "exec")).toEqual([]);
+	});
 }
 
-windows(
-	"advise aborts the whole reviewer process tree and releases its branch lock",
-	async () => {
-		const s = setup();
-		const started = join(tempDir(), "started.json");
-		write(s.bin, "claude.cmd", npm9);
-		write(
-			s.bin,
-			"review fixture.cjs",
-			"if (process.argv[2] === 'auth') process.exit(0);\n" +
-				"const child = require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'inherit' });\n" +
-				"const fs = require('node:fs');\n" +
-				"fs.writeFileSync(" +
-				JSON.stringify(started + ".tmp") +
-				", JSON.stringify([process.pid, child.pid]));\n" +
-				"fs.renameSync(" +
-				JSON.stringify(started + ".tmp") +
-				", " +
-				JSON.stringify(started) +
-				");\n" +
-				"setInterval(() => {}, 1000);\n",
-		);
-		const controller = new AbortController();
-		const reason = new Error("advise aborted");
-		const running = advise(
-			{
-				root: s.repo,
-				question: "Why do fixes keep failing?",
-				harness: "claude",
-				base: "origin/main",
-			},
-			{
-				env: process.env,
-				pull: async () => null,
-				queue: () => {},
-				signal: controller.signal,
-			},
-		);
-		running.catch(() => {});
-		let pids: number[] = [];
-		try {
-			pids = await waitFor(
-				() => JSON.parse(readFileSync(started, "utf8")) as number[],
-				{ timeout: 15_000 },
-			);
-			expect(pids.every(alive)).toBe(true);
-			controller.abort(reason);
-			await expect(running).rejects.toBe(reason);
-			expect(pids.some(alive)).toBe(false);
-		} finally {
-			controller.abort(reason);
-			for (const pid of pids) if (alive(pid)) signalProcess(pid, "SIGTERM");
-			await running.catch(() => {});
-		}
-		// The interrupted call finished cleaning up, so a second reaches the advisor.
-		write(s.bin, "review fixture.cjs", FAKES.claude!);
-		stubEnv(
-			"FAKE_ASK",
-			JSON.stringify({
-				approaches: [
-					{
-						name: "Patch",
-						summary: "Fix the loop.",
-						tradeoffs: "Keeps an extra branch.",
-					},
-					{
-						name: "Replace",
-						summary: "Use the library.",
-						tradeoffs: "Changes the dependency.",
-					},
-				],
-				recommendation: "Patch",
-				verdict: "revise",
-				beyond: false,
-				rationale: "The issue is in the loop.",
-				steps: ["Fix the loop."],
-			}),
-		);
-		const again = await quest(
-			"--root",
-			s.repo,
-			"advise",
-			"--base",
-			"origin/main",
-			"--harness",
-			"claude",
-			"What next?",
-		);
-		expect(again.code, again.stderr).toBe(0);
-	},
-);
+windows("advise aborts the whole reviewer process tree and releases its branch lock", async () => {
+	const s = setup();
+	const started = join(tempDir(), "started.json");
+	write(s.bin, "claude.cmd", npm9);
+	write(
+		s.bin,
+		"review fixture.cjs",
+		"if (process.argv[2] === 'auth') process.exit(0);\n" +
+			"const child = require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'inherit' });\n" +
+			"const fs = require('node:fs');\n" +
+			"fs.writeFileSync(" +
+			JSON.stringify(started + ".tmp") +
+			", JSON.stringify([process.pid, child.pid]));\n" +
+			"fs.renameSync(" +
+			JSON.stringify(started + ".tmp") +
+			", " +
+			JSON.stringify(started) +
+			");\n" +
+			"setInterval(() => {}, 1000);\n",
+	);
+	const controller = new AbortController();
+	const reason = new Error("advise aborted");
+	const running = advise(
+		{ root: s.repo, question: "Why do fixes keep failing?", harness: "claude", base: "origin/main" },
+		{ env: process.env, pull: async () => null, queue: () => {}, signal: controller.signal },
+	);
+	running.catch(() => {});
+	let pids: number[] = [];
+	try {
+		pids = await waitFor(() => JSON.parse(readFileSync(started, "utf8")) as number[], { timeout: 15_000 });
+		expect(pids.every(alive)).toBe(true);
+		controller.abort(reason);
+		await expect(running).rejects.toBe(reason);
+		expect(pids.some(alive)).toBe(false);
+	} finally {
+		controller.abort(reason);
+		for (const pid of pids) if (alive(pid)) signalProcess(pid, "SIGTERM");
+		await running.catch(() => {});
+	}
+	// The interrupted call finished cleaning up, so a second reaches the advisor.
+	write(s.bin, "review fixture.cjs", FAKES.claude!);
+	stubEnv(
+		"FAKE_ASK",
+		JSON.stringify({
+			approaches: [
+				{ name: "Patch", summary: "Fix the loop.", tradeoffs: "Keeps an extra branch." },
+				{ name: "Replace", summary: "Use the library.", tradeoffs: "Changes the dependency." },
+			],
+			recommendation: "Patch",
+			verdict: "revise",
+			beyond: false,
+			rationale: "The issue is in the loop.",
+			steps: ["Fix the loop."],
+		}),
+	);
+	const again = await quest("--root", s.repo, "advise", "--base", "origin/main", "--harness", "claude", "What next?");
+	expect(again.code, again.stderr).toBe(0);
+});

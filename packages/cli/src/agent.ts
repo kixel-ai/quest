@@ -8,11 +8,7 @@
 // launch. The turn runs in a detached quest process, so it outlives the command
 // that started it: a harness ends a background command after a fixed time, such
 // as Claude Code's two hours, and a turn can take longer.
-import {
-	type ChildProcess,
-	type ChildProcessWithoutNullStreams,
-	spawn,
-} from "node:child_process";
+import { type ChildProcess, type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
 	appendFileSync,
@@ -37,26 +33,14 @@ import { constants, tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import type {
-	Arm,
-	Level,
-	PassedReason,
-	Routing,
-} from "@kixel-ai/quest-core/core";
+import type { Arm, Level, PassedReason, Routing } from "@kixel-ai/quest-core/core";
 import { admission, processAdmission } from "./admission";
 import { processStart } from "./gate";
 import { discoveryEnv, git } from "./git";
 import { cancelled, interrupts } from "./interrupt";
 import { codexRouted } from "./codex-route";
 import { LIMIT, RETRIED_429 } from "./limit";
-import {
-	alive,
-	programCommand,
-	programEnvironment,
-	requireProgram,
-	signalProcess,
-	questExecutable,
-} from "./program";
+import { alive, programCommand, programEnvironment, requireProgram, signalProcess, questExecutable } from "./program";
 import { questScope } from "./supervise";
 import { saveRouting } from "./routing";
 import { MARKER } from "./tracked";
@@ -96,25 +80,14 @@ export interface Result {
 	failed: boolean;
 }
 
-export type Outcome =
-	| "finished"
-	| "failed"
-	| "limited"
-	| "logged-out"
-	| "stopped";
+export type Outcome = "finished" | "failed" | "limited" | "logged-out" | "stopped";
 
 /**
  * Exit statuses: a finished agent exits 0, one at its account's usage limit 3,
  * a logged-out CLI 4, and anything else 1, so a spawn can skip a harness that
  * cannot run.
  */
-const EXIT: Record<Outcome, number> = {
-	finished: 0,
-	failed: 1,
-	limited: 3,
-	"logged-out": 4,
-	stopped: 1,
-};
+const EXIT: Record<Outcome, number> = { finished: 0, failed: 1, limited: 3, "logged-out": 4, stopped: 1 };
 
 /** How a CLI's login is restored, and the errors it fails a turn with once the login is gone. */
 export interface Login {
@@ -129,15 +102,11 @@ export const LOGINS = {
 	// "Invalid API key · ...", or "Login expired · Please run /login".
 	claude: {
 		command: "claude auth login",
-		unauthorized:
-			/API Error: 401|Failed to authenticate|Invalid API key|Please run \/login/,
+		unauthorized: /API Error: 401|Failed to authenticate|Invalid API key|Please run \/login/,
 	},
 	// Such as "unexpected status 401 Unauthorized: ..." or "Your access token could not be refreshed
 	// because your refresh token was revoked. Please log out and sign in again."
-	codex: {
-		command: "codex login",
-		unauthorized: /\b401 Unauthorized\b|sign in again/,
-	},
+	codex: { command: "codex login", unauthorized: /\b401 Unauthorized\b|sign in again/ },
 } as const satisfies Record<HarnessName, Login>;
 
 /** How one agent CLI is launched and read. The prompt always arrives on stdin. */
@@ -162,16 +131,13 @@ interface Reader {
 function json(line: string): Record<string, unknown> | undefined {
 	try {
 		const value: unknown = JSON.parse(line);
-		return typeof value === "object" && value !== null
-			? (value as Record<string, unknown>)
-			: undefined;
+		return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : undefined;
 	} catch {
 		return undefined;
 	}
 }
 
-const text = (value: unknown) =>
-	typeof value === "string" ? value : undefined;
+const text = (value: unknown) => (typeof value === "string" ? value : undefined);
 
 /** `claude -p --output-format json` prints one result object when the turn ends. */
 const claude: Harness = {
@@ -193,9 +159,7 @@ const claude: Harness = {
 					session: text(result?.session_id),
 					reply,
 					limited: LIMIT.test(failure),
-					unauthorized:
-						result?.api_error_status === 401 ||
-						LOGINS.claude.unauthorized.test(failure),
+					unauthorized: result?.api_error_status === 401 || LOGINS.claude.unauthorized.test(failure),
 					failed: result === undefined || result.is_error === true,
 				};
 			},
@@ -234,15 +198,7 @@ function claudeFlags(launch: Launch): string[] {
 /** `codex exec --json` streams JSONL events: the thread id first, the reply in the last agent message. */
 const codex: Harness = {
 	start: (launch) => ["codex", "exec", "--json", ...codexFlags(launch), "-"],
-	resume: (launch, session) => [
-		"codex",
-		"exec",
-		"resume",
-		"--json",
-		...codexFlags(launch),
-		session,
-		"-",
-	],
+	resume: (launch, session) => ["codex", "exec", "resume", "--json", ...codexFlags(launch), session, "-"],
 	reader(routed) {
 		let session: string | undefined;
 		let reply: string | undefined;
@@ -255,8 +211,7 @@ const codex: Harness = {
 				const event = json(line);
 				if (event === undefined) return {};
 				const item = event.item as Record<string, unknown> | undefined;
-				if (event.type === "item.completed" && item?.type === "agent_message")
-					reply = text(item.text) ?? reply;
+				if (event.type === "item.completed" && item?.type === "agent_message") reply = text(item.text) ?? reply;
 				// Codex also reports retryable stream errors, such as reconnects, as `error`
 				// events and keeps the turn going, so only `turn.failed` fails it.
 				if (event.type === "turn.failed" || event.type === "error") {
@@ -281,10 +236,7 @@ const codex: Harness = {
 				session,
 				// A turn that failed before replying reports why, as `claude -p` does.
 				reply: reply ?? error,
-				limited:
-					limited ||
-					LIMIT.test(stderr) ||
-					(routed === true && RETRIED_429.test(stderr)),
+				limited: limited || LIMIT.test(stderr) || (routed === true && RETRIED_429.test(stderr)),
 				unauthorized: unauthorized || LOGINS.codex.unauthorized.test(stderr),
 				failed: turnFailed || reply === undefined,
 			}),
@@ -298,8 +250,7 @@ function codexFlags(launch: Launch): string[] {
 		["effort", launch.effort],
 		["permission mode", launch.permissionMode],
 	]) {
-		if (!/^[\w.-]+$/.test(value))
-			throw new AgentInputError(`${name} must be a plain word for codex`);
+		if (!/^[\w.-]+$/.test(value)) throw new AgentInputError(`${name} must be a plain word for codex`);
 	}
 	return [
 		"-m",
@@ -349,19 +300,15 @@ export function strippedEnvironment(
 	env: NodeJS.ProcessEnv,
 	platform: NodeJS.Platform = process.platform,
 ): NodeJS.ProcessEnv {
-	const normalized = (name: string) =>
-		platform === "win32" ? name.toUpperCase() : name;
+	const normalized = (name: string) => (platform === "win32" ? name.toUpperCase() : name);
 	// Inside a priority gate, mbx's priority is the gate's, not the agent's.
 	const priority = Object.entries(env).some(
-		([name, value]) =>
-			normalized(name) === "QUEST_GATE_PRIORITY" && value === "1",
+		([name, value]) => normalized(name) === "QUEST_GATE_PRIORITY" && value === "1",
 	);
 	const stripped = (name: string) =>
 		STRIPPED.some((pattern) => pattern.test(normalized(name))) ||
 		(priority && normalized(name) === "MBX_SCHEDULER_PRIORITY");
-	return Object.fromEntries(
-		Object.entries(env).filter(([name]) => !stripped(name)),
-	);
+	return Object.fromEntries(Object.entries(env).filter(([name]) => !stripped(name)));
 }
 
 /**
@@ -372,10 +319,7 @@ export function strippedEnvironment(
 export function agentDirectory(env = process.env): string {
 	if (env.XDG_RUNTIME_DIR) return join(env.XDG_RUNTIME_DIR, "quest", "agent");
 	const uid = process.getuid?.();
-	return join(
-		tmpdir(),
-		uid === undefined ? "quest-agent" : `quest-agent-${uid}`,
-	);
+	return join(tmpdir(), uid === undefined ? "quest-agent" : `quest-agent-${uid}`);
 }
 
 /**
@@ -385,8 +329,7 @@ export function agentDirectory(env = process.env): string {
 export function privateDirectory(dir: string): string {
 	mkdirSync(dir, { recursive: true, mode: 0o700 });
 	const stat = lstatSync(dir);
-	if (!stat.isDirectory())
-		throw new Error(`${dir} is a symlink or not a directory`);
+	if (!stat.isDirectory()) throw new Error(`${dir} is a symlink or not a directory`);
 	const uid = process.getuid?.();
 	if (uid !== undefined) {
 		if (stat.uid !== uid) throw new Error(`${dir} belongs to another user`);
@@ -395,8 +338,7 @@ export function privateDirectory(dir: string): string {
 	return dir;
 }
 
-const digest = (value: string) =>
-	createHash("sha256").update(value).digest("hex").slice(0, 16);
+const digest = (value: string) => createHash("sha256").update(value).digest("hex").slice(0, 16);
 
 /**
  * One spawn's state: every worktree of a repository shares its agent records.
@@ -406,17 +348,11 @@ const digest = (value: string) =>
 export function spawnDirectory(base: string, worktree: string): string {
 	let common: string;
 	try {
-		common = git(worktree, [
-			"rev-parse",
-			"--path-format=absolute",
-			"--git-common-dir",
-		]);
+		common = git(worktree, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
 	} catch {
 		throw new AgentInputError(`${worktree} is not inside a Git repository`);
 	}
-	const dir = privateDirectory(
-		join(privateDirectory(base), digest(realpathSync(common))),
-	);
+	const dir = privateDirectory(join(privateDirectory(base), digest(realpathSync(common))));
 	privateDirectory(join(dir, "agents"));
 	return dir;
 }
@@ -476,11 +412,7 @@ function live(record: string): Running | undefined {
  * and refuses; neither ever runs alongside the other.
  */
 function claim(dir: string, worktree: string): string {
-	const record = join(
-		dir,
-		"agents",
-		`${digest(worktree)}.${randomUUID()}.json`,
-	);
+	const record = join(dir, "agents", `${digest(worktree)}.${randomUUID()}.json`);
 	save(record, { pid: process.pid, worktree } satisfies Running);
 	// `stop --all` marks the spawn as ending before it lists the records, so a
 	// launch it does not list sees the mark here and never starts.
@@ -489,15 +421,9 @@ function claim(dir: string, worktree: string): string {
 		rmSync(record, { force: true });
 		throw new Error("the spawn is ending; `quest agent stop --all` is running");
 	}
-	if (
-		records(dir, worktree).some(
-			(other) => other !== record && live(other) !== undefined,
-		)
-	) {
+	if (records(dir, worktree).some((other) => other !== record && live(other) !== undefined)) {
 		rmSync(record, { force: true });
-		throw new Error(
-			`an agent is already running in ${worktree}; stop it with \`quest agent stop\``,
-		);
+		throw new Error(`an agent is already running in ${worktree}; stop it with \`quest agent stop\``);
 	}
 	return record;
 }
@@ -512,11 +438,7 @@ export interface AgentDependencies {
 	stdout(text: string): void;
 	stderr(text: string): void;
 	/** Wait until the host can carry one more agent, run by process `held` if any (see admission.ts). */
-	admit(
-		signal: AbortSignal,
-		notice: (text: string) => void,
-		held?: number,
-	): Promise<void>;
+	admit(signal: AbortSignal, notice: (text: string) => void, held?: number): Promise<void>;
 	/** Whether a stop ended the launch before its agent started; a detached run checks its run directory. */
 	cancelled?(): boolean;
 	/** The files the running quest executes from, as `Output.entry` names them, for the detached run. */
@@ -535,10 +457,7 @@ export const processDependencies = (
 	// run in a scope of their own; a standalone `admit` is for a sub-agent that inherits this process's.
 	admit: (signal, notice, held) =>
 		admission.admit(
-			processAdmission(
-				held === undefined ? process.env : strippedEnvironment(process.env),
-				notice,
-			),
+			processAdmission(held === undefined ? process.env : strippedEnvironment(process.env), notice),
 			signal,
 			held,
 		),
@@ -548,17 +467,10 @@ export const processDependencies = (
  * Admit one agent before it starts, for `quest agent admit` and every launch. Returns undefined once
  * admitted, else the signal's exit status when interrupted while waiting.
  */
-export async function admitAgent(
-	deps: AgentDependencies,
-	held?: number,
-): Promise<number | undefined> {
+export async function admitAgent(deps: AgentDependencies, held?: number): Promise<number | undefined> {
 	const cancel = interrupts();
 	try {
-		await deps.admit(
-			cancel.signal,
-			(text) => deps.stderr(`quest: ${text}\n`),
-			held,
-		);
+		await deps.admit(cancel.signal, (text) => deps.stderr(`quest: ${text}\n`), held);
 		return undefined;
 	} catch (error) {
 		if (cancel.signal.aborted) return cancelled(cancel.signal);
@@ -570,8 +482,7 @@ export async function admitAgent(
 
 /** How much of an agent's output is kept for diagnostics; the rest is read as it streams. */
 const TAIL = 64 * 1024;
-const tail = (value: string) =>
-	value.length > TAIL ? value.slice(-TAIL) : value;
+const tail = (value: string) => (value.length > TAIL ? value.slice(-TAIL) : value);
 
 /** The longest line of agent output read; a longer one is dropped rather than held. */
 export const LINE_LIMIT = 16 * 1024 * 1024;
@@ -610,11 +521,7 @@ export function boundedLines(limit: number, read: (line: string) => void) {
  * Check a launch before any agent state is written: its options, worktree, the Codex checkout's ownership and
  * supervision, and the agent CLI, found on PATH, never in the worktree. Returns what running it needs.
  */
-function prepare(
-	launch: Launch,
-	session: string | undefined,
-	deps: AgentDependencies,
-) {
+function prepare(launch: Launch, session: string | undefined, deps: AgentDependencies) {
 	let worktree: string;
 	try {
 		worktree = realpathSync(launch.worktree);
@@ -634,10 +541,7 @@ function prepare(
 	}
 	const harness = HARNESS[launch.harness];
 	const id = session ?? randomUUID();
-	const [name, ...args] =
-		session === undefined
-			? harness.start(launch, id)
-			: harness.resume(launch, id);
+	const [name, ...args] = session === undefined ? harness.start(launch, id) : harness.resume(launch, id);
 	try {
 		requireProgram(name!, deps.env);
 	} catch (error) {
@@ -652,11 +556,7 @@ function prepare(
  * or whose session was logged out or at its usage limit, in the order they fell, cleared once a turn there finishes.
  */
 const passedPath = (deps: AgentDependencies, worktree: string) =>
-	join(
-		spawnDirectory(deps.base, worktree),
-		"passed",
-		`${digest(worktree)}.json`,
-	);
+	join(spawnDirectory(deps.base, worktree), "passed", `${digest(worktree)}.json`);
 
 type Passed = Routing["passed"][number];
 
@@ -675,49 +575,23 @@ function branchOf(worktree: string): string | null {
  * as another quest in a reused checkout, is another dispatch, so each starts afresh. The branch is read when an entry
  * falls, so a session that claimed its quest before falling leaves it to the next start on that claim.
  */
-function passedOver(
-	deps: AgentDependencies,
-	worktree: string,
-	size: Level,
-): Passed[] {
-	const kept = load<{ size: Level; branch: string | null; passed: Passed[] }>(
-		passedPath(deps, worktree),
-	);
-	return kept?.size === size && kept.branch === branchOf(worktree)
-		? kept.passed
-		: [];
+function passedOver(deps: AgentDependencies, worktree: string, size: Level): Passed[] {
+	const kept = load<{ size: Level; branch: string | null; passed: Passed[] }>(passedPath(deps, worktree));
+	return kept?.size === size && kept.branch === branchOf(worktree) ? kept.passed : [];
 }
 
 /** Record that a routed start in `worktree` fell past its entry, for `reason`. */
-function passOver(
-	launch: Launch,
-	worktree: string,
-	deps: AgentDependencies,
-	reason: PassedReason,
-): void {
+function passOver(launch: Launch, worktree: string, deps: AgentDependencies, reason: PassedReason): void {
 	if (launch.routing === undefined) return;
 	const path = passedPath(deps, worktree);
-	const entry = {
-		harness: launch.harness,
-		model: launch.model,
-		effort: launch.effort,
-	};
+	const entry = { harness: launch.harness, model: launch.model, effort: launch.effort };
 	// An entry that falls again keeps its first place in the ranking's order, with its latest reason.
 	const fell = passedOver(deps, worktree, launch.routing.size);
 	const at = fell.findIndex((each) => sameRouted(each, entry));
 	const kept =
-		at === -1
-			? [...fell, { ...entry, reason }]
-			: fell.map((each, i) => (i === at ? { ...entry, reason } : each));
-	mkdirSync(join(spawnDirectory(deps.base, worktree), "passed"), {
-		recursive: true,
-		mode: 0o700,
-	});
-	save(path, {
-		size: launch.routing.size,
-		branch: branchOf(worktree),
-		passed: kept,
-	});
+		at === -1 ? [...fell, { ...entry, reason }] : fell.map((each, i) => (i === at ? { ...entry, reason } : each));
+	mkdirSync(join(spawnDirectory(deps.base, worktree), "passed"), { recursive: true, mode: 0o700 });
+	save(path, { size: launch.routing.size, branch: branchOf(worktree), passed: kept });
 }
 
 const sameRouted = (a: Omit<Passed, "reason">, b: Omit<Passed, "reason">) =>
@@ -727,23 +601,11 @@ const sameRouted = (a: Omit<Passed, "reason">, b: Omit<Passed, "reason">) =>
  * The routing of a start's new session: its entry, and those starts in its worktree fell past before it. Starts fall
  * down a ranking in order, so when its own entry fell before, only the entries that fell ahead of it rank above it.
  */
-function routingOf(
-	launch: Launch & { routing: Routed },
-	worktree: string,
-	deps: AgentDependencies,
-): Routing {
-	const picked = {
-		harness: launch.harness,
-		model: launch.model,
-		effort: launch.effort,
-	};
+function routingOf(launch: Launch & { routing: Routed }, worktree: string, deps: AgentDependencies): Routing {
+	const picked = { harness: launch.harness, model: launch.model, effort: launch.effort };
 	const fell = passedOver(deps, worktree, launch.routing.size);
 	const at = fell.findIndex((each) => sameRouted(each, picked));
-	return {
-		...launch.routing,
-		picked,
-		passed: at === -1 ? fell : fell.slice(0, at),
-	};
+	return { ...launch.routing, picked, passed: at === -1 ? fell : fell.slice(0, at) };
 }
 
 /**
@@ -758,11 +620,7 @@ export async function runAgent(
 	session: string | undefined,
 	deps: AgentDependencies,
 ): Promise<number> {
-	const { worktree, checkouts, checkout, id, name, args } = prepare(
-		launch,
-		session,
-		deps,
-	);
+	const { worktree, checkouts, checkout, id, name, args } = prepare(launch, session, deps);
 	const harness = HARNESS[launch.harness];
 	const dir = spawnDirectory(deps.base, worktree);
 	// Waited out before the worktree is claimed, so a queued launch holds nothing.
@@ -771,15 +629,9 @@ export async function runAgent(
 	// Found again once admitted: `which` returns the file PATH named, which a launcher update during a long wait
 	// may have replaced.
 	const program = requireProgram(name, deps.env);
-	const command = checkouts
-		? undefined
-		: programCommand(program, args, deps.env);
+	const command = checkouts ? undefined : programCommand(program, args, deps.env);
 
-	const reader = harness.reader(
-		launch.harness === "codex"
-			? codexRouted(deps.env, codexFlags(launch))
-			: undefined,
-	);
+	const reader = harness.reader(launch.harness === "codex" ? codexRouted(deps.env, codexFlags(launch)) : undefined);
 	// Claude Code takes the id this command assigns; Codex announces its own.
 	const known = launch.harness === "claude" ? id : session;
 	const record = claim(dir, worktree);
@@ -829,9 +681,7 @@ export async function runAgent(
 			try {
 				saveRouting(deps.env, launch.harness, value, routing);
 			} catch (error) {
-				deps.stderr(
-					`quest: cannot keep this session's routing: ${(error as Error).message}\n`,
-				);
+				deps.stderr(`quest: cannot keep this session's routing: ${(error as Error).message}\n`);
 			}
 	};
 
@@ -853,72 +703,61 @@ export async function runAgent(
 	for (const [name, handler] of handlers) process.on(name, handler);
 	try {
 		let supervised: Promise<{ code: number; failure?: string }> | undefined;
-		const { code, stdout, stderr } = await new Promise<{
-			code: number;
-			stdout: string;
-			stderr: string;
-		}>((resolve, reject) => {
-			const connect = (agent: ChildProcessWithoutNullStreams) => {
-				child = agent;
-				state.child = agent.pid;
-				update();
-				announce(known);
-				let out = "";
-				let err = "";
-				const lines = boundedLines(LINE_LIMIT, (line) => {
-					const read = reader.line(line);
-					announce(read.session);
-					if (read.end) settle();
-				});
-				agent.stdout.setEncoding("utf8").on("data", (chunk: string) => {
-					out = tail(out + chunk);
-					lines.data(chunk);
-				});
-				agent.stdout.once("end", () => {
-					dropped = lines.end();
-				});
-				agent.stderr.setEncoding("utf8").on("data", (chunk: string) => {
-					err = tail(err + chunk);
-					deps.stderr(chunk);
-				});
-				agent.stdin.on("error", () => {}); // An agent that exits early closes its stdin.
-				agent.stdin.end(prompt);
-				agent.once("error", (error: NodeJS.ErrnoException) =>
-					reject(
-						error.code === "ENOENT"
-							? new Error(`${name} is not installed`)
-							: error,
-					),
-				);
-				agent.once("close", (status, signal) =>
-					resolve({
-						code: status ?? (signal ? 128 + constants.signals[signal] : 1),
-						stdout: out,
-						stderr: err,
-					}),
-				);
-			};
-			// The agent works in its own checkout, so a location inherited from a Git hook would name the wrong one.
-			const env = discoveryEnv(
-				programEnvironment(strippedEnvironment(deps.env)),
-			);
-			if (command === undefined) {
-				supervised = checkouts!.run(checkout!, [program, ...args], {
-					env,
-					spawned: connect,
-				});
-				supervised.catch(reject);
-			} else {
-				connect(
-					spawn(command.file, command.args, {
-						cwd: worktree,
-						env,
-						stdio: ["pipe", "pipe", "pipe"],
-						windowsVerbatimArguments: command.windowsVerbatimArguments,
-					}),
-				);
-			}
-		});
+		const { code, stdout, stderr } = await new Promise<{ code: number; stdout: string; stderr: string }>(
+			(resolve, reject) => {
+				const connect = (agent: ChildProcessWithoutNullStreams) => {
+					child = agent;
+					state.child = agent.pid;
+					update();
+					announce(known);
+					let out = "";
+					let err = "";
+					const lines = boundedLines(LINE_LIMIT, (line) => {
+						const read = reader.line(line);
+						announce(read.session);
+						if (read.end) settle();
+					});
+					agent.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+						out = tail(out + chunk);
+						lines.data(chunk);
+					});
+					agent.stdout.once("end", () => {
+						dropped = lines.end();
+					});
+					agent.stderr.setEncoding("utf8").on("data", (chunk: string) => {
+						err = tail(err + chunk);
+						deps.stderr(chunk);
+					});
+					agent.stdin.on("error", () => {}); // An agent that exits early closes its stdin.
+					agent.stdin.end(prompt);
+					agent.once("error", (error: NodeJS.ErrnoException) =>
+						reject(error.code === "ENOENT" ? new Error(`${name} is not installed`) : error),
+					);
+					agent.once("close", (status, signal) =>
+						resolve({
+							code: status ?? (signal ? 128 + constants.signals[signal] : 1),
+							stdout: out,
+							stderr: err,
+						}),
+					);
+				};
+				// The agent works in its own checkout, so a location inherited from a Git hook would name the wrong one.
+				const env = discoveryEnv(programEnvironment(strippedEnvironment(deps.env)));
+				if (command === undefined) {
+					supervised = checkouts!.run(checkout!, [program, ...args], { env, spawned: connect });
+					supervised.catch(reject);
+				} else {
+					connect(
+						spawn(command.file, command.args, {
+							cwd: worktree,
+							env,
+							stdio: ["pipe", "pipe", "pipe"],
+							windowsVerbatimArguments: command.windowsVerbatimArguments,
+						}),
+					);
+				}
+			},
+		);
 		const released = await supervised;
 		if (released?.failure) throw new Error(released.failure);
 		if (lost !== undefined) throw lost;
@@ -937,32 +776,18 @@ export async function runAgent(
 							? "limited"
 							: "failed";
 		if (dropped > 0) {
-			deps.stderr(
-				`quest: dropped ${dropped} line(s) of ${name} output over ${LINE_LIMIT} characters\n`,
-			);
+			deps.stderr(`quest: dropped ${dropped} line(s) of ${name} output over ${LINE_LIMIT} characters\n`);
 		}
-		if (
-			outcome === "failed" &&
-			result.reply === undefined &&
-			stdout.trim() !== ""
-		) {
-			deps.stderr(
-				`quest: ${name} printed no result; its output ended with:\n${stdout}\n`,
-			);
+		if (outcome === "failed" && result.reply === undefined && stdout.trim() !== "") {
+			deps.stderr(`quest: ${name} printed no result; its output ended with:\n${stdout}\n`);
 		}
 		if (outcome === "logged-out")
-			deps.stderr(
-				`quest: ${name} is logged out; run \`${LOGINS[launch.harness].command}\`\n`,
-			);
+			deps.stderr(`quest: ${name} is logged out; run \`${LOGINS[launch.harness].command}\`\n`);
 		// A routed start that could not run passes its entry to the next start in the worktree. Any turn there that
 		// finishes, a resume included, settles them; a failed or stopped one leaves them for the start that follows.
-		if (
-			routing !== undefined &&
-			(outcome === "logged-out" || outcome === "limited")
-		)
+		if (routing !== undefined && (outcome === "logged-out" || outcome === "limited"))
 			passOver(launch, worktree, deps, outcome);
-		if (outcome === "finished")
-			rmSync(passedPath(deps, worktree), { force: true });
+		if (outcome === "finished") rmSync(passedPath(deps, worktree), { force: true });
 		deps.stdout(`outcome ${outcome}\n`);
 		if (result.reply !== undefined) deps.stdout(`\n${result.reply}\n`);
 		return interrupted || EXIT[outcome];
@@ -978,10 +803,7 @@ export async function runAgent(
 export const STOP_GRACE_MS = 10_000;
 
 /** Stop the agent running in `worktree`, waiting until its `quest agent` process has reported. */
-export async function stopAgent(
-	worktree: string,
-	deps: AgentDependencies,
-): Promise<void> {
+export async function stopAgent(worktree: string, deps: AgentDependencies): Promise<void> {
 	let path: string;
 	try {
 		path = realpathSync(worktree);
@@ -990,8 +812,7 @@ export async function stopAgent(
 	}
 	const dir = spawnDirectory(deps.base, path);
 	let stopped = false;
-	for (const record of records(dir, path))
-		stopped = (await stopRecord(record, deps)) || stopped;
+	for (const record of records(dir, path)) stopped = (await stopRecord(record, deps)) || stopped;
 	stopped = (await stopRuns(dir, path, deps)) || stopped;
 	if (!stopped) deps.stdout("no agent running\n");
 }
@@ -1000,11 +821,7 @@ export async function stopAgent(
  * Stop the runs of `worktree`, or of every worktree, still running once their agents stopped: a run whose agent
  * reported is only saving its exit, and one queued for admission ends when signalled. Returns whether any was queued.
  */
-async function stopRuns(
-	dir: string,
-	worktree: string | undefined,
-	deps: AgentDependencies,
-): Promise<boolean> {
+async function stopRuns(dir: string, worktree: string | undefined, deps: AgentDependencies): Promise<boolean> {
 	let queued = false;
 	for (const run of runs(dir, worktree)) {
 		const runner = load<Runner>(join(run, "runner"));
@@ -1015,9 +832,7 @@ async function stopRuns(
 		if (!read(join(run, "out")).includes("outcome ")) {
 			queued = true;
 			signalProcess(runner.pid, "SIGTERM", deps.env);
-			deps.stdout(
-				`stopped ${load<Turn>(join(run, "turn.json"))?.launch.worktree ?? run} before it started\n`,
-			);
+			deps.stdout(`stopped ${load<Turn>(join(run, "turn.json"))?.launch.worktree ?? run} before it started\n`);
 		}
 		const deadline = Date.now() + STOP_GRACE_MS;
 		let killed = false;
@@ -1030,8 +845,7 @@ async function stopRuns(
 		}
 		// A runner killed before it saved its exit, as Windows ends every signalled process at once, is recorded here.
 		if (runState(run) === "lost") {
-			if (!read(join(run, "out")).includes("outcome "))
-				appendFileSync(join(run, "out"), "outcome stopped\n");
+			if (!read(join(run, "out")).includes("outcome ")) appendFileSync(join(run, "out"), "outcome stopped\n");
 			save(join(run, "exit"), EXIT.stopped);
 		}
 	}
@@ -1039,10 +853,7 @@ async function stopRuns(
 }
 
 /** Stop the launch that wrote `record`, returning false if it is no longer running. */
-async function stopRecord(
-	record: string,
-	deps: AgentDependencies,
-): Promise<boolean> {
+async function stopRecord(record: string, deps: AgentDependencies): Promise<boolean> {
 	let running = live(record);
 	// A launch records its agent's pid just after claiming the worktree.
 	while (running !== undefined && running.child === undefined) {
@@ -1060,11 +871,7 @@ async function stopRecord(
 	const deadline = Date.now() + STOP_GRACE_MS;
 	let killed = false;
 	let session = running.session;
-	for (
-		let current: Running | undefined = running;
-		current !== undefined && alive(pid);
-		current = load(record)
-	) {
+	for (let current: Running | undefined = running; current !== undefined && alive(pid); current = load(record)) {
 		session = current.session ?? session;
 		if (!killed && Date.now() > deadline) {
 			signal("SIGKILL");
@@ -1078,15 +885,11 @@ async function stopRecord(
 }
 
 /** End the spawn for the repository holding `root`: stop every agent, then delete its state. */
-export async function stopAll(
-	root: string,
-	deps: AgentDependencies,
-): Promise<void> {
+export async function stopAll(root: string, deps: AgentDependencies): Promise<void> {
 	const dir = spawnDirectory(deps.base, root);
 	save(endingPath(dir), process.pid);
 	let stopped = false;
-	for (const record of records(dir))
-		stopped = (await stopRecord(record, deps)) || stopped;
+	for (const record of records(dir)) stopped = (await stopRecord(record, deps)) || stopped;
 	stopped = (await stopRuns(dir, undefined, deps)) || stopped;
 	await waitersRead(dir);
 	rmSync(dir, { recursive: true, force: true });
@@ -1105,8 +908,7 @@ async function waitersRead(dir: string): Promise<void> {
 			return (
 				waiter !== undefined &&
 				alive(waiter.pid) &&
-				(waiter.start === undefined ||
-					processStart(waiter.pid) === waiter.start)
+				(waiter.start === undefined || processStart(waiter.pid) === waiter.start)
 			);
 		} catch (error) {
 			// Windows can fail a read of a file its wait is removing; one gone since has finished.
@@ -1118,16 +920,10 @@ async function waitersRead(dir: string): Promise<void> {
 	const followed = (run: string) =>
 		[run, `${run}${RETIRED}`].some((path) =>
 			entries(path).some(
-				(name) =>
-					name.startsWith(WAITER) &&
-					name.endsWith(".json") &&
-					following(join(path, name)),
+				(name) => name.startsWith(WAITER) && name.endsWith(".json") && following(join(path, name)),
 			),
 		);
-	const listed = () => [
-		...runs(dir),
-		...runs(dir, undefined, true).map((run) => run.slice(0, -RETIRED.length)),
-	];
+	const listed = () => [...runs(dir), ...runs(dir, undefined, true).map((run) => run.slice(0, -RETIRED.length))];
 	while (listed().some(followed) && Date.now() < deadline) await sleep(POLL_MS);
 }
 
@@ -1170,8 +966,7 @@ const STALE_MS = 4 * HEARTBEAT_MS;
 /** Whether `runner`, saved at `path`, still runs; `checked` skips the start time a caller already compared. */
 function lives(runner: Runner, path: string, checked = false): boolean {
 	if (!alive(runner.pid)) return false;
-	if (runner.start !== undefined)
-		return checked || processStart(runner.pid) === runner.start;
+	if (runner.start !== undefined) return checked || processStart(runner.pid) === runner.start;
 	try {
 		return Date.now() - statSync(path).mtimeMs < STALE_MS;
 	} catch {
@@ -1195,12 +990,7 @@ function runs(dir: string, worktree?: string, retired = false): string[] {
 	const prefix = worktree === undefined ? "" : `${digest(worktree)}.`;
 	try {
 		return readdirSync(parent)
-			.filter(
-				(name) =>
-					!name.startsWith(".") &&
-					name.startsWith(prefix) &&
-					name.endsWith(RETIRED) === retired,
-			)
+			.filter((name) => !name.startsWith(".") && name.startsWith(prefix) && name.endsWith(RETIRED) === retired)
 			.map((name) => join(parent, name));
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
@@ -1214,15 +1004,13 @@ function runState(run: string): { code: number } | "running" | "lost" {
 	const code = exit();
 	if (code !== undefined) return { code };
 	const runner = load<Runner>(join(run, "runner"));
-	if (runner !== undefined && lives(runner, join(run, "runner")))
-		return "running";
+	if (runner !== undefined && lives(runner, join(run, "runner"))) return "running";
 	// The run may have ended between the two reads.
 	const late = exit();
 	return late === undefined ? "lost" : { code: late };
 }
 
-const read = (path: string) =>
-	existsSync(path) ? readFileSync(path, "utf8") : "";
+const read = (path: string) => (existsSync(path) ? readFileSync(path, "utf8") : "");
 
 /** The last `TAIL` characters of a run's stderr, which may have grown through a long turn, read without the rest. */
 function stderrTail(path: string): string {
@@ -1232,17 +1020,14 @@ function stderrTail(path: string): string {
 		const buffer = Buffer.alloc(Math.min(size, TAIL));
 		readSync(fd, buffer, 0, buffer.length, size - buffer.length);
 		const text = buffer.toString("utf8");
-		return size > TAIL
-			? `quest: earlier agent stderr dropped\n${text.slice(text.indexOf("\n") + 1)}`
-			: text;
+		return size > TAIL ? `quest: earlier agent stderr dropped\n${text.slice(text.indexOf("\n") + 1)}` : text;
 	} finally {
 		closeSync(fd);
 	}
 }
 
 /** `value` as one shell word. */
-const shellWord = (value: string) =>
-	/^[\w./:@%+=-]+$/.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`;
+const shellWord = (value: string) => (/^[\w./:@%+=-]+$/.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`);
 
 /** The process that runs a turn detached, held in an object so a test can replace it. */
 export const runner = {
@@ -1254,9 +1039,7 @@ export const runner = {
 		(process.platform === "linux" && questScope() !== undefined),
 	/** Start `quest agent run <run>` in a process of its own, returning its pid. */
 	detach(run: string, deps: AgentDependencies): number {
-		const self = questExecutable(
-			deps.entry ?? [process.argv[1] ?? "", process.execPath],
-		);
+		const self = questExecutable(deps.entry ?? [process.argv[1] ?? "", process.execPath]);
 		// The run's own failures, such as a crash, land beside the agent's stderr.
 		const err = openSync(join(run, "err"), "a", 0o600);
 		try {
@@ -1266,8 +1049,7 @@ export const runner = {
 				windowsHide: true,
 			});
 			child.once("error", () => {}); // Reported below: a process that never started has no pid.
-			if (child.pid === undefined)
-				throw new Error(`cannot start ${self[0]} to run the agent`);
+			if (child.pid === undefined) throw new Error(`cannot start ${self[0]} to run the agent`);
 			child.unref();
 			return child.pid;
 		} finally {
@@ -1300,9 +1082,7 @@ export function startAgent(
 	} finally {
 		release();
 	}
-	deps.stdout(
-		`queued; \`quest agent wait ${shellWord(launch.worktree)}\` reports its session and outcome\n`,
-	);
+	deps.stdout(`queued; \`quest agent wait ${shellWord(launch.worktree)}\` reports its session and outcome\n`);
 	return 0;
 }
 
@@ -1317,8 +1097,7 @@ function reserve(parent: string, worktree: string): () => void {
 	try {
 		token = acquire(lock, "agent launch");
 	} catch (error) {
-		if (error instanceof Busy)
-			throw new Error(`an agent is already starting in ${worktree}`);
+		if (error instanceof Busy) throw new Error(`an agent is already starting in ${worktree}`);
 		throw error;
 	}
 	return () => unlock(lock, token);
@@ -1336,11 +1115,8 @@ function queue(
 ): void {
 	const previous = runs(dir, worktree);
 	if (previous.some((run) => runState(run) === "running"))
-		throw new Error(
-			`an agent is already running in ${worktree}; stop it with \`quest agent stop\``,
-		);
-	for (const old of runs(dir, worktree, true))
-		rmSync(old, { recursive: true, force: true });
+		throw new Error(`an agent is already running in ${worktree}; stop it with \`quest agent stop\``);
+	for (const old of runs(dir, worktree, true)) rmSync(old, { recursive: true, force: true });
 	for (const run of previous) renameSync(run, `${run}${RETIRED}`);
 	// Built under a name no listing matches, so no run is ever seen without a live runner: this process holds it
 	// until the detached one takes over.
@@ -1359,10 +1135,7 @@ function queue(
 }
 
 /** Run the turn a start or resume left in `run`, recording its output and exit status there. */
-export async function runTurn(
-	run: string,
-	deps: AgentDependencies,
-): Promise<number> {
+export async function runTurn(run: string, deps: AgentDependencies): Promise<number> {
 	const turn = load<Turn>(join(run, "turn.json"));
 	if (turn === undefined) throw new Error(`${run} holds no agent turn`);
 	// Only `stop --all` deletes the run, and then nothing reads it: a write that fails is dropped rather than
@@ -1378,8 +1151,7 @@ export async function runTurn(
 		stdout: append("out"),
 		stderr: append("err"),
 		// Stopped, or deleted by `stop --all` while queued: either way nothing would collect the turn.
-		cancelled: () =>
-			existsSync(join(run, "stop")) || !existsSync(join(run, "turn.json")),
+		cancelled: () => existsSync(join(run, "stop")) || !existsSync(join(run, "turn.json")),
 	};
 	// Stop signals the run however far it got: admission and the agent's turn handle the signal, and between them
 	// the stop file ends the launch, so a signal never kills the run before it saves its exit.
@@ -1422,9 +1194,8 @@ export async function runTurn(
 
 /** The newest of `runs` by when each was started; a start that raced another can leave two. */
 function newest(found: string[]): string | undefined {
-	return found
-		.map((run) => ({ run, at: load<Turn>(join(run, "turn.json"))?.at ?? 0 }))
-		.sort((a, b) => b.at - a.at)[0]?.run;
+	return found.map((run) => ({ run, at: load<Turn>(join(run, "turn.json"))?.at ?? 0 })).sort((a, b) => b.at - a.at)[0]
+		?.run;
 }
 
 /**
@@ -1432,10 +1203,7 @@ function newest(found: string[]): string | undefined {
  * and return its exit status. Ending the wait leaves the agent running, and waiting again reports the same turn.
  * The wait follows the turn it found even once a newer launch retires it.
  */
-export async function waitAgent(
-	worktree: string,
-	deps: AgentDependencies,
-): Promise<number> {
+export async function waitAgent(worktree: string, deps: AgentDependencies): Promise<number> {
 	let path: string;
 	try {
 		path = realpathSync(worktree);
@@ -1446,10 +1214,7 @@ export async function waitAgent(
 	if (found === undefined) throw new Error(`no agent has run in ${path}`);
 	// Reads a file of the turn wherever it is, as a newer launch may retire it between reads: the run's own path
 	// first, then its retired one, which a rename only ever moves it to. Undefined when the turn has no such file.
-	const attempt = <T>(
-		name: string,
-		use: (path: string) => T,
-	): T | undefined => {
+	const attempt = <T>(name: string, use: (path: string) => T): T | undefined => {
 		for (const run of [found, `${found}${RETIRED}`]) {
 			try {
 				return use(join(run, name));
@@ -1458,17 +1223,14 @@ export async function waitAgent(
 			}
 		}
 		if (!existsSync(found) && !existsSync(`${found}${RETIRED}`))
-			throw new Error(
-				"the turn's record was deleted, as by `quest agent stop --all`",
-			);
+			throw new Error("the turn's record was deleted, as by `quest agent stop --all`");
 		return undefined;
 	};
 	const json = <T>(path: string) => JSON.parse(readFileSync(path, "utf8")) as T;
 	const exit = () => attempt("exit", json<number>);
 	const report = (code: number | undefined) => {
 		deps.stderr(attempt("err", stderrTail) ?? "");
-		if (code === undefined)
-			throw new Error("the agent's run exited without reporting");
+		if (code === undefined) throw new Error("the agent's run exited without reporting");
 		deps.stdout(attempt("out", (path) => readFileSync(path, "utf8")) ?? "");
 		return code;
 	};
@@ -1486,12 +1248,7 @@ export async function waitAgent(
 				rmSync(join(run, waiter), { force: true });
 			} catch (error) {
 				// Windows refuses to remove a file `stop --all` is reading; it then sees this process gone instead.
-				if (
-					!["EPERM", "EBUSY", "EFAULT"].includes(
-						(error as NodeJS.ErrnoException).code ?? "",
-					)
-				)
-					throw error;
+				if (!["EPERM", "EBUSY", "EFAULT"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
 			}
 		}
 	}
@@ -1499,36 +1256,20 @@ export async function waitAgent(
 		for (;;) {
 			const code = exit();
 			if (code !== undefined) return report(code);
-			const current = attempt("runner", (path) => ({
-				runner: json<Runner>(path),
-				path,
-			}));
+			const current = attempt("runner", (path) => ({ runner: json<Runner>(path), path }));
 			if (current !== undefined && current.runner.pid !== bound?.runner.pid)
-				bound = {
-					runner: current.runner,
-					live: lives(current.runner, current.path),
-				};
+				bound = { runner: current.runner, live: lives(current.runner, current.path) };
 			const running =
-				bound !== undefined &&
-				current !== undefined &&
-				bound.live &&
-				lives(bound.runner, current.path, true);
+				bound !== undefined && current !== undefined && bound.live && lives(bound.runner, current.path, true);
 			if (!running) {
 				const ended = exit();
 				if (ended !== undefined) return report(ended);
 				// Start may have handed the run to the detached runner since the read, or a stop may still be recording
 				// the outcome of a runner it killed: either way the turn is not lost yet.
 				const latest = attempt("runner", json<Runner>);
-				const stopper = attempt("stop", (path) => ({
-					stopper: json<Runner>(path),
-					path,
-				}));
+				const stopper = attempt("stop", (path) => ({ stopper: json<Runner>(path), path }));
 				const handed = latest !== undefined && latest.pid !== bound?.runner.pid;
-				if (
-					!handed &&
-					!(stopper !== undefined && lives(stopper.stopper, stopper.path))
-				)
-					return report(exit());
+				if (!handed && !(stopper !== undefined && lives(stopper.stopper, stopper.path))) return report(exit());
 			}
 			await sleep(POLL_MS);
 		}

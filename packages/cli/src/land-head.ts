@@ -4,13 +4,7 @@ import { join } from "node:path";
 import { save } from "./land-daemon";
 import { carriedBy } from "./land-fixer";
 import { gitAuthentication } from "./land-git";
-import {
-	GitHub,
-	type GitHubDependencies,
-	object,
-	type ObjectValue,
-	string,
-} from "@kixel-ai/quest-core/github/client";
+import { GitHub, type GitHubDependencies, object, type ObjectValue, string } from "@kixel-ai/quest-core/github/client";
 import type { Repository } from "@kixel-ai/quest-core/core";
 import {
 	baseRemote,
@@ -69,16 +63,8 @@ export async function resolvePreparedQueue(
 	const github = new GitHub(deps);
 	for (const number of numbers) {
 		if (plan.queue.some((entry) => entry.number === number)) continue;
-		const pull = object(
-			await (
-				await github.request(`/repos/${plan.repository}/pulls/${number}`)
-			).json(),
-		);
-		if (
-			pull.state === "closed" ||
-			pull.merged === true ||
-			plan.eject.some((entry) => entry.number === number)
-		)
+		const pull = object(await (await github.request(`/repos/${plan.repository}/pulls/${number}`)).json());
+		if (pull.state === "closed" || pull.merged === true || plan.eject.some((entry) => entry.number === number))
 			forgetHeads(state, number);
 	}
 	return plan;
@@ -86,8 +72,7 @@ export async function resolvePreparedQueue(
 
 export function forgetHeads(state: string, number: number): void {
 	for (const name of readdirSync(state))
-		if (name.startsWith(`head-${number}-`) && name.endsWith(".json"))
-			unlinkSync(join(state, name));
+		if (name.startsWith(`head-${number}-`) && name.endsWith(".json")) unlinkSync(join(state, name));
 }
 
 export function isPrepared(root: string, state: string, entry: Entry): boolean {
@@ -98,8 +83,7 @@ export function isPrepared(root: string, state: string, entry: Entry): boolean {
 		record.head === entry.head &&
 		record.approved === entry.approved &&
 		record.enabledAt === entry.enabledAt &&
-		tryGit(root, ["show", "-s", "--format=%P", entry.head]).stdout.trim() ===
-			`${record.approved} ${record.base}` &&
+		tryGit(root, ["show", "-s", "--format=%P", entry.head]).stdout.trim() === `${record.approved} ${record.base}` &&
 		git(root, ["show", "-s", "--format=%an <%ae>", entry.head]) ===
 			`${BOT.GIT_AUTHOR_NAME} <${BOT.GIT_AUTHOR_EMAIL}>` &&
 		git(root, ["rev-parse", `${entry.head}^{tree}`]) === record.tree &&
@@ -126,46 +110,23 @@ export interface Push {
  * token cannot reach answers the same lasting 404, and so reaches its caller's fallback only after the
  * retries, about 15 seconds later.
  */
-export async function push(
-	github: GitHub,
-	root: string,
-	{ remote, from, to, ref, lease = from, token }: Push,
-) {
+export async function push(github: GitHub, root: string, { remote, from, to, ref, lease = from, token }: Push) {
 	// A push that replaces another head than the one it builds on can change workflows relative to either.
 	const workflows = [...new Set([from, lease])].some(
-		(old) =>
-			old !== "" &&
-			git(root, ["diff", "--name-only", old, to, "--", ".github/workflows"]) !==
-				"",
+		(old) => old !== "" && git(root, ["diff", "--name-only", old, to, "--", ".github/workflows"]) !== "",
 	);
 	return github.retry(
 		async () =>
-			tryGit(
-				root,
-				[
-					"push",
-					"--quiet",
-					remote,
-					`${to}:${ref}`,
-					`--force-with-lease=${ref}:${lease}`,
-				],
-				{
-					env: gitAuthentication(await token(workflows)),
-				},
-			),
+			tryGit(root, ["push", "--quiet", remote, `${to}:${ref}`, `--force-with-lease=${ref}:${lease}`], {
+				env: gitAuthentication(await token(workflows)),
+			}),
 		(result) =>
-			result.status !== 0 &&
-			/^remote: Repository not found\.\s*$/m.test(result.stderr)
+			result.status !== 0 && /^remote: Repository not found\.\s*$/m.test(result.stderr)
 				? `pushing ${ref} to ${remote}: GitHub answered Repository not found`
 				: undefined,
 	);
 }
-export async function remoteHead(
-	root: string,
-	remote: string,
-	ref: string,
-	read: RemoteRead,
-): Promise<string | null> {
+export async function remoteHead(root: string, remote: string, ref: string, read: RemoteRead): Promise<string | null> {
 	return (
 		(await read(root, ["ls-remote", remote, ref]))
 			.split("\n")
@@ -177,14 +138,7 @@ export async function remoteHead(
 export type Preparation =
 	| { head: string }
 	| { fallback: true }
-	| {
-			reason:
-				| "head_moved"
-				| "tree_mismatch"
-				| "merge_conflict"
-				| "merge_refused";
-			detail: string;
-	  };
+	| { reason: "head_moved" | "tree_mismatch" | "merge_conflict" | "merge_refused"; detail: string };
 export async function prepareHead(
 	root: string,
 	state: string,
@@ -203,24 +157,17 @@ export async function prepareHead(
 	if (actual !== entry.head) {
 		const updated = actual === null ? null : { ...entry, head: actual };
 		if (!updated || !isPrepared(root, state, updated))
-			return {
-				reason: "head_moved",
-				detail: `PR #${entry.number}'s head moved before preparing its merge`,
-			};
+			return { reason: "head_moved", detail: `PR #${entry.number}'s head moved before preparing its merge` };
 		// GitHub's queue can lag our own push. Recognize the privately recorded head, never a writer's.
 		entry = updated;
 	}
 
 	if (contains(root, base, entry.head)) {
 		if (git(root, ["rev-parse", `${entry.head}^{tree}`]) !== tree)
-			return {
-				reason: "tree_mismatch",
-				detail: `PR #${entry.number}'s head tree differs from the tested chain`,
-			};
+			return { reason: "tree_mismatch", detail: `PR #${entry.number}'s head tree differs from the tested chain` };
 		return { head: entry.head };
 	}
-	if (entry.repository !== plan.repository && !entry.maintainerCanModify)
-		return { fallback: true };
+	if (entry.repository !== plan.repository && !entry.maintainerCanModify) return { fallback: true };
 	// Rebuild directly on the original pin, even when replacing a prior daemon merge after a restart.
 	const prepared = mergeBase(root, entry.approved, base);
 	if ("reason" in prepared) return prepared;
@@ -235,24 +182,12 @@ export async function prepareHead(
 		enabledAt: entry.enabledAt,
 		base,
 	});
-	const result = await push(new GitHub(deps), root, {
-		remote,
-		from: entry.head,
-		to: prepared.head,
-		ref,
-		token,
-	});
+	const result = await push(new GitHub(deps), root, { remote, from: entry.head, to: prepared.head, ref, token });
 	if (result.status === 0) return { head: prepared.head };
 	if ((await remoteHead(root, remote, ref, read)) !== entry.head)
-		return {
-			reason: "head_moved",
-			detail: `PR #${entry.number}'s head moved while preparing its merge`,
-		};
+		return { reason: "head_moved", detail: `PR #${entry.number}'s head moved while preparing its merge` };
 	if (entry.repository !== plan.repository) return { fallback: true };
-	return {
-		reason: "merge_refused",
-		detail: `PR #${entry.number} merge push failed: ${result.stderr.trim()}`,
-	};
+	return { reason: "merge_refused", detail: `PR #${entry.number} merge push failed: ${result.stderr.trim()}` };
 }
 
 interface Fallback {
@@ -271,9 +206,7 @@ export async function finishFallback(
 ): Promise<string | null> {
 	const path = join(state, "fallback.json");
 	if (!existsSync(path)) return null;
-	const { plan, entry, commit, parent } = JSON.parse(
-		readFileSync(path, "utf8"),
-	) as Fallback;
+	const { plan, entry, commit, parent } = JSON.parse(readFileSync(path, "utf8")) as Fallback;
 	const remote = baseRemote(plan);
 	const github = new GitHub(deps);
 	await read(root, ["fetch", "--quiet", remote, plan.base.ref]);
@@ -292,28 +225,19 @@ export async function finishFallback(
 		);
 		const queued = fresh.queue.find(
 			(now) =>
-				now.number === entry.number &&
-				now.approved === entry.approved &&
-				now.enabledAt === entry.enabledAt,
+				now.number === entry.number && now.approved === entry.approved && now.enabledAt === entry.enabledAt,
 		);
 		if (!queued) {
 			unlinkSync(path);
 			return null;
 		}
 		const pull = await readPull(github, queued.id);
-		if (
-			!openPick(pull, entry.enabledAt) ||
-			isHeld(pull) ||
-			causedByRefusal(pull) !== null
-		) {
+		if (!openPick(pull, entry.enabledAt) || isHeld(pull) || causedByRefusal(pull) !== null) {
 			// The ordinary queue pass handles the current pick, holds, and ejections.
 			unlinkSync(path);
 			return null;
 		}
-		if (fresh.base.sha !== parent)
-			throw new Error(
-				"fallback base is not yet reflected in the queue; retrying",
-			);
+		if (fresh.base.sha !== parent) throw new Error("fallback base is not yet reflected in the queue; retrying");
 		const result = await push(github, root, {
 			remote,
 			from: parent,
@@ -326,11 +250,7 @@ export async function finishFallback(
 			if (!contains(root, commit, "FETCH_HEAD")) {
 				unlinkSync(path);
 				if (git(root, ["rev-parse", "FETCH_HEAD"]) !== parent) return null;
-				await eject(
-					github,
-					plan,
-					ejection(entry, "merge_refused", result.stderr.trim()),
-				);
+				await eject(github, plan, ejection(entry, "merge_refused", result.stderr.trim()));
 				forgetHeads(state, entry.number);
 				return `ejected ${entry.number} merge_refused`;
 			}
@@ -352,9 +272,7 @@ export async function finishFallback(
 				? "; GitHub cannot show a fork PR as merged without a push to its branch"
 				: "; GitHub did not mark this PR merged from that push";
 		await github.request(`${issue}/comments`, {
-			body: {
-				body: `landed as [${commit}](${url}) by quest land${why}.\n\n${marker}`,
-			},
+			body: { body: `landed as [${commit}](${url}) by quest land${why}.\n\n${marker}` },
 		});
 	}
 	if (!merged) await closeTested(github, plan, entry);
@@ -366,12 +284,9 @@ export async function finishFallback(
 /** Whether GitHub marks the PR merged within its settling time after the base push. */
 async function markedMerged(github: GitHub, entry: Entry): Promise<boolean> {
 	for (let attempt = 0; ; attempt++) {
-		const data = await github.graphql(
-			"query($id: ID!) { node(id: $id) { ... on PullRequest { state } } }",
-			{
-				id: entry.id,
-			},
-		);
+		const data = await github.graphql("query($id: ID!) { node(id: $id) { ... on PullRequest { state } } }", {
+			id: entry.id,
+		});
 		const state = object(data.node).state;
 		if (state === "MERGED") return true;
 		if (state !== "OPEN" || attempt >= SETTLE_RETRIES) return false;
@@ -382,31 +297,20 @@ async function markedMerged(github: GitHub, entry: Entry): Promise<boolean> {
 /** Whether the PR is still open and armed with the same pick. */
 function openPick(pull: ObjectValue, enabledAt: string): boolean {
 	const request = pull.autoMergeRequest;
-	return (
-		pull.state === "OPEN" &&
-		request !== null &&
-		object(request).enabledAt === enabledAt
-	);
+	return pull.state === "OPEN" && request !== null && object(request).enabledAt === enabledAt;
 }
 
 /**
  * Close the PR as it was tested: the approved head, or the daemon's own prepared head on it, still
  * queued as it was. A contributor's newer work stays open, and queued, with the landing comment.
  */
-async function closeTested(
-	github: GitHub,
-	plan: Plan,
-	entry: Entry,
-): Promise<void> {
+async function closeTested(github: GitHub, plan: Plan, entry: Entry): Promise<void> {
 	const data = await github.graphql(
 		"query($id: ID!) { node(id: $id) { ... on PullRequest { state headRefOid autoMergeRequest { enabledAt } } } }",
 		{ id: entry.id },
 	);
 	const pull = object(data.node);
-	if (
-		(pull.headRefOid === entry.head || pull.headRefOid === entry.approved) &&
-		openPick(pull, entry.enabledAt)
-	) {
+	if ((pull.headRefOid === entry.head || pull.headRefOid === entry.approved) && openPick(pull, entry.enabledAt)) {
 		await github.request(`/repos/${plan.repository}/pulls/${entry.number}`, {
 			method: "PATCH",
 			body: { state: "closed" },
@@ -430,26 +334,13 @@ export async function landFallback(
 	// merge commit's second parent, the PR's head.
 	const tree = git(root, ["rev-parse", `${commit}^{tree}`]);
 	const message = git(root, ["show", "-s", "--format=%B", commit]);
-	const [first, ...rest] = git(root, [
-		"show",
-		"-s",
-		"--format=%P",
-		commit,
-	]).split(" ");
+	const [first, ...rest] = git(root, ["show", "-s", "--format=%P", commit]).split(" ");
 	const landed =
 		first === parent
 			? commit
-			: git(
-					root,
-					[
-						"commit-tree",
-						tree,
-						...[parent, ...rest].flatMap((sha) => ["-p", sha]),
-					],
-					{
-						input: message,
-					},
-				);
+			: git(root, ["commit-tree", tree, ...[parent, ...rest].flatMap((sha) => ["-p", sha])], {
+					input: message,
+				});
 	save(join(state, "fallback.json"), { plan, entry, commit: landed, parent });
 	return finishFallback(root, state, deps, token, read);
 }
@@ -459,44 +350,15 @@ export async function landFallback(
  * brings changes one: GitHub refuses an App's merge of a PR whose commits touch workflows, such as a
  * merge of a base that changed one, whether the gate or the author made it.
  */
-export function touchesWorkflows(
-	root: string,
-	parent: string,
-	commit: string,
-	base: string,
-	head: string,
-): boolean {
-	if (
-		git(root, [
-			"diff",
-			"--name-only",
-			parent,
-			commit,
-			"--",
-			".github/workflows",
-		]) !== ""
-	)
-		return true;
+export function touchesWorkflows(root: string, parent: string, commit: string, base: string, head: string): boolean {
+	if (git(root, ["diff", "--name-only", parent, commit, "--", ".github/workflows"]) !== "") return true;
 	// `-m` also lists a merge commit's changes against each parent, so a merged-in workflow change counts.
-	return (
-		git(root, [
-			"log",
-			"-m",
-			"--format=",
-			"--name-only",
-			`${base}..${head}`,
-			"--",
-			".github/workflows",
-		]) !== ""
-	);
+	return git(root, ["log", "-m", "--format=", "--name-only", `${base}..${head}`, "--", ".github/workflows"]) !== "";
 }
 
 export type MergeResult =
 	| { sha: string }
-	| {
-			reason: "head_moved" | "left_queue" | "merge_conflict" | "merge_refused";
-			detail: string;
-	  }
+	| { reason: "head_moved" | "left_queue" | "merge_conflict" | "merge_refused"; detail: string }
 	| null;
 
 /** What `mergePinned` lands: the PR's `head`, and the pick (an `Entry`'s id, number, and `enabledAt`) that armed it. */
@@ -546,8 +408,7 @@ export async function mergePinned(
 		// The client waits out a rate limit; any other 403 is GitHub refusing this PR, which ends its
 		// landing rather than retrying.
 		const result = object(await response.json());
-		if (response.ok && result.merged === true)
-			return { sha: string(result.sha) };
+		if (response.ok && result.merged === true) return { sha: string(result.sha) };
 		const pull = object(await (await github.request(path)).json());
 		// A lost response or a manual merge is reconciled by rebuilding the remaining queue.
 		if (pull.merged === true) return null;
@@ -556,33 +417,21 @@ export async function mergePinned(
 		// Right after the gate's own push, GitHub can still report the pin as the head and refuse the merge
 		// for it: a 409, or a 405 when the pin conflicts with the base that push merged. Neither is a writer.
 		const current = object(pull.head).sha;
-		if (
-			previous !== head &&
-			(current === previous || (response.status === 409 && current === head))
-		) {
-			if (attempt >= SETTLE_RETRIES)
-				throw new Error(`${detail}; prepared head has not propagated`);
+		if (previous !== head && (current === previous || (response.status === 409 && current === head))) {
+			if (attempt >= SETTLE_RETRIES) throw new Error(`${detail}; prepared head has not propagated`);
 			await github.pause(500 * 2 ** attempt);
 			continue;
 		}
 		if (current !== head) return { reason: "head_moved", detail };
-		const conflict =
-			pull.mergeable === false || pull.mergeable_state === "dirty";
+		const conflict = pull.mergeable === false || pull.mergeable_state === "dirty";
 		// Once GitHub shows the gate's own merge, it can still call it conflicting from the pin's stale
 		// mergeability, in its refusal or in the PR (kixel-ai/quest#342). That merge already holds the
 		// base it was checked on, so it cannot conflict with it: wait. Only a base that moved since can
 		// conflict, and then the retries run out and the next round rebuilds on that base.
-		const stale =
-			previous !== head &&
-			(conflict || /merge conflict/i.test(String(result.message)));
+		const stale = previous !== head && (conflict || /merge conflict/i.test(String(result.message)));
 		if (conflict && !stale) return { reason: "merge_conflict", detail };
-		if (
-			stale ||
-			pull.mergeable === null ||
-			/base branch was modified/i.test(String(result.message))
-		) {
-			if (attempt >= SETTLE_RETRIES)
-				throw new Error(`${detail}; mergeability did not settle`);
+		if (stale || pull.mergeable === null || /base branch was modified/i.test(String(result.message))) {
+			if (attempt >= SETTLE_RETRIES) throw new Error(`${detail}; mergeability did not settle`);
 			await github.pause(500 * 2 ** attempt);
 			continue;
 		}
@@ -590,11 +439,7 @@ export async function mergePinned(
 		// above follows the refusal, so it may already show settled mergeability. Retry it, but a refusal
 		// that lasts, such as a disabled merge method, is real: eject it rather than throw, which would
 		// retry it every round.
-		if (
-			previous !== head &&
-			response.status === 405 &&
-			attempt < SETTLE_RETRIES
-		) {
+		if (previous !== head && response.status === 405 && attempt < SETTLE_RETRIES) {
 			await github.pause(500 * 2 ** attempt);
 			continue;
 		}
@@ -625,14 +470,8 @@ export async function landedCommit(
 	tree: string,
 	head: string | null,
 ): Promise<{ parent: string | null; faults: string[] }> {
-	const commit = object(
-		await (
-			await github.request(`/repos/${repository}/git/commits/${sha}`)
-		).json(),
-	);
-	const parents = Array.isArray(commit.parents)
-		? commit.parents.map((parent) => string(object(parent).sha))
-		: [];
+	const commit = object(await (await github.request(`/repos/${repository}/git/commits/${sha}`)).json());
+	const parents = Array.isArray(commit.parents) ? commit.parents.map((parent) => string(object(parent).sha)) : [];
 	const landed = string(object(commit.tree).sha);
 	const faults = [
 		landed !== tree && `has tree ${landed}, but the tested one is ${tree}`,

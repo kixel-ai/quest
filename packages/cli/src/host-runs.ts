@@ -1,11 +1,4 @@
-import {
-	closeSync,
-	constants,
-	fstatSync,
-	openSync,
-	readdirSync,
-	readFileSync,
-} from "node:fs";
+import { closeSync, constants, fstatSync, openSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import {
 	type CommandMetrics,
@@ -22,10 +15,7 @@ import { appendLog, envSessions, logDirectory } from "./waits";
 import { worktreePath } from "./worktree";
 
 /** The subset of gate measurements handed to a task runner. */
-export type UnitMetrics = Pick<
-	CommandMetrics,
-	"cpuMs" | "peakMemBytes" | "ioReadBytes" | "ioWriteBytes"
->;
+export type UnitMetrics = Pick<CommandMetrics, "cpuMs" | "peakMemBytes" | "ioReadBytes" | "ioWriteBytes">;
 
 export const isoTime = (ms: number) => new Date(ms).toISOString();
 
@@ -34,9 +24,7 @@ const TASK = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
 const SLUG = /^[A-Za-z0-9_.-]+$/;
 
 /** A caller's session identity only when its harness supplied a session ID. */
-export function hostCaller(
-	env: NodeJS.ProcessEnv,
-): Required<Pick<HostGateRun, "harness" | "session">> | undefined {
+export function hostCaller(env: NodeJS.ProcessEnv): Required<Pick<HostGateRun, "harness" | "session">> | undefined {
 	const caller = envSessions(env).find(({ session }) => SESSION.test(session));
 	const harness = HOST_HARNESSES.find((name) => name === caller?.harness);
 	return caller && harness && { harness, session: caller.session };
@@ -48,11 +36,7 @@ export function repository(cwd: string): string | null {
 	try {
 		remote = git(cwd, ["remote", "get-url", "origin"]);
 	} catch (error) {
-		if (
-			error instanceof GitError ||
-			(error as NodeJS.ErrnoException).code === "ENOENT"
-		)
-			return null;
+		if (error instanceof GitError || (error as NodeJS.ErrnoException).code === "ENOENT") return null;
 		throw error;
 	}
 	// Drop credentials, host, and all but a two-component repository path.
@@ -64,9 +48,7 @@ export function repository(cwd: string): string | null {
 		.replace(/\/$/, "")
 		.replace(/\.git$/, "")
 		.split("/");
-	return !rest.length && owner && repo && SLUG.test(owner) && SLUG.test(repo)
-		? `${owner}/${repo}`
-		: null;
+	return !rest.length && owner && repo && SLUG.test(owner) && SLUG.test(repo) ? `${owner}/${repo}` : null;
 }
 
 /** Whether the justfile text declares the named recipe. Quoted text and comments cannot supply a header. */
@@ -78,7 +60,7 @@ export function declaresRecipe(text: string, recipe: string): boolean {
 	const source = `${text}\n`;
 	let inBody = false;
 	let line = "";
-	for (let index = 0; index < source.length; ) {
+	for (let index = 0; index < source.length;) {
 		if (inBody) {
 			bodyLine.lastIndex = index;
 			if (bodyLine.test(source)) {
@@ -96,9 +78,7 @@ export function declaresRecipe(text: string, recipe: string): boolean {
 			else line += quoted === undefined ? (raw ?? "") : "''";
 			continue;
 		}
-		const header = /^@?([A-Za-z_][A-Za-z0-9_-]*)(?:[ \t]+[^:]*)?:(?!=)/.exec(
-			line,
-		);
+		const header = /^@?([A-Za-z_][A-Za-z0-9_-]*)(?:[ \t]+[^:]*)?:(?!=)/.exec(line);
 		if (header?.[1] === recipe) return true;
 		inBody = header !== null;
 		line = "";
@@ -106,17 +86,10 @@ export function declaresRecipe(text: string, recipe: string): boolean {
 	return false;
 }
 
-function justRecipe(
-	command: string[],
-	cwd: string,
-	env: NodeJS.ProcessEnv,
-): string | null {
+function justRecipe(command: string[], cwd: string, env: NodeJS.ProcessEnv): string | null {
 	const candidate = recipeWord(command);
 	if (candidate === null) return null;
-	const directory =
-		candidate.worktree === undefined
-			? cwd
-			: worktreePath(candidate.worktree, env);
+	const directory = candidate.worktree === undefined ? cwd : worktreePath(candidate.worktree, env);
 	if (directory === null) return null;
 	const file = findJustfile(directory);
 	if (file === null) return null;
@@ -124,17 +97,11 @@ function justRecipe(
 	let fd: number | undefined;
 	try {
 		fd = openSync(file, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
-		return fstatSync(fd).isFile() &&
-			declaresRecipe(readFileSync(fd, "utf8"), candidate.recipe)
+		return fstatSync(fd).isFile() && declaresRecipe(readFileSync(fd, "utf8"), candidate.recipe)
 			? candidate.recipe
 			: null;
 	} catch (error) {
-		if (
-			["ENOENT", "ENOTDIR", "EACCES", "ELOOP"].includes(
-				(error as NodeJS.ErrnoException).code ?? "",
-			)
-		)
-			return null;
+		if (["ENOENT", "ENOTDIR", "EACCES", "ELOOP"].includes((error as NodeJS.ErrnoException).code ?? "")) return null;
 		throw error;
 	} finally {
 		if (fd !== undefined) closeSync(fd);
@@ -143,29 +110,17 @@ function justRecipe(
 
 function findJustfile(cwd: string): string | null {
 	for (let dir = cwd; ; dir = dirname(dir)) {
-		const matches = readdirSync(dir).filter((name) =>
-			/^\.?justfile$/i.test(name),
-		);
-		if (matches.length > 0)
-			return matches.length === 1 ? join(dir, matches[0]!) : null;
+		const matches = readdirSync(dir).filter((name) => /^\.?justfile$/i.test(name));
+		if (matches.length > 0) return matches.length === 1 ? join(dir, matches[0]!) : null;
 		if (dirname(dir) === dir) return null;
 	}
 }
 
 /** The gate context that can cross a keyed task's sanitized environment. */
 export function gateContext(env: NodeJS.ProcessEnv): "ci" | "land" | undefined {
-	if (
-		env.QUEST_GATE_CONTEXT === "land" ||
-		env.QUEST_LAND_BASE ||
-		env.GITHUB_EVENT_NAME === "merge_group"
-	)
+	if (env.QUEST_GATE_CONTEXT === "land" || env.QUEST_LAND_BASE || env.GITHUB_EVENT_NAME === "merge_group")
 		return "land";
-	if (
-		env.QUEST_GATE_CONTEXT === "ci" ||
-		env.CI === "true" ||
-		env.CI === "1" ||
-		env.GITHUB_ACTIONS === "true"
-	)
+	if (env.QUEST_GATE_CONTEXT === "ci" || env.CI === "true" || env.CI === "1" || env.GITHUB_ACTIONS === "true")
 		return "ci";
 }
 
@@ -174,17 +129,7 @@ export function gateSource(
 	command: string[],
 	cwd: string,
 	env: NodeJS.ProcessEnv,
-): Pick<
-	HostGateRun,
-	| "context"
-	| "repository"
-	| "command"
-	| "recipe"
-	| "task"
-	| "crate"
-	| "harness"
-	| "session"
-> {
+): Pick<HostGateRun, "context" | "repository" | "command" | "recipe" | "task" | "crate" | "harness" | "session"> {
 	const caller = hostCaller(env);
 	return {
 		...caller,
@@ -192,15 +137,10 @@ export function gateSource(
 		repository: repository(cwd),
 		command: argvName(command, runs(env, cwd)),
 		recipe: justRecipe(command, cwd, env),
-		task:
-			env.QUEST_RUN_TASK && TASK.test(env.QUEST_RUN_TASK)
-				? env.QUEST_RUN_TASK
-				: null,
+		task: env.QUEST_RUN_TASK && TASK.test(env.QUEST_RUN_TASK) ? env.QUEST_RUN_TASK : null,
 		// A batch of one crate or package is that unit's run; a batch of several stays at the task's scope.
 		crate:
-			env.QUEST_UNITS &&
-			env.QUEST_UNITS.length <= 200 &&
-			isPackageUnitName(env.QUEST_UNITS)
+			env.QUEST_UNITS && env.QUEST_UNITS.length <= 200 && isPackageUnitName(env.QUEST_UNITS)
 				? env.QUEST_UNITS
 				: null,
 	};
@@ -217,9 +157,7 @@ export function unitMetrics(metrics: Partial<CommandMetrics>): UnitMetrics {
 }
 
 /** Fill unavailable resource readings for the local gate log. */
-export function commandMetrics(
-	metrics: Partial<CommandMetrics>,
-): CommandMetrics {
+export function commandMetrics(metrics: Partial<CommandMetrics>): CommandMetrics {
 	return {
 		...unitMetrics(metrics),
 		cpuUserMs: metrics.cpuUserMs ?? null,
@@ -237,10 +175,6 @@ export function commandMetrics(
 }
 
 /** Append to the private daily log while the caller holds host-metric consent. */
-export function logHostRun(
-	run: HostGateRun | HostAdmitWait,
-	now: number,
-	env: NodeJS.ProcessEnv,
-): void {
+export function logHostRun(run: HostGateRun | HostAdmitWait, now: number, env: NodeJS.ProcessEnv): void {
 	appendLog(logDirectory("host-runs", env), run, now, "host run");
 }

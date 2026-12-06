@@ -33,11 +33,7 @@ import {
 } from "./wait-fakes";
 
 test("default point includes reviews already submitted on the current head and uses the fork's push time", async () => {
-	const fixture = setup([
-		pull(),
-		response([pushed()]),
-		response([committed(A), reviewed()]),
-	]);
+	const fixture = setup([pull(), response([pushed()]), response([committed(A), reviewed()])]);
 	const lines = await waitOn(pr, {}, fixture.deps);
 	expect(lines).toHaveLength(1);
 	expect(lines[0]).toMatch(
@@ -49,11 +45,7 @@ test("default point includes reviews already submitted on the current head and u
 		"/repos/contributor/fork/activity?ref=feature%2Fa&per_page=100",
 		timeline,
 	]);
-	expect(
-		fixture.calls.every(
-			(call) => call.headers.get("authorization") === "Bearer test-token",
-		),
-	).toBe(true);
+	expect(fixture.calls.every((call) => call.headers.get("authorization") === "Bearer test-token")).toBe(true);
 	expect(fixture.sleeps).toEqual([]);
 });
 
@@ -77,12 +69,7 @@ test("a plain push is detected by new SHA regardless of git dates, with conditio
 });
 
 test("force pushes, comments, inline comments, merges, closes and dequeues are printed without reviewer policy", async () => {
-	const event = (event: string, id: number) => ({
-		event,
-		id,
-		created_at: POINT,
-		actor: { login: "bot[bot]" },
-	});
+	const event = (event: string, id: number) => ({ event, id, created_at: POINT, actor: { login: "bot[bot]" } });
 	const fixture = setup([
 		pull(),
 		response([pushed()]),
@@ -100,10 +87,7 @@ test("force pushes, comments, inline comments, merges, closes and dequeues are p
 					},
 				],
 			},
-			{
-				event: "commit-commented",
-				comments: [{ id: 4, created_at: POINT, user: null }],
-			},
+			{ event: "commit-commented", comments: [{ id: 4, created_at: POINT, user: null }] },
 			event("merged", 5),
 			event("closed", 6),
 			event("removed_from_merge_queue", 7),
@@ -152,30 +136,16 @@ test("label changes wake the waiter by label name, except the waiter's own", asy
 });
 
 test("a resume cursor catches same-second activity without replaying events or commits", async () => {
-	const first = setup([
-		pull(),
-		response([pushed()]),
-		response([committed(A), reviewed(1)]),
-	]);
+	const first = setup([pull(), response([pushed()]), response([committed(A), reviewed(1)])]);
 	const point = cursor(await waitOn(pr, {}, first.deps));
-	const second = setup([
-		response([committed(A), reviewed(1), reviewed(2), committed(B)]),
-	]);
+	const second = setup([response([committed(A), reviewed(1), reviewed(2), committed(B)])]);
 	const lines = await waitOn(pr, { since: point }, second.deps);
 	expect(lines).toHaveLength(2);
 	expect(lines[0].split(" ")).toHaveLength(4);
 	expect(lines[1].split(" ")).toHaveLength(5);
 	expect(lines.some((line) => line.includes("review-1"))).toBe(false);
 	expect(lines.some((line) => line.startsWith(B))).toBe(true);
-	const third = setup([
-		response([
-			committed(A),
-			reviewed(1),
-			reviewed(2),
-			committed(B),
-			committed(C),
-		]),
-	]);
+	const third = setup([response([committed(A), reviewed(1), reviewed(2), committed(B), committed(C)])]);
 	const later = await waitOn(pr, { since: cursor(lines) }, third.deps);
 	expect(later).toHaveLength(1);
 	expect(later[0]).toMatch(new RegExp(`^${C} committed `));
@@ -186,10 +156,7 @@ test("historical timestamp and SHA starts detect pushes through repository activ
 		const fixture = setup(
 			[
 				pull(undefined, B),
-				response([
-					pushed(B, "2026-10-07T12:05:00Z"),
-					pushed(A, "2026-10-07T11:59:00Z"),
-				]),
+				response([pushed(B, "2026-10-07T12:05:00Z"), pushed(A, "2026-10-07T11:59:00Z")]),
 				response([committed(A), committed(B)]),
 			],
 			[A, B],
@@ -203,48 +170,28 @@ test("historical timestamp and SHA starts detect pushes through repository activ
 });
 
 test("an explicit timestamp includes a push at that instant", async () => {
-	const fixture = setup(
-		[
-			pull(undefined, B),
-			response([pushed(B)]),
-			response([committed(A), committed(B)]),
-		],
-		[A, B],
-	);
+	const fixture = setup([pull(undefined, B), response([pushed(B)]), response([committed(A), committed(B)])], [A, B]);
 	const lines = await waitOn(pr, { since: POINT }, fixture.deps);
 	expect(lines).toHaveLength(1);
-	expect(lines[0]).toContain(
-		`${POINT} pushed author https://github.com/contributor/fork/commit/${B}`,
-	);
+	expect(lines[0]).toContain(`${POINT} pushed author https://github.com/contributor/fork/commit/${B}`);
 });
 
 function forcePushed(sha: string, time: string) {
-	return {
-		event: "head_ref_force_pushed",
-		id: 9,
-		commit_id: sha,
-		created_at: time,
-		actor: { login: "author" },
-	};
+	return { event: "head_ref_force_pushed", id: 9, commit_id: sha, created_at: time, actor: { login: "author" } };
 }
 
 test("a historical force push prints once, from the timeline", async () => {
 	const fixture = setup(
 		[
 			pull(undefined, B),
-			response([
-				pushed(B, "2026-10-07T12:05:00Z", "force_push"),
-				pushed(A, "2026-10-07T11:59:00Z"),
-			]),
+			response([pushed(B, "2026-10-07T12:05:00Z", "force_push"), pushed(A, "2026-10-07T11:59:00Z")]),
 			response([committed(B), forcePushed(B, "2026-10-07T12:05:02Z")]),
 		],
 		[B],
 	);
 	const lines = await waitOn(pr, { since: POINT }, fixture.deps);
 	expect(lines).toHaveLength(1);
-	expect(lines[0]).toMatch(
-		/^2026-10-07T12:05:02Z head_ref_force_pushed author /,
-	);
+	expect(lines[0]).toMatch(/^2026-10-07T12:05:02Z head_ref_force_pushed author /);
 });
 
 test("the force push that created the starting head is not activity, even after resuming", async () => {
@@ -253,11 +200,7 @@ test("the force push that created the starting head is not activity, even after 
 		[
 			pull(undefined, B),
 			response([pushed(B, "2026-10-07T12:05:00Z", "force_push")]),
-			response([
-				committed(B),
-				reviewed(1, "2026-10-07T12:05:01Z"),
-				forcePushed(B, "2026-10-07T12:05:02Z"),
-			]),
+			response([committed(B), reviewed(1, "2026-10-07T12:05:01Z"), forcePushed(B, "2026-10-07T12:05:02Z")]),
 		],
 		[B],
 	);
@@ -265,12 +208,7 @@ test("the force push that created the starting head is not activity, even after 
 	expect(lines).toHaveLength(1);
 	expect(lines[0]).toContain("review-1");
 	const second = setup([
-		response([
-			committed(B),
-			reviewed(1, "2026-10-07T12:05:01Z"),
-			forcePushed(B, "2026-10-07T12:05:02Z"),
-			later,
-		]),
+		response([committed(B), reviewed(1, "2026-10-07T12:05:01Z"), forcePushed(B, "2026-10-07T12:05:02Z"), later]),
 	]);
 	const resumed = await waitOn(pr, { since: cursor(lines) }, second.deps);
 	expect(resumed).toHaveLength(1);
@@ -279,9 +217,7 @@ test("the force push that created the starting head is not activity, even after 
 
 test("a timed-out wait prints a cursor that still reports a push landing before the retry", async () => {
 	const first = setup([pull(), response([pushed()]), response([committed(A)])]);
-	const timeout = await waitOn(pr, { timeout: 10 }, first.deps).catch(
-		(error: unknown) => error,
-	);
+	const timeout = await waitOn(pr, { timeout: 10 }, first.deps).catch((error: unknown) => error);
 	expect(timeout).toBeInstanceOf(WaitTimeout);
 	const point = (timeout as WaitTimeout).cursor!;
 	expect(point).toMatch(/^q1\./);
@@ -294,13 +230,8 @@ test("a timed-out wait prints a cursor that still reports a push landing before 
 });
 
 test("a wait timed out during setup resumes from the head it read, so a later push is reported", async () => {
-	const first = setup([
-		pull(),
-		response({ message: "rate limit" }, { "retry-after": "120" }, 429),
-	]);
-	const timeout = await waitOn(pr, { timeout: 10 }, first.deps).catch(
-		(error: unknown) => error,
-	);
+	const first = setup([pull(), response({ message: "rate limit" }, { "retry-after": "120" }, 429)]);
+	const timeout = await waitOn(pr, { timeout: 10 }, first.deps).catch((error: unknown) => error);
 	expect(timeout).toMatchObject({ cursor: A });
 	const second = setup(
 		[
@@ -310,11 +241,7 @@ test("a wait timed out during setup resumes from the head it read, so a later pu
 		],
 		[A, B],
 	);
-	const lines = await waitOn(
-		pr,
-		{ since: (timeout as WaitTimeout).cursor },
-		second.deps,
-	);
+	const lines = await waitOn(pr, { since: (timeout as WaitTimeout).cursor }, second.deps);
 	expect(lines).toHaveLength(1);
 	expect(lines[0]).toMatch(/^2026-10-07T12:05:00Z pushed author /);
 });
@@ -336,11 +263,7 @@ test("a later force push back to a SHA pushed before the starting point is activ
 		],
 		[B],
 	);
-	const lines = await waitOn(
-		pr,
-		{ since: "2026-10-07T11:30:00Z" },
-		fixture.deps,
-	);
+	const lines = await waitOn(pr, { since: "2026-10-07T11:30:00Z" }, fixture.deps);
 	expect(lines.map((line) => line.split(" ").slice(0, 2).join(" "))).toEqual([
 		"2026-10-07T12:05:02Z head_ref_force_pushed",
 		"2026-10-07T12:30:00Z head_ref_force_pushed",
@@ -364,9 +287,7 @@ test("all initial timeline pages are read, and the last known page is polled bef
 	const fixture = setup([
 		pull(),
 		response([pushed()]),
-		response([committed(A)], {
-			link: `<${page2}>; rel="next", <${page2}>; rel="last"`,
-		}),
+		response([committed(A)], { link: `<${page2}>; rel="next", <${page2}>; rel="last"` }),
 		response([], { etag: '"tail"' }),
 		response([], { link: `<${page3}>; rel="next"` }),
 		response([reviewed()]),
@@ -383,11 +304,7 @@ test("all initial timeline pages are read, and the last known page is polled bef
 });
 
 test("a full last page is reread whole, since a 304 cannot show that a next page appeared", async () => {
-	const subscribed = Array.from({ length: 99 }, (_, id) => ({
-		event: "subscribed",
-		id,
-		created_at: POINT,
-	}));
+	const subscribed = Array.from({ length: 99 }, (_, id) => ({ event: "subscribed", id, created_at: POINT }));
 	const full = [committed(A), ...subscribed];
 	const page2 = `https://api.github.com${timeline}&page=2`;
 	const fixture = setup([
@@ -426,19 +343,11 @@ test("a review landing after the final poll is left for the timeout's cursor, ne
 		response(null, {}, 304),
 		response(null, {}, 304),
 	]);
-	const timeout = await waitOn(pr, { timeout: 540 }, first.deps).catch(
-		(error: unknown) => error,
-	);
+	const timeout = await waitOn(pr, { timeout: 540 }, first.deps).catch((error: unknown) => error);
 	expect(timeout).toBeInstanceOf(WaitTimeout);
 	expect(first.sleeps).toEqual([300_000, 210_000, 30_000]);
-	const second = setup([
-		response([committed(A), reviewed(1, "2026-10-07T12:18:50Z")]),
-	]);
-	const lines = await waitOn(
-		pr,
-		{ since: (timeout as WaitTimeout).cursor },
-		second.deps,
-	);
+	const second = setup([response([committed(A), reviewed(1, "2026-10-07T12:18:50Z")])]);
+	const lines = await waitOn(pr, { since: (timeout as WaitTimeout).cursor }, second.deps);
 	expect(lines).toHaveLength(1);
 	expect(lines[0]).toMatch(/^2026-10-07T12:18:50Z reviewed /);
 });
@@ -503,35 +412,19 @@ test("primary rate limit reset and server poll intervals are honored", async () 
 
 test("a server poll interval past the final poll skips it rather than polling early", async () => {
 	// A 600 s X-Poll-Interval outlasts a 540 s timeout, so no final poll runs at 510 s.
-	const fixture = setup([
-		pull(),
-		response([pushed()]),
-		response([], { "x-poll-interval": "600" }),
-	]);
-	await expect(
-		waitOn(pr, { timeout: 540 }, fixture.deps),
-	).rejects.toBeInstanceOf(WaitTimeout);
+	const fixture = setup([pull(), response([pushed()]), response([], { "x-poll-interval": "600" })]);
+	await expect(waitOn(pr, { timeout: 540 }, fixture.deps)).rejects.toBeInstanceOf(WaitTimeout);
 	expect(fixture.sleeps).toEqual([540_000]);
 });
 
 test("persistent rate limiting eventually fails loudly instead of masking an error", async () => {
-	const fixture = setup(
-		Array.from({ length: 7 }, () =>
-			response({ message: "secondary rate limit" }, {}, 403),
-		),
-	);
-	await expect(waitOn(pr, {}, fixture.deps)).rejects.toThrow(
-		"rate limit persisted",
-	);
-	expect(fixture.sleeps).toEqual([
-		60_000, 120_000, 240_000, 480_000, 960_000, 1_920_000,
-	]);
+	const fixture = setup(Array.from({ length: 7 }, () => response({ message: "secondary rate limit" }, {}, 403)));
+	await expect(waitOn(pr, {}, fixture.deps)).rejects.toThrow("rate limit persisted");
+	expect(fixture.sleeps).toEqual([60_000, 120_000, 240_000, 480_000, 960_000, 1_920_000]);
 });
 
 test("a permission-denied 403 fails without rate-limit retries", async () => {
-	const fixture = setup([
-		response({ message: "Resource not accessible by integration" }, {}, 403),
-	]);
+	const fixture = setup([response({ message: "Resource not accessible by integration" }, {}, 403)]);
 	await expect(waitOn(pr, {}, fixture.deps)).rejects.toThrow("HTTP 403");
 	expect(fixture.sleeps).toEqual([]);
 });
@@ -542,18 +435,12 @@ test("timeout is distinct and limits both poll sleeps and rate-limit waits", asy
 		[response({ message: "rate limit" }, { "retry-after": "120" }, 429)],
 	]) {
 		const fixture = setup(responses);
-		await expect(
-			waitOn(pr, { timeout: 10 }, fixture.deps),
-		).rejects.toBeInstanceOf(WaitTimeout);
+		await expect(waitOn(pr, { timeout: 10 }, fixture.deps)).rejects.toBeInstanceOf(WaitTimeout);
 		expect(fixture.sleeps).toEqual([10_000]);
 	}
 	// A deadline before the PR is read can only hand back the starting point it was given.
-	const setupLimited = setup([
-		response({ message: "rate limit" }, { "retry-after": "120" }, 429),
-	]);
-	await expect(
-		waitOn(pr, { since: POINT, timeout: 10 }, setupLimited.deps),
-	).rejects.toMatchObject({
+	const setupLimited = setup([response({ message: "rate limit" }, { "retry-after": "120" }, 429)]);
+	await expect(waitOn(pr, { since: POINT, timeout: 10 }, setupLimited.deps)).rejects.toMatchObject({
 		cursor: POINT,
 	});
 });
@@ -570,25 +457,19 @@ test("a head GitHub has yet to list is waited for, then starts at its listed pus
 	expect(lines).toHaveLength(1);
 	expect(lines[0]).toContain("pullrequestreview-2 q1.");
 	expect(fixture.sleeps).toEqual([15_000, 15_000]);
-	expect(fixture.warnings).toEqual([
-		`GitHub has not listed the push of ${A} yet; waiting for it`,
-	]);
+	expect(fixture.warnings).toEqual([`GitHub has not listed the push of ${A} yet; waiting for it`]);
 });
 
 test("a timeout while GitHub has yet to list the head resumes from that head", async () => {
 	const fixture = setup([pull(), response([]), response([])]);
-	const timeout = await waitOn(pr, { timeout: 20 }, fixture.deps).catch(
-		(error: unknown) => error,
-	);
+	const timeout = await waitOn(pr, { timeout: 20 }, fixture.deps).catch((error: unknown) => error);
 	expect(timeout).toBeInstanceOf(WaitTimeout);
 	expect(timeout).toMatchObject({ cursor: A });
 });
 
 test("unresolvable pushed SHA fails with a timestamp recommendation", async () => {
 	const fixture = setup([pull(), response([pushed()])]);
-	await expect(waitOn(pr, { since: B }, fixture.deps)).rejects.toThrow(
-		"pass a timestamp with --since",
-	);
+	await expect(waitOn(pr, { since: B }, fixture.deps)).rejects.toThrow("pass a timestamp with --since");
 });
 
 test("a SHA a merge into the branch made resolves to the merge's time, and the merge never prints as a push", async () => {
@@ -613,11 +494,7 @@ test("a SHA a merge into the branch made resolves to the merge's time, and the m
 });
 
 test("the current head a merge into the branch made is the default point", async () => {
-	const fixture = setup([
-		pull(),
-		response([pushed(A, POINT, "pr_merge")]),
-		response([committed(A), reviewed()]),
-	]);
+	const fixture = setup([pull(), response([pushed(A, POINT, "pr_merge")]), response([committed(A), reviewed()])]);
 	const lines = await waitOn(pr, {}, fixture.deps);
 	expect(lines).toHaveLength(1);
 	expect(lines[0]).toContain("pullrequestreview-1 q1.");
@@ -638,13 +515,8 @@ test("a merge into the branch after the point is reported as its new commit, not
 });
 
 test("a branch update that is not a move never resolves the point", async () => {
-	const fixture = setup([
-		pull(),
-		response([pushed(), pushed(B, POINT, "branch_deletion")]),
-	]);
-	await expect(waitOn(pr, { since: B }, fixture.deps)).rejects.toThrow(
-		"cannot resolve push time",
-	);
+	const fixture = setup([pull(), response([pushed(), pushed(B, POINT, "branch_deletion")])]);
+	await expect(waitOn(pr, { since: B }, fixture.deps)).rejects.toThrow("cannot resolve push time");
 });
 
 test("SHA lookup paginates repository activity", async () => {
@@ -666,9 +538,7 @@ test("SHA lookup paginates repository activity", async () => {
 
 test("deleted forks accept timestamps but cannot guess SHA push times", async () => {
 	const missing = setup([pull(null)]);
-	await expect(waitOn(pr, {}, missing.deps)).rejects.toThrow(
-		"pass a timestamp",
-	);
+	await expect(waitOn(pr, {}, missing.deps)).rejects.toThrow("pass a timestamp");
 	const timestamp = setup([pull(null), response([reviewed()])]);
 	expect(await waitOn(pr, { since: POINT }, timestamp.deps)).toHaveLength(1);
 });
@@ -688,29 +558,25 @@ test("malformed and wrong-PR cursors fail without requests", async () => {
 	const other = cursor(await waitOn(pr, {}, first.deps));
 	for (const point of ["q1.garbage", other]) {
 		const fixture = setup([]);
-		await expect(
-			waitOn({ ...pr, number: 2 }, { since: point }, fixture.deps),
-		).rejects.toThrow("invalid --since cursor");
+		await expect(waitOn({ ...pr, number: 2 }, { since: point }, fixture.deps)).rejects.toThrow(
+			"invalid --since cursor",
+		);
 		expect(fixture.calls).toEqual([]);
 	}
 	const recased = setup([]);
-	await expect(
-		waitOn(pr, { since: `Q1.${other.slice(3)}` }, recased.deps),
-	).rejects.toThrow("cursors start with lower-case q1.");
+	await expect(waitOn(pr, { since: `Q1.${other.slice(3)}` }, recased.deps)).rejects.toThrow(
+		"cursors start with lower-case q1.",
+	);
 	expect(recased.calls).toEqual([]);
 });
 
 test("PR URL parsing and timeout usage fail before authentication", () => {
-	expect(
-		pullRequest("https://github.com/example/project/pull/123", "."),
-	).toEqual({
+	expect(pullRequest("https://github.com/example/project/pull/123", ".")).toEqual({
 		owner: "example",
 		repo: "project",
 		number: 123,
 	});
-	expect(() =>
-		pullRequest("https://evil.example/example/project/pull/1", "."),
-	).toThrow("GitHub pull request");
+	expect(() => pullRequest("https://evil.example/example/project/pull/1", ".")).toThrow("GitHub pull request");
 	for (const timeout of ["0", "-1", "NaN", "Infinity", "2147484"]) {
 		const output = { stdout: () => {}, stderr: () => {} };
 		expect(main(["wait", "1", "--timeout", timeout], output)).toBe(2);
@@ -721,9 +587,7 @@ test("a bare PR number outside a checkout says to pass the URL instead", () => {
 	const outside = mkdtempSync(join(tmpdir(), "quest-wait-"));
 	try {
 		expect(() => pullRequest("1", outside)).toThrow(InputError);
-		expect(() => pullRequest("1", outside)).toThrow(
-			"pass the full GitHub PR URL, or run inside a checkout",
-		);
+		expect(() => pullRequest("1", outside)).toThrow("pass the full GitHub PR URL, or run inside a checkout");
 	} finally {
 		rmSync(outside, { recursive: true });
 	}
@@ -740,17 +604,9 @@ test("auto-merge left on a moved head wakes the wait once per head, naming the h
 				enabledBy: { login: "kixelated" },
 			},
 		});
-	const first = setup(
-		[
-			pull(undefined, B),
-			response([pushed(B)]),
-			response([committed(A), committed(B)]),
-		],
-		[A, B],
-		{
-			checks: [pinned(B)],
-		},
-	);
+	const first = setup([pull(undefined, B), response([pushed(B)]), response([committed(A), committed(B)])], [A, B], {
+		checks: [pinned(B)],
+	});
 	const moved = await waitOn(pr, {}, first.deps);
 	expect(moved).toHaveLength(1);
 	expect(moved[0]).toMatch(
@@ -759,11 +615,7 @@ test("auto-merge left on a moved head wakes the wait once per head, naming the h
 		),
 	);
 	// Resuming reports other activity, not the same moved head again.
-	const next = setup(
-		[response([committed(A), committed(B), reviewed(2, LATEST)])],
-		[A, B],
-		{ checks: [pinned(B)] },
-	);
+	const next = setup([response([committed(A), committed(B), reviewed(2, LATEST)])], [A, B], { checks: [pinned(B)] });
 	const lines = await waitOn(pr, { since: cursor(moved) }, next.deps);
 	expect(lines).toHaveLength(1);
 	expect(lines[0]).toMatch(/ reviewed reviewer /);
@@ -778,59 +630,36 @@ test("auto-merge on the current head is not activity", async () => {
 				enabledBy: { login: "kixelated" },
 			},
 		});
-	const fixture = setup(
-		[
-			pull(),
-			response([pushed()]),
-			response([committed(A)]),
-			response([committed(A)]),
-		],
-		[A],
-		{
-			checks: [current(), current()],
-		},
-	);
-	await expect(
-		waitOn(pr, { timeout: 60 }, fixture.deps),
-	).rejects.toBeInstanceOf(WaitTimeout);
+	const fixture = setup([pull(), response([pushed()]), response([committed(A)]), response([committed(A)])], [A], {
+		checks: [current(), current()],
+	});
+	await expect(waitOn(pr, { timeout: 60 }, fixture.deps)).rejects.toBeInstanceOf(WaitTimeout);
 });
 
 test("a changed head during the commit listing fails rather than swallowing a push", async () => {
 	const fixture = setup([pull()], [A, B]);
-	await expect(waitOn(pr, {}, fixture.deps)).rejects.toThrow(
-		"head changed during setup",
-	);
+	await expect(waitOn(pr, {}, fixture.deps)).rejects.toThrow("head changed during setup");
 	expect(fixture.calls).toHaveLength(2);
 });
 
 test("malformed timestamps and unexpected 304 responses fail without phantom activity", async () => {
 	const invalid = setup([]);
-	await expect(
-		waitOn(pr, { since: "yesterday" }, invalid.deps),
-	).rejects.toThrow("invalid timestamp");
+	await expect(waitOn(pr, { since: "yesterday" }, invalid.deps)).rejects.toThrow("invalid timestamp");
 	expect(invalid.calls).toHaveLength(0);
 	const cached = setup([pull(), response([pushed()]), response(null, {}, 304)]);
-	await expect(waitOn(pr, {}, cached.deps)).rejects.toThrow(
-		"without a cached response",
-	);
+	await expect(waitOn(pr, {}, cached.deps)).rejects.toThrow("without a cached response");
 });
 
 test("a clean review's reaction on the PR body ends the wait", async () => {
-	const fixture = setup(
-		[pull(), response([pushed()]), response([committed(A)])],
-		[A],
-		{
-			graphql: [reactions([reacted("r1", "2026-10-07T12:05:00Z")])],
-		},
-	);
+	const fixture = setup([pull(), response([pushed()]), response([committed(A)])], [A], {
+		graphql: [reactions([reacted("r1", "2026-10-07T12:05:00Z")])],
+	});
 	const lines = await waitOn(pr, {}, fixture.deps);
 	expect(lines).toHaveLength(1);
 	expect(lines[0]).toMatch(
 		/^2026-10-07T12:05:00Z reacted:thumbs_up codex\[bot\] https:\/\/github.com\/example\/project\/pull\/1 q1\./,
 	);
-	expect(graphql(fixture)[0]).toMatchObject({
-		variables: { owner: "example", repo: "project", number: 1 },
-	});
+	expect(graphql(fixture)[0]).toMatchObject({ variables: { owner: "example", repo: "project", number: 1 } });
 });
 
 test("reactions on reviews are read from every page of reviews", async () => {
@@ -838,66 +667,33 @@ test("reactions on reviews are read from every page of reviews", async () => {
 		url: `https://github.com/example/project/pull/1#pullrequestreview-${id}`,
 		reactions: { nodes },
 	});
-	const fixture = setup(
-		[pull(), response([pushed()]), response([committed(A)])],
-		[A],
-		{
-			graphql: [
-				reactions([], [review(1, [])], {
-					hasNextPage: true,
-					endCursor: "next",
-				}),
-				reactions([], [review(2, [reacted("r2", POINT, "author", "EYES")])]),
-			],
-		},
-	);
+	const fixture = setup([pull(), response([pushed()]), response([committed(A)])], [A], {
+		graphql: [
+			reactions([], [review(1, [])], { hasNextPage: true, endCursor: "next" }),
+			reactions([], [review(2, [reacted("r2", POINT, "author", "EYES")])]),
+		],
+	});
 	const lines = await waitOn(pr, {}, fixture.deps);
 	expect(lines).toHaveLength(1);
-	expect(lines[0]).toContain(
-		"reacted:eyes author https://github.com/example/project/pull/1#pullrequestreview-2",
-	);
-	expect(graphql(fixture).map((body) => body.variables.after)).toEqual([
-		null,
-		"next",
-	]);
+	expect(lines[0]).toContain("reacted:eyes author https://github.com/example/project/pull/1#pullrequestreview-2");
+	expect(graphql(fixture).map((body) => body.variables.after)).toEqual([null, "next"]);
 });
 
 test("a review-thread reply wakes the waiter, but its own activity and a thread's first comment do not", async () => {
-	const fixture = setup(
-		[
-			pull(),
-			response([pushed()]),
-			response([committed(A)]),
-			response([committed(A)]),
+	const fixture = setup([pull(), response([pushed()]), response([committed(A)]), response([committed(A)])], [A], {
+		comments: [
+			response([replied(1, POINT, "reviewer", null), replied(2, POINT, "waiter")], { etag: '"c"' }),
+			response([replied(1, POINT, "reviewer", null), replied(2, POINT, "waiter"), replied(3)]),
 		],
-		[A],
-		{
-			comments: [
-				response(
-					[replied(1, POINT, "reviewer", null), replied(2, POINT, "waiter")],
-					{ etag: '"c"' },
-				),
-				response([
-					replied(1, POINT, "reviewer", null),
-					replied(2, POINT, "waiter"),
-					replied(3),
-				]),
-			],
-			graphql: [
-				reactions([reacted("r1", POINT, "waiter")]),
-				reactions([reacted("r1", POINT, "waiter")]),
-			],
-		},
-	);
+		graphql: [reactions([reacted("r1", POINT, "waiter")]), reactions([reacted("r1", POINT, "waiter")])],
+	});
 	const lines = await waitOn(pr, {}, fixture.deps);
 	expect(lines).toHaveLength(1);
 	expect(lines[0]).toMatch(
 		/^2026-10-07T12:00:00Z replied reviewer https:\/\/github.com\/example\/project\/pull\/1#discussion_r3 q1\./,
 	);
 	expect(fixture.sleeps).toEqual([300_000]);
-	const comments = fixture.sideCalls.filter((call) =>
-		call.path.includes("/comments"),
-	);
+	const comments = fixture.sideCalls.filter((call) => call.path.includes("/comments"));
 	expect(comments.map((call) => call.path)).toEqual([
 		`${base}/pulls/1/comments?per_page=100&since=2026-10-07T11:59:59.000Z`,
 		`${base}/pulls/1/comments?per_page=100&since=2026-10-07T11:59:59.000Z`,
@@ -906,13 +702,9 @@ test("a review-thread reply wakes the waiter, but its own activity and a thread'
 });
 
 test("resuming tracks replies and reactions separately, so neither replays nor hides the other", async () => {
-	const first = setup(
-		[pull(), response([pushed()]), response([committed(A)])],
-		[A],
-		{
-			graphql: [reactions([reacted("r1", "2026-10-07T12:05:00Z")])],
-		},
-	);
+	const first = setup([pull(), response([pushed()]), response([committed(A)])], [A], {
+		graphql: [reactions([reacted("r1", "2026-10-07T12:05:00Z")])],
+	});
 	const point = cursor(await waitOn(pr, {}, first.deps));
 	// A reply older than the reaction, first visible after the waiter returned.
 	const second = setup([response([committed(A)])], [A], {
@@ -923,23 +715,13 @@ test("resuming tracks replies and reactions separately, so neither replays nor h
 	expect(lines).toHaveLength(1);
 	expect(lines[0]).toMatch(/^2026-10-07T12:03:00Z replied reviewer /);
 	expect(second.sideCalls[0].path).toContain("since=2026-10-07T11:59:59.000Z");
-	const third = setup(
-		[response([committed(A)]), response([committed(A)])],
-		[A],
-		{
-			comments: [
-				response([replied(2, "2026-10-07T12:03:00Z")]),
-				response([replied(2, "2026-10-07T12:03:00Z")]),
-			],
-			graphql: [
-				reactions([reacted("r1", "2026-10-07T12:05:00Z")]),
-				reactions([
-					reacted("r1", "2026-10-07T12:05:00Z"),
-					reacted("r2", "2026-10-07T12:05:00Z"),
-				]),
-			],
-		},
-	);
+	const third = setup([response([committed(A)]), response([committed(A)])], [A], {
+		comments: [response([replied(2, "2026-10-07T12:03:00Z")]), response([replied(2, "2026-10-07T12:03:00Z")])],
+		graphql: [
+			reactions([reacted("r1", "2026-10-07T12:05:00Z")]),
+			reactions([reacted("r1", "2026-10-07T12:05:00Z"), reacted("r2", "2026-10-07T12:05:00Z")]),
+		],
+	});
 	const later = await waitOn(pr, { since: cursor(lines) }, third.deps);
 	expect(later).toHaveLength(1);
 	expect(later[0]).toContain("reacted:thumbs_up");
@@ -948,95 +730,66 @@ test("resuming tracks replies and reactions separately, so neither replays nor h
 });
 
 test("GraphQL errors fail loudly instead of hiding reactions", async () => {
-	const fixture = setup(
-		[pull(), response([pushed()]), response([committed(A)])],
-		[A],
-		{
-			graphql: [
-				response({
-					errors: [{ message: "Could not resolve to a PullRequest" }],
-				}),
-			],
-		},
-	);
-	await expect(waitOn(pr, {}, fixture.deps)).rejects.toThrow(
-		"GitHub GraphQL error",
-	);
+	const fixture = setup([pull(), response([pushed()]), response([committed(A)])], [A], {
+		graphql: [response({ errors: [{ message: "Could not resolve to a PullRequest" }] })],
+	});
+	await expect(waitOn(pr, {}, fixture.deps)).rejects.toThrow("GitHub GraphQL error");
 });
 
 const LATER = "2026-10-07T12:05:00Z";
 const LATEST = "2026-10-07T12:08:00Z";
 
 test("a required failure wakes the wait, naming the check and linking its details", async () => {
-	const fixture = setup(
-		[pull(), response([pushed()]), response([committed(A)])],
-		[A],
-		{
-			checks: [
-				checks([
-					{ name: "lint", result: "FAILURE", time: LATER },
-					{
-						name: "build and test",
-						required: true,
-						result: "TIMED_OUT",
-						time: LATEST,
-					},
-					{ name: "check", required: true },
-				]),
-			],
-			protected: ["build and test", "check"],
-		},
-	);
+	const fixture = setup([pull(), response([pushed()]), response([committed(A)])], [A], {
+		checks: [
+			checks([
+				{ name: "lint", result: "FAILURE", time: LATER },
+				{ name: "build and test", required: true, result: "TIMED_OUT", time: LATEST },
+				{ name: "check", required: true },
+			]),
+		],
+		protected: ["build and test", "check"],
+	});
 	const lines = await waitOn(pr, {}, fixture.deps);
 	expect(lines).toHaveLength(2);
 	expect(lines[0]).toContain("check:failed lint");
 	expect(lines[1]).toMatch(
 		/^2026-10-07T12:08:00Z checks:failed build_and_test https:\/\/github.com\/example\/project\/actions\/runs\/1\/job\/14 q1\./,
 	);
-	expect(fixture.checkCalls[0].body).toMatchObject({
-		variables: { owner: "example", repo: "project", number: 1 },
-	});
+	expect(fixture.checkCalls[0].body).toMatchObject({ variables: { owner: "example", repo: "project", number: 1 } });
 });
 
 test("an optional failure wakes separately, and resuming still waits for all checks before reporting a required pass", async () => {
-	const first = setup(
-		[pull(), response([pushed()]), response([committed(A)])],
-		[A],
-		{
-			checks: [
-				checks([
-					{ name: "lint", result: "FAILURE", time: LATER },
-					{ name: "check", required: true, result: "SUCCESS", time: LATER },
-					{ name: "test", required: true },
-				]),
-			],
-			ruled: ["check", "test"],
-		},
-	);
+	const first = setup([pull(), response([pushed()]), response([committed(A)])], [A], {
+		checks: [
+			checks([
+				{ name: "lint", result: "FAILURE", time: LATER },
+				{ name: "check", required: true, result: "SUCCESS", time: LATER },
+				{ name: "test", required: true },
+			]),
+		],
+		ruled: ["check", "test"],
+	});
 	const failed = await waitOn(pr, {}, first.deps);
 	expect(failed).toHaveLength(1);
 	expect(failed[0]).toMatch(/^2026-10-07T12:05:00Z check:failed lint /);
-	const next = setup(
-		[response([committed(A)]), response([committed(A)])],
-		[A],
-		{
-			checks: [
-				checks([
-					{ name: "lint", result: "FAILURE", time: LATER },
-					{ name: "check", required: true, result: "SUCCESS", time: LATER },
-					{ name: "test", required: true, result: "SKIPPED", time: LATEST },
-					{ name: "slow" },
-				]),
-				checks([
-					{ name: "lint", result: "FAILURE", time: LATER },
-					{ name: "check", required: true, result: "SUCCESS", time: LATER },
-					{ name: "test", required: true, result: "SKIPPED", time: LATEST },
-					{ name: "slow", result: "SUCCESS", time: LATER },
-				]),
-			],
-			ruled: ["check", "test"],
-		},
-	);
+	const next = setup([response([committed(A)]), response([committed(A)])], [A], {
+		checks: [
+			checks([
+				{ name: "lint", result: "FAILURE", time: LATER },
+				{ name: "check", required: true, result: "SUCCESS", time: LATER },
+				{ name: "test", required: true, result: "SKIPPED", time: LATEST },
+				{ name: "slow" },
+			]),
+			checks([
+				{ name: "lint", result: "FAILURE", time: LATER },
+				{ name: "check", required: true, result: "SUCCESS", time: LATER },
+				{ name: "test", required: true, result: "SKIPPED", time: LATEST },
+				{ name: "slow", result: "SUCCESS", time: LATER },
+			]),
+		],
+		ruled: ["check", "test"],
+	});
 	const lines = await waitOn(pr, { since: cursor(failed) }, next.deps);
 	expect(next.sleeps).toEqual([300_000]);
 	expect(lines).toHaveLength(1);
@@ -1049,28 +802,17 @@ test("an optional failure wakes separately, and resuming still waits for all che
 });
 
 test("classic protection that lists only contexts still names required checks", async () => {
-	const fixture = setup(
-		[
-			pull(),
-			response([pushed()]),
-			response([committed(A)]),
-			response([committed(A)]),
+	const fixture = setup([pull(), response([pushed()]), response([committed(A)]), response([committed(A)])], [A], {
+		checks: [
+			checks([{ name: "check", required: true, result: "SUCCESS", time: LATER }]),
+			checks([
+				{ name: "check", required: true, result: "SUCCESS", time: LATER },
+				{ name: "gate", required: true, result: "SUCCESS", time: LATEST },
+			]),
 		],
-		[A],
-		{
-			checks: [
-				checks([
-					{ name: "check", required: true, result: "SUCCESS", time: LATER },
-				]),
-				checks([
-					{ name: "check", required: true, result: "SUCCESS", time: LATER },
-					{ name: "gate", required: true, result: "SUCCESS", time: LATEST },
-				]),
-			],
-			protected: ["check", "gate"],
-			contextsOnly: true,
-		},
-	);
+		protected: ["check", "gate"],
+		contextsOnly: true,
+	});
 	const lines = await waitOn(pr, {}, fixture.deps);
 	expect(fixture.sleeps).toEqual([300_000]);
 	expect(lines).toHaveLength(1);
@@ -1078,85 +820,45 @@ test("classic protection that lists only contexts still names required checks", 
 });
 
 test("a gated base's quest land check, which no head carries, never holds back checks:passed", async () => {
-	const fixture = setup(
-		[pull(), response([pushed()]), response([committed(A)])],
-		[A],
-		{
-			checks: [
-				checks([
-					{ name: "check", required: true, result: "SUCCESS", time: LATER },
-				]),
-			],
-			ruled: ["check", "quest land"],
-		},
-	);
+	const fixture = setup([pull(), response([pushed()]), response([committed(A)])], [A], {
+		checks: [checks([{ name: "check", required: true, result: "SUCCESS", time: LATER }])],
+		ruled: ["check", "quest land"],
+	});
 	const lines = await waitOn(pr, {}, fixture.deps);
 	expect(lines).toHaveLength(1);
 	expect(lines[0]).toMatch(/^2026-10-07T12:05:00Z checks:passed check /);
 });
 
 test("a rerun supersedes a cancelled run of a required check, which never wakes the wait as failed", async () => {
-	const fixture = setup(
-		[
-			pull(),
-			response([pushed()]),
-			response([committed(A)]),
-			response([committed(A)]),
+	const fixture = setup([pull(), response([pushed()]), response([committed(A)]), response([committed(A)])], [A], {
+		checks: [
+			checks([
+				{ name: "check", required: true, result: "CANCELLED", time: LATER },
+				{ name: "check", required: true },
+			]),
+			checks([
+				{ name: "check", required: true, result: "SUCCESS", time: LATEST, id: 2 },
+				{ name: "check", required: true, result: "CANCELLED", time: LATER, id: 1 },
+			]),
 		],
-		[A],
-		{
-			checks: [
-				checks([
-					{ name: "check", required: true, result: "CANCELLED", time: LATER },
-					{ name: "check", required: true },
-				]),
-				checks([
-					{
-						name: "check",
-						required: true,
-						result: "SUCCESS",
-						time: LATEST,
-						id: 2,
-					},
-					{
-						name: "check",
-						required: true,
-						result: "CANCELLED",
-						time: LATER,
-						id: 1,
-					},
-				]),
-			],
-			protected: ["check"],
-		},
-	);
+		protected: ["check"],
+	});
 	const lines = await waitOn(pr, {}, fixture.deps);
 	expect(fixture.sleeps).toEqual([300_000]);
 	expect(lines).toHaveLength(1);
 	expect(lines[0]).toMatch(/^2026-10-07T12:08:00Z checks:passed check /);
-	const query = (fixture.checkCalls[0].body as { query: string }).query.replace(
-		/\s+/g,
-		" ",
-	);
+	const query = (fixture.checkCalls[0].body as { query: string }).query.replace(/\s+/g, " ");
 	expect(query).toContain("... on CheckRun { databaseId name");
 	expect(query).toContain("checkSuite { databaseId status app { databaseId }");
 });
 
 test("optional checks never stand in for required checks that have not started", async () => {
 	const fixture = setup(
-		[
-			pull(),
-			response([pushed()]),
-			response([committed(A)]),
-			response([committed(A)]),
-			response([committed(A)]),
-		],
+		[pull(), response([pushed()]), response([committed(A)]), response([committed(A)]), response([committed(A)])],
 		[A],
 		{
 			checks: [
-				checks([
-					{ name: "lint", result: "FAILURE", time: "2026-10-07T11:59:00Z" },
-				]),
+				checks([{ name: "lint", result: "FAILURE", time: "2026-10-07T11:59:00Z" }]),
 				checks([
 					{ name: "lint", result: "FAILURE", time: "2026-10-07T11:59:00Z" },
 					{ name: "check", required: true, result: "SUCCESS", time: LATER },
@@ -1178,41 +880,22 @@ test("optional checks never stand in for required checks that have not started",
 });
 
 test("a required check named on a later page of rules holds back checks:passed", async () => {
-	const fixture = setup(
-		[
-			pull(),
-			response([pushed()]),
-			response([committed(A)]),
-			response([committed(A)]),
+	const fixture = setup([pull(), response([pushed()]), response([committed(A)]), response([committed(A)])], [A], {
+		checks: [
+			checks([{ name: "check", required: true, result: "SUCCESS", time: LATER }]),
+			checks([
+				{ name: "check", required: true, result: "SUCCESS", time: LATER },
+				{ name: "deploy", required: true, result: "SUCCESS", time: LATEST, app: 42 },
+			]),
 		],
-		[A],
-		{
-			checks: [
-				checks([
-					{ name: "check", required: true, result: "SUCCESS", time: LATER },
-				]),
-				checks([
-					{ name: "check", required: true, result: "SUCCESS", time: LATER },
-					{
-						name: "deploy",
-						required: true,
-						result: "SUCCESS",
-						time: LATEST,
-						app: 42,
-					},
-				]),
-			],
-			ruled: ["check"],
-			rules: [
-				{
-					type: "required_status_checks",
-					parameters: {
-						required_status_checks: [{ context: "deploy", integration_id: 42 }],
-					},
-				},
-			],
-		},
-	);
+		ruled: ["check"],
+		rules: [
+			{
+				type: "required_status_checks",
+				parameters: { required_status_checks: [{ context: "deploy", integration_id: 42 }] },
+			},
+		],
+	});
 	const lines = await waitOn(pr, {}, fixture.deps);
 	expect(fixture.sleeps).toEqual([300_000]);
 	expect(lines).toHaveLength(1);
@@ -1225,50 +908,19 @@ test("a required check named on a later page of rules holds back checks:passed",
 });
 
 test("a required check from another app than its requirement names holds back checks:passed", async () => {
-	const fixture = setup(
-		[
-			pull(),
-			response([pushed()]),
-			response([committed(A)]),
-			response([committed(A)]),
+	const fixture = setup([pull(), response([pushed()]), response([committed(A)]), response([committed(A)])], [A], {
+		checks: [
+			checks([{ name: "check", required: true, result: "SUCCESS", time: LATER, app: 99 }]),
+			checks([
+				{ name: "check", required: true, result: "SUCCESS", time: LATER, app: 99 },
+				{ name: "check", required: true, result: "SUCCESS", time: LATEST, id: 5 },
+			]),
 		],
-		[A],
-		{
-			checks: [
-				checks([
-					{
-						name: "check",
-						required: true,
-						result: "SUCCESS",
-						time: LATER,
-						app: 99,
-					},
-				]),
-				checks([
-					{
-						name: "check",
-						required: true,
-						result: "SUCCESS",
-						time: LATER,
-						app: 99,
-					},
-					{
-						name: "check",
-						required: true,
-						result: "SUCCESS",
-						time: LATEST,
-						id: 5,
-					},
-				]),
-			],
-			ruled: ["check"],
-		},
-	);
+		ruled: ["check"],
+	});
 	const lines = await waitOn(pr, {}, fixture.deps);
 	expect(fixture.sleeps).toEqual([300_000]);
-	expect(lines).toEqual([
-		expect.stringMatching(/^2026-10-07T12:08:00Z checks:passed check /),
-	]);
+	expect(lines).toEqual([expect.stringMatching(/^2026-10-07T12:08:00Z checks:passed check /)]);
 });
 
 test("a cancelled check a newer run replaced never fails the wait, which stays busy until that run finishes", async () => {
@@ -1288,86 +940,40 @@ test("a cancelled check a newer run replaced never fails the wait, which stays b
 		id: 1,
 		suite: 10,
 	};
-	const fixture = setup(
-		[
-			pull(),
-			response([pushed()]),
-			response([committed(A)]),
-			response([committed(A)]),
+	const fixture = setup([pull(), response([pushed()]), response([committed(A)]), response([committed(A)])], [A], {
+		checks: [
+			checks([cancelled, { name: "check", required: true, result: "SUCCESS", time: LATER, id: 2 }]),
+			checks([
+				cancelled,
+				{ name: "check", required: true, result: "SUCCESS", time: LATER, id: 2 },
+				{ name: "later", result: "SUCCESS", time: LATEST, id: 3 },
+			]),
 		],
-		[A],
-		{
-			checks: [
-				checks([
-					cancelled,
-					{
-						name: "check",
-						required: true,
-						result: "SUCCESS",
-						time: LATER,
-						id: 2,
-					},
-				]),
-				checks([
-					cancelled,
-					{
-						name: "check",
-						required: true,
-						result: "SUCCESS",
-						time: LATER,
-						id: 2,
-					},
-					{ name: "later", result: "SUCCESS", time: LATEST, id: 3 },
-				]),
-			],
-			ruled: ["check"],
-			runs: [
-				[run(1, "completed"), run(2, "queued")],
-				[
-					run(1, "completed"),
-					{ ...run(2, "completed"), run_started_at: "2026-10-07T12:02:00Z" },
-				],
-			],
-		},
-	);
+		ruled: ["check"],
+		runs: [
+			[run(1, "completed"), run(2, "queued")],
+			[run(1, "completed"), { ...run(2, "completed"), run_started_at: "2026-10-07T12:02:00Z" }],
+		],
+	});
 	const lines = await waitOn(pr, {}, fixture.deps);
 	expect(fixture.sleeps).toEqual([300_000]);
-	expect(lines).toEqual([
-		expect.stringMatching(/^2026-10-07T12:08:00Z checks:passed check /),
-	]);
+	expect(lines).toEqual([expect.stringMatching(/^2026-10-07T12:08:00Z checks:passed check /)]);
 });
 
 const CI = ".github/workflows/ci.yml";
-const workflowRule = {
-	type: "workflows",
-	parameters: { workflows: [{ path: CI, repository_id: 1 }] },
-};
+const workflowRule = { type: "workflows", parameters: { workflows: [{ path: CI, repository_id: 1 }] } };
 
 test("a required workflow requires its jobs, keeps optional checks optional, and holds back checks:passed until its run finishes", async () => {
 	const fixture = setup(
-		[
-			pull(),
-			response([pushed()]),
-			response([committed(A)]),
-			response([committed(A)]),
-			response([committed(A)]),
-		],
+		[pull(), response([pushed()]), response([committed(A)]), response([committed(A)]), response([committed(A)])],
 		[A],
 		{
 			checks: [
-				checks([
-					{ name: "lint", result: "FAILURE", time: "2026-10-07T11:59:00Z" },
-				]),
+				checks([{ name: "lint", result: "FAILURE", time: "2026-10-07T11:59:00Z" }]),
 				// The run's next job has not been created yet.
 				checks([
 					{ name: "lint", result: "FAILURE", time: "2026-10-07T11:59:00Z" },
-					{
-						name: "build",
-						result: "SUCCESS",
-						time: LATER,
-						workflow: CI,
-						running: true,
-					},
+					{ name: "build", result: "SUCCESS", time: LATER, workflow: CI, running: true },
 				]),
 				checks([
 					{ name: "lint", result: "FAILURE", time: "2026-10-07T11:59:00Z" },
@@ -1385,86 +991,50 @@ test("a required workflow requires its jobs, keeps optional checks optional, and
 });
 
 test("a failing job in a required workflow wakes the wait", async () => {
-	const fixture = setup(
-		[pull(), response([pushed()]), response([committed(A)])],
-		[A],
-		{
-			checks: [
-				checks([
-					{ name: "lint", result: "SUCCESS", time: LATER },
-					{
-						name: "build",
-						result: "FAILURE",
-						time: LATEST,
-						workflow: CI,
-						running: true,
-					},
-				]),
-			],
-			rules: [workflowRule],
-		},
-	);
+	const fixture = setup([pull(), response([pushed()]), response([committed(A)])], [A], {
+		checks: [
+			checks([
+				{ name: "lint", result: "SUCCESS", time: LATER },
+				{ name: "build", result: "FAILURE", time: LATEST, workflow: CI, running: true },
+			]),
+		],
+		rules: [workflowRule],
+	});
 	const lines = await waitOn(pr, {}, fixture.deps);
 	expect(lines).toHaveLength(1);
 	expect(lines[0]).toMatch(/^2026-10-07T12:08:00Z checks:failed build /);
 });
 
 test("checks:passed is dated when the head goes idle, after required checks finished before the start", async () => {
-	const fixture = setup(
-		[
-			pull(),
-			response([pushed()]),
-			response([committed(A)]),
-			response([committed(A)]),
+	const fixture = setup([pull(), response([pushed()]), response([committed(A)]), response([committed(A)])], [A], {
+		checks: [
+			checks([{ name: "check", required: true, result: "SUCCESS", time: POINT }, { name: "slow" }]),
+			checks([
+				{ name: "check", required: true, result: "SUCCESS", time: POINT },
+				{ name: "slow", result: "SUCCESS", time: LATEST },
+			]),
 		],
-		[A],
-		{
-			checks: [
-				checks([
-					{ name: "check", required: true, result: "SUCCESS", time: POINT },
-					{ name: "slow" },
-				]),
-				checks([
-					{ name: "check", required: true, result: "SUCCESS", time: POINT },
-					{ name: "slow", result: "SUCCESS", time: LATEST },
-				]),
-			],
-			protected: ["check"],
-		},
-	);
+		protected: ["check"],
+	});
 	const lines = await waitOn(pr, { since: LATER }, fixture.deps);
 	expect(fixture.sleeps).toEqual([300_000]);
 	expect(lines).toHaveLength(1);
 	expect(lines[0]).toMatch(/^2026-10-07T12:08:00Z checks:passed check /);
-	const query = (fixture.checkCalls[0].body as { query: string }).query.replace(
-		/\s+/g,
-		" ",
-	);
+	const query = (fixture.checkCalls[0].body as { query: string }).query.replace(/\s+/g, " ");
 	expect(query).toContain("... on CheckRun { databaseId name");
 	expect(query).toContain("checkSuite { databaseId status app { databaseId }");
 });
 
 test("with no required checks, an unfinished workflow run holds back checks:passed", async () => {
-	const fixture = setup(
-		[
-			pull(),
-			response([pushed()]),
-			response([committed(A)]),
-			response([committed(A)]),
+	const fixture = setup([pull(), response([pushed()]), response([committed(A)]), response([committed(A)])], [A], {
+		checks: [
+			checks([{ name: "build", result: "SUCCESS", time: LATER, running: true }]),
+			checks([
+				{ name: "build", result: "SUCCESS", time: LATER },
+				{ name: "gate", result: "SUCCESS", time: LATEST },
+			]),
 		],
-		[A],
-		{
-			checks: [
-				checks([
-					{ name: "build", result: "SUCCESS", time: LATER, running: true },
-				]),
-				checks([
-					{ name: "build", result: "SUCCESS", time: LATER },
-					{ name: "gate", result: "SUCCESS", time: LATEST },
-				]),
-			],
-		},
-	);
+	});
 	const lines = await waitOn(pr, {}, fixture.deps);
 	expect(fixture.sleeps).toEqual([300_000]);
 	expect(lines).toHaveLength(1);
@@ -1473,13 +1043,7 @@ test("with no required checks, an unfinished workflow run holds back checks:pass
 
 test("a repository with no required checks requires every check, commit statuses included", async () => {
 	const fixture = setup(
-		[
-			pull(),
-			response([pushed()]),
-			response([committed(A)]),
-			response([committed(A)]),
-			response([committed(A)]),
-		],
+		[pull(), response([pushed()]), response([committed(A)]), response([committed(A)]), response([committed(A)])],
 		[A],
 		{
 			checks: [
@@ -1504,23 +1068,11 @@ test("a repository with no required checks requires every check, commit statuses
 });
 
 test("results reached before an explicit starting point are not reported", async () => {
-	const fixture = setup(
-		[pull(), response([pushed()]), response([committed(A)])],
-		[A],
-		{
-			checks: [
-				checks([
-					{ name: "check", required: true, result: "FAILURE", time: LATER },
-				]),
-			],
-			protected: ["check"],
-		},
-	);
-	const timeout = await waitOn(
-		pr,
-		{ since: LATEST, timeout: 10 },
-		fixture.deps,
-	).catch((error: unknown) => error);
+	const fixture = setup([pull(), response([pushed()]), response([committed(A)])], [A], {
+		checks: [checks([{ name: "check", required: true, result: "FAILURE", time: LATER }])],
+		protected: ["check"],
+	});
+	const timeout = await waitOn(pr, { since: LATEST, timeout: 10 }, fixture.deps).catch((error: unknown) => error);
 	expect(timeout).toBeInstanceOf(WaitTimeout);
 });
 
@@ -1528,56 +1080,29 @@ test("a resumed wait never replays a reported result, but a push starts over for
 	const failing = (head: string, time = LATER) =>
 		checks([{ name: "check", required: true, result: "FAILURE", time }], head);
 	const protect = { protected: ["check"] };
-	const first = setup(
-		[pull(), response([pushed()]), response([committed(A)])],
-		[A],
-		{
-			checks: [failing(A)],
-			...protect,
-		},
-	);
+	const first = setup([pull(), response([pushed()]), response([committed(A)])], [A], {
+		checks: [failing(A)],
+		...protect,
+	});
 	const reported = await waitOn(pr, {}, first.deps);
 	expect(reported[0]).toContain("checks:failed check");
 	// The same failure is not reported again; the push is.
-	const second = setup(
-		[response([committed(A)]), response([committed(A), committed(B)])],
-		[A],
-		{
-			checks: [failing(A), failing(A)],
-			...protect,
-		},
-	);
-	const pushedLines = await waitOn(
-		pr,
-		{ since: cursor(reported) },
-		second.deps,
-	);
+	const second = setup([response([committed(A)]), response([committed(A), committed(B)])], [A], {
+		checks: [failing(A), failing(A)],
+		...protect,
+	});
+	const pushedLines = await waitOn(pr, { since: cursor(reported) }, second.deps);
 	expect(second.sleeps).toEqual([300_000]);
 	expect(pushedLines).toHaveLength(1);
 	expect(pushedLines[0]).toMatch(new RegExp(`^${B} committed `));
 	// The new head's failure is reported even though the old head's was.
-	const third = setup([response([committed(A), committed(B)])], [A], {
-		checks: [failing(B, LATEST)],
-		...protect,
-	});
+	const third = setup([response([committed(A), committed(B)])], [A], { checks: [failing(B, LATEST)], ...protect });
 	const again = await waitOn(pr, { since: cursor(pushedLines) }, third.deps);
 	expect(again).toHaveLength(1);
 	expect(again[0]).toMatch(/^2026-10-07T12:08:00Z checks:failed check /);
 	// A later pass on that head is still reported once.
 	const fourth = setup([response([committed(A), committed(B)])], [A], {
-		checks: [
-			checks(
-				[
-					{
-						name: "check",
-						required: true,
-						result: "SUCCESS",
-						time: "2026-10-07T12:09:00Z",
-					},
-				],
-				B,
-			),
-		],
+		checks: [checks([{ name: "check", required: true, result: "SUCCESS", time: "2026-10-07T12:09:00Z" }], B)],
 		...protect,
 	});
 	const passed = await waitOn(pr, { since: cursor(again) }, fourth.deps);
@@ -1586,82 +1111,42 @@ test("a resumed wait never replays a reported result, but a push starts over for
 });
 
 test("a timed-out wait's cursor still reports a result reached during the first wait", async () => {
-	const first = setup(
-		[pull(), response([pushed()]), response([committed(A)])],
-		[A],
-		{
-			checks: [checks([{ name: "check", required: true }])],
-			protected: ["check"],
-		},
-	);
-	const timeout = await waitOn(pr, { timeout: 10 }, first.deps).catch(
-		(error: unknown) => error,
-	);
-	const second = setup([response([committed(A)])], [A], {
-		checks: [
-			checks([
-				{ name: "check", required: true, result: "SUCCESS", time: LATER },
-			]),
-		],
+	const first = setup([pull(), response([pushed()]), response([committed(A)])], [A], {
+		checks: [checks([{ name: "check", required: true }])],
 		protected: ["check"],
 	});
-	const lines = await waitOn(
-		pr,
-		{ since: (timeout as WaitTimeout).cursor },
-		second.deps,
-	);
+	const timeout = await waitOn(pr, { timeout: 10 }, first.deps).catch((error: unknown) => error);
+	const second = setup([response([committed(A)])], [A], {
+		checks: [checks([{ name: "check", required: true, result: "SUCCESS", time: LATER }])],
+		protected: ["check"],
+	});
+	const lines = await waitOn(pr, { since: (timeout as WaitTimeout).cursor }, second.deps);
 	expect(lines).toHaveLength(1);
 	expect(lines[0]).toContain("checks:passed check");
 });
 
 test("checks are read from every page, and a head racing the read waits for the next poll", async () => {
 	const page = { hasNextPage: true, endCursor: "next" };
-	const fixture = setup(
-		[
-			pull(),
-			response([pushed()]),
-			response([committed(A)]),
-			response([committed(A)]),
+	const fixture = setup([pull(), response([pushed()]), response([committed(A)]), response([committed(A)])], [A], {
+		checks: [
+			checks([{ name: "check", required: true, result: "FAILURE", time: LATER }], A, undefined, B),
+			checks([{ name: "check", required: true, result: "SUCCESS", time: LATER }], A, page),
+			checks([{ name: "test", required: true, result: "FAILURE", time: LATEST }]),
 		],
-		[A],
-		{
-			checks: [
-				checks(
-					[{ name: "check", required: true, result: "FAILURE", time: LATER }],
-					A,
-					undefined,
-					B,
-				),
-				checks(
-					[{ name: "check", required: true, result: "SUCCESS", time: LATER }],
-					A,
-					page,
-				),
-				checks([
-					{ name: "test", required: true, result: "FAILURE", time: LATEST },
-				]),
-			],
-			protected: ["check", "test"],
-		},
-	);
+		protected: ["check", "test"],
+	});
 	const lines = await waitOn(pr, {}, fixture.deps);
 	expect(fixture.sleeps).toEqual([300_000]);
 	expect(lines).toHaveLength(1);
 	expect(lines[0]).toMatch(/^2026-10-07T12:08:00Z checks:failed test /);
-	expect(
-		fixture.checkCalls.map(
-			(call) =>
-				(call.body as { variables: { after: unknown } }).variables.after,
-		),
-	).toEqual([null, null, "next"]);
+	expect(fixture.checkCalls.map((call) => (call.body as { variables: { after: unknown } }).variables.after)).toEqual([
+		null,
+		null,
+		"next",
+	]);
 });
 
-function edited(
-	id: number,
-	updated = LATER,
-	body = "Review completed",
-	login = "codex[bot]",
-) {
+function edited(id: number, updated = LATER, body = "Review completed", login = "codex[bot]") {
 	return {
 		id,
 		body,
@@ -1673,29 +1158,16 @@ function edited(
 }
 
 test("edited bot comments wake once, including different edits in the same second", async () => {
-	const first = setup(
-		[pull(), response([pushed()]), response([committed(A)])],
-		[A],
-		{
-			edits: [response([edited(1)])],
-		},
-	);
+	const first = setup([pull(), response([pushed()]), response([committed(A)])], [A], {
+		edits: [response([edited(1)])],
+	});
 	const lines = await waitOn(pr, {}, first.deps);
 	expect(lines).toHaveLength(1);
 	expect(lines[0]).toMatch(/^2026-10-07T12:05:00Z edited codex\[bot\] /);
-	expect(
-		Buffer.from(cursor(lines).slice(3), "base64url").toString(),
-	).not.toContain("Review completed");
-	const resumed = setup(
-		[response([committed(A)]), response([committed(A)])],
-		[A],
-		{
-			edits: [
-				response([edited(1)]),
-				response([edited(1, LATER, "Security review completed")]),
-			],
-		},
-	);
+	expect(Buffer.from(cursor(lines).slice(3), "base64url").toString()).not.toContain("Review completed");
+	const resumed = setup([response([committed(A)]), response([committed(A)])], [A], {
+		edits: [response([edited(1)]), response([edited(1, LATER, "Security review completed")])],
+	});
 	const changed = await waitOn(pr, { since: cursor(lines) }, resumed.deps);
 	expect(resumed.sleeps).toEqual([300_000]);
 	expect(changed[0]).toContain(" edited codex[bot] ");
@@ -1704,27 +1176,14 @@ test("edited bot comments wake once, including different edits in the same secon
 test("edits reread every creation-ordered page, so an old first-page comment can change", async () => {
 	const page2 = `${base}/issues/1/comments?per_page=100&page=2`;
 	const untouched = { ...edited(1, POINT), created_at: POINT };
-	const fixture = setup(
-		[
-			pull(),
-			response([pushed()]),
-			response([committed(A)]),
-			response([committed(A)]),
+	const fixture = setup([pull(), response([pushed()]), response([committed(A)]), response([committed(A)])], [A], {
+		edits: [
+			response([untouched], { link: `<https://api.github.com${page2}>; rel="next"` }),
+			response([]),
+			response([edited(1)]),
 		],
-		[A],
-		{
-			edits: [
-				response([untouched], {
-					link: `<https://api.github.com${page2}>; rel="next"`,
-				}),
-				response([]),
-				response([edited(1)]),
-			],
-		},
-	);
-	expect((await waitOn(pr, {}, fixture.deps))[0]).toContain(
-		" edited codex[bot] ",
-	);
+	});
+	expect((await waitOn(pr, {}, fixture.deps))[0]).toContain(" edited codex[bot] ");
 	expect(fixture.editCalls.map((call) => call.path)).toEqual([
 		`${base}/issues/1/comments?per_page=100&since=2026-10-07T11:59:59.000Z`,
 		page2,
@@ -1733,19 +1192,15 @@ test("edits reread every creation-ordered page, so an old first-page comment can
 });
 
 test("a later failing optional check cannot name the aggregate required pass", async () => {
-	const fixture = setup(
-		[pull(), response([pushed()]), response([committed(A)])],
-		[A],
-		{
-			protected: ["check"],
-			checks: [
-				checks([
-					{ name: "check", required: true, result: "SUCCESS", time: LATER },
-					{ name: "optional", result: "FAILURE", time: LATEST },
-				]),
-			],
-		},
-	);
+	const fixture = setup([pull(), response([pushed()]), response([committed(A)])], [A], {
+		protected: ["check"],
+		checks: [
+			checks([
+				{ name: "check", required: true, result: "SUCCESS", time: LATER },
+				{ name: "optional", result: "FAILURE", time: LATEST },
+			]),
+		],
+	});
 	const lines = await waitOn(pr, {}, fixture.deps);
 	expect(lines).toHaveLength(2);
 	expect(lines[0]).toMatch(/^2026-10-07T12:08:00Z check:failed optional /);

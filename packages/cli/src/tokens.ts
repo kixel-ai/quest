@@ -5,12 +5,7 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { SERVER_URL } from "./query";
-import {
-	configDirectory,
-	isObject,
-	readObject,
-	writeObject,
-} from "./user-config";
+import { configDirectory, isObject, readObject, writeObject } from "./user-config";
 import { acquire, unlock, waiting } from "./worktree";
 
 /** Kixel Quest's own URL. */
@@ -47,16 +42,8 @@ export function kixelUrl(env: NodeJS.ProcessEnv): string {
 	if (url.protocol !== "https:" && !(url.protocol === "http:" && loopback))
 		throw new Error(`${KIXEL_QUEST_URL}: ${named} is not an HTTPS URL`);
 	// Kixel Quest's routes sit at the root of its origin.
-	if (
-		url.pathname !== "/" ||
-		url.search ||
-		url.hash ||
-		url.username ||
-		url.password
-	)
-		throw new Error(
-			`${KIXEL_QUEST_URL}: ${named} is not an origin, such as ${KIXEL_QUEST}`,
-		);
+	if (url.pathname !== "/" || url.search || url.hash || url.username || url.password)
+		throw new Error(`${KIXEL_QUEST_URL}: ${named} is not an origin, such as ${KIXEL_QUEST}`);
 	return url.origin;
 }
 
@@ -69,14 +56,11 @@ export const INGEST_TOKEN = "QUEST_INGEST_TOKEN";
  * The ingest server `env` names, as its origin, with this host's static bearer token for it, or null without a token,
  * as on a host that only queries. A token without a URL, a clear-text URL to another host, or a URL with a path throws.
  */
-export function ingestTarget(
-	env: NodeJS.ProcessEnv,
-): { url: string; token: string } | null {
+export function ingestTarget(env: NodeJS.ProcessEnv): { url: string; token: string } | null {
 	const named = env[INGEST_URL]?.trim() ?? "";
 	const token = env[INGEST_TOKEN]?.trim() ?? "";
 	if (token === "") return null;
-	if (named === "")
-		throw new Error(`${INGEST_TOKEN} is set without ${INGEST_URL}`);
+	if (named === "") throw new Error(`${INGEST_TOKEN} is set without ${INGEST_URL}`);
 	let url: URL;
 	try {
 		url = new URL(named);
@@ -86,13 +70,7 @@ export function ingestTarget(
 	const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
 	if (url.protocol !== "https:" && !(url.protocol === "http:" && loopback))
 		throw new Error(`${INGEST_URL}: ${named} is not an HTTPS URL`);
-	if (
-		url.pathname !== "/" ||
-		url.search ||
-		url.hash ||
-		url.username ||
-		url.password
-	)
+	if (url.pathname !== "/" || url.search || url.hash || url.username || url.password)
 		throw new Error(`${INGEST_URL}: ${named} is not an origin`);
 	return { url: url.origin, token };
 }
@@ -105,50 +83,35 @@ export function telemetryUrl(env: NodeJS.ProcessEnv): string {
 
 /** How to replace a refused telemetry credential for this destination. */
 export const telemetryRecovery = (url: string) =>
-	url.endsWith("/ingest")
-		? "QUEST_INGEST_TOKEN changes"
-		: "`quest login` signs in again";
+	url.endsWith("/ingest") ? "QUEST_INGEST_TOKEN changes" : "`quest login` signs in again";
 
 /** Resolve the token for a queued destination only in its original posting mode. */
-export function telemetryToken(
-	url: string,
-	env: NodeJS.ProcessEnv,
-): string | null {
+export function telemetryToken(url: string, env: NodeJS.ProcessEnv): string | null {
 	const target = ingestTarget(env);
 	if (target) return url === target.url + "/ingest" ? target.token : null;
 	return url.endsWith("/ingest") ? null : tokenFor(url, env);
 }
 
 /** The token this host signed in to `url` with, or null. */
-export function tokenFor(
-	url: string,
-	env: NodeJS.ProcessEnv = process.env,
-): string | null {
+export function tokenFor(url: string, env: NodeJS.ProcessEnv = process.env): string | null {
 	return loginFor(url, env)?.token ?? null;
 }
 
 /** This host's sign-in or pre-login choice for `url`, or null. */
-export function loginFor(
-	url: string,
-	env: NodeJS.ProcessEnv = process.env,
-): Login | null {
+export function loginFor(url: string, env: NodeJS.ProcessEnv = process.env): Login | null {
 	const logins = readLogins(env);
 	return effectiveLogin(logins[url] ?? null, readDeclines(env)[url]);
 }
 
 /** The token this host signed in to `url` with, failing with what to run when it has none. */
-export function requireToken(
-	url: string,
-	env: NodeJS.ProcessEnv = process.env,
-): string {
+export function requireToken(url: string, env: NodeJS.ProcessEnv = process.env): string {
 	const token = tokenFor(url, env);
 	if (token === null) throw new Error(notSignedIn(url));
 	return token;
 }
 
 /** What a host holding no token for `url` is told. */
-export const notSignedIn = (url: string) =>
-	`this host is not signed in to ${url}; run \`quest login\``;
+export const notSignedIn = (url: string) => `this host is not signed in to ${url}; run \`quest login\``;
 
 /** Read and update one origin together, preserving changes from other Quest commands. */
 export function updateLogin(
@@ -169,10 +132,7 @@ export function updateLogin(
 }
 
 /** Save a transcript decline without waiting for any in-flight collection. */
-export function declineTranscripts(
-	url: string,
-	env: NodeJS.ProcessEnv,
-): Promise<void> {
+export function declineTranscripts(url: string, env: NodeJS.ProcessEnv): Promise<void> {
 	readLogins(env);
 	return waiting(() =>
 		changeDeclines(env, (declines) => {
@@ -185,19 +145,12 @@ export function declineTranscripts(
 /** Hold the sign-ins lock across a collection so its replacement token can always be saved. */
 export async function holdingLogins<T>(
 	env: NodeJS.ProcessEnv,
-	action: (
-		change: (
-			url: string,
-			update: (current: Login | null) => Login | null,
-		) => void,
-	) => Promise<T>,
+	action: (change: (url: string, update: (current: Login | null) => Login | null) => void) => Promise<T>,
 ): Promise<T> {
 	const lock = lockPath(tokensPath(env));
 	const owner = await waiting(() => acquire(lock, "sign-ins file"));
 	try {
-		return await action((url, update) =>
-			applyLogin(url, env, update, readDeclines(env)[url]),
-		);
+		return await action((url, update) => applyLogin(url, env, update, readDeclines(env)[url]));
 	} finally {
 		unlock(lock, owner);
 	}
@@ -224,8 +177,7 @@ function applyLogin(
 	return next;
 }
 
-const declinesPath = (env: NodeJS.ProcessEnv) =>
-	join(configDirectory(env), "transcript-declines.json");
+const declinesPath = (env: NodeJS.ProcessEnv) => join(configDirectory(env), "transcript-declines.json");
 
 function readDeclines(env: NodeJS.ProcessEnv): Record<string, string> {
 	const path = declinesPath(env);
@@ -235,10 +187,7 @@ function readDeclines(env: NodeJS.ProcessEnv): Record<string, string> {
 	return declines as Record<string, string>;
 }
 
-function changeDeclines(
-	env: NodeJS.ProcessEnv,
-	update: (declines: Record<string, string>) => boolean,
-): void {
+function changeDeclines(env: NodeJS.ProcessEnv, update: (declines: Record<string, string>) => boolean): void {
 	const path = declinesPath(env);
 	const lock = lockPath(path);
 	const owner = acquire(lock, "transcript declines file");
@@ -251,10 +200,7 @@ function changeDeclines(
 }
 
 // A decline can land between a sign-in's read and write. A token can only acknowledge the marker it saw.
-function effectiveLogin(
-	login: Login | null,
-	decline: string | undefined,
-): Login | null {
+function effectiveLogin(login: Login | null, decline: string | undefined): Login | null {
 	if (decline === undefined || decline === login?.decline) return login;
 	return { token: login?.token ?? null, transcripts: false, decline };
 }
@@ -265,17 +211,14 @@ function readLogins(env: NodeJS.ProcessEnv): Record<string, Login> {
 	for (const [url, login] of Object.entries(logins)) {
 		if (
 			!isObject(login) ||
-			(login.token !== null &&
-				(typeof login.token !== "string" || login.token === "")) ||
+			(login.token !== null && (typeof login.token !== "string" || login.token === "")) ||
 			typeof login.transcripts !== "boolean"
 		)
 			throw new Error(
 				`${path}: the sign-in to ${url} is not {"token": "..." or null, "transcripts": true or false}`,
 			);
 		if (login.decline !== undefined && typeof login.decline !== "string")
-			throw new Error(
-				`${path}: the decline revision for ${url} must be a string`,
-			);
+			throw new Error(`${path}: the decline revision for ${url} must be a string`);
 	}
 	return logins as Record<string, Login>;
 }

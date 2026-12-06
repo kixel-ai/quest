@@ -20,8 +20,7 @@ import {
 } from "../packages/cli/src/cache-push";
 import { initRepository, tempDir } from "./fixture";
 
-const sha256 = (bytes: Uint8Array | string) =>
-	createHash("sha256").update(bytes).digest();
+const sha256 = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest();
 
 /** A SHA-256 from Nix's base 32, decoded as Kixel Quest's Worker decodes a NAR key (narChecksum in its narinfo.ts). */
 function fromNix32(text: string): Uint8Array {
@@ -33,23 +32,16 @@ function fromNix32(text: string): Uint8Array {
 		const i = bit >> 3;
 		const j = bit & 7;
 		bytes[i] = (bytes[i] ?? 0) | ((digit << j) & 0xff);
-		if (i + 1 < bytes.length)
-			bytes[i + 1] = (bytes[i + 1] ?? 0) | (digit >> (8 - j));
+		if (i + 1 < bytes.length) bytes[i + 1] = (bytes[i + 1] ?? 0) | (digit >> (8 - j));
 	}
 	return bytes;
 }
 
 test("a hash in Nix's base 32 matches nix hash convert", () => {
 	// sha256("abc"), sha256(""), and sha256("nar-bytes"), as `nix hash convert --to nix32` writes them.
-	expect(nix32(sha256("abc"))).toBe(
-		"1b8m03r63zqhnjf7l5wnldhh7c134ap5vpj0850ymkq1iyzicy5s",
-	);
-	expect(nix32(sha256(""))).toBe(
-		"0mdqa9w1p6cmli6976v4wi0sw9r4p5prkj7lzfd1877wk11c9c73",
-	);
-	expect(nix32(sha256("nar-bytes"))).toBe(
-		"0z8435id4avn01wc5c8dk4bc5z5fb0sm262lwipycy8bqsd3h7lv",
-	);
+	expect(nix32(sha256("abc"))).toBe("1b8m03r63zqhnjf7l5wnldhh7c134ap5vpj0850ymkq1iyzicy5s");
+	expect(nix32(sha256(""))).toBe("0mdqa9w1p6cmli6976v4wi0sw9r4p5prkj7lzfd1877wk11c9c73");
+	expect(nix32(sha256("nar-bytes"))).toBe("0z8435id4avn01wc5c8dk4bc5z5fb0sm262lwipycy8bqsd3h7lv");
 	// A store path's 160-bit hash part.
 	expect(nix32(new Uint8Array(20))).toBe("0".repeat(32));
 	// Every SHA-256 round-trips through the Worker's decoding.
@@ -60,34 +52,18 @@ test("a hash in Nix's base 32 matches nix hash convert", () => {
 });
 
 test("an entry of [repo] cache names its flake attribute on this host's system", () => {
-	expect(flakeAttribute("devShells.default", "x86_64-linux")).toBe(
-		"devShells.x86_64-linux.default",
-	);
-	expect(flakeAttribute("packages.foo.bar", "aarch64-darwin")).toBe(
-		"packages.aarch64-darwin.foo.bar",
-	);
-	expect(flakeAttribute("formatter", "x86_64-linux")).toBe(
-		"formatter.x86_64-linux",
-	);
+	expect(flakeAttribute("devShells.default", "x86_64-linux")).toBe("devShells.x86_64-linux.default");
+	expect(flakeAttribute("packages.foo.bar", "aarch64-darwin")).toBe("packages.aarch64-darwin.foo.bar");
+	expect(flakeAttribute("formatter", "x86_64-linux")).toBe("formatter.x86_64-linux");
 });
 
 test("a job's token picks the cache it writes", () => {
-	expect(targetCache({ visibility: "public", ref: "refs/heads/main" })).toBe(
-		"public-ci",
-	);
-	expect(targetCache({ visibility: "public", ref: "refs/tags/v1.2.0" })).toBe(
-		"public-release",
-	);
+	expect(targetCache({ visibility: "public", ref: "refs/heads/main" })).toBe("public-ci");
+	expect(targetCache({ visibility: "public", ref: "refs/tags/v1.2.0" })).toBe("public-release");
 	// Kixel Quest refuses anything but main, and says why.
-	expect(targetCache({ visibility: "public", ref: "refs/pull/1/merge" })).toBe(
-		"public-ci",
-	);
-	expect(targetCache({ visibility: "private", ref: "refs/tags/v1" })).toBe(
-		"private",
-	);
-	expect(targetCache({ visibility: "internal", ref: "refs/heads/main" })).toBe(
-		"private",
-	);
+	expect(targetCache({ visibility: "public", ref: "refs/pull/1/merge" })).toBe("public-ci");
+	expect(targetCache({ visibility: "private", ref: "refs/tags/v1" })).toBe("private");
+	expect(targetCache({ visibility: "internal", ref: "refs/heads/main" })).toBe("private");
 });
 
 test("nix path-info's JSON reads with each hash Nix has written", () => {
@@ -112,9 +88,7 @@ test("nix path-info's JSON reads with each hash Nix has written", () => {
 			ca: "fixed:r:sha256:x",
 		});
 	expect(() => parsePathInfo(json("md5:abc"))).toThrow("NarHash");
-	expect(() =>
-		parsePathInfo('{"/nix/store/0c2fk2lmqz4c3gmy3zwy1fzb2gqvczhf-a": null}'),
-	).toThrow("no valid path");
+	expect(() => parsePathInfo('{"/nix/store/0c2fk2lmqz4c3gmy3zwy1fzb2gqvczhf-a": null}')).toThrow("no valid path");
 	expect(() => parsePathInfo("[]")).toThrow();
 });
 
@@ -132,8 +106,7 @@ const REFERENCES: Record<string, string[]> = {
 	[PATHS.b]: [PATHS.c],
 	[PATHS.c]: [],
 };
-const hashOf = (path: string) =>
-	path.slice(STORE.length + 1, STORE.length + 33);
+const hashOf = (path: string) => path.slice(STORE.length + 1, STORE.length + 33);
 /** Each path's NAR, long enough that compression changes it. */
 const narOf = (path: string) => Buffer.from(`nar of ${path}\n`.repeat(50));
 
@@ -199,34 +172,18 @@ interface Fake {
 
 /** The claims of a public repository's main run, over `claims`. */
 function oidc(claims: Record<string, unknown> = {}): string {
-	const body = {
-		repository_visibility: "public",
-		ref: "refs/heads/main",
-		exp: 2_000_000_000,
-		...claims,
-	};
+	const body = { repository_visibility: "public", ref: "refs/heads/main", exp: 2_000_000_000, ...claims };
 	return `head.${Buffer.from(JSON.stringify(body)).toString("base64url")}.sig`;
 }
 
-function setup(
-	options: {
-		manifest?: string;
-		claims?: Record<string, unknown>;
-		corrupt?: boolean;
-	} = {},
-) {
+function setup(options: { manifest?: string; claims?: Record<string, unknown>; corrupt?: boolean } = {}) {
 	const dir = initRepository(tempDir());
 	writeFileSync(
 		join(dir, "quest.toml"),
-		options.manifest ??
-			'[repo]\ncache = ["devShells.default", "packages.default"]\n',
+		options.manifest ?? '[repo]\ncache = ["devShells.default", "packages.default"]\n',
 	);
 	const fake: Fake = {
-		held: {
-			"public-release": new Set(),
-			"public-ci": new Set(),
-			private: new Set(),
-		},
+		held: { "public-release": new Set(), "public-ci": new Set(), private: new Set() },
 		nars: new Map(),
 		requests: [],
 		narinfos: new Map(),
@@ -241,9 +198,7 @@ function setup(
 	const fetch = async (url: string, init: RequestInit): Promise<Response> => {
 		if (url.startsWith("https://token.actions.example/")) {
 			expect(new URL(url).searchParams.get("audience")).toBe("kixel.quest");
-			expect((init.headers as Record<string, string>).Authorization).toBe(
-				"bearer request-token",
-			);
+			expect((init.headers as Record<string, string>).Authorization).toBe("bearer request-token");
 			fake.requests.push("GET token");
 			return Response.json({ value: oidc(options.claims) });
 		}
@@ -264,20 +219,12 @@ function setup(
 		const body = JSON.parse(String(init.body)) as Record<string, unknown>;
 		const cache = body.cache as Cache;
 		const listed = (body.hashes ?? body.nars ?? body.narinfos) as unknown[];
-		fake.requests.push(
-			`POST ${path} ${cache ?? ""} ${listed.length}`.replace("  ", " "),
-		);
-		expect((init.headers as Record<string, string>).Authorization).toBe(
-			`Bearer ${oidc(options.claims)}`,
-		);
+		fake.requests.push(`POST ${path} ${cache ?? ""} ${listed.length}`.replace("  ", " "));
+		expect((init.headers as Record<string, string>).Authorization).toBe(`Bearer ${oidc(options.claims)}`);
 		const status = failing(`POST ${path}`);
 		if (status !== undefined)
-			return Response.json(
-				{ error: "Storage failed partway; send the same request again." },
-				{ status },
-			);
-		if (fake.refuse !== null)
-			return Response.json(fake.refuse.body, { status: fake.refuse.status });
+			return Response.json({ error: "Storage failed partway; send the same request again." }, { status });
+		if (fake.refuse !== null) return Response.json(fake.refuse.body, { status: fake.refuse.status });
 		if (path === "/push/missing") {
 			const holders: Cache[] =
 				cache === "public-release"
@@ -285,9 +232,7 @@ function setup(
 					: cache === "public-ci"
 						? ["public-release", "public-ci"]
 						: ["private", "public-release", "public-ci"];
-			const missing = (body.hashes as string[]).filter(
-				(hash) => !holders.some((h) => fake.held[h].has(hash)),
-			);
+			const missing = (body.hashes as string[]).filter((hash) => !holders.some((h) => fake.held[h].has(hash)));
 			return Response.json({ missing });
 		}
 		if (path === "/push/upload") {
@@ -296,17 +241,12 @@ function setup(
 					const file = /^nar\/([0-9a-z]{52})\.nar\.zst$/.exec(nar)?.[1];
 					expect(file).toBeDefined();
 					// Bound to the checksum the key names, as Kixel Quest presigns it.
-					const checksum = Buffer.from(fromNix32(file ?? "")).toString(
-						"base64",
-					);
+					const checksum = Buffer.from(fromNix32(file ?? "")).toString("base64");
 					return [
 						nar,
 						{
 							url: `https://b2.example/${nar}`,
-							headers: {
-								"Content-Encoding": "identity",
-								"x-amz-checksum-sha256": checksum,
-							},
+							headers: { "Content-Encoding": "identity", "x-amz-checksum-sha256": checksum },
 						},
 					];
 				}),
@@ -315,9 +255,7 @@ function setup(
 		}
 		if (path === "/push/narinfo") {
 			// Like the Worker, which stores a batch in parallel: only paths stored before this request count as held.
-			const before = new Set(
-				Object.values(fake.held).flatMap((hashes) => [...hashes]),
-			);
+			const before = new Set(Object.values(fake.held).flatMap((hashes) => [...hashes]));
 			for (const text of body.narinfos as string[]) {
 				const fields = Object.fromEntries(
 					text
@@ -327,23 +265,13 @@ function setup(
 				);
 				const nar = fake.nars.get(fields.URL ?? "");
 				if (nar === undefined)
-					return Response.json(
-						{ error: "Upload each NAR first.", missing: [fields.URL] },
-						{ status: 409 },
-					);
+					return Response.json({ error: "Upload each NAR first.", missing: [fields.URL] }, { status: 409 });
 				const self = hashOf(fields.StorePath ?? "");
 				const early = (fields.References ?? "")
 					.split(" ")
-					.filter(
-						(ref) =>
-							ref !== "" &&
-							ref.slice(0, 32) !== self &&
-							!before.has(ref.slice(0, 32)),
-					);
+					.filter((ref) => ref !== "" && ref.slice(0, 32) !== self && !before.has(ref.slice(0, 32)));
 				if (early.length > 0)
-					throw new Error(
-						`${fields.StorePath} stored before its references ${early.join(" ")}`,
-					);
+					throw new Error(`${fields.StorePath} stored before its references ${early.join(" ")}`);
 				fake.narinfos.set(fields.StorePath ?? "", fields);
 				fake.held[cache].add(hashOf(fields.StorePath ?? ""));
 			}
@@ -354,16 +282,12 @@ function setup(
 			const missing: string[] = [];
 			for (const hash of body.hashes as string[]) {
 				if (fake.held["public-ci"].has(hash)) answer[hash] = "refreshed";
-				else if (fake.held["public-release"].has(hash))
-					answer[hash] = "release";
+				else if (fake.held["public-release"].has(hash)) answer[hash] = "release";
 				else missing.push(hash);
 			}
 			if (missing.length > 0)
 				return Response.json(
-					{
-						error: "The cache no longer holds these paths; push them anew.",
-						missing,
-					},
+					{ error: "The cache no longer holds these paths; push them anew.", missing },
 					{ status: 409 },
 				);
 			return Response.json({ hashes: answer });
@@ -395,10 +319,7 @@ test("a main push uploads only the missing paths, references first, and refreshe
 		"build packages.x86_64-linux.default",
 	]);
 	// Only the shell and A, which the cache lacks, are dumped: A before the shell that references it.
-	expect(nixLog.filter((line) => line.startsWith("dump"))).toEqual([
-		`dump ${PATHS.a}`,
-		`dump ${PATHS.shell}`,
-	]);
+	expect(nixLog.filter((line) => line.startsWith("dump"))).toEqual([`dump ${PATHS.a}`, `dump ${PATHS.shell}`]);
 	expect(fake.requests).toEqual([
 		"GET token",
 		"POST /push/missing public-ci 4",
@@ -425,28 +346,19 @@ test("a main push uploads only the missing paths, references first, and refreshe
 		expect(info.Sig).toBeUndefined();
 	}
 	expect(fake.narinfos.get(PATHS.a)?.References).toBe(
-		[PATHS.a, PATHS.b, PATHS.c]
-			.map((path) => path.slice(STORE.length + 1))
-			.join(" "),
+		[PATHS.a, PATHS.b, PATHS.c].map((path) => path.slice(STORE.length + 1)).join(" "),
 	);
-	expect(stderr()).toContain(
-		"quest: refreshed 1 reused paths, 1 held by a release\n",
-	);
+	expect(stderr()).toContain("quest: refreshed 1 reused paths, 1 held by a release\n");
 
 	// Pushed again, the closure uploads nothing and refreshes every path.
 	fake.requests = [];
 	await push(dir, io);
-	expect(fake.requests).toEqual([
-		"GET token",
-		"POST /push/missing public-ci 4",
-		"POST /push/refresh 4",
-	]);
+	expect(fake.requests).toEqual(["GET token", "POST /push/missing public-ci 4", "POST /push/refresh 4"]);
 });
 
 test("a tag push uploads every path the release lacks, even those the CI cache holds, and refreshes none", async () => {
 	const { dir, fake, io } = setup({ claims: { ref: "refs/tags/v1" } });
-	for (const path of Object.values(PATHS))
-		fake.held["public-ci"].add(hashOf(path));
+	for (const path of Object.values(PATHS)) fake.held["public-ci"].add(hashOf(path));
 	await push(dir, io);
 	expect(fake.requests.filter((r) => r.startsWith("POST"))).toEqual([
 		"POST /push/missing public-release 4",
@@ -457,9 +369,7 @@ test("a tag push uploads every path the release lacks, even those the CI cache h
 });
 
 test("a private push writes only nix-private and names no reused path", async () => {
-	const { dir, fake, io } = setup({
-		claims: { repository_visibility: "private" },
-	});
+	const { dir, fake, io } = setup({ claims: { repository_visibility: "private" } });
 	fake.held["public-release"].add(hashOf(PATHS.c));
 	await push(dir, io);
 	expect(fake.requests.filter((r) => r.startsWith("POST"))).toEqual([
@@ -478,33 +388,24 @@ test("a push fails before building without a token, and with Kixel Quest's reaso
 	expect(bare.nixLog).toEqual([]);
 
 	const pr = setup({ claims: { ref: "refs/pull/1/merge" } });
-	pr.fake.refuse = {
-		status: 403,
-		body: {
-			error: "Only a protected main or v* tag run pushes to the Nix cache.",
-		},
-	};
+	pr.fake.refuse = { status: 403, body: { error: "Only a protected main or v* tag run pushes to the Nix cache." } };
 	await expect(push(pr.dir, pr.io)).rejects.toThrow(
 		"Kixel Quest answered 403 to POST /push/missing: Only a protected main or v* tag run pushes to the Nix cache.",
 	);
 
 	const none = setup({ manifest: '[repo]\nmerge = "main"\n' });
-	await expect(push(none.dir, none.io)).rejects.toThrow(
-		"[repo] cache lists no flake outputs",
-	);
+	await expect(push(none.dir, none.io)).rejects.toThrow("[repo] cache lists no flake outputs");
 	expect(none.fake.requests).toEqual([]);
 });
 
 test("a reused path the cache no longer holds fails the push, naming it", async () => {
 	const { dir, fake, io } = setup();
-	for (const path of Object.values(PATHS))
-		fake.held["public-ci"].add(hashOf(path));
+	for (const path of Object.values(PATHS)) fake.held["public-ci"].add(hashOf(path));
 	const fetch = io.fetch;
 	// Expired between the question and the refresh.
 	io.fetch = async (url, init) => {
 		const answer = await fetch(url, init);
-		if (url.endsWith("/push/missing"))
-			fake.held["public-ci"].delete(hashOf(PATHS.b));
+		if (url.endsWith("/push/missing")) fake.held["public-ci"].delete(hashOf(PATHS.b));
 		return answer;
 	};
 	await expect(push(dir, io)).rejects.toThrow(
@@ -514,27 +415,18 @@ test("a reused path the cache no longer holds fails the push, naming it", async 
 
 test("a NAR other than the one Nix recorded fails the push before any upload", async () => {
 	const { dir, fake, io } = setup({ corrupt: true });
-	await expect(push(dir, io)).rejects.toThrow(
-		/^the NAR of \/nix\/store\/.* but Nix recorded/,
-	);
-	expect(
-		fake.requests.filter((r) => r.startsWith("PUT") || r.includes("upload")),
-	).toEqual([]);
+	await expect(push(dir, io)).rejects.toThrow(/^the NAR of \/nix\/store\/.* but Nix recorded/);
+	expect(fake.requests.filter((r) => r.startsWith("PUT") || r.includes("upload"))).toEqual([]);
 });
 
 test("a 500 from Kixel Quest and a B2 500 or 503 are sent again at most twice, nothing else", async () => {
 	const ok = setup();
 	// Only A is uploaded, so one upload takes both failures.
-	for (const path of [PATHS.b, PATHS.c, PATHS.shell])
-		ok.fake.held["public-ci"].add(hashOf(path));
+	for (const path of [PATHS.b, PATHS.c, PATHS.shell]) ok.fake.held["public-ci"].add(hashOf(path));
 	ok.fake.fail.set("PUT", [503, 500]);
 	ok.fake.fail.set("POST /push/narinfo", [500]);
 	await push(ok.dir, ok.io);
-	expect(ok.fake.sleeps).toEqual([
-		RESEND_DELAYS[0],
-		RESEND_DELAYS[1],
-		RESEND_DELAYS[0],
-	]);
+	expect(ok.fake.sleeps).toEqual([RESEND_DELAYS[0], RESEND_DELAYS[1], RESEND_DELAYS[0]]);
 	expect(ok.fake.held["public-ci"].size).toBe(4);
 
 	const down = setup();
@@ -542,29 +434,20 @@ test("a 500 from Kixel Quest and a B2 500 or 503 are sent again at most twice, n
 	await expect(push(down.dir, down.io)).rejects.toThrow(
 		"Kixel Quest answered 500 to POST /push/missing: Storage failed partway; send the same request again.",
 	);
-	expect(down.fake.requests.filter((r) => r.startsWith("POST"))).toHaveLength(
-		3,
-	);
+	expect(down.fake.requests.filter((r) => r.startsWith("POST"))).toHaveLength(3);
 
 	const bad = setup();
 	bad.fake.fail.set("POST /push/missing", [400]);
-	await expect(push(bad.dir, bad.io)).rejects.toThrow(
-		"Kixel Quest answered 400 to POST /push/missing",
-	);
+	await expect(push(bad.dir, bad.io)).rejects.toThrow("Kixel Quest answered 400 to POST /push/missing");
 	expect(bad.fake.sleeps).toEqual([]);
 
 	const b2 = setup();
-	for (const path of [PATHS.b, PATHS.c, PATHS.shell])
-		b2.fake.held["public-ci"].add(hashOf(path));
+	for (const path of [PATHS.b, PATHS.c, PATHS.shell]) b2.fake.held["public-ci"].add(hashOf(path));
 	b2.fake.fail.set("PUT", [503, 503, 503]);
-	await expect(push(b2.dir, b2.io)).rejects.toThrow(
-		/^B2 answered 503 to the upload of nar\//,
-	);
+	await expect(push(b2.dir, b2.io)).rejects.toThrow(/^B2 answered 503 to the upload of nar\//);
 	const forbidden = setup();
 	forbidden.fake.fail.set("PUT", [403]);
-	await expect(push(forbidden.dir, forbidden.io)).rejects.toThrow(
-		/^B2 answered 403/,
-	);
+	await expect(push(forbidden.dir, forbidden.io)).rejects.toThrow(/^B2 answered 403/);
 	expect(forbidden.fake.sleeps).toEqual([]);
 });
 
@@ -572,21 +455,11 @@ test("a refresh batch Kixel Quest refuses aborts its sibling in flight or waitin
 	for (const sibling of ["in flight", "waiting"] as const) {
 		const { dir, fake, io } = setup();
 		// 150 reused paths, so the refresh sends two batches side by side.
-		const many = Array.from(
-			{ length: 150 },
-			(_, i) => `${STORE}/${String(i).padStart(32, "0")}-p${i}`,
-		);
+		const many = Array.from({ length: 150 }, (_, i) => `${STORE}/${String(i).padStart(32, "0")}-p${i}`);
 		for (const path of many) fake.held["public-ci"].add(hashOf(path));
 		const nar = `sha256:${nix32(sha256(""))}`;
 		io.nix.closure = async () =>
-			many.map((path) => ({
-				path,
-				narHash: nar,
-				narSize: 0,
-				references: [],
-				deriver: null,
-				ca: null,
-			}));
+			many.map((path) => ({ path, narHash: nar, narSize: 0, references: [], deriver: null, ca: null }));
 		const first = many.slice(0, 100).map(hashOf);
 		let refusal: () => void = () => {};
 		const refused = new Promise<void>((done) => void (refusal = done));
@@ -605,12 +478,10 @@ test("a refresh batch Kixel Quest refuses aborts its sibling in flight or waitin
 		const fetch = io.fetch;
 		io.fetch = async (url, init) => {
 			if (!url.endsWith("/push/refresh")) return fetch(url, init);
-			const hashes = (JSON.parse(String(init.body)) as { hashes: string[] })
-				.hashes;
+			const hashes = (JSON.parse(String(init.body)) as { hashes: string[] }).hashes;
 			fake.requests.push(`POST /push/refresh ${hashes.length}`);
 			if (hashes[0] === first[0]) {
-				if (sibling === "waiting")
-					return Response.json({ error: "GitHub is down." }, { status: 503 });
+				if (sibling === "waiting") return Response.json({ error: "GitHub is down." }, { status: 503 });
 				refusal();
 				return new Promise((_, reject) =>
 					init.signal?.addEventListener("abort", () => {
@@ -620,22 +491,16 @@ test("a refresh batch Kixel Quest refuses aborts its sibling in flight or waitin
 				);
 			}
 			await refused;
-			return Response.json(
-				{ error: "The cache no longer holds these paths; push them anew." },
-				{ status: 409 },
-			);
+			return Response.json({ error: "The cache no longer holds these paths; push them anew." }, { status: 409 });
 		};
-		await expect(push(dir, io)).rejects.toThrow(
-			"Kixel Quest answered 409 to POST /push/refresh",
-		);
+		await expect(push(dir, io)).rejects.toThrow("Kixel Quest answered 409 to POST /push/refresh");
 		expect(aborted).toEqual([sibling === "waiting" ? "sleep" : "fetch"]);
 		// Let the aborted sibling settle, then check neither batch sent anything after the refusal.
 		await new Promise((done) => setTimeout(done, 0));
-		expect(
-			fake.requests.filter((r) => r.startsWith("POST /push/refresh")),
-		).toEqual(["POST /push/refresh 100", "POST /push/refresh 50"]);
-		expect(fake.sleeps).toEqual(
-			sibling === "waiting" ? [RESEND_DELAYS[0]] : [],
-		);
+		expect(fake.requests.filter((r) => r.startsWith("POST /push/refresh"))).toEqual([
+			"POST /push/refresh 100",
+			"POST /push/refresh 50",
+		]);
+		expect(fake.sleeps).toEqual(sibling === "waiting" ? [RESEND_DELAYS[0]] : []);
 	}
 });

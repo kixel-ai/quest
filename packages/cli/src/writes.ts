@@ -11,13 +11,7 @@ import {
 	Refusal,
 	handedBack,
 } from "@kixel-ai/quest-core/core";
-import {
-	GitHub,
-	type GitHubDependencies,
-	object,
-	repositoryPath,
-	string,
-} from "@kixel-ai/quest-core/github/client";
+import { GitHub, type GitHubDependencies, object, repositoryPath, string } from "@kixel-ai/quest-core/github/client";
 import { finish, land, release, take } from "./hold";
 import type { LandingCheck } from "./landed";
 
@@ -38,30 +32,15 @@ export class GitHubWrites implements ForgeWrites {
 		this.#github = new GitHub(deps);
 	}
 
-	async open({
-		repository,
-		head,
-		branch,
-		base,
-		title,
-		body,
-		draft,
-	}: Opening): Promise<OpenPull> {
-		const fork =
-			head.owner !== repository.owner || head.repo !== repository.repo;
+	async open({ repository, head, branch, base, title, body, draft }: Opening): Promise<OpenPull> {
+		const fork = head.owner !== repository.owner || head.repo !== repository.repo;
 		// GitHub needs `head_repo` to tell apart two repositories of one owner, such as an organization's fork.
 		const from = fork
-			? {
-					head: `${head.owner}:${branch}`,
-					head_repo: `${head.owner}/${head.repo}`,
-				}
+			? { head: `${head.owner}:${branch}`, head_repo: `${head.owner}/${head.repo}` }
 			: { head: branch };
-		const response = await this.#github.request(
-			`${repositoryPath(repository)}/pulls`,
-			{
-				body: { title, ...from, base, draft, body },
-			},
-		);
+		const response = await this.#github.request(`${repositoryPath(repository)}/pulls`, {
+			body: { title, ...from, base, draft, body },
+		});
 		const row = object(await response.json());
 		return {
 			number: Number(row.number),
@@ -78,36 +57,21 @@ export class GitHubWrites implements ForgeWrites {
 	}
 
 	async close(pull: PullRequest): Promise<void> {
+		await this.#github.request(this.#path(pull), { method: "PATCH", body: { state: "closed" } });
+	}
+
+	async edit(pull: PullRequest, { title, body }: { title: string | null; body: string | null }): Promise<void> {
 		await this.#github.request(this.#path(pull), {
 			method: "PATCH",
-			body: { state: "closed" },
+			body: { ...(title === null ? {} : { title }), ...(body === null ? {} : { body }) },
 		});
 	}
 
-	async edit(
-		pull: PullRequest,
-		{ title, body }: { title: string | null; body: string | null },
-	): Promise<void> {
-		await this.#github.request(this.#path(pull), {
-			method: "PATCH",
-			body: {
-				...(title === null ? {} : { title }),
-				...(body === null ? {} : { body }),
-			},
-		});
-	}
-
-	async comment(
-		pull: PullRequest,
-		{ body, thread }: { body: string; thread: string | null },
-	): Promise<string> {
+	async comment(pull: PullRequest, { body, thread }: { body: string; thread: string | null }): Promise<string> {
 		if (thread === null) {
-			const response = await this.#github.request(
-				`${repositoryPath(pull)}/issues/${pull.number}/comments`,
-				{
-					body: { body },
-				},
-			);
+			const response = await this.#github.request(`${repositoryPath(pull)}/issues/${pull.number}/comments`, {
+				body: { body },
+			});
 			return string(object(await response.json()).html_url);
 		}
 		await this.#thread(pull, thread);
@@ -117,9 +81,7 @@ export class GitHubWrites implements ForgeWrites {
 			}`,
 			{ id: thread, body },
 		);
-		return string(
-			object(object(data.addPullRequestReviewThreadReply).comment).url,
-		);
+		return string(object(object(data.addPullRequestReviewThreadReply).comment).url);
 	}
 
 	async resolve(pull: PullRequest, thread: string): Promise<void> {
@@ -142,15 +104,8 @@ export class GitHubWrites implements ForgeWrites {
 		return release(pull, token, this.deps);
 	}
 
-	pick(
-		pull: PullRequest,
-		{ head, method, direct }: Pick,
-	): Promise<LandingReceipt> {
-		return land(
-			pull,
-			{ sha: head, method: method ?? undefined, direct, check: this.check },
-			this.deps,
-		);
+	pick(pull: PullRequest, { head, method, direct }: Pick): Promise<LandingReceipt> {
+		return land(pull, { sha: head, method: method ?? undefined, direct, check: this.check }, this.deps);
 	}
 
 	#path(pull: PullRequest): string {
@@ -161,18 +116,13 @@ export class GitHubWrites implements ForgeWrites {
 	async #thread(pull: PullRequest, id: string): Promise<void> {
 		const node = (await this.#github.graphql(THREAD, { id })).node;
 		const on = node === null || node === undefined ? null : object(node);
-		const owner =
-			on?.__typename === "PullRequestReviewThread"
-				? object(on.pullRequest)
-				: null;
+		const owner = on?.__typename === "PullRequestReviewThread" ? object(on.pullRequest) : null;
 		const name = `${pull.owner}/${pull.repo}`.toLowerCase();
 		if (
 			owner === null ||
 			Number(owner.number) !== pull.number ||
 			string(object(owner.repository).nameWithOwner).toLowerCase() !== name
 		)
-			throw new Refusal(
-				`${id} is not a review thread on ${name}#${pull.number}`,
-			);
+			throw new Refusal(`${id} is not a review thread on ${name}#${pull.number}`);
 	}
 }

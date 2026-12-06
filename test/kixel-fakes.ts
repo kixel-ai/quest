@@ -49,16 +49,10 @@ export function kixelEnv(): Record<string, string> {
 }
 
 /** Sign the user `env` names in to each Kixel Quest URL with its token, replacing every earlier sign-in. */
-export function writeTokens(
-	env: NodeJS.ProcessEnv,
-	tokens: Record<string, string>,
-): void {
+export function writeTokens(env: NodeJS.ProcessEnv, tokens: Record<string, string>): void {
 	mkdirSync(dirname(tokensPath(env)), { recursive: true });
 	const logins = Object.fromEntries(
-		Object.entries(tokens).map(([url, token]) => [
-			url,
-			{ token, transcripts: false },
-		]),
+		Object.entries(tokens).map(([url, token]) => [url, { token, transcripts: false }]),
 	);
 	writeFileSync(tokensPath(env), JSON.stringify(logins));
 }
@@ -72,9 +66,7 @@ export class FakeKixelQuest {
 	/** The repositories on GitHub `GET /forge` says it serves, whose reads it answers as it does its own. */
 	served: string[] = [];
 	/** What a call, or every call without `call`, answers instead, such as an outage, with its `Retry-After`. */
-	fail:
-		| { status: number; error: string; call?: ForgeCall; retryAfter?: string }
-		| undefined;
+	fail: { status: number; error: string; call?: ForgeCall; retryAfter?: string } | undefined;
 	#clock = Date.parse("2026-11-17T00:00:00Z");
 
 	/** Open a PR as another person did. */
@@ -104,38 +96,21 @@ export class FakeKixelQuest {
 	}
 
 	/** The fetch Kixel Quest answers; any other host is a test failure, since nothing may reach GitHub. */
-	readonly fetch = async (
-		input: string | URL | Request,
-		init?: RequestInit,
-	): Promise<Response> => {
+	readonly fetch = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
 		const url = new URL(String(input));
-		if (url.origin !== KIXEL)
-			throw new Error(`unexpected request to ${url.origin}${url.pathname}`);
+		if (url.origin !== KIXEL) throw new Error(`unexpected request to ${url.origin}${url.pathname}`);
 		this.requests.push(`${init?.method ?? "GET"} ${url.pathname}`);
-		if (
-			new Headers(init?.headers).get("authorization") !==
-			`Bearer ${KIXEL_TOKEN}`
-		)
+		if (new Headers(init?.headers).get("authorization") !== `Bearer ${KIXEL_TOKEN}`)
 			return Response.json({ error: "unknown token" }, { status: 401 });
-		if (url.pathname === "/forge")
-			return Response.json({ login: "agent", repositories: this.served });
-		const call = /^\/forge\/(\w+)$/.exec(url.pathname)?.[1] as
-			| ForgeCall
-			| undefined;
-		if (
-			init?.method !== "POST" ||
-			call === undefined ||
-			!FORGE_READS.includes(call)
-		)
+		if (url.pathname === "/forge") return Response.json({ login: "agent", repositories: this.served });
+		const call = /^\/forge\/(\w+)$/.exec(url.pathname)?.[1] as ForgeCall | undefined;
+		if (init?.method !== "POST" || call === undefined || !FORGE_READS.includes(call))
 			return Response.json({ error: "no such call" }, { status: 404 });
 		let request: any;
 		try {
 			request = parseForgeRequest(call, JSON.parse(String(init.body)));
 		} catch (error) {
-			return Response.json(
-				{ error: (error as Error).message },
-				{ status: 400 },
-			);
+			return Response.json({ error: (error as Error).message }, { status: 400 });
 		}
 		this.calls.push({ call, request });
 		if (this.fail && (this.fail.call ?? call) === call)
@@ -143,66 +118,39 @@ export class FakeKixelQuest {
 				{ error: this.fail.error },
 				{
 					status: this.fail.status,
-					headers:
-						this.fail.retryAfter === undefined
-							? {}
-							: { "retry-after": this.fail.retryAfter },
+					headers: this.fail.retryAfter === undefined ? {} : { "retry-after": this.fail.retryAfter },
 				},
 			);
 		try {
 			const value = this.#serve(call, request);
-			return new Response(forgeJson({ value, asOf: null }), {
-				headers: { "content-type": "application/json" },
-			});
+			return new Response(forgeJson({ value, asOf: null }), { headers: { "content-type": "application/json" } });
 		} catch (error) {
-			if (error instanceof Refused)
-				return Response.json({ error: error.message }, { status: 409 });
+			if (error instanceof Refused) return Response.json({ error: error.message }, { status: 409 });
 			throw error;
 		}
 	};
 
 	#serve(call: ForgeCall, request: any): unknown {
 		const repository = request.pull ?? request.repository;
-		if (
-			repository !== undefined &&
-			`${repository.owner}/${repository.repo}` !== "example/project"
-		)
+		if (repository !== undefined && `${repository.owner}/${repository.repo}` !== "example/project")
 			throw new Refused("Kixel Quest does not host that repository");
-		const pull =
-			request.pull === undefined ? undefined : this.#pull(request.pull.number);
+		const pull = request.pull === undefined ? undefined : this.#pull(request.pull.number);
 		switch (call) {
 			case "pulls":
-				return this.pulls
-					.filter((each) => each.state === "open")
-					.map((each) => this.#open(each));
+				return this.pulls.filter((each) => each.state === "open").map((each) => this.#open(each));
 			case "files":
 				return this.pulls
 					.filter((each) => each.state === "open")
-					.map((each) => ({
-						number: each.number,
-						url: this.url(each.number),
-						files: each.files,
-					}));
+					.map((each) => ({ number: each.number, url: this.url(each.number), files: each.files }));
 			case "held": {
-				const claims = [...new Set<string>(request.branches)]
-					.sort()
-					.flatMap((branch): Claim[] => {
-						const open = this.pulls.find(
-							(each) => each.state === "open" && each.branch === branch,
-						);
-						if (open)
-							return [
-								{
-									branch,
-									url: this.url(open.number),
-									pull: this.#open(open),
-									contributor: null,
-								},
-							];
-						return request.sources.upstream.tips?.has(branch)
-							? [{ branch, url: null, pull: null, contributor: null }]
-							: [];
-					});
+				const claims = [...new Set<string>(request.branches)].sort().flatMap((branch): Claim[] => {
+					const open = this.pulls.find((each) => each.state === "open" && each.branch === branch);
+					if (open)
+						return [{ branch, url: this.url(open.number), pull: this.#open(open), contributor: null }];
+					return request.sources.upstream.tips?.has(branch)
+						? [{ branch, url: null, pull: null, contributor: null }]
+						: [];
+				});
 				return { claims, landed: new Map() };
 			}
 			case "view": {
@@ -223,9 +171,7 @@ export class FakeKixelQuest {
 					state: pull!.state,
 					draft: pull!.draft,
 					body: pull!.body,
-					comments: comments
-						.filter((each) => each.thread === null)
-						.map((each) => each.posted),
+					comments: comments.filter((each) => each.thread === null).map((each) => each.posted),
 					reviews: pull!.reviews,
 					threads: [...pull!.threads].map(([id, resolved]) => ({
 						id,
@@ -233,9 +179,7 @@ export class FakeKixelQuest {
 						line: 1,
 						outdated: false,
 						resolved,
-						comments: comments
-							.filter((each) => each.thread === id)
-							.map((each) => each.posted),
+						comments: comments.filter((each) => each.thread === id).map((each) => each.posted),
 					})),
 				};
 			}
@@ -290,32 +234,22 @@ export class FakeLogin {
 
 	constructor(
 		readonly url = KIXEL,
-		readonly code: Partial<
-			Record<"verification_uri" | "expires_in" | "interval", unknown>
-		> = {},
+		readonly code: Partial<Record<"verification_uri" | "expires_in" | "interval", unknown>> = {},
 	) {}
 
 	/** Approve every code given so far, as a signed-in person entering it would. */
 	approve(): void {
-		for (let n = 1; n <= this.labels.length; n++)
-			this.#approved.add(`device-${n}`);
+		for (let n = 1; n <= this.labels.length; n++) this.#approved.add(`device-${n}`);
 	}
 
-	readonly fetch = (async (
-		input: string | URL | Request,
-		init?: RequestInit,
-	) => {
+	readonly fetch = (async (input: string | URL | Request, init?: RequestInit) => {
 		const path = new URL(String(input)).pathname;
 		const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
 		const json = (value: unknown, status = 200) =>
-			new Response(JSON.stringify(value), {
-				status,
-				headers: { "content-type": "application/json" },
-			});
+			new Response(JSON.stringify(value), { status, headers: { "content-type": "application/json" } });
 		if (init?.method !== "POST") return json({ error: "invalid_request" }, 405);
 		if (path === "/login/device") {
-			if (typeof body.label !== "string" || body.label === "")
-				return json({ error: "invalid_request" }, 400);
+			if (typeof body.label !== "string" || body.label === "") return json({ error: "invalid_request" }, 400);
 			this.labels.push(body.label);
 			this.transcripts.push(body.transcripts);
 			return json({
@@ -328,25 +262,16 @@ export class FakeLogin {
 			});
 		}
 		if (path === "/login/token") {
-			if (
-				typeof body.deadline !== "number" ||
-				!Number.isSafeInteger(body.deadline)
-			)
+			if (typeof body.deadline !== "number" || !Number.isSafeInteger(body.deadline))
 				return json({ error: "invalid_request" }, 400);
 			this.deadlines.push(body.deadline);
 			this.polls++;
-			if (!this.#approved.delete(String(body.device_code)))
-				return json({ error: "authorization_pending" }, 400);
-			return json({
-				access_token: `issued-${++this.#issued}`,
-				token_type: "Bearer",
-			});
+			if (!this.#approved.delete(String(body.device_code))) return json({ error: "authorization_pending" }, 400);
+			return json({ access_token: `issued-${++this.#issued}`, token_type: "Bearer" });
 		}
 		if (path === "/login/revoke") {
-			if (this.refuseRevoke !== null)
-				return json({ error: "server_error" }, this.refuseRevoke);
-			if (typeof body.token !== "string" || body.token === "")
-				return json({ error: "invalid_request" }, 400);
+			if (this.refuseRevoke !== null) return json({ error: "server_error" }, this.refuseRevoke);
+			if (typeof body.token !== "string" || body.token === "") return json({ error: "invalid_request" }, 400);
 			this.revoked.push(body.token);
 			return json({});
 		}

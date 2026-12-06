@@ -1,26 +1,8 @@
-import {
-	existsSync,
-	mkdirSync,
-	readdirSync,
-	readFileSync,
-	writeFileSync,
-} from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "bun:test";
-import {
-	type AdmissionDependencies,
-	PENDING_MS,
-	admit,
-	processAdmission,
-} from "../packages/cli/src/admission";
-import {
-	type Admission,
-	type Host,
-	RECENT_MS,
-	SETTLE_MS,
-	fileHost,
-	processStart,
-} from "../packages/cli/src/gate";
+import { type AdmissionDependencies, PENDING_MS, admit, processAdmission } from "../packages/cli/src/admission";
+import { type Admission, type Host, RECENT_MS, SETTLE_MS, fileHost, processStart } from "../packages/cli/src/gate";
 import { tempDir } from "./fixture";
 
 const GiB = 2 ** 30;
@@ -45,8 +27,7 @@ function host(load = false) {
 		...fileHost(directory, () => state.now),
 		load: () => state.load,
 		memory: () => state.memory,
-		running: (admission) =>
-			admission.pid !== undefined && !state.dead.has(admission.pid),
+		running: (admission) => admission.pid !== undefined && !state.dead.has(admission.pid),
 		sleep: async (ms) => {
 			// A wait that outlasts the test's patience ends it, as a cancelled caller's would.
 			if (state.now >= state.stop) throw new Error("still waiting");
@@ -61,8 +42,7 @@ function host(load = false) {
 		agents: ledger(tempDir()),
 		notice: (text) => notices.push(text),
 	};
-	const gated = (admissions: Admission[]) =>
-		deps.gate.publish(deps.gate.ledger(), admissions);
+	const gated = (admissions: Admission[]) => deps.gate.publish(deps.gate.ledger(), admissions);
 	/** Whether one more agent is admitted without waiting. */
 	const atOnce = async (held?: number) => {
 		state.stop = state.now;
@@ -81,12 +61,7 @@ test("a fan-out fills the host's memory, and each agent frees its share once it 
 	const { state, deps, sleeps, notices, atOnce } = host();
 	state.memory = 15 * GiB;
 	// 15 GiB less 0, 1, and 2 agents not yet building still leaves one command's 4 GiB; a fourth would not.
-	expect([
-		await atOnce(),
-		await atOnce(),
-		await atOnce(),
-		await atOnce(),
-	]).toEqual([true, true, true, false]);
+	expect([await atOnce(), await atOnce(), await atOnce(), await atOnce()]).toEqual([true, true, true, false]);
 	// The fourth waits as the gate's callers do, and starts once the first three no longer count.
 	state.stop = Infinity;
 	await admit(deps, signal);
@@ -101,11 +76,7 @@ test("a fan-out fills the host's memory, and each agent frees its share once it 
 test("each agent not yet building takes one command's memory", async () => {
 	const { state, atOnce } = host();
 	state.memory = 9 * GiB;
-	expect([await atOnce(), await atOnce(), await atOnce()]).toEqual([
-		true,
-		true,
-		false,
-	]);
+	expect([await atOnce(), await atOnce(), await atOnce()]).toEqual([true, true, false]);
 });
 
 test("agents start whatever the load and the gate's queue, while memory has room", async () => {
@@ -128,15 +99,8 @@ test("on macOS, agents fill the load's headroom as the gate's callers would", as
 	const { state, notices, atOnce } = host(true);
 	state.load = 5;
 	// Load 5 plus 0, 1, and 2 agents not yet building stays under 8 CPUs; a fourth would not.
-	expect([
-		await atOnce(),
-		await atOnce(),
-		await atOnce(),
-		await atOnce(),
-	]).toEqual([true, true, true, false]);
-	expect(notices).toEqual([
-		"waiting for CPU load to fall before starting an agent",
-	]);
+	expect([await atOnce(), await atOnce(), await atOnce(), await atOnce()]).toEqual([true, true, true, false]);
+	expect(notices).toEqual(["waiting for CPU load to fall before starting an agent"]);
 });
 
 test("on Windows, which reports no load, pending agents still count against the CPUs", async () => {
@@ -181,57 +145,45 @@ test("an agent whose launcher exited no longer counts, and one still running cou
 test("an agent dated in the future by a clock stepped backward counts from now, and still expires", async () => {
 	const { state, deps, sleeps } = host();
 	state.memory = 4 * GiB;
-	deps.agents.publish(deps.agents.ledger(), [
-		{ id: "ahead", at: state.now + 12 * PENDING_MS },
-	]);
+	deps.agents.publish(deps.agents.ledger(), [{ id: "ahead", at: state.now + 12 * PENDING_MS }]);
 	await admit(deps, signal);
 	expect(sleeps.reduce((sum, ms) => sum + ms, 0)).toBe(PENDING_MS);
 });
 
-test.each([true, false])(
-	"pre-launch waits without a session respect hostMetrics=%s",
-	async (enabled) => {
-		const root = tempDir();
-		const config = join(root, "quest");
-		mkdirSync(config);
-		writeFileSync(
-			join(config, "config.json"),
-			JSON.stringify({ telemetry: { hostMetrics: enabled } }),
-		);
-		const { state, deps } = host();
-		const env = {
-			XDG_CONFIG_HOME: root,
-			XDG_STATE_HOME: root,
-			QUEST_GATE_ADMITTED: "1",
-		};
-		deps.waited = processAdmission(env, () => {}).waited;
-		const log = join(config, "host-runs");
-		await admit(deps, signal);
+test.each([true, false])("pre-launch waits without a session respect hostMetrics=%s", async (enabled) => {
+	const root = tempDir();
+	const config = join(root, "quest");
+	mkdirSync(config);
+	writeFileSync(join(config, "config.json"), JSON.stringify({ telemetry: { hostMetrics: enabled } }));
+	const { state, deps } = host();
+	const env = { XDG_CONFIG_HOME: root, XDG_STATE_HOME: root, QUEST_GATE_ADMITTED: "1" };
+	deps.waited = processAdmission(env, () => {}).waited;
+	const log = join(config, "host-runs");
+	await admit(deps, signal);
+	expect(existsSync(log)).toBe(false);
+	const start = state.now;
+	state.memory = 0;
+	deps.agents.sleep = async (ms) => {
+		state.now += ms;
+		state.memory = Infinity;
+	};
+	await admit(deps, signal);
+	if (!enabled) {
 		expect(existsSync(log)).toBe(false);
-		const start = state.now;
-		state.memory = 0;
-		deps.agents.sleep = async (ms) => {
-			state.now += ms;
-			state.memory = Infinity;
-		};
-		await admit(deps, signal);
-		if (!enabled) {
-			expect(existsSync(log)).toBe(false);
-			return;
-		}
-		const [file] = readdirSync(log);
-		expect(
-			readFileSync(join(log, file!), "utf8")
-				.trim()
-				.split("\n")
-				.map((line) => JSON.parse(line)),
-		).toEqual([
-			{
-				kind: "agent-admit",
-				start: new Date(start).toISOString(),
-				end: new Date(start + SETTLE_MS).toISOString(),
-				waitReason: "memory",
-			},
-		]);
-	},
-);
+		return;
+	}
+	const [file] = readdirSync(log);
+	expect(
+		readFileSync(join(log, file!), "utf8")
+			.trim()
+			.split("\n")
+			.map((line) => JSON.parse(line)),
+	).toEqual([
+		{
+			kind: "agent-admit",
+			start: new Date(start).toISOString(),
+			end: new Date(start + SETTLE_MS).toISOString(),
+			waitReason: "memory",
+		},
+	]);
+});

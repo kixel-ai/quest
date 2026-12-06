@@ -8,12 +8,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, test } from "bun:test";
 
 import { check, parse, render } from "../packages/core/src/core";
-import {
-	DRIVER,
-	OLD_DRIVERS,
-	type ResolveOptions,
-	resolveFile,
-} from "../packages/cli/src/resolve";
+import { DRIVER, OLD_DRIVERS, type ResolveOptions, resolveFile } from "../packages/cli/src/resolve";
 import { heal, init, uninstall } from "../packages/cli/src/setup";
 import { run, tempDir } from "./fixture";
 
@@ -35,8 +30,7 @@ function merge(
 
 const quest = (required: string[], plan = "Plan.") =>
 	`# [S] Quest\n\n## Goal\n\nGoal.\n\n## Plan\n\n${plan}\n\n## Required\n\n${required.join("\n")}\n`;
-const item = (name: string, note = name) =>
-	`- [${name}](/quest/m1/${name}.md) - ${note}`;
+const item = (name: string, note = name) => `- [${name}](/quest/m1/${name}.md) - ${note}`;
 
 describe("resolve", () => {
 	test("keeps an insert beside entries the other side deleted", () => {
@@ -44,10 +38,7 @@ describe("resolve", () => {
 		// main finished b and c while the branch inserted x next to them.
 		const ours = quest(["a", "d"].map((n) => item(n)));
 		const theirs = quest(["a", "b", "x", "c", "d"].map((n) => item(n)));
-		expect(merge(base, ours, theirs)).toEqual({
-			text: quest(["a", "x", "d"].map((n) => item(n))),
-			conflicts: 0,
-		});
+		expect(merge(base, ours, theirs)).toEqual({ text: quest(["a", "x", "d"].map((n) => item(n))), conflicts: 0 });
 	});
 
 	test("orders inserts at the same place ours first", () => {
@@ -64,15 +55,11 @@ describe("resolve", () => {
 		const base = quest(["a", "b", "c"].map((n) => item(n)));
 		const ours = quest([item("a", "edited"), item("x"), item("c")]);
 		const theirs = quest([item("a"), item("x"), item("b")]);
-		expect(merge(base, ours, theirs)).toEqual({
-			text: quest([item("a", "edited"), item("x")]),
-			conflicts: 0,
-		});
+		expect(merge(base, ours, theirs)).toEqual({ text: quest([item("a", "edited"), item("x")]), conflicts: 0 });
 	});
 
 	test("merges wrapped entries whole", () => {
-		const wrapped = (name: string) =>
-			`${item(name)}\n  that wraps onto a second line`;
+		const wrapped = (name: string) => `${item(name)}\n  that wraps onto a second line`;
 		const base = quest([wrapped("a"), wrapped("b"), item("c")]);
 		const ours = quest([wrapped("a"), item("c")]);
 		const theirs = quest([wrapped("a"), wrapped("b"), wrapped("x"), item("c")]);
@@ -94,29 +81,13 @@ describe("resolve", () => {
 	});
 
 	for (const [name, ours, theirs] of [
-		[
-			"an entry both sides changed",
-			[item("a", "ours"), item("b")],
-			[item("a", "theirs"), item("c")],
-		],
-		[
-			"an entry one side changed and the other removed",
-			[item("a", "edited"), item("b")],
-			[item("c")],
-		],
-		[
-			"an entry without a link",
-			["- plain text", item("b")],
-			[item("a"), item("c")],
-		],
+		["an entry both sides changed", [item("a", "ours"), item("b")], [item("a", "theirs"), item("c")]],
+		["an entry one side changed and the other removed", [item("a", "edited"), item("b")], [item("c")]],
+		["an entry without a link", ["- plain text", item("b")], [item("a"), item("c")]],
 	] as const) {
 		test(`keeps markers for ${name}`, () => {
 			const base = quest([item("a"), item("b")]);
-			const { text, conflicts } = merge(
-				base,
-				quest([...ours]),
-				quest([...theirs]),
-			);
+			const { text, conflicts } = merge(base, quest([...ours]), quest([...theirs]));
 			expect(conflicts).toBe(1);
 			expect(text).toContain("<<<<<<< ours\n");
 			expect(text).toContain(">>>>>>> theirs\n");
@@ -129,10 +100,7 @@ describe("resolve", () => {
 			`${quest(required)}\n## Related\n\n${item("r")}\n\n[a]: ${target}\n`;
 		const base = doc(["- [a][a] - a", item("b")], "/quest/m1/a.md");
 		const ours = doc([item("b")], "/quest/m1/a.md");
-		const theirs = doc(
-			["- [a][a] - a", item("x"), item("b")],
-			"/quest/m1/replacement.md",
-		);
+		const theirs = doc(["- [a][a] - a", item("x"), item("b")], "/quest/m1/replacement.md");
 		const { text, conflicts } = merge(base, ours, theirs);
 		expect(conflicts).toBe(1);
 		expect(text).toContain("[a]: /quest/m1/replacement.md\n");
@@ -147,13 +115,7 @@ describe("resolve", () => {
 		].map((n) => quest(lines(n)));
 		expect(merge(base, ours, theirs).conflicts).toBe(1);
 		// Git's line merge keeps a move it can apply, leaving only the inserts to conflict.
-		expect(
-			merge(
-				quest(lines(["a", "b"])),
-				quest(lines(["b", "a"])),
-				quest(lines(["a", "b", "c"])),
-			),
-		).toEqual({
+		expect(merge(quest(lines(["a", "b"])), quest(lines(["b", "a"])), quest(lines(["a", "b", "c"])))).toEqual({
 			text: quest(lines(["b", "a", "c"])),
 			conflicts: 0,
 		});
@@ -161,23 +123,13 @@ describe("resolve", () => {
 
 	test("renders a conflict's base only in diff3 style", () => {
 		const start = { ours: 1, base: 1, theirs: 1 };
-		const chunks = [
-			["a"],
-			{ ours: ["b"], base: ["c"], theirs: ["d"], crlf: false, start },
-			["e", ""],
-		];
-		expect(render(chunks, 7, true)).toBe(
-			"a\n<<<<<<< ours\nb\n||||||| base\nc\n=======\nd\n>>>>>>> theirs\ne\n",
-		);
-		expect(render(chunks, 7, false)).toBe(
-			"a\n<<<<<<< ours\nb\n=======\nd\n>>>>>>> theirs\ne\n",
-		);
+		const chunks = [["a"], { ours: ["b"], base: ["c"], theirs: ["d"], crlf: false, start }, ["e", ""]];
+		expect(render(chunks, 7, true)).toBe("a\n<<<<<<< ours\nb\n||||||| base\nc\n=======\nd\n>>>>>>> theirs\ne\n");
+		expect(render(chunks, 7, false)).toBe("a\n<<<<<<< ours\nb\n=======\nd\n>>>>>>> theirs\ne\n");
 	});
 
 	test("refuses a binary or non-UTF-8 file, for the driver to hand to git", () => {
-		expect(() => merge("a\0\n", "a\n", "a\n")).toThrow(
-			"cannot merge binary file",
-		);
+		expect(() => merge("a\0\n", "a\n", "a\n")).toThrow("cannot merge binary file");
 		const dir = tempDir();
 		const [o, b, t] = ["ours", "base", "theirs"].map((name) => join(dir, name));
 		writeFileSync(o, Buffer.from([0x61, 0xff, 0x0a]));
@@ -213,15 +165,11 @@ describe("resolve", () => {
 		expect(result.conflicts).toBe(1);
 		expect(result.text).toContain("<<<<<<<<<<< HEAD\n");
 		expect(result.text).toContain(">>>>>>>>>>> topic's-head\n");
-		expect(result.text).toContain(
-			["a", "x", "c"].map((n) => item(n)).join("\n"),
-		);
+		expect(result.text).toContain(["a", "x", "c"].map((n) => item(n)).join("\n"));
 	});
 
 	test("rejects multiline labels before a conflict could be mistaken for clean text", () => {
-		expect(() =>
-			merge("base\n", "ours\n", "theirs\n", { oursLabel: "one\ntwo" }),
-		).toThrow("single lines");
+		expect(() => merge("base\n", "ours\n", "theirs\n", { oursLabel: "one\ntwo" })).toThrow("single lines");
 	});
 
 	test("resolves the list and keeps markers for prose", () => {
@@ -236,9 +184,7 @@ describe("resolve", () => {
 		);
 		const { text, conflicts } = merge(base, ours, theirs);
 		expect(conflicts).toBe(1);
-		expect(text).toContain(
-			"<<<<<<< ours\nOur plan.\n=======\nTheir plan.\n>>>>>>> theirs\n",
-		);
+		expect(text).toContain("<<<<<<< ours\nOur plan.\n=======\nTheir plan.\n>>>>>>> theirs\n");
 		expect(text).toContain(["a", "x", "c"].map((n) => item(n)).join("\n"));
 	});
 
@@ -250,13 +196,9 @@ describe("resolve", () => {
 	});
 
 	test("lists outside link sections are prose", () => {
-		const doc = (lines: string[]) =>
-			`# [S] Quest\n\n## Goal\n\nGoal.\n\n## Plan\n\n${lines.join("\n")}\n`;
+		const doc = (lines: string[]) => `# [S] Quest\n\n## Goal\n\nGoal.\n\n## Plan\n\n${lines.join("\n")}\n`;
 		const base = doc([item("a"), item("b")]);
-		expect(
-			merge(base, doc([item("b")]), doc([item("a"), item("x"), item("b")]))
-				.conflicts,
-		).toBe(1);
+		expect(merge(base, doc([item("b")]), doc([item("a"), item("x"), item("b")])).conflicts).toBe(1);
 	});
 
 	test("content that looks like markers stays content", () => {
@@ -282,9 +224,7 @@ describe("resolve", () => {
 		const plan = "# [S] Quest\n\n## Goal\n\nGoal.\n\n## Plan\n\nPlan.\n";
 		const related = `\n## Related\n\n${item("r")}\n`;
 		const empty = (text: string) =>
-			check([parse("quest/README.md", text)], () => true).filter((f) =>
-				f.message.includes("is empty"),
-			);
+			check([parse("quest/README.md", text)], () => true).filter((f) => f.message.includes("is empty"));
 
 		for (const [name, tail] of [
 			["at the end", ""],
@@ -293,15 +233,8 @@ describe("resolve", () => {
 			test(`loses its heading ${name}`, () => {
 				const base = `${quest([item("a"), item("b")])}${tail}`;
 				// Each side finished one of the last two blockers.
-				const { text, conflicts } = merge(
-					base,
-					`${quest([item("b")])}${tail}`,
-					`${quest([item("a")])}${tail}`,
-				);
-				expect({ text, conflicts }).toEqual({
-					text: `${plan}${tail}`,
-					conflicts: 0,
-				});
+				const { text, conflicts } = merge(base, `${quest([item("b")])}${tail}`, `${quest([item("a")])}${tail}`);
+				expect({ text, conflicts }).toEqual({ text: `${plan}${tail}`, conflicts: 0 });
 				expect(empty(text)).toEqual([]);
 			});
 		}
@@ -313,39 +246,24 @@ describe("resolve", () => {
 				quest([item("a")], "Their plan."),
 			);
 			expect(conflicts).toBe(1);
-			expect(text).toContain(
-				"<<<<<<< ours\nOur plan.\n=======\nTheir plan.\n>>>>>>> theirs\n",
-			);
+			expect(text).toContain("<<<<<<< ours\nOur plan.\n=======\nTheir plan.\n>>>>>>> theirs\n");
 			expect(text).not.toContain("## Required");
 		});
 
 		test("keeps a Related heading for quest check to report", () => {
-			const doc = (names: string[]) =>
-				`${plan}\n## Related\n\n${names.map((n) => item(n)).join("\n")}\n`;
-			const { text, conflicts } = merge(
-				doc(["a", "b"]),
-				doc(["b"]),
-				doc(["a"]),
-			);
-			expect({ text, conflicts }).toEqual({
-				text: `${plan}\n## Related\n\n`,
-				conflicts: 0,
-			});
+			const doc = (names: string[]) => `${plan}\n## Related\n\n${names.map((n) => item(n)).join("\n")}\n`;
+			const { text, conflicts } = merge(doc(["a", "b"]), doc(["b"]), doc(["a"]));
+			expect({ text, conflicts }).toEqual({ text: `${plan}\n## Related\n\n`, conflicts: 0 });
 			expect(empty(text)).toHaveLength(1);
 		});
 	});
 });
 
-const bin = fileURLToPath(
-	new URL("../packages/cli/src/bin.ts", import.meta.url),
-);
+const bin = fileURLToPath(new URL("../packages/cli/src/bin.ts", import.meta.url));
 const bunfig = fileURLToPath(new URL("../bunfig.toml", import.meta.url));
 
 function git(dir: string, ...args: string[]): string {
-	return execFileSync("git", ["-C", dir, ...args], {
-		encoding: "utf8",
-		stdio: ["ignore", "pipe", "pipe"],
-	}).trim();
+	return execFileSync("git", ["-C", dir, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 }
 
 /** A repository whose quest file has diverged on `main` and `branch`. */
@@ -396,26 +314,17 @@ describe.skipIf(process.platform === "win32")("the merge driver", () => {
 	test("init registers it, and a local merge resolves link lists", () => {
 		const dir = diverged();
 		init(dir);
-		expect(readFileSync(join(dir, ".gitattributes"), "utf8")).toBe(
-			"quest/** merge=quest\n",
-		);
-		expect(git(dir, "config", "--get", "merge.quest.driver")).toContain(
-			"quest resolve %A %O %B",
-		);
+		expect(readFileSync(join(dir, ".gitattributes"), "utf8")).toBe("quest/** merge=quest\n");
+		expect(git(dir, "config", "--get", "merge.quest.driver")).toContain("quest resolve %A %O %B");
 		git(dir, "add", "-A");
 		git(dir, "commit", "-q", "-m", "init");
 
 		const tools = tempDir();
-		writeFileSync(
-			join(tools, "quest"),
-			`#!/bin/sh\nexec bun --config='${bunfig}' '${bin}' "$@"\n`,
-		);
+		writeFileSync(join(tools, "quest"), `#!/bin/sh\nexec bun --config='${bunfig}' '${bin}' "$@"\n`);
 		chmodSync(join(tools, "quest"), 0o755);
 		const merged = mergeMain(dir, `${tools}:${process.env.PATH}`);
 		expect(merged.status, merged.stderr).toBe(0);
-		expect(readFileSync(join(dir, "quest/README.md"), "utf8")).toBe(
-			quest(["a", "x", "c"].map((n) => item(n))),
-		);
+		expect(readFileSync(join(dir, "quest/README.md"), "utf8")).toBe(quest(["a", "x", "c"].map((n) => item(n))));
 	});
 
 	test("leaves git's pipe blocking for a lagging reader of a remerge", () => {
@@ -442,15 +351,11 @@ describe.skipIf(process.platform === "win32")("the merge driver", () => {
 		git(dir, "add", "big");
 		git(dir, "commit", "-q", "--amend", "--no-edit");
 		// Bun marks the descriptors it inherits non-blocking, so a shared pipe would fail git's next write with EAGAIN.
-		const log = spawnSync(
-			"sh",
-			["-c", "git log -p --remerge-diff -1 | { sleep 1; wc -c; }"],
-			{
-				cwd: dir,
-				encoding: "utf8",
-				env: { ...process.env, PATH: path },
-			},
-		);
+		const log = spawnSync("sh", ["-c", "git log -p --remerge-diff -1 | { sleep 1; wc -c; }"], {
+			cwd: dir,
+			encoding: "utf8",
+			env: { ...process.env, PATH: path },
+		});
 		expect(log.stderr).toBe("");
 		expect(Number(log.stdout.trim())).toBeGreaterThan(1 << 20);
 	});
@@ -462,17 +367,13 @@ describe.skipIf(process.platform === "win32")("the merge driver", () => {
 		git(dir, "commit", "-q", "-m", "init");
 		const tools = tempDir();
 		for (const tool of ["git", "sh"]) {
-			const found = execFileSync("sh", ["-c", `command -v ${tool}`], {
-				encoding: "utf8",
-			}).trim();
+			const found = execFileSync("sh", ["-c", `command -v ${tool}`], { encoding: "utf8" }).trim();
 			writeFileSync(join(tools, tool), `#!/bin/sh\nexec '${found}' "$@"\n`);
 			chmodSync(join(tools, tool), 0o755);
 		}
 		const merged = mergeMain(dir, tools);
 		expect(merged.status).toBe(1);
-		expect(readFileSync(join(dir, "quest/README.md"), "utf8")).toContain(
-			"<<<<<<< HEAD\n",
-		);
+		expect(readFileSync(join(dir, "quest/README.md"), "utf8")).toContain("<<<<<<< HEAD\n");
 		expect(merged.stderr).toContain(
 			"quest: no quest resolve on PATH, so link lists in quest/README.md were not auto-resolved\n",
 		);
@@ -482,10 +383,7 @@ describe.skipIf(process.platform === "win32")("the merge driver", () => {
 		test(`matches native diff3 labels and custom marker size with ${mode} quest`, () => {
 			const dir = diverged(true);
 			init(dir);
-			writeFileSync(
-				join(dir, ".gitattributes"),
-				"quest/** merge=quest conflict-marker-size=13\n",
-			);
+			writeFileSync(join(dir, ".gitattributes"), "quest/** merge=quest conflict-marker-size=13\n");
 			git(dir, "config", "merge.conflictStyle", "diff3");
 			git(dir, "add", "-A");
 			git(dir, "commit", "-q", "-m", "init");
@@ -499,9 +397,7 @@ describe.skipIf(process.platform === "win32")("the merge driver", () => {
 			writeFileSync(attributes, "");
 			const tools = tempDir();
 			for (const tool of ["git", "sh"]) {
-				const found = execFileSync("sh", ["-c", `command -v ${tool}`], {
-					encoding: "utf8",
-				}).trim();
+				const found = execFileSync("sh", ["-c", `command -v ${tool}`], { encoding: "utf8" }).trim();
 				writeFileSync(join(tools, tool), `#!/bin/sh\nexec '${found}' "$@"\n`);
 				chmodSync(join(tools, tool), 0o755);
 			}
@@ -514,18 +410,10 @@ describe.skipIf(process.platform === "win32")("the merge driver", () => {
 				);
 				chmodSync(join(tools, "quest"), 0o755);
 			}
-			const result = mergeMain(
-				dir,
-				mode === "quest" ? `${tools}:${process.env.PATH}` : tools,
-				"their'branch",
-			);
+			const result = mergeMain(dir, mode === "quest" ? `${tools}:${process.env.PATH}` : tools, "their'branch");
 			expect(result.status, result.stderr).toBe(1);
 			expect(readFileSync(join(dir, "quest/README.md"), "utf8")).toBe(expected);
-			const reason = {
-				quest: null,
-				missing: "no quest resolve on PATH",
-				older: "quest resolve failed",
-			}[mode];
+			const reason = { quest: null, missing: "no quest resolve on PATH", older: "quest resolve failed" }[mode];
 			const warning = "so link lists in quest/README.md were not auto-resolved";
 			if (reason === null) expect(result.stderr).not.toContain(warning);
 			else expect(result.stderr).toContain(`quest: ${reason}, ${warning}\n`);
@@ -537,27 +425,12 @@ describe.skipIf(process.platform === "win32")("the merge driver", () => {
 
 	test("any command registers a driver .gitattributes names, and uninstall removes only Quest's", () => {
 		const dir = diverged();
-		writeFileSync(
-			join(dir, ".gitattributes"),
-			"* text=auto\nquest/** merge=quest\n",
-		);
+		writeFileSync(join(dir, ".gitattributes"), "* text=auto\nquest/** merge=quest\n");
 		heal(dir);
-		expect(git(dir, "config", "--get", "merge.quest.driver")).toContain(
-			"quest resolve",
-		);
+		expect(git(dir, "config", "--get", "merge.quest.driver")).toContain("quest resolve");
 		uninstall(dir);
-		expect(readFileSync(join(dir, ".gitattributes"), "utf8")).toBe(
-			"* text=auto\n",
-		);
-		expect(
-			spawnSync("git", [
-				"-C",
-				dir,
-				"config",
-				"--get-regexp",
-				"^merge\\.quest\\.",
-			]).status,
-		).toBe(1);
+		expect(readFileSync(join(dir, ".gitattributes"), "utf8")).toBe("* text=auto\n");
+		expect(spawnSync("git", ["-C", dir, "config", "--get-regexp", "^merge\\.quest\\."]).status).toBe(1);
 	});
 
 	test("uninstall keeps a custom merge driver and the section's other settings", () => {
@@ -566,22 +439,15 @@ describe.skipIf(process.platform === "win32")("the merge driver", () => {
 		git(dir, "config", "merge.quest.driver", "custom %A %O %B");
 		git(dir, "config", "merge.quest.name", "my driver");
 		heal(dir);
-		expect(git(dir, "config", "--get", "merge.quest.driver")).toBe(
-			"custom %A %O %B",
-		);
+		expect(git(dir, "config", "--get", "merge.quest.driver")).toBe("custom %A %O %B");
 		uninstall(dir);
-		expect(git(dir, "config", "--get", "merge.quest.driver")).toBe(
-			"custom %A %O %B",
-		);
+		expect(git(dir, "config", "--get", "merge.quest.driver")).toBe("custom %A %O %B");
 		expect(git(dir, "config", "--get", "merge.quest.name")).toBe("my driver");
 
 		// Quest's own driver goes, but a setting beside it keeps the section.
 		git(dir, "config", "merge.quest.driver", DRIVER);
 		uninstall(dir);
-		expect(
-			spawnSync("git", ["-C", dir, "config", "--get", "merge.quest.driver"])
-				.status,
-		).toBe(1);
+		expect(spawnSync("git", ["-C", dir, "config", "--get", "merge.quest.driver"]).status).toBe(1);
 		expect(git(dir, "config", "--get", "merge.quest.name")).toBe("my driver");
 	});
 
@@ -596,21 +462,14 @@ describe.skipIf(process.platform === "win32")("the merge driver", () => {
 		}
 		// A copy of an old driver in another scope is shadowed, not edited.
 		const global = join(tempDir(), "gitconfig");
-		writeFileSync(
-			global,
-			`[merge "quest"]\n\tdriver = ${JSON.stringify(OLD_DRIVERS[0])}\n`,
-		);
+		writeFileSync(global, `[merge "quest"]\n\tdriver = ${JSON.stringify(OLD_DRIVERS[0])}\n`);
 		git(dir, "config", "--local", "--unset", "merge.quest.driver");
 		const env = { ...process.env, GIT_CONFIG_GLOBAL: global };
 		const read = (scope: string) =>
-			execFileSync(
-				"git",
-				["-C", dir, "config", scope, "--get", "merge.quest.driver"],
-				{
-					encoding: "utf8",
-					env,
-				},
-			).trim();
+			execFileSync("git", ["-C", dir, "config", scope, "--get", "merge.quest.driver"], {
+				encoding: "utf8",
+				env,
+			}).trim();
 		expect(read("--global")).toBe(OLD_DRIVERS[0]);
 		const saved = process.env.GIT_CONFIG_GLOBAL;
 		process.env.GIT_CONFIG_GLOBAL = global;
@@ -625,36 +484,27 @@ describe.skipIf(process.platform === "win32")("the merge driver", () => {
 
 		git(dir, "config", "merge.quest.driver", `${OLD_DRIVERS[0]} # mine`);
 		heal(dir);
-		expect(git(dir, "config", "--get", "merge.quest.driver")).toBe(
-			`${OLD_DRIVERS[0]} # mine`,
-		);
+		expect(git(dir, "config", "--get", "merge.quest.driver")).toBe(`${OLD_DRIVERS[0]} # mine`);
 	});
 
 	test("nothing registers without attributes or outside a work tree", () => {
 		const dir = diverged();
 		heal(dir);
-		expect(
-			spawnSync("git", ["-C", dir, "config", "--get", "merge.quest.driver"])
-				.status,
-		).toBe(1);
+		expect(spawnSync("git", ["-C", dir, "config", "--get", "merge.quest.driver"]).status).toBe(1);
 
 		const plain = tempDir();
 		writeFileSync(join(plain, ".gitattributes"), "quest/** merge=quest\n");
 		heal(plain);
 		init(plain);
-		expect(readFileSync(join(plain, ".gitattributes"), "utf8")).toBe(
-			"quest/** merge=quest\n",
-		);
+		expect(readFileSync(join(plain, ".gitattributes"), "utf8")).toBe("quest/** merge=quest\n");
 	});
 });
 
 describe("a prose line whose links changed", () => {
 	const doc = (plan: string) => quest([item("a")], plan);
-	const pr = (n: number) =>
-		`[#${n}](https://github.com/kixel-ai/quest/pull/${n})`;
+	const pr = (n: number) => `[#${n}](https://github.com/kixel-ai/quest/pull/${n})`;
 	const link = (name: string) => `[${name}](/quest/m2/${name}.md)`;
-	const line = (a: string, b: string) =>
-		`Decided: split into ${a} and ${b}, both [S].`;
+	const line = (a: string, b: string) => `Decided: split into ${a} and ${b}, both [S].`;
 
 	test("takes each link from the side that rewrote it", () => {
 		const { text, conflicts } = merge(
@@ -662,34 +512,16 @@ describe("a prose line whose links changed", () => {
 			doc(line(pr(1), link("b"))),
 			doc(line(link("a"), pr(2))),
 		);
-		expect({ text, conflicts }).toEqual({
-			text: doc(line(pr(1), pr(2))),
-			conflicts: 0,
-		});
+		expect({ text, conflicts }).toEqual({ text: doc(line(pr(1), pr(2))), conflicts: 0 });
 	});
 
 	for (const [name, ours, theirs] of [
-		[
-			"text one side reworded",
-			`${line(pr(1), link("b"))} Done.`,
-			line(link("a"), pr(2)),
-		],
-		[
-			"a link both sides rewrote differently",
-			line(pr(1), link("b")),
-			line(pr(3), pr(2)),
-		],
-		[
-			"a link one side turned into text",
-			line("a", link("b")),
-			line(link("a"), pr(2)),
-		],
+		["text one side reworded", `${line(pr(1), link("b"))} Done.`, line(link("a"), pr(2))],
+		["a link both sides rewrote differently", line(pr(1), link("b")), line(pr(3), pr(2))],
+		["a link one side turned into text", line("a", link("b")), line(link("a"), pr(2))],
 	] as const) {
 		test(`keeps markers for ${name}`, () => {
-			expect(
-				merge(doc(line(link("a"), link("b"))), doc(ours), doc(theirs))
-					.conflicts,
-			).toBe(1);
+			expect(merge(doc(line(link("a"), link("b"))), doc(ours), doc(theirs)).conflicts).toBe(1);
 		});
 	}
 
@@ -699,74 +531,43 @@ describe("a prose line whose links changed", () => {
 			doc(`- ${line(pr(1), link("b"))}`),
 			doc(`- ${line(link("a"), pr(2))}`),
 		);
-		expect({ text, conflicts }).toEqual({
-			text: doc(`- ${line(pr(1), pr(2))}`),
-			conflicts: 0,
-		});
+		expect({ text, conflicts }).toEqual({ text: doc(`- ${line(pr(1), pr(2))}`), conflicts: 0 });
 	});
 
 	test("takes links around an unchanged code example", () => {
-		const code = (a: string, b: string) =>
-			`${line(a, b)} Write \`[x](/quest/x.md)\` for a link.`;
+		const code = (a: string, b: string) => `${line(a, b)} Write \`[x](/quest/x.md)\` for a link.`;
 		const { text, conflicts } = merge(
 			doc(code(link("a"), link("b"))),
 			doc(code(pr(1), link("b"))),
 			doc(code(link("a"), pr(2))),
 		);
-		expect({ text, conflicts }).toEqual({
-			text: doc(code(pr(1), pr(2))),
-			conflicts: 0,
-		});
+		expect({ text, conflicts }).toEqual({ text: doc(code(pr(1), pr(2))), conflicts: 0 });
 	});
 
 	for (const [name, wrap] of [
 		// The entry's notes may hold only for its old quest, whatever its section.
-		[
-			"a list entry's opening link",
-			(a: string, b: string) => quest([`- ${a} - split from ${b}`]),
-		],
-		[
-			"an opening link in a prose section",
-			(a: string, b: string) => doc(`- ${a} - split from ${b}`),
-		],
-		[
-			"a link in a code span",
-			(a: string, b: string) => doc(line(`\`${a}\``, b)),
-		],
+		["a list entry's opening link", (a: string, b: string) => quest([`- ${a} - split from ${b}`])],
+		["an opening link in a prose section", (a: string, b: string) => doc(`- ${a} - split from ${b}`)],
+		["a link in a code span", (a: string, b: string) => doc(line(`\`${a}\``, b))],
 		["a heading", (a: string, b: string) => doc(`### ${line(a, b)}`)],
-		[
-			"a Setext heading's second line",
-			(a: string, b: string) => doc(`Split\n${line(a, b)}\n=====`),
-		],
+		["a Setext heading's second line", (a: string, b: string) => doc(`Split\n${line(a, b)}\n=====`)],
 		// Both sides rewrote the entry, so the list merge refused it.
-		[
-			"a link-list entry's later links",
-			(a: string, b: string) =>
-				quest([`- [x](/quest/m1/x.md) - ${line(a, b)}`]),
-		],
+		["a link-list entry's later links", (a: string, b: string) => quest([`- [x](/quest/m1/x.md) - ${line(a, b)}`])],
 	] as const) {
 		test(`keeps markers for ${name}`, () => {
-			const result = merge(
-				wrap(link("a"), link("b")),
-				wrap(pr(1), link("b")),
-				wrap(link("a"), pr(2)),
-			);
+			const result = merge(wrap(link("a"), link("b")), wrap(pr(1), link("b")), wrap(link("a"), pr(2)));
 			expect(result.conflicts).toBe(1);
 		});
 	}
 
 	test("takes links from a bullet in a list section other than Required, Related, or Closes", () => {
-		const waiting = (bullet: string) =>
-			`${doc("Plan.")}\n## Waiting\n\n- Maintainer: ${bullet}\n`;
+		const waiting = (bullet: string) => `${doc("Plan.")}\n## Waiting\n\n- Maintainer: ${bullet}\n`;
 		const { text, conflicts } = merge(
 			waiting(line(link("a"), link("b"))),
 			waiting(line(pr(1), link("b"))),
 			waiting(line(link("a"), pr(2))),
 		);
-		expect({ text, conflicts }).toEqual({
-			text: waiting(line(pr(1), pr(2))),
-			conflicts: 0,
-		});
+		expect({ text, conflicts }).toEqual({ text: waiting(line(pr(1), pr(2))), conflicts: 0 });
 	});
 
 	test("keeps markers for a Related entry whose heading one side renamed", () => {
@@ -803,40 +604,24 @@ describe("a prose line whose links changed", () => {
 	}
 
 	const LABELS = ["a", "[S] Quest title", "#10", "`code`"];
-	const TARGETS = [
-		"/quest/m2/a.md",
-		"https://github.com/o/r/pull/10",
-		"/quest/m2/b/README.md",
-		"#goal",
-	];
+	const TARGETS = ["/quest/m2/a.md", "https://github.com/o/r/pull/10", "/quest/m2/b/README.md", "#goal"];
 	const TEXT = [" and ", ", then ", " (see ", "). ", " – ", " [S] ", "\n"];
 
 	/** A random line of `count` links between text, with the text and links apart. */
-	function paragraph(
-		next: (n: number) => number,
-		count: number,
-		wrap: boolean,
-	) {
+	function paragraph(next: (n: number) => number, count: number, wrap: boolean) {
 		const pick = (from: string[]) => from[next(from.length)]!;
 		const text = Array.from({ length: count + 1 }, () => {
 			const words = pick(TEXT);
 			return wrap ? words : words.replaceAll("\n", " ");
 		});
-		const links = Array.from(
-			{ length: count },
-			() => `[${pick(LABELS)}](${pick(TARGETS)})`,
-		);
+		const links = Array.from({ length: count }, () => `[${pick(LABELS)}](${pick(TARGETS)})`);
 		return { text, links };
 	}
 	const join = (text: string[], links: string[]) =>
 		text.flatMap((t, i) => (i < links.length ? [t, links[i]] : [t])).join("");
 
 	/** A link rewritten as `n`: its label, its target, or both, as a completion PR does. */
-	function rewrite(
-		next: (n: number) => number,
-		old: string,
-		n: number,
-	): string {
+	function rewrite(next: (n: number) => number, old: string, n: number): string {
 		const [, label, target] = /^\[([\s\S]*)\]\((.*)\)$/.exec(old)!;
 		const mode = next(3);
 		return `[${mode === 1 ? label : `#${n}`}](${mode === 2 ? target : `https://github.com/o/r/pull/${n}`})`;
@@ -849,24 +634,11 @@ describe("a prose line whose links changed", () => {
 			const { text, links } = paragraph(next, count, next(2) === 0);
 			// Each link is left alone or rewritten by exactly one side, and each side rewrites at least one.
 			const owner = links.map((_, i) => (i < 2 ? i : next(3)));
-			const ours = links.map((l, i) =>
-				owner[i] === 0 ? rewrite(next, l, 100 + i) : l,
-			);
-			const theirs = links.map((l, i) =>
-				owner[i] === 1 ? rewrite(next, l, 200 + i) : l,
-			);
-			const both = links.map((l, i) =>
-				owner[i] === 0 ? ours[i]! : owner[i] === 1 ? theirs[i]! : l,
-			);
-			const result = merge(
-				doc(join(text, links)),
-				doc(join(text, ours)),
-				doc(join(text, theirs)),
-			);
-			expect(result, `seed ${seed}`).toEqual({
-				text: doc(join(text, both)),
-				conflicts: 0,
-			});
+			const ours = links.map((l, i) => (owner[i] === 0 ? rewrite(next, l, 100 + i) : l));
+			const theirs = links.map((l, i) => (owner[i] === 1 ? rewrite(next, l, 200 + i) : l));
+			const both = links.map((l, i) => (owner[i] === 0 ? ours[i]! : owner[i] === 1 ? theirs[i]! : l));
+			const result = merge(doc(join(text, links)), doc(join(text, ours)), doc(join(text, theirs)));
+			expect(result, `seed ${seed}`).toEqual({ text: doc(join(text, both)), conflicts: 0 });
 		}
 	});
 
@@ -885,11 +657,7 @@ describe("a prose line whose links changed", () => {
 				const at = next(text.length);
 				theirText = text.map((t, i) => (i === at ? `${t}edited ` : t));
 			}
-			const result = merge(
-				doc(join(text, links)),
-				doc(join(text, ours)),
-				doc(join(theirText, theirs)),
-			);
+			const result = merge(doc(join(text, links)), doc(join(text, ours)), doc(join(theirText, theirs)));
 			expect(result.conflicts, `seed ${seed}: ${result.text}`).toBe(1);
 		}
 	});

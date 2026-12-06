@@ -23,22 +23,12 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import { setTimeout as sleep } from "node:timers/promises";
 import { GitError, discoveryEnv, git } from "./git";
-import {
-	type Owner,
-	Retained,
-	type RunOptions,
-	type Scopes,
-	alive,
-	currentOwner,
-	systemdScopes,
-} from "./supervise";
+import { type Owner, Retained, type RunOptions, type Scopes, alive, currentOwner, systemdScopes } from "./supervise";
 import { TrackedScopes } from "./tracked";
 
 /** How this host owns a supervised run's processes: a systemd scope on Linux, a process tree saved under `home` on macOS. */
 function hostScopes(home: string): Scopes {
-	return process.platform === "darwin"
-		? new TrackedScopes(join(home, "scopes"))
-		: systemdScopes;
+	return process.platform === "darwin" ? new TrackedScopes(join(home, "scopes")) : systemdScopes;
 }
 
 /** A supervised command, live while its owner runs or its scope holds a process. */
@@ -91,10 +81,7 @@ export async function waiting<T>(action: () => T | Promise<T>): Promise<T> {
 
 /** Git that may wait on the network, run without blocking concurrent hooks and commands. */
 function gitAsync(root: string, args: string[]): Promise<unknown> {
-	return promisify(execFile)("git", ["-C", root, ...args], {
-		env: discoveryEnv(),
-		maxBuffer: 64 * 1024 * 1024,
-	});
+	return promisify(execFile)("git", ["-C", root, ...args], { env: discoveryEnv(), maxBuffer: 64 * 1024 * 1024 });
 }
 /** Write `value` as JSON, user-only, replacing `path` atomically. */
 export function save(path: string, value: unknown): void {
@@ -133,9 +120,7 @@ function checkouts(repository: string): { path: string; locked?: string }[] {
 		.flatMap((entry) => {
 			const lines = entry.split("\0");
 			const path = lines.find((line) => line.startsWith("worktree "))?.slice(9);
-			const locked = lines
-				.find((line) => line === "locked" || line.startsWith("locked "))
-				?.slice(7);
+			const locked = lines.find((line) => line === "locked" || line.startsWith("locked "))?.slice(7);
 			return path ? [{ path: canonical(path), locked }] : [];
 		});
 }
@@ -157,22 +142,14 @@ function present(root: string, path: string): boolean {
 		const stat = entry(join(root, ...parts.slice(0, i)));
 		if (!stat) return false;
 		if (i < parts.length && !stat.isDirectory())
-			throw new Error(
-				`scratch path is reached through a symlink or file: ${path}`,
-			);
+			throw new Error(`scratch path is reached through a symlink or file: ${path}`);
 	}
 	return true;
 }
 /** The paths Git ignores; check-ignore exits 1 when it matches none. */
 function ignored(root: string, paths: string[]): Set<string> {
 	try {
-		return new Set(
-			git(
-				root,
-				["check-ignore", "-z", "--stdin"],
-				`${paths.join("\0")}\0`,
-			).split("\0"),
-		);
+		return new Set(git(root, ["check-ignore", "-z", "--stdin"], `${paths.join("\0")}\0`).split("\0"));
 	} catch (error) {
 		if (error instanceof GitError && error.status === 1) return new Set();
 		throw error;
@@ -183,19 +160,10 @@ function ignored(root: string, paths: string[]): Set<string> {
 function exclude(repository: string): void {
 	if (ignored(repository, [".worktrees/"]).size) return;
 	const file =
-		canonical(
-			git(repository, [
-				"rev-parse",
-				"--path-format=absolute",
-				"--git-common-dir",
-			]),
-		) + "/info/exclude";
+		canonical(git(repository, ["rev-parse", "--path-format=absolute", "--git-common-dir"])) + "/info/exclude";
 	mkdirSync(dirname(file), { recursive: true });
 	const old = existsSync(file) ? readFileSync(file, "utf8") : "";
-	writeFileSync(
-		file,
-		`${old}${old && !old.endsWith("\n") ? "\n" : ""}/.worktrees/\n`,
-	);
+	writeFileSync(file, `${old}${old && !old.endsWith("\n") ? "\n" : ""}/.worktrees/\n`);
 }
 
 /**
@@ -205,25 +173,19 @@ function exclude(repository: string): void {
 /** A linked worktree's own Git directory, named by its `.git` file; undefined without one. */
 function adminDir(path: string): string | undefined {
 	try {
-		const admin = /^gitdir: (.+)$/m.exec(
-			readFileSync(join(path, ".git"), "utf8"),
-		)?.[1];
+		const admin = /^gitdir: (.+)$/m.exec(readFileSync(join(path, ".git"), "utf8"))?.[1];
 		return admin && resolve(path, admin.trim());
 	} catch (error) {
-		if (["ENOENT", "ENOTDIR", "EISDIR"].includes(code(error) ?? ""))
-			return undefined;
+		if (["ENOENT", "ENOTDIR", "EISDIR"].includes(code(error) ?? "")) return undefined;
 		throw error;
 	}
 }
 function lockReason(path: string): string | undefined {
 	const admin = adminDir(path);
 	try {
-		return (
-			admin && readFileSync(join(admin, "locked"), "utf8").replace(/\r?\n$/, "")
-		);
+		return admin && readFileSync(join(admin, "locked"), "utf8").replace(/\r?\n$/, "");
 	} catch (error) {
-		if (["ENOENT", "ENOTDIR", "EISDIR"].includes(code(error) ?? ""))
-			return undefined;
+		if (["ENOENT", "ENOTDIR", "EISDIR"].includes(code(error) ?? "")) return undefined;
 		throw error;
 	}
 }
@@ -280,8 +242,7 @@ function submodules(root: string): string[] {
 /** Module stores survive deinit; removing this worktree deletes their refs too. */
 function moduleStores(path: string): string[] {
 	if (!entry(path)?.isDirectory()) return [];
-	if (entry(join(path, "HEAD")) && entry(join(path, "config")))
-		return [path, ...moduleStores(join(path, "modules"))];
+	if (entry(join(path, "HEAD")) && entry(join(path, "config"))) return [path, ...moduleStores(join(path, "modules"))];
 	return readdirSync(path).flatMap((name) => moduleStores(join(path, name)));
 }
 
@@ -295,36 +256,20 @@ function clean(root: string): { modules: string[]; stores: Set<string> } {
 			);
 	}
 	const found = changes(root, false);
-	if (found.length)
-		throw new Error(
-			`checkout has modified or untracked files: ${found.slice(0, 20).join(", ")}`,
-		);
+	if (found.length) throw new Error(`checkout has modified or untracked files: ${found.slice(0, 20).join(", ")}`);
 	for (const repository of [root, ...modules]) {
 		for (const path of gitlinks(repository)) {
-			if (
-				entry(path)?.isDirectory() &&
-				!existsSync(join(path, ".git")) &&
-				readdirSync(path).length
-			)
+			if (entry(path)?.isDirectory() && !existsSync(join(path, ".git")) && readdirSync(path).length)
 				throw new Error(`uninitialized submodule contains files: ${path}`);
 		}
 	}
 	const stores = new Set([
-		...moduleStores(
-			git(root, [
-				"rev-parse",
-				"--path-format=absolute",
-				"--git-path",
-				"modules",
-			]),
-		),
+		...moduleStores(git(root, ["rev-parse", "--path-format=absolute", "--git-path", "modules"])),
 		...modules.map((path) => git(path, ["rev-parse", "--absolute-git-dir"])),
 	]);
 	for (const store of stores) {
 		// Removal deletes the store, and with it the Git directories of the store's own linked worktrees.
-		const linked = entry(join(store, "worktrees"))?.isDirectory()
-			? readdirSync(join(store, "worktrees"))
-			: [];
+		const linked = entry(join(store, "worktrees"))?.isDirectory() ? readdirSync(join(store, "worktrees")) : [];
 		if (linked.length)
 			throw new Error(
 				`submodule ${store} has linked worktrees that removal would break; remove or prune them first: ${linked.join(", ")}`,
@@ -342,10 +287,7 @@ function clean(root: string): { modules: string[]; stores: Set<string> } {
 			"--not",
 			"--remotes",
 		]);
-		if (commit)
-			throw new Error(
-				`submodule ${store} has commits no remote-tracking ref reaches: ${commit}`,
-			);
+		if (commit) throw new Error(`submodule ${store} has commits no remote-tracking ref reaches: ${commit}`);
 	}
 	return { modules, stores };
 }
@@ -355,20 +297,9 @@ function clean(root: string): { modules: string[]; stores: Set<string> } {
  * remote-tracking ref reaches.
  */
 function unreached(root: string): string[] {
-	const own = git(root, [
-		"for-each-ref",
-		"--format=%(objectname)",
-		"refs/worktree",
-		"refs/bisect",
-		"refs/rewritten",
-	]);
-	const tips = new Set([
-		git(root, ["rev-parse", "HEAD"]),
-		...own.split("\n").filter(Boolean),
-	]);
-	return [...tips].filter((tip) =>
-		git(root, ["rev-list", "-n1", tip, "--not", "--branches", "--remotes"]),
-	);
+	const own = git(root, ["for-each-ref", "--format=%(objectname)", "refs/worktree", "refs/bisect", "refs/rewritten"]);
+	const tips = new Set([git(root, ["rev-parse", "HEAD"]), ...own.split("\n").filter(Boolean)]);
+	return [...tips].filter((tip) => git(root, ["rev-list", "-n1", tip, "--not", "--branches", "--remotes"]));
 }
 
 /** Whether the forge merged a change, such as a squash-merged PR, whose head is or descends from `commit`. */
@@ -378,11 +309,7 @@ export type Merged = (repository: string, commit: string) => Promise<boolean>;
  * Allocated blocks, including ignored build output; symlinks are never traversed and hard links count once.
  * Paths in `skip` are left out with everything under them.
  */
-export function diskUsage(
-	path: string,
-	seen = new Set<string>(),
-	skip = new Set<string>(),
-): number {
+export function diskUsage(path: string, seen = new Set<string>(), skip = new Set<string>()): number {
 	if (skip.has(path)) return 0;
 	const stat = entry(path);
 	if (!stat) return 0;
@@ -393,9 +320,7 @@ export function diskUsage(
 	}
 	// Allocated blocks, not logical length, so sparse files are not overcharged. Windows reports no blocks.
 	let bytes = process.platform === "win32" ? stat.size : stat.blocks * 512;
-	if (stat.isDirectory())
-		for (const child of readdirSync(path))
-			bytes += diskUsage(join(path, child), seen, skip);
+	if (stat.isDirectory()) for (const child of readdirSync(path)) bytes += diskUsage(join(path, child), seen, skip);
 	return bytes;
 }
 
@@ -407,18 +332,11 @@ function repositoryWithin(path: string): string | undefined {
 	if (!entry(path)?.isDirectory()) return undefined;
 	const children = readdirSync(path, { withFileTypes: true });
 	const has = (name: string, directory: boolean) =>
-		children.some(
-			(child) =>
-				child.name === name &&
-				(directory ? child.isDirectory() : child.isFile()),
-		);
+		children.some((child) => child.name === name && (directory ? child.isDirectory() : child.isFile()));
 	if (children.some((child) => child.name === ".git")) return path;
-	if (has("HEAD", false) && has("objects", true) && has("refs", true))
-		return path;
+	if (has("HEAD", false) && has("objects", true) && has("refs", true)) return path;
 	for (const child of children) {
-		const found = child.isDirectory()
-			? repositoryWithin(join(path, child.name))
-			: undefined;
+		const found = child.isDirectory() ? repositoryWithin(join(path, child.name)) : undefined;
 		if (found) return found;
 	}
 	return undefined;
@@ -426,24 +344,14 @@ function repositoryWithin(path: string): string | undefined {
 
 /** The repository's main checkout, which every linked worktree of it shares, from any path inside one. */
 export function mainCheckout(path: string): string {
-	const [main] = git(path, ["worktree", "list", "--porcelain", "-z"]).split(
-		"\0\0",
-	);
+	const [main] = git(path, ["worktree", "list", "--porcelain", "-z"]).split("\0\0");
 	const lines = main?.split("\0") ?? [];
 	const found = lines.find((line) => line.startsWith("worktree "))?.slice(9);
-	if (!found || lines.includes("bare"))
-		throw new Error(`repository has no main checkout: ${path}`);
+	if (!found || lines.includes("bare")) throw new Error(`repository has no main checkout: ${path}`);
 	// Git lists an absorbed submodule's store as its main worktree; core.worktree
 	// still names the actual checkout relative to that store.
-	if (
-		canonical(found) ===
-		canonical(
-			git(path, ["rev-parse", "--path-format=absolute", "--git-common-dir"]),
-		)
-	)
-		return canonical(
-			git(path, ["--git-dir", found, "rev-parse", "--show-toplevel"]),
-		);
+	if (canonical(found) === canonical(git(path, ["rev-parse", "--path-format=absolute", "--git-common-dir"])))
+		return canonical(git(path, ["--git-dir", found, "rev-parse", "--show-toplevel"]));
 	return canonical(found);
 }
 
@@ -456,33 +364,14 @@ const CHECKOUTS = [".worktrees", ".claude"];
  * holding a nested repository, whose commits are work rather than scratch. The reserve is `main`'s
  * disk usage without its Git directory and the checkouts under it.
  */
-export function derivedDefaults(main: string): {
-	reserve: number;
-	scratch: string[];
-} {
-	const names = readdirSync(main).filter(
-		(name) => name !== ".git" && !CHECKOUTS.includes(name),
-	);
+export function derivedDefaults(main: string): { reserve: number; scratch: string[] } {
+	const names = readdirSync(main).filter((name) => name !== ".git" && !CHECKOUTS.includes(name));
 	const matched = names.length ? ignored(main, names) : new Set<string>();
-	const scratch = names
-		.filter((name) => matched.has(name) && !repositoryWithin(join(main, name)))
-		.sort();
-	const skip = new Set([
-		join(main, ".git"),
-		join(main, ".worktrees"),
-		join(main, ".claude", "worktrees"),
-	]);
+	const scratch = names.filter((name) => matched.has(name) && !repositoryWithin(join(main, name))).sort();
+	const skip = new Set([join(main, ".git"), join(main, ".worktrees"), join(main, ".claude", "worktrees")]);
 	// A new checkout clones its own module stores, about the size of the main checkout's.
-	const modules = git(main, [
-		"rev-parse",
-		"--path-format=absolute",
-		"--git-path",
-		"modules",
-	]);
-	return {
-		reserve: Math.max(1, diskUsage(main, new Set(), skip) + diskUsage(modules)),
-		scratch,
-	};
+	const modules = git(main, ["rev-parse", "--path-format=absolute", "--git-path", "modules"]);
+	return { reserve: Math.max(1, diskUsage(main, new Set(), skip) + diskUsage(modules)), scratch };
 }
 
 /**
@@ -497,11 +386,7 @@ export function acquire(lock: string, resource = "worktree registry"): string {
 	const staging = `${lock}.${token}`;
 	mkdirSync(staging, { mode: 0o700 });
 	try {
-		writeFileSync(
-			join(staging, `${token}.json`),
-			JSON.stringify(currentOwner()),
-			{ mode: 0o600 },
-		);
+		writeFileSync(join(staging, `${token}.json`), JSON.stringify(currentOwner()), { mode: 0o600 });
 		let released = 0;
 		for (;;) {
 			try {
@@ -535,10 +420,7 @@ export function acquire(lock: string, resource = "worktree registry"): string {
 					throw new Error(
 						`${resource} is locked by process ${owner.pid} on another host (${owner.host ?? "unknown"}); remove ${lock} once that process is gone`,
 					);
-				if (alive(owner))
-					throw new Busy(
-						`${resource} is locked by process ${owner.pid}: ${lock}`,
-					);
+				if (alive(owner)) throw new Busy(`${resource} is locked by process ${owner.pid}: ${lock}`);
 				try {
 					unlinkSync(join(lock, holder));
 				} catch (error) {
@@ -549,8 +431,7 @@ export function acquire(lock: string, resource = "worktree registry"): string {
 			try {
 				rmdirSync(lock);
 			} catch (error) {
-				if (!["ENOENT", "ENOTEMPTY", "EEXIST"].includes(code(error) ?? ""))
-					throw error;
+				if (!["ENOENT", "ENOTEMPTY", "EEXIST"].includes(code(error) ?? "")) throw error;
 			}
 		}
 	} finally {
@@ -562,49 +443,29 @@ export function unlock(lock: string, token: string): void {
 	try {
 		rmdirSync(lock);
 	} catch (error) {
-		if (!["ENOENT", "ENOTEMPTY", "EEXIST"].includes(code(error) ?? ""))
-			throw error;
+		if (!["ENOENT", "ENOTEMPTY", "EEXIST"].includes(code(error) ?? "")) throw error;
 	}
 }
 
 /** The state directory shared by commands that read or update the worktree registry. */
 const worktreeHome = (env: NodeJS.ProcessEnv) =>
-	env.QUEST_WORKTREE_HOME ??
-	join(
-		env.XDG_STATE_HOME ?? join(homedir(), ".local", "state"),
-		"quest",
-		"worktrees",
-	);
+	env.QUEST_WORKTREE_HOME ?? join(env.XDG_STATE_HOME ?? join(homedir(), ".local", "state"), "quest", "worktrees");
 
-function matchingWorktrees(
-	records: WorktreeRecord[],
-	id: string,
-): WorktreeRecord[] {
+function matchingWorktrees(records: WorktreeRecord[], id: string): WorktreeRecord[] {
 	const exact = records.find((item) => item.id === id);
-	return exact === undefined
-		? records.filter((item) => item.name === id)
-		: [exact];
+	return exact === undefined ? records.filter((item) => item.name === id) : [exact];
 }
 
 /** Read a uniquely named checkout's path without reconciling or changing the registry. */
-export function worktreePath(
-	id: string | undefined,
-	env = process.env,
-): string | null {
+export function worktreePath(id: string | undefined, env = process.env): string | null {
 	if (id === undefined) return null;
 	try {
 		// Registry writes are atomic, so an observer does not need the writer's lock.
-		const registry = JSON.parse(
-			readFileSync(join(worktreeHome(env), "registry.json"), "utf8"),
-		) as Registry;
+		const registry = JSON.parse(readFileSync(join(worktreeHome(env), "registry.json"), "utf8")) as Registry;
 		if (registry.version !== 1) return null;
 		const matches = matchingWorktrees(registry.records, id);
 		const record = matches.length === 1 ? matches[0] : undefined;
-		return record &&
-			record.phase !== "creating" &&
-			existsSync(join(record.path, ".git"))
-			? record.path
-			: null;
+		return record && record.phase !== "creating" && existsSync(join(record.path, ".git")) ? record.path : null;
 	} catch {
 		return null;
 	}
@@ -633,8 +494,7 @@ export class Worktrees {
 			const registry: Registry = existsSync(file)
 				? JSON.parse(readFileSync(file, "utf8"))
 				: { version: 1, records: [] };
-			if (registry.version !== 1)
-				throw new Error("unsupported worktree registry version");
+			if (registry.version !== 1) throw new Error("unsupported worktree registry version");
 			try {
 				this.reconcile(registry);
 				return action(registry);
@@ -683,8 +543,7 @@ export class Worktrees {
 		for (const record of [...registry.records]) {
 			if (!record.runs.length) continue;
 			record.runs = record.runs.filter((run) => this.running(run));
-			if (!record.runs.length && !inSession(record))
-				this.settle(registry, record);
+			if (!record.runs.length && !inSession(record)) this.settle(registry, record);
 		}
 	}
 	private idle(record: WorktreeRecord): void {
@@ -694,11 +553,7 @@ export class Worktrees {
 			);
 	}
 	/** Releases a checkout whose last run or session stopped, keeping it reserved and noting why on failure. */
-	private settle(
-		registry: Registry,
-		record: WorktreeRecord,
-		keep: readonly string[] = [],
-	): void {
+	private settle(registry: Registry, record: WorktreeRecord, keep: readonly string[] = []): void {
 		try {
 			this.prune(registry, record, keep);
 			delete record.failure;
@@ -712,8 +567,7 @@ export class Worktrees {
 	 */
 	private admit(reserve: number, parent: string): void {
 		const fs = statfsSync(parent);
-		if (Number(fs.bavail) * Number(fs.bsize) < reserve)
-			throw new Error("insufficient free space for the reserve");
+		if (Number(fs.bavail) * Number(fs.bsize) < reserve) throw new Error("insufficient free space for the reserve");
 	}
 	status(): { records: WorktreeRecord[] } {
 		return this.locked((registry) => ({ records: registry.records }));
@@ -735,28 +589,19 @@ export class Worktrees {
 	): Promise<WorktreeRecord> {
 		const record = await this.lockedWait((registry) => {
 			if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(name))
-				throw new Error(
-					"name must contain only letters, digits, dots, underscores, or hyphens",
-				);
+				throw new Error("name must contain only letters, digits, dots, underscores, or hyphens");
 			if (!Number.isSafeInteger(reserve) || reserve <= 0)
-				throw new Error(
-					"reserve must be a positive safe integer in bytes, including expected build growth",
-				);
+				throw new Error("reserve must be a positive safe integer in bytes, including expected build growth");
 			const declared = scratch.map(childPath);
 			const repository = canonical(git(root, ["rev-parse", "--show-toplevel"]));
-			if (
-				registry.records.some(
-					(item) => item.name === name && item.repository === repository,
-				)
-			)
+			if (registry.records.some((item) => item.name === name && item.repository === repository))
 				throw new Error(
 					`worktree name already exists in this repository; use restore or another name: ${name}`,
 				);
 			const path = join(repository, ".worktrees", name);
 			mkdirSync(dirname(path), { recursive: true });
 			exclude(repository);
-			if (existsSync(path))
-				throw new Error(`refusing to adopt an existing checkout: ${path}`);
+			if (existsSync(path)) throw new Error(`refusing to adopt an existing checkout: ${path}`);
 			this.admit(reserve, dirname(path));
 			const record: WorktreeRecord = {
 				id: randomUUID(),
@@ -792,60 +637,33 @@ export class Worktrees {
 		try {
 			// Cloning can need the network; the record stays reserved without holding the shared lock.
 			if (gitlinks(record.path).length)
-				await gitAsync(record.path, [
-					"submodule",
-					"update",
-					"--init",
-					"--recursive",
-				]);
+				await gitAsync(record.path, ["submodule", "update", "--init", "--recursive"]);
 			for (const module of submodules(record.path)) {
-				const untracked = (ref: string) =>
-					git(module, ["rev-list", "-n1", ref, "--not", "--remotes"]);
+				const untracked = (ref: string) => git(module, ["rev-list", "-n1", ref, "--not", "--remotes"]);
 				const fetch = (refs: string[]) =>
-					gitAsync(module, [
-						"fetch",
-						"--no-tags",
-						"--no-write-fetch-head",
-						"origin",
-						...refs,
-					]);
+					gitAsync(module, ["fetch", "--no-tags", "--no-write-fetch-head", "origin", ...refs]);
 				// Named tag refs work even when the server refuses unadvertised SHA wants.
 				// Keep preservation refs outside origin's branch-prune namespace.
-				const tags = git(module, [
-					"for-each-ref",
-					"--format=%(refname)",
-					"refs/tags",
-				])
+				const tags = git(module, ["for-each-ref", "--format=%(refname)", "refs/tags"])
 					.split("\n")
 					.filter(Boolean)
 					.filter(untracked);
 				if (tags.length)
 					await fetch(
-						tags.map(
-							(tag) =>
-								`${tag}:refs/remotes/quest-pins/tags/${tag.slice("refs/tags/".length)}`,
-						),
+						tags.map((tag) => `${tag}:refs/remotes/quest-pins/tags/${tag.slice("refs/tags/".length)}`),
 					);
 				const tips = [
 					...new Set([
 						git(module, ["rev-parse", "HEAD"]),
-						...git(module, ["for-each-ref", "--format=%(objectname)"])
-							.split("\n")
-							.filter(Boolean),
+						...git(module, ["for-each-ref", "--format=%(objectname)"]).split("\n").filter(Boolean),
 					]),
 				].filter(untracked);
 				// A pin update may have fetched only a SHA, without an advertised branch or tag.
-				if (tips.length)
-					await fetch(
-						tips.map((tip) => `${tip}:refs/remotes/quest-pins/commits/${tip}`),
-					);
+				if (tips.length) await fetch(tips.map((tip) => `${tip}:refs/remotes/quest-pins/commits/${tip}`));
 			}
 			return await this.lockedWait((registry) => {
 				const current = this.find(registry, record.id);
-				if (!this.owned(current))
-					throw new Error(
-						`checkout disappeared during creation: ${record.path}`,
-					);
+				if (!this.owned(current)) throw new Error(`checkout disappeared during creation: ${record.path}`);
 				current.phase = "active";
 				delete current.creator;
 				return current;
@@ -863,14 +681,10 @@ export class Worktrees {
 	/** Refuses unless this record exclusively owns the checkout; false once Git and the disk both lack it. */
 	private owned(record: WorktreeRecord): boolean {
 		const path = canonical(record.path);
-		const registered = checkouts(record.repository).find(
-			(entry) => entry.path === path,
-		);
+		const registered = checkouts(record.repository).find((entry) => entry.path === path);
 		if (!registered && !existsSync(path)) return false;
 		// Canonical paths follow a replaced root to its target, so ask the checkout on disk for its lock.
-		const lock = existsSync(path)
-			? lockReason(record.path)
-			: registered?.locked;
+		const lock = existsSync(path) ? lockReason(record.path) : registered?.locked;
 		if (lock !== `quest worktree ${record.id}`)
 			throw new Error(
 				"checkout ownership/lock changed; use the owning tool, never adopt or remove a shared checkout",
@@ -883,11 +697,7 @@ export class Worktrees {
 	 * disk both lack, such as one removed with `git worktree remove`, drops its record instead.
 	 */
 	/** `keep` names declared scratch paths to leave in place this time. */
-	private prune(
-		registry: Registry,
-		record: WorktreeRecord,
-		keep: readonly string[] = [],
-	): void {
+	private prune(registry: Registry, record: WorktreeRecord, keep: readonly string[] = []): void {
 		if (!this.owned(record)) {
 			registry.records.splice(registry.records.indexOf(record), 1);
 			return;
@@ -895,9 +705,7 @@ export class Worktrees {
 		interrupted(record);
 		const root = canonical(record.path);
 		// Reruns skip pruned paths.
-		const paths = record.scratch.filter(
-			(path) => !keep.includes(path) && present(root, path),
-		);
+		const paths = record.scratch.filter((path) => !keep.includes(path) && present(root, path));
 		const admin = entry(join(root, ".git"));
 		for (const path of paths) {
 			// Case folding and other platform aliases can still name the checkout's .git entry.
@@ -909,24 +717,15 @@ export class Worktrees {
 			const modules = submodules(root).sort((a, b) => b.length - a.length);
 			for (const path of paths) {
 				const absolute = join(root, path);
-				const owner =
-					modules.find((module) => absolute.startsWith(module + sep)) ?? root;
+				const owner = modules.find((module) => absolute.startsWith(module + sep)) ?? root;
 				const local = relative(owner, absolute).split(sep).join("/");
 				// icase covers filesystem aliases of tracked paths on case-insensitive hosts.
-				const tracked = git(owner, [
-					"ls-files",
-					"-z",
-					"--",
-					`:(literal,icase)${local}`,
-				])
+				const tracked = git(owner, ["ls-files", "-z", "--", `:(literal,icase)${local}`])
 					.split("\0")
 					.filter(Boolean);
 				if (tracked.length)
-					throw new Error(
-						`scratch includes tracked files: ${tracked.slice(0, 20).join(", ")}`,
-					);
-				if (!ignored(owner, [local]).has(local))
-					throw new Error(`scratch must be ignored by Git: ${path}`);
+					throw new Error(`scratch includes tracked files: ${tracked.slice(0, 20).join(", ")}`);
+				if (!ignored(owner, [local]).has(local)) throw new Error(`scratch must be ignored by Git: ${path}`);
 			}
 			// Another repository or checkout, such as one created inside this one, is work rather than scratch.
 			const registered = checkouts(record.repository)
@@ -937,18 +736,12 @@ export class Worktrees {
 				if (entry(join(root, path))?.isSymbolicLink()) continue;
 				const target = canonical(join(root, path));
 				const nested =
-					registered.find(
-						(checkout) =>
-							checkout === target || checkout.startsWith(target + sep),
-					) ?? repositoryWithin(join(root, path));
-				if (nested)
-					throw new Error(
-						`scratch contains a Git repository or worktree: ${path} holds ${nested}`,
-					);
+					registered.find((checkout) => checkout === target || checkout.startsWith(target + sep)) ??
+					repositoryWithin(join(root, path));
+				if (nested) throw new Error(`scratch contains a Git repository or worktree: ${path} holds ${nested}`);
 			}
 			// Removal unlinks symlinks rather than following them; force skips paths an overlapping parent removed.
-			for (const path of paths)
-				rmSync(join(root, path), { recursive: true, force: true });
+			for (const path of paths) rmSync(join(root, path), { recursive: true, force: true });
 		}
 		record.phase = "released";
 	}
@@ -971,10 +764,7 @@ export class Worktrees {
 	 * repository or worktree, or a commit no branch or remote-tracking ref reaches. Such a commit counts as
 	 * preserved only when `merged` reports a merged change that holds it. Every other ignored path is scratch.
 	 */
-	async remove(
-		id: string,
-		merged: Merged = async () => false,
-	): Promise<WorktreeRecord> {
+	async remove(id: string, merged: Merged = async () => false): Promise<WorktreeRecord> {
 		// The forge is asked outside the lock; the locked pass below inspects the checkout again.
 		const pending = this.locked((registry) => {
 			const record = this.find(registry, id);
@@ -983,19 +773,14 @@ export class Worktrees {
 			interrupted(record);
 			const root = canonical(record.path);
 			clean(root);
-			return unreached(root).map((commit) => ({
-				repository: record.repository,
-				commit,
-			}));
+			return unreached(root).map((commit) => ({ repository: record.repository, commit }));
 		});
 		const landed = new Set<string>();
-		for (const { repository, commit } of pending)
-			if (await merged(repository, commit)) landed.add(commit);
+		for (const { repository, commit } of pending) if (await merged(repository, commit)) landed.add(commit);
 		return this.locked((registry) => {
 			const record = this.find(registry, id);
 			this.idle(record);
-			const drop = () =>
-				registry.records.splice(registry.records.indexOf(record), 1);
+			const drop = () => registry.records.splice(registry.records.indexOf(record), 1);
 			if (!this.owned(record)) {
 				drop();
 				return record;
@@ -1012,10 +797,7 @@ export class Worktrees {
 			for (const repository of [root, ...modules])
 				for (const change of changes(repository, true)) {
 					const nested = repositoryWithin(join(repository, change.slice(3)));
-					if (nested)
-						throw new Error(
-							`ignored path holds a Git repository or worktree: ${nested}`,
-						);
+					if (nested) throw new Error(`ignored path holds a Git repository or worktree: ${nested}`);
 				}
 			const reason = `quest worktree ${record.id}`;
 			git(record.repository, ["worktree", "unlock", record.path]);
@@ -1030,17 +812,9 @@ export class Worktrees {
 				]);
 			} catch (error) {
 				try {
-					git(record.repository, [
-						"worktree",
-						"lock",
-						"--reason",
-						reason,
-						record.path,
-					]);
+					git(record.repository, ["worktree", "lock", "--reason", reason, record.path]);
 				} catch (relock) {
-					throw new Error(
-						`${message(error)}; locking the checkout again failed: ${message(relock)}`,
-					);
+					throw new Error(`${message(error)}; locking the checkout again failed: ${message(relock)}`);
 				}
 				throw error;
 			}
@@ -1074,10 +848,7 @@ export class Worktrees {
 	restore(id: string): WorktreeRecord {
 		return this.locked((registry) => {
 			const record = this.find(registry, id);
-			if (!this.owned(record))
-				throw new Error(
-					`checkout is missing; release drops its record: ${record.path}`,
-				);
+			if (!this.owned(record)) throw new Error(`checkout is missing; release drops its record: ${record.path}`);
 			this.activate(record);
 			return record;
 		});
@@ -1096,11 +867,7 @@ export class Worktrees {
 	}
 	/** The checkouts a Claude Code session created or started in. */
 	held(session: string): WorktreeRecord[] {
-		return this.locked((registry) =>
-			registry.records.filter(
-				(record) => record.sessions?.[session] !== undefined,
-			),
-		);
+		return this.locked((registry) => registry.records.filter((record) => record.sessions?.[session] !== undefined));
 	}
 	/**
 	 * Marks a Claude Code session running in the checkout, which makes it a session's checkout, and marks
@@ -1109,10 +876,7 @@ export class Worktrees {
 	attach(id: string, session: string): WorktreeRecord {
 		return this.locked((registry) => {
 			const record = this.find(registry, id);
-			if (!this.owned(record))
-				throw new Error(
-					`checkout is missing; release drops its record: ${record.path}`,
-				);
+			if (!this.owned(record)) throw new Error(`checkout is missing; release drops its record: ${record.path}`);
 			const before = structuredClone(record);
 			this.activate(record);
 			record.sessions = { ...record.sessions, [session]: true };
@@ -1125,22 +889,12 @@ export class Worktrees {
 	 * supervised run still uses is then released, keeping `keep`. The release is recorded as a failure
 	 * first, so one cut short leaves the checkout reserved and saying so until a release or session finishes it.
 	 */
-	async detach(
-		session: string,
-		release: boolean,
-		keep: readonly string[] = [],
-	): Promise<void> {
+	async detach(session: string, release: boolean, keep: readonly string[] = []): Promise<void> {
 		const pending = await this.lockedWait((registry) =>
 			registry.records.flatMap((record) => {
 				if (!record.sessions?.[session]) return [];
 				record.sessions[session] = false;
-				if (
-					!release ||
-					inSession(record) ||
-					record.runs.length ||
-					record.phase !== "active"
-				)
-					return [];
+				if (!release || inSession(record) || record.runs.length || record.phase !== "active") return [];
 				record.failure =
 					"release was cut short when its last Claude Code session ended; the checkout stays reserved until " +
 					"`quest worktree release` or a session starting in it finishes";
@@ -1153,15 +907,13 @@ export class Worktrees {
 				const record = registry.records.find((item) => item.id === id);
 				// A session or supervised run that started in between keeps the checkout.
 				if (!record) return;
-				if (!inSession(record) && !record.runs.length)
-					this.settle(registry, record, keep);
+				if (!inSession(record) && !record.runs.length) this.settle(registry, record, keep);
 				else delete record.failure;
 			});
 	}
 	private activate(record: WorktreeRecord): void {
 		if (record.phase === "active") return;
-		if (record.phase !== "released")
-			throw new Error(`cannot use a ${record.phase} checkout`);
+		if (record.phase !== "released") throw new Error(`cannot use a ${record.phase} checkout`);
 		record.phase = "active";
 	}
 	/**
@@ -1169,34 +921,22 @@ export class Worktrees {
 	 * descendant have stopped, and no other run remains, its declared scratch is pruned. Resolves
 	 * with the command's status; a failed release is recorded and leaves the checkout reserved.
 	 */
-	async run(
-		id: string,
-		command: string[],
-		options?: RunOptions,
-	): Promise<{ code: number; failure?: string }> {
+	async run(id: string, command: string[], options?: RunOptions): Promise<{ code: number; failure?: string }> {
 		this.scopes.check();
-		const run: Run = {
-			unit: `quest-worktree-${randomUUID()}.scope`,
-			owner: currentOwner(),
-		};
+		const run: Run = { unit: `quest-worktree-${randomUUID()}.scope`, owner: currentOwner() };
 		const record = this.locked((registry) => {
 			const record = this.find(registry, id);
-			if (!this.owned(record))
-				throw new Error(
-					`checkout is missing; release drops its record: ${record.path}`,
-				);
+			if (!this.owned(record)) throw new Error(`checkout is missing; release drops its record: ${record.path}`);
 			this.activate(record);
 			record.runs.push(run); // Recorded before the scope exists, so a crash is reconciled.
 			return { id: record.id, path: record.path };
 		});
 		// The command runs in this checkout, where a location inherited from a Git hook names the wrong repository.
 		const env = discoveryEnv(options?.env);
-		const result = await this.scopes
-			.run(run.unit, record.path, command, { ...options, env })
-			.then(
-				(code) => ({ code }),
-				(error: unknown) => ({ error }),
-			);
+		const result = await this.scopes.run(run.unit, record.path, command, { ...options, env }).then(
+			(code) => ({ code }),
+			(error: unknown) => ({ error }),
+		);
 		// Waits out a busy lock rather than failing: the run's record keeps its scratch until this lands.
 		const failure = await this.lockedWait((registry) => {
 			const current = registry.records.find((item) => item.id === record.id);
@@ -1208,8 +948,7 @@ export class Worktrees {
 			else current.runs = current.runs.filter((item) => item.unit !== run.unit);
 			// A command that never started, such as on a host without a user manager, keeps its scratch.
 			// A Claude Code session still in the checkout keeps its scratch; the session's end releases it.
-			if (!current.runs.length && !inSession(current) && "code" in result)
-				this.settle(registry, current);
+			if (!current.runs.length && !inSession(current) && "code" in result) this.settle(registry, current);
 			return current.failure;
 		});
 		if ("error" in result) throw result.error;

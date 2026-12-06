@@ -2,11 +2,7 @@
 // systemd user scope, named once and never reused, so its cgroup holds every descendant that does
 // not ask another service manager to start it. macOS tracks a checkout run's process tree instead
 // (see tracked.ts), and the gate settles for a process group there (see `group` in gate.ts).
-import {
-	type ChildProcessWithoutNullStreams,
-	execFileSync,
-	spawn,
-} from "node:child_process";
+import { type ChildProcessWithoutNullStreams, execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
 	closeSync,
@@ -66,22 +62,12 @@ export function currentOwner(): Owner {
 
 /** False only when the owner provably exited; another host's process is assumed to live. */
 export function alive(owner: Owner): boolean {
-	if (
-		owner.host !== hostname() ||
-		!Number.isSafeInteger(owner.pid) ||
-		owner.pid <= 0
-	)
-		return true;
+	if (owner.host !== hostname() || !Number.isSafeInteger(owner.pid) || owner.pid <= 0) return true;
 	if (owner.start !== undefined && process.platform === "linux") {
 		try {
 			return startTime(owner.pid) === owner.start;
 		} catch (error) {
-			if (
-				["ENOENT", "ESRCH"].includes(
-					(error as NodeJS.ErrnoException).code ?? "",
-				)
-			)
-				return false;
+			if (["ENOENT", "ESRCH"].includes((error as NodeJS.ErrnoException).code ?? "")) return false;
 			throw error;
 		}
 	}
@@ -135,12 +121,7 @@ export interface Scopes {
 	 * status once asked to stop, only once the scope is empty. Rejects with `Retained` when that
 	 * cannot be confirmed, and otherwise only when the command never started.
 	 */
-	run(
-		unit: string,
-		cwd: string,
-		command: string[],
-		options?: RunOptions,
-	): Promise<number>;
+	run(unit: string, cwd: string, command: string[], options?: RunOptions): Promise<number>;
 }
 
 /** The command may have started and its scope may still hold processes, so its run stays recorded. */
@@ -172,20 +153,14 @@ const handshake = (hold: boolean, peak = false) =>
  * the command exits, sometimes before the supervisor sees the exit. A process that reads descriptor 5 until the
  * supervisor closes it, or dies, stays in the cgroup; double-forked, it is no child the command could wait for.
  */
-const HOLD =
-	"( (trap '' HUP INT TERM; read -r _ <&5) 3>&- 4<&- </dev/null >/dev/null 2>&1 & ); ";
+const HOLD = "( (trap '' HUP INT TERM; read -r _ <&5) 3>&- 4<&- </dev/null >/dev/null 2>&1 & ); ";
 
 function populated(group: string): boolean {
 	try {
-		return /^populated 1$/m.test(
-			readFileSync(join(group, "cgroup.events"), "utf8"),
-		);
+		return /^populated 1$/m.test(readFileSync(join(group, "cgroup.events"), "utf8"));
 	} catch (error) {
 		// ENODEV: the cgroup was removed between open and read.
-		if (
-			["ENOENT", "ENODEV"].includes((error as NodeJS.ErrnoException).code ?? "")
-		)
-			return false;
+		if (["ENOENT", "ENODEV"].includes((error as NodeJS.ErrnoException).code ?? "")) return false;
 		throw error;
 	}
 }
@@ -221,8 +196,7 @@ function vacated(group: string, until?: AbortSignal): Promise<void> {
 			watcher = watch(join(group, "cgroup.events"), check);
 			watcher.on("error", finish);
 		} catch (error) {
-			if ((error as NodeJS.ErrnoException).code !== "ENOENT")
-				return finish(error);
+			if ((error as NodeJS.ErrnoException).code !== "ENOENT") return finish(error);
 		}
 		// Registration precedes the read, covering an exit during setup.
 		check();
@@ -233,17 +207,11 @@ function vacated(group: string, until?: AbortSignal): Promise<void> {
  * Whether this process's unified cgroup offers `cgroup.kill` (Linux 5.14), which stops every
  * descendant in a scope at once. Without it a run's scope could never be emptied.
  */
-export function killable(
-	cgroups = "/sys/fs/cgroup",
-	self = "/proc/self/cgroup",
-): boolean {
+export function killable(cgroups = "/sys/fs/cgroup", self = "/proc/self/cgroup"): boolean {
 	const unified = readFileSync(self, "utf8")
 		.split("\n")
 		.find((line) => line.startsWith("0::"));
-	return (
-		unified !== undefined &&
-		existsSync(join(cgroups, unified.slice(3), "cgroup.kill"))
-	);
+	return unified !== undefined && existsSync(join(cgroups, unified.slice(3), "cgroup.kill"));
 }
 
 /** SIGKILL every process in the cgroup; one already removed has none. */
@@ -260,12 +228,7 @@ export function kill(group: string): void {
 		writeSync(fd, "1");
 	} catch (error) {
 		// Removal can deactivate the open file while the empty cgroup's directory is still visible.
-		if (
-			!["ENOENT", "ENODEV"].includes(
-				(error as NodeJS.ErrnoException).code ?? "",
-			)
-		)
-			throw error;
+		if (!["ENOENT", "ENODEV"].includes((error as NodeJS.ErrnoException).code ?? "")) throw error;
 	} finally {
 		closeSync(fd);
 	}
@@ -279,13 +242,9 @@ export function kill(group: string): void {
  * it, and would die of the very signal it forwards. Like systemd, it repeats until a pass finds no
  * process it has not signalled, so one forked meanwhile gets it too. `only` picks which processes get it.
  */
-function signalGroup(
-	group: string,
-	signal: NodeJS.Signals,
-	only: (pid: number) => boolean = () => true,
-): void {
+function signalGroup(group: string, signal: NodeJS.Signals, only: (pid: number) => boolean = () => true): void {
 	const signalled = new Set<number>();
-	for (let fresh = true; fresh; ) {
+	for (let fresh = true; fresh;) {
 		fresh = false;
 		for (const pid of members(group, true)) {
 			if (signalled.has(pid)) continue;
@@ -307,8 +266,7 @@ function signalGroup(
  */
 export const OWNER_GROUP = "QUEST_GATE_OWNER_GROUP";
 
-const ownGroup = () =>
-	statProcess(readFileSync("/proc/self/stat", "utf8")).group;
+const ownGroup = () => statProcess(readFileSync("/proc/self/stat", "utf8")).group;
 
 /**
  * Whether this process is in its terminal's foreground group but its cgroup owner is not, as when a
@@ -327,17 +285,9 @@ function outsideForeground(): (pid: number) => boolean {
 	const foreground = ownGroup();
 	return (pid) => {
 		try {
-			return (
-				statProcess(readFileSync(`/proc/${pid}/stat`, "utf8")).group !==
-				foreground
-			);
+			return statProcess(readFileSync(`/proc/${pid}/stat`, "utf8")).group !== foreground;
 		} catch (error) {
-			if (
-				["ENOENT", "ESRCH"].includes(
-					(error as NodeJS.ErrnoException).code ?? "",
-				)
-			)
-				return false;
+			if (["ENOENT", "ESRCH"].includes((error as NodeJS.ErrnoException).code ?? "")) return false;
 			throw error;
 		}
 	};
@@ -346,43 +296,25 @@ function outsideForeground(): (pid: number) => boolean {
 /** The processes in the cgroup tree, optionally leaving signals to nested gate supervisors. */
 export function members(group: string, skipGates = false): number[] {
 	try {
-		const own = readFileSync(join(group, "cgroup.procs"), "utf8")
-			.split("\n")
-			.filter(Boolean)
-			.map(Number);
+		const own = readFileSync(join(group, "cgroup.procs"), "utf8").split("\n").filter(Boolean).map(Number);
 		const children = readdirSync(group, { withFileTypes: true }).filter(
-			(entry) =>
-				entry.isDirectory() &&
-				!(skipGates && entry.name.startsWith(NESTED_GATE)),
+			(entry) => entry.isDirectory() && !(skipGates && entry.name.startsWith(NESTED_GATE)),
 		);
-		return [
-			...own,
-			...children.flatMap((child) =>
-				members(join(group, child.name), skipGates),
-			),
-		];
+		return [...own, ...children.flatMap((child) => members(join(group, child.name), skipGates))];
 	} catch (error) {
-		if (
-			["ENOENT", "ENODEV"].includes((error as NodeJS.ErrnoException).code ?? "")
-		)
-			return [];
+		if (["ENOENT", "ENODEV"].includes((error as NodeJS.ErrnoException).code ?? "")) return [];
 		throw error;
 	}
 }
 
 /** The scope's cgroup directory, or undefined once systemd no longer knows the unit. */
 export function scopeGroup(unit: string): string | undefined {
-	const group = execFileSync(
-		"systemctl",
-		["--user", "show", "--property=ControlGroup", "--value", unit],
-		{
-			encoding: "utf8",
-			stdio: ["ignore", "pipe", "pipe"],
-		},
-	).trim();
+	const group = execFileSync("systemctl", ["--user", "show", "--property=ControlGroup", "--value", unit], {
+		encoding: "utf8",
+		stdio: ["ignore", "pipe", "pipe"],
+	}).trim();
 	if (!group) return undefined;
-	if (!group.endsWith(`/${unit}`))
-		throw new Error(`unexpected cgroup for ${unit}: ${group}`);
+	if (!group.endsWith(`/${unit}`)) throw new Error(`unexpected cgroup for ${unit}: ${group}`);
 	return join("/sys/fs/cgroup", group);
 }
 
@@ -391,19 +323,13 @@ export function scopeGroup(unit: string): string | undefined {
  * but only after its cgroup empties, so whoever confirms `unit` stopped must wait for them too.
  */
 function boundTo(unit: string): string[] {
-	const show = execFileSync(
-		"systemctl",
-		["--user", "show", "--property=Id,BindsTo", "quest-gate-*.scope"],
-		{
-			encoding: "utf8",
-			stdio: ["ignore", "pipe", "pipe"],
-		},
-	);
+	const show = execFileSync("systemctl", ["--user", "show", "--property=Id,BindsTo", "quest-gate-*.scope"], {
+		encoding: "utf8",
+		stdio: ["ignore", "pipe", "pipe"],
+	});
 	return show
 		.split("\n\n")
-		.filter((entry) =>
-			/^BindsTo=(.*)$/m.exec(entry)?.[1].split(" ").includes(unit),
-		)
+		.filter((entry) => /^BindsTo=(.*)$/m.exec(entry)?.[1].split(" ").includes(unit))
 		.map((entry) => /^Id=(.*)$/m.exec(entry)![1]);
 }
 
@@ -420,25 +346,17 @@ export interface Measured {
 
 export const systemdScopes: Scopes = {
 	check() {
-		if (process.platform !== "linux" || !killable())
-			throw new Error(UNSUPPORTED);
+		if (process.platform !== "linux" || !killable()) throw new Error(UNSUPPORTED);
 		try {
 			const version = execFileSync("systemd-run", ["--version"], {
 				encoding: "utf8",
 				stdio: ["ignore", "pipe", "pipe"],
 			});
-			const manager = execFileSync(
-				"systemctl",
-				["--user", "show", "--property=Version", "--value"],
-				{
-					encoding: "utf8",
-					stdio: ["ignore", "pipe", "pipe"],
-				},
-			);
-			if (
-				!(Number(/^systemd (\d+)/.exec(version)?.[1]) >= 254) ||
-				!(Number.parseInt(manager, 10) >= 254)
-			)
+			const manager = execFileSync("systemctl", ["--user", "show", "--property=Version", "--value"], {
+				encoding: "utf8",
+				stdio: ["ignore", "pipe", "pipe"],
+			});
+			if (!(Number(/^systemd (\d+)/.exec(version)?.[1]) >= 254) || !(Number.parseInt(manager, 10) >= 254))
 				throw new Error(UNSUPPORTED);
 		} catch {
 			throw new Error(UNSUPPORTED);
@@ -447,10 +365,7 @@ export const systemdScopes: Scopes = {
 
 	live(unit) {
 		const group = scopeGroup(unit);
-		return (
-			(group !== undefined && populated(group)) ||
-			boundTo(unit).some((bound) => systemdScopes.live(bound))
-		);
+		return (group !== undefined && populated(group)) || boundTo(unit).some((bound) => systemdScopes.live(bound));
 	},
 
 	async stop(unit) {
@@ -463,43 +378,28 @@ export const systemdScopes: Scopes = {
 	},
 
 	run(unit, cwd, command, options = {}) {
-		return scoped(unit, cwd, command, options, false).then(
-			({ status }) => status,
-		);
+		return scoped(unit, cwd, command, options, false).then(({ status }) => status);
 	},
 };
 
 /** Like `systemdScopes.run`, also reading the CPU its scope used once the command exits. */
-export function measuredRun(
-	unit: string,
-	cwd: string,
-	command: string[],
-	options: RunOptions = {},
-): Promise<Measured> {
+export function measuredRun(unit: string, cwd: string, command: string[], options: RunOptions = {}): Promise<Measured> {
 	return scoped(unit, cwd, command, options, true);
 }
 
 /** Own a nested command without moving any of its resource use out of the admitted cgroup. */
-export async function subgroup(
-	parent: string,
-	cwd: string,
-	command: string[],
-	options: RunOptions,
-): Promise<Measured> {
+export async function subgroup(parent: string, cwd: string, command: string[], options: RunOptions): Promise<Measured> {
 	const group = join(parent, `${NESTED_GATE}${randomUUID()}`);
 	mkdirSync(group);
 	try {
 		// A child cgroup has no memory controller while its parent also holds processes.
 		const peak = options.resources !== undefined;
-		const [argv, env] = peak
-			? withPeak(command, options.env ?? process.env)
-			: [command, options.env];
+		const [argv, env] = peak ? withPeak(command, options.env ?? process.env) : [command, options.env];
 		return await contain(
 			[
 				"/bin/sh",
 				"-c",
-				'printf "%s\\n" "$$" >"$1/cgroup.procs" || exit 125; shift; ' +
-					handshake(true, peak),
+				'printf "%s\\n" "$$" >"$1/cgroup.procs" || exit 125; shift; ' + handshake(true, peak),
 				"quest-gate",
 				group,
 			],
@@ -540,19 +440,10 @@ function removeGroup(group: string): void {
 	}
 }
 
-function scoped(
-	unit: string,
-	cwd: string,
-	command: string[],
-	options: RunOptions,
-	measure: boolean,
-) {
+function scoped(unit: string, cwd: string, command: string[], options: RunOptions, measure: boolean) {
 	// Once the enclosing owner kills everything it holds, systemd kills this scope too.
-	const enclosing =
-		options.within === undefined ? questScope()?.unit : options.within;
-	const bound = enclosing
-		? [`--property=BindsTo=${enclosing}`, "--property=KillSignal=SIGKILL"]
-		: [];
+	const enclosing = options.within === undefined ? questScope()?.unit : options.within;
+	const bound = enclosing ? [`--property=BindsTo=${enclosing}`, "--property=KillSignal=SIGKILL"] : [];
 	return contain(
 		[
 			"systemd-run",
@@ -579,14 +470,10 @@ function scoped(
 			abandon() {
 				// Cancels a queued start job outright, so systemd-run exits on its own. Its failure, such
 				// as a manager too stuck to answer, leaves systemd-run waiting, which `contain` handles.
-				const cancel = spawn(
-					"systemctl",
-					["--user", "stop", "--no-block", unit],
-					{
-						env: options.env,
-						stdio: "ignore",
-					},
-				);
+				const cancel = spawn("systemctl", ["--user", "stop", "--no-block", unit], {
+					env: options.env,
+					stdio: "ignore",
+				});
 				cancel.on("error", () => {});
 				cancel.unref();
 			},
@@ -605,15 +492,11 @@ export function cgroupUsage(group: string): number | null {
 	try {
 		stat = readFileSync(join(group, "cpu.stat"), "utf8");
 	} catch (error) {
-		if (
-			["ENOENT", "ENODEV"].includes((error as NodeJS.ErrnoException).code ?? "")
-		)
-			return null;
+		if (["ENOENT", "ENODEV"].includes((error as NodeJS.ErrnoException).code ?? "")) return null;
 		throw error;
 	}
 	const usage = /^usage_usec (\d+)$/m.exec(stat)?.[1];
-	if (usage === undefined)
-		throw new Error(`cannot read the CPU use of ${group}`);
+	if (usage === undefined) throw new Error(`cannot read the CPU use of ${group}`);
 	return Number(usage);
 }
 
@@ -623,11 +506,7 @@ export function cgroupMetrics(group: string): Partial<CommandMetrics> {
 		try {
 			return readFileSync(join(group, file), "utf8").trim();
 		} catch (error) {
-			if (
-				["ENOENT", "ENODEV", "EOPNOTSUPP"].includes(
-					(error as NodeJS.ErrnoException).code ?? "",
-				)
-			)
+			if (["ENOENT", "ENODEV", "EOPNOTSUPP"].includes((error as NodeJS.ErrnoException).code ?? ""))
 				return undefined;
 			throw error;
 		}
@@ -652,20 +531,14 @@ export function cgroupMetrics(group: string): Partial<CommandMetrics> {
 		if (io === undefined) return null;
 		let total = 0;
 		for (const line of io.split("\n")) {
-			const value = number(
-				new RegExp(`(?:^| )${key}=(\\d+)(?: |$)`).exec(line)?.[1],
-			);
+			const value = number(new RegExp(`(?:^| )${key}=(\\d+)(?: |$)`).exec(line)?.[1]);
 			total += value ?? 0;
 		}
 		return Number.isSafeInteger(total) ? total : null;
 	};
 	// “some” measures time with at least one stalled task, including intervals counted by “full”.
 	const pressure = (resource: string) =>
-		ms(
-			number(
-				/^some .*\btotal=(\d+)$/m.exec(read(`${resource}.pressure`) ?? "")?.[1],
-			),
-		);
+		ms(number(/^some .*\btotal=(\d+)$/m.exec(read(`${resource}.pressure`) ?? "")?.[1]));
 	return {
 		cpuMs: ms(cpu.get("usage_usec") ?? null),
 		cpuUserMs: ms(cpu.get("user_usec") ?? null),
@@ -730,14 +603,7 @@ function contain(
 		const child = spawn(launch[0], [...launch.slice(1), ...command], {
 			cwd,
 			env: { ...(options.env ?? process.env), [OWNER_GROUP]: ownGroup() },
-			stdio: [
-				pipe,
-				pipe,
-				pipe,
-				"pipe",
-				"pipe",
-				...(describe.measure ? ["pipe" as const] : []),
-			],
+			stdio: [pipe, pipe, pipe, "pipe", "pipe", ...(describe.measure ? ["pipe" as const] : [])],
 		});
 		options.spawned?.(child as ChildProcessWithoutNullStreams);
 		const report = child.stdio[3] as Readable;
@@ -773,9 +639,7 @@ function contain(
 				try {
 					signalGroup(group!, "SIGINT", outsideForeground());
 				} catch (error) {
-					process.stderr.write(
-						`quest: cannot interrupt every process in ${describe.name}: ${error}\n`,
-					);
+					process.stderr.write(`quest: cannot interrupt every process in ${describe.name}: ${error}\n`);
 					drain.abort();
 				}
 				return;
@@ -793,10 +657,7 @@ function contain(
 				drain.abort();
 			}
 		};
-		const enclosingKill = () =>
-			describe.bound &&
-			received(cancel.signal) &&
-			typeof cancel.kill.reason !== "symbol";
+		const enclosingKill = () => describe.bound && received(cancel.signal) && typeof cancel.kill.reason !== "symbol";
 		const terminate = () => {
 			stop();
 			// The enclosing owner kills this cgroup at its own second signal (see `bound`).
@@ -815,9 +676,7 @@ function contain(
 			admission.destroy();
 			if (describe.local) {
 				if (!interrupted)
-					failure = new Error(
-						`${describe.unsupported}: the launcher did not report its cgroup`,
-					);
+					failure = new Error(`${describe.unsupported}: the launcher did not report its cgroup`);
 				child.kill("SIGKILL");
 				return;
 			}
@@ -859,9 +718,7 @@ function contain(
 			text = "";
 			// A unique name can never name a later cgroup, so this path stays this run's.
 			if (!path.startsWith("/") || path.includes("\n") || !owns(path)) {
-				failure = new Error(
-					`${describe.unsupported}: the command ran outside its cgroup (${path})`,
-				);
+				failure = new Error(`${describe.unsupported}: the command ran outside its cgroup (${path})`);
 				admission.destroy();
 				return;
 			}
@@ -877,9 +734,7 @@ function contain(
 			cleanup();
 			reject(
 				(error as NodeJS.ErrnoException).code === "ENOENT"
-					? new Error(
-							`${describe.unsupported}: ${describe.launcher} is missing`,
-						)
+					? new Error(`${describe.unsupported}: ${describe.launcher} is missing`)
 					: error,
 			);
 		});
@@ -888,13 +743,10 @@ function contain(
 			let cpu: number | null = null;
 			try {
 				// Read before anything else, while the holder keeps the cgroup; a run cancelled hard may have lost it.
-				if (describe.measure && group)
-					cpu = (options.usage ?? cgroupUsage)(group);
+				if (describe.measure && group) cpu = (options.usage ?? cgroupUsage)(group);
 			} catch (error) {
 				// The reading only informs the record, so it never changes how the run ends.
-				process.stderr.write(
-					`quest: cannot read the CPU ${describe.name} used: ${error}\n`,
-				);
+				process.stderr.write(`quest: cannot read the CPU ${describe.name} used: ${error}\n`);
 			}
 			if (describe.measure && admitted && group && options.resources) {
 				try {
@@ -903,9 +755,7 @@ function contain(
 						await new Promise<void>((resolve) => report.once("close", resolve));
 					options.resources(group, peakMemBytes);
 				} catch (error) {
-					process.stderr.write(
-						`quest: cannot read resources from ${describe.name}: ${error}\n`,
-					);
+					process.stderr.write(`quest: cannot read resources from ${describe.name}: ${error}\n`);
 				}
 			}
 			hold?.destroy();
@@ -913,16 +763,13 @@ function contain(
 				// A terminal's Ctrl-C signals its whole foreground group, this process included, before any
 				// member can exit, so a command that exits at once on it can still report its exit before this
 				// process's own handler runs. That signal is already queued: let it run before deciding.
-				if (group && !signalled)
-					await new Promise((resolve) => setImmediate(resolve));
+				if (group && !signalled) await new Promise((resolve) => setImmediate(resolve));
 				// Descendants that outlive the command are orphans of this run: stop them.
 				if (group) {
 					try {
 						// Let signalled descendants finish their cleanup, even when their wrappers exit first,
 						// until a second signal kills them. Ctrl-C may never reach some, such as a shell's `&` jobs.
-						const grace = bounded
-							? setTimeout(() => drain.abort(), CANCEL_GRACE)
-							: undefined;
+						const grace = bounded ? setTimeout(() => drain.abort(), CANCEL_GRACE) : undefined;
 						try {
 							if (signalled) await vacated(group, drain.signal);
 						} finally {
@@ -942,10 +789,7 @@ function contain(
 					throw new Error(
 						`${describe.unsupported}: ${describe.launcher} exited with ${code ?? signal} before the command started`,
 					);
-				resolve({
-					status: interrupted || (code ?? 128 + constants.signals[signal!]),
-					cpu,
-				});
+				resolve({ status: interrupted || (code ?? 128 + constants.signals[signal!]), cpu });
 			} catch (error) {
 				reject(error);
 			} finally {
@@ -963,18 +807,11 @@ const QUEST_SCOPE = /\/(quest-[a-z]+-[0-9a-f-]+\.scope)(?=\/|$)/g;
  * This process's unified cgroup and the innermost Quest scope holding it, which may be the cgroup
  * itself or an ancestor; undefined outside every Quest scope.
  */
-export function questScope(
-	self = "/proc/self/cgroup",
-): { unit: string; group: string } | undefined {
+export function questScope(self = "/proc/self/cgroup"): { unit: string; group: string } | undefined {
 	const path = readFileSync(self, "utf8")
 		.split("\n")
 		.find((line) => line.startsWith("0::"))
 		?.slice(3);
-	const unit =
-		path === undefined
-			? undefined
-			: [...path.matchAll(QUEST_SCOPE)].at(-1)?.[1];
-	return unit === undefined
-		? undefined
-		: { unit, group: join("/sys/fs/cgroup", path!) };
+	const unit = path === undefined ? undefined : [...path.matchAll(QUEST_SCOPE)].at(-1)?.[1];
+	return unit === undefined ? undefined : { unit, group: join("/sys/fs/cgroup", path!) };
 }

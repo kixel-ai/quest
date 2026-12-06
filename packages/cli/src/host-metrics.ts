@@ -14,14 +14,7 @@ import {
 	statfsSync,
 	writeFileSync,
 } from "node:fs";
-import {
-	availableParallelism,
-	cpus,
-	freemem,
-	homedir,
-	loadavg,
-	totalmem,
-} from "node:os";
+import { availableParallelism, cpus, freemem, homedir, loadavg, totalmem } from "node:os";
 import { join } from "node:path";
 
 import {
@@ -47,11 +40,7 @@ import { agentsDirectory, pendingAgents } from "./admission";
 import { cacheSavingsDirectory } from "./cache-savings";
 import { claimDirectory, fileHost, gateSlots } from "./gate";
 import { stateDirectory } from "./send";
-import {
-	cgroupPrefixes,
-	hostMetricsConsent,
-	hostMetricsEnabled,
-} from "./telemetry-config";
+import { cgroupPrefixes, hostMetricsConsent, hostMetricsEnabled } from "./telemetry-config";
 import { INGEST_TOKEN, INGEST_URL, ingestTarget } from "./tokens";
 import { logDays, logDirectory } from "./waits";
 
@@ -76,20 +65,11 @@ const SECTOR = 512;
 const OVERLAY = /^(?:tailscale|wg|utun|tun|zt|nebula)/;
 
 /** The PSI resources and kinds a rollup reports. */
-const PSI_KEYS = [
-	"cpuSome",
-	"cpuFull",
-	"memSome",
-	"memFull",
-	"ioSome",
-	"ioFull",
-] as const;
+const PSI_KEYS = ["cpuSome", "cpuFull", "memSome", "memFull", "ioSome", "ioFull"] as const;
 type Pressure = HostPressure;
 
 /** A pressure record with each key's value from `value`. */
-function eachPressure(
-	value: (key: (typeof PSI_KEYS)[number]) => number,
-): Pressure {
+function eachPressure(value: (key: (typeof PSI_KEYS)[number]) => number): Pressure {
 	const out = {} as Pressure;
 	for (const key of PSI_KEYS) out[key] = value(key);
 	return out;
@@ -144,13 +124,7 @@ export interface Sample {
 	at: number;
 	/** The boot time, so an interval spanning a reboot is dropped; null where the OS does not say. */
 	boot: number | null;
-	cpu: {
-		user: number;
-		system: number;
-		iowait: number | null;
-		idle: number;
-		steal: number | null;
-	};
+	cpu: { user: number; system: number; iowait: number | null; idle: number; steal: number | null };
 	load1m: number | null;
 	memUsed: number;
 	memAvail: number;
@@ -159,10 +133,7 @@ export interface Sample {
 	oomKills: number | null;
 	/** Host-wide stall time in µs. */
 	psi: Pressure | null;
-	disks: Record<
-		string,
-		{ read: number; write: number; ioTimeMs: number }
-	> | null;
+	disks: Record<string, { read: number; write: number; ioTimeMs: number }> | null;
 	diskFree: number | null;
 	diskTotal: number | null;
 	interfaces: Record<string, Interface> | null;
@@ -214,29 +185,19 @@ interface Cursor {
 interface SamplerState {
 	prev: Sample | null;
 	bucket: Bucket | null;
-	caches: {
-		at: number;
-		questTasksBytes: number | null;
-		nixStoreBytes: number | null;
-	} | null;
+	caches: { at: number; questTasksBytes: number | null; nixStoreBytes: number | null } | null;
 	cursors: Partial<Record<"host-runs" | "cache-savings", Cursor>>;
 }
 
-const digest = (text: string) =>
-	createHash("sha256").update(text).digest("hex").slice(0, 32);
+const digest = (text: string) => createHash("sha256").update(text).digest("hex").slice(0, 32);
 
 /** Where the sampler keeps its state and queues, which opting out of host metrics removes. */
-export const metricsDirectory = (env: NodeJS.ProcessEnv) =>
-	join(stateDirectory(env), "host-metrics");
-const statePath = (env: NodeJS.ProcessEnv) =>
-	join(metricsDirectory(env), "sampler.json");
+export const metricsDirectory = (env: NodeJS.ProcessEnv) => join(stateDirectory(env), "host-metrics");
+const statePath = (env: NodeJS.ProcessEnv) => join(metricsDirectory(env), "sampler.json");
 // Kept per ingest URL, so an upload built for a test server is never posted to production, nor the reverse.
-const destination = (env: NodeJS.ProcessEnv, url: string) =>
-	join(metricsDirectory(env), digest(url));
-const queuePath = (env: NodeJS.ProcessEnv, url: string) =>
-	join(destination(env, url), "pending");
-const retryPath = (env: NodeJS.ProcessEnv, url: string) =>
-	join(destination(env, url), "retry.json");
+const destination = (env: NodeJS.ProcessEnv, url: string) => join(metricsDirectory(env), digest(url));
+const queuePath = (env: NodeJS.ProcessEnv, url: string) => join(destination(env, url), "pending");
+const retryPath = (env: NodeJS.ProcessEnv, url: string) => join(destination(env, url), "retry.json");
 const refusedPath = (env: NodeJS.ProcessEnv, url: string, token: string) =>
 	join(metricsDirectory(env), "refused", digest(`${url}\0${token}`));
 
@@ -250,11 +211,7 @@ function readJson<T>(path: string): T | undefined {
 	try {
 		return JSON.parse(readFileSync(path, "utf8")) as T;
 	} catch (error) {
-		if (
-			(error as NodeJS.ErrnoException).code === "ENOENT" ||
-			error instanceof SyntaxError
-		)
-			return undefined;
+		if ((error as NodeJS.ErrnoException).code === "ENOENT" || error instanceof SyntaxError) return undefined;
 		throw error;
 	}
 }
@@ -292,19 +249,14 @@ function fields(text: string | undefined): Map<string, number> {
 }
 
 /** A pressure file's `some` and `full` totals in µs, or null when the kernel keeps none. A missing `full` reads 0. */
-function pressure(
-	text: string | undefined,
-): { some: number; full: number } | null {
+function pressure(text: string | undefined): { some: number; full: number } | null {
 	if (text === undefined) return null;
-	const total = (kind: string) =>
-		whole(new RegExp(`^${kind} .*\\btotal=(\\d+)`, "m").exec(text)?.[1]);
+	const total = (kind: string) => whole(new RegExp(`^${kind} .*\\btotal=(\\d+)`, "m").exec(text)?.[1]);
 	const some = total("some");
 	return some === null ? null : { some, full: total("full") ?? 0 };
 }
 
-function pressures(
-	read: (resource: string) => string | undefined,
-): Pressure | null {
+function pressures(read: (resource: string) => string | undefined): Pressure | null {
 	const cpu = pressure(read("cpu"));
 	const mem = pressure(read("memory"));
 	const io = pressure(read("io"));
@@ -320,9 +272,7 @@ function pressures(
 }
 
 /** The bytes `io.stat` says a cgroup read and wrote, summed over its devices. */
-function ioStat(
-	text: string | undefined,
-): { read: number; write: number } | null {
+function ioStat(text: string | undefined): { read: number; write: number } | null {
 	if (text === undefined) return null;
 	let read = 0;
 	let write = 0;
@@ -337,10 +287,7 @@ function ioStat(
 function heldMemory(read: (file: string) => string | undefined): number | null {
 	const current = whole(read("memory.current"));
 	if (current === null) return null;
-	return Math.max(
-		0,
-		current - (fields(read("memory.stat")).get("inactive_file") ?? 0),
-	);
+	return Math.max(0, current - (fields(read("memory.stat")).get("inactive_file") ?? 0));
 }
 
 /**
@@ -357,11 +304,7 @@ export function readCgroups(
 	const mount = join(root, "sys", "fs", "cgroup");
 	if (readText(join(mount, "cgroup.controllers")) === undefined) return null;
 	const found: Record<string, CgroupReading> = {};
-	const walk = (
-		path: string,
-		inherited: WorkloadGroup | null,
-		parent: string | null,
-	) => {
+	const walk = (path: string, inherited: WorkloadGroup | null, parent: string | null) => {
 		const dir = path === "/" ? mount : join(mount, path);
 		const own = classifyCgroup(path, prefixes);
 		let group = inherited;
@@ -380,10 +323,7 @@ export function readCgroups(
 				memBytes: path === "/" ? host.memBytes : heldMemory(read),
 				ioRead: io?.read ?? null,
 				ioWrite: io?.write ?? null,
-				psi:
-					path === "/"
-						? null
-						: pressures((resource) => read(`${resource}.pressure`)),
+				psi: path === "/" ? null : pressures((resource) => read(`${resource}.pressure`)),
 			};
 			group = own;
 			start = path;
@@ -394,43 +334,24 @@ export function readCgroups(
 				.filter((entry) => entry.isDirectory())
 				.map((entry) => entry.name);
 		} catch (error) {
-			if (
-				["ENOENT", "ENOTDIR"].includes(
-					(error as NodeJS.ErrnoException).code ?? "",
-				)
-			)
-				return;
+			if (["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) return;
 			throw error;
 		}
-		for (const name of entries)
-			walk(path === "/" ? `/${name}` : `${path}/${name}`, group, start);
+		for (const name of entries) walk(path === "/" ? `/${name}` : `${path}/${name}`, group, start);
 	};
 	walk("/", null, null);
 	return found;
 }
 
 /** The filesystem holding Quest's caches: its free and total bytes. */
-function diskSpace(
-	env: NodeJS.ProcessEnv,
-): { free: number; total: number } | null {
-	for (const path of [
-		env.XDG_CACHE_HOME || join(homedir(), ".cache"),
-		homedir(),
-	]) {
+function diskSpace(env: NodeJS.ProcessEnv): { free: number; total: number } | null {
+	for (const path of [env.XDG_CACHE_HOME || join(homedir(), ".cache"), homedir()]) {
 		try {
 			const { bavail, blocks, bsize } = statfsSync(path);
-			return {
-				free: Number(bavail) * Number(bsize),
-				total: Number(blocks) * Number(bsize),
-			};
+			return { free: Number(bavail) * Number(bsize), total: Number(blocks) * Number(bsize) };
 		} catch (error) {
 			if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
-			if (
-				["ENOSYS", "ENOTSUP"].includes(
-					(error as NodeJS.ErrnoException).code ?? "",
-				)
-			)
-				return null;
+			if (["ENOSYS", "ENOTSUP"].includes((error as NodeJS.ErrnoException).code ?? "")) return null;
 			throw error;
 		}
 	}
@@ -473,8 +394,7 @@ export function readSample(deps: HostMetricsDependencies, at: number): Sample {
 	const proc = (file: string) => readText(join(deps.root, "proc", file));
 	const stat = proc("stat");
 	const line = stat?.split("\n").find((each) => each.startsWith("cpu "));
-	if (line === undefined)
-		throw new Error(`cannot read ${join(deps.root, "proc", "stat")}`);
+	if (line === undefined) throw new Error(`cannot read ${join(deps.root, "proc", "stat")}`);
 	const [user, nice, system, idle, iowait, irq, softirq, steal] = line
 		.trim()
 		.split(/\s+/)
@@ -484,8 +404,7 @@ export function readSample(deps: HostMetricsDependencies, at: number): Sample {
 	const meminfo = fields(proc("meminfo"));
 	const kb = (key: string) => {
 		const value = meminfo.get(key);
-		if (value === undefined)
-			throw new Error(`${join(deps.root, "proc", "meminfo")} lacks ${key}`);
+		if (value === undefined) throw new Error(`${join(deps.root, "proc", "meminfo")} lacks ${key}`);
 		return value * 1024;
 	};
 	const memTotal = kb("MemTotal");
@@ -496,11 +415,7 @@ export function readSample(deps: HostMetricsDependencies, at: number): Sample {
 		const parts = each.trim().split(/\s+/);
 		const name = parts[2];
 		// Only whole physical disks, so partitions, device-mapper, loop, and zram devices are not counted twice.
-		if (
-			name === undefined ||
-			parts.length < 14 ||
-			!existsSync(join(deps.root, "sys", "block", name, "device"))
-		)
+		if (name === undefined || parts.length < 14 || !existsSync(join(deps.root, "sys", "block", name, "device")))
 			continue;
 		disks[name] = {
 			read: Number(parts[5]) * SECTOR,
@@ -515,19 +430,9 @@ export function readSample(deps: HostMetricsDependencies, at: number): Sample {
 		if (!name || counters === undefined || name === "lo") continue;
 		const overlay = OVERLAY.test(name);
 		// Bridges and virtual pairs relay traffic a physical NIC or tunnel also counts.
-		if (
-			!overlay &&
-			!existsSync(join(deps.root, "sys", "class", "net", name, "device"))
-		)
-			continue;
+		if (!overlay && !existsSync(join(deps.root, "sys", "class", "net", name, "device"))) continue;
 		const n = counters.trim().split(/\s+/).map(Number);
-		interfaces[name] = {
-			overlay,
-			rx: n[0]!,
-			tx: n[8]!,
-			rxDrops: n[3]!,
-			txDrops: n[11]!,
-		};
+		interfaces[name] = { overlay, rx: n[0]!, tx: n[8]!, rxDrops: n[3]!, txDrops: n[11]! };
 	}
 	const loadText = proc("loadavg");
 	const prefixes = cgroupPrefixes(deps.env);
@@ -544,9 +449,7 @@ export function readSample(deps: HostMetricsDependencies, at: number): Sample {
 		load1m: loadText === undefined ? null : Number(loadText.split(" ")[0]),
 		memUsed: memTotal - memAvail,
 		memAvail,
-		swapUsed: meminfo.has("SwapTotal")
-			? kb("SwapTotal") - kb("SwapFree")
-			: null,
+		swapUsed: meminfo.has("SwapTotal") ? kb("SwapTotal") - kb("SwapFree") : null,
 		majorFaults: vmstat.get("pgmajfault") ?? null,
 		oomKills: vmstat.get("oom_kill") ?? null,
 		psi: pressures((resource) => proc(join("pressure", resource))),
@@ -564,19 +467,13 @@ export function readSample(deps: HostMetricsDependencies, at: number): Sample {
 }
 
 /** `after - before`, or null when either is absent or the counter went back, as a recreated cgroup's does. */
-const delta = (
-	before: number | null | undefined,
-	after: number | null | undefined,
-): number | null =>
+const delta = (before: number | null | undefined, after: number | null | undefined): number | null =>
 	before == null || after == null || after < before ? null : after - before;
 
 /** Add two optional readings: absent only when both are. */
-const add = (a: number | null, b: number | null): number | null =>
-	a === null ? b : b === null ? a : a + b;
-const max = (a: number | null, b: number | null): number | null =>
-	a === null ? b : b === null ? a : Math.max(a, b);
-const min = (a: number | null, b: number | null): number | null =>
-	a === null ? b : b === null ? a : Math.min(a, b);
+const add = (a: number | null, b: number | null): number | null => (a === null ? b : b === null ? a : a + b);
+const max = (a: number | null, b: number | null): number | null => (a === null ? b : b === null ? a : Math.max(a, b));
+const min = (a: number | null, b: number | null): number | null => (a === null ? b : b === null ? a : Math.min(a, b));
 
 function addPressure(a: Pressure | null, b: Pressure | null): Pressure | null {
 	if (a === null) return b;
@@ -584,10 +481,7 @@ function addPressure(a: Pressure | null, b: Pressure | null): Pressure | null {
 	return eachPressure((key) => a[key] + b[key]);
 }
 
-function pressureDelta(
-	before: Pressure | null | undefined,
-	after: Pressure | null,
-): Pressure | null {
+function pressureDelta(before: Pressure | null | undefined, after: Pressure | null): Pressure | null {
 	if (before == null || after === null) return null;
 	const out = {} as Pressure;
 	for (const key of PSI_KEYS) {
@@ -600,17 +494,9 @@ function pressureDelta(
 
 /** Whether two consecutive samples bound an interval whose counter deltas count: same boot, in order, no long gap. */
 function counts(prev: Sample | null, cur: Sample): prev is Sample {
-	if (
-		prev === null ||
-		prev.boot !== cur.boot ||
-		cur.at <= prev.at ||
-		cur.at - prev.at > MAX_GAP
-	)
-		return false;
+	if (prev === null || prev.boot !== cur.boot || cur.at <= prev.at || cur.at - prev.at > MAX_GAP) return false;
 	// Where no boot time is known, a CPU counter that went back marks the reboot.
-	return (["user", "system", "idle"] as const).every(
-		(key) => cur.cpu[key] >= prev.cpu[key],
-	);
+	return (["user", "system", "idle"] as const).every((key) => cur.cpu[key] >= prev.cpu[key]);
 }
 
 /**
@@ -622,38 +508,21 @@ function groupDeltas(
 	prev: Record<string, CgroupReading>,
 	cur: Record<string, CgroupReading>,
 ): Partial<Record<WorkloadGroup, Omit<GroupTotals, "memSum" | "memMax">>> {
-	const own = (
-		path: string,
-		key: "cpuUs" | "ioRead" | "ioWrite",
-	): number | null => {
+	const own = (path: string, key: "cpuUs" | "ioRead" | "ioWrite"): number | null => {
 		const reading = cur[path]![key];
 		if (reading === null) return null;
-		const before =
-			prev[path]?.group === cur[path]!.group ? prev[path]![key] : undefined;
+		const before = prev[path]?.group === cur[path]!.group ? prev[path]![key] : undefined;
 		return delta(before ?? 0, reading) ?? reading;
 	};
-	const out: Partial<
-		Record<WorkloadGroup, Omit<GroupTotals, "memSum" | "memMax">>
-	> = {};
+	const out: Partial<Record<WorkloadGroup, Omit<GroupTotals, "memSum" | "memMax">>> = {};
 	for (const [path, reading] of Object.entries(cur)) {
-		const children = Object.keys(cur).filter(
-			(each) => cur[each]!.parent === path,
-		);
+		const children = Object.keys(cur).filter((each) => cur[each]!.parent === path);
 		const exclusive = (key: "cpuUs" | "ioRead" | "ioWrite") => {
 			const total = own(path, key);
 			if (total === null) return null;
-			return Math.max(
-				0,
-				total -
-					children.reduce((sum, child) => sum + (own(child, key) ?? 0), 0),
-			);
+			return Math.max(0, total - children.reduce((sum, child) => sum + (own(child, key) ?? 0), 0));
 		};
-		const totals = (out[reading.group] ??= {
-			cpuMs: 0,
-			ioRead: null,
-			ioWrite: null,
-			psi: null,
-		});
+		const totals = (out[reading.group] ??= { cpuMs: 0, ioRead: null, ioWrite: null, psi: null });
 		totals.cpuMs += (exclusive("cpuUs") ?? 0) / 1000;
 		totals.ioRead = add(totals.ioRead, exclusive("ioRead"));
 		totals.ioWrite = add(totals.ioWrite, exclusive("ioWrite"));
@@ -664,17 +533,14 @@ function groupDeltas(
 }
 
 /** Each workload group's memory now, exclusive of its nested groups. */
-function groupMemory(
-	cur: Record<string, CgroupReading>,
-): Partial<Record<WorkloadGroup, number>> {
+function groupMemory(cur: Record<string, CgroupReading>): Partial<Record<WorkloadGroup, number>> {
 	const out: Partial<Record<WorkloadGroup, number>> = {};
 	for (const [path, reading] of Object.entries(cur)) {
 		if (reading.memBytes === null) continue;
 		const nested = Object.values(cur)
 			.filter((each) => each.parent === path)
 			.reduce((sum, child) => sum + (child.memBytes ?? 0), 0);
-		out[reading.group] =
-			(out[reading.group] ?? 0) + Math.max(0, reading.memBytes - nested);
+		out[reading.group] = (out[reading.group] ?? 0) + Math.max(0, reading.memBytes - nested);
 	}
 	return out;
 }
@@ -707,11 +573,7 @@ function emptyBucket(start: number, caches: Bucket["caches"]): Bucket {
 }
 
 /** Add `cur` to `bucket`: its readings always, and the deltas since `prev` when the two bound a counted interval. */
-export function accumulate(
-	bucket: Bucket,
-	prev: Sample | null,
-	cur: Sample,
-): void {
+export function accumulate(bucket: Bucket, prev: Sample | null, cur: Sample): void {
 	bucket.samples++;
 	if (cur.load1m !== null)
 		bucket.load = {
@@ -732,10 +594,7 @@ export function accumulate(
 	if (cur.cgroups !== null) {
 		bucket.cgroupSamples++;
 		bucket.groups ??= {};
-		for (const [group, bytes] of Object.entries(groupMemory(cur.cgroups)) as [
-			WorkloadGroup,
-			number,
-		][]) {
+		for (const [group, bytes] of Object.entries(groupMemory(cur.cgroups)) as [WorkloadGroup, number][]) {
 			const totals = (bucket.groups[group] ??= {
 				cpuMs: 0,
 				memSum: 0,
@@ -749,38 +608,19 @@ export function accumulate(
 		}
 	}
 	if (!counts(prev, cur)) return;
-	for (const key of ["user", "system", "idle"] as const)
-		bucket.cpu[key] += cur.cpu[key] - prev.cpu[key];
-	bucket.cpu.iowait = add(
-		bucket.cpu.iowait,
-		delta(prev.cpu.iowait, cur.cpu.iowait),
-	);
-	bucket.cpu.steal = add(
-		bucket.cpu.steal,
-		delta(prev.cpu.steal, cur.cpu.steal),
-	);
-	bucket.majorFaults = add(
-		bucket.majorFaults,
-		delta(prev.majorFaults, cur.majorFaults),
-	);
+	for (const key of ["user", "system", "idle"] as const) bucket.cpu[key] += cur.cpu[key] - prev.cpu[key];
+	bucket.cpu.iowait = add(bucket.cpu.iowait, delta(prev.cpu.iowait, cur.cpu.iowait));
+	bucket.cpu.steal = add(bucket.cpu.steal, delta(prev.cpu.steal, cur.cpu.steal));
+	bucket.majorFaults = add(bucket.majorFaults, delta(prev.majorFaults, cur.majorFaults));
 	bucket.oomKills = add(bucket.oomKills, delta(prev.oomKills, cur.oomKills));
 	const stalled = pressureDelta(prev.psi, cur.psi);
 	if (stalled !== null) bucket.psi = addPressure(bucket.psi, stalled);
 	if (cur.disks !== null && prev.disks !== null) {
 		for (const [name, disk] of Object.entries(cur.disks)) {
 			const before = prev.disks[name];
-			bucket.diskRead = add(
-				bucket.diskRead,
-				delta(before?.read, disk.read) ?? 0,
-			);
-			bucket.diskWrite = add(
-				bucket.diskWrite,
-				delta(before?.write, disk.write) ?? 0,
-			);
-			bucket.diskIoTimeMs = add(
-				bucket.diskIoTimeMs,
-				delta(before?.ioTimeMs, disk.ioTimeMs) ?? 0,
-			);
+			bucket.diskRead = add(bucket.diskRead, delta(before?.read, disk.read) ?? 0);
+			bucket.diskWrite = add(bucket.diskWrite, delta(before?.write, disk.write) ?? 0);
+			bucket.diskIoTimeMs = add(bucket.diskIoTimeMs, delta(before?.ioTimeMs, disk.ioTimeMs) ?? 0);
 		}
 	}
 	if (cur.interfaces !== null && prev.interfaces !== null) {
@@ -810,15 +650,12 @@ export function accumulate(
 		}
 	}
 	// Under changed prefixes a cgroup that starts a group anew has no baseline, so its lifetime use is not one interval's.
-	if (
-		cur.cgroups !== null &&
-		prev.cgroups !== null &&
-		cur.prefixes === prev.prefixes
-	) {
+	if (cur.cgroups !== null && prev.cgroups !== null && cur.prefixes === prev.prefixes) {
 		bucket.groups ??= {};
-		for (const [group, totals] of Object.entries(
-			groupDeltas(prev.cgroups, cur.cgroups),
-		) as [WorkloadGroup, Omit<GroupTotals, "memSum" | "memMax">][]) {
+		for (const [group, totals] of Object.entries(groupDeltas(prev.cgroups, cur.cgroups)) as [
+			WorkloadGroup,
+			Omit<GroupTotals, "memSum" | "memMax">,
+		][]) {
 			const into = (bucket.groups[group] ??= {
 				cpuMs: 0,
 				memSum: 0,
@@ -836,19 +673,10 @@ export function accumulate(
 }
 
 /** The groups every cgroup rollup lists, even at zero; `agents`, `ci`, and `land` only with a configured prefix or a cgroup. */
-const BUILT_IN_GROUPS: readonly WorkloadGroup[] = [
-	"gated",
-	"worktree",
-	"nix",
-	"sender",
-	"other",
-];
+const BUILT_IN_GROUPS: readonly WorkloadGroup[] = ["gated", "worktree", "nix", "sender", "other"];
 
 /** The hour's rollup; null for a bucket that took no sample. */
-export function rollup(
-	bucket: Bucket,
-	prefixes: CgroupPrefixes,
-): HostRollup | null {
+export function rollup(bucket: Bucket, prefixes: CgroupPrefixes): HostRollup | null {
 	if (bucket.samples === 0) return null;
 	const ms = (us: number) => us / 1000;
 	let groups: HostRollup["cpu"]["groups"] = null;
@@ -856,9 +684,7 @@ export function rollup(
 		groups = {};
 		const names = new Set<string>([
 			...BUILT_IN_GROUPS,
-			...CONFIGURED_GROUPS.filter(
-				(group) => (prefixes[group]?.length ?? 0) > 0,
-			),
+			...CONFIGURED_GROUPS.filter((group) => (prefixes[group]?.length ?? 0) > 0),
 			...Object.keys(bucket.groups),
 		]);
 		for (const group of WORKLOAD_GROUPS) {
@@ -867,10 +693,7 @@ export function rollup(
 			const psi = totals?.psi ?? null;
 			const usage: GroupUsage = {
 				cpuMs: totals?.cpuMs ?? 0,
-				memMeanBytes:
-					bucket.cgroupSamples === 0
-						? null
-						: (totals?.memSum ?? 0) / bucket.cgroupSamples,
+				memMeanBytes: bucket.cgroupSamples === 0 ? null : (totals?.memSum ?? 0) / bucket.cgroupSamples,
 				memMaxBytes: totals?.memMax ?? 0,
 				ioReadBytes: totals?.ioRead ?? null,
 				ioWriteBytes: totals?.ioWrite ?? null,
@@ -926,21 +749,12 @@ export function rollup(
 
 /** The bytes of the task cache's entries, from one listing of its single flat directory, or null when it is absent. */
 export function questTasksBytes(env: NodeJS.ProcessEnv): number | null {
-	const dir = join(
-		env.XDG_CACHE_HOME || join(homedir(), ".cache"),
-		"quest",
-		"tasks",
-	);
+	const dir = join(env.XDG_CACHE_HOME || join(homedir(), ".cache"), "quest", "tasks");
 	let names: string[];
 	try {
 		names = readdirSync(dir);
 	} catch (error) {
-		if (
-			["ENOENT", "ENOTDIR"].includes(
-				(error as NodeJS.ErrnoException).code ?? "",
-			)
-		)
-			return null;
+		if (["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) return null;
 		throw error;
 	}
 	let total = 0;
@@ -957,25 +771,17 @@ export function questTasksBytes(env: NodeJS.ProcessEnv): number | null {
 }
 
 /** The Nix store's total NAR size, read from its database read-only, or null where it is absent or unreadable. */
-export async function nixStoreBytes(
-	path = "/nix/var/nix/db/db.sqlite",
-): Promise<number | null> {
+export async function nixStoreBytes(path = "/nix/var/nix/db/db.sqlite"): Promise<number | null> {
 	if (!existsSync(path)) return null;
 	try {
 		const { Database } = await import("bun:sqlite");
 		const db = new Database(path, { readonly: true });
 		try {
-			const row = db
-				.query("SELECT SUM(narSize) AS bytes FROM ValidPaths")
-				.get() as {
+			const row = db.query("SELECT SUM(narSize) AS bytes FROM ValidPaths").get() as {
 				bytes: number | null;
 			} | null;
 			const bytes = row?.bytes;
-			return typeof bytes === "number" &&
-				Number.isSafeInteger(bytes) &&
-				bytes >= 0
-				? bytes
-				: null;
+			return typeof bytes === "number" && Number.isSafeInteger(bytes) && bytes >= 0 ? bytes : null;
 		} finally {
 			db.close();
 		}
@@ -1013,21 +819,15 @@ export function hostSpec(deps: HostMetricsDependencies): HostSpec {
 	const supplies = join(deps.root, "sys", "class", "power_supply");
 	let isBattery = false;
 	try {
-		isBattery = readdirSync(supplies).some(
-			(name) => readText(join(supplies, name, "type"))?.trim() === "Battery",
-		);
+		isBattery = readdirSync(supplies).some((name) => readText(join(supplies, name, "type"))?.trim() === "Battery");
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
 	}
-	const memTotal = fields(readText(join(deps.root, "proc", "meminfo"))).get(
-		"MemTotal",
-	);
+	const memTotal = fields(readText(join(deps.root, "proc", "meminfo"))).get("MemTotal");
 	return {
 		...base,
 		cpuModel:
-			/^model name\s*:\s*(.+)$/m.exec(cpuinfo)?.[1]?.trim().slice(0, 200) ||
-			cpus()[0]?.model.trim() ||
-			null,
+			/^model name\s*:\s*(.+)$/m.exec(cpuinfo)?.[1]?.trim().slice(0, 200) || cpus()[0]?.model.trim() || null,
 		physicalCores: cores.size === 0 ? null : cores.size,
 		memTotalBytes: memTotal === undefined ? totalmem() : memTotal * 1024,
 		isBattery,
@@ -1035,17 +835,10 @@ export function hostSpec(deps: HostMetricsDependencies): HostSpec {
 }
 
 /** Room left in an upload under construction, by entry kind. */
-type Lists = Pick<
-	HostMetricsUpload,
-	"gateRuns" | "admitWaits" | "cacheSavings" | "cacheScrapes"
->;
+type Lists = Pick<HostMetricsUpload, "gateRuns" | "admitWaits" | "cacheSavings" | "cacheScrapes">;
 
 /** Put `entry` into its list, or false when that list or the upload's remaining `budget` of bytes is full. */
-function take(
-	lists: Lists,
-	entry: HostLogEntry,
-	budget: { bytes: number },
-): boolean {
+function take(lists: Lists, entry: HostLogEntry, budget: { bytes: number }): boolean {
 	const [list, limit] =
 		entry.kind === "gate"
 			? [lists.gateRuns, HOST_METRICS_LIMITS.gateRuns]
@@ -1085,11 +878,7 @@ export function drainLog(
 			throw error;
 		}
 		let offset = at?.day === day && at.offset <= text.length ? at.offset : 0;
-		for (
-			let end = text.indexOf(10, offset);
-			end !== -1;
-			end = text.indexOf(10, offset)
-		) {
+		for (let end = text.indexOf(10, offset); end !== -1; end = text.indexOf(10, offset)) {
 			const line = text.subarray(offset, end).toString("utf8").trim();
 			if (line !== "") {
 				let entry: HostLogEntry | undefined;
@@ -1098,8 +887,7 @@ export function drainLog(
 				} catch {
 					entry = undefined;
 				}
-				if (entry !== undefined && !take(lists, entry, budget))
-					return { day, offset };
+				if (entry !== undefined && !take(lists, entry, budget)) return { day, offset };
 			}
 			offset = end + 1;
 		}
@@ -1122,10 +910,7 @@ async function post(
 	try {
 		response = await deps.fetch(endpoint, {
 			method: "POST",
-			headers: {
-				authorization: `Bearer ${target.token}`,
-				"content-type": "application/json",
-			},
+			headers: { authorization: `Bearer ${target.token}`, "content-type": "application/json" },
 			body,
 			redirect: "error",
 		});
@@ -1147,14 +932,9 @@ async function post(
 		return { outcome: "dropped" };
 	}
 	// A 404 is an ingest server that does not serve host metrics yet; a 5xx or 429, one that cannot now.
-	lines.push(
-		`${endpoint} answered ${response.status}, so host metrics stay queued`,
-	);
+	lines.push(`${endpoint} answered ${response.status}, so host metrics stay queued`);
 	const after = Number(response.headers.get("retry-after"));
-	return {
-		outcome: "retry",
-		retryAfter: Number.isFinite(after) && after > 0 ? after * 1000 : undefined,
-	};
+	return { outcome: "retry", retryAfter: Number.isFinite(after) && after > 0 ? after * 1000 : undefined };
 }
 
 /**
@@ -1162,19 +942,14 @@ async function post(
  * stops posting until the token changes; another refusal drops that upload; anything else backs off, doubling from
  * a minute to six hours or as `Retry-After` says.
  */
-async function drainQueue(
-	deps: HostMetricsDependencies,
-	target: { url: string; token: string },
-): Promise<string[]> {
+async function drainQueue(deps: HostMetricsDependencies, target: { url: string; token: string }): Promise<string[]> {
 	const { env } = deps;
 	const lines: string[] = [];
 	const consent = hostMetricsConsent(env);
 	if (consent === undefined) return lines;
 	const queue = queuePath(env, target.url);
 	if (!existsSync(queue)) return lines;
-	const retry = readJson<{ next: number; backoff: number }>(
-		retryPath(env, target.url),
-	);
+	const retry = readJson<{ next: number; backoff: number }>(retryPath(env, target.url));
 	if (retry !== undefined && deps.now() < retry.next) return lines;
 	const names = readdirSync(queue)
 		.filter((name) => name.endsWith(".json"))
@@ -1209,31 +984,19 @@ async function drainQueue(
 			if (settled) {
 				rmSync(path, { force: true });
 				rmSync(retryPath(env, target.url), { force: true });
-				if (outcome === "sent")
-					lines.push(
-						`sent host metrics ${name} to ${target.url}/ingest/host-metrics`,
-					);
+				if (outcome === "sent") lines.push(`sent host metrics ${name} to ${target.url}/ingest/host-metrics`);
 			} else if (outcome === "refused") {
-				mkdirSync(join(metricsDirectory(env), "refused"), {
-					recursive: true,
-					mode: 0o700,
-				});
+				mkdirSync(join(metricsDirectory(env), "refused"), { recursive: true, mode: 0o700 });
 				writeFileSync(refusedPath(env, target.url, target.token), "");
 				rmSync(queue, { recursive: true, force: true });
 				lines.push(
 					`${target.url} refused this host's ingest token (401), so host metrics are dropped and sent no more until QUEST_INGEST_TOKEN changes`,
 				);
 			} else {
-				const backoff = Math.min(
-					MAX_BACKOFF,
-					retry === undefined ? MIN_BACKOFF : retry.backoff * 2,
-				);
+				const backoff = Math.min(MAX_BACKOFF, retry === undefined ? MIN_BACKOFF : retry.backoff * 2);
 				writeAtomic(
 					retryPath(env, target.url),
-					JSON.stringify({
-						next: deps.now() + Math.max(backoff, retryAfter ?? 0),
-						backoff,
-					}),
+					JSON.stringify({ next: deps.now() + Math.max(backoff, retryAfter ?? 0), backoff }),
 				);
 			}
 		});
@@ -1247,9 +1010,7 @@ async function drainQueue(
  * that hour has ended queue its rollup with the logs drained since; then post what is queued. With host metrics off
  * it does nothing but remove what an earlier pass queued. Returns what happened, a line each, for the sender's log.
  */
-export async function hostMetricsPass(
-	deps: HostMetricsDependencies,
-): Promise<string[]> {
+export async function hostMetricsPass(deps: HostMetricsDependencies): Promise<string[]> {
 	const { env } = deps;
 	const consent = hostMetricsConsent(env);
 	if (consent === undefined) {
@@ -1279,20 +1040,9 @@ export async function hostMetricsPass(
 		caches: null,
 		cursors: {},
 	};
-	if (
-		state.caches === null ||
-		now - state.caches.at >= CACHE_INTERVAL ||
-		now < state.caches.at
-	)
-		state.caches = {
-			at: now,
-			questTasksBytes: questTasksBytes(env),
-			nixStoreBytes: await deps.nixStoreBytes(),
-		};
-	const caches = {
-		questTasksBytes: state.caches.questTasksBytes,
-		nixStoreBytes: state.caches.nixStoreBytes,
-	};
+	if (state.caches === null || now - state.caches.at >= CACHE_INTERVAL || now < state.caches.at)
+		state.caches = { at: now, questTasksBytes: questTasksBytes(env), nixStoreBytes: await deps.nixStoreBytes() };
+	const caches = { questTasksBytes: state.caches.questTasksBytes, nixStoreBytes: state.caches.nixStoreBytes };
 	const sample = readSample(deps, now);
 	const prefixes = cgroupPrefixes(env);
 	let upload: HostMetricsUpload | undefined;
@@ -1305,12 +1055,7 @@ export async function hostMetricsPass(
 	}
 	if (state.bucket !== null && state.bucket.start !== hourOf(now)) {
 		const finished = rollup(state.bucket, prefixes);
-		const lists: Lists = {
-			gateRuns: [],
-			admitWaits: [],
-			cacheSavings: [],
-			cacheScrapes: [],
-		};
+		const lists: Lists = { gateRuns: [], admitWaits: [], cacheSavings: [], cacheScrapes: [] };
 		const head = {
 			host: deps.host,
 			at: new Date(now).toISOString(),
@@ -1319,26 +1064,12 @@ export async function hostMetricsPass(
 		};
 		// The drained entries fill what the upload's body limit leaves past its rollup.
 		const budget = {
-			bytes:
-				INGEST["host-metrics"].limit -
-				Buffer.byteLength(JSON.stringify({ ...head, ...lists })),
+			bytes: INGEST["host-metrics"].limit - Buffer.byteLength(JSON.stringify({ ...head, ...lists })),
 		};
 		const runs = logDirectory("host-runs", env);
-		state.cursors["host-runs"] = drainLog(
-			runs,
-			state.cursors["host-runs"],
-			now,
-			lists,
-			budget,
-		);
+		state.cursors["host-runs"] = drainLog(runs, state.cursors["host-runs"], now, lists, budget);
 		const saved = cacheSavingsDirectory(env);
-		state.cursors["cache-savings"] = drainLog(
-			saved,
-			state.cursors["cache-savings"],
-			now,
-			lists,
-			budget,
-		);
+		state.cursors["cache-savings"] = drainLog(saved, state.cursors["cache-savings"], now, lists, budget);
 		upload = freshHostMetrics({ ...head, ...lists }, now);
 		try {
 			parseHostMetrics(upload, now);
@@ -1380,17 +1111,12 @@ export function ledgerSlots(): () => Slots {
 }
 
 /** Run `hostMetricsPass` every `SAMPLE_INTERVAL` until stopped; a failed pass is logged and the next one tries again. */
-export async function runHostMetrics(
-	deps: HostMetricsDependencies,
-	log: (line: string) => void,
-): Promise<never> {
+export async function runHostMetrics(deps: HostMetricsDependencies, log: (line: string) => void): Promise<never> {
 	for (;;) {
 		try {
 			for (const line of await hostMetricsPass(deps)) log(line);
 		} catch (error) {
-			log(
-				`host metrics: ${error instanceof Error ? error.message : String(error)}`,
-			);
+			log(`host metrics: ${error instanceof Error ? error.message : String(error)}`);
 		}
 		await deps.sleep(SAMPLE_INTERVAL);
 	}

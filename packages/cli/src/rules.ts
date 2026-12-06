@@ -5,13 +5,7 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 
-import {
-	REFERENCE_MARKER,
-	lines,
-	questCommand,
-	shellScript,
-	unwrap,
-} from "@kixel-ai/quest-core/core";
+import { REFERENCE_MARKER, lines, questCommand, shellScript, unwrap } from "@kixel-ai/quest-core/core";
 import { parse } from "./shell";
 import { worktreePath } from "./worktree";
 
@@ -25,17 +19,14 @@ export const USER_ASKED = "QUEST_USER_ASKED=1";
 
 /** Each checked rule, as `quest hook` gives it when denying a call that breaks it. */
 export const RULES = {
-	emDash:
-		"No em dashes in what you write: use a comma, colon, parentheses, or separate sentences. Text quoted from someone else keeps its em dashes on a `>` quote line.",
-	footer:
-		"End every GitHub post you author with a `(Written by <model> with <effort>)` line, naming the running model and its reasoning effort, or `(Written by <model>)` when the harness doesn't report the effort; never guess it.",
+	emDash: "No em dashes in what you write: use a comma, colon, parentheses, or separate sentences. Text quoted from someone else keeps its em dashes on a `>` quote line.",
+	footer: "End every GitHub post you author with a `(Written by <model> with <effort>)` line, naming the running model and its reasoning effort, or `(Written by <model>)` when the harness doesn't report the effort; never guess it.",
 	refspec:
 		"Push with an explicit refspec, `git push <remote> refs/heads/<branch>:refs/heads/<branch>`: a bare branch name can push to the base instead, as under `push.default=upstream` when the branch tracks it.",
 	rewrite:
 		"Never rebase or force-push, even a branch only you hold; merge the base instead, when the branch conflicts with it or a landing step refuses the head.",
 	tmp: "Put scratch files, such as PR bodies, logs, patches, helper scripts, and temporary clones, in the checkout's `.tmp/`, never `/tmp`, so they disappear with the worktree.",
-	pkill:
-		"Stop a process you started by its PID or process group, never by name with `pkill` or `killall`: other agents share the host.",
+	pkill: "Stop a process you started by its PID or process group, never by name with `pkill` or `killall`: other agents share the host.",
 	agentWait:
 		"Run `quest agent start` or `resume` in the foreground: it returns once the turn is queued. Collect each outcome with `quest agent wait <worktree>` in its own harness-managed task, without shell `&`, `nohup`, or `setsid`, and run it again if the harness ends it: the agent keeps running. `tail --pid` on `/dev/null` blocks incoming messages.",
 	load: "Never load the host's CPU to reproduce a flake, as with `stress-ng`, `stress`, or `yes > /dev/null`: other agents share it. Slow only the code under test instead, such as by pinning it to one core with `taskset` or injecting delays.",
@@ -129,19 +120,12 @@ export function runningTasks(input: StopInput, waits: boolean): string[] {
 		const gate = calls.some((call) => call[0] === "gate");
 		const blocking = calls.some(
 			(call) =>
-				call[0] === "wait" ||
-				(call[0] === "agent" &&
-					["start", "resume", "wait"].includes(call[1] ?? "")),
+				call[0] === "wait" || (call[0] === "agent" && ["start", "resume", "wait"].includes(call[1] ?? "")),
 		);
-		return gate || (waits && blocking)
-			? [{ id: task.id, command: task.command, gate }]
-			: [];
+		return gate || (waits && blocking) ? [{ id: task.id, command: task.command, gate }] : [];
 	});
 	if (held.length === 0 || !usesQuest(input.cwd)) return [];
-	const path =
-		input.hook_event_name === "SubagentStop"
-			? input.agent_transcript_path
-			: input.transcript_path;
+	const path = input.hook_event_name === "SubagentStop" ? input.agent_transcript_path : input.transcript_path;
 	let transcript: string | undefined;
 	try {
 		transcript = path ? readFileSync(path, "utf8") : undefined;
@@ -149,11 +133,7 @@ export function runningTasks(input: StopInput, waits: boolean): string[] {
 		if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
 	}
 	return held
-		.filter((task) =>
-			transcript === undefined
-				? task.gate
-				: transcript.includes(`ID: ${task.id}`),
-		)
+		.filter((task) => (transcript === undefined ? task.gate : transcript.includes(`ID: ${task.id}`)))
 		.map((task) => task.command);
 }
 
@@ -183,10 +163,7 @@ function unrecommended(input: Record<string, unknown>): boolean {
 		const options = (question as { options?: unknown } | null)?.options;
 		if (!Array.isArray(options) || options.length < 2) return false;
 		return !options.some((option: unknown) => {
-			const label =
-				typeof option === "string"
-					? option
-					: (option as { label?: unknown } | null)?.label;
+			const label = typeof option === "string" ? option : (option as { label?: unknown } | null)?.label;
 			return typeof label === "string" && RECOMMENDED.test(label);
 		});
 	});
@@ -206,10 +183,7 @@ export interface ToolCall {
 export function broken(call: ToolCall): string[] {
 	const state = check(call.cwd);
 	const { found, scratch } = state;
-	const text = (key: string) =>
-		typeof call.input[key] === "string"
-			? (call.input[key] as string)
-			: undefined;
+	const text = (key: string) => (typeof call.input[key] === "string" ? (call.input[key] as string) : undefined);
 	const path = text("file_path");
 	switch (call.tool) {
 		case "Bash": {
@@ -219,11 +193,7 @@ export function broken(call: ToolCall): string[] {
 		}
 		case "Write":
 			if (path !== undefined && scratch(path)) found.add("tmp");
-			if (
-				path !== undefined &&
-				adds(read(call.cwd, path) ?? "", text("content") ?? "")
-			)
-				found.add("emDash");
+			if (path !== undefined && adds(read(call.cwd, path) ?? "", text("content") ?? "")) found.add("emDash");
 			break;
 		case "Edit":
 		case "MultiEdit": {
@@ -232,8 +202,7 @@ export function broken(call: ToolCall): string[] {
 				? (call.input.edits as Record<string, unknown>[])
 				: [call.input];
 			for (const edit of edits)
-				if (adds(String(edit.old_string ?? ""), String(edit.new_string ?? "")))
-					found.add("emDash");
+				if (adds(String(edit.old_string ?? ""), String(edit.new_string ?? ""))) found.add("emDash");
 			break;
 		}
 		case "apply_patch": {
@@ -250,16 +219,13 @@ export function broken(call: ToolCall): string[] {
 	}
 	return (Object.keys(RULES) as Rule[])
 		.filter((key) => found.has(key))
-		.map((key) =>
-			key === "rewrite" || key === "nextest" ? RULES[key] + ASKED : RULES[key],
-		);
+		.map((key) => (key === "rewrite" || key === "nextest" ? RULES[key] + ASKED : RULES[key]));
 }
 
 /** Em dashes outside `>` quote lines. */
 function dashes(text: string): number {
 	let count = 0;
-	for (const line of text.split("\n"))
-		if (!/^\s*>/.test(line)) count += line.split(EM_DASH).length - 1;
+	for (const line of text.split("\n")) if (!/^\s*>/.test(line)) count += line.split(EM_DASH).length - 1;
 	return count;
 }
 
@@ -286,8 +252,7 @@ function check(cwd: string): Check {
 	return {
 		found: new Set(),
 		cwd,
-		scratch: (path) =>
-			/^\/tmp(\/|$)/.test(path) && !`${path}/`.startsWith(`${root}/`),
+		scratch: (path) => /^\/tmp(\/|$)/.test(path) && !`${path}/`.startsWith(`${root}/`),
 	};
 }
 
@@ -319,9 +284,7 @@ function body(cwd: string, path: string): string | undefined {
 	try {
 		const file = resolve(cwd, path);
 		const stat = statSync(file);
-		return stat.isFile() && stat.size <= BODY_LIMIT
-			? readFileSync(file, "utf8")
-			: undefined;
+		return stat.isFile() && stat.size <= BODY_LIMIT ? readFileSync(file, "utf8") : undefined;
 	} catch {
 		return undefined;
 	}
@@ -332,8 +295,7 @@ const STDIN = new Set(["-", "/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"]);
 
 /** The file a line of Codex's `apply_patch` envelope names as added, updated, deleted, or moved to, or null. */
 export function patchHeader(line: string): string | null {
-	const header =
-		/^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)$/.exec(line);
+	const header = /^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+)$/.exec(line);
 	return header ? header[1]!.trim() : null;
 }
 
@@ -352,9 +314,7 @@ function applyPatch(patch: string, check: Check) {
 }
 
 /** The unwrapped arguments and insertion point of a single command at the top level of `line`. */
-export function standaloneCommand(
-	line: string,
-): { argv: string[]; end: number } | undefined {
+export function standaloneCommand(line: string): { argv: string[]; end: number } | undefined {
 	const [simple, other] = parse(line).commands;
 	if (simple?.argvEnd === undefined || other) return undefined;
 	const { argv } = unwrap(simple.argv);
@@ -365,10 +325,7 @@ export function standaloneCommand(
  * Unwrapped, ungated command argvs executed by a shell command line, recursing into `sh -c`,
  * adding the names of the wrappers peeled off (`env`, `nix`, ...) to `wrappers` when given.
  */
-export function shellCommands(
-	line: string,
-	wrappers?: Set<string>,
-): string[][] {
+export function shellCommands(line: string, wrappers?: Set<string>): string[][] {
 	const out: string[][] = [];
 	for (const simple of parse(line).commands) {
 		const { argv } = unwrap(simple.argv, { wrappers });
@@ -405,16 +362,7 @@ function pidWait(args: string[]): boolean {
 			const option = arg.split("=", 1)[0]!;
 			pid ||= option === "--pid";
 			follow ||= option === "--follow";
-			if (
-				[
-					"--pid",
-					"--sleep-interval",
-					"--max-unchanged-stats",
-					"--lines",
-					"--bytes",
-				].includes(arg)
-			)
-				i++;
+			if (["--pid", "--sleep-interval", "--max-unchanged-stats", "--lines", "--bytes"].includes(arg)) i++;
 		} else if (arg.startsWith("-") && arg !== "-") {
 			for (let j = 1; j < arg.length; j++) {
 				const option = arg[j]!;
@@ -451,61 +399,35 @@ function shell(
 	for (const simple of commands) {
 		const env = new Set(inherited);
 		const wrappers = new Set<string>();
-		const words = simple.argv.map((word, i) =>
-			simple.expanded?.includes(i) ? `${word}${OPAQUE}` : word,
-		);
+		const words = simple.argv.map((word, i) => (simple.expanded?.includes(i) ? `${word}${OPAQUE}` : word));
 		const { argv, worktree } = unwrap(words, { env, wrappers });
-		const cwd =
-			worktree === undefined ? checkout : worktreePath(literal(worktree));
-		const unknown =
-			worktree === undefined ? elsewhere || cwd === null : cwd === null;
+		const cwd = worktree === undefined ? checkout : worktreePath(literal(worktree));
+		const unknown = worktree === undefined ? elsewhere || cwd === null : cwd === null;
 		// From a `cd` on, a command may run in another checkout than the one the hook reads.
 		elsewhere ||= ["cd", "pushd", "popd"].includes(argv?.[0] ?? "");
 		for (const { op, target } of simple.redirects)
-			if ([">", ">>", ">|", "&>", "&>>"].includes(op) && scratch(target))
-				found.add("tmp");
+			if ([">", ">>", ">|", "&>", "&>>"].includes(op) && scratch(target)) found.add("tmp");
 		if (argv.length === 0) continue;
 		const [name, ...args] = argv;
-		const detached =
-			outerDetached ||
-			background ||
-			wrappers.has("nohup") ||
-			wrappers.has("setsid");
+		const detached = outerDetached || background || wrappers.has("nohup") || wrappers.has("setsid");
 		// A wrapper such as `env --chdir` or `sudo -D` moves where the command reads a relative path from.
 		const moved = words
 			.slice(0, words.length - argv.length)
-			.some(
-				(word) =>
-					/^(-C|--chdir)/.test(word) ||
-					(wrappers.has("sudo") && word.startsWith("-D")),
-			);
+			.some((word) => /^(-C|--chdir)/.test(word) || (wrappers.has("sudo") && word.startsWith("-D")));
 		const script = shellScript(argv);
 		if (script !== undefined) {
 			// The script's own parse finds its expansions.
-			shell(
-				script.replace(/\0$/, ""),
-				check,
-				env,
-				alone,
-				unknown,
-				detached,
-				moved ? null : cwd,
-			);
+			shell(script.replace(/\0$/, ""), check, env, alone, unknown, detached, moved ? null : cwd);
 			continue;
 		}
 
 		const asked = env.has(USER_ASKED);
 		const from = (directory: string | null, path: string, expanded = false) =>
-			alone &&
-			!expanded &&
-			!path.startsWith("~") &&
-			(isAbsolute(path) || directory !== null)
+			alone && !expanded && !path.startsWith("~") && (isAbsolute(path) || directory !== null)
 				? body(directory ?? check.cwd, path)
 				: undefined;
 		// Unknown: a here-document or here-string the shell expands, one beside a `<`, since the later wins, and a pipe.
-		const fed = simple.redirects
-			.filter(({ op, fd }) => op === "<" && !fd)
-			.at(-1);
+		const fed = simple.redirects.filter(({ op, fd }) => op === "<" && !fd).at(-1);
 		const here = simple.stdinExpanded ? undefined : simple.stdin;
 		// Read only once a checked command asks, so no other command's input is opened.
 		const stdin = () =>
@@ -515,54 +437,37 @@ function shell(
 					? from(checkout, fed.target, fed.expanded)
 					: undefined;
 		const input = (file: string) =>
-			STDIN.has(file)
-				? stdin()
-				: /^\/(dev|proc)\//.test(file)
-					? undefined
-					: from(moved ? null : cwd, file);
+			STDIN.has(file) ? stdin() : /^\/(dev|proc)\//.test(file) ? undefined : from(moved ? null : cwd, file);
 		if (name === "tee") {
-			if (args.some((arg) => !arg.startsWith("-") && scratch(arg)))
-				found.add("tmp");
+			if (args.some((arg) => !arg.startsWith("-") && scratch(arg))) found.add("tmp");
 		} else if (name === "mkdir") {
-			if (positionals(args, new Set(["-m", "--mode"])).some(scratch))
-				found.add("tmp");
+			if (positionals(args, new Set(["-m", "--mode"])).some(scratch)) found.add("tmp");
 		} else if (name === "mktemp") mktemp(args, env, check);
 		else if (["pkill", "killall"].includes(basename(name!))) {
-			if (!args.some((arg) => arg === "--help" || arg === "-h"))
-				found.add("pkill");
+			if (!args.some((arg) => arg === "--help" || arg === "-h")) found.add("pkill");
 		} else if (basename(name!) === "tail") {
 			if (pidWait(args)) found.add("agentWait");
 		} else if (["stress", "stress-ng"].includes(basename(name!))) {
-			if (
-				!args.some((arg) => ["--help", "-h", "--version", "-V"].includes(arg))
-			)
-				found.add("load");
+			if (!args.some((arg) => ["--help", "-h", "--version", "-V"].includes(arg))) found.add("load");
 		} else if (basename(name!) === "yes") {
 			// Piped into a command, `yes` answers its prompts; only output thrown away burns a core for nothing.
 			if (
 				simple.redirects.some(
 					({ op, fd, target }) =>
-						[">", ">>", ">|", "&>", "&>>"].includes(op) &&
-						(fd ?? 1) === 1 &&
-						target === "/dev/null",
+						[">", ">>", ">|", "&>", "&>>"].includes(op) && (fd ?? 1) === 1 && target === "/dev/null",
 				)
 			)
 				found.add("load");
 		} else if (["cargo", "mbx"].includes(basename(name!))) {
 			const manifest = !unknown && !moved && !asked ? libtest(args) : null;
-			if (manifest !== null && cwd !== null && nextestKills(cwd, manifest))
-				found.add("nextest");
+			if (manifest !== null && cwd !== null && nextestKills(cwd, manifest)) found.add("nextest");
 		} else if (name === "git") git(args, asked, input, check);
 		else if (name === "gh") gh(ghCommand(args), input, check);
 		// `quest pr` posts as `gh pr` does, with the same flags, after any `--root`.
 		else if (basename(name!) === "quest") {
 			const command = questCommand(args);
 			if (name === "quest" && command[0] === "pr") gh(command, input, check);
-			if (
-				detached &&
-				command[0] === "agent" &&
-				["start", "resume", "wait"].includes(command[1] ?? "")
-			)
+			if (detached && command[0] === "agent" && ["start", "resume", "wait"].includes(command[1] ?? ""))
 				found.add("agentWait");
 		}
 	}
@@ -579,11 +484,7 @@ function mktemp(args: string[], env: ReadonlySet<string>, check: Check) {
 	for (let i = 0; i < args.length; i++) {
 		const arg = args[i]!;
 		// These create nothing.
-		if (
-			["--help", "--version", "--dry-run"].includes(arg) ||
-			/^-[a-z]*u[a-z]*$/.test(arg)
-		)
-			return;
+		if (["--help", "--version", "--dry-run"].includes(arg) || /^-[a-z]*u[a-z]*$/.test(arg)) return;
 		if (arg === "-p") dir = args[++i];
 		else if (arg.startsWith("--tmpdir=")) dir = arg.slice("--tmpdir=".length);
 		else if (arg === "--tmpdir" || /^-[a-z]*t[a-z]*$/.test(arg)) tmpdir = true;
@@ -593,8 +494,7 @@ function mktemp(args: string[], env: ReadonlySet<string>, check: Check) {
 		.filter((assignment) => assignment.startsWith("TMPDIR="))
 		.at(-1)
 		?.slice("TMPDIR=".length);
-	if (dir === undefined && (template === undefined || tmpdir))
-		dir = assigned || "/tmp";
+	if (dir === undefined && (template === undefined || tmpdir)) dir = assigned || "/tmp";
 	if (check.scratch(dir ?? template!)) check.found.add("tmp");
 }
 
@@ -617,8 +517,7 @@ function libtest(args: string[]): string | undefined | null {
 	const rest = args.slice(i + 1);
 	const end = rest.indexOf("--");
 	const own = end === -1 ? rest : rest.slice(0, end);
-	if (own.some((arg) => ["--doc", "--no-run", "--help", "-h"].includes(arg)))
-		return null;
+	if (own.some((arg) => ["--doc", "--no-run", "--help", "-h"].includes(arg))) return null;
 	return values(own, ["--manifest-path"]).at(-1);
 }
 
@@ -631,12 +530,9 @@ function libtest(args: string[]): string | undefined | null {
 function nextestKills(cwd: string, manifest: string | undefined): boolean {
 	if (manifest?.endsWith(OPAQUE)) return false;
 	const root = checkoutRoot(cwd);
-	const up = (dir: string) =>
-		dir === root || dirname(dir) === dir ? undefined : dirname(dir);
-	let start: string | undefined =
-		manifest === undefined ? resolve(cwd) : dirname(resolve(cwd, manifest));
-	while (start !== undefined && read(start, "Cargo.toml") === undefined)
-		start = up(start);
+	const up = (dir: string) => (dir === root || dirname(dir) === dir ? undefined : dirname(dir));
+	let start: string | undefined = manifest === undefined ? resolve(cwd) : dirname(resolve(cwd, manifest));
+	while (start !== undefined && read(start, "Cargo.toml") === undefined) start = up(start);
 	if (start === undefined) return false;
 	let workspace = start;
 	for (let dir: string | undefined = start; dir !== undefined; dir = up(dir))
@@ -645,30 +541,15 @@ function nextestKills(cwd: string, manifest: string | undefined): boolean {
 			break;
 		}
 	// An uncommented `terminate-after` setting, under `slow-timeout` in any profile or override.
-	return /^[^#\n]*\bterminate-after\s*=/m.test(
-		read(workspace, join(".config", "nextest.toml")) ?? "",
-	);
+	return /^[^#\n]*\bterminate-after\s*=/m.test(read(workspace, join(".config", "nextest.toml")) ?? "");
 }
 
 /** Options of `git` itself that take the next word. */
-const GIT_VALUE_OPTIONS = new Set([
-	"-C",
-	"-c",
-	"--git-dir",
-	"--work-tree",
-	"--namespace",
-	"--exec-path",
-]);
+const GIT_VALUE_OPTIONS = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"]);
 
-function git(
-	argv: string[],
-	asked: boolean,
-	input: (file: string) => string | undefined,
-	check: Check,
-) {
+function git(argv: string[], asked: boolean, input: (file: string) => string | undefined, check: Check) {
 	let i = 0;
-	while (i < argv.length && argv[i]!.startsWith("-"))
-		i += GIT_VALUE_OPTIONS.has(argv[i]!) ? 2 : 1;
+	while (i < argv.length && argv[i]!.startsWith("-")) i += GIT_VALUE_OPTIONS.has(argv[i]!) ? 2 : 1;
 	const [sub, ...args] = argv.slice(i);
 	// `-C` moves where git reads a relative message file from.
 	const moved = argv.slice(0, i).some((arg) => arg.startsWith("-C"));
@@ -676,41 +557,24 @@ function git(
 	if (argv.some((arg) => arg === "--help" || arg === "-h")) return;
 	if (sub === "push") push(args, asked, check);
 	else if (sub === "rebase") {
-		if (
-			!asked &&
-			!args.some((arg) =>
-				["--abort", "--quit", "--show-current-patch"].includes(arg),
-			)
-		)
+		if (!asked && !args.some((arg) => ["--abort", "--quit", "--show-current-patch"].includes(arg)))
 			check.found.add("rewrite");
 	} else if (sub === "pull") {
-		const rebase = args.some((arg) =>
-			/^(-r|--rebase(=(true|merges|interactive|i))?)$/.test(arg),
-		);
+		const rebase = args.some((arg) => /^(-r|--rebase(=(true|merges|interactive|i))?)$/.test(arg));
 		if (rebase && !asked) check.found.add("rewrite");
 	} else if (sub === "commit") {
-		const message = values(args, ["-m", "--message"], {
-			attached: ["-m"],
-		}).join("\n");
-		const files = values(args, ["-F", "--file"], { attached: ["-F"] }).map(
-			(file) =>
-				moved && file !== "-" && !isAbsolute(file) ? undefined : input(file),
+		const message = values(args, ["-m", "--message"], { attached: ["-m"] }).join("\n");
+		const files = values(args, ["-F", "--file"], { attached: ["-F"] }).map((file) =>
+			moved && file !== "-" && !isAbsolute(file) ? undefined : input(file),
 		);
 		if (adds("", [message, ...files].join("\n"))) check.found.add("emDash");
 	} else if (sub === "clone") {
 		// `git clone [options] <repository> [<directory>]` writes only the directory and a separate git directory.
-		const written = [
-			positionals(args, CLONE_VALUE_OPTIONS)[1],
-			...values(args, ["--separate-git-dir"]),
-		];
-		if (written.some((path) => path !== undefined && check.scratch(path)))
-			check.found.add("tmp");
+		const written = [positionals(args, CLONE_VALUE_OPTIONS)[1], ...values(args, ["--separate-git-dir"])];
+		if (written.some((path) => path !== undefined && check.scratch(path))) check.found.add("tmp");
 	} else if (sub === "worktree" && args[0] === "add") {
 		// `git worktree add [options] <path> [<commit-ish>]`.
-		const path = positionals(
-			args.slice(1),
-			new Set(["-b", "-B", "--reason"]),
-		)[0];
+		const path = positionals(args.slice(1), new Set(["-b", "-B", "--reason"]))[0];
 		if (path !== undefined && check.scratch(path)) check.found.add("tmp");
 	}
 }
@@ -752,13 +616,7 @@ function positionals(args: string[], valued: ReadonlySet<string>): string[] {
 }
 
 /** `git push` options that take the next word. */
-const PUSH_VALUE_OPTIONS = new Set([
-	"-o",
-	"--push-option",
-	"--repo",
-	"--receive-pack",
-	"--exec",
-]);
+const PUSH_VALUE_OPTIONS = new Set(["-o", "--push-option", "--repo", "--receive-pack", "--exec"]);
 
 function push(args: string[], asked: boolean, check: Check) {
 	const positionals: string[] = [];
@@ -777,46 +635,29 @@ function push(args: string[], asked: boolean, check: Check) {
 	const refspecs = repo ? positionals : positionals.slice(1);
 	const forced =
 		refspecs.some((spec) => spec.startsWith("+")) ||
-		flags.some((flag) =>
-			/^(--force|--force-with-lease(=.*)?|--mirror|-[a-zA-Z]*f[a-zA-Z]*)$/.test(
-				flag,
-			),
-		);
+		flags.some((flag) => /^(--force|--force-with-lease(=.*)?|--mirror|-[a-zA-Z]*f[a-zA-Z]*)$/.test(flag));
 	if (forced && !asked) check.found.add("rewrite");
-	const deleting = flags.some(
-		(flag) => flag === "--delete" || /^-[a-zA-Z]*d[a-zA-Z]*$/.test(flag),
-	);
-	const whole = flags.some((flag) =>
-		["--all", "--branches", "--mirror"].includes(flag),
-	);
+	const deleting = flags.some((flag) => flag === "--delete" || /^-[a-zA-Z]*d[a-zA-Z]*$/.test(flag));
+	const whole = flags.some((flag) => ["--all", "--branches", "--mirror"].includes(flag));
 	// `--tags` pushes every tag beside any refspecs given, which still need a `:`.
 	const tagsOnly = flags.includes("--tags") && refspecs.length === 0;
 	if (whole || deleting || tagsOnly) return;
-	if (refspecs.length === 0 || refspecs.some((spec) => !spec.includes(":")))
-		check.found.add("refspec");
+	if (refspecs.length === 0 || refspecs.some((spec) => !spec.includes(":"))) check.found.add("refspec");
 }
 
 /**
  * The values `args` gives the options in `names`, as `--name value`,
  * `--name=value`, or, for the short options in `attached`, `-nvalue`.
  */
-function values(
-	args: string[],
-	names: string[],
-	{ attached = [] as string[] } = {},
-): string[] {
+function values(args: string[], names: string[], { attached = [] as string[] } = {}): string[] {
 	const found: string[] = [];
 	for (let i = 0; i < args.length; i++) {
 		const arg = args[i]!;
-		const long = names.find(
-			(name) => name.startsWith("--") && arg.startsWith(`${name}=`),
-		);
+		const long = names.find((name) => name.startsWith("--") && arg.startsWith(`${name}=`));
 		if (names.includes(arg) && i + 1 < args.length) found.push(args[++i]!);
 		else if (long !== undefined) found.push(arg.slice(long.length + 1));
 		else {
-			const short = attached.find(
-				(name) => arg.startsWith(name) && arg.length > name.length,
-			);
+			const short = attached.find((name) => arg.startsWith(name) && arg.length > name.length);
 			if (short !== undefined) found.push(arg.slice(short.length));
 		}
 	}
@@ -831,11 +672,7 @@ function ghCommand(args: string[]): string[] {
 	const [group, ...rest] = args;
 	if (group !== "pr" && group !== "issue") return args;
 	let i = 0;
-	while (
-		rest[i] === "-R" ||
-		rest[i] === "--repo" ||
-		/^(-R.|--repo=)/.test(rest[i] ?? "")
-	)
+	while (rest[i] === "-R" || rest[i] === "--repo" || /^(-R.|--repo=)/.test(rest[i] ?? ""))
 		i += rest[i] === "-R" || rest[i] === "--repo" ? 2 : 1;
 	if (i === 0 || i >= rest.length) return args;
 	return [group, rest[i]!, ...rest.slice(0, i), ...rest.slice(i + 1)];
@@ -852,14 +689,9 @@ const POSTS: Record<string, Record<string, boolean>> = {
  * `-` being stdin, or `undefined` when the line does not settle it, and an
  * unknown body passes.
  */
-function gh(
-	args: string[],
-	input: (file: string) => string | undefined,
-	check: Check,
-) {
+function gh(args: string[], input: (file: string) => string | undefined, check: Check) {
 	const [group, command, ...rest] = args;
-	const file = (path: string | undefined) =>
-		path === undefined ? undefined : input(path);
+	const file = (path: string | undefined) => (path === undefined ? undefined : input(path));
 	let body: (string | undefined)[];
 	let titles: (string | undefined)[] = [];
 	let authored: boolean;
@@ -871,9 +703,7 @@ function gh(
 				.map((value) => literal(value)?.slice("body=".length));
 		body = [
 			...field(["-f", "--raw-field"]),
-			...field(["-F", "--field"]).map((value) =>
-				value?.startsWith("@") ? file(value.slice(1)) : value,
-			),
+			...field(["-F", "--field"]).map((value) => (value?.startsWith("@") ? file(value.slice(1)) : value)),
 		];
 		const method = values(fields, ["-X", "--method"], { attached: ["-X"] })
 			.at(-1)
@@ -886,9 +716,7 @@ function gh(
 		authored = post && !rest.includes("--edit-last");
 		body = [
 			...values(rest, ["-b", "--body"], { attached: ["-b"] }).map(literal),
-			...values(rest, ["-F", "--body-file"], { attached: ["-F"] }).map((path) =>
-				file(literal(path)),
-			),
+			...values(rest, ["-F", "--body-file"], { attached: ["-F"] }).map((path) => file(literal(path))),
 		];
 		titles = values(rest, ["-t", "--title"], { attached: ["-t"] }).map(literal);
 	}
@@ -896,14 +724,7 @@ function gh(
 	// An unknown body, such as one piped in, one the shell expands, or a file read after another command, passes.
 	if (body.some((text) => text === undefined)) return;
 	const text = body.join("\n");
-	if (
-		authored &&
-		adds(
-			"",
-			[...titles.filter((title) => title !== undefined), text].join("\n"),
-		)
-	)
+	if (authored && adds("", [...titles.filter((title) => title !== undefined), text].join("\n")))
 		check.found.add("emDash");
-	if (authored && !/(^|\n)\(written by [^\n]+\)\s*$/i.test(text))
-		check.found.add("footer");
+	if (authored && !/(^|\n)\(written by [^\n]+\)\s*$/i.test(text)) check.found.add("footer");
 }

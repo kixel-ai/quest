@@ -31,9 +31,7 @@ export const fakes = test.skipIf(process.platform === "win32");
 export const caseInsensitive = existsSync(realpathSync(tmpdir()).toUpperCase());
 
 /** A fake-CLI test that runs agy, which quest refuses where names match case-insensitively. */
-export const agyFakes = test.skipIf(
-	process.platform === "win32" || caseInsensitive,
-);
+export const agyFakes = test.skipIf(process.platform === "win32" || caseInsensitive);
 
 export const FINDING = {
 	file: "src/lib.ts",
@@ -407,21 +405,9 @@ result({ response: reply + "\\n", structured_output: JSON.parse(reply) }, { inpu
 };
 
 export const git = (dir: string, ...args: string[]) =>
-	execFileSync(
-		"git",
-		[
-			"-C",
-			dir,
-			"-c",
-			"user.name=Fixture",
-			"-c",
-			"user.email=fixture@localhost",
-			...args,
-		],
-		{
-			encoding: "utf8",
-		},
-	).trim();
+	execFileSync("git", ["-C", dir, "-c", "user.name=Fixture", "-c", "user.email=fixture@localhost", ...args], {
+		encoding: "utf8",
+	}).trim();
 
 export function write(dir: string, path: string, text: string) {
 	mkdirSync(join(dir, path, ".."), { recursive: true });
@@ -459,14 +445,9 @@ const HOST_CREDENTIALS = [
 	"ANTHROPIC_FOUNDRY_AUTH_TOKEN",
 	"CLAUDE_CODE_OAUTH_TOKEN",
 	"CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST",
-	...[
-		"BEDROCK",
-		"VERTEX",
-		"FOUNDRY",
-		"MANTLE",
-		"ANTHROPIC_AWS",
-		"ANTHROPIC_GOOGLE_CLOUD",
-	].map((provider) => `CLAUDE_CODE_USE_${provider}`),
+	...["BEDROCK", "VERTEX", "FOUNDRY", "MANTLE", "ANTHROPIC_AWS", "ANTHROPIC_GOOGLE_CLOUD"].map(
+		(provider) => `CLAUDE_CODE_USE_${provider}`,
+	),
 	"CODEX_API_KEY",
 	"CODEX_ACCESS_TOKEN",
 	"CODEX_CA_CERTIFICATE",
@@ -477,19 +458,9 @@ const HOST_CREDENTIALS = [
  * narrows it.
  */
 const TOOLS = (
-	process.platform === "win32"
-		? []
-		: [
-				"git",
-				process.platform === "darwin" ? "lockf" : "flock",
-				"mkfifo",
-				"true",
-			]
+	process.platform === "win32" ? [] : ["git", process.platform === "darwin" ? "lockf" : "flock", "mkfifo", "true"]
 ).map((name) => {
-	return [
-		name,
-		execFileSync("which", [name], { encoding: "utf8" }).trim(),
-	] as const;
+	return [name, execFileSync("which", [name], { encoding: "utf8" }).trim()] as const;
 });
 
 /**
@@ -603,10 +574,7 @@ export async function classified(s: Setup): Promise<void> {
 	if (first.code !== 0) throw new Error(first.stderr);
 	const path = sessionFile(join(s.repo, ".git"), "feature");
 	const { branch, classified, floor } = JSON.parse(readFileSync(path, "utf8"));
-	writeFileSync(
-		path,
-		JSON.stringify({ branch, sessions: [], tallies: [], classified, floor }),
-	);
+	writeFileSync(path, JSON.stringify({ branch, sessions: [], tallies: [], classified, floor }));
 	const log = join(s.bin, "..", "calls");
 	for (const name of readdirSync(log)) rmSync(join(log, name));
 }
@@ -615,20 +583,13 @@ export async function classified(s: Setup): Promise<void> {
 export function effortOf(call: Call): string | null {
 	const flag = call.argv.indexOf("--effort");
 	if (flag >= 0) return call.argv[flag + 1]!;
-	const setting = call.argv.find((arg) =>
-		arg.startsWith("model_reasoning_effort="),
-	);
-	return setting
-		? JSON.parse(setting.slice("model_reasoning_effort=".length))
-		: null;
+	const setting = call.argv.find((arg) => arg.startsWith("model_reasoning_effort="));
+	return setting ? JSON.parse(setting.slice("model_reasoning_effort=".length)) : null;
 }
 
 /** The review turns at `effort`, so two seats on the same CLI read apart, leaving out Round 2+ cross-checks. */
 export const at = (calls: Call[], effort: string) =>
-	calls.filter(
-		(call) =>
-			effortOf(call) === effort && !call.stdin.includes("<peer-findings>"),
-	);
+	calls.filter((call) => effortOf(call) === effort && !call.stdin.includes("<peer-findings>"));
 
 export const quest = (...args: string[]) => questFrom(undefined, ...args);
 
@@ -653,9 +614,7 @@ export async function questFrom(
 }
 
 /** Run the CLI as `quest` does, prefixed with `QUEST_USER_ASKED=1`, as the user's own pick attests a checkpoint or acceptance. */
-export async function asked(
-	...args: string[]
-): Promise<{ code: number; stdout: string; stderr: string }> {
+export async function asked(...args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
 	const before = process.env.QUEST_USER_ASKED;
 	process.env.QUEST_USER_ASKED = "1";
 	try {

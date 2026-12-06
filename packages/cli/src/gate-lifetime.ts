@@ -18,10 +18,7 @@ interface Ffi {
 	dlopen<Name extends string>(
 		path: string,
 		symbols: Record<Name, { args: number[]; returns: number }>,
-	): {
-		symbols: Record<Name, (...args: (number | bigint)[]) => number | bigint>;
-		close(): void;
-	};
+	): { symbols: Record<Name, (...args: (number | bigint)[]) => number | bigint>; close(): void };
 }
 
 /** Follow the gate's caller until supervision ends, including while queued. */
@@ -36,16 +33,12 @@ export function gateLifetime(cancel: Interrupts, parent = watchParent()) {
 	const check = () => {
 		if (!parent.alive()) stop(PARENT_EXITED);
 	};
-	let watcher: ReturnType<typeof setInterval> | undefined = setInterval(
-		check,
-		250,
-	);
+	let watcher: ReturnType<typeof setInterval> | undefined = setInterval(check, 250);
 	check();
 	return {
 		start(timeout: number | undefined) {
 			check();
-			if (timeout !== undefined)
-				deadline = setTimeout(() => stop(EXPIRED), timeout);
+			if (timeout !== undefined) deadline = setTimeout(() => stop(EXPIRED), timeout);
 		},
 		close() {
 			if (watcher === undefined) return;
@@ -61,23 +54,16 @@ export function gateLifetime(cancel: Interrupts, parent = watchParent()) {
 /** POSIX reparents orphans, while Windows keeps the original numeric parent PID even after it dies. */
 function watchParent(): { alive(): boolean; close(): void } {
 	const pid = process.ppid;
-	if (process.platform !== "win32")
-		return { alive: () => process.ppid === pid, close() {} };
+	if (process.platform !== "win32") return { alive: () => process.ppid === pid, close() {} };
 
 	const { dlopen, FFIType, ptr } = require("bun:ffi") as Ffi;
 	const handle = FFIType.u64;
 	const library = dlopen("kernel32.dll", {
-		OpenProcess: {
-			args: [FFIType.u32, FFIType.i32, FFIType.u32],
-			returns: handle,
-		},
+		OpenProcess: { args: [FFIType.u32, FFIType.i32, FFIType.u32], returns: handle },
 		WaitForSingleObject: { args: [handle, FFIType.u32], returns: FFIType.u32 },
 		GetLastError: { args: [], returns: FFIType.u32 },
 		CloseHandle: { args: [handle], returns: FFIType.i32 },
-		CreateToolhelp32Snapshot: {
-			args: [FFIType.u32, FFIType.u32],
-			returns: handle,
-		},
+		CreateToolhelp32Snapshot: { args: [FFIType.u32, FFIType.u32], returns: handle },
 		Process32FirstW: { args: [handle, FFIType.ptr], returns: FFIType.i32 },
 		Process32NextW: { args: [handle, FFIType.ptr], returns: FFIType.i32 },
 	});
@@ -89,9 +75,7 @@ function watchParent(): { alive(): boolean; close(): void } {
 		// ERROR_INVALID_PARAMETER: no process with that ID.
 		const error = kernel.GetLastError();
 		if (error === 87) return undefined;
-		throw new Error(
-			`quest gate: cannot watch parent process ${id} (Windows error ${error})`,
-		);
+		throw new Error(`quest gate: cannot watch parent process ${id} (Windows error ${error})`);
 	};
 	const parents: Array<ReturnType<typeof open>> = [];
 	try {
@@ -101,22 +85,16 @@ function watchParent(): { alive(): boolean; close(): void } {
 			if (sshd !== undefined && sshd !== pid) parents.push(open(sshd));
 		}
 	} catch (error) {
-		for (const parent of parents)
-			if (parent !== undefined) kernel.CloseHandle(parent);
+		for (const parent of parents) if (parent !== undefined) kernel.CloseHandle(parent);
 		library.close();
 		throw error;
 	}
 	return {
 		alive() {
-			return parents.every(
-				(parent) =>
-					parent !== undefined &&
-					kernel.WaitForSingleObject(parent, 0) === 0x102,
-			);
+			return parents.every((parent) => parent !== undefined && kernel.WaitForSingleObject(parent, 0) === 0x102);
 		},
 		close() {
-			for (const parent of parents)
-				if (parent !== undefined) kernel.CloseHandle(parent);
+			for (const parent of parents) if (parent !== undefined) kernel.CloseHandle(parent);
 			library.close();
 		},
 	};
@@ -138,10 +116,7 @@ function watchParent(): { alive(): boolean; close(): void } {
 				more;
 				more = kernel.Process32NextW(snapshot, address)
 			) {
-				const name = entry
-					.toString("utf16le", 44)
-					.split("\0", 1)[0]
-					?.toLowerCase();
+				const name = entry.toString("utf16le", 44).split("\0", 1)[0]?.toLowerCase();
 				processes.set(entry.readUInt32LE(8), {
 					parent: entry.readUInt32LE(32),
 					sshd: name === "sshd.exe" || name === "sshd-session.exe",
@@ -150,7 +125,7 @@ function watchParent(): { alive(): boolean; close(): void } {
 		} finally {
 			kernel.CloseHandle(snapshot);
 		}
-		for (let next = pid; processes.has(next); ) {
+		for (let next = pid; processes.has(next);) {
 			const process = processes.get(next)!;
 			if (process.sshd) return next;
 			processes.delete(next); // A reused PID can create a cycle.

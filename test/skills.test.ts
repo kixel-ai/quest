@@ -7,31 +7,16 @@ import { expect, test } from "bun:test";
 
 import { SKILL_DIRS } from "../packages/core/src/core";
 import { CONTEXT_LIMIT } from "../packages/cli/src/hooks";
-import {
-	CONTEXT_PACKS,
-	contextPack,
-	contextPacks,
-} from "../packages/cli/src/context";
+import { CONTEXT_PACKS, contextPack, contextPacks } from "../packages/cli/src/context";
 import { reportPrompt } from "../packages/cli/src/review";
-import {
-	CONTEXT,
-	GUIDE,
-	GUIDE_SECTIONS,
-	INLINE_LIMIT,
-	SKILLS,
-	guideSections,
-	skill,
-} from "../packages/cli/src/skills";
+import { CONTEXT, GUIDE, GUIDE_SECTIONS, INLINE_LIMIT, SKILLS, guideSections, skill } from "../packages/cli/src/skills";
 
-test.each(SKILLS.map((skill) => [skill.name, skill] as const))(
-	"%s frontmatter is complete",
-	(_, skill) => {
-		expect(skill.description).not.toBe("");
-		// The stub copies the description as a plain YAML scalar, where ": " is invalid.
-		expect(skill.description).not.toContain(": ");
-		expect(skill.body.trim()).not.toBe("");
-	},
-);
+test.each(SKILLS.map((skill) => [skill.name, skill] as const))("%s frontmatter is complete", (_, skill) => {
+	expect(skill.description).not.toBe("");
+	// The stub copies the description as a plain YAML scalar, where ": " is invalid.
+	expect(skill.description).not.toContain(": ");
+	expect(skill.body.trim()).not.toBe("");
+});
 
 test("skills are sorted and unique", () => {
 	const names = SKILLS.map((skill) => skill.name);
@@ -42,14 +27,11 @@ test("skills are sorted and unique", () => {
  * The contract is no longer a file an adopter has, and what a skill builds on
  * arrives with it, so a skill pointing at either sends the agent looking again.
  */
-test.each(SKILLS.map((skill) => [skill.name, skill] as const))(
-	"%s loads nothing itself",
-	(_, skill) => {
-		expect(skill.body).not.toContain("AGENTS.md");
-		expect(skill.body).not.toMatch(/`quest (guide|skill)\b/);
-		expect(skill.body).not.toMatch(/`quest context`'s/);
-	},
-);
+test.each(SKILLS.map((skill) => [skill.name, skill] as const))("%s loads nothing itself", (_, skill) => {
+	expect(skill.body).not.toContain("AGENTS.md");
+	expect(skill.body).not.toMatch(/`quest (guide|skill)\b/);
+	expect(skill.body).not.toMatch(/`quest context`'s/);
+});
 
 /**
  * This repository installs the same stubs as everyone else, so a skill added or
@@ -57,9 +39,7 @@ test.each(SKILLS.map((skill) => [skill.name, skill] as const))(
  */
 test.each(SKILL_DIRS)("the repository's %s stubs are current", (path) => {
 	const dir = join(import.meta.dirname, "..", path);
-	expect(readdirSync(dir).sort()).toEqual(
-		SKILLS.map((skill) => skill.installed),
-	);
+	expect(readdirSync(dir).sort()).toEqual(SKILLS.map((skill) => skill.installed));
 	for (const skill of SKILLS) {
 		expect(
 			readFileSync(join(dir, skill.installed, "SKILL.md"), "utf8"),
@@ -73,9 +53,7 @@ test("Claude Code's stub inlines the skill and pre-approves only its own call, i
 	expect(start.stubs[".claude/skills"]).toMatch(
 		/^---\nname: quest-start\ndescription: [^\n]+\nallowed-tools: Bash\(quest skill start\) PowerShell\(quest skill start\)\n---\n\n!`quest skill start; echo "[^"`$]*SETUP\.md[^"`$]*"`\n$/,
 	);
-	expect(start.stubs[".agents/skills"]).toContain(
-		"Run `quest skill start` and follow its output.",
-	);
+	expect(start.stubs[".agents/skills"]).toContain("Run `quest skill start` and follow its output.");
 });
 
 test("a skill prints its own instructions first, then what it builds on, each once", () => {
@@ -89,32 +67,21 @@ test("a skill prints its own instructions first, then what it builds on, each on
 	expect(grillAt).toBeGreaterThan(planAt);
 	expect(text.split("# The grill skill").length).toBe(2);
 	// The guide follows with every section any of them names, once and in the guide's order.
-	const sections = [
-		...new Set([...skill("import")!.guide, ...plan.guide, "Questions"]),
-	];
-	expect(text.endsWith(`# Quest guide\n\n${guideSections(sections)}\n`)).toBe(
-		true,
-	);
+	const sections = [...new Set([...skill("import")!.guide, ...plan.guide, "Questions"])];
+	expect(text.endsWith(`# Quest guide\n\n${guideSections(sections)}\n`)).toBe(true);
 	expect(text.split("\n## Questions\n").length).toBe(2);
 });
 
 /** Claude Code inlines the stub's whole output: the composed skill, then the setup line it echoes. */
-test.each(SKILLS.map((skill) => [skill.name, skill] as const))(
-	"%s fits inline in Claude Code",
-	(_, skill) => {
-		const echoed = /; echo "([^"]*)"`/.exec(skill.stubs[".claude/skills"])![1]!;
-		expect(skill.instructions.length + echoed.length + 1).toBeLessThanOrEqual(
-			INLINE_LIMIT,
-		);
-	},
-);
+test.each(SKILLS.map((skill) => [skill.name, skill] as const))("%s fits inline in Claude Code", (_, skill) => {
+	const echoed = /; echo "([^"]*)"`/.exec(skill.stubs[".claude/skills"])![1]!;
+	expect(skill.instructions.length + echoed.length + 1).toBeLessThanOrEqual(INLINE_LIMIT);
+});
 
 test("a skill that builds on nothing prints only its own instructions and guide sections", () => {
 	const start = skill("start")!;
 	expect(start.skills).toEqual([]);
-	expect(start.instructions).toBe(
-		`${start.body.trim()}\n\n# Quest guide\n\n${guideSections(start.guide)}\n`,
-	);
+	expect(start.instructions).toBe(`${start.body.trim()}\n\n# Quest guide\n\n${guideSections(start.guide)}\n`);
 });
 
 /** Grill only composes into the skills that interview the user, so no stub or listing offers it alone. */
@@ -133,16 +100,13 @@ test("an internal skill composes into others but is neither installed nor listed
 		"run",
 		"start",
 	]);
-	for (const name of ["plan", "iterate", "run"])
-		expect(skill(name)!.instructions).toContain("# The grill skill\n\n");
+	for (const name of ["plan", "iterate", "run"]) expect(skill(name)!.instructions).toContain("# The grill skill\n\n");
 });
 
 test("the guide splits at its own headings, not the format example's", () => {
 	expect(GUIDE_SECTIONS).toContain("Format");
 	expect(GUIDE_SECTIONS).not.toContain("Goal");
-	expect(guideSections(["format"])).toContain(
-		"## Goal\n\nThe observable outcome",
-	);
+	expect(guideSections(["format"])).toContain("## Goal\n\nThe observable outcome");
 	expect(() => guideSections(["Nope"])).toThrow("no guide section named Nope");
 });
 
@@ -155,22 +119,16 @@ test("the rules every task loads fit in one hook's context", () => {
 	}
 	expect(contextPacks(["TS", "rust", "review"])).toContain("# Rust");
 	expect(contextPacks(["TS", "rust", "review"])).toContain("# TypeScript");
-	expect(contextPacks(["TS", "rust", "review"])).toContain(
-		"# Shared review rules",
-	);
+	expect(contextPacks(["TS", "rust", "review"])).toContain("# Shared review rules");
 	expect(() => contextPack("nope")).toThrow("no context pack named nope");
 });
 
 /** Away, the session queues decisions and merges; it never takes them or lowers a bar for the user. */
 test("afk takes no decision, accept, advice, or merge pick of its own, and has no merge mode", () => {
 	const afk = skill("afk")!;
-	expect(afk.body).not.toMatch(
-		/afk merge|`merge`|take your recommendation|recommended answers/,
-	);
+	expect(afk.body).not.toMatch(/afk merge|`merge`|take your recommendation|recommended answers/);
 	expect(afk.description).not.toContain("afk merge");
-	expect(afk.body).toMatch(
-		/Take no decision, no `--accept`, and no merge pick of your own/,
-	);
+	expect(afk.body).toMatch(/Take no decision, no `--accept`, and no merge pick of your own/);
 	expect(afk.body).toMatch(/stop at `next decide`/);
 	expect(afk.body).not.toMatch(/apply no advice/);
 	expect(afk.body).toMatch(/standing pick waits for their return/);
@@ -186,23 +144,14 @@ test("finish starts no quests or triage, and run gates import and merge on write
 	const run = skill("run")!.body;
 	expect(run).toContain('`"finish up"` (run `/quest-finish`)');
 	expect(run).toMatch(/filters\/orders only which quests start/);
-	expect(run).toMatch(
-		/Without write access, skip `## Issues`.*`\/quest-merge`/,
-	);
+	expect(run).toMatch(/Without write access, skip `## Issues`.*`\/quest-merge`/);
 	expect(run).toMatch(/`gemini-4-neon`.*`isolation: "worktree"`/);
 	expect(run).toMatch(/If none exist, spawn nothing/);
-	expect(run).toMatch(
-		/one self-contained question per issue.*batched into multi-question calls/,
-	);
+	expect(run).toMatch(/one self-contained question per issue.*batched into multi-question calls/);
 	expect(run).toMatch(/no open decisions and no `Agent:` decisions/);
-	expect(run).toMatch(
-		/untagged issues still open.*recommending `\/quest-import`/,
-	);
-	for (const body of [finish.body, run])
-		expect(body).not.toMatch(/`\/quest-plan` unowned follow-ups/);
-	expect(skill("merge")!.body).toMatch(
-		/Requires write access to the PR's base repository/,
-	);
+	expect(run).toMatch(/untagged issues still open.*recommending `\/quest-import`/);
+	for (const body of [finish.body, run]) expect(body).not.toMatch(/`\/quest-plan` unowned follow-ups/);
+	expect(skill("merge")!.body).toMatch(/Requires write access to the PR's base repository/);
 	expect(skill("review")!.body).toMatch(
 		/lack write access to the base repository.*hand it off as waiting without offering `\/quest-merge`/,
 	);
@@ -217,21 +166,15 @@ test("consequential decisions block and every unasked choice shows at the pick",
 	);
 	// The shared pick prompt in the guide's Questions section requires quoting every Agent: decision.
 	expect(GUIDE).toMatch(/quote every `Agent:` entry from PR `## Decisions`/);
-	expect(skill("merge")!.body).toMatch(
-		/quoting every `Agent:` entry of the PR's `## Decisions`/,
-	);
+	expect(skill("merge")!.body).toMatch(/quoting every `Agent:` entry of the PR's `## Decisions`/);
 	expect(skill("run")!.instructions).toContain(
 		"`Agent:` decisions gets no standing pick below; it goes to the pick prompt",
 	);
 });
 
 test("questions and grill give each item its own question and batch independent questions into multi-question calls", () => {
-	expect(GUIDE).toMatch(
-		/Give each issue, PR, wait, or independent decision its own self-contained question/,
-	);
-	expect(GUIDE).toMatch(
-		/batch pending independent questions together into one multi-question dialog call/,
-	);
+	expect(GUIDE).toMatch(/Give each issue, PR, wait, or independent decision its own self-contained question/);
+	expect(GUIDE).toMatch(/batch pending independent questions together into one multi-question dialog call/);
 	expect(skill("plan")!.instructions).toMatch(
 		/batch every decision.*into multi-question calls up to the tool's per-call cap.*with each decision as its own question/,
 	);
@@ -241,9 +184,7 @@ test("review severity makes medium a bug someone will hit, never a settled or sp
 	const prompt = reportPrompt("abc123");
 	expect(prompt).not.toContain("happens less often");
 	expect(prompt).toMatch(/real bug someone will hit less often/);
-	expect(prompt).toMatch(
-		/a challenge to a decision the base's quest Plan settled/,
-	);
+	expect(prompt).toMatch(/a challenge to a decision the base's quest Plan settled/);
 	expect(contextPack("review").body).not.toContain("Give the three");
 });
 
@@ -267,12 +208,8 @@ test("no skill runs quest advise on its own, and the pick and stall prompts offe
 		/run no `quest advise`: hand the PR back for the user's pick, which may be `\/quest-advice`/,
 	);
 	expect(iterate).toMatch(/a merge pick alone is no answer/);
-	expect(GUIDE).toMatch(
-		/Offer your recommended action \(`\/quest-merge`, `\/quest-advice`, skip, or delete\)/,
-	);
-	expect(GUIDE).toMatch(
-		/`\/quest-merge` and `\/quest-advice` always beside another recommendation/,
-	);
+	expect(GUIDE).toMatch(/Offer your recommended action \(`\/quest-merge`, `\/quest-advice`, skip, or delete\)/);
+	expect(GUIDE).toMatch(/`\/quest-merge` and `\/quest-advice` always beside another recommendation/);
 	expect(GUIDE).toMatch(/offer no bare `\/quest-iterate`/);
 	expect(GUIDE).not.toMatch(/Rethink it/);
 	expect(advice.body).toContain(
@@ -281,9 +218,7 @@ test("no skill runs quest advise on its own, and the pick and stall prompts offe
 	expect(advice.body).toContain("Only the user closes the PR on a drop.");
 	expect(advice.body).toMatch(/passing the PR's `--base <remote>\/<base>`/);
 	const run = skill("run")!.body;
-	expect(run).toMatch(
-		/but not one at a review `next decide` or `checkpoint` stop: ask the user how to resolve it/,
-	);
+	expect(run).toMatch(/but not one at a review `next decide` or `checkpoint` stop: ask the user how to resolve it/);
 	expect(run).toMatch(
 		/when the user answers a decision with `\/quest-advice`, run it inline and keep the decision open/,
 	);
@@ -294,16 +229,9 @@ test("no skill runs quest advise on its own, and the pick and stall prompts offe
 test("brainstorm stays read-only, bounds spikes to throwaway worktrees, and loads its guide sections", () => {
 	const brainstorm = skill("brainstorm")!;
 	expect(brainstorm.skills).toEqual([]);
-	expect(brainstorm.guide).toEqual([
-		"Model",
-		"Coordination",
-		"Summaries",
-		"Questions",
-	]);
+	expect(brainstorm.guide).toEqual(["Model", "Coordination", "Summaries", "Questions"]);
 	expect(brainstorm.body).toMatch(/Stay read-only/);
-	expect(brainstorm.body).toMatch(
-		/throwaway worktree with no PR or remote write/,
-	);
+	expect(brainstorm.body).toMatch(/throwaway worktree with no PR or remote write/);
 	expect(brainstorm.body).toMatch(/\/quest-plan/);
 });
 
@@ -316,11 +244,7 @@ test("import requires write access, triages adversarially one prompt per issue, 
 	expect(body).toMatch(/Give each issue its own self-contained question/);
 	expect(body).toMatch(/batching pending issues into multi-question calls/);
 	expect(body).not.toMatch(/in one batch/);
-	expect(body).toMatch(
-		/without a planning PR only when an existing quest already lists it in `## Closes`/,
-	);
-	expect(body).toMatch(
-		/if declined, leave it open unlabeled and report it in the summary/,
-	);
+	expect(body).toMatch(/without a planning PR only when an existing quest already lists it in `## Closes`/);
+	expect(body).toMatch(/if declined, leave it open unlabeled and report it in the summary/);
 	expect(body).toMatch(/Add the `quest` label once the planning PR opens/);
 });

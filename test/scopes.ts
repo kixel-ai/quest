@@ -9,13 +9,7 @@ import { readFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
 
-import {
-	alive,
-	kill,
-	members,
-	startTime,
-	systemdScopes,
-} from "../packages/cli/src/supervise";
+import { alive, kill, members, startTime, systemdScopes } from "../packages/cli/src/supervise";
 
 /** Names the test run a process belongs to, as its main process's `<pid>:<start time>`. */
 export const RUN = "QUEST_TEST_RUN";
@@ -34,16 +28,9 @@ function dead(run: string): boolean {
 function runOf(pid: number): string | undefined {
 	try {
 		const environ = readFileSync(`/proc/${pid}/environ`, "utf8").split("\0");
-		return environ
-			.find((entry) => entry.startsWith(`${RUN}=`))
-			?.slice(RUN.length + 1);
+		return environ.find((entry) => entry.startsWith(`${RUN}=`))?.slice(RUN.length + 1);
 	} catch (error) {
-		if (
-			["ENOENT", "ESRCH", "EACCES"].includes(
-				(error as NodeJS.ErrnoException).code ?? "",
-			)
-		)
-			return undefined;
+		if (["ENOENT", "ESRCH", "EACCES"].includes((error as NodeJS.ErrnoException).code ?? "")) return undefined;
 		throw error;
 	}
 }
@@ -57,51 +44,33 @@ function strays(own?: string): Map<string, string> {
 		.split("\n")
 		.find((line) => line.startsWith("0::"))!
 		.slice(3);
-	const show = execFileSync(
-		"systemctl",
-		["--user", "show", "--property=Id,ControlGroup", "quest-*.scope"],
-		{
-			encoding: "utf8",
-			stdio: ["ignore", "pipe", "pipe"],
-		},
-	);
+	const show = execFileSync("systemctl", ["--user", "show", "--property=Id,ControlGroup", "quest-*.scope"], {
+		encoding: "utf8",
+		stdio: ["ignore", "pipe", "pipe"],
+	});
 	const found = new Map<string, string>();
 	for (const entry of show.split("\n\n")) {
 		const unit = /^Id=(.+)$/m.exec(entry)?.[1];
 		const group = /^ControlGroup=(.+)$/m.exec(entry)?.[1];
-		if (!unit || !group || self === group || self.startsWith(`${group}/`))
-			continue;
+		if (!unit || !group || self === group || self.startsWith(`${group}/`)) continue;
 		const path = join("/sys/fs/cgroup", group);
 		const runs = members(path).map(runOf);
-		if (runs.some((run) => run !== undefined && (run === own || dead(run))))
-			found.set(unit, path);
+		if (runs.some((run) => run !== undefined && (run === own || dead(run)))) found.set(unit, path);
 	}
 	return found;
 }
 
 /** Stop every scope a run that exited left running, and those of run `own`; resolves once each is empty. */
 export async function sweep(own?: string): Promise<void> {
-	const stops = await Promise.allSettled(
-		[...strays(own).keys()].map((unit) => systemdScopes.stop(unit)),
-	);
-	const failed = stops.flatMap((stop) =>
-		stop.status === "rejected" ? [stop.reason] : [],
-	);
-	if (failed.length)
-		throw new AggregateError(
-			failed,
-			`cannot stop ${failed.length} test scopes`,
-		);
+	const stops = await Promise.allSettled([...strays(own).keys()].map((unit) => systemdScopes.stop(unit)));
+	const failed = stops.flatMap((stop) => (stop.status === "rejected" ? [stop.reason] : []));
+	if (failed.length) throw new AggregateError(failed, `cannot stop ${failed.length} test scopes`);
 }
 
 /** Whether a user manager answers; without one, no test can start a scope, and none was left. */
 function managed(): boolean {
 	try {
-		execFileSync(
-			"systemctl",
-			["--user", "show", "--property=Version", "--value"],
-			{ stdio: "ignore" },
-		);
+		execFileSync("systemctl", ["--user", "show", "--property=Version", "--value"], { stdio: "ignore" });
 		return true;
 	} catch {
 		return false;
@@ -109,9 +78,7 @@ function managed(): boolean {
 }
 
 /** The runner's setup (scripts/test.ts): marks the run, clears what dead runs left, and stops this run's scopes when it ends. */
-export default async function setup(): Promise<
-	(() => Promise<void>) | undefined
-> {
+export default async function setup(): Promise<(() => Promise<void>) | undefined> {
 	if (process.platform !== "linux") return undefined;
 	const own = `${process.pid}:${startTime(process.pid)}`;
 	// Set before the workers start, so they and everything they spawn inherit it.

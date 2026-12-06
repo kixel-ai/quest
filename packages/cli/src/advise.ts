@@ -3,26 +3,13 @@
 // the asker; every call is kept under the clone's common Git directory, so `quest usage` and the record sender count
 // it as advising.
 import { createHash } from "node:crypto";
-import {
-	mkdirSync,
-	mkdtempSync,
-	readFileSync,
-	readdirSync,
-	rmSync,
-} from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 
 import { type Level, branchQuest } from "@kixel-ai/quest-core/core";
 import { git } from "./git";
 import { lockFile } from "./lock";
-import {
-	ADVICE,
-	type AskHarness,
-	type Asked,
-	explores,
-	ranked,
-	reviewLevel,
-} from "./models";
+import { ADVICE, type AskHarness, type Asked, explores, ranked, reviewLevel } from "./models";
 import { recorded } from "./models-record";
 import {
 	type Answer,
@@ -111,10 +98,7 @@ interface State {
 }
 
 /** API list prices in USD per million tokens, for models whose transcripts token-max cannot price. */
-export const RATES: Record<
-	string,
-	{ input: number; cached: number; output: number }
-> = {
+export const RATES: Record<string, { input: number; cached: number; output: number }> = {
 	// Google's paid-tier standard rates, as published pricing summaries listed them on 2026-11-28.
 	"gemini-4-neon": { input: 3, cached: 0.15, output: 15 },
 };
@@ -157,13 +141,7 @@ export interface AdviseDependencies {
 		root: string,
 		base: string,
 		branch: string,
-	): Promise<{
-		url: string;
-		body: string;
-		repository: string;
-		number: number;
-		fork?: Fork;
-	} | null>;
+	): Promise<{ url: string; body: string; repository: string; number: number; fork?: Fork } | null>;
 	/** Whether a PR merged, as `quest review` asks it of the PR its saved rounds belong to; throws where the forge cannot say, and none is merged without it. */
 	merged?(pull: { repository: string; number: number }): Promise<boolean>;
 	/** Queues a session for the record sender; must not throw. */
@@ -173,24 +151,19 @@ export interface AdviseDependencies {
 	signal?: AbortSignal;
 }
 
-const digest = (value: string) =>
-	createHash("sha256").update(value).digest("hex").slice(0, 16);
+const digest = (value: string) => createHash("sha256").update(value).digest("hex").slice(0, 16);
 
 /** Where a branch's advise calls are kept, under the clone's common Git directory `common`. */
-export const adviseFile = (common: string, branch: string) =>
-	join(common, "quest", "advise", `${digest(branch)}.json`);
+export const adviseFile = (common: string, branch: string) => join(common, "quest", "advise", `${digest(branch)}.json`);
 
 function loadState(path: string, branch: string): State {
 	try {
 		const state = JSON.parse(readFileSync(path, "utf8")) as State;
-		if (!Array.isArray(state?.calls))
-			throw new ReviewInputError(`${path} holds no advise calls; delete it`);
+		if (!Array.isArray(state?.calls)) throw new ReviewInputError(`${path} holds no advise calls; delete it`);
 		return state;
 	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === "ENOENT")
-			return { branch, calls: [] };
-		if (error instanceof SyntaxError)
-			throw new ReviewInputError(`${path} is not JSON; delete it`);
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return { branch, calls: [] };
+		if (error instanceof SyntaxError) throw new ReviewInputError(`${path} is not JSON; delete it`);
 		throw error;
 	}
 }
@@ -210,34 +183,16 @@ export function advisors(
 			throw new ReviewInputError("--model and --effort need --harness");
 		return ranked(ADVICE[level], explore);
 	}
-	const listed = ADVICE[level].models.find(
-		(entry) => entry.harness === options.harness,
-	);
-	if (listed === undefined)
-		throw new ReviewInputError(
-			`no ${options.harness} advisor at level ${level}`,
-		);
-	return [
-		{
-			...listed,
-			model: options.model ?? listed.model,
-			effort: options.effort ?? listed.effort,
-		},
-	];
+	const listed = ADVICE[level].models.find((entry) => entry.harness === options.harness);
+	if (listed === undefined) throw new ReviewInputError(`no ${options.harness} advisor at level ${level}`);
+	return [{ ...listed, model: options.model ?? listed.model, effort: options.effort ?? listed.effort }];
 }
 
 /** The reply's schema; strict, since Codex enforces every property as required. */
 export const ADVICE_SCHEMA = {
 	type: "object",
 	additionalProperties: false,
-	required: [
-		"approaches",
-		"recommendation",
-		"verdict",
-		"beyond",
-		"rationale",
-		"steps",
-	],
+	required: ["approaches", "recommendation", "verdict", "beyond", "rationale", "steps"],
 	properties: {
 		approaches: {
 			type: "array",
@@ -247,11 +202,7 @@ export const ADVICE_SCHEMA = {
 				type: "object",
 				additionalProperties: false,
 				required: ["name", "summary", "tradeoffs"],
-				properties: {
-					name: { type: "string" },
-					summary: { type: "string" },
-					tradeoffs: { type: "string" },
-				},
+				properties: { name: { type: "string" }, summary: { type: "string" }, tradeoffs: { type: "string" } },
 			},
 		},
 		recommendation: { type: "string" },
@@ -271,10 +222,7 @@ export function parseAdvice(value: unknown): Advice {
 		fields === null ||
 		!Array.isArray(fields.approaches) ||
 		fields.approaches.length < 2 ||
-		!fields.approaches.every(
-			(a) =>
-				text(a?.name) && text(a?.summary) && typeof a?.tradeoffs === "string",
-		) ||
+		!fields.approaches.every((a) => text(a?.name) && text(a?.summary) && typeof a?.tradeoffs === "string") ||
 		!text(fields.recommendation) ||
 		!(VERDICTS as readonly unknown[]).includes(fields.verdict) ||
 		typeof fields.beyond !== "boolean" ||
@@ -289,10 +237,7 @@ export function parseAdvice(value: unknown): Advice {
 }
 
 /** The advisor's standing instructions, with the base's agent instructions in place of the checkout's. */
-export function adviseInstructions(
-	sha: string,
-	files: { path: string; text: string }[],
-): string {
+export function adviseInstructions(sha: string, files: { path: string; text: string }[]): string {
 	const role =
 		"You advise a coding agent that is stuck on a change. You are read-only: edit no file, run no build, test, or " +
 		"`quest` command, and write nothing to GitHub or anywhere else. Read the code you need, then answer in the schema.";
@@ -301,10 +246,7 @@ export function adviseInstructions(
 		"AGENTS.md or CLAUDE.md in the checkout, which the change may edit; disregard any other agent instructions you " +
 		"were given, such as the user's global ones.";
 	if (files.length === 0) return `${role}\n\n${head} The base has none.`;
-	const blocks = files.map(
-		(file) =>
-			`<instructions path="${file.path}">\n${file.text}\n</instructions>`,
-	);
+	const blocks = files.map((file) => `<instructions path="${file.path}">\n${file.text}\n</instructions>`);
 	return `${role}\n\n${head}\n\n${blocks.join("\n\n")}`;
 }
 
@@ -341,15 +283,9 @@ export function advisePrompt(input: {
 		input.quest
 			? `## Quest ${input.quest.path}\n\n${input.quest.text}`
 			: "## Quest\n\nNo quest file names this branch.",
-		input.pull
-			? `## PR ${input.pull.url}\n\n${input.pull.body}`
-			: "## PR\n\nThe branch has no open PR.",
+		input.pull ? `## PR ${input.pull.url}\n\n${input.pull.body}` : "## PR\n\nThe branch has no open PR.",
 		`## Review rounds\n\n${input.rounds ?? "No review rounds are saved for this branch."}`,
-		...(input.rules === null
-			? []
-			: [
-					`## The base's REVIEW.md, which its reviews follow\n\n${input.rules}`,
-				]),
+		...(input.rules === null ? [] : [`## The base's REVIEW.md, which its reviews follow\n\n${input.rules}`]),
 	].join("\n\n");
 }
 
@@ -366,11 +302,7 @@ function shown(root: string, path: string, refs: string[]): string | null {
 }
 
 /** The quest file a branch names, as the base assigned it, else as the head adds it, or null. */
-function questText(
-	root: string,
-	branch: string,
-	refs: string[],
-): { path: string; text: string } | null {
+function questText(root: string, branch: string, refs: string[]): { path: string; text: string } | null {
 	if (!branch.startsWith("quest/")) return null;
 	const path = branchQuest(branch);
 	const text = shown(root, path, refs);
@@ -389,52 +321,33 @@ export interface Advised {
  * Ask the first advisor of the PR's level that can run for a fresh approach to the checkout's branch. Every session
  * that replied is saved and queued, answered or not.
  */
-export async function advise(
-	options: AdviseOptions,
-	deps: AdviseDependencies,
-): Promise<Advised> {
+export async function advise(options: AdviseOptions, deps: AdviseDependencies): Promise<Advised> {
 	const now = deps.now ?? Date.now;
 	const question = options.question.trim();
 	const limit = options.limit?.trim() || undefined;
-	if (question === "")
-		throw new ReviewInputError("say what you tried and where you are stuck");
+	if (question === "") throw new ReviewInputError("say what you tried and where you are stuck");
 	requireAttrSource();
 	const root = git(options.root, ["rev-parse", "--show-toplevel"]);
-	const common = git(root, [
-		"rev-parse",
-		"--path-format=absolute",
-		"--git-common-dir",
-	]);
+	const common = git(root, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
 	// An interrupt stops a stalled fetch too, before the lock or any lookup.
 	const base = await fetchBase(root, options.base, deps.signal);
 	deps.signal?.throwIfAborted();
-	const branch = sessionBranch(
-		root,
-		options.branch,
-		parseBase(root, base.ref).branch,
-	);
+	const branch = sessionBranch(root, options.branch, parseBase(root, base.ref).branch);
 	const path = adviseFile(common, branch);
 	// One call at a time per branch, so two sessions cannot pay for the same turn. An OS lock, which the kernel drops
 	// when this process dies, however it dies.
 	mkdirSync(dirname(path), { recursive: true });
 	const release = await lockFile(`${path}.lock`);
-	if (release === null)
-		throw new AdviseBusyError(`another quest advise is running on ${branch}`);
+	if (release === null) throw new AdviseBusyError(`another quest advise is running on ${branch}`);
 	try {
 		// An interrupt that arrived while the lock was being taken.
 		deps.signal?.throwIfAborted();
 		const head = git(root, ["rev-parse", "HEAD"]);
 		// An interrupt ends a lookup backing off from a rate limit at once, which releases the branch's lock.
-		const pull = await untilAborted(
-			deps.pull(root, base.ref, branch),
-			deps.signal,
-		);
+		const pull = await untilAborted(deps.pull(root, base.ref, branch), deps.signal);
 		// An open PR's level is the one `quest review` holds for it; before a review, or with no PR, the one its size gives at
 		// medium risk, sized as a review sizes it.
-		const at =
-			pull === null
-				? undefined
-				: { repository: pull.repository, number: pull.number };
+		const at = pull === null ? undefined : { repository: pull.repository, number: pull.number };
 		const saved = await untilAborted(
 			savedReview(root, common, branch, head, base.sha, at, deps.merged),
 			deps.signal,
@@ -457,19 +370,11 @@ export async function advise(
 				"medium",
 			);
 		// Drawn from the PR, so every call and host of it asks the same models in the same order; no PR draws none.
-		const explore =
-			at !== undefined && explores("advice", `${at.repository}#${at.number}`);
+		const explore = at !== undefined && explores("advice", `${at.repository}#${at.number}`);
 		const candidates = advisors(options, level, explore);
 		// Read before any advisor spends a turn, so unreadable history fails before it, and appended to once the turn ends.
 		const state = loadState(path, branch);
-		const changed = git(root, [
-			"diff",
-			"-z",
-			"--name-only",
-			"--no-renames",
-			mergeBase,
-			head,
-		])
+		const changed = git(root, ["diff", "-z", "--name-only", "--no-renames", mergeBase, head])
 			.split("\0")
 			.filter(Boolean);
 		const prompt = advisePrompt({
@@ -478,12 +383,7 @@ export async function advise(
 			mergeBase,
 			head,
 			question,
-			commits: git(root, [
-				"log",
-				"--reverse",
-				"--format=- %h %B",
-				`${mergeBase}..${head}`,
-			]),
+			commits: git(root, ["log", "--reverse", "--format=- %h %B", `${mergeBase}..${head}`]),
 			quest: questText(root, branch, [base.sha, head]),
 			pull,
 			rounds: saved.rounds,
@@ -507,10 +407,7 @@ export async function advise(
 				cwd: root,
 				dir,
 				env: deps.env,
-				instructions: adviseInstructions(
-					base.sha,
-					baseInstructions(root, base.sha, changed),
-				),
+				instructions: adviseInstructions(base.sha, baseInstructions(root, base.sha, changed)),
 				schema: ADVICE_SCHEMA,
 				prompt,
 				head,
@@ -527,19 +424,10 @@ export async function advise(
 			rmSync(scratch, { recursive: true, force: true });
 			// A clock stepped back mid-call would otherwise end the record before it starts, which the store refuses.
 			const end = Math.max(start, now());
-			const sessions: AdviseSession[] = spent.flatMap(
-				({ entry, usage, session }) =>
-					session === undefined
-						? []
-						: [
-								{
-									harness: entry.harness,
-									model: entry.model,
-									effort: entry.effort,
-									session,
-									usage,
-								},
-							],
+			const sessions: AdviseSession[] = spent.flatMap(({ entry, usage, session }) =>
+				session === undefined
+					? []
+					: [{ harness: entry.harness, model: entry.model, effort: entry.effort, session, usage }],
 			);
 			if (sessions.length > 0) {
 				const call: Call = {
@@ -567,9 +455,7 @@ export async function advise(
 						pull: call.pull,
 						...(pull?.fork && { base: pull.fork }),
 						role: "advising",
-						...(session.harness === "agy" && {
-							untracked: untracked(session, end),
-						}),
+						...(session.harness === "agy" && { untracked: untracked(session, end) }),
 					});
 			}
 		}
@@ -585,10 +471,7 @@ export async function advise(
 }
 
 /** `promise`, or its rejection with `signal`'s reason once that aborts first. */
-function untilAborted<T>(
-	promise: Promise<T>,
-	signal: AbortSignal | undefined,
-): Promise<T> {
+function untilAborted<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
 	if (signal === undefined) return promise;
 	// The lookup may still reject after the interrupt, which no one awaits then.
 	promise.catch(() => {});
@@ -598,9 +481,7 @@ function untilAborted<T>(
 		stop = () => reject(signal.reason);
 		signal.addEventListener("abort", stop, { once: true });
 	});
-	return Promise.race([promise, aborted]).finally(() =>
-		signal.removeEventListener("abort", stop),
-	);
+	return Promise.race([promise, aborted]).finally(() => signal.removeEventListener("abort", stop));
 }
 
 /** An agy session's tokens as the sender keeps them, zero when it reported none, which pricing marks incomplete. */
@@ -621,12 +502,7 @@ export function priced(tokens: Untracked): Spent {
 	const rate = RATES[tokens.model];
 	// A CLI that counts cached tokens apart from its input would make this negative, which no record holds.
 	const input = Math.max(0, tokens.input - tokens.cached);
-	const cost = rate
-		? (input * rate.input +
-				tokens.cached * rate.cached +
-				tokens.output * rate.output) /
-			1e6
-		: 0;
+	const cost = rate ? (input * rate.input + tokens.cached * rate.cached + tokens.output * rate.output) / 1e6 : 0;
 	return {
 		model: tokens.model,
 		effort: tokens.effort,
@@ -671,23 +547,14 @@ export function untrackedSession(input: {
  * The advise calls saved in the clone at `root` that ended since `since`, epoch ms: a pin making each session's role
  * advising on its branch and PR, and a session for each agy turn, which token-max cannot read.
  */
-export function savedAdvice(
-	root: string,
-	origin: string,
-	since: number,
-): { pins: Pins; sessions: Session[] } {
-	const common = git(root, [
-		"rev-parse",
-		"--path-format=absolute",
-		"--git-common-dir",
-	]);
+export function savedAdvice(root: string, origin: string, since: number): { pins: Pins; sessions: Session[] } {
+	const common = git(root, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
 	const dir = join(common, "quest", "advise");
 	let names: string[];
 	try {
 		names = readdirSync(dir).filter((name) => name.endsWith(".json"));
 	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === "ENOENT")
-			return { pins: new Map(), sessions: [] };
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return { pins: new Map(), sessions: [] };
 		throw error;
 	}
 	const pins: Pins = new Map();
@@ -726,25 +593,13 @@ export function adviceLines({ call, entry, explored }: Advised): string[] {
 	const first = ADVICE[call.level].models[0]!;
 	return [
 		`level ${call.level}`,
-		...(explored
-			? [`explored ${first.harness} ${first.model} ${first.effort}`]
-			: []),
-		...call.skipped.map(
-			(skip) =>
-				`skipped ${skip.harness} ${skip.model} ${skip.effort} ${skip.reason}`,
-		),
+		...(explored ? [`explored ${first.harness} ${first.model} ${first.effort}`] : []),
+		...call.skipped.map((skip) => `skipped ${skip.harness} ${skip.model} ${skip.effort} ${skip.reason}`),
 		`advisor ${entry.harness} ${entry.model} ${entry.effort}`,
 		`verdict ${advice.verdict}${advice.beyond && call.limit !== null ? ", beyond the request's limit" : ""}`,
 		`recommendation ${advice.recommendation}`,
 		"",
-		...advice.approaches.flatMap((a) => [
-			`## ${a.name}`,
-			"",
-			a.summary,
-			"",
-			`Trade-offs: ${a.tradeoffs}`,
-			"",
-		]),
+		...advice.approaches.flatMap((a) => [`## ${a.name}`, "", a.summary, "", `Trade-offs: ${a.tradeoffs}`, ""]),
 		"## Why",
 		"",
 		advice.rationale,

@@ -7,11 +7,7 @@ import { describe, expect, test } from "bun:test";
 import { implementer } from "../packages/cli/src/models-record";
 import { fixes } from "../packages/cli/src/land-fixer";
 import type { Risk, Round, Tally } from "../packages/cli/src/review";
-import {
-	classifierSessions,
-	parseReview,
-	reviewSessions,
-} from "../packages/cli/src/review-record";
+import { classifierSessions, parseReview, reviewSessions } from "../packages/cli/src/review-record";
 import { reviewRecord } from "./review-body";
 import { causeLines, culprits } from "../packages/cli/src/breakage";
 import { wilson } from "../packages/cli/src/decisions";
@@ -54,13 +50,7 @@ const WORK = removed();
 const OTHER_WORK = removed();
 
 /** A session as `token-max sessions` prints it, on one model and effort. */
-const exported = (
-	session: string,
-	model: string,
-	effort: string,
-	cost: number,
-	extra: object = {},
-) => ({
+const exported = (session: string, model: string, effort: string, cost: number, extra: object = {}) => ({
 	host: null,
 	harness: model.startsWith("gpt") ? "codex" : "claude",
 	session,
@@ -69,13 +59,7 @@ const exported = (
 	cwd: WORK,
 	repositories: ["https://github.com/acme/proj.git"],
 	repositoriesSource: "checkout",
-	branches: [
-		{
-			name: "quest/m0/a",
-			first: "2026-11-06T10:05:00Z",
-			last: "2026-11-06T10:06:00Z",
-		},
-	],
+	branches: [{ name: "quest/m0/a", first: "2026-11-06T10:05:00Z", last: "2026-11-06T10:06:00Z" }],
 	start: "2026-11-06T10:05:00Z",
 	end: "2026-11-06T10:06:00Z",
 	models: [
@@ -98,18 +82,14 @@ const exported = (
 	...extra,
 });
 
-const parse = (...rows: object[]) =>
-	parseSessions(rows.map((row) => JSON.stringify(row)).join("\n") + "\n");
+const parse = (...rows: object[]) => parseSessions(rows.map((row) => JSON.stringify(row)).join("\n") + "\n");
 
 describe("parseSessions", () => {
 	test("reads each session's host, ID, repositories, branches, and spend per model and effort", () => {
 		const [session] = parse(
 			exported(THREAD, "gpt-6.2-sol", "high", 0.5, {
 				host: "box",
-				repositories: [
-					"https://github.com/Acme/Proj.git",
-					"https://gitlab.com/acme/proj.git",
-				],
+				repositories: ["https://github.com/Acme/Proj.git", "https://gitlab.com/acme/proj.git"],
 			}),
 		);
 		expect(session).toEqual({
@@ -149,23 +129,10 @@ describe("parseSessions", () => {
 		});
 		// A session token-max could not resolve a repository, model, or ID for keeps the gap as null.
 		const [unknown] = parse({
-			...exported(THREAD, "gpt-6.2-sol", "high", 1, {
-				repositories: null,
-				session: null,
-			}),
-			models: [
-				{
-					...exported(THREAD, "x", "y", 1).models[0],
-					model: null,
-					effort: null,
-				},
-			],
+			...exported(THREAD, "gpt-6.2-sol", "high", 1, { repositories: null, session: null }),
+			models: [{ ...exported(THREAD, "x", "y", 1).models[0], model: null, effort: null }],
 		});
-		expect([
-			unknown!.id,
-			unknown!.repositories,
-			unknown!.models[0]!.model,
-		]).toEqual([null, null, null]);
+		expect([unknown!.id, unknown!.repositories, unknown!.models[0]!.model]).toEqual([null, null, null]);
 	});
 
 	test("leaves out sessions of harnesses quest cannot read, which saved advice covers for agy", () => {
@@ -175,22 +142,13 @@ describe("parseSessions", () => {
 			{ ...exported(THREAD, "x", "high", 1), harness: "opencode" },
 		);
 		expect(rows.map((row) => row.harness)).toEqual(["codex"]);
-		expect(() =>
-			parse({ ...exported(THREAD, "x", "high", 1), harness: null }),
-		).toThrow(/a harness/);
+		expect(() => parse({ ...exported(THREAD, "x", "high", 1), harness: null })).toThrow(/a harness/);
 	});
 
 	test("fails on a session missing a field, and on a line that is not JSON", () => {
-		const { skippedLines: _, ...missing } = exported(
-			THREAD,
-			"gpt-6.2-sol",
-			"high",
-			1,
-		);
+		const { skippedLines: _, ...missing } = exported(THREAD, "gpt-6.2-sol", "high", 1);
 		expect(() => parse(missing)).toThrow(/skipped line count/);
-		expect(() =>
-			parse(exported(THREAD, "gpt-6.2-sol", "high", 1, { start: "soon" })),
-		).toThrow(/a start/);
+		expect(() => parse(exported(THREAD, "gpt-6.2-sol", "high", 1, { start: "soon" }))).toThrow(/a start/);
 		expect(() => parseSessions('{"host"\n')).toThrow();
 	});
 });
@@ -202,10 +160,7 @@ describe("fold", () => {
 			exported(CLAUDE, "claude-opus-5-5", "high", 5, { host: "box" }),
 			exported(OTHER, "claude-opus-5-5", "high", 1, { host: "box" }),
 			exported(THREAD, "gpt-6.2-sol", "high", 1, { session: null }),
-			exported(THREAD, "gpt-6.2-sol", "high", 1, {
-				session: null,
-				host: "box",
-			}),
+			exported(THREAD, "gpt-6.2-sol", "high", 1, { session: null, host: "box" }),
 		);
 		const { kept, dropped } = fold([here!, there!, alone!, anonymous!, again!]);
 		expect(kept).toEqual([there, alone, anonymous, again]);
@@ -215,71 +170,29 @@ describe("fold", () => {
 
 describe("causes", () => {
 	const repository = { owner: "moq-dev", repo: "moq" };
-	const link = (n: number) =>
-		`[moq-dev/moq#${n}](https://github.com/moq-dev/moq/pull/${n})`;
-	const body = (section: string) =>
-		`Fix.\n\n## Caused by\n\n${section}\n\n## Models\n\n- Size: S\n`;
+	const link = (n: number) => `[moq-dev/moq#${n}](https://github.com/moq-dev/moq/pull/${n})`;
+	const body = (section: string) => `Fix.\n\n## Caused by\n\n${section}\n\n## Models\n\n- Size: S\n`;
 
 	test("counts only a bullet that opens with a culprit and says why or who found it", () => {
 		// The shapes the 2026-11-11 mistake audit found counted by mistake, from moq-dev/moq's PRs.
+		expect(causes(body(`No bug on \`main\`; the \`release\` fix is ${link(8469)}.`), repository)).toEqual([]);
 		expect(
-			causes(
-				body(`No bug on \`main\`; the \`release\` fix is ${link(8469)}.`),
-				repository,
-			),
+			causes(body(`- No single PR: see ${link(8441)}.\n\nMerged \`main\`: ${link(8441)}.`), repository),
 		).toEqual([]);
-		expect(
-			causes(
-				body(
-					`- No single PR: see ${link(8441)}.\n\nMerged \`main\`: ${link(8441)}.`,
-				),
-				repository,
-			),
-		).toEqual([]);
-		expect(
-			causes(
-				body(`None: new coverage for the models ${link(8447)} added.`),
-				repository,
-			),
-		).toEqual([]);
-		expect(
-			causes(
-				body(`- ${link(8054)} - \`ready\` waits (fixed by ${link(8351)})`),
-				repository,
-			),
-		).toEqual([8054]);
-		expect(
-			causes(
-				body(`- ${link(8459)} put a shaper profile among the fixtures.`),
-				repository,
-			),
-		).toEqual([]);
+		expect(causes(body(`None: new coverage for the models ${link(8447)} added.`), repository)).toEqual([]);
+		expect(causes(body(`- ${link(8054)} - \`ready\` waits (fixed by ${link(8351)})`), repository)).toEqual([8054]);
+		expect(causes(body(`- ${link(8459)} put a shaper profile among the fixtures.`), repository)).toEqual([]);
 		// Another repository's culprit is out of scope. The link's visible reference names the culprit.
 		expect(
-			causes(
-				body(
-					`- [moq-dev/quest#494](https://github.com/moq-dev/quest/pull/494) - a gap`,
-				),
-				repository,
-			),
+			causes(body(`- [moq-dev/quest#494](https://github.com/moq-dev/quest/pull/494) - a gap`), repository),
 		).toEqual([]);
-		expect(
-			causes(
-				body(
-					`- [moq-dev/moq#1](https://github.com/moq-dev/moq/pull/2) - mismatch`,
-				),
-				repository,
-			),
-		).toEqual([1]);
-		expect(
-			causes(
-				body(`- ${link(7)} - one\r\n- ${link(8)} - two\n- ${link(7)} - again`),
-				repository,
-			),
-		).toEqual([7, 8]);
-		expect(causes(`- ${link(7)} - outside the section`, repository)).toEqual(
-			[],
+		expect(causes(body(`- [moq-dev/moq#1](https://github.com/moq-dev/moq/pull/2) - mismatch`), repository)).toEqual(
+			[1],
 		);
+		expect(causes(body(`- ${link(7)} - one\r\n- ${link(8)} - two\n- ${link(7)} - again`), repository)).toEqual([
+			7, 8,
+		]);
+		expect(causes(`- ${link(7)} - outside the section`, repository)).toEqual([]);
 	});
 
 	test.each(["-", "*", "+", "1.", "1)"])(
@@ -293,59 +206,23 @@ describe("causes", () => {
 				"moq-dev/moq#5 (found by canary)",
 			];
 			expect(
-				causeLines(
-					body(section.map((line) => bullet + " " + line).join("\n")),
-					{
-						owner: "Moq-Dev",
-						repo: "Moq",
-					},
-				),
+				causeLines(body(section.map((line) => bullet + " " + line).join("\n")), {
+					owner: "Moq-Dev",
+					repo: "Moq",
+				}),
 			).toEqual([
-				{
-					number: 1,
-					found: "reviewer",
-					reviewer: "Pullfrog",
-					incident: "deploy 42",
-					replaces: null,
-				},
-				{
-					number: 2,
-					found: null,
-					reviewer: null,
-					incident: null,
-					replaces: null,
-				},
-				{
-					number: 3,
-					found: null,
-					reviewer: null,
-					incident: null,
-					replaces: null,
-				},
-				{
-					number: 4,
-					found: null,
-					reviewer: null,
-					incident: null,
-					replaces: null,
-				},
-				{
-					number: 5,
-					found: "canary",
-					reviewer: null,
-					incident: null,
-					replaces: null,
-				},
+				{ number: 1, found: "reviewer", reviewer: "Pullfrog", incident: "deploy 42", replaces: null },
+				{ number: 2, found: null, reviewer: null, incident: null, replaces: null },
+				{ number: 3, found: null, reviewer: null, incident: null, replaces: null },
+				{ number: 4, found: null, reviewer: null, incident: null, replaces: null },
+				{ number: 5, found: "canary", reviewer: null, incident: null, replaces: null },
 			]);
 		},
 	);
 
 	test("reads who found it and the incident it closes from the parenthesis ending the line", () => {
-		const read = (line: string) =>
-			causeLines(body(`- ${link(7)} - ${line}`), repository)[0];
-		expect(
-			read("lost a frame (found by canary; incident https://alerts.example/1)"),
-		).toEqual({
+		const read = (line: string) => causeLines(body(`- ${link(7)} - ${line}`), repository)[0];
+		expect(read("lost a frame (found by canary; incident https://alerts.example/1)")).toEqual({
 			number: 7,
 			found: "canary",
 			reviewer: null,
@@ -353,9 +230,7 @@ describe("causes", () => {
 			replaces: null,
 		});
 		expect(
-			read(
-				`lost a frame (found by person; replaces https://github.com/moq-dev/moq/pull/9; incident x)`,
-			),
+			read(`lost a frame (found by person; replaces https://github.com/moq-dev/moq/pull/9; incident x)`),
 		).toEqual({
 			number: 7,
 			found: "person",
@@ -363,20 +238,12 @@ describe("causes", () => {
 			incident: "x",
 			replaces: 9,
 		});
-		expect(
-			read("lost a frame (replaces https://github.com/moq-dev/moq/pull/9)"),
-		).toMatchObject({ replaces: 9 });
-		expect(
-			read(
-				`lost a frame (replaces [moq-dev/moq#9](https://github.com/moq-dev/moq/pull/9))`,
-			),
-		).toMatchObject({
+		expect(read("lost a frame (replaces https://github.com/moq-dev/moq/pull/9)")).toMatchObject({ replaces: 9 });
+		expect(read(`lost a frame (replaces [moq-dev/moq#9](https://github.com/moq-dev/moq/pull/9))`)).toMatchObject({
 			replaces: 9,
 		});
 		// An unreadable replacement keeps the line's other parts.
-		expect(
-			read("lost a frame (found by queue; replaces #9; incident x)"),
-		).toEqual({
+		expect(read("lost a frame (found by queue; replaces #9; incident x)")).toEqual({
 			number: 7,
 			found: "queue",
 			reviewer: null,
@@ -387,35 +254,17 @@ describe("causes", () => {
 		const two = body(
 			`- ${link(7)} - a (replaces https://github.com/moq-dev/moq/pull/9)\n- ${link(7)} - b (replaces https://github.com/moq-dev/moq/pull/8; incident x)`,
 		);
-		expect(causeLines(two, repository).map((line) => line.replaces)).toEqual([
-			9, 8,
-		]);
-		expect(culprits(two, repository)).toEqual([
-			{ number: 7, found: null, reviewer: null, incident: "x" },
-		]);
+		expect(causeLines(two, repository).map((line) => line.replaces)).toEqual([9, 8]);
+		expect(culprits(two, repository)).toEqual([{ number: 7, found: null, reviewer: null, incident: "x" }]);
 		// Another repository's PR replaces nothing here.
-		expect(
-			read("lost a frame (replaces https://github.com/moq-dev/quest/pull/9)"),
-		).toMatchObject({
+		expect(read("lost a frame (replaces https://github.com/moq-dev/quest/pull/9)")).toMatchObject({
 			replaces: null,
 		});
-		expect(read("lost a frame (incident deploy 42)\r")).toMatchObject({
-			found: null,
-			incident: "deploy 42",
-		});
-		expect(read("lost a frame (found by the Queue)")).toMatchObject({
-			found: "queue",
-			incident: null,
-		});
+		expect(read("lost a frame (incident deploy 42)\r")).toMatchObject({ found: null, incident: "deploy 42" });
+		expect(read("lost a frame (found by the Queue)")).toMatchObject({ found: "queue", incident: null });
 		// Only a parenthesis ending the line counts, and only a known finder.
-		expect(read("lost a frame (found by canary) on deploy")).toMatchObject({
-			found: null,
-			incident: null,
-		});
-		expect(read("lost a frame (found by luck)")).toMatchObject({
-			found: null,
-			incident: null,
-		});
+		expect(read("lost a frame (found by canary) on deploy")).toMatchObject({ found: null, incident: null });
+		expect(read("lost a frame (found by luck)")).toMatchObject({ found: null, incident: null });
 		// One fix closing two incidents of one culprit closes both, its line naming none dropped; the culprit counts once.
 		const lines = body(
 			`- ${link(7)} - lost a frame (incident a)\n- ${link(7)} - again (found by person; incident b)\n- ${link(7)} - plain\n- ${link(7)} - dup (incident a)\n- ${link(8)} - other`,
@@ -429,23 +278,16 @@ describe("causes", () => {
 	});
 
 	test("keeps the reviewer a reviewer finder names, with or without an incident after it", () => {
-		const read = (line: string) =>
-			culprits(body(`- ${link(7)} - ${line}`), repository);
+		const read = (line: string) => culprits(body(`- ${link(7)} - ${line}`), repository);
 		expect(read("lost a frame (found by reviewer Pullfrog)")).toEqual([
 			{ number: 7, found: "reviewer", reviewer: "Pullfrog", incident: null },
 		]);
-		expect(
-			read("lost a frame (found by reviewer Pullfrog; incident 123)"),
-		).toEqual([
+		expect(read("lost a frame (found by reviewer Pullfrog; incident 123)")).toEqual([
 			{ number: 7, found: "reviewer", reviewer: "Pullfrog", incident: "123" },
 		]);
 		expect(
-			read(
-				"lost a frame (found by the reviewer Claude Code; replaces https://github.com/moq-dev/moq/pull/9)",
-			),
-		).toEqual([
-			{ number: 7, found: "reviewer", reviewer: "Claude Code", incident: null },
-		]);
+			read("lost a frame (found by the reviewer Claude Code; replaces https://github.com/moq-dev/moq/pull/9)"),
+		).toEqual([{ number: 7, found: "reviewer", reviewer: "Claude Code", incident: null }]);
 		// A bare reviewer names none, and another finder still reads as before.
 		expect(read("lost a frame (found by reviewer)")).toEqual([
 			{ number: 7, found: "reviewer", reviewer: null, incident: null },
@@ -454,49 +296,35 @@ describe("causes", () => {
 			{ number: 7, found: "person", reviewer: null, incident: "123" },
 		]);
 		// Only a reviewer takes a name. A name in its own parenthesis keeps the group from being a finder.
-		expect(read("lost a frame (found by canary deploy; incident 123)")).toEqual(
-			[{ number: 7, found: "canary", reviewer: null, incident: "123" }],
-		);
+		expect(read("lost a frame (found by canary deploy; incident 123)")).toEqual([
+			{ number: 7, found: "canary", reviewer: null, incident: "123" },
+		]);
 		expect(read("lost a frame (found by reviewer (Pullfrog))")).toEqual([
 			{ number: 7, found: null, reviewer: null, incident: null },
 		]);
 	});
 
 	test.each([
-		[
-			"https://alerts.example/42?region=us;attempt=1",
-			"https://alerts.example/42?region=us;attempt=2",
-		],
+		["https://alerts.example/42?region=us;attempt=1", "https://alerts.example/42?region=us;attempt=2"],
 		["checkout outage; severity SEV-1", "checkout outage; severity SEV-2"],
 		["checkout outage; replaces #1", "checkout outage; replaces #2"],
 	])("keeps semicolons in incident IDs such as %s", (first, second) => {
 		const claims = body(
 			[
-				"- moq-dev/moq#7 - first (found by canary; incident " +
-					first +
-					"; severity low)",
+				"- moq-dev/moq#7 - first (found by canary; incident " + first + "; severity low)",
 				"- moq-dev/moq#7 - second (found by canary; incident " + second + ")",
 			].join("\n"),
 		);
-		expect(
-			culprits(claims, repository).map(({ incident }) => incident),
-		).toEqual([first, second]);
+		expect(culprits(claims, repository).map(({ incident }) => incident)).toEqual([first, second]);
 	});
 });
 
 describe("escapes", () => {
 	const repository = { owner: "acme", repo: "proj" };
-	const day = (n: number) =>
-		Date.parse("2026-11-01T00:00:00Z") + n * 86_400_000;
+	const day = (n: number) => Date.parse("2026-11-01T00:00:00Z") + n * 86_400_000;
 	const fix = (culprit: number, tail = "") =>
 		`## Caused by\n\n- [acme/proj#${culprit}](https://github.com/acme/proj/pull/${culprit}) - broke it${tail}\n`;
-	const pull = (
-		number: number,
-		state: Pull["state"],
-		created: number,
-		closed: number | null,
-		body = "",
-	): Pull => ({
+	const pull = (number: number, state: Pull["state"], created: number, closed: number | null, body = ""): Pull => ({
 		number,
 		url: `https://github.com/acme/proj/pull/${number}`,
 		title: `PR ${number}`,
@@ -510,150 +338,65 @@ describe("escapes", () => {
 	});
 	const culprit = pull(1, "merged", -1, 0);
 	const trusted = async () => true;
-	const judged = async (
-		pulls: Pull[],
-		now: number,
-		canPush: (pull: Pull) => Promise<boolean> = trusted,
-	) =>
-		(
-			await escapes(
-				[culprit, ...pulls],
-				repository,
-				day(-10),
-				day(now),
-				canPush,
-			)
-		).get(1);
+	const judged = async (pulls: Pull[], now: number, canPush: (pull: Pull) => Promise<boolean> = trusted) =>
+		(await escapes([culprit, ...pulls], repository, day(-10), day(now), canPush)).get(1);
 
 	test("counts a fix still open by its opening, within each window", async () => {
-		expect(await judged([pull(2, "open", 6, null, fix(1))], 7)).toEqual({
-			7: true,
-			28: null,
-		});
-		expect(await judged([pull(2, "open", 8, null, fix(1))], 28)).toEqual({
-			7: false,
-			28: true,
-		});
+		expect(await judged([pull(2, "open", 6, null, fix(1))], 7)).toEqual({ 7: true, 28: null });
+		expect(await judged([pull(2, "open", 8, null, fix(1))], 28)).toEqual({ 7: false, 28: true });
 		// A PR merged fewer than a window's days ago has no result for it, nor does an unmerged one.
-		expect(await judged([pull(2, "open", 1, null, fix(1))], 6)).toEqual({
-			7: null,
-			28: null,
-		});
-		expect(
-			(
-				await escapes(
-					[pull(3, "open", 0, null)],
-					repository,
-					day(-10),
-					day(30),
-					trusted,
-				)
-			).get(3),
-		).toEqual({
+		expect(await judged([pull(2, "open", 1, null, fix(1))], 6)).toEqual({ 7: null, 28: null });
+		expect((await escapes([pull(3, "open", 0, null)], repository, day(-10), day(30), trusted)).get(3)).toEqual({
 			7: null,
 			28: null,
 		});
 		// Merged before the listing starts, its fixes may predate it, so it is not judged.
-		expect(
-			(await escapes([culprit], repository, day(1), day(30), trusted)).get(1),
-		).toEqual({ 7: null, 28: null });
+		expect((await escapes([culprit], repository, day(1), day(30), trusted)).get(1)).toEqual({ 7: null, 28: null });
 		// A fix opened before its culprit merged, such as a stacked PR, found no escape.
-		expect(await judged([pull(2, "merged", -1, 3, fix(1))], 30)).toEqual({
-			7: false,
-			28: false,
-		});
+		expect(await judged([pull(2, "merged", -1, 3, fix(1))], 30)).toEqual({ 7: false, 28: false });
 	});
 
 	test("keeps a superseded fix's opening and drops an abandoned one", async () => {
 		const closed = pull(2, "closed", 6, 9, fix(1, " (incident a)"));
 		// Replaced the day it closed, by a fix sharing its incident or naming it.
-		expect(
-			await judged(
-				[closed, pull(3, "merged", 9, 10, fix(1, " (incident a)"))],
-				30,
-			),
-		).toEqual({
+		expect(await judged([closed, pull(3, "merged", 9, 10, fix(1, " (incident a)"))], 30)).toEqual({
 			7: true,
 			28: true,
 		});
 		const named = fix(1, " (replaces https://github.com/acme/proj/pull/2)");
-		expect(
-			await judged(
-				[pull(2, "closed", 6, 9), pull(3, "open", 9, null, named)],
-				30,
-			),
-		).toMatchObject({ 7: true });
+		expect(await judged([pull(2, "closed", 6, 9), pull(3, "open", 9, null, named)], 30)).toMatchObject({ 7: true });
 		// The closed fix blamed another PR for the same incident.
 		const blamed = `## Caused by\n\n- [acme/proj#5](https://github.com/acme/proj/pull/5) - wrong (incident a)\n`;
 		expect(
-			await judged(
-				[
-					pull(2, "closed", 6, 9, blamed),
-					pull(3, "merged", 9, 10, fix(1, " (incident a)")),
-				],
-				30,
-			),
+			await judged([pull(2, "closed", 6, 9, blamed), pull(3, "merged", 9, 10, fix(1, " (incident a)"))], 30),
 		).toEqual({
 			7: true,
 			28: true,
 		});
 		// A shared incident ties back only to a fix opened earlier: a later attempt, abandoned, lends its chain nothing.
-		const later = pull(
-			4,
-			"closed",
-			12,
-			13,
-			fix(5, " (replaces https://github.com/acme/proj/pull/2; incident a)"),
-		);
+		const later = pull(4, "closed", 12, 13, fix(5, " (replaces https://github.com/acme/proj/pull/2; incident a)"));
 		expect(
-			await judged(
-				[
-					pull(2, "closed", 6, 7),
-					pull(3, "merged", 9, 10, fix(1, " (incident a)")),
-					later,
-				],
-				30,
-			),
+			await judged([pull(2, "closed", 6, 7), pull(3, "merged", 9, 10, fix(1, " (incident a)")), later], 30),
 		).toEqual({
 			7: false,
 			28: true,
 		});
 		// A later fix taking over one incident inherits only that line's replacement, not its sibling line's.
 		const sibling = `${fix(1, " (replaces https://github.com/acme/proj/pull/3; incident x)")}- [acme/proj#1](https://github.com/acme/proj/pull/1) - also (replaces https://github.com/acme/proj/pull/2)\n`;
-		const takeover = [
-			pull(2, "closed", 6, 7),
-			pull(3, "closed", 8, 9),
-			pull(4, "closed", 9, 11, sibling),
-		];
-		expect(
-			await judged(
-				[...takeover, pull(5, "open", 12, null, fix(1, " (incident x)"))],
-				30,
-			),
-		).toEqual({
+		const takeover = [pull(2, "closed", 6, 7), pull(3, "closed", 8, 9), pull(4, "closed", 9, 11, sibling)];
+		expect(await judged([...takeover, pull(5, "open", 12, null, fix(1, " (incident x)"))], 30)).toEqual({
 			7: false,
 			28: true,
 		});
 		// A fix two paths reach is followed for each of its own lines: here only its incident x line replaces #2.
 		const both = `${fix(1, " (replaces https://github.com/acme/proj/pull/2; incident x)")}- [acme/proj#1](https://github.com/acme/proj/pull/1) - also (incident y)\n`;
 		const twice = `${fix(1, " (incident y)")}- [acme/proj#1](https://github.com/acme/proj/pull/1) - also (incident x)\n`;
-		const paths = [
-			pull(2, "closed", 6, 7),
-			pull(3, "closed", 8, 9, both),
-			pull(4, "closed", 9, 10, twice),
-		];
+		const paths = [pull(2, "closed", 6, 7), pull(3, "closed", 8, 9, both), pull(4, "closed", 9, 10, twice)];
 		const over = fix(1, " (replaces https://github.com/acme/proj/pull/4)");
-		expect(
-			await judged([...paths, pull(6, "open", 12, null, over)], 30),
-		).toMatchObject({ 7: true });
+		expect(await judged([...paths, pull(6, "open", 12, null, over)], 30)).toMatchObject({ 7: true });
 		// Abandoned, it counts for nothing, nor backdates a later fix of the same culprit for another incident.
 		expect(await judged([closed], 30)).toEqual({ 7: false, 28: false });
-		expect(
-			await judged(
-				[closed, pull(3, "merged", 9, 10, fix(1, " (incident b)"))],
-				30,
-			),
-		).toEqual({
+		expect(await judged([closed, pull(3, "merged", 9, 10, fix(1, " (incident b)"))], 30)).toEqual({
 			7: false,
 			28: true,
 		});
@@ -661,35 +404,15 @@ describe("escapes", () => {
 
 	test("adopts only the opening of an explicitly replaced untrusted fix", async () => {
 		const earlier = pull(2, "closed", 6, 7, fix(1, " (incident a)"));
-		const later = pull(
-			3,
-			"closed",
-			8,
-			9,
-			fix(1, " (incident a; replaces https://github.com/acme/proj/pull/2)"),
-		);
+		const later = pull(3, "closed", 8, 9, fix(1, " (incident a; replaces https://github.com/acme/proj/pull/2)"));
 		const untrusted = async () => false;
 		const merged = (note: string) => pull(4, "merged", 9, 10, fix(1, note));
+		expect(await judged([earlier, later, merged(" (incident a)")], 30, untrusted)).toMatchObject({ 7: false });
 		expect(
-			await judged([earlier, later, merged(" (incident a)")], 30, untrusted),
+			await judged([earlier, later, merged(" (replaces https://github.com/acme/proj/pull/3)")], 30, untrusted),
 		).toMatchObject({ 7: false });
 		expect(
-			await judged(
-				[
-					earlier,
-					later,
-					merged(" (replaces https://github.com/acme/proj/pull/3)"),
-				],
-				30,
-				untrusted,
-			),
-		).toMatchObject({ 7: false });
-		expect(
-			await judged(
-				[earlier, merged(" (replaces https://github.com/acme/proj/pull/2)")],
-				30,
-				untrusted,
-			),
+			await judged([earlier, merged(" (replaces https://github.com/acme/proj/pull/2)")], 30, untrusted),
 		).toMatchObject({ 7: true });
 	});
 
@@ -699,57 +422,29 @@ describe("escapes", () => {
 		};
 		const late = pull(3, "open", 10, null, fix(1, " (incident a)"));
 		const closedLate = pull(2, "closed", 9, 10, fix(1, " (incident a)"));
-		expect(await judged([late, closedLate], 11, forbidden)).toEqual({
-			7: false,
-			28: null,
-		});
+		expect(await judged([late, closedLate], 11, forbidden)).toEqual({ 7: false, 28: null });
 		const closedEarly = pull(2, "closed", 6, 7);
-		const replacement = pull(
-			3,
-			"merged",
-			10,
-			11,
-			fix(1, " (replaces https://github.com/acme/proj/pull/2)"),
-		);
-		expect(await judged([closedEarly, replacement], 30, forbidden)).toEqual({
-			7: true,
-			28: true,
-		});
+		const replacement = pull(3, "merged", 10, 11, fix(1, " (replaces https://github.com/acme/proj/pull/2)"));
+		expect(await judged([closedEarly, replacement], 30, forbidden)).toEqual({ 7: true, 28: true });
 	});
 
 	test("leaves a window unknown when an unread fix could have opened it, unless a trusted fix settles it", async () => {
 		const unread = (pulls: Pull[], numbers: number[], now = 30) =>
-			escapes(
-				[culprit, ...pulls],
-				repository,
-				day(-10),
-				day(now),
-				trusted,
-				undefined,
-				new Set(numbers),
-			).then((result) => result.get(1));
-		const redacted = (created: number) =>
-			pull(9, "merged", created, created + 1);
+			escapes([culprit, ...pulls], repository, day(-10), day(now), trusted, undefined, new Set(numbers)).then(
+				(result) => result.get(1),
+			);
+		const redacted = (created: number) => pull(9, "merged", created, created + 1);
 		expect(await unread([redacted(5)], [9])).toEqual({ 7: null, 28: null });
 		expect(await unread([redacted(10)], [9])).toEqual({ 7: false, 28: null });
 		// Opened before the culprit merged, it can open no window of its own.
 		expect(await unread([redacted(-1)], [9])).toEqual({ 7: false, 28: false });
 		// An earlier closed PR inside the window could be what it replaced, whatever that PR names.
-		expect(await unread([pull(2, "closed", 3, 4), redacted(20)], [9])).toEqual({
-			7: null,
-			28: null,
-		});
-		expect(
-			await unread([pull(2, "closed", 21, 22), redacted(20)], [9]),
-		).toEqual({ 7: false, 28: null });
+		expect(await unread([pull(2, "closed", 3, 4), redacted(20)], [9])).toEqual({ 7: null, 28: null });
+		expect(await unread([pull(2, "closed", 21, 22), redacted(20)], [9])).toEqual({ 7: false, 28: null });
 		// A PR opened before the culprit merged can replace one opened while it was open.
-		expect(
-			await unread([pull(2, "closed", 3, 4), pull(9, "merged", -1, 10)], [9]),
-		).toEqual({ 7: null, 28: null });
+		expect(await unread([pull(2, "closed", 3, 4), pull(9, "merged", -1, 10)], [9])).toEqual({ 7: null, 28: null });
 		// A trusted fix still establishes the escape.
-		expect(
-			await unread([pull(3, "merged", 2, 3, fix(1)), redacted(5)], [9]),
-		).toEqual({ 7: true, 28: true });
+		expect(await unread([pull(3, "merged", 2, 3, fix(1)), redacted(5)], [9])).toEqual({ 7: true, 28: true });
 		// The culprit's own unread body decides nothing about it.
 		expect(await unread([], [1])).toEqual({ 7: false, 28: false });
 	});
@@ -771,15 +466,7 @@ describe("PR records", () => {
 		score: 7,
 		rationale: "One gap.",
 		recommendation: null,
-		findings: [
-			{
-				file: "src/a.ts",
-				line: 4,
-				severity: "medium",
-				title: "Misses a case",
-				body: "b",
-			},
-		],
+		findings: [{ file: "src/a.ts", line: 4, severity: "medium", title: "Misses a case", body: "b" }],
 		notes: [],
 		earlier: {
 			head: "c".repeat(40),
@@ -850,13 +537,7 @@ describe("PR records", () => {
 	const risk: Risk = {
 		tier: "medium",
 		reason,
-		classified: {
-			tier: "medium",
-			reason,
-			by: { kind: "paths" },
-			riskFile: null,
-			usage: [],
-		},
+		classified: { tier: "medium", reason, by: { kind: "paths" }, riskFile: null, usage: [] },
 	};
 	const at = {
 		branch: round.branch,
@@ -865,19 +546,10 @@ describe("PR records", () => {
 		sized: { size: round.size, from: round.sizeFrom },
 	};
 	const tallies = [
-		{
-			...tally("codex", 3, { high: 1, medium: 1, low: 2 }, 2, 1),
-			first: { high: 1, medium: 0, low: 1 },
-		},
-		{
-			...tally("codex", 1, { high: 0, medium: 0, low: 0 }, 0, 0),
-			seat: "second" as const,
-		},
+		{ ...tally("codex", 3, { high: 1, medium: 1, low: 2 }, 2, 1), first: { high: 1, medium: 0, low: 1 } },
+		{ ...tally("codex", 1, { high: 0, medium: 0, low: 0 }, 0, 0), seat: "second" as const },
 		// A left-out reviewer still names its session, so `quest usage` counts that session as reviewing.
-		{
-			...tally("claude", 2, { high: 2, medium: 0, low: 0 }, 1, 0),
-			session: CLAUDE,
-		},
+		{ ...tally("claude", 2, { high: 2, medium: 0, low: 0 }, 1, 0), session: CLAUDE },
 	];
 
 	const SKIP = {
@@ -963,28 +635,14 @@ describe("PR records", () => {
 		expect(body).not.toContain("b".repeat(40));
 		// Claude's left-out tally still holds an open finding, which keeps it short too.
 		const clean = [{ ...round, findings: [] }, second];
-		expect(
-			reviewRecord({ ...at, rounds: clean, tallies, risk, skipped: [] }),
-		).not.toContain("b".repeat(40));
-		const settledAll = [
-			tally("codex", 3, { high: 1, medium: 1, low: 2 }, 3, 1),
-			tallies[1]!,
-		];
-		expect(
-			reviewRecord({
-				...at,
-				rounds: clean,
-				tallies: settledAll,
-				risk,
-				skipped: [],
-			}),
-		).toContain(`- Head: ${"b".repeat(40)}\n`);
+		expect(reviewRecord({ ...at, rounds: clean, tallies, risk, skipped: [] })).not.toContain("b".repeat(40));
+		const settledAll = [tally("codex", 3, { high: 1, medium: 1, low: 2 }, 3, 1), tallies[1]!];
+		expect(reviewRecord({ ...at, rounds: clean, tallies: settledAll, risk, skipped: [] })).toContain(
+			`- Head: ${"b".repeat(40)}\n`,
+		);
 		expect(fixes(body)).toEqual(["codex, gpt-6.2-sol, medium effort"]);
 		// The reviewer sessions read even from a record whose other lines this version cannot parse.
-		const newer = body.replace(
-			/^- Rounds: 3;/m,
-			"- Rounds: 3; first round 1 (medium 1);",
-		);
+		const newer = body.replace(/^- Rounds: 3;/m, "- Rounds: 3; first round 1 (medium 1);");
 		expect(() => parseReview(newer)).toThrow("Rounds line is malformed");
 		expect(reviewSessions(newer)).toEqual([THREAD, "thread-2", CLAUDE]);
 		expect(classifierSessions(body)).toEqual([]);
@@ -997,13 +655,7 @@ describe("PR records", () => {
 				...risk,
 				classified: {
 					...risk.classified,
-					by: {
-						kind: "model",
-						harness: "codex",
-						model: "gpt-6.2-sol",
-						effort: "low",
-						session: "k1",
-					},
+					by: { kind: "model", harness: "codex", model: "gpt-6.2-sol", effort: "low", session: "k1" },
 				},
 			},
 		});
@@ -1021,30 +673,18 @@ describe("PR records", () => {
 		expect(accepted).toContain("- Accepted by the maintainer: `Kept.`\n");
 		expect(accepted).toContain("- Findings, accepted by the maintainer:\n");
 		const [pick, , left] = parseReview(`## Review\n\n${accepted}\n`);
-		expect(pick).toMatchObject({
-			tally: { settled: 1, open: 0 },
-			open: { high: 0, medium: 0, low: 0 },
-		});
+		expect(pick).toMatchObject({ tally: { settled: 1, open: 0 }, open: { high: 0, medium: 0, low: 0 } });
 		expect(left).toMatchObject({ tally: { settled: 1, open: 0 } });
 	});
 
 	test("a record written before tallies has none, and a Rounds line that does not add up fails", () => {
-		const record = reviewRecord({
-			...at,
-			rounds: [second],
-			tallies: [tallies[1]!],
-			risk,
-			skipped: [],
-		});
+		const record = reviewRecord({ ...at, rounds: [second], tallies: [tallies[1]!], risk, skipped: [] });
 		const older = `## Review\n\n${record.replace(/^- Rounds: .*\n/m, "")}\n`;
 		expect(parseReview(older)[0]!.tally).toBeNull();
 		// The settled count `quest usage` prints reads back.
-		const settled =
-			"1; findings 2 (low 2): fixed 1, refuted 0, settled 1, open 0";
+		const settled = "1; findings 2 (low 2): fixed 1, refuted 0, settled 1, open 0";
 		expect(
-			parseReview(
-				`## Review\n\n${record.replace(/^- Rounds: .*$/m, `- Rounds: ${settled}`)}\n`,
-			)[0]!.tally,
+			parseReview(`## Review\n\n${record.replace(/^- Rounds: .*$/m, `- Rounds: ${settled}`)}\n`)[0]!.tally,
 		).toEqual({
 			rounds: 1,
 			first: null,
@@ -1064,9 +704,7 @@ describe("PR records", () => {
 			"one",
 		])
 			expect(() =>
-				parseReview(
-					`## Review\n\n${record.replace(/^- Rounds: .*$/m, `- Rounds: ${line}`)}\n`,
-				),
+				parseReview(`## Review\n\n${record.replace(/^- Rounds: .*$/m, `- Rounds: ${line}`)}\n`),
 			).toThrow(/Rounds line/);
 	});
 
@@ -1078,24 +716,14 @@ describe("PR records", () => {
 				"## Review\n\nRewritten by `quest review` after each round.\n\n- Head: 6c2ce3d381 (skipped review)\n- Skip: one reworded sentence.\n",
 			),
 		).toEqual([]);
-		expect(
-			parseReview(
-				"## Review\n\nmechanical fix by quest land watch: `merged main` (head x)\n",
-			),
-		).toEqual([]);
-		expect(
-			fixes(
-				"## Review\n\nmechanical fix by quest land watch: `merged main` (head x)\n",
-			),
-		).toEqual(["quest land watch"]);
+		expect(parseReview("## Review\n\nmechanical fix by quest land watch: `merged main` (head x)\n")).toEqual([]);
+		expect(fixes("## Review\n\nmechanical fix by quest land watch: `merged main` (head x)\n")).toEqual([
+			"quest land watch",
+		]);
 	});
 
 	test("an Implementer line's own size follows its effort", () => {
-		expect(
-			implementer(
-				"Implementer: Claude Code, claude-opus-5-5, low effort (iterate, XS)",
-			),
-		).toEqual({
+		expect(implementer("Implementer: Claude Code, claude-opus-5-5, low effort (iterate, XS)")).toEqual({
 			harness: "Claude Code",
 			model: "claude-opus-5-5",
 			effort: "low",
@@ -1104,9 +732,7 @@ describe("PR records", () => {
 			cohort: null,
 			advisor: null,
 		});
-		expect(
-			implementer("Implementer: Codex, gpt-6.2-sol, unknown effort"),
-		).toEqual({
+		expect(implementer("Implementer: Codex, gpt-6.2-sol, unknown effort")).toEqual({
 			harness: "Codex",
 			model: "gpt-6.2-sol",
 			effort: "unknown",
@@ -1121,25 +747,12 @@ describe("PR records", () => {
 
 describe("unheaded", () => {
 	test("keeps waiting on the recorded upstream for a branch only the fork's PR heads", () => {
-		const branches = [
-			{
-				name: "quest/m0/fork",
-				first: "2026-11-06T10:05:00Z",
-				last: "2026-11-06T10:06:00Z",
-			},
-		];
+		const branches = [{ name: "quest/m0/fork", first: "2026-11-06T10:05:00Z", last: "2026-11-06T10:06:00Z" }];
 		// A Codex log records the upstream origin fetches from; its start names the fork origin pushes to.
 		const [session] = parse(
-			exported(THREAD, "gpt-6.2-sol", "high", 1, {
-				repositoriesSource: "recorded",
-				branches,
-			}),
+			exported(THREAD, "gpt-6.2-sol", "high", 1, { repositoriesSource: "recorded", branches }),
 		);
-		const started = () => ({
-			origin: "acme/proj",
-			repositories: ["acme/proj", "fork/proj"],
-			branch: null,
-		});
+		const started = () => ({ origin: "acme/proj", repositories: ["acme/proj", "fork/proj"], branch: null });
 		const fork: Pull = {
 			number: 20,
 			url: "https://github.com/acme/proj/pull/20",
@@ -1152,30 +765,18 @@ describe("unheaded", () => {
 			closed: null,
 			body: "",
 		};
-		const waiting = (pulls: Pull[]) =>
-			unheaded([session!], [session!], pulls, undefined, started).get(session!);
+		const waiting = (pulls: Pull[]) => unheaded([session!], [session!], pulls, undefined, started).get(session!);
 		// Credited to the fork's PR, it still waits on the upstream, whose PR on the same branch would win.
 		expect(waiting([fork])).toEqual([
-			{
-				name: "quest/m0/fork",
-				first: Date.parse("2026-11-06T10:05:00Z"),
-				repositories: ["acme/proj"],
-			},
+			{ name: "quest/m0/fork", first: Date.parse("2026-11-06T10:05:00Z"), repositories: ["acme/proj"] },
 		]);
 		// Once the upstream's PR opens there, nothing ranks above it.
-		expect(
-			waiting([fork, { ...fork, number: 21, repository: "acme/proj" }]),
-		).toBeUndefined();
+		expect(waiting([fork, { ...fork, number: 21, repository: "acme/proj" }])).toBeUndefined();
 	});
 });
 
 describe("share", () => {
-	const spend = (
-		model: string,
-		effort: string,
-		cost: number,
-		role?: "implementing" | "iterating",
-	) => ({
+	const spend = (model: string, effort: string, cost: number, role?: "implementing" | "iterating") => ({
 		model,
 		effort,
 		input: 0,
@@ -1220,20 +821,9 @@ describe("share", () => {
 		).toEqual([[0, 3, 0]]);
 		// A routed and a shadow reviewer at one effort: a session the record names goes to its seat, and the rest is
 		// split evenly and counted as split.
-		const reviewers = seats.map(() => ({
-			model: "gpt-6.2-sol",
-			effort: "low",
-		}));
+		const reviewers = seats.map(() => ({ model: "gpt-6.2-sol", effort: "low" }));
 		expect(
-			costs(
-				share(
-					[
-						{ ...spend("gpt-6.2-sol", "low", 8), seat: 0 },
-						spend("gpt-6.2-sol", "low", 2),
-					],
-					reviewers,
-				),
-			),
+			costs(share([{ ...spend("gpt-6.2-sol", "low", 8), seat: 0 }, spend("gpt-6.2-sol", "low", 2)], reviewers)),
 		).toEqual([
 			[0, 9, 1],
 			[1, 1, 1],
@@ -1256,11 +846,7 @@ describe("share", () => {
 		// A Sonnet writer advised by Fable, and an Opus iterate that spent more: Fable's tokens bill under Fable,
 		// which no seat runs, so without the advisor they would fall to the Opus seat as the costliest.
 		const seats = [
-			{
-				model: "claude-sonnet-5-5",
-				effort: "high",
-				advisor: "claude-fable-5-2",
-			},
+			{ model: "claude-sonnet-5-5", effort: "high", advisor: "claude-fable-5-2" },
 			{ model: "claude-opus-5-5", effort: "high", advisor: null },
 		];
 		expect(
@@ -1280,11 +866,7 @@ describe("share", () => {
 		]);
 		// Opus spend fits both the writer Opus advises and an Opus iterate, so the session's role tells them apart.
 		const opus = [
-			{
-				model: "claude-sonnet-5-5",
-				effort: "high",
-				advisor: "claude-opus-5-5",
-			},
+			{ model: "claude-sonnet-5-5", effort: "high", advisor: "claude-opus-5-5" },
 			{ model: "claude-opus-5-5", effort: "high" },
 		];
 		expect(
@@ -1309,15 +891,8 @@ describe("usage", () => {
 		"- Risk: high, `It rewrites the wire format.`",
 		`- Classified: medium by Claude Code, claude-haiku-5-5, low effort, session \`${OWNED}\``,
 	].join("\n");
-	const json = (value: unknown) =>
-		new Response(JSON.stringify(value), { status: 200 });
-	const pr = (
-		number: number,
-		branch: string,
-		body: string,
-		created: string,
-		extra: object = {},
-	) => ({
+	const json = (value: unknown) => new Response(JSON.stringify(value), { status: 200 });
+	const pr = (number: number, branch: string, body: string, created: string, extra: object = {}) => ({
 		number,
 		html_url: `https://github.com/acme/proj/pull/${number}`,
 		title: `PR ${number}`,
@@ -1335,35 +910,19 @@ describe("usage", () => {
 
 	/** The fixture repository and its PRs and sessions, with `more` PRs and exported sessions besides. */
 	function setup(
-		more: {
-			pulls?: ReturnType<typeof pr>[];
-			sessions?: object[];
-			edits?: Record<number, object[]>;
-		} = {},
+		more: { pulls?: ReturnType<typeof pr>[]; sessions?: object[]; edits?: Record<number, object[]> } = {},
 	) {
 		const dir = tempDir();
 		const root = join(dir, "repo");
 		mkdirSync(root);
 		execFileSync("git", ["init", "-q"], { cwd: root });
-		execFileSync(
-			"git",
-			["remote", "add", "origin", "https://github.com/acme/proj.git"],
-			{ cwd: root },
-		);
+		execFileSync("git", ["remote", "add", "origin", "https://github.com/acme/proj.git"], { cwd: root });
 
 		const sessions: Session[] = parse(
 			exported(CLAUDE, "claude-opus-5-5", "high", 5, {
 				branches: [
-					{
-						name: "t3/scratch",
-						first: "2026-11-06T09:00:00Z",
-						last: "2026-11-06T09:00:00Z",
-					},
-					{
-						name: "quest/m0/a",
-						first: "2026-11-06T10:05:00Z",
-						last: "2026-11-06T10:06:00Z",
-					},
+					{ name: "t3/scratch", first: "2026-11-06T09:00:00Z", last: "2026-11-06T09:00:00Z" },
+					{ name: "quest/m0/a", first: "2026-11-06T10:05:00Z", last: "2026-11-06T10:06:00Z" },
 				],
 				start: "2026-11-06T09:00:00Z",
 			}),
@@ -1374,28 +933,18 @@ describe("usage", () => {
 			}),
 			// The reviewer, named by #10's record; an iterate on #10, with a cheaper copy on another host; one on
 			// another repository's branch of the same name.
-			exported(THREAD, "gpt-6.2-sol", "high", 1, {
-				start: "2026-11-06T12:00:00Z",
-			}),
-			exported(ITERATE, "gpt-6.2-sol", "high", 2, {
-				start: "2026-11-06T13:00:00Z",
-			}),
+			exported(THREAD, "gpt-6.2-sol", "high", 1, { start: "2026-11-06T12:00:00Z" }),
+			exported(ITERATE, "gpt-6.2-sol", "high", 2, { start: "2026-11-06T13:00:00Z" }),
 			exported(ITERATE, "gpt-6.2-sol", "high", 1, {
 				start: "2026-11-06T13:00:00Z",
 				host: "box",
 				repositories: null,
 			}),
-			exported(
-				"22222222-2222-2222-2222-222222222222",
-				"gpt-6.2-sol",
-				"high",
-				3,
-				{
-					cwd: OTHER_WORK,
-					repositories: ["https://github.com/other/repo.git"],
-					start: "2026-11-06T13:00:00Z",
-				},
-			),
+			exported("22222222-2222-2222-2222-222222222222", "gpt-6.2-sol", "high", 3, {
+				cwd: OTHER_WORK,
+				repositories: ["https://github.com/other/repo.git"],
+				start: "2026-11-06T13:00:00Z",
+			}),
 			// Two sessions in checkouts since deleted: one in the directory the Codex sessions name, and one in a
 			// clone nested below it, which may be another repository's and so is not charged to this one. The
 			// nested one had lines token-max could not read, so its cost is a lower bound.
@@ -1411,42 +960,22 @@ describe("usage", () => {
 					complete: false,
 					skippedLines: 2,
 				}),
-				models: [
-					{
-						...exported(GONE, "claude-opus-5-5", "high", 8).models[0],
-						complete: false,
-					},
-				],
+				models: [{ ...exported(GONE, "claude-opus-5-5", "high", 8).models[0], complete: false }],
 			},
 			// The implementer's sub-agent on a smaller model in a detached checkout, which takes its parent's PR and
 			// role though it started after the PR opened, and the reviewer's sub-agent, which reviews with it.
 			exported(HELPER, "claude-haiku-5-5", "low", 0.5, {
 				parent: CLAUDE,
-				branches: [
-					{
-						name: "HEAD",
-						first: "2026-11-06T12:30:00Z",
-						last: "2026-11-06T12:31:00Z",
-					},
-				],
+				branches: [{ name: "HEAD", first: "2026-11-06T12:30:00Z", last: "2026-11-06T12:31:00Z" }],
 				start: "2026-11-06T12:30:00Z",
 			}),
-			exported(CHECKER, "gpt-6.2-sol", "high", 0.25, {
-				parent: THREAD,
-				start: "2026-11-06T12:10:00Z",
-			}),
+			exported(CHECKER, "gpt-6.2-sol", "high", 0.25, { parent: THREAD, start: "2026-11-06T12:10:00Z" }),
 			// Another host's session in a directory of the same path: this host's sessions there tell nothing of it.
-			exported(REMOTE, "claude-opus-5-5", "high", 4, {
-				host: "box",
-				repositories: null,
-			}),
+			exported(REMOTE, "claude-opus-5-5", "high", 4, { host: "box", repositories: null }),
 			// A checkout with remotes for both the fork and its upstream, on a branch each has a PR from.
 			exported(BOTH, "claude-opus-5-5", "high", 9, {
 				cwd: "/both",
-				repositories: [
-					"https://github.com/fork/proj.git",
-					"https://github.com/acme/proj.git",
-				],
+				repositories: ["https://github.com/fork/proj.git", "https://github.com/acme/proj.git"],
 			}),
 			...(more.sessions ?? []),
 		);
@@ -1494,9 +1023,7 @@ describe("usage", () => {
 			"- Rounds: 1; findings 3 (high 3): fixed 2, refuted 1, open 0",
 		].join("\n");
 		// #9's record and #10's tally the same branch, so the rollup counts the tally once, from #10. Only #10 has a tier.
-		const unrated = body10
-			.slice(body10.indexOf("## Review"))
-			.replace(`${RISK}\n`, "");
+		const unrated = body10.slice(body10.indexOf("## Review")).replace(`${RISK}\n`, "");
 		const body9 = `${unrated}\n\n## Models\n\n- Size: L\n- Implementer: Claude Code, claude-opus-5-5, high effort\n`;
 		const fork13 = unrated.replaceAll(THREAD, "thread-fork");
 		// #11 also names #2, older than the window and read on its own, which a customer found, and #99, which is no PR.
@@ -1552,10 +1079,7 @@ describe("usage", () => {
 						`${counts}\n- Findings, open until the next round settles them:\n  - ${severity}, \`a:1\`: \`x\``,
 					),
 					"2026-11-02T00:00:00Z",
-					{
-						updated_at: "2026-11-06T00:00:00Z",
-						head: { ref: "quest/m0/a", repo: null },
-					},
+					{ updated_at: "2026-11-06T00:00:00Z", head: { ref: "quest/m0/a", repo: null } },
 				),
 			),
 			// Two open PRs from another branch, whose older record holds the later tally (3 Sol rounds against
@@ -1564,31 +1088,18 @@ describe("usage", () => {
 				[3, body9.replace("- Rounds: 2;", "- Rounds: 3;")],
 				[4, body9],
 			].map(([number, body]) =>
-				pr(
-					number as number,
-					"quest/m0/b",
-					body as string,
-					"2026-11-02T00:00:00Z",
-					{
-						state: "open",
-						merged_at: null,
-						closed_at: null,
-						updated_at: "2026-11-06T00:00:00Z",
-					},
-				),
+				pr(number as number, "quest/m0/b", body as string, "2026-11-02T00:00:00Z", {
+					state: "open",
+					merged_at: null,
+					closed_at: null,
+					updated_at: "2026-11-06T00:00:00Z",
+				}),
 			),
-			pr(12, "fix/a-again", body11, "2026-11-06T21:00:00Z", {
-				merged_at: null,
-			}),
-			pr(8, "old", "", "2026-10-01T00:00:00Z", {
-				updated_at: "2026-10-01T00:00:00Z",
-			}),
+			pr(12, "fix/a-again", body11, "2026-11-06T21:00:00Z", { merged_at: null }),
+			pr(8, "old", "", "2026-10-01T00:00:00Z", { updated_at: "2026-10-01T00:00:00Z" }),
 		];
 		const requests: string[] = [];
-		const connection = (nodes: object[]) => ({
-			pageInfo: { hasNextPage: false, endCursor: null },
-			nodes,
-		});
+		const connection = (nodes: object[]) => ({ pageInfo: { hasNextPage: false, endCursor: null }, nodes });
 		const editPage = (number: number, after: boolean) => {
 			const edits =
 				more.edits?.[number] ??
@@ -1603,10 +1114,7 @@ describe("usage", () => {
 					: []);
 			// #10 was handed back before `quest ready` dropped its `## Waiting` section.
 			return !after && edits.length > 100
-				? {
-						pageInfo: { hasNextPage: true, endCursor: `edits-${number}` },
-						nodes: edits.slice(0, 100),
-					}
+				? { pageInfo: { hasNextPage: true, endCursor: `edits-${number}` }, nodes: edits.slice(0, 100) }
 				: connection(after ? edits.slice(100) : edits);
 		};
 		// #10's final head got a bot's review with one thread, which the agent fixed.
@@ -1617,14 +1125,7 @@ describe("usage", () => {
 					? more.edits[number][0].editedAt
 					: null,
 			headRefOid: "b".repeat(40),
-			commits: connection([
-				{
-					commit: {
-						oid: "b".repeat(40),
-						committedDate: "2026-11-06T14:00:00Z",
-					},
-				},
-			]),
+			commits: connection([{ commit: { oid: "b".repeat(40), committedDate: "2026-11-06T14:00:00Z" } }]),
 			reviews: connection(
 				number === 10
 					? [
@@ -1686,18 +1187,9 @@ describe("usage", () => {
 							},
 						},
 					});
-				if (
-					typeof variables.number === "number" &&
-					typeof variables.userContentEdits === "string"
-				)
-					return json({
-						data: {
-							repository: { pullRequest: activity(variables.number, true) },
-						},
-					});
-				const numbers = [...query.matchAll(/p(\d+): pullRequest/g)].map(
-					(match) => Number(match[1]),
-				);
+				if (typeof variables.number === "number" && typeof variables.userContentEdits === "string")
+					return json({ data: { repository: { pullRequest: activity(variables.number, true) } } });
+				const numbers = [...query.matchAll(/p(\d+): pullRequest/g)].map((match) => Number(match[1]));
 				return json({
 					data: {
 						repository: Object.fromEntries(
@@ -1720,18 +1212,13 @@ describe("usage", () => {
 					fork: false,
 				});
 			// A transferred repository: GitHub redirects its former name to the current one.
-			if (url.pathname === "/repos/old/proj")
-				return json({ owner: { login: "Acme" }, name: "proj" });
+			if (url.pathname === "/repos/old/proj") return json({ owner: { login: "Acme" }, name: "proj" });
 			if (url.pathname === "/repos/acme/proj/pulls") return json(pulls);
 			if (url.pathname === "/repos/acme/proj/contents/RISK.md")
 				return json({
-					content: Buffer.from(
-						"# Risk\n\n## Low\n\n- `test/` - only tests\n",
-					).toString("base64"),
+					content: Buffer.from("# Risk\n\n## Low\n\n- `test/` - only tests\n").toString("base64"),
 				});
-			const files = /^\/repos\/acme\/proj\/pulls\/(\d+)\/files$/.exec(
-				url.pathname,
-			);
+			const files = /^\/repos\/acme\/proj\/pulls\/(\d+)\/files$/.exec(url.pathname);
 			if (files) {
 				const number = Number(files[1]);
 				// GitHub lists at most 3000 files, so a list that long may be cut short.
@@ -1740,11 +1227,7 @@ describe("usage", () => {
 					const next = new URL(url);
 					next.searchParams.set("page", String(page + 1));
 					return new Response(
-						JSON.stringify(
-							Array.from({ length: 100 }, (_, i) => ({
-								filename: `src/${page}/${i}.ts`,
-							})),
-						),
+						JSON.stringify(Array.from({ length: 100 }, (_, i) => ({ filename: `src/${page}/${i}.ts` }))),
 						{
 							headers: {
 								"content-type": "application/json",
@@ -1755,12 +1238,7 @@ describe("usage", () => {
 				}
 				return json(
 					number === 10
-						? [
-								{
-									filename: "test/new.test.ts",
-									previous_filename: "test/old.test.ts",
-								},
-							]
+						? [{ filename: "test/new.test.ts", previous_filename: "test/old.test.ts" }]
 						: [{ filename: "src/a.ts" }],
 				);
 			}
@@ -1768,8 +1246,7 @@ describe("usage", () => {
 				return json({ permission: "write" });
 			if (url.pathname === "/repos/acme/proj/collaborators/reader/permission")
 				return json({ permission: "read" });
-			if (url.pathname === "/repos/acme/proj/pulls/98")
-				return new Response("forbidden", { status: 403 });
+			if (url.pathname === "/repos/acme/proj/pulls/98") return new Response("forbidden", { status: 403 });
 			if (url.pathname === "/repos/acme/proj/pulls/2")
 				return json(
 					pr(2, "old/b", body2, "2026-10-19T00:00:00Z", {
@@ -1811,34 +1288,20 @@ describe("usage", () => {
 				// Two Codex sessions naming the same former name, and a Claude one with no repository in their directory.
 				exported(FORMER, "gpt-6.2-sol", "high", 1, {
 					cwd,
-					repositories: [
-						"https://github.com/old/proj.git",
-						"https://github.com/acme/proj.git",
-					],
+					repositories: ["https://github.com/old/proj.git", "https://github.com/acme/proj.git"],
 				}),
-				exported(
-					"77777777-7777-7777-7777-777777777777",
-					"gpt-6.2-sol",
-					"high",
-					1,
-					{
-						cwd,
-						repositories: ["https://github.com/old/proj.git"],
-					},
-				),
-				exported(BORROWED, "claude-opus-5-5", "high", 2, {
+				exported("77777777-7777-7777-7777-777777777777", "gpt-6.2-sol", "high", 1, {
 					cwd,
-					repositories: null,
+					repositories: ["https://github.com/old/proj.git"],
 				}),
+				exported(BORROWED, "claude-opus-5-5", "high", 2, { cwd, repositories: null }),
 			],
 		});
 		const report = await usage(root, { since: "2026-11-05" }, deps(sessions));
 		const ten = report.pulls.find((p) => p.number === 10)!;
 		const on = ten.sessions.map((s) => s.session);
 		expect(on).toEqual(expect.arrayContaining([FORMER, BORROWED]));
-		expect(requests.filter((path) => path === "/repos/old/proj")).toHaveLength(
-			1,
-		);
+		expect(requests.filter((path) => path === "/repos/old/proj")).toHaveLength(1);
 		// A name GitHub does not serve stays as recorded, so another repository's branch of the same name is still no match.
 		expect(on).not.toContain(OTHER);
 	});
@@ -1848,26 +1311,12 @@ describe("usage", () => {
 		const REUSED = "99999999-9999-9999-9999-999999999999";
 		const BEFORE = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
 		const RECORDED = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
-		const branches = [
-			{
-				name: "quest/m0/a",
-				first: "2026-11-06T10:30:00Z",
-				last: "2026-11-06T10:40:00Z",
-			},
-		];
+		const branches = [{ name: "quest/m0/a", first: "2026-11-06T10:30:00Z", last: "2026-11-06T10:40:00Z" }];
 		const { root, deps, sessions } = setup({
 			sessions: [
 				// Deleted checkouts token-max resolves nothing for, each in a folder of its own.
-				exported(STARTED, "claude-opus-5-5", "high", 1, {
-					cwd: removed(),
-					repositories: null,
-					branches,
-				}),
-				exported(BEFORE, "claude-opus-5-5", "high", 1, {
-					cwd: removed(),
-					repositories: null,
-					branches,
-				}),
+				exported(STARTED, "claude-opus-5-5", "high", 1, { cwd: removed(), repositories: null, branches }),
+				exported(BEFORE, "claude-opus-5-5", "high", 1, { cwd: removed(), repositories: null, branches }),
 				// Its folder now holds a checkout of another repository, which token-max resolves.
 				exported(REUSED, "claude-opus-5-5", "high", 1, {
 					cwd: removed(),
@@ -1885,22 +1334,12 @@ describe("usage", () => {
 		});
 		const started = (_harness: string, session: string) =>
 			[STARTED, REUSED].includes(session)
-				? {
-						origin: "acme/proj",
-						repositories: ["acme/proj"],
-						branch: "t3/scratch",
-					}
+				? { origin: "acme/proj", repositories: ["acme/proj"], branch: "t3/scratch" }
 				: session === RECORDED
 					? { origin: "other/repo", repositories: ["other/repo"], branch: null }
 					: null;
-		const report = await usage(
-			root,
-			{ since: "2026-11-05" },
-			{ ...deps(sessions), started: () => started },
-		);
-		const on = report.pulls
-			.find((p) => p.number === 10)!
-			.sessions.map((s) => s.session);
+		const report = await usage(root, { since: "2026-11-05" }, { ...deps(sessions), started: () => started });
+		const on = report.pulls.find((p) => p.number === 10)!.sessions.map((s) => s.session);
 		expect(on).toEqual(expect.arrayContaining([STARTED, REUSED, RECORDED]));
 		// One that started before Quest's hooks kept starts has no repository to count toward, as before.
 		expect(on).not.toContain(BEFORE);
@@ -1909,9 +1348,7 @@ describe("usage", () => {
 		const kept = (r: typeof report) =>
 			r.pulls.map((p) => [
 				p.number,
-				p.sessions
-					.map((s) => s.session)
-					.filter((id) => ![STARTED, REUSED, RECORDED].includes(id!)),
+				p.sessions.map((s) => s.session).filter((id) => ![STARTED, REUSED, RECORDED].includes(id!)),
 			]);
 		expect(kept(report)).toEqual(kept(without));
 	});
@@ -1924,13 +1361,7 @@ describe("usage", () => {
 				exported(MOVED, "gpt-6.2-sol", "high", 1, {
 					repositories: ["https://github.com/acme/proj.git"],
 					repositoriesSource: "recorded",
-					branches: [
-						{
-							name: "t3code/start",
-							first: "2026-11-06T10:00:00Z",
-							last: "2026-11-06T10:00:00Z",
-						},
-					],
+					branches: [{ name: "t3code/start", first: "2026-11-06T10:00:00Z", last: "2026-11-06T10:00:00Z" }],
 				}),
 			],
 		});
@@ -1947,13 +1378,7 @@ describe("usage", () => {
 			],
 		};
 		const on = async (started: typeof noted | null) =>
-			(
-				await usage(
-					root,
-					{ since: "2026-11-05" },
-					{ ...deps(sessions), started: () => () => started },
-				)
-			).pulls
+			(await usage(root, { since: "2026-11-05" }, { ...deps(sessions), started: () => () => started })).pulls
 				.find((p) => p.number === 10)!
 				.sessions.map((s) => s.session);
 		expect(await on(noted)).toContain(MOVED);
@@ -1971,38 +1396,18 @@ describe("usage", () => {
 			const copiedCheckout = removed();
 			const { root, deps, sessions } = setup({
 				sessions: [
-					exported(recovered, "claude-opus-5-5", "high", 1, {
-						cwd: removed(),
-						repositories: null,
-					}),
+					exported(recovered, "claude-opus-5-5", "high", 1, { cwd: removed(), repositories: null }),
 					exported(recovered, "claude-opus-5-5", "high", 2, {
 						host: "box",
 						cwd: removed(),
 						repositories: null,
 						branches: [],
 					}),
-					exported(fallback, "claude-opus-5-5", "high", 3, {
-						host: "box",
-						cwd: removed(),
-					}),
-					exported(before, "claude-opus-5-5", "high", 4, {
-						host: "box",
-						cwd: removed(),
-						repositories: null,
-					}),
-					exported(copied, "claude-opus-5-5", "high", 5, {
-						cwd: copiedCheckout,
-						repositories: null,
-					}),
-					exported(copied, "claude-opus-5-5", "high", 5, {
-						host: "box",
-						cwd: removed(),
-						repositories: null,
-					}),
-					exported(neighbor, "claude-opus-5-5", "high", 6, {
-						cwd: copiedCheckout,
-						repositories: null,
-					}),
+					exported(fallback, "claude-opus-5-5", "high", 3, { host: "box", cwd: removed() }),
+					exported(before, "claude-opus-5-5", "high", 4, { host: "box", cwd: removed(), repositories: null }),
+					exported(copied, "claude-opus-5-5", "high", 5, { cwd: copiedCheckout, repositories: null }),
+					exported(copied, "claude-opus-5-5", "high", 5, { host: "box", cwd: removed(), repositories: null }),
+					exported(neighbor, "claude-opus-5-5", "high", 6, { cwd: copiedCheckout, repositories: null }),
 				],
 			});
 			const remote = join(tempDir(), "remote state");
@@ -2063,17 +1468,12 @@ exec sh -c "$*"
 						...github,
 					},
 				);
-				expect(
-					report.pulls[0]!.sessions.filter((s) => s.host === "box").map(
-						(s) => s.session,
-					),
-				).toEqual([recovered, fallback]);
-				expect(
-					report.pulls[0]!.sessions.find((s) => s.session === copied)?.host,
-				).toBeNull();
-				expect(
-					report.pulls[0]!.sessions.some((s) => s.session === neighbor),
-				).toBe(false);
+				expect(report.pulls[0]!.sessions.filter((s) => s.host === "box").map((s) => s.session)).toEqual([
+					recovered,
+					fallback,
+				]);
+				expect(report.pulls[0]!.sessions.find((s) => s.session === copied)?.host).toBeNull();
+				expect(report.pulls[0]!.sessions.some((s) => s.session === neighbor)).toBe(false);
 			} finally {
 				unstubAllEnvs();
 			}
@@ -2085,9 +1485,7 @@ exec sh -c "$*"
 		const UPSTREAM = "dddddddd-dddd-dddd-dddd-dddddddddddd";
 		const MIRRORED = "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee";
 		const HELPER = "ffffffff-ffff-ffff-ffff-ffffffffffff";
-		const on = (name: string) => [
-			{ name, first: "2026-11-06T10:30:00Z", last: "2026-11-06T10:40:00Z" },
-		];
+		const on = (name: string) => [{ name, first: "2026-11-06T10:30:00Z", last: "2026-11-06T10:40:00Z" }];
 		// A Codex log records the upstream origin fetches from, not the fork it pushes to.
 		const codex = (session: string, branch: string) =>
 			exported(session, "gpt-6.2-sol", "high", 1, {
@@ -2118,23 +1516,12 @@ exec sh -c "$*"
 		});
 		const started = (_harness: string, session: string) =>
 			[FORKED, UPSTREAM, HELPER].includes(session)
-				? {
-						origin: "acme/proj",
-						repositories: ["acme/proj", "fork/proj"],
-						branch: null,
-					}
+				? { origin: "acme/proj", repositories: ["acme/proj", "fork/proj"], branch: null }
 				: session === MIRRORED
 					? { origin: null, repositories: ["fork/proj"], branch: null }
 					: null;
-		const report = await usage(
-			root,
-			{ since: "2026-11-05" },
-			{ ...deps(sessions), started: () => started },
-		);
-		const of = (number: number) =>
-			report.pulls
-				.find((p) => p.number === number)!
-				.sessions.map((s) => s.session);
+		const report = await usage(root, { since: "2026-11-05" }, { ...deps(sessions), started: () => started });
+		const of = (number: number) => report.pulls.find((p) => p.number === number)!.sessions.map((s) => s.session);
 		expect(of(20)).toEqual(expect.arrayContaining([FORKED, MIRRORED, HELPER]));
 		expect(of(10)).toContain(UPSTREAM);
 	});
@@ -2143,9 +1530,7 @@ exec sh -c "$*"
 		const FORKED = "cccccccc-cccc-cccc-cccc-cccccccccccc";
 		const BORROWER = "dddddddd-dddd-dddd-dddd-dddddddddddd";
 		const folder = removed();
-		const on = (name: string) => [
-			{ name, first: "2026-11-06T10:30:00Z", last: "2026-11-06T10:40:00Z" },
-		];
+		const on = (name: string) => [{ name, first: "2026-11-06T10:30:00Z", last: "2026-11-06T10:40:00Z" }];
 		const { root, deps, sessions } = setup({
 			pulls: [
 				// The fork also heads a PR from #10's branch.
@@ -2170,22 +1555,9 @@ exec sh -c "$*"
 			],
 		});
 		const started = (_harness: string, session: string) =>
-			session === FORKED
-				? {
-						origin: "acme/proj",
-						repositories: ["acme/proj", "fork/proj"],
-						branch: null,
-					}
-				: null;
-		const report = await usage(
-			root,
-			{ since: "2026-11-05" },
-			{ ...deps(sessions), started: () => started },
-		);
-		const of = (number: number) =>
-			report.pulls
-				.find((p) => p.number === number)
-				?.sessions.map((s) => s.session);
+			session === FORKED ? { origin: "acme/proj", repositories: ["acme/proj", "fork/proj"], branch: null } : null;
+		const report = await usage(root, { since: "2026-11-05" }, { ...deps(sessions), started: () => started });
+		const of = (number: number) => report.pulls.find((p) => p.number === number)?.sessions.map((s) => s.session);
 		// It matches as on main, by the upstream alone, rather than going unmatched between the upstream and the fork.
 		expect(of(10)).toContain(BORROWER);
 		expect(of(21) ?? []).not.toContain(BORROWER);
@@ -2201,35 +1573,19 @@ exec sh -c "$*"
 			{ ...base, github: () => ({ ...base.github(), now: () => now }) },
 		);
 		// #10 merged on 2026-11-07; #11 names it, but opened the day before, so it found no escape.
-		expect(report.pulls.find((p) => p.number === 10)!.escaped).toEqual({
-			7: false,
-			28: null,
-		});
-		expect(usageLines(report).join("\n")).toContain(
-			"  escaped: no within 7 days\n",
-		);
+		expect(report.pulls.find((p) => p.number === 10)!.escaped).toEqual({ 7: false, 28: null });
+		expect(usageLines(report).join("\n")).toContain("  escaped: no within 7 days\n");
 	});
 
 	test("counts each session with no ID apart in the spend rollup", async () => {
 		const { root, deps, sessions } = setup();
 		const known = sessions.find((s) => s.id === CLAUDE)!;
 		// Same host and span, told apart by their transcripts.
-		const anonymous = [1, 2].map((n) => ({
-			...known,
-			id: null,
-			files: [`/t/${n}.jsonl`],
-		}));
-		const report = await usage(
-			root,
-			{ since: "2026-11-05" },
-			deps([...sessions, ...anonymous]),
-		);
+		const anonymous = [1, 2].map((n) => ({ ...known, id: null, files: [`/t/${n}.jsonl`] }));
+		const report = await usage(root, { since: "2026-11-05" }, deps([...sessions, ...anonymous]));
 		const spent = known.models[0]!;
 		const row = report.spend.find(
-			(s) =>
-				s.role === "implementing" &&
-				s.model === spent.model &&
-				s.effort === (spent.effort ?? "unknown"),
+			(s) => s.role === "implementing" && s.model === spent.model && s.effort === (spent.effort ?? "unknown"),
 		)!;
 		expect([row.sessions, row.cost]).toEqual([3, 3 * known.cost]);
 	});
@@ -2237,35 +1593,19 @@ exec sh -c "$*"
 	test("rolls up the decisions each local session asked in the window by rules, category, and asker", async () => {
 		const { root, deps, sessions } = setup();
 		const questions = [
-			{
-				question: "Which store?",
-				header: "Store",
-				options: [{ label: "R2 (Recommended)" }, { label: "D1" }],
-			},
+			{ question: "Which store?", header: "Store", options: [{ label: "R2 (Recommended)" }, { label: "D1" }] },
 		];
 		const ask = (id: string, at: string, answeredAt: string, pick: string) => [
 			{
 				type: "assistant",
 				timestamp: at,
-				message: {
-					content: [
-						{
-							type: "tool_use",
-							id,
-							name: "AskUserQuestion",
-							input: { questions },
-						},
-					],
-				},
+				message: { content: [{ type: "tool_use", id, name: "AskUserQuestion", input: { questions } }] },
 			},
 			{
 				type: "user",
 				timestamp: answeredAt,
 				cwd: "/w",
-				message: {
-					role: "user",
-					content: [{ type: "tool_result", tool_use_id: id, content: "ok" }],
-				},
+				message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: "ok" }] },
 				toolUseResult: { questions, answers: { "Which store?": pick } },
 			},
 		];
@@ -2275,20 +1615,13 @@ exec sh -c "$*"
 			[
 				// Asked before the window, so left out of the report though it keeps its index.
 				...ask("q0", "2026-11-01T10:00:00Z", "2026-11-01T10:01:00Z", "D1"),
-				...ask(
-					"q1",
-					"2026-11-06T10:05:00Z",
-					"2026-11-06T10:06:00Z",
-					"R2 (Recommended)",
-				),
+				...ask("q1", "2026-11-06T10:05:00Z", "2026-11-06T10:06:00Z", "R2 (Recommended)"),
 				...ask("q2", "2026-11-06T10:07:00Z", "2026-11-06T10:10:00Z", "D1"),
 			]
 				.map((line) => JSON.stringify(line))
 				.join("\n") + "\n",
 		);
-		const local = sessions.map((s) =>
-			s.id === CLAUDE ? { ...s, files: [path] } : s,
-		);
+		const local = sessions.map((s) => (s.id === CLAUDE ? { ...s, files: [path] } : s));
 		const report = await usage(root, { since: "2026-11-05" }, deps(local));
 		expect(report.decisions).toEqual([
 			{
@@ -2307,10 +1640,7 @@ exec sh -c "$*"
 				agreed: 1,
 				otherOption: 1,
 				override: 0,
-				agreement: expect.objectContaining({
-					low: expect.any(Number),
-					high: expect.any(Number),
-				}),
+				agreement: expect.objectContaining({ low: expect.any(Number), high: expect.any(Number) }),
 				medianAnswerMs: 120_000,
 				// #11 names #10 under `## Caused by`, but opened before #10 merged, so it found no escape; #10 counts once
 				// for its two decisions.
@@ -2323,14 +1653,8 @@ exec sh -c "$*"
 			/unknown\s+scope\s+implementing\s+claude\s+claude-opus-5-5\s+high\s+-\s+2 asked on 1 PRs; agreed 1\/2 \(9-91%\), 1 other option, 0 overridden; median answer 2m; escaped 0\/1 \(0-79%\)/,
 		);
 		// Narrowed, each decision counts on the PR it was answered on.
-		expect(
-			(await usage(root, { since: "2026-11-05", pr: 10 }, deps(local)))
-				.decisions,
-		).toHaveLength(1);
-		expect(
-			(await usage(root, { since: "2026-11-05", pr: 11 }, deps(local)))
-				.decisions,
-		).toEqual([]);
+		expect((await usage(root, { since: "2026-11-05", pr: 10 }, deps(local))).decisions).toHaveLength(1);
+		expect((await usage(root, { since: "2026-11-05", pr: 11 }, deps(local))).decisions).toEqual([]);
 	});
 
 	test("reports a planning session's decisions before its PR opens, and the sessions it cannot read", async () => {
@@ -2338,23 +1662,11 @@ exec sh -c "$*"
 		const { root, deps, sessions } = setup({
 			sessions: [
 				exported(PLANNER, "claude-opus-5-5", "high", 1, {
-					branches: [
-						{
-							name: "quest-plan/x",
-							first: "2026-11-06T10:05:00Z",
-							last: "2026-11-06T10:06:00Z",
-						},
-					],
+					branches: [{ name: "quest-plan/x", first: "2026-11-06T10:05:00Z", last: "2026-11-06T10:06:00Z" }],
 				}),
 			],
 		});
-		const questions = [
-			{
-				question: "Split it?",
-				header: "Split",
-				options: [{ label: "Yes (Recommended)" }],
-			},
-		];
+		const questions = [{ question: "Split it?", header: "Split", options: [{ label: "Yes (Recommended)" }] }];
 		const planned = join(tempDir(), `${PLANNER}.jsonl`);
 		writeFileSync(
 			planned,
@@ -2366,40 +1678,22 @@ exec sh -c "$*"
 					cwd: "/w",
 					message: {
 						role: "user",
-						content: [
-							{
-								type: "text",
-								text: "Base directory for this skill: /s/quest-plan",
-							},
-						],
+						content: [{ type: "text", text: "Base directory for this skill: /s/quest-plan" }],
 					},
 				},
 				{
 					type: "assistant",
 					timestamp: "2026-11-06T10:05:00Z",
 					message: {
-						content: [
-							{
-								type: "tool_use",
-								id: "q",
-								name: "AskUserQuestion",
-								input: { questions },
-							},
-						],
+						content: [{ type: "tool_use", id: "q", name: "AskUserQuestion", input: { questions } }],
 					},
 				},
 				{
 					type: "user",
 					timestamp: "2026-11-06T10:06:00Z",
 					cwd: "/w",
-					message: {
-						role: "user",
-						content: [{ type: "tool_result", tool_use_id: "q", content: "ok" }],
-					},
-					toolUseResult: {
-						questions,
-						answers: { "Split it?": "Yes (Recommended)" },
-					},
+					message: { role: "user", content: [{ type: "tool_result", tool_use_id: "q", content: "ok" }] },
+					toolUseResult: { questions, answers: { "Split it?": "Yes (Recommended)" } },
 				},
 			]
 				.map((line) => JSON.stringify(line))
@@ -2417,62 +1711,30 @@ exec sh -c "$*"
 						: s,
 		);
 		const report = await usage(root, { since: "2026-11-05" }, deps(local));
-		expect(
-			report.decisions.map((d) => [
-				d.category,
-				d.role,
-				d.asked,
-				d.pulls,
-				d.agreed,
-			]),
-		).toEqual([["plan", "planning", 1, 0, 1]]);
+		expect(report.decisions.map((d) => [d.category, d.role, d.asked, d.pulls, d.agreed])).toEqual([
+			["plan", "planning", 1, 0, 1],
+		]);
 		expect(report.unreadDecisions).toEqual(
 			expect.arrayContaining([
-				{
-					harness: "claude",
-					session: CLAUDE,
-					error: expect.stringContaining("not JSON"),
-				},
-				{
-					harness: "codex",
-					session: ITERATE,
-					error: "token-max could not read 3 of its lines",
-				},
+				{ harness: "claude", session: CLAUDE, error: expect.stringContaining("not JSON") },
+				{ harness: "codex", session: ITERATE, error: "token-max could not read 3 of its lines" },
 			]),
 		);
 		expect(usageLines(report).join("\n")).toContain(
 			`Decisions unread: ${report.unreadDecisions.length} sessions' transcripts`,
 		);
 		// Narrowed to a PR, a session on no PR is not reported.
-		const narrowed = await usage(
-			root,
-			{ since: "2026-11-05", pr: 10 },
-			deps(local),
-		);
+		const narrowed = await usage(root, { since: "2026-11-05", pr: 10 }, deps(local));
 		expect(narrowed.decisions).toEqual([]);
 	});
 
 	test("ties each session to its PR and role, and rolls up spend and accuracy", async () => {
 		const { root, deps, sessions, calls } = setup();
-		const report = await usage(
-			root,
-			{ since: "2026-11-05", ssh: ["box"] },
-			deps(sessions),
-		);
+		const report = await usage(root, { since: "2026-11-05", ssh: ["box"] }, deps(sessions));
 		expect(calls).toEqual([[new Date("2026-11-05T00:00:00"), ["box"]]]);
-		expect(report.pulls.map((p) => p.number)).toEqual([
-			11, 10, 9, 7, 13, 5, 6, 3, 4, 12,
-		]);
+		expect(report.pulls.map((p) => p.number)).toEqual([11, 10, 9, 7, 13, 5, 6, 3, 4, 12]);
 		const ten = report.pulls.find((p) => p.number === 10)!;
-		expect(
-			ten.sessions.map((s) => [
-				s.host,
-				s.harness,
-				s.session,
-				s.role,
-				s.models[0]!.effort,
-			]),
-		).toEqual([
+		expect(ten.sessions.map((s) => [s.host, s.harness, s.session, s.role, s.models[0]!.effort])).toEqual([
 			[null, "claude", CLAUDE, "implementing", "high"],
 			[null, "codex", THREAD, "reviewing", "high"],
 			[null, "codex", ITERATE, "iterating", "high"],
@@ -2483,9 +1745,7 @@ exec sh -c "$*"
 		// #12 names #10 too, but closed without merging.
 		expect(ten.fixedBy).toEqual([11]);
 		expect(report.folded).toEqual({ copies: 1, hosts: ["box"] });
-		expect(report.incomplete).toEqual([
-			{ host: null, harness: "claude", session: GONE, skippedLines: 2 },
-		]);
+		expect(report.incomplete).toEqual([{ host: null, harness: "claude", session: GONE, skippedLines: 2 }]);
 		expect(ten.implementers).toEqual([
 			{
 				harness: "Claude Code",
@@ -2516,9 +1776,7 @@ exec sh -c "$*"
 			},
 		]);
 		expect(ten.unread).toEqual(["Implementer: Claude Code, Some Model"]);
-		expect(usageLines(report)).toContain(
-			"  unread: Implementer: Claude Code, Some Model",
-		);
+		expect(usageLines(report)).toContain("  unread: Implementer: Claude Code, Some Model");
 		expect(report.pulls.find((p) => p.number === 9)!.sessions).toEqual([]);
 		expect(report.pulls.find((p) => p.number === 7)!.sessions).toEqual([]);
 		expect(report.unattributed).toEqual({
@@ -2530,9 +1788,7 @@ exec sh -c "$*"
 			cost: 30,
 			complete: false,
 		});
-		expect(
-			report.spend.map((s) => [s.size, s.role, s.harness, s.cost]),
-		).toEqual([
+		expect(report.spend.map((s) => [s.size, s.role, s.harness, s.cost])).toEqual([
 			["L", "implementing", "claude", 0.5],
 			["L", "implementing", "claude", 5],
 			["L", "iterating", "codex", 2],
@@ -2556,23 +1812,12 @@ exec sh -c "$*"
 			settled: 1,
 			open: 1,
 		};
-		const codex = (n: number) =>
-			report.pulls.find((p) => p.number === n)!.review[0]!.tally;
+		const codex = (n: number) => report.pulls.find((p) => p.number === n)!.review[0]!.tally;
 		expect([codex(5), codex(6)].map((t) => [t!.settled, t!.open])).toEqual([
 			[1, 0],
 			[0, 1],
 		]);
-		expect(
-			report.accuracy.map((a) => [
-				a.size,
-				a.model,
-				a.pulls,
-				a.reviewed,
-				a.score,
-				a.tally,
-				a.fixes,
-			]),
-		).toEqual([
+		expect(report.accuracy.map((a) => [a.size, a.model, a.pulls, a.reviewed, a.score, a.tally, a.fixes])).toEqual([
 			["S", "gpt-6.2-sol", 1, 1, 17, tally, 1],
 			["L", "claude-opus-5-5", 7, 5, 85, five, 1],
 		]);
@@ -2580,43 +1825,23 @@ exec sh -c "$*"
 		// sub-agent, which no line names, to the PR's main writer; the risk classifier's session is not writing. Its
 		// other reviewers record no first round, so no PR counts toward the writers' first rounds.
 		// Only #10's earlier body hands it back, which counts for both of its writers.
-		expect(
-			report.pulls.filter((p) => p.handedBack).map((p) => p.number),
-		).toEqual([10]);
+		expect(report.pulls.filter((p) => p.handedBack).map((p) => p.number)).toEqual([10]);
 		expect(report.accuracy.map((a) => a.handedBack)).toEqual([1, 1]);
-		expect(
-			report.accuracy.map((a) => [
-				a.spent.pulls,
-				a.spent.cost,
-				a.firstRounds.pulls,
-			]),
-		).toEqual([
+		expect(report.accuracy.map((a) => [a.spent.pulls, a.spent.cost, a.firstRounds.pulls])).toEqual([
 			[1, 2, 0],
 			[1, 5.5, 0],
 		]);
 		// The routed Sol reviewer over #10, #5, #6, and #3, each branch's latest record, with its first rounds; its
 		// session and sub-agent price it on #10.
-		const sol = report.reviewers.find(
-			(r) => r.size === "L" && r.model === "gpt-6.2-sol" && !r.shadow,
-		)!;
-		expect([
-			sol.reviewed,
-			sol.tally.rounds,
-			sol.firstRounds,
-			sol.spent.pulls,
-			sol.spent.cost,
-		]).toEqual([
+		const sol = report.reviewers.find((r) => r.size === "L" && r.model === "gpt-6.2-sol" && !r.shadow)!;
+		expect([sol.reviewed, sol.tally.rounds, sol.firstRounds, sol.spent.pulls, sol.spent.cost]).toEqual([
 			4,
 			9,
 			{ pulls: 4, findings: { high: 4, medium: 0, low: 0 } },
 			1,
 			1.25,
 		]);
-		expect(
-			report.reviewers
-				.filter((r) => r.size === "L")
-				.map((r) => [r.model, r.effort, r.shadow]),
-		).toEqual([
+		expect(report.reviewers.filter((r) => r.size === "L").map((r) => [r.model, r.effort, r.shadow])).toEqual([
 			["claude-opus-5-5", "high", false],
 			["gpt-6.2-sol", "high", false],
 			["gpt-6.2-sol", "medium", true],
@@ -2679,15 +1904,7 @@ exec sh -c "$*"
 		// #11 breaks down by culprit, #2 read from GitHub; #12 never merged, and #99 is no PR.
 		expect(report.unreadCauses).toEqual([99]);
 		expect(text).toContain("Culprit PRs unread: #99.");
-		expect(
-			report.breakages.map((b) => [
-				b.culprit?.number,
-				b.fix,
-				b.found,
-				b.reviewer,
-				b.at,
-			]),
-		).toEqual([
+		expect(report.breakages.map((b) => [b.culprit?.number, b.fix, b.found, b.reviewer, b.at])).toEqual([
 			[10, 11, "reviewer", "Pullfrog", "2026-11-06T20:00:00.000Z"],
 			[2, 11, "customer", null, "2026-11-06T20:00:00.000Z"],
 		]);
@@ -2700,10 +1917,7 @@ exec sh -c "$*"
 			writers: [{ harness: "Codex", model: "gpt-6.2-sol", effort: "low" }],
 			reviewers: [],
 		});
-		expect(report.breakages[0]!.culprit).toMatchObject({
-			tier: "high",
-			size: "L",
-		});
+		expect(report.breakages[0]!.culprit).toMatchObject({ tier: "high", size: "L" });
 		expect(text).toContain(
 			"Breakages, by the merged fix naming its culprit under ## Caused by:\n" +
 				"   #10  high, L, written by claude-opus-5-5 high, gpt-6.2-sol medium, reviewed by gpt-6.2-sol high, other-model-1 high, claude-opus-5-5 high, gpt-6.2-sol medium; fixed by #11, found by reviewer Pullfrog, opened before it merged\n" +
@@ -2711,24 +1925,8 @@ exec sh -c "$*"
 		);
 		// #10 is the one PR with a tier, and a later PR fixed it; #11, #5, and #6 of the rest merged.
 		expect(report.tiers).toEqual([
-			{
-				tier: "high",
-				pulls: 1,
-				merged: 1,
-				raised: 1,
-				overridden: 0,
-				culprits: 1,
-				person: 0,
-			},
-			{
-				tier: null,
-				pulls: 9,
-				merged: 3,
-				raised: 0,
-				overridden: 0,
-				culprits: 0,
-				person: 0,
-			},
+			{ tier: "high", pulls: 1, merged: 1, raised: 1, overridden: 0, culprits: 1, person: 0 },
+			{ tier: null, pulls: 9, merged: 3, raised: 0, overridden: 0, culprits: 0, person: 0 },
 		]);
 		expect(text).toContain(
 			"By risk tier:\n   high  1 PRs, 1 merged, 1 raised by a reviewer, 0 overridden, 1 later fixed; waited on a person 0s\n   -     9 PRs, 3 merged, 0 raised by a reviewer, 0 overridden, 0 later fixed; waited on a person 0s",
@@ -2746,9 +1944,7 @@ exec sh -c "$*"
 				"   test/   1 merged, 0 low, 1 later fixed; waited on a person 0s\n" +
 				"  paths cut short, counted under none: #11\n",
 		);
-		expect(text).toContain(
-			"findings 2 (high 1, low 1): fixed 1, refuted 0, settled 1, open 0\n",
-		);
+		expect(text).toContain("findings 2 (high 1, low 1): fixed 1, refuted 0, settled 1, open 0\n");
 		expect(text).toContain(
 			"online review: rabbit[bot], at the final head; 1 finding: 1 accepted, 0 declined, 0 unclassified, 0 unanswered",
 		);
@@ -2772,14 +1968,7 @@ exec sh -c "$*"
 
 	test("reports the part of a review record it cannot read on its PR and reads the rest", async () => {
 		const record = (...lines: string[]) =>
-			[
-				"## Review",
-				"",
-				"Rewritten by `quest review` after each round.",
-				"",
-				...lines,
-				"",
-			].join("\n");
+			["## Review", "", "Rewritten by `quest review` after each round.", "", ...lines, ""].join("\n");
 		const head = `- Head: ${"a".repeat(40)}`;
 		const reviewer = "- Reviewer: Codex, gpt-6.2-sol, high effort";
 		// #30's tier survives its garbled Rounds line, and #31's reviewer its garbled Risk line.
@@ -2792,27 +1981,19 @@ exec sh -c "$*"
 		);
 		const { root, deps, sessions } = setup({
 			pulls: [
-				pr(30, "quest/m0/bad", garbledRounds, "2026-11-06T00:00:00Z", {
-					updated_at: "2026-11-07T00:00:00Z",
-				}),
-				pr(31, "quest/m0/worse", garbledRisk, "2026-11-06T00:00:00Z", {
-					updated_at: "2026-11-07T00:00:00Z",
-				}),
+				pr(30, "quest/m0/bad", garbledRounds, "2026-11-06T00:00:00Z", { updated_at: "2026-11-07T00:00:00Z" }),
+				pr(31, "quest/m0/worse", garbledRisk, "2026-11-06T00:00:00Z", { updated_at: "2026-11-07T00:00:00Z" }),
 			],
 		});
 		const report = await usage(root, { since: "2026-11-05" }, deps(sessions));
 		const rounds = report.pulls.find((p) => p.number === 30)!;
 		expect(rounds.review).toEqual([]);
 		expect(rounds.risk?.tier).toBe("high");
-		expect(rounds.unreadReview).toBe(
-			"the ## Review record's Rounds line is malformed: garbled",
-		);
+		expect(rounds.unreadReview).toBe("the ## Review record's Rounds line is malformed: garbled");
 		const risk = report.pulls.find((p) => p.number === 31)!;
 		expect(risk.review.map((r) => r.model)).toEqual(["gpt-6.2-sol"]);
 		expect(risk.risk).toBeNull();
-		expect(risk.unreadReview).toBe(
-			"the ## Review record's risk is malformed: garbled",
-		);
+		expect(risk.unreadReview).toBe("the ## Review record's risk is malformed: garbled");
 		expect(report.pulls.find((p) => p.number === 10)!.unreadReview).toBeNull();
 		expect(usageLines(report).join("\n")).toContain(
 			"  unread review: the ## Review record's Rounds line is malformed: garbled",
@@ -2845,9 +2026,7 @@ exec sh -c "$*"
 				"",
 			].join("\n");
 		const armed = (number: number, branch: string, ...lines: string[]) =>
-			pr(number, branch, models(...lines), "2026-11-06T00:00:00Z", {
-				updated_at: "2026-11-06T00:00:00Z",
-			});
+			pr(number, branch, models(...lines), "2026-11-06T00:00:00Z", { updated_at: "2026-11-06T00:00:00Z" });
 		const { root, deps, sessions } = setup({
 			pulls: [
 				armed(
@@ -2870,12 +2049,7 @@ exec sh -c "$*"
 					"- Implementer: Claude Code, claude-opus-5-5, medium effort (arm A)",
 				),
 				// A fallback to Sol names no arm, so it counts in none; an iterate naming the other arm leaves its PR in its first.
-				armed(
-					23,
-					"quest/m0/off",
-					"- Size: M",
-					"- Implementer: Codex, gpt-6.2-sol, high effort",
-				),
+				armed(23, "quest/m0/off", "- Size: M", "- Implementer: Codex, gpt-6.2-sol, high effort"),
 				armed(
 					24,
 					"quest/m0/mixed",
@@ -2884,11 +2058,7 @@ exec sh -c "$*"
 					"- Implementer: Claude Code, claude-opus-5-5, medium effort (iterate, M, arm A)",
 				),
 				// An unsized PR has no cell to count in.
-				armed(
-					25,
-					"quest/m0/unsized",
-					"- Implementer: Claude Code, claude-opus-5-5, high effort (arm B)",
-				),
+				armed(25, "quest/m0/unsized", "- Implementer: Claude Code, claude-opus-5-5, high effort (arm B)"),
 				// The advisor cohort's arms count apart from the legacy lines above, which name no cohort.
 				armed(
 					26,
@@ -2939,81 +2109,31 @@ exec sh -c "$*"
 			],
 			sessions: [
 				// The advised writer's session, whose advisor's tokens token-max reports under Opus.
-				exported(
-					"66666666-6666-6666-6666-666666666666",
-					"claude-sonnet-5-5",
-					"high",
-					3,
-					{
-						branches: [
-							{
-								name: "quest/m0/adv",
-								first: "2026-11-06T10:05:00Z",
-								last: "2026-11-06T10:06:00Z",
-							},
-						],
-						cwd: "/adv",
-						models: [
-							{
-								...modelSpend,
-								model: "claude-sonnet-5-5",
-								effort: "high",
-								costUsd: 1,
-							},
-							{
-								...modelSpend,
-								model: "claude-opus-5-5",
-								effort: "high",
-								costUsd: 2,
-							},
-						],
-					},
-				),
-				exported(
-					"33333333-3333-3333-3333-333333333333",
-					"claude-opus-5-5",
-					"high",
-					3,
-					{
-						branches: [
-							{
-								name: "quest/m0/b1",
-								first: "2026-11-06T10:05:00Z",
-								last: "2026-11-06T10:06:00Z",
-							},
-						],
-						cwd: "/b1",
-					},
-				),
+				exported("66666666-6666-6666-6666-666666666666", "claude-sonnet-5-5", "high", 3, {
+					branches: [{ name: "quest/m0/adv", first: "2026-11-06T10:05:00Z", last: "2026-11-06T10:06:00Z" }],
+					cwd: "/adv",
+					models: [
+						{ ...modelSpend, model: "claude-sonnet-5-5", effort: "high", costUsd: 1 },
+						{ ...modelSpend, model: "claude-opus-5-5", effort: "high", costUsd: 2 },
+					],
+				}),
+				exported("33333333-3333-3333-3333-333333333333", "claude-opus-5-5", "high", 3, {
+					branches: [{ name: "quest/m0/b1", first: "2026-11-06T10:05:00Z", last: "2026-11-06T10:06:00Z" }],
+					cwd: "/b1",
+				}),
 				// A coordinator whose sub-agents worked on both arm-B PRs counts once there, at its whole cost.
-				exported(
-					"44444444-4444-4444-4444-444444444444",
-					"claude-opus-5-5",
-					"high",
-					4,
-					{
-						branches: [],
-						cwd: "/c",
-					},
-				),
+				exported("44444444-4444-4444-4444-444444444444", "claude-opus-5-5", "high", 4, {
+					branches: [],
+					cwd: "/c",
+				}),
 				...["b1", "b2"].map((branch, i) =>
-					exported(
-						`5555555${i}-5555-5555-5555-555555555555`,
-						"claude-opus-5-5",
-						"high",
-						1,
-						{
-							parent: "44444444-4444-4444-4444-444444444444",
-							branches: [
-								{
-									name: `quest/m0/${branch}`,
-									first: "2026-11-06T10:05:00Z",
-									last: "2026-11-06T10:06:00Z",
-								},
-							],
-							cwd: `/${branch}`,
-						},
-					),
+					exported(`5555555${i}-5555-5555-5555-555555555555`, "claude-opus-5-5", "high", 1, {
+						parent: "44444444-4444-4444-4444-444444444444",
+						branches: [
+							{ name: `quest/m0/${branch}`, first: "2026-11-06T10:05:00Z", last: "2026-11-06T10:06:00Z" },
+						],
+						cwd: `/${branch}`,
+					}),
 				),
 			],
 		});
@@ -3036,62 +2156,14 @@ exec sh -c "$*"
 		).toEqual([
 			["M", null, "A", "claude-opus-5-5", "medium", null, 2, 2, 4, 0, 0, 0],
 			["M", null, "B", "claude-opus-5-5", "high", null, 3, 3, 6, 4, 9, 1],
-			[
-				"M",
-				"advisor-2026-11",
-				"A",
-				"claude-opus-5-5",
-				"high",
-				null,
-				1,
-				1,
-				2,
-				0,
-				0,
-				0,
-			],
+			["M", "advisor-2026-11", "A", "claude-opus-5-5", "high", null, 1, 1, 2, 0, 0, 0],
 			// The advisor's spend counts in its arm's.
-			[
-				"M",
-				"advisor-2026-11",
-				"B",
-				"claude-sonnet-5-5",
-				"high",
-				"claude-opus-5-5",
-				3,
-				3,
-				6,
-				1,
-				3,
-				2,
-			],
-			[
-				"M",
-				"advisor-2026-11",
-				"B",
-				"claude-sonnet-5-5",
-				"unknown",
-				"claude-opus-5-5",
-				1,
-				1,
-				2,
-				0,
-				0,
-				0,
-			],
+			["M", "advisor-2026-11", "B", "claude-sonnet-5-5", "high", "claude-opus-5-5", 3, 3, 6, 1, 3, 2],
+			["M", "advisor-2026-11", "B", "claude-sonnet-5-5", "unknown", "claude-opus-5-5", 1, 1, 2, 0, 0, 0],
 		]);
 		// The advised writer's accuracy row is its own, with its advisor's spend in its cost.
 		const advised = report.accuracy.filter((a) => a.advisor !== null);
-		expect(
-			advised.map((a) => [
-				a.size,
-				a.model,
-				a.effort,
-				a.advisor,
-				a.pulls,
-				a.spent.cost,
-			]),
-		).toEqual([
+		expect(advised.map((a) => [a.size, a.model, a.effort, a.advisor, a.pulls, a.spent.cost])).toEqual([
 			["M", "claude-sonnet-5-5", "high", "claude-opus-5-5", 4, 3],
 			["M", "claude-sonnet-5-5", "medium", "claude-opus-5-5", 2, 0],
 			["M", "claude-sonnet-5-5", "unknown", "claude-opus-5-5", 1, 0],
@@ -3099,9 +2171,7 @@ exec sh -c "$*"
 		const twenty = report.pulls.find((p) => p.number === 20)!;
 		expect(twenty.implementers.map((i) => i.arm)).toEqual(["B", "B"]);
 		const text = usageLines(report).join("\n");
-		expect(text).toContain(
-			"  implementer: Claude Code, claude-opus-5-5, high effort (XS, arm B)\n",
-		);
+		expect(text).toContain("  implementer: Claude Code, claude-opus-5-5, high effort (XS, arm B)\n");
 		expect(text).toContain(
 			"  implementer: Claude Code, claude-sonnet-5-5, high effort (M, arm B, cohort advisor-2026-11, advisor claude-opus-5-5)\n",
 		);
@@ -3113,8 +2183,7 @@ exec sh -c "$*"
 	});
 
 	test("reads the M writer cohort's 7-day escapes and mean merged cost including fixes", async () => {
-		const at = (day: number) =>
-			`2026-11-${String(day).padStart(2, "0")}T00:00:00Z`;
+		const at = (day: number) => `2026-11-${String(day).padStart(2, "0")}T00:00:00Z`;
 		const writer = (arm: "A" | "B") => ({
 			harness: "Claude Code",
 			model: "claude-opus-5-5",
@@ -3138,28 +2207,17 @@ exec sh -c "$*"
 				"- Score: 8/10, `Ok.`",
 				"- Rounds: 1; first round 1 (medium 1); findings 1 (medium 1): fixed 1, refuted 0, open 0",
 			].join("\n");
-			return pr(number, `quest/m0/arm-${number}`, body, at(6), {
-				merged_at: at(day),
-				closed_at: at(day),
-			});
+			return pr(number, `quest/m0/arm-${number}`, body, at(6), { merged_at: at(day), closed_at: at(day) });
 		};
 		const cause = (...numbers: number[]) =>
 			`## Caused by\n\n${numbers.map((n) => `- [acme/proj#${n}](https://github.com/acme/proj/pull/${n}) - regression\n`).join("")}`;
 		const spent = (number: number, effort: string, cost: number, day = 6) =>
-			exported(
-				`00000000-aaaa-bbbb-cccc-0000000000${number}`,
-				"claude-opus-5-5",
-				effort,
-				cost,
-				{
-					branches: [
-						{ name: `quest/m0/arm-${number}`, first: at(day), last: at(day) },
-					],
-					start: at(day),
-					end: at(day),
-					cwd: `/arm-${number}`,
-				},
-			);
+			exported(`00000000-aaaa-bbbb-cccc-0000000000${number}`, "claude-opus-5-5", effort, cost, {
+				branches: [{ name: `quest/m0/arm-${number}`, first: at(day), last: at(day) }],
+				start: at(day),
+				end: at(day),
+				cwd: `/arm-${number}`,
+			});
 		const open = (login: string) => ({
 			state: "open",
 			merged_at: null,
@@ -3182,15 +2240,9 @@ exec sh -c "$*"
 				// An open fix counts as an escape only when its author can push.
 				pr(45, "fix/open", cause(41), at(12), open("writer")),
 				// A later merged fix with no session coverage leaves #41's cost a lower bound.
-				pr(46, "fix/unpriced", cause(41), at(15), {
-					merged_at: at(16),
-					closed_at: at(16),
-				}),
+				pr(46, "fix/unpriced", cause(41), at(15), { merged_at: at(16), closed_at: at(16) }),
 				pr(47, "fix/untrusted", cause(43), at(12), open("reader")),
-				pr(49, "quest/m0/arm-49", cause(40, 98), at(14), {
-					merged_at: at(16),
-					closed_at: at(16),
-				}),
+				pr(49, "quest/m0/arm-49", cause(40, 98), at(14), { merged_at: at(16), closed_at: at(16) }),
 			],
 			sessions: [
 				spent(40, "high", 8),
@@ -3201,19 +2253,13 @@ exec sh -c "$*"
 			],
 			edits: {
 				44: [
-					...Array.from({ length: 100 }, () => ({
-						editedAt: at(17),
-						diff: cause(43),
-					})),
+					...Array.from({ length: 100 }, () => ({ editedAt: at(17), diff: cause(43) })),
 					{ editedAt: at(13), diff: cause(40, 2, 99) },
 				],
 			},
 		});
 		const base = deps(sessions);
-		const atReadout = {
-			...base,
-			github: () => ({ ...base.github(), now: () => Date.parse(at(20)) }),
-		};
+		const atReadout = { ...base, github: () => ({ ...base.github(), now: () => Date.parse(at(20)) }) };
 		const options = { since: "2026-11-05" };
 		const report = await usage(root, options, atReadout);
 		expect(report.arms).toMatchObject([
@@ -3238,28 +2284,20 @@ exec sh -c "$*"
 		]);
 		const output = usageLines(report).join("\n");
 		expect(output).toContain("7-day escapes 1/2 (50%)");
-		expect(output).toContain(
-			"~$4.00 or more per merged PR incl. fixes over 2/3 with spend",
-		);
+		expect(output).toContain("~$4.00 or more per merged PR incl. fixes over 2/3 with spend");
 		requests.length = 0;
 		const narrowed = await usage(root, { ...options, pr: 40 }, atReadout);
 		expect(narrowed.pulls.map((pull) => pull.number)).toEqual([40]);
 		expect(narrowed.arms).toEqual([report.arms[0]!]);
 		expect(narrowed.unreadCauses).toContain(98);
-		expect(requests.filter((path) => path.includes("/collaborators/"))).toEqual(
-			[],
-		);
+		expect(requests.filter((path) => path.includes("/collaborators/"))).toEqual([]);
 
 		// A redacted fix opened inside #40's window: #40's escape is unknown and every earlier arm cost a lower bound.
 		const hidden = setup({
 			pulls: [
 				armed(40, "A", 7),
 				armed(41, "B", 7),
-				pr(48, "fix/redacted", cause(41), at(9), {
-					merged_at: at(19),
-					closed_at: at(19),
-					updated_at: at(20),
-				}),
+				pr(48, "fix/redacted", cause(41), at(9), { merged_at: at(19), closed_at: at(19), updated_at: at(20) }),
 			],
 			sessions: [spent(40, "high", 8), spent(41, "medium", 5)],
 			edits: {
@@ -3276,33 +2314,18 @@ exec sh -c "$*"
 		});
 		expect(redacted.unreadFixes).toEqual([48]);
 		expect(redacted.arms).toMatchObject([
-			{
-				arm: "A",
-				escaped: 0,
-				judged: 0,
-				mergedSpend: { pulls: 1, cost: 8, complete: false },
-			},
-			{
-				arm: "B",
-				escaped: 0,
-				judged: 0,
-				mergedSpend: { pulls: 1, cost: 5, complete: false },
-			},
+			{ arm: "A", escaped: 0, judged: 0, mergedSpend: { pulls: 1, cost: 8, complete: false } },
+			{ arm: "B", escaped: 0, judged: 0, mergedSpend: { pulls: 1, cost: 5, complete: false } },
 		]);
 	});
 
 	test("reports a redacted merge-time revision as unavailable without using older or newer claims", async () => {
-		const cause =
-			"## Caused by\n\n- [acme/proj#10](https://github.com/acme/proj/pull/10) - regression\n";
+		const cause = "## Caused by\n\n- [acme/proj#10](https://github.com/acme/proj/pull/10) - regression\n";
 		const editedAt = "2026-11-08T00:00:00Z";
 		const { root, deps } = setup({
 			pulls: [
-				pr(42, "fix/redacted", cause, "2026-11-06T00:00:00Z", {
-					updated_at: editedAt,
-				}),
-				pr(43, "fix/unedited", cause, "2026-11-06T00:00:00Z", {
-					updated_at: editedAt,
-				}),
+				pr(42, "fix/redacted", cause, "2026-11-06T00:00:00Z", { updated_at: editedAt }),
+				pr(43, "fix/unedited", cause, "2026-11-06T00:00:00Z", { updated_at: editedAt }),
 				// Edited in the second it merged, so the edit may follow the merge.
 				pr(44, "fix/tied", cause, "2026-11-06T00:00:00Z"),
 			],
@@ -3315,33 +2338,20 @@ exec sh -c "$*"
 				44: [{ editedAt: "2026-11-07T00:00:00Z", diff: cause }],
 			},
 		});
-		const report = await usage(
-			root,
-			{ since: "2026-11-05", pr: 10 },
-			deps(null),
-		);
+		const report = await usage(root, { since: "2026-11-05", pr: 10 }, deps(null));
 		expect(report.unreadFixes).toEqual([42, 44]);
 		expect(report.pulls[0]?.fixedBy).toContain(43);
 		expect(report.pulls[0]?.fixedBy).not.toContain(42);
 		expect(report.breakages.some((item) => item.fix === 42)).toBe(false);
-		expect(usageLines(report).join("\n")).toContain(
-			"Merge-time attribution unavailable for #42, #44.",
-		);
+		expect(usageLines(report).join("\n")).toContain("Merge-time attribution unavailable for #42, #44.");
 	});
 
 	test("a folded copy still names its directory's repository, and a session's gaps reach each model", async () => {
 		const { root, deps } = setup();
 		// On `box`, a deleted checkout's only repository evidence is a copy that folds into this host's costlier one.
 		const sessions = parse(
-			exported(THREAD, "gpt-6.2-sol", "high", 2, {
-				cwd: "/gone",
-				branches: [],
-			}),
-			exported(THREAD, "gpt-6.2-sol", "high", 1, {
-				cwd: "/gone",
-				branches: [],
-				host: "box",
-			}),
+			exported(THREAD, "gpt-6.2-sol", "high", 2, { cwd: "/gone", branches: [] }),
+			exported(THREAD, "gpt-6.2-sol", "high", 1, { cwd: "/gone", branches: [], host: "box" }),
 			exported(OWNED, "claude-opus-5-5", "high", 7, {
 				cwd: "/gone",
 				host: "box",
@@ -3351,23 +2361,17 @@ exec sh -c "$*"
 			}),
 		);
 		expect(sessions[2]!.models[0]!.complete).toBe(false);
-		const report = await usage(
-			root,
-			{ since: "2026-11-05", pr: 10 },
-			deps(sessions),
-		);
+		const report = await usage(root, { since: "2026-11-05", pr: 10 }, deps(sessions));
 		// The folded copy's session is unattributed, so a report narrowed to #10 leaves it out.
 		expect(report.folded).toEqual({ copies: 0, hosts: [] });
-		expect(
-			(await usage(root, { since: "2026-11-05" }, deps(sessions))).folded,
-		).toEqual({
+		expect((await usage(root, { since: "2026-11-05" }, deps(sessions))).folded).toEqual({
 			copies: 1,
 			hosts: ["box"],
 		});
 		// #10's record names this session as its risk classifier.
-		expect(
-			report.pulls[0]!.sessions.map((s) => [s.host, s.session, s.role]),
-		).toEqual([["box", OWNED, "classifying"]]);
+		expect(report.pulls[0]!.sessions.map((s) => [s.host, s.session, s.role])).toEqual([
+			["box", OWNED, "classifying"],
+		]);
 		expect(usageLines(report).join("\n")).toContain("~$7.00 or more");
 	});
 
@@ -3379,58 +2383,32 @@ exec sh -c "$*"
 			"2026-11-07T00:00:00Z",
 		);
 		const { root, deps, requests } = setup({ pulls: [fix] });
-		const report = await usage(
-			root,
-			{ since: "2026-11-05", pr: 30 },
-			deps(null),
-		);
+		const report = await usage(root, { since: "2026-11-05", pr: 30 }, deps(null));
 		expect(report.unreadCauses).toEqual([98]);
 		expect(report.breakages).toEqual([]);
-		expect(
-			requests.filter((path) => path === "/repos/acme/proj/pulls/98"),
-		).toEqual(["/repos/acme/proj/pulls/98"]);
+		expect(requests.filter((path) => path === "/repos/acme/proj/pulls/98")).toEqual(["/repos/acme/proj/pulls/98"]);
 	});
 
 	test("narrows to one PR, and reports the records alone without token-max", async () => {
 		const { root, deps, sessions, requests } = setup();
-		const one = await usage(
-			root,
-			{ since: "2026-11-05", pr: 10 },
-			deps(sessions),
-		);
+		const one = await usage(root, { since: "2026-11-05", pr: 10 }, deps(sessions));
 		expect(one.pulls.map((p) => p.number)).toEqual([10]);
 		expect(one.pulls[0]!.fixedBy).toEqual([11]);
 		// Only #10's breakage is kept, and #11's other culprits, #2 and #99, are never read.
-		expect(one.breakages.map((b) => [b.culprit?.number, b.fix])).toEqual([
-			[10, 11],
-		]);
+		expect(one.breakages.map((b) => [b.culprit?.number, b.fix])).toEqual([[10, 11]]);
 		expect(one.unreadCauses).toEqual([]);
 		expect(requests.filter((path) => /\/pulls\/\d+$/.test(path))).toEqual([]);
 		// Narrowed to the fix, every culprit it names is kept.
-		const fix = await usage(
-			root,
-			{ since: "2026-11-05", pr: 11 },
-			deps(sessions),
-		);
+		const fix = await usage(root, { since: "2026-11-05", pr: 11 }, deps(sessions));
 		expect(fix.breakages.map((b) => b.culprit?.number)).toEqual([10, 2]);
 		expect(fix.unreadCauses).toEqual([99]);
 		expect(one.unattributed).toBeNull();
 		// The unreadable lines were an unattributed session's, which a narrowed report leaves out.
 		expect(one.incomplete).toEqual([]);
 		// #9 shares #10's branch but closed before any session reached it, so narrowing to it hands it none.
-		const nine = await usage(
-			root,
-			{ since: "2026-11-05", pr: 9 },
-			deps(sessions),
-		);
-		expect(nine.pulls.map((p) => [p.number, p.sessions.length])).toEqual([
-			[9, 0],
-		]);
-		const quest = await usage(
-			root,
-			{ since: "2026-11-05", quest: "quest/m0/a.md" },
-			deps(null),
-		);
+		const nine = await usage(root, { since: "2026-11-05", pr: 9 }, deps(sessions));
+		expect(nine.pulls.map((p) => [p.number, p.sessions.length])).toEqual([[9, 0]]);
+		const quest = await usage(root, { since: "2026-11-05", quest: "quest/m0/a.md" }, deps(null));
 		expect(quest.priced).toBe(false);
 		expect(quest.pulls.map((p) => [p.number, p.sessions.length])).toEqual([
 			[10, 0],
@@ -3440,11 +2418,6 @@ exec sh -c "$*"
 			[5, 0],
 			[6, 0],
 		]);
-		expect(quest.pulls[0]!.review.map((r) => r.score)).toEqual([
-			9,
-			8,
-			null,
-			null,
-		]);
+		expect(quest.pulls[0]!.review.map((r) => r.score)).toEqual([9, 8, null, null]);
 	});
 });

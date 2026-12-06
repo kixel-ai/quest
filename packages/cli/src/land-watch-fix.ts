@@ -1,13 +1,6 @@
 // The merge queue watcher's fixer rounds: each PR the queue dropped for a failure or a conflict is fixed in
 // the background and re-enqueued at the back of the queue, or handed back to a person.
-import {
-	existsSync,
-	mkdtempSync,
-	readdirSync,
-	readFileSync,
-	rmSync,
-	writeFileSync,
-} from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { type LandingReceipt, Refusal } from "@kixel-ai/quest-core/core";
 import {
@@ -21,13 +14,7 @@ import {
 import { lacksApproval, queueHead } from "@kixel-ai/quest-core/github/merge";
 import { UNREFUSED } from "./hold";
 import { unreviewedHigh } from "@kixel-ai/quest-core/github/review-trust";
-import {
-	type Carried,
-	describe,
-	pullAuthor,
-	readSignals,
-	tookOver,
-} from "@kixel-ai/quest-core/github/signals";
+import { type Carried, describe, pullAuthor, readSignals, tookOver } from "@kixel-ai/quest-core/github/signals";
 import {
 	baseRemote,
 	enqueue,
@@ -40,14 +27,7 @@ import {
 	tryGit,
 } from "./land";
 import { checksSection } from "./land-checks";
-import {
-	type Cause,
-	EFFORT_VARIABLE,
-	type FixResult,
-	knownFlaky,
-	parseFixResult,
-	readFixResult,
-} from "./land-fix";
+import { type Cause, EFFORT_VARIABLE, type FixResult, knownFlaky, parseFixResult, readFixResult } from "./land-fix";
 import {
 	author,
 	COLLECTION_ATTEMPTS,
@@ -153,9 +133,7 @@ interface WatchJob extends Process {
  * The queue a pass puts PRs back in: GitHub's merge queue, or the watcher's own, whose picks are
  * auto-merge requests pinned to their heads, as `quest merge --land` arms them, with `method`.
  */
-export type QueueMode =
-	| { kind: "github" }
-	| { kind: "own"; method: LandMethod };
+export type QueueMode = { kind: "github" } | { kind: "own"; method: LandMethod };
 
 const JOB = /^watch-job-.*\.json$/;
 const REMOVAL = /^removal-\d+\.json$/;
@@ -183,11 +161,7 @@ export async function refuseContributor(
 	const [owner, repo] = repository.split("/") as [string, string];
 	const author = await pullAuthor(github, { owner, repo }, entry.number);
 	// Only an installed App can push to a branch of the base itself, so a bot's fork head has no such guarantee.
-	if (
-		author.writer ||
-		(author.bot && entry.repository.toLowerCase() === repository.toLowerCase())
-	)
-		return;
+	if (author.writer || (author.bot && entry.repository.toLowerCase() === repository.toLowerCase())) return;
 	if (await tookOver(github, { owner, repo }, entry.number)) return;
 	throw new FixerRefusal(
 		`${author.login} cannot push to ${repository}, so the fixer runs nothing of their head and pushes nothing to it, since no security pass has read it: ` +
@@ -210,18 +184,9 @@ async function sayHeld(
 	warn: (text: string) => void,
 ): Promise<void> {
 	try {
-		await post(
-			github,
-			{ repository },
-			entry,
-			`quest land watch: ${HELD}`,
-			"held",
-			MERGER,
-		);
+		await post(github, { repository }, entry, `quest land watch: ${HELD}`, "held", MERGER);
 	} catch (error) {
-		warn(
-			`quest land watch: hold comment on ${entry.number} not posted: ${String(error)}`,
-		);
+		warn(`quest land watch: hold comment on ${entry.number} not posted: ${String(error)}`);
 	}
 }
 
@@ -238,8 +203,7 @@ class Held extends Error {
  */
 const queued = (pull: ObjectValue, since = "") =>
 	pull.mergeQueueEntry != null ||
-	(pull.autoMergeRequest != null &&
-		string(object(pull.autoMergeRequest).enabledAt) > since);
+	(pull.autoMergeRequest != null && string(object(pull.autoMergeRequest).enabledAt) > since);
 
 /** `text` within `max` characters, cut at a word and ending in `…` when it was cut, or in `end` when it was not. */
 export function clip(text: string, max: number, end = ""): string {
@@ -249,18 +213,12 @@ export function clip(text: string, max: number, end = ""): string {
 	return `${(space > max / 2 ? cut.slice(0, space) : cut).trimEnd()}…`;
 }
 
-const removalPath = (state: string, number: number) =>
-	join(state, `removal-${number}.json`);
+const removalPath = (state: string, number: number) => join(state, `removal-${number}.json`);
 
 /** The latest removal the watcher recorded for PR `number`, if any. */
-export function readRemoval(
-	state: string,
-	number: number,
-): Removal | undefined {
+export function readRemoval(state: string, number: number): Removal | undefined {
 	const path = removalPath(state, number);
-	return existsSync(path)
-		? (JSON.parse(readFileSync(path, "utf8")) as Removal)
-		: undefined;
+	return existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as Removal) : undefined;
 }
 
 /**
@@ -287,8 +245,7 @@ export function requeuedHeads(
  * so no later App enqueue continues it, and a round still running for it is not applied.
  */
 export function endPick(state: string, number: number, pick: string): void {
-	if (history(state, number)?.pick === pick)
-		rmSync(historyPath(state, number), { force: true });
+	if (history(state, number)?.pick === pick) rmSync(historyPath(state, number), { force: true });
 }
 
 /** The failing job and step the watcher found, as a failure's signature when the fixer names none. */
@@ -303,10 +260,7 @@ function jobs(state: string): Map<string, WatchJob> {
 	return new Map(
 		readdirSync(state)
 			.filter((name) => JOB.test(name))
-			.map((name) => [
-				name,
-				JSON.parse(readFileSync(join(state, name), "utf8")) as WatchJob,
-			]),
+			.map((name) => [name, JSON.parse(readFileSync(join(state, name), "utf8")) as WatchJob]),
 	);
 }
 
@@ -324,42 +278,22 @@ export async function advanceFixes(
 ): Promise<string[]> {
 	const github = new GitHub(deps);
 	// Reset first, so a reset test's flakes this pass count from zero.
-	const output = await resetDisables(
-		github,
-		repository,
-		base.ref,
-		state,
-		context,
-		deps,
-	);
+	const output = await resetDisables(github, repository, base.ref, state, context, deps);
 	// Collect first, so a finished job's slot is free, and a clean merge once it is made.
 	output.push(...(await collectAll(github, state, context, deps, queue)));
 	const waiting = readdirSync(state)
 		.filter((name) => REMOVAL.test(name))
-		.map(
-			(name) => JSON.parse(readFileSync(join(state, name), "utf8")) as Removal,
-		)
+		.map((name) => JSON.parse(readFileSync(join(state, name), "utf8")) as Removal)
 		.filter((removal) => removal.failure && removal.taken === undefined)
 		.sort((a, b) => a.at.localeCompare(b.at) || a.number - b.number);
 	let running = [...jobs(state).values()].filter((job) => !job.merged).length;
 	for (const removal of waiting) {
-		const line = await take(
-			github,
-			repository,
-			base,
-			state,
-			context,
-			deps,
-			removal,
-			running < context.jobs,
-		);
+		const line = await take(github, repository, base, state, context, deps, removal, running < context.jobs);
 		if (line?.startsWith("fixing ")) running++;
 		if (line) output.push(line);
 	}
 	output.push(...(await collectAll(github, state, context, deps, queue, true)));
-	output.push(
-		...(await advanceDisables(github, repository, state, context, deps, queue)),
-	);
+	output.push(...(await advanceDisables(github, repository, state, context, deps, queue)));
 	return output;
 }
 
@@ -380,9 +314,7 @@ async function collectAll(
 		if (merges && !job.merged) continue;
 		const path = join(state, name);
 		try {
-			output.push(
-				...(await collect(github, state, path, job, context, deps, queue)),
-			);
+			output.push(...(await collect(github, state, path, job, context, deps, queue)));
 		} catch (error) {
 			// A round that keeps failing, as when GitHub refuses its handback, is set aside, so it frees its
 			// fixer slot for the other dropped PRs. Only the pass's full collection counts, once.
@@ -399,22 +331,16 @@ async function collectAll(
 			// becomes a handback on an error, and the next pass retries it, which re-enqueues only if needed.
 			if (job.requeuing !== undefined) {
 				save(path, job);
-				deps.warn(
-					`quest land watch: fixer round ${name} pending: ${String(error)}`,
-				);
+				deps.warn(`quest land watch: fixer round ${name} pending: ${String(error)}`);
 				continue;
 			}
 			// Keep the first reason: a GitHub error while handing back a crash must not replace the crash.
 			job.handback ??= job.error ?? `fixer collection failed: ${String(error)}`;
 			try {
 				save(path, job);
-				output.push(
-					...(await collect(github, state, path, job, context, deps, queue)),
-				);
+				output.push(...(await collect(github, state, path, job, context, deps, queue)));
 			} catch (failure) {
-				deps.warn(
-					`quest land watch: handback pending for ${name}: ${String(failure)}`,
-				);
+				deps.warn(`quest land watch: handback pending for ${name}: ${String(failure)}`);
 			}
 		}
 	}
@@ -439,8 +365,7 @@ async function take(
 	const failure = removal.failure!;
 	const entry = failure.plan.queue[0];
 	const number = removal.number;
-	const mark = (taken: string) =>
-		save(removalPath(state, number), { ...removal, taken } satisfies Removal);
+	const mark = (taken: string) => save(removalPath(state, number), { ...removal, taken } satisfies Removal);
 	const pull = await readPull(github, entry.id);
 	// The pick ended while the PR waited: closed, retargeted, a writer's push, or a writer's new enqueue.
 	const why =
@@ -478,13 +403,8 @@ async function take(
 	if (!slot && !(conflict && removal.unmerged !== base.sha)) return undefined;
 	// The round begins its pick's history, unless it continues that pick.
 	if (history(state, number)?.pick !== entry.enabledAt)
-		save(historyPath(state, number), {
-			pick: entry.enabledAt,
-			rounds: [],
-		} satisfies History);
-	const tags = context.tags.map(
-		(pattern) => `+refs/tags/${pattern}:refs/tags/${pattern}`,
-	);
+		save(historyPath(state, number), { pick: entry.enabledAt, rounds: [] } satisfies History);
+	const tags = context.tags.map((pattern) => `+refs/tags/${pattern}:refs/tags/${pattern}`);
 	// Pruning drops a tag GitHub no longer has, so a check never reads one deleted there.
 	await context.read(context.root, [
 		"fetch",
@@ -560,10 +480,7 @@ async function take(
 		return `refused ${number} contributor`;
 	}
 	// The fixer reads the PR's own checks on the dropped head after the queue's log, as a signal only.
-	const input = join(
-		state,
-		`fixer-input-${number}-${deps.now().toString(36)}.log`,
-	);
+	const input = join(state, `fixer-input-${number}-${deps.now().toString(36)}.log`);
 	writeFileSync(
 		input,
 		`${readFileSync(log, "utf8").trimEnd()}\n\n${await checksSection(github, repository, entry.id, removal.head)}`,
@@ -590,9 +507,7 @@ async function take(
 				`${removal.head}:refs/heads/batch`,
 				`${removal.head}:refs/heads/pr-${number}`,
 				...tags,
-				...branches.map(
-					(branch) => `${branch.sha}:refs/remotes/origin/${branch.name}`,
-				),
+				...branches.map((branch) => `${branch.sha}:refs/remotes/origin/${branch.name}`),
 			],
 			// Start at the base: the agent loads its instructions and tooling only from code already landed.
 			base,
@@ -646,19 +561,11 @@ async function fixerBranches(
 			.map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
 			.join(".*");
 	const match = new RegExp(`^(?:${context.branches.map(glob).join("|")})$`);
-	const listed = await context.read(context.root, [
-		"ls-remote",
-		"--heads",
-		baseRemote({ repository }),
-	]);
+	const listed = await context.read(context.root, ["ls-remote", "--heads", baseRemote({ repository })]);
 	return listed
 		.split("\n")
-		.map((line) =>
-			/^([0-9a-f]{40}|[0-9a-f]{64})\trefs\/heads\/(.+)$/.exec(line),
-		)
-		.filter(
-			(found) => found !== null && found[2] !== base && match.test(found[2]),
-		)
+		.map((line) => /^([0-9a-f]{40}|[0-9a-f]{64})\trefs\/heads\/(.+)$/.exec(line))
+		.filter((found) => found !== null && found[2] !== base && match.test(found[2]))
 		.map((found) => ({ name: found![2], sha: found![1] }));
 }
 
@@ -691,11 +598,7 @@ async function collect(
 		!job.error &&
 		!job.handback &&
 		!settle(path, job, deps, context.timeout, () => {
-			job.result = parseFixResult(
-				readFixResult(job.checkout),
-				[number],
-				knownFlaky(job.checkout),
-			)[0];
+			job.result = parseFixResult(readFixResult(job.checkout), [number], knownFlaky(job.checkout))[0];
 		})
 	)
 		return [];
@@ -718,10 +621,7 @@ async function collect(
 			);
 	};
 	// Say how the round went back to the queue, once GitHub took it.
-	const announce = async (
-		requeued: LandingReceipt["outcome"],
-		result: FixResult,
-	): Promise<string[]> => {
+	const announce = async (requeued: LandingReceipt["outcome"], result: FixResult): Promise<string[]> => {
 		await note();
 		if (requeued === "merged") {
 			finish(path, job);
@@ -736,14 +636,7 @@ async function collect(
 			requeued === "armed"
 				? `armed auto-merge on this pull request at ${head}, so it joins the back of the merge queue once its required checks pass`
 				: `re-enqueued this pull request at ${head}, at the back of the merge queue`;
-		await post(
-			github,
-			plan,
-			marked,
-			`quest land watch: ${how}, ${what}.`,
-			`requeued ${name}`,
-			MERGER,
-		);
+		await post(github, plan, marked, `quest land watch: ${how}, ${what}.`, `requeued ${name}`, MERGER);
 		finish(path, job);
 		return [`requeued ${number} ${head}`];
 	};
@@ -786,11 +679,7 @@ async function collect(
 		return [`dropped ${number} held`];
 	};
 	// A head this round already asked GitHub to queue, and GitHub took, stays: the hold came after it.
-	if (
-		isHeld(pull) &&
-		!(job.requeuing !== undefined && queued(pull, job.dropped))
-	)
-		return leave();
+	if (isHeld(pull) && !(job.requeuing !== undefined && queued(pull, job.dropped))) return leave();
 	if (ended) {
 		await note();
 		await post(
@@ -809,8 +698,7 @@ async function collect(
 	let round: Round | undefined;
 	const said: string[] = [];
 	const conflict = job.reason === "merge_conflict";
-	const failure =
-		conflict || !result ? job.failure : (result.failure ?? job.failure);
+	const failure = conflict || !result ? job.failure : (result.failure ?? job.failure);
 	if (!handback && result) {
 		// Requeued unchanged, a failed build fails for the cause the fixer named; one it named no cause
 		// outside the PR for, like a conflict that still conflicts, gets no new commit and goes back.
@@ -846,13 +734,7 @@ async function collect(
 		if (rule) handback = stopReason(rule, { outcome, failure });
 		round = rule
 			? { job: name, outcome: "handback", before: entry.head, failure, rule }
-			: {
-					job: name,
-					outcome,
-					before: entry.head,
-					failure,
-					...(outcome === "handback" ? {} : { after: head }),
-				};
+			: { job: name, outcome, before: entry.head, failure, ...(outcome === "handback" ? {} : { after: head }) };
 		saveRound(state, number, record!, round);
 	}
 
@@ -861,22 +743,10 @@ async function collect(
 			if (result.action === "fixed") {
 				if (job.published === undefined) {
 					if (job.merged) {
-						if (
-							entry.repository !== job.repository &&
-							!entry.maintainerCanModify
-						)
+						if (entry.repository !== job.repository && !entry.maintainerCanModify)
 							throw new FixerRefusal("fork does not allow maintainer edits");
 					} else
-						await importFix(
-							context.root,
-							state,
-							job,
-							entry,
-							job.checkout,
-							job.packs,
-							head,
-							context.read,
-						);
+						await importFix(context.root, state, job, entry, job.checkout, job.packs, head, context.read);
 					job.published = head;
 					save(path, job);
 				}
@@ -885,22 +755,11 @@ async function collect(
 				if (!ours && isHeld(await readPull(github, entry.id))) throw new Held();
 				// The launch-time check may be stale by now, such as a takeover comment since deleted, and a restart
 				// resumes here with the push still owed, so any push of a model's fix is checked just before.
-				if (!job.merged && current !== head)
-					await refuseContributor(github, job.repository, entry);
-				await publishHead(
-					github,
-					context.root,
-					job,
-					entry,
-					entry.head,
-					current,
-					head,
-					context.token,
-					{
-						reason: result.reason,
-						attribution,
-					},
-				);
+				if (!job.merged && current !== head) await refuseContributor(github, job.repository, entry);
+				await publishHead(github, context.root, job, entry, entry.head, current, head, context.token, {
+					reason: result.reason,
+					attribution,
+				});
 			}
 			if (job.requeuing === undefined) {
 				job.requeuing = head;
@@ -925,8 +784,7 @@ async function collect(
 		}
 	}
 
-	if (job.requeued && result)
-		return [...said, ...(await announce(job.requeued, result))];
+	if (job.requeued && result) return [...said, ...(await announce(job.requeued, result))];
 	// Anything else is a handback.
 	await note();
 	// Every handback ends the pick with a round of its own, a crash's or a timeout's too, so the App's
@@ -934,10 +792,7 @@ async function collect(
 	// the head the round put back pauses the pick instead, keeping its rounds for the stop rules.
 	// `unreviewed` is saved with the handback, so a retry of its comment pauses rather than ends the pick too.
 	if (job.unreviewed) {
-		save(historyPath(state, number), {
-			...history(state, number)!,
-			paused: head,
-		} satisfies History);
+		save(historyPath(state, number), { ...history(state, number)!, paused: head } satisfies History);
 	} else if (round?.outcome !== "handback") {
 		saveRound(state, number, history(state, number)!, {
 			...(round ?? { job: name, before: entry.head, failure }),
@@ -962,10 +817,7 @@ async function collect(
 		: result?.action === "handback"
 			? `${clip(result.diagnosis, 200, ".")} Recommendation: ${clip(result.recommendation, 200)}`
 			: "missing result; run /quest-iterate";
-	const log = handbackLog(
-		job.log,
-		!handback && result?.action === "handback" ? result.log : undefined,
-	);
+	const log = handbackLog(job.log, !handback && result?.action === "handback" ? result.log : undefined);
 	// The marker `quest status` reads for why the PR stopped landing.
 	await post(
 		github,
@@ -974,11 +826,7 @@ async function collect(
 		`${attribution} land fixer: ${fixerText(text, Number.POSITIVE_INFINITY)}${log ? `\n\n<pre>${excerpt(redactTokens(log))}</pre>` : ""}`,
 		`handback ${name}`,
 		attribution,
-		job.signaled
-			? "unanswered_signal"
-			: job.unreviewed
-				? "unreviewed"
-				: job.reason,
+		job.signaled ? "unanswered_signal" : job.unreviewed ? "unreviewed" : job.reason,
 		(room) => (job.output ? outputSection(job.output, room) : ""),
 	);
 	finish(path, job);
@@ -1002,64 +850,39 @@ async function requeue(
 	queue: QueueMode,
 	carried?: Carried,
 ): Promise<LandingReceipt["outcome"]> {
-	const how = (pull: ObjectValue) =>
-		pull.mergeQueueEntry != null ? "queued" : "armed";
+	const how = (pull: ObjectValue) => (pull.mergeQueueEntry != null ? "queued" : "armed");
 	let pull = await readPull(github, id);
-	if (string(pull.baseRefName) !== base)
-		throw new FixerRefusal(`retargeted from ${base} before it was re-enqueued`);
-	if (string(pull.headRefOid) !== head)
-		throw new FixerRefusal("head moved before it was re-enqueued");
+	if (string(pull.baseRefName) !== base) throw new FixerRefusal(`retargeted from ${base} before it was re-enqueued`);
+	if (string(pull.headRefOid) !== head) throw new FixerRefusal("head moved before it was re-enqueued");
 	if (pull.state === "MERGED") return "merged";
 	if (!queued(pull, dropped) && isHeld(pull)) throw new Held();
 	// A finding or decision that arrived while the fixer ran holds the head as it would a writer's pick, even one a
 	// workflow already queued. The fixer's own commit, which read neither, answers none on the pick it replaces.
-	const [owner, repo] = string(object(pull.repository).nameWithOwner).split(
-		"/",
-	);
+	const [owner, repo] = string(object(pull.repository).nameWithOwner).split("/");
 	const number = Number(pull.number);
 	const held = (
-		await readSignals(
-			github,
-			{ owner: owner!, repo: repo! },
-			[number],
-			carried && new Map([[number, carried]]),
-		)
+		await readSignals(github, { owner: owner!, repo: repo! }, [number], carried && new Map([[number, carried]]))
 	).get(number)!;
-	if (held.head !== head)
-		throw new FixerRefusal("head moved before it was re-enqueued");
+	if (held.head !== head) throw new FixerRefusal("head moved before it was re-enqueued");
 	const unreviewed =
 		held.signals.length > 0
 			? null
-			: await unreviewedHigh(
-					github,
-					{ owner: owner!, repo: repo!, number, base },
-					head,
-				);
+			: await unreviewedHigh(github, { owner: owner!, repo: repo!, number, base }, head);
 	if (held.signals.length > 0 || unreviewed !== null) {
 		// A workflow may have queued the head while the checks above ran, so act on the PR as it is now.
 		pull = await readPull(github, id);
-		if (string(pull.headRefOid) !== head)
-			throw new FixerRefusal("head moved before it was re-enqueued");
+		if (string(pull.headRefOid) !== head) throw new FixerRefusal("head moved before it was re-enqueued");
 		// A pick on another base since is a maintainer's, judged by that base's rules, so leave it.
 		if (pull.state !== "OPEN" || string(pull.baseRefName) !== base)
-			throw new FixerRefusal(
-				`retargeted from ${base}, or closed, before it was re-enqueued`,
-			);
+			throw new FixerRefusal(`retargeted from ${base}, or closed, before it was re-enqueued`);
 		if (pull.mergeQueueEntry != null) {
-			await github.graphql(
-				"mutation($id: ID!) { dequeuePullRequest(input: { id: $id }) { clientMutationId } }",
-				{
-					id,
-				},
-			);
+			await github.graphql("mutation($id: ID!) { dequeuePullRequest(input: { id: $id }) { clientMutationId } }", {
+				id,
+			});
 			// Dequeuing can disarm auto-merge too, and GitHub refuses to disable a request that is gone.
 			pull = await readPull(github, id);
 		}
-		if (
-			string(pull.headRefOid) === head &&
-			queued(pull, dropped) &&
-			pull.autoMergeRequest != null
-		)
+		if (string(pull.headRefOid) === head && queued(pull, dropped) && pull.autoMergeRequest != null)
 			await github.graphql(
 				"mutation($id: ID!) { disablePullRequestAutoMerge(input: { pullRequestId: $id }) { clientMutationId } }",
 				{ id },
@@ -1069,8 +892,7 @@ async function requeue(
 	}
 	if (!queued(pull, dropped)) {
 		try {
-			if (queue.kind === "own")
-				return (await enqueue(github, id, head, queue.method)).outcome;
+			if (queue.kind === "own") return (await enqueue(github, id, head, queue.method)).outcome;
 			return (
 				await queueHead(github, {
 					id,
@@ -1082,19 +904,14 @@ async function requeue(
 			).outcome;
 		} catch (error) {
 			if (error instanceof Refusal) throw new FixerRefusal(error.message);
-			if (
-				!(error instanceof GitHubGraphQLError) ||
-				error.types.some((type) => UNREFUSED.includes(type ?? ""))
-			)
+			if (!(error instanceof GitHubGraphQLError) || error.types.some((type) => UNREFUSED.includes(type ?? "")))
 				throw error;
 			pull = await readPull(github, id);
 			if (string(pull.headRefOid) === head) {
 				if (pull.state === "MERGED") return "merged";
 				if (queued(pull, dropped)) return how(pull);
 			}
-			throw new FixerRefusal(
-				`GitHub refused to re-enqueue ${head}: ${error.message}`,
-			);
+			throw new FixerRefusal(`GitHub refused to re-enqueue ${head}: ${error.message}`);
 		}
 	}
 	return how(pull);
@@ -1115,31 +932,16 @@ async function resetDisables(
 	deps: GitHubDependencies,
 ): Promise<string[]> {
 	const tests = readFlaky(state);
-	const advanced = tests.filter(
-		(test) => test.disable?.done !== undefined && test.disable.base.ref === ref,
-	);
+	const advanced = tests.filter((test) => test.disable?.done !== undefined && test.disable.base.ref === ref);
 	if (advanced.length === 0) return [];
 	const remote = baseRemote({ repository });
 	const fetched = async (sha: string) => {
-		if (
-			tryGit(context.root, ["cat-file", "-e", `${sha}^{commit}`]).status !== 0
-		)
-			await context.read(context.root, [
-				"fetch",
-				"--quiet",
-				"--no-tags",
-				remote,
-				sha,
-			]);
+		if (tryGit(context.root, ["cat-file", "-e", `${sha}^{commit}`]).status !== 0)
+			await context.read(context.root, ["fetch", "--quiet", "--no-tags", remote, sha]);
 	};
 	let base: string;
 	try {
-		const tip = await remoteHead(
-			context.root,
-			remote,
-			`refs/heads/${ref}`,
-			context.read,
-		);
+		const tip = await remoteHead(context.root, remote, `refs/heads/${ref}`, context.read);
 		if (tip === null) throw new Error(`${repository} has no branch ${ref}`);
 		await fetched(tip);
 		base = tip;
@@ -1168,9 +970,7 @@ async function resetDisables(
 			output.push(`reset ${questName(disable.quest)}: ${why}`);
 			ended.add(test);
 		} catch (error) {
-			deps.warn(
-				`quest land watch: reset of ${disable.quest} pending: ${String(error)}`,
-			);
+			deps.warn(`quest land watch: reset of ${disable.quest} pending: ${String(error)}`);
 		}
 	}
 	if (ended.size)
@@ -1212,9 +1012,7 @@ async function advanceDisables(
 				),
 			);
 		} catch (error) {
-			deps.warn(
-				`quest land watch: disable of ${test.disable.quest} pending: ${String(error)}`,
-			);
+			deps.warn(`quest land watch: disable of ${test.disable.quest} pending: ${String(error)}`);
 		}
 	}
 	return output;
@@ -1248,10 +1046,7 @@ async function openDisable(
 		const ref = `refs/heads/${branch}`;
 		const remote = `https://github.com/${repository}.git`;
 		// A retry after a restart finds its own push already there.
-		if (
-			(await remoteHead(context.root, remote, ref, context.read)) !==
-			disable.head
-		) {
+		if ((await remoteHead(context.root, remote, ref, context.read)) !== disable.head) {
 			const pushed = await push(github, context.root, {
 				remote,
 				from: disable.base.sha,
@@ -1261,13 +1056,10 @@ async function openDisable(
 				token: context.token,
 			});
 			// Retried on the next pass: a push fails as often for an outage as for a rule.
-			if (pushed.status !== 0)
-				throw new Error(`push failed: ${pushed.stderr.trim()}`);
+			if (pushed.status !== 0) throw new Error(`push failed: ${pushed.stderr.trim()}`);
 		}
 		const head = `${repository.split("/")[0]}:${branch}`;
-		const [open] = await github.all(
-			`/repos/${repository}/pulls?head=${encodeURIComponent(head)}&state=open`,
-		);
+		const [open] = await github.all(`/repos/${repository}/pulls?head=${encodeURIComponent(head)}&state=open`);
 		const seen = test.verdicts
 			.slice(-RECENT)
 			.map((verdict) => `#${verdict.number} (${jobLinks(verdict.jobs)})`)
@@ -1293,14 +1085,7 @@ async function openDisable(
 	}
 	const entry = { number: disable.number!, enabledAt: disable.head };
 	try {
-		disable.done = await requeue(
-			github,
-			disable.id,
-			disable.head,
-			disable.base.ref,
-			"",
-			queue,
-		);
+		disable.done = await requeue(github, disable.id, disable.head, disable.base.ref, "", queue);
 	} catch (error) {
 		if (error instanceof Held) {
 			// Left for a maintainer, as a refused one is, once recorded.

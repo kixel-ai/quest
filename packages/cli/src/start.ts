@@ -5,12 +5,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 
-import {
-	type Claim,
-	type OpenPull,
-	Refusal,
-	questBranch,
-} from "@kixel-ai/quest-core/core";
+import { type Claim, type OpenPull, Refusal, questBranch } from "@kixel-ai/quest-core/core";
 import {
 	type ClaimDependencies,
 	type Hosting,
@@ -26,19 +21,8 @@ import {
 import { GitError, git } from "./git";
 import { requireRemote } from "./github";
 import { ago } from "@kixel-ai/quest-core/github/hold";
-import {
-	Worktrees,
-	canonical,
-	derivedDefaults,
-	mainCheckout,
-	waiting,
-} from "./worktree";
-import {
-	mergedPull,
-	mergedPulls,
-	pullsFrom,
-	reaches,
-} from "@kixel-ai/quest-core/github/claims";
+import { Worktrees, canonical, derivedDefaults, mainCheckout, waiting } from "./worktree";
+import { mergedPull, mergedPulls, pullsFrom, reaches } from "@kixel-ai/quest-core/github/claims";
 
 export interface Started {
 	branch: string;
@@ -56,9 +40,7 @@ export interface Started {
 
 /** The refusal for a quest the upstream default branch lacks: finished upstream, or not merged yet. */
 export function notUpstream(path: string): Refusal {
-	return new Refusal(
-		`${path} is not on the upstream default branch; update your checkout`,
-	);
+	return new Refusal(`${path} is not on the upstream default branch; update your checkout`);
 }
 
 /**
@@ -77,10 +59,7 @@ export async function startQuest(
 	if (!tree.docs.some((doc) => doc.path === path)) throw notUpstream(path);
 	const { claims, landed } = await held(root, up, [branch], branches);
 	const [claim] = claims;
-	if (claim)
-		throw new Refusal(
-			`${path} is held by ${describe(claim.branch, claim.pull, Date.now())}`,
-		);
+	if (claim) throw new Refusal(`${path} is held by ${describe(claim.branch, claim.pull, Date.now())}`);
 	// Decided before the push, so a refusal leaves no claim behind.
 	const stale = await staleLocal(root, up, base, branch);
 	const holder = checkedOut(root).get(`refs/heads/${branch}`);
@@ -116,10 +95,7 @@ export async function startQuest(
 		push(
 			root,
 			remote,
-			[
-				`--force-with-lease=refs/heads/${branch}:${landed.get(branch) ?? ""}`,
-				`${sha}:refs/heads/${branch}`,
-			],
+			[`--force-with-lease=refs/heads/${branch}:${landed.get(branch) ?? ""}`, `${sha}:refs/heads/${branch}`],
 			`someone pushed ${branch} first`,
 		);
 	} catch (error) {
@@ -130,9 +106,7 @@ export async function startQuest(
 
 	let url: string | null = null;
 	if (up.github === null) {
-		deps.warn(
-			`${remote} is not on GitHub, so the claim branch was pushed without a PR`,
-		);
+		deps.warn(`${remote} is not on GitHub, so the claim branch was pushed without a PR`);
 	} else {
 		url = await openDraft(root, up.github, remote, path, title, branch, sha);
 	}
@@ -141,21 +115,9 @@ export async function startQuest(
 	try {
 		if (stale !== null) restart(root, branch, stale, sha);
 		// The repository the claim was pushed to, such as a fork, names the default branch; it may differ from the upstream's.
-		const top = await place(
-			root,
-			defaultBranch(root, up.push),
-			branch,
-			sha,
-			deps.warn,
-		);
+		const top = await place(root, defaultBranch(root, up.push), branch, sha, deps.warn);
 		// A quest tree below the repository root is found again at the same place in the worktree.
-		worktree =
-			top === null
-				? null
-				: join(
-						top,
-						git(root, ["rev-parse", "--show-prefix"]).replace(/\/$/, ""),
-					);
+		worktree = top === null ? null : join(top, git(root, ["rev-parse", "--show-prefix"]).replace(/\/$/, ""));
 	} catch (error) {
 		const message = error instanceof Error ? error.message : String(error);
 		throw new Error(
@@ -172,12 +134,7 @@ export async function startQuest(
  * merge leaves the base without the PR's commits, so only the forge says. A tip with commits past a merged
  * PR's head holds work no PR landed, and is refused rather than discarded.
  */
-async function staleLocal(
-	root: string,
-	up: Upstream,
-	base: string,
-	branch: string,
-): Promise<string | null> {
+async function staleLocal(root: string, up: Upstream, base: string, branch: string): Promise<string | null> {
 	const ref = `refs/heads/${branch}`;
 	if (!succeeds(root, ["rev-parse", "--verify", "--quiet", ref])) return null;
 	const tip = git(root, ["rev-parse", ref]);
@@ -185,29 +142,17 @@ async function staleLocal(
 	const github = up.github;
 	if (github === null) return null;
 	// Only landings on the default branch count: a PR merged into another, such as a release, may not have reached it.
-	const merged = (
-		await mergedPulls(github.client, github.repository, github.head, branch)
-	).filter(({ base: into }) => into === github.defaultBranch);
-	const local = merged.filter(({ head }) =>
-		succeeds(root, ["cat-file", "-e", `${head}^{commit}`]),
+	const merged = (await mergedPulls(github.client, github.repository, github.head, branch)).filter(
+		({ base: into }) => into === github.defaultBranch,
 	);
-	if (
-		local.some(({ head }) =>
-			succeeds(root, ["merge-base", "--is-ancestor", tip, head]),
-		)
-	)
-		return tip;
+	const local = merged.filter(({ head }) => succeeds(root, ["cat-file", "-e", `${head}^{commit}`]));
+	if (local.some(({ head }) => succeeds(root, ["merge-base", "--is-ancestor", tip, head]))) return tip;
 	// A head this clone never fetched, as when the queue pushed a fix before merging, is compared on the forge.
 	for (const { head } of merged) {
-		if (
-			!local.some((each) => each.head === head) &&
-			(await reaches(github.client, github.repository, tip, head))
-		)
+		if (!local.some((each) => each.head === head) && (await reaches(github.client, github.repository, tip, head)))
 			return tip;
 	}
-	const beyond = local.find(({ head }) =>
-		succeeds(root, ["merge-base", "--is-ancestor", head, tip]),
-	);
+	const beyond = local.find(({ head }) => succeeds(root, ["merge-base", "--is-ancestor", head, tip]));
 	if (beyond) {
 		throw new Refusal(
 			`local branch ${branch} has commits after ${beyond.url} merged, which no merged PR covers; ` +
@@ -218,27 +163,14 @@ async function staleLocal(
 }
 
 /** An initialized submodule of `worktree` whose pin differs between `from` and `to`, which a restart would not move, or `null`. */
-function movedSubmodule(
-	worktree: string,
-	from: string,
-	to: string,
-): string | null {
-	const fields = git(worktree, [
-		"diff",
-		"--raw",
-		"--no-renames",
-		"--ignore-submodules=none",
-		"-z",
-		from,
-		to,
-	]).split("\0");
+function movedSubmodule(worktree: string, from: string, to: string): string | null {
+	const fields = git(worktree, ["diff", "--raw", "--no-renames", "--ignore-submodules=none", "-z", from, to]).split(
+		"\0",
+	);
 	// Each change is a header of modes and hashes, then its path.
 	for (let i = 0; i + 1 < fields.length; i += 2) {
 		const [before, after] = fields[i].slice(1).split(" ");
-		if (
-			(before === "160000" || after === "160000") &&
-			existsSync(join(worktree, fields[i + 1], ".git"))
-		)
+		if ((before === "160000" || after === "160000") && existsSync(join(worktree, fields[i + 1], ".git")))
 			return fields[i + 1];
 	}
 	return null;
@@ -273,17 +205,10 @@ async function obstructed(
 	branch: string,
 ): Promise<string | null> {
 	const parts = branch.split("/");
-	const patterns = parts
-		.slice(1)
-		.map((_, i) => `refs/heads/${parts.slice(0, i + 1).join("/")}`);
+	const patterns = parts.slice(1).map((_, i) => `refs/heads/${parts.slice(0, i + 1).join("/")}`);
 	let listing: string;
 	try {
-		listing = git(root, [
-			"ls-remote",
-			up.push,
-			...patterns,
-			`refs/heads/${branch}/*`,
-		]);
+		listing = git(root, ["ls-remote", up.push, ...patterns, `refs/heads/${branch}/*`]);
 	} catch {
 		return null;
 	}
@@ -295,23 +220,13 @@ async function obstructed(
 			return { tip, name: ref.replace(/^refs\/heads\//, "") };
 		})
 		// ls-remote matches patterns against the end of a ref, so keep only the exact ancestors and descendants.
-		.filter(
-			({ name }) =>
-				branch.startsWith(`${name}/`) || name.startsWith(`${branch}/`),
-		);
+		.filter(({ name }) => branch.startsWith(`${name}/`) || name.startsWith(`${branch}/`));
 	if (found.length === 0) return null;
 	const github = up.github;
 	const states = await Promise.all(
 		found.map(async ({ tip, name }) => {
-			if (github === null)
-				return `- ${name}: whether it is a merged PR's head is unknown off GitHub`;
-			const url = await mergedPull(
-				github.client,
-				github.repository,
-				github.head,
-				name,
-				tip,
-			);
+			if (github === null) return `- ${name}: whether it is a merged PR's head is unknown off GitHub`;
+			const url = await mergedPull(github.client, github.repository, github.head, name, tip);
 			return `- ${name}: ${url === null ? "not a merged PR's head" : `the head of ${url}, which merged`}`;
 		}),
 	);
@@ -352,9 +267,7 @@ async function place(
 	// or past its cut: a filename holds 255 bytes, which a long branch would overflow.
 	const readable = branch.replace(/[^A-Za-z0-9._-]/g, "-").slice(0, 100);
 	const name = `${readable}-${createHash("sha256").update(branch).digest("hex").slice(0, 8)}`;
-	const earlier = await waiting(() =>
-		worktrees.registered(join(main, ".worktrees", name)),
-	);
+	const earlier = await waiting(() => worktrees.registered(join(main, ".worktrees", name)));
 	let path: string;
 	if (earlier) {
 		path = (await waiting(() => worktrees.restore(earlier.id))).path;
@@ -368,8 +281,7 @@ async function place(
 		const switched = succeeds(path, ["switch", "--quiet", branch]);
 		const restarted = git(path, ["rev-parse", ref]) === sha;
 		// A worktree left off the claim's branch is no place to work.
-		if (!switched && restarted)
-			throw new Error(`could not switch ${path} to ${branch}`);
+		if (!switched && restarted) throw new Error(`could not switch ${path} to ${branch}`);
 		// A stale branch the claim already restarted holds nothing to resume.
 		if (!restarted)
 			warn(
@@ -395,12 +307,7 @@ function head(root: string): string | null {
 /** Each branch ref checked out in one of the repository's worktrees, with that worktree's path. */
 function checkedOut(root: string): Map<string, string> {
 	const found = new Map<string, string>();
-	for (const entry of git(root, [
-		"worktree",
-		"list",
-		"--porcelain",
-		"-z",
-	]).split("\0\0")) {
+	for (const entry of git(root, ["worktree", "list", "--porcelain", "-z"]).split("\0\0")) {
 		const lines = entry.split("\0");
 		const path = lines.find((line) => line.startsWith("worktree "))?.slice(9);
 		const ref = lines.find((line) => line.startsWith("branch "))?.slice(7);
@@ -415,12 +322,7 @@ function checkedOut(root: string): Map<string, string> {
  * be done safely is left as a warning saying what to run. Returns the other worktree
  * that has the branch checked out, where the work goes instead, or `null`.
  */
-function checkout(
-	root: string,
-	branch: string,
-	sha: string,
-	warn: (message: string) => void,
-): string | null {
+function checkout(root: string, branch: string, sha: string, warn: (message: string) => void): string | null {
 	const ref = `refs/heads/${branch}`;
 	const other = head(root) === ref ? undefined : checkedOut(root).get(ref);
 	if (other !== undefined) {
@@ -435,9 +337,7 @@ function checkout(
 	if (head(root) === ref) {
 		// Already on the quest's branch, as after `git worktree add -b`: catch it up to the claim.
 		if (!succeeds(root, ["merge", "--ff-only", "--quiet", sha])) {
-			warn(
-				`${branch} has diverged from the claim commit; merge ${sha} into it before pushing`,
-			);
+			warn(`${branch} has diverged from the claim commit; merge ${sha} into it before pushing`);
 		}
 	} else {
 		const exists = succeeds(root, ["rev-parse", "--verify", "--quiet", ref]);
@@ -447,17 +347,9 @@ function checkout(
 				`claimed, but local branch ${branch} already exists from an earlier attempt; ` +
 					`switch to it, merge the claim commit ${sha} into it, and resume that work before pushing`,
 			);
-		} else if (
-			!succeeds(root, [
-				"switch",
-				"--quiet",
-				...(exists ? [branch] : ["-c", branch, sha]),
-			])
-		) {
+		} else if (!succeeds(root, ["switch", "--quiet", ...(exists ? [branch] : ["-c", branch, sha])])) {
 			if (!exists) git(root, ["update-ref", ref, sha, ""]);
-			warn(
-				`created ${branch} but could not switch to it; run git switch ${branch}`,
-			);
+			warn(`created ${branch} but could not switch to it; run git switch ${branch}`);
 		}
 	}
 	return null;
@@ -516,16 +408,11 @@ async function openDraft(
 		throw error;
 	}
 	const open = pullsFrom(listed, branch);
-	const first = pullsFrom(
-		[...open.filter((pull) => pull.number !== created.number), created],
-		branch,
-	)[0];
+	const first = pullsFrom([...open.filter((pull) => pull.number !== created.number), created], branch)[0];
 	if (first.number !== created.number) {
 		deleteBranch(root, remote, branch, sha);
 		await writes.close({ ...repository, number: created.number });
-		throw new Refusal(
-			`${first.url} claimed ${path} first; closed ${created.url}`,
-		);
+		throw new Refusal(`${first.url} claimed ${path} first; closed ${created.url}`);
 	}
 	return created.url;
 }
@@ -552,14 +439,11 @@ export async function releaseQuest(
 	if (!tip) throw new Error(`${remote} has no branch ${branch} to release`);
 	ensure(root, up.push, tip);
 	const { base } = upstreamRefs(root, up.git);
-	const parents = git(root, ["rev-list", "--parents", "-n", "1", tip])
-		.split(" ")
-		.slice(1);
+	const parents = git(root, ["rev-list", "--parents", "-n", "1", tip]).split(" ").slice(1);
 	// Only the claim itself: one empty commit straight on the default branch, not one following pushed work.
 	const claim =
 		parents.length === 1 &&
-		git(root, ["rev-parse", `${tip}^{tree}`]) ===
-			git(root, ["rev-parse", `${parents[0]}^{tree}`]) &&
+		git(root, ["rev-parse", `${tip}^{tree}`]) === git(root, ["rev-parse", `${parents[0]}^{tree}`]) &&
 		succeeds(root, ["merge-base", "--is-ancestor", parents[0], base]);
 	if (!claim) {
 		throw new Refusal(
@@ -571,37 +455,20 @@ export async function releaseQuest(
 	const hosting = up.github;
 	if (hosting) {
 		const head = `${hosting.head.owner}/${hosting.head.repo}`.toLowerCase();
-		const open = (await (await hosting.forge()).pulls(hosting.repository))
-			.value;
-		pulls.push(
-			...pullsFrom(open, branch).filter(
-				(pull) => pull.head?.toLowerCase() === head,
-			),
-		);
+		const open = (await (await hosting.forge()).pulls(hosting.repository)).value;
+		pulls.push(...pullsFrom(open, branch).filter((pull) => pull.head?.toLowerCase() === head));
 	}
 	// Deleting first means the lease decides: a push since the check keeps both the branch and its PR.
 	deleteBranch(root, remote, branch, tip);
-	if (hosting)
-		for (const pull of pulls)
-			await hosting
-				.writes()
-				.close({ ...hosting.repository, number: pull.number });
+	if (hosting) for (const pull of pulls) await hosting.writes().close({ ...hosting.repository, number: pull.number });
 	return { branch, closed: pulls.map((pull) => pull.url) };
 }
 
 /** A claim for a person deciding whether to wait, take it over, or pick other work. */
-export function describe(
-	branch: string,
-	pull: OpenPull | null,
-	now: number,
-): string {
+export function describe(branch: string, pull: OpenPull | null, now: number): string {
 	if (pull === null) return `branch ${branch}, with no open PR`;
 	// A draft without the hand-back heading is still its starter's; the others wait on the maintainer.
-	const state = !pull.draft
-		? "ready for review"
-		: pull.handedBack
-			? "draft, waiting"
-			: "draft";
+	const state = !pull.draft ? "ready for review" : pull.handedBack ? "draft, waiting" : "draft";
 	return `${pull.url} (${state}, last active ${ago(now, pull.updated)})`;
 }
 
@@ -610,51 +477,34 @@ export function describe(
  * claims first, then each contributor's together under a line naming them and their newest activity, so whoever
  * reads it can decide once per author whether to take their quests over.
  */
-export function skipped(
-	paths: string[],
-	claims: Claim[],
-	now: number,
-): string[] {
+export function skipped(paths: string[], claims: Claim[], now: number): string[] {
 	const byBranch = new Map(claims.map((claim) => [claim.branch, claim]));
 	const lines: string[] = [];
-	const contributors = new Map<
-		string,
-		{ path: string; claim: Claim; pull: OpenPull }[]
-	>();
+	const contributors = new Map<string, { path: string; claim: Claim; pull: OpenPull }[]>();
 	for (const path of paths) {
 		const claim = byBranch.get(questBranch(path));
 		if (claim === undefined) continue;
 		if (claim.contributor === null || claim.pull === null) {
-			lines.push(
-				`skipped ${path}: held by ${describe(claim.branch, claim.pull, now)}`,
-			);
+			lines.push(`skipped ${path}: held by ${describe(claim.branch, claim.pull, now)}`);
 			continue;
 		}
 		const held = contributors.get(claim.contributor) ?? [];
 		held.push({ path, claim, pull: claim.pull });
 		contributors.set(claim.contributor, held);
 	}
-	for (const [author, held] of [...contributors].sort(([a], [b]) =>
-		a.localeCompare(b),
-	)) {
+	for (const [author, held] of [...contributors].sort(([a], [b]) => a.localeCompare(b))) {
 		const newest = Math.max(...held.map(({ pull }) => pull.updated));
 		const count = held.length === 1 ? "1 quest" : `${held.length} quests`;
 		lines.push(
 			`skipped ${count} held by contributor ${author}, who cannot push to the upstream (last active ${ago(now, newest)}):`,
 		);
-		for (const { path, claim } of held)
-			lines.push(`  ${path}: ${describe(claim.branch, claim.pull, now)}`);
+		for (const { path, claim } of held) lines.push(`  ${path}: ${describe(claim.branch, claim.pull, now)}`);
 	}
 	return lines;
 }
 
 /** Delete `branch` on `remote` only while its tip is still `sha`. */
-function deleteBranch(
-	root: string,
-	remote: string,
-	branch: string,
-	sha: string,
-): void {
+function deleteBranch(root: string, remote: string, branch: string, sha: string): void {
 	push(
 		root,
 		remote,
@@ -667,12 +517,7 @@ function deleteBranch(
  * Push, forcing only where a lease in `args` allows. A rejection, which means the remote ref is not what
  * this push expects, is a `Refusal` with `rejected`; anything else fails.
  */
-function push(
-	root: string,
-	remote: string,
-	args: string[],
-	rejected: string,
-): void {
+function push(root: string, remote: string, args: string[], rejected: string): void {
 	try {
 		git(root, ["push", "--porcelain", remote, ...args]);
 	} catch (error) {
@@ -682,9 +527,7 @@ function push(
 		if (/^!\t.*\t\[rejected\]/m.test(stdout)) throw new Refusal(rejected);
 		// stderr may hold only the remote's chatter, so add each refused ref's reason from stdout.
 		const refused = stdout.split("\n").filter((line) => line.startsWith("!"));
-		const detail = [stderr.trim(), ...refused]
-			.filter((line) => line !== "")
-			.join("\n");
+		const detail = [stderr.trim(), ...refused].filter((line) => line !== "").join("\n");
 		throw new Error(`git push to ${remote} failed: ${detail}`);
 	}
 }

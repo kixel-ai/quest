@@ -3,24 +3,9 @@ import { dirname, join } from "node:path";
 import { afterEach, expect, test } from "bun:test";
 import { parse as parseToml } from "smol-toml";
 
-import {
-	ReviewerUnavailableError,
-	codexRoute,
-	review,
-	sessionFile,
-} from "../packages/cli/src/review";
+import { ReviewerUnavailableError, codexRoute, review, sessionFile } from "../packages/cli/src/review";
 import { tempDir } from "./fixture";
-import {
-	CLAUDE_LOGGED_OUT,
-	at,
-	classified,
-	effortOf,
-	fakes,
-	git,
-	quest,
-	setup,
-	write,
-} from "./review-fakes";
+import { CLAUDE_LOGGED_OUT, at, classified, effortOf, fakes, git, quest, setup, write } from "./review-fakes";
 import { stubEnv, unstubAllEnvs } from "./stubs";
 
 afterEach(() => {
@@ -30,29 +15,20 @@ afterEach(() => {
 fakes.each([
 	["CODEX_API_KEY", "gateway-key"],
 	["CODEX_ACCESS_TOKEN", "gateway-token"],
-])(
-	"a gateway's %s wins over Codex's stored login, which its status check never needs",
-	async (name, value) => {
-		const s = setup();
-		await classified(s);
-		stubEnv("OPENAI_BASE_URL", "http://127.0.0.1:4000/v1");
-		stubEnv(name, value);
-		const result = await quest(
-			"--root",
-			s.repo,
-			"review",
-			"--harness",
-			"codex",
-		);
-		expect(result.code, result.stderr).toBe(0);
-		const calls = s.calls();
-		expect(calls.length).toBeGreaterThan(1);
-		for (const call of calls) {
-			expect(call.argv[0]).toBe("exec");
-			expect(call.env[name]).toBe(value);
-		}
-	},
-);
+])("a gateway's %s wins over Codex's stored login, which its status check never needs", async (name, value) => {
+	const s = setup();
+	await classified(s);
+	stubEnv("OPENAI_BASE_URL", "http://127.0.0.1:4000/v1");
+	stubEnv(name, value);
+	const result = await quest("--root", s.repo, "review", "--harness", "codex");
+	expect(result.code, result.stderr).toBe(0);
+	const calls = s.calls();
+	expect(calls.length).toBeGreaterThan(1);
+	for (const call of calls) {
+		expect(call.argv[0]).toBe("exec");
+		expect(call.env[name]).toBe(value);
+	}
+});
 
 const CONFIG_GATEWAY = "http://127.0.0.1:8317/v1";
 const BASE_URL_CONFIG = `openai_base_url = "${CONFIG_GATEWAY}"\n`;
@@ -71,102 +47,58 @@ fakes.each([
 		"CODEX_API_KEY",
 		CONFIG_GATEWAY,
 	],
-])(
-	"Codex carries a %s gateway to review and resume",
-	async (_, config, credential, url) => {
-		const s = setup();
-		await classified(s);
-		const home = join(dirname(s.repo), "codex-home");
-		write(home, "config.toml", config);
-		stubEnv("CODEX_HOME", home);
-		stubEnv(credential, "gateway-credential");
-		stubEnv("FAKE_LOGGED_OUT", "1");
-		const result = await quest(
-			"--root",
-			s.repo,
-			"review",
-			"--harness",
-			"codex",
-		);
-		expect(result.code, result.stderr).toBe(0);
-		const calls = s.calls();
-		expect(calls.map((call) => call.argv.slice(0, 2).join(" "))).toEqual([
-			"exec review",
-			"exec resume",
-		]);
-		for (const call of calls) {
-			expect(call.argv).toContain("--ignore-user-config");
-			// An unreachable gateway fails the turn within the provider's retry budget instead of hanging the seat.
-			expect(call.argv).toContain(
-				"features.unbounded_connection_retries=false",
-			);
-			expect(call.argv.join(" ")).toContain(
-				`-c openai_base_url=${JSON.stringify(url)}`,
-			);
-			expect(call.env[credential]).toBe("gateway-credential");
-		}
-	},
-);
+])("Codex carries a %s gateway to review and resume", async (_, config, credential, url) => {
+	const s = setup();
+	await classified(s);
+	const home = join(dirname(s.repo), "codex-home");
+	write(home, "config.toml", config);
+	stubEnv("CODEX_HOME", home);
+	stubEnv(credential, "gateway-credential");
+	stubEnv("FAKE_LOGGED_OUT", "1");
+	const result = await quest("--root", s.repo, "review", "--harness", "codex");
+	expect(result.code, result.stderr).toBe(0);
+	const calls = s.calls();
+	expect(calls.map((call) => call.argv.slice(0, 2).join(" "))).toEqual(["exec review", "exec resume"]);
+	for (const call of calls) {
+		expect(call.argv).toContain("--ignore-user-config");
+		// An unreachable gateway fails the turn within the provider's retry budget instead of hanging the seat.
+		expect(call.argv).toContain("features.unbounded_connection_retries=false");
+		expect(call.argv.join(" ")).toContain(`-c openai_base_url=${JSON.stringify(url)}`);
+		expect(call.env[credential]).toBe("gateway-credential");
+	}
+});
 
-fakes(
-	"OPENAI_BASE_URL takes precedence over the URL in Codex's config",
-	async () => {
-		const s = setup();
-		await classified(s);
-		write(dirname(s.repo), ".codex/config.toml", BASE_URL_CONFIG);
-		stubEnv("OPENAI_BASE_URL", "https://env.invalid/v1");
-		stubEnv("CODEX_API_KEY", "gateway-key");
-		const result = await quest(
-			"--root",
-			s.repo,
-			"review",
-			"--harness",
-			"codex",
-		);
-		expect(result.code, result.stderr).toBe(0);
-		for (const call of s.calls()) {
-			expect(call.argv.join(" ")).toContain(
-				'-c openai_base_url="https://env.invalid/v1"',
-			);
-			expect(call.argv.join(" ")).not.toContain(CONFIG_GATEWAY);
-		}
-	},
-);
+fakes("OPENAI_BASE_URL takes precedence over the URL in Codex's config", async () => {
+	const s = setup();
+	await classified(s);
+	write(dirname(s.repo), ".codex/config.toml", BASE_URL_CONFIG);
+	stubEnv("OPENAI_BASE_URL", "https://env.invalid/v1");
+	stubEnv("CODEX_API_KEY", "gateway-key");
+	const result = await quest("--root", s.repo, "review", "--harness", "codex");
+	expect(result.code, result.stderr).toBe(0);
+	for (const call of s.calls()) {
+		expect(call.argv.join(" ")).toContain('-c openai_base_url="https://env.invalid/v1"');
+		expect(call.argv.join(" ")).not.toContain(CONFIG_GATEWAY);
+	}
+});
 
 fakes.each([
 	["no gateway credential", BASE_URL_CONFIG, "which has no credential"],
-	[
-		"URL userinfo",
-		'openai_base_url = "https://user:sk-1@gateway.invalid/v1"\n',
-		"holds a credential",
-	],
-	[
-		"a non-string profile URL",
-		'profile = "work"\n[profiles.work]\nopenai_base_url = false\n',
-		"is not a string",
-	],
+	["URL userinfo", 'openai_base_url = "https://user:sk-1@gateway.invalid/v1"\n', "holds a credential"],
+	["a non-string profile URL", 'profile = "work"\n[profiles.work]\nopenai_base_url = false\n', "is not a string"],
 	["an invalid URL", 'openai_base_url = "sk-1"\n', "is not an HTTP(S) URL"],
 	["malformed TOML", 'openai_base_url = "sk-1\n', "is not valid TOML"],
-])(
-	"Codex refuses a config with %s before spawning",
-	async (_, config, message) => {
-		const s = setup();
-		await classified(s);
-		write(dirname(s.repo), ".codex/config.toml", config);
-		const result = await quest(
-			"--root",
-			s.repo,
-			"review",
-			"--harness",
-			"codex",
-		);
-		expect(result.code).toBe(3);
-		expect(result.stderr).toContain(".codex/config.toml");
-		expect(result.stderr).toContain(message);
-		expect(result.stderr).not.toContain("sk-1");
-		expect(s.calls()).toEqual([]);
-	},
-);
+])("Codex refuses a config with %s before spawning", async (_, config, message) => {
+	const s = setup();
+	await classified(s);
+	write(dirname(s.repo), ".codex/config.toml", config);
+	const result = await quest("--root", s.repo, "review", "--harness", "codex");
+	expect(result.code).toBe(3);
+	expect(result.stderr).toContain(".codex/config.toml");
+	expect(result.stderr).toContain(message);
+	expect(result.stderr).not.toContain("sk-1");
+	expect(s.calls()).toEqual([]);
+});
 
 /** A Codex config whose default is a gateway that runs its own auth command, beside settings the review ignores. */
 const GATEWAY_CONFIG = `model = "gpt-user"
@@ -197,27 +129,16 @@ const gatewayFlags = (home: string) => [
 fakes.each([
 	["gateway", BASE_URL_CONFIG],
 	["custom provider", GATEWAY_CONFIG],
-])(
-	"a configured Codex %s's first given-up 429 is the pool's usage limit, ending the turn",
-	async (_, config) => {
-		const s = setup();
-		await classified(s);
-		write(dirname(s.repo), ".codex/config.toml", config);
-		stubEnv("CODEX_API_KEY", "gateway-key");
-		stubEnv("FAKE_LIMITED", "retried");
-		const result = await quest(
-			"--root",
-			s.repo,
-			"review",
-			"--harness",
-			"codex",
-		);
-		expect(result.stderr).toBe(
-			"error: codex hit its usage limit; resets unknown\n",
-		);
-		expect(result.code).toBe(3);
-	},
-);
+])("a configured Codex %s's first given-up 429 is the pool's usage limit, ending the turn", async (_, config) => {
+	const s = setup();
+	await classified(s);
+	write(dirname(s.repo), ".codex/config.toml", config);
+	stubEnv("CODEX_API_KEY", "gateway-key");
+	stubEnv("FAKE_LIMITED", "retried");
+	const result = await quest("--root", s.repo, "review", "--harness", "codex");
+	expect(result.stderr).toBe("error: codex hit its usage limit; resets unknown\n");
+	expect(result.code).toBe(3);
+});
 
 fakes(
 	"a Codex provider that refuses connections fails its seat as an outage once Codex's retries run out",
@@ -229,18 +150,11 @@ fakes(
 		const queued: { harness: string; session: string }[] = [];
 		// No other Codex model can take the seat, so the level's two seats cannot be filled.
 		await expect(
-			review(
-				{ root: s.repo },
-				{ env: process.env, queue: (session) => queued.push(session) },
-			),
-		).rejects.toThrow(
-			"too few level S reviewers could run: gpt-6.2-sol high (codex failed: Connection failed",
-		);
+			review({ root: s.repo }, { env: process.env, queue: (session) => queued.push(session) }),
+		).rejects.toThrow("too few level S reviewers could run: gpt-6.2-sol high (codex failed: Connection failed");
 		expect(s.calls().filter((call) => call.argv[0] === "exec")).toHaveLength(1);
 		// The session Codex opened before its connection failed may have spent tokens, so it is queued too.
-		expect(queued).toContainEqual(
-			expect.objectContaining({ harness: "codex", session: "thread-1" }),
-		);
+		expect(queued).toContainEqual(expect.objectContaining({ harness: "codex", session: "thread-1" }));
 
 		// The CLI reports the outage, exiting 3, on the one reviewer --harness names too.
 		stubEnv("FAKE_UNREACHABLE", "");
@@ -249,9 +163,7 @@ fakes(
 		write(dirname(t.repo), ".codex/config.toml", GATEWAY_CONFIG);
 		stubEnv("FAKE_UNREACHABLE", "1");
 		const only = await quest("--root", t.repo, "review", "--harness", "codex");
-		expect(only.stderr).toContain(
-			"codex failed: Connection failed: error sending request",
-		);
+		expect(only.stderr).toContain("codex failed: Connection failed: error sending request");
 		expect(only.code).toBe(3);
 	},
 );
@@ -261,34 +173,20 @@ fakes(
 	async () => {
 		const s = setup();
 		await classified(s);
-		write(
-			dirname(s.repo),
-			".codex/config.toml",
-			BASE_URL_CONFIG + GATEWAY_CONFIG,
-		);
+		write(dirname(s.repo), ".codex/config.toml", BASE_URL_CONFIG + GATEWAY_CONFIG);
 		// The stored login would fail its check, and the provider's header variable passes though Codex's are stripped.
 		stubEnv("FAKE_LOGGED_OUT", "1");
 		stubEnv("CODEX_GATEWAY_ORG", "org");
 		stubEnv("CODEX_API_KEY", "stray-key");
-		const result = await quest(
-			"--root",
-			s.repo,
-			"review",
-			"--harness",
-			"codex",
-		);
+		const result = await quest("--root", s.repo, "review", "--harness", "codex");
 		expect(result.code, result.stderr).toBe(0);
 		const calls = s.calls();
 		expect(calls.map((call) => call.argv[0])).not.toContain("login");
 		const turns = calls.filter((call) => call.argv[0] === "exec");
-		expect(turns.map((call) => call.argv[1])).toEqual(
-			expect.arrayContaining(["review", "resume"]),
-		);
+		expect(turns.map((call) => call.argv[1])).toEqual(expect.arrayContaining(["review", "resume"]));
 		for (const call of turns) {
 			const flags = call.argv.join("\n");
-			expect(flags).toContain(
-				gatewayFlags(join(dirname(s.repo), ".codex")).join("\n"),
-			);
+			expect(flags).toContain(gatewayFlags(join(dirname(s.repo), ".codex")).join("\n"));
 			expect(flags).not.toContain("openai_base_url=");
 			// The rest of the user's config stays ignored.
 			expect(flags).not.toContain("gpt-user");
@@ -303,46 +201,33 @@ fakes(
 		write(dirname(t.repo), ".codex/config.toml", GATEWAY_CONFIG);
 		stubEnv("OPENAI_BASE_URL", "http://127.0.0.1:4000/v1");
 		stubEnv("CODEX_API_KEY", "gateway-key");
-		const routed = await quest(
-			"--root",
-			t.repo,
-			"review",
-			"--harness",
-			"codex",
-		);
+		const routed = await quest("--root", t.repo, "review", "--harness", "codex");
 		expect(routed.code, routed.stderr).toBe(0);
 		const routedTurns = t.calls().filter((call) => call.argv[0] === "exec");
 		expect(routedTurns.length).toBeGreaterThan(0);
 		for (const call of routedTurns) {
-			expect(call.argv.join(" ")).toContain(
-				'-c openai_base_url="http://127.0.0.1:4000/v1"',
-			);
+			expect(call.argv.join(" ")).toContain('-c openai_base_url="http://127.0.0.1:4000/v1"');
 			expect(call.argv.join(" ")).not.toContain("model_provider");
 		}
 	},
 );
 
-fakes(
-	"a carried Codex provider whose key variable is unset fails its seat before Codex runs",
-	async () => {
-		const s = setup();
-		await classified(s);
-		write(
-			dirname(s.repo),
-			".codex/config.toml",
-			'model_provider = "gateway"\n[model_providers.gateway]\nname = "Gateway"\n' +
-				'base_url = "http://127.0.0.1:8317/v1"\nenv_key = "CODEX_GATEWAY_KEY"\n',
-		);
-		stubEnv("CODEX_GATEWAY_KEY", " ");
-		const result = await quest("--root", s.repo, "review");
-		expect(result.stderr).toContain(
-			"reads its key from CODEX_GATEWAY_KEY, which is unset",
-		);
-		// Every level seats a Codex model, with no fallback, so the run is an outage.
-		expect(result.code).toBe(3);
-		expect(s.calls().filter((call) => call.argv[0] === "exec")).toEqual([]);
-	},
-);
+fakes("a carried Codex provider whose key variable is unset fails its seat before Codex runs", async () => {
+	const s = setup();
+	await classified(s);
+	write(
+		dirname(s.repo),
+		".codex/config.toml",
+		'model_provider = "gateway"\n[model_providers.gateway]\nname = "Gateway"\n' +
+			'base_url = "http://127.0.0.1:8317/v1"\nenv_key = "CODEX_GATEWAY_KEY"\n',
+	);
+	stubEnv("CODEX_GATEWAY_KEY", " ");
+	const result = await quest("--root", s.repo, "review");
+	expect(result.stderr).toContain("reads its key from CODEX_GATEWAY_KEY, which is unset");
+	// Every level seats a Codex model, with no fallback, so the run is an outage.
+	expect(result.code).toBe(3);
+	expect(s.calls().filter((call) => call.argv[0] === "exec")).toEqual([]);
+});
 
 /** The checkout a unit test's provider is read for. */
 const CHECKOUT = tempDir();
@@ -357,17 +242,8 @@ function routeOf(config: string) {
 test("a Codex config selecting a built-in provider, or none, leaves the review on its default", () => {
 	expect(codexRoute({ CODEX_HOME: tempDir() }, CHECKOUT)).toBeUndefined();
 	expect(routeOf('model = "gpt-user"\n')).toBeUndefined();
-	expect(
-		routeOf(
-			GATEWAY_CONFIG.replace(
-				'model_provider = "gateway"',
-				'model_provider = "openai"',
-			),
-		),
-	).toBeUndefined();
-	expect(
-		routeOf(BASE_URL_CONFIG + 'model_provider = "ollama"\n'),
-	).toBeUndefined();
+	expect(routeOf(GATEWAY_CONFIG.replace('model_provider = "gateway"', 'model_provider = "openai"'))).toBeUndefined();
+	expect(routeOf(BASE_URL_CONFIG + 'model_provider = "ollama"\n')).toBeUndefined();
 	expect(
 		routeOf(
 			`profile = "work"\nmodel_provider = "openai"\n${BASE_URL_CONFIG}[profiles.work]\nmodel_provider = "lmstudio"\n`,
@@ -396,82 +272,27 @@ test("a carried auth command runs where the user's own Codex runs it, the config
 		["~/keys", join(user, "keys")],
 		["~", user],
 	]) {
-		write(
-			home,
-			"config.toml",
-			table(
-				`auth = { command = "./token.sh", args = ["key"], cwd = "${cwd}" }`,
-			),
-		);
-		const provider = codexRoute(
-			{ CODEX_HOME: home, HOME: user },
-			CHECKOUT,
-		)?.provider;
+		write(home, "config.toml", table(`auth = { command = "./token.sh", args = ["key"], cwd = "${cwd}" }`));
+		const provider = codexRoute({ CODEX_HOME: home, HOME: user }, CHECKOUT)?.provider;
 		expect(parseToml(provider?.flags[3] ?? "")).toEqual({
-			model_providers: {
-				x: {
-					name: "X",
-					auth: { command: "./token.sh", args: ["key"], cwd: expanded },
-				},
-			},
+			model_providers: { x: { name: "X", auth: { command: "./token.sh", args: ["key"], cwd: expanded } } },
 		});
 	}
 });
 
-const table = (body: string) =>
-	`model_provider = "x"\n[model_providers.x]\nname = "X"\n${body}\n`;
+const table = (body: string) => `model_provider = "x"\n[model_providers.x]\nname = "X"\n${body}\n`;
 
 test.each([
-	[
-		"a date",
-		'model_provider = "x"\n[model_providers.x]\nname = 2026-01-01\n',
-		"a date",
-	],
-	[
-		"a dotted id",
-		'model_provider = "x.y"\n[model_providers."x.y"]\nname = "X"\n',
-		"not only letters",
-	],
-	[
-		"a non-table",
-		'model_provider = "x"\nmodel_providers = { x = "X" }\n',
-		"is not a table",
-	],
-	[
-		"invalid TOML",
-		'model_provider = "x\nsecret = "sk-1"\n',
-		"is not valid TOML at line 1",
-	],
-	[
-		"a literal token",
-		table('experimental_bearer_token = "sk-1"'),
-		"experimental_bearer_token is no field",
-	],
-	[
-		"a literal header",
-		table('http_headers = { A = "sk-1" }'),
-		"http_headers is no field",
-	],
-	[
-		"a key in the query",
-		table('query_params = { api-key = "sk-1" }'),
-		"query_params.api-key may hold",
-	],
-	[
-		"a password in the URL",
-		table('base_url = "https://u:sk-1@gw.invalid/v1"'),
-		"base_url holds a credential",
-	],
-	[
-		"an unknown capability",
-		table("capabilities = { secret = true }"),
-		"capabilities.secret is no field",
-	],
-	[
-		"a missing auth command",
-		table('auth = { command = "quest-no-such-helper" }'),
-		"auth.command is not on PATH",
-	],
+	["a date", 'model_provider = "x"\n[model_providers.x]\nname = 2026-01-01\n', "a date"],
+	["a dotted id", 'model_provider = "x.y"\n[model_providers."x.y"]\nname = "X"\n', "not only letters"],
+	["a non-table", 'model_provider = "x"\nmodel_providers = { x = "X" }\n', "is not a table"],
+	["invalid TOML", 'model_provider = "x\nsecret = "sk-1"\n', "is not valid TOML at line 1"],
+	["a literal token", table('experimental_bearer_token = "sk-1"'), "experimental_bearer_token is no field"],
+	["a literal header", table('http_headers = { A = "sk-1" }'), "http_headers is no field"],
+	["a key in the query", table('query_params = { api-key = "sk-1" }'), "query_params.api-key may hold"],
+	["a password in the URL", table('base_url = "https://u:sk-1@gw.invalid/v1"'), "base_url holds a credential"],
+	["an unknown capability", table("capabilities = { secret = true }"), "capabilities.secret is no field"],
+	["a missing auth command", table('auth = { command = "quest-no-such-helper" }'), "auth.command is not on PATH"],
 	[
 		"an auth script in the checkout",
 		table(
@@ -491,93 +312,74 @@ test.each([
 		),
 		"inside the checkout",
 	],
-])(
-	"a Codex provider quest cannot carry, as with %s, is an error",
-	(_case, config, message) => {
-		let error: unknown;
-		try {
-			routeOf(config);
-		} catch (thrown) {
-			error = thrown;
-		}
-		expect(error).toBeInstanceOf(ReviewerUnavailableError);
-		expect((error as Error).message).toContain(message);
-		// No credential from the config reaches the error.
-		expect((error as Error).message).not.toContain("sk-1");
-	},
-);
+])("a Codex provider quest cannot carry, as with %s, is an error", (_case, config, message) => {
+	let error: unknown;
+	try {
+		routeOf(config);
+	} catch (thrown) {
+		error = thrown;
+	}
+	expect(error).toBeInstanceOf(ReviewerUnavailableError);
+	expect((error as Error).message).toContain(message);
+	// No credential from the config reaches the error.
+	expect((error as Error).message).not.toContain("sk-1");
+});
 
-fakes(
-	"a gateway that rejects Codex's key names the key and the gateway",
-	async () => {
-		const s = setup();
-		await classified(s);
-		stubEnv("OPENAI_BASE_URL", "http://127.0.0.1:4000/v1");
-		stubEnv("CODEX_API_KEY", "gateway-key");
-		stubEnv("FAKE_REJECTED", "turn");
-		// Only Codex's seat is rejected, so the outage names its key whichever seat finishes first.
-		stubEnv("FAKE_FAILS", "codex");
-		const result = await quest("--root", s.repo, "review");
-		expect(result.code).toBe(3);
-		expect(result.stderr).toContain(
-			"codex rejected CODEX_API_KEY through OPENAI_BASE_URL; replace it, or run `codex login`",
-		);
-	},
-);
+fakes("a gateway that rejects Codex's key names the key and the gateway", async () => {
+	const s = setup();
+	await classified(s);
+	stubEnv("OPENAI_BASE_URL", "http://127.0.0.1:4000/v1");
+	stubEnv("CODEX_API_KEY", "gateway-key");
+	stubEnv("FAKE_REJECTED", "turn");
+	// Only Codex's seat is rejected, so the outage names its key whichever seat finishes first.
+	stubEnv("FAKE_FAILS", "codex");
+	const result = await quest("--root", s.repo, "review");
+	expect(result.code).toBe(3);
+	expect(result.stderr).toContain(
+		"codex rejected CODEX_API_KEY through OPENAI_BASE_URL; replace it, or run `codex login`",
+	);
+});
 
-fakes(
-	"a reviewer with no stored login reviews with the credential its CLI reads from the environment",
-	async () => {
-		const s = setup();
-		await classified(s);
-		stubEnv("FAKE_LOGGED_OUT", "1");
-		stubEnv("CODEX_API_KEY", "codex-key");
-		stubEnv("CLAUDE_CODE_OAUTH_TOKEN", "session-token");
-		const codex = await quest("--root", s.repo, "review", "--harness", "codex");
-		expect(codex.stderr).toBe("");
-		expect(codex.code).toBe(0);
-		for (const call of s.calls().filter((c) => effortOf(c) !== null)) {
-			expect(call.env.CODEX_API_KEY).toBe("codex-key");
-			// The other harness's credentials and the session's own variables still never reach it.
-			expect(call.env.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
-			expect(call.env.CLAUDECODE).toBeUndefined();
-		}
+fakes("a reviewer with no stored login reviews with the credential its CLI reads from the environment", async () => {
+	const s = setup();
+	await classified(s);
+	stubEnv("FAKE_LOGGED_OUT", "1");
+	stubEnv("CODEX_API_KEY", "codex-key");
+	stubEnv("CLAUDE_CODE_OAUTH_TOKEN", "session-token");
+	const codex = await quest("--root", s.repo, "review", "--harness", "codex");
+	expect(codex.stderr).toBe("");
+	expect(codex.code).toBe(0);
+	for (const call of s.calls().filter((c) => effortOf(c) !== null)) {
+		expect(call.env.CODEX_API_KEY).toBe("codex-key");
+		// The other harness's credentials and the session's own variables still never reach it.
+		expect(call.env.CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
+		expect(call.env.CLAUDECODE).toBeUndefined();
+	}
 
-		const t = setup();
-		await classified(t);
-		stubEnv("FAKE_LOGGED_OUT", "1");
-		stubEnv("ANTHROPIC_API_KEY", "anthropic-key");
-		stubEnv("CODEX_API_KEY", "codex-key");
-		stubEnv("CLAUDE_CODE_ENTRYPOINT", "sdk-ts");
-		const claude = await quest(
-			"--root",
-			t.repo,
-			"review",
-			"--harness",
-			"claude",
-		);
-		expect(claude.stderr).toBe("");
-		expect(claude.code).toBe(0);
-		for (const call of t.calls().filter((c) => effortOf(c) !== null)) {
-			expect(call.env.ANTHROPIC_API_KEY).toBe("anthropic-key");
-			expect(call.env.CLAUDE_CODE_ENTRYPOINT).toBeUndefined();
-			expect(call.env.CODEX_API_KEY).toBeUndefined();
-			expect(call.env.CODEX_THREAD_ID).toBeUndefined();
-		}
-	},
-);
+	const t = setup();
+	await classified(t);
+	stubEnv("FAKE_LOGGED_OUT", "1");
+	stubEnv("ANTHROPIC_API_KEY", "anthropic-key");
+	stubEnv("CODEX_API_KEY", "codex-key");
+	stubEnv("CLAUDE_CODE_ENTRYPOINT", "sdk-ts");
+	const claude = await quest("--root", t.repo, "review", "--harness", "claude");
+	expect(claude.stderr).toBe("");
+	expect(claude.code).toBe(0);
+	for (const call of t.calls().filter((c) => effortOf(c) !== null)) {
+		expect(call.env.ANTHROPIC_API_KEY).toBe("anthropic-key");
+		expect(call.env.CLAUDE_CODE_ENTRYPOINT).toBeUndefined();
+		expect(call.env.CODEX_API_KEY).toBeUndefined();
+		expect(call.env.CODEX_THREAD_ID).toBeUndefined();
+	}
+});
 
 fakes("an abort stops the reviewer's turn and records no round", async () => {
 	const s = setup();
 	const pid = join(s.bin, "..", "codex.pid");
 	stubEnv("FAKE_HANG", pid);
 	const controller = new AbortController();
-	const round = review(
-		{ root: s.repo, signal: controller.signal },
-		{ env: process.env, queue: () => {} },
-	);
-	while (!existsSync(pid))
-		await new Promise((resolve) => setTimeout(resolve, 20));
+	const round = review({ root: s.repo, signal: controller.signal }, { env: process.env, queue: () => {} });
+	while (!existsSync(pid)) await new Promise((resolve) => setTimeout(resolve, 20));
 	controller.abort();
 	await expect(round).rejects.toThrow(/abort/i);
 	// The round fails only once the CLI exited, so nothing outlives it in the checkout.
@@ -585,138 +387,86 @@ fakes("an abort stops the reviewer's turn and records no round", async () => {
 	expect(existsSync(sessionFile(join(s.repo, ".git"), "feature"))).toBe(false);
 });
 
-fakes(
-	"a stored login wins over an environment credential, so a shell's key never changes the billing",
-	async () => {
-		const s = setup();
-		stubEnv("ANTHROPIC_API_KEY", "anthropic-key");
-		expect(
-			(await quest("--root", s.repo, "review", "--harness", "claude")).code,
-		).toBe(0);
-		for (const call of s.calls())
-			expect(call.env.ANTHROPIC_API_KEY).toBeUndefined();
-	},
-);
+fakes("a stored login wins over an environment credential, so a shell's key never changes the billing", async () => {
+	const s = setup();
+	stubEnv("ANTHROPIC_API_KEY", "anthropic-key");
+	expect((await quest("--root", s.repo, "review", "--harness", "claude")).code).toBe(0);
+	for (const call of s.calls()) expect(call.env.ANTHROPIC_API_KEY).toBeUndefined();
+});
 
-fakes(
-	"an environment credential the API rejects is named in the error",
-	async () => {
-		const s = setup();
-		await classified(s);
-		stubEnv("FAKE_LOGGED_OUT", "1");
-		stubEnv("CODEX_API_KEY", "codex-key");
-		stubEnv("FAKE_REJECTED", "turn");
-		const result = await quest(
-			"--root",
-			s.repo,
-			"review",
-			"--harness",
-			"codex",
-		);
-		expect(result.code).toBe(3);
-		expect(result.stderr).toContain(
-			"codex rejected CODEX_API_KEY; replace it, or run `codex login`",
-		);
-	},
-);
+fakes("an environment credential the API rejects is named in the error", async () => {
+	const s = setup();
+	await classified(s);
+	stubEnv("FAKE_LOGGED_OUT", "1");
+	stubEnv("CODEX_API_KEY", "codex-key");
+	stubEnv("FAKE_REJECTED", "turn");
+	const result = await quest("--root", s.repo, "review", "--harness", "codex");
+	expect(result.code).toBe(3);
+	expect(result.stderr).toContain("codex rejected CODEX_API_KEY; replace it, or run `codex login`");
+});
 
-fakes(
-	"a stored login the API rejects names the credential quest review strips beside it",
-	async () => {
-		const s = setup();
-		await classified(s);
-		stubEnv("ANTHROPIC_API_KEY", "anthropic-key");
-		stubEnv("FAKE_REJECTED", "status");
-		const result = await quest(
-			"--root",
-			s.repo,
-			"review",
-			"--harness",
-			"claude",
-		);
-		expect(result.code).toBe(3);
-		expect(result.stderr).toContain(
-			`${CLAUDE_LOGGED_OUT}; quest review strips ANTHROPIC_API_KEY while a stored login exists`,
-		);
-	},
-);
+fakes("a stored login the API rejects names the credential quest review strips beside it", async () => {
+	const s = setup();
+	await classified(s);
+	stubEnv("ANTHROPIC_API_KEY", "anthropic-key");
+	stubEnv("FAKE_REJECTED", "status");
+	const result = await quest("--root", s.repo, "review", "--harness", "claude");
+	expect(result.code).toBe(3);
+	expect(result.stderr).toContain(
+		`${CLAUDE_LOGGED_OUT}; quest review strips ANTHROPIC_API_KEY while a stored login exists`,
+	);
+});
 
 fakes.each([
 	["without a stored login", "1"],
 	["over a stored login", undefined],
-])(
-	"Claude keeps a gateway's URL, token, and headers %s, in every round",
-	async (_, loggedOut) => {
-		const s = setup();
-		stubEnv("FAKE_LOGGED_OUT", loggedOut);
-		stubEnv("ANTHROPIC_AUTH_TOKEN", "gateway-token");
-		stubEnv("ANTHROPIC_BASE_URL", "http://127.0.0.1:8317");
-		stubEnv("ANTHROPIC_CUSTOM_HEADERS", "X-Gateway-Tenant: review");
-		// Neither routes anything, nor changes the reviewer's plugins, model, or account.
-		stubEnv("CLAUDE_CODE_USE_BEDROCK", "");
-		stubEnv("CLAUDE_CODE_PLUGIN_DIRS", "/untrusted/plugins");
-		stubEnv("CLAUDE_CODE_EFFORT_LEVEL", "max");
-		stubEnv("ANTHROPIC_MODEL", "parent-model");
-		stubEnv("CODEX_API_KEY", "other-provider-key");
-		stubEnv("OPENAI_API_KEY", "other-provider-key");
-		stubEnv("OP_SERVICE_ACCOUNT_TOKEN", "secret-manager-token");
-		stubEnv(
-			"FAKE_REPLY",
-			JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }),
-		);
-		const first = await quest(
-			"--root",
-			s.repo,
-			"review",
-			"--harness",
-			"claude",
-			"--json",
-		);
-		expect(first.code, first.stderr).toBe(0);
-		write(s.repo, "src/lib.ts", "export const x = 4;\n");
-		git(s.repo, "commit", "-qam", "more");
-		const later = await quest(
-			"--root",
-			s.repo,
-			"review",
-			"--harness",
-			"claude",
-			"--json",
-		);
-		expect(later.code, later.stderr).toBe(0);
-		const secondRound = JSON.parse(later.stdout).rounds[0];
-		expect(secondRound.round).toBe(2);
-		expect(secondRound.session).not.toBe(
-			JSON.parse(first.stdout).rounds[0].session,
-		);
-		const calls = s.calls();
-		// Opus medium reviews and reports, then runs a fresh round 2; each run checks its login for Haiku's classifying and the review.
-		expect(at(calls, "medium").map((c) => c.argv[0])).toEqual([
-			"-p",
-			"-p",
-			"-p",
-		]);
-		expect(at(calls, "low").map((c) => c.argv[0])).toEqual(["-p", "-p"]);
-		expect(calls.filter((c) => effortOf(c) === null)).toHaveLength(4);
-		for (const call of calls) {
-			expect(call.env).toMatchObject({
-				ANTHROPIC_AUTH_TOKEN: "gateway-token",
-				ANTHROPIC_BASE_URL: "http://127.0.0.1:8317",
-				ANTHROPIC_CUSTOM_HEADERS: "X-Gateway-Tenant: review",
-				CLAUDE_CODE_USE_BEDROCK: "",
-			});
-			for (const name of [
-				"CODEX_THREAD_ID",
-				"CODEX_API_KEY",
-				"CLAUDE_CODE_PLUGIN_DIRS",
-				"CLAUDE_CODE_EFFORT_LEVEL",
-				"ANTHROPIC_MODEL",
-			]) {
-				expect(call.env[name], name).toBeUndefined();
-			}
+])("Claude keeps a gateway's URL, token, and headers %s, in every round", async (_, loggedOut) => {
+	const s = setup();
+	stubEnv("FAKE_LOGGED_OUT", loggedOut);
+	stubEnv("ANTHROPIC_AUTH_TOKEN", "gateway-token");
+	stubEnv("ANTHROPIC_BASE_URL", "http://127.0.0.1:8317");
+	stubEnv("ANTHROPIC_CUSTOM_HEADERS", "X-Gateway-Tenant: review");
+	// Neither routes anything, nor changes the reviewer's plugins, model, or account.
+	stubEnv("CLAUDE_CODE_USE_BEDROCK", "");
+	stubEnv("CLAUDE_CODE_PLUGIN_DIRS", "/untrusted/plugins");
+	stubEnv("CLAUDE_CODE_EFFORT_LEVEL", "max");
+	stubEnv("ANTHROPIC_MODEL", "parent-model");
+	stubEnv("CODEX_API_KEY", "other-provider-key");
+	stubEnv("OPENAI_API_KEY", "other-provider-key");
+	stubEnv("OP_SERVICE_ACCOUNT_TOKEN", "secret-manager-token");
+	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
+	const first = await quest("--root", s.repo, "review", "--harness", "claude", "--json");
+	expect(first.code, first.stderr).toBe(0);
+	write(s.repo, "src/lib.ts", "export const x = 4;\n");
+	git(s.repo, "commit", "-qam", "more");
+	const later = await quest("--root", s.repo, "review", "--harness", "claude", "--json");
+	expect(later.code, later.stderr).toBe(0);
+	const secondRound = JSON.parse(later.stdout).rounds[0];
+	expect(secondRound.round).toBe(2);
+	expect(secondRound.session).not.toBe(JSON.parse(first.stdout).rounds[0].session);
+	const calls = s.calls();
+	// Opus medium reviews and reports, then runs a fresh round 2; each run checks its login for Haiku's classifying and the review.
+	expect(at(calls, "medium").map((c) => c.argv[0])).toEqual(["-p", "-p", "-p"]);
+	expect(at(calls, "low").map((c) => c.argv[0])).toEqual(["-p", "-p"]);
+	expect(calls.filter((c) => effortOf(c) === null)).toHaveLength(4);
+	for (const call of calls) {
+		expect(call.env).toMatchObject({
+			ANTHROPIC_AUTH_TOKEN: "gateway-token",
+			ANTHROPIC_BASE_URL: "http://127.0.0.1:8317",
+			ANTHROPIC_CUSTOM_HEADERS: "X-Gateway-Tenant: review",
+			CLAUDE_CODE_USE_BEDROCK: "",
+		});
+		for (const name of [
+			"CODEX_THREAD_ID",
+			"CODEX_API_KEY",
+			"CLAUDE_CODE_PLUGIN_DIRS",
+			"CLAUDE_CODE_EFFORT_LEVEL",
+			"ANTHROPIC_MODEL",
+		]) {
+			expect(call.env[name], name).toBeUndefined();
 		}
-	},
-);
+	}
+});
 
 fakes.each([
 	["", undefined],
@@ -732,18 +482,9 @@ fakes.each([
 		stubEnv("ANTHROPIC_API_KEY", blank);
 		stubEnv("ANTHROPIC_AUTH_TOKEN", blank);
 		// A tenant header and a login token give the gateway no credential of its own.
-		stubEnv(
-			"ANTHROPIC_CUSTOM_HEADERS",
-			"X-Gateway-Tenant: review\nX-Authorization: no",
-		);
+		stubEnv("ANTHROPIC_CUSTOM_HEADERS", "X-Gateway-Tenant: review\nX-Authorization: no");
 		stubEnv("CLAUDE_CODE_OAUTH_TOKEN", "oauth-login");
-		const result = await quest(
-			"--root",
-			s.repo,
-			"review",
-			"--harness",
-			"claude",
-		);
+		const result = await quest("--root", s.repo, "review", "--harness", "claude");
 		expect(result.code).toBe(3);
 		expect(result.stderr).toContain(
 			"claude would send its stored login to the gateway ANTHROPIC_BASE_URL names, which has no credential; " +
@@ -755,153 +496,95 @@ fakes.each([
 	},
 );
 
-fakes(
-	"an Authorization header in ANTHROPIC_CUSTOM_HEADERS is the gateway's credential",
-	async () => {
-		const s = setup();
-		stubEnv("ANTHROPIC_BASE_URL", "https://gateway.example");
-		stubEnv(
+fakes("an Authorization header in ANTHROPIC_CUSTOM_HEADERS is the gateway's credential", async () => {
+	const s = setup();
+	stubEnv("ANTHROPIC_BASE_URL", "https://gateway.example");
+	stubEnv("ANTHROPIC_CUSTOM_HEADERS", "X-Gateway-Tenant: review\r\n  authorization :  Bearer gateway");
+	const result = await quest("--root", s.repo, "review", "--harness", "claude");
+	expect(result.code, result.stderr).toBe(0);
+	expect(s.calls().length).toBeGreaterThan(1);
+	for (const call of s.calls()) {
+		expect(call.env.ANTHROPIC_BASE_URL).toBe("https://gateway.example");
+		expect(call.env.ANTHROPIC_CUSTOM_HEADERS).toContain("Bearer gateway");
+	}
+});
+
+fakes("a cloud provider ignores ANTHROPIC_BASE_URL, so it needs no gateway credential", async () => {
+	const s = setup();
+	stubEnv("ANTHROPIC_BASE_URL", "https://gateway.example");
+	stubEnv("CLAUDE_CODE_USE_BEDROCK", "1");
+	const result = await quest("--root", s.repo, "review", "--harness", "claude");
+	expect(result.code, result.stderr).toBe(0);
+	for (const call of s.calls()) expect(call.env.CLAUDE_CODE_USE_BEDROCK).toBe("1");
+});
+
+fakes("a host-managed provider is dropped, and the review runs on the stored login", async () => {
+	const s = setup();
+	stubEnv("CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST", "1");
+	stubEnv("ANTHROPIC_BASE_URL", "http://127.0.0.1:8317");
+	stubEnv("ANTHROPIC_CUSTOM_HEADERS", "X-Host: t3");
+	stubEnv("ANTHROPIC_AUTH_TOKEN", "host-token");
+	stubEnv("CLAUDE_CODE_USE_BEDROCK", "1");
+	const result = await quest("--root", s.repo, "review", "--harness", "claude");
+	expect(result.code, result.stderr).toBe(0);
+	expect(s.calls().length).toBeGreaterThan(1);
+	for (const call of s.calls()) {
+		for (const name of [
+			"CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST",
+			"ANTHROPIC_BASE_URL",
 			"ANTHROPIC_CUSTOM_HEADERS",
-			"X-Gateway-Tenant: review\r\n  authorization :  Bearer gateway",
-		);
-		const result = await quest(
-			"--root",
-			s.repo,
-			"review",
-			"--harness",
-			"claude",
-		);
-		expect(result.code, result.stderr).toBe(0);
-		expect(s.calls().length).toBeGreaterThan(1);
-		for (const call of s.calls()) {
-			expect(call.env.ANTHROPIC_BASE_URL).toBe("https://gateway.example");
-			expect(call.env.ANTHROPIC_CUSTOM_HEADERS).toContain("Bearer gateway");
+			"ANTHROPIC_AUTH_TOKEN",
+			"CLAUDE_CODE_USE_BEDROCK",
+		]) {
+			expect(call.env[name], name).toBeUndefined();
 		}
-	},
-);
+	}
+});
 
-fakes(
-	"a cloud provider ignores ANTHROPIC_BASE_URL, so it needs no gateway credential",
-	async () => {
-		const s = setup();
-		stubEnv("ANTHROPIC_BASE_URL", "https://gateway.example");
-		stubEnv("CLAUDE_CODE_USE_BEDROCK", "1");
-		const result = await quest(
-			"--root",
-			s.repo,
-			"review",
-			"--harness",
-			"claude",
-		);
-		expect(result.code, result.stderr).toBe(0);
-		for (const call of s.calls())
-			expect(call.env.CLAUDE_CODE_USE_BEDROCK).toBe("1");
-	},
-);
+fakes("a host-managed provider with no stored login fails as logged out", async () => {
+	const s = setup();
+	await classified(s);
+	stubEnv("FAKE_LOGGED_OUT", "1");
+	stubEnv("CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST", "true");
+	stubEnv("ANTHROPIC_BASE_URL", "http://127.0.0.1:8317");
+	stubEnv("ANTHROPIC_AUTH_TOKEN", "host-token");
+	const result = await quest("--root", s.repo, "review", "--harness", "claude");
+	expect(result.code).toBe(3);
+	expect(result.stderr).toContain(
+		"claude is not logged in to its default profile (CLAUDE_CONFIG_DIR is unset), ignoring the host-managed " +
+			"provider's route; run `claude auth login`",
+	);
+	expect(s.calls().length).toBeGreaterThanOrEqual(1);
+	for (const call of s.calls()) expect(call.argv).toEqual(["auth", "status"]);
+});
 
-fakes(
-	"a host-managed provider is dropped, and the review runs on the stored login",
-	async () => {
-		const s = setup();
-		stubEnv("CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST", "1");
-		stubEnv("ANTHROPIC_BASE_URL", "http://127.0.0.1:8317");
-		stubEnv("ANTHROPIC_CUSTOM_HEADERS", "X-Host: t3");
-		stubEnv("ANTHROPIC_AUTH_TOKEN", "host-token");
-		stubEnv("CLAUDE_CODE_USE_BEDROCK", "1");
-		const result = await quest(
-			"--root",
-			s.repo,
-			"review",
-			"--harness",
-			"claude",
-		);
-		expect(result.code, result.stderr).toBe(0);
-		expect(s.calls().length).toBeGreaterThan(1);
-		for (const call of s.calls()) {
-			for (const name of [
-				"CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST",
-				"ANTHROPIC_BASE_URL",
-				"ANTHROPIC_CUSTOM_HEADERS",
-				"ANTHROPIC_AUTH_TOKEN",
-				"CLAUDE_CODE_USE_BEDROCK",
-			]) {
-				expect(call.env[name], name).toBeUndefined();
-			}
-		}
-	},
-);
+fakes("a gateway credential the API rejects is named with the gateway", async () => {
+	const s = setup();
+	await classified(s);
+	stubEnv("ANTHROPIC_AUTH_TOKEN", "gateway-token");
+	stubEnv("ANTHROPIC_BASE_URL", "https://gateway.example");
+	stubEnv("FAKE_REJECTED", "status");
+	const result = await quest("--root", s.repo, "review", "--harness", "claude");
+	expect(result.code).toBe(3);
+	expect(result.stderr).toContain(
+		"claude rejected ANTHROPIC_AUTH_TOKEN through ANTHROPIC_BASE_URL; replace it, or run `claude auth login`",
+	);
+});
 
-fakes(
-	"a host-managed provider with no stored login fails as logged out",
-	async () => {
-		const s = setup();
-		await classified(s);
-		stubEnv("FAKE_LOGGED_OUT", "1");
-		stubEnv("CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST", "true");
-		stubEnv("ANTHROPIC_BASE_URL", "http://127.0.0.1:8317");
-		stubEnv("ANTHROPIC_AUTH_TOKEN", "host-token");
-		const result = await quest(
-			"--root",
-			s.repo,
-			"review",
-			"--harness",
-			"claude",
-		);
-		expect(result.code).toBe(3);
-		expect(result.stderr).toContain(
-			"claude is not logged in to its default profile (CLAUDE_CONFIG_DIR is unset), ignoring the host-managed " +
-				"provider's route; run `claude auth login`",
-		);
-		expect(s.calls().length).toBeGreaterThanOrEqual(1);
-		for (const call of s.calls()) expect(call.argv).toEqual(["auth", "status"]);
-	},
-);
-
-fakes(
-	"a gateway credential the API rejects is named with the gateway",
-	async () => {
-		const s = setup();
-		await classified(s);
-		stubEnv("ANTHROPIC_AUTH_TOKEN", "gateway-token");
-		stubEnv("ANTHROPIC_BASE_URL", "https://gateway.example");
-		stubEnv("FAKE_REJECTED", "status");
-		const result = await quest(
-			"--root",
-			s.repo,
-			"review",
-			"--harness",
-			"claude",
-		);
-		expect(result.code).toBe(3);
-		expect(result.stderr).toContain(
-			"claude rejected ANTHROPIC_AUTH_TOKEN through ANTHROPIC_BASE_URL; replace it, or run `claude auth login`",
-		);
-	},
-);
-
-fakes.each(["0", "false", ""])(
-	"a provider switch set to %j routes nothing",
-	async (value) => {
-		const s = setup();
-		stubEnv("ANTHROPIC_API_KEY", "anthropic-key");
-		stubEnv("CLAUDE_CODE_USE_BEDROCK", value);
-		stubEnv("CLAUDE_CODE_USE_VERTEX", value);
-		const result = await quest(
-			"--root",
-			s.repo,
-			"review",
-			"--harness",
-			"claude",
-		);
-		expect(result.code, result.stderr).toBe(0);
-		expect(s.calls().length).toBeGreaterThan(1);
-		for (const call of s.calls()) {
-			// The stored login still wins over the key, and the switch reaches the CLI as set.
-			expect(call.env.ANTHROPIC_API_KEY).toBeUndefined();
-			expect(call.env.CLAUDE_CODE_USE_BEDROCK).toBe(value);
-		}
-	},
-);
+fakes.each(["0", "false", ""])("a provider switch set to %j routes nothing", async (value) => {
+	const s = setup();
+	stubEnv("ANTHROPIC_API_KEY", "anthropic-key");
+	stubEnv("CLAUDE_CODE_USE_BEDROCK", value);
+	stubEnv("CLAUDE_CODE_USE_VERTEX", value);
+	const result = await quest("--root", s.repo, "review", "--harness", "claude");
+	expect(result.code, result.stderr).toBe(0);
+	expect(s.calls().length).toBeGreaterThan(1);
+	for (const call of s.calls()) {
+		// The stored login still wins over the key, and the switch reaches the CLI as set.
+		expect(call.env.ANTHROPIC_API_KEY).toBeUndefined();
+		expect(call.env.CLAUDE_CODE_USE_BEDROCK).toBe(value);
+	}
+});
 
 fakes.each([
 	["BEDROCK", "ANTHROPIC_BEDROCK_BASE_URL"],
@@ -911,29 +594,20 @@ fakes.each([
 	["ANTHROPIC_AWS", "ANTHROPIC_AWS_BASE_URL"],
 	["ANTHROPIC_GOOGLE_CLOUD", "ANTHROPIC_GOOGLE_CLOUD_BASE_URL"],
 	["ANTHROPIC_GOOGLE_CLOUD", "ANTHROPIC_GOOGLE_CLOUD_LOCATION"],
-])(
-	"Claude keeps the %s provider switch with its %s and skip-auth setting",
-	async (provider, endpoint) => {
-		const s = setup();
-		stubEnv("FAKE_LOGGED_OUT", "1");
-		stubEnv(`CLAUDE_CODE_USE_${provider}`, "1");
-		stubEnv(`CLAUDE_CODE_SKIP_${provider}_AUTH`, "1");
-		stubEnv(endpoint, "https://provider.example");
-		stubEnv("ANTHROPIC_MODEL", "parent-model");
-		const result = await quest(
-			"--root",
-			s.repo,
-			"review",
-			"--harness",
-			"claude",
-		);
-		expect(result.code, result.stderr).toBe(0);
-		expect(s.calls().length).toBeGreaterThan(1);
-		for (const call of s.calls()) {
-			expect(call.env[`CLAUDE_CODE_USE_${provider}`]).toBe("1");
-			expect(call.env[`CLAUDE_CODE_SKIP_${provider}_AUTH`]).toBe("1");
-			expect(call.env[endpoint]).toBe("https://provider.example");
-			expect(call.env.ANTHROPIC_MODEL).toBeUndefined();
-		}
-	},
-);
+])("Claude keeps the %s provider switch with its %s and skip-auth setting", async (provider, endpoint) => {
+	const s = setup();
+	stubEnv("FAKE_LOGGED_OUT", "1");
+	stubEnv(`CLAUDE_CODE_USE_${provider}`, "1");
+	stubEnv(`CLAUDE_CODE_SKIP_${provider}_AUTH`, "1");
+	stubEnv(endpoint, "https://provider.example");
+	stubEnv("ANTHROPIC_MODEL", "parent-model");
+	const result = await quest("--root", s.repo, "review", "--harness", "claude");
+	expect(result.code, result.stderr).toBe(0);
+	expect(s.calls().length).toBeGreaterThan(1);
+	for (const call of s.calls()) {
+		expect(call.env[`CLAUDE_CODE_USE_${provider}`]).toBe("1");
+		expect(call.env[`CLAUDE_CODE_SKIP_${provider}_AUTH`]).toBe("1");
+		expect(call.env[endpoint]).toBe("https://provider.example");
+		expect(call.env.ANTHROPIC_MODEL).toBeUndefined();
+	}
+});

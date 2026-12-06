@@ -14,10 +14,7 @@ export interface Terminal {
 }
 
 /** The terminal behind stdout, or `undefined` when piped. A non-empty NO_COLOR turns colour off. */
-export function detect(
-	isTTY: boolean | undefined,
-	env: Record<string, string | undefined>,
-): Terminal | undefined {
+export function detect(isTTY: boolean | undefined, env: Record<string, string | undefined>): Terminal | undefined {
 	return isTTY ? { colour: !env.NO_COLOR } : undefined;
 }
 
@@ -26,13 +23,7 @@ export function detect(
  * colours, so they follow the user's terminal palette. The size label always
  * prints beside its colour, so colour is never the only signal.
  */
-const SIZE_COLOURS: Record<Size, string> = {
-	XS: "90",
-	S: "32",
-	M: "34",
-	L: "35",
-	XL: "33",
-};
+const SIZE_COLOURS: Record<Size, string> = { XS: "90", S: "32", M: "34", L: "35", XL: "33" };
 
 /** Marker colours, from `design/theme.md` (Size): an amber `!` is ready, a grey one blocked. */
 const MARKER_COLOURS = { ready: "33", blocked: "90" } as const;
@@ -70,20 +61,14 @@ export class Theme {
 	 */
 	blockers(docs: Map<string, Doc>, doc: Doc, found: Blocker[]): string[] {
 		const marker: Marker = found.length === 0 ? "ready" : "blocked";
-		const rows: Row[] = [
-			{ indent: 0, label: this.quest(docs, doc.path, marker), path: doc.path },
-		];
-		const note = (text: string) =>
-			rows.push({ indent: 2, label: plain(text), path: null });
+		const rows: Row[] = [{ indent: 0, label: this.quest(docs, doc.path, marker), path: doc.path }];
+		const note = (text: string) => rows.push({ indent: 2, label: plain(text), path: null });
 
 		if (found.length === 0) note("Ready");
 		if (found.length > 0) {
 			note("Blocked by:");
 			const add = (blocker: Blocker, indent: number) => {
-				const label =
-					blocker.path === null
-						? plain(blocker.text)
-						: this.quest(docs, blocker.path, undefined);
+				const label = blocker.path === null ? plain(blocker.text) : this.quest(docs, blocker.path, undefined);
 				rows.push({ indent, label, path: blocker.path });
 				for (const nested of blocker.blockers) add(nested, indent + 2);
 			};
@@ -99,8 +84,7 @@ export class Theme {
 
 	/** `quest init`: what changed, and where to go next. */
 	init(changes: string[]): string[] {
-		if (changes.length === 0)
-			return ["Quest is already set up; nothing changed."];
+		if (changes.length === 0) return ["Quest is already set up; nothing changed."];
 		return [
 			"Quest is set up for you and your agents. Changed:",
 			...changes.map((path) => `  ${path}`),
@@ -123,39 +107,23 @@ export class Theme {
 	 * in its size colour, and name. An epic, or a title `quest check` would
 	 * reject, prints as written.
 	 */
-	private quest(
-		docs: Map<string, Doc>,
-		path: string,
-		marker: Marker | undefined,
-	): Span {
+	private quest(docs: Map<string, Doc>, path: string, marker: Marker | undefined): Span {
 		const parts: Span[] = [];
 		if (marker) parts.push(this.paint(MARKER_COLOURS[marker], "!"), plain(" "));
 		// Titles come from contributors' Markdown: never let one drive the terminal.
-		const title = (docs.get(path)?.title?.text ?? path).replace(
-			CONTROL,
-			"\uFFFD",
-		);
+		const title = (docs.get(path)?.title?.text ?? path).replace(CONTROL, "\uFFFD");
 		const match = TITLE.exec(title);
 		if (match) {
 			const size = match[1] as Size;
-			parts.push(
-				this.paint(SIZE_COLOURS[size], `[${size}]`),
-				plain(` ${match[2]}`),
-			);
+			parts.push(this.paint(SIZE_COLOURS[size], `[${size}]`), plain(` ${match[2]}`));
 		} else {
 			parts.push(plain(title));
 		}
-		return {
-			text: parts.map((p) => p.text).join(""),
-			width: parts.reduce((sum, p) => sum + p.width, 0),
-		};
+		return { text: parts.map((p) => p.text).join(""), width: parts.reduce((sum, p) => sum + p.width, 0) };
 	}
 
 	private paint(sgr: string, text: string): Span {
-		return {
-			text: this.terminal.colour ? `\x1b[${sgr}m${text}\x1b[0m` : text,
-			width: text.length,
-		};
+		return { text: this.terminal.colour ? `\x1b[${sgr}m${text}\x1b[0m` : text, width: text.length };
 	}
 }
 
@@ -165,15 +133,10 @@ function plain(text: string): Span {
 
 /** Rows as lines, with every path aligned two columns after the widest label. */
 function layout(rows: Row[]): string[] {
-	const width = Math.max(
-		0,
-		...rows.filter((r) => r.path !== null).map((r) => r.indent + r.label.width),
-	);
+	const width = Math.max(0, ...rows.filter((r) => r.path !== null).map((r) => r.indent + r.label.width));
 	return rows.map((row) => {
 		const line = " ".repeat(row.indent) + row.label.text;
 		if (row.path === null) return line;
-		return (
-			line + " ".repeat(width - row.indent - row.label.width + 2) + row.path
-		);
+		return line + " ".repeat(width - row.indent - row.label.width + 2) + row.path;
 	});
 }

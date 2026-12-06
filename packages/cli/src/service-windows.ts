@@ -44,10 +44,7 @@ export function windowsTask(
 	config: { quest: string; log: string; vars: Record<string, string> },
 ): string {
 	// One quoted string transports JSON; the encoded arguments leave no %variables% for the scheduler to expand.
-	const json = JSON.stringify(config).replace(
-		/['\u2018\u2019\u201a\u201b]/g,
-		(quote) => quote + quote,
-	);
+	const json = JSON.stringify(config).replace(/['\u2018\u2019\u201a\u201b]/g, (quote) => quote + quote);
 	// Task Scheduler can leave an action stopped after a nonzero exit. Repetition starts it again while IgnoreNew
 	// leaves a healthy sender alone. Registration starts that cadence even before the next logon.
 	const repetition = "<Repetition><Interval>PT1M</Interval></Repetition>";
@@ -93,11 +90,7 @@ exit 1
 
 /** Escape an XML text value in a Windows task or launchd plist. */
 export const xml = (text: string) =>
-	text
-		.replace(/&/g, "&amp;")
-		.replace(/</g, "&lt;")
-		.replace(/>/g, "&gt;")
-		.replace(/"/g, "&quot;");
+	text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
 /** Compare and update one Task Scheduler registration. */
 export const RECONCILE_TASK = String.raw`
@@ -192,18 +185,9 @@ export function manageTask(
 		windowsHide: true,
 	});
 	if (error) throw error;
-	if (status !== 0)
-		throw new Error(
-			`Task Scheduler: ${stderr.trim() || signal || `exit ${status}`}`,
-		);
+	if (status !== 0) throw new Error(`Task Scheduler: ${stderr.trim() || signal || `exit ${status}`}`);
 	const [state, path] = stdout.trim().split(/\r?\n/);
-	if (
-		!path ||
-		(state !== "absent" &&
-			state !== "removed" &&
-			state !== "current" &&
-			state !== "started")
-	)
+	if (!path || (state !== "absent" && state !== "removed" && state !== "current" && state !== "started"))
 		throw new Error(`unexpected Task Scheduler response: ${stdout.trim()}`);
 	return { path, state };
 }

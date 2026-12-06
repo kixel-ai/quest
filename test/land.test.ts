@@ -6,13 +6,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, test } from "bun:test";
 
 import { ACTIONS_APP, type Pull } from "./github";
-import {
-	commandEnvironment,
-	UPHELD,
-	UPHELD_CLASSIC,
-	mergeBase,
-	resolveQueue,
-} from "../packages/cli/src/land";
+import { commandEnvironment, UPHELD, UPHELD_CLASSIC, mergeBase, resolveQueue } from "../packages/cli/src/land";
 import { pin } from "../packages/core/src/github/land";
 import type {} from "../packages/cli/src/land-watch-fix";
 import {
@@ -39,9 +33,7 @@ describe.skipIf(process.platform === "win32")("quest land", () => {
 		forge.advance({ "code.txt": "base\n" });
 		const root = forge.clone();
 		git(root, "fetch", "origin", pull.head!);
-		expect(mergeBase(root, pull.head!, forge.main())).toMatchObject({
-			reason: "merge_conflict",
-		});
+		expect(mergeBase(root, pull.head!, forge.main())).toMatchObject({ reason: "merge_conflict" });
 	});
 
 	test("ejects auto-merging PRs that are not queued or not ready, in enqueue order, and waits on running checks and approvals", async () => {
@@ -49,40 +41,18 @@ describe.skipIf(process.platform === "win32")("quest land", () => {
 		forge.pull(
 			"Unpinned",
 			{ "1.txt": "1\n" },
-			{
-				pull: {
-					autoMerge: { enabledAt: "2026-10-26T00:00:09Z", commitBody: "" },
-				},
-			},
+			{ pull: { autoMerge: { enabledAt: "2026-10-26T00:00:09Z", commitBody: "" } } },
 		);
 		const moved = forge.pull("Moved", { "2.txt": "2\n" });
 		moved.autoMerge = { ...moved.autoMerge!, commitBody: pin("f".repeat(40)) };
-		const unreviewed = forge.pull(
-			"Unreviewed",
-			{ "3.txt": "3\n" },
-			{ pull: { review: "REVIEW_REQUIRED" } },
-		);
-		forge.pull(
-			"Red",
-			{ "4.txt": "4\n" },
-			{ pull: { runs: [{ name: "test", conclusion: "FAILURE", url: "u" }] } },
-		);
-		const running = forge.pull(
-			"Running",
-			{ "5.txt": "5\n" },
-			{ pull: { runs: [] } },
-		);
+		const unreviewed = forge.pull("Unreviewed", { "3.txt": "3\n" }, { pull: { review: "REVIEW_REQUIRED" } });
+		forge.pull("Red", { "4.txt": "4\n" }, { pull: { runs: [{ name: "test", conclusion: "FAILURE", url: "u" }] } });
+		const running = forge.pull("Running", { "5.txt": "5\n" }, { pull: { runs: [] } });
 		forge.pull("Ready", { "6.txt": "6\n" });
 		forge.pull("Not landing", { "7.txt": "7\n" }, { pull: { landing: false } });
-		const plan = await resolveQueue(
-			REPOSITORY,
-			{ base: "main", method: "squash" },
-			await forge.deps(),
-		);
+		const plan = await resolveQueue(REPOSITORY, { base: "main", method: "squash" }, await forge.deps());
 		expect(plan.queue.map((entry) => entry.number)).toEqual([6]);
-		expect(
-			plan.eject.map((ejected) => [ejected.number, ejected.reason]),
-		).toEqual([
+		expect(plan.eject.map((ejected) => [ejected.number, ejected.reason])).toEqual([
 			[2, "head_moved"],
 			[4, "failed_checks"],
 			[1, "not_pinned"],
@@ -111,30 +81,19 @@ describe.skipIf(process.platform === "win32")("quest land", () => {
 	test("refuses a base that does not require the quest land check", async () => {
 		const forge = new Forge();
 		forge.repo.required = ["test"];
-		await expect(
-			resolveQueue(REPOSITORY, SQUASH, await forge.deps()),
-		).rejects.toThrow("does not require the quest land check");
+		await expect(resolveQueue(REPOSITORY, SQUASH, await forge.deps())).rejects.toThrow(
+			"does not require the quest land check",
+		);
 	});
 
 	test("reads every page of a head's checks", async () => {
 		const forge = new Forge();
 		const other = (count: number) =>
-			Array.from({ length: count }, (_, index) => ({
-				name: `job ${index}`,
-				conclusion: "SUCCESS",
-				url: "u",
-			}));
+			Array.from({ length: count }, (_, index) => ({ name: `job ${index}`, conclusion: "SUCCESS", url: "u" }));
 		forge.pull(
 			"Late pass",
 			{ "1.txt": "1\n" },
-			{
-				pull: {
-					runs: [
-						...other(250),
-						{ name: "test", conclusion: "SUCCESS", url: "u" },
-					],
-				},
-			},
+			{ pull: { runs: [...other(250), { name: "test", conclusion: "SUCCESS", url: "u" }] } },
 		);
 		forge.pull(
 			"Late fail",
@@ -150,26 +109,15 @@ describe.skipIf(process.platform === "win32")("quest land", () => {
 			},
 		);
 		forge.pull("Missing", { "3.txt": "3\n" }, { pull: { runs: other(201) } });
-		const plan = await resolveQueue(
-			REPOSITORY,
-			{ base: "main", method: "squash" },
-			await forge.deps(),
-		);
+		const plan = await resolveQueue(REPOSITORY, { base: "main", method: "squash" }, await forge.deps());
 		expect(plan.queue.map((entry) => entry.number)).toEqual([1]);
-		expect(
-			plan.eject.map((ejected) => [ejected.number, ejected.reason]),
-		).toEqual([[2, "failed_checks"]]);
+		expect(plan.eject.map((ejected) => [ejected.number, ejected.reason])).toEqual([[2, "failed_checks"]]);
 		expect(plan.waiting?.map(({ number }) => number)).toEqual([3]);
 	});
 
 	test("drops a cancelled check once a newer run of its workflow exists, even one with no checks yet", async () => {
 		const forge = new Forge();
-		const test = (conclusion: string, suite: number) => ({
-			name: "test",
-			conclusion,
-			url: "u",
-			suite,
-		});
+		const test = (conclusion: string, suite: number) => ({ name: "test", conclusion, url: "u", suite });
 		const workflow = (pull: Pull, runs: [number, string, string][]) => {
 			for (const [id, conclusion, started] of runs)
 				(forge.repo.actionRuns ??= []).push({
@@ -187,21 +135,13 @@ describe.skipIf(process.platform === "win32")("quest land", () => {
 				});
 		};
 		// As on kixelated/token-max#78: an edit's run cancelled the push's run, and has yet to report a check.
-		const replaced = forge.pull(
-			"Replaced",
-			{ "1.txt": "1\n" },
-			{ pull: { runs: [test("CANCELLED", 10)] } },
-		);
+		const replaced = forge.pull("Replaced", { "1.txt": "1\n" }, { pull: { runs: [test("CANCELLED", 10)] } });
 		workflow(replaced, [
 			[1, "cancelled", "2026-11-12T23:42:53Z"],
 			[2, "queued", "2026-11-12T23:42:56Z"],
 		]);
 		// A cancelled run that nothing replaced still fails.
-		const alone = forge.pull(
-			"Alone",
-			{ "2.txt": "2\n" },
-			{ pull: { runs: [test("CANCELLED", 30)] } },
-		);
+		const alone = forge.pull("Alone", { "2.txt": "2\n" }, { pull: { runs: [test("CANCELLED", 30)] } });
 		workflow(alone, [[3, "cancelled", "2026-11-12T23:42:53Z"]]);
 		// Rerunning the cancelled run makes it the newest, so the run it cancelled in turn is the replaced one.
 		// The rerun reports anew, after the run it cancelled.
@@ -214,16 +154,10 @@ describe.skipIf(process.platform === "win32")("quest land", () => {
 			[4, "success", "2026-11-12T23:50:00Z"],
 			[5, "cancelled", "2026-11-12T23:43:00Z"],
 		]);
-		const plan = await resolveQueue(
-			REPOSITORY,
-			{ base: "main", method: "squash" },
-			await forge.deps(),
-		);
+		const plan = await resolveQueue(REPOSITORY, { base: "main", method: "squash" }, await forge.deps());
 		expect(plan.queue.map((entry) => entry.number)).toEqual([3]);
 		expect(plan.waiting?.map(({ number }) => number)).toEqual([1]);
-		expect(
-			plan.eject.map((ejected) => [ejected.number, ejected.reason]),
-		).toEqual([[2, "failed_checks"]]);
+		expect(plan.eject.map((ejected) => [ejected.number, ejected.reason])).toEqual([[2, "failed_checks"]]);
 	});
 
 	test("refuses a required workflow from a repository it cannot read", async () => {
@@ -232,18 +166,10 @@ describe.skipIf(process.platform === "win32")("quest land", () => {
 			{
 				type: "workflows",
 				ruleset_id: 4,
-				parameters: {
-					workflows: [{ path: ".github/workflows/ci.yml", repository_id: 999 }],
-				},
+				parameters: { workflows: [{ path: ".github/workflows/ci.yml", repository_id: 999 }] },
 			},
 		];
-		await expect(
-			resolveQueue(
-				REPOSITORY,
-				{ base: "main", method: "squash" },
-				await forge.deps(),
-			),
-		).rejects.toThrow(
+		await expect(resolveQueue(REPOSITORY, { base: "main", method: "squash" }, await forge.deps())).rejects.toThrow(
 			"requires workflows from repositories the gate cannot read, so no job can satisfy them: repository 999:.github/workflows/ci.yml",
 		);
 	});
@@ -252,42 +178,21 @@ describe.skipIf(process.platform === "win32")("quest land", () => {
 		const forge = new Forge();
 		const CI = ".github/workflows/ci.yml";
 		forge.repo.rules = [
-			{
-				type: "workflows",
-				ruleset_id: 4,
-				parameters: { workflows: [{ path: CI, repository_id: 10 }] },
-			},
+			{ type: "workflows", ruleset_id: 4, parameters: { workflows: [{ path: CI, repository_id: 10 }] } },
 		];
 		const runs = (
-			...jobs: {
-				name: string;
-				conclusion: string;
-				workflow?: string;
-				running?: boolean;
-				suite?: number;
-			}[]
+			...jobs: { name: string; conclusion: string; workflow?: string; running?: boolean; suite?: number }[]
 		) => ({
 			pull: {
-				runs: [
-					{ name: "test", conclusion: "SUCCESS", url: "u" },
-					...jobs.map((job) => ({ url: "u", ...job })),
-				],
+				runs: [{ name: "test", conclusion: "SUCCESS", url: "u" }, ...jobs.map((job) => ({ url: "u", ...job }))],
 			},
 		});
-		forge.pull(
-			"Ran",
-			{ "1.txt": "1\n" },
-			runs({ name: "build", conclusion: "SUCCESS", workflow: CI }),
-		);
+		forge.pull("Ran", { "1.txt": "1\n" }, runs({ name: "build", conclusion: "SUCCESS", workflow: CI }));
 		forge.pull("Never ran", { "2.txt": "2\n" }, runs());
 		forge.pull(
 			"Other workflow",
 			{ "3.txt": "3\n" },
-			runs({
-				name: "build",
-				conclusion: "SUCCESS",
-				workflow: ".github/workflows/other.yml",
-			}),
+			runs({ name: "build", conclusion: "SUCCESS", workflow: ".github/workflows/other.yml" }),
 		);
 		forge.pull(
 			"Failed",
@@ -301,12 +206,7 @@ describe.skipIf(process.platform === "win32")("quest land", () => {
 		forge.pull(
 			"Going",
 			{ "5.txt": "5\n" },
-			runs({
-				name: "build",
-				conclusion: "SUCCESS",
-				workflow: CI,
-				running: true,
-			}),
+			runs({ name: "build", conclusion: "SUCCESS", workflow: CI, running: true }),
 		);
 		// A newer run cancelled this one and has yet to report a job; the cancelled job drops, the passed one stays.
 		const replaced = forge.pull(
@@ -337,27 +237,16 @@ describe.skipIf(process.platform === "win32")("quest land", () => {
 				html_url: "u",
 				jobs: [],
 			});
-		const plan = await resolveQueue(
-			REPOSITORY,
-			{ base: "main", method: "squash" },
-			await forge.deps(),
-		);
+		const plan = await resolveQueue(REPOSITORY, { base: "main", method: "squash" }, await forge.deps());
 		expect(plan.queue.map((entry) => entry.number)).toEqual([1]);
-		expect(
-			plan.waiting?.map(({ number, pending }) => [number, pending]),
-		).toEqual([
+		expect(plan.waiting?.map(({ number, pending }) => [number, pending])).toEqual([
 			[2, [`upstream/project:${CI}`]],
 			[3, [`upstream/project:${CI}`]],
 			[5, [`upstream/project:${CI}`]],
 			[6, [`upstream/project:${CI}`]],
 		]);
-		expect(
-			plan.eject.map((ejected) => [ejected.number, ejected.detail]),
-		).toEqual([
-			[
-				4,
-				`required checks or workflows failed on its head: upstream/project:${CI} (lint)`,
-			],
+		expect(plan.eject.map((ejected) => [ejected.number, ejected.detail])).toEqual([
+			[4, `required checks or workflows failed on its head: upstream/project:${CI} (lint)`],
 		]);
 	});
 
@@ -367,9 +256,7 @@ describe.skipIf(process.platform === "win32")("quest land", () => {
 			{
 				type: "required_status_checks",
 				ruleset_id: 3,
-				parameters: {
-					required_status_checks: [{ context: "lint", integration_id: 99 }],
-				},
+				parameters: { required_status_checks: [{ context: "lint", integration_id: 99 }] },
 			},
 		];
 		const lint = (run: Partial<NonNullable<Pull["runs"]>[number]>) => ({
@@ -383,11 +270,7 @@ describe.skipIf(process.platform === "win32")("quest land", () => {
 		forge.pull("Pinned app", { "1.txt": "1\n" }, lint({ app: 99 }));
 		forge.pull("Other app", { "2.txt": "2\n" }, lint({ app: ACTIONS_APP }));
 		forge.pull("Status", { "3.txt": "3\n" }, lint({ context: true }));
-		const plan = await resolveQueue(
-			REPOSITORY,
-			{ base: "main", method: "squash" },
-			await forge.deps(),
-		);
+		const plan = await resolveQueue(REPOSITORY, { base: "main", method: "squash" }, await forge.deps());
 		expect(plan.queue.map((entry) => entry.number)).toEqual([1]);
 		expect(plan.eject).toEqual([]);
 		expect(plan.waiting?.map(({ number }) => number)).toEqual([2, 3]);
@@ -395,57 +278,21 @@ describe.skipIf(process.platform === "win32")("quest land", () => {
 
 	test("counts only a required check's latest run from its app", async () => {
 		const forge = new Forge();
-		const test = (conclusion: string, app?: number) => ({
-			name: "test",
-			conclusion,
-			url: "u",
-			app,
-		});
-		forge.pull(
-			"Rerun passed",
-			{ "1.txt": "1\n" },
-			{ pull: { runs: [test("CANCELLED"), test("SUCCESS")] } },
-		);
-		forge.pull(
-			"Rerun failed",
-			{ "2.txt": "2\n" },
-			{ pull: { runs: [test("SUCCESS"), test("CANCELLED")] } },
-		);
-		forge.pull(
-			"Other app failed",
-			{ "3.txt": "3\n" },
-			{ pull: { runs: [test("FAILURE", 99), test("SUCCESS")] } },
-		);
+		const test = (conclusion: string, app?: number) => ({ name: "test", conclusion, url: "u", app });
+		forge.pull("Rerun passed", { "1.txt": "1\n" }, { pull: { runs: [test("CANCELLED"), test("SUCCESS")] } });
+		forge.pull("Rerun failed", { "2.txt": "2\n" }, { pull: { runs: [test("SUCCESS"), test("CANCELLED")] } });
+		forge.pull("Other app failed", { "3.txt": "3\n" }, { pull: { runs: [test("FAILURE", 99), test("SUCCESS")] } });
 		// As on moq-dev/moq#7325: concurrency cancelled the older workflow run, whose gate failed on
 		// purpose, and the newer run passed. GitHub merges that head.
-		const scope = (conclusion: string) => ({
-			name: "Scope",
-			conclusion,
-			url: "u",
-		});
+		const scope = (conclusion: string) => ({ name: "Scope", conclusion, url: "u" });
 		forge.pull(
 			"Superseded run",
 			{ "4.txt": "4\n" },
-			{
-				pull: {
-					runs: [
-						scope("CANCELLED"),
-						test("FAILURE"),
-						scope("SUCCESS"),
-						test("SUCCESS"),
-					],
-				},
-			},
+			{ pull: { runs: [scope("CANCELLED"), test("FAILURE"), scope("SUCCESS"), test("SUCCESS")] } },
 		);
-		const plan = await resolveQueue(
-			REPOSITORY,
-			{ base: "main", method: "squash" },
-			await forge.deps(),
-		);
+		const plan = await resolveQueue(REPOSITORY, { base: "main", method: "squash" }, await forge.deps());
 		expect(plan.queue.map((entry) => entry.number)).toEqual([1, 4]);
-		expect(
-			plan.eject.map((ejected) => [ejected.number, ejected.reason]),
-		).toEqual([
+		expect(plan.eject.map((ejected) => [ejected.number, ejected.reason])).toEqual([
 			[2, "failed_checks"],
 			[3, "failed_checks"],
 		]);
@@ -460,20 +307,11 @@ describe.skipIf(process.platform === "win32")("quest land", () => {
 			{
 				type: "pull_request",
 				ruleset_id: 2,
-				parameters: {
-					required_approving_review_count: 1,
-					require_code_owner_review: true,
-				},
+				parameters: { required_approving_review_count: 1, require_code_owner_review: true },
 			},
 		];
 		expect(
-			(
-				await resolveQueue(
-					REPOSITORY,
-					{ base: "main", method: "squash" },
-					await forge.deps(),
-				)
-			).queue,
+			(await resolveQueue(REPOSITORY, { base: "main", method: "squash" }, await forge.deps())).queue,
 		).toHaveLength(1);
 		forge.repo.rules.push(
 			{
@@ -484,23 +322,14 @@ describe.skipIf(process.platform === "win32")("quest land", () => {
 			{
 				type: "pull_request",
 				ruleset_id: 5,
-				parameters: {
-					required_review_thread_resolution: true,
-					allowed_merge_methods: ["merge"],
-				},
+				parameters: { required_review_thread_resolution: true, allowed_merge_methods: ["merge"] },
 			},
 		);
-		const refused = resolveQueue(
-			REPOSITORY,
-			{ base: "main", method: "squash" },
-			await forge.deps(),
-		);
+		const refused = resolveQueue(REPOSITORY, { base: "main", method: "squash" }, await forge.deps());
 		await expect(refused).rejects.toThrow(
 			"update from ruleset 4; pull_request (allowed_merge_methods without squash) from ruleset 5",
 		);
-		await expect(refused).rejects.toThrow(
-			`It upholds only ${Object.keys(UPHELD).join(", ")}`,
-		);
+		await expect(refused).rejects.toThrow(`It upholds only ${Object.keys(UPHELD).join(", ")}`);
 		expect(forge.repo.pulls[0].landing).toBe(true);
 	});
 
@@ -508,13 +337,9 @@ describe.skipIf(process.platform === "win32")("quest land", () => {
 		const forge = new Forge();
 		forge.pull("Ready", { "1.txt": "1\n" });
 		forge.repo.rules = [{ type: "update", ruleset_id: 7, parameters: null }];
-		await expect(
-			resolveQueue(
-				REPOSITORY,
-				{ base: "main", method: "squash" },
-				await forge.deps(),
-			),
-		).rejects.toThrow("update from ruleset 7");
+		await expect(resolveQueue(REPOSITORY, { base: "main", method: "squash" }, await forge.deps())).rejects.toThrow(
+			"update from ruleset 7",
+		);
 		expect(forge.repo.pulls[0].landing).toBe(true);
 	});
 
@@ -522,11 +347,7 @@ describe.skipIf(process.platform === "win32")("quest land", () => {
 		const forge = new Forge();
 		forge.repo.protection = {
 			url: "https://api.github.com/repos/upstream/project/branches/main/protection",
-			required_status_checks: {
-				strict: true,
-				contexts: ["lint"],
-				checks: [{ context: "lint", app_id: 99 }],
-			},
+			required_status_checks: { strict: true, contexts: ["lint"], checks: [{ context: "lint", app_id: 99 }] },
 			required_pull_request_reviews: {
 				dismiss_stale_reviews: true,
 				require_code_owner_reviews: true,
@@ -541,45 +362,22 @@ describe.skipIf(process.platform === "win32")("quest land", () => {
 		};
 		const runs = (lint: boolean) => [
 			{ name: "test", conclusion: "SUCCESS", url: "u" },
-			...(lint
-				? [{ name: "lint", conclusion: "SUCCESS", url: "u", app: 99 }]
-				: []),
+			...(lint ? [{ name: "lint", conclusion: "SUCCESS", url: "u", app: 99 }] : []),
 		];
-		const thread = (resolved: boolean) => ({
-			path: "1.txt",
-			line: 1,
-			resolved,
-			comments: [],
-		});
-		forge.pull(
-			"Ready",
-			{ "1.txt": "1\n" },
-			{ pull: { runs: runs(true), threads: [thread(true)] } },
-		);
-		forge.pull(
-			"Unchecked",
-			{ "2.txt": "2\n" },
-			{ pull: { runs: runs(false) } },
-		);
-		forge.pull(
-			"Unresolved",
-			{ "3.txt": "3\n" },
-			{ pull: { runs: runs(true), threads: [thread(false)] } },
-		);
-		forge.pull(
-			"Unreviewed",
-			{ "4.txt": "4\n" },
-			{ pull: { runs: runs(true), review: "REVIEW_REQUIRED" } },
-		);
+		const thread = (resolved: boolean) => ({ path: "1.txt", line: 1, resolved, comments: [] });
+		forge.pull("Ready", { "1.txt": "1\n" }, { pull: { runs: runs(true), threads: [thread(true)] } });
+		forge.pull("Unchecked", { "2.txt": "2\n" }, { pull: { runs: runs(false) } });
+		forge.pull("Unresolved", { "3.txt": "3\n" }, { pull: { runs: runs(true), threads: [thread(false)] } });
+		forge.pull("Unreviewed", { "4.txt": "4\n" }, { pull: { runs: runs(true), review: "REVIEW_REQUIRED" } });
 		const plan = await resolveQueue(
 			REPOSITORY,
 			{ base: "main", method: "squash" },
 			await forge.deps({ administration: "read" }),
 		);
 		expect(plan.queue.map((entry) => entry.number)).toEqual([1]);
-		expect(
-			plan.eject.map((ejected) => [ejected.number, ejected.reason]),
-		).toEqual([[3, "unresolved_conversations"]]);
+		expect(plan.eject.map((ejected) => [ejected.number, ejected.reason])).toEqual([
+			[3, "unresolved_conversations"],
+		]);
 		expect(plan.waiting?.map(({ number }) => number)).toEqual([2, 4]);
 	});
 
@@ -588,78 +386,37 @@ describe.skipIf(process.platform === "win32")("quest land", () => {
 		forge.repo.required!.push("Rabbit");
 		const runs = [
 			{ name: "test", conclusion: "SUCCESS", url: "u" },
-			{
-				name: "Rabbit",
-				conclusion: "SUCCESS",
-				url: "r",
-				context: true,
-				poster: "rabbit[bot]",
-			},
+			{ name: "Rabbit", conclusion: "SUCCESS", url: "r", context: true, poster: "rabbit[bot]" },
 		];
 		forge.pull("Ready", { "1.txt": "1\n" }, { pull: { runs } });
 		forge.pull(
 			"Found",
 			{ "2.txt": "2\n" },
-			{
-				pull: {
-					runs,
-					reviews: [
-						{
-							state: "COMMENTED",
-							author: "rabbit[bot]",
-							body: "[P1] Drops a frame",
-						},
-					],
-				},
-			},
+			{ pull: { runs, reviews: [{ state: "COMMENTED", author: "rabbit[bot]", body: "[P1] Drops a frame" }] } },
 		);
 		// No check of its reviewer's is required, so its finding is a suggestion.
 		forge.pull(
 			"Suggested",
 			{ "3.txt": "3\n" },
-			{
-				pull: {
-					runs,
-					reviews: [
-						{ state: "COMMENTED", author: "frog[bot]", body: "[P2] Rename it" },
-					],
-				},
-			},
+			{ pull: { runs, reviews: [{ state: "COMMENTED", author: "frog[bot]", body: "[P2] Rename it" }] } },
 		);
-		const plan = await resolveQueue(
-			REPOSITORY,
-			{ base: "main", method: "squash" },
-			await forge.deps(),
-		);
+		const plan = await resolveQueue(REPOSITORY, { base: "main", method: "squash" }, await forge.deps());
 		expect(plan.queue.map((entry) => entry.number)).toEqual([1, 3]);
-		expect(
-			plan.eject.map((ejected) => [ejected.number, ejected.reason]),
-		).toEqual([[2, "unanswered_signal"]]);
-		expect(plan.eject[0]!.detail).toContain(
-			"finding by rabbit[bot]: drops a frame",
-		);
+		expect(plan.eject.map((ejected) => [ejected.number, ejected.reason])).toEqual([[2, "unanswered_signal"]]);
+		expect(plan.eject[0]!.detail).toContain("finding by rabbit[bot]: drops a frame");
 	});
 
 	test("refuses classic protection settings it does not uphold, or cannot read", async () => {
 		const forge = new Forge();
 		forge.pull("Ready", { "1.txt": "1\n" });
 		forge.repo.protection = {
-			required_pull_request_reviews: {
-				required_approving_review_count: 1,
-				require_last_push_approval: true,
-			},
+			required_pull_request_reviews: { required_approving_review_count: 1, require_last_push_approval: true },
 			required_signatures: { enabled: true },
 			enforce_admins: { enabled: true },
 			restrictions: { users: [], teams: [], apps: [] },
 			allow_force_pushes: { enabled: true },
 		};
-		await expect(
-			resolveQueue(
-				REPOSITORY,
-				{ base: "main", method: "squash" },
-				await forge.deps(),
-			),
-		).rejects.toThrow(
+		await expect(resolveQueue(REPOSITORY, { base: "main", method: "squash" }, await forge.deps())).rejects.toThrow(
 			'needs administration read (a GitHub App\'s "Administration: read", or a token with admin rights): GitHub HTTP 403',
 		);
 		const refused = resolveQueue(
@@ -670,9 +427,7 @@ describe.skipIf(process.platform === "win32")("quest land", () => {
 		await expect(refused).rejects.toThrow(
 			"required_pull_request_reviews (require_last_push_approval), required_signatures, enforce_admins, restrictions.",
 		);
-		await expect(refused).rejects.toThrow(
-			`It upholds only ${Object.keys(UPHELD_CLASSIC).join(", ")}`,
-		);
+		await expect(refused).rejects.toThrow(`It upholds only ${Object.keys(UPHELD_CLASSIC).join(", ")}`);
 		expect(forge.repo.pulls[0].landing).toBe(true);
 	});
 
@@ -683,36 +438,20 @@ describe.skipIf(process.platform === "win32")("quest land", () => {
 		const squashing = { base: "main", method: "squash" } as const;
 		forge.repo.rules = [
 			{ type: "required_linear_history", ruleset_id: 3, parameters: null },
-			{
-				type: "pull_request",
-				ruleset_id: 5,
-				parameters: { allowed_merge_methods: ["squash"] },
-			},
+			{ type: "pull_request", ruleset_id: 5, parameters: { allowed_merge_methods: ["squash"] } },
 		];
-		expect(
-			(await resolveQueue(REPOSITORY, squashing, await forge.deps())).queue,
-		).toHaveLength(1);
-		await expect(
-			resolveQueue(REPOSITORY, merging, await forge.deps()),
-		).rejects.toThrow(
+		expect((await resolveQueue(REPOSITORY, squashing, await forge.deps())).queue).toHaveLength(1);
+		await expect(resolveQueue(REPOSITORY, merging, await forge.deps())).rejects.toThrow(
 			"required_linear_history (with merge commits) from ruleset 3; pull_request (allowed_merge_methods without merge) from ruleset 5.",
 		);
-		forge.repo.rules = [
-			{
-				type: "pull_request",
-				ruleset_id: 5,
-				parameters: { allowed_merge_methods: ["merge"] },
-			},
-		];
+		forge.repo.rules = [{ type: "pull_request", ruleset_id: 5, parameters: { allowed_merge_methods: ["merge"] } }];
 		const plan = await resolveQueue(REPOSITORY, merging, await forge.deps());
 		expect([plan.method, plan.queue.length]).toEqual(["merge", 1]);
 
 		forge.repo.rules = [];
 		forge.repo.protection = { required_linear_history: { enabled: true } };
 		const admin = await forge.deps({ administration: "read" });
-		expect(
-			(await resolveQueue(REPOSITORY, squashing, admin)).queue,
-		).toHaveLength(1);
+		expect((await resolveQueue(REPOSITORY, squashing, admin)).queue).toHaveLength(1);
 		await expect(resolveQueue(REPOSITORY, merging, admin)).rejects.toThrow(
 			"classic branch protection settings the gate does not uphold, and its merge bypasses them: required_linear_history (with merge commits).",
 		);
@@ -724,16 +463,12 @@ describe.skipIf(process.platform === "win32")("quest land", () => {
 		forge.pull("Ready", { "1.txt": "1\n" });
 		forge.repo.mergeMethods = ["squash"];
 		const deps = await forge.deps();
-		expect((await resolveQueue(REPOSITORY, SQUASH, deps)).queue).toHaveLength(
-			1,
-		);
+		expect((await resolveQueue(REPOSITORY, SQUASH, deps)).queue).toHaveLength(1);
 		await expect(resolveQueue(REPOSITORY, MERGE, deps)).rejects.toThrow(
 			"upstream/project does not allow merge commits, so GitHub would refuse every merge the gate checks",
 		);
 		forge.repo.mergeMethods = ["merge"];
-		await expect(resolveQueue(REPOSITORY, SQUASH, deps)).rejects.toThrow(
-			"does not allow squash merges",
-		);
+		await expect(resolveQueue(REPOSITORY, SQUASH, deps)).rejects.toThrow("does not allow squash merges");
 	});
 });
 
@@ -764,12 +499,7 @@ describe.skipIf(process.platform === "win32")("host daemon", () => {
 		await deps.fetch("https://api.github.com/test");
 		unauthorized = true;
 		await deps.fetch("https://api.github.com/test");
-		expect(seen).toEqual([
-			"Bearer token-1",
-			"Bearer token-2",
-			"Bearer token-2",
-			"Bearer token-3",
-		]);
+		expect(seen).toEqual(["Bearer token-1", "Bearer token-2", "Bearer token-2", "Bearer token-3"]);
 	});
 
 	test("backs off failed passes and continues rather than exiting the daemon", async () => {
@@ -779,10 +509,7 @@ describe.skipIf(process.platform === "win32")("host daemon", () => {
 		await daemonLoop(
 			async () => {
 				attempts++;
-				if (attempts < 3)
-					throw new Error(
-						attempts === 1 ? "GitHub HTTP 503" : "landing push failed",
-					);
+				if (attempts < 3) throw new Error(attempts === 1 ? "GitHub HTTP 503" : "landing push failed");
 				return false;
 			},
 			{
@@ -802,9 +529,7 @@ describe.skipIf(process.platform === "win32")("host daemon", () => {
 	test("holds one OS lock per checkout and releases it", async () => {
 		const lock = join(tempDir(), "lock");
 		const release = await lockCheckout(lock);
-		await expect(lockCheckout(lock)).rejects.toThrow(
-			"another quest land daemon",
-		);
+		await expect(lockCheckout(lock)).rejects.toThrow("another quest land daemon");
 		release();
 	});
 
@@ -815,9 +540,7 @@ describe.skipIf(process.platform === "win32")("host daemon", () => {
 		git(root, "worktree", "add", "--detach", linked, "HEAD");
 		const release = await lockRepository(root, "main");
 		try {
-			await expect(lockRepository(linked, "main")).rejects.toThrow(
-				"another quest land daemon",
-			);
+			await expect(lockRepository(linked, "main")).rejects.toThrow("another quest land daemon");
 		} finally {
 			release();
 		}
@@ -829,46 +552,25 @@ describe.skipIf(process.platform === "win32")("host daemon", () => {
 		const key = join(tempDir(), "key.pem");
 		writeFileSync(
 			key,
-			generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({
-				type: "pkcs8",
-				format: "pem",
-			}),
+			generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs8", format: "pem" }),
 		);
 		stubEnv("QUEST_LAND_KEY", key);
 		stubEnv("STATE_DIRECTORY", tempDir());
 		const main = { state: "" };
 		const release = { state: "", base: "release/v1" };
-		const unlockMain = await startDaemon(
-			root,
-			REPOSITORY,
-			main,
-			async () => "main",
-		);
-		const unlockRelease = await startDaemon(
-			root,
-			REPOSITORY,
-			release,
-			async () => "unused",
-		);
+		const unlockMain = await startDaemon(root, REPOSITORY, main, async () => "main");
+		const unlockRelease = await startDaemon(root, REPOSITORY, release, async () => "unused");
 		try {
-			expect(main).toMatchObject({
-				base: "main",
-				state: defaultState(REPOSITORY, "main"),
-			});
+			expect(main).toMatchObject({ base: "main", state: defaultState(REPOSITORY, "main") });
 			expect(release.state).toBe(defaultState(REPOSITORY, "release/v1"));
 			expect(release.state).not.toBe(main.state);
 			// A second watcher on one base is refused.
-			await expect(
-				startDaemon(root, REPOSITORY, { state: "" }, async () => "main"),
-			).rejects.toThrow("another quest land daemon");
+			await expect(startDaemon(root, REPOSITORY, { state: "" }, async () => "main")).rejects.toThrow(
+				"another quest land daemon",
+			);
 			// A separate state directory on the same base still meets the checkout's lock.
 			await expect(
-				startDaemon(
-					root,
-					REPOSITORY,
-					{ state: tempDir(), base: "release/v1" },
-					async () => "unused",
-				),
+				startDaemon(root, REPOSITORY, { state: tempDir(), base: "release/v1" }, async () => "unused"),
 			).rejects.toThrow("another quest land daemon");
 		} finally {
 			unlockRelease();
@@ -879,15 +581,10 @@ describe.skipIf(process.platform === "win32")("host daemon", () => {
 	test("reads the App key path only from the environment and keeps state outside the checkout", () => {
 		stubEnv("QUEST_LAND_KEY", "");
 		stubEnv("CREDENTIALS_DIRECTORY", "/run/credentials/quest-land.service");
-		expect(keyPath()).toBe(
-			"/run/credentials/quest-land.service/github-app-key",
-		);
+		expect(keyPath()).toBe("/run/credentials/quest-land.service/github-app-key");
 		stubEnv("STATE_DIRECTORY", "/var/lib/quest-land");
 		expect(defaultState(REPOSITORY, "release/v1")).toBe(
-			join(
-				"/var/lib/quest-land",
-				`${REPOSITORY.owner}-${REPOSITORY.repo}@release%2Fv1`,
-			),
+			join("/var/lib/quest-land", `${REPOSITORY.owner}-${REPOSITORY.repo}@release%2Fv1`),
 		);
 	});
 
@@ -912,32 +609,19 @@ describe.skipIf(process.platform === "win32")("host daemon", () => {
 		const key = join(tempDir(), "key.pem");
 		writeFileSync(
 			key,
-			generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({
-				type: "pkcs8",
-				format: "pem",
-			}),
+			generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs8", format: "pem" }),
 		);
 		let body: unknown;
 		stubEnv("QUEST_LAND_KEY", key);
-		const permissions = {
-			contents: "write",
-			pull_requests: "write",
-			workflows: "write",
-		} as const;
-		const token = await installationToken(
-			REPOSITORY,
-			{ appId: "123" },
-			permissions,
-			{
-				now: Date.now,
-				fetch: (async (input, init) => {
-					if (String(input).endsWith("/installation"))
-						return Response.json({ id: 5 });
-					body = JSON.parse(String(init?.body));
-					return Response.json({ token: "scoped" });
-				}) as typeof fetch,
-			},
-		);
+		const permissions = { contents: "write", pull_requests: "write", workflows: "write" } as const;
+		const token = await installationToken(REPOSITORY, { appId: "123" }, permissions, {
+			now: Date.now,
+			fetch: (async (input, init) => {
+				if (String(input).endsWith("/installation")) return Response.json({ id: 5 });
+				body = JSON.parse(String(init?.body));
+				return Response.json({ token: "scoped" });
+			}) as typeof fetch,
+		});
 		expect(token).toBe("scoped");
 		expect(body).toEqual({ repositories: ["project"], permissions });
 	});

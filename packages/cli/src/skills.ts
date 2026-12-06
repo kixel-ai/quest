@@ -46,9 +46,7 @@ const SECTIONS: ReadonlyMap<string, string> = (() => {
 		}
 		current?.push(line);
 	}
-	return new Map(
-		[...found].map(([heading, lines]) => [heading, lines.join("\n").trim()]),
-	);
+	return new Map([...found].map(([heading, lines]) => [heading, lines.join("\n").trim()]));
 })();
 
 /** The guide's section headings, in order. */
@@ -64,13 +62,8 @@ export function guideSections(names: readonly string[]): string {
 
 /** The guide heading `name` names, ignoring case; throws for one the guide lacks. */
 export function sectionHeading(name: string): string {
-	const heading = GUIDE_SECTIONS.find(
-		(h) => h.toLowerCase() === name.trim().toLowerCase(),
-	);
-	if (heading === undefined)
-		throw new Error(
-			`no guide section named ${name} (have: ${GUIDE_SECTIONS.join(", ")})`,
-		);
+	const heading = GUIDE_SECTIONS.find((h) => h.toLowerCase() === name.trim().toLowerCase());
+	if (heading === undefined) throw new Error(`no guide section named ${name} (have: ${GUIDE_SECTIONS.join(", ")})`);
 	return heading;
 }
 
@@ -96,9 +89,7 @@ export class Skill {
 		for (const line of match[1].split("\n")) {
 			const field = /^(description|guide|skills): (.+)$/.exec(line);
 			if (!field || fields.has(field[1]))
-				throw new Error(
-					`skill ${name} has an unknown frontmatter line: ${line}`,
-				);
+				throw new Error(`skill ${name} has an unknown frontmatter line: ${line}`);
 			fields.set(field[1], field[2]);
 		}
 		const list = (key: string) =>
@@ -168,14 +159,9 @@ export function compose(skills: readonly Skill[]): string {
 	for (const s of skills) visit(s);
 	const parts = [order[0]!.body.trim()];
 	for (const s of order.slice(1))
-		parts.push(
-			`# ${INTERNAL.includes(s) ? `The ${s.name} skill` : `/${s.installed}`}\n\n${s.body.trim()}`,
-		);
-	const sections = [
-		...new Set(order.flatMap((s) => s.guide).map(sectionHeading)),
-	];
-	if (sections.length > 0)
-		parts.push(`# Quest guide\n\n${guideSections(sections)}`);
+		parts.push(`# ${INTERNAL.includes(s) ? `The ${s.name} skill` : `/${s.installed}`}\n\n${s.body.trim()}`);
+	const sections = [...new Set(order.flatMap((s) => s.guide).map(sectionHeading))];
+	if (sections.length > 0) parts.push(`# Quest guide\n\n${guideSections(sections)}`);
 	return `${parts.join("\n\n")}\n`;
 }
 
@@ -210,7 +196,5 @@ function part(name: string): Skill | undefined {
 // A misnamed section or skill would silently drop or keep part of a skill, so it fails every command.
 for (const s of [...SKILLS, ...INTERNAL]) {
 	for (const name of s.guide) sectionHeading(name);
-	for (const name of s.skills)
-		if (!part(name))
-			throw new Error(`skill ${s.name} builds on missing skill ${name}`);
+	for (const name of s.skills) if (!part(name)) throw new Error(`skill ${s.name} builds on missing skill ${name}`);
 }

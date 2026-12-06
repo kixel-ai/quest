@@ -48,22 +48,16 @@ export async function moveQuest(
 	if (!exists(root, from)) throw new Error(`${fromArg} does not exist`);
 	const directory = statSync(join(root, from)).isDirectory();
 	if (from === "quest" || permanent(directory ? `${from}/README.md` : from)) {
-		throw new Error(
-			`${fromArg} is permanent; the root epic and milestones never move`,
-		);
+		throw new Error(`${fromArg} is permanent; the root epic and milestones never move`);
 	}
-	if (!directory && !isQuest(from))
-		throw new Error(`${fromArg} is not a quest document`);
-	if (!directory && !isQuest(to))
-		throw new Error(`${toArg} must name a Markdown quest document`);
+	if (!directory && !isQuest(from)) throw new Error(`${fromArg} is not a quest document`);
+	if (!directory && !isQuest(to)) throw new Error(`${toArg} must name a Markdown quest document`);
 	if (exists(root, to)) throw new Error(`${toArg} already exists`);
-	if (relocate(to, from, from) !== null)
-		throw new Error(`cannot move ${fromArg} inside itself`);
+	if (relocate(to, from, from) !== null) throw new Error(`cannot move ${fromArg} inside itself`);
 
 	const docs = sources(root);
 	const moving = docs.filter((doc) => relocate(doc.path, from, to) !== null);
-	if (moving.length === 0)
-		throw new Error(`${fromArg} holds no quest documents`);
+	if (moving.length === 0) throw new Error(`${fromArg} holds no quest documents`);
 	const held = await claims(
 		root,
 		"origin",
@@ -71,11 +65,7 @@ export async function moveQuest(
 		deps,
 	);
 	if (held.length > 0) {
-		const list = held
-			.map((claim) =>
-				claim.url ? `${claim.branch} (${claim.url})` : claim.branch,
-			)
-			.join(", ");
+		const list = held.map((claim) => (claim.url ? `${claim.branch} (${claim.url})` : claim.branch)).join(", ");
 		throw new Error(
 			`refusing to move claimed quests: ${list}; their branches would no longer name them, so move them once the work merges or the claim is released`,
 		);
@@ -93,10 +83,7 @@ export async function moveQuest(
 			`${relocate(link.path, from, to) ?? link.path}:${link.line}: links ${link.target} in a form mv cannot rewrite; update it by hand`,
 	);
 	return {
-		changes: [
-			`R ${from} -> ${to}`,
-			...modified(new Map([...edited.texts, ...holding])),
-		],
+		changes: [`R ${from} -> ${to}`, ...modified(new Map([...edited.texts, ...holding]))],
 		warnings: [...warnings, ...mentions(root, from)],
 		findings: findings(root),
 	};
@@ -130,34 +117,22 @@ export async function removeQuest(
 	if (target === "quest" || (permanent(readme) && !isMilestone(readme))) {
 		throw new Error(`${arg} is permanent; the root epic is never removed`);
 	}
-	if (!directory && !isQuest(target))
-		throw new Error(`${arg} is not a quest document`);
+	if (!directory && !isQuest(target)) throw new Error(`${arg} is not a quest document`);
 
 	// An epic is its directory, or its README while it still holds other quests.
-	const epic = directory
-		? target
-		: posix.basename(target) === "README.md"
-			? posix.dirname(target)
-			: null;
+	const epic = directory ? target : posix.basename(target) === "README.md" ? posix.dirname(target) : null;
 	const docs = sources(root);
 	// A quest document git does not track is a draft: rm keeps it on disk and names it,
 	// since git cannot restore what it never held. The index, not the disk, says what goes,
 	// so a tracked quest already deleted in the editor is staged too.
-	const tracked = new Set(
-		git(root, ["ls-files", "-z", "--", "quest"]).split("\0").filter(Boolean),
-	);
-	const under = (path: string) =>
-		epic !== null && relocate(path, epic, epic) !== null;
+	const tracked = new Set(git(root, ["ls-files", "-z", "--", "quest"]).split("\0").filter(Boolean));
+	const under = (path: string) => epic !== null && relocate(path, epic, epic) !== null;
 	const inside = docs.filter((doc) => under(doc.path));
-	const trackedInside = [...tracked]
-		.filter((path) => isQuest(path) && under(path))
-		.sort();
+	const trackedInside = [...tracked].filter((path) => isQuest(path) && under(path)).sort();
 	const holding = new Set([...inside.map((doc) => doc.path), ...trackedInside]);
 	// A milestone goes only once empty, so retiring one never deletes the work in it, even with -r.
 	const milestone =
-		isMilestone(readme) && (exists(root, readme) || tracked.has(readme))
-			? posix.dirname(readme)
-			: null;
+		isMilestone(readme) && (exists(root, readme) || tracked.has(readme)) ? posix.dirname(readme) : null;
 	const others = [...holding].filter((path) => path !== readme).length;
 	if (milestone !== null && others > 0)
 		throw new Error(
@@ -166,8 +141,7 @@ export async function removeQuest(
 	const whole = epic !== null && (directory || holding.size > 1);
 	const doomed = whole ? inside : docs.filter((doc) => doc.path === target);
 	const removed = whole ? trackedInside : tracked.has(target) ? [target] : [];
-	if (doomed.length === 0 && removed.length === 0)
-		throw new Error(`${arg} holds no quest documents`);
+	if (doomed.length === 0 && removed.length === 0) throw new Error(`${arg} holds no quest documents`);
 	const drafts = doomed.filter((doc) => !tracked.has(doc.path));
 	if (removed.length === 0) {
 		throw new Error(
@@ -177,21 +151,13 @@ export async function removeQuest(
 		);
 	}
 	if (whole && removed.length > 1 && !recursive) {
-		throw new Error(
-			`${arg} is an epic holding ${removed.length} quest documents; pass -r to remove them all`,
-		);
+		throw new Error(`${arg} is an epic holding ${removed.length} quest documents; pass -r to remove them all`);
 	}
 	if (milestone !== null) {
 		const held = await claims(root, "origin", [questBranch(readme)], deps);
 		if (held.length > 0) {
-			const list = held
-				.map((claim) =>
-					claim.url ? `${claim.branch} (${claim.url})` : claim.branch,
-				)
-				.join(", ");
-			throw new Error(
-				`refusing to remove claimed milestone: ${list}; remove it once the claim is released`,
-			);
+			const list = held.map((claim) => (claim.url ? `${claim.branch} (${claim.url})` : claim.branch)).join(", ");
+			throw new Error(`refusing to remove claimed milestone: ${list}; remove it once the claim is released`);
 		}
 	}
 
@@ -211,16 +177,11 @@ export async function removeQuest(
 					)
 			: [];
 	const keptDrafts = drafts.map(
-		(doc) =>
-			`${doc.path} is an untracked draft, so rm kept it; delete it by hand if it should go too`,
+		(doc) => `${doc.path} is an untracked draft, so rm kept it; delete it by hand if it should go too`,
 	);
 	return {
 		changes: [...removed.map((path) => `D ${path}`), ...modified(edited)],
-		warnings: [
-			...keptDrafts,
-			...kept,
-			...mentions(root, milestone ?? (whole ? epic! : target)),
-		],
+		warnings: [...keptDrafts, ...kept, ...mentions(root, milestone ?? (whole ? epic! : target))],
 		findings: findings(root),
 	};
 }
@@ -243,9 +204,7 @@ export function fixLinks(root: string): string[] {
 		.filter((line) => line !== "")
 		.map((line) => line.slice(line.indexOf("\t") + 1));
 	if (unmerged.length > 0) {
-		throw new Error(
-			`resolve the merge conflicts in ${[...new Set(unmerged)].join(", ")} before quest check --fix`,
-		);
+		throw new Error(`resolve the merge conflicts in ${[...new Set(unmerged)].join(", ")} before quest check --fix`);
 	}
 	const heads = ["HEAD", "MERGE_HEAD"].filter((ref) => verified(root, ref));
 	const deleted = new Set(
@@ -267,10 +226,7 @@ export function fixLinks(root: string): string[] {
 					.split("\0")
 					.filter(isQuest),
 	);
-	const edited = remove(
-		sources(root),
-		(path) => deleted.has(path) && !exists(root, path),
-	);
+	const edited = remove(sources(root), (path) => deleted.has(path) && !exists(root, path));
 	for (const [path, text] of edited) writeFileSync(join(root, path), text);
 	return modified(edited);
 }
@@ -305,16 +261,12 @@ function treePath(root: string, arg: string): string {
 		tree === "quest" || tree.startsWith("quest/")
 			? tree
 			: relative(resolve(root), resolve(arg)).split(sep).join("/");
-	if (path !== "quest" && !path.startsWith("quest/"))
-		throw new Error(`${arg} is not under ${under(root, "quest")}`);
+	if (path !== "quest" && !path.startsWith("quest/")) throw new Error(`${arg} is not under ${under(root, "quest")}`);
 	return path;
 }
 
 /** Fail outside a git work tree, saying `why` the command needs one. */
-function workTree(
-	root: string,
-	why = "quest mv and rm stage their change with git",
-) {
+function workTree(root: string, why = "quest mv and rm stage their change with git") {
 	try {
 		git(root, ["rev-parse", "--is-inside-work-tree"]);
 	} catch {
@@ -327,12 +279,7 @@ function write(root: string, texts: Map<string, string>) {
 	if (texts.size === 0) return;
 	for (const [path, text] of texts) writeFileSync(join(root, path), text);
 	// Exact paths only: a pathspec also matches what an index directory of the same name holds.
-	const tracked = git(root, [
-		"ls-files",
-		"-z",
-		"--",
-		...[...texts.keys()].map(literal),
-	])
+	const tracked = git(root, ["ls-files", "-z", "--", ...[...texts.keys()].map(literal)])
 		.split("\0")
 		.filter((path) => texts.has(path));
 	if (tracked.length > 0) git(root, ["add", "--", ...tracked.map(literal)]);
@@ -352,16 +299,7 @@ function mentions(root: string, path: string): string[] {
 	const pattern = `${path.replace(/[.[\]()*+?{}|^$\\]/g, "\\$&")}\\.*([^A-Za-z0-9_.-]|$)`;
 	let out: string;
 	try {
-		out = git(root, [
-			"grep",
-			"--untracked",
-			"--exclude-standard",
-			"-n",
-			"-I",
-			"-E",
-			"-e",
-			pattern,
-		]);
+		out = git(root, ["grep", "--untracked", "--exclude-standard", "-n", "-I", "-E", "-e", pattern]);
 	} catch (error) {
 		// git grep exits 1 when nothing matches.
 		if (error instanceof GitError && error.status === 1) return [];

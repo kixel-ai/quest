@@ -46,12 +46,8 @@ describe("unblocked <path>", () => {
 		["l", "35", "[L]"],
 		["xl", "33", "[XL]"],
 	])("size %s takes its colour", (name, code, label) => {
-		expect(
-			sizes().runOn(COLOUR, "unblocked", `quest/m0/epic/${name}.md`).stdout,
-		).toMatch(
-			new RegExp(
-				`^${sgr("33", "!").replace(/\[/g, "\\[")} ${sgr(code, label).replace(/\[/g, "\\[")} `,
-			),
+		expect(sizes().runOn(COLOUR, "unblocked", `quest/m0/epic/${name}.md`).stdout).toMatch(
+			new RegExp(`^${sgr("33", "!").replace(/\[/g, "\\[")} ${sgr(code, label).replace(/\[/g, "\\[")} `),
 		);
 	});
 
@@ -60,15 +56,13 @@ describe("unblocked <path>", () => {
 			"quest/m0/epic/one.md",
 			"# [S] One \x1b]0;pwned\x07 \x1b[2J\n\n## Goal\n\nA quest.\n",
 		);
-		expect(
-			tree.runOn(NO_COLOUR, "unblocked", "quest/m0/epic/one.md").stdout,
-		).toBe("! [S] One �]0;pwned� �[2J  quest/m0/epic/one.md\n  Ready\n");
+		expect(tree.runOn(NO_COLOUR, "unblocked", "quest/m0/epic/one.md").stdout).toBe(
+			"! [S] One �]0;pwned� �[2J  quest/m0/epic/one.md\n  Ready\n",
+		);
 	});
 
 	test("a ready quest", () => {
-		expect(
-			Tree.baseline().runOn(COLOUR, "unblocked", "quest/m0/epic/one.md"),
-		).toEqual({
+		expect(Tree.baseline().runOn(COLOUR, "unblocked", "quest/m0/epic/one.md")).toEqual({
 			code: 0,
 			stdout: `${sgr("33", "!")} ${sgr("32", "[S]")} One  quest/m0/epic/one.md\n  Ready\n`,
 			stderr: "",
@@ -76,11 +70,7 @@ describe("unblocked <path>", () => {
 	});
 
 	test("a blocked quest shows a grey marker and what it requires", () => {
-		const out = Tree.baseline().runOn(
-			COLOUR,
-			"unblocked",
-			"/quest/m0/epic/two.md",
-		);
+		const out = Tree.baseline().runOn(COLOUR, "unblocked", "/quest/m0/epic/two.md");
 		expect(out.code).toBe(0);
 		expect(out.stdout).toBe(
 			`${sgr("90", "!")} ${sgr("32", "[S]")} Two    quest/m0/epic/two.md\n` +
@@ -93,11 +83,7 @@ describe("unblocked <path>", () => {
 	});
 
 	test("a required epic expands into the quests it still holds", () => {
-		const out = Tree.baseline().runOn(
-			NO_COLOUR,
-			"unblocked",
-			"quest/m0/README.md",
-		);
+		const out = Tree.baseline().runOn(NO_COLOUR, "unblocked", "quest/m0/README.md");
 		expect(out.stdout).toBe(
 			"! M0           quest/m0/README.md\n" +
 				"  Blocked by:\n" +
@@ -108,13 +94,8 @@ describe("unblocked <path>", () => {
 	});
 
 	test("an entry that is not a quest prints as written", () => {
-		const tree = Tree.baseline().append(
-			"quest/m0/epic/one.md",
-			"\n## Required\n\n- the design review\n",
-		);
-		expect(
-			tree.runOn(NO_COLOUR, "unblocked", "quest/m0/epic/one.md").stdout,
-		).toBe(
+		const tree = Tree.baseline().append("quest/m0/epic/one.md", "\n## Required\n\n- the design review\n");
+		expect(tree.runOn(NO_COLOUR, "unblocked", "quest/m0/epic/one.md").stdout).toBe(
 			"! [S] One  quest/m0/epic/one.md\n  Blocked by:\n    the design review\n",
 		);
 	});
@@ -134,20 +115,12 @@ test("init and uninstall say what changed", () => {
 	expect(init[0]).toBe("Quest is set up for you and your agents. Changed:");
 	expect(init).toContain("  quest/README.md");
 	expect(init).toContain("  AGENTS.md");
-	expect(init.at(-2)).toBe(
-		"Next: plan a quest with /quest-plan in Claude Code or $quest-plan in Codex.",
-	);
-	expect(runOn(NO_COLOUR, "--root", root, "init").stdout).toBe(
-		"Quest is already set up; nothing changed.\n",
-	);
+	expect(init.at(-2)).toBe("Next: plan a quest with /quest-plan in Claude Code or $quest-plan in Codex.");
+	expect(runOn(NO_COLOUR, "--root", root, "init").stdout).toBe("Quest is already set up; nothing changed.\n");
 
-	const uninstall = runOn(NO_COLOUR, "--root", root, "uninstall").stdout.split(
-		"\n",
-	);
+	const uninstall = runOn(NO_COLOUR, "--root", root, "uninstall").stdout.split("\n");
 	expect(uninstall[0]).toBe("Quest has packed up. Changed:");
 	expect(uninstall).toContain("  AGENTS.md");
 	expect(uninstall.at(-2)).toBe("Your quest log under quest/ stays.");
-	expect(runOn(NO_COLOUR, "--root", root, "uninstall").stdout).toBe(
-		"Nothing of Quest's left to remove.\n",
-	);
+	expect(runOn(NO_COLOUR, "--root", root, "uninstall").stdout).toBe("Nothing of Quest's left to remove.\n");
 });

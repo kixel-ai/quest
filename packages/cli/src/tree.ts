@@ -5,13 +5,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 
-import {
-	type Doc,
-	type Source,
-	comparePaths,
-	isQuest,
-	parse,
-} from "@kixel-ai/quest-core/core";
+import { type Doc, type Source, comparePaths, isQuest, parse } from "@kixel-ai/quest-core/core";
 import { discoveryEnv } from "./git";
 
 /**
@@ -28,9 +22,7 @@ export function collect(root: string): string[] {
 	const walk = (dir: string) => {
 		// Dirent types do not follow symlinks, so a symlinked AGENTS.md is a file
 		// here and a directory symlink can never make this recurse forever.
-		for (const entry of readdirSync(under(root, dir), {
-			withFileTypes: true,
-		})) {
+		for (const entry of readdirSync(under(root, dir), { withFileTypes: true })) {
 			const path = `${dir}/${entry.name}`;
 			if (entry.isDirectory()) {
 				walk(path);
@@ -42,9 +34,7 @@ export function collect(root: string): string[] {
 	try {
 		walk("quest");
 	} catch (error) {
-		throw new Error(
-			`scanning ${under(root, "quest")}: ${(error as Error).message}`,
-		);
+		throw new Error(`scanning ${under(root, "quest")}: ${(error as Error).message}`);
 	}
 	return out.sort(comparePaths);
 }
@@ -52,8 +42,7 @@ export function collect(root: string): string[] {
 /** Every quest document's source text, in tree order. */
 export function sources(root: string): Source[] {
 	const paths = collect(root);
-	if (paths.length === 0)
-		throw new Error(`no quest documents found under ${under(root, "quest")}`);
+	if (paths.length === 0) throw new Error(`no quest documents found under ${under(root, "quest")}`);
 	return paths.map((path) => ({ path, text: read(root, path) }));
 }
 
@@ -95,16 +84,9 @@ export function checkout(root: string, note: Note): Snapshot {
  * `note` null, as in a bare repository with no submodule checkouts, every such
  * path exists instead.
  */
-export function snapshot(
-	root: string,
-	commit: string,
-	note: Note | null,
-): Snapshot {
+export function snapshot(root: string, commit: string, note: Note | null): Snapshot {
 	const tree = committedSources(root, commit, note);
-	return {
-		docs: tree.sources.map((source) => parse(source.path, source.text)),
-		exists: tree.exists,
-	};
+	return { docs: tree.sources.map((source) => parse(source.path, source.text)), exists: tree.exists };
 }
 
 /** A quest document as committed: its source text and its file mode. */
@@ -124,17 +106,10 @@ export function committedSources(
 	const repo = { dir: root };
 	const tree = committed(repo, commit, note, "");
 	const quests = tree.entries.filter(questDocument);
-	if (quests.length === 0)
-		throw new Error(
-			`no quest documents found under ${under(root, "quest")} at ${commit}`,
-		);
+	if (quests.length === 0) throw new Error(`no quest documents found under ${under(root, "quest")} at ${commit}`);
 
 	// One `cat-file --batch` reads every document: `<oid> blob <size>\n<content>\n` each, in input order.
-	const batch = git(
-		repo,
-		["cat-file", "--batch"],
-		`${quests.map((quest) => quest.oid).join("\n")}\n`,
-	);
+	const batch = git(repo, ["cat-file", "--batch"], `${quests.map((quest) => quest.oid).join("\n")}\n`);
 	let offset = 0;
 	const sources = quests.map(({ path, mode }) => {
 		const header = batch.indexOf(10, offset);
@@ -143,10 +118,7 @@ export function committedSources(
 		offset = header + size + 2;
 		return { path, mode, text };
 	});
-	return {
-		sources: sources.sort((a, b) => comparePaths(a.path, b.path)),
-		exists: tree.exists,
-	};
+	return { sources: sources.sort((a, b) => comparePaths(a.path, b.path)), exists: tree.exists };
 }
 
 /** Whether `commit`, a commit or a tree, holds any quest document `committedSources` would read. */
@@ -156,12 +128,7 @@ export function hasQuests(root: string, commit: string): boolean {
 
 /** A tree entry `committedSources` reads: a regular file under `quest/` that is a quest, not a symlink. */
 function questDocument({ mode, type, path }: Entry): boolean {
-	return (
-		type === "blob" &&
-		mode !== "120000" &&
-		path.startsWith("quest/") &&
-		isQuest(path)
-	);
+	return type === "blob" && mode !== "120000" && path.startsWith("quest/") && isQuest(path);
 }
 
 /** The blobs and gitlinks under `commit`, recursively, limited to `paths` when it names any. */
@@ -169,14 +136,7 @@ function listTree(repo: Repo, commit: string, paths: string[]): Entry[] {
 	// `<mode> <type> <oid>\t<path>`; run in a work tree, git lists only its subtree, relative to it.
 	const full = "gitdir" in repo ? ["--full-tree"] : [];
 	const entries: Entry[] = [];
-	for (const entry of git(repo, [
-		"ls-tree",
-		...full,
-		"-r",
-		"-z",
-		commit,
-		...paths,
-	])
+	for (const entry of git(repo, ["ls-tree", ...full, "-r", "-z", commit, ...paths])
 		.toString("utf8")
 		.split("\0")) {
 		if (entry === "") continue;
@@ -208,18 +168,12 @@ interface Tree {
  * checked-out submodule is a checkout of its own, so its submodules resolve the
  * same way. `prefix` is where `root` sits in the outermost checkout.
  */
-function onDisk(
-	root: string,
-	note: Note,
-	prefix = "",
-): (path: string) => boolean {
+function onDisk(root: string, note: Note, prefix = ""): (path: string) => boolean {
 	const repo = { dir: root };
 	let names: Map<string, string> | undefined;
 	// Git runs in `root`, so it names the file relative to that.
 	const modules = () =>
-		(names ??= exists(root, ".gitmodules")
-			? gitmodules(repo, ["-f", ".gitmodules"])
-			: new Map<string, string>());
+		(names ??= exists(root, ".gitmodules") ? gitmodules(repo, ["-f", ".gitmodules"]) : new Map<string, string>());
 	const resolve = pins(repo, modules, note, prefix);
 	const inner = new Map<string, (path: string) => boolean>();
 	return (path) => {
@@ -230,11 +184,7 @@ function onDisk(
 			const rest = path.slice(module.length + 1);
 			if (existsSync(join(root, module, ".git"))) {
 				let within = inner.get(module);
-				if (!within)
-					inner.set(
-						module,
-						(within = onDisk(join(root, module), note, `${prefix}${module}/`)),
-					);
+				if (!within) inner.set(module, (within = onDisk(join(root, module), note, `${prefix}${module}/`)));
 				return within(rest);
 			}
 			const oid = gitlink(root, module);
@@ -247,13 +197,7 @@ function onDisk(
 /** The commit the index pins the submodule at `module` to, or null when that path is no gitlink. */
 function gitlink(root: string, module: string): string | null {
 	// `<mode> <oid> <stage>\t<path>`, listing the files under `module` instead when it is a directory.
-	for (const entry of git({ dir: root }, [
-		"ls-files",
-		"-s",
-		"-z",
-		"--",
-		`:(literal)${module}`,
-	])
+	for (const entry of git({ dir: root }, ["ls-files", "-s", "-z", "--", `:(literal)${module}`])
 		.toString("utf8")
 		.split("\0")) {
 		const tab = entry.indexOf("\t");
@@ -264,18 +208,13 @@ function gitlink(root: string, module: string): string | null {
 }
 
 /** Committed paths, descending into a gitlink only when a link needs its contents. */
-function committed(
-	repo: Repo,
-	commit: string,
-	note: Note | null,
-	prefix: string,
-): Tree {
+function committed(repo: Repo, commit: string, note: Note | null, prefix: string): Tree {
 	const entries = listTree(repo, commit, []);
 	const paths = new Set<string>();
 	const modules = new Map<string, string>();
 	for (const { type, oid, path } of entries) {
 		paths.add(path);
-		for (let dir = path; dir.includes("/"); ) {
+		for (let dir = path; dir.includes("/");) {
 			dir = dir.slice(0, dir.lastIndexOf("/"));
 			paths.add(dir);
 		}
@@ -283,13 +222,7 @@ function committed(
 	}
 	let names: Map<string, string> | undefined;
 	const resolve =
-		note &&
-		pins(
-			repo,
-			() => (names ??= gitmodules(repo, ["--blob", `${commit}:.gitmodules`])),
-			note,
-			prefix,
-		);
+		note && pins(repo, () => (names ??= gitmodules(repo, ["--blob", `${commit}:.gitmodules`])), note, prefix);
 	return {
 		entries,
 		exists(path) {
@@ -319,14 +252,7 @@ function pins(
 	return (module, oid, path) => {
 		let tree = loaded.get(module);
 		if (tree === undefined) {
-			tree = pinned(
-				repo,
-				module,
-				names().get(module) ?? module,
-				oid,
-				note,
-				`${prefix}${module}/`,
-			);
+			tree = pinned(repo, module, names().get(module) ?? module, oid, note, `${prefix}${module}/`);
 			if (tree === null) {
 				note(
 					`skipped links into submodule ${prefix}${module}: no local git directory holds its pinned commit ${oid}; run git submodule update --init --recursive to check them`,
@@ -345,18 +271,10 @@ function pins(
  * keeps it for the main work tree, which a fresh linked worktree has not
  * initialized but shares objects with. Null when none holds it.
  */
-function pinned(
-	repo: Repo,
-	module: string,
-	name: string,
-	oid: string,
-	note: Note,
-	prefix: string,
-): Tree | null {
+function pinned(repo: Repo, module: string, name: string, oid: string, note: Note, prefix: string): Tree | null {
 	const candidates: Repo[] = [];
 	// Without its own gitdir, `git -C` would silently read the parent repository.
-	if ("dir" in repo && existsSync(join(repo.dir, module, ".git")))
-		candidates.push({ dir: join(repo.dir, module) });
+	if ("dir" in repo && existsSync(join(repo.dir, module, ".git"))) candidates.push({ dir: join(repo.dir, module) });
 	// Git refuses a name that would climb out of its modules directory, so never follow one.
 	if (!name.split(/[/\\]/).includes("..")) {
 		candidates.push(...modulesDirs(repo, name));
@@ -398,13 +316,7 @@ function modulesDirs(repo: Repo, name: string): Repo[] {
 function gitmodules(repo: Repo, source: string[]): Map<string, string> {
 	let out: string;
 	try {
-		out = git(repo, [
-			"config",
-			"-z",
-			...source,
-			"--get-regexp",
-			"^submodule\\..*\\.path$",
-		]).toString("utf8");
+		out = git(repo, ["config", "-z", ...source, "--get-regexp", "^submodule\\..*\\.path$"]).toString("utf8");
 	} catch {
 		// No `.gitmodules`, or no submodule in it: every name is its path.
 		return new Map();
@@ -414,10 +326,7 @@ function gitmodules(repo: Repo, source: string[]): Map<string, string> {
 	for (const entry of out.split("\0")) {
 		const newline = entry.indexOf("\n");
 		if (newline < 0) continue;
-		names.set(
-			entry.slice(newline + 1),
-			entry.slice("submodule.".length, newline - ".path".length),
-		);
+		names.set(entry.slice(newline + 1), entry.slice("submodule.".length, newline - ".path".length));
 	}
 	return names;
 }

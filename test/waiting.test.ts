@@ -18,21 +18,14 @@ import {
 import { TODAY } from "./fixture";
 
 /** A tree of two milestones and their quests. */
-function tree(
-	m0: Record<string, string>,
-	m1: Record<string, string> = {},
-): Doc[] {
+function tree(m0: Record<string, string>, m1: Record<string, string> = {}): Doc[] {
 	const milestone = (name: string, quests: Record<string, string>) => [
 		parse(`quest/${name}/README.md`, `# ${name}\n\n## Goal\n\nWork.\n`),
 		...Object.entries(quests).map(([q, body]) =>
 			parse(`quest/${name}/${q}`, `# [S] ${q}\n\n## Goal\n\nWork.\n${body}`),
 		),
 	];
-	return [
-		parse("quest/README.md", "# Quests\n\n## Goal\n\nAll.\n"),
-		...milestone("m0", m0),
-		...milestone("m1", m1),
-	];
+	return [parse("quest/README.md", "# Quests\n\n## Goal\n\nAll.\n"), ...milestone("m0", m0), ...milestone("m1", m1)];
 }
 
 test("a wait opens with its party", () => {
@@ -40,20 +33,14 @@ test("a wait opens with its party", () => {
 		"quest/m0/a.md",
 		"# [S] A\n\n## Goal\n\nA.\n\n## Waiting\n\n- Maintainer: open the account,\n  then check `GET /server`.\n- moq-dev/moq: a release carries the fix.\n- No party is named here\n- This sentence runs on far too long before it reaches a colon: so it is prose\n",
 	);
-	const [account, release, none, prose] = doc.entries.map(
-		(entry) => readWait(entry).wait,
-	);
+	const [account, release, none, prose] = doc.entries.map((entry) => readWait(entry).wait);
 	expect(account).toEqual({
 		line: 9,
 		party: "Maintainer",
 		kind: "prose",
 		text: "open the account, then check GET /server.",
 	});
-	expect(release).toMatchObject({
-		party: "moq-dev/moq",
-		kind: "prose",
-		text: "a release carries the fix.",
-	});
+	expect(release).toMatchObject({ party: "moq-dev/moq", kind: "prose", text: "a release carries the fix." });
 	expect(none).toBeNull();
 	expect(prose).toBeNull();
 });
@@ -64,60 +51,28 @@ test("Maintainer (action) and (PC) are the maintainer's actions, and no other qu
 		"# [S] A\n\n## Waiting\n\n- Maintainer (PC): unlock the vault.\n- maintainer(pc): plug in the camera.\n" +
 			"- Maintainer (local): log in.\n- Maintainers: agree.\n- Maintainer (Action): approve the install.\n",
 	);
-	const [vault, camera, local, plural, install] = doc.entries.map(
-		(entry) => readWait(entry).wait,
-	);
-	expect(vault).toEqual({
-		line: 5,
-		party: "Maintainer",
-		kind: "action",
-		pc: true,
-		text: "unlock the vault.",
-	});
-	expect(camera).toMatchObject({
-		party: "Maintainer",
-		kind: "action",
-		pc: true,
-	});
+	const [vault, camera, local, plural, install] = doc.entries.map((entry) => readWait(entry).wait);
+	expect(vault).toEqual({ line: 5, party: "Maintainer", kind: "action", pc: true, text: "unlock the vault." });
+	expect(camera).toMatchObject({ party: "Maintainer", kind: "action", pc: true });
 	expect(local).toBeNull();
 	expect(plural).toMatchObject({ party: "Maintainers", kind: "prose" });
-	expect(install).toEqual({
-		line: 9,
-		party: "Maintainer",
-		kind: "action",
-		pc: false,
-		text: "approve the install.",
-	});
+	expect(install).toEqual({ line: 9, party: "Maintainer", kind: "action", pc: false, text: "approve the install." });
 	expect(onMaintainer(vault!)).toBe(true);
 	expect(onMaintainer(plural!)).toBe(false);
-	expect(
-		handBackWaits(
-			"## Waiting\n\n- Maintainer (PC): unlock.\n- Maintainer (home): log in.\n",
-		),
-	).toEqual([
+	expect(handBackWaits("## Waiting\n\n- Maintainer (PC): unlock.\n- Maintainer (home): log in.\n")).toEqual([
 		{ line: 3, party: "Maintainer", kind: "action", pc: true, text: "unlock." },
-		{
-			line: 4,
-			party: "Maintainer",
-			kind: "prose",
-			text: "Maintainer (home): log in.",
-		},
+		{ line: 4, party: "Maintainer", kind: "prose", text: "Maintainer (home): log in." },
 	]);
 });
 
 test("waiting drops PC steps on request, keeping other actions, and ranks by the items it keeps", () => {
 	const docs = tree({
-		"a.md":
-			"\n## Waiting\n\n- Maintainer (PC): unlock the vault.\n- moq-dev/moq: a release.\n",
-		"b.md":
-			"\n## Waiting\n\n- Maintainer: pick a name.\n- Maintainer (PC): log in.\n- Maintainer (action): approve.\n",
+		"a.md": "\n## Waiting\n\n- Maintainer (PC): unlock the vault.\n- moq-dev/moq: a release.\n",
+		"b.md": "\n## Waiting\n\n- Maintainer: pick a name.\n- Maintainer (PC): log in.\n- Maintainer (action): approve.\n",
 		"c.md": "\n## Waiting\n\n- moq-dev/moq: another release.\n",
 	});
 	const shown = (options: Parameters<typeof waiting>[2]) =>
-		waiting(docs, TODAY, options).map((quest) => [
-			quest.path,
-			quest.waits.map((wait) => wait.text),
-		]);
+		waiting(docs, TODAY, options).map((quest) => [quest.path, quest.waits.map((wait) => wait.text)]);
 	expect(shown({})).toEqual([
 		["quest/m0/a.md", ["unlock the vault.", "a release."]],
 		["quest/m0/b.md", ["pick a name.", "log in.", "approve."]],
@@ -129,9 +84,7 @@ test("waiting drops PC steps on request, keeping other actions, and ranks by the
 		["quest/m0/a.md", ["a release."]],
 		["quest/m0/c.md", ["another release."]],
 	]);
-	expect(shown({ maintainer: true, pc: false })).toEqual([
-		["quest/m0/b.md", ["pick a name.", "approve."]],
-	]);
+	expect(shown({ maintainer: true, pc: false })).toEqual([["quest/m0/b.md", ["pick a name.", "approve."]]]);
 	expect(shown({ maintainer: true })).toEqual([
 		["quest/m0/a.md", ["unlock the vault."]],
 		["quest/m0/b.md", ["pick a name.", "log in.", "approve."]],
@@ -149,23 +102,11 @@ test("a decision is a Maintainer item with a marked choice list, from a quest an
 		kind: "decision",
 		text: "which runner builds the Windows suite?",
 		choices: [
-			{
-				label: "GitHub-hosted",
-				description: "no machine to keep up",
-				recommended: true,
-			},
-			{
-				label: "Self-hosted",
-				description: "free minutes, but a Windows host",
-				recommended: false,
-			},
+			{ label: "GitHub-hosted", description: "no machine to keep up", recommended: true },
+			{ label: "Self-hosted", description: "free minutes, but a Windows host", recommended: false },
 		],
 	};
-	expect(
-		readWait(
-			parse("quest/m0/a.md", `# [S] A\n\n## Waiting\n\n${item}`).entries[0],
-		),
-	).toEqual({
+	expect(readWait(parse("quest/m0/a.md", `# [S] A\n\n## Waiting\n\n${item}`).entries[0])).toEqual({
 		wait: decision,
 		problems: [],
 	});
@@ -182,11 +123,7 @@ test("a choice's label comes from its own paragraph, and nested detail joins its
 	expect(readWait(doc.entries[0]).wait).toMatchObject({
 		kind: "decision",
 		choices: [
-			{
-				label: "Hetzner",
-				description: "cheap - but EU only",
-				recommended: true,
-			},
+			{ label: "Hetzner", description: "cheap - but EU only", recommended: true },
 			{ label: "OVH", description: "hourly more detail", recommended: false },
 		],
 	});
@@ -259,43 +196,22 @@ test("a draft's item that names no party stays prose, warning that a choice list
 			kind: "prose",
 			text: "Verify the rollout. Review logs (Recommended) Confirm the release tag",
 		},
-		{
-			line: 6,
-			party: "Maintainer",
-			kind: "prose",
-			text: "Check these. DNS TLS",
-		},
+		{ line: 6, party: "Maintainer", kind: "prose", text: "Check these. DNS TLS" },
 	]);
 	expect(handBackProblems(body)).toEqual([
-		{
-			line: 4,
-			message:
-				"a choice list needs 'Maintainer:' before its question to become a decision",
-		},
+		{ line: 4, message: "a choice list needs 'Maintainer:' before its question to become a decision" },
 	]);
 });
 
 test("only an item's opening names its party, never a nested choice", () => {
-	const body =
-		"## Waiting\n\n- Which API?\n  - v1: stable (Recommended)\n  - v2: faster\n";
+	const body = "## Waiting\n\n- Which API?\n  - v1: stable (Recommended)\n  - v2: faster\n";
 	expect(handBackWaits(body)).toEqual([
-		{
-			line: 3,
-			party: "Maintainer",
-			kind: "prose",
-			text: "Which API? v1: stable (Recommended) v2: faster",
-		},
+		{ line: 3, party: "Maintainer", kind: "prose", text: "Which API? v1: stable (Recommended) v2: faster" },
 	]);
 	expect(handBackProblems(body)).toEqual([
-		{
-			line: 4,
-			message:
-				"a choice list needs 'Maintainer:' before its question to become a decision",
-		},
+		{ line: 4, message: "a choice list needs 'Maintainer:' before its question to become a decision" },
 	]);
-	expect(
-		check(tree({ "a.md": `\n${body}` }), () => true).map((f) => f.line),
-	).toEqual([9]);
+	expect(check(tree({ "a.md": `\n${body}` }), () => true).map((f) => f.line)).toEqual([9]);
 });
 
 test("check rejects a malformed choice list by line", () => {
@@ -311,100 +227,55 @@ test("check rejects a malformed choice list by line", () => {
 			"- Maintainer: two lists?\n  - A (Recommended)\n  - B\n\n  Or:\n\n  - C (Recommended)\n  - D\n" +
 			"- Maintainer:\n  - E (Recommended)\n  - F\n",
 	});
-	expect(check(docs, () => true).map((f) => `${f.line}: ${f.message}`)).toEqual(
-		[
-			"10: '## Waiting' a choice list belongs only under a plain 'Maintainer:' decision",
-			"13: '## Waiting' a choice list belongs only under a plain 'Maintainer:' decision",
-			"16: '## Waiting' a choice list needs at least two choices",
-			"18: '## Waiting' a choice list marks exactly one choice '(Recommended)'",
-			"21: '## Waiting' '(Recommended)' must end its choice's label, as 'label (Recommended) - description'",
-			"24: '## Waiting' a choice needs a label",
-			"26: '## Waiting' choice 'same' is listed twice",
-			"33: '## Waiting' a decision holds one choice list; split the others into items of their own",
-			"35: '## Waiting' a decision needs its question before its choices",
-		],
-	);
+	expect(check(docs, () => true).map((f) => `${f.line}: ${f.message}`)).toEqual([
+		"10: '## Waiting' a choice list belongs only under a plain 'Maintainer:' decision",
+		"13: '## Waiting' a choice list belongs only under a plain 'Maintainer:' decision",
+		"16: '## Waiting' a choice list needs at least two choices",
+		"18: '## Waiting' a choice list marks exactly one choice '(Recommended)'",
+		"21: '## Waiting' '(Recommended)' must end its choice's label, as 'label (Recommended) - description'",
+		"24: '## Waiting' a choice needs a label",
+		"26: '## Waiting' choice 'same' is listed twice",
+		"33: '## Waiting' a decision holds one choice list; split the others into items of their own",
+		"35: '## Waiting' a decision needs its question before its choices",
+	]);
 });
 
 test("a draft's malformed choice list reads as prose, keeping a (PC) qualifier, with its problem by line", () => {
-	const action =
-		"## Waiting\n\n- Maintainer (PC): which camera?\n  - Front (Recommended)\n  - Back\n";
+	const action = "## Waiting\n\n- Maintainer (PC): which camera?\n  - Front (Recommended)\n  - Back\n";
 	expect(handBackWaits(action)).toEqual([
-		{
-			line: 3,
-			party: "Maintainer",
-			kind: "prose",
-			pc: true,
-			text: "which camera? Front (Recommended) Back",
-		},
+		{ line: 3, party: "Maintainer", kind: "prose", pc: true, text: "which camera? Front (Recommended) Back" },
 	]);
-	expect(waitLine(handBackWaits(action)[0])).toBe(
-		"Maintainer (PC): which camera? Front (Recommended) Back",
-	);
+	expect(waitLine(handBackWaits(action)[0])).toBe("Maintainer (PC): which camera? Front (Recommended) Back");
 	// So a session away from the maintainer's computers still skips it.
-	const draft = {
-		url: "https://github.com/o/r/pull/1",
-		branch: "fix",
-		body: action,
-	};
+	const draft = { url: "https://github.com/o/r/pull/1", branch: "fix", body: action };
 	expect(waiting([], TODAY, { drafts: [draft], pc: false })).toEqual([]);
 	expect(handBackProblems(action)).toEqual([
-		{
-			line: 4,
-			message:
-				"a choice list belongs only under a plain 'Maintainer:' decision",
-		},
+		{ line: 4, message: "a choice list belongs only under a plain 'Maintainer:' decision" },
 	]);
-	const unknown =
-		"## Waiting\n\n- Maintainer (local): which runner?\n  - A (Recommended)\n  - B\n";
+	const unknown = "## Waiting\n\n- Maintainer (local): which runner?\n  - A (Recommended)\n  - B\n";
 	expect(handBackWaits(unknown)).toEqual([
-		{
-			line: 3,
-			party: "Maintainer",
-			kind: "prose",
-			text: "Maintainer (local): which runner? A (Recommended) B",
-		},
+		{ line: 3, party: "Maintainer", kind: "prose", text: "Maintainer (local): which runner? A (Recommended) B" },
 	]);
 	// An unknown qualifier warns once, as quest check fails it once, with or without a choice list.
-	const message =
-		"'Maintainer (local)' qualifies the maintainer with neither '(action)' nor '(PC)'";
+	const message = "'Maintainer (local)' qualifies the maintainer with neither '(action)' nor '(PC)'";
 	expect(handBackProblems(unknown)).toEqual([{ line: 3, message }]);
 	const login = "## Waiting\n\n- Maintainer (local): log in to codex.\n";
 	expect(handBackWaits(login)).toEqual([
-		{
-			line: 3,
-			party: "Maintainer",
-			kind: "prose",
-			text: "Maintainer (local): log in to codex.",
-		},
+		{ line: 3, party: "Maintainer", kind: "prose", text: "Maintainer (local): log in to codex." },
 	]);
 	expect(handBackProblems(login)).toEqual([{ line: 3, message }]);
-	const body =
-		"Work.\n\n## Waiting\n\n- Maintainer: pick one.\n  - Foo (Recommended)\n  - Bar (Recommended)\n";
+	const body = "Work.\n\n## Waiting\n\n- Maintainer: pick one.\n  - Foo (Recommended)\n  - Bar (Recommended)\n";
 	expect(handBackWaits(body)).toEqual([
-		{
-			line: 5,
-			party: "Maintainer",
-			kind: "prose",
-			text: "pick one. Foo (Recommended) Bar (Recommended)",
-		},
+		{ line: 5, party: "Maintainer", kind: "prose", text: "pick one. Foo (Recommended) Bar (Recommended)" },
 	]);
 	expect(handBackProblems(body)).toEqual([
-		{
-			line: 6,
-			message: "a choice list marks exactly one choice '(Recommended)'",
-		},
+		{ line: 6, message: "a choice list marks exactly one choice '(Recommended)'" },
 	]);
 });
 
 test("check rejects an unknown host and an empty hosts section", () => {
-	const docs = tree({
-		"a.md": "\n## Hosts\n\n- linux\n- macos - the camera.\n- freebsd\n",
-		"b.md": "\n## Hosts\n",
-	});
-	expect(
-		check(docs, () => true).map((f) => `${f.path}:${f.line}: ${f.message}`),
-	).toEqual([
+	const docs = tree({ "a.md": "\n## Hosts\n\n- linux\n- macos - the camera.\n- freebsd\n", "b.md": "\n## Hosts\n" });
+	expect(check(docs, () => true).map((f) => `${f.path}:${f.line}: ${f.message}`)).toEqual([
 		"quest/m0/a.md:11: '## Hosts' item must open with one of linux, macos, windows, optionally followed by ' - why'",
 		"quest/m0/b.md:7: '## Hosts' is empty; remove the heading with its last entry",
 	]);
@@ -412,13 +283,10 @@ test("check rejects an unknown host and an empty hosts section", () => {
 
 test("check rejects a wait without a party and an empty section", () => {
 	const docs = tree({
-		"a.md":
-			"\n## Waiting\n\n- pick a name\n- Maintainer (local): log in.\n  - A (Recommended)\n  - B\n",
+		"a.md": "\n## Waiting\n\n- pick a name\n- Maintainer (local): log in.\n  - A (Recommended)\n  - B\n",
 		"b.md": "\n## Waiting\n",
 	});
-	expect(
-		check(docs, () => true).map((f) => `${f.path}:${f.line}: ${f.message}`),
-	).toEqual([
+	expect(check(docs, () => true).map((f) => `${f.path}:${f.line}: ${f.message}`)).toEqual([
 		"quest/m0/a.md:9: '## Waiting' item must open with who acts, as 'Maintainer: ...', 'Maintainer (action): ...' for a step only they can take, 'Maintainer (PC): ...' for one only at their computer, or '<party>: ...'",
 		"quest/m0/a.md:10: '## Waiting' item must open with who acts, as 'Maintainer: ...', 'Maintainer (action): ...' for a step only they can take, 'Maintainer (PC): ...' for one only at their computer, or '<party>: ...'",
 		"quest/m0/b.md:7: '## Waiting' is empty; remove the heading with its last entry",
@@ -432,10 +300,7 @@ test("lists the maintainer's waits first, then by milestone and impact", () => {
 			"plain.md": "",
 			"later.md": "\n## Required\n\n- [Upstream](/quest/m0/upstream.md)\n",
 		},
-		{
-			"decide.md":
-				"\n## Waiting\n\n- Maintainer: pick a provider.\n- Hetzner: verify the account.\n",
-		},
+		{ "decide.md": "\n## Waiting\n\n- Maintainer: pick a provider.\n- Hetzner: verify the account.\n" },
 	);
 	expect(waiting(docs, TODAY)).toEqual([
 		{
@@ -444,18 +309,8 @@ test("lists the maintainer's waits first, then by milestone and impact", () => {
 			dependents: 0,
 			ready: true,
 			waits: [
-				{
-					line: 9,
-					party: "Maintainer",
-					kind: "prose",
-					text: "pick a provider.",
-				},
-				{
-					line: 10,
-					party: "Hetzner",
-					kind: "prose",
-					text: "verify the account.",
-				},
+				{ line: 9, party: "Maintainer", kind: "prose", text: "pick a provider." },
+				{ line: 10, party: "Hetzner", kind: "prose", text: "verify the account." },
 			],
 		},
 		{
@@ -463,9 +318,7 @@ test("lists the maintainer's waits first, then by milestone and impact", () => {
 			pr: null,
 			dependents: 1,
 			ready: true,
-			waits: [
-				{ line: 9, party: "moq-dev/moq", kind: "prose", text: "a release." },
-			],
+			waits: [{ line: 9, party: "moq-dev/moq", kind: "prose", text: "a release." }],
 		},
 	]);
 });
@@ -475,71 +328,40 @@ test("ties keep path order, as unblocked does", () => {
 		"z.md": "\n## Waiting\n\n- Maintainer: pick one.\n",
 		"a.md": "\n## Waiting\n\n- Maintainer: pick another.\n",
 	});
-	expect(waiting(docs, TODAY).map((quest) => quest.path)).toEqual([
-		"quest/m0/a.md",
-		"quest/m0/z.md",
-	]);
+	expect(waiting(docs, TODAY).map((quest) => quest.path)).toEqual(["quest/m0/a.md", "quest/m0/z.md"]);
 });
 
 test("unblocked leaves out a quest whose own or an epic's ## Waiting holds an item, which waiting lists as ready", () => {
-	const docs = tree({
-		"a.md": "\n## Waiting\n\n- moq-dev/moq: a release.\n",
-		"b.md": "",
-		"c.md": "",
-	});
-	expect(unblocked(docs, TODAY).map((quest) => quest.path)).toEqual([
-		"quest/m0/b.md",
-		"quest/m0/c.md",
-	]);
-	expect(waiting(docs, TODAY)).toMatchObject([
-		{ path: "quest/m0/a.md", ready: true },
-	]);
+	const docs = tree({ "a.md": "\n## Waiting\n\n- moq-dev/moq: a release.\n", "b.md": "", "c.md": "" });
+	expect(unblocked(docs, TODAY).map((quest) => quest.path)).toEqual(["quest/m0/b.md", "quest/m0/c.md"]);
+	expect(waiting(docs, TODAY)).toMatchObject([{ path: "quest/m0/a.md", ready: true }]);
 
-	const epic = parse(
-		"quest/m0/epic/README.md",
-		"# Epic\n\n## Goal\n\nWork.\n\n## Waiting\n\n- Maintainer: pick.\n",
-	);
+	const epic = parse("quest/m0/epic/README.md", "# Epic\n\n## Goal\n\nWork.\n\n## Waiting\n\n- Maintainer: pick.\n");
 	const child = parse("quest/m0/epic/d.md", "# [S] D\n\n## Goal\n\nWork.\n");
 	const nested = [...docs, epic, child];
-	expect(standingWaits(nested, child)).toMatchObject([
-		{ party: "Maintainer", text: "pick." },
-	]);
-	expect(unblocked(nested, TODAY).map((quest) => quest.path)).toEqual([
-		"quest/m0/b.md",
-		"quest/m0/c.md",
-	]);
+	expect(standingWaits(nested, child)).toMatchObject([{ party: "Maintainer", text: "pick." }]);
+	expect(unblocked(nested, TODAY).map((quest) => quest.path)).toEqual(["quest/m0/b.md", "quest/m0/c.md"]);
 });
 
 test("a draft hands back with Waiting, not the retired Decisions needed heading", () => {
-	expect(handedBack("Work.\n\n## Waiting\n\n- Maintainer: pick one.\n")).toBe(
-		true,
-	);
-	expect(
-		handedBack("Work.\r\n\r\n## Decisions needed\r\n\r\n1. Pick one.\r\n"),
-	).toBe(false);
+	expect(handedBack("Work.\n\n## Waiting\n\n- Maintainer: pick one.\n")).toBe(true);
+	expect(handedBack("Work.\r\n\r\n## Decisions needed\r\n\r\n1. Pick one.\r\n")).toBe(false);
 	expect(handedBack("Work.\n\n### Waiting\n\nNot a hand-back.\n")).toBe(false);
 	expect(handedBack("Waiting on CI.\n")).toBe(false);
 });
 
 test("a hand-back heading inside a fence, list, or quote is an example, not a hand-back", () => {
-	expect(
-		handedBack(
-			"Docs.\n\n````markdown\n## Waiting\n\n- Maintainer: pick.\n````\n",
-		),
-	).toBe(false);
+	expect(handedBack("Docs.\n\n````markdown\n## Waiting\n\n- Maintainer: pick.\n````\n")).toBe(false);
 	expect(handedBack("Docs.\n\n~~~\n## Waiting\n~~~\n")).toBe(false);
 	expect(handedBack("- ## Waiting\n\n> ## Waiting\n")).toBe(false);
 });
 
 test("withoutHandBack keeps fenced examples and drops fenced text inside a hand-back", () => {
-	const example =
-		"Docs.\n\n```markdown\n## Waiting\n\n- Maintainer: pick.\n```\n\n## Validation\n\nPasses.";
+	const example = "Docs.\n\n```markdown\n## Waiting\n\n- Maintainer: pick.\n```\n\n## Validation\n\nPasses.";
 	expect(withoutHandBack(example)).toBe(example);
-	expect(
-		withoutHandBack(
-			"Work.\n\n## Waiting\n\n```\n## Not a heading\n```\n\n## Validation\n\nPasses.",
-		),
-	).toBe("Work.\n\n## Validation\n\nPasses.");
+	expect(withoutHandBack("Work.\n\n## Waiting\n\n```\n## Not a heading\n```\n\n## Validation\n\nPasses.")).toBe(
+		"Work.\n\n## Validation\n\nPasses.",
+	);
 });
 
 test("a draft's hand-back items are the maintainer's unless a Waiting item names its party, after any task checkbox", () => {
@@ -550,24 +372,9 @@ test("a draft's hand-back items are the maintainer's unless a Waiting item names
 				"## Validation\n\n- Passes.\n\n## Waiting\n\n1. Pick foo or bar.\n",
 		),
 	).toEqual([
-		{
-			line: 5,
-			party: "Codex",
-			kind: "prose",
-			text: "out of quota until 15:00 UTC.",
-		},
-		{
-			line: 6,
-			party: "Maintainer",
-			kind: "prose",
-			text: "pick a name, either one.",
-		},
-		{
-			line: 8,
-			party: "Maintainer",
-			kind: "prose",
-			text: "approve the account.",
-		},
+		{ line: 5, party: "Codex", kind: "prose", text: "out of quota until 15:00 UTC." },
+		{ line: 6, party: "Maintainer", kind: "prose", text: "pick a name, either one." },
+		{ line: 8, party: "Maintainer", kind: "prose", text: "approve the account." },
 		{ line: 9, party: "moq-dev/moq", kind: "prose", text: "a release." },
 		{ line: 17, party: "Maintainer", kind: "prose", text: "Pick foo or bar." },
 	]);
@@ -581,89 +388,37 @@ test("a draft's hand-back item keeps nested headings and the body's reference de
 				'- <span title="a > b">Maintainer</span>: approve.\n',
 		),
 	).toEqual([
-		{
-			line: 5,
-			party: "Maintainer",
-			kind: "prose",
-			text: "choose a provider. Options Hetzner or OVH.",
-		},
-		{
-			line: 10,
-			party: "Maintainer",
-			kind: "prose",
-			text: "approve the account.",
-		},
+		{ line: 5, party: "Maintainer", kind: "prose", text: "choose a provider. Options Hetzner or OVH." },
+		{ line: 10, party: "Maintainer", kind: "prose", text: "approve the account." },
 		{ line: 11, party: "Codex", kind: "prose", text: "out of quota." },
 		{ line: 12, party: "Maintainer", kind: "prose", text: "approve." },
 	]);
 });
 
 test("a draft's hand-back renders strikethrough and tables as GitHub does", () => {
-	expect(
-		handBackWaits(
-			"## Waiting\n\n- ~~Maintainer~~: pick.\n- Codex: ~~soon~~ later.\n",
-		),
-	).toEqual([
+	expect(handBackWaits("## Waiting\n\n- ~~Maintainer~~: pick.\n- Codex: ~~soon~~ later.\n")).toEqual([
 		{ line: 3, party: "Maintainer", kind: "prose", text: "pick." },
 		{ line: 4, party: "Codex", kind: "prose", text: "soon later." },
 	]);
-	expect(
-		handBackWaits(
-			"## Waiting\n\n| when | check |\n| --- | --- |\n| 15:00 | quota |\n",
-		),
-	).toEqual([
-		{
-			line: 1,
-			party: "Maintainer",
-			kind: "prose",
-			text: "when check 15:00 quota",
-		},
+	expect(handBackWaits("## Waiting\n\n| when | check |\n| --- | --- |\n| 15:00 | quota |\n")).toEqual([
+		{ line: 1, party: "Maintainer", kind: "prose", text: "when check 15:00 quota" },
 	]);
 });
 
 test("a draft's hand-back without items is one maintainer item holding its prose", () => {
-	expect(
-		handBackWaits(
-			"Work.\r\n\r\nWaiting\r\n-------\r\n\r\nPick a name\r\nfor it.\r\n",
-		),
-	).toEqual([
-		{
-			line: 3,
-			party: "Maintainer",
-			kind: "prose",
-			text: "Pick a name for it.",
-		},
+	expect(handBackWaits("Work.\r\n\r\nWaiting\r\n-------\r\n\r\nPick a name\r\nfor it.\r\n")).toEqual([
+		{ line: 3, party: "Maintainer", kind: "prose", text: "Pick a name for it." },
 	]);
-	expect(
-		handBackWaits(
-			"## Waiting\n\n<details>\n<summary>Why</summary>\nPick one.\n</details>\n",
-		),
-	).toEqual([
-		{
-			line: 1,
-			party: "Maintainer",
-			kind: "prose",
-			text: "the draft hands back without saying what it waits on",
-		},
+	expect(handBackWaits("## Waiting\n\n<details>\n<summary>Why</summary>\nPick one.\n</details>\n")).toEqual([
+		{ line: 1, party: "Maintainer", kind: "prose", text: "the draft hands back without saying what it waits on" },
 	]);
-	expect(
-		handBackWaits(
-			"## Waiting\n\n<details>\n<summary>Why</summary>\n</details>\n\nThen merge.\n",
-		),
-	).toEqual([
+	expect(handBackWaits("## Waiting\n\n<details>\n<summary>Why</summary>\n</details>\n\nThen merge.\n")).toEqual([
 		{ line: 1, party: "Maintainer", kind: "prose", text: "Then merge." },
 	]);
 	expect(handBackWaits("## Waiting\n")).toEqual([
-		{
-			line: 1,
-			party: "Maintainer",
-			kind: "prose",
-			text: "the draft hands back without saying what it waits on",
-		},
+		{ line: 1, party: "Maintainer", kind: "prose", text: "the draft hands back without saying what it waits on" },
 	]);
-	expect(
-		handBackWaits("Work.\n\n```\n## Waiting\n\n- Maintainer: pick.\n```\n"),
-	).toEqual([]);
+	expect(handBackWaits("Work.\n\n```\n## Waiting\n\n- Maintainer: pick.\n```\n")).toEqual([]);
 });
 
 test("drafts rank as the quest they carry, after quests on a tie, and last when they carry none", () => {
@@ -671,44 +426,17 @@ test("drafts rank as the quest they carry, after quests on a tie, and last when 
 		{ "a.md": "\n## Waiting\n\n- Maintainer: pick one.\n", "b.md": "" },
 		{ "c.md": "\n## Required\n\n- [B](/quest/m0/b.md)\n" },
 	);
-	const draft = (url: string, branch: string, body: string) => ({
-		url,
-		branch,
-		body,
-	});
+	const draft = (url: string, branch: string, body: string) => ({ url, branch, body });
 	const found = waiting(docs, TODAY, {
 		drafts: [
-			draft(
-				"https://example.com/pull/1",
-				"quest-plan/x",
-				"## Waiting\n\n- Maintainer: plan it.\n",
-			),
-			draft(
-				"https://example.com/pull/2",
-				"quest/m0/b",
-				"## Waiting\n\n- Maintainer: pick b.\n",
-			),
-			draft(
-				"https://example.com/pull/3",
-				"quest/m0/a",
-				"## Waiting\n\n- moq-dev/moq: a release.\n",
-			),
+			draft("https://example.com/pull/1", "quest-plan/x", "## Waiting\n\n- Maintainer: plan it.\n"),
+			draft("https://example.com/pull/2", "quest/m0/b", "## Waiting\n\n- Maintainer: pick b.\n"),
+			draft("https://example.com/pull/3", "quest/m0/a", "## Waiting\n\n- moq-dev/moq: a release.\n"),
 			draft("https://example.com/pull/4", "quest/m0/a", "Ready soon.\n"),
-			draft(
-				"https://example.com/pull/5",
-				"quest/m9/gone",
-				"## Waiting\n\n- Keep it?\n",
-			),
+			draft("https://example.com/pull/5", "quest/m9/gone", "## Waiting\n\n- Keep it?\n"),
 		],
 	});
-	expect(
-		found.map((quest) => [
-			quest.pr ?? quest.path,
-			quest.path,
-			quest.dependents,
-			quest.ready,
-		]),
-	).toEqual([
+	expect(found.map((quest) => [quest.pr ?? quest.path, quest.path, quest.dependents, quest.ready])).toEqual([
 		["https://example.com/pull/2", "quest/m0/b.md", 1, true],
 		["quest/m0/a.md", "quest/m0/a.md", 0, true],
 		["https://example.com/pull/1", null, 0, true],
@@ -721,8 +449,7 @@ test("waiting omits parked work's items but keeps a draft handed back for it", (
 	const docs = (parkedReadme: boolean) => {
 		const found = tree(
 			{
-				"parked.md":
-					"\n## Waiting\n\n- Maintainer: pick one.\n\n## Parked\n\n- until spring\n",
+				"parked.md": "\n## Waiting\n\n- Maintainer: pick one.\n\n## Parked\n\n- until spring\n",
 				"live.md": "\n## Waiting\n\n- Maintainer: pick another.\n",
 			},
 			{ "later.md": "\n## Waiting\n\n- moq-dev/moq: a release.\n" },
@@ -730,10 +457,7 @@ test("waiting omits parked work's items but keeps a draft handed back for it", (
 		return parkedReadme
 			? found.map((doc) =>
 					doc.path === "quest/m1/README.md"
-						? parse(
-								doc.path,
-								"# m1\n\n## Goal\n\nWork.\n\n## Parked\n\n- until spring\n",
-							)
+						? parse(doc.path, "# m1\n\n## Goal\n\nWork.\n\n## Parked\n\n- until spring\n")
 						: doc,
 				)
 			: found;
@@ -744,10 +468,7 @@ test("waiting omits parked work's items but keeps a draft handed back for it", (
 		body: "## Waiting\n\n- Maintainer: plan it.\n",
 	};
 	for (const [milestone, listed] of [
-		[
-			false,
-			["quest/m0/live.md", "https://example.com/pull/1", "quest/m1/later.md"],
-		],
+		[false, ["quest/m0/live.md", "https://example.com/pull/1", "quest/m1/later.md"]],
 		[true, ["quest/m0/live.md", "https://example.com/pull/1"]],
 	] as const) {
 		const found = waiting(docs(milestone), TODAY, { drafts: [draft] });
@@ -755,10 +476,6 @@ test("waiting omits parked work's items but keeps a draft handed back for it", (
 		expect(found.find((quest) => quest.pr !== null)?.ready).toBe(false);
 	}
 	// Unparking is deleting the section: the quest's own item is listed again.
-	const unparked = tree({
-		"parked.md": "\n## Waiting\n\n- Maintainer: pick one.\n",
-	});
-	expect(waiting(unparked, TODAY).map((quest) => quest.path)).toEqual([
-		"quest/m0/parked.md",
-	]);
+	const unparked = tree({ "parked.md": "\n## Waiting\n\n- Maintainer: pick one.\n" });
+	expect(waiting(unparked, TODAY).map((quest) => quest.path)).toEqual(["quest/m0/parked.md"]);
 });

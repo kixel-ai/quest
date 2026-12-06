@@ -1,13 +1,6 @@
 // What a session's own transcript on this host adds to its record: the quest skills it ran in order, which give its
 // role, along with turn and question timings. No prompt or reply text leaves this module.
-import {
-	CODEX_ASK,
-	claudeSkill,
-	codexReplies,
-	codexSkill,
-	eachLine,
-	parseLine,
-} from "./messages";
+import { CODEX_ASK, claudeSkill, codexReplies, codexSkill, eachLine, parseLine } from "./messages";
 
 type Interval = { start: number; end: number };
 
@@ -22,15 +15,13 @@ export interface TranscriptFacts {
 }
 
 const timestamp = (record: Record<string, unknown>): number | undefined => {
-	const at =
-		typeof record.timestamp === "string" ? Date.parse(record.timestamp) : NaN;
+	const at = typeof record.timestamp === "string" ? Date.parse(record.timestamp) : NaN;
 	return Number.isNaN(at) ? undefined : at;
 };
 
 const time = (record: Record<string, unknown>, path: string): number => {
 	const at = timestamp(record);
-	if (at === undefined)
-		throw new Error(`${path} has a record without a timestamp`);
+	if (at === undefined) throw new Error(`${path} has a record without a timestamp`);
 	return at;
 };
 
@@ -38,10 +29,7 @@ const time = (record: Record<string, unknown>, path: string): number => {
  * The facts of the session whose transcript files token-max listed. A question still open at the end of the
  * transcript has no wait yet; the next record, sent when the session stops again, holds it.
  */
-export function transcriptFacts(
-	harness: string,
-	files: string[],
-): TranscriptFacts {
+export function transcriptFacts(harness: string, files: string[]): TranscriptFacts {
 	const facts: TranscriptFacts = { skills: [], questions: [], turns: [] };
 	for (const path of files) {
 		if (harness === "claude") readClaude(path, facts);
@@ -65,10 +53,7 @@ function readClaude(path: string, facts: TranscriptFacts): void {
 		const ask = line.includes('"AskUserQuestion"');
 		const user = /"type"\s*:\s*"user"/.test(line);
 		const stop = line.includes('"stop_hook_summary"');
-		const prior =
-			ask ||
-			line.includes("Base directory for this skill") ||
-			line.includes('"tool_use_id"');
+		const prior = ask || line.includes("Base directory for this skill") || line.includes('"tool_use_id"');
 		if (!user && !stop && !prior) return;
 		const record = parseLine(
 			path,
@@ -93,8 +78,7 @@ function readClaude(path: string, facts: TranscriptFacts): void {
 		// A sub-agent's own file marks every record a sidechain, so only the file tells whose it is.
 		const isMeta = { ...record, isSidechain: undefined };
 		addQuestSkill(facts, claudeSkill(isMeta));
-		const content = (record.message as { content?: unknown } | undefined)
-			?.content;
+		const content = (record.message as { content?: unknown } | undefined)?.content;
 		// Claude emits this user message before the blocked stop's summary, whose preventedContinuation can be false.
 		if (
 			record.type === "user" &&
@@ -112,16 +96,13 @@ function readClaude(path: string, facts: TranscriptFacts): void {
 		) {
 			if (
 				typeof content === "string" ||
-				(Array.isArray(content) &&
-					content.length &&
-					content.every((b) => b?.type !== "tool_result"))
+				(Array.isArray(content) && content.length && content.every((b) => b?.type !== "tool_result"))
 			) {
 				const first = typeof content === "string" ? content : content[0]?.text;
 				// A new prompt after a missing stop starts a new interval. Queue-only entries never start one.
 				turn =
 					record.interruptedByShutdown ||
-					(typeof first === "string" &&
-						first.startsWith("[Request interrupted by user"))
+					(typeof first === "string" && first.startsWith("[Request interrupted by user"))
 						? undefined
 						: timestamp(record);
 				stopBlocked = false;
@@ -129,21 +110,13 @@ function readClaude(path: string, facts: TranscriptFacts): void {
 		}
 		if (!Array.isArray(content)) return;
 		for (const block of content as Record<string, unknown>[]) {
-			if (
-				record.type === "assistant" &&
-				block?.type === "tool_use" &&
-				block.name === "AskUserQuestion"
-			)
+			if (record.type === "assistant" && block?.type === "tool_use" && block.name === "AskUserQuestion")
 				asked.set(String(block.id), time(record, path));
 			else if (record.type === "user" && block?.type === "tool_result") {
 				const start = asked.get(String(block.tool_use_id));
 				if (start === undefined) continue;
 				asked.delete(String(block.tool_use_id));
-				facts.questions.push({
-					start,
-					end: time(record, path),
-					blocking: true,
-				});
+				facts.questions.push({ start, end: time(record, path), blocking: true });
 			}
 		}
 	});
@@ -182,10 +155,7 @@ function readCodex(path: string, facts: TranscriptFacts): void {
 			if (item.type === "task_started") {
 				const start = timestamp(record);
 				if (start !== undefined) started.set(item.turn_id, start);
-			} else if (
-				item.type === "task_complete" ||
-				item.type === "turn_aborted"
-			) {
+			} else if (item.type === "task_complete" || item.type === "turn_aborted") {
 				const start = started.get(item.turn_id);
 				completeTurn(facts, start, timestamp(record));
 				started.delete(item.turn_id);
@@ -209,35 +179,22 @@ function readCodex(path: string, facts: TranscriptFacts): void {
 		}
 		if (item.role !== "user" || !Array.isArray(item.content)) return;
 		const sources = (
-			(
-				item.internal_chat_message_metadata_passthrough as
-					| Record<string, unknown>
-					| undefined
-			)?.content_item_metadata as unknown[] | undefined
-		)?.map(
-			(each) =>
-				(each as { provenance?: { type?: unknown } } | null)?.provenance?.type,
-		);
+			(item.internal_chat_message_metadata_passthrough as Record<string, unknown> | undefined)
+				?.content_item_metadata as unknown[] | undefined
+		)?.map((each) => (each as { provenance?: { type?: unknown } } | null)?.provenance?.type);
 		(item.content as Record<string, unknown>[]).forEach((part, i) => {
 			if (typeof part?.text !== "string") return;
-			if (sources?.[i] === "skills")
-				addQuestSkill(facts, codexSkill(part.text));
+			if (sources?.[i] === "skills") addQuestSkill(facts, codexSkill(part.text));
 			const replies = codexReplies(path, part.text);
 			if (!replies) return;
 			for (const call of new Set(replies.map((reply) => reply.call))) {
 				const question = asked.get(call);
-				if (question && !question.blocking)
-					facts.questions.push({ ...question, end: time(record, path) });
+				if (question && !question.blocking) facts.questions.push({ ...question, end: time(record, path) });
 			}
 		});
 	});
 }
 
-function completeTurn(
-	facts: TranscriptFacts,
-	start: number | undefined,
-	end: number | undefined,
-): void {
-	if (start !== undefined && end !== undefined && end > start)
-		facts.turns.push({ start, end });
+function completeTurn(facts: TranscriptFacts, start: number | undefined, end: number | undefined): void {
+	if (start !== undefined && end !== undefined && end > start) facts.turns.push({ start, end });
 }

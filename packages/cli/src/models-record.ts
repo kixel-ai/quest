@@ -1,15 +1,7 @@
 // A pull request body's `## Models` record, which names the PR's size and each session that implemented it.
 
 import { SIZES } from "@kixel-ai/quest-core/core";
-import {
-	ADVICE,
-	ARMS,
-	ARM_NAMES,
-	type Arm,
-	CLASSIFIERS,
-	REVIEWS,
-	WRITERS,
-} from "./models";
+import { ADVICE, ARMS, ARM_NAMES, type Arm, CLASSIFIERS, REVIEWS, WRITERS } from "./models";
 
 const SECTION = /^## Models[ \t]*\r?$/m;
 
@@ -53,9 +45,7 @@ export function recorded(body: string): {
 		.split(/\r?\n/)
 		.map((line) => line.replace(/^\s*[-*]\s+/, "").trim());
 	return {
-		sizes: items
-			.filter((item) => item.startsWith("Size:"))
-			.map((item) => item.slice("Size:".length).trim()),
+		sizes: items.filter((item) => item.startsWith("Size:")).map((item) => item.slice("Size:".length).trim()),
 		implementers: items
 			.filter((item) => item.startsWith("Implementer:"))
 			.map((item) => ({ item, fields: implementer(item) })),
@@ -88,12 +78,10 @@ const KNOWN = new Map(
 );
 
 /** A listed, retired, or named model's ID for any spelling of it, as `openai/gpt-6.2-astra` or `GPT-6.1 Sol`, else the name. */
-export const canonicalModel = (name: string): string =>
-	KNOWN.get(key(name)) ?? name;
+export const canonicalModel = (name: string): string => KNOWN.get(key(name)) ?? name;
 
 /** Whether two model names mean the same model, however each is spelled. */
-export const sameModel = (a: string, b: string): boolean =>
-	canonicalModel(a) === canonicalModel(b);
+export const sameModel = (a: string, b: string): boolean => canonicalModel(a) === canonicalModel(b);
 
 /**
  * The model ID `name` means: a listed model by its ID or display name, a Claude harness's `<Family> <version>` as
@@ -103,17 +91,8 @@ export const sameModel = (a: string, b: string): boolean =>
 function modelId(name: string, harness: string, loose = false): string | null {
 	const listed = KNOWN.get(key(name));
 	if (listed) return listed;
-	if (
-		/^claude\b/i.test(harness) &&
-		/^(claude )?[a-z]+ \d+(\.\d+)*$/i.test(name)
-	)
-		return `claude-${key(name)}`;
-	return (loose
-		? /^(unknown|[a-z][\w./-]*)$/
-		: /^(unknown|[a-z][\w./-]*\d[\w./-]*)$/
-	).test(name)
-		? name
-		: null;
+	if (/^claude\b/i.test(harness) && /^(claude )?[a-z]+ \d+(\.\d+)*$/i.test(name)) return `claude-${key(name)}`;
+	return (loose ? /^(unknown|[a-z][\w./-]*)$/ : /^(unknown|[a-z][\w./-]*\d[\w./-]*)$/).test(name) ? name : null;
 }
 
 /**
@@ -123,11 +102,7 @@ function modelId(name: string, harness: string, loose = false): string | null {
  */
 function advisorId(name: string): string {
 	const family = /^(?:claude[\s-]+)?([a-z]+)$/i.exec(name)?.[1]?.toLowerCase();
-	const listed =
-		family &&
-		[...new Set(KNOWN.values())].filter((id) =>
-			id.startsWith(`claude-${family}-`),
-		);
+	const listed = family && [...new Set(KNOWN.values())].filter((id) => id.startsWith(`claude-${family}-`));
 	if (listed && listed.length === 1) return listed[0]!;
 	return modelId(name, "Claude Code") ?? name;
 }
@@ -151,23 +126,15 @@ export function implementer(item: string): Implementer | null {
 			.find((each) => each.startsWith(`${label} `))
 			?.slice(label.length + 1)
 			.trim();
-	const size =
-		listed.find((note) => (SIZES as readonly string[]).includes(note)) ?? null;
+	const size = listed.find((note) => (SIZES as readonly string[]).includes(note)) ?? null;
 	const arm = ARM_NAMES.find((name) => listed.includes(`arm ${name}`)) ?? null;
 	const cohort = labeled("cohort") || null;
 	const advising = labeled("advisor");
-	const extra = {
-		size,
-		arm,
-		cohort,
-		advisor: advising ? advisorId(advising) : null,
-	};
+	const extra = { size, arm, cohort, advisor: advising ? advisorId(advising) : null };
 	// A lone field is a model only as a listed name or an ID, since `unknown` or another name alone may be a harness.
 	if (parts.length === 1) {
 		const id = modelId(parts[0]!, "");
-		return id !== null && id !== "unknown"
-			? { harness: "unknown", model: id, effort: "unknown", ...extra }
-			: null;
+		return id !== null && id !== "unknown" ? { harness: "unknown", model: id, effort: "unknown", ...extra } : null;
 	}
 	// The model is the last field, or the one before the effort; a second field `unknown` is the effort, since a
 	// two-field line names its model.
@@ -180,10 +147,7 @@ export function implementer(item: string): Implementer | null {
 	const model = modelId(parts[at]!, harness, parts.length === 3);
 	if (model === null) return null;
 	let effort = "unknown";
-	if (
-		!effortless &&
-		!/^(|effort not reported|unknown effort)$/i.test(parts.at(-1)!)
-	) {
+	if (!effortless && !/^(|effort not reported|unknown effort)$/i.test(parts.at(-1)!)) {
 		const named = /^(\S+)(?: effort)?$/.exec(parts.at(-1)!);
 		if (!named) return null;
 		effort = named[1]!;

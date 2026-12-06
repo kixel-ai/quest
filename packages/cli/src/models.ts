@@ -3,16 +3,7 @@
 // the session following it passes as flags. The model check
 // (quest/m1/model-check.md) audits these lists each milestone.
 import { createHash } from "node:crypto";
-import {
-	type Doc,
-	LEVELS,
-	type Level,
-	SIZES,
-	type Size,
-	TIERS,
-	type Tier,
-	size,
-} from "@kixel-ai/quest-core/core";
+import { type Doc, LEVELS, type Level, SIZES, type Size, TIERS, type Tier, size } from "@kixel-ai/quest-core/core";
 import type { HarnessName } from "./agent";
 
 /** One harness running one model at one effort. */
@@ -37,36 +28,12 @@ export interface Asked {
 /** The size of a PR with neither a quest nor `--size`. */
 export const DEFAULT_SIZE: Size = "M";
 
-const sol = (effort: string): Model => ({
-	harness: "codex",
-	model: "gpt-6.2-sol",
-	effort,
-});
-const opus = (effort: string): Model => ({
-	harness: "claude",
-	model: "claude-opus-5-5",
-	effort,
-});
-const sonnet = (effort: string): Model => ({
-	harness: "claude",
-	model: "claude-sonnet-5-5",
-	effort,
-});
-const neon = (effort: string): Asked => ({
-	harness: "agy",
-	model: "gemini-4-neon",
-	effort,
-});
-const astra = (effort: string): Model => ({
-	harness: "codex",
-	model: "gpt-6.2-astra",
-	effort,
-});
-const fable = (effort: string): Model => ({
-	harness: "claude",
-	model: "claude-fable-5-2",
-	effort,
-});
+const sol = (effort: string): Model => ({ harness: "codex", model: "gpt-6.2-sol", effort });
+const opus = (effort: string): Model => ({ harness: "claude", model: "claude-opus-5-5", effort });
+const sonnet = (effort: string): Model => ({ harness: "claude", model: "claude-sonnet-5-5", effort });
+const neon = (effort: string): Asked => ({ harness: "agy", model: "gemini-4-neon", effort });
+const astra = (effort: string): Model => ({ harness: "codex", model: "gpt-6.2-astra", effort });
+const fable = (effort: string): Model => ({ harness: "claude", model: "claude-fable-5-2", effort });
 
 /**
  * Each size's writers, ranked: Claude, then Sol. A spawn or iterate runs the first that can run, falling to the next
@@ -102,13 +69,10 @@ export const unfit =
 
 /** The level a PR of `(size, tier)` reviews at. */
 export const reviewLevel = (size: Size, tier: Tier): Level =>
-	LEVELS[
-		SIZES.indexOf(size) + 1 + TIERS.indexOf(tier) - TIERS.indexOf("medium")
-	]!;
+	LEVELS[SIZES.indexOf(size) + 1 + TIERS.indexOf(tier) - TIERS.indexOf("medium")]!;
 
 /** The higher of two levels, since a PR's level never lowers. */
-export const higher = (a: Level, b: Level): Level =>
-	LEVELS.indexOf(a) >= LEVELS.indexOf(b) ? a : b;
+export const higher = (a: Level, b: Level): Level => (LEVELS.indexOf(a) >= LEVELS.indexOf(b) ? a : b);
 
 /**
  * One level of a ladder: how many seats run at once, and the models that fill them, left to right, from those that
@@ -155,9 +119,7 @@ export const reviewShift = (key: string): Shift => {
 
 /** `level` moved `shift` rungs, held within XXS..XXL. */
 export const shifted = (level: Level, shift: Shift): Level =>
-	LEVELS[
-		Math.min(Math.max(LEVELS.indexOf(level) + shift, 0), LEVELS.length - 1)
-	]!;
+	LEVELS[Math.min(Math.max(LEVELS.indexOf(level) + shift, 0), LEVELS.length - 1)]!;
 
 /**
  * Whether ladder `name` skips its first model for `key`, the work's identity: a quarter of keys, the first byte of
@@ -170,18 +132,12 @@ export const explores = (name: string, key: string): boolean =>
 	createHash("sha256").update(`${name}:${key}`).digest()[0]! < EXPLORED;
 
 /** `ladder`'s models in the order they take its seats: the first moved last when the work `explore`s, so it runs only in place of a model that cannot. */
-export const ranked = <T>(
-	ladder: { models: readonly T[] },
-	explore: boolean,
-): T[] =>
+export const ranked = <T>(ladder: { models: readonly T[] }, explore: boolean): T[] =>
 	explore ? [...ladder.models.slice(1), ladder.models[0]!] : [...ladder.models];
 
 /** The first of `ladder`'s models `runs` allows, in {@link ranked} order, up to its seats; fewer when too few can run. */
-export const fill = <T extends Asked>(
-	ladder: Ladder<T>,
-	explore: boolean,
-	runs: (entry: T) => boolean,
-): T[] => ranked(ladder, explore).filter(runs).slice(0, ladder.seats);
+export const fill = <T extends Asked>(ladder: Ladder<T>, explore: boolean, runs: (entry: T) => boolean): T[] =>
+	ranked(ladder, explore).filter(runs).slice(0, ladder.seats);
 
 /** One side of the writer A/B: A runs the size's own first writer, B the alternative. */
 export type Arm = "A" | "B";
@@ -199,14 +155,8 @@ export const CLASSIFIERS: readonly Model[] = [
 	sol("low"),
 ];
 
-const SMALL: Ladder = {
-	seats: 1,
-	models: [neon("medium"), fable("medium"), astra("high")],
-};
-const LARGE: Ladder = {
-	seats: 1,
-	models: [neon("high"), fable("high"), astra("xhigh")],
-};
+const SMALL: Ladder = { seats: 1, models: [neon("medium"), fable("medium"), astra("high")] };
+const LARGE: Ladder = { seats: 1, models: [neon("high"), fable("high"), astra("xhigh")] };
 
 /**
  * The advice ladder: the one model `quest advise` asks for a fresh approach at each review level, ranked, so the first
@@ -276,23 +226,10 @@ export function questWriters(doc: Doc): {
 	// `quest check` requires a size of every quest that is not an epic, and only those can be ready.
 	if (sized === null) throw new Error(`${doc.path} has no size`);
 	const explore = explores("writer", doc.path);
-	if (explore)
-		return {
-			arm: null,
-			cohort: null,
-			explore,
-			models: ranked({ models: WRITERS[sized] }, explore),
-		};
+	if (explore) return { arm: null, cohort: null, explore, models: ranked({ models: WRITERS[sized] }, explore) };
 	const arms = COHORT === null ? undefined : ARMS[sized];
-	if (!arms)
-		return { arm: null, cohort: null, explore, models: WRITERS[sized] };
-	const arm =
-		ARM_NAMES[createHash("sha256").update(doc.path).digest()[0]! & 1]!;
+	if (!arms) return { arm: null, cohort: null, explore, models: WRITERS[sized] };
+	const arm = ARM_NAMES[createHash("sha256").update(doc.path).digest()[0]! & 1]!;
 	const entry = arms[arm];
-	return {
-		arm,
-		cohort: COHORT,
-		explore,
-		models: [entry, ...WRITERS[sized].filter((e) => !sameEntry(e, entry))],
-	};
+	return { arm, cohort: COHORT, explore, models: [entry, ...WRITERS[sized].filter((e) => !sameEntry(e, entry))] };
 }

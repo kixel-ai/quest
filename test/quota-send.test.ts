@@ -3,11 +3,7 @@ import { join } from "node:path";
 
 import { expect, test } from "bun:test";
 
-import {
-	QUOTA_AGE,
-	parseQuota,
-	type QuotaUpload,
-} from "../packages/core/src/core";
+import { QUOTA_AGE, parseQuota, type QuotaUpload } from "../packages/core/src/core";
 import {
 	attributeGitHubRequests,
 	countGitHubRequests,
@@ -22,20 +18,11 @@ import { writeTokens } from "./kixel-fakes";
 
 const URL_ = "https://kixel.example";
 const HOUR = 3_600_000;
-const digest = (url: string) =>
-	createHash("sha256").update(url).digest("hex").slice(0, 32);
+const digest = (url: string) => createHash("sha256").update(url).digest("hex").slice(0, 32);
 
 /** A host signed in to `URL_` whose clock the test moves, with GitHub answering and Kixel Quest answering `answers`. */
-function host(
-	answers: (() => Response)[] = [],
-	countAnswers?: (() => Response)[],
-	observed = true,
-) {
-	const env = {
-		XDG_STATE_HOME: tempDir(),
-		XDG_CONFIG_HOME: tempDir(),
-		QUEST_KIXEL_URL: URL_,
-	};
+function host(answers: (() => Response)[] = [], countAnswers?: (() => Response)[], observed = true) {
+	const env = { XDG_STATE_HOME: tempDir(), XDG_CONFIG_HOME: tempDir(), QUEST_KIXEL_URL: URL_ };
 	writeTokens(env, { [URL_]: "secret" });
 	const clock = { now: Date.parse("2026-11-30T12:00:00Z"), github: true };
 	if (observed) previousGitHubRequests(env, clock.now - HOUR);
@@ -55,9 +42,7 @@ function host(
 		fetch: (async (input: string | URL | Request, init?: RequestInit) => {
 			const url = String(input);
 			if (url === "https://api.github.com/rate_limit") {
-				lookups.push(
-					String((init?.headers as Record<string, string>).authorization),
-				);
+				lookups.push(String((init?.headers as Record<string, string>).authorization));
 				if (!clock.github) return new Response("down", { status: 502 });
 				const reset = Math.floor(clock.now / 1000) + 1800;
 				return Response.json({
@@ -102,8 +87,7 @@ function host(
 		counts,
 		lookups,
 		queued: () => pending().filter((name) => !name.endsWith(".requests.json")),
-		queuedCounts: () =>
-			pending().filter((name) => name.endsWith(".requests.json")),
+		queuedCounts: () => pending().filter((name) => name.endsWith(".requests.json")),
 	};
 }
 
@@ -125,11 +109,7 @@ test("samples core and graphql once an hour, free of the search limit, and posts
 	expect(h.posted).toHaveLength(2);
 	expect(h.lookups).toEqual(["Bearer gh", "Bearer gh"]);
 	expect(h.posted[0]!.token).toBe("Bearer secret");
-	const body = h.posted[0]!.body as {
-		host: string;
-		at: number;
-		samples: { resource: string }[];
-	};
+	const body = h.posted[0]!.body as { host: string; at: number; samples: { resource: string }[] };
 	expect(parseQuota(body, h.posted[0]!.at)).toEqual(body as never);
 	expect(body.host).toBe("fedora");
 	expect(body.at).toBe(Date.parse("2026-11-30T12:00:00Z") / 1000);
@@ -144,9 +124,7 @@ test("the sender picks up requests and retries from independent clients in the p
 	h.clock.now -= 1000;
 	let attempt = 0;
 	const transport = (async () =>
-		++attempt === 1
-			? new Response("offline", { status: 503 })
-			: Response.json({})) as typeof fetch;
+		++attempt === 1 ? new Response("offline", { status: 503 }) : Response.json({})) as typeof fetch;
 	const client = () =>
 		new GitHub({
 			...h.deps.github(),
@@ -168,75 +146,41 @@ test("each attempt records the command that made it, its route without IDs, and 
 	const h = host([ok, ok]);
 	h.clock.now -= 1000;
 	const answers = [
-		new Response(null, {
-			status: 304,
-			headers: { "x-ratelimit-resource": "core" },
-		}),
+		new Response(null, { status: 304, headers: { "x-ratelimit-resource": "core" } }),
 		Response.json({}, { headers: { "x-ratelimit-resource": "graphql" } }),
-		Response.json(
-			{},
-			{ status: 403, headers: { "x-ratelimit-resource": "core" } },
-		),
-		Response.json(
-			{},
-			{
-				status: 403,
-				headers: {
-					"x-ratelimit-resource": "core",
-					"x-ratelimit-remaining": "0",
-				},
-			},
-		),
+		Response.json({}, { status: 403, headers: { "x-ratelimit-resource": "core" } }),
+		Response.json({}, { status: 403, headers: { "x-ratelimit-resource": "core", "x-ratelimit-remaining": "0" } }),
 		Response.json(
 			{ errors: [{ type: "RATE_LIMITED" }] },
-			{
-				headers: {
-					"x-ratelimit-resource": "graphql",
-					"x-ratelimit-remaining": "0",
-				},
-			},
+			{ headers: { "x-ratelimit-resource": "graphql", "x-ratelimit-remaining": "0" } },
 		),
 	];
-	const transport = (async () =>
-		answers.shift() ?? Response.json({})) as typeof fetch;
+	const transport = (async () => answers.shift() ?? Response.json({})) as typeof fetch;
 	const count = countGitHubRequests(transport, h.env, h.deps.now, (warning) => {
 		throw new Error(warning);
 	});
 	attributeGitHubRequests("pr view");
-	await count(
-		`https://api.github.com/repos/kixel-ai/quest/commits/${"a1".repeat(20)}/check-runs?per_page=100`,
-	);
+	await count(`https://api.github.com/repos/kixel-ai/quest/commits/${"a1".repeat(20)}/check-runs?per_page=100`);
 	attributeGitHubRequests("wait");
 	await count("https://api.github.com/graphql", {
 		method: "POST",
-		body: JSON.stringify({
-			query:
-				"query($n: Int!) { repository(owner: $o) { pullRequest(number: $n) { id } } }",
-		}),
+		body: JSON.stringify({ query: "query($n: Int!) { repository(owner: $o) { pullRequest(number: $n) { id } } }" }),
 	});
-	await count("https://api.github.com/repos/kixel-ai/quest/issues/12/labels", {
-		method: "post",
-	});
-	await count("https://api.github.com/repos/kixel-ai/quest/issues/12/labels", {
-		method: "post",
-	});
+	await count("https://api.github.com/repos/kixel-ai/quest/issues/12/labels", { method: "post" });
+	await count("https://api.github.com/repos/kixel-ai/quest/issues/12/labels", { method: "post" });
 	await count("https://api.github.com/graphql", {
 		method: "POST",
 		body: JSON.stringify({
-			query:
-				"query Hold($n: Int!) { repository(owner: $o) { pullRequest(number: $n) { id } } }",
+			query: "query Hold($n: Int!) { repository(owner: $o) { pullRequest(number: $n) { id } } }",
 		}),
 	});
 	await count("https://api.github.com/graphql", {
 		method: "POST",
 		body: JSON.stringify({
-			query:
-				"{ repository(owner: $o) { pullRequest(number: 1) { labels(first: 9) { nodes { name } } } } }",
+			query: "{ repository(owner: $o) { pullRequest(number: 1) { labels(first: 9) { nodes { name } } } } }",
 		}),
 	});
-	await count(
-		`https://api.github.com/repos/kixel-ai/quest/compare/main...${"b2".repeat(20)}`,
-	);
+	await count(`https://api.github.com/repos/kixel-ai/quest/compare/main...${"b2".repeat(20)}`);
 	await count("https://api.github.com/repos/acme/compare/pulls/42");
 	attributeGitHubRequests("-");
 	const dropped = countGitHubRequests(
@@ -249,15 +193,8 @@ test("each attempt records the command that made it, its route without IDs, and 
 			throw new Error(warning);
 		},
 	);
-	await expect(dropped("https://api.github.com/user")).rejects.toThrow(
-		"connection reset",
-	);
-	const hour = join(
-		h.env.XDG_STATE_HOME,
-		"quest",
-		"github-requests",
-		String(Math.floor(h.clock.now / HOUR)),
-	);
+	await expect(dropped("https://api.github.com/user")).rejects.toThrow("connection reset");
+	const hour = join(h.env.XDG_STATE_HOME, "quest", "github-requests", String(Math.floor(h.clock.now / HOUR)));
 	expect(readFileSync(hour, "utf8")).toBe(".........");
 	expect(readFileSync(`${hour}.routes`, "utf8")).toBe(
 		"pr view\tGET /repos/kixel-ai/quest/commits/:sha/check-runs\t304 core\n" +
@@ -285,45 +222,28 @@ test("the first partial hour reports recorded attempts and leaves an unobserved 
 	h.clock.now -= HOUR / 2;
 	await quotaPass(h.deps);
 	expect(h.counts).toEqual([]);
-	await countGitHubRequests(
-		(async () => Response.json({})) as typeof fetch,
-		h.env,
-		h.deps.now,
-		() => {},
-	)("https://api.github.com/user");
+	await countGitHubRequests((async () => Response.json({})) as typeof fetch, h.env, h.deps.now, () => {})(
+		"https://api.github.com/user",
+	);
 	h.clock.now = first;
 	await quotaPass(h.deps);
-	expect(h.counts).toEqual([
-		{
-			host: "fedora",
-			at: first / 1000,
-			samples: [],
-			requests: 1,
-			partial: true,
-		},
-	]);
+	expect(h.counts).toEqual([{ host: "fedora", at: first / 1000, samples: [], requests: 1, partial: true }]);
 });
 
 test("a sample queued through an outage posts later with its original at, oldest first", async () => {
 	const h = host([], []);
 	const first = Date.parse("2026-11-30T12:00:00Z") / 1000;
 	h.clock.now -= 1000;
-	await countGitHubRequests(
-		(async () => Response.json({})) as typeof fetch,
-		h.env,
-		h.deps.now,
-		() => {},
-	)("https://api.github.com/user");
+	await countGitHubRequests((async () => Response.json({})) as typeof fetch, h.env, h.deps.now, () => {})(
+		"https://api.github.com/user",
+	);
 	h.clock.now += 1000;
 	expect((await quotaPass(h.deps)).join()).toContain("unreachable");
 	expect(h.queued()).toEqual([`${first}.json`]);
 	h.clock.now += HOUR;
 	await quotaPass(h.deps);
 	expect(h.queued()).toEqual([`${first}.json`, `${first + 3600}.json`]);
-	expect(h.queuedCounts()).toEqual([
-		`${first}.requests.json`,
-		`${first + 3600}.requests.json`,
-	]);
+	expect(h.queuedCounts()).toEqual([`${first}.requests.json`, `${first + 3600}.requests.json`]);
 	h.posted.length = 0;
 	h.counts.length = 0;
 	// Kixel Quest is back.
@@ -343,10 +263,7 @@ test("a sample queued through an outage posts later with its original at, oldest
 	}) as typeof fetch;
 	h.clock.now += 1000;
 	await quotaPass(h.deps);
-	expect(h.posted.map((p) => (p.body as { at: number }).at)).toEqual([
-		first,
-		first + 3600,
-	]);
+	expect(h.posted.map((p) => (p.body as { at: number }).at)).toEqual([first, first + 3600]);
 	expect(h.counts.map((p) => [p.at, p.requests])).toEqual([
 		[first, 1],
 		[first + 3600, 0],
@@ -358,9 +275,7 @@ test("a sample queued through an outage posts later with its original at, oldest
 test("an older Worker takes headroom while counts wait for the reader", async () => {
 	const h = host([ok, ok], [status(404), ok, ok]);
 	const first = h.clock.now / 1000;
-	expect((await quotaPass(h.deps)).join()).toContain(
-		"does not serve request counts yet",
-	);
+	expect((await quotaPass(h.deps)).join()).toContain("does not serve request counts yet");
 	expect(h.queued()).toEqual([]);
 	expect(h.queuedCounts()).toEqual([`${first}.requests.json`]);
 	h.clock.now += h.deps.interval;
@@ -378,8 +293,7 @@ test("a sample older than a week is dropped, not posted", async () => {
 	expect(h.queued()).toHaveLength(1);
 	h.clock.now += QUOTA_AGE + 1000;
 	h.deps.fetch = (async (input: string | URL | Request) => {
-		if (String(input).endsWith("/quota"))
-			throw new Error("must not post a stale sample");
+		if (String(input).endsWith("/quota")) throw new Error("must not post a stale sample");
 		return Response.json({ resources: {} });
 	}) as typeof fetch;
 	const lines = await quotaPass(h.deps);
@@ -430,9 +344,7 @@ test("a GitHub outage skips headroom for that hour and still posts the request c
 	expect((await quotaPass(h.deps)).join()).toContain("502");
 	expect(h.queued()).toEqual([]);
 	expect(h.posted).toEqual([]);
-	expect(h.counts).toEqual([
-		{ host: "fedora", at: h.clock.now / 1000, samples: [], requests: 0 },
-	]);
+	expect(h.counts).toEqual([{ host: "fedora", at: h.clock.now / 1000, samples: [], requests: 0 }]);
 });
 
 test("a host without a token samples nothing", async () => {
@@ -452,14 +364,12 @@ test("a sample queued for one Kixel Quest is never posted to another", async () 
 	const back = h.deps.fetch;
 	h.deps.fetch = ((input: string | URL | Request, init?: RequestInit) => {
 		if (String(input).startsWith(`${other}/quota`)) {
-			expect(
-				(JSON.parse(String(init?.body)) as { samples: unknown[] }).samples,
-			).toHaveLength(init?.method === "PUT" ? 0 : 2);
+			expect((JSON.parse(String(init?.body)) as { samples: unknown[] }).samples).toHaveLength(
+				init?.method === "PUT" ? 0 : 2,
+			);
 			return Promise.resolve(ok());
 		}
-		return String(input).endsWith("/quota")
-			? Promise.reject(new Error("wrong server"))
-			: back(input, init);
+		return String(input).endsWith("/quota") ? Promise.reject(new Error("wrong server")) : back(input, init);
 	}) as typeof fetch;
 	expect((await quotaPass(h.deps)).join()).toContain("sent the quota");
 	expect(h.queued()).toHaveLength(1);
@@ -478,19 +388,12 @@ test("a sample older than a week is dropped from every destination's queue", asy
 test("ingest receives both count and sample as POST with the host token", async () => {
 	const { deps } = host();
 	const worker = deps.fetch;
-	Object.assign(deps.env, {
-		QUEST_INGEST_URL: URL_,
-		QUEST_INGEST_TOKEN: "static",
-	});
+	Object.assign(deps.env, { QUEST_INGEST_URL: URL_, QUEST_INGEST_TOKEN: "static" });
 	const posts: QuotaUpload[] = [];
 	deps.fetch = (async (input, init) => {
-		if (String(input).startsWith("https://api.github.com/"))
-			return worker(input, init);
+		if (String(input).startsWith("https://api.github.com/")) return worker(input, init);
 		expect(String(input)).toBe(URL_ + "/ingest/quota");
-		expect([
-			init?.method,
-			new Headers(init?.headers).get("authorization"),
-		]).toEqual(["POST", "Bearer static"]);
+		expect([init?.method, new Headers(init?.headers).get("authorization")]).toEqual(["POST", "Bearer static"]);
 		posts.push(parseQuota(JSON.parse(String(init?.body)), deps.now()));
 		return Response.json({ rows: {} });
 	}) as typeof fetch;

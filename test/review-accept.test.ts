@@ -20,17 +20,7 @@ import {
 } from "../packages/cli/src/review";
 import { runsFromCheckout, runsFromHead } from "../packages/cli/src/own-build";
 import { tempDir } from "./fixture";
-import {
-	FINDING,
-	KIXEL,
-	asked,
-	fakes,
-	git,
-	quest,
-	questFrom,
-	setup,
-	write,
-} from "./review-fakes";
+import { FINDING, KIXEL, asked, fakes, git, quest, questFrom, setup, write } from "./review-fakes";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";
 import { type FakePull, onGitHub } from "./review-shared";
 
@@ -38,318 +28,181 @@ afterEach(() => {
 	unstubAllEnvs();
 });
 
-fakes(
-	"accepting a round whose post failed defers its findings on the PR the acceptance posts it to",
-	async () => {
-		const s = setup();
-		const pulls = [{ number: 7, body: "" }];
-		const writes = onGitHub(s.repo, pulls);
-		const github = globalThis.fetch;
-		stubGlobal("fetch", async (input: URL, init?: RequestInit) =>
-			new URL(input).pathname === "/reviews"
-				? new Response('{"error":"Try later."}', {
-						status: 503,
-						headers: { "retry-after": "0" },
-					})
-				: github(input, init),
-		);
-		try {
-			expect((await quest("--root", s.repo, "review")).code).toBe(1);
-			stubGlobal("fetch", github);
-			// The PR was replaced since, so the acceptance posts the round, and defers its finding, on the new one.
-			pulls[0]!.number = 8;
-			const accepted = await asked(
-				"--root",
-				s.repo,
-				"review",
-				"--accept",
-				"Fine.",
-			);
-			expect(accepted.code, accepted.stderr).toBe(0);
-			expect(writes.posts).toHaveLength(1);
-			expect(writes.posts[0]!.runs).toMatchObject([
-				{
-					number: 8,
-					outcome: "findings accepted",
-					status: "SC_2",
-					rounds: [{ round: 1 }, { round: 1, seat: "second" }],
-				},
-			]);
-			expect(writes.posts[0]!.runs[0]).not.toHaveProperty("order");
-			expect(writes.posts[0]!.outcomes).toMatchObject([
-				{
-					number: 8,
-					session: "thread-1",
-					round: 1,
-					finding: 1,
-					outcome: "deferred",
-					reason: "Fine.",
-				},
-				{
-					number: 8,
-					harness: "claude",
-					round: 1,
-					finding: 1,
-					outcome: "deferred",
-					reason: "Fine.",
-				},
-			]);
-		} finally {
-			unstubAllGlobals();
-		}
-	},
-);
+fakes("accepting a round whose post failed defers its findings on the PR the acceptance posts it to", async () => {
+	const s = setup();
+	const pulls = [{ number: 7, body: "" }];
+	const writes = onGitHub(s.repo, pulls);
+	const github = globalThis.fetch;
+	stubGlobal("fetch", async (input: URL, init?: RequestInit) =>
+		new URL(input).pathname === "/reviews"
+			? new Response('{"error":"Try later."}', { status: 503, headers: { "retry-after": "0" } })
+			: github(input, init),
+	);
+	try {
+		expect((await quest("--root", s.repo, "review")).code).toBe(1);
+		stubGlobal("fetch", github);
+		// The PR was replaced since, so the acceptance posts the round, and defers its finding, on the new one.
+		pulls[0]!.number = 8;
+		const accepted = await asked("--root", s.repo, "review", "--accept", "Fine.");
+		expect(accepted.code, accepted.stderr).toBe(0);
+		expect(writes.posts).toHaveLength(1);
+		expect(writes.posts[0]!.runs).toMatchObject([
+			{
+				number: 8,
+				outcome: "findings accepted",
+				status: "SC_2",
+				rounds: [{ round: 1 }, { round: 1, seat: "second" }],
+			},
+		]);
+		expect(writes.posts[0]!.runs[0]).not.toHaveProperty("order");
+		expect(writes.posts[0]!.outcomes).toMatchObject([
+			{ number: 8, session: "thread-1", round: 1, finding: 1, outcome: "deferred", reason: "Fine." },
+			{ number: 8, harness: "claude", round: 1, finding: 1, outcome: "deferred", reason: "Fine." },
+		]);
+	} finally {
+		unstubAllGlobals();
+	}
+});
 
-fakes(
-	"a repository Kixel Quest does not serve runs no reviewer for a PR, since it would store no round",
-	async () => {
-		const s = setup();
-		const pulls: FakePull[] = [];
-		onGitHub(s.repo, pulls);
-		const github = globalThis.fetch;
-		stubGlobal("fetch", async (input: URL, init?: RequestInit) =>
-			new URL(input).pathname === "/forge"
-				? new Response(JSON.stringify({ login: "agent", repositories: [] }))
-				: github(input, init),
-		);
-		try {
-			// A branch with no PR yet posts nothing, so it is reviewed all the same.
-			const local = await quest("--root", s.repo, "review");
-			expect(local.code, local.stderr).toBe(0);
-			expect(local.stdout).toContain(
-				"record skipped: no open PR from feature into main",
-			);
-			const calls = s.calls().length;
-			pulls.push({ number: 7, body: "" });
-			const result = await quest("--root", s.repo, "review");
-			expect(result.code).toBe(1);
-			expect(result.stderr).toContain(
-				`${KIXEL} does not serve acme/widget, so it would store no review of it`,
-			);
-			expect(s.calls()).toHaveLength(calls);
-		} finally {
-			unstubAllGlobals();
-		}
-	},
-);
-
-fakes(
-	"a host not signed in to Kixel Quest runs no reviewer, since it could not post the round",
-	async () => {
-		const s = setup();
-		stubEnv("XDG_CONFIG_HOME", join(s.repo, "..", "nobody"));
+fakes("a repository Kixel Quest does not serve runs no reviewer for a PR, since it would store no round", async () => {
+	const s = setup();
+	const pulls: FakePull[] = [];
+	onGitHub(s.repo, pulls);
+	const github = globalThis.fetch;
+	stubGlobal("fetch", async (input: URL, init?: RequestInit) =>
+		new URL(input).pathname === "/forge"
+			? new Response(JSON.stringify({ login: "agent", repositories: [] }))
+			: github(input, init),
+	);
+	try {
+		// A branch with no PR yet posts nothing, so it is reviewed all the same.
+		const local = await quest("--root", s.repo, "review");
+		expect(local.code, local.stderr).toBe(0);
+		expect(local.stdout).toContain("record skipped: no open PR from feature into main");
+		const calls = s.calls().length;
+		pulls.push({ number: 7, body: "" });
 		const result = await quest("--root", s.repo, "review");
 		expect(result.code).toBe(1);
-		expect(result.stderr).toContain(
-			`this host is not signed in to ${KIXEL}; run \`quest login\``,
-		);
-		expect(s.calls()).toEqual([]);
-	},
-);
+		expect(result.stderr).toContain(`${KIXEL} does not serve acme/widget, so it would store no review of it`);
+		expect(s.calls()).toHaveLength(calls);
+	} finally {
+		unstubAllGlobals();
+	}
+});
 
-fakes(
-	"a reply that does not match the schema fails rather than reads as clean",
-	async () => {
-		const s = setup();
-		stubEnv("FAKE_REPLY", "Looks good to me.");
-		const prose = await quest("--root", s.repo, "review");
-		expect(prose.code).toBe(1);
-		expect(prose.stderr).toContain("not JSON");
+fakes("a host not signed in to Kixel Quest runs no reviewer, since it could not post the round", async () => {
+	const s = setup();
+	stubEnv("XDG_CONFIG_HOME", join(s.repo, "..", "nobody"));
+	const result = await quest("--root", s.repo, "review");
+	expect(result.code).toBe(1);
+	expect(result.stderr).toContain(`this host is not signed in to ${KIXEL}; run \`quest login\``);
+	expect(s.calls()).toEqual([]);
+});
 
-		stubEnv(
-			"FAKE_REPLY",
-			JSON.stringify({
-				score: 8,
-				rationale: "Fix it.",
-				findings: [{ ...FINDING, severity: "critical" }],
-			}),
-		);
-		const wrong = await quest("--root", s.repo, "review");
-		expect(wrong.code).toBe(1);
-		expect(wrong.stderr).toContain("finding 1 does not match the schema");
+fakes("a reply that does not match the schema fails rather than reads as clean", async () => {
+	const s = setup();
+	stubEnv("FAKE_REPLY", "Looks good to me.");
+	const prose = await quest("--root", s.repo, "review");
+	expect(prose.code).toBe(1);
+	expect(prose.stderr).toContain("not JSON");
 
-		stubEnv("FAKE_REPLY", JSON.stringify({ findings: [] }));
-		const unscored = await quest("--root", s.repo, "review");
-		expect(unscored.code).toBe(1);
-		expect(unscored.stderr).toContain("no score from 0 to 10");
-	},
-);
+	stubEnv(
+		"FAKE_REPLY",
+		JSON.stringify({ score: 8, rationale: "Fix it.", findings: [{ ...FINDING, severity: "critical" }] }),
+	);
+	const wrong = await quest("--root", s.repo, "review");
+	expect(wrong.code).toBe(1);
+	expect(wrong.stderr).toContain("finding 1 does not match the schema");
+
+	stubEnv("FAKE_REPLY", JSON.stringify({ findings: [] }));
+	const unscored = await quest("--root", s.repo, "review");
+	expect(unscored.code).toBe(1);
+	expect(unscored.stderr).toContain("no score from 0 to 10");
+});
 
 test("the verdict is checked field by field, settling each earlier finding once", () => {
-	const scored = {
-		score: 7,
-		rationale: "Fix the finding.",
-		recommendation: null,
-		earlier: [],
-	};
-	expect(
-		verdict(
-			{ structured: { ...scored, findings: [{ ...FINDING, line: null }] } },
-			0,
-		),
-	).toEqual({
+	const scored = { score: 7, rationale: "Fix the finding.", recommendation: null, earlier: [] };
+	expect(verdict({ structured: { ...scored, findings: [{ ...FINDING, line: null }] } }, 0)).toEqual({
 		...scored,
 		findings: [{ ...FINDING, line: null }],
 	});
-	expect(() =>
-		verdict(
-			{ structured: { ...scored, findings: [{ ...FINDING, line: 0 }] } },
-			0,
-		),
-	).toThrow("does not match");
+	expect(() => verdict({ structured: { ...scored, findings: [{ ...FINDING, line: 0 }] } }, 0)).toThrow(
+		"does not match",
+	);
 	// Kixel Quest stores each finding by its path and title, so neither may be blank; a note is never posted.
 	for (const blank of [{ file: "" }, { title: " " }]) {
-		expect(() =>
-			verdict(
-				{ structured: { ...scored, findings: [{ ...FINDING, ...blank }] } },
-				0,
-			),
-		).toThrow("does not match");
+		expect(() => verdict({ structured: { ...scored, findings: [{ ...FINDING, ...blank }] } }, 0)).toThrow(
+			"does not match",
+		);
 		const note = { ...FINDING, severity: "low", ...blank };
-		expect(
-			verdict({ structured: { ...scored, findings: [note] } }, 0).findings,
-		).toEqual([note]);
+		expect(verdict({ structured: { ...scored, findings: [note] } }, 0).findings).toEqual([note]);
 	}
-	expect(() => verdict({ text: '{"verdict":"approve"}' }, 0)).toThrow(
-		"no findings list",
-	);
+	expect(() => verdict({ text: '{"verdict":"approve"}' }, 0)).toThrow("no findings list");
 	for (const score of [-1, 11, 7.5, "7", undefined]) {
-		expect(() =>
-			verdict({ structured: { ...scored, score, findings: [] } }, 0),
-		).toThrow("no score from 0 to 10");
+		expect(() => verdict({ structured: { ...scored, score, findings: [] } }, 0)).toThrow("no score from 0 to 10");
 	}
-	expect(() =>
-		verdict({ structured: { ...scored, rationale: " ", findings: [] } }, 0),
-	).toThrow("no rationale");
+	expect(() => verdict({ structured: { ...scored, rationale: " ", findings: [] } }, 0)).toThrow("no rationale");
 	// A recommendation is the approach the reviewer would build instead, or null; never missing or blank.
 	const instead = "Derive the average in the query, which drops the cache.";
-	expect(
-		verdict(
-			{ structured: { ...scored, recommendation: instead, findings: [] } },
-			0,
-		).recommendation,
-	).toBe(instead);
+	expect(verdict({ structured: { ...scored, recommendation: instead, findings: [] } }, 0).recommendation).toBe(
+		instead,
+	);
 	for (const recommendation of [undefined, " ", 3]) {
-		expect(() =>
-			verdict({ structured: { ...scored, recommendation, findings: [] } }, 0),
-		).toThrow("no recommendation");
+		expect(() => verdict({ structured: { ...scored, recommendation, findings: [] } }, 0)).toThrow(
+			"no recommendation",
+		);
 	}
 
-	const fixed = {
-		finding: 1,
-		disposition: "fixed",
-		reason: "src/lib.ts:2 divides by the length.",
-	};
-	const refuted = {
-		finding: 2,
-		disposition: "refuted",
-		reason: "The maintainer decided it.",
-	};
+	const fixed = { finding: 1, disposition: "fixed", reason: "src/lib.ts:2 divides by the length." };
+	const refuted = { finding: 2, disposition: "refuted", reason: "The maintainer decided it." };
 	const answered = { ...scored, findings: [], earlier: [refuted, fixed] };
-	expect(verdict({ structured: answered }, 2).earlier).toEqual([
-		refuted,
-		fixed,
-	]);
+	expect(verdict({ structured: answered }, 2).earlier).toEqual([refuted, fixed]);
 	// A first round's schema has no `earlier`; a later one's requires it.
-	expect(
-		verdict({ structured: { ...scored, findings: [], earlier: undefined } }, 0)
-			.earlier,
-	).toEqual([]);
-	expect(() =>
-		verdict({ structured: { ...scored, findings: [], earlier: undefined } }, 1),
-	).toThrow("no earlier list");
+	expect(verdict({ structured: { ...scored, findings: [], earlier: undefined } }, 0).earlier).toEqual([]);
+	expect(() => verdict({ structured: { ...scored, findings: [], earlier: undefined } }, 1)).toThrow(
+		"no earlier list",
+	);
 	// A finding kept open is reported again above low, naming it in `carries`, so a reply cannot keep one open and read
 	// as clean, nor credit another finding's copy.
 	const open = { ...fixed, disposition: "open" };
 	const carrying = { ...FINDING, carries: 1 };
-	const keeps =
-		"keeps earlier finding(s) 1 open but its findings above low carry";
+	const keeps = "keeps earlier finding(s) 1 open but its findings above low carry";
+	expect(() => verdict({ structured: { ...scored, findings: [], earlier: [open] } }, 1)).toThrow(`${keeps} none`);
 	expect(() =>
-		verdict({ structured: { ...scored, findings: [], earlier: [open] } }, 1),
-	).toThrow(`${keeps} none`);
-	expect(() =>
-		verdict(
-			{
-				structured: {
-					...scored,
-					findings: [{ ...FINDING, carries: null }],
-					earlier: [open],
-				},
-			},
-			1,
-		),
+		verdict({ structured: { ...scored, findings: [{ ...FINDING, carries: null }], earlier: [open] } }, 1),
 	).toThrow(`${keeps} none`);
 	// A note holds nothing, so it cannot stand for the open finding.
 	expect(() =>
-		verdict(
-			{
-				structured: {
-					...scored,
-					findings: [{ ...carrying, severity: "low" }],
-					earlier: [open],
-				},
-			},
-			1,
-		),
+		verdict({ structured: { ...scored, findings: [{ ...carrying, severity: "low" }], earlier: [open] } }, 1),
 	).toThrow(`${keeps} none`);
+	expect(() => verdict({ structured: { ...scored, findings: [carrying, carrying], earlier: [open] } }, 1)).toThrow(
+		`${keeps} 1, 1`,
+	);
 	expect(() =>
-		verdict(
-			{
-				structured: {
-					...scored,
-					findings: [carrying, carrying],
-					earlier: [open],
-				},
-			},
-			1,
-		),
-	).toThrow(`${keeps} 1, 1`);
-	expect(() =>
-		verdict(
-			{
-				structured: {
-					...scored,
-					findings: [{ ...FINDING, carries: 2 }],
-					earlier: [fixed, open],
-				},
-			},
-			1,
-		),
+		verdict({ structured: { ...scored, findings: [{ ...FINDING, carries: 2 }], earlier: [fixed, open] } }, 1),
 	).toThrow("settle each");
 	// Once a reply settles earlier findings, every finding says whether it carries one; a first round's never does.
-	expect(() =>
-		verdict(
-			{ structured: { ...scored, findings: [FINDING], earlier: [open] } },
-			1,
-		),
-	).toThrow("finding 1 carries no earlier finding");
-	expect(() =>
-		verdict({ structured: { ...scored, findings: [carrying] } }, 0),
-	).toThrow("finding 1 carries no earlier finding");
-	const kept = verdict(
-		{ structured: { ...scored, findings: [carrying], earlier: [open] } },
-		1,
+	expect(() => verdict({ structured: { ...scored, findings: [FINDING], earlier: [open] } }, 1)).toThrow(
+		"finding 1 carries no earlier finding",
 	);
+	expect(() => verdict({ structured: { ...scored, findings: [carrying] } }, 0)).toThrow(
+		"finding 1 carries no earlier finding",
+	);
+	const kept = verdict({ structured: { ...scored, findings: [carrying], earlier: [open] } }, 1);
 	expect(kept.earlier).toEqual([open]);
 	expect(kept.findings).toEqual([carrying]);
 	// Each of the last round's findings is settled exactly once, by its number.
-	for (const earlier of [
-		[fixed],
-		[fixed, fixed],
-		[fixed, { ...refuted, finding: 3 }],
-	]) {
-		expect(() =>
-			verdict({ structured: { ...scored, findings: [], earlier } }, 2),
-		).toThrow("settle each");
+	for (const earlier of [[fixed], [fixed, fixed], [fixed, { ...refuted, finding: 3 }]]) {
+		expect(() => verdict({ structured: { ...scored, findings: [], earlier } }, 2)).toThrow("settle each");
 	}
 	for (const bad of [
 		{ ...fixed, disposition: "deferred" },
 		{ ...fixed, reason: " " },
 		{ ...fixed, finding: 1.5 },
 	]) {
-		expect(() =>
-			verdict({ structured: { ...scored, findings: [], earlier: [bad] } }, 1),
-		).toThrow("earlier entry 1");
+		expect(() => verdict({ structured: { ...scored, findings: [], earlier: [bad] } }, 1)).toThrow(
+			"earlier entry 1",
+		);
 	}
 });
 
@@ -377,91 +230,52 @@ test("the next step hands the user the findings a reviewer's third round still r
 	const round = (number: number, findings: number, notes = 0) =>
 		({
 			round: number,
-			findings: Array.from({ length: findings }, () => ({
-				severity: "medium",
-			})),
+			findings: Array.from({ length: findings }, () => ({ severity: "medium" })),
 			notes: Array.from({ length: notes }, () => ({ severity: "low" })),
 		}) as unknown as Round;
 	expect(nextStep([round(3, 1)])).toMatch(
 		/^next decide: .*until the user picks to fix them as the reviewer recommends/,
 	);
 	// Advice is the user's to ask for: the stop runs none itself.
-	expect(nextStep([round(3, 1)])).toMatch(
-		/or ask \/quest-advice, as \/quest-review describes; .*QUEST_USER_ASKED=1/,
-	);
+	expect(nextStep([round(3, 1)])).toMatch(/or ask \/quest-advice, as \/quest-review describes; .*QUEST_USER_ASKED=1/);
 	expect(nextStep([round(3, 1)])).not.toMatch(/run `quest advise`/);
 	expect(nextStep([round(4, 2)])).toMatch(/^next decide: /);
 	expect(nextStep([round(2, 1)])).toMatch(/^next respond: /);
-	expect(nextStep([round(3, 0)])).toBe(
-		"next done: no findings remain on this head",
-	);
+	expect(nextStep([round(3, 0)])).toBe("next done: no findings remain on this head");
 	// Notes hold nothing, and the done step says they need no answer.
-	expect(nextStep([round(3, 0, 2)])).toMatch(
-		/^next done: .*its notes are yours to take or leave/,
-	);
+	expect(nextStep([round(3, 0, 2)])).toMatch(/^next done: .*its notes are yours to take or leave/);
 	expect(nextStep([round(1, 1, 2)])).toMatch(/^next respond: /);
 	// Across reviewers: the branch's third round stops on any seat's findings, even a seat's new session's first.
 	expect(nextStep([round(3, 0), round(1, 1)])).toMatch(/^next decide: /);
 	expect(nextStep([round(2, 0), round(1, 1)])).toMatch(/^next respond: /);
 	expect(nextStep([round(1, 1), round(3, 1)])).toMatch(/^next decide: /);
-	expect(nextStep([round(3, 0), round(1, 0)])).toBe(
-		"next done: no findings remain on this head",
-	);
+	expect(nextStep([round(3, 0), round(1, 0)])).toBe("next done: no findings remain on this head");
 	// An attested checkpoint moves the next one two rounds on.
-	expect(nextStep([round(4, 1)], { round: 4, until: 5 })).toMatch(
-		/^next respond: /,
-	);
-	expect(nextStep([round(5, 1)], { round: 5, until: 5 })).toMatch(
-		/^next decide: /,
-	);
-	expect(
-		nextStep([{ ...round(5, 1), unchanged: true }], { round: 5, until: 5 }),
-	).toMatch(/^next respond: /);
+	expect(nextStep([round(4, 1)], { round: 4, until: 5 })).toMatch(/^next respond: /);
+	expect(nextStep([round(5, 1)], { round: 5, until: 5 })).toMatch(/^next decide: /);
+	expect(nextStep([{ ...round(5, 1), unchanged: true }], { round: 5, until: 5 })).toMatch(/^next respond: /);
 	// The branch's round counts, not a restarted session's own.
-	expect(nextStep([round(1, 1)], { round: 3, until: 3 })).toMatch(
-		/^next decide: .*the branch is locked/,
-	);
+	expect(nextStep([round(1, 1)], { round: 3, until: 3 })).toMatch(/^next decide: .*the branch is locked/);
 	// A PR's own build is never locked, so its stop says nothing of a lock.
-	expect(nextStep([round(3, 1)], { round: 3, until: 3 }, false)).not.toMatch(
-		/locked|QUEST_USER_ASKED/,
+	expect(nextStep([round(3, 1)], { round: 3, until: 3 }, false)).not.toMatch(/locked|QUEST_USER_ASKED/);
+});
+
+fakes("a reviewer a --harness run left with findings is named for its own run", async () => {
+	const s = setup();
+	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
+	expect((await quest("--root", s.repo, "review")).code).toBe(0);
+	stubEnv("FAKE_REPLY", undefined);
+	const claude = ["--harness", "claude", "--model", "opus", "--effort", "low"];
+	expect((await quest("--root", s.repo, "review", ...claude)).code).toBe(0);
+	const held = await quest("--root", s.repo, "review");
+	expect(held.code).toBe(2);
+	expect(held.stderr).toContain(
+		"claude still has findings to settle on this branch; settle them in a run of --harness claude, adding --model or --exclude-model when its level's model is avoided, with --responses",
 	);
 });
 
-fakes(
-	"a reviewer a --harness run left with findings is named for its own run",
-	async () => {
-		const s = setup();
-		stubEnv(
-			"FAKE_REPLY",
-			JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }),
-		);
-		expect((await quest("--root", s.repo, "review")).code).toBe(0);
-		stubEnv("FAKE_REPLY", undefined);
-		const claude = [
-			"--harness",
-			"claude",
-			"--model",
-			"opus",
-			"--effort",
-			"low",
-		];
-		expect((await quest("--root", s.repo, "review", ...claude)).code).toBe(0);
-		const held = await quest("--root", s.repo, "review");
-		expect(held.code).toBe(2);
-		expect(held.stderr).toContain(
-			"claude still has findings to settle on this branch; settle them in a run of --harness claude, adding --model or --exclude-model when its level's model is avoided, with --responses",
-		);
-	},
-);
-
 test("saved sessions are read only in the current format, or refused naming --new", async () => {
-	const finding = {
-		severity: "low",
-		file: "a.ts",
-		line: 1,
-		title: "t",
-		body: "b",
-	};
+	const finding = { severity: "low", file: "a.ts", line: 1, title: "t", body: "b" };
 	const session = {
 		reviewer: "codex",
 		session: "thread-1",
@@ -480,12 +294,7 @@ test("saved sessions are read only in the current format, or refused naming --ne
 		refuted: 0,
 	};
 	const floor = { level: "S", head: "a" };
-	const current = {
-		branch: "feature",
-		sessions: [session],
-		tallies: [tally],
-		floor,
-	};
+	const current = { branch: "feature", sessions: [session], tallies: [tally], floor };
 	const history = [{ ...finding, disposition: "refuted", reason: "r" }];
 	expect(parseState({ ...current, history })).toEqual({ ...current, history });
 	// `quest advise`, which reads the rounds and has no --new, names the review's.
@@ -493,177 +302,99 @@ test("saved sessions are read only in the current format, or refused naming --ne
 	const common = tempDir();
 	mkdirSync(join(common, "quest", "review"), { recursive: true });
 	writeFileSync(sessionFile(common, "feature"), JSON.stringify(floorless));
-	await expect(
-		savedReview(common, common, "feature", "a", "a", undefined, undefined),
-	).rejects.toThrow("run `quest review --new`");
+	await expect(savedReview(common, common, "feature", "a", "a", undefined, undefined)).rejects.toThrow(
+		"run `quest review --new`",
+	);
 	const { started: _, ...unstarted } = session;
 	const retired = { ...session, reviewer: "opencode", session: "ses_1" };
 	for (const older of [
 		null,
 		floorless,
 		{ ...current, sessions: [unstarted] },
-		{
-			...current,
-			sessions: [session, retired],
-			tallies: [tally, { ...tally, reviewer: "opencode" }],
-		},
+		{ ...current, sessions: [session, retired], tallies: [tally, { ...tally, reviewer: "opencode" }] },
 		// One reviewer's session alone, outside a sessions list.
 		{ branch: "feature", ...session },
 		{ sessions: [{ ...session, rounds: [{ head: "a", findings: 1 }] }] },
 		{ sessions: [{ ...session, rounds: [] }] },
 		{ sessions: [{ ...session, last: undefined }] },
-		{
-			branch: "feature",
-			floor,
-			sessions: [{ ...session, last: {} }],
-			tallies: [tally],
-		},
-		{
-			branch: "feature",
-			floor,
-			sessions: [session],
-			tallies: [tally],
-			history: [{ ...finding, reason: 1 }],
-		},
+		{ branch: "feature", floor, sessions: [{ ...session, last: {} }], tallies: [tally] },
+		{ branch: "feature", floor, sessions: [session], tallies: [tally], history: [{ ...finding, reason: 1 }] },
 		{ sessions: [{ ...session, given: undefined }] },
 		{ sessions: [{ ...session, session: undefined }] },
 		// Saved before tallies, or with a session no tally counts.
 		{ branch: "feature", floor, sessions: [session] },
 		{ branch: "feature", floor, sessions: [session], tallies: [] },
-		{
-			branch: "feature",
-			floor,
-			sessions: [session],
-			tallies: [{ ...tally, findings: { high: 0, low: 1 } }],
-		},
+		{ branch: "feature", floor, sessions: [session], tallies: [{ ...tally, findings: { high: 0, low: 1 } }] },
 	])
 		expect(() => parseState(older)).toThrow(/--new/);
 });
 
-fakes(
-	"a session saved by an older quest is refused before the reviewer runs",
-	async () => {
-		const s = setup();
-		expect((await quest("--root", s.repo, "review")).code).toBe(0);
-		const path = sessionFile(join(s.repo, ".git"), "feature");
-		const saved = JSON.parse(readFileSync(path, "utf8"));
-		writeFileSync(
-			path,
-			JSON.stringify({ branch: saved.branch, ...saved.sessions[0] }),
-		);
-		const calls = s.calls().length;
-		const refused = await quest(
-			"--root",
-			s.repo,
-			"review",
-			"--responses",
-			path,
-		);
-		expect(refused.code).not.toBe(0);
-		expect(refused.stderr).toMatch(/--new/);
-		expect(s.calls().length).toBe(calls);
-		writeFileSync(path, "{");
-		const truncated = await quest("--root", s.repo, "review");
-		expect(truncated.code).toBe(2);
-		expect(truncated.stderr).toContain("not JSON; pass --new");
-		expect((await quest("--root", s.repo, "review", "--new")).code).toBe(0);
-	},
-);
+fakes("a session saved by an older quest is refused before the reviewer runs", async () => {
+	const s = setup();
+	expect((await quest("--root", s.repo, "review")).code).toBe(0);
+	const path = sessionFile(join(s.repo, ".git"), "feature");
+	const saved = JSON.parse(readFileSync(path, "utf8"));
+	writeFileSync(path, JSON.stringify({ branch: saved.branch, ...saved.sessions[0] }));
+	const calls = s.calls().length;
+	const refused = await quest("--root", s.repo, "review", "--responses", path);
+	expect(refused.code).not.toBe(0);
+	expect(refused.stderr).toMatch(/--new/);
+	expect(s.calls().length).toBe(calls);
+	writeFileSync(path, "{");
+	const truncated = await quest("--root", s.repo, "review");
+	expect(truncated.code).toBe(2);
+	expect(truncated.stderr).toContain("not JSON; pass --new");
+	expect((await quest("--root", s.repo, "review", "--new")).code).toBe(0);
+});
 
-fakes(
-	"--harness reviews alone, keeping the size pick's session for its next run",
-	async () => {
-		const s = setup();
-		stubEnv(
-			"FAKE_REPLY",
-			JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }),
-		);
-		expect((await quest("--root", s.repo, "review")).code).toBe(0);
-		write(s.repo, "src/lib.ts", "export const x = 4;\n");
-		git(s.repo, "commit", "-qam", "more");
-		const claude = [
-			"--harness",
-			"claude",
-			"--model",
-			"opus",
-			"--effort",
-			"low",
-		];
-		const alone = await quest("--root", s.repo, "review", ...claude, "--json");
-		expect(alone.code, alone.stderr).toBe(0);
-		expect(
-			JSON.parse(alone.stdout).rounds.map((r: Round) => r.reviewer),
-		).toEqual(["claude"]);
-		// The size pick's next run resumes its kept session on the new head.
-		const picked = await quest("--root", s.repo, "review", "--json");
-		expect(picked.code, picked.stderr).toBe(0);
-		expect(
-			JSON.parse(picked.stdout).rounds.map((r: Round) => [r.reviewer, r.round]),
-		).toEqual([
-			["codex", 2],
-			["claude", 2],
-		]);
-	},
-);
+fakes("--harness reviews alone, keeping the size pick's session for its next run", async () => {
+	const s = setup();
+	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
+	expect((await quest("--root", s.repo, "review")).code).toBe(0);
+	write(s.repo, "src/lib.ts", "export const x = 4;\n");
+	git(s.repo, "commit", "-qam", "more");
+	const claude = ["--harness", "claude", "--model", "opus", "--effort", "low"];
+	const alone = await quest("--root", s.repo, "review", ...claude, "--json");
+	expect(alone.code, alone.stderr).toBe(0);
+	expect(JSON.parse(alone.stdout).rounds.map((r: Round) => r.reviewer)).toEqual(["claude"]);
+	// The size pick's next run resumes its kept session on the new head.
+	const picked = await quest("--root", s.repo, "review", "--json");
+	expect(picked.code, picked.stderr).toBe(0);
+	expect(JSON.parse(picked.stdout).rounds.map((r: Round) => [r.reviewer, r.round])).toEqual([
+		["codex", 2],
+		["claude", 2],
+	]);
+});
 
-fakes(
-	"a new size pick settles the open findings of the reviewer it replaces",
-	async () => {
-		const s = setup();
-		expect((await quest("--root", s.repo, "review")).code).toBe(0);
-		// --model names Astra, which replaces Sol as the size's pick.
-		write(s.repo, "src/lib.ts", "export const x = 4;\n");
-		git(s.repo, "commit", "-qam", "fix");
-		const sol = ["--model", "gpt-6.2-astra"];
-		const unanswered = await quest("--root", s.repo, "review", ...sol);
-		expect(unanswered.code).toBe(2);
-		expect(unanswered.stderr).toContain("the last round reported 2 finding(s)");
-		write(
-			s.repo,
-			".tmp/responses.md",
-			"1. Fixed at src/lib.ts:1.\n2. Fixed at src/lib.ts:1.\n",
-		);
-		const responses = join(s.repo, ".tmp", "responses.md");
-		const round = await quest(
-			"--root",
-			s.repo,
-			"review",
-			...sol,
-			"--responses",
-			responses,
-			"--json",
-		);
-		expect(round.code, round.stderr).toBe(0);
-		const rounds: Round[] = JSON.parse(round.stdout).rounds;
-		expect(
-			rounds.map((r) => [
-				r.reviewer,
-				r.effort,
-				r.round,
-				r.earlier!.findings.map((f) => f.number),
-			]),
-		).toEqual([
-			["codex", "high", 1, [1]],
-			["claude", "medium", 2, [2]],
-		]);
-		const review = s
-			.calls()
-			.find((call) => call.argv.join(" ").includes("gpt-6.2-astra"))!;
-		expect(review.stdin).toContain("Fixed at src/lib.ts:1.");
-		// Sol's finding is settled fixed, while the pick that replaced it counts its own on the same harness's tally.
-		expect(
-			JSON.parse(round.stdout).tallies.map((t: Tally) => [
-				t.reviewer,
-				t.rounds,
-				t.findings.high,
-				t.fixed,
-			]),
-		).toEqual([
-			["codex", 2, 2, 1],
-			["claude", 2, 2, 1],
-		]);
-	},
-);
+fakes("a new size pick settles the open findings of the reviewer it replaces", async () => {
+	const s = setup();
+	expect((await quest("--root", s.repo, "review")).code).toBe(0);
+	// --model names Astra, which replaces Sol as the size's pick.
+	write(s.repo, "src/lib.ts", "export const x = 4;\n");
+	git(s.repo, "commit", "-qam", "fix");
+	const sol = ["--model", "gpt-6.2-astra"];
+	const unanswered = await quest("--root", s.repo, "review", ...sol);
+	expect(unanswered.code).toBe(2);
+	expect(unanswered.stderr).toContain("the last round reported 2 finding(s)");
+	write(s.repo, ".tmp/responses.md", "1. Fixed at src/lib.ts:1.\n2. Fixed at src/lib.ts:1.\n");
+	const responses = join(s.repo, ".tmp", "responses.md");
+	const round = await quest("--root", s.repo, "review", ...sol, "--responses", responses, "--json");
+	expect(round.code, round.stderr).toBe(0);
+	const rounds: Round[] = JSON.parse(round.stdout).rounds;
+	expect(rounds.map((r) => [r.reviewer, r.effort, r.round, r.earlier!.findings.map((f) => f.number)])).toEqual([
+		["codex", "high", 1, [1]],
+		["claude", "medium", 2, [2]],
+	]);
+	const review = s.calls().find((call) => call.argv.join(" ").includes("gpt-6.2-astra"))!;
+	expect(review.stdin).toContain("Fixed at src/lib.ts:1.");
+	// Sol's finding is settled fixed, while the pick that replaced it counts its own on the same harness's tally.
+	expect(
+		JSON.parse(round.stdout).tallies.map((t: Tally) => [t.reviewer, t.rounds, t.findings.high, t.fixed]),
+	).toEqual([
+		["codex", 2, 2, 1],
+		["claude", 2, 2, 1],
+	]);
+});
 
 test("a tally counts each finding once, by who raised it, through every round", () => {
 	const finding = (severity: Finding["severity"], title: string): Finding => ({
@@ -673,11 +404,7 @@ test("a tally counts each finding once, by who raised it, through every round", 
 		title,
 		body: "b",
 	});
-	const settled = (
-		f: Finding,
-		disposition: Settled["disposition"],
-		number: number,
-	): Settled => ({
+	const settled = (f: Finding, disposition: Settled["disposition"], number: number): Settled => ({
 		...f,
 		number,
 		disposition,
@@ -700,15 +427,8 @@ test("a tally counts each finding once, by who raised it, through every round", 
 		earlier: null,
 		unchanged: false,
 	} satisfies Omit<Round, "reviewer" | "round" | "findings">;
-	const [a, b, c] = [
-		finding("high", "a"),
-		finding("medium", "b"),
-		finding("low", "c"),
-	];
-	const first = tallied(
-		[],
-		[{ round: { ...base, reviewer: "codex", round: 1, findings: [a, b, c] } }],
-	);
+	const [a, b, c] = [finding("high", "a"), finding("medium", "b"), finding("low", "c")];
+	const first = tallied([], [{ round: { ...base, reviewer: "codex", round: 1, findings: [a, b, c] } }]);
 	// A kept-open finding is reported again, and its new severity replaces its old one.
 	const second = tallied(first, [
 		{
@@ -719,11 +439,7 @@ test("a tally counts each finding once, by who raised it, through every round", 
 				findings: [{ ...b, severity: "high" }],
 				earlier: {
 					head: base.head,
-					findings: [
-						settled(a, "fixed", 1),
-						settled(b, "open", 2),
-						settled(c, "refuted", 3),
-					],
+					findings: [settled(a, "fixed", 1), settled(b, "open", 2), settled(c, "refuted", 3)],
 				},
 			},
 			settles: { reviewer: "codex" },
@@ -746,32 +462,19 @@ test("a tally counts each finding once, by who raised it, through every round", 
 	expect(first[0]!.rounds).toBe(1);
 	// A round that repeats the last one counts nothing; a replacing reviewer takes over what it keeps open.
 	const third = tallied(second, [
-		{
-			round: {
-				...base,
-				reviewer: "codex",
-				round: 2,
-				findings: [],
-				unchanged: true,
-			},
-		},
+		{ round: { ...base, reviewer: "codex", round: 2, findings: [], unchanged: true } },
 		{
 			round: {
 				...base,
 				reviewer: "claude",
 				round: 1,
 				findings: [{ ...b, severity: "high" }],
-				earlier: {
-					head: base.head,
-					findings: [settled({ ...b, severity: "high" }, "open", 1)],
-				},
+				earlier: { head: base.head, findings: [settled({ ...b, severity: "high" }, "open", 1)] },
 			},
 			settles: { reviewer: "codex" },
 		},
 	]);
-	expect(
-		third.map((t) => [t.reviewer, t.rounds, t.findings, t.fixed, t.refuted]),
-	).toEqual([
+	expect(third.map((t) => [t.reviewer, t.rounds, t.findings, t.fixed, t.refuted])).toEqual([
 		["codex", 2, { high: 1, medium: 0, low: 1 }, 1, 1],
 		["claude", 1, { high: 1, medium: 0, low: 0 }, 0, 0],
 	]);
@@ -807,9 +510,7 @@ test("a question about data alone runs with no tools on either CLI", () => {
 	};
 	const claude = claudeFlags({ ...context, tools: "" });
 	expect(claude[claude.indexOf("--tools") + 1]).toBe("");
-	expect(
-		claudeFlags(context)[claudeFlags(context).indexOf("--tools") + 1],
-	).toBe("Read,Grep,Glob,Bash,Agent");
+	expect(claudeFlags(context)[claudeFlags(context).indexOf("--tools") + 1]).toBe("Read,Grep,Glob,Bash,Agent");
 	const codex = codexFlags({ ...context, tools: "" });
 	for (const off of [
 		"features.apps=false",
@@ -822,47 +523,29 @@ test("a question about data alone runs with no tools on either CLI", () => {
 	expect(codexFlags(context)).not.toContain("features.shell_tool=false");
 });
 
-fakes(
-	"a review run from the judged checkout's own source records nothing",
-	async () => {
-		const s = setup();
-		const own = [join(s.repo, "src/lib.ts")];
-		const installed = [join(s.bin, "codex")];
-		// An installed quest and a source run in another checkout both record as ever.
-		const outside = await questFrom(
-			installed,
-			"--root",
-			s.repo,
-			"review",
-			"--json",
-		);
-		expect(JSON.parse(outside.stdout).record).toEqual({
-			skipped: "origin is not on GitHub",
-		});
+fakes("a review run from the judged checkout's own source records nothing", async () => {
+	const s = setup();
+	const own = [join(s.repo, "src/lib.ts")];
+	const installed = [join(s.bin, "codex")];
+	// An installed quest and a source run in another checkout both record as ever.
+	const outside = await questFrom(installed, "--root", s.repo, "review", "--json");
+	expect(JSON.parse(outside.stdout).record).toEqual({ skipped: "origin is not on GitHub" });
 
-		const inside = await questFrom(own, "--root", s.repo, "review", "--new");
-		expect(inside.stderr).toBe("");
-		expect(inside.code).toBe(0);
-		// The round ran, and the report says to rerun instead of naming a forge.
-		expect(inside.stdout).toContain("score 8 ");
-		expect(inside.stdout).toContain(
-			"record skipped: this quest runs from the source of the checkout it judges; rerun with an installed quest for the record that counts\n",
-		);
-		expect(inside.stdout).not.toContain("origin is not on GitHub");
+	const inside = await questFrom(own, "--root", s.repo, "review", "--new");
+	expect(inside.stderr).toBe("");
+	expect(inside.code).toBe(0);
+	// The round ran, and the report says to rerun instead of naming a forge.
+	expect(inside.stdout).toContain("score 8 ");
+	expect(inside.stdout).toContain(
+		"record skipped: this quest runs from the source of the checkout it judges; rerun with an installed quest for the record that counts\n",
+	);
+	expect(inside.stdout).not.toContain("origin is not on GitHub");
 
-		const json = await questFrom(
-			own,
-			"--root",
-			s.repo,
-			"review",
-			"--new",
-			"--json",
-		);
-		expect(JSON.parse(json.stdout).record).toEqual({
-			skipped: expect.stringContaining("rerun with an installed quest"),
-		});
-	},
-);
+	const json = await questFrom(own, "--root", s.repo, "review", "--new", "--json");
+	expect(JSON.parse(json.stdout).record).toEqual({
+		skipped: expect.stringContaining("rerun with an installed quest"),
+	});
+});
 
 test("a source run in a checkout is that checkout's own build, an installed one is not", () => {
 	const s = setup();
@@ -872,21 +555,12 @@ test("a source run in a checkout is that checkout's own build, an installed one 
 	expect(runsFromCheckout(s.repo, undefined)).toBe(false);
 	expect(runsFromCheckout(s.repo, [join(s.repo, "src/lib.ts")])).toBe(true);
 	// A subdirectory of the checkout, and a path that is gone, stand beside it.
-	expect(
-		runsFromCheckout(join(s.repo, "src"), [
-			join(s.repo, "src/lib.ts"),
-			"/$bunfs/root/quest",
-		]),
-	).toBe(true);
-	expect(
-		runsFromCheckout(s.repo, [join(s.repo, "missing"), "/$bunfs/root/quest"]),
-	).toBe(false);
+	expect(runsFromCheckout(join(s.repo, "src"), [join(s.repo, "src/lib.ts"), "/$bunfs/root/quest"])).toBe(true);
+	expect(runsFromCheckout(s.repo, [join(s.repo, "missing"), "/$bunfs/root/quest"])).toBe(false);
 	expect(runsFromCheckout(s.repo, [join(other, "bin.ts")])).toBe(false);
 	expect(runsFromCheckout(s.repo, [join(s.bin, "codex")])).toBe(false);
 	// A root that is no checkout is not one to judge.
-	expect(runsFromCheckout(other + "/nowhere", [join(other, "bin.ts")])).toBe(
-		false,
-	);
+	expect(runsFromCheckout(other + "/nowhere", [join(other, "bin.ts")])).toBe(false);
 });
 
 test("quest merge from the checkout's own source refuses before any write", async () => {
@@ -911,20 +585,10 @@ test("quest merge refuses from any directory when the running source holds the P
 	const head = git(s.repo, "rev-parse", "HEAD");
 	const url = "https://github.com/example/project/pull/7";
 	// --root names another checkout, but the source that runs holds the pinned head.
-	const own = await questFrom(
-		[join(s.repo, "src/lib.ts")],
-		"--root",
-		other,
-		"merge",
-		url,
-		"--land",
-		head,
-	);
+	const own = await questFrom([join(s.repo, "src/lib.ts")], "--root", other, "merge", url, "--land", head);
 	expect(own.stderr).toContain("rerun with an installed quest");
 	expect(own).toMatchObject({ code: 2, stdout: "" });
 	expect(own.stderr).toContain("rerun with an installed quest");
 	expect(runsFromHead(head, [join(s.bin, "codex")])).toBe(false);
-	expect(runsFromHead("a".repeat(40), [join(s.repo, "src/lib.ts")])).toBe(
-		false,
-	);
+	expect(runsFromHead("a".repeat(40), [join(s.repo, "src/lib.ts")])).toBe(false);
 });

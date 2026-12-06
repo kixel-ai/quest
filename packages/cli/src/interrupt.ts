@@ -33,9 +33,7 @@ export function interrupts(): Interrupts {
 		} else if (copy && name === "SIGTERM") copy = false;
 		else kill.abort();
 	};
-	const handlers = (["SIGINT", "SIGTERM", "SIGHUP"] as const).map(
-		(name) => [name, () => handle(name)] as const,
-	);
+	const handlers = (["SIGINT", "SIGTERM", "SIGHUP"] as const).map((name) => [name, () => handle(name)] as const);
 	for (const [name, handler] of handlers) process.on(name, handler);
 	return {
 		signal: signal.signal,
@@ -52,11 +50,7 @@ export function interrupts(): Interrupts {
  * Call `stop` once asked to cancel and `terminate` once killed, even if that already happened, and
  * return the function that stops following.
  */
-export function follow(
-	cancel: Cancellation,
-	stop: () => void,
-	terminate: () => void,
-): () => void {
+export function follow(cancel: Cancellation, stop: () => void, terminate: () => void): () => void {
 	cancel.signal.addEventListener("abort", stop, { once: true });
 	cancel.kill.addEventListener("abort", terminate, { once: true });
 	if (cancel.kill.aborted) terminate();
@@ -70,9 +64,7 @@ export function follow(
 /** The signal an aborted `Cancellation.signal` asks to deliver. */
 export function requested(signal: AbortSignal): NodeJS.Signals {
 	const name = signal.reason;
-	return typeof name === "string" && name in constants.signals
-		? (name as NodeJS.Signals)
-		: "SIGTERM";
+	return typeof name === "string" && name in constants.signals ? (name as NodeJS.Signals) : "SIGTERM";
 }
 
 /** The status a shell reports for a command that the requested signal stopped. */
@@ -90,15 +82,11 @@ export function signalGroup(group: number, name: NodeJS.Signals): void {
 		// macOS can return EPERM while the last members are exiting (E),
 		// before ps reports them as zombies (Z).
 		if (code !== "EPERM" || process.platform !== "darwin") throw error;
-		const ps = spawnSync("/bin/ps", ["-A", "-o", "pgid=,stat="], {
-			encoding: "utf8",
-		});
+		const ps = spawnSync("/bin/ps", ["-A", "-o", "pgid=,stat="], { encoding: "utf8" });
 		if (ps.status !== 0) throw error;
 		const live = ps.stdout.split("\n").some((line) => {
 			const [pgid, stat] = line.trim().split(/\s+/);
-			return (
-				Number(pgid) === group && !stat?.startsWith("Z") && !stat?.includes("E")
-			);
+			return Number(pgid) === group && !stat?.startsWith("Z") && !stat?.includes("E");
 		});
 		if (live) throw error;
 	}
@@ -113,17 +101,12 @@ export function foregroundStat(stat: string): boolean {
 
 /** Whether this process is in its controlling terminal's foreground process group. */
 function foreground(): boolean {
-	if (process.platform === "linux")
-		return foregroundStat(readFileSync("/proc/self/stat", "utf8"));
+	if (process.platform === "linux") return foregroundStat(readFileSync("/proc/self/stat", "utf8"));
 	try {
-		const [terminal, group] = execFileSync(
-			"ps",
-			["-o", "tpgid=,pgid=", "-p", String(process.pid)],
-			{
-				encoding: "utf8",
-				stdio: ["ignore", "pipe", "ignore"],
-			},
-		)
+		const [terminal, group] = execFileSync("ps", ["-o", "tpgid=,pgid=", "-p", String(process.pid)], {
+			encoding: "utf8",
+			stdio: ["ignore", "pipe", "ignore"],
+		})
 			.trim()
 			.split(/\s+/);
 		return terminal === group;
@@ -136,16 +119,11 @@ function foreground(): boolean {
 export function statProcess(stat: string): { name: string; group: string } {
 	// The command name in parentheses may hold spaces.
 	const end = stat.lastIndexOf(")");
-	return {
-		name: stat.slice(stat.indexOf("(") + 1, end),
-		group: stat.slice(end + 2).split(" ")[2],
-	};
+	return { name: stat.slice(stat.indexOf("(") + 1, end), group: stat.slice(end + 2).split(" ")[2] };
 }
 
 /** The command name and process group of each running process in `pids`, by PID. */
-function processes(
-	pids: number[],
-): Map<number, { name: string; group: string }> {
+function processes(pids: number[]): Map<number, { name: string; group: string }> {
 	const found = new Map<number, { name: string; group: string }>();
 	if (process.platform === "linux") {
 		for (const pid of pids) {
@@ -156,14 +134,10 @@ function processes(
 		return found;
 	}
 	try {
-		const ps = execFileSync(
-			"ps",
-			["-o", "pid=,pgid=,comm=", "-p", pids.join(",")],
-			{
-				encoding: "utf8",
-				stdio: ["ignore", "pipe", "ignore"],
-			},
-		);
+		const ps = execFileSync("ps", ["-o", "pid=,pgid=,comm=", "-p", pids.join(",")], {
+			encoding: "utf8",
+			stdio: ["ignore", "pipe", "ignore"],
+		});
 		for (const line of ps.trim().split("\n")) {
 			const [pid, group, ...command] = line.trim().split(/\s+/);
 			found.set(Number(pid), { name: basename(command.join(" ")), group });
@@ -216,10 +190,7 @@ export function received(signal: AbortSignal): boolean {
  * terminal, is signalled. Windows delivers Ctrl-C to every process on the console and has no
  * signal to forward: `child.kill()` terminates the child outright.
  */
-export function forwards(
-	signal: AbortSignal,
-	held = process.env[GROUP] === "1",
-): boolean {
+export function forwards(signal: AbortSignal, held = process.env[GROUP] === "1"): boolean {
 	if (!received(signal)) return true;
 	if (process.platform === "win32" || held) return false;
 	return signal.reason !== "SIGINT" || !foreground();

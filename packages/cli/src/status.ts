@@ -1,23 +1,14 @@
 // `quest status`, `quest pr view`, and `quest pr list`: a pull request's state, discussion, and files, as stable plain lines.
-import type {
-	Check,
-	Comment,
-	PullFiles,
-	PullView,
-	Status,
-} from "@kixel-ai/quest-core/core";
+import type { Check, Comment, PullFiles, PullView, Status } from "@kixel-ai/quest-core/core";
 
 /** Stable plain lines: a record type, then space-separated fields, with any free text last. */
 export function statusLines(status: Status, shortUrl?: string): string[] {
-	const dash = (value: string | number | null) =>
-		value === null ? "-" : String(value);
+	const dash = (value: string | number | null) => (value === null ? "-" : String(value));
 	const check = (kind: string, c: Check) =>
 		`check ${kind} ${c.required ? "required" : "optional"} ${c.result} ${dash(c.url)} ${c.name}`;
 	return [
 		`url ${status.url}`,
-		status.author === null
-			? "author -"
-			: `author ${status.author.login} ${status.author.access}`,
+		status.author === null ? "author -" : `author ${status.author.login} ${status.author.access}`,
 		`state ${status.state}`,
 		`draft ${status.draft}`,
 		`head ${status.head}`,
@@ -46,22 +37,15 @@ export function statusLines(status: Status, shortUrl?: string): string[] {
 		...status.checks.failing.map((c) => check("failing", c)),
 		...status.checks.pending.map((c) => check("pending", c)),
 		...status.reviews.map(
-			(r) =>
-				`review ${r.current ? "current" : "stale"} ${r.state} ${r.reviewer} ${r.submittedAt} ${r.url}`,
+			(r) => `review ${r.current ? "current" : "stale"} ${r.state} ${r.reviewer} ${r.submittedAt} ${r.url}`,
 		),
-		...status.checkpoints.map(
-			(c) => `checkpoint ${c.reviewer} round ${c.round} ${c.url}`,
-		),
-		...status.reactions.map(
-			(r) => `reacted:${r.content} ${r.actor} ${r.createdAt} ${r.url}`,
-		),
+		...status.checkpoints.map((c) => `checkpoint ${c.reviewer} round ${c.round} ${c.url}`),
+		...status.reactions.map((r) => `reacted:${r.content} ${r.actor} ${r.createdAt} ${r.url}`),
 		...status.threads.map(
 			(t) =>
 				`thread ${t.id} ${t.outdated ? "outdated" : "current"} ${t.lastAuthor} ${t.url} ${t.path}:${dash(t.line)}`,
 		),
-		...status.signals.map(
-			(s) => `signal ${s.kind} ${s.url} ${s.author}: ${s.text}`,
-		),
+		...status.signals.map((s) => `signal ${s.kind} ${s.url} ${s.author}: ${s.text}`),
 		...(status.holds.length
 			? status.holds.map(
 					(hold) =>
@@ -78,9 +62,7 @@ export function statusLines(status: Status, shortUrl?: string): string[] {
 }
 
 /** The review command that can finish recording an unrecorded review. */
-export function rerunUnrecorded(
-	outcome: NonNullable<Status["unrecorded"]>["outcome"],
-): string {
+export function rerunUnrecorded(outcome: NonNullable<Status["unrecorded"]>["outcome"]): string {
 	const review = "quest review --base <remote>/<base>";
 	if (outcome === "findings accepted") {
 		return `in the checkout that reviewed it, rerun QUEST_USER_ASKED=1 ${review} --accept <reason> if the saved review still applies to the current diff and risk file. Otherwise run ${review} for a fresh review`;
@@ -106,21 +88,13 @@ function unrecordedLine(unrecorded: Status["unrecorded"]): string {
  * by time and each review thread with its comments, every post after a `--` line and a header line.
  */
 export function viewLines(view: PullView, shortUrl?: string): string[] {
-	const post = (header: string, body: string) => [
-		"--",
-		header,
-		...(body === "" ? [] : [body]),
-	];
-	const comment = (c: Comment) =>
-		post(`comment ${c.author} ${c.createdAt} ${c.url}`, c.body);
+	const post = (header: string, body: string) => ["--", header, ...(body === "" ? [] : [body])];
+	const comment = (c: Comment) => post(`comment ${c.author} ${c.createdAt} ${c.url}`, c.body);
 	const dated = [
 		...view.comments.map((c) => ({ at: c.createdAt, lines: comment(c) })),
 		...view.reviews.map((r) => ({
 			at: r.submittedAt,
-			lines: post(
-				`review ${r.state} ${r.reviewer} ${r.submittedAt} ${r.url}`,
-				r.body,
-			),
+			lines: post(`review ${r.state} ${r.reviewer} ${r.submittedAt} ${r.url}`, r.body),
 		})),
 	].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
 	return [
@@ -142,7 +116,5 @@ export function viewLines(view: PullView, shortUrl?: string): string[] {
 
 /** One `file <url> <path>` line per changed path of each PR, so a `grep` for a path names the PRs changing it. */
 export function pullFileLines(pulls: PullFiles[]): string[] {
-	return pulls.flatMap((pull) =>
-		pull.files.map((path) => `file ${pull.url} ${path}`),
-	);
+	return pulls.flatMap((pull) => pull.files.map((path) => `file ${pull.url} ${path}`));
 }

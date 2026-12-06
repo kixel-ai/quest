@@ -40,12 +40,7 @@ describe.if(process.platform === "linux")("the test run's scope sweep", () => {
 		await new Promise<void>((resolve, reject) => {
 			created(ready).then(resolve, reject);
 			exited.then(
-				([code, signal]) =>
-					reject(
-						new Error(
-							`systemd-run ended (${code ?? signal}) before its command ran`,
-						),
-					),
+				([code, signal]) => reject(new Error(`systemd-run ended (${code ?? signal}) before its command ran`)),
 				reject,
 			);
 		});

@@ -10,15 +10,7 @@ import { pin } from "../packages/core/src/github/land";
 import { QUEUE_CHECK } from "../packages/cli/src/land-queue";
 import type { FixContext } from "../packages/cli/src/land-watch-fix";
 import { readRemote, tempDir } from "./fixture";
-import {
-	git,
-	eventFile,
-	queued,
-	report,
-	shown,
-	queueSetup,
-	behind,
-} from "./land-shared";
+import { git, eventFile, queued, report, shown, queueSetup, behind } from "./land-shared";
 
 describe.skipIf(process.platform === "win32")("the watcher's own queue", () => {
 	const setup = queueSetup;
@@ -105,25 +97,13 @@ describe.skipIf(process.platform === "win32")("the watcher's own queue", () => {
 		forge.repo.required!.push("Rabbit");
 		one.runs = [
 			...(one.runs ?? []),
-			{
-				name: "Rabbit",
-				conclusion: "SUCCESS",
-				url: "r",
-				context: true,
-				poster: "rabbit[bot]",
-			},
+			{ name: "Rabbit", conclusion: "SUCCESS", url: "r", context: true, poster: "rabbit[bot]" },
 		];
-		one.reviews = [
-			{ state: "COMMENTED", author: "rabbit[bot]", body: "[P1] Drops a frame" },
-		];
+		one.reviews = [{ state: "COMMENTED", author: "rabbit[bot]", body: "[P1] Drops a frame" }];
 		expect(await pass(0, fix)).toEqual(["handback 1"]);
 		expect(one.landing).toBeFalsy();
-		expect(one.comments?.at(-1)?.body).toContain(
-			"finding by rabbit[bot]: drops a frame",
-		);
-		expect(one.comments?.at(-1)?.body).toContain(
-			"<!-- quest land: unanswered_signal -->",
-		);
+		expect(one.comments?.at(-1)?.body).toContain("finding by rabbit[bot]: drops a frame");
+		expect(one.comments?.at(-1)?.body).toContain("<!-- quest land: unanswered_signal -->");
 	});
 
 	/** A pre-receive hook on `repository` that runs `refuse` for a push to `ref` only, so queue branches still push. */
@@ -143,16 +123,10 @@ describe.skipIf(process.platform === "win32")("the watcher's own queue", () => {
 		const pull = await behind(context);
 		const pin = pull.head!;
 		// The daemon stops after pushing its merge to the PR's branch, before GitHub merges it.
-		intercept.push((url) =>
-			url.endsWith("/pulls/1/merge")
-				? Promise.reject(new Error("stopped"))
-				: undefined,
-		);
+		intercept.push((url) => (url.endsWith("/pulls/1/merge") ? Promise.reject(new Error("stopped")) : undefined));
 		await expect(pass()).rejects.toThrow("stopped");
 		expect(pull.head).not.toBe(pin);
-		expect(git(forge.origin, "show", "-s", "--format=%P", pull.head!)).toBe(
-			`${pin} ${forge.main()}`,
-		);
+		expect(git(forge.origin, "show", "-s", "--format=%P", pull.head!)).toBe(`${pin} ${forge.main()}`);
 		intercept.length = 0;
 		expect(await pass()).toEqual(["landed 1"]);
 		expect(pull.merged).toBe(true);
@@ -162,23 +136,11 @@ describe.skipIf(process.platform === "win32")("the watcher's own queue", () => {
 		const context = setup();
 		const { forge, pass, intercept } = context;
 		const pull = await behind(context);
-		intercept.push((url) =>
-			url.endsWith("/pulls/1/merge")
-				? Promise.reject(new Error("stopped"))
-				: undefined,
-		);
+		intercept.push((url) => (url.endsWith("/pulls/1/merge") ? Promise.reject(new Error("stopped")) : undefined));
 		await expect(pass()).rejects.toThrow("stopped");
 		intercept.length = 0;
 		// A writer pushes a commit of its own over the recorded merge.
-		const writer = git(
-			forge.origin,
-			"commit-tree",
-			`${pull.head!}^{tree}`,
-			"-p",
-			pull.head!,
-			"-m",
-			"writer",
-		);
+		const writer = git(forge.origin, "commit-tree", `${pull.head!}^{tree}`, "-p", pull.head!, "-m", "writer");
 		git(forge.origin, "update-ref", "refs/heads/topic-1", writer);
 		// The pass ejects the moved head and ends its build.
 		expect(await pass()).toEqual(["ejected 1", "left 1"]);
@@ -187,114 +149,79 @@ describe.skipIf(process.platform === "win32")("the watcher's own queue", () => {
 		expect(forge.comment(1)).toContain("<!-- quest land: head_moved -->");
 	});
 
-	test.each(["refused", "moved"])(
-		"a fork's fallback base push GitHub %s stops without closing",
-		async (mode) => {
-			const { forge, queue, pass, hooks } = setup();
-			const pull = forge.pull(
-				"Fork",
-				{ "fork.txt": "yes" },
-				{ contributor: "friend", edits: false },
-			);
-			forge.advance({ "base.txt": "new" });
-			await pass();
-			report(forge, 1, "SUCCESS");
-			if (mode === "refused")
-				refuseRef(forge.origin, "refs/heads/main", "echo GH013 >&2; exit 1");
-			// The base moves after the queue checked it, as its push token is minted.
-			else
-				hooks.token = () =>
-					void ((hooks.token = undefined),
-					forge.advance({ "race.txt": "new" }));
-			// A moved base ends the landing silently; the next pass rebuilds the pick on it.
-			expect(await pass()).toEqual(mode === "refused" ? ["ejected 1"] : []);
-			expect(pull.closed).not.toBe(true);
-			expect(existsSync(join(queue.state, "fallback.json"))).toBe(false);
-			if (mode === "refused") {
-				expect(forge.comment(1)).toContain("GH013");
-				expect(shown(forge)[1]).toBe("failure Removed from the queue");
-			} else {
-				expect(await pass()).toEqual(["building 1"]);
-				expect(git(forge.origin, "rev-parse", `${queued(forge, 1)!}^2`)).toBe(
-					forge.main(),
-				);
-			}
-		},
-	);
-
-	test("a fork's fallback base push retries GitHub's transient Repository not found", async () => {
-		const { forge, pass, pauses } = setup();
-		const pull = forge.pull(
-			"Fork",
-			{ "fork.txt": "yes" },
-			{ contributor: "friend", edits: false },
-		);
+	test.each(["refused", "moved"])("a fork's fallback base push GitHub %s stops without closing", async (mode) => {
+		const { forge, queue, pass, hooks } = setup();
+		const pull = forge.pull("Fork", { "fork.txt": "yes" }, { contributor: "friend", edits: false });
 		forge.advance({ "base.txt": "new" });
 		await pass();
 		report(forge, 1, "SUCCESS");
-		const hook = refuseRef(
-			forge.origin,
-			"refs/heads/main",
-			`rm "$0"; echo 'Repository not found.' >&2; exit 1`,
-		);
+		if (mode === "refused") refuseRef(forge.origin, "refs/heads/main", "echo GH013 >&2; exit 1");
+		// The base moves after the queue checked it, as its push token is minted.
+		else hooks.token = () => void ((hooks.token = undefined), forge.advance({ "race.txt": "new" }));
+		// A moved base ends the landing silently; the next pass rebuilds the pick on it.
+		expect(await pass()).toEqual(mode === "refused" ? ["ejected 1"] : []);
+		expect(pull.closed).not.toBe(true);
+		expect(existsSync(join(queue.state, "fallback.json"))).toBe(false);
+		if (mode === "refused") {
+			expect(forge.comment(1)).toContain("GH013");
+			expect(shown(forge)[1]).toBe("failure Removed from the queue");
+		} else {
+			expect(await pass()).toEqual(["building 1"]);
+			expect(git(forge.origin, "rev-parse", `${queued(forge, 1)!}^2`)).toBe(forge.main());
+		}
+	});
+
+	test("a fork's fallback base push retries GitHub's transient Repository not found", async () => {
+		const { forge, pass, pauses } = setup();
+		const pull = forge.pull("Fork", { "fork.txt": "yes" }, { contributor: "friend", edits: false });
+		forge.advance({ "base.txt": "new" });
+		await pass();
+		report(forge, 1, "SUCCESS");
+		const hook = refuseRef(forge.origin, "refs/heads/main", `rm "$0"; echo 'Repository not found.' >&2; exit 1`);
 		expect(await pass()).toEqual(["landed 1"]);
 		expect(existsSync(hook)).toBe(false);
 		expect(pauses).toEqual([1000]);
 		expect(pull.closed).toBe(true);
 	});
 
-	test.each(["edited", "held"])(
-		"a fork's interrupted fallback respects a PR %s before restart",
-		async (mode) => {
-			const { forge, queue, pass, hooks } = setup();
-			const body =
-				"## Caused by\n\n- [upstream/project#8](u) - dropped a row (found by reviewer Pullfrog)";
-			const pull = forge.pull(
-				"Fork",
-				{ "fork.txt": "yes" },
-				{ contributor: "friend", edits: false, pull: { body } },
-			);
-			forge.advance({ "base.txt": "new" });
-			const base = forge.main();
-			expect(await pass()).toEqual(["building 1"]);
-			report(forge, 1, "SUCCESS");
-			hooks.token = () => {
-				throw new Error("stopped before fallback push");
-			};
-			await expect(pass()).rejects.toThrow("stopped before fallback push");
-			const fallback = join(queue.state, "fallback.json");
-			expect(existsSync(fallback)).toBe(true);
-			expect(forge.main()).toBe(base);
+	test.each(["edited", "held"])("a fork's interrupted fallback respects a PR %s before restart", async (mode) => {
+		const { forge, queue, pass, hooks } = setup();
+		const body = "## Caused by\n\n- [upstream/project#8](u) - dropped a row (found by reviewer Pullfrog)";
+		const pull = forge.pull("Fork", { "fork.txt": "yes" }, { contributor: "friend", edits: false, pull: { body } });
+		forge.advance({ "base.txt": "new" });
+		const base = forge.main();
+		expect(await pass()).toEqual(["building 1"]);
+		report(forge, 1, "SUCCESS");
+		hooks.token = () => {
+			throw new Error("stopped before fallback push");
+		};
+		await expect(pass()).rejects.toThrow("stopped before fallback push");
+		const fallback = join(queue.state, "fallback.json");
+		expect(existsSync(fallback)).toBe(true);
+		expect(forge.main()).toBe(base);
 
-			hooks.token = undefined;
-			const pick = pull.autoMerge;
-			if (mode === "held") pull.labels = ["quest:active"];
-			pull.body = body.replace(" Pullfrog", "");
-			expect(await pass()).toEqual(
-				mode === "held" ? ["left 1"] : ["ejected 1"],
-			);
-			expect(forge.main()).toBe(base);
-			expect(pull.closed).not.toBe(true);
-			expect(existsSync(fallback)).toBe(false);
-			if (mode === "held") {
-				expect(pull.autoMerge).toEqual(pick);
-				expect(forge.comment(1)).toBeUndefined();
-			} else {
-				expect(pull.landing).toBe(false);
-				expect(forge.comment(1)).toContain("<!-- quest land: caused_by -->");
-			}
-		},
-	);
+		hooks.token = undefined;
+		const pick = pull.autoMerge;
+		if (mode === "held") pull.labels = ["quest:active"];
+		pull.body = body.replace(" Pullfrog", "");
+		expect(await pass()).toEqual(mode === "held" ? ["left 1"] : ["ejected 1"]);
+		expect(forge.main()).toBe(base);
+		expect(pull.closed).not.toBe(true);
+		expect(existsSync(fallback)).toBe(false);
+		if (mode === "held") {
+			expect(pull.autoMerge).toEqual(pick);
+			expect(forge.comment(1)).toBeUndefined();
+		} else {
+			expect(pull.landing).toBe(false);
+			expect(forge.comment(1)).toContain("<!-- quest land: caused_by -->");
+		}
+	});
 
 	test.each(["withdrawn", "closed", "re-armed"])(
 		"a fork's interrupted fallback drops a pick %s after the queue snapshot",
 		async (mode) => {
 			const { forge, queue, pass, hooks, intercept } = setup();
-			const pull = forge.pull(
-				"Fork",
-				{ "fork.txt": "yes" },
-				{ contributor: "friend", edits: false },
-			);
+			const pull = forge.pull("Fork", { "fork.txt": "yes" }, { contributor: "friend", edits: false });
 			forge.advance({ "base.txt": "new" });
 			const base = forge.main();
 			expect(await pass()).toEqual(["building 1"]);
@@ -312,20 +239,14 @@ describe.skipIf(process.platform === "win32")("the watcher's own queue", () => {
 				if (changed || !url.endsWith("/graphql")) return;
 				return real().then(async (response) => {
 					// The first snapshot still lists the saved pick. The next read sees the change.
-					const snapshot = (await response.clone().json()) as {
-						data?: { repository?: { queue?: unknown } };
-					};
+					const snapshot = (await response.clone().json()) as { data?: { repository?: { queue?: unknown } } };
 					if (snapshot.data?.repository?.queue) {
 						changed = true;
 						if (mode === "withdrawn") {
 							pull.landing = false;
 							delete pull.autoMerge;
 						} else if (mode === "closed") pull.closed = true;
-						else
-							pull.autoMerge = {
-								...pull.autoMerge!,
-								enabledAt: "2026-10-26T00:00:59Z",
-							};
+						else pull.autoMerge = { ...pull.autoMerge!, enabledAt: "2026-10-26T00:00:59Z" };
 					}
 					return response;
 				});
@@ -333,9 +254,7 @@ describe.skipIf(process.platform === "win32")("the watcher's own queue", () => {
 			const result = await pass();
 			expect(changed).toBe(true);
 			expect(forge.main()).toBe(base);
-			expect(result).toEqual(
-				mode === "re-armed" ? ["left 1", "building 1"] : ["left 1"],
-			);
+			expect(result).toEqual(mode === "re-armed" ? ["left 1", "building 1"] : ["left 1"]);
 			expect(pull.closed === true).toBe(mode === "closed");
 			expect(forge.comment(1)).toBeUndefined();
 			expect(existsSync(fallback)).toBe(false);
@@ -363,9 +282,7 @@ describe.skipIf(process.platform === "win32")("the watcher's own queue", () => {
 				expect(await pass()).toEqual(["refused 1"]);
 				expect(pauses).toEqual([1000, 2000, 4000, 8000]);
 				expect(forge.comment(1)).toContain("Repository not found");
-				expect(forge.comment(1)).toContain(
-					"<!-- quest land: merge_refused -->",
-				);
+				expect(forge.comment(1)).toContain("<!-- quest land: merge_refused -->");
 				expect(pull.merged).toBeFalsy();
 			}
 		},
@@ -384,33 +301,16 @@ describe.skipIf(process.platform === "win32")("the watcher's own queue", () => {
 	// A maintainer disarms the PR during a retry's backoff while the commit stays the head, so the pinned
 	// merge would still succeed.
 	test.each([
-		[
-			"a stale head after the gate's push",
-			409,
-			"Head branch was modified",
-			true,
-		],
-		[
-			"a stale conflict report on the pin",
-			405,
-			"Pull Request has merge conflicts",
-			true,
-		],
-		[
-			"a 405 while GitHub recomputes",
-			405,
-			"Pull Request is not mergeable",
-			true,
-		],
+		["a stale head after the gate's push", 409, "Head branch was modified", true],
+		["a stale conflict report on the pin", 405, "Pull Request has merge conflicts", true],
+		["a 405 while GitHub recomputes", 405, "Pull Request is not mergeable", true],
 		["a base that moved", 409, "Base branch was modified", false],
 	] as const)(
 		"a pick withdrawn during the backoff of %s merges nothing more",
 		async (_, status, message, prepared) => {
 			const context = setup();
 			const { forge, pass, pauses, hooks } = context;
-			const pull = prepared
-				? await behind(context)
-				: forge.pull("Plain", { "plain.txt": "yes" });
+			const pull = prepared ? await behind(context) : forge.pull("Plain", { "plain.txt": "yes" });
 			if (!prepared) {
 				await pass();
 				report(forge, 1, "SUCCESS");
@@ -427,13 +327,9 @@ describe.skipIf(process.platform === "win32")("the watcher's own queue", () => {
 			expect(pull.merged).toBeFalsy();
 			// The queue check stays on the head the pick was tested at, which a prepared push moved on from.
 			const check = forge.repo
-				.checkRuns!.filter(
-					(run) => run.name === QUEUE_CHECK && run.head_sha === tested,
-				)
+				.checkRuns!.filter((run) => run.name === QUEUE_CHECK && run.head_sha === tested)
 				.at(-1)!;
-			expect(`${check.conclusion} ${String(check.output.title)}`).toBe(
-				"neutral Left the queue",
-			);
+			expect(`${check.conclusion} ${String(check.output.title)}`).toBe("neutral Left the queue");
 			expect(forge.comment(1)).toBeUndefined();
 		},
 	);
@@ -442,41 +338,31 @@ describe.skipIf(process.platform === "win32")("the watcher's own queue", () => {
 	test.each([
 		[
 			"a rate-limit wait",
-			() =>
-				Response.json(
-					{ message: "rate limit" },
-					{ status: 429, headers: { "retry-after": "60" } },
-				),
+			() => Response.json({ message: "rate limit" }, { status: 429, headers: { "retry-after": "60" } }),
 		],
-		[
-			"a 5xx pause",
-			() => Response.json({ message: "Server Error" }, { status: 502 }),
-		],
-	] as const)(
-		"a pick withdrawn during the client's %s is not merged by its resend",
-		async (_, failure) => {
-			const { forge, pass, pauses, hooks, intercept } = setup();
-			const pull = forge.pull("Plain", { "plain.txt": "yes" });
-			await pass();
-			report(forge, 1, "SUCCESS");
-			const sent: number[] = [];
-			intercept.push((url, real) => {
-				if (!url.endsWith("/pulls/1/merge")) return;
-				sent.push(1);
-				return sent.length === 1 ? Promise.resolve(failure()) : real();
-			});
-			hooks.pause = () => {
-				pull.landing = false;
-				delete pull.autoMerge;
-			};
-			expect(await pass()).toEqual(["refused 1"]);
-			expect(pauses).toHaveLength(1);
-			expect(sent).toHaveLength(1);
-			expect(pull.merged).toBeFalsy();
-			expect(shown(forge)[1]).toBe("neutral Left the queue");
-			expect(forge.comment(1)).toBeUndefined();
-		},
-	);
+		["a 5xx pause", () => Response.json({ message: "Server Error" }, { status: 502 })],
+	] as const)("a pick withdrawn during the client's %s is not merged by its resend", async (_, failure) => {
+		const { forge, pass, pauses, hooks, intercept } = setup();
+		const pull = forge.pull("Plain", { "plain.txt": "yes" });
+		await pass();
+		report(forge, 1, "SUCCESS");
+		const sent: number[] = [];
+		intercept.push((url, real) => {
+			if (!url.endsWith("/pulls/1/merge")) return;
+			sent.push(1);
+			return sent.length === 1 ? Promise.resolve(failure()) : real();
+		});
+		hooks.pause = () => {
+			pull.landing = false;
+			delete pull.autoMerge;
+		};
+		expect(await pass()).toEqual(["refused 1"]);
+		expect(pauses).toHaveLength(1);
+		expect(sent).toHaveLength(1);
+		expect(pull.merged).toBeFalsy();
+		expect(shown(forge)[1]).toBe("neutral Left the queue");
+		expect(forge.comment(1)).toBeUndefined();
+	});
 
 	test("a pick still armed after the client's 5xx pause is merged by its resend", async () => {
 		const { forge, pass, intercept } = setup();
@@ -487,9 +373,7 @@ describe.skipIf(process.platform === "win32")("the watcher's own queue", () => {
 		intercept.push((url) => {
 			if (!url.endsWith("/pulls/1/merge") || failed) return;
 			failed = true;
-			return Promise.resolve(
-				Response.json({ message: "Server Error" }, { status: 502 }),
-			);
+			return Promise.resolve(Response.json({ message: "Server Error" }, { status: 502 }));
 		});
 		expect(await pass()).toEqual(["landed 1"]);
 		expect(pull.merged).toBe(true);
@@ -500,11 +384,7 @@ describe.skipIf(process.platform === "win32")("the watcher's own queue", () => {
 		const { forge, pass, hooks } = context;
 		const pull = await behind(context);
 		pull.mergeRefusals = [{ status: 409, message: "Head branch was modified" }];
-		hooks.pause = () =>
-			void (pull.autoMerge = {
-				...pull.autoMerge!,
-				enabledAt: "2026-10-26T00:00:59Z",
-			});
+		hooks.pause = () => void (pull.autoMerge = { ...pull.autoMerge!, enabledAt: "2026-10-26T00:00:59Z" });
 		expect(await pass()).toEqual(["refused 1"]);
 		expect(forge.merges).toHaveLength(1);
 		expect(pull.merged).toBeFalsy();
@@ -517,9 +397,7 @@ describe.skipIf(process.platform === "win32")("the watcher's own queue", () => {
 		const { forge, pass, pauses, hooks } = context;
 		const pull = await behind(context);
 		const pin = pull.head;
-		pull.mergeRefusals = [
-			{ status: 405, message: "Pull Request has merge conflicts" },
-		];
+		pull.mergeRefusals = [{ status: 405, message: "Pull Request has merge conflicts" }];
 		const seen: (string | undefined)[] = [];
 		forge.beforeMerge = () => void seen.push(pull.head);
 		// The first token is the base-merge push; GitHub misses it for the merge, the re-read, and the pick's re-check.

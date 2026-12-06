@@ -46,11 +46,7 @@ const refusalPath = (state: string, url: string, token: string) =>
 	join(state, "transcripts-refused", digest(`${url}\0${token}`));
 
 /** Whether the sender has seen the origin refuse transcript uploads for this token. */
-export function transcriptsRefused(
-	url: string,
-	token: string,
-	env: NodeJS.ProcessEnv,
-): boolean {
+export function transcriptsRefused(url: string, token: string, env: NodeJS.ProcessEnv): boolean {
 	return existsSync(refusalPath(logDirectory("records", env), url, token));
 }
 
@@ -58,17 +54,9 @@ export function transcriptsRefused(
  * Whether the person signed in with `token` agreed to transcript uploads at `url` and the origin has not refused them
  * for it: the one consent both transcripts and the decision records read from them are sent under.
  */
-export function transcriptsAllowed(
-	url: string,
-	token: string,
-	env: NodeJS.ProcessEnv,
-): boolean {
+export function transcriptsAllowed(url: string, token: string, env: NodeJS.ProcessEnv): boolean {
 	const login = loginFor(url, env);
-	return (
-		login?.token === token &&
-		login.transcripts &&
-		!transcriptsRefused(url, token, env)
-	);
+	return login?.token === token && login.transcripts && !transcriptsRefused(url, token, env);
 }
 
 /**
@@ -78,9 +66,7 @@ export function transcriptsAllowed(
  * may pass, 5xx, 401, 404, or 429, throws, so the group's records and transcripts are retried; any other refusal is said
  * and not retried until the transcript changes.
  */
-export async function sendTranscripts(
-	uploads: TranscriptUploads,
-): Promise<string[]> {
+export async function sendTranscripts(uploads: TranscriptUploads): Promise<string[]> {
 	const { env, url, token, state } = uploads;
 	const allowed = () => transcriptsAllowed(url, token, env);
 	if (!allowed()) return [];
@@ -94,17 +80,8 @@ export async function sendTranscripts(
 		// Another host's transcript is not on this one; one with no ID has no path to upload to.
 		if (s.host !== null || s.id === null || s.files.length === 0) continue;
 		// Kixel Quest keeps no transcript of a session whose record it left out.
-		if (
-			refusedRecords.some((line) =>
-				line.startsWith(`session ${s.harness} ${s.id}:`),
-			)
-		)
-			continue;
-		const sent = join(
-			state,
-			"transcripts",
-			digest(JSON.stringify([url, s.harness, s.id])),
-		);
+		if (refusedRecords.some((line) => line.startsWith(`session ${s.harness} ${s.id}:`))) continue;
+		const sent = join(state, "transcripts", digest(JSON.stringify([url, s.harness, s.id])));
 		let stamp: object;
 		try {
 			// The token and repository too: a new agreement or a moved record needs the copy sent again.
@@ -127,9 +104,7 @@ export async function sendTranscripts(
 		if (!allowed()) return notes;
 		if (body === "missing") continue;
 		if (body === "over") {
-			notes.push(
-				`${s.harness} session ${s.id}'s transcript is over 100 MiB gzipped, so it was not uploaded`,
-			);
+			notes.push(`${s.harness} session ${s.id}'s transcript is over 100 MiB gzipped, so it was not uploaded`);
 			writeObject(sent, stamp);
 			continue;
 		}
@@ -145,13 +120,9 @@ export async function sendTranscripts(
 			// A redirect could carry the transcript off the origin the person agreed to.
 			redirect: "error",
 		});
-		const said = async () =>
-			`${endpoint} answered ${response.status}: ${(await response.text()).slice(0, 500)}`;
+		const said = async () => `${endpoint} answered ${response.status}: ${(await response.text()).slice(0, 500)}`;
 		if (response.status === 403) {
-			mkdirSync(join(state, "transcripts-refused"), {
-				recursive: true,
-				mode: 0o700,
-			});
+			mkdirSync(join(state, "transcripts-refused"), { recursive: true, mode: 0o700 });
 			writeFileSync(refused, "");
 			notes.push(
 				`${url} no longer stores this person's transcripts, so this host uploads none until \`quest login\``,
@@ -159,12 +130,8 @@ export async function sendTranscripts(
 			return notes;
 		}
 		// A 404 says the record it just took is not derived yet, which a later replay fixes.
-		if (response.status >= 500 || [401, 404, 429].includes(response.status))
-			throw new Error(await said());
-		if (!response.ok)
-			notes.push(
-				`${s.harness} session ${s.id}'s transcript was not uploaded: ${await said()}`,
-			);
+		if (response.status >= 500 || [401, 404, 429].includes(response.status)) throw new Error(await said());
+		if (!response.ok) notes.push(`${s.harness} session ${s.id}'s transcript was not uploaded: ${await said()}`);
 		writeObject(sent, stamp);
 	}
 	return notes;
@@ -173,13 +140,8 @@ export async function sendTranscripts(
 /** The `refused` lines of a records upload's acknowledgement, failing on one that is not `{"refused": [string]}`. */
 function refusedOf(acknowledged: unknown, url: string): string[] {
 	const refused = (acknowledged as { refused?: unknown } | null)?.refused;
-	if (
-		!Array.isArray(refused) ||
-		!refused.every((line) => typeof line === "string")
-	)
-		throw new Error(
-			`${url}/records answered 200 without a list of the records it refused`,
-		);
+	if (!Array.isArray(refused) || !refused.every((line) => typeof line === "string"))
+		throw new Error(`${url}/records answered 200 without a list of the records it refused`);
 	return refused;
 }
 
@@ -189,10 +151,7 @@ class Over extends Error {}
  * `files` concatenated and gzipped, or "over" once that passes {@link TRANSCRIPT_LIMIT}, or "missing" when a file is
  * gone. It streams through a private file under `state`, so the sender holds at most the limit, never the transcript.
  */
-async function gzipped(
-	files: string[],
-	state: string,
-): Promise<Buffer | "over" | "missing"> {
+async function gzipped(files: string[], state: string): Promise<Buffer | "over" | "missing"> {
 	const dir = join(state, "transcripts", "gzip");
 	mkdirSync(dir, { recursive: true, mode: 0o700 });
 	const path = join(dir, randomUUID());
@@ -207,12 +166,7 @@ async function gzipped(
 		for (const file of files) yield* createReadStream(file);
 	}
 	try {
-		await pipeline(
-			source(),
-			createGzip(),
-			cap,
-			createWriteStream(path, { mode: 0o600 }),
-		);
+		await pipeline(source(), createGzip(), cap, createWriteStream(path, { mode: 0o600 }));
 		return readFileSync(path);
 	} catch (error) {
 		if (error instanceof Over) return "over";

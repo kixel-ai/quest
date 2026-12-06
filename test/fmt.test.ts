@@ -33,18 +33,13 @@ function setup(
 	treefmt = true,
 ): { dir: string; env: NodeJS.ProcessEnv; log: () => string[] } {
 	const dir = initRepository(tempDir());
-	for (const [path, text] of Object.entries(files))
-		writeFileSync(join(dir, path), text);
+	for (const [path, text] of Object.entries(files)) writeFileSync(join(dir, path), text);
 	const bin = tempDir();
 	const log = join(bin, "log");
 	const stub = (name: string, body: string) =>
-		writeFileSync(
-			join(bin, name),
-			`#!/bin/sh\necho "${name} $* in $PWD" >> ${quote(log)}\n${body}\n`,
-			{
-				mode: 0o755,
-			},
-		);
+		writeFileSync(join(bin, name), `#!/bin/sh\necho "${name} $* in $PWD" >> ${quote(log)}\n${body}\n`, {
+			mode: 0o755,
+		});
 	stub(
 		"nix",
 		[
@@ -61,8 +56,7 @@ function setup(
 		dir,
 		// Without treefmt, nothing else on PATH either, such as the dev shell's own.
 		env: { PATH: treefmt ? `${bin}:${process.env.PATH}` : bin },
-		log: () =>
-			existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : [],
+		log: () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : []),
 	};
 }
 
@@ -84,27 +78,15 @@ test.if(posix)(
 		expect(fmt(inside.dir, [], { ...shell, TREEFMT_EXIT: "3" })).toBe(3);
 		expect(inside.log()).toEqual([
 			`nix path-info --derivation ${inside.dir}#devShells.${nixSystem()}.default in ${inside.dir}`,
-			expect.stringMatching(
-				/^nix derivation show \/nix\/store\/shell\.drv in /,
-			),
+			expect.stringMatching(/^nix derivation show \/nix\/store\/shell\.drv in /),
 			`treefmt  in ${inside.dir}`,
 		]);
 		// Another repository's dev shell holds another formatter, with no evaluation, and so does another flake's
 		// entered here, such as `nix develop ../other`.
-		expect(fmt(inside.dir, [], { ...shell, QUEST_DEV_SHELL: tempDir() })).toBe(
-			0,
-		);
-		const throughNix = [
-			expect.stringMatching(/^nix develop /),
-			`treefmt  in ${inside.dir}`,
-		];
+		expect(fmt(inside.dir, [], { ...shell, QUEST_DEV_SHELL: tempDir() })).toBe(0);
+		const throughNix = [expect.stringMatching(/^nix develop /), `treefmt  in ${inside.dir}`];
 		expect(inside.log().slice(3)).toEqual(throughNix);
-		expect(
-			fmt(inside.dir, [], {
-				...shell,
-				nativeBuildInputs: "/nix/store/other-treefmt",
-			}),
-		).toBe(0);
+		expect(fmt(inside.dir, [], { ...shell, nativeBuildInputs: "/nix/store/other-treefmt" })).toBe(0);
 		expect(inside.log().slice(5)).toEqual([
 			expect.stringMatching(/^nix path-info /),
 			expect.stringMatching(/^nix derivation show /),
@@ -112,102 +94,56 @@ test.if(posix)(
 		]);
 		// Without Nix, as the justfile runs host tools, the marker alone counts.
 		const host = tempDir();
-		writeFileSync(join(host, "treefmt"), "#!/bin/sh\nexit 4\n", {
-			mode: 0o755,
-		});
-		expect(
-			fmt(inside.dir, [], { PATH: host, QUEST_DEV_SHELL: inside.dir }),
-		).toBe(4);
+		writeFileSync(join(host, "treefmt"), "#!/bin/sh\nexit 4\n", { mode: 0o755 });
+		expect(fmt(inside.dir, [], { PATH: host, QUEST_DEV_SHELL: inside.dir })).toBe(4);
 	},
 );
 
-test.if(posix)(
-	"treefmt needs flake.nix outside the dev shell, and treefmt inside it",
-	() => {
-		const bare = setup({});
-		expect(() => fmt(bare.dir, [], bare.env)).toThrow(
-			`quest fmt runs treefmt in the repository's Nix dev shell, but ${bare.dir} has no flake.nix; declare [fmt] in quest.toml to format without it`,
-		);
-		const shell = setup({ "flake.nix": "{}" }, false);
-		expect(() =>
-			fmt(shell.dir, [], {
-				...shell.env,
-				...TOOLCHAIN,
-				QUEST_DEV_SHELL: shell.dir,
-			}),
-		).toThrow(
-			"no treefmt on PATH in this repository's dev shell; build it with quest.lib.mkFlake, or declare [fmt] in quest.toml",
-		);
-		expect(shell.log().filter((line) => !line.startsWith("nix "))).toEqual([]);
-	},
-);
+test.if(posix)("treefmt needs flake.nix outside the dev shell, and treefmt inside it", () => {
+	const bare = setup({});
+	expect(() => fmt(bare.dir, [], bare.env)).toThrow(
+		`quest fmt runs treefmt in the repository's Nix dev shell, but ${bare.dir} has no flake.nix; declare [fmt] in quest.toml to format without it`,
+	);
+	const shell = setup({ "flake.nix": "{}" }, false);
+	expect(() => fmt(shell.dir, [], { ...shell.env, ...TOOLCHAIN, QUEST_DEV_SHELL: shell.dir })).toThrow(
+		"no treefmt on PATH in this repository's dev shell; build it with quest.lib.mkFlake, or declare [fmt] in quest.toml",
+	);
+	expect(shell.log().filter((line) => !line.startsWith("nix "))).toEqual([]);
+});
 
-test.if(posix)(
-	"quest.toml's [fmt] replaces treefmt, with its environment and the arguments",
-	() => {
-		const out = join(tempDir(), "out");
-		const task = (extra: string) =>
-			`[fmt]\nrun = 'echo "$GREETING $# $1 $PWD" >> ${out}'\nenvironment = { GREETING = "hi" }\n${extra}`;
-		const plain = setup({ "quest.toml": task("nix = false\n") });
-		mkdirSync(join(plain.dir, "sub"));
-		expect(fmt(join(plain.dir, "sub"), ["a b", "c"], plain.env)).toBe(0);
-		expect(plain.log()).toEqual([]);
-		const nixed = setup({ "flake.nix": "{}", "quest.toml": task("") });
-		expect(fmt(nixed.dir, ["x"], nixed.env)).toBe(0);
-		expect(nixed.log()).toEqual([
-			`nix develop ${nixed.dir} --command env GREETING=hi bash -eo pipefail -c echo "$GREETING $# $1 $PWD" >> ${out} quest-fmt x in ${nixed.dir}`,
-		]);
-		// From the root, as quest test runs a test.
-		expect(readFileSync(out, "utf8")).toBe(
-			`hi 2 a b ${plain.dir}\nhi 1 x ${nixed.dir}\n`,
-		);
+test.if(posix)("quest.toml's [fmt] replaces treefmt, with its environment and the arguments", () => {
+	const out = join(tempDir(), "out");
+	const task = (extra: string) =>
+		`[fmt]\nrun = 'echo "$GREETING $# $1 $PWD" >> ${out}'\nenvironment = { GREETING = "hi" }\n${extra}`;
+	const plain = setup({ "quest.toml": task("nix = false\n") });
+	mkdirSync(join(plain.dir, "sub"));
+	expect(fmt(join(plain.dir, "sub"), ["a b", "c"], plain.env)).toBe(0);
+	expect(plain.log()).toEqual([]);
+	const nixed = setup({ "flake.nix": "{}", "quest.toml": task("") });
+	expect(fmt(nixed.dir, ["x"], nixed.env)).toBe(0);
+	expect(nixed.log()).toEqual([
+		`nix develop ${nixed.dir} --command env GREETING=hi bash -eo pipefail -c echo "$GREETING $# $1 $PWD" >> ${out} quest-fmt x in ${nixed.dir}`,
+	]);
+	// From the root, as quest test runs a test.
+	expect(readFileSync(out, "utf8")).toBe(`hi 2 a b ${plain.dir}\nhi 1 x ${nixed.dir}\n`);
 
-		const broken = setup({ "quest.toml": "[fmt]\nnix = false\n" });
-		expect(() => fmt(broken.dir, [], broken.env)).toThrow(
-			"quest.toml: [fmt]: missing `run`",
-		);
-		// A [tests.fmt] is a test like any other, not a formatter.
-		const tested = setup(
-			{
-				"quest.toml": '[tests.fmt]\ntier = "pr"\nrun = "exit 1"\nnix = false\n',
-			},
-			false,
-		);
-		expect(() => fmt(tested.dir, [], tested.env)).toThrow(
-			"has no flake.nix; declare [fmt] in quest.toml",
-		);
-		// As quest test --only refuses a test for another operating system.
-		const elsewhere = setup({
-			"quest.toml": task(
-				`nix = false\nos = ["${nativeOs() === "windows" ? "linux" : "windows"}"]\n`,
-			),
-		});
-		expect(() => fmt(elsewhere.dir, [], elsewhere.env)).toThrow(
-			"quest.toml: [fmt] runs only on",
-		);
-		expect(elsewhere.log()).toEqual([]);
-	},
-);
+	const broken = setup({ "quest.toml": "[fmt]\nnix = false\n" });
+	expect(() => fmt(broken.dir, [], broken.env)).toThrow("quest.toml: [fmt]: missing `run`");
+	// A [tests.fmt] is a test like any other, not a formatter.
+	const tested = setup({ "quest.toml": '[tests.fmt]\ntier = "pr"\nrun = "exit 1"\nnix = false\n' }, false);
+	expect(() => fmt(tested.dir, [], tested.env)).toThrow("has no flake.nix; declare [fmt] in quest.toml");
+	// As quest test --only refuses a test for another operating system.
+	const elsewhere = setup({
+		"quest.toml": task(`nix = false\nos = ["${nativeOs() === "windows" ? "linux" : "windows"}"]\n`),
+	});
+	expect(() => fmt(elsewhere.dir, [], elsewhere.env)).toThrow("quest.toml: [fmt] runs only on");
+	expect(elsewhere.log()).toEqual([]);
+});
 
 test("every argument after fmt is the formatter's, even flags Quest also parses", () => {
-	expect(argumentBoundary(["fmt", "--version", "--help"])).toEqual([
-		"fmt",
-		"--",
-		"--version",
-		"--help",
-	]);
-	expect(argumentBoundary(["--root", "r", "fmt"])).toEqual([
-		"--root",
-		"r",
-		"fmt",
-		"--",
-	]);
+	expect(argumentBoundary(["fmt", "--version", "--help"])).toEqual(["fmt", "--", "--version", "--help"]);
+	expect(argumentBoundary(["--root", "r", "fmt"])).toEqual(["--root", "r", "fmt", "--"]);
 	// A --root after fmt is the formatter's too.
-	expect(argumentBoundary(["fmt", "--root", "packages/ui"])).toEqual([
-		"fmt",
-		"--",
-		"--root",
-		"packages/ui",
-	]);
+	expect(argumentBoundary(["fmt", "--root", "packages/ui"])).toEqual(["fmt", "--", "--root", "packages/ui"]);
 	expect(argumentBoundary(["fmt", "--", "-x"])).toEqual(["fmt", "--", "-x"]);
 });

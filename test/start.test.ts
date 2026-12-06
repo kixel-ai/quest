@@ -20,16 +20,8 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 
 import { claims, openDrafts, target } from "../packages/cli/src/claims";
 import { QUEUE_APP, landedComment } from "../packages/core/src/github/claims";
-import {
-	githubRepository,
-	readRemote,
-	remoteRepository,
-} from "../packages/cli/src/github";
-import {
-	type GitHubDependencies,
-	type ObjectValue,
-	reading,
-} from "../packages/core/src/github/client";
+import { githubRepository, readRemote, remoteRepository } from "../packages/cli/src/github";
+import { type GitHubDependencies, type ObjectValue, reading } from "../packages/core/src/github/client";
 import { GitHubForge } from "../packages/core/src/github/forge";
 import { type Output, main } from "../packages/cli/src/main";
 import { Refusal, type Repository } from "../packages/core/src/core";
@@ -38,16 +30,7 @@ import { pullModels } from "../packages/cli/src/review-record";
 import { releaseQuest, startQuest } from "../packages/cli/src/start";
 import { Worktrees } from "../packages/cli/src/worktree";
 import { ago } from "../packages/core/src/github/hold";
-import {
-	EPIC_README,
-	GIT_SETTINGS,
-	TWO,
-	Tree,
-	configure,
-	initRepository,
-	template,
-	tempDir,
-} from "./fixture";
+import { EPIC_README, GIT_SETTINGS, TWO, Tree, configure, initRepository, template, tempDir } from "./fixture";
 import { FakeKixelQuest, KIXEL, kixelEnv } from "./kixel-fakes";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";
 
@@ -64,19 +47,11 @@ beforeEach(() => {
 /** Where a claim from `work`, on the default branch, puts the worktree for `BRANCH`. */
 function worktreeOf(work: string, branch = BRANCH): string {
 	const hash = createHash("sha256").update(branch).digest("hex").slice(0, 8);
-	return join(
-		realpathSync.native(work),
-		".worktrees",
-		`${branch.replaceAll("/", "-").slice(0, 100)}-${hash}`,
-	);
+	return join(realpathSync.native(work), ".worktrees", `${branch.replaceAll("/", "-").slice(0, 100)}-${hash}`);
 }
 
 function git(cwd: string, ...args: string[]): string {
-	return execFileSync("git", args, {
-		cwd,
-		encoding: "utf8",
-		stdio: ["ignore", "pipe", "pipe"],
-	}).trim();
+	return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 }
 
 /** A bare repository whose default branch holds the baseline tree. */
@@ -101,8 +76,7 @@ const baselineClone = template((dir) => {
 function clone(url: string, routes: Record<string, string> = {}): string {
 	const dir = baselineClone();
 	configure(dir, { "remote.origin.url": url });
-	for (const [from, to] of Object.entries(routes))
-		configure(dir, { [`url.${to}.insteadOf`]: from });
+	for (const [from, to] of Object.entries(routes)) configure(dir, { [`url.${to}.insteadOf`]: from });
 	return dir;
 }
 
@@ -128,9 +102,7 @@ class FakeGitHub {
 	readonly repos = new Map<string, ObjectValue>();
 	readonly pulls: Pull[] = [];
 	/** The status of each `owner/repo/path` contents lookup on a default branch; any other path is a 404. */
-	readonly files = new Map<string, number>([
-		["example/project/quest/README.md", 200],
-	]);
+	readonly files = new Map<string, number>([["example/project/quest/README.md", 200]]);
 	/** The `tip...head` comparisons the forge answers `ahead` to, as for a head this clone never fetched. */
 	readonly compares = new Set<string>();
 	/** Runs after each PR is created, as when another claimer opens one at the same moment. */
@@ -165,12 +137,7 @@ class FakeGitHub {
 	}
 
 	/** Open a PR as another contributor, `minutes` before now. */
-	open(
-		base: string,
-		ref: string,
-		headRepo: string,
-		options: Partial<Pull> = {},
-	): Pull {
+	open(base: string, ref: string, headRepo: string, options: Partial<Pull> = {}): Pull {
 		const number = this.pulls.length + 1;
 		const pull: Pull = {
 			number,
@@ -198,9 +165,7 @@ class FakeGitHub {
 	}
 
 	open_(base: string): Pull[] {
-		return this.pulls.filter(
-			(pull) => pull.base === base && pull.state === "open",
-		);
+		return this.pulls.filter((pull) => pull.base === base && pull.state === "open");
 	}
 
 	/** The listing's `state` (default open) and `head` (`owner:ref`) filters. */
@@ -211,16 +176,13 @@ class FakeGitHub {
 			(pull) =>
 				pull.base === base &&
 				(state === "all" || pull.state === state) &&
-				(head === null ||
-					`${pull.head.repo?.full_name.split("/")[0]}:${pull.head.ref}` ===
-						head),
+				(head === null || `${pull.head.repo?.full_name.split("/")[0]}:${pull.head.ref}` === head),
 		);
 	}
 
 	deps(): GitHubDependencies {
 		return {
-			fetch: async (input, init) =>
-				this.handle(new URL(String(input)), init ?? {}),
+			fetch: async (input, init) => this.handle(new URL(String(input)), init ?? {}),
 			now: () => this.clock,
 			sleep: async () => undefined,
 			token: "token",
@@ -231,11 +193,8 @@ class FakeGitHub {
 
 	private handle(url: URL, init: RequestInit): Response {
 		const method = init.method ?? "GET";
-		const body = init.body
-			? (JSON.parse(String(init.body)) as ObjectValue)
-			: {};
-		const json = (status: number, value: unknown) =>
-			new Response(JSON.stringify(value), { status });
+		const body = init.body ? (JSON.parse(String(init.body)) as ObjectValue) : {};
+		const json = (status: number, value: unknown) => new Response(JSON.stringify(value), { status });
 		let match = /^\/repos\/([^/]+\/[^/]+)$/.exec(url.pathname);
 		if (match && method === "GET") {
 			const repo = this.repos.get(match[1]);
@@ -243,29 +202,18 @@ class FakeGitHub {
 		}
 		match = /^\/repos\/([^/]+\/[^/]+)\/contents\/(.+)$/.exec(url.pathname);
 		if (match && method === "GET") {
-			const status =
-				this.files.get(`${match[1]}/${decodeURIComponent(match[2])}`) ?? 404;
-			return json(
-				status,
-				status === 200
-					? { type: "file", path: match[2] }
-					: { message: "Not Found" },
-			);
+			const status = this.files.get(`${match[1]}/${decodeURIComponent(match[2])}`) ?? 404;
+			return json(status, status === 200 ? { type: "file", path: match[2] } : { message: "Not Found" });
 		}
 		match = /^\/repos\/([^/]+\/[^/]+)\/pulls$/.exec(url.pathname);
 		// GitHub names the base branch where this fake keeps the base repository.
 		if (match && method === "GET")
 			return json(
 				200,
-				this.list(match[1], url.searchParams).map((pull) => ({
-					...pull,
-					base: { ref: pull.into ?? "main" },
-				})),
+				this.list(match[1], url.searchParams).map((pull) => ({ ...pull, base: { ref: pull.into ?? "main" } })),
 			);
 		if (match && method === "POST") {
-			const [owner, ref] = String(body.head).includes(":")
-				? String(body.head).split(":")
-				: [null, body.head];
+			const [owner, ref] = String(body.head).includes(":") ? String(body.head).split(":") : [null, body.head];
 			const headRepo = owner ? `${owner}/${match[1].split("/")[1]}` : match[1];
 			const pull = this.open(match[1], String(ref), headRepo, {
 				draft: body.draft === true,
@@ -274,36 +222,23 @@ class FakeGitHub {
 			this.onCreate?.();
 			return json(201, { ...pull, title: body.title, baseRef: body.base });
 		}
-		match = /^\/repos\/([^/]+\/[^/]+)\/issues\/(\d+)\/comments$/.exec(
-			url.pathname,
-		);
+		match = /^\/repos\/([^/]+\/[^/]+)\/issues\/(\d+)\/comments$/.exec(url.pathname);
 		if (match && method === "GET") {
-			const pull = this.pulls.find(
-				(p) => p.base === match![1] && p.number === Number(match![2]),
-			);
-			return pull
-				? json(200, pull.comments ?? [])
-				: json(404, { message: "Not Found" });
+			const pull = this.pulls.find((p) => p.base === match![1] && p.number === Number(match![2]));
+			return pull ? json(200, pull.comments ?? []) : json(404, { message: "Not Found" });
 		}
-		match =
-			/^\/repos\/([^/]+\/[^/]+)\/compare\/([0-9a-f]{40})\.\.\.([0-9a-f]{40}|[\w./-]+)$/.exec(
-				url.pathname,
-			);
+		match = /^\/repos\/([^/]+\/[^/]+)\/compare\/([0-9a-f]{40})\.\.\.([0-9a-f]{40}|[\w./-]+)$/.exec(url.pathname);
 		if (match && method === "GET")
 			return this.compares.has(`${match[2]}...${match[3]}`)
 				? json(200, { status: "ahead" })
 				: json(404, { message: "Not Found" });
 		match = /^\/repos\/([^/]+\/[^/]+)\/pulls\/(\d+)$/.exec(url.pathname);
 		if (match && method === "GET") {
-			const pull = this.pulls.find(
-				(p) => p.base === match![1] && p.number === Number(match![2]),
-			);
+			const pull = this.pulls.find((p) => p.base === match![1] && p.number === Number(match![2]));
 			return pull ? json(200, pull) : json(404, { message: "Not Found" });
 		}
 		if (match && method === "PATCH") {
-			const pull = this.pulls.find(
-				(p) => p.base === match![1] && p.number === Number(match![2]),
-			)!;
+			const pull = this.pulls.find((p) => p.base === match![1] && p.number === Number(match![2]))!;
 			Object.assign(pull, body);
 			return json(200, pull);
 		}
@@ -331,42 +266,21 @@ function land(work: string, files: Record<string, string | null>): void {
 }
 
 /** Claim `path` from `work` as `quest start` does, reading the upstream tree first. */
-async function start(
-	work: string,
-	github: FakeGitHub,
-	warnings: string[] = [],
-	path = ONE,
-) {
+async function start(work: string, github: FakeGitHub, warnings: string[] = [], path = ONE) {
 	const dependencies = deps(github, warnings);
-	return startQuest(
-		work,
-		await target(work, "origin", dependencies),
-		path,
-		"[S] One",
-		dependencies,
-	);
+	return startQuest(work, await target(work, "origin", dependencies), path, "[S] One", dependencies);
 }
 
 /** The branch tip on a bare repository, or "" when it is missing. */
 function tip(bare: string, branch = BRANCH): string {
-	return git(
-		bare,
-		"for-each-ref",
-		"--format=%(objectname)",
-		`refs/heads/${branch}`,
-	);
+	return git(bare, "for-each-ref", "--format=%(objectname)", `refs/heads/${branch}`);
 }
 
 /** Run the CLI and wait for it. */
-async function cli(
-	...args: string[]
-): Promise<{ code: number; stdout: string; stderr: string }> {
+async function cli(...args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
 	let stdout = "";
 	let stderr = "";
-	const out: Output = {
-		stdout: (text) => void (stdout += text),
-		stderr: (text) => void (stderr += text),
-	};
+	const out: Output = { stdout: (text) => void (stdout += text), stderr: (text) => void (stderr += text) };
 	const code = await main(args, out);
 	return { code, stdout, stderr };
 }
@@ -386,28 +300,18 @@ describe("start on GitHub", () => {
 		});
 		const base = git(bare, "rev-parse", "main");
 		expect(git(bare, "rev-parse", `${started.sha}^`)).toBe(base);
-		expect(git(bare, "rev-parse", `${started.sha}^{tree}`)).toBe(
-			git(bare, "rev-parse", `${base}^{tree}`),
-		);
+		expect(git(bare, "rev-parse", `${started.sha}^{tree}`)).toBe(git(bare, "rev-parse", `${base}^{tree}`));
 		expect(git(bare, "log", "-1", "--format=%B", started.sha)).toMatch(
 			/^chore\(quest\): claim quest\/m0\/epic\/one\.md\n\nQuest-Claim: [0-9a-f]{16}$/,
 		);
 		// The main clone stays on its default branch; the claim's worktree holds the branch.
 		expect(git(work, "symbolic-ref", "HEAD")).toBe("refs/heads/main");
-		expect(git(worktreeOf(work), "symbolic-ref", "HEAD")).toBe(
-			`refs/heads/${BRANCH}`,
-		);
+		expect(git(worktreeOf(work), "symbolic-ref", "HEAD")).toBe(`refs/heads/${BRANCH}`);
 		expect(git(worktreeOf(work), "rev-parse", "HEAD")).toBe(started.sha);
 		expect(github.pulls).toMatchObject([
-			{
-				base: "example/project",
-				head: { ref: BRANCH, repo: { full_name: "example/project" } },
-				draft: true,
-			},
+			{ base: "example/project", head: { ref: BRANCH, repo: { full_name: "example/project" } }, draft: true },
 		]);
-		expect(github.pulls[0].body).toBe(
-			`Claims [${ONE}](https://github.com/example/project/blob/main/${ONE}).`,
-		);
+		expect(github.pulls[0].body).toBe(`Claims [${ONE}](https://github.com/example/project/blob/main/${ONE}).`);
 	});
 
 	test("links the quest by its repository path when the tree is below the top level", async () => {
@@ -415,9 +319,7 @@ describe("start on GitHub", () => {
 		const work = tempDir();
 		initRepository(work);
 		mkdirSync(join(work, "sub"));
-		cpSync(join(Tree.baseline().path, "quest"), join(work, "sub", "quest"), {
-			recursive: true,
-		});
+		cpSync(join(Tree.baseline().path, "quest"), join(work, "sub", "quest"), { recursive: true });
 		git(work, "add", ".");
 		git(work, "commit", "-q", "-m", "seed");
 		git(work, "remote", "add", "origin", UPSTREAM);
@@ -426,9 +328,7 @@ describe("start on GitHub", () => {
 		const github = new FakeGitHub();
 
 		await start(join(work, "sub"), github);
-		expect(github.pulls[0].body).toBe(
-			`Claims [${ONE}](https://github.com/example/project/blob/main/sub/${ONE}).`,
-		);
+		expect(github.pulls[0].body).toBe(`Claims [${ONE}](https://github.com/example/project/blob/main/sub/${ONE}).`);
 	});
 
 	test("fast-forwards the quest branch a worktree already has checked out", async () => {
@@ -477,9 +377,7 @@ describe("start on GitHub", () => {
 		]);
 		expect(started.worktree).toBe(worktreeOf(work));
 		expect(git(work, "symbolic-ref", "HEAD")).toBe("refs/heads/main");
-		expect(git(started.worktree!, "symbolic-ref", "HEAD")).toBe(
-			`refs/heads/${BRANCH}`,
-		);
+		expect(git(started.worktree!, "symbolic-ref", "HEAD")).toBe(`refs/heads/${BRANCH}`);
 		expect(git(work, "rev-parse", BRANCH)).toBe(before);
 	});
 
@@ -491,9 +389,7 @@ describe("start on GitHub", () => {
 		const warnings: string[] = [];
 		const started = await start(work, new FakeGitHub(), warnings);
 		expect(warnings).toEqual([]);
-		expect(realpathSync.native(started.worktree!)).toBe(
-			realpathSync.native(elsewhere),
-		);
+		expect(realpathSync.native(started.worktree!)).toBe(realpathSync.native(elsewhere));
 		expect(git(elsewhere, "rev-parse", "HEAD")).toBe(started.sha);
 		expect(existsSync(join(work, ".worktrees"))).toBe(false);
 	});
@@ -553,9 +449,7 @@ describe("start on GitHub", () => {
 			const started = await start(work, new FakeGitHub(), [], `${branch}.md`);
 			expect(started.worktree).toBe(worktreeOf(work, branch));
 			expect(basename(started.worktree!).length).toBeLessThan(255);
-			expect(git(started.worktree!, "symbolic-ref", "HEAD")).toBe(
-				`refs/heads/${branch}`,
-			);
+			expect(git(started.worktree!, "symbolic-ref", "HEAD")).toBe(`refs/heads/${branch}`);
 		},
 	);
 
@@ -607,9 +501,7 @@ describe("start on GitHub", () => {
 		const started = await start(work, github);
 		expect(started.sha).not.toBe(landed);
 		expect(tip(bare)).toBe(started.sha);
-		expect(github.open_("example/project")).toMatchObject([
-			{ head: { ref: BRANCH } },
-		]);
+		expect(github.open_("example/project")).toMatchObject([{ head: { ref: BRANCH } }]);
 	});
 
 	/** A local `BRANCH` with two commits past main, as an earlier PR left it, checked out nowhere. */
@@ -634,9 +526,7 @@ describe("start on GitHub", () => {
 		const started = await start(work, github, warnings);
 		expect(warnings).toEqual([]);
 		expect(git(work, "rev-parse", BRANCH)).toBe(started.sha);
-		expect(git(started.worktree!, "symbolic-ref", "HEAD")).toBe(
-			`refs/heads/${BRANCH}`,
-		);
+		expect(git(started.worktree!, "symbolic-ref", "HEAD")).toBe(`refs/heads/${BRANCH}`);
 		expect(git(started.worktree!, "rev-parse", "HEAD")).toBe(started.sha);
 		expect(git(work, "rev-list", "--count", `main..${BRANCH}`)).toBe("1");
 	});
@@ -650,12 +540,7 @@ describe("start on GitHub", () => {
 		const commit = git(bare, "rev-parse", "main");
 		const at = new Date().toISOString();
 		const body = landedComment("main", commit, last, "https://example");
-		const marker = {
-			user: { login: QUEUE_APP },
-			body,
-			created_at: at,
-			updated_at: at,
-		};
+		const marker = { user: { login: QUEUE_APP }, body, created_at: at, updated_at: at };
 		github.closed("example/project", BRANCH, last, false).comments = [marker];
 		github.compares.add(`${commit}...main`);
 		const warnings: string[] = [];
@@ -673,18 +558,11 @@ describe("start on GitHub", () => {
 		git(elsewhere, "commit", "-q", "--allow-empty", "-m", "earlier");
 		writeFileSync(join(elsewhere, "scratch.txt"), "mine\n");
 		const github = new FakeGitHub();
-		github.closed(
-			"example/project",
-			BRANCH,
-			git(elsewhere, "rev-parse", "HEAD"),
-			true,
-		);
+		github.closed("example/project", BRANCH, git(elsewhere, "rev-parse", "HEAD"), true);
 		const warnings: string[] = [];
 		const started = await start(work, github, warnings);
 		expect(warnings).toEqual([]);
-		expect(realpathSync.native(started.worktree!)).toBe(
-			realpathSync.native(elsewhere),
-		);
+		expect(realpathSync.native(started.worktree!)).toBe(realpathSync.native(elsewhere));
 		expect(git(elsewhere, "rev-parse", "HEAD")).toBe(started.sha);
 		expect(existsSync(join(elsewhere, "scratch.txt"))).toBe(true);
 	});
@@ -730,12 +608,7 @@ describe("start on GitHub", () => {
 		git(elsewhere, "add", file);
 		writeFileSync(join(elsewhere, file), original);
 		const github = new FakeGitHub();
-		github.closed(
-			"example/project",
-			BRANCH,
-			git(elsewhere, "rev-parse", "HEAD"),
-			true,
-		);
+		github.closed("example/project", BRANCH, git(elsewhere, "rev-parse", "HEAD"), true);
 		await start(work, github);
 		expect(git(elsewhere, "diff", "--cached", "--name-only")).toBe(file);
 	});
@@ -763,18 +636,11 @@ describe("start on GitHub", () => {
 		git(elsewhere, "commit", "-q", "--allow-empty", "-m", "earlier");
 		git(work, "switch", "-q", "-c", "other");
 		const github = new FakeGitHub();
-		github.closed(
-			"example/project",
-			BRANCH,
-			git(elsewhere, "rev-parse", "HEAD"),
-			true,
-		);
+		github.closed("example/project", BRANCH, git(elsewhere, "rev-parse", "HEAD"), true);
 		const warnings: string[] = [];
 		const started = await start(work, github, warnings);
 		expect(warnings).toEqual([]);
-		expect(realpathSync.native(started.worktree!)).toBe(
-			realpathSync.native(elsewhere),
-		);
+		expect(realpathSync.native(started.worktree!)).toBe(realpathSync.native(elsewhere));
 		expect(git(elsewhere, "rev-parse", "HEAD")).toBe(started.sha);
 	});
 
@@ -830,15 +696,8 @@ describe("start on GitHub", () => {
 		mkdirSync(join(elsewhere, "deps/lib"), { recursive: true });
 		writeFileSync(join(elsewhere, "deps/lib/.git"), "gitdir: nowhere\n");
 		const github = new FakeGitHub();
-		github.closed(
-			"example/project",
-			BRANCH,
-			git(elsewhere, "rev-parse", "HEAD"),
-			true,
-		);
-		await expect(start(work, github)).rejects.toThrow(
-			/submodule deps\/lib at a pin the base has moved/,
-		);
+		github.closed("example/project", BRANCH, git(elsewhere, "rev-parse", "HEAD"), true);
+		await expect(start(work, github)).rejects.toThrow(/submodule deps\/lib at a pin the base has moved/);
 		expect(tip(bare)).toBe("");
 		expect(github.open_("example/project")).toEqual([]);
 	});
@@ -850,9 +709,7 @@ describe("start on GitHub", () => {
 		git(work, "worktree", "add", "-q", "-b", BRANCH, elsewhere, "main");
 		const github = new FakeGitHub();
 		rmSync(elsewhere, { recursive: true });
-		await expect(start(work, github)).rejects.toThrow(
-			/no longer exists; run git worktree prune/,
-		);
+		await expect(start(work, github)).rejects.toThrow(/no longer exists; run git worktree prune/);
 		expect(tip(bare)).toBe("");
 		expect(github.open_("example/project")).toEqual([]);
 	});
@@ -865,9 +722,7 @@ describe("start on GitHub", () => {
 		git(elsewhere, "commit", "-q", "--allow-empty", "-m", "unpushed attempt");
 		rmSync(elsewhere, { recursive: true });
 		const github = new FakeGitHub();
-		await expect(start(work, github)).rejects.toThrow(
-			/no longer exists; run git worktree prune/,
-		);
+		await expect(start(work, github)).rejects.toThrow(/no longer exists; run git worktree prune/);
 		expect(tip(bare)).toBe("");
 		expect(github.open_("example/project")).toEqual([]);
 	});
@@ -888,9 +743,7 @@ describe("start on GitHub", () => {
 		const { first, last } = leftover(work);
 		const github = new FakeGitHub();
 		github.closed("example/project", BRANCH, first, true);
-		await expect(start(work, github)).rejects.toThrow(
-			/has commits after .* merged, which no merged PR covers/,
-		);
+		await expect(start(work, github)).rejects.toThrow(/has commits after .* merged, which no merged PR covers/);
 		expect(tip(bare)).toBe("");
 		expect(github.open_("example/project")).toEqual([]);
 		expect(git(work, "rev-parse", BRANCH)).toBe(last);
@@ -902,16 +755,11 @@ describe("start on GitHub", () => {
 		const github = new FakeGitHub();
 		const closed = github.closed("example/project", BRANCH, tip(bare), false);
 		const work = clone(UPSTREAM, { [UPSTREAM]: bare });
-		const held = new Refusal(
-			`${ONE} is held by branch ${BRANCH}, with no open PR`,
-		);
+		const held = new Refusal(`${ONE} is held by branch ${BRANCH}, with no open PR`);
 		await expect(start(work, github)).rejects.toThrow(held);
 
 		// A merged PR whose head is no longer the tip: the work pushed since has not landed.
-		Object.assign(closed, {
-			merged_at: closed.updated_at,
-			head: { ...closed.head, sha: "0".repeat(40) },
-		});
+		Object.assign(closed, { merged_at: closed.updated_at, head: { ...closed.head, sha: "0".repeat(40) } });
 		await expect(start(work, github)).rejects.toThrow(held);
 		expect(tip(bare)).toBe(git(bare, "rev-parse", "main"));
 	});
@@ -943,10 +791,7 @@ describe("start on GitHub", () => {
 		expect(tip(forkBare)).toBe(started.sha);
 		expect(tip(bare)).toBe("");
 		expect(github.pulls).toMatchObject([
-			{
-				base: "example/project",
-				head: { ref: BRANCH, repo: { full_name: "me/project" } },
-			},
+			{ base: "example/project", head: { ref: BRANCH, repo: { full_name: "me/project" } } },
 		]);
 		// The fork's branch is seen as a claim even before its PR is listed.
 		github.pulls.length = 0;
@@ -962,40 +807,26 @@ describe("start on GitHub", () => {
 		const pull = github.open("example/project", BRANCH, "someone/project");
 		const attempt = () => start(work, github);
 
-		await expect(attempt()).rejects.toThrow(
-			`${ONE} is held by ${pull.html_url} (draft, last active just now)`,
-		);
+		await expect(attempt()).rejects.toThrow(`${ONE} is held by ${pull.html_url} (draft, last active just now)`);
 		pull.body = "Work so far.\n\n## Waiting\n\n1. Which name?\n";
-		await expect(attempt()).rejects.toThrow(
-			`held by ${pull.html_url} (draft, waiting,`,
-		);
+		await expect(attempt()).rejects.toThrow(`held by ${pull.html_url} (draft, waiting,`);
 		pull.draft = false;
-		await expect(attempt()).rejects.toThrow(
-			`held by ${pull.html_url} (ready for review,`,
-		);
+		await expect(attempt()).rejects.toThrow(`held by ${pull.html_url} (ready for review,`);
 		expect(tip(bare)).toBe("");
 	});
 
 	test("two claimers race: one push wins and the other is refused", async () => {
 		const bare = upstream();
 		const github = new FakeGitHub();
-		const [a, b] = [
-			clone(UPSTREAM, { [UPSTREAM]: bare }),
-			clone(UPSTREAM, { [UPSTREAM]: bare }),
-		];
-		const results = await Promise.allSettled([
-			start(a, github),
-			start(b, github),
-		]);
+		const [a, b] = [clone(UPSTREAM, { [UPSTREAM]: bare }), clone(UPSTREAM, { [UPSTREAM]: bare })];
+		const results = await Promise.allSettled([start(a, github), start(b, github)]);
 
 		const won = results.filter((result) => result.status === "fulfilled");
 		const lost = results.filter((result) => result.status === "rejected");
 		expect(won).toHaveLength(1);
 		expect(lost).toHaveLength(1);
 		expect((lost[0] as PromiseRejectedResult).reason).toBeInstanceOf(Refusal);
-		expect(tip(bare)).toBe(
-			(won[0] as PromiseFulfilledResult<{ sha: string }>).value.sha,
-		);
+		expect(tip(bare)).toBe((won[0] as PromiseFulfilledResult<{ sha: string }>).value.sha);
 		expect(github.open_("example/project")).toHaveLength(1);
 	});
 
@@ -1014,9 +845,7 @@ describe("start on GitHub", () => {
 		await expect(start(work, github)).rejects.toThrow(
 			`${fork?.html_url ?? "https://github.com/example/project/pull/2"} claimed ${ONE} first; closed https://github.com/example/project/pull/1`,
 		);
-		expect(github.open_("example/project").map((pull) => pull.number)).toEqual([
-			2,
-		]);
+		expect(github.open_("example/project").map((pull) => pull.number)).toEqual([2]);
 		expect(tip(bare)).toBe("");
 	});
 
@@ -1031,10 +860,7 @@ describe("start on GitHub", () => {
 		expect(tip(forkBare)).toBe(started.sha);
 		expect(tip(bare)).toBe("");
 		expect(github.pulls).toMatchObject([
-			{
-				base: "example/project",
-				head: { ref: BRANCH, repo: { full_name: "me/project" } },
-			},
+			{ base: "example/project", head: { ref: BRANCH, repo: { full_name: "me/project" } } },
 		]);
 
 		// Another clone of the upstream sees the fork's claim.
@@ -1059,47 +885,31 @@ describe("start on GitHub", () => {
 		expect(tip(forkBare)).toBe(started.sha);
 		expect(tip(parentBare)).toBe("");
 		expect(github.pulls).toMatchObject([
-			{
-				base: "me/project",
-				head: { ref: BRANCH, repo: { full_name: "me/project" } },
-			},
+			{ base: "me/project", head: { ref: BRANCH, repo: { full_name: "me/project" } } },
 		]);
 	});
 
 	test.each([
 		["keeps no quests", "me/project", false],
 		["keeps quests too", "example/project", true],
-	])(
-		"a fork of a fork with quests whose parent %s claims on %s",
-		async (_, expected, rooted) => {
-			const bares: Record<string, string> = {
-				"example/project": upstream(),
-				"me/project": upstream(),
-			};
-			const ownBare = upstream();
-			const github = new FakeGitHub();
-			if (!rooted) github.files.delete("example/project/quest/README.md");
-			github.files.set("me/project/quest/README.md", 200);
-			github.fork("me/project");
-			github.fork("them/project", "me/project");
-			const own = "https://github.com/them/project.git";
-			const work = clone(own, {
-				[own]: ownBare,
-				[FORK]: bares["me/project"],
-				[UPSTREAM]: bares["example/project"],
-			});
+	])("a fork of a fork with quests whose parent %s claims on %s", async (_, expected, rooted) => {
+		const bares: Record<string, string> = { "example/project": upstream(), "me/project": upstream() };
+		const ownBare = upstream();
+		const github = new FakeGitHub();
+		if (!rooted) github.files.delete("example/project/quest/README.md");
+		github.files.set("me/project/quest/README.md", 200);
+		github.fork("me/project");
+		github.fork("them/project", "me/project");
+		const own = "https://github.com/them/project.git";
+		const work = clone(own, { [own]: ownBare, [FORK]: bares["me/project"], [UPSTREAM]: bares["example/project"] });
 
-			const started = await start(work, github);
-			expect(tip(ownBare)).toBe(started.sha);
-			for (const bare of Object.values(bares)) expect(tip(bare)).toBe("");
-			expect(github.pulls).toMatchObject([
-				{
-					base: expected,
-					head: { ref: BRANCH, repo: { full_name: "them/project" } },
-				},
-			]);
-		},
-	);
+		const started = await start(work, github);
+		expect(tip(ownBare)).toBe(started.sha);
+		for (const bare of Object.values(bares)) expect(tip(bare)).toBe("");
+		expect(github.pulls).toMatchObject([
+			{ base: expected, head: { ref: BRANCH, repo: { full_name: "them/project" } } },
+		]);
+	});
 
 	test("looks up a parent's README below a directory whose name a URL would cut short", async () => {
 		const parentBare = initRepository(undefined, { bare: true });
@@ -1108,9 +918,7 @@ describe("start on GitHub", () => {
 		const work = tempDir();
 		initRepository(work);
 		mkdirSync(join(work, dir));
-		cpSync(join(Tree.baseline().path, "quest"), join(work, dir, "quest"), {
-			recursive: true,
-		});
+		cpSync(join(Tree.baseline().path, "quest"), join(work, dir, "quest"), { recursive: true });
 		git(work, "add", ".");
 		git(work, "commit", "-q", "-m", "seed");
 		git(work, "remote", "add", "origin", FORK);
@@ -1125,10 +933,7 @@ describe("start on GitHub", () => {
 
 		await start(join(work, dir), github);
 		expect(github.pulls).toMatchObject([
-			{
-				base: "example/project",
-				head: { ref: BRANCH, repo: { full_name: "me/project" } },
-			},
+			{ base: "example/project", head: { ref: BRANCH, repo: { full_name: "me/project" } } },
 		]);
 	});
 
@@ -1153,9 +958,7 @@ describe("start on GitHub", () => {
 		const extra = "quest/m0/epic/three.md";
 		writeFileSync(join(work, extra), "# [S] Three\n\n## Goal\n\nOnly local.\n");
 		await expect(start(work, new FakeGitHub(), [], extra)).rejects.toThrow(
-			new Refusal(
-				`${extra} is not on the upstream default branch; update your checkout`,
-			),
+			new Refusal(`${extra} is not on the upstream default branch; update your checkout`),
 		);
 		expect(tip(bare, "quest/m0/epic/three")).toBe("");
 	});
@@ -1174,18 +977,9 @@ describe("start on GitHub", () => {
 					"Stop and report this; do not delete or rename a branch in the way.",
 			);
 
-		await expect(start(work, github)).rejects.toThrow(
-			refusal("not a merged PR's head"),
-		);
-		const pull = github.closed(
-			"example/project",
-			"quest/m0/epic",
-			blocker,
-			true,
-		);
-		await expect(start(work, github)).rejects.toThrow(
-			refusal(`the head of ${pull.html_url}, which merged`),
-		);
+		await expect(start(work, github)).rejects.toThrow(refusal("not a merged PR's head"));
+		const pull = github.closed("example/project", "quest/m0/epic", blocker, true);
+		await expect(start(work, github)).rejects.toThrow(refusal(`the head of ${pull.html_url}, which merged`));
 		expect(tip(bare, "quest/m0/epic")).toBe(blocker);
 		expect(tip(bare)).toBe("");
 		expect(github.open_("example/project")).toEqual([]);
@@ -1212,17 +1006,9 @@ describe("start on GitHub", () => {
 		const { worktree } = await start(work, github);
 		appendFileSync(join(worktree!, ONE), "\nWork in progress.\n");
 		git(worktree!, "commit", "-q", "-m", "work", "--", ONE);
-		git(
-			worktree!,
-			"push",
-			"-q",
-			"origin",
-			`refs/heads/${BRANCH}:refs/heads/${BRANCH}`,
-		);
+		git(worktree!, "push", "-q", "origin", `refs/heads/${BRANCH}:refs/heads/${BRANCH}`);
 
-		await expect(
-			releaseQuest(work, ONE, "origin", deps(github)),
-		).rejects.toThrow(
+		await expect(releaseQuest(work, ONE, "origin", deps(github))).rejects.toThrow(
 			new Refusal(
 				`${BRANCH} on origin has work beyond its empty claim commit; close its PR yourself to abandon that work`,
 			),
@@ -1232,16 +1018,8 @@ describe("start on GitHub", () => {
 
 		// An empty commit after the work, such as a CI retrigger, is not a claim either.
 		git(worktree!, "commit", "-q", "--allow-empty", "-m", "retrigger");
-		git(
-			worktree!,
-			"push",
-			"-q",
-			"origin",
-			`refs/heads/${BRANCH}:refs/heads/${BRANCH}`,
-		);
-		await expect(
-			releaseQuest(work, ONE, "origin", deps(github)),
-		).rejects.toThrow(Refusal);
+		git(worktree!, "push", "-q", "origin", `refs/heads/${BRANCH}:refs/heads/${BRANCH}`);
+		await expect(releaseQuest(work, ONE, "origin", deps(github))).rejects.toThrow(Refusal);
 		expect(tip(bare)).toBe(git(worktree!, "rev-parse", "HEAD"));
 	});
 });
@@ -1262,8 +1040,7 @@ describe("start on a remote at Kixel Quest", () => {
 			expect(await cli("--root", work, "start", ONE)).toEqual({
 				code: 0,
 				stdout: `${BRANCH}\n${worktreeOf(work)}\n`,
-				stderr:
-					"quest: origin is not on GitHub, so the claim branch was pushed without a PR\n",
+				stderr: "quest: origin is not on GitHub, so the claim branch was pushed without a PR\n",
 			});
 			expect(tip(bare)).toBe(git(work, "rev-parse", BRANCH));
 			expect(asked).toEqual([]);
@@ -1275,37 +1052,21 @@ describe("start on a remote at Kixel Quest", () => {
 
 describe("start on GitHub, read through the Kixel Quest serving it", () => {
 	/** A clone of the GitHub repository, whose reads Kixel Quest serves, with each GitHub request recorded. */
-	function served(): {
-		bare: string;
-		work: string;
-		kixel: FakeKixelQuest;
-		github: FakeGitHub;
-		asked: string[];
-	} {
+	function served(): { bare: string; work: string; kixel: FakeKixelQuest; github: FakeGitHub; asked: string[] } {
 		const kixel = new FakeKixelQuest();
 		kixel.served = ["example/project"];
 		const github = new FakeGitHub();
 		const asked: string[] = [];
-		for (const [name, value] of Object.entries(kixelEnv()))
-			stubEnv(name, value);
+		for (const [name, value] of Object.entries(kixelEnv())) stubEnv(name, value);
 		stubEnv("GH_TOKEN", "person");
-		stubGlobal(
-			"fetch",
-			async (input: string | URL | Request, init?: RequestInit) => {
-				const url = new URL(String(input));
-				if (url.origin === KIXEL) return kixel.fetch(input, init);
-				asked.push(`${init?.method ?? "GET"} ${url.pathname}`);
-				return github.deps().fetch(input, init);
-			},
-		);
+		stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) => {
+			const url = new URL(String(input));
+			if (url.origin === KIXEL) return kixel.fetch(input, init);
+			asked.push(`${init?.method ?? "GET"} ${url.pathname}`);
+			return github.deps().fetch(input, init);
+		});
 		const bare = upstream();
-		return {
-			bare,
-			work: clone(UPSTREAM, { [UPSTREAM]: bare }),
-			kixel,
-			github,
-			asked,
-		};
+		return { bare, work: clone(UPSTREAM, { [UPSTREAM]: bare }), kixel, github, asked };
 	}
 	afterEach(() => {
 		unstubAllEnvs();
@@ -1329,20 +1090,10 @@ describe("start on GitHub, read through the Kixel Quest serving it", () => {
 		expect(released.code, released.stderr).toBe(0);
 		expect(tip(bare)).toBe("");
 		expect(github.pulls[0]!.state).toBe("closed");
-		expect(kixel.calls.map(({ call }) => call)).toEqual([
-			"held",
-			"pulls",
-			"pulls",
-		]);
-		expect(
-			kixel.requests.filter((request) => !/ \/forge(\/\w+)?$/.test(request)),
-		).toEqual([]);
+		expect(kixel.calls.map(({ call }) => call)).toEqual(["held", "pulls", "pulls"]);
+		expect(kixel.requests.filter((request) => !/ \/forge(\/\w+)?$/.test(request))).toEqual([]);
 		// The person's own token makes only the upstream lookups and the writes.
-		expect(
-			asked.filter(
-				(request) => request.startsWith("GET") && request.endsWith("/pulls"),
-			),
-		).toEqual([]);
+		expect(asked.filter((request) => request.startsWith("GET") && request.endsWith("/pulls"))).toEqual([]);
 		expect(asked).toContain("POST /repos/example/project/pulls");
 		expect(asked).toContain("PATCH /repos/example/project/pulls/1");
 	});
@@ -1357,21 +1108,14 @@ describe("start on GitHub, read through the Kixel Quest serving it", () => {
 		github.onCreate = () => kixel.pulls.push(earlier);
 		const out = await cli("--root", work, "start", ONE);
 		expect(out.code, out.stderr).toBe(3);
-		expect(out.stderr).toContain(
-			`${kixel.url(earlier.number)} claimed ${ONE} first`,
-		);
+		expect(out.stderr).toContain(`${kixel.url(earlier.number)} claimed ${ONE} first`);
 		expect(github.pulls[1]!.state).toBe("closed");
 		expect(tip(bare)).toBe("");
 	});
 
 	test("a rate-limited list read takes the claim back and names when to retry", async () => {
 		const { bare, work, kixel, github } = served();
-		kixel.fail = {
-			status: 429,
-			error: "read budget spent",
-			call: "pulls",
-			retryAfter: "90",
-		};
+		kixel.fail = { status: 429, error: "read budget spent", call: "pulls", retryAfter: "90" };
 		const out = await cli("--root", work, "start", ONE);
 		expect(out).toEqual({
 			code: 1,
@@ -1384,35 +1128,24 @@ describe("start on GitHub, read through the Kixel Quest serving it", () => {
 
 	test("a claim that cannot be taken back after a failed list read names both failures", async () => {
 		const { work, kixel } = served();
-		kixel.fail = {
-			status: 429,
-			error: "read budget spent",
-			call: "pulls",
-			retryAfter: "90",
-		};
+		kixel.fail = { status: 429, error: "read budget spent", call: "pulls", retryAfter: "90" };
 		const served_ = globalThis.fetch;
-		stubGlobal(
-			"fetch",
-			async (input: string | URL | Request, init?: RequestInit) =>
-				init?.method === "PATCH"
-					? Response.json({ message: "Validation Failed" }, { status: 422 })
-					: served_(input, init),
+		stubGlobal("fetch", async (input: string | URL | Request, init?: RequestInit) =>
+			init?.method === "PATCH"
+				? Response.json({ message: "Validation Failed" }, { status: 422 })
+				: served_(input, init),
 		);
 		const out = await cli("--root", work, "start", ONE);
 		expect(out.code).toBe(1);
 		expect(out.stderr).toContain("try again in 90 seconds");
-		expect(out.stderr).toContain(
-			"taking back the claim on https://github.com/example/project/pull/1 then failed",
-		);
+		expect(out.stderr).toContain("taking back the claim on https://github.com/example/project/pull/1 then failed");
 	});
 
 	test("quest review finds its branch's PR on the forge's list, and its body on the PR itself", async () => {
 		const { work, kixel, github: fake, asked } = served();
 		// The forge's list predates the `## Models` record just written, which GitHub already has.
 		kixel.add({ branch: "feature", body: "Does it." });
-		fake.open("example/project", "feature", "example/project", {
-			body: "Does it.\n\n## Models\n\n- Size: S\n",
-		});
+		fake.open("example/project", "feature", "example/project", { body: "Does it.\n\n## Models\n\n- Size: S\n" });
 		// Through the stubbed fetch, which records each GitHub request.
 		const github = () => ({ ...fake.deps(), fetch: globalThis.fetch });
 		const forge = {
@@ -1423,21 +1156,10 @@ describe("start on GitHub, read through the Kixel Quest serving it", () => {
 			github,
 			warn: () => {},
 		};
-		const deps = {
-			github,
-			forge: (repository: Repository) => forgeFor(repository, forge),
-			warn: () => {},
-		};
-		expect(await pullModels(work, "origin/main", "feature", deps)).toEqual({
-			sizes: ["S"],
-			implementers: [],
-		});
+		const deps = { github, forge: (repository: Repository) => forgeFor(repository, forge), warn: () => {} };
+		expect(await pullModels(work, "origin/main", "feature", deps)).toEqual({ sizes: ["S"], implementers: [] });
 		expect(kixel.calls.map(({ call }) => call)).toEqual(["pulls"]);
-		expect(
-			asked.filter(
-				(request) => request.startsWith("GET") && request.endsWith("/pulls"),
-			),
-		).toEqual([]);
+		expect(asked.filter((request) => request.startsWith("GET") && request.endsWith("/pulls"))).toEqual([]);
 		expect(asked).toContain("GET /repos/example/project/pulls/1");
 	});
 });
@@ -1455,16 +1177,13 @@ describe("start on another forge", () => {
 		expect(first).toEqual({
 			code: 0,
 			stdout: `${BRANCH}\n${worktreeOf(work)}\n`,
-			stderr:
-				"quest: origin is not on GitHub, so the claim branch was pushed without a PR\n",
+			stderr: "quest: origin is not on GitHub, so the claim branch was pushed without a PR\n",
 		});
 		expect(tip(bare)).not.toBe("");
 
 		const second = await cli("--root", work, "start", `/${ONE}`);
 		expect(second.code).toBe(3);
-		expect(second.stderr).toContain(
-			`quest: ${ONE} is held by branch ${BRANCH}, with no open PR\n`,
-		);
+		expect(second.stderr).toContain(`quest: ${ONE} is held by branch ${BRANCH}, with no open PR\n`);
 	});
 
 	test("claims a quest whose tree is below the repository root", async () => {
@@ -1472,9 +1191,7 @@ describe("start on another forge", () => {
 		const work = tempDir();
 		initRepository(work);
 		mkdirSync(join(work, "sub"));
-		cpSync(join(Tree.baseline().path, "quest"), join(work, "sub", "quest"), {
-			recursive: true,
-		});
+		cpSync(join(Tree.baseline().path, "quest"), join(work, "sub", "quest"), { recursive: true });
 		git(work, "add", ".");
 		git(work, "commit", "-q", "-m", "seed");
 		git(work, "remote", "add", "origin", bare);
@@ -1489,9 +1206,7 @@ describe("start on another forge", () => {
 	test("fails on a malformed upstream tree before pushing a claim", async () => {
 		const { bare, work } = plain();
 		// A misspelled `## Required` hides the blocker from the readiness check.
-		land(work, {
-			"quest/m0/epic/two.md": TWO.replace("## Required", "## Requires"),
-		});
+		land(work, { "quest/m0/epic/two.md": TWO.replace("## Required", "## Requires") });
 		const out = await cli("--root", work, "start", "quest/m0/epic/two.md");
 		expect(out.code).toBe(1);
 		expect(out.stderr).toContain("unknown '## Requires'");
@@ -1524,9 +1239,7 @@ describe("start on another forge", () => {
 		});
 		const maintainer = await cli("--root", work, "start", "--cleared", ONE);
 		expect(maintainer.code).toBe(3);
-		expect(maintainer.stdout).toContain(
-			"quest/m0/epic/README.md\n  Waiting: Maintainer (action): log in.\n",
-		);
+		expect(maintainer.stdout).toContain("quest/m0/epic/README.md\n  Waiting: Maintainer (action): log in.\n");
 		expect(tip(bare)).toBe("");
 
 		land(work, { "quest/m0/epic/README.md": EPIC_README });
@@ -1534,29 +1247,20 @@ describe("start on another forge", () => {
 		expect(cleared.code, cleared.stderr).toBe(0);
 		expect(tip(bare)).not.toBe("");
 		// Its waits stay on the base until the claim lands, and the claim is still offered for takeover.
-		expect(
-			(await cli("--root", work, "unblocked", "--unclaimed")).stderr,
-		).toContain(
+		expect((await cli("--root", work, "unblocked", "--unclaimed")).stderr).toContain(
 			`quest: skipped ${ONE}: held by branch ${BRANCH}, with no open PR\n`,
 		);
 	});
 
-	test.each(["quest", `${BRANCH}/extra`])(
-		"refuses with exit 3 while branch %s is in the way",
-		async (blocker) => {
-			const { bare, work } = plain();
-			git(bare, "branch", blocker, "main");
-			const out = await cli("--root", work, "start", ONE);
-			expect(out.code).toBe(3);
-			expect(out.stderr).toContain(
-				`\n- ${blocker}: whether it is a merged PR's head is unknown off GitHub\n`,
-			);
-			// The blocker stays, and no claim branch was pushed.
-			expect(
-				git(bare, "for-each-ref", "--format=%(refname:short)", "refs/heads/"),
-			).toBe(`main\n${blocker}`);
-		},
-	);
+	test.each(["quest", `${BRANCH}/extra`])("refuses with exit 3 while branch %s is in the way", async (blocker) => {
+		const { bare, work } = plain();
+		git(bare, "branch", blocker, "main");
+		const out = await cli("--root", work, "start", ONE);
+		expect(out.code).toBe(3);
+		expect(out.stderr).toContain(`\n- ${blocker}: whether it is a merged PR's head is unknown off GitHub\n`);
+		// The blocker stays, and no claim branch was pushed.
+		expect(git(bare, "for-each-ref", "--format=%(refname:short)", "refs/heads/")).toBe(`main\n${blocker}`);
+	});
 
 	test("releases the claim", async () => {
 		const { bare, work } = plain();
@@ -1586,18 +1290,9 @@ describe("start on another forge", () => {
 				"quest: origin is not on GitHub, so only its branches were checked for claims\n" +
 				`quest: skipped ${ONE}: held by branch ${BRANCH}, with no open PR\n`,
 		});
-		expect(
-			(
-				await cli(
-					"--root",
-					work,
-					"unblocked",
-					"--unclaimed",
-					"--remote",
-					"nope",
-				)
-			).stderr,
-		).toBe("quest: no nope remote, so claims were not checked\n");
+		expect((await cli("--root", work, "unblocked", "--unclaimed", "--remote", "nope")).stderr).toBe(
+			"quest: no nope remote, so claims were not checked\n",
+		);
 	});
 
 	test("readiness comes from the upstream tree, not a checkout behind it", async () => {
@@ -1605,28 +1300,20 @@ describe("start on another forge", () => {
 		const behind = clone(bare);
 		// Upstream finished One: it deleted the quest and its links, so Two is ready there.
 		land(work, {
-			"quest/m0/epic/README.md": EPIC_README.replace(
-				"- [One](/quest/m0/epic/one.md)\n",
-				"",
-			),
+			"quest/m0/epic/README.md": EPIC_README.replace("- [One](/quest/m0/epic/one.md)\n", ""),
 			"quest/m0/epic/two.md": TWO.replace(/\n## Required\n[^]*$/, ""),
 			[ONE]: null,
 		});
 
-		expect(await cli("--root", behind, "unblocked")).toMatchObject({
-			stdout: `1\t${ONE}\n`,
-		});
+		expect(await cli("--root", behind, "unblocked")).toMatchObject({ stdout: `1\t${ONE}\n` });
 		expect(await cli("--root", behind, "unblocked", "--unclaimed")).toEqual({
 			code: 0,
 			stdout: "0\tquest/m0/epic/two.md\n",
-			stderr:
-				"quest: origin is not on GitHub, so only its branches were checked for claims\n",
+			stderr: "quest: origin is not on GitHub, so only its branches were checked for claims\n",
 		});
 		const finished = await cli("--root", behind, "start", ONE);
 		expect(finished.code).toBe(3);
-		expect(finished.stderr).toBe(
-			`quest: ${ONE} is not on the upstream default branch; update your checkout\n`,
-		);
+		expect(finished.stderr).toBe(`quest: ${ONE} is not on the upstream default branch; update your checkout\n`);
 		const ready = await cli("--root", behind, "start", "quest/m0/epic/two.md");
 		expect(ready.code, ready.stderr).toBe(0);
 		expect(tip(bare, "quest/m0/epic/two")).not.toBe("");
@@ -1637,17 +1324,10 @@ test("openDrafts reads the upstream's open drafts from a fork's clone, by number
 	const bare = upstream();
 	const github = new FakeGitHub();
 	github.fork("me/project");
-	const work = clone(FORK, {
-		[FORK]: initRepository(undefined, { bare: true }),
-		[UPSTREAM]: bare,
-	});
-	github.open("example/project", "quest/m0/b", "someone/project", {
-		body: "## Waiting\n\n- Maintainer: pick.\n",
-	});
+	const work = clone(FORK, { [FORK]: initRepository(undefined, { bare: true }), [UPSTREAM]: bare });
+	github.open("example/project", "quest/m0/b", "someone/project", { body: "## Waiting\n\n- Maintainer: pick.\n" });
 	github.open("example/project", "quest/m0/a", "example/project");
-	github.open("example/project", "feature", "example/project", {
-		draft: false,
-	});
+	github.open("example/project", "feature", "example/project", { draft: false });
 	github.open("me/project", "quest/m0/c", "me/project");
 	const warnings: string[] = [];
 	const drafts = await openDrafts(work, "origin", deps(github, warnings));
@@ -1662,10 +1342,7 @@ test("waiting lists a draft's items under its URL, ranked as the quest it carrie
 	const bare = upstream();
 	const github = new FakeGitHub();
 	const work = clone(UPSTREAM, { [UPSTREAM]: bare });
-	appendFileSync(
-		join(work, ONE),
-		"\n## Waiting\n\n- moq-dev/moq: a release.\n",
-	);
+	appendFileSync(join(work, ONE), "\n## Waiting\n\n- moq-dev/moq: a release.\n");
 	github.open("example/project", "quest/m0/epic/two", "example/project", {
 		body: "Work.\n\n## Waiting\n\n- Maintainer: pick a name.\n",
 	});
@@ -1690,9 +1367,7 @@ test("openDrafts skips drafts with a warning when GitHub cannot be read", async 
 	const warnings: string[] = [];
 	const offline = {
 		github: () => {
-			throw new Error(
-				"set GH_TOKEN or GITHUB_TOKEN, or sign in with gh auth login",
-			);
+			throw new Error("set GH_TOKEN or GITHUB_TOKEN, or sign in with gh auth login");
 		},
 		forge: async () => new GitHubForge(reading(offline.github())),
 		warn: (message: string) => warnings.push(message),
@@ -1714,19 +1389,9 @@ test("claims reports the earliest open PR on each branch", async () => {
 	const first = github.open("example/project", BRANCH, "a/project");
 	github.open("example/project", BRANCH, "b/project");
 	github.open("example/project", "feature", "example/project");
-	const held = await claims(
-		work,
-		"origin",
-		[BRANCH, "quest/m0/epic/two"],
-		deps(github),
-	);
+	const held = await claims(work, "origin", [BRANCH, "quest/m0/epic/two"], deps(github));
 	expect(held).toEqual([
-		{
-			branch: BRANCH,
-			url: first.html_url,
-			pull: expect.objectContaining({ number: 1 }),
-			contributor: null,
-		},
+		{ branch: BRANCH, url: first.html_url, pull: expect.objectContaining({ number: 1 }), contributor: null },
 	]);
 });
 
@@ -1806,14 +1471,8 @@ test("readRemote reads configured URLs, and rewritten ones as git uses them", ()
 		fetch: "https://github.com/example/project.git",
 		push: "https://github.com/me/project.git",
 	});
-	expect(remoteRepository(plain).repository).toEqual({
-		owner: "example",
-		repo: "project",
-	});
-	expect(remoteRepository(plain, true).repository).toEqual({
-		owner: "me",
-		repo: "project",
-	});
+	expect(remoteRepository(plain).repository).toEqual({ owner: "example", repo: "project" });
+	expect(remoteRepository(plain, true).repository).toEqual({ owner: "me", repo: "project" });
 
 	// A rewrite to another host still names GitHub by the configured URL, and git applies it.
 	configure(dir, { "url.C:\\srv\\git\\.insteadOf": "https://github.com/" });
@@ -1831,41 +1490,15 @@ test("readRemote reads configured URLs, and rewritten ones as git uses them", ()
 test("readRemote uses the first of several URLs, as git does, with or without rewrites", () => {
 	const dir = initRepository();
 	git(dir, "remote", "add", "origin", "https://github.com/example/first.git");
-	git(
-		dir,
-		"config",
-		"--add",
-		"remote.origin.url",
-		"https://github.com/example/second.git",
-	);
-	git(
-		dir,
-		"config",
-		"--add",
-		"remote.origin.pushurl",
-		"https://github.com/me/first.git",
-	);
-	git(
-		dir,
-		"config",
-		"--add",
-		"remote.origin.pushurl",
-		"https://github.com/me/second.git",
-	);
-	const first = {
-		fetch: "https://github.com/example/first.git",
-		push: "https://github.com/me/first.git",
-	};
+	git(dir, "config", "--add", "remote.origin.url", "https://github.com/example/second.git");
+	git(dir, "config", "--add", "remote.origin.pushurl", "https://github.com/me/first.git");
+	git(dir, "config", "--add", "remote.origin.pushurl", "https://github.com/me/second.git");
+	const first = { fetch: "https://github.com/example/first.git", push: "https://github.com/me/first.git" };
 	expect(readRemote(dir, "origin")!.used()).toEqual(first);
 	// A partial clone's filter follows its fetch URL in `git remote -v`.
 	git(dir, "config", "remote.origin.promisor", "true");
 	git(dir, "config", "remote.origin.partialclonefilter", "blob:none");
-	git(
-		dir,
-		"config",
-		"url.https://github.com/.insteadOf",
-		"https://example.invalid/",
-	);
+	git(dir, "config", "url.https://github.com/.insteadOf", "https://example.invalid/");
 	expect(readRemote(dir, "origin")!.used()).toEqual(first);
 });
 

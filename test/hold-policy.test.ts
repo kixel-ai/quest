@@ -1,11 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import {
-	ACTIVE_LABEL,
-	HOLD_PREFIX,
-	heldToken,
-	isHoldLabel,
-	latestHold,
-} from "../packages/core/src/core";
+import { ACTIVE_LABEL, HOLD_PREFIX, heldToken, isHoldLabel, latestHold } from "../packages/core/src/core";
 
 const added = { id: "first", label: ACTIVE_LABEL, time: 1 };
 
@@ -30,10 +24,7 @@ describe("shared hold policy", () => {
 
 	test("only the latest addition owns a present label, preserving event metadata", () => {
 		const latest = { id: "second", label: ACTIVE_LABEL, time: 2 };
-		const state = {
-			labels: [ACTIVE_LABEL],
-			events: [added, { id: "landing", label: null }, latest],
-		};
+		const state = { labels: [ACTIVE_LABEL], events: [added, { id: "landing", label: null }, latest] };
 		expect(latestHold(state.events, ACTIVE_LABEL)).toBe(latest);
 		expect(heldToken(state, ACTIVE_LABEL)).toBe("second");
 		expect(heldToken({ ...state, labels: [] }, ACTIVE_LABEL)).toBeUndefined();

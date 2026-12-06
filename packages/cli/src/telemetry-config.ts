@@ -1,18 +1,10 @@
 import { closeSync, fstatSync, mkdirSync, openSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import {
-	CONFIGURED_GROUPS,
-	type CgroupPrefixes,
-} from "@kixel-ai/quest-core/core";
+import { CONFIGURED_GROUPS, type CgroupPrefixes } from "@kixel-ai/quest-core/core";
 import { TRANSCRIPTS_QUESTION, answeredYes } from "./login";
 import { declineTranscripts, kixelUrl, loginFor, updateLogin } from "./tokens";
 import { transcriptsRefused } from "./transcripts";
-import {
-	configDirectory,
-	isObject,
-	readObject,
-	writeObject,
-} from "./user-config";
+import { configDirectory, isObject, readObject, writeObject } from "./user-config";
 import { logDirectory } from "./waits";
 import { acquire, unlock, waiting } from "./worktree";
 
@@ -25,16 +17,14 @@ interface Config {
 	};
 }
 
-const configPath = (env: NodeJS.ProcessEnv) =>
-	join(configDirectory(env), "config.json");
+const configPath = (env: NodeJS.ProcessEnv) => join(configDirectory(env), "config.json");
 
 function readConfig(env: NodeJS.ProcessEnv, fd?: number): Config {
 	const path = configPath(env);
 	const config = readObject(path, fd);
 	const telemetry = config.telemetry;
 	if (telemetry === undefined) return config;
-	if (!isObject(telemetry))
-		throw new Error(`${path}: telemetry must be an object`);
+	if (!isObject(telemetry)) throw new Error(`${path}: telemetry must be an object`);
 	const { hostMetrics, cacheMetrics, cgroupGroups, decisions } = telemetry;
 	if (decisions !== undefined && typeof decisions !== "boolean")
 		throw new Error(`${path}: telemetry.decisions must be a boolean`);
@@ -47,9 +37,7 @@ function readConfig(env: NodeJS.ProcessEnv, fd?: number): Config {
 				(endpoint) => endpoint !== undefined && typeof endpoint !== "string",
 			))
 	)
-		throw new Error(
-			`${path}: telemetry.cacheMetrics must be an object with string endpoints`,
-		);
+		throw new Error(`${path}: telemetry.cacheMetrics must be an object with string endpoints`);
 	if (
 		cgroupGroups !== undefined &&
 		(!isObject(cgroupGroups) ||
@@ -57,9 +45,7 @@ function readConfig(env: NodeJS.ProcessEnv, fd?: number): Config {
 				([group, prefixes]) =>
 					(CONFIGURED_GROUPS as readonly string[]).includes(group) &&
 					Array.isArray(prefixes) &&
-					prefixes.every(
-						(prefix) => typeof prefix === "string" && /^\/[^\0]/.test(prefix),
-					),
+					prefixes.every((prefix) => typeof prefix === "string" && /^\/[^\0]/.test(prefix)),
 			))
 	)
 		throw new Error(
@@ -74,35 +60,26 @@ export function decisionsEnabled(env: NodeJS.ProcessEnv): boolean {
 }
 
 /** Whether this host opted in to host metrics. */
-export function hostMetricsEnabled(
-	env: NodeJS.ProcessEnv = process.env,
-): boolean {
+export function hostMetricsEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
 	return readConfig(env).telemetry?.hostMetrics ?? false;
 }
 
 /** The local cache `/metrics` endpoints `config.json` names, each an http(s) URL; none unless configured. */
-export function cacheMetricsEndpoints(env: NodeJS.ProcessEnv = process.env): {
-	mbx?: string;
-	nix?: string;
-} {
+export function cacheMetricsEndpoints(env: NodeJS.ProcessEnv = process.env): { mbx?: string; nix?: string } {
 	const configured = readConfig(env).telemetry?.cacheMetrics ?? {};
 	const endpoints: { mbx?: string; nix?: string } = {};
 	for (const source of ["mbx", "nix"] as const) {
 		const url = configured[source];
 		if (url === undefined) continue;
 		if (!/^https?:\/\/[^/\s]/.test(url))
-			throw new Error(
-				`${configPath(env)}: telemetry.cacheMetrics.${source} must be an http or https URL`,
-			);
+			throw new Error(`${configPath(env)}: telemetry.cacheMetrics.${source} must be an http or https URL`);
 		endpoints[source] = url;
 	}
 	return endpoints;
 }
 
 /** The cgroup path prefixes `config.json` attributes to each configurable workload group; none unless configured. */
-export function cgroupPrefixes(
-	env: NodeJS.ProcessEnv = process.env,
-): CgroupPrefixes {
+export function cgroupPrefixes(env: NodeJS.ProcessEnv = process.env): CgroupPrefixes {
 	return readConfig(env).telemetry?.cgroupGroups ?? {};
 }
 
@@ -115,8 +92,7 @@ function consentVersion(env: NodeJS.ProcessEnv): string | undefined {
 		const { dev, ino, ctimeNs } = fstatSync(fd, { bigint: true });
 		return `${dev}:${ino}:${ctimeNs}`;
 	} catch (error) {
-		if (fd !== undefined || (error as NodeJS.ErrnoException).code !== "ENOENT")
-			warnHostMetrics(error);
+		if (fd !== undefined || (error as NodeJS.ErrnoException).code !== "ENOENT") warnHostMetrics(error);
 		return undefined;
 	} finally {
 		if (fd !== undefined) closeSync(fd);
@@ -135,15 +111,10 @@ export function hostMetricsConsent(env: NodeJS.ProcessEnv = process.env) {
 
 /** Report an automatic host metrics failure without changing the measured operation's outcome. */
 export function warnHostMetrics(error: unknown): void {
-	process.stderr.write(
-		`quest: host metrics: ${error instanceof Error ? error.message : String(error)}\n`,
-	);
+	process.stderr.write(`quest: host metrics: ${error instanceof Error ? error.message : String(error)}\n`);
 }
 
-async function holdingHostMetrics(
-	env: NodeJS.ProcessEnv,
-	action: () => void | Promise<void>,
-): Promise<void> {
+async function holdingHostMetrics(env: NodeJS.ProcessEnv, action: () => void | Promise<void>): Promise<void> {
 	const dir = configDirectory(env);
 	mkdirSync(dir, { recursive: true, mode: 0o700 });
 	const lock = join(dir, "host-metrics.lock");
@@ -159,12 +130,7 @@ async function holdingHostMetrics(
 
 /** Apply any explicit or first-run telemetry choices made at setup. */
 export async function setupTelemetry(
-	options: {
-		decisions?: boolean;
-		hostMetrics?: boolean;
-		transcripts?: boolean;
-		reconfigure?: boolean;
-	},
+	options: { decisions?: boolean; hostMetrics?: boolean; transcripts?: boolean; reconfigure?: boolean },
 	deps: {
 		env: NodeJS.ProcessEnv;
 		ask?: (question: string) => Promise<string | null>;
@@ -188,21 +154,15 @@ export async function setupTelemetry(
 		await attempt(() =>
 			holdingHostMetrics(env, () => {
 				const config = readConfig(env);
-				writeObject(configPath(env), {
-					...config,
-					telemetry: { ...config.telemetry, decisions },
-				});
+				writeObject(configPath(env), { ...config, telemetry: { ...config.telemetry, decisions } });
 			}),
 		);
-	if (transcripts !== undefined)
-		await attempt(() => setTranscripts(kixelUrl(env), transcripts, deps));
-	if (hostMetrics !== undefined)
-		await attempt(() => setHostMetrics(hostMetrics, env));
+	if (transcripts !== undefined) await attempt(() => setTranscripts(kixelUrl(env), transcripts, deps));
+	if (hostMetrics !== undefined) await attempt(() => setHostMetrics(hostMetrics, env));
 	if (failures.length > 0) throw new Error(failures.join("; "));
 	const url = kixelUrl(env);
 	// Otherwise take the sign-ins lock once up front, so one held from another host fails before any prompt.
-	if (transcripts === undefined)
-		await updateLogin(url, env, (current) => current);
+	if (transcripts === undefined) await updateLogin(url, env, (current) => current);
 	const unresolved: string[] = [];
 	if (hostMetrics === undefined) {
 		const savedHost = readConfig(env).telemetry?.hostMetrics;
@@ -225,9 +185,7 @@ export async function setupTelemetry(
 		}
 	}
 	if (unresolved.length > 0)
-		say(
-			`${unresolved.join(" and ")} stay off until opted in via interactive \`quest setup\` or its flags.`,
-		);
+		say(`${unresolved.join(" and ")} stay off until opted in via interactive \`quest setup\` or its flags.`);
 }
 
 async function setTranscripts(
@@ -240,39 +198,25 @@ async function setTranscripts(
 	let needsLogin = false;
 	await updateLogin(url, env, (current) => {
 		if (current?.token != null) {
-			needsLogin =
-				!current.transcripts || transcriptsRefused(url, current.token, env);
+			needsLogin = !current.transcripts || transcriptsRefused(url, current.token, env);
 			return current;
 		}
 		if (current?.transcripts) return current;
 		return { token: null, transcripts: true };
 	});
-	if (needsLogin)
-		say(
-			`To enable transcript uploads for ${url}, run \`quest login --transcripts\`.`,
-		);
+	if (needsLogin) say(`To enable transcript uploads for ${url}, run \`quest login --transcripts\`.`);
 }
 
-function setHostMetrics(
-	enabled: boolean,
-	env: NodeJS.ProcessEnv,
-): Promise<void> {
+function setHostMetrics(enabled: boolean, env: NodeJS.ProcessEnv): Promise<void> {
 	return holdingHostMetrics(env, () => {
 		const config = readConfig(env);
 		const previous = config.telemetry?.hostMetrics;
 		const save = () =>
-			writeObject(configPath(env), {
-				...config,
-				telemetry: { ...config.telemetry, hostMetrics: enabled },
-			});
+			writeObject(configPath(env), { ...config, telemetry: { ...config.telemetry, hostMetrics: enabled } });
 		// Disable collectors before deleting their queues. A later opt-in also finishes any interrupted cleanup.
 		if (!enabled && previous !== false) save();
 		if (!enabled || previous === false) {
-			for (const name of [
-				join("records", "host-metrics"),
-				"host-runs",
-				"cache-savings",
-			])
+			for (const name of [join("records", "host-metrics"), "host-runs", "cache-savings"])
 				rmSync(logDirectory(name, env), { recursive: true, force: true });
 		}
 		if (enabled && previous !== true) save();

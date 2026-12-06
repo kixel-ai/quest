@@ -23,18 +23,13 @@ const THREAD = "01a1b8e8-8fca-7793-99d1-062f41f8a7b0";
 const SINCE = Date.parse("2026-11-01T00:00:00");
 
 /** A checkout at `dir` whose origin is `url`, with any other settings, made without spawning git. */
-const checkout = (
-	dir: string,
-	url: string,
-	settings: Record<string, string> = {},
-): string => {
+const checkout = (dir: string, url: string, settings: Record<string, string> = {}): string => {
 	initRepository(dir);
 	configure(dir, { "remote.origin.url": url, ...settings });
 	return dir;
 };
 
-const lines = (...records: unknown[]) =>
-	`${records.map((r) => JSON.stringify(r)).join("\n")}\n`;
+const lines = (...records: unknown[]) => `${records.map((r) => JSON.stringify(r)).join("\n")}\n`;
 /** Names a directory as itself and an origin URL as `quest messages` does. */
 const plain = { ...repositories(), name: (dir: string) => dir };
 
@@ -52,13 +47,7 @@ const turn = (timestamp: string, content: unknown, extra: object = {}) => ({
 const codexMeta = (payload: object) => ({
 	type: "session_meta",
 	timestamp: "2026-11-06T10:00:00Z",
-	payload: {
-		id: THREAD,
-		cwd: "/work/proj",
-		source: "vscode",
-		originator: "Codex Desktop",
-		...payload,
-	},
+	payload: { id: THREAD, cwd: "/work/proj", source: "vscode", originator: "Codex Desktop", ...payload },
 });
 
 /** A Codex user turn whose parts carry these provenances. */
@@ -70,9 +59,7 @@ const codexTurn = (timestamp: string, parts: [string, string][]) => ({
 		role: "user",
 		content: parts.map(([text]) => ({ type: "input_text", text })),
 		internal_chat_message_metadata_passthrough: {
-			content_item_metadata: parts.map(([, type]) => ({
-				provenance: { type },
-			})),
+			content_item_metadata: parts.map(([, type]) => ({ provenance: { type } })),
 		},
 	},
 });
@@ -96,63 +83,41 @@ function t3State(
 		CREATE TABLE projection_projects (project_id TEXT, workspace_root TEXT);
 		INSERT INTO orchestration_v2_projection_runs VALUES ('run', 'thread', 'pt');
 	`);
-	db.prepare(
-		"INSERT INTO orchestration_v2_projection_provider_threads VALUES ('pt', ?)",
-	).run(
-		JSON.stringify({
-			driver: "claudeAgent",
-			nativeThreadRef: { driver: "claudeAgent", nativeId: SESSION },
-		}),
+	db.prepare("INSERT INTO orchestration_v2_projection_provider_threads VALUES ('pt', ?)").run(
+		JSON.stringify({ driver: "claudeAgent", nativeThreadRef: { driver: "claudeAgent", nativeId: SESSION } }),
 	);
 	db.prepare("INSERT INTO projection_projects VALUES ('project', ?)").run(root);
-	db.prepare(
-		"INSERT INTO orchestration_v2_projection_threads VALUES ('thread', 'project', ?)",
-	).run(
+	db.prepare("INSERT INTO orchestration_v2_projection_threads VALUES ('thread', 'project', ?)").run(
 		JSON.stringify(worktree === undefined ? {} : { worktreePath: worktree }),
 	);
 	const insert = db.prepare(
 		"INSERT INTO orchestration_v2_projection_messages VALUES (?, 'thread', 'run', 'user', ?, ?)",
 	);
-	for (const row of rows)
-		insert.run(row.id, row.at, JSON.stringify(row.payload));
+	for (const row of rows) insert.run(row.id, row.at, JSON.stringify(row.payload));
 	db.close();
 }
 
 describe("claudeText", () => {
 	test("drops harness reminders and spells a slash command as typed", () => {
-		expect(
-			claudeText("<system-reminder>\nworktree\n</system-reminder>\n\nship it"),
-		).toBe("ship it");
+		expect(claudeText("<system-reminder>\nworktree\n</system-reminder>\n\nship it")).toBe("ship it");
 		expect(
 			claudeText(
 				"<command-message>quest-start</command-message>\n<command-name>/quest-start</command-name>\n<command-args>quest/m0/a.md</command-args>",
 			),
 		).toBe("/quest-start quest/m0/a.md");
-		expect(
-			claudeText(
-				"<command-message>merge</command-message>\n<command-name>/merge</command-name>",
-			),
-		).toBe("/merge");
-		expect(
-			claudeText([
-				{ type: "text", text: "look" },
-				{ type: "image" },
-				{ type: "text", text: "here" },
-			]),
-		).toBe("look\nhere");
+		expect(claudeText("<command-message>merge</command-message>\n<command-name>/merge</command-name>")).toBe(
+			"/merge",
+		);
+		expect(claudeText([{ type: "text", text: "look" }, { type: "image" }, { type: "text", text: "here" }])).toBe(
+			"look\nhere",
+		);
 	});
 
 	test("drops tool results, shell output, and canned prompts", () => {
 		expect(claudeText([{ type: "tool_result", content: "out" }])).toBeNull();
-		expect(
-			claudeText("<bash-input>ls</bash-input><bash-stdout>a</bash-stdout>"),
-		).toBeNull();
-		expect(
-			claudeText("<local-command-stdout>done</local-command-stdout>"),
-		).toBeNull();
-		expect(
-			claudeText("<create-pr-command>\n## Overview\n</create-pr-command>"),
-		).toBeNull();
+		expect(claudeText("<bash-input>ls</bash-input><bash-stdout>a</bash-stdout>")).toBeNull();
+		expect(claudeText("<local-command-stdout>done</local-command-stdout>")).toBeNull();
+		expect(claudeText("<create-pr-command>\n## Overview\n</create-pr-command>")).toBeNull();
 		expect(claudeText("<system-reminder>only</system-reminder>")).toBeNull();
 	});
 });
@@ -190,19 +155,9 @@ describe("readCodexMessages", () => {
 	});
 
 	test("skips headless, sub-agent, and T3 Code sessions", () => {
-		for (const meta of [
-			{ source: "exec" },
-			{ source: { subagent: "review" } },
-			{ originator: "T3 Code" },
-		]) {
+		for (const meta of [{ source: "exec" }, { source: { subagent: "review" } }, { originator: "T3 Code" }]) {
 			const path = join(tempDir(), "rollout.jsonl");
-			writeFileSync(
-				path,
-				lines(
-					codexMeta(meta),
-					codexTurn("2026-11-06T10:01:00Z", [["brief", "user"]]),
-				),
-			);
+			writeFileSync(path, lines(codexMeta(meta), codexTurn("2026-11-06T10:01:00Z", [["brief", "user"]])));
 			expect(readCodexMessages(path, SINCE, plain)).toEqual([]);
 		}
 	});
@@ -213,11 +168,7 @@ describe("readCodexMessages", () => {
 			path,
 			`${JSON.stringify(codexMeta({}))}\n${JSON.stringify(codexTurn("2026-11-06T10:01:00Z", [["hi", "user"]]), null, 1).replaceAll("\n", "")}\n`,
 		);
-		expect(
-			readCodexMessages(path, SINCE, plain).map(
-				(m) => m.kind === "message" && m.text,
-			),
-		).toEqual(["hi"]);
+		expect(readCodexMessages(path, SINCE, plain).map((m) => m.kind === "message" && m.text)).toEqual(["hi"]);
 	});
 
 	test("fails on a user turn whose provenance does not cover each part, which cannot be told apart", () => {
@@ -239,18 +190,8 @@ describe("readCodexMessages", () => {
 			{ content_item_kinds: ["user.text", "unknown"] },
 			{ content_item_kinds: ["user.text", "plugins.mystery"] },
 			{ content_item_metadata: [{ provenance: { type: "user" } }] },
-			{
-				content_item_metadata: [
-					{ provenance: { type: "user" } },
-					{ kind: "user" },
-				],
-			},
-			{
-				content_item_metadata: [
-					{ provenance: { type: "user" } },
-					{ provenance: { type: "plugin" } },
-				],
-			},
+			{ content_item_metadata: [{ provenance: { type: "user" } }, { kind: "user" }] },
+			{ content_item_metadata: [{ provenance: { type: "user" } }, { provenance: { type: "plugin" } }] },
 		]) {
 			const path = join(tempDir(), "rollout.jsonl");
 			writeFileSync(path, lines(codexMeta({}), turn(meta)));
@@ -268,9 +209,7 @@ describe("readCodexMessages from Codex 0.162's TUI", () => {
 			type: "message",
 			role: "user",
 			content: parts.map(([text]) => ({ type: "input_text", text })),
-			internal_chat_message_metadata_passthrough: {
-				content_item_kinds: parts.map(([, kind]) => kind),
-			},
+			internal_chat_message_metadata_passthrough: { content_item_kinds: parts.map(([, kind]) => kind) },
 		},
 	});
 
@@ -291,25 +230,13 @@ describe("readCodexMessages from Codex 0.162's TUI", () => {
 				]),
 			),
 		);
-		expect(
-			readCodexMessages(path, SINCE, plain).map(
-				(m) => m.kind === "message" && m.text,
-			),
-		).toEqual(["fix it"]);
+		expect(readCodexMessages(path, SINCE, plain).map((m) => m.kind === "message" && m.text)).toEqual(["fix it"]);
 	});
 
 	test("fails on a kind it does not know", () => {
 		const path = join(tempDir(), "rollout.jsonl");
-		writeFileSync(
-			path,
-			lines(
-				codexMeta({}),
-				kindTurn("2026-11-06T10:01:00Z", [["x", "plugins.mystery"]]),
-			),
-		);
-		expect(() => readCodexMessages(path, SINCE, plain)).toThrow(
-			/unknown provenance: plugins.mystery/,
-		);
+		writeFileSync(path, lines(codexMeta({}), kindTurn("2026-11-06T10:01:00Z", [["x", "plugins.mystery"]])));
+		expect(() => readCodexMessages(path, SINCE, plain)).toThrow(/unknown provenance: plugins.mystery/);
 	});
 });
 
@@ -325,8 +252,7 @@ describe("readCodexMessages from Codex 0.146's TUI", () => {
 			internal_chat_message_metadata_passthrough: { turn_id: "t" },
 		},
 	});
-	const meta = (version: string) =>
-		codexMeta({ source: "cli", originator: "codex-tui", cli_version: version });
+	const meta = (version: string) => codexMeta({ source: "cli", originator: "codex-tui", cli_version: version });
 
 	test("reads typed text and sets the parts Codex adds aside", () => {
 		const path = join(tempDir(), "rollout.jsonl");
@@ -338,34 +264,23 @@ describe("readCodexMessages from Codex 0.146's TUI", () => {
 					"# AGENTS.md instructions for /work/proj\n\n<INSTRUCTIONS>",
 					"<environment_context>\n  <cwd>/work/proj</cwd>",
 				]),
-				bareTurn("2026-11-06T10:00:30Z", [
-					"<environment_context>\n  <current_date>2026-11-06</current_date>",
-				]),
+				bareTurn("2026-11-06T10:00:30Z", ["<environment_context>\n  <current_date>2026-11-06</current_date>"]),
 				bareTurn("2026-11-06T10:00:40Z", [
 					"<user_shell_command>\n<command>ls</command>\n</user_shell_command>",
 				]),
 				bareTurn("2026-11-06T10:01:00Z", ["fix it"]),
 			),
 		);
-		expect(
-			readCodexMessages(path, SINCE, plain).map(
-				(m) => m.kind === "message" && m.text,
-			),
-		).toEqual(["fix it"]);
+		expect(readCodexMessages(path, SINCE, plain).map((m) => m.kind === "message" && m.text)).toEqual(["fix it"]);
 	});
 
 	test("reads a prerelease or build version before 0.162", () => {
 		for (const head of [meta("0.146.0-alpha.1"), meta("0.146.0+build.5")]) {
 			const path = join(tempDir(), "rollout.jsonl");
-			writeFileSync(
-				path,
-				lines(head, bareTurn("2026-11-06T10:01:00Z", ["fix it"])),
-			);
-			expect(
-				readCodexMessages(path, SINCE, plain).map(
-					(m) => m.kind === "message" && m.text,
-				),
-			).toEqual(["fix it"]);
+			writeFileSync(path, lines(head, bareTurn("2026-11-06T10:01:00Z", ["fix it"])));
+			expect(readCodexMessages(path, SINCE, plain).map((m) => m.kind === "message" && m.text)).toEqual([
+				"fix it",
+			]);
 		}
 	});
 
@@ -380,29 +295,19 @@ describe("readCodexMessages from Codex 0.146's TUI", () => {
 			codexMeta({}),
 		]) {
 			const path = join(tempDir(), "rollout.jsonl");
-			writeFileSync(
-				path,
-				lines(head, bareTurn("2026-11-06T10:01:00Z", ["fix it"])),
-			);
+			writeFileSync(path, lines(head, bareTurn("2026-11-06T10:01:00Z", ["fix it"])));
 			expect(() => readCodexMessages(path, SINCE, plain)).toThrow(/provenance/);
 		}
 	});
 });
 
 /** A Claude Code answer to `AskUserQuestion`, as the tool result's record holds it. */
-const claudeAnswer = (
-	timestamp: string,
-	answers: object,
-	extra: object = {},
-) => ({
+const claudeAnswer = (timestamp: string, answers: object, extra: object = {}) => ({
 	type: "user",
 	timestamp,
 	cwd: "/work/proj",
 	entrypoint: "t3-code",
-	message: {
-		role: "user",
-		content: [{ type: "tool_result", tool_use_id: "t", content: "answered" }],
-	},
+	message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t", content: "answered" }] },
 	toolUseResult: {
 		questions: [
 			{
@@ -411,12 +316,7 @@ const claudeAnswer = (
 				multiSelect: false,
 				options: [{ label: "Red (Recommended)" }, { label: "Blue" }],
 			},
-			{
-				question: "Which sizes?",
-				header: "Sizes",
-				multiSelect: true,
-				options: [{ label: "S" }, { label: "M" }],
-			},
+			{ question: "Which sizes?", header: "Sizes", multiSelect: true, options: [{ label: "S" }, { label: "M" }] },
 		],
 		answers,
 	},
@@ -429,25 +329,15 @@ const skillTurn = (timestamp: string, dir: string) => ({
 	isMeta: true,
 	timestamp,
 	cwd: "/work/proj",
-	message: {
-		role: "user",
-		content: [
-			{ type: "text", text: `Base directory for this skill: ${dir}\n\n# Body` },
-		],
-	},
+	message: { role: "user", content: [{ type: "text", text: `Base directory for this skill: ${dir}\n\n# Body` }] },
 });
 
 describe("claudeSkill", () => {
 	test("names the skill whatever separators, trailing separators, or host the directory came from", () => {
-		const named = (dir: string) =>
-			claudeSkill(skillTurn("2026-11-06T09:00:00Z", dir));
+		const named = (dir: string) => claudeSkill(skillTurn("2026-11-06T09:00:00Z", dir));
 		expect(named("/home/me/.claude/skills/quest-run")).toBe("quest-run");
-		expect(named("C:\\Users\\me\\.claude\\skills\\quest-run")).toBe(
-			"quest-run",
-		);
-		expect(named("C:\\Users\\me\\.claude\\skills\\quest-run\\")).toBe(
-			"quest-run",
-		);
+		expect(named("C:\\Users\\me\\.claude\\skills\\quest-run")).toBe("quest-run");
+		expect(named("C:\\Users\\me\\.claude\\skills\\quest-run\\")).toBe("quest-run");
 		expect(named("C:/Users/me/.claude/skills\\quest-run//")).toBe("quest-run");
 		expect(named("\\\\host\\share\\my skills\\quest-run")).toBe("quest-run");
 		expect(named("quest-run")).toBe("quest-run");
@@ -467,30 +357,16 @@ describe("readClaudeMessages", () => {
 			path,
 			lines(
 				claudeAnswer("2026-10-30T10:00:00Z", { "Which color?": "Blue" }),
-				turn(
-					"2026-11-06T09:00:00Z",
-					"<command-name>/quest-plan</command-name><command-args>x</command-args>",
-				),
-				skillTurn(
-					"2026-11-06T09:00:01Z",
-					"C:\\my repo\\.claude\\skills\\quest-plan",
-				),
+				turn("2026-11-06T09:00:00Z", "<command-name>/quest-plan</command-name><command-args>x</command-args>"),
+				skillTurn("2026-11-06T09:00:01Z", "C:\\my repo\\.claude\\skills\\quest-plan"),
 				claudeAnswer("2026-11-06T09:01:00Z", {
 					"Which color?": "Red (Recommended)",
 					"Which sizes?": ["S", "M"],
 				}),
 				skillTurn("2026-11-06T09:02:00Z", "/plugins/p/skills/quest-merge/"),
-				turn("2026-11-06T09:02:30Z", "<command-name>/compact</command-name>", {
-					entrypoint: "t3-code",
-				}),
-				claudeAnswer("2026-11-06T09:03:00Z", {
-					"Which color?": "green, please",
-				}),
-				claudeAnswer(
-					"2026-11-06T09:04:00Z",
-					{ "Which color?": "Blue" },
-					{ isSidechain: true },
-				),
+				turn("2026-11-06T09:02:30Z", "<command-name>/compact</command-name>", { entrypoint: "t3-code" }),
+				claudeAnswer("2026-11-06T09:03:00Z", { "Which color?": "green, please" }),
+				claudeAnswer("2026-11-06T09:04:00Z", { "Which color?": "Blue" }, { isSidechain: true }),
 			),
 		);
 		const base = {
@@ -541,29 +417,15 @@ describe("readClaudeMessages", () => {
 
 	test("skips and counts a malformed line, such as a partial record left mid-file", () => {
 		const path = join(tempDir(), `${SESSION}.jsonl`);
-		const partial = JSON.stringify(turn("2026-11-06T09:00:00Z", "lost")).slice(
-			0,
-			-10,
-		);
-		const cut = JSON.stringify({
-			type: "assistant",
-			message: { content: "long reply" },
-		}).slice(0, 30);
+		const partial = JSON.stringify(turn("2026-11-06T09:00:00Z", "lost")).slice(0, -10);
+		const cut = JSON.stringify({ type: "assistant", message: { content: "long reply" } }).slice(0, 30);
 		writeFileSync(
 			path,
 			`${partial}\n${cut}\n{"type":"user","message":{"content":"lost"}\n${lines(turn("2026-11-06T09:01:00Z", "kept"))}`,
 		);
-		expect(() => readClaudeMessages(path, SESSION, SINCE, plain)).toThrow(
-			/not JSON/,
-		);
+		expect(() => readClaudeMessages(path, SESSION, SINCE, plain)).toThrow(/not JSON/);
 		let skipped = 0;
-		const found = readClaudeMessages(
-			path,
-			SESSION,
-			SINCE,
-			plain,
-			() => skipped++,
-		);
+		const found = readClaudeMessages(path, SESSION, SINCE, plain, () => skipped++);
 		expect(found.map((m) => m.kind === "message" && m.text)).toEqual(["kept"]);
 		expect(skipped).toBe(3);
 	});
@@ -571,13 +433,8 @@ describe("readClaudeMessages", () => {
 	test("fails on answers in a shape it does not know", () => {
 		for (const answers of [{ "Which color?": 3 }, null]) {
 			const path = join(tempDir(), "s.jsonl");
-			writeFileSync(
-				path,
-				lines(claudeAnswer("2026-11-06T09:01:00Z", answers as object)),
-			);
-			expect(() => readClaudeMessages(path, SESSION, SINCE, plain)).toThrow(
-				/shape/,
-			);
+			writeFileSync(path, lines(claudeAnswer("2026-11-06T09:01:00Z", answers as object)));
+			expect(() => readClaudeMessages(path, SESSION, SINCE, plain)).toThrow(/shape/);
 		}
 	});
 });
@@ -586,12 +443,7 @@ describe("readCodexMessages answers", () => {
 	const call = (name: string, id: string, questions: object[]) => ({
 		type: "response_item",
 		timestamp: "2026-11-06T10:01:00Z",
-		payload: {
-			type: "function_call",
-			name,
-			call_id: id,
-			arguments: JSON.stringify({ questions }),
-		},
+		payload: { type: "function_call", name, call_id: id, arguments: JSON.stringify({ questions }) },
 	});
 	const reply = (answers: object[]) =>
 		`<send_user_message_question_reply>\n${JSON.stringify(answers)}\n</send_user_message_question_reply>`;
@@ -612,11 +464,7 @@ describe("readCodexMessages answers", () => {
 					{
 						type: "response_item",
 						timestamp: "2026-11-06T10:01:01Z",
-						payload: {
-							type: "function_call_output",
-							call_id: "call_a",
-							output: '{"accepted":true}',
-						},
+						payload: { type: "function_call_output", call_id: "call_a", output: '{"accepted":true}' },
 					},
 					call("request_user_input", "call_b", [
 						{
@@ -702,10 +550,7 @@ describe("readCodexMessages answers", () => {
 					timestamp: "2026-10-30T10:00:00Z",
 					payload: { role: "user", content: [{ text: "old" }] },
 				},
-				{
-					...call("request_user_input", "call_old", [{ bogus: 1 }]),
-					timestamp: "2026-10-30T10:00:00Z",
-				},
+				{ ...call("request_user_input", "call_old", [{ bogus: 1 }]), timestamp: "2026-10-30T10:00:00Z" },
 				call("request_user_input", "call_b", [
 					{ id: "q1", question: "Which mode?", options: [{ label: "Fast" }] },
 				]),
@@ -730,21 +575,11 @@ describe("readCodexMessages answers", () => {
 			lines(
 				codexMeta({}),
 				codexTurn("2026-11-06T10:03:00Z", [
-					[
-						reply([
-							{
-								questionItemId: '["request_user_input_async","call_x",0]',
-								answer: "No",
-							},
-						]),
-						"user",
-					],
+					[reply([{ questionItemId: '["request_user_input_async","call_x",0]', answer: "No" }]), "user"],
 				]),
 			),
 		);
-		expect(() => readCodexMessages(path, SINCE, plain)).toThrow(
-			/does not hold/,
-		);
+		expect(() => readCodexMessages(path, SINCE, plain)).toThrow(/does not hold/);
 	});
 });
 
@@ -770,21 +605,12 @@ describe("readT3Messages", () => {
 			{
 				id: "async-answer:x",
 				at: "2026-11-06T10:03:00.000Z",
-				payload: {
-					createdBy: "user",
-					creationSource: "server",
-					text: "Merge it?\nYes (Recommended)",
-				},
+				payload: { createdBy: "user", creationSource: "server", text: "Merge it?\nYes (Recommended)" },
 			},
 			{
 				id: "scheduled-task-message:x",
 				at: "2026-11-06T10:04:00.000Z",
-				payload: {
-					createdBy: "user",
-					creationSource: "web",
-					scheduledTaskId: "t",
-					text: "wake up",
-				},
+				payload: { createdBy: "user", creationSource: "web", scheduledTaskId: "t", text: "wake up" },
 			},
 			{
 				id: "d",
@@ -821,59 +647,29 @@ describe("readT3Messages", () => {
 				payload: { createdBy: "user", creationSource: "watch", text: "hi" },
 			},
 		]);
-		expect(() => readT3Messages(path, SINCE, plain)).toThrow(
-			/unknown client: watch/,
-		);
+		expect(() => readT3Messages(path, SINCE, plain)).toThrow(/unknown client: watch/);
 	});
 });
 
 describe("messages", () => {
 	test("gathers every source once, oldest first, naming each checkout's GitHub origin, one repository's on request", () => {
 		const home = tempDir();
-		const proj = checkout(
-			join(home, "proj"),
-			"https://github.com/acme/proj.git",
-		);
+		const proj = checkout(join(home, "proj"), "https://github.com/acme/proj.git");
 		const log = lines(
-			turn(
-				"2026-11-06T09:00:00Z",
-				"<system-reminder>r</system-reminder>\nplan it",
-				{ cwd: proj },
-			),
-			turn("2026-11-06T09:01:00Z", "brief", {
-				origin: undefined,
-				entrypoint: "sdk-cli",
-			}),
+			turn("2026-11-06T09:00:00Z", "<system-reminder>r</system-reminder>\nplan it", { cwd: proj }),
+			turn("2026-11-06T09:01:00Z", "brief", { origin: undefined, entrypoint: "sdk-cli" }),
 			turn("2026-11-06T09:02:00Z", "relay", { entrypoint: "t3-code" }),
 			turn("2026-11-06T09:03:00Z", "skill body", { isMeta: true }),
-			{
-				type: "assistant",
-				timestamp: "2026-11-06T09:04:00Z",
-				message: { content: "human" },
-			},
+			{ type: "assistant", timestamp: "2026-11-06T09:04:00Z", message: { content: "human" } },
 		);
 		for (const dir of [".claude", join(".config", "claude")]) {
 			mkdirSync(join(home, dir, "projects", "p"), { recursive: true });
 			writeFileSync(join(home, dir, "projects", "p", `${SESSION}.jsonl`), log);
 		}
-		const rollout = lines(
-			codexMeta({ cwd: "/gone" }),
-			codexTurn("2026-11-06T11:00:00Z", [["and test", "user"]]),
-		);
-		for (const dir of [
-			join("sessions", "2026", "11", "06"),
-			"archived_sessions",
-		]) {
+		const rollout = lines(codexMeta({ cwd: "/gone" }), codexTurn("2026-11-06T11:00:00Z", [["and test", "user"]]));
+		for (const dir of [join("sessions", "2026", "11", "06"), "archived_sessions"]) {
 			mkdirSync(join(home, ".codex", dir), { recursive: true });
-			writeFileSync(
-				join(
-					home,
-					".codex",
-					dir,
-					`rollout-2026-11-06T10-00-00-${THREAD}.jsonl`,
-				),
-				rollout,
-			);
+			writeFileSync(join(home, ".codex", dir, `rollout-2026-11-06T10-00-00-${THREAD}.jsonl`), rollout);
 		}
 		mkdirSync(join(home, ".t3", "userdata"), { recursive: true });
 		t3State(join(home, ".t3", "userdata", "statev2.sqlite"), proj, [
@@ -916,27 +712,16 @@ describe("messages", () => {
 				text: "and test",
 			},
 		]);
-		expect(messageLines(found.slice(2))).toEqual([
-			`2026-11-06T11:00:00.000Z codex /gone ${THREAD}`,
-			"  and test",
-		]);
-		expect(
-			messages(
-				{ since: "2026-11-01", repository: "Acme/Proj" },
-				{ env: {}, home },
-			),
-		).toEqual(found.slice(0, 2));
-		expect(
-			messages({ since: "2026-11-01", repository: "/gone" }, { env: {}, home }),
-		).toEqual([found[2]]);
+		expect(messageLines(found.slice(2))).toEqual([`2026-11-06T11:00:00.000Z codex /gone ${THREAD}`, "  and test"]);
+		expect(messages({ since: "2026-11-01", repository: "Acme/Proj" }, { env: {}, home })).toEqual(
+			found.slice(0, 2),
+		);
+		expect(messages({ since: "2026-11-01", repository: "/gone" }, { env: {}, home })).toEqual([found[2]]);
 	});
 
 	test("names a removed worktree by its checkout, and counts the unnamed directories it drops", () => {
 		const home = tempDir();
-		const proj = checkout(
-			join(home, "proj"),
-			"https://github.com/acme/proj.git",
-		);
+		const proj = checkout(join(home, "proj"), "https://github.com/acme/proj.git");
 		mkdirSync(join(home, ".claude", "projects", "p"), { recursive: true });
 		writeFileSync(
 			join(home, ".claude", "projects", "p", `${SESSION}.jsonl`),
@@ -947,23 +732,13 @@ describe("messages", () => {
 				turn("2026-11-06T09:01:00Z", "from a quest worktree", {
 					cwd: join(proj, ".worktrees", "x", "src"),
 				}),
-				turn("2026-11-06T09:02:00Z", "elsewhere", {
-					cwd: join(home, "gone", "sub"),
-				}),
+				turn("2026-11-06T09:02:00Z", "elsewhere", { cwd: join(home, "gone", "sub") }),
 			),
 		);
 		mkdirSync(join(home, ".codex", "sessions"), { recursive: true });
 		writeFileSync(
-			join(
-				home,
-				".codex",
-				"sessions",
-				`rollout-2026-11-06T10-00-00-${THREAD}.jsonl`,
-			),
-			lines(
-				codexMeta({ cwd: "/other" }),
-				codexTurn("2026-11-06T11:00:00Z", [["x", "user"]]),
-			),
+			join(home, ".codex", "sessions", `rollout-2026-11-06T10-00-00-${THREAD}.jsonl`),
+			lines(codexMeta({ cwd: "/other" }), codexTurn("2026-11-06T11:00:00Z", [["x", "user"]])),
 		);
 		// The malformed line's note names the log, never a message, so a scoped read gives it too.
 		writeFileSync(
@@ -980,9 +755,7 @@ describe("messages", () => {
 			`skipped 1 malformed line in session other (${join(home, ".claude", "projects", "p", "other.jsonl")})`,
 			"printed acme/proj's entries only, leaving out 2 other repositories', 2 of them directories no GitHub origin names",
 		]);
-		expect(
-			mine.map((m) => m.kind === "message" && [m.repository, m.text]),
-		).toEqual([
+		expect(mine.map((m) => m.kind === "message" && [m.repository, m.text])).toEqual([
 			["acme/proj", "from a worktree"],
 			["acme/proj", "from a quest worktree"],
 		]);
@@ -991,24 +764,15 @@ describe("messages", () => {
 			join(home, ".claude", "projects", "p", "nowhere.jsonl"),
 			lines(turn("2026-11-06T09:04:00Z", "nowhere", { cwd: undefined })),
 		);
-		expect(() =>
-			messages(
-				{ since: "2026-11-01", repository: "acme/proj" },
-				{ env: {}, home },
-			),
-		).toThrow(/without a directory/);
+		expect(() => messages({ since: "2026-11-01", repository: "acme/proj" }, { env: {}, home })).toThrow(
+			/without a directory/,
+		);
 	});
 
 	test("names a T3 Code session by its project, a Codex one by its directory's origin, and skips what the base skipped", () => {
 		const home = tempDir();
-		const proj = checkout(
-			join(home, "proj"),
-			"https://github.com/acme/proj.git",
-		);
-		const other = checkout(
-			join(home, "other"),
-			"https://github.com/acme/other.git",
-		);
+		const proj = checkout(join(home, "proj"), "https://github.com/acme/proj.git");
+		const other = checkout(join(home, "other"), "https://github.com/acme/other.git");
 		const scratch = join(home, "scratch");
 		mkdirSync(scratch);
 		mkdirSync(join(home, ".claude", "projects", "p"), { recursive: true });
@@ -1018,80 +782,39 @@ describe("messages", () => {
 				// An older record in a shape quest rejects stays outside the window, even reading every repository.
 				turn("2026-10-01T09:00:00Z", "old", { cwd: undefined }),
 				// The session's last skill names its answer, wherever it ran, as an unscoped read names it.
-				{
-					...skillTurn("2026-11-06T09:00:00Z", "/skills/quest-plan"),
-					cwd: other,
-				},
+				{ ...skillTurn("2026-11-06T09:00:00Z", "/skills/quest-plan"), cwd: other },
 				// T3 Code removed the worktree this answer came from.
-				claudeAnswer(
-					"2026-11-06T09:01:00Z",
-					{ "Which color?": "Blue" },
-					{ cwd: join(home, "t3-gone", "src") },
-				),
+				claudeAnswer("2026-11-06T09:01:00Z", { "Which color?": "Blue" }, { cwd: join(home, "t3-gone", "src") }),
 				// A removed directory outside that worktree, where the person resumed the session, is not the project's.
-				claudeAnswer(
-					"2026-11-06T09:01:30Z",
-					{ "Which color?": "Green" },
-					{ cwd: join(home, "resumed-gone") },
-				),
+				claudeAnswer("2026-11-06T09:01:30Z", { "Which color?": "Green" }, { cwd: join(home, "resumed-gone") }),
 				// A directory that still exists keeps its own name, even unnamed.
-				claudeAnswer(
-					"2026-11-06T09:02:00Z",
-					{ "Which color?": "Red (Recommended)" },
-					{ cwd: scratch },
-				),
+				claudeAnswer("2026-11-06T09:02:00Z", { "Which color?": "Red (Recommended)" }, { cwd: scratch }),
 			),
 		);
 		mkdirSync(join(home, ".codex", "sessions"), { recursive: true });
 		writeFileSync(
-			join(
-				home,
-				".codex",
-				"sessions",
-				`rollout-2026-11-06T10-00-00-${THREAD}.jsonl`,
-			),
+			join(home, ".codex", "sessions", `rollout-2026-11-06T10-00-00-${THREAD}.jsonl`),
 			lines(
 				// The directory's origin names it, whatever URL Codex recorded.
-				codexMeta({
-					cwd: proj,
-					git: { repository_url: "https://github.com/acme/old.git" },
-				}),
+				codexMeta({ cwd: proj, git: { repository_url: "https://github.com/acme/old.git" } }),
 				codexTurn("2026-11-06T11:00:00Z", [["and test", "user"]]),
 			),
 		);
 		const reused = "11111111-2222-3333-4444-555555555555";
 		writeFileSync(
-			join(
-				home,
-				".codex",
-				"sessions",
-				`rollout-2026-11-06T10-00-00-${reused}.jsonl`,
-			),
+			join(home, ".codex", "sessions", `rollout-2026-11-06T10-00-00-${reused}.jsonl`),
 			lines(
 				// A directory no GitHub origin names takes the repository Codex recorded.
-				codexMeta({
-					id: reused,
-					cwd: scratch,
-					git: { repository_url: "https://github.com/Acme/Old.git" },
-				}),
+				codexMeta({ id: reused, cwd: scratch, git: { repository_url: "https://github.com/Acme/Old.git" } }),
 				codexTurn("2026-11-06T11:30:00Z", [["old work", "user"]]),
 			),
 		);
 		const moved = "66666666-7777-8888-9999-000000000000";
 		writeFileSync(
-			join(
-				home,
-				".codex",
-				"sessions",
-				`rollout-2026-11-06T10-00-00-${moved}.jsonl`,
-			),
+			join(home, ".codex", "sessions", `rollout-2026-11-06T10-00-00-${moved}.jsonl`),
 			lines(
 				// Kixel Quest names no repository, so the directory stands for it.
-				codexMeta({
-					id: moved,
-					cwd: scratch,
-					git: { repository_url: "https://kixel.quest/acme/other" },
-				}),
+				codexMeta({ id: moved, cwd: scratch, git: { repository_url: "https://kixel.quest/acme/other" } }),
 				codexTurn("2026-11-06T11:40:00Z", [["hosted work", "user"]]),
 			),
 		);
@@ -1102,14 +825,7 @@ describe("messages", () => {
 		// A structured question's answer in a thread whose project is gone.
 		db.prepare(
 			"INSERT INTO orchestration_v2_projection_messages VALUES ('async-answer:x', 'orphan', NULL, 'user', ?, ?)",
-		).run(
-			"2026-11-06T10:00:00.000Z",
-			JSON.stringify({
-				createdBy: "user",
-				creationSource: "server",
-				text: "Yes",
-			}),
-		);
+		).run("2026-11-06T10:00:00.000Z", JSON.stringify({ createdBy: "user", creationSource: "server", text: "Yes" }));
 		db.close();
 		const notes: string[] = [];
 		const read = () =>
@@ -1118,38 +834,22 @@ describe("messages", () => {
 				{ env: {}, home, warn: (line) => notes.push(line) },
 			);
 		const mine = read();
-		expect(
-			mine.map((m) => [
-				m.kind,
-				m.harness,
-				m.repository,
-				m.kind === "answer" ? m.skill : m.text,
-			]),
-		).toEqual([
+		expect(mine.map((m) => [m.kind, m.harness, m.repository, m.kind === "answer" ? m.skill : m.text])).toEqual([
 			["answer", "claude", "acme/proj", "quest-plan"],
 			["message", "codex", "acme/proj", "and test"],
 		]);
 		expect(notes).toEqual([
 			"printed acme/proj's entries only, leaving out 3 other repositories', 2 of them directories no GitHub origin names",
 		]);
-		const all = messages(
-			{ since: "2026-11-01", repository: null },
-			{ env: {}, home },
-		);
-		expect(
-			all
-				.map((m) => m.kind === "message" && [m.repository, m.text])
-				.filter(Boolean),
-		).toEqual([
+		const all = messages({ since: "2026-11-01", repository: null }, { env: {}, home });
+		expect(all.map((m) => m.kind === "message" && [m.repository, m.text]).filter(Boolean)).toEqual([
 			["acme/proj", "and test"],
 			["Acme/Old", "old work"],
 			[scratch, "hosted work"],
 		]);
 		// A provider row SQLite cannot read, with no message of its own, maps no session and fails no read.
 		const broken = new DatabaseSync(state);
-		broken
-			.prepare("INSERT INTO projection_projects VALUES ('theirs', ?)")
-			.run(other);
+		broken.prepare("INSERT INTO projection_projects VALUES ('theirs', ?)").run(other);
 		broken.exec(`
 			INSERT INTO orchestration_v2_projection_threads VALUES ('their-thread', 'theirs', '{}');
 			INSERT INTO orchestration_v2_projection_runs VALUES ('their-run', 'their-thread', 'their-pt');
@@ -1157,9 +857,7 @@ describe("messages", () => {
 		`);
 		broken.close();
 		expect(read()).toEqual(mine);
-		expect(
-			messages({ since: "2026-11-01", repository: null }, { env: {}, home }),
-		).toHaveLength(6);
+		expect(messages({ since: "2026-11-01", repository: null }, { env: {}, home })).toHaveLength(6);
 	});
 
 	test("names each GitHub repository from the configured origin of the physical directory", () => {
@@ -1185,22 +883,14 @@ describe("messages", () => {
 		writeFileSync(join(broken, ".git"), "gitdir: /nonexistent\n");
 		expect(scope.name(broken)).toBe(broken);
 		// A remote with two URLs: the configured last one names it.
-		const two = checkout(
-			join(home, "two"),
-			"https://github.com/acme/first.git",
-		);
-		configure(two, {
-			"remote.origin.url": "https://github.com/acme/second.git",
-		});
+		const two = checkout(join(home, "two"), "https://github.com/acme/first.git");
+		configure(two, { "remote.origin.url": "https://github.com/acme/second.git" });
 		expect(scope.name(two)).toBe("acme/second");
 	});
 
 	test("the command prints only its checkout's repository, every one with --all, and needs a named origin", () => {
 		const home = tempDir();
-		const proj = checkout(
-			join(home, "acme", "proj"),
-			"https://github.com/acme/proj.git",
-		);
+		const proj = checkout(join(home, "acme", "proj"), "https://github.com/acme/proj.git");
 		mkdirSync(join(home, ".claude", "projects", "p"), { recursive: true });
 		writeFileSync(
 			join(home, ".claude", "projects", "p", `${SESSION}.jsonl`),
@@ -1218,15 +908,7 @@ describe("messages", () => {
 			const texts = (root: string, ...args: string[]) =>
 				(
 					JSON.parse(
-						run(
-							"--root",
-							root,
-							"messages",
-							"--since",
-							"2026-11-01",
-							"--json",
-							...args,
-						).stdout,
+						run("--root", root, "messages", "--since", "2026-11-01", "--json", ...args).stdout,
 					) as Entry[]
 				).map((m) => m.kind === "message" && m.text);
 			expect(texts(proj)).toEqual(["ours"]);
@@ -1239,24 +921,12 @@ describe("messages", () => {
 			expect(outside.code).toBe(2);
 			expect(outside.stderr).toMatch(/pass --all/);
 			// A stale root under a live checkout's worktrees is no checkout, not the one holding it.
-			const stale = run(
-				"--root",
-				join(proj, ".worktrees", "gone"),
-				"messages",
-				"--since",
-				"2026-11-01",
-			);
+			const stale = run("--root", join(proj, ".worktrees", "gone"), "messages", "--since", "2026-11-01");
 			expect(stale.code).toBe(2);
 			expect(stale.stderr).toMatch(/is not a directory/);
 			// Nor is a root under a regular file.
 			writeFileSync(join(proj, "README.md"), "");
-			const file = run(
-				"--root",
-				join(proj, "README.md", "sub"),
-				"messages",
-				"--since",
-				"2026-11-01",
-			);
+			const file = run("--root", join(proj, "README.md", "sub"), "messages", "--since", "2026-11-01");
 			expect(file.code).toBe(2);
 			expect(file.stderr).toMatch(/is not a directory/);
 		} finally {
@@ -1293,8 +963,6 @@ describe("messages", () => {
 	test("fails when T3 Code is installed but its state is elsewhere", () => {
 		const home = tempDir();
 		mkdirSync(join(home, ".t3"));
-		expect(() =>
-			messages({ since: "2026-11-01", repository: null }, { env: {}, home }),
-		).toThrow(/keeps no state/);
+		expect(() => messages({ since: "2026-11-01", repository: null }, { env: {}, home })).toThrow(/keeps no state/);
 	});
 });

@@ -26,65 +26,44 @@ const COUNTERS: Record<"mbx" | "nix", Record<string, Pick>> = {
 		actionHits: (name) => name === "mbx_cache_action_hits_total",
 		actionMisses: (name) => name === "mbx_cache_action_misses_total",
 		actionCommits: (name) => name === "mbx_cache_action_commits_total",
-		packBlobsRequested: (name, { kind }) =>
-			name === "mbx_cache_pack_blobs_total" && kind === "requested",
-		packBlobsMissing: (name, { kind }) =>
-			name === "mbx_cache_pack_blobs_total" && kind === "missing",
-		packBytesRequested: (name, { kind }) =>
-			name === "mbx_cache_pack_bytes_total" && kind === "requested",
-		packBytesServed: (name, { kind }) =>
-			name === "mbx_cache_pack_bytes_total" && kind === "served",
+		packBlobsRequested: (name, { kind }) => name === "mbx_cache_pack_blobs_total" && kind === "requested",
+		packBlobsMissing: (name, { kind }) => name === "mbx_cache_pack_blobs_total" && kind === "missing",
+		packBytesRequested: (name, { kind }) => name === "mbx_cache_pack_bytes_total" && kind === "requested",
+		packBytesServed: (name, { kind }) => name === "mbx_cache_pack_bytes_total" && kind === "served",
 	},
 	nix: {
 		narinfoHits: (name, { path, status }) =>
-			name === "harmonia_http_requests_total" &&
-			!!path?.endsWith(".narinfo") &&
-			status === "200",
+			name === "harmonia_http_requests_total" && !!path?.endsWith(".narinfo") && status === "200",
 		narinfoMisses: (name, { path, status }) =>
-			name === "harmonia_http_requests_total" &&
-			!!path?.endsWith(".narinfo") &&
-			status === "404",
+			name === "harmonia_http_requests_total" && !!path?.endsWith(".narinfo") && status === "404",
 		narHits: (name, { path, status }) =>
-			name === "harmonia_http_requests_total" &&
-			!!path?.startsWith("/nar/") &&
-			status === "200",
+			name === "harmonia_http_requests_total" && !!path?.startsWith("/nar/") && status === "200",
 	},
 };
 
 /** A Prometheus text exposition's samples with finite values; malformed lines are skipped. */
-export function parsePrometheus(
-	text: string,
-): { name: string; labels: Labels; value: number }[] {
+export function parsePrometheus(text: string): { name: string; labels: Labels; value: number }[] {
 	const samples: { name: string; labels: Labels; value: number }[] = [];
 	for (const line of text.split("\n")) {
-		const match =
-			/^([A-Za-z_:][\w:]*)(?:\{(.*)\})?\s+(\S+)(?:\s+-?\d+)?\s*$/.exec(line);
+		const match = /^([A-Za-z_:][\w:]*)(?:\{(.*)\})?\s+(\S+)(?:\s+-?\d+)?\s*$/.exec(line);
 		if (match === null) continue;
 		const value = Number(match[3]);
 		if (!Number.isFinite(value)) continue;
 		const labels: Labels = {};
-		for (const label of (match[2] ?? "").matchAll(
-			/([A-Za-z_]\w*)="((?:[^"\\]|\\.)*)"/g,
-		))
-			labels[label[1]!] = label[2]!.replace(/\\(.)/g, (_, c: string) =>
-				c === "n" ? "\n" : c,
-			);
+		for (const label of (match[2] ?? "").matchAll(/([A-Za-z_]\w*)="((?:[^"\\]|\\.)*)"/g))
+			labels[label[1]!] = label[2]!.replace(/\\(.)/g, (_, c: string) => (c === "n" ? "\n" : c));
 		samples.push({ name: match[1]!, labels, value });
 	}
 	return samples;
 }
 
 /** The counters of `source` that `text` exposes, each the sum of the samples it picks; absent ones are left out. */
-export function cacheCounters(
-	source: "mbx" | "nix",
-	text: string,
-): Record<string, number> {
+export function cacheCounters(source: "mbx" | "nix", text: string): Record<string, number> {
 	const samples = parsePrometheus(text);
 	const counters: Record<string, number> = {};
 	for (const [counter, pick] of Object.entries(COUNTERS[source])) {
 		const picked = samples.filter((sample) => pick(sample.name, sample.labels));
-		if (picked.length > 0)
-			counters[counter] = picked.reduce((sum, sample) => sum + sample.value, 0);
+		if (picked.length > 0) counters[counter] = picked.reduce((sum, sample) => sum + sample.value, 0);
 	}
 	return counters;
 }
@@ -101,19 +80,14 @@ interface ScrapeState {
 	baselines: Partial<Record<"mbx" | "nix", Baseline>>;
 }
 
-const statePath = (env: NodeJS.ProcessEnv) =>
-	join(cacheSavingsDirectory(env), "scrape.json");
+const statePath = (env: NodeJS.ProcessEnv) => join(cacheSavingsDirectory(env), "scrape.json");
 
 /** The saved state, or a fresh one; a file a crash cut short starts fresh, so it heals. */
 function readState(env: NodeJS.ProcessEnv): ScrapeState {
 	try {
 		return JSON.parse(readFileSync(statePath(env), "utf8")) as ScrapeState;
 	} catch (error) {
-		if (
-			(error as NodeJS.ErrnoException).code !== "ENOENT" &&
-			!(error instanceof SyntaxError)
-		)
-			throw error;
+		if ((error as NodeJS.ErrnoException).code !== "ENOENT" && !(error instanceof SyntaxError)) throw error;
 		return { attempted: 0, baselines: {} };
 	}
 }
@@ -131,22 +105,15 @@ export function counterDelta(
 	for (const counter of Object.keys(COUNTERS[source])) {
 		const before = baseline[counter];
 		const after = counters[counter];
-		if (before !== undefined && (after === undefined || after < before))
-			return null;
+		if (before !== undefined && (after === undefined || after < before)) return null;
 		if (before === undefined || after === undefined) delta[counter] = null;
 		else delta[counter] = after - before;
 	}
 	return delta;
 }
 
-async function scrape(
-	url: string,
-	fetch: typeof globalThis.fetch,
-): Promise<string> {
-	const response = await fetch(url, {
-		signal: AbortSignal.timeout(SCRAPE_TIMEOUT),
-		redirect: "error",
-	});
+async function scrape(url: string, fetch: typeof globalThis.fetch): Promise<string> {
+	const response = await fetch(url, { signal: AbortSignal.timeout(SCRAPE_TIMEOUT), redirect: "error" });
 	if (!response.ok) throw new Error(`HTTP ${response.status}`);
 	const reader = response.body?.getReader();
 	if (reader === undefined) return "";
@@ -177,10 +144,7 @@ export async function scrapeCacheMetrics(
 ): Promise<string[]> {
 	const consent = hostMetricsConsent(env);
 	if (consent === undefined) return [];
-	const endpoints = Object.entries(cacheMetricsEndpoints(env)) as [
-		"mbx" | "nix",
-		string,
-	][];
+	const endpoints = Object.entries(cacheMetricsEndpoints(env)) as ["mbx" | "nix", string][];
 	if (endpoints.length === 0) return [];
 	const state = readState(env);
 	if (now - state.attempted < SCRAPE_INTERVAL) return [];
@@ -201,10 +165,7 @@ export async function scrapeCacheMetrics(
 				return;
 			}
 			const baseline = baselines[source];
-			const delta =
-				baseline?.url === url
-					? counterDelta(source, baseline.counters, counters)
-					: null;
+			const delta = baseline?.url === url ? counterDelta(source, baseline.counters, counters) : null;
 			if (delta !== null && baseline !== undefined)
 				entries.push({
 					kind: "scrape",
@@ -219,11 +180,7 @@ export async function scrapeCacheMetrics(
 	await consent(() => {
 		for (const entry of entries) logCacheSavings(entry, now, env);
 		mkdirSync(cacheSavingsDirectory(env), { recursive: true, mode: 0o700 });
-		writeFileSync(
-			statePath(env),
-			JSON.stringify({ attempted: now, baselines }),
-			{ mode: 0o600 },
-		);
+		writeFileSync(statePath(env), JSON.stringify({ attempted: now, baselines }), { mode: 0o600 });
 	});
 	return failures;
 }

@@ -2,27 +2,9 @@
 // `packages/core/src/github/claims.ts` decides them. Commands that must not disturb held work look here first,
 // and `quest start` records a claim the same way, judging readiness by the upstream tree.
 import { git } from "./git";
-import {
-	type Remote,
-	readRemote,
-	remoteRepository,
-	requireRemote,
-} from "./github";
-import {
-	type GitHubDependencies,
-	GitHub,
-	object,
-	repositoryPath,
-	string,
-} from "@kixel-ai/quest-core/github/client";
-import type {
-	Claim,
-	Forge,
-	ForgeWrites,
-	Holdings,
-	OpenPull,
-	Repository,
-} from "@kixel-ai/quest-core/core";
+import { type Remote, readRemote, remoteRepository, requireRemote } from "./github";
+import { type GitHubDependencies, GitHub, object, repositoryPath, string } from "@kixel-ai/quest-core/github/client";
+import type { Claim, Forge, ForgeWrites, Holdings, OpenPull, Repository } from "@kixel-ai/quest-core/core";
 import { questBranches } from "@kixel-ai/quest-core/github/claims";
 import { landingCheck } from "./landed";
 import { GitHubWrites } from "./writes";
@@ -89,11 +71,7 @@ export interface Upstream {
  * remote. Off GitHub, the remote is its own upstream. The head repository is where the
  * remote pushes, which may be a fork even when it fetches from upstream.
  */
-export async function upstream(
-	root: string,
-	remote: Remote,
-	deps: ClaimDependencies,
-): Promise<Upstream> {
+export async function upstream(root: string, remote: Remote, deps: ClaimDependencies): Promise<Upstream> {
 	const source = remoteRepository(remote);
 	if (source.repository === null) {
 		return {
@@ -110,10 +88,7 @@ export async function upstream(
 	// Push somewhere other than the fetched repository, such as a fork, and that is the head; a push
 	// URL off GitHub can open no PR, so it falls back to the fetched repository.
 	const pushed = remoteRepository(remote, true).repository;
-	const headInfo =
-		pushed === null || same(pushed, self.repository)
-			? self
-			: await repositoryInfo(client, pushed);
+	const headInfo = pushed === null || same(pushed, self.repository) ? self : await repositoryInfo(client, pushed);
 	const head = headInfo.repository;
 	// The README where this checkout's tree sits, which may be below the top level.
 	const prefix = git(root, ["rev-parse", "--show-prefix"]);
@@ -133,19 +108,13 @@ export async function upstream(
 		defaultBranch: up.defaultBranch,
 		prefix,
 		forge: () => (forge ??= deps.forge(up.repository)),
-		writes: () =>
-			(writes ??= new GitHubWrites(deps.github(), landingCheck(root))),
+		writes: () => (writes ??= new GitHubWrites(deps.github(), landingCheck(root))),
 		link: (path: string) =>
 			`https://github.com/${owner}/${repo}/blob/${up.defaultBranch}/${encodeURI(prefix + path)}`,
 	};
 	return {
 		// Reach an ancestor the way the remote is reached, so the same credentials work.
-		git:
-			up === self
-				? remote.name
-				: /^https:/.test(source.url)
-					? up.https
-					: up.ssh,
+		git: up === self ? remote.name : /^https:/.test(source.url) ? up.https : up.ssh,
 		get push() {
 			return remote.used().push;
 		},
@@ -155,9 +124,7 @@ export async function upstream(
 
 /** The branch `remote`'s HEAD names, as `git ls-remote --symref` reports it. */
 export function defaultBranch(root: string, remote: string): string {
-	const match = /^ref: refs\/heads\/(\S+)\tHEAD$/m.exec(
-		git(root, ["ls-remote", "--symref", remote, "HEAD"]),
-	);
+	const match = /^ref: refs\/heads\/(\S+)\tHEAD$/m.exec(git(root, ["ls-remote", "--symref", remote, "HEAD"]));
 	if (match === null) throw new Error(`${remote} names no default branch`);
 	return match[1]!;
 }
@@ -167,10 +134,7 @@ type Info = Awaited<ReturnType<typeof repositoryInfo>>;
 /** `self`, or the nearest fork ancestor whose default branch keeps the quest tree at `prefix`. */
 async function base(client: GitHub, self: Info, prefix: string): Promise<Info> {
 	let up = self;
-	while (
-		up.parent !== null &&
-		(await has(client, up.parent, `${prefix}quest/README.md`))
-	)
+	while (up.parent !== null && (await has(client, up.parent, `${prefix}quest/README.md`)))
 		up = await repositoryInfo(client, up.parent);
 	return up;
 }
@@ -206,86 +170,44 @@ async function repositoryInfo(
 	parent: Repository | null;
 	push: boolean | null;
 }> {
-	const info = object(
-		await (await client.request(repositoryPath(named))).json(),
-	);
-	const parent =
-		info.fork === true && info.parent !== undefined && info.parent !== null
-			? object(info.parent)
-			: null;
+	const info = object(await (await client.request(repositoryPath(named))).json());
+	const parent = info.fork === true && info.parent !== undefined && info.parent !== null ? object(info.parent) : null;
 	const permissions =
-		info.permissions != null && typeof info.permissions === "object"
-			? object(info.permissions)
-			: null;
-	if (
-		typeof info.id !== "number" ||
-		!Number.isSafeInteger(info.id) ||
-		info.id < 1
-	)
+		info.permissions != null && typeof info.permissions === "object" ? object(info.permissions) : null;
+	if (typeof info.id !== "number" || !Number.isSafeInteger(info.id) || info.id < 1)
 		throw new Error(`GitHub names no ID for ${repositoryPath(named)}`);
 	return {
-		repository: {
-			owner: string(object(info.owner).login),
-			repo: string(info.name),
-		},
+		repository: { owner: string(object(info.owner).login), repo: string(info.name) },
 		id: info.id,
 		defaultBranch: string(info.default_branch),
 		https: string(info.clone_url),
 		ssh: string(info.ssh_url),
-		parent:
-			parent === null
-				? null
-				: {
-						owner: string(object(parent.owner).login),
-						repo: string(parent.name),
-					},
-		push:
-			permissions !== null && typeof permissions.push === "boolean"
-				? permissions.push
-				: null,
+		parent: parent === null ? null : { owner: string(object(parent.owner).login), repo: string(parent.name) },
+		push: permissions !== null && typeof permissions.push === "boolean" ? permissions.push : null,
 	};
 }
 
 /** Whether `repository`'s default branch has `path`. Only a 404 says no; any other failure throws. */
-async function has(
-	client: GitHub,
-	repository: Repository,
-	path: string,
-): Promise<boolean> {
+async function has(client: GitHub, repository: Repository, path: string): Promise<boolean> {
 	const encoded = path.split("/").map(encodeURIComponent).join("/");
-	const response = await client.request(
-		`${repositoryPath(repository)}/contents/${encoded}`,
-		{ allow: [404] },
-	);
+	const response = await client.request(`${repositoryPath(repository)}/contents/${encoded}`, { allow: [404] });
 	return response.status !== 404;
 }
 
 /** Whether two names are the same repository; GitHub ignores case. */
 export function same(a: Repository, b: Repository): boolean {
-	return (
-		a.owner.toLowerCase() === b.owner.toLowerCase() &&
-		a.repo.toLowerCase() === b.repo.toLowerCase()
-	);
+	return a.owner.toLowerCase() === b.owner.toLowerCase() && a.repo.toLowerCase() === b.repo.toLowerCase();
 }
 
 /** The `quest/*` branches on `remote` (a name or URL), with their tips. Plain git, so it works with any forge. */
-export function remoteBranches(
-	root: string,
-	remote: string,
-): Map<string, string> {
+export function remoteBranches(root: string, remote: string): Map<string, string> {
 	return questBranches(listRemote(root, remote, ["refs/heads/quest/*"]));
 }
 
 /** The refs on `remote` matching `patterns`, by name, with their tips. */
-function listRemote(
-	root: string,
-	remote: string,
-	patterns: string[],
-): Map<string, string> {
+function listRemote(root: string, remote: string, patterns: string[]): Map<string, string> {
 	const refs = new Map<string, string>();
-	for (const line of git(root, ["ls-remote", remote, ...patterns]).split(
-		"\n",
-	)) {
+	for (const line of git(root, ["ls-remote", remote, ...patterns]).split("\n")) {
 		if (line === "") continue;
 		const [sha, ref] = line.split("\t");
 		refs.set(ref, sha);
@@ -312,21 +234,14 @@ export async function claims(
  * The upstream of `remote` for reading claims, warning, when off GitHub,
  * that only branches count. Without the remote it warns and returns `null`.
  */
-export async function reach(
-	root: string,
-	name: string,
-	deps: ClaimDependencies,
-): Promise<Upstream | null> {
+export async function reach(root: string, name: string, deps: ClaimDependencies): Promise<Upstream | null> {
 	const remote = readRemote(root, name);
 	if (remote === null) {
 		deps.warn(`no ${name} remote, so claims were not checked`);
 		return null;
 	}
 	const up = await upstream(root, remote, deps);
-	if (up.github === null)
-		deps.warn(
-			`${name} is not on GitHub, so only its branches were checked for claims`,
-		);
+	if (up.github === null) deps.warn(`${name} is not on GitHub, so only its branches were checked for claims`);
 	return up;
 }
 
@@ -346,21 +261,14 @@ export async function held(
 			claims: [...new Set(branches)]
 				.sort()
 				.filter((branch) => tips.has(branch))
-				.map((branch) => ({
-					branch,
-					url: null,
-					pull: null,
-					contributor: null,
-				})),
+				.map((branch) => ({ branch, url: null, pull: null, contributor: null })),
 			landed: new Map(),
 		};
 	const { repository, head } = up.github;
 	const forge = await up.github.forge();
 	const sources = {
 		upstream: { repository, tips },
-		...(same(head, repository)
-			? {}
-			: { fork: { repository: head, tips: remoteBranches(root, up.push) } }),
+		...(same(head, repository) ? {} : { fork: { repository: head, tips: remoteBranches(root, up.push) } }),
 	};
 	return (await forge.held(sources, branches)).value;
 }
@@ -371,11 +279,7 @@ export async function held(
  * or when the forge cannot be reached or refuses, it warns that they were
  * skipped and returns none, leaving the caller the quest tree.
  */
-export async function openDrafts(
-	root: string,
-	name: string,
-	deps: ClaimDependencies,
-): Promise<OpenPull[]> {
+export async function openDrafts(root: string, name: string, deps: ClaimDependencies): Promise<OpenPull[]> {
 	const remote = readRemote(root, name);
 	if (remote === null) {
 		deps.warn(`no ${name} remote, so draft PRs were skipped`);
@@ -387,15 +291,10 @@ export async function openDrafts(
 			deps.warn(`${name} is not on GitHub, so draft PRs were skipped`);
 			return [];
 		}
-		const pulls = (await (await up.github.forge()).pulls(up.github.repository))
-			.value;
-		return pulls
-			.filter((pull) => pull.draft)
-			.sort((a, b) => a.number - b.number);
+		const pulls = (await (await up.github.forge()).pulls(up.github.repository)).value;
+		return pulls.filter((pull) => pull.draft).sort((a, b) => a.number - b.number);
 	} catch (error) {
-		deps.warn(
-			`draft PRs were skipped: ${error instanceof Error ? error.message : String(error)}`,
-		);
+		deps.warn(`draft PRs were skipped: ${error instanceof Error ? error.message : String(error)}`);
 		return [];
 	}
 }
@@ -408,11 +307,7 @@ export interface Target extends UpstreamRefs {
 }
 
 /** The target for claims pushed to `remote`, read from the fetched upstream default branch. */
-export async function target(
-	root: string,
-	remote: string,
-	deps: ClaimDependencies,
-): Promise<Target> {
+export async function target(root: string, remote: string, deps: ClaimDependencies): Promise<Target> {
 	const up = await upstream(root, requireRemote(root, remote), deps);
 	const refs = upstreamRefs(root, up.git);
 	return { remote, up, ...refs, tree: snapshot(root, refs.base, deps.warn) };
@@ -440,13 +335,6 @@ export function ensure(root: string, remote: string, sha: string): void {
 	try {
 		git(root, ["cat-file", "-e", `${sha}^{commit}`]);
 	} catch {
-		git(root, [
-			"fetch",
-			"--quiet",
-			"--no-tags",
-			"--no-write-fetch-head",
-			remote,
-			sha,
-		]);
+		git(root, ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", remote, sha]);
 	}
 }

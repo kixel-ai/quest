@@ -1,14 +1,5 @@
 // Entries kept on disk by an opaque key, private to their user and bounded by size, shared by concurrent processes.
-import {
-	mkdir,
-	readFile,
-	readdir,
-	rename,
-	stat,
-	unlink,
-	utimes,
-	writeFile,
-} from "node:fs/promises";
+import { mkdir, readFile, readdir, rename, stat, unlink, utimes, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
 /** A store of `T` by a hex SHA-256 key. */
@@ -26,17 +17,12 @@ export interface DiskCache<T> {
  * eighth of it until the next sum; summing on every write would hold it exactly, at about 100 ms a write for a full
  * directory. An entry over an eighth of `limit` is not kept.
  */
-export function diskCache<T>(
-	directory: string,
-	parse: (value: unknown) => T | undefined,
-	limit: number,
-): DiskCache<T> {
+export function diskCache<T>(directory: string, parse: (value: unknown) => T | undefined, limit: number): DiskCache<T> {
 	/** The directory's size at this process's last sum, undefined before the first, and bytes written since. */
 	let summed: number | undefined;
 	let written = 0;
 	const path = (key: string) => {
-		if (!/^[0-9a-f]{64}$/.test(key))
-			throw new Error(`invalid cache key: ${key}`);
+		if (!/^[0-9a-f]{64}$/.test(key)) throw new Error(`invalid cache key: ${key}`);
 		return join(directory, key);
 	};
 	const evict = async () => {
@@ -89,20 +75,11 @@ export function diskCache<T>(
 			// writer or reader holds open fails with EPERM, EACCES, or EBUSY; the entry is then just not kept.
 			await rename(temporary, file).catch(async (error) => {
 				await unlink(temporary).catch(missing);
-				if (
-					process.platform === "win32" &&
-					["EPERM", "EACCES", "EBUSY"].includes(error?.code)
-				)
-					return;
+				if (process.platform === "win32" && ["EPERM", "EACCES", "EBUSY"].includes(error?.code)) return;
 				missing(error);
 			});
 			written += size;
-			if (
-				summed === undefined ||
-				summed + written > limit ||
-				written > limit / 8
-			)
-				await evict();
+			if (summed === undefined || summed + written > limit || written > limit / 8) await evict();
 		},
 	};
 }

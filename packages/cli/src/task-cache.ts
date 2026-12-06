@@ -2,14 +2,7 @@
 // so a task whose inputs a pass already covered is not run again.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import {
-	lstatSync,
-	mkdirSync,
-	readFileSync,
-	readlinkSync,
-	realpathSync,
-	statSync,
-} from "node:fs";
+import { lstatSync, mkdirSync, readFileSync, readlinkSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
@@ -46,20 +39,14 @@ const CARGO_PATH_KEYS = new Set([
 ]);
 
 function portableCompilerFlags(value: unknown): boolean {
-	const args =
-		typeof value === "string"
-			? value.trim().split(/\s+/).filter(Boolean)
-			: value;
+	const args = typeof value === "string" ? value.trim().split(/\s+/).filter(Boolean) : value;
 	if (!Array.isArray(args)) return false;
 	// Only lint and cfg options have operands we know cannot name files. Other flags can pass bare paths to
 	// rustc, rustdoc, or the linker, even when neither the flag nor its operand contains a path separator.
 	for (let index = 0; index < args.length; index++) {
 		const arg = args[index];
 		if (typeof arg !== "string") return false;
-		const flag =
-			/^(?:-[ADFW]|--(?:allow|deny|forbid|warn|cfg|check-cfg|cap-lints)(?=$|=))(.*)$/.exec(
-				arg,
-			);
+		const flag = /^(?:-[ADFW]|--(?:allow|deny|forbid|warn|cfg|check-cfg|cap-lints)(?=$|=))(.*)$/.exec(arg);
 		if (flag === null) return false;
 		if (flag[1] === "") {
 			const operand = args[++index];
@@ -71,25 +58,18 @@ function portableCompilerFlags(value: unknown): boolean {
 
 function absoluteCargoPath(value: string): boolean {
 	// A rooted path with no drive on Windows still depends on the current drive.
-	return (
-		isAbsolute(value) &&
-		(process.platform !== "win32" || /^(?:[a-z]:|[\\/]{2})/i.test(value))
-	);
+	return isAbsolute(value) && (process.platform !== "win32" || /^(?:[a-z]:|[\\/]{2})/i.test(value));
 }
 
 function cargoConfigUsesRelativePaths(value: unknown, key = ""): boolean {
-	if (key === "rustflags" || key === "rustdocflags")
-		return !portableCompilerFlags(value);
+	if (key === "rustflags" || key === "rustdocflags") return !portableCompilerFlags(value);
 	if (
 		(key === "rustc-flags" || key === "rustc-cdylib-link-arg") &&
 		(typeof value === "string" || Array.isArray(value))
 	)
 		return value.length > 0;
 	if (typeof value === "string") {
-		if (
-			CARGO_PATH_KEYS.has(key) ||
-			(key === "target" && value.endsWith(".json"))
-		) {
+		if (CARGO_PATH_KEYS.has(key) || (key === "target" && value.endsWith(".json"))) {
 			return !absoluteCargoPath(value);
 		}
 		if (/^(?:sparse\+)?(?:https?|ssh|git):\/\/\S+$/.test(value)) return false;
@@ -99,39 +79,25 @@ function cargoConfigUsesRelativePaths(value: unknown, key = ""): boolean {
 			value,
 		);
 	}
-	if (Array.isArray(value))
-		return value.some((item) => cargoConfigUsesRelativePaths(item, key));
+	if (Array.isArray(value)) return value.some((item) => cargoConfigUsesRelativePaths(item, key));
 	if (value !== null && typeof value === "object")
 		return Object.entries(value).some(
-			([name, item]) =>
-				(name === "relative" && item === true) ||
-				cargoConfigUsesRelativePaths(item, name),
+			([name, item]) => (name === "relative" && item === true) || cargoConfigUsesRelativePaths(item, name),
 		);
 	return false;
 }
 
-type CargoConfig = [
-	provenance: string,
-	text: string,
-	location: string[] | null,
-];
+type CargoConfig = [provenance: string, text: string, location: string[] | null];
 
 /** Cargo config text in discovery order with stable provenance, or why it cannot name a cache input. */
-export function cargoConfigs(
-	top: string,
-	env: NodeJS.ProcessEnv,
-): CargoConfig[] | { uncached: string } {
+export function cargoConfigs(top: string, env: NodeJS.ProcessEnv): CargoConfig[] | { uncached: string } {
 	const dirs: [string, string][] = [];
 	for (let dir = top, depth = 0; ; dir = dirname(dir), depth++) {
 		dirs.push([depth === 0 ? "repo" : `parent:${depth}`, join(dir, ".cargo")]);
 		if (dirname(dir) === dir) break;
 	}
 	// Cargo resolves a relative home from the directory it runs in.
-	const home = env.CARGO_HOME
-		? resolve(top, env.CARGO_HOME)
-		: env.HOME
-			? resolve(top, env.HOME, ".cargo")
-			: null;
+	const home = env.CARGO_HOME ? resolve(top, env.CARGO_HOME) : env.HOME ? resolve(top, env.HOME, ".cargo") : null;
 	if (home !== null) dirs.push(["home", home]);
 
 	const found: CargoConfig[] = [];
@@ -143,12 +109,7 @@ export function cargoConfigs(
 			try {
 				text = readFileSync(path, "utf8");
 			} catch (error) {
-				if (
-					["ENOENT", "ENOTDIR"].includes(
-						(error as NodeJS.ErrnoException).code ?? "",
-					)
-				)
-					continue;
+				if (["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? "")) continue;
 				return { uncached: `it cannot read the Cargo configuration ${path}` };
 			}
 			let config: TomlTable;
@@ -157,24 +118,17 @@ export function cargoConfigs(
 				config = parse(text);
 				canonical = realpathSync(dir);
 			} catch {
-				return {
-					uncached: `it cannot fingerprint the Cargo configuration ${path}`,
-				};
+				return { uncached: `it cannot fingerprint the Cargo configuration ${path}` };
 			}
 			if (config.include !== undefined)
-				return {
-					uncached: `the Cargo configuration ${path} includes other files`,
-				};
+				return { uncached: `the Cargo configuration ${path} includes other files` };
 			// Cargo releases differ in whether they count a symlinked home as an ancestor they already searched.
 			let provenance = origin;
 			if (origin !== "home") ancestorDirs.set(dir, canonical);
 			else if (ancestorDirs.has(dir)) provenance = "home:ancestor";
-			else if ([...ancestorDirs.values()].includes(canonical))
-				provenance = "home:ancestor-link";
+			else if ([...ancestorDirs.values()].includes(canonical)) provenance = "home:ancestor-link";
 			// Cargo resolves paths from the config's location, while tools may resolve arguments from the checkout.
-			const location = cargoConfigUsesRelativePaths(config)
-				? [top, dir, canonical]
-				: null;
+			const location = cargoConfigUsesRelativePaths(config) ? [top, dir, canonical] : null;
 			found.push([`${provenance}:${name}`, text, location]);
 		}
 	}
@@ -214,21 +168,12 @@ export function treeFiles(top: string): TreeFile[] {
 	const indexed = new Map(files);
 	for (const path of convertedCheckouts(
 		top,
-		[...files.values()]
-			.filter((file) => file.mode.startsWith("100"))
-			.map((file) => file.path),
+		[...files.values()].filter((file) => file.mode.startsWith("100")).map((file) => file.path),
 	))
 		dirty.add(path);
 	// A submodule with edits inside it is listed too, rather than passing as its gitlink.
-	for (const path of list([
-		"diff-files",
-		"--name-only",
-		"--ignore-submodules=none",
-		"-z",
-	]))
-		dirty.add(path);
-	for (const path of list(["ls-files", "--others", "--exclude-standard", "-z"]))
-		dirty.add(path);
+	for (const path of list(["diff-files", "--name-only", "--ignore-submodules=none", "-z"])) dirty.add(path);
+	for (const path of list(["ls-files", "--others", "--exclude-standard", "-z"])) dirty.add(path);
 
 	const regular: TreeFile[] = [];
 	for (const path of dirty) {
@@ -239,27 +184,15 @@ export function treeFiles(top: string): TreeFile[] {
 			files.set(path, {
 				path,
 				mode: "120000",
-				oid: git(
-					top,
-					["hash-object", "--stdin"],
-					readlinkSync(join(top, path), "utf8"),
-				),
+				oid: git(top, ["hash-object", "--stdin"], readlinkSync(join(top, path), "utf8")),
 			});
 		else if (info.isDirectory()) {
 			// An untracked nested repository, such as an agent's worktree, is no part of the tree.
-			if (indexed.get(path)?.mode === "160000")
-				files.set(path, { path, mode: "160000", oid: DIRTY });
+			if (indexed.get(path)?.mode === "160000") files.set(path, { path, mode: "160000", oid: DIRTY });
 		} else {
-			if (path.includes("\n"))
-				throw new Error(
-					`cannot hash ${JSON.stringify(path)}, whose name holds a newline`,
-				);
+			if (path.includes("\n")) throw new Error(`cannot hash ${JSON.stringify(path)}, whose name holds a newline`);
 			// Git records only the owner's execute bit.
-			const file = {
-				path,
-				mode: info.mode & 0o100 ? "100755" : "100644",
-				oid: "",
-			};
+			const file = { path, mode: info.mode & 0o100 ? "100755" : "100644", oid: "" };
 			regular.push(file);
 			files.set(path, file);
 		}
@@ -267,16 +200,10 @@ export function treeFiles(top: string): TreeFile[] {
 	if (regular.length > 0) {
 		// Unfiltered, so a file whose bytes differ from its commit's, such as with CRLF endings, never matches it.
 		const paths = regular.map((file) => file.path).join("\n");
-		const oids = git(
-			top,
-			["hash-object", "--no-filters", "--stdin-paths"],
-			paths,
-		).split("\n");
+		const oids = git(top, ["hash-object", "--no-filters", "--stdin-paths"], paths).split("\n");
 		regular.forEach((file, index) => (file.oid = oids[index]!));
 	}
-	return [...files.values()].sort((a, b) =>
-		a.path < b.path ? -1 : a.path > b.path ? 1 : 0,
-	);
+	return [...files.values()].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
 }
 
 /**
@@ -293,21 +220,10 @@ function convertedCheckouts(top: string, paths: string[]): string[] {
 	// The ending a `text` file without an `eol` attribute gets.
 	const autoTrue = ["true", "yes", "on", "1"].includes(autocrlf);
 	const textCrlf =
-		autoTrue ||
-		(autocrlf !== "input" &&
-			(eol === "crlf" || (eol !== "lf" && process.platform === "win32")));
+		autoTrue || (autocrlf !== "input" && (eol === "crlf" || (eol !== "lf" && process.platform === "win32")));
 	const out = git(
 		top,
-		[
-			"check-attr",
-			"-z",
-			"--stdin",
-			"text",
-			"eol",
-			"crlf",
-			"filter",
-			"working-tree-encoding",
-		],
+		["check-attr", "-z", "--stdin", "text", "eol", "crlf", "filter", "working-tree-encoding"],
 		paths.join("\0"),
 	).split("\0");
 	const attrs = new Map<string, Record<string, string>>();
@@ -317,23 +233,11 @@ function convertedCheckouts(top: string, paths: string[]): string[] {
 		attrs.get(path)![name] = value;
 	}
 	return paths.filter((path) => {
-		const {
-			text,
-			eol: attr,
-			crlf,
-			filter,
-			"working-tree-encoding": encoding,
-		} = attrs.get(path) ?? {};
-		const set = (value: string | undefined) =>
-			value !== undefined && value !== "unspecified" && value !== "unset";
+		const { text, eol: attr, crlf, filter, "working-tree-encoding": encoding } = attrs.get(path) ?? {};
+		const set = (value: string | undefined) => value !== undefined && value !== "unspecified" && value !== "unset";
 		if (set(filter) || set(encoding)) return true;
 		// The legacy `crlf` attribute stands in for an unspecified `text`.
-		const kind =
-			text === "set" || text === "auto" || text === "unset"
-				? text
-				: crlf === "input"
-					? "input"
-					: crlf;
+		const kind = text === "set" || text === "auto" || text === "unset" ? text : crlf === "input" ? "input" : crlf;
 		if (kind === "unset" || kind === "input") return false;
 		if (attr === "crlf") return true;
 		if (attr === "lf") return false;
@@ -342,17 +246,11 @@ function convertedCheckouts(top: string, paths: string[]): string[] {
 }
 
 /** The Nix system this host builds for, as a flake's outputs name it. */
-export function nixSystem(
-	platform: NodeJS.Platform = process.platform,
-	arch: string = process.arch,
-): string {
+export function nixSystem(platform: NodeJS.Platform = process.platform, arch: string = process.arch): string {
 	const cpu = arch === "x64" ? "x86_64" : arch === "arm64" ? "aarch64" : null;
-	const os =
-		platform === "linux" ? "linux" : platform === "darwin" ? "darwin" : null;
+	const os = platform === "linux" ? "linux" : platform === "darwin" ? "darwin" : null;
 	if (cpu === null || os === null)
-		throw new Error(
-			`the task cache supports Nix on x64 and arm64 Linux and macOS, not ${arch} ${platform}`,
-		);
+		throw new Error(`the task cache supports Nix on x64 and arm64 Linux and macOS, not ${arch} ${platform}`);
 	return `${cpu}-${os}`;
 }
 
@@ -362,12 +260,7 @@ export function nixSystem(
  * --derivation` answers from Nix's evaluation cache like `nix develop` does, about 60 ms warm, where `nix eval
  * ...drvPath` re-evaluates the flake for 2 to 3 s on every run.
  */
-export function devShell(
-	nix: string,
-	top: string,
-	env: NodeJS.ProcessEnv,
-	log?: NixLog,
-): string {
+export function devShell(nix: string, top: string, env: NodeJS.ProcessEnv, log?: NixLog): string {
 	const system = nixSystem();
 	const outputs = [
 		`devShells.${system}.default`,
@@ -376,74 +269,39 @@ export function devShell(
 		`defaultPackage.${system}`,
 	];
 	for (const output of outputs) {
-		const result = spawnSync(
-			nix,
-			[
-				"path-info",
-				...(log ? NIX_JSON_LOG : []),
-				"--derivation",
-				`${top}#${output}`,
-			],
-			{
-				cwd: top,
-				env,
-				encoding: "utf8",
-				maxBuffer: 1 << 24,
-			},
-		);
+		const result = spawnSync(nix, ["path-info", ...(log ? NIX_JSON_LOG : []), "--derivation", `${top}#${output}`], {
+			cwd: top,
+			env,
+			encoding: "utf8",
+			maxBuffer: 1 << 24,
+		});
 		if (result.error) throw result.error;
 		const stderr = log ? log.read(result.stderr) : result.stderr;
 		if (result.status === 0) {
 			const drv = result.stdout.trim();
 			if (/^\/\S+\.drv$/.test(drv)) return drv;
 		}
-		if (result.status !== 0 && /does not provide attribute/.test(stderr))
-			continue;
-		throw new Error(
-			`cannot evaluate ${output} to identify the dev shell:\n${stderr.trim()}`,
-		);
+		if (result.status !== 0 && /does not provide attribute/.test(stderr)) continue;
+		throw new Error(`cannot evaluate ${output} to identify the dev shell:\n${stderr.trim()}`);
 	}
-	throw new Error(
-		`the flake provides none of ${outputs.join(", ")} for nix develop to enter`,
-	);
+	throw new Error(`the flake provides none of ${outputs.join(", ")} for nix develop to enter`);
 }
 
 /**
  * The variables of the derivation `drv`, read from the store with no evaluation, that `nix develop` exports as they
  * are: all but its name and output paths, which it rewrites, and the list of those outputs.
  */
-export function shellVariables(
-	nix: string,
-	drv: string,
-	env: NodeJS.ProcessEnv,
-): Record<string, string> {
-	const result = spawnSync(nix, ["derivation", "show", drv], {
-		env,
-		encoding: "utf8",
-		maxBuffer: 1 << 24,
-	});
+export function shellVariables(nix: string, drv: string, env: NodeJS.ProcessEnv): Record<string, string> {
+	const result = spawnSync(nix, ["derivation", "show", drv], { env, encoding: "utf8", maxBuffer: 1 << 24 });
 	if (result.error) throw result.error;
-	if (result.status !== 0)
-		throw new Error(
-			`cannot read the dev shell's derivation ${drv}:\n${result.stderr.trim()}`,
-		);
+	if (result.status !== 0) throw new Error(`cannot read the dev shell's derivation ${drv}:\n${result.stderr.trim()}`);
 	// Newer Nix nests the derivations under `derivations`; older Nix keys them at the top.
 	const shown = JSON.parse(result.stdout) as Record<string, unknown>;
-	const derivations = (shown.derivations ?? shown) as Record<
-		string,
-		{ env?: Record<string, string> }
-	>;
+	const derivations = (shown.derivations ?? shown) as Record<string, { env?: Record<string, string> }>;
 	const [only] = Object.values(derivations);
-	if (only?.env === undefined)
-		throw new Error(`nix derivation show ${drv} printed no derivation`);
-	const rewritten = new Set([
-		"name",
-		"outputs",
-		...(only.env.outputs ?? "out").split(" "),
-	]);
-	return Object.fromEntries(
-		Object.entries(only.env).filter(([name]) => !rewritten.has(name)),
-	);
+	if (only?.env === undefined) throw new Error(`nix derivation show ${drv} printed no derivation`);
+	const rewritten = new Set(["name", "outputs", ...(only.env.outputs ?? "out").split(" ")]);
+	return Object.fromEntries(Object.entries(only.env).filter(([name]) => !rewritten.has(name)));
 }
 
 /** Variables `nix develop` points at a directory of its session's, which it removes as the session ends. */
@@ -573,11 +431,7 @@ interface Metadata {
 		targets?: { kind: string[]; src_path: string; name: string }[];
 	}[];
 	resolve: {
-		nodes: {
-			id: string;
-			features: string[];
-			deps: { pkg: string; dep_kinds: { kind: string | null }[] }[];
-		}[];
+		nodes: { id: string; features: string[]; deps: { pkg: string; dep_kinds: { kind: string | null }[] }[] }[];
 	};
 }
 
@@ -591,10 +445,7 @@ const LOCAL_KINDS = new Set(["example", "bench", "test", "bin"]);
  */
 export function cargoWorkspace(output: string, top: string): CargoWorkspace {
 	const metadata = JSON.parse(output) as Metadata;
-	if (
-		!Array.isArray(metadata.packages) ||
-		!Array.isArray(metadata.resolve?.nodes)
-	)
+	if (!Array.isArray(metadata.packages) || !Array.isArray(metadata.resolve?.nodes))
 		throw new Error("cargo metadata printed no packages and resolve graph");
 	if (relative(top, metadata.workspace_root) !== "")
 		throw new Error(
@@ -604,21 +455,14 @@ export function cargoWorkspace(output: string, top: string): CargoWorkspace {
 	const nodes = new Map(metadata.resolve.nodes.map((node) => [node.id, node]));
 	const inside = (path: string, what: string): string => {
 		const found = relative(metadata.workspace_root, path);
-		if (found.startsWith("..") || isAbsolute(found))
-			throw new Error(`${what} outside the repository, at ${path}`);
+		if (found.startsWith("..") || isAbsolute(found)) throw new Error(`${what} outside the repository, at ${path}`);
 		return found.split(sep).join("/");
 	};
 	/** A path crate's directory, the target directories its dependents read, and those only its own tests read. */
-	const layout = new Map<
-		string,
-		{ dir: string; shared: string[]; local: string[] }
-	>();
+	const layout = new Map<string, { dir: string; shared: string[]; local: string[] }>();
 	for (const each of metadata.packages) {
 		if (each.source !== null) continue;
-		const dir = inside(
-			dirname(each.manifest_path),
-			`crate ${each.name} is a path dependency`,
-		);
+		const dir = inside(dirname(each.manifest_path), `crate ${each.name} is a path dependency`);
 		const shared = new Set<string>();
 		const local = new Set<string>([dir === "" ? "benches" : `${dir}/benches`]);
 		for (const target of each.targets ?? []) {
@@ -627,41 +471,28 @@ export function cargoWorkspace(output: string, top: string): CargoWorkspace {
 				`crate ${each.name} has the source of its target ${target.name}`,
 			);
 			if (dir === "" || at === dir || at.startsWith(`${dir}/`)) continue;
-			(target.kind.every((kind) => LOCAL_KINDS.has(kind)) ? local : shared).add(
-				at,
-			);
+			(target.kind.every((kind) => LOCAL_KINDS.has(kind)) ? local : shared).add(at);
 		}
 		layout.set(each.id, { dir, shared: [...shared], local: [...local] });
 	}
 	// A target directory inside another path crate's directory stays that crate's too, since a file belongs to the
 	// longest directory holding it.
 	const paths = [...layout.values()];
-	for (const at of paths.flatMap(({ shared, local }) => [
-		...shared,
-		...local,
-	])) {
-		const under = (dir: string) =>
-			dir === "" || at === dir || at.startsWith(`${dir}/`);
+	for (const at of paths.flatMap(({ shared, local }) => [...shared, ...local])) {
+		const under = (dir: string) => dir === "" || at === dir || at.startsWith(`${dir}/`);
 		let container: (typeof paths)[number] | undefined;
 		for (const each of paths)
-			if (
-				under(each.dir) &&
-				(container === undefined || each.dir.length > container.dir.length)
-			)
+			if (under(each.dir) && (container === undefined || each.dir.length > container.dir.length))
 				container = each;
 		if (container === undefined) continue;
-		const list = container.local.some(under)
-			? container.local
-			: container.shared;
+		const list = container.local.some(under) ? container.local : container.shared;
 		if (!list.includes(at)) list.push(at);
 	}
 	// A path crate by its directory, so a declared path dependency the resolve graph has no edge to, such as an
 	// optional one a task's feature flags enable on a crate outside the workspace while another crate needs it anyway,
 	// still joins the closure.
 	const byDir = new Map(
-		metadata.packages.flatMap((each) =>
-			each.source === null ? [[dirname(each.manifest_path), each.id]] : [],
-		),
+		metadata.packages.flatMap((each) => (each.source === null ? [[dirname(each.manifest_path), each.id]] : [])),
 	);
 	const crates = metadata.workspace_members.map((member): CargoCrate => {
 		const seen = new Set<string>();
@@ -670,17 +501,13 @@ export function cargoWorkspace(output: string, top: string): CargoWorkspace {
 			if (seen.has(id)) return;
 			seen.add(id);
 			for (const dep of nodes.get(id)?.deps ?? [])
-				if (root || dep.dep_kinds.some((kind) => kind.kind !== "dev"))
-					visit(dep.pkg, false);
+				if (root || dep.dep_kinds.some((kind) => kind.kind !== "dev")) visit(dep.pkg, false);
 			for (const dep of packages.get(id)!.dependencies ?? []) {
 				// A crate outside the workspace builds without its dev-dependencies, which Cargo then leaves out.
 				if (dep.path === undefined || (!root && dep.kind === "dev")) continue;
 				const path = byDir.get(dep.path);
 				if (path !== undefined) visit(path, false);
-				else
-					unlisted.add(
-						relative(metadata.workspace_root, dep.path).split(sep).join("/"),
-					);
+				else unlisted.add(relative(metadata.workspace_root, dep.path).split(sep).join("/"));
 			}
 		};
 		visit(member, true);
@@ -697,9 +524,7 @@ export function cargoWorkspace(output: string, top: string): CargoWorkspace {
 				external.push(`${name} ${version} ${source} [${features}]`);
 			}
 		}
-		const names = [
-			...new Set([...seen].map((id) => packages.get(id)!.name)),
-		].sort();
+		const names = [...new Set([...seen].map((id) => packages.get(id)!.name))].sort();
 		const own = packages.get(member)!;
 		return {
 			name: own.name,
@@ -713,33 +538,23 @@ export function cargoWorkspace(output: string, top: string): CargoWorkspace {
 		};
 	});
 	const dirs = new Set<string>();
-	for (const { dir, shared, local } of layout.values())
-		for (const each of [dir, ...shared, ...local]) dirs.add(each);
-	return {
-		crates: crates.sort((a, b) => (a.name < b.name ? -1 : 1)),
-		dirs: [...dirs].sort(),
-	};
+	for (const { dir, shared, local } of layout.values()) for (const each of [dir, ...shared, ...local]) dirs.add(each);
+	return { crates: crates.sort((a, b) => (a.name < b.name ? -1 : 1)), dirs: [...dirs].sort() };
 }
 
 /**
  * The root `Cargo.toml` as a crate reads it: `[workspace.dependencies]` keeps only the entries for packages in its
  * closure, which `names` lists, so bumping or retuning one crate's dependency leaves the others' digests alone.
  */
-export function workspaceManifest(
-	text: string,
-	names: readonly string[],
-): string {
+export function workspaceManifest(text: string, names: readonly string[]): string {
 	const manifest = parse(text) as Record<string, unknown>;
 	const workspace = manifest.workspace as Record<string, unknown> | undefined;
-	const dependencies = workspace?.dependencies as
-		| Record<string, unknown>
-		| undefined;
+	const dependencies = workspace?.dependencies as Record<string, unknown> | undefined;
 	if (dependencies !== undefined)
 		for (const [key, entry] of Object.entries(dependencies)) {
 			// An entry may rename its package.
 			const renamed = (entry as { package?: unknown } | null)?.package;
-			if (!names.includes(typeof renamed === "string" ? renamed : key))
-				delete dependencies[key];
+			if (!names.includes(typeof renamed === "string" ? renamed : key)) delete dependencies[key];
 		}
 	return JSON.stringify(manifest);
 }
@@ -756,42 +571,27 @@ export function reads(
 	const owner = (path: string): string | undefined => {
 		let found: string | undefined;
 		for (const dir of unit!.dirs)
-			if (
-				(dir === "" || path.startsWith(`${dir}/`)) &&
-				(found === undefined || dir.length > found.length)
-			)
+			if ((dir === "" || path.startsWith(`${dir}/`)) && (found === undefined || dir.length > found.length))
 				found = dir;
 		return found;
 	};
 	const own = (path: string, mode: string): boolean => {
 		if (task.inputs.some((pattern) => matches(pattern, path))) return true;
-		if (unit === null)
-			return (
-				task.paths === null ||
-				task.paths.some((pattern) => matches(pattern, path))
-			);
+		if (unit === null) return task.paths === null || task.paths.some((pattern) => matches(pattern, path));
 		if (WORKSPACE_SHARED[unit.kind].includes(path)) return true;
 		const { dirs, local, reads } = unit.member;
 		// A submodule holding one of the unit's directories or files, whose files Git lists only as its commit.
 		if (
 			mode === "160000" &&
-			[...dirs, ...local, ...reads].some(
-				(dir) => dir === path || dir.startsWith(`${path}/`),
-			)
+			[...dirs, ...local, ...reads].some((dir) => dir === path || dir.startsWith(`${path}/`))
 		)
 			return true;
 		const dir = owner(path);
-		if (dir !== undefined && (dirs.includes(dir) || local.includes(dir)))
-			return true;
+		if (dir !== undefined && (dirs.includes(dir) || local.includes(dir))) return true;
 		// A file its sources name outside its tree, such as another package's source or a fixture, or one under a
 		// directory they name, or an import's file, which the source names without its extension.
 		const stem = path.replace(/\.[^./]*$/, "");
-		if (
-			reads.some(
-				(each) => path === each || path.startsWith(`${each}/`) || stem === each,
-			)
-		)
-			return true;
+		if (reads.some((each) => path === each || path.startsWith(`${each}/`) || stem === each)) return true;
 		// Outside the members, even where a root package owns it: a file the task's paths select, such as test
 		// configuration. The workspace's manifest and lockfile count only as far as the unit's closure reads them.
 		return (
@@ -802,8 +602,7 @@ export function reads(
 	};
 	return (path, mode) =>
 		invalidateAll.some((pattern) => matches(pattern, path)) ||
-		(own(path, mode) &&
-			!task.exclude.some((pattern) => matches(pattern, path)));
+		(own(path, mode) && !task.exclude.some((pattern) => matches(pattern, path)));
 }
 
 /** The files `task` reads, where `unit` names the crate or package of a workspace task's unit, from `files`. */
@@ -833,10 +632,7 @@ export function unitSelected(
 		unit.member.unlisted.some((dir) => path.startsWith(`${dir}/`)) &&
 		!task.exclude.some((pattern) => matches(pattern, path));
 	// A diff names a bumped submodule by its path alone, so each path is read as one might be.
-	return changed.some(
-		(path) =>
-			workspaceRoot(unit.kind, path) || read(path, "160000") || unlisted(path),
-	);
+	return changed.some((path) => workspaceRoot(unit.kind, path) || read(path, "160000") || unlisted(path));
 }
 
 /** The hex SHA-256 of `material`, which must serialize the same way for the same inputs. */
@@ -852,17 +648,10 @@ const LIMIT = 256 * 1024 * 1024;
  * trusted as if the task ran, so it refuses a directory another user owns or can write.
  */
 export function taskCache(env: NodeJS.ProcessEnv): DiskCache<TaskResult> {
-	const directory = join(
-		env.XDG_CACHE_HOME || join(homedir(), ".cache"),
-		"quest",
-		"tasks",
-	);
+	const directory = join(env.XDG_CACHE_HOME || join(homedir(), ".cache"), "quest", "tasks");
 	mkdirSync(directory, { recursive: true, mode: 0o700 });
 	const info = statSync(directory);
-	if (
-		process.getuid !== undefined &&
-		(info.uid !== process.getuid() || (info.mode & 0o022) !== 0)
-	)
+	if (process.getuid !== undefined && (info.uid !== process.getuid() || (info.mode & 0o022) !== 0))
 		throw new Error(
 			`${directory} must belong to this user and be writable by no one else, since quest test trusts every pass it holds`,
 		);

@@ -8,26 +8,12 @@ import { describe, expect, test } from "bun:test";
 
 import { move, remove } from "../packages/core/src/core";
 import { openPullRequests } from "../packages/core/src/github/claims";
-import {
-	GitHub,
-	type GitHubDependencies,
-} from "../packages/core/src/github/client";
+import { GitHub, type GitHubDependencies } from "../packages/core/src/github/client";
 import { main } from "../packages/cli/src/main";
-import {
-	EPIC_README,
-	M0_README,
-	ROOT_README,
-	TWO,
-	Tree,
-	initRepository,
-	tempDir,
-} from "./fixture";
+import { EPIC_README, M0_README, ROOT_README, TWO, Tree, initRepository, tempDir } from "./fixture";
 
 function git(dir: string, ...args: string[]): string {
-	return execFileSync("git", ["-C", dir, ...args], {
-		encoding: "utf8",
-		stdio: ["ignore", "pipe", "pipe"],
-	});
+	return execFileSync("git", ["-C", dir, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
 }
 
 /** `tree` as a git repository with everything committed. */
@@ -62,11 +48,7 @@ describe("move", () => {
 		const text =
 			"# [S] A\n\n## Goal\n\nSee [b](/quest/b.md#plan) and [ref][b].\n\n" +
 			"## Related\n\n- [/quest/b.md](/quest/b.md)\n\n[b]: /quest/b.md\n";
-		const moved = move(
-			[{ path: "quest/a.md", text }],
-			"quest/b.md",
-			"quest/m1/new (name.md",
-		);
+		const moved = move([{ path: "quest/a.md", text }], "quest/b.md", "quest/m1/new (name.md");
 		expect(moved.missed).toEqual([]);
 		expect(moved.texts.get("quest/a.md")).toBe(
 			"# [S] A\n\n## Goal\n\nSee [b](/quest/m1/new%20%28name.md#plan) and [ref][b].\n\n" +
@@ -87,37 +69,21 @@ describe("move", () => {
 					path: "quest/m0/e/b.md",
 					text: "# [S] B\n\n## Goal\n\nG.\n\n## Required\n\n- [A](/quest/m0/e/a.md)\n",
 				},
-				{
-					path: "quest/m0/elsewhere.md",
-					text: "# [S] X\n\n## Related\n\n- [E2](/quest/m0/e2.md)\n",
-				},
+				{ path: "quest/m0/elsewhere.md", text: "# [S] X\n\n## Related\n\n- [E2](/quest/m0/e2.md)\n" },
 			],
 			"quest/m0/e",
 			"quest/m1/e",
 		);
-		expect([...moved.texts.keys()]).toEqual([
-			"quest/m0/next.md",
-			"quest/m1/e/b.md",
-		]);
-		expect(moved.texts.get("quest/m0/next.md")).toContain(
-			"- [E](/quest/m1/e/README.md)\n",
-		);
-		expect(moved.texts.get("quest/m1/e/b.md")).toContain(
-			"- [A](/quest/m1/e/a.md)\n",
-		);
+		expect([...moved.texts.keys()]).toEqual(["quest/m0/next.md", "quest/m1/e/b.md"]);
+		expect(moved.texts.get("quest/m0/next.md")).toContain("- [E](/quest/m1/e/README.md)\n");
+		expect(moved.texts.get("quest/m1/e/b.md")).toContain("- [A](/quest/m1/e/a.md)\n");
 	});
 
 	test("reports a link whose destination is not written as parsed", () => {
 		const text = "# [S] A\n\n## Goal\n\n[b](/quest/b&#46;md)\n";
-		const moved = move(
-			[{ path: "quest/a.md", text }],
-			"quest/b.md",
-			"quest/c.md",
-		);
+		const moved = move([{ path: "quest/a.md", text }], "quest/b.md", "quest/c.md");
 		expect(moved.texts.size).toBe(0);
-		expect(moved.missed).toEqual([
-			{ path: "quest/a.md", line: 5, target: "/quest/b.md" },
-		]);
+		expect(moved.missed).toEqual([{ path: "quest/a.md", line: 5, target: "/quest/b.md" }]);
 	});
 });
 
@@ -136,26 +102,16 @@ describe("remove", () => {
 	test("keeps one blank line in a loose list and at the end of the file", () => {
 		const loose =
 			"# [S] A\n\n## Goal\n\nG.\n\n## Related\n\n- [C](/quest/c.md)\n\n- [B](/quest/b.md)\n\n- [D](/quest/d.md)\n";
-		expect(
-			remove([{ path: "quest/a.md", text: loose }], gone).get("quest/a.md"),
-		).toBe(
+		expect(remove([{ path: "quest/a.md", text: loose }], gone).get("quest/a.md")).toBe(
 			"# [S] A\n\n## Goal\n\nG.\n\n## Related\n\n- [C](/quest/c.md)\n\n- [D](/quest/d.md)\n",
 		);
-		const last =
-			"# [S] A\n\n## Goal\n\nG.\n\n## Required\n\n- [B](/quest/b.md)\n";
-		expect(
-			remove([{ path: "quest/a.md", text: last }], gone).get("quest/a.md"),
-		).toBe("# [S] A\n\n## Goal\n\nG.\n");
+		const last = "# [S] A\n\n## Goal\n\nG.\n\n## Required\n\n- [B](/quest/b.md)\n";
+		expect(remove([{ path: "quest/a.md", text: last }], gone).get("quest/a.md")).toBe("# [S] A\n\n## Goal\n\nG.\n");
 	});
 
 	test("keeps a Parked item that opens with a link, so a removal never unparks work", () => {
-		const text =
-			"# M1\n\n## Goal\n\nG.\n\n## Parked\n\n- [B](/quest/b.md) - resume once it lands\n";
-		expect(
-			remove([{ path: "quest/m1/README.md", text }], gone).has(
-				"quest/m1/README.md",
-			),
-		).toBe(false);
+		const text = "# M1\n\n## Goal\n\nG.\n\n## Parked\n\n- [B](/quest/b.md) - resume once it lands\n";
+		expect(remove([{ path: "quest/m1/README.md", text }], gone).has("quest/m1/README.md")).toBe(false);
 	});
 
 	test("leaves prose, sections with other content, and other sections alone", () => {
@@ -170,10 +126,7 @@ describe("remove", () => {
 		const sources = [
 			{ path: "quest/README.md", text: "# Quests\n\n## Goal\n\nG.\n" },
 			// m0 finishes once b goes, which finishes m1, which only waited on m0.
-			{
-				path: "quest/m0/README.md",
-				text: "# M0\n\n## Goal\n\nG.\n\n## Required\n\n- [B](/quest/b.md)\n",
-			},
+			{ path: "quest/m0/README.md", text: "# M0\n\n## Goal\n\nG.\n\n## Required\n\n- [B](/quest/b.md)\n" },
 			{
 				path: "quest/m1/README.md",
 				text: "# M1\n\n## Goal\n\nG.\n\n## Required\n\n- [M0](/quest/m0/README.md)\n",
@@ -189,16 +142,10 @@ describe("remove", () => {
 			{ path: "quest/m2/README.md", text: "# M2\n\n## Goal\n\nG.\n" },
 		];
 		const texts = remove(sources, gone);
-		expect([...texts.keys()].sort()).toEqual([
-			"quest/a.md",
-			"quest/m0/README.md",
-			"quest/m1/README.md",
-		]);
+		expect([...texts.keys()].sort()).toEqual(["quest/a.md", "quest/m0/README.md", "quest/m1/README.md"]);
 		expect(texts.get("quest/m0/README.md")).toBe("# M0\n\n## Goal\n\nG.\n");
 		expect(texts.get("quest/m1/README.md")).toBe("# M1\n\n## Goal\n\nG.\n");
-		expect(texts.get("quest/a.md")).toBe(
-			"# [S] A\n\n## Goal\n\nG.\n\n## Related\n\n- [M0](/quest/m0/README.md)\n",
-		);
+		expect(texts.get("quest/a.md")).toBe("# [S] A\n\n## Goal\n\nG.\n\n## Related\n\n- [M0](/quest/m0/README.md)\n");
 	});
 
 	// An epic waits for everything in its directory, so its links to those quests
@@ -209,8 +156,7 @@ describe("remove", () => {
 			"# Epic\n\n## Goal\n\nG.\n\n## Required\n\n- [A](/quest/m0/epic/a.md)\n" +
 			"- [Outside](/quest/m0/outside.md)\n- [Deep](/quest/m0/epic/sub/deep.md)\n- [Typo](/quest/m0/epic/typo.md)\n\n" +
 			"## Related\n\n- [A](/quest/m0/epic/a.md)\n";
-		const sibling =
-			"# [S] B\n\n## Goal\n\nG.\n\n## Required\n\n- [A](/quest/m0/epic/a.md)\n";
+		const sibling = "# [S] B\n\n## Goal\n\nG.\n\n## Required\n\n- [A](/quest/m0/epic/a.md)\n";
 		const quest = (title: string) => `# [S] ${title}\n\n## Goal\n\nG.\n`;
 		const texts = remove(
 			[
@@ -232,25 +178,14 @@ describe("remove", () => {
 describe("quest mv", () => {
 	test("moves a quest, rewrites its links, and stages the change", async () => {
 		const tree = Tree.committed();
-		const out = await quest(
-			tree,
-			"mv",
-			"/quest/m0/epic/one.md",
-			"quest/m0/epic/first.md",
-		);
+		const out = await quest(tree, "mv", "/quest/m0/epic/one.md", "quest/m0/epic/first.md");
 		expect(out).toEqual({
 			code: 0,
-			stdout:
-				"R quest/m0/epic/one.md -> quest/m0/epic/first.md\nM quest/m0/epic/two.md\n",
+			stdout: "R quest/m0/epic/one.md -> quest/m0/epic/first.md\nM quest/m0/epic/two.md\n",
 			stderr: "quest: no origin remote, so claims were not checked\n",
 		});
-		expect(tree.read("quest/m0/epic/two.md")).toContain(
-			"- [One](/quest/m0/epic/first.md) - must finish first",
-		);
-		expect(staged(tree)).toEqual([
-			"M  quest/m0/epic/two.md",
-			"R  quest/m0/epic/one.md -> quest/m0/epic/first.md",
-		]);
+		expect(tree.read("quest/m0/epic/two.md")).toContain("- [One](/quest/m0/epic/first.md) - must finish first");
+		expect(staged(tree)).toEqual(["M  quest/m0/epic/two.md", "R  quest/m0/epic/one.md -> quest/m0/epic/first.md"]);
 		tree.accepts();
 	});
 
@@ -260,16 +195,9 @@ describe("quest mv", () => {
 			"quest/m0/draft.md",
 			"# [S] Draft\n\n## Goal\n\nG.\n\n## Related\n\n- [One](/quest/m0/epic/one.md)\n",
 		);
-		const out = await quest(
-			tree,
-			"mv",
-			"quest/m0/epic/one.md",
-			"quest/m0/epic/first.md",
-		);
+		const out = await quest(tree, "mv", "quest/m0/epic/one.md", "quest/m0/epic/first.md");
 		expect(out.code).toBe(0);
-		expect(tree.read("quest/m0/draft.md")).toContain(
-			"- [One](/quest/m0/epic/first.md)",
-		);
+		expect(tree.read("quest/m0/draft.md")).toContain("- [One](/quest/m0/epic/first.md)");
 		expect(staged(tree)).toEqual([
 			"?? quest/m0/draft.md",
 			"M  quest/m0/epic/two.md",
@@ -281,58 +209,34 @@ describe("quest mv", () => {
 		const tree = committed(
 			Tree.baseline()
 				.write("quest/m0/a.md", "# [S] A\n\n## Goal\n\nG.\n")
-				.write(
-					"quest/m0/epic/README.md",
-					`${EPIC_README.trimEnd()}\n\n## Required\n\n- [A](/quest/m0/a.md)\n`,
-				),
+				.write("quest/m0/epic/README.md", `${EPIC_README.trimEnd()}\n\n## Required\n\n- [A](/quest/m0/a.md)\n`),
 		);
 		const out = await quest(tree, "mv", "quest/m0/a.md", "quest/m0/epic/a.md");
 		expect(out.code).toBe(0);
-		expect(out.stdout).toBe(
-			"R quest/m0/a.md -> quest/m0/epic/a.md\nM quest/m0/epic/README.md\n",
-		);
+		expect(out.stdout).toBe("R quest/m0/a.md -> quest/m0/epic/a.md\nM quest/m0/epic/README.md\n");
 		expect(tree.read("quest/m0/epic/README.md")).not.toContain("a.md");
-		expect(staged(tree)).toEqual([
-			"M  quest/m0/epic/README.md",
-			"R  quest/m0/a.md -> quest/m0/epic/a.md",
-		]);
+		expect(staged(tree)).toEqual(["M  quest/m0/epic/README.md", "R  quest/m0/a.md -> quest/m0/epic/a.md"]);
 		tree.accepts();
 	});
 
 	test("moves an epic into a new directory", async () => {
 		const tree = Tree.committed();
 		const out = await quest(tree, "mv", "quest/m0/epic", "quest/m1/later/epic");
-		expect(out.stdout).toBe(
-			"R quest/m0/epic -> quest/m1/later/epic\nM quest/m1/later/epic/two.md\n",
-		);
-		expect(tree.read("quest/m1/later/epic/two.md")).toContain(
-			"- [One](/quest/m1/later/epic/one.md)",
-		);
+		expect(out.stdout).toBe("R quest/m0/epic -> quest/m1/later/epic\nM quest/m1/later/epic/two.md\n");
+		expect(tree.read("quest/m1/later/epic/two.md")).toContain("- [One](/quest/m1/later/epic/one.md)");
 		// The epic left m0 for a directory with no README, which check reports rather than mv guessing.
 		expect(out.code).toBe(1);
-		expect(out.stderr).toContain(
-			"quest/m1/later/epic/README.md: sits in quest/m1/later, which has no README.md",
-		);
+		expect(out.stderr).toContain("quest/m1/later/epic/README.md: sits in quest/m1/later, which has no README.md");
 	});
 
 	test("reports mentions it does not edit", async () => {
 		const tree = Tree.baseline()
-			.append(
-				"quest/m0/epic/two.md",
-				"\n## Plan\n\nFollows `quest/m0/epic/one.md`.\n",
-			)
+			.append("quest/m0/epic/two.md", "\n## Plan\n\nFollows `quest/m0/epic/one.md`.\n")
 			.write("notes.md", "See quest/m0/epic/one.md.\n");
 		committed(tree);
-		const out = await quest(
-			tree,
-			"mv",
-			"quest/m0/epic/one.md",
-			"quest/m0/epic/first.md",
-		);
+		const out = await quest(tree, "mv", "quest/m0/epic/one.md", "quest/m0/epic/first.md");
 		expect(out.code).toBe(0);
-		expect(out.stderr).toContain(
-			"quest: notes.md:1: mentions quest/m0/epic/one.md; update it by hand\n",
-		);
+		expect(out.stderr).toContain("quest: notes.md:1: mentions quest/m0/epic/one.md; update it by hand\n");
 		expect(out.stderr).toContain(
 			"quest: quest/m0/epic/two.md:13: mentions quest/m0/epic/one.md; update it by hand\n",
 		);
@@ -340,15 +244,8 @@ describe("quest mv", () => {
 
 	test("reports mentions in untracked files but not ignored ones", async () => {
 		const tree = committed(Tree.baseline().write(".gitignore", "ignored.md\n"));
-		tree
-			.write("draft.md", "See quest/m0/epic/one.md.\n")
-			.write("ignored.md", "See quest/m0/epic/one.md.\n");
-		const out = await quest(
-			tree,
-			"mv",
-			"quest/m0/epic/one.md",
-			"quest/m0/epic/first.md",
-		);
+		tree.write("draft.md", "See quest/m0/epic/one.md.\n").write("ignored.md", "See quest/m0/epic/one.md.\n");
+		const out = await quest(tree, "mv", "quest/m0/epic/one.md", "quest/m0/epic/first.md");
 		expect(out.code).toBe(0);
 		expect(out.stderr).toBe(
 			"quest: no origin remote, so claims were not checked\n" +
@@ -372,39 +269,20 @@ describe("quest mv", () => {
 	});
 
 	test("refuses the root epic and milestones", async () => {
-		const tree = Tree.baseline().write(
-			"quest/m1/README.md",
-			"# M1\n\n## Goal\n\nNext.\n",
-		);
+		const tree = Tree.baseline().write("quest/m1/README.md", "# M1\n\n## Goal\n\nNext.\n");
 		committed(tree);
-		for (const path of [
-			"quest",
-			"quest/README.md",
-			"quest/m0",
-			"quest/m0/README.md",
-		]) {
+		for (const path of ["quest", "quest/README.md", "quest/m0", "quest/m0/README.md"]) {
 			const out = await quest(tree, "mv", path, "quest/m1/old");
 			expect(out.code).toBe(1);
-			expect(out.stderr).toBe(
-				`quest: ${path} is permanent; the root epic and milestones never move\n`,
-			);
+			expect(out.stderr).toBe(`quest: ${path} is permanent; the root epic and milestones never move\n`);
 		}
 		expect(staged(tree)).toEqual([]);
 	});
 
 	test("refuses a destination that exists", async () => {
 		const tree = Tree.committed();
-		const out = await quest(
-			tree,
-			"mv",
-			"quest/m0/epic/one.md",
-			"quest/m0/epic/two.md",
-		);
-		expect(out).toEqual({
-			code: 1,
-			stdout: "",
-			stderr: "quest: quest/m0/epic/two.md already exists\n",
-		});
+		const out = await quest(tree, "mv", "quest/m0/epic/one.md", "quest/m0/epic/two.md");
+		expect(out).toEqual({ code: 1, stdout: "", stderr: "quest: quest/m0/epic/two.md already exists\n" });
 		expect(staged(tree)).toEqual([]);
 	});
 
@@ -416,23 +294,14 @@ describe("quest mv", () => {
 		const out = await quest(tree, "mv", "quest/m0/epic", "quest/m0/feature");
 		expect(out.code).toBe(1);
 		expect(out.stdout).toBe("");
-		expect(out.stderr).toContain(
-			"quest: origin is not on GitHub, so only its branches were checked for claims\n",
-		);
-		expect(out.stderr).toContain(
-			"quest: refusing to move claimed quests: quest/m0/epic/two;",
-		);
+		expect(out.stderr).toContain("quest: origin is not on GitHub, so only its branches were checked for claims\n");
+		expect(out.stderr).toContain("quest: refusing to move claimed quests: quest/m0/epic/two;");
 		expect(existsSync(join(tree.path, "quest/m0/epic/two.md"))).toBe(true);
 		expect(staged(tree)).toEqual([]);
 	});
 
 	test("fails outside a git work tree", async () => {
-		const out = await quest(
-			Tree.baseline(),
-			"mv",
-			"quest/m0/epic/one.md",
-			"quest/m0/epic/first.md",
-		);
+		const out = await quest(Tree.baseline(), "mv", "quest/m0/epic/one.md", "quest/m0/epic/first.md");
 		expect(out.code).toBe(1);
 		expect(out.stderr).toContain("is not in a git work tree");
 	});
@@ -449,13 +318,10 @@ describe("quest rm", () => {
 		const out = await quest(tree, "rm", "quest/m0/epic/one.md");
 		expect(out).toEqual({
 			code: 0,
-			stdout:
-				"D quest/m0/epic/one.md\nM quest/m0/epic/three.md\nM quest/m0/epic/two.md\n",
+			stdout: "D quest/m0/epic/one.md\nM quest/m0/epic/three.md\nM quest/m0/epic/two.md\n",
 			stderr: "",
 		});
-		expect(tree.read("quest/m0/epic/two.md")).toBe(
-			"# [S] Two\n\n## Goal\n\nAnother quest.\n",
-		);
+		expect(tree.read("quest/m0/epic/two.md")).toBe("# [S] Two\n\n## Goal\n\nAnother quest.\n");
 		expect(tree.read("quest/m0/epic/three.md")).toBe(
 			"# [S] Three\n\n## Goal\n\nMore.\n\n## Required\n\n- [Two](/quest/m0/epic/two.md)\n",
 		);
@@ -476,9 +342,7 @@ describe("quest rm", () => {
 		expect(out.stdout).toBe(
 			"D quest/m0/epic/README.md\nD quest/m0/epic/one.md\nD quest/m0/epic/two.md\nM quest/m1/later.md\n",
 		);
-		expect(tree.read("quest/m1/later.md")).toBe(
-			"# [S] Later\n\n## Goal\n\nAfter m0.\n",
-		);
+		expect(tree.read("quest/m1/later.md")).toBe("# [S] Later\n\n## Goal\n\nAfter m0.\n");
 		tree.accepts();
 	});
 
@@ -503,9 +367,7 @@ describe("quest rm", () => {
 		const out = await quest(tree, "rm", "quest/m0/solo");
 		expect(out.code).toBe(0);
 		expect(out.stdout).toBe("D quest/m0/solo/README.md\n");
-		expect(out.stderr).toContain(
-			"quest/m0/solo/design.txt is not a quest document, so rm kept it",
-		);
+		expect(out.stderr).toContain("quest/m0/solo/design.txt is not a quest document, so rm kept it");
 		expect(existsSync(join(tree.path, "quest/m0/solo/design.txt"))).toBe(true);
 		expect(staged(tree)).toEqual(["D  quest/m0/solo/README.md"]);
 	});
@@ -514,10 +376,7 @@ describe("quest rm", () => {
 		const tree = committed(
 			Tree.baseline()
 				.write("quest/m0/solo/README.md", "# [S] Solo\n\n## Goal\n\nAlone.\n")
-				.write(
-					"quest/m0/solo/done.md",
-					"# [S] Done\n\n## Goal\n\nCommitted.\n",
-				),
+				.write("quest/m0/solo/done.md", "# [S] Done\n\n## Goal\n\nCommitted.\n"),
 		);
 		const draft =
 			"# [S] Draft\n\n## Goal\n\nNot added yet.\n\n## Required\n\n- [Done](/quest/m0/solo/done.md) - used by the draft.\n";
@@ -525,24 +384,12 @@ describe("quest rm", () => {
 		const out = await quest(tree, "rm", "-r", "quest/m0/solo");
 		// The kept draft now sits in a directory without a README, a finding the user resolves.
 		expect(out.code).toBe(1);
-		expect(out.stdout).toBe(
-			"D quest/m0/solo/README.md\nD quest/m0/solo/done.md\nM quest/m0/solo/draft.md\n",
-		);
-		expect(out.stderr).toContain(
-			"quest/m0/solo/draft.md: sits in quest/m0/solo, which has no README.md",
-		);
-		expect(out.stderr).toContain(
-			"quest/m0/solo/draft.md is an untracked draft, so rm kept it",
-		);
+		expect(out.stdout).toBe("D quest/m0/solo/README.md\nD quest/m0/solo/done.md\nM quest/m0/solo/draft.md\n");
+		expect(out.stderr).toContain("quest/m0/solo/draft.md: sits in quest/m0/solo, which has no README.md");
+		expect(out.stderr).toContain("quest/m0/solo/draft.md is an untracked draft, so rm kept it");
 		// Its link to the removed quest goes, as a tracked quest's would, but it stays unstaged.
-		expect(tree.read("quest/m0/solo/draft.md")).toBe(
-			"# [S] Draft\n\n## Goal\n\nNot added yet.\n",
-		);
-		expect(staged(tree)).toEqual([
-			"?? quest/m0/solo/",
-			"D  quest/m0/solo/README.md",
-			"D  quest/m0/solo/done.md",
-		]);
+		expect(tree.read("quest/m0/solo/draft.md")).toBe("# [S] Draft\n\n## Goal\n\nNot added yet.\n");
+		expect(staged(tree)).toEqual(["?? quest/m0/solo/", "D  quest/m0/solo/README.md", "D  quest/m0/solo/done.md"]);
 	});
 
 	test("drops a draft's link to the removed quest without staging the draft", async () => {
@@ -554,9 +401,7 @@ describe("quest rm", () => {
 		const out = await quest(tree, "rm", "quest/m0/epic/two.md");
 		expect(out.code).toBe(0);
 		expect(out.stdout).toContain("M quest/m0/draft.md\n");
-		expect(tree.read("quest/m0/draft.md")).toBe(
-			"# [S] Draft\n\n## Goal\n\nNot added yet.\n",
-		);
+		expect(tree.read("quest/m0/draft.md")).toBe("# [S] Draft\n\n## Goal\n\nNot added yet.\n");
 		expect(staged(tree)).toContain("?? quest/m0/draft.md");
 	});
 
@@ -564,21 +409,13 @@ describe("quest rm", () => {
 		const tree = committed(
 			Tree.baseline()
 				.write("quest/m0/solo/README.md", "# [S] Solo\n\n## Goal\n\nAlone.\n")
-				.write(
-					"quest/m0/solo/gone.md",
-					"# [S] Gone\n\n## Goal\n\nDeleted in the editor.\n",
-				)
-				.write(
-					"quest/m0/solo/kept.md",
-					"# [S] Kept\n\n## Goal\n\nStill here.\n",
-				),
+				.write("quest/m0/solo/gone.md", "# [S] Gone\n\n## Goal\n\nDeleted in the editor.\n")
+				.write("quest/m0/solo/kept.md", "# [S] Kept\n\n## Goal\n\nStill here.\n"),
 		);
 		rmSync(join(tree.path, "quest/m0/solo/gone.md"));
 		const out = await quest(tree, "rm", "-r", "quest/m0/solo");
 		expect(out.code).toBe(0);
-		expect(out.stdout).toBe(
-			"D quest/m0/solo/README.md\nD quest/m0/solo/gone.md\nD quest/m0/solo/kept.md\n",
-		);
+		expect(out.stdout).toBe("D quest/m0/solo/README.md\nD quest/m0/solo/gone.md\nD quest/m0/solo/kept.md\n");
 		expect(staged(tree)).toEqual([
 			"D  quest/m0/solo/README.md",
 			"D  quest/m0/solo/gone.md",
@@ -590,26 +427,16 @@ describe("quest rm", () => {
 		const tree = committed(
 			Tree.baseline()
 				.write("quest/m0/solo/README.md", "# [S] Solo\n\n## Goal\n\nAlone.\n")
-				.write(
-					"quest/m0/solo/gone.md",
-					"# [S] Gone\n\n## Goal\n\nDeleted in the editor.\n",
-				),
+				.write("quest/m0/solo/gone.md", "# [S] Gone\n\n## Goal\n\nDeleted in the editor.\n"),
 		);
 		rmSync(join(tree.path, "quest/m0/solo/gone.md"));
 		const refused = await quest(tree, "rm", "quest/m0/solo/README.md");
 		expect(refused.code).toBe(1);
-		expect(refused.stderr).toContain(
-			"is an epic holding 2 quest documents; pass -r",
-		);
+		expect(refused.stderr).toContain("is an epic holding 2 quest documents; pass -r");
 		const out = await quest(tree, "rm", "-r", "quest/m0/solo/README.md");
 		expect(out.code).toBe(0);
-		expect(out.stdout).toBe(
-			"D quest/m0/solo/README.md\nD quest/m0/solo/gone.md\n",
-		);
-		expect(staged(tree)).toEqual([
-			"D  quest/m0/solo/README.md",
-			"D  quest/m0/solo/gone.md",
-		]);
+		expect(out.stdout).toBe("D quest/m0/solo/README.md\nD quest/m0/solo/gone.md\n");
+		expect(staged(tree)).toEqual(["D  quest/m0/solo/README.md", "D  quest/m0/solo/gone.md"]);
 	});
 
 	test("names an epic's other files when removing it through its README", async () => {
@@ -620,36 +447,23 @@ describe("quest rm", () => {
 		);
 		const out = await quest(tree, "rm", "quest/m0/solo/README.md");
 		expect(out.code).toBe(0);
-		expect(out.stderr).toContain(
-			"quest/m0/solo/design.txt is not a quest document, so rm kept it",
-		);
+		expect(out.stderr).toContain("quest/m0/solo/design.txt is not a quest document, so rm kept it");
 	});
 
 	test("refuses to remove a single untracked quest, leaving it in place", async () => {
 		const tree = Tree.committed();
-		tree.write(
-			"quest/m0/draft.md",
-			"# [S] Draft\n\n## Goal\n\nNot added yet.\n",
-		);
+		tree.write("quest/m0/draft.md", "# [S] Draft\n\n## Goal\n\nNot added yet.\n");
 		const out = await quest(tree, "rm", "quest/m0/draft.md");
 		expect(out.code).toBe(1);
-		expect(out.stderr).toBe(
-			"quest: quest/m0/draft.md is an untracked draft; delete it by hand if it should go\n",
-		);
+		expect(out.stderr).toBe("quest: quest/m0/draft.md is an untracked draft; delete it by hand if it should go\n");
 		expect(existsSync(join(tree.path, "quest/m0/draft.md"))).toBe(true);
 	});
 
 	test("treats a quest's file name literally, never as a pattern matching its siblings", async () => {
 		const tree = committed(
 			Tree.baseline()
-				.write(
-					"quest/m0/epic/[ab].md",
-					"# [S] Brackets\n\n## Goal\n\nLiteral.\n",
-				)
-				.write(
-					"quest/m0/epic/a.md",
-					"# [S] A\n\n## Goal\n\nA sibling the pattern matches.\n",
-				),
+				.write("quest/m0/epic/[ab].md", "# [S] Brackets\n\n## Goal\n\nLiteral.\n")
+				.write("quest/m0/epic/a.md", "# [S] A\n\n## Goal\n\nA sibling the pattern matches.\n"),
 		);
 		const out = await quest(tree, "rm", "quest/m0/epic/[ab].md");
 		expect(out.code).toBe(0);
@@ -670,12 +484,7 @@ describe("quest rm", () => {
 
 	test("refuses a milestone that holds other quests, even with -r, tracked or untracked", async () => {
 		const tree = Tree.committed();
-		for (const args of [
-			["quest/m0"],
-			["-r", "quest/m0"],
-			["quest/m0/README.md"],
-			["-r", "quest/m0/README.md"],
-		]) {
+		for (const args of [["quest/m0"], ["-r", "quest/m0"], ["quest/m0/README.md"], ["-r", "quest/m0/README.md"]]) {
 			const path = args.at(-1)!;
 			expect(await quest(tree, "rm", ...args)).toEqual({
 				code: 1,
@@ -686,10 +495,7 @@ describe("quest rm", () => {
 		tree.write("quest/m1/README.md", "# M1\n\n## Goal\n\nNext.\n");
 		git(tree.path, "add", "quest/m1/README.md");
 		git(tree.path, "commit", "-q", "-m", "m1");
-		tree.write(
-			"quest/m1/draft.md",
-			"# [S] Draft\n\n## Goal\n\nNot added yet.\n",
-		);
+		tree.write("quest/m1/draft.md", "# [S] Draft\n\n## Goal\n\nNot added yet.\n");
 		expect((await quest(tree, "rm", "quest/m1")).stderr).toContain(
 			"quest/m1 is a milestone holding 1 other quest documents",
 		);
@@ -706,10 +512,7 @@ describe("quest rm", () => {
 			const tree = committed(
 				new Tree()
 					.write("quest/README.md", ROOT_README)
-					.write(
-						"quest/m0/README.md",
-						"# M0\n\n## Goal\n\nFirst.\n\n## Scheduled\n\n- 2030-01-01 - later\n",
-					)
+					.write("quest/m0/README.md", "# M0\n\n## Goal\n\nFirst.\n\n## Scheduled\n\n- 2030-01-01 - later\n")
 					.write("quest/m0/notes.txt", "See quest/m0/README.md.\n")
 					.write("quest/m1/README.md", "# M1\n\n## Goal\n\nNext.\n")
 					.write(
@@ -726,53 +529,30 @@ describe("quest rm", () => {
 					"quest: quest/m0/notes.txt is not a quest document, so rm kept it; delete it with git rm if it should go too\n" +
 					"quest: quest/m0/notes.txt:1: mentions quest/m0; update it by hand\n",
 			});
-			expect(tree.read("quest/m1/later.md")).toBe(
-				"# [S] Later\n\n## Goal\n\nAfter m0.\n",
-			);
-			expect(staged(tree)).toEqual([
-				"D  quest/m0/README.md",
-				"M  quest/m1/later.md",
-			]);
+			expect(tree.read("quest/m1/later.md")).toBe("# [S] Later\n\n## Goal\n\nAfter m0.\n");
+			expect(staged(tree)).toEqual(["D  quest/m0/README.md", "M  quest/m1/later.md"]);
 		}
 	});
 
 	test("refuses a claimed milestone", async () => {
 		const tree = committed(
-			new Tree()
-				.write("quest/README.md", ROOT_README)
-				.write("quest/backlog/README.md", M0_README),
+			new Tree().write("quest/README.md", ROOT_README).write("quest/backlog/README.md", M0_README),
 		);
 		const remote = initRepository(undefined, { bare: true });
 		git(tree.path, "remote", "add", "origin", remote);
-		git(
-			tree.path,
-			"push",
-			"-q",
-			"origin",
-			"HEAD:refs/heads/quest/backlog/README",
-		);
+		git(tree.path, "push", "-q", "origin", "HEAD:refs/heads/quest/backlog/README");
 		const out = await quest(tree, "rm", "quest/backlog");
 		expect(out.code).toBe(1);
-		expect(out.stderr).toContain(
-			"quest: refusing to remove claimed milestone: quest/backlog/README;",
-		);
+		expect(out.stderr).toContain("quest: refusing to remove claimed milestone: quest/backlog/README;");
 		expect(existsSync(join(tree.path, "quest/backlog/README.md"))).toBe(true);
 		expect(staged(tree)).toEqual([]);
 	});
 
 	test("refuses a directory that holds no quest documents", async () => {
-		const tree = committed(
-			Tree.baseline().write("quest/m0/research/AGENTS.md", "Notes.\n"),
-		);
+		const tree = committed(Tree.baseline().write("quest/m0/research/AGENTS.md", "Notes.\n"));
 		const out = await quest(tree, "rm", "-r", "quest/m0/research");
-		expect(out).toEqual({
-			code: 1,
-			stdout: "",
-			stderr: "quest: quest/m0/research holds no quest documents\n",
-		});
-		expect(existsSync(join(tree.path, "quest/m0/research/AGENTS.md"))).toBe(
-			true,
-		);
+		expect(out).toEqual({ code: 1, stdout: "", stderr: "quest: quest/m0/research holds no quest documents\n" });
+		expect(existsSync(join(tree.path, "quest/m0/research/AGENTS.md"))).toBe(true);
 		expect(staged(tree)).toEqual([]);
 	});
 
@@ -787,9 +567,7 @@ describe("quest rm", () => {
 		expect(out.stderr).toContain(
 			"quest: quest/m0/epic/two.md:9: mentions quest/m0/epic/one.md; update it by hand\n",
 		);
-		expect(out.stderr).toContain(
-			"quest: quest/m0/epic/two.md:9: link does not resolve: /quest/m0/epic/one.md\n",
-		);
+		expect(out.stderr).toContain("quest: quest/m0/epic/two.md:9: link does not resolve: /quest/m0/epic/one.md\n");
 	});
 });
 
@@ -803,9 +581,7 @@ describe("quest check --fix", () => {
 	 * returns the tree checked out on the feature branch, before any merge. Checking out the
 	 * feature branch writes quest three with CRLF where core.autocrlf is set, as on Windows runners.
 	 */
-	async function diverged(
-		change: (tree: Tree) => Promise<void> | void,
-	): Promise<Tree> {
+	async function diverged(change: (tree: Tree) => Promise<void> | void): Promise<Tree> {
 		const tree = Tree.committed();
 		git(tree.path, "checkout", "-q", "-b", "feature");
 		tree.write("quest/m0/epic/three.md", THREE);
@@ -823,29 +599,16 @@ describe("quest check --fix", () => {
 			const tree = await diverged(async (tree) => {
 				expect((await quest(tree, "rm", "quest/m0/epic/one.md")).code).toBe(0);
 			});
-			git(
-				tree.path,
-				"merge",
-				"-q",
-				"--no-ff",
-				...(commit ? ["-m", "merge"] : ["--no-commit"]),
-				"main",
-			);
+			git(tree.path, "merge", "-q", "--no-ff", ...(commit ? ["-m", "merge"] : ["--no-commit"]), "main");
 			expect((await quest(tree, "check")).code).toBe(1);
 
 			const out = await quest(tree, "check", "--fix");
-			expect(out).toEqual({
-				code: 0,
-				stdout: "M quest/m0/epic/three.md\nquest: 5 documents ok\n",
-				stderr: "",
-			});
+			expect(out).toEqual({ code: 0, stdout: "M quest/m0/epic/three.md\nquest: 5 documents ok\n", stderr: "" });
 			expect(tree.read("quest/m0/epic/three.md").replaceAll("\r\n", "\n")).toBe(
 				"# [S] Three\n\n## Goal\n\nMore.\n\n## Related\n\n- [Two](/quest/m0/epic/two.md) - similar\n",
 			);
 			// The edit is left for the merge's author to stage.
-			expect(git(tree.path, "diff", "--name-only")).toBe(
-				"quest/m0/epic/three.md\n",
-			);
+			expect(git(tree.path, "diff", "--name-only")).toBe("quest/m0/epic/three.md\n");
 			expect(await quest(tree, "check", "--fix")).toEqual({
 				code: 0,
 				stdout: "quest: 5 documents ok\n",
@@ -856,27 +619,19 @@ describe("quest check --fix", () => {
 
 	test("promotes a section heading below ## that only its own content follows", async () => {
 		const tree = Tree.committed();
-		tree.append(
-			"quest/m0/epic/two.md",
-			"\n### Waiting\n\n- Maintainer: pick the name\n",
-		);
+		tree.append("quest/m0/epic/two.md", "\n### Waiting\n\n- Maintainer: pick the name\n");
 
 		expect(await quest(tree, "check", "--fix")).toEqual({
 			code: 0,
 			stdout: "M quest/m0/epic/two.md\nquest: 5 documents ok\n",
 			stderr: "",
 		});
-		expect(tree.read("quest/m0/epic/two.md")).toBe(
-			TWO + "\n## Waiting\n\n- Maintainer: pick the name\n",
-		);
+		expect(tree.read("quest/m0/epic/two.md")).toBe(TWO + "\n## Waiting\n\n- Maintainer: pick the name\n");
 	});
 
 	test("leaves a misleveled heading for the check when text follows it or its section exists", async () => {
 		const tree = Tree.committed();
-		tree.append(
-			"quest/m0/epic/one.md",
-			"\n### Waiting\n\n- Maintainer: pick the name\n\n### Notes\n\nMore.\n",
-		);
+		tree.append("quest/m0/epic/one.md", "\n### Waiting\n\n- Maintainer: pick the name\n\n### Notes\n\nMore.\n");
 		tree.append(
 			"quest/m0/epic/two.md",
 			"\n## Waiting\n\n- Maintainer: pick a name\n\n### Waiting\n\n- Maintainer: pick\n",
@@ -906,17 +661,13 @@ describe("quest check --fix", () => {
 
 		const out = await quest(tree, "check", "--fix");
 		expect(out.code).toBe(1);
-		expect(out.stdout).toBe(
-			"M quest/m0/epic/second.md\nM quest/m0/epic/three.md\n",
-		);
+		expect(out.stdout).toBe("M quest/m0/epic/second.md\nM quest/m0/epic/three.md\n");
 		expect(tree.read("quest/m0/epic/three.md").replaceAll("\r\n", "\n")).toBe(
 			"# [S] Three\n\n## Goal\n\nMore.\n\n## Related\n\n- [Two](/quest/m0/epic/two.md) - similar\n" +
 				"- [Nope](/quest/m0/epic/nope.md)\n\n## Plan\n\nAfter [one](/quest/m0/epic/one.md).\n",
 		);
 		for (const target of ["two.md", "nope.md", "one.md"]) {
-			expect(out.stderr).toContain(
-				`link does not resolve: /quest/m0/epic/${target}`,
-			);
+			expect(out.stderr).toContain(`link does not resolve: /quest/m0/epic/${target}`);
 		}
 	});
 
@@ -936,22 +687,16 @@ describe("quest check --fix", () => {
 
 	test("refuses while a quest file has unresolved conflicts", async () => {
 		const tree = await diverged((tree) => {
-			tree.write(
-				"quest/m0/epic/three.md",
-				"# [S] Three\n\n## Goal\n\nPlanned on main too.\n",
-			);
+			tree.write("quest/m0/epic/three.md", "# [S] Three\n\n## Goal\n\nPlanned on main too.\n");
 			git(tree.path, "add", "quest/m0/epic/three.md");
 		});
-		expect(
-			spawnSync("git", ["-C", tree.path, "merge", "-q", "main"]).status,
-		).not.toBe(0);
+		expect(spawnSync("git", ["-C", tree.path, "merge", "-q", "main"]).status).not.toBe(0);
 		const before = tree.read("quest/m0/epic/three.md");
 		const out = await quest(tree, "check", "--fix");
 		expect(out).toEqual({
 			code: 1,
 			stdout: "",
-			stderr:
-				"quest: resolve the merge conflicts in quest/m0/epic/three.md before quest check --fix\n",
+			stderr: "quest: resolve the merge conflicts in quest/m0/epic/three.md before quest check --fix\n",
 		});
 		expect(tree.read("quest/m0/epic/three.md")).toBe(before);
 	});
@@ -959,14 +704,8 @@ describe("quest check --fix", () => {
 	// Trees from before epics stopped listing their children migrate with one run.
 	test("strips the child lists of the root, milestones, and epics", async () => {
 		const tree = Tree.baseline()
-			.append(
-				"quest/README.md",
-				"\n## Required\n\n- [M0](/quest/m0/README.md)\n",
-			)
-			.append(
-				"quest/m0/README.md",
-				"\n## Required\n\n- [Epic](/quest/m0/epic/README.md)\n",
-			)
+			.append("quest/README.md", "\n## Required\n\n- [M0](/quest/m0/README.md)\n")
+			.append("quest/m0/README.md", "\n## Required\n\n- [Epic](/quest/m0/epic/README.md)\n")
 			.append(
 				"quest/m0/epic/README.md",
 				"\n## Required\n\n- [One](/quest/m0/epic/one.md)\n- [Two](/quest/m0/epic/two.md)\n",
@@ -974,8 +713,7 @@ describe("quest check --fix", () => {
 		committed(tree);
 		expect(await quest(tree, "check", "--fix")).toEqual({
 			code: 0,
-			stdout:
-				"M quest/README.md\nM quest/m0/README.md\nM quest/m0/epic/README.md\nquest: 5 documents ok\n",
+			stdout: "M quest/README.md\nM quest/m0/README.md\nM quest/m0/epic/README.md\nquest: 5 documents ok\n",
 			stderr: "",
 		});
 		expect(tree.read("quest/README.md")).toBe(ROOT_README);
@@ -1016,27 +754,16 @@ test("open pull requests come from every page, by head branch", async () => {
 				html_url: `https://github.com/example/project/pull/${n}`,
 			});
 			return page === null
-				? new Response(
-						JSON.stringify([pull("quest/m0/a", 1, "Notes.\n\n## Waiting\n")]),
-						{
-							headers: {
-								link: '<https://api.github.com/repos/example/project/pulls?state=open&page=2>; rel="next"',
-							},
+				? new Response(JSON.stringify([pull("quest/m0/a", 1, "Notes.\n\n## Waiting\n")]), {
+						headers: {
+							link: '<https://api.github.com/repos/example/project/pulls?state=open&page=2>; rel="next"',
 						},
-					)
+					})
 				: new Response(JSON.stringify([pull("feature", 2, null)]));
 		},
 	};
-	const times = {
-		created: Date.parse("2026-10-21T12:00:00Z"),
-		updated: Date.parse("2026-10-21T13:00:00Z"),
-	};
-	expect(
-		await openPullRequests(new GitHub(deps), {
-			owner: "example",
-			repo: "project",
-		}),
-	).toEqual([
+	const times = { created: Date.parse("2026-10-21T12:00:00Z"), updated: Date.parse("2026-10-21T13:00:00Z") };
+	expect(await openPullRequests(new GitHub(deps), { owner: "example", repo: "project" })).toEqual([
 		{
 			number: 1,
 			url: "https://github.com/example/project/pull/1",

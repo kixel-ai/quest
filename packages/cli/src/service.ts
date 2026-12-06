@@ -1,14 +1,6 @@
 // Install the record sender with the user's service manager, which runs exactly one and restarts it.
 import { createHash } from "node:crypto";
-import {
-	existsSync,
-	mkdirSync,
-	readFileSync,
-	renameSync,
-	rmSync,
-	statSync,
-	writeFileSync,
-} from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -63,39 +55,25 @@ const home = (env: NodeJS.ProcessEnv) => env.HOME || homedir();
 
 function supported(platform: NodeJS.Platform): "linux" | "darwin" {
 	if (platform === "linux" || platform === "darwin") return platform;
-	throw new Error(
-		`the record sender needs systemd, launchd, or Windows Task Scheduler, which ${platform} lacks`,
-	);
+	throw new Error(`the record sender needs systemd, launchd, or Windows Task Scheduler, which ${platform} lacks`);
 }
 
 /** Where the service's definition lives. */
-export function servicePath(
-	platform: NodeJS.Platform,
-	env: NodeJS.ProcessEnv,
-): string {
+export function servicePath(platform: NodeJS.Platform, env: NodeJS.ProcessEnv): string {
 	return supported(platform) === "linux"
-		? join(
-				env.XDG_CONFIG_HOME || join(home(env), ".config"),
-				"systemd",
-				"user",
-				UNIT,
-			)
+		? join(env.XDG_CONFIG_HOME || join(home(env), ".config"), "systemd", "user", UNIT)
 		: join(home(env), "Library", "LaunchAgents", `${LABEL}.plist`);
 }
 
 /** `quest` as PATH finds it, unresolved, so an upgrade that moves the target behind a profile link is followed. */
-function questOnPath(
-	platform: NodeJS.Platform,
-	env: NodeJS.ProcessEnv,
-): string {
+function questOnPath(platform: NodeJS.Platform, env: NodeJS.ProcessEnv): string {
 	const path = pathExecutable("quest", env, platform);
 	if (path !== undefined) return path;
 	throw new Error("quest is not on PATH, so no service can run it");
 }
 
 /** systemd's quoting for one word, its specifiers and, for ExecStart, its variables escaped. */
-const systemdWord = (text: string) =>
-	`"${text.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/%/g, "%%")}"`;
+const systemdWord = (text: string) => `"${text.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/%/g, "%%")}"`;
 const execWord = (text: string) => systemdWord(text).replace(/\$/g, "$$$$");
 
 /**
@@ -119,17 +97,11 @@ const KEPT = [
  * revision, a hash of the definition rendered without it, so an install can tell whether the running sender started
  * under this definition.
  */
-export function serviceDefinition(
-	platform: NodeJS.Platform,
-	env: NodeJS.ProcessEnv,
-): string {
+export function serviceDefinition(platform: NodeJS.Platform, env: NodeJS.ProcessEnv): string {
 	return define(platform, env).text;
 }
 
-function define(
-	platform: NodeJS.Platform,
-	env: NodeJS.ProcessEnv,
-): { text: string; revision: string } {
+function define(platform: NodeJS.Platform, env: NodeJS.ProcessEnv): { text: string; revision: string } {
 	const kind = supported(platform);
 	const quest = questOnPath(kind, env);
 	const vars: [string, string][] = [["PATH", env.PATH ?? ""]];
@@ -138,18 +110,10 @@ function define(
 		.update(render(kind, quest, vars, env))
 		.digest("hex")
 		.slice(0, 16);
-	return {
-		text: render(kind, quest, [...vars, [REVISION, revision]], env),
-		revision,
-	};
+	return { text: render(kind, quest, [...vars, [REVISION, revision]], env), revision };
 }
 
-function render(
-	kind: "linux" | "darwin",
-	quest: string,
-	vars: [string, string][],
-	env: NodeJS.ProcessEnv,
-): string {
+function render(kind: "linux" | "darwin", quest: string, vars: [string, string][], env: NodeJS.ProcessEnv): string {
 	if (kind === "linux")
 		return [
 			"[Unit]",
@@ -157,9 +121,7 @@ function render(
 			"",
 			"[Service]",
 			`ExecStart=${execWord(quest)} records sender`,
-			...vars.map(
-				([name, value]) => `Environment=${systemdWord(`${name}=${value}`)}`,
-			),
+			...vars.map(([name, value]) => `Environment=${systemdWord(`${name}=${value}`)}`),
 			"Restart=always",
 			"RestartSec=60",
 			"KillMode=control-group",
@@ -201,8 +163,7 @@ interface Running {
 	build: string;
 }
 
-const runningPath = (env: NodeJS.ProcessEnv) =>
-	join(stateDirectory(env), "sender.json");
+const runningPath = (env: NodeJS.ProcessEnv) => join(stateDirectory(env), "sender.json");
 
 /**
  * A file's identity, cheap enough to take of a ~100 MB binary: an upgrade's `mv -f` replaces its inode, and an
@@ -219,14 +180,8 @@ function build(path: string): string {
  */
 export function recordSender(env: NodeJS.ProcessEnv, entry: string[]): void {
 	const [script = "", executable = process.execPath] = entry;
-	const file = /^(\/\$bunfs\/|[A-Za-z]:[\\/]~BUN[\\/])/.test(script)
-		? executable
-		: script;
-	const running: Running = {
-		pid: process.pid,
-		revision: env[REVISION] ?? null,
-		build: build(file),
-	};
+	const file = /^(\/\$bunfs\/|[A-Za-z]:[\\/]~BUN[\\/])/.test(script) ? executable : script;
+	const running: Running = { pid: process.pid, revision: env[REVISION] ?? null, build: build(file) };
 	mkdirSync(stateDirectory(env), { recursive: true, mode: 0o700 });
 	// Renamed into place, so an install reading it never sees it half-written.
 	const path = runningPath(env);
@@ -238,17 +193,11 @@ export function recordSender(env: NodeJS.ProcessEnv, entry: string[]): void {
  * Whether the sender the service manager runs as `pid` started under the definition `revision` from the `quest` PATH
  * finds now, the one ExecStart runs, so a restart would change nothing.
  */
-function current(
-	deps: ServiceDependencies,
-	revision: string,
-	pid: number | null,
-): boolean {
+function current(deps: ServiceDependencies, revision: string, pid: number | null): boolean {
 	if (pid === null) return false;
 	let running: Running;
 	try {
-		running = JSON.parse(
-			readFileSync(runningPath(deps.env), "utf8"),
-		) as Running;
+		running = JSON.parse(readFileSync(runningPath(deps.env), "utf8")) as Running;
 	} catch {
 		return false;
 	}
@@ -261,26 +210,16 @@ function current(
 
 /** The running sender's PID, when systemd has loaded this definition and runs it. */
 function systemdPid(deps: ServiceDependencies): number | null {
-	const shown = deps.read("systemctl", [
-		"--user",
-		"show",
-		UNIT,
-		"-p",
-		"NeedDaemonReload,ActiveState,MainPID",
-	]);
-	const value = (name: string) =>
-		shown?.match(new RegExp(`^${name}=(.*)$`, "m"))?.[1];
-	if (value("NeedDaemonReload") !== "no" || value("ActiveState") !== "active")
-		return null;
+	const shown = deps.read("systemctl", ["--user", "show", UNIT, "-p", "NeedDaemonReload,ActiveState,MainPID"]);
+	const value = (name: string) => shown?.match(new RegExp(`^${name}=(.*)$`, "m"))?.[1];
+	if (value("NeedDaemonReload") !== "no" || value("ActiveState") !== "active") return null;
 	const pid = Number(value("MainPID"));
 	return pid > 0 ? pid : null;
 }
 
 /** The running sender's PID, when launchd has the job loaded and running. */
 function launchdPid(deps: ServiceDependencies, job: string): number | null {
-	const pid = deps
-		.read("launchctl", ["print", job])
-		?.match(/^\s*pid = (\d+)$/m)?.[1];
+	const pid = deps.read("launchctl", ["print", job])?.match(/^\s*pid = (\d+)$/m)?.[1];
 	return pid === undefined ? null : Number(pid);
 }
 
@@ -289,47 +228,32 @@ function launchdPid(deps: ServiceDependencies, job: string): number | null {
  * `quest` build ExecStart runs. Anything short of a loaded, running sender reporting both gets a restart, so a rerun
  * after an interrupted install still finishes it. Returns the definition's path and whether the sender restarted.
  */
-export function installSender(deps: ServiceDependencies): {
-	path: string;
-	restarted: boolean;
-} {
+export function installSender(deps: ServiceDependencies): { path: string; restarted: boolean } {
 	if (deps.platform === "win32") {
 		const { env } = deps;
 		const quest = questOnPath("win32", env);
 		const windows = new Map(
-			Object.entries(programEnvironment(env, "win32")).map(([name, value]) => [
-				name.toUpperCase(),
-				value,
-			]),
+			Object.entries(programEnvironment(env, "win32")).map(([name, value]) => [name.toUpperCase(), value]),
 		);
 		const vars = Object.fromEntries(
-			["PATH", "NODEFAULTCURRENTDIRECTORYINEXEPATH", ...KEPT].flatMap(
-				(name) => {
-					const value = windows.get(name);
-					return value ? [[name, value]] : [];
-				},
-			),
+			["PATH", "NODEFAULTCURRENTDIRECTORYINEXEPATH", ...KEPT].flatMap((name) => {
+				const value = windows.get(name);
+				return value ? [[name, value]] : [];
+			}),
 		);
 		const dir = stateDirectory(env);
 		mkdirSync(dir, { recursive: true, mode: 0o700 });
 		const log = join(dir, "sender.log");
 		// Task Scheduler compares the registered action itself. A changed build at the same path must also change it.
-		vars[REVISION] = createHash("sha256")
-			.update(build(quest))
-			.digest("hex")
-			.slice(0, 16);
-		const { path, state } = manageTask(
-			env,
-			windowsTask(env, { quest, log, vars }),
-		);
+		vars[REVISION] = createHash("sha256").update(build(quest)).digest("hex").slice(0, 16);
+		const { path, state } = manageTask(env, windowsTask(env, { quest, log, vars }));
 		return { path, restarted: state === "started" };
 	}
 	const path = servicePath(deps.platform, deps.env);
 	const definition = define(deps.platform, deps.env);
 	mkdirSync(join(path, ".."), { recursive: true });
 	mkdirSync(stateDirectory(deps.env), { recursive: true, mode: 0o700 });
-	const written =
-		existsSync(path) && readFileSync(path, "utf8") === definition.text;
+	const written = existsSync(path) && readFileSync(path, "utf8") === definition.text;
 	if (!written) writeFileSync(path, definition.text);
 	if (deps.platform === "linux") {
 		if (written && current(deps, definition.revision, systemdPid(deps))) {
@@ -343,16 +267,13 @@ export function installSender(deps: ServiceDependencies): {
 		return { path, restarted: true };
 	}
 	const job = `gui/${deps.uid}/${LABEL}`;
-	if (written && current(deps, definition.revision, launchdPid(deps, job)))
-		return { path, restarted: false };
+	if (written && current(deps, definition.revision, launchdPid(deps, job))) return { path, restarted: false };
 	deps.tryRun("launchctl", ["bootout", job]);
 	// `bootout` returns before the job is gone, and `bootstrap` fails with an I/O error while it is still listed.
 	const deadline = deps.now() + DROP_TIMEOUT_MS;
 	while (deps.tryRun("launchctl", ["print", job])) {
 		if (deps.now() >= deadline)
-			throw new Error(
-				`launchd still lists ${job} ${DROP_TIMEOUT_MS / 1000} seconds after bootout`,
-			);
+			throw new Error(`launchd still lists ${job} ${DROP_TIMEOUT_MS / 1000} seconds after bootout`);
 		deps.sleep(DROP_POLL_MS);
 	}
 	deps.run("launchctl", ["bootstrap", `gui/${deps.uid}`, path]);

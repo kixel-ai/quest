@@ -73,8 +73,7 @@ test("a pattern is a path from the root whose * stays in a segment and whose ** 
 });
 
 test("the built-in high paths hold the risk file, workflows, and actions", () => {
-	const held = (path: string) =>
-		ALWAYS_HIGH.some((rule) => matches(rule.pattern, path));
+	const held = (path: string) => ALWAYS_HIGH.some((rule) => matches(rule.pattern, path));
 	expect(held("RISK.md")).toBe(true);
 	expect(held(".github/workflows/ci.yml")).toBe(true);
 	expect(held(".github/actions/setup/action.yml")).toBe(true);
@@ -102,14 +101,8 @@ test("a risk file's ## High list is each backticked pattern and its reason; the 
 	].join("\r\n");
 	expect(parseRiskFile(text)).toEqual({
 		high: [
-			{
-				pattern: "src/billing/",
-				reason: "charges customers, and refunds are manual",
-			},
-			{
-				pattern: "**/*.proto",
-				reason: "peers on older releases read the wire format",
-			},
+			{ pattern: "src/billing/", reason: "charges customers, and refunds are manual" },
+			{ pattern: "**/*.proto", reason: "peers on older releases read the wire format" },
 		],
 		low: [],
 		problems: [],
@@ -145,15 +138,7 @@ test("a risk file's ## High list is each backticked pattern and its reason; the 
 
 test("the review record's risk reads back, and a record without one names none", () => {
 	const record = (lines: string[]) =>
-		[
-			"Summary.",
-			"",
-			"## Review",
-			"",
-			"Rewritten by `quest review` after each round.",
-			"",
-			...lines,
-		].join("\r\n");
+		["Summary.", "", "## Review", "", "Rewritten by `quest review` after each round.", "", ...lines].join("\r\n");
 	const head = "a".repeat(40);
 	expect(
 		recordedRisk(
@@ -182,36 +167,23 @@ test("the review record's risk reads back, and a record without one names none",
 				"- Classified: high by the always-high paths",
 			]),
 		),
-	).toMatchObject({
-		classified: "high",
-		by: "paths",
-		session: null,
-		head: "aaaaaaaaaaaa",
-	});
+	).toMatchObject({ classified: "high", by: "paths", session: null, head: "aaaaaaaaaaaa" });
 	expect(recordedRisk(record([`- Head: ${head}`]))).toBeNull();
 	expect(recordedRisk("Summary.\n\n## Models\n\n- Size: S\n")).toBeNull();
 	// A risk line `quest review` did not write reads as malformed, never as no record.
-	const malformed = (lines: string[]) =>
-		recordedRisk(record([`- Head: ${head}`, ...lines]));
-	expect(
-		malformed(["- Risk: severe, `x`", "- Classified: low by default"]),
-	).toEqual({
+	const malformed = (lines: string[]) => recordedRisk(record([`- Head: ${head}`, ...lines]));
+	expect(malformed(["- Risk: severe, `x`", "- Classified: low by default"])).toEqual({
 		malformed: "the ## Review record's risk is malformed: severe, `x`",
 	});
 	expect(malformed(["- Risk: low, `x`"])).toEqual({
 		malformed: "the ## Review record's risk is malformed: low, `x`",
 	});
-	expect(malformed(["- Risk:dire"])).toEqual({
-		malformed: "the ## Review record's risk is malformed: dire",
-	});
-	expect(
-		malformed(["- Risk:low, `x`", "- Classified: low by default"]),
-	).toMatchObject({
+	expect(malformed(["- Risk:dire"])).toEqual({ malformed: "the ## Review record's risk is malformed: dire" });
+	expect(malformed(["- Risk:low, `x`", "- Classified: low by default"])).toMatchObject({
 		malformed: expect.any(String),
 	});
 	expect(malformed(["- Classified: low by default"])).toEqual({
-		malformed:
-			"the ## Review record's risk is malformed: it has no - Risk: line",
+		malformed: "the ## Review record's risk is malformed: it has no - Risk: line",
 	});
 });
 
@@ -235,16 +207,11 @@ test("a risk file's ## Low list is each backticked pattern and why a low change 
 		high: [{ pattern: "src/billing/", reason: "charges customers" }],
 		low: [
 			{ pattern: "docs/**", reason: "documentation no other repository reads" },
-			{
-				pattern: "**/*.test.ts",
-				reason: "tests, which run before anything ships",
-			},
+			{ pattern: "**/*.test.ts", reason: "tests, which run before anything ships" },
 		],
 		problems: [],
 	});
-	const broken = parseRiskFile(
-		["## Low", "", "- `/docs` - rooted", "- docs/ - not backticked"].join("\n"),
-	);
+	const broken = parseRiskFile(["## Low", "", "- `/docs` - rooted", "- docs/ - not backticked"].join("\n"));
 	expect(broken.low).toEqual([]);
 	expect(broken.problems).toEqual([
 		"RISK.md:3: `/docs` is no pattern: it starts with /, but a pattern is a path from the repository root",
@@ -270,9 +237,7 @@ test("a change is low-covered only when a low path names every path it changes, 
 	);
 	const low = lowPaths(file);
 	const covering = (paths: string[]) =>
-		lowCovering(low, [...ALWAYS_HIGH, ...file.high], paths)?.map(
-			(each) => each.pattern,
-		) ?? null;
+		lowCovering(low, [...ALWAYS_HIGH, ...file.high], paths)?.map((each) => each.pattern) ?? null;
 	// The built-in plans path comes first, in every repository.
 	expect(low[0]).toEqual(BUILT_IN_LOW[0]);
 	expect(lowPaths(null)).toEqual([...BUILT_IN_LOW]);
@@ -297,38 +262,25 @@ test("a change is low-covered only when a low path names every path it changes, 
 	expect(covering([".github/dependabot.yml"])).toBeNull();
 	// Nor any CODEOWNERS GitHub reads, though `**` would name it.
 	for (const path of ["CODEOWNERS", "docs/CODEOWNERS"])
-		expect(
-			lowCovering([{ pattern: "**", reason: "anything" }], [], [path]),
-		).toBeNull();
+		expect(lowCovering([{ pattern: "**", reason: "anything" }], [], [path])).toBeNull();
 	// A pattern listed twice, or the built-in one listed again, covers once.
-	expect(
-		lowPaths(
-			parseRiskFile("## Low\n\n- `quest/` - plans\n- `quest/` - again\n"),
-		).map((l) => l.pattern),
-	).toEqual(["quest/"]);
+	expect(lowPaths(parseRiskFile("## Low\n\n- `quest/` - plans\n- `quest/` - again\n")).map((l) => l.pattern)).toEqual(
+		["quest/"],
+	);
 	// Nor is a change that touches no path.
 	expect(covering([])).toBeNull();
 	// A directory named without a trailing / or /** names the path itself only.
-	expect(
-		lowCovering([{ pattern: "src", reason: "code" }], [], ["src/main.ts"]),
-	).toBeNull();
+	expect(lowCovering([{ pattern: "src", reason: "code" }], [], ["src/main.ts"])).toBeNull();
 });
 
 test("only a removed plan or one cut without additions adds nothing to plans", () => {
-	const file = (
-		status: string,
-		additions: number,
-		deletions: number,
-		filename = "quest/m0/a.md",
-	) => ({
+	const file = (status: string, additions: number, deletions: number, filename = "quest/m0/a.md") => ({
 		filename,
 		status,
 		additions,
 		deletions,
 	});
-	expect(addsPlans([file("removed", 0, 3), file("modified", 0, 2)])).toBe(
-		false,
-	);
+	expect(addsPlans([file("removed", 0, 3), file("modified", 0, 2)])).toBe(false);
 	// Paths outside plans add nothing to them.
 	expect(addsPlans([file("added", 5, 0, "docs/a.md")])).toBe(false);
 	for (const each of [
@@ -344,20 +296,7 @@ test("only a removed plan or one cut without additions adds nothing to plans", (
 });
 
 test("a code span renders its text whole, whatever backticks or edge spaces it holds", () => {
-	for (const text of [
-		"a",
-		"a`b",
-		"``",
-		"`a",
-		"a`",
-		" a",
-		"a ",
-		" a ",
-		"  a  ",
-		" `a` ",
-		" ",
-		"  ",
-	]) {
+	for (const text of ["a", "a`b", "``", "`a", "a`", " a", "a ", " a ", "  a  ", " `a` ", " ", "  "]) {
 		const paragraph = markdown(codeSpan(text)).children[0];
 		expect(paragraph?.type === "paragraph" && paragraph.children).toEqual([
 			expect.objectContaining({ type: "inlineCode", value: text }),
@@ -367,13 +306,7 @@ test("a code span renders its text whole, whatever backticks or edge spaces it h
 
 test("the review record's override and risk file read back", () => {
 	const record = (lines: string[]) =>
-		[
-			"## Review",
-			"",
-			`- Head: ${"a".repeat(40)}`,
-			"- Risk: low, `the maintainer says so`",
-			...lines,
-		].join("\n");
+		["## Review", "", `- Head: ${"a".repeat(40)}`, "- Risk: low, `the maintainer says so`", ...lines].join("\n");
 	expect(
 		recordedRisk(
 			record([
@@ -382,42 +315,18 @@ test("the review record's override and risk file read back", () => {
 				"- Risk file: 0123456789ab",
 			]),
 		),
-	).toMatchObject({
-		tier: "low",
-		overridden: "medium",
-		riskFile: "0123456789ab",
-	});
-	expect(
-		recordedRisk(record(["- Classified: low by default", "- Risk file: none"])),
-	).toMatchObject({
+	).toMatchObject({ tier: "low", overridden: "medium", riskFile: "0123456789ab" });
+	expect(recordedRisk(record(["- Classified: low by default", "- Risk file: none"]))).toMatchObject({
 		riskFile: "none",
 	});
 	// A record from before the line names no risk file, which counts as the base having none.
-	expect(recordedRisk(record(["- Classified: low by default"]))).toMatchObject({
-		riskFile: "none",
-	});
-	const malformed = {
-		malformed: "the ## Review record's override or risk file is malformed",
-	};
-	expect(
-		recordedRisk(
-			record(["- Classified: low by default", "- Overridden: by someone"]),
-		),
-	).toEqual(malformed);
+	expect(recordedRisk(record(["- Classified: low by default"]))).toMatchObject({ riskFile: "none" });
+	const malformed = { malformed: "the ## Review record's override or risk file is malformed" };
+	expect(recordedRisk(record(["- Classified: low by default", "- Overridden: by someone"]))).toEqual(malformed);
 	// Like any risk line, one left alone makes a record whose risk is malformed, not absent.
-	expect(
-		recordedRisk(["## Review", "", "- Risk file: none"].join("\n")),
-	).toEqual({
-		malformed:
-			"the ## Review record's risk is malformed: it has no - Risk: line",
+	expect(recordedRisk(["## Review", "", "- Risk file: none"].join("\n"))).toEqual({
+		malformed: "the ## Review record's risk is malformed: it has no - Risk: line",
 	});
 	// A full SHA would read as the reviewed head, so the record names the file by 12 characters.
-	expect(
-		recordedRisk(
-			record([
-				"- Classified: low by default",
-				`- Risk file: ${"b".repeat(40)}`,
-			]),
-		),
-	).toEqual(malformed);
+	expect(recordedRisk(record(["- Classified: low by default", `- Risk file: ${"b".repeat(40)}`]))).toEqual(malformed);
 });

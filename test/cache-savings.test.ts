@@ -1,43 +1,23 @@
 // What caching saved: Nix's substitution tally, scraped cache counters, and the pass's opted-in resources on the wire.
-import {
-	existsSync,
-	mkdirSync,
-	readdirSync,
-	readFileSync,
-	statSync,
-	writeFileSync,
-} from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { expect, test } from "bun:test";
 
 import { parseTaskResult } from "../packages/core/src/core";
-import {
-	SCRAPE_INTERVAL,
-	cacheCounters,
-	scrapeCacheMetrics,
-} from "../packages/cli/src/cache-metrics";
+import { SCRAPE_INTERVAL, cacheCounters, scrapeCacheMetrics } from "../packages/cli/src/cache-metrics";
 import { nixLog, substituterName } from "../packages/cli/src/nix-log";
 import { cacheMetricsEndpoints } from "../packages/cli/src/telemetry-config";
 import { tempDir } from "./fixture";
 
-const fixture = (name: string) =>
-	readFileSync(
-		fileURLToPath(new URL(`fixtures/${name}`, import.meta.url)),
-		"utf8",
-	);
+const fixture = (name: string) => readFileSync(fileURLToPath(new URL(`fixtures/${name}`, import.meta.url)), "utf8");
 
 test("a real Nix log tallies its download by substituter and prints what Nix would have", () => {
 	const log = nixLog([]);
-	const text = log.read(
-		`shell hook says hi\n${fixture("nix-substitute.jsonl")}`,
-	);
+	const text = log.read(`shell hook says hi\n${fixture("nix-substitute.jsonl")}`);
 	// The download's last progress, not the NAR's unpacked size, from a LAN peer.
-	expect(log.summary()).toEqual({
-		substituters: { peer: { paths: 1, downloadBytes: 100689 } },
-		builds: 0,
-	});
+	expect(log.summary()).toEqual({ substituters: { peer: { paths: 1, downloadBytes: 100689 } }, builds: 0 });
 	expect(text.split("\n").slice(0, 4)).toEqual([
 		"shell hook says hi",
 		"these 5 paths will be fetched (36.5 MiB download, 36.7 MiB unpacked):",
@@ -56,32 +36,11 @@ test("a real Nix log tallies its download by substituter and prints what Nix wou
 				level: 0,
 				fields: ["/nix/store/x", "https://cache.nixos.org"],
 			}),
-			event({
-				action: "start",
-				id: 8,
-				parent: 7,
-				type: 100,
-				level: 3,
-				fields: [],
-			}),
-			event({
-				action: "start",
-				id: 9,
-				parent: 8,
-				type: 101,
-				level: 4,
-				fields: [],
-			}),
+			event({ action: "start", id: 8, parent: 7, type: 100, level: 3, fields: [] }),
+			event({ action: "start", id: 9, parent: 8, type: 101, level: 4, fields: [] }),
 			event({ action: "result", id: 9, type: 105, fields: [50, 50, 0, 0] }),
 			// A narinfo query's download serves no substitution.
-			event({
-				action: "start",
-				id: 10,
-				parent: 0,
-				type: 101,
-				level: 4,
-				fields: [],
-			}),
+			event({ action: "start", id: 10, parent: 0, type: 101, level: 4, fields: [] }),
 			event({ action: "result", id: 10, type: 105, fields: [9, 9, 0, 0] }),
 			event({
 				action: "start",
@@ -96,39 +55,23 @@ test("a real Nix log tallies its download by substituter and prints what Nix wou
 		].join("\n"),
 	);
 	expect(log.summary()).toEqual({
-		substituters: {
-			peer: { paths: 1, downloadBytes: 100689 },
-			"cache.nixos.org": { paths: 1, downloadBytes: 50 },
-		},
+		substituters: { peer: { paths: 1, downloadBytes: 100689 }, "cache.nixos.org": { paths: 1, downloadBytes: 50 } },
 		builds: 1,
 	});
 });
 
 test("input that cannot be a Nix event passes through", () => {
 	const log = nixLog([]);
-	const lines = [
-		"@nix null",
-		"@nix 3",
-		'@nix "text"',
-		"@nix true",
-		"@nix {",
-		"@nix ",
-	];
+	const lines = ["@nix null", "@nix 3", '@nix "text"', "@nix true", "@nix {", "@nix "];
 	expect(log.read(lines.join("\n"))).toBe(lines.join("\n"));
 	expect(log.summary()).toEqual({ substituters: {}, builds: 0 });
 });
 
 test("a substituter keeps its host name only when it is a public cache", () => {
 	const named = ["https://nix.example.com/", "https://10.0.0.5"];
-	expect(substituterName("https://cache.nixos.org", named)).toBe(
-		"cache.nixos.org",
-	);
-	expect(substituterName("https://nix.kixel.quest/", named)).toBe(
-		"nix.kixel.quest",
-	);
-	expect(substituterName("https://nix.example.com?priority=30", named)).toBe(
-		"nix.example.com",
-	);
+	expect(substituterName("https://cache.nixos.org", named)).toBe("cache.nixos.org");
+	expect(substituterName("https://nix.kixel.quest/", named)).toBe("nix.kixel.quest");
+	expect(substituterName("https://nix.example.com?priority=30", named)).toBe("nix.example.com");
 	for (const peer of [
 		"https://other.example.com",
 		"https://10.0.0.5",
@@ -147,17 +90,8 @@ test("a pass carries its producer's resources only as an exact, opted-in block",
 	const pass = { task: "test", crate: null, seconds: 2, reports: [] };
 	expect(parseTaskResult(pass)).toEqual(pass);
 	expect(parseTaskResult(pass)).not.toHaveProperty("resources");
-	const resources = {
-		provenance: "remote",
-		cpuMs: 10,
-		peakMemBytes: null,
-		ioReadBytes: 0,
-		ioWriteBytes: 5,
-	};
-	expect(parseTaskResult({ ...pass, resources })).toEqual({
-		...pass,
-		resources,
-	});
+	const resources = { provenance: "remote", cpuMs: 10, peakMemBytes: null, ioReadBytes: 0, ioWriteBytes: 5 };
+	expect(parseTaskResult({ ...pass, resources })).toEqual({ ...pass, resources });
 	for (const bad of [
 		{ ...resources, provenance: "elsewhere" },
 		{ ...resources, cpuMs: -1 },
@@ -165,10 +99,7 @@ test("a pass carries its producer's resources only as an exact, opted-in block",
 		{ provenance: "local", cpuMs: 1 },
 		null,
 	])
-		expect(
-			() => parseTaskResult({ ...pass, resources: bad }),
-			JSON.stringify(bad),
-		).toThrow(/resources/);
+		expect(() => parseTaskResult({ ...pass, resources: bad }), JSON.stringify(bad)).toThrow(/resources/);
 });
 
 const MBX = (hits: number, misses: number) =>
@@ -200,11 +131,7 @@ test("a cache's counters are read from its Prometheus metrics", () => {
 		'harmonia_http_requests_total{method="GET",path="/nar/{narhash:[0-9a-z]{52}}.nar",status="200"} 8',
 		'harmonia_http_requests_total{method="GET",path="/metrics",status="200"} 1',
 	].join("\n");
-	expect(cacheCounters("nix", harmonia)).toEqual({
-		narinfoHits: 12,
-		narinfoMisses: 30,
-		narHits: 8,
-	});
+	expect(cacheCounters("nix", harmonia)).toEqual({ narinfoHits: 12, narinfoMisses: 30, narHits: 8 });
 });
 
 /** An opted-in host whose config names `cacheMetrics`, and a fetch that answers each URL from `bodies`. */
@@ -213,12 +140,7 @@ function scraping(cacheMetrics: object | undefined, enabled = true) {
 	mkdirSync(join(home, "quest"));
 	writeFileSync(
 		join(home, "quest", "config.json"),
-		JSON.stringify({
-			telemetry: {
-				hostMetrics: enabled,
-				...(cacheMetrics && { cacheMetrics }),
-			},
-		}),
+		JSON.stringify({ telemetry: { hostMetrics: enabled, ...(cacheMetrics && { cacheMetrics }) } }),
 	);
 	const env = { XDG_CONFIG_HOME: home, XDG_STATE_HOME: home };
 	const bodies = new Map<string, string | Error>();
@@ -234,22 +156,15 @@ function scraping(cacheMetrics: object | undefined, enabled = true) {
 		if (!existsSync(dir)) return [];
 		return readdirSync(dir)
 			.filter((file) => file.endsWith(".jsonl"))
-			.flatMap((file) =>
-				readFileSync(join(dir, file), "utf8").split("\n").filter(Boolean),
-			)
+			.flatMap((file) => readFileSync(join(dir, file), "utf8").split("\n").filter(Boolean))
 			.map((line) => JSON.parse(line));
 	};
 	return { home, env, bodies, asked, fetch, logged };
 }
 
 test("an unconfigured or opted-out host probes nothing", async () => {
-	for (const host of [
-		scraping(undefined),
-		scraping({ mbx: "http://127.0.0.1:1/metrics" }, false),
-	]) {
-		expect(
-			await scrapeCacheMetrics(host.env, SCRAPE_INTERVAL * 5, host.fetch),
-		).toEqual([]);
+	for (const host of [scraping(undefined), scraping({ mbx: "http://127.0.0.1:1/metrics" }, false)]) {
+		expect(await scrapeCacheMetrics(host.env, SCRAPE_INTERVAL * 5, host.fetch)).toEqual([]);
 		expect(host.asked).toEqual([]);
 		expect(existsSync(join(host.home, "quest", "cache-savings"))).toBe(false);
 	}
@@ -265,10 +180,7 @@ test("a configured cache logs hourly deltas, starting over on a reset and spanni
 	expect(host.logged()).toEqual([]);
 	// Windows has no POSIX modes: a file reads as 0o666 whatever it was created with.
 	if (process.platform !== "win32")
-		expect(
-			statSync(join(host.home, "quest", "cache-savings", "scrape.json")).mode &
-				0o777,
-		).toBe(0o600);
+		expect(statSync(join(host.home, "quest", "cache-savings", "scrape.json")).mode & 0o777).toBe(0o600);
 	// Within the hour, nothing is probed.
 	host.bodies.set(url, MBX(9, 8));
 	await scrapeCacheMetrics(host.env, hour + 60_000, host.fetch);
@@ -292,12 +204,7 @@ test("a configured cache logs hourly deltas, starting over on a reset and spanni
 		},
 	]);
 	// A timeout logs nothing and keeps the baseline, so the next delta spans the gap.
-	host.bodies.set(
-		url,
-		Object.assign(new Error("The operation timed out."), {
-			name: "TimeoutError",
-		}),
-	);
+	host.bodies.set(url, Object.assign(new Error("The operation timed out."), { name: "TimeoutError" }));
 	expect(await scrapeCacheMetrics(host.env, 3 * hour, host.fetch)).toEqual([
 		"cannot scrape the mbx cache's metrics: The operation timed out.",
 	]);
@@ -314,34 +221,16 @@ test("a configured cache logs hourly deltas, starting over on a reset and spanni
 	host.bodies.set(url, MBX(3, 1));
 	await scrapeCacheMetrics(host.env, 6 * hour, host.fetch);
 	expect(host.logged().slice(2)).toMatchObject([
-		{
-			start: new Date(5 * hour).toISOString(),
-			counters: { actionHits: 1, actionMisses: 0 },
-		},
+		{ start: new Date(5 * hour).toISOString(), counters: { actionHits: 1, actionMisses: 0 } },
 	]);
 	// A counter that vanishes is a restart too.
-	host.bodies.set(
-		url,
-		MBX(4, 1).replace(/^mbx_cache_action_commits_total.*$/m, ""),
-	);
+	host.bodies.set(url, MBX(4, 1).replace(/^mbx_cache_action_commits_total.*$/m, ""));
 	await scrapeCacheMetrics(host.env, 7 * hour, host.fetch);
 	expect(host.logged()).toHaveLength(3);
 	// A state file a crash cut short starts over rather than stopping every later scrape.
-	writeFileSync(
-		join(host.home, "quest", "cache-savings", "scrape.json"),
-		'{"attempted":',
-	);
-	expect(await scrapeCacheMetrics(host.env, 7 * hour + 1, host.fetch)).toEqual(
-		[],
-	);
-	expect(
-		JSON.parse(
-			readFileSync(
-				join(host.home, "quest", "cache-savings", "scrape.json"),
-				"utf8",
-			),
-		),
-	).toMatchObject({
+	writeFileSync(join(host.home, "quest", "cache-savings", "scrape.json"), '{"attempted":');
+	expect(await scrapeCacheMetrics(host.env, 7 * hour + 1, host.fetch)).toEqual([]);
+	expect(JSON.parse(readFileSync(join(host.home, "quest", "cache-savings", "scrape.json"), "utf8"))).toMatchObject({
 		attempted: 7 * hour + 1,
 		baselines: { mbx: { url } },
 	});
@@ -353,14 +242,10 @@ test("a configured cache logs hourly deltas, starting over on a reset and spanni
 });
 
 test("a configured endpoint must be an http or https URL", () => {
-	expect(
-		cacheMetricsEndpoints(
-			scraping({ nix: "http://127.0.0.1:5000/metrics" }).env,
-		),
-	).toEqual({
+	expect(cacheMetricsEndpoints(scraping({ nix: "http://127.0.0.1:5000/metrics" }).env)).toEqual({
 		nix: "http://127.0.0.1:5000/metrics",
 	});
-	expect(() =>
-		cacheMetricsEndpoints(scraping({ mbx: "file:///etc/passwd" }).env),
-	).toThrow(/cacheMetrics.mbx must be an http or https URL/);
+	expect(() => cacheMetricsEndpoints(scraping({ mbx: "file:///etc/passwd" }).env)).toThrow(
+		/cacheMetrics.mbx must be an http or https URL/,
+	);
 });

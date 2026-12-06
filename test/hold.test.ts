@@ -3,10 +3,7 @@
 import { createHash } from "node:crypto";
 import { describe, expect, mock, test } from "bun:test";
 
-import type {
-	GitHubDependencies,
-	ObjectValue,
-} from "../packages/core/src/github/client";
+import type { GitHubDependencies, ObjectValue } from "../packages/core/src/github/client";
 import { finish, land, release, take } from "../packages/cli/src/hold";
 import { withoutHandBack } from "../packages/core/src/core";
 import { reviewTarget } from "../packages/core/src/github/review-trust";
@@ -33,10 +30,7 @@ const FORK = "f".repeat(40);
 const clean = async () => [];
 
 interface Event {
-	__typename:
-		| "LabeledEvent"
-		| "AutoMergeEnabledEvent"
-		| "AddedToMergeQueueEvent";
+	__typename: "LabeledEvent" | "AutoMergeEnabledEvent" | "AddedToMergeQueueEvent";
 	id: string;
 	createdAt: string;
 	label?: { name: string };
@@ -116,19 +110,13 @@ class FakePull {
 
 	event(type: Event["__typename"], extra: Partial<Event> = {}): string {
 		const id = `${type}_${this.events.length + 1}`;
-		this.events.push({
-			__typename: type,
-			id,
-			createdAt: new Date(this.clock++).toISOString(),
-			...extra,
-		});
+		this.events.push({ __typename: type, id, createdAt: new Date(this.clock++).toISOString(), ...extra });
 		return id;
 	}
 
 	deps(warnings: string[] = []): GitHubDependencies {
 		return {
-			fetch: async (input, init) =>
-				this.handle(new URL(String(input)), init ?? {}),
+			fetch: async (input, init) => this.handle(new URL(String(input)), init ?? {}),
 			now: () => this.clock,
 			sleep: async () => undefined,
 			token: "token",
@@ -139,16 +127,11 @@ class FakePull {
 
 	private handle(url: URL, init: RequestInit): Response {
 		const method = init.method ?? "GET";
-		const body = init.body
-			? (JSON.parse(String(init.body)) as ObjectValue)
-			: {};
-		const json = (status: number, value: unknown) =>
-			new Response(JSON.stringify(value), { status });
+		const body = init.body ? (JSON.parse(String(init.body)) as ObjectValue) : {};
+		const json = (status: number, value: unknown) => new Response(JSON.stringify(value), { status });
 		if (url.pathname === "/repos/example/project")
 			return json(200, {
-				...(this.allowAutoMerge === null
-					? {}
-					: { allow_auto_merge: this.allowAutoMerge }),
+				...(this.allowAutoMerge === null ? {} : { allow_auto_merge: this.allowAutoMerge }),
 				...this.methods,
 			});
 		if (url.pathname === "/graphql") {
@@ -157,21 +140,15 @@ class FakePull {
 			if (
 				this.dropLandingReply &&
 				result.data &&
-				/^mutation[\s\S]+(?:enablePullRequestAutoMerge|mergePullRequest)\(/.test(
-					query,
-				)
+				/^mutation[\s\S]+(?:enablePullRequestAutoMerge|mergePullRequest)\(/.test(query)
 			) {
 				this.dropLandingReply = false;
 				return json(502, {});
 			}
 			return json(200, result);
 		}
-		if (
-			url.pathname === "/repos/example/project/issues/7/labels" &&
-			method === "POST"
-		) {
-			if (!this.viewerCanLabel)
-				return json(403, { message: "Must have triage access" });
+		if (url.pathname === "/repos/example/project/issues/7/labels" && method === "POST") {
+			if (!this.viewerCanLabel) return json(403, { message: "Must have triage access" });
 			for (const name of body.labels as string[]) this.label(name);
 			this.writes.push(`add ${(body.labels as string[]).join(",")}`);
 			return json(
@@ -179,50 +156,25 @@ class FakePull {
 				this.labels.map((name) => ({ name })),
 			);
 		}
-		const removed = /^\/repos\/example\/project\/issues\/7\/labels\/(.+)$/.exec(
-			url.pathname,
-		);
+		const removed = /^\/repos\/example\/project\/issues\/7\/labels\/(.+)$/.exec(url.pathname);
 		if (removed && method === "DELETE") {
 			const name = decodeURIComponent(removed[1]);
 			this.writes.push(`remove ${name}`);
-			if (!this.labels.includes(name))
-				return json(404, { message: "Label does not exist" });
+			if (!this.labels.includes(name)) return json(404, { message: "Label does not exist" });
 			this.labels = this.labels.filter((label) => label !== name);
 			return json(200, []);
 		}
-		if (url.pathname === "/repos/example/project/branches/main")
-			return json(200, { protection: {} });
-		if (url.pathname === "/repos/example/project/activity")
-			return json(200, this.pushes);
-		if (
-			url.pathname === "/repos/example/project/actions/runs" &&
-			url.searchParams.get("head_sha") === this.head
-		)
-			return json(200, {
-				total_count: this.runs.length,
-				workflow_runs: this.runs,
-			});
-		const compared =
-			/^\/repos\/example\/project\/compare\/main\.\.\.(\w+)$/.exec(
-				url.pathname,
-			);
-		const routed =
-			compared?.[1] === this.head ? undefined : this.git?.(url, init);
+		if (url.pathname === "/repos/example/project/branches/main") return json(200, { protection: {} });
+		if (url.pathname === "/repos/example/project/activity") return json(200, this.pushes);
+		if (url.pathname === "/repos/example/project/actions/runs" && url.searchParams.get("head_sha") === this.head)
+			return json(200, { total_count: this.runs.length, workflow_runs: this.runs });
+		const compared = /^\/repos\/example\/project\/compare\/main\.\.\.(\w+)$/.exec(url.pathname);
+		const routed = compared?.[1] === this.head ? undefined : this.git?.(url, init);
 		if (routed) return routed;
 		// Without a repository, every commit is an ordinary one, merging nothing.
-		const read = /^\/repos\/example\/project\/git\/commits\/(\w+)$/.exec(
-			url.pathname,
-		);
-		if (read)
-			return json(200, {
-				sha: read[1],
-				tree: { sha: "0".repeat(40) },
-				parents: [{ sha: FORK }],
-			});
-		if (
-			compared &&
-			new Headers(init.headers).get("Accept") === "application/vnd.github.diff"
-		)
+		const read = /^\/repos\/example\/project\/git\/commits\/(\w+)$/.exec(url.pathname);
+		if (read) return json(200, { sha: read[1], tree: { sha: "0".repeat(40) }, parents: [{ sha: FORK }] });
+		if (compared && new Headers(init.headers).get("Accept") === "application/vnd.github.diff")
 			return this.unrenderable.has(compared[1]!)
 				? json(406, { message: "diff too large" })
 				: new Response(this.diffs[compared[1]!] ?? compared[1]);
@@ -240,35 +192,20 @@ class FakePull {
 				files,
 			});
 		}
-		const asked =
-			/^\/repos\/example\/project\/collaborators\/([^/]+)\/permission$/.exec(
-				url.pathname,
-			)?.[1];
-		if (asked && this.forbidden.has(asked))
-			return json(403, { message: "Must have push access" });
-		if (
-			url.pathname ===
-			"/repos/example/project/collaborators/maintainer/permission"
-		)
+		const asked = /^\/repos\/example\/project\/collaborators\/([^/]+)\/permission$/.exec(url.pathname)?.[1];
+		if (asked && this.forbidden.has(asked)) return json(403, { message: "Must have push access" });
+		if (url.pathname === "/repos/example/project/collaborators/maintainer/permission")
 			return json(200, { permission: "write" });
 		if (url.pathname === "/repos/example/project/rules/branches/main") {
 			const checks = this.required.map((context) => ({ context }));
 			return json(200, [
 				...(checks.length
-					? [
-							{
-								type: "required_status_checks",
-								parameters: { required_status_checks: checks },
-							},
-						]
+					? [{ type: "required_status_checks", parameters: { required_status_checks: checks } }]
 					: []),
 				...this.rules,
 			]);
 		}
-		if (
-			url.pathname === "/repos/example/project/pulls/7" &&
-			method === "PATCH"
-		) {
+		if (url.pathname === "/repos/example/project/pulls/7" && method === "PATCH") {
 			this.body = String(body.body);
 			this.writes.push("edit body");
 			return json(200, {});
@@ -282,9 +219,7 @@ class FakePull {
 			if (variables.id !== "PR_7") throw new Error("mutation on the wrong PR");
 			const method = variables.method ?? /mergeMethod: (\w+)/.exec(query)?.[1];
 			const body = variables.body ? ` ${String(variables.body)}` : "";
-			this.writes.push(
-				[name, variables.sha, method].filter(Boolean).join(" ") + body,
-			);
+			this.writes.push([name, variables.sha, method].filter(Boolean).join(" ") + body);
 			if (variables.sha !== undefined && variables.sha !== this.head)
 				return { errors: [{ message: "Head ref has moved" }] };
 			if (name === "markPullRequestReadyForReview") this.draft = false;
@@ -293,10 +228,7 @@ class FakePull {
 				const reason = this.beforeAutoMerge?.();
 				if (reason) return { errors: [{ message: reason }] };
 				// Like GitHub, enabling it again keeps the existing request and its commit body.
-				this.autoMerge ??= {
-					enabledAt: "2026-10-21T12:00:00Z",
-					commitBody: variables.body ?? null,
-				};
+				this.autoMerge ??= { enabledAt: "2026-10-21T12:00:00Z", commitBody: variables.body ?? null };
 				this.event("AutoMergeEnabledEvent");
 				this.afterAutoMerge?.();
 			}
@@ -306,14 +238,7 @@ class FakePull {
 				if (error) return { errors: [error] };
 				this.queueEntry = this.entry();
 			}
-			return {
-				data: {
-					[name]: {
-						pullRequest: this.landing(),
-						mergeQueueEntry: this.queueEntry,
-					},
-				},
-			};
+			return { data: { [name]: { pullRequest: this.landing(), mergeQueueEntry: this.queueEntry } } };
 		}
 		if (query.includes("query ReviewTiers"))
 			return {
@@ -331,47 +256,27 @@ class FakePull {
 				},
 			};
 		if (query.includes("query BaseRisk")) {
-			if (variables.expression !== "refs/heads/main:RISK.md")
-				throw new Error("read RISK.md off another ref");
+			if (variables.expression !== "refs/heads/main:RISK.md") throw new Error("read RISK.md off another ref");
 			const risk = this.risk;
-			const found =
-				risk === null
-					? null
-					: {
-							oid: blobId(risk),
-							text: risk,
-							isBinary: false,
-							isTruncated: false,
-						};
+			const found = risk === null ? null : { oid: blobId(risk), text: risk, isBinary: false, isTruncated: false };
 			return { data: { repository: { object: found } } };
 		}
 		if (query.includes("query ReviewStatus")) {
 			const status = this.statuses[String(variables.sha)];
 			return {
 				data: {
-					repository: {
-						object: {
-							status: status === undefined ? null : { context: status },
-						},
-					},
+					repository: { object: { status: status === undefined ? null : { context: status } } },
 				},
 			};
 		}
 		if (query.includes("p7: pullRequest(number: 7)")) {
-			const empty = {
-				pageInfo: { hasNextPage: false, endCursor: null },
-				nodes: [],
-			};
+			const empty = { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] };
 			return {
 				data: {
 					repository: {
 						p7: {
 							headRefOid: this.head,
-							commits: {
-								nodes: [
-									{ commit: { oid: this.head, committedDate: this.committed } },
-								],
-							},
+							commits: { nodes: [{ commit: { oid: this.head, committedDate: this.committed } }] },
 							reviews: empty,
 							reviewThreads: empty,
 							comments: empty,
@@ -391,10 +296,7 @@ class FakePull {
 					repository: {
 						object: {
 							statusCheckRollup: {
-								contexts: {
-									pageInfo: { hasNextPage: false, endCursor: null },
-									nodes: this.checks,
-								},
+								contexts: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: this.checks },
 							},
 						},
 					},
@@ -450,10 +352,7 @@ class FakePull {
 	}
 
 	entry(): ObjectValue {
-		return {
-			headCommit: { oid: MERGE_GROUP },
-			pullRequest: { headRefOid: this.head },
-		};
+		return { headCommit: { oid: MERGE_GROUP }, pullRequest: { headRefOid: this.head } };
 	}
 }
 
@@ -480,10 +379,7 @@ describe("taking a PR", () => {
 		try {
 			let stdout = "";
 			let stderr = "";
-			const out: Output = {
-				stdout: (text) => void (stdout += text),
-				stderr: (text) => void (stderr += text),
-			};
+			const out: Output = { stdout: (text) => void (stdout += text), stderr: (text) => void (stderr += text) };
 			expect(await main(["iterate", URL_], out)).toBe(0);
 			expect(stdout).toBe("");
 			expect(stderr).toContain("continuing without a hold");
@@ -497,16 +393,11 @@ describe("taking a PR", () => {
 			pull.labels = [];
 
 			// The session clears Waiting during its normal PR body edit once the decisions are settled.
-			expect(await main(["pr", "edit", URL_, "--body", "Summary."], out)).toBe(
-				0,
-			);
+			expect(await main(["pr", "edit", URL_, "--body", "Summary."], out)).toBe(0);
 			expect(await main(["ready", URL_], out)).toBe(0);
 			expect(pull.draft).toBe(false);
 			expect(pull.body).toBe("Summary.");
-			expect(pull.writes).toEqual([
-				"edit body",
-				"markPullRequestReadyForReview",
-			]);
+			expect(pull.writes).toEqual(["edit body", "markPullRequestReadyForReview"]);
 		} finally {
 			unstubAllEnvs();
 			unstubAllGlobals();
@@ -522,29 +413,18 @@ describe("taking a PR", () => {
 		expect(await refused(take(PR, null, pull.deps()))).toContain("is closed");
 		pull.state = "OPEN";
 		pull.draft = true;
-		expect(await refused(take(PR, null, pull.deps()))).toContain(
-			"its starter still holds",
-		);
-		expect(await refused(take(PR, "other-token", pull.deps()))).toContain(
-			"is not an event",
-		);
+		expect(await refused(take(PR, null, pull.deps()))).toContain("its starter still holds");
+		expect(await refused(take(PR, "other-token", pull.deps()))).toContain("is not an event");
 		expect(pull.writes).toEqual([]);
 	});
 
 	test.each([
 		{ fork: true, viewerDidAuthor: false },
 		{ fork: false, viewerDidAuthor: true },
-	])(
-		"a viewer without label access cannot skip the hold on other PRs (%j)",
-		async (viewer) => {
-			const pull = Object.assign(new FakePull(), viewer, {
-				viewerCanLabel: false,
-			});
-			await expect(take(PR, null, pull.deps())).rejects.toThrow(
-				"Must have triage access",
-			);
-		},
-	);
+	])("a viewer without label access cannot skip the hold on other PRs (%j)", async (viewer) => {
+		const pull = Object.assign(new FakePull(), viewer, { viewerCanLabel: false });
+		await expect(take(PR, null, pull.deps())).rejects.toThrow("Must have triage access");
+	});
 
 	test("labels it quest:active and prints the event that added the label as the token", async () => {
 		const pull = new FakePull();
@@ -556,9 +436,7 @@ describe("taking a PR", () => {
 	test("refuses a draft its starter still holds, and takes one handed back", async () => {
 		const pull = new FakePull();
 		pull.draft = true;
-		expect(await refused(take(PR, null, pull.deps()))).toContain(
-			"its starter still holds",
-		);
+		expect(await refused(take(PR, null, pull.deps()))).toContain("its starter still holds");
 		expect(pull.writes).toEqual([]);
 
 		pull.body = "Summary.\r\n\r\n## Waiting\r\n\r\n1. Pick one.\r\n";
@@ -580,9 +458,7 @@ describe("taking a PR", () => {
 		const pull = new FakePull();
 		const first = await take(PR, null, pull.deps());
 		const message = await refused(take(PR, null, pull.deps()));
-		expect(message).toContain(
-			"held by quest:active, added just now, so stop and report it",
-		);
+		expect(message).toContain("held by quest:active, added just now, so stop and report it");
 		expect(message).not.toContain(first!.token);
 		expect(pull.labels).toEqual(["quest:active"]);
 	});
@@ -597,9 +473,7 @@ describe("taking a PR", () => {
 	test("refuses a token naming a label that holds nothing", async () => {
 		const pull = new FakePull();
 		const token = pull.label("quest:ready")!;
-		expect(await refused(take(PR, token, pull.deps()))).toContain(
-			"quest:ready is off",
-		);
+		expect(await refused(take(PR, token, pull.deps()))).toContain("quest:ready is off");
 		expect(pull.writes).toEqual([]);
 	});
 
@@ -611,9 +485,7 @@ describe("taking a PR", () => {
 		expect(await refused(take(PR, stale!.token, pull.deps()))).toContain(
 			`quest:active was added to ${URL_} again after ${stale!.token}`,
 		);
-		expect(await refused(take(PR, "LabeledEvent_99", pull.deps()))).toContain(
-			"is not an event",
-		);
+		expect(await refused(take(PR, "LabeledEvent_99", pull.deps()))).toContain("is not an event");
 		expect(pull.labels).toEqual(["quest:active"]);
 		expect(current?.token).toBe("LabeledEvent_2");
 	});
@@ -623,17 +495,13 @@ describe("ready", () => {
 	test("drops the Waiting section and marks the draft ready, keeping the hold", async () => {
 		const pull = new FakePull();
 		pull.draft = true;
-		pull.body =
-			"Summary.\n\n## Waiting\n\n1. Pick one.\n\n## Validation\n\nTests pass.";
+		pull.body = "Summary.\n\n## Waiting\n\n1. Pick one.\n\n## Validation\n\nTests pass.";
 		const hold = await take(PR, null, pull.deps());
 		expect(await finish(PR, hold!.token, pull.deps())).toEqual(hold);
 		expect(pull.body).toBe("Summary.\n\n## Validation\n\nTests pass.");
 		expect(pull.draft).toBe(false);
 		expect(pull.labels).toEqual(["quest:active"]);
-		expect(pull.writes.slice(-2)).toEqual([
-			"edit body",
-			"markPullRequestReadyForReview",
-		]);
+		expect(pull.writes.slice(-2)).toEqual(["edit body", "markPullRequestReadyForReview"]);
 	});
 
 	test("without a token, marks a draft ready and leaves its body, while no session holds it", async () => {
@@ -651,77 +519,55 @@ describe("ready", () => {
 		await take(PR, null, pull.deps());
 		pull.draft = true;
 		const writes = pull.writes.length;
-		expect(await refused(finish(PR, null, pull.deps()))).toContain(
-			"is held by quest:active",
-		);
+		expect(await refused(finish(PR, null, pull.deps()))).toContain("is held by quest:active");
 		expect(pull.draft).toBe(true);
 		expect(pull.writes).toHaveLength(writes);
 	});
 });
 
 describe("merge --land", () => {
-	test.each(["CLEAN", "BLOCKED", "UNKNOWN"])(
-		"refuses auto-merge off (%s)",
-		async (state) => {
-			const pull = new FakePull();
-			pull.allowAutoMerge = false;
-			pull.mergeState = state;
-			expect(
-				await refused(
-					land(PR, { sha: HEAD, method: "squash", check: clean }, pull.deps()),
-				),
-			).toContain("CONTRIBUTING.md or AGENTS.md");
-			expect(pull.writes).toEqual([]);
-			expect(pull.state).toBe("OPEN");
-		},
-	);
+	test.each(["CLEAN", "BLOCKED", "UNKNOWN"])("refuses auto-merge off (%s)", async (state) => {
+		const pull = new FakePull();
+		pull.allowAutoMerge = false;
+		pull.mergeState = state;
+		expect(await refused(land(PR, { sha: HEAD, method: "squash", check: clean }, pull.deps()))).toContain(
+			"CONTRIBUTING.md or AGENTS.md",
+		);
+		expect(pull.writes).toEqual([]);
+		expect(pull.state).toBe("OPEN");
+	});
 
-	test.each([false, true])(
-		"refuses a head whose latest run of any check failed (queue: %s)",
-		async (queue) => {
-			const pull = new FakePull();
-			pull.queue = queue;
-			const run = (
-				databaseId: number,
-				name: string,
-				status: string,
-				conclusion: string | null,
-			) => ({
-				__typename: "CheckRun",
-				databaseId,
-				name,
-				status,
-				conclusion,
-				detailsUrl: `https://ci.example/${databaseId}`,
-				checkSuite: { app: { databaseId: 15368 } },
-			});
-			// The own queue's check reports a dropped pick, not the head, so it never blocks a requeue.
-			pull.checks = [
-				run(1, "Check", "COMPLETED", "FAILURE"),
-				run(2, "Lint", "IN_PROGRESS", null),
-				run(4, "quest queue", "COMPLETED", "FAILURE"),
-			];
-			expect(
-				await refused(
-					land(PR, { sha: HEAD, method: "merge", check: clean }, pull.deps()),
-				),
-			).toContain(`head ${HEAD} failed a check: Check (https://ci.example/1)`);
-			expect(pull.writes).toEqual([]);
-			// A rerun that passed supersedes the failure; a pending check does not block.
-			pull.checks.push(run(3, "Check", "COMPLETED", "SUCCESS"));
-			await land(PR, { sha: HEAD, method: "merge", check: clean }, pull.deps());
-			expect(pull.writes).not.toEqual([]);
-		},
-	);
+	test.each([false, true])("refuses a head whose latest run of any check failed (queue: %s)", async (queue) => {
+		const pull = new FakePull();
+		pull.queue = queue;
+		const run = (databaseId: number, name: string, status: string, conclusion: string | null) => ({
+			__typename: "CheckRun",
+			databaseId,
+			name,
+			status,
+			conclusion,
+			detailsUrl: `https://ci.example/${databaseId}`,
+			checkSuite: { app: { databaseId: 15368 } },
+		});
+		// The own queue's check reports a dropped pick, not the head, so it never blocks a requeue.
+		pull.checks = [
+			run(1, "Check", "COMPLETED", "FAILURE"),
+			run(2, "Lint", "IN_PROGRESS", null),
+			run(4, "quest queue", "COMPLETED", "FAILURE"),
+		];
+		expect(await refused(land(PR, { sha: HEAD, method: "merge", check: clean }, pull.deps()))).toContain(
+			`head ${HEAD} failed a check: Check (https://ci.example/1)`,
+		);
+		expect(pull.writes).toEqual([]);
+		// A rerun that passed supersedes the failure; a pending check does not block.
+		pull.checks.push(run(3, "Check", "COMPLETED", "SUCCESS"));
+		await land(PR, { sha: HEAD, method: "merge", check: clean }, pull.deps());
+		expect(pull.writes).not.toEqual([]);
+	});
 
 	test("lands past a cancelled check once a newer run of its workflow exists, as on kixelated/token-max#78", async () => {
 		const pull = new FakePull();
-		const run = (
-			databaseId: number,
-			name: string,
-			conclusion: string,
-			suite: number,
-		) => ({
+		const run = (databaseId: number, name: string, conclusion: string, suite: number) => ({
 			__typename: "CheckRun",
 			databaseId,
 			name,
@@ -730,40 +576,20 @@ describe("merge --land", () => {
 			detailsUrl: `https://ci.example/${databaseId}`,
 			checkSuite: { databaseId: suite, app: { databaseId: 15368 } },
 		});
-		pull.checks = [
-			run(1, "Tests (${{ matrix.os }})", "CANCELLED", 10),
-			run(2, "Tests (macos-15)", "SUCCESS", 20),
-		];
-		pull.runs = [
-			{
-				id: 1,
-				workflow_id: 7,
-				check_suite_id: 10,
-				run_started_at: "2026-11-12T23:42:53Z",
-			},
-		];
-		expect(
-			await refused(
-				land(PR, { sha: HEAD, method: "merge", check: clean }, pull.deps()),
-			),
-		).toContain("Tests (${{ matrix.os }})");
+		pull.checks = [run(1, "Tests (${{ matrix.os }})", "CANCELLED", 10), run(2, "Tests (macos-15)", "SUCCESS", 20)];
+		pull.runs = [{ id: 1, workflow_id: 7, check_suite_id: 10, run_started_at: "2026-11-12T23:42:53Z" }];
+		expect(await refused(land(PR, { sha: HEAD, method: "merge", check: clean }, pull.deps()))).toContain(
+			"Tests (${{ matrix.os }})",
+		);
 		expect(pull.writes).toEqual([]);
-		pull.runs.push({
-			id: 2,
-			workflow_id: 7,
-			check_suite_id: 20,
-			run_started_at: "2026-11-12T23:42:56Z",
-		});
+		pull.runs.push({ id: 2, workflow_id: 7, check_suite_id: 20, run_started_at: "2026-11-12T23:42:56Z" });
 		await land(PR, { sha: HEAD, method: "merge", check: clean }, pull.deps());
 		expect(pull.writes).not.toEqual([]);
 	});
 
 	test("refuses a head an unanswered online finding or a newer maintainer decision holds", async () => {
 		const pull = new FakePull();
-		const empty = {
-			pageInfo: { hasNextPage: false, endCursor: null },
-			nodes: [],
-		};
+		const empty = { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] };
 		const decision = `${URL_}#issuecomment-9`;
 		pull.activity = {
 			comments: {
@@ -779,11 +605,7 @@ describe("merge --land", () => {
 				],
 			},
 		};
-		expect(
-			await refused(
-				land(PR, { sha: HEAD, method: "merge", check: clean }, pull.deps()),
-			),
-		).toContain(
+		expect(await refused(land(PR, { sha: HEAD, method: "merge", check: clean }, pull.deps()))).toContain(
 			`head ${HEAD} is held by decision by maintainer: Maintainer decision: add the timeout. (${decision})`,
 		);
 		expect(pull.writes).toEqual([]);
@@ -829,11 +651,7 @@ describe("merge --land", () => {
 		required.activity = pull.activity;
 		required.required = ["Rabbit"];
 		required.checks = [status("rabbit")];
-		expect(
-			await refused(
-				land(PR, { sha: HEAD, method: "merge", check: clean }, required.deps()),
-			),
-		).toContain(
+		expect(await refused(land(PR, { sha: HEAD, method: "merge", check: clean }, required.deps()))).toContain(
 			`head ${HEAD} is held by finding by rabbit[bot]: rename the handle (${finding})`,
 		);
 		expect(required.writes).toEqual([]);
@@ -859,35 +677,21 @@ describe("merge --land", () => {
 		viaBot.activity = named({ __typename: "Bot", login: "rabbit" });
 		viaBot.required = ["Rabbit"];
 		viaBot.checks = [status("rabbit")];
-		expect(
-			await refused(
-				land(PR, { sha: HEAD, method: "merge", check: clean }, viaBot.deps()),
-			),
-		).toContain("finding by Claude: rename the handle");
+		expect(await refused(land(PR, { sha: HEAD, method: "merge", check: clean }, viaBot.deps()))).toContain(
+			"finding by Claude: rename the handle",
+		);
 		const viaPerson = new FakePull();
 		viaPerson.activity = named({ __typename: "User", login: "maintainer" });
 		viaPerson.required = ["Rabbit"];
-		viaPerson.checks = [
-			{
-				...status("maintainer"),
-				creator: { __typename: "User", login: "maintainer" },
-			},
-		];
-		await land(
-			PR,
-			{ sha: HEAD, method: "merge", check: clean },
-			viaPerson.deps(),
-		);
+		viaPerson.checks = [{ ...status("maintainer"), creator: { __typename: "User", login: "maintainer" } }];
+		await land(PR, { sha: HEAD, method: "merge", check: clean }, viaPerson.deps());
 		expect(viaPerson.writes).not.toEqual([]);
 	});
 
 	test("rechecks signals right before a direct merge", async () => {
 		const pull = new FakePull();
 		pull.allowAutoMerge = false;
-		const empty = {
-			pageInfo: { hasNextPage: false, endCursor: null },
-			nodes: [],
-		};
+		const empty = { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] };
 		pull.afterCompare = () => {
 			pull.activity = {
 				comments: {
@@ -905,109 +709,81 @@ describe("merge --land", () => {
 			};
 		};
 		expect(
-			await refused(
-				land(
-					PR,
-					{ sha: HEAD, method: "merge", direct: true, check: clean },
-					pull.deps(),
-				),
-			),
+			await refused(land(PR, { sha: HEAD, method: "merge", direct: true, check: clean }, pull.deps())),
 		).toContain("Maintainer decision: late.");
 		expect(pull.writes).toEqual([]);
 	});
 
 	test.each([
 		["a merge queue", (pull: FakePull) => (pull.queue = true)],
-		[
-			"the quest land gate",
-			(pull: FakePull) => (pull.required = ["quest land"]),
-		],
-	])(
-		"rechecks signals after the quest check before queueing on %s",
-		async (_, gate) => {
-			const pull = new FakePull();
-			gate(pull);
-			const empty = {
-				pageInfo: { hasNextPage: false, endCursor: null },
-				nodes: [],
+		["the quest land gate", (pull: FakePull) => (pull.required = ["quest land"])],
+	])("rechecks signals after the quest check before queueing on %s", async (_, gate) => {
+		const pull = new FakePull();
+		gate(pull);
+		const empty = { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] };
+		// A decision posted while the quest check fetched and read the head.
+		const check = async () => {
+			pull.activity = {
+				comments: {
+					...empty,
+					nodes: [
+						{
+							author: { __typename: "User", login: "maintainer" },
+							authorAssociation: "OWNER",
+							body: "Maintainer decision: during the check.",
+							createdAt: "2026-10-21T11:30:00Z",
+							url: `${URL_}#issuecomment-10`,
+						},
+					],
+				},
 			};
-			// A decision posted while the quest check fetched and read the head.
-			const check = async () => {
-				pull.activity = {
-					comments: {
-						...empty,
-						nodes: [
-							{
-								author: { __typename: "User", login: "maintainer" },
-								authorAssociation: "OWNER",
-								body: "Maintainer decision: during the check.",
-								createdAt: "2026-10-21T11:30:00Z",
-								url: `${URL_}#issuecomment-10`,
-							},
-						],
-					},
-				};
-				return [];
-			};
-			expect(
-				await refused(
-					land(PR, { sha: HEAD, method: "merge", check }, pull.deps()),
-				),
-			).toContain("Maintainer decision: during the check.");
-			expect(pull.writes).toEqual([]);
-		},
-	);
+			return [];
+		};
+		expect(await refused(land(PR, { sha: HEAD, method: "merge", check }, pull.deps()))).toContain(
+			"Maintainer decision: during the check.",
+		);
+		expect(pull.writes).toEqual([]);
+	});
 
 	test("refuses when the token cannot see the auto-merge setting", async () => {
 		const pull = new FakePull();
 		pull.allowAutoMerge = null;
 		pull.mergeState = "CLEAN";
-		expect(
-			await refused(
-				land(PR, { sha: HEAD, method: "squash", check: clean }, pull.deps()),
-			),
-		).toContain("not visible to this token");
+		expect(await refused(land(PR, { sha: HEAD, method: "squash", check: clean }, pull.deps()))).toContain(
+			"not visible to this token",
+		);
 		expect(pull.writes).toEqual([]);
 	});
 
 	test("takes no label, and refuses while a session holds the PR", async () => {
 		const pull = new FakePull();
 		const { token } = (await take(PR, null, pull.deps()))!;
-		const message = await refused(
-			land(PR, { sha: HEAD, method: "merge", check: clean }, pull.deps()),
-		);
+		const message = await refused(land(PR, { sha: HEAD, method: "merge", check: clean }, pull.deps()));
 		expect(message).toContain("held by quest:active, added just now");
 		expect(message).not.toContain(token);
 		await release(PR, token, pull.deps());
 		pull.label("quest:active");
-		expect(
-			await refused(
-				land(PR, { sha: HEAD, method: "merge", check: clean }, pull.deps()),
-			),
-		).toContain("held by quest:active");
+		expect(await refused(land(PR, { sha: HEAD, method: "merge", check: clean }, pull.deps()))).toContain(
+			"held by quest:active",
+		);
 		pull.labels = ["quest:merge"];
 		await land(PR, { sha: HEAD, method: "merge", check: clean }, pull.deps());
 		expect(pull.writes.at(-1)).toBe(`enablePullRequestAutoMerge ${HEAD} MERGE`);
 		expect(pull.labels).toEqual(["quest:merge"]);
 	});
 
-	test.each([false, true])(
-		"refuses a PR retargeted while its policy was read (gated: %s)",
-		async (gated) => {
-			const pull = new FakePull();
-			pull.required = gated ? ["quest land"] : [];
-			pull.afterRead = () => {
-				pull.afterRead = undefined;
-				pull.baseRef = "release";
-			};
-			expect(
-				await refused(
-					land(PR, { sha: HEAD, method: "squash", check: clean }, pull.deps()),
-				),
-			).toContain("retargeted from main to release");
-			expect(pull.writes).toEqual([]);
-		},
-	);
+	test.each([false, true])("refuses a PR retargeted while its policy was read (gated: %s)", async (gated) => {
+		const pull = new FakePull();
+		pull.required = gated ? ["quest land"] : [];
+		pull.afterRead = () => {
+			pull.afterRead = undefined;
+			pull.baseRef = "release";
+		};
+		expect(await refused(land(PR, { sha: HEAD, method: "squash", check: clean }, pull.deps()))).toContain(
+			"retargeted from main to release",
+		);
+		expect(pull.writes).toEqual([]);
+	});
 
 	test("passes the PR body's issue closures to the landing check and refuses its findings", async () => {
 		const pull = new FakePull();
@@ -1028,24 +804,11 @@ describe("merge --land", () => {
 		].join("\n");
 		const check = async ({ closing }: { closing: ReadonlySet<string> }) => {
 			expect(closing).toEqual(
-				new Set([
-					"example/project#7",
-					"other/project#8",
-					"example/project#9",
-					"example/project#10",
-				]),
+				new Set(["example/project#7", "other/project#8", "example/project#9", "example/project#10"]),
 			);
-			return [
-				{
-					path: "quest/m0/one.md",
-					line: null,
-					message: "the issue's quest survives",
-				},
-			];
+			return [{ path: "quest/m0/one.md", line: null, message: "the issue's quest survives" }];
 		};
-		expect(
-			await refused(land(PR, { sha: HEAD, check }, pull.deps())),
-		).toContain("the issue's quest survives");
+		expect(await refused(land(PR, { sha: HEAD, check }, pull.deps()))).toContain("the issue's quest survives");
 		expect(pull.writes).toEqual([]);
 	});
 
@@ -1059,38 +822,29 @@ describe("merge --land", () => {
 		await land(PR, { sha: HEAD, check }, pull.deps());
 	});
 
-	test.each(["keywords", "base"])(
-		"refuses changed closing inputs before queueing: %s",
-		async (change) => {
-			const pull = new FakePull();
-			pull.queue = true;
-			const check = async () => {
-				if (change === "keywords") pull.body = "Closes #7";
-				else pull.base = FORK;
-				return [];
-			};
-			if (change === "base") pull.body = "Closes #7";
-			expect(
-				await refused(land(PR, { sha: HEAD, check }, pull.deps())),
-			).toContain("Land it again");
-			expect(pull.writes).toEqual([]);
-		},
-	);
+	test.each(["keywords", "base"])("refuses changed closing inputs before queueing: %s", async (change) => {
+		const pull = new FakePull();
+		pull.queue = true;
+		const check = async () => {
+			if (change === "keywords") pull.body = "Closes #7";
+			else pull.base = FORK;
+			return [];
+		};
+		if (change === "base") pull.body = "Closes #7";
+		expect(await refused(land(PR, { sha: HEAD, check }, pull.deps()))).toContain("Land it again");
+		expect(pull.writes).toEqual([]);
+	});
 
 	test("refuses a merged PR or a draft its starter still holds", async () => {
 		const pull = new FakePull();
 		pull.draft = true;
-		expect(
-			await refused(
-				land(PR, { sha: HEAD, method: "merge", check: clean }, pull.deps()),
-			),
-		).toContain("its starter still holds");
+		expect(await refused(land(PR, { sha: HEAD, method: "merge", check: clean }, pull.deps()))).toContain(
+			"its starter still holds",
+		);
 		pull.state = "MERGED";
-		expect(
-			await refused(
-				land(PR, { sha: HEAD, method: "merge", check: clean }, pull.deps()),
-			),
-		).toContain("is merged");
+		expect(await refused(land(PR, { sha: HEAD, method: "merge", check: clean }, pull.deps()))).toContain(
+			"is merged",
+		);
 		expect(pull.writes).toEqual([]);
 	});
 
@@ -1110,11 +864,7 @@ describe("merge --land", () => {
 			pull.mergeState = state;
 			pull.comparison = "diverged";
 			const warnings: string[] = [];
-			await land(
-				PR,
-				{ sha: HEAD, method: "merge", check: clean },
-				pull.deps(warnings),
-			);
+			await land(PR, { sha: HEAD, method: "merge", check: clean }, pull.deps(warnings));
 			expect(pull.writes).toEqual([`enqueuePullRequest ${HEAD}`]);
 			expect(pull.queueEntry).not.toBeNull();
 			expect(pull.comparisons).toEqual([]);
@@ -1126,88 +876,54 @@ describe("merge --land", () => {
 		const pull = new FakePull();
 		pull.queue = true;
 		pull.mergeState = "BLOCKED";
-		expect(
-			await land(PR, { sha: HEAD, method: "merge", check: clean }, pull.deps()),
-		).toEqual({
+		expect(await land(PR, { sha: HEAD, method: "merge", check: clean }, pull.deps())).toEqual({
 			head: HEAD,
 			outcome: "armed",
 		});
 		expect(pull.writes).toEqual([`enablePullRequestAutoMerge ${HEAD} MERGE`]);
 	});
 
-	test.each([true, false])(
-		"checks the armed head against branch activity (known: %s)",
-		async (known) => {
-			const pull = new FakePull();
-			pull.queue = true;
-			pull.autoMerge = { enabledAt: "2026-10-21T11:30:00Z", commitBody: null };
-			const old = "c".repeat(40);
-			pull.pushes = [
-				{
-					activity_type: "push",
-					after: HEAD,
-					timestamp: "2026-10-21T11:45:00Z",
-				},
-				...(known
-					? [
-							{
-								activity_type: "push",
-								after: old,
-								timestamp: "2026-10-21T11:00:00Z",
-							},
-						]
-					: []),
-			];
-			const refusal = await refused(
-				land(PR, { sha: HEAD, check: clean }, pull.deps()),
-			);
-			expect(refusal).toContain(known ? old : "cannot verify");
-			expect(refusal).toContain("disarm auto-merge");
-			expect(pull.writes).toEqual([]);
-		},
-	);
+	test.each([true, false])("checks the armed head against branch activity (known: %s)", async (known) => {
+		const pull = new FakePull();
+		pull.queue = true;
+		pull.autoMerge = { enabledAt: "2026-10-21T11:30:00Z", commitBody: null };
+		const old = "c".repeat(40);
+		pull.pushes = [
+			{ activity_type: "push", after: HEAD, timestamp: "2026-10-21T11:45:00Z" },
+			...(known ? [{ activity_type: "push", after: old, timestamp: "2026-10-21T11:00:00Z" }] : []),
+		];
+		const refusal = await refused(land(PR, { sha: HEAD, check: clean }, pull.deps()));
+		expect(refusal).toContain(known ? old : "cannot verify");
+		expect(refusal).toContain("disarm auto-merge");
+		expect(pull.writes).toEqual([]);
+	});
 
-	test.each(["BLOCKED", "CLEAN"])(
-		"picks a %s head with a verified existing auto-merge request",
-		async (state) => {
-			const pull = new FakePull();
-			pull.queue = true;
-			pull.mergeState = state;
-			pull.autoMerge = { enabledAt: "2026-10-21T11:30:00Z", commitBody: null };
-			pull.pushes = [
-				{
-					activity_type: "push",
-					after: HEAD,
-					timestamp: "2026-10-21T11:00:00Z",
-				},
-			];
-			const ready = state === "CLEAN";
-			expect(await land(PR, { sha: HEAD, check: clean }, pull.deps())).toEqual({
-				head: HEAD,
-				outcome: ready ? "queued" : "armed",
-			});
-			expect(pull.writes).toEqual(ready ? [`enqueuePullRequest ${HEAD}`] : []);
-		},
-	);
+	test.each(["BLOCKED", "CLEAN"])("picks a %s head with a verified existing auto-merge request", async (state) => {
+		const pull = new FakePull();
+		pull.queue = true;
+		pull.mergeState = state;
+		pull.autoMerge = { enabledAt: "2026-10-21T11:30:00Z", commitBody: null };
+		pull.pushes = [{ activity_type: "push", after: HEAD, timestamp: "2026-10-21T11:00:00Z" }];
+		const ready = state === "CLEAN";
+		expect(await land(PR, { sha: HEAD, check: clean }, pull.deps())).toEqual({
+			head: HEAD,
+			outcome: ready ? "queued" : "armed",
+		});
+		expect(pull.writes).toEqual(ready ? [`enqueuePullRequest ${HEAD}`] : []);
+	});
 
-	test.each([false, true])(
-		"reports the queue entry created by auto-merge (lost response: %s)",
-		async (lost) => {
-			const pull = new FakePull();
-			pull.queue = true;
-			pull.dropLandingReply = lost;
-			pull.afterAutoMerge = () => {
-				pull.queueEntry = pull.entry();
-				pull.autoMerge = null;
-			};
-			expect(await land(PR, { sha: HEAD, check: clean }, pull.deps())).toEqual({
-				head: HEAD,
-				outcome: "queued",
-			});
-			expect(pull.writes).toEqual([`enablePullRequestAutoMerge ${HEAD} MERGE`]);
-			expect(pull.confirmations).toBe(lost ? 1 : 0);
-		},
-	);
+	test.each([false, true])("reports the queue entry created by auto-merge (lost response: %s)", async (lost) => {
+		const pull = new FakePull();
+		pull.queue = true;
+		pull.dropLandingReply = lost;
+		pull.afterAutoMerge = () => {
+			pull.queueEntry = pull.entry();
+			pull.autoMerge = null;
+		};
+		expect(await land(PR, { sha: HEAD, check: clean }, pull.deps())).toEqual({ head: HEAD, outcome: "queued" });
+		expect(pull.writes).toEqual([`enablePullRequestAutoMerge ${HEAD} MERGE`]);
+		expect(pull.confirmations).toBe(lost ? 1 : 0);
+	});
 
 	test("enqueues the head directly when its final snapshot changed from UNKNOWN to CLEAN", async () => {
 		const pull = new FakePull();
@@ -1217,10 +933,7 @@ describe("merge --land", () => {
 			pull.mergeState = "CLEAN";
 			return [];
 		};
-		expect(await land(PR, { sha: HEAD, check }, pull.deps())).toEqual({
-			head: HEAD,
-			outcome: "queued",
-		});
+		expect(await land(PR, { sha: HEAD, check }, pull.deps())).toEqual({ head: HEAD, outcome: "queued" });
 		expect(pull.writes).toEqual([`enqueuePullRequest ${HEAD}`]);
 		expect(pull.confirmations).toBe(0);
 	});
@@ -1231,51 +944,33 @@ describe("merge --land", () => {
 		pull.mergeState = "UNKNOWN";
 		pull.beforeAutoMerge = () => "Pull request is in clean status";
 		await land(PR, { sha: HEAD, method: "squash", check: clean }, pull.deps());
-		expect(pull.writes).toEqual([
-			`enablePullRequestAutoMerge ${HEAD} SQUASH`,
-			`enqueuePullRequest ${HEAD}`,
-		]);
+		expect(pull.writes).toEqual([`enablePullRequestAutoMerge ${HEAD} SQUASH`, `enqueuePullRequest ${HEAD}`]);
 	});
 
 	test("fails when GitHub refuses to enqueue the head, saying to fix the PR", async () => {
 		const pull = new FakePull();
 		pull.queue = true;
 		pull.mergeState = "DIRTY";
-		pull.beforeEnqueue = () => ({
-			message: "Pull request is not mergeable",
-			type: "UNPROCESSABLE",
-		});
-		expect(
-			await refused(
-				land(PR, { sha: HEAD, method: "merge", check: clean }, pull.deps()),
-			),
-		).toBe(
+		pull.beforeEnqueue = () => ({ message: "Pull request is not mergeable", type: "UNPROCESSABLE" });
+		expect(await refused(land(PR, { sha: HEAD, method: "merge", check: clean }, pull.deps()))).toBe(
 			`${URL_}: GitHub refused to enqueue ${HEAD} (GitHub GraphQL error: Pull request is not mergeable); fix the PR, for example with /quest-iterate, and land it again`,
 		);
 		expect(pull.queueEntry).toBeNull();
 	});
 
-	test.each([false, true])(
-		"reports an already queued head (queued before final read: %s)",
-		async (already) => {
-			const pull = new FakePull();
-			pull.queue = true;
-			pull.mergeState = "CLEAN";
-			const entry = pull.entry();
-			if (already) pull.queueEntry = entry;
-			pull.beforeEnqueue = () => {
-				pull.queueEntry = entry;
-				return { message: "Pull request is already queued" };
-			};
-			expect(await land(PR, { sha: HEAD, check: clean }, pull.deps())).toEqual({
-				head: HEAD,
-				outcome: "queued",
-			});
-			expect(pull.writes).toEqual(
-				already ? [] : [`enqueuePullRequest ${HEAD}`],
-			);
-		},
-	);
+	test.each([false, true])("reports an already queued head (queued before final read: %s)", async (already) => {
+		const pull = new FakePull();
+		pull.queue = true;
+		pull.mergeState = "CLEAN";
+		const entry = pull.entry();
+		if (already) pull.queueEntry = entry;
+		pull.beforeEnqueue = () => {
+			pull.queueEntry = entry;
+			return { message: "Pull request is already queued" };
+		};
+		expect(await land(PR, { sha: HEAD, check: clean }, pull.deps())).toEqual({ head: HEAD, outcome: "queued" });
+		expect(pull.writes).toEqual(already ? [] : [`enqueuePullRequest ${HEAD}`]);
+	});
 
 	test("refuses when the head moved before GitHub refused to enqueue it", async () => {
 		const pull = new FakePull();
@@ -1285,30 +980,21 @@ describe("merge --land", () => {
 			pull.head = "c".repeat(40);
 			return { message: "Head ref has moved" };
 		};
-		expect(
-			await refused(
-				land(PR, { sha: HEAD, method: "merge", check: clean }, pull.deps()),
-			),
-		).toContain(`head moved to ${"c".repeat(40)}`);
+		expect(await refused(land(PR, { sha: HEAD, method: "merge", check: clean }, pull.deps()))).toContain(
+			`head moved to ${"c".repeat(40)}`,
+		);
 	});
 
 	test("passes on an enqueue error that faults the token rather than the PR", async () => {
 		const pull = new FakePull();
 		pull.queue = true;
 		pull.mergeState = "CLEAN";
-		pull.beforeEnqueue = () => ({
-			message: "Resource not accessible by integration",
-			type: "FORBIDDEN",
-		});
-		const error = await land(
-			PR,
-			{ sha: HEAD, method: "merge", check: clean },
-			pull.deps(),
-		).catch((caught: unknown) => caught);
+		pull.beforeEnqueue = () => ({ message: "Resource not accessible by integration", type: "FORBIDDEN" });
+		const error = await land(PR, { sha: HEAD, method: "merge", check: clean }, pull.deps()).catch(
+			(caught: unknown) => caught,
+		);
 		expect(error).not.toBeInstanceOf(Refusal);
-		expect(error).toMatchObject({
-			message: "GitHub GraphQL error: Resource not accessible by integration",
-		});
+		expect(error).toMatchObject({ message: "GitHub GraphQL error: Resource not accessible by integration" });
 	});
 
 	test("--direct explicitly permits a clean merge with auto-merge off", async () => {
@@ -1337,51 +1023,31 @@ describe("merge --land", () => {
 		const pull = new FakePull();
 		pull.mergeState = "CLEAN";
 		pull.dropLandingReply = true;
-		expect(await land(PR, { sha: HEAD, check: clean }, pull.deps())).toEqual({
-			head: HEAD,
-			outcome: "merged",
-		});
+		expect(await land(PR, { sha: HEAD, check: clean }, pull.deps())).toEqual({ head: HEAD, outcome: "merged" });
 		expect(pull.writes).toEqual([`mergePullRequest ${HEAD} MERGE`]);
 		expect(pull.confirmations).toBe(1);
 	});
 
-	test.each(["UNKNOWN", "BLOCKED"])(
-		"--direct merges at once in %s with auto-merge off",
-		async (state) => {
-			const pull = new FakePull();
-			pull.allowAutoMerge = false;
-			pull.mergeState = state;
-			await land(
-				PR,
-				{ sha: HEAD, method: "squash", direct: true, check: clean },
-				pull.deps(),
-			);
-			expect(pull.writes).toEqual([`mergePullRequest ${HEAD} SQUASH`]);
-		},
-	);
+	test.each(["UNKNOWN", "BLOCKED"])("--direct merges at once in %s with auto-merge off", async (state) => {
+		const pull = new FakePull();
+		pull.allowAutoMerge = false;
+		pull.mergeState = state;
+		await land(PR, { sha: HEAD, method: "squash", direct: true, check: clean }, pull.deps());
+		expect(pull.writes).toEqual([`mergePullRequest ${HEAD} SQUASH`]);
+	});
 
 	test.each(["behind", "diverged"])(
 		"refuses a stale ungated head (%s), then accepts it after a base merge",
 		async (status) => {
 			const pull = new FakePull();
 			pull.comparison = status;
-			const refusal = await refused(
-				land(PR, { sha: HEAD, method: "squash", check: clean }, pull.deps()),
-			);
-			expect(refusal).toContain(
-				`head ${HEAD} does not contain main at ${BASE}`,
-			);
+			const refusal = await refused(land(PR, { sha: HEAD, method: "squash", check: clean }, pull.deps()));
+			expect(refusal).toContain(`head ${HEAD} does not contain main at ${BASE}`);
 			expect(pull.writes).toEqual([]);
 			pull.head = "c".repeat(40);
 			pull.comparison = "ahead";
-			await land(
-				PR,
-				{ sha: pull.head, method: "squash", check: clean },
-				pull.deps(),
-			);
-			expect(pull.writes.at(-1)).toBe(
-				`enablePullRequestAutoMerge ${pull.head} SQUASH`,
-			);
+			await land(PR, { sha: pull.head, method: "squash", check: clean }, pull.deps());
+			expect(pull.writes.at(-1)).toBe(`enablePullRequestAutoMerge ${pull.head} SQUASH`);
 		},
 	);
 
@@ -1405,9 +1071,7 @@ describe("merge --land", () => {
 			const pull = new FakePull();
 			pull.mergeState = "CLEAN";
 			await land(PR, { sha: HEAD, method: method, check: clean }, pull.deps());
-			expect(pull.writes.at(-1)).toBe(
-				`mergePullRequest ${HEAD} ${method.toUpperCase()}`,
-			);
+			expect(pull.writes.at(-1)).toBe(`mergePullRequest ${HEAD} ${method.toUpperCase()}`);
 		}
 	});
 
@@ -1426,18 +1090,14 @@ describe("merge --land", () => {
 			for (const method of ["squash", "rebase"]) {
 				const pull = allowing(method);
 				await land(PR, { sha: HEAD, check: clean }, pull.deps());
-				expect(pull.writes.at(-1)).toBe(
-					`enablePullRequestAutoMerge ${HEAD} ${method.toUpperCase()}`,
-				);
+				expect(pull.writes.at(-1)).toBe(`enablePullRequestAutoMerge ${HEAD} ${method.toUpperCase()}`);
 			}
 		});
 
 		test("keeps a merge commit by default while one is allowed", async () => {
 			const pull = allowing("merge", "squash");
 			await land(PR, { sha: HEAD, check: clean }, pull.deps());
-			expect(pull.writes.at(-1)).toBe(
-				`enablePullRequestAutoMerge ${HEAD} MERGE`,
-			);
+			expect(pull.writes.at(-1)).toBe(`enablePullRequestAutoMerge ${HEAD} MERGE`);
 		});
 
 		test("also applies with --direct", async () => {
@@ -1449,31 +1109,17 @@ describe("merge --land", () => {
 		});
 
 		test("refuses a named method the repository disallows, or a choice it leaves open", async () => {
-			const cases: [
-				string[],
-				"merge" | "squash" | "rebase" | undefined,
-				string,
-			][] = [
-				[
-					["squash"],
-					"merge",
-					"does not allow merge commits; it allows squash merges",
-				],
-				[
-					["merge", "squash"],
-					"rebase",
-					"does not allow rebase merges; it allows merge commits, squash merges",
-				],
+			const cases: [string[], "merge" | "squash" | "rebase" | undefined, string][] = [
+				[["squash"], "merge", "does not allow merge commits; it allows squash merges"],
+				[["merge", "squash"], "rebase", "does not allow rebase merges; it allows merge commits, squash merges"],
 				[["squash", "rebase"], undefined, "pass --squash or --rebase"],
 				[[], undefined, "allows no merge method"],
 			];
 			for (const [methods, named, refusal] of cases) {
 				const pull = allowing(...methods);
-				expect(
-					await refused(
-						land(PR, { sha: HEAD, method: named, check: clean }, pull.deps()),
-					),
-				).toContain(refusal);
+				expect(await refused(land(PR, { sha: HEAD, method: named, check: clean }, pull.deps()))).toContain(
+					refusal,
+				);
 				expect(pull.writes).toEqual([]);
 			}
 		});
@@ -1488,13 +1134,7 @@ describe("merge --land", () => {
 			] as const) {
 				const gated = allowing(...methods);
 				gated.required = ["quest land"];
-				if (ruled)
-					gated.rules = [
-						{
-							type: "pull_request",
-							parameters: { allowed_merge_methods: [...ruled] },
-						},
-					];
+				if (ruled) gated.rules = [{ type: "pull_request", parameters: { allowed_merge_methods: [...ruled] } }];
 				await land(PR, { sha: HEAD, check: clean }, gated.deps());
 				expect(gated.writes.at(-1)).toBe(
 					`enablePullRequestAutoMerge ${HEAD} ${signal} Quest-Land-Head: ${HEAD}`,
@@ -1502,30 +1142,12 @@ describe("merge --land", () => {
 			}
 			const refusing = allowing("merge", "squash");
 			refusing.required = ["quest land"];
-			refusing.rules = [
-				{
-					type: "pull_request",
-					parameters: { allowed_merge_methods: ["merge"] },
-				},
-			];
-			expect(
-				await refused(
-					land(
-						PR,
-						{ sha: HEAD, method: "squash", check: clean },
-						refusing.deps(),
-					),
-				),
-			).toContain(
+			refusing.rules = [{ type: "pull_request", parameters: { allowed_merge_methods: ["merge"] } }];
+			expect(await refused(land(PR, { sha: HEAD, method: "squash", check: clean }, refusing.deps()))).toContain(
 				"cannot land with squash merges on main, by its repository settings or rulesets",
 			);
-			refusing.rules.push({
-				type: "pull_request",
-				parameters: { allowed_merge_methods: ["squash"] },
-			});
-			expect(
-				await refused(land(PR, { sha: HEAD, check: clean }, refusing.deps())),
-			).toContain(
+			refusing.rules.push({ type: "pull_request", parameters: { allowed_merge_methods: ["squash"] } });
+			expect(await refused(land(PR, { sha: HEAD, check: clean }, refusing.deps()))).toContain(
 				"has no merge method its repository and main's rulesets both allow",
 			);
 			expect(refusing.writes).toEqual([]);
@@ -1534,9 +1156,7 @@ describe("merge --land", () => {
 			queued.queue = true;
 			const warnings: string[] = [];
 			await land(PR, { sha: HEAD, check: clean }, queued.deps(warnings));
-			expect(queued.writes.at(-1)).toBe(
-				`enablePullRequestAutoMerge ${HEAD} MERGE`,
-			);
+			expect(queued.writes.at(-1)).toBe(`enablePullRequestAutoMerge ${HEAD} MERGE`);
 			expect(warnings).toEqual([]);
 		});
 	});
@@ -1546,15 +1166,9 @@ describe("merge --land", () => {
 		pull.mergeState = "CLEAN";
 		pull.queue = true;
 		const warnings: string[] = [];
-		await land(
-			PR,
-			{ sha: HEAD, method: "squash", check: clean },
-			pull.deps(warnings),
-		);
+		await land(PR, { sha: HEAD, method: "squash", check: clean }, pull.deps(warnings));
 		expect(pull.writes.at(-1)).toBe(`enqueuePullRequest ${HEAD}`);
-		expect(warnings).toEqual([
-			`${URL_} lands through a merge queue, which applies its own merge method`,
-		]);
+		expect(warnings).toEqual([`${URL_} lands through a merge queue, which applies its own merge method`]);
 	});
 
 	test("queues a gated base's PR for quest land: auto-merge pinning the head", async () => {
@@ -1563,22 +1177,12 @@ describe("merge --land", () => {
 		pull.allowAutoMerge = false; // The host-gated path does not use the ungated pre-check.
 		pull.comparison = "diverged";
 		const warnings: string[] = [];
-		expect(
-			await land(
-				PR,
-				{ sha: HEAD, method: "merge", check: clean },
-				pull.deps(warnings),
-			),
-		).toEqual({
+		expect(await land(PR, { sha: HEAD, method: "merge", check: clean }, pull.deps(warnings))).toEqual({
 			head: HEAD,
 			outcome: "armed",
 		});
-		expect(pull.writes).toEqual([
-			`enablePullRequestAutoMerge ${HEAD} MERGE Quest-Land-Head: ${HEAD}`,
-		]);
-		expect(warnings).toEqual([
-			`${URL_} lands through quest land, which applies its own merge method`,
-		]);
+		expect(pull.writes).toEqual([`enablePullRequestAutoMerge ${HEAD} MERGE Quest-Land-Head: ${HEAD}`]);
+		expect(warnings).toEqual([`${URL_} lands through quest land, which applies its own merge method`]);
 		expect(pull.comparisons).toEqual([]);
 	});
 
@@ -1586,13 +1190,8 @@ describe("merge --land", () => {
 		const pull = new FakePull();
 		pull.required = ["test", "quest land"];
 		const old = "0".repeat(40);
-		pull.autoMerge = {
-			enabledAt: "2026-10-20T12:00:00Z",
-			commitBody: `Quest-Land-Head: ${old}`,
-		};
-		const refusal = await refused(
-			land(PR, { sha: HEAD, check: clean }, pull.deps()),
-		);
+		pull.autoMerge = { enabledAt: "2026-10-20T12:00:00Z", commitBody: `Quest-Land-Head: ${old}` };
+		const refusal = await refused(land(PR, { sha: HEAD, check: clean }, pull.deps()));
 		expect(refusal).toContain(old);
 		expect(refusal).toContain("disarm auto-merge");
 		expect(pull.writes).toEqual([]);
@@ -1602,12 +1201,8 @@ describe("merge --land", () => {
 		const pull = new FakePull();
 		pull.required = ["test", "quest land"];
 		pull.autoMerge = { enabledAt: "2026-10-21T11:30:00Z", commitBody: "" };
-		pull.pushes = [
-			{ activity_type: "push", after: HEAD, timestamp: "2026-10-21T11:00:00Z" },
-		];
-		const refusal = await refused(
-			land(PR, { sha: HEAD, check: clean }, pull.deps()),
-		);
+		pull.pushes = [{ activity_type: "push", after: HEAD, timestamp: "2026-10-21T11:00:00Z" }];
+		const refusal = await refused(land(PR, { sha: HEAD, check: clean }, pull.deps()));
 		expect(refusal).toContain("lacks the Quest queue pin");
 		expect(refusal).toContain("disarm auto-merge");
 		expect(pull.writes).toEqual([]);
@@ -1622,11 +1217,7 @@ describe("merge --land", () => {
 				pull.mergeState = state;
 				return "Pull request is in clean status";
 			};
-			await land(
-				PR,
-				{ sha: HEAD, method: "squash", check: clean },
-				pull.deps(),
-			);
+			await land(PR, { sha: HEAD, method: "squash", check: clean }, pull.deps());
 			expect(pull.writes).toEqual([
 				`enablePullRequestAutoMerge ${HEAD} SQUASH`,
 				`mergePullRequest ${HEAD} SQUASH`,
@@ -1645,19 +1236,17 @@ describe("merge --land", () => {
 		expect(pull.state).toBe("OPEN");
 	});
 
-	test.each([
-		"Pull request is in clean status",
-		"Auto merge is not allowed for this repository",
-	])("preserves a refused UNKNOWN auto-merge: %s", async (reason) => {
-		const pull = new FakePull();
-		pull.mergeState = "UNKNOWN";
-		pull.beforeAutoMerge = () => reason;
-		await expect(
-			land(PR, { sha: HEAD, method: "merge", check: clean }, pull.deps()),
-		).rejects.toThrow(reason);
-		expect(pull.reads).toBe(reason.includes("clean status") ? 3 : 2);
-		expect(pull.writes.at(-1)).toBe(`enablePullRequestAutoMerge ${HEAD} MERGE`);
-	});
+	test.each(["Pull request is in clean status", "Auto merge is not allowed for this repository"])(
+		"preserves a refused UNKNOWN auto-merge: %s",
+		async (reason) => {
+			const pull = new FakePull();
+			pull.mergeState = "UNKNOWN";
+			pull.beforeAutoMerge = () => reason;
+			await expect(land(PR, { sha: HEAD, method: "merge", check: clean }, pull.deps())).rejects.toThrow(reason);
+			expect(pull.reads).toBe(reason.includes("clean status") ? 3 : 2);
+			expect(pull.writes.at(-1)).toBe(`enablePullRequestAutoMerge ${HEAD} MERGE`);
+		},
+	);
 
 	test.each(["head", "hold", "base", "gate", "queue"])(
 		"does not merge after the clean refusal changes its %s",
@@ -1673,24 +1262,18 @@ describe("merge --land", () => {
 				if (change === "queue") pull.queue = true;
 				return "Pull request is in clean status";
 			};
-			await expect(
-				land(PR, { sha: HEAD, method: "merge", check: clean }, pull.deps()),
-			).rejects.toThrow();
+			await expect(land(PR, { sha: HEAD, method: "merge", check: clean }, pull.deps())).rejects.toThrow();
 			expect(pull.state).toBe("OPEN");
-			expect(pull.writes.at(-1)).toBe(
-				`enablePullRequestAutoMerge ${HEAD} MERGE`,
-			);
+			expect(pull.writes.at(-1)).toBe(`enablePullRequestAutoMerge ${HEAD} MERGE`);
 		},
 	);
 
 	test("refuses a head that moved", async () => {
 		const pull = new FakePull();
 		pull.head = "b".repeat(40);
-		expect(
-			await refused(
-				land(PR, { sha: HEAD, method: "merge", check: clean }, pull.deps()),
-			),
-		).toContain(`head moved to ${"b".repeat(40)}`);
+		expect(await refused(land(PR, { sha: HEAD, method: "merge", check: clean }, pull.deps()))).toContain(
+			`head moved to ${"b".repeat(40)}`,
+		);
 		expect(pull.writes).toEqual([]);
 	});
 });
@@ -1699,10 +1282,7 @@ describe("release", () => {
 	test("removes the label its token holds", async () => {
 		const pull = new FakePull();
 		const { token } = (await take(PR, null, pull.deps()))!;
-		expect(await release(PR, token, pull.deps())).toEqual({
-			label: "quest:active",
-			token,
-		});
+		expect(await release(PR, token, pull.deps())).toEqual({ label: "quest:active", token });
 		expect(pull.labels).toEqual([]);
 	});
 
@@ -1711,42 +1291,27 @@ describe("release", () => {
 		const stale = (await take(PR, null, pull.deps()))!;
 		pull.labels = [];
 		const warnings: string[] = [];
-		expect((await release(PR, stale.token, pull.deps(warnings))).label).toBe(
-			"quest:active",
-		);
+		expect((await release(PR, stale.token, pull.deps(warnings))).label).toBe("quest:active");
 		expect(warnings).toEqual([`quest:active is already off ${URL_}`]);
 
 		await take(PR, null, pull.deps());
-		expect(await refused(release(PR, stale.token, pull.deps()))).toContain(
-			"another session holds it",
-		);
+		expect(await refused(release(PR, stale.token, pull.deps()))).toContain("another session holds it");
 		expect(pull.labels).toEqual(["quest:active"]);
 	});
 });
 
 test("drops each Waiting section up to the next heading, whatever its line endings or closing hashes", () => {
-	expect(
-		withoutHandBack(
-			"Summary.\n\n## Waiting\n\n- Maintainer: pick.\n\n## Validation\n\nTests pass.",
-		),
-	).toBe("Summary.\n\n## Validation\n\nTests pass.");
-	expect(
-		withoutHandBack(
-			"Summary.\r\n\r\n## Waiting\r\n\r\n1. Pick.\r\n### Detail\r\nMore.\r\n",
-		),
-	).toBe("Summary.");
-	expect(withoutHandBack("# Title\n\n## Waiting ##\n- one\n# Next\nkept")).toBe(
-		"# Title\n\n# Next\nkept",
+	expect(withoutHandBack("Summary.\n\n## Waiting\n\n- Maintainer: pick.\n\n## Validation\n\nTests pass.")).toBe(
+		"Summary.\n\n## Validation\n\nTests pass.",
 	);
+	expect(withoutHandBack("Summary.\r\n\r\n## Waiting\r\n\r\n1. Pick.\r\n### Detail\r\nMore.\r\n")).toBe("Summary.");
+	expect(withoutHandBack("# Title\n\n## Waiting ##\n- one\n# Next\nkept")).toBe("# Title\n\n# Next\nkept");
 });
 
 describe("arguments", () => {
 	async function cli(...args: string[]) {
 		let stderr = "";
-		const out: Output = {
-			stdout: () => undefined,
-			stderr: (text) => void (stderr += text),
-		};
+		const out: Output = { stdout: () => undefined, stderr: (text) => void (stderr += text) };
 		return { code: await main(args, out), stderr };
 	}
 
@@ -1755,10 +1320,7 @@ describe("arguments", () => {
 		[["merge", URL_], "required option '--land <sha>' not specified"],
 		[["merge", URL_, "--land", "abc"], "--land needs a full 40-character SHA"],
 		[["merge", URL_, "token", "--land", HEAD], "too many arguments"],
-		[
-			["iterate", "https://example.com/pull/1"],
-			"expected a GitHub pull request URL",
-		],
+		[["iterate", "https://example.com/pull/1"], "expected a GitHub pull request URL"],
 	])("%j is a usage error", async (args, message) => {
 		const result = await cli(...args);
 		expect(result.code).toBe(2);
@@ -1766,9 +1328,7 @@ describe("arguments", () => {
 	});
 
 	test("--squash and --rebase conflict", async () => {
-		expect(
-			(await cli("merge", URL_, "--land", HEAD, "--squash", "--rebase")).code,
-		).toBe(2);
+		expect((await cli("merge", URL_, "--land", HEAD, "--squash", "--rebase")).code).toBe(2);
 	});
 });
 
@@ -1779,10 +1339,7 @@ test("iterate and release exit 0 when stdout returns a value", async () => {
 	stubGlobal("fetch", pull.deps().fetch);
 	try {
 		let stdout = "";
-		const out = {
-			stdout: (text: string) => ((stdout += text), true),
-			stderr: () => true,
-		} as Output;
+		const out = { stdout: (text: string) => ((stdout += text), true), stderr: () => true } as Output;
 		expect(await main(["iterate", URL_], out)).toBe(0);
 		const token = stdout.trim();
 		expect(pull.labels).toEqual(["quest:active"]);
@@ -1810,19 +1367,12 @@ describe("merge --land of a high head", () => {
 		pull.statuses[head] = {
 			state: "SUCCESS",
 			description: `Risk ${tier}, risk file ${file}: passed`,
-			targetUrl: reviewTarget(
-				{ owner: "example", repo: "project" },
-				FORK,
-				head,
-			),
-			createdAt: new Date(
-				Date.UTC(2026, 10, 1) + clock++ * 60_000,
-			).toISOString(),
+			targetUrl: reviewTarget({ owner: "example", repo: "project" }, FORK, head),
+			createdAt: new Date(Date.UTC(2026, 10, 1) + clock++ * 60_000).toISOString(),
 			creator: { __typename: "User", login: "maintainer" },
 		};
 	};
-	const land_ = (pull: FakePull) =>
-		land(PR, { sha: HEAD, method: "merge", check: clean }, pull.deps());
+	const land_ = (pull: FakePull) => land(PR, { sha: HEAD, method: "merge", check: clean }, pull.deps());
 
 	test("lands one a review status covers, whatever its tier", async () => {
 		const pull = new FakePull();
@@ -1850,9 +1400,7 @@ describe("merge --land of a high head", () => {
 		review(pull, HEAD, "low");
 		pull.risk = "# Risk\n\n## High\n\n- `assets/` - every agent loads it\n";
 		const reason = await refused(land_(pull));
-		expect(reason).toContain(
-			`head ${HEAD} is high, since it changes assets/a.md`,
-		);
+		expect(reason).toContain(`head ${HEAD} is high, since it changes assets/a.md`);
 		expect(reason).toMatch(
 			new RegExp(
 				`the quest review status on ${HEAD} was set against risk file [0-9a-f]{12}, but main's is [0-9a-f]{12} now`,
@@ -1863,9 +1411,7 @@ describe("merge --land of a high head", () => {
 		review(pull, OLD, "high");
 		pull.diffs = { [OLD]: "diff", [HEAD]: "diff" };
 		pull.risk = "# Risk\n\n## High\n\n- `docs/` - published\n";
-		expect(await refused(land_(pull))).toContain(
-			`since the quest review status on ${OLD} rates it high`,
-		);
+		expect(await refused(land_(pull))).toContain(`since the quest review status on ${OLD} rates it high`);
 		expect(pull.writes).toEqual([]);
 		// A low record and no high path still lands, as with no review at all.
 		review(pull, OLD, "low");
@@ -1901,28 +1447,14 @@ describe("merge --land of a high head", () => {
 			);
 			// The saved acceptance no longer applies when the base's risk file changes.
 			if (outcome === "findings accepted") pull.risk = "# Risk\n";
-			pull.checks = [
-				{
-					...pull.statuses[HEAD],
-					__typename: "StatusContext",
-					context: "quest review",
-				},
-			];
+			pull.checks = [{ ...pull.statuses[HEAD], __typename: "StatusContext", context: "quest review" }];
 			const refusal = await refused(land_(pull));
-			expect(refusal).toContain(
-				`the quest review status says ${outcome}, unrecorded`,
-			);
+			expect(refusal).toContain(`the quest review status says ${outcome}, unrecorded`);
 			if (outcome === "findings accepted") {
-				expect(refusal).toContain(
-					"if the saved review still applies to the current diff and risk file",
-				);
-				expect(refusal).toContain(
-					"Otherwise run quest review --base <remote>/<base> for a fresh review",
-				);
+				expect(refusal).toContain("if the saved review still applies to the current diff and risk file");
+				expect(refusal).toContain("Otherwise run quest review --base <remote>/<base> for a fresh review");
 			} else {
-				expect(refusal).toContain(
-					"rerun quest review --base <remote>/<base> in the checkout that reviewed it",
-				);
+				expect(refusal).toContain("rerun quest review --base <remote>/<base> in the checkout that reviewed it");
 			}
 			expect(pull.writes).toEqual([]);
 		},
@@ -1939,66 +1471,42 @@ describe("merge --land of a high head", () => {
 		// RISK.md itself is high even where the base has none.
 		pull.risk = null;
 		pull.files = ["RISK.md"];
-		expect(await refused(land_(pull))).toContain(
-			"since it changes RISK.md, which is always high",
-		);
+		expect(await refused(land_(pull))).toContain("since it changes RISK.md, which is always high");
 		expect(pull.writes).toEqual([]);
 	});
 
 	test("refuses a high head whose status attests another diff, or was set by no writer", async () => {
 		const pull = new FakePull();
 		review(pull, HEAD, "high");
-		pull.statuses[HEAD]!.targetUrl = reviewTarget(
-			{ owner: "example", repo: "project" },
-			"d".repeat(40),
-			HEAD,
-		);
+		pull.statuses[HEAD]!.targetUrl = reviewTarget({ owner: "example", repo: "project" }, "d".repeat(40), HEAD);
 		let reason = await refused(land_(pull));
-		expect(reason).toContain(
-			`head ${HEAD} is high, since the quest review status on ${HEAD}`,
-		);
+		expect(reason).toContain(`head ${HEAD} is high, since the quest review status on ${HEAD}`);
 		expect(reason).toContain(
 			`no quest review status covers it (the quest review status on ${HEAD} attests another diff`,
 		);
 		review(pull, HEAD, "high");
 		pull.statuses[HEAD]!.creator = { __typename: "Bot", login: "helper" };
 		reason = await refused(land_(pull));
-		expect(reason).toContain(
-			`head ${HEAD} is high, since the quest review status on ${HEAD}`,
-		);
-		expect(reason).toContain(
-			`(helper, who set the quest review status on ${HEAD}, is a Bot, not a user)`,
-		);
+		expect(reason).toContain(`head ${HEAD} is high, since the quest review status on ${HEAD}`);
+		expect(reason).toContain(`(helper, who set the quest review status on ${HEAD}, is a Bot, not a user)`);
 		expect(pull.writes).toEqual([]);
 	});
 
 	test("lands a head whose diff is the one a high review covers, as after a clean base merge", async () => {
 		const pull = new FakePull();
-		pull.pushes = [
-			{ activity_type: "push", after: HEAD, timestamp: "2026-10-21T11:00:00Z" },
-		];
+		pull.pushes = [{ activity_type: "push", after: HEAD, timestamp: "2026-10-21T11:00:00Z" }];
 		review(pull, OLD, "high");
 		expect(await refused(land_(pull))).toContain("is high");
 		pull.diffs = { [OLD]: "diff", [HEAD]: "diff" };
 		// A writer's failed round on the head itself since outweighs the earlier pass.
 		review(pull, HEAD, "high");
-		const failed = {
-			...pull.statuses[HEAD]!,
-			state: "FAILURE",
-			description: "Risk high: findings open",
-		};
+		const failed = { ...pull.statuses[HEAD]!, state: "FAILURE", description: "Risk high: findings open" };
 		pull.statuses[HEAD] = failed;
 		expect(await refused(land_(pull))).toContain("is high");
 		// Anyone else's status on it says nothing, failed or bound to another diff.
-		pull.statuses[HEAD] = {
-			...failed,
-			creator: { __typename: "Bot", login: "helper" },
-		};
+		pull.statuses[HEAD] = { ...failed, creator: { __typename: "Bot", login: "helper" } };
 		await land_(pull);
-		pull.statuses[HEAD] = {
-			...failed,
-			targetUrl: pull.statuses[OLD]!.targetUrl,
-		};
+		pull.statuses[HEAD] = { ...failed, targetUrl: pull.statuses[OLD]!.targetUrl };
 		await land_(pull);
 		delete pull.statuses[HEAD];
 		await land_(pull);
@@ -2009,10 +1517,7 @@ describe("merge --land of a high head", () => {
 		const quest = (related: string[]) =>
 			`# [S] Example\n\n## Goal\n\nDo it.\n\n## Related\n\n${related.map((name) => `- [${name}](/quest/${name}.md)`).join("\n")}\n`;
 		const dir = repository();
-		commit(dir, {
-			".gitattributes": "quest/** merge=quest\n",
-			"quest/x.md": quest(["a", "b", "c"]),
-		});
+		commit(dir, { ".gitattributes": "quest/** merge=quest\n", "quest/x.md": quest(["a", "b", "c"]) });
 		git(dir, "switch", "-q", "-c", "pr");
 		const reviewed = commit(dir, { "quest/x.md": quest(["a", "b", "x", "c"]) });
 		git(dir, "switch", "-q", "main");
@@ -2025,13 +1530,8 @@ describe("merge --land of a high head", () => {
 		pull.head = merged;
 		pull.files = ["quest/x.md"];
 		review(pull, reviewed, "high");
-		pull.statuses[reviewed]!.targetUrl = reviewTarget(
-			PR,
-			git(dir, "merge-base", "main", reviewed),
-			reviewed,
-		);
-		const landing = (sha: string) =>
-			land(PR, { sha, method: "merge", check: clean }, pull.deps());
+		pull.statuses[reviewed]!.targetUrl = reviewTarget(PR, git(dir, "merge-base", "main", reviewed), reviewed);
+		const landing = (sha: string) => land(PR, { sha, method: "merge", check: clean }, pull.deps());
 		await landing(merged);
 		expect(pull.writes).toEqual([`enablePullRequestAutoMerge ${merged} MERGE`]);
 		// A push of the PR's own after the merge needs a new round.
@@ -2076,11 +1576,7 @@ describe("merge --land of a high head", () => {
 		const pull = new FakePull();
 		review(pull, HEAD, "high");
 		review(pull, OLD, "high");
-		pull.statuses[OLD] = {
-			...pull.statuses[OLD]!,
-			state: "FAILURE",
-			description: "Risk high: findings open",
-		};
+		pull.statuses[OLD] = { ...pull.statuses[OLD]!, state: "FAILURE", description: "Risk high: findings open" };
 		pull.unrenderable.add(HEAD);
 		expect(await refused(land_(pull))).toContain(
 			`the quest review status on ${HEAD}, success: Risk high, risk file none: passed, may be outweighed by a newer status on a diff GitHub cannot compare`,
@@ -2152,9 +1648,9 @@ describe("merge --land on a base that requires an approval the head lacks", () =
 		pull.queue = true;
 		pull.reviewDecision = "REVIEW_REQUIRED";
 		pull.beforeAutoMerge = () => "Pull request is in clean status";
-		expect(
-			await refused(land(PR, { sha: HEAD, check: clean }, pull.deps())),
-		).toContain("GitHub refused to enqueue");
+		expect(await refused(land(PR, { sha: HEAD, check: clean }, pull.deps()))).toContain(
+			"GitHub refused to enqueue",
+		);
 		// The refused attempt is all: no enqueue follows.
 		expect(pull.writes).toEqual([`enablePullRequestAutoMerge ${HEAD} MERGE`]);
 	});
@@ -2185,24 +1681,12 @@ describe("merge --land on a base that requires an approval the head lacks", () =
 		pull.allowAutoMerge = false;
 		pull.mergeState = "CLEAN";
 		pull.reviewDecision = "REVIEW_REQUIRED";
-		expect(
-			await refused(
-				land(
-					PR,
-					{ sha: HEAD, method: "squash", direct: true, check: clean },
-					pull.deps(),
-				),
-			),
-		).toBe(
+		expect(await refused(land(PR, { sha: HEAD, method: "squash", direct: true, check: clean }, pull.deps()))).toBe(
 			`${URL_} lacks the approval its base requires, which a merge now would bypass; land it once it is approved`,
 		);
 		expect(pull.writes).toEqual([]);
 		pull.reviewDecision = "APPROVED";
-		await land(
-			PR,
-			{ sha: HEAD, method: "squash", direct: true, check: clean },
-			pull.deps(),
-		);
+		await land(PR, { sha: HEAD, method: "squash", direct: true, check: clean }, pull.deps());
 		expect(pull.state).toBe("MERGED");
 	});
 });

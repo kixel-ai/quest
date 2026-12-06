@@ -6,10 +6,7 @@ import { join } from "node:path";
 
 import { afterEach, describe, expect, test } from "bun:test";
 
-import {
-	authenticatedRead,
-	gitAuthentication,
-} from "../packages/cli/src/land-git";
+import { authenticatedRead, gitAuthentication } from "../packages/cli/src/land-git";
 import { enqueue } from "../packages/cli/src/land";
 import { GitHub } from "../packages/core/src/github/client";
 import {
@@ -28,32 +25,17 @@ import { createHash } from "node:crypto";
 import { tempDir } from "./fixture";
 import { stubEnv, unstubAllEnvs } from "./stubs";
 import { databaseId } from "./github";
-import {
-	git,
-	QUEST,
-	LAUNCH,
-	Forge,
-	fixerFixture,
-	fixedScript,
-	queued,
-	report,
-	shown,
-	queueSetup,
-} from "./land-shared";
+import { git, QUEST, LAUNCH, Forge, fixerFixture, fixedScript, queued, report, shown, queueSetup } from "./land-shared";
 import { queueReporter } from "../packages/cli/src/land-events";
 
 /** Private Git transport: require an exact ephemeral header before forwarding to the local forge. */
 function privateGit(expected?: string): { seen: string; reject: string } {
 	const tools = tempDir();
-	const real = execFileSync("sh", ["-c", "command -v git"], {
-		encoding: "utf8",
-	}).trim();
+	const real = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
 	const seen = join(tools, "seen");
 	const reject = join(tools, "reject");
 	const expectedHash = expected
-		? createHash("sha256")
-				.update(gitAuthentication(expected).GIT_CONFIG_VALUE_0)
-				.digest("hex")
+		? createHash("sha256").update(gitAuthentication(expected).GIT_CONFIG_VALUE_0).digest("hex")
 		: "";
 	writeFileSync(
 		join(tools, "git"),
@@ -84,46 +66,33 @@ exec '${real}' "$@"
 	return { seen, reject };
 }
 
-describe.skipIf(process.platform === "win32")(
-	"private repository reads",
-	() => {
-		afterEach(() => unstubAllEnvs());
-		test("refreshes after expiry and retries a revoked read token once", async () => {
-			const forge = new Forge();
-			const root = forge.clone();
-			const transport = privateGit();
-			let clock = 0;
-			let minted = 0;
-			const read = authenticatedRead(
-				async () => `read-${++minted}`,
-				() => clock,
-			);
-			const args = [
-				"ls-remote",
-				"https://github.com/upstream/project.git",
-				"refs/heads/main",
-			];
-			await read(root, args);
-			clock += 61 * 60_000;
-			await read(root, args);
-			writeFileSync(transport.reject, "reject once");
-			await read(root, args);
-			const digest = (token: string) =>
-				createHash("sha256")
-					.update(gitAuthentication(token).GIT_CONFIG_VALUE_0)
-					.digest("hex");
-			expect(readFileSync(transport.seen, "utf8").trim().split("\n")).toEqual(
-				["read-1", "read-2", "read-2", "read-3"].map(
-					(token) => `ls-remote ${digest(token)}`,
-				),
-			);
-			expect(minted).toBe(3);
-			await expect(
-				read(root, ["fetch", "file:///local/repository", "main"]),
-			).rejects.toThrow("GitHub HTTPS");
-		});
-	},
-);
+describe.skipIf(process.platform === "win32")("private repository reads", () => {
+	afterEach(() => unstubAllEnvs());
+	test("refreshes after expiry and retries a revoked read token once", async () => {
+		const forge = new Forge();
+		const root = forge.clone();
+		const transport = privateGit();
+		let clock = 0;
+		let minted = 0;
+		const read = authenticatedRead(
+			async () => `read-${++minted}`,
+			() => clock,
+		);
+		const args = ["ls-remote", "https://github.com/upstream/project.git", "refs/heads/main"];
+		await read(root, args);
+		clock += 61 * 60_000;
+		await read(root, args);
+		writeFileSync(transport.reject, "reject once");
+		await read(root, args);
+		const digest = (token: string) =>
+			createHash("sha256").update(gitAuthentication(token).GIT_CONFIG_VALUE_0).digest("hex");
+		expect(readFileSync(transport.seen, "utf8").trim().split("\n")).toEqual(
+			["read-1", "read-2", "read-2", "read-3"].map((token) => `ls-remote ${digest(token)}`),
+		);
+		expect(minted).toBe(3);
+		await expect(read(root, ["fetch", "file:///local/repository", "main"])).rejects.toThrow("GitHub HTTPS");
+	});
+});
 
 /** GitHub's refusal of an App push that changes a workflow, as a pre-receive hook on every local remote. */
 function refuseWorkflows(forge: Forge): void {
@@ -142,20 +111,14 @@ done
 	);
 }
 
-test.skipIf(process.platform === "win32")(
-	"hands back a fix whose workflow push GitHub refuses",
-	async () => {
-		const fixture = await fixerFixture(fixedScript(), {
-			conflict: true,
-			workflowBase: true,
-		});
-		await fixture.finished;
-		refuseWorkflows(fixture.forge);
-		expect(await fixture.collect()).toEqual(["handback 1"]);
-		expect(fixture.forge.comment(1)).toContain("without workflows permission");
-		expect(fixture.pull.head).toBe(fixture.head);
-	},
-);
+test.skipIf(process.platform === "win32")("hands back a fix whose workflow push GitHub refuses", async () => {
+	const fixture = await fixerFixture(fixedScript(), { conflict: true, workflowBase: true });
+	await fixture.finished;
+	refuseWorkflows(fixture.forge);
+	expect(await fixture.collect()).toEqual(["handback 1"]);
+	expect(fixture.forge.comment(1)).toContain("without workflows permission");
+	expect(fixture.pull.head).toBe(fixture.head);
+});
 
 describe("land fixer stop rules", () => {
 	const round = (outcome: Round["outcome"], failure = "test a"): Round => ({
@@ -167,21 +130,11 @@ describe("land fixer stop rules", () => {
 	test("keeps going while each round changes something", () => {
 		expect(stopRule([], round("fixed"))).toBeUndefined();
 		// A conflict on a moved base is a new failure; so is another test failing after a fix.
-		expect(
-			stopRule(
-				[round("merged", "conflict with b1")],
-				round("fixed", "conflict with b2"),
-			),
-		).toBeUndefined();
-		expect(
-			stopRule([round("fixed", "test a")], round("fixed", "test b")),
-		).toBeUndefined();
+		expect(stopRule([round("merged", "conflict with b1")], round("fixed", "conflict with b2"))).toBeUndefined();
+		expect(stopRule([round("fixed", "test a")], round("fixed", "test b"))).toBeUndefined();
 		// Only right after a fix: a failure fixed two rounds back may recur.
 		expect(
-			stopRule(
-				[round("fixed", "test a"), round("fixed", "test b")],
-				round("fixed", "test a"),
-			),
+			stopRule([round("fixed", "test a"), round("fixed", "test b")], round("fixed", "test a")),
 		).toBeUndefined();
 		// A fixer's own handback needs no rule.
 		expect(stopRule([round("fixed")], round("handback"))).toBeUndefined();
@@ -191,69 +144,34 @@ describe("land fixer stop rules", () => {
 	});
 	test("hands back the failure a fix addressed recurring right after it, through flaky rounds", () => {
 		expect(stopRule([round("fixed")], round("fixed"))).toBe("repeated");
-		expect(
-			stopRule(
-				[round("merged", "conflict with b1")],
-				round("fixed", "conflict with b1"),
-			),
-		).toBe("repeated");
-		expect(
-			stopRule([round("fixed"), round("flaky", "test b")], round("fixed")),
-		).toBe("repeated");
+		expect(stopRule([round("merged", "conflict with b1")], round("fixed", "conflict with b1"))).toBe("repeated");
+		expect(stopRule([round("fixed"), round("flaky", "test b")], round("fixed"))).toBe("repeated");
 		expect(stopRule([round("fixed")], round("flaky"))).toBe("repeated");
 		// A signature recorded with quoting, as before results were normalized, still matches.
-		expect(
-			stopRule(
-				[round("fixed", "just  test: `a`")],
-				round("fixed", "just test: a"),
-			),
-		).toBe("repeated");
+		expect(stopRule([round("fixed", "just  test: `a`")], round("fixed", "just test: a"))).toBe("repeated");
 	});
 	test("hands back the third flaky round in a row, which a fix in between resets", () => {
-		const flaky = (count: number) =>
-			Array.from({ length: count }, (_, index) =>
-				round("flaky", `test ${index}`),
-			);
+		const flaky = (count: number) => Array.from({ length: count }, (_, index) => round("flaky", `test ${index}`));
+		expect(stopRule(flaky(REQUEUE_LIMIT - 2), round("flaky", "test x"))).toBeUndefined();
+		expect(stopRule(flaky(REQUEUE_LIMIT - 1), round("flaky", "test x"))).toBe("requeued");
 		expect(
-			stopRule(flaky(REQUEUE_LIMIT - 2), round("flaky", "test x")),
-		).toBeUndefined();
-		expect(stopRule(flaky(REQUEUE_LIMIT - 1), round("flaky", "test x"))).toBe(
-			"requeued",
-		);
-		expect(
-			stopRule(
-				[...flaky(REQUEUE_LIMIT - 1), round("fixed", "test y")],
-				round("flaky", "test x"),
-			),
+			stopRule([...flaky(REQUEUE_LIMIT - 1), round("fixed", "test y")], round("flaky", "test x")),
 		).toBeUndefined();
 	});
 	test("counts every unchanged re-enqueue toward the limit, and names the last round's cause", () => {
 		const rounds = [round("base"), round("environment")];
 		expect(stopRule(rounds.slice(1), round("base"))).toBeUndefined();
 		expect(stopRule(rounds, round("flaky"))).toBe("requeued");
-		expect(stopRule([round("fixed"), round("base")], round("fixed"))).toBe(
-			"repeated",
-		);
-		expect(stopReason("requeued", round("base"))).toContain(
-			"the base fails it too",
-		);
-		expect(stopReason("requeued", round("environment"))).toContain(
-			"the runner's environment fails it",
-		);
-		expect(stopReason("requeued", round("flaky"))).toContain(
-			"last judged flaky",
-		);
+		expect(stopRule([round("fixed"), round("base")], round("fixed"))).toBe("repeated");
+		expect(stopReason("requeued", round("base"))).toContain("the base fails it too");
+		expect(stopReason("requeued", round("environment"))).toContain("the runner's environment fails it");
+		expect(stopReason("requeued", round("flaky"))).toContain("last judged flaky");
 	});
 });
 
 test("a fixed head carries the heads its pick's rounds replaced", () => {
 	const state = tempDir();
-	const round = (
-		job: string,
-		before: string,
-		after?: string,
-		pin?: string,
-	): Round => ({
+	const round = (job: string, before: string, after?: string, pin?: string): Round => ({
 		job,
 		outcome: after ? "fixed" : "handback",
 		before,
@@ -263,63 +181,30 @@ test("a fixed head carries the heads its pick's rounds replaced", () => {
 	});
 	const pick = "2026-11-10T17:00:00Z";
 	expect(carriedBy(state, 5, "b")).toBeUndefined();
-	let record = saveRound(
-		state,
-		5,
-		{ pick, rounds: [] },
-		round("1", "m", "b", "a"),
-	);
+	let record = saveRound(state, 5, { pick, rounds: [] }, round("1", "m", "b", "a"));
 	record = saveRound(state, 5, record, round("2", "b", "c"));
 	expect(carriedBy(state, 5, "b")).toEqual({ heads: ["m", "a"], picked: pick });
-	expect(carriedBy(state, 5, "c")).toEqual({
-		heads: ["m", "a", "b"],
-		picked: pick,
-	});
+	expect(carriedBy(state, 5, "c")).toEqual({ heads: ["m", "a", "b"], picked: pick });
 	// A head no round put back, such as a writer's push, carries nothing.
 	expect(carriedBy(state, 5, "d")).toBeUndefined();
 	// A handback that drops `after`, even re-saving the round that set it, and the history's end leave it.
 	record = saveRound(state, 5, record, round("2", "b"));
 	rmSync(historyPath(state, 5));
-	expect(carriedBy(state, 5, "c")).toEqual({
-		heads: ["m", "a", "b"],
-		picked: pick,
-	});
+	expect(carriedBy(state, 5, "c")).toEqual({ heads: ["m", "a", "b"], picked: pick });
 	// A later pick of the carried head keeps the earlier pick's time and heads, and never rewrites the record.
 	const later = "2026-11-11T17:00:00Z";
-	record = saveRound(
-		state,
-		5,
-		{ pick: later, rounds: [] },
-		round("3", "c", "e"),
-	);
-	expect(carriedBy(state, 5, "e")).toEqual({
-		heads: ["m", "a", "b", "c"],
-		picked: pick,
-	});
+	record = saveRound(state, 5, { pick: later, rounds: [] }, round("3", "c", "e"));
+	expect(carriedBy(state, 5, "e")).toEqual({ heads: ["m", "a", "b", "c"], picked: pick });
 	saveRound(state, 5, { pick: later, rounds: [] }, round("4", "x", "c"));
-	expect(carriedBy(state, 5, "c")).toEqual({
-		heads: ["m", "a", "b"],
-		picked: pick,
-	});
+	expect(carriedBy(state, 5, "c")).toEqual({ heads: ["m", "a", "b"], picked: pick });
 	// A gate merge on a carried head, whether fixed again or requeued unchanged, keeps its pin's carry.
 	saveRound(state, 5, { pick: later, rounds: [] }, round("7", "m2", "n", "e"));
 	saveRound(state, 5, { pick: later, rounds: [] }, round("8", "m3", "m3", "e"));
-	expect(carriedBy(state, 5, "n")).toEqual({
-		heads: ["m", "a", "b", "c", "m2", "e"],
-		picked: pick,
-	});
-	expect(carriedBy(state, 5, "m3")).toEqual({
-		heads: ["m", "a", "b", "c", "e"],
-		picked: pick,
-	});
+	expect(carriedBy(state, 5, "n")).toEqual({ heads: ["m", "a", "b", "c", "m2", "e"], picked: pick });
+	expect(carriedBy(state, 5, "m3")).toEqual({ heads: ["m", "a", "b", "c", "e"], picked: pick });
 	// An unchanged requeue carries nothing new, and a pick that is not a time cannot bound decisions.
 	saveRound(state, 5, { pick, rounds: [] }, round("5", "f", "f"));
-	saveRound(
-		state,
-		5,
-		{ pick: "f".repeat(40), rounds: [] },
-		round("6", "g", "h"),
-	);
+	saveRound(state, 5, { pick: "f".repeat(40), rounds: [] }, round("6", "g", "h"));
 	expect(carriedBy(state, 5, "f")).toBeUndefined();
 	expect(carriedBy(state, 5, "h")).toBeUndefined();
 });
@@ -335,10 +220,7 @@ describe.skipIf(process.platform === "win32")("the watcher's own queue", () => {
 			"upstream/project",
 			async () => 7,
 			"main",
-			{
-				QUEST_INGEST_URL: "https://ingest.example",
-				QUEST_INGEST_TOKEN: "host",
-			},
+			{ QUEST_INGEST_URL: "https://ingest.example", QUEST_INGEST_TOKEN: "host" },
 			{
 				now: Date.now,
 				warn: (line) => warnings.push(line),
@@ -357,56 +239,35 @@ describe.skipIf(process.platform === "win32")("the watcher's own queue", () => {
 		expect(await pass()).toEqual(["building 1"]);
 		const tested = queued(forge, 1)!;
 		// The base merged into the pick, with the base as its second parent, which the workflow builds on.
-		expect(
-			git(forge.origin, "rev-parse", `${tested}^1`, `${tested}^2`).split("\n"),
-		).toEqual([one.head, base]);
-		expect(shown(forge)).toEqual({
-			1: "in_progress Building on main",
-			2: "queued Position 2 of 2",
-		});
+		expect(git(forge.origin, "rev-parse", `${tested}^1`, `${tested}^2`).split("\n")).toEqual([one.head, base]);
+		expect(shown(forge)).toEqual({ 1: "in_progress Building on main", 2: "queued Position 2 of 2" });
 		// Pending checks wait, writing nothing new.
 		const writes = forge.repo.checkRuns!.length;
 		expect(await pass()).toEqual([]);
 		expect(forge.repo.checkRuns!.length).toBe(writes);
 		report(forge, 1, null);
 		await pass();
-		expect(
-			forge.repo.checkRuns!.filter((run) => run.head_sha === one.head).at(-1)!
-				.details_url,
-		).toBe("https://github.com/upstream/project/actions/runs/1");
+		expect(forge.repo.checkRuns!.filter((run) => run.head_sha === one.head).at(-1)!.details_url).toBe(
+			"https://github.com/upstream/project/actions/runs/1",
+		);
 
 		report(forge, 1, "SUCCESS");
 		expect(await pass()).toEqual(["landed 1"]);
 		expect(one.merged).toBe(true);
-		expect(git(forge.origin, "rev-parse", "main^{tree}")).toBe(
-			git(forge.origin, "rev-parse", `${tested}^{tree}`),
-		);
+		expect(git(forge.origin, "rev-parse", "main^{tree}")).toBe(git(forge.origin, "rev-parse", `${tested}^{tree}`));
 		expect(queued(forge, 1)).toBeNull();
 		expect(shown(forge)[1]).toBe("success Landed");
 		// The next pick builds on the base the landing moved.
 		expect(await pass()).toEqual(["building 2"]);
-		expect(git(forge.origin, "rev-parse", `${queued(forge, 2)!}^2`)).toBe(
-			forge.main(),
-		);
+		expect(git(forge.origin, "rev-parse", `${queued(forge, 2)!}^2`)).toBe(forge.main());
 		report(forge, 2, "SUCCESS");
 		expect(await pass()).toEqual(["landed 2"]);
 		expect(two.merged).toBe(true);
-		expect(events).toEqual([
-			"testing",
-			"queued",
-			"landed",
-			"testing",
-			"landed",
-		]);
+		expect(events).toEqual(["testing", "queued", "landed", "testing", "landed"]);
 		// Two landed through the queue's base merge, a new head, but its events name the head it was tested at.
-		expect(candidates.slice(-2)).toEqual([
-			`2 testing ${twoHead}`,
-			`2 landed ${twoHead}`,
-		]);
+		expect(candidates.slice(-2)).toEqual([`2 testing ${twoHead}`, `2 landed ${twoHead}`]);
 		expect(warnings.length).toBe(events.length);
-		expect(git(forge.origin, "show", "main:one.txt", "main:two.txt")).toBe(
-			"1\n2",
-		);
+		expect(git(forge.origin, "show", "main:one.txt", "main:two.txt")).toBe("1\n2");
 	});
 
 	test("lands merge commits with --method merge", async () => {
@@ -417,18 +278,12 @@ describe.skipIf(process.platform === "win32")("the watcher's own queue", () => {
 		report(forge, 1, "SUCCESS");
 		expect(await pass()).toEqual(["landed 1"]);
 		expect(git(forge.origin, "rev-parse", "main^1")).toBe(base);
-		expect(
-			git(forge.origin, "merge-base", "--is-ancestor", one.head!, "main"),
-		).toBe("");
+		expect(git(forge.origin, "merge-base", "--is-ancestor", one.head!, "main")).toBe("");
 	});
 
 	test("a fork that refuses maintainer pushes lands by fast-forwarding the base to the tested tree", async () => {
 		const { forge, pass } = setup();
-		const fork = forge.pull(
-			"Fork",
-			{ "fork.txt": "f\n" },
-			{ contributor: "outside", edits: false },
-		);
+		const fork = forge.pull("Fork", { "fork.txt": "f\n" }, { contributor: "outside", edits: false });
 		forge.advance({ "other.txt": "moved\n" });
 		const base = forge.main();
 		await pass();
@@ -436,9 +291,7 @@ describe.skipIf(process.platform === "win32")("the watcher's own queue", () => {
 		report(forge, 1, "SUCCESS");
 		expect(await pass()).toEqual(["landed 1"]);
 		expect(git(forge.origin, "rev-parse", "main^1")).toBe(base);
-		expect(git(forge.origin, "rev-parse", "main^{tree}")).toBe(
-			git(forge.origin, "rev-parse", `${tested}^{tree}`),
-		);
+		expect(git(forge.origin, "rev-parse", "main^{tree}")).toBe(git(forge.origin, "rev-parse", `${tested}^{tree}`));
 		expect(fork.closed).toBe(true);
 		expect(forge.comment(1)).toContain("by quest land");
 		expect(shown(forge)[1]).toBe("success Landed");
@@ -446,25 +299,15 @@ describe.skipIf(process.platform === "win32")("the watcher's own queue", () => {
 
 	test("--refuse-forks ejects a fork's pick before any build reaches the runner", async () => {
 		const { forge, pass } = setup({ refuseForks: true });
-		const fork = forge.pull(
-			"Fork",
-			{ "fork.txt": "f\n" },
-			{ contributor: "outside", edits: true },
-		);
-		const gone = forge.pull(
-			"Gone",
-			{ "gone.txt": "g\n" },
-			{ contributor: "departed", edits: true },
-		);
+		const fork = forge.pull("Fork", { "fork.txt": "f\n" }, { contributor: "outside", edits: true });
+		const gone = forge.pull("Gone", { "gone.txt": "g\n" }, { contributor: "departed", edits: true });
 		gone.headDeleted = true;
 		forge.pull("Own", { "own.txt": "o\n" });
 		expect(await pass()).toEqual(["ejected 1", "ejected 2", "building 3"]);
 		expect(queued(forge, 1)).toBeNull();
 		expect(queued(forge, 2)).toBeNull();
 		expect(fork.landing).toBe(false);
-		expect(forge.comment(1)).toContain(
-			"fork pull requests cannot use the private runner",
-		);
+		expect(forge.comment(1)).toContain("fork pull requests cannot use the private runner");
 		expect(forge.comment(1)).toContain("<!-- quest land: fork_head -->");
 		expect(shown(forge)).toMatchObject({
 			1: "failure Removed from the queue",
@@ -474,11 +317,7 @@ describe.skipIf(process.platform === "win32")("the watcher's own queue", () => {
 
 	test("--refuse-forks stops a fork's build already under way", async () => {
 		const { forge, queue, pass } = setup();
-		forge.pull(
-			"Fork",
-			{ "fork.txt": "f\n" },
-			{ contributor: "outside", edits: true },
-		);
+		forge.pull("Fork", { "fork.txt": "f\n" }, { contributor: "outside", edits: true });
 		await pass();
 		expect(queued(forge, 1)).not.toBeNull();
 		queue.refuseForks = true;
@@ -489,8 +328,7 @@ describe.skipIf(process.platform === "win32")("the watcher's own queue", () => {
 
 	test("ejects an unnamed reviewer before building and allows a new pick after a body-only edit", async () => {
 		const { forge, pass } = setup();
-		const body =
-			"Fix.\n\n## Caused by\n\n- [upstream/project#8](u) - dropped a row (found by reviewer)";
+		const body = "Fix.\n\n## Caused by\n\n- [upstream/project#8](u) - dropped a row (found by reviewer)";
 		const pull = forge.pull("Fix", { "fix.txt": "fix\n" }, { pull: { body } });
 		const head = pull.head!;
 		expect(await pass()).toEqual(["ejected 1"]);
@@ -498,31 +336,19 @@ describe.skipIf(process.platform === "win32")("the watcher's own queue", () => {
 		expect(pull.landing).toBe(false);
 		const comment = forge.comment(1);
 		expect(comment).toContain("`## Caused by` line 5");
-		expect(comment).toContain(
-			'Add the name of the reviewer who found the bug after "found by reviewer"',
-		);
+		expect(comment).toContain('Add the name of the reviewer who found the bug after "found by reviewer"');
 		expect(comment).toContain("<!-- quest land: caused_by -->");
 
 		pull.body = body.replace("found by reviewer", "found by reviewer Pullfrog");
-		await enqueue(
-			new GitHub(await forge.deps()),
-			`PR_${databaseId(forge.repo, pull.number)}`,
-			head,
-			"squash",
-		);
+		await enqueue(new GitHub(await forge.deps()), `PR_${databaseId(forge.repo, pull.number)}`, head, "squash");
 		expect(await pass()).toEqual(["building 1"]);
 		expect(pull.head).toBe(head);
 	});
 
 	test("a held pick keeps its place while its reviewer attribution is fixed", async () => {
 		const { forge, pass } = setup();
-		const body =
-			"## Caused by\n\n- [upstream/project#8](u) - dropped a row (found by reviewer)";
-		const pull = forge.pull(
-			"Fix",
-			{ "fix.txt": "fix\n" },
-			{ pull: { body, labels: ["quest:active"] } },
-		);
+		const body = "## Caused by\n\n- [upstream/project#8](u) - dropped a row (found by reviewer)";
+		const pull = forge.pull("Fix", { "fix.txt": "fix\n" }, { pull: { body, labels: ["quest:active"] } });
 		const pick = pull.autoMerge;
 		expect(await pass()).toEqual([]);
 		expect(queued(forge, 1)).toBeNull();
@@ -544,24 +370,15 @@ describe.skipIf(process.platform === "win32")("the watcher's own queue", () => {
 		report(forge, 1, "FAILURE", "error: one.test failed\n");
 		expect(await pass()).toEqual(["removed 1", "building 2"]);
 		expect(one.landing).toBe(false);
-		expect(forge.comment(1)).toContain(
-			"the queue removed this pull request at",
-		);
-		expect(forge.comment(1)).toContain(
-			"because its queue build failed (`failed_checks`)",
-		);
+		expect(forge.comment(1)).toContain("the queue removed this pull request at");
+		expect(forge.comment(1)).toContain("because its queue build failed (`failed_checks`)");
 		expect(forge.comment(1)).toContain("error: one.test failed");
 		const removal = readRemoval(queue.state, 1)!;
 		expect(removal.verdict).toBe("fix");
-		expect(removal.jobs.map((job) => [job.name, job.step])).toEqual([
-			["Build", "Test"],
-		]);
+		expect(removal.jobs.map((job) => [job.name, job.step])).toEqual([["Build", "Test"]]);
 		expect(removal.failure!.plan.base).toEqual({ ref: "main", sha: base });
 		expect(removal.failure!.plan.queue[0].head).toBe(one.head);
-		expect(shown(forge)).toEqual({
-			1: "failure Removed from the queue",
-			2: "in_progress Building on main",
-		});
+		expect(shown(forge)).toEqual({ 1: "failure Removed from the queue", 2: "in_progress Building on main" });
 		expect(queued(forge, 1)).toBeNull();
 	});
 
@@ -586,9 +403,7 @@ describe.skipIf(process.platform === "win32")("the watcher's own queue", () => {
 		forge.advance({ "other.txt": "admin bypass\n" });
 		expect(await pass()).toEqual(["rebuilding 1", "building 1"]);
 		expect(queued(forge, 1)).not.toBe(first);
-		expect(git(forge.origin, "rev-parse", `${queued(forge, 1)}^2`)).toBe(
-			forge.main(),
-		);
+		expect(git(forge.origin, "rev-parse", `${queued(forge, 1)}^2`)).toBe(forge.main());
 		expect(forge.repo.actionRuns![0].conclusion).toBe("cancelled");
 		expect(readRemoval(queue.state, 1)).toBeUndefined();
 		// A person disarms it: the build stops, and the next pick starts.
@@ -611,45 +426,27 @@ describe.skipIf(process.platform === "win32")("the watcher's own queue", () => {
 
 	test("a pick waiting on a required approval shows it, and builds once approved", async () => {
 		const { forge, pass } = setup();
-		const pick = forge.pull(
-			"Unapproved",
-			{ "one.txt": "1\n" },
-			{ pull: { review: "REVIEW_REQUIRED" } },
-		);
+		const pick = forge.pull("Unapproved", { "one.txt": "1\n" }, { pull: { review: "REVIEW_REQUIRED" } });
 		expect(await pass()).toEqual([]);
 		expect(shown(forge)).toEqual({ 1: "queued Waiting" });
-		const run = forge.repo
-			.checkRuns!.filter((item) => item.name === QUEUE_CHECK)
-			.at(-1)!;
-		expect(String(run.output.summary)).toContain(
-			"an approving review, which main requires",
-		);
+		const run = forge.repo.checkRuns!.filter((item) => item.name === QUEUE_CHECK).at(-1)!;
+		expect(String(run.output.summary)).toContain("an approving review, which main requires");
 		pick.review = "APPROVED";
 		expect(await pass()).toEqual(["building 1"]);
 	});
 
 	test("a waiting pick's check follows what it still waits for", async () => {
 		const { forge, pass } = setup();
-		const pick = forge.pull(
-			"Both",
-			{ "one.txt": "1\n" },
-			{ pull: { review: "REVIEW_REQUIRED", runs: [] } },
-		);
+		const pick = forge.pull("Both", { "one.txt": "1\n" }, { pull: { review: "REVIEW_REQUIRED", runs: [] } });
 		const summary = () =>
-			String(
-				forge.repo
-					.checkRuns!.filter((item) => item.name === QUEUE_CHECK)
-					.at(-1)!.output.summary,
-			);
+			String(forge.repo.checkRuns!.filter((item) => item.name === QUEUE_CHECK).at(-1)!.output.summary);
 		await pass();
 		expect(summary()).toContain(
 			"the required check or workflow `test` to pass, an approving review, which main requires",
 		);
 		pick.review = "APPROVED";
 		await pass();
-		expect(summary()).toContain(
-			"the required check or workflow `test` to pass.",
-		);
+		expect(summary()).toContain("the required check or workflow `test` to pass.");
 		expect(summary()).not.toContain("approving review");
 	});
 
@@ -659,12 +456,7 @@ describe.skipIf(process.platform === "win32")("the watcher's own queue", () => {
 		forge.pull("Two", { "two.txt": "2\n" });
 		one.labels = ["quest:active"];
 		// A build a crashed daemon pushed but never recorded, still running.
-		git(
-			forge.origin,
-			"update-ref",
-			`refs/heads/${queueBranch("main", 9)}`,
-			forge.main(),
-		);
+		git(forge.origin, "update-ref", `refs/heads/${queueBranch("main", 9)}`, forge.main());
 		(forge.repo.actionRuns ??= []).push({
 			id: 99,
 			name: "Queue",
@@ -678,17 +470,9 @@ describe.skipIf(process.platform === "win32")("the watcher's own queue", () => {
 		expect(await pass()).toEqual(["building 2"]);
 		expect(forge.repo.actionRuns![0].conclusion).toBe("cancelled");
 		expect(
-			spawnSync("git", [
-				"-C",
-				forge.origin,
-				"rev-parse",
-				`refs/heads/${queueBranch("main", 9)}`,
-			]).status,
+			spawnSync("git", ["-C", forge.origin, "rev-parse", `refs/heads/${queueBranch("main", 9)}`]).status,
 		).not.toBe(0);
-		expect(shown(forge)).toEqual({
-			1: "queued Held",
-			2: "in_progress Building on main",
-		});
+		expect(shown(forge)).toEqual({ 1: "queued Held", 2: "in_progress Building on main" });
 	});
 
 	test("a drop interrupted before its comment is finished on the next pass, once", async () => {
@@ -698,28 +482,20 @@ describe.skipIf(process.platform === "win32")("the watcher's own queue", () => {
 		report(forge, 1, "FAILURE", "boom\n");
 		// GitHub refuses the comment once, after the drop disarmed the PR.
 		refuse.push(
-			(url, init) =>
-				url.endsWith("/issues/1/comments") &&
-				init?.method !== "GET" &&
-				init?.body !== undefined,
+			(url, init) => url.endsWith("/issues/1/comments") && init?.method !== "GET" && init?.body !== undefined,
 		);
 		await expect(pass()).rejects.toThrow();
 		expect(one.landing).toBe(false);
 		expect(await pass()).toEqual(["removed 1"]);
 		expect(await pass()).toEqual([]);
-		expect(
-			one.comments!.filter(({ body }) =>
-				body.includes("the queue removed this pull request"),
-			),
-		).toHaveLength(1);
+		expect(one.comments!.filter(({ body }) => body.includes("the queue removed this pull request"))).toHaveLength(
+			1,
+		);
 	});
 
 	test("drops a pick's list links to a quest the base finished, in the tested and the landed head", async () => {
 		const { forge, pass } = setup();
-		forge.advance({
-			"quest/m0/launch.md": LAUNCH(["a", "b"]),
-			"quest/m0/b.md": QUEST("B"),
-		});
+		forge.advance({ "quest/m0/launch.md": LAUNCH(["a", "b"]), "quest/m0/b.md": QUEST("B") });
 		const pull = forge.pull("Plan c", {
 			"quest/m0/launch.md": LAUNCH(["a", "b", "c"]),
 			"quest/m0/c.md": `${QUEST("C")}\n## Required\n\n- [B](/quest/m0/b.md) - b first\n`,
@@ -727,27 +503,18 @@ describe.skipIf(process.platform === "win32")("the watcher's own queue", () => {
 		});
 		const pin = pull.head!;
 		// The base finishes b after the PR was queued, leaving both of its links to b dangling.
-		forge.advance({
-			"quest/m0/launch.md": LAUNCH(["a"]),
-			"quest/m0/b.md": null,
-		});
+		forge.advance({ "quest/m0/launch.md": LAUNCH(["a"]), "quest/m0/b.md": null });
 		const base = forge.main();
 		expect(await pass()).toEqual(["building 1"]);
 		report(forge, 1, "SUCCESS");
 		expect(await pass()).toEqual(["landed 1"]);
 		// c is no longer blocked, and a keeps its other link.
-		expect(git(forge.origin, "show", "main:quest/m0/c.md")).toBe(
-			QUEST("C").trim(),
-		);
+		expect(git(forge.origin, "show", "main:quest/m0/c.md")).toBe(QUEST("C").trim());
 		expect(git(forge.origin, "show", "main:quest/m0/a.md")).toBe(
 			`${QUEST("A")}\n## Related\n\n- [C](/quest/m0/c.md) - c`,
 		);
-		expect(git(forge.origin, "show", "-s", "--format=%P", pull.head!)).toBe(
-			`${pin} ${base}`,
-		);
-		expect(
-			git(forge.origin, "show", "-s", "--format=%B", pull.head!),
-		).toContain(
+		expect(git(forge.origin, "show", "-s", "--format=%P", pull.head!)).toBe(`${pin} ${base}`);
+		expect(git(forge.origin, "show", "-s", "--format=%B", pull.head!)).toContain(
 			"Drop links to quests the base finished from quest/m0/a.md, quest/m0/c.md.",
 		);
 	});
@@ -758,12 +525,7 @@ describe.skipIf(process.platform === "win32")("the watcher's own queue", () => {
 		const two = forge.pull("Two", { "two.txt": "2\n" });
 		intercept.push((url) =>
 			url.endsWith("/pulls/1/merge")
-				? Promise.resolve(
-						Response.json(
-							{ message: "Resource not accessible by integration" },
-							{ status: 403 },
-						),
-					)
+				? Promise.resolve(Response.json({ message: "Resource not accessible by integration" }, { status: 403 }))
 				: undefined,
 		);
 		await pass();
@@ -772,9 +534,7 @@ describe.skipIf(process.platform === "win32")("the watcher's own queue", () => {
 		expect(forge.merges).toEqual([]);
 		expect(one.autoMerge).toBeFalsy();
 		expect(one.merged).toBeFalsy();
-		expect(forge.comment(1)).toContain(
-			"Resource not accessible by integration",
-		);
+		expect(forge.comment(1)).toContain("Resource not accessible by integration");
 		// The next pick still builds and lands.
 		expect(two.autoMerge).not.toBeNull();
 		intercept.length = 0;
