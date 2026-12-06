@@ -3,7 +3,7 @@ description: Use when a reviewed PR is picked to land, to check readiness and qu
 guide: Deletion, Contributors, Summaries, Questions
 ---
 
-Run inline in the picking session (never a subagent). Never fix, push, or wait on GitHub; hand work back to `/quest-iterate`. Release any hold you hold on the PR first (`quest release <pr> <token>`).
+Requires write access to the PR's base repository; stop and report if you lack it (non-maintainers cannot queue or merge upstream PRs). Run inline in the picking session (never a subagent). Never fix, push, or wait on GitHub; hand work back to `/quest-iterate`. Release any hold you hold on the PR first (`quest release <pr> <token>`).
 
 1. **Inspect** the PR (argument or current branch) with `quest status <pr>`. Stop if another session holds it.
 2. **Check landability**:
