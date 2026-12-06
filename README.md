@@ -3287,7 +3287,9 @@ On the visibility server, run `kixel-quest-breakage-override decision.json`
 with the server's `CLICKHOUSE_URL`, `CLICKHOUSE_USER` and `CLICKHOUSE_PASSWORD`
 after the schema is current. Find the original attribution and its GitHub
 repository IDs in `v_reported_breakages`. An incident target uses its owning
-repository ID and incident name.
+repository ID and incident name. The command refuses a target with no indexed
+fix: a decision replaces the whole row, so correct an open incident after its
+fix merges.
 
 ```json
 {

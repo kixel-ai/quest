@@ -1644,6 +1644,17 @@ test("clearing an incident ID preserves sibling incidents sharing the same pair"
 	expect(await listed()).toEqual([{ ...first, incident: "" }, second]);
 });
 
+test("a decision refuses an incident with no indexed fix", async () => {
+	const repository = [1713, "kq/edit-open"] as const;
+	await installed("kq", [[...repository]]);
+	await insert(db, "breakage_reports", [
+		breakage({ repository: repository[1], repository_id: repository[0], incident: "open", fix: 0, sender: 42 }),
+	]);
+	const decision = JSON.stringify({ target: { repository: repository[0], incident: "open" }, replacement: null });
+	await expect(override(db, decision)).rejects.toThrow("target has no indexed fix");
+	expect(await rows(db, "SELECT 1 FROM breakage_overrides WHERE source.1 = 1713")).toEqual([]);
+});
+
 test("replacing an incident suppresses the bare attribution it previously absorbed", async () => {
 	const repository = [1712, "kq/edit-destination"] as const;
 	await installed("kq", [[...repository]]);

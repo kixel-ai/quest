@@ -197,6 +197,8 @@ export async function override(db: Connection, input: string): Promise<void> {
 		if (candidates.length !== 1)
 			throw new Error(`target must resolve to one reported breakage, found ${candidates.length}`);
 		reported = candidates[0]!;
+		// A decision replaces the whole row, so correcting an open incident would hide its first fix.
+		if (reported.fix === 0) throw new Error("target has no indexed fix; correct it after its fix merges");
 		sourcePair = (await absorbedPair(db, source)) ?? sourcePair;
 	}
 	const removed = decision.replacement === null;
