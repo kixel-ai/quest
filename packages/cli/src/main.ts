@@ -2416,7 +2416,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"A fork whose upstream keeps the quest tree records on its upstream's PR, or, with none there, on the fork's own open PR from the branch into the same base; " +
 				"that PR posts below only where Kixel Quest serves the fork, else it prints `; post skipped: <why>` and its status alone records the run, or, for a token that cannot push, nothing does and it prints `record skipped: <why>`. " +
 				"It then posts the run to Kixel Quest (POST /reviews, QUEST_KIXEL_URL naming another), and prints `record <url>`: the head, the base and merge base, the risk tier and reason, the classifier's tier and who set it, " +
-				"and each reviewer's round, its seat (pick or second, plus third in historical records), session, round number, score and rationale, and findings with their file, line, and severity. " +
+				"this quest's version, and each reviewer's round, its seat (pick or second, plus third in historical records), session, round number, score and rationale, and findings with their file, line, and severity. " +
 				"The interim status's node ID lets quest status identify the stored post. Its numeric ID orders one person's reviewer sessions in a seat. The post goes " +
 				"with the outcome of each finding of an earlier posted round that this run fixed, refuted, carried forward, or dropped with --new. A carried or dropped finding is marked superseded. Outcomes go to the PR that held the finding and are kept for the branch's next post when the post fails. Notes are not posted. " +
 				"Kixel Quest counts a run toward merging only when its poster can push, and quest status reads the review from its quest review commit status; the PR body is left as is. " +

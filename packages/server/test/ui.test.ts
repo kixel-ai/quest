@@ -1300,6 +1300,7 @@ test("host uploads, late events and record retries reach the distilled operation
 		shell,
 		split: null,
 		routing: null,
+		rulesVersion: "dev",
 	});
 	const records = {
 		repositoryId: 1,

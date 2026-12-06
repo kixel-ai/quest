@@ -18,6 +18,7 @@ import { CLOCK_SKEW, GitHub, link, object, repositoryPath, string } from "@kixel
 import { pullAuthor } from "@kixel-ai/quest-core/github/signals";
 import { REVIEW_CONTEXT, attestation, reviewTarget } from "@kixel-ai/quest-core/github/review-trust";
 import { git } from "./git";
+import { version } from "./version";
 import type { Fork } from "./usage";
 import { contains } from "./land";
 import { requireRemote } from "./github";
@@ -851,6 +852,7 @@ export function reviewRun(
 			riskFile: riskFileId(risk.classified.riskFile),
 		},
 		outcome: runOutcome(reviewed),
+		rulesVersion: version,
 		rounds: reviewed.rounds.map((round) => ({
 			harness: round.reviewer,
 			model: round.model,

@@ -171,6 +171,11 @@ export interface SessionRecord {
 	split: null;
 	/** What `quest` routed it for; null for a session `quest` did not route, as one a person opened. */
 	routing: Routing | null;
+	/**
+	 * The version of the `quest` whose rules it ran under, as its stop hook queued it, else `unknown`; absent from a
+	 * sender older than the field, and from a record bound for the legacy Worker, which refuses it.
+	 */
+	rulesVersion?: string;
 }
 
 /**
@@ -201,7 +206,10 @@ const {
 	repository: ownerRepo,
 } = parser("session record");
 
-/** `value` as a record, failing on any missing, extra, or ill-typed field, so a store never keeps one in part. */
+/**
+ * `value` as a record, failing on any missing, extra, or ill-typed field, so a store never keeps one in part; only
+ * `turns` and `rulesVersion` may be absent, which senders older than them leave out.
+ */
 export function parseRecord(value: unknown): SessionRecord {
 	if (!isObject(value)) return fail("not an object");
 	const keys = [
@@ -224,6 +232,7 @@ export function parseRecord(value: unknown): SessionRecord {
 		"shell",
 		"split",
 		"routing",
+		"rulesVersion",
 	];
 	exact(value, keys, "the record");
 	const pulls = Array.isArray(value.pulls) ? value.pulls : fail("pulls");
@@ -281,6 +290,7 @@ export function parseRecord(value: unknown): SessionRecord {
 		shell: shell?.map(parseGroup) ?? null,
 		split: value.split === null ? null : fail("a split"),
 		routing: value.routing === null ? null : parseRouting(value.routing),
+		...(value.rulesVersion === undefined ? {} : { rulesVersion: text(value.rulesVersion, "rules version") }),
 	};
 	if (new Set(record.pulls).size !== record.pulls.length) fail("a PR listed twice");
 	if (Date.parse(record.end) < Date.parse(record.start)) fail("it ends before it starts");

@@ -505,9 +505,12 @@ test("the backfill imports every log once, and a second run changes nothing", as
 		tests: 8,
 		decisions: 2,
 	});
-	expect(await select("SELECT session, cost, size, host FROM sessions FINAL ORDER BY session")).toEqual([
-		{ session: "s0", cost: 2, size: null, host: BACKFILL_HOST },
-		{ session: "s1", cost: 3, size: "M", host: BACKFILL_HOST },
+	// The legacy Worker's records carry no quest version; v_priced_sessions reads it through v_sessions.
+	expect(
+		await select("SELECT session, cost, size, rules_version, host FROM v_priced_sessions ORDER BY session"),
+	).toEqual([
+		{ session: "s0", cost: 2, size: null, rules_version: "unknown", host: BACKFILL_HOST },
+		{ session: "s1", cost: 3, size: "M", rules_version: "unknown", host: BACKFILL_HOST },
 	]);
 	expect(await select("SELECT host FROM heartbeats FINAL")).toEqual([{ host: "desktop" }]);
 	expect(
