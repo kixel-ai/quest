@@ -276,6 +276,20 @@ export interface Pull {
 	base: { ref: string };
 }
 
+/** An open issue or pull request as GitHub's REST issues listing gives it: a pull request's has `pull_request`. */
+interface Issue {
+	number: number;
+	title: string;
+	html_url: string;
+	created_at: string;
+	user: { login: string } | null;
+	labels: ({ name: string } | string)[];
+	pull_request?: unknown;
+}
+
+/** The label `/quest-import` puts on an issue once a quest tracks it. */
+const QUEST_LABEL = "quest";
+
 interface TreeEntry {
 	path: string;
 	type: string;
@@ -1354,6 +1368,7 @@ export class Repository extends DurableObject<Env> {
 			if (await this.#readPulls(info, client, daily ? "daily" : "conditional", Date.parse(today)))
 				await this.ctx.storage.put(stale);
 			if (daily) await this.#readClosed(info, client, full);
+			await this.#readIssues(info, client);
 			const claims = daily || (await this.ctx.storage.get<boolean>("claims:stale")) === true;
 			await this.#readClaims(info, client, claims ? "always" : "changed");
 			await this.#quests(info, now);
@@ -2322,7 +2337,10 @@ export class Repository extends DurableObject<Env> {
 					for (const number of new Set(marks.checked))
 						if (!whole.has(number)) await this.#refresh(info, client, number, bases, probes);
 				}
-				if (marks.all) await this.#readClosed(info, client, true);
+				if (marks.all) {
+					await this.#readClosed(info, client, true);
+					await this.#readIssues(info, client);
+				}
 				// Reading every PR again may find one that opened or closed without its webhook.
 				const stale = (await this.ctx.storage.get<boolean>("claims:stale")) === true;
 				if (marks.all || marks.statuses || marks.claims || stale) await this.#readClaims(info, client, "always");
@@ -2770,6 +2788,49 @@ export class Repository extends DurableObject<Env> {
 		for (const number of known.keys()) if (!open.has(number)) await this.#readPull(info, client, number);
 		await this.ctx.storage.put("etag:pulls", listed.etags);
 		return true;
+	}
+
+	/**
+	 * Reads the open issues no quest tracks yet, those without the `quest` label, replacing the repository's rows when
+	 * the listing changed by ETag. GitHub answers 410 for a repository with issues disabled, which has none.
+	 */
+	async #readIssues(info: Info, client: Cached): Promise<void> {
+		const path = `${this.#path(info)}/issues?state=open&per_page=100`;
+		let listed: { items: Issue[]; etags: Record<string, string> } | null;
+		try {
+			listed = await client.changed<Issue>(
+				path,
+				(await this.ctx.storage.get<Record<string, string>>("etag:issues")) ?? {},
+			);
+		} catch (err) {
+			if (!(err instanceof GitHubError && err.status === 410)) throw err;
+			listed = { items: [], etags: {} };
+		}
+		if (listed === null) return;
+		const untriaged = listed.items.filter(
+			(issue) =>
+				issue.pull_request === undefined &&
+				!issue.labels.some((label) => (typeof label === "string" ? label : label.name).toLowerCase() === QUEST_LABEL),
+		);
+		const rows = untriaged
+			.map((issue) => [issue.number, issue.title, issue.html_url, issue.user?.login ?? null, issue.created_at] as const)
+			.sort((a, b) => a[0] - b[0]);
+		const { results: kept } = await this.#db
+			.prepare("SELECT number, title, url, author, created_at FROM issues WHERE repository_id = ? ORDER BY number")
+			.bind(info.id)
+			.all<Record<string, unknown>>();
+		// A listing that changed only by a pull request leaves the rows, and the pages showing them, as they were.
+		if (JSON.stringify(kept.map((row) => Object.values(row))) !== JSON.stringify(rows)) {
+			const insert = this.#db.prepare(
+				"INSERT INTO issues (repository_id, number, title, url, author, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+			);
+			await this.#db.batch([
+				this.#db.prepare("DELETE FROM issues WHERE repository_id = ?").bind(info.id),
+				...rows.map((row) => insert.bind(info.id, ...row)),
+			]);
+			this.#changed = true;
+		}
+		await this.ctx.storage.put("etag:issues", listed.etags);
 	}
 
 	/**

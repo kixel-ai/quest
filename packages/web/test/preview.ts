@@ -223,6 +223,10 @@ async function seed(env: Env, ctx: ExecutionContext): Promise<void> {
 		if (r.gate) repo.required = ["quest land", "ci"];
 		// A ruleset the App may not bypass, which the inbox reports apart from the cards.
 		if (r.broken) repo.bypass = false;
+		// Open issues: some no quest tracks yet, and one that a quest does.
+		for (let i = 0; i < 1 + (r.id % 3); i++)
+			github.issues.set(`${r.id}/${++number}`, { title: title(), body: "", state: "OPEN" });
+		github.issues.set(`${r.id}/${++number}`, { title: title(), body: "", state: "OPEN", labels: ["quest"] });
 	}
 	for (const [account, id] of Object.entries(INSTALLATIONS)) {
 		const repositories = new Set<number>(REPOS.filter((r) => r.owner === account).map((r) => r.id));

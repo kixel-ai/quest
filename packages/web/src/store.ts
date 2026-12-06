@@ -154,7 +154,7 @@ export const TABLES = [
 	"quest_history",
 ] as const;
 
-/** The index's schema, as D1 held it but for references to D1's own tables. */
+/** The index's schema: the tables D1 held, but for references to D1's own tables, and the open issues read since. */
 export const SCHEMA = `
 CREATE TABLE IF NOT EXISTS github_webhook_routes (
 	reset INTEGER NOT NULL,
@@ -230,6 +230,16 @@ CREATE TABLE IF NOT EXISTS pulls (
 	PRIMARY KEY (repository_id, number)
 );
 CREATE INDEX IF NOT EXISTS pulls_head ON pulls (repository_id, head_sha);
+-- Each open issue without the \`quest\` label, which \`/quest-import\` has yet to triage, as the sweep last listed them.
+CREATE TABLE IF NOT EXISTS issues (
+	repository_id INTEGER NOT NULL,
+	number INTEGER NOT NULL,
+	title TEXT NOT NULL,
+	url TEXT NOT NULL,
+	author TEXT,
+	created_at TEXT NOT NULL,
+	PRIMARY KEY (repository_id, number)
+);
 CREATE TABLE IF NOT EXISTS claims (
 	repository_id INTEGER NOT NULL,
 	branch TEXT NOT NULL,

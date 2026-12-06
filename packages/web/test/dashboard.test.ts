@@ -170,6 +170,11 @@ beforeEach(async () => {
 	// A claim by branch alone, with no PR.
 	github.setBranch(EXAMPLE, "quest/m0/blocked", "b".repeat(40));
 
+	// Issues: one untriaged, one a quest tracks (its label in any case), and one closed.
+	github.issues.set(`${EXAMPLE}/20`, { title: "Untriaged bug", body: "", state: "OPEN" });
+	github.issues.set(`${EXAMPLE}/21`, { title: "Tracked", body: "", state: "OPEN", labels: ["bug", "Quest"] });
+	github.issues.set(`${EXAMPLE}/22`, { title: "Closed", body: "", state: "CLOSED" });
+
 	await github.createRepo(OTHER, "kixel-ai", "other", OTHER_TREE);
 	github.memberships.set("kixel-ai/bob", "none");
 	github.setPull(OTHER, { number: 1, draft: true });
@@ -239,6 +244,43 @@ test("the home page counts every state in total, each repository's attention ite
 		const list = main(await alice.page(href));
 		expect((list.match(/<li>/g) ?? []).length, href).toBe(n);
 	}
+});
+
+test("the backlog counts each repository's untriaged issues and its open PRs as draft, ready, or merging", async () => {
+	const alice = await installed();
+	const home = await alice.page();
+	const expected = {
+		"moq-dev/example": { issue: 1, draft: 2, ready: 3, merging: 2 },
+		"kixel-ai/other": { issue: 0, draft: 1, ready: 1, merging: 0 },
+	};
+	for (const [repo, n] of Object.entries(expected)) {
+		expect(count(home, "issue", undefined, repo), `${repo} issues`).toBe(n.issue);
+		for (const state of ["draft", "ready", "merging"] as const)
+			expect(count(home, "open", state, repo), `${repo} ${state}`).toBe(n[state]);
+	}
+	expect(count(home, "issue")).toBe(1);
+	expect(count(home, "open", "draft")).toBe(3);
+	expect(count(home, "open", "ready")).toBe(4);
+	expect(count(home, "open", "merging")).toBe(2);
+
+	const issues = main(await alice.page("/list?kind=issue"));
+	expect(issues).toContain('href="https://github.com/moq-dev/example/issues/20"');
+	expect(issues).toContain("#20 Untriaged bug");
+	expect(issues).not.toContain("Tracked");
+	expect(issues).not.toContain("Closed");
+	const merging = main(await alice.page("/list?kind=open&state=merging"));
+	expect([...merging.matchAll(/<li><div[^>]*><a href="([^"]+)"/g)].map((m) => m[1])).toEqual([
+		"/example/5",
+		"/example/6",
+	]);
+
+	// Labelling the issue `quest` takes it off the backlog at the next sweep.
+	const untriaged = github.issues.get(`${EXAMPLE}/20`);
+	if (!untriaged) throw new Error("no issue 20");
+	untriaged.labels = ["quest"];
+	await object(EXAMPLE).sweep(Date.now());
+	await settle();
+	expect(count(await alice.page(), "issue")).toBe(0);
 });
 
 test("the stuck lists say what each waits on, why it was dropped, and how long each claim has been quiet", async () => {
