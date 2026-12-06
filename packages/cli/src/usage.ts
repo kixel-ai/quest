@@ -1144,7 +1144,8 @@ function inRepositories(
  * The PR branch `name`, reached at `first`, headed for `session` at `at`, epoch ms, by the repositories and preference
  * {@link attribute} uses among the PRs opened by `at` and still open at `first`, so an answer after the PR merges
  * still names it; or null when none did or the session's repositories `known` are unknown, since a branch name alone
- * may be another fork's.
+ * may be another fork's. A closed PR is skipped once another from its repository and branch opened after it closed
+ * and by `at`, since a session reusing the branch for the rest of the work answers for the replacement.
  */
 export function headedAt(
 	pulls: Pull[],
@@ -1156,7 +1157,17 @@ export function headedAt(
 	at: number,
 ): Pull | null {
 	if (known === null) return null;
-	const branches = byBranch(pulls.filter((each) => each.created <= at));
+	const opened = pulls.filter((each) => each.created <= at);
+	const replaced = (pull: Pull) =>
+		pull.closed !== null &&
+		opened.some(
+			(each) =>
+				each.branch === pull.branch &&
+				each.repository !== null &&
+				each.repository === pull.repository &&
+				each.created > (pull.closed ?? 0),
+		);
+	const branches = byBranch(opened.filter((each) => !replaced(each)));
 	for (const reached of inRepositories(session, known, start, name, first)) {
 		const found = headed(branches, reached);
 		if (found) return found;

@@ -367,6 +367,30 @@ describe("askedDecisions", () => {
 		// One already closed when the session reached the branch names none.
 		expect(on([merged("2026-11-06T08:30:00Z")])).toEqual([null]);
 	});
+
+	test("names the replacement once the session reuses a merged PR's branch for a new one", () => {
+		const at = (time: string) => Date.parse(time);
+		const path = transcript(
+			...asked("q1", "2026-11-06T10:05:00Z", 1_000, [question("A?", "A", ["x (Recommended)"])], { "A?": "x" }),
+		);
+		const branches = [{ name: "quest/m0/a", first: at("2026-11-06T09:00:00Z"), last: at("2026-11-06T10:30:00Z") }];
+		const merged: Pull = { ...pull(7, BODY), state: "merged", closed: at("2026-11-06T09:30:00Z") };
+		const replacement = (created: string, repository = "acme/proj"): Pull => ({
+			...pull(8, BODY),
+			url: "https://github.com/acme/proj/pull/8",
+			repository,
+			created: at(created),
+		});
+		const on = (pulls: Pull[]) => build([path], "implementing", { branches }, { pulls }).map((d) => d.number);
+		// The post-merge follow-up: no replacement yet, so the merged PR keeps the answer.
+		expect(on([merged])).toEqual([7]);
+		// The reused branch: a replacement opened after the merge and by the answer takes it.
+		expect(on([merged, replacement("2026-11-06T09:45:00Z")])).toEqual([8]);
+		// One opened only after the answer leaves it on the merged PR.
+		expect(on([merged, replacement("2026-11-06T10:10:00Z")])).toEqual([7]);
+		// Another fork's PR from a branch of the same name replaces nothing.
+		expect(on([merged, replacement("2026-11-06T09:45:00Z", "stranger/proj")])).toEqual([7]);
+	});
 });
 
 test("a typed acceptance of the recommendation agrees, and an Accept option is a review acceptance", () => {
