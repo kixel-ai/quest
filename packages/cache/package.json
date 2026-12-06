@@ -3,7 +3,7 @@
 	"private": true,
 	"type": "module",
 	"scripts": {
-		"test": "node ../../node_modules/vitest/vitest.mjs run"
+		"test": "\"${NODE_BIN:-node}\" ../../node_modules/vitest/vitest.mjs run"
 	},
 	"devDependencies": {
 		"@cloudflare/vitest-plugin": "1.10.0",

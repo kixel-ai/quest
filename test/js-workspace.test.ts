@@ -169,3 +169,60 @@ test("a package reads the files its sources name outside its tree, and the sourc
 		"shared/x.js",
 	]);
 });
+
+test("a dependent reads what its workspace dependencies' sources read outside them, but not their bench/'s", () => {
+	const files = {
+		...jsFiles(
+			{
+				"packages/a": { name: "a" },
+				"packages/c": { name: "c", dependencies: { a: "workspace:*" } },
+			},
+			{},
+		),
+		"packages/a/src/index.ts": 'import { util } from "../../../shared/util.js";\n',
+		"packages/a/bench/run.ts": 'import "../../../bench-data/x";\n',
+		"shared/util.ts": "export const util = 1;\n",
+		"bench-data/x.ts": "",
+	};
+	const byName = Object.fromEntries(discover(files).packages.map((each) => [each.name, each]));
+	// A `.js` specifier loads the TypeScript source.
+	expect(byName.a!.reads).toEqual(["bench-data/x", "bench-data/x.ts", "shared/util.js", "shared/util.ts"]);
+	expect(byName.c!.reads).toEqual(["shared/util.js", "shared/util.ts"]);
+});
+
+test("a workspace: path spec links the package it names, under an alias", () => {
+	const files = jsFiles(
+		{
+			"packages/ui-kit": { name: "ui-kit" },
+			"packages/app": { name: "app", dependencies: { ui: "workspace:../ui-kit" } },
+		},
+		{},
+	);
+	const app = discover(files).packages.find(({ name }) => name === "app")!;
+	expect(app.dirs).toEqual(["packages/app", "packages/ui-kit"]);
+});
+
+test("a glob skips an unnamed manifest, such as a fixture's, and an unscoped uppercase name is refused", () => {
+	const files = {
+		...jsFiles({ "packages/a": { name: "a" } }, {}),
+		"packages/fixture/package.json": '{"type":"module"}',
+	};
+	expect(discover(files).packages.map(({ name }) => name)).toEqual(["a"]);
+	expect(() => discover(jsFiles({ "packages/a": { name: "Utils" } }, {}))).toThrow(
+		'workspace packages/a\'s package "Utils" is not a valid npm package name',
+	);
+});
+
+test("a git lock entry's dependencies, which it lists before its hash, join the closure", () => {
+	const files = jsFiles(
+		{ "packages/a": { name: "a", dependencies: { foo: "github:org/foo" } } },
+		{ lodash: { resolution: "lodash@4.0.0" } },
+	);
+	const lock = parseBunLock(files["bun.lock"]!) as { packages: Record<string, unknown> };
+	lock.packages.foo = ["foo@github:org/foo#abc", { dependencies: { lodash: "^4" } }, "org-foo-abc"];
+	files["bun.lock"] = JSON.stringify(lock);
+	expect(discover(files).packages[0]!.packages).toEqual([
+		"foo@github:org/foo#abc org-foo-abc",
+		"lodash@4.0.0 sha512-lodash@4.0.0",
+	]);
+});

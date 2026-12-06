@@ -2203,3 +2203,46 @@ test.if(posix)("an opted-in JS workspace run logs each scoped package's savings"
 		{ unit: "test:b", task: "test", crate: "b", outcome: "skipped-diff" },
 	]);
 });
+
+test.if(posix)("a package whose locked packages change while it runs records no pass", async () => {
+	const dir = repository({
+		"flake.nix": "{}",
+		...jsWorkspaceFiles(),
+		"packages/a/src/index.ts": "",
+		"packages/b/src/index.ts": "",
+		"packages/c/src/index.ts": "",
+		// An install meanwhile, which bumps b's lock package without touching any manifest.
+		"quest.toml":
+			'[tests.test]\ntier = "pr"\nworkspace = "js"\nrun = "sed -i.bak s/left-pad@1.0.0/left-pad@1.0.1/g bun.lock && rm bun.lock.bak"\n',
+	});
+	const env = { XDG_CACHE_HOME: tempDir() };
+	const out = await runIn(dir, { all: true, cache: true }, env);
+	expect(out.code, out.stderr).toBe(0);
+	expect(out.stderr).toContain("quest: test:b is not cached, since its locked packages changed while it ran\n");
+	expect(
+		cachedPasses(env)
+			.map((pass) => pass.crate)
+			.sort(),
+	).toEqual(["@s/a", "c"]);
+});
+
+test.if(posix)("a nested package's testsuites never pass for the package holding it", async () => {
+	const dir = repository({
+		"flake.nix": "{}",
+		...jsFiles(
+			{ "packages/a": { name: "a" }, "packages/a/nested": { name: "n" } },
+			{},
+			{ workspaces: ["packages/**"] },
+		),
+		"packages/a/src/index.ts": "",
+		"run.sh": `mkdir -p out\nprintf '<testsuites><testsuite name="packages/a/nested/x.test.ts"><testcase name="t"/></testsuite></testsuites>' > out/junit.xml\n`,
+		".gitignore": "out/\n",
+		"quest.toml":
+			'[tests.test]\ntier = "pr"\nrun = "bash run.sh"\nworkspace = "js"\nexclude_units = ["n"]\njunit = "out/junit.xml"\n',
+	});
+	const out = await runIn(dir, { all: true });
+	expect(out.code).toBe(1);
+	expect(out.stderr).toContain(
+		'quest: test:a failed in 0.0s: its JUnit report has tests of "n", outside the packages',
+	);
+});

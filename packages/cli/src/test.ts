@@ -1082,6 +1082,8 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 			 * Why `unit`'s inputs, or those of the tasks it runs after, are no longer what its digest named, read
 			 * again from `files` once it ran, or null when they are.
 			 */
+			/** The JS workspace read again from each listing a batch's passes are checked against, once per batch. */
+			const rediscovered = new WeakMap<TreeFile[], JsWorkspace>();
 			const changedSince = (unit: Unit, files: TreeFile[]): string | null => {
 				// Its prerequisites' digests are read again too, since their inputs, such as a Cargo configuration, may
 				// have changed while it ran.
@@ -1095,7 +1097,23 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 					const again = digestOf!(each, files, fresh);
 					fresh.set(each, "digest" in again ? again.digest : null);
 				}
-				return fresh.get(unit) === unit.digest ? null : "its inputs changed while it ran";
+				if (fresh.get(unit) !== unit.digest) return "its inputs changed while it ran";
+				// A JS package's digest names the lock packages discovery resolved, which an install meanwhile may
+				// have changed under its tests.
+				if (unit.task.workspace === "js") {
+					let workspace = rediscovered.get(files);
+					if (workspace === undefined) {
+						workspace = jsWorkspace(
+							top,
+							files.map(({ path }) => path),
+						);
+						rediscovered.set(files, workspace);
+					}
+					const again = workspace.packages.find(({ name }) => name === unit.member!.name);
+					if (JSON.stringify(again?.packages) !== JSON.stringify(unit.member!.packages))
+						return "its locked packages changed while it ran";
+				}
+				return null;
 			};
 			/** Run `batch`, one task's units, as one process: a whole task, or a workspace task's misses. */
 			const start = (batch: Unit[]) => {
@@ -1175,7 +1193,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 							((status === null && problems.length === 0) ||
 								collected.valid.some((each) => each.name === "junit.xml"))
 						) {
-							const attributed = attribute(batch, collected.valid);
+							const attributed = attribute(batch, collected.valid, js?.packages ?? []);
 							if ("problem" in attributed) problems.push(attributed.problem);
 							else {
 								reports = attributed;
@@ -1390,11 +1408,16 @@ function declared(task: ManifestTask): { path: string; name: "junit.xml" | "metr
  * package's directory; or why the report names a unit the batch did not run, such as a command that ignored the
  * selection.
  */
-function attribute(batch: Unit[], valid: Collected["valid"]): Map<Unit, TaskResult["reports"]> | { problem: string } {
+function attribute(
+	batch: Unit[],
+	valid: Collected["valid"],
+	packages: readonly JsPackage[],
+): Map<Unit, TaskResult["reports"]> | { problem: string } {
 	const junit = valid.find((each) => each.name === "junit.xml");
 	if (junit === undefined) return new Map(batch.map((unit) => [unit, []]));
 	const js = batch[0]!.task.workspace === "js";
-	const dirs = js ? batch.map((unit) => [(unit.member as JsPackage).dir, unit.member!.name] as const) : [];
+	// Every package of the workspace, so a nested package's suites never pass for the package holding it.
+	const dirs = packages.map(({ dir, name }) => [dir, name] as const);
 	const owner = (suite: string): string => {
 		if (!js) return suite.split("::")[0]!;
 		const path = suite.replace(/^\.\//, "");

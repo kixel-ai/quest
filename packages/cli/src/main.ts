@@ -381,7 +381,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"workspace packages it depends on, the files its sources name outside it by relative path and the " +
 				"sources those import, and the bun.lock packages its closure resolves to. Misses run at once with " +
 				"QUEST_UNITS naming them and QUEST_BUN_FILTERS holding a --filter=<package> for each, such as bun run " +
-				"$QUEST_BUN_FILTERS test; a junit report written from the repository root gives each package the " +
+				"--elide-lines=0 $QUEST_BUN_FILTERS test; a junit report written from the repository root gives each package the " +
 				"testsuites whose file lies in its directory.\n\n" +
 				"A test with cache, by default a Nix test outside the nightly tier that declares no " +
 				"metrics and that no other task runs after, takes a pass this user recorded on this host for the " +

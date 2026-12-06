@@ -1974,7 +1974,8 @@ less those its `exclude_units` patterns match. Each package's name must be a
 valid lowercase npm name, and `bun.lock` must hold every package's
 dependencies as its `package.json` declares them, as `bun install
 --frozen-lockfile` checks. A change selects the packages whose files it
-touches, and the packages that depend on them through any kind of dependency;
+touches, and the packages that depend on them through any kind of dependency,
+by name or through a `workspace:` path under an alias;
 a package's own `bench/` reaches that package alone. A change to the root
 `bun.lock` takes every package, whose digests then tell which ones changed, as
 does a change that takes every crate above. The packages that miss run at once,
@@ -1993,9 +1994,11 @@ Each package's digest reads:
 
 - its own directory, and those of the workspace packages it depends on, without
   their dev-dependencies or their `bench/`
-- the files its sources name outside its directory by a relative path, such as
-  `../../cli/src/bin.ts` or a fixture directory, and each source file those
-  import by a relative path in turn, wherever it lies
+- the files its sources, and those of the workspace packages it depends on
+  but their `bench/`, name outside their directories by a relative path, such
+  as `../../cli/src/bin.ts` or a fixture directory, and each source file those
+  import by a relative path in turn, wherever it lies, a `.js` specifier
+  loading its TypeScript source
 - the `bun.lock` packages its closure resolves to, and those of the root
   package and of each workspace package whose source it reaches that way, since
   any package may load them

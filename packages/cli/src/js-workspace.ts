@@ -3,7 +3,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join, posix } from "node:path";
 
-import { isPackageUnitName } from "@kixel-ai/quest-core/core";
+import { isNpmPackageName } from "@kixel-ai/quest-core/core";
 import type { WorkspaceMember } from "./task-cache";
 
 /** One package of a JS workspace and everything its tests read. */
@@ -22,6 +22,13 @@ const DEPENDENCIES = ["dependencies", "devDependencies", "peerDependencies", "op
 /** The dependencies a package's dependents load too: all but its dev-dependencies. */
 const RUNTIME = ["dependencies", "peerDependencies", "optionalDependencies"] as const;
 const SOURCES = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"];
+/** The TypeScript sources a JavaScript specifier's extension may name. */
+const TYPED: Record<string, string[]> = {
+	".js": [".ts", ".tsx"],
+	".jsx": [".tsx"],
+	".mjs": [".mts"],
+	".cjs": [".cts"],
+};
 /** A string literal climbing out of its file's directory, like a test reading another tree's source or fixture. */
 const ESCAPING = /["'`]((?:\.\.\/)+[^"'`$?\s]*)/g;
 /** Any relative string literal, which a source file followed from another tree resolves from its own directory. */
@@ -69,8 +76,11 @@ function keyNames(key: string): string[] {
 	return names;
 }
 
-/** The directories `pattern`, a `workspaces` entry, names, from those holding a listed `package.json`. */
-function expand(pattern: string, manifests: readonly string[]): string[] {
+/**
+ * The directories `pattern`, a `workspaces` entry, names, from those holding a listed `package.json`, each with whether
+ * a glob matched it.
+ */
+function expand(pattern: string, manifests: readonly string[]): { dir: string; glob: boolean }[] {
 	const entry = posix.normalize(pattern.replace(/^\.\//, "")).replace(/\/$/, "");
 	if (entry === "." || entry === "" || entry.startsWith("../") || entry === ".." || posix.isAbsolute(entry))
 		throw new Error(`the root package.json's workspace ${JSON.stringify(pattern)} is not a directory inside it`);
@@ -81,7 +91,7 @@ function expand(pattern: string, manifests: readonly string[]): string[] {
 	if (!/[*?]/.test(entry)) {
 		if (!manifests.includes(`${entry}/package.json`))
 			throw new Error(`the root package.json's workspace ${entry} has no package.json`);
-		return [entry];
+		return [{ dir: entry, glob: false }];
 	}
 	const source = entry
 		.split("/")
@@ -97,7 +107,7 @@ function expand(pattern: string, manifests: readonly string[]): string[] {
 	const regex = new RegExp(`^${source}package\\.json$`);
 	return manifests
 		.filter((path) => regex.test(path) && !path.split("/").includes("node_modules"))
-		.map((path) => posix.dirname(path));
+		.map((path) => ({ dir: posix.dirname(path), glob: true }));
 }
 
 /**
@@ -125,7 +135,10 @@ export function jsWorkspace(top: string, listed: readonly string[]): JsWorkspace
 		throw new Error('workspace = "js" needs a list of workspaces in the root package.json');
 	const files = listed.filter((path) => existsSync(join(top, path)));
 	const manifests = files.filter((path) => path === "package.json" || path.endsWith("/package.json"));
-	const dirs = [...new Set((entries as string[]).flatMap((entry) => expand(entry, manifests)))].sort();
+	const found = new Map<string, boolean>();
+	for (const { dir, glob } of (entries as string[]).flatMap((entry) => expand(entry, manifests)))
+		found.set(dir, (found.get(dir) ?? true) && glob);
+	const dirs = [...found.keys()].sort();
 
 	if (!files.includes("bun.lock")) throw new Error('workspace = "js" reads bun.lock, which the repository lacks');
 	let lock: Lock;
@@ -140,6 +153,8 @@ export function jsWorkspace(top: string, listed: readonly string[]): JsWorkspace
 	const members = new Map<string, { dir: string; manifest: Manifest }>();
 	for (const dir of ["", ...dirs]) {
 		const manifest = json(dir === "" ? "package.json" : `${dir}/package.json`);
+		// A glob may match an unnamed manifest, such as a fixture's, which Bun leaves out of the workspace too.
+		if (dir !== "" && found.get(dir) && typeof manifest.name !== "string") continue;
 		const locked = lock.workspaces[dir];
 		const where = dir === "" ? "the root package" : `workspace ${dir}`;
 		if (locked === undefined) throw new Error(`bun.lock lacks ${where}; run bun install`);
@@ -152,7 +167,7 @@ export function jsWorkspace(top: string, listed: readonly string[]): JsWorkspace
 		if (dir === "") continue;
 		const name = manifest.name;
 		if (typeof name !== "string") throw new Error(`workspace ${dir}'s package.json names no package`);
-		if (!isPackageUnitName(name))
+		if (!isNpmPackageName(name))
 			throw new Error(
 				`workspace ${dir}'s package ${JSON.stringify(name)} is not a valid npm package name, which takes lowercase letters, digits, and - . _ and one @scope/`,
 			);
@@ -168,25 +183,45 @@ export function jsWorkspace(top: string, listed: readonly string[]): JsWorkspace
 				found = name;
 		return found;
 	};
+	const byDir = new Map([...members].map(([name, { dir }]) => [dir, name]));
+	/**
+	 * The workspace package that `from`'s dependency `dep`, declared as `spec`, links: by name, or by the path a
+	 * `workspace:` spec names, which installs it under the alias `dep`. Undefined for a lock package.
+	 */
+	const linked = (from: string, dep: string, spec: string): string | undefined => {
+		const target = spec.startsWith("workspace:") ? spec.slice("workspace:".length) : null;
+		if (target !== null && (target.startsWith(".") || target.startsWith("/")))
+			return byDir.get(posix.normalize(posix.join(members.get(from)!.dir, target)).replace(/\/$/, ""));
+		if (target === null && spec.startsWith("npm:")) return undefined;
+		return members.has(dep) ? dep : undefined;
+	};
 	/** The workspace packages `name` loads: itself, and through `fields`, then each one's runtime dependencies. */
 	const internal = (name: string, fields: readonly (typeof DEPENDENCIES)[number][]): Set<string> => {
 		const seen = new Set<string>([name]);
 		const visit = (each: string, through: readonly (typeof DEPENDENCIES)[number][]) => {
 			for (const field of through)
-				for (const dep of Object.keys(members.get(each)!.manifest[field] ?? {}))
-					if (members.has(dep) && !seen.has(dep)) {
-						seen.add(dep);
-						visit(dep, RUNTIME);
+				for (const [dep, spec] of Object.entries(members.get(each)!.manifest[field] ?? {})) {
+					const target = linked(each, dep, spec);
+					if (target !== undefined && !seen.has(target)) {
+						seen.add(target);
+						visit(target, RUNTIME);
 					}
+				}
 		};
 		visit(name, fields);
 		return seen;
 	};
 	/** Each lock entry, `name@version integrity`, the dependencies of `from` resolve to, recursively. */
 	const resolved = new Set<string>();
-	const resolve = (scope: string[], deps: Record<string, string>, required: boolean, owner: string) => {
-		for (const dep of Object.keys(deps)) {
-			if (members.has(dep)) continue;
+	const resolve = (
+		scope: string[],
+		deps: Record<string, string>,
+		required: boolean,
+		owner: string,
+		member?: string,
+	) => {
+		for (const [dep, spec] of Object.entries(deps)) {
+			if (member !== undefined ? linked(member, dep, spec) !== undefined : members.has(dep)) continue;
 			let key: string | undefined;
 			for (let depth = scope.length; depth >= 0 && key === undefined; depth--) {
 				const candidate = [...scope.slice(0, depth), dep].join("/");
@@ -198,10 +233,14 @@ export function jsWorkspace(top: string, listed: readonly string[]): JsWorkspace
 				continue;
 			}
 			const entry = lock.packages[key]!;
-			const id = `${entry[0]} ${typeof entry[3] === "string" ? entry[3] : typeof entry[1] === "string" ? entry[1] : ""}`;
+			// An npm entry is `[name@version, registry, info, integrity]`; a git, tarball, or path one puts its info
+			// first, `[name@spec, info, hash]`. Its strings name what it resolved to.
+			const id = entry.filter((each) => typeof each === "string" && each !== "").join(" ");
 			if (resolved.has(`${key}\0${id}`)) continue;
 			resolved.add(`${key}\0${id}`);
-			const meta = (entry[2] ?? {}) as Partial<Record<(typeof DEPENDENCIES)[number], Record<string, string>>>;
+			const meta = (entry.slice(1).find((each) => typeof each === "object" && each !== null) ?? {}) as Partial<
+				Record<(typeof DEPENDENCIES)[number], Record<string, string>>
+			>;
 			const names = keyNames(key);
 			resolve(names, meta.dependencies ?? {}, true, entry[0]);
 			resolve(names, meta.optionalDependencies ?? {}, false, entry[0]);
@@ -225,22 +264,36 @@ export function jsWorkspace(top: string, listed: readonly string[]): JsWorkspace
 					members.get(name)!.manifest[field] ?? {},
 					field === "dependencies" || field === "devDependencies",
 					name,
+					name,
 				);
 		return [...new Set([...resolved].map((each) => each.slice(each.indexOf("\0") + 1)))].sort();
 	};
 
 	const sources = new Set(files.filter((path) => SOURCES.some((ext) => path.endsWith(ext))));
-	/** The source file an import of `path` loads, if one is listed. */
-	const sourceAt = (path: string): string | undefined =>
-		[path, ...SOURCES.map((ext) => `${path}${ext}`), ...SOURCES.map((ext) => `${path}/index${ext}`)].find((each) =>
-			sources.has(each),
-		);
+	/**
+	 * The source file an import of `path` loads, if one is listed: itself, with an extension or as a directory's index,
+	 * or, as Bun and TypeScript resolve a `.js` specifier, its TypeScript source.
+	 */
+	const sourceAt = (path: string): string | undefined => {
+		const stem = path.replace(/\.(?:js|jsx|mjs|cjs)$/, "");
+		const typed = stem === path ? [] : TYPED[path.slice(stem.length)]!.map((ext) => `${stem}${ext}`);
+		return [
+			path,
+			...typed,
+			...SOURCES.map((ext) => `${path}${ext}`),
+			...SOURCES.map((ext) => `${path}/index${ext}`),
+		].find((each) => sources.has(each));
+	};
 
-	const packages = [...members].map(([name, { dir }]): JsPackage => {
+	/**
+	 * What `seeds`, source files of the package in `dir`, read outside it: each path a relative literal names, and each
+	 * source file it reaches, followed through its own relative imports; and the workspace packages owning those.
+	 */
+	const scan = (dir: string, seeds: string[]): { reads: Set<string>; reached: Set<string> } => {
 		const reads = new Set<string>();
 		const reached = new Set<string>();
 		const inside = (path: string) => path === dir || path.startsWith(`${dir}/`);
-		const queue = [...sources].filter(inside).map((file) => ({ file, pattern: ESCAPING }));
+		const queue = seeds.map((file) => ({ file, pattern: ESCAPING }));
 		const followed = new Set<string>();
 		while (queue.length > 0) {
 			const { file, pattern } = queue.pop()!;
@@ -269,23 +322,55 @@ export function jsWorkspace(top: string, listed: readonly string[]): JsWorkspace
 				}
 			}
 		}
-		// Each workspace package it loads, whole, and those whose files it reached, which load theirs, so their own
-		// dependencies count too.
-		const own = internal(name, DEPENDENCIES);
-		const whole = new Set(own);
-		const loads = new Map<string, readonly (typeof DEPENDENCIES)[number][]>();
-		for (const each of own) loads.set(each, each === name ? DEPENDENCIES : RUNTIME);
-		for (const from of reached)
-			for (const each of internal(from, RUNTIME)) {
-				if (each !== from) whole.add(each);
-				if (!loads.has(each)) loads.set(each, RUNTIME);
+		return { reads, reached };
+	};
+	// What each package's sources read outside it, less its bench/, which only its own tests run, and what its bench/
+	// reads.
+	const scanned = new Map(
+		[...members].map(([name, { dir }]) => {
+			const own = [...sources].filter((path) => path.startsWith(`${dir}/`));
+			const bench = (path: string) => path.startsWith(`${dir}/bench/`);
+			return [
+				name,
+				{
+					shared: scan(
+						dir,
+						own.filter((path) => !bench(path)),
+					),
+					local: scan(dir, own.filter(bench)),
+				},
+			];
+		}),
+	);
+
+	const packages = [...members].map(([name, { dir }]): JsPackage => {
+		const { shared, local } = scanned.get(name)!;
+		const reads = new Set(local.reads);
+		const reached = new Set(local.reached);
+		// Each workspace package it loads whole: those it depends on, and those that the packages whose files it
+		// reaches depend on. Each one's sources load what they read outside it too.
+		const whole = internal(name, DEPENDENCIES);
+		for (const each of whole) {
+			const theirs = each === name ? shared : scanned.get(each)!.shared;
+			for (const path of theirs.reads) reads.add(path);
+			for (const from of theirs.reached) {
+				reached.add(from);
+				for (const dep of internal(from, RUNTIME)) if (dep !== from) whole.add(dep);
 			}
+		}
+		for (const from of local.reached) for (const dep of internal(from, RUNTIME)) if (dep !== from) whole.add(dep);
+		// What it loads lock packages through: its own dependencies of every kind, and the others' runtime ones.
+		const loads = new Map<string, readonly (typeof DEPENDENCIES)[number][]>([[name, DEPENDENCIES]]);
+		for (const each of [...whole, ...reached]) if (!loads.has(each)) loads.set(each, RUNTIME);
 		return {
 			name,
 			dir,
 			dirs: [...whole].map((each) => members.get(each)!.dir).sort(),
 			local: [`${dir}/bench`],
-			reads: [...reads].sort(),
+			// A path inside a package it loads whole needs no entry of its own.
+			reads: [...reads]
+				.filter((path) => ![...whole].some((each) => path.startsWith(`${members.get(each)!.dir}/`)))
+				.sort(),
 			packages: external(loads),
 			unlisted: [],
 		};
