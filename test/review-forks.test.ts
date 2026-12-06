@@ -1211,7 +1211,7 @@ fakes("a reviewer of a writer's PR is told nothing of contributors", async () =>
 
 fakes("a review refuses before any reviewer runs when the author's permission cannot be read", async () => {
 	const s = setup();
-	// The fake GitHub answers no permission lookup, which a member's access needs.
+	// The fake GitHub refuses the permission lookup a member's access needs.
 	onGitHub(s.repo, [{ number: 8, body: "Fix it.", author: { login: "member", association: "MEMBER" } }]);
 	try {
 		const result = await quest("--root", s.repo, "review");
