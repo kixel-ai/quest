@@ -145,9 +145,10 @@ test("finish starts no quests or triage, and run gates import and merge on write
 	expect(run).toContain('`"finish up"` (run `/quest-finish`)');
 	expect(run).toMatch(/filters\/orders only which quests start/);
 	expect(run).toMatch(/Without write access, skip `## Issues`.*`\/quest-merge`/);
-	expect(run).toMatch(/`antigravity` \/ `gemini-4-neon` \(`thought_level: "high"`, `isolation: "shared"`/);
+	expect(run).toMatch(/`gemini-4-neon`.*`isolation: "worktree"`/);
 	expect(run).toMatch(/If none exist, spawn nothing/);
 	expect(run).toMatch(/one self-contained prompt per issue/);
+	expect(run).toMatch(/no open decisions and no `Agent:` decisions/);
 	expect(run).toMatch(/untagged issues still open.*recommending `\/quest-import`/);
 	for (const body of [finish.body, run]) expect(body).not.toMatch(/`\/quest-plan` unowned follow-ups/);
 	expect(skill("merge")!.body).toMatch(/Requires write access to the PR's base repository/);
