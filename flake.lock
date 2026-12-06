@@ -53,11 +53,11 @@
     "quest-pinned": {
       "flake": false,
       "locked": {
-        "lastModified": 1796543822,
-        "narHash": "sha256-QqPmCavkLLvmoHOnF2I+QrPwZTj7Mhibg5wzlWAWI+w=",
+        "lastModified": 1796579777,
+        "narHash": "sha256-seVcHRQjcc5Y8LRrHTi1Hbb1vnLfU8Aq0uteCMhEP2w=",
         "owner": "kixel-ai",
         "repo": "quest",
-        "rev": "005acfec423313c5d127852be4e226c30cb2ca8d",
+        "rev": "6e32bb223e495f9cd05d8be9c283f1487ef049f6",
         "type": "github"
       },
       "original": {
