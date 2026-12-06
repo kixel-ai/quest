@@ -17,11 +17,14 @@ permissions:
 jobs:
   build:
     name: Build
-    # A caller's own event and ref decide this, so a pull request's workflow, or
-    # a push to any other branch, that calls this file still gets no runner.
+    # GitHub's allowlist matches this called workflow, not its caller, and the
+    # `public` pool also serves other repositories, so this admits only this
+    # repository's caller. A caller's own event and ref decide the rest, so a
+    # pull request's workflow, or a push to any other branch, that calls this
+    # file still gets no runner.
     if: >-
-      github.event_name == 'merge_group' ||
-      (github.event_name == 'push' && github.ref == 'refs/heads/quest-queue/main/candidate')
+      github.repository == 'kixel-ai/quest' && (github.event_name == 'merge_group' ||
+      (github.event_name == 'push' && github.ref == 'refs/heads/quest-queue/main/candidate'))
     runs-on: [self-hosted, public]
     # Below GitHub's queue's 90-minute response window, so a hung build reports
     # before the group expires; Kixel Quest's queue waits for the report.
@@ -130,7 +133,7 @@ jobs:
     name: Report Queue
     needs: build
     if: >-
-      always() && (github.event_name == 'merge_group' ||
+      always() && github.repository == 'kixel-ai/quest' && (github.event_name == 'merge_group' ||
       (github.event_name == 'push' && github.ref == 'refs/heads/quest-queue/main/candidate'))
     runs-on: [self-hosted, public]
     timeout-minutes: 5
