@@ -5,7 +5,7 @@ import { afterEach, expect, test } from "bun:test";
 import { type Round, authored, sessionFile } from "../packages/cli/src/review";
 import { implementer, recorded, sameModel } from "../packages/cli/src/models-record";
 import { writeTokens } from "./kixel-fakes";
-import { FINDING, KIXEL, at, fakes, git, quest, setup, write } from "./review-fakes";
+import { FINDING, KIXEL, at, asked, fakes, git, quest, setup, write } from "./review-fakes";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";
 import { OVERRIDDEN, type FakePull, onGitHub } from "./review-shared";
 
@@ -120,7 +120,7 @@ fakes("an external contributor without push access cannot --accept findings", as
 	try {
 		const first = await quest("--root", s.repo, "review");
 		expect(first.code, first.stderr).toBe(0);
-		const accept = await quest("--root", s.repo, "review", "--accept", "not a bug");
+		const accept = await asked("--root", s.repo, "review", "--accept", "not a bug");
 		expect(accept.code).toBe(1);
 		expect(accept.stdout).toContain(
 			"next stop: an acceptance counts only once a maintainer's token sets the quest review status on the pushed head\n",
@@ -412,7 +412,7 @@ fakes("what the branch settled without a fix reaches every later prompt, even af
 		expect(later.stdin).toContain(`<settled-findings>\n${refuted}\n</settled-findings>`);
 
 		// The maintainer accepts the open finding, and --new keeps both for the new session's review turn.
-		expect((await quest("--root", s.repo, "review", "--accept", "It pings no one.")).code).toBe(0);
+		expect((await asked("--root", s.repo, "review", "--accept", "It pings no one.")).code).toBe(0);
 		stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands.", findings: [] }));
 		expect((await quest("--root", s.repo, "review", "--new")).code).toBe(0);
 		const fresh = at(s.calls(), "xhigh")
@@ -705,7 +705,7 @@ fakes("accepting a head no round reviewed is a usage error, and runs no reviewer
 	const pull = { number: 9, body: "" };
 	onGitHub(s.repo, [pull]);
 	try {
-		const result = await quest("--root", s.repo, "review", "--accept", "Fine.");
+		const result = await asked("--root", s.repo, "review", "--accept", "Fine.");
 		expect(result.code).toBe(2);
 		expect(result.stderr).toContain(`no round classified ${git(s.repo, "rev-parse", "HEAD")}`);
 		expect(s.calls().filter((call) => !call.argv.includes("claude-haiku-5-5"))).toEqual([]);
@@ -724,7 +724,7 @@ fakes("--accept refuses another base's rounds and a head with nothing open", asy
 		expect((await quest("--root", s.repo, "review")).code).toBe(0);
 		// The same head into another base is another diff, which no round read.
 		git(s.repo, "push", "-q", "origin", "refs/remotes/origin/main:refs/heads/release");
-		const other = await quest(
+		const other = await asked(
 			"--root",
 			s.repo,
 			"review",
@@ -746,7 +746,7 @@ fakes("--accept refuses another base's rounds and a head with nothing open", asy
 		stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Ready.", findings: [] }));
 		const clean = await quest("--root", s.repo, "review", "--responses", join(s.repo, ".tmp", "responses.md"));
 		expect(clean.code, clean.stderr).toBe(0);
-		const none = await quest("--root", s.repo, "review", "--accept", "Fine.");
+		const none = await asked("--root", s.repo, "review", "--accept", "Fine.");
 		expect(none.code).toBe(2);
 		expect(none.stderr).toContain("there is nothing to accept");
 		expect(writes.statuses.map((status) => status.description)).not.toContain(
@@ -769,7 +769,7 @@ fakes("--accept records the findings of a lone harness's level L round", async (
 		const reviewed = JSON.parse(lone.stdout);
 		expect(reviewed.level).toBe("L");
 		const calls = s.calls().length;
-		const accepted = await quest("--root", s.repo, "review", "--accept", "Fine.");
+		const accepted = await asked("--root", s.repo, "review", "--accept", "Fine.");
 		expect(accepted.code, accepted.stderr).toBe(0);
 		expect(s.calls()).toHaveLength(calls);
 		expect(reviewed.rounds).toMatchObject([{ reviewer: "codex", head }]);
@@ -791,7 +791,7 @@ fakes("--accept requires the second seat after resizing a one-seat ladder review
 		expect(picked.code, picked.stderr).toBe(0);
 		expect(picked.stdout).toContain("\nlevel S\n");
 		pull.body = "## Models\n\nSize: XL";
-		const refused = await quest("--root", s.repo, "review", "--accept", "Fine.");
+		const refused = await asked("--root", s.repo, "review", "--accept", "Fine.");
 		expect(refused.code, refused.stderr).toBe(2);
 		expect(refused.stderr).toContain("a head at level L needs its second reviewer's round");
 		expect(writes.posts).toHaveLength(1);
@@ -812,7 +812,7 @@ fakes("--accept requires the second seat when the head has both lone and ladder 
 		const lone = await quest("--root", s.repo, "review", "--size", "XL", "--harness", "claude");
 		expect(lone.code, lone.stderr).toBe(0);
 		expect(lone.stdout).toContain("\nlevel L\n");
-		const refused = await quest("--root", s.repo, "review", "--accept", "Fine.");
+		const refused = await asked("--root", s.repo, "review", "--accept", "Fine.");
 		expect(refused.code, refused.stderr).toBe(2);
 		expect(refused.stderr).toContain("a head at level L needs its second reviewer's round");
 		expect(writes.posts).toHaveLength(2);
@@ -840,7 +840,7 @@ fakes("a post Kixel Quest refuses fails the command after printing the round", a
 		// The status went first, so the failed head is attested as such.
 		expect(writes.statuses).toMatchObject([{ state: "failure" }]);
 		// A passing run's status stays failing until its post is stored, so a refused post leaves no pass standing.
-		const accepted = await quest("--root", s.repo, "review", "--accept", "Fine.");
+		const accepted = await asked("--root", s.repo, "review", "--accept", "Fine.");
 		expect(accepted.code).toBe(1);
 		expect(accepted.stdout).toContain("\nnext stop: the acceptance was not recorded;");
 		expect(writes.statuses).toMatchObject([{ state: "failure" }, { state: "failure" }]);
@@ -863,7 +863,7 @@ for (const disposition of ["fixed", "open"] as const)
 			// The work moves to a PR in the fork, which Kixel Quest does not serve.
 			upstream.length = 0;
 			own.push({ number: 5, body: "" });
-			const accepted = await quest("--root", s.repo, "review", "--accept", "Fine.");
+			const accepted = await asked("--root", s.repo, "review", "--accept", "Fine.");
 			expect(accepted.code, accepted.stderr).toBe(0);
 			expect(accepted.stdout).toContain(
 				`record https://github.com/acme/widget/pull/5; post skipped: ${KIXEL} does not serve acme/widget\n`,
@@ -943,7 +943,7 @@ for (const settle of ["fix", "accept"] as const)
 			own.length = 0;
 			upstream.push({ number: 7, body: "" });
 			if (settle === "accept") {
-				const accepted = await quest("--root", s.repo, "review", "--accept", "Fine.");
+				const accepted = await asked("--root", s.repo, "review", "--accept", "Fine.");
 				expect(accepted.code, accepted.stderr).toBe(0);
 				expect(writes.posts).toHaveLength(2);
 				expect(writes.posts[1]!.outcomes).toEqual([
@@ -997,7 +997,7 @@ fakes("an acceptance on a fork PR Kixel Quest no longer serves keeps its deferra
 		expect(first.stdout).toContain("record https://github.com/acme/widget/pull/5\n");
 		expect(writes.posts).toHaveLength(1);
 		writes.served.pop();
-		const accepted = await quest("--root", s.repo, "review", "--accept", "Fine.");
+		const accepted = await asked("--root", s.repo, "review", "--accept", "Fine.");
 		expect(accepted.code, accepted.stderr).toBe(0);
 		expect(accepted.stdout).toContain("; post skipped: ");
 		const saved = JSON.parse(readFileSync(sessionFile(join(s.repo, ".git"), "feature"), "utf8")) as {
@@ -1134,7 +1134,7 @@ fakes("accepting a round posted on a since-replaced PR defers its findings on bo
 	const writes = onGitHub(s.repo, pulls);
 	expect((await quest("--root", s.repo, "review")).code).toBe(0);
 	pulls[0]!.number = 8;
-	const accepted = await quest("--root", s.repo, "review", "--accept", "Fine.");
+	const accepted = await asked("--root", s.repo, "review", "--accept", "Fine.");
 	expect(accepted.code, accepted.stderr).toBe(0);
 	expect(writes.posts[1]!.outcomes.map(({ number, outcome }) => ({ number, outcome }))).toEqual([
 		{ number: 8, outcome: "deferred" },

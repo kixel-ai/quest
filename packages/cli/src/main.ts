@@ -994,7 +994,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"and stale, with a warning, once the PR is open and RISK.md at the base's tip is not the file the status names; " +
 				"review-unrecorded gives the counted quest review status whose run passed but whose Kixel Quest post is not yet stored, so it stays failing: its commit, " +
 				"awaiting-record when no writer's post names it, recorded when one is stored but the success status was refused, or unknown when read from GitHub, " +
-				"then free text: the outcome and the fix, to rerun quest review with the base it reviewed against (--accept <reason> again for an acceptance, which is never saved) in the checkout that reviewed it, " +
+				"then free text: the outcome and the fix, to rerun quest review with the base it reviewed against (QUEST_USER_ASKED=1 and --accept <reason> again for an acceptance, which is never saved) in the checkout that reviewed it, " +
 				"or - when none; risk gives the review's risk " +
 				"tier, the same state for its head, the tier its classifier set, and the " +
 				"reason last, - when none counts; the status carries the final tier but not the classifier's tier or the reason, which print -; auto-merge gives its method, who enabled it and when, and the head it was " +
@@ -2388,8 +2388,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"part read from the prompt cache, and output), a score from 0 to 10 for how ready the head is to land with " +
 				"its one-sentence rationale, a recommendation line with the approach the reviewer would build instead when it recommends one, the finding count, each finding by its number, a notes line with the count and each note, then the last round's findings with " +
 				"their numbers and dispositions; then the `record` line below and a last `next` line naming the author's next step: " +
-				"`next decide` when a reviewer's third or later round still reports findings, to stop until the user picks " +
-				"fixing them as recommended, accepting them, dropping the PR, or asking /quest-advice, " +
+				"`next decide` when a run still reports findings at the branch's checkpoint, its third review round at first (counting each run that runs a reviewer, across sessions and seats), to stop until the user picks " +
+				"fixing them as recommended, accepting them, dropping the PR, or asking /quest-advice. It locks the branch: every later run, --new and --accept " +
+				"included, is a usage error that runs nothing unless prefixed with QUEST_USER_ASKED=1 for the user's pick, which unlocks two more rounds (Rounds 4 and 5 after Round 3, " +
+				"locking again at Round 5 with findings left); --new so attested starts the checkpoint over at Round 3, and an attestation on an unlocked branch moves nothing. A PR's own build is never locked. " +
 				"`next respond` to fix or refute the findings, or `next done`, and for --accept `next done` or `next stop`. A reply without a valid score " +
 				"fails as any malformed reply does. --json prints " +
 				"one object: `rounds`, one per reviewer, `tallies`, every reviewer's findings across the branch's rounds, `risk`, the head's tier with its classification, `level`, `explored`, the first model moved last or null, `skipped`, each reviewer passed over with its reason, `accepted`, the maintainer's reason under --accept or null, `record`, and `next`.\n\n" +
@@ -2408,7 +2410,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"The interim status's node ID lets quest status identify the stored post. Its numeric ID orders one person's reviewer sessions in a seat. The post goes " +
 				"with the outcome of each finding of an earlier posted round that this run fixed, refuted, carried forward, or dropped with --new. A carried or dropped finding is marked superseded. Outcomes go to the PR that held the finding and are kept for the branch's next post when the post fails. Notes are not posted. " +
 				"Kixel Quest counts a run toward merging only when its poster can push, and quest status reads the review from its quest review commit status; the PR body is left as is. " +
-				"--accept <reason> runs no reviewer or classifier: it repeats each reviewer's last round of the same head, base, and merge base, failing as a usage error " +
+				"--accept <reason> needs the QUEST_USER_ASKED=1 prefix, attesting the user's own acceptance pick, else it is a usage error. It runs no reviewer or classifier: it repeats each reviewer's last round of the same head, base, and merge base, failing as a usage error " +
 				"when none classified and reviewed it, when a level lacks its second reviewer's round unless every round ran alone under --harness, or when no finding is open; sets the status to failure " +
 				"described `findings accepted, unrecorded`; posts the rounds as accepted, their findings deferred with the reason; sets the status to success described `findings accepted` once the post is stored; " +
 				"and prints `next done`. When no status is set, as for a token that cannot push, or the post fails, it prints `next stop` and exits 1. With no " +
@@ -2596,9 +2598,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 							status !== undefined && "superseded" in status
 								? "next stop: a newer quest review of this head governs it; run quest status"
 								: !accepting
-									? own && nextStep(rounds).startsWith("next done")
+									? own && nextStep(rounds, reviewed.checkpoint).startsWith("next done")
 										? `next stop: nothing was recorded, so ${OWN_REVIEW}`
-										: nextStep(rounds)
+										: nextStep(rounds, reviewed.checkpoint, !own)
 									: attested
 										? "next done: the maintainer accepted the findings left open on this head"
 										: failure !== undefined

@@ -594,3 +594,15 @@ export async function questFrom(
 	const code = await main(args, out);
 	return { code, stdout, stderr };
 }
+
+/** Run the CLI as `quest` does, prefixed with `QUEST_USER_ASKED=1`, as the user's own pick attests a checkpoint or acceptance. */
+export async function asked(...args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
+	const before = process.env.QUEST_USER_ASKED;
+	process.env.QUEST_USER_ASKED = "1";
+	try {
+		return await quest(...args);
+	} finally {
+		if (before === undefined) delete process.env.QUEST_USER_ASKED;
+		else process.env.QUEST_USER_ASKED = before;
+	}
+}
