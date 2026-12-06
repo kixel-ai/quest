@@ -85,7 +85,7 @@ End every quest skill with a sectioned summary (PRs and states, open decisions w
 
 ## Execution
 
-- Start only ready quests (`quest unblocked --unclaimed`). First verify the quest is still needed and not already done by an open PR (stop and report if duplicated; touching the same files alone is fine).
+- Start only ready quests (`quest unblocked --unclaimed`, which leaves out quests with `## Waiting` items on them or their epics; `quest start` refuses those). Once every such item is an outside wait you verified cleared, claim with `quest start --cleared` and delete the items in its PR; `Maintainer` items are settled on the base first. First verify the quest is still needed and not already done by an open PR (stop and report if duplicated; touching the same files alone is fine).
 - Claim before working with `quest start <quest>` (see `quest start --help` for flags, forks, `--release`, and existing-branch handling). Only claims use the `quest/<path-without-.md>` branch namespace; skill PRs use prefixes like `quest-plan/<slug>`. Never delete/rename conflicting or open-PR branches yourself. Offer to take over stale claims.
 - Complete the quest's Goal in one PR; defer work only for outside waits, maintainer decisions, or out-of-scope follow-ups. Leave the quest accurate on merge: delete it when finished or rewrite it to what remains (`quest check --base <ref>`).
 - Preserve `## Closes` when moving its owner. Use PR closing keywords only when the PR deletes the quest that owns the issue.

@@ -108,6 +108,7 @@ export {
 	onMaintainer,
 	readWait,
 	waitLine,
+	standingWaits,
 	waits,
 } from "./waiting";
 export {

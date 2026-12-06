@@ -13,8 +13,10 @@ import {
 	LEVELS,
 	type Level,
 	AUDITS,
+	type Blocker,
 	type Doc,
 	type RankedQuest,
+	ancestors,
 	blockers,
 	check,
 	formatFinding,
@@ -32,9 +34,13 @@ import {
 	type Finder,
 	SIZES,
 	type Size,
+	size,
 	unblocked,
 	waiting,
 	waitLine,
+	waits,
+	onMaintainer,
+	standingWaits,
 	handBackProblems,
 	HOST,
 	type Host,
@@ -92,7 +98,6 @@ import {
 	REVIEWS,
 	WRITERS,
 	questWriters,
-	rankedSize,
 	ADVICE,
 	type AskHarness,
 } from "./models";
@@ -646,9 +651,19 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		return findings.length === 0;
 	};
 
-	/** Print what blocks `doc`: the themed log on a terminal, else the blocker list with advice on stderr. */
+	/** `doc`'s own `## Waiting` items, then each epic above it holding some, nearest first, with its items under it. */
+	const waitBlockers = (docs: Doc[], doc: Doc): Blocker[] => {
+		const items = (d: Doc): Blocker[] =>
+			waits(d).map((wait) => ({ path: null, text: `Waiting: ${waitLine(wait)}`, blockers: [] }));
+		const epics = ancestors(docs, doc.path)
+			.map((epic) => ({ path: epic.path, text: epic.path, blockers: items(epic) }))
+			.filter((epic) => epic.blockers.length > 0);
+		return [...items(doc), ...epics];
+	};
+
+	/** Print what blocks `doc`, its `## Waiting` items and its epics' included: the themed log on a terminal, else the blocker list with advice on stderr. */
 	const explain = (docs: Doc[], doc: Doc, path: string) => {
-		const found = blockers(docs, doc, today());
+		const found = [...blockers(docs, doc, today()), ...waitBlockers(docs, doc)];
 		if (theme) {
 			// The themed log already names every blocker; stderr keeps only the advice.
 			for (const line of theme.blockers(new Map(docs.map((d) => [d.path, d])), doc, found)) print(line);
@@ -661,6 +676,14 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		if (parked(docs, doc)) {
 			// Parking holds back the whole plan on purpose, so splitting a piece out would undo it.
 			warn(`${path} is parked; unpark it by deleting the '## Parked' section that holds it back`);
+		} else if (found.length > 0 && blockers(docs, doc, today()).length === 0) {
+			// Only waits remain: settling them, not splitting the plan, is what lets it start.
+			const outside = standingWaits(docs, doc).every((wait) => !onMaintainer(wait));
+			warn(
+				outside
+					? `${path} is waiting on outside parties; once you verify each wait has cleared, claim it with \`quest start --cleared\`, or delete the cleared items on the default branch`
+					: `${path} is waiting on the maintainer; settle each Maintainer item and delete it from '## Waiting' on the default branch before starting it`,
+			);
 		} else if (found.length > 0) {
 			// Blocked is not a verdict on the whole plan: the piece of it that
 			// does not need the blocker is split into its own quest.
@@ -689,16 +712,17 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			"Rank ready quests by milestone priority, distinct transitive dependents, then path order. " +
 				"Given a path, print what blocks that quest instead.\n\n" +
 				"A quest is ready only when neither it nor any epic above it, milestones included, has a ## Required " +
-				"section, a ## Parked item, or a ## Scheduled date after today's local date. Counts exclude structural epic membership " +
+				"section, a ## Parked item, or a ## Scheduled date after today's local date, and the ranking leaves out a ready quest " +
+				"with a ## Waiting item on it or an epic above it (quest waiting lists those; quest start --cleared claims one whose " +
+				"outside waits have cleared). Counts exclude structural epic membership " +
 				"but include the quests an epic's ## Required holds back. Other prerequisites may remain for dependents. " +
 				"Invalid trees fail before printing a ranking. Prints a count and path per line; --json prints an " +
 				"ordered array of {path, dependents, hosts, size, arm, cohort, explore, models} objects, where hosts lists the operating systems " +
 				"(linux, macos, windows) under the quest's ## Hosts, empty when it runs anywhere, and models ranks the {harness, model, effort} " +
-				"entries that write the quest: size's list, the quest's own size or the next while a Maintainer: item other than an " +
-				"action under its ## Waiting leaves a decision open (quest models lists them), which quest agent start --size records. explore is true for the quarter of " +
+				"entries that write the quest: its size's list (quest models lists them), which quest agent start --size records. explore is true for the quarter of " +
 				"quests whose path, as sha256(\"writer:<path>\")'s first byte below 64, skips its size's first writer: models then " +
 				"lists the writers with the first last, so the quest falls back to it where the others cannot run, and arm and cohort are null. While a writer A/B runs, arm is A or B for " +
-				"a size that runs one, and null for a quest routed up for an open decision, cohort names the A/B's cohort beside an arm, " +
+				"a size that runs one, cohort names the A/B's cohort beside an arm, " +
 				"and models opens with that arm's entry; the agent that runs it " +
 				"records the arm and cohort on its Implementer line.\n\n" +
 				"--unclaimed ranks the fetched upstream default branch's tree instead of the checkout, then drops " +
@@ -715,7 +739,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				FORGE_READS +
 				"Outside conditions are never checked.\n\n" +
 				"Given a path, piped output lists its blockers, one per line with nesting indented, with an " +
-				"explanation on stderr; no output means it is ready. On a terminal it prints a quest log instead: a " +
+				"explanation on stderr, its ## Waiting items and its epics' as Waiting: lines; no output means it is ready. On a terminal it prints a quest log instead: a " +
 				"yellow ! for a ready quest, a grey ! for a blocked one, and each size label in its colour. Set " +
 				"NO_COLOR to drop the colours. Exits 0 whether or not the quest is blocked; non-zero means the " +
 				"command failed.",
@@ -746,7 +770,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 							JSON.stringify(
 								shown.map((quest) => {
 									const doc = byPath.get(quest.path)!;
-									return { ...quest, hosts: hosts(doc), size: rankedSize(doc), ...questWriters(doc) };
+									return { ...quest, hosts: hosts(doc), size: size(doc), ...questWriters(doc) };
 								}),
 							),
 						);
@@ -877,7 +901,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"local branch left from an earlier attempt is not moved: the claim still succeeds, with a warning to " +
 				"merge the claim commit into it.\n\n" +
 				"Readiness comes from the fetched upstream default branch's tree, not the checkout. Fails on a tree " +
-				"quest check rejects, which can hide a blocker. Refuses a blocked quest, one missing from the " +
+				"quest check rejects, which can hide a blocker. Refuses a blocked quest, a waiting one (one with a ## Waiting item on it " +
+				"or an epic above it), one missing from the " +
 				"upstream default branch, and one already held: a branch upstream or an open PR from that branch in " +
 				"any repository. A branch whose tip is a merged PR's head holds nothing, and the claim replaces it " +
 				"with a lease on that tip. A rejected push means someone else pushed the branch first. A branch named after the claim " +
@@ -893,6 +918,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"itself and opens the PR on the upstream, and so does a remote that fetches from upstream but pushes " +
 				"to a fork. A failed lookup of a parent's README is an error. Off GitHub, only the branch is pushed, " +
 				"with a warning.\n\n" +
+				"--cleared claims a waiting quest anyway once you have verified every outside party's wait on it and its epics " +
+				"has cleared; it still refuses while any Maintainer item (a decision, an action, a PC step, or prose) remains, " +
+				"since only the maintainer settles those, by deleting them on the default branch.\n\n" +
 				"--release deletes the quest's branch on the remote, with a lease on its tip, and closes its PR, only " +
 				"while that tip is still an empty commit.\n\n" +
 				"Run by a lone Codex session (CODEX_THREAD_ID set without CLAUDE_CODE_SESSION_ID) whose start " +
@@ -901,13 +929,17 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"Uses GH_TOKEN, GITHUB_TOKEN, or gh auth token on GitHub. " +
 				FORGE_READS.replace("these reads", "the check for an existing claim") +
 				"Exits 0 when done, 3 when refused " +
-				"(blocked, held, a branch in the way, or work on the branch), 2 for invalid arguments, and 1 for other " +
+				"(blocked, waiting, held, a branch in the way, or work on the branch), 2 for invalid arguments, and 1 for other " +
 				"failures.",
 		)
 		.argument("<quest>", "Quest to claim, as /quest/..., quest/..., or a filesystem path")
 		.option("--release", "Release the claim instead: delete the empty claim branch and close its PR")
+		.option(
+			"--cleared",
+			"Claim a quest whose only ## Waiting items, on it and its epics, are outside parties' you verified have cleared",
+		)
 		.option("--remote <name>", "Remote to push the claim to", "origin")
-		.action((path: string, options: { release?: boolean; remote: string }) => {
+		.action((path: string, options: { release?: boolean; cleared?: boolean; remote: string }) => {
 			const deps = claimDependencies();
 			if (options.release) {
 				settle(releaseQuest(root(), find(load(root()), path).path, options.remote, deps), (released) => {
@@ -925,6 +957,12 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 					// A malformed tree can hide a blocker, as a misspelled `## Required` does.
 					if (!valid(at.tree)) return 1;
 					if (blockers(at.tree.docs, doc, today()).length > 0) {
+						explain(at.tree.docs, doc, path);
+						return 3;
+					}
+					// `--cleared` vouches only for outside parties' waits; a Maintainer item is settled on the default branch.
+					const held = standingWaits(at.tree.docs, doc);
+					if (held.length > 0 && !(options.cleared && held.every((wait) => !onMaintainer(wait)))) {
 						explain(at.tree.docs, doc, path);
 						return 3;
 					}
