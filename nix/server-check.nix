@@ -43,7 +43,6 @@ runCommand "kixel-quest-server-check"
     runs=0
     fail() {
       trap - ERR
-      echo "server check failed: $*" >&2
       for log in clickhouse.log $(seq -f server-%g.log 1 $runs); do
         if [ ! -e $log ]; then
           echo "== $log is missing" >&2
@@ -54,6 +53,8 @@ runCommand "kixel-quest-server-check"
           tail -n 60 $log >&2
         fi
       done
+      # Last, so the reason stays within the log tail a failed `nix flake check` shows.
+      echo "server check failed: $*" >&2
       exit 1
     }
     trap 'fail "line $LINENO exited $?"' ERR
@@ -88,13 +89,11 @@ runCommand "kixel-quest-server-check"
       server=$!
       await "grep -qs '^listening on' $log" $server "the server (start $runs)"
     }
-    # curl's own failure (refused, reset) shows as status 000, which no expectation names.
-    status() { curl -s -o /dev/null -w '%{http_code}' "$@" || true; }
     expect() {
       local want=$1
       shift
       local got
-      got=$(status "$@")
+      got=$(curl -s -o /dev/null -w '%{http_code}' "$@") || fail "curl $* exited $? after status $got"
       [ "$got" = "$want" ] || fail "$* answered $got, not $want"
     }
 
