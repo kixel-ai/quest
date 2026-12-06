@@ -64,6 +64,7 @@ const record = (extra: Partial<SessionRecord> = {}): SessionRecord => ({
 	],
 	split: null,
 	routing: null,
+	rulesVersion: "v1.0.0",
 	...extra,
 });
 
@@ -82,8 +83,14 @@ describe("parseRecord", () => {
 		});
 	});
 
+	test("keeps a record from a sender older than its rules version", () => {
+		const { rulesVersion: _, ...older } = record();
+		expect(parseRecord(older)).toEqual(older);
+	});
+
 	test.each([
 		["an unknown field", { ...record(), extra: 1 }, "unknown field extra"],
+		["a rules version that is no text", record({ rulesVersion: 1 as never }), "rules version"],
 		["an unknown role", record({ role: "lurking" as never }), "role"],
 		["a negative cost", record({ cost: -1 }), "cost"],
 		["a PR listed twice", record({ pulls: [10, 10] }), "twice"],

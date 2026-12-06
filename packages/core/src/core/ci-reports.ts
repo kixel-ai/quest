@@ -245,3 +245,56 @@ export function readJunit(text: string, task: string, crate: string): { tests: C
 	parser.write(text).close();
 	return { tests: [...found.values()], failures };
 }
+
+/** Text escaped for an XML attribute value or character data. */
+const escapeXml = (text: string): string =>
+	text.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
+
+/**
+ * A JUnit report's outermost testsuites grouped by `key` of each one's name, each group written as a `<testsuites>`
+ * document of its own, such as one per crate of a run of several. Comments, processing instructions, and anything
+ * outside a testsuite drop out. Throws why on XML that is not well formed or a DTD.
+ */
+export function splitJunit(text: string, key: (suite: string) => string): Map<string, string> {
+	const parser = new SaxesParser();
+	const groups = new Map<string, string[]>();
+	let out: string[] | null = null;
+	let depth = 0;
+	/** The depth of the open outermost testsuite, or -1 outside one. */
+	let suiteDepth = -1;
+	parser.on("doctype", () => {
+		throw new Error("it declares a DTD");
+	});
+	parser.on("opentag", (tag) => {
+		depth++;
+		if (suiteDepth < 0 && tag.name === "testsuite") {
+			suiteDepth = depth;
+			const name = typeof tag.attributes.name === "string" ? tag.attributes.name : "";
+			const group = key(name);
+			if (!groups.has(group)) groups.set(group, []);
+			out = groups.get(group)!;
+		}
+		if (out === null) return;
+		const attributes = Object.entries(tag.attributes)
+			.map(([name, value]) => ` ${name}="${escapeXml(String(value))}"`)
+			.join("");
+		out.push(`<${tag.name}${attributes}>`);
+	});
+	parser.on("text", (value) => out?.push(escapeXml(value)));
+	parser.on("cdata", (value) => out?.push(escapeXml(value)));
+	parser.on("closetag", (tag) => {
+		out?.push(`</${tag.name}>`);
+		if (depth === suiteDepth) {
+			suiteDepth = -1;
+			out = null;
+		}
+		depth--;
+	});
+	parser.write(text).close();
+	return new Map(
+		[...groups].map(([group, parts]) => [
+			group,
+			`<?xml version="1.0" encoding="UTF-8"?>\n<testsuites>${parts.join("")}</testsuites>\n`,
+		]),
+	);
+}

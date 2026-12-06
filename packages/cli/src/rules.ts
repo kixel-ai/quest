@@ -11,7 +11,10 @@ import { worktreePath } from "./worktree";
 
 const EM_DASH = String.fromCharCode(0x2014);
 
-/** The prefix with which an agent attests that the user asked, in their own words, for a force-push or rebase. */
+/**
+ * The prefix with which an agent attests that the user asked, in their own words, for a force-push or rebase, or picked
+ * a `quest review --accept` or a review past a locked `next decide` checkpoint.
+ */
 export const USER_ASKED = "QUEST_USER_ASKED=1";
 
 /** Each checked rule, as `quest hook` gives it when denying a call that breaks it. */

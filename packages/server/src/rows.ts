@@ -87,6 +87,7 @@ export function session(
 		effort: r.routing?.picked.effort ?? null,
 		arm: r.routing?.arm ?? null,
 		cohort: r.routing?.cohort ?? null,
+		rules_version: r.rulesVersion ?? "unknown",
 		models: r.models.map((m) => ({
 			model: m.model,
 			effort: m.effort,

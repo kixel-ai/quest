@@ -138,7 +138,8 @@ export function gateSource(
 		command: argvName(command, runs(env, cwd)),
 		recipe: justRecipe(command, cwd, env),
 		task: env.QUEST_RUN_TASK && TASK.test(env.QUEST_RUN_TASK) ? env.QUEST_RUN_TASK : null,
-		crate: env.QUEST_CRATE && CRATE.test(env.QUEST_CRATE) ? env.QUEST_CRATE : null,
+		// A batch of one crate is that crate's run.
+		crate: env.QUEST_UNITS && CRATE.test(env.QUEST_UNITS) ? env.QUEST_UNITS : null,
 	};
 }
 

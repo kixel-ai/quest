@@ -6,7 +6,7 @@ import { afterEach, expect } from "bun:test";
 import { ALWAYS_HIGH, type HighPath, type Size } from "../packages/core/src/core";
 import { type Round, review, savedReview, sessionFile } from "../packages/cli/src/review";
 import { passed } from "../packages/cli/src/review-record";
-import { FINDING, at, fakes, git, quest, setup, write } from "./review-fakes";
+import { FINDING, at, asked, fakes, git, quest, setup, write } from "./review-fakes";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";
 import { codexReset, OVERRIDDEN, onGitHub, riskFile, classifying, reviewersOf, moveBase } from "./review-shared";
 
@@ -159,6 +159,7 @@ fakes(
 					classifier,
 					riskFile: "none",
 				},
+				rulesVersion: "dev",
 			});
 			// The body's `## Models` record sizes the PR S (level S on medium: Sol xhigh).
 			const seat = {
@@ -251,7 +252,7 @@ fakes(
 			});
 
 			// The maintainer accepts the finding the reviewer keeps: no reviewer runs, and the head passes.
-			const refused = await quest(
+			const refused = await asked(
 				"--root",
 				s.repo,
 				"review",
@@ -273,14 +274,14 @@ fakes(
 					JSON.stringify({ ...((await response.json()) as object), permissions: { push: false } }),
 				);
 			});
-			const unpushed = await quest("--root", s.repo, "review", "--accept", "Fine.");
+			const unpushed = await asked("--root", s.repo, "review", "--accept", "Fine.");
 			expect(unpushed.code).toBe(1);
 			expect(unpushed.stdout).toContain("\nnext stop: an acceptance counts only once a maintainer's token sets");
 			expect(writes.posts).toHaveLength(2);
 			// Nor does the branch remember its findings as accepted, which a later reviewer would then omit.
 			expect(readFileSync(sessionFile(join(s.repo, ".git"), "feature"), "utf8")).not.toContain('"accepted"');
 			stubGlobal("fetch", github);
-			const accepted = await quest("--root", s.repo, "review", "--accept", "  It pings  no one. ");
+			const accepted = await asked("--root", s.repo, "review", "--accept", "  It pings  no one. ");
 			expect(accepted.code, accepted.stderr).toBe(0);
 			expect(s.calls()).toHaveLength(calls);
 			expect(accepted.stdout).toContain(
@@ -742,12 +743,12 @@ fakes("accepting a level XL head's findings needs its second seat's round", asyn
 		// XS high is level S, which seats Sol alone.
 		const one = await quest("--root", s.repo, "review", "--size", "XS");
 		expect(one.code, one.stderr).toBe(0);
-		const lone = await quest("--root", s.repo, "review", "--size", "L", "--accept", "Fine.");
+		const lone = await asked("--root", s.repo, "review", "--size", "L", "--accept", "Fine.");
 		expect(lone.code).toBe(2);
 		expect(lone.stderr).toContain("a head at level XL needs its second reviewer's round");
 		const two = await quest("--root", s.repo, "review", "--size", "L", "--new");
 		expect(two.code, two.stderr).toBe(0);
-		const accepted = await quest("--root", s.repo, "review", "--size", "L", "--accept", "Fine.");
+		const accepted = await asked("--root", s.repo, "review", "--size", "L", "--accept", "Fine.");
 		expect(accepted.code, accepted.stderr).toBe(0);
 		expect(reviewersOf(accepted.stdout)).toHaveLength(2);
 	} finally {
@@ -875,4 +876,146 @@ fakes("a change adding to plans is at least medium, where one removing them is n
 	const cut = await classified(() => write(s.repo, "quest/m0/plan.md", plan.replace("\n## Plan\n\nSteps.\n", "")));
 	expect(cut.tiers).toEqual(["low", "medium", "high"]);
 	expect(cut.prompt).not.toContain("It adds to plans");
+});
+
+fakes(
+	"a Round 3 checkpoint locks the branch until the user's pick attests each further window of two rounds",
+	async () => {
+		const s = setup();
+		const { repo } = s;
+		onGitHub(repo, [{ number: 7, body: "" }]);
+		const responses = join(repo, ".tmp", "responses.md");
+		write(repo, ".tmp/responses.md", "1. The fix is in src/lib.ts.\n");
+		stubEnv("FAKE_DISPOSITION", "open");
+		const round = async (run: typeof quest, ...args: string[]) => {
+			const result = await run("--root", repo, "review", "--responses", responses, "--json", ...args);
+			expect(result.code, result.stderr).toBe(0);
+			const { rounds, next } = JSON.parse(result.stdout);
+			return { round: rounds[0].round as number, next: next as string };
+		};
+		// Refused before the classifier or any reviewer runs, whatever the flags.
+		const refused = async (run: typeof quest, ...args: string[]) => {
+			const before = s.calls().length;
+			const result = await run("--root", repo, "review", ...args);
+			expect(result.code).toBe(2);
+			expect(s.calls()).toHaveLength(before);
+			return result.stderr;
+		};
+		try {
+			expect((await quest("--root", repo, "review")).code).toBe(0);
+			expect((await round(quest)).next).toMatch(/^next respond: /);
+			expect(await round(quest)).toMatchObject({ round: 3, next: expect.stringMatching(/^next decide: /) });
+			expect(await refused(quest, "--responses", responses)).toContain("locked at its Round 3 design checkpoint");
+			await refused(quest, "--responses", responses, "--size", "L");
+			await refused(quest, "--new");
+			await refused(quest, "--accept", "Fine.");
+			// The user's pick unlocks Rounds 4 and 5, and leaving the attestation set slides nothing past Round 5.
+			expect(await round(asked)).toMatchObject({ round: 4, next: expect.stringMatching(/^next respond: /) });
+			expect(await round(asked)).toMatchObject({ round: 5, next: expect.stringMatching(/^next decide: /) });
+			expect(await refused(quest, "--responses", responses)).toContain("locked at its Round 5 design checkpoint");
+			expect(await round(asked)).toMatchObject({ round: 6, next: expect.stringMatching(/^next respond: /) });
+			expect((await round(asked)).next).toMatch(/^next decide: /);
+			// An attested --new starts the sessions, and so the checkpoint, over.
+			const fresh = await asked("--root", repo, "review", "--new", "--json");
+			expect(fresh.code, fresh.stderr).toBe(0);
+			expect(JSON.parse(fresh.stdout)).toMatchObject({
+				rounds: [{ round: 1 }],
+				next: expect.stringMatching(/^next respond: /),
+			});
+			expect((await round(quest)).round).toBe(2);
+		} finally {
+			unstubAllGlobals();
+		}
+	},
+	20_000,
+);
+
+fakes("an acceptance needs the user's attestation, and a clean Round 3 never locks", async () => {
+	const s = setup();
+	const { repo } = s;
+	onGitHub(repo, [{ number: 7, body: "" }]);
+	const responses = join(repo, ".tmp", "responses.md");
+	write(repo, ".tmp/responses.md", "1. The fix is in src/lib.ts.\n");
+	try {
+		const first = await quest("--root", repo, "review");
+		expect(first.code, first.stderr).toBe(0);
+		const before = s.calls().length;
+		const unasked = await quest("--root", repo, "review", "--accept", "Fine.");
+		expect(unasked.code).toBe(2);
+		expect(unasked.stderr).toContain("--accept needs the user's explicit pick");
+		expect(s.calls()).toHaveLength(before);
+		stubEnv("FAKE_DISPOSITION", "open");
+		expect((await quest("--root", repo, "review", "--responses", responses)).code).toBe(0);
+		stubEnv("FAKE_DISPOSITION", "fixed");
+		stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
+		const clean = await quest("--root", repo, "review", "--responses", responses, "--json");
+		expect(clean.code, clean.stderr).toBe(0);
+		expect(JSON.parse(clean.stdout)).toMatchObject({
+			rounds: [{ round: 3 }],
+			next: expect.stringMatching(/^next done: /),
+		});
+		// Unlocked, a later round needs no attestation.
+		write(repo, "src/more.ts", "export const more = 1;\n");
+		git(repo, "add", ".");
+		git(repo, "commit", "-qm", "more");
+		expect((await quest("--root", repo, "review")).code).toBe(0);
+	} finally {
+		unstubAllGlobals();
+	}
+});
+
+fakes("a reviewer's new session gains no rounds past the branch's checkpoint", async () => {
+	const s = setup();
+	const { repo } = s;
+	onGitHub(repo, [{ number: 7, body: "" }]);
+	const responses = join(repo, ".tmp", "responses.md");
+	write(repo, ".tmp/responses.md", "1. The fix is in src/lib.ts.\n");
+	stubEnv("FAKE_DISPOSITION", "open");
+	const run = async (...args: string[]) => {
+		const result = await quest("--root", repo, "review", "--json", ...args);
+		expect(result.code, result.stderr).toBe(0);
+		return JSON.parse(result.stdout) as { rounds: Round[]; next: string };
+	};
+	try {
+		await run();
+		expect((await run("--responses", responses)).next).toMatch(/^next respond: /);
+		// New base instructions start every seat's session over at its Round 1, yet this is the branch's third round.
+		moveBase(repo, (dir) => write(dir, "AGENTS.md", "BASE-ROOT rule, revised\n"));
+		const third = await run("--responses", responses);
+		expect(third.rounds.map((round) => round.round)).toEqual(third.rounds.map(() => 1));
+		expect(third.next).toMatch(/^next decide: /);
+		expect((await quest("--root", repo, "review", "--responses", responses)).code).toBe(2);
+	} finally {
+		unstubAllGlobals();
+	}
+});
+
+fakes("an acceptance no status attests leaves the checkpoint locked", async () => {
+	const s = setup();
+	const { repo } = s;
+	const github = onGitHub(repo, [{ number: 7, body: "" }]);
+	const responses = join(repo, ".tmp", "responses.md");
+	write(repo, ".tmp/responses.md", "1. The fix is in src/lib.ts.\n");
+	stubEnv("FAKE_DISPOSITION", "open");
+	try {
+		for (const args of [[], ["--responses", responses], ["--responses", responses]])
+			expect((await quest("--root", repo, "review", ...args)).code).toBe(0);
+		const fetching = globalThis.fetch;
+		stubGlobal("fetch", async (input: URL, init?: RequestInit) =>
+			init?.method === "POST" &&
+			new URL(input).pathname.includes("/statuses/") &&
+			String(init.body).includes('"success"')
+				? new Response('{"message":"Resource not accessible by integration"}', { status: 403 })
+				: fetching(input, init),
+		);
+		const before = github.posts.length;
+		const unattested = await asked("--root", repo, "review", "--accept", "Fine.");
+		expect(unattested.code).toBe(1);
+		// The post stored the accepted rounds before GitHub refused the success status.
+		expect(github.posts.length).toBe(before + 1);
+		stubGlobal("fetch", fetching);
+		expect((await quest("--root", repo, "review", "--responses", responses)).code).toBe(2);
+	} finally {
+		unstubAllGlobals();
+	}
 });

@@ -682,7 +682,7 @@ comes last, and a missing value prints as `-`:
 | `mergeable`, `merge-state`, `review-decision` | GitHub's values, lowercased. |
 | `review-record` | Whether the review that counts still covers the head, and the head it reviewed: `current` when it is the head, `diff-identical` when `git diff <base>...<head>` prints the same as for it, or when the head only merged the base since, each merge the clean merge of its parents with quest conflicts resolved as `quest resolve` does, `stale` otherwise, or `unknown` when the forge cannot compare them, such as a diff too large; then `local-review`, or `no-local-review` for an older run from before every tier ran a local reviewer. `-` when none counts. Through Kixel Quest or from GitHub alike, the review that counts is the newest passing [`quest review`](#review-locally) commit status a user who can push set on a commit of the PR whose diff from the base is the head's, or that the head only cleanly merged the base since, the walk the land gate reads, so no edit of the PR body drops it: `current` when the status is on the head, `diff-identical` on another such commit, `stale` when only an older diff passed, and `unknown` when GitHub cannot compare the diffs. A later failing status on the head's diff, a non-writer's status, one bound to another base, or one on a commit a force-push dropped from the PR counts for none, each with a warning saying why when the walk reaches it (printed only when read from GitHub, as with `QUEST_FORGE=github`), and the record is `stale`, with a warning, once `RISK.md` at the base's tip is not the file the status names. |
 | `risk` | The counted review's [risk tier](#risk-tiers), `low`, `medium`, or `high`; the same state as `review-record`; the tier its classifier set; and the reason. `-` when none counts. The status carries the final tier after any reviewer raised it, and not the classifier's own tier or its reason, which print `-`. |
-| `review-unrecorded` | The head's counted `quest review` status when its run passed or accepted its findings but its Kixel Quest post was not yet stored, so the status stays failing: the commit it is on; `awaiting-record` when Kixel Quest holds no writer's push-verified post naming that status, `recorded` when it holds one but GitHub refused the success status, or `unknown` when read from GitHub, which cannot tell; then free text, the outcome and the fix: rerun `quest review --base <remote>/<base>` in the checkout that reviewed it, which posts its kept round and sets the success status, adding `--accept <reason>` for an acceptance, which is never saved. `-` otherwise. The land gate counts the head as unreviewed until the status turns to success. |
+| `review-unrecorded` | The head's counted `quest review` status when its run passed or accepted its findings but its Kixel Quest post was not yet stored, so the status stays failing: the commit it is on; `awaiting-record` when Kixel Quest holds no writer's push-verified post naming that status, `recorded` when it holds one but GitHub refused the success status, or `unknown` when read from GitHub, which cannot tell; then free text, the outcome and the fix: rerun `quest review --base <remote>/<base>` in the checkout that reviewed it, which posts its kept round and sets the success status, adding `--accept <reason>` and the `QUEST_USER_ASKED=1` prefix for an acceptance, which is never saved. `-` otherwise. The land gate counts the head as unreviewed until the status turns to success. |
 | `auto-merge` | Method, who enabled it, when, and the head it was enabled on. |
 | `merge-queue` | Queue state, position, and when it was enqueued. |
 | `landing-stopped` | The reason the latest merge-queue entry, auto-merge, or [`quest land`](#the-watchers-own-queue) queue entry ended (such as `merge_conflict`, `failed_checks`, `unreviewed`, `manual`, `manually_disabled`, or `merged`), who ended it, and when; `-` once the PR has entered the merge queue or auto-merge again since. |
@@ -1683,7 +1683,7 @@ paths = ["rs/", "Cargo.*"]        # run when a change touches one; any change wh
 
 [tests.test]
 tier = "gate"
-run = 'cargo nextest run --profile ci -p "$QUEST_CRATE"'
+run = 'cargo nextest run --profile ci $QUEST_CARGO_PACKAGES'
 after = ["codegen"]               # starts once codegen passes, and pulls it in
 paths = ["rs/", "Cargo.*"]
 exclude = ["rs/**/*.md"]          # never selects the task
@@ -1693,7 +1693,8 @@ os = ["linux", "macos"]           # default: linux and macos, or all three with 
 capabilities = ["kvm"]            # what a dispatcher routes the task's host on
 environment = { RUST_BACKTRACE = "1" }
 pass = ["GITHUB_STEP_SUMMARY"]    # the caller's, which a cached task also gets
-cargo = true                      # run once per workspace crate, with QUEST_CRATE set
+workspace = "cargo"               # cache per crate, running the missed ones at once
+exclude_units = ["*-fuzz"]        # crates it never runs
 cache = true                      # reuse a pass for the same inputs; see below for the default
 junit = "target/nextest/ci/junit.xml"
 
@@ -1858,7 +1859,8 @@ cache, runs directly in that environment, without entering the shell again, so
 it gets the toolchain its digest names even inside a stale entered shell. A
 keyed task gets:
 
-- its `environment`, `QUEST_TIER`, `QUEST_BASE`, and `QUEST_CRATE`
+- its `environment`, `QUEST_TIER`, `QUEST_BASE`, and, for a workspace task,
+  `QUEST_UNITS` and `QUEST_CARGO_PACKAGES`
 - the caller's `LANG`, `LC_ALL`, `LC_CTYPE`, `TZ`, `CI`, `RUSTFLAGS`,
   `RUSTDOCFLAGS`, `CARGO_ENCODED_RUSTFLAGS`, `CARGO_ENCODED_RUSTDOCFLAGS`,
   `CARGO_INCREMENTAL`, `CARGO_NET_OFFLINE`, and `CARGO_PROFILE_*`,
@@ -1911,16 +1913,45 @@ after it.
 The digest leaves out `QUEST_TIER` and `QUEST_BASE`, so a pass holds across
 tiers and rebases; a task whose outcome depends on either sets `cache = false`.
 
-A task with `cargo = true` runs once per crate of the Cargo workspace at the
-repository root, one crate at a time, with `QUEST_CRATE` naming it, such as
-`cargo nextest run -p "$QUEST_CRATE"`. Its output and reports carry
-`<task>:<crate>`, and `--report` copies them to `<dir>/<task>/<crate>/`.
-`quest test` reads the workspace with `cargo metadata --locked
---all-features`, so a stale `Cargo.lock` fails the run and optional
-dependencies count. Each crate's digest reads:
+A task with `workspace = "cargo"` has a unit per crate of the Cargo workspace
+at the repository root, less the crates its `exclude_units` patterns match,
+such as `*-fuzz`. `quest test` reads the workspace with `cargo metadata
+--locked --all-features`, so a stale `Cargo.lock` fails the run and optional
+dependencies count.
+
+A change selects the crates it reaches: those whose files it touches, and the
+crates that depend on them. A crate's own `benches/`, and examples, tests, or
+binaries whose source lies outside its directory (such as
+`test/interop/clients/rust/`), reach that crate alone. `--all`, `--only`, and a
+change to `quest.toml`, an `invalidate_all` path, the dev shell (`flake.nix`,
+`flake.lock`, or a `[repo] shell` path), or the root `Cargo.toml` or
+`Cargo.lock` take every crate, whose digests then tell which ones changed. So
+does a task another task runs after, which needs all its work, and a task a
+change reaches through a task it runs after, such as generated code no crate's
+files hold.
+
+Each selected crate takes its own cached pass. The crates that miss run at
+once, in one run of the task, so one Cargo builds them in parallel, with
+`QUEST_UNITS` naming them, space-separated, and `QUEST_CARGO_PACKAGES` holding
+a `-p <package ID>` for each, such as `cargo nextest run
+$QUEST_CARGO_PACKAGES`. A package ID names a workspace crate even where a
+registry package shares its name. The command, or a script it runs, must test
+exactly those crates. When that run exits 0 and its `junit` report is valid
+and records no failure, each crate passes and records its pass under its own
+digest, with the testsuites of the report whose nextest test binary names it
+(`crate`, or `crate::target`), which `--report` copies to
+`<dir>/<task>/<crate>/junit.xml`. A report naming a crate the run was not
+given fails every crate of the run. A failed run records no pass, so its
+crates all run again, though `--report` still gets each crate's share of its
+report. The task's declared report holds the last run's whole
+report, while a hit replays its pass's share under `--report` alone. A
+workspace task cannot declare `metrics`, which no crate could own.
+
+Each crate's digest reads:
 
 - its own directory, and those of the path crates it depends on, without
-  their dev-dependencies
+  their dev-dependencies or their `benches/`, plus the directories of targets
+  they build that lie outside them
 - the registry and git packages they resolve to, with their features
 - the root `Cargo.toml`, with only the `[workspace.dependencies]` entries its closure uses
 - `.cargo/config.toml`, `rust-toolchain.toml`, and `.config/nextest.toml`
@@ -2404,11 +2435,19 @@ build the change another way reports that approach as its recommendation, which
 informs the author's choice but holds nothing. The score informs; the findings
 and their refutations still decide when the loop ends. Later rounds take
 `--responses`, the author's free-text fixes and refutations, which a round that
-reported findings requires. From a reviewer's third round on, a round that
-still reports findings prints `next decide`: the author stops, and the user
-picks fixing them as recommended, accepting them, dropping the PR, or asking
-the [advisor](#ask-for-advice-when-stuck) with `/quest-advice`, which no
-author runs on its own. Every
+reported findings requires. A run that still reports findings at the branch's
+checkpoint, its third review round at first, prints `next decide`: the author
+stops, and the user picks fixing them as recommended, accepting them, dropping
+the PR, or asking the [advisor](#ask-for-advice-when-stuck) with
+`/quest-advice`, which no author runs on its own. The checkpoint locks the
+branch in its saved review state: every later `quest review` on it, `--new`
+and `--accept` included, is a usage error that runs nothing unless prefixed with
+`QUEST_USER_ASKED=1` for the user's pick. That attestation unlocks two more
+rounds, so after a Round 3 lock, Rounds 4 and 5 run and findings left at Round 5
+lock it again. The branch counts its rounds across sessions and seats, each run
+that runs a reviewer adding one, so a reviewer's new session gains no rounds; an attested `--new` starts the checkpoint over at Round 3, and
+the prefix on an unlocked branch moves nothing. A PR's own build is never
+locked. Every
 prompt lists the findings the branch settled without a fix, those refuted and
 those the maintainer accepted, with their reasons, so no reviewer reports them
 again; `--new` keeps that list. A later round starts a fresh CLI session and checks only
@@ -2502,7 +2541,7 @@ skipped: <why>` after the record's URL.
 It then posts the run to Kixel Quest's `POST /reviews` and prints `record
 <url>`: the PR, its head, base branch, and merge base, the head's risk tier and
 reason, the tier its classifier set, and the classifier model and
-session, the run's outcome as the status names it, and each reviewer's round
+session, the run's outcome as the status names it, the version of the `quest` that ran it as `rulesVersion`, and each reviewer's round
 with its harness, model, effort, seat (`pick` for the first, then `second` on
 two-seat levels, with `third` retained for historical records), session, round number, score and rationale, and findings,
 each with its file, line, severity, and title. The interim status's node ID lets
@@ -2678,7 +2717,9 @@ counts overrides as a reading of the tier's accuracy.
 
 `--accept <reason>` records the maintainer's acceptance of the findings the
 head's last rounds left open, as when they side with the author against a
-reviewer that keeps a finding, or at a `next decide`. It
+reviewer that keeps a finding, or at a `next decide`. It needs the
+`QUEST_USER_ASKED=1` prefix, attesting that the user picked acceptance, and is
+a usage error without it. It
 runs no reviewer and no classifier: it repeats each reviewer's last round of
 the same head, base, and merge base, sets the `quest review` status to
 `failure`, described `findings accepted, unrecorded`, posts the rounds again as
@@ -3707,13 +3748,13 @@ arrives with the guide sections and other skills it builds on, in one call:
 | --- | --- |
 | `quest-brainstorm` | Review the current code and quest tree (or a focused topic) for missing product needs, deletions, state-of-the-art ideas, and bold spikes before planning. |
 | `quest-plan` | Ask the questions that turn an idea into scoped quests, including recurring ones whose finishing PR creates the next run. |
-| `quest-import` | Adversarially triage open GitHub issues without the `quest` label in one batch: close what isn't worth fixing, plan the keepers into quests, and label them `quest`. |
+| `quest-import` | Adversarially triage open GitHub issues without the `quest` label one prompt per issue (maintainers only): close what isn't worth fixing, plan the keepers into quests, and label them `quest`. |
 | `quest-start` | Claim a ready quest, complete it, and open a PR. |
 | `quest-iterate` | Iterate on an open PR to settle its open decisions, fix CI and review findings, and push. |
 | `quest-review` | Review a PR's branch locally with a model no weaker than its latest writer, then mark it ready for review. |
 | `quest-advice` | [Ask a stronger model for a fresh approach](#ask-for-advice-when-stuck) when a branch is stuck; only you run it, or pick it where a PR stalls, and its advice is yours to pick from. |
-| `quest-merge` | Queue a PR to land, running `quest-iterate` first when it needs work. |
-| `quest-run` | Orchestrate a project from one session: start ready quests, take PRs to merge, and settle what quests and drafts wait on you, in a loop until only your decisions remain. A filter such as `m0`, or `prs` to start none, narrows only which quests start; PR work always covers every open PR. |
+| `quest-merge` | Queue a PR to land (maintainers only), running `quest-iterate` first when it needs work. |
+| `quest-run` | Orchestrate a project from one session: triage untagged issues (maintainers only, via Neon High when available), start ready quests, take PRs to merge (maintainers only), and settle what quests and drafts wait on you, in a loop until only your decisions remain. A filter such as `m0`, or `prs` to start none, narrows only which quests start (and `prs` skips issue triage); PR work always covers every open PR. |
 | `quest-finish` | Wind down a `quest-run`: start no quests, let running agents finish, and still take ready PRs to merge. |
 | `quest-afk` | Keep a session such as `quest-run` going while you are away: it starts quests and fixes CI and clear defects, but takes no decision, `--accept`, or merge pick of its own, queues each for you to answer when you return, and still carries out the merge picks you gave, while `quest-run`'s standing pick waits for your return; `afk soon` asks pending questions in one batch before you leave. |
 

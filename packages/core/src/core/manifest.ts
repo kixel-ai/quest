@@ -9,6 +9,15 @@ import { matches, patternError } from "./risk";
 /** The manifest's path from the repository root. */
 export const MANIFEST_FILE = "quest.toml";
 
+/** Files at a Cargo workspace's root that every crate builds or tests with, besides its manifest and lockfile. */
+export const CARGO_SHARED = [
+	".cargo/config.toml",
+	".cargo/config",
+	"rust-toolchain.toml",
+	"rust-toolchain",
+	".config/nextest.toml",
+];
+
 /**
  * The tiers a test runs in: each PR push, the merge gate, nightly, and the gate before a release. A run of a tier also
  * runs every tier before it.
@@ -92,8 +101,14 @@ export interface ManifestTask {
 	capabilities: string[];
 	/** Whether the task runs in the repository's Nix dev shell. */
 	nix: boolean;
-	/** Whether the task runs once per crate of the root Cargo workspace, with `QUEST_CRATE` naming it. */
-	cargo: boolean;
+	/**
+	 * The workspace whose units the task runs, `cargo` for the crates of the root Cargo workspace, each selected by the
+	 * diff and cached under its own digest, with every cache miss run at once through `QUEST_UNITS` and
+	 * `QUEST_CARGO_PACKAGES`; or null for a task that runs as one unit.
+	 */
+	workspace: "cargo" | null;
+	/** Patterns of unit names, such as `*-fuzz`, a workspace task never runs. */
+	excludeUnits: string[];
 	/**
 	 * Whether a passing result may be reused for the same inputs: by default a Nix test's that no task runs after,
 	 * since a reused result restores no files another task could read, that declares no metrics and is outside the
@@ -117,11 +132,13 @@ export interface ManifestTask {
 export type ParsedManifest = { ok: true; manifest: Manifest } | { ok: false; problems: string[] };
 
 /** The variables `quest test` sets for every task, which a task's `environment` cannot replace. */
-const RESERVED = ["QUEST_BASE", "QUEST_CRATE", "QUEST_TIER"];
+const RESERVED = ["QUEST_BASE", "QUEST_CARGO_PACKAGES", "QUEST_TIER", "QUEST_UNITS"];
 
 const NAME = /^[A-Za-z0-9][A-Za-z0-9_-]*$/;
 const LABEL = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
 const VARIABLE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+/** A unit name pattern: a Cargo package or npm package name's characters, and wildcards. */
+const UNIT_PATTERN = /^[A-Za-z0-9_@/.*?-]+$/;
 const REPO_KEYS = ["merge", "release", "cache", "invalidate_all", "shell"];
 const SETUP_KEYS = [
 	"run",
@@ -132,7 +149,8 @@ const SETUP_KEYS = [
 	"os",
 	"capabilities",
 	"nix",
-	"cargo",
+	"workspace",
+	"exclude_units",
 	"environment",
 	"pass",
 	"junit",
@@ -342,7 +360,8 @@ function readTask(read: Reader, kind: ManifestTask["kind"], name: string, table:
 		read.problem(where, "expected a table");
 		return null;
 	}
-	read.keys(where, table, kind === "test" ? TEST_KEYS : SETUP_KEYS);
+	// `cargo` is named apart from other unknown keys, so a manifest written for it says what replaced it.
+	read.keys(where, table, [...(kind === "test" ? TEST_KEYS : SETUP_KEYS), "cargo"]);
 	const field = (key: string) => `${where} ${key}`;
 
 	let tier: TaskTier | undefined;
@@ -369,7 +388,8 @@ function readTask(read: Reader, kind: ManifestTask["kind"], name: string, table:
 		os,
 		capabilities: list("capabilities", (where, value) => read.labels(where, value)),
 		nix,
-		cargo: table.cargo === undefined ? false : (read.boolean(field("cargo"), table.cargo) ?? false),
+		workspace: null,
+		excludeUnits: [],
 		// A test's default is settled once every task's `after` is known. A nightly test, such as a benchmark or a live
 		// interop suite, must run again on the same code, and metrics describe the run that wrote them: a reused pass
 		// would skip each. A setup step writes files its consumers read, which a reused pass would not restore.
@@ -392,7 +412,44 @@ function readTask(read: Reader, kind: ManifestTask["kind"], name: string, table:
 		junit: table.junit === undefined ? null : read.file(field("junit"), table.junit),
 		metrics: table.metrics === undefined ? null : read.file(field("metrics"), table.metrics),
 	};
+	if (table.cargo !== undefined)
+		read.problem(
+			field("cargo"),
+			'`cargo = true` is now `workspace = "cargo"`, which runs only the crates a change reaches, at once',
+		);
+	if (table.workspace !== undefined) {
+		if (table.workspace === "cargo") task.workspace = "cargo";
+		else read.problem(field("workspace"), 'expected "cargo"');
+	}
+	if (table.exclude_units !== undefined) {
+		task.excludeUnits = read.list(field("exclude_units"), table.exclude_units, (item) =>
+			UNIT_PATTERN.test(item) ? null : "expected a unit name, with `*` and `?` wildcards",
+		);
+		if (task.workspace === null) read.problem(field("exclude_units"), "applies only to a task with `workspace`");
+	}
+	if (task.workspace !== null) {
+		// Each unit's pass needs its own metrics, which one run of several units cannot attribute.
+		if (task.metrics !== null)
+			read.problem(
+				field("metrics"),
+				"a workspace task runs many units at once, so no metrics file can be one unit's",
+			);
+		if (/\bQUEST_CRATE\b/.test(run))
+			read.problem(
+				field("run"),
+				"`QUEST_CRATE` is gone: a workspace task runs every selected unit at once, named by `QUEST_UNITS` and, for Cargo, `QUEST_CARGO_PACKAGES`",
+			);
+	}
 	return task;
+}
+
+/** Whether `name`, a unit's name, matches `pattern`, where `*` matches any run of characters and `?` any one. */
+export function unitMatches(pattern: string, name: string): boolean {
+	const source = pattern
+		.replace(/[.+^${}()|[\]\\]/g, "\\$&")
+		.replace(/\*/g, ".*")
+		.replace(/\?/g, ".");
+	return new RegExp(`^${source}$`).test(name);
 }
 
 /**
@@ -495,33 +552,75 @@ export interface TaskPick {
 }
 
 /**
+ * Whether a change to `path` reaches `task` through its own paths and inputs, before its producers'. A Cargo workspace
+ * task also reads the workspace's root files, whose effect on each crate its digest tells.
+ */
+function touches(task: ManifestTask, path: string): boolean {
+	const scope = task.paths === null ? null : [...task.paths, ...task.inputs];
+	return (
+		(scope === null ||
+			scope.some((pattern) => matches(pattern, path)) ||
+			(task.workspace === "cargo" &&
+				(path === "Cargo.toml" || path === "Cargo.lock" || CARGO_SHARED.includes(path)))) &&
+		!task.exclude.some((pattern) => matches(pattern, path))
+	);
+}
+
+/** The path patterns whose change alters the dev shell: the flake's own files and the `[repo] shell` paths. */
+export function shellPatterns(repo: ManifestRepo): string[] {
+	return [...FLAKE_FILES, ...repo.shell];
+}
+
+/**
+ * The changed paths that reach each of `tasks`: through its own paths and inputs, through the dev shell's files `shell`
+ * when it runs in it, and through the tasks it runs after, past its own exclusions.
+ */
+export function reachedPaths(
+	tasks: readonly ManifestTask[],
+	changed: readonly string[],
+	shell: readonly string[],
+): {
+	all(task: ManifestTask): Set<string>;
+	viaShell(task: ManifestTask): Set<string>;
+	viaProducers(task: ManifestTask): Set<string>;
+} {
+	const byName = new Map(tasks.map((task) => [task.name, task]));
+	const known = new Map<string, Set<string>>();
+	// The shell's own files reach a Nix task whatever its exclusions, since its tools change with them.
+	const shellChanged = changed.filter((path) => shell.some((pattern) => matches(pattern, path)));
+	const viaShell = (task: ManifestTask): Set<string> => new Set(task.nix ? shellChanged : []);
+	const viaProducers = (task: ManifestTask): Set<string> => {
+		const files = new Set<string>();
+		for (const name of task.after) {
+			const producer = byName.get(name);
+			if (producer === undefined) continue;
+			for (const path of all(producer))
+				if (!task.exclude.some((pattern) => matches(pattern, path))) files.add(path);
+		}
+		return files;
+	};
+	const all = (task: ManifestTask): Set<string> => {
+		let files = known.get(task.name);
+		if (files === undefined) {
+			files = new Set([
+				...changed.filter((path) => touches(task, path)),
+				...viaShell(task),
+				...viaProducers(task),
+			]);
+			known.set(task.name, files);
+		}
+		return files;
+	};
+	return { all, viaShell, viaProducers };
+}
+
+/**
  * Find tasks affected by their own inputs, by a change to the dev shell when they run in it, or by changes that reached
  * a producer.
  */
 function affectedTasks(tasks: ManifestTask[], changed: readonly string[], shell: readonly string[]): ManifestTask[] {
-	const byName = new Map(tasks.map((task) => [task.name, task]));
-	const affected = new Map<string, Set<string>>();
-	const paths = (task: ManifestTask): Set<string> => {
-		const known = affected.get(task.name);
-		if (known !== undefined) return known;
-		const scope = task.paths === null ? null : [...task.paths, ...task.inputs];
-		const excludes = (path: string) => task.exclude.some((pattern) => matches(pattern, path));
-		const files = new Set(
-			changed.filter(
-				(path) => (scope === null || scope.some((pattern) => matches(pattern, path))) && !excludes(path),
-			),
-		);
-		// The shell's own files reach a Nix task whatever its exclusions, since its tools change with them.
-		if (task.nix) for (const path of changed) if (shell.some((pattern) => matches(pattern, path))) files.add(path);
-		for (const name of task.after) {
-			const producer = byName.get(name);
-			if (producer === undefined) continue;
-			for (const path of paths(producer)) if (!excludes(path)) files.add(path);
-		}
-		affected.set(task.name, files);
-		return files;
-	};
-	return tasks.filter((task) => paths(task).size > 0);
+	const { all } = reachedPaths(tasks, changed, shell);
+	return tasks.filter((task) => all(task).size > 0);
 }
 
 /**
@@ -553,8 +652,9 @@ export function pickTasks(manifest: Manifest, pick: TaskPick): ManifestTask[] {
 		// Setup steps stay in for `affectedTasks` to carry their inputs to their consumers, then drop out.
 		const tested = (task: ManifestTask) => task.tier !== null && includes(pick.tier, task.tier);
 		const eligible = manifest.tasks.filter((task) => (task.tier === null || tested(task)) && runsHere(task));
-		const shell = [...FLAKE_FILES, ...manifest.repo.shell];
-		chosen = (everything ? eligible : affectedTasks(eligible, changed, shell)).filter(tested);
+		chosen = (everything ? eligible : affectedTasks(eligible, changed, shellPatterns(manifest.repo))).filter(
+			tested,
+		);
 	}
 	// Add prerequisites after picking affected tasks so one consumer's prerequisites cannot select its siblings.
 	const wanted = new Set<string>();

@@ -4,7 +4,7 @@
 
 Every `quest review` level (`XXS` through `XXL`) seats exactly two reviewers from different model families (one Codex model and one Claude model, with no fallback and never mixing same-vendor pairs such as Opus+Fable or Sol+Astra, and no Neon on reviews), arranged as a strictly monotonic 7-rung ladder. Per-PR exploration replaces the first-model skip on `REVIEWS` with a deterministic `25% -1 rung / 25% +1 rung / 50% nominal` draw (clamped to `XXS`..`XXL`), generating samples across adjacent rungs so `quest usage` and Kixel Quest report observed cost, findings, and 7-day escapes by rung while keeping cross-family coverage on every PR.
 
-Non-goals: Round 2+ cross-checking and advisor tiebreaking ([Round 2+ cross-check and tiebreaker](/quest/m0/review-disagreement-tiebreaker.md)); local Round-3 checkpoint enforcement ([local checkpoint enforcement](/quest/m0/review-checkpoint-enforce.md)); changing writer ladders or manual `quest advise`; adding new wire fields for the exploration draw.
+Non-goals: Round 2+ cross-checking and advisor tiebreaking ([Round 2+ cross-check and tiebreaker](/quest/m0/review-disagreement-tiebreaker.md)); local Round-3 checkpoint enforcement (already landed); changing writer ladders or manual `quest advise`; adding new wire fields for the exploration draw.
 
 ## Plan
 

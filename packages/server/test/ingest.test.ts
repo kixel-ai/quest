@@ -147,6 +147,7 @@ const record = (fields: Record<string, unknown> = {}) => ({
 		cohort: "m-writer-effort",
 		passed: [],
 	},
+	rulesVersion: "v0.37.0",
 	...fields,
 });
 
@@ -181,6 +182,7 @@ test("records land as sessions and breakages under the token's host, and a retry
 		effort: "high",
 		arm: "A",
 		cohort: "m-writer-effort",
+		rules_version: "v0.37.0",
 		input_tokens: 11,
 		cache_write_tokens: 22,
 		cache_read_tokens: 33,

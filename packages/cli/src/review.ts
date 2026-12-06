@@ -714,6 +714,8 @@ export interface Reviewed {
 	localOnly?: true;
 	/** The maintainer's reason for accepting the open findings of `rounds`, which repeat the head's last rounds. */
 	accepted?: string;
+	/** The branch's review round after this run and the last one open findings could reach without locking it. */
+	checkpoint: { round: number; until: number };
 	/** The contributor's PR body the run read, which a post re-reads after a Retry-After wait; absent for a writer's PR. */
 	body?: string;
 	/**
@@ -880,6 +882,28 @@ interface State {
 	 * drops sessions, as `--new` or a changed pick does, still posts them.
 	 */
 	pending?: FindingOutcome[];
+	/** The design checkpoint; absent until a run saves one, which reads as unlocked through Round 3. */
+	checkpoint?: Checkpoint;
+}
+
+/**
+ * The branch's `next decide` checkpoint. `round` counts the branch's runs that ran a reviewer since it started or its
+ * last `--new`, whatever session or seat ran them, since a seat's own rounds restart with its session. The branch
+ * locks at the round its open findings reach `unlockedUntilRound`, and a locked branch runs no round, `--new`, or
+ * `--accept` until the user's pick attests it with `QUEST_USER_ASKED=1`, which unlocks two more rounds.
+ */
+export interface Checkpoint {
+	round: number;
+	lockedAtRound: number | null;
+	unlockedUntilRound: number;
+}
+
+/** The checkpoint a branch starts with, and `--new` starts over at. */
+const CHECKPOINT: Checkpoint = { round: 0, lockedAtRound: null, unlockedUntilRound: 3 };
+
+/** Whether `rounds`, run as the branch's review round `round`, reach the checkpoint `until` with findings open. */
+export function locks(rounds: Round[], round: number, until: number): boolean {
+	return round >= until && rounds.some((each) => !each.unchanged && each.findings.length > 0);
 }
 
 /** One reviewer's session on a branch. */
@@ -3258,7 +3282,11 @@ export function parseState(value: unknown): State {
 		(state.override === undefined ||
 			(TIERS.includes(state.override?.tier) &&
 				TIERS.includes(state.override.from) &&
-				typeof state.override.reason === "string"));
+				typeof state.override.reason === "string")) &&
+		(state.checkpoint === undefined ||
+			(Number.isInteger(state.checkpoint?.round) &&
+				(state.checkpoint.lockedAtRound === null || Number.isInteger(state.checkpoint.lockedAtRound)) &&
+				Number.isInteger(state.checkpoint.unlockedUntilRound)));
 	if (!valid) throw new ReviewInputError("the saved review sessions are not ones quest review reads; pass --new");
 	return state as State;
 }
@@ -3623,6 +3651,12 @@ export function overridden(risk: Risk, override: Override | undefined): Risk {
  */
 export async function review(options: ReviewOptions, deps: ReviewDependencies): Promise<Reviewed> {
 	const root = git(options.root, ["rev-parse", "--show-toplevel"]);
+	// Only the user's own pick attests a checkpoint decision or an acceptance; an agent never takes either itself.
+	const asked = deps.env.QUEST_USER_ASKED === "1";
+	if (options.accept !== undefined && !asked)
+		throw new ReviewInputError(
+			"--accept needs the user's explicit pick to accept these findings; if they asked for it in their own words, prefix the command with QUEST_USER_ASKED=1",
+		);
 
 	if (git(root, ["status", "--porcelain"]) !== "") {
 		throw new ReviewInputError(
@@ -3682,16 +3716,39 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 	// The branch's state from before its PR opened, which this PR's head does not continue, as after a rebase or for
 	// unrelated work under a reused name: only the author can say which, with --responses or --new.
 	const unclaimed = earned !== undefined && earned.pull === undefined && pull !== undefined && !continues;
-	if (unclaimed && options.responses === undefined && !options.fresh)
-		throw new ReviewInputError(
-			"the branch's review from before its PR opened is not one this head continues; pass --responses to continue it, or --new to start over",
-		);
 	const prior =
 		earned !== undefined &&
 		(holds(root, earned, head, baseSha, pull, landed) ||
 			(earned.pull === undefined && pull !== undefined && options.responses !== undefined))
 			? saved
 			: undefined;
+	// A locked checkpoint holds every run on the branch, `--new` included, until the user's pick attests it. A PR's own
+	// build judges itself unattended and records nothing, so no checkpoint holds it.
+	// A branch rebased before its PR opened continues no saved review, yet its lock still holds.
+	const gated = prior ?? (unclaimed ? saved : undefined);
+	const held = options.own ? null : (gated?.checkpoint?.lockedAtRound ?? null);
+	if (held !== null && !asked)
+		throw new ReviewInputError(
+			`the branch is locked at its Round ${held} design checkpoint (next decide), so no reviewer ran; ask the user to pick fixing the findings as recommended, accepting them, dropping the PR, or /quest-advice, then prefix the command with QUEST_USER_ASKED=1 if they picked another round, --new, or --accept`,
+		);
+	// Only once the lock is answered, so a locked branch's first refusal names the user's pick.
+	if (unclaimed && options.responses === undefined && !options.fresh)
+		throw new ReviewInputError(
+			"the branch's review from before its PR opened is not one this head continues; pass --responses to continue it, or --new to start over",
+		);
+	// Unlocking grants two more rounds; an attestation on an unlocked branch moves nothing, so leaving it set never
+	// slides the next checkpoint.
+	// A branch saved before checkpoints existed is as far along as its furthest session.
+	const earlier: Checkpoint =
+		gated?.checkpoint ??
+		(prior === undefined
+			? CHECKPOINT
+			: { ...CHECKPOINT, round: Math.max(0, ...prior.sessions.map((session) => session.rounds.length)) });
+	const checkpoint: Checkpoint = options.fresh
+		? CHECKPOINT
+		: held !== null
+			? { ...earlier, lockedAtRound: null, unlockedUntilRound: held + 2 }
+			: earlier;
 	const floor = prior?.floor.level ?? LEVELS[0];
 	const floorPull = pull ?? prior?.floor.pull;
 	const sessions = options.fresh || prior === undefined ? [] : prior.sessions;
@@ -3817,8 +3874,10 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 		risk: Risk,
 		history: Past[],
 		pending: FindingOutcome[] = [],
+		gate: Checkpoint = checkpoint,
 	): State => ({
 		branch,
+		checkpoint: gate,
 		sessions: kept,
 		tallies,
 		history,
@@ -3934,13 +3993,15 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 			...(pull && { pull }),
 			...(localOnly !== undefined && { localOnly }),
 			accepted: options.accept,
+			checkpoint: { round: checkpoint.round, until: checkpoint.unlockedUntilRound },
 			...(contributor && { body: contributor.body }),
 			outcomes,
 			// The post stores the accepted rounds whether or not GitHub then attests them, so their findings stand for
 			// themselves from here; only the acceptance's history waits for the attestation.
 			posted: (at, left) => {
 				stored = at;
-				save(statePath, state(storedSessions(), tallies, risk, past, left));
+				// Only an attested acceptance answers a locked checkpoint, so until then the lock holds.
+				save(statePath, state(storedSessions(), tallies, risk, past, left, earlier));
 			},
 			// Run once the acceptance is attested, which is after its post. An acceptance attested where nothing was
 			// posted keeps, for the next post, every outcome left before and the deferral of each accepted finding whose
@@ -4018,6 +4079,13 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 		outcomes,
 		settled.flatMap((each) => each.superseded),
 	);
+	const rounds = done.map((each) => each.round);
+	const round = checkpoint.round + (rounds.some((each) => !each.unchanged) ? 1 : 0);
+	const gate: Checkpoint = {
+		...checkpoint,
+		round,
+		...(locks(rounds, round, checkpoint.unlockedUntilRound) && { lockedAtRound: round }),
+	};
 	// Until a post carries them, the branch keeps the outcomes, for the next run to post.
 	const store = (at: PostedOn | null, left: FindingOutcome[] = []) =>
 		save(
@@ -4028,10 +4096,10 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 				risk,
 				history,
 				at === null ? outcomes : left,
+				gate,
 			),
 		);
 	store(null);
-	const rounds = done.map((each) => each.round);
 	return {
 		rounds,
 		tallies: after,
@@ -4044,6 +4112,7 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 		head,
 		base,
 		sized,
+		checkpoint: { round, until: checkpoint.unlockedUntilRound },
 		...(pull && { pull }),
 		...(localOnly !== undefined && { localOnly }),
 		...(contributor && { body: contributor.body }),
@@ -4559,16 +4628,22 @@ async function reviewWith(shared: Shared, seat: Seat, responses: string | undefi
 
 /**
  * The author's next step after a run's `rounds`, printed last so each step of the procedure arrives when it
- * applies: nothing left to do, answering a round's findings, or, once a reviewer's third round still reports
- * some, handing the user the disagreement rather than starting a fourth.
+ * applies: nothing left to do, answering a round's findings, or, once findings remain at the branch's checkpoint
+ * (`at.round` reaching `at.until`, by default each reviewer's own round reaching Round 3), handing the user the
+ * disagreement rather than starting another round. `enforced` says the checkpoint locks the branch, as it does
+ * everywhere but a PR's own build.
  */
-export function nextStep(rounds: Round[]): string {
+export function nextStep(
+	rounds: Round[],
+	at = { round: Math.max(0, ...rounds.map((each) => each.round)), until: CHECKPOINT.unlockedUntilRound },
+	enforced = true,
+): string {
 	if (rounds.every((round) => round.findings.length === 0))
 		return rounds.some((round) => round.notes.length > 0)
 			? "next done: no finding holds this head; its notes are yours to take or leave, and need no answer"
 			: "next done: no findings remain on this head";
-	if (rounds.some((round) => round.findings.length > 0 && round.round >= 3))
-		return "next decide: two rounds of fixes did not settle these findings, so stop this approach: run no further round until the user picks to fix them as the reviewer recommends, accept them, drop the PR, or ask /quest-advice, as /quest-review describes";
+	if (locks(rounds, at.round, at.until))
+		return `next decide: rounds of fixes did not settle these findings, so stop this approach: run no further round until the user picks to fix them as the reviewer recommends, accept them, drop the PR, or ask /quest-advice, as /quest-review describes${enforced ? "; the branch is locked, and quest review refuses another round, --new, or --accept unless the picked command is prefixed with QUEST_USER_ASKED=1, which unlocks two more rounds" : ""}`;
 	return "next respond: evaluate each finding skeptically; fix real bugs with the smallest change (or deletion), or refute with evidence or scope/complexity pushback, commit, rerun the checks the fixes affect, push, then run the next round with --responses, one response per finding by its number";
 }
 

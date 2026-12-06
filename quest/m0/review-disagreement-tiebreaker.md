@@ -28,7 +28,7 @@ Agent's choices, for the implementer to revisit:
 - **Pass attestation, outcomes, and checkpoint interaction:**
   - A `"dismiss"` ruling on a `medium` finding with `irreversible: false` closes that finding as `refuted` (appended to the branch's `past` list so later rounds never re-raise it, and omitted from the gating open-findings count while preserving the seat's raw finding and raw score in state and posted rounds).
   - Update `passed()` in `packages/cli/src/review-record.ts` and `parseReviews` pass validation in `packages/core/src/core/reviews.ts` in this quest so that a run with zero unrefuted gating findings and `redesign.needed === false` posts `"passed"` (and sets a passing `quest review` commit status the land gate accepts), emitting matching same-upload `"refuted"` `FindingOutcome` entries alongside the retained raw finding and raw score, while still rejecting any `"passed"` upload that has a gating finding without a matching `"refuted"` outcome.
-  - Any disputed `high` or `irreversible: true` finding (whether `"uphold"` or `"dismiss"`), and any `redesign.needed: true` verdict (even if all findings were dismissed), independently blocks passing, prints `next decide` with the tiebreaker's ruling/reason, and locks the branch checkpoint immediately via [local checkpoint enforcement](/quest/m0/review-checkpoint-enforce.md).
+  - Any disputed `high` or `irreversible: true` finding (whether `"uphold"` or `"dismiss"`), and any `redesign.needed: true` verdict (even if all findings were dismissed), independently blocks passing, prints `next decide` with the tiebreaker's ruling/reason, and locks the branch checkpoint immediately by setting its saved `checkpoint.lockedAtRound` (extend `locks` and the branch checkpoint in `packages/cli/src/review.ts`, which local checkpoint enforcement already uses for `next decide`).
   - An `"uphold"` ruling on a `medium` non-irreversible finding keeps the finding open as normal (subject to Round 3+ checkpoint locking).
   - Queue every tiebreaker session to the record sender with `role: "advising"` (and `agy` `untracked` pricing) and persist tiebreaker rulings in the branch's local review state so `quest review` reports them cleanly and [cross-host stall detection](/quest/m0/advise-stop.md) / [dispute rulings](/quest/m0/telemetry/dispute-rulings.md) can read them once ClickHouse ingest rolls out.
 
@@ -37,7 +37,6 @@ Tests: Round 1 runs neither cross-check nor tiebreaker; Round 2+ skips cross-che
 ## Required
 
 - [Two cross-family review seats on every level with symmetric rung exploration](/quest/m0/review-two-seats-explore.md) - guarantees every level has 2 cross-family seats to cross-check
-- [Enforce local Round-3 review checkpoints and accept attestation](/quest/m0/review-checkpoint-enforce.md) - hands back locked checkpoints on `high` disputes and `redesign` flags
 
 ## Related
 

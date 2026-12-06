@@ -14,14 +14,14 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { delimiter, join } from "node:path";
-import { afterEach, beforeEach, expect, test, vi } from "bun:test";
+import { beforeEach, expect, test, vi } from "bun:test";
 
 import { admission } from "../packages/cli/src/admission";
 import { boundedLines, runTurn, runner, spawnDirectory, strippedEnvironment } from "../packages/cli/src/agent";
 import { readRouting } from "../packages/cli/src/routing";
 import { batchArgument, programCommand, programEnvironment, signalProcess, which } from "../packages/cli/src/program";
 import { type Output, main } from "../packages/cli/src/main";
-import { tempDir } from "./fixture";
+import { onTestEnd, tempDir } from "./fixture";
 import { type Scopes, systemdScopes } from "../packages/cli/src/supervise";
 import { TrackedScopes } from "../packages/cli/src/tracked";
 import { Worktrees } from "../packages/cli/src/worktree";
@@ -33,21 +33,37 @@ const hostScopes: Scopes = process.platform === "darwin" ? TrackedScopes.prototy
 // Launches here are admitted at once, whatever the host running the tests carries, and run their turn in this
 // process, so the backends a test replaces apply to it; one test runs the real detached process.
 const turns: Promise<unknown>[] = [];
+let running = 0;
+/** Run a turn in this process, as its detached runner would, for the test's end to wait on. */
+function runInProcess(...args: Parameters<typeof runTurn>): void {
+	running++;
+	turns.push(
+		runTurn(...args)
+			.catch(() => {})
+			.finally(() => running--),
+	);
+}
 beforeEach(() => {
 	vi.spyOn(admission, "admit").mockResolvedValue();
 	// The suite itself runs inside a quest gate.
 	vi.spyOn(runner, "enclosed").mockReturnValue(false);
 	vi.spyOn(runner, "detach").mockImplementation((run, deps) => {
-		turns.push(runTurn(run, deps).catch(() => {}));
+		runInProcess(run, deps);
 		return process.pid;
 	});
-});
-
-afterEach(async () => {
-	// A turn a test left behind, as one whose start reported it lost, ends before the next test.
-	await Promise.all(turns.splice(0));
-	unstubAllEnvs();
-	vi.restoreAllMocks();
+	// Before fixture.ts removes the test's directories, which an agent still running there holds open on Windows,
+	// and which a removal that fails would otherwise skip, leaking this test's environment and turns into the next.
+	onTestEnd(async () => {
+		try {
+			// A test that failed mid-turn leaves its agent running: signal it as `stop` signals an in-process runner,
+			// which ends the agent's whole process tree, rather than wait on an agent that never exits.
+			if (running > 0) process.emit("SIGTERM");
+			await Promise.all(turns.splice(0));
+		} finally {
+			unstubAllEnvs();
+			vi.restoreAllMocks();
+		}
+	});
 });
 
 const windows = process.platform === "win32";
@@ -616,7 +632,7 @@ test("stop ends a turn still queued for admission, and wait reports it stopped",
 	try {
 		if (runnerStandIn) {
 			vi.spyOn(runner, "detach").mockImplementation((run, deps) => {
-				turns.push(runTurn(run, deps).catch(() => {}));
+				runInProcess(run, deps);
 				return runnerStandIn.pid!;
 			});
 		}

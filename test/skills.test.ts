@@ -134,19 +134,27 @@ test("afk takes no decision, accept, advice, or merge pick of its own, and has n
 	expect(afk.body).toMatch(/standing pick waits for their return/);
 });
 
-/** Winding down drains what runs and plans nothing new; run plans nothing either, and its argument narrows only quest starts. */
-test("finish starts no quests and keeps agents running, and run neither imports issues nor plans follow-ups", () => {
+/** Winding down drains what runs and plans nothing new; run triages untagged issues for maintainers and skips import and merge without write access. */
+test("finish starts no quests or triage, and run gates import and merge on write access", () => {
 	const finish = skill("finish")!;
 	expect(finish.skills).toEqual(["run"]);
 	expect(finish.body).toMatch(/dispatch no `\/quest-start`/);
+	expect(finish.body).toMatch(/start no new issue triage or `\/quest-import`/);
 	expect(finish.body).toMatch(/stop no running agents/);
 	const run = skill("run")!.body;
 	expect(run).toContain('`"finish up"` (run `/quest-finish`)');
 	expect(run).toMatch(/filters\/orders only which quests start/);
-	expect(run).toMatch(
-		/issues opened during the run that still lack the `quest` label, by link, recommending `\/quest-import`/,
-	);
+	expect(run).toMatch(/Without write access, skip `## Issues`.*`\/quest-merge`/);
+	expect(run).toMatch(/`gemini-4-neon`.*`isolation: "worktree"`/);
+	expect(run).toMatch(/If none exist, spawn nothing/);
+	expect(run).toMatch(/one self-contained prompt per issue/);
+	expect(run).toMatch(/no open decisions and no `Agent:` decisions/);
+	expect(run).toMatch(/untagged issues still open.*recommending `\/quest-import`/);
 	for (const body of [finish.body, run]) expect(body).not.toMatch(/`\/quest-plan` unowned follow-ups/);
+	expect(skill("merge")!.body).toMatch(/Requires write access to the PR's base repository/);
+	expect(skill("review")!.body).toMatch(
+		/lack write access to the base repository.*hand it off as waiting without offering `\/quest-merge`/,
+	);
 });
 
 test("consequential decisions block and every unasked choice shows at the pick", () => {
@@ -197,7 +205,7 @@ test("no skill runs quest advise on its own, and the pick and stall prompts offe
 	expect(GUIDE).toMatch(/offer no bare `\/quest-iterate`/);
 	expect(GUIDE).not.toMatch(/Rethink it/);
 	expect(advice.body).toContain(
-		"An accept pick runs `quest review --accept <reason>` with the same `--base` and `--branch` (without upstream write access, hand it off via `/quest-review`).",
+		"An accept pick runs `QUEST_USER_ASKED=1 quest review --accept <reason>` with the same `--base` and `--branch` (without upstream write access, hand it off via `/quest-review`).",
 	);
 	expect(advice.body).toContain("Only the user closes the PR on a drop.");
 	expect(advice.body).toMatch(/passing the PR's `--base <remote>\/<base>`/);
@@ -219,11 +227,14 @@ test("brainstorm stays read-only, bounds spikes to throwaway worktrees, and load
 	expect(brainstorm.body).toMatch(/\/quest-plan/);
 });
 
-/** Every triaged issue either gets tracked with the `quest` label or closed so future imports never re-triage it. */
-test("import triages adversarially into Plan or Close with no Leave open bucket", () => {
+/** Every triaged issue either gets tracked with the `quest` label or closed, asked one prompt per issue, for maintainers only. */
+test("import requires write access, triages adversarially one prompt per issue, and has no Leave open bucket", () => {
 	const body = skill("import")!.body;
+	expect(body).toMatch(/Requires write access to the target repository/);
 	expect(body).toMatch(/Be adversarial:.*worth fixing/);
 	expect(body).toMatch(/into `Plan` or `Close` \(no `Leave open` bucket/);
+	expect(body).toMatch(/Ask one self-contained prompt per issue/);
+	expect(body).not.toMatch(/in one batch/);
 	expect(body).toMatch(/without a planning PR only when an existing quest already lists it in `## Closes`/);
 	expect(body).toMatch(/if declined, leave it open unlabeled and report it in the summary/);
 	expect(body).toMatch(/Add the `quest` label once the planning PR opens/);
