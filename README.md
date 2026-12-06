@@ -2801,10 +2801,10 @@ recommendation Key the cache by content hash
 State the choices and constraints, or what was tried and where it is stuck.
 `-` reads the question from stdin. The advisor also reads the change, the quest
 file its branch names, the open PR's body, the saved review rounds, and the base's
-`AGENTS.md` and `REVIEW.md`. It compares two or three approaches, such as
-patching, redesigning, or dropping the change, and recommends one with a
-verdict: `revise` the PR, however far, past its quest's settled scope or
-architecture included; `accept` the review's open findings; or `drop` the PR.
+`AGENTS.md` and `REVIEW.md`. It compares two or three approaches and recommends
+one. The verdict is `keep` to retain the current design when no findings are
+open, `revise` to change the PR (including scope or architecture), `accept` to
+accept the review's open findings, or `drop` to close the PR.
 `--limit` passes an explicit limit the request states, such as "fix the
 packaging only", and the advisor says whether its recommendation goes past it.
 

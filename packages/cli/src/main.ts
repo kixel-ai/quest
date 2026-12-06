@@ -2700,8 +2700,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"or what was tried and where it is stuck. - reads the question from stdin. The advisor also gets the quest file the branch " +
 				"names, the open PR's body, the review rounds saved for the branch, and the base's agent instructions in " +
 				"place of the checkout's, and is asked to compare two or three approaches, such as patching, redesigning, " +
-				"or dropping the change, and recommend one, with a verdict: revise the PR, however far, accept the " +
-				"review's open findings, or drop the PR. --limit passes an explicit limit the caller's request states, " +
+				"or dropping the change, and recommend one. The verdict is keep to retain the current design when no " +
+				"findings are open, revise to change it, accept to accept open findings, or drop to close the PR. " +
+				"--limit passes an explicit limit the caller's request states, " +
 				"such as fix the packaging only, and the advisor says whether its recommendation goes past it. The " +
 				"verdict is advice for the maintainer's pick: it closes no PR and accepts no finding.\n\n" +
 				"The advisor is the first model that can run on the PR's review level, as quest review holds it, or the " +

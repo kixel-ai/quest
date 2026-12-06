@@ -113,6 +113,27 @@ agyFakes("a packaging-only request hands back advice to change the CLI", async (
 	expect(turn.stdin).toContain("## The request's limit\n\nfix the packaging only");
 });
 
+agyFakes("advice on a PR decision can recommend keeping the design without accepting findings", async () => {
+	const s = setup();
+	const advice: Advice = {
+		approaches: [
+			{ name: "Keep", summary: "Keep the current loop.", tradeoffs: "Preserves explicit ordering." },
+			ADVICE.approaches[1]!,
+		],
+		recommendation: "Keep",
+		verdict: "keep",
+		beyond: false,
+		rationale: "The explicit ordering makes the loop easier to read.",
+		steps: [],
+	};
+	stubEnv("FAKE_ASK", JSON.stringify(advice));
+	const run = await quest("--root", s.repo, "advise", "Should this PR keep the loop or use a reduction?");
+	expect(run.code).toBe(0);
+	expect(run.stdout).toContain("verdict keep\n");
+	expect(run.stdout).toContain("recommendation Keep\n");
+	expect(run.stdout).not.toMatch(/^next /m);
+});
+
 test("untracked tokens price at the model's list rate, and are incomplete without one or without tokens", () => {
 	const neon = priced({
 		model: "gemini-4-neon",

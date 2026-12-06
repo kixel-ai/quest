@@ -30,11 +30,8 @@ import {
 import type { Fork, Pins, Session, Spent } from "./usage";
 import { save } from "./worktree";
 
-/**
- * What an advisor recommends doing with the PR: revise it, however far, accept the review's open findings as they
- * stand, or drop it.
- */
-export const VERDICTS = ["revise", "accept", "drop"] as const;
+/** The advisor's recommended disposition for the PR. */
+export const VERDICTS = ["keep", "revise", "accept", "drop"] as const;
 export type Verdict = (typeof VERDICTS)[number];
 
 /** An advisor's reply. */
@@ -270,9 +267,9 @@ export function advisePrompt(input: {
 		`The maintainer asks for advice on branch ${input.branch}. Evaluate the goal and the change independently. ` +
 			"Answer the question asked. Compare two or three approaches grounded in the choices and constraints the question gives, with what each costs " +
 			"and risks, then recommend one, naming it exactly as you named it among the approaches, and list the " +
-			"concrete steps it takes. Its verdict is `revise` to change the PR, however far, even past the quest's " +
-			"settled scope or architecture when that is what converges; `accept` to keep the change and accept the " +
-			"review's open findings as they stand; or `drop` to close the PR. Set `beyond` when the recommendation " +
+			"concrete steps it takes. Its verdict is `keep` to retain the current design when no findings are open, " +
+			"`revise` to change the PR (including scope or architecture), `accept` to keep the change and accept " +
+			"the review's open findings, or `drop` to close the PR. Set `beyond` when the recommendation " +
 			"goes past the request's limit below, and false when there is none. Read what the quest and PR link to, " +
 			"such as the quests it requires, where it bears on the goal. Do not edit code.",
 		`The change is \`git diff ${input.mergeBase}..${input.head}\`, branch ${input.branch} against ${input.base.ref} at ${input.base.sha}.`,

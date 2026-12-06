@@ -148,7 +148,11 @@ test("finish starts no quests or triage, and run gates import and merge on write
 	expect(run).toMatch(/`gemini-4-neon`.*`isolation: "worktree"`/);
 	expect(run).toMatch(/If none exist, spawn nothing/);
 	expect(run).toMatch(/one self-contained question per issue.*batched into multi-question calls/);
-	expect(run).toMatch(/`quest-import\/\*` PRs already picked via `## Issues` with no open decisions\)/);
+	expect(run).toMatch(
+		/`quest-import\/\*` PRs already picked via `## Issues` with no open decisions and no `Agent:` decisions/,
+	);
+	expect(run).toMatch(/If it records any `Agent:` decisions, use the normal pick prompt/);
+	expect(run).toMatch(/A PR with `Agent:` decisions gets no standing pick/);
 	expect(run).toMatch(/untagged issues still open.*recommending `\/quest-import`/);
 	for (const body of [finish.body, run]) expect(body).not.toMatch(/`\/quest-plan` unowned follow-ups/);
 	expect(skill("merge")!.body).toMatch(/Requires write access to the PR's base repository/);
