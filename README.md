@@ -862,11 +862,18 @@ quest pr resolve 12 <thread-id>
 ```
 
 `quest pr list` prints a `file <url> <path>` line for each path each open PR
-changes, so a search for a path names the PRs changing it, and `--json` prints
-`[{"number", "url", "files"}]`; it reads the upstream that holds origin's claims
-(a fork's parent), with no 100-file cap, where `gh pr list --json files` stops
-at 100. It fails on a PR of 3,000 files or more, GitHub's REST limit, rather
-than print a possibly incomplete list.
+changes, so a search for a path names the PRs changing it. `--json` prints each
+PR's triage state beside its files, so one call triages every open PR:
+`number`, `url`, `draft`, `base`, `headRef`, `headSha`, `author`, `updatedAt`,
+`mergeable` (`mergeable`, `conflicting`, or `unknown`), `handedBack`
+(its body has `## Waiting`), `hold` (`quest:active` or null), `holdTakenAt`
+(when that label was last added, null if unread), `autoMerge`, `inMergeQueue`,
+`reviewStatus` (the head's raw `quest review` commit status, `{state,
+description}` or null, advisory only: `quest status` decides whether a review
+counts), and `files`. It reads the upstream that holds origin's claims (a fork's
+parent), with no 100-file cap, where `gh pr list --json files` stops at 100. It
+fails on a PR of 3,000 files or more, GitHub's REST limit, rather than print a
+possibly incomplete list.
 
 Its reads are `POST /forge/view` and `POST /forge/files`, answering the same `{"value", "asOf"}`.
 `quest/core` exports the `ForgeWrites` interface and each write's types, and
