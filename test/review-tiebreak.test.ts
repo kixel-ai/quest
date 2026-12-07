@@ -6,7 +6,7 @@ import { type Finding, type Started, review } from "../packages/cli/src/review";
 import { passed } from "../packages/cli/src/review-record";
 import { disputed, parseCross, parseTiebreak, ruled } from "../packages/cli/src/tiebreak";
 import { parseWorkerReviews } from "../packages/core/src/core";
-import { agyFakes, quest, setup, write } from "./review-fakes";
+import { agyFakes, git, quest, setup, write } from "./review-fakes";
 import { onGitHub } from "./review-shared";
 import { stubEnv, unstubAllEnvs, unstubAllGlobals } from "./stubs";
 
@@ -249,6 +249,35 @@ agyFakes("a same-head rerun keeps an unaccepted redesign hand-back holding the h
 	expect(out.next).toContain("redesign: Rounding belongs in the caller.");
 	expect(github.posts.at(-1)!.runs[0]!.outcome).toBe("findings open");
 	expect(github.statuses.at(-1)).not.toMatchObject({ state: "success" });
+});
+
+agyFakes("a retargeted PR's new diff of the same head is not held by the old diff's hand-back", async () => {
+	const s = setup();
+	// A stacked head: the first commit is what a retarget onto `stack` drops from the diff.
+	write(s.repo, "src/other.ts", "export const y = 1;\n");
+	git(s.repo, "add", ".");
+	git(s.repo, "commit", "-qm", "more");
+	git(s.repo, "push", "-q", "origin", "HEAD~1:refs/heads/stack");
+	git(s.repo, "fetch", "-q", "origin");
+	onGitHub(s.repo, [{ number: 7, body: "" }]);
+	stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes what the library returns." }));
+	stubEnv("FAKE_REPLY", JSON.stringify({ score: 7, rationale: "Needs a fix.", findings: [MEDIUM] }));
+	write(s.repo, ".tmp/responses.md", "1. Refuted.\n2. Refuted.\n");
+	expect((await quest("--root", s.repo, "review", "--size", "M")).code).toBe(0);
+	stubEnv("FAKE_DISPOSITION", "open");
+	stubEnv("FAKE_CROSS", JSON.stringify({ A1: "refute", B1: "refute" }));
+	stubEnv("FAKE_TIEBREAK", JSON.stringify({ redesign: { needed: true, reason: "Rounding belongs in the caller." } }));
+	const responses = join(s.repo, ".tmp", "responses.md");
+	const handedBack = await quest("--root", s.repo, "review", "--size", "M", "--json", "--responses", responses);
+	expect(JSON.parse(handedBack.stdout).tiebreak).toMatchObject({ decide: true });
+	// Retargeted onto `stack`, the smaller diff of the same head reviews clean, with no hand-back holding it.
+	stubEnv("QUEST_USER_ASKED", "1");
+	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
+	const run = await quest("--root", s.repo, "review", "--size", "M", "--json", "--base", "origin/stack", "--new");
+	expect(run.code, run.stderr).toBe(0);
+	const out = JSON.parse(run.stdout);
+	expect(out.tiebreak).toBeNull();
+	expect(out.next).toStartWith("next done");
 });
 
 agyFakes("a cross-check turn that crashes is a failed check, not a failed run", async () => {

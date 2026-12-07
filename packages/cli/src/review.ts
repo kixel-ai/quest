@@ -3308,7 +3308,12 @@ export function parseState(value: unknown): State {
 		(state.pending === undefined || pendingOutcomes(state.pending)) &&
 		(state.tiebreaks === undefined ||
 			(Array.isArray(state.tiebreaks) &&
-				state.tiebreaks.every((each) => typeof each?.head === "string" && Array.isArray(each.rulings)))) &&
+				state.tiebreaks.every(
+					(each) =>
+						typeof each?.head === "string" &&
+						typeof each.mergeBase === "string" &&
+						Array.isArray(each.rulings),
+				))) &&
 		(state.history === undefined ||
 			(Array.isArray(state.history) &&
 				state.history.every((past) => typeof past?.title === "string" && typeof past.reason === "string"))) &&
@@ -3984,7 +3989,7 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 		}
 		// The tiebreaker's closed findings are settled already, so only the rest are accepted, along with a tiebreaker's
 		// hand-back of this head, as a redesign flag with every finding closed.
-		const handedBack = handBack(tiebreaks, head);
+		const handedBack = handBack(tiebreaks, head, mergeBase);
 		if (last.every((round) => openFindings(round).length === 0) && handedBack === undefined)
 			throw new ReviewInputError(`no finding is open on ${head}, so there is nothing to accept`);
 		const accepted = last.flatMap((round) =>
@@ -4139,9 +4144,9 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 		tiebreaks = [...tiebreaks, tiebreak];
 		done = done.map((each, r) => closeRuled(each, tiebreak, r));
 	}
-	// A run that cross-checks nothing, as a rerun of the unchanged head, keeps the head's pending hand-back, so only an
+	// A run that cross-checks nothing, as a rerun of the unchanged diff, keeps its pending hand-back, so only an
 	// attested --accept passes it.
-	const holding = tiebreak ?? handBack(tiebreaks, head);
+	const holding = tiebreak ?? handBack(tiebreaks, head, mergeBase);
 	const after = tallied(
 		tallies,
 		done.map((each, i) => ({ round: each.round, settles: seats[i]!.session })),
@@ -4265,10 +4270,18 @@ function remembered(past: Past[], rounds: Round[]): Past[] {
 	return all;
 }
 
-/** The tiebreaker's hand-back of `head` the maintainer has not accepted, if the branch's latest ruling is one. */
-function handBack(tiebreaks: Tiebreak[], head: string): Tiebreak | undefined {
+/**
+ * The tiebreaker's hand-back of the diff of `head` from `mergeBase` the maintainer has not accepted, if the branch's
+ * latest ruling is one.
+ */
+function handBack(tiebreaks: Tiebreak[], head: string, mergeBase: string): Tiebreak | undefined {
 	const latest = tiebreaks.at(-1);
-	return latest?.decide === true && latest.head === head && latest.accepted === undefined ? latest : undefined;
+	return latest?.decide === true &&
+		latest.head === head &&
+		latest.mergeBase === mergeBase &&
+		latest.accepted === undefined
+		? latest
+		: undefined;
 }
 
 /** No tiebreaker could rule on the findings the seats dispute: an outage, since no disputed finding goes unruled. */
@@ -4449,6 +4462,7 @@ async function crossCheck(
 	if (disputes.length === 0)
 		return {
 			head: change.head,
+			mergeBase: change.mergeBase,
 			checks: summary,
 			advisor: null,
 			skipped: [],
@@ -4492,6 +4506,7 @@ async function crossCheck(
 	const { rulings, decide } = ruled(disputes, answer.value);
 	return {
 		head: change.head,
+		mergeBase: change.mergeBase,
 		checks: summary,
 		advisor: { ...answer.entry, session: answer.session },
 		skipped,

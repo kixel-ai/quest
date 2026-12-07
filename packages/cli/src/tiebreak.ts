@@ -60,6 +60,8 @@ export interface Ruled {
 /** What a run's cross-check found and its tiebreaker ruled, kept on the branch for later readers. */
 export interface Tiebreak {
 	head: string;
+	/** The merge base of the diff it ruled on, so a retargeted PR's new diff of the same head is not held by it. */
+	mergeBase: string;
 	/**
 	 * Each seat's cross-check turn, in the run's seat order; null where its peer held no finding. One that failed or
 	 * replied unusably names why, and disputes nothing, so its peer's findings stay open.
