@@ -41,6 +41,7 @@ import { REPOSITORY, SQUASH, git, Forge, fixerFixture, fixedScript } from "./lan
 function fixRepository(): string {
 	const dir = tempDir();
 	git(dir, "init", "--quiet");
+	git(dir, "config", "maintenance.auto", "false");
 	git(
 		dir,
 		"-c",
@@ -306,7 +307,9 @@ printf '[{"number":1,"action":"handback","diagnosis":"saw %s","recommendation":"
 		const root = tempDir();
 		const commit = (cwd: string, message: string) =>
 			git(cwd, "-c", "user.name=t", "-c", "user.email=t@localhost", "commit", "-qam", message);
+		// Background maintenance would race the synthetic maintenance.lock below.
 		git(root, "init", "-q");
+		git(root, "config", "maintenance.auto", "false");
 		writeFileSync(join(root, "kept.txt"), "unchanged\n");
 		writeFileSync(join(root, "code.txt"), "before\n");
 		git(root, "add", ".");
@@ -315,6 +318,7 @@ printf '[{"number":1,"action":"handback","diagnosis":"saw %s","recommendation":"
 		// The launch fetch packs the history, as startFixer's does for a real repository.
 		const checkout = tempDir();
 		git(checkout, "init", "-q");
+		git(checkout, "config", "maintenance.auto", "false");
 		git(checkout, "-c", "fetch.unpackLimit=1", "fetch", "-q", root, `${pinned}:refs/heads/pr-1`);
 		const packs = readdirSync(join(checkout, ".git", "objects", "pack")).filter((name) => name.endsWith(".pack"));
 		expect(packs).toHaveLength(1);
