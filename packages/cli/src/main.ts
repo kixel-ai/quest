@@ -285,11 +285,12 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.command("gate")
 		.summary("Run a CPU-heavy command once the host has room for it")
 		.description(
-			"Wait while the host's CPU load exceeds its CPU count or available memory is below min(4 GiB, RAM/4). " +
+			"Wait while the host's CPU load exceeds its CPU count or available memory is below the command's " +
+				"reservation: min(4 GiB, RAM/4), or on Linux less once the same command's recent runs measured their peak. " +
 				"On Linux the load is the CPUs busy over about the last 5 seconds, from /proc/stat, leaving out I/O " +
 				"wait, and less than one idle CPU counts as over the limit; elsewhere it is the 1-minute load " +
-				"average. Each admission in the last minute counts as one more unit of load and one " +
-				"budget less memory: commands start at once while those still fit, and 5 seconds apart while " +
+				"average. Each admission in the last minute counts as one more unit of load and, while it runs, " +
+				"its reservation less memory: commands start at once while those still fit, and 5 seconds apart while " +
 				"only the raw measures do. The load limit applies only while a gated command still runs. Where a " +
 				"systemd scope owns each running command, the load counts as at least the sum of their peak CPU " +
 				"use in the last minute, capped on Linux at the host's own peak then, and nothing starts while " +
@@ -1846,7 +1847,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			"Wait until this host can carry one more agent, for a coordinator to run before it starts or resumes " +
 				"an agent of its own, such as a sub-agent; start and resume do the same themselves. The host has room " +
 				"while its memory, including on Linux the cap of the user's background.slice where gated commands run " +
-				"in it, would admit a gated command at once, counting as one recent admission each every " +
+				"in it, would admit a gated command with no recorded peak (a whole budget) at once, counting as one recent admission each every " +
 				`agent admitted in the last ${PENDING_MS / 60_000} minutes, since an agent adds no gated work until ` +
 				"its first build; an agent start or resume runs counts only until its turn ends. CPU load and commands " +
 				"queued for quest gate do not count, except on macOS, where the gate reads no memory, and Windows: there the " +
@@ -2070,8 +2071,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.command("query")
 		.summary("Run read-only SQL against Kixel Quest's ClickHouse telemetry and quest/PR state")
 		.description(
-			`Run one read-only SQL statement on the visibility server whose origin ${SERVER_URL} names (required) ` +
-				`with the read-only token in ${QUERY_TOKEN}, and print its result. The curated views (v_quests, v_claims, v_milestones, ` +
+			`Run one read-only SQL statement on the visibility server whose origin ${SERVER_URL} names ` +
+				`with the read-only token in ${QUERY_TOKEN}, or with both from $XDG_CONFIG_HOME/quest/query.json ({"url", "token"}, owner-only) when ${QUERY_TOKEN} is unset, and print its result. The curated views (v_quests, v_claims, v_milestones, ` +
 				"v_burndown, v_open_prs, v_landed, v_pr_cost, v_model_cells, v_escaped_bugs, v_host_health, v_sessions, " +
 				"v_priced_sessions, v_session_pulls, v_pr_benchmark, v_pr_review_rounds) " +
 				"pre-join and deduplicate the raw tables, which a query may also read; every table reads deduplicated. Queries " +
@@ -2113,7 +2114,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"metrics.json measured at GITHUB_SHA, in the directory quest test --report wrote: a test reported twice " +
 				"keeps its worst status (failed, flaky, passed, skipped), a failure's message is cut to 16 KiB, and a " +
 				"benchmark measure sampled twice keeps its later point in file and path order.\n\n" +
-				`It authenticates with the host's ingest token in ${INGEST_TOKEN} when set, else with the job's OIDC ` +
+				`It authenticates with the host's ingest token in ${INGEST_TOKEN} (or $XDG_CONFIG_HOME/quest/ingest.json when the environment sets neither ingest variable), else with the job's OIDC ` +
 				"token for the audience kixel.quest/ci, which a job with permissions: id-token: write holds. A run too " +
 				"large for one post goes in several, each naming the run. It checks everything before sending anything, " +
 				"and exits 1 when a report cannot be read or the server refuses a post; a workflow that must not fail " +
@@ -2225,14 +2226,17 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			"Send each session record queued by Stop, SubagentStop, or SessionEnd, with the records of its sub-agents on this host, to " +
 				`Kixel Quest's /records (https://kixel.quest, or the one ${KIXEL_QUEST_URL} names), posting {"records": [...], "breakages": []} with ` +
 				"the token quest login stored for its URL as a bearer token, one upload per repository, " +
-				`at startup and then every ${RECORDS_INTERVAL / 60_000} minutes, at low priority. Each pass runs token-max at most once per destination. A record is built as quest usage ` +
+				`at startup and then every ${RECORDS_INTERVAL / 60_000} minutes, at low priority. With QUEST_INGEST_URL and QUEST_INGEST_TOKEN configured, or with neither set and $XDG_CONFIG_HOME/quest/ingest.json present, ` +
+				"post to the configured server's /ingest/records, including the backlog queued for the production Worker at https://kixel.quest. " +
+				"The production Worker's /forge still decides eligibility for that backlog. Other ingest destination mismatches wait. " +
+				"Each pass runs token-max at most once per queued destination. A record is built as quest usage " +
 				"builds it, from token-max's sessions on this host since the earliest eligible session start for that destination and " +
 				"the PRs updated since then, and replaces its earlier copy, so a resend never doubles. A successful " +
 				"upload with skipped lines or an unfinished transcript keeps the stop for one more pass. A repository Kixel " +
 				"Quest does not serve, as it says on GET /forge, has its sessions dropped, said once. A sent session whose " +
 				"latest branch or the one it started on, or a sub-agent's, heads no PR yet is sent again, with its sub-agents, once a pass for its " +
 				"repository reads a PR opened on that branch, until its transcript is gone. A Kixel Quest that " +
-				"refuses the token (401 or 403) is sent nothing more until quest login signs in again; any other failure keeps the " +
+				"refuses the token (401 or 403) is sent nothing more with that token. If ingest refuses its token, the production Worker backlog stays queued until the token changes. Other failures keep the " +
 				"sessions queued for the first records pass after the backoff. Backoff starts at one minute and doubles up to six hours. The next " +
 				"stop hook says so once. After a repository's records, it posts the decisions its sessions put to a person to /decisions as {\"decisions\": [...]}, each answer to a blocking question in a transcript on this host with its category, how it compared with the recommendation, its answer time, the PR its branch headed then, that PR's Waiting depth and writer arm from its body as it stood then, and the version of the quest that queued its stop, each kept as first sent, and never the question's words or option labels. A 5xx or 429 retries them with the records; any other refusal, or a transcript it cannot read for them, drops them, said once, without holding back the records. " +
 				"With transcript upload enabled for the signed-in origin, each sent session's gzipped " +
@@ -2244,7 +2248,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"Once per UTC clock hour it sends GitHub account quota from GET /rate_limit and this host's direct Quest API " +
 				"attempts in the preceding hour to Kixel Quest's /quota, keeping the two uploads queued independently " +
 				"through an outage or a 503 for up to a week. " +
-				"With host metrics on and QUEST_INGEST_URL and QUEST_INGEST_TOKEN naming an ingest server and this host's " +
+				"With host metrics on and QUEST_INGEST_URL and QUEST_INGEST_TOKEN, or $XDG_CONFIG_HOME/quest/ingest.json, naming an ingest server and this host's " +
 				"token for it, it samples the host every minute (on Linux from /proc and /sys alone, starting no process: " +
 				"CPU, cgroup v2 workload groups, memory, swap, OOM kills, pressure stalls, disk and network bytes, and " +
 				"running gates and agents), and after each UTC clock hour posts that hour's rollup with the hardware spec " +
@@ -3244,7 +3248,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"attributes cgroups Quest creates and standard systemd units to workload groups, and telemetry.cgroupGroups " +
 				'may map land, ci, agents, or nix to cgroup path prefixes, such as {"ci": ["/ci.slice"]}. ' +
 				"Transcript consent, which also covers the decision records read from transcripts, is per Kixel Quest origin; with " +
-				"QUEST_INGEST_URL and QUEST_INGEST_TOKEN set, transcripts stay local and --decisions alone governs decision records. To enable transcripts " +
+				"ingest configured (QUEST_INGEST_URL with QUEST_INGEST_TOKEN, or ingest.json when neither variable is set; a URL alone configures none), transcripts stay local and --decisions alone governs decision records. To enable transcripts " +
 				"after signing in with them disabled, run `quest login --transcripts`. --remove leaves telemetry preferences alone. " +
 				"Explicit flags take effect before any prompt or hook change. Setup fails before asking anything or changing hooks " +
 				"while another host holds the sign-ins file's lock, as on a shared config volume.\n\n" +

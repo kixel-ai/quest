@@ -161,7 +161,7 @@ async function credential(deps: CiPostDependencies): Promise<{ url: string; toke
 	const request = tokenRequest(deps.env);
 	if (request === null)
 		throw new Error(
-			`quest ci post needs ${INGEST_URL} and either ${INGEST_TOKEN} or the job's GitHub Actions OIDC token, ` +
+			`quest ci post needs ${INGEST_URL} and either ${INGEST_TOKEN} or the job's GitHub Actions OIDC token, or ingest.json with neither variable set, ` +
 				"which a job with `permissions: id-token: write` holds",
 		);
 	const url = serverUrl(deps.env);

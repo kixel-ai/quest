@@ -1552,8 +1552,9 @@ variables a gated build was given.
 
 Admission is sized from the host, with no configuration. Every platform waits
 while the host's CPU load exceeds its CPU count, or while available memory is
-below one command's budget: 4 GiB, or a quarter of RAM on smaller hosts, where
-RAM is capped by any container memory limit.
+below the command's reservation: one command's budget, 4 GiB or a quarter of RAM
+on smaller hosts, where RAM is capped by any container memory limit, or less
+once the command's recent runs measured their peak (see below).
 
 On Linux, the load is the CPUs busy over about the last 5 seconds, read from
 `/proc/stat`: user, system, interrupt, and steal time count, while idle and I/O
@@ -1577,14 +1578,17 @@ work from every session and user. Windows reports no load average and macOS
 counts reclaimable cache as used memory, so those signals are skipped there.
 
 Both measures lag new work, so each command admitted in the last minute counts
-as one more unit of load and takes one budget from available memory. While the
+as one more unit of load and, while it runs, takes its reservation from
+available memory: one budget, or less for a command with recorded peaks (see
+below). A command that ended takes nothing, since available memory already
+shows what it freed. While the
 host has room even counting those, commands start at once: a burst of gated
 test runs on an idle host starts together. Once only the raw load and memory
 have room, commands start one at a time, 5 seconds after the previous admission.
 
 Waiting commands start first come, first served. Each records its place in a
 queue when it starts waiting, and counts every command queued ahead of it as
-one more recent admission: it starts before them only while the host has room
+one more recent admission with its reservation: it starts before them only while the host has room
 for all of them, and only the first in line waits out the 5-second spacing. A
 command's wait is therefore bounded by the work queued ahead of it, never by
 commands that started waiting later. A place is freed once its command starts,
@@ -1609,12 +1613,27 @@ gate also records the scope's cgroup, from which every gate reads what the
 command holds now, and samples it every 5 seconds to record in the admission
 the most it held, rounded up to 64 MiB, both less inactive file cache. Available memory counts
 less what each running command's peak adds beyond what it holds now. A command
-admitted in the last minute that has a peak takes that, or one budget if more,
-instead of a budget on top of it. The kernel's own peak is not used: it counts
-every file a command read or wrote as held, which for a build fills its slice.
-A spike shorter than 5 seconds can go unseen.
+admitted in the last minute that has a peak takes that, or its reservation if
+more, instead of its reservation on top of it. The kernel's own peak is not used
+for what a running command holds: it counts every file a command read or wrote
+as held, which for a build fills its slice. A spike shorter than 5 seconds can
+go unseen.
+
+A command's reservation comes from its recent runs. Once a command a systemd
+scope owns succeeds by itself, its gate records the kernel's peak for the scope
+(`memory.peak`, file cache included) under
+`$XDG_CACHE_HOME/quest/gate/peaks`, keyed by the command's arguments, the
+`QUEST_UNITS` that `quest test` selected, and its directory within the
+repository, which every worktree of the repository shares. The peak leaves out
+memory a daemon outside the scope uses for the command, such as `nix-daemon`'s
+builders, which the gate's CPU count misses too. A cache that cannot be read or
+written only warns, and the command reserves a whole budget.
+A later run reserves the most of its last 8 recorded peaks from the last 7
+days, plus a quarter, at least 256 MiB and at most one budget. A command with
+none, such as a first run, one that never succeeded uncut, or one on a host
+with no scope, reserves a whole budget.
 Windows and Linux without a systemd user manager have no scope to measure, so
-available memory less one budget per recent command decides there, with the
+available memory less one budget per recent command still running decides there, with the
 busy CPUs on Linux. macOS counts reclaimable cache as used, so the gate reads no
 memory there and the load average alone decides.
 
@@ -2149,8 +2168,8 @@ keeping its worst, with its failure message cut to 16 KiB, and each benchmark
 point of every `metrics.json` measured at `GITHUB_SHA`, a measure sampled twice
 keeping its later point in file and path order. A run too large for one post goes in several.
 
-It authenticates with the host's ingest token in `QUEST_INGEST_TOKEN` when
-set, as on a self-hosted queue runner, else with the job's OIDC token for the
+It authenticates with the host's ingest token in `QUEST_INGEST_TOKEN`, or in
+`ingest.json` when the job sets neither ingest variable, as on a self-hosted queue runner, else with the job's OIDC token for the
 audience `kixel.quest/ci`, which Kixel Quest takes only for that run attempt. It
 checks everything before sending anything and exits 1 when a report cannot be
 read or the server refuses a post, so a workflow that must not fail for it
@@ -3267,7 +3286,8 @@ the sender cannot read, so the sender asks `GET /forge` which repositories it
 serves and sends only those. The rest are dropped from this host's queue, so an
 unserved repository costs no GitHub requests, and the next stop says so once.
 
-With `QUEST_INGEST_URL` and `QUEST_INGEST_TOKEN` both set, the sender posts
+With `QUEST_INGEST_URL` and `QUEST_INGEST_TOKEN` both set, or `ingest.json`
+naming the server and token, the sender posts
 records, incidents, heartbeats, quota samples (`POST` only), and decision
 records (only after `quest setup --decisions`) to that server's `/ingest/*`
 with the ingest token, and uploads no transcripts; `quest review` posts its
@@ -3276,12 +3296,26 @@ runs to `/ingest/reviews`, and `quest land` reports queue transitions to
 once, at its first event) without waiting on them. The ingest server lists no
 repositories, so records and reviews still need this host's `quest login`:
 Kixel Quest's `GET /forge` decides which repositories they cover, and a
-refused or missing sign-in drops queued records as on Kixel Quest. Each queued
-upload, saved review runs included, stays with the destination it was queued
-for, so setting or clearing the ingest variables never sends it to the other.
-The installed sender reads its own environment, not the hooks', so give its
-service both variables too; records queued for a destination the sender does
-not post to wait, and the next stop says so once.
+refused or missing sign-in drops queued records as on Kixel Quest. With ingest
+configured, the sender drains records queued for the production Worker at
+`https://kixel.quest` to that ingest server and still checks eligibility at
+`https://kixel.quest/forge`. Point `QUEST_INGEST_URL` (or `ingest.json`'s `url`) at the intended
+store before enabling ingest on a host with this backlog. Other queued uploads,
+including saved review runs, stay with their recorded destinations. The
+installed sender reads its own environment, not the hooks', so give its service
+both variables too, or set neither anywhere and keep the server and token in
+`$XDG_CONFIG_HOME/quest/ingest.json` (`{"url": "https://...", "token":
+"..."}`), which every hook, the sender, `quest review`, `quest land`, and
+`quest ci post` read when the environment sets neither variable, with no
+service-specific environment. A token in `QUEST_INGEST_TOKEN` needs
+`QUEST_INGEST_URL`, and `QUEST_INGEST_URL` alone means no ingest token (as for
+`quest ci post` with the job's OIDC token, or a host that only queries), never
+the file's. On Linux and macOS the file must be the user's own and readable by
+no one else (`chmod 600`), or every reader fails; on Windows, where nothing
+checks its access, it relies on the user profile's default owner-only ACL, so a
+custom `XDG_CONFIG_HOME` there must be a directory only the user can read.
+Records that wait because of a destination mismatch are reported once at the
+next stop.
 
 `quest setup` installs `Stop`, `SubagentStop`, and `SessionEnd` hooks for Claude
 Code and Codex. They queue the session under `$XDG_STATE_HOME/quest/records`.
@@ -3289,7 +3323,7 @@ Code and Codex. They queue the session under `$XDG_STATE_HOME/quest/records`.
 children. In Codex it queues the child. One
 sender per user, `quest records sender`, sends the queue at startup and every
 15 minutes at low priority. Each pass scans transcripts at most once per
-destination, from the earliest eligible session start for that destination.
+queued destination, from its earliest eligible session start.
 Its service manager runs exactly one, so passes never overlap and a session's
 uploads reach the store in order:
 
@@ -3346,7 +3380,7 @@ an outage or a 503, and dropped after a week. A 403 drops that upload, and a 401
 stops posting until `quest login` signs in again.
 
 With host metrics on (`quest setup --host-metrics`) and `QUEST_INGEST_URL` and
-`QUEST_INGEST_TOKEN` naming an ingest server and this host's token for it, the
+`QUEST_INGEST_TOKEN`, or `ingest.json`, naming an ingest server and this host's token for it, the
 sender also samples the host every minute. On Linux it reads `/proc` and `/sys`
 alone, starting no process: CPU, cgroup v2 workload groups, memory, swap, OOM
 kills, pressure stalls, disk and network bytes, and running gates and agents.
@@ -3385,9 +3419,10 @@ stops it sent. If token-max skipped lines or the sender finds an unfinished last
 line in a session or its sub-agents, it keeps the stop for one more pass so the
 next upload can replace the partial record. A fully read transcript with unknown
 model pricing clears on the first successful upload. Hooks that fire during a
-pass leave their own entries for the next pass. A 401 or
-403 drops them and sends Kixel Quest nothing more until `quest login` signs in
-again; a token a new sign-in replaced during the pass keeps them queued.
+pass leave their own entries for the next pass. A 401 or 403 stops uploads
+using that credential until it changes. An ingest rejection keeps the
+production Worker backlog queued. For other rejected uploads, the sender drops
+the pending stops if the credential used for the upload is still current.
 Any other failure keeps them queued, and the next stop says so once. A failing
 repository retries on the first records pass after its backoff, which starts
 at one minute and doubles up to six hours. The sender checks for a missing token-max again on the next pass.
@@ -3443,8 +3478,12 @@ store reads them from GitHub itself.
 ### Querying telemetry
 
 `quest query "<SQL>"` runs one read-only SQL statement on the visibility
-server's ClickHouse, at the origin `QUEST_INGEST_URL` names (required; it has
-no default), with the read-only token in `QUEST_QUERY_TOKEN`, and prints the result
+server's ClickHouse, at the origin `QUEST_INGEST_URL` names (it has no
+default), with the read-only token in `QUEST_QUERY_TOKEN`. With
+`QUEST_QUERY_TOKEN` unset, it reads both the origin and the token from
+`$XDG_CONFIG_HOME/quest/query.json` (`{"url": "https://...", "token": "..."}`,
+owner-only as `ingest.json` is) instead, whatever ingest variables are set, so
+the read-only token stays apart from the unattended senders'. It prints the result
 as TSV with a header row, JSON lines (`--format json`), or a Markdown table
 (`--format markdown`). Pass `-` to read the SQL from stdin. `quest query
 --schema` prints every table and view with its columns and descriptions, views
@@ -3626,7 +3665,7 @@ desktop app's native archival instead.
 A queued turn first waits until the host can carry one more agent, before
 claiming the worktree, and a coordinator runs `quest agent admit` itself, never in the
 sub-agent, before each start or resume of a delegated or native sub-agent. The host has room while its memory
-would admit a gated command at once, as `quest gate` counts it, with one more
+would admit a gated command with no recorded peak, which reserves a whole budget, at once, as `quest gate` counts it, with one more
 command's budget taken for every agent admitted in the last 5 minutes: an agent
 adds no gated work until its first build, and three quarters of those that build
 at all reach it by then. An agent `start` or `resume` runs stops counting when its
@@ -3947,7 +3986,7 @@ Flags work with or without a terminal.
 
 - `--decisions` and `--no-decisions` set host-wide consent for decision records
   sent to the visibility server. These uploads default off. With
-  `QUEST_INGEST_URL` and `QUEST_INGEST_TOKEN` configured, the sender keeps
+  an ingest token configured, the sender keeps
   transcripts local.
 - `--host-metrics` and `--no-host-metrics` set host-wide consent in
   `$XDG_CONFIG_HOME/quest/config.json`. Disabling removes pending host metrics
