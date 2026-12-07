@@ -19,7 +19,9 @@ test("a server that exits before it is ready fails with its log and leaves no di
 		chmodSync(join(bin, "clickhouse"), 0o755);
 		process.env.PATH = `${bin}${delimiter}${saved.PATH}`;
 		process.env.TMPDIR = temp;
-		await expect(startClickHouse()).rejects.toThrow("clickhouse exited with 3 before it was ready:\ncannot read config");
+		await expect(startClickHouse()).rejects.toThrow(
+			"clickhouse exited with 3 before it was ready:\ncannot read config",
+		);
 		expect(readdirSync(temp)).toEqual([]);
 	} finally {
 		process.env.PATH = saved.PATH;
