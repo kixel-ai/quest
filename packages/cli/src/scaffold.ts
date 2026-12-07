@@ -582,6 +582,14 @@ source = { virtual = "." }
  */
 export function scaffoldRepo(directory: string, options: ScaffoldOptions = {}): string[] {
 	const dir = resolve(directory);
+	const name = slugOf(options.name ?? basename(dir));
+	const description = options.description?.trim() || `${name} repository`;
+	const rust = options.rust === true;
+	const ts = options.ts === true;
+	const python = options.python === true;
+	if (rust && /^[0-9]/.test(name)) {
+		throw new Error(`Cargo package names cannot start with a digit: ${name}; pass --name <name>`);
+	}
 	let hasGitDir = false;
 	if (existsSync(dir)) {
 		const entries = readdirSync(dir);
@@ -593,12 +601,6 @@ export function scaffoldRepo(directory: string, options: ScaffoldOptions = {}): 
 	} else {
 		mkdirSync(dir, { recursive: true });
 	}
-
-	const name = slugOf(options.name ?? basename(dir));
-	const description = options.description?.trim() || `${name} repository`;
-	const rust = options.rust === true;
-	const ts = options.ts === true;
-	const python = options.python === true;
 
 	const files = new Map<string, string>([
 		["flake.nix", flakeNix(description)],
@@ -612,6 +614,8 @@ export function scaffoldRepo(directory: string, options: ScaffoldOptions = {}): 
 		[".github/zizmor.yml", zizmorYml()],
 		[".github/dependabot.yml", dependabotYml({ rust, ts, python })],
 		[".github/workflows/nix-cache.yml", nixCacheWorkflow()],
+		// Every starter's format gate runs `taplo fmt --check`, whose 80-column default would reflow quest.toml.
+		[".taplo.toml", taploToml()],
 	]);
 
 	if (rust) {
@@ -620,7 +624,6 @@ export function scaffoldRepo(directory: string, options: ScaffoldOptions = {}): 
 		files.set("rust-toolchain.toml", rustToolchainToml());
 		files.set(".config/nextest.toml", nextestToml());
 		files.set("deny.toml", denyToml());
-		files.set(".taplo.toml", taploToml());
 		files.set(
 			"src/lib.rs",
 			`//! ${description}\n\n/// Package name.\npub const NAME: &str = ${JSON.stringify(name)};\n\n#[cfg(test)]\nmod tests {\n\tuse super::NAME;\n\n\t#[test]\n\tfn package_name_is_non_empty() {\n\t\tassert!(!NAME.is_empty());\n\t}\n}\n`,

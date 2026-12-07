@@ -3368,6 +3368,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.option("--configs", "Also write and track Quest-managed repo configs (auto-detected from root manifests)")
 		.option("--force", "Overwrite existing unmanaged config files when syncing with --configs")
 		.action((options: { configs?: boolean; force?: boolean }) => {
+			if (options.force && !options.configs) throw new Error("--force only applies with --configs");
 			const changes = init(root(), { configs: options.configs, force: options.force });
 			for (const line of theme ? theme.init(changes) : changes) print(line);
 		});
@@ -3379,7 +3380,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			"Bootstrap a new repository in <directory> wired to quest.lib.mkFlake, quest.toml, " +
 				"and Quest-managed configs (auto-detected from root manifests so setup cannot drift).",
 		)
-		.option("--rust", "Include Rust starter files (Cargo.toml, rust-toolchain.toml, nextest, deny, taplo)")
+		.option("--rust", "Include Rust starter files (Cargo.toml, rust-toolchain.toml, nextest, deny)")
 		.option("--ts", "Include TypeScript/Bun starter files (package.json, biome.jsonc, tsconfig.json)")
 		.option("--python", "Include Python/uv starter files (pyproject.toml, py.typed)")
 		.option("--name <name>", "Repository and package name (defaults to directory basename)")

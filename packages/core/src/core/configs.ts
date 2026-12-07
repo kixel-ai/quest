@@ -167,13 +167,12 @@ export const TSCONFIG_BASE = `${JSONC_HEADER}{
 }
 `;
 
-/** Every managed config path Quest owns (`.quest/biome.jsonc` kept only for retiring older installs). */
+/** Every managed config path Quest owns. */
 const ALL_MANAGED_PATHS = [
 	".editorconfig",
 	".envrc",
 	".rustfmt.toml",
 	".quest/biome-base.jsonc",
-	".quest/biome.jsonc",
 	".quest/tsconfig.json",
 ] as const;
 
@@ -233,6 +232,7 @@ export function planManagedConfigs(repo: Checkout, options: { enable?: boolean; 
 	const desired = managedConfigFiles(detected);
 	const desiredPaths = new Set(desired.map((file) => file.path));
 	const changes: InitChange[] = [];
+	const unmanaged: string[] = [];
 
 	for (const { path, content } of desired) {
 		checkParents(repo, path);
@@ -244,15 +244,21 @@ export function planManagedConfigs(repo: Checkout, options: { enable?: boolean; 
 			const existing = repo.read(path);
 			if (existing.replaceAll("\r\n", "\n") === content) continue;
 			if (!isManagedContent(existing) && !options.force) {
-				throw new InitRefused(
-					path,
-					`${path} exists and is not managed by quest; run \`quest init --configs --force\` to replace it`,
-				);
+				unmanaged.push(path);
+				continue;
 			}
 			changes.push({ path, content: content.replaceAll("\n", newline(existing)) });
 		} else {
 			changes.push({ path, content });
 		}
+	}
+
+	// Name every file `--force` would replace, so adopting them is one informed choice.
+	if (unmanaged.length > 0) {
+		throw new InitRefused(
+			unmanaged[0]!,
+			`${unmanaged.join(", ")} ${unmanaged.length === 1 ? "exists and is" : "exist and are"} not managed by quest; run \`quest init --configs --force\` to replace ${unmanaged.length === 1 ? "it" : "them"}`,
+		);
 	}
 
 	// Retire any formerly managed file whose preset no longer applies, validating parent directories first.

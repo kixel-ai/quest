@@ -207,6 +207,15 @@
                 };
                 tsBiomeNames = namesOf tsBiomeFixture;
                 pyNames = namesOf (fixtureOf pySrc { });
+                # A repo's own `just` replaces the preset rather than joining it.
+                pinnedJust = pkgs.writeShellScriptBin "just" "echo pinned";
+                pinnedInputs =
+                  (fixtureOf self {
+                    perSystem = _: {
+                      quest = pkgs.hello;
+                      shell.packages = [ pinnedJust ];
+                    };
+                  }).devShells.${system}.default.nativeBuildInputs;
               in
               assert fixture.checks.${system} ? quest;
               # The shell's derivation, which keys every cached Nix pass, holds no flake bytes.
@@ -225,6 +234,7 @@
               assert builtins.elem "uv" pyNames;
               assert builtins.elem "ruff" pyNames;
               assert builtins.elem "pyright" pyNames;
+              assert builtins.elem pinnedJust pinnedInputs && !(builtins.elem pkgs.just pinnedInputs);
               pkgs.runCommand "mk-flake" { nativeBuildInputs = shell.nativeBuildInputs; } ''
                 hello --version >/dev/null
                 mise --version >/dev/null

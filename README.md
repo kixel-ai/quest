@@ -2267,7 +2267,8 @@ It adds to what `perSystem` returns, for each of `systems` (`x86_64-linux`,
 `aarch64-linux`, and `aarch64-darwin` unless set), with nixpkgs imported with
 `overlays`:
 
-- `devShells.default`, `pkgs.mkShell` called with `shell`, holding `quest`,
+- `devShells.default`, `pkgs.mkShell` called with `shell`, holding `shell.packages`
+  (each replacing the preset of the same name) ahead of `quest`,
   `mise`, the repository's `treefmt`, base developer tools (`just`, `jq`, `git`,
   `gh`, `direnv`, `shellcheck`, `shfmt`, `nixfmt`, `taplo`, plus `actionlint`
   and `zizmor` when `.github/` exists, and `util-linux` on Linux for `flock`),
@@ -2296,39 +2297,12 @@ It adds to what `perSystem` returns, for each of `systems` (`x86_64-linux`,
   bare `cargo` compiles through mbx; without
   mbx or its shim, the toolchain's Cargo stays first.
   `perSystem`'s `quest` replaces the `quest` package.
-- `formatter`, the same `treefmt` (with `nixfmt`, `shfmt`, `taplo`, and any
-  detected language formatters enabled via `lib.mkDefault`, customizable via
-  `fmt`), which `nix fmt` runs.
+- `formatter`, the same `treefmt` (with `nixfmt`, `shfmt`, `taplo` when
+  `.taplo.toml` or `taplo.toml` exists, and any detected language formatters
+  enabled via `lib.mkDefault`, customizable via `fmt`), which `nix fmt` runs.
 - `checks.quest`, which runs `quest check`, `quest.toml` and `nixConfig`
   included, on the flake's source; a `checks` entry of the same name replaces
   it.
-
-## Bootstrap and keep shared configs in sync
-
-`quest new <directory>` bootstraps a fresh repository wired directly to
-`quest.lib.mkFlake`, `quest.toml`, `justfile`, `AGENTS.md`, `CONTRIBUTING.md`,
-`RISK.md`, `.github/dependabot.yml`, and `.github/workflows/nix-cache.yml`,
-with starter manifests for `--rust`, `--ts`, and `--python`, and runs
-`quest init --configs`:
-
-```sh
-quest new my-project --rust --ts
-```
-
-`quest init --configs` (pass `--force` to adopt existing hand-written files)
-writes Quest-managed shared configs auto-detected from root manifests
-(`.editorconfig`, `.envrc`, `.rustfmt.toml`, `.gitattributes` LF default, and
-`.quest/biome-base.jsonc` / `.quest/tsconfig.json` bases extended by root
-configs). Once opted in, plain `quest init` keeps them in sync across `quest`
-upgrades and `quest check` fails if any managed file drifts or becomes stale.
-
-`quest lint` checks managed config drift, repo-owned config invariants
-(`Cargo.toml` lints and dev profile, `.config/nextest.toml`, `deny.toml`,
-`biome.jsonc`/`tsconfig.json` `extends`, `.github/dependabot.yml`), and static
-hygiene rules (em dashes outside lockfiles, compiled artifacts and binary
-fixtures over 500 KiB with `.quest/large-files.allow`, and Rust `#[doc(hidden)]`,
-`env!("CARGO_MANIFEST_DIR")` outside `include!`, `set_var`/`remove_var`, and
-tracked `[patch]` overrides).
 
 `devShells.default` and `formatter` are always these; `perSystem` adds other
 shells and outputs. A flake that calls `pkgs.mkShell` itself runs the same
@@ -2366,6 +2340,35 @@ onward, and the dev shell unless it sets `nix = false`, on the `os` it lists
 run = 'prettier --write "${@:-.}"'
 nix = false
 ```
+
+## Bootstrap and keep shared configs in sync
+
+`quest new <directory>` bootstraps a fresh repository wired directly to
+`quest.lib.mkFlake`, `quest.toml`, `justfile`, `AGENTS.md`, `CONTRIBUTING.md`,
+`RISK.md`, `.github/dependabot.yml`, and `.github/workflows/nix-cache.yml`,
+with starter manifests for `--rust`, `--ts`, and `--python`, and runs
+`quest init --configs`:
+
+```sh
+quest new my-project --rust --ts
+```
+
+`quest init --configs` (pass `--force` to adopt existing hand-written files)
+writes Quest-managed shared configs auto-detected from root manifests
+(`.editorconfig`, `.envrc`, `.rustfmt.toml`, `.gitattributes` LF default, and
+`.quest/biome-base.jsonc` / `.quest/tsconfig.json` bases extended by root
+configs), refusing files git ignores and naming every hand-written file
+`--force` would replace. Once opted in, plain `quest init` keeps them in sync across `quest`
+upgrades and `quest check` fails if any managed file drifts or becomes stale.
+
+`quest lint` checks managed config drift, repo-owned config invariants
+(`Cargo.toml` lints and dev profile, `.config/nextest.toml`, `deny.toml`,
+`biome.jsonc`/`tsconfig.json` `extends`, `.github/dependabot.yml`), and static
+hygiene rules (em dashes outside lockfiles, compiled artifacts and binary
+fixtures over 500 KiB with `.quest/large-files.allow`, and Rust `#[doc(hidden)]`,
+`env!("CARGO_MANIFEST_DIR")` outside `include!`, `set_var`/`remove_var`, and
+tracked `[patch]` overrides; justify a Rust exception inline with
+`// quest-lint: allow <reason>` on or above its line).
 
 ## Route work by size
 

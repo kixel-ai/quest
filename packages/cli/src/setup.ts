@@ -33,7 +33,7 @@ import {
 	planInit,
 	planManagedConfigs,
 } from "@kixel-ai/quest-core/core";
-import { git } from "./git";
+import { GitError, git } from "./git";
 import { DRIVER, OLD_DRIVERS } from "./resolve";
 import { SKILLS } from "./skills";
 
@@ -56,6 +56,17 @@ export function init(root: string, options: { configs?: boolean; force?: boolean
 		real: (path) => repo.real(path),
 	};
 	const managed = planManagedConfigs(overlay, { enable: options.configs, force: options.force });
+	const ignored = ignoredPaths(
+		root,
+		managed.filter((change) => change.content !== null).map((change) => change.path),
+	);
+	if (ignored.length > 0) {
+		// A fresh clone and the flake source lack ignored files, so `quest check` would pass here and fail there.
+		throw new InitRefused(
+			ignored[0]!,
+			`${ignored.join(", ")} ${ignored.length === 1 ? "is" : "are"} ignored by git; stop ignoring ${ignored.length === 1 ? "it" : "them"} so the managed configs are committed`,
+		);
+	}
 	const merged = new Map<string, string | null>();
 	for (const change of [...base, ...managed]) merged.set(change.path, change.content);
 	for (const [path, content] of merged) {
@@ -69,6 +80,20 @@ export function init(root: string, options: { configs?: boolean; force?: boolean
 	}
 	register(root);
 	return [...merged.keys()];
+}
+
+/** Which of `paths` git ignores in `root`, when `root` is a repository's top level (as `quest new --no-git`'s is not). */
+function ignoredPaths(root: string, paths: string[]): string[] {
+	if (paths.length === 0 || !existsSync(join(root, ".git"))) return [];
+	try {
+		return git(root, ["check-ignore", "-z", "--stdin"], `${paths.join("\0")}\0`)
+			.split("\0")
+			.filter(Boolean);
+	} catch (error) {
+		// Exit 1: none ignored.
+		if (error instanceof GitError && error.status === 1) return [];
+		throw error;
+	}
 }
 
 /** Exported checkout adapter for CLI commands checking config invariants. */

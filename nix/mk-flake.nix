@@ -40,6 +40,8 @@ let
   hasPython = has "pyproject.toml";
   hasBiome = has "biome.jsonc" || has "biome.json";
   hasGithub = has ".github";
+  # Taplo's defaults reflow long arrays, so only a repo that configures it opts into TOML formatting.
+  hasTaplo = has ".taplo.toml" || has "taplo.toml";
 
   rustEnabled = if rust == null then hasRust else rust != false;
   rustCfg = if builtins.isAttrs rust then rust else { };
@@ -123,7 +125,7 @@ let
             # Use .editorconfig's indentation.
             indent_size = lib.mkDefault null;
           };
-          programs.taplo.enable = lib.mkDefault true;
+          programs.taplo.enable = lib.mkDefault hasTaplo;
           programs.rustfmt = lib.mkIf rustEnabled {
             enable = lib.mkDefault true;
             package = lib.mkDefault rustToolchain;
@@ -190,11 +192,16 @@ let
       ++ lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.util-linux ];
 
       shell = own.shell or { };
+      repoPackages = shell.packages or [ ];
+      # A repo package replaces the preset of the same name, so a repo pinning its own `just` holds one version.
+      repoNames = map lib.getName repoPackages;
       # The repository's shell, with explicit repo packages ahead of quest's presets on PATH.
       default = pkgs.mkShell (
         shell
         // {
-          packages = lib.unique ((shell.packages or [ ]) ++ presetPackages);
+          packages = lib.unique (
+            repoPackages ++ builtins.filter (p: !(builtins.elem (lib.getName p) repoNames)) presetPackages
+          );
           # Names the repository's root, the nearest directory up that holds flake.nix, so `quest test` and
           # `quest fmt` run here without entering the shell again. quest, not this hook, checks that the
           # entered toolchain is that checkout's shell's, so `nix develop ../other` claims no checkout while a

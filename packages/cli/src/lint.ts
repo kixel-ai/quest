@@ -77,11 +77,29 @@ function isBinary(buffer: Buffer): boolean {
 	return false;
 }
 
+/** Whether `rel` is a regular file under `root` whose every parent is a real directory, so reading it never leaves the checkout. */
+function isPlainPath(root: string, rel: string): boolean {
+	const parts = rel.split("/");
+	for (let i = 1; i <= parts.length; i++) {
+		const stat = lstatSync(join(root, ...parts.slice(0, i)));
+		if (i < parts.length ? !stat.isDirectory() : !stat.isFile()) return false;
+	}
+	return true;
+}
+
 /** Parse a `large-files.allow` file (`<path> <reason>`, `#` comments), reporting malformed entries. */
 function readAllowlist(root: string, findings: LintFinding[]): { path: string | null; allowed: Map<string, number> } {
 	const allowPath = ALLOWLIST_PATHS.find((candidate) => existsSync(join(root, candidate))) ?? null;
 	const allowed = new Map<string, number>();
 	if (allowPath === null) return { path: null, allowed };
+	// Never follow a symlink out of the checkout: malformed-entry diagnostics echo the file's text into gate logs.
+	if (!isPlainPath(root, allowPath)) {
+		findings.push({
+			path: allowPath,
+			message: "must be a regular file reached through real directories (no symlinks)",
+		});
+		return { path: allowPath, allowed };
+	}
 	const raw = readFileSync(join(root, allowPath), "utf8");
 	raw.split(/\r?\n/).forEach((line, index) => {
 		const trimmed = line.trim();
@@ -241,15 +259,31 @@ function lineOf(text: string, offset: number): number {
 	return line;
 }
 
-function lintRustSource(rel: string, text: string, findings: LintFinding[]): void {
+/** An inline `// quest-lint: allow <reason>` comment, which suppresses Rust findings on its own and the next line. */
+const RUST_ALLOW = /\/\/\s*quest-lint:\s*allow\b(.*)$/;
+
+function lintRustSource(rel: string, text: string, all: LintFinding[]): void {
 	const noCommentsOrStrings = maskRust(text, true);
 	const noComments = maskRust(text, false);
+	const sourceLines = text.split(/\r?\n/);
+	const allowed = (line: number) =>
+		[line, line - 1].some((at) => {
+			const match = RUST_ALLOW.exec(sourceLines[at - 1] ?? "");
+			return match !== null && match[1]!.trim() !== "";
+		});
+	const findings: LintFinding[] = [];
+	sourceLines.forEach((line, index) => {
+		const match = RUST_ALLOW.exec(line);
+		if (match && match[1]!.trim() === "")
+			all.push({ path: rel, line: index + 1, message: "`quest-lint: allow` needs a reason" });
+	});
 
 	for (const match of noCommentsOrStrings.matchAll(/\bdoc\s*\([^)]*\bhidden\b/g)) {
 		findings.push({
 			path: rel,
 			line: lineOf(noCommentsOrStrings, match.index!),
-			message: "#[doc(hidden)] is forbidden; make the item private, delete it, or document it",
+			message:
+				"#[doc(hidden)] is forbidden; make the item private, delete it, or document it (or justify it with `// quest-lint: allow <reason>`)",
 		});
 	}
 
@@ -275,6 +309,7 @@ function lintRustSource(rel: string, text: string, findings: LintFinding[]): voi
 				"do not mutate the process environment (set_var/remove_var); pass values down or spawn a child process",
 		});
 	}
+	all.push(...findings.filter((finding) => !allowed(finding.line!)));
 }
 
 /**

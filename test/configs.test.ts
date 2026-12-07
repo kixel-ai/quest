@@ -201,6 +201,9 @@ test("lintRepo catches em dashes, oversized/compiled binaries, allowlist errors,
 			'    ctx.set_var("ok", "method");',
 			'    std::env::set_var("A", "B");',
 			"}",
+			"// quest-lint: allow `$crate::__private` must stay public for exported macros",
+			"#[doc(hidden)]",
+			"#[doc(hidden)] // quest-lint: allow",
 			"",
 		].join("\n"),
 	);
@@ -241,6 +244,48 @@ test("lintRepo catches em dashes, oversized/compiled binaries, allowlist errors,
 		true,
 	);
 	expect(formatted.some((f) => f.includes(".quest/large-files.allow:4: noreason.bin needs a reason"))).toBe(true);
+	// A reasoned `quest-lint: allow` on or above the line suppresses it; a bare one suppresses nothing and is flagged.
+	expect(formatted.some((f) => f.includes("src/lib.rs:19:"))).toBe(false);
+	expect(formatted.some((f) => f.includes("src/lib.rs:20: #[doc(hidden)] is forbidden"))).toBe(true);
+	expect(formatted.some((f) => f.includes("src/lib.rs:20: `quest-lint: allow` needs a reason"))).toBe(true);
+});
+
+test("lintRepo never reads an allowlist through a symlink out of the checkout", () => {
+	const dir = tempDir();
+	const outside = join(tempDir(), "secret");
+	writeFileSync(outside, "hunter2\n");
+	mkdirSync(join(dir, ".quest"), { recursive: true });
+	symlinkSync(outside, join(dir, ".quest/large-files.allow"));
+	const formatted = lintRepo(dir).map(formatLintFinding);
+	expect(formatted).toContain(
+		".quest/large-files.allow: must be a regular file reached through real directories (no symlinks)",
+	);
+	expect(formatted.some((f) => f.includes("hunter2"))).toBe(false);
+});
+
+test("init --configs names every file --force would replace and refuses managed configs git ignores", () => {
+	const dir = tempDir();
+	writeFileSync(join(dir, "flake.nix"), "{ }\n");
+	writeFileSync(join(dir, ".editorconfig"), "root = true\n");
+	writeFileSync(join(dir, ".envrc"), "export API_TOKEN=secret\n");
+	expect(() => init(dir, { configs: true })).toThrow(".editorconfig, .envrc exist and are not managed by quest");
+	expect(readFileSync(join(dir, ".envrc"), "utf8")).toBe("export API_TOKEN=secret\n");
+
+	const ignored = tempDir();
+	Bun.spawnSync(["git", "init", "-q", ignored]);
+	writeFileSync(join(ignored, "flake.nix"), "{ }\n");
+	writeFileSync(join(ignored, ".gitignore"), ".envrc\n");
+	expect(() => init(ignored, { configs: true })).toThrow(".envrc is ignored by git");
+	expect(existsSync(join(ignored, ".envrc"))).toBe(false);
+	expect(runCli(["--root", ignored, "init", "--force"]).stderr).toContain("--force only applies with --configs");
+});
+
+test("quest new writes Taplo's config for every starter and rejects Cargo names starting with a digit", () => {
+	const ts = join(tempDir(), "app");
+	expect(scaffoldRepo(ts, { ts: true, git: false })).toContain(".taplo.toml");
+	expect(() => scaffoldRepo(join(tempDir(), "3d-viewer"), { rust: true, git: false })).toThrow(
+		"Cargo package names cannot start with a digit: 3d-viewer",
+	);
 });
 
 test("quest new bootstraps a full Rust+TS+Python repo (and fresh .git clone) passing check, lint, and starter tests", () => {
