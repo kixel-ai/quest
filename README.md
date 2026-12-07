@@ -2168,8 +2168,8 @@ keeping its worst, with its failure message cut to 16 KiB, and each benchmark
 point of every `metrics.json` measured at `GITHUB_SHA`, a measure sampled twice
 keeping its later point in file and path order. A run too large for one post goes in several.
 
-It authenticates with the host's ingest token in `QUEST_INGEST_TOKEN` when
-set, as on a self-hosted queue runner, else with the job's OIDC token for the
+It authenticates with the host's ingest token in `QUEST_INGEST_TOKEN`, or in
+`ingest.json` when the job sets neither ingest variable, as on a self-hosted queue runner, else with the job's OIDC token for the
 audience `kixel.quest/ci`, which Kixel Quest takes only for that run attempt. It
 checks everything before sending anything and exits 1 when a report cannot be
 read or the server refuses a post, so a workflow that must not fail for it
@@ -3286,7 +3286,8 @@ the sender cannot read, so the sender asks `GET /forge` which repositories it
 serves and sends only those. The rest are dropped from this host's queue, so an
 unserved repository costs no GitHub requests, and the next stop says so once.
 
-With `QUEST_INGEST_URL` and `QUEST_INGEST_TOKEN` both set, the sender posts
+With `QUEST_INGEST_URL` and `QUEST_INGEST_TOKEN` both set, or `ingest.json`
+naming the server and token, the sender posts
 records, incidents, heartbeats, quota samples (`POST` only), and decision
 records (only after `quest setup --decisions`) to that server's `/ingest/*`
 with the ingest token, and uploads no transcripts; `quest review` posts its
@@ -3298,11 +3299,23 @@ Kixel Quest's `GET /forge` decides which repositories they cover, and a
 refused or missing sign-in drops queued records as on Kixel Quest. With ingest
 configured, the sender drains records queued for the production Worker at
 `https://kixel.quest` to that ingest server and still checks eligibility at
-`https://kixel.quest/forge`. Point `QUEST_INGEST_URL` at the intended store
-before enabling ingest on a host with this backlog. Other queued uploads,
-including saved review runs, stay with their recorded destinations. Set both
-ingest variables for the hooks and for the installed sender service. Records
-that wait because of a destination mismatch are reported once at the next stop.
+`https://kixel.quest/forge`. Point `QUEST_INGEST_URL` (or `ingest.json`'s `url`) at the intended
+store before enabling ingest on a host with this backlog. Other queued uploads,
+including saved review runs, stay with their recorded destinations. The
+installed sender reads its own environment, not the hooks', so give its service
+both variables too, or set neither anywhere and keep the server and token in
+`$XDG_CONFIG_HOME/quest/ingest.json` (`{"url": "https://...", "token":
+"..."}`), which every hook, the sender, `quest review`, `quest land`, and
+`quest ci post` read when the environment sets neither variable, with no
+service-specific environment. A token in `QUEST_INGEST_TOKEN` needs
+`QUEST_INGEST_URL`, and `QUEST_INGEST_URL` alone means no ingest token (as for
+`quest ci post` with the job's OIDC token, or a host that only queries), never
+the file's. On Linux and macOS the file must be the user's own and readable by
+no one else (`chmod 600`), or every reader fails; on Windows, where nothing
+checks its access, it relies on the user profile's default owner-only ACL, so a
+custom `XDG_CONFIG_HOME` there must be a directory only the user can read.
+Records that wait because of a destination mismatch are reported once at the
+next stop.
 
 `quest setup` installs `Stop`, `SubagentStop`, and `SessionEnd` hooks for Claude
 Code and Codex. They queue the session under `$XDG_STATE_HOME/quest/records`.
@@ -3367,7 +3380,7 @@ an outage or a 503, and dropped after a week. A 403 drops that upload, and a 401
 stops posting until `quest login` signs in again.
 
 With host metrics on (`quest setup --host-metrics`) and `QUEST_INGEST_URL` and
-`QUEST_INGEST_TOKEN` naming an ingest server and this host's token for it, the
+`QUEST_INGEST_TOKEN`, or `ingest.json`, naming an ingest server and this host's token for it, the
 sender also samples the host every minute. On Linux it reads `/proc` and `/sys`
 alone, starting no process: CPU, cgroup v2 workload groups, memory, swap, OOM
 kills, pressure stalls, disk and network bytes, and running gates and agents.
@@ -3465,8 +3478,12 @@ store reads them from GitHub itself.
 ### Querying telemetry
 
 `quest query "<SQL>"` runs one read-only SQL statement on the visibility
-server's ClickHouse, at the origin `QUEST_INGEST_URL` names (required; it has
-no default), with the read-only token in `QUEST_QUERY_TOKEN`, and prints the result
+server's ClickHouse, at the origin `QUEST_INGEST_URL` names (it has no
+default), with the read-only token in `QUEST_QUERY_TOKEN`. With
+`QUEST_QUERY_TOKEN` unset, it reads both the origin and the token from
+`$XDG_CONFIG_HOME/quest/query.json` (`{"url": "https://...", "token": "..."}`,
+owner-only as `ingest.json` is) instead, whatever ingest variables are set, so
+the read-only token stays apart from the unattended senders'. It prints the result
 as TSV with a header row, JSON lines (`--format json`), or a Markdown table
 (`--format markdown`). Pass `-` to read the SQL from stdin. `quest query
 --schema` prints every table and view with its columns and descriptions, views
@@ -3969,7 +3986,7 @@ Flags work with or without a terminal.
 
 - `--decisions` and `--no-decisions` set host-wide consent for decision records
   sent to the visibility server. These uploads default off. With
-  `QUEST_INGEST_URL` and `QUEST_INGEST_TOKEN` configured, the sender keeps
+  an ingest token configured, the sender keeps
   transcripts local.
 - `--host-metrics` and `--no-host-metrics` set host-wide consent in
   `$XDG_CONFIG_HOME/quest/config.json`. Disabling removes pending host metrics
