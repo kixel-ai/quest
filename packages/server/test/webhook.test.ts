@@ -3,6 +3,7 @@ import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
 import { type Connection, exec, insert, rows } from "../src/shared/clickhouse";
 import { DATABASE, migrate } from "../src/migrate";
 import { type Entry, type Source, backfill, clickhouseSink } from "../src/backfill";
+import { type Lookups, lookups } from "../src/culprits";
 import { redeliver } from "../src/redelivery";
 import { refEvents } from "../src/refs";
 import { writeTree } from "../src/shared/tree";
@@ -17,11 +18,21 @@ let api: ReturnType<typeof Bun.serve>;
 let refWrite: Promise<void> | undefined;
 let seeds = 0;
 let seedFailure: Error | undefined;
+/** The culprit PRs the server read from "GitHub", as `repositoryId#number`. */
+const culpritReads: string[] = [];
+/** What "GitHub" answers for a culprit; any other reads as a PR closed unmerged with an empty body. */
+const culpritPulls = new Map<string, Record<string, unknown> | null>();
+let culprits: Lookups;
 beforeAll(async () => {
 	server = await startClickHouse();
 	db = { ...server.admin, database: DATABASE };
 	await migrate(server.admin, "reader");
 	await admit(db, "org/base", "other/project", "other/lib", "org/a", "org/b", "org/c", "third/c");
+	culprits = lookups(db, async (repository, number) => {
+		const key = `${repository}#${number}`;
+		culpritReads.push(key);
+		return culpritPulls.has(key) ? culpritPulls.get(key)! : { number, merged_at: null, body: "" };
+	});
 	const tokens = ingestTokens(
 		["worker", "queue"]
 			.map((host) => `owner:1@${host}=${createHash("sha256").update(host).digest("hex")}`)
@@ -43,6 +54,7 @@ beforeAll(async () => {
 					if (seedFailure) throw seedFailure;
 				},
 				resolve: async () => null,
+				culprits: () => void culprits.schedule(),
 				onRef: async () => {
 					if (!refWrite) throw new Error("unexpected ref request");
 					await refWrite;
@@ -255,6 +267,120 @@ test("PR and review deliveries deduplicate, older payloads lose and a merged cro
 			replaces: 4,
 		},
 	]);
+});
+
+test("a merged fix's culprit no merged PR row holds is read from GitHub once, outside the delivery, and a link to no PR is left out", async () => {
+	const repository = "org/c";
+	const id = repositoryId(repository);
+	const merge = (number: number, body: string) =>
+		Buffer.from(
+			JSON.stringify({
+				action: "closed",
+				pull_request: {
+					...fix,
+					number,
+					head: { ref: "fix", sha: sha(number), repo: { id, full_name: repository } },
+					body,
+					state: "closed",
+					created_at: "2026-04-10T00:00:00Z",
+					updated_at: "2026-04-11T00:00:00Z",
+					merged_at: "2026-04-11T00:00:00Z",
+					closed_at: "2026-04-11T00:00:00Z",
+				},
+				repository: { id, full_name: repository },
+				sender: { login: "actor" },
+			}),
+		);
+	// #61 merged before the App saw org/c, #62 is an issue, and #63 merged where the webhook recorded it.
+	culpritPulls.set(`${id}#61`, {
+		number: 61,
+		merged_at: "2026-04-01T00:00:00Z",
+		body: `## Models\n\n- Size: L\n\n## Review\n\n- Head: ${"a".repeat(40)}\n- Risk: high, \`schema\`\n- Classified: medium by default\n`,
+	});
+	culpritPulls.set(`${id}#62`, null);
+	await insert(db, "pulls", [
+		{
+			repository,
+			repository_id: id,
+			number: 63,
+			state: "merged",
+			head_ref: "x",
+			head_sha: sha(63),
+			size: "S",
+			merged_at: "2026-04-05T00:00:00Z",
+			updated_at: "2026-04-05T00:00:00Z",
+		},
+	]);
+	const body = [61, 62, 63].map((n) => `- ${repository}#${n} - wrong (found by check)`).join("\n");
+	const before = culpritReads.length;
+	for (const delivery of ["unindexed", "unindexed-redelivered"])
+		expect((await deliver("pull_request", merge(70, `## Caused by\n${body}`), delivery)).status).toBe(204);
+	await culprits.schedule();
+	const read = () => culpritReads.slice(before).filter((key) => key.startsWith(`${id}#`));
+	expect(read()).toEqual([`${id}#61`, `${id}#62`]);
+	const bugs = () =>
+		rows(
+			db,
+			`SELECT culprit, toString(culprit_merged) AS merged, culprit_tier AS tier, culprit_size AS size, days_to_find
+			FROM v_escaped_bugs WHERE culprit_repository = {repository:String} ORDER BY culprit`,
+			{ param_repository: repository },
+		);
+	const expected = [
+		{ culprit: 61, merged: "2026-04-01 00:00:00.000", tier: "high", size: "L", days_to_find: 9 },
+		{ culprit: 63, merged: "2026-04-05 00:00:00.000", tier: null, size: "S", days_to_find: 5 },
+	];
+	expect(await bugs()).toEqual(expected);
+	// Another fix naming the same culprits, and a redelivery of the first, read nothing more.
+	expect((await deliver("pull_request", merge(71, `## Caused by\n${body}`), "unindexed-again")).status).toBe(204);
+	expect((await deliver("pull_request", merge(70, `## Caused by\n${body}`), "unindexed")).status).toBe(204);
+	await culprits.schedule();
+	expect(read()).toEqual([`${id}#61`, `${id}#62`]);
+	expect((await bugs()).length).toBe(4);
+});
+
+test("a reference admitted after its fix merged has its culprit read once, as the seed admits its repository", async () => {
+	const culprit = "late/lib";
+	const id = repositoryId(culprit);
+	const merged = Buffer.from(
+		JSON.stringify({
+			action: "closed",
+			pull_request: {
+				...fix,
+				number: 80,
+				head: { ref: "fix", sha: sha(80), repo: { id: repositoryId(repo), full_name: repo } },
+				body: `## Caused by\n- ${culprit}#4 - wrong (found by person)`,
+				state: "closed",
+				created_at: "2026-05-02T00:00:00Z",
+				updated_at: "2026-05-03T00:00:00Z",
+				merged_at: "2026-05-03T00:00:00Z",
+				closed_at: "2026-05-03T00:00:00Z",
+			},
+			repository: { id: repositoryId(repo), full_name: repo },
+			sender: { login: "actor" },
+		}),
+	);
+	culpritPulls.set(`${id}#4`, { number: 4, merged_at: "2026-05-01T00:00:00Z", body: "## Models\n\n- Size: XS\n" });
+	const before = culpritReads.length;
+	const read = () => culpritReads.slice(before).filter((key) => key.startsWith(`${id}#`));
+	expect((await deliver("pull_request", merged, "deferred")).status).toBe(204);
+	await culprits.schedule();
+	// Neither the name nor its repository is known yet, so the reference is pending and nothing is read.
+	expect(read()).toEqual([]);
+	await admit(db, culprit);
+	expect((await deliver("installation_repositories", Buffer.from("{}"), "deferred-seed")).status).toBe(204);
+	await culprits.schedule();
+	expect((await deliver("pull_request", merged, "deferred")).status).toBe(204);
+	expect((await deliver("installation_repositories", Buffer.from("{}"), "deferred-seed-again")).status).toBe(204);
+	await culprits.schedule();
+	expect(read()).toEqual([`${id}#4`]);
+	expect(
+		await rows(
+			db,
+			`SELECT culprit, toString(culprit_merged) AS merged, culprit_size AS size, days_to_find FROM v_escaped_bugs
+			WHERE culprit_repository = {culprit:String}`,
+			{ param_culprit: culprit },
+		),
+	).toEqual([{ culprit: 4, merged: "2026-05-01 00:00:00.000", size: "XS", days_to_find: 1 }]);
 });
 
 test("a named incident keeps only its latest-merged fix's replacement, in either delivery order", async () => {

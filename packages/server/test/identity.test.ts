@@ -12,6 +12,7 @@ import { INGEST } from "@kixel-ai/quest-core/core";
 import { ingestTokens } from "../src/auth";
 import { type Entry, type Source, backfill, clickhouseSink } from "../src/backfill";
 import { override } from "../src/breakage-override";
+import { lookups } from "../src/culprits";
 import { type Connection, exec, insert, rows } from "../src/shared/clickhouse";
 import { routes } from "../src/main";
 import { panelRead } from "../src/ui/panels";
@@ -49,10 +50,18 @@ const resolve = async (name: string, installation: number) => {
 	return served.get(name) ?? null;
 };
 
+/** The culprit PRs the server read from GitHub, as `repositoryId#number`; each reads as closed unmerged. */
+const culpritReads: string[] = [];
+let culprits: ReturnType<typeof lookups>;
+
 beforeAll(async () => {
 	server = await startClickHouse();
 	db = { ...server.admin, database: DATABASE };
 	await migrate(server.admin, "reader");
+	culprits = lookups(db, async (repository, number) => {
+		culpritReads.push(`${repository}#${number}`);
+		return { number, merged_at: null, body: "" };
+	});
 	api = Bun.serve({
 		port: 0,
 		hostname: "127.0.0.1",
@@ -72,6 +81,7 @@ beforeAll(async () => {
 				seed: tracker(db, listing, ["kq"], () => clock).seed,
 				resolve,
 				onRef: async () => {},
+				culprits: () => void culprits.schedule(),
 			},
 		}),
 	});
@@ -283,8 +293,12 @@ test("one signed fix charges distinct culprits across repositories, and a rename
 		rows(
 			db,
 			`SELECT culprit_repository, culprit_repository_id, culprit, culprit_title, fix_repository, fix, incident,
-				toString(found_at) AS found_at, fix_cost FROM v_escaped_bugs WHERE fix = 20 ORDER BY culprit_repository_id, incident`,
+				toString(found_at) AS found_at, toString(culprit_merged) AS culprit_merged, days_to_find, fix_cost
+			FROM v_escaped_bugs WHERE fix = 20 ORDER BY culprit_repository_id, incident`,
 		);
+	// The signed fix's lines record no merge, so each culprit's comes from its own repository's PR, never the same
+	// number in another, as of whichever name the line resolved to then.
+	const landed = iso(LANDED).replace("T", " ").replace("Z", "");
 	const expected = (a: string) => [
 		{
 			culprit_repository: a,
@@ -297,6 +311,8 @@ test("one signed fix charges distinct culprits across repositories, and a rename
 			found_at: iso(OPENED - DAY)
 				.replace("T", " ")
 				.replace("Z", ""),
+			culprit_merged: landed,
+			days_to_find: 3,
 			fix_cost: 12,
 		},
 		{
@@ -308,6 +324,8 @@ test("one signed fix charges distinct culprits across repositories, and a rename
 			fix: 20,
 			incident: "inc-2",
 			found_at: iso(OPENED).replace("T", " ").replace("Z", ""),
+			culprit_merged: landed,
+			days_to_find: 4,
 			fix_cost: 12,
 		},
 		{
@@ -319,6 +337,8 @@ test("one signed fix charges distinct culprits across repositories, and a rename
 			fix: 20,
 			incident: null,
 			found_at: iso(OPENED).replace("T", " ").replace("Z", ""),
+			culprit_merged: landed,
+			days_to_find: 4,
 			fix_cost: 12,
 		},
 	];
@@ -438,6 +458,9 @@ test("one signed fix charges distinct culprits across repositories, and a rename
 	// A redelivered merge after the rename still resolves kq/a as of its merge.
 	await deliver("pull_request", fix, "merge-20");
 	expect(await bugs()).toEqual(expected("kq/renamed"));
+	// Both culprits were already in ClickHouse, so no lookup read either from GitHub.
+	await culprits.schedule();
+	expect(culpritReads.filter((read) => read.endsWith("#5"))).toEqual([]);
 });
 
 test("a PR, quest branch, tree and landing keep one row by ID across a rename, apart from a reuse of the old name", async () => {

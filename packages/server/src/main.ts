@@ -19,6 +19,7 @@
 import { INGEST, QUERY_PATH } from "@kixel-ai/quest-core/core";
 
 import { github } from "./shared/github";
+import { lookups } from "./culprits";
 import { recovery } from "./redelivery";
 import { refEvents } from "./refs";
 import { tracker } from "./shared/repositories";
@@ -102,13 +103,15 @@ if (import.meta.main) {
 	const internal = gh ? owners(required("QUEST_INTERNAL_OWNERS")) : [];
 	if (gh && internal.length === 0) throw new Error("QUEST_INTERNAL_OWNERS names no owner");
 	const repositories = gh ? tracker(db, gh.listing, internal, Date.now) : null;
+	const culprits = gh ? lookups(db, gh.pull) : null;
 	const webhook: Webhook | undefined =
-		gh && repositories
+		gh && repositories && culprits
 			? {
 					secret: required("GITHUB_WEBHOOK_SECRET"),
 					db,
 					seed: repositories.seed,
 					resolve: gh.resolve,
+					culprits: () => void culprits.schedule(),
 					onRef: refEvents(db, gh.tip, async (repository, sha, at, id) =>
 						snapshot(db, repository, sha, at, await gh.token(id)),
 					),
@@ -140,9 +143,10 @@ if (import.meta.main) {
 			},
 		}),
 	});
-	if (gh && repositories) {
+	if (gh && repositories && culprits) {
 		recovery(gh.app);
 		repositories.start();
+		culprits.start();
 	}
 	console.log(`listening on ${server.url}`);
 }

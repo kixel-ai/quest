@@ -91,6 +91,16 @@ export async function github(id: number, pem: string) {
 		if (!response.ok) throw new Error(`read ref: HTTP ${response.status}`);
 		return string(object(object(await response.json()).object).sha);
 	}
+	/** PR `number` of the repository with ID `repository`, by ID like {@link tip}, or null when GitHub answers 404. */
+	async function pull(repository: number, number: number, installation: number) {
+		const response = await request(`/repositories/${repository}/pulls/${number}`, "GET", await token(installation));
+		if (response.status === 404) {
+			await response.body?.cancel();
+			return null;
+		}
+		if (!response.ok) throw new Error(`read PR: HTTP ${response.status}`);
+		return object(await response.json());
+	}
 	/**
 	 * The ID of the repository GitHub serves `name` as to an installation, or null where it serves none. GitHub answers a
 	 * moved repository's former name with a redirect to `/repositories/<id>`, which names the ID without following it.
@@ -117,7 +127,7 @@ export async function github(id: number, pem: string) {
 		repositories: async (installation: number) =>
 			pages("/installation/repositories?per_page=100", await token(installation, true), "repositories"),
 	};
-	return { app, token, get, list, tip, resolve, listing };
+	return { app, token, get, list, tip, pull, resolve, listing };
 }
 
 /** Read regular Markdown files in a shallow sparse checkout of the pushed SHA. */
