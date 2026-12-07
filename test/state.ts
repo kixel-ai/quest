@@ -28,5 +28,5 @@ beforeEach(() => {
 
 afterEach(() => remove(scratch.splice(0)));
 
-// Bun emits no `exit` event in a test process, but runs a preload's `afterAll` once a file's tests end.
+// Bun emits no `exit` event in a test process, but runs a preload's `afterAll` once its last file ends.
 afterAll(releaseFallback);

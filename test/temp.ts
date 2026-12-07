@@ -2,8 +2,8 @@
 // any OS, even when a test times out, the run is signalled, or Windows holds a file open past its test.
 //
 // scripts/test.ts makes the run's parent and removes it when the run ends or is signalled; a bare `bun test`
-// instead makes one per test file in `makeTemp`, which test/state.ts removes after the file or on a signal. Each
-// start first removes the parents of runs that exited without cleaning up, such as one killed outright.
+// instead makes one per process in `makeTemp`, which test/state.ts removes after its last file or on a signal.
+// Each start first removes the parents of runs that exited without cleaning up, such as one killed outright.
 
 import { mkdtempSync, readdirSync, realpathSync, rmSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
@@ -118,8 +118,8 @@ export function makeTemp(prefix: string): string {
 }
 
 /**
- * Remove the run parent `makeTemp` made for this process, if any, so the next test file makes a fresh one: Bun runs
- * a preload's `afterAll` after each file when a worker runs several (`--no-isolate`).
+ * Remove the run parent `makeTemp` made for this process, if any, clearing its name so a later `makeTemp` makes a
+ * fresh one rather than reuse a removed one.
  */
 export function releaseFallback(): void {
 	const release = fallback;
@@ -129,8 +129,8 @@ export function releaseFallback(): void {
 
 /**
  * The runner's setup (scripts/test.ts): makes the run's parent for its workers, and removes it when the run ends or
- * is signalled. Registered after test/fixers.ts's, whose signal listener first kills the workers that could still
- * write here.
+ * is signalled. On Linux and macOS, test/fixers.ts.s signal listener, registered first, kills the workers before this
+ * one removes the directory; elsewhere, or in a live run, a worker may still be writing, so removal can fail loudly.
  */
 export default function setup(): () => void {
 	return own();

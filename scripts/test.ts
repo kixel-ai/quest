@@ -50,6 +50,14 @@ try {
 		child.once("close", (status) => resolve(status ?? 1));
 	});
 } finally {
-	for (const teardown of teardowns) await teardown?.();
+	// One teardown that fails must not skip the rest.
+	const failed: unknown[] = [];
+	for (const teardown of teardowns)
+		try {
+			await teardown?.();
+		} catch (error) {
+			failed.push(error);
+		}
+	if (failed.length) throw new AggregateError(failed, `${failed.length} test teardowns failed`);
 }
 process.exit(code);
