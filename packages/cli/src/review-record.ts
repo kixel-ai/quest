@@ -33,6 +33,7 @@ import {
 	type Round,
 	SEVERITIES,
 	type Tally,
+	openFindings,
 	parseBase,
 } from "./review";
 
@@ -217,10 +218,20 @@ function parseCounts(text: string): Counts | null {
 	return counts;
 }
 
-/** Whether a run passed its head: no finding open, including a reviewer's the run left out, or the maintainer accepted them. */
-export const passed = ({ rounds, tallies, accepted }: Pick<Reviewed, "rounds" | "tallies" | "accepted">) =>
+/**
+ * Whether a run passed its head: no finding open, including a reviewer's the run left out, past those the tiebreaker
+ * closed, and no tiebreaker hand-back; or the maintainer accepted them.
+ */
+export const passed = ({
+	rounds,
+	tallies,
+	accepted,
+	tiebreak,
+}: Pick<Reviewed, "rounds" | "tallies" | "accepted" | "tiebreak">) =>
 	accepted !== undefined ||
-	(rounds.every((round) => round.findings.length === 0) && tallies.every((tally) => counted(tally).open === 0));
+	(tiebreak?.decide !== true &&
+		rounds.every((round) => openFindings(round).length === 0) &&
+		tallies.every((tally) => counted(tally).open === 0));
 
 /**
  * Where a run's record went: the PR it was posted for, and why its status was not set, skipped for a token that cannot
