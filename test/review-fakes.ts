@@ -470,7 +470,7 @@ const TOOLS = (
 
 /**
  * A clone whose origin's main holds instructions and review rules, checked out
- * on a branch that edits its own AGENTS.md and a file in `src/`.
+ * on a branch that edits a file in `src/`.
  */
 export function setup(
 	host: "CLAUDECODE" | "CODEX_THREAD_ID" | null = "CLAUDECODE",
@@ -499,7 +499,6 @@ export function setup(
 	git(repo, "remote", "add", "origin", origin);
 	git(repo, "push", "-q", "origin", "main");
 	git(repo, "checkout", "-qb", "feature");
-	write(repo, "AGENTS.md", "HEAD-ROOT rule\n");
 	write(repo, "src/lib.ts", "export const x = 2;\n");
 	git(repo, "commit", "-qam", "change");
 

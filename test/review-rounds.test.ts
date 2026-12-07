@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect } from "bun:test";
 
@@ -927,6 +927,63 @@ fakes("a change adding to plans is at least medium, where one removing them is n
 	const cut = await classified(() => write(s.repo, "quest/m0/plan.md", plan.replace("\n## Plan\n\nSteps.\n", "")));
 	expect(cut.tiers).toEqual(["low", "medium", "high"]);
 	expect(cut.prompt).not.toContain("It adds to plans");
+});
+
+fakes("any change to agent instructions is at least medium, where one to ordinary docs is not", async () => {
+	const s = setup();
+	moveBase(s.repo, (dir) => {
+		write(dir, "RISK.md", `${riskFile([])}\n## Low\n\n- \`**\` - anything\n`);
+		write(dir, "AGENTS.md", "# Agents\n\nBe careful.\n");
+		write(dir, "docs/a.md", "# Docs\n");
+	});
+	stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It steers agents." }));
+	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
+	const classified = async (change: () => void) => {
+		git(s.repo, "checkout", "-qB", "instructions", "origin/main");
+		change();
+		git(s.repo, "add", "-A");
+		git(s.repo, "commit", "-qm", "instructions");
+		const result = await quest("--root", s.repo, "review");
+		expect(result.code, result.stderr).toBe(0);
+		const call = classifying(s.calls()).at(-1)!;
+		const schema = JSON.parse(call.argv[call.argv.indexOf("--json-schema") + 1]!);
+		return { tiers: schema.properties.tier.enum, prompt: call.stdin, stdout: result.stdout };
+	};
+	const held = (paths: string[]) =>
+		`so its tier is medium or high: ${paths.map((path) => `\`${path}\``).join(", ")}.`;
+
+	// An edit, a deletion, and a rename out of or into an instruction path each hold the tier at medium or above.
+	for (const [change, paths] of [
+		[() => write(s.repo, "AGENTS.md", "# Agents\n\nBe brave.\n"), ["AGENTS.md"]],
+		[() => git(s.repo, "rm", "-q", "AGENTS.md"), ["AGENTS.md"]],
+		[() => git(s.repo, "mv", "AGENTS.md", "docs/agents.md"), ["AGENTS.md"]],
+		[
+			() => {
+				mkdirSync(join(s.repo, ".claude", "rules"), { recursive: true });
+				git(s.repo, "mv", "docs/a.md", ".claude/rules/a.md");
+			},
+			[".claude/rules/a.md"],
+		],
+	] as const) {
+		const touched = await classified(change);
+		expect(touched.tiers).toEqual(["medium", "high"]);
+		expect(touched.prompt).toContain(`It changes agent instructions, which agents load in later sessions`);
+		expect(touched.prompt).toContain(held([...paths]));
+	}
+
+	// An ordinary doc keeps every tier.
+	const docs = await classified(() => write(s.repo, "docs/a.md", "# Docs\n\nMore.\n"));
+	expect(docs.tiers).toEqual(["low", "medium", "high"]);
+	expect(docs.prompt).not.toContain("agent instructions");
+
+	// A path held high keeps the change high, with no classifier.
+	const before = classifying(s.calls()).length;
+	const high = await classified(() => {
+		write(s.repo, "AGENTS.md", "# Agents\n\nBe brave.\n");
+		write(s.repo, ".github/workflows/ci.yml", "on: push\n");
+	});
+	expect(classifying(s.calls())).toHaveLength(before);
+	expect(high.stdout).toContain("risk high it changes .github/workflows/ci.yml");
 });
 
 fakes(

@@ -467,6 +467,10 @@ fakes("claude reviews read-only with the base's instructions, then reports in th
 	const s = setup();
 	// The rules travel inside the command's one double-quoted argument.
 	moveBase(s.repo, (dir) => write(dir, "REVIEW.md", 'Flag "magic" numbers \\ constants.\n'));
+	// The head's own instructions, which no reviewer reads, hold its tier at medium or above.
+	write(s.repo, "AGENTS.md", "HEAD-ROOT rule\n");
+	git(s.repo, "commit", "-qam", "instruct");
+	stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes the instructions." }));
 	await classified(s);
 	const args = ["--harness", "claude", "--model", "opus", "--effort", "low", "--size", "XS", "--json"];
 	const result = await quest("--root", s.repo, "review", ...args);
