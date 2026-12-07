@@ -8,7 +8,21 @@ import { describe, expect, test } from "bun:test";
 import { GitHub } from "../packages/core/src/github/client";
 import { ownQueue, watchPermissions } from "../packages/cli/src/land-watch";
 import type {} from "../packages/cli/src/land-watch-fix";
-import { REPOSITORY, git, QUEST, LAUNCH, Forge, queued, report, shown, queueSetup, behind } from "./land-shared";
+import {
+	REPOSITORY,
+	git,
+	QUEST,
+	LAUNCH,
+	Forge,
+	queued,
+	report,
+	shown,
+	queueSetup,
+	behind,
+	questOnPath,
+} from "./land-shared";
+
+questOnPath();
 
 describe.skipIf(process.platform === "win32")("the watcher's own queue", () => {
 	const setup = queueSetup;

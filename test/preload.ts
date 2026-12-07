@@ -20,7 +20,15 @@ for (const name of ["QUEST_INGEST_URL", "QUEST_INGEST_TOKEN", "QUEST_QUERY_TOKEN
 process.env.CLAUDE_CODE_SESSION_ID = "";
 process.env.CODEX_THREAD_ID = "";
 
-export {};
+import { afterAll, afterEach } from "bun:test";
+
+import { endProcess, endTest } from "./teardown";
+
+// Registered before test/state.ts's and test/budget.ts's hooks, which Bun runs in registration order, so a test's
+// processes exit before its state directories are removed and before its CPU is sampled.
+afterEach(endTest);
+afterAll(endProcess);
+
 await import("./state");
 // `test/live` runs the real agent CLIs, whose turns take minutes: no CPU budget, only a hung CLI's timeout.
 if (process.env.QUEST_LIVE !== "1") await import("./budget");
