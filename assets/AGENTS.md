@@ -78,7 +78,7 @@ Current decisions or implementation guidance.
 
 ## Summaries
 
-End every quest skill with a sectioned plain-English summary so a returning user sees what needs them: what changed for users first, then PRs and states, open decisions (each decidable from the reply: impact, evidence, risk, recommendation), and issues filed, with no hashes, paths, or counts beyond PR URLs and required head SHAs.
+End every quest skill with a sectioned plain-English summary so a returning user sees what needs them: what changed for users first, then PRs and states, open decisions (each decidable from the reply: impact, evidence, risk, recommendation), and issues filed, omitting hashes, paths, and counts the user needn't act on.
 
 ## Creation
 
@@ -108,10 +108,10 @@ Abandon unneeded quests with `quest rm` (fix reported mentions, explain why in t
 - Relay no interim updates. Report each finished subagent briefly (PR URL, draft state, open decisions with recommendations); start its fix rounds and follow-ups fresh (brief, settled directives, report, branch) unless uncommitted state or a running process is costly to move.
 - Before dispatching the user's answers to PR decisions, post a PR comment opening with `Maintainer decision`. Share blockers two agents report in later briefs, reporting them once.
 - Resume an agent stopped early by an interim update, transient API error (rate limit, overload), or unrequested cancellation (or restart it with its PR, worktree, and hold token from `quest status <pr>`). Wait out rate limits without spawning (not usage limits; see Models & delegation).
-- Control: `"status"` lists active agents (target, state, elapsed time) without stopping them.
-- When all subagents finish, clean up worktrees and merged PR branches you created, settle or archive finished child threads when supported, and leave current, dirty, or refused checkouts untouched (list what remains in the summary).
-- **Models & delegation**: run entries from `quest`'s ranked lists (unless repo `AGENTS.md` overrides) through async worktree delegation (`delegate_task` with `isolation: "worktree"`; `agy` -> provider `antigravity`, `thought_level`) when it sets provider, model, and effort, else native subagents, else `quest agent`. Size `/quest-iterate` by remaining work on the first runnable entry of `quest models <size>` (`--role advice` for `advice` quests and planning PRs), whichever model wrote the PR, skipping a writer at its usage limit, in its worktree with the hold token from `quest status <pr>`. While its first `Implementer:` arm's cohort runs, try `quest models <size> --arm <arm> --cohort <cohort>` first. Tell delegated/headless agents they cannot prompt and add no gates, checks, or review rounds beyond the brief and loaded rules; stop only your workers (never `--all`).
-- Start each delegated start, iterate, or review brief with a standalone `quest records route` command. Claude Code and Codex route via hooks (Codex: literal prefix; Claude Code: routing-capable Quest invocation); `--harness agy` reads `ANTIGRAVITY_CONVERSATION_ID` without a hook.
+- `"status"` lists active agents (target, state, elapsed time) without stopping them.
+- When all subagents finish, clean up worktrees and merged PR branches you created (`quest worktree`), settle or archive finished child threads, and leave current, dirty, or refused checkouts untouched (list what remains in the summary).
+- **Models & delegation**: run entries from `quest`'s ranked lists (unless repo `AGENTS.md` overrides) through async worktree delegation (`delegate_task` with `isolation: "worktree"`; `agy` -> provider `antigravity`, `thought_level`) when it sets provider, model, and effort, else native subagents, else `quest agent`. Size `/quest-iterate` by remaining work on the first runnable entry of `quest models <size>` (`--role advice` for `advice` quests and planning PRs), whichever model wrote the PR, skipping a writer at its usage limit, in its worktree with the hold token from `quest status <pr>`. While its first `Implementer:` arm's cohort runs, try `quest models <size> --arm <arm> --cohort <cohort>` first. Tell delegated/headless agents they cannot prompt and their brief and loaded rules are the whole bar (no invented gates or review rounds); stop only your workers (never `--all`).
+- Start each delegated start, iterate, or review brief with a standalone `quest records route` command. Claude Code and Codex need routing hooks (Codex: literal prefix; Claude Code: routing-capable Quest invocation); `--harness agy` reads `ANTIGRAVITY_CONVERSATION_ID` without a hook.
 
 ## Contributors
 
