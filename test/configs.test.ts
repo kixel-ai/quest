@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "bun:test";
@@ -272,7 +273,7 @@ test("init --configs names every file --force would replace and refuses managed 
 	expect(readFileSync(join(dir, ".envrc"), "utf8")).toBe("export API_TOKEN=secret\n");
 
 	const ignored = tempDir();
-	Bun.spawnSync(["git", "init", "-q", ignored]);
+	execFileSync("git", ["init", "-q", ignored]);
 	writeFileSync(join(ignored, "flake.nix"), "{ }\n");
 	writeFileSync(join(ignored, ".gitignore"), ".envrc\n");
 	expect(() => init(ignored, { configs: true })).toThrow(".envrc is ignored by git");

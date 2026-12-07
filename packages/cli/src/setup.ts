@@ -90,8 +90,8 @@ function ignoredPaths(root: string, paths: string[]): string[] {
 			.split("\0")
 			.filter(Boolean);
 	} catch (error) {
-		// Exit 1: none ignored.
-		if (error instanceof GitError && error.status === 1) return [];
+		// Exit 1: none ignored; 128: a `.git` Git cannot open yet, as a fresh clone's placeholder.
+		if (error instanceof GitError && (error.status === 1 || error.status === 128)) return [];
 		throw error;
 	}
 }
