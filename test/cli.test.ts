@@ -5,7 +5,7 @@ import { join } from "node:path";
 
 import { expect, setSystemTime, test } from "bun:test";
 
-import { WRITERS } from "../packages/cli/src/models";
+import { ADVICE, REVIEWS, WRITERS } from "../packages/cli/src/models";
 import { ONE, Tree, run, tempDir } from "./fixture";
 
 test("check reports the document count", () => {
@@ -208,7 +208,7 @@ test("unblocked prints ranked counts and paths, with deterministic JSON and a li
 	const solHigh = '{"harness":"codex","model":"gpt-6.2-sol","effort":"high"}';
 	expect(tree.run("unblocked", "--json", "--limit", "1")).toEqual({
 		code: 0,
-		stdout: `[{"path":"quest/m0/epic/one.md","dependents":1,"hosts":[],"size":"S","arm":null,"cohort":null,"explore":false,"models":[${opusMedium},${solHigh}]}]\n`,
+		stdout: `[{"path":"quest/m0/epic/one.md","dependents":1,"hosts":[],"size":"S","role":"code","arm":null,"cohort":null,"models":[${opusMedium},${solHigh}]}]\n`,
 		stderr: "",
 	});
 	tree.write("quest/m0/epic/two.md", "# [S] Two\n\n## Goal\n\nWork.\n");
@@ -249,25 +249,46 @@ test("unblocked leaves out a quest waiting on its own or an epic's ## Waiting, a
 	expect(explained.stderr).not.toContain("--cleared");
 });
 
-test("unblocked ranks a quest whose path draws the writer skip with Sol first and Claude last", () => {
-	const quest = (tree: Tree) =>
-		JSON.parse(tree.run("unblocked", "--json").stdout).find(
-			(each: { path: string }) => each.path === "quest/m0/epic/six.md",
+test("unblocked routes shipped audits and ## Role: advice quests to ADVICE, and honors ## Role: code overrides", () => {
+	const tree = Tree.baseline()
+		.write("quest/m0/epic/audit.md", "# [M] Audit deps\n\n## Goal\n\nWork.\n\n## Audit\n\n- deps\n")
+		.write("quest/m0/epic/think.md", "# [S] Think\n\n## Goal\n\nWork.\n\n## Role\n\n- advice - planning\n")
+		.write(
+			"quest/m0/epic/override.md",
+			"# [M] Audit override\n\n## Goal\n\nWork.\n\n## Audit\n\n- code\n\n## Role\n\n- code\n",
 		);
-	// sha256("writer:quest/m0/epic/six.md") opens with 0x1b, below 64.
-	const tree = Tree.baseline().write("quest/m0/epic/six.md", "# [S] Six\n\n## Goal\n\nWork.\n");
-	expect(quest(tree)).toMatchObject({
+	const byPath = new Map(
+		(
+			JSON.parse(tree.run("unblocked", "--json").stdout) as {
+				path: string;
+				role: string;
+				arm: string | null;
+				cohort: string | null;
+				models: unknown[];
+			}[]
+		).map((each) => [each.path, each]),
+	);
+	expect(byPath.get("quest/m0/epic/audit.md")).toMatchObject({
+		role: "advice",
 		arm: null,
 		cohort: null,
-		explore: true,
-		models: [
-			{ harness: "codex", model: "gpt-6.2-sol", effort: "high" },
-			{ harness: "claude", model: "claude-opus-5-5", effort: "medium" },
-		],
+		models: ADVICE.M.models,
 	});
+	expect(byPath.get("quest/m0/epic/think.md")).toMatchObject({
+		role: "advice",
+		arm: null,
+		cohort: null,
+		models: ADVICE.S.models,
+	});
+	// An explicit `## Role: code` overrides `## Audit`'s default `advice` role and enters the M writer A/B.
+	expect(byPath.get("quest/m0/epic/override.md")).toMatchObject({
+		role: "code",
+		cohort: "m-writer-effort",
+	});
+	expect(byPath.get("quest/m0/epic/override.md")!.arm).toMatch(/^[AB]$/);
 });
 
-test("models ranks a size's writers, or the entry a PR's writer arm runs", () => {
+test("models ranks each role's list, or the entry a PR's writer arm runs", () => {
 	const tree = Tree.baseline();
 	expect(tree.run("models", "XS")).toEqual({
 		code: 0,
@@ -279,6 +300,15 @@ test("models ranks a size's writers, or the entry a PR's writer arm runs", () =>
 		{ harness: "codex", model: "gpt-6.2-sol", effort: "xhigh" },
 	]);
 	expect(tree.run("models", "XXL").code).toBe(2);
+	expect(tree.run("models", "M", "--role", "advice")).toEqual({
+		code: 0,
+		stdout: "agy\tgemini-4-neon\thigh\nclaude\tclaude-fable-5-2\thigh\ncodex\tgpt-6.2-astra\txhigh\n",
+		stderr: "",
+	});
+	expect(JSON.parse(tree.run("models", "XXS", "--role", "advice", "--json").stdout)).toEqual(ADVICE.XXS.models);
+	expect(JSON.parse(tree.run("models", "XXL", "--role", "review", "--json").stdout)).toEqual(REVIEWS.XXL.models);
+	expect(tree.run("models", "M", "--role", "advice", "--arm", "A", "--cohort", "m-writer-effort").code).toBe(2);
+	expect(tree.run("models", "M", "--role", "bogus").code).toBe(2);
 	const arm = (size: string, name: string, cohort = "m-writer-effort") =>
 		tree.run("models", size, "--arm", name, "--cohort", cohort);
 	expect(arm("M", "A").stdout).toBe("claude\tclaude-opus-5-5\thigh\n");
@@ -296,20 +326,21 @@ test("models ranks a size's writers, or the entry a PR's writer arm runs", () =>
 	expect(arm("S", "C").code).toBe(2);
 });
 
-test("unblocked leaves unarmed sizes out of a running cohort, while keeping the 25% writer skip", () => {
+test("unblocked leaves unarmed sizes out of a running cohort and always ranks the first writer first", () => {
 	const tree = Tree.baseline();
 	for (let n = 0; n < 40; n++) tree.write(`quest/m0/epic/q${n}.md`, `# [S] Q${n}\n\n## Goal\n\nWork.\n`);
 	const items = JSON.parse(tree.run("unblocked", "--json").stdout) as {
 		path: string;
+		role: string;
 		arm: string | null;
 		cohort: string | null;
-		explore: boolean;
+		models: { harness: string; model: string; effort: string }[];
 	}[];
-	expect(items.every((q) => q.arm === null && q.cohort === null)).toBe(true);
-	expect(items.filter((q) => q.explore)).toHaveLength(11);
+	expect(items.every((q) => q.role === "code" && q.arm === null && q.cohort === null)).toBe(true);
+	expect(items.every((q) => q.models[0]!.harness === "claude")).toBe(true);
 });
 
-test("unblocked splits M quests deterministically between Opus high and medium", () => {
+test("unblocked splits all M code quests deterministically between Opus high and medium", () => {
 	const tree = Tree.baseline().remove("quest/m0/epic/one.md").remove("quest/m0/epic/two.md");
 	for (let n = 0; n < 40; n++) tree.write(`quest/m0/epic/q${n}.md`, `# [M] Q${n}\n\n## Goal\n\nWork.\n`);
 	const draw = () => tree.run("unblocked", "--json");
@@ -320,15 +351,14 @@ test("unblocked splits M quests deterministically between Opus high and medium",
 	for (const each of JSON.parse(first.stdout)) {
 		const key = String(each.arm);
 		counts[key] = (counts[key] ?? 0) + 1;
-		if (each.arm === null) expect(each).toMatchObject({ explore: true, cohort: null });
-		else expect(each).toMatchObject({ explore: false, cohort: "m-writer-effort" });
-		expect(each.models[0]).toEqual(
-			each.arm === null
-				? { harness: "codex", model: "gpt-6.2-sol", effort: "xhigh" }
-				: { harness: "claude", model: "claude-opus-5-5", effort: each.arm === "A" ? "high" : "medium" },
-		);
+		expect(each).toMatchObject({ role: "code", cohort: "m-writer-effort" });
+		expect(each.models[0]).toEqual({
+			harness: "claude",
+			model: "claude-opus-5-5",
+			effort: each.arm === "A" ? "high" : "medium",
+		});
 	}
-	expect(counts).toEqual({ A: 16, B: 13, null: 11 });
+	expect(counts).toEqual({ A: 21, B: 19 });
 });
 
 test("unblocked explains the count on a terminal, including NO_COLOR", () => {
