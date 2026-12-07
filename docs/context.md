@@ -16,7 +16,7 @@ Hooks inject this context and load matching topic packs and rules; `quest contex
 - Make changes independently deployable, exercised on their real surface, reversible across mixed versions (expand before contract; call out irreversible steps), and covered by an automated breakage signal.
 - Add dependencies only for nontrivial non-core functionality, at the newest stable version; don't bump versions unless asked.
 - Use strict types and discriminated unions/enums (including lifecycle failures) over parallel flags or optional fields so invalid states and misuse are unrepresentable.
-- Public API: change `foo` directly rather than adding `foo_with_x` or shims; return handles over callbacks, take structs over 4+ args, and use short module-scoped names (`http::Client`).
+- Public API: prioritize the best long-term shape over permanent `foo_with_x` or shims. Change `foo` directly when breaks are allowed; otherwise add the target API compatibly and deprecate the old one (or defer in-place replacements) for removal at the next semver break. Return handles over callbacks, take structs over 4+ args, and use short module-scoped names (`http::Client`).
 - Comments explain the non-obvious why, never history; give each export one plain line.
 - Fix bugs, cleanups, and stale docs/comments you find in code you read in the same PR unless out of scope, high-risk, design-blocked, or in another repository; file the rest as follow-up issues.
 - Put lasting project facts and rules in the repository, not agent memory; get user agreement before changing rules or skills, then follow `quest guide prompting`.
