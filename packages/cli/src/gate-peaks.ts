@@ -50,9 +50,17 @@ export function workContext(cwd: string): string {
 	}
 }
 
-/** The file holding the peaks of `command` run in `cwd`. */
-function peakFile(directory: string, command: string[], cwd: string): string {
-	const key = JSON.stringify([workContext(cwd), command]);
+/** One kind of gated work: a command, where it runs, and the workspace units `quest test` selected for it, if any. */
+export interface Work {
+	command: string[];
+	cwd: string;
+	/** `QUEST_UNITS`, which narrows a workspace task's command without changing its arguments. */
+	units: string | undefined;
+}
+
+/** The file holding the peaks of `work`. */
+function peakFile(directory: string, work: Work): string {
+	const key = JSON.stringify([workContext(work.cwd), work.command, work.units ?? null]);
 	return join(directory, `${createHash("sha256").update(key).digest("hex").slice(0, 32)}.json`);
 }
 
@@ -78,21 +86,21 @@ function readPeaks(file: string, now: number): Peak[] {
 
 /** One user's recorded command peaks. */
 export interface Peaks {
-	/** The most `command` run in `cwd` held over its recent runs, or undefined when none is recorded. */
-	read(command: string[], cwd: string): number | undefined;
-	/** Record a run of `command` in `cwd` that peaked at `bytes`, keeping only the latest PEAK_RUNS. */
-	record(command: string[], cwd: string, bytes: number): void;
+	/** The most `work` held over its recent runs, or undefined when none is recorded. */
+	read(work: Work): number | undefined;
+	/** Record a run of `work` that peaked at `bytes`, keeping only the latest PEAK_RUNS. */
+	record(work: Work, bytes: number): void;
 }
 
 /** The peaks kept in `directory`, aged by `now`. */
 export function filePeaks(directory = peaksDirectory(), now = Date.now): Peaks {
 	return {
-		read(command, cwd) {
-			const peaks = readPeaks(peakFile(directory, command, cwd), now());
+		read(work) {
+			const peaks = readPeaks(peakFile(directory, work), now());
 			return peaks.length === 0 ? undefined : Math.max(...peaks.map((peak) => peak.bytes));
 		},
-		record(command, cwd, bytes) {
-			const file = peakFile(directory, command, cwd);
+		record(work, bytes) {
+			const file = peakFile(directory, work);
 			const at = now();
 			const peaks = [...readPeaks(file, at), { at, bytes }].slice(-PEAK_RUNS);
 			mkdirSync(directory, { recursive: true });

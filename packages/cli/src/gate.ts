@@ -51,7 +51,7 @@ import {
 	systemdScopes,
 } from "./supervise";
 import { DEFAULT_TIMEOUT, EXPIRED, gateLifetime } from "./gate-lifetime";
-import { filePeaks, type Peaks, reservation } from "./gate-peaks";
+import { filePeaks, type Peaks, reservation, type Work } from "./gate-peaks";
 
 /**
  * One admitted command: a unique id, the wall-clock time it was admitted, and the process ID of
@@ -1537,6 +1537,7 @@ async function gated(
 	const cwd = process.cwd();
 	// Only a scope measures the peak a later run of the command reserves.
 	const peaks = outermost && "peak" in run ? (options.peaks ?? filePeaks()) : undefined;
+	const work: Work = { command, cwd, units: process.env.QUEST_UNITS };
 	// A nested invocation executes inside the already admitted command.
 	if (outermost) {
 		const shown = new Set<Waiting>();
@@ -1553,7 +1554,7 @@ async function gated(
 			const { id, waited } = await admit(limits, host, cancel.signal, {
 				waiting: notice,
 				priority: process.env[PRIORITY] === "1",
-				reserve: reservation(limits.memory, peaks?.read(command, cwd)),
+				reserve: reservation(limits.memory, peaks && advisory(() => peaks.read(work))),
 			});
 			admitted = { host, id };
 			observed.admitted = Date.now();
@@ -1596,8 +1597,18 @@ async function gated(
 	const failed = await measuring;
 	if (cancel.signal.aborted) return cancel.signal.reason === EXPIRED ? 124 : cancelled(cancel.signal);
 	if (failed) throw failed.error;
-	// A cancelled run may have stopped short of its peak, so only a run that ended by itself teaches the next one.
+	// A cancelled or failed run may have stopped short of its peak, so only a success teaches the next one.
 	const peak = "peak" in run ? run.peak() : null;
-	if (peaks !== undefined && peak !== null) peaks.record(command, cwd, peak);
+	if (peaks !== undefined && peak !== null && result === 0) advisory(() => peaks.record(work, peak));
 	return result;
+}
+
+/** What the peak cache's `use` returns, or undefined after warning where the cache fails, as on a full disk. */
+function advisory<T>(use: () => T): T | undefined {
+	try {
+		return use();
+	} catch (error) {
+		process.stderr.write(`quest gate: peak cache: ${message(error)}\n`);
+		return undefined;
+	}
 }

@@ -27,27 +27,29 @@ test("a command reserves its recent peak with headroom, within a floor and one c
 	expect(reservation(128 * MiB, 0)).toBe(128 * MiB);
 });
 
-test("peaks roll over a command's latest runs, age out, and stay apart per command and directory", () => {
+test("peaks roll over a command's latest runs, age out, and stay apart per command, directory, and units", () => {
 	let now = 1_000_000;
 	const directory = join(tempDir(), "peaks");
 	const peaks = filePeaks(directory, () => now);
-	const cwd = tempDir();
-	expect(peaks.read(["bun", "test"], cwd)).toBeUndefined();
-	peaks.record(["bun", "test"], cwd, 3 * GiB);
+	const work = { command: ["bun", "test"], cwd: tempDir(), units: undefined };
+	expect(peaks.read(work)).toBeUndefined();
+	peaks.record(work, 3 * GiB);
 	for (let i = 1; i < PEAK_RUNS; i++) {
 		now += 1000;
-		peaks.record(["bun", "test"], cwd, i * MiB);
+		peaks.record(work, i * MiB);
 	}
-	expect(peaks.read(["bun", "test"], cwd)).toBe(3 * GiB);
+	expect(peaks.read(work)).toBe(3 * GiB);
 	// One more run drops the oldest, heaviest one.
 	now += 1000;
-	peaks.record(["bun", "test"], cwd, 100 * MiB);
-	expect(peaks.read(["bun", "test"], cwd)).toBe(100 * MiB);
-	expect(peaks.read(["bun", "test", "--watch"], cwd)).toBeUndefined();
-	expect(peaks.read(["bun", "test"], tempDir())).toBeUndefined();
+	peaks.record(work, 100 * MiB);
+	expect(peaks.read(work)).toBe(100 * MiB);
+	expect(peaks.read({ ...work, command: ["bun", "test", "--watch"] })).toBeUndefined();
+	expect(peaks.read({ ...work, cwd: tempDir() })).toBeUndefined();
+	// `quest test` narrows a workspace task to some units through QUEST_UNITS, not its arguments.
+	expect(peaks.read({ ...work, units: "cli" })).toBeUndefined();
 	// Runs too long ago count for nothing, so a command run rarely starts cold.
 	now += PEAK_AGE_MS;
-	expect(peaks.read(["bun", "test"], cwd)).toBeUndefined();
+	expect(peaks.read(work)).toBeUndefined();
 	// Only the peak files are left behind, no drafts.
 	expect(readdirSync(directory).every((name) => /^[0-9a-f]{32}\.json$/.test(name))).toBe(true);
 });
@@ -55,15 +57,15 @@ test("peaks roll over a command's latest runs, age out, and stay apart per comma
 test("a malformed peak file reads as cold and is replaced by the next run", () => {
 	const directory = join(tempDir(), "peaks");
 	const peaks = filePeaks(directory, () => 1000);
-	const cwd = tempDir();
-	peaks.record(["just", "check"], cwd, GiB);
+	const work = { command: ["just", "check"], cwd: tempDir(), units: undefined };
+	peaks.record(work, GiB);
 	const [file] = readdirSync(directory);
 	for (const text of ["{", "[{}]", '[{"at":1,"bytes":-1}]', "{}"]) {
 		writeFileSync(join(directory, file!), text);
-		expect(peaks.read(["just", "check"], cwd)).toBeUndefined();
+		expect(peaks.read(work)).toBeUndefined();
 	}
-	peaks.record(["just", "check"], cwd, 2 * GiB);
-	expect(peaks.read(["just", "check"], cwd)).toBe(2 * GiB);
+	peaks.record(work, 2 * GiB);
+	expect(peaks.read(work)).toBe(2 * GiB);
 });
 
 test("every worktree of a repository shares its commands' peaks", () => {
@@ -76,9 +78,10 @@ test("every worktree of a repository shares its commands' peaks", () => {
 	expect(workContext(join(worktree, "packages", "cli"))).toBe(join(main, "packages", "cli"));
 	expect(workContext(join(main, "packages", "cli"))).toBe(join(main, "packages", "cli"));
 	const peaks = filePeaks(join(tempDir(), "peaks"));
-	peaks.record(["bun", "test"], join(worktree, "packages", "cli"), GiB);
-	expect(peaks.read(["bun", "test"], join(main, "packages", "cli"))).toBe(GiB);
-	expect(peaks.read(["bun", "test"], main)).toBeUndefined();
+	const work = { command: ["bun", "test"], cwd: join(main, "packages", "cli"), units: undefined };
+	peaks.record({ ...work, cwd: join(worktree, "packages", "cli") }, GiB);
+	expect(peaks.read(work)).toBe(GiB);
+	expect(peaks.read({ ...work, cwd: main })).toBeUndefined();
 	// A directory outside any repository is its own context.
 	const outside = tempDir();
 	expect(workContext(outside)).toBe(outside);

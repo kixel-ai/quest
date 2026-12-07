@@ -1649,11 +1649,12 @@ describe.if(process.platform === "linux")("a systemd scope", () => {
 
 	test("records its command's peak, which the command's next run reserves", async () => {
 		stubEnv("QUEST_GATE_ADMITTED", undefined);
+		stubEnv("QUEST_UNITS", undefined);
 		const host = { ...fileHost(tempDir()), load: () => 0, memory: () => Infinity };
 		const peaks = filePeaks(join(tempDir(), "peaks"));
 		const command = ["/bin/sh", "-c", "exit 0"];
 		expect(await gate(command, { host, peaks })).toBe(0);
-		const peak = peaks.read(command, process.cwd());
+		const peak = peaks.read({ command, cwd: process.cwd(), units: undefined });
 		// A kernel without `memory.peak` (before Linux 5.19) leaves the command cold.
 		if (peak === undefined) return;
 		expect(peak).toBeGreaterThan(0);

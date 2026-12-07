@@ -1600,16 +1600,20 @@ as held, which for a build fills its slice. A spike shorter than 5 seconds can
 go unseen.
 
 A command's reservation comes from its recent runs. Once a command a systemd
-scope owns ends by itself, its gate records the kernel's peak for the scope
-(`memory.peak`, file cache included, so it only overcounts) under
-`$XDG_CACHE_HOME/quest/gate/peaks`, keyed by the command's arguments and its
-directory within the repository, which every worktree of the repository shares.
+scope owns succeeds by itself, its gate records the kernel's peak for the scope
+(`memory.peak`, file cache included) under
+`$XDG_CACHE_HOME/quest/gate/peaks`, keyed by the command's arguments, the
+`QUEST_UNITS` that `quest test` selected, and its directory within the
+repository, which every worktree of the repository shares. The peak leaves out
+memory a daemon outside the scope uses for the command, such as `nix-daemon`'s
+builders, which the gate's CPU count misses too. A cache that cannot be read or
+written only warns, and the command reserves a whole budget.
 A later run reserves the most of its last 8 recorded peaks from the last 7
 days, plus a quarter, at least 256 MiB and at most one budget. A command with
-none, such as a first run, one only ever cancelled or timed out, or one on a host
+none, such as a first run, one that never succeeded uncut, or one on a host
 with no scope, reserves a whole budget.
 Windows and Linux without a systemd user manager have no scope to measure, so
-available memory less one budget per recent command decides there, with the
+available memory less one budget per recent command still running decides there, with the
 busy CPUs on Linux. macOS counts reclaimable cache as used, so the gate reads no
 memory there and the load average alone decides.
 
@@ -3623,7 +3627,7 @@ native archival instead.
 A queued turn first waits until the host can carry one more agent, before
 claiming the worktree, and a coordinator runs `quest agent admit` itself, never in the
 sub-agent, before each start or resume of a delegated or native sub-agent. The host has room while its memory
-would admit a gated command at once, as `quest gate` counts it, with one more
+would admit a gated command with no recorded peak, which reserves a whole budget, at once, as `quest gate` counts it, with one more
 command's budget taken for every agent admitted in the last 5 minutes: an agent
 adds no gated work until its first build, and three quarters of those that build
 at all reach it by then. An agent `start` or `resume` runs stops counting when its
