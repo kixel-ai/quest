@@ -77,18 +77,16 @@ export async function startClickHouse(): Promise<TestServer> {
 	);
 	const child = spawn("clickhouse", ["server", `--config-file=${join(dir, "config.yaml")}`], {
 		cwd: dir,
+		// No watchdog: the spawned process is the server itself, in this run's process group, so a signal to the run
+		// (Ctrl-C, or the gate cancelling it) reaches it, and killing the child stops it.
+		env: { ...process.env, CLICKHOUSE_WATCHDOG_ENABLE: "0" },
 		stdio: ["ignore", "pipe", "pipe"],
-		// Its own process group: the spawned process is a watchdog, and the server it forks is killed with it.
-		detached: true,
 	});
-	// The directory goes with the server however it ends, including a kill before it was ready (bun kills a timed-out
-	// hook's dangling child), when no handle exists to stop it. On close, not exit: the forked server holds the pipes
-	// and writes the directory until it is gone too.
-	let closed = false;
+	// The directory goes with the server, including one killed before it was ready (bun kills a timed-out hook's
+	// dangling child), which no handle can stop.
 	const remove = () => rmSync(dir, { recursive: true, force: true });
 	const exited = new Promise<void>((resolve) =>
-		child.once("close", () => {
-			closed = true;
+		child.once("exit", () => {
 			remove();
 			resolve();
 		}),
@@ -115,14 +113,7 @@ export async function startClickHouse(): Promise<TestServer> {
 		stop: () =>
 			(stopped ??= (async () => {
 				// A throwaway server needs no graceful shutdown, which waits out idle keep-alive connections.
-				if (!closed && child.pid !== undefined) {
-					try {
-						process.kill(-child.pid, "SIGKILL");
-					} catch (error) {
-						// The group already exited, and its close is pending.
-						if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
-					}
-				}
+				if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
 				await exited;
 			})()),
 	};

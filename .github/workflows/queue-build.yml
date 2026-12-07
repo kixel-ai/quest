@@ -6,7 +6,9 @@ name: Queue build
 # queue.yml calls it. Once queue.yml calls it at main and the `public` runner
 # group's allowlist admits this workflow at refs/heads/main, no other workflow
 # of this repository can reach the runners, an approved fork run's included; a
-# PR's edit to this file then runs only after it lands.
+# PR's edit to this file then runs only after it lands. The runners' state, the
+# task cache included, persists across jobs and is shared only with the other
+# kixel-ai workflows the allowlist admits, each at its own repository's main.
 on:
   workflow_call:
 
