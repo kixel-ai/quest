@@ -4,7 +4,7 @@
 
 Handle macOS `EPERM` on exiting or zombie process groups in `packages/cli/src/gate.ts`'s `groupStillRuns()` so expired deadlines preserve exit `124` cleanly, and replace `fs.watch`-based `created()` calls with deterministic `pipeReceipt()` in `test/gate.test.ts`'s process-group cancellation tests so they never hang to 300 s.
 
-Non-goals: weakening descendant-cleanup verification, broadening signal permissions to unrelated process groups, or changing `TrackedScopes` in `packages/cli/src/tracked.ts` (tracked separately in [Fix macOS TrackedScopes drain hang](/quest/m0/worktree-tracked-drain-hang.md)).
+Non-goals: weakening descendant-cleanup verification, broadening signal permissions to unrelated process groups, or changing `TrackedScopes` in `packages/cli/src/tracked.ts`.
 
 ## Plan
 
