@@ -21,6 +21,9 @@ const TOKEN = "query-token";
 const digest = (token: string) => createHash("sha256").update(token).digest("hex");
 
 let server: TestServer;
+// Servers a test starts beside `server`, stopped with it after the file: test/budget.ts charges a test for the CPU of
+// every child reaped inside it, and a server's own CPU is the fixture's, not the test's.
+const others: TestServer[] = [];
 let db: Connection;
 let reader: Connection;
 let http: ReturnType<typeof Bun.serve>;
@@ -68,7 +71,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
 	await http?.stop(true);
-	await server?.stop();
+	await Promise.all([server?.stop(), ...others.map((other) => other.stop())]);
 });
 
 /** Rows of `sql` as the read-only user, as `/api/query` would run it. */
@@ -688,50 +691,45 @@ test("v_host_health derives utilization, gate waits, cache savings, and the lowe
 
 test("0012 rebuilds pulls in place, keeping its rows, a rerun leaves the same table, and 0017 refuses them without IDs", async () => {
 	const other = await startClickHouse();
-	try {
-		const odb = { ...other.admin, database: DATABASE };
-		const list = migrations();
-		await migrate(
-			other.admin,
-			PASSWORD,
-			list.filter((m) => m.version < 12),
-		);
-		const at = "2026-01-02T00:00:00.000Z";
-		const before = [
-			pull({ repository: "rebuild/a", number: 1, head_repository: "rebuild/a", updated_at: at }),
-			pull({ repository: "rebuild/a", number: 2, state: "merged", merged_at: at, closed_at: at, updated_at: at }),
-		];
-		await insert(odb, "pulls", before);
-		const read = () =>
-			rows(odb, "SELECT number, state, head_repository, updated_at, rank FROM pulls FINAL ORDER BY number");
-		const expected = [
-			{
-				number: 1,
-				state: "open",
-				head_repository: "rebuild/a",
-				updated_at: "2026-01-02 00:00:00.000",
-				rank: Date.parse(at) * 2,
-			},
-			{
-				number: 2,
-				state: "merged",
-				head_repository: "",
-				updated_at: "2026-01-02 00:00:00.000",
-				rank: Date.parse(at) * 2 + 1,
-			},
-		];
-		const before17 = list.filter((m) => m.version < 17);
-		await migrate(other.admin, PASSWORD, before17);
-		expect(await read()).toEqual(expected);
-		for (const statement of statements(list.find((m) => m.version === 12)!.sql)) await exec(odb, statement);
-		expect(await read()).toEqual(expected);
-		// 0017 keys PRs by repository ID, so it refuses a store holding them without one rather than splitting them.
-		await expect(migrate(other.admin, PASSWORD, list)).rejects.toThrow(
-			/pulls holds rows from before repository IDs/,
-		);
-	} finally {
-		await other.stop();
-	}
+	others.push(other);
+	const odb = { ...other.admin, database: DATABASE };
+	const list = migrations();
+	await migrate(
+		other.admin,
+		PASSWORD,
+		list.filter((m) => m.version < 12),
+	);
+	const at = "2026-01-02T00:00:00.000Z";
+	const before = [
+		pull({ repository: "rebuild/a", number: 1, head_repository: "rebuild/a", updated_at: at }),
+		pull({ repository: "rebuild/a", number: 2, state: "merged", merged_at: at, closed_at: at, updated_at: at }),
+	];
+	await insert(odb, "pulls", before);
+	const read = () =>
+		rows(odb, "SELECT number, state, head_repository, updated_at, rank FROM pulls FINAL ORDER BY number");
+	const expected = [
+		{
+			number: 1,
+			state: "open",
+			head_repository: "rebuild/a",
+			updated_at: "2026-01-02 00:00:00.000",
+			rank: Date.parse(at) * 2,
+		},
+		{
+			number: 2,
+			state: "merged",
+			head_repository: "",
+			updated_at: "2026-01-02 00:00:00.000",
+			rank: Date.parse(at) * 2 + 1,
+		},
+	];
+	const before17 = list.filter((m) => m.version < 17);
+	await migrate(other.admin, PASSWORD, before17);
+	expect(await read()).toEqual(expected);
+	for (const statement of statements(list.find((m) => m.version === 12)!.sql)) await exec(odb, statement);
+	expect(await read()).toEqual(expected);
+	// 0017 keys PRs by repository ID, so it refuses a store holding them without one rather than splitting them.
+	await expect(migrate(other.admin, PASSWORD, list)).rejects.toThrow(/pulls holds rows from before repository IDs/);
 });
 
 const post = (sql: string, { token = TOKEN, format }: { token?: string | null; format?: string } = {}) =>
