@@ -3,6 +3,7 @@
 // upholds or dismisses it. Only prompts, schemas, and rulings live here; `review.ts` runs the turns.
 import { RULINGS } from "@kixel-ai/quest-core/core";
 
+import type { KeptSession } from "./advise";
 import type { Model } from "./models";
 import type { Finding, Round, Skip } from "./review";
 
@@ -89,6 +90,10 @@ export interface Tiebreak {
 	decide: boolean;
 	/** The maintainer's reason for accepting the hand-back, once an attested `--accept` settles it. */
 	accepted?: string;
+	/** Every cross-check and tiebreaker turn that opened a session, failed ones included, which `quest usage` counts. */
+	sessions?: Omit<KeptSession, "branch">[];
+	/** Why no tiebreaker could rule, on the entry of the run that outage stopped, kept only for its spend. */
+	outage?: string;
 }
 
 const LETTERS = "ABCDEFGH";

@@ -530,48 +530,71 @@ export function untrackedSession(input: {
 	};
 }
 
-/**
- * The advise calls saved in the clone at `root` that ended since `since`, epoch ms: a pin making each session's role
- * advising on its branch and PR, and a session for each agy turn, which token-max cannot read.
- */
-export function savedAdvice(root: string, origin: string, since: number): { pins: Pins; sessions: Session[] } {
-	const common = git(root, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+/** A session a quest command started and kept on the branch, which `quest usage` counts in its role. */
+export interface KeptSession extends AdviseSession {
+	role: "reviewing" | "advising";
+	branch: string;
+	/** The branch's open PR then, or null. */
+	pull: string | null;
+	/** When its turn started and ended, ISO 8601 UTC. */
+	start: string;
+	end: string;
+}
+
+/** The sessions of the advise calls saved in the clone whose common Git directory is `common`. */
+export function savedAdvice(common: string): KeptSession[] {
 	const dir = join(common, "quest", "advise");
 	let names: string[];
 	try {
 		names = readdirSync(dir).filter((name) => name.endsWith(".json"));
 	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === "ENOENT") return { pins: new Map(), sessions: [] };
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
 		throw error;
 	}
+	return names.flatMap((name) =>
+		loadState(join(dir, name), "").calls.flatMap((call) =>
+			call.sessions.map((session): KeptSession => ({
+				...session,
+				role: "advising",
+				branch: call.branch,
+				pull: call.pull,
+				start: call.start,
+				end: call.end,
+			})),
+		),
+	);
+}
+
+/**
+ * The kept sessions that ended since `since`, epoch ms, each once however many sources keep it: a pin fixing its role,
+ * branch, and PR, and, for an agy turn, which token-max cannot read, a session priced from the tokens it reported.
+ */
+export function keptSessions(
+	root: string,
+	origin: string,
+	since: number,
+	kept: KeptSession[],
+): { pins: Pins; sessions: Session[] } {
 	const pins: Pins = new Map();
-	const sessions: Session[] = [];
-	for (const name of names) {
-		const state = loadState(join(dir, name), "");
-		for (const call of state.calls) {
-			const end = Date.parse(call.end);
-			if (end < since) continue;
-			for (const session of call.sessions) {
-				pins.set(`${session.harness}\0${session.session}`, {
-					pull: call.pull,
-					branch: call.branch,
-					role: "advising",
-					origin,
-				});
-				if (session.harness === "agy")
-					sessions.push(
-						untrackedSession({
-							harness: session.harness,
-							session: session.session,
-							cwd: root,
-							start: Date.parse(call.start),
-							untracked: untracked(session, end),
-						}),
-					);
-			}
-		}
+	const sessions = new Map<string, Session>();
+	for (const each of kept) {
+		const end = Date.parse(each.end);
+		if (end < since) continue;
+		const key = `${each.harness}\0${each.session}`;
+		pins.set(key, { pull: each.pull, branch: each.branch, role: each.role, origin });
+		if (each.harness === "agy" && !sessions.has(key))
+			sessions.set(
+				key,
+				untrackedSession({
+					harness: each.harness,
+					session: each.session,
+					cwd: root,
+					start: Date.parse(each.start),
+					untracked: untracked(each, end),
+				}),
+			);
 	}
-	return { pins, sessions };
+	return { pins, sessions: [...sessions.values()] };
 }
 
 /** The advice as `quest advise` prints it: the level it asked at, the models passed over, then the advice itself. */
