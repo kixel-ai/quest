@@ -14,6 +14,7 @@ Quest ships thin reusable GitHub Actions pieces that every repository's nightly 
   - on either a green or a red verdict, if the tips are equal or the trial merge equals `stable^{tree}`, **close any stale open Promotion PR** from an earlier SHA (so a reverted change can never stay open for approval) before treating the run as a no-op.
   Promotion refresh/close status is tracked separately from suite results so a GitHub API failure (branch update, PR creation, or stale PR close) alerts under `__promote__` and retries on the next schedule.
 - **Single-task bisect hygiene:** bisect dispatches target only the single failing task or test, never re-running a full nightly workflow.
+- **Named first-parent `main` head for release checks:** the reusable batch workflow also accepts an optional `head` commit on `main`'s first-parent history (at or behind `main`'s tip) for a release check callback, distinct from arbitrary manual `workflow_dispatch` runs. It runs in Nightly's concurrency group, re-reads each suite's checkpoint inside the lock, skips suites already covered by a green tested run (never treating a red or incomplete interval as green), runs the remaining suites over their uncovered range up to `head`, and records that run as tested so later scheduled batches start after it without touching the `main -> stable` Promotion PR.
 
 This repository adopts the reusable batch piece in `windows.yml` right away (testing batching, self-cancel, and warm Nix-leg caching via `platform.yml`), while switching `release.yml` from daily cron cuts to `stable` and activating `main -> stable` promotion refresh happens once [Uniform main/stable promotion](/quest/m0/ci/release-check-target.md) creates `quest`'s `stable` branch.
 
@@ -30,7 +31,7 @@ Decided 2026-11-30 (maintainer, `/quest-plan` of the cross-repo CI plan), amende
 
 Guidance:
 
-- "Tested" means a scheduled run that concluded `success` or `failure` with its test jobs run, so a red commit is not rerun until `main` moves, while a cancelled run (a self-cancelled skip, or a pending run the next one replaced) leaves its commit untested. Count only `schedule` runs, so dispatched runs do not hide a commit.
+- "Tested" means a scheduled run (or a reusable release-check callback on a validated first-parent `main` `head`) that concluded `success` or `failure` with its test jobs run, so a red commit is not rerun until `main` moves, while a cancelled run (a self-cancelled skip, or a pending run the next one replaced) leaves its commit untested. Keep arbitrary manual `workflow_dispatch` runs excluded so ad-hoc dispatches do not hide a commit.
 - Separate test completion from promotion refresh: when the newest tested scheduled run is already at `main`'s SHA, compute its release-gating suite verdict from release-gate members only (ignoring `weekly` and signal-only nightly tasks with `release_gate = false`). For a cached red verdict, skip the suites and repeat the stock close-only check against the current stable tip on every schedule. A backport can make the trial merge a no-op even if the last refresh had nothing to close. For green (even with a red signal-only suite) and an existing `stable`, check exact tip-tree equality and trial merge (`git merge-tree --write-tree stable main` vs `stable^{tree}`). If it conflicts or differs, confirm that `quest-sync/main-to-stable` is at `main`'s SHA, that an open Promotion PR targets `stable` for it, and, in a repository that versions packages, that its version preview names the current `stable` tip and latest published release (retrying only refresh if any is missing or stale). If it equals `stable^{tree}`, confirm no stale open Promotion PR remains from an earlier SHA (retrying only close if one is still open). Otherwise cancel as a no-op.
 - Concurrency: one group per workflow on `main` with `cancel-in-progress: false`, so GitHub keeps one run active and replaces the pending one with the newest.
 - Read runs through the REST API with the caller's `GITHUB_TOKEN`: the batch job needs `actions: write` to cancel its own run, and only that job gets it; test jobs keep `actions: read` plus `id-token: write` where needed for OIDC task-cache uploads. Fail loud on API errors; never treat unreadable history as untested or green.
@@ -44,9 +45,21 @@ Decided 2026-12-03 (maintainer, /quest-run): ✅ Plan repo-built promotion candi
 
 On a red cut-based nightly, preserve the existing candidate. A stock trial merge cannot establish that a repo-built cut is obsolete. [Retrospective](https://github.com/kixel-ai/quest/issues/1238)
 
+Decided 2026-12-06 (maintainer, `/quest-import` of [kixel-ai/quest#1489](https://github.com/kixel-ai/quest/issues/1489), aligned with [moq-dev/moq#10288](https://github.com/moq-dev/moq/pull/10288#issuecomment-7464781668)): ✅ fold named first-parent `main` head support for release checks into this quest (and [red-suites](/quest/m0/ci/red-suites.md)), skipping `main -> stable` Promotion PR refresh/close on named-head runs so checking an older release candidate cannot regress an open Promotion PR (rejected: also running Promotion PR refresh/close against the named head; splitting into a separate follow-up quest).
+
+- Validate the optional `head` input against `origin/main`'s first-parent history (at or behind `main`'s tip), failing loud on non-first-parent or unmerged SHAs.
+- Share Nightly's concurrency group (`cancel-in-progress: false`) and re-read each suite checkpoint inside the lock so a release check and a scheduled batch never test overlapping ranges at once.
+- When the checkpoint already covers `head` with a green tested verdict, select nothing and pass without rerunning; a red or incomplete interval must not be reported green, and a descendant checkpoint must not mask a failure inside the requested range.
+- Record the named-head run's exact covered interval and outcome as tested (distinct from arbitrary manual `workflow_dispatch`), so the next scheduled batch counts only what landed after `head`, and expose the evidence without restoring a universal release gate.
+- Tests: cover a named first-parent `head` ahead of the checkpoint, already-covered green vs red heads, overlapping scheduled/release-check runs, non-first-parent input rejection, and confirming Promotion PR state is untouched on named-head runs.
+
 ## Required
 
 - [Spike warm GitHub-hosted nightlies](/quest/m0/ci/spike-warm-nightly.md) - validates warm hosted caching and `manifest.ts` nightly caching eligibility before rolling out the shared batch workflow
+
+## Closes
+
+- [#1489](https://github.com/kixel-ai/quest/issues/1489)
 
 ## Related
 

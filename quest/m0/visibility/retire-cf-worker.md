@@ -31,6 +31,7 @@ Decided 2026-12-03 (maintainer, /quest-run): ✅ Fold review revocation into Wor
 
 - [R2 backfill into ClickHouse](/quest/m0/visibility/r2-backfill.md) - historical data preserved before decommission
 - [GitHub webhooks](/quest/m0/visibility/webhooks.md) - PR and quest-tree webhooks moved off Cloudflare
+- [Read ingest and query settings from XDG ingest.json](/quest/m0/visibility/ingest-config.md) - macOS and Windows installed senders need static ingest config before `login.json` is retired
 
 ## Closes
 
