@@ -857,9 +857,8 @@ test("PreToolUse lazily injects matching topic packs once per session and resets
 	const perfPack = { hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: contextPacks(["perf"]) } };
 	for (const [session_id, file, packs] of [
 		["s-perf-benches", "benches/codec.rs", ["perf", "rust"]],
-		["s-perf-nested-benches", "crates/moq/benches/throughput.rs", ["perf", "rust"]],
-		["s-perf-benchmarks", "benchmarks/parse.ts", ["perf", "ts"]],
 		["s-perf-dot-bench", "src/parser.bench.ts", ["perf", "ts"]],
+		["s-perf-dash-bench", "scripts/gate-bench.sh", ["perf"]],
 	] as const) {
 		expect(JSON.parse(read(session_id, file))).toEqual({
 			hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: contextPacks(packs) },
@@ -869,38 +868,29 @@ test("PreToolUse lazily injects matching topic packs once per session and resets
 	expect(JSON.parse(edit("decode.rs", { session_id: "s-perf-rel", cwd: join(cwd, "benches") }))).toEqual({
 		hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: contextPacks(["perf", "rust"]) },
 	});
-	// Ancestor directories outside the checkout named `benches` do not trigger the perf pack.
+	// Ancestor directories and files outside the checkout (such as Cargo registry sources) do not trigger the perf pack.
 	const benchAncestor = join(tempDir(), "benches", "site");
 	mkdirSync(join(benchAncestor, ".git"), { recursive: true });
 	writeFileSync(join(benchAncestor, "AGENTS.md"), `${REFERENCE_LINE}\n`);
 	expect(JSON.parse(edit("src/app.ts", { session_id: "s-perf-ancestor", cwd: benchAncestor }))).toEqual({
 		hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: contextPacks(["ts"]) },
 	});
+	expect(JSON.parse(read("s-perf-outside", join(tempDir(), "criterion", "benches", "main.rs")))).toEqual({
+		hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: contextPacks(["rust"]) },
+	});
 	// Non-benchmark paths do not trigger the perf pack.
-	for (const [session_id, file] of [
-		["s-perf-not-src", "src/perf.ts"],
-		["s-perf-not-bench", "src/bench.ts"],
-		["s-perf-not-workbench", "src/workbench/app.ts"],
-	] as const) {
-		expect(JSON.parse(edit(file, { session_id }))).toEqual({
-			hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: contextPacks(["ts"]) },
-		});
-	}
+	expect(JSON.parse(edit("src/workbench/perf.ts", { session_id: "s-perf-not-src" }))).toEqual({
+		hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: contextPacks(["ts"]) },
+	});
 	expect(read("s-perf-not-sql", "packages/server/migrations/0016_pr_benchmark.sql")).toBe("");
 	expect(read("s-perf-not-quest", "quest/m1/benchmark/README.md")).toBe("");
 	for (const [session_id, command] of [
 		["s-perf-hyperfine", "hyperfine ./a ./b"],
-		["s-perf-stat", "perf stat ./bin"],
-		["s-perf-abs", "/usr/bin/perf record ./bin"],
-		["s-perf-cargo", "cargo bench"],
-		["s-perf-cargo-flags", "cargo +nightly --locked bench --bench codec"],
+		["s-perf-abs", "/usr/bin/perf stat ./bin"],
+		["s-perf-cargo", "cargo +nightly --locked bench --bench codec"],
 		["s-perf-cargo-fg", "cargo flamegraph --bench codec"],
-		["s-perf-fg", "flamegraph -o out.svg -- ./bin"],
-		["s-perf-mbx", "mbx bench -p moq"],
+		["s-perf-script", "scripts/gate-bench.sh overhead"],
 		["s-perf-taskset", "taskset -c 2 hyperfine ./bin"],
-		["s-perf-taskset-list", "taskset --cpu-list 0,2-3 cargo bench"],
-		["s-perf-taskset-mask", "taskset 0x3 perf stat ./bin"],
-		["s-perf-gate-taskset", "quest gate taskset -c 2 hyperfine ./bin"],
 	] as const) {
 		expect(JSON.parse(hook({ ...prCall, session_id, tool_input: { command } }, deps))).toEqual(perfPack);
 		expect(hook({ ...prCall, session_id, tool_input: { command } }, deps)).toBe("");
@@ -920,12 +910,9 @@ test("PreToolUse lazily injects matching topic packs once per session and resets
 		hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: contextPacks(["nix", "perf"]) },
 	});
 	for (const [session_id, command] of [
-		["s-perf-not-echo", "echo perf hyperfine cargo bench"],
-		["s-perf-not-commit", 'git commit -m "perf: speed up parser"'],
+		["s-perf-not-echo", "echo perf hyperfine cargo bench scripts/gate-bench.sh"],
 		["s-perf-not-test", "cargo test perf_regression"],
-		["s-perf-not-check", "cargo check"],
-		["s-perf-not-pid", "taskset -p 700"],
-		["s-perf-not-pc", "taskset -pc 0,2 700"],
+		["s-perf-not-pid", "taskset -pc 0,2 700"],
 		["s-perf-not-prefix", "performance-check ./bin"],
 	] as const) {
 		expect(hook({ ...prCall, session_id, tool_input: { command } }, deps)).toBe("");

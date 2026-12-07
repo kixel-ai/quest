@@ -152,10 +152,9 @@ function tasksetCommand(args: string[]): string[] {
 		}
 		if (
 			arg === "--pid" ||
-			arg === "--all-tasks" ||
 			arg === "--help" ||
 			arg === "--version" ||
-			(!arg.startsWith("--") && /[pahV]/.test(arg.slice(1)))
+			(!arg.startsWith("--") && /[phV]/.test(arg.slice(1)))
 		)
 			return [];
 		i++;

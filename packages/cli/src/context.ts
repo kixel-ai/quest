@@ -17,7 +17,7 @@ import uniffi from "../../../assets/context/uniffi.md";
 import { git } from "./git";
 import { originRepository } from "./github";
 import { programName, questCommand } from "@kixel-ai/quest-core/core";
-import { patchHeader, shellCommands } from "./rules";
+import { cargoSubcommand, patchHeader, shellCommands } from "./rules";
 import { guideSections } from "./skills";
 import { logDirectory } from "./waits";
 
@@ -69,9 +69,8 @@ const TS_EXTS = new Set([".ts", ".tsx", ".mts", ".cts", ".svelte", ".js", ".jsx"
 const UNIFFI_PATH = /(^|[/_-])(uniffi|ffi)([/_.-]|$)|\.udl$/i;
 const NIX_EXTS = new Set([".nix", ".just"]);
 const JUSTFILES = new Set(["justfile", ".justfile"]);
-const PERF_PATH = /(^|\/)(benches|benchmarks)\/|[^/]\.bench\.[^/]+$/i;
+const PERF_PATH = /(^|\/)(benches|benchmarks)\/|[^/][._-]bench\.[^/]+$/i;
 const PERF_COMMANDS = new Set(["hyperfine", "perf", "flamegraph"]);
-const CARGO_VALUE_OPTIONS = new Set(["-C", "--config", "-Z", "--color"]);
 const PROMPTING_FILES = new Set(["AGENTS.md", "CLAUDE.md", "REVIEW.md", "CONTRIBUTING.md", "CONTEXT.md", "SKILL.md"]);
 const PROMPTING_DIR =
 	/(^|\/)(\.(claude|agents)\/(rules|repo-rules|skills|agents|commands)|assets\/(skills|context|audits))\//;
@@ -87,7 +86,8 @@ function packsForPath(path: string, found: Set<string>, writing: boolean, cwd?: 
 	if (TS_EXTS.has(ext) || base === "package.json" || base === "tsconfig.json") found.add("ts");
 	if (UNIFFI_PATH.test(rel ?? path.replaceAll("\\", "/"))) found.add("uniffi");
 	if (NIX_EXTS.has(ext) || JUSTFILES.has(base.toLowerCase())) found.add("nix");
-	if (PERF_PATH.test(rel ?? path.replaceAll("\\", "/"))) found.add("perf");
+	const perfPath = root ? rel : path.replaceAll("\\", "/");
+	if (perfPath !== null && PERF_PATH.test(perfPath)) found.add("perf");
 	if (writing && (PROMPTING_FILES.has(base) || (ext === ".md" && PROMPTING_DIR.test(rel ?? normAbs))))
 		found.add("prompting");
 }
@@ -117,20 +117,10 @@ function patchPaths(patch: string): string[] {
 	return patch.split("\n").flatMap((line) => patchHeader(line) ?? []);
 }
 
-/** The subcommand in a `cargo` or `mbx` argument list, past toolchain (`+...`) and global options. */
-function cargoSubcommand(args: string[]): string | undefined {
-	let i = 0;
-	while (i < args.length && /^[-+]/.test(args[i]!)) {
-		if (args[i] === "--") return undefined;
-		i += CARGO_VALUE_OPTIONS.has(args[i]!) ? 2 : 1;
-	}
-	return args[i];
-}
-
 /**
  * The context packs a shell command triggers: `pr` for pull request commands (`gh pr`,
  * `quest pr|ready|merge|review|start|iterate|status`), `nix` for `nix` (wrapping or not), `nix-*`, or `just`,
- * and `perf` for `hyperfine`, `perf`, `flamegraph`, or `cargo`/`mbx` `bench` and `flamegraph`.
+ * and `perf` for `hyperfine`, `perf`, `flamegraph`, `cargo`/`mbx` `bench` and `flamegraph`, or benchmark scripts.
  */
 function packsForCommand(command: string, found: Set<string>): void {
 	const wrappers = new Set<string>();
@@ -146,7 +136,9 @@ function packsForCommand(command: string, found: Set<string>): void {
 		if (name === "nix" || name.startsWith("nix-") || name === "just") found.add("nix");
 		if (
 			PERF_COMMANDS.has(name) ||
-			((name === "cargo" || name === "mbx") && ["bench", "flamegraph"].includes(cargoSubcommand(args) ?? ""))
+			PERF_PATH.test(cmd!.replaceAll("\\", "/")) ||
+			((name === "cargo" || name === "mbx") &&
+				["bench", "flamegraph"].includes(cargoSubcommand(args)?.subcommand ?? ""))
 		)
 			found.add("perf");
 	}

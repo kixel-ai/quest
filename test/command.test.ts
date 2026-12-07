@@ -26,6 +26,7 @@ test.each([
 	["cat > x <<'EOF'\nsecret body; rm -rf /\nEOF\njust check", "cat; just check"],
 	["env -i FOO=1 timeout 30s nice -n 10 bun test", "bun test"],
 	["taskset -c 2 cargo bench", "cargo bench"],
+	["taskset -ac 2 cargo bench", "cargo bench"],
 	["taskset --cpu-list 0,3 bun test", "bun test"],
 	["taskset 0x3 cargo test", "cargo test"],
 	["taskset -p 700", "taskset"],
