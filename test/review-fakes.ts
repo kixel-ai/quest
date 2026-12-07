@@ -258,17 +258,19 @@ const event = (value) => console.log(JSON.stringify(value));
 const pid = process.env.FAKE_HANG;
 const ready = process.env.FAKE_HANG_CODEX;
 if (pid ? !fs.existsSync(pid) : ready) {
+	// It takes a while to exit when asked to, as a CLI saving its session does: from before it publishes its PID, or
+	// with FIFOs, once they are done, since a JavaScript handler cannot run while a FIFO's open blocks.
+	const slowExit = () => process.on("SIGTERM", () => setTimeout(() => process.exit(143), 300));
 	if (pid) {
 		if (ready) fs.readFileSync(ready + ".waiting");
+		else slowExit();
 		fs.writeFileSync(pid, String(process.pid));
 	}
 	if (ready) {
 		event({ type: "thread.started", thread_id: "thread-1" });
 		fs.writeFileSync(ready, "");
+		if (pid) slowExit();
 	}
-	// It takes a while to exit when asked to, as a CLI saving its session does. Until the FIFOs are done, a SIGTERM
-	// ends it at once, since a JavaScript handler cannot run while a FIFO's open blocks.
-	if (pid) process.on("SIGTERM", () => setTimeout(() => process.exit(143), 300));
 	setInterval(() => {}, 1000);
 	return;
 }

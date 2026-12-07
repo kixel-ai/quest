@@ -2244,7 +2244,9 @@ async function run(
 	}
 	const windows = process.platform === "win32";
 	let terminated = false;
-	let forwardError: unknown;
+	// A CLI that cannot be stopped fails the turn at once rather than when it next exits on its own.
+	let failed!: (error: unknown) => void;
+	const unstoppable = new Promise<never>((_, reject) => (failed = reject));
 	const forward = (name: NodeJS.Signals) => {
 		if (!windows) child.kill(name);
 		else if (child.exitCode === null && !terminated) {
@@ -2252,7 +2254,7 @@ async function run(
 				signalProcess(child.pid, name, env);
 				terminated = true;
 			} catch (error) {
-				forwardError ??= error;
+				failed(error);
 			}
 		}
 	};
@@ -2273,14 +2275,14 @@ async function run(
 			if (reader?.line(line) === "end") stop();
 		});
 		let stderr = "";
-		await Promise.all([
+		const finished = Promise.all([
 			child.exited,
 			decode(child.stdout, (chunk) => lines.data(chunk)).then(() => lines.end()),
 			decode(child.stderr, (chunk) => {
 				stderr = (stderr + chunk).slice(-TAIL);
 			}),
 		]);
-		if (forwardError !== undefined) throw forwardError;
+		await Promise.race([finished, unstoppable]);
 		signal?.throwIfAborted();
 		// A CLI ended by a signal has no exit code, and fails.
 		return { code: child.exitCode ?? 1, stderr };
