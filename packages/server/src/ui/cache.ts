@@ -77,18 +77,13 @@ export class Cache<T> {
 		return entry.snapshot;
 	}
 
-	/**
-	 * The settled snapshot `id` for `key`, if the cache still holds it. Finding it keeps it another TTL, so a reader who
-	 * started paging an old snapshot can finish.
-	 */
+	/** The settled snapshot `id` for `key`, if the cache still holds it. */
 	async find(key: string, id: string): Promise<Snapshot<T> | undefined> {
 		this.#expire();
 		const entry = this.#entries.get(key);
 		if (!entry || entry.expires === Infinity) return undefined;
 		const snapshot = await entry.snapshot;
-		if (snapshot.id !== id) return undefined;
-		entry.expires = Math.max(entry.expires, this.#now() + this.#options.ttl);
-		return snapshot;
+		return snapshot.id === id ? snapshot : undefined;
 	}
 
 	/** Forget every result, so the next read of each key queries again. */

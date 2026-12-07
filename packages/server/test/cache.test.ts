@@ -25,12 +25,7 @@ test("a snapshot is found only by its own id while it is held", async () => {
 	expect(await cache.find("k", first.id)).toBe(first);
 	expect(await cache.find("k", "other")).toBeUndefined();
 	expect(await cache.find("missing", first.id)).toBeUndefined();
-	// Paging keeps it.
-	now = 9;
-	expect(await cache.find("k", first.id)).toBe(first);
-	now = 18;
-	expect(await cache.find("k", first.id)).toBe(first);
-	now = 28;
+	now = 10;
 	expect(await cache.find("k", first.id)).toBeUndefined();
 	const second = await cache.get("k", async () => ({ value: "y", bytes: 1 }));
 	expect(second.id).not.toBe(first.id);
