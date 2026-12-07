@@ -7,17 +7,15 @@
 // exited without cleaning up, such as one killed outright or an interrupted bare run.
 
 import { mkdtempSync, readdirSync, realpathSync, rmSync } from "node:fs";
-import { hostname, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
-
-import { alive, startTime } from "../packages/cli/src/supervise";
 
 /** Names the run's parent directory, which every test worker and the processes they start inherit. */
 // Not `QUEST_`-prefixed: tests strip those from the environment their fakes see.
 export const RUN_TEMP = "TEST_RUN_TEMP";
 
-/** The owner a run parent's name records, as `quest-run-<pid>-[<start>-]<random>`. */
-const OWNED = /^quest-run-(\d+)-(?:(\d+)-)?[^-]+$/;
+/** The owner a run parent's name records, as `quest-run-<pid>-<random>`. */
+const OWNED = /^quest-run-(\d+)-[^-]+$/;
 
 /** The codes Windows raises while another process, such as an antivirus scan or a child still exiting, holds a file. */
 const TRANSIENT = new Set(["EBUSY", "EPERM", "EFAULT", "ENOTEMPTY"]);
@@ -61,12 +59,24 @@ export function remove(dirs: string[], remover: Remover = REMOVER): void {
 	if (failed.length) throw new AggregateError(failed, `cannot remove ${failed.length} test directories`);
 }
 
+/**
+ * Whether no process `pid` exists. A reused PID reads as live, which only spares a stale parent until it exits.
+ * Self-contained rather than importing packages/cli/src/supervise.ts, since a preload's imports key no cached pass.
+ */
+function exited(pid: number): boolean {
+	try {
+		process.kill(pid, 0);
+		return false;
+	} catch (error) {
+		return (error as NodeJS.ErrnoException).code === "ESRCH";
+	}
+}
+
 /** Remove the run parents in `parent` whose owning process has exited, leaving every live run's. */
 export function sweep(parent = tmpdir()): void {
 	const stale = readdirSync(parent).flatMap((name) => {
 		const match = OWNED.exec(name);
-		if (!match) return [];
-		return alive({ host: hostname(), pid: Number(match[1]), start: match[2] }) ? [] : [join(parent, name)];
+		return match && exited(Number(match[1])) ? [join(parent, name)] : [];
 	});
 	remove(stale);
 }
@@ -74,10 +84,7 @@ export function sweep(parent = tmpdir()): void {
 /** Make a run parent in `parent`, owned by this process, after sweeping those of runs that exited. */
 export function create(parent = tmpdir()): string {
 	sweep(parent);
-	const start = startTime(process.pid);
-	return realpathSync(
-		mkdtempSync(join(parent, `quest-run-${process.pid}-${start === undefined ? "" : `${start}-`}`)),
-	);
+	return realpathSync(mkdtempSync(join(parent, `quest-run-${process.pid}-`)));
 }
 
 /**

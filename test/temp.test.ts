@@ -8,7 +8,6 @@ import { describe, expect, test } from "bun:test";
 import { tempDir } from "./fixture";
 import { kixelEnv } from "./kixel-fakes";
 import { type Remover, RUN_TEMP, create, remove, sweep } from "./temp";
-import { startTime } from "../packages/cli/src/supervise";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 
@@ -62,9 +61,8 @@ describe.skipIf(PROBE !== undefined)("run parents", () => {
 	test("a new run sweeps those whose process exited, sparing live runs and other entries", () => {
 		const parent = tempDir();
 		const exited = spawnSync(process.execPath, ["--version"]).pid!;
-		const start = startTime(process.pid);
 		const dead = join(parent, `quest-run-${exited}-abc123`);
-		const live = join(parent, `quest-run-${process.pid}-${start === undefined ? "" : `${start}-`}def456`);
+		const live = join(parent, `quest-run-${process.pid}-def456`);
 		const other = join(parent, "quest-test-ghi789");
 		for (const dir of [dead, live, other]) mkdirSync(join(dir, "nested"), { recursive: true });
 
