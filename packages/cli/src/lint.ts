@@ -245,7 +245,7 @@ function lintRustSource(rel: string, text: string, findings: LintFinding[]): voi
 	const noCommentsOrStrings = maskRust(text, true);
 	const noComments = maskRust(text, false);
 
-	for (const match of noCommentsOrStrings.matchAll(/\bdoc\s*\(\s*hidden\b/g)) {
+	for (const match of noCommentsOrStrings.matchAll(/\bdoc\s*\([^)]*\bhidden\b/g)) {
 		findings.push({
 			path: rel,
 			line: lineOf(noCommentsOrStrings, match.index!),

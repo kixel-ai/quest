@@ -189,6 +189,7 @@ test("lintRepo catches em dashes, oversized/compiled binaries, allowlist errors,
 			"// #[doc(hidden)] in comment is ignored",
 			"#![doc(hidden)]",
 			'#[cfg_attr(feature = "x", doc(hidden))]',
+			"#[doc(inline, hidden)]",
 			"pub fn nope(ctx: &mut Ctx) {",
 			"    let _ = '\"';",
 			'    let _ = env!("CARGO_MANIFEST_DIR");',
@@ -223,11 +224,12 @@ test("lintRepo catches em dashes, oversized/compiled binaries, allowlist errors,
 	expect(formatted.some((f) => f.includes("src/lib.rs:3:"))).toBe(false);
 	expect(formatted.some((f) => f.includes("src/lib.rs:4: #[doc(hidden)] is forbidden"))).toBe(true);
 	expect(formatted.some((f) => f.includes("src/lib.rs:5: #[doc(hidden)] is forbidden"))).toBe(true);
-	expect(formatted.some((f) => f.includes("src/lib.rs:8:") && f.includes("CARGO_MANIFEST_DIR"))).toBe(true);
-	expect(formatted.some((f) => f.includes("src/lib.rs:10:"))).toBe(false);
-	expect(formatted.some((f) => f.includes("src/lib.rs:13:"))).toBe(false);
+	expect(formatted.some((f) => f.includes("src/lib.rs:6: #[doc(hidden)] is forbidden"))).toBe(true);
+	expect(formatted.some((f) => f.includes("src/lib.rs:9:") && f.includes("CARGO_MANIFEST_DIR"))).toBe(true);
+	expect(formatted.some((f) => f.includes("src/lib.rs:11:"))).toBe(false);
 	expect(formatted.some((f) => f.includes("src/lib.rs:14:"))).toBe(false);
-	expect(formatted.some((f) => f.includes("src/lib.rs:15:") && f.includes("set_var/remove_var"))).toBe(true);
+	expect(formatted.some((f) => f.includes("src/lib.rs:15:"))).toBe(false);
+	expect(formatted.some((f) => f.includes("src/lib.rs:16:") && f.includes("set_var/remove_var"))).toBe(true);
 	expect(formatted.some((f) => f.includes("Cargo.toml:8: tracked [patch] overrides are forbidden"))).toBe(true);
 	expect(formatted.some((f) => f.includes(".cargo/config.toml:1: tracked .cargo/config.toml `paths`"))).toBe(true);
 	expect(formatted.some((f) => f.includes("huge.bin:") && f.includes("over the"))).toBe(true);

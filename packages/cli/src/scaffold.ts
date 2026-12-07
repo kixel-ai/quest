@@ -166,8 +166,9 @@ run = "bun test"`);
 		sections.push(`[setup.uv-sync]
 inputs = ["pyproject.toml", "uv.lock"]
 run = """
-if ! grep -q '^include-system-site-packages = true$' .venv/pyvenv.cfg 2>/dev/null; then
-	uv venv --clear --system-site-packages --python "$(command -v python3)"
+py=$(command -v python3)
+if ! grep -Fqx "include-system-site-packages = true" .venv/pyvenv.cfg 2>/dev/null || ! grep -Fqx "home = $(dirname "$py")" .venv/pyvenv.cfg 2>/dev/null; then
+	uv venv --clear --system-site-packages --python "$py"
 fi
 uv sync --locked --no-python-downloads
 """
