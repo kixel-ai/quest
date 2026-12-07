@@ -101,7 +101,7 @@ export function buildRecords(input: RecordInput): Map<Session, SessionRecord> {
 		const parent = parentOf(s);
 		const root = rootOf(s);
 		if (!parent || root === null || root !== rootOf(parent) || depth >= input.sessions.length) return false;
-		return pinOf(parent) !== undefined || inReview(parent, depth + 1);
+		return pinOf(parent)?.role !== undefined || inReview(parent, depth + 1);
 	};
 	// A sub-agent of a review works on the PR the review was queued with, even where its checkout's own branch heads
 	// another, as under `quest review --branch`.
@@ -155,7 +155,7 @@ export function buildRecords(input: RecordInput): Map<Session, SessionRecord> {
 			const inherited = roleOf(parent, depth + 1);
 			if (inherited !== "coordinating") return inherited;
 		}
-		const branch = own?.branch ?? lastBranch(s);
+		const branch = own?.branch ?? pinOf(s)?.branch ?? lastBranch(s);
 		if (branch && PLANNING.some((prefix) => branch.startsWith(prefix))) return "planning";
 		if (skills.includes("quest-brainstorm")) return own && s.start < own.created ? "implementing" : "planning";
 		if (!own) return pullsOf(s).via === "children" ? "coordinating" : "implementing";

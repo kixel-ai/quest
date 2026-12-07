@@ -1,10 +1,25 @@
-// The harnesses, models, and efforts `quest` runs for each size, the same for
+// The harnesses, models, and efforts `quest` runs for each role and size, the same for
 // every repository; a repository's AGENTS.md may override them in prose, which
 // the session following it passes as flags. The model check
 // (quest/m1/model-check.md) audits these lists each milestone.
 import { createHash } from "node:crypto";
-import { type Doc, LEVELS, type Level, SIZES, type Size, TIERS, type Tier, size } from "@kixel-ai/quest-core/core";
-import type { HarnessName } from "./agent";
+import {
+	type Doc,
+	LEVELS,
+	type Level,
+	type QuestRole,
+	SIZES,
+	type Size,
+	TIERS,
+	type Tier,
+	questRole,
+	size,
+} from "@kixel-ai/quest-core/core";
+import type { HarnessName, ReviewHarness } from "./agent";
+
+/** The ranked model lists `quest` ships: `code` writers, `review` seats, and `advice` (advisors, audits, and planning). */
+export const MODEL_ROLES = ["code", "review", "advice"] as const;
+export type ModelRole = (typeof MODEL_ROLES)[number];
 
 /** One harness running one model at one effort. */
 export interface Model {
@@ -13,35 +28,27 @@ export interface Model {
 	effort: string;
 }
 
-/**
- * The CLIs a question runs: every agent harness and Google's Antigravity CLI, `agy`, which never writes or reviews.
- */
-export type AskHarness = HarnessName | "agy";
-
-/** One CLI running one model at one effort for a one-turn question, as an advisor. */
-export interface Asked {
-	harness: AskHarness;
-	model: string;
-	effort: string;
+/** One reviewing or classifying CLI running one model at one effort. */
+export interface ReviewModel extends Model {
+	harness: ReviewHarness;
 }
 
 /** The size of a PR with neither a quest nor `--size`. */
 export const DEFAULT_SIZE: Size = "M";
 
-const sol = (effort: string): Model => ({ harness: "codex", model: "gpt-6.2-sol", effort });
-const opus = (effort: string): Model => ({ harness: "claude", model: "claude-opus-5-5", effort });
-const sonnet = (effort: string): Model => ({ harness: "claude", model: "claude-sonnet-5-5", effort });
-const neon = (effort: string): Asked => ({ harness: "agy", model: "gemini-4-neon", effort });
-const astra = (effort: string): Model => ({ harness: "codex", model: "gpt-6.2-astra", effort });
-const fable = (effort: string): Model => ({ harness: "claude", model: "claude-fable-5-2", effort });
+const sol = (effort: string): ReviewModel => ({ harness: "codex", model: "gpt-6.2-sol", effort });
+const opus = (effort: string): ReviewModel => ({ harness: "claude", model: "claude-opus-5-5", effort });
+const sonnet = (effort: string): ReviewModel => ({ harness: "claude", model: "claude-sonnet-5-5", effort });
+const neon = (effort: string): Model => ({ harness: "agy", model: "gemini-4-neon", effort });
+const astra = (effort: string): ReviewModel => ({ harness: "codex", model: "gpt-6.2-astra", effort });
+const fable = (effort: string): ReviewModel => ({ harness: "claude", model: "claude-fable-5-2", effort });
 
 /**
- * Each size's writers, ranked: Claude, then Sol. A spawn or iterate runs the first that can run, falling to the next
- * when its CLI is missing or logged out or it reaches its usage limit. A quarter of quests skip the first writer ({@link questWriters}). XS runs Sonnet
- * rather than the cheaper Haiku, whose surcharge past 100k input tokens leads users to cap its compaction window
- * there, barely above an agent's fixed load of prompt, context, and skill. No size runs Opus at low, which misses too
- * much. XL runs Opus at xhigh rather than Fable, which costs several times as much and draws on a limit a
- * subscription caps at half the weekly one.
+ * Each size's code writers, ranked: Claude, then Sol. A spawn or iterate runs the first that can run, falling to the
+ * next when its CLI is missing or logged out or it reaches its usage limit. XS runs Sonnet rather than the cheaper
+ * Haiku, whose surcharge past 100k input tokens leads users to cap its compaction window there, barely above an agent's
+ * fixed load of prompt, context, and skill. No size runs Opus at low, which misses too much. XL runs Opus at xhigh
+ * rather than Fable, which costs several times as much and draws on a limit a subscription caps at half the weekly one.
  */
 export const WRITERS: Record<Size, readonly Model[]> = {
 	XS: [sonnet("high"), sol("xhigh")],
@@ -64,7 +71,7 @@ export const weaker = (reviewer: string, writer: string): boolean =>
  */
 export const unfit =
 	(model: string) =>
-	(entry: Asked): boolean =>
+	(entry: Model): boolean =>
 		entry.model === model || weaker(entry.model, model);
 
 /** The level a PR of `(size, tier)` reviews at. */
@@ -78,7 +85,7 @@ export const higher = (a: Level, b: Level): Level => (LEVELS.indexOf(a) >= LEVEL
  * One level of a ladder: how many seats run at once, and the models that fill them, left to right, from those that
  * can run: a plain priority order, so a model past the first `seats` runs only in place of one before it that cannot.
  */
-export interface Ladder<T extends Asked = Asked> {
+export interface Ladder<T extends Model = Model> {
 	seats: number;
 	models: readonly T[];
 }
@@ -90,7 +97,7 @@ export interface Ladder<T extends Asked = Asked> {
  * its usage is the maintainer's own, and Fable raised fewer than Opus at several times the cost. Sonnet never reviews:
  * most of its findings were refuted, and it is weaker than every other writer.
  */
-export const REVIEWS: Record<Level, Ladder<Model>> = {
+export const REVIEWS: Record<Level, Ladder<ReviewModel>> = {
 	XXS: { seats: 2, models: [sol("medium"), opus("low")] },
 	XS: { seats: 2, models: [sol("medium"), opus("medium")] },
 	S: { seats: 2, models: [sol("high"), opus("medium")] },
@@ -100,7 +107,7 @@ export const REVIEWS: Record<Level, Ladder<Model>> = {
 	XXL: { seats: 2, models: [astra("xhigh"), opus("xhigh")] },
 };
 
-/** The share of work, in 256ths, that each exploration draws: a skipped first model, or a review moved down or up a rung. */
+/** The share of PRs, in 256ths, that each review shift draws: down one rung, or up one rung. */
 const EXPLORED = 64;
 
 /** How many rungs a PR's review moves from its nominal level, to measure the rungs beside it. */
@@ -121,23 +128,9 @@ export const reviewShift = (key: string): Shift => {
 export const shifted = (level: Level, shift: Shift): Level =>
 	LEVELS[Math.min(Math.max(LEVELS.indexOf(level) + shift, 0), LEVELS.length - 1)]!;
 
-/**
- * Whether ladder `name` skips its first model for `key`, the work's identity: a quarter of keys, the first byte of
- * `sha256("<name>:<key>")` below 64, so the draw holds across rounds, restarts, and hosts and each ladder draws apart
- * from the others. It only gives the later models samples: readouts credit each result to the model that ran, so no
- * field goes on the wire. Advice keys on the PR, as `owner/repo#number`; writers on the quest's path, as
- * `quest/m0/foo.md`.
- */
-export const explores = (name: string, key: string): boolean =>
-	createHash("sha256").update(`${name}:${key}`).digest()[0]! < EXPLORED;
-
-/** `ladder`'s models in the order they take its seats: the first moved last when the work `explore`s, so it runs only in place of a model that cannot. */
-export const ranked = <T>(ladder: { models: readonly T[] }, explore: boolean): T[] =>
-	explore ? [...ladder.models.slice(1), ladder.models[0]!] : [...ladder.models];
-
-/** The first of `ladder`'s models `runs` allows, in {@link ranked} order, up to its seats; fewer when too few can run. */
-export const fill = <T extends Asked>(ladder: Ladder<T>, explore: boolean, runs: (entry: T) => boolean): T[] =>
-	ranked(ladder, explore).filter(runs).slice(0, ladder.seats);
+/** The first of `ladder`'s models `runs` allows, in priority order, up to its seats; fewer when too few can run. */
+export const fill = <T extends Model>(ladder: Ladder<T>, runs: (entry: T) => boolean): T[] =>
+	ladder.models.filter(runs).slice(0, ladder.seats);
 
 /** One side of the writer A/B: A runs the size's own first writer, B the alternative. */
 export type Arm = "A" | "B";
@@ -150,7 +143,7 @@ export const ARM_NAMES: readonly Arm[] = ["A", "B"];
  * cheapest, and the classifier's prompt stays below the 100k input tokens past
  * which it costs five times as much.
  */
-export const CLASSIFIERS: readonly Model[] = [
+export const CLASSIFIERS: readonly ReviewModel[] = [
 	{ harness: "claude", model: "claude-haiku-5-5", effort: "low" },
 	sol("low"),
 ];
@@ -159,10 +152,10 @@ const SMALL: Ladder = { seats: 1, models: [neon("medium"), fable("medium"), astr
 const LARGE: Ladder = { seats: 1, models: [neon("high"), fable("high"), astra("xhigh")] };
 
 /**
- * The advice ladder: the one model `quest advise` asks for a fresh approach at each review level, ranked, so the first
- * that can run answers, past any not installed, logged out, at its usage limit, or unable to run sandboxed on this
- * host. Neon then Fable, at the same effort, and Astra one step above them; no model runs at low. Small levels ask
- * for less thought than M and up, which cost more to get wrong.
+ * The advice ladder: the ranked models for `quest advise`, audits, and thinking/planning quests, so the first that
+ * can run answers, past any not installed, logged out, at its usage limit, or unable to run sandboxed on this host.
+ * Neon then Fable, at the same effort, and Astra one step above them; no model runs at low. Small levels ask for less
+ * thought than M and up, which cost more to get wrong.
  */
 export const ADVICE: Record<Level, Ladder> = {
 	XXS: SMALL,
@@ -174,15 +167,15 @@ export const ADVICE: Record<Level, Ladder> = {
 	XXL: LARGE,
 };
 
-const SMALL_TIEBREAK: readonly Asked[] = [neon("medium"), fable("medium")];
-const LARGE_TIEBREAK: readonly Asked[] = [neon("high"), fable("high")];
+const SMALL_TIEBREAK: readonly Model[] = [neon("medium"), fable("medium")];
+const LARGE_TIEBREAK: readonly Model[] = [neon("high"), fable("high")];
 
 /**
  * The tiebreaker ladder: who rules on a Round 2+ finding one review seat holds and the other refutes, ranked, so the
  * first that can run answers. Neon then Fable, never Astra, whose rulings were slow and often misled; high effort from
  * L up and medium below. Neither able to run is an outage, so no disputed finding goes unruled.
  */
-export const TIEBREAKER: Record<Level, readonly Asked[]> = {
+export const TIEBREAKER: Record<Level, readonly Model[]> = {
 	XXS: SMALL_TIEBREAK,
 	XS: SMALL_TIEBREAK,
 	S: SMALL_TIEBREAK,
@@ -209,27 +202,25 @@ export const sameEntry = (a: Model, b: Model): boolean =>
 	a.harness === b.harness && a.model === b.model && a.effort === b.effort;
 
 /**
- * The writers that start quest `doc`, ranked, its writer A/B arm and cohort, and whether it `explore`s, skipping its
- * size's first writer: a quarter of quests, hashed from the path by {@link explores}, so a restart or respawn draws
- * the same. An exploring quest ranks the writers with the first last ({@link ranked}), so it starts on Sol and falls to
- * Claude only where Sol cannot run; readouts credit it to the writer that ran. It leaves any running writer A/B, so
- * that readout never counts a quest Sol wrote. Otherwise a quest whose size runs an A/B arm starts
- * on the arm's entry, then the size's list without it; that arm also hashes the path.
+ * The models that start quest `doc`, ranked, its model role, and its writer A/B arm and cohort. An `advice` quest
+ * (explicit `## Role` naming `advice`, or any `## Audit`) runs `ADVICE[size]` and stays out of any code writer A/B. Otherwise
+ * a quest whose size runs a writer A/B arm starts on the arm's entry (hashed from its path), then the size's list
+ * without it.
  */
 export function questWriters(doc: Doc): {
+	role: QuestRole;
 	arm: Arm | null;
 	cohort: string | null;
-	explore: boolean;
 	models: readonly Model[];
 } {
 	const sized = size(doc);
 	// `quest check` requires a size of every quest that is not an epic, and only those can be ready.
 	if (sized === null) throw new Error(`${doc.path} has no size`);
-	const explore = explores("writer", doc.path);
-	if (explore) return { arm: null, cohort: null, explore, models: ranked({ models: WRITERS[sized] }, explore) };
+	const role = questRole(doc);
+	if (role === "advice") return { role, arm: null, cohort: null, models: ADVICE[sized].models };
 	const arms = COHORT === null ? undefined : ARMS[sized];
-	if (!arms) return { arm: null, cohort: null, explore, models: WRITERS[sized] };
+	if (!arms) return { role, arm: null, cohort: null, models: WRITERS[sized] };
 	const arm = ARM_NAMES[createHash("sha256").update(doc.path).digest()[0]! & 1]!;
 	const entry = arms[arm];
-	return { arm, cohort: COHORT, explore, models: [entry, ...WRITERS[sized].filter((e) => !sameEntry(e, entry))] };
+	return { role, arm, cohort: COHORT, models: [entry, ...WRITERS[sized].filter((e) => !sameEntry(e, entry))] };
 }

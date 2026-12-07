@@ -145,7 +145,7 @@ test("finish starts no quests or triage, and run gates import and merge on write
 	expect(run).toContain('`"finish up"` (run `/quest-finish`)');
 	expect(run).toMatch(/filters\/orders only which quests start/);
 	expect(run).toMatch(/Without write access, skip `## Issues`.*`\/quest-merge`/);
-	expect(run).toMatch(/`gemini-4-neon`.*`isolation: "worktree"`/);
+	expect(run).toMatch(/`quest models M --role advice`.*`isolation: "worktree"`/);
 	expect(run).toMatch(/If none exist, spawn nothing/);
 	expect(run).toMatch(/one self-contained question per issue.*batched into multi-question calls/);
 	expect(run).toMatch(

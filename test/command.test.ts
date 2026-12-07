@@ -9,7 +9,9 @@ import { tempDir } from "./fixture";
 
 /** The programs a host in these tests can run, by name or path. */
 const installed = new Set(
-	"bun cargo cat curl date gh git just ls make node quest tail /usr/bin/time target/release/quest /bin/sh".split(" "),
+	"bun cargo cat curl date gh git just ls make node quest tail taskset /usr/bin/time target/release/quest /bin/sh".split(
+		" ",
+	),
 );
 const host = (program: string, cd: string[]) =>
 	installed.has(program.includes("/") ? posix.join(...cd, program) : program);
@@ -23,6 +25,12 @@ test.each([
 	["echo hunter2 > /tmp/x; cat < /tmp/x", "echo; cat"],
 	["cat > x <<'EOF'\nsecret body; rm -rf /\nEOF\njust check", "cat; just check"],
 	["env -i FOO=1 timeout 30s nice -n 10 bun test", "bun test"],
+	["taskset -c 2 cargo bench", "cargo bench"],
+	["taskset -ac 2 cargo bench", "cargo bench"],
+	["taskset --cpu-list 0,3 bun test", "bun test"],
+	["taskset 0x3 cargo test", "cargo test"],
+	["taskset -p 700", "taskset"],
+	["taskset -pc 0,3 700", "taskset"],
 	["/usr/bin/time ./target/release/quest gate just test", "just test"],
 	["for f in a b; do just check; done", "just check"],
 	["if [[ -f x ]]; then make all; fi", "make all"],
@@ -133,6 +141,7 @@ for (const argv of [
 	["quest", "worktree", "run", "hidden", "--", "cargo", "check", "hidden"],
 	["quest", "worktree", "run", "hidden", "cargo", "check", "hidden"],
 	["sudo", "-n", "cargo", "check", "hidden"],
+	["taskset", "-c", "2", "cargo", "check", "hidden"],
 ])
 	test(`wrapped argv reports only the executable and fixed verb: ${argv[0]} ${argv[1]}`, () => {
 		const name = argvName(argv, host);

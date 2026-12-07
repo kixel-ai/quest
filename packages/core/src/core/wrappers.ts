@@ -71,7 +71,11 @@ export function unwrap(
 			return { argv: [], worktree, nix };
 		else if (PREFIXES.has(name) && args.length) rest = dropOptions(args, OPTION_VALUES[name]);
 		else if (name === "timeout" && args.length) rest = dropOptions(args, OPTION_VALUES.timeout).slice(1);
-		else if (name === "xargs" && args.length) rest = dropXargsOptions(args);
+		else if (name === "taskset" && args.length) {
+			const next = tasksetCommand(args);
+			if (!next.length) break;
+			rest = next;
+		} else if (name === "xargs" && args.length) rest = dropXargsOptions(args);
 		else if (name === "direnv" && args[0] === "exec" && args.length >= 3) rest = args.slice(2);
 		else if (
 			name === "bun" &&
@@ -135,6 +139,28 @@ function dropOptions(args: string[], values: string[] = []): string[] {
 		i += values.includes(args[i]!) ? 2 : 1;
 	}
 	return args.slice(i);
+}
+
+/** The launched command in `taskset [options] <mask|cpu-list> <cmd> [args...]`, or empty when targeting a PID or help. */
+function tasksetCommand(args: string[]): string[] {
+	let i = 0;
+	while (i < args.length && args[i]!.startsWith("-") && args[i] !== "-") {
+		const arg = args[i]!;
+		if (arg === "--") {
+			i++;
+			break;
+		}
+		if (
+			arg === "--pid" ||
+			arg === "--help" ||
+			arg === "--version" ||
+			(!arg.startsWith("--") && /[phV]/.test(arg.slice(1)))
+		)
+			return [];
+		i++;
+	}
+	// One positional CPU mask or list precedes the launched command.
+	return args.slice(i + 1);
 }
 
 /** `args` past `xargs`'s leading options, stopping at `--` or the launched command. */

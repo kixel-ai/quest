@@ -78,11 +78,12 @@ export const telemetryRecovery = (url: string) =>
 		? "the ingest token (QUEST_INGEST_TOKEN or ingest.json) changes"
 		: "`quest login` signs in again";
 
-/** Resolve the token for a queued destination only in its original posting mode. */
-export function telemetryToken(url: string, env: NodeJS.ProcessEnv): string | null {
+/** Resolve the token for `url`, allowing production Worker records to move to configured ingest. */
+export function telemetryToken(url: string, env: NodeJS.ProcessEnv, queuedFor = url): string | null {
 	const target = ingestTarget(env);
-	if (target) return url === target.url + "/ingest" ? target.token : null;
-	return url.endsWith("/ingest") ? null : tokenFor(url, env);
+	if (target)
+		return url === target.url + "/ingest" && (queuedFor === url || queuedFor === KIXEL_QUEST) ? target.token : null;
+	return queuedFor !== url || url.endsWith("/ingest") ? null : tokenFor(url, env);
 }
 
 /** The token this host signed in to `url` with, or null. */
