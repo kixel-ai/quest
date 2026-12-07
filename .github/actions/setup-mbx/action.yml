@@ -1,0 +1,102 @@
+name: Set up mbx
+description: >-
+  Put mbx's Cargo shim on PATH against a remote S3 cache, whose key every later step sees as AWS_ACCESS_KEY_ID and
+  AWS_SECRET_ACCESS_KEY. `auth: oidc` trades the job's OIDC token at kixel.quest for a short-lived key to the shared
+  public bucket; `auth: static` takes the bucket and its key as inputs. For GitHub-hosted runners only.
+
+inputs:
+  auth:
+    description: >-
+      `oidc` (a public repository's job granting `id-token: write`; Kixel Quest picks the bucket and whether it
+      writes) or `static` (the remote and keys below).
+    required: true
+  mbx-remote:
+    description: With static auth, the mbx cache bucket, such as s3://mbx-moq-dev.
+    default: ""
+  mbx-endpoint:
+    description: With static auth, the bucket's S3 endpoint, such as https://s3.us-east-005.backblazeb2.com.
+    default: ""
+  mbx-region:
+    description: With static auth, the bucket's S3 region, such as us-east-005.
+    default: ""
+  mbx-access-key-id:
+    description: With static auth, the bucket's access key id.
+    default: ""
+  mbx-secret-access-key:
+    description: With static auth, the secret key matching mbx-access-key-id.
+    default: ""
+  mbx-write:
+    description: >-
+      With `auth: static`, whether this job publishes its compilations. Only a job whose credentials an Environment
+      scopes to trusted refs passes true; every other job reads.
+    default: "false"
+  mbx-version:
+    description: The mbx version to install, which the mbx-version output repeats.
+    default: 2.0.0
+
+outputs:
+  mbx-version:
+    description: The mbx version installed, for cache keys.
+    value: ${{ steps.configure.outputs.version }}
+
+runs:
+  using: composite
+  steps:
+    - name: Configure mbx
+      id: configure
+      shell: bash
+      env:
+        AUTH: ${{ inputs.auth }}
+        REMOTE: ${{ inputs.mbx-remote }}
+        ENDPOINT: ${{ inputs.mbx-endpoint }}
+        REGION: ${{ inputs.mbx-region }}
+        KEY_ID: ${{ inputs.mbx-access-key-id }}
+        SECRET: ${{ inputs.mbx-secret-access-key }}
+        WRITE: ${{ inputs.mbx-write }}
+        VERSION: ${{ inputs.mbx-version }}
+        RUNNER_ENVIRONMENT: ${{ runner.environment }}
+      run: bash "$GITHUB_ACTION_PATH/configure.sh"
+
+    # mbx keys each compilation on its compiler, target, and inputs, so one bucket serves every toolchain; the
+    # namespace splits it per platform so each one's misses read off its own prefix.
+    - name: Install mbx
+      uses: jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd # v1.7.4
+      with:
+        version: ${{ steps.configure.outputs.version }}
+        backend: remote
+        remote-url: ${{ steps.configure.outputs.remote }}
+        namespace: ${{ runner.os }}-${{ runner.arch }}
+
+    # The action only warns when it cannot reach the bucket, which is how a revoked key looks, and a writer that comes
+    # out read-only would leave every reader drifting cold. Both fail here.
+    - name: Check the mbx cache
+      shell: bash
+      run: |
+        report=$(mbx doctor --json || true)
+        remote=$(jq -r '.checks[] | select(.name == "remote") | "\(.severity): \(.detail)"' <<< "$report")
+        policy=$(jq -r '.checks[] | select(.name == "policy") | .detail' <<< "$report")
+        echo "remote: $remote"
+        echo "policy: $policy"
+        case "$remote" in
+          pass:*) ;;
+          *) echo "::error::mbx cache unusable: $remote" >&2; exit 1 ;;
+        esac
+        if [ "$MBX_REMOTE_MODE" = read-write ] && [[ "$policy" != *"effective read-write" ]]; then
+          echo "::error::the mbx cache writer cannot publish: $policy" >&2
+          exit 1
+        fi
+
+    # The shim is how mbx reaches Cargo, so a setup that installed none would build every job uncached and still pass.
+    # A dev shell puts its own Cargo ahead of everything on PATH, so `quest test` puts MBX_CARGO_SHIM_DIR back in front
+    # inside `nix develop`.
+    - name: Put mbx's Cargo shim on PATH
+      shell: bash
+      run: | # zizmor: ignore[github-env] mbx names the shim's path; nothing from the event does.
+        mbx setup --yes
+        shim=$(mbx setup --status 2>/dev/null | sed -n '1s/.*: //p' || true)
+        if [ ! -e "$shim" ]; then
+          echo "::error::mbx setup installed no Cargo shim: $(mbx setup --status 2>&1)" >&2
+          exit 1
+        fi
+        echo "${shim%[/\\]*}" >> "$GITHUB_PATH"
+        echo "MBX_CARGO_SHIM_DIR=${shim%[/\\]*}" >> "$GITHUB_ENV"

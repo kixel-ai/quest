@@ -1863,7 +1863,7 @@ same. A task [the cache](#cached-passes) keys runs in the dev shell's captured
 environment instead. Each task gets `QUEST_TIER`, `QUEST_BASE` (the merge base, unless
 `--all`), and its `environment`, exported inside the dev shell, and every line
 it prints is prefixed with its name. When `MBX_CARGO_SHIM_DIR` is set, as
-[Quest's setup-nix action](#shared-github-actions) sets it, a task in the dev
+[Quest's setup-mbx action](#shared-github-actions) sets it, a task in the dev
 shell runs with that directory back in front of the shell's tools, so mbx's
 Cargo shim, not the shell's Cargo, builds.
 
@@ -2199,15 +2199,22 @@ only trusted code posts itself:
 ### Shared GitHub Actions
 
 Linux tasks run on the repository's own hosts. For what those cannot run yet,
-Quest ships one action and two reusable workflows, which a repository calls at
+Quest ships two actions and two reusable workflows, which a repository calls at
 a release tag's commit, never a branch:
 
 - `.github/actions/setup-nix` installs Nix trusting the flake's `nixConfig`,
-  so `nix.kixel.quest` serves the dev shell, and with `mbx-remote` and its keys
-  puts [mbx](https://github.com/jdx/mr-boxington)'s Cargo shim on `PATH`
-  against that bucket, whose key every later step sees as `AWS_ACCESS_KEY_ID`
-  and `AWS_SECRET_ACCESS_KEY`. On Windows, where Nix does not run, it sets up
-  only mbx.
+  so `nix.kixel.quest` serves the dev shell. On Windows, where Nix does not
+  run, it does nothing.
+- `.github/actions/setup-mbx` puts [mbx](https://github.com/jdx/mr-boxington)'s
+  Cargo shim on `PATH` against a remote cache, whose key every later step sees
+  as `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, and outputs the
+  `mbx-version` it installed. With `auth: oidc`, a public repository's job
+  granting `id-token: write` trades its OIDC token at
+  `https://kixel.quest/mbx/credentials` for a key to the shared public bucket
+  that expires with the job, writing only from a protected `main`'s push or
+  schedule. With `auth: static`, it takes `mbx-remote`, `mbx-endpoint`,
+  `mbx-region`, `mbx-access-key-id`, `mbx-secret-access-key`, and `mbx-write`. It refuses self-hosted
+  runners, which keep their own cache.
 - `.github/workflows/platform.yml` runs a tier's macOS and Windows tasks on
   GitHub's runners, one job per operating system, with `quest` built from the
   workflow's own commit. Each job uploads its `--report` directory as is, even
@@ -2232,6 +2239,22 @@ jobs:
       id-token: write # only for the post jobs' OIDC token
     with:
       tier: nightly # or release-gate, with base: ${{ github.event.merge_group.base_sha }}
+```
+
+```yaml
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # the OIDC token setup-mbx trades for a cache key
+    steps:
+      - uses: actions/checkout@<sha>
+      - uses: kixel-ai/quest/.github/actions/setup-nix@<sha>
+      - uses: kixel-ai/quest/.github/actions/setup-mbx@<sha>
+        with:
+          auth: oidc
+      - run: nix develop --command cargo test
 ```
 
 This repository's nightly `windows.yml` calls `platform.yml` for its own

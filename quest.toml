@@ -77,14 +77,15 @@ zizmor --offline .github
 
 [tests.shellcheck]
 tier = "gate"
-paths = ["scripts/*.sh"]
-run = "shellcheck scripts/*.sh"
+paths = ["scripts/*.sh", ".github/actions/*/*.sh"]
+run = "shellcheck scripts/*.sh .github/actions/*/*.sh"
 
 [tests.shell-tests]
 tier = "gate"
-paths = ["scripts/*.sh", "scripts/release-lock.ts", ".github/workflows/release.yml"]
+paths = ["scripts/*.sh", "scripts/release-lock.ts", ".github/workflows/release.yml", ".github/actions/*/*.sh"]
 run = """
 bash scripts/install-check.test.sh
+bash scripts/setup-mbx.test.sh
 bash scripts/installer.test.sh
 bash scripts/release-plan.test.sh
 """
