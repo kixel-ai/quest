@@ -97,7 +97,8 @@ export async function startClickHouse(): Promise<TestServer> {
 			remove();
 			reject(new Error(`clickhouse did not start (the dev shell provides it): ${error.message}`));
 		});
-		child.once("exit", (code) => reject(new Error(`clickhouse exited with ${code} before it was ready:\n${log}`)));
+		// On close, once the streams are read, so the error carries the whole log.
+		child.once("close", (code) => reject(new Error(`clickhouse exited with ${code} before it was ready:\n${log}`)));
 		// The console log goes to stderr. Both streams are read to the end, so a full pipe never blocks the server.
 		const read = (chunk: Buffer) => {
 			log += chunk.toString();

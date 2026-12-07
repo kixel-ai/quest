@@ -1,24 +1,24 @@
-# [S] Fix packages/server ClickHouse test timeouts and process leaks under load
+# [XS] Raise test-server's wall-clock timeout and cap the test ClickHouse's pools
 
 ## Goal
 
-`packages/server`'s ClickHouse-backed test suite passes reliably under shared-host CPU load (unblocking the move back to the shared `public` runner pool) without hitting a tight 60 s wall-clock hook timeout or leaking `clickhouse` child processes and temp directories on timeout or abort.
+`quest.toml`'s `[tests.test-server]` gets the 300 s wall-clock timeout `scripts/test.ts` uses, so CPU bounds catch regressions and wall-clock time catches only hangs. Each per-file test ClickHouse caps its thread and background pools, and a server that never logs `Ready for connections` fails with its log before the hook timeout instead of as an anonymous hook timeout.
 
-Non-goals: dropping real ClickHouse checks from `packages/server/test/`, switching the runner pool in this PR (owned by [Move queue-build onto the public runner pool](/quest/m1/queue-build-public-pool.md)), or changing `quest gate`'s priority rules.
+Non-goals: the hook timeouts on the shared `public` pool ([kixel-ai/quest#1501](https://github.com/kixel-ai/quest/issues/1501)), fixed at their cause in [kixel-ai/quest#1533](https://github.com/kixel-ai/quest/pull/1533); sharing one ClickHouse server across the run (rejected 2026-12-06).
+
+## Waiting
+
+- Maintainer: Is this still wanted now that [kixel-ai/quest#1533](https://github.com/kixel-ai/quest/pull/1533) fixed the hook timeouts at their cause? The 2026-12-06 `/quest-import` decision chose a trimmed test config, pre-readiness cleanup and a 300 s timeout before the cause was known. The cause turned out to be per-table metadata fsyncs on the nixos public slots' disk-backed temp directory, not CPU. #1533 turns them off (`fsync_metadata: 0`; 7,017 syncs became 157 across the suite) and removes the temp directory whenever the server exits, including before it is ready. A cold test server is ready in about 0.2 s. The minimal config already creates no system log tables (only `merge_tree_settings` and `replicated_merge_tree_settings`), and idles at 163 threads and 278 MiB resident. The suite passes at 60 s pinned to one core (see #1533's Validation). This quest's remaining steps would loosen the hang signal fivefold and add a readiness deadline that no measured failure needs.
+  - Drop (Recommended) - delete this quest; the 60 s timeout keeps catching hangs, and #1533 already covers cleanup
+  - Build - raise the timeout to 300 s, cap the pools and add the readiness deadline as planned below
 
 ## Plan
 
-Triggered after [kixel-ai/quest#1481](https://github.com/kixel-ai/quest/pull/1481) moved `queue-build.yml` onto the shared `public` pool (reverted in [kixel-ai/quest#1502](https://github.com/kixel-ai/quest/pull/1502)): `quest.toml`'s `[tests.test-server]` runs `bun test --timeout 60000 packages/server` while spawning 5-6 cold default-config `clickhouse server` instances in `beforeAll` under `QUEST_GATE_PRIORITY=1`, and `packages/server/test/clickhouse.ts` returns `{ stop }` only after `"Ready for connections"`, so a `beforeAll` timeout leaves the child process (`killed 1 dangling process`) and `quest-clickhouse-*` temp dir leaked.
+- `quest.toml`: change `[tests.test-server]`'s `run` from `bun test --timeout 60000 packages/server` to `--timeout 300000`.
+- `packages/server/test/clickhouse.ts`: cap the generated `config.yaml`'s server pools (`max_thread_pool_size`, `background_pool_size`, `background_schedule_pool_size`, and the other background pools the server starts) to what one test file needs, keeping dev-shell `tzdata` working. Before and after, measure each server's thread count and resident memory from `system.metrics` and `system.asynchronous_metrics`.
+- `packages/server/test/clickhouse.ts`: give readiness a deadline shorter than the hook timeout. Past it, kill the server (its exit already removes the temp directory) and reject with the log so far.
+- Tests: in `packages/server/test/clickhouse.test.ts`, a stand-in `clickhouse` that never logs readiness fails at the deadline with its log, leaving no process or directory.
 
-Decided 2026-12-06 (maintainer, `/quest-import` of [kixel-ai/quest#1501](https://github.com/kixel-ai/quest/issues/1501)): ✅ keep per-file ClickHouse servers with a trimmed test `config.yaml`, pre-readiness cleanup registration, and a 300 s wall-clock timeout (rejected: sharing one ClickHouse server across the run with per-file databases).
-
-- Measure ClickHouse startup, migration, and seeding phases under load first (reusing the controlled CPU-cap approach from [kixel-ai/quest#1438](https://github.com/kixel-ai/quest/pull/1438)) to confirm where time goes.
-- Trim `packages/server/test/clickhouse.ts`'s generated `config.yaml` to disable unnecessary system log tables and cap server thread/background pools so each per-file instance boots cheaply under shared-host load while keeping dev-shell `tzdata` working.
-- Register the spawned `clickhouse` child PID and temp directory for cleanup *before* awaiting readiness (including a `process.on("exit")` guard and diagnostic readiness deadline reporting which phase stalled), so a timeout or abort before readiness never leaves a dangling process or temp dir.
-- Fix the unawaited `other.stop()` in `packages/server/test/schema.test.ts`'s `finally` block.
-- Raise `[tests.test-server]` in `quest.toml` from `--timeout 60000` to `--timeout 300000` (matching `scripts/test.ts`, where CPU bounds catch real regressions and wall-clock only catches hangs under load).
-- Tests: cover a never-ready child failing with phase diagnostics while still terminating the child and removing its temp dir, and verify `packages/server` passes under a CPU-constrained run.
-
-## Closes
+## Related
 
 - [#1501](https://github.com/kixel-ai/quest/issues/1501)
