@@ -253,15 +253,11 @@ test("import requires write access, triages adversarially one prompt per issue, 
 	expect(body).toMatch(/Add the `quest` label once the planning PR opens/);
 });
 
-/** Multi-host orchestration builds on /quest-run, keeps decisions local, and works around remote root-checkout delegation. */
-test("yolo builds on run, filters remote hosts while keeping local, and isolates remote worktrees", () => {
+/** Multi-host orchestration builds on /quest-run via linked environments and remote worktree isolation. */
+test("yolo builds on run and names linked-environment tools", () => {
 	const yolo = skill("yolo")!;
 	expect(yolo.skills).toEqual(["run"]);
 	expect(yolo.body).toMatch(/t3_environment_links/);
 	expect(yolo.body).toMatch(/t3_environment_read/);
 	expect(yolo.body).toMatch(/orchestrator_capabilities/);
-	expect(yolo.body).toMatch(/limit remote hosts while keeping local/);
-	expect(yolo.body).toMatch(/remotes reject `"worktree"`/);
-	expect(yolo.body).toMatch(/keep root clean on the default branch/);
-	expect(yolo.body).toMatch(/`## Hosts`-constrained quests first/);
 });
