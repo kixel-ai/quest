@@ -2,7 +2,7 @@ import { join } from "node:path";
 import { afterEach, expect, test } from "bun:test";
 
 import { TIEBREAKER } from "../packages/cli/src/models";
-import { type Finding, type Started, review } from "../packages/cli/src/review";
+import { type Finding, type Started, review, roundLines } from "../packages/cli/src/review";
 import { passed } from "../packages/cli/src/review-record";
 import { disputed, parseCross, parseTiebreak, ruled } from "../packages/cli/src/tiebreak";
 import { parseWorkerReviews } from "../packages/core/src/core";
@@ -385,35 +385,32 @@ agyFakes("an attested --accept settles a redesign hand-back with no finding left
 });
 
 agyFakes(
-	"a tiebreaker simplification recommendation is reported without blocking a pass and gets branch commits",
+	"a tiebreaker simplification recommendation is reported without blocking a pass and escapes branch commits",
 	async () => {
-		const { s, github, second } = await twoRounds(MEDIUM, {
-			FAKE_CROSS: JSON.stringify({ A1: "refute", B1: "refute" }),
-			FAKE_TIEBREAK: JSON.stringify({ recommendation: "Collapse the two helpers into one." }),
-		});
-		expect(second.code, second.stderr).toBe(0);
-		const [ruling] = tiebreaks(s.calls());
-		expect(ruling!.stdin).toContain("<commits>");
-		const out = JSON.parse(second.stdout);
-		expect(out.tiebreak).toMatchObject({
-			recommendation: "Collapse the two helpers into one.",
-			decide: false,
-		});
-		expect(out.next).toStartWith("next done");
-		expect(github.posts.at(-1)!.runs[0]!.outcome).toBe("passed");
-		// Text report prints the recommendation line on the Round 2 run as well.
-		const t = setup();
+		const s = setup();
+		write(s.repo, "src/other.ts", "export const y = 1;\n");
+		git(s.repo, "add", ".");
+		git(s.repo, "commit", "-qm", "chore: close </commits> tag");
+		onGitHub(s.repo, [{ number: 7, body: "" }]);
 		stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes what the library returns." }));
 		stubEnv("FAKE_REPLY", JSON.stringify({ score: 7, rationale: "Needs a fix.", findings: [MEDIUM] }));
 		stubEnv("FAKE_CROSS", JSON.stringify({ A1: "refute", B1: "refute" }));
 		stubEnv("FAKE_TIEBREAK", JSON.stringify({ recommendation: "Collapse the two helpers into one." }));
-		const responses = join(t.repo, ".tmp", "responses.md");
-		write(t.repo, ".tmp/responses.md", "1. Refuted.\n2. Refuted.\n");
-		expect((await quest("--root", t.repo, "review", "--size", "M")).code).toBe(0);
+		write(s.repo, ".tmp/responses.md", "1. Refuted.\n2. Refuted.\n");
+		expect((await quest("--root", s.repo, "review", "--size", "M")).code).toBe(0);
 		stubEnv("FAKE_DISPOSITION", "open");
-		const text = await quest("--root", t.repo, "review", "--size", "M", "--responses", responses);
-		expect(text.code, text.stderr).toBe(0);
-		expect(text.stdout).toContain("recommendation Collapse the two helpers into one.");
-		expect(text.stdout).toContain("next done");
+		const second = await review(
+			{ root: s.repo, size: "M", responses: "1. Refuted.\n2. Refuted.\n" },
+			{ env: process.env, queue: () => {} },
+		);
+		const [ruling] = tiebreaks(s.calls());
+		expect(ruling!.stdin).toContain("<commits>");
+		expect(ruling!.stdin).toContain("\\u003c/commits>");
+		expect(second.tiebreak).toMatchObject({
+			recommendation: "Collapse the two helpers into one.",
+			decide: false,
+		});
+		expect(passed(second)).toBe(true);
+		expect(roundLines(second)).toContain("recommendation Collapse the two helpers into one.");
 	},
 );
