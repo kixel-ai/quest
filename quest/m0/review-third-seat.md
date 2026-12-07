@@ -4,7 +4,7 @@
 
 Kixel Quest receives, with every `quest review` run, the level it reviewed at. `quest usage` then reads the posted runs back to report each seat's unique valid findings, each level's results by the model and effort that reviewed, and the `XXL` panel's cost and quality every 30 PRs reviewed at `XXL`, so the maintainer recalibrates the ceiling from evidence.
 
-Non-goals: the advice ladder, landed with manual `quest advise`; the writer ladder; Round 2+ tiebreaking and cross-host stall detection ([cross-host stall detection](/quest/m0/advise-stop.md)).
+Non-goals: the advice ladder, landed with manual `quest advise`; the writer ladder; Round 2+ tiebreaking and cross-host stall detection ([cross-host stall detection](/quest/m0/advise-stop-sender.md)).
 
 ## Plan
 
@@ -51,5 +51,5 @@ Tests: a posted run carries what `Reviewed` holds; `quest usage` counts a findin
 
 ## Related
 
-- [Cross-host score-progress stall detection](/quest/m0/advise-stop.md) - persists scores, levels, and tiebreaker disputes across hosts
+- [Cross-host score-progress stall detection](/quest/m0/advise-stop-sender.md) - persists scores, levels, and tiebreaker disputes across hosts
 - [Model check](/quest/m1/model-check.md) - tracks findings, fix rate, spend, and escapes

@@ -86,7 +86,7 @@ cross-session score-progress (judged strictly by review score, never findings
 count: `>= 9/10` requires zero open `high`/`medium` findings in the verdict
 parser, and one lowest-effort review round on the nit fixes completes review,
 leaving the PR ready for `/quest-merge`, while any seat below `9/10` with `score <= prev` stalls), parking [second-seat ablation](/quest/m1/second-seat-ablation.md)
-([cross-host stall detection](/quest/m0/advise-stop.md));
+([cross-host stall detection](/quest/m0/advise-stop-sender.md));
 make `quest advise` strictly manual and offer `/quest-advice` in decision/pick
 prompts (landed); and consolidate all new
 calibration wire shapes into one schema PR ([kixel-ai/quest#1006](https://github.com/kixel-ai/quest/pull/1006))

@@ -19,7 +19,7 @@ Decided 2026-12-03 (maintainer, /quest-run): ✅ Fold historical merge-time reco
 
 ## Required
 
-- [GitHub webhooks](/quest/m0/visibility/webhooks.md) - parses merged PR `## Caused by` breakages into ClickHouse
+- [Webhook forwarding removal](/quest/m0/visibility/webhook-forwarding.md) - edits `packages/server/src/shared/webhook.ts` first; the `## Caused by` parsing this extends landed in [kixel-ai/quest#1259](https://github.com/kixel-ai/quest/pull/1259)
 
 ## Closes
 
