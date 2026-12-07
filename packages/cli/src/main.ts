@@ -2166,14 +2166,17 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			"Send each session record queued by Stop, SubagentStop, or SessionEnd, with the records of its sub-agents on this host, to " +
 				`Kixel Quest's /records (https://kixel.quest, or the one ${KIXEL_QUEST_URL} names), posting {"records": [...], "breakages": []} with ` +
 				"the token quest login stored for its URL as a bearer token, one upload per repository, " +
-				`at startup and then every ${RECORDS_INTERVAL / 60_000} minutes, at low priority. Each pass runs token-max at most once per destination. A record is built as quest usage ` +
+				`at startup and then every ${RECORDS_INTERVAL / 60_000} minutes, at low priority. With QUEST_INGEST_URL and QUEST_INGEST_TOKEN configured, ` +
+				"post to the configured server's /ingest/records, including the backlog queued for the production Worker at https://kixel.quest. " +
+				"The production Worker's /forge still decides eligibility for that backlog. Other ingest destination mismatches wait. " +
+				"Each pass runs token-max at most once per queued destination. A record is built as quest usage " +
 				"builds it, from token-max's sessions on this host since the earliest eligible session start for that destination and " +
 				"the PRs updated since then, and replaces its earlier copy, so a resend never doubles. A successful " +
 				"upload with skipped lines or an unfinished transcript keeps the stop for one more pass. A repository Kixel " +
 				"Quest does not serve, as it says on GET /forge, has its sessions dropped, said once. A sent session whose " +
 				"latest branch or the one it started on, or a sub-agent's, heads no PR yet is sent again, with its sub-agents, once a pass for its " +
 				"repository reads a PR opened on that branch, until its transcript is gone. A Kixel Quest that " +
-				"refuses the token (401 or 403) is sent nothing more until quest login signs in again; any other failure keeps the " +
+				"refuses the token (401 or 403) is sent nothing more with that token. If ingest refuses its token, the production Worker backlog stays queued until the token changes. Other failures keep the " +
 				"sessions queued for the first records pass after the backoff. Backoff starts at one minute and doubles up to six hours. The next " +
 				"stop hook says so once. After a repository's records, it posts the decisions its sessions put to a person to /decisions as {\"decisions\": [...]}, each answer to a blocking question in a transcript on this host with its category, how it compared with the recommendation, its answer time, the PR its branch headed then, that PR's Waiting depth and writer arm from its body as it stood then, and the version of the quest that queued its stop, each kept as first sent, and never the question's words or option labels. A 5xx or 429 retries them with the records; any other refusal, or a transcript it cannot read for them, drops them, said once, without holding back the records. " +
 				"With transcript upload enabled for the signed-in origin, each sent session's gzipped " +

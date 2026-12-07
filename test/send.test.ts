@@ -2475,12 +2475,17 @@ test("records queued for the production Worker drain to configured ingest", asyn
 	for (const id of ["s1", "s2"]) {
 		expect(queue({ ...stopped(root), session: id }, { ...env, QUEST_KIXEL_URL: worker }).queued).toBe(true);
 	}
-	expect(pending(env)).toHaveLength(2);
+	const backlog = pending(env);
+	expect(backlog).toHaveLength(2);
 	const ingest = "https://ingest.example";
+	const endpoint = `${ingest}/ingest/records`;
 	env.QUEST_INGEST_URL = ingest;
-	env.QUEST_INGEST_TOKEN = "static";
-	const { deps } = sender(env, 200, [session("s1", "quest/m0/a"), session("s2", "quest/m0/a")]);
+	env.QUEST_INGEST_TOKEN = "expired";
+	const first = session("s1", "fix/x", { files: [transcript()] });
+	const second = session("s2", "quest/m0/a");
+	const { deps } = sender(env, 200, [first, second]);
 	const requests: string[] = [];
+	const uploads: RecordUpload[] = [];
 	deps.fetch = (async (input, init) => {
 		const url = String(input);
 		requests.push(url);
@@ -2490,20 +2495,41 @@ test("records queued for the production Worker drain to configured ingest", asyn
 			expect(token).toBe("Bearer legacy");
 			return Response.json({ login: "me", repositories: ["acme/proj"] });
 		}
-		expect(url).toBe(`${ingest}/ingest/records`);
+		expect(url).toBe(endpoint);
 		expect(init?.method).toBe("POST");
+		if (token === "Bearer expired") return new Response("", { status: 401 });
 		expect(token).toBe("Bearer static");
 		const upload = parseUpload(JSON.parse(String(init?.body)));
 		expect(upload.repositoryId).toBe(1001);
-		expect(upload.records.map(({ session }) => session).sort()).toEqual(["s1", "s2"]);
+		uploads.push(upload);
 		return Response.json({ rows: {} });
 	}) as typeof fetch;
-	expect(await sendPass(deps)).toEqual([
-		{ endpoint: `${ingest}/ingest/records`, repository: "acme/proj", records: 2, decisions: 0, refused: false },
-	]);
+	const batch = { endpoint, repository: "acme/proj", records: 2, decisions: 0 };
+	expect(await sendPass(deps)).toEqual([{ ...batch, refused: true }]);
+	expect(pending(env)).toEqual(backlog);
+	expect(await sendPass(deps)).toEqual([]);
+	expect(pending(env)).toEqual(backlog);
+	env.QUEST_INGEST_TOKEN = "static";
+	expect(await sendPass(deps)).toEqual([{ ...batch, refused: false }]);
+	expect(uploads[0]?.records.map(({ session }) => session).sort()).toEqual(["s1", "s2"]);
 	expect(pending(env)).toEqual([]);
 	expect(await sendPass(deps)).toEqual([]);
-	expect(requests).toEqual([`${worker}/forge`, `${ingest}/ingest/records`]);
+	expect(requests).toEqual([`${worker}/forge`, endpoint, `${worker}/forge`, endpoint]);
+
+	// A new stop queued directly to ingest sees the migrated session's PR and queues its resend to ingest.
+	const third = later(env, root, "s3");
+	const pr = opened(9, "fix/x", "2026-11-06T13:30:00Z");
+	const next = sender(env, 200, [first, second, third], () => {}, [pr]);
+	next.clock.now = Date.parse("2026-11-06T14:00:00Z");
+	const forge = next.deps.fetch;
+	next.deps.fetch = ((input, init) =>
+		String(input) === `${URL_}/forge` ? forge(input, init) : deps.fetch(input, init)) as typeof fetch;
+	await sendPass(next.deps);
+	expect(uploads[1]?.records.map((r) => r.session)).toEqual(["s3"]);
+	expect(pending(env)).toHaveLength(1);
+	await sendPass(next.deps);
+	expect(uploads[2]?.records.map((r) => [r.session, r.pulls])).toEqual([["s1", [9]]]);
+	expect(pending(env)).toEqual([]);
 });
 
 test.each([

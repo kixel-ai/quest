@@ -529,11 +529,10 @@ export async function heartbeat(
 }
 
 /**
- * Send every queued session's record once, with those of its sub-agents on this host, one upload per repository, to
- * the Kixel Quest its hook queued it for, with that URL's token. A repository Kixel Quest does not serve has its sessions dropped,
- * said once, so it costs no later request. An upload refused for access drops its sessions and says so once; any other
- * failure keeps them queued for the next pass, records it for the stop hook, and throws. A session queued again while
- * an upload ran stays queued.
+ * Send queued sessions and their sub-agents to their recorded destinations, draining production Worker stops to
+ * configured ingest. Other ingest mismatches wait. An unserved repository or a refused credential drops its stops
+ * and is reported once, except that migrated stops wait for a working ingest credential. Other failures leave the
+ * stops queued, record the failure for the stop hook, and throw. Stops queued during an upload wait for the next pass.
  */
 export async function sendPass(deps: SendDependencies): Promise<Sent[]> {
 	const dir = stateDirectory(deps.env);
@@ -616,14 +615,15 @@ interface Prepared {
 async function prepare(
 	deps: SendDependencies,
 	queuedFor: string,
-	queued: QueuedStop[],
+	stops: QueuedStop[],
 	out: Pass,
 ): Promise<Prepared | null> {
 	const { sent, failures, notes } = out;
 	const current = telemetryUrl(deps.env);
 	const url = queuedFor.endsWith("/ingest") || current.endsWith("/ingest") ? current : queuedFor;
+	const retargeted = queuedFor !== url;
 	const token = telemetryToken(url, deps.env, queuedFor);
-	if (queuedFor !== url && token === null) {
+	if (retargeted && token === null) {
 		// As when the hooks' environment sets the ingest variables but the installed sender's does not. Said every pass, so
 		// the notice stays while they wait; the stop hook says each notice once.
 		notes.push(
@@ -631,11 +631,13 @@ async function prepare(
 		);
 		return null;
 	}
-	// The user removed the token since the session was queued, or Kixel Quest refused it: these are dropped.
+	// Stops queued for this credential are dropped when it goes away. A cutover backlog waits for a working ingest token.
 	if (token === null || existsSync(refusal(deps.env, url, token))) {
-		for (const q of queued) settle(q);
+		if (!retargeted) for (const q of stops) settle(q);
 		return null;
 	}
+	// Ingest passes must find these sessions when a PR opens later. Leave the pending files intact until upload.
+	const queued = retargeted ? stops.map((q) => ({ ...q, pending: { ...q.pending, url } })) : stops;
 	const groups = new Map<string, typeof queued>();
 	for (const q of queued) {
 		const id = groupId(q.pending);
@@ -658,7 +660,7 @@ async function prepare(
 	};
 	// Records name the repository PRs open on, which a fork's is not. Kixel Quest refuses a whole upload naming one it
 	// does not index, so a group it does not serve is dropped without running token-max.
-	const worker = url.endsWith("/ingest") && url === queuedFor ? kixelUrl(deps.env) : queuedFor;
+	const worker = url.endsWith("/ingest") && !retargeted ? kixelUrl(deps.env) : queuedFor;
 	const workerToken = worker === url ? token : tokenFor(worker, deps.env);
 	// Signed out of, or refused by, the Kixel Quest that decides which repositories ingest covers: dropped, as the stop
 	// hook says, rather than failing every pass.
@@ -676,7 +678,7 @@ async function prepare(
 	});
 	/**
 	 * `at`, this URL or the Kixel Quest deciding what it serves, refused its token, which every group shares: nothing
-	 * more is sent, and what is queued is dropped.
+	 * more is sent. Stops moved from the production Worker wait for a new ingest credential.
 	 */
 	const refuseAll = (status: number, at: string, repository: string, records: number) => {
 		const [held, current] =
@@ -684,9 +686,11 @@ async function prepare(
 		// A token `quest login` replaced during the pass was revoked by that sign-in, so the queue waits for the new one.
 		if (current !== held) return;
 		refuse(deps.env, at, held);
-		for (const q of queued) {
-			settle(q);
-			clearBackoff(deps.env, groupId(q.pending));
+		if (!retargeted || at !== url) {
+			for (const q of queued) {
+				settle(q);
+				clearBackoff(deps.env, groupId(q.pending));
+			}
 		}
 		notes.push(
 			`${at} refused this host's token (${status}), so it is sent no more session records until ${telemetryRecovery(at)}`,
