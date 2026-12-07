@@ -9,9 +9,7 @@ import {
 	type Repository,
 	type ReviewRecord,
 	type Tier,
-	heldHigh,
-	highHits,
-	parseRiskFile,
+	highReason,
 	riskFileId,
 } from "../core";
 import { GitHubDeadline, type GitHubReader, type ObjectValue, array, object, repositoryPath, string } from "./client";
@@ -367,23 +365,22 @@ async function pathHigh(
 	risk: string | null,
 ): Promise<string | null> {
 	const path = repositoryPath(pr);
-	const file = risk === null ? null : parseRiskFile(risk);
-	if (file !== null && file.problems.length > 0)
-		return `the base's ${RISK_FILE} cannot be read: ${file.problems.join("; ")}`;
+	// A risk file that cannot be parsed makes any diff high, so the compare is skipped.
+	const unreadable = highReason(risk, []);
+	if (unreadable !== null) return unreadable;
 	// The compare of `sha` itself, since GitHub recomputes a PR's file list only some time after a push.
 	const compared = object(
 		await (await github.request(`${path}/compare/${encodeURIComponent(pr.base)}...${sha}`)).json(),
 	);
 	const files = array(compared.files);
 	if (files.length >= FILE_LIMIT) return `it changes at least ${FILE_LIMIT} files, more than GitHub lists`;
-	const hit = highHits(
-		heldHigh(file),
+	return highReason(
+		risk,
 		files.flatMap((row) => [
 			string(row.filename),
 			...(typeof row.previous_filename === "string" ? [row.previous_filename] : []),
 		]),
-	)[0];
-	return hit === undefined ? null : `it changes ${hit.path}, which is always high: ${hit.rule.reason}`;
+	);
 }
 
 /** What a `quest review` status attests: the head's risk, the run's outcome, and whether its record is still unconfirmed. */
