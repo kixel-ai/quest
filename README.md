@@ -455,16 +455,16 @@ For split work, use the epic's README or the final quest and cite the issue
 under `## Related` elsewhere. `quest merge` refuses a PR body with closing
 keywords for an issue whose quest would survive the merge, including a move.
 
-`quest check` also compares the repository's skill stubs with the skills its
-binary carries, and reports a missing, outdated, or retired one, and reports
-each audit its binary ships that no quest names and `## Skipped audits` does
-not list, so an upgrade that adds an audit asks for `quest init`. A job that
+`quest check` also compares the repository's skill stubs, audit stubs, and
+opted-in managed configs with what its binary ships, reporting missing,
+outdated, or retired stubs and drifted or stale managed configs, so an upgrade
+that changes a skill, audit, or shared config asks for `quest init`. A job that
 checks a PR with a binary built from the base passes `--no-stubs`, since that
-binary's skills would reject a PR that changes a stub, and its audit list one
-that ships a new audit with its stub, and its manifest parser a `quest.toml` in
-a format it predates; with it, any audit name passes, `quest.toml` goes
-unchecked, and the PR's own binary checks them in its own `quest check`. This
-repository's merge queue and `quest merge` do so, though `quest merge` still
+binary's skills would reject a PR that changes a stub, its audit list one that
+ships a new audit with its stub, its managed-config templates one that updates
+shared configs, and its manifest parser a `quest.toml` in a format it predates;
+with it, any audit name passes, managed configs and `quest.toml` go unchecked,
+and the PR's own binary checks them in its own `quest check`. This repository's merge queue and `quest merge` do so, though `quest merge` still
 checks `quest.toml` itself, below. It also reads the repository's [`RISK.md`](#risk-tiers),
 if any, and reports each `## High` or `## Low` item it cannot read,
 which would otherwise fail the next `quest review` on a branch from it.
@@ -2239,29 +2239,24 @@ This repository's nightly `windows.yml` calls `platform.yml` for its own
 
 ## Share flake boilerplate with quest.lib.mkFlake
 
-`quest.lib.mkFlake` builds a repository's per-system flake outputs, so its
-`flake.nix` pins only `nixpkgs` and `quest`:
+`quest.lib.mkFlake` builds a repository's per-system flake outputs with
+auto-detected language toolchains and formatters, so its `flake.nix` pins only
+`quest` (with `nixpkgs.follows = "quest/nixpkgs"` so shared build caches align):
 
 ```nix
 {
   inputs = {
-    nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
-    quest = {
-      url = "github:kixel-ai/quest";
-      inputs.nixpkgs.follows = "nixpkgs";
-    };
+    nixpkgs.follows = "quest/nixpkgs";
+    quest.url = "github:kixel-ai/quest";
   };
 
   outputs =
     { self, nixpkgs, quest }:
     quest.lib.mkFlake {
       inherit self nixpkgs;
-      # A treefmt-nix module; nixfmt is on unless it sets programs.nixfmt.enable = false.
-      fmt.programs.rustfmt.enable = true;
       perSystem =
         { pkgs, system }:
         {
-          shell.packages = [ pkgs.cargo pkgs.just ];  # pkgs.mkShell's arguments
           packages.default = pkgs.callPackage ./package.nix { };
         };
     };
@@ -2272,8 +2267,26 @@ It adds to what `perSystem` returns, for each of `systems` (`x86_64-linux`,
 `aarch64-linux`, and `aarch64-darwin` unless set), with nixpkgs imported with
 `overlays`:
 
-- `devShells.default`, `pkgs.mkShell` called with `shell`, holding `quest`,
-  `mise`, the repository's `treefmt`, and `util-linux` on Linux for `flock`.
+- `devShells.default`, `pkgs.mkShell` called with `shell`, holding `shell.packages`
+  (each replacing the preset of the same name) ahead of `quest`,
+  `mise`, the repository's `treefmt`, base developer tools (`just`, `jq`, `git`,
+  `gh`, `direnv`, `shellcheck`, `shfmt`, `nixfmt`, `taplo`, plus `actionlint`
+  and `zizmor` when `.github/` exists, and `util-linux` on Linux for `flock`),
+  and auto-detected language presets:
+  - **Rust** (`Cargo.toml`, override with `rust = false` or `{ toolchain, profile, extensions, targets, tools }`):
+    adds `rust-overlay`'s toolchain from `rust-toolchain.toml` (defaulting to
+    `minimal` with `rustfmt`, `clippy`, `rust-src`, `rust-analyzer`, and
+    `llvm-tools`, or `stable.latest` when absent; list `rust-toolchain.toml` in
+    `quest.toml`'s `[repo] shell` so toolchain bumps re-select Nix tasks),
+    `cargo-nextest`, `cargo-deny`, `cargo-shear`, and `cargo-sort`, and enables
+    `treefmt`'s `rustfmt` using that toolchain.
+  - **TypeScript / JS** (`package.json` or `tsconfig.json`, override with
+    `ts = false` or `{ bun, tsc, biome }`): adds `bun` and `typescript`, plus
+    `biome` (and `treefmt`'s `biome` using the checkout's config) when
+    `biome.jsonc` or `biome.json` exists.
+  - **Python** (`pyproject.toml`, override with `python = false` or
+    `{ uv, ruff, pyright, pytest }`): adds `uv`, `ruff` (and `treefmt`'s
+    `ruff-format`), `pyright`, and Python with `pytest`/`pytest-asyncio`/`pytest-timeout`.
   It sets `QUEST_DEV_SHELL` to the nearest
   directory up holding `flake.nix`, so `quest test` and `quest fmt` run
   there without entering the shell again once they confirm its toolchain is
@@ -2284,7 +2297,9 @@ It adds to what `perSystem` returns, for each of `systems` (`x86_64-linux`,
   bare `cargo` compiles through mbx; without
   mbx or its shim, the toolchain's Cargo stays first.
   `perSystem`'s `quest` replaces the `quest` package.
-- `formatter`, the same `treefmt`, which `nix fmt` runs.
+- `formatter`, the same `treefmt` (with `nixfmt`, `shfmt`, `taplo` when
+  `.taplo.toml` or `taplo.toml` exists, and any detected language formatters
+  enabled via `lib.mkDefault`, customizable via `fmt`), which `nix fmt` runs.
 - `checks.quest`, which runs `quest check`, `quest.toml` and `nixConfig`
   included, on the flake's source; a `checks` entry of the same name replaces
   it.
@@ -2325,6 +2340,35 @@ onward, and the dev shell unless it sets `nix = false`, on the `os` it lists
 run = 'prettier --write "${@:-.}"'
 nix = false
 ```
+
+## Bootstrap and keep shared configs in sync
+
+`quest new <directory>` bootstraps a fresh repository wired directly to
+`quest.lib.mkFlake`, `quest.toml`, `justfile`, `AGENTS.md`, `CONTRIBUTING.md`,
+`RISK.md`, `.github/dependabot.yml`, and `.github/workflows/nix-cache.yml`,
+with starter manifests for `--rust`, `--ts`, and `--python`, and runs
+`quest init --configs`:
+
+```sh
+quest new my-project --rust --ts
+```
+
+`quest init --configs` (pass `--force` to adopt existing hand-written files)
+writes Quest-managed shared configs auto-detected from root manifests
+(`.editorconfig`, `.envrc`, `.rustfmt.toml`, `.gitattributes` LF default, and
+`.quest/biome-base.jsonc` / `.quest/tsconfig.json` bases extended by root
+configs), refusing files git ignores and naming every hand-written file
+`--force` would replace. Once opted in, plain `quest init` keeps them in sync across `quest`
+upgrades and `quest check` fails if any managed file drifts or becomes stale.
+
+`quest lint` checks managed config drift, repo-owned config invariants
+(`Cargo.toml` lints and dev profile, `.config/nextest.toml`, `deny.toml`,
+`biome.jsonc`/`tsconfig.json` `extends`, `.github/dependabot.yml`), and static
+hygiene rules (em dashes outside lockfiles, compiled artifacts and binary
+fixtures over 500 KiB with `.quest/large-files.allow`, and Rust `#[doc(hidden)]`,
+`env!("CARGO_MANIFEST_DIR")` outside `include!`, `set_var`/`remove_var`, and
+tracked `[patch]` overrides; justify a Rust exception inline with
+`// quest-lint: allow <reason>` on or above its line).
 
 ## Route work by size
 

@@ -25,6 +25,7 @@ For agent-instruction changes, a blocking bug is a rule an agent will misread or
 - End each finding with the smallest concrete fix; prefer deleting or simplifying code and tests over adding more.
 - Report one root cause once rather than separate patches for symptoms.
 - If the approach holds but a cleaner design exists, state it as a recommendation, not a finding.
+- Prefer one enum/union per lifecycle (terminal only after fallible work, lock-free mirrors published with `Release` before waking), return shapes callers distinguish, and mocked clocks in unit tests; raise them as blocking findings only when they cause a real bug, race, or flake.
 - "Rework or abandon this PR" is valid when the case is strong.
 
 ## Not findings or notes
