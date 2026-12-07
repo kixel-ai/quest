@@ -3241,19 +3241,45 @@ export function savedTiebreaks(common: string): KeptSession[] {
 		if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
 		throw error;
 	}
+	// Only the fields read here are checked, so a branch's state another `quest` release saved, which `quest review`
+	// would refuse, still counts its spend.
 	return names.flatMap((name) => {
 		const path = join(dir, name);
-		let state: State | undefined;
-		try {
-			state = savedState(path, false);
-		} catch (error) {
-			if (error instanceof ReviewInputError) throw new ReviewInputError(`${path}: ${error.message}`);
-			throw error;
-		}
+		const state = load(path) as { branch?: unknown; tiebreaks?: unknown } | undefined;
 		if (state === undefined) return [];
-		const { branch } = state;
-		return (state.tiebreaks ?? []).flatMap((each) => (each.sessions ?? []).map((kept) => ({ ...kept, branch })));
+		const tiebreaks = state.tiebreaks ?? [];
+		if (
+			typeof state.branch !== "string" ||
+			!Array.isArray(tiebreaks) ||
+			!tiebreaks.every((each) => keptSessions(each?.sessions))
+		)
+			throw new ReviewInputError(
+				`${path} keeps no readable cross-check sessions; run \`quest review --new\` on its branch`,
+			);
+		const branch = state.branch;
+		return (tiebreaks as Tiebreak[]).flatMap((each) => (each.sessions ?? []).map((kept) => ({ ...kept, branch })));
 	});
+}
+
+/** Whether `value` is a saved tiebreak's kept sessions, or absent. */
+function keptSessions(value: unknown): boolean {
+	return (
+		value === undefined ||
+		(Array.isArray(value) &&
+			value.every(
+				(kept) =>
+					typeof kept?.harness === "string" &&
+					typeof kept.session === "string" &&
+					typeof kept.model === "string" &&
+					typeof kept.effort === "string" &&
+					["reviewing", "advising"].includes(kept.role) &&
+					(kept.pull === null || typeof kept.pull === "string") &&
+					(kept.usage === null ||
+						["input", "cached", "output"].every((field) => Number.isFinite(kept.usage?.[field]))) &&
+					!Number.isNaN(Date.parse(kept.start)) &&
+					!Number.isNaN(Date.parse(kept.end)),
+			))
+	);
 }
 
 /** A reviewer's seat on a branch: its harness, and its seat beside the pick, if any. */
@@ -3343,19 +3369,7 @@ export function parseState(value: unknown): State {
 						typeof each.mergeBase === "string" &&
 						Array.isArray(each.rulings) &&
 						(each.outage === undefined || typeof each.outage === "string") &&
-						(each.sessions === undefined ||
-							(Array.isArray(each.sessions) &&
-								each.sessions.every(
-									(kept) =>
-										typeof kept?.harness === "string" &&
-										typeof kept.session === "string" &&
-										typeof kept.model === "string" &&
-										typeof kept.effort === "string" &&
-										["reviewing", "advising"].includes(kept.role) &&
-										(kept.pull === null || typeof kept.pull === "string") &&
-										!Number.isNaN(Date.parse(kept.start)) &&
-										!Number.isNaN(Date.parse(kept.end)),
-								))),
+						keptSessions(each.sessions),
 				))) &&
 		(state.history === undefined ||
 			(Array.isArray(state.history) &&

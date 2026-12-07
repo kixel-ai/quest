@@ -5,6 +5,7 @@ import { type KeptSession, keptSessions, priced, savedAdvice } from "../packages
 import { TIEBREAKER } from "../packages/cli/src/models";
 import {
 	type Finding,
+	ReviewInputError,
 	type Started,
 	TiebreakOutageError,
 	review,
@@ -15,6 +16,7 @@ import { passed } from "../packages/cli/src/review-record";
 import { disputed, parseCross, parseTiebreak, ruled } from "../packages/cli/src/tiebreak";
 import { parseWorkerReviews } from "../packages/core/src/core";
 import { agyFakes, git, quest, setup, write } from "./review-fakes";
+import { tempDir } from "./fixture";
 import { onGitHub } from "./review-shared";
 import { stubEnv, unstubAllEnvs, unstubAllGlobals } from "./stubs";
 
@@ -543,4 +545,27 @@ agyFakes("a tiebreaker outage keeps the spent cross-check and tiebreaker session
 	);
 	expect(again.tiebreak).toMatchObject({ advisor: { harness: "agy" }, decide: false });
 	expect(savedTiebreaks(join(s.repo, ".git"))).toHaveLength(kept.length + 3);
+});
+
+test("usage reads only a saved review's kept sessions, so another release's state still counts", () => {
+	const common = tempDir();
+	const at = (name: string, state: unknown) => write(common, `quest/review/${name}.json`, JSON.stringify(state));
+	const kept = {
+		harness: "agy",
+		model: "gemini-4-neon",
+		effort: "medium",
+		session: "conversation-old",
+		usage: { input: 10, cached: 0, output: 1 },
+		role: "advising",
+		pull: null,
+		start: "2026-12-01T00:00:00.000Z",
+		end: "2026-12-01T00:01:00.000Z",
+	};
+	// A state `quest review` would refuse, its sessions in another shape, and a tiebreak that kept none.
+	at("0123456789abcdef", { branch: "old", sessions: "older", tiebreaks: [{ head: "a" }, { sessions: [kept] }] });
+	// The reply schemas kept beside the states are not states.
+	at("schema-0123456789abcdef", { type: "object" });
+	expect(savedTiebreaks(common)).toEqual([{ ...kept, branch: "old" }]);
+	at("fedcba9876543210", { branch: "bad", tiebreaks: [{ sessions: [{ ...kept, role: "writing" }] }] });
+	expect(() => savedTiebreaks(common)).toThrow(ReviewInputError);
 });
