@@ -986,8 +986,10 @@ async function drainQueue(deps: HostMetricsDependencies, target: { url: string; 
 				rmSync(retryPath(env, target.url), { force: true });
 				if (outcome === "sent") lines.push(`sent host metrics ${name} to ${target.url}/ingest/host-metrics`);
 			} else if (outcome === "refused") {
-				// A token replaced while the post was in flight gets the queue on the next pass.
-				if (ingestTarget(env)?.token !== target.token) return;
+				// A target replaced while the post was in flight, by a new token or another server, keeps the queue for when
+				// this server and a working token return.
+				const now = ingestTarget(env);
+				if (now?.url !== target.url || now.token !== target.token) return;
 				mkdirSync(join(metricsDirectory(env), "refused"), { recursive: true, mode: 0o700 });
 				writeFileSync(refusedPath(env, target.url, target.token), "");
 				rmSync(queue, { recursive: true, force: true });

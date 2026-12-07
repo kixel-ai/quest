@@ -78,9 +78,17 @@ import {
 } from "./usage";
 import { readShellExits, withShellExits } from "./shell-exits";
 import { decisionsEnabled, hostMetricsConsent, hostMetricsEnabled } from "./telemetry-config";
-import { kixelUrl, notSignedIn, telemetryRecovery, telemetryToken, telemetryUrl, tokenFor } from "./tokens";
+import {
+	ingestTarget,
+	kixelUrl,
+	notSignedIn,
+	telemetryRecovery,
+	telemetryToken,
+	telemetryUrl,
+	tokenFor,
+} from "./tokens";
 import { sendTranscripts, transcriptsAllowed } from "./transcripts";
-import { digest, readObject, writeObject } from "./user-config";
+import { type Target, digest, readObject, writeObject } from "./user-config";
 import { version } from "./version";
 import { type LoggedWait } from "./waits";
 import type { CallLine } from "./calls";
@@ -191,8 +199,9 @@ export function queue(stopped: Stopped, env: NodeJS.ProcessEnv = process.env, { 
 	// A checkout off GitHub has no PRs for a record to name.
 	if (origin === null) return { notices, queued: false };
 	const repository = `${origin.owner}/${origin.repo}`.toLowerCase();
-	const url = telemetryUrl(env);
-	const token = telemetryToken(url, env);
+	const target = ingestTarget(env);
+	const url = telemetryUrl(env, target);
+	const token = telemetryToken(url, env, url, target);
 	if (token === null)
 		return said(`login:${url}`, `quest: ${notSignedIn(url)}, so it sends no session records until then.`);
 	// Until cutover, Kixel Quest's `/forge` decides which repositories ingest records cover, so it needs a sign-in too.
@@ -468,7 +477,8 @@ export async function heartbeat(
 	early = 0,
 	retrying = new Set<string>(),
 ): Promise<{ endpoint: string; ended: number }[]> {
-	const urls = new Set([telemetryUrl(deps.env)]);
+	const target = ingestTarget(deps.env);
+	const urls = new Set([telemetryUrl(deps.env, target)]);
 	if (existsSync(beatDirectory(deps.env)))
 		for (const name of readdirSync(beatDirectory(deps.env)))
 			if (name.endsWith(".json"))
@@ -476,7 +486,7 @@ export async function heartbeat(
 	const sent: { endpoint: string; ended: number }[] = [];
 	const failures: string[] = [];
 	for (const url of urls) {
-		const token = telemetryToken(url, deps.env);
+		const token = telemetryToken(url, deps.env, url, target);
 		if (token === null || existsSync(refusal(deps.env, url, token))) {
 			retrying.delete(url);
 			continue;
@@ -586,7 +596,10 @@ async function sendOnce(deps: SendDependencies, dir: string): Promise<Sent[]> {
 	const queued = queuedByUrl(dir);
 	// Each upload group's stops from every queue posting there, since a session's copies queued before and after
 	// cutover upload in separate passes, and each must name the PR either recorded.
-	const current = telemetryUrl(deps.env);
+	// One read of the ingest settings routes and authorizes the whole pass, so an `ingest.json` edit mid-pass cannot
+	// pair one version's destination with another's token; the next pass follows the edit.
+	const target = ingestTarget(deps.env);
+	const current = telemetryUrl(deps.env, target);
 	const copies = new Map<string, QueuedStop[]>();
 	for (const [queuedFor, stops] of queued) {
 		const url = routeFor(queuedFor, current);
@@ -597,7 +610,7 @@ async function sendOnce(deps: SendDependencies, dir: string): Promise<Sent[]> {
 	}
 	for (const [url, records] of queued) {
 		try {
-			const ready = await prepare(deps, url, records, out);
+			const ready = await prepare(deps, { target, current }, url, records, out);
 			if (ready) {
 				due = true;
 				await sendTo(deps, dir, ready, out, copies);
@@ -633,15 +646,15 @@ interface Prepared {
 /** Resolve one URL's upload groups and name their stops for the next heartbeat. */
 async function prepare(
 	deps: SendDependencies,
+	{ target, current }: { target: Target | null; current: string },
 	queuedFor: string,
 	stops: QueuedStop[],
 	out: Pass,
 ): Promise<Prepared | null> {
 	const { sent, failures, notes } = out;
-	const current = telemetryUrl(deps.env);
 	const url = routeFor(queuedFor, current);
 	const retargeted = queuedFor !== url;
-	const token = telemetryToken(url, deps.env, queuedFor);
+	const token = telemetryToken(url, deps.env, queuedFor, target);
 	if (retargeted && token === null) {
 		// As when the hooks' environment sets the ingest variables but the installed sender's does not. Said every pass, so
 		// the notice stays while they wait; the stop hook says each notice once.
@@ -650,8 +663,6 @@ async function prepare(
 		);
 		return null;
 	}
-	// ingest.json changed between the two reads: the queue waits for the next pass to decide.
-	if (token === null && telemetryUrl(deps.env) !== current) return null;
 	// Stops queued for this credential are dropped when it goes away. A cutover backlog waits for a working ingest token.
 	if (token === null || existsSync(refusal(deps.env, url, token))) {
 		if (!retargeted) for (const q of stops) settle(q);
@@ -1161,8 +1172,9 @@ export async function reportIncident(
 ): Promise<BreakageRecord> {
 	const root = questRoot(resolve(incident.cwd));
 	if (root === null) throw new Error(`${incident.cwd} is not in a checkout that uses Quest`);
-	const url = telemetryUrl(deps.env);
-	const token = telemetryToken(url, deps.env);
+	const target = ingestTarget(deps.env);
+	const url = telemetryUrl(deps.env, target);
+	const token = telemetryToken(url, deps.env, url, target);
 	if (token === null) throw new Error(notSignedIn(url));
 	const remote = readRemote(root, "origin");
 	const origin = remote === null ? null : remoteRepository(remote).repository;

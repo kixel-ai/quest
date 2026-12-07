@@ -66,9 +66,11 @@ export function ingestTarget(env: NodeJS.ProcessEnv): Target | null {
 	return named === "" ? readTarget(ingestPath(env)) : null;
 }
 
-/** The telemetry endpoint prefix also keys local queues to the credential's intended destination. */
-export function telemetryUrl(env: NodeJS.ProcessEnv): string {
-	const target = ingestTarget(env);
+/**
+ * The telemetry endpoint prefix also keys local queues to the credential's intended destination. A caller deciding
+ * from several reads passes one `target`, so an `ingest.json` edit between them cannot split its decision.
+ */
+export function telemetryUrl(env: NodeJS.ProcessEnv, target = ingestTarget(env)): string {
 	return target ? target.url + "/ingest" : kixelUrl(env);
 }
 
@@ -79,8 +81,12 @@ export const telemetryRecovery = (url: string) =>
 		: "`quest login` signs in again";
 
 /** Resolve the token for `url`, allowing production Worker records to move to configured ingest. */
-export function telemetryToken(url: string, env: NodeJS.ProcessEnv, queuedFor = url): string | null {
-	const target = ingestTarget(env);
+export function telemetryToken(
+	url: string,
+	env: NodeJS.ProcessEnv,
+	queuedFor = url,
+	target = ingestTarget(env),
+): string | null {
 	if (target)
 		return url === target.url + "/ingest" && (queuedFor === url || queuedFor === KIXEL_QUEST) ? target.token : null;
 	return queuedFor !== url || url.endsWith("/ingest") ? null : tokenFor(url, env);

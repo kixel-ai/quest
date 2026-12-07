@@ -749,6 +749,21 @@ test("the uploader backs off on 404 and 503, honours Retry-After, expires week-o
 	expect(stale.posted).toHaveLength(1);
 });
 
+test("a 401 keeps the queue when the ingest server changed while the post was in flight, even with the same token", async () => {
+	const host = optedIn([
+		() => {
+			host.env.QUEST_INGEST_URL = "https://other.example";
+			return new Response("bad token", { status: 401 });
+		},
+	]);
+	await hostMetricsPass(host.deps);
+	host.clock.now = T0 + HOUR + 5_000;
+	await hostMetricsPass(host.deps);
+	expect(host.posted).toHaveLength(1);
+	expect(host.queue()).toHaveLength(1);
+	expect(existsSync(join(metricsDirectory(host.env), "refused"))).toBe(false);
+});
+
 test("a clock stepped back before the open hour drops it instead of failing every pass", async () => {
 	const host = optedIn();
 	host.clock.now = T0 + 2 * HOUR + 5_000;
