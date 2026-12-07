@@ -39,7 +39,7 @@ run = "bun run tsc"
 # The visibility server, which runs on Bun and so takes Bun's types.
 [tests.tsc-server]
 tier = "gate"
-paths = ["packages/cache/src/shared/", "packages/server/", "packages/cli/", "packages/core/", "tsconfig.json"]
+paths = ["packages/cache/src/shared/", "packages/server/", "packages/cli/", "packages/core/", "tsconfig.json", "test/stubs.ts"]
 run = "bun run tsc -p packages/server"
 
 # The Worker-safe readers, held to narrower types than the root project's.
@@ -100,8 +100,9 @@ run = "bun run test"
 # ClickHouse (the dev shell's), and `quest query` through them.
 [tests.test-server]
 tier = "gate"
-# The CLI is in its paths since the tests run the `quest` binary; the root bunfig.toml preloads test/.
-paths = ["packages/cache/src/shared/", "packages/server/", "packages/cli/", "packages/core/", "bunfig.toml", "test/preload.ts", "test/state.ts", "test/temp.ts", "test/budget.ts"]
+# The CLI is in its paths since the tests run the `quest` binary; the root bunfig.toml preloads test/, and the
+# ClickHouse fixture's test imports test/stubs.ts.
+paths = ["packages/cache/src/shared/", "packages/server/", "packages/cli/", "packages/core/", "bunfig.toml", "test/preload.ts", "test/state.ts", "test/temp.ts", "test/budget.ts", "test/stubs.ts"]
 run = "bun test --timeout 60000 packages/server"
 
 # The installed lifecycle of both builds, in parallel: the bundle, dist/quest.js, and the compiled dist/quest.
