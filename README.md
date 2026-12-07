@@ -2193,29 +2193,24 @@ This repository's nightly `windows.yml` calls `platform.yml` for its own
 
 ## Share flake boilerplate with quest.lib.mkFlake
 
-`quest.lib.mkFlake` builds a repository's per-system flake outputs, so its
-`flake.nix` pins only `nixpkgs` and `quest`:
+`quest.lib.mkFlake` builds a repository's per-system flake outputs with
+auto-detected language toolchains and formatters, so its `flake.nix` pins only
+`quest` (with `nixpkgs.follows = "quest/nixpkgs"` so shared build caches align):
 
 ```nix
 {
   inputs = {
-    nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
-    quest = {
-      url = "github:kixel-ai/quest";
-      inputs.nixpkgs.follows = "nixpkgs";
-    };
+    nixpkgs.follows = "quest/nixpkgs";
+    quest.url = "github:kixel-ai/quest";
   };
 
   outputs =
     { self, nixpkgs, quest }:
     quest.lib.mkFlake {
       inherit self nixpkgs;
-      # A treefmt-nix module; nixfmt is on unless it sets programs.nixfmt.enable = false.
-      fmt.programs.rustfmt.enable = true;
       perSystem =
         { pkgs, system }:
         {
-          shell.packages = [ pkgs.cargo pkgs.just ];  # pkgs.mkShell's arguments
           packages.default = pkgs.callPackage ./package.nix { };
         };
     };
@@ -2227,7 +2222,21 @@ It adds to what `perSystem` returns, for each of `systems` (`x86_64-linux`,
 `overlays`:
 
 - `devShells.default`, `pkgs.mkShell` called with `shell`, holding `quest`,
-  `mise`, the repository's `treefmt`, and `util-linux` on Linux for `flock`.
+  `mise`, the repository's `treefmt`, base developer tools (`just`, `jq`, `git`,
+  `gh`, `direnv`, `shellcheck`, `shfmt`, `nixfmt`, `taplo`, plus `actionlint`
+  and `zizmor` when `.github/` exists, and `util-linux` on Linux for `flock`),
+  and auto-detected language presets:
+  - **Rust** (`Cargo.toml`, override with `rust = false` or `{ toolchain, profile, extensions, targets, tools }`):
+    adds `rust-overlay`'s toolchain from `rust-toolchain.toml` (defaulting to
+    `minimal` with `rustfmt`, `clippy`, `rust-src`, `rust-analyzer`, and
+    `llvm-tools`, or `stable.latest` when absent), `cargo-nextest`,
+    `cargo-deny`, `cargo-shear`, and `cargo-sort`, and enables `treefmt`'s
+    `rustfmt` using that toolchain.
+  - **TypeScript / JS** (`package.json` or `tsconfig.json`, override with
+    `ts = false` or `{ bun, biome }`): adds `bun`, plus `biome` (and
+    `treefmt`'s `biome`) when `biome.jsonc` or `biome.json` exists.
+  - **Python** (`pyproject.toml`, override with `python = false` or
+    `{ uv, ruff }`): adds `uv` and `ruff` (and `treefmt`'s `ruff-format`).
   It sets `QUEST_DEV_SHELL` to the nearest
   directory up holding `flake.nix`, so `quest test` and `quest fmt` run
   there without entering the shell again once they confirm its toolchain is
@@ -2238,7 +2247,9 @@ It adds to what `perSystem` returns, for each of `systems` (`x86_64-linux`,
   bare `cargo` compiles through mbx; without
   mbx or its shim, the toolchain's Cargo stays first.
   `perSystem`'s `quest` replaces the `quest` package.
-- `formatter`, the same `treefmt`, which `nix fmt` runs.
+- `formatter`, the same `treefmt` (with `nixfmt`, `shfmt`, `taplo`, and any
+  detected language formatters enabled via `lib.mkDefault`, customizable via
+  `fmt`), which `nix fmt` runs.
 - `checks.quest`, which runs `quest check`, `quest.toml` and `nixConfig`
   included, on the flake's source; a `checks` entry of the same name replaces
   it.

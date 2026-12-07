@@ -741,6 +741,15 @@ test("PreToolUse lazily injects matching topic packs once per session and resets
 		["s-read-rs", "src/lib.rs", ["rust"]],
 		["s-read-ts", "src/app.ts", ["ts"]],
 		["s-read-ffi", "rs/moq-ffi/src/lib.rs", ["rust", "uniffi"]],
+		["s-read-py", "scripts/tool.py", ["python"]],
+		["s-read-pyproject", "pyproject.toml", ["python"]],
+		["s-read-sh", "scripts/check.sh", ["shell"]],
+		["s-read-envrc", ".envrc", ["shell"]],
+		["s-read-githook", ".githooks/pre-push", ["shell"]],
+		["s-read-workflow", ".github/workflows/ci.yml", ["ci"]],
+		["s-read-quest-toml", "quest.toml", ["ci"]],
+		["s-read-docs", "docs/getting-started.md", ["docs"]],
+		["s-read-doc", "doc/guide.md", ["docs"]],
 	] as const) {
 		expect(JSON.parse(read(session_id, file))).toEqual({
 			hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: contextPacks(pack) },
@@ -910,7 +919,7 @@ test("Codex gets every rule file: unconditional ones at session start, path-scop
 	expect(patch("Update File: src/other.rs")).toBe("");
 	// Relative globs match the checkout-relative path, braces included, from a cwd below the root, deletions too.
 	expect(patch("Delete File: ../app.tsx")).toBe(`${contextPacks(["ts"])}\n# Repo ts\n`);
-	expect(patch(`Add File: ${join(root, "docs", "guide.md")}`)).toBe("# Agents docs\n");
+	expect(patch(`Add File: ${join(root, "docs", "guide.md")}`)).toBe(`${contextPacks(["docs"])}\n# Agents docs\n`);
 	// Compaction summarizes the rules away, so they load again; resuming keeps them.
 	start(true, "resume");
 	expect(patch("Update File: src/lib.rs")).toBe("");
@@ -923,7 +932,7 @@ test("Claude Code gets only the rule files outside .claude/rules, which it loads
 	expect(start(false)).toBe(CONTEXT);
 	expect(claude("Read", "src/lib.rs")).toBe(contextPacks(["rust"]));
 	expect(claude("Edit", "../app.ts")).toBe(contextPacks(["ts"]));
-	expect(claude("Read", "../../docs/guide.md")).toBe("# Agents docs\n");
+	expect(claude("Read", "../../docs/guide.md")).toBe(`${contextPacks(["docs"])}\n# Agents docs\n`);
 	// A relative glob never matches a file outside the checkout.
 	expect(claude("Read", join(tempDir(), "docs", "x.md"))).toBe("");
 	plant({
@@ -1141,7 +1150,7 @@ test("~/.agents/repo-rules load only where repos names the checkout's GitHub ori
 	expect(start(false)).toBe(`${CONTEXT}${skipped}\n# Exact\n\n# Org\n`);
 	expect(start(true)).toBe(`${CONTEXT}${skipped}\n# User always\n\n# Exact\n\n# Org\n`);
 	// `repos:` composes with `paths:`: both must match.
-	expect(claude("Read", "../../docs/guide.md")).toBe("# Agents docs\n\n# Scoped docs\n");
+	expect(claude("Read", "../../docs/guide.md")).toBe(`${contextPacks(["docs"])}\n# Agents docs\n\n# Scoped docs\n`);
 	// Misplaced `repos:` in any other rules directory is an error, never a global rule.
 	plant({
 		[join(home, ".agents", "rules", "leak.md")]: "---\nrepos: kixel-ai/quest\n---\n# Leak\n",

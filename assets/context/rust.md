@@ -4,11 +4,14 @@
 - Prefer typed units (`Duration`, newtypes, enums) over bare numbers, borrowed slices/strings for read-only inputs, and consuming `self` + `Drop` over forgettable `close()` methods.
 - Derive `Serialize`/`Deserialize` (with `serde_with`) instead of hand-writing duplicate wire shapes; keep internal modules private and re-export flat.
 - In `poll_*`, use `ready!` (with `?` for `Result`) instead of matching `Poll::Pending`, preserving wakeups and cancellation.
-- Apply `#[non_exhaustive]` deliberately to extensible public enums and `Config`-style structs; append new variants to public fieldless enums so discriminants stay stable.
+- Apply `#[non_exhaustive]` deliberately to extensible public enums, `Config`-style structs, and returned event/item types (including struct variants); append new variants to public fieldless enums so discriminants stay stable.
 - Use `{ workspace = true }` for workspace dependencies (except path-only internal dev-dependencies for publishing).
 - Keep default features free of heavy builds or system libraries; gate the dependency, not the logic, so tests stay in the merge gate.
-- Put unit tests inline (`#[cfg(test)] mod tests`) with mocked time, and session/transport tests in `tests/`. Run tests through the repository's own test command where it has one (such as `just test`).
-- Mark a state terminal only after its fallible work succeeds, and keep each piece of shared state under one lock.
+- Put unit tests inline (`#[cfg(test)] mod tests`) with mocked time, and session/transport tests in `tests/`. Run tests through the repository's own test command where it has one (such as `just test`); treat a `SLOW` nextest test as a bug to fix, not a threshold to raise.
+- Mark a state terminal only after its fallible work succeeds, and keep each piece of shared state under one lock; where a lock-free atomic mirrors locked state, publish it with `Release` before dropping the write guard and read the same predicate in paired `poll_*` checks.
 - Branch on typed errors or documented codes, never on error message text.
 - Use no sentinel values. Enforce policy where objects are created rather than adding flags to bypass it, and prefer opinionated defaults over config.
 - Comment every `unsafe` block with the invariant it relies on, and test that invariant where other code could break it.
+- Suppress lints with `#[expect(..., reason = "...")]` rather than bare `#[allow(...)]`, and never use `#[doc(hidden)]` to hide undocumented public items (make them private, delete them, or document them).
+- Never bake checkout paths at compile time with `env!("CARGO_MANIFEST_DIR")` outside `include!` (it busts shared build caches across worktrees; read `std::env::var_os` at runtime), and never mutate process-wide env (`set_var`/`remove_var`); pass values down or spawn a child process.
+- Never commit `[patch]` or `.cargo/config.toml` `paths` overrides; test unpublished cross-repo changes with untracked `cargo --config`. Never put scratch files in `target/` (build output may live outside the checkout).
