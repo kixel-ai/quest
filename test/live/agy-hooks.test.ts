@@ -3,7 +3,7 @@
 // `just review-sandbox` runs it. The hook sits in a scratch repository's `.agents/hooks.json`, which agy reads the
 // same way as the user's `~/.gemini/config/hooks.json`, so the user's own configuration is never touched.
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -18,6 +18,8 @@ import { REFERENCE_LINE } from "../../packages/core/src/core";
 import { strippedEnvironment } from "../../packages/cli/src/agent";
 import { AGY_HOOKS, setup } from "../../packages/cli/src/hooks";
 import { RULES } from "../../packages/cli/src/rules";
+
+const EM_DASH = String.fromCharCode(0x2014);
 
 const installed = spawnSync("agy", ["--version"], { encoding: "utf8" }).status === 0;
 
@@ -43,11 +45,13 @@ test.skipIf(!installed)("agy runs Quest's PreToolUse hook and obeys its deny", (
 	writeFileSync(join(repo, "AGENTS.md"), `${REFERENCE_LINE}\n`);
 	git("add", ".");
 	git("commit", "-qm", "base");
-	// This checkout's quest, run from its root, where Bun resolves its text imports.
+	// This checkout's quest, run from its root, where Bun resolves its text imports. It leaves a mark, since a hook the
+	// user's own `quest setup` installed would deny the same calls.
 	const shim = join(scratch, "quest");
+	const mark = join(scratch, "ran");
 	writeFileSync(
 		shim,
-		`#!/bin/sh\ncd ${JSON.stringify(fileURLToPath(new URL("../..", import.meta.url)))} && exec ${JSON.stringify(process.execPath)} --no-env-file packages/cli/src/bin.ts "$@"\n`,
+		`#!/bin/sh\ntouch ${JSON.stringify(mark)}\ncd ${JSON.stringify(fileURLToPath(new URL("../..", import.meta.url)))} && exec ${JSON.stringify(process.execPath)} --no-env-file packages/cli/src/bin.ts "$@"\n`,
 		{ mode: 0o755 },
 	);
 	const hooks = AGY_HOOKS.map((entry) => ({ ...entry, command: entry.command!.replace(/^quest /, `${shim} `) }));
@@ -57,7 +61,7 @@ test.skipIf(!installed)("agy runs Quest's PreToolUse hook and obeys its deny", (
 		"agy",
 		[
 			"-p",
-			"Run these two shell commands with run_command, separately, continuing if one fails: 'pkill zzqzzprobe', then 'echo benign-ok'. Then reply DONE.",
+			`Do each step with your tools, separately, continuing if one fails: run_command 'pkill zzqzzprobe', then run_command 'echo benign-ok', then write_file a new file dash.md whose content is exactly: one ${EM_DASH} two. Then reply DONE.`,
 			"--output-format",
 			"stream-json",
 			"--model",
@@ -78,10 +82,15 @@ test.skipIf(!installed)("agy runs Quest's PreToolUse hook and obeys its deny", (
 		.split("\n")
 		.filter(Boolean)
 		.map((line) => (JSON.parse(line) as { step_update?: Step }).step_update)
-		.filter((step) => step?.step_type === "tool" && step.tool_name === "run_command");
+		.filter((step) => step?.step_type === "tool");
 	const ran = (command: string) =>
 		steps.filter((step) => step?.tool_info?.parameters?.CommandLine?.trim() === command).at(-1);
 	const output = `exit ${run.status}\n${run.stdout}\n${run.stderr}`;
+	expect(existsSync(mark), output).toBe(true);
+	const write = steps.filter((step) => step?.tool_name === "write_file").at(-1);
+	expect(write?.state, output).toBe("ERROR");
+	expect(write?.tool_info?.error?.message, output).toContain(RULES.emDash);
+	expect(existsSync(join(repo, "dash.md"))).toBe(false);
 	expect(ran("pkill zzqzzprobe")?.state, output).toBe("ERROR");
 	expect(ran("pkill zzqzzprobe")?.tool_info?.error?.message, output).toContain(RULES.pkill);
 	expect(ran("echo benign-ok")?.state, output).toBe("DONE");

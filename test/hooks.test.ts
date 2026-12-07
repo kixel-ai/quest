@@ -143,7 +143,12 @@ test("Codex's hooks file gets its hooks and their settings, but no timeout", () 
 
 test("setup configures Codex only where its home exists", () => {
 	const home = tempDir();
-	const env = { HOME: home, CLAUDE_CONFIG_DIR: join(home, "claude"), CODEX_HOME: join(home, "codex") };
+	const env = {
+		HOME: home,
+		USERPROFILE: home,
+		CLAUDE_CONFIG_DIR: join(home, "claude"),
+		CODEX_HOME: join(home, "codex"),
+	};
 	expect(targets(env).map((target) => target.name)).toEqual(["Claude Code"]);
 	mkdirSync(env.CODEX_HOME);
 	expect(targets(env).map((target) => target.path)).toEqual([
@@ -177,11 +182,21 @@ test("Antigravity's hooks file gets Quest's named hook in place, keeping the oth
 	writeFileSync(path, JSON.stringify({ [AGY_HOOK_NAME]: [] }));
 	expect(() => setup(agy)).toThrow(`${path}: ${AGY_HOOK_NAME} is not an object`);
 	expect(read(path)).toEqual({ [AGY_HOOK_NAME]: [] });
+	// A hook of the user's own under Quest's name is neither replaced nor removed.
+	const own = { [AGY_HOOK_NAME]: { PreToolUse: [{ matcher: "*", hooks: [{ command: "./mine.sh" }] }] } };
+	writeFileSync(path, JSON.stringify(own));
+	for (const remove of [false, true]) expect(() => setup(agy, { remove })).toThrow("rename it");
+	expect(read(path)).toEqual(own);
 });
 
 test("setup configures Antigravity only where its config directory exists", () => {
 	const home = tempDir();
-	const env = { HOME: home, CLAUDE_CONFIG_DIR: join(home, "claude"), CODEX_HOME: join(home, "codex") };
+	const env = {
+		HOME: home,
+		USERPROFILE: home,
+		CLAUDE_CONFIG_DIR: join(home, "claude"),
+		CODEX_HOME: join(home, "codex"),
+	};
 	expect(targets(env).map((target) => target.kind)).toEqual(["claude"]);
 	mkdirSync(join(home, ".gemini", "config"), { recursive: true });
 	expect(targets(env).map((target) => [target.kind, target.path])).toEqual([
@@ -659,6 +674,8 @@ test("Antigravity's PreToolUse checks its file writes, edits, and question dialo
 	const ask = (options: string[]) => call("ask_question", { questions: [{ question: "Which?", options }] });
 	expect(agyDenial(ask(["Keep it", "Drop it"]))).toBe(RULES.recommend);
 	expect(ask(["Keep it (Recommended)", "Drop it"])).toBe("");
+	// Antigravity's own tool description puts the mark first.
+	expect(ask(["(Recommended) Keep it", "Drop it"])).toBe("");
 	// Reading is never checked.
 	expect(call("read_file", { Path: "/tmp/x" })).toBe("");
 });
@@ -666,6 +683,8 @@ test("Antigravity's PreToolUse checks its file writes, edits, and question dialo
 test("Antigravity's PreToolUse lets everything through outside Quest, and denies when it cannot check", () => {
 	const outside = checkout(null);
 	expect(agyHook(agyInput(outside, "run_command", { CommandLine: "pkill node" }))).toBe("");
+	// A payload Quest cannot read passes outside Quest too.
+	expect(agyHook(JSON.stringify({ hookEventName: "PreToolUse", cwd: outside, tool_call: {} }))).toBe("");
 	const cwd = checkout(`${REFERENCE_LINE}\n`);
 	const failed = (text: string, why: string) => {
 		const reason = agyDenial(agyHook(text));
@@ -675,6 +694,14 @@ test("Antigravity's PreToolUse lets everything through outside Quest, and denies
 	failed("{ nope", "JSON");
 	failed(JSON.stringify({ hookEventName: "SessionStart", cwd }), "handles only PreToolUse, not SessionStart");
 	failed(JSON.stringify({ hookEventName: "PreToolUse", cwd }), "toolCall.name");
+	// Antigravity before 1.5.4 names no cwd, so no repository can be told apart.
+	failed(JSON.stringify({ toolCall: { name: "run_command", args: {} } }), "upgrade Antigravity to 1.5.4 or later");
+	// A renamed argument would let the call through unchecked.
+	failed(agyInput(cwd, "run_command", { Command: "pkill node" }), "run_command has no CommandLine argument");
+	failed(
+		agyInput(cwd, "edit_file", { Path: "a", TargetContent: "x" }),
+		"edit_file has no Edits|Replacement argument",
+	);
 	failed(
 		JSON.stringify({ hookEventName: "PreToolUse", cwd, toolCall: { name: "run_command", args: [] } }),
 		"toolCall.args",

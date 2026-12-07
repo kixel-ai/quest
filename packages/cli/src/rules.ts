@@ -157,14 +157,14 @@ function questCalls(line: string): string[][] {
 export const RECOMMENDED = /\(recommended\)\s*$/i;
 
 /** Whether a question tool's input asks a question of two or more options without marking one recommended. */
-function unrecommended(input: Record<string, unknown>): boolean {
+function unrecommended(input: Record<string, unknown>, recommended: RegExp): boolean {
 	if (!Array.isArray(input.questions)) return false;
 	return input.questions.some((question: unknown) => {
 		const options = (question as { options?: unknown } | null)?.options;
 		if (!Array.isArray(options) || options.length < 2) return false;
 		return !options.some((option: unknown) => {
 			const label = typeof option === "string" ? option : (option as { label?: unknown } | null)?.label;
-			return typeof label === "string" && RECOMMENDED.test(label);
+			return typeof label === "string" && recommended.test(label);
 		});
 	});
 }
@@ -238,8 +238,11 @@ export function broken(call: ToolCall): string[] {
 		case "AskUserQuestion":
 		case "request_user_input":
 		case "request_user_input_async":
+			if (unrecommended(call.input, RECOMMENDED)) found.add("recommend");
+			break;
+		// Antigravity's own tool description has the model put `(Recommended)` first, so either end counts.
 		case "ask_question":
-			if (unrecommended(call.input)) found.add("recommend");
+			if (unrecommended(call.input, /^\s*\(recommended\)|\(recommended\)\s*$/i)) found.add("recommend");
 			break;
 	}
 	return (Object.keys(RULES) as Rule[])

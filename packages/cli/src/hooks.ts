@@ -152,7 +152,9 @@ export function targets(env: NodeJS.ProcessEnv = process.env): Target[] {
 	const codexHome = env.CODEX_HOME || join(homedir(), ".codex");
 	if (existsSync(codexHome))
 		found.push({ kind: "codex", name: "Codex", path: join(codexHome, "hooks.json"), hooks: CODEX_HOOKS });
-	const agyConfig = join(env.HOME || homedir(), ".gemini", "config");
+	// Where agy, a Go program, finds the home directory: USERPROFILE on Windows, even where Git Bash sets HOME.
+	const agyHome = (process.platform === "win32" ? env.USERPROFILE : env.HOME) || homedir();
+	const agyConfig = join(agyHome, ".gemini", "config");
 	if (existsSync(agyConfig))
 		found.push({ kind: "agy", name: "Antigravity", path: join(agyConfig, "hooks.json"), hooks: AGY_HOOKS });
 	return found;
@@ -267,6 +269,15 @@ function write(path: string, settings: Json): void {
 function withNamedHook(settings: Json, entries: readonly HookEntry[], path: string): Json {
 	const current = settings[AGY_HOOK_NAME];
 	if (current !== undefined && !isObject(current)) throw new Error(`${path}: ${AGY_HOOK_NAME} is not an object`);
+	// A handler of the user's own under Quest's name is never replaced or removed.
+	const handlers = Object.values(current ?? {})
+		.filter(Array.isArray)
+		.flat()
+		.flatMap((item: unknown) => (isObject(item) && Array.isArray(item.hooks) ? item.hooks : [item]));
+	if (handlers.some((handler) => !isObject(handler) || handler.command !== AGY_HOOK_COMMAND))
+		throw new Error(
+			`${path}: the hook named ${AGY_HOOK_NAME} runs commands other than \`${AGY_HOOK_COMMAND}\`; rename it`,
+		);
 	const named: Json = {};
 	for (const { event, matcher, command = HOOK_COMMAND, settings: extra } of entries) {
 		const handler = { type: "command", command, ...extra };
@@ -608,12 +619,24 @@ export async function runHook(input: unknown, deps: HookDependencies): Promise<s
 }
 
 /**
+ * The arguments `broken` reads from each Antigravity tool it checks, `|` joining alternatives, so a renamed one denies
+ * the call instead of letting it through unchecked.
+ */
+const AGY_ARGUMENTS: Record<string, readonly string[]> = {
+	run_command: ["CommandLine"],
+	write_file: ["Path", "Content"],
+	edit_file: ["Path", "Edits|Replacement"],
+	ask_question: ["questions"],
+};
+
+/**
  * What `quest hook --agy` prints for the Antigravity hook input in `text`: in a
  * repository that uses Quest, a PreToolUse deny naming each rule the call
  * breaks, as `hook` gives Claude Code and Codex, and otherwise nothing, which
  * lets the call through. Antigravity runs a call whose hook fails, exits
  * nonzero, or prints something other than JSON, so a failure here denies the
- * call instead, naming why. It also denies on an empty object or decision, so
+ * call instead, naming why, in a repository that uses Quest, or in any when
+ * the input names no cwd. It also denies on an empty object or decision, so
  * nothing is printed to let a call through.
  */
 export function agyHook(text: string): string {
@@ -623,17 +646,25 @@ export function agyHook(text: string): string {
 			cwd?: unknown;
 			toolCall?: { name?: unknown; args?: unknown } | null;
 		} | null;
-		if (value?.hookEventName !== "PreToolUse")
+		// Antigravity before 1.5.4 sends neither field, so no repository can be told apart.
+		if (typeof value?.cwd !== "string" || value.hookEventName === undefined)
+			throw new Error("the hook's input names no cwd or hookEventName; upgrade Antigravity to 1.5.4 or later");
+		// Only a repository that uses Quest has its calls checked, or denied when they cannot be.
+		if (questRoot(value.cwd) === null) return "";
+		if (value.hookEventName !== "PreToolUse")
 			throw new Error(
-				`quest hook --agy handles only PreToolUse, not ${String(value?.hookEventName)}; run \`quest setup\` again to update your hooks`,
+				`quest hook --agy handles only PreToolUse, not ${String(value.hookEventName)}; run \`quest setup\` again to update your hooks`,
 			);
 		const call = value.toolCall;
-		if (typeof value.cwd !== "string" || typeof call?.name !== "string" || !isObject(call.args))
+		if (typeof call?.name !== "string" || !isObject(call.args))
 			throw new Error(
-				"expected an Antigravity PreToolUse hook's JSON input with cwd, toolCall.name, and toolCall.args",
+				"expected an Antigravity PreToolUse hook's JSON input with toolCall.name and toolCall.args",
 			);
-		if (questRoot(value.cwd) === null) return "";
-		const rules = broken({ tool: call.name, input: call.args, cwd: value.cwd });
+		const args = call.args;
+		const missing = (AGY_ARGUMENTS[call.name] ?? []).filter((key) => !key.split("|").some((k) => k in args));
+		if (missing.length > 0)
+			throw new Error(`${call.name} has no ${missing.join(" or ")} argument; upgrade Quest for this Antigravity`);
+		const rules = broken({ tool: call.name, input: args, cwd: value.cwd });
 		return rules.length === 0 ? "" : JSON.stringify({ decision: "deny", reason: rules.join("\n") });
 	} catch (error) {
 		const reason = `quest hook --agy failed, so it denies this call: ${error instanceof Error ? error.message : String(error)}`;
