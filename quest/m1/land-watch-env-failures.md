@@ -2,7 +2,7 @@
 
 ## Goal
 
-Handle `cause: "environment"` and deterministic runner/infrastructure failures (`ENOSPC`, read-only cache/Nix mounts, runner startup failures) distinctly in `quest land watch` so it stops blindly re-queuing unchanged PRs three times and stops handing them back with `"run /quest-iterate before picking it again"`, instead pausing or alerting on the runner fault without blaming the PR.
+Handle `cause: "environment"` and trusted runner/infrastructure failures (`ENOSPC`, read-only cache/Nix mounts, runner pre-checkout failures) distinctly in `quest land watch` so it stops blindly re-queuing unchanged PRs three times and stops handing them back with `"run /quest-iterate before picking it again"`, backing off the affected pick (and pausing the queue only on a trusted runner-health signal, never on ambiguous job symptoms that an ordinary PR failure can trigger).
 
 Non-goals: fixing host-specific runner configurations (tracked in the host-configuration repository) or changing how genuine flaky tests are tracked and disabled.
 
@@ -10,12 +10,13 @@ Non-goals: fixing host-specific runner configurations (tracked in the host-confi
 
 Decided 2026-12-07 (maintainer, `/quest-plan` after observing a private runner's read-only Nix fetcher-locks mount and a public runner's `ENOSPC` cause `quest land watch` to re-queue an unchanged PR 3 times and then tell the maintainer to run `/quest-iterate`):
 
-- ✅ Classify runner/environment failures separately in `packages/cli/src/land-watch-fix.ts` and `packages/cli/src/land-watch.ts`, halting blind requeues and misdirected `/quest-iterate` handbacks.
+- ✅ Classify runner/environment failures separately in `packages/cli/src/land-watch-fix.ts` and `packages/cli/src/land-watch.ts`, halting blind requeues and misdirected `/quest-iterate` handbacks while avoiding false queue-wide pauses on ambiguous PR failures.
 
 Implementation notes:
 
 - In `packages/cli/src/land-watch-fix.ts`, distinguish `cause === "environment"` from `flaky` and `base`:
-  - Allow at most one quick retry when a different healthy runner might pick up the job, or detect deterministic runner-host errors (`No space left on device`, `Read-only file system`, missing/empty failed step logs from startup crashes) directly before spawning the LLM fixer.
-  - When a failure repeats with `cause === "environment"`, do not consume the PR's flaky-requeue budget and do not tell the user to run `/quest-iterate`; instead surface a clear runner-environment diagnostic on the PR (and via the daemon's alert/log channel) and back off watching the queue until the runner recovers or a manual retry is triggered.
-- Also log the fixer's stderr tail cleanly whenever the fixer process exits non-zero (instead of opaque `fixer crashed (exit 1)` handbacks).
-- Add unit tests in `test/land-fixer.test.ts` covering `environment` cause handling, deterministic runner-error detection, and non-zero fixer crash diagnostics.
+  - Never treat ambiguous symptoms alone (such as an empty log from a timed-out job, or a filesystem error inside a PR's own test step) as a queue-wide runner outage.
+  - Detect trusted pre-checkout / runner-harness environment failures (e.g., runner setup/Nix-shell failures before repo code executes, runner diag/step-summary `No space left on device`, read-only `/var/cache/github-runner-home/...`) or fixer `cause === "environment"`: allow at most one retry in case another healthy runner picks up the job, then back off the affected pick without consuming its flaky-requeue budget and without telling the user to run `/quest-iterate`.
+  - Pause the queue watcher (and emit an alert) only on a trusted runner-health signal, such as repeated pre-checkout runner-harness failures across two unrelated PRs on the same runner or an explicit runner-health check failure.
+- Surface the fixer's stderr tail cleanly whenever the fixer process exits non-zero (instead of opaque `fixer crashed (exit 1)` handbacks).
+- Add unit tests in `test/land-fixer.test.ts` covering `environment` cause backoff without `/quest-iterate` handbacks, ensuring timed-out empty logs and in-test filesystem errors do not pause unrelated picks, queue-wide pause only on trusted runner-health signals, and non-zero fixer crash diagnostics.
