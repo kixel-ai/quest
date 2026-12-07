@@ -1,13 +1,13 @@
 // The Round 2+ cross-check and tiebreaker of `quest review`: once both seats have reviewed a head, each seat judges,
 // anonymized, the findings its peer holds alone, and a finding the peer refutes goes to a scoped tiebreaker that
 // upholds or dismisses it. Only prompts, schemas, and rulings live here; `review.ts` runs the turns.
+import { RULINGS } from "@kixel-ai/quest-core/core";
+
 import type { Asked } from "./models";
 import type { Finding, Round, Skip } from "./review";
 
 /** How a seat judges a peer's finding: it holds, as a defect of its own or a new one, or it does not. */
 export const CROSS_VERDICTS = ["agree", "refute"] as const;
-/** How the tiebreaker rules on a disputed finding. */
-export const RULINGS = ["uphold", "dismiss"] as const;
 
 /** A seat's judgment of one peer finding, by its anonymized id. */
 export interface CrossRuling {

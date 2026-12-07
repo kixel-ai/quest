@@ -2967,11 +2967,25 @@ describe("posted review rounds", () => {
 					finding: 1,
 					...finding,
 					body: "The loop stops one short of the last widget.",
-					refutation: "The bound is inclusive.",
-					reviewerReply: "It is exclusive.",
+					writer: { refutation: "The bound is inclusive.", reviewerReply: "It is exclusive." },
+					peer: {
+						harness: "claude",
+						model: "claude-opus-5-5",
+						effort: "high",
+						session: "c1",
+						refutation: "The loop's bound is inclusive.",
+					},
+					ruling: {
+						harness: "claude",
+						model: "claude-fable-5-2",
+						effort: "high",
+						session: "t1",
+						verdict: "dismiss",
+						irreversible: false,
+						reason: "The bound is inclusive.",
+					},
 				},
 			].map(({ severity: _, ...dispute }) => dispute),
-			escalation: { cohort: "advisor-2026-11", arm: "A", startingLevel: "S", escalatedLevel: "M" },
 		};
 		// Arbitration refuted the pick's one finding, so the run passed with it; nothing of the run was stored before.
 		const refuted = {
