@@ -3341,7 +3341,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"a Quest worker launch in a call with shell `&` or under `nohup` or `setsid`, " +
 				"a wait using `tail --pid` on `/dev/null`, or a question dialog " +
 				"(Claude Code's AskUserQuestion, Codex's request_user_input, Antigravity's ask_question) with a question of two or more " +
-				"options none of which ends with `(Recommended)`. A force-push or rebase the " +
+				"options none of which ends with `(Recommended)` (or, for ask_question, whose own description puts it first, starts with it). A force-push or rebase the " +
 				`user asked for passes with the \`${USER_ASKED}\` prefix. ` +
 				"Claude Code's PreToolUse hook supplies the calling agent's ID to a standalone quest records route call. " +
 				"Codex's trusted PreToolUse hook saves a standalone routing call for its session outside the sandbox. " +

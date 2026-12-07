@@ -4109,7 +4109,8 @@ as the reason:
   starts with `QUEST_USER_ASKED=1` because the user asked for it;
 - a question dialog, Claude Code's `AskUserQuestion`, Codex's
   `request_user_input`, or Antigravity's `ask_question`, with a question of two
-  or more options none of which ends with `(Recommended)`.
+  or more options none of which ends with `(Recommended)` (for `ask_question`,
+  whose own tool description puts the mark first, starts or ends with it).
 
 Antigravity gets only this `PreToolUse` hook, running `quest hook --agy` on
 its `run_command`, `write_file`, `edit_file`, and `ask_question` calls, since
