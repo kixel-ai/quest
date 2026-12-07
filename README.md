@@ -3276,12 +3276,14 @@ runs to `/ingest/reviews`, and `quest land` reports queue transitions to
 once, at its first event) without waiting on them. The ingest server lists no
 repositories, so records and reviews still need this host's `quest login`:
 Kixel Quest's `GET /forge` decides which repositories they cover, and a
-refused or missing sign-in drops queued records as on Kixel Quest. Each queued
-upload, saved review runs included, stays with the destination it was queued
-for, so setting or clearing the ingest variables never sends it to the other.
-The installed sender reads its own environment, not the hooks', so give its
-service both variables too; records queued for a destination the sender does
-not post to wait, and the next stop says so once.
+refused or missing sign-in drops queued records as on Kixel Quest. With ingest
+configured, the sender drains records queued for the production Worker at
+`https://kixel.quest` to that ingest server and still checks eligibility at
+`https://kixel.quest/forge`. Point `QUEST_INGEST_URL` at the intended store
+before enabling ingest on a host with this backlog. Other queued uploads,
+including saved review runs, stay with their recorded destinations. Set both
+ingest variables for the hooks and for the installed sender service. Records
+that wait because of a destination mismatch are reported once at the next stop.
 
 `quest setup` installs `Stop`, `SubagentStop`, and `SessionEnd` hooks for Claude
 Code and Codex. They queue the session under `$XDG_STATE_HOME/quest/records`.
@@ -3289,7 +3291,7 @@ Code and Codex. They queue the session under `$XDG_STATE_HOME/quest/records`.
 children. In Codex it queues the child. One
 sender per user, `quest records sender`, sends the queue at startup and every
 15 minutes at low priority. Each pass scans transcripts at most once per
-destination, from the earliest eligible session start for that destination.
+queued destination, from its earliest eligible session start.
 Its service manager runs exactly one, so passes never overlap and a session's
 uploads reach the store in order:
 
@@ -3385,9 +3387,10 @@ stops it sent. If token-max skipped lines or the sender finds an unfinished last
 line in a session or its sub-agents, it keeps the stop for one more pass so the
 next upload can replace the partial record. A fully read transcript with unknown
 model pricing clears on the first successful upload. Hooks that fire during a
-pass leave their own entries for the next pass. A 401 or
-403 drops them and sends Kixel Quest nothing more until `quest login` signs in
-again; a token a new sign-in replaced during the pass keeps them queued.
+pass leave their own entries for the next pass. A 401 or 403 stops uploads
+using that credential until it changes. An ingest rejection keeps the
+production Worker backlog queued. For other rejected uploads, the sender drops
+the pending stops if the credential used for the upload is still current.
 Any other failure keeps them queued, and the next stop says so once. A failing
 repository retries on the first records pass after its backoff, which starts
 at one minute and doubles up to six hours. The sender checks for a missing token-max again on the next pass.

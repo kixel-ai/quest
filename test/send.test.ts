@@ -2467,22 +2467,195 @@ test("an ingest host whose Kixel Quest sign-in is refused drops its queued recor
 	expect(queue(stopped(root), env)).toEqual({ notices: [], queued: false });
 });
 
-test("records queued for another destination wait, and the sender says so once", async () => {
+test("records queued for the production Worker drain to configured ingest", async () => {
+	const worker = "https://kixel.quest";
+	const env = home();
+	writeTokens(env, { [worker]: "legacy", [URL_]: "other" });
+	const root = checkout();
+	for (const id of ["s1", "s2"]) {
+		expect(queue({ ...stopped(root), session: id }, { ...env, QUEST_KIXEL_URL: worker }).queued).toBe(true);
+	}
+	const backlog = pending(env);
+	expect(backlog).toHaveLength(2);
+	const ingest = "https://ingest.example";
+	const endpoint = `${ingest}/ingest/records`;
+	env.QUEST_INGEST_URL = ingest;
+	env.QUEST_INGEST_TOKEN = "expired";
+	const first = session("s1", "fix/x", { files: [transcript()] });
+	const second = session("s2", "quest/m0/a");
+	const { deps } = sender(env, 200, [first, second]);
+	const requests: string[] = [];
+	const uploads: RecordUpload[] = [];
+	deps.fetch = (async (input, init) => {
+		const url = String(input);
+		requests.push(url);
+		const token = new Headers(init?.headers).get("authorization");
+		if (url === `${worker}/forge`) {
+			expect(init?.method).toBe("GET");
+			expect(token).toBe("Bearer legacy");
+			return Response.json({ login: "me", repositories: ["acme/proj"] });
+		}
+		expect(url).toBe(endpoint);
+		expect(init?.method).toBe("POST");
+		if (token === "Bearer expired") return new Response("", { status: 401 });
+		expect(token).toBe("Bearer static");
+		const upload = parseUpload(JSON.parse(String(init?.body)));
+		expect(upload.repositoryId).toBe(1001);
+		uploads.push(upload);
+		return Response.json({ rows: {} });
+	}) as typeof fetch;
+	const batch = { endpoint, repository: "acme/proj", records: 2, decisions: 0 };
+	expect(await sendPass(deps)).toEqual([{ ...batch, refused: true }]);
+	expect(pending(env)).toEqual(backlog);
+	expect(await sendPass(deps)).toEqual([]);
+	expect(pending(env)).toEqual(backlog);
+	env.QUEST_INGEST_TOKEN = "static";
+	expect(await sendPass(deps)).toEqual([{ ...batch, refused: false }]);
+	expect(uploads[0]?.records.map(({ session }) => session).sort()).toEqual(["s1", "s2"]);
+	expect(pending(env)).toEqual([]);
+	expect(await sendPass(deps)).toEqual([]);
+	expect(requests).toEqual([`${worker}/forge`, endpoint, `${worker}/forge`, endpoint]);
+
+	// A new stop queued directly to ingest sees the migrated session's PR and queues its resend to ingest.
+	const third = later(env, root, "s3");
+	const pr = opened(9, "fix/x", "2026-11-06T13:30:00Z");
+	const next = sender(env, 200, [first, second, third], () => {}, [pr]);
+	next.clock.now = Date.parse("2026-11-06T14:00:00Z");
+	const forge = next.deps.fetch;
+	next.deps.fetch = ((input, init) =>
+		String(input) === `${URL_}/forge` ? forge(input, init) : deps.fetch(input, init)) as typeof fetch;
+	await sendPass(next.deps);
+	expect(uploads[1]?.records.map((r) => r.session)).toEqual(["s3"]);
+	expect(pending(env)).toHaveLength(1);
+	await sendPass(next.deps);
+	expect(uploads[2]?.records.map((r) => [r.session, r.pulls])).toEqual([["s1", [9]]]);
+	expect(pending(env)).toEqual([]);
+});
+
+test("a migrated stop retried for its unfinished transcript waits, as the cutover backlog does, on a refused ingest credential", async () => {
+	const worker = "https://kixel.quest";
+	const env = home();
+	writeTokens(env, { [worker]: "legacy", [URL_]: "other" });
+	const root = checkout();
+	expect(queue(stopped(root), { ...env, QUEST_KIXEL_URL: worker }).queued).toBe(true);
+	const backlog = pending(env);
+	const ingest = "https://ingest.example";
+	const endpoint = `${ingest}/ingest/records`;
+	env.QUEST_INGEST_URL = ingest;
+	env.QUEST_INGEST_TOKEN = "static";
+	const file = transcript();
+	appendFileSync(file, '{"type":"assistant"');
+	const s1 = session("s1", "quest/m0/a", { cwd: root, files: [file], complete: false });
+	const { deps } = sender(env, 200, [s1]);
+	const tokens: (string | null)[] = [];
+	deps.fetch = (async (input, init) => {
+		const url = String(input);
+		// Its eligibility stays with the production Worker it was queued for.
+		if (url === `${worker}/forge`) return Response.json({ login: "me", repositories: ["acme/proj"] });
+		expect(url).toBe(endpoint);
+		const token = new Headers(init?.headers).get("authorization");
+		tokens.push(token);
+		return token === "Bearer static" ? Response.json({ rows: {} }) : new Response("", { status: 401 });
+	}) as typeof fetch;
+	// The unfinished transcript gives the harness another pass to finish writing.
+	await sendPass(deps);
+	expect(pending(env)).toEqual(backlog);
+	env.QUEST_INGEST_TOKEN = "expired";
+	await sendPass(deps);
+	expect(pending(env)).toEqual(backlog);
+	await sendPass(deps);
+	expect(pending(env)).toEqual(backlog);
+	env.QUEST_INGEST_TOKEN = "static";
+	await sendPass(deps);
+	expect(pending(env)).toEqual([]);
+	expect(tokens).toEqual(["Bearer static", "Bearer expired", "Bearer static"]);
+});
+
+test.each([
+	["after", "a.json", "z.json"],
+	["before", "z.json", "a.json"],
+])(
+	"a session queued to both the production Worker and ingest keeps the PR either copy recorded, uploaded %s the pinned copy",
+	async (_order, first, last) => {
+		const worker = "https://kixel.quest";
+		const ingest = "https://ingest.example";
+		const endpoint = `${ingest}/ingest/records`;
+		const env = home();
+		writeTokens(env, { [worker]: "legacy", [URL_]: "other" });
+		const root = checkout();
+		const start = Date.parse("2026-11-06T10:00:00Z");
+		const reviewed = { harness: "claude", session: "rev", cwd: root, start, role: "reviewing" as const };
+		// Recorded before its PR opened, then resumed after cutover and recorded on it.
+		expect(queue({ ...reviewed, pull: null, branch: "wip/q" }, { ...env, QUEST_KIXEL_URL: worker }).queued).toBe(
+			true,
+		);
+		const [unpinned] = pending(env);
+		const hooks = { ...env, QUEST_INGEST_URL: ingest, QUEST_INGEST_TOKEN: "static" };
+		expect(queue({ ...reviewed, pull: "https://github.com/acme/proj/pull/8", branch: "fix/y" }, hooks).queued).toBe(
+			true,
+		);
+		const [pinned] = pending(env).filter((name) => name !== unpinned);
+		// Queues are read in file order, which decides which copy's pass uploads last.
+		const dir = join(env.XDG_STATE_HOME!, "quest", "records", "pending");
+		renameSync(join(dir, pinned!), join(dir, first));
+		renameSync(join(dir, unpinned!), join(dir, last));
+		env.QUEST_INGEST_URL = ingest;
+		env.QUEST_INGEST_TOKEN = "static";
+		const pr = opened(8, "fix/y", "2026-11-06T11:30:00Z");
+		const { deps } = sender(env, 200, [session("rev", "kix-review/1")], () => {}, [pr]);
+		const uploads: RecordUpload[] = [];
+		deps.fetch = (async (input, init) => {
+			const url = String(input);
+			if (url === `${worker}/forge` || url === `${URL_}/forge`)
+				return Response.json({ login: "me", repositories: ["acme/proj"] });
+			expect(url).toBe(endpoint);
+			uploads.push(parseUpload(JSON.parse(String(init?.body))));
+			return Response.json({ rows: {} });
+		}) as typeof fetch;
+		await sendPass(deps);
+		expect(uploads.map((u) => u.records.map((r) => [r.session, r.pulls]))).toEqual([
+			[["rev", [8]]],
+			[["rev", [8]]],
+		]);
+		expect(pending(env)).toEqual([]);
+	},
+);
+
+test.each([
+	["custom Worker to ingest", undefined, "https://ingest.example"],
+	["distinct ingest origins", "https://staging.example", "https://ingest.example"],
+	["ingest to Worker", URL_, undefined],
+])("records wait across %s, and the sender says so once", async (_mode, from, to) => {
 	const env = home();
 	const root = checkout();
-	// The hooks post to ingest, but the sender's own environment names no ingest server.
-	expect(queue(stopped(root), { ...env, QUEST_INGEST_URL: URL_, QUEST_INGEST_TOKEN: "static" }).queued).toBe(true);
-	const { deps, uploads } = sender(env, 200, [session("s1", "quest/m0/a")]);
-	const said = () => queue(stopped(root), { ...env, QUEST_INGEST_URL: URL_, QUEST_INGEST_TOKEN: "static" }).notices;
-	await sendPass(deps);
+	const hooks = { ...env, QUEST_INGEST_URL: from, QUEST_INGEST_TOKEN: from ? "hook-token" : undefined };
+	if (to) {
+		env.QUEST_INGEST_URL = to;
+		env.QUEST_INGEST_TOKEN = "sender-token";
+	}
+	expect(queue(stopped(root), hooks).queued).toBe(true);
+	const before = pending(env);
+	const { deps, windows } = sender(env, 200, [session("s1", "quest/m0/a")]);
+	const requests: string[] = [];
+	deps.fetch = (async (input) => {
+		requests.push(String(input));
+		return Response.json({});
+	}) as typeof fetch;
+	const said = () => queue(stopped(root), hooks).notices;
+	expect(await sendPass(deps)).toEqual([]);
+	expect(pending(env)).toEqual(before);
 	expect(said()).toEqual([
-		expect.stringContaining(`session records queued for ${URL_}/ingest wait, since this sender posts to ${URL_}`),
+		expect.stringContaining(
+			`session records queued for ${from ? `${from}/ingest` : URL_} wait, since this sender posts to ${to ? `${to}/ingest` : URL_}`,
+		),
 	]);
 	// A later pass keeps the notice while they wait, which the stop hook does not repeat.
-	await sendPass(deps);
+	const waiting = pending(env);
+	expect(await sendPass(deps)).toEqual([]);
+	expect(pending(env)).toEqual(waiting);
 	expect(said()).toEqual([]);
-	expect(uploads).toEqual([]);
-	expect(pending(env).length).toBeGreaterThan(0);
+	expect(requests).toEqual([]);
+	expect(windows).toEqual([]);
 });
 
 test("ingest record posts fill up to the size limit exactly, leave out only a record over it alone, and drop only a refused post", async () => {
