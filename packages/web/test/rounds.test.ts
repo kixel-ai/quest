@@ -353,10 +353,8 @@ test("of a post's stale runs on a tapped diff, the later sent counts, whichever 
 			.bind(T, T, H),
 	]);
 	const reader = {
-		request: async (path: string, options: { accept?: string } = {}) =>
-			options.accept === undefined
-				? Response.json({ merge_base_commit: { sha: M } })
-				: new Response(path.endsWith(H) ? "answers\n" : "same diff\n"),
+		request: async () => Response.json({ merge_base_commit: { sha: M } }),
+		digest: async (path: string) => (path.endsWith(H) ? "answers" : "same diff"),
 	} as unknown as GitHubReader;
 	const status = { head: H, reviewRecord: null, risk: null } as unknown as Status;
 	const found = await counted(
@@ -396,12 +394,11 @@ test("a run gone stale for its risk file lets an older run of the same diff coun
 		record(4, "2:1:000000", D, "0".repeat(12), 2, "findings open"),
 	]);
 	const reader = {
-		request: async (path: string, options: { accept?: string } = {}) =>
+		request: async (path: string) =>
 			path.includes("/git/trees/refs/heads/main")
 				? Response.json({ tree: [{ path: "RISK.md", sha: R }] })
-				: options.accept === undefined
-					? Response.json({ merge_base_commit: { sha: M } })
-					: new Response(path.endsWith(D) ? "other diff\n" : "same diff\n"),
+				: Response.json({ merge_base_commit: { sha: M } }),
+		digest: async (path: string) => (path.endsWith(D) ? "other diff" : "same diff"),
 	} as unknown as GitHubReader;
 	const repo = { id: 9, owner: "moq-dev", name: "example" };
 	const look = (state: string, number = 1) =>

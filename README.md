@@ -134,7 +134,11 @@ value so `m10` follows `m9`. Counts include
 later milestones without moving their candidates ahead of earlier milestones.
 Structural root, milestone, and epic membership does not add to the count;
 real dependencies on an epic still reach its remaining work. Other prerequisites
-may remain for a dependent after the selected quest finishes.
+may remain for a dependent after the selected quest finishes. A ready quest
+with a `## Waiting` item on it or an epic above it is left out, since nobody
+can finish it until that wait clears; `quest unblocked <path>` names each item
+as a `Waiting:` line, and `quest waiting` lists each item under the quest or
+epic that holds it.
 
 ```console
 $ quest --root examples/export unblocked
@@ -161,8 +165,9 @@ upstream repository, or an open PR from that branch in any repository, forks
 included. A branch whose tip is the head of a merged PR holds nothing, since
 its work landed, as is one Kixel Quest's queue closed after landing it (see
 `quest start`); any other closed, unmerged PR's branch still holds its quest. It
-lists each one it skips on stderr with its PR and how long ago that PR was
-last active, so you can decide whether a stale claim should be taken over.
+lists each one it skips on stderr, a held waiting quest included (a
+`--cleared` claim leaves its waits on the base until it lands), with its PR and
+how long ago that PR was last active, so you can decide whether a stale claim should be taken over.
 Claims by PR authors who cannot push to the upstream come last, grouped under
 one line per contributor with their newest activity, so you can decide once
 per author; where the reading token cannot see collaborator permissions, they
@@ -325,8 +330,9 @@ ranks as the quest its branch carries. Each line gives the dependents, whether
 the quest is otherwise ready or still blocked, its path or the draft's URL, and
 the item with a decision's choices; `--maintainer` keeps only the
 maintainer's, `--no-pc` drops the `Maintainer (PC):` ones for a session away
-from your computers, and `--json` prints `{path, pr, dependents, ready, waits}`
-objects. Each wait is `{line, party, kind, text}`: a decision adds `choices:
+from your computers, and `--json` prints `{path, pr, dependents, ready, waits,
+problems}` objects, `problems` listing a draft's malformed choice lists as
+`{line, message}`. Each wait is `{line, party, kind, text}`: a decision adds `choices:
 [{label, description, recommended}]` and leaves its choice list out of `text`,
 and an action adds `pc`. A draft's item that names no party is the
 maintainer's prose, warning when it holds a choice list, and since `quest check` never reads PR bodies, a draft's
@@ -335,6 +341,17 @@ under `Maintainer (PC):` so `--no-pc` still drops it. Drafts come from
 the upstream's open PRs, found as for `unblocked --unclaimed`; without the
 remote, off GitHub, or when GitHub cannot be read, it lists the tree's items
 and warns that drafts were skipped. `/quest-run` walks you through them.
+
+`quest waiting --check` also flags stale references, reading each item's
+text (a decision's question, not its choices) and link destinations: GitHub PRs
+and issues (URLs, `owner/repo#N`, and bare `#N` in the outside party's
+repository, else the upstream's) merged or closed, a draft's `/quest/...`
+paths the upstream default branch deleted (not moved), and dates passed that a condition names with
+`until`, `after`, `no earlier than`, or `before`. Each wait gains `evidence:
+[{kind, ref, detail}]` (`pr-merged`, `pr-closed`, `issue-closed`, `quest-done`,
+or `date-passed`), and plain output adds a column listing it. Evidence shows a
+reference went stale, never that the whole condition cleared. It reads GitHub
+on your token and fails instead of skipping drafts.
 
 ## Claim a quest
 
@@ -366,7 +383,8 @@ as for `unblocked --unclaimed`, so a fork with its own quests claims on
 itself. It reads
 readiness from the upstream default branch it builds on, not your checkout. It
 fails on a tree `quest check` rejects, which can hide a blocker, and refuses a
-blocked quest and one someone else holds; a rejected push means
+blocked quest, a waiting one (a `## Waiting` item on it or an epic above it),
+and one someone else holds; a rejected push means
 another claimer got there first, and when two PRs race, the earliest open one
 keeps the claim and the later one is closed. A branch left at a merged PR's
 head is replaced, with a lease on that tip. A branch named after the claim
@@ -379,13 +397,19 @@ commit on its base; `quest review` and `quest advise` read a saved review's PR
 the same way. A landing by the retiring host `quest land` daemon, which comments
 under a person's token, does not count. Off GitHub, it pushes the branch without a PR.
 
+`--cleared` claims a waiting quest once you have verified every outside
+party's wait on it and its epics has cleared, without first landing a PR that
+deletes them; the claim's PR deletes them instead. It still refuses while any
+`Maintainer` item remains, decision, action, PC step, or prose: only the
+maintainer settles those, by deleting them on the default branch.
+
 `--release` deletes the branch, with a lease on its tip, and closes its PR, but
 only while the tip is still an empty commit. Once work is on the branch, hand
 the draft back instead: a `## Waiting` section in its body marks it as
 waiting on the maintainer.
 
-`quest start` exits 0 when done, 3 when it refuses (blocked, held, a branch in
-the way, or work on the branch), 2 for invalid arguments, and 1 for other
+`quest start` exits 0 when done, 3 when it refuses (blocked, waiting, held, a
+branch in the way, or work on the branch), 2 for invalid arguments, and 1 for other
 failures. On GitHub it
 uses `GH_TOKEN`, `GITHUB_TOKEN`, or `gh auth token`.
 
@@ -689,7 +713,7 @@ comes last, and a missing value prints as `-`:
 | `checks` | `failure` if any check fails, else `pending` if any is pending or a requirement is unreported, else `success`, and `passed=`, `failing=`, `pending=` counts, all from the checks that count; `-` when the head has no checks and the base requires none. |
 | `check` | `failing` or `pending`, `required` or `optional`, the result, details URL, and name. A required check or required workflow nothing reports yet prints as `pending required expected -` with its name, followed by `(from app <id>)` when the requirement names an app, or the workflow's repository and path, as `owner/name:path`. |
 | `review` | `current` or `stale` against the head, state, reviewer, time, and URL of each reviewer's latest review. |
-| `checkpoint` | Each bot reviewer that approves or requests changes and that the base requires, as a `finding` signal's reviewer is, its round, and its review's URL, when that review is of the head and its latest verdict there, ignoring plain comments, is neither an approval nor a dismissal, at the end of its third, sixth, ... round, where [`/quest-review` stops](#review-locally) and hands the PR back for the user's decision, who may ask [`/quest-advice`](#ask-for-advice-when-stuck). A round is one commit it reviewed; a dismissed review counts as one that approves or requests changes. Only printed when due. |
+| `checkpoint` | Each bot reviewer that approves or requests changes and that the base requires, as a `finding` signal's reviewer is, its round, and its review's URL, when that review is of the head and its latest verdict there, ignoring plain comments, is neither an approval nor a dismissal, at the end of its third, sixth, ... round, where [`/quest-review` stops](#review-locally) and hands the PR back for the user's decision, who may ask [`/quest-advice`](#ask-for-advice). A round is one commit it reviewed; a dismissed review counts as one that approves or requests changes. Only printed when due. |
 | `reacted:<content>` | Actor, time, and the PR or review reacted to, as `quest wait` names reactions. |
 | `thread` | Node ID, `current` or `outdated`, last commenter, latest comment URL, and `path:line` of each unresolved thread. |
 | `signal` | `finding` or `decision`, its URL, who posted it, and its text, for each [signal](#signals-that-hold-a-head) holding the head. |
@@ -788,7 +812,8 @@ its `.md` and `.json` variants accept the Bearer token from `quest login`. See
 A read that must not lag the index, such as `quest pr view`, `quest pr list`,
 or the open-PR checks of `quest start`, goes to Kixel Quest's `pulls`, `files`,
 or `view`, which answer from GitHub itself and share an answer between callers
-until a webhook touches its PR or repository, so these reads draw on Kixel
+until a webhook touches its PR or repository (one over 8 MiB is never shared,
+and streams to its caller alone), so these reads draw on Kixel
 Quest's installation rather than the person's quota. A 429 means the person has
 spent their share of those reads, and fails the command, naming its
 `Retry-After`. Writes, such as comments, pushes, and merges, always use the
@@ -2255,9 +2280,7 @@ Code writes, and Codex's Sol stands behind it:
 | XL | Claude Code `claude-opus-5-5` xhigh, then Codex `gpt-6.2-sol` xhigh |
 
 `quest unblocked --json` lists each ready quest's ranked `models`: its size's
-list, or the next size's while a `Maintainer:` item under its `## Waiting`,
-other than an action, leaves a decision open, since settling it is part of the work; an XL stays
-XL. `/quest-run` starts a quest on the first entry that can run, and falls
+list. `/quest-run` starts a quest on the first entry that can run, and falls
 to the next when its CLI is missing or logged out or it reaches its usage
 limit: it releases a claim with no work and starts again, or records the
 handoff under the draft's `## Waiting` and continues it as an iterate in the
@@ -2268,8 +2291,7 @@ against Claude: a quest explores when the first byte of
 `sha256("writer:<path>")`, its path such as `quest/m0/foo.md`, is below 64, so
 a restart or respawn draws the same. `quest unblocked --json` marks it
 `explore: true` and lists the writers with the first last, so it starts on Sol
-and falls to Claude like any quest where Codex cannot run. An exploring quest
-with a decision open runs the next size's list the same way. It runs no writer
+and falls to Claude like any quest where Codex cannot run. It runs no writer
 A/B arm, so that readout never counts a quest Sol wrote. `quest usage` credits
 each quest to the writer that ran, as it does every other.
 
@@ -2491,7 +2513,7 @@ and their refutations still decide when the loop ends. Later rounds take
 reported findings requires. A run that still reports findings at the branch's
 checkpoint, its third review round at first, prints `next decide`: the author
 stops, and the user picks fixing them as recommended, accepting them, dropping
-the PR, or asking the [advisor](#ask-for-advice-when-stuck) with
+the PR, or asking the [advisor](#ask-for-advice) with
 `/quest-advice`, which no author runs on its own. The checkpoint locks the
 branch in its saved review state: every later `quest review` on it, `--new`
 and `--accept` included, is a usage error that runs nothing unless prefixed with
@@ -2789,17 +2811,12 @@ requirement.
 first, so a token that cannot push records nothing, printing `next stop` and
 exiting 1.
 
-## Ask for advice when stuck
+## Ask for advice
 
-`quest advise` asks a stronger model, read-only, for a fresh approach when a
-branch is stuck, such as a review that keeps raising findings or an
-implementation loop that does not converge. It is not for routine work or a
-broken environment. The maintainer asks for it, as `/quest-advice`, and
-no skill or agent runs it on its own: `/quest-merge`, `/quest-review`, and
-`/quest-run` offer it among their choices when a PR stalls or its pick is in
-doubt, and an away session never runs it. Its advice is the maintainer's to
-pick from: nothing it says is applied for the asker, closes a PR, or accepts a
-finding.
+`quest advise` asks a stronger model, read-only, about a PR decision or a fresh
+approach when a branch is stuck. The maintainer requests it with `/quest-advice`
+from a PR decision, a stalled review, or a disputed merge pick. The maintainer
+decides whether to act on its advice.
 
 ```console
 $ quest advise "Three rounds keep flagging the cache invalidation; I patched each case and the reviewer finds another."
@@ -2810,13 +2827,13 @@ recommendation Key the cache by content hash
 ...
 ```
 
-The question says what was tried and where it is stuck; `-` reads it from
-stdin. The advisor also reads the change, the quest file its branch names, the
-open PR's body, the review rounds saved for the branch, and the base's
-`AGENTS.md` and `REVIEW.md`. It compares two or three approaches, such as
-patching, redesigning, or dropping the change, and recommends one with a
-verdict: `revise` the PR, however far, past its quest's settled scope or
-architecture included; `accept` the review's open findings; or `drop` the PR.
+State the choices and constraints, or what was tried and where it is stuck.
+`-` reads the question from stdin. The advisor also reads the change, the quest
+file its branch names, the open PR's body, the saved review rounds, and the base's
+`AGENTS.md` and `REVIEW.md`. It compares two or three approaches and recommends
+one. The verdict is `keep` to retain the current design when no findings are
+open, `revise` to change the PR (including scope or architecture), `accept` to
+accept the review's open findings, or `drop` to close the PR.
 `--limit` passes an explicit limit the request states, such as "fix the
 packaging only", and the advisor says whether its recommendation goes past it.
 
@@ -3811,7 +3828,7 @@ arrives with the guide sections and other skills it builds on, in one call:
 | `quest-start` | Claim a ready quest, complete it, and open a PR. |
 | `quest-iterate` | Iterate on an open PR to settle its open decisions, fix CI and review findings, and push. |
 | `quest-review` | Review a PR's branch locally with a model no weaker than its latest writer, then mark it ready for review. |
-| `quest-advice` | [Ask a stronger model for a fresh approach](#ask-for-advice-when-stuck) when a branch is stuck; only you run it, or pick it where a PR stalls, and its advice is yours to pick from. |
+| `quest-advice` | [Ask a stronger model for advice](#ask-for-advice) on a PR decision or a stuck branch. |
 | `quest-merge` | Queue a PR to land (maintainers only), running `quest-iterate` first when it needs work. |
 | `quest-run` | Orchestrate a project from one session: triage untagged issues (maintainers only, via Neon High when available), start ready quests, take PRs to merge (maintainers only), and settle what quests and drafts wait on you, in a loop until only your decisions remain. A filter such as `m0`, or `prs` to start none, narrows only which quests start (and `prs` skips issue triage); PR work always covers every open PR. |
 | `quest-finish` | Wind down a `quest-run`: start no quests, let running agents finish, and still take ready PRs to merge. |

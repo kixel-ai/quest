@@ -10,12 +10,13 @@ Hooks inject this context and load matching topic packs and rules; `quest contex
 - Fail loud: error on invalid or unsupported input, choose the supported path at setup instead of falling back at runtime, and fail the whole on partial failure.
 - Treat network input as hostile and bound peer-controlled resources by design, not constants. Run no code from a PR whose author lacks write access except as the guide's Contributors allows.
 - Land core functionality whole, refactoring what stands in the way, and verify it a second independent way (property/differential test, model, or measurement). Keep non-core work minimal.
-- Prefer deleting, reusing, and simplifying over adding; keep only what earns its cost and note what was dropped.
+- Prefer deleting, reusing, and simplifying over adding; cut needless branches, keep only what earns its cost, and note what was dropped.
 - Push back on reviewer findings, plans, and abstractions that add out-of-scope features, machinery for implausible compound failures, or complexity outweighing the risk; refute, file a follow-up, or escalate instead.
 - Measure before and after optimizing; favor cutting check CPU, memory, and wall time (they cap how many agents run at once), bold structural fixes over incremental patches, and automating recurring manual work.
 - Make changes independently deployable, exercised on their real surface, reversible across mixed versions (expand before contract; call out irreversible steps), and covered by an automated breakage signal.
 - Add dependencies only for nontrivial non-core functionality, at the newest stable version; don't bump versions unless asked.
-- Public API: change `foo` directly rather than adding `foo_with_x` or shims; let types make misuse unrepresentable (return handles over callbacks, take structs over 4+ args); use short module-scoped names (`http::Client`).
+- Use strict types and discriminated unions/enums (including lifecycle failures) over parallel flags or optional fields so invalid states and misuse are unrepresentable.
+- Public API: change `foo` directly rather than adding `foo_with_x` or shims; return handles over callbacks, take structs over 4+ args, and use short module-scoped names (`http::Client`).
 - Comments explain the non-obvious why, never history; give each export one plain line.
 - Fix bugs, cleanups, and stale docs/comments you find in code you read in the same PR unless out of scope, high-risk, design-blocked, or in another repository; file the rest as follow-up issues.
 - Put lasting project facts and rules in the repository, not agent memory; get user agreement before changing rules or skills, then follow `quest guide prompting`.

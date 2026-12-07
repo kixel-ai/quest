@@ -1,5 +1,6 @@
 import { applyD1Migrations, env } from "cloudflare:test";
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
+import { WHOLE } from "../src/bounded";
 import { Api } from "../src/github";
 import { FRESH } from "../src/reads";
 import { Reading, Shared } from "../src/shared";
@@ -355,4 +356,36 @@ test("a request no one waits for any more keeps nothing it still reads, and a re
 	// The second is as old as the first's request, sent before it began.
 	expect(first.oldest).toBe(Number.POSITIVE_INFINITY);
 	expect(second.oldest).toBeLessThan(START + 10_000);
+});
+
+test("an answer too long to read whole streams to one read, another that joined it sends its own, and none is kept", async () => {
+	const shared = new Shared(env);
+	const api = new Api("inst-7", INSTALLATION);
+	const url = "https://api.github.com/repos/moq-dev/example/compare/main...head";
+	// Chunks as large as a socket read gives, since the test pool's streams cost far more per chunk than a Worker's.
+	const chunk = `${"+".repeat(65_535)}\n`;
+	const chunks = WHOLE / chunk.length + 1;
+	let sent = 0;
+	vi.mocked(globalThis.fetch).mockImplementation(async () => {
+		sent++;
+		let left = chunks;
+		return new Response(
+			new ReadableStream<Uint8Array>({
+				pull(controller) {
+					if (left-- === 0) controller.close();
+					else controller.enqueue(new TextEncoder().encode(chunk));
+				},
+			}),
+			{ headers: { ETag: '"diff"' } },
+		);
+	});
+	const read = () =>
+		spend.charged(env, "webhook", async () => {
+			const res = await shared.fetch(new Reading(1), api, url, { headers: { Accept: "application/vnd.github.diff" } });
+			return (await res.text()).length;
+		});
+	expect(await Promise.all([read(), read()])).toEqual([chunk.length * chunks, chunk.length * chunks]);
+	expect(sent).toBe(2);
+	expect(await read()).toBe(chunk.length * chunks);
+	expect(sent).toBe(3);
 });

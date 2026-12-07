@@ -336,13 +336,12 @@ async function baseRisk(
 	return { text: blob.text, blob: string(blob.oid) };
 }
 
-/** `sha`'s diff from its merge base with the base, or null for one GitHub cannot diff. */
+/** A digest of `sha`'s diff from its merge base with the base, equal only for the same diff; null for one GitHub cannot diff. */
 async function baseDiff(github: GitHubReader, pr: PullRequest & { base: string }, sha: string): Promise<string | null> {
-	const response = await github.request(`${repositoryPath(pr)}/compare/${encodeURIComponent(pr.base)}...${sha}`, {
+	return github.digest(`${repositoryPath(pr)}/compare/${encodeURIComponent(pr.base)}...${sha}`, {
 		accept: "application/vnd.github.diff",
 		allow: [404, 406, 422],
 	});
-	return response.ok ? await response.text() : null;
 }
 
 /**
