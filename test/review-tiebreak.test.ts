@@ -65,6 +65,7 @@ test("a dismissed reversible medium finding closes, while a disputed high, irrev
 	const dispute = (finding: Finding, id: string) => ({ round: 0, index: 0, id, finding, refutation: "No." });
 	const reply = (verdict: "uphold" | "dismiss", irreversible = false, needed = false) => ({
 		rulings: [{ id: "A1", verdict, irreversible, reason: "Checked." }],
+		recommendation: null,
 		redesign: { needed, reason: needed ? "The approach cannot converge." : "" },
 	});
 	const medium = [dispute(MEDIUM, "A1")];
@@ -86,9 +87,18 @@ test("a cross-check or ruling that leaves out or adds a finding is unusable", ()
 	expect(() => parseCross({ rulings: [agree("A1"), agree("A1")] }, ["A1"])).toThrow("once");
 	expect(() => parseCross({ rulings: [{ ...agree("A1"), verdict: "maybe" }] }, ["A1"])).toThrow("schema");
 	const rule = { id: "B1", verdict: "dismiss", irreversible: false, reason: "Holds." };
-	expect(parseTiebreak({ rulings: [rule], redesign: { needed: false, reason: "" } }, ["B1"]).rulings).toHaveLength(1);
-	expect(() => parseTiebreak({ rulings: [rule], redesign: { needed: true, reason: "" } }, ["B1"])).toThrow("schema");
-	expect(() => parseTiebreak({ rulings: [], redesign: { needed: false, reason: "" } }, ["B1"])).toThrow("once");
+	const clean = { needed: false, reason: "" };
+	expect(parseTiebreak({ rulings: [rule], recommendation: null, redesign: clean }, ["B1"]).rulings).toHaveLength(1);
+	expect(
+		parseTiebreak({ rulings: [rule], recommendation: "Collapse the two passes.", redesign: clean }, ["B1"])
+			.recommendation,
+	).toBe("Collapse the two passes.");
+	expect(() => parseTiebreak({ rulings: [rule], recommendation: "   ", redesign: clean }, ["B1"])).toThrow("schema");
+	expect(() => parseTiebreak({ rulings: [rule], redesign: clean }, ["B1"])).toThrow("schema");
+	expect(() =>
+		parseTiebreak({ rulings: [rule], recommendation: null, redesign: { needed: true, reason: "" } }, ["B1"]),
+	).toThrow("schema");
+	expect(() => parseTiebreak({ rulings: [], recommendation: null, redesign: clean }, ["B1"])).toThrow("once");
 });
 
 /**
@@ -373,3 +383,37 @@ agyFakes("an attested --accept settles a redesign hand-back with no finding left
 	expect(again.code).toBe(2);
 	expect(again.stderr).toContain("nothing to accept");
 });
+
+agyFakes(
+	"a tiebreaker simplification recommendation is reported without blocking a pass and gets branch commits",
+	async () => {
+		const { s, github, second } = await twoRounds(MEDIUM, {
+			FAKE_CROSS: JSON.stringify({ A1: "refute", B1: "refute" }),
+			FAKE_TIEBREAK: JSON.stringify({ recommendation: "Collapse the two helpers into one." }),
+		});
+		expect(second.code, second.stderr).toBe(0);
+		const [ruling] = tiebreaks(s.calls());
+		expect(ruling!.stdin).toContain("<commits>");
+		const out = JSON.parse(second.stdout);
+		expect(out.tiebreak).toMatchObject({
+			recommendation: "Collapse the two helpers into one.",
+			decide: false,
+		});
+		expect(out.next).toStartWith("next done");
+		expect(github.posts.at(-1)!.runs[0]!.outcome).toBe("passed");
+		// Text report prints the recommendation line on the Round 2 run as well.
+		const t = setup();
+		stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes what the library returns." }));
+		stubEnv("FAKE_REPLY", JSON.stringify({ score: 7, rationale: "Needs a fix.", findings: [MEDIUM] }));
+		stubEnv("FAKE_CROSS", JSON.stringify({ A1: "refute", B1: "refute" }));
+		stubEnv("FAKE_TIEBREAK", JSON.stringify({ recommendation: "Collapse the two helpers into one." }));
+		const responses = join(t.repo, ".tmp", "responses.md");
+		write(t.repo, ".tmp/responses.md", "1. Refuted.\n2. Refuted.\n");
+		expect((await quest("--root", t.repo, "review", "--size", "M")).code).toBe(0);
+		stubEnv("FAKE_DISPOSITION", "open");
+		const text = await quest("--root", t.repo, "review", "--size", "M", "--responses", responses);
+		expect(text.code, text.stderr).toBe(0);
+		expect(text.stdout).toContain("recommendation Collapse the two helpers into one.");
+		expect(text.stdout).toContain("next done");
+	},
+);

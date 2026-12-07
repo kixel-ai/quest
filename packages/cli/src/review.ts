@@ -4467,6 +4467,7 @@ async function crossCheck(
 			advisor: null,
 			skipped: [],
 			rulings: [],
+			recommendation: null,
 			redesign: none,
 			decide: false,
 		};
@@ -4480,6 +4481,7 @@ async function crossCheck(
 			schema: TIEBREAK_SCHEMA,
 			prompt: tiebreakPrompt({
 				context,
+				commits: git(root, ["log", "--reverse", "--format=%h %s", `${change.mergeBase}..${change.head}`]),
 				quest: questOf(root, shared.base.sha, shared.branch),
 				disputes,
 				responses,
@@ -4511,6 +4513,7 @@ async function crossCheck(
 		advisor: { ...answer.entry, session: answer.session },
 		skipped,
 		rulings,
+		recommendation: answer.value.recommendation,
 		redesign: answer.value.redesign,
 		decide,
 	};
@@ -5142,6 +5145,7 @@ function tiebreakLines(tiebreak: Tiebreak): string[] {
 			`  refutation: ${flat(each.refutation)}`,
 			`  ruling: ${flat(each.reason)}`,
 		]),
+		...(tiebreak.recommendation ? ["", `recommendation ${flat(tiebreak.recommendation)}`] : []),
 		...(tiebreak.redesign.needed ? ["", `redesign ${flat(tiebreak.redesign.reason)}`] : []),
 	];
 }
