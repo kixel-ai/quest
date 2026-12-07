@@ -530,6 +530,21 @@ test("parseHostMetrics keeps a valid upload whole and refuses any malformed or s
 	expect(broken((c) => (c.gateRuns[0].recipe = "check; rm"))).toThrow("recipe");
 	expect(broken((c) => (c.gateRuns[0].repository = "https://x@github.com/a/b"))).toThrow("repository");
 	expect(broken((c) => (c.cacheSavings[0].units[0].unit = "other"))).toThrow("unit's name");
+	// A unit or gate run names a scoped npm package up to 200 characters, or a legacy dotted identifier.
+	const named = (crate: string) => {
+		const copy: any = structuredClone(upload);
+		copy.gateRuns[0].crate = crate;
+		copy.cacheSavings[0].units[0] = { ...copy.cacheSavings[0].units[0], unit: `test:${crate}`, crate };
+		return parseHostMetrics(copy, now);
+	};
+	const scoped = `@kixel-ai/${"p".repeat(120)}`;
+	expect(named(scoped).cacheSavings[0]!.units[0]!.crate).toBe(scoped);
+	expect(named(scoped).gateRuns[0]!.crate).toBe(scoped);
+	expect(named("legacy.crate.v1").cacheSavings[0]!.units[0]!.crate).toBe("legacy.crate.v1");
+	expect(() => named(`@kixel-ai/${"p".repeat(200)}`)).toThrow("crate is malformed");
+	expect(() => named("@Kixel/Upper")).toThrow("crate is malformed");
+	expect(() => named("../secret")).toThrow("crate is malformed");
+	expect(broken((c) => (c.gateRuns[0].task = "@s/task"))).toThrow("task is malformed");
 	const baseline = { task: "test", seconds: 2, cpuMs: 2500 };
 	expect(
 		broken(
@@ -670,7 +685,7 @@ test("with host metrics off the sender samples and posts nothing and clears its 
 	const bare = optedIn();
 	delete bare.env.QUEST_INGEST_URL;
 	delete bare.env.QUEST_INGEST_TOKEN;
-	expect((await hostMetricsPass(bare.deps))[0]).toContain("name no ingest server");
+	expect((await hostMetricsPass(bare.deps))[0]).toContain("name an ingest server");
 	expect(await hostMetricsPass(bare.deps)).toEqual([]);
 	expect(readdirSync(metricsDirectory(bare.env))).toEqual(["untargeted"]);
 	// A URL alone serves `quest query`; a token alone is a mistake.
@@ -732,6 +747,21 @@ test("the uploader backs off on 404 and 503, honours Retry-After, expires week-o
 	expect(lines.some((line) => line.includes("older than a week"))).toBe(true);
 	expect(stale.queue()).toEqual([]);
 	expect(stale.posted).toHaveLength(1);
+});
+
+test("a 401 keeps the queue when the ingest server changed while the post was in flight, even with the same token", async () => {
+	const host = optedIn([
+		() => {
+			host.env.QUEST_INGEST_URL = "https://other.example";
+			return new Response("bad token", { status: 401 });
+		},
+	]);
+	await hostMetricsPass(host.deps);
+	host.clock.now = T0 + HOUR + 5_000;
+	await hostMetricsPass(host.deps);
+	expect(host.posted).toHaveLength(1);
+	expect(host.queue()).toHaveLength(1);
+	expect(existsSync(join(metricsDirectory(host.env), "refused"))).toBe(false);
 });
 
 test("a clock stepped back before the open hour drops it instead of failing every pass", async () => {

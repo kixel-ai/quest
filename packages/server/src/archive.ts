@@ -1,6 +1,6 @@
 // The `kixel-metrics` artifacts the legacy Worker kept in R2, read as `/ingest/ci` takes a run's results: each zip's
 // `metrics.json` (Bencher Metric Format samples) and `junit.xml` reports, at the root or under `<task>/` or
-// `<task>/<unit>/`, as `quest run --report` writes them. Only the backfill reads these; a CI job posts its results
+// `<task>/<unit>/`, as `quest test --report` writes them. Only the backfill reads these; a CI job posts its results
 // itself.
 
 import { createHash } from "node:crypto";

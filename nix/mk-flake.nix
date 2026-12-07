@@ -27,11 +27,6 @@
 }:
 let
   inherit (nixpkgs) lib;
-  lock = "${self}/flake.lock";
-  flakeHash = builtins.hashString "sha256" (
-    builtins.readFile "${self}/flake.nix"
-    + lib.optionalString (builtins.pathExists lock) (builtins.readFile lock)
-  );
   outputs =
     system:
     let
@@ -45,30 +40,29 @@ let
           programs.nixfmt.enable = lib.mkDefault true;
         }).config.build.wrapper;
       shell = own.shell or { };
-      # The repository's shell, with quest and treefmt added.
+      # The repository's shell, with quest, mise, and treefmt added.
       default = pkgs.mkShell (
         shell
         // {
           packages = [
             questPackage
+            pkgs.mise
             treefmt
           ]
-          ++ shell.packages or [ ];
-          # Names the repository's root, the nearest directory up that holds flake.nix, so `quest run` and
-          # `quest fmt` run here without entering the shell again: only when its flake.nix and flake.lock
-          # are the ones this shell was built from, so `nix develop ../other` names no checkout. It checks
-          # them once, as the shell is entered. mbx's Cargo shim goes in front last, after the repository's hook.
+          ++ (shell.packages or [ ])
+          # Mise sync and the land daemon need flock. Quest's tests also need script for their terminal.
+          ++ lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.util-linux ];
+          # Names the repository's root, the nearest directory up that holds flake.nix, so `quest test` and
+          # `quest fmt` run here without entering the shell again. quest, not this hook, checks that the
+          # entered toolchain is that checkout's shell's, so `nix develop ../other` claims no checkout while a
+          # flake.nix edit that keeps the toolchain keeps this derivation, and the passes it keys. mbx's Cargo
+          # shim goes in front last, after the repository's hook.
           shellHook = ''
             QUEST_DEV_SHELL=$PWD
             while [ ! -f "$QUEST_DEV_SHELL/flake.nix" ] && [ "$QUEST_DEV_SHELL" != / ]; do
               QUEST_DEV_SHELL=$(dirname "$QUEST_DEV_SHELL")
             done
-            if [ -f "$QUEST_DEV_SHELL/flake.nix" ] && [ "$(
-              {
-                cat "$QUEST_DEV_SHELL/flake.nix"
-                [ ! -f "$QUEST_DEV_SHELL/flake.lock" ] || cat "$QUEST_DEV_SHELL/flake.lock"
-              } | sha256sum
-            )" = "${flakeHash}  -" ]; then
+            if [ -f "$QUEST_DEV_SHELL/flake.nix" ]; then
               export QUEST_DEV_SHELL
             else
               unset QUEST_DEV_SHELL

@@ -39,14 +39,19 @@ import { processStart } from "./gate";
 import { discoveryEnv, git } from "./git";
 import { cancelled, interrupts } from "./interrupt";
 import { codexRouted } from "./codex-route";
-import { LIMIT, RETRIED_429 } from "./limit";
+import { AGY_LIMIT, LIMIT, RETRIED_429 } from "./limit";
 import { alive, programCommand, programEnvironment, requireProgram, signalProcess, questExecutable } from "./program";
 import { questScope } from "./supervise";
 import { saveRouting } from "./routing";
 import { MARKER } from "./tracked";
 import { Busy, Worktrees, acquire, save, unlock } from "./worktree";
 
-export const HARNESSES = ["claude", "codex"] as const;
+/** The CLIs that review and classify PRs; Antigravity never reviews. */
+export const REVIEW_HARNESSES = ["claude", "codex"] as const;
+export type ReviewHarness = (typeof REVIEW_HARNESSES)[number];
+
+/** The agent CLIs `quest agent` and `quest`'s ranked lists run. */
+export const HARNESSES = [...REVIEW_HARNESSES, "agy"] as const;
 export type HarnessName = (typeof HARNESSES)[number];
 
 /** Everything a launch names on its command line. */
@@ -54,7 +59,7 @@ export interface Launch {
 	harness: HarnessName;
 	model: string;
 	effort: string;
-	/** Claude Code's `--permission-mode`, or Codex's sandbox mode. */
+	/** Claude Code's `--permission-mode`, Codex's sandbox mode, or Antigravity's `--mode` / `dangerously-skip-permissions`. */
 	permissionMode: string;
 	worktree: string;
 	/** What a start was routed for, which the new session's record carries; absent for a launch no ranking chose. */
@@ -68,10 +73,29 @@ export interface Routed {
 	cohort: string | null;
 }
 
+/** Token counts one turn reported, for a CLI whose transcripts token-max cannot read, as `agy`'s. */
+export interface TurnUsage {
+	/** Every input token, cached ones included. */
+	input: number;
+	cached: number;
+	output: number;
+}
+
+/** One `agy` agent session saved under `<git-common-dir>/quest/agent-agy/`, for `quest usage` and the record sender. */
+export interface SavedAgySession {
+	session: string;
+	cwd: string;
+	start: number;
+	branch: string | null;
+	untracked: TurnUsage & { model: string; effort: string; end: number };
+}
+
 /** What an agent run reports when its process exits. */
 export interface Result {
 	session?: string;
 	reply?: string;
+	/** Per-turn token counts when the CLI reports them on stdout, as `agy` does. */
+	usage?: TurnUsage;
 	/** The CLI reported its account's usage limit or credit spent. */
 	limited: boolean;
 	/** The CLI reported its login or credential missing or rejected. */
@@ -107,6 +131,11 @@ export const LOGINS = {
 	// Such as "unexpected status 401 Unauthorized: ..." or "Your access token could not be refreshed
 	// because your refresh token was revoked. Please log out and sign in again."
 	codex: { command: "codex login", unauthorized: /\b401 Unauthorized\b|sign in again/ },
+	// Such as "authentication failed or timed out", once a sign-in it cannot open times out.
+	agy: {
+		command: "agy",
+		unauthorized: /authentication failed or timed out|not logged into Antigravity|Please sign in/,
+	},
 } as const satisfies Record<HarnessName, Login>;
 
 /** How one agent CLI is launched and read. The prompt always arrives on stdin. */
@@ -114,6 +143,8 @@ interface Harness {
 	/** Argv for a new session, given a session id to assign where the CLI accepts one. */
 	start(launch: Launch, session: string): string[];
 	resume(launch: Launch, session: string): string[];
+	/** Encode `prompt` for stdin; omitted when the CLI reads raw text. */
+	stdin?(prompt: string): string;
 	/**
 	 * A reader for one run's stdout, fed line by line so a long run is never held in memory. `routed` says whether
 	 * the run goes through a gateway or custom provider, if known.
@@ -264,7 +295,93 @@ function codexFlags(launch: Launch): string[] {
 	];
 }
 
-const HARNESS: Record<HarnessName, Harness> = { claude, codex };
+/** The execution modes `agy --mode` accepts, beside `dangerously-skip-permissions`. */
+const AGY_MODES = ["accept-edits", "auto", "plan"] as const;
+
+/** `agy -p --input-format stream-json --output-format stream-json` streams events: `init` names the conversation, `step_update` reports usage, `result` ends it. */
+const agy: Harness = {
+	start: (launch) => agyFlags(launch),
+	resume: (launch, session) => [...agyFlags(launch), "--resume", session],
+	stdin: (prompt) => `${JSON.stringify({ event: "user", message: { role: "user", content: prompt } })}\n`,
+	reader() {
+		let session: string | undefined;
+		let result: Record<string, unknown> | undefined;
+		const steps = new Map<unknown, Record<string, unknown>>();
+		const count = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : 0);
+		return {
+			line(line) {
+				const event = json(line);
+				if (event === undefined) return {};
+				if (event.event === "init") {
+					session = text(event.conversation_id) ?? session;
+					return { session };
+				}
+				if (event.event === "result" && typeof event.result === "object" && event.result !== null) {
+					result = event.result as Record<string, unknown>;
+				}
+				const step =
+					typeof event.step_update === "object" && event.step_update !== null
+						? (event.step_update as Record<string, unknown>)
+						: undefined;
+				if (step && typeof step.usage === "object" && step.usage !== null) {
+					steps.set(step.step_index, step.usage as Record<string, unknown>);
+				}
+				return {};
+			},
+			result(stderr) {
+				const error = text(result?.error);
+				const response = text(result?.response);
+				const denied = Array.isArray(result?.denied_actions) && result.denied_actions.length > 0;
+				const failure = `${error ?? ""}\n${stderr}`;
+				const ok = result !== undefined && result.status === "SUCCESS" && !denied;
+				const sum = (key: string) => [...steps.values()].reduce((total, u) => total + count(u[key]), 0);
+				const cached = sum("cache_read_tokens");
+				// Its input tokens leave out the cached ones; its output tokens include thinking.
+				const usage: TurnUsage | undefined =
+					steps.size > 0
+						? { input: sum("input_tokens") + cached, cached, output: sum("output_tokens") }
+						: undefined;
+				return {
+					session: text(result?.conversation_id) || session,
+					reply: ok ? response : (error ?? (response || undefined)),
+					...(usage && { usage }),
+					limited: AGY_LIMIT.test(failure) || LIMIT.test(failure),
+					unauthorized: LOGINS.agy.unauthorized.test(failure),
+					failed: !ok,
+				};
+			},
+		};
+	},
+};
+
+function agyFlags(launch: Launch): string[] {
+	const mode =
+		launch.permissionMode === "dangerously-skip-permissions"
+			? ["--dangerously-skip-permissions"]
+			: (AGY_MODES as readonly string[]).includes(launch.permissionMode)
+				? ["--mode", launch.permissionMode]
+				: undefined;
+	if (mode === undefined)
+		throw new AgentInputError(
+			`permission mode for agy must be one of ${AGY_MODES.join(", ")}, or dangerously-skip-permissions`,
+		);
+	return [
+		"agy",
+		"-p",
+		"",
+		"--input-format",
+		"stream-json",
+		"--output-format",
+		"stream-json",
+		"--model",
+		launch.model,
+		"--effort",
+		launch.effort,
+		...mode,
+	];
+}
+
+const HARNESS: Record<HarnessName, Harness> = { claude, codex, agy };
 
 /** A mistake in the arguments or environment, reported as a usage error. */
 export class AgentInputError extends Error {}
@@ -443,15 +560,27 @@ export interface AgentDependencies {
 	cancelled?(): boolean;
 	/** The files the running quest executes from, as `Output.entry` names them, for the detached run. */
 	entry?: string[];
+	/** Queues an untracked `agy` agent session for the record sender; must not throw. */
+	queue?(session: {
+		harness: "agy";
+		session: string;
+		cwd: string;
+		start: number;
+		pull: null;
+		branch: string;
+		untracked: SavedAgySession["untracked"];
+	}): void;
 }
 
 export const processDependencies = (
 	out: Pick<AgentDependencies, "stdout" | "stderr">,
 	entry?: string[],
+	queue?: AgentDependencies["queue"],
 ): AgentDependencies => ({
 	env: process.env,
 	base: agentDirectory(),
 	entry,
+	...(queue && { queue }),
 	...out,
 	// A launch strips the gate's marks from the agent's environment (see `strippedEnvironment`), so its builds
 	// run in a scope of their own; a standalone `admit` is for a sub-agent that inherits this process's.
@@ -569,9 +698,63 @@ function branchOf(worktree: string): string | null {
 	}
 }
 
+/** Where a clone keeps `agy` agent sessions' token usage, under its common Git directory. */
+const agySessionsDir = (root: string) =>
+	join(git(root, ["rev-parse", "--path-format=absolute", "--git-common-dir"]), "quest", "agent-agy");
+
+/** Record or accumulate one `agy` turn's token spend for `session` in `worktree`. */
+function recordAgySession(
+	worktree: string,
+	launch: Launch,
+	session: string,
+	start: number,
+	end: number,
+	usage: TurnUsage | undefined,
+): SavedAgySession {
+	const dir = agySessionsDir(worktree);
+	mkdirSync(dir, { recursive: true, mode: 0o700 });
+	const path = join(dir, `${digest(session)}.json`);
+	const prior = load<SavedAgySession>(path);
+	const branch = branchOf(worktree) ?? prior?.branch ?? null;
+	const kept: SavedAgySession = {
+		session,
+		cwd: prior?.cwd ?? worktree,
+		start: prior?.start ?? start,
+		branch,
+		untracked: {
+			model: launch.model,
+			effort: launch.effort,
+			input: (prior?.untracked.input ?? 0) + (usage?.input ?? 0),
+			cached: (prior?.untracked.cached ?? 0) + (usage?.cached ?? 0),
+			output: (prior?.untracked.output ?? 0) + (usage?.output ?? 0),
+			end: Math.max(prior?.untracked.end ?? start, end),
+		},
+	};
+	save(path, kept);
+	return kept;
+}
+
+/** The `agy` agent sessions saved in the clone at `root` that ended since `since`, epoch ms. */
+export function savedAgySessions(root: string, since: number): SavedAgySession[] {
+	const dir = agySessionsDir(root);
+	let names: string[];
+	try {
+		names = readdirSync(dir).filter((name) => name.endsWith(".json"));
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+		throw error;
+	}
+	const found: SavedAgySession[] = [];
+	for (const name of names) {
+		const kept = load<SavedAgySession>(join(dir, name));
+		if (kept && kept.untracked.end >= since) found.push(kept);
+	}
+	return found;
+}
+
 /**
  * The entries routed starts of `size` in `worktree`'s current branch fell past, or none: a start ranked for another
- * size, as a quest dispatched again after a decision opened, follows another ranking, and a start on another branch,
+ * size, as a quest dispatched again after it was resized, follows another ranking, and a start on another branch,
  * as another quest in a reused checkout, is another dispatch, so each starts afresh. The branch is read when an entry
  * falls, so a session that claimed its quest before falling leaves it to the next start on that claim.
  */
@@ -701,6 +884,7 @@ export async function runAgent(
 	};
 	const handlers = signals.map((name) => [name, () => forward(name)] as const);
 	for (const [name, handler] of handlers) process.on(name, handler);
+	const startedAt = Date.now();
 	try {
 		let supervised: Promise<{ code: number; failure?: string }> | undefined;
 		const { code, stdout, stderr } = await new Promise<{ code: number; stdout: string; stderr: string }>(
@@ -729,7 +913,7 @@ export async function runAgent(
 						deps.stderr(chunk);
 					});
 					agent.stdin.on("error", () => {}); // An agent that exits early closes its stdin.
-					agent.stdin.end(prompt);
+					agent.stdin.end(harness.stdin ? harness.stdin(prompt) : prompt);
 					agent.once("error", (error: NodeJS.ErrnoException) =>
 						reject(error.code === "ENOENT" ? new Error(`${name} is not installed`) : error),
 					);
@@ -775,6 +959,28 @@ export async function runAgent(
 						: result.limited
 							? "limited"
 							: "failed";
+		if (
+			launch.harness === "agy" &&
+			state.session !== undefined &&
+			(result.usage !== undefined || outcome === "finished")
+		) {
+			try {
+				const kept = recordAgySession(worktree, launch, state.session, startedAt, Date.now(), result.usage);
+				if (kept.branch !== null) {
+					deps.queue?.({
+						harness: "agy",
+						session: kept.session,
+						cwd: kept.cwd,
+						start: kept.start,
+						pull: null,
+						branch: kept.branch,
+						untracked: kept.untracked,
+					});
+				}
+			} catch (error) {
+				deps.stderr(`quest: cannot keep agy session usage: ${(error as Error).message}\n`);
+			}
+		}
 		if (dropped > 0) {
 			deps.stderr(`quest: dropped ${dropped} line(s) of ${name} output over ${LINE_LIMIT} characters\n`);
 		}

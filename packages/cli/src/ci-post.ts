@@ -1,5 +1,5 @@
 // `quest ci post`: a GitHub Actions job posts its own status in its run attempt, and the JUnit results and benchmark points of
-// the reports `quest run --report` wrote, to the visibility server's `POST /ingest/ci`, so nothing reads them back from
+// the reports `quest test --report` wrote, to the visibility server's `POST /ingest/ci`, so nothing reads them back from
 // an artifact.
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join, sep } from "node:path";
@@ -27,7 +27,7 @@ import { INGEST_TOKEN, INGEST_URL, ingestTarget } from "./tokens";
 
 /** What a post says beyond what the job's environment does. */
 export interface CiPostOptions {
-	/** The directory `quest run --report` wrote, or null when the run wrote none. */
+	/** The directory `quest test --report` wrote, or null when the run wrote none. */
 	report: string | null;
 	status: CiStatus;
 	/** When the job started, as an ISO 8601 time. */
@@ -87,7 +87,7 @@ function actionsRun(env: NodeJS.ProcessEnv, options: CiPostOptions, now: number)
 }
 
 /**
- * The tests and the benchmark points measured at `head` in a `quest run --report` directory: each `<task>/` and
+ * The tests and the benchmark points measured at `head` in a `quest test --report` directory: each `<task>/` and
  * `<task>/<unit>/` holding a `junit.xml`, a `metrics.json`, or both, a measure sampled twice keeping the
  * later point in file and path order. Fails on a report it cannot read or one at the root.
  */
@@ -161,7 +161,7 @@ async function credential(deps: CiPostDependencies): Promise<{ url: string; toke
 	const request = tokenRequest(deps.env);
 	if (request === null)
 		throw new Error(
-			`quest ci post needs ${INGEST_URL} and either ${INGEST_TOKEN} or the job's GitHub Actions OIDC token, ` +
+			`quest ci post needs ${INGEST_URL} and either ${INGEST_TOKEN} or the job's GitHub Actions OIDC token, or ingest.json with neither variable set, ` +
 				"which a job with `permissions: id-token: write` holds",
 		);
 	const url = serverUrl(deps.env);

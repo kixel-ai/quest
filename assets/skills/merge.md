@@ -3,7 +3,7 @@ description: Use when a reviewed PR is picked to land, to check readiness and qu
 guide: Deletion, Contributors, Summaries, Questions
 ---
 
-Run inline in the picking session (never a subagent). Never fix, push, or wait on GitHub; hand work back to `/quest-iterate`. Release any hold you hold on the PR first (`quest release <pr> <token>`).
+Requires write access to the PR's base repository; stop and report if you lack it (non-maintainers cannot queue or merge upstream PRs). Run inline in the picking session (never a subagent). Never fix, push, or wait on GitHub; hand work back to `/quest-iterate`. Release any hold you hold on the PR first (`quest release <pr> <token>`).
 
 1. **Inspect** the PR (argument or current branch) with `quest status <pr>`. Stop if another session holds it.
 2. **Check landability**:
@@ -17,4 +17,4 @@ Run inline in the picking session (never a subagent). Never fix, push, or wait o
    - Anything else needed -> run `/quest-iterate` (inline here, or return to the coordinator under `/quest-run`), then re-run `/quest-merge`.
 4. **Queue**: run an installed `quest` outside the PR's checkout: `quest merge <pr> --land <40-char head SHA>` (add `--squash`/`--rebase` per repo rules; never pass `--direct` unless explicitly asked). Follow refusals (sending fixes/merges to `/quest-iterate`; ask if refused unchanged or stuck). Relay the printed outcome and SHA without waiting. Never close a PR to unstick it.
 
-When asking the user for a pick, use the guide's Questions pick prompt (quoting every `Agent:` entry of the PR's `## Decisions`).
+When asking the user for a pick, use the guide's Questions pick prompt.

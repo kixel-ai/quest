@@ -163,7 +163,7 @@ includes token counts and leaves transcript timing and wait logs unavailable.
 
 ## Waiting
 
-- Host configuration: Finish the [visibility cutover](/quest/m0/visibility/README.md)
+- Host configuration: Finish the [visibility cutover](/quest/m0/visibility/webhooks.md)
   and [historical backfill](/quest/m0/visibility/r2-backfill.md). Then compare the
   dashboard and `quest query` with `quest usage` for one mature PR whose
   first-session records are available, starting with the candidate above.

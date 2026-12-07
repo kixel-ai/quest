@@ -191,6 +191,9 @@ export function onGitHub(
 				author_association: pull.author?.association ?? "OWNER",
 			});
 		}
+		// GitHub refuses a permission lookup it will not answer; a throw here would read as a network error and retry.
+		if (/^\/repos\/(acme|upstream)\/widget\/collaborators\/[^/]+\/permission$/.test(url.pathname))
+			return json({ message: "Resource not accessible by integration" }, 403);
 		// No closed PR here carries the queue's landing comment.
 		if (
 			/^\/repos\/(acme|upstream)\/widget\/issues\/\d+\/comments$/.test(url.pathname) &&

@@ -322,7 +322,7 @@ async function passing(github: GitHub, pr: PullRequest, url: string, sha: string
 		unrecorded !== null
 			? `; the quest review status says ${unrecorded}, unrecorded; ${rerunUnrecorded(unrecorded)}`
 			: failed.some(({ check }) => check.name === REVIEW_CONTEXT)
-				? "; a failing quest review needs another quest review round or quest review --accept"
+				? "; a failing quest review needs another quest review round or the user's QUEST_USER_ASKED=1 quest review --accept"
 				: "";
 	if (failing.length > 0)
 		throw new Refusal(

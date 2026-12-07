@@ -7,9 +7,10 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:
 import { dirname, join } from "node:path";
 
 import { type Level, branchQuest } from "@kixel-ai/quest-core/core";
+import type { HarnessName } from "./agent";
 import { git } from "./git";
 import { lockFile } from "./lock";
-import { ADVICE, type AskHarness, type Asked, explores, ranked, reviewLevel } from "./models";
+import { ADVICE, type Model, reviewLevel } from "./models";
 import { recorded } from "./models-record";
 import {
 	type Answer,
@@ -30,11 +31,8 @@ import {
 import type { Fork, Pins, Session, Spent } from "./usage";
 import { save } from "./worktree";
 
-/**
- * What an advisor recommends doing with the PR: revise it, however far, accept the review's open findings as they
- * stand, or drop it.
- */
-export const VERDICTS = ["revise", "accept", "drop"] as const;
+/** The advisor's recommended disposition for the PR. */
+export const VERDICTS = ["keep", "revise", "accept", "drop"] as const;
 export type Verdict = (typeof VERDICTS)[number];
 
 /** An advisor's reply. */
@@ -63,7 +61,7 @@ export interface Untracked {
 
 /** One session an advise run started. */
 export interface AdviseSession {
-	harness: AskHarness;
+	harness: HarnessName;
 	model: string;
 	effort: string;
 	session: string;
@@ -111,7 +109,7 @@ export interface AdviseOptions {
 	/** The base as `<remote>/<branch>`; origin's default branch by default. */
 	base?: string;
 	branch?: string;
-	harness?: AskHarness;
+	harness?: HarnessName;
 	model?: string;
 	effort?: string;
 	/** What the caller tried and where it is stuck. */
@@ -169,19 +167,14 @@ function loadState(path: string, branch: string): State {
 }
 
 /**
- * The advisors a run at `level` may ask, in order: the level's ladder, its first model moved last when the PR
- * `explore`s; or only `--harness`'s entry of it, never moved, with `--model` and `--effort` over its own, which never
- * falls through.
+ * The advisors a run at `level` may ask, in order: the level's ladder, or only `--harness`'s entry of it, with
+ * `--model` and `--effort` over its own, which never falls through.
  */
-export function advisors(
-	options: Pick<AdviseOptions, "harness" | "model" | "effort">,
-	level: Level,
-	explore: boolean,
-): Asked[] {
+export function advisors(options: Pick<AdviseOptions, "harness" | "model" | "effort">, level: Level): Model[] {
 	if (options.harness === undefined) {
 		if (options.model !== undefined || options.effort !== undefined)
 			throw new ReviewInputError("--model and --effort need --harness");
-		return ranked(ADVICE[level], explore);
+		return [...ADVICE[level].models];
 	}
 	const listed = ADVICE[level].models.find((entry) => entry.harness === options.harness);
 	if (listed === undefined) throw new ReviewInputError(`no ${options.harness} advisor at level ${level}`);
@@ -239,7 +232,7 @@ export function parseAdvice(value: unknown): Advice {
 /** The advisor's standing instructions, with the base's agent instructions in place of the checkout's. */
 export function adviseInstructions(sha: string, files: { path: string; text: string }[]): string {
 	const role =
-		"You advise a coding agent that is stuck on a change. You are read-only: edit no file, run no build, test, or " +
+		"You advise on a PR decision or a stalled change. You are read-only: edit no file, run no build, test, or " +
 		"`quest` command, and write nothing to GitHub or anywhere else. Read the code you need, then answer in the schema.";
 	const head =
 		`Follow the repository's agent instructions below, read from the base branch's tip ${sha}, instead of any ` +
@@ -267,17 +260,16 @@ export function advisePrompt(input: {
 	limit?: string;
 }): string {
 	return [
-		`An agent working on branch ${input.branch} is stuck and asks for a fresh approach. Start from scratch: judge ` +
-			"the goal and the change yourself rather than through the agent's framing. Compare two or three approaches, " +
-			"such as patching the current change, simplifying or redesigning it, and dropping it, with what each costs " +
+		`The maintainer asks for advice on branch ${input.branch}. Evaluate the goal and the change independently. ` +
+			"Answer the question asked. Compare two or three approaches grounded in the choices and constraints the question gives, with what each costs " +
 			"and risks, then recommend one, naming it exactly as you named it among the approaches, and list the " +
-			"concrete steps it takes. Its verdict is `revise` to change the PR, however far, even past the quest's " +
-			"settled scope or architecture when that is what converges; `accept` to keep the change and accept the " +
-			"review's open findings as they stand; or `drop` to close the PR. Set `beyond` when the recommendation " +
+			"concrete steps it takes. Its verdict is `keep` to retain the current design when no findings are open, " +
+			"`revise` to change the PR (including scope or architecture), `accept` to keep the change and accept " +
+			"the review's open findings, or `drop` to close the PR. Set `beyond` when the recommendation " +
 			"goes past the request's limit below, and false when there is none. Read what the quest and PR link to, " +
 			"such as the quests it requires, where it bears on the goal. Do not edit code.",
 		`The change is \`git diff ${input.mergeBase}..${input.head}\`, branch ${input.branch} against ${input.base.ref} at ${input.base.sha}.`,
-		`## What the agent tried and where it is stuck\n\n${input.question}`,
+		`## Question\n\n${input.question}`,
 		`## The branch's commits, oldest first\n\n${input.commits || "None."}`,
 		`## The request's limit\n\n${input.limit ?? "None: the request sets no limit, so `beyond` is false."}`,
 		input.quest
@@ -312,9 +304,7 @@ function questText(root: string, branch: string, refs: string[]): { path: string
 /** What `advise` returns: the call it saved, and the answering advisor. */
 export interface Advised {
 	call: Call & { advice: Advice };
-	entry: Asked;
-	/** Whether the PR moved the ladder's first model last: reported, never saved, since each answer is credited to the model that gave it. */
-	explored: boolean;
+	entry: Model;
 }
 
 /**
@@ -369,9 +359,7 @@ export async function advise(options: AdviseOptions, deps: AdviseDependencies): 
 				).size,
 				"medium",
 			);
-		// Drawn from the PR, so every call and host of it asks the same models in the same order; no PR draws none.
-		const explore = at !== undefined && explores("advice", `${at.repository}#${at.number}`);
-		const candidates = advisors(options, level, explore);
+		const candidates = advisors(options, level);
 		// Read before any advisor spends a turn, so unreadable history fails before it, and appended to once the turn ends.
 		const state = loadState(path, branch);
 		const changed = git(root, ["diff", "-z", "--name-only", "--no-renames", mergeBase, head])
@@ -396,8 +384,8 @@ export async function advise(options: AdviseOptions, deps: AdviseDependencies): 
 		// The diff files a Codex or Claude advisor reads, kept out of the checkout.
 		const scratch = mkdtempSync(join(dir, "diffs-"));
 		const start = now();
-		const spent: Answer<unknown, Asked>["spent"] = [];
-		let answer: Answer<Advice, Asked> | undefined;
+		const spent: Answer<unknown, Model>["spent"] = [];
+		let answer: Answer<Advice, Model> | undefined;
 		const skipped: Skip[] = [];
 		let kept: Call | undefined;
 		try {
@@ -463,7 +451,6 @@ export async function advise(options: AdviseOptions, deps: AdviseDependencies): 
 		return {
 			call: kept as Call & { advice: Advice },
 			entry: answer!.entry,
-			explored: explore && options.harness === undefined,
 		};
 	} finally {
 		await release();
@@ -543,57 +530,80 @@ export function untrackedSession(input: {
 	};
 }
 
-/**
- * The advise calls saved in the clone at `root` that ended since `since`, epoch ms: a pin making each session's role
- * advising on its branch and PR, and a session for each agy turn, which token-max cannot read.
- */
-export function savedAdvice(root: string, origin: string, since: number): { pins: Pins; sessions: Session[] } {
-	const common = git(root, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+/** A session a quest command started and kept on the branch, which `quest usage` counts in its role. */
+export interface KeptSession extends AdviseSession {
+	role: "reviewing" | "advising";
+	branch: string;
+	/** The branch's open PR then, or null. */
+	pull: string | null;
+	/** When its turn started and ended, ISO 8601 UTC. */
+	start: string;
+	end: string;
+}
+
+/** The sessions of the advise calls saved in the clone whose common Git directory is `common`. */
+export function savedAdvice(common: string): KeptSession[] {
 	const dir = join(common, "quest", "advise");
 	let names: string[];
 	try {
 		names = readdirSync(dir).filter((name) => name.endsWith(".json"));
 	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === "ENOENT") return { pins: new Map(), sessions: [] };
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
 		throw error;
 	}
+	return names.flatMap((name) =>
+		loadState(join(dir, name), "").calls.flatMap((call) =>
+			call.sessions.map((session): KeptSession => ({
+				...session,
+				role: "advising",
+				branch: call.branch,
+				pull: call.pull,
+				start: call.start,
+				end: call.end,
+			})),
+		),
+	);
+}
+
+/**
+ * The kept sessions that ended since `since`, epoch ms, each once however many sources keep it: a pin fixing its role,
+ * branch, and PR, and, for an agy turn, which token-max cannot read, a session priced from the tokens it reported.
+ */
+export function keptSessions(
+	root: string,
+	origin: string,
+	since: number,
+	kept: KeptSession[],
+): { pins: Pins; sessions: Session[] } {
 	const pins: Pins = new Map();
-	const sessions: Session[] = [];
-	for (const name of names) {
-		const state = loadState(join(dir, name), "");
-		for (const call of state.calls) {
-			const end = Date.parse(call.end);
-			if (end < since) continue;
-			for (const session of call.sessions) {
-				pins.set(`${session.harness}\0${session.session}`, {
-					pull: call.pull,
-					branch: call.branch,
-					role: "advising",
-					origin,
-				});
-				if (session.harness === "agy")
-					sessions.push(
-						untrackedSession({
-							harness: session.harness,
-							session: session.session,
-							cwd: root,
-							start: Date.parse(call.start),
-							untracked: untracked(session, end),
-						}),
-					);
-			}
-		}
+	const sessions = new Map<string, Session>();
+	for (const each of kept) {
+		const end = Date.parse(each.end);
+		if (end < since) continue;
+		const key = `${each.harness}\0${each.session}`;
+		// The first source to keep a session gives both its pin and its price.
+		if (pins.has(key)) continue;
+		pins.set(key, { pull: each.pull, branch: each.branch, role: each.role, origin });
+		if (each.harness === "agy")
+			sessions.set(
+				key,
+				untrackedSession({
+					harness: each.harness,
+					session: each.session,
+					cwd: root,
+					start: Date.parse(each.start),
+					untracked: untracked(each, end),
+				}),
+			);
 	}
-	return { pins, sessions };
+	return { pins, sessions: [...sessions.values()] };
 }
 
 /** The advice as `quest advise` prints it: the level it asked at, the models passed over, then the advice itself. */
-export function adviceLines({ call, entry, explored }: Advised): string[] {
+export function adviceLines({ call, entry }: Advised): string[] {
 	const { advice } = call;
-	const first = ADVICE[call.level].models[0]!;
 	return [
 		`level ${call.level}`,
-		...(explored ? [`explored ${first.harness} ${first.model} ${first.effort}`] : []),
 		...call.skipped.map((skip) => `skipped ${skip.harness} ${skip.model} ${skip.effort} ${skip.reason}`),
 		`advisor ${entry.harness} ${entry.model} ${entry.effort}`,
 		`verdict ${advice.verdict}${advice.beyond && call.limit !== null ? ", beyond the request's limit" : ""}`,

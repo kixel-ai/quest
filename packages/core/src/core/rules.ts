@@ -21,6 +21,9 @@ import {
 	HOST,
 	HOSTS,
 	hostOf,
+	ROLE,
+	QUEST_ROLES,
+	roleOf,
 	PARKED,
 	SCHEDULED,
 	dateOf,
@@ -49,6 +52,7 @@ export const HEADINGS = [
 	"Plan",
 	"Audit",
 	"Skipped audits",
+	"Role",
 	"Hosts",
 	"Waiting",
 	"Parked",
@@ -66,6 +70,7 @@ export const HEADINGS = [
 export const LIST_SECTIONS = [
 	"Audit",
 	"Skipped audits",
+	"Role",
 	"Hosts",
 	"Waiting",
 	"Parked",
@@ -242,6 +247,17 @@ function headings(found: Finding[], docs: Doc[], doc: Doc, auditNames: boolean) 
 			});
 		}
 	}
+
+	// A dispatcher picks a model list by role, so a typo would route to the wrong ladder.
+	entries(doc, ROLE).forEach((entry, index) => {
+		const message =
+			roleOf(entry) === null
+				? `'## ${ROLE}' item must open with one of ${QUEST_ROLES.join(", ")}, optionally followed by ' - why'`
+				: index > 0
+					? `'## ${ROLE}' holds one role; keep the one the work uses`
+					: null;
+		if (message !== null) found.push({ path: doc.path, line: entry.line, message });
+	});
 
 	// Readiness compares the date as text, so anything but a real `YYYY-MM-DD`
 	// would block the quest forever. A second date only says the same thing worse.

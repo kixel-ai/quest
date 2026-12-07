@@ -143,6 +143,7 @@ function build(
 				answers,
 				pulls: [pull(7, BODY)],
 				history: new Map(),
+				known: ["acme/proj"],
 				...more,
 			});
 }
@@ -310,6 +311,84 @@ describe("askedDecisions", () => {
 			// A branch heading no PR names none.
 			[null, 1, 0, null],
 		]);
+	});
+
+	test("names the PR of a branch its kept start noted, as a Codex rollout records only its first", () => {
+		const at = (time: string) => Date.parse(time);
+		const path = transcript(
+			...asked("q1", "2026-11-06T10:05:00Z", 1_000, [question("A?", "A", ["x (Recommended)"])], { "A?": "x" }),
+		);
+		const branches = [{ name: "scratch", first: at("2026-11-06T09:00:00Z"), last: at("2026-11-06T09:00:00Z") }];
+		const claimed = { name: "quest/m0/a", first: at("2026-11-06T10:00:00Z"), last: at("2026-11-06T10:30:00Z") };
+		const start = { origin: "acme/proj", repositories: ["acme/proj"], branch: "scratch", branches: [claimed] };
+		const on = (more: Partial<Parameters<typeof askedDecisions>[0]>) =>
+			build([path], "implementing", { branches }, { pulls: [pull(7, BODY)], ...more }).map((d) => d.number);
+		expect(on({ start })).toEqual([7]);
+		expect(on({})).toEqual([null]);
+		// A branch noted only after the answer names none.
+		expect(on({ start: { ...start, branches: [{ ...claimed, first: at("2026-11-06T10:10:00Z") }] } })).toEqual([
+			null,
+		]);
+	});
+
+	test("names only a PR headed from the session's own repositories, as session attribution does", () => {
+		const at = (time: string) => Date.parse(time);
+		const path = transcript(
+			...asked("q1", "2026-11-06T10:05:00Z", 1_000, [question("A?", "A", ["x (Recommended)"])], { "A?": "x" }),
+		);
+		const branches = [{ name: "main", first: at("2026-11-06T09:00:00Z"), last: at("2026-11-06T10:30:00Z") }];
+		const own = { ...pull(7, BODY), branch: "main" };
+		// Another fork's newer PR from a branch of the same name, opened before the answer.
+		const stranger = {
+			...pull(9, ""),
+			url: "https://github.com/acme/proj/pull/9",
+			branch: "main",
+			repository: "stranger/proj",
+			created: at("2026-11-06T10:00:00Z"),
+		};
+		const on = (pulls: Pull[], more: Partial<Parameters<typeof askedDecisions>[0]> = {}) =>
+			build([path], "implementing", { branches }, { pulls, ...more }).map((d) => d.number);
+		expect(on([own, stranger])).toEqual([7]);
+		expect(on([stranger])).toEqual([null]);
+		// Without the session's repositories, a branch name alone names none.
+		expect(on([own], { known: null })).toEqual([null]);
+	});
+
+	test("names a PR that merged before the answer if it was open when the session reached its branch", () => {
+		const at = (time: string) => Date.parse(time);
+		const path = transcript(
+			...asked("q1", "2026-11-06T10:05:00Z", 1_000, [question("A?", "A", ["x (Recommended)"])], { "A?": "x" }),
+		);
+		const branches = [{ name: "quest/m0/a", first: at("2026-11-06T09:00:00Z"), last: at("2026-11-06T10:30:00Z") }];
+		const merged = (closed: string): Pull => ({ ...pull(7, BODY), state: "merged", closed: at(closed) });
+		const on = (pulls: Pull[]) => build([path], "implementing", { branches }, { pulls }).map((d) => d.number);
+		expect(on([merged("2026-11-06T09:30:00Z")])).toEqual([7]);
+		// One already closed when the session reached the branch names none.
+		expect(on([merged("2026-11-06T08:30:00Z")])).toEqual([null]);
+	});
+
+	test("names the replacement once the session reuses a merged PR's branch for a new one", () => {
+		const at = (time: string) => Date.parse(time);
+		const path = transcript(
+			...asked("q1", "2026-11-06T10:05:00Z", 1_000, [question("A?", "A", ["x (Recommended)"])], { "A?": "x" }),
+		);
+		const branches = [{ name: "quest/m0/a", first: at("2026-11-06T09:00:00Z"), last: at("2026-11-06T10:30:00Z") }];
+		const merged: Pull = { ...pull(7, BODY), state: "merged", closed: at("2026-11-06T09:30:00Z") };
+		const replacement = (created: string, repository = "acme/proj"): Pull => ({
+			...pull(8, BODY),
+			url: "https://github.com/acme/proj/pull/8",
+			repository,
+			created: at(created),
+		});
+		const on = (pulls: Pull[]) => build([path], "implementing", { branches }, { pulls }).map((d) => d.number);
+		// The post-merge follow-up: no replacement yet, so the merged PR keeps the answer.
+		expect(on([merged])).toEqual([7]);
+		// The reused branch: a replacement opened after the merge and by the answer takes it.
+		expect(on([merged, replacement("2026-11-06T09:45:00Z")])).toEqual([8]);
+		// One opened only after the answer leaves it on the merged PR.
+		expect(on([merged, replacement("2026-11-06T10:10:00Z")])).toEqual([7]);
+		// Another fork's PR from a branch of the same name replaces nothing.
+		expect(on([merged, replacement("2026-11-06T09:45:00Z", "stranger/proj")])).toEqual([7]);
 	});
 });
 

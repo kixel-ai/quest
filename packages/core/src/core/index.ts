@@ -25,6 +25,11 @@ export {
 	HOST,
 	type Host,
 	hosts,
+	ROLE,
+	QUEST_ROLES,
+	type QuestRole,
+	roleOf,
+	questRole,
 	isQuest,
 	isEpic,
 	isMilestone,
@@ -42,7 +47,7 @@ export {
 	size,
 } from "./doc";
 export { AUDIT, AUDITS, type Audit, SKIPPED, auditOf, covered, skippedOf } from "./audit";
-export { type ClosedPull, handBackProblems, handBackWaits, handedBack, landed, withoutHandBack } from "./claim";
+export { type ClosedPull, handBackItems, handBackWaits, handedBack, landed, withoutHandBack } from "./claim";
 export { REVIEW_MARK, reviewSection, section, recordedSize } from "./review";
 export {
 	ALWAYS_HIGH,
@@ -62,6 +67,7 @@ export {
 	type Tier,
 	heldHigh,
 	highHits,
+	highReason,
 	matches,
 	PLANS,
 	parseRiskFile,
@@ -71,21 +77,53 @@ export {
 	riskFileId,
 } from "./risk";
 export {
+	CARGO_SHARED,
+	JS_SHARED,
+	WORKSPACE_LOCKS,
+	WORKSPACE_SHARED,
+	type WorkspaceKind,
+	workspaceRoot,
 	MANIFEST_FILE,
 	type Manifest,
+	type ManifestFmt,
 	type ManifestTask,
 	TASK_TIERS,
 	type TaskPick,
 	type TaskTier,
 	parseQuestManifest,
 	pickTasks,
+	reachedPaths,
+	shellPatterns,
+	unitMatches,
 } from "./manifest";
 export { type Moved, type Source, move, promote, relocate, remove } from "./edit";
 export { comparePaths, normalize } from "./path";
 export { type Blocker, blockers, label, lookup, parked, ready, renderBlocker } from "./ready";
 export { type Finding, ROOT, check, formatFinding } from "./rules";
 export { issueOwners, issueReferences } from "./issues";
-export { type Draft, type RankedQuest, ranking, unblocked, waiting } from "./unblocked";
+export {
+	type CheckedWait,
+	type Draft,
+	type RankedQuest,
+	type WaitingCheck,
+	type WaitingQuest,
+	ranking,
+	unblocked,
+	waiting,
+} from "./unblocked";
+export {
+	type DateRef,
+	type Evidence,
+	type Facts,
+	type GitHubFact,
+	type GitHubRef,
+	type QuestRef,
+	type Ref,
+	type ReferenceContext,
+	evidence,
+	references,
+	refLabel,
+} from "./liveness";
 export {
 	type Action,
 	type Choice,
@@ -94,10 +132,15 @@ export {
 	type Prose,
 	WAITING,
 	type Wait,
+	type ItemLink,
+	type WaitItem,
 	type WaitProblem,
 	onMaintainer,
+	question,
 	readWait,
+	waitItems,
 	waitLine,
+	standingWaits,
 	waits,
 } from "./waiting";
 export {
@@ -170,11 +213,14 @@ export {
 export {
 	type FindingOutcome,
 	type PostedDispute,
-	type PostedEscalation,
+	type PostedModel,
+	type PostedRuling,
 	type PostedFinding,
 	type PostedRisk,
 	type PostedRound,
+	RULINGS,
 	RUN_OUTCOMES,
+	type RulingVerdict,
 	type ReviewRun,
 	type ReviewUpload,
 	type WorkerReviewUpload,
@@ -281,6 +327,7 @@ export {
 	type OpenPull,
 	type PostedReview,
 	type PullFiles,
+	type PullTriage,
 	type PullRequest,
 	type PullView,
 	type Writer,
@@ -328,7 +375,8 @@ export {
 	readJunit,
 	readMetrics,
 	reportDirs,
+	splitJunit,
 } from "./ci-reports";
-export { unitNameSegment } from "./unit-name";
+export { isNpmPackageName, isPackageUnitName, unitNameSegment } from "./unit-name";
 export { QUEUE_EVENT_LIMIT, QUEUE_REASON_LIMIT, type QueueEvent, type QueueUpload, parseQueue } from "./queue";
 export { type Caused, type Fix, breakagesOf, causedBy, refused } from "./caused";

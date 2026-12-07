@@ -125,32 +125,27 @@
             default = quest;
           };
           apps.default = flake-utils.lib.mkApp { drv = quest; };
-          shell.packages =
-            with pkgs;
-            [
-              # Installs dependencies, runs every script and tool, and compiles the release binaries.
-              bun
-              nodejs_24
-              just
-              jq
-              git
-              gh
-              # Exports and prices `quest usage`'s sessions.
-              token-max.packages.${system}.default
-              direnv
-              actionlint
-              zizmor
-              shellcheck
-              shfmt
-              nixfmt
-              # GNU time, which the gate's cancellation tests put between Bash and their leaf.
-              time
-              # The visibility server's database, which packages/server's tests start a throwaway copy of.
-              clickhouse
-            ]
-            # `flock` (the land daemon's repository lock) and `script` (the tests' terminal), which
-            # self-hosted NixOS runners don't otherwise provide.
-            ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.util-linux ];
+          shell.packages = with pkgs; [
+            # Installs dependencies, runs every script and tool, and compiles the release binaries.
+            bun
+            nodejs_24
+            just
+            jq
+            git
+            gh
+            # Exports and prices `quest usage`'s sessions.
+            token-max.packages.${system}.default
+            direnv
+            actionlint
+            zizmor
+            shellcheck
+            shfmt
+            nixfmt
+            # GNU time, which the gate's cancellation tests put between Bash and their leaf.
+            time
+            # The visibility server's database, which packages/server's tests start a throwaway copy of.
+            clickhouse
+          ];
           # The time zone database ClickHouse resolves the local zone against, since self-hosted NixOS runners
           # have no /usr/share/zoneinfo.
           shell.env.TZDIR = "${pkgs.tzdata}/share/zoneinfo";
@@ -175,41 +170,47 @@
               touch "$out"
             '';
             # `lib.mkFlake` as another repository calls it, with a stand-in quest: its dev shell carries quest and
-            # treefmt and names the root holding this flake, it puts mbx's Cargo shim ahead of the toolchain's when
+            # mise and treefmt and names the root holding this flake, it puts mbx's Cargo shim ahead of the toolchain's when
             # mbx names one, and it adds the formatter and the tree check.
             mk-flake =
               let
-                fixture = lib.mkFlake {
-                  inherit self nixpkgs;
-                  systems = [ system ];
-                  perSystem = _: {
-                    quest = pkgs.hello;
-                    shell = {
-                      packages = [ (pkgs.writeShellScriptBin "cargo" "echo toolchain") ];
-                      shellHook = "HOOKED=1";
+                fixtureOf =
+                  source:
+                  lib.mkFlake {
+                    inherit nixpkgs;
+                    self = source;
+                    systems = [ system ];
+                    perSystem = _: {
+                      quest = pkgs.hello;
+                      shell = {
+                        packages = [ (pkgs.writeShellScriptBin "cargo" "echo toolchain") ];
+                        shellHook = "HOOKED=1";
+                      };
                     };
                   };
-                };
+                fixture = fixtureOf self;
                 shell = fixture.devShells.${system}.default;
+                # Another flake.nix with the same toolchain.
+                edited = pkgs.writeTextDir "flake.nix" "# edited";
               in
               assert fixture.checks.${system} ? quest;
+              # The shell's derivation, which keys every cached Nix pass, holds no flake bytes.
+              assert (fixtureOf edited).devShells.${system}.default.drvPath == shell.drvPath;
               pkgs.runCommand "mk-flake" { nativeBuildInputs = shell.nativeBuildInputs; } ''
                 hello --version >/dev/null
+                mise --version >/dev/null
                 treefmt --version
                 [ "$(${pkgs.lib.getExe fixture.formatter.${system}} --version)" = "$(treefmt --version)" ]
-                mkdir -p repo/sub other
+                mkdir -p repo/sub
                 cp ${self}/flake.nix ${self}/flake.lock repo/
                 cd repo/sub
                 ${shell.shellHook}
                 [ "$QUEST_DEV_SHELL" = "$(dirname "$PWD")" ]
                 [ "$HOOKED" = 1 ]
-                # Another flake's checkout, and none at all.
-                { cat ${self}/flake.nix; echo "# other"; } > ../../other/flake.nix
-                for dir in ../../other /; do
-                  cd "$dir"
-                  ${shell.shellHook}
-                  [ -z "''${QUEST_DEV_SHELL+set}" ]
-                done
+                # No checkout at all; quest, not the hook, tells another flake's checkout apart.
+                cd /
+                ${shell.shellHook}
+                [ -z "''${QUEST_DEV_SHELL+set}" ]
                 # No mbx keeps the toolchain's Cargo.
                 [ "$(cargo)" = toolchain ]
                 # A stand-in mbx: one that names a shim puts it first, failing exit code and all.

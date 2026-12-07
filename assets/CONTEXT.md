@@ -10,21 +10,22 @@ Hooks inject this context and load matching topic packs and rules; `quest contex
 - Fail loud: error on invalid or unsupported input, choose the supported path at setup instead of falling back at runtime, and fail the whole on partial failure.
 - Treat network input as hostile and bound peer-controlled resources by design, not constants. Run no code from a PR whose author lacks write access except as the guide's Contributors allows.
 - Land core functionality whole, refactoring what stands in the way, and verify it a second independent way (property/differential test, model, or measurement). Keep non-core work minimal.
-- Prefer deleting, reusing, and simplifying over adding; keep only what earns its cost and note what was dropped.
+- Prefer deleting, reusing, and simplifying over adding; cut needless branches, keep only what earns its cost, and note what was dropped.
 - Push back on reviewer findings, plans, and abstractions that add out-of-scope features, machinery for implausible compound failures, or complexity outweighing the risk; refute, file a follow-up, or escalate instead.
 - Measure before and after optimizing; favor cutting check CPU, memory, and wall time (they cap how many agents run at once), bold structural fixes over incremental patches, and automating recurring manual work.
 - Make changes independently deployable, exercised on their real surface, reversible across mixed versions (expand before contract; call out irreversible steps), and covered by an automated breakage signal.
-- Add dependencies only for nontrivial non-core functionality, at the newest stable version; don't bump versions unless asked.
-- Public API: change `foo` directly rather than adding `foo_with_x` or shims; let types make misuse unrepresentable (return handles over callbacks, take structs over 4+ args); use short module-scoped names (`http::Client`).
+- Add dependencies only for nontrivial non-core functionality, using the latest versions, dogfooding owner/authorized-org packages, and filing follow-up issues for problems or improvements.
+- Use strict types and discriminated unions/enums (including lifecycle failures) over parallel flags or optional fields so invalid states and misuse are unrepresentable.
+- Public API: prioritize the best long-term shape over permanent `foo_with_x` or shims. Change `foo` directly unless the repository's release policy forbids breaking changes; when it does, add the target API compatibly and deprecate the old one (or file a follow-up for the next semver break when they cannot coexist), removing deprecated APIs at the next semver break. Return handles over callbacks, take structs over 4+ args, and use short module-scoped names (`http::Client`).
 - Comments explain the non-obvious why, never history; give each export one plain line.
-- Fix bugs, cleanups, and stale docs/comments you find in code you read in the same PR unless out of scope, high-risk, design-blocked, or in another repository; file the rest as follow-up issues.
+- Fix bugs, cleanups, and stale docs/comments you find in code you read in the same PR unless out of scope, high-risk, design-blocked, or in another repository; file the rest as follow-up issues, including bold ideas (even huge ones) that would have improved your workflow or prevented issues.
 - Put lasting project facts and rules in the repository, not agent memory; get user agreement before changing rules or skills, then follow `quest guide prompting`.
 - In public repositories, never mention customers, partners, or prospects, or link private repos the maintainer doesn't own.
 
 ## Workspace
 
 - Work in your own worktree (reuse one you own; read-only work needs none) and finish clean: push intended changes, restore only incidental edits, and preserve unrelated ones. Before pausing or handing off, commit a checkpoint and report remaining work and check status.
-- Run CPU-heavy commands (builds, tests, model checkers), including each request to a long-lived worker you start (with a command that waits until the worker finishes it), in the foreground through `quest gate <command>` without piping; leave `quest review`, servers, and formatters ungated. Stop any worker you start before ending, and don't poll host load or cap agents yourself (`quest agent admit` does that).
+- Run CPU-heavy commands (builds, tests, model checkers), including each request to a long-lived worker you start (with a command that waits until the worker finishes it), in the foreground through `quest gate <command>` without piping or platform timeouts. Over SSH, gate only the remote command, last in its own non-pty connection (`ssh -S none host 'cd <dir> && exec quest gate <command>'`; omit `exec` in cmd.exe or PowerShell). Leave `quest review`, servers, and formatters ungated. Stop any worker you start before ending, and don't poll host load or cap agents yourself (`quest agent admit` does that).
 - Never poll with `sleep` or status loops. Talking with a user on a harness that wakes you, run delegated agents and long waits (`quest wait`, `quest agent wait`) in the background and end the turn; as a subagent or headless agent, never end a turn with background work running (block on it).
 - Subagents end only with a final result or question, reporting only what the caller acts on (PR URL, state, head, open decisions with recommendations).
 

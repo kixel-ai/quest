@@ -2,6 +2,7 @@ import { isCommandName } from "./command";
 import { TASK_TIERS, type TaskTier } from "./manifest";
 import { parser } from "./parse";
 import { TASK_PROVENANCES, type TaskProvenance } from "./task-cache";
+import { isPackageUnitName } from "./unit-name";
 
 // An opted-in host's hourly upload to `POST /ingest/host-metrics`: its hardware, its resource rollups, the gate runs
 // and agent admission waits it logged, and what caching saved it. Names and counters only: no command arguments,
@@ -269,7 +270,7 @@ export interface CargoBaseline {
 	cpuMs: number | null;
 }
 
-/** One `quest run`, as `cache-savings/` logs it. */
+/** One `quest test`, as `cache-savings/` logs it. */
 export interface CacheSavingsSummary {
 	kind: "run";
 	at: string;
@@ -314,6 +315,8 @@ export interface HostMetricsUpload {
 const HOST_LIMIT = 100;
 const SESSION = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const NAME = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$/;
+/** The longest crate or npm package name a unit names, as the task cache keys one by. */
+const UNIT_NAME_LIMIT = 200;
 const RECIPE = /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/;
 const REPOSITORY = /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/;
 const PLATFORM = /^[a-z0-9]{1,16}$/;
@@ -380,6 +383,11 @@ function checks(now: number) {
 	};
 	const matching = (v: unknown, pattern: RegExp, field: string): string =>
 		typeof v === "string" && pattern.test(v) ? v : fail(`${field} is malformed`);
+	// A legacy dotted identifier, or a Cargo crate or scoped npm package name.
+	const unitName = (v: unknown, field: string): string =>
+		typeof v === "string" && (NAME.test(v) || (v.length <= UNIT_NAME_LIMIT && isPackageUnitName(v)))
+			? v
+			: fail(`${field} is malformed`);
 	const list = (v: unknown, limit: number, field: string): unknown[] =>
 		Array.isArray(v) && v.length <= limit ? v : fail(`${field} is not an array of at most ${limit}`);
 	const caller = (v: Record<string, unknown>, field: string): Caller => {
@@ -582,7 +590,7 @@ function checks(now: number) {
 			command: command!,
 			recipe: maybe(g.recipe, (r, f) => matching(r, RECIPE, f), "a gate run's recipe"),
 			task: maybe(g.task, (r, f) => matching(r, NAME, f), "a gate run's task"),
-			crate: maybe(g.crate, (r, f) => matching(r, NAME, f), "a gate run's crate"),
+			crate: maybe(g.crate, unitName, "a gate run's crate"),
 			start,
 			admitted,
 			end,
@@ -631,7 +639,7 @@ function checks(now: number) {
 			"a unit",
 		);
 		const task = matching(u.task, NAME, "a unit's task");
-		const crate = maybe(u.crate, (r, f) => matching(r, NAME, f), "a unit's crate");
+		const crate = maybe(u.crate, unitName, "a unit's crate");
 		if (u.unit !== (crate === null ? task : `${task}:${crate}`)) fail("a unit's name is not its task and crate");
 		return {
 			unit: u.unit as string,

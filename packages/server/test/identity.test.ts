@@ -2,24 +2,29 @@
 // reports through /ingest/records, and the views reading them.
 
 import { createHash, createHmac } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 
 import { INGEST } from "@kixel-ai/quest-core/core";
 
 import { ingestTokens } from "../src/auth";
+import { type Entry, type Source, backfill, clickhouseSink } from "../src/backfill";
+import { override } from "../src/breakage-override";
+import { lookups } from "../src/culprits";
 import { type Connection, exec, insert, rows } from "../src/shared/clickhouse";
 import { routes } from "../src/main";
 import { panelRead } from "../src/ui/panels";
-import { DATABASE, migrate } from "../src/migrate";
+import { DATABASE, migrate, migrations, statements } from "../src/migrate";
 import type { ObjectValue } from "@kixel-ai/quest-core/github/client";
 import { refEvents } from "../src/refs";
 import { type Listing, repositoryEvent, seed, tracker } from "../src/shared/repositories";
 import { startClickHouse, type TestServer } from "./clickhouse";
-import { DAY, iso, pull, round, session, sha, snapshot } from "./seed";
+import { DAY, breakage, iso, pull, round, session, sha, snapshot } from "./seed";
 
 let server: TestServer;
 let db: Connection;
-let worker: ReturnType<typeof Bun.serve>;
 let api: ReturnType<typeof Bun.serve>;
 let clock = Date.now() - 30 * DAY;
 
@@ -45,14 +50,17 @@ const resolve = async (name: string, installation: number) => {
 	return served.get(name) ?? null;
 };
 
+/** The culprit PRs the server read from GitHub, as `repositoryId#number`; each reads as closed unmerged. */
+const culpritReads: string[] = [];
+let culprits: ReturnType<typeof lookups>;
+
 beforeAll(async () => {
 	server = await startClickHouse();
 	db = { ...server.admin, database: DATABASE };
 	await migrate(server.admin, "reader");
-	worker = Bun.serve({
-		port: 0,
-		hostname: "127.0.0.1",
-		fetch: () => new Response(null, { status: 204 }),
+	culprits = lookups(db, async (repository, number) => {
+		culpritReads.push(`${repository}#${number}`);
+		return { number, merged_at: null, body: "" };
 	});
 	api = Bun.serve({
 		port: 0,
@@ -70,17 +78,16 @@ beforeAll(async () => {
 			webhook: {
 				db,
 				secret: "secret",
-				worker: worker.url.href,
 				seed: tracker(db, listing, ["kq"], () => clock).seed,
 				resolve,
 				onRef: async () => {},
+				culprits: () => void culprits.schedule(),
 			},
 		}),
 	});
 });
 afterAll(async () => {
 	await api?.stop(true);
-	await worker?.stop(true);
 	await server?.stop();
 });
 
@@ -198,6 +205,9 @@ test("one signed fix charges distinct culprits across repositories, and a rename
 		[ID.b, "kq/b"],
 		[ID.fix, "kq/fix"],
 	]);
+	// ClickHouse reads each table of a query at its own moment, so a lookup the seed started could pair a pulls read
+	// from before the culprits below with references from after the fix: let it end first.
+	await culprits.schedule();
 	// Same-numbered culprits in two repositories, each written by its own cell and landed 12 days ago.
 	await insert(db, "pulls", [
 		pull({
@@ -286,8 +296,12 @@ test("one signed fix charges distinct culprits across repositories, and a rename
 		rows(
 			db,
 			`SELECT culprit_repository, culprit_repository_id, culprit, culprit_title, fix_repository, fix, incident,
-				toString(found_at) AS found_at, fix_cost FROM v_escaped_bugs WHERE fix = 20 ORDER BY culprit_repository_id, incident`,
+				toString(found_at) AS found_at, toString(culprit_merged) AS culprit_merged, days_to_find, fix_cost
+			FROM v_escaped_bugs WHERE fix = 20 ORDER BY culprit_repository_id, incident`,
 		);
+	// The signed fix's lines record no merge, so each culprit's comes from its own repository's PR, never the same
+	// number in another, as of whichever name the line resolved to then.
+	const landed = iso(LANDED).replace("T", " ").replace("Z", "");
 	const expected = (a: string) => [
 		{
 			culprit_repository: a,
@@ -300,6 +314,8 @@ test("one signed fix charges distinct culprits across repositories, and a rename
 			found_at: iso(OPENED - DAY)
 				.replace("T", " ")
 				.replace("Z", ""),
+			culprit_merged: landed,
+			days_to_find: 3,
 			fix_cost: 12,
 		},
 		{
@@ -311,6 +327,8 @@ test("one signed fix charges distinct culprits across repositories, and a rename
 			fix: 20,
 			incident: "inc-2",
 			found_at: iso(OPENED).replace("T", " ").replace("Z", ""),
+			culprit_merged: landed,
+			days_to_find: 4,
 			fix_cost: 12,
 		},
 		{
@@ -322,6 +340,8 @@ test("one signed fix charges distinct culprits across repositories, and a rename
 			fix: 20,
 			incident: null,
 			found_at: iso(OPENED).replace("T", " ").replace("Z", ""),
+			culprit_merged: landed,
+			days_to_find: 4,
 			fix_cost: 12,
 		},
 	];
@@ -441,6 +461,9 @@ test("one signed fix charges distinct culprits across repositories, and a rename
 	// A redelivered merge after the rename still resolves kq/a as of its merge.
 	await deliver("pull_request", fix, "merge-20");
 	expect(await bugs()).toEqual(expected("kq/renamed"));
+	// Both culprits were already in ClickHouse, so no lookup read either from GitHub.
+	await culprits.schedule();
+	expect(culpritReads.filter((read) => read.endsWith("#5"))).toEqual([]);
 });
 
 test("a PR, quest branch, tree and landing keep one row by ID across a rename, apart from a reuse of the old name", async () => {
@@ -1609,4 +1632,340 @@ test("shown names match a model over many short random histories", async () => {
 	expect(viewed).toEqual(expected.sort((a, b) => a.repository_id - b.repository_id));
 	// Some IDs show marked, so the check covers marking too.
 	expect(viewed.filter((r) => r.shown.includes(" (id ")).length).toBeGreaterThan(0);
+});
+
+test("clearing an incident ID preserves sibling incidents sharing the same pair", async () => {
+	const repository = [1711, "kq/edit-siblings"] as const;
+	await installed("kq", [[...repository]]);
+	await deliver(
+		"pull_request",
+		merged(
+			[...repository],
+			9,
+			[
+				`- ${repository[1]}#1 - first (found by check; incident first)`,
+				`- ${repository[1]}#1 - second (found by canary; incident second)`,
+			].join("\n"),
+			OPENED,
+			MERGED,
+		),
+	);
+	const listed = () =>
+		rows(db, `SELECT incident, culprit, fix, found FROM v_breakages WHERE repository_id = 1711 ORDER BY incident`);
+	const first = { incident: "first", culprit: 1, fix: 9, found: "check" };
+	const second = { incident: "second", culprit: 1, fix: 9, found: "canary" };
+	expect(await listed()).toEqual([first, second]);
+	await override(
+		db,
+		JSON.stringify({ target: { repository: repository[0], incident: "first" }, replacement: { incident: null } }),
+	);
+	expect(await listed()).toEqual([{ ...first, incident: "" }, second]);
+});
+
+test("a decision refuses an incident with no indexed fix", async () => {
+	const repository = [1713, "kq/edit-open"] as const;
+	await installed("kq", [[...repository]]);
+	await insert(db, "breakage_reports", [
+		breakage({ repository: repository[1], repository_id: repository[0], incident: "open", fix: 0, sender: 42 }),
+	]);
+	const decision = JSON.stringify({ target: { repository: repository[0], incident: "open" }, replacement: null });
+	await expect(override(db, decision)).rejects.toThrow("target has no indexed fix");
+	expect(await rows(db, "SELECT 1 FROM breakage_overrides WHERE source.1 = 1713")).toEqual([]);
+});
+
+test("replacing an incident suppresses the bare attribution it previously absorbed", async () => {
+	const repository = [1712, "kq/edit-destination"] as const;
+	await installed("kq", [[...repository]]);
+	const fix = merged(
+		[...repository],
+		9,
+		[
+			`- ${repository[1]}#1 - source (found by check; incident source)`,
+			`- ${repository[1]}#2 - destination (found by check; incident destination)`,
+		].join("\n"),
+		OPENED,
+		MERGED,
+	);
+	await deliver("pull_request", fix);
+	const bareDestination = breakage({
+		repository: repository[1],
+		repository_id: repository[0],
+		fix_repository: repository[1],
+		fix_repository_id: repository[0],
+		culprit: 2,
+		fix: 9,
+		sender: 42,
+		at: iso(OPENED),
+	});
+	await insert(db, "breakage_reports", [bareDestination]);
+	await insert(db, "sessions", [
+		session({
+			repository: repository[1],
+			repository_id: repository[0],
+			session: "destination-fix",
+			pulls: [9],
+			cost: 12,
+		}),
+	]);
+	const listed = () =>
+		rows(
+			db,
+			`SELECT incident, culprit, fix FROM v_escaped_bugs WHERE culprit_repository_id = 1712 ORDER BY incident`,
+		);
+	const costs = () =>
+		rows(db, `SELECT number, fix_cost FROM v_pr_cost WHERE repository_id = 1712 AND fix_cost > 0 ORDER BY number`);
+	const source = { incident: "source", culprit: 1, fix: 9 };
+	expect(await listed()).toEqual([{ incident: "destination", culprit: 2, fix: 9 }, source]);
+	expect(await costs()).toEqual([
+		{ number: 1, fix_cost: 6 },
+		{ number: 2, fix_cost: 6 },
+	]);
+	await override(
+		db,
+		JSON.stringify({
+			target: { repository: repository[0], incident: "source" },
+			replacement: { incident: "destination" },
+		}),
+	);
+	const corrected = [{ ...source, incident: "destination" }];
+	expect(await listed()).toEqual(corrected);
+	await deliver("pull_request", fix);
+	await insert(db, "breakage_reports", [{ ...bareDestination, at: iso(MERGED) }]);
+	expect(await listed()).toEqual(corrected);
+	expect(await costs()).toEqual([{ number: 1, fix_cost: 12 }]);
+});
+
+test("breakage decisions survive redelivery and reimport and determine fix costs and escapes", async () => {
+	const removed = [1701, "kq/edit-removed"] as const;
+	const wrong = [1702, "kq/edit-wrong"] as const;
+	const right = [1703, "kq/edit-right"] as const;
+	const kept = [1704, "kq/edit-kept"] as const;
+	const fixing = [1705, "kq/edit-fixing"] as const;
+	const reused = [1706, removed[1]] as const;
+	const repositories = [removed, wrong, right, kept, fixing];
+	clock = now - 20 * DAY;
+	await installed(
+		"kq",
+		repositories.map(([id, name]) => [id, name]),
+	);
+
+	const record = {
+		repository: removed[1],
+		culprit: { number: 1, merged: null, tier: null, size: null, writers: [], reviewers: [] },
+		fix: 9,
+		incident: null,
+		found: "check",
+		at: iso(OPENED),
+	};
+	const archive = new Map<string, Entry>();
+	const archived = (at: number, id: number, name: string, breakages: object[]) =>
+		archive.set(`log/posts/${at}.json`, {
+			kind: "records",
+			at,
+			context: { sender: 0, repositories: { [name]: id } },
+			body: JSON.stringify({ records: [], breakages }),
+		});
+	const source: Source = {
+		async *keys(prefix) {
+			yield* [...archive.keys()].filter((key) => key.startsWith(prefix)).sort();
+		},
+		read: async (key) => JSON.stringify(archive.get(key)),
+	};
+	const replay = async () => {
+		const sink = clickhouseSink(db);
+		await backfill(source, sink);
+		await sink.flush();
+	};
+	archived(MERGED, ...removed, [record]);
+	await replay();
+
+	const same = merged([...removed], 9, `- ${removed[1]}#1 - wrong (found by check)`, OPENED, MERGED);
+	const cross = merged(
+		[...fixing],
+		9,
+		[
+			`- ${wrong[1]}#2 - wrong (found by check; incident before)`,
+			`- ${right[1]}#3 - right (found by check; incident after)`,
+			`- ${kept[1]}#4 - keep (found by check)`,
+		].join("\n"),
+		OPENED,
+		MERGED,
+	);
+	await deliver("pull_request", same);
+	await deliver("pull_request", cross);
+	// This bare foreign pair folds into the incident and must move with the correction.
+	await insert(db, "breakage_reports", [
+		breakage({
+			repository: wrong[1],
+			repository_id: wrong[0],
+			sender: 42,
+			culprit: 2,
+			fix_repository: fixing[1],
+			fix_repository_id: fixing[0],
+			fix: 9,
+			at: iso(OPENED),
+		}),
+	]);
+	await insert(
+		db,
+		"pulls",
+		repositories.slice(0, 4).map(([id, name], index) =>
+			pull({
+				repository: name,
+				repository_id: id,
+				number: index + 1,
+				state: "merged",
+				merged_at: iso(LANDED),
+				updated_at: iso(LANDED),
+			}),
+		),
+	);
+	await insert(db, "sessions", [
+		session({ repository: fixing[1], repository_id: fixing[0], session: "edit-fix", pulls: [9], cost: 12 }),
+		...repositories.slice(0, 4).map(([id, name], index) =>
+			session({
+				repository: name,
+				repository_id: id,
+				session: `edit-${id}`,
+				pulls: [index + 1],
+				model: `edit-${id}`,
+			}),
+		),
+	]);
+	const reader = { ...db, user: "quest_ro", password: "reader" };
+	const listed = () =>
+		rows(
+			reader,
+			`SELECT culprit_repository AS repository, culprit, incident, fix_repository, found FROM v_escaped_bugs
+			WHERE culprit_repository_id BETWEEN 1701 AND 1706 ORDER BY culprit_repository_id`,
+		);
+	const costs = () =>
+		rows(
+			reader,
+			`SELECT repository, number, fix_cost FROM v_pr_cost
+			WHERE repository_id BETWEEN 1701 AND 1706 AND fix_cost > 0 ORDER BY repository_id`,
+		);
+	const escapes = async () =>
+		(
+			await rows<{ escaped_7d: number }>(
+				reader,
+				"SELECT escaped_7d FROM v_model_cells WHERE model LIKE 'edit-%' ORDER BY model",
+			)
+		).map(({ escaped_7d }) => Number(escaped_7d));
+	expect(await listed()).toHaveLength(4);
+	expect(await costs()).toEqual([
+		{ repository: wrong[1], number: 2, fix_cost: 4 },
+		{ repository: right[1], number: 3, fix_cost: 4 },
+		{ repository: kept[1], number: 4, fix_cost: 4 },
+	]);
+	expect(await escapes()).toEqual([1, 1, 1, 1]);
+
+	const scratch = mkdtempSync(join(tmpdir(), "quest-overrides-"));
+	try {
+		const decide = async (name: string, decision: object) => {
+			const file = join(scratch, `${name}.json`);
+			writeFileSync(file, JSON.stringify(decision));
+			const child = Bun.spawn(
+				[process.execPath, "--no-env-file", join(import.meta.dir, "../src/breakage-override.ts"), file],
+				{
+					env: {
+						...process.env,
+						CLICKHOUSE_URL: db.url,
+						CLICKHOUSE_USER: db.user,
+						CLICKHOUSE_PASSWORD: db.password,
+					},
+					stdout: "ignore",
+					stderr: "pipe",
+				},
+			);
+			const [code, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
+			expect(code, stderr).toBe(0);
+		};
+		const removal = {
+			target: { repository: removed[0], culprit: 1, fix: { repository: removed[0], number: 9 } },
+			replacement: null,
+		};
+		const target = { repository: wrong[0], incident: "before" };
+		const initial = {
+			target,
+			replacement: { repository: right[0], culprit: 3, incident: "intermediate" },
+		};
+		const correction = { target, replacement: { incident: "after", found: null } };
+		await decide("remove", removal);
+		await decide("initial", initial);
+		expect(await listed()).toContainEqual({
+			repository: right[1],
+			culprit: 3,
+			incident: "intermediate",
+			fix_repository: fixing[1],
+			found: "check",
+		});
+		await decide("correct", correction);
+		await decide("remove", removal);
+		await decide("initial", initial);
+		await decide("correct", correction);
+	} finally {
+		rmSync(scratch, { recursive: true, force: true });
+	}
+
+	const expected = [
+		{ repository: right[1], culprit: 3, incident: "after", fix_repository: fixing[1], found: null },
+		{ repository: kept[1], culprit: 4, incident: null, fix_repository: fixing[1], found: "check" },
+	];
+	const divided = [
+		{ repository: right[1], number: 3, fix_cost: 6 },
+		{ repository: kept[1], number: 4, fix_cost: 6 },
+	];
+	expect(await listed()).toEqual(expected);
+	expect(await costs()).toEqual(divided);
+	expect(await escapes()).toEqual([0, 0, 1, 1]);
+	await deliver(
+		"pull_request",
+		merged([...removed], 9, `- ${removed[1]}#1 - wrong (found by check; incident late)`, OPENED, MERGED),
+	);
+	expect(await listed()).toEqual(expected);
+	clock = now - 4 * DAY;
+	const alert = { ...record, repository: wrong[1], culprit: null, fix: null, incident: "before", found: "canary" };
+	expect((await post(wrong[0], [{ ...alert, removed: false }])).status).toBe(400);
+	const uploaded = await post(wrong[0], [alert]);
+	expect(uploaded.status, await uploaded.text()).toBe(200);
+	expect(await listed()).toEqual(expected);
+	await expect(exec(reader, "INSERT INTO breakage_overrides (request, removed) VALUES ('no', true)")).rejects.toThrow(
+		/READONLY|ACCESS_DENIED/,
+	);
+
+	const renamed = "kq/edit-renamed";
+	clock = now - 3 * DAY;
+	installations.get(1)!.repositories.set(removed[0], { id: removed[0], full_name: renamed, created_at: null });
+	await deliver("repository", {
+		action: "renamed",
+		installation: { id: 1 },
+		repository: { id: removed[0], full_name: renamed, updated_at: iso(clock) },
+		changes: { repository: { name: { from: "edit-removed" } } },
+	});
+	archived(clock, removed[0], renamed, []);
+	clock = now - 2 * DAY;
+	await installed("kq", [[...reused, clock]]);
+	archived(now - DAY, ...reused, [{ ...record, at: iso(now - DAY) }]);
+	await replay();
+	await deliver("pull_request", same);
+	await deliver("pull_request", cross);
+	await replay();
+	for (const statement of statements(migrations().find(({ name }) => name === "breakage_overrides")!.sql))
+		await exec(db, statement);
+	expect(await listed()).toEqual([
+		...expected,
+		{ repository: reused[1], culprit: 1, incident: null, fix_repository: reused[1], found: "check" },
+	]);
+	expect(await costs()).toEqual(divided);
+	expect(await escapes()).toEqual([0, 0, 1, 1]);
+	expect(
+		await rows(db, "SELECT count() AS decisions FROM breakage_overrides WHERE source.1 IN (1701, 1702)"),
+	).toEqual([{ decisions: 3 }]);
+	expect(
+		await rows(
+			db,
+			"SELECT incident, culprit, fix FROM breakage_reports FINAL WHERE repository = 'kq/edit-wrong' AND sender = 0",
+		),
+	).toEqual([{ incident: "before", culprit: 2, fix: 9 }]);
 });

@@ -445,6 +445,130 @@ test("reviews land as runs, rounds, findings, notes, and outcomes", async () => 
 	]);
 });
 
+test("a run's calibration fields and disputes read back through /api/query, its own refutation passing it", async () => {
+	const finding = {
+		path: "src/b.ts",
+		start: 2,
+		end: 2,
+		severity: "medium",
+		title: "Races",
+		body: "Two writers race.",
+	};
+	const note = { path: "src/b.ts", start: null, end: null, severity: "low", title: "Name it", body: "Clearer." };
+	const dispute = {
+		roundId: "codex:cal:1",
+		finding: 1,
+		path: finding.path,
+		start: finding.start,
+		end: finding.end,
+		title: finding.title,
+		body: finding.body,
+		writer: null,
+		peer: {
+			harness: "claude",
+			model: "claude-opus-5-5",
+			effort: "high",
+			session: "peer",
+			refutation: "A lock holds.",
+		},
+		ruling: {
+			harness: "claude",
+			model: "claude-fable-5-2",
+			effort: "high",
+			session: "tiebreak",
+			verdict: "dismiss",
+			irreversible: false,
+			reason: "The lock at src/b.ts:1 serializes them.",
+		},
+	};
+	const round = (harness: string, session: string, score: number, findings: unknown[]) => ({
+		harness,
+		model: harness === "codex" ? "gpt-5" : "claude-opus-5-5",
+		effort: "high",
+		seat: harness === "codex" ? "pick" : "second",
+		session,
+		round: 1,
+		score,
+		rationale: `Scored ${score}.`,
+		findings,
+		notes: [note],
+	});
+	// The run passed with its one finding only because its own post refutes it; nothing of it was stored before.
+	const run = {
+		repository: "kixel-ai/quest",
+		number: 9,
+		head: sha(9),
+		base: { ref: "main", sha: sha(1) },
+		risk: { tier: "medium", reason: "touches the CLI", classified: "medium", classifier: null, riskFile: "none" },
+		outcome: "passed",
+		rounds: [round("codex", "cal", 8, [finding]), round("claude", "cal2", 9, [])],
+		level: "M",
+		disputes: [dispute],
+		rulesVersion: "quest 2.0.0",
+	};
+	const refuted = {
+		repository: "kixel-ai/quest",
+		number: 9,
+		harness: "codex",
+		session: "cal",
+		round: 1,
+		finding: 1,
+		outcome: "refuted",
+		reason: dispute.ruling.reason,
+	};
+	expect(await select("SELECT count() AS n FROM review_runs FINAL WHERE number = 9")).toEqual([{ n: 0 }]);
+	await postTwice(INGEST.reviews.path, { repositoryId: 41, runs: [run], outcomes: [refuted] });
+
+	const query = async (sql: string) => {
+		const response = await fetch(`${origin}/api/query?format=json`, {
+			method: "POST",
+			headers: { Authorization: `Bearer ${QUERY_TOKEN}` },
+			body: sql,
+		});
+		expect(response.status).toBe(200);
+		return (await response.text())
+			.trim()
+			.split("\n")
+			.map((line) => JSON.parse(line) as Record<string, unknown>);
+	};
+	const [stored] = await query(
+		"SELECT level, rules_version, outcome, disputes FROM review_runs FINAL WHERE number = 9",
+	);
+	expect<Record<string, unknown>>({ ...stored, disputes: JSON.parse(stored!.disputes as string) }).toEqual({
+		level: "M",
+		rules_version: "quest 2.0.0",
+		outcome: "passed",
+		disputes: [dispute],
+	});
+	expect(
+		await query(`SELECT JSONExtractString(d, 'ruling', 'verdict') AS verdict, JSONExtractString(d, 'ruling', 'model') AS model,
+			JSONExtractString(d, 'peer', 'refutation') AS refutation
+			FROM review_runs FINAL ARRAY JOIN JSONExtractArrayRaw(disputes) AS d WHERE number = 9`),
+	).toEqual([{ verdict: "dismiss", model: "claude-fable-5-2", refutation: "A lock holds." }]);
+	expect(
+		await query(
+			"SELECT harness, seat, score, findings, notes FROM review_rounds FINAL WHERE number = 9 ORDER BY harness",
+		),
+	).toEqual([
+		{ harness: "claude", seat: "second", score: 9, findings: 0, notes: 1 },
+		{ harness: "codex", seat: "pick", score: 8, findings: 1, notes: 1 },
+	]);
+	expect(
+		await query(`SELECT harness, note, title, body FROM review_findings FINAL WHERE number = 9
+			ORDER BY harness, note`),
+	).toEqual([
+		{ harness: "claude", note: true, title: "Name it", body: "Clearer." },
+		{ harness: "codex", note: false, title: "Races", body: "Two writers race." },
+		{ harness: "codex", note: true, title: "Name it", body: "Clearer." },
+	]);
+	expect(await query("SELECT finding, outcome, reason FROM v_finding_outcomes WHERE number = 9")).toEqual([
+		{ finding: 1, outcome: "refuted", reason: dispute.ruling.reason },
+	]);
+	expect(
+		await select("SELECT name FROM system.columns WHERE table = 'review_runs' AND name LIKE 'escalation%'"),
+	).toEqual([]);
+});
+
 test("decisions, quota, heartbeats, and queue events land", async () => {
 	const decision = {
 		repository: "kixel-ai/quest",

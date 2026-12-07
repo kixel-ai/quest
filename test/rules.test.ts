@@ -390,6 +390,9 @@ test("stress-ng, stress, and yes into /dev/null are blocked, while help and yes 
 	expect(bash("stress-ng --cpu 64 --quiet &")).toEqual([RULES.load]);
 	expect(bash("/nix/store/abc-stress-ng-0.22.02/bin/stress-ng --cpu 4")).toEqual([RULES.load]);
 	expect(bash("quest gate stress --cpu 8")).toEqual([RULES.load]);
+	expect(bash("taskset -c 2 stress-ng --cpu 4")).toEqual([RULES.load]);
+	expect(bash("taskset -p 700")).toEqual([]);
+	expect(bash("taskset -pc 0,2 700")).toEqual([]);
 	expect(bash("bash -c 'yes > /dev/null &'")).toEqual([RULES.load]);
 	expect(bash("for i in 1 2; do yes >/dev/null & done")).toEqual([RULES.load]);
 	expect(bash("yes &> /dev/null")).toEqual([RULES.load]);
@@ -422,6 +425,7 @@ test("plain cargo test is denied where the workspace's nextest kills hung tests"
 		"cargo --config build.jobs=4 t",
 		"mbx test -p clients --bin load subscribe::tests > .tmp/load.log 2>&1",
 		"quest gate nix develop -c cargo test -p clients",
+		"taskset -c 2 cargo test -p clients",
 		"bash -c 'cargo test'",
 		"cargo test --manifest-path Cargo.toml",
 	])

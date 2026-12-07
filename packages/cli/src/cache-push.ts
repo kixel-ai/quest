@@ -14,7 +14,7 @@ import { OIDC_AUDIENCE } from "@kixel-ai/quest-core/core";
 
 import { actionsToken, noTokenRequest, tokenRequest } from "./actions-token";
 import { git } from "./git";
-import { NIX_CACHE, rootManifest } from "./run";
+import { NIX_CACHE, rootManifest } from "./test";
 
 /** The bucket a push writes, as Kixel Quest names it. */
 export type Cache = "public-release" | "public-ci" | "private";

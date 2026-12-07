@@ -20,7 +20,7 @@ import {
 } from "../packages/cli/src/review";
 import { runsFromCheckout, runsFromHead } from "../packages/cli/src/own-build";
 import { tempDir } from "./fixture";
-import { FINDING, KIXEL, at, fakes, git, quest, questFrom, setup, write } from "./review-fakes";
+import { FINDING, KIXEL, asked, fakes, git, quest, questFrom, setup, write } from "./review-fakes";
 import { stubEnv, stubGlobal, unstubAllEnvs, unstubAllGlobals } from "./stubs";
 import { type FakePull, onGitHub } from "./review-shared";
 
@@ -43,15 +43,21 @@ fakes("accepting a round whose post failed defers its findings on the PR the acc
 		stubGlobal("fetch", github);
 		// The PR was replaced since, so the acceptance posts the round, and defers its finding, on the new one.
 		pulls[0]!.number = 8;
-		const accepted = await quest("--root", s.repo, "review", "--accept", "Fine.");
+		const accepted = await asked("--root", s.repo, "review", "--accept", "Fine.");
 		expect(accepted.code, accepted.stderr).toBe(0);
 		expect(writes.posts).toHaveLength(1);
 		expect(writes.posts[0]!.runs).toMatchObject([
-			{ number: 8, outcome: "findings accepted", status: "SC_2", rounds: [{ round: 1 }] },
+			{
+				number: 8,
+				outcome: "findings accepted",
+				status: "SC_2",
+				rounds: [{ round: 1 }, { round: 1, seat: "second" }],
+			},
 		]);
 		expect(writes.posts[0]!.runs[0]).not.toHaveProperty("order");
 		expect(writes.posts[0]!.outcomes).toMatchObject([
 			{ number: 8, session: "thread-1", round: 1, finding: 1, outcome: "deferred", reason: "Fine." },
+			{ number: 8, harness: "claude", round: 1, finding: 1, outcome: "deferred", reason: "Fine." },
 		]);
 	} finally {
 		unstubAllGlobals();
@@ -231,7 +237,7 @@ test("the next step hands the user the findings a reviewer's third round still r
 		/^next decide: .*until the user picks to fix them as the reviewer recommends/,
 	);
 	// Advice is the user's to ask for: the stop runs none itself.
-	expect(nextStep([round(3, 1)])).toMatch(/or ask \/quest-advice, as \/quest-review describes$/);
+	expect(nextStep([round(3, 1)])).toMatch(/or ask \/quest-advice, as \/quest-review describes; .*QUEST_USER_ASKED=1/);
 	expect(nextStep([round(3, 1)])).not.toMatch(/run `quest advise`/);
 	expect(nextStep([round(4, 2)])).toMatch(/^next decide: /);
 	expect(nextStep([round(2, 1)])).toMatch(/^next respond: /);
@@ -239,10 +245,19 @@ test("the next step hands the user the findings a reviewer's third round still r
 	// Notes hold nothing, and the done step says they need no answer.
 	expect(nextStep([round(3, 0, 2)])).toMatch(/^next done: .*its notes are yours to take or leave/);
 	expect(nextStep([round(1, 1, 2)])).toMatch(/^next respond: /);
-	// Across reviewers: a clean third round is no reason to stop.
-	expect(nextStep([round(3, 0), round(1, 1)])).toMatch(/^next respond: /);
+	// Across reviewers: the branch's third round stops on any seat's findings, even a seat's new session's first.
+	expect(nextStep([round(3, 0), round(1, 1)])).toMatch(/^next decide: /);
+	expect(nextStep([round(2, 0), round(1, 1)])).toMatch(/^next respond: /);
 	expect(nextStep([round(1, 1), round(3, 1)])).toMatch(/^next decide: /);
 	expect(nextStep([round(3, 0), round(1, 0)])).toBe("next done: no findings remain on this head");
+	// An attested checkpoint moves the next one two rounds on.
+	expect(nextStep([round(4, 1)], { round: 4, until: 5 })).toMatch(/^next respond: /);
+	expect(nextStep([round(5, 1)], { round: 5, until: 5 })).toMatch(/^next decide: /);
+	expect(nextStep([{ ...round(5, 1), unchanged: true }], { round: 5, until: 5 })).toMatch(/^next respond: /);
+	// The branch's round counts, not a restarted session's own.
+	expect(nextStep([round(1, 1)], { round: 3, until: 3 })).toMatch(/^next decide: .*the branch is locked/);
+	// A PR's own build is never locked, so its stop says nothing of a lock.
+	expect(nextStep([round(3, 1)], { round: 3, until: 3 }, false)).not.toMatch(/locked|QUEST_USER_ASKED/);
 });
 
 fakes("a reviewer a --harness run left with findings is named for its own run", async () => {
@@ -345,35 +360,39 @@ fakes("--harness reviews alone, keeping the size pick's session for its next run
 	// The size pick's next run resumes its kept session on the new head.
 	const picked = await quest("--root", s.repo, "review", "--json");
 	expect(picked.code, picked.stderr).toBe(0);
-	expect(JSON.parse(picked.stdout).rounds.map((r: Round) => [r.reviewer, r.round])).toEqual([["codex", 2]]);
+	expect(JSON.parse(picked.stdout).rounds.map((r: Round) => [r.reviewer, r.round])).toEqual([
+		["codex", 2],
+		["claude", 2],
+	]);
 });
 
 fakes("a new size pick settles the open findings of the reviewer it replaces", async () => {
 	const s = setup();
 	expect((await quest("--root", s.repo, "review")).code).toBe(0);
-	// Sol is excluded, so Opus replaces it as the size's pick.
+	// --model names Astra, which replaces Sol as the size's pick.
 	write(s.repo, "src/lib.ts", "export const x = 4;\n");
 	git(s.repo, "commit", "-qam", "fix");
-	const sol = ["--exclude-model", "gpt-6.2-sol"];
+	const sol = ["--model", "gpt-6.2-astra"];
 	const unanswered = await quest("--root", s.repo, "review", ...sol);
 	expect(unanswered.code).toBe(2);
-	expect(unanswered.stderr).toContain("the last round reported 1 finding(s)");
-	write(s.repo, ".tmp/responses.md", "1. Fixed at src/lib.ts:1.\n");
+	expect(unanswered.stderr).toContain("the last round reported 2 finding(s)");
+	write(s.repo, ".tmp/responses.md", "1. Fixed at src/lib.ts:1.\n2. Fixed at src/lib.ts:1.\n");
 	const responses = join(s.repo, ".tmp", "responses.md");
 	const round = await quest("--root", s.repo, "review", ...sol, "--responses", responses, "--json");
 	expect(round.code, round.stderr).toBe(0);
 	const rounds: Round[] = JSON.parse(round.stdout).rounds;
 	expect(rounds.map((r) => [r.reviewer, r.effort, r.round, r.earlier!.findings.map((f) => f.number)])).toEqual([
-		["claude", "high", 1, [1]],
+		["codex", "high", 1, [1]],
+		["claude", "medium", 2, [2]],
 	]);
-	const review = at(s.calls(), "high").find((call) => call.argv.includes("--session-id"))!;
+	const review = s.calls().find((call) => call.argv.join(" ").includes("gpt-6.2-astra"))!;
 	expect(review.stdin).toContain("Fixed at src/lib.ts:1.");
-	// Sol's finding stays Sol's, fixed, while the pick that replaced it counts its own.
+	// Sol's finding is settled fixed, while the pick that replaced it counts its own on the same harness's tally.
 	expect(
 		JSON.parse(round.stdout).tallies.map((t: Tally) => [t.reviewer, t.rounds, t.findings.high, t.fixed]),
 	).toEqual([
-		["claude", 1, 1, 0],
-		["codex", 1, 1, 1],
+		["codex", 2, 2, 1],
+		["claude", 2, 2, 1],
 	]);
 });
 

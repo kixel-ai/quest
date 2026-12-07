@@ -3,18 +3,21 @@ import { expect, test } from "bun:test";
 import {
 	type Doc,
 	check,
-	handBackProblems,
+	handBackItems,
 	handBackWaits,
 	handedBack,
 	onMaintainer,
 	parse,
 	readWait,
+	standingWaits,
 	unblocked,
 	waiting,
 	waitLine,
 	withoutHandBack,
 } from "../packages/core/src/core";
 import { TODAY } from "./fixture";
+
+const handBackProblems = (body: string) => handBackItems(body).flatMap((item) => item.problems);
 
 /** A tree of two milestones and their quests. */
 function tree(m0: Record<string, string>, m1: Record<string, string> = {}): Doc[] {
@@ -311,6 +314,7 @@ test("lists the maintainer's waits first, then by milestone and impact", () => {
 				{ line: 9, party: "Maintainer", kind: "prose", text: "pick a provider." },
 				{ line: 10, party: "Hetzner", kind: "prose", text: "verify the account." },
 			],
+			problems: [],
 		},
 		{
 			path: "quest/m0/upstream.md",
@@ -318,6 +322,7 @@ test("lists the maintainer's waits first, then by milestone and impact", () => {
 			dependents: 1,
 			ready: true,
 			waits: [{ line: 9, party: "moq-dev/moq", kind: "prose", text: "a release." }],
+			problems: [],
 		},
 	]);
 });
@@ -327,8 +332,19 @@ test("ties keep path order, as unblocked does", () => {
 		"z.md": "\n## Waiting\n\n- Maintainer: pick one.\n",
 		"a.md": "\n## Waiting\n\n- Maintainer: pick another.\n",
 	});
-	expect(unblocked(docs, TODAY).map((quest) => quest.path)).toEqual(["quest/m0/a.md", "quest/m0/z.md"]);
 	expect(waiting(docs, TODAY).map((quest) => quest.path)).toEqual(["quest/m0/a.md", "quest/m0/z.md"]);
+});
+
+test("unblocked leaves out a quest whose own or an epic's ## Waiting holds an item, which waiting lists as ready", () => {
+	const docs = tree({ "a.md": "\n## Waiting\n\n- moq-dev/moq: a release.\n", "b.md": "", "c.md": "" });
+	expect(unblocked(docs, TODAY).map((quest) => quest.path)).toEqual(["quest/m0/b.md", "quest/m0/c.md"]);
+	expect(waiting(docs, TODAY)).toMatchObject([{ path: "quest/m0/a.md", ready: true }]);
+
+	const epic = parse("quest/m0/epic/README.md", "# Epic\n\n## Goal\n\nWork.\n\n## Waiting\n\n- Maintainer: pick.\n");
+	const child = parse("quest/m0/epic/d.md", "# [S] D\n\n## Goal\n\nWork.\n");
+	const nested = [...docs, epic, child];
+	expect(standingWaits(nested, child)).toMatchObject([{ party: "Maintainer", text: "pick." }]);
+	expect(unblocked(nested, TODAY).map((quest) => quest.path)).toEqual(["quest/m0/b.md", "quest/m0/c.md"]);
 });
 
 test("a draft hands back with Waiting, not the retired Decisions needed heading", () => {

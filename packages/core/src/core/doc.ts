@@ -42,6 +42,8 @@ export interface Link {
 	range: [number, number];
 	/** Whether it sits in a heading's text. */
 	heading: boolean;
+	/** Its rendered text, whitespace collapsed. */
+	text: string;
 }
 
 /** One top-level list entry: the shape a `Required` blocker has. */
@@ -195,6 +197,29 @@ export function hostOf(entry: Entry): Host | null {
 export function hosts(doc: Doc): Host[] {
 	const named = new Set(entries(doc, HOSTS).map(hostOf));
 	return HOST.filter((h) => named.has(h));
+}
+
+/** The section naming the model role a quest uses. */
+export const ROLE = "Role";
+
+/** The model roles a quest's `## Role` section may name (`code` is default; `## Audit` quests default to `advice`). */
+export const QUEST_ROLES = ["code", "advice"] as const;
+export type QuestRole = (typeof QUEST_ROLES)[number];
+
+/** The role a `## Role` item names, as `advice` or `advice - why`, or `null` if it names none. */
+export function roleOf(entry: Entry): QuestRole | null {
+	const match = /^(\S+)(?: - .+)?$/.exec(entry.text);
+	const role = match?.[1];
+	return QUEST_ROLES.find((r) => r === role) ?? null;
+}
+
+/** The model role a quest uses: its explicit `## Role` entry, else `advice` when it names a `## Audit`, else `code`. */
+export function questRole(doc: Doc): QuestRole {
+	const explicit = entries(doc, ROLE)
+		.map(roleOf)
+		.find((r): r is QuestRole => r !== null);
+	if (explicit !== undefined) return explicit;
+	return entries(doc, "Audit").length > 0 ? "advice" : "code";
 }
 
 /** The section that sets work aside: nothing under it is offered until the section is deleted. */
@@ -478,6 +503,7 @@ export function parse(path: string, text: string): Doc {
 			span,
 			range: [offsetOf(node), endOf(node)],
 			heading: heading !== null,
+			text: collapse(rendered(node)),
 		});
 	};
 

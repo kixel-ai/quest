@@ -11,15 +11,15 @@
 //   unset, `/ingest/ci` takes ingest tokens alone
 // - CF_ACCESS_TEAM, CF_ACCESS_AUD: configure both to serve dashboards (team name and Access application audience)
 // - GITHUB_APP_ID, GITHUB_APP_PRIVATE_KEY, GITHUB_WEBHOOK_SECRET: the existing GitHub App's credentials
-// - GITHUB_WEBHOOK_FORWARD_URL: the legacy Worker's /github/webhook URL
 // - QUEST_INTERNAL_OWNERS: comma-separated GitHub owners whose repositories the App admits to breakages
-//   (all five or none: unset, `/webhooks/github` answers 404 and no redelivery or repository sweep runs)
+//   (all four or none: unset, `/webhooks/github` answers 404 and no redelivery or repository sweep runs)
 // - QUEST_QUEUE_SENDER: the person@host whose queue events can confirm a PR landed; unset, none can
 // - HOST, PORT: where to listen (default 127.0.0.1:8080)
 
 import { INGEST, QUERY_PATH } from "@kixel-ai/quest-core/core";
 
 import { github } from "./shared/github";
+import { lookups } from "./culprits";
 import { recovery } from "./redelivery";
 import { refEvents } from "./refs";
 import { tracker } from "./shared/repositories";
@@ -93,13 +93,7 @@ if (import.meta.main) {
 			: access(required("CF_ACCESS_TEAM"), required("CF_ACCESS_AUD"));
 	const db = { ...admin, database: DATABASE };
 	// Optional as a whole, so the server deploys before the App's credentials are provisioned.
-	const app = [
-		"GITHUB_APP_ID",
-		"GITHUB_APP_PRIVATE_KEY",
-		"GITHUB_WEBHOOK_SECRET",
-		"GITHUB_WEBHOOK_FORWARD_URL",
-		"QUEST_INTERNAL_OWNERS",
-	];
+	const app = ["GITHUB_APP_ID", "GITHUB_APP_PRIVATE_KEY", "GITHUB_WEBHOOK_SECRET", "QUEST_INTERNAL_OWNERS"];
 	const missing = app.filter((name) => !process.env[name]);
 	if (missing.length > 0 && missing.length < app.length) throw new Error(`${missing.join(", ")} not set`);
 	const gh =
@@ -109,14 +103,15 @@ if (import.meta.main) {
 	const internal = gh ? owners(required("QUEST_INTERNAL_OWNERS")) : [];
 	if (gh && internal.length === 0) throw new Error("QUEST_INTERNAL_OWNERS names no owner");
 	const repositories = gh ? tracker(db, gh.listing, internal, Date.now) : null;
+	const culprits = gh ? lookups(db, gh.pull) : null;
 	const webhook: Webhook | undefined =
-		gh && repositories
+		gh && repositories && culprits
 			? {
 					secret: required("GITHUB_WEBHOOK_SECRET"),
-					worker: required("GITHUB_WEBHOOK_FORWARD_URL"),
 					db,
 					seed: repositories.seed,
 					resolve: gh.resolve,
+					culprits: () => void culprits.schedule(),
 					onRef: refEvents(db, gh.tip, async (repository, sha, at, id) =>
 						snapshot(db, repository, sha, at, await gh.token(id)),
 					),
@@ -148,9 +143,10 @@ if (import.meta.main) {
 			},
 		}),
 	});
-	if (gh && repositories) {
+	if (gh && repositories && culprits) {
 		recovery(gh.app);
 		repositories.start();
+		culprits.start();
 	}
 	console.log(`listening on ${server.url}`);
 }

@@ -4,12 +4,12 @@
 	"type": "module",
 	"devDependencies": {
 		"@cloudflare/vitest-plugin": "1.10.0",
-		"vitest": "^5.1.0",
+		"vitest": "^5.1.2",
 		"wrangler": "4.169.0"
 	},
 	"dependencies": {
 		"@kixel-ai/quest-core": "workspace:*",
 		"aws4fetch": "1.0.20",
-		"hono": "^4.13.18"
+		"hono": "^4.13.23"
 	}
 }

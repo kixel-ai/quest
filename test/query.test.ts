@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 
 import { query, serverUrl } from "../packages/cli/src/query";
+import { tempDir } from "./fixture";
 
 test("the server URL is required, and an HTTPS origin or HTTP only to this host", () => {
 	expect(() => serverUrl({})).toThrow(/QUEST_INGEST_URL is not set/);
@@ -18,7 +19,9 @@ test("a query needs SQL and the token, and sends the token to the server alone",
 		sent.push({ url, init });
 		return new Response("a\n1\n");
 	}) as unknown as typeof fetch;
-	await expect(query("SELECT 1", "tsv", { env: {}, fetch: fake })).rejects.toThrow(/QUEST_QUERY_TOKEN is not set/);
+	await expect(query("SELECT 1", "tsv", { env: { XDG_CONFIG_HOME: tempDir() }, fetch: fake })).rejects.toThrow(
+		/QUEST_QUERY_TOKEN is not set/,
+	);
 	const env = { QUEST_INGEST_URL: "https://quest.example", QUEST_QUERY_TOKEN: "t" };
 	await expect(query("SELECT 1", "tsv", { env: { QUEST_QUERY_TOKEN: "t" }, fetch: fake })).rejects.toThrow(
 		/QUEST_INGEST_URL is not set/,

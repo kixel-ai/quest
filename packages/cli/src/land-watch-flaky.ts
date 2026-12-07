@@ -294,5 +294,16 @@ function disabling(root: string, state: string, round: FlakyRound, head: string,
 	}
 }
 
+/**
+ * Where `disable`'s cycle stands on the base at `base`, in `root`: `landed` while the base keeps its follow-up quest,
+ * `fixed` once that quest was added after the base the disable was committed on and is gone again, or `unlanded`.
+ */
+export function disableStage(root: string, base: string, disable: Disable): "unlanded" | "landed" | "fixed" {
+	if (tryGit(root, ["cat-file", "-e", `${base}:${disable.quest}`]).status === 0) return "landed";
+	const range = `${disable.base.sha}..${base}`;
+	const added = git(root, ["log", "--format=%H", "--diff-filter=A", "--no-renames", range, "--", disable.quest]);
+	return added ? "fixed" : "unlanded";
+}
+
 /** The follow-up quest's name, as a disable's branch and title name it. */
 export const questName = (quest: string) => QUEST.exec(quest)?.[1] ?? quest;

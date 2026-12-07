@@ -1,4 +1,4 @@
-// quest ci post: a job's run attempt and the reports `quest run --report` wrote, posted to `/ingest/ci` against a fake
+// quest ci post: a job's run attempt and the reports `quest test --report` wrote, posted to `/ingest/ci` against a fake
 // server and a fake GitHub token service.
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";

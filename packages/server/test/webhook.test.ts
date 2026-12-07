@@ -3,35 +3,35 @@ import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
 import { type Connection, exec, insert, rows } from "../src/shared/clickhouse";
 import { DATABASE, migrate } from "../src/migrate";
 import { type Entry, type Source, backfill, clickhouseSink } from "../src/backfill";
+import { type Lookups, lookups } from "../src/culprits";
 import { redeliver } from "../src/redelivery";
 import { refEvents } from "../src/refs";
 import { writeTree } from "../src/shared/tree";
 import { routes } from "../src/main";
 import { ingestTokens } from "../src/auth";
 import { startClickHouse, type TestServer } from "./clickhouse";
-import { admit, repositoryId, sha } from "./seed";
+import { admit, repositoryId, session, sha } from "./seed";
 
 let server: TestServer;
-let worker: ReturnType<typeof Bun.serve>;
 let db: Connection;
 let api: ReturnType<typeof Bun.serve>;
-let status = 204;
 let refWrite: Promise<void> | undefined;
 let seeds = 0;
-const calls: { headers: Headers; bytes: Buffer }[] = [];
+let seedFailure: Error | undefined;
+/** The culprit PRs the server read from "GitHub", as `repositoryId#number`. */
+const culpritReads: string[] = [];
+/** What "GitHub" answers for a culprit; any other reads as a PR closed unmerged with an empty body. */
+const culpritPulls = new Map<string, Record<string, unknown> | null>();
+let culprits: Lookups;
 beforeAll(async () => {
 	server = await startClickHouse();
 	db = { ...server.admin, database: DATABASE };
 	await migrate(server.admin, "reader");
 	await admit(db, "org/base", "other/project", "other/lib", "org/a", "org/b", "org/c", "third/c");
-	worker = Bun.serve({
-		port: 0,
-		hostname: "127.0.0.1",
-		async fetch(r) {
-			calls.push({ headers: r.headers, bytes: Buffer.from(await r.arrayBuffer()) });
-			if (status === 302) return Response.redirect(r.url);
-			return new Response(null, { status });
-		},
+	culprits = lookups(db, async (repository, number) => {
+		const key = `${repository}#${number}`;
+		culpritReads.push(key);
+		return culpritPulls.has(key) ? culpritPulls.get(key)! : { number, merged_at: null, body: "" };
 	});
 	const tokens = ingestTokens(
 		["worker", "queue"]
@@ -41,17 +41,20 @@ beforeAll(async () => {
 	api = Bun.serve({
 		port: 0,
 		hostname: "127.0.0.1",
+		// A delivery the server fails to apply answers 500, as GitHub sees it, rather than Bun's development page.
+		error: () => new Response(null, { status: 500 }),
 		fetch: routes({
 			query: { readonly: db, tokens: [] },
 			ingest: { db, tokens, oidc: null, now: Date.now, queueSender: "owner@queue" },
 			webhook: {
 				db,
 				secret: "secret",
-				worker: worker.url.href,
 				seed: async () => {
 					seeds++;
+					if (seedFailure) throw seedFailure;
 				},
 				resolve: async () => null,
+				culprits: () => void culprits.schedule(),
 				onRef: async () => {
 					if (!refWrite) throw new Error("unexpected ref request");
 					await refWrite;
@@ -62,9 +65,11 @@ beforeAll(async () => {
 });
 afterAll(async () => {
 	await api?.stop(true);
-	await worker?.stop(true);
 	await server?.stop();
 });
+
+/** The test's own client, kept apart from the global `fetch` that a test spies on to catch the server's outbound requests. */
+const send = fetch;
 
 function deliver(
 	event: string,
@@ -78,7 +83,7 @@ function deliver(
 		signal?: AbortSignal;
 	} = {},
 ) {
-	return fetch(new URL("/webhooks/github", api.url), {
+	return send(new URL("/webhooks/github", api.url), {
 		method: "POST",
 		body: new Uint8Array(bytes),
 		signal,
@@ -90,19 +95,16 @@ function deliver(
 	});
 }
 
-test("only authenticated bytes reach the Worker, including ignored event types; a failed forward fails the delivery", async () => {
+test("an authenticated delivery of an ignored event type answers 204 with no outbound request", async () => {
 	const bytes = Buffer.from([255, 0, 65]);
-	for (const invalid of [null, "0".repeat(64)])
-		expect((await deliver("installation", bytes, "i", { signature: invalid })).status).toBe(401);
-	expect(calls).toHaveLength(0);
-	expect((await deliver("workflow_run", bytes, "i")).status).toBe(204);
-	expect(calls[0]?.bytes).toEqual(bytes);
-	expect(calls[0]?.headers.get("x-github-delivery")).toBe("i");
-	status = 503;
+	const outbound = spyOn(globalThis, "fetch");
 	try {
-		expect((await deliver("workflow_run", bytes, "w")).status).toBe(502);
+		for (const invalid of [null, "0".repeat(64)])
+			expect((await deliver("installation", bytes, "i", { signature: invalid })).status).toBe(401);
+		expect((await deliver("workflow_run", bytes, "i")).status).toBe(204);
+		expect(outbound).not.toHaveBeenCalled();
 	} finally {
-		status = 204;
+		outbound.mockRestore();
 	}
 });
 
@@ -126,30 +128,28 @@ test("a repository created, transferred or deleted reseeds, since an all-reposit
 	expect(seeds - before).toBe(3);
 });
 
-test.each([
-	[302, "Worker forward failed"],
-	[503, "Worker refused delivery"],
-] as const)("a Worker %i fails the delivery before a late local error is logged", async (workerStatus, message) => {
-	const { promise, resolve, reject } = Promise.withResolvers<void>();
-	const error = new Error("local ref write failed");
-	const logged = spyOn(console, "error").mockImplementation(() => {});
-	refWrite = promise;
-	status = workerStatus;
+test.each(["installation", "installation_repositories"])(
+	"%s seeds the App's repositories, failing the delivery when the refresh fails",
+	async (event) => {
+		const before = seeds;
+		expect((await deliver(event, Buffer.from("{}"), `seed-${event}`)).status).toBe(204);
+		expect(seeds - before).toBe(1);
+		seedFailure = new Error("GitHub GET /installation/repositories: HTTP 503");
+		try {
+			expect((await deliver(event, Buffer.from("{}"), `seed-fail-${event}`)).status).toBe(500);
+		} finally {
+			seedFailure = undefined;
+		}
+	},
+);
+
+test("a failed local write fails the delivery so GitHub redelivers it", async () => {
+	refWrite = Promise.reject(new Error("local ref write failed"));
+	refWrite.catch(() => {});
 	try {
-		const response = await deliver("push", Buffer.from("{}"), "pending-ref", { signal: AbortSignal.timeout(2000) });
-		expect(response.status).toBe(502);
-		expect(await response.text()).toContain(message);
-		reject(error);
-		await new Promise<void>((done) => setImmediate(done));
-		expect(logged).toHaveBeenCalledWith(
-			"GitHub webhook local processing failed after a Worker forward failure",
-			error,
-		);
+		expect((await deliver("push", Buffer.from("{}"), "failed-ref")).status).toBe(500);
 	} finally {
-		resolve();
 		refWrite = undefined;
-		status = 204;
-		logged.mockRestore();
 	}
 });
 
@@ -267,6 +267,125 @@ test("PR and review deliveries deduplicate, older payloads lose and a merged cro
 			replaces: 4,
 		},
 	]);
+});
+
+test("a merged fix's culprit no merged PR row holds is read from GitHub once, outside the delivery, and a link to no PR is left out", async () => {
+	const repository = "org/c";
+	const id = repositoryId(repository);
+	const merge = (number: number, body: string) =>
+		Buffer.from(
+			JSON.stringify({
+				action: "closed",
+				pull_request: {
+					...fix,
+					number,
+					head: { ref: "fix", sha: sha(number), repo: { id, full_name: repository } },
+					body,
+					state: "closed",
+					created_at: "2026-04-10T00:00:00Z",
+					updated_at: "2026-04-11T00:00:00Z",
+					merged_at: "2026-04-11T00:00:00Z",
+					closed_at: "2026-04-11T00:00:00Z",
+				},
+				repository: { id, full_name: repository },
+				sender: { login: "actor" },
+			}),
+		);
+	// #61 merged before the App saw org/c, #62 is an issue, and #63 merged where the webhook recorded it.
+	culpritPulls.set(`${id}#61`, {
+		number: 61,
+		merged_at: "2026-04-04T00:00:00Z",
+		body: `## Models\n\n- Size: L\n\n## Review\n\n- Head: ${"a".repeat(40)}\n- Risk: high, \`schema\`\n- Classified: medium by default\n`,
+	});
+	culpritPulls.set(`${id}#62`, null);
+	await insert(db, "pulls", [
+		{
+			repository,
+			repository_id: id,
+			number: 63,
+			state: "merged",
+			head_ref: "x",
+			head_sha: sha(63),
+			size: "S",
+			merged_at: "2026-04-05T00:00:00Z",
+			updated_at: "2026-04-05T00:00:00Z",
+		},
+	]);
+	const body = [61, 62, 63].map((n) => `- ${repository}#${n} - wrong (found by check)`).join("\n");
+	const before = culpritReads.length;
+	for (const delivery of ["unindexed", "unindexed-redelivered"])
+		expect((await deliver("pull_request", merge(70, `## Caused by\n${body}`), delivery)).status).toBe(204);
+	await culprits.schedule();
+	const read = () => culpritReads.slice(before).filter((key) => key.startsWith(`${id}#`));
+	expect(read()).toEqual([`${id}#61`, `${id}#62`]);
+	const bugs = () =>
+		rows(
+			db,
+			`SELECT culprit, toString(culprit_merged) AS merged, culprit_tier AS tier, culprit_size AS size, days_to_find
+			FROM v_escaped_bugs WHERE culprit_repository = {repository:String} ORDER BY culprit`,
+			{ param_repository: repository },
+		);
+	const expected = [
+		{ culprit: 61, merged: "2026-04-04 00:00:00.000", tier: "high", size: "L", days_to_find: 6 },
+		{ culprit: 63, merged: "2026-04-05 00:00:00.000", tier: null, size: "S", days_to_find: 5 },
+	];
+	expect(await bugs()).toEqual(expected);
+	// Routing counts only landings v_landed observed, since only culprits get read and counting them would bias the rate.
+	await insert(db, "sessions", [session({ repository, pulls: [61], model: "recovered-cell" })]);
+	expect(await rows(db, "SELECT merged_7d, escaped_7d FROM v_model_cells WHERE model = 'recovered-cell'")).toEqual([
+		{ merged_7d: 0, escaped_7d: 0 },
+	]);
+	// Another fix naming the same culprits, and a redelivery of the first, read nothing more.
+	expect((await deliver("pull_request", merge(71, `## Caused by\n${body}`), "unindexed-again")).status).toBe(204);
+	expect((await deliver("pull_request", merge(70, `## Caused by\n${body}`), "unindexed")).status).toBe(204);
+	await culprits.schedule();
+	expect(read()).toEqual([`${id}#61`, `${id}#62`]);
+	expect((await bugs()).length).toBe(4);
+});
+
+test("a reference admitted after its fix merged has its culprit read once, as the seed admits its repository", async () => {
+	const culprit = "late/lib";
+	const id = repositoryId(culprit);
+	const merged = Buffer.from(
+		JSON.stringify({
+			action: "closed",
+			pull_request: {
+				...fix,
+				number: 80,
+				head: { ref: "fix", sha: sha(80), repo: { id: repositoryId(repo), full_name: repo } },
+				body: `## Caused by\n- ${culprit}#4 - wrong (found by person)`,
+				state: "closed",
+				created_at: "2026-05-02T00:00:00Z",
+				updated_at: "2026-05-03T00:00:00Z",
+				merged_at: "2026-05-03T00:00:00Z",
+				closed_at: "2026-05-03T00:00:00Z",
+			},
+			repository: { id: repositoryId(repo), full_name: repo },
+			sender: { login: "actor" },
+		}),
+	);
+	culpritPulls.set(`${id}#4`, { number: 4, merged_at: "2026-05-01T00:00:00Z", body: "## Models\n\n- Size: XS\n" });
+	const before = culpritReads.length;
+	const read = () => culpritReads.slice(before).filter((key) => key.startsWith(`${id}#`));
+	expect((await deliver("pull_request", merged, "deferred")).status).toBe(204);
+	await culprits.schedule();
+	// Neither the name nor its repository is known yet, so the reference is pending and nothing is read.
+	expect(read()).toEqual([]);
+	await admit(db, culprit);
+	expect((await deliver("installation_repositories", Buffer.from("{}"), "deferred-seed")).status).toBe(204);
+	await culprits.schedule();
+	expect((await deliver("pull_request", merged, "deferred")).status).toBe(204);
+	expect((await deliver("installation_repositories", Buffer.from("{}"), "deferred-seed-again")).status).toBe(204);
+	await culprits.schedule();
+	expect(read()).toEqual([`${id}#4`]);
+	expect(
+		await rows(
+			db,
+			`SELECT culprit, toString(culprit_merged) AS merged, culprit_size AS size, days_to_find FROM v_escaped_bugs
+			WHERE culprit_repository = {culprit:String}`,
+			{ param_culprit: culprit },
+		),
+	).toEqual([{ culprit: 4, merged: "2026-05-01 00:00:00.000", size: "XS", days_to_find: 1 }]);
 });
 
 test("a named incident keeps only its latest-merged fix's replacement, in either delivery order", async () => {

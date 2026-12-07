@@ -78,6 +78,11 @@ runs:
           # The store's size budget also caps what one build restores, which a
           # hosted disk would otherwise scale down to 5 GiB.
           echo "MBX_GC_MAX_SIZE=20GiB"
+          # As the agents build (kixel-ai/dotfiles' mbx/config.toml): mbx 2.0's
+          # CI default packs rustc's incremental state into each workspace
+          # crate's result under other keys, so a fresh runner would miss
+          # what the bucket already holds.
+          echo "MBX_SHARED_INCREMENTAL=false"
           if [ "$WRITE" = true ]; then
             echo "MBX_REMOTE_MODE=read-write"
             # mbx trusts only a push to a protected branch; the caller's
@@ -95,7 +100,7 @@ runs:
       if: inputs.mbx-remote != ''
       uses: jdx/mr-boxington-action@b3ef673bd77c5426927fe8836c6185cdae04c2dd # v1.7.4
       with:
-        version: 1.31.0
+        version: 2.0.0
         backend: remote
         remote-url: ${{ inputs.mbx-remote }}
         namespace: ${{ runner.os }}-${{ runner.arch }}
@@ -123,7 +128,7 @@ runs:
 
     # The shim is how mbx reaches Cargo, so a setup that installed none would
     # build every job uncached and still pass. A dev shell puts its own Cargo
-    # ahead of everything on PATH, so `quest run` puts
+    # ahead of everything on PATH, so `quest test` puts
     # MBX_CARGO_SHIM_DIR back in front inside `nix develop`.
     - name: Put mbx's Cargo shim on PATH
       if: inputs.mbx-remote != ''

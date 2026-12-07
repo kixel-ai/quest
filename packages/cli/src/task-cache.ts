@@ -1,4 +1,4 @@
-// `quest run`'s task result cache: a digest of everything a task reads, and the passes recorded under it on this host,
+// `quest test`'s task result cache: a digest of everything a task reads, and the passes recorded under it on this host,
 // so a task whose inputs a pass already covered is not run again.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -8,7 +8,16 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import { type TomlTable, parse } from "smol-toml";
 
-import { type ManifestTask, type TaskResult, matches, parseTaskResult } from "@kixel-ai/quest-core/core";
+import {
+	WORKSPACE_LOCKS,
+	WORKSPACE_SHARED,
+	type ManifestTask,
+	type TaskResult,
+	type WorkspaceKind,
+	matches,
+	parseTaskResult,
+	workspaceRoot,
+} from "@kixel-ai/quest-core/core";
 import { type DiskCache, diskCache } from "./disk-cache";
 import { git } from "./git";
 import { NIX_JSON_LOG, type NixLog } from "./nix-log";
@@ -247,7 +256,7 @@ export function nixSystem(platform: NodeJS.Platform = process.platform, arch: st
 
 /**
  * The store path of the derivation of the shell `nix develop` enters for the flake at `top`, which pins every tool a
- * Nix task runs with, trying the outputs it tries in its order. `path-info
+ * Nix task runs with and tells whether an entered shell is that one, trying the outputs it tries in its order. `path-info
  * --derivation` answers from Nix's evaluation cache like `nix develop` does, about 60 ms warm, where `nix eval
  * ...drvPath` re-evaluates the flake for 2 to 3 s on every run.
  */
@@ -273,11 +282,26 @@ export function devShell(nix: string, top: string, env: NodeJS.ProcessEnv, log?:
 			if (/^\/\S+\.drv$/.test(drv)) return drv;
 		}
 		if (result.status !== 0 && /does not provide attribute/.test(stderr)) continue;
-		throw new Error(
-			`cannot evaluate ${output} to fingerprint the dev shell for the task cache; pass --no-cache to run without it:\n${stderr.trim()}`,
-		);
+		throw new Error(`cannot evaluate ${output} to identify the dev shell:\n${stderr.trim()}`);
 	}
 	throw new Error(`the flake provides none of ${outputs.join(", ")} for nix develop to enter`);
+}
+
+/**
+ * The variables of the derivation `drv`, read from the store with no evaluation, that `nix develop` exports as they
+ * are: all but its name and output paths, which it rewrites, and the list of those outputs.
+ */
+export function shellVariables(nix: string, drv: string, env: NodeJS.ProcessEnv): Record<string, string> {
+	const result = spawnSync(nix, ["derivation", "show", drv], { env, encoding: "utf8", maxBuffer: 1 << 24 });
+	if (result.error) throw result.error;
+	if (result.status !== 0) throw new Error(`cannot read the dev shell's derivation ${drv}:\n${result.stderr.trim()}`);
+	// Newer Nix nests the derivations under `derivations`; older Nix keys them at the top.
+	const shown = JSON.parse(result.stdout) as Record<string, unknown>;
+	const derivations = (shown.derivations ?? shown) as Record<string, { env?: Record<string, string> }>;
+	const [only] = Object.values(derivations);
+	if (only?.env === undefined) throw new Error(`nix derivation show ${drv} printed no derivation`);
+	const rewritten = new Set(["name", "outputs", ...(only.env.outputs ?? "out").split(" ")]);
+	return Object.fromEntries(Object.entries(only.env).filter(([name]) => !rewritten.has(name)));
 }
 
 /** Variables `nix develop` points at a directory of its session's, which it removes as the session ends. */
@@ -340,11 +364,43 @@ export function shellEnvironment(
 	return environment;
 }
 
-/** One crate of a Cargo workspace and everything its tests build from. */
-export interface CargoCrate {
+/** One unit of a workspace task, a Cargo crate or a JS package, and what its tests read. */
+export interface WorkspaceMember {
 	name: string;
-	/** The directories, from the workspace root, of the crate and each workspace crate it depends on. */
+	/** The directories, from the workspace root, whose files it reads, its own and those it depends on. */
 	dirs: string[];
+	/** The directories only its own tests read, such as its benchmarks. A change there selects no dependent. */
+	local: string[];
+	/** Paths outside its directories it reads: files, directories, or an import's path without its extension. */
+	reads: string[];
+	/** Each registry, git, or lock package it depends on, as its digest names it. */
+	packages: string[];
+	/** Directories of path dependencies its workspace's listing leaves out, which no digest can name. */
+	unlisted: string[];
+}
+
+/** A workspace task's unit: its kind, its member, and every directory a file belongs to a member of. */
+export interface WorkspaceUnit {
+	kind: WorkspaceKind;
+	member: WorkspaceMember;
+	dirs: readonly string[];
+}
+
+/** One crate of a Cargo workspace and everything its tests build from. */
+export interface CargoCrate extends WorkspaceMember {
+	name: string;
+	/** Cargo's package ID, a spec `-p` takes even where a dependency from a registry shares the crate's name. */
+	id: string;
+	/**
+	 * The directories, from the workspace root, of the crate and each path crate it depends on, with any directory
+	 * outside them holding the source of a target that a dependent builds too, such as a library.
+	 */
+	dirs: string[];
+	/**
+	 * The directories only the crate's own tests read: its `benches/`, and any outside its directory holding only
+	 * examples, benchmarks, tests, or binaries, which no dependent builds. A change there selects no dependent.
+	 */
+	local: string[];
 	/** Each registry or git package it depends on, by name, version, source, and enabled features. */
 	packages: string[];
 	/** The name of every package in its closure, itself included. */
@@ -356,7 +412,7 @@ export interface CargoCrate {
 	unlisted: string[];
 }
 
-/** A workspace's crates, and the directory of every crate with a path source, members or not. */
+/** A workspace's crates, and every directory a file belongs to the crate of: path crates' own, members or not, and their targets'. */
 export interface CargoWorkspace {
 	crates: CargoCrate[];
 	dirs: string[];
@@ -372,16 +428,20 @@ interface Metadata {
 		source: string | null;
 		manifest_path: string;
 		dependencies?: { kind: string | null; path?: string }[];
+		targets?: { kind: string[]; src_path: string; name: string }[];
 	}[];
 	resolve: {
 		nodes: { id: string; features: string[]; deps: { pkg: string; dep_kinds: { kind: string | null }[] }[] }[];
 	};
 }
 
+/** Target kinds no dependent builds, whose sources a change can reach only their own crate's tests through. */
+const LOCAL_KINDS = new Set(["example", "bench", "test", "bin"]);
+
 /**
  * The crates of the workspace at `top`, from `cargo metadata --locked --format-version 1`'s output: each member,
  * the crates it depends on through every kind of dependency, and what those depend on to build, without their
- * dev-dependencies. A path crate outside the repository is an error, since nothing would hash its source.
+ * dev-dependencies. A path crate or target source outside the repository is an error, since nothing would hash it.
  */
 export function cargoWorkspace(output: string, top: string): CargoWorkspace {
 	const metadata = JSON.parse(output) as Metadata;
@@ -389,27 +449,52 @@ export function cargoWorkspace(output: string, top: string): CargoWorkspace {
 		throw new Error("cargo metadata printed no packages and resolve graph");
 	if (relative(top, metadata.workspace_root) !== "")
 		throw new Error(
-			`cargo = true needs the Cargo workspace at the repository root, not ${metadata.workspace_root}`,
+			`workspace = "cargo" needs the Cargo workspace at the repository root, not ${metadata.workspace_root}`,
 		);
 	const packages = new Map(metadata.packages.map((each) => [each.id, each]));
 	const nodes = new Map(metadata.resolve.nodes.map((node) => [node.id, node]));
-	const dir = (id: string): string | null => {
-		const found = packages.get(id)!;
-		if (found.source !== null) return null;
-		const path = relative(metadata.workspace_root, dirname(found.manifest_path));
-		if (path.startsWith("..") || isAbsolute(path))
-			throw new Error(
-				`crate ${found.name} is a path dependency outside the repository, at ${found.manifest_path}`,
-			);
-		return path.split(sep).join("/");
+	const inside = (path: string, what: string): string => {
+		const found = relative(metadata.workspace_root, path);
+		if (found.startsWith("..") || isAbsolute(found)) throw new Error(`${what} outside the repository, at ${path}`);
+		return found.split(sep).join("/");
 	};
+	/** A path crate's directory, the target directories its dependents read, and those only its own tests read. */
+	const layout = new Map<string, { dir: string; shared: string[]; local: string[] }>();
+	for (const each of metadata.packages) {
+		if (each.source !== null) continue;
+		const dir = inside(dirname(each.manifest_path), `crate ${each.name} is a path dependency`);
+		const shared = new Set<string>();
+		const local = new Set<string>([dir === "" ? "benches" : `${dir}/benches`]);
+		for (const target of each.targets ?? []) {
+			const at = inside(
+				dirname(target.src_path),
+				`crate ${each.name} has the source of its target ${target.name}`,
+			);
+			if (dir === "" || at === dir || at.startsWith(`${dir}/`)) continue;
+			(target.kind.every((kind) => LOCAL_KINDS.has(kind)) ? local : shared).add(at);
+		}
+		layout.set(each.id, { dir, shared: [...shared], local: [...local] });
+	}
+	// A target directory inside another path crate's directory stays that crate's too, since a file belongs to the
+	// longest directory holding it.
+	const paths = [...layout.values()];
+	for (const at of paths.flatMap(({ shared, local }) => [...shared, ...local])) {
+		const under = (dir: string) => dir === "" || at === dir || at.startsWith(`${dir}/`);
+		let container: (typeof paths)[number] | undefined;
+		for (const each of paths)
+			if (under(each.dir) && (container === undefined || each.dir.length > container.dir.length))
+				container = each;
+		if (container === undefined) continue;
+		const list = container.local.some(under) ? container.local : container.shared;
+		if (!list.includes(at)) list.push(at);
+	}
 	// A path crate by its directory, so a declared path dependency the resolve graph has no edge to, such as an
 	// optional one a task's feature flags enable on a crate outside the workspace while another crate needs it anyway,
 	// still joins the closure.
 	const byDir = new Map(
 		metadata.packages.flatMap((each) => (each.source === null ? [[dirname(each.manifest_path), each.id]] : [])),
 	);
-	const crates = metadata.workspace_members.map((member) => {
+	const crates = metadata.workspace_members.map((member): CargoCrate => {
 		const seen = new Set<string>();
 		const unlisted = new Set<string>();
 		const visit = (id: string, root: boolean) => {
@@ -426,41 +511,36 @@ export function cargoWorkspace(output: string, top: string): CargoWorkspace {
 			}
 		};
 		visit(member, true);
-		const dirs: string[] = [];
+		const dirs = new Set<string>();
 		const external: string[] = [];
 		for (const id of seen) {
-			const path = dir(id);
-			if (path !== null) dirs.push(path);
-			else {
+			const path = layout.get(id);
+			if (path !== undefined) {
+				dirs.add(path.dir);
+				for (const each of path.shared) dirs.add(each);
+			} else {
 				const { name, version, source } = packages.get(id)!;
 				const features = [...(nodes.get(id)?.features ?? [])].sort().join(",");
 				external.push(`${name} ${version} ${source} [${features}]`);
 			}
 		}
 		const names = [...new Set([...seen].map((id) => packages.get(id)!.name))].sort();
+		const own = packages.get(member)!;
 		return {
-			name: packages.get(member)!.name,
-			dirs: dirs.sort(),
+			name: own.name,
+			id: own.id,
+			dirs: [...dirs].sort(),
+			local: [...layout.get(member)!.local].sort(),
+			reads: [],
 			packages: external.sort(),
 			names,
 			unlisted: [...unlisted].sort(),
 		};
 	});
-	const dirs = metadata.packages.flatMap((each) => {
-		const path = dir(each.id);
-		return path === null ? [] : [path];
-	});
-	return { crates: crates.sort((a, b) => (a.name < b.name ? -1 : 1)), dirs };
+	const dirs = new Set<string>();
+	for (const { dir, shared, local } of layout.values()) for (const each of [dir, ...shared, ...local]) dirs.add(each);
+	return { crates: crates.sort((a, b) => (a.name < b.name ? -1 : 1)), dirs: [...dirs].sort() };
 }
-
-/** Files at a Cargo workspace's root that every crate builds or tests with. */
-const CARGO_SHARED = [
-	".cargo/config.toml",
-	".cargo/config",
-	"rust-toolchain.toml",
-	"rust-toolchain",
-	".config/nextest.toml",
-];
 
 /**
  * The root `Cargo.toml` as a crate reads it: `[workspace.dependencies]` keeps only the entries for packages in its
@@ -479,43 +559,80 @@ export function workspaceManifest(text: string, names: readonly string[]): strin
 	return JSON.stringify(manifest);
 }
 
-/** The files `task` reads, where `crate` names the crate of a Cargo task's run, from the files `files` lists. */
-export function inputFiles(
+/**
+ * Whether `task` reads the file at `path`, of Git mode `mode`, where `unit` names the crate or package of a workspace
+ * task's unit: what its digest hashes, and, for a changed path, what selects the unit.
+ */
+export function reads(
 	task: ManifestTask,
-	files: TreeFile[],
 	invalidateAll: string[],
-	cargo: { crate: CargoCrate; workspace: CargoWorkspace } | null,
-): TreeFile[] {
+	unit: WorkspaceUnit | null,
+): (path: string, mode: string) => boolean {
 	const owner = (path: string): string | undefined => {
 		let found: string | undefined;
-		for (const dir of cargo!.workspace.dirs)
+		for (const dir of unit!.dirs)
 			if ((dir === "" || path.startsWith(`${dir}/`)) && (found === undefined || dir.length > found.length))
 				found = dir;
 		return found;
 	};
-	const reads = ({ path, mode }: TreeFile): boolean => {
+	const own = (path: string, mode: string): boolean => {
 		if (task.inputs.some((pattern) => matches(pattern, path))) return true;
-		if (cargo === null) return task.paths === null || task.paths.some((pattern) => matches(pattern, path));
-		if (CARGO_SHARED.includes(path)) return true;
-		// A submodule holding one of the crate's directories, whose files Git lists only as its commit.
-		if (mode === "160000" && cargo.crate.dirs.some((dir) => dir === path || dir.startsWith(`${path}/`)))
+		if (unit === null) return task.paths === null || task.paths.some((pattern) => matches(pattern, path));
+		if (WORKSPACE_SHARED[unit.kind].includes(path)) return true;
+		const { dirs, local, reads } = unit.member;
+		// A submodule holding one of the unit's directories or files, whose files Git lists only as its commit.
+		if (
+			mode === "160000" &&
+			[...dirs, ...local, ...reads].some((dir) => dir === path || dir.startsWith(`${path}/`))
+		)
 			return true;
 		const dir = owner(path);
-		if (dir !== undefined && cargo.crate.dirs.includes(dir)) return true;
-		// Outside the member crates, even where a root package owns it: a file the task's paths select, such as test
-		// configuration. The workspace's manifest and lockfile count only as far as the crate's closure reads them.
+		if (dir !== undefined && (dirs.includes(dir) || local.includes(dir))) return true;
+		// A file its sources name outside its tree, such as another package's source or a fixture, or one under a
+		// directory they name, or an import's file, which the source names without its extension.
+		const stem = path.replace(/\.[^./]*$/, "");
+		if (reads.some((each) => path === each || path.startsWith(`${each}/`) || stem === each)) return true;
+		// Outside the members, even where a root package owns it: a file the task's paths select, such as test
+		// configuration. The workspace's manifest and lockfile count only as far as the unit's closure reads them.
 		return (
 			(dir === undefined || dir === "") &&
-			path !== "Cargo.toml" &&
-			path !== "Cargo.lock" &&
+			!(WORKSPACE_LOCKS[unit.kind] as readonly string[]).includes(path) &&
 			(task.paths?.some((pattern) => matches(pattern, path)) ?? false)
 		);
 	};
-	return files.filter(
-		(file) =>
-			invalidateAll.some((pattern) => matches(pattern, file.path)) ||
-			(reads(file) && !task.exclude.some((pattern) => matches(pattern, file.path))),
-	);
+	return (path, mode) =>
+		invalidateAll.some((pattern) => matches(pattern, path)) ||
+		(own(path, mode) && !task.exclude.some((pattern) => matches(pattern, path)));
+}
+
+/** The files `task` reads, where `unit` names the crate or package of a workspace task's unit, from `files`. */
+export function inputFiles(
+	task: ManifestTask,
+	files: TreeFile[],
+	invalidateAll: string[],
+	unit: WorkspaceUnit | null,
+): TreeFile[] {
+	const read = reads(task, invalidateAll, unit);
+	return files.filter((file) => read(file.path, file.mode));
+}
+
+/**
+ * Whether a change to `changed` can reach `unit`'s tests: a file its digest reads, or its workspace's root manifest or
+ * lockfile, whose effect on each unit only its resolved closure, compared against the cache, tells.
+ */
+export function unitSelected(
+	task: ManifestTask,
+	invalidateAll: string[],
+	unit: WorkspaceUnit,
+	changed: readonly string[],
+): boolean {
+	const read = reads(task, invalidateAll, unit);
+	// A path dependency Cargo's metadata leaves out, such as one a feature flag enables, still reaches the crate.
+	const unlisted = (path: string) =>
+		unit.member.unlisted.some((dir) => path.startsWith(`${dir}/`)) &&
+		!task.exclude.some((pattern) => matches(pattern, path));
+	// A diff names a bumped submodule by its path alone, so each path is read as one might be.
+	return changed.some((path) => workspaceRoot(unit.kind, path) || read(path, "160000") || unlisted(path));
 }
 
 /** The hex SHA-256 of `material`, which must serialize the same way for the same inputs. */
@@ -536,7 +653,7 @@ export function taskCache(env: NodeJS.ProcessEnv): DiskCache<TaskResult> {
 	const info = statSync(directory);
 	if (process.getuid !== undefined && (info.uid !== process.getuid() || (info.mode & 0o022) !== 0))
 		throw new Error(
-			`${directory} must belong to this user and be writable by no one else, since quest run trusts every pass it holds`,
+			`${directory} must belong to this user and be writable by no one else, since quest test trusts every pass it holds`,
 		);
 	// An entry no current `quest` wrote fails to parse, which reads as a miss.
 	return diskCache(directory, parseTaskResult, LIMIT);

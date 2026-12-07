@@ -14,7 +14,7 @@ import {
 } from "../packages/core/src/core";
 import { buildRecords } from "../packages/cli/src/records";
 import { transcriptFacts } from "../packages/cli/src/transcript";
-import type { Pull, Session } from "../packages/cli/src/usage";
+import { type Pull, type Session, sessionRecords } from "../packages/cli/src/usage";
 import { type LoggedWait, logWait, pullWaitKind, readWaits, waitsDirectory } from "../packages/cli/src/waits";
 import { tempDir } from "./fixture";
 
@@ -601,6 +601,42 @@ describe("buildRecords", () => {
 		]);
 	});
 
+	test("a Codex session counts toward the PR of a branch its kept start noted after it started", () => {
+		// Its rollout names only the branch it started on; Quest's stop hook and `quest start` noted the rest.
+		const began = [{ name: "t3code/x", first: at("10:00:00"), last: at("10:00:00") }];
+		const writer = session("w", { harness: "codex", branches: began });
+		const planner = session("p", { harness: "codex", branches: began });
+		const p1 = pull(1, "quest/m0/a", "10:30:00");
+		const kept = (s: Session) => ({
+			origin: "acme/proj",
+			repositories: ["acme/proj"],
+			branch: "t3code/x",
+			branches: [
+				...began,
+				{ name: s === writer ? "quest/m0/a" : "quest-plan/x", first: at("10:10:00"), last: at("10:50:00") },
+			],
+		});
+		const build = (started?: (harness: string, session: string) => ReturnType<typeof kept> | null) =>
+			sessionRecords({
+				repository: "acme/proj",
+				sessions: [writer, planner],
+				evidence: [writer, planner],
+				pulls: [p1],
+				waits: [],
+				calls: [],
+				emit: new Set([writer, planner]),
+				since: 0,
+				started,
+			});
+		const records = build((_harness, id) => kept(id === "w" ? writer : planner));
+		expect(records.get(writer)).toMatchObject({ pulls: [1], role: "implementing", branch: "quest/m0/a" });
+		expect(records.get(planner)).toMatchObject({ pulls: [], role: "planning", branch: "quest-plan/x" });
+		// Without them, neither names more than the branch it started on.
+		const without = build();
+		expect(without.get(writer)).toMatchObject({ pulls: [], branch: "t3code/x" });
+		expect(without.get(planner)).toMatchObject({ pulls: [], branch: "t3code/x" });
+	});
+
 	test("reviewers, skills, and the innermost of several sessions a wait names", () => {
 		const transcript = join(tempDir(), "t.jsonl");
 		writeFileSync(
@@ -883,5 +919,34 @@ describe("buildRecords", () => {
 		// A line token-max read but quest cannot is a shape quest does not know.
 		const unknown = { ...skipped, skippedLines: 0 };
 		expect(() => buildRecords({ ...input, sessions: [unknown], own: new Map([[unknown, p]]) })).toThrow("not JSON");
+	});
+
+	test("a branch-only pin keeps planning, implementing, and iterating roles", () => {
+		const plan = session("plan", { harness: "agy", start: at("10:00:00") });
+		const impl = session("impl", { harness: "agy", start: at("10:00:00") });
+		const iter = session("iter", { harness: "agy", start: at("10:40:00") });
+		const pr = pull(10, "quest/m1/audit", "10:30:00");
+		const records = buildRecords({
+			repository: "acme/proj",
+			sessions: [plan, impl, iter],
+			own: new Map([
+				[impl, pr],
+				[iter, pr],
+			]),
+			pins: new Map([
+				["agy\0plan", { pull: null, branch: "quest-import/issue-1", origin: "acme/proj" }],
+				["agy\0impl", { pull: null, branch: "quest/m1/audit", origin: "acme/proj" }],
+				["agy\0iter", { pull: null, branch: "quest/m1/audit", origin: "acme/proj" }],
+			]),
+			reviewers: new Set(),
+			classifiers: new Set(),
+			waits: [],
+			calls: [],
+			emit: new Set([plan, impl, iter]),
+			since: 0,
+		});
+		expect(records.get(plan)).toMatchObject({ role: "planning", branch: "quest-import/issue-1" });
+		expect(records.get(impl)).toMatchObject({ role: "implementing", pulls: [10] });
+		expect(records.get(iter)).toMatchObject({ role: "iterating", pulls: [10] });
 	});
 });

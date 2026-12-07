@@ -7,11 +7,16 @@
 // An agent session's ID would log the gates tests run as that session's waits (packages/cli/src/waits.ts).
 // The developer's own quest login would send reads to Kixel Quest where it serves this repository.
 // An exported QUEST_FORGE=github would skip the Kixel Quest fakes the forge tests serve.
-// A `quest run` task inherits QUEST_GATE_GROUP=1, which would tell the gates under test that an
+// A `quest test` task inherits QUEST_GATE_GROUP=1, which would tell the gates under test that an
 // enclosing owner signals their group, so the signal tests would wait for signals that never come.
 process.env.GIT_CONFIG_GLOBAL = "/dev/null";
 process.env.QUEST_FORGE = "";
 process.env.QUEST_GATE_GROUP = "";
+// An agent host exports the real ingest and query endpoints and tokens, which would post fake runs to the live
+// server; a test that wants one passes a fake local server in its own `env`.
+for (const name of ["QUEST_INGEST_URL", "QUEST_INGEST_TOKEN", "QUEST_QUERY_TOKEN", "QUEST_KIXEL_URL"]) {
+	delete process.env[name];
+}
 process.env.CLAUDE_CODE_SESSION_ID = "";
 process.env.CODEX_THREAD_ID = "";
 

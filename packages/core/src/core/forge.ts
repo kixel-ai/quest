@@ -6,10 +6,11 @@ import { LEVELS } from "./parse";
 import {
 	type FindingOutcome,
 	type PostedDispute,
-	type PostedEscalation,
+	type PostedRuling,
 	type PostedFinding,
 	type PostedRisk,
 	type PostedRound,
+	RULINGS,
 	RUN_OUTCOMES,
 	type ReviewRun,
 	SEATS,
@@ -253,8 +254,48 @@ export interface OpenPull {
 	body: string;
 }
 
-/** An open PR and the paths it changes, as `quest pr list` prints them. */
-export interface PullFiles {
+/**
+ * An open PR's state as one sweep over every open PR reads it, enough to triage without a `quest status` per PR. It
+ * trusts nothing: `quest status` still decides whether a review counts or a PR may land.
+ */
+export interface PullTriage {
+	draft: boolean;
+	/** The branch it merges into. */
+	base: string;
+	/** The head branch's name. */
+	headRef: string;
+	headSha: string;
+	/** Null once the author's account is deleted. */
+	author: string | null;
+	/** ISO time of the last push, comment, edit, or label. */
+	updatedAt: string;
+	/** `mergeable`, `conflicting`, or `unknown` while GitHub computes it, as `quest status` reports it. */
+	mergeable: string;
+	/** Its body has a `## Waiting` section, so it waits on the maintainer. */
+	handedBack: boolean;
+	/** The hold label on it, such as `quest:active`, if any. */
+	hold: string | null;
+	/**
+	 * ISO time the hold label was last added; null without a hold, or when the event is past the timeline window read,
+	 * so a later comment or edit never makes a stale hold look fresh.
+	 */
+	holdTakenAt: string | null;
+	/** Auto-merge is enabled, as `quest merge` does when the base has no merge queue. */
+	autoMerge: boolean;
+	/** It is in its base's native merge queue. */
+	inMergeQueue: boolean;
+	/**
+	 * The `quest review` commit status on the head, raw: its state (`success`, `failure`, `pending`, `error`) and
+	 * description. Advisory only, since anyone with commit-status access can set it; null when the head has none.
+	 */
+	reviewStatus: { state: string; description: string | null } | null;
+}
+
+/**
+ * An open PR, its triage state, and the paths it changes, as `quest pr list` prints them. Triage fields are absent
+ * from a Kixel Quest predating them.
+ */
+export interface PullFiles extends Partial<PullTriage> {
 	number: number;
 	url: string;
 	/** Every path the PR adds, changes, or removes; a rename lists its new path. */
@@ -811,20 +852,33 @@ const reviewRun = shape<ReviewRun>({
 				end: nullable(count),
 				title: string,
 				body: string,
-				refutation: string,
-				reviewerReply: string,
+				writer: nullable(
+					shape<NonNullable<PostedDispute["writer"]>>({ refutation: string, reviewerReply: string }),
+				),
+				peer: nullable(
+					shape<NonNullable<PostedDispute["peer"]>>({
+						harness: name,
+						model: name,
+						effort: name,
+						session: nullable(name),
+						refutation: string,
+					}),
+				),
+				ruling: nullable(
+					shape<PostedRuling>({
+						harness: name,
+						model: name,
+						effort: name,
+						session: name,
+						verdict: oneOf(RULINGS),
+						irreversible: boolean,
+						reason: string,
+					}),
+				),
 			}),
 		),
 	),
 	rulesVersion: maybe(name),
-	escalation: maybe(
-		shape<PostedEscalation>({
-			cohort: name,
-			arm: oneOf(["A", "B"] as const),
-			startingLevel: oneOf(LEVELS),
-			escalatedLevel: nullable(oneOf(LEVELS)),
-		}),
-	),
 	order: maybe(count),
 	status: maybe(name),
 });
@@ -860,7 +914,27 @@ const numbers: Parse<number[]> = (value, at, strict) => {
 	return listed;
 };
 
-const pullFiles = shape<PullFiles>({ number: count, url: string, files: list(name) });
+// Triage fields are optional: a Kixel Quest predating them sends none, and a client then reads their state as unknown.
+const pullFiles = shape<PullFiles>({
+	number: count,
+	url: string,
+	draft: maybe(boolean),
+	base: maybe(name),
+	headRef: maybe(name),
+	headSha: maybe(sha),
+	author: maybe(nullable(name)),
+	updatedAt: maybe(time),
+	mergeable: maybe(name),
+	handedBack: maybe(boolean),
+	hold: maybe(nullable(name)),
+	holdTakenAt: maybe(nullable(time)),
+	autoMerge: maybe(boolean),
+	inMergeQueue: maybe(boolean),
+	reviewStatus: maybe(
+		nullable(shape<NonNullable<PullFiles["reviewStatus"]>>({ state: name, description: nullable(string) })),
+	),
+	files: list(name),
+});
 
 const comment = shape<Comment>({ author: string, body: string, createdAt: time, url: string });
 

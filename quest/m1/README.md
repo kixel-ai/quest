@@ -2,7 +2,7 @@
 
 ## Goal
 
-Ship what doesn't block a release, highest priority first: the ClickHouse visibility layer at `kixel.quest`, session and review telemetry and the metrics and experiments read from it, and the unified Nix-backed CI and caches with the `main -> stable` rollout. Then run the milestone-level code, cost, CI, dependency, docs, instructions, invariants, test, and quest-tree audits, refresh the model routing tables and sandbox checks, and land deferred CLI polish.
+Ship what doesn't block urgent breakage or the active `kixel.quest` cutover (`m0`), highest priority first: post-cutover visibility and host-metrics follow-ups, session and review telemetry and the metrics and experiments read from it, and the unified Nix-backed CI and caches with the `main -> stable` rollout. Then run the milestone-level code, cost, CI, dependency, docs, instructions, invariants, test, and quest-tree audits, refresh the model routing tables and sandbox checks, and land deferred CLI polish.
 
 ## Plan
 

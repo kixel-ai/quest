@@ -1,23 +1,27 @@
 # The merge queue runs the gate tier (.github/workflows/queue-build.yml), and `just check` and `just test` run its
-# check and test tasks, or on Windows, where Nix runs none, the native suite's `windows-*` ones. Tasks declare files in `paths` and `inputs` and inherit inputs from `after` for selection
-# and caching, so an edit skips unrelated tasks and a task can reuse its pass for the same inputs.
+# check and test tests, or on Windows, where Nix runs none, the native suite's `windows-*` ones. Tests declare files in
+# `paths` and `inputs` and inherit inputs from `after`, setup steps included, for selection and caching, so an edit
+# skips unrelated tests and a test can reuse its pass for the same inputs.
 
 [repo]
-# What every task reads without a path of its own: the dev shell (flake, its lock, and the Nix it imports), the dependencies, and the
-# runtime's config. A change to this manifest runs every task too.
-invalidate_all = ["flake.nix", "flake.lock", "nix/", "package.json", "bun.lock", "bunfig.toml", "packages/web/bunfig.toml"]
+# What every test reads without a path of its own: the root-installed dependencies and the runtime's config. A change to
+# this manifest runs every test too.
+invalidate_all = ["package.json", "bun.lock", "bunfig.toml", "packages/web/bunfig.toml"]
+# The Nix the flake imports. This and flake.nix and flake.lock always run every Nix test, whose digest names the dev
+# shell's derivation rather than those files, so an edit that leaves the shell alone reuses its passes.
+shell = ["nix/"]
 # The flake outputs .github/workflows/nix-cache.yml publishes to nix.kixel.quest after each main push.
 cache = ["devShells.default"]
 
-# Read-only checks, never treefmt, whose Prettier writes: a task must not rewrite the files the tasks beside it read.
-[tasks.format]
+# Read-only checks, never treefmt, whose Prettier writes: a test must not rewrite the files the tests beside it read.
+[tests.format]
 tier = "gate"
 paths = ["**/*.ts", "**/*.mjs", "**/*.json", "**/*.sh", "**/*.nix", ".envrc", ".editorconfig", ".prettierignore"]
 # Prettier ignores the Worker, which Biome checks separately. Shell and Nix files still use shfmt and nixfmt.
 exclude = ["packages/web/**/*.ts", "packages/web/**/*.mjs", "packages/web/**/*.json"]
 run = """
 bun run prettier --cache --check .
-# The working tree's files, as the task's cache hashes them: tracked and untracked, unignored, less those deleted unstaged.
+# The working tree's files, as the test's cache hashes them: tracked and untracked, unignored, less those deleted unstaged.
 listed() {
 	git ls-files -z --cached --others --exclude-standard -- "$@" | while IFS= read -r -d '' file; do
 		if [[ -e $file ]]; then printf '%s\\0' "$file"; fi
@@ -27,38 +31,43 @@ listed '*.sh' .envrc | xargs -0 shfmt -d
 listed '*.nix' | xargs -0 nixfmt --check
 """
 
-[tasks.tsc]
+[tests.tsc]
 tier = "gate"
 paths = ["packages/server/src/shared/", "packages/cache/src/shared/", "packages/cli/", "packages/core/", "test/", "scripts/test.ts", "scripts/release-lock.ts", "tsconfig.json"]
 run = "bun run tsc"
 
 # The visibility server, which runs on Bun and so takes Bun's types.
-[tasks.tsc-server]
+[tests.tsc-server]
 tier = "gate"
-paths = ["packages/cache/src/shared/", "packages/server/", "packages/cli/", "packages/core/", "tsconfig.json"]
+paths = ["packages/cache/src/shared/", "packages/server/", "packages/cli/", "packages/core/", "tsconfig.json", "test/stubs.ts"]
 run = "bun run tsc -p packages/server"
 
 # The Worker-safe readers, held to narrower types than the root project's.
-[tasks.tsc-core]
+[tests.tsc-core]
 tier = "gate"
 paths = ["packages/core/", "tsconfig.json"]
 run = "bun run tsc -p packages/core/src/core"
 
-[tasks.tsc-github]
+[tests.tsc-github]
 tier = "gate"
 paths = ["packages/core/", "tsconfig.json"]
 run = "bun run tsc -p packages/core/src/github"
 
 # This checkout's quest tree and the example's, checked with this checkout's CLI. `quest check` also reads root files,
 # such as RISK.md, and what the CLI plants, so any change runs it (0.5s).
-[tasks.quest-check]
+[tests.quest-check]
 tier = "gate"
 run = """
 bun run --silent quest check
 bun run --silent quest --root examples/export check
 """
 
-[tasks.actionlint]
+[tests.quest-check-mise]
+tier = "gate"
+paths = ["packages/cli/", "flake.nix", "flake.lock", "mise.toml", "mise.lock"]
+run = "bun run --silent quest mise --check"
+
+[tests.actionlint]
 tier = "gate"
 paths = [".github/"]
 run = """
@@ -66,12 +75,12 @@ actionlint
 zizmor --offline .github
 """
 
-[tasks.shellcheck]
+[tests.shellcheck]
 tier = "gate"
 paths = ["scripts/*.sh"]
 run = "shellcheck scripts/*.sh"
 
-[tasks.shell-tests]
+[tests.shell-tests]
 tier = "gate"
 paths = ["scripts/*.sh", "scripts/release-lock.ts", ".github/workflows/release.yml"]
 run = """
@@ -82,21 +91,22 @@ bash scripts/release-plan.test.sh
 
 # test/rules.test.ts reads docs/context.md and test/skills.test.ts the installed skill stubs; the rest of the suite runs the CLI
 # from the workspace packages and assets/.
-[tasks.test]
+[tests.test]
 tier = "gate"
 paths = ["packages/server/src/shared/", "packages/cache/src/shared/", "packages/cli/", "packages/core/", "test/", "assets/", ".claude/skills/", ".agents/skills/", "scripts/test.ts", "docs/context.md", "tsconfig.json"]
 run = "bun run test"
 
 # The visibility server's migrations, views, read-only user, and /api/query, each test file against its own throwaway
 # ClickHouse (the dev shell's), and `quest query` through them.
-[tasks.test-server]
+[tests.test-server]
 tier = "gate"
-# The CLI is in its paths since the tests run the `quest` binary; the root bunfig.toml preloads test/.
-paths = ["packages/cache/src/shared/", "packages/server/", "packages/cli/", "packages/core/", "bunfig.toml", "test/preload.ts", "test/state.ts", "test/budget.ts"]
+# The CLI is in its paths since the tests run the `quest` binary; the root bunfig.toml preloads test/, and the
+# ClickHouse fixture's test imports test/stubs.ts.
+paths = ["packages/cache/src/shared/", "packages/server/", "packages/cli/", "packages/core/", "bunfig.toml", "test/preload.ts", "test/state.ts", "test/temp.ts", "test/budget.ts", "test/stubs.ts"]
 run = "bun test --timeout 60000 packages/server"
 
 # The installed lifecycle of both builds, in parallel: the bundle, dist/quest.js, and the compiled dist/quest.
-[tasks.lifecycle-js]
+[tests.lifecycle-js]
 tier = "gate"
 paths = ["packages/server/src/shared/", "packages/cache/src/shared/", "packages/cli/", "packages/core/", "assets/", "scripts/executable.mjs", "scripts/lifecycle-check.sh", "scripts/lifecycle-check.mjs"]
 run = """
@@ -104,7 +114,9 @@ bun run build
 bash scripts/lifecycle-check.sh "$PWD/dist/quest.js" dev
 """
 
-[tasks.lifecycle-bin]
+# `bun run compile` runs in the ignored dist/, where `bun build --compile` stages its `.*.bun-build` temporary file in
+# the working directory: in the root, the task cache's untracked-file scan could list it and fail to hash it once gone.
+[tests.lifecycle-bin]
 tier = "gate"
 paths = ["packages/server/src/shared/", "packages/cache/src/shared/", "packages/cli/", "packages/core/", "assets/", "scripts/lifecycle-check.sh", "scripts/lifecycle-check.mjs"]
 run = """
@@ -113,51 +125,45 @@ bash scripts/lifecycle-check.sh "$PWD/dist/quest" dev
 """
 
 # The flake's package, as the merge queue's `nix flake check` builds it, so a file its source set misses fails here.
-# Its paths are the source set's own; `invalidate_all` already covers the flake, nix/, and the root manifests. The flake
-# reads only files Git tracks, so stage a new file before the gate, and Nix rather than the pass cache, which also hashes
-# untracked files, decides whether to rebuild.
-[tasks.package]
+# Its paths are the source set's own; flake.nix, flake.lock, and `[repo] shell` (nix/) select every Nix test, and
+# `invalidate_all` selects it for the root manifests. The flake reads only files Git tracks, so stage a new file before
+# the gate, and Nix rather than the pass cache, which also hashes untracked files, decides whether to rebuild.
+[tests.package]
 tier = "gate"
 paths = ["packages/server/src/shared/", "packages/cache/src/shared/", "packages/cli/", "packages/core/", "assets/", "tsconfig.json"]
 cache = false
 run = "nix build --no-link --print-build-logs .#quest"
 
-# These write ignored build products. The pass cache records their input digests for downstream tasks, but a clean
-# checkout needs the generators themselves to run. Tailwind scans all of src/, including the browser code.
-[tasks.web-assets]
-tier = "gate"
-paths = ["packages/web/src/", "packages/web/scripts/assets.ts", "packages/web/.gitignore", ".gitignore"]
-inputs = ["packages/web/package.json", "packages/web/tsconfig.json"]
-cache = false
+# These write ignored build products, so they run uncached whenever a test after them does, and a change to their
+# inputs reaches those tests' selection and digests. Tailwind scans all of src/, including the browser code.
+[setup.web-assets]
+inputs = ["packages/web/src/", "packages/web/scripts/assets.ts", "packages/web/.gitignore", ".gitignore", "packages/web/package.json", "packages/web/tsconfig.json"]
 run = "cd packages/web && bun --no-env-file scripts/assets.ts"
 
-[tasks.web-types]
-tier = "gate"
-paths = ["packages/web/wrangler.jsonc", "packages/web/src/", "packages/web/scripts/assets.ts", "packages/web/tsconfig.json"]
-inputs = ["packages/web/package.json"]
-cache = false
+[setup.web-types]
+inputs = ["packages/web/wrangler.jsonc", "packages/web/src/", "packages/web/scripts/assets.ts", "packages/web/tsconfig.json", "packages/web/package.json"]
 run = "cd packages/web && node ../../node_modules/wrangler/bin/wrangler.js types --strict-vars=false --env-file /dev/null"
 
-[tasks.web-biome]
+[tests.web-biome]
 tier = "gate"
 paths = ["packages/web/", ".gitignore"]
 run = "cd packages/web && bun --no-env-file biome check --error-on-warnings ."
 
-[tasks.tsc-web]
+[tests.tsc-web]
 tier = "gate"
 paths = ["packages/web/src/", "packages/web/test/", "packages/web/scripts/", "packages/web/tsconfig.json", "packages/web/wrangler.jsonc", "packages/core/", "packages/cache/src/"]
 inputs = ["packages/web/package.json"]
 after = ["web-assets", "web-types"]
 run = "cd packages/web && bun --no-env-file tsc -p tsconfig.json"
 
-[tasks.tsc-web-client]
+[tests.tsc-web-client]
 tier = "gate"
 paths = ["packages/web/src/client/", "packages/web/tsconfig.json"]
 inputs = ["packages/web/package.json"]
 run = "cd packages/web && bun --no-env-file tsc -p src/client/tsconfig.json"
 
 # The merge base is not part of the pass digest, so every selected skew check compares the two trees.
-[tasks.web-skew]
+[tests.web-skew]
 tier = "gate"
 paths = ["packages/web/src/", "packages/web/scripts/", "packages/web/wrangler.jsonc", "packages/web/tsconfig.json", "packages/core/", "packages/cache/src/"]
 inputs = ["packages/web/package.json"]
@@ -166,14 +172,14 @@ cache = false
 after = ["web-assets", "web-types"]
 run = "cd packages/web && bun --no-env-file scripts/check-skew.ts"
 
-[tasks.test-web-unit]
+[tests.test-web-unit]
 tier = "gate"
 paths = ["packages/web/src/", "packages/web/scripts/", "packages/web/test/unit/", "packages/web/migrations/*.sql", "packages/core/", "packages/cache/src/"]
 inputs = ["packages/web/package.json", "packages/web/tsconfig.json", "packages/web/vitest.config.ts", "packages/web/wrangler.jsonc", "tsconfig.json"]
 after = ["web-assets"]
 run = "cd packages/web && node ../../node_modules/vitest/vitest.mjs run --project unit"
 
-[tasks.test-web-integration]
+[tests.test-web-integration]
 tier = "gate"
 paths = ["packages/web/src/", "packages/web/test/", "packages/web/migrations/*.sql", "packages/web/wrangler.jsonc", "packages/web/tsconfig.json", "packages/web/vitest.config.ts", "packages/core/", "packages/cache/src/"]
 inputs = ["packages/web/package.json", "tsconfig.json"]
@@ -181,7 +187,7 @@ exclude = ["packages/web/src/client/", "packages/web/test/unit/", "packages/web/
 after = ["web-assets"]
 run = "cd packages/web && node ../../node_modules/vitest/vitest.mjs run --project workers --exclude 'test/workers/**'"
 
-[tasks.test-web-workerd]
+[tests.test-web-workerd]
 tier = "gate"
 paths = ["packages/web/src/", "packages/web/test/", "packages/web/migrations/*.sql", "packages/web/wrangler.jsonc", "packages/web/tsconfig.json", "packages/web/vitest.config.ts", "packages/core/", "packages/cache/src/"]
 inputs = ["packages/web/package.json", "tsconfig.json"]
@@ -190,34 +196,30 @@ exclude = ["packages/web/test/unit/", "packages/web/test/*.test.ts"]
 after = ["web-assets"]
 run = "cd packages/web && node ../../node_modules/vitest/vitest.mjs run --project workers test/workers/"
 
-[tasks.cache-types]
-tier = "gate"
-paths = ["packages/cache/wrangler.jsonc", "packages/cache/src/", "packages/cache/tsconfig.json"]
-inputs = ["packages/cache/package.json"]
-cache = false
+[setup.cache-types]
+inputs = ["packages/cache/wrangler.jsonc", "packages/cache/src/", "packages/cache/tsconfig.json", "packages/cache/package.json"]
 run = "cd packages/cache && node ../../node_modules/wrangler/bin/wrangler.js types --env-file /dev/null"
 
-[tasks.tsc-cache]
+[tests.tsc-cache]
 tier = "gate"
 paths = ["packages/cache/", "packages/core/"]
 after = ["cache-types"]
 run = "bun --no-env-file tsc -p packages/cache"
 
-[tasks.test-cache]
+[tests.test-cache]
 tier = "gate"
 paths = ["packages/cache/", "packages/core/"]
 run = "cd packages/cache && node ../../node_modules/vitest/vitest.mjs run"
 
 # The native Windows suite, which .github/workflows/windows.yml runs nightly through platform.yml, whose Bun, the one
-# that built quest there, runs it. Nix runs no gate task on Windows, so there `just check` and `just test` run its
+# that built quest there, runs it. Nix runs no gate test on Windows, so there `just check` and `just test` run its
 # check and test halves instead.
-[tasks.windows-install]
-tier = "nightly"
+[setup.windows-install]
 nix = false
 os = ["windows"]
 run = "bun install --frozen-lockfile"
 
-[tasks.windows-check]
+[tests.windows-check]
 tier = "nightly"
 nix = false
 os = ["windows"]
@@ -225,7 +227,7 @@ after = ["windows-install"]
 run = "bun run check"
 
 # After the check, as one script ran both before, so the suite never competes with tsc for a small runner's CPU.
-[tasks.windows-test]
+[tests.windows-test]
 tier = "nightly"
 nix = false
 os = ["windows"]

@@ -119,7 +119,7 @@ fakes(
 		hide("3", "hide the change");
 		expect(git(s.repo, "diff", "origin/main", "HEAD")).toBe("");
 		expect((await quest("--root", s.repo, "review", "--harness", "claude")).code).toBe(0);
-		const first = at(s.calls(), "high")[0]!;
+		const first = at(s.calls(), "medium")[0]!;
 		expect(first.stdin).toContain("never a plain `git diff`");
 		const whole = read(first, "change.patch");
 		expect(whole).toContain("-export const x = 1;\n+export const x = 3;");
@@ -133,7 +133,7 @@ fakes(
 		const responses = join(s.repo, ".tmp/responses.md");
 		const later = await quest("--root", s.repo, "review", "--harness", "claude", "--responses", responses);
 		expect(later.code, later.stderr).toBe(0);
-		const fresh = at(s.calls(), "high").at(-1)!;
+		const fresh = at(s.calls(), "medium").at(-1)!;
 		expect(fresh.stdin).toContain(`the last review covered ${previous}`);
 		expect(fresh.argv).toContain("--session-id");
 		expect(fresh.argv).not.toContain("--resume");
@@ -150,7 +150,8 @@ fakes(
 fakes("without a logged-in Claude Code, Codex classifies", async () => {
 	const s = setup();
 	only(s, "codex");
-	const result = await quest("--root", s.repo, "review");
+	// Without Claude Code no level fills its Claude seat, so Codex reviews alone.
+	const result = await quest("--root", s.repo, "review", "--harness", "codex");
 	expect(result.code, result.stderr).toBe(0);
 	expect(result.stdout).toContain("classifier codex gpt-6.2-sol low thread-classify\n");
 	const call = s.calls().find((each) => each.argv[1] === "--json")!;
@@ -378,8 +379,11 @@ fakes(
 			expect(low.code, low.stderr).toBe(0);
 			expect(low.stdout).toContain("\nrisk low Only a constant changes.\n");
 			expect(low.stdout).not.toContain("\nclass ");
-			// S low is level XS: Sol high runs locally and passes the head.
-			expect(reviewersOf(low.stdout)).toEqual(["reviewer codex gpt-6.2-sol high"]);
+			// S low is level XS: Sol and Opus at medium run locally and pass the head.
+			expect(reviewersOf(low.stdout)).toEqual([
+				"reviewer codex gpt-6.2-sol medium",
+				"reviewer claude claude-opus-5-5 medium second",
+			]);
 			expect(low.stdout).toContain("\nnext done: no findings remain on this head\n");
 			const [call] = classifying(s.calls());
 			const schema = JSON.parse(call!.argv[call!.argv.indexOf("--json-schema") + 1]!);
@@ -398,7 +402,10 @@ fakes(
 					classified: "low",
 					classifier: { harness: "claude", effort: "low" },
 				},
-				rounds: [{ harness: "codex", model: "gpt-6.2-sol", effort: "high", seat: "pick", round: 1 }],
+				rounds: [
+					{ harness: "codex", model: "gpt-6.2-sol", effort: "medium", seat: "pick", round: 1 },
+					{ harness: "claude", model: "claude-opus-5-5", effort: "medium", seat: "second", round: 1 },
+				],
 			});
 			expect(writes.posts[0]!.outcomes).toEqual([]);
 			// Named by its blob's first 12 characters, so the land gate can tell when the base's file changes.
@@ -490,7 +497,7 @@ fakes("a branch with no open PR posts nothing, and a later run settles none of w
 		expect(writes.posts).toHaveLength(1);
 		const [run] = writes.posts[0]!.runs;
 		expect(run).toMatchObject({ number: 8, head: git(s.repo, "rev-parse", "HEAD"), outcome: "passed" });
-		expect(run!.rounds.map((round) => round.round)).toEqual([2]);
+		expect(run!.rounds.map((round) => round.round)).toEqual([2, 2]);
 		// The first round reached no PR, so Kixel Quest never stored its finding, and an outcome for it would be refused.
 		expect(writes.posts[0]!.outcomes).toEqual([]);
 		expect(pulls[0]!.body).toBeNull();
@@ -519,8 +526,8 @@ fakes("a maintainer's checkout records on a contributor's fork PR and reads its 
 		expect(alone.stdout).toContain(
 			"record skipped: no open PR from feature into main from acme or with a head this checkout holds: https://github.com/acme/widget/pull/13\n",
 		);
-		// Its size went unread: no size picks the default, M (M low = level S: Sol xhigh rather than XS low's medium).
-		expect(alone.stdout).toContain("\nreviewer codex gpt-6.2-sol xhigh\n");
+		// Its size went unread: no size picks the default, M (M low = level S: Sol high rather than XS low's medium).
+		expect(alone.stdout).toContain("\nreviewer codex gpt-6.2-sol high\n");
 		expect(stranger.body).toBe("Stranger.\n\n## Models\n\n- Size: XS\n");
 
 		pulls.push(pull);

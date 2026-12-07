@@ -89,8 +89,11 @@ export function buildRecords(input: RecordInput): Map<Session, SessionRecord> {
 	}
 	const parentOf = (s: Session) => (s.parent === null ? undefined : byId.get(id(s.harness, s.parent)));
 	const pinOf = (s: Session) => (s.id === null ? undefined : input.pins?.get(id(s.harness, s.id)));
-	// The branch its transcript named last, else the one it started on.
-	const lastBranch = (s: Session) => namedBranch(s) ?? input.started?.(s)?.branch ?? null;
+	// The branch it reached last, as its transcript or kept start names it, else the one it started on.
+	const lastBranch = (s: Session) => {
+		const start = input.started?.(s) ?? null;
+		return reachedBranches(s, start)[0]?.name ?? start?.branch ?? null;
+	};
 
 	// Another host's directories cannot be looked up here, so its sessions compare their exact directories.
 	const rootOf = (s: Session) => (s.cwd === null ? null : s.host === null ? checkoutRoot(s.cwd) : s.cwd);
@@ -100,7 +103,7 @@ export function buildRecords(input: RecordInput): Map<Session, SessionRecord> {
 		const parent = parentOf(s);
 		const root = rootOf(s);
 		if (!parent || root === null || root !== rootOf(parent) || depth >= input.sessions.length) return false;
-		return pinOf(parent) !== undefined || inReview(parent, depth + 1);
+		return pinOf(parent)?.role !== undefined || inReview(parent, depth + 1);
 	};
 	// A sub-agent of a review works on the PR the review was queued with, even where its checkout's own branch heads
 	// another, as under `quest review --branch`.
@@ -154,7 +157,7 @@ export function buildRecords(input: RecordInput): Map<Session, SessionRecord> {
 			const inherited = roleOf(parent, depth + 1);
 			if (inherited !== "coordinating") return inherited;
 		}
-		const branch = own?.branch ?? lastBranch(s);
+		const branch = own?.branch ?? pinOf(s)?.branch ?? lastBranch(s);
 		if (branch && PLANNING.some((prefix) => branch.startsWith(prefix))) return "planning";
 		if (skills.includes("quest-brainstorm")) return own && s.start < own.created ? "implementing" : "planning";
 		if (!own) return pullsOf(s).via === "children" ? "coordinating" : "implementing";
@@ -261,9 +264,20 @@ function readFacts(s: Session): TranscriptFacts | null {
 	}
 }
 
-/** The branch a session named last, or null. */
-function namedBranch(s: Session): string | null {
-	return [...s.branches].sort((a, b) => b.last - a.last)[0]?.name ?? null;
+/**
+ * The branches `session` reached, latest first: those its transcript named with those its kept start noted, which a
+ * Codex rollout, naming only the branch it started on, otherwise misses.
+ */
+export function reachedBranches(session: Session, start: Started | null): Session["branches"] {
+	const merged = new Map(session.branches.map((b) => [b.name, b]));
+	for (const b of start?.branches ?? []) {
+		const named = merged.get(b.name);
+		merged.set(
+			b.name,
+			named ? { name: b.name, first: Math.min(named.first, b.first), last: Math.max(named.last, b.last) } : b,
+		);
+	}
+	return [...merged.values()].sort((a, b) => b.last - a.last);
 }
 
 /**
