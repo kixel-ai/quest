@@ -192,28 +192,46 @@
                 namesOf =
                   s: map (p: p.pname or p.name or "") (s.devShells.${system}.default.nativeBuildInputs or [ ]);
                 rustNames = namesOf (fixtureOf rustSrc { });
+                rustDefaultNames = namesOf (
+                  fixtureOf rustSrc {
+                    rust = {
+                      profile = "default";
+                    };
+                  }
+                );
                 rustDisabledNames = namesOf (fixtureOf rustSrc { rust = false; });
-                tsBiomeNames = namesOf (fixtureOf tsBiomeSrc { });
+                tsBiomeFixture = fixtureOf tsBiomeSrc { };
+                tsBiomeNames = namesOf tsBiomeFixture;
                 pyNames = namesOf (fixtureOf pySrc { });
               in
               assert fixture.checks.${system} ? quest;
               # The shell's derivation, which keys every cached Nix pass, holds no flake bytes.
               assert (fixtureOf edited { }).devShells.${system}.default.drvPath == shell.drvPath;
               # Auto-detection wires language tools and respects explicit overrides.
+              assert builtins.elem "rust-minimal" rustNames;
+              assert builtins.elem "rust-default" rustDefaultNames;
               assert builtins.elem "cargo-nextest" rustNames;
               assert builtins.elem "cargo-deny" rustNames;
               assert builtins.elem "cargo-shear" rustNames;
               assert builtins.elem "cargo-sort" rustNames;
               assert !(builtins.elem "cargo-nextest" rustDisabledNames);
               assert builtins.elem "bun" tsBiomeNames;
+              assert builtins.elem "typescript" tsBiomeNames;
               assert builtins.elem "biome" tsBiomeNames;
               assert builtins.elem "uv" pyNames;
               assert builtins.elem "ruff" pyNames;
+              assert builtins.elem "pyright" pyNames;
               pkgs.runCommand "mk-flake" { nativeBuildInputs = shell.nativeBuildInputs; } ''
                 hello --version >/dev/null
                 mise --version >/dev/null
                 treefmt --version
                 [ "$(${pkgs.lib.getExe fixture.formatter.${system}} --version)" = "$(treefmt --version)" ]
+                # Treefmt's Biome wrapper must configure Biome without --config-path so Biome discovers the checkout's biome.jsonc.
+                biome_cfg=$(sed -n 's/.*--config-file=\([^ ]*\).*/\1/p' ${
+                  tsBiomeFixture.formatter.${system}
+                }/bin/treefmt)
+                [ -n "$biome_cfg" ] && grep -q '^\[formatter\.biome\]' "$biome_cfg"
+                ! grep -q -- "--config-path" "$biome_cfg"
                 mkdir -p repo/sub
                 cp ${self}/flake.nix ${self}/flake.lock repo/
                 cd repo/sub

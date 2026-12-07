@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "bun:test";
 
@@ -41,14 +41,20 @@ test("init --configs auto-detects languages, refuses unmanaged files without --f
 		'[package]\nname = "demo"\nversion = "0.1.0"\nedition = "2024"\n[lints.clippy]\nallow_attributes_without_reason = "warn"\n[profile.dev]\ndebug = "line-tables-only"\n',
 	);
 	writeFileSync(join(dir, "package.json"), "{}\n");
-	writeFileSync(join(dir, "biome.jsonc"), '{ "extends": ["./.quest/biome.jsonc"] }\n');
+	writeFileSync(join(dir, "biome.jsonc"), '{ "extends": ["./.quest/biome-base.jsonc"] }\n');
 	writeFileSync(join(dir, "tsconfig.json"), '{ "extends": "./.quest/tsconfig.json" }\n');
 	mkdirSync(join(dir, ".github", "workflows"), { recursive: true });
 	writeFileSync(join(dir, ".editorconfig"), "root = true\n");
+	writeFileSync(join(dir, ".gitattributes"), "*.bat text eol=crlf\n");
+
+	// Having `.quest/large-files.allow` alone must NOT opt the repository into managed configs.
+	mkdirSync(join(dir, ".quest"), { recursive: true });
+	writeFileSync(join(dir, ".quest/large-files.allow"), "# allowlist\n");
+	expect(hasManagedConfigs(repoCheckout(dir))).toBe(false);
+	expect(configDriftFindings(repoCheckout(dir))).toEqual([]);
 
 	// Unmanaged .editorconfig refuses without --force and leaves the directory untouched.
 	expect(() => init(dir, { configs: true })).toThrow(".editorconfig exists and is not managed by quest");
-	expect(existsSync(join(dir, ".quest"))).toBe(false);
 	expect(hasManagedConfigs(repoCheckout(dir))).toBe(false);
 
 	// With --force, all auto-detected managed configs are written and idempotent on rerun.
@@ -56,16 +62,16 @@ test("init --configs auto-detects languages, refuses unmanaged files without --f
 	expect(changes).toContain(".editorconfig");
 	expect(changes).toContain(".envrc");
 	expect(changes).toContain(".rustfmt.toml");
-	expect(changes).toContain(".quest/biome.jsonc");
+	expect(changes).toContain(".quest/biome-base.jsonc");
 	expect(changes).toContain(".quest/tsconfig.json");
-	expect(changes).toContain(".github/actionlint.yaml");
-	expect(changes).toContain(".github/zizmor.yml");
 	expect(readFileSync(join(dir, ".editorconfig"), "utf8")).toBe(EDITORCONFIG);
 	expect(readFileSync(join(dir, ".rustfmt.toml"), "utf8")).toBe(RUSTFMT);
-	expect(readFileSync(join(dir, ".quest/biome.jsonc"), "utf8")).toBe(BIOME_BASE);
+	expect(readFileSync(join(dir, ".quest/biome-base.jsonc"), "utf8")).toBe(BIOME_BASE);
 	expect(readFileSync(join(dir, ".quest/tsconfig.json"), "utf8")).toBe(TSCONFIG_BASE);
-	expect(readFileSync(join(dir, ".gitattributes"), "utf8")).toContain("* text=auto eol=lf");
-	expect(readFileSync(join(dir, ".gitattributes"), "utf8")).toContain("quest/** merge=quest");
+	// `* text=auto eol=lf` must come BEFORE existing repo exceptions so it never overrides `*.bat eol=crlf`.
+	const attrs = readFileSync(join(dir, ".gitattributes"), "utf8");
+	expect(attrs.indexOf("* text=auto eol=lf")).toBeLessThan(attrs.indexOf("*.bat text eol=crlf"));
+	expect(attrs).toContain("quest/** merge=quest");
 	expect(detectRepo(repoCheckout(dir))).toEqual({
 		rust: true,
 		ts: true,
@@ -88,13 +94,27 @@ test("init --configs auto-detects languages, refuses unmanaged files without --f
 	expect(init(dir)).toEqual([".rustfmt.toml"]);
 	expect(stubFindings(dir)).toEqual([]);
 
-	// Removing biome.jsonc makes .quest/biome.jsonc stale; plain `init` deletes it.
+	// Removing biome.jsonc, Cargo.toml, and flake.nix retires all formerly managed files.
 	rmSync(join(dir, "biome.jsonc"));
-	expect(configDriftFindings(repoCheckout(dir))).toEqual([
-		".quest/biome.jsonc: is a stale managed config; run `quest init` and commit the result",
-	]);
-	expect(init(dir)).toEqual([".quest/biome.jsonc"]);
-	expect(existsSync(join(dir, ".quest/biome.jsonc"))).toBe(false);
+	rmSync(join(dir, "Cargo.toml"));
+	rmSync(join(dir, "flake.nix"));
+	const retired = init(dir);
+	expect(retired).toContain(".quest/biome-base.jsonc");
+	expect(retired).toContain(".rustfmt.toml");
+	expect(retired).toContain(".envrc");
+	expect(existsSync(join(dir, ".quest/biome-base.jsonc"))).toBe(false);
+	expect(existsSync(join(dir, ".rustfmt.toml"))).toBe(false);
+	expect(existsSync(join(dir, ".envrc"))).toBe(false);
+});
+
+test.skipIf(process.platform === "win32")("managed config writes refuse symlinked parent directories", () => {
+	const dir = tempDir();
+	const outside = tempDir();
+	writeFileSync(join(dir, "package.json"), "{}\n");
+	writeFileSync(join(dir, "biome.jsonc"), '{ "extends": ["./.quest/biome-base.jsonc"] }\n');
+	symlinkSync(outside, join(dir, ".quest"));
+	expect(() => init(dir, { configs: true })).toThrow(".quest is not a real directory");
+	expect(existsSync(join(outside, "biome-base.jsonc"))).toBe(false);
 });
 
 test("configInvariantFindings catches Rust, Biome, TypeScript, and Dependabot drift", () => {
@@ -109,10 +129,27 @@ test("configInvariantFindings catches Rust, Biome, TypeScript, and Dependabot dr
 	writeFileSync(join(dir, "biome.jsonc"), "{}\n");
 	writeFileSync(join(dir, "tsconfig.json"), "{}\n");
 	mkdirSync(join(dir, ".quest"), { recursive: true });
-	writeFileSync(join(dir, ".quest/biome.jsonc"), BIOME_BASE);
+	writeFileSync(join(dir, ".quest/biome-base.jsonc"), BIOME_BASE);
 	writeFileSync(join(dir, ".quest/tsconfig.json"), TSCONFIG_BASE);
 	mkdirSync(join(dir, ".github"), { recursive: true });
-	writeFileSync(join(dir, ".github/dependabot.yml"), "version: 2\nupdates:\n  - package-ecosystem: nix\n");
+	writeFileSync(
+		join(dir, ".github/dependabot.yml"),
+		[
+			"version: 2",
+			"updates:",
+			"  - package-ecosystem: nix",
+			"    cooldown:",
+			"      default-days: 0",
+			"    allow:",
+			"      - dependency-name: nixpkgs",
+			"  - package-ecosystem: cargo",
+			"    cooldown:",
+			"      default-days: 7",
+			"    ignore:",
+			"      - dependency-name: nixpkgs",
+			"",
+		].join("\n"),
+	);
 
 	const findings = configInvariantFindings(repoCheckout(dir));
 	expect(findings.some((f) => f.includes("rustfmt.toml: rename to .rustfmt.toml"))).toBe(true);
@@ -121,13 +158,15 @@ test("configInvariantFindings catches Rust, Biome, TypeScript, and Dependabot dr
 	expect(findings.some((f) => f.includes("retries = 0"))).toBe(true);
 	expect(findings.some((f) => f.includes("slow-timeout"))).toBe(true);
 	expect(findings.some((f) => f.includes('yanked = "deny"'))).toBe(true);
-	expect(findings.some((f) => f.includes("biome.jsonc: extend `./.quest/biome.jsonc`"))).toBe(true);
+	expect(findings.some((f) => f.includes("biome.jsonc: extend `./.quest/biome-base.jsonc`"))).toBe(true);
 	expect(findings.some((f) => f.includes("tsconfig.json: extend `./.quest/tsconfig.json`"))).toBe(true);
-	expect(findings.some((f) => f.includes("dependabot.yml: configure a `cooldown`"))).toBe(true);
-	expect(findings.some((f) => f.includes("dependabot.yml: ignore `nixpkgs`"))).toBe(true);
+	expect(findings.some((f) => f.includes("update `nix` must configure a positive `cooldown.default-days`"))).toBe(
+		true,
+	);
+	expect(findings.some((f) => f.includes("dependabot.yml: ignore `nixpkgs` under the `nix` update"))).toBe(true);
 });
 
-test("lintRepo catches em dashes, oversized/compiled binaries, allowlist errors, and Rust hygiene violations", () => {
+test("lintRepo catches em dashes, oversized/compiled binaries, allowlist errors, and scoped Rust hygiene violations", () => {
 	const dir = tempDir();
 	const emDash = String.fromCharCode(0x2014);
 	writeFileSync(
@@ -147,9 +186,15 @@ test("lintRepo catches em dashes, oversized/compiled binaries, allowlist errors,
 		[
 			`// bad ${emDash} dash`,
 			"#[doc(hidden)]",
-			"pub fn nope() {",
+			"// #[doc(hidden)] in comment is ignored",
+			"pub fn nope(ctx: &mut Ctx) {",
 			'    let _ = env!("CARGO_MANIFEST_DIR");',
-			'    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/ok.rs"));',
+			"    let _ = include_str!(concat!(",
+			'        env!("CARGO_MANIFEST_DIR"),',
+			'        "/ok.txt"',
+			"    ));",
+			'    let _ = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/ok.bin"));',
+			'    ctx.set_var("ok", "method");',
 			'    std::env::set_var("A", "B");',
 			"}",
 			"",
@@ -157,7 +202,7 @@ test("lintRepo catches em dashes, oversized/compiled binaries, allowlist errors,
 	);
 	// Lockfiles may contain em dashes without failing.
 	writeFileSync(join(dir, "demo.lock"), `note ${emDash} ok\n`);
-	// Oversized binary and compiled artifact, plus one allowlisted oversized binary and one stale allowlist line.
+	// Compiled artifacts must fail even if allowlisted; non-compiled oversized fixtures may be allowlisted.
 	const big = Buffer.alloc(LARGE_BINARY_LIMIT + 1, 0);
 	writeFileSync(join(dir, "huge.bin"), big);
 	writeFileSync(join(dir, "allowed.bin"), big);
@@ -165,44 +210,57 @@ test("lintRepo catches em dashes, oversized/compiled binaries, allowlist errors,
 	mkdirSync(join(dir, ".quest"), { recursive: true });
 	writeFileSync(
 		join(dir, ".quest/large-files.allow"),
-		"allowed.bin test fixture\nstale.bin no longer exists\nnoreason.bin\n",
+		"allowed.bin test fixture\nnative.so should not bypass compiled ban\nstale.bin no longer exists\nnoreason.bin\n",
 	);
 
 	const formatted = lintRepo(dir).map(formatLintFinding);
 	expect(formatted.some((f) => f.includes("src/lib.rs:1: em dash is forbidden"))).toBe(true);
 	expect(formatted.some((f) => f.includes("demo.lock"))).toBe(false);
 	expect(formatted.some((f) => f.includes("src/lib.rs:2: #[doc(hidden)] is forbidden"))).toBe(true);
-	expect(formatted.some((f) => f.includes("src/lib.rs:4:") && f.includes("CARGO_MANIFEST_DIR"))).toBe(true);
-	expect(formatted.some((f) => f.includes("src/lib.rs:5:"))).toBe(false);
-	expect(formatted.some((f) => f.includes("src/lib.rs:6:") && f.includes("set_var/remove_var"))).toBe(true);
+	expect(formatted.some((f) => f.includes("src/lib.rs:3:"))).toBe(false);
+	expect(formatted.some((f) => f.includes("src/lib.rs:5:") && f.includes("CARGO_MANIFEST_DIR"))).toBe(true);
+	expect(formatted.some((f) => f.includes("src/lib.rs:7:"))).toBe(false);
+	expect(formatted.some((f) => f.includes("src/lib.rs:10:"))).toBe(false);
+	expect(formatted.some((f) => f.includes("src/lib.rs:11:"))).toBe(false);
+	expect(formatted.some((f) => f.includes("src/lib.rs:12:") && f.includes("set_var/remove_var"))).toBe(true);
 	expect(formatted.some((f) => f.includes("Cargo.toml:8: tracked [patch] overrides are forbidden"))).toBe(true);
 	expect(formatted.some((f) => f.includes(".cargo/config.toml:1: tracked .cargo/config.toml `paths`"))).toBe(true);
 	expect(formatted.some((f) => f.includes("huge.bin:") && f.includes("over the"))).toBe(true);
 	expect(formatted.some((f) => f.includes("allowed.bin"))).toBe(false);
-	expect(formatted.some((f) => f.includes("native.so:") && f.includes("compiled binary artifact"))).toBe(true);
-	expect(formatted.some((f) => f.includes(".quest/large-files.allow:2: stale.bin is not an oversized binary"))).toBe(
+	expect(formatted.some((f) => f.includes("native.so: compiled binary artifact (.so) must not be committed"))).toBe(
 		true,
 	);
-	expect(formatted.some((f) => f.includes(".quest/large-files.allow:3: noreason.bin needs a reason"))).toBe(true);
+	expect(formatted.some((f) => f.includes(".quest/large-files.allow:3: stale.bin is not an oversized binary"))).toBe(
+		true,
+	);
+	expect(formatted.some((f) => f.includes(".quest/large-files.allow:4: noreason.bin needs a reason"))).toBe(true);
 });
 
-test("quest new bootstraps a full Rust+TS+Python repo that passes quest check and quest lint immediately", () => {
-	const dir = join(tempDir(), "brand-new");
+test("quest new bootstraps a full Rust+TS+Python repo (and fresh .git clone) passing check, lint, and starter tests", () => {
+	const dir = join(tempDir(), "my.app");
+	mkdirSync(join(dir, ".git"), { recursive: true });
 	const written = scaffoldRepo(dir, {
-		name: "brand-new",
 		description: "Drift-free starter",
 		rust: true,
 		ts: true,
 		python: true,
+		git: false,
 	});
 	expect(written).toContain("flake.nix");
 	expect(written).toContain("quest.toml");
+	expect(written).toContain("Cargo.lock");
 	expect(written).toContain(".editorconfig");
 	expect(written).toContain(".rustfmt.toml");
-	expect(written).toContain(".quest/biome.jsonc");
+	expect(written).toContain(".quest/biome-base.jsonc");
 	expect(written).toContain(".quest/tsconfig.json");
+	expect(written).toContain("test/index.test.ts");
 	expect(written).toContain("pyproject.toml");
-	expect(written).toContain("src/brand_new/py.typed");
+	expect(written).toContain("src/my_app/py.typed");
+	expect(written).toContain("tests/test_smoke.py");
+	expect(readFileSync(join(dir, "Cargo.toml"), "utf8")).toContain('name = "my-app"');
+	expect(readFileSync(join(dir, "quest.toml"), "utf8")).toContain('shell = ["rust-toolchain.toml"]');
+	expect(readFileSync(join(dir, "quest.toml"), "utf8")).toContain("tsc --emitDeclarationOnly");
+	expect(readFileSync(join(dir, "quest.toml"), "utf8")).not.toContain("quest fmt --fail-on-change");
 
 	// Refuses a non-empty directory.
 	expect(() => scaffoldRepo(dir, { rust: true })).toThrow("is not empty");

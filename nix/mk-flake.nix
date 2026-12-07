@@ -93,15 +93,23 @@ let
             }
           )
         else
-          pkgs.rust-bin.stable.latest.minimal.override {
+          pkgs.rust-bin.stable.latest.${rustCfg.profile or "minimal"}.override {
             extensions = rustCfg.extensions or defaultRustExtensions;
             targets = rustCfg.targets or [ ];
           };
 
       tsBun = tsEnabled && (tsCfg.bun or true);
+      tsTsc = tsEnabled && (tsCfg.tsc or true);
       tsBiome = tsEnabled && (tsCfg.biome or hasBiome);
       pythonUv = pythonEnabled && (pythonCfg.uv or true);
       pythonRuff = pythonEnabled && (pythonCfg.ruff or true);
+      pythonPyright = pythonEnabled && (pythonCfg.pyright or true);
+      pythonPytest = pythonEnabled && (pythonCfg.pytest or true);
+      pythonEnv = pkgs.python3.withPackages (ps: [
+        ps.pytest
+        ps.pytest-asyncio
+        ps.pytest-timeout
+      ]);
 
       own = perSystem { inherit pkgs system; };
       questPackage = own.quest or quest.packages.${system}.quest;
@@ -120,7 +128,30 @@ let
             enable = lib.mkDefault true;
             package = lib.mkDefault rustToolchain;
           };
-          programs.biome.enable = lib.mkIf tsBiome (lib.mkDefault true);
+          # Invoke Biome without treefmt-nix's generated `--config-path` so Biome discovers the checkout's biome.jsonc.
+          settings.formatter.biome = lib.mkIf tsBiome (
+            lib.mkDefault {
+              command = pkgs.lib.getExe pkgs.biome;
+              options = [
+                "format"
+                "--write"
+                "--no-errors-on-unmatched"
+              ];
+              includes = [
+                "*.js"
+                "*.ts"
+                "*.mjs"
+                "*.mts"
+                "*.cjs"
+                "*.cts"
+                "*.jsx"
+                "*.tsx"
+                "*.json"
+                "*.jsonc"
+                "*.css"
+              ];
+            }
+          );
           programs.ruff-format.enable = lib.mkIf pythonRuff (lib.mkDefault true);
         }).config.build.wrapper;
 
@@ -150,18 +181,21 @@ let
         pkgs.cargo-sort
       ]
       ++ lib.optionals tsBun [ pkgs.bun ]
+      ++ lib.optionals tsTsc [ pkgs.typescript ]
       ++ lib.optionals tsBiome [ pkgs.biome ]
       ++ lib.optionals pythonUv [ pkgs.uv ]
       ++ lib.optionals pythonRuff [ pkgs.ruff ]
+      ++ lib.optionals pythonPyright [ pkgs.pyright ]
+      ++ lib.optionals pythonPytest [ pythonEnv ]
       # Mise sync and the land daemon need flock. Quest's tests also need script for their terminal.
       ++ lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.util-linux ];
 
       shell = own.shell or { };
-      # The repository's shell, with quest, mise, treefmt, base tools, and auto-detected language presets added.
+      # The repository's shell, with explicit repo packages ahead of quest's presets on PATH.
       default = pkgs.mkShell (
         shell
         // {
-          packages = lib.unique (presetPackages ++ (shell.packages or [ ]));
+          packages = lib.unique ((shell.packages or [ ]) ++ presetPackages);
           # Names the repository's root, the nearest directory up that holds flake.nix, so `quest test` and
           # `quest fmt` run here without entering the shell again. quest, not this hook, checks that the
           # entered toolchain is that checkout's shell's, so `nix develop ../other` claims no checkout while a

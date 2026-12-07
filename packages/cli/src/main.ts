@@ -597,12 +597,12 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"one that leaves work rewrites it to what remains. A branch under quest/ also may not add a quest " +
 				"document beyond moving one or planting an audit's stub; any other branch adds no finding. Fetch <ref> " +
 				"first: a stale base can predate the quest and skip it.\n\n" +
-				"A repository's own check also compares its skill stubs with the skills this binary carries, and " +
-				"reports a missing, outdated, or retired one, and reports each audit this binary ships that no quest " +
-				"names and the root README does not skip, whose stub quest init would plant. --no-stubs skips both, " +
-				"and accepts any audit name in ## Audit and ## Skipped audits and any audit's stub a quest branch adds, " +
+				"A repository's own check also compares its skill stubs, audit stubs, and opted-in managed configs with what " +
+				"this binary ships, reporting missing, outdated, or retired stubs and drifted or stale managed configs. " +
+				"--no-stubs skips those checks, " +
+				"accepts any audit name in ## Audit and ## Skipped audits and any audit's stub a quest branch adds, " +
 				"for a binary built from a base that " +
-				"checks a PR whose stubs follow the PR's own skills and audits, and also skips the quest.toml " +
+				"checks a PR whose stubs or configs follow the PR's own skills, audits, and templates, and also skips the quest.toml " +
 				"check below, since the PR's quest.toml may use a format that binary predates. It also reads the repository's RISK.md, if " +
 				"any, as quest review reads the base's, and reports each item of its ## High list that is not a " +
 				"backticked path pattern, ` - `, and a reason, and each item of its ## Low list that is not one. " +
@@ -627,7 +627,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.option("--branch <name>", "The PR's head branch, when it differs from the current branch (needs --base)")
 		.option(
 			"--no-stubs",
-			"Skip the comparison of the repository's skill and audit stubs with this binary's, accept any audit name, and skip the quest.toml check",
+			"Skip the comparison of skill stubs, audit stubs, and managed configs with this binary's, accept any audit name, and skip the quest.toml check",
 		)
 		.option(
 			"--fix",

@@ -17,12 +17,12 @@ export interface ScaffoldOptions {
 	readonly git?: boolean;
 }
 
-/** Validate a repository / package name (lowercase ASCII slug). */
+/** Validate a repository / package name (lowercase ASCII slug safe for Cargo, npm, and Python). */
 function slugOf(raw: string): string {
 	const cleaned = raw
 		.trim()
 		.toLowerCase()
-		.replace(/[^a-z0-9._-]+/g, "-")
+		.replace(/[^a-z0-9_-]+/g, "-")
 		.replace(/^-+|-+$/g, "");
 	if (!cleaned) throw new Error(`invalid repository name: ${raw}`);
 	return cleaned;
@@ -74,14 +74,36 @@ function flakeNix(description: string): string {
 `;
 }
 
-function questToml(opts: { rust: boolean; ts: boolean; python: boolean }): string {
-	const sections: string[] = [
-		`[repo]
-cache = ["devShells.default"]
+function formatScript(opts: { rust: boolean; ts: boolean; python: boolean }): string {
+	const lines = [
+		"listed() {",
+		"\tgit ls-files -z --cached --others --exclude-standard -- \"$@\" | while IFS= read -r -d '' file; do",
+		"\t\tif [[ -e $file ]]; then printf '%s\\\\0' \"$file\"; fi",
+		"\tdone",
+		"}",
+		"listed '*.nix' | xargs -0 -r nixfmt --check",
+		"listed '*.sh' .envrc | xargs -0 -r shfmt -d",
+		"taplo fmt --check",
+	];
+	if (opts.rust) lines.push("cargo fmt --all --check");
+	if (opts.ts) lines.push("biome format .");
+	if (opts.python) lines.push("ruff format --check .");
+	return lines.join("\n");
+}
 
+function questToml(opts: { rust: boolean; ts: boolean; python: boolean }): string {
+	const repoLines = ["[repo]", 'cache = ["devShells.default"]'];
+	if (opts.rust) repoLines.push('shell = ["rust-toolchain.toml"]');
+
+	const sections: string[] = [
+		`${repoLines.join("\n")}
+
+# Read-only formatter checks so concurrent gate tasks never read mutated files.
 [tests.format]
 tier = "gate"
-run = "quest fmt --fail-on-change"
+run = """
+${formatScript(opts)}
+"""
 
 [tests.quest-check]
 tier = "gate"
@@ -126,13 +148,13 @@ cargo deny check bans
 	if (opts.ts) {
 		sections.push(`[tests.ts-biome]
 tier = "gate"
-paths = ["**/*.ts", "**/*.tsx", "**/*.js", "**/*.json", "**/*.jsonc", "biome.jsonc", ".quest/biome.jsonc"]
+paths = ["**/*.ts", "**/*.tsx", "**/*.js", "**/*.json", "**/*.jsonc", "biome.jsonc", ".quest/biome-base.jsonc"]
 run = "biome check --error-on-warnings ."
 
 [tests.ts-tsc]
 tier = "gate"
 paths = ["**/*.ts", "**/*.tsx", "tsconfig.json", ".quest/tsconfig.json", "package.json", "bun.lock"]
-run = "bun run tsc --noEmit"
+run = "tsc --emitDeclarationOnly --outDir .tmp/types"
 
 [tests.ts-test]
 tier = "gate"
@@ -145,14 +167,14 @@ run = "bun test"`);
 tier = "gate"
 paths = ["**/*.py", "pyproject.toml", "uv.lock"]
 run = """
-uv run --no-sync ruff check .
-uv run --no-sync pyright
+ruff check .
+pyright
 """
 
 [tests.py-test]
 tier = "gate"
 paths = ["**/*.py", "pyproject.toml", "uv.lock"]
-run = "uv run --no-sync pytest"`);
+run = "pytest"`);
 	}
 
 	return `${sections.join("\n\n")}\n`;
@@ -165,10 +187,15 @@ function justfile(): string {
 default:
     @just --list
 
-# Run the merge gate (all affected checks and tests).
+# Run the merge gate (defaults to --all before origin/main exists).
 [positional-arguments]
 gate *args:
-    quest test --tier gate "$@"
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if (($# == 0)) && ! git rev-parse --verify origin/main >/dev/null 2>&1; then
+        exec quest test --tier gate --all
+    fi
+    exec quest test --tier gate "$@"
 
 # Alias for the merge gate.
 alias ci := gate
@@ -176,12 +203,12 @@ alias ci := gate
 # Run formatting, lint, and static checks.
 [positional-arguments]
 check *args:
-    quest test --tier gate "$@"
+    @just gate "$@"
 
 # Run tests.
 [positional-arguments]
 test *args:
-    quest test --tier gate "$@"
+    @just gate "$@"
 
 # Apply formatters.
 fix:
@@ -195,6 +222,22 @@ function gitignore(opts: { rust: boolean; ts: boolean; python: boolean }): strin
 	if (opts.ts) entries.push("node_modules/", "dist/");
 	if (opts.python) entries.push(".venv/", "__pycache__/", "*.pyc");
 	return `${entries.join("\n")}\n`;
+}
+
+function actionlintYaml(): string {
+	return `self-hosted-runner:
+  labels:
+    - quest-queue
+    - public
+`;
+}
+
+function zizmorYml(): string {
+	return `rules:
+  # actionlint rejects \`$/\` self-repository references that zizmor suggests.
+  self-repository:
+    disable: true
+`;
 }
 
 function dependabotYml(opts: { rust: boolean; ts: boolean; python: boolean }): string {
@@ -281,7 +324,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: cachix/install-nix-action@02a151beb49994be789477c644be3c0c98055e14 # v31
+      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+        with:
+          extra_nix_config: |
+            accept-flake-config = true
+            max-jobs = auto
       - name: Publish the dev shell
         run: nix develop --command quest cache push
 `;
@@ -306,7 +353,7 @@ Use the pinned Nix development shell so local checks match CI:
 
 \`\`\`sh
 nix develop
-just gate  # Run all affected checks and tests
+just gate  # Run all affected checks and tests (runs --all before origin/main exists)
 just fix   # Apply formatters
 \`\`\`
 
@@ -353,6 +400,17 @@ debug = "line-tables-only"
 lto = "fat"
 codegen-units = 1
 strip = "symbols"
+`;
+}
+
+function cargoLock(name: string): string {
+	return `# This file is automatically @generated by Cargo.
+# It is not intended for manual editing.
+version = 4
+
+[[package]]
+name = ${JSON.stringify(name)}
+version = "0.1.0"
 `;
 }
 
@@ -445,7 +503,7 @@ function packageJson(name: string, description: string): string {
 function biomeJsonc(): string {
 	return `{
 	"$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
-	"extends": ["./.quest/biome.jsonc"]
+	"extends": ["./.quest/biome-base.jsonc"]
 }
 `;
 }
@@ -453,6 +511,9 @@ function biomeJsonc(): string {
 function tsconfigJson(): string {
 	return `{
 	"extends": "./.quest/tsconfig.json",
+	"compilerOptions": {
+		"rootDir": "src"
+	},
 	"include": ["src"]
 }
 `;
@@ -473,11 +534,13 @@ dev = ["ruff", "pyright", "pytest", "pytest-asyncio", "pytest-timeout"]
 asyncio_mode = "auto"
 timeout = 120
 timeout_method = "signal"
+pythonpath = ["src"]
 
 [tool.pyright]
 reportUnnecessaryTypeIgnoreComment = "error"
 pythonVersion = "3.12"
-include = ["src"]
+include = ["src", "tests"]
+extraPaths = ["src"]
 
 [tool.ruff]
 line-length = 120
@@ -492,15 +555,19 @@ quote-style = "double"
 }
 
 /**
- * Bootstrap a new repository at `directory`, refusing a non-empty directory.
+ * Bootstrap a new repository at `directory`, refusing a directory that already holds files (a fresh clone with only `.git` is allowed).
  * Returns every file path written (relative to `directory`).
  */
 export function scaffoldRepo(directory: string, options: ScaffoldOptions = {}): string[] {
 	const dir = resolve(directory);
+	let hasGitDir = false;
 	if (existsSync(dir)) {
-		if (readdirSync(dir).length > 0) {
+		const entries = readdirSync(dir);
+		const nonGit = entries.filter((entry) => entry !== ".git");
+		if (nonGit.length > 0) {
 			throw new Error(`${dir} is not empty; choose an empty or new directory for \`quest new\``);
 		}
+		hasGitDir = entries.includes(".git");
 	} else {
 		mkdirSync(dir, { recursive: true });
 	}
@@ -519,17 +586,23 @@ export function scaffoldRepo(directory: string, options: ScaffoldOptions = {}): 
 		["CONTRIBUTING.md", contributingMd()],
 		["RISK.md", riskMd(name)],
 		[".gitignore", gitignore({ rust, ts, python })],
+		[".github/actionlint.yaml", actionlintYaml()],
+		[".github/zizmor.yml", zizmorYml()],
 		[".github/dependabot.yml", dependabotYml({ rust, ts, python })],
 		[".github/workflows/nix-cache.yml", nixCacheWorkflow()],
 	]);
 
 	if (rust) {
 		files.set("Cargo.toml", cargoToml(name, description));
+		files.set("Cargo.lock", cargoLock(name));
 		files.set("rust-toolchain.toml", rustToolchainToml());
 		files.set(".config/nextest.toml", nextestToml());
 		files.set("deny.toml", denyToml());
 		files.set(".taplo.toml", taploToml());
-		files.set("src/lib.rs", `//! ${description}\n`);
+		files.set(
+			"src/lib.rs",
+			`//! ${description}\n\n/// Package name.\npub const NAME: &str = ${JSON.stringify(name)};\n\n#[cfg(test)]\nmod tests {\n\tuse super::NAME;\n\n\t#[test]\n\tfn package_name_is_non_empty() {\n\t\tassert!(!NAME.is_empty());\n\t}\n}\n`,
+		);
 	}
 
 	if (ts) {
@@ -537,19 +610,28 @@ export function scaffoldRepo(directory: string, options: ScaffoldOptions = {}): 
 		files.set("biome.jsonc", biomeJsonc());
 		files.set("tsconfig.json", tsconfigJson());
 		files.set("src/index.ts", `/** Entrypoint for ${name}. */\nexport const NAME = ${JSON.stringify(name)};\n`);
+		files.set(
+			"test/index.test.ts",
+			'import { expect, test } from "bun:test";\nimport { NAME } from "../src/index.ts";\n\ntest("exports package name", () => {\n\texpect(NAME.length).toBeGreaterThan(0);\n});\n',
+		);
 	}
 
 	if (python) {
 		const pkg = identOf(name);
 		files.set("pyproject.toml", pyprojectToml(name, description));
-		files.set(`src/${pkg}/__init__.py`, `"""${description}"""\n`);
+		files.set(`src/${pkg}/__init__.py`, `"""${description}"""\n\nNAME = ${JSON.stringify(name)}\n`);
 		files.set(`src/${pkg}/py.typed`, "");
+		files.set("tests/test_smoke.py", `from ${pkg} import NAME\n\n\ndef test_name() -> None:\n    assert NAME\n`);
 	}
 
 	const written = writeFiles(dir, files);
-	if (options.git !== false) {
+	if (options.git !== false && !hasGitDir) {
 		git(dir, ["init", "-q", "-b", "main"]);
 	}
 	const installed = init(dir, { configs: true });
+	if (options.git !== false) {
+		// Stage generated files so `nix develop` immediately sees `flake.nix` in the Git flake tree.
+		git(dir, ["add", "-A"]);
+	}
 	return [...new Set([...written, ...installed])].sort();
 }

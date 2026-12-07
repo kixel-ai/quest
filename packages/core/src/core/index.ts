@@ -155,7 +155,6 @@ export {
 	planInit,
 } from "./init";
 export {
-	ACTIONLINT,
 	BIOME_BASE,
 	type DetectedRepo,
 	EDITORCONFIG,
@@ -164,7 +163,6 @@ export {
 	MANAGED_MARKER,
 	RUSTFMT,
 	TSCONFIG_BASE,
-	ZIZMOR,
 	configDriftFindings,
 	configInvariantFindings,
 	detectRepo,

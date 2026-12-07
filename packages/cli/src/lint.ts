@@ -14,7 +14,7 @@ const EM_DASH = String.fromCharCode(0x2014);
 /** Maximum binary fixture size (500 KiB) allowed without an allowlist entry. */
 export const LARGE_BINARY_LIMIT = 500 * 1024;
 
-/** Compiled artifact extensions that should never be committed unless explicitly allowlisted. */
+/** Compiled artifact extensions that are never allowed in git. */
 const COMPILED_EXTENSIONS = new Set([".a", ".so", ".dylib", ".dll", ".whl", ".exe"]);
 
 /** Conventional allowlist paths (first existing one wins; `.quest/large-files.allow` is preferred). */
@@ -99,6 +99,162 @@ function readAllowlist(root: string, findings: LintFinding[]): { path: string | 
 }
 
 /**
+ * Replace Rust comments (and optionally string interiors) with spaces while preserving line numbers.
+ * Preserving newlines lets every regex match map directly back to its 1-based line number.
+ */
+function maskRust(source: string, maskStrings: boolean): string {
+	const chars = Array.from(source);
+	const blank = (from: number, to: number) => {
+		for (let k = from; k < to; k++) if (chars[k] !== "\n") chars[k] = " ";
+	};
+	let i = 0;
+	while (i < chars.length) {
+		const ch = chars[i]!;
+		const next = chars[i + 1];
+		// Line comment
+		if (ch === "/" && next === "/") {
+			const start = i;
+			while (i < chars.length && chars[i] !== "\n") i++;
+			blank(start, i);
+			continue;
+		}
+		// Nested block comment
+		if (ch === "/" && next === "*") {
+			const start = i;
+			i += 2;
+			let depth = 1;
+			while (i < chars.length && depth > 0) {
+				if (chars[i] === "/" && chars[i + 1] === "*") {
+					depth++;
+					i += 2;
+				} else if (chars[i] === "*" && chars[i + 1] === "/") {
+					depth--;
+					i += 2;
+				} else {
+					i++;
+				}
+			}
+			blank(start, i);
+			continue;
+		}
+		// Raw string literal: r#"..."# or br#"..."# or cr#"..."#
+		if (
+			(ch === "r" || ((ch === "b" || ch === "c") && next === "r")) &&
+			(i === 0 || !/[A-Za-z0-9_]/.test(chars[i - 1]!))
+		) {
+			let j = ch === "r" ? i + 1 : i + 2;
+			let hashes = 0;
+			while (j < chars.length && chars[j] === "#") {
+				hashes++;
+				j++;
+			}
+			if (chars[j] === '"') {
+				const bodyStart = j + 1;
+				j++;
+				while (j < chars.length) {
+					if (chars[j] === '"') {
+						let close = 0;
+						while (close < hashes && chars[j + 1 + close] === "#") close++;
+						if (close === hashes) {
+							if (maskStrings) blank(bodyStart, j);
+							j += 1 + hashes;
+							break;
+						}
+					}
+					j++;
+				}
+				i = j;
+				continue;
+			}
+		}
+		// Normal string literal
+		if (ch === '"') {
+			const bodyStart = i + 1;
+			i++;
+			while (i < chars.length) {
+				if (chars[i] === "\\") {
+					i += 2;
+					continue;
+				}
+				if (chars[i] === '"') {
+					if (maskStrings) blank(bodyStart, i);
+					i++;
+					break;
+				}
+				i++;
+			}
+			continue;
+		}
+		i++;
+	}
+	return chars.join("");
+}
+
+/** Find character spans of balanced `include!(...)`, `include_str!(...)`, and `include_bytes!(...)` invocations. */
+function includeMacroSpans(code: string): [number, number][] {
+	const spans: [number, number][] = [];
+	const pairs: Record<string, string> = { "(": ")", "[": "]", "{": "}" };
+	const pattern = /\binclude(?:_str|_bytes)?!\s*([(\[{])/g;
+	for (const match of code.matchAll(pattern)) {
+		const open = match[1]!;
+		const close = pairs[open]!;
+		const start = match.index!;
+		let i = start + match[0].length;
+		let depth = 1;
+		while (i < code.length && depth > 0) {
+			if (code[i] === open) depth++;
+			else if (code[i] === close) depth--;
+			i++;
+		}
+		spans.push([start, i]);
+	}
+	return spans;
+}
+
+/** 1-based line number of character offset `offset` in `text`. */
+function lineOf(text: string, offset: number): number {
+	let line = 1;
+	for (let i = 0; i < offset; i++) if (text[i] === "\n") line++;
+	return line;
+}
+
+function lintRustSource(rel: string, text: string, findings: LintFinding[]): void {
+	const noCommentsOrStrings = maskRust(text, true);
+	const noComments = maskRust(text, false);
+
+	for (const match of noCommentsOrStrings.matchAll(/#\s*\[\s*doc\s*\([^)\]]*\bhidden\b/g)) {
+		findings.push({
+			path: rel,
+			line: lineOf(noCommentsOrStrings, match.index!),
+			message: "#[doc(hidden)] is forbidden; make the item private, delete it, or document it",
+		});
+	}
+
+	const includeSpans = includeMacroSpans(noCommentsOrStrings);
+	for (const match of noComments.matchAll(/\benv!\s*\(\s*"CARGO_MANIFEST_DIR"\s*\)/g)) {
+		const idx = match.index!;
+		if (includeSpans.some(([start, end]) => idx >= start && idx < end)) continue;
+		findings.push({
+			path: rel,
+			line: lineOf(noComments, idx),
+			message:
+				'env!("CARGO_MANIFEST_DIR") bakes the checkout path into the build and busts shared caches; read std::env::var_os("CARGO_MANIFEST_DIR") at run time',
+		});
+	}
+
+	// Flag free or path-qualified `set_var`/`remove_var` calls (excluding `.set_var(` method calls).
+	for (const match of noCommentsOrStrings.matchAll(/(^|[^A-Za-z0-9_.])(set_var|remove_var)\s*\(/g)) {
+		const idx = match.index! + match[1]!.length;
+		findings.push({
+			path: rel,
+			line: lineOf(noCommentsOrStrings, idx),
+			message:
+				"do not mutate the process environment (set_var/remove_var); pass values down or spawn a child process",
+		});
+	}
+}
+
+/**
  * Run all static repo hygiene and config invariant checks on `root`.
  * Language-specific checks auto-enable from root manifests.
  */
@@ -122,18 +278,18 @@ export function lintRepo(root: string): LintFinding[] {
 		const buffer = readFileSync(full);
 		const ext = extname(rel).toLowerCase();
 		const compiled = COMPILED_EXTENSIONS.has(ext);
-		const binary = compiled || isBinary(buffer);
-
+		if (compiled) {
+			findings.push({
+				path: rel,
+				message: `compiled binary artifact (${ext}) must not be committed`,
+			});
+			continue;
+		}
+		const binary = isBinary(buffer);
 		if (binary) {
-			const oversized = buffer.length > LARGE_BINARY_LIMIT;
-			if (compiled || oversized) {
+			if (buffer.length > LARGE_BINARY_LIMIT) {
 				if (allowed.has(rel)) {
 					matchedAllowed.add(rel);
-				} else if (compiled) {
-					findings.push({
-						path: rel,
-						message: `compiled binary artifact (${ext}) should not be committed; remove it or allowlist it with a reason in ${allowPath ?? ALLOWLIST_PATHS[0]}`,
-					});
 				} else {
 					findings.push({
 						path: rel,
@@ -160,31 +316,7 @@ export function lintRepo(root: string): LintFinding[] {
 		}
 
 		if (detected.rust && ext === ".rs") {
-			fileLines.forEach((line, index) => {
-				if (/\bdoc\s*\([^)]*hidden/.test(line)) {
-					findings.push({
-						path: rel,
-						line: index + 1,
-						message: "#[doc(hidden)] is forbidden; make the item private, delete it, or document it",
-					});
-				}
-				if (/env!\s*\(\s*"CARGO_MANIFEST_DIR"/.test(line) && !line.includes("include!")) {
-					findings.push({
-						path: rel,
-						line: index + 1,
-						message:
-							'env!("CARGO_MANIFEST_DIR") bakes the checkout path into the build and busts shared caches; read std::env::var_os("CARGO_MANIFEST_DIR") at run time',
-					});
-				}
-				if (/(^|[^A-Za-z0-9_])(set_var|remove_var)\s*\(/.test(line)) {
-					findings.push({
-						path: rel,
-						line: index + 1,
-						message:
-							"do not mutate the process environment (set_var/remove_var); pass values down or spawn a child process",
-					});
-				}
-			});
+			lintRustSource(rel, text, findings);
 		}
 	}
 
@@ -194,7 +326,7 @@ export function lintRepo(root: string): LintFinding[] {
 				findings.push({
 					path: allowPath,
 					line,
-					message: `${entry} is not an oversized binary or compiled artifact, so remove this stale entry`,
+					message: `${entry} is not an oversized binary fixture, so remove this stale entry`,
 				});
 			}
 		}

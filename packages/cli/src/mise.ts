@@ -45,9 +45,10 @@ const IGNORED_PNAMES = new Set([
 	"nix",
 	"quest",
 	"token-max",
-	// Rust comes from rust-toolchain.toml, and Python environments from uv.
+	// Rust comes from rust-toolchain.toml, Python environments from uv, and JS/Python dev tools from lockfiles.
 	"cargo",
 	"clippy",
+	"pyright",
 	"python",
 	"python3",
 	"rust-analyzer",
@@ -58,6 +59,7 @@ const IGNORED_PNAMES = new Set([
 	"rustc",
 	"rustfmt",
 	"rustup",
+	"typescript",
 	// Host utilities, native libraries, and tools built for the Nix shell or the server.
 	"bash",
 	"cacert",

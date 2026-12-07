@@ -243,9 +243,9 @@ function removeLine(root: string, path: string, marker: string): boolean {
 }
 
 /**
- * What `quest init` would change in `root`'s stubs, one line each: a missing,
- * outdated, or retired skill stub, a shipped audit's missing stub, or the file
- * in the way that init refuses to touch. Reusing init's plans keeps this from
+ * What `quest init` would change in `root`'s stubs and managed configs, one line each: a missing,
+ * outdated, or retired skill stub, a shipped audit's missing stub, a drifted or stale managed config,
+ * or a file in the way that init refuses to touch. Reusing init's plans keeps this from
  * drifting from what init writes.
  */
 export function stubFindings(root: string): string[] {

@@ -1,8 +1,6 @@
 [settings]
 lockfile_platforms = [ "linux-x64", "linux-arm64", "macos-arm64", "windows-x64" ]
 
-
-
 [tools]
 "aqua:casey/just" = "1.59.0"
 "aqua:cli/cli" = "2.105.0"
