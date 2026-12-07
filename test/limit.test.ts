@@ -58,7 +58,12 @@ test("a CLIProxyAPI cooldown's reset_time is read as a delay from now, quoted or
 	const later = now.getTime() + (65 * 3600 + 14 * 60 + 10) * 1000;
 	expect(codexReset('429 {"error":{"code":"model_cooldown","reset_time":"65h14m10s"}}', now)).toBe(later);
 	expect(codexReset('{\\"code\\":\\"model_cooldown\\",\\"reset_time\\":\\"65h14m10s\\"}', now)).toBe(later);
+	expect(codexReset('{"code":"model_cooldown","reset_seconds":81}', now)).toBe(now.getTime() + 81_000);
 	expect(codexReset('{"code":"model_cooldown","reset_time":"soon"}', now)).toBeNull();
+	// Codex's own reset outranks a proxy body's.
+	expect(codexReset('Try again at 3:15 PM. {"reset_time":"65h14m10s"}', now)).toBe(
+		codexReset("Try again at 3:15 PM.", now),
+	);
 });
 
 test("Antigravity's quota reads from its API error: the reset's timestamp, else its delay from now", () => {

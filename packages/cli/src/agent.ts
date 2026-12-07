@@ -99,8 +99,9 @@ export interface Result {
 	/** The CLI reported its account's usage limit or credit spent. */
 	limited: boolean;
 	/**
-	 * The CLI reported its login or credential missing or rejected. A reader leaves it unset when the provider explicitly
-	 * reported its usage limit or cooldown, which a credential error's pattern elsewhere in the output does not outweigh.
+	 * The CLI reported its login or credential missing or rejected. Codex's reader leaves it unset when the provider
+	 * explicitly reported its usage limit or cooldown, which a credential error's pattern elsewhere in the output does
+	 * not outweigh.
 	 */
 	unauthorized: boolean;
 	/** The agent reported an error, whatever its exit status. */
@@ -269,14 +270,17 @@ const codex: Harness = {
 			},
 			result: (stderr) => {
 				// A provider's explicit usage limit or cooldown outranks a "401 Unauthorized" elsewhere in the output,
-				// as a proxy's 429 may carry; a bare retried 429 does not.
+				// as a proxy's 429 may carry; a bare retried 429 does not. The last error settles it first: a limit there,
+				// even one quoting a 401, else a credential refusal there, before any earlier attempt's message.
+				const last = error ?? "";
 				const limit = quota || LIMIT.test(stderr);
+				const explicit = LIMIT.test(last) || (limit && !LOGINS.codex.unauthorized.test(last));
 				return {
 					session,
 					// A turn that failed before replying reports why, as `claude -p` does.
 					reply: reply ?? error,
 					limited: limit || throttled || (routed === true && RETRIED_429.test(stderr)),
-					unauthorized: !limit && (unauthorized || LOGINS.codex.unauthorized.test(stderr)),
+					unauthorized: !explicit && (unauthorized || LOGINS.codex.unauthorized.test(stderr)),
 					failed: turnFailed || reply === undefined,
 				};
 			},

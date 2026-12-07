@@ -1056,10 +1056,10 @@ interface Reply {
 	status?: number;
 	/**
 	 * The CLI reported the account's usage limit, which resets at `until` if it named it; read only on a failed turn.
-	 * A `quota` limit is the provider's explicit usage-limit or cooldown message, outranking a credential error's
-	 * pattern elsewhere in the output; a `throttle` is a bare 429, which does not.
+	 * A limit that `outranksLogin`, as Codex's explicit usage limit or cooldown whose own error is no credential refusal,
+	 * wins over a credential error's pattern elsewhere in the output; any other limit, as a bare retried 429, does not.
 	 */
-	limited?: { until: number | null; cause: "quota" | "throttle" };
+	limited?: { until: number | null; outranksLogin: boolean };
 }
 
 interface Reader {
@@ -1257,18 +1257,19 @@ const claude: Reviewer = {
 					if (info?.status === "rejected")
 						limited = {
 							until: typeof info.resetsAt === "number" ? info.resetsAt * 1000 : null,
-							cause: "quota",
+							outranksLogin: false,
 						};
 				}
 				if (value?.type === "assistant" && value.error === "billing_error")
-					limited ??= { until: null, cause: "quota" };
+					limited ??= { until: null, outranksLogin: false };
 			},
 			reply(code, stderr) {
 				const reply = text(result?.result);
 				const failed = code !== 0 || result === undefined || result.is_error === true;
 				// Only the CLI's own error, never a reply the model wrote, which may quote a limit's message.
 				const error = result?.is_error === true ? (reply ?? "") : "";
-				if (failed && !limited && LIMIT.test(`${error}\n${stderr}`)) limited = { until: null, cause: "quota" };
+				if (failed && !limited && LIMIT.test(`${error}\n${stderr}`))
+					limited = { until: null, outranksLogin: false };
 				if (result === undefined) return { session, error: "claude printed no result", limited };
 				const usage = record(result.usage) ?? {};
 				let input = count(usage.input_tokens) + count(usage.cache_read_input_tokens);
@@ -1419,10 +1420,16 @@ const codex: Reviewer = {
 			},
 			reply(_code, stderr) {
 				const failure = `${error ?? ""}\n${stderr}`;
+				// The turn's own error settles it first: a limit there, even one quoting a 401, else a credential
+				// refusal there, before any earlier attempt's message left on stderr.
+				const now = new Date();
 				const limited: Reply["limited"] = LIMIT.test(failure)
-					? { until: codexReset(failure, new Date()), cause: "quota" }
+					? {
+							until: codexReset(error ?? "", now) ?? codexReset(stderr, now),
+							outranksLogin: LIMIT.test(error ?? "") || !LOGINS.codex.unauthorized.test(error ?? ""),
+						}
 					: route !== undefined && RETRIED_429.test(failure)
-						? { until: null, cause: "throttle" }
+						? { until: null, outranksLogin: false }
 						: undefined;
 				return { session, text: reply, usage, error, limited };
 			},
@@ -2117,7 +2124,7 @@ const agy: Asker = {
 			reply(code, stderr) {
 				const limit = (failure: string) =>
 					AGY_LIMIT.test(failure)
-						? { until: agyReset(failure, new Date()), cause: "throttle" as const }
+						? { until: agyReset(failure, new Date()), outranksLogin: false }
 						: undefined;
 				const sum = (key: string) => [...steps.values()].reduce((total, usage) => total + count(usage[key]), 0);
 				const cached = sum("cache_read_tokens");
@@ -2506,10 +2513,10 @@ async function turn(cli: Cli, call: Turn, cwd: string, model: string): Promise<R
 function failure(cli: Cli, call: Turn, model: string, reply: Reply, stderr: string, code: number): Error {
 	// A login can expire or be revoked while the status check still passes. A CLI may report it
 	// only on stderr, behind a reader's fallback error such as "claude printed no result".
-	// An API's 401 confirms it; a matching message does not outweigh a provider's explicit usage limit or
-	// cooldown, as a proxy's 429 whose output also carries an earlier "401 Unauthorized".
+	// An API's 401 confirms it; a matching message does not outweigh a limit that outranks it, as a proxy's
+	// cooldown whose output also carries an earlier "401 Unauthorized".
 	if (reply.status === 401) return new ReviewerUnavailableError(cli.harness, "login rejected", cli.unauthorized);
-	if (reply.limited?.cause === "quota") return new ReviewLimitError(cli.harness, reply.limited.until, model);
+	if (reply.limited?.outranksLogin) return new ReviewLimitError(cli.harness, reply.limited.until, model);
 	if (cli.reviewer.unauthorized.test(`${reply.error ?? ""}\n${stderr}`))
 		return new ReviewerUnavailableError(cli.harness, "login rejected", cli.unauthorized);
 	if (reply.limited) return new ReviewLimitError(cli.harness, reply.limited.until, model);

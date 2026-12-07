@@ -602,9 +602,14 @@ fakes(
 		// A bare 429 is no evidence of a limit, so the credential error still stands.
 		stubEnv("FAKE_LIMITED", "retried");
 		const throttled = await quest("--root", s.repo, "review");
-		expect(throttled.stderr).toBe(
-			"error: too few level S reviewers could run: gpt-6.2-sol high (codex rejected CODEX_API_KEY through OPENAI_BASE_URL; replace it, or run `codex login`)\n",
-		);
+		const rejected =
+			"error: too few level S reviewers could run: gpt-6.2-sol high (codex rejected CODEX_API_KEY through OPENAI_BASE_URL; replace it, or run `codex login`)\n";
+		expect(throttled.stderr).toBe(rejected);
+		// The turn's own credential refusal outranks an earlier attempt's cooldown left on stderr.
+		stubEnv("FAKE_LIMITED", undefined);
+		stubEnv("FAKE_STDERR_401", undefined);
+		stubEnv("FAKE_REJECTED", "after-cooldown");
+		expect((await quest("--root", s.repo, "review")).stderr).toBe(rejected);
 	},
 );
 

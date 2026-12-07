@@ -44,15 +44,13 @@ const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "
  * When Codex's usage limit resets, in epoch milliseconds, from its "Try again
  * at 3:15 PM." (a reset later today) or "Try again at Nov 5th, 2026 3:15 PM.",
  * or null when the message names none. Codex prints the local time, read here
- * in the same time zone, since both run with the user's environment. A CLIProxyAPI cooldown's `reset_time` wins.
+ * in the same time zone, since both run with the user's environment; else a CLIProxyAPI cooldown's reset.
  */
 export function codexReset(message: string, now: Date): number | null {
-	const cooldown = proxyReset(message, now);
-	if (cooldown !== null) return cooldown;
 	const match = /try again at (?:([a-z]{3}) (\d{1,2})(?:st|nd|rd|th), (\d{4}) )?(\d{1,2}):(\d{2}) ([ap]m)\b/i.exec(
 		message,
 	);
-	if (match === null) return null;
+	if (match === null) return proxyReset(message, now);
 	const [, month, day, year, hour, minute, half] = match;
 	const index = month === undefined ? now.getMonth() : MONTHS.indexOf(month.toLowerCase());
 	if (index < 0) return null;
@@ -67,12 +65,14 @@ export function codexReset(message: string, now: Date): number | null {
 }
 
 /**
- * When a CLIProxyAPI cooldown ends, in epoch milliseconds: `now` plus the `reset_time` its 429 body names, such as
- * `"reset_time":"65h14m10s"`, JSON-escaped or not as the CLI quotes the body, or null when it names none.
+ * When a CLIProxyAPI cooldown ends, in epoch milliseconds: `now` plus the delay its 429 body names, as
+ * `"reset_time":"65h14m10s"` or `"reset_seconds":81`, JSON-escaped or not as the CLI quotes the body, or null when it
+ * names none.
  */
 function proxyReset(message: string, now: Date): number | null {
 	const delay = /\\?"reset_time\\?"\s*:\s*\\?"([^"\\]+)/.exec(message)?.[1];
-	const ms = delay === undefined ? null : goDuration(delay);
+	const seconds = /\\?"reset_seconds\\?"\s*:\s*(\d+(?:\.\d+)?)\b/.exec(message)?.[1];
+	const ms = delay !== undefined ? goDuration(delay) : seconds !== undefined ? Number(seconds) * 1000 : null;
 	return ms === null ? null : now.getTime() + ms;
 }
 

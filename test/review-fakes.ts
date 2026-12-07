@@ -275,7 +275,9 @@ if (pid ? !fs.existsSync(pid) : ready) {
 const custom = argv.some((arg) => arg.startsWith("model_provider="));
 const loggedIn = !fake("FAKE_LOGGED_OUT") || process.env.CODEX_API_KEY || process.env.CODEX_ACCESS_TOKEN || custom;
 const rejected = fake("FAKE_REJECTED") ?? (loggedIn ? undefined : "turn");
-if (rejected === "turn") {
+// An earlier attempt's cooldown left on stderr, which the turn's own credential refusal outranks.
+if (rejected === "after-cooldown") console.error('{"error":{"code":"model_cooldown","message":"All credentials for model ' + model + ' are cooling down","reset_time":"1h"}}');
+if (rejected === "turn" || rejected === "after-cooldown") {
 	const message = "unexpected status 401 Unauthorized: Missing bearer or basic authentication in header, url: https://api.openai.com/v1/responses";
 	event({ type: "thread.started", thread_id: "thread-1" });
 	event({ type: "error", message: "Reconnecting... 1/5 (" + message + ")" });

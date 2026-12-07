@@ -163,6 +163,12 @@ if (process.env.FAKE_MODE === "retried-429-stderr") {
 	process.exit(1);
 }
 // A credential error left from an earlier attempt, beside an explicit cooldown or a bare retried 429.
+if (process.env.FAKE_MODE === "cooldown-then-401") {
+	const cooldown = '{"error":{"code":"model_cooldown","message":"All credentials for model m are cooling down"}}';
+	event({ type: "error", message: "Reconnecting... 1/5 (unexpected status 429 Too Many Requests: " + cooldown + ")" });
+	event({ type: "turn.failed", error: { message: "unexpected status 401 Unauthorized: Missing bearer or basic authentication in header" } });
+	process.exit(1);
+}
 if (process.env.FAKE_MODE === "cooldown-401" || process.env.FAKE_MODE === "retried-429-401") {
 	process.stderr.write("unexpected status 401 Unauthorized: Missing bearer or basic authentication in header\\n");
 	const message = process.env.FAKE_MODE === "cooldown-401"
@@ -824,6 +830,7 @@ posix("a routed codex run that gives up on a 429 only on stderr ends limited", a
 posix.each([
 	["cooldown-401", 3, "limited"],
 	["retried-429-401", 4, "logged-out"],
+	["cooldown-then-401", 4, "logged-out"],
 ] as const)(
 	"a routed codex turn's explicit cooldown outranks a credential error, and a bare 429 does not (%s)",
 	async (mode, code, outcome) => {
