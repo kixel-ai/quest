@@ -199,6 +199,10 @@ fakes.each(["codex", "claude"] as const)(
 
 fakes("codex reviews read-only with the base's instructions, then reports in the schema", async () => {
 	const s = setup();
+	// The head's own instructions, which no reviewer reads, hold its tier at medium or above.
+	write(s.repo, "AGENTS.md", "HEAD-ROOT rule\n");
+	git(s.repo, "commit", "-qam", "instruct");
+	stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes the instructions." }));
 	const result = await quest("--root", s.repo, "review");
 	expect(result.stderr).toBe("");
 	expect(result.code).toBe(0);
@@ -214,13 +218,13 @@ fakes("codex reviews read-only with the base's instructions, then reports in the
 			"size M default",
 			`base ${base} origin/main`,
 			`head ${head}`,
-			"risk low It changes what the library returns.",
-			"classified low model It changes what the library returns.",
+			"risk medium It changes the instructions.",
+			"classified medium model It changes the instructions.",
 			`classifier claude claude-haiku-5-5 low ${session}`,
 			"usage classify input 40 cached 0 output 3",
-			"level S",
+			"level M",
 			"",
-			"reviewer codex gpt-6.2-sol high",
+			"reviewer codex gpt-6.2-sol xhigh",
 			"session thread-1",
 			"round 1",
 			"usage findings input 100 cached 80 output 7",
@@ -247,7 +251,7 @@ fakes("codex reviews read-only with the base's instructions, then reports in the
 		].join("\n"),
 	);
 
-	const [first, second] = at(s.calls(), "high");
+	const [first, second] = at(s.calls(), "xhigh");
 	// The base has not moved, so its tip is the merge base, which the review turn's prompt names with the rules.
 	expect(first.argv.slice(0, 3)).toEqual(["exec", "review", "--json"]);
 	expect(first.argv.at(-1)).toBe("-");
@@ -263,7 +267,7 @@ fakes("codex reviews read-only with the base's instructions, then reports in the
 		expect(call.argv).toContain("--ignore-user-config");
 		expect(call.argv).toContain("skills.include_instructions=false");
 		expect(call.argv[call.argv.indexOf("-m") + 1]).toBe("gpt-6.2-sol");
-		expect(call.argv).toContain('model_reasoning_effort="high"');
+		expect(call.argv).toContain('model_reasoning_effort="xhigh"');
 		expect(call.argv).not.toContain("--dangerously-bypass-approvals-and-sandbox");
 		// The session's own variables never reach the reviewer.
 		expect(call.env.CLAUDECODE).toBeUndefined();
