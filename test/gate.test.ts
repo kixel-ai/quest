@@ -772,9 +772,9 @@ test("a place frees once its gate ends or its caller cancels, or a minute after 
 		]);
 		controller.abort(new Error("cancelled"));
 	};
-	await expect(admit(limits, queued, controller.signal, { waiting: (reason) => waited.push(reason) })).rejects.toThrow(
-		"cancelled",
-	);
+	await expect(
+		admit(limits, queued, controller.signal, { waiting: (reason) => waited.push(reason) }),
+	).rejects.toThrow("cancelled");
 	expect(waited).toEqual(["queue"]);
 	expect(queued.ledger().admissions).toEqual([build, fresh]);
 });

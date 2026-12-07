@@ -807,8 +807,8 @@ export interface AdmitOptions {
 /**
  * Wait until the host has room for a command, then record its admission. The
  * load and available memory lag new work, so each admission from the last
- * minute counts as one more unit of load and as one command's memory taken
- * from available memory:
+ * minute counts as one more unit of load, and each one still running as its
+ * reservation taken from available memory:
  *
  * 1. While load and memory have room even counting those, admit at once.
  * 2. While only the raw load and memory have room, admit one command at a

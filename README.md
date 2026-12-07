@@ -1532,8 +1532,9 @@ variables a gated build was given.
 
 Admission is sized from the host, with no configuration. Every platform waits
 while the host's CPU load exceeds its CPU count, or while available memory is
-below one command's budget: 4 GiB, or a quarter of RAM on smaller hosts, where
-RAM is capped by any container memory limit.
+below the command's reservation: one command's budget, 4 GiB or a quarter of RAM
+on smaller hosts, where RAM is capped by any container memory limit, or less
+once the command's recent runs measured their peak (see below).
 
 On Linux, the load is the CPUs busy over about the last 5 seconds, read from
 `/proc/stat`: user, system, interrupt, and steal time count, while idle and I/O
@@ -1557,14 +1558,17 @@ work from every session and user. Windows reports no load average and macOS
 counts reclaimable cache as used memory, so those signals are skipped there.
 
 Both measures lag new work, so each command admitted in the last minute counts
-as one more unit of load and takes one budget from available memory. While the
+as one more unit of load and, while it runs, takes its reservation from
+available memory: one budget, or less for a command with recorded peaks (see
+below). A command that ended takes nothing, since available memory already
+shows what it freed. While the
 host has room even counting those, commands start at once: a burst of gated
 test runs on an idle host starts together. Once only the raw load and memory
 have room, commands start one at a time, 5 seconds after the previous admission.
 
 Waiting commands start first come, first served. Each records its place in a
 queue when it starts waiting, and counts every command queued ahead of it as
-one more recent admission: it starts before them only while the host has room
+one more recent admission with its reservation: it starts before them only while the host has room
 for all of them, and only the first in line waits out the 5-second spacing. A
 command's wait is therefore bounded by the work queued ahead of it, never by
 commands that started waiting later. A place is freed once its command starts,
@@ -1589,10 +1593,21 @@ gate also records the scope's cgroup, from which every gate reads what the
 command holds now, and samples it every 5 seconds to record in the admission
 the most it held, rounded up to 64 MiB, both less inactive file cache. Available memory counts
 less what each running command's peak adds beyond what it holds now. A command
-admitted in the last minute that has a peak takes that, or one budget if more,
-instead of a budget on top of it. The kernel's own peak is not used: it counts
-every file a command read or wrote as held, which for a build fills its slice.
-A spike shorter than 5 seconds can go unseen.
+admitted in the last minute that has a peak takes that, or its reservation if
+more, instead of its reservation on top of it. The kernel's own peak is not used
+for what a running command holds: it counts every file a command read or wrote
+as held, which for a build fills its slice. A spike shorter than 5 seconds can
+go unseen.
+
+A command's reservation comes from its recent runs. Once a command a systemd
+scope owns ends by itself, its gate records the kernel's peak for the scope
+(`memory.peak`, file cache included, so it only overcounts) under
+`$XDG_CACHE_HOME/quest/gate/peaks`, keyed by the command's arguments and its
+directory within the repository, which every worktree of the repository shares.
+A later run reserves the most of its last 8 recorded peaks from the last 7
+days, plus a quarter, at least 256 MiB and at most one budget. A command with
+none, such as a first run, one only ever cancelled or timed out, or one on a host
+with no scope, reserves a whole budget.
 Windows and Linux without a systemd user manager have no scope to measure, so
 available memory less one budget per recent command decides there, with the
 busy CPUs on Linux. macOS counts reclaimable cache as used, so the gate reads no

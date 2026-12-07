@@ -281,11 +281,12 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.command("gate")
 		.summary("Run a CPU-heavy command once the host has room for it")
 		.description(
-			"Wait while the host's CPU load exceeds its CPU count or available memory is below min(4 GiB, RAM/4). " +
+			"Wait while the host's CPU load exceeds its CPU count or available memory is below the command's " +
+				"reservation: min(4 GiB, RAM/4), or on Linux less once the same command's recent runs measured their peak. " +
 				"On Linux the load is the CPUs busy over about the last 5 seconds, from /proc/stat, leaving out I/O " +
 				"wait, and less than one idle CPU counts as over the limit; elsewhere it is the 1-minute load " +
-				"average. Each admission in the last minute counts as one more unit of load and one " +
-				"budget less memory: commands start at once while those still fit, and 5 seconds apart while " +
+				"average. Each admission in the last minute counts as one more unit of load and, while it runs, " +
+				"its reservation less memory: commands start at once while those still fit, and 5 seconds apart while " +
 				"only the raw measures do. The load limit applies only while a gated command still runs. Where a " +
 				"systemd scope owns each running command, the load counts as at least the sum of their peak CPU " +
 				"use in the last minute, capped on Linux at the host's own peak then, and nothing starts while " +

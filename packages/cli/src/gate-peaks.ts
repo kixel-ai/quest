@@ -68,7 +68,8 @@ function readPeaks(file: string, now: number): Peak[] {
 	if (
 		!Array.isArray(value) ||
 		!value.every(
-			(peak: Partial<Peak>) => Number.isFinite(peak?.at) && Number.isSafeInteger(peak?.bytes) && peak!.bytes! >= 0,
+			(peak: Partial<Peak>) =>
+				Number.isFinite(peak?.at) && Number.isSafeInteger(peak?.bytes) && peak!.bytes! >= 0,
 		)
 	)
 		return [];
