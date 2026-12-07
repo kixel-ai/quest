@@ -867,7 +867,7 @@ test("PreToolUse lazily injects matching topic packs once per session and resets
 	for (const [session_id, file, packs] of [
 		["s-perf-benches", "benches/codec.rs", ["perf", "rust"]],
 		["s-perf-dot-bench", "src/parser.bench.ts", ["perf", "ts"]],
-		["s-perf-dash-bench", "scripts/gate-bench.sh", ["perf"]],
+		["s-perf-dash-bench", "scripts/gate-bench.sh", ["perf", "shell"]],
 	] as const) {
 		expect(JSON.parse(read(session_id, file))).toEqual({
 			hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: contextPacks(packs) },
