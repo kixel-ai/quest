@@ -16,9 +16,9 @@ Verified on `main`:
 
 Implementation notes:
 
-- Evaluate explicit usage-limit/cooldown evidence (`reply.limited` / `result.limited`, including `model_cooldown`, `usage_limit_reached`, and `reset_time` parsing in `packages/cli/src/limit.ts`) ahead of heuristic `unauthorized` regex matches across stderr/error text, while keeping confirmed auth refusals (`reply.status === 401` or genuine 401/403 credential failures without explicit quota/cooldown evidence) mapped to `ReviewerUnavailableError("login rejected", ...)`.
+- Carry explicit provider quota/cooldown evidence (`LIMIT.test(...)` such as `model_cooldown` / `usage_limit_reached`) separately from generic retried-429 throttling (`route !== undefined && RETRIED_429.test(...)` in `review.ts:1381-1422`), and let only explicit provider quota/cooldown evidence take precedence over heuristic `unauthorized` regex matches across stderr/error text. Keep confirmed auth refusals (`reply.status === 401` or genuine 401/403 credential failures without explicit quota/cooldown evidence) mapped to `ReviewerUnavailableError("login rejected", ...)`, and do not let ordinary non-quota 429 throttling override auth errors.
 - Surface the provider's reset duration/timestamp when present (for example `reset_time` such as `"65h14m10s"` in proxy cooldown JSON), leaving reset unknown when absent rather than guessing.
-- Add fake-provider tests covering: (1) custom Codex provider returning 429 `model_cooldown` / `usage_limit_reached` (both with and without `reset_time`, and with noisy `401 Unauthorized` text in stderr), (2) ordinary non-quota 429 throttling, (3) genuine credential rejection, and (4) unreachable route, across both `review.ts` and `agent.ts`.
+- Add focused fake-provider tests (one per call site in `review.ts` and `agent.ts` covering a 429 `model_cooldown` / `usage_limit_reached` reply with `reset_time` and noisy `401 Unauthorized` text in stderr, plus a control confirming an ordinary retried-429 without quota evidence does not mask auth refusal), keeping existing credential-rejection coverage intact.
 
 ## Closes
 

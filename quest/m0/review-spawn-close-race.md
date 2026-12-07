@@ -16,7 +16,7 @@ Verified on `main`:
 
 Implementation notes:
 
-- Refactor `run()` in `packages/cli/src/review.ts:2209-2308` to use `Bun.spawn` (matching `spawnPiped` / `remoteGit`) or attach `exit`/`close` handling synchronously before any stream/abort setup so a subprocess that exits immediately cannot drop its completion event. Preserve stdout/stderr bounded tails, line-reader early termination (`"end"`), `SIGTERM` + `ABORT_GRACE_MS` `SIGKILL` cancellation, and process-group cleanup.
+- Refactor `run()` in `packages/cli/src/review.ts:2209-2308` to use `Bun.spawn` / `spawnPiped` (the primitive `remoteGit` already uses, whose `exited` promise settles even when the child exits before `spawn()` returns; do not keep `node:child_process.spawn` with earlier listener registration, because `close` can already fire inside `spawn()` itself on macOS/Bun). Preserve stdout/stderr bounded tails, line-reader early termination (`"end"`), `SIGTERM` + `ABORT_GRACE_MS` `SIGKILL` cancellation, and process-group cleanup.
 - Inspect the two-FIFO rendezvous (`sol-ready` / `sol-ready.waiting`) in `test/review-rounds.test.ts:384-415` and `test/review-fakes.ts:180-191, 258-273` to ensure teardown cannot block if either fake exits unexpectedly, and unset `FAKE_HANG_CLAUDE` in `test/review-fakes.ts:521-540`.
 - Reproduce under CPU-constrained / delayed execution (for example single-core pinning or an injected delay before listener attachment) and verify both the outage exit-3 + Sol-reaped assertion and the missing-marker exit-1 case pass reliably.
 

@@ -16,7 +16,7 @@ Verified on `main` (PR #1543 fixed a separate handshake-shell bug and left both 
 Implementation notes:
 
 - Share or mirror `interrupt.ts`'s macOS `EPERM` exiting/zombie process-group verification inside `groupStillRuns()` in `packages/cli/src/gate.ts`: treat `EPERM` as exited only when `/bin/ps` confirms no live non-exiting/non-zombie members remain in `-pid` (or handle unverified cleanup with a bounded shutdown diagnostic without silently treating arbitrary `EPERM` as gone). Preserve deadline exit code `124`.
-- Switch `test/gate.test.ts:1366, 1373, 2292` from `created()` to `pipeReceipt()` (opening the pipe before spawning/signalling) while keeping the owned-descendant termination assertions intact.
+- Switch `test/gate.test.ts:1366, 1373, 2292` (inside `describe.each(...)("automatic cancellation using %s")` and the deadline test) from `created()` to `pipeReceipt()` on Unix (opening each FIFO before spawning/signalling; note `leaf.js` at `lines 1345-1346` currently writes `ready.tmp` and calls `renameSync`, which would replace a FIFO, so have the leaf write its PID directly to the FIFO and read the PID from the receipt string; keep file-based readiness on Windows where `pipeReceipt` does not apply) while keeping the owned-descendant termination assertions intact.
 - Add an injected-probe unit test for `groupStillRuns` `EPERM` handling (live member vs exiting/zombie vs `ESRCH`) and verify `test/gate.test.ts` on macOS arm64.
 
 ## Closes

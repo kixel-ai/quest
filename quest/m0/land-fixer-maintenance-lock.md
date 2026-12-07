@@ -2,7 +2,7 @@
 
 ## Goal
 
-Initialize the fixture repositories in `test/land-fixer.test.ts` with `maintenance.auto=false` (via `initRepository()` / `GIT_SETTINGS`) so background `git maintenance run --auto` never races with the test's synthetic `.git/objects/maintenance.lock` symlink.
+Initialize the fixture repositories in `test/land-fixer.test.ts` with `maintenance.auto=false` so background `git maintenance run --auto` never races with the test's synthetic `.git/objects/maintenance.lock` symlink.
 
 Non-goals: disabling Git maintenance globally outside fixture repositories, or deleting real lock files to hide a collision.
 
@@ -17,7 +17,7 @@ Verified on `main`:
 
 Implementation notes:
 
-- Use `initRepository()` (or apply `GIT_SETTINGS` including `maintenance.auto=false` on the initialized repositories and pass `-c maintenance.auto=false` if needed on the fetch) in `test/land-fixer.test.ts:309, 317` and `fixRepository()` (`line 41-60`).
+- Set `maintenance.auto=false` directly on the fixture repositories in `test/land-fixer.test.ts:309, 317` and `fixRepository()` (`lines 41-60`) (for example via `git(..., "config", "maintenance.auto", "false")` after `init` and `-c maintenance.auto=false` on the `fetch`) rather than swapping to `initRepository()`, so the test keeps its existing default branch and minimal repo config unchanged.
 - Preserve the synthetic dangling `.git/objects/maintenance.lock` symlink and all import-boundary assertions in `test/land-fixer.test.ts`.
 
 ## Closes

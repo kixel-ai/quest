@@ -2,7 +2,7 @@
 
 ## Goal
 
-Extract `.github/actions/setup-mbx/action.yml` from `.github/actions/setup-nix/action.yml` so one shared public composite action owns the pinned `mbx` version, shared env defaults (`MBX_SHARED_INCREMENTAL=false`, `MBX_GC_MAX_SIZE`, Backblaze B2 conditional-writes off), `mbx doctor`, Cargo shim setup, and both OIDC (`kixel.quest/mbx/credentials`) and static-key auth modes, exposing `mbx-version` as an output and called from `setup-nix`.
+Extract `.github/actions/setup-mbx/action.yml` from `.github/actions/setup-nix/action.yml` so one shared public composite action owns the pinned `mbx` version, shared env defaults (`MBX_SHARED_INCREMENTAL=false`, `MBX_GC_MAX_SIZE`, Backblaze B2 conditional-writes off), `mbx doctor`, Cargo shim setup, and both OIDC (`kixel.quest/mbx/credentials`) and static-key auth modes, exposing `mbx-version` as an output and resolved from the same pinned Quest revision by `platform.yml` / `setup-nix`.
 
 Non-goals: migrating sibling repositories (`rust2`, `kodecs`, `moq`, `moq.pro`) in this repository's PR (file cross-repo follow-up issues after `setup-mbx` lands and is verified), adding a `quest lint` ban before the action is piloted in consumers, or changing reusable `queue-build` workflow runner-group allowlists.
 
@@ -20,7 +20,7 @@ Implementation notes:
   - The single pinned `jdx/mr-boxington-action` SHA and `mbx` version (defaulting to the current pinned version and exposed as an `mbx-version` step/action output for cache keys and workflow tests).
   - Explicit auth mode: either OIDC token exchange against `https://kixel.quest/mbx/credentials` (failing loud if `id-token: write` or the exchange fails) or explicit static `mbx-remote` / `mbx-endpoint` / `mbx-region` / `mbx-access-key-id` / `mbx-secret-access-key` inputs (preserving explicit hosted vs self-hosted boundaries and never widening runner permissions).
   - Shared `MBX_*` env defaults, `mbx doctor --json` verification, and `mbx setup --yes` Cargo shim export (`GITHUB_PATH` + `MBX_CARGO_SHIM_DIR`).
-- Refactor `.github/actions/setup-nix/action.yml` to delegate its `mbx` steps to `./.github/actions/setup-mbx` (keeping `.github/workflows/platform.yml` working unchanged).
+- Refactor `.github/actions/setup-nix/action.yml` and `.github/workflows/platform.yml` so reusable-workflow callers resolve `setup-mbx` from the same pinned Quest revision as `setup-nix` (never `./.github/actions/setup-mbx` from inside `setup-nix`, because GitHub resolves `./` against the caller's job workspace when `platform.yml` checks out the caller under `repo/` and Quest under `quest/`): either call `$/.github/actions/setup-mbx` as a sibling step in `platform.yml` (dropping the duplicate mbx inputs from `setup-nix` or sharing a helper script under `${{ github.action_path }}`).
 - Validate with `actionlint`, `zizmor` (if available in dev shell), and workflow tests covering both OIDC and static-key paths. After this lands, file follow-up issues in `rust2`, `kodecs`, `moq`, and `moq.pro` to pilot migrating off inline `jdx/mr-boxington-action`.
 
 ## Closes
