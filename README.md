@@ -224,29 +224,22 @@ Quest ships a pack of audits every repository runs once per milestone:
 
 ```console
 $ quest audit
-tree - [M] Audit the quest tree
 deps - [M] Audit dependencies
 code - [L] Audit the code
 cost - [L] Audit build and CI cost
 ci - [M] Audit scheduled CI and cold builds
 docs - [M] Audit the docs
-tests - [M] Audit test coverage
-instructions - [XL] Audit agent instructions
 invariants - [L] Audit invariants
 ```
 
-`tree` finds quests that disagree, conflict, sit in the wrong milestone, or
-plan stale work; `deps` reviews new releases, upstream health, held-back
-majors, and dependencies worth dropping; `code` deletes dead code, simplifies
-overbuilt code, and prunes stale lint suppressions; `cost` weighs each other CI
-job, gate step, test, build second, and artifact byte against what it earns; `ci`
-trims nightly, release-gate, and dispatched jobs to essential signal and fixes
-every cold build a cache should cover; `docs`
-checks claims, examples, links, and exports against the code; `tests`
-finds untested behavior and tests CI never runs; `invariants` checks the
-assumptions whose violation would cost the most; and `instructions` cuts,
-consolidates, and rewrites the files agents load against each harness's and
-model's official guidance and how agents followed them. `quest audit <name>` prints
+`deps` reviews new releases, upstream health, held-back majors, and
+dependencies worth dropping; `code` deletes dead code, simplifies overbuilt
+code, and prunes stale lint suppressions; `cost` weighs each other CI job, gate
+step, test, build second, and artifact byte against what it earns; `ci` trims
+nightly, release-gate, and dispatched jobs to essential signal and fixes every
+cold build a cache should cover; `docs` checks claims, examples, links, and
+exports against the code; and `invariants` checks the assumptions whose
+violation would cost the most. `quest audit <name>` prints
 what one checks, what each finding becomes, and how its run plans the next
 one.
 

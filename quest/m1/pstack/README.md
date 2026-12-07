@@ -9,5 +9,4 @@ Non-goals: synthetic evals or blinded prose ablation (settled in [Quest](/quest/
 ## Related
 
 - [Mistake audit](/quest/m1/mistake-audit.md) - weekly escape baseline showing 102/416 stale-dependent contract escapes and 92 races across five repositories, plus 27 missed transitions and 8 hot-path perf escapes in moq-dev/moq alone
-- [Audit agent instructions](/quest/m1/audit-instructions.md) - recurring audit of `assets/` and harness budgets
 - [Audit invariants](/quest/m1/audit-invariants.md) - recurring invariants audit across repositories

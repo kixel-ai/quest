@@ -186,9 +186,9 @@ describe("new quests on a quest branch", () => {
 		tree.append("quest/m0/epic/one.md", "\nMore.\n");
 		tree.write("quest/0.22.x/README.md", "# Next\n\n## Goal\n\nLater.\n");
 		tree.write("quest/0.22.x/audit-deps.md", stub("deps")).write("quest/0.22.x/audit-nope.md", stub("nope"));
-		tree.write("quest/m0/epic/audit-tree.md", stub("tree"));
-		expect(adds(tree).sort()).toEqual(["quest/0.22.x/audit-nope.md", "quest/m0/epic/audit-tree.md"]);
-		expect(adds(tree, "--no-stubs")).toEqual(["quest/m0/epic/audit-tree.md"]);
+		tree.write("quest/m0/epic/audit-code.md", stub("code"));
+		expect(adds(tree).sort()).toEqual(["quest/0.22.x/audit-nope.md", "quest/m0/epic/audit-code.md"]);
+		expect(adds(tree, "--no-stubs")).toEqual(["quest/m0/epic/audit-code.md"]);
 	});
 
 	test("allows renaming another quest, as quest mv to a new file name does", () => {

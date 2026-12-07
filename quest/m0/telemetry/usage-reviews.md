@@ -15,7 +15,7 @@ Decided 2026-11-26 (maintainer, /quest-run): ✅ keep it (rejected: drop it, lea
 - Omit `superseded` copies from reviewer tallies and precision and ROI counts. Keep findings with no recorded outcome visible separately, including on merged PRs.
 - Take the reviewer and classifier session ids from the posted runs' rounds and classifier, so `sessionRecords` names their role in `quest usage` as it does in the sender.
 - Count `pick` and `second` (plus historical `third` seats on `XL` and `XXL` PRs reviewed before the 2026-12-04 two-seat amendment; amended 2026-12-03: only Codex and Claude review, so every reviewer session is one token-max reads, and the `agy` reviewer pricing is dropped).
-- Agent's recommendation (amended 2026-12-01 in [visibility epic](/quest/m0/visibility/README.md)): read posted review runs and outcomes through ClickHouse's read-only query endpoint (`POST /api/query` with `QUEST_QUERY_TOKEN`), failing loud without it, as the instructions audit and routing readouts depend on these numbers.
+- Agent's recommendation (amended 2026-12-01 in [visibility epic](/quest/m0/visibility/README.md)): read posted review runs and outcomes through ClickHouse's read-only query endpoint (`POST /api/query` with `QUEST_QUERY_TOKEN`), failing loud without it, as the routing readouts depend on these numbers.
 
 Tests: a PR with a posted run and no body record reports its tier, reviewers, findings, and outcomes; its reviewer's session counts as reviewing; and a PR with only a body record reads as before.
 

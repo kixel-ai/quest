@@ -32,4 +32,3 @@ Implementation guidance:
 ## Related
 
 - [Mistake audit](/quest/m1/mistake-audit.md) - 102/416 stale-dependent contract escapes motivate the blast-radius additions
-- [Audit agent instructions](/quest/m1/audit-instructions.md) - checks `assets/CONTEXT.md` budget and `docs/context.md` alignment

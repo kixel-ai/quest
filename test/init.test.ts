@@ -575,7 +575,7 @@ test("init plants each audit in the milestone after the lowest one with work lef
 	write(dir, "quest/m1/README.md", "# Next\n\n## Goal\n\nNext.\n");
 	write(dir, "quest/m1/work.md", QUEST);
 	expect(init(dir)).toEqual(["quest/m2/README.md", ...stubs("m2")]);
-	expect(read(dir, "quest/m2/audit-tree.md")).toContain(
+	expect(read(dir, "quest/m2/audit-deps.md")).toContain(
 		"\n## Required\n\n- [m1](/quest/m1/README.md) - the audit runs after it\n",
 	);
 	expect(findings(dir)).toEqual([]);
@@ -591,7 +591,7 @@ test("init plants each audit in the next named milestone in path order after the
 	write(dir, "quest/0.22.x/work.md", QUEST);
 	write(dir, "quest/backlog/later.md", QUEST);
 	expect(init(dir).filter((path) => path.startsWith("quest/"))).toEqual(stubs("0.23.0"));
-	expect(read(dir, "quest/0.23.0/audit-tree.md")).toContain(
+	expect(read(dir, "quest/0.23.0/audit-deps.md")).toContain(
 		"\n## Required\n\n- [0.22.x](/quest/0.22.x/README.md) - the audit runs after it\n",
 	);
 	expect(findings(dir)).toEqual([]);
@@ -605,7 +605,7 @@ test("init encodes a milestone name in the link a stub requires it by", () => {
 	write(dir, "quest/release#1/work.md", QUEST);
 	write(dir, "quest/release#2/README.md", "# Two\n\n## Goal\n\nWork.\n");
 	expect(init(dir).filter((path) => path.startsWith("quest/"))).toEqual(stubs("release#2"));
-	expect(read(dir, "quest/release#2/audit-tree.md")).toContain(
+	expect(read(dir, "quest/release#2/audit-deps.md")).toContain(
 		"- [release#1](/quest/release%231/README.md) - the audit runs after it\n",
 	);
 	expect(findings(dir)).toEqual([]);
@@ -618,7 +618,7 @@ test("init plants each audit unblocked in the lowest open milestone when no mile
 	write(dir, "quest/backlog/README.md", "# Backlog\n\n## Goal\n\nSomeday.\n");
 	write(dir, "quest/backlog/work.md", QUEST);
 	expect(init(dir).filter((path) => path.startsWith("quest/"))).toEqual(stubs("backlog"));
-	expect(read(dir, "quest/backlog/audit-tree.md")).not.toContain("## Required");
+	expect(read(dir, "quest/backlog/audit-deps.md")).not.toContain("## Required");
 	expect(findings(dir)).toEqual([]);
 	expect(ready(load(dir), "2026-11-10")).toEqual(["quest/backlog/work.md", ...stubs("backlog")].sort());
 });
@@ -628,17 +628,17 @@ test("init plants no audit a quest names or the root skips, and never edits a pl
 	write(
 		dir,
 		"quest/README.md",
-		"# Quests\n\n## Goal\n\nWork.\n\n## Skipped audits\n\n- deps - nothing to depend on\n- code\n- cost\n- ci\n- docs\n- tests\n- instructions\n- invariants\n",
+		"# Quests\n\n## Goal\n\nWork.\n\n## Skipped audits\n\n- deps - nothing to depend on\n- cost\n- ci\n- docs\n- invariants\n",
 	);
 	write(dir, "quest/m0/README.md", "# Now\n\n## Goal\n\nNow.\n");
-	write(dir, "quest/m0/tree.md", `${QUEST}\n## Audit\n\n- tree\n`);
+	write(dir, "quest/m0/code.md", `${QUEST}\n## Audit\n\n- code\n`);
 	expect(init(dir).filter((path) => path.startsWith("quest/"))).toEqual([]);
 	expect(existsSync(join(dir, "quest/m1"))).toBe(false);
 
 	write(
 		dir,
 		"quest/README.md",
-		"# Quests\n\n## Goal\n\nWork.\n\n## Skipped audits\n\n- code\n- cost\n- ci\n- docs\n- tests\n- instructions\n- invariants\n",
+		"# Quests\n\n## Goal\n\nWork.\n\n## Skipped audits\n\n- cost\n- ci\n- docs\n- invariants\n",
 	);
 	expect(init(dir)).toEqual(["quest/m1/README.md", "quest/m1/audit-deps.md"]);
 	write(dir, "quest/m1/audit-deps.md", "# [L] Edited\n\n## Goal\n\nOurs.\n\n## Audit\n\n- deps\n");
@@ -674,29 +674,29 @@ test("stub check flags a shipped audit without a stub until a quest names it or 
 	const dir = tempDir();
 	init(dir);
 	write(dir, "quest/m0/work.md", QUEST);
-	const stub = read(dir, "quest/m1/audit-instructions.md");
-	rmSync(join(dir, "quest/m1/audit-instructions.md"));
+	const stub = read(dir, "quest/m1/audit-invariants.md");
+	rmSync(join(dir, "quest/m1/audit-invariants.md"));
 	expect(stubFindings(dir)).toEqual([
-		"quest/m1/audit-instructions.md: is missing; run the repository's pinned `quest init` and commit the result, or, if the maintainer declines the audit, list `instructions` under `## Skipped audits` in `quest/README.md`",
+		"quest/m1/audit-invariants.md: is missing; run the repository's pinned `quest init` and commit the result, or, if the maintainer declines the audit, list `invariants` under `## Skipped audits` in `quest/README.md`",
 	]);
 
-	write(dir, "quest/m1/audit-instructions.md", stub);
+	write(dir, "quest/m1/audit-invariants.md", stub);
 	expect(stubFindings(dir)).toEqual([]);
 
 	// A heading `quest check` flags as non-literal still names the audit, so nothing would plant a second stub.
-	write(dir, "quest/m1/audit-instructions.md", stub.replace("## Audit\n", "Audit\n-----\n"));
+	write(dir, "quest/m1/audit-invariants.md", stub.replace("## Audit\n", "Audit\n-----\n"));
 	expect(stubFindings(dir)).toEqual([]);
 	expect(init(dir)).toEqual([]);
 	write(
 		dir,
-		"quest/m1/audit-instructions.md",
-		`# Instructions\n${stub.slice(stub.indexOf("\n"))}`.replace("## Audit\n", "## Au**dit**\n"),
+		"quest/m1/audit-invariants.md",
+		`# Invariants\n${stub.slice(stub.indexOf("\n"))}`.replace("## Audit\n", "## Au**dit**\n"),
 	);
 	expect(stubFindings(dir)).toEqual([]);
 	expect(init(dir)).toEqual([]);
 
-	rmSync(join(dir, "quest/m1/audit-instructions.md"));
-	write(dir, "quest/README.md", `${read(dir, "quest/README.md")}\n## *Skipped* _audits_\n\n- instructions\n`);
+	rmSync(join(dir, "quest/m1/audit-invariants.md"));
+	write(dir, "quest/README.md", `${read(dir, "quest/README.md")}\n## *Skipped* _audits_\n\n- invariants\n`);
 	expect(stubFindings(dir)).toEqual([]);
 });
 
