@@ -53,7 +53,31 @@ export interface PostedRound {
 	notes?: PostedFinding[];
 }
 
-/** A finding the writer refuted and its reviewer kept open: the question a higher level arbitrates. */
+/** How a Round 2+ tiebreaker rules on a disputed finding. */
+export const RULINGS = ["uphold", "dismiss"] as const;
+export type RulingVerdict = (typeof RULINGS)[number];
+
+/** A model that took part in a dispute, as its harness names it. */
+export interface PostedModel {
+	harness: string;
+	model: string;
+	effort: string;
+}
+
+/** The tiebreaker's ruling on a peer-refuted finding, and the model that ruled. */
+export interface PostedRuling extends PostedModel {
+	/** The tiebreaker's session. */
+	session: string;
+	verdict: RulingVerdict;
+	/** Whether the finding, if real, is a loss nothing undoes, which only the maintainer may dismiss. */
+	irreversible: boolean;
+	reason: string;
+}
+
+/**
+ * A finding someone refuted: the writer, with its reviewer's reply, or the peer seat's Round 2+ cross-check, which a
+ * tiebreaker may then rule on. At least one refutation is present.
+ */
 export interface PostedDispute {
 	/** The disputed finding's round as `harness:session:round`, as {@link FindingOutcome} names it. */
 	roundId: string;
@@ -64,20 +88,12 @@ export interface PostedDispute {
 	end: number | null;
 	title: string;
 	body: string;
-	/** The writer's refutation. */
-	refutation: string;
-	/** The reviewer's reply to it. */
-	reviewerReply: string;
-}
-
-/** One PR's draw in the level-escalation experiment, and where a stall took it. */
-export interface PostedEscalation {
-	cohort: string;
-	arm: "A" | "B";
-	/** The level the PR started at, below `XXL`. */
-	startingLevel: Level;
-	/** The level a stall stepped it up to, exactly one above `startingLevel`; null for Arm B, which hands the stall back. */
-	escalatedLevel: Level | null;
+	/** The writer's refutation and the reviewer's reply to it; null where the writer refuted nothing. */
+	writer: { refutation: string; reviewerReply: string } | null;
+	/** The peer seat's cross-check refutation and the model that made it, its session null where none was reported. */
+	peer: (PostedModel & { session: string | null; refutation: string }) | null;
+	/** The tiebreaker's ruling on the peer's refutation; null where none ruled. */
+	ruling: PostedRuling | null;
 }
 
 /** The head's risk tier before and after review, and the model that classified it, null when a path or default set it. */
@@ -111,7 +127,6 @@ export interface ReviewRun {
 	disputes?: PostedDispute[];
 	/** The rules the run reviewed under, as its sender names them. */
 	rulesVersion?: string;
-	escalation?: PostedEscalation;
 	/**
 	 * The id GitHub gave the `quest review` status the run set on its head before posting, which orders one person's
 	 * rounds in a seat across hosts; absent where the run set none, so nothing infers what it replaced.
@@ -173,14 +188,60 @@ function postedFinding(value: unknown): PostedFinding {
 	return finding;
 }
 
+function postedModel(value: Record<string, unknown>, field: string): PostedModel {
+	const { text } = review;
+	return {
+		harness: harness(value.harness, `${field}'s harness`),
+		model: text(value.model, `${field}'s model`),
+		effort: text(value.effort, `${field}'s effort`),
+	};
+}
+
 function postedDispute(value: unknown): PostedDispute {
-	const { fail, isObject, text, exact, lines, roundId } = review;
+	const { fail, isObject, text, oneOf, exact, flag, lines, roundId } = review;
 	if (!isObject(value)) return fail("a dispute");
 	exact(
 		value,
-		["roundId", "finding", "path", "start", "end", "title", "body", "refutation", "reviewerReply"],
+		["roundId", "finding", "path", "start", "end", "title", "body", "writer", "peer", "ruling"],
 		"a dispute",
 	);
+	let writer: PostedDispute["writer"] = null;
+	if (value.writer !== null) {
+		const w = value.writer;
+		if (!isObject(w)) return fail("a dispute's writer");
+		exact(w, ["refutation", "reviewerReply"], "a dispute's writer");
+		writer = {
+			refutation: text(w.refutation, "a dispute's writer refutation"),
+			reviewerReply: text(w.reviewerReply, "a dispute's reviewer reply"),
+		};
+	}
+	let peer: PostedDispute["peer"] = null;
+	if (value.peer !== null) {
+		const p = value.peer;
+		if (!isObject(p)) return fail("a dispute's peer");
+		exact(p, ["harness", "model", "effort", "session", "refutation"], "a dispute's peer");
+		peer = {
+			...postedModel(p, "a dispute's peer"),
+			session: p.session === null ? null : text(p.session, "a dispute's peer session"),
+			refutation: text(p.refutation, "a dispute's peer refutation"),
+		};
+	}
+	let ruling: PostedDispute["ruling"] = null;
+	if (value.ruling !== null) {
+		const r = value.ruling;
+		if (!isObject(r)) return fail("a dispute's ruling");
+		exact(r, ["harness", "model", "effort", "session", "verdict", "irreversible", "reason"], "a dispute's ruling");
+		ruling = {
+			...postedModel(r, "a dispute's ruling"),
+			session: text(r.session, "a dispute's ruling session"),
+			verdict: oneOf(r.verdict, RULINGS, "a dispute's ruling verdict"),
+			irreversible: flag(r.irreversible, "a dispute's ruling irreversibility"),
+			reason: text(r.reason, "a dispute's ruling reason"),
+		};
+	}
+	if (writer === null && peer === null) fail("a dispute names no refutation");
+	// The tiebreaker rules only on what a peer's cross-check refuted.
+	if (ruling !== null && peer === null) fail("a dispute's ruling has no peer refutation");
 	return {
 		roundId: roundId(value.roundId, "a dispute's round"),
 		finding: ordinal(value.finding, "a dispute's finding"),
@@ -188,28 +249,9 @@ function postedDispute(value: unknown): PostedDispute {
 		...lines(value.start, value.end, "a dispute"),
 		title: text(value.title, "a dispute's title"),
 		body: text(value.body, "a dispute's body"),
-		refutation: text(value.refutation, "a dispute's refutation"),
-		reviewerReply: text(value.reviewerReply, "a dispute's reviewer reply"),
-	};
-}
-
-function postedEscalation(value: unknown): PostedEscalation {
-	const { fail, isObject, text, oneOf, exact } = review;
-	if (!isObject(value)) return fail("the escalation");
-	exact(value, ["cohort", "arm", "startingLevel", "escalatedLevel"], "the escalation");
-	const startingLevel = oneOf(value.startingLevel, LEVELS, "the escalation's starting level");
-	const escalatedLevel =
-		value.escalatedLevel === null ? null : oneOf(value.escalatedLevel, LEVELS, "the escalation's level");
-	const arm = oneOf(value.arm, ["A", "B"] as const, "the escalation's arm");
-	// Arm A steps up one level and Arm B none, and a PR already at the ceiling is never enrolled.
-	if (startingLevel === LEVELS[LEVELS.length - 1]) fail("the escalation starts at the ceiling");
-	if (escalatedLevel !== (arm === "A" ? LEVELS[LEVELS.indexOf(startingLevel) + 1]! : null))
-		fail("the escalation's level does not follow its arm");
-	return {
-		cohort: text(value.cohort, "the escalation's cohort"),
-		arm,
-		startingLevel,
-		escalatedLevel,
+		writer,
+		peer,
+		ruling,
 	};
 }
 
@@ -291,7 +333,6 @@ function reviewRun(value: unknown): ReviewRun {
 			"level",
 			"disputes",
 			"rulesVersion",
-			"escalation",
 			"order",
 			"status",
 		],
@@ -316,7 +357,6 @@ function reviewRun(value: unknown): ReviewRun {
 		run.disputes = value.disputes.map(postedDispute);
 	}
 	if (value.rulesVersion !== undefined) run.rulesVersion = text(value.rulesVersion, "a run's rules version");
-	if (value.escalation !== undefined) run.escalation = postedEscalation(value.escalation);
 	if (value.order !== undefined) run.order = ordinal(value.order, "a run's order");
 	if (value.status !== undefined) run.status = text(value.status, "a run's status");
 	const gating = run.rounds.filter((r) => r.seat !== "shadow");
