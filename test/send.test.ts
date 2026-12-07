@@ -2467,22 +2467,80 @@ test("an ingest host whose Kixel Quest sign-in is refused drops its queued recor
 	expect(queue(stopped(root), env)).toEqual({ notices: [], queued: false });
 });
 
-test("records queued for another destination wait, and the sender says so once", async () => {
+test("records queued for the production Worker drain to configured ingest", async () => {
+	const worker = "https://kixel.quest";
+	const env = home();
+	writeTokens(env, { [worker]: "legacy", [URL_]: "other" });
+	const root = checkout();
+	for (const id of ["s1", "s2"]) {
+		expect(queue({ ...stopped(root), session: id }, { ...env, QUEST_KIXEL_URL: worker }).queued).toBe(true);
+	}
+	expect(pending(env)).toHaveLength(2);
+	const ingest = "https://ingest.example";
+	env.QUEST_INGEST_URL = ingest;
+	env.QUEST_INGEST_TOKEN = "static";
+	const { deps } = sender(env, 200, [session("s1", "quest/m0/a"), session("s2", "quest/m0/a")]);
+	const requests: string[] = [];
+	deps.fetch = (async (input, init) => {
+		const url = String(input);
+		requests.push(url);
+		const token = new Headers(init?.headers).get("authorization");
+		if (url === `${worker}/forge`) {
+			expect(init?.method).toBe("GET");
+			expect(token).toBe("Bearer legacy");
+			return Response.json({ login: "me", repositories: ["acme/proj"] });
+		}
+		expect(url).toBe(`${ingest}/ingest/records`);
+		expect(init?.method).toBe("POST");
+		expect(token).toBe("Bearer static");
+		const upload = parseUpload(JSON.parse(String(init?.body)));
+		expect(upload.repositoryId).toBe(1001);
+		expect(upload.records.map(({ session }) => session).sort()).toEqual(["s1", "s2"]);
+		return Response.json({ rows: {} });
+	}) as typeof fetch;
+	expect(await sendPass(deps)).toEqual([
+		{ endpoint: `${ingest}/ingest/records`, repository: "acme/proj", records: 2, decisions: 0, refused: false },
+	]);
+	expect(pending(env)).toEqual([]);
+	expect(await sendPass(deps)).toEqual([]);
+	expect(requests).toEqual([`${worker}/forge`, `${ingest}/ingest/records`]);
+});
+
+test.each([
+	["custom Worker to ingest", undefined, "https://ingest.example"],
+	["distinct ingest origins", "https://staging.example", "https://ingest.example"],
+	["ingest to Worker", URL_, undefined],
+])("records wait across %s, and the sender says so once", async (_mode, from, to) => {
 	const env = home();
 	const root = checkout();
-	// The hooks post to ingest, but the sender's own environment names no ingest server.
-	expect(queue(stopped(root), { ...env, QUEST_INGEST_URL: URL_, QUEST_INGEST_TOKEN: "static" }).queued).toBe(true);
-	const { deps, uploads } = sender(env, 200, [session("s1", "quest/m0/a")]);
-	const said = () => queue(stopped(root), { ...env, QUEST_INGEST_URL: URL_, QUEST_INGEST_TOKEN: "static" }).notices;
-	await sendPass(deps);
+	const hooks = { ...env, QUEST_INGEST_URL: from, QUEST_INGEST_TOKEN: from ? "hook-token" : undefined };
+	if (to) {
+		env.QUEST_INGEST_URL = to;
+		env.QUEST_INGEST_TOKEN = "sender-token";
+	}
+	expect(queue(stopped(root), hooks).queued).toBe(true);
+	const before = pending(env);
+	const { deps, windows } = sender(env, 200, [session("s1", "quest/m0/a")]);
+	const requests: string[] = [];
+	deps.fetch = (async (input) => {
+		requests.push(String(input));
+		return Response.json({});
+	}) as typeof fetch;
+	const said = () => queue(stopped(root), hooks).notices;
+	expect(await sendPass(deps)).toEqual([]);
+	expect(pending(env)).toEqual(before);
 	expect(said()).toEqual([
-		expect.stringContaining(`session records queued for ${URL_}/ingest wait, since this sender posts to ${URL_}`),
+		expect.stringContaining(
+			`session records queued for ${from ? `${from}/ingest` : URL_} wait, since this sender posts to ${to ? `${to}/ingest` : URL_}`,
+		),
 	]);
 	// A later pass keeps the notice while they wait, which the stop hook does not repeat.
-	await sendPass(deps);
+	const waiting = pending(env);
+	expect(await sendPass(deps)).toEqual([]);
+	expect(pending(env)).toEqual(waiting);
 	expect(said()).toEqual([]);
-	expect(uploads).toEqual([]);
-	expect(pending(env).length).toBeGreaterThan(0);
+	expect(requests).toEqual([]);
+	expect(windows).toEqual([]);
 });
 
 test("ingest record posts fill up to the size limit exactly, leave out only a record over it alone, and drop only a refused post", async () => {

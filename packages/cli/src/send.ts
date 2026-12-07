@@ -554,7 +554,7 @@ const groupId = (p: Pending) =>
 
 type QueuedStop = { path: string; pending: Pending; retriedRead: boolean };
 
-// Each record goes to the Kixel Quest its hook queued it for.
+// Group by the destination recorded by the hook, before applying cutover routing.
 function queuedByUrl(dir: string): Map<string, QueuedStop[]> {
 	const byUrl = new Map<string, QueuedStop[]>();
 	const path = join(dir, "pending");
@@ -613,19 +613,24 @@ interface Prepared {
 }
 
 /** Resolve one URL's upload groups and name their stops for the next heartbeat. */
-async function prepare(deps: SendDependencies, url: string, queued: QueuedStop[], out: Pass): Promise<Prepared | null> {
+async function prepare(
+	deps: SendDependencies,
+	queuedFor: string,
+	queued: QueuedStop[],
+	out: Pass,
+): Promise<Prepared | null> {
 	const { sent, failures, notes } = out;
-	// Keep queues pinned to their destination across cutover and rollback.
 	const current = telemetryUrl(deps.env);
-	if (url !== current && (url.endsWith("/ingest") || current.endsWith("/ingest"))) {
+	const url = queuedFor.endsWith("/ingest") || current.endsWith("/ingest") ? current : queuedFor;
+	const token = telemetryToken(url, deps.env, queuedFor);
+	if (queuedFor !== url && token === null) {
 		// As when the hooks' environment sets the ingest variables but the installed sender's does not. Said every pass, so
 		// the notice stays while they wait; the stop hook says each notice once.
 		notes.push(
-			`session records queued for ${url} wait, since this sender posts to ${current}; give the sender the same QUEST_INGEST_URL and QUEST_INGEST_TOKEN as the hooks`,
+			`session records queued for ${queuedFor} wait, since this sender posts to ${url}; give the sender the same QUEST_INGEST_URL and QUEST_INGEST_TOKEN as the hooks`,
 		);
 		return null;
 	}
-	const token = telemetryToken(url, deps.env);
 	// The user removed the token since the session was queued, or Kixel Quest refused it: these are dropped.
 	if (token === null || existsSync(refusal(deps.env, url, token))) {
 		for (const q of queued) settle(q);
@@ -653,7 +658,7 @@ async function prepare(deps: SendDependencies, url: string, queued: QueuedStop[]
 	};
 	// Records name the repository PRs open on, which a fork's is not. Kixel Quest refuses a whole upload naming one it
 	// does not index, so a group it does not serve is dropped without running token-max.
-	const worker = url.endsWith("/ingest") ? kixelUrl(deps.env) : url;
+	const worker = url.endsWith("/ingest") && url === queuedFor ? kixelUrl(deps.env) : queuedFor;
 	const workerToken = worker === url ? token : tokenFor(worker, deps.env);
 	// Signed out of, or refused by, the Kixel Quest that decides which repositories ingest covers: dropped, as the stop
 	// hook says, rather than failing every pass.
