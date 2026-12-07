@@ -52,12 +52,16 @@ export async function startClickHouse(): Promise<TestServer> {
 			"",
 		].join("\n"),
 	);
-	// The admin user the server's migrations run as: DDL and access management, from loopback only.
+	// The admin user the server's migrations run as: DDL and access management, from loopback only. Its profile skips
+	// the fsync after each table's metadata write, which a throwaway server never needs: the suites' setup makes
+	// thousands, and in a disk-backed temp directory on a busy shared filesystem each waits on the journal, long enough
+	// to run a file's setup past its hook timeout.
 	writeFileSync(
 		join(dir, "users.yaml"),
 		[
 			"profiles:",
-			"  default: {}",
+			"  default:",
+			"    fsync_metadata: 0",
 			"users:",
 			"  default:",
 			'    password: ""',
@@ -74,13 +78,27 @@ export async function startClickHouse(): Promise<TestServer> {
 	const child = spawn("clickhouse", ["server", `--config-file=${join(dir, "config.yaml")}`], {
 		cwd: dir,
 		stdio: ["ignore", "pipe", "pipe"],
+		// Its own process group: the spawned process is a watchdog, and the server it forks is killed with it.
+		detached: true,
 	});
-	const exited = new Promise<void>((resolve) => child.once("exit", () => resolve()));
+	// The directory goes with the server however it ends, including a kill before it was ready (bun kills a timed-out
+	// hook's dangling child), when no handle exists to stop it. On close, not exit: the forked server holds the pipes
+	// and writes the directory until it is gone too.
+	let closed = false;
+	const remove = () => rmSync(dir, { recursive: true, force: true });
+	const exited = new Promise<void>((resolve) =>
+		child.once("close", () => {
+			closed = true;
+			remove();
+			resolve();
+		}),
+	);
 	await new Promise<void>((resolve, reject) => {
 		let log = "";
-		child.once("error", (error) =>
-			reject(new Error(`clickhouse did not start (the dev shell provides it): ${error.message}`)),
-		);
+		child.once("error", (error) => {
+			remove();
+			reject(new Error(`clickhouse did not start (the dev shell provides it): ${error.message}`));
+		});
 		child.once("exit", (code) => reject(new Error(`clickhouse exited with ${code} before it was ready:\n${log}`)));
 		// The console log goes to stderr. Both streams are read to the end, so a full pipe never blocks the server.
 		const read = (chunk: Buffer) => {
@@ -97,9 +115,15 @@ export async function startClickHouse(): Promise<TestServer> {
 		stop: () =>
 			(stopped ??= (async () => {
 				// A throwaway server needs no graceful shutdown, which waits out idle keep-alive connections.
-				if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+				if (!closed && child.pid !== undefined) {
+					try {
+						process.kill(-child.pid, "SIGKILL");
+					} catch (error) {
+						// The group already exited, and its close is pending.
+						if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+					}
+				}
 				await exited;
-				rmSync(dir, { recursive: true, force: true });
 			})()),
 	};
 }

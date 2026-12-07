@@ -730,7 +730,7 @@ test("0012 rebuilds pulls in place, keeping its rows, a rerun leaves the same ta
 			/pulls holds rows from before repository IDs/,
 		);
 	} finally {
-		other.stop();
+		await other.stop();
 	}
 });
 

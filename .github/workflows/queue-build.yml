@@ -1,12 +1,12 @@
 name: Queue build
 
-# The build of what a queue tests, on the host's self-hosted runner: GitHub's
-# merge group, or the candidate Kixel Quest's queue pushes to
+# The build of what a queue tests, on the host's self-hosted `public` runners:
+# GitHub's merge group, or the candidate Kixel Quest's queue pushes to
 # `quest-queue/main/candidate`, its picks squashed in order onto `main`. Only
-# queue.yml calls it. Once queue.yml calls it at main and the quest-queue runner
-# group admits only this workflow at refs/heads/main, no other workflow can
-# reach the runner, an approved fork run's included; a PR's edit to this file
-# then runs only after it lands.
+# queue.yml calls it. Once queue.yml calls it at main and the `public` runner
+# group's allowlist admits this workflow at refs/heads/main, no other workflow
+# of this repository can reach the runners, an approved fork run's included; a
+# PR's edit to this file then runs only after it lands.
 on:
   workflow_call:
 
@@ -17,12 +17,15 @@ permissions:
 jobs:
   build:
     name: Build
-    # A caller's own event and ref decide this, so a pull request's workflow, or
-    # a push to any other branch, that calls this file still gets no runner.
+    # GitHub's allowlist matches this called workflow, not its caller, and the
+    # `public` pool also serves other repositories, so this admits only this
+    # repository's caller. A caller's own event and ref decide the rest, so a
+    # pull request's workflow, or a push to any other branch, that calls this
+    # file still gets no runner.
     if: >-
-      github.event_name == 'merge_group' ||
-      (github.event_name == 'push' && github.ref == 'refs/heads/quest-queue/main/candidate')
-    runs-on: [self-hosted, quest-queue]
+      github.repository == 'kixel-ai/quest' && (github.event_name == 'merge_group' ||
+      (github.event_name == 'push' && github.ref == 'refs/heads/quest-queue/main/candidate'))
+    runs-on: [self-hosted, public]
     # Below GitHub's queue's 90-minute response window, so a hung build reports
     # before the group expires; Kixel Quest's queue waits for the report.
     timeout-minutes: 60
@@ -120,7 +123,7 @@ jobs:
       - name: Check Nix package
         run: nix flake check
 
-  # The required `Queue` context, reported on the same runner, on the merge
+  # The required `Queue` context, reported on the same runner class, on the merge
   # group's or candidate's commit. A reusable workflow's jobs report as
   # `Queue build / <job>`, so this job posts `Queue` as a check run, which
   # GitHub attributes to GitHub Actions as main's ruleset requires. It runs even
@@ -130,9 +133,9 @@ jobs:
     name: Report Queue
     needs: build
     if: >-
-      always() && (github.event_name == 'merge_group' ||
+      always() && github.repository == 'kixel-ai/quest' && (github.event_name == 'merge_group' ||
       (github.event_name == 'push' && github.ref == 'refs/heads/quest-queue/main/candidate'))
-    runs-on: [self-hosted, quest-queue]
+    runs-on: [self-hosted, public]
     timeout-minutes: 5
     permissions:
       checks: write
