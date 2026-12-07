@@ -1,0 +1,223 @@
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { expect, test } from "bun:test";
+
+import {
+	BIOME_BASE,
+	EDITORCONFIG,
+	RUSTFMT,
+	TSCONFIG_BASE,
+	configDriftFindings,
+	configInvariantFindings,
+	detectRepo,
+	hasManagedConfigs,
+} from "../packages/core/src/core";
+import { LARGE_BINARY_LIMIT, formatLintFinding, lintRepo } from "../packages/cli/src/lint";
+import { main } from "../packages/cli/src/main";
+import { scaffoldRepo } from "../packages/cli/src/scaffold";
+import { init, repoCheckout, stubFindings } from "../packages/cli/src/setup";
+import { tempDir } from "./fixture";
+
+function runCli(argv: string[]): { code: number; stdout: string; stderr: string } {
+	let stdout = "";
+	let stderr = "";
+	const result = main(argv, {
+		stdout: (text) => {
+			stdout += text;
+		},
+		stderr: (text) => {
+			stderr += text;
+		},
+	});
+	if (typeof result !== "number") throw new Error(`expected sync CLI exit for ${argv.join(" ")}`);
+	return { code: result, stdout, stderr };
+}
+
+test("init --configs auto-detects languages, refuses unmanaged files without --force, and catches drift", () => {
+	const dir = tempDir();
+	writeFileSync(join(dir, "flake.nix"), "{ }\n");
+	writeFileSync(
+		join(dir, "Cargo.toml"),
+		'[package]\nname = "demo"\nversion = "0.1.0"\nedition = "2024"\n[lints.clippy]\nallow_attributes_without_reason = "warn"\n[profile.dev]\ndebug = "line-tables-only"\n',
+	);
+	writeFileSync(join(dir, "package.json"), "{}\n");
+	writeFileSync(join(dir, "biome.jsonc"), '{ "extends": ["./.quest/biome.jsonc"] }\n');
+	writeFileSync(join(dir, "tsconfig.json"), '{ "extends": "./.quest/tsconfig.json" }\n');
+	mkdirSync(join(dir, ".github", "workflows"), { recursive: true });
+	writeFileSync(join(dir, ".editorconfig"), "root = true\n");
+
+	// Unmanaged .editorconfig refuses without --force and leaves the directory untouched.
+	expect(() => init(dir, { configs: true })).toThrow(".editorconfig exists and is not managed by quest");
+	expect(existsSync(join(dir, ".quest"))).toBe(false);
+	expect(hasManagedConfigs(repoCheckout(dir))).toBe(false);
+
+	// With --force, all auto-detected managed configs are written and idempotent on rerun.
+	const changes = init(dir, { configs: true, force: true });
+	expect(changes).toContain(".editorconfig");
+	expect(changes).toContain(".envrc");
+	expect(changes).toContain(".rustfmt.toml");
+	expect(changes).toContain(".quest/biome.jsonc");
+	expect(changes).toContain(".quest/tsconfig.json");
+	expect(changes).toContain(".github/actionlint.yaml");
+	expect(changes).toContain(".github/zizmor.yml");
+	expect(readFileSync(join(dir, ".editorconfig"), "utf8")).toBe(EDITORCONFIG);
+	expect(readFileSync(join(dir, ".rustfmt.toml"), "utf8")).toBe(RUSTFMT);
+	expect(readFileSync(join(dir, ".quest/biome.jsonc"), "utf8")).toBe(BIOME_BASE);
+	expect(readFileSync(join(dir, ".quest/tsconfig.json"), "utf8")).toBe(TSCONFIG_BASE);
+	expect(readFileSync(join(dir, ".gitattributes"), "utf8")).toContain("* text=auto eol=lf");
+	expect(readFileSync(join(dir, ".gitattributes"), "utf8")).toContain("quest/** merge=quest");
+	expect(detectRepo(repoCheckout(dir))).toEqual({
+		rust: true,
+		ts: true,
+		biome: true,
+		python: false,
+		nix: true,
+		github: true,
+	});
+	expect(init(dir)).toEqual([]);
+	expect(stubFindings(dir)).toEqual([]);
+
+	// Drifting a managed config fails stubFindings / configDriftFindings, and plain `init` restores it.
+	writeFileSync(join(dir, ".rustfmt.toml"), "# Managed by quest init\nhard_tabs = false\n");
+	expect(configDriftFindings(repoCheckout(dir))).toEqual([
+		".rustfmt.toml: has drifted from quest's managed config; run `quest init` and commit the result",
+	]);
+	expect(stubFindings(dir)).toContain(
+		".rustfmt.toml: has drifted from quest's managed config; run `quest init` and commit the result",
+	);
+	expect(init(dir)).toEqual([".rustfmt.toml"]);
+	expect(stubFindings(dir)).toEqual([]);
+
+	// Removing biome.jsonc makes .quest/biome.jsonc stale; plain `init` deletes it.
+	rmSync(join(dir, "biome.jsonc"));
+	expect(configDriftFindings(repoCheckout(dir))).toEqual([
+		".quest/biome.jsonc: is a stale managed config; run `quest init` and commit the result",
+	]);
+	expect(init(dir)).toEqual([".quest/biome.jsonc"]);
+	expect(existsSync(join(dir, ".quest/biome.jsonc"))).toBe(false);
+});
+
+test("configInvariantFindings catches Rust, Biome, TypeScript, and Dependabot drift", () => {
+	const dir = tempDir();
+	writeFileSync(join(dir, "flake.nix"), 'inputs.nixpkgs.follows = "quest/nixpkgs";\n');
+	writeFileSync(join(dir, "Cargo.toml"), '[package]\nname = "bad"\nversion = "0.1.0"\n');
+	writeFileSync(join(dir, "rustfmt.toml"), "hard_tabs = true\n");
+	mkdirSync(join(dir, ".config"), { recursive: true });
+	writeFileSync(join(dir, ".config/nextest.toml"), "[profile.default]\nretries = 2\n");
+	writeFileSync(join(dir, "deny.toml"), '[advisories]\nyanked = "warn"\n');
+	writeFileSync(join(dir, "package.json"), "{}\n");
+	writeFileSync(join(dir, "biome.jsonc"), "{}\n");
+	writeFileSync(join(dir, "tsconfig.json"), "{}\n");
+	mkdirSync(join(dir, ".quest"), { recursive: true });
+	writeFileSync(join(dir, ".quest/biome.jsonc"), BIOME_BASE);
+	writeFileSync(join(dir, ".quest/tsconfig.json"), TSCONFIG_BASE);
+	mkdirSync(join(dir, ".github"), { recursive: true });
+	writeFileSync(join(dir, ".github/dependabot.yml"), "version: 2\nupdates:\n  - package-ecosystem: nix\n");
+
+	const findings = configInvariantFindings(repoCheckout(dir));
+	expect(findings.some((f) => f.includes("rustfmt.toml: rename to .rustfmt.toml"))).toBe(true);
+	expect(findings.some((f) => f.includes("allow_attributes_without_reason"))).toBe(true);
+	expect(findings.some((f) => f.includes("line-tables-only"))).toBe(true);
+	expect(findings.some((f) => f.includes("retries = 0"))).toBe(true);
+	expect(findings.some((f) => f.includes("slow-timeout"))).toBe(true);
+	expect(findings.some((f) => f.includes('yanked = "deny"'))).toBe(true);
+	expect(findings.some((f) => f.includes("biome.jsonc: extend `./.quest/biome.jsonc`"))).toBe(true);
+	expect(findings.some((f) => f.includes("tsconfig.json: extend `./.quest/tsconfig.json`"))).toBe(true);
+	expect(findings.some((f) => f.includes("dependabot.yml: configure a `cooldown`"))).toBe(true);
+	expect(findings.some((f) => f.includes("dependabot.yml: ignore `nixpkgs`"))).toBe(true);
+});
+
+test("lintRepo catches em dashes, oversized/compiled binaries, allowlist errors, and Rust hygiene violations", () => {
+	const dir = tempDir();
+	const emDash = String.fromCharCode(0x2014);
+	writeFileSync(
+		join(dir, "Cargo.toml"),
+		'[package]\nname = "demo"\nversion = "0.1.0"\n[lints.clippy]\nallow_attributes_without_reason = "warn"\n[profile.dev]\ndebug = "line-tables-only"\n[patch.crates-io]\nfoo = { path = "../foo" }\n',
+	);
+	mkdirSync(join(dir, ".cargo"), { recursive: true });
+	writeFileSync(join(dir, ".cargo/config.toml"), 'paths = ["../foo"]\n');
+	mkdirSync(join(dir, ".config"), { recursive: true });
+	writeFileSync(
+		join(dir, ".config/nextest.toml"),
+		'[profile.default]\nretries = 0\nslow-timeout = { period = "30s", terminate-after = 2 }\n',
+	);
+	mkdirSync(join(dir, "src"), { recursive: true });
+	writeFileSync(
+		join(dir, "src/lib.rs"),
+		[
+			`// bad ${emDash} dash`,
+			"#[doc(hidden)]",
+			"pub fn nope() {",
+			'    let _ = env!("CARGO_MANIFEST_DIR");',
+			'    include!(concat!(env!("CARGO_MANIFEST_DIR"), "/ok.rs"));',
+			'    std::env::set_var("A", "B");',
+			"}",
+			"",
+		].join("\n"),
+	);
+	// Lockfiles may contain em dashes without failing.
+	writeFileSync(join(dir, "demo.lock"), `note ${emDash} ok\n`);
+	// Oversized binary and compiled artifact, plus one allowlisted oversized binary and one stale allowlist line.
+	const big = Buffer.alloc(LARGE_BINARY_LIMIT + 1, 0);
+	writeFileSync(join(dir, "huge.bin"), big);
+	writeFileSync(join(dir, "allowed.bin"), big);
+	writeFileSync(join(dir, "native.so"), Buffer.from([0, 1, 2, 3]));
+	mkdirSync(join(dir, ".quest"), { recursive: true });
+	writeFileSync(
+		join(dir, ".quest/large-files.allow"),
+		"allowed.bin test fixture\nstale.bin no longer exists\nnoreason.bin\n",
+	);
+
+	const formatted = lintRepo(dir).map(formatLintFinding);
+	expect(formatted.some((f) => f.includes("src/lib.rs:1: em dash is forbidden"))).toBe(true);
+	expect(formatted.some((f) => f.includes("demo.lock"))).toBe(false);
+	expect(formatted.some((f) => f.includes("src/lib.rs:2: #[doc(hidden)] is forbidden"))).toBe(true);
+	expect(formatted.some((f) => f.includes("src/lib.rs:4:") && f.includes("CARGO_MANIFEST_DIR"))).toBe(true);
+	expect(formatted.some((f) => f.includes("src/lib.rs:5:"))).toBe(false);
+	expect(formatted.some((f) => f.includes("src/lib.rs:6:") && f.includes("set_var/remove_var"))).toBe(true);
+	expect(formatted.some((f) => f.includes("Cargo.toml:8: tracked [patch] overrides are forbidden"))).toBe(true);
+	expect(formatted.some((f) => f.includes(".cargo/config.toml:1: tracked .cargo/config.toml `paths`"))).toBe(true);
+	expect(formatted.some((f) => f.includes("huge.bin:") && f.includes("over the"))).toBe(true);
+	expect(formatted.some((f) => f.includes("allowed.bin"))).toBe(false);
+	expect(formatted.some((f) => f.includes("native.so:") && f.includes("compiled binary artifact"))).toBe(true);
+	expect(formatted.some((f) => f.includes(".quest/large-files.allow:2: stale.bin is not an oversized binary"))).toBe(
+		true,
+	);
+	expect(formatted.some((f) => f.includes(".quest/large-files.allow:3: noreason.bin needs a reason"))).toBe(true);
+});
+
+test("quest new bootstraps a full Rust+TS+Python repo that passes quest check and quest lint immediately", () => {
+	const dir = join(tempDir(), "brand-new");
+	const written = scaffoldRepo(dir, {
+		name: "brand-new",
+		description: "Drift-free starter",
+		rust: true,
+		ts: true,
+		python: true,
+	});
+	expect(written).toContain("flake.nix");
+	expect(written).toContain("quest.toml");
+	expect(written).toContain(".editorconfig");
+	expect(written).toContain(".rustfmt.toml");
+	expect(written).toContain(".quest/biome.jsonc");
+	expect(written).toContain(".quest/tsconfig.json");
+	expect(written).toContain("pyproject.toml");
+	expect(written).toContain("src/brand_new/py.typed");
+
+	// Refuses a non-empty directory.
+	expect(() => scaffoldRepo(dir, { rust: true })).toThrow("is not empty");
+
+	// Both `quest check` and `quest lint` pass out of the box.
+	const checked = runCli(["--root", dir, "check"]);
+	expect(checked.code, checked.stderr).toBe(0);
+	const linted = runCli(["--root", dir, "lint"]);
+	expect(linted.code, linted.stderr).toBe(0);
+
+	// Editing a managed file breaks both `quest check` and `quest lint`, and `quest init` heals it.
+	writeFileSync(join(dir, ".editorconfig"), "# Managed by quest init\nroot = false\n");
+	expect(runCli(["--root", dir, "check"]).code).toBe(1);
+	expect(runCli(["--root", dir, "lint"]).code).toBe(1);
+	expect(runCli(["--root", dir, "init"]).code).toBe(0);
+	expect(runCli(["--root", dir, "check"]).code).toBe(0);
+	expect(runCli(["--root", dir, "lint"]).code).toBe(0);
+});

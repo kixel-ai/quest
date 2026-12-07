@@ -75,7 +75,9 @@ import { type ForgeDependencies, forgeFor, KixelQuestForge } from "./forge";
 import { PENDING_MS } from "./admission";
 import { push as cachePush, realNix } from "./cache-push";
 import { fmt } from "./fmt";
+import { formatLintFinding, lintRepo } from "./lint";
 import { mise } from "./mise";
+import { scaffoldRepo } from "./scaffold";
 import { gate } from "./gate";
 import { manifestProblems, nativeOs, test as runTests, workingTree } from "./test";
 import { gitHubDependencies, pullRequest, readRemote, remoteRepository, requireRemote } from "./github";
@@ -562,6 +564,23 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 					return 1;
 				},
 			);
+		});
+
+	program
+		.command("lint")
+		.summary("Check static repository hygiene and shared config invariants")
+		.description(
+			"Run static repository hygiene checks (em dashes, oversized or compiled binaries, " +
+				"managed config drift, repo config invariants, and auto-detected Rust invariants) and exit non-zero on any finding.",
+		)
+		.action(() => {
+			const findings = lintRepo(root());
+			if (findings.length === 0) {
+				print("quest: lint passed");
+				return;
+			}
+			for (const finding of findings) warn(formatLintFinding(finding));
+			code = 1;
 		});
 
 	program
@@ -3290,11 +3309,45 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 
 	program
 		.command("init")
-		.description("Install skill stubs, a quest root, agent pointers, and the merge driver for this repository")
-		.action(() => {
-			const changes = init(root());
+		.description(
+			"Install skill stubs, a quest root, agent pointers, optional managed configs, and the merge driver",
+		)
+		.option("--configs", "Also write and track Quest-managed repo configs (auto-detected from root manifests)")
+		.option("--force", "Overwrite existing unmanaged config files when syncing with --configs")
+		.action((options: { configs?: boolean; force?: boolean }) => {
+			const changes = init(root(), { configs: options.configs, force: options.force });
 			for (const line of theme ? theme.init(changes) : changes) print(line);
 		});
+
+	program
+		.command("new <directory>")
+		.summary("Create a new repository with Quest's drift-free flake, CI, and managed configs")
+		.description(
+			"Bootstrap a new repository in <directory> wired to quest.lib.mkFlake, quest.toml, " +
+				"and Quest-managed configs (auto-detected from root manifests so setup cannot drift).",
+		)
+		.option("--rust", "Include Rust starter files (Cargo.toml, rust-toolchain.toml, nextest, deny, taplo)")
+		.option("--ts", "Include TypeScript/Bun starter files (package.json, biome.jsonc, tsconfig.json)")
+		.option("--python", "Include Python/uv starter files (pyproject.toml, py.typed)")
+		.option("--name <name>", "Repository and package name (defaults to directory basename)")
+		.option("--description <text>", "Short repository description")
+		.option("--no-git", "Skip running `git init -b main`")
+		.action(
+			(
+				directory: string,
+				options: {
+					rust?: boolean;
+					ts?: boolean;
+					python?: boolean;
+					name?: string;
+					description?: string;
+					git?: boolean;
+				},
+			) => {
+				const files = scaffoldRepo(directory, options);
+				for (const file of files) print(file);
+			},
+		);
 
 	program
 		.command("uninstall")
@@ -3310,7 +3363,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		for (let c: Command | null = action; c && c !== program; c = c.parent) names.unshift(c.name());
 		attributeGitHubRequests(names.join(" "));
 		// `setup` and `hook` act on the user's settings, and every session waits on `hook`.
-		if (action.parent !== program || !["init", "uninstall", "setup", "hook"].includes(action.name())) heal(root());
+		if (action.parent !== program || !["init", "uninstall", "setup", "hook", "new"].includes(action.name()))
+			heal(root());
 	});
 
 	try {

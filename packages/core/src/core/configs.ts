@@ -1,0 +1,476 @@
+// Auto-detected managed repository configs and repo-owned config invariant checks.
+// Pure like the rest of core: reads everything through `Checkout` with no Node APIs.
+
+import { parse as parseToml } from "smol-toml";
+import { type Checkout, type InitChange, InitRefused, lines, newline } from "./init";
+
+/** First-line marker identifying files owned by `quest init`, so drift checks and upgrades know they are managed. */
+export const MANAGED_MARKER = "Managed by quest init";
+
+/** Normalized LF attribute line managed alongside `quest/** merge=quest`. */
+export const LF_ATTRIBUTES_LINE = "* text=auto eol=lf";
+
+/** Capabilities auto-detected from a repository's root manifests. */
+export interface DetectedRepo {
+	readonly rust: boolean;
+	readonly ts: boolean;
+	readonly biome: boolean;
+	readonly python: boolean;
+	readonly nix: boolean;
+	readonly github: boolean;
+}
+
+/** Detect languages and infrastructure from root manifests alone, matching `quest.lib.mkFlake`. */
+export function detectRepo(repo: Checkout): DetectedRepo {
+	return {
+		rust: repo.stat("Cargo.toml") === "file",
+		ts: repo.stat("package.json") === "file" || repo.stat("tsconfig.json") === "file",
+		biome: repo.stat("biome.jsonc") === "file" || repo.stat("biome.json") === "file",
+		python: repo.stat("pyproject.toml") === "file",
+		nix: repo.stat("flake.nix") === "file",
+		github: repo.stat(".github/workflows") === "dir" || repo.stat(".github") === "dir",
+	};
+}
+
+const HASH_HEADER = `# ${MANAGED_MARKER}; edit upstream in kixel-ai/quest.\n`;
+const JSONC_HEADER = `// ${MANAGED_MARKER}; edit upstream in kixel-ai/quest.\n`;
+
+/** Canonical `.editorconfig` shared across repositories. */
+export const EDITORCONFIG = `${HASH_HEADER}root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+trim_trailing_whitespace = true
+insert_final_newline = true
+indent_style = tab
+indent_size = 4
+max_line_length = 120
+
+[*.{yml,yaml,md,nix}]
+indent_style = space
+indent_size = 2
+
+[{*.sh,.envrc}]
+indent_style = space
+indent_size = 4
+switch_case_indent = true
+
+[{node_modules,target,dist,.venv,.direnv,.worktrees,.tmp}/**]
+ignore = true
+`;
+
+/** Canonical `.envrc` loading the Nix flake via pinned nix-direnv. */
+export const ENVRC = `${HASH_HEADER}# Opt in with \`direnv allow\`, or use \`nix develop\` directly.
+if ! has nix_direnv_version || ! nix_direnv_version 3.1.0; then
+    source_url "https://raw.githubusercontent.com/nix-community/nix-direnv/3.1.0/direnvrc" "sha256-yMJ2OVMzrFaDPn7q8nCBZFRYpL/f0RcHzhmw/i6btJM="
+fi
+use flake
+`;
+
+/** Canonical `.rustfmt.toml` shared across Rust repositories. */
+export const RUSTFMT = `${HASH_HEADER}hard_tabs = true
+max_width = 120
+`;
+
+/** Canonical `.quest/biome.jsonc` base extended by root `biome.jsonc`. */
+export const BIOME_BASE = `${JSONC_HEADER}{
+	"vcs": {
+		"enabled": true,
+		"clientKind": "git",
+		"useIgnoreFile": true
+	},
+	"formatter": {
+		"lineWidth": 120,
+		"indentStyle": "tab",
+		"indentWidth": 4,
+		"lineEnding": "lf"
+	},
+	"files": {
+		"includes": ["**", "!!**/target", "!!**/.worktrees", "!!**/.claude/worktrees", "!!**/.direnv"]
+	},
+	"linter": {
+		"rules": {
+			"suspicious": {
+				"noImportCycles": {
+					"level": "error",
+					"options": {
+						"ignoreTypes": true
+					}
+				}
+			},
+			"nursery": {
+				"noFloatingPromises": "error",
+				"noMisusedPromises": "error",
+				"useExhaustiveSwitchCases": "error"
+			}
+		}
+	},
+	"css": {
+		"parser": {
+			"tailwindDirectives": true
+		}
+	},
+	"markdown": {
+		"formatter": {
+			"enabled": false
+		}
+	},
+	"yaml": {
+		"formatter": {
+			"enabled": false
+		}
+	}
+}
+`;
+
+/** Canonical `.quest/tsconfig.json` base extended by root `tsconfig.json`. */
+export const TSCONFIG_BASE = `${JSONC_HEADER}{
+	"compilerOptions": {
+		"target": "esnext",
+		"module": "esnext",
+		"moduleResolution": "bundler",
+		"rewriteRelativeImportExtensions": true,
+		"declaration": true,
+		"declarationMap": true,
+		"stripInternal": true,
+		"isolatedModules": true,
+		"sourceMap": true,
+		"inlineSources": true,
+		"allowUnreachableCode": false,
+		"allowUnusedLabels": false,
+		"alwaysStrict": true,
+		"noFallthroughCasesInSwitch": true,
+		"noImplicitAny": true,
+		"noImplicitOverride": true,
+		"noImplicitReturns": true,
+		"noImplicitThis": true,
+		"noUnusedLocals": true,
+		"noUnusedParameters": true,
+		"strict": true,
+		"strictBindCallApply": true,
+		"strictBuiltinIteratorReturn": true,
+		"strictFunctionTypes": true,
+		"strictNullChecks": true,
+		"strictPropertyInitialization": true,
+		"useUnknownInCatchVariables": true,
+		"erasableSyntaxOnly": true,
+		"skipLibCheck": true
+	}
+}
+`;
+
+/** Canonical `.github/actionlint.yaml` baseline. */
+export const ACTIONLINT = `${HASH_HEADER}self-hosted-runner:
+  labels:
+    - quest-queue
+    - public
+`;
+
+/** Canonical `.github/zizmor.yml` baseline. */
+export const ZIZMOR = `${HASH_HEADER}rules:
+  # actionlint rejects \`$/\` self-repository references that zizmor suggests.
+  self-repository:
+    disable: true
+`;
+
+/** Every managed config path Quest can own, for opt-in detection and stale cleanup. */
+const ALL_MANAGED_PATHS = [
+	".editorconfig",
+	".envrc",
+	".rustfmt.toml",
+	".quest/biome.jsonc",
+	".quest/tsconfig.json",
+	".github/actionlint.yaml",
+	".github/zizmor.yml",
+] as const;
+
+/** Managed files that live under `.quest/` and are removed when their language is no longer present. */
+const QUEST_DIR_MANAGED = [".quest/biome.jsonc", ".quest/tsconfig.json"] as const;
+
+/** The managed config files applicable to `detected`. */
+export function managedConfigFiles(detected: DetectedRepo): { path: string; content: string }[] {
+	const files: { path: string; content: string }[] = [{ path: ".editorconfig", content: EDITORCONFIG }];
+	if (detected.nix) files.push({ path: ".envrc", content: ENVRC });
+	if (detected.rust) files.push({ path: ".rustfmt.toml", content: RUSTFMT });
+	if (detected.biome) files.push({ path: ".quest/biome.jsonc", content: BIOME_BASE });
+	if (detected.ts) files.push({ path: ".quest/tsconfig.json", content: TSCONFIG_BASE });
+	if (detected.github) {
+		files.push({ path: ".github/actionlint.yaml", content: ACTIONLINT });
+		files.push({ path: ".github/zizmor.yml", content: ZIZMOR });
+	}
+	return files;
+}
+
+/** Whether `content` carries Quest's managed-file marker on its first line. */
+export function isManagedContent(content: string): boolean {
+	const first = lines(content)[0] ?? "";
+	return first.includes(MANAGED_MARKER);
+}
+
+/** Whether `repo` has opted into Quest-managed configs (via `.quest/` or any managed config header). */
+export function hasManagedConfigs(repo: Checkout): boolean {
+	if (repo.stat(".quest") === "dir") return true;
+	return ALL_MANAGED_PATHS.some((path) => repo.stat(path) === "file" && isManagedContent(repo.read(path)));
+}
+
+/**
+ * Compute managed config writes/removals for `repo`, auto-detecting languages from root manifests.
+ * Returns `[]` unless `options.enable` is set or the repository already uses managed configs.
+ * Refuses to overwrite an unmanaged file unless `options.force` is set.
+ */
+export function planManagedConfigs(repo: Checkout, options: { enable?: boolean; force?: boolean } = {}): InitChange[] {
+	if (!options.enable && !hasManagedConfigs(repo)) return [];
+	const detected = detectRepo(repo);
+	const desired = managedConfigFiles(detected);
+	const desiredPaths = new Set(desired.map((file) => file.path));
+	const changes: InitChange[] = [];
+
+	for (const { path, content } of desired) {
+		const kind = repo.lstat(path);
+		if (kind !== null && kind !== "file") {
+			throw new InitRefused(path, `${path} is not a file; remove or rename it before running \`quest init\``);
+		}
+		if (kind === "file") {
+			const existing = repo.read(path);
+			if (existing.replaceAll("\r\n", "\n") === content) continue;
+			if (!isManagedContent(existing) && !options.force) {
+				throw new InitRefused(
+					path,
+					`${path} exists and is not managed by quest; run \`quest init --configs --force\` to replace it`,
+				);
+			}
+			changes.push({ path, content: content.replaceAll("\n", newline(existing)) });
+		} else {
+			changes.push({ path, content });
+		}
+	}
+
+	// Remove stale `.quest/` managed files when their language manifest is removed.
+	for (const path of QUEST_DIR_MANAGED) {
+		if (desiredPaths.has(path)) continue;
+		if (repo.lstat(path) === "file" && isManagedContent(repo.read(path))) {
+			changes.push({ path, content: null });
+		}
+	}
+
+	// Ensure normalized LF line endings in `.gitattributes`.
+	if (repo.lstat(".gitattributes") === null || repo.stat(".gitattributes") === "file") {
+		const existing = repo.stat(".gitattributes") === "file" ? repo.read(".gitattributes") : "";
+		if (!lines(existing).some((line) => line.trim() === LF_ATTRIBUTES_LINE)) {
+			const eol = newline(existing);
+			const next =
+				existing === ""
+					? `${LF_ATTRIBUTES_LINE}${eol}`
+					: `${existing.endsWith("\n") ? existing : `${existing}${eol}`}${LF_ATTRIBUTES_LINE}${eol}`;
+			changes.push({ path: ".gitattributes", content: next });
+		}
+	}
+
+	return changes;
+}
+
+const FIX_CONFIGS = "run `quest init` and commit the result";
+
+/** Managed config drift findings for `repo` (empty when the repository has not opted into managed configs). */
+export function configDriftFindings(repo: Checkout): string[] {
+	if (!hasManagedConfigs(repo)) return [];
+	let changes: InitChange[];
+	try {
+		changes = planManagedConfigs(repo);
+	} catch (error) {
+		if (error instanceof InitRefused) return [error.message];
+		throw error;
+	}
+	return changes.map(({ path, content }) => {
+		const why =
+			content === null
+				? "is a stale managed config"
+				: repo.stat(path) !== null
+					? "has drifted from quest's managed config"
+					: "is missing";
+		return `${path}: ${why}; ${FIX_CONFIGS}`;
+	});
+}
+
+type Table = Record<string, unknown>;
+const isTable = (value: unknown): value is Table =>
+	typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** Strip line and block comments from JSONC so we can inspect `extends` without a full JSONC parser. */
+function stripJsoncComments(text: string): string {
+	let out = "";
+	let inString = false;
+	let escaped = false;
+	for (let i = 0; i < text.length; i++) {
+		const ch = text[i]!;
+		const next = text[i + 1];
+		if (inString) {
+			out += ch;
+			if (escaped) escaped = false;
+			else if (ch === "\\") escaped = true;
+			else if (ch === '"') inString = false;
+			continue;
+		}
+		if (ch === '"') {
+			inString = true;
+			out += ch;
+		} else if (ch === "/" && next === "/") {
+			while (i < text.length && text[i] !== "\n") i++;
+			if (i < text.length) out += "\n";
+		} else if (ch === "/" && next === "*") {
+			i += 2;
+			while (i < text.length && !(text[i] === "*" && text[i + 1] === "/")) i++;
+			i++;
+		} else {
+			out += ch;
+		}
+	}
+	// Allow trailing commas in JSONC objects/arrays.
+	return out.replace(/,(\s*[}\]])/g, "$1");
+}
+
+function parseJsonc(text: string): unknown {
+	return JSON.parse(stripJsoncComments(text));
+}
+
+function extendsIncludes(parsed: unknown, target: string): boolean {
+	if (!isTable(parsed)) return false;
+	const ext = parsed.extends;
+	if (typeof ext === "string") return ext === target || ext === target.replace(/^\.\//, "");
+	if (Array.isArray(ext))
+		return ext.some(
+			(item) => typeof item === "string" && (item === target || item === target.replace(/^\.\//, "")),
+		);
+	return false;
+}
+
+/**
+ * Check invariants on repo-owned configs (files that cannot be purely overwritten because repos customize them).
+ * Auto-detects applicable checks from root manifests.
+ */
+export function configInvariantFindings(repo: Checkout): string[] {
+	const detected = detectRepo(repo);
+	const problems: string[] = [];
+
+	if (detected.rust) {
+		if (repo.stat("rustfmt.toml") === "file") {
+			problems.push(
+				repo.stat(".rustfmt.toml") === "file"
+					? "rustfmt.toml: duplicates .rustfmt.toml; remove rustfmt.toml"
+					: "rustfmt.toml: rename to .rustfmt.toml so Rust formatting config is consistent across repositories",
+			);
+		}
+		try {
+			const cargo = parseToml(repo.read("Cargo.toml")) as Table;
+			const isWorkspace = isTable(cargo.workspace);
+			const lints = isWorkspace ? (cargo.workspace as Table).lints : cargo.lints;
+			const clippy = isTable(lints) ? lints.clippy : undefined;
+			if (!isTable(clippy) || !("allow_attributes_without_reason" in clippy)) {
+				const table = isWorkspace ? "[workspace.lints.clippy]" : "[lints.clippy]";
+				problems.push(`Cargo.toml: set \`allow_attributes_without_reason = "warn"\` under ${table}`);
+			}
+			const profile = isTable(cargo.profile) ? cargo.profile : undefined;
+			const dev = isTable(profile?.dev) ? (profile.dev as Table) : undefined;
+			if (dev?.debug !== "line-tables-only") {
+				problems.push(
+					'Cargo.toml: set `debug = "line-tables-only"` under [profile.dev] to keep debug builds compact',
+				);
+			}
+		} catch (error) {
+			problems.push(`Cargo.toml: cannot parse TOML: ${error instanceof Error ? error.message : String(error)}`);
+		}
+
+		if (repo.stat(".config/nextest.toml") === "file") {
+			try {
+				const nextest = parseToml(repo.read(".config/nextest.toml")) as Table;
+				const def =
+					isTable(nextest.profile) && isTable((nextest.profile as Table).default)
+						? ((nextest.profile as Table).default as Table)
+						: undefined;
+				if (!def || def.retries !== 0) {
+					problems.push(
+						".config/nextest.toml: set `retries = 0` under [profile.default] so flaky tests fail loudly",
+					);
+				}
+				const slow = def?.["slow-timeout"];
+				if (!isTable(slow) || typeof slow["terminate-after"] !== "number") {
+					problems.push(
+						'.config/nextest.toml: set `slow-timeout = { period = "30s", terminate-after = 2 }` under [profile.default] so hung tests terminate',
+					);
+				}
+			} catch (error) {
+				problems.push(
+					`.config/nextest.toml: cannot parse TOML: ${error instanceof Error ? error.message : String(error)}`,
+				);
+			}
+		} else if (hasManagedConfigs(repo)) {
+			problems.push(
+				".config/nextest.toml: missing nextest configuration (set retries = 0 and slow-timeout with terminate-after)",
+			);
+		}
+
+		if (repo.stat("deny.toml") === "file") {
+			try {
+				const deny = parseToml(repo.read("deny.toml")) as Table;
+				const advisories = isTable(deny.advisories) ? deny.advisories : undefined;
+				const bans = isTable(deny.bans) ? deny.bans : undefined;
+				const sources = isTable(deny.sources) ? deny.sources : undefined;
+				if (advisories?.yanked !== "deny") problems.push('deny.toml: set `yanked = "deny"` under [advisories]');
+				if (bans?.wildcards !== "deny") problems.push('deny.toml: set `wildcards = "deny"` under [bans]');
+				if (sources?.["unknown-registry"] !== "deny")
+					problems.push('deny.toml: set `unknown-registry = "deny"` under [sources]');
+				if (sources?.["unknown-git"] !== "deny")
+					problems.push('deny.toml: set `unknown-git = "deny"` under [sources]');
+			} catch (error) {
+				problems.push(
+					`deny.toml: cannot parse TOML: ${error instanceof Error ? error.message : String(error)}`,
+				);
+			}
+		}
+	}
+
+	if (detected.biome && repo.stat(".quest/biome.jsonc") === "file") {
+		const path = repo.stat("biome.jsonc") === "file" ? "biome.jsonc" : "biome.json";
+		try {
+			if (!extendsIncludes(parseJsonc(repo.read(path)), "./.quest/biome.jsonc")) {
+				problems.push(`${path}: extend \`./.quest/biome.jsonc\` so Biome rules stay in sync with quest`);
+			}
+		} catch (error) {
+			problems.push(`${path}: cannot parse JSONC: ${error instanceof Error ? error.message : String(error)}`);
+		}
+	}
+
+	if (detected.ts && repo.stat("tsconfig.json") === "file" && repo.stat(".quest/tsconfig.json") === "file") {
+		try {
+			if (!extendsIncludes(parseJsonc(repo.read("tsconfig.json")), "./.quest/tsconfig.json")) {
+				problems.push(
+					"tsconfig.json: extend `./.quest/tsconfig.json` so TypeScript compiler flags stay in sync with quest",
+				);
+			}
+		} catch (error) {
+			problems.push(
+				`tsconfig.json: cannot parse JSONC: ${error instanceof Error ? error.message : String(error)}`,
+			);
+		}
+	}
+
+	if (detected.github && repo.stat(".github/dependabot.yml") === "file") {
+		const dep = repo.read(".github/dependabot.yml");
+		if (!/^\s*cooldown:/m.test(dep)) {
+			problems.push(".github/dependabot.yml: configure a `cooldown` (for example `default-days: 7`) on updates");
+		}
+		if (
+			detected.nix &&
+			/nixpkgs\.follows\s*=\s*"quest\/nixpkgs"/.test(repo.read("flake.nix")) &&
+			/package-ecosystem:\s*["']?nix["']?/.test(dep) &&
+			!/dependency-name:\s*["']?nixpkgs["']?/.test(dep)
+		) {
+			problems.push(
+				".github/dependabot.yml: ignore `nixpkgs` under the `nix` ecosystem because flake.nix follows `quest/nixpkgs`",
+			);
+		}
+	}
+
+	return problems;
+}

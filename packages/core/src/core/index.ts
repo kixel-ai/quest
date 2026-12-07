@@ -154,6 +154,25 @@ export {
 	planAudits,
 	planInit,
 } from "./init";
+export {
+	ACTIONLINT,
+	BIOME_BASE,
+	type DetectedRepo,
+	EDITORCONFIG,
+	ENVRC,
+	LF_ATTRIBUTES_LINE,
+	MANAGED_MARKER,
+	RUSTFMT,
+	TSCONFIG_BASE,
+	ZIZMOR,
+	configDriftFindings,
+	configInvariantFindings,
+	detectRepo,
+	hasManagedConfigs,
+	isManagedContent,
+	managedConfigFiles,
+	planManagedConfigs,
+} from "./configs";
 export { BaseMerges, type History, type TreeEntry } from "./base-merge";
 export { LEVELS, type Level, parser } from "./parse";
 export { type Chunk, type Clean, type Conflict, LABELS, merge, render, resolveConflicts } from "./merge";

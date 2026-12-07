@@ -24,12 +24,14 @@ import {
 	type Kind,
 	REFERENCE_MARKER,
 	SKILL_DIRS,
+	configDriftFindings,
 	installedStubs,
 	lines,
 	newline,
 	InitRefused,
 	planAudits,
 	planInit,
+	planManagedConfigs,
 } from "@kixel-ai/quest-core/core";
 import { git } from "./git";
 import { DRIVER, OLD_DRIVERS } from "./resolve";
@@ -38,13 +40,25 @@ import { SKILLS } from "./skills";
 export { ATTRIBUTES_LINE, REFERENCE_LINE } from "@kixel-ai/quest-core/core";
 
 /**
- * Install Quest stubs and markers under `root`. Returns the paths it changed, relative to `root`.
+ * Install Quest stubs, markers, and (when opted in or already present) auto-detected managed configs under `root`.
+ * Returns the paths it changed, relative to `root`.
  * A conflict throws before anything is written, so a refused init leaves the repository as it was.
  */
-export function init(root: string): string[] {
+export function init(root: string, options: { configs?: boolean; force?: boolean } = {}): string[] {
 	const repo = checkout(root);
-	const changes = [...planInit(repo, SKILLS), ...planAudits(repo)];
-	for (const { path, content } of changes) {
+	const base = [...planInit(repo, SKILLS), ...planAudits(repo)];
+	const staged = new Map(base.map((change) => [change.path, change.content]));
+	const overlay: Checkout = {
+		lstat: (path) => (staged.has(path) ? (staged.get(path) === null ? null : "file") : repo.lstat(path)),
+		stat: (path) => (staged.has(path) ? (staged.get(path) === null ? null : "file") : repo.stat(path)),
+		read: (path) => (staged.has(path) ? (staged.get(path) ?? "") : repo.read(path)),
+		list: (path) => repo.list(path),
+		real: (path) => repo.real(path),
+	};
+	const managed = planManagedConfigs(overlay, { enable: options.configs, force: options.force });
+	const merged = new Map<string, string | null>();
+	for (const change of [...base, ...managed]) merged.set(change.path, change.content);
+	for (const [path, content] of merged) {
 		if (content === null) {
 			rmSync(join(root, path));
 			removeIfEmpty(dirname(join(root, path)));
@@ -54,7 +68,12 @@ export function init(root: string): string[] {
 		}
 	}
 	register(root);
-	return changes.map((change) => change.path);
+	return [...merged.keys()];
+}
+
+/** Exported checkout adapter for CLI commands checking config invariants. */
+export function repoCheckout(root: string): Checkout {
+	return checkout(root);
 }
 
 /** The checkout under `root`, as the core's file plan reads it. */
@@ -231,7 +250,7 @@ function removeLine(root: string, path: string, marker: string): boolean {
  */
 export function stubFindings(root: string): string[] {
 	const repo = checkout(root);
-	return [...skillFindings(repo), ...auditFindings(repo)];
+	return [...skillFindings(repo), ...auditFindings(repo), ...configDriftFindings(repo)];
 }
 
 const FIX = "run the repository's pinned `quest init` and commit the result";

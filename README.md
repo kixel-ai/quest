@@ -2254,6 +2254,34 @@ It adds to what `perSystem` returns, for each of `systems` (`x86_64-linux`,
   included, on the flake's source; a `checks` entry of the same name replaces
   it.
 
+## Bootstrap and keep shared configs in sync
+
+`quest new <directory>` bootstraps a fresh repository wired directly to
+`quest.lib.mkFlake`, `quest.toml`, `justfile`, `AGENTS.md`, `CONTRIBUTING.md`,
+`RISK.md`, `.github/dependabot.yml`, and `.github/workflows/nix-cache.yml`,
+with starter manifests for `--rust`, `--ts`, and `--python`, and runs
+`quest init --configs`:
+
+```sh
+quest new my-project --rust --ts
+```
+
+`quest init --configs` (pass `--force` to adopt existing hand-written files)
+writes Quest-managed shared configs auto-detected from root manifests
+(`.editorconfig`, `.envrc`, `.rustfmt.toml`, `.gitattributes`,
+`.github/actionlint.yaml`, `.github/zizmor.yml`, and `.quest/biome.jsonc` /
+`.quest/tsconfig.json` bases extended by root configs). Once opted in, plain
+`quest init` keeps them in sync across `quest` upgrades and `quest check` fails
+if any managed file drifts or becomes stale.
+
+`quest lint` checks managed config drift, repo-owned config invariants
+(`Cargo.toml` lints and dev profile, `.config/nextest.toml`, `deny.toml`,
+`biome.jsonc`/`tsconfig.json` `extends`, `.github/dependabot.yml`), and static
+hygiene rules (em dashes outside lockfiles, compiled artifacts and binary
+fixtures over 500 KiB with `.quest/large-files.allow`, and Rust `#[doc(hidden)]`,
+`env!("CARGO_MANIFEST_DIR")` outside `include!`, `set_var`/`remove_var`, and
+tracked `[patch]` overrides).
+
 `devShells.default` and `formatter` are always these; `perSystem` adds other
 shells and outputs. A flake that calls `pkgs.mkShell` itself runs the same
 hook last:
