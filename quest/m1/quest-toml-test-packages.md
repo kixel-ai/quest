@@ -6,6 +6,8 @@ Replace `quest.toml`'s `test-server` and `test-cache` with one `test-packages` t
 
 ## Plan
 
+Verified 2026-12-07 (maintainer, `/quest-run`): the merge host's installed `quest` and both land hosts' `quest` (the `nixos` and `fedora` roles) run `quest` `8781233`, which includes #1454's merge commit `d0f1c0eb`, so they parse `workspace = "js"`.
+
 Restore the migration from #1454's head `6da957bc038491d09ce9c1e7b35ab9cb704bec29`. It branched from main at `005acfec4`, before [#1465](https://github.com/kixel-ai/quest/pull/1465) moved `nix/` from `[repo] invalidate_all` to `[repo] shell`, so take its change as `git diff 005acfec4 6da957bc0 -- quest.toml justfile packages/cache/package.json packages/server/package.json packages/server/test/schema.test.ts` and apply it atop current main (a diff against main would undo #1465), keeping `shell = ["nix/"]` and its comment:
 
 - `test-packages` (`workspace = "js"`) replaces `test-server` and `test-cache`, running `NODE_BIN="$(command -v node)" bun run --elide-lines=0 $QUEST_BUN_FILTERS test`. It has no `paths`: any change selects the task and package selection narrows it. Bun's test preload files (`test/preload.ts`, `test/state.ts`, `test/temp.ts`, `test/budget.ts`) go in `inputs`, since they are no source's import.
@@ -17,7 +19,3 @@ Restore the migration from #1454's head `6da957bc038491d09ce9c1e7b35ab9cb704bec2
 - `just test` and the no-Nix `just gate` still pass task names through `--only` (the latter with `--no-cache`), and `--only` takes every unit of a workspace task, so an uncached edit to only `packages/cache/README.md` would run the server's ClickHouse suite, which `test-server`'s paths skipped. Keep diff-scoped package selection there too: have `_test` hand `quest test` the picked tasks without widening to every unit, and if `quest test --only` cannot, make it keep a workspace task's diff-selected units, in this quest, before landing the migration.
 
 Tests: `just gate`, `just check`, and `just test` pass. A second `just test` takes per-package cache hits for both `test-packages:@kixel-ai/quest-cache` and `test-packages:@kixel-ai/quest-server`. A first run batches both packages in one `bun run --filter` invocation and records two passes. Editing only `packages/cache/README.md` with `--base HEAD` (through `quest test`, `just test`, and the no-Nix `just gate`) logs `test-packages selects 1 of 2 packages` and runs only the cache package. `quest check` with the merge and land hosts' installed CLI passes on the head.
-
-## Waiting
-
-- Maintainer (action): confirm that the installed `quest` on the merge and land hosts includes #1454's merge commit, by checking that `quest --version` names a build at or after it, or that `quest --root <checkout of #1454's head 6da957bc0, whose `quest.toml` has `workspace = "js"`> check` passes there (a checkout without the migrated manifest passes whether or not the CLI can parse it). Otherwise those hosts refuse this quest's `quest.toml`.
