@@ -85,10 +85,10 @@ const IDS = (tag: string) =>
 const CROSS_REPLY = `JSON.stringify({ rulings: ${IDS("peer-findings")}.map((id) => ({ id, verdict: JSON.parse(process.env.FAKE_CROSS ?? "{}")[id] ?? "agree", reason: "Checked src/lib.ts:2." })) })`;
 
 /**
- * A tiebreaker's reply: each disputed finding dismissed as reversible and no redesign, or as FAKE_TIEBREAK, a JSON
- * object of `verdict`, `irreversible`, and `redesign`, says for every one.
+ * A tiebreaker's reply: each disputed finding dismissed as reversible, no recommendation, and no redesign, or as
+ * FAKE_TIEBREAK, a JSON object of `verdict`, `irreversible`, `recommendation`, and `redesign`, says for every one.
  */
-const TIEBREAK_REPLY = `(() => { const t = JSON.parse(process.env.FAKE_TIEBREAK ?? "{}"); return JSON.stringify({ rulings: ${IDS("disputed-findings")}.map((id) => ({ id, verdict: t.verdict ?? "dismiss", irreversible: t.irreversible ?? false, reason: "The refutation holds at src/lib.ts:2." })), redesign: t.redesign ?? { needed: false, reason: "" } }); })()`;
+const TIEBREAK_REPLY = `(() => { const t = JSON.parse(process.env.FAKE_TIEBREAK ?? "{}"); return JSON.stringify({ rulings: ${IDS("disputed-findings")}.map((id) => ({ id, verdict: t.verdict ?? "dismiss", irreversible: t.irreversible ?? false, reason: "The refutation holds at src/lib.ts:2." })), recommendation: t.recommendation ?? null, redesign: t.redesign ?? { needed: false, reason: "" } }); })()`;
 
 const RISK_REPLY = `(stdin.includes("<peer-findings>") ? ${CROSS_REPLY} : stdin.includes("<disputed-findings>") ? ${TIEBREAK_REPLY} : process.env.FAKE_ASK ?? JSON.stringify(process.env.FAKE_RISK ? JSON.parse(process.env.FAKE_RISK) : { tier: "low", reason: "It changes what the library returns." }))`;
 
