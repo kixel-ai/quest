@@ -246,6 +246,10 @@ test("import requires write access, triages adversarially one prompt per issue, 
 	expect(body).toMatch(/into `Plan`, `Fix`, or `Close` \(no `Leave open` bucket/);
 	expect(body).toMatch(/Give each issue its own self-contained question/);
 	expect(body).toMatch(/batching pending issues into multi-question calls/);
+	expect(body).toMatch(/Check each author's status against the repository.*never a guess/);
+	expect(body).toMatch(/flag every issue whose author is external or unconfirmed/);
+	expect(body).toMatch(/in its own single-issue call, never batched with maintainer or agent issues/);
+	expect(body).toMatch(/one compact paragraph a user reads without scrolling.*no `Verified:` list/);
 	expect(body).not.toMatch(/in one batch/);
 	expect(body).toMatch(/without a planning PR only when an existing quest already lists it in `## Closes`/);
 	expect(body).toMatch(/if declined, leave it open unlabeled and report it in the summary/);
