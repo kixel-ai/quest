@@ -2,8 +2,9 @@
 // any OS, even when a test times out, the run is signalled, or Windows holds a file open past its test.
 //
 // scripts/test.ts makes the run's parent and removes it when the run ends or is signalled; a bare `bun test`
-// instead makes one per process in `makeTemp`, which test/state.ts removes after its last file or on a signal.
-// Each start first removes the parents of runs that exited without cleaning up, such as one killed outright.
+// instead makes one per process in `makeTemp`, which test/state.ts removes after its last file. A bare run takes no
+// signal listeners, since tests may signal their own process. Each start first removes the parents of runs that
+// exited without cleaning up, such as one killed outright or an interrupted bare run.
 
 import { mkdtempSync, readdirSync, realpathSync, rmSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
@@ -79,29 +80,14 @@ export function create(parent = tmpdir()): string {
 	);
 }
 
-const SIGNALS = ["SIGHUP", "SIGINT", "SIGTERM"] as const;
-
 /**
  * Make a run parent owned by this process and name it in the environment, so the processes it starts inherit it.
- * The returned function removes it; a signal removes it too, then ends the process as it would have without this.
+ * The returned function removes it.
  */
 function own(): () => void {
 	const run = create();
 	process.env[RUN_TEMP] = run;
-	const listeners = SIGNALS.map((signal) => {
-		const listener = () => {
-			try {
-				remove([run]);
-			} catch (error) {
-				process.stderr.write(`${error}\n`);
-			}
-			setImmediate(() => process.kill(process.pid, signal));
-		};
-		process.once(signal, listener);
-		return [signal, listener] as const;
-	});
 	return () => {
-		for (const [signal, listener] of listeners) process.off(signal, listener);
 		if (process.env[RUN_TEMP] === run) delete process.env[RUN_TEMP];
 		remove([run]);
 	};
@@ -127,11 +113,31 @@ export function releaseFallback(): void {
 	release?.();
 }
 
+const SIGNALS = ["SIGHUP", "SIGINT", "SIGTERM"] as const;
+
 /**
  * The runner's setup (scripts/test.ts): makes the run's parent for its workers, and removes it when the run ends or
- * is signalled. On Linux and macOS, test/fixers.ts.s signal listener, registered first, kills the workers before this
- * one removes the directory; elsewhere, or in a live run, a worker may still be writing, so removal can fail loudly.
+ * is signalled, then ends the process as the signal would have. On Linux and macOS, test/fixers.ts's signal
+ * listener, registered first, kills the workers before this one removes the directory; elsewhere, or in a live run,
+ * a worker may still be writing, so removal can fail loudly.
  */
 export default function setup(): () => void {
-	return own();
+	const release = own();
+	const run = process.env[RUN_TEMP]!;
+	const listeners = SIGNALS.map((signal) => {
+		const listener = () => {
+			try {
+				remove([run]);
+			} catch (error) {
+				process.stderr.write(`${error}\n`);
+			}
+			setImmediate(() => process.kill(process.pid, signal));
+		};
+		process.once(signal, listener);
+		return [signal, listener] as const;
+	});
+	return () => {
+		for (const [signal, listener] of listeners) process.off(signal, listener);
+		release();
+	};
 }
