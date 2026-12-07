@@ -3,6 +3,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { implementerLine, sessionWriter } from "../packages/cli/src/implementer";
+import { saveRouting } from "../packages/cli/src/routing";
 import type { Session, Spent } from "../packages/cli/src/usage";
 import { tempDir } from "./fixture";
 
@@ -162,12 +163,36 @@ describe("sessionWriter", () => {
 		expect(implementerLine(writer)).toBe("Implementer: Claude Code, claude-sonnet-5-5, high");
 	});
 
+	test("reads a routed Antigravity session when ANTIGRAVITY_CONVERSATION_ID is set", () => {
+		const state = tempDir();
+		const env = { XDG_STATE_HOME: state, ANTIGRAVITY_CONVERSATION_ID: "conv-1" };
+		saveRouting(env, "agy", "conv-1", {
+			size: "M",
+			picked: { harness: "agy", model: "gemini-4-neon", effort: "high" },
+			arm: null,
+			cohort: null,
+			passed: [],
+		});
+		const writer = sessionWriter({ env, home: tempDir(), sessions: () => null });
+		expect(writer).toEqual({
+			harness: "agy",
+			session: "conv-1",
+			spent: { model: "gemini-4-neon", effort: "high" },
+		});
+		expect(implementerLine(writer)).toBe("Implementer: Antigravity, gemini-4-neon, high");
+	});
+
 	test("fails loudly rather than guess", () => {
 		const home = tempDir();
 		const path = claudeLog(home, "c1", claudeReply(1, "claude-opus-5-5", "high"));
 		const fails = (env: NodeJS.ProcessEnv, sessions: Session[] | null, error: RegExp) =>
 			expect(() => sessionWriter({ env, home, sessions: () => sessions })).toThrow(error);
 		fails({}, [], /not in an agent session/);
+		fails(
+			{ ANTIGRAVITY_CONVERSATION_ID: "conv-missing", XDG_STATE_HOME: tempDir() },
+			[],
+			/no routing recorded on this host for agy conversation conv-missing/,
+		);
 		fails({ CLAUDE_CODE_SESSION_ID: "c2" }, [], /no transcript on this host of claude session c2/);
 		fails({ CLAUDE_CODE_SESSION_ID: "c1" }, null, /token-max is not installed/);
 		fails({ CLAUDE_CODE_SESSION_ID: "c1" }, [], /token-max lists no claude session c1/);

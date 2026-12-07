@@ -10,6 +10,7 @@ import { basename, extname, isAbsolute, join, matchesGlob, relative, resolve, se
 import ci from "../../../assets/context/ci.md";
 import docs from "../../../assets/context/docs.md";
 import nix from "../../../assets/context/nix.md";
+import perf from "../../../assets/context/perf.md";
 import pr from "../../../assets/context/pr.md";
 import python from "../../../assets/context/python.md";
 import review from "../../../assets/REVIEW.md";
@@ -19,8 +20,8 @@ import ts from "../../../assets/context/ts.md";
 import uniffi from "../../../assets/context/uniffi.md";
 import { git } from "./git";
 import { originRepository } from "./github";
-import { questCommand } from "@kixel-ai/quest-core/core";
-import { patchHeader, shellCommands } from "./rules";
+import { programName, questCommand } from "@kixel-ai/quest-core/core";
+import { cargoSubcommand, patchHeader, shellCommands } from "./rules";
 import { guideSections } from "./skills";
 import { logDirectory } from "./waits";
 
@@ -39,6 +40,7 @@ export const CONTEXT_PACKS: readonly ContextPack[] = [
 	{ name: "ci", description: "GitHub Actions workflows, quest.toml, permissions, and pinning", body: ci },
 	{ name: "docs", description: "User-facing documentation style and scope", body: docs },
 	{ name: "nix", description: "Nix dev shells and installing tools", body: nix },
+	{ name: "perf", description: "Benchmark vetting, performance mantras, and hillclimb optimization", body: perf },
 	{ name: "pr", description: "Pull request hygiene, review records, and culprit attribution", body: pr },
 	{
 		name: "prompting",
@@ -89,6 +91,8 @@ const CI_FILES = new Set([
 const DOCS_DIR = /(^|\/)(?:doc|docs)\//;
 const DOCS_EXTS = new Set([".md", ".mdx"]);
 const HOOKS_DIR = /(^|\/)\.githooks\//;
+const PERF_PATH = /(^|\/)(benches|benchmarks)\/|[^/][._-]bench\.[^/]+$/i;
+const PERF_COMMANDS = new Set(["hyperfine", "perf", "flamegraph"]);
 const PROMPTING_FILES = new Set(["AGENTS.md", "CLAUDE.md", "REVIEW.md", "CONTRIBUTING.md", "CONTEXT.md", "SKILL.md"]);
 const PROMPTING_DIR =
 	/(^|\/)(\.(claude|agents)\/(rules|repo-rules|skills|agents|commands)|assets\/(skills|context|audits))\//;
@@ -109,6 +113,8 @@ function packsForPath(path: string, found: Set<string>, writing: boolean, cwd?: 
 	if (NIX_EXTS.has(ext) || JUSTFILES.has(base.toLowerCase())) found.add("nix");
 	if (CI_PATH.test(scoped) || CI_FILES.has(base)) found.add("ci");
 	if (DOCS_EXTS.has(ext) && rel !== null && DOCS_DIR.test(rel)) found.add("docs");
+	const perfPath = root ? rel : path.replaceAll("\\", "/");
+	if (perfPath !== null && PERF_PATH.test(perfPath)) found.add("perf");
 	if (writing && (PROMPTING_FILES.has(base) || (ext === ".md" && PROMPTING_DIR.test(rel ?? normAbs))))
 		found.add("prompting");
 }
@@ -140,13 +146,14 @@ function patchPaths(patch: string): string[] {
 
 /**
  * The context packs a shell command triggers: `pr` for pull request commands (`gh pr`,
- * `quest pr|ready|merge|review|start|iterate|status`) and `nix` for `nix` (wrapping or not), `nix-*`, or `just`.
+ * `quest pr|ready|merge|review|start|iterate|status`), `nix` for `nix` (wrapping or not), `nix-*`, or `just`,
+ * and `perf` for `hyperfine`, `perf`, `flamegraph`, `cargo`/`mbx` `bench` and `flamegraph`, or benchmark scripts.
  */
 function packsForCommand(command: string, found: Set<string>): void {
 	const wrappers = new Set<string>();
 	for (const argv of shellCommands(command, wrappers)) {
 		const [cmd, ...args] = argv;
-		const name = basename(cmd!);
+		const name = programName(cmd!);
 		if (name === "gh" && args[0] === "pr") found.add("pr");
 		if (
 			name === "quest" &&
@@ -154,6 +161,13 @@ function packsForCommand(command: string, found: Set<string>): void {
 		)
 			found.add("pr");
 		if (name === "nix" || name.startsWith("nix-") || name === "just") found.add("nix");
+		if (
+			PERF_COMMANDS.has(name) ||
+			PERF_PATH.test(cmd!.replaceAll("\\", "/")) ||
+			((name === "cargo" || name === "mbx") &&
+				["bench", "flamegraph"].includes(cargoSubcommand(args)?.subcommand ?? ""))
+		)
+			found.add("perf");
 	}
 	if (wrappers.has("nix") || wrappers.has("nix-shell")) found.add("nix");
 }

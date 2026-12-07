@@ -685,7 +685,7 @@ test("with host metrics off the sender samples and posts nothing and clears its 
 	const bare = optedIn();
 	delete bare.env.QUEST_INGEST_URL;
 	delete bare.env.QUEST_INGEST_TOKEN;
-	expect((await hostMetricsPass(bare.deps))[0]).toContain("name no ingest server");
+	expect((await hostMetricsPass(bare.deps))[0]).toContain("name an ingest server");
 	expect(await hostMetricsPass(bare.deps)).toEqual([]);
 	expect(readdirSync(metricsDirectory(bare.env))).toEqual(["untargeted"]);
 	// A URL alone serves `quest query`; a token alone is a mistake.
@@ -747,6 +747,21 @@ test("the uploader backs off on 404 and 503, honours Retry-After, expires week-o
 	expect(lines.some((line) => line.includes("older than a week"))).toBe(true);
 	expect(stale.queue()).toEqual([]);
 	expect(stale.posted).toHaveLength(1);
+});
+
+test("a 401 keeps the queue when the ingest server changed while the post was in flight, even with the same token", async () => {
+	const host = optedIn([
+		() => {
+			host.env.QUEST_INGEST_URL = "https://other.example";
+			return new Response("bad token", { status: 401 });
+		},
+	]);
+	await hostMetricsPass(host.deps);
+	host.clock.now = T0 + HOUR + 5_000;
+	await hostMetricsPass(host.deps);
+	expect(host.posted).toHaveLength(1);
+	expect(host.queue()).toHaveLength(1);
+	expect(existsSync(join(metricsDirectory(host.env), "refused"))).toBe(false);
 });
 
 test("a clock stepped back before the open hour drops it instead of failing every pass", async () => {

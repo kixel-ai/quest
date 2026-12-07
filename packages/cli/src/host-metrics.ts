@@ -986,11 +986,15 @@ async function drainQueue(deps: HostMetricsDependencies, target: { url: string; 
 				rmSync(retryPath(env, target.url), { force: true });
 				if (outcome === "sent") lines.push(`sent host metrics ${name} to ${target.url}/ingest/host-metrics`);
 			} else if (outcome === "refused") {
+				// A target replaced while the post was in flight, by a new token or another server, keeps the queue for when
+				// this server and a working token return.
+				const now = ingestTarget(env);
+				if (now?.url !== target.url || now.token !== target.token) return;
 				mkdirSync(join(metricsDirectory(env), "refused"), { recursive: true, mode: 0o700 });
 				writeFileSync(refusedPath(env, target.url, target.token), "");
 				rmSync(queue, { recursive: true, force: true });
 				lines.push(
-					`${target.url} refused this host's ingest token (401), so host metrics are dropped and sent no more until QUEST_INGEST_TOKEN changes`,
+					`${target.url} refused this host's ingest token (401), so host metrics are dropped and sent no more until the ingest token (QUEST_INGEST_TOKEN or ingest.json) changes`,
 				);
 			} else {
 				const backoff = Math.min(MAX_BACKOFF, retry === undefined ? MIN_BACKOFF : retry.backoff * 2);
@@ -1027,7 +1031,7 @@ export async function hostMetricsPass(deps: HostMetricsDependencies): Promise<st
 		mkdirSync(metricsDirectory(env), { recursive: true, mode: 0o700 });
 		writeFileSync(marker, "");
 		return [
-			`host metrics are on, but ${INGEST_URL} and ${INGEST_TOKEN} name no ingest server in the sender's environment, so the host is not sampled`,
+			`host metrics are on, but neither ${INGEST_URL} and ${INGEST_TOKEN} in the sender's environment nor ingest.json name an ingest server, so the host is not sampled`,
 		];
 	}
 	rmSync(join(metricsDirectory(env), "untargeted"), { force: true });

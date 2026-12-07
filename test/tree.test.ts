@@ -849,3 +849,24 @@ describe("audits", () => {
 		tree().append("quest/m0/README.md", skipped("deps")).rejects("'## Skipped audits' belongs in quest/README.md");
 	});
 });
+
+describe("roles", () => {
+	const role = (...items: string[]) => `\n## Role\n\n${items.map((item) => `- ${item}\n`).join("")}`;
+
+	test("a quest names code or advice, optionally with a reason", () => {
+		tree()
+			.append("quest/m0/epic/one.md", role("advice - recurring audit"))
+			.append("quest/m0/epic/two.md", role("code"))
+			.accepts();
+	});
+
+	test("an unknown, duplicate, or empty Role section is rejected", () => {
+		tree()
+			.append("quest/m0/epic/one.md", role("review"))
+			.rejects("one.md:9: '## Role' item must open with one of code, advice, optionally followed by ' - why'");
+		tree()
+			.append("quest/m0/epic/one.md", role("advice", "code"))
+			.rejects("one.md:10: '## Role' holds one role; keep the one the work uses");
+		tree().append("quest/m0/epic/one.md", "\n## Role\n").rejects("'## Role' is empty");
+	});
+});

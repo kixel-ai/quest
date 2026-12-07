@@ -35,7 +35,8 @@ import {
 	WAIT_KINDS,
 	type WaitKind,
 } from "@kixel-ai/quest-core/core";
-import { savedAdvice } from "./advise";
+import { keptSessions, savedAdvice, untrackedSession } from "./advise";
+import { savedAgySessions } from "./agent";
 import { type Started, readRemoteStarts, readRouting, readStarted } from "./routing";
 import {
 	type Asked,
@@ -68,7 +69,7 @@ import {
 	reviewSessions,
 	severityText,
 } from "./review-record";
-import { SEVERITIES } from "./review";
+import { SEVERITIES, savedTiebreaks } from "./review";
 import { stateDirectory } from "./send";
 import { buildRecords, reachedBranches } from "./records";
 import { type LoggedWait, readWaits } from "./waits";
@@ -1103,15 +1104,16 @@ export interface Fork {
 }
 
 /**
- * The PR `quest review` or `quest advise` recorded a session it started on, by URL so a same-numbered PR in another
- * repository never claims it, or null when it recorded on none; its branch; and its role.
+ * The PR `quest review`, `quest advise`, or `quest agent` recorded a session it started on, by URL so a same-numbered
+ * PR in another repository never claims it, or null when it recorded on none; its branch; and, when fixed by the
+ * command, its role.
  */
 export interface Reviewed {
 	pull: string | null;
 	/** The fork when `pull` is its own PR, whose sessions are sent there rather than upstream. */
 	base?: Fork;
 	branch: string;
-	role: "classifying" | "reviewing" | "advising";
+	role?: "classifying" | "reviewing" | "advising";
 }
 
 /** The sessions `quest review` and `quest advise` started, by `harness\0id`, with the repository of the checkout that queued each. */
@@ -2013,14 +2015,32 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 	if (exported !== null) {
 		const readStart = deps.started?.(exported, ssh);
 		const started = readStart ? await currentStarts(current, exported, readStart) : undefined;
-		// This clone's advise calls set their sessions' role, and bring the agy ones token-max cannot read.
-		const advised = savedAdvice(top, key(up.github.head), since);
-		const sessions = [...kept, ...advised.sessions];
+		// This clone's advise calls and review cross-checks and tiebreakers pin their sessions' role, and agy agent runs
+		// pin their branch, and each brings the untracked sessions token-max cannot read.
+		const origin = key(up.github.head);
+		const common = git(top, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+		const advised = keptSessions(top, origin, since, [...savedAdvice(common), ...savedTiebreaks(common)]);
+		const agentAgy = savedAgySessions(top, since);
+		const pins: Pins = new Map(advised.pins);
+		const agyAgentSessions: Session[] = [];
+		for (const each of agentAgy) {
+			if (each.branch !== null) pins.set(`agy\0${each.session}`, { pull: null, branch: each.branch, origin });
+			agyAgentSessions.push(
+				untrackedSession({
+					harness: "agy",
+					session: each.session,
+					cwd: each.cwd,
+					start: each.start,
+					untracked: each.untracked,
+				}),
+			);
+		}
+		const sessions = [...kept, ...advised.sessions, ...agyAgentSessions];
 		// Every PR in the window competes for a session, so narrowing never hands one PR another's sessions.
 		const records = sessionRecords({
 			repository: key(repository),
 			sessions,
-			pins: advised.pins,
+			pins,
 			evidence: exported,
 			pulls: all,
 			waits: deps.waits(since),
@@ -2055,7 +2075,7 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 				: sessionRecords({
 						repository: key(repository),
 						sessions,
-						pins: advised.pins,
+						pins,
 						evidence: exported,
 						pulls: all,
 						waits: [],

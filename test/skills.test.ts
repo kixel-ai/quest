@@ -145,7 +145,7 @@ test("finish starts no quests or triage, and run gates import and merge on write
 	expect(run).toContain('`"finish up"` (run `/quest-finish`)');
 	expect(run).toMatch(/filters\/orders only which quests start/);
 	expect(run).toMatch(/Without write access, skip `## Issues`.*`\/quest-merge`/);
-	expect(run).toMatch(/`gemini-4-neon`.*`isolation: "worktree"`/);
+	expect(run).toMatch(/`quest models M --role advice`.*`isolation: "worktree"`/);
 	expect(run).toMatch(/If none exist, spawn nothing/);
 	expect(run).toMatch(/one self-contained question per issue.*batched into multi-question calls/);
 	expect(run).toMatch(
@@ -243,7 +243,7 @@ test("import requires write access, triages adversarially one prompt per issue, 
 	const body = skill("import")!.body;
 	expect(body).toMatch(/Requires write access to the target repository/);
 	expect(body).toMatch(/Be adversarial:.*worth fixing/);
-	expect(body).toMatch(/into `Plan` or `Close` \(no `Leave open` bucket/);
+	expect(body).toMatch(/into `Plan`, `Fix`, or `Close` \(no `Leave open` bucket/);
 	expect(body).toMatch(/Give each issue its own self-contained question/);
 	expect(body).toMatch(/batching pending issues into multi-question calls/);
 	expect(body).not.toMatch(/in one batch/);

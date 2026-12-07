@@ -145,14 +145,14 @@ $ quest --root examples/export unblocked
 1	quest/m0/export.md
 
 $ quest --root examples/export unblocked --json --limit 1
-[{"path":"quest/m0/export.md","dependents":1,"hosts":[],"size":"S","arm":null,"cohort":null,"explore":false,"models":[{"harness":"claude","model":"claude-opus-5-5","effort":"medium"},{"harness":"codex","model":"gpt-6.2-sol","effort":"high"}]}]
+[{"path":"quest/m0/export.md","dependents":1,"hosts":[],"size":"S","role":"code","arm":null,"cohort":null,"models":[{"harness":"claude","model":"claude-opus-5-5","effort":"medium"},{"harness":"codex","model":"gpt-6.2-sol","effort":"high"}]}]
 ```
 
 Each plain output line contains the count, a tab, and the path. On a terminal,
 a heading explains the count. `--json` prints an ordered array, including `[]`
 when no quests are ready, and gives each quest the `hosts` its `## Hosts`
-section names (empty when it runs anywhere), the `size` whose writers rank it, its writer A/B `arm` and
-`cohort`, whether it `explore`s by skipping its size's first writer, and the ranked `models` that write it, as [Route work by size](#route-work-by-size)
+section names (empty when it runs anywhere), the `size` whose list ranks it, its model `role` (`code` by default, or `advice` from `## Role` or `## Audit`), its writer A/B `arm` and
+`cohort`, and the ranked `models` that run it, as [Route work by size](#route-work-by-size)
 describes; `--limit <count>`
 requires a positive integer.
 Invalid trees fail with diagnostics and no ranking.
@@ -468,6 +468,13 @@ and the PR's own binary checks them in its own `quest check`. This repository's 
 checks `quest.toml` itself, below. It also reads the repository's [`RISK.md`](#risk-tiers),
 if any, and reports each `## High` or `## Low` item it cannot read,
 which would otherwise fail the next `quest review` on a branch from it.
+
+`quest check` also reads each `QUEST_TAG` and `QUEST_SHA256` pair in
+`.github/workflows/`, the explicit release pin a job without Nix installs
+quest by, and fails when the commit the tag names, read with `git ls-remote`
+from github:kixel-ai/quest, is not the one `flake.lock` locks quest at, or when
+a key there is not a literal pin the quest bump can rewrite. A repository with
+no such pin reads nothing from the network.
 
 A link into a submodule that is not checked out, as in a fresh worktree or
 `actions/checkout` by default, resolves at the commit its gitlink pins when a
@@ -862,11 +869,18 @@ quest pr resolve 12 <thread-id>
 ```
 
 `quest pr list` prints a `file <url> <path>` line for each path each open PR
-changes, so a search for a path names the PRs changing it, and `--json` prints
-`[{"number", "url", "files"}]`; it reads the upstream that holds origin's claims
-(a fork's parent), with no 100-file cap, where `gh pr list --json files` stops
-at 100. It fails on a PR of 3,000 files or more, GitHub's REST limit, rather
-than print a possibly incomplete list.
+changes, so a search for a path names the PRs changing it. `--json` prints each
+PR's triage state beside its files, so one call triages every open PR:
+`number`, `url`, `draft`, `base`, `headRef`, `headSha`, `author`, `updatedAt`,
+`mergeable` (`mergeable`, `conflicting`, or `unknown`), `handedBack`
+(its body has `## Waiting`), `hold` (`quest:active` or null), `holdTakenAt`
+(when that label was last added, null if unread), `autoMerge`, `inMergeQueue`,
+`reviewStatus` (the head's raw `quest review` commit status, `{state,
+description}` or null, advisory only: `quest status` decides whether a review
+counts), and `files`. It reads the upstream that holds origin's claims (a fork's
+parent), with no 100-file cap, where `gh pr list --json files` stops at 100. It
+fails on a PR of 3,000 files or more, GitHub's REST limit, rather than print a
+possibly incomplete list.
 
 Its reads are `POST /forge/view` and `POST /forge/files`, answering the same `{"value", "asOf"}`.
 `quest/core` exports the `ForgeWrites` interface and each write's types, and
@@ -1387,6 +1401,12 @@ not pin yet, it opens or updates that target's one `quest-bump` PR as the App:
    revision or tag from that input's URL in
    `flake.nix`, so `flake.lock` alone pins it from then on and a later
    `nix flake update` cannot move it, and locks the input at the release's commit with `nix flake lock --override-input`.
+   It also moves each `QUEST_TAG` and `QUEST_SHA256` pair in `.github/workflows/`,
+   such as a Windows job without Nix installs a release binary by, to the release's
+   tag and the digest its `SHA256SUMS` lists for the asset the old digest named in
+   the old tag's `SHA256SUMS`. A pin it cannot rewrite exactly, such as a key alone
+   or set from an expression, or an asset the release does not list, is left as it
+   is and reported like a `quest check` finding.
 3. It builds the watched repository's `quest` at that commit with `nix build`,
    and runs its `quest init` and `quest check --fix` on the checkout with
    `--root`, from a directory of its own, so the target's `bunfig.toml` never
@@ -1394,12 +1414,19 @@ not pin yet, it opens or updates that target's one `quest-bump` PR as the App:
 4. It commits the result as moq-bot and lease-pushes it to `quest-bump`. An open
    bump PR's head becomes the new commit's first parent, beside the target's
    base, so the branch never rewinds; any other `quest-bump` branch, left by a
-   merged or closed PR, is replaced. Auto-merge on the open PR is disarmed
-   before the push. The PR body links the comparison and says it lands with
-   no review, since a pin bump changes no repository code and the target's gate,
-   its CI or its landed pre-push hook, checks it. Its title and body name the release.
-5. Findings `quest check --fix` cannot resolve leave the PR a draft with a
-   `## Waiting` item quoting them. Otherwise it lands like any PR there, through
+   merged or closed PR, is replaced. An open bump PR carrying someone else's
+   commit, one moq-bot neither wrote nor committed or a head other than the one
+   the watcher last pushed, is left as it is with a comment, since that work is
+   its author's to land. Auto-merge on the open PR is disarmed
+   before the push. The PR body links the comparison and states the bump's
+   review requirement: it classifies the diff against `ALWAYS_HIGH` and the
+   base's `RISK.md` `## High` list as `quest merge` does, and says it lands
+   with no review only when the diff touches no high path. Its title and body name the release.
+5. Findings `quest check --fix` cannot resolve, or pins the bump cannot
+   rewrite, leave the PR a draft with a `## Waiting` item quoting them. A high
+   diff opens it ready, since GitHub Free's private repositories have no drafts,
+   with a `## Waiting` item for a `quest review` round and a maintainer's pick;
+   the watcher never lands it. Otherwise it lands like any PR there, through
    `quest merge`'s path: into GitHub's merge queue, the target's own queue, or
    auto-merge. A base that requires no check would merge at once, so there the
    bump waits a minute after its push, then for every check and
@@ -1430,7 +1457,7 @@ not pin yet, it opens or updates that target's one `quest-bump` PR as the App:
    and leaves for a maintainer.
 
 From there the target's own gate and fixer take the PR, as any other; a newer
-release replaces it with a fresh bump. `bump.json` in the state directory
+release moves it to a fresh bump unless someone else has committed to it. `bump.json` in the state directory
 records each target's last bump by the release it moved to, so a restart
 repeats nothing, a closed bump is not reopened for the same release, and a pass
 that runs before the base's release is tagged leaves that release to the next
@@ -1525,8 +1552,9 @@ variables a gated build was given.
 
 Admission is sized from the host, with no configuration. Every platform waits
 while the host's CPU load exceeds its CPU count, or while available memory is
-below one command's budget: 4 GiB, or a quarter of RAM on smaller hosts, where
-RAM is capped by any container memory limit.
+below the command's reservation: one command's budget, 4 GiB or a quarter of RAM
+on smaller hosts, where RAM is capped by any container memory limit, or less
+once the command's recent runs measured their peak (see below).
 
 On Linux, the load is the CPUs busy over about the last 5 seconds, read from
 `/proc/stat`: user, system, interrupt, and steal time count, while idle and I/O
@@ -1550,14 +1578,17 @@ work from every session and user. Windows reports no load average and macOS
 counts reclaimable cache as used memory, so those signals are skipped there.
 
 Both measures lag new work, so each command admitted in the last minute counts
-as one more unit of load and takes one budget from available memory. While the
+as one more unit of load and, while it runs, takes its reservation from
+available memory: one budget, or less for a command with recorded peaks (see
+below). A command that ended takes nothing, since available memory already
+shows what it freed. While the
 host has room even counting those, commands start at once: a burst of gated
 test runs on an idle host starts together. Once only the raw load and memory
 have room, commands start one at a time, 5 seconds after the previous admission.
 
 Waiting commands start first come, first served. Each records its place in a
 queue when it starts waiting, and counts every command queued ahead of it as
-one more recent admission: it starts before them only while the host has room
+one more recent admission with its reservation: it starts before them only while the host has room
 for all of them, and only the first in line waits out the 5-second spacing. A
 command's wait is therefore bounded by the work queued ahead of it, never by
 commands that started waiting later. A place is freed once its command starts,
@@ -1582,12 +1613,27 @@ gate also records the scope's cgroup, from which every gate reads what the
 command holds now, and samples it every 5 seconds to record in the admission
 the most it held, rounded up to 64 MiB, both less inactive file cache. Available memory counts
 less what each running command's peak adds beyond what it holds now. A command
-admitted in the last minute that has a peak takes that, or one budget if more,
-instead of a budget on top of it. The kernel's own peak is not used: it counts
-every file a command read or wrote as held, which for a build fills its slice.
-A spike shorter than 5 seconds can go unseen.
+admitted in the last minute that has a peak takes that, or its reservation if
+more, instead of its reservation on top of it. The kernel's own peak is not used
+for what a running command holds: it counts every file a command read or wrote
+as held, which for a build fills its slice. A spike shorter than 5 seconds can
+go unseen.
+
+A command's reservation comes from its recent runs. Once a command a systemd
+scope owns succeeds by itself, its gate records the kernel's peak for the scope
+(`memory.peak`, file cache included) under
+`$XDG_CACHE_HOME/quest/gate/peaks`, keyed by the command's arguments, the
+`QUEST_UNITS` that `quest test` selected, and its directory within the
+repository, which every worktree of the repository shares. The peak leaves out
+memory a daemon outside the scope uses for the command, such as `nix-daemon`'s
+builders, which the gate's CPU count misses too. A cache that cannot be read or
+written only warns, and the command reserves a whole budget.
+A later run reserves the most of its last 8 recorded peaks from the last 7
+days, plus a quarter, at least 256 MiB and at most one budget. A command with
+none, such as a first run, one that never succeeded uncut, or one on a host
+with no scope, reserves a whole budget.
 Windows and Linux without a systemd user manager have no scope to measure, so
-available memory less one budget per recent command decides there, with the
+available memory less one budget per recent command still running decides there, with the
 busy CPUs on Linux. macOS counts reclaimable cache as used, so the gate reads no
 memory there and the load average alone decides.
 
@@ -2122,8 +2168,8 @@ keeping its worst, with its failure message cut to 16 KiB, and each benchmark
 point of every `metrics.json` measured at `GITHUB_SHA`, a measure sampled twice
 keeping its later point in file and path order. A run too large for one post goes in several.
 
-It authenticates with the host's ingest token in `QUEST_INGEST_TOKEN` when
-set, as on a self-hosted queue runner, else with the job's OIDC token for the
+It authenticates with the host's ingest token in `QUEST_INGEST_TOKEN`, or in
+`ingest.json` when the job sets neither ingest variable, as on a self-hosted queue runner, else with the job's OIDC token for the
 audience `kixel.quest/ci`, which Kixel Quest takes only for that run attempt. It
 checks everything before sending anything and exits 1 when a report cannot be
 read or the server refuses a post, so a workflow that must not fail for it
@@ -2335,38 +2381,38 @@ Code writes, and Codex's Sol stands behind it:
 | L | Claude Code `claude-opus-5-5` high, then Codex `gpt-6.2-sol` xhigh |
 | XL | Claude Code `claude-opus-5-5` xhigh, then Codex `gpt-6.2-sol` xhigh |
 
-`quest unblocked --json` lists each ready quest's ranked `models`: its size's
-list. `/quest-run` starts a quest on the first entry that can run, and falls
-to the next when its CLI is missing or logged out or it reaches its usage
-limit: it releases a claim with no work and starts again, or records the
-handoff under the draft's `## Waiting` and continues it as an iterate in the
-same worktree.
+`quest unblocked --json` lists each ready quest's model `role` (`code` by
+default, or `advice` for `## Audit` quests and quests with `## Role` naming
+`advice`) and ranked `models` from that role's list (`WRITERS` for `code`,
+`ADVICE` for `advice`). `/quest-run` starts a quest on the first entry that can
+run, and falls to the next when its CLI is missing or logged out or it reaches
+its usage limit: it releases a claim with no work and starts again, or records
+the handoff under the draft's `## Waiting` and continues it as an iterate in
+the same worktree.
 
-A quarter of quests skip their size's first writer, to give Sol samples
-against Claude: a quest explores when the first byte of
-`sha256("writer:<path>")`, its path such as `quest/m0/foo.md`, is below 64, so
-a restart or respawn draws the same. `quest unblocked --json` marks it
-`explore: true` and lists the writers with the first last, so it starts on Sol
-and falls to Claude like any quest where Codex cannot run. It runs no writer
-A/B arm, so that readout never counts a quest Sol wrote. `quest usage` credits
-each quest to the writer that ran, as it does every other.
-
-While a writer A/B runs, each armed size's quests that do not explore split
-50/50 by path hash between arm A (the table's first writer) and arm B;
-`quest unblocked --json` names `arm` and `cohort`, putting the arm's entry
-first in `models`. The `m-writer-effort` cohort runs only at M, with Claude
-Opus high in arm A and medium in arm B. Outside the cohort, `arm` and
+While a writer A/B runs, each armed size's `code` quests split 50/50 by path
+hash between arm A (the table's first writer) and arm B; `quest unblocked --json`
+names `arm` and `cohort`, putting the arm's entry first in `models`. The
+`m-writer-effort` cohort runs only at M, with Claude Opus high in arm A and
+medium in arm B. Outside the cohort (and for `advice` quests), `arm` and
 `cohort` are `null`.
 
-A `/quest-iterate` runs on its size's first entry that can run, whichever
-model wrote the PR, skipping a writer at its usage limit rather than waiting. The coordinator dispatching it sizes the work left
-on the PR, not the quest's original size, so a merge-and-record iterate on an
-L quest runs at XS, and `quest models` prints the entries to try:
+A `/quest-iterate` runs on its role and size's first entry that can run,
+whichever model wrote the PR, skipping a writer at its usage limit rather than
+waiting. The coordinator dispatching it sizes the work left on the PR, not the
+quest's original size, so a merge-and-record iterate on an L quest runs at XS,
+and `quest models` prints the entries (`--role code`, `review`, or `advice`;
+`code` by default; `review` prints all seats that run together):
 
 ```console
 $ quest models XS
 claude	claude-sonnet-5-5	high
 codex	gpt-6.2-sol	xhigh
+
+$ quest models M --role advice
+agy	gemini-4-neon	high
+claude	claude-fable-5-2	high
+codex	gpt-6.2-astra	xhigh
 ```
 
 An iterate on a PR whose first `Implementer:` line names a running arm
@@ -2943,13 +2989,9 @@ limit, or unable to run sandboxed on this host, each named in a `skipped` line:
 | `M`-`XXL` | Antigravity (`agy`) `gemini-4-neon` high | Claude Code `claude-fable-5-2` high | Codex `gpt-6.2-astra` xhigh |
 
 Neon and Fable run at the same effort and Codex one step above them, and
-neither runs at `low`. A quarter of PRs ask Neon last instead, drawn from a hash
-of `owner/repo#number` apart from the review's, so a PR's candidates keep their
-order on every call and host, and an `explored` line names the model moved; a
-branch with no PR draws none. No arm is recorded or recomputed: readouts credit
-each answer to the model that gave it, which its `advising` session names.
+neither runs at `low`.
 
-`agy` runs only here: it never reviews or writes. Claude Code and Codex run as `quest review` runs its reviewers.
+`agy` never reviews, and runs read-only here (it also runs `advice` quests via `delegate_task` or `quest agent`). Claude Code and Codex run as `quest review` runs its reviewers.
 `agy` runs on your own Antigravity login with no `ANTIGRAVITY_*` or `AGY_*`
 variable, as an agent whose only tools are reading a file and replying, from a
 private directory outside any repository holding an export of the head and the
@@ -3285,7 +3327,8 @@ the sender cannot read, so the sender asks `GET /forge` which repositories it
 serves and sends only those. The rest are dropped from this host's queue, so an
 unserved repository costs no GitHub requests, and the next stop says so once.
 
-With `QUEST_INGEST_URL` and `QUEST_INGEST_TOKEN` both set, the sender posts
+With `QUEST_INGEST_URL` and `QUEST_INGEST_TOKEN` both set, or `ingest.json`
+naming the server and token, the sender posts
 records, incidents, heartbeats, quota samples (`POST` only), and decision
 records (only after `quest setup --decisions`) to that server's `/ingest/*`
 with the ingest token, and uploads no transcripts; `quest review` posts its
@@ -3294,12 +3337,26 @@ runs to `/ingest/reviews`, and `quest land` reports queue transitions to
 once, at its first event) without waiting on them. The ingest server lists no
 repositories, so records and reviews still need this host's `quest login`:
 Kixel Quest's `GET /forge` decides which repositories they cover, and a
-refused or missing sign-in drops queued records as on Kixel Quest. Each queued
-upload, saved review runs included, stays with the destination it was queued
-for, so setting or clearing the ingest variables never sends it to the other.
-The installed sender reads its own environment, not the hooks', so give its
-service both variables too; records queued for a destination the sender does
-not post to wait, and the next stop says so once.
+refused or missing sign-in drops queued records as on Kixel Quest. With ingest
+configured, the sender drains records queued for the production Worker at
+`https://kixel.quest` to that ingest server and still checks eligibility at
+`https://kixel.quest/forge`. Point `QUEST_INGEST_URL` (or `ingest.json`'s `url`) at the intended
+store before enabling ingest on a host with this backlog. Other queued uploads,
+including saved review runs, stay with their recorded destinations. The
+installed sender reads its own environment, not the hooks', so give its service
+both variables too, or set neither anywhere and keep the server and token in
+`$XDG_CONFIG_HOME/quest/ingest.json` (`{"url": "https://...", "token":
+"..."}`), which every hook, the sender, `quest review`, `quest land`, and
+`quest ci post` read when the environment sets neither variable, with no
+service-specific environment. A token in `QUEST_INGEST_TOKEN` needs
+`QUEST_INGEST_URL`, and `QUEST_INGEST_URL` alone means no ingest token (as for
+`quest ci post` with the job's OIDC token, or a host that only queries), never
+the file's. On Linux and macOS the file must be the user's own and readable by
+no one else (`chmod 600`), or every reader fails; on Windows, where nothing
+checks its access, it relies on the user profile's default owner-only ACL, so a
+custom `XDG_CONFIG_HOME` there must be a directory only the user can read.
+Records that wait because of a destination mismatch are reported once at the
+next stop.
 
 `quest setup` installs `Stop`, `SubagentStop`, and `SessionEnd` hooks for Claude
 Code and Codex. They queue the session under `$XDG_STATE_HOME/quest/records`.
@@ -3307,7 +3364,7 @@ Code and Codex. They queue the session under `$XDG_STATE_HOME/quest/records`.
 children. In Codex it queues the child. One
 sender per user, `quest records sender`, sends the queue at startup and every
 15 minutes at low priority. Each pass scans transcripts at most once per
-destination, from the earliest eligible session start for that destination.
+queued destination, from its earliest eligible session start.
 Its service manager runs exactly one, so passes never overlap and a session's
 uploads reach the store in order:
 
@@ -3364,7 +3421,7 @@ an outage or a 503, and dropped after a week. A 403 drops that upload, and a 401
 stops posting until `quest login` signs in again.
 
 With host metrics on (`quest setup --host-metrics`) and `QUEST_INGEST_URL` and
-`QUEST_INGEST_TOKEN` naming an ingest server and this host's token for it, the
+`QUEST_INGEST_TOKEN`, or `ingest.json`, naming an ingest server and this host's token for it, the
 sender also samples the host every minute. On Linux it reads `/proc` and `/sys`
 alone, starting no process: CPU, cgroup v2 workload groups, memory, swap, OOM
 kills, pressure stalls, disk and network bytes, and running gates and agents.
@@ -3403,9 +3460,10 @@ stops it sent. If token-max skipped lines or the sender finds an unfinished last
 line in a session or its sub-agents, it keeps the stop for one more pass so the
 next upload can replace the partial record. A fully read transcript with unknown
 model pricing clears on the first successful upload. Hooks that fire during a
-pass leave their own entries for the next pass. A 401 or
-403 drops them and sends Kixel Quest nothing more until `quest login` signs in
-again; a token a new sign-in replaced during the pass keeps them queued.
+pass leave their own entries for the next pass. A 401 or 403 stops uploads
+using that credential until it changes. An ingest rejection keeps the
+production Worker backlog queued. For other rejected uploads, the sender drops
+the pending stops if the credential used for the upload is still current.
 Any other failure keeps them queued, and the next stop says so once. A failing
 repository retries on the first records pass after its backoff, which starts
 at one minute and doubles up to six hours. The sender checks for a missing token-max again on the next pass.
@@ -3461,8 +3519,12 @@ store reads them from GitHub itself.
 ### Querying telemetry
 
 `quest query "<SQL>"` runs one read-only SQL statement on the visibility
-server's ClickHouse, at the origin `QUEST_INGEST_URL` names (required; it has
-no default), with the read-only token in `QUEST_QUERY_TOKEN`, and prints the result
+server's ClickHouse, at the origin `QUEST_INGEST_URL` names (it has no
+default), with the read-only token in `QUEST_QUERY_TOKEN`. With
+`QUEST_QUERY_TOKEN` unset, it reads both the origin and the token from
+`$XDG_CONFIG_HOME/quest/query.json` (`{"url": "https://...", "token": "..."}`,
+owner-only as `ingest.json` is) instead, whatever ingest variables are set, so
+the read-only token stays apart from the unattended senders'. It prints the result
 as TSV with a header row, JSON lines (`--format json`), or a Markdown table
 (`--format markdown`). Pass `-` to read the SQL from stdin. `quest query
 --schema` prints every table and view with its columns and descriptions, views
@@ -3586,7 +3648,7 @@ quest records route --size M --harness codex --model gpt-6.2-sol --effort xhigh 
 ```
 
 The command records routing for the child session identified by the harness.
-Both harnesses need `quest setup` and a Quest with `records route` on the
+Claude Code and Codex need `quest setup` and a Quest with `records route` on the
 harness's hook `PATH`. A dev shell can put an older pin first. Launch the
 harness with the routing-capable Quest first on its `PATH` (see
 [Claude Code checkouts](#claude-code-checkouts)).
@@ -3596,8 +3658,10 @@ the Quest hooks and support rewriting Bash input with `PreToolUse`, verified
 with Codex 0.172.0. Its hook saves the routing outside the shell sandbox.
 In Claude Code, Quest's hook supplies the child ID to the command. Brief a
 routing-capable invocation such as `bun run --silent quest` in the trusted
-Quest checkout or the path to a current installed Quest. Repeat `--passed`
-in rank order. When a writer runs an A/B arm, give both `--arm` and `--cohort`.
+Quest checkout or the path to a current installed Quest. In Antigravity
+(`--harness agy`), the command reads `ANTIGRAVITY_CONVERSATION_ID` with no
+hook. Repeat `--passed` in rank order. When a writer runs an A/B arm, give both
+`--arm` and `--cohort`.
 
 `quest agent` runs one headless agent turn per `start` or `resume` on the agent
 CLI's own login, so a session can start the other vendor's agents, which its own
@@ -3635,14 +3699,14 @@ the same lifecycle as `quest worktree run`: restore the reservation before the
 turn, then release it and prune declared scratch after the agent and its
 remaining descendants exit. Source changes and the session remain available
 for resume, including after a decision pause or failed turn. Reinstall or rebuild
-pruned dependencies when the next turn needs them. Claude continues to run
-directly in the supplied checkout. Codex desktop threads use the desktop app's
-native archival instead.
+pruned dependencies when the next turn needs them. Claude and Antigravity
+(`agy`) run directly in the supplied checkout. Codex desktop threads use the
+desktop app's native archival instead.
 
 A queued turn first waits until the host can carry one more agent, before
 claiming the worktree, and a coordinator runs `quest agent admit` itself, never in the
 sub-agent, before each start or resume of a delegated or native sub-agent. The host has room while its memory
-would admit a gated command at once, as `quest gate` counts it, with one more
+would admit a gated command with no recorded peak, which reserves a whole budget, at once, as `quest gate` counts it, with one more
 command's budget taken for every agent admitted in the last 5 minutes: an agent
 adds no gated work until its first build, and three quarters of those that build
 at all reach it by then. An agent `start` or `resume` runs stops counting when its
@@ -3665,7 +3729,9 @@ with the user's environment minus the coordinating session's harness variables
 and credentials (keeping `CLAUDE_CONFIG_DIR` and `CODEX_HOME`), secret-manager
 tokens, and any `quest gate` admission or priority, so it uses the CLI's stored
 login rather than the session's. `--permission-mode` is Claude Code's
-permission mode, or Codex's sandbox mode; the agent cannot prompt. Each
+permission mode, Codex's sandbox mode, or Antigravity's `--mode`
+(`accept-edits`, `auto`, `plan`) or `dangerously-skip-permissions`; the agent
+cannot prompt. Each
 repository's running agents are recorded in a user-only directory under
 `$XDG_RUNTIME_DIR` (or the temporary directory), which `quest agent stop --all`
 deletes after stopping them and letting each running `quest agent wait` report its turn.
@@ -3917,7 +3983,7 @@ arrives with the guide sections and other skills it builds on, in one call:
 | --- | --- |
 | `quest-brainstorm` | Review the current code and quest tree (or a focused topic) for missing product needs, deletions, state-of-the-art ideas, and bold spikes before planning. |
 | `quest-plan` | Ask the questions that turn an idea into scoped quests, including recurring ones whose finishing PR creates the next run. |
-| `quest-import` | Adversarially triage open GitHub issues without the `quest` label with one question per issue, batched into multi-question dialogs (maintainers only): close what isn't worth fixing, plan the keepers into quests, and label them `quest`. |
+| `quest-import` | Adversarially triage open GitHub issues without the `quest` label with one question per issue, batched into multi-question dialogs (maintainers only): close what isn't worth fixing, inline-fix changes too small for a quest, or plan the keepers into labeled quests. |
 | `quest-start` | Claim a ready quest, complete it, and open a PR. |
 | `quest-iterate` | Iterate on an open PR to settle its open decisions, fix CI and review findings, and push. |
 | `quest-review` | Review a PR's branch locally with a model no weaker than its latest writer, then mark it ready for review. |
@@ -3961,7 +4027,7 @@ Flags work with or without a terminal.
 
 - `--decisions` and `--no-decisions` set host-wide consent for decision records
   sent to the visibility server. These uploads default off. With
-  `QUEST_INGEST_URL` and `QUEST_INGEST_TOKEN` configured, the sender keeps
+  an ingest token configured, the sender keeps
   transcripts local.
 - `--host-metrics` and `--no-host-metrics` set host-wide consent in
   `$XDG_CONFIG_HOME/quest/config.json`. Disabling removes pending host metrics

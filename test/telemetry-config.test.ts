@@ -191,7 +191,7 @@ test("a host-metrics opt-out takes effect despite a malformed Kixel Quest URL", 
 	writeFileSync(configPath(env), JSON.stringify({ telemetry: { hostMetrics: true } }));
 	const result = setup(env, "--no-host-metrics");
 	expect(result.code).toBe(1);
-	expect(result.err).toContain("QUEST_KIXEL_URL: not a url is not a URL");
+	expect(result.err).toContain("QUEST_KIXEL_URL is not a URL");
 	expect(hostMetricsEnabled(env)).toBe(false);
 	for (const path of queues) expect(existsSync(path)).toBe(false);
 });
