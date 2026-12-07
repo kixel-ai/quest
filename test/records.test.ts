@@ -920,4 +920,33 @@ describe("buildRecords", () => {
 		const unknown = { ...skipped, skippedLines: 0 };
 		expect(() => buildRecords({ ...input, sessions: [unknown], own: new Map([[unknown, p]]) })).toThrow("not JSON");
 	});
+
+	test("a branch-only pin keeps planning, implementing, and iterating roles", () => {
+		const plan = session("plan", { harness: "agy", start: at("10:00:00") });
+		const impl = session("impl", { harness: "agy", start: at("10:00:00") });
+		const iter = session("iter", { harness: "agy", start: at("10:40:00") });
+		const pr = pull(10, "quest/m1/audit", "10:30:00");
+		const records = buildRecords({
+			repository: "acme/proj",
+			sessions: [plan, impl, iter],
+			own: new Map([
+				[impl, pr],
+				[iter, pr],
+			]),
+			pins: new Map([
+				["agy\0plan", { pull: null, branch: "quest-import/issue-1", origin: "acme/proj" }],
+				["agy\0impl", { pull: null, branch: "quest/m1/audit", origin: "acme/proj" }],
+				["agy\0iter", { pull: null, branch: "quest/m1/audit", origin: "acme/proj" }],
+			]),
+			reviewers: new Set(),
+			classifiers: new Set(),
+			waits: [],
+			calls: [],
+			emit: new Set([plan, impl, iter]),
+			since: 0,
+		});
+		expect(records.get(plan)).toMatchObject({ role: "planning", branch: "quest-import/issue-1" });
+		expect(records.get(impl)).toMatchObject({ role: "implementing", pulls: [10] });
+		expect(records.get(iter)).toMatchObject({ role: "iterating", pulls: [10] });
+	});
 });

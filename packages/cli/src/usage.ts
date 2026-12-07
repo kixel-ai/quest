@@ -1104,15 +1104,16 @@ export interface Fork {
 }
 
 /**
- * The PR `quest review` or `quest advise` recorded a session it started on, by URL so a same-numbered PR in another
- * repository never claims it, or null when it recorded on none; its branch; and its role.
+ * The PR `quest review`, `quest advise`, or `quest agent` recorded a session it started on, by URL so a same-numbered
+ * PR in another repository never claims it, or null when it recorded on none; its branch; and, when fixed by the
+ * command, its role.
  */
 export interface Reviewed {
 	pull: string | null;
 	/** The fork when `pull` is its own PR, whose sessions are sent there rather than upstream. */
 	base?: Fork;
 	branch: string;
-	role: "classifying" | "reviewing" | "advising" | "implementing" | "iterating";
+	role?: "classifying" | "reviewing" | "advising";
 }
 
 /** The sessions `quest review` and `quest advise` started, by `harness\0id`, with the repository of the checkout that queued each. */
@@ -2014,15 +2015,14 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 	if (exported !== null) {
 		const readStart = deps.started?.(exported, ssh);
 		const started = readStart ? await currentStarts(current, exported, readStart) : undefined;
-		// This clone's advise calls and agy agent runs set their sessions' role, and bring the agy ones token-max cannot read.
+		// This clone's advise calls pin their sessions' role, and agy agent runs pin their branch and bring the untracked sessions token-max cannot read.
 		const origin = key(up.github.head);
 		const advised = savedAdvice(top, origin, since);
 		const agentAgy = savedAgySessions(top, since);
 		const pins: Pins = new Map(advised.pins);
 		const agyAgentSessions: Session[] = [];
 		for (const each of agentAgy) {
-			if (each.branch !== null)
-				pins.set(`agy\0${each.session}`, { pull: null, branch: each.branch, role: "implementing", origin });
+			if (each.branch !== null) pins.set(`agy\0${each.session}`, { pull: null, branch: each.branch, origin });
 			agyAgentSessions.push(
 				untrackedSession({
 					harness: "agy",

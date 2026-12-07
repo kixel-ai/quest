@@ -568,7 +568,6 @@ export interface AgentDependencies {
 		start: number;
 		pull: null;
 		branch: string;
-		role: "implementing";
 		untracked: SavedAgySession["untracked"];
 	}): void;
 }
@@ -975,7 +974,6 @@ export async function runAgent(
 						start: kept.start,
 						pull: null,
 						branch: kept.branch,
-						role: "implementing",
 						untracked: kept.untracked,
 					});
 				}

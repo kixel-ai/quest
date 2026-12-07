@@ -224,7 +224,7 @@ export function queue(stopped: Stopped, env: NodeJS.ProcessEnv = process.env, { 
 		reviewed = {
 			pull: stopped.pull,
 			branch: stopped.branch,
-			role: stopped.role,
+			...(stopped.role && { role: stopped.role }),
 			...(stopped.base && { base: stopped.base }),
 		};
 	} else {

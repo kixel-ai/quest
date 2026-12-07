@@ -1365,10 +1365,10 @@ test("agy starts, resumes, strips Antigravity env, maps permission modes, and cl
 			harness: "agy",
 			session: "conv-1",
 			pull: null,
-			role: "implementing",
 			untracked: { model: "gemini-4-neon", effort: "high", input: 3000, cached: 1200, output: 270 },
 		},
 	]);
+	expect((queued[0] as Record<string, unknown>).role).toBeUndefined();
 
 	// `quest records route --harness agy` records routing for ANTIGRAVITY_CONVERSATION_ID.
 	const routed = await quest(
