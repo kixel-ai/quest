@@ -243,7 +243,7 @@ test("import requires write access, triages adversarially one prompt per issue, 
 	const body = skill("import")!.body;
 	expect(body).toMatch(/Requires write access to the target repository/);
 	expect(body).toMatch(/Be adversarial:.*worth fixing/);
-	expect(body).toMatch(/into `Plan` or `Close` \(no `Leave open` bucket/);
+	expect(body).toMatch(/into `Plan`, `Fix`, or `Close` \(no `Leave open` bucket/);
 	expect(body).toMatch(/Give each issue its own self-contained question/);
 	expect(body).toMatch(/batching pending issues into multi-question calls/);
 	expect(body).not.toMatch(/in one batch/);
