@@ -2225,7 +2225,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			"Send each session record queued by Stop, SubagentStop, or SessionEnd, with the records of its sub-agents on this host, to " +
 				`Kixel Quest's /records (https://kixel.quest, or the one ${KIXEL_QUEST_URL} names), posting {"records": [...], "breakages": []} with ` +
 				"the token quest login stored for its URL as a bearer token, one upload per repository, " +
-				`at startup and then every ${RECORDS_INTERVAL / 60_000} minutes, at low priority. With QUEST_INGEST_URL and QUEST_INGEST_TOKEN configured, ` +
+				`at startup and then every ${RECORDS_INTERVAL / 60_000} minutes, at low priority. With QUEST_INGEST_URL and QUEST_INGEST_TOKEN configured, or with neither set and $XDG_CONFIG_HOME/quest/ingest.json present, ` +
 				"post to the configured server's /ingest/records, including the backlog queued for the production Worker at https://kixel.quest. " +
 				"The production Worker's /forge still decides eligibility for that backlog. Other ingest destination mismatches wait. " +
 				"Each pass runs token-max at most once per queued destination. A record is built as quest usage " +
