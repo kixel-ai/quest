@@ -16,10 +16,13 @@ Decided 2026-12-06 (maintainer, `/quest-plan` prioritizing the `kixel.quest` cut
 Implementation:
 
 - Resolve ingest config through one shared helper in `packages/cli/src/tokens.ts` (`ingestTarget`), and query config through one shared helper in `packages/cli/src/query.ts`.
-- Precedence and fail-loud rules: if either explicit env var of a pair (`QUEST_INGEST_URL` / `QUEST_INGEST_TOKEN`, or `QUEST_INGEST_URL` / `QUEST_QUERY_TOKEN`) is set, do not read the corresponding file — use the explicit env pair and reject a partial explicit pair (never combine an env URL with a file token or vice versa). When neither env var in the pair is set, read the JSON file if present, validating origin-only HTTPS (or loopback HTTP) URL and non-empty token.
+- Precedence and fail-loud rules (preserving `QUEST_INGEST_URL` as a shared URL variable for `quest ci post` OIDC, query-only hosts, and mixed env/file setups):
+  - **Ingest (`ingestTarget`):** decide by `QUEST_INGEST_TOKEN`. When `QUEST_INGEST_TOKEN` is set in env, use env and require `QUEST_INGEST_URL` (error if URL is missing). When `QUEST_INGEST_TOKEN` is unset and `QUEST_INGEST_URL` is set in env, return `null` without reading `ingest.json` (so `quest ci post` falls through to `serverUrl(env)` + GitHub Actions OIDC, query-only hosts with `QUEST_INGEST_URL` + `QUEST_QUERY_TOKEN` keep `ingestTarget === null`, and an env URL is never combined with a file token). When neither `QUEST_INGEST_URL` nor `QUEST_INGEST_TOKEN` is set in env, read `$XDG_CONFIG_HOME/quest/ingest.json` (`{"url", "token"}`, mode `0600`) if present.
+  - **Query (`quest query`):** decide by `QUEST_QUERY_TOKEN`. When `QUEST_QUERY_TOKEN` is set in env, use env and require `QUEST_INGEST_URL` (error if URL is missing). When `QUEST_QUERY_TOKEN` is unset, read `$XDG_CONFIG_HOME/quest/query.json` (`{"url", "token"}`, mode `0600`) even if `QUEST_INGEST_URL` / `QUEST_INGEST_TOKEN` are set in env (using both `url` and `token` from `query.json`, never combining an env URL with a file token).
+  - Validate every URL (env or file) as origin-only HTTPS (or loopback HTTP) and every token as non-empty.
 - Enforce owner-only file permissions on read (mode `0600` on POSIX and equivalent owner-only ACL check or documented guidance on Windows), failing loud on malformed JSON or loose permissions; never write secrets into generated plist/unit/task files or error messages.
 - Preserve drain-before-switch safety between distinct `/ingest` origins: a login, reboot, or `quest records install` rerun must not silently retarget records queued for another `/ingest` origin.
-- Test explicit env override, partial explicit env rejection, file fallback for hooks/sender/land/query, permission rejection, and old-queue drain with a new config on Unix and Windows paths.
+- Test explicit env override, partial token-without-URL rejection, URL-only CI OIDC (`quest ci post`), query-only hosts (`QUEST_INGEST_URL` + `QUEST_QUERY_TOKEN` with hooks/sender/`quest land`), mixed env ingest + `query.json`, file fallback for hooks/sender/land/query, permission rejection, and old-queue drain with a new config on Unix and Windows paths.
 
 ## Closes
 

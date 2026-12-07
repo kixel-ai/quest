@@ -12,7 +12,7 @@ Once both waits clear, a PR records what was checked and deletes this quest and 
 
 ## Waiting
 
-- Host configuration: deploy ClickHouse, the `kixel.quest` visibility server, Cloudflare Tunnel + Cloudflare Access (GitHub org policy on UI routes and Access Bypass on `/webhooks/github`, `/ingest/*`, `/api/query`, `/mbx/*`, and `/tasks/*`), scheduled ClickHouse backups to Backblaze B2, and static bearer tokens on the self-hosted server and workstations; confirm `https://kixel.quest` serves from the tunnel.
+- Host configuration: finish cutting `https://kixel.quest` over to the self-hosted server's Cloudflare Tunnel behind Cloudflare Access (GitHub org policy on UI routes and Access Bypass on `/webhooks/github`, `/ingest/*`, `/api/query`, `/mbx/*`, and `/tasks/*`), verify scheduled ClickHouse backups to Backblaze B2, and roll out static bearer tokens on hosts and workstations; confirm `https://kixel.quest` serves from the tunnel.
 - Maintainer (action): once `https://kixel.quest` serves behind Cloudflare Access, try the overview, routing, quality, and operations pages with live data on desktop and mobile: check a quest and its claim, trace one cross-repository fix back to its culprit, and compare a chart with its `quest query` command under matching filters and time bounds. File what makes the dashboards hard to use as issues; verified once those issues are filed or none are needed. Whether and where to announce them stays the maintainer's call, outside this epic. Folded in at `/quest-import` (2026-12-03, maintainer) since the epic's end-to-end verification already covers the UI behind Access.
 
 ## Required
