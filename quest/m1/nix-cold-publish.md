@@ -24,7 +24,7 @@ Decided 2026-12-05 (maintainer, /quest-run): ✅ Land the logging fix without re
 
 ## Waiting
 
-- Maintainer (action): read the next failed `kixel-ai/rust2` `Publish Nix cache` run's codes from Workers Logs, record them, then choose the repair. Find the run with `gh run list -R kixel-ai/rust2 --workflow 'Publish Nix cache' --status failure`, then read the `Nix cache push failed` and `Nix cache read unavailable` entries from its minute in `kixel-quest-cache`'s Workers Logs. Since `aa55b11b`, each entry reads `label: message`, with B2's status and `(Code: Message)` wherever B2 sent one.
+- Maintainer (action): read the next failed `kixel-ai/rust2` `Publish Nix cache` run's codes from Workers Logs, record them, then choose the repair. Find the run with `gh run list -R kixel-ai/rust2 --workflow 'Publish Nix cache' --status failure`, then read the `Nix cache push failed` and `Nix cache read unavailable` entries from its minute in `kixel-quest-cache`'s Workers Logs. Since `aa55b11b`, push failures read `label: message`, and a read's `429` or `5xx` reads `… answered <status>`. Both carry B2's `(Code: Message)` wherever B2 sent one.
 
 ## Closes
 
