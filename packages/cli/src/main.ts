@@ -131,10 +131,13 @@ import {
 } from "./review-record";
 import { AdviseBusyError, advise, adviceLines } from "./advise";
 import {
+	AGY_HOOKS,
+	AGY_HOOK_NAME,
 	BASH_MAX_TIMEOUT_MS,
 	CLAUDE_HOOKS,
 	CODEX_HOOKS,
 	type HookEntry,
+	agyHook,
 	WORKTREE_HOOKS,
 	runHook,
 	setup,
@@ -3234,15 +3237,17 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		hooks.map((h) => (h.matcher ? `${h.event} (${h.matcher})` : h.event)).join(", ");
 	program
 		.command("setup")
-		.summary("Configure your own Claude Code and Codex settings for quest work")
+		.summary("Configure your own Claude Code, Codex, and Antigravity settings for quest work")
 		.description(
 			"Configure your own Claude Code settings for quest work, in $CLAUDE_CONFIG_DIR/settings.json or else " +
-				"~/.claude/settings.json, and Codex's in $CODEX_HOME/hooks.json or else ~/.codex/hooks.json when " +
-				"that directory exists, keeping every other setting and hook. Touches no repository.\n\n" +
+				"~/.claude/settings.json, Codex's in $CODEX_HOME/hooks.json or else ~/.codex/hooks.json when " +
+				"that directory exists, and Antigravity's in ~/.gemini/config/hooks.json when that directory exists, " +
+				"keeping every other setting and hook. Touches no repository.\n\n" +
 				`Sets Claude Code's env.BASH_MAX_TIMEOUT_MS and env.BASH_DEFAULT_TIMEOUT_MS to ${BASH_MAX_TIMEOUT_MS}, so a ` +
 				"foreground command, such as a blocking wait or a long build, runs 55 minutes without the agent passing " +
 				"a timeout: just under the 1h prompt-cache TTL. " +
-				`Installs Claude Code's ${listed(CLAUDE_HOOKS)} hooks and Codex's ${listed(CODEX_HOOKS)} hooks. ` +
+				`Installs Claude Code's ${listed(CLAUDE_HOOKS)} hooks, Codex's ${listed(CODEX_HOOKS)} hooks, and ` +
+				`Antigravity's ${listed(AGY_HOOKS)} hook under the name \`${AGY_HOOK_NAME}\`. ` +
 				"The start hooks add `quest context` to each session and Claude Code subagent in a repository that " +
 				"uses Quest, and again after compaction, so agents never run it themselves. PreToolUse blocks tool " +
 				"calls there that break a rule a program can check: em dashes an agent writes, a push without an " +
@@ -3252,7 +3257,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"and a question dialog that recommends none of its options. Stop and " +
 				"SubagentStop refuse to end an agent's turn while a `quest gate` it started runs in the background, and " +
 				"so do `quest agent start`, `resume`, or `wait`, or `quest wait`, except in an attended session's Stop. PreToolUse and the PostToolUse hooks also sample each " +
-				"shell call's CPU for the session's record. Each runs `quest hook`, or `quest hook --codex` for Codex, so `quest` must be on the PATH the agent starts " +
+				"shell call's CPU for the session's record; Antigravity's PreToolUse only blocks. Each runs `quest hook`, or `quest hook --codex` for Codex " +
+				"or `quest hook --agy` for Antigravity, so `quest` must be on the PATH the agent starts " +
 				"with, and Codex asks to trust its hooks once through /hooks.\n\n" +
 				"With --worktrees, also installs Claude Code's " +
 				WORKTREE_HOOKS.map((h) => h.event).join(", ") +
@@ -3297,7 +3303,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				for (const target of targets()) {
 					const changes = setup(target, options);
 					for (const line of changes) print(line);
-					if (target.name === "Codex" && changes.length > 0 && !options.remove)
+					if (target.kind === "codex" && changes.length > 0 && !options.remove)
 						print(`${target.path}: review and trust Quest's hooks with /hooks in Codex`);
 				}
 			};
@@ -3317,9 +3323,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 
 	program
 		.command("hook")
-		.summary("Handle a Claude Code or Codex hook event `quest setup` installed, read on stdin")
+		.summary("Handle a Claude Code, Codex, or Antigravity hook event `quest setup` installed, read on stdin")
 		.description(
-			"Handle the Claude Code or Codex hook event whose JSON input arrives on stdin, for the entries " +
+			"Handle the Claude Code, Codex, or Antigravity hook event whose JSON input arrives on stdin, for the entries " +
 				"`quest setup` installs, in a repository whose root AGENTS.md or CLAUDE.md, in the checkout holding " +
 				"the input's cwd, has a line starting with `Quests: `, as `quest init` writes; elsewhere it prints " +
 				"nothing. SessionStart and SubagentStart print `quest context` as the session's or subagent's " +
@@ -3334,7 +3340,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"whose body lacks a `(Written by ...)` line, a file written under /tmp, " +
 				"a Quest worker launch in a call with shell `&` or under `nohup` or `setsid`, " +
 				"a wait using `tail --pid` on `/dev/null`, or a question dialog " +
-				"(Claude Code's AskUserQuestion, Codex's request_user_input) with a question of two or more " +
+				"(Claude Code's AskUserQuestion, Codex's request_user_input, Antigravity's ask_question) with a question of two or more " +
 				"options none of which ends with `(Recommended)`. A force-push or rebase the " +
 				`user asked for passes with the \`${USER_ASKED}\` prefix. ` +
 				"Claude Code's PreToolUse hook supplies the calling agent's ID to a standalone quest records route call. " +
@@ -3349,10 +3355,19 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"command ends, waits only on gates. Once a turn, subagent, or session ends, Claude Code's and Codex's hooks " +
 				"queue the session's record for `quest records sender` to send to Kixel Quest. Stop and SubagentStop " +
 				"report a missing token, stopped sender, or sender failure once as a system message. " +
-				"Exits 1 on malformed input or an event it does not handle.",
+				"Exits 1 on malformed input or an event it does not handle.\n\n" +
+				"With --agy, the event is Antigravity's PreToolUse, whose run_command, write_file, edit_file, and ask_question " +
+				"calls get the same checks, with no context, sampling, or routing. Antigravity runs a call whose hook fails, " +
+				"so instead of exiting 1 it denies the call, naming why.",
 		)
 		.option("--codex", "The event is Codex's, which loads no rule files itself")
-		.action((options: { codex?: boolean }) => {
+		.option("--agy", "The event is Antigravity's PreToolUse")
+		.action((options: { codex?: boolean; agy?: boolean }) => {
+			if (options.agy) {
+				if (options.codex) throw new UsageError("--agy and --codex name different agents");
+				out.stdout(agyHook(readFileSync(0, "utf8")));
+				return;
+			}
 			settle(
 				runHook(JSON.parse(readFileSync(0, "utf8")), { env: process.env, codex: options.codex === true }),
 				(output) => {

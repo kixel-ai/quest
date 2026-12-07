@@ -1,4 +1,4 @@
-// Quest's settings in the user's own Claude Code and Codex settings: what
+// Quest's settings in the user's own Claude Code, Codex, and Antigravity settings: what
 // `quest setup` writes, and `quest hook`, which handles every hook it installs.
 // Repositories write no hooks, since their settings would bind every
 // contributor, so a user opts in once for all their repositories. Every rule
@@ -41,6 +41,9 @@ export const HOOK_COMMAND = "quest hook";
 
 /** The command Codex's rule hooks run, since its SessionStart input does not name the harness. */
 export const CODEX_HOOK_COMMAND = "quest hook --codex";
+
+/** The command Antigravity's rule hook runs, since its input differs from Claude Code's and Codex's. */
+export const AGY_HOOK_COMMAND = "quest hook --agy";
 
 /** The command the worktree hooks run; README-pasted entries ending in it are recognized too. */
 export const WORKTREE_COMMAND = "quest worktree hook";
@@ -113,27 +116,46 @@ export const CODEX_HOOKS: readonly HookEntry[] = [
 ];
 
 /**
- * A settings file `quest setup` writes: its path, its hooks, and whether it is
- * Claude Code's, which also holds the foreground timeouts and takes the
- * worktree hooks.
+ * The same for Antigravity, whose shell, file write, file edit, and question
+ * tools are `run_command`, `write_file`, `edit_file`, and `ask_question`. Its
+ * PreToolUse output can only allow, deny, or ask, so it adds no context, and
+ * it blocks in every writable mode: `--dangerously-skip-permissions`,
+ * `accept-edits`, and the default.
+ */
+export const AGY_HOOKS: readonly HookEntry[] = [
+	{ event: "PreToolUse", matcher: "run_command|write_file|edit_file|ask_question", command: AGY_HOOK_COMMAND },
+];
+
+/** The named hook Quest owns in Antigravity's `hooks.json`, whose top-level keys each name one. */
+export const AGY_HOOK_NAME = "quest";
+
+/**
+ * A settings file `quest setup` writes: its path, its hooks, and whose it is.
+ * Claude Code's also holds the foreground timeouts and takes the worktree
+ * hooks; Antigravity's groups hooks under names rather than events.
  */
 export interface Target {
+	kind: "claude" | "codex" | "agy";
 	name: string;
 	path: string;
 	hooks: readonly HookEntry[];
-	claude: boolean;
 }
 
 /**
- * The settings `quest setup` configures: Claude Code's always, and Codex's
+ * The settings `quest setup` configures: Claude Code's always; Codex's
  * `hooks.json` when its home directory exists, in `CODEX_HOME` when set, else
- * `~/.codex`.
+ * `~/.codex`; and Antigravity's `~/.gemini/config/hooks.json` when that
+ * directory exists.
  */
 export function targets(env: NodeJS.ProcessEnv = process.env): Target[] {
-	const claude = { name: "Claude Code", path: settingsPath(env), hooks: CLAUDE_HOOKS, claude: true };
+	const found: Target[] = [{ kind: "claude", name: "Claude Code", path: settingsPath(env), hooks: CLAUDE_HOOKS }];
 	const codexHome = env.CODEX_HOME || join(homedir(), ".codex");
-	if (!existsSync(codexHome)) return [claude];
-	return [claude, { name: "Codex", path: join(codexHome, "hooks.json"), hooks: CODEX_HOOKS, claude: false }];
+	if (existsSync(codexHome))
+		found.push({ kind: "codex", name: "Codex", path: join(codexHome, "hooks.json"), hooks: CODEX_HOOKS });
+	const agyConfig = join(env.HOME || homedir(), ".gemini", "config");
+	if (existsSync(agyConfig))
+		found.push({ kind: "agy", name: "Antigravity", path: join(agyConfig, "hooks.json"), hooks: AGY_HOOKS });
+	return found;
 }
 
 /**
@@ -171,7 +193,8 @@ export function settingsPath(env: NodeJS.ProcessEnv = process.env): string {
 type Json = Record<string, unknown>;
 
 /**
- * Set Quest's settings in `target`'s file: its hooks, and in Claude Code's
+ * Set Quest's settings in `target`'s file: its hooks (in Antigravity's, its
+ * named hook), and in Claude Code's
  * `CLAUDE_ENV` and the worktree hooks when `worktrees` is true, or when it is
  * unset and the file already has them. With `remove`, take Quest's hooks out,
  * and each `CLAUDE_ENV` variable that still holds Quest's value. Keeps every other setting and
@@ -192,9 +215,16 @@ export function setup(target: Target, options: { remove?: boolean; worktrees?: b
 		}
 	}
 	if (!isObject(settings)) throw new Error(`${path} does not hold a JSON object`);
+	if (target.kind === "agy") {
+		const named = withNamedHook(settings, remove ? [] : target.hooks, path);
+		if (named === settings) return [];
+		write(path, named);
+		return [`${path}: ${remove ? "removed" : "installed"} Quest's hooks`];
+	}
 	const env = settings.env ?? {};
 	if (!isObject(env)) throw new Error(`${path}: env is not an object`);
-	const worktrees = target.claude && (options.worktrees ?? hasWorktreeHooks(settings));
+	const claude = target.kind === "claude";
+	const worktrees = claude && (options.worktrees ?? hasWorktreeHooks(settings));
 	const entries = worktrees ? [...target.hooks, ...WORKTREE_HOOKS] : target.hooks;
 	const hooked = withHooks(settings, remove ? [] : entries, path);
 
@@ -203,7 +233,7 @@ export function setup(target: Target, options: { remove?: boolean; worktrees?: b
 	if (hooked !== settings) changes.push(`${path}: ${remove ? "removed" : "installed"} Quest's hooks`);
 	// Only Claude Code's settings hold the timeouts.
 	const next: Json = { ...env };
-	for (const [key, value] of Object.entries(target.claude ? CLAUDE_ENV : {})) {
+	for (const [key, value] of Object.entries(claude ? CLAUDE_ENV : {})) {
 		const current = env[key];
 		if (remove) {
 			if (current !== value) continue;
@@ -218,10 +248,35 @@ export function setup(target: Target, options: { remove?: boolean; worktrees?: b
 		if (Object.keys(next).length === 0) delete updated.env;
 	}
 	if (changes.length === 0) return [];
-	mkdirSync(dirname(path), { recursive: true });
-	// Written in place, so a settings file linked from dotfiles stays linked.
-	writeFileSync(path, `${JSON.stringify(updated, null, 2)}\n`);
+	write(path, updated);
 	return changes;
+}
+
+/** Write `settings` to `path` in place, so a settings file linked from dotfiles stays linked. */
+function write(path: string, settings: Json): void {
+	mkdirSync(dirname(path), { recursive: true });
+	writeFileSync(path, `${JSON.stringify(settings, null, 2)}\n`);
+}
+
+/**
+ * Antigravity's `settings` with exactly `entries` under Quest's named hook,
+ * or `settings` itself when it already has them so. A tool event's handlers
+ * sit in a group with its matcher; any other event's are listed directly.
+ * Every other named hook stays as it is.
+ */
+function withNamedHook(settings: Json, entries: readonly HookEntry[], path: string): Json {
+	const current = settings[AGY_HOOK_NAME];
+	if (current !== undefined && !isObject(current)) throw new Error(`${path}: ${AGY_HOOK_NAME} is not an object`);
+	const named: Json = {};
+	for (const { event, matcher, command = HOOK_COMMAND, settings: extra } of entries) {
+		const handler = { type: "command", command, ...extra };
+		const item = matcher === undefined ? handler : { matcher, hooks: [handler] };
+		named[event] = [...((named[event] as unknown[] | undefined) ?? []), item];
+	}
+	const { [AGY_HOOK_NAME]: _, ...others } = settings;
+	// Spread over the original, Quest's name keeps its place in the file.
+	const updated = entries.length > 0 ? { ...settings, [AGY_HOOK_NAME]: named } : others;
+	return JSON.stringify(updated) === JSON.stringify(settings) ? settings : updated;
 }
 
 /**
@@ -550,6 +605,40 @@ export async function runHook(input: unknown, deps: HookDependencies): Promise<s
 	});
 	await saved;
 	return output;
+}
+
+/**
+ * What `quest hook --agy` prints for the Antigravity hook input in `text`: in a
+ * repository that uses Quest, a PreToolUse deny naming each rule the call
+ * breaks, as `hook` gives Claude Code and Codex, and otherwise nothing, which
+ * lets the call through. Antigravity runs a call whose hook fails, exits
+ * nonzero, or prints something other than JSON, so a failure here denies the
+ * call instead, naming why. It also denies on an empty object or decision, so
+ * nothing is printed to let a call through.
+ */
+export function agyHook(text: string): string {
+	try {
+		const value = JSON.parse(text) as {
+			hookEventName?: unknown;
+			cwd?: unknown;
+			toolCall?: { name?: unknown; args?: unknown } | null;
+		} | null;
+		if (value?.hookEventName !== "PreToolUse")
+			throw new Error(
+				`quest hook --agy handles only PreToolUse, not ${String(value?.hookEventName)}; run \`quest setup\` again to update your hooks`,
+			);
+		const call = value.toolCall;
+		if (typeof value.cwd !== "string" || typeof call?.name !== "string" || !isObject(call.args))
+			throw new Error(
+				"expected an Antigravity PreToolUse hook's JSON input with cwd, toolCall.name, and toolCall.args",
+			);
+		if (questRoot(value.cwd) === null) return "";
+		const rules = broken({ tool: call.name, input: call.args, cwd: value.cwd });
+		return rules.length === 0 ? "" : JSON.stringify({ decision: "deny", reason: rules.join("\n") });
+	} catch (error) {
+		const reason = `quest hook --agy failed, so it denies this call: ${error instanceof Error ? error.message : String(error)}`;
+		return JSON.stringify({ decision: "deny", reason });
+	}
 }
 
 /** Handle only the literal routing command. Shell syntax and checkout code stay in the sandbox. */

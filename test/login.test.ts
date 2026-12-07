@@ -42,6 +42,7 @@ const user = (): NodeJS.ProcessEnv => {
 	const home = tempDir();
 	return {
 		PATH: process.env.PATH,
+		HOME: home,
 		CLAUDE_CONFIG_DIR: join(home, ".claude"),
 		CODEX_HOME: join(home, ".codex"),
 		XDG_CONFIG_HOME: join(home, ".config"),
