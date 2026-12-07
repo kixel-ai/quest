@@ -203,16 +203,16 @@ export class Tree {
 	/**
 	 * Send `name` to every held process, or only those in `group`, repeating until a pass finds none
 	 * it has not signalled, so one forked meanwhile gets it too. Adds each process it signals, all
-	 * verified by a snapshot just before, to `signalled`.
+	 * verified by a snapshot just before, to `signalled`, in order, by `identity`.
 	 */
-	async signal(name: NodeJS.Signals, group?: number, signalled = new Set<number>()): Promise<void> {
+	async signal(name: NodeJS.Signals, group?: number, signalled = new Map<string, number>()): Promise<void> {
 		for (;;) {
 			const fresh = this.update(await this.system.snapshot()).filter(
-				(proc) => !signalled.has(proc.pid) && (group === undefined || proc.pgid === group),
+				(proc) => !signalled.has(identity(proc)) && (group === undefined || proc.pgid === group),
 			);
 			if (!fresh.length) return;
 			for (const proc of fresh) {
-				signalled.add(proc.pid);
+				signalled.set(identity(proc), proc.pid);
 				this.system.send(proc.pid, name);
 			}
 		}
@@ -235,28 +235,31 @@ export class Tree {
 	 * environment and so showed no mark, is stopped and killed in turn rather than waited on.
 	 */
 	async kill(): Promise<void> {
-		const stopped = new Set<number>();
-		const killed = new Set<number>();
+		// Every process stopped, in order; the first `killed` of them were killed.
+		const stopped = new Map<string, number>();
+		let killed = 0;
 		for (;;) {
 			try {
 				await this.signal("SIGSTOP", undefined, stopped);
 			} finally {
 				// Also once stopping failed partway, so no process is left stopped; a saved PID no snapshot
 				// confirmed may belong to another process by now, so only the stopped ones.
-				for (const pid of stopped) {
-					if (killed.has(pid)) continue;
-					killed.add(pid);
-					this.system.send(pid, "SIGKILL");
-				}
+				for (const pid of [...stopped.values()].slice(killed)) this.system.send(pid, "SIGKILL");
+				killed = stopped.size;
 			}
 			for (;;) {
 				const running = this.update(await this.system.snapshot());
 				if (!running.length) return;
-				if (running.some((proc) => !killed.has(proc.pid))) break;
+				if (running.some((proc) => !stopped.has(identity(proc)))) break;
 				await sleep(DRAIN_MS);
 			}
 		}
 	}
+}
+
+/** A process by PID and start time, which tells it from a later one reusing its PID. */
+function identity(proc: Proc): string {
+	return `${proc.pid} ${proc.start}`;
 }
 
 function send(pid: number, name: NodeJS.Signals): void {

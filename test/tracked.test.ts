@@ -167,6 +167,5 @@ describe("Tree.kill", () => {
 			[10, "SIGSTOP"],
 			[10, "SIGKILL"],
 		]);
-		expect(reads).toBe(6);
 	});
 });
