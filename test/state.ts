@@ -6,16 +6,7 @@ import { join } from "node:path";
 
 import { afterAll, afterEach, beforeEach } from "bun:test";
 
-import { RUN_TEMP, create, makeTemp, remove } from "./temp";
-
-// A bare `bun test` has no runner to make the run's parent, so this process makes its own and removes it on exit.
-// Set in the environment, so a later preload in this process and every process a test starts reuse it.
-if (!process.env[RUN_TEMP]) {
-	const own = create();
-	process.env[RUN_TEMP] = own;
-	// Bun emits no `exit` event in a test process, but a preload's `afterAll` runs once its last file ends.
-	afterAll(() => remove([own]));
-}
+import { makeTemp, releaseFallback, remove } from "./temp";
 
 const scratch: string[] = [];
 
@@ -36,3 +27,6 @@ beforeEach(() => {
 });
 
 afterEach(() => remove(scratch.splice(0)));
+
+// Bun emits no `exit` event in a test process, but runs a preload's `afterAll` once a file's tests end.
+afterAll(releaseFallback);

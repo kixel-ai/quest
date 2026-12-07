@@ -101,7 +101,7 @@ run = "bun run test"
 [tests.test-server]
 tier = "gate"
 # The CLI is in its paths since the tests run the `quest` binary; the root bunfig.toml preloads test/.
-paths = ["packages/cache/src/shared/", "packages/server/", "packages/cli/", "packages/core/", "bunfig.toml", "test/preload.ts", "test/state.ts", "test/budget.ts"]
+paths = ["packages/cache/src/shared/", "packages/server/", "packages/cli/", "packages/core/", "bunfig.toml", "test/preload.ts", "test/state.ts", "test/temp.ts", "test/budget.ts"]
 run = "bun test --timeout 60000 packages/server"
 
 # The installed lifecycle of both builds, in parallel: the bundle, dist/quest.js, and the compiled dist/quest.

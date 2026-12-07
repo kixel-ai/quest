@@ -2,8 +2,8 @@
 // any OS, even when a test times out, the run is signalled, or Windows holds a file open past its test.
 //
 // scripts/test.ts makes the run's parent and removes it when the run ends or is signalled; a bare `bun test`
-// makes one per process in test/state.ts instead. Each start first removes the parents of runs that exited
-// without cleaning up, such as one killed outright.
+// instead makes one per test file in `makeTemp`, which test/state.ts removes after the file or on a signal. Each
+// start first removes the parents of runs that exited without cleaning up, such as one killed outright.
 
 import { mkdtempSync, readdirSync, realpathSync, rmSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
@@ -79,28 +79,59 @@ export function create(parent = tmpdir()): string {
 	);
 }
 
-/** A fresh directory under the run's parent, by its real path, that the caller removes. */
-export function makeTemp(prefix: string): string {
-	const run = process.env[RUN_TEMP];
-	if (!run) throw new Error(`${RUN_TEMP} is unset: scripts/test.ts or test/state.ts sets it`);
-	return realpathSync(mkdtempSync(join(run, prefix)));
-}
+const SIGNALS = ["SIGHUP", "SIGINT", "SIGTERM"] as const;
 
-/** The runner's setup (scripts/test.ts): makes the run's parent for its workers, and removes it when the run ends or is signalled. */
-export default function setup(): () => void {
+/**
+ * Make a run parent owned by this process and name it in the environment, so the processes it starts inherit it.
+ * The returned function removes it; a signal removes it too, then ends the process as it would have without this.
+ */
+function own(): () => void {
 	const run = create();
-	// Set before the workers start, so they and everything they spawn inherit it.
 	process.env[RUN_TEMP] = run;
-	// Registered after test/fixers.ts's, whose listener first kills the workers that could still write here.
-	for (const signal of ["SIGHUP", "SIGINT", "SIGTERM"] as const)
-		process.once(signal, () => {
+	const listeners = SIGNALS.map((signal) => {
+		const listener = () => {
 			try {
 				remove([run]);
 			} catch (error) {
 				process.stderr.write(`${error}\n`);
 			}
-			// Raised again once this listener is gone, the signal ends the run as it would have without it.
 			setImmediate(() => process.kill(process.pid, signal));
-		});
-	return () => remove([run]);
+		};
+		process.once(signal, listener);
+		return [signal, listener] as const;
+	});
+	return () => {
+		for (const [signal, listener] of listeners) process.off(signal, listener);
+		if (process.env[RUN_TEMP] === run) delete process.env[RUN_TEMP];
+		remove([run]);
+	};
+}
+
+/** Removes the run parent this process made for itself, for a bare `bun test` without the runner's. */
+let fallback: (() => void) | undefined;
+
+/** A fresh directory under the run's parent, by its real path, that the caller removes. */
+export function makeTemp(prefix: string): string {
+	// A bare `bun test` has no runner to make the run's parent, so this process makes its own.
+	if (!process.env[RUN_TEMP]) fallback = own();
+	return realpathSync(mkdtempSync(join(process.env[RUN_TEMP]!, prefix)));
+}
+
+/**
+ * Remove the run parent `makeTemp` made for this process, if any, so the next test file makes a fresh one: Bun runs
+ * a preload's `afterAll` after each file when a worker runs several (`--no-isolate`).
+ */
+export function releaseFallback(): void {
+	const release = fallback;
+	fallback = undefined;
+	release?.();
+}
+
+/**
+ * The runner's setup (scripts/test.ts): makes the run's parent for its workers, and removes it when the run ends or
+ * is signalled. Registered after test/fixers.ts's, whose signal listener first kills the workers that could still
+ * write here.
+ */
+export default function setup(): () => void {
+	return own();
 }
