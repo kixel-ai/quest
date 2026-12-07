@@ -1562,18 +1562,19 @@ const fresherUntracked = (a: Pending | undefined, b: Pending): boolean => {
 };
 
 /**
- * The version of the `quest` whose rules each session ran under: its own queued stop's, else its nearest ancestor's,
- * as a sub-agent queues none of its own, else `unknown`. `byId` holds the sessions by `harness\0id`.
+ * The version of the `quest` whose rules each session ran under: its own queued stop's, else its nearest queued
+ * ancestor's, as a sub-agent queues none of its own; `unknown` when that stop recorded none or none is queued. `byId` holds the sessions by `harness\0id`.
  */
 function rulesOf(stops: Map<string, Pending>, byId: Map<string, Session>): (session: Session) => string {
 	return (session) => {
 		// Bounded by the sessions' count, so a cycle in recorded lineage cannot loop.
 		for (let at: Session | undefined = session, depth = 0; at && depth <= byId.size; depth++) {
-			const own = at.id === null ? undefined : stops.get(`${at.harness}\0${at.id}`)?.rules;
-			if (own !== undefined) return own;
+			// The nearest queued stop decides, so one from a `quest` older than the field reads `unknown`.
+			const own = at.id === null ? undefined : stops.get(`${at.harness}\0${at.id}`);
+			if (own !== undefined) return own.rules ?? "unknown";
 			if (at.parent === null) break;
-			const parent = stops.get(`${at.harness}\0${at.parent}`)?.rules;
-			if (parent !== undefined) return parent;
+			const parent = stops.get(`${at.harness}\0${at.parent}`);
+			if (parent !== undefined) return parent.rules ?? "unknown";
 			at = byId.get(`${at.harness}\0${at.parent}`);
 		}
 		return "unknown";

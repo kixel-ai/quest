@@ -2355,7 +2355,7 @@ test("records carry the quest version their stop queued, sub-agents their neares
 	env.QUEST_INGEST_TOKEN = "static";
 	const root = checkout();
 	queue(stopped(root), env);
-	// A stop an older quest queued, which recorded no version.
+	// A stop an older quest queued, which recorded no version, from a sub-agent whose parent's stop names one.
 	const dir = join(env.XDG_STATE_HOME!, "quest", "records", "pending");
 	const before = new Set(pending(env));
 	queue({ ...stopped(root), session: "old" }, env);
@@ -2369,7 +2369,7 @@ test("records carry the quest version their stop queued, sub-agents their neares
 		session("s1", "quest/m0/a"),
 		session("child", "quest/m0/a", { parent: "s1", cwd: root }),
 		session("grandchild", "quest/m0/a", { parent: "child", cwd: root }),
-		session("old", "quest/m0/a"),
+		session("old", "quest/m0/a", { parent: "s1", cwd: root }),
 	];
 	const versions = (body: unknown) =>
 		Object.fromEntries(parseUpload(body).records.map((r) => [r.session, r.rulesVersion]));
