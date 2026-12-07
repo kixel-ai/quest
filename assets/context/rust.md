@@ -7,7 +7,7 @@
 - Apply `#[non_exhaustive]` deliberately to extensible public enums, `Config`-style structs, and returned event/item types (including struct variants); append new variants to public fieldless enums so discriminants stay stable.
 - Use `{ workspace = true }` for workspace dependencies (except path-only internal dev-dependencies for publishing).
 - Keep default features free of heavy builds or system libraries; gate the dependency, not the logic, so tests stay in the merge gate.
-- Put unit tests inline (`#[cfg(test)] mod tests`) with mocked time, and session/transport tests in `tests/`. Run tests through the repository's own test command where it has one (such as `just test`); treat a `SLOW` nextest test as a bug to fix, not a threshold to raise.
+- Put unit tests in their own colocated file declared `#[cfg(test)] mod test;`, never inline in library files, so test-only edits rebuild no downstream crate (move existing inline tests only when touching them); use mocked time, and put session/transport tests in `tests/`. Run tests through the repository's own test command where it has one (such as `just test`); treat a `SLOW` nextest test as a bug to fix, not a threshold to raise.
 - Mark a state terminal only after its fallible work succeeds, and keep each piece of shared state under one lock; where a lock-free atomic mirrors locked state, publish it with `Release` before dropping the write guard and read the same predicate in paired `poll_*` checks.
 - Branch on typed errors or documented codes, never on error message text.
 - Use no sentinel values. Enforce policy where objects are created rather than adding flags to bypass it, and prefer opinionated defaults over config.
