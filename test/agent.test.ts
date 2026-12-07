@@ -17,7 +17,15 @@ import { delimiter, join } from "node:path";
 import { beforeEach, expect, test, vi } from "bun:test";
 
 import { admission } from "../packages/cli/src/admission";
-import { boundedLines, runTurn, runner, spawnDirectory, strippedEnvironment } from "../packages/cli/src/agent";
+import {
+	boundedLines,
+	runAgent,
+	runTurn,
+	runner,
+	savedAgySessions,
+	spawnDirectory,
+	strippedEnvironment,
+} from "../packages/cli/src/agent";
 import { readRouting } from "../packages/cli/src/routing";
 import { batchArgument, programCommand, programEnvironment, signalProcess, which } from "../packages/cli/src/program";
 import { type Output, main } from "../packages/cli/src/main";
@@ -194,6 +202,7 @@ if (process.env.FAKE_MODE === "denied") {
 	event({ event: "result", result: { conversation_id: conversation, status: "SUCCESS", response: "blocked", denied_actions: [{ action: "command" }] } });
 	process.exit(0);
 }
+event({ event: "step_update", step_update: { step_index: 0, usage: { input_tokens: 600, cache_read_tokens: 400, output_tokens: 90 } } });
 event({ event: "result", result: { conversation_id: conversation, status: "SUCCESS", response: "agy done" } });
 `,
 };
@@ -1247,6 +1256,12 @@ test("agy starts, resumes, strips Antigravity env, maps permission modes, and cl
 		cohort: null,
 		passed: [],
 	});
+	expect(savedAgySessions(s.worktree, 0)).toMatchObject([
+		{
+			session: "conv-1",
+			untracked: { model: "gemini-4-neon", effort: "high", input: 1000, cached: 400, output: 90 },
+		},
+	]);
 	const [first] = s.calls();
 	expect(first).toMatchObject({
 		argv: [
@@ -1277,6 +1292,12 @@ test("agy starts, resumes, strips Antigravity env, maps permission modes, and cl
 		"follow up",
 	);
 	expect(resumed).toEqual({ code: 0, stdout: "session conv-1\noutcome finished\n\nagy done\n", stderr: "" });
+	expect(savedAgySessions(s.worktree, 0)).toMatchObject([
+		{
+			session: "conv-1",
+			untracked: { model: "gemini-4-neon", effort: "high", input: 2000, cached: 800, output: 180 },
+		},
+	]);
 	expect(s.calls()[1]!.argv).toEqual([
 		"-p",
 		"",
@@ -1307,6 +1328,47 @@ test("agy starts, resumes, strips Antigravity env, maps permission modes, and cl
 	const denied = await turn("agent", "start", ...flags(), s.worktree, "go");
 	expect(denied.code).toBe(1);
 	expect(denied.stdout).toContain("outcome failed");
+	// Failed turns with zero steps neither add nor overwrite saved token totals.
+	expect(savedAgySessions(s.worktree, 0)).toMatchObject([
+		{
+			session: "conv-1",
+			untracked: { model: "gemini-4-neon", effort: "high", input: 2000, cached: 800, output: 180 },
+		},
+	]);
+
+	// A finished agy turn queues its cumulative untracked spend for the record sender.
+	stubEnv("FAKE_MODE", "");
+	const queued: unknown[] = [];
+	expect(
+		await runAgent(
+			{
+				harness: "agy",
+				model: "gemini-4-neon",
+				effort: "high",
+				permissionMode: "auto",
+				worktree: s.worktree,
+			},
+			"queue check",
+			"conv-1",
+			{
+				env: process.env,
+				base: join(s.runtime, "quest", "agent"),
+				stdout: () => {},
+				stderr: () => {},
+				admit: async () => {},
+				queue: (stopped) => queued.push(stopped),
+			},
+		),
+	).toBe(0);
+	expect(queued).toMatchObject([
+		{
+			harness: "agy",
+			session: "conv-1",
+			pull: null,
+			role: "implementing",
+			untracked: { model: "gemini-4-neon", effort: "high", input: 3000, cached: 1200, output: 270 },
+		},
+	]);
 
 	// `quest records route --harness agy` records routing for ANTIGRAVITY_CONVERSATION_ID.
 	const routed = await quest(

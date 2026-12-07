@@ -4,8 +4,10 @@
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 
+import type { HarnessName } from "./agent";
 import { claudeLogs, eachLine, parseLine } from "./messages";
 import { HARNESSES } from "./review-record";
+import { readRouting } from "./routing";
 import type { Session } from "./usage";
 import { type EnvSession, envSessions } from "./waits";
 
@@ -17,7 +19,7 @@ export interface Pair {
 
 /** The running session and the pair that wrote it. */
 export interface SessionWriter {
-	harness: "claude" | "codex";
+	harness: HarnessName;
 	session: string;
 	/** The pair with the most spend so far, which the `Implementer:` line names. */
 	spent: Pair;
@@ -40,8 +42,21 @@ export interface WriterDependencies {
  */
 export function sessionWriter(deps: WriterDependencies): SessionWriter {
 	const named = envSessions(deps.env);
-	if (named.length === 0)
-		throw new Error("not in an agent session: neither CLAUDE_CODE_SESSION_ID nor CODEX_THREAD_ID is set");
+	if (named.length === 0) {
+		const conversation = deps.env.ANTIGRAVITY_CONVERSATION_ID;
+		if (conversation) {
+			const routing = readRouting(deps.env, "agy", conversation);
+			if (!routing) throw new Error(`no routing recorded on this host for agy conversation ${conversation}`);
+			return {
+				harness: "agy",
+				session: conversation,
+				spent: { model: routing.picked.model, effort: routing.picked.effort },
+			};
+		}
+		throw new Error(
+			"not in an agent session: none of CLAUDE_CODE_SESSION_ID, CODEX_THREAD_ID, or ANTIGRAVITY_CONVERSATION_ID is set",
+		);
+	}
 	// An inherited variable can name a session with no transcript here, which cannot be the one running this.
 	const located = named.flatMap((each) => {
 		const path = transcriptPath(deps, each);

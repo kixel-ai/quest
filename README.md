@@ -2302,13 +2302,13 @@ Code writes, and Codex's Sol stands behind it:
 | XL | Claude Code `claude-opus-5-5` xhigh, then Codex `gpt-6.2-sol` xhigh |
 
 `quest unblocked --json` lists each ready quest's model `role` (`code` by
-default, or `advice` for `## Audit` quests and quests with `## Role: advice`)
-and ranked `models` from that role's list (`WRITERS` for `code`, `ADVICE` for
-`advice`). `/quest-run` starts a quest on the first entry that can run, and
-falls to the next when its CLI is missing or logged out or it reaches its usage
-limit: it releases a claim with no work and starts again, or records the
-handoff under the draft's `## Waiting` and continues it as an iterate in the
-same worktree.
+default, or `advice` for `## Audit` quests and quests with `## Role` naming
+`advice`) and ranked `models` from that role's list (`WRITERS` for `code`,
+`ADVICE` for `advice`). `/quest-run` starts a quest on the first entry that can
+run, and falls to the next when its CLI is missing or logged out or it reaches
+its usage limit: it releases a claim with no work and starts again, or records
+the handoff under the draft's `## Waiting` and continues it as an iterate in
+the same worktree.
 
 While a writer A/B runs, each armed size's `code` quests split 50/50 by path
 hash between arm A (the table's first writer) and arm B; `quest unblocked --json`
@@ -2321,8 +2321,8 @@ A `/quest-iterate` runs on its role and size's first entry that can run,
 whichever model wrote the PR, skipping a writer at its usage limit rather than
 waiting. The coordinator dispatching it sizes the work left on the PR, not the
 quest's original size, so a merge-and-record iterate on an L quest runs at XS,
-and `quest models` prints the entries to try (`--role code`, `review`, or
-`advice`; `code` by default):
+and `quest models` prints the entries (`--role code`, `review`, or `advice`;
+`code` by default; `review` prints all seats that run together):
 
 ```console
 $ quest models XS
@@ -3548,7 +3548,7 @@ quest records route --size M --harness codex --model gpt-6.2-sol --effort xhigh 
 ```
 
 The command records routing for the child session identified by the harness.
-Both harnesses need `quest setup` and a Quest with `records route` on the
+Claude Code and Codex need `quest setup` and a Quest with `records route` on the
 harness's hook `PATH`. A dev shell can put an older pin first. Launch the
 harness with the routing-capable Quest first on its `PATH` (see
 [Claude Code checkouts](#claude-code-checkouts)).
@@ -3558,8 +3558,10 @@ the Quest hooks and support rewriting Bash input with `PreToolUse`, verified
 with Codex 0.172.0. Its hook saves the routing outside the shell sandbox.
 In Claude Code, Quest's hook supplies the child ID to the command. Brief a
 routing-capable invocation such as `bun run --silent quest` in the trusted
-Quest checkout or the path to a current installed Quest. Repeat `--passed`
-in rank order. When a writer runs an A/B arm, give both `--arm` and `--cohort`.
+Quest checkout or the path to a current installed Quest. In Antigravity
+(`--harness agy`), the command reads `ANTIGRAVITY_CONVERSATION_ID` with no
+hook. Repeat `--passed` in rank order. When a writer runs an A/B arm, give both
+`--arm` and `--cohort`.
 
 `quest agent` runs one headless agent turn per `start` or `resume` on the agent
 CLI's own login, so a session can start the other vendor's agents, which its own
@@ -3597,9 +3599,9 @@ the same lifecycle as `quest worktree run`: restore the reservation before the
 turn, then release it and prune declared scratch after the agent and its
 remaining descendants exit. Source changes and the session remain available
 for resume, including after a decision pause or failed turn. Reinstall or rebuild
-pruned dependencies when the next turn needs them. Claude continues to run
-directly in the supplied checkout. Codex desktop threads use the desktop app's
-native archival instead.
+pruned dependencies when the next turn needs them. Claude and Antigravity
+(`agy`) run directly in the supplied checkout. Codex desktop threads use the
+desktop app's native archival instead.
 
 A queued turn first waits until the host can carry one more agent, before
 claiming the worktree, and a coordinator runs `quest agent admit` itself, never in the
@@ -3627,7 +3629,9 @@ with the user's environment minus the coordinating session's harness variables
 and credentials (keeping `CLAUDE_CONFIG_DIR` and `CODEX_HOME`), secret-manager
 tokens, and any `quest gate` admission or priority, so it uses the CLI's stored
 login rather than the session's. `--permission-mode` is Claude Code's
-permission mode, or Codex's sandbox mode; the agent cannot prompt. Each
+permission mode, Codex's sandbox mode, or Antigravity's `--mode`
+(`accept-edits`, `auto`, `plan`) or `dangerously-skip-permissions`; the agent
+cannot prompt. Each
 repository's running agents are recorded in a user-only directory under
 `$XDG_RUNTIME_DIR` (or the temporary directory), which `quest agent stop --all`
 deletes after stopping them and letting each running `quest agent wait` report its turn.

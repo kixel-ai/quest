@@ -1720,7 +1720,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"run is refused first. A new start or resume refuses while the worktree's last turn still runs, " +
 				"and inside a quest gate or worktree run, which would end the detached process with its command.\n\n" +
 				"Codex requires a registered Quest checkout and worktree supervision, on macOS or Linux; these are checked before any agent state is written. " +
-				"It uses the quest worktree run lifecycle: restore before each turn and release declared scratch after exit. Claude runs directly in the given checkout.\n\n" +
+				"It uses the quest worktree run lifecycle: restore before each turn and release declared scratch after exit. Claude and Antigravity (agy) run directly in the given checkout.\n\n" +
 				"The agent CLI runs from its absolute path on PATH, never from the worktree; on native Windows " +
 				"a batch shim such as npm's claude.cmd runs through System32's cmd.exe, and stop ends the agent's process tree at once.\n\n" +
 				"The agent runs in <worktree> with the user's environment minus every CLAUDE* (except CLAUDE_CONFIG_DIR), " +
@@ -1758,7 +1758,14 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			code = agentFailure(error);
 		}
 	};
-	const agentDependencies = () => processDependencies({ stdout: out.stdout, stderr: out.stderr }, out.entry);
+	const agentDependencies = () =>
+		processDependencies({ stdout: out.stdout, stderr: out.stderr }, out.entry, (stopped) => {
+			try {
+				queue(stopped, process.env, { quiet: true });
+			} catch {
+				// Record queuing must never fail a finished agent turn.
+			}
+		});
 	const agentFailure = (error: unknown) => {
 		if (error instanceof AgentInputError) {
 			out.stderr(`error: ${error.message}\n`);
@@ -1895,11 +1902,11 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			"Print the ranked entries for a role and size, the same for every repository unless its AGENTS.md " +
 				"names others. Roles: code (default, sizes XS-XL: " +
 				SIZES.map((size) => `${size} ${WRITERS[size].map(entryText).join(", then ")}`).join("; ") +
-				"); review (levels XXS-XXL: " +
+				"); review (levels XXS-XXL; all listed seats run together: " +
 				reviewLevels +
 				"); advice (levels XXS-XXL, used by quest advise, audits, and thinking/planning quests: " +
 				advisorLevels +
-				"). A spawn starts a quest on the first entry that can run, as quest unblocked --json lists them, and an " +
+				"). A spawn starts a quest on the first entry of its role (code or advice) that can run, as quest unblocked --json lists them, and an " +
 				"iterate continues a PR on its role's list's first entry that can run, whichever model wrote it, passing over " +
 				"a writer at its usage limit." +
 				armsText +
@@ -1960,7 +1967,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.description(
 			"Print the `Implementer: <harness>, <model>, <effort>` line for a PR's ## Models record, naming the " +
 				"running agent session's model and effort with the most spend so far, as token-max prices its transcript " +
-				"on this host. The session is the one CLAUDE_CODE_SESSION_ID or CODEX_THREAD_ID names; when those and a " +
+				"on this host, or the routed entry when running in Antigravity. The session is the one CLAUDE_CODE_SESSION_ID, CODEX_THREAD_ID, or ANTIGRAVITY_CONVERSATION_ID names; when Claude/Codex and a " +
 				"Claude Code session's sub-agents, whose commands carry its ID, name several, it is the one whose " +
 				"transcript holds this command's shell call still waiting on its result. The effort comes from the " +
 				"transcript, not CLAUDE_EFFORT, which keeps the startup value after /effort. Fails outside an agent " +

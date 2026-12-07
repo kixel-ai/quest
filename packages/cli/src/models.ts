@@ -203,7 +203,7 @@ export const sameEntry = (a: Model, b: Model): boolean =>
 
 /**
  * The models that start quest `doc`, ranked, its model role, and its writer A/B arm and cohort. An `advice` quest
- * (explicit `## Role: advice` or any `## Audit`) runs `ADVICE[size]` and stays out of any code writer A/B. Otherwise
+ * (explicit `## Role` naming `advice`, or any `## Audit`) runs `ADVICE[size]` and stays out of any code writer A/B. Otherwise
  * a quest whose size runs a writer A/B arm starts on the arm's entry (hashed from its path), then the size's list
  * without it.
  */

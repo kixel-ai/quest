@@ -35,7 +35,8 @@ import {
 	WAIT_KINDS,
 	type WaitKind,
 } from "@kixel-ai/quest-core/core";
-import { savedAdvice } from "./advise";
+import { savedAdvice, untrackedSession } from "./advise";
+import { savedAgySessions } from "./agent";
 import { type Started, readRemoteStarts, readRouting, readStarted } from "./routing";
 import {
 	type Asked,
@@ -1111,7 +1112,7 @@ export interface Reviewed {
 	/** The fork when `pull` is its own PR, whose sessions are sent there rather than upstream. */
 	base?: Fork;
 	branch: string;
-	role: "classifying" | "reviewing" | "advising";
+	role: "classifying" | "reviewing" | "advising" | "implementing" | "iterating";
 }
 
 /** The sessions `quest review` and `quest advise` started, by `harness\0id`, with the repository of the checkout that queued each. */
@@ -2013,14 +2014,31 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 	if (exported !== null) {
 		const readStart = deps.started?.(exported, ssh);
 		const started = readStart ? await currentStarts(current, exported, readStart) : undefined;
-		// This clone's advise calls set their sessions' role, and bring the agy ones token-max cannot read.
-		const advised = savedAdvice(top, key(up.github.head), since);
-		const sessions = [...kept, ...advised.sessions];
+		// This clone's advise calls and agy agent runs set their sessions' role, and bring the agy ones token-max cannot read.
+		const origin = key(up.github.head);
+		const advised = savedAdvice(top, origin, since);
+		const agentAgy = savedAgySessions(top, since);
+		const pins: Pins = new Map(advised.pins);
+		const agyAgentSessions: Session[] = [];
+		for (const each of agentAgy) {
+			if (each.branch !== null)
+				pins.set(`agy\0${each.session}`, { pull: null, branch: each.branch, role: "implementing", origin });
+			agyAgentSessions.push(
+				untrackedSession({
+					harness: "agy",
+					session: each.session,
+					cwd: each.cwd,
+					start: each.start,
+					untracked: each.untracked,
+				}),
+			);
+		}
+		const sessions = [...kept, ...advised.sessions, ...agyAgentSessions];
 		// Every PR in the window competes for a session, so narrowing never hands one PR another's sessions.
 		const records = sessionRecords({
 			repository: key(repository),
 			sessions,
-			pins: advised.pins,
+			pins,
 			evidence: exported,
 			pulls: all,
 			waits: deps.waits(since),
@@ -2055,7 +2073,7 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 				: sessionRecords({
 						repository: key(repository),
 						sessions,
-						pins: advised.pins,
+						pins,
 						evidence: exported,
 						pulls: all,
 						waits: [],

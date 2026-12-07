@@ -1498,17 +1498,27 @@ const rememberedPath = (env: NodeJS.ProcessEnv, id: string, pending: Pending) =>
  */
 const recorded = (pending: Pending | undefined) => (pending?.reviewed?.pull ?? null) !== null;
 
+/** Whether `a` carries a later untracked snapshot of the same session than `b`, regardless of queue file order. */
+const fresherUntracked = (a: Pending | undefined, b: Pending): boolean => {
+	if (!a?.untracked || !b.untracked) return false;
+	return (
+		a.untracked.end > b.untracked.end ||
+		(a.untracked.end === b.untracked.end &&
+			a.untracked.input + a.untracked.output > b.untracked.input + b.untracked.output)
+	);
+};
+
 /**
  * Each queued session's pending file, by `harness\0session`. A session that stopped twice is queued twice and either
  * copy stands for it, except that a resumed reviewer's copy naming the PR its round recorded on outlasts one from a
- * round before that PR opened, whichever is read last.
+ * round before that PR opened, and a later untracked snapshot outlasts an earlier one, whichever is read last.
  */
 function bySession(group: { pending: Pending }[]): Map<string, Pending> {
 	const sessions = new Map<string, Pending>();
 	for (const { pending } of group) {
 		const name = `${pending.harness}\0${pending.session}`;
 		const kept = sessions.get(name);
-		sessions.set(name, recorded(kept) && !recorded(pending) ? kept! : pending);
+		sessions.set(name, (recorded(kept) && !recorded(pending)) || fresherUntracked(kept, pending) ? kept! : pending);
 	}
 	return sessions;
 }
