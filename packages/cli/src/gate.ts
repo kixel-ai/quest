@@ -51,6 +51,7 @@ import {
 	systemdScopes,
 } from "./supervise";
 import { DEFAULT_TIMEOUT, EXPIRED, gateLifetime } from "./gate-lifetime";
+import { filePeaks, type Peaks, reservation } from "./gate-peaks";
 
 /**
  * One admitted command: a unique id, the wall-clock time it was admitted, and the process ID of
@@ -60,7 +61,8 @@ import { DEFAULT_TIMEOUT, EXPIRED, gateLifetime } from "./gate-lifetime";
  * queued entries, and no slot. `cores` is the most CPUs the command kept busy over any
  * SETTLE_MS of the last RECENT_MS, `group` the cgroup of its systemd scope, from which other
  * gates read the memory it holds now, and `memory` the most bytes it held at a sample, where its
- * gate measures them (see `measure`).
+ * gate measures them (see `measure`). `reserve` is the memory a queued or admitted command claims until its scope
+ * reports what it holds, from its recent peaks (see gate-peaks.ts), or one command's memory where absent.
  */
 export interface Admission {
 	id: string;
@@ -71,6 +73,7 @@ export interface Admission {
 	cores?: number;
 	group?: string;
 	memory?: number;
+	reserve?: number;
 }
 
 /** One version of the host's admission ledger and queue. Versions only grow; 0 is the empty ledger. */
@@ -517,6 +520,7 @@ function parse(text: string): Admission[] {
 				(entry.start === undefined || typeof entry.start === "string") &&
 				(entry.cores === undefined || (Number.isSafeInteger(entry.cores) && entry.cores >= 0)) &&
 				(entry.memory === undefined || (Number.isSafeInteger(entry.memory) && entry.memory >= 0)) &&
+				(entry.reserve === undefined || (Number.isSafeInteger(entry.reserve) && entry.reserve >= 0)) &&
 				// Only a gate scope's cgroup, which other gates read memory files from.
 				(entry.group === undefined ||
 					(typeof entry.group === "string" &&
@@ -689,28 +693,35 @@ export function fileHost(directory: string, now = Date.now, uid?: number): Host 
  * The memory a caller is admitted against while the `running` admissions hold the host and the
  * `recent` ones are not yet reflected in it. `memory` is the host's available memory less what each
  * running command's peak, the most its gate saw it hold, adds beyond what it holds now, which
- * available memory already reflects. `reserved` is what the recent admissions take from it on top:
- * one command's memory each, or for a measured one, what the larger of that and its peak adds
- * beyond what it holds now, less what `memory` already took.
+ * available memory already reflects. `reserved` is what the recent running admissions take from it
+ * on top: each one's reservation (see `reserveOf`), or for a measured one, what the larger of that
+ * and its peak adds beyond what it holds now, less what `memory` already took. A command that ended,
+ * its gate gone or its scope removed, freed its memory, which available memory shows at once, so it
+ * takes nothing.
  */
 function standing(limits: Limits, host: Host, running: Admission[], recent: Admission[]) {
 	let grows = 0;
 	let reserved = 0;
-	for (const admission of new Set([...running, ...recent])) {
+	for (const admission of running) {
 		const isRecent = recent.includes(admission);
-		// Only a running command still holds its scope; one not measured yet keeps the constant.
-		const current =
-			admission.group !== undefined && running.includes(admission) ? host.held(admission.group) : undefined;
-		if (current === undefined) {
-			if (isRecent) reserved += limits.memory;
+		if (admission.group === undefined) {
+			// Not measured yet, or on a host whose kernel accounts no memory to cgroups.
+			if (isRecent) reserved += reserveOf(limits, admission);
 			continue;
 		}
+		const current = host.held(admission.group);
+		if (current === undefined) continue;
 		const peak = Math.max(current, admission.memory ?? 0);
 		const growth = peak - current;
 		grows += growth;
-		if (isRecent) reserved += Math.max(0, Math.max(peak, limits.memory) - current) - growth;
+		if (isRecent) reserved += Math.max(0, Math.max(peak, reserveOf(limits, admission)) - current) - growth;
 	}
 	return { memory: host.memory() - grows, reserved };
+}
+
+/** The memory an admission or queued caller claims before its scope reports any: its `reserve`, else one command's. */
+function reserveOf(limits: Limits, admission: Admission): number {
+	return admission.reserve ?? limits.memory;
 }
 
 /** The ledger's queued callers still waiting, and its running and recent admissions, as `host` reads them now. */
@@ -720,7 +731,7 @@ function snapshot(host: Host) {
 	const live = ledger.admissions.filter((admission) => host.running(admission));
 	const queued = live.filter(
 		(admission) => admission.queued && (admission.start !== undefined || admission.at > now - RECENT_MS),
-	).length;
+	);
 	const admissions = ledger.admissions.filter((admission) => !admission.queued);
 	const running = admissions.filter((admission) => live.includes(admission));
 	const recent = admissions.filter((admission) => admission.at > now - RECENT_MS);
@@ -730,7 +741,7 @@ function snapshot(host: Host) {
 /** How many admitted commands the gate's ledger holds running, and how many callers wait queued. */
 export function gateSlots(host: Host): { running: number; queued: number } {
 	const { running, queued } = snapshot(host);
-	return { running: running.length, queued };
+	return { running: running.length, queued: queued.length };
 }
 
 /**
@@ -765,7 +776,8 @@ export function memoryRoom(limits: Limits, host: Host, reserved: number): boolea
  * or reserved, the load is work no gate can wait out.
  */
 export function room(limits: Limits, host: Host, reserved: number): Waiting | null {
-	const { queued, running, recent } = snapshot(host);
+	const { queued: waiting, running, recent } = snapshot(host);
+	const queued = waiting.length;
 	const measured = host.load();
 	if (measured === undefined) return "load";
 	const used = busiest(host, running);
@@ -777,7 +789,19 @@ export function room(limits: Limits, host: Host, reserved: number): Waiting | nu
 	const taken = recent.length + pending;
 	if (running.length === 0 && taken === 0) return null;
 	if (load + taken >= limits.load) return queued > 0 ? "queue" : "load";
-	return memory - recentMemory - pending * limits.memory >= limits.memory ? null : queued > 0 ? "queue" : "memory";
+	// Agents spawn arbitrary builds, so the reserved work and the arrival each claim one command's memory.
+	const pendingMemory = waiting.reduce((sum, caller) => sum + reserveOf(limits, caller), reserved * limits.memory);
+	return memory - recentMemory - pendingMemory >= limits.memory ? null : queued > 0 ? "queue" : "memory";
+}
+
+/** How `admit` waits for one caller. */
+export interface AdmitOptions {
+	/** Told each time the caller waits, with what holds it. */
+	waiting?: (reason: Waiting) => void;
+	/** Go ahead of the queue and wait only for memory (see `admit`). */
+	priority?: boolean;
+	/** The memory the command claims until its scope reports what it holds; one command's memory when omitted. */
+	reserve?: number;
 }
 
 /**
@@ -805,13 +829,17 @@ export function room(limits: Limits, host: Host, reserved: number): Waiting | nu
  * busy then (see `busiest`), and nothing is admitted while they kept every CPU
  * busy. Likewise its memory can lull, so available memory counts
  * less what each running command's peak adds beyond what it holds now, and a
- * measured recent admission reserves that, or one command's memory if more,
- * rather than one command's memory on top of it.
+ * measured recent admission reserves that, or its reservation if more, rather
+ * than its reservation on top of it.
+ *
+ * Each caller needs room for its own `reserve`, the memory its command recently
+ * peaked at (see gate-peaks.ts), or one command's memory without one, and records
+ * it with its place and admission so other callers count it too.
  *
  * Callers are admitted first come, first served: each records its place in the
  * queue when it starts waiting, and counts every caller queued ahead of it as
- * one more recent admission, so it starts before them only while the host has
- * room for them all. Only the head of the queue waits out the spacing. A place
+ * one more recent admission with its reservation, so it starts before them only
+ * while the host has room for them all. Only the head of the queue waits out the spacing. A place
  * lasts until its caller is admitted, cancelled, or its gate ends; one whose
  * gate's start time is unknown, as on Windows, could pass for a reused process
  * ID, so its caller refreshes it, and it frees a minute after the last refresh.
@@ -829,15 +857,18 @@ export async function admit(
 	limits: Limits,
 	host: Host,
 	signal: AbortSignal,
-	waiting?: (reason: Waiting) => void,
-	priority = false,
+	{ waiting, priority = false, reserve = limits.memory }: AdmitOptions = {},
 ): Promise<{ id: string; waited: Waited }> {
 	const id = randomUUID();
 	const waited: Waited = { load: 0, memory: 0 };
 	// A place in the queue has an id of its own, so publishing the admission adds a new entry.
 	const place = randomUUID();
-	// Every admission names its gate's start, so a reused process ID holds no slot.
-	const self = { pid: process.pid, start: processStart(process.pid) };
+	// Every admission names its gate's start, so a reused process ID holds no slot. An absent reservation is a whole command's.
+	const self = {
+		pid: process.pid,
+		start: processStart(process.pid),
+		...(reserve !== limits.memory && { reserve }),
+	};
 
 	/** One decision against the newest ledger: true once admitted. */
 	const turn = async (): Promise<boolean> => {
@@ -876,7 +907,9 @@ export async function admit(
 			);
 			return false;
 		}
-		const ahead = kept.slice(0, Math.max(position, 0)).filter((admission) => admission.queued).length;
+		const queuedAhead = kept.slice(0, Math.max(position, 0)).filter((admission) => admission.queued);
+		const ahead = queuedAhead.length;
+		const aheadMemory = queuedAhead.reduce((sum, admission) => sum + reserveOf(limits, admission), 0);
 		// An admission takes the place of this caller's entry in the queue.
 		const admitted = (at: number) =>
 			host.publish(ledger, [...kept.filter((admission) => admission.id !== place), { id, at, ...self }]);
@@ -894,13 +927,13 @@ export async function admit(
 		// the host has room for them all.
 		const taken = recent.length + ahead;
 		const cpuRoom = load + taken < limits.load;
-		const memoryRoom = memory - reserved - ahead * limits.memory >= limits.memory;
+		const memoryRoom = memory - reserved - aheadMemory >= reserve;
 		// What holds this caller: a resource with no room, or none for those ahead; the spacing alone holds neither.
 		const cpuShort = load > limits.load || used >= limits.load || (ahead > 0 && !cpuRoom);
-		const memoryShort = memory < limits.memory || (ahead > 0 && !memoryRoom);
+		const memoryShort = memory < reserve || (ahead > 0 && !memoryRoom);
 		let wait = SETTLE_MS;
 		if (load > limits.load || used >= limits.load) waiting?.("load");
-		else if (memory < limits.memory) waiting?.("memory");
+		else if (memory < reserve) waiting?.("memory");
 		else {
 			const headroom = cpuRoom && memoryRoom;
 			if (!headroom && ahead > 0) waiting?.("queue");
@@ -1110,22 +1143,31 @@ export const inside: Owner = plain(true);
  */
 function background(unit: string, enclosing: string | null): Measuring {
 	let used: number | null = null;
+	let peak: number | null = null;
 	const run: Owner = async (command, env, cancel, report) => {
+		peak = null;
 		const { status, cpu } = await measuredRun(unit, process.cwd(), command, {
 			env: { ...env, [GROUP]: undefined },
 			cancel,
 			within: enclosing,
 			slice: BACKGROUND_SLICE,
-			resources: report && ((group) => report(cgroupMetrics(group))),
+			resources: (group) => {
+				const metrics = cgroupMetrics(group);
+				peak = metrics.peakMemBytes ?? null;
+				report?.(metrics);
+			},
 		});
 		used = cpu === null ? null : Math.round(cpu / 1000);
 		return status;
 	};
-	return Object.assign(run, { cpu: () => used });
+	return Object.assign(run, { cpu: () => used, peak: () => peak });
 }
 
-/** An owner that also reports the CPU milliseconds its last run used, or null when it could not read them. */
-export type Measuring = Owner & { cpu(): number | null };
+/**
+ * An owner that also reports the CPU milliseconds its last run used and the most memory its scope held, file cache
+ * included (the kernel's `memory.peak`), each null when it could not read them.
+ */
+export type Measuring = Owner & { cpu(): number | null; peak(): number | null };
 
 /** Run the command in background scope `unit`, a new name, outside any Quest scope (see `background`). */
 export const scope = (unit: string): Measuring => background(unit, null);
@@ -1351,6 +1393,8 @@ export interface GateOptions {
 	metricsOut?: string;
 	/** Command budget in milliseconds, starting once it is admitted. */
 	timeout?: number;
+	/** The commands' recent memory peaks; this user's when omitted. */
+	peaks?: Peaks;
 }
 
 /** What one gate observed of its run, for its logs. */
@@ -1489,6 +1533,10 @@ async function gated(
 ): Promise<number> {
 	const { run, unit } = owner(process.env, undefined, options.timeout !== undefined);
 	let admitted: { host: Host; id: string } | undefined;
+	// Read now: the command may remove its own directory.
+	const cwd = process.cwd();
+	// Only a scope measures the peak a later run of the command reserves.
+	const peaks = outermost && "peak" in run ? (options.peaks ?? filePeaks()) : undefined;
 	// A nested invocation executes inside the already admitted command.
 	if (outermost) {
 		const shown = new Set<Waiting>();
@@ -1502,7 +1550,11 @@ async function gated(
 			const user = sliceUser(unit);
 			const host = options.host ?? fileHost(claimDirectory(), Date.now, user);
 			const limits = hostLimits(undefined, usableMemory(user));
-			const { id, waited } = await admit(limits, host, cancel.signal, notice, process.env[PRIORITY] === "1");
+			const { id, waited } = await admit(limits, host, cancel.signal, {
+				waiting: notice,
+				priority: process.env[PRIORITY] === "1",
+				reserve: reservation(limits.memory, peaks?.read(command, cwd)),
+			});
 			admitted = { host, id };
 			observed.admitted = Date.now();
 			observed.waited = waited;
@@ -1544,5 +1596,8 @@ async function gated(
 	const failed = await measuring;
 	if (cancel.signal.aborted) return cancel.signal.reason === EXPIRED ? 124 : cancelled(cancel.signal);
 	if (failed) throw failed.error;
+	// A cancelled run may have stopped short of its peak, so only a run that ended by itself teaches the next one.
+	const peak = "peak" in run ? run.peak() : null;
+	if (peaks !== undefined && peak !== null) peaks.record(command, cwd, peak);
 	return result;
 }
