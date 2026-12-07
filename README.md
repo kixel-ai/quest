@@ -469,6 +469,13 @@ checks `quest.toml` itself, below. It also reads the repository's [`RISK.md`](#r
 if any, and reports each `## High` or `## Low` item it cannot read,
 which would otherwise fail the next `quest review` on a branch from it.
 
+`quest check` also reads each `QUEST_TAG` and `QUEST_SHA256` pair in
+`.github/workflows/`, the explicit release pin a job without Nix installs
+quest by, and fails when the commit the tag names, read with `git ls-remote`
+from github:kixel-ai/quest, is not the one `flake.lock` locks quest at, or when
+a key there is not a literal pin the quest bump can rewrite. A repository with
+no such pin reads nothing from the network.
+
 A link into a submodule that is not checked out, as in a fresh worktree or
 `actions/checkout` by default, resolves at the commit its gitlink pins when a
 local git directory holds that commit, such as the main worktree's. Otherwise
@@ -1394,6 +1401,12 @@ not pin yet, it opens or updates that target's one `quest-bump` PR as the App:
    revision or tag from that input's URL in
    `flake.nix`, so `flake.lock` alone pins it from then on and a later
    `nix flake update` cannot move it, and locks the input at the release's commit with `nix flake lock --override-input`.
+   It also moves each `QUEST_TAG` and `QUEST_SHA256` pair in `.github/workflows/`,
+   such as a Windows job without Nix installs a release binary by, to the release's
+   tag and the digest its `SHA256SUMS` lists for the asset the old digest named in
+   the old tag's `SHA256SUMS`. A pin it cannot rewrite exactly, such as a key alone
+   or set from an expression, or an asset the release does not list, is left as it
+   is and reported like a `quest check` finding.
 3. It builds the watched repository's `quest` at that commit with `nix build`,
    and runs its `quest init` and `quest check --fix` on the checkout with
    `--root`, from a directory of its own, so the target's `bunfig.toml` never
@@ -1401,12 +1414,19 @@ not pin yet, it opens or updates that target's one `quest-bump` PR as the App:
 4. It commits the result as moq-bot and lease-pushes it to `quest-bump`. An open
    bump PR's head becomes the new commit's first parent, beside the target's
    base, so the branch never rewinds; any other `quest-bump` branch, left by a
-   merged or closed PR, is replaced. Auto-merge on the open PR is disarmed
-   before the push. The PR body links the comparison and says it lands with
-   no review, since a pin bump changes no repository code and the target's gate,
-   its CI or its landed pre-push hook, checks it. Its title and body name the release.
-5. Findings `quest check --fix` cannot resolve leave the PR a draft with a
-   `## Waiting` item quoting them. Otherwise it lands like any PR there, through
+   merged or closed PR, is replaced. An open bump PR carrying someone else's
+   commit, one moq-bot neither wrote nor committed or a head other than the one
+   the watcher last pushed, is left as it is with a comment, since that work is
+   its author's to land. Auto-merge on the open PR is disarmed
+   before the push. The PR body links the comparison and states the bump's
+   review requirement: it classifies the diff against `ALWAYS_HIGH` and the
+   base's `RISK.md` `## High` list as `quest merge` does, and says it lands
+   with no review only when the diff touches no high path. Its title and body name the release.
+5. Findings `quest check --fix` cannot resolve, or pins the bump cannot
+   rewrite, leave the PR a draft with a `## Waiting` item quoting them. A high
+   diff opens it ready, since GitHub Free's private repositories have no drafts,
+   with a `## Waiting` item for a `quest review` round and a maintainer's pick;
+   the watcher never lands it. Otherwise it lands like any PR there, through
    `quest merge`'s path: into GitHub's merge queue, the target's own queue, or
    auto-merge. A base that requires no check would merge at once, so there the
    bump waits a minute after its push, then for every check and
@@ -1437,7 +1457,7 @@ not pin yet, it opens or updates that target's one `quest-bump` PR as the App:
    and leaves for a maintainer.
 
 From there the target's own gate and fixer take the PR, as any other; a newer
-release replaces it with a fresh bump. `bump.json` in the state directory
+release moves it to a fresh bump unless someone else has committed to it. `bump.json` in the state directory
 records each target's last bump by the release it moved to, so a restart
 repeats nothing, a closed bump is not reopened for the same release, and a pass
 that runs before the base's release is tagged leaves that release to the next

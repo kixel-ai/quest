@@ -20,9 +20,9 @@ import {
 	hostTools,
 	latestRuns,
 	pullRequestTriggered,
-	questInput,
 	unpin,
 } from "../packages/cli/src/land-bump";
+import { questInput } from "../packages/cli/src/quest-pins";
 import { configure, eventFile, GIT_SETTINGS, readRemote, tempDir } from "./fixture";
 import { mocked } from "./stubs";
 
@@ -211,11 +211,18 @@ function deps(world: World): GitHubDependencies {
 	};
 }
 
+/** Each release's SHA256SUMS the fake tools serve: the Windows asset's digest changes with the tag. */
+const SUMS: Record<string, string> = {
+	"v0.9.0": `${"a".repeat(64)}  quest-x86_64-pc-windows-msvc.zip\n${"b".repeat(64)}  quest-installer.sh\n`,
+	"v1.0.0": `${"c".repeat(64)}  quest-x86_64-pc-windows-msvc.zip\n${"d".repeat(64)}  quest-installer.sh\n`,
+};
+
 /** Tools that lock as Nix would and a quest whose `init` writes a stub and whose `check --fix` passes unless told. */
 function tools(findings?: string): BumpTools & { locks: string[] } {
 	const locks: string[] = [];
 	return {
 		locks,
+		sums: async (tag) => SUMS[tag],
 		lock: (checkout, input, url) => {
 			locks.push(`${input} ${url}`);
 			const rev = url.split("/").at(-1)!;
@@ -265,6 +272,25 @@ function world(overrides: Partial<World> = {}): World {
 }
 
 const bare = (world: World) => world.remote.slice("file://".length);
+
+/** Commit `files` onto the target's `main` and move its base there. */
+function commitBase(target: World, files: Record<string, string>): void {
+	const work = tempDir();
+	git(work, "clone", "--quiet", bare(target), ".");
+	configure(work, GIT_SETTINGS);
+	for (const [path, text] of Object.entries(files)) {
+		mkdirSync(dirname(join(work, path)), { recursive: true });
+		writeFileSync(join(work, path), text);
+	}
+	git(work, "add", ".");
+	git(work, "commit", "--quiet", "-m", "files");
+	git(work, "push", "--quiet", "origin", "HEAD:main");
+	target.base = git(work, "rev-parse", "HEAD");
+}
+
+/** A Windows job's step that installs the quest release `tag`, whose Windows asset has digest `sha256`. */
+const nightly = (tag: string, sha256: string) =>
+	`jobs:\n  windows:\n    steps:\n      - name: Install quest\n        env:\n          QUEST_TAG: ${tag}\n          QUEST_SHA256: "${sha256}" # SHA256SUMS\n        run: curl -fsSLo quest.zip "https://github.com/moq-dev/quest/releases/download/$QUEST_TAG/quest-x86_64-pc-windows-msvc.zip"\n`;
 
 beforeEach(() => landed.mockClear());
 
@@ -334,6 +360,7 @@ test("bumpBody waits on a maintainer only for findings", () => {
 		to: NEW,
 		tag: "v1.0.0",
 		unpinned: false,
+		pins: [],
 		changed: ["flake.lock"],
 	};
 	expect(bumpBody(options)).toContain("to release v1.0.0 (`2222222`)");
@@ -341,9 +368,29 @@ test("bumpBody waits on a maintainer only for findings", () => {
 	// It records no review, which a maintainer's fix would need.
 	expect(bumpBody(options)).not.toContain("## Review");
 	expect(bumpBody({ ...options, findings: "quest/a.md: <bad>" })).toContain(
-		"## Waiting\n\n- Maintainer (action): `quest check`",
+		"## Waiting\n\n- Maintainer (action): the bump found problems",
 	);
 	expect(bumpBody({ ...options, findings: "quest/a.md: <bad>" })).toContain("&lt;bad>");
+	expect(bumpBody(options)).toContain("lands it with no review");
+});
+
+test("bumpBody states that a high bump needs a review, and never that it lands without one", () => {
+	const body = bumpBody({
+		source: SOURCE,
+		input: "quest",
+		from: OLD,
+		to: NEW,
+		tag: "v1.0.0",
+		unpinned: false,
+		pins: [".github/workflows/nightly.yml"],
+		changed: ["flake.lock", ".github/workflows/nightly.yml", "stub.md"],
+		high: "it changes flake.lock, which is always high: it supplies the release shell",
+	});
+	expect(body).toContain("## Waiting\n\n- Maintainer (action): this bump is high, since it changes flake.lock");
+	expect(body).toContain("`quest review`");
+	expect(body).not.toContain("no review");
+	expect(body).toContain("pins in `.github/workflows/nightly.yml` to v1.0.0");
+	expect(body).toContain("changed `stub.md`.");
 });
 
 describe("latestRelease", () => {
@@ -445,6 +492,123 @@ describe("bumpPass", () => {
 		expect(target.pulls[0].body).toContain("## Waiting");
 		expect(target.pulls[0].body).toContain("quest/a.md: broken");
 		expect(landed).not.toHaveBeenCalled();
+	});
+
+	test("leaves a bump touching a path RISK.md holds high for review, never landing it", async () => {
+		const target = world();
+		commitBase(target, { "RISK.md": "# Risk\n\n## High\n\n- `flake.lock` - it supplies the release shell\n" });
+		const ctx = context(target);
+		expect(await bumpPass(ctx, release(NEW))).toEqual([`bump moq-dev/widget 7 v1.0.0 ${NEW} review`]);
+		// Ready, not a draft, which GitHub Free's private repositories cannot open.
+		expect(target.pulls[0]).toMatchObject({ draft: false });
+		expect(target.pulls[0].body).toContain(
+			"this bump is high, since it changes flake.lock, which is always high: it supplies the release shell",
+		);
+		expect(target.pulls[0].body).not.toContain("no review");
+		// Later passes at the same release leave it to the maintainer.
+		expect(await bumpPass(ctx, release(NEW))).toEqual([]);
+		expect(landed).not.toHaveBeenCalled();
+	});
+
+	test("moves a workflow's QUEST_TAG and QUEST_SHA256 pin to the release and its asset's digest", async () => {
+		const target = world();
+		commitBase(target, { ".github/workflows/nightly.yml": nightly("v0.9.0", "a".repeat(64)) });
+		expect(await bumpPass(context(target), release(NEW))).toEqual([`bump moq-dev/widget 7 v1.0.0 ${NEW} review`]);
+		const head = git(bare(target), "rev-parse", BUMP_BRANCH);
+		expect(git(bare(target), "show", `${head}:.github/workflows/nightly.yml`)).toBe(
+			nightly("v1.0.0", "c".repeat(64)).trimEnd(),
+		);
+		expect(target.pulls[0].body).toContain("pins in `.github/workflows/nightly.yml` to v1.0.0");
+		// Workflows are always high, so the bump waits for a review rather than landing.
+		expect(target.pulls[0].body).toContain("since it changes .github/workflows/nightly.yml");
+		expect(target.pulls[0]).toMatchObject({ draft: false });
+		expect(landed).not.toHaveBeenCalled();
+	});
+
+	test("leaves a workflow pin it cannot rewrite exactly as it is, as a finding", async () => {
+		const target = world();
+		const partial = "jobs:\n  windows:\n    env:\n      QUEST_TAG: v0.9.0\n";
+		const unknown = nightly("v0.9.0", "e".repeat(64));
+		commitBase(target, { ".github/workflows/a.yml": partial, ".github/workflows/b.yml": unknown });
+		expect(await bumpPass(context(target), release(NEW))).toEqual([`bump moq-dev/widget 7 v1.0.0 ${NEW} waiting`]);
+		const head = git(bare(target), "rev-parse", BUMP_BRANCH);
+		expect(git(bare(target), "show", `${head}:.github/workflows/a.yml`)).toBe(partial.trimEnd());
+		expect(git(bare(target), "show", `${head}:.github/workflows/b.yml`)).toBe(unknown.trimEnd());
+		expect(target.pulls[0].body).toContain(".github/workflows/a.yml:4: QUEST_TAG has no QUEST_SHA256");
+		expect(target.pulls[0].body).toContain(".github/workflows/b.yml:6: QUEST_SHA256 matches 0 assets");
+		expect(target.pulls[0]).toMatchObject({ draft: true });
+		expect(landed).not.toHaveBeenCalled();
+	});
+
+	test("leaves an open bump carrying a maintainer's commit as it is on a newer release", async () => {
+		const target = world();
+		const ctx = context(target);
+		await bumpPass(ctx, release(OLD.replace(/1/g, "3")));
+		const work = tempDir();
+		git(work, "clone", "--quiet", "--branch", BUMP_BRANCH, bare(target), ".");
+		configure(work, GIT_SETTINGS);
+		writeFileSync(join(work, "fix.md"), "maintainer\n");
+		git(work, "add", ".");
+		git(work, "commit", "--quiet", "-m", "fix");
+		git(work, "push", "--quiet", "origin", `HEAD:${BUMP_BRANCH}`);
+		const amended = git(work, "rev-parse", "HEAD");
+		target.pulls[0].head = amended;
+		landed.mockClear();
+
+		expect(await bumpPass(ctx, release(NEW))).toEqual(["bump held moq-dev/widget 7"]);
+		expect(git(bare(target), "rev-parse", BUMP_BRANCH)).toBe(amended);
+		expect(target.comments.at(-1)).toContain(`${amended}, not `);
+		expect(landed).not.toHaveBeenCalled();
+		// The release is settled: later passes neither comment again nor push.
+		expect(await bumpPass(ctx, release(NEW))).toEqual([]);
+		expect(git(bare(target), "rev-parse", BUMP_BRANCH)).toBe(amended);
+	});
+
+	test("counts its own head as its own after a push whose PR update failed", async () => {
+		const target = world();
+		const ctx = context(target);
+		await bumpPass(ctx, release(OLD.replace(/1/g, "3")));
+		const fetcher = ctx.connect(target.target).deps.fetch;
+		let failed = false;
+		ctx.connect = (repository) => {
+			const connection = context(target).connect(repository);
+			connection.deps.fetch = (async (input: URL, init?: RequestInit) => {
+				if (!failed && init?.method === "PATCH") {
+					failed = true;
+					return new Response("{}", { status: 422 });
+				}
+				return fetcher(input, init);
+			}) as typeof fetch;
+			return connection;
+		};
+		await expect(bumpPass(ctx, release(NEW))).rejects.toThrow();
+		const pushed = git(bare(target), "rev-parse", BUMP_BRANCH);
+		// The PR shows the pushed head, which the watcher never recorded as landed.
+		target.pulls[0].head = pushed;
+		expect(await bumpPass(ctx, release(NEW))).toEqual([
+			`bump moq-dev/widget 7 v1.0.0 ${NEW}`,
+			"bump landing moq-dev/widget 7",
+		]);
+		expect(git(bare(target), "show", "-s", "--format=%P", BUMP_BRANCH)).toStartWith(pushed);
+	});
+
+	test("leaves an open bump with a commit the bot did not make as it is, even with no record of its head", async () => {
+		const target = world();
+		await bumpPass(context(target), release(OLD.replace(/1/g, "3")));
+		const work = tempDir();
+		git(work, "clone", "--quiet", "--branch", BUMP_BRANCH, bare(target), ".");
+		configure(work, GIT_SETTINGS);
+		writeFileSync(join(work, "fix.md"), "maintainer\n");
+		git(work, "add", ".");
+		git(work, "commit", "--quiet", "-m", "fix");
+		git(work, "push", "--quiet", "origin", `HEAD:${BUMP_BRANCH}`);
+		const amended = git(work, "rev-parse", "HEAD");
+		target.pulls[0].head = amended;
+
+		// A fresh state directory, as after the watcher moved hosts.
+		expect(await bumpPass(context(target), release(NEW))).toEqual(["bump held moq-dev/widget 7"]);
+		expect(git(bare(target), "rev-parse", BUMP_BRANCH)).toBe(amended);
+		expect(target.comments.at(-1)).toContain(`commits the watcher did not make (${amended})`);
 	});
 
 	test("closes an open bump PR once the base already pins the commit", async () => {

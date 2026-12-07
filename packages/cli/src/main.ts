@@ -147,6 +147,7 @@ import { type RouteOptions, routeCommand, routeOptions } from "./route-command";
 import { noteClaim, saveRouting } from "./routing";
 import { installSender, recordSender, uninstallSender } from "./service";
 import { heal, init, stubFindings, uninstall } from "./setup";
+import { pinProblems, remoteTag } from "./quest-pins";
 import { notUpstream, releaseQuest, skipped, startQuest } from "./start";
 import { login, logout } from "./login";
 import { setupTelemetry } from "./telemetry-config";
@@ -590,7 +591,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"It also reads the repository's quest.toml, if any, as quest test does, and reports " +
 				"each problem with it, a missing or symlinked root flake.nix, which opting into Kixel Quest needs, and a nixConfig that " +
 				"does not list https://nix.kixel.quest in extra-substituters or trust its key, " +
-				"nix.kixel.quest-2:VxG5pPqlpBKsAoH+pudaBvTehL5DRBbkMtblKZnK8qY=, in extra-trusted-public-keys.\n\n" +
+				"nix.kixel.quest-2:VxG5pPqlpBKsAoH+pudaBvTehL5DRBbkMtblKZnK8qY=, in extra-trusted-public-keys. " +
+				"It also reads each QUEST_TAG and QUEST_SHA256 pair in .github/workflows, and reports one whose tag, " +
+				"read with git ls-remote from github:kixel-ai/quest, names a commit other than the one flake.lock " +
+				"locks quest at, and a key there that is not a literal pin the quest bump can rewrite.\n\n" +
 				"With --fix, first drop every Required, Related, or Closes entry that links to a quest deleted in " +
 				"the history of HEAD, and of MERGE_HEAD during a merge, that the working tree lacks, as quest rm " +
 				"does, such as the quests a merged base finished, and every epic's Required entry naming a quest in " +
@@ -638,6 +642,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				...(options.stubs && own ? stubFindings(root()) : []),
 				...(own && existsSync(risk) ? parseRiskFile(readFileSync(risk, "utf8")).problems : []),
 				...(options.stubs && manifest ? manifestProblems(workingTree(root())) : []),
+				...(own ? pinProblems(root(), remoteTag) : []),
 			];
 			if (findings.length === 0 && repository.length === 0) {
 				const count = collect(root()).length;
@@ -1364,7 +1369,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		)
 		.option(
 			"--bump",
-			"Keep this repository's flake input, in every other repository the App is installed on whose flake.lock locks this repository through exactly one root input, at this repository's base: each pass opens or updates that repository's quest-bump PR as the App and lands it",
+			"Keep this repository's flake input, in every other repository the App is installed on whose flake.lock locks this repository through exactly one root input, at this repository's base: each pass opens or updates that repository's quest-bump PR as the App and lands it, or leaves one touching a high path for a quest review and a maintainer's pick",
 		)
 		.action((options: WatchOptions) => {
 			const origin = readRemote(root(), "origin");

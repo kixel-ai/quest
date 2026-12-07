@@ -62,6 +62,7 @@ export {
 	type Tier,
 	heldHigh,
 	highHits,
+	highReason,
 	matches,
 	PLANS,
 	parseRiskFile,
