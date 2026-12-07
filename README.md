@@ -2208,13 +2208,14 @@ a release tag's commit, never a branch:
 - `.github/actions/setup-mbx` puts [mbx](https://github.com/jdx/mr-boxington)'s
   Cargo shim on `PATH` against a remote cache, whose key every later step sees
   as `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, and outputs the
-  `mbx-version` it installed. With `auth: oidc`, a public repository's job
-  granting `id-token: write` trades its OIDC token at
-  `https://kixel.quest/mbx/credentials` for a key to the shared public bucket
-  that expires with the job, writing only from a protected `main`'s push or
-  schedule. With `auth: static`, it takes `mbx-remote`, `mbx-endpoint`,
-  `mbx-region`, `mbx-access-key-id`, `mbx-secret-access-key`, and `mbx-write`. It refuses self-hosted
-  runners, which keep their own cache.
+  `mbx-version` it installed. With `auth: oidc`, a job of a public repository
+  whose owner Kixel Quest's cache admits, granting `id-token: write`, trades
+  its OIDC token at `https://kixel.quest/mbx/credentials` for a key to the
+  shared public bucket that expires six hours after it is minted, writing only
+  from a protected `main`'s push or schedule; any other owner is refused with
+  403. With `auth: static`, it takes `mbx-remote`, `mbx-endpoint`,
+  `mbx-region`, `mbx-access-key-id`, `mbx-secret-access-key`, and
+  `mbx-write`. It refuses self-hosted runners, which keep their own cache.
 - `.github/workflows/platform.yml` runs a tier's macOS and Windows tasks on
   GitHub's runners, one job per operating system, with `quest` built from the
   workflow's own commit. Each job uploads its `--report` directory as is, even
@@ -2254,6 +2255,7 @@ jobs:
       - uses: kixel-ai/quest/.github/actions/setup-mbx@<sha>
         with:
           auth: oidc
+      # A quest.lib.mkFlake dev shell puts mbx's Cargo shim back ahead of its own Cargo.
       - run: nix develop --command cargo test
 ```
 

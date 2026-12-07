@@ -7,6 +7,11 @@ set -euo pipefail
 # packages/cache/src/index.ts mints a key scoped to the shared public bucket for a job its OIDC token names.
 url=https://kixel.quest/mbx/credentials
 
+# Windows runners' native jq.exe ends lines in CRLF, and $(...) strips only the LF; jq 1.6 has no --binary to stop it.
+field() {
+    jq -er "$1" <<<"$creds" | tr -d '\r'
+}
+
 fail() {
     echo "::error::$*" >&2
     exit 1
@@ -30,20 +35,20 @@ case "$AUTH" in
         fi
         token=$(curl -sS --fail-with-body --retry 2 \
             -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
-            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=kixel.quest" | jq -er .value) ||
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=kixel.quest" | jq -er .value | tr -d '\r') ||
             fail "GitHub minted no OIDC token for kixel.quest"
         echo "::add-mask::$token"
-        creds=$(curl -sS --fail-with-body --retry 2 -X POST \
+        creds=$(curl -sS --fail-with-body -X POST \
             -H "Authorization: Bearer $token" "$url") ||
             fail "$url refused the job: $creds"
         # Masked before anything else can print it.
-        SECRET=$(jq -er .secretAccessKey <<<"$creds") || fail "$url answered no secretAccessKey"
+        SECRET=$(field .secretAccessKey) || fail "$url answered no secretAccessKey"
         echo "::add-mask::$SECRET"
-        KEY_ID=$(jq -er .accessKeyId <<<"$creds") || fail "$url answered no accessKeyId"
-        REMOTE=s3://$(jq -er .bucket <<<"$creds") || fail "$url answered no bucket"
-        ENDPOINT=$(jq -er .endpoint <<<"$creds") || fail "$url answered no endpoint"
-        REGION=$(jq -er .region <<<"$creds") || fail "$url answered no region"
-        mode=$(jq -er .mode <<<"$creds") || fail "$url answered no mode"
+        KEY_ID=$(field .accessKeyId) || fail "$url answered no accessKeyId"
+        REMOTE=s3://$(field .bucket) || fail "$url answered no bucket"
+        ENDPOINT=$(field .endpoint) || fail "$url answered no endpoint"
+        REGION=$(field .region) || fail "$url answered no region"
+        mode=$(field .mode) || fail "$url answered no mode"
         case "$mode" in
             read-write) WRITE=true ;;
             read-only) WRITE=false ;;

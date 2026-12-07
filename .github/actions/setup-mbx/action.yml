@@ -7,8 +7,8 @@ description: >-
 inputs:
   auth:
     description: >-
-      `oidc` (a public repository's job granting `id-token: write`; Kixel Quest picks the bucket and whether it
-      writes) or `static` (the remote and keys below).
+      `oidc` (a job granting `id-token: write` in a public repository whose owner Kixel Quest's cache admits; Kixel
+      Quest picks the bucket and whether it writes) or `static` (the remote and keys below).
     required: true
   mbx-remote:
     description: With static auth, the mbx cache bucket, such as s3://mbx-moq-dev.
@@ -68,13 +68,13 @@ runs:
         namespace: ${{ runner.os }}-${{ runner.arch }}
 
     # The action only warns when it cannot reach the bucket, which is how a revoked key looks, and a writer that comes
-    # out read-only would leave every reader drifting cold. Both fail here.
+    # out read-only would leave every reader drifting cold. Both fail here. Windows' jq.exe ends lines in CRLF.
     - name: Check the mbx cache
       shell: bash
       run: |
         report=$(mbx doctor --json || true)
-        remote=$(jq -r '.checks[] | select(.name == "remote") | "\(.severity): \(.detail)"' <<< "$report")
-        policy=$(jq -r '.checks[] | select(.name == "policy") | .detail' <<< "$report")
+        remote=$(jq -r '.checks[] | select(.name == "remote") | "\(.severity): \(.detail)"' <<< "$report" | tr -d '\r')
+        policy=$(jq -r '.checks[] | select(.name == "policy") | .detail' <<< "$report" | tr -d '\r')
         echo "remote: $remote"
         echo "policy: $policy"
         case "$remote" in

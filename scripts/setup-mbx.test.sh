@@ -37,6 +37,14 @@ run() {
         "$@" bash "$configure" >"$work/stdout" 2>"$work/stderr"
 }
 
+passes() {
+    run "$@" || {
+        echo "configure.sh failed:" >&2
+        cat "$work/stderr" >&2
+        exit 1
+    }
+}
+
 fails() {
     local want=$1
     shift
@@ -70,7 +78,7 @@ static=(AUTH=static REMOTE=s3://mbx-moq-dev ENDPOINT=https://s3.us-east-005.back
     KEY_ID=id SECRET=secret)
 
 # Static keys read by default.
-run "${static[@]}"
+passes "${static[@]}"
 has env AWS_ACCESS_KEY_ID=id
 has env AWS_SECRET_ACCESS_KEY=secret
 has env MBX_REMOTE_S3_ENDPOINT=https://s3.us-east-005.backblazeb2.com
@@ -88,7 +96,7 @@ has output version=2.0.0
 }
 
 # A static writer trusts its own writes, and a non-B2 endpoint keeps conditional writes; the version passes through.
-run "${static[@]}" WRITE=true ENDPOINT=https://s3.example.com VERSION=2.1.0
+passes "${static[@]}" WRITE=true ENDPOINT=https://s3.example.com VERSION=2.1.0
 has env MBX_REMOTE_MODE=read-write
 has env MBX_REMOTE_TRUST_WRITES=true
 lacks env CONDITIONAL_WRITES
@@ -107,7 +115,7 @@ creds() {
 }
 
 # OIDC trades the job's token for a minted key, masking both before writing anything.
-run "${oidc[@]}" SETUP_MBX_TEST_CREDS="$(creds read-only)"
+passes "${oidc[@]}" SETUP_MBX_TEST_CREDS="$(creds read-only)"
 has stdout "::add-mask::a.b.c"
 has stdout "::add-mask::minted-secret"
 has env AWS_ACCESS_KEY_ID=minted-id
@@ -123,8 +131,20 @@ grep -qF -- "-X POST" "$SETUP_MBX_TEST_LOG" || {
     exit 1
 }
 
+# Windows' jq.exe ends each line in CRLF, which must not reach the token, the mode, or GITHUB_ENV.
+mkdir -p "$work/crlf"
+printf '#!/usr/bin/env bash\nset -o pipefail\n"%s" "$@" | sed "s/\\$/\\r/"\n' "$(command -v jq)" >"$work/crlf/jq"
+chmod +x "$work/crlf/jq"
+passes "${oidc[@]}" SETUP_MBX_TEST_CREDS="$(creds read-write)" PATH="$work/crlf:$PATH"
+has env AWS_SECRET_ACCESS_KEY=minted-secret
+has env MBX_REMOTE_MODE=read-write
+if grep -q $'\r' "$work/env" "$work/output"; then
+    echo "a carriage return reached GITHUB_ENV or GITHUB_OUTPUT" >&2
+    exit 1
+fi
+
 # Kixel Quest, not the job, decides it writes.
-run "${oidc[@]}" SETUP_MBX_TEST_CREDS="$(creds read-write)"
+passes "${oidc[@]}" SETUP_MBX_TEST_CREDS="$(creds read-write)"
 has env MBX_REMOTE_MODE=read-write
 has env MBX_REMOTE_TRUST_WRITES=true
 
