@@ -1812,6 +1812,7 @@ quest test                                 # this host's pr tests the branch aff
 quest test --tier gate --fail-fast         # the merge gate
 quest test --tier nightly --all            # every nightly test for this host
 quest test --only test                     # one test, whatever its tier
+quest test --only test --all               # every unit of a workspace test
 quest test --no-cache                      # run every test, taking no cached pass
 quest test --tier gate --query --os linux --os macos   # a runner's matrix
 ```
@@ -1825,7 +1826,7 @@ depend on an affected test or setup step through `after`, as long as it
 survives the exclusions of each one along the chain in the selected tier and
 platform. With `paths = []`, `inputs` and affected producers can still select
 a test. `--only` selects the named tests or setup steps and their
-prerequisites. A change to `quest.toml` itself, or to a path `invalidate_all`
+prerequisites, though the change still picks a workspace task's units. A change to `quest.toml` itself, or to a path `invalidate_all`
 matches, runs every test of the tier. A change to `flake.nix`, `flake.lock`, or
 a path `[repo] shell` matches runs every Nix test and setup step, and what runs
 after them, though only those whose own `paths` or `inputs` match it read its
@@ -2019,8 +2020,8 @@ dependencies count.
 A change selects the crates it reaches: those whose files it touches, and the
 crates that depend on them. A crate's own `benches/`, and examples, tests, or
 binaries whose source lies outside its directory (such as
-`test/interop/clients/rust/`), reach that crate alone. `--all`, `--only`, and a
-change to `quest.toml`, an `invalidate_all` path, the dev shell (`flake.nix`,
+`test/interop/clients/rust/`), reach that crate alone, under `--only` too.
+`--all` and a change to `quest.toml`, an `invalidate_all` path, the dev shell (`flake.nix`,
 `flake.lock`, or a `[repo] shell` path), or the root `Cargo.toml` or
 `Cargo.lock` take every crate, whose digests then tell which ones changed. So
 does a task another task runs after, which needs all its work, and a task a
