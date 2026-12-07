@@ -25,7 +25,7 @@ Decided 2026-12-03 (maintainer, /quest-run): ✅ Fold review revocation into Wor
 
 ## Waiting
 
-- Host configuration: `https://kixel.quest` serves from the self-hosted NixOS Cloudflare Tunnel behind Cloudflare Access (with Access Bypass on `/webhooks/github`, `/ingest/*`, `/api/query`, `/mbx/*`, and `/tasks/*`), `packages/cache` serves `nix.kixel.quest/*`, `kixel.quest/mbx/*`, and `kixel.quest/tasks/*` in production, and all hosts use the new static bearer tokens.
+- Host configuration: `https://kixel.quest` serves from the self-hosted NixOS Cloudflare Tunnel behind Cloudflare Access (with Access Bypass on `/webhooks/github`, `/ingest/*`, `/api/query`, `/mbx/*`, and `/tasks/*`), `packages/cache` serves `nix.kixel.quest/*`, `kixel.quest/mbx/*`, and `kixel.quest/tasks/*` in production, all hosts use the new static bearer tokens, and scheduled ClickHouse backups to Backblaze B2 are running, since retirement stops the R2 writes and ClickHouse becomes the only durable archive.
 
 ## Required
 

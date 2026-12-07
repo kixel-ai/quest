@@ -6,13 +6,13 @@ End-to-end verification confirms: the stateless B2 cache Worker serves `nix.kixe
 
 ## Plan
 
-Split 2026-12-06 from the [visibility epic](/quest/m0/visibility/README.md)'s own `## Waiting` ([kixel-ai/quest#1483](https://github.com/kixel-ai/quest/issues/1483)): a wait on an epic README holds every child, and the dashboard check needs live webhook data that only lands after [webhook forwarding removal](/quest/m0/visibility/webhook-forwarding.md), a child of that epic, so the waits sit on this last child instead.
+Split 2026-12-06 from the [visibility epic](/quest/m0/visibility/README.md)'s own `## Waiting` ([kixel-ai/quest#1483](https://github.com/kixel-ai/quest/issues/1483)): a wait on an epic README holds every child, and the dashboard check needs live webhook data that only arrives after the [webhook cutover](/quest/m0/visibility/webhooks.md), which requires a child of that epic ([webhook forwarding removal](/quest/m0/visibility/webhook-forwarding.md)), so the waits sit on this last child, which requires the Worker retirement and with it that cutover.
 
-Once both waits clear and the Worker is retired, a PR records what was checked and deletes this quest, finishing the epic.
+Once both waits clear, a PR records what was checked and deletes this quest and the epic README, closing [#1264](https://github.com/kixel-ai/quest/issues/1264).
 
 ## Waiting
 
-- Host configuration: deploy ClickHouse, the `kixel.quest` visibility server, Cloudflare Tunnel + Cloudflare Access (GitHub org policy on UI routes and Access Bypass on `/webhooks/github`, `/ingest/*`, `/api/query`, `/mbx/*`, and `/tasks/*`), scheduled ClickHouse backups to Backblaze B2, and static bearer tokens on the self-hosted server and workstations; confirm `https://kixel.quest` serves from the tunnel before retiring the legacy Cloudflare Worker.
+- Host configuration: deploy ClickHouse, the `kixel.quest` visibility server, Cloudflare Tunnel + Cloudflare Access (GitHub org policy on UI routes and Access Bypass on `/webhooks/github`, `/ingest/*`, `/api/query`, `/mbx/*`, and `/tasks/*`), scheduled ClickHouse backups to Backblaze B2, and static bearer tokens on the self-hosted server and workstations; confirm `https://kixel.quest` serves from the tunnel.
 - Maintainer (action): once `https://kixel.quest` serves behind Cloudflare Access, try the overview, routing, quality, and operations pages with live data on desktop and mobile: check a quest and its claim, trace one cross-repository fix back to its culprit, and compare a chart with its `quest query` command under matching filters and time bounds. File what makes the dashboards hard to use as issues; verified once those issues are filed or none are needed. Whether and where to announce them stays the maintainer's call, outside this epic. Folded in at `/quest-import` (2026-12-03, maintainer) since the epic's end-to-end verification already covers the UI behind Access.
 
 ## Required
