@@ -330,8 +330,9 @@ ranks as the quest its branch carries. Each line gives the dependents, whether
 the quest is otherwise ready or still blocked, its path or the draft's URL, and
 the item with a decision's choices; `--maintainer` keeps only the
 maintainer's, `--no-pc` drops the `Maintainer (PC):` ones for a session away
-from your computers, and `--json` prints `{path, pr, dependents, ready, waits}`
-objects. Each wait is `{line, party, kind, text}`: a decision adds `choices:
+from your computers, and `--json` prints `{path, pr, dependents, ready, waits,
+problems}` objects, `problems` listing a draft's malformed choice lists as
+`{line, message}`. Each wait is `{line, party, kind, text}`: a decision adds `choices:
 [{label, description, recommended}]` and leaves its choice list out of `text`,
 and an action adds `pc`. A draft's item that names no party is the
 maintainer's prose, warning when it holds a choice list, and since `quest check` never reads PR bodies, a draft's
@@ -340,6 +341,17 @@ under `Maintainer (PC):` so `--no-pc` still drops it. Drafts come from
 the upstream's open PRs, found as for `unblocked --unclaimed`; without the
 remote, off GitHub, or when GitHub cannot be read, it lists the tree's items
 and warns that drafts were skipped. `/quest-run` walks you through them.
+
+`quest waiting --check` also flags stale references, reading each item's
+text (a decision's question, not its choices) and link destinations: GitHub PRs
+and issues (URLs, `owner/repo#N`, and bare `#N` in the outside party's
+repository, else the upstream's) merged or closed, a draft's `/quest/...`
+paths the upstream default branch deleted (not moved), and dates passed that a condition names with
+`until`, `after`, `no earlier than`, or `before`. Each wait gains `evidence:
+[{kind, ref, detail}]` (`pr-merged`, `pr-closed`, `issue-closed`, `quest-done`,
+or `date-passed`), and plain output adds a column listing it. Evidence shows a
+reference went stale, never that the whole condition cleared. It reads GitHub
+on your token and fails instead of skipping drafts.
 
 ## Claim a quest
 
@@ -701,7 +713,7 @@ comes last, and a missing value prints as `-`:
 | `checks` | `failure` if any check fails, else `pending` if any is pending or a requirement is unreported, else `success`, and `passed=`, `failing=`, `pending=` counts, all from the checks that count; `-` when the head has no checks and the base requires none. |
 | `check` | `failing` or `pending`, `required` or `optional`, the result, details URL, and name. A required check or required workflow nothing reports yet prints as `pending required expected -` with its name, followed by `(from app <id>)` when the requirement names an app, or the workflow's repository and path, as `owner/name:path`. |
 | `review` | `current` or `stale` against the head, state, reviewer, time, and URL of each reviewer's latest review. |
-| `checkpoint` | Each bot reviewer that approves or requests changes and that the base requires, as a `finding` signal's reviewer is, its round, and its review's URL, when that review is of the head and its latest verdict there, ignoring plain comments, is neither an approval nor a dismissal, at the end of its third, sixth, ... round, where [`/quest-review` stops](#review-locally) and hands the PR back for the user's decision, who may ask [`/quest-advice`](#ask-for-advice-when-stuck). A round is one commit it reviewed; a dismissed review counts as one that approves or requests changes. Only printed when due. |
+| `checkpoint` | Each bot reviewer that approves or requests changes and that the base requires, as a `finding` signal's reviewer is, its round, and its review's URL, when that review is of the head and its latest verdict there, ignoring plain comments, is neither an approval nor a dismissal, at the end of its third, sixth, ... round, where [`/quest-review` stops](#review-locally) and hands the PR back for the user's decision, who may ask [`/quest-advice`](#ask-for-advice). A round is one commit it reviewed; a dismissed review counts as one that approves or requests changes. Only printed when due. |
 | `reacted:<content>` | Actor, time, and the PR or review reacted to, as `quest wait` names reactions. |
 | `thread` | Node ID, `current` or `outdated`, last commenter, latest comment URL, and `path:line` of each unresolved thread. |
 | `signal` | `finding` or `decision`, its URL, who posted it, and its text, for each [signal](#signals-that-hold-a-head) holding the head. |
@@ -1679,6 +1691,27 @@ kills, though when sent to Just or the gate alone, or when the two copies
 arrive together, it takes a third; a repeated Ctrl-C, which Just does not
 forward, kills at the second.
 
+## Sync mise with the Nix dev shell
+
+```sh
+quest mise                             # sync mise.toml and mise.lock
+quest mise --check                     # verify both files with cached Nix inputs
+quest mise --no-lock                   # sync only mise.toml
+quest mise --shell tools --platform linux-x64,macos-arm64
+```
+
+`quest mise` evaluates the named dev shell for the current Nix system and
+replaces `[tools]` in the root `mise.toml`. Quest classifies every named shell
+package centrally and fails when a package is unclassified. Git, mise, and
+Quest are installed separately. Rust still comes from `rust-toolchain.toml`.
+
+Run sync inside `nix develop` for a shell built with `quest.lib.mkFlake`, which
+provides mise. The default lock platforms are Linux x64 and arm64, macOS arm64,
+and Windows x64. Set `settings.lockfile_platforms` in `mise.toml` to choose
+platforms for the repository, or pass `--platform` for one sync or check. Mise
+skips platforms an upstream release does not provide. `--check` verifies the
+pins and requires downloads for mapped tools with known platform support.
+
 ## Run CI tests from quest.toml
 
 A repository declares its CI tests, the setup steps they need, and its caching
@@ -2193,8 +2226,9 @@ It adds to what `perSystem` returns, for each of `systems` (`x86_64-linux`,
 `aarch64-linux`, and `aarch64-darwin` unless set), with nixpkgs imported with
 `overlays`:
 
-- `devShells.default`, `pkgs.mkShell` called with `shell`, holding `quest`
-  and the repository's `treefmt`. It sets `QUEST_DEV_SHELL` to the nearest
+- `devShells.default`, `pkgs.mkShell` called with `shell`, holding `quest`,
+  `mise`, the repository's `treefmt`, and `util-linux` on Linux for `flock`.
+  It sets `QUEST_DEV_SHELL` to the nearest
   directory up holding `flake.nix`, so `quest test` and `quest fmt` run
   there without entering the shell again once they confirm its toolchain is
   that checkout's. Its derivation holds no bytes of `flake.nix` or
@@ -2494,7 +2528,7 @@ and their refutations still decide when the loop ends. Later rounds take
 reported findings requires. A run that still reports findings at the branch's
 checkpoint, its third review round at first, prints `next decide`: the author
 stops, and the user picks fixing them as recommended, accepting them, dropping
-the PR, or asking the [advisor](#ask-for-advice-when-stuck) with
+the PR, or asking the [advisor](#ask-for-advice) with
 `/quest-advice`, which no author runs on its own. The checkpoint locks the
 branch in its saved review state: every later `quest review` on it, `--new`
 and `--accept` included, is a usage error that runs nothing unless prefixed with
@@ -2503,7 +2537,33 @@ rounds, so after a Round 3 lock, Rounds 4 and 5 run and findings left at Round 5
 lock it again. The branch counts its rounds across sessions and seats, each run
 that runs a reviewer adding one, so a reviewer's new session gains no rounds; an attested `--new` starts the checkpoint over at Round 3, and
 the prefix on an unlocked branch moves nothing. A PR's own build is never
-locked. Every
+locked.
+
+From the branch's second round on, once both seats have reviewed the head and
+either still holds a finding, each seat judges the other's findings in a fresh
+read-only turn of its own model: anonymized, with no word of which model raised
+them, given its own findings, the review rules, and the author's responses, and
+told to agree or refute each with a `path:line` or concrete behavior rather than
+defer. A finding both seats hold stays open. Each finding one seat refuted goes
+to a tiebreaker, Neon then Fable (never Astra), at `high` effort from level L
+up and `medium` below, which upholds or dismisses each, says whether each is an
+irreversible loss, and may flag that the approach needs a redesign; with
+neither able to run, the run fails as an outage. A dismissed medium finding that
+is not irreversible closes as refuted: it stays on its round, posted with its
+reviewer's score for calibration and printed unnumbered, the same post refutes
+it, it joins the findings later prompts list as settled, and it no longer holds
+the head, which passes once nothing else does. An upheld medium finding stays
+open. Any disputed high or irreversible finding, upheld or dismissed, and any
+redesign flag print `next decide` with the ruling and lock the branch at once,
+whatever its round; until an attested `--accept` settles it, even with no
+finding left open, a later run of the same diff that cross-checks nothing keeps
+it. A cross-check that fails or replies unusably disputes nothing, leaving its
+peer's findings open. The first round never cross-checks, and a `--harness` run
+alone has no peer to check against. Each cross-check is queued as reviewing and each
+tiebreaker session as advising, and the branch keeps every ruling in its saved
+review state.
+
+Every
 prompt lists the findings the branch settled without a fix, those refuted and
 those the maintainer accepted, with their reasons, so no reviewer reports them
 again; `--new` keeps that list. A later round starts a fresh CLI session and checks only
@@ -2565,11 +2625,18 @@ an `unchanged` line for a repeated round, or an `accepted` line for a round `--a
 the score, a `recommendation` line when the reviewer would build it another way, the
 finding count, then each finding as its number, severity, `path:line`, and title over its
 indented body, then `notes` and each note as `- path:line title` over its body, then `earlier` with the last round's head and its findings, each
-as its number, disposition, severity, `path:line`, and title over its reason; last
+as its number, disposition, severity, `path:line`, and title over its reason. A run
+that cross-checked then prints a `crosscheck` line per seat with its agreed and
+refuted counts, or `failed` and why when an unusable reply left its peer's
+findings open, a `skipped tiebreaker` line per tiebreaker that could not run, a
+`tiebreaker` line, a `ruling` line per disputed finding over its refutation and
+ruling, and a `redesign` line when flagged; a round's `findings` line counts its open
+findings and adds `closed` and the count of those the tiebreaker closed. Last
 come a `record` line and a `next` line. `--json` prints one object with
-`rounds`, one per reviewer, `tallies`, every reviewer's findings across the
+`rounds`, one per reviewer, each with `closed` listing the findings the tiebreaker
+closed, `tallies`, every reviewer's findings across the
 branch's rounds, `risk`, the head's tier with its classification, `skipped`,
-`accepted`, the maintainer's reason under `--accept` or null, `record`, and
+`tiebreak`, the cross-check and rulings or null, `accepted`, the maintainer's reason under `--accept` or null, `record`, and
 `next`.
 
 A fork's own PR can record with a GitHub status alone, and a caller who cannot
@@ -2645,7 +2712,7 @@ post, or a status GitHub refuses, fails the command after the round's report,
 with exit status 1, a status printing `; status refused: <why>`. It exits 0 once the
 round finishes, whatever it found, 2 for invalid arguments or a checkout that
 cannot be reviewed, 3 when too few reviewers could run to fill the level's
-seats, or no classifier could, each not installed, logged out, its login
+seats, no classifier could, or no tiebreaker could rule on a disputed finding, each not installed, logged out, its login
 rejected, at its usage limit, or unable to run on this host, and 1 for other
 failures. A reviewer named with `--harness`, `--model`, or `--effort` that
 cannot run prints its own error, such as
@@ -2785,24 +2852,20 @@ post is stored sets the status to `success`, described `findings accepted`. It i
 classified and reviewed that diff, when a level lacks its second reviewer's
 round, when a round not run alone under `--harness` ran at a lower level than
 the head needs, as after a resize or a lone `--harness` run that raised the
-level, which takes another review, or when no finding is open. If every round
+level, which takes another review, or when no finding is open and no tiebreaker
+hand-back of the head awaits the maintainer. If every round
 being accepted ran alone under `--harness`, acceptance skips the seat
 requirement.
 `--accept` takes no option that would run or reset a round. Its status goes
 first, so a token that cannot push records nothing, printing `next stop` and
 exiting 1.
 
-## Ask for advice when stuck
+## Ask for advice
 
-`quest advise` asks a stronger model, read-only, for a fresh approach when a
-branch is stuck, such as a review that keeps raising findings or an
-implementation loop that does not converge. It is not for routine work or a
-broken environment. The maintainer asks for it, as `/quest-advice`, and
-no skill or agent runs it on its own: `/quest-merge`, `/quest-review`, and
-`/quest-run` offer it among their choices when a PR stalls or its pick is in
-doubt, and an away session never runs it. Its advice is the maintainer's to
-pick from: nothing it says is applied for the asker, closes a PR, or accepts a
-finding.
+`quest advise` asks a stronger model, read-only, about a PR decision or a fresh
+approach when a branch is stuck. The maintainer requests it with `/quest-advice`
+from a PR decision, a stalled review, or a disputed merge pick. The maintainer
+decides whether to act on its advice.
 
 ```console
 $ quest advise "Three rounds keep flagging the cache invalidation; I patched each case and the reviewer finds another."
@@ -2813,13 +2876,13 @@ recommendation Key the cache by content hash
 ...
 ```
 
-The question says what was tried and where it is stuck; `-` reads it from
-stdin. The advisor also reads the change, the quest file its branch names, the
-open PR's body, the review rounds saved for the branch, and the base's
-`AGENTS.md` and `REVIEW.md`. It compares two or three approaches, such as
-patching, redesigning, or dropping the change, and recommends one with a
-verdict: `revise` the PR, however far, past its quest's settled scope or
-architecture included; `accept` the review's open findings; or `drop` the PR.
+State the choices and constraints, or what was tried and where it is stuck.
+`-` reads the question from stdin. The advisor also reads the change, the quest
+file its branch names, the open PR's body, the saved review rounds, and the base's
+`AGENTS.md` and `REVIEW.md`. It compares two or three approaches and recommends
+one. The verdict is `keep` to retain the current design when no findings are
+open, `revise` to change the PR (including scope or architecture), `accept` to
+accept the review's open findings, or `drop` to close the PR.
 `--limit` passes an explicit limit the request states, such as "fix the
 packaging only", and the advisor says whether its recommendation goes past it.
 
@@ -3814,7 +3877,7 @@ arrives with the guide sections and other skills it builds on, in one call:
 | `quest-start` | Claim a ready quest, complete it, and open a PR. |
 | `quest-iterate` | Iterate on an open PR to settle its open decisions, fix CI and review findings, and push. |
 | `quest-review` | Review a PR's branch locally with a model no weaker than its latest writer, then mark it ready for review. |
-| `quest-advice` | [Ask a stronger model for a fresh approach](#ask-for-advice-when-stuck) when a branch is stuck; only you run it, or pick it where a PR stalls, and its advice is yours to pick from. |
+| `quest-advice` | [Ask a stronger model for advice](#ask-for-advice) on a PR decision or a stuck branch. |
 | `quest-merge` | Queue a PR to land (maintainers only), running `quest-iterate` first when it needs work. |
 | `quest-run` | Orchestrate a project from one session: triage untagged issues (maintainers only, via Neon High when available), start ready quests, take PRs to merge (maintainers only), and settle what quests and drafts wait on you, in a loop until only your decisions remain. A filter such as `m0`, or `prs` to start none, narrows only which quests start (and `prs` skips issue triage); PR work always covers every open PR. |
 | `quest-finish` | Wind down a `quest-run`: start no quests, let running agents finish, and still take ready PRs to merge. |

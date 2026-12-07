@@ -40,15 +40,18 @@ let
           programs.nixfmt.enable = lib.mkDefault true;
         }).config.build.wrapper;
       shell = own.shell or { };
-      # The repository's shell, with quest and treefmt added.
+      # The repository's shell, with quest, mise, and treefmt added.
       default = pkgs.mkShell (
         shell
         // {
           packages = [
             questPackage
+            pkgs.mise
             treefmt
           ]
-          ++ shell.packages or [ ];
+          ++ (shell.packages or [ ])
+          # Mise sync and the land daemon need flock. Quest's tests also need script for their terminal.
+          ++ lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.util-linux ];
           # Names the repository's root, the nearest directory up that holds flake.nix, so `quest test` and
           # `quest fmt` run here without entering the shell again. quest, not this hook, checks that the
           # entered toolchain is that checkout's shell's, so `nix develop ../other` claims no checkout while a

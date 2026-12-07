@@ -26,5 +26,4 @@ Tests: updated `PostedDispute` round-trips tiebreaker rulings through ingest and
 
 ## Required
 
-- [Round 2+ anonymized peer cross-check and scoped Neon/Fable tiebreaker](/quest/m0/review-disagreement-tiebreaker.md) - defines the binding tiebreaker rulings and same-upload `"refuted"` outcomes the wire shape carries
 - [Post review levels, and read out each seat and reviewing model](/quest/m0/review-third-seat.md) - defines the posted `level` the server stores

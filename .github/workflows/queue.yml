@@ -49,14 +49,14 @@ permissions:
 
 jobs:
   # The build, and the `Queue` context main's ruleset requires, run in
-  # queue-build.yml so the `public` runner group's allowlist can admit that
-  # workflow alone; see that file. No job here needs a GitHub-hosted runner, so
-  # landing never waits on one. It calls main's copy, not the merge group's or
-  # candidate's, since the allowlist admits that workflow only at
-  # refs/heads/main: a PR's edit to queue-build.yml runs only after it lands.
+  # queue-build.yml so its runner group can admit that workflow alone; see that
+  # file. No job here needs a GitHub-hosted runner, so landing never waits on
+  # one. It calls main's copy, not the merge group's or candidate's, since the
+  # group admits that workflow only at refs/heads/main: a PR's edit to
+  # queue-build.yml runs only after it lands.
   build:
     name: Queue build
-    uses: kixel-ai/quest/.github/workflows/queue-build.yml@main # zizmor: ignore[unpinned-uses] the `public` group's allowlist admits only main's copy; see above.
+    uses: kixel-ai/quest/.github/workflows/queue-build.yml@main # zizmor: ignore[unpinned-uses] the runner group admits only main's copy; see above.
     # The build's report job posts the required `Queue` check run itself.
     permissions:
       contents: read

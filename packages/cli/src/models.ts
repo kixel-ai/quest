@@ -174,6 +174,24 @@ export const ADVICE: Record<Level, Ladder> = {
 	XXL: LARGE,
 };
 
+const SMALL_TIEBREAK: readonly Asked[] = [neon("medium"), fable("medium")];
+const LARGE_TIEBREAK: readonly Asked[] = [neon("high"), fable("high")];
+
+/**
+ * The tiebreaker ladder: who rules on a Round 2+ finding one review seat holds and the other refutes, ranked, so the
+ * first that can run answers. Neon then Fable, never Astra, whose rulings were slow and often misled; high effort from
+ * L up and medium below. Neither able to run is an outage, so no disputed finding goes unruled.
+ */
+export const TIEBREAKER: Record<Level, readonly Asked[]> = {
+	XXS: SMALL_TIEBREAK,
+	XS: SMALL_TIEBREAK,
+	S: SMALL_TIEBREAK,
+	M: SMALL_TIEBREAK,
+	L: LARGE_TIEBREAK,
+	XL: LARGE_TIEBREAK,
+	XXL: LARGE_TIEBREAK,
+};
+
 /**
  * The writer A/B's running cohort, which an armed PR's first Implementer line names, or null when no A/B runs.
  */

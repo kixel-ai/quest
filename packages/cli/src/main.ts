@@ -42,7 +42,6 @@ import {
 	waits,
 	onMaintainer,
 	standingWaits,
-	handBackProblems,
 	HOST,
 	type Host,
 	InputError,
@@ -71,10 +70,12 @@ import {
 import type { ForgeWrites, Hold, PullRequest, Repository } from "@kixel-ai/quest-core/core";
 import { GitHubWrites } from "./writes";
 import { type ClaimDependencies, held, openDrafts, reach, target, upstream, upstreamRefs } from "./claims";
+import { checkedWaiting, evidenceColumn } from "./liveness";
 import { type ForgeDependencies, forgeFor, KixelQuestForge } from "./forge";
 import { PENDING_MS } from "./admission";
 import { push as cachePush, realNix } from "./cache-push";
 import { fmt } from "./fmt";
+import { mise } from "./mise";
 import { gate } from "./gate";
 import { manifestProblems, nativeOs, test as runTests, workingTree } from "./test";
 import { gitHubDependencies, pullRequest, readRemote, remoteRepository, requireRemote } from "./github";
@@ -105,6 +106,7 @@ import {
 import {
 	ReviewInputError,
 	ReviewOutageError,
+	TiebreakOutageError,
 	type Started,
 	ReviewerUnavailableError,
 	UnansweredError,
@@ -498,6 +500,29 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		});
 
 	program
+		.command("mise")
+		.description(
+			"Sync mise.toml's [tools] and mise.lock from the current system's flake.nix dev shell. " +
+				"Each named package must be mapped to a mise tool or explicitly ignored by Quest. " +
+				"Checking uses locally cached Nix inputs and does not run mise.",
+		)
+		.option("--check", "Verify the mise files from cached Nix inputs")
+		.option("--no-lock", "Skip generating or checking mise.lock")
+		.option(
+			"--platform <list>",
+			"Comma-separated platforms to lock or check, overriding settings.lockfile_platforms",
+		)
+		.option("--shell <name>", "Nix dev shell to read", "default")
+		.action((opts: Parameters<typeof mise>[1]) => {
+			pending = mise(root(), opts, process.env)
+				.then(() => 0)
+				.catch((error: unknown) => {
+					warn(error instanceof Error ? error.message : String(error));
+					return 1;
+				});
+		});
+
+	program
 		.command("cache")
 		.summary("Publish to Kixel Quest's Nix binary cache")
 		.command("push")
@@ -837,15 +862,30 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"Prints one line per item: dependents, ready or blocked (whether Required entries, a Parked item, or a " +
 				"future Scheduled date remain), the quest's path or the draft's URL, and the item with its qualifier and a " +
 				"decision's choices. --json prints an ordered array of {path, pr, dependents, " +
-				"ready, waits} objects, where pr is the draft's URL or null, path is the " +
-				"quest, the quest a draft carries, or null. Each wait is {line, party, kind, text}, with party " +
+				"ready, waits, problems} objects, where pr is the draft's URL or null, path is the " +
+				"quest, the quest a draft carries, or null, and problems lists a draft's malformed choice lists as " +
+				"{line, message}, empty for a quest, whose quest check rejects them. Each wait is {line, party, kind, text}, with party " +
 				"Maintainer for an action; a decision adds choices: [{label, description, recommended}], description " +
 				"null when absent, and its text leaves out its choice list; an action adds pc, true for Maintainer (PC):, and prose " +
 				"carries pc: true for a draft's Maintainer (PC): item read as prose for its malformed choice list. " +
 				"--maintainer keeps only the items the maintainer settles, and --no-pc drops every item with pc, " +
 				"for a session away from the maintainer's computers; both filter before ranking, so order follows the items kept. " +
-				"Invalid trees fail before printing. Outside conditions are never checked, nor whether another " +
-				"session holds a draft.\n\n" +
+				"Invalid trees fail before printing. Whether another session holds a draft is never checked.\n\n" +
+				"--check also reads what each listed item references (a decision's question, not its choices) and reports stale " +
+				"references as evidence: GitHub PR and issue URLs in its text or link destinations, owner/repo#N, and bare #N " +
+				"(in the repository an outside party such as moq-dev/moq: names, else the upstream), " +
+				"looked up on GitHub with batched GraphQL queries per repository and over REST where GraphQL refuses; in a " +
+				"draft's hand-back, /quest/... paths, checked against the fetched upstream default branch; and " +
+				"YYYY-MM-DD dates or RFC 3339 timestamps a condition names with until, after, no earlier than, or " +
+				"before (a date with no such word, as in Decided 2026-12-01, is history). Each wait then carries " +
+				"evidence: [{kind, ref, detail}], kind pr-merged, pr-closed (unmerged), issue-closed, quest-done (the " +
+				"upstream's last change to the path deleted it, unlike a move or a path never added), or date-passed (on or past it, strictly past it for after), ref the reference " +
+				"as owner/repo#N, /quest/..., or the date as written, and detail what was seen; plain output adds a " +
+				"column before the item listing each as kind ref, or - for none. Evidence shows a reference went " +
+				"stale, never that the item's whole condition cleared. A PR or issue GitHub cannot show is left " +
+				"unverified with a warning. --check reads GitHub on your token, and fails rather than skipping drafts " +
+				"when the remote is missing, off GitHub, or unreadable; free-form outside conditions are never " +
+				"checked.\n\n" +
 				"Drafts are read from the open PRs of the remote's upstream, found as for quest unblocked " +
 				"--unclaimed, using GH_TOKEN, GITHUB_TOKEN, or gh auth token. " +
 				FORGE_READS +
@@ -857,33 +897,46 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.option("--no-pc", "Skip the steps only the maintainer's computers can take, Maintainer (PC): actions")
 		.option("--limit <count>", "Maximum number of entries to print", positiveInteger("limit"))
 		.option("--remote <name>", "Remote whose upstream holds the draft PRs", "origin")
-		.action((options: { json?: boolean; maintainer?: boolean; pc: boolean; limit?: number; remote: string }) => {
-			const tree = checkout(root(), warn);
-			if (!valid(tree)) return;
-			settle(openDrafts(root(), options.remote, claimDependencies()), (drafts) => {
-				for (const draft of drafts)
-					for (const problem of handBackProblems(draft.body))
-						warn(`${draft.url}: line ${problem.line}: '## Waiting' ${problem.message}; read as prose`);
-				const found = waiting(tree.docs, today(), {
-					drafts,
-					maintainer: options.maintainer,
-					pc: options.pc,
-				}).slice(0, options.limit);
-				if (options.json) {
-					print(JSON.stringify(found));
-					return;
-				}
-				if (theme)
-					print("Quests and drafts waiting, the maintainer's first, by milestone and downstream impact:");
-				for (const quest of found) {
-					for (const wait of quest.waits) {
-						print(
-							`${quest.dependents}\t${quest.ready ? "ready" : "blocked"}\t${quest.pr ?? quest.path}\t${waitLine(wait)}`,
+		.option("--check", "Check referenced PRs, issues, quest paths, and dates, adding evidence to each item")
+		.action(
+			(options: {
+				json?: boolean;
+				maintainer?: boolean;
+				pc: boolean;
+				limit?: number;
+				remote: string;
+				check?: boolean;
+			}) => {
+				const tree = checkout(root(), warn);
+				if (!valid(tree)) return;
+				const deps = claimDependencies();
+				const kept = { maintainer: options.maintainer, pc: options.pc, limit: options.limit };
+				const listed = options.check
+					? checkedWaiting(root(), options.remote, tree.docs, today(), Date.now(), kept, deps)
+					: openDrafts(root(), options.remote, deps).then((drafts) =>
+							waiting(tree.docs, today(), { ...kept, drafts }),
 						);
+				settle(listed, (found) => {
+					for (const quest of found)
+						for (const problem of quest.problems)
+							warn(`${quest.pr}: line ${problem.line}: '## Waiting' ${problem.message}; read as prose`);
+					if (options.json) {
+						print(JSON.stringify(found));
+						return;
 					}
-				}
-			});
-		});
+					if (theme)
+						print("Quests and drafts waiting, the maintainer's first, by milestone and downstream impact:");
+					for (const quest of found) {
+						for (const wait of quest.waits) {
+							const marker = options.check ? `${evidenceColumn(wait.evidence)}\t` : "";
+							print(
+								`${quest.dependents}\t${quest.ready ? "ready" : "blocked"}\t${quest.pr ?? quest.path}\t${marker}${waitLine(wait)}`,
+							);
+						}
+					}
+				});
+			},
+		);
 
 	program
 		.command("start")
@@ -2342,7 +2395,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 	const classifiers = CLASSIFIERS.map((e) => `${e.harness} ${e.model} ${e.effort}`).join(", then ");
 	/** quest review's exit code for `error`: 2 for a usage error, 3 when no reviewer or classifier could run, else 1. */
 	const reviewFailure = (error: unknown): number => {
-		const outage = error instanceof ReviewerUnavailableError || error instanceof ReviewOutageError;
+		const outage =
+			error instanceof ReviewerUnavailableError ||
+			error instanceof ReviewOutageError ||
+			error instanceof TiebreakOutageError;
 		if (error instanceof ReviewInputError || outage) {
 			out.stderr(`error: ${error.message}\n`);
 			return outage ? 3 : 2;
@@ -2461,9 +2517,11 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"fixing them as recommended, accepting them, dropping the PR, or asking /quest-advice. It locks the branch: every later run, --new and --accept " +
 				"included, is a usage error that runs nothing unless prefixed with QUEST_USER_ASKED=1 for the user's pick, which unlocks two more rounds (Rounds 4 and 5 after Round 3, " +
 				"locking again at Round 5 with findings left); --new so attested starts the checkpoint over at Round 3, and an attestation on an unlocked branch moves nothing. A PR's own build is never locked. " +
+				"From the branch's second round, when both seats reviewed the head and either holds a finding, each seat judges the other's findings, anonymized, in a fresh read-only turn of its own model, agreeing or refuting each with evidence; each one refuted goes to a tiebreaker, Neon then Fable at high effort from L and medium below, which upholds or dismisses it. A dismissed medium finding that is not irreversible closes as refuted, still posted with its round, printed unnumbered, and refuted in the same post, so the head can pass; any disputed high or irreversible finding, upheld or dismissed, or a redesign flag prints `next decide` with the ruling and locks the branch at once. " +
+				"A round's finding count counts its open findings, which alone are numbered, adding closed and the count the tiebreaker closed. A run that cross-checked prints a crosscheck line per seat (harness, model, effort, agreed and refuted counts, or failed and why, when a failed turn or unusable reply leaves its peer's findings open), a skipped tiebreaker line per tiebreaker that could not run, a tiebreaker line, a ruling line per disputed finding with its refutation and ruling, and a redesign line when flagged. " +
 				"`next respond` to fix or refute the findings, or `next done`, and for --accept `next done` or `next stop`. A reply without a valid score " +
 				"fails as any malformed reply does. --json prints " +
-				"one object: `rounds`, one per reviewer, `tallies`, every reviewer's findings across the branch's rounds, `risk`, the head's tier with its classification, `level`, `explored`, the PR's draw (-1, 0, or 1) before the XXS..XXL clamp and the level's floor, `skipped`, empty since a reviewer that cannot run fails the run, `accepted`, the maintainer's reason under --accept or null, `record`, and `next`.\n\n" +
+				"one object: `rounds`, one per reviewer, `tallies`, every reviewer's findings across the branch's rounds, `risk`, the head's tier with its classification, `level`, `explored`, the PR's draw (-1, 0, or 1) before the XXS..XXL clamp and the level's floor, `skipped`, empty since a reviewer that cannot run fails the run, `tiebreak`, the cross-check and rulings or null, `accepted`, the maintainer's reason under --accept or null, `record`, and `next`.\n\n" +
 				"When quest runs from the source of the checkout it judges (bun packages/cli/src/bin.ts, or a build there), the round still runs but posts nothing and sets no status: it prints `record skipped: ...` " +
 				"telling you to rerun with an installed quest, and `next stop` where the round found nothing to fix, so a PR can exercise its own review changes without marking itself reviewed.\n\n" +
 				"A fork's own PR can record with a GitHub status alone, and a caller who cannot push to the repository needs no Kixel Quest sign-in and skips recording unless Kixel Quest serves the repository to them. Other recording runs check Kixel Quest sign-in (quest login) and repository coverage before any reviewer runs. " +
@@ -2480,12 +2538,12 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"with the outcome of each finding of an earlier posted round that this run fixed, refuted, carried forward, or dropped with --new. A carried or dropped finding is marked superseded. Outcomes go to the PR that held the finding and are kept for the branch's next post when the post fails. Notes are not posted. " +
 				"Kixel Quest counts a run toward merging only when its poster can push, and quest status reads the review from its quest review commit status; the PR body is left as is. " +
 				"--accept <reason> needs the QUEST_USER_ASKED=1 prefix, attesting the user's own acceptance pick, else it is a usage error. It runs no reviewer or classifier: it repeats each reviewer's last round of the same head, base, and merge base, failing as a usage error " +
-				"when none classified and reviewed it, when a round not run alone under --harness ran at a lower level than the head needs, as after a resize or a lone run that raised the level, when a level lacks its second reviewer's round unless every round ran alone under --harness, or when no finding is open; sets the status to failure " +
+				"when none classified and reviewed it, when a round not run alone under --harness ran at a lower level than the head needs, as after a resize or a lone run that raised the level, when a level lacks its second reviewer's round unless every round ran alone under --harness, or when no finding is open and no tiebreaker hand-back of the head awaits the maintainer; sets the status to failure " +
 				"described `findings accepted, unrecorded`; posts the rounds as accepted, their findings deferred with the reason; sets the status to success described `findings accepted` once the post is stored; " +
 				"and prints `next done`. When no status is set, as for a token that cannot push, or the post fails, it prints `next stop` and exits 1. With no " +
 				"such PR, several from other repositories that `HEAD` contains, or a remote off GitHub, it prints `record skipped: <why>` and changes nothing.\n\n" +
 				"Exits 0 once the round finishes, whatever it found, 2 for invalid arguments " +
-				"or a checkout that cannot be reviewed, 3 when too few reviewers could run to fill the level's seats, or no classifier could, each not installed, logged " +
+				"or a checkout that cannot be reviewed, 3 when too few reviewers could run to fill the level's seats, no classifier could, or no tiebreaker could rule on a disputed finding, each not installed, logged " +
 				"out, its login rejected, at its usage limit, or unable to run on this host, and 1 for other failures, including a PR GitHub will not show, a post Kixel Quest " +
 				"refuses, or a status GitHub refuses. A post Kixel Quest refuses for now (HTTP 429 or 503, or no answer) is sent once more after its Retry-After, unless that is over a minute; " +
 				"if it still is not stored, the run fails, keeping its rounds in their sessions and its outcomes for the branch's next post. " +
@@ -2539,7 +2597,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.option("--reason <text>", "Why the maintainer overrode the tier, which --override requires")
 		.option(
 			"--accept <reason>",
-			"Accept the findings the head's last rounds left open, for the maintainer's reason, running no reviewer",
+			"Accept the findings the head's last rounds left open, or a tiebreaker's hand-back of it, for the maintainer's reason, running no reviewer",
 		)
 		.option("--json", "Print one JSON object")
 		.action(
@@ -2667,9 +2725,12 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 							status !== undefined && "superseded" in status
 								? "next stop: a newer quest review of this head governs it; run quest status"
 								: !accepting
-									? own && nextStep(rounds, reviewed.checkpoint).startsWith("next done")
+									? own &&
+										nextStep(rounds, reviewed.checkpoint, true, reviewed.tiebreak).startsWith(
+											"next done",
+										)
 										? `next stop: nothing was recorded, so ${OWN_REVIEW}`
-										: nextStep(rounds, reviewed.checkpoint, !own)
+										: nextStep(rounds, reviewed.checkpoint, !own, reviewed.tiebreak)
 									: attested
 										? "next done: the maintainer accepted the findings left open on this head"
 										: failure !== undefined
@@ -2684,6 +2745,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 									level: reviewed.level,
 									explored: reviewed.explored,
 									skipped,
+									tiebreak: reviewed.tiebreak ?? null,
 									accepted: reviewed.accepted ?? null,
 									record: record ?? null,
 									next,
@@ -2732,17 +2794,18 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.join("; ");
 	program
 		.command("advise")
-		.summary("Ask a stronger model, read-only, for a fresh approach when stuck on a branch")
+		.summary("Ask a stronger model, read-only, about a PR decision or a stuck branch")
 		.description(
-			"Ask a stronger model for a fresh approach to the checkout's committed branch, when someone is stuck, " +
-				"such as a review that keeps raising findings or an implementation loop that does not converge; not for " +
+			"Ask a stronger model about a PR decision or a fresh approach to the checkout's committed branch " +
+				"when work stalls, such as a review that keeps raising findings. It is not for " +
 				"routine work or a broken environment. The maintainer asks for it, as /quest-advice; no quest command " +
-				"or skill runs it on its own, and nothing it says is applied for the asker. The question says what was " +
-				"tried and where it is stuck; - reads it from stdin. The advisor also gets the quest file the branch " +
+				"or skill runs it on its own, and nothing it says is applied for the asker. State the choices and constraints, " +
+				"or what was tried and where it is stuck. - reads the question from stdin. The advisor also gets the quest file the branch " +
 				"names, the open PR's body, the review rounds saved for the branch, and the base's agent instructions in " +
 				"place of the checkout's, and is asked to compare two or three approaches, such as patching, redesigning, " +
-				"or dropping the change, and recommend one, with a verdict: revise the PR, however far, accept the " +
-				"review's open findings, or drop the PR. --limit passes an explicit limit the caller's request states, " +
+				"or dropping the change, and recommend one. The verdict is keep to retain the current design when no " +
+				"findings are open, revise to change it, accept to accept open findings, or drop to close the PR. " +
+				"--limit passes an explicit limit the caller's request states, " +
 				"such as fix the packaging only, and the advisor says whether its recommendation goes past it. The " +
 				"verdict is advice for the maintainer's pick: it closes no PR and accepts no finding.\n\n" +
 				"The advisor is the first model that can run on the PR's review level, as quest review holds it, or the " +
@@ -2766,7 +2829,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"Exits 0 with the advice, 1 when another call is running on the branch or on another failure, 2 on a usage " +
 				"error, and 3 when no advisor could run.",
 		)
-		.argument("<question...>", "What you tried and where you are stuck; - reads it from stdin")
+		.argument(
+			"<question...>",
+			"The choices and constraints, or what you tried and where you are stuck. - reads stdin.",
+		)
 		.option("--base <remote/branch>", "Base branch the change is against (default: origin's default branch)")
 		.option(
 			"--branch <name>",

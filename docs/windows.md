@@ -16,11 +16,14 @@ Releases from v0.3.0 on ship the Windows ZIPs; v0.1.0 does not. See the
 
 ## Install
 
-If your repository already uses mise, pin a release with
+If your repository maintains its mise `[tools]` table by hand, pin a release with
 `mise use github:kixel-ai/quest@<tag>` and confirm `quest --version`.
 [The GitHub backend](https://mise.jdx.dev/dev-tools/backends/github.html)
 selects the matching release asset. Its Windows install is checked separately
 from the manual archive path after publishing.
+
+If `quest mise` generates the project's `[tools]`, use the archive below or,
+with consent, install Quest with `mise use --global github:kixel-ai/quest@<tag>`.
 
 To install an archive manually, replace the tag below with a release that
 contains Windows assets, then run this in PowerShell. It verifies the archive
@@ -117,9 +120,9 @@ so the task runs the selected `quest.exe` at logon. Rerun the install command
 after an upgrade. Run `quest records uninstall` to stop the sender before
 replacing or removing the executable.
 
-For mise, update or remove the repository's Quest entry with the same tool
-manager. For an archive install, stop active Quest processes and replace
-`quest.exe` with a verified newer archive.
+For mise, update or remove the Quest entry where you installed it, in the
+repository or in the global mise config. For an archive install, stop active
+Quest processes and replace `quest.exe` with a verified newer archive.
 
 Before removing the executable, follow [SETUP.md's removal workflow](../SETUP.md#remove)
 to export active quests if requested and run `quest uninstall`. It removes

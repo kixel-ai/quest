@@ -148,7 +148,11 @@ test("finish starts no quests or triage, and run gates import and merge on write
 	expect(run).toMatch(/`gemini-4-neon`.*`isolation: "worktree"`/);
 	expect(run).toMatch(/If none exist, spawn nothing/);
 	expect(run).toMatch(/one self-contained question per issue.*batched into multi-question calls/);
-	expect(run).toMatch(/no open decisions and no `Agent:` decisions/);
+	expect(run).toMatch(
+		/`quest-import\/\*` PRs already picked via `## Issues` with no open decisions and no `Agent:` decisions/,
+	);
+	expect(run).toMatch(/If it records any `Agent:` decisions, use the normal pick prompt/);
+	expect(run).toMatch(/A PR with `Agent:` decisions gets no standing pick/);
 	expect(run).toMatch(/untagged issues still open.*recommending `\/quest-import`/);
 	for (const body of [finish.body, run]) expect(body).not.toMatch(/`\/quest-plan` unowned follow-ups/);
 	expect(skill("merge")!.body).toMatch(/Requires write access to the PR's base repository/);
@@ -157,19 +161,16 @@ test("finish starts no quests or triage, and run gates import and merge on write
 	);
 });
 
-test("consequential decisions block and every unasked choice shows at the pick", () => {
+test("consequential decisions block, and pick prompts show summary, rounds, and scores without Agent: entries", () => {
 	expect(CONTEXT).toMatch(/consequential, and yours to ask, never to take/);
 	expect(CONTEXT).toMatch(/Minor local choices need no ask, with no count cap/);
 	expect(GUIDE).not.toContain("even if you made choices without asking");
 	expect(GUIDE).toMatch(
 		/Each consequential decision `quest context` names is asked or, when you cannot prompt, left under `## Waiting`/,
 	);
-	// The shared pick prompt in the guide's Questions section requires quoting every Agent: decision.
-	expect(GUIDE).toMatch(/quote every `Agent:` entry from PR `## Decisions`/);
-	expect(skill("merge")!.body).toMatch(/quoting every `Agent:` entry of the PR's `## Decisions`/);
-	expect(skill("run")!.instructions).toContain(
-		"`Agent:` decisions gets no standing pick below; it goes to the pick prompt",
-	);
+	expect(GUIDE).toMatch(/full PR URL, risk tier, review rounds, each reviewer's score, and a short summary/);
+	expect(GUIDE).toMatch(/Omit minor `Agent:` entries from PR `## Decisions`/);
+	expect(GUIDE).toMatch(/settle a PR decision, also offer `\/quest-advice`/);
 });
 
 test("questions and grill give each item its own question and batch independent questions into multi-question calls", () => {
@@ -192,7 +193,7 @@ test("review severity makes medium a bug someone will hit, never a settled or sp
 test("no skill runs quest advise on its own, and the pick and stall prompts offer /quest-advice", () => {
 	const advice = skill("advice")!;
 	expect(advice.description).toMatch(/Use only when the user asks/);
-	expect(advice.description).toMatch(/no skill or agent runs it on its own/);
+	expect(advice.description).toMatch(/advice on a PR decision or a fresh approach to a stuck branch/);
 	expect(advice.body).not.toMatch(/next apply|next decide|--force/);
 	for (const name of ["review", "iterate", "afk"])
 		expect(skill(name)!.body, name).not.toMatch(
@@ -208,8 +209,10 @@ test("no skill runs quest advise on its own, and the pick and stall prompts offe
 		/run no `quest advise`: hand the PR back for the user's pick, which may be `\/quest-advice`/,
 	);
 	expect(iterate).toMatch(/a merge pick alone is no answer/);
-	expect(GUIDE).toMatch(/Offer your recommended action \(`\/quest-merge`, `\/quest-advice`, skip, or delete\)/);
-	expect(GUIDE).toMatch(/`\/quest-merge` and `\/quest-advice` always beside another recommendation/);
+	expect(GUIDE).toMatch(/Offer the recommended action \(`\/quest-merge`, `\/quest-advice`, skip, or delete\)/);
+	expect(GUIDE).toMatch(
+		/When recommending `\/quest-merge`, offer skip\. Otherwise also offer `\/quest-merge` and `\/quest-advice`/,
+	);
 	expect(GUIDE).toMatch(/offer no bare `\/quest-iterate`/);
 	expect(GUIDE).not.toMatch(/Rethink it/);
 	expect(advice.body).toContain(
