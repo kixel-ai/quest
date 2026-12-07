@@ -72,9 +72,10 @@ export interface PinScan {
 	problems: string[];
 }
 
-const KEY = /^\s*(QUEST_TAG|QUEST_SHA256)\s*:/;
+/** A key anywhere on a line, quoted or in a flow mapping, so a pin the bump cannot rewrite is never missed. */
+const KEY = /(?:^|[\s{,"'])(QUEST_TAG|QUEST_SHA256)["']?\s*:/;
 /** A key line whose value the bump can rewrite in place: plain or quoted, with an optional trailing comment. */
-const ENTRY = /^(\s*)(QUEST_TAG|QUEST_SHA256)(\s*:\s*)(["']?)([^"'\s#]+)\4(\s+#.*)?\s*$/;
+const ENTRY = /^(\s*)(QUEST_TAG|QUEST_SHA256)(\s*:\s*)(["']?)([^"'\s#]+)\4(\s+#[^\r]*?)?[ \t]*(\r?)$/;
 const TAG = /^[\w.+-]+$/;
 const SHA256 = /^[0-9a-f]{64}$/;
 
@@ -119,7 +120,7 @@ export function rewritePin(text: string, pin: Pin, tag: string, sha256: string):
 		const entry = ENTRY.exec(lines[index]);
 		if (entry === null) throw new Error(`${pin.file}:${index + 1} is no longer a quest pin`);
 		const value = entry[2] === "QUEST_TAG" ? tag : sha256;
-		lines[index] = `${entry[1]}${entry[2]}${entry[3]}${entry[4]}${value}${entry[4]}${entry[6] ?? ""}`;
+		lines[index] = `${entry[1]}${entry[2]}${entry[3]}${entry[4]}${value}${entry[4]}${entry[6] ?? ""}${entry[7]}`;
 	}
 	return lines.join("\n");
 }
@@ -171,11 +172,20 @@ export function pinProblems(root: string, resolve: (tag: string) => string | und
 			),
 		];
 	const { locked } = inputs[0];
-	const resolved = new Map<string, string | undefined>();
+	const resolved = new Map<string, string | Error | undefined>();
 	for (const pin of pins) {
-		if (!resolved.has(pin.tag)) resolved.set(pin.tag, resolve(pin.tag));
+		if (!resolved.has(pin.tag)) {
+			try {
+				resolved.set(pin.tag, resolve(pin.tag));
+			} catch (error) {
+				// Offline or during an outage, the pin is unverified: one finding, not a crash.
+				resolved.set(pin.tag, error instanceof Error ? error : new Error(String(error)));
+			}
+		}
 		const rev = resolved.get(pin.tag);
-		if (rev === undefined)
+		if (rev instanceof Error)
+			problems.push(`${pin.file}:${pin.line}: QUEST_TAG ${pin.tag} could not be resolved: ${rev.message.trim()}`);
+		else if (rev === undefined)
 			problems.push(`${pin.file}:${pin.line}: QUEST_TAG ${pin.tag} is not a tag of github:${name(QUEST_SOURCE)}`);
 		else if (rev.toLowerCase() !== locked.toLowerCase())
 			problems.push(

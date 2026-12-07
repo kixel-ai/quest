@@ -1424,8 +1424,9 @@ not pin yet, it opens or updates that target's one `quest-bump` PR as the App:
    with no review only when the diff touches no high path. Its title and body name the release.
 5. Findings `quest check --fix` cannot resolve, or pins the bump cannot
    rewrite, leave the PR a draft with a `## Waiting` item quoting them. A high
-   diff leaves it a draft with a `## Waiting` item for a `quest review` round and
-   a maintainer's pick; the watcher never lands it. Otherwise it lands like any PR there, through
+   diff opens it ready, since GitHub Free's private repositories have no drafts,
+   with a `## Waiting` item for a `quest review` round and a maintainer's pick;
+   the watcher never lands it. Otherwise it lands like any PR there, through
    `quest merge`'s path: into GitHub's merge queue, the target's own queue, or
    auto-merge. A base that requires no check would merge at once, so there the
    bump waits a minute after its push, then for every check and

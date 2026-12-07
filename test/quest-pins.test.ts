@@ -38,6 +38,11 @@ describe("scanPins", () => {
 		]);
 	});
 
+	test("refuses keys in a flow mapping or quoted, which the line rewriter cannot edit", () => {
+		expect(scanPins(`env: { QUEST_TAG: v1.0.0, QUEST_SHA256: ${A} }\n`, "w.yml").problems).toHaveLength(1);
+		expect(scanPins(step(['"QUEST_TAG": v1.0.0', `"QUEST_SHA256": ${A}`]), "w.yml").problems).toHaveLength(2);
+	});
+
 	test("ignores the variables a script reads", () => {
 		expect(scanPins('run: echo "$QUEST_TAG $QUEST_SHA256"\n', "w.yml")).toEqual({ pins: [], problems: [] });
 	});
@@ -47,6 +52,14 @@ test("rewritePin keeps the pair's quotes and comments", () => {
 	const text = step([`QUEST_SHA256: '${A}' # digest`, `QUEST_TAG: "v1.0.0"`]);
 	const [pin] = scanPins(text, "w.yml").pins;
 	expect(rewritePin(text, pin, "v2.0.0", B)).toBe(step([`QUEST_SHA256: '${B}' # digest`, `QUEST_TAG: "v2.0.0"`]));
+});
+
+test("rewritePin keeps CRLF line endings", () => {
+	const text = step(["QUEST_TAG: v1.0.0", `QUEST_SHA256: ${A}`]).replaceAll("\n", "\r\n");
+	const [pin] = scanPins(text, "w.yml").pins;
+	expect(rewritePin(text, pin, "v2.0.0", B)).toBe(
+		step(["QUEST_TAG: v2.0.0", `QUEST_SHA256: ${B}`]).replaceAll("\n", "\r\n"),
+	);
 });
 
 test("parseSums reads sha256sum's text and binary lines", () => {
@@ -96,6 +109,15 @@ describe("pinProblems", () => {
 			pinProblems(repository(step(["QUEST_TAG: v1.0.0", `QUEST_SHA256: ${A}`]), "other"), resolve)[0],
 		).toContain("flake.lock has 0 root inputs locking github:kixel-ai/quest");
 		expect(pinProblems(repository(step(["QUEST_TAG: v1.0.0"])), resolve)[0]).toContain("has no QUEST_SHA256");
+	});
+
+	test("reports a tag it cannot resolve, as offline, as a finding rather than crashing", () => {
+		const offline = () => {
+			throw new Error("could not resolve host: github.com");
+		};
+		expect(pinProblems(repository(step(["QUEST_TAG: v1.0.0", `QUEST_SHA256: ${A}`])), offline)).toEqual([
+			".github/workflows/nightly.yml:4: QUEST_TAG v1.0.0 could not be resolved: could not resolve host: github.com",
+		]);
 	});
 
 	test("resolves nothing in a repository without pins", () => {

@@ -44,6 +44,8 @@ interface Bump {
 	pr?: number;
 	/** The head the bump pushed. */
 	head?: string;
+	/** A head pushed before its PR update finished, which the next bump still counts as the watcher's own. */
+	pushing?: string;
 	/** When the push of `head` and its PR's creation or update finished. */
 	pushed?: number;
 	/** The pull request event the push raised: `opened` for a new PR, `synchronize` for an open one. */
@@ -340,7 +342,11 @@ export async function bumpPass(context: BumpContext, release: Release): Promise<
 			// Each step is recorded before the next, so a failed landing never pushes the bump again.
 			if (bumps[key]?.sha !== sha) {
 				dropGate(context.state, target);
-				const pushed = await bump(context, target, release, connection, output, bumps[key]);
+				const pending = (commit: string) => {
+					bumps[key] = { ...(bumps[key] ?? { sha: "", status: "done" }), pushing: commit };
+					save(join(context.state, "bump.json"), bumps);
+				};
+				const pushed = await bump(context, target, release, connection, output, bumps[key], pending);
 				// Timed once the PR shows the head, however long the bump took to prepare.
 				bumps[key] = { ...pushed, pushed: context.now() };
 				save(join(context.state, "bump.json"), bumps);
@@ -369,6 +375,8 @@ async function bump(
 	connection: BumpConnection,
 	output: string[],
 	recorded: Bump | undefined,
+	/** Records `commit` before it is pushed, so a failure after the push never reads it as someone else's. */
+	pending: (commit: string) => void,
 ): Promise<Bump> {
 	const { sha, tag } = release;
 	const github = new GitHub(connection.deps);
@@ -426,7 +434,14 @@ async function bump(
 		// Someone else's commit on an open bump, a maintainer's fix or the target's fixer's, is theirs to land: the
 		// watcher stops moving the branch rather than replace their tree.
 		const foreign = open
-			? othersCommits(cache, previous, baseSha, recorded?.pr === Number(open.number) ? recorded.head : undefined)
+			? othersCommits(
+					cache,
+					previous,
+					baseSha,
+					recorded?.pr === Number(open.number)
+						? [recorded.head, recorded.pushing].filter((head) => head !== undefined)
+						: [],
+				)
 			: undefined;
 		if (open && foreign !== undefined) {
 			const number = Number(open.number);
@@ -494,6 +509,7 @@ async function bump(
 					`bump PR ${Number(open.number)} closed while the bump was prepared; the next pass starts over`,
 				);
 		}
+		pending(commit);
 		const pushed = await push(github, checkout, {
 			remote,
 			from: baseSha,
@@ -517,7 +533,8 @@ async function bump(
 			high,
 		});
 		const status = findings !== undefined ? "waiting" : high !== undefined ? "review" : "checking";
-		const draft = status !== "checking";
+		// A high bump opens ready with its `## Waiting` item, since GitHub Free's private repositories have no drafts.
+		const draft = status === "waiting";
 		let number: number;
 		if (open) {
 			number = Number(open.number);
@@ -535,7 +552,7 @@ async function bump(
 			});
 			number = Number(object(await pull.json()).number);
 		}
-		output.push(`bump ${name(target)} ${number} ${tag} ${sha}${draft ? ` ${status}` : ""}`);
+		output.push(`bump ${name(target)} ${number} ${tag} ${sha}${status === "checking" ? "" : ` ${status}`}`);
 		return {
 			sha,
 			tag,
@@ -550,11 +567,12 @@ async function bump(
 }
 
 /**
- * Who else committed to the open bump at `head`, or undefined when only the watcher did: a head other than `recorded`,
- * the one the watcher last pushed to this PR, or a commit since `base` that the bot neither wrote nor committed.
+ * Who else committed to the open bump at `head`, or undefined when only the watcher did: a head other than the ones
+ * the watcher recorded pushing to this PR, or a commit since `base` that the bot neither wrote nor committed.
  */
-function othersCommits(cache: string, head: string, base: string, recorded: string | undefined): string | undefined {
-	if (recorded !== undefined && recorded !== head) return `${head}, not ${recorded}, the head the watcher pushed`;
+function othersCommits(cache: string, head: string, base: string, watcher: string[]): string | undefined {
+	if (watcher.length > 0 && !watcher.includes(head))
+		return `${head}, not ${watcher.join(" or ")}, the head the watcher pushed`;
 	const bot = `${BOT.GIT_AUTHOR_NAME} <${BOT.GIT_AUTHOR_EMAIL}>`;
 	const others = git(cache, ["log", "--format=%H %an <%ae>%x00%cn <%ce>", head, "--not", base])
 		.split("\n")

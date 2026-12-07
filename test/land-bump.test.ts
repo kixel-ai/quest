@@ -494,12 +494,13 @@ describe("bumpPass", () => {
 		expect(landed).not.toHaveBeenCalled();
 	});
 
-	test("leaves a bump touching a path RISK.md holds high as a draft for review, never landing it", async () => {
+	test("leaves a bump touching a path RISK.md holds high for review, never landing it", async () => {
 		const target = world();
 		commitBase(target, { "RISK.md": "# Risk\n\n## High\n\n- `flake.lock` - it supplies the release shell\n" });
 		const ctx = context(target);
 		expect(await bumpPass(ctx, release(NEW))).toEqual([`bump moq-dev/widget 7 v1.0.0 ${NEW} review`]);
-		expect(target.pulls[0]).toMatchObject({ draft: true });
+		// Ready, not a draft, which GitHub Free's private repositories cannot open.
+		expect(target.pulls[0]).toMatchObject({ draft: false });
 		expect(target.pulls[0].body).toContain(
 			"this bump is high, since it changes flake.lock, which is always high: it supplies the release shell",
 		);
@@ -520,7 +521,7 @@ describe("bumpPass", () => {
 		expect(target.pulls[0].body).toContain("pins in `.github/workflows/nightly.yml` to v1.0.0");
 		// Workflows are always high, so the bump waits for a review rather than landing.
 		expect(target.pulls[0].body).toContain("since it changes .github/workflows/nightly.yml");
-		expect(target.pulls[0]).toMatchObject({ draft: true });
+		expect(target.pulls[0]).toMatchObject({ draft: false });
 		expect(landed).not.toHaveBeenCalled();
 	});
 
@@ -561,6 +562,34 @@ describe("bumpPass", () => {
 		// The release is settled: later passes neither comment again nor push.
 		expect(await bumpPass(ctx, release(NEW))).toEqual([]);
 		expect(git(bare(target), "rev-parse", BUMP_BRANCH)).toBe(amended);
+	});
+
+	test("counts its own head as its own after a push whose PR update failed", async () => {
+		const target = world();
+		const ctx = context(target);
+		await bumpPass(ctx, release(OLD.replace(/1/g, "3")));
+		const fetcher = ctx.connect(target.target).deps.fetch;
+		let failed = false;
+		ctx.connect = (repository) => {
+			const connection = context(target).connect(repository);
+			connection.deps.fetch = (async (input: URL, init?: RequestInit) => {
+				if (!failed && init?.method === "PATCH") {
+					failed = true;
+					return new Response("{}", { status: 422 });
+				}
+				return fetcher(input, init);
+			}) as typeof fetch;
+			return connection;
+		};
+		await expect(bumpPass(ctx, release(NEW))).rejects.toThrow();
+		const pushed = git(bare(target), "rev-parse", BUMP_BRANCH);
+		// The PR shows the pushed head, which the watcher never recorded as landed.
+		target.pulls[0].head = pushed;
+		expect(await bumpPass(ctx, release(NEW))).toEqual([
+			`bump moq-dev/widget 7 v1.0.0 ${NEW}`,
+			"bump landing moq-dev/widget 7",
+		]);
+		expect(git(bare(target), "show", "-s", "--format=%P", BUMP_BRANCH)).toStartWith(pushed);
 	});
 
 	test("leaves an open bump with a commit the bot did not make as it is, even with no record of its head", async () => {
