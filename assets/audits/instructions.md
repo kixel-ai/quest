@@ -11,6 +11,7 @@ Gather first (since last baseline date, or past month):
 Look for:
 - Harness load budgets (Codex `project_doc_max_bytes` / skill-list cap, Claude Code file size / skill-description cap), files a harness fails to load, contradictions, duplicates, and broken commands/flags/paths/links.
 - Rules ignored, misread, or unused in evidence; gaps against current official guidance.
+- Recurring rules without structural enforcement: replace mechanically enforceable prose with architecture, types, tests, or lints naming the fix, and delete the replaced prose rather than keeping both.
 - `RISK.md` coverage: instruction files should be rated at least medium.
 
 Split large audits across parallel subagents. Cut, consolidate, and rewrite in this PR (adding a rule only when cutting/merging won't fix a finding). List each edit under PR `## Waiting` as its own `Maintainer:` keep/revert decision with your recommendation (landing on those answers is the required approval). Record the cutoff date/commit, hosts read (and unnamed-dir drop counts), measured sizes per harness, guidance read dates, and kept-rule justifications in the next stub.
