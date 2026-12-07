@@ -9,7 +9,7 @@
 // what changed since the last round and those findings, so each round starts from
 // a clean context instead of re-sending prior-round transcripts, and a finding
 // the author refuted with evidence does not recur.
-import { type ChildProcessWithoutNullStreams, spawn, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
 	appendFileSync,
@@ -2206,101 +2206,96 @@ function reviewerCommand(harness: string, args: string[], env: NodeJS.ProcessEnv
  * in the checkout under review, and the CLI's own commands keep only those too.
  * `argv[0]` is a harness's CLI, named as the harness is.
  */
-function run(
+async function run(
 	argv: string[],
 	cwd: string,
 	env: NodeJS.ProcessEnv,
 	stdin: string,
 	reader?: Reader,
 	signal?: AbortSignal,
-) {
-	return new Promise<{ code: number; stderr: string }>((resolve, reject) => {
-		if (signal?.aborted) {
-			reject(signal.reason);
-			return;
+): Promise<{ code: number; stderr: string }> {
+	signal?.throwIfAborted();
+	const command = reviewerCommand(argv[0]!, argv.slice(1), env);
+	// A CLI that cannot start passes its seat on: not installed, or handed more arguments than the system takes,
+	// which Bun reports as one or the other depending on the platform.
+	let child: ReturnType<typeof spawnPiped<Blob>>;
+	try {
+		// Bun's exit promise, since a fast CLI can exit inside node:child_process.spawn() before a close listener is
+		// attached, leaving the turn waiting forever.
+		child = spawnPiped([command.file, ...command.args], {
+			cwd,
+			env: command.env,
+			stdin: new Blob([stdin]),
+			detached: false,
+		});
+	} catch (error) {
+		const code = (error as NodeJS.ErrnoException).code;
+		if (code === "ENOENT") {
+			throw new ReviewerUnavailableError(argv[0] as HarnessName, "not installed", `${argv[0]} is not installed`);
 		}
-		let command: ReturnType<typeof reviewerCommand>;
-		try {
-			command = reviewerCommand(argv[0]!, argv.slice(1), env);
-		} catch (error) {
-			reject(error);
-			return;
+		if (code === "E2BIG" || code === "ENAMETOOLONG") {
+			throw new ReviewerUnavailableError(
+				argv[0] as HarnessName,
+				"not supported",
+				`${argv[0]}'s command line is longer than this system takes`,
+			);
 		}
-		// A CLI that cannot start passes its seat on: not installed, or handed more arguments than the system takes,
-		// which Node throws and Bun reports.
-		const failed = (error: NodeJS.ErrnoException) =>
-			error.code === "ENOENT"
-				? new ReviewerUnavailableError(argv[0] as HarnessName, "not installed", `${argv[0]} is not installed`)
-				: error.code === "E2BIG" || error.code === "ENAMETOOLONG"
-					? new ReviewerUnavailableError(
-							argv[0] as HarnessName,
-							"not supported",
-							`${argv[0]}'s command line is longer than this system takes`,
-						)
-					: error;
-		let child: ChildProcessWithoutNullStreams;
-		try {
-			child = spawn(command.file, command.args, {
-				cwd,
-				env: command.env,
-				stdio: ["pipe", "pipe", "pipe"],
-				windowsHide: true,
-			});
-		} catch (error) {
-			reject(failed(error as NodeJS.ErrnoException));
-			return;
-		}
-		const windows = process.platform === "win32";
-		let terminated = false;
-		const forward = (name: NodeJS.Signals) => {
-			if (!windows) child.kill(name);
-			else if (child.pid !== undefined && child.exitCode === null && !terminated) {
-				try {
-					signalProcess(child.pid, name, env);
-					terminated = true;
-				} catch (error) {
-					reject(error);
-				}
+		throw error;
+	}
+	const windows = process.platform === "win32";
+	let terminated = false;
+	let forwardError: unknown;
+	const forward = (name: NodeJS.Signals) => {
+		if (!windows) child.kill(name);
+		else if (child.exitCode === null && !terminated) {
+			try {
+				signalProcess(child.pid, name, env);
+				terminated = true;
+			} catch (error) {
+				forwardError ??= error;
 			}
-		};
-		const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
-		const handlers = signals.map((name) => [name, () => forward(name)] as const);
-		for (const [name, handler] of handlers) process.on(name, handler);
-		// An abort, or a line that settles the turn, stops the CLI, killing it after a grace period, and the turn ends
-		// once it has exited.
-		let killing: ReturnType<typeof setTimeout> | undefined;
-		const stop = () => {
-			if (killing !== undefined) return;
-			forward("SIGTERM");
-			if (!windows) killing = setTimeout(() => child.kill("SIGKILL"), ABORT_GRACE_MS);
-		};
-		signal?.addEventListener("abort", stop, { once: true });
-		const done = () => {
-			for (const [name, handler] of handlers) process.off(name, handler);
-			signal?.removeEventListener("abort", stop);
-			clearTimeout(killing);
-		};
-		let stderr = "";
+		}
+	};
+	const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+	const handlers = signals.map((name) => [name, () => forward(name)] as const);
+	for (const [name, handler] of handlers) process.on(name, handler);
+	// An abort, or a line that settles the turn, stops the CLI, killing it after a grace period, and the turn ends
+	// once it has exited.
+	let killing: ReturnType<typeof setTimeout> | undefined;
+	const stop = () => {
+		if (killing !== undefined) return;
+		forward("SIGTERM");
+		if (!windows) killing = setTimeout(() => child.kill("SIGKILL"), ABORT_GRACE_MS);
+	};
+	signal?.addEventListener("abort", stop, { once: true });
+	try {
 		const lines = boundedLines(LINE_LIMIT, (line) => {
 			if (reader?.line(line) === "end") stop();
 		});
-		child.stdout.setEncoding("utf8").on("data", (chunk: string) => lines.data(chunk));
-		child.stdout.once("end", () => lines.end());
-		child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
-			stderr = (stderr + chunk).slice(-TAIL);
-		});
-		child.stdin.on("error", () => {}); // A CLI that exits early closes its stdin.
-		child.stdin.end(stdin);
-		child.once("error", (error: NodeJS.ErrnoException) => {
-			done();
-			reject(failed(error));
-		});
-		child.once("close", (code) => {
-			done();
-			if (signal?.aborted) reject(signal.reason);
-			else resolve({ code: code ?? 1, stderr });
-		});
-	});
+		let stderr = "";
+		await Promise.all([
+			child.exited,
+			decode(child.stdout, (chunk) => lines.data(chunk)).then(() => lines.end()),
+			decode(child.stderr, (chunk) => {
+				stderr = (stderr + chunk).slice(-TAIL);
+			}),
+		]);
+		if (forwardError !== undefined) throw forwardError;
+		signal?.throwIfAborted();
+		// A CLI ended by a signal has no exit code, and fails.
+		return { code: child.exitCode ?? 1, stderr };
+	} finally {
+		for (const [name, handler] of handlers) process.off(name, handler);
+		signal?.removeEventListener("abort", stop);
+		clearTimeout(killing);
+	}
+}
+
+/** Read `stream` as UTF-8 text, a chunk at a time. */
+async function decode(stream: ReadableStream<Uint8Array>, read: (chunk: string) => void) {
+	const decoder = new TextDecoder();
+	for await (const chunk of stream) read(decoder.decode(chunk, { stream: true }));
+	read(decoder.decode());
 }
 
 /** How long an aborted reviewer CLI has to exit before it is killed. */
