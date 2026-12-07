@@ -551,10 +551,11 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	let nixStats: NixLog | null = null;
 	const logSavings = async (units: Unit[], outcomes?: ReadonlyMap<Unit, Outcome>) => {
 		if (consent === undefined) return;
-		// The tier's tasks the diff left out, whose savings a server rollup estimates from their history.
+		// The tier's tasks the diff left out, whose savings a server rollup estimates from their history, and the units
+		// it left out of the tasks that run, --only's included.
 		const skipped =
 			changed === null || options.only !== null
-				? []
+				? deselected
 				: pickTasks(manifest, { tier: options.tier, only: null, changed: null, os: options.os })
 						.filter((each) => !tasks.some((task) => task.name === each.name))
 						.map((each) => blankSaving({ unit: each.name, task: each.name, crate: null }, "skipped-diff"))

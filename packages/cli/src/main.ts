@@ -430,7 +430,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.addOption(new Option("--all", "Run every test of the tier, whatever changed").conflicts("base"))
 		.option(
 			"--only <task>",
-			"Run this test or setup step whatever its tier or the change (repeatable)",
+			"Run this test or setup step whatever its tier or the change, which still picks a workspace task's units (repeatable)",
 			(value: string, previous: string[]) => [...previous, value],
 			[],
 		)

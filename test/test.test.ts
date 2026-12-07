@@ -1909,7 +1909,7 @@ test.if(posix)("an opted-in run logs the tasks its diff skipped, even when none 
 		expect.objectContaining({ unit: "app", outcome: "ran", cpuMs: 1500 }),
 		expect.objectContaining({ unit: "docs", outcome: "skipped-diff" }),
 	]);
-	// --only and --all pick no diff to skip by.
+	// --all picks no diff to skip by.
 	await runIn(dir, { all: true }, env, entry);
 	expect(savingsLog(state)[2]!.units).toEqual([
 		expect.objectContaining({ unit: "docs", outcome: "ran" }),
