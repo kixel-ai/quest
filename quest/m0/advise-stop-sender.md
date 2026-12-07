@@ -45,4 +45,5 @@ Tests: verdict parser rejects `score >= 9` with any open `high`/`medium` finding
 ## Required
 
 - [Verify production ingest stores cross-host stall detection's review runs](/quest/m0/advise-stop-rollout.md) - production must accept the posted `disputes` and `rulesVersion` fields before a release ships this sender
+- [Post review levels, and read out each seat and reviewing model](/quest/m0/review-third-seat.md) - posts the level each review ran at, which the cross-host level floor reads
 - [Usage reviews](/quest/m0/telemetry/usage-reviews.md) - reads a PR's posted review runs (with scores, levels, disputes, and outcomes) across hosts

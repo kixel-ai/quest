@@ -23,7 +23,3 @@ Agent's choices, for the implementer to revisit:
 - **Tag every run with `rulesVersion`:** decided 2026-11-28 with the sender's metrics; the server stores it, and the sender posts it.
 
 Tests: updated `PostedDispute` round-trips tiebreaker rulings through ingest and `POST /api/query`, and dead `escalation` fields are gone; a run carrying `level`, `rulesVersion`, finding `body`, and round `notes` is stored and read back; a same-upload `"refuted"` outcome ingests without prior records.
-
-## Required
-
-- [Post review levels, and read out each seat and reviewing model](/quest/m0/review-third-seat.md) - defines the posted `level` the server stores
