@@ -1,5 +1,7 @@
+import { join } from "node:path";
 import { describe, expect, test } from "bun:test";
-import { type Held, type Proc, adopt, parse } from "../packages/cli/src/tracked";
+import { type Held, type Proc, type System, Tree, adopt, parse } from "../packages/cli/src/tracked";
+import { tempDir } from "./fixture";
 
 const proc = (pid: number, ppid: number, pgid: number, extra: Partial<Proc> = {}): Proc => ({
 	pid,
@@ -112,5 +114,59 @@ describe("adopt by the run's mark", () => {
 	test("an unwatched tree keeps a saved group a held process still belongs to", () => {
 		const held: Held = { processes: new Map([[21, "start-21"]]), groups: new Set([20]) };
 		expect(pids(adopt(held, [proc(21, 1, 20), proc(22, 1, 20)], mark, true))).toEqual([21, 22]);
+	});
+});
+
+describe("Tree.kill", () => {
+	const unit = "run-1";
+	const mark = `QUEST_WORKTREE_RUN=${unit}`;
+
+	test("stops and kills a descendant adopted only while draining, as one executing during the first reads", async () => {
+		// The root shell (10) forked 30 and exited. While the stop passes read 30's environment, it was
+		// mid-execve, so its arguments differed between the two `ps` calls and it showed no mark; its
+		// parent was gone, so nothing held it. The drain's first read shows its mark.
+		const signals: [number, NodeJS.Signals][] = [];
+		let reads = 0;
+		let alive = true;
+		const system: System = {
+			async snapshot() {
+				reads += 1;
+				if (reads > 50) throw new Error("kill waited on a process it never signalled");
+				if (!alive) return [];
+				return [proc(30, 1, 1, { environment: reads === 1 ? [] : [mark] })];
+			},
+			send(pid, name) {
+				signals.push([pid, name]);
+				if (name === "SIGKILL") alive = false;
+			},
+		};
+		const tree = new Tree(join(tempDir(), "tree.json"), unit, { system });
+		tree.held.processes.set(10, "start-10");
+		await tree.kill();
+		expect(signals).toEqual([
+			[30, "SIGSTOP"],
+			[30, "SIGKILL"],
+		]);
+	});
+
+	test("waits for killed processes to exit without signalling them again", async () => {
+		const signals: [number, NodeJS.Signals][] = [];
+		let reads = 0;
+		const system: System = {
+			async snapshot() {
+				reads += 1;
+				// Still listed for a few reads after its SIGKILL, as the kernel tears it down.
+				return reads <= 5 ? [proc(10, 5, 1)] : [];
+			},
+			send: (pid, name) => signals.push([pid, name]),
+		};
+		const tree = new Tree(join(tempDir(), "tree.json"), unit, { system });
+		tree.held.processes.set(10, "start-10");
+		await tree.kill();
+		expect(signals).toEqual([
+			[10, "SIGSTOP"],
+			[10, "SIGKILL"],
+		]);
+		expect(reads).toBe(6);
 	});
 });

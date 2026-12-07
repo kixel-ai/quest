@@ -146,23 +146,36 @@ export function adopt(held: Held, procs: readonly Proc[], mark?: string, verify 
 	return procs.filter((proc) => !proc.zombie && held.processes.has(proc.pid));
 }
 
+/** How a tree reads and signals processes; tests substitute a scripted process table. */
+export interface System {
+	/** Every process of this user, with arguments and environments. */
+	snapshot(): Promise<Proc[]>;
+	send(pid: number, name: NodeJS.Signals): void;
+}
+
+const SYSTEM: System = { snapshot: () => snapshot(true), send };
+
 /**
  * A run's held tree, saved whenever it changes, so that once its supervisor crashes, `live` and
  * `stop` still find what it left.
  */
-class Tree {
+export class Tree {
 	readonly held: Held = { processes: new Map(), groups: new Set() };
 	readonly mark: string;
 	private saved = "";
 	private removed = false;
+	/** Whether no supervisor watched it, as for a crashed one's (see `adopt`). */
+	private readonly unwatched: boolean;
+	private readonly system: System;
 
 	constructor(
 		readonly file: string,
 		unit: string,
-		/** Whether no supervisor watched it, as for a crashed one's (see `adopt`). */
-		private readonly unwatched = false,
+		options: { unwatched?: boolean; system?: System } = {},
 	) {
 		this.mark = `${MARKER}=${unit}`;
+		this.unwatched = options.unwatched ?? false;
+		this.system = options.system ?? SYSTEM;
 	}
 
 	/** Adopt from `procs` and save the result, returning the held processes still running. */
@@ -194,22 +207,22 @@ class Tree {
 	 */
 	async signal(name: NodeJS.Signals, group?: number, signalled = new Set<number>()): Promise<void> {
 		for (;;) {
-			const fresh = this.update(await snapshot(true)).filter(
+			const fresh = this.update(await this.system.snapshot()).filter(
 				(proc) => !signalled.has(proc.pid) && (group === undefined || proc.pgid === group),
 			);
 			if (!fresh.length) return;
 			for (const proc of fresh) {
 				signalled.add(proc.pid);
-				send(proc.pid, name);
+				this.system.send(proc.pid, name);
 			}
 		}
 	}
 
-	/** Resolves once no held process, or none in `group`, runs, or once `until` aborts. */
-	async vacated(interval: number, until?: AbortSignal, group?: number): Promise<void> {
-		while (!until?.aborted) {
-			const running = this.update(await snapshot(true));
-			if (!running.some((proc) => group === undefined || proc.pgid === group)) return;
+	/** Resolves once no held process in `group` runs, or once `until` aborts. */
+	async vacated(interval: number, until: AbortSignal, group: number): Promise<void> {
+		while (!until.aborted) {
+			const running = this.update(await this.system.snapshot());
+			if (!running.some((proc) => proc.pgid === group)) return;
 			await sleep(interval);
 		}
 	}
@@ -217,18 +230,32 @@ class Tree {
 	/**
 	 * Kill every held process and resolve once none runs. Each is stopped first, reading the tree again
 	 * until a pass finds no new one: a stopped process can neither fork nor orphan its children, so the
-	 * kill reaches every process the tree held, and those forked before their parent stopped.
+	 * kill reaches every process the tree held, and those forked before their parent stopped. A process
+	 * the tree adopts only while draining, such as one that was executing while a snapshot read its
+	 * environment and so showed no mark, is stopped and killed in turn rather than waited on.
 	 */
 	async kill(): Promise<void> {
 		const stopped = new Set<number>();
-		try {
-			await this.signal("SIGSTOP", undefined, stopped);
-		} finally {
-			// Also once stopping failed partway, so no process is left stopped; a saved PID no snapshot
-			// confirmed may belong to another process by now, so only the stopped ones.
-			for (const pid of stopped) send(pid, "SIGKILL");
+		const killed = new Set<number>();
+		for (;;) {
+			try {
+				await this.signal("SIGSTOP", undefined, stopped);
+			} finally {
+				// Also once stopping failed partway, so no process is left stopped; a saved PID no snapshot
+				// confirmed may belong to another process by now, so only the stopped ones.
+				for (const pid of stopped) {
+					if (killed.has(pid)) continue;
+					killed.add(pid);
+					this.system.send(pid, "SIGKILL");
+				}
+			}
+			for (;;) {
+				const running = this.update(await this.system.snapshot());
+				if (!running.length) return;
+				if (running.some((proc) => !killed.has(proc.pid))) break;
+				await sleep(DRAIN_MS);
+			}
 		}
-		await this.vacated(DRAIN_MS);
 	}
 }
 
@@ -254,7 +281,7 @@ export class TrackedScopes implements Scopes {
 
 	/** The tree a crashed supervisor saved, or undefined when it left none. */
 	private load(unit: string): Tree | undefined {
-		const tree = new Tree(this.file(unit), unit, true);
+		const tree = new Tree(this.file(unit), unit, { unwatched: true });
 		let text: string;
 		try {
 			text = readFileSync(tree.file, "utf8");
