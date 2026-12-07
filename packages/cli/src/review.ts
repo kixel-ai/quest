@@ -12,6 +12,7 @@
 import { type ChildProcessWithoutNullStreams, spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
+	appendFileSync,
 	existsSync,
 	lstatSync,
 	mkdirSync,
@@ -24,7 +25,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
 
 import { TomlError, parse as parseToml } from "smol-toml";
 
@@ -3228,57 +3229,60 @@ function load(path: string): unknown {
 }
 
 /**
- * The cross-check and tiebreaker sessions the branches' saved reviews keep, in the clone whose common Git directory is
- * `common`, for `quest usage`.
+ * Where a branch's cross-check and tiebreaker sessions are kept beside its state at `statePath`: appended one JSON line
+ * per session as each turn ends, so no run's rewrite of the state, abort, or outage loses one, and only `quest usage`
+ * reads them.
  */
+const spentFile = (statePath: string) => join(dirname(statePath), "spent", `${basename(statePath, ".json")}.jsonl`);
+
+/** The cross-check and tiebreaker sessions kept in the clone whose common Git directory is `common`, for `quest usage`. */
 export function savedTiebreaks(common: string): KeptSession[] {
-	const dir = join(common, "quest", "review");
+	const dir = join(common, "quest", "review", "spent");
 	let names: string[];
 	try {
-		// The branches' states, apart from the reply schemas and diffs kept beside them.
-		names = readdirSync(dir).filter((name) => /^[0-9a-f]{16}\.json$/.test(name));
+		names = readdirSync(dir).filter((name) => name.endsWith(".jsonl"));
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
 		throw error;
 	}
-	// Only the fields read here are checked, so a branch's state another `quest` release saved, which `quest review`
-	// would refuse, still counts its spend.
 	return names.flatMap((name) => {
 		const path = join(dir, name);
-		const state = load(path) as { branch?: unknown; tiebreaks?: unknown } | undefined;
-		if (state === undefined) return [];
-		const tiebreaks = state.tiebreaks ?? [];
-		if (
-			typeof state.branch !== "string" ||
-			!Array.isArray(tiebreaks) ||
-			!tiebreaks.every((each) => keptSessions(each?.sessions))
-		)
-			throw new ReviewInputError(
-				`${path} keeps no readable cross-check sessions; run \`quest review --new\` on its branch`,
-			);
-		const branch = state.branch;
-		return (tiebreaks as Tiebreak[]).flatMap((each) => (each.sessions ?? []).map((kept) => ({ ...kept, branch })));
+		return readFileSync(path, "utf8")
+			.split("\n")
+			.filter(Boolean)
+			.map((line, index) => {
+				let kept: unknown;
+				try {
+					kept = JSON.parse(line);
+				} catch {
+					// A line cut short, as by a full disk.
+				}
+				if (!isKept(kept))
+					throw new ReviewInputError(
+						`${path}:${index + 1} is not a kept session; delete the file to drop its spend`,
+					);
+				return kept;
+			});
 	});
 }
 
-/** Whether `value` is a saved tiebreak's kept sessions, or absent. */
-function keptSessions(value: unknown): boolean {
+/** Whether `value` is a kept session as `spentFile` holds it. */
+function isKept(value: unknown): value is KeptSession {
+	const kept = value as Partial<KeptSession> | null | undefined;
 	return (
-		value === undefined ||
-		(Array.isArray(value) &&
-			value.every(
-				(kept) =>
-					typeof kept?.harness === "string" &&
-					typeof kept.session === "string" &&
-					typeof kept.model === "string" &&
-					typeof kept.effort === "string" &&
-					["reviewing", "advising"].includes(kept.role) &&
-					(kept.pull === null || typeof kept.pull === "string") &&
-					(kept.usage === null ||
-						["input", "cached", "output"].every((field) => Number.isFinite(kept.usage?.[field]))) &&
-					!Number.isNaN(Date.parse(kept.start)) &&
-					!Number.isNaN(Date.parse(kept.end)),
-			))
+		typeof kept?.harness === "string" &&
+		typeof kept.session === "string" &&
+		typeof kept.model === "string" &&
+		typeof kept.effort === "string" &&
+		typeof kept.branch === "string" &&
+		(kept.role === "reviewing" || kept.role === "advising") &&
+		(kept.pull === null || typeof kept.pull === "string") &&
+		(kept.usage === null ||
+			(["input", "cached", "output"] as const).every((field) => Number.isFinite(kept.usage?.[field]))) &&
+		typeof kept.start === "string" &&
+		!Number.isNaN(Date.parse(kept.start)) &&
+		typeof kept.end === "string" &&
+		!Number.isNaN(Date.parse(kept.end))
 	);
 }
 
@@ -3367,9 +3371,7 @@ export function parseState(value: unknown): State {
 					(each) =>
 						typeof each?.head === "string" &&
 						typeof each.mergeBase === "string" &&
-						Array.isArray(each.rulings) &&
-						(each.outage === undefined || typeof each.outage === "string") &&
-						keptSessions(each.sessions),
+						Array.isArray(each.rulings),
 				))) &&
 		(state.history === undefined ||
 			(Array.isArray(state.history) &&
@@ -3976,7 +3978,7 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 	// What a failed post left, which `--new` keeps too.
 	const carried = saved?.pending ?? [];
 	// The branch's cross-checks and rulings, which `--new` keeps too, as it does what the branch settled.
-	let tiebreaks = saved?.tiebreaks ?? [];
+	let tiebreaks = prior?.tiebreaks ?? [];
 	const state = (
 		kept: Session[],
 		tallies: Tally[],
@@ -4134,9 +4136,7 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 			remember: (unposted, left) => {
 				// The hand-back keeps the maintainer's reason, which settles it, so no later run accepts it again.
 				if (handedBack !== undefined)
-					tiebreaks = tiebreaks.map((each) =>
-						each === handedBack ? { ...handedBack, accepted: options.accept! } : each,
-					);
+					tiebreaks = [...tiebreaks.slice(0, -1), { ...handedBack, accepted: options.accept! }];
 				save(statePath, state(storedSessions(), tallies, risk, kept, unposted ? unsent() : left));
 			},
 		};
@@ -4197,24 +4197,24 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 	const round = checkpoint.round + (ran.some((each) => !each.unchanged) ? 1 : 0);
 	// Round 1 stays independent and fast; from Round 2, each seat judges the findings its peer holds, and the tiebreaker
 	// rules on those it refutes. A lone --harness run has no peer.
-	let tiebreak: Tiebreak | undefined;
-	try {
-		tiebreak =
-			auto && done.length === 2 && round >= 2 && ran.some((each) => !each.unchanged)
-				? await crossCheck(
-						{ ...shared, level, pull: pullUrl, signal: options.signal },
-						seats,
-						ran,
-						options.responses,
-					)
-				: undefined;
-	} catch (error) {
-		// The outage's turns spent tokens, which the branch keeps for `quest usage` though the run stops. A cross-check runs
-		// only from Round 2, which a saved state counts.
-		if (error instanceof TiebreakOutageError)
-			save(statePath, { ...saved!, tiebreaks: [...tiebreaks, error.tiebreak] });
-		throw error;
-	}
+	const tiebreak =
+		auto && done.length === 2 && round >= 2 && ran.some((each) => !each.unchanged)
+			? await crossCheck(
+					{
+						...shared,
+						level,
+						signal: options.signal,
+						keep: (session) => {
+							const path = spentFile(statePath);
+							mkdirSync(dirname(path), { recursive: true });
+							appendFileSync(path, `${JSON.stringify({ ...session, branch, pull: pullUrl })}\n`);
+						},
+					},
+					seats,
+					ran,
+					options.responses,
+				)
+			: undefined;
 	if (tiebreak !== undefined) {
 		tiebreaks = [...tiebreaks, tiebreak];
 		done = done.map((each, r) => closeRuled(each, tiebreak, r));
@@ -4350,7 +4350,7 @@ function remembered(past: Past[], rounds: Round[]): Past[] {
  * latest ruling is one.
  */
 function handBack(tiebreaks: Tiebreak[], head: string, mergeBase: string): Tiebreak | undefined {
-	const latest = tiebreaks.filter((each) => each.outage === undefined).at(-1);
+	const latest = tiebreaks.at(-1);
 	return latest?.decide === true &&
 		latest.head === head &&
 		latest.mergeBase === mergeBase &&
@@ -4359,18 +4359,8 @@ function handBack(tiebreaks: Tiebreak[], head: string, mergeBase: string): Tiebr
 		: undefined;
 }
 
-/**
- * No tiebreaker could rule on the findings the seats dispute: an outage, since no disputed finding goes unruled. Its
- * `tiebreak` keeps the run's cross-checks and every session they and the tiebreakers opened.
- */
-export class TiebreakOutageError extends Error {
-	constructor(
-		message: string,
-		readonly tiebreak: Tiebreak,
-	) {
-		super(message);
-	}
-}
+/** No tiebreaker could rule on the findings the seats dispute: an outage, since no disputed finding goes unruled. */
+export class TiebreakOutageError extends Error {}
 
 /** `seated` with the findings the tiebreaker closed in its round, run seat `r`, marked closed and out of its open list. */
 function closeRuled(seated: Seated, tiebreak: Tiebreak, r: number): Seated {
@@ -4408,9 +4398,9 @@ function closedOutcomes(rounds: Round[], at: PostedOn): FindingOutcome[] {
 async function crossCheck(
 	shared: Pick<Shared, "root" | "branch" | "base" | "change" | "files" | "rules" | "dir" | "env" | "queued"> & {
 		level: Level;
-		/** The PR's URL, or null. */
-		pull: string | null;
 		signal: AbortSignal | undefined;
+		/** Keeps a turn's session for `quest usage`, which adds its branch and PR. */
+		keep: (session: Omit<KeptSession, "branch" | "pull">) => void;
 	},
 	seats: Seat[],
 	rounds: Round[],
@@ -4449,23 +4439,11 @@ async function crossCheck(
 		}
 	};
 	// Each turn spent tokens whatever it ended in, so each is queued for the record sender and kept for `quest usage`.
-	const sessions: NonNullable<Tiebreak["sessions"]> = [];
 	const queue = (spent: Answer<unknown, Model>["spent"], start: number, role: "reviewing" | "advising") => {
 		// A clock stepped back mid-turn would otherwise end the session before it starts.
 		const end = Math.max(start, Date.now());
 		for (const { entry, usage, session } of spent) {
 			if (session === undefined) continue;
-			sessions.push({
-				harness: entry.harness,
-				model: entry.model,
-				effort: entry.effort,
-				session,
-				usage,
-				role,
-				pull: shared.pull,
-				start: new Date(start).toISOString(),
-				end: new Date(end).toISOString(),
-			});
 			shared.queued({
 				harness: entry.harness,
 				session,
@@ -4482,6 +4460,16 @@ async function crossCheck(
 						end,
 					},
 				}),
+			});
+			shared.keep({
+				harness: entry.harness,
+				model: entry.model,
+				effort: entry.effort,
+				session,
+				usage,
+				role,
+				start: new Date(start).toISOString(),
+				end: new Date(end).toISOString(),
 			});
 		}
 	};
@@ -4570,7 +4558,6 @@ async function crossCheck(
 			recommendation: null,
 			redesign: none,
 			decide: false,
-			sessions,
 		};
 	const ids = disputes.map((each) => each.id);
 	const spent: Answer<unknown, Model>["spent"] = [];
@@ -4598,23 +4585,10 @@ async function crossCheck(
 		});
 	} catch (error) {
 		if (shared.signal?.aborted) throw error;
-		if (error instanceof ReviewerUnavailableError || error instanceof UnansweredError) {
-			const outage = `no tiebreaker could rule on ${disputes.length} finding(s) the reviewers dispute, so the run stops: ${error.message}`;
-			// `sessions` is shared, so the tiebreakers' sessions the `finally` below keeps reach the entry too.
-			throw new TiebreakOutageError(outage, {
-				head: change.head,
-				mergeBase: change.mergeBase,
-				checks: summary,
-				advisor: null,
-				skipped,
-				rulings: [],
-				recommendation: null,
-				redesign: none,
-				decide: false,
-				sessions,
-				outage,
-			});
-		}
+		if (error instanceof ReviewerUnavailableError || error instanceof UnansweredError)
+			throw new TiebreakOutageError(
+				`no tiebreaker could rule on ${disputes.length} finding(s) the reviewers dispute, so the run stops: ${error.message}`,
+			);
 		throw error;
 	} finally {
 		queue(spent, start, "advising");
@@ -4630,7 +4604,6 @@ async function crossCheck(
 		recommendation: answer.value.recommendation,
 		redesign: answer.value.redesign,
 		decide,
-		sessions,
 	};
 }
 

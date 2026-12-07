@@ -547,9 +547,8 @@ agyFakes("a tiebreaker outage keeps the spent cross-check and tiebreaker session
 	expect(savedTiebreaks(join(s.repo, ".git"))).toHaveLength(kept.length + 3);
 });
 
-test("usage reads only a saved review's kept sessions, so another release's state still counts", () => {
+test("usage reads each kept session line, and fails loud on one it cannot read", () => {
 	const common = tempDir();
-	const at = (name: string, state: unknown) => write(common, `quest/review/${name}.json`, JSON.stringify(state));
 	const kept = {
 		harness: "agy",
 		model: "gemini-4-neon",
@@ -557,15 +556,15 @@ test("usage reads only a saved review's kept sessions, so another release's stat
 		session: "conversation-old",
 		usage: { input: 10, cached: 0, output: 1 },
 		role: "advising",
+		branch: "old",
 		pull: null,
 		start: "2026-12-01T00:00:00.000Z",
 		end: "2026-12-01T00:01:00.000Z",
 	};
-	// A state `quest review` would refuse, its sessions in another shape, and a tiebreak that kept none.
-	at("0123456789abcdef", { branch: "old", sessions: "older", tiebreaks: [{ head: "a" }, { sessions: [kept] }] });
-	// The reply schemas kept beside the states are not states.
-	at("schema-0123456789abcdef", { type: "object" });
-	expect(savedTiebreaks(common)).toEqual([{ ...kept, branch: "old" }]);
-	at("fedcba9876543210", { branch: "bad", tiebreaks: [{ sessions: [{ ...kept, role: "writing" }] }] });
+	// The branches' review states beside the kept sessions are not read.
+	write(common, "quest/review/0123456789abcdef.json", JSON.stringify({ branch: "old", sessions: "another shape" }));
+	write(common, "quest/review/spent/0123456789abcdef.jsonl", `${JSON.stringify(kept)}\n`);
+	expect(savedTiebreaks(common)).toEqual([kept]);
+	write(common, "quest/review/spent/fedcba9876543210.jsonl", `${JSON.stringify({ ...kept, role: "writing" })}\n`);
 	expect(() => savedTiebreaks(common)).toThrow(ReviewInputError);
 });

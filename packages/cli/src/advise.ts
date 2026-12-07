@@ -581,8 +581,10 @@ export function keptSessions(
 		const end = Date.parse(each.end);
 		if (end < since) continue;
 		const key = `${each.harness}\0${each.session}`;
+		// The first source to keep a session gives both its pin and its price.
+		if (pins.has(key)) continue;
 		pins.set(key, { pull: each.pull, branch: each.branch, role: each.role, origin });
-		if (each.harness === "agy" && !sessions.has(key))
+		if (each.harness === "agy")
 			sessions.set(
 				key,
 				untrackedSession({
