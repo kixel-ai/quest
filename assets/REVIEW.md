@@ -40,7 +40,7 @@ For agent-instruction changes, a blocking bug is a rule an agent will misread or
 
 ## Evidence
 
-- Read changed files in full and trace callers/callees, including dependents a symbol search misses (wire and schema formats, FFI bindings, teardown/async order, pinned dependency behavior); search before claiming a case is unhandled.
+- Read changed files in full and trace callers/callees, including dependents a symbol search misses (wire and schema formats, FFI bindings, teardown/async order, feature flags, pinned dependency behavior); search before claiming a case is unhandled.
 - Cite `path:line` at the reviewed head; base claims on source, not names/comments.
 - Drop claims you cannot defend. Score whether the head can ship: below 7 means someone will hit a bug or the approach is wrong.
 
