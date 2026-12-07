@@ -823,7 +823,8 @@ test("quest query runs SQL and --schema through the server", async () => {
 
 test("the quest binary prints a query's result and reads SQL from stdin", async () => {
 	const root = join(import.meta.dir, "..", "..", "..");
-	const bin = join(root, "packages", "cli", "src", "bin.ts");
+	// One relative literal, so `workspace = "js"` follows the CLI's imports into this package's digest.
+	const bin = join(import.meta.dir, "../../cli/src/bin.ts");
 	const env = { ...process.env, QUEST_INGEST_URL: origin, QUEST_QUERY_TOKEN: TOKEN };
 	// Spawned asynchronously: this process serves the requests the child makes.
 	const run = async (args: string[], input = "", childEnv = env) => {

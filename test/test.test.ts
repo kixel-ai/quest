@@ -997,7 +997,7 @@ test.if(posix)(
 );
 
 test.if(posix)(
-	"a change selects the crates it reaches, unless --only or a workspace-wide change takes them all",
+	"a change selects the crates it reaches, --only included, unless --all or a workspace-wide change takes them all",
 	async () => {
 		const dir = repository({
 			"flake.nix": "{}",
@@ -1014,9 +1014,9 @@ test.if(posix)(
 		const env = { STUB_METADATA: file };
 		const id = (name: string) => `-p path+file://${dir}/${name}#${name}@0.1.0`;
 
-		// A clean checkout selects nothing, and --only takes every crate but the excluded ones.
+		// A clean checkout selects nothing, and --only --all takes every crate but the excluded ones.
 		expect((await runIn(dir, {}, env)).stderr).toContain("quest: no task to run\n");
-		const only = await runIn(dir, { only: ["test"] }, env);
+		const only = await runIn(dir, { only: ["test"], all: true }, env);
 		expect(ran(only)).toEqual([`test | a b c ${id("a")} ${id("b")} ${id("c")}`]);
 
 		// A leaf's edit selects it alone; a base crate's, the crates that depend on it too.
@@ -1024,6 +1024,8 @@ test.if(posix)(
 		const leaf = await runIn(dir, {}, env);
 		expect(leaf.stderr).toContain("quest: test selects 1 of 3 crates\n");
 		expect(ran(leaf)).toEqual([`test | b ${id("b")}`]);
+		// --only runs the test whatever its tier, but the change still picks its crates.
+		expect(ran(await runIn(dir, { only: ["test"] }, env))).toEqual([`test | b ${id("b")}`]);
 		write(dir, { "a/src/lib.rs": "fn a() {}" });
 		expect(ran(await runIn(dir, {}, env))).toEqual([`test | a b c ${id("a")} ${id("b")} ${id("c")}`]);
 		// A change no crate reads selects none of them.
@@ -2116,7 +2118,7 @@ test.if(posix)(
 );
 
 test.if(posix)(
-	"a change selects the packages it reaches, unless --only or bun.lock takes them all, less the excluded ones",
+	"a change selects the packages it reaches, --only included, unless --all or bun.lock takes them all, less the excluded ones",
 	async () => {
 		const dir = repository({
 			"flake.nix": "{}",
@@ -2128,11 +2130,14 @@ test.if(posix)(
 				'[tests.test]\ntier = "pr"\nrun = \'echo "$QUEST_UNITS"\'\nworkspace = "js"\nexclude_units = ["b"]\n',
 		});
 		expect((await runIn(dir)).stderr).toContain("quest: no task to run\n");
-		expect(ran(await runIn(dir, { only: ["test"] }))).toEqual(["test | @s/a c"]);
+		expect(ran(await runIn(dir, { only: ["test"], all: true }))).toEqual(["test | @s/a c"]);
 		write(dir, { "packages/c/src/index.ts": "export {};\n" });
 		const leaf = await runIn(dir);
 		expect(leaf.stderr).toContain("quest: test selects 1 of 2 packages\n");
 		expect(ran(leaf)).toEqual(["test | c"]);
+		const only = await runIn(dir, { only: ["test"] });
+		expect(only.stderr).toContain("quest: test selects 1 of 2 packages\n");
+		expect(ran(only)).toEqual(["test | c"]);
 		// An excluded package's edit selects nothing.
 		execFileSync("git", ["-C", dir, "checkout", "--", "."], { stdio: "ignore" });
 		write(dir, { "packages/b/src/index.ts": "export {};\n" });

@@ -704,11 +704,10 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 		member,
 		dirs: membersOf(task).dirs,
 	});
-	// A change selects the crates it reaches, unless the run takes every unit: with --all or --only, or after a change
-	// to the manifest or an invalidate_all path, which reaches every task.
+	// A change selects the crates it reaches, --only included, unless the run takes every unit: with --all, or after a
+	// change to the manifest or an invalidate_all path, which reaches every task.
 	const wide =
 		changed === null ||
-		options.only !== null ||
 		changed.some(
 			(path) => path === MANIFEST_FILE || manifest.repo.invalidateAll.some((pattern) => matches(pattern, path)),
 		);
