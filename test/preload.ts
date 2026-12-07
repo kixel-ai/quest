@@ -12,6 +12,11 @@
 process.env.GIT_CONFIG_GLOBAL = "/dev/null";
 process.env.QUEST_FORGE = "";
 process.env.QUEST_GATE_GROUP = "";
+// An agent host exports the real ingest and query endpoints and tokens, which would post fake runs to the live
+// server; a test that wants one passes a fake local server in its own `env`.
+for (const name of ["QUEST_INGEST_URL", "QUEST_INGEST_TOKEN", "QUEST_QUERY_TOKEN", "QUEST_KIXEL_URL"]) {
+	delete process.env[name];
+}
 process.env.CLAUDE_CODE_SESSION_ID = "";
 process.env.CODEX_THREAD_ID = "";
 
