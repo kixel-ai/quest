@@ -205,6 +205,9 @@ test("one signed fix charges distinct culprits across repositories, and a rename
 		[ID.b, "kq/b"],
 		[ID.fix, "kq/fix"],
 	]);
+	// ClickHouse reads each table of a query at its own moment, so a lookup the seed started could pair a pulls read
+	// from before the culprits below with references from after the fix: let it end first.
+	await culprits.schedule();
 	// Same-numbered culprits in two repositories, each written by its own cell and landed 12 days ago.
 	await insert(db, "pulls", [
 		pull({

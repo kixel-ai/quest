@@ -41,10 +41,19 @@ export async function lookup(db: Connection, read: ReadPull): Promise<void> {
 		ORDER BY repository_id, number`,
 		{ output_format_json_quote_64bit_integers: "0" },
 	);
-	for (const { repository_id, number, installation } of missing)
-		await insert(db, "culprit_pulls", [
-			culpritRow(repository_id, number, await read(repository_id, number, installation)),
-		]);
+	let failed = 0;
+	for (const { repository_id, number, installation } of missing) {
+		// One culprit that keeps failing must not starve the culprits ordered after it.
+		try {
+			await insert(db, "culprit_pulls", [
+				culpritRow(repository_id, number, await read(repository_id, number, installation)),
+			]);
+		} catch (error) {
+			failed++;
+			console.error(`looking up culprit ${repository_id}#${number} failed`, error);
+		}
+	}
+	if (failed) throw new Error(`${failed} of ${missing.length} culprit lookups failed`);
 }
 
 /** Culprit lookups, one at a time. */
