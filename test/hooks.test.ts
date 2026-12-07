@@ -596,7 +596,7 @@ test.each([
 	const transcript = join(tempDir(), "agent.jsonl");
 	writeFileSync(
 		transcript,
-		["b1", "b4", "b5", "b7", "b8", "b9", "c1", "c2", "c3", "c4", "c5"]
+		["b1", "b4", "b5", "b7", "b8", "b9", "c1", "c2", "c3", "c4", "c5", "c6"]
 			.map((id) => `{"content":"Command running in background with ID: ${id}. Output is being written to: x"}\n`)
 			.join(""),
 	);
@@ -609,6 +609,7 @@ test.each([
 	const loop = shell("c3", 'for target in check test; do quest gate just "$target"; done');
 	const login = shell("c4", "/bin/bash -lc 'quest agent resume .worktrees/a'");
 	const collect = shell("c5", "quest agent wait .worktrees/a");
+	const pinned = shell("c6", "taskset -c 0 quest gate just test");
 	const stop = {
 		hook_event_name: event,
 		cwd,
@@ -634,6 +635,7 @@ test.each([
 			loop,
 			login,
 			collect,
+			pinned,
 			{ id: "a1", type: "subagent", status: "running", description: "review" },
 		],
 	};
@@ -647,7 +649,7 @@ test.each([
 		kind: "stop",
 		harness: "claude",
 		session: "s1",
-		running: ["b1", "b2", "b6", "b3", "b4", "b5", "b7", "b8", "b9", "c1", "c2", "c3", "c4", "c5"],
+		running: ["b1", "b2", "b6", "b3", "b4", "b5", "b7", "b8", "b9", "c1", "c2", "c3", "c4", "c5", "c6"],
 	});
 	expect(output.reason.split("\n").filter((line: string) => line.startsWith("- "))).toEqual([
 		`- ${gate.command}`,
@@ -658,20 +660,22 @@ test.each([
 		`- ${loop.command}`,
 		`- ${login.command}`,
 		`- ${collect.command}`,
+		`- ${pinned.command}`,
 	]);
 	// Without a transcript, every running gate counts as the agent's, but no agent turn or wait does.
 	const unowned = JSON.parse(hook({ ...stop, [key]: "" }, deps)).reason;
 	expect(unowned).toContain("just check");
 	expect(unowned).toContain(nested.command);
 	expect(unowned).toContain(loop.command);
+	expect(unowned).toContain(pinned.command);
 	for (const task of [agent, wait, rooted, login, collect]) expect(unowned).not.toContain(task.command);
-	const gates = new Set(["b1", "b2", "c2", "c3"]);
+	const gates = new Set(["b1", "b2", "c2", "c3", "c6"]);
 	const ungated = { ...stop, background_tasks: stop.background_tasks.filter((task) => !gates.has(task.id)) };
 	expect(hook({ ...ungated, [key]: "" }, deps)).toBe("");
 	// A running agent turn or wait alone still holds the agent that started it.
 	expect(JSON.parse(hook(ungated, deps)).reason).toContain(wait.command);
 	// It lets the turn end once they end, and outside a repository that uses Quest.
-	const owned = new Set(["b1", "b4", "b5", "b9", "c2", "c3", "c4", "c5"]);
+	const owned = new Set(["b1", "b4", "b5", "b9", "c2", "c3", "c4", "c5", "c6"]);
 	expect(hook({ ...stop, background_tasks: stop.background_tasks.filter((task) => !owned.has(task.id)) }, deps)).toBe(
 		"",
 	);
@@ -849,6 +853,83 @@ test("PreToolUse lazily injects matching topic packs once per session and resets
 		),
 	).toEqual({ hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: contextPacks(["nix", "pr"]) } });
 	expect(hook({ ...prCall, session_id: "s-nix-not", tool_input: { command: "echo just nix" } }, deps)).toBe("");
+	// Benchmark paths and commands (including taskset-pinned benchmarks) inject the perf pack once without false positives.
+	const perfPack = { hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: contextPacks(["perf"]) } };
+	for (const [session_id, file, packs] of [
+		["s-perf-benches", "benches/codec.rs", ["perf", "rust"]],
+		["s-perf-nested-benches", "crates/moq/benches/throughput.rs", ["perf", "rust"]],
+		["s-perf-benchmarks", "benchmarks/parse.ts", ["perf", "ts"]],
+		["s-perf-dot-bench", "src/parser.bench.ts", ["perf", "ts"]],
+	] as const) {
+		expect(JSON.parse(read(session_id, file))).toEqual({
+			hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: contextPacks(packs) },
+		});
+		expect(edit(file, { session_id })).toBe("");
+	}
+	expect(JSON.parse(edit("decode.rs", { session_id: "s-perf-rel", cwd: join(cwd, "benches") }))).toEqual({
+		hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: contextPacks(["perf", "rust"]) },
+	});
+	// Ancestor directories outside the checkout named `benches` do not trigger the perf pack.
+	const benchAncestor = join(tempDir(), "benches", "site");
+	mkdirSync(join(benchAncestor, ".git"), { recursive: true });
+	writeFileSync(join(benchAncestor, "AGENTS.md"), `${REFERENCE_LINE}\n`);
+	expect(JSON.parse(edit("src/app.ts", { session_id: "s-perf-ancestor", cwd: benchAncestor }))).toEqual({
+		hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: contextPacks(["ts"]) },
+	});
+	// Non-benchmark paths do not trigger the perf pack.
+	for (const [session_id, file] of [
+		["s-perf-not-src", "src/perf.ts"],
+		["s-perf-not-bench", "src/bench.ts"],
+		["s-perf-not-workbench", "src/workbench/app.ts"],
+	] as const) {
+		expect(JSON.parse(edit(file, { session_id }))).toEqual({
+			hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: contextPacks(["ts"]) },
+		});
+	}
+	expect(read("s-perf-not-sql", "packages/server/migrations/0016_pr_benchmark.sql")).toBe("");
+	expect(read("s-perf-not-quest", "quest/m1/benchmark/README.md")).toBe("");
+	for (const [session_id, command] of [
+		["s-perf-hyperfine", "hyperfine ./a ./b"],
+		["s-perf-stat", "perf stat ./bin"],
+		["s-perf-abs", "/usr/bin/perf record ./bin"],
+		["s-perf-cargo", "cargo bench"],
+		["s-perf-cargo-flags", "cargo +nightly --locked bench --bench codec"],
+		["s-perf-cargo-fg", "cargo flamegraph --bench codec"],
+		["s-perf-fg", "flamegraph -o out.svg -- ./bin"],
+		["s-perf-mbx", "mbx bench -p moq"],
+		["s-perf-taskset", "taskset -c 2 hyperfine ./bin"],
+		["s-perf-taskset-list", "taskset --cpu-list 0,2-3 cargo bench"],
+		["s-perf-taskset-mask", "taskset 0x3 perf stat ./bin"],
+		["s-perf-gate-taskset", "quest gate taskset -c 2 hyperfine ./bin"],
+	] as const) {
+		expect(JSON.parse(hook({ ...prCall, session_id, tool_input: { command } }, deps))).toEqual(perfPack);
+		expect(hook({ ...prCall, session_id, tool_input: { command } }, deps)).toBe("");
+	}
+	expect(
+		JSON.parse(
+			hook(
+				{
+					...prCall,
+					session_id: "s-nix-perf",
+					tool_input: { command: "nix develop -c taskset -c 2 hyperfine ./bin" },
+				},
+				deps,
+			),
+		),
+	).toEqual({
+		hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: contextPacks(["nix", "perf"]) },
+	});
+	for (const [session_id, command] of [
+		["s-perf-not-echo", "echo perf hyperfine cargo bench"],
+		["s-perf-not-commit", 'git commit -m "perf: speed up parser"'],
+		["s-perf-not-test", "cargo test perf_regression"],
+		["s-perf-not-check", "cargo check"],
+		["s-perf-not-pid", "taskset -p 700"],
+		["s-perf-not-pc", "taskset -pc 0,2 700"],
+		["s-perf-not-prefix", "performance-check ./bin"],
+	] as const) {
+		expect(hook({ ...prCall, session_id, tool_input: { command } }, deps)).toBe("");
+	}
 	// Resume preserves injected packs; compact resets them so they re-inject on next matching edit.
 	hook({ hook_event_name: "SessionStart", cwd, session_id: "s-packs", source: "resume" }, deps);
 	expect(edit("src/lib.rs")).toBe("");
@@ -1063,6 +1144,7 @@ test("quest context lists the rule files and prints one as rule:<name>, apart fr
 	});
 	const list = run("--root", root, "context", "--list");
 	expect(list.code).toBe(0);
+	expect(list.stdout).toContain("perf - Benchmark vetting");
 	expect(list.stdout).toContain("rust - Rust crate conventions");
 	expect(list.stdout).toContain(
 		`\nrule:rust - ${join(process.env.HOME!, ".claude", "rules", "rust.md")} (paths: **/*.rs)\n`,
@@ -1074,6 +1156,7 @@ test("quest context lists the rule files and prints one as rule:<name>, apart fr
 		`\nrule:bad - ${join(root, ".claude", "rules", "bad.md")} (skipped: frontmatter has no closing \`---\` line)\n`,
 	);
 	expect(run("--root", root, "context", "rust").stdout).toBe(contextPacks(["rust"]));
+	expect(run("--root", root, "context", "perf").stdout).toBe(contextPacks(["perf"]));
 	expect(run("--root", root, "context", "rust", "rule:rust").stdout).toBe(`${contextPacks(["rust"])}\n# User rust\n`);
 	expect(run("--root", root, "context", "rule:web/ts").stdout).toBe("# Repo ts\n");
 	// Without a name, it prints the unconditional rules for agents whose harness runs no hook, skipped ones counted.

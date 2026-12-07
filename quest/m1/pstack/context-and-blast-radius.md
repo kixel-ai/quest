@@ -29,10 +29,6 @@ Implementation guidance:
 - **`assets/REVIEW.md`**:
   - Under `## Evidence`, add the concrete cross-boundary surfaces that symbol grep misses (wire/schema formats, FFI/bindings, teardown/async order, pinned dependency behavior) without duplicating the generic caller/consumer wording already appended by `DEPENDENTS` in `packages/cli/src/review.ts`.
 
-## Required
-
-- [Add on-demand perf context pack and benchmark hook triggers](/quest/m1/pstack/perf-context-pack.md) - `assets/CONTEXT.md` references `quest context perf`
-
 ## Related
 
 - [Mistake audit](/quest/m1/mistake-audit.md) - 102/416 stale-dependent contract escapes motivate the blast-radius additions
