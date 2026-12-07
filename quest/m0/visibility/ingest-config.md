@@ -14,12 +14,15 @@ Decided 2026-12-06 (maintainer, `/quest-import` of [kixel-ai/quest#1471](https:/
 
 - Add one shared per-user ingest/query config resolver (alongside `packages/cli/src/tokens.ts` and `packages/cli/src/query.ts`) reading `$XDG_CONFIG_HOME/quest/ingest.json` (`{ url, token, queryToken? }`, validating URL origin/HTTPS-or-loopback just like `ingestTarget()` and keeping `token` and `queryToken` strictly separate).
 - Precedence and fail-loud rules:
-  - Explicit environment overrides the file as a complete pair for ingest (`QUEST_INGEST_URL` + `QUEST_INGEST_TOKEN`) and for query (`QUEST_INGEST_URL` + `QUEST_QUERY_TOKEN`); reject partial explicit env pairs rather than mixing an env URL with a file token (or vice versa).
+  - Keep `QUEST_INGEST_TOKEN` without `QUEST_INGEST_URL` (and `QUEST_QUERY_TOKEN` without `QUEST_INGEST_URL`) as hard errors: never send an explicit env token to a URL read from `ingest.json`.
+  - Preserve URL-only OIDC and query-only hosts: when `QUEST_INGEST_URL` is set in env without `QUEST_INGEST_TOKEN`, `ingestTarget()` returns `null` (never throwing and never borrowing `ingest.json`'s static `token`), so `packages/cli/src/ci-post.ts` falls through to GitHub Actions OIDC and query-only hosts keep working.
+  - For `quest query`, when `QUEST_INGEST_URL` is set in env without `QUEST_QUERY_TOKEN`, fall back to `ingest.json`'s `queryToken` only when `ingest.json`'s normalized `url` matches the env URL (never across mismatched origins); otherwise fail loud naming `QUEST_QUERY_TOKEN`.
+  - When `QUEST_INGEST_URL` and the relevant token are both unset in env, read `{ url, token }` (for ingest) or `{ url, queryToken }` (for query) from `ingest.json`.
   - Never log token values in diagnostics or notices; keep secrets out of generated plist/Task Scheduler/systemd definitions.
   - Preserve destination pinning for already-queued records so switching `ingest.json` never silently retargets records queued for the previous destination.
 - Update notices/errors in `send.ts`, `tokens.ts`, `query.ts`, and `host-metrics.ts` to mention `$XDG_CONFIG_HOME/quest/ingest.json` alongside the env vars, and document the file format and owner-only permissions (`0o600` on Unix / equivalent ACL on Windows) in `README.md`.
 - Isolate `XDG_CONFIG_HOME` in `test/query.test.ts` (and any other bare `env: {}` unit tests) so a real `~/.config/quest/ingest.json` on a developer machine never leaks into tests.
-- Tests: verify file fallback on ingest and query, complete-pair env override, partial env-pair rejection, missing/malformed `ingest.json` behavior, destination-pinned queue preservation across config change, and zero secret leakage into generated LaunchAgent/Scheduled Task definitions.
+- Tests: verify file fallback on ingest and query, complete-pair env override, URL-only `QUEST_INGEST_URL` falling through to OIDC in `ci-post.ts` without borrowing `ingest.json`'s static token, env token without URL rejection, same-origin vs mismatched-origin `queryToken` fallback, missing/malformed `ingest.json` behavior, destination-pinned queue preservation across config change, and zero secret leakage into generated LaunchAgent/Scheduled Task definitions.
 
 ## Closes
 

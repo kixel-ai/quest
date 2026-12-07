@@ -10,7 +10,7 @@ The maintainer has verified `CONTRIBUTING.md`'s locked `mise` contributor setup 
 
 ## Waiting
 
-- Maintainer (action): on a clean Windows x64 checkout with an empty `mise` cache and no Nix or preinstalled tool fallback, run `mise install --locked`, `mise exec -- bun install --frozen-lockfile`, and `mise exec -- bun run check`. Confirm the locked tool versions run and `mise.toml`/`mise.lock` stay unchanged; document or file any Windows-only prerequisite, and decide whether to link `CONTRIBUTING.md` when announcing `quest mise`.
+- Maintainer (action): on a clean Windows x64 checkout with an empty `mise` cache and no Nix or preinstalled tool fallback, run `mise install --locked`, `mise exec -- bun install --frozen-lockfile`, `mise exec -- bun run check`, and `mise exec -- bun run test`. Confirm the locked tool versions run and `mise.toml`/`mise.lock` stay unchanged; document or file any Windows-only prerequisite, and decide whether to link `CONTRIBUTING.md` when announcing `quest mise`.
 
 ## Closes
 
