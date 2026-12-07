@@ -6,20 +6,20 @@ Hooks inject this context and load matching topic packs and rules; `quest contex
 ## Engineering
 
 - Before editing a file, read every `AGENTS.md` on its path from the root. Read `CONTRIBUTING.md` before a PR, and `quest context review` plus `REVIEW.md` before a review.
-- Reproduce bugs first and fix the root cause, flaky tests included; mock time or await events in unit tests (reserve host-clock waits for real sockets, devices, or processes), and never mask flakes with retries, sleeps, timeouts, or looser assertions.
+- Reproduce bugs first and fix the root cause, flaky tests included; mock time or await events in unit tests (reserve host-clock waits for real sockets, devices, or processes), and never mask flakes with retries, sleeps, timeouts, or looser assertions. **Attack the premise**: when two fixes fail the same check, test their shared assumption before a third.
 - Fail loud: error on invalid or unsupported input, choose the supported path at setup instead of falling back at runtime, and fail the whole on partial failure.
 - Treat network input as hostile and bound peer-controlled resources by design, not constants. Run no code from a PR whose author lacks write access except as the guide's Contributors allows.
-- Land core functionality whole, refactoring what stands in the way, and verify it a second independent way (property/differential test, model, or measurement). Keep non-core work minimal.
-- Prefer deleting, reusing, and simplifying over adding; cut needless branches, keep only what earns its cost, and note what was dropped.
+- Land core functionality whole, refactoring what stands in the way, and verify it a second independent way (property/differential test, model, or measurement). **Test behavior, not implementation**: assert observable outcomes, and see each new check fail on a broken variant. Keep non-core work minimal.
+- Prefer deleting, reusing, and simplifying over adding; cut needless branches, keep only what earns its cost, and note what was dropped. **Minimize reader load**: inline single-caller wrappers, narrow mutable scope, fold repeated branching into one structure, and remove shared mutable state rather than locking it.
 - Push back on reviewer findings, plans, and abstractions that add out-of-scope features, machinery for implausible compound failures, or complexity outweighing the risk; refute, file a follow-up, or escalate instead.
-- Measure before and after optimizing; favor cutting check CPU, memory, and wall time (they cap how many agents run at once), bold structural fixes over incremental patches, and automating recurring manual work.
+- Measure before and after optimizing (**Explain the number**: `quest context perf`; script nontrivial sweeps so reviewers can rerun them); favor cutting check CPU, memory, and wall time (they cap how many agents run at once), bold structural fixes over incremental patches, and automating recurring manual work.
 - Make changes independently deployable, exercised on their real surface, reversible across mixed versions (expand before contract; call out irreversible steps), and covered by an automated breakage signal.
 - Add dependencies only for nontrivial non-core functionality, using the latest versions, dogfooding owner/authorized-org packages, and filing follow-up issues for problems or improvements.
 - Use strict types and discriminated unions/enums (including lifecycle failures) over parallel flags, optional fields, or sentinel/reserved values so invalid states and misuse are unrepresentable; keep values shared across components in one fixture both sides test rather than a "mirrors X" comment.
 - Public API: prioritize the best long-term shape over permanent `foo_with_x` or shims. Change `foo` directly unless the repository's release policy forbids breaking changes; when it does, add the target API compatibly and deprecate the old one (or file a follow-up for the next semver break when they cannot coexist), removing deprecated APIs at the next semver break. Return handles over callbacks, take structs over 4+ args, and use short module-scoped names (`http::Client`).
 - Comments explain the non-obvious why, never history; give each export one plain line.
 - Fix bugs, cleanups, and stale docs/comments you find in code you read in the same PR unless out of scope, high-risk, design-blocked, or in another repository; file the rest as follow-up issues, including bold ideas (even huge ones) that would have improved your workflow or prevented issues.
-- Put lasting project facts and rules in the repository, not agent memory; get user agreement before changing rules or skills, then follow `quest guide prompting`.
+- Put lasting project facts and rules in the repository, not agent memory; get user agreement before changing rules or skills, then follow `quest guide prompting`. **Encode lessons in structure**: fix a recurring mistake at the highest level that works (architecture, types, a lint naming the fix, tests, then prose), deleting prose once code enforces it.
 - In public repositories, never mention customers, partners, or prospects, or link private repos the maintainer doesn't own.
 
 ## Workspace
