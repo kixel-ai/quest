@@ -17,6 +17,11 @@ export interface Webhook {
 	seed(): Promise<void>;
 	/** Which repository GitHub serves a name as, to check a transferred repository's former name. */
 	resolve: Resolve;
+	/**
+	 * Look up, after the delivery is answered, each merged fix's culprit ClickHouse holds no merged PR of, which a merged
+	 * fix or new name or membership evidence may have admitted.
+	 */
+	culprits: () => void;
 }
 
 /** The PR row used by both the initial seed and payload-only updates, in the repository with ID `repositoryId`. */
@@ -134,7 +139,10 @@ async function apply(headers: Headers, bytes: Buffer, config: Webhook): Promise<
 		if (!delivery) return text(400, "missing GitHub delivery");
 		const payload = object(JSON.parse(bytes.toString("utf8")));
 		if (event === "push" || event === "delete") await config.onRef(event, payload, delivery);
-		else await pullEvent(config.db, payload, event, delivery);
+		else {
+			await pullEvent(config.db, payload, event, delivery);
+			config.culprits();
+		}
 	} else if (event === "repository") {
 		const payload = object(JSON.parse(bytes.toString("utf8")));
 		// An installation on all of an owner's repositories gains or loses one without an installation_repositories
@@ -145,6 +153,10 @@ async function apply(headers: Headers, bytes: Buffer, config: Webhook): Promise<
 		} finally {
 			if (["created", "transferred", "deleted"].includes(String(payload.action))) await config.seed();
 		}
-	} else if (event === "installation" || event === "installation_repositories") await config.seed();
+		config.culprits();
+	} else if (event === "installation" || event === "installation_repositories") {
+		await config.seed();
+		config.culprits();
+	}
 	return null;
 }
