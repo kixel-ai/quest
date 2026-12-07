@@ -44,8 +44,14 @@ export type SkillDir = (typeof SKILL_DIRS)[number];
 /** The directory whose stub works for every agent, so a directory both read through a link gets it. */
 const PORTABLE: SkillDir = ".agents/skills";
 
-/** Routes quest files through the `quest` merge driver; uninstall removes lines starting with it. */
-export const ATTRIBUTES_LINE = "quest/** merge=quest";
+/**
+ * Routes quest documents through the `quest` merge driver; uninstall removes lines starting with it. Only
+ * Markdown, since a binary asset beside a quest has no link lists to resolve.
+ */
+export const ATTRIBUTES_LINE = "quest/**/*.md merge=quest";
+
+/** The line older versions wrote, which also routed binary files to the driver; init rewrites it, uninstall removes it. */
+export const LEGACY_ATTRIBUTES_LINE = "quest/** merge=quest";
 
 /** The quest tree's root, with the project's goal or a placeholder for it. */
 export function questReadme(goal?: string): string {
@@ -142,7 +148,9 @@ export function planInit(repo: Checkout, stubs: readonly Stub[], options: { goal
 		[instructions, REFERENCE_MARKER, REFERENCE_LINE],
 		[".gitattributes", ATTRIBUTES_LINE, ATTRIBUTES_LINE],
 	] as const) {
-		const content = appendLine(repo.stat(path) === "file" ? repo.read(path) : "", marker, line);
+		const existing = repo.stat(path) === "file" ? repo.read(path) : "";
+		const upgraded = path === ".gitattributes" ? upgradeAttributes(existing) : existing;
+		const content = appendLine(upgraded, marker, line) ?? (upgraded === existing ? null : upgraded);
 		if (content !== null) changes.push({ path, content });
 	}
 	return changes;
@@ -350,6 +358,11 @@ export function lines(content: string): string[] {
 	const out = content.split(/\r?\n/);
 	if (out[out.length - 1] === "") out.pop();
 	return out;
+}
+
+/** `.gitattributes` content with each legacy driver line narrowed to Markdown, keeping its other attributes. */
+function upgradeAttributes(content: string): string {
+	return content.replace(/^quest\/\*\*[ \t]+(?=merge=quest(?:[ \t\r]|$))/gm, "quest/**/*.md ");
 }
 
 /**

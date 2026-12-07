@@ -147,6 +147,7 @@ export {
 	ATTRIBUTES_LINE,
 	type Checkout,
 	InitRefused,
+	LEGACY_ATTRIBUTES_LINE,
 	type Kind,
 	PREFIX,
 	REFERENCE_LINE,

@@ -55,7 +55,7 @@ gets, asks the agent to run it. Init also creates `quest/README.md` when missing
 plants a stub for each audit Quest ships that no quest names and the root
 `quest/README.md` does not skip (see `quest audit`), and appends a line
 starting with `Quests: ` to the root `AGENTS.md`, or `CLAUDE.md` when only that
-exists. It also appends `quest/** merge=quest` to `.gitattributes` and sets
+exists. It also appends `quest/**/*.md merge=quest` to `.gitattributes` and sets
 `merge.quest.driver` in the clone's git config, so local merges resolve
 concurrent edits to quest link lists. It writes no Claude Code hooks. It
 prints each path it changed and is safe to rerun. Rerun after an upgrade, it

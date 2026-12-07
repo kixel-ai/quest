@@ -90,7 +90,7 @@ import { EFFORT_VARIABLE, EFFORTS, fix, FixerAgentError } from "./land-fix";
 import { watch, type WatchOptions } from "./land-watch";
 import { currentBranch, landed, landingCheck } from "./landed";
 import { type Report, fixHeadings, fixLinks, moveQuest, removeQuest } from "./move";
-import { type ResolveOptions, resolveFile } from "./resolve";
+import { BinaryFile, type ResolveOptions, resolveFile } from "./resolve";
 import {
 	ARMS,
 	ARM_NAMES,
@@ -3041,9 +3041,11 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"all three versions, each link changed on at most one side and none of the changed ones opening a list " +
 				"entry or in a heading, takes each link from the side that changed it. Any other conflict, including other prose, a heading, an entry both sides " +
 				"changed, or a reordered list, keeps standard conflict markers, showing the base when merge.conflictStyle is diff3 " +
-				"or zdiff3. Exits 1 when a conflict remains. A binary or non-UTF-8 file fails, leaving <ours> as it " +
-				"was, so the driver falls back to git merge-file.\n\n" +
-				"quest init registers it for quest/** as the merge.quest driver. Any other command registers the driver " +
+				"or zdiff3. Exits 1 when a conflict remains. A binary file exits 1 too, leaving <ours> as it was, so " +
+				"git records a binary conflict. A non-UTF-8 file fails, leaving <ours> as it was, so the driver falls " +
+				"back to git merge-file.\n\n" +
+				"quest init registers it for quest/**/*.md as the merge.quest driver, replacing an older quest's " +
+				"quest/** line. Any other command registers the driver " +
 				"in the clone's config when .gitattributes names merge=quest and no config sets it, or the one set is a " +
 				"driver an older quest registered; a custom driver stays. Without quest on " +
 				"the merge's PATH, the driver falls back to git merge-file, and when conflicts remain it prints to stderr " +
@@ -3060,9 +3062,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			try {
 				if (resolveFile(ours, base, theirs, options) > 0) code = 1;
 			} catch (error) {
-				// Exit 1 means conflicts remain; above it sends the driver to git merge-file.
 				warn(error instanceof Error ? error.message : String(error));
-				code = 2;
+				// Exit 1 means conflicts remain, so git keeps both sides of a binary file; above it sends the
+				// driver to git merge-file.
+				code = error instanceof BinaryFile ? 1 : 2;
 			}
 		});
 
