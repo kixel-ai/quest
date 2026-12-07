@@ -15,8 +15,10 @@ name: Release
 # Every release is a patch bump unless a manual run asks for more with
 # `gh workflow run release.yml --ref main -f bump=minor` (or `major`); commit
 # subjects never pick it. Such a run on `main` fails when nothing unreleased
-# ships. A failed minor or major run must be re-dispatched with the same
-# `-f bump=` before the next scheduled run, which would cut a patch instead.
+# ships. Dispatch one while no other Release run is in progress: a run that
+# fails before publishing, or a pending one a newer run replaces, must be
+# re-dispatched with the same `-f bump=` before the next scheduled run, which
+# would cut a patch instead.
 on:
   schedule:
     - cron: "17 6 * * *"
@@ -35,7 +37,7 @@ permissions:
   contents: read
 
 # Runs on `main` queue rather than cancel each other; a pending run that a newer
-# one replaces loses nothing, since the newer one sees its range too.
+# one replaces loses only its `bump`, since the newer one sees its range too.
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
