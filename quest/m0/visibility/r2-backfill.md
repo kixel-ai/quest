@@ -18,4 +18,4 @@ Decided 2026-12-01 in the [visibility epic](/quest/m0/visibility/README.md): ✅
 
 ## Waiting
 
-- Host configuration: deploy production ClickHouse and the visibility server, per the [visibility epic](/quest/m0/visibility/README.md)'s Waiting item, so the backfill has a production target.
+- Host configuration: deploy production ClickHouse and the visibility server, so the backfill has a production target.

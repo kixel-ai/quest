@@ -72,10 +72,25 @@ try {
 `;
 
 /**
- * A one-turn question's reply: FAKE_ASK, as an advisor's, else the classifier's, FAKE_RISK, or low (one-seat level S
- * on DEFAULT_SIZE M).
+ * A one-turn question's reply: a cross-check's or tiebreaker's, by the findings its prompt lists; else FAKE_ASK, as an
+ * advisor's, else the classifier's, FAKE_RISK, or low.
  */
-const RISK_REPLY = `(process.env.FAKE_ASK ?? JSON.stringify(process.env.FAKE_RISK ? JSON.parse(process.env.FAKE_RISK) : { tier: "low", reason: "It changes what the library returns." }))`;
+/** The ids a prompt lists between `<tag>` and `</tag>`, as `[A1]` opens each finding. */
+const IDS = (tag: string) =>
+	`[...stdin.split("<${tag}>")[1].split("</${tag}>")[0].matchAll(/^\\[(\\w+)\\]/gm)].map((m) => m[1])`;
+
+/**
+ * A cross-check's reply: `agree` with each peer finding, or the verdict FAKE_CROSS, a JSON object, names for its id.
+ */
+const CROSS_REPLY = `JSON.stringify({ rulings: ${IDS("peer-findings")}.map((id) => ({ id, verdict: JSON.parse(process.env.FAKE_CROSS ?? "{}")[id] ?? "agree", reason: "Checked src/lib.ts:2." })) })`;
+
+/**
+ * A tiebreaker's reply: each disputed finding dismissed as reversible, no recommendation, and no redesign, or as
+ * FAKE_TIEBREAK, a JSON object of `verdict`, `irreversible`, `recommendation`, and `redesign`, says for every one.
+ */
+const TIEBREAK_REPLY = `(() => { const t = JSON.parse(process.env.FAKE_TIEBREAK ?? "{}"); return JSON.stringify({ rulings: ${IDS("disputed-findings")}.map((id) => ({ id, verdict: t.verdict ?? "dismiss", irreversible: t.irreversible ?? false, reason: "The refutation holds at src/lib.ts:2." })), recommendation: t.recommendation ?? null, redesign: t.redesign ?? { needed: false, reason: "" } }); })()`;
+
+const RISK_REPLY = `(stdin.includes("<peer-findings>") ? ${CROSS_REPLY} : stdin.includes("<disputed-findings>") ? ${TIEBREAK_REPLY} : process.env.FAKE_ASK ?? JSON.stringify(process.env.FAKE_RISK ? JSON.parse(process.env.FAKE_RISK) : { tier: "low", reason: "It changes what the library returns." }))`;
 
 /**
  * Records one call as its own file in FAKE_LOG, a directory, renamed into place
@@ -110,7 +125,7 @@ const logged = (call) => {
  * FAKE_LIMITED to the harnesses and models it lists, comma-separated, so one
  * reviewer fails while the next runs. FAKE_QUOTED fails Claude Code's findings
  * turn with a reply that only quotes a limit's message. FAKE_REPLY replaces the
- * findings reply. FAKE_HANG_CLAUDE and FAKE_HANG_CODEX name FIFOs that a hanging reviewer signals on before its
+ * findings reply. FAKE_CROSS_CRASH crashes Claude Code's cross-check turn. FAKE_HANG_CLAUDE and FAKE_HANG_CODEX name FIFOs that a hanging reviewer signals on before its
  * peer reports a limit. FAKE_HANG saves the first Codex attempt's PID and lets later turns run. With both Codex
  * flags set, Claude also signals on the .waiting FIFO so its findings turn arrives before Codex publishes readiness.
  */
@@ -172,6 +187,11 @@ if (fake("FAKE_LIMITED") && findingsTurn) {
 		console.log(JSON.stringify({ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: 1900000000 } }));
 	}
 	result({ session_id: sessionId, is_error: true, result: "You've hit your weekly limit · resets Nov 5, 3pm (UTC)" });
+	process.exit(1);
+}
+// A cross-check turn that crashes without a login or limit error, as on a dropped connection.
+if (process.env.FAKE_CROSS_CRASH && stdin.includes("<peer-findings>")) {
+	console.error("socket hang up");
 	process.exit(1);
 }
 const usage = { input_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 0 };
@@ -513,6 +533,9 @@ export function setup(
 		"FAKE_ASK",
 		"FAKE_OFFLINE",
 		"FAKE_CUT",
+		"FAKE_CROSS",
+		"FAKE_TIEBREAK",
+		"FAKE_CROSS_CRASH",
 		"ANTIGRAVITY_CONVERSATION_ID",
 	]) {
 		stubEnv(name, undefined);
@@ -570,8 +593,9 @@ export function effortOf(call: Call): string | null {
 	return setting ? JSON.parse(setting.slice("model_reasoning_effort=".length)) : null;
 }
 
-/** The turns at `effort`, so two seats on the same CLI read apart. */
-export const at = (calls: Call[], effort: string) => calls.filter((call) => effortOf(call) === effort);
+/** The review turns at `effort`, so two seats on the same CLI read apart, leaving out Round 2+ cross-checks. */
+export const at = (calls: Call[], effort: string) =>
+	calls.filter((call) => effortOf(call) === effort && !call.stdin.includes("<peer-findings>"));
 
 export const quest = (...args: string[]) => questFrom(undefined, ...args);
 

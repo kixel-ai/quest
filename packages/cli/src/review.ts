@@ -78,6 +78,7 @@ import {
 	type Model,
 	REVIEWS,
 	type Shift,
+	TIEBREAKER,
 	fill,
 	higher,
 	reviewLevel,
@@ -89,6 +90,21 @@ import {
 import { directProgram, programEnvironment, requireProgram, signalProcess, spawnPiped, system32 } from "./program";
 import { canonicalModel, type recorded, sameModel } from "./models-record";
 import { save, saveText } from "./worktree";
+import type { Untracked } from "./advise";
+import {
+	CROSS_SCHEMA,
+	type CrossRuling,
+	TIEBREAK_SCHEMA,
+	type Tiebreak,
+	crossPrompt,
+	disputed,
+	findingId,
+	openIndexed,
+	parseCross,
+	parseTiebreak,
+	ruled,
+	tiebreakPrompt,
+} from "./tiebreak";
 
 /** A mistake in the arguments, checkout, or environment, reported as a usage error. */
 export class ReviewInputError extends Error {}
@@ -259,7 +275,16 @@ export interface Round {
 	earlier: { head: string; findings: Settled[] } | null;
 	/** No reviewer ran: the head is the last round's, which found nothing, so this repeats that round. */
 	unchanged: boolean;
+	/**
+	 * The findings the tiebreaker closed as refuted, each by its place in `findings` from 1, which stay listed for
+	 * calibration but no longer hold the head; absent when none.
+	 */
+	closed?: { finding: number; reason: string }[];
 }
+
+/** The findings of `round` that still hold its head: all but those the tiebreaker closed. */
+export const openFindings = (round: Pick<Round, "findings" | "closed">): Finding[] =>
+	openIndexed(round).map((each) => each.finding);
 
 /** A reply's verdict on the reviewed head; `earlier` settles the last round's findings by their number. */
 export type Verdict = Pick<Round, "score" | "rationale" | "recommendation" | "findings"> & {
@@ -660,9 +685,11 @@ export interface Started {
 	cwd: string;
 	start: number;
 	branch: string;
-	role: "classifying" | "reviewing";
+	role: "classifying" | "reviewing" | "advising";
 	/** What a reviewer's seat was routed for. */
 	routing?: Routing;
+	/** The tokens of an agy session, which token-max cannot read. */
+	untracked?: Untracked;
 }
 
 /** A session a round started, before the run adds the branch it reviews. */
@@ -714,6 +741,8 @@ export interface Reviewed {
 	accepted?: string;
 	/** The branch's review round after this run and the last one open findings could reach without locking it. */
 	checkpoint: { round: number; until: number };
+	/** What the Round 2+ cross-check found and the tiebreaker ruled, when the seats' findings were cross-checked. */
+	tiebreak?: Tiebreak;
 	/** The contributor's PR body the run read, which a post re-reads after a Retry-After wait; absent for a writer's PR. */
 	body?: string;
 	/**
@@ -882,6 +911,8 @@ interface State {
 	pending?: FindingOutcome[];
 	/** The design checkpoint; absent until a run saves one, which reads as unlocked through Round 3. */
 	checkpoint?: Checkpoint;
+	/** Each cross-check and tiebreaker the branch's runs held, oldest first, which `--new` keeps. */
+	tiebreaks?: Tiebreak[];
 }
 
 /**
@@ -901,7 +932,7 @@ const CHECKPOINT: Checkpoint = { round: 0, lockedAtRound: null, unlockedUntilRou
 
 /** Whether `rounds`, run as the branch's review round `round`, reach the checkpoint `until` with findings open. */
 export function locks(rounds: Round[], round: number, until: number): boolean {
-	return round >= until && rounds.some((each) => !each.unchanged && each.findings.length > 0);
+	return round >= until && rounds.some((each) => !each.unchanged && openFindings(each).length > 0);
 }
 
 /** One reviewer's session on a branch. */
@@ -2717,7 +2748,8 @@ export interface Rules {
 }
 
 /** Where a finding is: its `path:line`, or its path when no single line fits. */
-export const located = (finding: Finding) => (finding.line === null ? finding.file : `${finding.file}:${finding.line}`);
+export const located = (finding: Pick<Finding, "file" | "line">) =>
+	finding.line === null ? finding.file : `${finding.file}:${finding.line}`;
 
 /** The last round's findings, numbered from `first`, after the other reviewers' before them, which a round settles. */
 function earlierList(earlier: Finding[], first: number): string {
@@ -3274,6 +3306,14 @@ export function parseState(value: unknown): State {
 		) &&
 		EXTRA_SEATS.every((seat) => state.sessions!.filter((session) => session.seat === seat).length <= 1) &&
 		(state.pending === undefined || pendingOutcomes(state.pending)) &&
+		(state.tiebreaks === undefined ||
+			(Array.isArray(state.tiebreaks) &&
+				state.tiebreaks.every(
+					(each) =>
+						typeof each?.head === "string" &&
+						typeof each.mergeBase === "string" &&
+						Array.isArray(each.rulings),
+				))) &&
 		(state.history === undefined ||
 			(Array.isArray(state.history) &&
 				state.history.every((past) => typeof past?.title === "string" && typeof past.reason === "string"))) &&
@@ -3876,6 +3916,8 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 	const { usage: _, riskFile: __, ...value } = classified.value;
 	// What a failed post left, which `--new` keeps too.
 	const carried = saved?.pending ?? [];
+	// The branch's cross-checks and rulings, which `--new` keeps too, as it does what the branch settled.
+	let tiebreaks = prior?.tiebreaks ?? [];
 	const state = (
 		kept: Session[],
 		tallies: Tally[],
@@ -3890,6 +3932,7 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 		tallies,
 		history,
 		...(pending.length > 0 && { pending }),
+		...(tiebreaks.length > 0 && { tiebreaks }),
 		classified: { key: classified.key, value },
 		floor: { level: levelAt(sized.size, risk.tier), head, ...(floorPull !== undefined && { pull: floorPull }) },
 		// A riskier change than the one the maintainer judged ends their override, unless it is riskier only up to the
@@ -3944,10 +3987,13 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 					`a head at level ${needed} needs its ${missing} reviewer's round before its findings are accepted; review it again`,
 				);
 		}
-		if (last.every((round) => round.findings.length === 0))
+		// The tiebreaker's closed findings are settled already, so only the rest are accepted, along with a tiebreaker's
+		// hand-back of this head, as a redesign flag with every finding closed.
+		const handedBack = handBack(tiebreaks, head, mergeBase);
+		if (last.every((round) => openFindings(round).length === 0) && handedBack === undefined)
 			throw new ReviewInputError(`no finding is open on ${head}, so there is nothing to accept`);
 		const accepted = last.flatMap((round) =>
-			round.findings.map((finding) => ({
+			openFindings(round).map((finding) => ({
 				...finding,
 				disposition: "accepted" as const,
 				reason: options.accept!,
@@ -3966,7 +4012,7 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 				: sessions.map((each) => (last.includes(each.last) ? storedOn(each, stored!) : each));
 		const copies = (round: Round) => {
 			const session = sessions.find((each) => each.last === round)!;
-			return round.findings.map((_, i) => copyOf(session, i));
+			return openFindings(round).map((_, i) => copyOf(session, i));
 		};
 		const outcomes = (at: PostedOn) => {
 			const deferred = last.flatMap((round) =>
@@ -3976,7 +4022,7 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 						harness: round.reviewer,
 						session: round.session,
 						round: round.round,
-						finding: i + 1,
+						finding: openIndexed(round)[i]!.index + 1,
 					};
 					if (copy === null || sameFinding(copy, own)) return [deferral(own)];
 					// The same round posted on a replaced PR is deferred there too; a carried predecessor is replaced by the
@@ -3990,7 +4036,8 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 				}),
 			);
 			// A deferral an earlier unposted acceptance left goes once, as this one's.
-			return mergeOutcomes(carried, deferred);
+			// The tiebreaker's refutations go too, for rounds no earlier post stored.
+			return mergeOutcomes(carried, [...deferred, ...closedOutcomes(last, at)]);
 		};
 		const unsent = () =>
 			mergeOutcomes(
@@ -4025,8 +4072,12 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 			// posted keeps, for the next post, every outcome left before and the deferral of each accepted finding whose
 			// round was posted, on the PR it was posted on, which may be the one attested if it was served then. A posted
 			// one stores its rounds, whose findings then stand for themselves.
-			remember: (unposted, left) =>
-				save(statePath, state(storedSessions(), tallies, risk, kept, unposted ? unsent() : left)),
+			remember: (unposted, left) => {
+				// The hand-back keeps the maintainer's reason, which settles it, so no later run accepts it again.
+				if (handedBack !== undefined)
+					tiebreaks = [...tiebreaks.slice(0, -1), { ...handedBack, accepted: options.accept! }];
+				save(statePath, state(storedSessions(), tallies, risk, kept, unposted ? unsent() : left));
+			},
 		};
 	}
 
@@ -4081,14 +4132,42 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 		}
 	}
 	const { seats, kept } = planned;
+	const ran = done.map((each) => each.round);
+	const round = checkpoint.round + (ran.some((each) => !each.unchanged) ? 1 : 0);
+	// Round 1 stays independent and fast; from Round 2, each seat judges the findings its peer holds, and the tiebreaker
+	// rules on those it refutes. A lone --harness run has no peer.
+	const tiebreak =
+		auto && done.length === 2 && round >= 2 && ran.some((each) => !each.unchanged)
+			? await crossCheck({ ...shared, level, signal: options.signal }, seats, ran, options.responses)
+			: undefined;
+	if (tiebreak !== undefined) {
+		tiebreaks = [...tiebreaks, tiebreak];
+		done = done.map((each, r) => closeRuled(each, tiebreak, r));
+	}
+	// A run that cross-checks nothing, as a rerun of the unchanged diff, keeps its pending hand-back, so only an
+	// attested --accept passes it.
+	const holding = tiebreak ?? handBack(tiebreaks, head, mergeBase);
 	const after = tallied(
 		tallies,
 		done.map((each, i) => ({ round: each.round, settles: seats[i]!.session })),
 	);
+	const closures = (tiebreak?.rulings ?? []).filter((each) => each.closed);
 	const history = remembered(
 		past,
 		done.map((each) => each.round),
 	);
+	for (const closure of closures) {
+		const raised = done[closure.round]!.round;
+		// The raiser's tally counts the finding as refuted, so it no longer reads as open.
+		after.find((tally) => sameSeat(tally, raised))!.refuted++;
+		const { carries: _, ...finding } = raised.findings[closure.finding - 1]!;
+		if (!history.some(same(finding)))
+			history.push({
+				...finding,
+				disposition: "refuted",
+				reason: `The tiebreaker dismissed it: ${closure.reason}`,
+			});
+	}
 	const settled = done.map((each, i) => settledOutcomes(seats[i]!, each.round));
 	const outcomes = mergeOutcomes(carried, reset?.outcomes ?? settled.flatMap((each) => each.settled));
 	// A carried finding's posted copy is superseded only by the post that stores its replacement, so a run that posts
@@ -4098,11 +4177,13 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 		settled.flatMap((each) => each.superseded),
 	);
 	const rounds = done.map((each) => each.round);
-	const round = checkpoint.round + (rounds.some((each) => !each.unchanged) ? 1 : 0);
+	// A tiebreaker's hand-back locks at once, whatever round the branch is on.
 	const gate: Checkpoint = {
 		...checkpoint,
 		round,
-		...(locks(rounds, round, checkpoint.unlockedUntilRound) && { lockedAtRound: round }),
+		...((locks(rounds, round, checkpoint.unlockedUntilRound) || holding?.decide === true) && {
+			lockedAtRound: round,
+		}),
 	};
 	// Until a post carries them, the branch keeps the outcomes, for the next run to post.
 	const store = (at: PostedOn | null, left: FindingOutcome[] = []) =>
@@ -4130,10 +4211,12 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 		base,
 		sized,
 		checkpoint: { round, until: checkpoint.unlockedUntilRound },
+		...(holding && { tiebreak: holding }),
 		...(pull && { pull }),
 		...(localOnly !== undefined && { localOnly }),
 		...(contributor && { body: contributor.body }),
-		outcomes: () => posting,
+		// Each finding the tiebreaker closed is refuted in the same post as its round, which lets that round pass.
+		outcomes: (at) => mergeOutcomes(posting, closedOutcomes(rounds, at)),
 		// The post carries the outcomes, so the branch keeps only those it left out.
 		posted: (at, left) => store(at, left),
 	};
@@ -4158,11 +4241,15 @@ function settledOutcomes(seat: Seat, round: Round): { settled: FindingOutcome[];
 	return { settled, superseded };
 }
 
-/** The posted copy finding `index` (from 0) of `session`'s last round stands for: its own once posted, else the one it holds. */
+/**
+ * The posted copy open finding `index` (from 0) of `session`'s last round stands for: its own once posted, else the
+ * one it holds. The tiebreaker's closed findings are out of the open list, so `index` counts past them.
+ */
 function copyOf(session: Session, index: number): Copy | null {
 	const { posted, last } = session;
-	if (posted === undefined) return session.held?.[index] ?? null;
-	return { ...posted, harness: last.reviewer, session: last.session, round: last.round, finding: index + 1 };
+	const raw = openIndexed(last)[index]?.index ?? index;
+	if (posted === undefined) return session.held?.[raw] ?? null;
+	return { ...posted, harness: last.reviewer, session: last.session, round: last.round, finding: raw + 1 };
 }
 
 /** `session` once its last round is stored on `at`, where its findings stand for themselves. */
@@ -4181,6 +4268,262 @@ function remembered(past: Past[], rounds: Round[]): Past[] {
 		for (const { number: _, disposition, ...finding } of round.earlier?.findings ?? [])
 			if (disposition === "refuted" && !all.some(same(finding))) all.push({ ...finding, disposition });
 	return all;
+}
+
+/**
+ * The tiebreaker's hand-back of the diff of `head` from `mergeBase` the maintainer has not accepted, if the branch's
+ * latest ruling is one.
+ */
+function handBack(tiebreaks: Tiebreak[], head: string, mergeBase: string): Tiebreak | undefined {
+	const latest = tiebreaks.at(-1);
+	return latest?.decide === true &&
+		latest.head === head &&
+		latest.mergeBase === mergeBase &&
+		latest.accepted === undefined
+		? latest
+		: undefined;
+}
+
+/** No tiebreaker could rule on the findings the seats dispute: an outage, since no disputed finding goes unruled. */
+export class TiebreakOutageError extends Error {}
+
+/** `seated` with the findings the tiebreaker closed in its round, run seat `r`, marked closed and out of its open list. */
+function closeRuled(seated: Seated, tiebreak: Tiebreak, r: number): Seated {
+	const closing = tiebreak.rulings
+		.filter((each) => each.closed && each.round === r)
+		.map(({ finding, reason }) => ({ finding, reason }));
+	if (closing.length === 0) return seated;
+	const round: Round = { ...seated.round, closed: [...(seated.round.closed ?? []), ...closing] };
+	const saved = seated.session.rounds;
+	// The posted round keeps every finding; the session's open list, which the next round settles, drops the closed.
+	const rounds = [...saved.slice(0, -1), { ...saved.at(-1)!, findings: openFindings(round) }];
+	return { round, session: { ...seated.session, rounds, last: round } };
+}
+
+/** The refuted outcome of each finding the tiebreaker closed in `rounds`, for the post on PR `at` that holds them. */
+function closedOutcomes(rounds: Round[], at: PostedOn): FindingOutcome[] {
+	return rounds.flatMap((round) =>
+		(round.closed ?? []).map(({ finding, reason }) => ({
+			...at,
+			harness: round.reviewer,
+			session: round.session,
+			round: round.round,
+			finding,
+			outcome: "refuted" as const,
+			reason: `The tiebreaker dismissed it: ${reason}`,
+		})),
+	);
+}
+
+/**
+ * The Round 2+ cross-check: each seat, in a fresh read-only turn of its own model, judges the open findings its peer
+ * holds, both at once, anonymized; then, when either refuted any, the level's tiebreaker rules on those. Undefined when
+ * neither seat holds a finding.
+ */
+async function crossCheck(
+	shared: Pick<Shared, "root" | "branch" | "base" | "change" | "files" | "rules" | "dir" | "env" | "queued"> & {
+		level: Level;
+		signal: AbortSignal | undefined;
+	},
+	seats: Seat[],
+	rounds: Round[],
+	responses: string | undefined,
+): Promise<Tiebreak | undefined> {
+	const lists = rounds.map((round, r) =>
+		openIndexed(round).map(({ index, finding }) => ({ id: findingId(r, index), finding })),
+	);
+	if (lists.every((list) => list.length === 0)) return undefined;
+	const { root, change } = shared;
+	const context = [scope(change), ...rulesParts(shared.rules)];
+	const instructions = instructionsPrompt(shared.base.sha, shared.files);
+	// One read-only question, its diff written to a directory of its own, since the two cross-checks run at once.
+	const question = async <T>(
+		entries: readonly Asked[],
+		fields: Pick<
+			Question<T, Asked>,
+			"schema" | "prompt" | "who" | "task" | "parse" | "failover" | "spent" | "skipped" | "signal"
+		>,
+	): Promise<Answer<T, Asked>> => {
+		const readable = mkdtempSync(join(shared.dir, "crosscheck-"));
+		try {
+			return await ask<T, Asked>(entries, {
+				cwd: root,
+				dir: shared.dir,
+				env: shared.env,
+				instructions,
+				head: change.head,
+				ranges: [`${change.mergeBase}..${change.head}`],
+				readable,
+				...(shared.signal !== undefined && { signal: shared.signal }),
+				...fields,
+			});
+		} finally {
+			rmSync(readable, { recursive: true, force: true });
+		}
+	};
+	// Each turn spent tokens whatever it ended in, so each is queued for the record sender.
+	const queue = (spent: Answer<unknown, Asked>["spent"], start: number, role: "reviewing" | "advising") => {
+		const end = Date.now();
+		for (const { entry, usage, session } of spent) {
+			if (session === undefined) continue;
+			shared.queued({
+				harness: entry.harness,
+				session,
+				cwd: root,
+				start,
+				role,
+				...(entry.harness === "agy" && {
+					untracked: {
+						model: entry.model,
+						effort: entry.effort,
+						input: usage?.input ?? 0,
+						cached: usage?.cached ?? 0,
+						output: usage?.output ?? 0,
+						end,
+					},
+				}),
+			});
+		}
+	};
+	// A cross-check that fails or replies unusably disputes nothing, leaving its peer's findings open; any other
+	// failure stops the other check, whose spend is still queued, before failing the run.
+	const controller = new AbortController();
+	const signal = shared.signal ? AbortSignal.any([shared.signal, controller.signal]) : controller.signal;
+	const settled = await Promise.allSettled(
+		seats.map(async (seat, r) => {
+			const peer = lists[1 - r]!;
+			if (peer.length === 0) return null;
+			const ids = peer.map((each) => each.id);
+			const spent: Answer<unknown, Asked>["spent"] = [];
+			const start = Date.now();
+			const { harness, model, effort } = seat.reviewer;
+			try {
+				const answer = await question<CrossRuling[]>([seat.reviewer], {
+					schema: CROSS_SCHEMA,
+					prompt: crossPrompt({ context, own: lists[r]!, peer, responses }),
+					who: "cross-checking reviewer",
+					task: "judge its peer's findings",
+					// A failed turn, as on a dropped connection, is a failed check that disputes nothing, not a failed run.
+					failover: true,
+					parse: (value) => parseCross(value, ids),
+					spent,
+					signal,
+				});
+				const count = (verdict: CrossRuling["verdict"]) =>
+					answer.value.filter((ruling) => ruling.verdict === verdict).length;
+				return {
+					rulings: answer.value,
+					summary: {
+						harness,
+						model,
+						effort,
+						session: answer.session,
+						agreed: count("agree"),
+						refuted: count("refute"),
+					},
+				};
+			} catch (error) {
+				if (!signal.aborted && (error instanceof ReviewerUnavailableError || error instanceof UnansweredError))
+					return {
+						rulings: null,
+						summary: {
+							harness,
+							model,
+							effort,
+							session: null,
+							agreed: 0,
+							refuted: 0,
+							failed: error.message,
+						},
+					};
+				controller.abort(error);
+				throw error;
+			} finally {
+				queue(spent, start, "reviewing");
+			}
+		}),
+	);
+	if (shared.signal?.aborted) throw shared.signal.reason;
+	const rejected = settled.find((each) => each.status === "rejected");
+	if (rejected !== undefined) throw rejected.reason;
+	const checked = settled.map(
+		(each) =>
+			(
+				each as PromiseFulfilledResult<{
+					rulings: CrossRuling[] | null;
+					summary: NonNullable<Tiebreak["checks"][number]>;
+				} | null>
+			).value,
+	);
+	const checks = checked.map((each) => each?.rulings ?? null);
+	const summary = checked.map((each) => each?.summary ?? null);
+	const disputes = disputed(rounds, checks);
+	const none = { needed: false, reason: "" };
+	if (disputes.length === 0)
+		return {
+			head: change.head,
+			mergeBase: change.mergeBase,
+			checks: summary,
+			advisor: null,
+			skipped: [],
+			rulings: [],
+			recommendation: null,
+			redesign: none,
+			decide: false,
+		};
+	const ids = disputes.map((each) => each.id);
+	const spent: Answer<unknown, Asked>["spent"] = [];
+	const skipped: Skip[] = [];
+	const start = Date.now();
+	let answer: Answer<ReturnType<typeof parseTiebreak>, Asked>;
+	try {
+		answer = await question(TIEBREAKER[shared.level], {
+			schema: TIEBREAK_SCHEMA,
+			prompt: tiebreakPrompt({
+				context,
+				commits: git(root, ["log", "--reverse", "--format=%h %s", `${change.mergeBase}..${change.head}`]),
+				quest: questOf(root, shared.base.sha, shared.branch),
+				disputes,
+				responses,
+			}),
+			who: "tiebreaker",
+			task: "rule on the disputed findings",
+			// A failed turn, as agy's on a dropped connection, leaves the next tiebreaker to rule.
+			failover: true,
+			parse: (value) => parseTiebreak(value, ids),
+			spent,
+			skipped,
+			...(shared.signal !== undefined && { signal: shared.signal }),
+		});
+	} catch (error) {
+		if (shared.signal?.aborted) throw error;
+		if (error instanceof ReviewerUnavailableError || error instanceof UnansweredError)
+			throw new TiebreakOutageError(
+				`no tiebreaker could rule on ${disputes.length} finding(s) the reviewers dispute, so the run stops: ${error.message}`,
+			);
+		throw error;
+	} finally {
+		queue(spent, start, "advising");
+	}
+	const { rulings, decide } = ruled(disputes, answer.value);
+	return {
+		head: change.head,
+		mergeBase: change.mergeBase,
+		checks: summary,
+		advisor: { ...answer.entry, session: answer.session },
+		skipped,
+		rulings,
+		recommendation: answer.value.recommendation,
+		redesign: answer.value.redesign,
+		decide,
+	};
+}
+
+/** The quest file branch `branch` implements, as the base `sha` holds it, or null. */
+function questOf(root: string, sha: string, branch: string): { path: string; text: string } | null {
+	if (!branch.startsWith("quest/")) return null;
+	const path = branchQuest(branch);
+	return exists(root, sha, path) ? { path, text: show(root, sha, path) } : null;
 }
 
 /** What picks a run's seats: the reviewers seated, pick first, whether the level picked them, and the branch's sessions. */
@@ -4664,13 +5007,29 @@ export function nextStep(
 	rounds: Round[],
 	at = { round: Math.max(0, ...rounds.map((each) => each.round)), until: CHECKPOINT.unlockedUntilRound },
 	enforced = true,
+	tiebreak?: Tiebreak,
 ): string {
-	if (rounds.every((round) => round.findings.length === 0))
+	const locked = enforced
+		? "; the branch is locked, and quest review refuses another round, --new, or --accept unless the picked command is prefixed with QUEST_USER_ASKED=1, which unlocks two more rounds"
+		: "";
+	if (tiebreak?.decide === true) {
+		const why = [
+			...tiebreak.rulings
+				.filter((each) => each.severity === "high" || each.irreversible)
+				.map(
+					(each) =>
+						`${each.verdict === "uphold" ? "upheld" : "dismissed"} ${each.irreversible ? "irreversible " : ""}${each.severity} ${located(each)} ${each.title}`,
+				),
+			...(tiebreak.redesign.needed ? [`redesign: ${flat(tiebreak.redesign.reason)}`] : []),
+		];
+		return `next decide: the reviewers disputed findings only the maintainer may settle, and the tiebreaker's ruling is attached (${why.join("; ")}): run no further round until the user picks to fix them as ruled, accept them, drop the PR, or ask /quest-advice, as /quest-review describes${locked}`;
+	}
+	if (rounds.every((round) => openFindings(round).length === 0))
 		return rounds.some((round) => round.notes.length > 0)
 			? "next done: no finding holds this head; its notes are yours to take or leave, and need no answer"
 			: "next done: no findings remain on this head";
 	if (locks(rounds, at.round, at.until))
-		return `next decide: rounds of fixes did not settle these findings, so stop this approach: run no further round until the user picks to fix them as the reviewer recommends, accept them, drop the PR, or ask /quest-advice, as /quest-review describes${enforced ? "; the branch is locked, and quest review refuses another round, --new, or --accept unless the picked command is prefixed with QUEST_USER_ASKED=1, which unlocks two more rounds" : ""}`;
+		return `next decide: rounds of fixes did not settle these findings, so stop this approach: run no further round until the user picks to fix them as the reviewer recommends, accept them, drop the PR, or ask /quest-advice, as /quest-review describes${locked}`;
 	return "next respond: evaluate each finding skeptically; fix real bugs with the smallest change (or deletion), or refute with evidence or scope/complexity pushback, commit, rerun the checks the fixes affect, push, then run the next round with --responses, one response per finding by its number";
 }
 
@@ -4693,6 +5052,7 @@ export function roundLines({
 	base,
 	sized,
 	accepted,
+	tiebreak,
 }: Reviewed): string[] {
 	const { classified } = risk;
 	const by = classified.by;
@@ -4728,12 +5088,15 @@ export function roundLines({
 			...round.usage.map((u) => `usage ${u.turn} input ${u.input} cached ${u.cached} output ${u.output}`),
 			`score ${round.score} ${flat(round.rationale)}`,
 			...(round.recommendation === null ? [] : [`recommendation ${flat(round.recommendation)}`]),
-			`findings ${round.findings.length}`,
+			// Only open findings take a number and need a response.
+			`findings ${openFindings(round).length}${round.closed?.length ? ` closed ${round.closed.length}` : ""}`,
 		);
-		for (const finding of round.findings) {
+		for (const [index, finding] of round.findings.entries()) {
+			// A closed finding takes no number, since the next round's responses answer only the open ones.
+			const closed = round.closed?.some((each) => each.finding === index + 1) === true;
 			lines.push(
 				"",
-				`${++number}. ${finding.severity} ${located(finding)} ${finding.title}`,
+				`${closed ? "-" : `${++number}.`} ${finding.severity} ${located(finding)} ${finding.title}${closed ? " (refuted by the tiebreaker)" : ""}`,
 				...finding.body.split("\n").map((l) => `  ${l}`),
 			);
 		}
@@ -4751,5 +5114,38 @@ export function roundLines({
 			);
 		}
 	}
+	if (tiebreak !== undefined) lines.push("", ...tiebreakLines(tiebreak));
 	return lines;
+}
+
+/**
+ * The cross-check and tiebreaker's report: each seat's cross-check, the tiebreaker that ruled and those passed over,
+ * then each ruling on a disputed finding, by where it is.
+ */
+function tiebreakLines(tiebreak: Tiebreak): string[] {
+	return [
+		...tiebreak.checks.flatMap((check) =>
+			check === null
+				? []
+				: [
+						check.failed === undefined
+							? `crosscheck ${check.harness} ${check.model} ${check.effort} agreed ${check.agreed} refuted ${check.refuted}`
+							: `crosscheck ${check.harness} ${check.model} ${check.effort} failed ${flat(check.failed)}`,
+					],
+		),
+		...tiebreak.skipped.map(
+			(skip) => `skipped tiebreaker ${skip.harness} ${skip.model} ${skip.effort} ${skip.reason}`,
+		),
+		...(tiebreak.advisor === null
+			? []
+			: [`tiebreaker ${tiebreak.advisor.harness} ${tiebreak.advisor.model} ${tiebreak.advisor.effort}`]),
+		...tiebreak.rulings.flatMap((each) => [
+			"",
+			`ruling ${each.verdict}${each.irreversible ? " irreversible" : ""}${each.closed ? " closed" : ""} ${each.severity} ${located(each)} ${each.title}`,
+			`  refutation: ${flat(each.refutation)}`,
+			`  ruling: ${flat(each.reason)}`,
+		]),
+		...(tiebreak.recommendation ? ["", `recommendation ${flat(tiebreak.recommendation)}`] : []),
+		...(tiebreak.redesign.needed ? ["", `redesign ${flat(tiebreak.redesign.reason)}`] : []),
+	];
 }

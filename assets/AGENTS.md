@@ -23,7 +23,7 @@ The observable outcome and important boundaries.
 
 ## Plan
 
-Current decisions, open questions, or implementation guidance.
+Current decisions or implementation guidance.
 
 ## Audit
 
@@ -78,7 +78,7 @@ End every quest skill with a sectioned summary (PRs and states, open decisions w
 ## Creation
 
 - Before creating a quest, search the quest tree, git history, and open PRs (`quest pr list` includes changed files) to avoid duplicates.
-- When planning (`/quest-plan`, `/quest-import`), split independently landable work into separate quests; group related work in an epic. Make blocking releases, pin bumps, and outside/human waits their own quests (automate steps whenever an agent can; document why not on maintainer actions).
+- When planning (`/quest-plan`, `/quest-import`), settle the design now: a quest is work to build, never a plan deferred for later (unranked options, "plan once X settles"); ask open design choices, or leave each as a `Maintainer:` `## Waiting` decision with a recommendation. Split independently landable work into separate quests; group related work in an epic. Make blocking releases, pin bumps, and outside/human waits their own quests (automate steps whenever an agent can; document why not on maintainer actions).
 - Give each issue one `## Closes` owner. For split work, use the epic README or the final quest in the `Required` chain and use `## Related` on the others.
 - **Follow-ups**: PR work (`/quest-start`, `/quest-iterate`, `/quest-review`, audits) adds no quest files to its own PR beyond the claimed recurring quest's next run (audits included). Fix what you find in the PR; put a blocking outside/human wait under the claimed quest's `## Waiting`; add an out-of-scope release blocker in this repository as a quest in the first milestone in its own `quest-plan/<slug>` PR off the base, naming its evidence (culprit PR or failing check), so it is tracked once merged however the finding PR ends; run `/quest-review` on it and leave it for the maintainer's pick; file other out-of-scope or cross-repo work as GitHub issues (as `quest context` says), dropping nice-to-haves and referencing an open PR or issue that already owns it instead. PR `## Follow-ups` links filed issues and blocker PRs for visibility only and never gates a pick.
 - A PR launching something user-facing (site, demo, feature) files an issue for the maintainer to try and promote it.

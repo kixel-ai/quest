@@ -17,10 +17,6 @@ Historical rows can lack `culprit_merged` even when a qualified culprit has a lo
 
 Decided 2026-12-03 (maintainer, /quest-run): ✅ Fold historical merge-time recovery into the unindexed-culprit quest. Both escape views can use the qualified local PR to count older escapes without another forge request. (Rejected: close.) [Maintainer decision](https://github.com/kixel-ai/quest/pull/1308#issuecomment-7367456846)
 
-## Required
-
-- [GitHub webhooks](/quest/m0/visibility/webhooks.md) - parses merged PR `## Caused by` breakages into ClickHouse
-
 ## Closes
 
 - [#1233](https://github.com/kixel-ai/quest/issues/1233)

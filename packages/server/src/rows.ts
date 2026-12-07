@@ -233,10 +233,6 @@ export function reviews(
 			classifier_session: classifier?.session ?? null,
 			outcome: r.outcome,
 			rules_version: r.rulesVersion ?? null,
-			escalation_cohort: r.escalation?.cohort ?? null,
-			escalation_arm: r.escalation?.arm ?? null,
-			escalation_start: r.escalation?.startingLevel ?? null,
-			escalation_level: r.escalation?.escalatedLevel ?? null,
 			disputes: JSON.stringify(r.disputes ?? []),
 			host: sender.host,
 		});
