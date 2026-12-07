@@ -700,8 +700,10 @@ function contain(
 			own?.close();
 		};
 
+		// The shell can exit, such as when a deadline signals it, before reading its admission: EPIPE
+		// if it closed first, ECONNRESET if it closed with the admission unread. Its exit decides the run.
 		admission.on("error", (error: NodeJS.ErrnoException) => {
-			if (error.code !== "EPIPE") failure = error;
+			if (error.code !== "EPIPE" && error.code !== "ECONNRESET") failure = error;
 		});
 		let text = "";
 		let peakMemBytes: number | undefined;
