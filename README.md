@@ -1691,6 +1691,27 @@ kills, though when sent to Just or the gate alone, or when the two copies
 arrive together, it takes a third; a repeated Ctrl-C, which Just does not
 forward, kills at the second.
 
+## Sync mise with the Nix dev shell
+
+```sh
+quest mise                             # sync mise.toml and mise.lock
+quest mise --check                     # verify both files with cached Nix inputs
+quest mise --no-lock                   # sync only mise.toml
+quest mise --shell tools --platform linux-x64,macos-arm64
+```
+
+`quest mise` evaluates the named dev shell for the current Nix system and
+replaces `[tools]` in the root `mise.toml`. Quest classifies every named shell
+package centrally and fails when a package is unclassified. Git, mise, and
+Quest are installed separately. Rust still comes from `rust-toolchain.toml`.
+
+Run sync inside `nix develop` for a shell built with `quest.lib.mkFlake`, which
+provides mise. The default lock platforms are Linux x64 and arm64, macOS arm64,
+and Windows x64. Set `settings.lockfile_platforms` in `mise.toml` to choose
+platforms for the repository, or pass `--platform` for one sync or check. Mise
+skips platforms an upstream release does not provide. `--check` verifies the
+pins and requires downloads for mapped tools with known platform support.
+
 ## Run CI tests from quest.toml
 
 A repository declares its CI tests, the setup steps they need, and its caching
@@ -2205,8 +2226,9 @@ It adds to what `perSystem` returns, for each of `systems` (`x86_64-linux`,
 `aarch64-linux`, and `aarch64-darwin` unless set), with nixpkgs imported with
 `overlays`:
 
-- `devShells.default`, `pkgs.mkShell` called with `shell`, holding `quest`
-  and the repository's `treefmt`. It sets `QUEST_DEV_SHELL` to the nearest
+- `devShells.default`, `pkgs.mkShell` called with `shell`, holding `quest`,
+  `mise`, the repository's `treefmt`, and `util-linux` on Linux for `flock`.
+  It sets `QUEST_DEV_SHELL` to the nearest
   directory up holding `flake.nix`, so `quest test` and `quest fmt` run
   there without entering the shell again once they confirm its toolchain is
   that checkout's. Its derivation holds no bytes of `flake.nix` or

@@ -48,9 +48,9 @@ _test pattern *args:
     fi
     # Not piped, so a failed query fails the recipe instead of reading as no affected test.
     picked=$(quest test --tier "$tier" --query ${args[@]+"${args[@]}"})
-    # Without Nix, skip the flake package build, which the merge queue's `nix flake check` still runs.
+    # These two checks need the Nix evaluator even when the contributor supplies the shell tools.
     skip='^$'
-    if ((${#extra[@]})); then skip='^package$'; fi
+    if ((${#extra[@]})); then skip='^(package|quest-check-mise)$'; fi
     # Assigned first too, since a failed jq inside a process substitution would read as no test. Setup steps, which have
     # no tier, are left to the tests that run after them.
     names=$(jq -r --arg skip "$skip" '.include[] | select(.tier != null) | .task | select(test("{{pattern}}")) | select(test($skip) | not)' <<<"$picked")
