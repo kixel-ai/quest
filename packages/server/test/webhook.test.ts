@@ -330,10 +330,10 @@ test("a merged fix's culprit no merged PR row holds is read from GitHub once, ou
 		{ culprit: 63, merged: "2026-04-05 00:00:00.000", tier: null, size: "S", days_to_find: 5 },
 	];
 	expect(await bugs()).toEqual(expected);
-	// The read merge is its landing for routing, so the escape six days later counts against it.
+	// Routing counts only landings v_landed observed, since only culprits get read and counting them would bias the rate.
 	await insert(db, "sessions", [session({ repository, pulls: [61], model: "recovered-cell" })]);
 	expect(await rows(db, "SELECT merged_7d, escaped_7d FROM v_model_cells WHERE model = 'recovered-cell'")).toEqual([
-		{ merged_7d: 1, escaped_7d: 1 },
+		{ merged_7d: 0, escaped_7d: 0 },
 	]);
 	// Another fix naming the same culprits, and a redelivery of the first, read nothing more.
 	expect((await deliver("pull_request", merge(71, `## Caused by\n${body}`), "unindexed-again")).status).toBe(204);
