@@ -33,7 +33,16 @@ import {
 	save,
 	startDaemon,
 } from "./land-daemon";
-import { advanceFixes, endPick, type FixContext, HELD, readRemoval, requeuedHeads } from "./land-watch-fix";
+import {
+	advanceFixes,
+	endPick,
+	type FixContext,
+	HELD,
+	readRemoval,
+	requeuedHeads,
+	type RunnerFailure,
+	runnerFailure,
+} from "./land-watch-fix";
 import { queueReporter, type QueueReporter } from "./land-events";
 import { leaveOwnQueue, type OwnQueue, ownPass } from "./land-queue";
 import {
@@ -126,6 +135,8 @@ export interface Removal {
 	taken?: string;
 	/** For a conflict: the base the quest merge driver could not merge, retried only once the base moves. */
 	unmerged?: string;
+	/** For a failed build: the failure its runner reported before any of its code ran, which needs no fixer. */
+	runner?: RunnerFailure;
 }
 
 /** A dropped PR's failure for the fixer. The merge queue applies its own method, so its plan names none. */
@@ -732,6 +743,7 @@ async function handle(
 		build.jobs,
 	);
 	const blocks = jobBlocks(build.jobs);
+	const runner = verdict === "fix" ? runnerFailure(build.jobs) : undefined;
 	const missing =
 		build.jobs.length === 0 && reason !== "merge_conflict" && FIXABLE.includes(reason)
 			? `\n\nThe watcher found no failing \`merge_group\` job for it before ${at}.`
@@ -761,6 +773,7 @@ async function handle(
 		verdict,
 		jobs: build.jobs.map(({ log: _, ...job }) => job),
 		log,
+		...(runner ? { runner } : {}),
 		...(verdict === "fix"
 			? {
 					failure: {

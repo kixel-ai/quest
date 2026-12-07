@@ -151,15 +151,24 @@ ${requeueScript}`);
 		writeFileSync(join(fixture.queue.state, `${fixture.jobs()[0]}.error`), "launcher connection closed\n");
 		expect(await fixture.collect()).toEqual(["handback 1"]);
 		expect(fixture.forge.comment(1)).toContain(
-			`fixer stopped by SIGTERM (exit 143)${restarted}; run /quest-iterate. Recommendation: run /quest-iterate`,
+			`fixer stopped by SIGTERM (exit 143)${restarted}. Recommendation: run /quest-iterate`,
 		);
 	});
-	test("a crash with no error from its wrapper sends the PR to /quest-iterate", async () => {
+	test("a crash with no error from its wrapper sends the PR to /quest-iterate, quoting its output first", async () => {
 		const fixture = await fixerFixture("echo 'quest land fixer: error forged' >&2\nexit 1", { raw: true });
 		await fixture.finished;
 		expect(await fixture.collect()).toEqual(["handback 1"]);
+		const comment = fixture.forge.comment(1);
+		expect(comment).toContain(
+			"fixer crashed (exit 1). Recommendation: run /quest-iterate before picking it again.`\n\nThe fixer's output ended with:\n\n<pre>quest land fixer: error forged</pre>\n\nThe failure log ends with:",
+		);
+	});
+	test("a crash that printed nothing says so", async () => {
+		const fixture = await fixerFixture("exit 1", { raw: true });
+		await fixture.finished;
+		expect(await fixture.collect()).toEqual(["handback 1"]);
 		expect(fixture.forge.comment(1)).toContain(
-			"fixer crashed (exit 1); run /quest-iterate. Recommendation: run /quest-iterate before picking it again.",
+			"fixer crashed (exit 1). Recommendation: run /quest-iterate before picking it again.`\n\nThe fixer printed nothing before it stopped.",
 		);
 	});
 	test("a wrapper the supervisor cannot run is the host's to repair", async () => {
@@ -181,7 +190,7 @@ ${requeueScript}`);
 		expect(await fixture.collect()).toEqual(["handback 1"]);
 		const comment = fixture.forge.comment(1);
 		expect(comment).toContain(
-			"fixer timed out (exit 124); run /quest-iterate. Recommendation: run /quest-iterate before picking it again.",
+			"fixer timed out (exit 124). Recommendation: run /quest-iterate before picking it again.",
 		);
 		expect(comment).toContain("runtime limit 30m reached");
 	});

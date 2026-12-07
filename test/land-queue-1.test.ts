@@ -158,14 +158,25 @@ describe("land fixer stop rules", () => {
 			stopRule([...flaky(REQUEUE_LIMIT - 1), round("fixed", "test y")], round("flaky", "test x")),
 		).toBeUndefined();
 	});
-	test("counts every unchanged re-enqueue toward the limit, and names the last round's cause", () => {
-		const rounds = [round("base"), round("environment")];
+	test("counts flaky and base re-enqueues toward the limit, and names the last round's cause", () => {
+		const rounds = [round("base"), round("flaky")];
 		expect(stopRule(rounds.slice(1), round("base"))).toBeUndefined();
 		expect(stopRule(rounds, round("flaky"))).toBe("requeued");
 		expect(stopRule([round("fixed"), round("base")], round("fixed"))).toBe("repeated");
 		expect(stopReason("requeued", round("base"))).toContain("the base fails it too");
-		expect(stopReason("requeued", round("environment"))).toContain("the runner's environment fails it");
 		expect(stopReason("requeued", round("flaky"))).toContain("last judged flaky");
+	});
+	test("retries a runner's environment once per pick, spending none of the flaky budget", () => {
+		expect(stopRule([], round("environment"))).toBeUndefined();
+		expect(stopRule([round("flaky")], round("environment"))).toBeUndefined();
+		// Runner rounds neither count toward nor break a flaky streak.
+		expect(stopRule([round("flaky"), round("environment")], round("flaky", "test b"))).toBeUndefined();
+		expect(stopRule([round("flaky"), round("environment"), round("flaky")], round("flaky"))).toBe("requeued");
+		// A second runner failure in the pick, even after other rounds, backs it off.
+		expect(stopRule([round("environment"), round("fixed", "test b")], round("environment"))).toBe("environment");
+		expect(stopReason("environment", round("environment", "Check / test: No space left on device"))).toBe(
+			"stop rule (runner environment): the runner's environment failed it again after one retry, last at Check / test: No space left on device",
+		);
 	});
 });
 
