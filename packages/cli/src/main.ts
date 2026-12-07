@@ -58,6 +58,8 @@ import {
 	AgentInputError,
 	HARNESSES,
 	type HarnessName,
+	REVIEW_HARNESSES,
+	type ReviewHarness,
 	type Launch,
 	admitAgent,
 	processDependencies,
@@ -96,12 +98,13 @@ import {
 	CLASSIFIERS,
 	COHORT,
 	DEFAULT_SIZE,
+	MODEL_ROLES,
 	type Model,
+	type ModelRole,
 	REVIEWS,
 	WRITERS,
 	questWriters,
 	ADVICE,
-	type AskHarness,
 } from "./models";
 import {
 	ReviewInputError,
@@ -743,12 +746,11 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"outside waits have cleared). Counts exclude structural epic membership " +
 				"but include the quests an epic's ## Required holds back. Other prerequisites may remain for dependents. " +
 				"Invalid trees fail before printing a ranking. Prints a count and path per line; --json prints an " +
-				"ordered array of {path, dependents, hosts, size, arm, cohort, explore, models} objects, where hosts lists the operating systems " +
-				"(linux, macos, windows) under the quest's ## Hosts, empty when it runs anywhere, and models ranks the {harness, model, effort} " +
-				"entries that write the quest: its size's list (quest models lists them), which quest agent start --size records. explore is true for the quarter of " +
-				"quests whose path, as sha256(\"writer:<path>\")'s first byte below 64, skips its size's first writer: models then " +
-				"lists the writers with the first last, so the quest falls back to it where the others cannot run, and arm and cohort are null. While a writer A/B runs, arm is A or B for " +
-				"a size that runs one, cohort names the A/B's cohort beside an arm, " +
+				"ordered array of {path, dependents, hosts, size, role, arm, cohort, models} objects, where hosts lists the operating systems " +
+				"(linux, macos, windows) under the quest's ## Hosts, empty when it runs anywhere, role is the quest's model role " +
+				"(code by default, or advice from ## Role or ## Audit), and models ranks the {harness, model, effort} " +
+				"entries that run the quest (quest models --role lists them), which quest agent start --size records. While a writer A/B runs, arm is A or B for " +
+				"a code quest of a size that runs one, cohort names the A/B's cohort beside an arm, " +
 				"and models opens with that arm's entry; the agent that runs it " +
 				"records the arm and cohort on its Implementer line.\n\n" +
 				"--unclaimed ranks the fetched upstream default branch's tree instead of the checkout, then drops " +
@@ -1741,7 +1743,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			.requiredOption("--effort <level>", "Reasoning effort the agent runs at, never max", effortLevel)
 			.requiredOption(
 				"--permission-mode <mode>",
-				"Claude Code's --permission-mode, or Codex's sandbox mode; the agent cannot prompt",
+				"Claude Code's --permission-mode, Codex's sandbox mode, or Antigravity's --mode (accept-edits, auto, plan) or dangerously-skip-permissions; the agent cannot prompt",
 			);
 	type LaunchOptions = Omit<Launch, "worktree" | "routing">;
 	const launch = (
@@ -1870,15 +1872,35 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				activeArms.map(([size, arms]) => `${size} B ${entryText(arms.B)}`).join("; ") +
 				"."
 			: " No writer A/B is running.";
+	const groupLevels = (listFor: (level: Level) => readonly Model[]) => {
+		const groups: { levels: Level[]; list: string }[] = [];
+		for (const level of LEVELS) {
+			const list = listFor(level).map(entryText).join(", then ");
+			const last = groups.at(-1);
+			if (last?.list === list) last.levels.push(level);
+			else groups.push({ levels: [level], list });
+		}
+		return groups
+			.map(({ levels, list }) => `${levels[0]}${levels.length > 1 ? `-${levels.at(-1)}` : ""}: ${list}`)
+			.join("; ");
+	};
+	const advisorLevels = groupLevels((level) => ADVICE[level].models);
+	const reviewLevels = LEVELS.map((level) => `${level} ${REVIEWS[level].models.map(entryText).join(" + ")}`).join(
+		"; ",
+	);
 	program
 		.command("models")
-		.summary("Print the harnesses, models, and efforts that write work of a size, ranked")
+		.summary("Print the harnesses, models, and efforts for a role and size, ranked")
 		.description(
-			"Print the ranked entries that write work of a size, the same for every repository unless its AGENTS.md " +
-				"names others: " +
+			"Print the ranked entries for a role and size, the same for every repository unless its AGENTS.md " +
+				"names others. Roles: code (default, sizes XS-XL: " +
 				SIZES.map((size) => `${size} ${WRITERS[size].map(entryText).join(", then ")}`).join("; ") +
-				". A spawn starts a quest on the first entry that can run, as quest unblocked --json lists them, and an " +
-				"iterate continues a PR on this list's first entry that can run, whichever model wrote it, passing over " +
+				"); review (levels XXS-XXL: " +
+				reviewLevels +
+				"); advice (levels XXS-XXL, used by quest advise, audits, and thinking/planning quests: " +
+				advisorLevels +
+				"). A spawn starts a quest on the first entry that can run, as quest unblocked --json lists them, and an " +
+				"iterate continues a PR on its role's list's first entry that can run, whichever model wrote it, passing over " +
 				"a writer at its usage limit." +
 				armsText +
 				" An iterate on a PR whose first Implementer line names a running arm tries the model and effort that " +
@@ -1887,7 +1909,14 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"and refuses a cohort that has ended. Prints harness, model, and effort per line, tab-separated; " +
 				"--json prints an array of {harness, model, effort} objects.",
 		)
-		.addArgument(new Argument("<size>", "The work's size").choices(SIZES))
+		.addArgument(
+			new Argument("<size>", "The work's size (XS-XL for code, XXS-XXL for review and advice)").choices(LEVELS),
+		)
+		.addOption(
+			new Option("--role <role>", "Model list to print: code, review, or advice")
+				.choices(MODEL_ROLES)
+				.default("code"),
+		)
 		.addOption(
 			new Option("--arm <arm>", "Print only this writer A/B arm's entry, the PR's first Implementer's").choices(
 				ARM_NAMES,
@@ -1895,19 +1924,31 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		)
 		.option("--cohort <cohort>", "The writer A/B cohort the PR's first Implementer line names, with --arm")
 		.option("--json", "Print a JSON array")
-		.action((size: Size, options: { arm?: Arm; cohort?: string; json?: boolean }) => {
-			let entries = WRITERS[size];
+		.action((level: Level, options: { role: ModelRole; arm?: Arm; cohort?: string; json?: boolean }) => {
 			if ((options.arm === undefined) !== (options.cohort === undefined))
 				throw new UsageError("give --arm and --cohort together");
-			if (options.arm !== undefined) {
-				const arms = ARMS[size] ?? (activeArms.length === 1 ? activeArms[0]![1] : undefined);
-				const earlier = "an iterate on a PR an earlier arm wrote runs its size's first entry that can run";
-				if (COHORT === null || options.cohort !== COHORT) {
-					const running = COHORT === null ? "no writer A/B is running" : `the writer A/B runs ${COHORT}`;
-					throw new UsageError(`cohort ${options.cohort} has ended, ${running}; ${earlier}`);
+			if (options.arm !== undefined && options.role !== "code")
+				throw new UsageError("--arm and --cohort apply only to --role code");
+			let entries: readonly Model[];
+			if (options.role === "review") {
+				entries = REVIEWS[level].models;
+			} else if (options.role === "advice") {
+				entries = ADVICE[level].models;
+			} else {
+				if (!(SIZES as readonly string[]).includes(level))
+					throw new UsageError(`code models are sized ${SIZES.join(", ")}, not ${level}`);
+				const size = level as Size;
+				entries = WRITERS[size];
+				if (options.arm !== undefined) {
+					const arms = ARMS[size] ?? (activeArms.length === 1 ? activeArms[0]![1] : undefined);
+					const earlier = "an iterate on a PR an earlier arm wrote runs its size's first entry that can run";
+					if (COHORT === null || options.cohort !== COHORT) {
+						const running = COHORT === null ? "no writer A/B is running" : `the writer A/B runs ${COHORT}`;
+						throw new UsageError(`cohort ${options.cohort} has ended, ${running}; ${earlier}`);
+					}
+					if (!arms) throw new UsageError(`${size} runs no writer arms; ${earlier}`);
+					entries = [arms[options.arm]];
 				}
-				if (!arms) throw new UsageError(`${size} runs no writer arms; ${earlier}`);
-				entries = [arms[options.arm]];
 			}
 			if (options.json) print(JSON.stringify(entries));
 			else for (const e of entries) print([e.harness, e.model, e.effort].join("\t"));
@@ -2154,6 +2195,12 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				throw new UsageError(
 					"run the routing command in a standalone Bash call with Quest's trusted Codex hook",
 				);
+			if (options.harness === "agy") {
+				const conversation = process.env.ANTIGRAVITY_CONVERSATION_ID;
+				if (!conversation) throw new UsageError("the environment names no agy conversation");
+				saveRouting(process.env, "agy", conversation, routeOptions(options));
+				return;
+			}
 			if (!process.env.CLAUDE_CODE_SESSION_ID) throw new UsageError("the environment names no claude session");
 			if (!options.claudeSession)
 				throw new UsageError("run the routing command as a standalone Bash call with the Quest hook installed");
@@ -2568,7 +2615,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			new Option(
 				"--harness <name>",
 				"The only reviewer to run, instead of the level's pick and second reviewer",
-			).choices(HARNESSES),
+			).choices(REVIEW_HARNESSES),
 		)
 		.option("--model <model>", "Model the pick, or --harness's reviewer, runs instead")
 		.option(
@@ -2611,7 +2658,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				branch?: string;
 				override?: Tier;
 				reason?: string;
-				harness?: HarnessName;
+				harness?: ReviewHarness;
 				model?: string;
 				effort?: string;
 				excludeModel?: string[];
@@ -2784,19 +2831,6 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			},
 		);
 
-	// Consecutive levels that ask the same models read as one, as `XXS-S`.
-	const advisorGroups: { levels: Level[]; list: string }[] = [];
-	for (const level of LEVELS) {
-		const list = ADVICE[level].models
-			.map((entry) => `${entry.harness} ${entry.model} ${entry.effort}`)
-			.join(", then ");
-		const last = advisorGroups.at(-1);
-		if (last?.list === list) last.levels.push(level);
-		else advisorGroups.push({ levels: [level], list });
-	}
-	const advisorLevels = advisorGroups
-		.map(({ levels, list }) => `${levels[0]}${levels.length > 1 ? `-${levels.at(-1)}` : ""}: ${list}`)
-		.join("; ");
 	program
 		.command("advise")
 		.summary("Ask a stronger model, read-only, about a PR decision or a stuck branch")
@@ -2817,9 +2851,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"level its size gives at medium risk until a review ran or when the branch has no PR, sized as quest review sizes it, planned quests included: " +
 				`${advisorLevels}. One that is not installed, logged out, at its ` +
 				"usage limit, or cannot be sandboxed on this host passes the question on, as does one whose reply does " +
-				"not fit the schema, and the output names each in a skipped line. A quarter of PRs, hashed from " +
-				"owner/repo#number apart from the review's draw, move the first model last, which an explored line names, " +
-				"and a branch with no PR draws none. --harness asks only that level's model of that harness, at its listed model and effort unless --model or " +
+				"not fit the schema, and the output names each in a skipped line. --harness asks only that level's model of that harness, at its listed model and effort unless --model or " +
 				"--effort replaces them, and passes it over to none. Each runs read-only: Claude Code and Codex as `quest review` runs its reviewers, " +
 				"in the checkout with no write tool and no settings or project config, and agy with no shell, reading " +
 				"an export of the head and the change's diff from a private directory outside any repository, past deny " +
@@ -2857,7 +2889,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				options: {
 					base?: string;
 					branch?: string;
-					harness?: AskHarness;
+					harness?: HarnessName;
 					model?: string;
 					effort?: string;
 					limit?: string;

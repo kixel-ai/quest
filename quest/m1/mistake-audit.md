@@ -93,6 +93,10 @@ The skill counts below use the comparable groups. Each cell gives agreements div
 - Stalls were counted conservatively. Last week recorded 3.3 per 100 baseline turns and 6.2 in the factory. Four foreground-wait reports preceded the later explicit rule. Three reports across two sessions about previously handled issues returning to the inbox preceded the import fix. Recheck a full week after both fixes. [Wait rule](https://github.com/kixel-ai/quest/pull/1110) · [Import fix](https://github.com/kixel-ai/quest/pull/1280)
 - Eight baseline turns rejected UI or copy choices. Two questioned milestone scope without establishing whether the agent started a new quest or advanced an existing PR. Four reports of unexpected results did not establish a claim of prior verification. Preserve those distinctions in the next read. Twelve baseline turns mentioned forge quota or its workaround. Some were anticipatory or repeated and cannot measure outages. There were 47 invocations beginning with quest-run, 61 AFK-mode requests and zero quest-complete invocations. [Quota sampling](https://github.com/kixel-ai/quest/pull/1052)
 
+## Role
+
+- advice
+
 ## Scheduled
 
 - 2026-12-09 - one week after the December 2 run

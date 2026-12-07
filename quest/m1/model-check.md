@@ -457,6 +457,10 @@ inline seats remains unmeasured. The maintainer rejected keeping Pullfrog
 inactive under the evidence threshold and restoring it for a matched trial.
 [Maintainer decision](https://github.com/kixel-ai/quest/pull/1354#issuecomment-7388949214)
 
+## Role
+
+- advice
+
 ## Required
 
 - [moq-dev adoption](/quest/m0/README.md) - m0 completes first

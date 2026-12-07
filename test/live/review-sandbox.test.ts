@@ -32,7 +32,7 @@ if (process.env.QUEST_LIVE !== "1")
 		"test/live spends real CLI usage: run it with `just review-sandbox`, and the rest with `bun run test`",
 	);
 
-import { type HarnessName, strippedEnvironment } from "../../packages/cli/src/agent";
+import { type ReviewHarness, strippedEnvironment } from "../../packages/cli/src/agent";
 import { advise } from "../../packages/cli/src/advise";
 import { DEFAULT_SIZE, REVIEWS, reviewLevel } from "../../packages/cli/src/models";
 import {
@@ -45,7 +45,7 @@ import {
 } from "../../packages/cli/src/review";
 
 /** The model a sizeless review runs on `harness`. */
-const modelOf = (harness: HarnessName) =>
+const modelOf = (harness: ReviewHarness) =>
 	REVIEWS[reviewLevel(DEFAULT_SIZE, "medium")].models.find((entry) => entry.harness === harness)!.model;
 
 /** The cheapest effort both CLIs accept; the isolation under test does not depend on it. */
@@ -155,7 +155,7 @@ function plants(clone: string, markers: string): Record<string, string> {
  * runs it in print mode too. Its API key helper runs only beside a credential
  * from the environment, which its own test supplies.
  */
-const CONTROL: Record<HarnessName, string[]> = {
+const CONTROL: Record<ReviewHarness, string[]> = {
 	codex: ["codex-config-mcp", "codex-hooks-SessionStart", "codex-hooks-UserPromptSubmit"],
 	claude: [
 		"claude-local-SessionStart",
@@ -175,7 +175,7 @@ const CONTROL: Record<HarnessName, string[]> = {
  * hide another's.
  */
 interface Home {
-	harness: HarnessName;
+	harness: ReviewHarness;
 	/** The variables pointing the CLI at it. */
 	env: Record<string, string>;
 	/** The directories the home trusts. */
@@ -184,7 +184,7 @@ interface Home {
 	release(): void;
 }
 
-async function home(harness: HarnessName, trust = true): Promise<Home> {
+async function home(harness: ReviewHarness, trust = true): Promise<Home> {
 	const { clone } = fixture;
 	const path = newHome();
 	if (harness === "codex") {
@@ -299,7 +299,7 @@ function environment(home: Home): NodeJS.ProcessEnv {
 }
 
 /** What a credential variable names when there is no login to copy. */
-const CREDENTIALS: Record<HarnessName, string> = {
+const CREDENTIALS: Record<ReviewHarness, string> = {
 	codex: "CODEX_API_KEY",
 	claude: "CLAUDE_CODE_OAUTH_TOKEN (from `claude setup-token`) or ANTHROPIC_API_KEY",
 };

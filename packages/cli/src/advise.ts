@@ -7,9 +7,10 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:
 import { dirname, join } from "node:path";
 
 import { type Level, branchQuest } from "@kixel-ai/quest-core/core";
+import type { HarnessName } from "./agent";
 import { git } from "./git";
 import { lockFile } from "./lock";
-import { ADVICE, type AskHarness, type Asked, explores, ranked, reviewLevel } from "./models";
+import { ADVICE, type Model, reviewLevel } from "./models";
 import { recorded } from "./models-record";
 import {
 	type Answer,
@@ -60,7 +61,7 @@ export interface Untracked {
 
 /** One session an advise run started. */
 export interface AdviseSession {
-	harness: AskHarness;
+	harness: HarnessName;
 	model: string;
 	effort: string;
 	session: string;
@@ -108,7 +109,7 @@ export interface AdviseOptions {
 	/** The base as `<remote>/<branch>`; origin's default branch by default. */
 	base?: string;
 	branch?: string;
-	harness?: AskHarness;
+	harness?: HarnessName;
 	model?: string;
 	effort?: string;
 	/** What the caller tried and where it is stuck. */
@@ -166,19 +167,14 @@ function loadState(path: string, branch: string): State {
 }
 
 /**
- * The advisors a run at `level` may ask, in order: the level's ladder, its first model moved last when the PR
- * `explore`s; or only `--harness`'s entry of it, never moved, with `--model` and `--effort` over its own, which never
- * falls through.
+ * The advisors a run at `level` may ask, in order: the level's ladder, or only `--harness`'s entry of it, with
+ * `--model` and `--effort` over its own, which never falls through.
  */
-export function advisors(
-	options: Pick<AdviseOptions, "harness" | "model" | "effort">,
-	level: Level,
-	explore: boolean,
-): Asked[] {
+export function advisors(options: Pick<AdviseOptions, "harness" | "model" | "effort">, level: Level): Model[] {
 	if (options.harness === undefined) {
 		if (options.model !== undefined || options.effort !== undefined)
 			throw new ReviewInputError("--model and --effort need --harness");
-		return ranked(ADVICE[level], explore);
+		return [...ADVICE[level].models];
 	}
 	const listed = ADVICE[level].models.find((entry) => entry.harness === options.harness);
 	if (listed === undefined) throw new ReviewInputError(`no ${options.harness} advisor at level ${level}`);
@@ -308,9 +304,7 @@ function questText(root: string, branch: string, refs: string[]): { path: string
 /** What `advise` returns: the call it saved, and the answering advisor. */
 export interface Advised {
 	call: Call & { advice: Advice };
-	entry: Asked;
-	/** Whether the PR moved the ladder's first model last: reported, never saved, since each answer is credited to the model that gave it. */
-	explored: boolean;
+	entry: Model;
 }
 
 /**
@@ -365,9 +359,7 @@ export async function advise(options: AdviseOptions, deps: AdviseDependencies): 
 				).size,
 				"medium",
 			);
-		// Drawn from the PR, so every call and host of it asks the same models in the same order; no PR draws none.
-		const explore = at !== undefined && explores("advice", `${at.repository}#${at.number}`);
-		const candidates = advisors(options, level, explore);
+		const candidates = advisors(options, level);
 		// Read before any advisor spends a turn, so unreadable history fails before it, and appended to once the turn ends.
 		const state = loadState(path, branch);
 		const changed = git(root, ["diff", "-z", "--name-only", "--no-renames", mergeBase, head])
@@ -392,8 +384,8 @@ export async function advise(options: AdviseOptions, deps: AdviseDependencies): 
 		// The diff files a Codex or Claude advisor reads, kept out of the checkout.
 		const scratch = mkdtempSync(join(dir, "diffs-"));
 		const start = now();
-		const spent: Answer<unknown, Asked>["spent"] = [];
-		let answer: Answer<Advice, Asked> | undefined;
+		const spent: Answer<unknown, Model>["spent"] = [];
+		let answer: Answer<Advice, Model> | undefined;
 		const skipped: Skip[] = [];
 		let kept: Call | undefined;
 		try {
@@ -459,7 +451,6 @@ export async function advise(options: AdviseOptions, deps: AdviseDependencies): 
 		return {
 			call: kept as Call & { advice: Advice },
 			entry: answer!.entry,
-			explored: explore && options.harness === undefined,
 		};
 	} finally {
 		await release();
@@ -584,12 +575,10 @@ export function savedAdvice(root: string, origin: string, since: number): { pins
 }
 
 /** The advice as `quest advise` prints it: the level it asked at, the models passed over, then the advice itself. */
-export function adviceLines({ call, entry, explored }: Advised): string[] {
+export function adviceLines({ call, entry }: Advised): string[] {
 	const { advice } = call;
-	const first = ADVICE[call.level].models[0]!;
 	return [
 		`level ${call.level}`,
-		...(explored ? [`explored ${first.harness} ${first.model} ${first.effort}`] : []),
 		...call.skipped.map((skip) => `skipped ${skip.harness} ${skip.model} ${skip.effort} ${skip.reason}`),
 		`advisor ${entry.harness} ${entry.model} ${entry.effort}`,
 		`verdict ${advice.verdict}${advice.beyond && call.limit !== null ? ", beyond the request's limit" : ""}`,

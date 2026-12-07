@@ -19,7 +19,7 @@ import {
 } from "../packages/cli/src/advise";
 import { lockFile } from "../packages/cli/src/lock";
 import { LEVELS } from "../packages/core/src/core";
-import { ADVICE as LADDER, explores } from "../packages/cli/src/models";
+import { ADVICE as LADDER } from "../packages/cli/src/models";
 import { ReviewInputError, UnansweredError, UnrunError, review } from "../packages/cli/src/review";
 import { type Pull, sessionRecords } from "../packages/cli/src/usage";
 import { type Setup, agyFakes, caseInsensitive, fakes, git, quest, setup, without, write } from "./review-fakes";
@@ -72,26 +72,21 @@ async function asked(
 }
 
 test("the advice ladder asks Neon, then Fable, then Astra, at medium and high below and from level M", () => {
-	const ask = (level: (typeof LEVELS)[number], explore = false) =>
-		advisors({}, level, explore).map((e) => `${e.model} ${e.effort}`);
+	const ask = (level: (typeof LEVELS)[number]) => advisors({}, level).map((e) => `${e.model} ${e.effort}`);
 	for (const level of ["XXS", "XS", "S"] as const)
 		expect(ask(level)).toEqual(["gemini-4-neon medium", "claude-fable-5-2 medium", "gpt-6.2-astra high"]);
 	for (const level of ["M", "L", "XL", "XXL"] as const)
 		expect(ask(level)).toEqual(["gemini-4-neon high", "claude-fable-5-2 high", "gpt-6.2-astra xhigh"]);
-	// An exploring PR asks the first model last, so it answers only where the others cannot.
-	expect(ask("M", true)).toEqual(["claude-fable-5-2 high", "gpt-6.2-astra xhigh", "gemini-4-neon high"]);
 	// Neither Neon nor Fable ever runs at low.
 	for (const level of LEVELS) expect(LADDER[level].models.every((e) => e.effort !== "low")).toBe(true);
 });
 
 test("--harness asks only that harness's entry at the level, over which --model and --effort never fall through", () => {
-	expect(advisors({ harness: "claude", effort: "xhigh" }, "S", true)).toEqual([
+	expect(advisors({ harness: "claude", effort: "xhigh" }, "S")).toEqual([
 		{ harness: "claude", model: "claude-fable-5-2", effort: "xhigh" },
 	]);
-	expect(advisors({ harness: "agy" }, "XL", false)).toEqual([
-		{ harness: "agy", model: "gemini-4-neon", effort: "high" },
-	]);
-	expect(() => advisors({ model: "gpt-6.2-astra" }, "M", false)).toThrow(ReviewInputError);
+	expect(advisors({ harness: "agy" }, "XL")).toEqual([{ harness: "agy", model: "gemini-4-neon", effort: "high" }]);
+	expect(() => advisors({ model: "gpt-6.2-astra" }, "M")).toThrow(ReviewInputError);
 });
 
 test("advice must compare at least two approaches and recommend one of them", () => {
@@ -328,35 +323,17 @@ agyFakes("the PR's size, or its held review level, picks the advisor's effort", 
 	// A branch with no PR takes its size at medium risk, defaulting to M, even after a review of the branch at L.
 	const none = await asked(s, {}, { pull: async () => null });
 	expect(none.advised.call).toMatchObject({ level: "M" });
-	expect(none.advised.explored).toBe(false);
 });
 
-agyFakes(
-	"a quarter of PRs ask Neon last, by the advice ladder's own hash, and a branch with no PR draws none",
-	async () => {
-		const s = setup();
-		stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
-		const pick = (explore: boolean) => {
-			for (let number = 1; ; number++) if (explores("advice", `acme/proj#${number}`) === explore) return number;
-		};
-		const sampled = (n: number) => Array.from({ length: n }, (_, i) => explores("advice", `acme/proj#${i + 1}`));
-		// The draw is its own: it does not follow the review's, which hashes under another name.
-		expect(sampled(256).some((x, i) => x !== explores("review", `acme/proj#${i + 1}`))).toBe(true);
-		const first = await asked(s, {}, { number: pick(false) });
-		expect(first.advised.entry.harness).toBe("agy");
-		expect(first.advised.explored).toBe(false);
-		// The exploring PR asks Fable first, the same on every call, and says so.
-		const drawn = pick(true);
-		for (const _ of [1, 2]) {
-			const { advised } = await asked(s, {}, { number: drawn });
-			expect(advised.entry).toEqual(LADDER.M.models[1]);
-			expect(advised.explored).toBe(true);
-			expect(adviceLines(advised)).toContain("explored agy gemini-4-neon high");
-		}
-		// An explicit harness never explores.
-		expect((await asked(s, { harness: "agy" }, { number: drawn })).advised.explored).toBe(false);
-	},
-);
+agyFakes("every PR asks Neon first, with no exploration draw", async () => {
+	const s = setup();
+	stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
+	for (const number of [1, 2, 3, 4, 7]) {
+		const { advised } = await asked(s, {}, { number });
+		expect(advised.entry).toEqual(LADDER.M.models[0]);
+		expect(adviceLines(advised).some((line) => line.startsWith("explored "))).toBe(false);
+	}
+});
 
 agyFakes("each model passed over is recorded and printed, and the ladder falls on to the next that runs", async () => {
 	const s = setup();

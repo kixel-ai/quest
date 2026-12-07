@@ -29,6 +29,10 @@ Current decisions or implementation guidance.
 
 - deps
 
+## Role
+
+- advice - model role (code or advice; Audit quests default to advice)
+
 ## Hosts
 
 - macos - OS constraint (linux, macos, or windows)
@@ -66,6 +70,7 @@ Current decisions or implementation guidance.
 - `Goal` is required; all other sections are optional. Use these exact headings and run `quest check` after edits.
 - Size `[XS]`-`[XL]` by total agent effort including judgment (mechanical bulk edits stay small; high-judgment prose is larger). Epics carry no size until their last child is deleted.
 - `Audit` names a shipped audit (`quest audit` lists them; skip unwanted ones under `## Skipped audits` in `quest/README.md`).
+- `Role` picks the model list (`code` default, or `advice` for thinking/planning/audit work; `Audit` quests default to `advice`).
 - `Hosts` constrains OS (`quest unblocked --json` reads it); omit if OS-independent.
 - `Waiting` items start with `Maintainer:`, `Maintainer (action):`, `Maintainer (PC):` (needs one of the maintainer's computers), or `<outside-party>:`. Decision items use a nested bullet list (`label` or `label - description`) with exactly one `(Recommended)` (omit "Explain it first" and free-text options; clients add them). Make each item self-contained; delete it once cleared.
 - `Parked` blocks the quest or subtree until manually deleted (`quest waiting` skips parked items). `Scheduled` blocks until that local date and clears automatically.
@@ -105,7 +110,7 @@ Abandon unneeded quests with `quest rm` (fix reported mentions, explain why in t
 - On transient API errors (rate limit, overload) or unrequested cancellations, resume the agent (or restart with its PR, worktree, and hold token from `quest status <pr>`). Wait out active rate limits without spawning; a usage limit is not one, as Models & delegation says.
 - Control (without stopping running agents): `"status"` (compact list of active agents, targets, state, elapsed time).
 - When all subagents finish, clean up worktrees and merged PR branches you created (`quest worktree status` / `remove`), settle or archive finished child threads when supported, and leave current, dirty, or refused checkouts untouched (list what remains in the summary).
-- **Models & delegation**: run entries from `quest`'s ranked lists (unless repo `AGENTS.md` overrides) through async worktree delegation (`delegate_task` with `isolation: "worktree"`) when it can set the entry's provider, model, and effort, else native subagents, else `quest agent` (see `quest agent --help`). Size `/quest-iterate` by remaining work and run it on the first runnable entry of `quest models <size>`, whichever model wrote the PR, skipping a writer at its usage limit rather than waiting, in the stalled session's worktree with its hold token from `quest status <pr>`. While the cohort of the PR's first `Implementer:` arm runs, try `quest models <size> --arm <arm> --cohort <cohort>` first. Tell delegated/headless agents they cannot prompt; stop only workers you started (never `--all`).
+- **Models & delegation**: run entries from `quest`'s ranked lists (unless repo `AGENTS.md` overrides) through async worktree delegation (`delegate_task` with `isolation: "worktree"`) when it can set the entry's provider, model, and effort, else native subagents, else `quest agent` (see `quest agent --help`). Size `/quest-iterate` by remaining work and run it on the first runnable entry of `quest models <size>` (passing `--role advice` for `advice` quests and planning PRs), whichever model wrote the PR, skipping a writer at its usage limit rather than waiting, in the stalled session's worktree with its hold token from `quest status <pr>`. While the cohort of the PR's first `Implementer:` arm runs, try `quest models <size> --arm <arm> --cohort <cohort>` first. Tell delegated/headless agents they cannot prompt; stop only workers you started (never `--all`).
 - Start each delegated start, iterate, or review brief with a filled-in standalone `quest records route` command. Both harnesses need routing-capable Quest hooks. Keep the literal prefix in Codex, and name a routing-capable Quest invocation in Claude Code.
 
 ## Contributors

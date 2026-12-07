@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { afterEach, expect, test } from "bun:test";
 
 import {
-	type Asked,
+	type Model,
 	REVIEWS,
 	fill,
 	higher,
@@ -65,7 +65,7 @@ test("review levels move the size by risk, and their ladders fill seats left to 
 	expect(higher("M", "XXL")).toBe("XXL");
 
 	// Each level seats one Codex and one Claude model, with no fallback, strictly stronger rung over rung.
-	const named = (models: readonly Asked[]) => models.map((e) => `${e.harness} ${e.model} ${e.effort}`);
+	const named = (models: readonly Model[]) => models.map((e) => `${e.harness} ${e.model} ${e.effort}`);
 	expect(LEVELS.map((level) => [level, REVIEWS[level].seats, named(REVIEWS[level].models)])).toEqual([
 		["XXS", 2, ["codex gpt-6.2-sol medium", "claude claude-opus-5-5 low"]],
 		["XS", 2, ["codex gpt-6.2-sol medium", "claude claude-opus-5-5 medium"]],
@@ -76,7 +76,7 @@ test("review levels move the size by risk, and their ladders fill seats left to 
 		["XXL", 2, ["codex gpt-6.2-astra xhigh", "claude claude-opus-5-5 xhigh"]],
 	]);
 	const EFFORTS = ["low", "medium", "high", "xhigh"];
-	const rank = (e: Asked) => EFFORTS.indexOf(e.effort);
+	const rank = (e: Model) => EFFORTS.indexOf(e.effort);
 	for (const [i, level] of LEVELS.entries()) {
 		const { seats, models } = REVIEWS[level];
 		expect(models.map((e) => e.harness)).toEqual(["codex", "claude"]);
@@ -86,7 +86,7 @@ test("review levels move the size by risk, and their ladders fill seats left to 
 		// No seat weakens and at least one strengthens, Astra counting above Sol.
 		const [codex, claude] = models;
 		const [lowerCodex, lowerClaude] = REVIEWS[LEVELS[i - 1]!].models;
-		const codexRank = (e: Asked) => rank(e) + (e.model === "gpt-6.2-astra" ? 2 : 0);
+		const codexRank = (e: Model) => rank(e) + (e.model === "gpt-6.2-astra" ? 2 : 0);
 		expect(codexRank(codex!)).toBeGreaterThanOrEqual(codexRank(lowerCodex!));
 		expect(rank(claude!)).toBeGreaterThanOrEqual(rank(lowerClaude!));
 		expect(codexRank(codex!) + rank(claude!)).toBeGreaterThan(codexRank(lowerCodex!) + rank(lowerClaude!));
@@ -95,10 +95,10 @@ test("review levels move the size by risk, and their ladders fill seats left to 
 	// With no fallback, a model that cannot run leaves its seat empty, which the run fails as an outage.
 	const without =
 		(...harnesses: string[]) =>
-		(e: Asked) =>
+		(e: Model) =>
 			!harnesses.includes(e.harness);
-	const seated = (level: Level, runs: (e: Asked) => boolean) =>
-		named(fill(REVIEWS[level], false, runs)).map((each) => each.split(" ")[1]);
+	const seated = (level: Level, runs: (e: Model) => boolean) =>
+		named(fill(REVIEWS[level], runs)).map((each) => each.split(" ")[1]);
 	for (const level of LEVELS) {
 		expect(seated(level, without("codex"))).toEqual(["claude-opus-5-5"]);
 		expect(seated(level, without("claude"))).toHaveLength(1);

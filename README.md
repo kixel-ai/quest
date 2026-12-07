@@ -145,14 +145,14 @@ $ quest --root examples/export unblocked
 1	quest/m0/export.md
 
 $ quest --root examples/export unblocked --json --limit 1
-[{"path":"quest/m0/export.md","dependents":1,"hosts":[],"size":"S","arm":null,"cohort":null,"explore":false,"models":[{"harness":"claude","model":"claude-opus-5-5","effort":"medium"},{"harness":"codex","model":"gpt-6.2-sol","effort":"high"}]}]
+[{"path":"quest/m0/export.md","dependents":1,"hosts":[],"size":"S","role":"code","arm":null,"cohort":null,"models":[{"harness":"claude","model":"claude-opus-5-5","effort":"medium"},{"harness":"codex","model":"gpt-6.2-sol","effort":"high"}]}]
 ```
 
 Each plain output line contains the count, a tab, and the path. On a terminal,
 a heading explains the count. `--json` prints an ordered array, including `[]`
 when no quests are ready, and gives each quest the `hosts` its `## Hosts`
-section names (empty when it runs anywhere), the `size` whose writers rank it, its writer A/B `arm` and
-`cohort`, whether it `explore`s by skipping its size's first writer, and the ranked `models` that write it, as [Route work by size](#route-work-by-size)
+section names (empty when it runs anywhere), the `size` whose list ranks it, its model `role` (`code` by default, or `advice` from `## Role` or `## Audit`), its writer A/B `arm` and
+`cohort`, and the ranked `models` that run it, as [Route work by size](#route-work-by-size)
 describes; `--limit <count>`
 requires a positive integer.
 Invalid trees fail with diagnostics and no ranking.
@@ -2301,38 +2301,38 @@ Code writes, and Codex's Sol stands behind it:
 | L | Claude Code `claude-opus-5-5` high, then Codex `gpt-6.2-sol` xhigh |
 | XL | Claude Code `claude-opus-5-5` xhigh, then Codex `gpt-6.2-sol` xhigh |
 
-`quest unblocked --json` lists each ready quest's ranked `models`: its size's
-list. `/quest-run` starts a quest on the first entry that can run, and falls
-to the next when its CLI is missing or logged out or it reaches its usage
+`quest unblocked --json` lists each ready quest's model `role` (`code` by
+default, or `advice` for `## Audit` quests and quests with `## Role: advice`)
+and ranked `models` from that role's list (`WRITERS` for `code`, `ADVICE` for
+`advice`). `/quest-run` starts a quest on the first entry that can run, and
+falls to the next when its CLI is missing or logged out or it reaches its usage
 limit: it releases a claim with no work and starts again, or records the
 handoff under the draft's `## Waiting` and continues it as an iterate in the
 same worktree.
 
-A quarter of quests skip their size's first writer, to give Sol samples
-against Claude: a quest explores when the first byte of
-`sha256("writer:<path>")`, its path such as `quest/m0/foo.md`, is below 64, so
-a restart or respawn draws the same. `quest unblocked --json` marks it
-`explore: true` and lists the writers with the first last, so it starts on Sol
-and falls to Claude like any quest where Codex cannot run. It runs no writer
-A/B arm, so that readout never counts a quest Sol wrote. `quest usage` credits
-each quest to the writer that ran, as it does every other.
-
-While a writer A/B runs, each armed size's quests that do not explore split
-50/50 by path hash between arm A (the table's first writer) and arm B;
-`quest unblocked --json` names `arm` and `cohort`, putting the arm's entry
-first in `models`. The `m-writer-effort` cohort runs only at M, with Claude
-Opus high in arm A and medium in arm B. Outside the cohort, `arm` and
+While a writer A/B runs, each armed size's `code` quests split 50/50 by path
+hash between arm A (the table's first writer) and arm B; `quest unblocked --json`
+names `arm` and `cohort`, putting the arm's entry first in `models`. The
+`m-writer-effort` cohort runs only at M, with Claude Opus high in arm A and
+medium in arm B. Outside the cohort (and for `advice` quests), `arm` and
 `cohort` are `null`.
 
-A `/quest-iterate` runs on its size's first entry that can run, whichever
-model wrote the PR, skipping a writer at its usage limit rather than waiting. The coordinator dispatching it sizes the work left
-on the PR, not the quest's original size, so a merge-and-record iterate on an
-L quest runs at XS, and `quest models` prints the entries to try:
+A `/quest-iterate` runs on its role and size's first entry that can run,
+whichever model wrote the PR, skipping a writer at its usage limit rather than
+waiting. The coordinator dispatching it sizes the work left on the PR, not the
+quest's original size, so a merge-and-record iterate on an L quest runs at XS,
+and `quest models` prints the entries to try (`--role code`, `review`, or
+`advice`; `code` by default):
 
 ```console
 $ quest models XS
 claude	claude-sonnet-5-5	high
 codex	gpt-6.2-sol	xhigh
+
+$ quest models M --role advice
+agy	gemini-4-neon	high
+claude	claude-fable-5-2	high
+codex	gpt-6.2-astra	xhigh
 ```
 
 An iterate on a PR whose first `Implementer:` line names a running arm
@@ -2909,13 +2909,9 @@ limit, or unable to run sandboxed on this host, each named in a `skipped` line:
 | `M`-`XXL` | Antigravity (`agy`) `gemini-4-neon` high | Claude Code `claude-fable-5-2` high | Codex `gpt-6.2-astra` xhigh |
 
 Neon and Fable run at the same effort and Codex one step above them, and
-neither runs at `low`. A quarter of PRs ask Neon last instead, drawn from a hash
-of `owner/repo#number` apart from the review's, so a PR's candidates keep their
-order on every call and host, and an `explored` line names the model moved; a
-branch with no PR draws none. No arm is recorded or recomputed: readouts credit
-each answer to the model that gave it, which its `advising` session names.
+neither runs at `low`.
 
-`agy` runs only here: it never reviews or writes. Claude Code and Codex run as `quest review` runs its reviewers.
+`agy` never reviews, and runs read-only here (it also runs `advice` quests via `delegate_task` or `quest agent`). Claude Code and Codex run as `quest review` runs its reviewers.
 `agy` runs on your own Antigravity login with no `ANTIGRAVITY_*` or `AGY_*`
 variable, as an agent whose only tools are reading a file and replying, from a
 private directory outside any repository holding an export of the head and the

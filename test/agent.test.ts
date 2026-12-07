@@ -74,7 +74,7 @@ const windows = process.platform === "win32";
 const posix = test.skipIf(windows);
 
 /** The variables a fake agent CLI logs, so a test can compare the environment it was launched with. */
-const LOGGED = /^(CLAUDE|ANTHROPIC|QUEST|OP_|CODEX)/;
+const LOGGED = /^(CLAUDE|ANTHROPIC|QUEST|OP_|CODEX|ANTIGRAVITY_|AGY_)/;
 
 /**
  * Fake agent CLIs. Each logs its argv, stdin, and the variables it was given,
@@ -170,6 +170,31 @@ if (process.env.FAKE_MODE === "reconnect") event({ type: "error", message: "Reco
 event({ type: "item.completed", item: { id: "item_0", type: "agent_message", text: "first" } });
 event({ type: "item.completed", item: { id: "item_1", type: "agent_message", text: "final reply" } });
 event({ type: "turn.completed", usage: { input_tokens: 1, output_tokens: 1 } });
+`,
+	agy: `
+const fs = require("node:fs");
+const argv = process.argv.slice(2);
+const raw = fs.readFileSync(0, "utf8");
+const stdin = raw ? JSON.parse(raw).message.content : "";
+const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => ${LOGGED}.test(k)));
+fs.appendFileSync(process.env.FAKE_LOG, JSON.stringify({ argv, stdin, env, cwd: process.cwd() }) + "\\n");
+const at = (flag) => argv[argv.indexOf(flag) + 1];
+const conversation = argv.includes("--resume") ? at("--resume") : "conv-1";
+const event = (value) => console.log(JSON.stringify(value));
+event({ event: "init", conversation_id: conversation });
+if (process.env.FAKE_MODE === "limited") {
+	event({ event: "result", result: { conversation_id: conversation, status: "ERROR", response: "", error: "Error 429, Message: Quota exhausted., Status: RESOURCE_EXHAUSTED" } });
+	process.exit(1);
+}
+if (process.env.FAKE_MODE === "logged-out") {
+	event({ event: "result", result: { conversation_id: conversation, status: "ERROR", response: "", error: "Please sign in to Antigravity" } });
+	process.exit(1);
+}
+if (process.env.FAKE_MODE === "denied") {
+	event({ event: "result", result: { conversation_id: conversation, status: "SUCCESS", response: "blocked", denied_actions: [{ action: "command" }] } });
+	process.exit(0);
+}
+event({ event: "result", result: { conversation_id: conversation, status: "SUCCESS", response: "agy done" } });
 `,
 };
 
@@ -1196,3 +1221,129 @@ posix(
 		expect(routed((await start("i")).stdout)?.passed).toEqual([]);
 	},
 );
+
+test("agy starts, resumes, strips Antigravity env, maps permission modes, and classifies outcomes", async () => {
+	const s = setup();
+	stubEnv("XDG_STATE_HOME", tempDir());
+	stubEnv("ANTIGRAVITY_CONVERSATION_ID", "parent-conv");
+	stubEnv("AGY_GATEWAY", "http://example.invalid");
+	const flags = (permissionMode = "auto") => [
+		"--harness",
+		"agy",
+		"--model",
+		"gemini-4-neon",
+		"--effort",
+		"high",
+		"--permission-mode",
+		permissionMode,
+	];
+
+	const started = await turn("agent", "start", "--size", "M", ...flags("auto"), s.worktree, "audit the tree");
+	expect(started).toEqual({ code: 0, stdout: "session conv-1\noutcome finished\n\nagy done\n", stderr: "" });
+	expect(readRouting(process.env, "agy", "conv-1")).toEqual({
+		size: "M",
+		picked: { harness: "agy", model: "gemini-4-neon", effort: "high" },
+		arm: null,
+		cohort: null,
+		passed: [],
+	});
+	const [first] = s.calls();
+	expect(first).toMatchObject({
+		argv: [
+			"-p",
+			"",
+			"--input-format",
+			"stream-json",
+			"--output-format",
+			"stream-json",
+			"--model",
+			"gemini-4-neon",
+			"--effort",
+			"high",
+			"--mode",
+			"auto",
+		],
+		stdin: "audit the tree",
+	});
+	expect((first!.env as Record<string, string>).ANTIGRAVITY_CONVERSATION_ID).toBeUndefined();
+	expect((first!.env as Record<string, string>).AGY_GATEWAY).toBeUndefined();
+
+	const resumed = await turn(
+		"agent",
+		"resume",
+		...flags("dangerously-skip-permissions"),
+		s.worktree,
+		"conv-1",
+		"follow up",
+	);
+	expect(resumed).toEqual({ code: 0, stdout: "session conv-1\noutcome finished\n\nagy done\n", stderr: "" });
+	expect(s.calls()[1]!.argv).toEqual([
+		"-p",
+		"",
+		"--input-format",
+		"stream-json",
+		"--output-format",
+		"stream-json",
+		"--model",
+		"gemini-4-neon",
+		"--effort",
+		"high",
+		"--dangerously-skip-permissions",
+		"--resume",
+		"conv-1",
+	]);
+
+	// Invalid agy permission modes fail loudly with exit 2.
+	expect((await quest("agent", "start", ...flags("bypassPermissions"), s.worktree, "go")).code).toBe(2);
+
+	// Usage limit exits 3; logged-out exits 4 and names the login command; denied actions fail with exit 1.
+	stubEnv("FAKE_MODE", "limited");
+	expect((await turn("agent", "start", ...flags(), s.worktree, "go")).code).toBe(3);
+	stubEnv("FAKE_MODE", "logged-out");
+	const out = await turn("agent", "start", ...flags(), s.worktree, "go");
+	expect(out.code).toBe(4);
+	expect(out.stderr).toContain("run `agy`");
+	stubEnv("FAKE_MODE", "denied");
+	const denied = await turn("agent", "start", ...flags(), s.worktree, "go");
+	expect(denied.code).toBe(1);
+	expect(denied.stdout).toContain("outcome failed");
+
+	// `quest records route --harness agy` records routing for ANTIGRAVITY_CONVERSATION_ID.
+	const routed = await quest(
+		"records",
+		"route",
+		"--size",
+		"L",
+		"--harness",
+		"agy",
+		"--model",
+		"gemini-4-neon",
+		"--effort",
+		"high",
+	);
+	expect(routed).toEqual({ code: 0, stdout: "", stderr: "" });
+	expect(readRouting(process.env, "agy", "parent-conv")).toEqual({
+		size: "L",
+		picked: { harness: "agy", model: "gemini-4-neon", effort: "high" },
+		arm: null,
+		cohort: null,
+		passed: [],
+	});
+	stubEnv("ANTIGRAVITY_CONVERSATION_ID", undefined);
+	expect(
+		(
+			await quest(
+				"records",
+				"route",
+				"--size",
+				"L",
+				"--harness",
+				"agy",
+				"--model",
+				"gemini-4-neon",
+				"--effort",
+				"high",
+			)
+		).code,
+	).toBe(2);
+});

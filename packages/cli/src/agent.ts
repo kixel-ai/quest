@@ -39,14 +39,19 @@ import { processStart } from "./gate";
 import { discoveryEnv, git } from "./git";
 import { cancelled, interrupts } from "./interrupt";
 import { codexRouted } from "./codex-route";
-import { LIMIT, RETRIED_429 } from "./limit";
+import { AGY_LIMIT, LIMIT, RETRIED_429 } from "./limit";
 import { alive, programCommand, programEnvironment, requireProgram, signalProcess, questExecutable } from "./program";
 import { questScope } from "./supervise";
 import { saveRouting } from "./routing";
 import { MARKER } from "./tracked";
 import { Busy, Worktrees, acquire, save, unlock } from "./worktree";
 
-export const HARNESSES = ["claude", "codex"] as const;
+/** The CLIs that review and classify PRs; Antigravity never reviews. */
+export const REVIEW_HARNESSES = ["claude", "codex"] as const;
+export type ReviewHarness = (typeof REVIEW_HARNESSES)[number];
+
+/** The agent CLIs `quest agent` and `quest`'s ranked lists run. */
+export const HARNESSES = [...REVIEW_HARNESSES, "agy"] as const;
 export type HarnessName = (typeof HARNESSES)[number];
 
 /** Everything a launch names on its command line. */
@@ -54,7 +59,7 @@ export interface Launch {
 	harness: HarnessName;
 	model: string;
 	effort: string;
-	/** Claude Code's `--permission-mode`, or Codex's sandbox mode. */
+	/** Claude Code's `--permission-mode`, Codex's sandbox mode, or Antigravity's `--mode` / `dangerously-skip-permissions`. */
 	permissionMode: string;
 	worktree: string;
 	/** What a start was routed for, which the new session's record carries; absent for a launch no ranking chose. */
@@ -107,6 +112,11 @@ export const LOGINS = {
 	// Such as "unexpected status 401 Unauthorized: ..." or "Your access token could not be refreshed
 	// because your refresh token was revoked. Please log out and sign in again."
 	codex: { command: "codex login", unauthorized: /\b401 Unauthorized\b|sign in again/ },
+	// Such as "authentication failed or timed out", once a sign-in it cannot open times out.
+	agy: {
+		command: "agy",
+		unauthorized: /authentication failed or timed out|not logged into Antigravity|Please sign in/,
+	},
 } as const satisfies Record<HarnessName, Login>;
 
 /** How one agent CLI is launched and read. The prompt always arrives on stdin. */
@@ -114,6 +124,8 @@ interface Harness {
 	/** Argv for a new session, given a session id to assign where the CLI accepts one. */
 	start(launch: Launch, session: string): string[];
 	resume(launch: Launch, session: string): string[];
+	/** Encode `prompt` for stdin; omitted when the CLI reads raw text. */
+	stdin?(prompt: string): string;
 	/**
 	 * A reader for one run's stdout, fed line by line so a long run is never held in memory. `routed` says whether
 	 * the run goes through a gateway or custom provider, if known.
@@ -264,7 +276,76 @@ function codexFlags(launch: Launch): string[] {
 	];
 }
 
-const HARNESS: Record<HarnessName, Harness> = { claude, codex };
+/** The execution modes `agy --mode` accepts, beside `dangerously-skip-permissions`. */
+const AGY_MODES = ["accept-edits", "auto", "plan"] as const;
+
+/** `agy -p --input-format stream-json --output-format stream-json` streams events: `init` names the conversation, `result` ends it. */
+const agy: Harness = {
+	start: (launch) => agyFlags(launch),
+	resume: (launch, session) => [...agyFlags(launch), "--resume", session],
+	stdin: (prompt) => `${JSON.stringify({ event: "user", message: { role: "user", content: prompt } })}\n`,
+	reader() {
+		let session: string | undefined;
+		let result: Record<string, unknown> | undefined;
+		return {
+			line(line) {
+				const event = json(line);
+				if (event === undefined) return {};
+				if (event.event === "init") {
+					session = text(event.conversation_id) ?? session;
+					return { session };
+				}
+				if (event.event === "result" && typeof event.result === "object" && event.result !== null) {
+					result = event.result as Record<string, unknown>;
+				}
+				return {};
+			},
+			result(stderr) {
+				const error = text(result?.error);
+				const response = text(result?.response);
+				const denied = Array.isArray(result?.denied_actions) && result.denied_actions.length > 0;
+				const failure = `${error ?? ""}\n${stderr}`;
+				const ok = result !== undefined && result.status === "SUCCESS" && !denied;
+				return {
+					session: text(result?.conversation_id) || session,
+					reply: ok ? response : (error ?? (response || undefined)),
+					limited: AGY_LIMIT.test(failure) || LIMIT.test(failure),
+					unauthorized: LOGINS.agy.unauthorized.test(failure),
+					failed: !ok,
+				};
+			},
+		};
+	},
+};
+
+function agyFlags(launch: Launch): string[] {
+	const mode =
+		launch.permissionMode === "dangerously-skip-permissions"
+			? ["--dangerously-skip-permissions"]
+			: (AGY_MODES as readonly string[]).includes(launch.permissionMode)
+				? ["--mode", launch.permissionMode]
+				: undefined;
+	if (mode === undefined)
+		throw new AgentInputError(
+			`permission mode for agy must be one of ${AGY_MODES.join(", ")}, or dangerously-skip-permissions`,
+		);
+	return [
+		"agy",
+		"-p",
+		"",
+		"--input-format",
+		"stream-json",
+		"--output-format",
+		"stream-json",
+		"--model",
+		launch.model,
+		"--effort",
+		launch.effort,
+		...mode,
+	];
+}
+
+const HARNESS: Record<HarnessName, Harness> = { claude, codex, agy };
 
 /** A mistake in the arguments or environment, reported as a usage error. */
 export class AgentInputError extends Error {}
@@ -729,7 +810,7 @@ export async function runAgent(
 						deps.stderr(chunk);
 					});
 					agent.stdin.on("error", () => {}); // An agent that exits early closes its stdin.
-					agent.stdin.end(prompt);
+					agent.stdin.end(harness.stdin ? harness.stdin(prompt) : prompt);
 					agent.once("error", (error: NodeJS.ErrnoException) =>
 						reject(error.code === "ENOENT" ? new Error(`${name} is not installed`) : error),
 					);
