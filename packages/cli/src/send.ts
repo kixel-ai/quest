@@ -320,7 +320,7 @@ export interface Sent {
 	repository: string;
 	records: number;
 	decisions: number;
-	/** The endpoint refused the token, so the records were dropped. */
+	/** The endpoint refused the upload's token. */
 	refused: boolean;
 }
 
@@ -366,7 +366,7 @@ export async function runSender(deps: SendDependencies, log: (line: string) => v
 				for (const each of await sendPass(deps))
 					log(
 						each.refused
-							? `${each.endpoint} refused the token for ${each.repository}; ${each.records} records dropped`
+							? `${each.endpoint} refused the token while sending ${each.records} records of ${each.repository}`
 							: `sent ${each.records} records and ${each.decisions} decisions of ${each.repository} to ${each.endpoint}`,
 					);
 			} catch (error) {
