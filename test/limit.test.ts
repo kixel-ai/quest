@@ -53,6 +53,14 @@ test("Codex's reset is read in the local time zone, today's by time alone", () =
 	expect(codexReset("Try again at Foo 2nd, 2027 12:30 PM.", now)).toBeNull();
 });
 
+test("a CLIProxyAPI cooldown's reset_time is read as a delay from now, quoted or JSON-escaped", () => {
+	const now = new Date(Date.UTC(2026, 10, 3, 9, 0));
+	const later = now.getTime() + (65 * 3600 + 14 * 60 + 10) * 1000;
+	expect(codexReset('429 {"error":{"code":"model_cooldown","reset_time":"65h14m10s"}}', now)).toBe(later);
+	expect(codexReset('{\\"code\\":\\"model_cooldown\\",\\"reset_time\\":\\"65h14m10s\\"}', now)).toBe(later);
+	expect(codexReset('{"code":"model_cooldown","reset_time":"soon"}', now)).toBeNull();
+});
+
 test("Antigravity's quota reads from its API error: the reset's timestamp, else its delay from now", () => {
 	const now = new Date(Date.UTC(2026, 10, 3, 9, 0));
 	const quota = (metadata: string) =>

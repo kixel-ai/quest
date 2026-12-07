@@ -300,8 +300,12 @@ if (fake("FAKE_UNREACHABLE")) {
 if (fake("FAKE_LIMITED")) {
 	// A read of the FIFO blocks until Claude's review turn is running, with nothing to poll.
 	if (process.env.FAKE_HANG_CLAUDE) fs.readFileSync(process.env.FAKE_HANG_CLAUDE);
+	// An earlier attempt's credential error left in the output, which an explicit limit outranks and a bare 429 does not.
+	if (fake("FAKE_STDERR_401")) console.error("unexpected status 401 Unauthorized: Missing bearer or basic authentication in header");
 	const message = fake("FAKE_LIMITED") === "retried"
 		? "exceeded retry limit, last status: 429 Too Many Requests"
+		: fake("FAKE_LIMITED") === "cooldown"
+		? 'unexpected status 429 Too Many Requests: {"error":{"code":"model_cooldown","last_upstream_error":"usage_limit_reached: The usage limit has been reached","message":"All credentials for model ' + model + ' are cooling down","reset_time":"65h14m10s"}}'
 		: fake("FAKE_LIMITED") === "unknown"
 		? "You've hit your usage limit."
 		: "You've hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at Nov 5th, 2026 3:15 PM.";
