@@ -99,6 +99,7 @@ test("an internal skill composes into others but is neither installed nor listed
 		"review",
 		"run",
 		"start",
+		"yolo",
 	]);
 	for (const name of ["plan", "iterate", "run"]) expect(skill(name)!.instructions).toContain("# The grill skill\n\n");
 });
@@ -250,4 +251,13 @@ test("import requires write access, triages adversarially one prompt per issue, 
 	expect(body).toMatch(/without a planning PR only when an existing quest already lists it in `## Closes`/);
 	expect(body).toMatch(/if declined, leave it open unlabeled and report it in the summary/);
 	expect(body).toMatch(/Add the `quest` label once the planning PR opens/);
+});
+
+/** Multi-host orchestration builds on /quest-run via linked environments and remote worktree isolation. */
+test("yolo builds on run and names linked-environment tools", () => {
+	const yolo = skill("yolo")!;
+	expect(yolo.skills).toEqual(["run"]);
+	expect(yolo.body).toMatch(/t3_environment_links/);
+	expect(yolo.body).toMatch(/t3_environment_read/);
+	expect(yolo.body).toMatch(/orchestrator_capabilities/);
 });
