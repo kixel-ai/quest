@@ -50,7 +50,7 @@ const PORTABLE: SkillDir = ".agents/skills";
  */
 export const ATTRIBUTES_LINE = "quest/**/*.md merge=quest";
 
-/** The line older versions wrote, which also routed binary files to the driver; init rewrites it, uninstall removes it. */
+/** The line older versions wrote, which also routed binary files to the driver; init narrows it, uninstall removes it. */
 export const LEGACY_ATTRIBUTES_LINE = "quest/** merge=quest";
 
 /** The quest tree's root, with the project's goal or a placeholder for it. */
@@ -360,9 +360,21 @@ export function lines(content: string): string[] {
 	return out;
 }
 
-/** `.gitattributes` content with each legacy driver line narrowed to Markdown, keeping its other attributes. */
+/**
+ * `.gitattributes` content with `merge=quest` moved off each older `quest/**` line onto `ATTRIBUTES_LINE` in its
+ * place, so binaries leave the driver while the line's other attributes, such as `-text`, keep covering them.
+ */
 function upgradeAttributes(content: string): string {
-	return content.replace(/^quest\/\*\*[ \t]+(?=merge=quest(?:[ \t\r]|$))/gm, "quest/**/*.md ");
+	const eol = newline(content);
+	return content
+		.split(eol)
+		.flatMap((line) => {
+			const [pattern, ...attributes] = line.trim().split(/\s+/);
+			if (!/^\/?quest\/\*\*$/.test(pattern!) || !attributes.includes("merge=quest")) return [line];
+			const rest = attributes.filter((attribute) => attribute !== "merge=quest");
+			return rest.length === 0 ? [ATTRIBUTES_LINE] : [[pattern, ...rest].join(" "), ATTRIBUTES_LINE];
+		})
+		.join(eol);
 }
 
 /**

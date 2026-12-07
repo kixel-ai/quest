@@ -538,8 +538,9 @@ changed link that opens a list entry or sits in a heading, a link both sides
 changed differently, other edits to prose or headings, an entry both sides
 rewrote, or one side removed while the other edited, keep the usual conflict
 markers. A binary file the driver still receives, through an older
-`quest/**` line, is left as ours with an exit status of 1, so git records an
-ordinary binary conflict instead of aborting the merge. Any `quest`
+`quest/**` line, is left as ours with an exit status of 1 when this version's
+`quest resolve` is on the merge's PATH, so git records an ordinary binary
+conflict instead of aborting the merge. Any `quest`
 command registers the driver in a fresh clone or worktree whose
 `.gitattributes` names it. Without `quest` on the merge's PATH, the driver
 falls back to `git merge-file` and, when conflicts remain, prints to stderr

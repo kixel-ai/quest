@@ -384,15 +384,15 @@ describe.skipIf(process.platform === "win32")("the merge driver", () => {
 		expect(git(dir, "ls-files", "-u", "quest/README.md")).toBe("");
 	});
 
-	test("init narrows an older quest/** line to Markdown, keeping its other attributes", () => {
+	test("init moves merge=quest off an older quest/** line, keeping its other attributes on every file", () => {
 		const dir = diverged();
-		writeFileSync(join(dir, ".gitattributes"), "* text=auto\r\nquest/**  merge=quest conflict-marker-size=13\r\n");
+		writeFileSync(join(dir, ".gitattributes"), "* text=auto\r\n/quest/**  -text merge=quest\r\n# end\r\n");
 		init(dir);
 		expect(readFileSync(join(dir, ".gitattributes"), "utf8")).toBe(
-			"* text=auto\r\nquest/**/*.md merge=quest conflict-marker-size=13\r\n",
+			"* text=auto\r\n/quest/** -text\r\nquest/**/*.md merge=quest\r\n# end\r\n",
 		);
 		uninstall(dir);
-		expect(readFileSync(join(dir, ".gitattributes"), "utf8")).toBe("* text=auto\r\n");
+		expect(readFileSync(join(dir, ".gitattributes"), "utf8")).toBe("* text=auto\r\n/quest/** -text\r\n# end\r\n");
 	});
 
 	test("leaves git's pipe blocking for a lagging reader of a remerge", () => {
