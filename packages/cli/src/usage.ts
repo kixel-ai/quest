@@ -35,7 +35,7 @@ import {
 	WAIT_KINDS,
 	type WaitKind,
 } from "@kixel-ai/quest-core/core";
-import { savedAdvice, untrackedSession } from "./advise";
+import { keptSessions, savedAdvice, untrackedSession } from "./advise";
 import { savedAgySessions } from "./agent";
 import { type Started, readRemoteStarts, readRouting, readStarted } from "./routing";
 import {
@@ -69,7 +69,7 @@ import {
 	reviewSessions,
 	severityText,
 } from "./review-record";
-import { SEVERITIES } from "./review";
+import { SEVERITIES, savedTiebreaks } from "./review";
 import { stateDirectory } from "./send";
 import { buildRecords, reachedBranches } from "./records";
 import { type LoggedWait, readWaits } from "./waits";
@@ -2015,9 +2015,11 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 	if (exported !== null) {
 		const readStart = deps.started?.(exported, ssh);
 		const started = readStart ? await currentStarts(current, exported, readStart) : undefined;
-		// This clone's advise calls pin their sessions' role, and agy agent runs pin their branch and bring the untracked sessions token-max cannot read.
+		// This clone's advise calls and review cross-checks and tiebreakers pin their sessions' role, and agy agent runs
+		// pin their branch, and each brings the untracked sessions token-max cannot read.
 		const origin = key(up.github.head);
-		const advised = savedAdvice(top, origin, since);
+		const common = git(top, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+		const advised = keptSessions(top, origin, since, [...savedAdvice(common), ...savedTiebreaks(common)]);
 		const agentAgy = savedAgySessions(top, since);
 		const pins: Pins = new Map(advised.pins);
 		const agyAgentSessions: Session[] = [];

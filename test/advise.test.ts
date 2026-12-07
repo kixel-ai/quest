@@ -13,6 +13,7 @@ import {
 	advisors,
 	parseAdvice,
 	priced,
+	keptSessions,
 	savedAdvice,
 	untrackedSession,
 	type AdviseDependencies,
@@ -241,7 +242,7 @@ agyFakes("agy answers first, read-only from a private export, and its tokens are
 			untracked: expect.objectContaining({ model: "gemini-4-neon", input: 1000, cached: 400, output: 90 }),
 		}),
 	]);
-	const saved = savedAdvice(s.repo, "acme/proj", 0);
+	const saved = keptSessions(s.repo, "acme/proj", 0, savedAdvice(join(s.repo, ".git")));
 	expect([...saved.pins.keys()]).toEqual(["agy\0conversation-ask"]);
 	expect(saved.sessions.map((each) => [each.harness, each.id, each.models[0]!.cacheRead])).toEqual([
 		["agy", "conversation-ask", 400],
