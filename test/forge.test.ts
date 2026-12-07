@@ -1,8 +1,7 @@
 // The forge reads answer the same through GitHub and through Kixel Quest. The fake Kixel Quest serves each read by
 // running the GitHub backend on a fake GitHub, as its index's fallthrough does, so an answer that differs is the
 // wire's doing: a field lost, reordered, or retyped between the two.
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { afterEach, describe, expect, test } from "bun:test";
@@ -25,6 +24,7 @@ import { type GitHubReadDependencies } from "../packages/core/src/github/client"
 import { GitHubForge } from "../packages/core/src/github/forge";
 import { tokensPath } from "../packages/cli/src/tokens";
 import { writeTokens } from "./kixel-fakes";
+import { scratchDir } from "./state";
 import * as status from "./status-fakes";
 import * as wait from "./wait-fakes";
 
@@ -87,11 +87,11 @@ async function serve(forge: Forge, call: ForgeCall, request: any): Promise<unkno
 	}
 }
 
+/** The config directory the latest `dependencies()` made. */
 let config: string | undefined;
 /** What the forge dependencies told the person. */
 let warned: string[] = [];
 afterEach(() => {
-	if (config) rmSync(config, { recursive: true, force: true });
 	config = undefined;
 	warned = [];
 });
@@ -103,7 +103,7 @@ function dependencies(
 	env: NodeJS.ProcessEnv = {},
 	token = true,
 ): ForgeDependencies {
-	config = mkdtempSync(join(tmpdir(), "quest-forge-"));
+	config = scratchDir("quest-forge-");
 	if (token) {
 		writeTokens({ XDG_CONFIG_HOME: config }, { [URL_]: TOKEN });
 	}

@@ -3,19 +3,7 @@
 
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import {
-	appendFileSync,
-	cpSync,
-	existsSync,
-	mkdirSync,
-	mkdtempSync,
-	readFileSync,
-	realpathSync,
-	rmSync,
-	watch,
-	writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
+import { appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, watch, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 
@@ -26,6 +14,7 @@ import { git, type RemoteRead } from "../packages/cli/src/land";
 import { type Output, main } from "../packages/cli/src/main";
 import { type Terminal } from "../packages/cli/src/theme";
 import { checkout, load } from "../packages/cli/src/tree";
+import { makeTemp, remove } from "./temp";
 
 /** The date tests read readiness on, so a `## Scheduled` date never depends on the wall clock. */
 export const TODAY = "2026-11-10";
@@ -75,7 +64,7 @@ const closers: (() => Promise<void>)[] = [];
 // could not make a process exit before its directory is removed and before the CPU budget (test/budget.ts) samples.
 afterEach(async () => {
 	for (const close of closers.splice(0)) await close();
-	for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+	remove(dirs.splice(0));
 });
 
 /** Runs `close` when the test ends, before its temporary directories are removed. */
@@ -85,14 +74,14 @@ export function onTestEnd(close: () => Promise<void>): void {
 
 /** A fresh temporary directory, removed after the test, by its real path as Git and Cargo name it. */
 export function tempDir(): string {
-	const dir = realpathSync(mkdtempSync(join(tmpdir(), "quest-test-")));
+	const dir = makeTemp("quest-test-");
 	dirs.push(dir);
 	return dir;
 }
 
 const templates: string[] = [];
 afterAll(() => {
-	for (const dir of templates.splice(0)) rmSync(dir, { recursive: true, force: true });
+	remove(templates.splice(0));
 });
 
 /**
@@ -105,7 +94,7 @@ export function template(build: (dir: string) => void): (dir?: string) => string
 	let built: string | undefined;
 	return (dir = tempDir()) => {
 		if (built === undefined) {
-			const fresh = mkdtempSync(join(tmpdir(), "quest-template-"));
+			const fresh = makeTemp("quest-template-");
 			templates.push(fresh);
 			build(fresh);
 			built = fresh;
