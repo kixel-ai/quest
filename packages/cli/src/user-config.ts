@@ -56,20 +56,20 @@ export interface Target {
 /**
  * `value` as an origin, failing on a malformed URL, one that would send a token in clear (anything but HTTPS, or HTTP
  * to this host), or one with a path, since the server's routes sit at the root of its origin. `name` says where the
- * value came from.
+ * value came from; errors leave the value out, since a URL can carry credentials in its user info or query.
  */
 export function httpsOrigin(name: string, value: string, example = "https://kixel.quest"): string {
 	let url: URL;
 	try {
 		url = new URL(value);
 	} catch {
-		throw new Error(`${name}: ${value} is not a URL`);
+		throw new Error(`${name} is not a URL`);
 	}
 	const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
 	if (url.protocol !== "https:" && !(url.protocol === "http:" && loopback))
-		throw new Error(`${name}: ${value} is not an HTTPS URL`);
+		throw new Error(`${name} is not an HTTPS URL`);
 	if (url.pathname !== "/" || url.search || url.hash || url.username || url.password)
-		throw new Error(`${name}: ${value} is not an origin, such as ${example}`);
+		throw new Error(`${name} is not an origin, such as ${example}`);
 	return url.origin;
 }
 
@@ -92,9 +92,10 @@ export function readTarget(path: string): Target | null {
 			const stat = fstatSync(fd);
 			if (stat.uid !== process.getuid?.()) throw new Error(`${path} is owned by another user`);
 			if ((stat.mode & 0o077) !== 0)
-				throw new Error(`${path} is readable by other users; run \`chmod 600 ${path}\``);
+				throw new Error(`${path} is accessible by other users; run \`chmod 600 ${path}\``);
 		}
-		text = readFileSync(fd, "utf8");
+		// PowerShell 5.1 writes UTF-8 with a byte-order mark.
+		text = readFileSync(fd, "utf8").replace(/^\uFEFF/, "");
 	} finally {
 		closeSync(fd);
 	}

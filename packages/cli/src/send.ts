@@ -626,6 +626,8 @@ async function prepare(deps: SendDependencies, url: string, queued: QueuedStop[]
 		return null;
 	}
 	const token = telemetryToken(url, deps.env);
+	// ingest.json named another server between the two reads: the queue waits for the next pass to decide.
+	if (token === null && url.endsWith("/ingest")) return null;
 	// The user removed the token since the session was queued, or Kixel Quest refused it: these are dropped.
 	if (token === null || existsSync(refusal(deps.env, url, token))) {
 		for (const q of queued) settle(q);

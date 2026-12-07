@@ -79,6 +79,8 @@ test("malformed credential files fail loud without repeating the token", () => {
 		[{ ...INGEST, url: "http://ingest.example" }, "not an HTTPS URL"],
 		[{ ...INGEST, url: "https://ingest.example/api" }, "not an origin"],
 		[{ ...INGEST, url: "nope" }, "not a URL"],
+		[{ ...INGEST, url: "https://user:secret@ingest.example" }, "not an origin"],
+		[{ ...INGEST, url: "https://ingest.example/?sig=secret" }, "not an origin"],
 	] as const) {
 		for (const read of [() => ingestTarget(host({ ingest: value })), () => queryTarget(host({ query: value }))]) {
 			let error: unknown;
@@ -101,10 +103,14 @@ test.skipIf(!posix)("a credential file others can read is refused", () => {
 		const env = host({ ingest: INGEST, query: QUERY });
 		chmodSync(ingestPath(env), mode);
 		chmodSync(queryPath(env), mode);
-		expect(() => ingestTarget(env)).toThrow("readable by other users; run `chmod 600");
-		expect(() => queryTarget(env)).toThrow("readable by other users");
+		expect(() => ingestTarget(env)).toThrow("accessible by other users; run `chmod 600");
+		expect(() => queryTarget(env)).toThrow("accessible by other users");
 	}
 	const env = host({ ingest: INGEST });
 	chmodSync(ingestPath(env), 0o400);
 	expect(ingestTarget(env)).toEqual(INGEST);
+});
+
+test("a credential file written with a UTF-8 byte-order mark reads", () => {
+	expect(ingestTarget(host({ ingest: `\uFEFF${JSON.stringify(INGEST)}` }))).toEqual(INGEST);
 });

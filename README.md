@@ -2129,8 +2129,8 @@ keeping its worst, with its failure message cut to 16 KiB, and each benchmark
 point of every `metrics.json` measured at `GITHUB_SHA`, a measure sampled twice
 keeping its later point in file and path order. A run too large for one post goes in several.
 
-It authenticates with the host's ingest token in `QUEST_INGEST_TOKEN` or
-`ingest.json` when set, as on a self-hosted queue runner, else with the job's OIDC token for the
+It authenticates with the host's ingest token in `QUEST_INGEST_TOKEN`, or in
+`ingest.json` when the job sets neither ingest variable, as on a self-hosted queue runner, else with the job's OIDC token for the
 audience `kixel.quest/ci`, which Kixel Quest takes only for that run attempt. It
 checks everything before sending anything and exits 1 when a report cannot be
 read or the server refuses a post, so a workflow that must not fail for it
@@ -3273,8 +3273,9 @@ service-specific environment. A token in `QUEST_INGEST_TOKEN` needs
 `QUEST_INGEST_URL`, and `QUEST_INGEST_URL` alone means no ingest token (as for
 `quest ci post` with the job's OIDC token, or a host that only queries), never
 the file's. On Linux and macOS the file must be the user's own and readable by
-no one else (`chmod 600`), or every reader fails; on Windows its access rests
-on the profile directory's default owner-only ACL. Records queued for a
+no one else (`chmod 600`), or every reader fails; on Windows, where nothing checks its access, it relies on the user profile's
+default owner-only ACL, so a custom `XDG_CONFIG_HOME` there must be a directory
+only the user can read. Records queued for a
 destination the sender does not post to wait, and the next stop says so once.
 
 `quest setup` installs `Stop`, `SubagentStop`, and `SessionEnd` hooks for Claude
