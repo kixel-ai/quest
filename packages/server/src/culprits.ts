@@ -6,7 +6,7 @@ import { recordedRisk, recordedSize } from "@kixel-ai/quest-core/core";
 import { type ObjectValue } from "@kixel-ai/quest-core/github/client";
 import { type Connection, insert, rows } from "./shared/clickhouse";
 
-/** PR `number` of the repository with ID `repository`, as its installation reads it, or null when GitHub answers 404. */
+/** PR `number` of the repository with ID `repository`, as its installation reads it, or null when it has none. */
 export type ReadPull = (repository: number, number: number, installation: number) => Promise<ObjectValue | null>;
 
 /** The culprit_pulls row for what GitHub answered of PR `number`. */

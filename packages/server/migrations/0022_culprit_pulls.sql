@@ -13,7 +13,7 @@ CREATE TABLE IF NOT EXISTS culprit_pulls (
 ORDER BY (repository_id, number)
 COMMENT 'Culprit PRs read from GitHub because no merged pulls row held them; read by v_folded_breakages';
 
--- 0020's fold, falling back to the culprit's looked-up record after its local PR row, and leaving out a culprit link
+-- 0020's fold, falling back to the culprit's read record where reports carry none, and leaving out a culprit link
 -- GitHub answered with no PR, as the host's sender did.
 CREATE OR REPLACE VIEW v_folded_breakages AS
 WITH
@@ -29,7 +29,10 @@ WITH
 			sender, ingested_at, toDateTime64(0, 9, 'UTC') AS corrected_at
 		FROM v_breakage_references
 		-- Only an explicit pair target can also suppress named reports of that pair.
-		WHERE state = 'admitted' AND (NOT {corrected:Bool} OR (
+		-- A link to no PR is left out before folding, so it never displaces another report of its incident.
+		WHERE state = 'admitted'
+			AND (repository_id, culprit) NOT IN (SELECT repository_id, number FROM culprit_pulls FINAL WHERE missing)
+			AND (NOT {corrected:Bool} OR (
 			NOT arrayExists(key -> key IN (SELECT key FROM v_breakage_override_effects),
 				[(row_key, false), (row_key, true)])
 			AND pair_key NOT IN (SELECT source FROM v_latest_breakage_overrides WHERE source.2 = '')
@@ -103,7 +106,8 @@ SELECT
 	coalesce(tupleElement(arrayFirst(x -> tupleElement(x, 1) IS NOT NULL, f.held), 1), c.merged_at, u.merged_at)
 		AS culprit_merged,
 	coalesce(tupleElement(arrayFirst(x -> tupleElement(x, 2) IS NOT NULL, f.held), 2), u.tier) AS culprit_tier,
-	coalesce(tupleElement(arrayFirst(x -> tupleElement(x, 3) IS NOT NULL, f.held), 3), c.size, u.size) AS culprit_size,
+	-- A read row exists only where the local row had not merged, so its size is the later one.
+	coalesce(tupleElement(arrayFirst(x -> tupleElement(x, 3) IS NOT NULL, f.held), 3), u.size, c.size) AS culprit_size,
 	tupleElement(arrayFirst(x -> notEmpty(tupleElement(x, 4)), f.held), 4) AS culprit_writers,
 	tupleElement(arrayFirst(x -> notEmpty(tupleElement(x, 5)), f.held), 5) AS culprit_reviewers,
 	names[f.owner_repository_id] AS fix_repository, f.owner_repository_id AS fix_repository_id,
@@ -113,8 +117,8 @@ SELECT
 	tupleElement(tupleElement(f.owner, 3), 2) AS replaces, f.first_at AS at
 FROM culprits AS f
 LEFT JOIN v_pulls AS c ON c.repository_id = f.repository_id AND c.number = f.chosen
-LEFT JOIN (SELECT * FROM culprit_pulls FINAL) AS u ON u.repository_id = f.repository_id AND u.number = f.chosen
-WHERE NOT u.missing;
+LEFT JOIN (SELECT * FROM culprit_pulls FINAL WHERE NOT missing) AS u
+	ON u.repository_id = f.repository_id AND u.number = f.chosen;
 
 CREATE OR REPLACE VIEW v_reported_breakages AS
 SELECT * FROM v_folded_breakages(corrected = false)

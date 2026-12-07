@@ -91,11 +91,14 @@ export async function github(id: number, pem: string) {
 		if (!response.ok) throw new Error(`read ref: HTTP ${response.status}`);
 		return string(object(object(await response.json()).object).sha);
 	}
-	/** PR `number` of the repository with ID `repository`, by ID like {@link tip}, or null when GitHub answers 404. */
+	/** PR `number` of the repository with ID `repository`, by ID like {@link tip}, or null when the readable repository has none. */
 	async function pull(repository: number, number: number, installation: number) {
-		const response = await request(`/repositories/${repository}/pulls/${number}`, "GET", await token(installation));
+		const credential = await token(installation);
+		const response = await request(`/repositories/${repository}/pulls/${number}`, "GET", credential);
 		if (response.status === 404) {
 			await response.body?.cancel();
+			// GitHub answers 404 for a repository the installation lost too; only a readable one proves the PR missing.
+			await get(`/repositories/${repository}`, credential);
 			return null;
 		}
 		if (!response.ok) throw new Error(`read PR: HTTP ${response.status}`);
