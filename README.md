@@ -2521,8 +2521,10 @@ it, it joins the findings later prompts list as settled, and it no longer holds
 the head, which passes once nothing else does. An upheld medium finding stays
 open. Any disputed high or irreversible finding, upheld or dismissed, and any
 redesign flag print `next decide` with the ruling and lock the branch at once,
-whatever its round; an attested `--accept` settles such a hand-back even when
-no finding is left open. The first round never cross-checks, and a `--harness` run
+whatever its round; until an attested `--accept` settles it, even with no
+finding left open, a later run of the same head that cross-checks nothing keeps
+it. A cross-check that fails or replies unusably disputes nothing, leaving its
+peer's findings open. The first round never cross-checks, and a `--harness` run
 alone has no peer to check against. Each cross-check is queued as reviewing and each
 tiebreaker session as advising, and the branch keeps every ruling in its saved
 review state.

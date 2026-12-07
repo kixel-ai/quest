@@ -3984,9 +3984,7 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 		}
 		// The tiebreaker's closed findings are settled already, so only the rest are accepted, along with a tiebreaker's
 		// hand-back of this head, as a redesign flag with every finding closed.
-		const latest = prior?.tiebreaks?.at(-1);
-		const handedBack =
-			latest?.decide === true && latest.head === head && latest.accepted === undefined ? latest : undefined;
+		const handedBack = handBack(tiebreaks, head);
 		if (last.every((round) => openFindings(round).length === 0) && handedBack === undefined)
 			throw new ReviewInputError(`no finding is open on ${head}, so there is nothing to accept`);
 		const accepted = last.flatMap((round) =>
@@ -4141,6 +4139,9 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 		tiebreaks = [...tiebreaks, tiebreak];
 		done = done.map((each, r) => closeRuled(each, tiebreak, r));
 	}
+	// A run that cross-checks nothing, as a rerun of the unchanged head, keeps the head's pending hand-back, so only an
+	// attested --accept passes it.
+	const holding = tiebreak ?? handBack(tiebreaks, head);
 	const after = tallied(
 		tallies,
 		done.map((each, i) => ({ round: each.round, settles: seats[i]!.session })),
@@ -4175,7 +4176,7 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 	const gate: Checkpoint = {
 		...checkpoint,
 		round,
-		...((locks(rounds, round, checkpoint.unlockedUntilRound) || tiebreak?.decide === true) && {
+		...((locks(rounds, round, checkpoint.unlockedUntilRound) || holding?.decide === true) && {
 			lockedAtRound: round,
 		}),
 	};
@@ -4205,7 +4206,7 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 		base,
 		sized,
 		checkpoint: { round, until: checkpoint.unlockedUntilRound },
-		...(tiebreak && { tiebreak }),
+		...(holding && { tiebreak: holding }),
 		...(pull && { pull }),
 		...(localOnly !== undefined && { localOnly }),
 		...(contributor && { body: contributor.body }),
@@ -4262,6 +4263,12 @@ function remembered(past: Past[], rounds: Round[]): Past[] {
 		for (const { number: _, disposition, ...finding } of round.earlier?.findings ?? [])
 			if (disposition === "refuted" && !all.some(same(finding))) all.push({ ...finding, disposition });
 	return all;
+}
+
+/** The tiebreaker's hand-back of `head` the maintainer has not accepted, if the branch's latest ruling is one. */
+function handBack(tiebreaks: Tiebreak[], head: string): Tiebreak | undefined {
+	const latest = tiebreaks.at(-1);
+	return latest?.decide === true && latest.head === head && latest.accepted === undefined ? latest : undefined;
 }
 
 /** No tiebreaker could rule on the findings the seats dispute: an outage, since no disputed finding goes unruled. */
@@ -4383,6 +4390,8 @@ async function crossCheck(
 					prompt: crossPrompt({ context, own: lists[r]!, peer, responses }),
 					who: "cross-checking reviewer",
 					task: "judge its peer's findings",
+					// A failed turn, as on a dropped connection, is a failed check that disputes nothing, not a failed run.
+					failover: true,
 					parse: (value) => parseCross(value, ids),
 					spent,
 					signal,

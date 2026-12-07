@@ -125,7 +125,7 @@ const logged = (call) => {
  * FAKE_LIMITED to the harnesses and models it lists, comma-separated, so one
  * reviewer fails while the next runs. FAKE_QUOTED fails Claude Code's findings
  * turn with a reply that only quotes a limit's message. FAKE_REPLY replaces the
- * findings reply. FAKE_HANG_CLAUDE and FAKE_HANG_CODEX name FIFOs that a hanging reviewer signals on before its
+ * findings reply. FAKE_CROSS_CRASH crashes Claude Code's cross-check turn. FAKE_HANG_CLAUDE and FAKE_HANG_CODEX name FIFOs that a hanging reviewer signals on before its
  * peer reports a limit. FAKE_HANG saves the first Codex attempt's PID and lets later turns run. With both Codex
  * flags set, Claude also signals on the .waiting FIFO so its findings turn arrives before Codex publishes readiness.
  */
@@ -187,6 +187,11 @@ if (fake("FAKE_LIMITED") && findingsTurn) {
 		console.log(JSON.stringify({ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: 1900000000 } }));
 	}
 	result({ session_id: sessionId, is_error: true, result: "You've hit your weekly limit · resets Nov 5, 3pm (UTC)" });
+	process.exit(1);
+}
+// A cross-check turn that crashes without a login or limit error, as on a dropped connection.
+if (process.env.FAKE_CROSS_CRASH && stdin.includes("<peer-findings>")) {
+	console.error("socket hang up");
 	process.exit(1);
 }
 const usage = { input_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 0 };
@@ -530,6 +535,7 @@ export function setup(
 		"FAKE_CUT",
 		"FAKE_CROSS",
 		"FAKE_TIEBREAK",
+		"FAKE_CROSS_CRASH",
 		"ANTIGRAVITY_CONVERSATION_ID",
 	]) {
 		stubEnv(name, undefined);

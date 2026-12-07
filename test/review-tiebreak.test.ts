@@ -233,6 +233,35 @@ agyFakes("a redesign hands back and blocks passing even once every finding is di
 	expect(github.posts.at(-1)!.runs[0]!.outcome).toBe("findings open");
 });
 
+agyFakes("a same-head rerun keeps an unaccepted redesign hand-back holding the head", async () => {
+	const { s, github, second, responses } = await twoRounds(MEDIUM, {
+		FAKE_CROSS: JSON.stringify({ A1: "refute", B1: "refute" }),
+		FAKE_TIEBREAK: JSON.stringify({ redesign: { needed: true, reason: "Rounding belongs in the caller." } }),
+	});
+	expect(second.code, second.stderr).toBe(0);
+	// The user unlocks the checkpoint and reruns the unchanged head, which replays both clean rounds.
+	stubEnv("QUEST_USER_ASKED", "1");
+	const rerun = await quest("--root", s.repo, "review", "--size", "M", "--json", "--responses", responses);
+	expect(rerun.code, rerun.stderr).toBe(0);
+	const out = JSON.parse(rerun.stdout);
+	expect(crossChecks(s.calls())).toHaveLength(2);
+	expect(out.tiebreak).toMatchObject({ decide: true, redesign: { needed: true } });
+	expect(out.next).toContain("redesign: Rounding belongs in the caller.");
+	expect(github.posts.at(-1)!.runs[0]!.outcome).toBe("findings open");
+	expect(github.statuses.at(-1)).not.toMatchObject({ state: "success" });
+});
+
+agyFakes("a cross-check turn that crashes is a failed check, not a failed run", async () => {
+	const { s, second } = await twoRounds(MEDIUM, { FAKE_CROSS_CRASH: "1" });
+	expect(second.code, second.stderr).toBe(0);
+	const out = JSON.parse(second.stdout);
+	const failed = out.tiebreak.checks.filter((check: { failed?: string }) => check.failed !== undefined);
+	expect(failed).toMatchObject([{ harness: "claude", session: null, failed: expect.stringContaining("claude") }]);
+	expect(out.tiebreak.advisor).toBeNull();
+	expect(out.next).toStartWith("next respond");
+	expect(tiebreaks(s.calls())).toHaveLength(0);
+});
+
 agyFakes("with neither Neon nor Fable able to run, a disputed finding stops the run as an outage", async () => {
 	// agy offline, and Fable's login rejected.
 	const { s, second } = await twoRounds(MEDIUM, {
