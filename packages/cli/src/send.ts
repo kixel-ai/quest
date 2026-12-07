@@ -575,15 +575,32 @@ interface Pass {
 	notes: string[];
 }
 
+// Where stops queued for `queuedFor` post: the production Worker's backlog moves to configured ingest, and `prepare`
+// holds back any other mismatch.
+const routeFor = (queuedFor: string, current: string) =>
+	queuedFor.endsWith("/ingest") || current.endsWith("/ingest") ? current : queuedFor;
+
 async function sendOnce(deps: SendDependencies, dir: string): Promise<Sent[]> {
 	const out: Pass = { sent: [], failures: [], notes: [] };
 	let due = false;
-	for (const [url, records] of queuedByUrl(dir)) {
+	const queued = queuedByUrl(dir);
+	// Each upload group's stops from every queue posting there, since a session's copies queued before and after
+	// cutover upload in separate passes, and each must name the PR either recorded.
+	const current = telemetryUrl(deps.env);
+	const copies = new Map<string, QueuedStop[]>();
+	for (const [queuedFor, stops] of queued) {
+		const url = routeFor(queuedFor, current);
+		for (const q of stops) {
+			const id = groupId({ ...q.pending, url });
+			copies.set(id, [...(copies.get(id) ?? []), q]);
+		}
+	}
+	for (const [url, records] of queued) {
 		try {
 			const ready = await prepare(deps, url, records, out);
 			if (ready) {
 				due = true;
-				await sendTo(deps, dir, ready, out);
+				await sendTo(deps, dir, ready, out, copies);
 			}
 		} catch (error) {
 			// One Kixel Quest's failure never holds back another's records.
@@ -602,6 +619,8 @@ function ownerRepo(name: string): Repository {
 
 interface Prepared {
 	url: string;
+	/** Where the hook queued these stops, which a retry keeps so a moved stop still waits on a refused ingest token. */
+	queuedFor: string;
 	token: string;
 	client: GitHub;
 	/** Each group's repository, with the GitHub ID its name resolved to when its sessions' PR was found or now. */
@@ -619,8 +638,7 @@ async function prepare(
 	out: Pass,
 ): Promise<Prepared | null> {
 	const { sent, failures, notes } = out;
-	const current = telemetryUrl(deps.env);
-	const url = queuedFor.endsWith("/ingest") || current.endsWith("/ingest") ? current : queuedFor;
+	const url = routeFor(queuedFor, telemetryUrl(deps.env));
 	const retargeted = queuedFor !== url;
 	const token = telemetryToken(url, deps.env, queuedFor);
 	if (retargeted && token === null) {
@@ -753,11 +771,17 @@ async function prepare(
 	}
 	if (resolved.size === 0) return null;
 	const since = Math.min(...[...resolved.values()].flatMap(({ group }) => group.map(({ pending }) => pending.start)));
-	return { url, token, client, groups: resolved, since, failed, refuseAll };
+	return { url, queuedFor, token, client, groups: resolved, since, failed, refuseAll };
 }
 
-async function sendTo(deps: SendDependencies, dir: string, ready: Prepared, out: Pass): Promise<void> {
-	const { url, token, client, groups, since, failed, refuseAll } = ready;
+async function sendTo(
+	deps: SendDependencies,
+	dir: string,
+	ready: Prepared,
+	out: Pass,
+	copies: Map<string, QueuedStop[]>,
+): Promise<void> {
+	const { url, queuedFor, token, client, groups, since, failed, refuseAll } = ready;
 	const { sent, notes } = out;
 	let sessions: Session[] | null;
 	try {
@@ -833,10 +857,13 @@ async function sendTo(deps: SendDependencies, dir: string, ready: Prepared, out:
 						: reviewed.pull;
 				return { ...reviewed, pull, origin: here };
 			};
+			const queuedCopies = bySession(copies.get(id) ?? []);
 			const pins: Pins = new Map(
-				[...bySession(group)].flatMap(([name, pending]) =>
-					pending.reviewed ? [[name, pinned(pending.reviewed)] as const] : [],
-				),
+				[...bySession(group)].flatMap(([name, own]) => {
+					const copy = queuedCopies.get(name);
+					const pending = recorded(copy) && !recorded(own) ? copy! : own;
+					return pending.reviewed ? [[name, pinned(pending.reviewed)] as const] : [];
+				}),
 			);
 			const repositories = new Set([here, key(repository)]);
 			const started = await currentStarts(current, exported, (harness, session) =>
@@ -998,7 +1025,12 @@ async function sendTo(deps: SendDependencies, dir: string, ready: Prepared, out:
 					// Give the harness another pass to finish writing. Keep this per stop so a new hook event
 					// always gets a fresh read, and a corrupt line cannot force resends indefinitely.
 					if (!q.retriedRead) {
-						writeObject(q.path, { ...q.pending, read: from, retriedRead: true } satisfies PendingFile);
+						writeObject(q.path, {
+							...q.pending,
+							url: queuedFor,
+							read: from,
+							retriedRead: true,
+						} satisfies PendingFile);
 						continue;
 					}
 					exhausted.add(unread);
