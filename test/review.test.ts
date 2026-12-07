@@ -418,14 +418,15 @@ fakes.each([
 		const result = await quest("--root", s.repo, "review");
 		expect(result.stderr).toContain(message);
 		expect(result.code).toBe(3);
-		// A rejected login fails the run, with no fallback seat. The failing seat's status check may pass, and the
-		// first turn to fail stopped the other seat before it resumed. That seat runs its own status check concurrently, so the abort may stop it before its CLI
-		// logs, or before it spawns at all.
+		// A rejected login fails the run, with no fallback seat. The failing seat's status check may pass, and it never
+		// resumes after its first turn failed. The other seat runs concurrently, so the abort may stop it before its CLI
+		// logs, before it spawns at all, or after it resumed; only the rejected seat's turns are asserted on.
 		const calls = s.calls();
 		const checks = calls.filter((c) => effortOf(c) === null).length;
 		expect(checks).toBeGreaterThanOrEqual(1);
 		expect(checks).toBeLessThanOrEqual(2);
-		const turns = calls.filter((c) => effortOf(c) !== null);
+		// Codex's turns run `codex exec`, and Claude Code's never do.
+		const turns = calls.filter((c) => effortOf(c) !== null && (c.argv[0] === "exec") === (fails === "codex"));
 		expect(turns.length).toBeGreaterThanOrEqual(1);
 		expect(turns.every((c) => !c.argv.includes("--resume") && !c.argv.includes("resume"))).toBe(true);
 	},
