@@ -30,8 +30,10 @@ WITH
 		FROM v_breakage_references
 		-- Only an explicit pair target can also suppress named reports of that pair.
 		-- A link to no PR is left out before folding, so it never displaces another report of its incident.
+		-- The reported view keeps it, so the override command can still correct it.
 		WHERE state = 'admitted'
-			AND (repository_id, culprit) NOT IN (SELECT repository_id, number FROM culprit_pulls FINAL WHERE missing)
+			AND (NOT {corrected:Bool}
+				OR (repository_id, culprit) NOT IN (SELECT repository_id, number FROM culprit_pulls FINAL WHERE missing))
 			AND (NOT {corrected:Bool} OR (
 			NOT arrayExists(key -> key IN (SELECT key FROM v_breakage_override_effects),
 				[(row_key, false), (row_key, true)])
@@ -106,8 +108,10 @@ SELECT
 	coalesce(tupleElement(arrayFirst(x -> tupleElement(x, 1) IS NOT NULL, f.held), 1), c.merged_at, u.merged_at)
 		AS culprit_merged,
 	coalesce(tupleElement(arrayFirst(x -> tupleElement(x, 2) IS NOT NULL, f.held), 2), u.tier) AS culprit_tier,
-	-- A read row exists only where the local row had not merged, so its size is the later one.
-	coalesce(tupleElement(arrayFirst(x -> tupleElement(x, 3) IS NOT NULL, f.held), 3), u.size, c.size) AS culprit_size,
+	-- The read size is the later one only while the read merge is one the local row has yet to record.
+	coalesce(tupleElement(arrayFirst(x -> tupleElement(x, 3) IS NOT NULL, f.held), 3),
+		if(u.merged_at IS NOT NULL AND c.merged_at IS NULL, coalesce(u.size, c.size), coalesce(c.size, u.size)))
+		AS culprit_size,
 	tupleElement(arrayFirst(x -> notEmpty(tupleElement(x, 4)), f.held), 4) AS culprit_writers,
 	tupleElement(arrayFirst(x -> notEmpty(tupleElement(x, 5)), f.held), 5) AS culprit_reviewers,
 	names[f.owner_repository_id] AS fix_repository, f.owner_repository_id AS fix_repository_id,
@@ -127,3 +131,73 @@ COMMENT 'Admitted breakage reports folded by repository ID before maintainer dec
 CREATE OR REPLACE VIEW v_breakages AS
 SELECT * FROM v_folded_breakages(corrected = true)
 COMMENT 'Escaped bugs folded from admitted breakage reports and maintainer decisions, by repository ID';
+
+-- 0017's cells, counting a read culprit's landing beside its escape.
+CREATE OR REPLACE VIEW v_model_cells AS
+WITH
+	(SELECT aliases FROM v_alias_lookup) AS aliases,
+	-- Reviews resolve by the ID their post carried, else by the name as of when it was read.
+	rounds AS (
+		SELECT id, unresolved, number,
+			uniqExactIf((harness, session, round), seat != 'shadow') AS rounds,
+			sumIf(findings, round = 1 AND seat != 'shadow') AS first_round_findings
+		FROM v_review_rounds
+		GROUP BY id, unresolved, number
+	),
+	reviewed AS (
+		SELECT DISTINCT if(repository_id != 0, repository_id, tupleElement(arrayLast(x -> tupleElement(x, 1) <= named_at, aliases[repository]), 2)) AS id, if(id = 0, repository, '') AS unresolved, number FROM review_runs FINAL
+	),
+	-- A culprit read from GitHub because no merged pulls row held it lands at its read merge, so its escape counts
+	-- against its own landing.
+	mature AS (
+		SELECT repository, repository_id, number, landed_at FROM v_landed WHERE landed_at <= now64(3) - INTERVAL 7 DAY
+		UNION ALL
+		SELECT '' AS repository, repository_id, number, assumeNotNull(merged_at) AS landed_at
+		FROM culprit_pulls FINAL
+		WHERE NOT missing AND merged_at IS NOT NULL AND merged_at <= now64(3) - INTERVAL 7 DAY
+			AND (repository_id, number) NOT IN (SELECT repository_id, number FROM v_landed)
+	),
+	-- Each culprit PR found within 7 days of landing, once however many breakages name it.
+	escaped AS (
+		SELECT DISTINCT b.repository_id AS repository_id, b.culprit AS number FROM v_breakages AS b
+		INNER JOIN mature AS l ON l.repository_id = b.repository_id AND l.number = b.culprit
+		WHERE b.at BETWEEN l.landed_at AND l.landed_at + INTERVAL 7 DAY
+	),
+	cells AS (
+		SELECT size, role, model, effort, count() AS sessions, sum(cost) AS cost, min(cost_complete) AS cost_complete
+		FROM v_priced_sessions
+		WHERE model IS NOT NULL
+		GROUP BY size, role, model, effort
+	),
+	-- Each PR a cell worked on once across its repository's names.
+	worked AS (
+		SELECT DISTINCT size, role, model, effort, repository_id, if(repository_id = 0, repository, '') AS unresolved, number
+		FROM v_session_pulls
+		WHERE model IS NOT NULL
+	),
+	per_pull AS (
+		SELECT w.size AS size, w.role AS role, w.model AS model, w.effort AS effort, count() AS pulls,
+			countIf((w.repository_id, w.unresolved, w.number) IN reviewed) AS reviewed_pulls,
+			if(reviewed_pulls = 0, NULL,
+				avgIf(ifNull(r.rounds, 0), (w.repository_id, w.unresolved, w.number) IN reviewed)) AS rounds_per_pull,
+			if(reviewed_pulls = 0, NULL,
+				avgIf(ifNull(r.first_round_findings, 0), (w.repository_id, w.unresolved, w.number) IN reviewed))
+				AS first_round_findings_per_pull,
+			countIf((w.repository_id, w.unresolved, w.number) IN (
+				SELECT repository_id, if(repository_id = 0, repository, ''), number FROM mature
+			)) AS merged_7d,
+			countIf((w.repository_id, w.number) IN escaped) AS escaped_7d
+		FROM worked AS w
+		LEFT JOIN rounds AS r ON r.id = w.repository_id AND r.unresolved = w.unresolved AND r.number = w.number
+		GROUP BY size, role, model, effort
+	)
+SELECT
+	c.size AS size, c.role AS role, c.model AS model, c.effort AS effort, c.sessions AS sessions, c.cost AS cost,
+	c.cost_complete AS cost_complete, c.cost / c.sessions AS cost_per_session, c.cost_complete AS cost_per_session_complete,
+	p.pulls AS pulls, p.reviewed_pulls AS reviewed_pulls, p.rounds_per_pull AS rounds_per_pull,
+	p.first_round_findings_per_pull AS first_round_findings_per_pull, p.merged_7d AS merged_7d,
+	p.escaped_7d AS escaped_7d, if(p.merged_7d = 0, NULL, p.escaped_7d / p.merged_7d) AS escaped_rate_7d
+FROM cells AS c
+LEFT JOIN per_pull AS p
+	ON p.size = c.size AND p.role = c.role AND p.model = c.model AND p.effort = c.effort
+COMMENT 'Cost, review rounds and first-round findings per reviewed PR, and 7-day escaped-bug rate from trusted landing by (size, role, model, effort)';

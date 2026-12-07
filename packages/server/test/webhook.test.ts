@@ -10,7 +10,7 @@ import { writeTree } from "../src/shared/tree";
 import { routes } from "../src/main";
 import { ingestTokens } from "../src/auth";
 import { startClickHouse, type TestServer } from "./clickhouse";
-import { admit, repositoryId, sha } from "./seed";
+import { admit, repositoryId, session, sha } from "./seed";
 
 let server: TestServer;
 let db: Connection;
@@ -294,7 +294,7 @@ test("a merged fix's culprit no merged PR row holds is read from GitHub once, ou
 	// #61 merged before the App saw org/c, #62 is an issue, and #63 merged where the webhook recorded it.
 	culpritPulls.set(`${id}#61`, {
 		number: 61,
-		merged_at: "2026-04-01T00:00:00Z",
+		merged_at: "2026-04-04T00:00:00Z",
 		body: `## Models\n\n- Size: L\n\n## Review\n\n- Head: ${"a".repeat(40)}\n- Risk: high, \`schema\`\n- Classified: medium by default\n`,
 	});
 	culpritPulls.set(`${id}#62`, null);
@@ -326,10 +326,15 @@ test("a merged fix's culprit no merged PR row holds is read from GitHub once, ou
 			{ param_repository: repository },
 		);
 	const expected = [
-		{ culprit: 61, merged: "2026-04-01 00:00:00.000", tier: "high", size: "L", days_to_find: 9 },
+		{ culprit: 61, merged: "2026-04-04 00:00:00.000", tier: "high", size: "L", days_to_find: 6 },
 		{ culprit: 63, merged: "2026-04-05 00:00:00.000", tier: null, size: "S", days_to_find: 5 },
 	];
 	expect(await bugs()).toEqual(expected);
+	// The read merge is its landing for routing, so the escape six days later counts against it.
+	await insert(db, "sessions", [session({ repository, pulls: [61], model: "recovered-cell" })]);
+	expect(await rows(db, "SELECT merged_7d, escaped_7d FROM v_model_cells WHERE model = 'recovered-cell'")).toEqual([
+		{ merged_7d: 1, escaped_7d: 1 },
+	]);
 	// Another fix naming the same culprits, and a redelivery of the first, read nothing more.
 	expect((await deliver("pull_request", merge(71, `## Caused by\n${body}`), "unindexed-again")).status).toBe(204);
 	expect((await deliver("pull_request", merge(70, `## Caused by\n${body}`), "unindexed")).status).toBe(204);
