@@ -167,6 +167,29 @@ function maskRust(source: string, maskStrings: boolean): string {
 				continue;
 			}
 		}
+		// Char or byte-char literal (e.g. `'"'`, `b'"'`, `'\''`, `'\u{22}'`), without misreading lifetimes like `'a`.
+		if (ch === "'") {
+			let j = i + 1;
+			if (chars[j] === "\\") {
+				j++;
+				if (chars[j] === "u" && chars[j + 1] === "{") {
+					j += 2;
+					while (j < chars.length && /[0-9a-fA-F_]/.test(chars[j]!)) j++;
+					if (chars[j] === "}") j++;
+				} else if (chars[j] === "x") {
+					j += 3;
+				} else if (j < chars.length && chars[j] !== "\n") {
+					j++;
+				}
+			} else if (j < chars.length && chars[j] !== "'" && chars[j] !== "\n" && chars[j] !== "\r") {
+				j++;
+			}
+			if (chars[j] === "'") {
+				if (maskStrings) blank(i + 1, j);
+				i = j + 1;
+				continue;
+			}
+		}
 		// Normal string literal
 		if (ch === '"') {
 			const bodyStart = i + 1;
@@ -222,7 +245,7 @@ function lintRustSource(rel: string, text: string, findings: LintFinding[]): voi
 	const noCommentsOrStrings = maskRust(text, true);
 	const noComments = maskRust(text, false);
 
-	for (const match of noCommentsOrStrings.matchAll(/#\s*\[\s*doc\s*\([^)\]]*\bhidden\b/g)) {
+	for (const match of noCommentsOrStrings.matchAll(/\bdoc\s*\(\s*hidden\b/g)) {
 		findings.push({
 			path: rel,
 			line: lineOf(noCommentsOrStrings, match.index!),

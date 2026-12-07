@@ -129,29 +129,28 @@ let
             package = lib.mkDefault rustToolchain;
           };
           # Invoke Biome without treefmt-nix's generated `--config-path` so Biome discovers the checkout's biome.jsonc.
-          settings.formatter.biome = lib.mkIf tsBiome (
-            lib.mkDefault {
-              command = pkgs.lib.getExe pkgs.biome;
-              options = [
-                "format"
-                "--write"
-                "--no-errors-on-unmatched"
-              ];
-              includes = [
-                "*.js"
-                "*.ts"
-                "*.mjs"
-                "*.mts"
-                "*.cjs"
-                "*.cts"
-                "*.jsx"
-                "*.tsx"
-                "*.json"
-                "*.jsonc"
-                "*.css"
-              ];
-            }
-          );
+          # Apply `mkDefault` per field so a repo can customize e.g. `excludes` without dropping `command` or `options`.
+          settings.formatter.biome = lib.mkIf tsBiome {
+            command = lib.mkDefault (pkgs.lib.getExe pkgs.biome);
+            options = lib.mkDefault [
+              "format"
+              "--write"
+              "--no-errors-on-unmatched"
+            ];
+            includes = lib.mkDefault [
+              "*.js"
+              "*.ts"
+              "*.mjs"
+              "*.mts"
+              "*.cjs"
+              "*.cts"
+              "*.jsx"
+              "*.tsx"
+              "*.json"
+              "*.jsonc"
+              "*.css"
+            ];
+          };
           programs.ruff-format.enable = lib.mkIf pythonRuff (lib.mkDefault true);
         }).config.build.wrapper;
 

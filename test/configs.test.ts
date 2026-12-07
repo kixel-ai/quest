@@ -45,7 +45,7 @@ test("init --configs auto-detects languages, refuses unmanaged files without --f
 	writeFileSync(join(dir, "tsconfig.json"), '{ "extends": "./.quest/tsconfig.json" }\n');
 	mkdirSync(join(dir, ".github", "workflows"), { recursive: true });
 	writeFileSync(join(dir, ".editorconfig"), "root = true\n");
-	writeFileSync(join(dir, ".gitattributes"), "*.bat text eol=crlf\n");
+	writeFileSync(join(dir, ".gitattributes"), "* text=auto\n*.bat text eol=crlf\n");
 
 	// Having `.quest/large-files.allow` alone must NOT opt the repository into managed configs.
 	mkdirSync(join(dir, ".quest"), { recursive: true });
@@ -187,7 +187,10 @@ test("lintRepo catches em dashes, oversized/compiled binaries, allowlist errors,
 			`// bad ${emDash} dash`,
 			"#[doc(hidden)]",
 			"// #[doc(hidden)] in comment is ignored",
+			"#![doc(hidden)]",
+			'#[cfg_attr(feature = "x", doc(hidden))]',
 			"pub fn nope(ctx: &mut Ctx) {",
+			"    let _ = '\"';",
 			'    let _ = env!("CARGO_MANIFEST_DIR");',
 			"    let _ = include_str!(concat!(",
 			'        env!("CARGO_MANIFEST_DIR"),',
@@ -218,11 +221,13 @@ test("lintRepo catches em dashes, oversized/compiled binaries, allowlist errors,
 	expect(formatted.some((f) => f.includes("demo.lock"))).toBe(false);
 	expect(formatted.some((f) => f.includes("src/lib.rs:2: #[doc(hidden)] is forbidden"))).toBe(true);
 	expect(formatted.some((f) => f.includes("src/lib.rs:3:"))).toBe(false);
-	expect(formatted.some((f) => f.includes("src/lib.rs:5:") && f.includes("CARGO_MANIFEST_DIR"))).toBe(true);
-	expect(formatted.some((f) => f.includes("src/lib.rs:7:"))).toBe(false);
+	expect(formatted.some((f) => f.includes("src/lib.rs:4: #[doc(hidden)] is forbidden"))).toBe(true);
+	expect(formatted.some((f) => f.includes("src/lib.rs:5: #[doc(hidden)] is forbidden"))).toBe(true);
+	expect(formatted.some((f) => f.includes("src/lib.rs:8:") && f.includes("CARGO_MANIFEST_DIR"))).toBe(true);
 	expect(formatted.some((f) => f.includes("src/lib.rs:10:"))).toBe(false);
-	expect(formatted.some((f) => f.includes("src/lib.rs:11:"))).toBe(false);
-	expect(formatted.some((f) => f.includes("src/lib.rs:12:") && f.includes("set_var/remove_var"))).toBe(true);
+	expect(formatted.some((f) => f.includes("src/lib.rs:13:"))).toBe(false);
+	expect(formatted.some((f) => f.includes("src/lib.rs:14:"))).toBe(false);
+	expect(formatted.some((f) => f.includes("src/lib.rs:15:") && f.includes("set_var/remove_var"))).toBe(true);
 	expect(formatted.some((f) => f.includes("Cargo.toml:8: tracked [patch] overrides are forbidden"))).toBe(true);
 	expect(formatted.some((f) => f.includes(".cargo/config.toml:1: tracked .cargo/config.toml `paths`"))).toBe(true);
 	expect(formatted.some((f) => f.includes("huge.bin:") && f.includes("over the"))).toBe(true);
@@ -255,10 +260,13 @@ test("quest new bootstraps a full Rust+TS+Python repo (and fresh .git clone) pas
 	expect(written).toContain(".quest/tsconfig.json");
 	expect(written).toContain("test/index.test.ts");
 	expect(written).toContain("pyproject.toml");
+	expect(written).toContain("uv.lock");
 	expect(written).toContain("src/my_app/py.typed");
 	expect(written).toContain("tests/test_smoke.py");
 	expect(readFileSync(join(dir, "Cargo.toml"), "utf8")).toContain('name = "my-app"');
 	expect(readFileSync(join(dir, "quest.toml"), "utf8")).toContain('shell = ["rust-toolchain.toml"]');
+	expect(readFileSync(join(dir, "quest.toml"), "utf8")).toContain("[setup.uv-sync]");
+	expect(readFileSync(join(dir, "quest.toml"), "utf8")).toContain('after = ["uv-sync"]');
 	expect(readFileSync(join(dir, "quest.toml"), "utf8")).toContain("tsc --emitDeclarationOnly");
 	expect(readFileSync(join(dir, "quest.toml"), "utf8")).not.toContain("quest fmt --fail-on-change");
 

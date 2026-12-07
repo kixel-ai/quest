@@ -200,7 +200,11 @@
                   }
                 );
                 rustDisabledNames = namesOf (fixtureOf rustSrc { rust = false; });
-                tsBiomeFixture = fixtureOf tsBiomeSrc { };
+                tsBiomeFixture = fixtureOf tsBiomeSrc {
+                  fmt = {
+                    settings.formatter.biome.excludes = [ "gen/**" ];
+                  };
+                };
                 tsBiomeNames = namesOf tsBiomeFixture;
                 pyNames = namesOf (fixtureOf pySrc { });
               in
@@ -226,11 +230,13 @@
                 mise --version >/dev/null
                 treefmt --version
                 [ "$(${pkgs.lib.getExe fixture.formatter.${system}} --version)" = "$(treefmt --version)" ]
-                # Treefmt's Biome wrapper must configure Biome without --config-path so Biome discovers the checkout's biome.jsonc.
+                # Treefmt's Biome wrapper must configure Biome without --config-path and preserve defaults when a repo customizes one field.
                 biome_cfg=$(sed -n 's/.*--config-file=\([^ ]*\).*/\1/p' ${
                   tsBiomeFixture.formatter.${system}
                 }/bin/treefmt)
                 [ -n "$biome_cfg" ] && grep -q '^\[formatter\.biome\]' "$biome_cfg"
+                grep -q 'gen/\*\*' "$biome_cfg"
+                grep -q 'command = .*/biome' "$biome_cfg"
                 ! grep -q -- "--config-path" "$biome_cfg"
                 mkdir -p repo/sub
                 cp ${self}/flake.nix ${self}/flake.lock repo/

@@ -163,18 +163,29 @@ run = "bun test"`);
 	}
 
 	if (opts.python) {
-		sections.push(`[tests.py-check]
+		sections.push(`[setup.uv-sync]
+inputs = ["pyproject.toml", "uv.lock"]
+run = """
+if ! grep -q '^include-system-site-packages = true$' .venv/pyvenv.cfg 2>/dev/null; then
+	uv venv --clear --system-site-packages --python "$(command -v python3)"
+fi
+uv sync --locked --no-python-downloads
+"""
+
+[tests.py-check]
 tier = "gate"
 paths = ["**/*.py", "pyproject.toml", "uv.lock"]
+after = ["uv-sync"]
 run = """
 ruff check .
-pyright
+uv run --no-sync pyright --pythonpath .venv/bin/python
 """
 
 [tests.py-test]
 tier = "gate"
 paths = ["**/*.py", "pyproject.toml", "uv.lock"]
-run = "pytest"`);
+after = ["uv-sync"]
+run = "uv run --no-sync python -m pytest"`);
 	}
 
 	return `${sections.join("\n\n")}\n`;
@@ -526,9 +537,7 @@ version = "0.1.0"
 description = ${JSON.stringify(description)}
 requires-python = ">=3.12"
 dependencies = []
-
-[dependency-groups]
-dev = ["ruff", "pyright", "pytest", "pytest-asyncio", "pytest-timeout"]
+# ruff, pyright, and pytest come from quest.lib.mkFlake's Nix dev shell; add project deps with \`uv add\`.
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
@@ -551,6 +560,18 @@ select = ["E", "F", "W", "I", "RUF100"]
 
 [tool.ruff.format]
 quote-style = "double"
+`;
+}
+
+function uvLock(name: string): string {
+	return `version = 1
+revision = 5
+requires-python = ">=3.12"
+
+[[package]]
+name = ${JSON.stringify(name)}
+version = "0.1.0"
+source = { virtual = "." }
 `;
 }
 
@@ -619,6 +640,7 @@ export function scaffoldRepo(directory: string, options: ScaffoldOptions = {}): 
 	if (python) {
 		const pkg = identOf(name);
 		files.set("pyproject.toml", pyprojectToml(name, description));
+		files.set("uv.lock", uvLock(name));
 		files.set(`src/${pkg}/__init__.py`, `"""${description}"""\n\nNAME = ${JSON.stringify(name)}\n`);
 		files.set(`src/${pkg}/py.typed`, "");
 		files.set("tests/test_smoke.py", `from ${pkg} import NAME\n\n\ndef test_name() -> None:\n    assert NAME\n`);

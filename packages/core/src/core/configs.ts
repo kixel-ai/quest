@@ -265,12 +265,12 @@ export function planManagedConfigs(repo: Checkout, options: { enable?: boolean; 
 		}
 	}
 
-	// Prepend `* text=auto eol=lf` before any repository-specific exceptions unless a `* text` default already exists.
+	// Prepend `* text=auto eol=lf` before any repository-specific exceptions unless an explicit `* ... eol=` default already exists.
 	const attrKind = repo.lstat(".gitattributes");
 	if (attrKind === null || attrKind === "file") {
 		const existing = attrKind === "file" ? repo.read(".gitattributes") : "";
-		const hasStarText = lines(existing).some((line) => /^\*\s+(?:.*\s)?text(?:=|$|\s)/.test(line.trim()));
-		if (!hasStarText) {
+		const hasStarEol = lines(existing).some((line) => /^\*\s+(?:.*\s)?eol=/.test(line.trim()));
+		if (!hasStarEol) {
 			const eol = newline(existing);
 			const next = existing === "" ? `${LF_ATTRIBUTES_LINE}${eol}` : `${LF_ATTRIBUTES_LINE}${eol}${existing}`;
 			changes.push({ path: ".gitattributes", content: next });
