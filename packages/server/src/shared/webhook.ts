@@ -8,10 +8,9 @@ import { identity, observation, type Resolve, repositoryEvent } from "./reposito
 /** GitHub’s maximum delivery size in bytes. */
 export const WEBHOOK_LIMIT = 25 * 1024 * 1024;
 
-/** GitHub App deliveries use the legacy Worker until its indexes retire. */
+/** Where GitHub App deliveries are verified and applied. */
 export interface Webhook {
 	secret: string;
-	worker: string;
 	db: Connection;
 	onRef: (event: string, payload: ObjectValue, delivery: string) => Promise<void>;
 	/** Seed the App's repositories from its own listing, as a membership delivery says they changed. */
@@ -115,7 +114,7 @@ async function pullEvent(db: Connection, payload: ObjectValue, event: string, de
 	);
 }
 
-/** Verify and forward the original bytes before applying this server's event filters. */
+/** Verify the original bytes, then apply this server's event filters; a failed write fails the delivery so GitHub retries it. */
 export async function handleWebhook(request: Request, config: Webhook) {
 	if (request.method !== "POST") return text(405, "POST required", { Allow: "POST" });
 	const bytes = await boundedBytes(request, WEBHOOK_LIMIT);
@@ -123,40 +122,7 @@ export async function handleWebhook(request: Request, config: Webhook) {
 	const hex = /^sha256=([a-f0-9]{64})$/.exec(request.headers.get("x-hub-signature-256") ?? "")?.[1];
 	if (!hex || !timingSafeEqual(Buffer.from(hex, "hex"), createHmac("sha256", config.secret).update(bytes).digest()))
 		return text(401, "invalid signature");
-	const headers = new Headers();
-	for (const [key, value] of request.headers) {
-		if (
-			key.startsWith("x-github-") ||
-			key.startsWith("x-hub-signature") ||
-			key === "content-type" ||
-			key === "user-agent"
-		)
-			headers.set(key, value);
-	}
-	// Run both writes concurrently, but report a failed forward without waiting for local processing so GitHub can
-	// record the 502 within its delivery deadline.
-	const forward = fetch(config.worker, {
-		method: "POST",
-		headers,
-		body: new Uint8Array(bytes),
-		redirect: "error",
-		signal: AbortSignal.timeout(9000),
-	}).then(async (reply) => {
-		await reply.body?.cancel();
-		return reply.ok;
-	});
-	const applied = Promise.allSettled([apply(request.headers, bytes, config)]);
-	const forwarded = await forward.catch(() => null);
-	if (!forwarded) {
-		void applied.then(([local]) => {
-			if (local.status === "rejected")
-				console.error("GitHub webhook local processing failed after a Worker forward failure", local.reason);
-		});
-		return text(502, forwarded === null ? "Worker forward failed" : "Worker refused delivery");
-	}
-	const [local] = await applied;
-	if (local.status === "rejected") throw local.reason;
-	return local.value ?? new Response(null, { status: 204 });
+	return (await apply(request.headers, bytes, config)) ?? new Response(null, { status: 204 });
 }
 
 /** This server's filtered handling of a verified delivery: an error response, or null once applied. */

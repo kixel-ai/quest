@@ -24,7 +24,6 @@ import { DAY, breakage, iso, pull, round, session, sha, snapshot } from "./seed"
 
 let server: TestServer;
 let db: Connection;
-let worker: ReturnType<typeof Bun.serve>;
 let api: ReturnType<typeof Bun.serve>;
 let clock = Date.now() - 30 * DAY;
 
@@ -54,11 +53,6 @@ beforeAll(async () => {
 	server = await startClickHouse();
 	db = { ...server.admin, database: DATABASE };
 	await migrate(server.admin, "reader");
-	worker = Bun.serve({
-		port: 0,
-		hostname: "127.0.0.1",
-		fetch: () => new Response(null, { status: 204 }),
-	});
 	api = Bun.serve({
 		port: 0,
 		hostname: "127.0.0.1",
@@ -75,7 +69,6 @@ beforeAll(async () => {
 			webhook: {
 				db,
 				secret: "secret",
-				worker: worker.url.href,
 				seed: tracker(db, listing, ["kq"], () => clock).seed,
 				resolve,
 				onRef: async () => {},
@@ -85,7 +78,6 @@ beforeAll(async () => {
 });
 afterAll(async () => {
 	await api?.stop(true);
-	await worker?.stop(true);
 	await server?.stop();
 });
 

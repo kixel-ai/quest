@@ -12,27 +12,16 @@ import { startClickHouse, type TestServer } from "./clickhouse";
 import { admit, repositoryId, sha } from "./seed";
 
 let server: TestServer;
-let worker: ReturnType<typeof Bun.serve>;
 let db: Connection;
 let api: ReturnType<typeof Bun.serve>;
-let status = 204;
 let refWrite: Promise<void> | undefined;
 let seeds = 0;
-const calls: { headers: Headers; bytes: Buffer }[] = [];
+let seedFailure: Error | undefined;
 beforeAll(async () => {
 	server = await startClickHouse();
 	db = { ...server.admin, database: DATABASE };
 	await migrate(server.admin, "reader");
 	await admit(db, "org/base", "other/project", "other/lib", "org/a", "org/b", "org/c", "third/c");
-	worker = Bun.serve({
-		port: 0,
-		hostname: "127.0.0.1",
-		async fetch(r) {
-			calls.push({ headers: r.headers, bytes: Buffer.from(await r.arrayBuffer()) });
-			if (status === 302) return Response.redirect(r.url);
-			return new Response(null, { status });
-		},
-	});
 	const tokens = ingestTokens(
 		["worker", "queue"]
 			.map((host) => `owner:1@${host}=${createHash("sha256").update(host).digest("hex")}`)
@@ -41,15 +30,17 @@ beforeAll(async () => {
 	api = Bun.serve({
 		port: 0,
 		hostname: "127.0.0.1",
+		// A delivery the server fails to apply answers 500, as GitHub sees it, rather than Bun's development page.
+		error: () => new Response(null, { status: 500 }),
 		fetch: routes({
 			query: { readonly: db, tokens: [] },
 			ingest: { db, tokens, oidc: null, now: Date.now, queueSender: "owner@queue" },
 			webhook: {
 				db,
 				secret: "secret",
-				worker: worker.url.href,
 				seed: async () => {
 					seeds++;
+					if (seedFailure) throw seedFailure;
 				},
 				resolve: async () => null,
 				onRef: async () => {
@@ -62,9 +53,11 @@ beforeAll(async () => {
 });
 afterAll(async () => {
 	await api?.stop(true);
-	await worker?.stop(true);
 	await server?.stop();
 });
+
+/** The test's own client, kept apart from the global `fetch` that a test spies on to catch the server's outbound requests. */
+const send = fetch;
 
 function deliver(
 	event: string,
@@ -78,7 +71,7 @@ function deliver(
 		signal?: AbortSignal;
 	} = {},
 ) {
-	return fetch(new URL("/webhooks/github", api.url), {
+	return send(new URL("/webhooks/github", api.url), {
 		method: "POST",
 		body: new Uint8Array(bytes),
 		signal,
@@ -90,19 +83,16 @@ function deliver(
 	});
 }
 
-test("only authenticated bytes reach the Worker, including ignored event types; a failed forward fails the delivery", async () => {
+test("an authenticated delivery of an ignored event type answers 204 with no outbound request", async () => {
 	const bytes = Buffer.from([255, 0, 65]);
-	for (const invalid of [null, "0".repeat(64)])
-		expect((await deliver("installation", bytes, "i", { signature: invalid })).status).toBe(401);
-	expect(calls).toHaveLength(0);
-	expect((await deliver("workflow_run", bytes, "i")).status).toBe(204);
-	expect(calls[0]?.bytes).toEqual(bytes);
-	expect(calls[0]?.headers.get("x-github-delivery")).toBe("i");
-	status = 503;
+	const outbound = spyOn(globalThis, "fetch");
 	try {
-		expect((await deliver("workflow_run", bytes, "w")).status).toBe(502);
+		for (const invalid of [null, "0".repeat(64)])
+			expect((await deliver("installation", bytes, "i", { signature: invalid })).status).toBe(401);
+		expect((await deliver("workflow_run", bytes, "i")).status).toBe(204);
+		expect(outbound).not.toHaveBeenCalled();
 	} finally {
-		status = 204;
+		outbound.mockRestore();
 	}
 });
 
@@ -126,30 +116,28 @@ test("a repository created, transferred or deleted reseeds, since an all-reposit
 	expect(seeds - before).toBe(3);
 });
 
-test.each([
-	[302, "Worker forward failed"],
-	[503, "Worker refused delivery"],
-] as const)("a Worker %i fails the delivery before a late local error is logged", async (workerStatus, message) => {
-	const { promise, resolve, reject } = Promise.withResolvers<void>();
-	const error = new Error("local ref write failed");
-	const logged = spyOn(console, "error").mockImplementation(() => {});
-	refWrite = promise;
-	status = workerStatus;
+test.each(["installation", "installation_repositories"])(
+	"%s seeds the App's repositories, failing the delivery when the refresh fails",
+	async (event) => {
+		const before = seeds;
+		expect((await deliver(event, Buffer.from("{}"), `seed-${event}`)).status).toBe(204);
+		expect(seeds - before).toBe(1);
+		seedFailure = new Error("GitHub GET /installation/repositories: HTTP 503");
+		try {
+			expect((await deliver(event, Buffer.from("{}"), `seed-fail-${event}`)).status).toBe(500);
+		} finally {
+			seedFailure = undefined;
+		}
+	},
+);
+
+test("a failed local write fails the delivery so GitHub redelivers it", async () => {
+	refWrite = Promise.reject(new Error("local ref write failed"));
+	refWrite.catch(() => {});
 	try {
-		const response = await deliver("push", Buffer.from("{}"), "pending-ref", { signal: AbortSignal.timeout(2000) });
-		expect(response.status).toBe(502);
-		expect(await response.text()).toContain(message);
-		reject(error);
-		await new Promise<void>((done) => setImmediate(done));
-		expect(logged).toHaveBeenCalledWith(
-			"GitHub webhook local processing failed after a Worker forward failure",
-			error,
-		);
+		expect((await deliver("push", Buffer.from("{}"), "failed-ref")).status).toBe(500);
 	} finally {
-		resolve();
 		refWrite = undefined;
-		status = 204;
-		logged.mockRestore();
 	}
 });
 
