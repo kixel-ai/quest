@@ -42,7 +42,6 @@ import {
 	waits,
 	onMaintainer,
 	standingWaits,
-	handBackProblems,
 	HOST,
 	type Host,
 	InputError,
@@ -71,6 +70,7 @@ import {
 import type { ForgeWrites, Hold, PullRequest, Repository } from "@kixel-ai/quest-core/core";
 import { GitHubWrites } from "./writes";
 import { type ClaimDependencies, held, openDrafts, reach, target, upstream, upstreamRefs } from "./claims";
+import { checkedWaiting, evidenceColumn } from "./liveness";
 import { type ForgeDependencies, forgeFor, KixelQuestForge } from "./forge";
 import { PENDING_MS } from "./admission";
 import { push as cachePush, realNix } from "./cache-push";
@@ -837,15 +837,30 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"Prints one line per item: dependents, ready or blocked (whether Required entries, a Parked item, or a " +
 				"future Scheduled date remain), the quest's path or the draft's URL, and the item with its qualifier and a " +
 				"decision's choices. --json prints an ordered array of {path, pr, dependents, " +
-				"ready, waits} objects, where pr is the draft's URL or null, path is the " +
-				"quest, the quest a draft carries, or null. Each wait is {line, party, kind, text}, with party " +
+				"ready, waits, problems} objects, where pr is the draft's URL or null, path is the " +
+				"quest, the quest a draft carries, or null, and problems lists a draft's malformed choice lists as " +
+				"{line, message}, empty for a quest, whose quest check rejects them. Each wait is {line, party, kind, text}, with party " +
 				"Maintainer for an action; a decision adds choices: [{label, description, recommended}], description " +
 				"null when absent, and its text leaves out its choice list; an action adds pc, true for Maintainer (PC):, and prose " +
 				"carries pc: true for a draft's Maintainer (PC): item read as prose for its malformed choice list. " +
 				"--maintainer keeps only the items the maintainer settles, and --no-pc drops every item with pc, " +
 				"for a session away from the maintainer's computers; both filter before ranking, so order follows the items kept. " +
-				"Invalid trees fail before printing. Outside conditions are never checked, nor whether another " +
-				"session holds a draft.\n\n" +
+				"Invalid trees fail before printing. Whether another session holds a draft is never checked.\n\n" +
+				"--check also reads what each listed item references (a decision's question, not its choices) and reports stale " +
+				"references as evidence: GitHub PR and issue URLs in its text or link destinations, owner/repo#N, and bare #N " +
+				"(in the repository an outside party such as moq-dev/moq: names, else the upstream), " +
+				"looked up on GitHub with batched GraphQL queries per repository and over REST where GraphQL refuses; in a " +
+				"draft's hand-back, /quest/... paths, checked against the fetched upstream default branch; and " +
+				"YYYY-MM-DD dates or RFC 3339 timestamps a condition names with until, after, no earlier than, or " +
+				"before (a date with no such word, as in Decided 2026-12-01, is history). Each wait then carries " +
+				"evidence: [{kind, ref, detail}], kind pr-merged, pr-closed (unmerged), issue-closed, quest-done (the " +
+				"upstream's last change to the path deleted it, unlike a move or a path never added), or date-passed (on or past it, strictly past it for after), ref the reference " +
+				"as owner/repo#N, /quest/..., or the date as written, and detail what was seen; plain output adds a " +
+				"column before the item listing each as kind ref, or - for none. Evidence shows a reference went " +
+				"stale, never that the item's whole condition cleared. A PR or issue GitHub cannot show is left " +
+				"unverified with a warning. --check reads GitHub on your token, and fails rather than skipping drafts " +
+				"when the remote is missing, off GitHub, or unreadable; free-form outside conditions are never " +
+				"checked.\n\n" +
 				"Drafts are read from the open PRs of the remote's upstream, found as for quest unblocked " +
 				"--unclaimed, using GH_TOKEN, GITHUB_TOKEN, or gh auth token. " +
 				FORGE_READS +
@@ -857,33 +872,46 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.option("--no-pc", "Skip the steps only the maintainer's computers can take, Maintainer (PC): actions")
 		.option("--limit <count>", "Maximum number of entries to print", positiveInteger("limit"))
 		.option("--remote <name>", "Remote whose upstream holds the draft PRs", "origin")
-		.action((options: { json?: boolean; maintainer?: boolean; pc: boolean; limit?: number; remote: string }) => {
-			const tree = checkout(root(), warn);
-			if (!valid(tree)) return;
-			settle(openDrafts(root(), options.remote, claimDependencies()), (drafts) => {
-				for (const draft of drafts)
-					for (const problem of handBackProblems(draft.body))
-						warn(`${draft.url}: line ${problem.line}: '## Waiting' ${problem.message}; read as prose`);
-				const found = waiting(tree.docs, today(), {
-					drafts,
-					maintainer: options.maintainer,
-					pc: options.pc,
-				}).slice(0, options.limit);
-				if (options.json) {
-					print(JSON.stringify(found));
-					return;
-				}
-				if (theme)
-					print("Quests and drafts waiting, the maintainer's first, by milestone and downstream impact:");
-				for (const quest of found) {
-					for (const wait of quest.waits) {
-						print(
-							`${quest.dependents}\t${quest.ready ? "ready" : "blocked"}\t${quest.pr ?? quest.path}\t${waitLine(wait)}`,
+		.option("--check", "Check referenced PRs, issues, quest paths, and dates, adding evidence to each item")
+		.action(
+			(options: {
+				json?: boolean;
+				maintainer?: boolean;
+				pc: boolean;
+				limit?: number;
+				remote: string;
+				check?: boolean;
+			}) => {
+				const tree = checkout(root(), warn);
+				if (!valid(tree)) return;
+				const deps = claimDependencies();
+				const kept = { maintainer: options.maintainer, pc: options.pc, limit: options.limit };
+				const listed = options.check
+					? checkedWaiting(root(), options.remote, tree.docs, today(), Date.now(), kept, deps)
+					: openDrafts(root(), options.remote, deps).then((drafts) =>
+							waiting(tree.docs, today(), { ...kept, drafts }),
 						);
+				settle(listed, (found) => {
+					for (const quest of found)
+						for (const problem of quest.problems)
+							warn(`${quest.pr}: line ${problem.line}: '## Waiting' ${problem.message}; read as prose`);
+					if (options.json) {
+						print(JSON.stringify(found));
+						return;
 					}
-				}
-			});
-		});
+					if (theme)
+						print("Quests and drafts waiting, the maintainer's first, by milestone and downstream impact:");
+					for (const quest of found) {
+						for (const wait of quest.waits) {
+							const marker = options.check ? `${evidenceColumn(wait.evidence)}\t` : "";
+							print(
+								`${quest.dependents}\t${quest.ready ? "ready" : "blocked"}\t${quest.pr ?? quest.path}\t${marker}${waitLine(wait)}`,
+							);
+						}
+					}
+				});
+			},
+		);
 
 	program
 		.command("start")

@@ -330,8 +330,9 @@ ranks as the quest its branch carries. Each line gives the dependents, whether
 the quest is otherwise ready or still blocked, its path or the draft's URL, and
 the item with a decision's choices; `--maintainer` keeps only the
 maintainer's, `--no-pc` drops the `Maintainer (PC):` ones for a session away
-from your computers, and `--json` prints `{path, pr, dependents, ready, waits}`
-objects. Each wait is `{line, party, kind, text}`: a decision adds `choices:
+from your computers, and `--json` prints `{path, pr, dependents, ready, waits,
+problems}` objects, `problems` listing a draft's malformed choice lists as
+`{line, message}`. Each wait is `{line, party, kind, text}`: a decision adds `choices:
 [{label, description, recommended}]` and leaves its choice list out of `text`,
 and an action adds `pc`. A draft's item that names no party is the
 maintainer's prose, warning when it holds a choice list, and since `quest check` never reads PR bodies, a draft's
@@ -340,6 +341,17 @@ under `Maintainer (PC):` so `--no-pc` still drops it. Drafts come from
 the upstream's open PRs, found as for `unblocked --unclaimed`; without the
 remote, off GitHub, or when GitHub cannot be read, it lists the tree's items
 and warns that drafts were skipped. `/quest-run` walks you through them.
+
+`quest waiting --check` also flags stale references, reading each item's
+text (a decision's question, not its choices) and link destinations: GitHub PRs
+and issues (URLs, `owner/repo#N`, and bare `#N` in the outside party's
+repository, else the upstream's) merged or closed, a draft's `/quest/...`
+paths the upstream default branch deleted (not moved), and dates passed that a condition names with
+`until`, `after`, `no earlier than`, or `before`. Each wait gains `evidence:
+[{kind, ref, detail}]` (`pr-merged`, `pr-closed`, `issue-closed`, `quest-done`,
+or `date-passed`), and plain output adds a column listing it. Evidence shows a
+reference went stale, never that the whole condition cleared. It reads GitHub
+on your token and fails instead of skipping drafts.
 
 ## Claim a quest
 

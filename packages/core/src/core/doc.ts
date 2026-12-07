@@ -42,6 +42,8 @@ export interface Link {
 	range: [number, number];
 	/** Whether it sits in a heading's text. */
 	heading: boolean;
+	/** Its rendered text, whitespace collapsed. */
+	text: string;
 }
 
 /** One top-level list entry: the shape a `Required` blocker has. */
@@ -478,6 +480,7 @@ export function parse(path: string, text: string): Doc {
 			span,
 			range: [offsetOf(node), endOf(node)],
 			heading: heading !== null,
+			text: collapse(rendered(node)),
 		});
 	};
 

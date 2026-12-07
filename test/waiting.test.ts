@@ -3,7 +3,7 @@ import { expect, test } from "bun:test";
 import {
 	type Doc,
 	check,
-	handBackProblems,
+	handBackItems,
 	handBackWaits,
 	handedBack,
 	onMaintainer,
@@ -16,6 +16,8 @@ import {
 	withoutHandBack,
 } from "../packages/core/src/core";
 import { TODAY } from "./fixture";
+
+const handBackProblems = (body: string) => handBackItems(body).flatMap((item) => item.problems);
 
 /** A tree of two milestones and their quests. */
 function tree(m0: Record<string, string>, m1: Record<string, string> = {}): Doc[] {
@@ -312,6 +314,7 @@ test("lists the maintainer's waits first, then by milestone and impact", () => {
 				{ line: 9, party: "Maintainer", kind: "prose", text: "pick a provider." },
 				{ line: 10, party: "Hetzner", kind: "prose", text: "verify the account." },
 			],
+			problems: [],
 		},
 		{
 			path: "quest/m0/upstream.md",
@@ -319,6 +322,7 @@ test("lists the maintainer's waits first, then by milestone and impact", () => {
 			dependents: 1,
 			ready: true,
 			waits: [{ line: 9, party: "moq-dev/moq", kind: "prose", text: "a release." }],
+			problems: [],
 		},
 	]);
 });
