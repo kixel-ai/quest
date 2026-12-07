@@ -6,7 +6,7 @@ End-to-end verification confirms: the stateless B2 cache Worker serves `nix.kixe
 
 ## Plan
 
-Split 2026-12-06 from the [visibility epic](/quest/m0/visibility/README.md)'s own `## Waiting` ([kixel-ai/quest#1483](https://github.com/kixel-ai/quest/issues/1483)): a wait on an epic README holds every child, and the dashboard check needs live webhook data that only arrives after the [webhook cutover](/quest/m0/visibility/webhooks.md), which a child of that epic's forwarding removal ([kixel-ai/quest#1508](https://github.com/kixel-ai/quest/pull/1508)) unblocked, so the waits sit on this last child, which requires the Worker retirement and with it that cutover.
+Split 2026-12-06 from the [visibility epic](/quest/m0/visibility/README.md)'s own `## Waiting` ([kixel-ai/quest#1483](https://github.com/kixel-ai/quest/issues/1483)): a wait on an epic README holds every child, and the dashboard check needs live webhook data that only arrives after the [webhook cutover](/quest/m0/visibility/webhooks.md), which the forwarding removal ([kixel-ai/quest#1508](https://github.com/kixel-ai/quest/pull/1508)) unblocked, so the waits sit on this last child, which requires the Worker retirement and with it that cutover.
 
 Once both waits clear, a PR records what was checked and deletes this quest and the epic README, closing [#1264](https://github.com/kixel-ai/quest/issues/1264).
 
