@@ -43,7 +43,7 @@ import {
 	writeFailure,
 } from "../packages/cli/src/send";
 import { saveRouting, saveStarted } from "../packages/cli/src/routing";
-import { tokensPath, updateLogin } from "../packages/cli/src/tokens";
+import { ingestPath, tokensPath, updateLogin } from "../packages/cli/src/tokens";
 import type { Session } from "../packages/cli/src/usage";
 import { run, tempDir } from "./fixture";
 import { writeTokens } from "./kixel-fakes";
@@ -2614,4 +2614,36 @@ test("a refused ingest post drops only its own sessions, and the stored ones sti
 	expect(queue({ ...stopped(root), session: "s3" }, env).notices).toEqual([
 		expect.stringContaining(`${URL_}/ingest/records refused 1 session records (400); dropped: bad record`),
 	]);
+});
+
+test("hooks and the sender read ingest.json alike, and a queue keeps its origin when the file names another", async () => {
+	const env = home();
+	const configure = (url: string) =>
+		writeFileSync(ingestPath(env), JSON.stringify({ url, token: "static" }), { mode: 0o600 });
+	configure(URL_);
+	const root = checkout();
+	expect(queue(stopped(root), env).queued).toBe(true);
+	// Moved to another server before the sender ran: the queued records wait rather than go there.
+	configure("https://other.example");
+	const { deps, uploads } = sender(env, 200, [session("s1", "quest/m0/a")]);
+	await sendPass(deps);
+	expect(queue(stopped(root), env).notices).toEqual([
+		expect.stringContaining(
+			`session records queued for ${URL_}/ingest wait, since this sender posts to https://other.example/ingest`,
+		),
+	]);
+	expect(uploads).toEqual([]);
+	expect(pending(env).length).toBeGreaterThan(0);
+	// Back on the server they were queued for, they post with the file's token.
+	configure(URL_);
+	const worker = deps.fetch;
+	const posted: string[] = [];
+	deps.fetch = (async (input, init) => {
+		if (String(input) === URL_ + "/forge") return worker(input, init);
+		expect(new Headers(init?.headers).get("authorization")).toBe("Bearer static");
+		posted.push(new URL(String(input)).pathname);
+		return Response.json({ rows: {} });
+	}) as typeof fetch;
+	await sendPass(deps);
+	expect(posted).toEqual(["/ingest/records"]);
 });

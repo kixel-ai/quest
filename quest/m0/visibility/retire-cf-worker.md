@@ -32,7 +32,6 @@ Decided 2026-12-03 (maintainer, /quest-run): ✅ Fold review revocation into Wor
 
 - [R2 backfill into ClickHouse](/quest/m0/visibility/r2-backfill.md) - historical data preserved before decommission
 - [GitHub webhooks](/quest/m0/visibility/webhooks.md) - PR and quest-tree webhooks moved off Cloudflare
-- [Read ingest and query settings from config files on every OS](/quest/m0/visibility/ingest-config-file.md) - macOS and Windows senders off legacy Worker before deletion
 
 ## Closes
 

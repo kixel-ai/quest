@@ -685,7 +685,7 @@ test("with host metrics off the sender samples and posts nothing and clears its 
 	const bare = optedIn();
 	delete bare.env.QUEST_INGEST_URL;
 	delete bare.env.QUEST_INGEST_TOKEN;
-	expect((await hostMetricsPass(bare.deps))[0]).toContain("name no ingest server");
+	expect((await hostMetricsPass(bare.deps))[0]).toContain("name an ingest server");
 	expect(await hostMetricsPass(bare.deps)).toEqual([]);
 	expect(readdirSync(metricsDirectory(bare.env))).toEqual(["untargeted"]);
 	// A URL alone serves `quest query`; a token alone is a mistake.

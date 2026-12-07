@@ -5,7 +5,15 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { SERVER_URL } from "./query";
-import { configDirectory, isObject, readObject, writeObject } from "./user-config";
+import {
+	type Target,
+	configDirectory,
+	httpsOrigin,
+	isObject,
+	readObject,
+	readTarget,
+	writeObject,
+} from "./user-config";
 import { acquire, unlock, waiting } from "./worktree";
 
 /** Kixel Quest's own URL. */
@@ -30,21 +38,7 @@ export function tokensPath(env: NodeJS.ProcessEnv = process.env): string {
  * The Kixel Quest `env` names, as its origin; a malformed or clear-text URL, or one with a path, throws.
  */
 export function kixelUrl(env: NodeJS.ProcessEnv): string {
-	const named = env[KIXEL_QUEST_URL] || KIXEL_QUEST;
-	let url: URL;
-	try {
-		url = new URL(named);
-	} catch {
-		throw new Error(`${KIXEL_QUEST_URL}: ${named} is not a URL`);
-	}
-	// Anything but HTTPS, or HTTP to this host for a local store, would send the token in clear.
-	const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
-	if (url.protocol !== "https:" && !(url.protocol === "http:" && loopback))
-		throw new Error(`${KIXEL_QUEST_URL}: ${named} is not an HTTPS URL`);
-	// Kixel Quest's routes sit at the root of its origin.
-	if (url.pathname !== "/" || url.search || url.hash || url.username || url.password)
-		throw new Error(`${KIXEL_QUEST_URL}: ${named} is not an origin, such as ${KIXEL_QUEST}`);
-	return url.origin;
+	return httpsOrigin(KIXEL_QUEST_URL, env[KIXEL_QUEST_URL] || KIXEL_QUEST, KIXEL_QUEST);
 }
 
 /** The variable naming the visibility server, which ingest posts and `quest query` share. */
@@ -52,27 +46,24 @@ export const INGEST_URL = SERVER_URL;
 /** The variable holding this host's static ingest bearer token. */
 export const INGEST_TOKEN = "QUEST_INGEST_TOKEN";
 
+/** Where this host's ingest server and token live when the environment names neither. */
+export function ingestPath(env: NodeJS.ProcessEnv): string {
+	return join(configDirectory(env), "ingest.json");
+}
+
 /**
- * The ingest server `env` names, as its origin, with this host's static bearer token for it, or null without a token,
- * as on a host that only queries. A token without a URL, a clear-text URL to another host, or a URL with a path throws.
+ * The ingest server's origin with this host's static bearer token for it, or null, as on a host that only queries or a
+ * CI job posting with its OIDC token. A token in `env` needs the URL there too; a URL alone in `env` means no ingest
+ * token, never one from `ingest.json`, which is read only when `env` names neither. Invalid settings throw.
  */
-export function ingestTarget(env: NodeJS.ProcessEnv): { url: string; token: string } | null {
+export function ingestTarget(env: NodeJS.ProcessEnv): Target | null {
 	const named = env[INGEST_URL]?.trim() ?? "";
 	const token = env[INGEST_TOKEN]?.trim() ?? "";
-	if (token === "") return null;
-	if (named === "") throw new Error(`${INGEST_TOKEN} is set without ${INGEST_URL}`);
-	let url: URL;
-	try {
-		url = new URL(named);
-	} catch {
-		throw new Error(`${INGEST_URL}: ${named} is not a URL`);
+	if (token !== "") {
+		if (named === "") throw new Error(`${INGEST_TOKEN} is set without ${INGEST_URL}`);
+		return { url: httpsOrigin(INGEST_URL, named), token };
 	}
-	const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
-	if (url.protocol !== "https:" && !(url.protocol === "http:" && loopback))
-		throw new Error(`${INGEST_URL}: ${named} is not an HTTPS URL`);
-	if (url.pathname !== "/" || url.search || url.hash || url.username || url.password)
-		throw new Error(`${INGEST_URL}: ${named} is not an origin`);
-	return { url: url.origin, token };
+	return named === "" ? readTarget(ingestPath(env)) : null;
 }
 
 /** The telemetry endpoint prefix also keys local queues to the credential's intended destination. */
@@ -83,7 +74,9 @@ export function telemetryUrl(env: NodeJS.ProcessEnv): string {
 
 /** How to replace a refused telemetry credential for this destination. */
 export const telemetryRecovery = (url: string) =>
-	url.endsWith("/ingest") ? "QUEST_INGEST_TOKEN changes" : "`quest login` signs in again";
+	url.endsWith("/ingest")
+		? "the ingest token (QUEST_INGEST_TOKEN or ingest.json) changes"
+		: "`quest login` signs in again";
 
 /** Resolve the token for a queued destination only in its original posting mode. */
 export function telemetryToken(url: string, env: NodeJS.ProcessEnv): string | null {

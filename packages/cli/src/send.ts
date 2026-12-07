@@ -621,7 +621,7 @@ async function prepare(deps: SendDependencies, url: string, queued: QueuedStop[]
 		// As when the hooks' environment sets the ingest variables but the installed sender's does not. Said every pass, so
 		// the notice stays while they wait; the stop hook says each notice once.
 		notes.push(
-			`session records queued for ${url} wait, since this sender posts to ${current}; give the sender the same QUEST_INGEST_URL and QUEST_INGEST_TOKEN as the hooks`,
+			`session records queued for ${url} wait, since this sender posts to ${current}; give the sender the same QUEST_INGEST_URL and QUEST_INGEST_TOKEN as the hooks, or set neither and use ingest.json`,
 		);
 		return null;
 	}

@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, fstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -45,4 +45,69 @@ export function writeObject(path: string, value: object): void {
 	} finally {
 		rmSync(next, { force: true });
 	}
+}
+
+/** A server's origin and this host's bearer token for it, as `ingest.json` and `query.json` hold them. */
+export interface Target {
+	url: string;
+	token: string;
+}
+
+/**
+ * `value` as an origin, failing on a malformed URL, one that would send a token in clear (anything but HTTPS, or HTTP
+ * to this host), or one with a path, since the server's routes sit at the root of its origin. `name` says where the
+ * value came from.
+ */
+export function httpsOrigin(name: string, value: string, example = "https://kixel.quest"): string {
+	let url: URL;
+	try {
+		url = new URL(value);
+	} catch {
+		throw new Error(`${name}: ${value} is not a URL`);
+	}
+	const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+	if (url.protocol !== "https:" && !(url.protocol === "http:" && loopback))
+		throw new Error(`${name}: ${value} is not an HTTPS URL`);
+	if (url.pathname !== "/" || url.search || url.hash || url.username || url.password)
+		throw new Error(`${name}: ${value} is not an origin, such as ${example}`);
+	return url.origin;
+}
+
+/**
+ * Read a `{"url", "token"}` credential file, or null when it is missing. A file other users can read, or that another
+ * user owns, throws, as does any malformed one; no error repeats the file's text, which holds the token. Windows keeps
+ * no POSIX modes, so there the file's owner-only access rests on the profile directory's default ACL.
+ */
+export function readTarget(path: string): Target | null {
+	let fd: number;
+	try {
+		fd = openSync(path, "r");
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+		throw error;
+	}
+	let text: string;
+	try {
+		if (process.platform !== "win32") {
+			const stat = fstatSync(fd);
+			if (stat.uid !== process.getuid?.()) throw new Error(`${path} is owned by another user`);
+			if ((stat.mode & 0o077) !== 0)
+				throw new Error(`${path} is readable by other users; run \`chmod 600 ${path}\``);
+		}
+		text = readFileSync(fd, "utf8");
+	} finally {
+		closeSync(fd);
+	}
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(text);
+	} catch {
+		throw new Error(`${path} is not JSON`);
+	}
+	const shape = `${path} must hold {"url": "https://...", "token": "..."} and nothing else`;
+	if (!isObject(parsed) || Object.keys(parsed).sort().join() !== "token,url") throw new Error(shape);
+	const { url, token } = parsed;
+	if (typeof url !== "string" || typeof token !== "string") throw new Error(shape);
+	if (token.trim() === "") throw new Error(`${path}: token is empty`);
+	return { url: httpsOrigin(`${path}: url`, url.trim()), token: token.trim() };
 }

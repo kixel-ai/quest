@@ -2017,8 +2017,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.command("query")
 		.summary("Run read-only SQL against Kixel Quest's ClickHouse telemetry and quest/PR state")
 		.description(
-			`Run one read-only SQL statement on the visibility server whose origin ${SERVER_URL} names (required) ` +
-				`with the read-only token in ${QUERY_TOKEN}, and print its result. The curated views (v_quests, v_claims, v_milestones, ` +
+			`Run one read-only SQL statement on the visibility server whose origin ${SERVER_URL} names ` +
+				`with the read-only token in ${QUERY_TOKEN}, or with both from $XDG_CONFIG_HOME/quest/query.json ({"url", "token"}, owner-only) when ${QUERY_TOKEN} is unset, and print its result. The curated views (v_quests, v_claims, v_milestones, ` +
 				"v_burndown, v_open_prs, v_landed, v_pr_cost, v_model_cells, v_escaped_bugs, v_host_health, v_sessions, " +
 				"v_priced_sessions, v_session_pulls, v_pr_benchmark, v_pr_review_rounds) " +
 				"pre-join and deduplicate the raw tables, which a query may also read; every table reads deduplicated. Queries " +
@@ -2060,7 +2060,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"metrics.json measured at GITHUB_SHA, in the directory quest test --report wrote: a test reported twice " +
 				"keeps its worst status (failed, flaky, passed, skipped), a failure's message is cut to 16 KiB, and a " +
 				"benchmark measure sampled twice keeps its later point in file and path order.\n\n" +
-				`It authenticates with the host's ingest token in ${INGEST_TOKEN} when set, else with the job's OIDC ` +
+				`It authenticates with the host's ingest token in ${INGEST_TOKEN} (or $XDG_CONFIG_HOME/quest/ingest.json when the environment sets neither ingest variable), else with the job's OIDC ` +
 				"token for the audience kixel.quest/ci, which a job with permissions: id-token: write holds. A run too " +
 				"large for one post goes in several, each naming the run. It checks everything before sending anything, " +
 				"and exits 1 when a report cannot be read or the server refuses a post; a workflow that must not fail " +
@@ -2185,7 +2185,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"Once per UTC clock hour it sends GitHub account quota from GET /rate_limit and this host's direct Quest API " +
 				"attempts in the preceding hour to Kixel Quest's /quota, keeping the two uploads queued independently " +
 				"through an outage or a 503 for up to a week. " +
-				"With host metrics on and QUEST_INGEST_URL and QUEST_INGEST_TOKEN naming an ingest server and this host's " +
+				"With host metrics on and QUEST_INGEST_URL and QUEST_INGEST_TOKEN, or $XDG_CONFIG_HOME/quest/ingest.json, naming an ingest server and this host's " +
 				"token for it, it samples the host every minute (on Linux from /proc and /sys alone, starting no process: " +
 				"CPU, cgroup v2 workload groups, memory, swap, OOM kills, pressure stalls, disk and network bytes, and " +
 				"running gates and agents), and after each UTC clock hour posts that hour's rollup with the hardware spec " +
@@ -3200,7 +3200,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"attributes cgroups Quest creates and standard systemd units to workload groups, and telemetry.cgroupGroups " +
 				'may map land, ci, agents, or nix to cgroup path prefixes, such as {"ci": ["/ci.slice"]}. ' +
 				"Transcript consent, which also covers the decision records read from transcripts, is per Kixel Quest origin; with " +
-				"QUEST_INGEST_URL and QUEST_INGEST_TOKEN set, transcripts stay local and --decisions alone governs decision records. To enable transcripts " +
+				"an ingest token set (QUEST_INGEST_TOKEN or ingest.json), transcripts stay local and --decisions alone governs decision records. To enable transcripts " +
 				"after signing in with them disabled, run `quest login --transcripts`. --remove leaves telemetry preferences alone. " +
 				"Explicit flags take effect before any prompt or hook change. Setup fails before asking anything or changing hooks " +
 				"while another host holds the sign-ins file's lock, as on a shared config volume.\n\n" +
