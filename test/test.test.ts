@@ -28,9 +28,25 @@ import { nixSystem } from "../packages/cli/src/task-cache";
 import { type TestOptions, manifestProblems, nativeOs, test as questTest } from "../packages/cli/src/test";
 import { initRepository, onTerminal, pipeReceipt, tempDir } from "./fixture";
 import { jsFiles } from "./js-fixture";
+import { waitFor } from "./stubs";
 
 // The stubs are shell scripts.
 const posix = process.platform !== "win32";
+
+/**
+ * Waits for the process `pid` to exit or become a zombie. A gate's SIGKILL returns before the kernel finishes
+ * tearing the process down, so a single `ps` straight after it can still see the process running. The wall-clock
+ * bound only catches a process nothing killed, so a loaded host never reaches it.
+ */
+async function terminated(pid: string): Promise<void> {
+	await waitFor(
+		() => {
+			const ps = spawnSync("ps", ["-p", pid, "-o", "stat="], { encoding: "utf8" });
+			expect(ps.status !== 0 || ps.stdout.trim().startsWith("Z")).toBe(true);
+		},
+		{ timeout: 30_000 },
+	);
+}
 
 const quote = (text: string) => `'${text.replace(/'/g, `'\\''`)}'`;
 
@@ -254,13 +270,12 @@ test.if(process.platform === "linux")("fail-fast stops a detached descendant in 
 	});
 	const bin = realQuest();
 	const command = [join(bin, "quest"), "--root", dir, "test", "--tier", "pr", "--all", "--no-cache", "--fail-fast"];
-	const cancel = { signal: new AbortController().signal, kill: AbortSignal.timeout(5_000) };
+	// The suite's timeout catches a hang; a fixed abort here races the nested gate's startup and cancel grace.
+	const cancel = { signal: new AbortController().signal, kill: new AbortController().signal };
 	const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, QUEST_GATE_ADMITTED: "1" };
 	const status = await scope(`quest-gate-${randomUUID()}.scope`)(command, env, cancel);
 	expect(status).toBe(1);
-	const pid = readFileSync(join(dir, ".git/received"), "utf8");
-	const ps = spawnSync("ps", ["-p", pid, "-o", "stat="], { encoding: "utf8" });
-	expect(ps.status !== 0 || ps.stdout.trim().startsWith("Z")).toBe(true);
+	await terminated(readFileSync(join(dir, ".git/received"), "utf8"));
 });
 
 // The task's shell and its child keep the nested gate's token open, so only the follow-up signal stops them. Run
@@ -347,8 +362,9 @@ test.if(posix)("expiry of an enclosing process group gate kills a stubborn quest
 		const pid = (await receipt).trim();
 		vi.advanceTimersByTime(3_000);
 		await result;
-		const ps = spawnSync("ps", ["-p", pid, "-o", "stat="], { encoding: "utf8" });
-		expect(ps.status !== 0 || ps.stdout.trim().startsWith("Z")).toBe(true);
+		// The wait needs real timers.
+		vi.useRealTimers();
+		await terminated(pid);
 	} finally {
 		cancel.force();
 		await result;

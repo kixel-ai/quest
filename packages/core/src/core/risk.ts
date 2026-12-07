@@ -122,6 +122,18 @@ export function highHits(held: readonly HighPath[], paths: readonly string[]): {
 }
 
 /**
+ * Why changing `paths` is high on a base whose risk file reads `risk` (null where it has none), or null: the file cannot
+ * be parsed, or a path matches {@link ALWAYS_HIGH} or its `## High` list. The land gate and the quest bump both ask it.
+ */
+export function highReason(risk: string | null, paths: readonly string[]): string | null {
+	const file = risk === null ? null : parseRiskFile(risk);
+	if (file !== null && file.problems.length > 0)
+		return `the base's ${RISK_FILE} cannot be read: ${file.problems.join("; ")}`;
+	const hit = highHits(heldHigh(file), paths)[0];
+	return hit === undefined ? null : `it changes ${hit.path}, which is always high: ${hit.rule.reason}`;
+}
+
+/**
  * Why `pattern` is not a path pattern, or null when it is one: a path from the repository root, `/`-separated,
  * where `*` matches within one segment, `?` one character of it, and a whole `**` segment any number of segments.
  */

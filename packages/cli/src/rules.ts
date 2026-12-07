@@ -499,7 +499,23 @@ function mktemp(args: string[], env: ReadonlySet<string>, check: Check) {
 }
 
 /** Options of `cargo` itself, and of `mbx` in front of a Cargo command, that take the next word. */
-const CARGO_VALUE_OPTIONS = new Set(["--config", "-Z", "--color"]);
+const CARGO_VALUE_OPTIONS = new Set(["-C", "--config", "-Z", "--color"]);
+
+/**
+ * The subcommand in a `cargo` or `mbx` argument list past toolchain (`+...`) and global options,
+ * its index in `args`, and whether `-C` moved the working directory; null when absent.
+ */
+export function cargoSubcommand(args: string[]): { subcommand: string; index: number; moved: boolean } | null {
+	let i = 0;
+	let moved = false;
+	while (i < args.length && /^[-+]/.test(args[i]!)) {
+		const arg = args[i]!;
+		if (arg === "--") return null;
+		if (/^-C/.test(arg)) moved = true;
+		i += CARGO_VALUE_OPTIONS.has(arg) ? 2 : 1;
+	}
+	return args[i] === undefined ? null : { subcommand: args[i]!, index: i, moved };
+}
 
 /**
  * When `cargo`'s or `mbx`'s arguments run tests under libtest, the manifest they name with `--manifest-path`, or
@@ -508,13 +524,9 @@ const CARGO_VALUE_OPTIONS = new Set(["--config", "-Z", "--color"]);
  * workspace is unknown.
  */
 function libtest(args: string[]): string | undefined | null {
-	let i = 0;
-	while (i < args.length && /^[-+]/.test(args[i]!)) {
-		if (/^-C/.test(args[i]!)) return null;
-		i += CARGO_VALUE_OPTIONS.has(args[i]!) ? 2 : 1;
-	}
-	if (args[i] !== "test" && args[i] !== "t") return null;
-	const rest = args.slice(i + 1);
+	const parsed = cargoSubcommand(args);
+	if (!parsed || parsed.moved || (parsed.subcommand !== "test" && parsed.subcommand !== "t")) return null;
+	const rest = args.slice(parsed.index + 1);
 	const end = rest.indexOf("--");
 	const own = end === -1 ? rest : rest.slice(0, end);
 	if (own.some((arg) => ["--doc", "--no-run", "--help", "-h"].includes(arg))) return null;

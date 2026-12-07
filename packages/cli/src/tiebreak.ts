@@ -3,7 +3,7 @@
 // upholds or dismisses it. Only prompts, schemas, and rulings live here; `review.ts` runs the turns.
 import { RULINGS } from "@kixel-ai/quest-core/core";
 
-import type { Asked } from "./models";
+import type { Model } from "./models";
 import type { Finding, Round, Skip } from "./review";
 
 /** How a seat judges a peer's finding: it holds, as a defect of its own or a new one, or it does not. */
@@ -78,7 +78,7 @@ export interface Tiebreak {
 		failed?: string;
 	} | null)[];
 	/** The model that ruled, null when no finding was disputed. */
-	advisor: (Asked & { session: string }) | null;
+	advisor: (Model & { session: string }) | null;
 	/** The tiebreakers passed over before the one that ruled, each with why. */
 	skipped: Skip[];
 	rulings: Ruled[];

@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { afterEach, expect, test } from "bun:test";
 
 import {
-	type Asked,
+	type Model,
 	REVIEWS,
 	fill,
 	higher,
@@ -65,7 +65,7 @@ test("review levels move the size by risk, and their ladders fill seats left to 
 	expect(higher("M", "XXL")).toBe("XXL");
 
 	// Each level seats one Codex and one Claude model, with no fallback, strictly stronger rung over rung.
-	const named = (models: readonly Asked[]) => models.map((e) => `${e.harness} ${e.model} ${e.effort}`);
+	const named = (models: readonly Model[]) => models.map((e) => `${e.harness} ${e.model} ${e.effort}`);
 	expect(LEVELS.map((level) => [level, REVIEWS[level].seats, named(REVIEWS[level].models)])).toEqual([
 		["XXS", 2, ["codex gpt-6.2-sol medium", "claude claude-opus-5-5 low"]],
 		["XS", 2, ["codex gpt-6.2-sol medium", "claude claude-opus-5-5 medium"]],
@@ -76,7 +76,7 @@ test("review levels move the size by risk, and their ladders fill seats left to 
 		["XXL", 2, ["codex gpt-6.2-astra xhigh", "claude claude-opus-5-5 xhigh"]],
 	]);
 	const EFFORTS = ["low", "medium", "high", "xhigh"];
-	const rank = (e: Asked) => EFFORTS.indexOf(e.effort);
+	const rank = (e: Model) => EFFORTS.indexOf(e.effort);
 	for (const [i, level] of LEVELS.entries()) {
 		const { seats, models } = REVIEWS[level];
 		expect(models.map((e) => e.harness)).toEqual(["codex", "claude"]);
@@ -86,7 +86,7 @@ test("review levels move the size by risk, and their ladders fill seats left to 
 		// No seat weakens and at least one strengthens, Astra counting above Sol.
 		const [codex, claude] = models;
 		const [lowerCodex, lowerClaude] = REVIEWS[LEVELS[i - 1]!].models;
-		const codexRank = (e: Asked) => rank(e) + (e.model === "gpt-6.2-astra" ? 2 : 0);
+		const codexRank = (e: Model) => rank(e) + (e.model === "gpt-6.2-astra" ? 2 : 0);
 		expect(codexRank(codex!)).toBeGreaterThanOrEqual(codexRank(lowerCodex!));
 		expect(rank(claude!)).toBeGreaterThanOrEqual(rank(lowerClaude!));
 		expect(codexRank(codex!) + rank(claude!)).toBeGreaterThan(codexRank(lowerCodex!) + rank(lowerClaude!));
@@ -95,10 +95,10 @@ test("review levels move the size by risk, and their ladders fill seats left to 
 	// With no fallback, a model that cannot run leaves its seat empty, which the run fails as an outage.
 	const without =
 		(...harnesses: string[]) =>
-		(e: Asked) =>
+		(e: Model) =>
 			!harnesses.includes(e.harness);
-	const seated = (level: Level, runs: (e: Asked) => boolean) =>
-		named(fill(REVIEWS[level], false, runs)).map((each) => each.split(" ")[1]);
+	const seated = (level: Level, runs: (e: Model) => boolean) =>
+		named(fill(REVIEWS[level], runs)).map((each) => each.split(" ")[1]);
 	for (const level of LEVELS) {
 		expect(seated(level, without("codex"))).toEqual(["claude-opus-5-5"]);
 		expect(seated(level, without("claude"))).toHaveLength(1);
@@ -418,14 +418,15 @@ fakes.each([
 		const result = await quest("--root", s.repo, "review");
 		expect(result.stderr).toContain(message);
 		expect(result.code).toBe(3);
-		// A rejected login fails the run, with no fallback seat. The failing seat's status check may pass, and the
-		// first turn to fail stopped the other seat before it resumed. That seat runs its own status check concurrently, so the abort may stop it before its CLI
-		// logs, or before it spawns at all.
+		// A rejected login fails the run, with no fallback seat. The failing seat's status check may pass, and it never
+		// resumes after its first turn failed. The other seat runs concurrently, so the abort may stop it before its CLI
+		// logs, before it spawns at all, or after it resumed; only the rejected seat's turns are asserted on.
 		const calls = s.calls();
 		const checks = calls.filter((c) => effortOf(c) === null).length;
 		expect(checks).toBeGreaterThanOrEqual(1);
 		expect(checks).toBeLessThanOrEqual(2);
-		const turns = calls.filter((c) => effortOf(c) !== null);
+		// Codex's turns run `codex exec`, and Claude Code's never do.
+		const turns = calls.filter((c) => effortOf(c) !== null && (c.argv[0] === "exec") === (fails === "codex"));
 		expect(turns.length).toBeGreaterThanOrEqual(1);
 		expect(turns.every((c) => !c.argv.includes("--resume") && !c.argv.includes("resume"))).toBe(true);
 	},
