@@ -33,7 +33,8 @@ import { verifier } from "./oidc";
 import { type QueryConfig, handleQuery } from "./query";
 
 import { access } from "./ui/access";
-import { dashboard } from "./ui/app";
+import { dashboard, type PanelResult } from "./ui/app";
+import type { Cache } from "./ui/cache";
 
 const required = (name: string): string => {
 	const value = process.env[name];
@@ -47,11 +48,13 @@ export interface Config {
 	webhook?: Webhook;
 	ingest: IngestConfig;
 	access?: (request: Request) => Promise<boolean>;
+	/** The dashboard's query cache, by default a new one with the default bounds. */
+	cache?: Cache<PanelResult>;
 }
 
 /** The server's routes. */
 export function routes(config: Config): (request: Request) => Promise<Response> {
-	const ui = config.access && dashboard(config.query.readonly, config.access);
+	const ui = config.access && dashboard(config.query.readonly, config.access, config.cache);
 	return async (request) => {
 		const path = new URL(request.url).pathname;
 		if (path === "/webhooks/github" && config.webhook) return handleWebhook(request, config.webhook);

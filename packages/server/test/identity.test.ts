@@ -696,8 +696,6 @@ test("a PR, quest branch, tree and landing keep one row by ID across a rename, a
 		reason: null,
 	});
 	await insert(db, "queue_events", [queued(0, now - 4 * DAY), queued(0, now - DAY), queued(ID.a, now - 1000)]);
-	await exec(db, "SYSTEM REFRESH VIEW ui_queue");
-	await exec(db, "SYSTEM WAIT VIEW ui_queue");
 	expect(
 		await rows(
 			db,
@@ -1269,8 +1267,6 @@ test("a repository whose last name another took shows apart, and a reposted roun
 		reason: null,
 	});
 	await insert(db, "queue_events", [queued(ID.gone), queued(ID.taker)]);
-	await exec(db, "SYSTEM REFRESH VIEW ui_queue");
-	await exec(db, "SYSTEM WAIT VIEW ui_queue");
 	expect(
 		await rows(
 			db,
@@ -1319,8 +1315,6 @@ test("a repository whose last name another took shows apart, and a reposted roun
 		outcome("kq/gone", ID.taker, "refuted"),
 		outcome("kq/gone-renamed", ID.taker, "refuted"),
 	]);
-	await exec(db, "SYSTEM REFRESH VIEW ui_reviewers");
-	await exec(db, "SYSTEM WAIT VIEW ui_reviewers");
 	expect(
 		await rows(
 			db,
@@ -1373,8 +1367,6 @@ test("a name its taker renamed away from stays the taker's, and an unnamed ID or
 		queued("kq/nobody", ID.unnamed),
 		queued("kq/nobody", ID.alsoUnnamed),
 	]);
-	await exec(db, "SYSTEM REFRESH VIEW ui_queue");
-	await exec(db, "SYSTEM WAIT VIEW ui_queue");
 	expect(
 		await rows(
 			db,
@@ -1402,8 +1394,6 @@ test("a name its taker renamed away from stays the taker's, and an unnamed ID or
 		dropped("kq/hopped", ID.hopper, now - 1000, "hop-drop"),
 		dropped("kq/hopped", 0, now - 4 * DAY, "hop-drop"),
 	]);
-	await exec(db, "SYSTEM REFRESH VIEW ui_queue");
-	await exec(db, "SYSTEM WAIT VIEW ui_queue");
 	const drops = async (repo?: string) =>
 		(
 			await rows<{ repository: string; reason: string; drops: number }>(
@@ -1464,10 +1454,6 @@ test("a name its taker renamed away from stays the taker's, and an unnamed ID or
 		hopSession("hop-c", "kq/hopped", ID.hopper, now - 1000),
 		hopSession("hop-d", "kq/hopped", 0, now - 4 * DAY),
 	]);
-	for (const view of ["ui_shell_exits", "ui_prompt_cache"]) {
-		await exec(db, `SYSTEM REFRESH VIEW ${view}`);
-		await exec(db, `SYSTEM WAIT VIEW ${view}`);
-	}
 	const panel = async (id: "shellExits" | "promptCache", repo?: string) =>
 		(
 			await rows<{
@@ -1534,8 +1520,6 @@ test("a name its taker renamed away from stays the taker's, and an unnamed ID or
 			reason: "",
 		},
 	]);
-	await exec(db, "SYSTEM REFRESH VIEW ui_reviewers");
-	await exec(db, "SYSTEM WAIT VIEW ui_reviewers");
 	expect(
 		await rows(
 			db,
