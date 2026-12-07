@@ -90,7 +90,7 @@ function session(files: string[], extra: Partial<Session> = {}): Session {
 }
 
 // Only the fields `askedDecisions` reads.
-const record = (role: Role, pulls: number[]) => ({ role, pulls }) as SessionRecord;
+const record = (role: Role, pulls: number[], rulesVersion = "v1") => ({ role, pulls, rulesVersion }) as SessionRecord;
 
 const pull = (number: number, body: string): Pull => ({
 	number,
@@ -130,7 +130,7 @@ function build(
 	files: string[],
 	role: Role = "implementing",
 	extra: Partial<Session> = {},
-	more: Partial<Parameters<typeof askedDecisions>[0]> = {},
+	{ rulesVersion, ...more }: Partial<Parameters<typeof askedDecisions>[0]> & { rulesVersion?: string } = {},
 ): DecisionRecord[] {
 	const s = session(files, extra);
 	const answers = sessionAnswers(s, "acme/proj");
@@ -139,11 +139,10 @@ function build(
 		: askedDecisions({
 				repository: "acme/proj",
 				session: s,
-				record: record(role, [7]),
+				record: record(role, [7], rulesVersion),
 				answers,
 				pulls: [pull(7, BODY)],
 				history: new Map(),
-				rulesVersion: "v1",
 				known: ["acme/proj"],
 				...more,
 			});

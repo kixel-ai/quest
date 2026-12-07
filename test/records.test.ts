@@ -83,9 +83,9 @@ describe("parseRecord", () => {
 		});
 	});
 
-	test("keeps a record from a sender older than its rules version", () => {
+	test("reads a record from a sender older than its rules version as unknown", () => {
 		const { rulesVersion: _, ...older } = record();
-		expect(parseRecord(older)).toEqual(older);
+		expect(parseRecord(older).rulesVersion).toBe("unknown");
 	});
 
 	test.each([

@@ -172,10 +172,10 @@ export interface SessionRecord {
 	/** What `quest` routed it for; null for a session `quest` did not route, as one a person opened. */
 	routing: Routing | null;
 	/**
-	 * The version of the `quest` whose rules it ran under, as its stop hook queued it, else `unknown`; absent from a
-	 * sender older than the field, and from a record bound for the legacy Worker, which refuses it.
+	 * The version of the `quest` whose rules it ran under, as its stop hook queued it, else `unknown`. The parser
+	 * reads one without it, from a sender older than the field, as `unknown`; the legacy Worker is sent none.
 	 */
-	rulesVersion?: string;
+	rulesVersion: string;
 }
 
 /**
@@ -290,7 +290,7 @@ export function parseRecord(value: unknown): SessionRecord {
 		shell: shell?.map(parseGroup) ?? null,
 		split: value.split === null ? null : fail("a split"),
 		routing: value.routing === null ? null : parseRouting(value.routing),
-		...(value.rulesVersion === undefined ? {} : { rulesVersion: text(value.rulesVersion, "rules version") }),
+		rulesVersion: value.rulesVersion === undefined ? "unknown" : text(value.rulesVersion, "rules version"),
 	};
 	if (new Set(record.pulls).size !== record.pulls.length) fail("a PR listed twice");
 	if (Date.parse(record.end) < Date.parse(record.start)) fail("it ends before it starts");

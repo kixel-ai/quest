@@ -2349,6 +2349,52 @@ test("ingest posts records and opted-in decisions with the static token while tr
 	}
 });
 
+test("records carry the quest version their stop queued, sub-agents their nearest ancestor's", async () => {
+	const env = home();
+	env.QUEST_INGEST_URL = URL_;
+	env.QUEST_INGEST_TOKEN = "static";
+	const root = checkout();
+	queue(stopped(root), env);
+	// A stop an older quest queued, which recorded no version, from a sub-agent whose parent's stop names one.
+	const dir = join(env.XDG_STATE_HOME!, "quest", "records", "pending");
+	const before = new Set(pending(env));
+	queue({ ...stopped(root), session: "old" }, env);
+	const file = join(
+		dir,
+		pending(env).find((name) => !before.has(name))!,
+	);
+	const { rules: _rules, ...older } = JSON.parse(readFileSync(file, "utf8"));
+	writeFileSync(file, JSON.stringify(older));
+	const sessions = [
+		session("s1", "quest/m0/a"),
+		session("child", "quest/m0/a", { parent: "s1", cwd: root }),
+		session("grandchild", "quest/m0/a", { parent: "child", cwd: root }),
+		session("old", "quest/m0/a", { parent: "s1", cwd: root }),
+	];
+	const versions = (body: unknown) =>
+		Object.fromEntries(parseUpload(body).records.map((r) => [r.session, r.rulesVersion]));
+
+	const { deps } = sender(env, 200, sessions);
+	const worker = deps.fetch;
+	const posted: unknown[] = [];
+	deps.fetch = (async (input, init) => {
+		if (!String(input).endsWith("/ingest/records")) return worker(input, init);
+		posted.push(JSON.parse(String(init?.body)));
+		return Response.json({ rows: {} });
+	}) as typeof fetch;
+	await sendPass(deps);
+	expect(posted.map(versions)).toEqual([{ s1: "dev", child: "dev", grandchild: "dev", old: "unknown" }]);
+});
+
+test("the legacy Worker is sent records without their quest version, which it refuses", async () => {
+	const env = home();
+	queue(stopped(checkout()), env);
+	const { deps, uploads } = sender(env, 200, [session("s1", "quest/m0/a")]);
+	await sendPass(deps);
+	const records = (uploads[0]!.body as { records: Record<string, unknown>[] }).records;
+	expect(records.map((r) => [r.session, "rulesVersion" in r])).toEqual([["s1", false]]);
+});
+
 test.each(["retry-off", "retry-back-on", "mid-lookup"])(
 	"shell exits are joined only under current consent (%s)",
 	async (change) => {
