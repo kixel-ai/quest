@@ -70,9 +70,15 @@ a day's merges become one release and a day with none cuts nothing. A push to
 range: everything the binaries and the flake package build from, every file
 Release publishes, and the workflows that build and check them. Pull requests
 don't run Release, and a failed run on `main` only emails, as GitHub does by
-default. The next version is greater than every
-`vX.Y.Z` tag: a minor bump (a major one from 1.0) when a commit subject in the
-range has `!` before its colon, a patch bump otherwise.
+default. The next version bumps the greatest `vX.Y.Z` tag's patch, so tools
+pinned to a minor version keep updating. A breaking release is an explicit
+choice: `gh workflow run release.yml --ref main -f bump=minor` (or `major`)
+cuts `0.(X+1).0` (or `(X+1).0.0`) and fails when nothing unreleased ships. A
+`!` before a commit subject's colon is informational and no longer bumps the
+version. Dispatch one while no other Release run is in progress: a run that
+fails before publishing, or a pending one a newer run replaces, must be
+re-dispatched with the same `-f bump=` before the next scheduled run, which
+would cut a patch instead.
 
 A run compiles `quest` with Bun for Apple Silicon macOS and for Linux and Windows
 (arm64 and x64). It embeds the release version in each binary and runs the
