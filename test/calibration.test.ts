@@ -3,8 +3,8 @@ import { describe, expect, test } from "bun:test";
 import {
 	type DecisionRecord,
 	type FindingOutcome,
+	type PostedDispute,
 	type PostedFinding,
-	LEVELS,
 	ROLES,
 	type ReviewRun,
 	type ReviewUpload,
@@ -61,15 +61,23 @@ const dispute = {
 	end: 4,
 	title: "Leaks",
 	body: "It leaks.",
-	refutation: "It does not.",
-	reviewerReply: "It does.",
-};
+	writer: { refutation: "It does not.", reviewerReply: "It does." },
+	peer: { harness: "claude", model: "claude-opus-5-5", effort: "high", session: "c1", refutation: "It is freed." },
+	ruling: {
+		harness: "claude",
+		model: "claude-fable-5-2",
+		effort: "high",
+		session: "t1",
+		verdict: "uphold",
+		irreversible: true,
+		reason: "Nothing frees it on the error path.",
+	},
+} satisfies PostedDispute;
 
 const calibrated: Partial<ReviewRun> = {
 	level: "L",
 	disputes: [dispute],
 	rulesVersion: "abc123",
-	escalation: { cohort: "levels-2026-11", arm: "A", startingLevel: "M", escalatedLevel: "L" },
 };
 
 const upload = (runs: ReviewRun[], outcomes: FindingOutcome[] = []): ReviewUpload => ({
@@ -112,23 +120,30 @@ describe("parseReviews calibration fields", () => {
 			},
 		]);
 		expect(parseReviews(post)).toEqual(post);
-		for (const escalation of [
-			{ cohort: "c", arm: "B", startingLevel: "XXS", escalatedLevel: null },
-			{ cohort: "c", arm: "A", startingLevel: "XL", escalatedLevel: "XXL" },
-		] as const) {
-			const post = upload([run({ escalation })]);
-			expect(parseReviews(post)).toEqual(post);
-		}
 	});
 
-	test("Arm A steps up exactly one level from any start below the ceiling, across all seven", () => {
-		for (const [i, startingLevel] of LEVELS.slice(0, -1).entries()) {
-			const escalation = { cohort: "c", arm: "A", startingLevel, escalatedLevel: LEVELS[i + 1]! } as const;
-			expect(parseReviews(upload([run({ escalation })])).runs[0]!.escalation).toEqual(escalation);
-			const skipped = { ...escalation, escalatedLevel: LEVELS[i + 2] ?? startingLevel };
-			expect(() => parseReviews(upload([run({ escalation: skipped })]))).toThrow("does not follow its arm");
+	test("a dispute holds a writer's or a peer's refutation, or both, and a ruling only on a peer's", () => {
+		const { writer, peer, ruling } = dispute;
+		for (const each of [
+			{ ...dispute, peer: null, ruling: null },
+			{ ...dispute, writer: null },
+			{ ...dispute, writer: null, ruling: null },
+			{ ...dispute, peer: { ...peer, session: null }, ruling: { ...ruling, verdict: "dismiss" as const } },
+		]) {
+			const post = upload([run({ disputes: [each] })]);
+			expect(parseReviews(post)).toEqual(post);
 		}
-		expect(LEVELS).toEqual(["XXS", "XS", "S", "M", "L", "XL", "XXL"]);
+		expect(() =>
+			parseReviews(upload([run({ disputes: [{ ...dispute, writer: null, peer: null, ruling: null }] })])),
+		).toThrow("names no refutation");
+		expect(() => parseReviews(upload([run({ disputes: [{ ...dispute, writer, peer: null }] })]))).toThrow(
+			"no peer refutation",
+		);
+	});
+
+	test("a run refuses an escalation field", () => {
+		const escalation = { cohort: "c", arm: "B", startingLevel: "XS", escalatedLevel: null };
+		expect(() => parseReviews(upload([run({ escalation } as never)]))).toThrow("unknown field escalation");
 	});
 
 	const bad: [string, Partial<ReviewRun>][] = [
@@ -142,45 +157,35 @@ describe("parseReviews calibration fields", () => {
 		["dispute with an extra field", { disputes: [{ ...dispute, extra: 1 } as never] }],
 		["dispute with a malformed round id", { disputes: [{ ...dispute, roundId: "codex:s1" }] }],
 		["dispute with a round id lacking a round number", { disputes: [{ ...dispute, roundId: "codex:s1:0" }] }],
-		["dispute with an empty refutation", { disputes: [{ ...dispute, refutation: "" }] }],
+		[
+			"dispute with an empty writer refutation",
+			{ disputes: [{ ...dispute, writer: { ...dispute.writer, refutation: "" } }] },
+		],
 		["dispute whose lines are not a range", { disputes: [{ ...dispute, start: 5, end: 4 }] }],
-		["dispute with a missing reply", { disputes: [{ ...dispute, reviewerReply: undefined } as never] }],
+		["dispute with a missing reply", { disputes: [{ ...dispute, writer: { refutation: "No." } } as never] }],
+		["dispute missing its peer", { disputes: [{ ...dispute, peer: undefined } as never] }],
 		[
-			"escalation with an unknown arm",
-			{ escalation: { cohort: "c", arm: "C" as never, startingLevel: "XS", escalatedLevel: "S" } },
+			"dispute with an empty peer refutation",
+			{ disputes: [{ ...dispute, peer: { ...dispute.peer, refutation: "" } }] },
 		],
 		[
-			"escalation that steps down",
-			{ escalation: { cohort: "c", arm: "A", startingLevel: "M", escalatedLevel: "M" } },
+			"dispute whose peer harness holds a colon",
+			{ disputes: [{ ...dispute, peer: { ...dispute.peer, harness: "a:b" } }] },
+		],
+		["dispute with an extra peer field", { disputes: [{ ...dispute, peer: { ...dispute.peer, x: 1 } } as never] }],
+		[
+			"ruling with an unknown verdict",
+			{ disputes: [{ ...dispute, ruling: { ...dispute.ruling, verdict: "agree" as never } }] },
 		],
 		[
-			"Arm A escalation that jumps levels",
-			{ escalation: { cohort: "c", arm: "A", startingLevel: "XS", escalatedLevel: "M" } },
+			"ruling whose irreversibility is not a flag",
+			{ disputes: [{ ...dispute, ruling: { ...dispute.ruling, irreversible: "no" as never } }] },
 		],
 		[
-			"Arm A escalation that never stepped up",
-			{ escalation: { cohort: "c", arm: "A", startingLevel: "XS", escalatedLevel: null } },
+			"ruling without its tiebreaker's session",
+			{ disputes: [{ ...dispute, ruling: { ...dispute.ruling, session: null as never } }] },
 		],
-		[
-			"Arm B escalation that stepped up",
-			{ escalation: { cohort: "c", arm: "B", startingLevel: "XS", escalatedLevel: "S" } },
-		],
-		[
-			"escalation from the ceiling",
-			{ escalation: { cohort: "c", arm: "B", startingLevel: "XXL", escalatedLevel: null } },
-		],
-		[
-			"escalation past the ladder",
-			{ escalation: { cohort: "c", arm: "A", startingLevel: "XXL", escalatedLevel: "XXXL" as never } },
-		],
-		[
-			"escalation with an extra field",
-			{ escalation: { cohort: "c", arm: "A", startingLevel: "XS", escalatedLevel: "S", x: 1 } as never },
-		],
-		[
-			"escalation without a cohort",
-			{ escalation: { cohort: "", arm: "A", startingLevel: "XS", escalatedLevel: "S" } },
-		],
+		["ruling without a reason", { disputes: [{ ...dispute, ruling: { ...dispute.ruling, reason: "" } }] }],
 	];
 	test.each(bad)("rejects a %s", (_, extra) => {
 		expect(() => parseReviews(upload([run(extra)]))).toThrow(/malformed review post/);

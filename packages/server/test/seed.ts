@@ -160,10 +160,6 @@ export function reviewRun(fields: Record<string, unknown>): Record<string, unkno
 		classifier_session: null,
 		outcome: "passed",
 		rules_version: null,
-		escalation_cohort: null,
-		escalation_arm: null,
-		escalation_start: null,
-		escalation_level: null,
 		host: "workstation",
 		...fields,
 	});

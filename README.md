@@ -2547,7 +2547,9 @@ told to agree or refute each with a `path:line` or concrete behavior rather than
 defer. A finding both seats hold stays open. Each finding one seat refuted goes
 to a tiebreaker, Neon then Fable (never Astra), at `high` effort from level L
 up and `medium` below, which upholds or dismisses each, says whether each is an
-irreversible loss, and may flag that the approach needs a redesign; with
+irreversible loss, checks the PR's overall approach and commits for a simpler
+or cleaner alternative (reported non-blocking as `recommendation`), and may flag
+that the approach needs a redesign; with
 neither able to run, the run fails as an outage. A dismissed medium finding that
 is not irreversible closes as refuted: it stays on its round, posted with its
 reviewer's score for calibration and printed unnumbered, the same post refutes
@@ -2630,7 +2632,8 @@ that cross-checked then prints a `crosscheck` line per seat with its agreed and
 refuted counts, or `failed` and why when an unusable reply left its peer's
 findings open, a `skipped tiebreaker` line per tiebreaker that could not run, a
 `tiebreaker` line, a `ruling` line per disputed finding over its refutation and
-ruling, and a `redesign` line when flagged; a round's `findings` line counts its open
+ruling, a `recommendation` line when the tiebreaker suggests a simplification or
+alternative, and a `redesign` line when flagged; a round's `findings` line counts its open
 findings and adds `closed` and the count of those the tiebreaker closed. Last
 come a `record` line and a `next` line. `--json` prints one object with
 `rounds`, one per reviewer, each with `closed` listing the findings the tiebreaker

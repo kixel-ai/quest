@@ -6,10 +6,11 @@ import { LEVELS } from "./parse";
 import {
 	type FindingOutcome,
 	type PostedDispute,
-	type PostedEscalation,
+	type PostedRuling,
 	type PostedFinding,
 	type PostedRisk,
 	type PostedRound,
+	RULINGS,
 	RUN_OUTCOMES,
 	type ReviewRun,
 	SEATS,
@@ -811,20 +812,33 @@ const reviewRun = shape<ReviewRun>({
 				end: nullable(count),
 				title: string,
 				body: string,
-				refutation: string,
-				reviewerReply: string,
+				writer: nullable(
+					shape<NonNullable<PostedDispute["writer"]>>({ refutation: string, reviewerReply: string }),
+				),
+				peer: nullable(
+					shape<NonNullable<PostedDispute["peer"]>>({
+						harness: name,
+						model: name,
+						effort: name,
+						session: nullable(name),
+						refutation: string,
+					}),
+				),
+				ruling: nullable(
+					shape<PostedRuling>({
+						harness: name,
+						model: name,
+						effort: name,
+						session: name,
+						verdict: oneOf(RULINGS),
+						irreversible: boolean,
+						reason: string,
+					}),
+				),
 			}),
 		),
 	),
 	rulesVersion: maybe(name),
-	escalation: maybe(
-		shape<PostedEscalation>({
-			cohort: name,
-			arm: oneOf(["A", "B"] as const),
-			startingLevel: oneOf(LEVELS),
-			escalatedLevel: nullable(oneOf(LEVELS)),
-		}),
-	),
 	order: maybe(count),
 	status: maybe(name),
 });
