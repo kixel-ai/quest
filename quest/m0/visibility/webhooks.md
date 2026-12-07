@@ -8,7 +8,7 @@ Non-goals: `/forge` GitHub read proxying, periodic 15-minute full-repo reconcile
 
 ## Plan
 
-Split 2026-12-06 ([kixel-ai/quest#1483](https://github.com/kixel-ai/quest/issues/1483)): this quest keeps only the deployment, seeding, and cutover, which can run only after [webhook forwarding removal](/quest/m0/visibility/webhook-forwarding.md) lands, so that code quest carries no `## Waiting` item. The webhook handler, `## Caused by` parsing, `main`-push `quest/` tree snapshots, `claim_branches` tracking, `v_quests` claim overlay, redelivery, and `quest sync-tree` landed in [kixel-ai/quest#1259](https://github.com/kixel-ai/quest/pull/1259).
+Split 2026-12-06 ([kixel-ai/quest#1483](https://github.com/kixel-ai/quest/issues/1483)): this quest keeps only the deployment, seeding, and cutover, which ran only after the webhook forwarding removal landed in [kixel-ai/quest#1508](https://github.com/kixel-ai/quest/pull/1508), so the code carried no `## Waiting` item. The webhook handler, `## Caused by` parsing, `main`-push `quest/` tree snapshots, `claim_branches` tracking, `v_quests` claim overlay, redelivery, and `quest sync-tree` landed in [kixel-ai/quest#1259](https://github.com/kixel-ai/quest/pull/1259).
 
 Decided 2026-12-01 in the [visibility epic](/quest/m0/visibility/README.md): ✅ payload-only GitHub webhooks for PR lifecycle (0 GitHub API calls) + `push`-triggered `quest/` tree fetch on `main` pushes only; webhook redelivery runs at startup and hourly; `/webhooks/github` runs under a Cloudflare Access Bypass policy and enforces its own HMAC. Settled 2026-12-02 ([kixel-ai/quest#1259](https://github.com/kixel-ai/quest/pull/1259#issuecomment-7350358416)): tree fetch ✅ shallow sparse Git fetch at the pushed SHA (rejected: archive download; GraphQL tree/blob query); seeding ✅ host-local `quest sync-tree <owner/repo>` (rejected: authenticated admin endpoint); claim release on queue landing ✅ trust `landed` events only from the designated queue sender, matched on repository, base, PR number and tested head (rejected: separate signed landing records).
 
@@ -22,10 +22,6 @@ Once both waits clear, a PR deletes this quest after confirming in ClickHouse (`
 
 - Host configuration: provision the App credentials (`GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY`, and a fresh rotated `GITHUB_WEBHOOK_SECRET`) and the queue identity (`QUEST_QUEUE_SENDER`) from the secrets manager, and set `QUEST_INTERNAL_OWNERS` to the owners whose repositories count toward breakages (`kixelated,kixel-ai,moq-dev`); the server refuses to start with the App configured and this unset. Deploy the server without `GITHUB_WEBHOOK_FORWARD_URL` and with Access Bypass on `/webhooks/github`. Verify a signed delivery reaches ClickHouse.
 - Maintainer (action): on the server host, run `quest sync-tree <owner/repo>` for each installation repository; at cutover, rotate the existing App's webhook secret to match `GITHUB_WEBHOOK_SECRET`, switch its webhook URL to `/webhooks/github`, and verify delivery history and branch deletion after cutover.
-
-## Required
-
-- [Remove the legacy Worker webhook forwarding](/quest/m0/visibility/webhook-forwarding.md) - the server must start with the App configured and no forward URL
 
 ## Closes
 
