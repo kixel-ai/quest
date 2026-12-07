@@ -56,7 +56,7 @@ Narrowed 2026-11-25 (maintainer, closing
 [kixel-ai/quest#891](https://github.com/kixel-ai/quest/pull/891)): ✅ "keep it
 simple. Claude writes, codex+claude reviews" (rejected: Codex, then Gemini, as
 fallback writers; Gemini as an opt-in reviewer). Quest runs no Antigravity.
-Amended 2026-12-06 (maintainer, [kixel-ai/quest#1458](https://github.com/kixel-ai/quest/pull/1458)): ✅ `/quest-run` delegates read-only untagged-issue triage and `quest-import/*` planning PRs to `gemini-4-neon` (high) via T3 `delegate_task` on Antigravity (falling back to inline triage / `quest models <size>`); routine quest starts, iterates, and reviews remain on `quest models <size>` and Codex+Claude.
+Amended 2026-12-06 (maintainer, [kixel-ai/quest#1458](https://github.com/kixel-ai/quest/pull/1458)): ✅ `/quest-run` delegates read-only untagged-issue triage and `quest-import/*` planning PRs to `gemini-4-neon` (high) via T3 `delegate_task` on Antigravity (falling back to inline triage / `quest models <size>`); routine quest starts, iterates, and reviews remain on `quest models <size>` and Codex+Claude. Reverted 2026-12-06 (maintainer): removed issue triage and `/quest-import` from `/quest-run` so `/quest-run` never imports issues; `/quest-import` runs only when asked.
 Amended 2026-11-26 (maintainer, `/quest-plan`): ✅ Routine writes stay on Claude
 and routine reviews stay on Codex+Claude, while read-only `quest advise`
 runs (`gemini-4-neon` via `agy` → `gpt-6.2-astra` via

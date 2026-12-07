@@ -134,27 +134,24 @@ test("afk takes no decision, accept, advice, or merge pick of its own, and has n
 	expect(afk.body).toMatch(/standing pick waits for their return/);
 });
 
-/** Winding down drains what runs and plans nothing new; run triages untagged issues for maintainers and skips import and merge without write access. */
-test("finish starts no quests or triage, and run gates import and merge on write access", () => {
+/** Winding down drains what runs and plans nothing new; run neither imports issues nor plans follow-ups, and skips merge without write access. */
+test("finish starts no quests and keeps agents running, and run neither imports issues nor merges without write access", () => {
 	const finish = skill("finish")!;
 	expect(finish.skills).toEqual(["run"]);
 	expect(finish.body).toMatch(/dispatch no `\/quest-start`/);
-	expect(finish.body).toMatch(/start no new issue triage or `\/quest-import`/);
 	expect(finish.body).toMatch(/stop no running agents/);
 	const run = skill("run")!.body;
+	expect(skill("run")!.description).not.toMatch(/triag|import|issue/i);
 	expect(run).toContain('`"finish up"` (run `/quest-finish`)');
 	expect(run).toMatch(/filters\/orders only which quests start/);
-	expect(run).toMatch(/Without write access, skip `## Issues`.*`\/quest-merge`/);
-	expect(run).toMatch(/`gemini-4-neon`.*`isolation: "worktree"`/);
-	expect(run).toMatch(/If none exist, spawn nothing/);
-	expect(run).toMatch(/one self-contained question per issue.*batched into multi-question calls/);
-	expect(run).toMatch(
-		/`quest-import\/\*` PRs already picked via `## Issues` with no open decisions and no `Agent:` decisions/,
-	);
-	expect(run).toMatch(/If it records any `Agent:` decisions, use the normal pick prompt/);
+	expect(run).toMatch(/Without write access, skip standing `\/quest-merge` picks.*`\/quest-merge`/);
+	expect(run).not.toMatch(/## Issues|triage new issues|issue triage|quest-import\/\*/);
 	expect(run).toMatch(/A PR with `Agent:` decisions gets no standing pick/);
-	expect(run).toMatch(/untagged issues still open.*recommending `\/quest-import`/);
+	expect(run).toMatch(
+		/issues opened during the run that still lack the `quest` label, by link, recommending `\/quest-import`/,
+	);
 	for (const body of [finish.body, run]) expect(body).not.toMatch(/`\/quest-plan` unowned follow-ups/);
+	expect(skill("import")!.description).toMatch(/Use only when the user asks/);
 	expect(skill("merge")!.body).toMatch(/Requires write access to the PR's base repository/);
 	expect(skill("review")!.body).toMatch(
 		/lack write access to the base repository.*hand it off as waiting without offering `\/quest-merge`/,
