@@ -759,19 +759,14 @@ export class Worktrees {
 		ref = "HEAD",
 		scratch: string[] = [],
 	): Promise<WorktreeRecord> {
-		const before = this.space(root).free;
-		// Without candidates, an uncontended reservation below is taken before create returns.
-		let candidates = true;
-		try {
-			candidates = this.locked((registry) =>
-				registry.records.some(
-					(record) => record.phase === "released" && this.now() - (record.released ?? 0) >= IDLE_MS,
-				),
-			);
-		} catch (error) {
-			if (!(error instanceof Busy)) throw error;
-		}
-		const pruned: Pruned = candidates ? await this.prune() : { removed: [], kept: [] };
+		const space = this.space(root);
+		const before = space.free;
+		// Routine cleanup is `quest worktree prune`; creation prunes only when it could not admit the reserve otherwise,
+		// so a reservation with room to spare is taken before create returns, without inspecting idle checkouts.
+		const pruned: Pruned =
+			Number.isSafeInteger(reserve) && before < reserve + floor(space.total)
+				? await this.prune()
+				: { removed: [], kept: [] };
 		const reclaimed = Math.max(0, this.space(root).free - before);
 		const record = await this.lockedWait((registry) => {
 			if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(name))

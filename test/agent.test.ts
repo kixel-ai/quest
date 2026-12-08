@@ -671,6 +671,16 @@ test("only a queued or running turn holds its checkout, and wait reports a finis
 	expect(waited.stdout).toMatch(/^session \S+\noutcome finished\n\ndone\n$/);
 });
 
+posix("claude starts below a nested quest root supervised in its registered checkout", async () => {
+	const s = await managed();
+	const sub = join(s.worktree, "sub");
+	mkdirSync(sub);
+	expect((await turn("agent", "start", ...launch("claude"), sub, "go")).code).toBe(0);
+	expect(realpathSync(s.calls()[0].cwd as string)).toBe(realpathSync(sub));
+	// Supervision released the checkout once the turn ended.
+	expect(s.worktrees.status().records.find((record) => record.id === s.record.id)?.phase).toBe("released");
+});
+
 posix("codex starts below a nested quest root in its registered checkout", async () => {
 	const s = await managed();
 	const sub = join(s.worktree, "sub");

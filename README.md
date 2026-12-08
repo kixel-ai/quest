@@ -3738,7 +3738,7 @@ quest agent admit
 
 `start --quest <path>`, repeatable, replaces `<worktree> <prompt>`: in quest-tree
 order, it creates each quest a checkout at `origin/HEAD`, named as `quest start`
-names the claim's (pruning and enforcing the free-disk floor as `quest worktree
+names the claim's (enforcing the free-disk floor, and pruning when short, as `quest worktree
 create` does), and queues `/quest-start <path>` (`$quest-start` for Codex) there,
 at the quest root's place below the repository root. Every path must be a quest
 at `origin/HEAD` with no checkout yet, checked first; the first failure stops
@@ -3844,15 +3844,15 @@ since Windows has no `SIGTERM`.
 ## Prunable local checkouts
 
 The experimental `quest worktree` commands release a checkout's disk by deleting
-its declared scratch in place. They only operate on Git worktrees they create; use the
-owning application for Codex or other managed checkouts. Claude Code's
+its declared scratch in place. They only operate on Git worktrees they create,
+except `prune --all`, which also removes other tools' finished ones. Claude Code's
 checkouts are Quest's own once you opt into its hooks (see
 [Claude Code checkouts](#claude-code-checkouts)).
 
 Give an explicit reservation in bytes, covering the checkout, the module stores
 its submodules clone, and its expected build output. Measure representative jobs
 before choosing it. Creating a checkout fails unless the
-filesystem has that much free space; restoring one checks nothing. Nothing accounts for the other checkouts'
+filesystem has that much free space beyond the floor below; restoring one checks nothing. Nothing accounts for the other checkouts'
 expected growth, so builds that run at once can still fill the disk and fail
 with `ENOSPC`, and nothing enforces filesystem quotas against arbitrary
 writers.
@@ -3864,10 +3864,11 @@ quest worktree status
 ```
 
 Creation prints JSON with the ID and the detached, locked checkout path under
-`.worktrees/`, and records the `--scratch` paths. Before creating, it runs
-`quest worktree prune`, then refuses unless the filesystem's free space covers
-the reserve plus a floor of 5% of the filesystem, at most 20 GiB, naming the
-bytes free and reclaimed. Quest never runs `mise trust`: mise trusts a whole
+`.worktrees/`, and records the `--scratch` paths. It refuses unless the
+filesystem's free space covers the reserve plus a floor of 5% of the
+filesystem, at most 20 GiB; when it falls short, creation first runs `quest
+worktree prune` and names the bytes free and reclaimed in its refusal. Run
+`quest worktree prune` yourself for routine cleanup. Quest never runs `mise trust`: mise trusts a whole
 directory by path, which a checkout later switched to a contributor's head would
 keep, so trusting a checkout is left to you. Names are unique per
 repository; the other commands take a checkout's ID, name, or path (use the ID
@@ -3954,8 +3955,8 @@ repository's other linked worktrees, such as another tool's, that no tool has
 locked, no process of this user works in (Linux and macOS), whose files are
 clean with no initialized submodules or operation in progress, and whose `HEAD`
 and private refs, such as `refs/bisect/`, `origin/HEAD` or a merged PR holds.
-Release deletes the declared scratch at once. An hour later any creation may
-prune the checkout, which deletes its other ignored files too, such as `.tmp/`,
+Release deletes the declared scratch at once. An hour later a prune, by hand or
+by a creation short of space, may remove the checkout, which deletes its other ignored files too, such as `.tmp/`,
 and keeps only what `remove` refuses to lose: modified or untracked files and
 commits no ref or merged change holds. `restore` a checkout within the hour to
 keep it. `quest agent wait` still reports a finished turn whose checkout was

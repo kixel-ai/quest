@@ -1402,21 +1402,41 @@ describe("pruning", () => {
 		for (const record of [unmerged, dirty, session, active, agent]) expect(existsSync(record.path)).toBe(true);
 		expect(existsSync(merged.path)).toBe(false);
 
-		// Creation prunes first: an ended session's released checkout goes once its last session ends.
+		// An ended session's released checkout goes once its last session ends.
 		await worktrees.detach("live", true);
 		clock += IDLE_MS;
-		await worktrees.create(repo, "next", 1_000_000);
-		expect(existsSync(session.path)).toBe(false);
+		expect((await worktrees.prune()).removed).toEqual([session.path]);
 		expect(existsSync(active.path)).toBe(true);
 	});
-	it("keeps creating when a released checkout's directory was deleted by hand", async () => {
+	it("prunes on creation only when free space could not admit the reserve otherwise", async () => {
+		const gib = 2 ** 30;
+		let clock = 1_000_000_000_000;
+		let free = 100 * gib;
+		const { repo, worktrees } = pruning({ space: () => ({ free, total: 100 * gib }), now: () => clock });
+		const idle = await worktrees.create(repo, "idle", 1_000_000);
+		worktrees.release(idle.id);
+		clock += IDLE_MS;
+		await worktrees.create(repo, "roomy", 1_000_000);
+		expect(existsSync(idle.path)).toBe(true);
+		// Short of space, creation prunes first and still refuses, naming what pruning removed.
+		free = 5 * gib;
+		await expect(worktrees.create(repo, "short", 1 * gib)).rejects.toThrow(
+			`${5 * gib} bytes free after pruning 1 idle checkouts`,
+		);
+		expect(existsSync(idle.path)).toBe(false);
+	});
+	it("keeps pruning when a released checkout's directory was deleted by hand", async () => {
 		let clock = 1_000_000_000_000;
 		const { repo, worktrees } = pruning({ inUse: (path) => agentHeld(path), now: () => clock });
 		const gone = await worktrees.create(repo, "gone", 1_000_000);
+		const other = await worktrees.create(repo, "other", 1_000_000);
 		worktrees.release(gone.id);
+		worktrees.release(other.id);
 		rmSync(gone.path, { recursive: true, force: true });
 		clock += IDLE_MS;
-		expect((await worktrees.create(repo, "next", 1_000_000)).phase).toBe("active");
+		const pruned = await worktrees.prune();
+		expect(pruned.removed).toEqual([other.path]);
+		expect(pruned.kept.map(({ path }) => path)).toEqual([gone.path]);
 	});
 	it("refuses a reserve that would leave less than the floor free, naming what pruning reclaimed", async () => {
 		const gib = 2 ** 30;

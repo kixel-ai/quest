@@ -45,7 +45,7 @@ import {
 } from "@kixel-ai/quest-core/core";
 import { admission, processAdmission } from "./admission";
 import { processStart } from "./gate";
-import { discoveryEnv, git } from "./git";
+import { GitError, discoveryEnv, git } from "./git";
 import { cancelled, interrupts } from "./interrupt";
 import { codexRouted } from "./codex-route";
 import { AGY_LIMIT, LIMIT, RETRIED_429 } from "./limit";
@@ -698,8 +698,8 @@ function prepare(launch: Launch, session: string | undefined, deps: AgentDepende
 	let checkout: string | undefined;
 	if (checkouts) {
 		checkouts.check();
-		// A launch below a nested quest root works in a subdirectory of the registered checkout.
-		checkout = checkouts.registered(canonical(git(worktree, ["rev-parse", "--show-toplevel"])))?.id;
+		const root = checkoutRoot(worktree);
+		checkout = root === undefined ? undefined : checkouts.registered(root)?.id;
 		if (checkout === undefined)
 			throw new AgentInputError(
 				`Codex requires a registered Quest checkout; create it with \`quest worktree create\`: ${worktree}`,
@@ -715,6 +715,19 @@ function prepare(launch: Launch, session: string | undefined, deps: AgentDepende
 		throw error;
 	}
 	return { worktree, checkouts, checkout, id, name: name!, args };
+}
+
+/**
+ * The canonical top level of the Git checkout holding `worktree`, which a launch below a nested quest root works
+ * inside; undefined outside any checkout.
+ */
+function checkoutRoot(worktree: string): string | undefined {
+	try {
+		return canonical(git(worktree, ["rev-parse", "--show-toplevel"]));
+	} catch (error) {
+		if (error instanceof GitError) return undefined;
+		throw error;
+	}
 }
 
 /**
@@ -925,7 +938,8 @@ export async function runAgent(
 	try {
 		let managed: { worktrees: Worktrees; id: string; keep?: readonly string[] } | undefined =
 			checkouts !== undefined ? { worktrees: checkouts, id: checkout! } : undefined;
-		if (managed === undefined && worktreePath(worktree, deps.env) !== null) {
+		const root = checkoutRoot(worktree);
+		if (managed === undefined && root !== undefined && worktreePath(root, deps.env) !== null) {
 			const worktrees = new Worktrees(worktreeHome(deps.env));
 			let canSupervise = false;
 			try {
@@ -935,7 +949,7 @@ export async function runAgent(
 				// Hosts without worktree supervision run claude/agy directly without automatic pruning.
 			}
 			if (canSupervise) {
-				const owned = await waiting(() => worktrees.registered(worktree));
+				const owned = await waiting(() => worktrees.registered(root));
 				// Leave Claude Code session checkouts to SessionStart/SessionEnd so hooks keep the reinstall notice.
 				if (owned && !(launch.harness === "claude" && owned.sessions !== undefined)) {
 					managed = { worktrees, id: owned.id, keep: [WORKSPACE] };
@@ -1390,7 +1404,7 @@ const SKILL_PREFIX: Record<HarnessName, string> = { claude: "/", codex: "$", agy
  * origin's default branch as last fetched, so a coordinator dispatches a batch with one command. Every path is
  * checked at that revision, and refused when its checkout already exists, before any worktree is made; below a
  * nested quest root each agent starts at the same place. The first creation or start that fails stops the batch, leaving the turns
- * already queued running. Worktree creation prunes idle checkouts and enforces the free-disk floor, and each queued
+ * already queued running. Worktree creation enforces the free-disk floor, pruning when short, and each queued
  * turn waits for host admission.
  */
 export async function startQuests(

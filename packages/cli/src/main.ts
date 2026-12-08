@@ -1662,7 +1662,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.command("release")
 		.argument("<id>", "Checkout ID, name, or path")
 		.description(
-			"Delete the scratch declared at creation and keep the checkout, which any later creation may prune an hour on " +
+			"Delete the scratch declared at creation and keep the checkout, which a prune an hour on may remove " +
 				"(see prune); refuses while supervised runs are live, and drops the record of a removed checkout",
 		)
 		.action((id: string) => record(state().release(id)));
@@ -1673,7 +1673,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.description(
 			"Remove every checkout released at least an hour ago with no supervised run, no live Claude Code session, " +
 				"no process of this user working in it (Linux and macOS; other hosts prune none this way), and no quest agent turn queued or running there, " +
-				"as `remove` does, keeping each that `remove` refuses; `create`, `quest start`, and the WorktreeCreate hook run this first. " +
+				"as `remove` does, keeping each that `remove` refuses; `create`, `quest start`, and the WorktreeCreate hook run this first only when free space could not otherwise admit the new checkout. " +
 				"With --all, also remove the repository's other linked Git worktrees, such as another tool's, that no tool " +
 				"has locked, no process of this user works in (Linux and macOS only), with clean files and no initialized submodules, " +
 				"and whose HEAD origin's default branch holds or a PR the GitHub upstream merged holds. Prints {removed, kept} " +
@@ -1833,7 +1833,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"--quest <path>",
 				"Instead of <worktree> and <prompt>, start /quest-start <path> (Codex: $quest-start) in a new quest worktree " +
 					"at origin's default branch, named as quest start names the claim's; repeat to queue several in quest-tree order. " +
-					"Creating each prunes idle checkouts and refuses below the free-disk floor, as quest worktree create does; " +
+					"Creating each refuses below the free-disk floor, pruning first when short, as quest worktree create does; " +
 					"the first failure stops the batch, and turns already queued keep running",
 				(value: string, previous: string[] = []) => [...previous, value],
 			)
