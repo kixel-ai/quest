@@ -2210,8 +2210,10 @@ jobs:
 Kixel Quest picks the cache from the token, and refuses every other run:
 
 - a public repository's protected `main` or `stable` run writes the CI cache,
-  which drops a path 30 days after its last push, so each push also keeps every
-  path it reused another 30 days, and fails if the cache no longer holds one;
+  which drops a path 30 days after its last upload, so each push also copies
+  every path it reused onto itself when its NAR or narinfo is over 7 days old,
+  keeping each one at least another 23 days, and fails if the cache no longer
+  holds one;
 - its protected tag run writes the release cache, which keeps every path,
   uploading each one the release lacks even when the CI cache holds it, for a
   `v*` tag or another tag whose rulesets let only admins, maintainers, or Apps
@@ -2924,15 +2926,15 @@ from the change and never from who wrote it. Reviewers never judge it. The tier 
 tier runs the checks its diff reaches, and the next commit's CI or the nightly
 run catches what those miss.
 
-| Tier | Local review | Lands on |
+| Tier | Local review | Lands on (hosted lane) |
 |---|---|---|
-| Low | Level `XS`–`L`, two seats | Its own, once its local review passes, its author can push, and every path it changes is a [low path](#low-paths); else the maintainer's pick |
+| Low | Level `XS`–`L`, two seats | Its own once its local review passes, its author can push, and every path it changes is a [low path](#low-paths); else the maintainer's pick |
 | Medium | Level `XS`–`XL`, two seats | The maintainer's pick |
 | High | Level `S`–`XL`, two seats | The maintainer's pick, with the full brief |
 
 Exploration moves a quarter of PRs one rung below these levels and a quarter one above.
 
-`/quest-run` carries the picks.
+In an interactive `/quest-run` session (unless `CONTRIBUTING.md` opts out), clean write-access PRs at any tier auto-merge without a pick unless they hit an `Ask first` exclusion; `/quest-run` carries active picks and prompts for everything else.
 
 A change is `high`, with no model, when a changed path on either side of a
 rename matches a pattern held high: `RISK.md` itself, `.github/workflows/` and
@@ -3002,19 +3004,22 @@ blob's first 12 characters, or `none`, which a status without it names too.
 
 #### Low paths
 
-A low head lands on its tier alone, with no pick, when its author can push to
-the base and every path it changes, both sides of a rename, is a low path: one
-a pattern in the base's `RISK.md` `## Low` list names, or the built-in `quest/`,
-for a change that only removes or cuts plans, since one adding to them is never
-low. A low pattern names a whole path, so `**/*.md` never covers
-`notes.md/run.ts`, and covers a directory's contents only when it ends in `/`
-or `/**`. No path `RISK.md`, under `.github/`, or a `CODEOWNERS` GitHub reads
-(at the root or in `docs/`), whose rules and workflows decide what merges, no
-agent-instruction path, nor any path held high, is ever low, and neither is a change adding to plans,
-whatever tier an override records: only a removed plan, or one GitHub counts as
-cutting lines and adding none, adds nothing. Any other
-head waits for the maintainer's pick, dependency and pin bumps included. The
-land gate reads the list from the base's tip, so a change cannot widen its own.
+A low head lands on its tier alone through the hosted control plane, with no
+maintainer session or pick, when its author can push to the base and every path
+it changes, both sides of a rename, is a low path: one a pattern in the base's
+`RISK.md` `## Low` list names, or the built-in `quest/`, for a change that only
+removes or cuts plans, since one adding to them is never low. A low pattern
+names a whole path, so `**/*.md` never covers `notes.md/run.ts`, and covers a
+directory's contents only when it ends in `/` or `/**`. No path `RISK.md`, under
+`.github/`, or a `CODEOWNERS` GitHub reads (at the root or in `docs/`), whose
+rules and workflows decide what merges, no agent-instruction path, nor any path
+held high, is ever low, and neither is a change adding to plans, whatever tier
+an override records: only a removed plan, or one GitHub counts as cutting lines
+and adding none, adds nothing. In the hosted control plane, any other head waits
+for the maintainer's pick, dependency and pin bumps included (an interactive
+`/quest-run` session has its own broader auto-merge rule for clean write-access
+PRs, unless `CONTRIBUTING.md` opts out). The land gate reads the list from the
+base's tip, so a change cannot widen its own.
 The factory page counts each pattern's merged low PRs
 that add nothing to plans, and their culprits, and its tap to return one to a pick opens a PR removing that
 item, naming any other item that still covers the same paths.
@@ -3779,11 +3784,21 @@ sub-agents cannot run, with one command whose arguments name the whole launch:
 ```sh
 quest agent start --harness claude --model claude-opus-5-5 --effort high --permission-mode auto .worktrees/foo "/quest-start quest/m0/foo.md"
 quest agent wait .worktrees/foo
+quest agent start --harness claude --model claude-opus-5-5 --effort high --permission-mode auto --size M --quest quest/m0/foo.md --quest quest/m0/bar.md
 quest agent resume --harness claude --model claude-opus-5-5 --effort high --permission-mode auto .worktrees/foo <session> "Take the recommendation."
 quest agent stop .worktrees/foo
 quest agent stop --all
 quest agent admit
 ```
+
+`start --quest <path>`, repeatable, replaces `<worktree> <prompt>`: in the given
+order, it creates each quest a checkout at `origin/HEAD`, named as `quest start`
+names the claim's (enforcing the free-disk floor, and pruning when short, as `quest worktree
+create` does), and queues `/quest-start <path>` (`$quest-start` for Codex) there,
+at the quest root's place below the repository root. Every path must be a quest
+at `origin/HEAD` with no checkout yet, checked first; the first failure stops
+the batch, and turns already queued keep running. A batch shares one harness,
+model, effort, and routing. Wait on each checkout with `quest agent wait`.
 
 `--effort` takes any level the CLI does except `max`, which costs about as much
 as a stronger model at a lower effort without matching it; `quest review`
@@ -3884,15 +3899,15 @@ since Windows has no `SIGTERM`.
 ## Prunable local checkouts
 
 The experimental `quest worktree` commands release a checkout's disk by deleting
-its declared scratch in place. They only operate on Git worktrees they create; use the
-owning application for Codex or other managed checkouts. Claude Code's
+its declared scratch in place. They only operate on Git worktrees they create,
+except `prune --all`, which also removes other tools' finished ones. Claude Code's
 checkouts are Quest's own once you opt into its hooks (see
 [Claude Code checkouts](#claude-code-checkouts)).
 
 Give an explicit reservation in bytes, covering the checkout, the module stores
 its submodules clone, and its expected build output. Measure representative jobs
 before choosing it. Creating a checkout fails unless the
-filesystem has that much free space; restoring one checks nothing. Nothing accounts for the other checkouts'
+filesystem has that much free space beyond the floor below; restoring one checks nothing. Nothing accounts for the other checkouts'
 expected growth, so builds that run at once can still fill the disk and fail
 with `ENOSPC`, and nothing enforces filesystem quotas against arbitrary
 writers.
@@ -3904,7 +3919,13 @@ quest worktree status
 ```
 
 Creation prints JSON with the ID and the detached, locked checkout path under
-`.worktrees/`, and records the `--scratch` paths. Names are unique per
+`.worktrees/`, and records the `--scratch` paths. It refuses unless the
+filesystem's free space covers the reserve plus a floor of 5% of the
+filesystem, at most 20 GiB; when it falls short, creation first runs `quest
+worktree prune` and names the bytes free and reclaimed in its refusal. Run
+`quest worktree prune` yourself for routine cleanup. Quest never runs `mise trust`: mise trusts a whole
+directory by path, which a checkout later switched to a contributor's head would
+keep, so trusting a checkout is left to you. Names are unique per
 repository; the other commands take a checkout's ID, name, or path (use the ID
 or path where several repositories share a name). `run` restores a released
 checkout, runs the command there, and once it exits kills any descendants it
@@ -3972,6 +3993,29 @@ Once a checkout is finished, remove it and its record:
 ```sh
 quest worktree remove example
 ```
+
+To reclaim disk from idle checkouts:
+
+```sh
+quest worktree prune
+quest worktree prune --all
+```
+
+`prune` removes every checkout released at least an hour ago, so a subagent's
+parent can still read its kept `.tmp/`, with no supervised run, no live Claude
+Code session, no process of this user working in it, and no `quest agent` turn
+queued or running there, as `remove` does, keeping each `remove` refuses, and prints
+`{removed, kept}` with each kept checkout's reason. `--all` also removes the
+repository's other linked worktrees, such as another tool's, that no tool has
+locked, no process of this user works in (Linux and macOS), whose files are
+clean with no initialized submodules or operation in progress, and whose `HEAD`
+and private refs, such as `refs/bisect/`, `origin/HEAD` or a merged PR holds.
+Release deletes the declared scratch at once. An hour later a prune, by hand or
+by a creation short of space, may remove the checkout, which deletes its other ignored files too, such as `.tmp/`,
+and keeps only what `remove` refuses to lose: modified or untracked files and
+commits no ref or merged change holds. `restore` a checkout within the hour to
+keep it. `quest agent wait` still reports a finished turn whose checkout was
+pruned. Hosts other than Linux and macOS prune nothing automatically.
 
 `remove` checks files and commits recursively before deleting a checkout. It refuses while supervised runs are live, and refuses
 modified or untracked files and any commit, at `HEAD` or under the checkout's
@@ -4097,16 +4141,16 @@ arrives with the guide sections and other skills it builds on, in one call:
 | --- | --- |
 | `quest-brainstorm` | Review the current code and quest tree (or a focused topic) for missing product needs, deletions, state-of-the-art ideas, and bold spikes before planning. |
 | `quest-plan` | Ask the questions that turn an idea into scoped quests, including recurring ones whose finishing PR creates the next run. |
-| `quest-import` | Adversarially triage open GitHub issues without the `quest` label with one compact question per issue, batching internal issues into multi-question dialogs and flagging external or unconfirmed-author issues in their own single-issue calls (maintainers only): close what isn't worth fixing, inline-fix changes too small for a quest, or plan the keepers into labeled quests. |
+| `quest-import` | Adversarially triage open GitHub issues without the `quest` label (maintainers only): close what isn't worth fixing, inline-fix changes too small for a quest, or plan the keepers into labeled quests, asking only about open decisions (batched into multi-question dialogs) and about each external or unconfirmed-author issue in its own single-issue call. |
 | `quest-start` | Claim a ready quest, complete it, and open a PR. |
 | `quest-iterate` | Iterate on an open PR to settle its open decisions, fix CI and review findings, and push. |
 | `quest-review` | Review a PR's branch locally with a model no weaker than its latest writer, then mark it ready for review. |
 | `quest-advice` | [Ask a stronger model for advice](#ask-for-advice) on a PR decision or a stuck branch. |
 | `quest-merge` | Queue a PR to land (maintainers only), running `quest-iterate` first when it needs work. |
-| `quest-run` | Orchestrate a project from one session: triage untagged issues (maintainers only, via Neon High when available), start ready quests, take PRs to merge (maintainers only), and settle what quests and drafts wait on you, in a loop until only your decisions remain. A filter such as `m0`, or `prs` to start none, narrows only which quests start (and `prs` skips issue triage); PR work always covers every open PR. |
+| `quest-run` | Orchestrate a project from one session: triage untagged issues (maintainers only, via Neon High when available), start ready quests, auto-merge clean write-access PRs (pausing for external contributors, release PRs, agent-instruction/merge-gate edits, untracked feature/API PRs, open or disputed decisions, and verification/review gaps), and settle what quests and drafts wait on you, in a loop until only your decisions remain. A filter such as `m0`, or `prs` to start none, narrows only which quests start (and `prs` skips issue triage); PR work always covers every open PR. |
 | `quest-yolo` | Run `quest-run` with `/quest-start`, `/quest-iterate`, and `/quest-review` workers spread across this machine and reachable T3 linked environments, matching `## Hosts` OS constraints and each host's models while keeping triage, questions, and merges local. Arguments matching a linked environment's label limit which remote hosts join alongside local, and remaining arguments act as `quest-run`'s quest filter. |
 | `quest-finish` | Wind down a `quest-run`: start no quests, let running agents finish, and still take ready PRs to merge. |
-| `quest-afk` | Keep a session such as `quest-run` going while you are away: it starts quests and fixes CI and clear defects, but takes no decision, `--accept`, or merge pick of its own, queues each for you to answer when you return, and still carries out the merge picks you gave, while `quest-run`'s standing pick waits for your return; `afk soon` asks pending questions in one batch before you leave. |
+| `quest-afk` | Keep a session such as `quest-run` going while you are away: it queues every prompt that would ask you (decisions, `--accept`, and PRs requiring a pick) for your return, while continuing non-prompted work including existing picks and, in an active `quest-run`, its auto-merges; `afk soon` asks pending questions in one batch before you leave. |
 
 Use `/quest-plan` in Claude Code or `$quest-plan` in Codex. Skills coordinate
 within your agent session. A started quest stops at a pull request; merging is

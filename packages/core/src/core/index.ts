@@ -234,7 +234,9 @@ export {
 	parseDecisions,
 } from "./decisions";
 export {
+	type CarriedRun,
 	type FindingOutcome,
+	type PostedCarry,
 	type PostedDispute,
 	type PostedModel,
 	type PostedRuling,
@@ -245,6 +247,7 @@ export {
 	RUN_OUTCOMES,
 	type RulingVerdict,
 	type ReviewRun,
+	type ReviewedRun,
 	type ReviewUpload,
 	type WorkerReviewUpload,
 	type RunOutcome,

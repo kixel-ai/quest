@@ -527,6 +527,8 @@ test("parseHostMetrics keeps a valid upload whole and refuses any malformed or s
 	expect(broken((c) => (c.rollups[0].cpu.userMs = -1))).toThrow("userMs");
 	expect(broken((c) => (c.rollups[0].cpu.groups.build = c.rollups[0].cpu.groups.other))).toThrow("group name");
 	expect(broken((c) => (c.gateRuns[0].command = "curl -H token"))).toThrow("command");
+	expect(broken((c) => (c.gateRuns[0].command = "nix develop ?; lake build"))).not.toThrow();
+	expect(broken((c) => (c.gateRuns[0].command = "nix develop ? x"))).toThrow("command");
 	expect(broken((c) => (c.gateRuns[0].recipe = "check; rm"))).toThrow("recipe");
 	expect(broken((c) => (c.gateRuns[0].repository = "https://x@github.com/a/b"))).toThrow("repository");
 	expect(broken((c) => (c.cacheSavings[0].units[0].unit = "other"))).toThrow("unit's name");

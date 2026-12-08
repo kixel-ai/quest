@@ -11,8 +11,8 @@ import type { Body, Endpoint } from "../src/wire";
  * payload must leave these out, so listing a field is the claim the skew check rests on: drop it from here in the PR
  * whose sender starts posting it, and add it in the one whose senders stop.
  */
-// None now. While a server takes a new `priority` on queue events before any sender posts it: `queue: "priority"`.
-type Unsent = {};
+// `quest review --carry` posts `carried` once this server has deployed.
+type Unsent = { reviews: "carried" };
 
 /**
  * Endpoints a server serves before any sender posts to them, whose payload lists stay empty until the PR whose sender

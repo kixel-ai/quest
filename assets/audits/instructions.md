@@ -1,7 +1,7 @@
 # Agent instructions audit
 
 Goal: every file agents load from this repo (`AGENTS.md`/`CLAUDE.md` at all depths, `CONTRIBUTING.md`, `REVIEW.md`, skills and descriptions, path-scoped rules, hook context, and code-injected prompts) is concise, consistent, aligned with current harness/model guidance, and effective.
-Report machine-level or upstream-shipped files (e.g. `quest`'s rules/stubs) as follow-up issues on their owning repo. Don't turn new mistakes into rules or change model selection here.
+Report machine-level or upstream-shipped files (e.g. `quest`'s rules/stubs) as follow-ups (issues when another repository owns them). Don't turn new mistakes into rules or change model selection here.
 
 Gather first (since last baseline date, or past month):
 - **Models & harnesses** from PR `## Models`, Kixel Quest review rounds, and `## Review` records.
