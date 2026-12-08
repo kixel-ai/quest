@@ -154,9 +154,12 @@ test("finish starts no quests or triage, and run gates import and merge on write
 		/`External issue` \/ `Author unconfirmed`.*own single-issue call, never batched with maintainer or agent issues/,
 	);
 	expect(run).toMatch(
-		/`quest-import\/\*` PRs already picked via `## Issues` with no open decisions and no `Agent:` decisions/,
+		/`quest-import\/\*` PRs whose keepers the maintainer explicitly picked via `## Issues`, with no open decisions and no `Agent:` decisions/,
 	);
-	expect(run).toMatch(/If it records any `Agent:` decisions, use the normal pick prompt/);
+	expect(run).toMatch(/Settle internal issues without asking unless the report names an open consequential decision/);
+	expect(run).toMatch(
+		/only when the maintainer explicitly picked every keeper in it.*otherwise use the normal pick prompt/,
+	);
 	expect(run).toMatch(/A PR with `Agent:` decisions gets no standing pick/);
 	expect(run).toMatch(/untagged issues still open.*recommending `\/quest-import`/);
 	for (const body of [finish.body, run]) expect(body).not.toMatch(/`\/quest-plan` unowned follow-ups/);
@@ -176,6 +179,22 @@ test("consequential decisions block, and pick prompts show summary, rounds, and 
 	expect(GUIDE).toMatch(/full PR URL, risk tier, review rounds, each reviewer's score, and a short summary/);
 	expect(GUIDE).toMatch(/Omit minor `Agent:` entries from PR `## Decisions`/);
 	expect(GUIDE).toMatch(/settle a PR decision, also offer `\/quest-advice`/);
+});
+
+/** In-repo follow-ups land as quests in the finding PR, vetted by review, with prompts only for real decisions. */
+test("follow-ups become in-PR quests, review gates their value, and nobody asks keep/drop", () => {
+	expect(CONTEXT).toMatch(/Add each in-repo one as a quest in the PR that finds it/);
+	expect(CONTEXT).toMatch(/file cross-repo ones as GitHub issues/);
+	expect(CONTEXT).not.toMatch(/File follow-ups as GitHub issues/);
+	expect(GUIDE).toMatch(
+		/Add each verified out-of-scope in-repo follow-up as a quest in the same PR, in the default milestone without asking/,
+	);
+	expect(GUIDE).toMatch(/carries it as a `Maintainer:` `## Waiting` item, which blocks only that quest, not the PR/);
+	expect(GUIDE).not.toMatch(/adds no quest files/);
+	expect(GUIDE).toMatch(/never prompt over a milestone alone or whether to keep each follow-up quest/);
+	const review = readFileSync(join(import.meta.dirname, "../assets/REVIEW.md"), "utf8");
+	expect(review).toMatch(/\*\*Quest value\*\*: a quest the PR adds/);
+	expect(review).toMatch(/follow-up quests it adds fall under Quest value instead/);
 });
 
 test("questions and grill give each item its own question and batch independent questions into multi-question calls", () => {
@@ -249,7 +268,8 @@ test("import requires write access, triages adversarially one prompt per issue, 
 	expect(body).toMatch(/Requires write access to the target repository/);
 	expect(body).toMatch(/Be adversarial:.*worth fixing/);
 	expect(body).toMatch(/into `Plan`, `Fix`, or `Close` \(no `Leave open` bucket/);
-	expect(body).toMatch(/Give each issue its own self-contained question/);
+	expect(body).toMatch(/Decide internal issues yourself, without asking/);
+	expect(body).toMatch(/Give each asked issue its own self-contained question/);
 	expect(body).toMatch(/batching pending issues into multi-question calls/);
 	expect(body).toMatch(/Check each author's status against the repository.*never a guess/);
 	expect(body).toMatch(/flag every issue whose author is external or unconfirmed/);
