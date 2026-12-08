@@ -73,7 +73,7 @@ async function data(id: string, query = "") {
 beforeAll(async () => {
 	clickhouse = await startClickHouse();
 	db = { ...clickhouse.admin, database: DATABASE };
-	await migrate(clickhouse.admin, "reader");
+	await clickhouse.phase("migrate", () => migrate(clickhouse.admin, "reader"));
 	// Every repository a test's breakages name, as the App's seed admits them.
 	await admit(
 		db,

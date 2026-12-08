@@ -76,8 +76,10 @@ describe.skipIf(PROBE !== undefined)("run parents", () => {
 		expect(existsSync(own)).toBe(true);
 	});
 
+	// A bare `bun test` gets the runner's wall-clock limit (scripts/test.ts): Bun's 5s default fails the forge tests'
+	// `git` calls on a loaded Windows host, which says nothing about leaked directories.
 	test.each([
-		["a bare `bun test`", [process.execPath, "test"]],
+		["a bare `bun test`", [process.execPath, "test", "--timeout", String(5 * 60_000)]],
 		["the runner", [process.execPath, "run", "scripts/test.ts"]],
 	])("%s leaves no fixture directory behind", (_, command) => {
 		const temp = tempDir();

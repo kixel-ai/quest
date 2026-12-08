@@ -95,6 +95,8 @@ test("an edited quest counts only for its title, goal, or plan, at the larger of
 	expect(
 		planned(linking, { ...moved, "quest/m1/c.md": questText("XL", "See [a](/quest/m1/a.md).") }).size,
 	).toBeNull();
+	// So does a removal, as `quest rm` makes with the links it unlinks.
+	expect(planned(linking, { "quest/m0/a.md": null, "quest/m1/c.md": questText("XL", "See a.") }).size).toBeNull();
 	expect(planned(base, { "quest/m0/a.md": null, "quest/m1/a.md": questText("XS", "Do it.\n\nMore.") }).size).toEqual({
 		size: "L",
 		from: "planned (quest/m1/a.md)",

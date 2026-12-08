@@ -583,7 +583,8 @@ function checks(
  * quest it deletes. The PR wrote that link while the quest was open, so the base finishing it
  * leaves the link dangling through no fault of the PR, and `quest check` would reject it.
  * Deletion since the merge base tells a finished quest from a mistyped link, and a quest the base
- * moved is a rename, not a deletion. A link in prose stays, for `quest check` to report. Returns the documents it changed.
+ * moved is a rename, not a deletion. Any other link to a finished quest becomes its plain text. Returns the documents it
+ * changed.
  */
 function prune(dir: string, head: string): string[] {
 	const since = git(dir, ["merge-base", "HEAD", head]);
@@ -653,7 +654,7 @@ export function mergeBase(
 	root: string,
 	head: string,
 	base: string,
-): { head: string; tree: string } | { reason: "merge_conflict"; detail: string } {
+): { head: string; tree: string; pruned: string[] } | { reason: "merge_conflict"; detail: string } {
 	return mergeWorktree(root, base, (dir, driver) => {
 		// The driver orders the base's inserts before the PR's.
 		const result = tryGit(dir, ["-c", `merge.quest.driver=${driver}`, "merge", "--no-ff", "--no-commit", head]);
@@ -668,7 +669,7 @@ export function mergeBase(
 			input: message,
 			env: BOT,
 		});
-		return { head: commit, tree };
+		return { head: commit, tree, pruned };
 	});
 }
 
