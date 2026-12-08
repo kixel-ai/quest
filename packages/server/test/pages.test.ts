@@ -13,7 +13,7 @@ let reader: Connection;
 beforeAll(async () => {
 	clickhouse = await startClickHouse();
 	admin = { ...clickhouse.admin, database: DATABASE };
-	await migrate(clickhouse.admin, "reader");
+	await clickhouse.phase("migrate", () => migrate(clickhouse.admin, "reader"));
 	await populate(admin);
 	reader = { ...admin, user: READONLY_USER, password: "reader" };
 });
