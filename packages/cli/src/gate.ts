@@ -1253,13 +1253,7 @@ function stopGroups(tree: string, pid: number): void {
 
 /** A cancelled command can close descriptor 3 before its group or nested gates exit. */
 function groupStillRuns(tree: string, pid: number): boolean {
-	try {
-		process.kill(-pid, 0);
-		return true;
-	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
-	}
-	return readdirSync(tree).some((name) => name.startsWith("group-"));
+	return signalGroup(pid, 0) || readdirSync(tree).some((name) => name.startsWith("group-"));
 }
 
 async function runGroup(command: string[], env: NodeJS.ProcessEnv, cancel: Cancellation, report?: ReportMetrics) {

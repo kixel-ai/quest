@@ -72,23 +72,45 @@ export function cancelled(signal: AbortSignal): number {
 	return 128 + constants.signals[requested(signal)];
 }
 
-/** Signal an owned POSIX process group, allowing a group that has already stopped. */
-export function signalGroup(group: number, name: NodeJS.Signals): void {
+/** How `signalGroup` reaches process groups and lists their members; tests inject their own. */
+export interface GroupProbe {
+	platform: NodeJS.Platform;
+	kill(pid: number, signal: NodeJS.Signals | 0): void;
+	/** `ps -A -o pgid=,stat=` output, or undefined if ps failed. */
+	members(): string | undefined;
+}
+
+const system: GroupProbe = {
+	platform: process.platform,
+	kill: (pid, signal) => process.kill(pid, signal),
+	members() {
+		const ps = spawnSync("/bin/ps", ["-A", "-o", "pgid=,stat="], { encoding: "utf8" });
+		return ps.status === 0 ? ps.stdout : undefined;
+	},
+};
+
+/**
+ * Signal an owned POSIX process group (0 only probes it), returning false once the group has stopped.
+ * Throws on any failure other than the group having stopped.
+ */
+export function signalGroup(group: number, name: NodeJS.Signals | 0, probe = system): boolean {
 	try {
-		process.kill(-group, name);
+		probe.kill(-group, name);
+		return true;
 	} catch (error) {
 		const code = (error as NodeJS.ErrnoException).code;
-		if (code === "ESRCH") return;
+		if (code === "ESRCH") return false;
 		// macOS can return EPERM while the last members are exiting (E),
 		// before ps reports them as zombies (Z).
-		if (code !== "EPERM" || process.platform !== "darwin") throw error;
-		const ps = spawnSync("/bin/ps", ["-A", "-o", "pgid=,stat="], { encoding: "utf8" });
-		if (ps.status !== 0) throw error;
-		const live = ps.stdout.split("\n").some((line) => {
+		if (code !== "EPERM" || probe.platform !== "darwin") throw error;
+		const members = probe.members();
+		if (members === undefined) throw error;
+		const live = members.split("\n").some((line) => {
 			const [pgid, stat] = line.trim().split(/\s+/);
 			return Number(pgid) === group && !stat?.startsWith("Z") && !stat?.includes("E");
 		});
 		if (live) throw error;
+		return false;
 	}
 }
 
