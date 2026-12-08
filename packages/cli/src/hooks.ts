@@ -11,7 +11,6 @@ import { type Repository, questCommand } from "@kixel-ai/quest-core/core";
 
 import { version } from "./version";
 import { type StopInput, attended, broken, questRoot, runningTasks, standaloneCommand, usesQuest } from "./rules";
-import { CLAUDE_SESSION } from "./implementer";
 import { stubFindings } from "./setup";
 import { CONTEXT } from "./skills";
 import {
@@ -725,8 +724,8 @@ function codexRoute(
 
 /**
  * Claude Bash inherits the parent ID. Give the hook's identity to a standalone call of a command that names its own
- * session: routing, as `--claude-session`, and the writer `quest implementer` prints and `quest review` stays no weaker
- * than, in `QUEST_CLAUDE_SESSION`, which a pinned quest older than this hook ignores rather than rejecting as a flag.
+ * session (routing, the writer `quest implementer` prints, and the writer `quest review` stays no weaker than) as an
+ * appended `--claude-session`, so a Bash permission rule matching the command's prefix still matches it.
  */
 function claudeRoute(value: Partial<HookInput>): Record<string, unknown> | undefined {
 	const input = value.tool_input;
@@ -740,7 +739,6 @@ function claudeRoute(value: Partial<HookInput>): Record<string, unknown> | undef
 		return undefined;
 
 	const quoted = `'${session.replaceAll("'", "'\\''")}'`;
-	if (group !== "records") return { ...input, command: `${CLAUDE_SESSION}=${quoted} ${command.trimStart()}` };
 	return { ...input, command: `${command.slice(0, call.end)} --claude-session ${quoted}${command.slice(call.end)}` };
 }
 

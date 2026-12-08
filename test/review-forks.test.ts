@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { chmodSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, test } from "bun:test";
 
@@ -488,12 +488,23 @@ fakes(
 			write(project, "parent/subagents/agent-child.jsonl", reply("claude-opus-5-5", "medium"));
 			stubEnv("CLAUDE_CONFIG_DIR", config);
 			stubEnv("CODEX_THREAD_ID", undefined);
-			stubEnv("QUEST_CLAUDE_SESSION", "parent");
-			expect((await quest(...sonnet)).code).toBe(0);
-			stubEnv("QUEST_CLAUDE_SESSION", "child");
-			const child = await quest(...sonnet);
+			expect((await quest(...sonnet, "--claude-session", "parent")).code).toBe(0);
+			const child = await quest(...sonnet, "--claude-session", "child");
 			expect(child.code).toBe(2);
 			expect(child.stderr).toContain("claude-sonnet-5-5 is avoided");
+
+			// A host whose query token is in query.json, not the environment, reads the record too.
+			stubEnv("QUEST_QUERY_TOKEN", undefined);
+			rows = [writer("claude-opus-5-5", 1)];
+			const file = join(process.env.XDG_CONFIG_HOME!, "quest", "query.json");
+			write(
+				join(process.env.XDG_CONFIG_HOME!, "quest"),
+				"query.json",
+				JSON.stringify({ url: QUERY, token: "reader" }),
+			);
+			chmodSync(file, 0o600);
+			expect((await quest(...sonnet)).code).toBe(2);
+			rmSync(file);
 
 			// A server that refuses fails the review rather than dropping the writer.
 			stubEnv("QUEST_QUERY_TOKEN", "wrong");

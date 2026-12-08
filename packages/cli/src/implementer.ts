@@ -1,6 +1,6 @@
 // `quest implementer`: the running agent session's own writer, read from its transcript on this host, so a PR's
 // `Implementer:` line names the effort the session really ran at. token-max prices the session for the pair with the
-// most spend; the transcript gives the latest turn's pair, which wrote the newest commit and which `quest review`
+// most spend; the transcript gives the latest turn's model, which wrote the newest commit and which `quest review`
 // reads before the session's record reaches Kixel Quest.
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
@@ -39,19 +39,9 @@ export interface WriterDependencies {
 /** What a transcript records of its turns: each turn's pair in order, null where the transcript names none. */
 export type Turns = { model: string | null; effort: string | null }[];
 
-/** The variable quest's Claude Code hook names a standalone `quest implementer` or `quest review` call's session in. */
-export const CLAUDE_SESSION = "QUEST_CLAUDE_SESSION";
-
-/** The session the hook named in `env`, removed so the agents the command starts don't inherit it as their own. */
-export function takeClaudeSession(env: NodeJS.ProcessEnv): string | undefined {
-	const session = env[CLAUDE_SESSION] || undefined;
-	delete env[CLAUDE_SESSION];
-	return session;
-}
-
 /**
  * The session running this command, as a trusted source names it: the Claude Code session or sub-agent ID quest's
- * PreToolUse hook gives the call (`claude`), which Bash cannot otherwise tell from its parent's, else the
+ * PreToolUse hook appends to the call as `--claude-session` (`claude`), which Bash cannot otherwise tell from its parent's, else the
  * Codex thread `CODEX_THREAD_ID` names, which Codex gives each thread, so a Codex thread a Claude Code session
  * started, inheriting `CLAUDE_CODE_SESSION_ID`, is still itself. Null outside an agent session, and in a Claude Code
  * session whose hook named none, which cannot tell a sub-agent from its parent.
@@ -109,14 +99,15 @@ export function sessionWriter(named: TranscriptSession | null, deps: WriterDepen
 }
 
 /**
- * The pair `named`'s latest turn ran, read from its transcript alone, as a review in the turn that pushed its head
- * needs before the session's record is sent; null when it has no transcript here or that turn records no pair.
+ * The model `named`'s latest turn naming one ran, read from its transcript alone, as a review in the turn that pushed
+ * its head needs before the session's record is sent; null when it has no transcript here or no turn names a model.
  */
-export function latestTurn(named: TranscriptSession, deps: { env: NodeJS.ProcessEnv; home: string }): Pair | null {
+export function latestModel(named: TranscriptSession, deps: { env: NodeJS.ProcessEnv; home: string }): string | null {
 	const path = transcriptPath(deps, named);
 	if (path === null) return null;
-	const last = readTurns(named.harness, [path]).at(-1);
-	return last?.model && last.effort ? { model: last.model, effort: last.effort } : null;
+	const turns = readTurns(named.harness, [path]);
+	for (let i = turns.length - 1; i >= 0; i--) if (turns[i]!.model !== null) return turns[i]!.model;
+	return null;
 }
 
 /** The `Implementer:` line naming the session's most-spend pair, as a PR's `## Models` record takes it. */

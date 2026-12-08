@@ -167,7 +167,7 @@ import { CONTEXT_PACKS, contextPack, contextPacks, discoverRules, ruleBodies } f
 import { type Terminal, Theme } from "./theme";
 import { type Snapshot, checkout, collect, load, snapshot, under } from "./tree";
 import { pullFileLines, statusLines, viewLines } from "./status";
-import { implementerLine, invokingSession, sessionWriter, takeClaudeSession } from "./implementer";
+import { implementerLine, invokingSession, sessionWriter } from "./implementer";
 import { type Fork, TOKEN_MAX_MISSING, daysBefore, runTokenMax, usage, usageDependencies, usageLines } from "./usage";
 import { waitForActivity, WaitTimeout } from "./wait";
 import { version } from "./version";
@@ -2043,8 +2043,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"spend records no model or effort; the agent then writes the line itself, with unknown for what the " +
 				"session does not report.",
 		)
-		.action(() => {
-			const writer = sessionWriter(invokingSession(process.env, takeClaudeSession(process.env)), {
+		.addOption(new Option("--claude-session <id>").argParser(nonEmpty).hideHelp())
+		.action((options: { claudeSession?: string }) => {
+			const writer = sessionWriter(invokingSession(process.env, options.claudeSession), {
 				env: process.env,
 				home: homedir(),
 				sessions: (since) => runTokenMax(since, []),
@@ -2578,7 +2579,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"--exclude-model names each model to avoid, with every model weaker than it; without it, every model " +
 				"weaker than a writer is avoided, which only Sonnet is, than any other, " +
 				"so a reviewer is never weaker than a writer: every model the implementing and iterating sessions spent on, as " +
-				`Kixel Quest records them for the branch's open PR, read through the server ${SERVER_URL} names when ${QUERY_TOKEN} holds a read-only token (a host without it reads none), ` +
+				`Kixel Quest records them for the branch's open PR, read through /api/query when this host holds a read-only query token, in ${QUERY_TOKEN} or query.json as for quest query (a host without one reads none), ` +
 				"and the model of the latest turn of the agent session running the review, read from its transcript, since a writer reviewing the head it just pushed has not sent its record yet: " +
 				"the Claude Code session or sub-agent quest's hook names on a standalone call, else the Codex thread CODEX_THREAD_ID names. " +
 				"When neither is known, none is avoided. " +
@@ -2764,6 +2765,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			"Accept the findings the head's last rounds left open, or a tiebreaker's hand-back of it, for the maintainer's reason, running no reviewer",
 		)
 		.option("--json", "Print one JSON object")
+		.addOption(new Option("--claude-session <id>").argParser(nonEmpty).hideHelp())
 		.action(
 			(options: {
 				base?: string;
@@ -2779,8 +2781,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				new?: boolean;
 				accept?: string;
 				json?: boolean;
+				claudeSession?: string;
 			}) => {
-				const claudeSession = takeClaudeSession(process.env);
 				const accept = options.accept?.replace(/\s+/g, " ").trim();
 				if (accept === "") throw new UsageError("--accept needs the maintainer's reason");
 				// Accepting judges the rounds already run on the head, so it takes nothing that would run or reset one.
@@ -2846,7 +2848,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 						env: process.env,
 						models: (dir, base, branch) => pullModels(dir, base, branch, github),
 						writers: (pull) =>
-							knownWriters(pull, invokingSession(process.env, claudeSession), {
+							knownWriters(pull, invokingSession(process.env, options.claudeSession), {
 								env: process.env,
 								home: homedir(),
 								fetch,
@@ -3428,7 +3430,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"(Claude Code's AskUserQuestion, Codex's request_user_input, Antigravity's ask_question) with a question of two or more " +
 				"options none of which ends with `(Recommended)` (or, for ask_question, whose own description puts it first, starts with it). A force-push or rebase the " +
 				`user asked for passes with the \`${USER_ASKED}\` prefix. ` +
-				"Claude Code's PreToolUse hook supplies the calling agent's ID to a standalone quest records route, quest implementer, or quest review call. " +
+				"Claude Code's PreToolUse hook appends the calling agent's ID to a standalone quest records route, quest implementer, or quest review call. " +
 				"Codex's trusted PreToolUse hook saves a standalone routing call for its session outside the sandbox. " +
 				"Around each shell call it lets through, PreToolUse and PostToolUse (or Claude Code's PostToolUseFailure) log the session's cgroup CPU counter " +
 				"under $XDG_STATE_HOME/quest/calls, where that cgroup holds the session alone, for its record. " +

@@ -493,7 +493,7 @@ test("Claude's Bash hook names each concurrent child to quest implementer and qu
 			expect(
 				JSON.parse(hook({ ...call, agent_id: agent, tool_input: { command } }, deps)).hookSpecificOutput
 					.updatedInput.command,
-			).toBe(`QUEST_CLAUDE_SESSION='${agent}' ${command}`);
+			).toBe(`${command} --claude-session '${agent}'`);
 	expect(hook({ ...call, tool_input: { command: "quest status 7" } }, deps)).not.toContain("updatedInput");
 });
 

@@ -11,8 +11,8 @@ import { classifierSessions, parseReview, reviewSessions } from "../packages/cli
 import { reviewRecord } from "./review-body";
 import { causeLines, culprits } from "../packages/cli/src/breakage";
 import { wilson } from "../packages/cli/src/decisions";
-import { reachBranch, saveStarted } from "../packages/cli/src/routing";
-import type { Routing } from "../packages/core/src/core";
+import { reachBranch, saveRouting, saveStarted } from "../packages/cli/src/routing";
+import type { Routing, Size } from "../packages/core/src/core";
 import {
 	type Pull,
 	type Session,
@@ -1437,6 +1437,14 @@ describe("usage", () => {
 				branch,
 				transcript,
 			});
+			// The remote host routed its writer in arm B, which the report reads over the same SSH call.
+			saveRouting({ XDG_STATE_HOME: remote }, "claude", recovered, {
+				size: "M",
+				picked: { harness: "claude", model: "claude-opus-5-5", effort: "medium" },
+				arm: "B",
+				cohort: "m-writer-effort",
+				passed: [],
+			});
 			saveStarted({ XDG_STATE_HOME: local }, "claude", recovered, {
 				origin: "other/repo",
 				repositories: ["other/repo"],
@@ -1475,6 +1483,9 @@ exec sh -c "$*"
 				]);
 				expect(report.pulls[0]!.sessions.find((s) => s.session === copied)?.host).toBeNull();
 				expect(report.pulls[0]!.sessions.some((s) => s.session === neighbor)).toBe(false);
+				expect(report.pulls[0]!.implementers).toContainEqual(
+					expect.objectContaining({ arm: "B", cohort: "m-writer-effort" }),
+				);
 			} finally {
 				unstubAllEnvs();
 			}
@@ -2352,15 +2363,15 @@ exec sh -c "$*"
 		const id = (number: number) => `00000000-aaaa-bbbb-cccc-0000000000${number}`;
 		const line = "- Implementer: Claude Code, claude-opus-5-5, medium effort (arm B, cohort m-writer-effort)";
 		const body = (...lines: string[]) => ["## Models", "", "- Size: M", ...lines, ""].join("\n");
-		const spent = (number: number) =>
-			exported(id(number), "claude-opus-5-5", "medium", 1, {
-				branches: [{ name: `quest/m0/arm-${number}`, first: at(6), last: at(6) }],
+		const spent = (number: number, effort = "medium", branch = number) =>
+			exported(id(number), "claude-opus-5-5", effort, 1, {
+				branches: [{ name: `quest/m0/arm-${branch}`, first: at(6), last: at(6) }],
 				start: at(6),
 				end: at(6),
-				cwd: `/arm-${number}`,
+				cwd: `/arm-${branch}`,
 			});
-		const routed = (effort: string): Routing => ({
-			size: "XS",
+		const routed = (effort: string, size: Size = "XS"): Routing => ({
+			size,
 			picked: { harness: "claude", model: "claude-opus-5-5", effort },
 			arm: "B",
 			cohort: "m-writer-effort",
@@ -2375,12 +2386,15 @@ exec sh -c "$*"
 				// An iterate routed at another effort keeps its PR in its arm, continued off it.
 				pr(52, "quest/m0/arm-52", body(line), at(6)),
 			],
-			sessions: [spent(50), spent(51), spent(52)],
+			// 52's iterate spent most at high, whatever its routing picked.
+			// 53 started 51 at M, before its XS iterate.
+			sessions: [spent(50), spent(53, "medium", 51), spent(51), spent(52, "high")],
 		});
 		const routing = new Map([
 			[id(50), routed("medium")],
 			[id(51), routed("medium")],
-			[id(52), routed("high")],
+			[id(52), routed("medium")],
+			[id(53), routed("medium", "M")],
 		]);
 		const report = await usage(
 			root,
@@ -2390,17 +2404,20 @@ exec sh -c "$*"
 		expect(report.arms.map((row) => [row.cohort, row.size, row.arm, row.effort, row.pulls, row.offArm])).toEqual([
 			["m-writer-effort", "M", "B", "medium", 3, 1],
 		]);
-		expect(report.pulls.find((pull) => pull.number === 51)!.implementers).toEqual([
-			{
-				harness: "Claude Code",
-				model: "claude-opus-5-5",
-				effort: "medium",
-				size: "XS",
-				arm: "B",
-				cohort: "m-writer-effort",
-				advisor: null,
-			},
+		// A resized iterate on the start's arm, model, and effort counts in its own size.
+		expect(report.pulls.find((pull) => pull.number === 51)!.implementers.map((each) => each.size)).toEqual([
+			"M",
+			"XS",
 		]);
+		expect(report.pulls.find((pull) => pull.number === 51)!.implementers[1]).toEqual({
+			harness: "Claude Code",
+			model: "claude-opus-5-5",
+			effort: "medium",
+			size: "XS",
+			arm: "B",
+			cohort: "m-writer-effort",
+			advisor: null,
+		});
 	});
 
 	test("a folded copy still names its directory's repository, and a session's gaps reach each model", async () => {

@@ -2,10 +2,10 @@
 // ClickHouse through `/api/query`, which iterates route on and reviews stay no weaker than.
 
 import { ARMS as ARM_NAMES, type Arm, type Repository } from "@kixel-ai/quest-core/core";
-import { type TranscriptSession, latestTurn } from "./implementer";
+import { type TranscriptSession, latestModel } from "./implementer";
 import { type Model, armEntry } from "./models";
 import { canonicalModel } from "./models-record";
-import { QUERY_TOKEN, type QueryDependencies, query } from "./query";
+import { type QueryDependencies, query, queryConfigured } from "./query";
 
 /** One model's spend in one writing session on the PR, as the query returns it. */
 export interface WriterRow {
@@ -125,7 +125,8 @@ export function iterateEntry(writer: Pick<PullWriters, "arm" | "cohort">): Itera
 /**
  * The models of the writers a review of `pull` stays no weaker than: the latest turn of the session running it,
  * `turn`, read from its transcript, since a writer reviewing in the turn that pushed its head has not sent its record
- * yet; and every model the PR's writers spent on, as Kixel Quest records them. A host without the query token reads no record.
+ * yet; and every model the PR's writers spent on, as Kixel Quest records them. A host with no query token in its
+ * environment or `query.json` reads no record.
  */
 export async function knownWriters(
 	pull: { repository: string; number: number } | undefined,
@@ -133,9 +134,9 @@ export async function knownWriters(
 	deps: QueryDependencies & { home: string },
 ): Promise<string[]> {
 	const models: string[] = [];
-	const latest = turn === null ? null : latestTurn(turn, deps);
-	if (latest !== null) models.push(latest.model);
-	if (pull !== undefined && deps.env[QUERY_TOKEN]) {
+	const latest = turn === null ? null : latestModel(turn, deps);
+	if (latest !== null) models.push(latest);
+	if (pull !== undefined && queryConfigured(deps.env)) {
 		const [owner, repo] = pull.repository.split("/");
 		const recorded = await readPullWriters({ owner: owner!, repo: repo!, number: pull.number }, deps);
 		if (recorded !== null) models.push(...recorded.models);

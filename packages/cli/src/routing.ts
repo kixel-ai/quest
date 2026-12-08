@@ -195,22 +195,28 @@ export function readStarted(env: NodeJS.ProcessEnv, harness: string, session: st
 	}
 }
 
-/** Read only the starts requested by a usage report, in one SSH call to their host. */
-export function readRemoteStarts(
-	host: string,
-	sessions: { harness: string; id: string }[],
-): (harness: string, session: string) => Started | null {
+/** What a host kept of the sessions a usage report asked for: where each started and what it was routed for. */
+export interface RemoteState {
+	started: (harness: string, session: string) => Started | null;
+	routing: (harness: string, session: string) => Routing | null;
+}
+
+/** Read only the starts and routing requested by a usage report, in one SSH call to their host. */
+export function readRemoteState(host: string, sessions: { harness: string; id: string }[]): RemoteState {
 	const files = [...new Set(sessions.map(({ harness, id }) => stateFile(harness, id)))];
 	const header = "quest-starts";
 	// A single command line lets non-POSIX login shells pass the script to sh. Base64 keeps file bytes out of the framing.
-	const command = `sh -c 'dir=\${XDG_STATE_HOME:-$HOME/.local/state}/quest/started;
+	// Each name gets two frames, its start then its routing.
+	const command = `sh -c 'state=\${XDG_STATE_HOME:-$HOME/.local/state}/quest;
 printf "${header}\\000" || exit 1;
 while IFS= read -r name; do
-  file="$dir/$name";
-  if [ -e "$file" ]; then
-    [ -f "$file" ] && base64 < "$file" || exit 1;
-  fi;
-  printf "\\000" || exit 1;
+  for kind in started routing; do
+    file="$state/$kind/$name";
+    if [ -e "$file" ]; then
+      [ -f "$file" ] && base64 < "$file" || exit 1;
+    fi;
+    printf "\\000" || exit 1;
+  done;
 done'`.replaceAll("\n", " ");
 	const result = spawnSync(
 		"ssh",
@@ -238,7 +244,7 @@ done'`.replaceAll("\n", " ");
 		],
 		{ input: files.join("\n") + "\n", encoding: "utf8", maxBuffer: 1 << 30 },
 	);
-	const failure = `Cannot read session starts on SSH host ${JSON.stringify(host)}`;
+	const failure = `Cannot read session starts and routing on SSH host ${JSON.stringify(host)}`;
 	if (result.error) throw new Error(`${failure}: ${result.error.message}`, { cause: result.error });
 	if (result.status !== 0) {
 		const stderr = result.stderr.trim().slice(0, 1000);
@@ -250,19 +256,30 @@ done'`.replaceAll("\n", " ");
 	const marker = `${header}\0`;
 	const at = result.stdout.indexOf(marker);
 	if (at === -1) throw new Error(`${failure}: missing response header`);
-	const frames = result.stdout.slice(at + marker.length).split("\0", files.length + 2);
-	if (frames.pop() !== "" || frames.length !== files.length) throw new Error(`${failure}: incomplete response`);
+	const frames = result.stdout.slice(at + marker.length).split("\0", 2 * files.length + 2);
+	if (frames.pop() !== "" || frames.length !== 2 * files.length) throw new Error(`${failure}: incomplete response`);
 	const starts = new Map<string, Started>();
+	const routings = new Map<string, Routing>();
 	for (const [index, bytes] of frames.entries()) {
 		if (bytes === "") continue;
+		const file = files[index >> 1]!;
+		const text = Buffer.from(bytes, "base64").toString("utf8");
+		if (index % 2 === 1) {
+			// As readRouting, unreadable routing fails rather than dropping its session's arm.
+			routings.set(file, parseRouting(JSON.parse(text)));
+			continue;
+		}
 		try {
-			const start = startedFields(JSON.parse(Buffer.from(bytes, "base64").toString("utf8")));
-			if (start !== null) starts.set(files[index]!, start);
+			const start = startedFields(JSON.parse(text));
+			if (start !== null) starts.set(file, start);
 		} catch (error) {
 			if (!(error instanceof SyntaxError)) throw error;
 		}
 	}
-	return (harness, session) => starts.get(stateFile(harness, session)) ?? null;
+	return {
+		started: (harness, session) => starts.get(stateFile(harness, session)) ?? null,
+		routing: (harness, session) => routings.get(stateFile(harness, session)) ?? null,
+	};
 }
 
 function startedFields(value: unknown): Started | null {

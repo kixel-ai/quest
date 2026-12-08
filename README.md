@@ -2634,8 +2634,9 @@ them. The first reviewer whose
 model is not weaker than any of the PR's writers reviews, which may be a writer's
 own model: only Sonnet is weaker, than every other model, so no list names
 it. The writers are every model Kixel Quest records the open PR's implementing
-and iterating sessions spending on, read through `QUEST_INGEST_URL`'s `/api/query` when
-`QUEST_QUERY_TOKEN` is set, and the model of the latest turn of the agent
+and iterating sessions spending on, read through `/api/query` when this host
+holds a query token, in `QUEST_QUERY_TOKEN` or `query.json` as for `quest query`,
+and the model of the latest turn naming one in the agent
 session running the review, read from its transcript, since a writer reviewing
 the head it just pushed has not sent its record yet; quest's Claude Code hook
 names that session on a standalone call, as for `quest implementer`, and
@@ -4259,12 +4260,11 @@ subagent, or session ends, Claude Code's and Codex's hooks queue the session's
 `PostToolUse` hook on shell commands, with Claude Code's `PostToolUseFailure`,
 also sample the CPU each shell call used, and Claude Code's `Stop` and
 `SubagentStop` which background commands still run.
-For a standalone `quest records route` call, Claude Code's `PreToolUse` hook
-appends the calling agent's ID as an argument; for a standalone
-`quest implementer` or `quest review` call, it prefixes the command with
-`QUEST_CLAUDE_SESSION=<id>`, which a pinned quest older than the hook ignores.
-Bash permission rules can match the routing command's prefix, such as
-`Bash(quest records route *)`.
+For a standalone `quest records route`, `quest implementer`, or `quest review`
+call, Claude Code's `PreToolUse` hook appends the calling agent's ID as a
+hidden `--claude-session` argument, so Bash permission rules matching the
+command's prefix, such as `Bash(quest review *)`, still match it; a pinned quest
+older than the hook rejects the argument on the latter two, so bump the pin.
 Codex's trusted `PreToolUse` hook checks the literal routing arguments, saves
 them under the session ID from the hook event, and replaces the command with
 a confirmation.

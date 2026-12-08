@@ -24,7 +24,6 @@ for (const name of ["QUEST_INGEST_URL", "QUEST_INGEST_TOKEN", "QUEST_QUERY_TOKEN
 }
 process.env.CLAUDE_CODE_SESSION_ID = "";
 process.env.CODEX_THREAD_ID = "";
-process.env.QUEST_CLAUDE_SESSION = "";
 
 // Registered before test/state.ts's and test/budget.ts's hooks, which Bun runs in registration order, so a test's
 // processes exit before its state directories are removed and before its CPU is sampled.
