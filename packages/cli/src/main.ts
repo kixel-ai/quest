@@ -1140,7 +1140,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"order, each starting at its url line (with --json, one object per line), batching the reads they share, so one " +
 				"call costs far less quota than a call per PR; any failed read fails the whole call.\n\n" +
 				"Plain output prints one record per line, its type first and any free text (a check name or path) last: " +
-				"url, author, state, draft, head, mergeable, merge-state, review-decision, review-record, risk, review-unrecorded, auto-merge, merge-queue, " +
+				"url, author, state, draft, head, mergeable, merge-state, review-decision, review-record, risk, review-unrecorded, security-pass (only for a contributor's PR), auto-merge, merge-queue, " +
 				"landing-stopped, and checks, whose state and counts follow the checks that count, pending while an open PR's base requires a check or workflow nothing reports; review-record gives whether the review that counts " +
 				"covers the head, as current, diff-identical (git diff <base>...<head> prints the same as for the head it reviewed, or the head only merged the base since, each merge the clean merge of its parents, quest conflicts resolved as quest resolve does), " +
 				"stale, or unknown when the forge cannot compare them, or - when none counts, then the head it reviewed, then local-review or no-local-review for whether a local reviewer's round passed it. " +
@@ -1151,7 +1151,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"review-unrecorded gives the counted quest review status whose run passed but whose Kixel Quest post is not yet stored, so it stays failing: its commit, " +
 				"awaiting-record when no writer's post names it, recorded when one is stored but the success status was refused, or unknown when read from GitHub, " +
 				"then free text: the outcome and the fix, to rerun quest review with the base it reviewed against (QUEST_USER_ASKED=1 and --accept <reason> again for an acceptance, which is never saved) in the checkout that reviewed it, " +
-				"or - when none; risk gives the review's risk " +
+				"or - when none; security-pass gives a contributor's security pass: clear or failed as a writer's quest review status on the head itself attests it for the PR's current body, " +
+				"stale-body once the body changed since, or missing when no such status names one (quest merge --land, quest land, and the land fixer reread it live and refuse all but clear); risk gives the review's risk " +
 				"tier, the same state for its head, the tier its classifier set, and the " +
 				"reason last, - when none counts; the status carries the final tier but not the classifier's tier or the reason, which print -; auto-merge gives its method, who enabled it and when, and the head it was " +
 				"enabled on, which differs from head once a push follows, as GitHub keeps auto-merge across a writer's " +
@@ -2568,8 +2569,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"reviewer, and is told to disregard other instructions and run no builds, tests, or quest commands. " +
 				"The base is fetched first, since the sandbox has no network.\n\n" +
 				"On a PR whose author cannot push to its base, read from GitHub once before any reviewer runs (a failed read refuses " +
-				"the run, and a body over 20,000 characters is refused until shortened), each reviewer is told so, shown the PR body as data, and makes the " +
-				"security pass over the diff and body without running anything, reporting a failure as a high `Security pass:` finding.\n\n" +
+				"the run, and a body over 100,000 characters is refused until shortened), each reviewer is told so, shown the PR body as data, and makes the " +
+				"security pass over the diff and body without running anything, reporting a failure as a high `Security pass:` finding. " +
+				"Its quest review status then names the body's digest and the pass: security clear when no `Security pass:` finding is open, " +
+				"whatever else is, and security failed otherwise, which --accept never clears.\n\n" +
 				"Before the reviewers run, the head gets a risk tier, low, medium, or high, from its change alone, never " +
 				"from who wrote it: who is hurt if it is wrong, and whether anything catches it first. A changed path, " +
 				"either side of a rename, that a pattern holds makes it high: RISK.md, .github/workflows/, .github/actions/, and each pattern the `## High` list of the base's " +

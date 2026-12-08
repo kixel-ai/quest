@@ -31,6 +31,7 @@ import {
 	tryGit,
 } from "./land";
 import { LAND_CHECK } from "@kixel-ai/quest-core/github/land";
+import { contributorClearance } from "@kixel-ai/quest-core/github/review-trust";
 import { post } from "./land-fixer";
 import { gitAuthentication } from "./land-git";
 import {
@@ -448,6 +449,9 @@ class Queue {
 		this.ended.add(number);
 		this.landing = true;
 		const test = build.test!;
+		// The PR body may have changed since this pass's check, and a contributor's lands only as its pass read it.
+		const uncleared = await this.uncleared(entry);
+		if (uncleared !== null) return this.refused(build, plan, entry, "security_pass", uncleared);
 		const prepared = await prepareHead(root, state, plan, entry, build.base, test.tree, this.deps, token, read);
 		if ("fallback" in prepared) {
 			// The tested tree, landed onto the tested base as GitHub's merge API would.
@@ -515,6 +519,13 @@ class Queue {
 		);
 	}
 
+	/** Why `entry`'s pinned head may not build or land, as a contributor's no security pass clears; null when it may. */
+	async uncleared(entry: Entry): Promise<string | null> {
+		const pr = { ...this.repository, number: entry.number, base: this.base };
+		const clearance = await contributorClearance(this.github, pr, entry.approved);
+		return clearance.writer ? null : clearance.uncleared;
+	}
+
 	/** Settle a landing GitHub refused, or one that found the pick changed. */
 	async refused(build: Build, plan: Plan, entry: Entry, reason: string, detail: string): Promise<void> {
 		this.lines.push(`refused ${entry.number} ${reason}`);
@@ -530,11 +541,8 @@ class Queue {
 				summary: detail,
 			});
 		if (reason === "tree_mismatch") this.deps.warn(`CRITICAL: ${detail}`);
-		await eject(
-			this.github,
-			plan,
-			ejection(entry, reason === "tree_mismatch" ? "tree_mismatch" : "merge_refused", excerpt(detail)),
-		);
+		const ejected = reason === "tree_mismatch" || reason === "security_pass" ? reason : "merge_refused";
+		await eject(this.github, plan, ejection(entry, ejected, excerpt(detail)));
 		forgetHeads(this.queue.state, entry.number);
 		await this.end(build, {
 			status: "completed",
@@ -632,9 +640,12 @@ export async function ownPass(
 		}
 		// A deleted fork's head shows as no repository, which the plan reads as the base's.
 		const fork = queue.refuseForks && isFork(pull, own.name);
-		const detail = fork ? "fork pull requests cannot use the private runner" : causedByRefusal(pull);
+		const caused = fork ? null : causedByRefusal(pull);
+		// A contributor's head builds on the runner, so it waits for a security pass of it and its PR body as they are now.
+		const uncleared = fork || caused !== null ? null : await own.uncleared(entry);
+		const detail = fork ? "fork pull requests cannot use the private runner" : (caused ?? uncleared);
 		if (detail === null) continue;
-		await disarm(ejection(entry, fork ? "fork_head" : "caused_by", detail));
+		await disarm(ejection(entry, fork ? "fork_head" : caused !== null ? "caused_by" : "security_pass", detail));
 		own.ended.add(entry.number);
 		await own.show(entry.number, entry.head, {
 			status: "completed",

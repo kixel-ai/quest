@@ -16,7 +16,13 @@ import { type ClaimDependencies, same, upstream } from "./claims";
 import { landedHeads, pullsFrom } from "@kixel-ai/quest-core/github/claims";
 import { CLOCK_SKEW, GitHub, link, object, repositoryPath, string } from "@kixel-ai/quest-core/github/client";
 import { pullAuthor } from "@kixel-ai/quest-core/github/signals";
-import { REVIEW_CONTEXT, attestation, reviewTarget } from "@kixel-ai/quest-core/github/review-trust";
+import {
+	REVIEW_CONTEXT,
+	type Security,
+	attestation,
+	bodyDigest,
+	reviewTarget,
+} from "@kixel-ai/quest-core/github/review-trust";
 import { git } from "./git";
 import { version } from "./version";
 import type { Fork } from "./usage";
@@ -640,12 +646,13 @@ export async function recordRounds(
 	const outcome = runOutcome(reviewed);
 	const mergeBase = git(root, ["merge-base", reviewed.base.sha, reviewed.head]);
 	const risk = { tier: reviewed.risk.tier, riskFile: riskFileId(reviewed.risk.classified.riskFile) };
+	const security = await securityOf(reviewed);
 	const attest = (state: "success" | "failure", unrecorded = false) =>
 		pull.attest({
 			head: reviewed.head,
 			from: mergeBase,
 			state,
-			description: attestation(risk, outcome, unrecorded),
+			description: attestation(risk, outcome, unrecorded, security),
 		});
 	// The fork's base is the remote's configured name, which a rewritten fetch URL, such as a mirror, may not serve, so
 	// the merge base this checkout reviewed from must be the one the fork's land gate binds the status to.
@@ -741,11 +748,24 @@ export async function recordRounds(
 			head: reviewed.head,
 			from: mergeBase,
 			failure: failed.id,
-			description: attestation(risk, outcome),
+			description: attestation(risk, outcome, false, security),
 		});
 		if (passed !== null) return { ...sent, status: passed };
 	}
 	return status === null ? sent : { ...sent, status };
+}
+
+/**
+ * A contributor PR's security pass as a run left it, bound to the PR body it read; none for a writer's PR. It is clear
+ * only when a reviewer ran and left no `Security pass:` finding open, whatever else stays open, so a maintainer's
+ * acceptance never clears one: it must be fixed and reviewed again.
+ */
+export async function securityOf(reviewed: Pick<Reviewed, "body" | "rounds">): Promise<Security | undefined> {
+	if (reviewed.body === undefined) return undefined;
+	const failed = reviewed.rounds.some((round) =>
+		openFindings(round).some((finding) => /^security pass:/i.test(finding.title.trim())),
+	);
+	return { body: await bodyDigest(reviewed.body), pass: reviewed.rounds.length > 0 && !failed ? "clear" : "failed" };
 }
 
 /** Why `branch`'s open PR into `baseRef` is no longer `pull`, as after a Retry-After wait; null while it still is. */

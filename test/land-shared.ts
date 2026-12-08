@@ -248,6 +248,8 @@ export class Forge {
 			autoMerge: { enabledAt: `2026-10-26T00:00:0${number}Z`, commitBody: pin(head) },
 			contributor: options.contributor,
 			maintainerCanModify: options.edits,
+			// A contributor's pick reached the queue through `quest merge --land`, which a security pass cleared.
+			...(options.contributor && { security: { pass: "clear" as const } }),
 			...options.pull,
 		};
 		this.repo.pulls.push(pull);

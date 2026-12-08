@@ -2,7 +2,12 @@
 // a time. It holds the `quest:active` label, and the ID of the timeline event
 // that added the label is its hold token, since sessions often share an account.
 // `quest merge` takes no label: the pinned auto-merge or merge-queue entry it creates is the queue signal.
-import { REVIEW_CONTEXT, unrecordedOutcome, unreviewedHigh } from "@kixel-ai/quest-core/github/review-trust";
+import {
+	REVIEW_CONTEXT,
+	contributorClearance,
+	unrecordedOutcome,
+	unreviewedHigh,
+} from "@kixel-ai/quest-core/github/review-trust";
 import {
 	ACTIVE_LABEL,
 	formatFinding,
@@ -187,6 +192,8 @@ export async function land(pr: PullRequest, request: LandRequest, deps: GitHubDe
 			);
 		}
 	};
+	// Set once a contributor's head is cleared: the body its security pass read, which no edit may change before landing.
+	let cleared: string | undefined;
 	// The policy below is decided for the base read above; reread before landing, since a retarget decides nothing.
 	const unchanged = async () => {
 		const fresh = await labels.read();
@@ -200,6 +207,10 @@ export async function land(pr: PullRequest, request: LandRequest, deps: GitHubDe
 			throw new Refusal(`${snapshot.url} merge queue settings changed on ${fresh.base}; land it again`);
 		}
 		sameClosingInput(fresh);
+		if (cleared !== undefined && fresh.body !== cleared)
+			throw new Refusal(
+				`${snapshot.url}'s PR body changed since its security pass was checked; run quest review on it, then land it again`,
+			);
 		return fresh;
 	};
 	await passing(labels.github, pr, snapshot.url, sha);
@@ -207,6 +218,19 @@ export async function land(pr: PullRequest, request: LandRequest, deps: GitHubDe
 	const unreviewed = await unreviewedHigh(labels.github, { ...pr, base: snapshot.base }, sha);
 	if (unreviewed !== null)
 		throw new Refusal(`${snapshot.url} head ${unreviewed}; run quest review on it, then land it again`);
+	// A contributor's head lands only once a security pass read it and the PR body as GitHub holds it now.
+	const clearance = await contributorClearance(labels.github, { ...pr, base: snapshot.base }, sha);
+	if (!clearance.writer) {
+		if (clearance.uncleared !== null)
+			throw new Refusal(
+				`${snapshot.url} head ${clearance.uncleared}; run quest review on it, then land it again`,
+			);
+		cleared = clearance.body;
+		if (snapshot.body !== cleared)
+			throw new Refusal(
+				`${snapshot.url}'s PR body changed while landing was checked; run quest review on it, then land it again`,
+			);
+	}
 	const findings = await request.check({
 		remote: `https://github.com/${pr.owner}/${pr.repo}.git`,
 		base: snapshot.base,

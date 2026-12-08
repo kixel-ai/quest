@@ -2869,7 +2869,7 @@ const DEPENDENTS =
 	"the old contract, at the dependent's line.";
 
 /** The longest contributor PR body, in string units, a review reads; a longer one is refused before any reviewer runs. */
-const BODY_LIMIT = 20_000;
+const BODY_LIMIT = 100_000;
 
 /**
  * What a reviewer of a contributor's PR is told, and the security pass it makes: the author cannot push to the base,

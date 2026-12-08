@@ -30,7 +30,7 @@ import { readHoldStatus, readSnapshots, type Snapshot } from "./hold";
 import { eachPull } from "./batch";
 import { type Author, authorAccess, readSignals, requiredPosters } from "./signals";
 import { login } from "./online-review";
-import { countedReview, type ReviewStatus, reviewStatuses, reviewStatusesOf } from "./review-trust";
+import { countedReview, type ReviewStatus, reviewStatuses, reviewStatusesOf, securityPass } from "./review-trust";
 
 /**
  * A PR's state, `number` a variable or a literal. Paged, each connection reads from its own cursor, and one already
@@ -241,6 +241,8 @@ export async function pullRequestStatus(
 			state,
 		};
 	}
+	// Indexed copies of this read lag body edits, so it reports a contributor's pass; landing reads it live again.
+	if (status.author?.access !== "write") status.securityPass = await securityPass(counted, string(first!.body));
 	if (status.autoMerge !== null) status.autoMerge.head = await enabledHead(github, first!, deps.warn);
 	const signaled =
 		known.signals?.head === first!.headRefOid
@@ -519,6 +521,7 @@ function summarize(
 		reviewRecord: null,
 		risk: null,
 		unrecorded: null,
+		securityPass: null,
 		reactions,
 		threads,
 		signals: [],

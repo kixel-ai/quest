@@ -10,7 +10,7 @@ import { beforeEach, describe, expect, test } from "bun:test";
 
 import { riskFileId } from "../packages/core/src/core";
 import { GitHub, type GitHubDependencies } from "../packages/core/src/github/client";
-import { reviewTarget } from "../packages/core/src/github/review-trust";
+import { bodyDigest, reviewTarget } from "../packages/core/src/github/review-trust";
 import { CHECK_LOG } from "../packages/cli/src/land-checks";
 import { COLLECTION_ATTEMPTS, REQUEUE_LIMIT, carriedBy, history } from "../packages/cli/src/land-fixer";
 import { privateRepository } from "../packages/cli/src/land-daemon";
@@ -2172,6 +2172,12 @@ printf '[{"number":%s,"action":"fixed","head":"%s","reason":"preserve both confl
 				),
 			),
 			removed(7, stranger, comments(post("stranger", "NONE", "Maintainer decision: takeover", decision, at(2)))),
+			// A takeover of a head no security pass cleared, as one whose commits a fork forged as a writer's.
+			removed(
+				10,
+				stranger,
+				comments(post("maintainer", "OWNER", "Maintainer decision: takeover", `${decision}-10`, at(2))),
+			),
 		];
 		const github = {
 			...world(
@@ -2180,25 +2186,54 @@ printf '[{"number":%s,"action":"fixed","head":"%s","reason":"preserve both confl
 			),
 			origin: repo.origin,
 		};
+		// A writer's review of 6 left a code finding open but its security pass clear, on its head and empty body.
+		const taken = pulls[1]!.head;
+		github.reviews = {
+			[taken]: [
+				{
+					state: "FAILURE",
+					description: `Risk low, risk file none, body ${await bodyDigest("")}, security clear: findings open`,
+					targetUrl: reviewTarget(
+						{ owner: "upstream", repo: "project" },
+						git(repo.origin, "merge-base", "refs/heads/main", taken),
+						taken,
+					),
+					createdAt: at(4),
+					creator: { __typename: "User", login: "maintainer" },
+				},
+			],
+		};
 		github.now = Date.parse(at(6));
 		for (const pull of pulls) fix.round(pull.number, fixScript("fixed.txt"));
-		// No fixer runs on 5 or 7, whose heads it would run checks of.
+		// No fixer runs on 5, 7, or 10, whose heads it would run checks of.
 		const output = await watchPass(REPOSITORY, { state }, deps(github), context);
 		expect(output.filter((line) => line.startsWith("fixing") || line.startsWith("refused"))).toEqual([
 			"refused 5 contributor",
 			"fixing 6",
 			"refused 7 contributor",
+			"refused 10 contributor",
 		]);
 		await exited(state);
 		github.now = Date.parse(at(7));
 		output.push(...(await watchPass(REPOSITORY, { state }, deps(github), context)));
-		expect(output.filter((line) => line.startsWith("handback")).sort()).toEqual(["handback 5", "handback 7"]);
+		// The repair of 6 is a new head no pass has read, so it goes back for one rather than into the queue.
+		expect(output.filter((line) => line.startsWith("handback")).sort()).toEqual([
+			"handback 10",
+			"handback 5",
+			"handback 6",
+			"handback 7",
+		]);
 		const tip = (number: number) => git(repo.origin, "rev-parse", `refs/heads/branch-${number}`);
-		for (const number of [5, 7]) {
+		for (const number of [5, 7, 10]) {
 			expect(tip(number)).toBe(pulls.find((pull) => pull.number === number)!.head);
 			expect(github.comments[number]!.at(-1)!.body).toContain("stranger cannot push to upstream/project");
 		}
-		expect(tip(6)).not.toBe(pulls[1]!.head);
+		expect(github.comments[10]!.at(-1)!.body).toContain(
+			`a maintainer took it over, but its head stranger cannot push to upstream/project, and the security pass on ${pulls[3]!.head} is missing`,
+		);
+		expect(tip(6)).not.toBe(taken);
+		expect(github.comments[6]!.at(-1)!.body).toContain(`the security pass on ${tip(6)} is missing`);
+		expect(github.comments[6]!.at(-1)!.body).toContain("Recommendation: run /quest-review on its head");
 
 		// A bot's PR is its installer's, so its repair is pushed, as for Dependabot's.
 		const bot = removed(8, { login: "renovate[bot]", association: "NONE", bot: true });
@@ -2220,9 +2255,19 @@ printf '[{"number":%s,"action":"fixed","head":"%s","reason":"preserve both confl
 		github.pulls.push(forked);
 		const api = new GitHub(deps(github));
 		await expect(
-			refuseContributor(api, "upstream/project", { number: 9, repository: "stranger/project" }),
+			refuseContributor(
+				api,
+				"upstream/project",
+				{ number: 9, repository: "stranger/project", head: forked.head },
+				"main",
+			),
 		).rejects.toThrow("renovate[bot] cannot push to upstream/project");
-		await refuseContributor(api, "upstream/project", { number: 9, repository: "upstream/project" });
+		await refuseContributor(
+			api,
+			"upstream/project",
+			{ number: 9, repository: "upstream/project", head: forked.head },
+			"main",
+		);
 	});
 
 	test("a failure on the base or from the runner is requeued with no flaky verdict, and one with no cause goes back", async () => {
