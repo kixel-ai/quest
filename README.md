@@ -3225,7 +3225,7 @@ counts as unreviewed. An `Implementer:` line's own size, as
 with the same outcomes and every session's spend, its advisor's included, counting a sized PR under the
 arm, cohort, writer, effort, and advisor its first `Implementer:` line or, after those, writing session's
 routing on this host or an `--ssh` host names, and how many of them a later
-writer continued off the arm, as when the arm's model hit its usage limit; lines that name no cohort, written before cohorts, report under `-`.
+writer continued off the arm, as when the arm's model hit its usage limit (on a PR with no `Implementer:` line, an unrouted top writing session counts as one); lines that name no cohort, written before cohorts, report under `-`.
 Each arm shows its 7-day escapes over the merged PRs old enough to judge.
 Mean cost per merged PR covers those with attributed sessions, across all
 roles, and adds observed spend on their merged fixes. A fix's spend is divided

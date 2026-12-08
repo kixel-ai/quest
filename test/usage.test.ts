@@ -2385,16 +2385,30 @@ exec sh -c "$*"
 				pr(51, "quest/m0/arm-51", body(), at(6)),
 				// An iterate routed at another effort keeps its PR in its arm, continued off it.
 				pr(52, "quest/m0/arm-52", body(line), at(6)),
+				// A coordinator's routed sub-agent enrolls it; a person's unrouted iterate continues off the arm.
+				pr(54, "quest/m0/arm-54", body(), at(6)),
 			],
 			// 52's iterate spent most at high, whatever its routing picked.
 			// 53 started 51 at M, before its XS iterate.
-			sessions: [spent(50), spent(53, "medium", 51), spent(51), spent(52, "high")],
+			// 54's coordinator wrote only through its sub-agent 58, whose unrouted helper 56 is no writer; 55 is a top
+			// session on 54's branch that was never routed.
+			sessions: [
+				spent(50),
+				spent(53, "medium", 51),
+				spent(51),
+				spent(52, "high"),
+				exported(id(57), "claude-opus-5-5", "high", 1, { branches: [], start: at(6), end: at(6), cwd: "/c" }),
+				{ ...spent(58, "medium", 54), parent: id(57) },
+				{ ...spent(56, "low", 54), parent: id(58) },
+				spent(55, "high", 54),
+			],
 		});
 		const routing = new Map([
 			[id(50), routed("medium")],
 			[id(51), routed("medium")],
 			[id(52), routed("medium")],
 			[id(53), routed("medium", "M")],
+			[id(58), routed("medium", "M")],
 		]);
 		const report = await usage(
 			root,
@@ -2402,7 +2416,13 @@ exec sh -c "$*"
 			{ ...deps(sessions), routing: (_harness: string, session: string) => routing.get(session) ?? null },
 		);
 		expect(report.arms.map((row) => [row.cohort, row.size, row.arm, row.effort, row.pulls, row.offArm])).toEqual([
-			["m-writer-effort", "M", "B", "medium", 3, 1],
+			["m-writer-effort", "M", "B", "medium", 4, 2],
+		]);
+		expect(
+			report.pulls.find((pull) => pull.number === 54)!.implementers.map((each) => [each.effort, each.arm]),
+		).toEqual([
+			["medium", "B"],
+			["high", null],
 		]);
 		// A resized iterate on the start's arm, model, and effort counts in its own size.
 		expect(report.pulls.find((pull) => pull.number === 51)!.implementers.map((each) => each.size)).toEqual([

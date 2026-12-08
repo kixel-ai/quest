@@ -984,31 +984,42 @@ export async function escapes(
 }
 
 /**
- * Add each writing session's routing to `row`'s implementers, oldest first, so a PR keeps its writer A/B arm once its
- * sessions stop writing `Implementer:` lines. Each names the model and effort the session spent most on, as such a
- * line did, with `unknown` for an effort it never recorded. A session an `Implementer:` line already names, as across
- * the cutover, takes that line's place one for one, matched without size, which a line tags only on an iterate.
+ * Add each writing session to `row`'s implementers, oldest first, so a PR keeps its writer A/B arm and every writer
+ * once its sessions stop writing `Implementer:` lines. Each names the model and effort the session spent most on, as
+ * such a line did, with `unknown` for an effort it never recorded, and its routing's size, arm, and cohort. A session
+ * an `Implementer:` line already names, as across the cutover, takes that line's place one for one, matched without
+ * size, which a line tags only on an iterate. On a PR with no such line, a top session never routed, as one a
+ * person ran a skill in directly, counts too, with the PR's size and no arm, so it continues off the arm; an unrouted
+ * sub-agent is its parent's helper. A PR with lines named every writer in them, which no unrouted session's spend
+ * matches reliably, so its unrouted sessions add none.
  */
-function routedWriters(row: PullRow): void {
+function sessionWriters(row: PullRow): void {
 	const id = (each: { harness: string; model: string; effort: string; arm: string | null; cohort: string | null }) =>
 		JSON.stringify([each.harness, canonicalModel(each.model), each.effort, each.arm, each.cohort]);
 	const lines = row.implementers.map(id);
+	const unrouted = lines.length === 0;
 	const writing = row.sessions
-		.filter((session) => (session.role === "implementing" || session.role === "iterating") && session.routing)
+		.filter(
+			(session) =>
+				(session.role === "implementing" || session.role === "iterating") &&
+				(session.routing || (unrouted && session.parent === null)),
+		)
 		.sort((a, b) => a.start.localeCompare(b.start));
 	for (const { harness, routing, models } of writing) {
-		const { picked, size, arm, cohort } = routing!;
 		const top = models.reduce<(typeof models)[number] | undefined>(
 			(a, b) => (b.model !== null && (a === undefined || b.cost > a.cost) ? b : a),
 			undefined,
 		);
+		const picked = top ? { model: top.model!, effort: top.effort ?? "unknown" } : routing?.picked;
+		// An unrouted session that priced no model names no writer.
+		if (picked === undefined) continue;
 		const each = {
 			harness: HARNESSES[harness as keyof typeof HARNESSES] ?? harness,
-			model: canonicalModel(top?.model ?? picked.model),
-			effort: top ? (top.effort ?? "unknown") : picked.effort,
-			size: sized(size),
-			arm,
-			cohort,
+			model: canonicalModel(picked.model),
+			effort: picked.effort,
+			size: routing ? sized(routing.size) : null,
+			arm: routing?.arm ?? null,
+			cohort: routing?.cohort ?? null,
 			advisor: null,
 		};
 		const line = lines.indexOf(id(each));
@@ -2122,7 +2133,7 @@ export async function usage(root: string, options: UsageOptions, deps: UsageDepe
 			if (on.some((row) => only === null || only.has(row.number))) attributed.push(session);
 			else if (!record?.pulls.length) left.push(session);
 		}
-		for (const row of allRows) routedWriters(row);
+		for (const row of allRows) sessionWriters(row);
 		const reported = narrowed ? attributed : [...attributed, ...left];
 		// A session on no PR yet, such as planning before its PR opens, still asked its decisions in this repository,
 		// as the sender sends them.

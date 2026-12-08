@@ -495,6 +495,13 @@ test("Claude's Bash hook names each concurrent child to quest implementer and qu
 					.updatedInput.command,
 			).toBe(`${command} --claude-session '${agent}'`);
 	expect(hook({ ...call, tool_input: { command: "quest status 7" } }, deps)).not.toContain("updatedInput");
+	// A review of a checkout run from a directory outside any, as for a contributor's PR, is named too.
+	const outside = { ...call, cwd: tempDir(), agent_id: "a1", tool_input: { command: `quest --root ${cwd} review` } };
+	expect(JSON.parse(hook(outside, deps)).hookSpecificOutput).toEqual({
+		hookEventName: "PreToolUse",
+		updatedInput: { command: `quest --root ${cwd} review --claude-session 'a1'` },
+	});
+	expect(hook({ ...outside, tool_input: { command: "quest status 7" } }, deps)).toBe("");
 });
 
 test("Codex's trusted hook saves only a literal route for the calling session", () => {

@@ -471,7 +471,13 @@ export function hook(
 			)
 				throw new Error("expected a PreToolUse hook's JSON input with tool_name and tool_input");
 			const root = questRoot(value.cwd);
-			if (root === null) return "";
+			if (root === null) {
+				// A call such as `quest --root <checkout> review` from outside any checkout still names its session.
+				const updatedInput = deps.codex ? undefined : claudeRoute(value);
+				return updatedInput === undefined
+					? ""
+					: JSON.stringify({ hookSpecificOutput: { hookEventName: event, updatedInput } });
+			}
 			const rules = broken({ tool: value.tool_name, input: value.tool_input, cwd: value.cwd });
 			if (rules.length === 0) {
 				if (value.tool_name === "Bash" && typeof value.tool_input.command === "string") {
