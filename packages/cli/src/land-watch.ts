@@ -33,7 +33,16 @@ import {
 	save,
 	startDaemon,
 } from "./land-daemon";
-import { advanceFixes, endPick, type FixContext, HELD, readRemoval, requeuedHeads } from "./land-watch-fix";
+import {
+	advanceFixes,
+	endPick,
+	type FixContext,
+	HELD,
+	readRemoval,
+	requeuedHeads,
+	type RunnerFailure,
+	runnerFailure,
+} from "./land-watch-fix";
 import { queueReporter, type QueueReporter } from "./land-events";
 import { leaveOwnQueue, type OwnQueue, ownPass } from "./land-queue";
 import {
@@ -126,6 +135,8 @@ export interface Removal {
 	taken?: string;
 	/** For a conflict: the base the quest merge driver could not merge, retried only once the base moves. */
 	unmerged?: string;
+	/** For a failed build: the failure its runner reported before any of its code ran, which needs no fixer. */
+	runner?: RunnerFailure;
 }
 
 /** A dropped PR's failure for the fixer. The merge queue applies its own method, so its plan names none. */
@@ -639,11 +650,13 @@ export function jobsSection(blocks: string[], room: number): string {
 }
 
 /** What the watcher does about it, if anything it needs to say; `fixing` when a land fixer is configured. */
-export const AFTER: Record<Verdict, (current: string, fixing: boolean) => string> = {
-	fix: (_, fixing) =>
-		fixing
-			? "\n\nThe land fixer works on it in the background, and the watcher re-enqueues it at the back of the queue once it is fixed or judged flaky, or hands it back here with what it needs."
-			: "",
+export const AFTER: Record<Verdict, (current: string, fixing: boolean, runner?: RunnerFailure) => string> = {
+	fix: (_, fixing, runner) =>
+		fixing && runner
+			? `\n\nIts runner failed before any of its code ran (${fixerText(runner.failure)}), so the watcher re-enqueues it unchanged without the land fixer, once per pick, and hands it back if the runner fails it again.`
+			: fixing
+				? "\n\nThe land fixer works on it in the background, and the watcher re-enqueues it at the back of the queue once it is fixed or judged flaky, or hands it back here with what it needs."
+				: "",
 	pushed: (current) =>
 		`\n\nIts head has moved to ${current} since, and a push by anyone but the land fixer ends the pick: the watcher leaves this pull request alone until a maintainer enqueues it again.`,
 	removed: () =>
@@ -732,6 +745,7 @@ async function handle(
 		build.jobs,
 	);
 	const blocks = jobBlocks(build.jobs);
+	const runner = verdict === "fix" ? runnerFailure(build.jobs) : undefined;
 	const missing =
 		build.jobs.length === 0 && reason !== "merge_conflict" && FIXABLE.includes(reason)
 			? `\n\nThe watcher found no failing \`merge_group\` job for it before ${at}.`
@@ -761,6 +775,7 @@ async function handle(
 		verdict,
 		jobs: build.jobs.map(({ log: _, ...job }) => job),
 		log,
+		...(runner ? { runner } : {}),
 		...(verdict === "fix"
 			? {
 					failure: {
@@ -781,7 +796,7 @@ async function handle(
 		github,
 		{ repository },
 		{ number, enabledAt: pick.at },
-		`quest land watch: the merge queue removed this pull request at ${head} because ${because(reason, actor, base.ref)} (\`${reason.replace(/[^a-z_]/g, "")}\`).${AFTER[verdict](current, fixing)}${missing}`,
+		`quest land watch: the merge queue removed this pull request at ${head} because ${because(reason, actor, base.ref)} (\`${reason.replace(/[^a-z_]/g, "")}\`).${AFTER[verdict](current, fixing, runner)}${missing}`,
 		`removed ${string(event.id)}`,
 		"quest land watch",
 		undefined,
