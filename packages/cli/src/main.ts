@@ -73,7 +73,7 @@ import type { ForgeWrites, Hold, PullRequest, Repository } from "@kixel-ai/quest
 import { GitHubWrites } from "./writes";
 import { type ClaimDependencies, held, openDrafts, reach, target, upstream, upstreamRefs } from "./claims";
 import { checkedWaiting, evidenceColumn } from "./liveness";
-import { type ForgeDependencies, forgeFor, KixelQuestForge } from "./forge";
+import { type ForgeDependencies, forgeFor, KixelQuestForge, pullStatuses } from "./forge";
 import { PENDING_MS } from "./admission";
 import { push as cachePush, realNix } from "./cache-push";
 import { fmt } from "./fmt";
@@ -1131,10 +1131,12 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 
 	program
 		.command("status")
-		.summary("Print a pull request's current state on GitHub")
+		.summary("Print pull requests' current state on GitHub")
 		.description(
 			"Print a pull request's head, checks, merge state, reviews, reactions, and unresolved review threads " +
-				"in one call. It reports facts; it does not decide whether the PR is ready.\n\n" +
+				"in one call. It reports facts; it does not decide whether the PR is ready. Given several PRs, it prints each in " +
+				"order, each starting at its url line (with --json, one object per line), batching the reads they share, so one " +
+				"call costs far less quota than a call per PR; any failed read fails the whole call.\n\n" +
 				"Plain output prints one record per line, its type first and any free text (a check name or path) last: " +
 				"url, author, state, draft, head, mergeable, merge-state, review-decision, review-record, risk, review-unrecorded, auto-merge, merge-queue, " +
 				"landing-stopped, and checks, whose state and counts follow the checks that count, pending while an open PR's base requires a check or workflow nothing reports; review-record gives whether the review that counts " +
@@ -1174,26 +1176,23 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"Exits 0 for any PR state, 2 for invalid arguments, " +
 				"and 1 for other failures.",
 		)
-		.argument("<pr>", PR_ARGUMENT)
-		.option("--json", "Print a deterministic JSON object")
-		.action((value: string, options: { json?: boolean }) => {
-			const pr = pullRequest(value, root());
-			pending = forgeFor(pr, forgeDependencies())
-				.then(async (forge) => ({
-					status: (await forge.status(pr)).value,
-					shortUrl: !options.json && forge instanceof KixelQuestForge ? await forge.shortUrl(pr) : undefined,
-				}))
-				.then(
-					({ status, shortUrl }) => {
+		.argument("<pr...>", PR_ARGUMENT)
+		.option("--json", "Print a deterministic JSON object per PR")
+		.action((values: string[], options: { json?: boolean }) => {
+			const prs = values.map((value) => pullRequest(value, root()));
+			pending = pullStatuses(prs, forgeDependencies(), !options.json).then(
+				(found) => {
+					for (const { status, shortUrl } of found) {
 						if (options.json) print(JSON.stringify(status));
 						else for (const line of statusLines(status, shortUrl)) print(line);
-						return 0;
-					},
-					(error: unknown) => {
-						warn(error instanceof Error ? error.message : String(error));
-						return 1;
-					},
-				);
+					}
+					return 0;
+				},
+				(error: unknown) => {
+					warn(error instanceof Error ? error.message : String(error));
+					return 1;
+				},
+			);
 		});
 
 	const OWNERSHIP =

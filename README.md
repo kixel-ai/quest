@@ -586,7 +586,11 @@ naming one; a URL works from any directory.
 Authentication comes from `GH_TOKEN`, then `GITHUB_TOKEN`, then `gh auth token`.
 Every REST read quest makes revalidates its last answer by ETag, kept per token
 under `$XDG_CACHE_HOME/quest/github` (`~/.cache`, about 64 MiB), so an
-unchanged read costs none of the token's GitHub quota.
+unchanged read costs none of the token's GitHub quota. A repository's own
+metadata (`GET /repos/:owner/:repo`), which nearly every command reads, serves
+from that cache without asking GitHub for 15 minutes after GitHub last sent or
+confirmed it; permission reads that decide whose review or decision counts
+always revalidate, so a revoked writer stops counting at once.
 Without `--since`, the point is the current head's push time, so an existing
 review on that head is included. GitHub lists a push seconds to minutes after
 it lands, so for the current head the wait rereads the listing every 15 seconds
@@ -702,6 +706,12 @@ thread PRRT_kwDOUhuoys6tUUV2 current chatgpt-codex-connector https://github.com/
 hold quest:active LE_example 2026-10-16T17:57:16.000Z https://api.github.com/repos/kixel-ai/quest/issues/events/123456 1 hour ago
 short-url https://kixel.quest/quest/128
 ```
+
+Given several PRs, `quest status 128 131 140` prints each in order, each
+starting at its `url` line (`--json` prints one object per line), and reads
+their holds, review statuses, signals, and base requirements in shared queries
+per repository, so it costs far less quota than a call per PR. Any failed read
+fails the whole call.
 
 Each line starts with its record type; any free text, a check name or a path,
 comes last, and a missing value prints as `-`:

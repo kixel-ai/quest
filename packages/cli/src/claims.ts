@@ -3,7 +3,14 @@
 // and `quest start` records a claim the same way, judging readiness by the upstream tree.
 import { git } from "./git";
 import { type Remote, readRemote, remoteRepository, requireRemote } from "./github";
-import { type GitHubDependencies, GitHub, object, repositoryPath, string } from "@kixel-ai/quest-core/github/client";
+import {
+	type GitHubDependencies,
+	GitHub,
+	METADATA_TTL,
+	object,
+	repositoryPath,
+	string,
+} from "@kixel-ai/quest-core/github/client";
 import type { Claim, Forge, ForgeWrites, Holdings, OpenPull, Repository } from "@kixel-ai/quest-core/core";
 import { questBranches } from "@kixel-ai/quest-core/github/claims";
 import { landingCheck } from "./landed";
@@ -156,7 +163,8 @@ export async function destination(
 
 /**
  * A repository as GitHub names it, its ID, default branch and clone URLs, its parent when it is a fork, and push
- * permission.
+ * permission, up to {@link METADATA_TTL} old: the push permission only picks which writes to try, and GitHub refuses
+ * one the token lost.
  */
 async function repositoryInfo(
 	client: GitHub,
@@ -170,7 +178,7 @@ async function repositoryInfo(
 	parent: Repository | null;
 	push: boolean | null;
 }> {
-	const info = object(await (await client.request(repositoryPath(named))).json());
+	const info = object(await (await client.request(repositoryPath(named), { ttl: METADATA_TTL })).json());
 	const parent = info.fork === true && info.parent !== undefined && info.parent !== null ? object(info.parent) : null;
 	const permissions =
 		info.permissions != null && typeof info.permissions === "object" ? object(info.permissions) : null;
