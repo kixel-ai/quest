@@ -3931,7 +3931,7 @@ quest setup --worktrees
 
 It adds `WorktreeCreate`, `WorktreeRemove`, `SubagentStart`, `SubagentStop`,
 `SessionStart`, and `SessionEnd` entries running `quest worktree hook` to
-[`quest setup`](#configure-claude-code)'s other changes, replacing worktree
+[`quest setup`](#configure-your-agent)'s other changes, replacing worktree
 entries pasted from an earlier README. Rerun `quest setup` after upgrading to
 pick up new events; `--no-worktrees` or `--remove` takes them out.
 
@@ -4045,8 +4045,8 @@ prints the quest format and workflow agents read before working on a quest outsi
 
 ### Configure your agent
 
-`quest setup` configures your own Claude Code and Codex settings for quest
-work, in every repository:
+`quest setup` configures your own Claude Code, Codex, and Antigravity (`agy`)
+settings for quest work, in every repository:
 
 ```sh
 quest setup
@@ -4131,9 +4131,17 @@ as the reason:
   workspace whose `.config/nextest.toml` kills hung tests with
   `terminate-after`, since plain `cargo test` skips it, unless the command
   starts with `QUEST_USER_ASKED=1` because the user asked for it;
-- a question dialog, Claude Code's `AskUserQuestion` or Codex's
-  `request_user_input`, with a question of two or more options none of which
-  ends with `(Recommended)`.
+- a question dialog, Claude Code's `AskUserQuestion`, Codex's
+  `request_user_input`, or Antigravity's `ask_question`, with a question of two
+  or more options none of which ends with `(Recommended)` (for `ask_question`,
+  whose own tool description puts the mark first, starts or ends with it).
+
+Antigravity gets only this `PreToolUse` hook, running `quest hook --agy` on
+its `run_command`, `write_file`, `edit_file`, and `ask_question` calls, since
+its hook output can only allow, deny, or ask. It blocks in every writable
+mode, `--dangerously-skip-permissions` included. Antigravity runs a call whose
+hook fails, so `quest hook --agy` denies the call instead, naming why; only a
+`quest` missing from its `PATH` lets calls through unchecked.
 
 For Claude Code, `Stop` and `SubagentStop` hooks refuse to end an agent's turn
 while a `quest gate`, `quest agent start`, `resume`, or `wait`, or `quest wait` command
@@ -4175,8 +4183,9 @@ hooks. Codex asks you to trust the hooks once, and after each upgrade that
 changes them, through `/hooks`; `quest review` runs Codex without your
 config, so its reviewers run none of them.
 
-It edits `$CLAUDE_CONFIG_DIR/settings.json`, or `~/.claude/settings.json`, and
-`$CODEX_HOME/hooks.json`, or `~/.codex/hooks.json`, when that directory exists.
+It edits `$CLAUDE_CONFIG_DIR/settings.json`, or `~/.claude/settings.json`,
+`$CODEX_HOME/hooks.json`, or `~/.codex/hooks.json`, when that directory exists,
+and the `quest` hook in `~/.gemini/config/hooks.json` when that directory exists.
 It keeps your other settings, refuses a malformed file unchanged, writes each
 once, and prints each change. Rerun it after upgrading. `quest setup --remove`
 takes the hooks out, and each timeout while it still holds Quest's value. It
