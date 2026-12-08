@@ -362,7 +362,20 @@ async function applyRegates(
 	let changed = false;
 	for (const file of readdirSync(directory).filter((each) => each.endsWith(".json"))) {
 		const path = join(directory, file);
-		const request = JSON.parse(readFileSync(path, "utf8")) as Regate;
+		let request: Regate;
+		try {
+			const read = object(JSON.parse(readFileSync(path, "utf8")));
+			const target = object(read.target);
+			request = {
+				target: { owner: string(target.owner), repo: string(target.repo) },
+				pr: Number(read.pr),
+				head: string(read.head),
+			};
+		} catch (error) {
+			output.push(`bump regate refused ${file}: ${error instanceof Error ? error.message : String(error)}`);
+			rmSync(path, { force: true });
+			continue;
+		}
 		// GitHub names are case-insensitive; the recorded key keeps GitHub's own case.
 		const wanted = name(request.target);
 		const key = Object.keys(bumps).find((each) => each.toLowerCase() === wanted.toLowerCase());
@@ -862,7 +875,7 @@ async function settle(
 					const attempts = (record.retry?.attempts ?? 0) + 1;
 					if (attempts >= DISK_ATTEMPTS)
 						return fail(
-							`the host running the landed pre-push gate, ${HOOK} on ${branch}, ran out of disk ${attempts} times in a row on its head ${head} (last: ${verdict.why}); once it has room, \`quest land regate ${name(target)} ${pr} ${head}\` gates it again`,
+							`the host running the landed pre-push gate, ${HOOK} on ${branch}, hit a host disk fault ${attempts} times in a row on its head ${head} (last: ${verdict.why}); once it has room, \`quest land regate ${name(target)} ${pr} ${head}\` gates it again`,
 							verdict.log,
 						);
 					output.push(`bump deferred ${name(target)} ${pr}: ${verdict.why}`);
@@ -913,8 +926,8 @@ export const DISK_FLOOR = 4 * 1024 ** 3;
 /** Host-fault gate attempts on one head, backing off one pass and doubling, before the bump is left `failed`. */
 export const DISK_ATTEMPTS = 6;
 
-/** A log line saying a write found the disk full: the libc message, Node's code, and Rust's `os error 28`. */
-const DISK_FULL = /No space left on device|ENOSPC|os error 28/;
+/** A log line saying a write found the disk full: the libc message, as Node's `ENOSPC` error also prints it, and Rust's `os error 28`. */
+const DISK_FULL = /no space left on device|os error 28/i;
 
 /** A gate run on one head: still `running`, a hook's `verdict`, or a run the host's `full` disk stopped or kept from starting. */
 type Gate =
@@ -975,12 +988,15 @@ async function gate(
 				const restarted = status !== "0" && job.daemon !== undefined && job.daemon !== identity(process.pid);
 				if (fault === undefined && !restarted) {
 					const log = outputTail(path);
-					// A full disk can swallow the hook's last lines, so a short filesystem alone also confirms it.
 					// A timeout stays the hook's verdict, whatever its log says.
-					const full = status === "0" || status === "124" ? undefined : (DISK_FULL.exec(log)?.[0] ?? short());
-					if (full === undefined) return { kind: "verdict", status, log };
+					if (status === "0" || status === "124") return { kind: "verdict", status, log };
+					// The run's own checkout and build output go first, so they never count against the floor; a full
+					// disk can swallow the hook's last lines, so a filesystem still short alone also confirms it.
 					dropGate(context.state, target);
-					return { kind: "full", why: `exit ${status} with ${full}`, log };
+					const full = DISK_FULL.exec(log)?.[0] ?? short();
+					return full === undefined
+						? { kind: "verdict", status, log }
+						: { kind: "full", why: `exit ${status} with ${full}`, log };
 				}
 				dropGate(context.state, target);
 				// The launcher's own failure is the host's to fix, not the PR's: the pass reports it and retries.
@@ -988,6 +1004,15 @@ async function gate(
 			}
 			// Without a launch identity (an unreadable /proc), only its exit status ends the run.
 			else if (!job.identity || identity(job.pid!) === job.identity) return { kind: "running" };
+			else {
+				// A run that ended with no exit status, as when the disk was too full to record it.
+				const log = outputTail(path);
+				const full = DISK_FULL.exec(log)?.[0];
+				if (full !== undefined) {
+					dropGate(context.state, target);
+					return { kind: "full", why: `no exit status with ${full}`, log };
+				}
+			}
 		}
 		dropGate(context.state, target);
 	}

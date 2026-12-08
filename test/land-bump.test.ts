@@ -104,8 +104,6 @@ interface World {
 	comments: string[];
 	/** The flake.lock GitHub serves on `main`, when it differs from the remote's. */
 	lock?: string;
-	/** How GitHub compares a PR's shown head with the recorded one, `diverged` unless set. */
-	compare?: string;
 }
 
 function deps(world: World): GitHubDependencies {
@@ -166,7 +164,7 @@ function deps(world: World): GitHubDependencies {
 				const listed = world.suites[suites[1]] ?? [];
 				return json({ total_count: listed.length, check_suites: listed });
 			}
-			if (url.pathname.startsWith(`${path}/compare/`)) return json({ status: world.compare ?? "diverged" });
+			if (url.pathname.startsWith(`${path}/compare/`)) return json({ status: "diverged" });
 			if (url.pathname === `${path}/branches/main`) return json({ protection: { enabled: false } });
 			if (url.pathname === `${path}/rules/branches/main`) {
 				if (world.rules === "free")
@@ -1231,7 +1229,7 @@ describe.skipIf(process.platform === "win32")("bumpPass with a gate", () => {
 		expect(passes.at(-1)).toEqual(["bump failed moq-dev/widget 7"]);
 		expect(target.comments).toEqual([
 			expect.stringContaining(
-				`ran out of disk ${DISK_ATTEMPTS} times in a row on its head ${head} (last: not started with 0 bytes free`,
+				`hit a host disk fault ${DISK_ATTEMPTS} times in a row on its head ${head} (last: not started with 0 bytes free`,
 			),
 		]);
 		expect(target.comments[0]).toContain(`quest land regate moq-dev/widget 7 ${head}`);
@@ -1245,9 +1243,9 @@ describe.skipIf(process.platform === "win32")("bumpPass with a gate", () => {
 		const { target, ctx, head } = await exhausted();
 		ctx.free = () => Number.MAX_SAFE_INTEGER;
 		requestRegate(ctx.state, { target: { owner: "MOQ-dev", repo: "widget" }, pr: 7, head });
-		const done = finished(ctx, target);
 		expect(await bumpPass(ctx, release(NEW))).toEqual([`bump regate moq-dev/widget 7 ${head}`]);
-		await done;
+		// Watched once the pass recreated the gate directory; a run already finished is seen at once.
+		await finished(ctx, target);
 		expect(existsSync(join(ctx.state, "bump", "regate"))).toBe(true);
 		expect(readdirSync(join(ctx.state, "bump", "regate"))).toEqual([]);
 		expect(await bumpPass(ctx, release(NEW))).toEqual(["bump landing moq-dev/widget 7"]);

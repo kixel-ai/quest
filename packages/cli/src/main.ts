@@ -1388,7 +1388,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		)
 		.option(
 			"--gate <command>",
-			"With --bump, the credential-free launcher that runs a target's landed .githooks/pre-push on its bump when the target's base requires no check: run in a checkout of the bump with `base` and `origin/<default branch>` at the default branch, with Git's pre-push arguments (origin and the target's URL) and the branch-update record on stdin; exit 0 passes, any other status fails, 124 for its runtime limit",
+			"With --bump, the credential-free launcher that runs a target's landed .githooks/pre-push on its bump when the target's base requires no check: run in a checkout of the bump with `base` and `origin/<default branch>` at the default branch, with Git's pre-push arguments (origin and the target's URL) and the branch-update record on stdin; exit 0 passes, any other status fails, 124 for its runtime limit; a failure whose log says the disk is full, or with the state directory's filesystem under 4 GiB free, is the host's, retried on the same head with a backoff doubling from one pass, and the sixth in a row fails the bump",
 		)
 		.option(
 			"--refuse-forks",
@@ -1427,7 +1427,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			return value;
 		})
 		.option("--base <branch>", "The watcher's base branch (default: origin/HEAD as last fetched)")
-		.option("--state <path>", "The watcher's state directory (default: as quest land watch resolves it)")
+		.option(
+			"--state <path>",
+			"The watcher's state directory (default: as quest land watch resolves it in this shell; a watcher under systemd's StateDirectory needs its path here)",
+		)
 		.action((target: Repository, pr: number, sha: string, options: { base?: string; state?: string }) => {
 			let state = options.state;
 			if (!state) {

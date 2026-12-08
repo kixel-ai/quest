@@ -1492,9 +1492,10 @@ not pin yet, it opens or updates that target's one `quest-bump` PR as the App:
    could not land, and a gate the watcher's restart stopped runs again; a
    launcher that reports its own failure on descriptor 3 is logged and retried
    rather than blamed on the bump. A run the host's disk stopped is the host's
-   fault too: one that failed (not timed out) with `No space left on device`,
-   `ENOSPC`, or `os error 28` in its log, or with the state directory's
-   filesystem under 4 GiB free when its exit is read, and a launch put off
+   fault too: one that failed (not timed out) with `No space left on device`
+   or `os error 28` in its log, or with the state directory's filesystem under
+   4 GiB free once its checkout is removed, one that left no exit status with
+   such a log line, and a launch put off
    while that filesystem is short, leave the bump checking and gate the same
    head again after a backoff of one pass, doubling, kept in `bump.json` across
    restarts; the sixth such attempt in a row leaves the bump failed with a
@@ -1514,8 +1515,9 @@ Once a failed bump's cause is fixed outside its branch, such as a gate host
 that ran out of disk getting room,
 `quest land regate <owner/repo> <pr> <sha>` from the watched repository's
 checkout gates it again on its exact head without a push. It leaves a request
-in the watcher's state directory (`--state`, or as `quest land watch` resolves
-it from `--base` or `origin/HEAD`), since the running watcher owns `bump.json`.
+in the watcher's state directory, since the running watcher owns `bump.json`:
+`--state`, which a watcher under systemd's `StateDirectory` needs, or else as
+`quest land watch` resolves it in this shell, from `--base` or `origin/HEAD`.
 The next pass applies it only when that target's bump is failed for the
 current release on that PR and both its recorded head and the PR's live head
 are `<sha>`, and prints each request it applies or refuses, with why. Each target gets
