@@ -468,7 +468,7 @@ fakes(
 			const code = await quest("--root", s.repo, "review");
 			expect(code.code, code.stderr).toBe(0);
 			expect(writes.statuses.at(-1)!.description).toMatch(
-				new RegExp(`^Risk \w+, risk file [0-9a-f]{12}, body ${body}, security clear: findings open$`),
+				new RegExp(`^Risk \\w+, risk file none, body ${body}, security clear: findings open$`),
 			);
 
 			stubEnv("FAKE_REPLY", JSON.stringify({ score: 5, rationale: "Unsafe.", findings: [security] }));

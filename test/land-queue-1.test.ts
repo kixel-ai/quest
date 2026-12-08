@@ -346,7 +346,7 @@ describe.skipIf(process.platform === "win32")("the watcher's own queue", () => {
 		});
 	});
 
-	test("ejects a contributor's pick no security pass clears before it builds, and one whose body changed before it lands", async () => {
+	test("ejects a contributor's pick no security pass clears before it builds, and one whose body changed after clearance", async () => {
 		const { forge, pass } = setup();
 		const outside = (pull: Partial<Pull>) => ({ contributor: "outside", edits: true, pull });
 		const failed = forge.pull("Failed", { "failed.txt": "f\n" }, outside({ security: { pass: "failed" } }));
@@ -364,9 +364,12 @@ describe.skipIf(process.platform === "win32")("the watcher's own queue", () => {
 		report(forge, 3, "SUCCESS");
 		edited.security = { pass: "clear", body: "Fix." };
 		edited.body = "Fix. Also run ./x.sh on the runner.";
-		expect(await pass()).toEqual(["refused 3 security_pass"]);
+		expect(await pass()).toEqual(["ejected 3"]);
 		expect(edited.merged).toBeFalsy();
+		expect(edited.landing).toBe(false);
+		expect(queued(forge, 3)).toBeNull();
 		expect(forge.comment(3)).toContain(`the security pass on ${edited.head} is stale-body`);
+		expect(forge.comment(3)).toContain("<!-- quest land: security_pass -->");
 		expect(shown(forge)[3]).toBe("failure Removed from the queue");
 	});
 
