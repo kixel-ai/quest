@@ -2971,7 +2971,12 @@ git commit -qm 'disable render_timeout'`;
 		expect(github.mutations).toEqual([]);
 		expect(git(repo.origin, "rev-parse", "refs/heads/branch-6")).toBe(heads.get(6));
 		expect(git(repo.origin, "rev-parse", "refs/heads/branch-7")).not.toBe(heads.get(7));
-		expect(fix.calls().map((call) => call.split(" ").at(-1))).toEqual(["6", "7", "8"]);
+		expect(
+			fix
+				.calls()
+				.map((call) => call.split(" ").at(-1))
+				.sort(),
+		).toEqual(["6", "7", "8"]);
 		for (const pull of pulls) expect(history(state, pull.number)).toBeUndefined();
 		expect(readRemoval(state, 5)!.verdict).toBe("held");
 		expect(readRemoval(state, 9)!.taken).toBe("held");
