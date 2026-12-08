@@ -69,6 +69,8 @@ export {
 	heldHigh,
 	highHits,
 	highReason,
+	INSTRUCTIONS,
+	instructionPaths,
 	matches,
 	PLANS,
 	parseRiskFile,

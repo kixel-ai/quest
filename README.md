@@ -421,17 +421,9 @@ A PR from a quest's branch must leave that quest accurate. `quest check --base
 <ref>` runs the usual check, then compares the working tree with its merge base
 with `<ref>`. When the branch is a quest's path without `.md` (an epic's is
 `quest/<path>/README`) and that quest exists at the merge base, the diff must
-delete or edit it. A branch under `quest/` also may not add a quest document
-(committed, staged, or untracked): file new work as a GitHub issue, and plan
-quests on `quest-plan/*` or `quest-import/*`. Moving a quest is no addition:
-each added quest pairs with a deleted one Git detects it renamed, as `quest mv`
-to a new name does, or else with a deleted one of the same file name (a README
-by its directory's name), whatever its content, as `quest mv` or rolling a
-recurring quest over to the next milestone does. A shipped audit's stub, named for the audit its `## Audit` names, as
-`quest init` plants it (with `--no-stubs`, any audit's, since the PR may ship
-the audit), a README in a new directory holding either, and a quest the base
-already has pass too. Any other branch passes. The branch defaults to the current one;
-`--branch <name>` names the PR's head branch instead:
+delete or edit it; it may also add follow-up quests. Any other branch passes.
+The branch defaults to the current one; `--branch <name>` names the PR's head
+branch instead:
 
 ```sh
 git fetch origin main
@@ -1399,6 +1391,13 @@ handbacks follow as on GitHub's queue. A re-enqueue arms auto-merge again,
 pinned to the head, which puts the PR at the back. A writer's push, a person
 disarming auto-merge, or a hold ends a build in progress. The drop is recorded
 before any of its steps, so a restart finishes it.
+
+A build whose push nothing reported on within 5 minutes, neither a GitHub
+Actions workflow run nor any required check or status, is pushed again as a fresh merge with a full `--timeout`, up to 2 times, apart
+from the pick's attempts and recorded in `queue.json` across restarts. After
+that the watcher warns and its `quest queue` check reports the stall, holding
+the pick rather than dropping it to the land fixer; a run that starts later gets
+a full `--timeout` from then. A failed read of the runs never counts as lost.
 
 Each pick carries an informational `quest queue` check run, never a required
 context: its position, the build in progress with a link to its run, and the
@@ -2939,7 +2938,12 @@ agents start a quest's work with no person reading it first, so a plan that
 lands unreviewed cascades into everything built from it. The classifier is
 told which plans it adds and may answer only `medium` or `high`. A change
 that only removes plan text, such as finishing a quest or dropping a link,
-keeps the tier the rest of the diff earns. `RISK.md` is optional: a base with
+keeps the tier the rest of the diff earns. Likewise, any change to agent
+instructions (`AGENTS.md`, `CLAUDE.md`, `REVIEW.md`, or `SKILL.md` at any depth,
+or anything under a `.claude/` or `.agents/` `rules`, `repo-rules`, `skills`,
+`agents`, or `commands` directory), a deletion or either side of a rename
+included, is at least `medium`, since agents load them in every later session,
+and no `## Low` pattern lets it land on its tier alone. `RISK.md` is optional: a base with
 none classifies a change as an empty one would, by the always-high paths and
 the classifier's own scale.
 
@@ -2970,8 +2974,8 @@ for a change that only removes or cuts plans, since one adding to them is never
 low. A low pattern names a whole path, so `**/*.md` never covers
 `notes.md/run.ts`, and covers a directory's contents only when it ends in `/`
 or `/**`. No path `RISK.md`, under `.github/`, or a `CODEOWNERS` GitHub reads
-(at the root or in `docs/`), whose rules and workflows decide what merges, nor
-any path held high, is ever low, and neither is a change adding to plans,
+(at the root or in `docs/`), whose rules and workflows decide what merges, no
+agent-instruction path, nor any path held high, is ever low, and neither is a change adding to plans,
 whatever tier an override records: only a removed plan, or one GitHub counts as
 cutting lines and adding none, adds nothing. Any other
 head waits for the maintainer's pick, dependency and pin bumps included. The

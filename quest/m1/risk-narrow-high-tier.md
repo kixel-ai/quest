@@ -18,7 +18,7 @@ Verified on `main`:
 Implementation notes:
 
 - Apply the settled `## Waiting` choice to `RISK.md` (and any tests referencing `RISK.md`'s high paths), tightening the prose criteria so the classifier does not lift routine changes on generic "a revert cannot undo X" reasoning while preserving `high` for credentials, sandbox, auth/visibility, deploys/migrations, queue pushes, and agent remote-write/merge/post/spend authority.
-- Keep `ALWAYS_HIGH` (`RISK.md`, `.github/workflows/`, `.github/actions/`) in `packages/core/src/core/risk.ts:31-35` untouched and preserve the built-in `medium` floor (`NEVER_LOW`) for agent-instruction changes from [Enforce a built-in medium review floor for agent-instruction changes](/quest/m1/risk-instruction-medium-floor.md).
+- Keep `ALWAYS_HIGH` (`RISK.md`, `.github/workflows/`, `.github/actions/`) in `packages/core/src/core/risk.ts:31-35` untouched and preserve the built-in `medium` floor (`NEVER_LOW`) for agent-instruction changes (`INSTRUCTIONS` and `instructionPaths` in `packages/core/src/core/risk.ts`).
 - Verify with `quest check` and unit tests that routine `assets/` wording edits classify as `medium` (never `low`) while permission/sandbox/deploy/workflow paths remain `high`.
 
 ## Waiting
