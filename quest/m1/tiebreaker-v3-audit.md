@@ -17,7 +17,7 @@ What to measure and report:
 
 - **Zero-escape safety of dismissals:** Join every tiebreaker-dismissed finding in the sample against later `## Caused by` fixes (requiring at least a 7-day post-merge window per PR). Inspect any match to confirm whether a dismissed finding became a real escape; flag any non-zero escape rate immediately.
 - **Non-blocking `recommendation` adoption:** From local `.git/quest/review/` state across hosts, tally how often v3 emitted a non-null `recommendation`, how often the writer adopted it in a subsequent commit on the branch (or filed a follow-up), and the added token cost. Recommend keeping, tightening, or dropping the second job from that ratio.
-- **Neon `medium` (`XS`–`M`) vs `high` (`L`–`XL`) quality gap:** Compare uphold/dismiss rates, irreversible hand-back rates, false `redesign` locks, and post-dismissal escapes across the `medium` and `high` tiers.
+- **Neon `medium` (`XS`–`M`) vs `high` (`L`–`XL`) cohort comparison:** Report uphold/dismiss rates, irreversible hand-back rates, false `redesign` locks, and post-dismissal escapes descriptively across the two effort tiers, explicitly noting PR size and dispute mix as confounding factors since effort is assigned by review level rather than randomized.
 - Present findings and any recommended changes to `packages/cli/src/review.ts` or `TIEBREAKER` in `packages/cli/src/models.ts` as maintainer decisions in the PR, or close with no code changes if v3 is healthy as shipped.
 
 ## Role

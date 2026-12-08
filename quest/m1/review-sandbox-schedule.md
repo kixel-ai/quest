@@ -16,7 +16,7 @@ Implementation notes:
 
 - Inspect `test/live/review-sandbox.test.ts`, `test/live/agy-hooks.test.ts`, and `justfile`'s `review-sandbox` recipe:
   - Record and print each tested CLI's exact version (`claude --version`, `codex --version`, `agy --version`) and OS/arch in a concise summary (and optional JSON output path if helpful for host timers) so failure alerts immediately pinpoint which CLI upgrade regressed sandbox isolation.
-  - Ensure non-interactive timer invocations fail loud (non-zero exit) when a required CLI is missing/logged out or a control plant fails to fire, while still allowing interactive `-t <filter>` overrides when a developer tests one CLI locally.
+  - Require an explicit mechanism for a host timer to declare its expected CLIs (e.g. `QUEST_SANDBOX_CLIS=claude,codex,agy` or `--clis ...`, defaulting to all three on scheduled runs unless narrowed by the host's timer config so a host intentionally omitting one CLI does not false-page) and fail loud (non-zero exit) whenever any expected CLI is missing/logged out or a control plant fails to fire, while still allowing interactive `-t <filter>` overrides when a developer tests one CLI locally.
   - Verify both Linux (`bwrap` / CLI flags + `agy-hooks.test.ts`) and macOS (Seatbelt confinement from [agy-macos-seatbelt.md](/quest/m1/agy-macos-seatbelt.md) plus Claude/Codex sandbox checks) pass cleanly under `just review-sandbox`.
 - Update [model-check.md](/quest/m1/model-check.md) to note that `just review-sandbox` runs on the scheduled host cadence (keeping it as a check in `model-check.md` only when bumping pinned model IDs or verifying a new CLI).
 - Host-side systemd/launchd timers and failure paging are tracked in host configuration (follow-up issue filed there).
