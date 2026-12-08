@@ -943,44 +943,35 @@ async function atCheckpoint() {
 }
 
 fakes("a Round 3 checkpoint locks the branch whatever the flags", async () => {
-	try {
-		const { responses, refused } = await atCheckpoint();
-		expect(await refused(quest, "--responses", responses)).toContain("locked at its Round 3 design checkpoint");
-		await refused(quest, "--responses", responses, "--size", "L");
-		await refused(quest, "--new");
-		await refused(quest, "--accept", "Fine.");
-	} finally {
-		unstubAllGlobals();
-	}
+	const { responses, refused } = await atCheckpoint();
+	expect(await refused(quest, "--responses", responses)).toContain("locked at its Round 3 design checkpoint");
+	await refused(quest, "--responses", responses, "--size", "L");
+	await refused(quest, "--new");
+	await refused(quest, "--accept", "Fine.");
 });
 
 fakes("the user's pick at a checkpoint unlocks only the next window of two rounds", async () => {
-	try {
-		const { responses, round, refused } = await atCheckpoint();
-		// Leaving the attestation set slides nothing past Round 5.
-		expect(await round(asked)).toMatchObject({ round: 4, next: expect.stringMatching(/^next respond: /) });
-		expect(await round(asked)).toMatchObject({ round: 5, next: expect.stringMatching(/^next decide: /) });
-		expect(await refused(quest, "--responses", responses)).toContain("locked at its Round 5 design checkpoint");
-		expect(await round(asked)).toMatchObject({ round: 6, next: expect.stringMatching(/^next respond: /) });
-		expect((await round(asked)).next).toMatch(/^next decide: /);
-	} finally {
-		unstubAllGlobals();
-	}
+	const { responses, round, refused } = await atCheckpoint();
+	// Refused turns leave the branch where it was, so the pick still continues it.
+	await refused(quest, "--new");
+	await refused(quest, "--accept", "Fine.");
+	// Leaving the attestation set slides nothing past Round 5.
+	expect(await round(asked)).toMatchObject({ round: 4, next: expect.stringMatching(/^next respond: /) });
+	expect(await round(asked)).toMatchObject({ round: 5, next: expect.stringMatching(/^next decide: /) });
+	expect(await refused(quest, "--responses", responses)).toContain("locked at its Round 5 design checkpoint");
+	expect(await round(asked)).toMatchObject({ round: 6, next: expect.stringMatching(/^next respond: /) });
+	expect((await round(asked)).next).toMatch(/^next decide: /);
 });
 
 fakes("an attested --new at a checkpoint starts the sessions, and so the checkpoint, over", async () => {
-	try {
-		const { repo, round } = await atCheckpoint();
-		const fresh = await asked("--root", repo, "review", "--new", "--json");
-		expect(fresh.code, fresh.stderr).toBe(0);
-		expect(JSON.parse(fresh.stdout)).toMatchObject({
-			rounds: [{ round: 1 }, { round: 1 }],
-			next: expect.stringMatching(/^next respond: /),
-		});
-		expect((await round(quest)).round).toBe(2);
-	} finally {
-		unstubAllGlobals();
-	}
+	const { repo, round } = await atCheckpoint();
+	const fresh = await asked("--root", repo, "review", "--new", "--json");
+	expect(fresh.code, fresh.stderr).toBe(0);
+	expect(JSON.parse(fresh.stdout)).toMatchObject({
+		rounds: [{ round: 1 }, { round: 1 }],
+		next: expect.stringMatching(/^next respond: /),
+	});
+	expect((await round(quest)).round).toBe(2);
 });
 
 fakes("an acceptance needs the user's attestation, and a clean Round 3 never locks", async () => {
