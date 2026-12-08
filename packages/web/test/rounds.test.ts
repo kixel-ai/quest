@@ -109,12 +109,13 @@ test("a carried run on the head covers it as a reviewed run would", async () => 
 	await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
 	const C = "c".repeat(40);
 	const db = fanout.index(env, 1);
-	// The reviewed run on B, then the carry's on A, which holds no rounds.
+	// The reviewed run on B, then the carry's on A, which holds no rounds, on PR 2: the file shares one database, and a
+	// later test records PR 1's runs under the same IDs.
 	const record = (id: string, head: string, rest: object) =>
 		db
 			.prepare(
 				`INSERT INTO review_records (repository_id, number, id, head, base_ref, base, tier, reason, classified, outcome,
-				sender, writer, push_verified, at, run) VALUES (1, 1, ?, ?, 'main', ?, 'medium', 'r', 'medium', 'passed', 1, 1, 1, 1, ?)`,
+				sender, writer, push_verified, at, run) VALUES (1, 2, ?, ?, 'main', ?, 'medium', 'r', 'medium', 'passed', 1, 1, 1, 1, ?)`,
 			)
 			.bind(id, head, C, JSON.stringify({ repository: "moq-dev/example", ...rest }));
 	await db.batch([
@@ -127,7 +128,7 @@ test("a carried run on the head covers it as a reviewed run would", async () => 
 	} as unknown as GitHubReader;
 	const status = { head: A, reviewRecord: null, risk: null } as unknown as Status;
 	const repo = { id: 1, owner: "moq-dev", name: "example" };
-	const found = await counted(db, onGitHub(reader, repo), repo, { number: 1, base: "main" }, status);
+	const found = await counted(db, onGitHub(reader, repo), repo, { number: 2, base: "main" }, status);
 	expect(found.status.reviewRecord).toEqual({ state: "current", head: A, localReview: true });
 });
 
