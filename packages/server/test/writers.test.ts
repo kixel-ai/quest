@@ -73,6 +73,15 @@ beforeAll(async () => {
 			pulls: [5],
 			models: [spend("gpt-6.2-sol", "high", 100)],
 		}),
+		// PR 8's armed writer has no priced model yet; it still enrolls the PR.
+		session({
+			session: "fresh",
+			repository: "acme/widget",
+			pulls: [8],
+			arm: "B",
+			cohort: "m-writer-effort",
+			models: [],
+		}),
 		// PR 6's own writer, on the same model as the iterate's half.
 		session({
 			harness: "codex",
@@ -125,6 +134,11 @@ test("a PR's writers are every model its writing sessions spent on, with its fir
 		cohort: null,
 	});
 	expect(await readPullWriters({ owner: "acme", repo: "widget", number: 7 }, { env, fetch })).toBeNull();
+	expect(await readPullWriters({ owner: "acme", repo: "widget", number: 8 }, { env, fetch })).toEqual({
+		models: [],
+		arm: "B",
+		cohort: "m-writer-effort",
+	});
 });
 
 test("a review counts the PR's recorded writer, and reads none without the query token", async () => {

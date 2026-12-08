@@ -2546,12 +2546,13 @@ Implementer: Claude Code, claude-opus-5-5, medium
 In Claude Code, quest's PreToolUse hook names the session or sub-agent running
 a standalone `quest implementer` call, since a sub-agent's commands carry its
 parent's `CLAUDE_CODE_SESSION_ID`; elsewhere `CODEX_THREAD_ID` names the Codex
-thread, which a Codex thread a Claude Code session started still names over
-the `CLAUDE_CODE_SESSION_ID` it inherits, and in Antigravity it prints the
+thread, and in Antigravity it prints the
 entry `quest records route` saved for `ANTIGRAVITY_CONVERSATION_ID`. It takes the effort from the
 transcript rather than `CLAUDE_EFFORT`, which keeps its startup value after
 `/effort`. It fails outside an agent session, in a Claude Code session the
-hook did not name, without token-max, and when the session's spend records no
+hook did not name (which a Codex thread a Claude Code session started, or a
+Claude Code worker a Codex thread started, cannot be told from, as each
+inherits the other's variable), without token-max, and when the session's spend records no
 model or effort; the
 agent then writes the line itself, with `unknown` for what the session does not
 report.
@@ -2640,9 +2641,10 @@ and the model of the latest turn naming one in the agent
 session running the review, read from its transcript, since a writer reviewing
 the head it just pushed has not sent its record yet; quest's Claude Code hook
 names that session on a standalone call, as for `quest implementer`, and
-`CODEX_THREAD_ID` a Codex thread's. `--exclude-model` names each model to
-avoid instead, with every model weaker than it. With no writer known, none is
-avoided. `--harness` names the only reviewer instead of
+`CODEX_THREAD_ID` a Codex thread's when `CLAUDE_CODE_SESSION_ID` is unset; in a
+Claude Code session the hook did not name, the review fails. `--exclude-model`
+names each model to avoid instead, with every model weaker than it. With no
+writer known, none is avoided. `--harness` names the only reviewer instead of
 the level's seats, at the model and effort of its first entry whose model is not avoided, and
 `--model` and `--effort` override the first seat's or that reviewer's, as a
 repository whose `AGENTS.md` names other reviewers needs; a `--model` the list
@@ -3222,7 +3224,7 @@ counts as unreviewed. An `Implementer:` line's own size, as
 `(advisor claude-opus-5-5)`, is its own implementer. The writer A/B reports by size, cohort, and arm,
 with the same outcomes and every session's spend, its advisor's included, counting a sized PR under the
 arm, cohort, writer, effort, and advisor its first `Implementer:` line or, after those, writing session's
-routing on this host names, and how many of them a later
+routing on this host or an `--ssh` host names, and how many of them a later
 writer continued off the arm, as when the arm's model hit its usage limit; lines that name no cohort, written before cohorts, report under `-`.
 Each arm shows its 7-day escapes over the merged PRs old enough to judge.
 Mean cost per merged PR covers those with attributed sessions, across all

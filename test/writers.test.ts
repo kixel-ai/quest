@@ -17,6 +17,12 @@ const row = (fields: Partial<WriterRow>): WriterRow => ({
 test("a PR's writers are every model it spent on, most first, skipping a null model", () => {
 	expect(pullWriters([])).toBeNull();
 	expect(pullWriters([row({ model: null })])).toBeNull();
+	// An armed session with no priced model yet still enrolls the PR.
+	expect(pullWriters([row({ model: null, arm: "B", cohort: "m-writer-effort" })])).toEqual({
+		models: [],
+		arm: "B",
+		cohort: "m-writer-effort",
+	});
 	const writers = pullWriters([
 		row({ model: "gpt-6.2-sol", harness: "codex", effort: "xhigh", cost: 3 }),
 		row({ effort: "high", cost: 1, arm: "A", cohort: "old" }),

@@ -41,13 +41,18 @@ export type Turns = { model: string | null; effort: string | null }[];
 
 /**
  * The session running this command, as a trusted source names it: the Claude Code session or sub-agent ID quest's
- * PreToolUse hook appends to the call as `--claude-session` (`claude`), which Bash cannot otherwise tell from its parent's, else the
- * Codex thread `CODEX_THREAD_ID` names, which Codex gives each thread, so a Codex thread a Claude Code session
- * started, inheriting `CLAUDE_CODE_SESSION_ID`, is still itself. Null outside an agent session, and in a Claude Code
- * session whose hook named none, which cannot tell a sub-agent from its parent.
+ * PreToolUse hook appends to the call as `--claude-session` (`claude`), which Bash cannot otherwise tell from its
+ * parent's, else the Codex thread `CODEX_THREAD_ID` names when no Claude Code session is set. Null outside an agent
+ * session. Fails in a Claude Code session whose hook named none: it cannot tell a sub-agent from its parent, nor,
+ * with `CODEX_THREAD_ID` also set, a Claude Code worker a Codex thread started from a Codex thread a Claude Code
+ * session started, since each inherits the other's variable.
  */
 export function invokingSession(env: NodeJS.ProcessEnv, claude: string | undefined): TranscriptSession | null {
 	if (claude) return { harness: "claude", session: claude };
+	if (env.CLAUDE_CODE_SESSION_ID)
+		throw new Error(
+			"quest's hook did not name this Claude Code session, which it cannot tell from a sub-agent's or a Codex thread's; run quest setup and call this as a standalone Bash command",
+		);
 	if (env.CODEX_THREAD_ID) return { harness: "codex", session: env.CODEX_THREAD_ID };
 	return null;
 }
@@ -58,10 +63,6 @@ export function invokingSession(env: NodeJS.ProcessEnv, claude: string | undefin
  * named, without its transcript, routing, or token-max, and when the session's spend records no model or effort.
  */
 export function sessionWriter(named: TranscriptSession | null, deps: WriterDependencies): SessionWriter {
-	if (named === null && deps.env.CLAUDE_CODE_SESSION_ID)
-		throw new Error(
-			"quest's hook did not name this Claude Code session, which it cannot tell from a sub-agent's; run quest setup and call quest implementer as a standalone Bash command",
-		);
 	if (named === null) {
 		const conversation = deps.env.ANTIGRAVITY_CONVERSATION_ID;
 		if (!conversation)

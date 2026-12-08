@@ -156,9 +156,12 @@ describe("sessionWriter", () => {
 		expect(of("a1")).toBe("Implementer: Claude Code, claude-sonnet-5-5, high");
 		expect(of("a2")).toBe("Implementer: Claude Code, claude-opus-5-5, medium");
 		expect(of("c1")).toBe("Implementer: Claude Code, claude-opus-5-5, high");
-		// A Codex thread a Claude Code session started inherits its ID, and no Claude hook runs in it.
-		expect(of(undefined, { CLAUDE_CODE_SESSION_ID: "c1", CODEX_THREAD_ID: "x1" })).toBe(
-			"Implementer: Codex, gpt-6.2-sol, medium",
+		// A lone Codex thread is itself.
+		expect(of(undefined, { CODEX_THREAD_ID: "x1" })).toBe("Implementer: Codex, gpt-6.2-sol, medium");
+		// A Claude Code worker a Codex thread started inherits CODEX_THREAD_ID, and a Codex thread a Claude Code
+		// session started inherits CLAUDE_CODE_SESSION_ID: unnamed by the hook, neither is told from the other.
+		expect(() => of(undefined, { CLAUDE_CODE_SESSION_ID: "c1", CODEX_THREAD_ID: "x1" })).toThrow(
+			/hook did not name this Claude Code session/,
 		);
 		// A review reads each child's own latest turn from its transcript alone.
 		expect(latestModel(invokingSession(env, "a1")!, { env, home })).toBe("claude-sonnet-5-5");

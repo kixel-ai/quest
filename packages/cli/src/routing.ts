@@ -265,8 +265,11 @@ done'`.replaceAll("\n", " ");
 		const file = files[index >> 1]!;
 		const text = Buffer.from(bytes, "base64").toString("utf8");
 		if (index % 2 === 1) {
-			// As readRouting, unreadable routing fails rather than dropping its session's arm.
-			routings.set(file, parseRouting(JSON.parse(text)));
+			// A host on another quest version may keep routing this one cannot parse; skip it, as a bad start is. Both
+			// calls are pure parses, so anything they throw is the file's fault.
+			try {
+				routings.set(file, parseRouting(JSON.parse(text)));
+			} catch {}
 			continue;
 		}
 		try {

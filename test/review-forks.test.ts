@@ -492,6 +492,15 @@ fakes(
 			const child = await quest(...sonnet, "--claude-session", "child");
 			expect(child.code).toBe(2);
 			expect(child.stderr).toContain("claude-sonnet-5-5 is avoided");
+			// A Claude Code worker a Codex coordinator started inherits CODEX_THREAD_ID; unnamed by the hook, the review
+			// fails rather than read the coordinator's turn.
+			stubEnv("CLAUDE_CODE_SESSION_ID", "child");
+			stubEnv("CODEX_THREAD_ID", "coordinator");
+			const unnamed = await quest(...sonnet);
+			expect(unnamed.code).toBe(1);
+			expect(unnamed.stderr).toContain("hook did not name this Claude Code session");
+			stubEnv("CLAUDE_CODE_SESSION_ID", undefined);
+			stubEnv("CODEX_THREAD_ID", undefined);
 
 			// A host whose query token is in query.json, not the environment, reads the record too.
 			stubEnv("QUEST_QUERY_TOKEN", undefined);

@@ -40,7 +40,7 @@ export function writerSql(pull: Repository & { number: number }): string {
 	tupleElement(m, 'model') AS model, tupleElement(m, 'effort') AS effort,
 	tupleElement(m, 'cost') / length(pulls) AS cost
 FROM v_sessions
-ARRAY JOIN models AS m
+LEFT ARRAY JOIN models AS m
 WHERE repository = '${repository}' AND has(pulls, ${pull.number}) AND role IN ('implementing', 'iterating')
 ORDER BY start, session`;
 }
@@ -77,7 +77,7 @@ export function parseWriterRows(text: string): WriterRow[] {
 
 /**
  * The writers `rows` name: each model by its summed cost, most first, skipping a null model, with the arm and cohort
- * of the earliest armed session; null when no row names a model.
+ * of the earliest armed session, which may have no priced model yet; null when no row names a model or an arm.
  */
 export function pullWriters(rows: readonly WriterRow[]): PullWriters | null {
 	const cost = new Map<string, number>();
@@ -86,9 +86,9 @@ export function pullWriters(rows: readonly WriterRow[]): PullWriters | null {
 		const model = canonicalModel(row.model);
 		cost.set(model, (cost.get(model) ?? 0) + row.cost);
 	}
-	if (cost.size === 0) return null;
 	// Rows come oldest first, so the first armed one enrolled the PR.
 	const armed = rows.find((row) => row.arm !== null);
+	if (cost.size === 0 && armed === undefined) return null;
 	return {
 		models: [...cost].sort((a, b) => b[1] - a[1]).map(([model]) => model),
 		arm: armed?.arm ?? null,
