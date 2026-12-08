@@ -15,14 +15,14 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { hostname, tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "bun:test";
 import { type Owner, Retained, type Scopes, currentOwner, kill, killable } from "../packages/cli/src/supervise";
 import { GitHub, mergedHolds } from "../packages/core/src/github/client";
 import { REFERENCE_LINE } from "../packages/core/src/core";
 import { main } from "../packages/cli/src/main";
-import { Worktrees, canonical, derivedDefaults, diskUsage } from "../packages/cli/src/worktree";
+import { Worktrees, canonical, derivedDefaults, diskUsage, worktreePath } from "../packages/cli/src/worktree";
 import { claudeHook } from "../packages/cli/src/worktree-hook";
 import { initRepository, run, template } from "./fixture";
 import { stubEnv, unstubAllEnvs } from "./stubs";
@@ -1254,16 +1254,27 @@ describe("Claude Code hooks", () => {
 		rmSync(lock, { recursive: true });
 		expect((await created)!.trim()).toBe(join(canonical(repo), ".worktrees", "agent-wait"));
 	});
-	it("keeps names unique per repository, and asks for the ID where several share one", async () => {
-		const { root, repo, worktrees } = fixture();
+	it("keeps names unique per repository, and accepts the ID or path where several share one", async () => {
+		const { root, repo, home, worktrees } = fixture();
 		const other = repository(join(root, "other"));
 		const first = await worktrees.create(repo, "feature", 1_000_000);
 		const second = await worktrees.create(other, "feature", 1_000_000);
 		await expect(worktrees.create(repo, "feature", 1_000_000)).rejects.toThrow("already exists in this repository");
-		expect(() => worktrees.release("feature")).toThrow("give the ID instead");
-		expect(worktrees.release(second.id).phase).toBe("released");
-		await worktrees.remove(first.id);
+		expect(() => worktrees.release("feature")).toThrow("give the ID or path instead");
+		expect(() => worktrees.release("")).toThrow("unknown worktree");
+		expect(worktrees.release(second.path).phase).toBe("released");
+		expect(worktrees.restore(relative(process.cwd(), second.path)).phase).toBe("active");
+		expect(worktreePath(".worktrees/feature", { QUEST_WORKTREE_HOME: home }, repo)).toBe(first.path);
+		expect(worktreePath(".worktrees/feature", { QUEST_WORKTREE_HOME: home }, null)).toBeNull();
+		expect(worktreePath(second.path, { QUEST_WORKTREE_HOME: home }, null)).toBe(second.path);
+		await worktrees.remove(first.path);
+		expect(existsSync(first.path)).toBe(false);
 		expect(worktrees.release("feature").id).toBe(second.id);
+		// Dropping a record by path still works after the directory is gone.
+		git(other, "worktree", "unlock", second.path);
+		git(other, "worktree", "remove", second.path);
+		await worktrees.remove(second.path);
+		expect(worktrees.status().records).toEqual([]);
 	});
 	it("reads the event on stdin and exits 1, never 2, on failure", async () => {
 		const { repo, home } = fixture();

@@ -1441,3 +1441,77 @@ test("agy starts, resumes, strips Antigravity env, maps permission modes, and cl
 		).code,
 	).toBe(2);
 });
+
+test("claude and agy turns in a registered quest worktree restore it and release declared scratch, keeping .tmp", async () => {
+	const s = await managed();
+	// Re-create with `.tmp` also declared as scratch to prove `.tmp` is preserved for the caller.
+	await s.worktrees.remove(s.record.id);
+	const repo = s.record.repository;
+	writeFileSync(join(repo, ".gitignore"), "cache/\n.tmp/\n.worktrees/\n");
+	execFileSync("git", ["-C", repo, "add", ".gitignore"]);
+	execFileSync("git", [
+		"-C",
+		repo,
+		"-c",
+		"user.name=Fixture",
+		"-c",
+		"user.email=fixture@localhost",
+		"commit",
+		"-qm",
+		"ignore tmp",
+	]);
+	const record = await s.worktrees.create(repo, "managed-turn", 10_000_000, "HEAD", ["cache", ".tmp"]);
+	s.worktrees.release(record.id);
+	expect(s.worktrees.status().records[0]?.phase).toBe("released");
+
+	mkdirSync(join(record.path, "cache"), { recursive: true });
+	writeFileSync(join(record.path, "cache", "artifact"), "build output");
+	mkdirSync(join(record.path, ".tmp"), { recursive: true });
+	writeFileSync(join(record.path, ".tmp", "report.md"), "findings");
+
+	const claude = await turn("agent", "start", ...launch("claude"), record.path, "go");
+	expect(claude.code).toBe(0);
+	expect(s.worktrees.status().records[0]?.phase).toBe("released");
+	expect(existsSync(join(record.path, "cache"))).toBe(false);
+	expect(readFileSync(join(record.path, ".tmp", "report.md"), "utf8")).toBe("findings");
+
+	// A live Claude Code session attached to the checkout keeps its scratch across the turn.
+	s.worktrees.attach(record.id, "live-session");
+	mkdirSync(join(record.path, "cache"), { recursive: true });
+	writeFileSync(join(record.path, "cache", "kept"), "in-session");
+	const agy = await turn(
+		"agent",
+		"start",
+		"--harness",
+		"agy",
+		"--model",
+		"gemini-4-neon",
+		"--effort",
+		"high",
+		"--permission-mode",
+		"auto",
+		record.path,
+		"go",
+	);
+	expect(agy.code).toBe(0);
+	expect(s.worktrees.status().records[0]?.phase).toBe("active");
+	expect(existsSync(join(record.path, "cache", "kept"))).toBe(true);
+	await s.worktrees.detach("live-session", false);
+	const agyIdle = await turn(
+		"agent",
+		"start",
+		"--harness",
+		"agy",
+		"--model",
+		"gemini-4-neon",
+		"--effort",
+		"high",
+		"--permission-mode",
+		"auto",
+		record.path,
+		"go",
+	);
+	expect(agyIdle.code).toBe(0);
+	expect(s.worktrees.status().records[0]?.phase).toBe("released");
+	expect(existsSync(join(record.path, "cache"))).toBe(false);
+});

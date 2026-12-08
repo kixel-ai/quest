@@ -19,7 +19,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { homedir, hostname } from "node:os";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import { setTimeout as sleep } from "node:timers/promises";
 import { GitError, discoveryEnv, git } from "./git";
@@ -111,7 +111,18 @@ function entry(path: string): Stats | undefined {
 }
 /** One spelling per path: Git prints `C:/...`, Node `C:\...`, and Windows may use 8.3 names. */
 export function canonical(path: string): string {
-	return existsSync(path) ? realpathSync.native(path) : resolve(path);
+	const absolute = resolve(path);
+	if (existsSync(absolute)) return realpathSync.native(absolute);
+	// Resolve symlinks on the deepest existing ancestor (e.g. macOS /var -> /private/var) for removed paths.
+	const tail: string[] = [];
+	let current = absolute;
+	for (;;) {
+		const parent = dirname(current);
+		if (parent === current) return absolute;
+		tail.unshift(basename(current));
+		current = parent;
+		if (existsSync(current)) return join(realpathSync.native(current), ...tail);
+	}
 }
 /** Git's registered checkouts, with canonical paths and lock reasons. */
 function checkouts(repository: string): { path: string; locked?: string }[] {
@@ -448,22 +459,37 @@ export function unlock(lock: string, token: string): void {
 }
 
 /** The state directory shared by commands that read or update the worktree registry. */
-const worktreeHome = (env: NodeJS.ProcessEnv) =>
+export const worktreeHome = (env: NodeJS.ProcessEnv) =>
 	env.QUEST_WORKTREE_HOME ?? join(env.XDG_STATE_HOME ?? join(homedir(), ".local", "state"), "quest", "worktrees");
 
-function matchingWorktrees(records: WorktreeRecord[], id: string): WorktreeRecord[] {
+function matchingWorktrees(
+	records: WorktreeRecord[],
+	id: string,
+	cwd: string | null = process.cwd(),
+): WorktreeRecord[] {
+	if (id === "") return [];
 	const exact = records.find((item) => item.id === id);
-	return exact === undefined ? records.filter((item) => item.name === id) : [exact];
+	if (exact !== undefined) return [exact];
+	const named = records.filter((item) => item.name === id);
+	if (named.length > 0) return named;
+	if (cwd === null && !isAbsolute(id)) return [];
+	const target = canonical(cwd === null ? id : resolve(cwd, id));
+	const located = records.find((item) => canonical(item.path) === target);
+	return located === undefined ? [] : [located];
 }
 
 /** Read a uniquely named checkout's path without reconciling or changing the registry. */
-export function worktreePath(id: string | undefined, env = process.env): string | null {
+export function worktreePath(
+	id: string | undefined,
+	env = process.env,
+	cwd: string | null = process.cwd(),
+): string | null {
 	if (id === undefined) return null;
 	try {
 		// Registry writes are atomic, so an observer does not need the writer's lock.
 		const registry = JSON.parse(readFileSync(join(worktreeHome(env), "registry.json"), "utf8")) as Registry;
 		if (registry.version !== 1) return null;
-		const matches = matchingWorktrees(registry.records, id);
+		const matches = matchingWorktrees(registry.records, id, cwd);
 		const record = matches.length === 1 ? matches[0] : undefined;
 		return record && record.phase !== "creating" && existsSync(join(record.path, ".git")) ? record.path : null;
 	} catch {
@@ -516,12 +542,12 @@ export class Worktrees {
 			await sleep(100);
 		}
 	}
-	/** Names are unique per repository, so a name that several repositories use needs the ID. */
+	/** Names are unique per repository, so a name that several repositories use needs the ID or path. */
 	private find(registry: Registry, id: string): WorktreeRecord {
 		const named = matchingWorktrees(registry.records, id);
 		if (named.length > 1)
 			throw new Error(
-				`worktree name is used in several repositories; give the ID instead: ${named.map((item) => `${item.id} (${item.repository})`).join(", ")}`,
+				`worktree name is used in several repositories; give the ID or path instead: ${named.map((item) => `${item.id} (${item.repository})`).join(", ")}`,
 			);
 		if (!named[0]) throw new Error(`unknown worktree: ${id}`);
 		return named[0];
@@ -756,6 +782,18 @@ export class Worktrees {
 			this.prune(registry, record, keep);
 			delete record.failure;
 			return record;
+		});
+	}
+	/**
+	 * Releases a checkout when no supervised run or live Claude Code session still holds it, keeping `keep`.
+	 * Records a failed release on the checkout instead of throwing, so a finished caller keeps its own outcome.
+	 */
+	settleIdle(id: string, keep: readonly string[] = []): string | undefined {
+		return this.locked((registry) => {
+			const record = registry.records.find((item) => item.id === id);
+			if (!record || record.runs.length || inSession(record)) return undefined;
+			this.settle(registry, record, keep);
+			return record.failure;
 		});
 	}
 	/**

@@ -44,7 +44,7 @@ import { alive, programCommand, programEnvironment, requireProgram, signalProces
 import { questScope } from "./supervise";
 import { saveRouting } from "./routing";
 import { MARKER } from "./tracked";
-import { Busy, Worktrees, acquire, save, unlock } from "./worktree";
+import { Busy, Worktrees, acquire, save, unlock, waiting, worktreeHome, worktreePath } from "./worktree";
 
 /** The CLIs that review and classify PRs; Antigravity never reviews. */
 export const REVIEW_HARNESSES = ["claude", "codex"] as const;
@@ -671,7 +671,7 @@ function prepare(launch: Launch, session: string | undefined, deps: AgentDepende
 	} catch {
 		throw new AgentInputError(`${launch.worktree} is not a directory`);
 	}
-	const checkouts = launch.harness === "codex" ? new Worktrees() : undefined;
+	const checkouts = launch.harness === "codex" ? new Worktrees(worktreeHome(deps.env)) : undefined;
 	let checkout: string | undefined;
 	if (checkouts) {
 		checkouts.check();
@@ -899,6 +899,15 @@ export async function runAgent(
 	for (const [name, handler] of handlers) process.on(name, handler);
 	const startedAt = Date.now();
 	try {
+		let managed: { worktrees: Worktrees; id: string } | undefined;
+		if (command !== undefined && worktreePath(worktree, deps.env) !== null) {
+			const worktrees = new Worktrees(worktreeHome(deps.env));
+			const owned = await waiting(() => worktrees.registered(worktree));
+			if (owned) {
+				if (owned.phase === "released") await waiting(() => worktrees.restore(owned.id));
+				managed = { worktrees, id: owned.id };
+			}
+		}
 		let supervised: Promise<{ code: number; failure?: string }> | undefined;
 		const { code, stdout, stderr } = await new Promise<{ code: number; stdout: string; stderr: string }>(
 			(resolve, reject) => {
@@ -957,6 +966,10 @@ export async function runAgent(
 		);
 		const released = await supervised;
 		if (released?.failure) throw new Error(released.failure);
+		if (managed !== undefined) {
+			const releaseFailure = await waiting(() => managed.worktrees.settleIdle(managed.id, [".tmp"]));
+			if (releaseFailure) deps.stderr(`quest: ${releaseFailure}\n`);
+		}
 		if (lost !== undefined) throw lost;
 		const exitCode = released?.code ?? code;
 		const result = reader.result(stderr);
