@@ -41,11 +41,11 @@ Tests: with seeded PRs, a fix opened on day 6 and still open counts as a 7-day e
 
 Amended 2026-12-01 (maintainer, `/quest-plan`, see [visibility epic](/quest/m0/visibility/README.md)): build `/routing` directly in the thin ClickHouse visibility web app (`packages/server`, client charting library over `v_model_cells` and `v_pr_cost`) rather than server-side SVG in the retired Cloudflare Worker.
 
-Amended 2026-12-07 (maintainer, `/quest-plan`): ✅ standardize `packages/server` on tree-shaken Apache ECharts via [the UI design system quest](/quest/m0/visibility/ui-design-system.md) (rejected: `uPlot` + hand-rolled SVG scatter charts; Chart.js), so `/routing`'s cost-vs-quality scatter/frontier plots with bootstrap error bars and click drill-downs reuse the shared ECharts layer.
+Amended 2026-12-07 (maintainer, `/quest-plan`): ✅ render the routing cost-vs-quality scatter/frontier charts, experiment tallies, and tables as provisioned **Grafana** panels in `packages/server/dashboards/` via [grafana-dashboards.md](/quest/m0/visibility/grafana-dashboards.md) (superseding the custom ECharts/Hono UI plan). Keep bootstrap interval and sample-size/power computations in ClickHouse SQL views (or a read-only ClickHouse query) so both Grafana panels and `quest query` read the same numbers.
 
 For eligible unmerged fixes, resolve push access with the existing forge permission check outside webhook processing. Test that a missing or unknown permission cannot qualify an unmerged fix. Keep the ClickHouse merged-fix series as the confirmed count. [Retrospective](https://github.com/kixel-ai/quest/issues/1238)
 
 ## Required
 
 - [Finder](/quest/m0/insight/finder.md) - which seat missed each escape
-- [Redesign packages/server UI with Quest theme, ECharts, and Bun-bundled client](/quest/m0/visibility/ui-design-system.md) - provides the shared tree-shaken ECharts scatter/frontier layer and Quest theme
+- [Replace packages/server custom UI with provisioned Grafana dashboards and JWT reverse proxy](/quest/m0/visibility/grafana-dashboards.md) - provides the typed Grafana dashboard generator and ClickHouse SQL validation harness
