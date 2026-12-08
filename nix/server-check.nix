@@ -1,6 +1,6 @@
 # The packaged server against a real ClickHouse: it migrates the schema, answers `/api/query` as the read-only
-# user its migrations create, refuses unauthenticated queries and Grafana routes, ships its Grafana dashboards, and
-# finds the schema current on restart.
+# user its migrations create, answers its health endpoints, refuses unauthenticated queries and Grafana routes, ships
+# its Grafana dashboards, and finds the schema current on restart.
 {
   runCommand,
   clickhouse,
@@ -111,6 +111,12 @@ runCommand "kixel-quest-server-check"
       'http://127.0.0.1:18080/api/query?format=json') || fail "the authenticated query failed"
     [ "$who" = '{"user":"quest_ro"}' ] || fail "the query ran as $who"
     expect 401 --data 'SELECT 1' http://127.0.0.1:18080/api/query
+    [ "$(curl -sf http://127.0.0.1:18080/healthz)" = ok ] || fail "/healthz is not ok"
+    expect 401 http://127.0.0.1:18080/api/health
+    # No expected hosts, App, or cache traffic, so every check passes.
+    health=$(curl -sf -H 'Authorization: Bearer query-token' http://127.0.0.1:18080/api/health) ||
+      fail "the authenticated health check failed"
+    [[ $health == '{"ok":true,'* ]] || fail "the health check answered $health"
     expect 401 http://127.0.0.1:18080/
     expect 401 --data '{}' http://127.0.0.1:18080/api/ds/query
     expect 401 -H 'X-WEBAUTH-USER: admin' http://127.0.0.1:18080/api/dashboards/uid/quest-overview

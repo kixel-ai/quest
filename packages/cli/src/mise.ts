@@ -14,6 +14,7 @@ type Mapping = string | ({ backend: string; partial?: boolean } & ToolOptions);
 
 const NIX_TO_MISE = new Map<string, Mapping>([
 	["actionlint", "aqua:rhysd/actionlint"],
+	["age", "aqua:FiloSottile/age"],
 	["biome", "aqua:biomejs/biome"],
 	["bun", "core:bun"],
 	// Multi-tool projects have releases with different platform sets.
@@ -24,17 +25,27 @@ const NIX_TO_MISE = new Map<string, Mapping>([
 	["cargo-nextest", { backend: "github:nextest-rs/nextest", version_prefix: "cargo-nextest-", partial: true }],
 	["cargo-shear", { backend: "github:Boshen/cargo-shear", partial: true }],
 	["cargo-sort", { backend: "github:devinr528/cargo-sort", partial: true }],
+	["cmake", "aqua:Kitware/CMake"],
 	["direnv", { backend: "github:direnv/direnv", bin: "direnv" }],
 	["gh", "aqua:cli/cli"],
+	["gitleaks", "aqua:gitleaks/gitleaks"],
+	["go", "core:go"],
 	["jq", "aqua:jqlang/jq"],
 	["just", "aqua:casey/just"],
+	["maturin", "github:PyO3/maturin"],
+	// Ships nebula and nebula-cert in one archive.
+	["nebula", "github:slackhq/nebula"],
 	["nodejs", "core:node"],
+	["opentofu", "aqua:opentofu/opentofu"],
+	["rclone", "aqua:rclone/rclone"],
+	["ripgrep", "aqua:BurntSushi/ripgrep"],
 	["ruff", "aqua:astral-sh/ruff"],
 	["ShellCheck", "aqua:koalaman/shellcheck"],
 	["shellcheck", "aqua:koalaman/shellcheck"],
 	["shfmt", "aqua:mvdan/sh"],
 	["taplo", "aqua:tamasfe/taplo"],
 	["uv", "aqua:astral-sh/uv"],
+	["versitygw", "github:versity/versitygw"],
 	["zizmor", "aqua:zizmorcore/zizmor"],
 ]);
 
@@ -42,6 +53,7 @@ const IGNORED_PNAMES = new Set([
 	// Bootstrap tools and commit pins that need not correspond to published releases.
 	"git",
 	"mise",
+	"moq-cli",
 	"nix",
 	"quest",
 	"token-max",
@@ -60,6 +72,27 @@ const IGNORED_PNAMES = new Set([
 	"rustfmt",
 	"rustup",
 	"typescript",
+	// Playwright's runner has to match the browser revisions pinned beside it in Nix.
+	"playwright-test",
+	// Native media libraries and C build prerequisites, which mise does not package.
+	"ffmpeg-full",
+	"gst-libav",
+	"gst-plugins-bad",
+	"gst-plugins-base",
+	"gst-plugins-good",
+	"gst-plugins-rs",
+	"gst-plugins-ugly",
+	"gstreamer",
+	"libnice",
+	"nasm",
+	"rust-bindgen-hook",
+	// Kotlin's compiler runs on the JRE Nix wraps in, which no mise pin matches; only a nightly compile lane uses it.
+	"kotlin",
+	// Nix code generation and NixOS deploy tools (including the NixOS base image upload), which only run where Nix does.
+	"crate2nix",
+	"linode-cli",
+	"nixos-anywhere",
+	"nixos-rebuild-ng",
 	// Host utilities, native libraries, and tools built for the Nix shell or the server.
 	"bash",
 	"cacert",
@@ -67,12 +100,14 @@ const IGNORED_PNAMES = new Set([
 	"coreutils",
 	"curl",
 	"findutils",
+	"flock",
 	"gawk",
 	"gnugrep",
 	"gnumake",
 	"gnused",
 	"gnutar",
 	"gzip",
+	"lsof",
 	"nixfmt",
 	"openssl",
 	"pkg-config",
@@ -83,6 +118,7 @@ const IGNORED_PNAMES = new Set([
 	"util-linux",
 	"xz",
 	"zlib",
+	"zsh",
 	"zstd",
 ]);
 

@@ -107,9 +107,11 @@ export { issueOwners, issueReferences } from "./issues";
 export {
 	type CheckedWait,
 	type Draft,
+	type Gate,
 	type RankedQuest,
 	type WaitingCheck,
 	type WaitingQuest,
+	gating,
 	ranking,
 	unblocked,
 	waiting,

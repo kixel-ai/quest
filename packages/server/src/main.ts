@@ -7,7 +7,11 @@
 // - CLICKHOUSE_RO_PASSWORD: the password migrations give the read-only `quest_ro` user
 // - CLICKHOUSE_GRAFANA_PASSWORD: the password migrations give Grafana's read-only `quest_grafana` user; unset, that user
 //   accepts no password
-// - QUEST_QUERY_TOKEN_SHA256: comma-separated hex SHA-256 digests of the bearer tokens `/api/query` accepts
+// - QUEST_QUERY_TOKEN_SHA256: comma-separated hex SHA-256 digests of the bearer tokens `/api/query` and
+//   `/api/health` accept
+// - QUEST_EXPECTED_HOSTS: comma-separated always-on hosts whose stale or missing heartbeat degrades `/api/health`;
+//   unset, every host's heartbeat is informational
+// - QUEST_HEARTBEAT_STALE_MINUTES: the heartbeat age `/api/health` calls stale (default 120); `?stale=` overrides it
 // - QUEST_INGEST_TOKEN_SHA256: comma-separated `login:githubId@host=<hex SHA-256>` entries naming each ingest token's holder
 // - QUEST_TASK_CACHE_EVENTS_TOKEN_SHA256: comma-separated SHA-256 hex digests for the cache Worker's event receiver
 // - QUEST_OIDC_OWNERS: comma-separated GitHub owners whose Actions jobs may post to `/ingest/ci` with an OIDC token;
@@ -25,13 +29,14 @@ import { INGEST, QUERY_PATH } from "@kixel-ai/quest-core/core";
 
 import { github } from "./shared/github";
 import { lookups } from "./culprits";
-import { recovery } from "./redelivery";
+import { type Recovery, recovery } from "./redelivery";
 import { refEvents } from "./refs";
 import { tracker } from "./shared/repositories";
 import { snapshot } from "./shared/sync-tree";
 import { WEBHOOK_LIMIT, handleWebhook, type Webhook } from "./shared/webhook";
 import { ingestTokens, tokenDigests } from "./auth";
 import { type Connection } from "./shared/clickhouse";
+import { type HealthConfig, STALE_MINUTES, expectedHosts, handleHealth, handleHealthz, staleMinutes } from "./health";
 import { type IngestConfig, handleIngest, isIngest } from "./ingest";
 import { DATABASE, GRAFANA_USER, READONLY_USER, migrate, setPassword } from "./migrate";
 import { verifier } from "./oidc";
@@ -49,6 +54,8 @@ const required = (name: string): string => {
 /** What the server's routes need. */
 export interface Config {
 	query: QueryConfig;
+	/** `/api/health`'s checks, by default no expected hosts, a 120-minute threshold, and no redelivery. */
+	health?: HealthConfig;
 	webhook?: Webhook;
 	ingest: IngestConfig;
 	/** Where every other route goes; unset, they answer 404. */
@@ -60,9 +67,16 @@ const notFound = () => new Response("not found\n", { status: 404 });
 /** The server's routes and the WebSocket handler proxied upgrades use, as `Bun.serve` takes them. */
 export function routes(config: Config) {
 	const grafana = config.grafana && proxy(config.grafana);
+	const health: HealthConfig = config.health ?? {
+		expectedHosts: [],
+		staleMinutes: STALE_MINUTES,
+		redelivery: () => ({ status: "unconfigured" }),
+	};
 	return {
 		fetch: async (request: Request, server: Bun.Server<Tunnel>): Promise<Response | undefined> => {
 			const path = new URL(request.url).pathname;
+			if (path === "/healthz") return handleHealthz(request, config.query.readonly);
+			if (path === "/api/health") return handleHealth(request, config.query, health);
 			if (path === "/webhooks/github")
 				return config.webhook ? handleWebhook(request, config.webhook) : notFound();
 			if (path === QUERY_PATH) return handleQuery(request, config.query);
@@ -99,6 +113,10 @@ if (import.meta.main) {
 	const taskCacheTokens =
 		taskCacheTokenList === undefined ? undefined : tokenDigests(taskCacheTokenList, taskCacheTokenSetting);
 	const oidcOwners = owners(process.env.QUEST_OIDC_OWNERS ?? "");
+	const expected = expectedHosts(process.env.QUEST_EXPECTED_HOSTS ?? "");
+	const staleSetting = process.env.QUEST_HEARTBEAT_STALE_MINUTES || undefined;
+	const stale = staleSetting === undefined ? STALE_MINUTES : staleMinutes(staleSetting);
+	if (stale === null) throw new Error("QUEST_HEARTBEAT_STALE_MINUTES is not whole minutes from 1 to 10080");
 	const verifyAccess =
 		process.env.CF_ACCESS_TEAM === undefined && process.env.CF_ACCESS_AUD === undefined
 			? undefined
@@ -121,6 +139,7 @@ if (import.meta.main) {
 	if (gh && internal.length === 0) throw new Error("QUEST_INTERNAL_OWNERS names no owner");
 	const repositories = gh ? tracker(db, gh.listing, internal, Date.now) : null;
 	const culprits = gh ? lookups(db, gh.pull) : null;
+	const redelivery: Recovery | null = gh ? recovery(gh.app) : null;
 	const webhook: Webhook | undefined =
 		gh && repositories && culprits
 			? {
@@ -148,6 +167,11 @@ if (import.meta.main) {
 		...routes({
 			grafana,
 			webhook,
+			health: {
+				expectedHosts: expected,
+				staleMinutes: stale,
+				redelivery: redelivery ? redelivery.state : () => ({ status: "unconfigured" }),
+			},
 			query: {
 				readonly: { url, user: READONLY_USER, password: readonlyPassword, database: DATABASE },
 				tokens: queryTokens,
@@ -162,8 +186,8 @@ if (import.meta.main) {
 			},
 		}),
 	});
-	if (gh && repositories && culprits) {
-		recovery(gh.app);
+	if (redelivery && repositories && culprits) {
+		redelivery.start();
 		repositories.start();
 		culprits.start();
 	}
