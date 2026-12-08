@@ -337,7 +337,7 @@ class Queue {
 			pick: await this.pickOf(entry),
 			base: plan.base.sha,
 			branch: queueBranch(this.base, entry.number),
-			started: new Date(this.deps.now()).toISOString(),
+			started: "",
 			...(lost ? { lost } : {}),
 		};
 		await read(root, ["fetch", "--quiet", "--no-tags", this.remote, plan.base.sha, entry.approved]);
@@ -361,6 +361,8 @@ class Queue {
 		});
 		if (pushed.status !== 0) throw new Error(`pushing ${build.branch} failed: ${pushed.stderr.trim()}`);
 		build.test = { commit: merged.head, tree: merged.tree };
+		// The timeout and the lost-push grace count from the push, not from a slow fetch and merge.
+		build.started = new Date(this.deps.now()).toISOString();
 		save(buildPath(this.queue.state), build);
 		this.lines.push(`building ${entry.number} ${merged.head}`);
 		return build;
@@ -684,7 +686,7 @@ export async function ownPass(
 			// The base moved: build the pick again on the new base, as no attempt of its own.
 			await own.clear(build.branch);
 			own.lines.push(`rebuilding ${entry.number} on ${plan.base.sha}`);
-			build = await own.start(plan, entry);
+			build = await own.start(plan, entry, build.lost);
 			again ||= build === undefined;
 		} else {
 			const status = await own.status(build, required);
@@ -695,7 +697,10 @@ export async function ownPass(
 				again = true;
 			} else if (status.pending.length > 0) {
 				const pushes = build.lost?.pushes ?? 0;
-				if (status.runs.length > 0 && build.lost?.stalled) {
+				// No workflow run and nothing else reporting: GitHub Actions never saw the push. External CI
+				// reports a status, so it never counts as lost.
+				const silent = status.runs.length === 0 && !status.reported;
+				if (!silent && build.lost?.stalled) {
 					// A run came after all: it gets its full timeout from now.
 					build.started = new Date(deps.now()).toISOString();
 					build.lost = { pushes, stalled: false };
@@ -703,14 +708,15 @@ export async function ownPass(
 					own.lines.push(`recovered ${entry.number}`);
 				}
 				const elapsed = deps.now() - Date.parse(build.started);
-				if (status.runs.length === 0 && elapsed >= LOST_PUSH_GRACE * 60_000 && pushes < LOST_PUSH_RETRIES) {
+				const lost = silent && elapsed >= LOST_PUSH_GRACE * 60_000;
+				if (lost && pushes < LOST_PUSH_RETRIES) {
 					// GitHub Actions dropped the push: push a fresh merge, which fires a new push event, with a
 					// full timeout, as no attempt of the pick's own.
 					await own.clear(build.branch);
 					own.lines.push(`repushing ${entry.number} ${pushes + 1}`);
 					build = await own.start(plan, entry, { pushes: pushes + 1, stalled: false });
 					again ||= build === undefined;
-				} else if (status.runs.length === 0 && elapsed >= LOST_PUSH_GRACE * 60_000) {
+				} else if (lost) {
 					// No run to time out, so nothing for the land fixer: hold the pick and say why.
 					const detail = `GitHub Actions created no workflow run for \`${build.branch}\` at ${build.test!.commit} after ${pushes + 1} pushes, each given ${LOST_PUSH_GRACE} minutes.`;
 					if (!build.lost?.stalled) {
@@ -724,7 +730,7 @@ export async function ownPass(
 						title: "Stalled: no workflow run",
 						summary: `${detail} The queue holds this pull request until a run starts or the pick ends; check GitHub Actions' status and the queue workflow's triggers.`,
 					});
-				} else if (elapsed >= queue.timeout * 60_000) {
+				} else if (!silent && elapsed >= queue.timeout * 60_000) {
 					await own.drop(build, "checks_timed_out", await failingJobs(github, own.name, status.runs, true));
 					build = undefined;
 					again = true;

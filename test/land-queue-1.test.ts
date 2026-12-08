@@ -437,6 +437,19 @@ describe.skipIf(process.platform === "win32")("the watcher's own queue", () => {
 		expect(readRemoval(queue.state, 1)!.reason).toBe("checks_timed_out");
 	});
 
+	test("a push with nothing reporting outlasts a shorter timeout, and an external status is no lost push", async () => {
+		const { forge, queue, pass } = setup({ timeout: 3 });
+		forge.pull("One", { "one.txt": "1\n" });
+		await pass();
+		expect(await pass(4)).toEqual([]);
+		// External CI reports a pending status with no Actions run: the build times out as usual.
+		forge.repo.commitRuns![queued(forge, 1)!] = [
+			{ name: "test", conclusion: "PENDING", url: "https://ci.test/queue", context: true },
+		];
+		expect(await pass(LOST_PUSH_GRACE)).toEqual(["removed 1"]);
+		expect(readRemoval(queue.state, 1)!.reason).toBe("checks_timed_out");
+	});
+
 	test("a failed read of the runs is no lost push", async () => {
 		const { forge, queue, pass, intercept } = setup();
 		forge.pull("One", { "one.txt": "1\n" });
