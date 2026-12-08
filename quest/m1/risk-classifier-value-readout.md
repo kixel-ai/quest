@@ -30,7 +30,6 @@ What to measure and report:
 ## Required
 
 - [Caused by lines carry a severity](/quest/m1/caused-by-severity.md) - records realized breakage blast radius beside the culprit's risk tier
-- [Rate every behavior change in quest high](/quest/m1/risk-behavior-high.md) - establishes the classifier policy the readout evaluates
 - [Raise or flag review level when a diff outgrows its size label](/quest/m1/review-level-oversized-diffs.md) - establishes deterministic diff-size escalation before measuring LLM-only shifts
 
 ## Related

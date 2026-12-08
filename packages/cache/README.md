@@ -1,6 +1,6 @@
 # Cache Worker
 
-The Worker serves the Nix binary cache at `nix.kixel.quest`, mbx credentials at `kixel.quest/mbx/credentials`, and task results at `kixel.quest/tasks/{lookup,upload}`. It uses Backblaze B2 in `us-east-005`. Public Nix reads can fill Cloudflare's edge cache. Private Nix reads bypass it, and task and mbx responses use `Cache-Control: no-store`.
+The Worker serves the Nix binary cache at `nix.kixel.quest`, mbx credentials at `kixel.quest/mbx/credentials`, and task results at `kixel.quest/tasks/{lookup,upload}`. It uses Backblaze B2 in `us-east-005`. Nix downloads honor single byte `Range` requests, which Nix sends to resume a broken download. Public Nix reads can fill Cloudflare's edge cache with whole objects. Private Nix reads bypass it, and task and mbx responses use `Cache-Control: no-store`.
 
 The route at `nix.kixel.quest/*` takes precedence over the legacy Worker's custom domain during cutover. Keep the hostname proxied in Cloudflare DNS when retiring that custom domain. Nix responses carry `X-Cache-Worker-Version` for rollout checks.
 
