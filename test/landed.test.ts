@@ -154,7 +154,7 @@ describe("new quests on a quest branch", () => {
 		expect(adds(tree)).toEqual(["quest/m2/epic/one.md"]);
 	});
 
-	test("allows moving another quest, as a tree audit does", () => {
+	test("allows moving another quest, as quest mv does", () => {
 		const tree = repo("quest/m0/epic/one");
 		tree.append("quest/m0/epic/one.md", "\nMore.\n");
 		tree.remove("quest/m0/epic/two.md").write("quest/m0/two.md", TWO);

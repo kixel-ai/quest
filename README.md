@@ -282,8 +282,9 @@ repository on its next run. To opt out, list the audit in the root
 ```
 
 `quest check` rejects an audit name Quest does not ship in either section
-(unless `--no-stubs`), a
-second name in one `## Audit`, and `## Skipped audits` outside the root.
+(unless `--no-stubs`; remove retired stubs via `quest rm` and drop their
+skip entries when upgrading Quest), a second name in one `## Audit`, and
+`## Skipped audits` outside the root.
 
 ## Find what waits on you
 
