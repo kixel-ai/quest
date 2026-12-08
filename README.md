@@ -1104,12 +1104,16 @@ its PR still waits as the queue dropped it:
 - A failed build whose every failing job stopped before any workflow step
   ran, with its runner's own setup or self-hosted job-started hook logging a
   full or read-only disk, or the hook a warning or error, needs no fixer
-  either: the PR is requeued unchanged as an `environment` round. A job that
-  reached a workflow step, a setup failure the runner names no cause for, or a
-  job with no log is ambiguous and goes to the fixer. When the same runner
-  fails two different PRs' builds this way within 30 minutes, the watcher
-  warns and takes no dropped PR for 30 minutes, so none goes back to a runner
-  known to be failing; failures from before a pause began never renew it.
+  either: the PR is requeued unchanged as an `environment` round. The hook's
+  output ends at the runner's next group, such as its container setup, whose
+  errors a PR may cause, and a job-completed hook is not a workflow step. A
+  job that reached a workflow step, a setup failure the runner names no cause
+  for, or a job with no log is ambiguous and goes to the fixer. When the same
+  runner fails two different PRs' builds this way within 30 minutes, the
+  watcher warns, takes no dropped PR for 30 minutes, and holds rounds that
+  finish meanwhile instead of re-enqueueing them, so none goes back to a
+  runner known to be failing; failures from before a pause began never renew
+  it.
 
 Each finished round is recorded in its pick's history: `fixed` for a fixer commit, `merged` for a clean merge,
 the cause the fixer named for a failed build it requeued unchanged (`flaky`,

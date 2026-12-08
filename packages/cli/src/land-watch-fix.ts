@@ -263,32 +263,41 @@ export interface RunnerFailure {
 	failure: string;
 }
 
-/** The line the runner prints right before a self-hosted runner's job-started hook runs. */
-const HOOK = "A job started hook has been configured by the self-hosted runner administrator";
-/** A broken runner disk or mount, in the runner's own setup or hook. */
+/** The lines the runner prints right before a self-hosted runner's job-started and job-completed hooks run. */
+const STARTED = "A job started hook has been configured by the self-hosted runner administrator";
+const COMPLETED = "A job completed hook has been configured by the self-hosted runner administrator";
+/** A broken runner disk or mount, in the runner's own setup or job-started hook. */
 const BROKEN = /No space left on device|\bENOSPC\b|Read-only file system|\bEROFS\b/;
-/** A warning or error the runner administrator's job-started hook printed, such as a health check's. */
-const WARNED = /^(?:\[(?:WARN|ERROR)|##\[(?:warning|error)\]|(?:warning|error):)/i;
+/**
+ * A warning or error the runner administrator's job-started hook printed, such as a health check's. The
+ * runner's own `##[error]` lines are left out: past the hook they may be a PR's, such as its container's pull.
+ */
+const WARNED = /^(?:\[(?:WARN|ERROR)|##\[warning\]|(?:warning|error):)/i;
 
 /**
  * The runner failure behind `jobs`, if every one failed before any workflow step ran, with its runner's setup
  * or job-started hook reporting a broken disk or mount, or the hook a warning or error. A job that reached a
  * workflow step is the fixer's to judge, whatever the runner said first: a hook may warn on every job. An
  * empty or missing log, or a workflow-caused setup failure such as an unresolvable action, names no cause.
+ * The job-started hook's output ends at the runner's next group, such as its container setup, whose errors a
+ * PR's workflow may cause; the job-completed hook runs after the failure, so neither counts as evidence.
  */
 export function runnerFailure(jobs: { workflow: string; name: string; log: string }[]): RunnerFailure | undefined {
 	const failures = jobs.map((job): RunnerFailure | undefined => {
 		const lines = job.log.split("\n").map((line) => line.trimEnd());
 		const setup: string[] = [];
 		const hook: string[] = [];
-		let hooked = false;
+		let region: "setup" | "started" | "after" | "completed" = "setup";
 		for (const [index, line] of lines.entries()) {
 			if (line.startsWith("##[group]Run ")) {
-				// The hook's own group follows the runner's line naming it; any other group is a workflow step.
-				if (hooked || lines[index - 1]?.trim() !== HOOK) return undefined;
-				hooked = true;
-			}
-			(hooked ? hook : setup).push(line);
+				// A hook's own group follows the runner's line naming it; any other group is a workflow step.
+				const before = lines[index - 1]?.trim();
+				if (before === STARTED && region === "setup") region = "started";
+				else if (before === COMPLETED && region !== "completed") region = "completed";
+				else return undefined;
+			} else if (line.startsWith("##[group]") && region === "started") region = "after";
+			if (region === "setup") setup.push(line);
+			else if (region === "started") hook.push(line);
 		}
 		const runner = setup.map((line) => /^Runner name: '([^']+)'$/.exec(line)?.[1]).find(Boolean);
 		const named =
@@ -830,6 +839,17 @@ async function collect(
 		finish(path, job);
 		return [`dropped ${number} ended`];
 	}
+	// A runner pause holds a round that would go back to the queue, so none lands on a runner known to be
+	// failing; a later pass collects it once the pause ends. One that already asked GitHub to re-enqueue finishes.
+	if (
+		!job.handback &&
+		!job.error &&
+		result !== undefined &&
+		result.action !== "handback" &&
+		job.requeuing === undefined &&
+		pausedUntil(state, deps.now())
+	)
+		return [];
 
 	let handback = job.handback ?? job.error;
 	let round: Round | undefined;

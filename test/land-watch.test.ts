@@ -1249,6 +1249,53 @@ test("only a job that failed before any workflow step, with its runner naming wh
 	).toBeUndefined();
 });
 
+/** A healthy runner's job-started hook, which ends with the hook's group-less output. */
+const healthyHook = [
+	"Runner name: 'ci-1'",
+	"A job started hook has been configured by the self-hosted runner administrator",
+	"##[group]Run '/hooks/started.sh'",
+	"shell: bash",
+	"##[endgroup]",
+	"disk ok",
+].join("\n");
+
+test("the runner's errors past its job-started hook, such as a container pull's, are not runner failures", () => {
+	const job = (log: string) => ({ workflow: "Check", name: "test", log });
+	// A container image a PR names may not exist, and its pull may fail for want of disk the image takes.
+	for (const error of [
+		"##[error]Docker pull failed with exit code 1",
+		"Error response from daemon: write /var/lib/docker/tmp: No space left on device",
+	])
+		expect(
+			runnerFailure([
+				job(
+					`${healthyHook}\n##[group]Checking docker version\n##[command]/usr/bin/docker pull ghcr.io/x/y\n${error}`,
+				),
+			]),
+		).toBeUndefined();
+	// The runner's own error after the hook's output, with no group between, is no evidence either.
+	expect(runnerFailure([job(`${healthyHook}\n##[error]Docker pull failed with exit code 1`)])).toBeUndefined();
+});
+
+test("a job-completed hook at the end of a setup-failed job is not a workflow step", () => {
+	const job = (log: string) => ({ workflow: "Check", name: "test", log });
+	const completed = [
+		"A job completed hook has been configured by the self-hosted runner administrator",
+		"##[group]Run '/hooks/completed.sh'",
+		"shell: bash",
+		"##[endgroup]",
+		"[WARN ] cleanup skipped",
+	].join("\n");
+	expect(runnerFailure([job(`${brokenRunner("ci-1")}\n${completed}`)])).toEqual({
+		runner: "ci-1",
+		failure: "Check / test: [WARN ] the disk holding /var/cache has 2.4 GiB free, under the 25.0 GiB minimum",
+	});
+	// Its own output names no cause, since it runs after the failure.
+	expect(runnerFailure([job(`${healthyHook}\n${completed}`)])).toBeUndefined();
+	// A job that reached a workflow step is still the fixer's, completed hook or not.
+	expect(runnerFailure([job(`${brokenRunner("ci-1")}\n##[group]Run just test\nFAIL\n${completed}`)])).toBeUndefined();
+});
+
 test("failing jobs that do not fit the comment are counted instead", () => {
 	expect(jobsSection(["a".repeat(50), "b".repeat(50)], 1000)).toBe("a".repeat(50) + "b".repeat(50));
 	const cut = jobsSection(["a".repeat(500), "b".repeat(500), "c"], 800);
@@ -2294,21 +2341,25 @@ printf '[{"number":%s,"action":"fixed","head":"%s","reason":"preserve both confl
 		expect(fix.calls()).toEqual([]);
 		expect(readFlaky(state)).toEqual([]);
 		expect(warnings).toEqual([]);
-		// Another PR on the same runner within the window pauses the watcher, and it takes no dropped PR until it ends.
+		// A fixer round on another PR is still running when another PR on the same runner fails within the window.
+		const gate = join(tempDir(), "go");
+		drop(7, 25, "elsewhere");
+		github.runs.at(-1)!.jobs[3].log = "running tests\nFAIL queue.test.ts\n";
+		fix.round(7, `while [ ! -e '${gate}' ]; do sleep 0.01; done\n${flakyScript}`);
+		expect(await watch()).toEqual(["removed 7 failed_checks fix", "fixing 7"]);
+		// That pauses the watcher: it takes no dropped PR until the pause ends.
 		drop(6, 30, "ci-2");
 		expect(await watch()).toEqual(["removed 6 failed_checks fix", `paused ci-2 ${new Date(at(61)).toISOString()}`]);
 		expect(warnings).toEqual([
 			`quest land watch: runner ci-2 failed the builds of 5 and 6 before their code ran (Check / test: [WARN ] the disk holding /var/cache has 2.4 GiB free, under the 25.0 GiB minimum); paused taking dropped pull requests until ${new Date(at(61)).toISOString()}`,
 		]);
-		// An ordinary failure waits out the pause too.
-		drop(7, 40, "elsewhere");
-		github.runs.at(-1)!.jobs[3].log = "running tests\nFAIL queue.test.ts\n";
-		expect(await watch()).toEqual(["removed 7 failed_checks fix"]);
-		fix.round(7, requeueScript("flaky"));
-		github.now = Date.parse(at(62));
-		expect(await watch()).toEqual(["runner 6", "fixing 7", `requeued 6 ${heads[1]}`]);
+		// The round that finishes during the pause is held rather than re-queued onto the failing runner.
+		writeFileSync(gate, "");
 		await exited(state);
-		expect(await watch()).toEqual([`requeued 7 ${heads[2]}`]);
+		expect(await watch()).toEqual([]);
+		expect(github.pulls.find((item) => item.number === 7)!.queued).toBeUndefined();
+		github.now = Date.parse(at(62));
+		expect(await watch()).toEqual([`requeued 7 ${heads[2]}`, "runner 6", `requeued 6 ${heads[1]}`]);
 		expect(warnings).toHaveLength(1);
 	});
 
