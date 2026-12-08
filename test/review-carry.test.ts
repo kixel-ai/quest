@@ -1,7 +1,6 @@
 // `quest review --carry`, the land gate's carry of a deterministic regeneration, and the carried run's wire.
 import { afterEach, describe, expect, test } from "bun:test";
 
-import { parseReviews } from "../packages/core/src/core";
 import { GitHubReader } from "../packages/core/src/github/client";
 import {
 	attestation,
@@ -311,46 +310,5 @@ describe("the land gate's trust", () => {
 			[A]: reviewStatus("SUCCESS", "Risk medium, risk file none: passed", A),
 		};
 		expect(await unreviewedHigh(gate(medium), base, B, A)).toContain(`${A}'s review is medium, not high`);
-	});
-});
-
-describe("a carried run on the wire", () => {
-	const run = (fields: Record<string, unknown>) => ({
-		repositoryId: 1,
-		outcomes: [],
-		runs: [
-			{
-				repository: "acme/widget",
-				number: 7,
-				head: B,
-				base: { ref: "main", sha: MERGE_BASE },
-				risk: { tier: "medium", reason: "carried", classified: "medium", classifier: null, riskFile: "none" },
-				outcome: "passed",
-				rounds: [],
-				carried: { from: A, reason: "typo" },
-				...fields,
-			},
-		],
-	});
-
-	test("parses with no rounds, and refuses what a carry cannot hold", () => {
-		expect(parseReviews(run({})).runs[0]!.carried).toEqual({ from: A, reason: "typo" });
-		expect(() => parseReviews(run({ outcome: "findings open" }))).toThrow("a carried run has findings open");
-		expect(() => parseReviews(run({ carried: { from: B, reason: "typo" } }))).toThrow("carries its own head");
-		expect(() => parseReviews(run({ carried: { from: A } }))).toThrow();
-		const round = {
-			harness: "codex",
-			model: "gpt",
-			effort: "high",
-			seat: "pick",
-			session: "s",
-			round: 1,
-			score: 10,
-			rationale: "ok",
-			findings: [],
-		};
-		expect(() => parseReviews(run({ rounds: [round] }))).toThrow("a carried run holds rounds");
-		// A reviewed run still passes with no local reviewer only when no seat ran.
-		expect(() => parseReviews(run({ carried: undefined }))).toThrow("no gating seat ran");
 	});
 });

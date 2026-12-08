@@ -4,7 +4,8 @@
 import {
 	type FindingOutcome,
 	REVIEW_MARK,
-	type ReviewRun,
+	type CarriedRun,
+	type ReviewedRun,
 	type ReviewUpload,
 	type RunOutcome,
 	parseReviews,
@@ -838,7 +839,7 @@ export async function recordCarry(
 		description: attestation(risk, outcome, true, carry.from),
 	});
 	if (!("id" in failed)) return { url: pull.url, attested, status: failed };
-	const run: ReviewRun = {
+	const run: CarriedRun = {
 		repository: pull.repository,
 		number: pull.number,
 		head: carry.head,
@@ -972,7 +973,7 @@ function runOutcome(reviewed: Reviewed): RunOutcome {
 export function reviewRun(
 	reviewed: Reviewed,
 	pull: { repository: string; number: number; base: string; mergeBase: string; order?: number },
-): ReviewRun {
+): ReviewedRun {
 	const { risk } = reviewed;
 	const by = risk.classified.by;
 	return {

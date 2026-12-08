@@ -102,9 +102,9 @@ test("the imported review parser keeps a run's unrecorded status ID", () => {
 
 test("a carried run on the head covers it as a reviewed run would", async () => {
 	const carried = run({ outcome: "passed", rounds: [], carried: { from: B, reason: "fix a typo" } });
-	expect(parseWorkerReviews({ runs: [carried], outcomes: [] }).runs[0]?.carried).toEqual({
-		from: B,
-		reason: "fix a typo",
+	expect(parseWorkerReviews({ runs: [carried], outcomes: [] }).runs[0]).toMatchObject({
+		rounds: [],
+		carried: { from: B, reason: "fix a typo" },
 	});
 	await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
 	const C = "c".repeat(40);

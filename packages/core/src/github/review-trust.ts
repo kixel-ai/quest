@@ -164,7 +164,7 @@ export async function carriedReview(
 	pr: PullRequest & { base: string },
 	from: string,
 	head: string,
-): Promise<{ attested: Attested } | { refused: string }> {
+): Promise<{ attested: Attested & { outcome: Exclude<Outcome, "findings open"> } } | { refused: string }> {
 	const sha = from.toLowerCase();
 	const to = head.toLowerCase();
 	const risk = await baseRisk(github, pr);
@@ -196,7 +196,11 @@ export async function carriedReview(
 		return {
 			refused: `the ${REVIEW_CONTEXT} status on ${held.oid}, which governs ${to}, is ${String(held.status.state).toLowerCase()}: ${String(held.status.description)}`,
 		};
-	return { attested: counted!.attested };
+	const { attested } = counted!;
+	const { outcome } = attested;
+	// The gate counts no review with findings open as a pass, so this only narrows the type a carried run needs.
+	if (outcome === "findings open") return { refused: `${sha}'s review has findings open` };
+	return { attested: { ...attested, outcome } };
 }
 
 /**
