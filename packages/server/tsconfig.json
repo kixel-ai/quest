@@ -3,5 +3,5 @@
 	"compilerOptions": {
 		"types": ["bun"]
 	},
-	"include": ["src", "dashboards", "test", "../cli/src", "../core/src"]
+	"include": ["src", "dashboards", "scripts", "test", "../cli/src", "../core/src"]
 }
