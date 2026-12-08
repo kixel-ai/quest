@@ -1,7 +1,7 @@
 // `quest start`: claim a ready quest by pushing an empty claim commit to its
 // branch and opening a draft PR from it right away, and release that claim
 // while nothing but the claim commit is on the branch.
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 
@@ -13,6 +13,7 @@ import {
 	type Upstream,
 	defaultBranch,
 	ensure,
+	forgeMerged,
 	held,
 	remoteBranches,
 	upstream,
@@ -21,7 +22,7 @@ import {
 import { GitError, git } from "./git";
 import { requireRemote } from "./github";
 import { ago } from "@kixel-ai/quest-core/github/hold";
-import { Worktrees, canonical, derivedDefaults, mainCheckout, waiting } from "./worktree";
+import { Worktrees, branchCheckout, canonical, derivedDefaults, mainCheckout, waiting } from "./worktree";
 import { mergedPull, mergedPulls, pullsFrom, reaches } from "@kixel-ai/quest-core/github/claims";
 
 export interface Started {
@@ -115,7 +116,7 @@ export async function startQuest(
 	try {
 		if (stale !== null) restart(root, branch, stale, sha);
 		// The repository the claim was pushed to, such as a fork, names the default branch; it may differ from the upstream's.
-		const top = await place(root, defaultBranch(root, up.push), branch, sha, deps.warn);
+		const top = await place(root, defaultBranch(root, up.push), branch, sha, deps);
 		// A quest tree below the repository root is found again at the same place in the worktree.
 		worktree = top === null ? null : join(top, git(root, ["rev-parse", "--show-prefix"]).replace(/\/$/, ""));
 	} catch (error) {
@@ -248,12 +249,13 @@ async function place(
 	trunk: string,
 	branch: string,
 	sha: string,
-	warn: (message: string) => void,
+	deps: ClaimDependencies,
 ): Promise<string | null> {
+	const warn = deps.warn;
 	if (head(root) !== `refs/heads/${trunk}`) {
 		return checkout(root, branch, sha, warn);
 	}
-	const worktrees = new Worktrees();
+	const worktrees = new Worktrees(undefined, undefined, { merged: forgeMerged(deps) });
 	const held = checkedOut(root).get(`refs/heads/${branch}`);
 	if (held !== undefined) {
 		// A quest worktree an earlier release left is marked active again.
@@ -263,10 +265,7 @@ async function place(
 		return held;
 	}
 	const main = mainCheckout(root);
-	// The hash tells apart branches that differ only where the name keeps nothing, such as `a/b-c` and `a-b/c`,
-	// or past its cut: a filename holds 255 bytes, which a long branch would overflow.
-	const readable = branch.replace(/[^A-Za-z0-9._-]/g, "-").slice(0, 100);
-	const name = `${readable}-${createHash("sha256").update(branch).digest("hex").slice(0, 8)}`;
+	const name = branchCheckout(branch);
 	const earlier = await waiting(() => worktrees.registered(join(main, ".worktrees", name)));
 	let path: string;
 	if (earlier) {

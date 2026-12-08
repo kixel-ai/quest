@@ -63,13 +63,14 @@ import {
 	processDependencies,
 	runTurn,
 	startAgent,
+	startQuests,
 	stopAgent,
 	stopAll,
 	waitAgent,
 } from "./agent";
 import type { ForgeWrites, Hold, PullRequest, Repository } from "@kixel-ai/quest-core/core";
 import { GitHubWrites } from "./writes";
-import { type ClaimDependencies, held, openDrafts, reach, target, upstream, upstreamRefs } from "./claims";
+import { type ClaimDependencies, forgeMerged, held, openDrafts, reach, target, upstream, upstreamRefs } from "./claims";
 import { checkedWaiting, evidenceColumn } from "./liveness";
 import { type ForgeDependencies, forgeFor, KixelQuestForge, pullStatuses } from "./forge";
 import { PENDING_MS } from "./admission";
@@ -82,7 +83,7 @@ import { gate } from "./gate";
 import { manifestProblems, nativeOs, test as runTests, workingTree } from "./test";
 import { gitHubDependencies, pullRequest, readRemote, remoteRepository, requireRemote } from "./github";
 import { attributeGitHubRequests } from "./github-requests";
-import { type GitHubDependencies, mergedHolds } from "@kixel-ai/quest-core/github/client";
+import type { GitHubDependencies } from "@kixel-ai/quest-core/github/client";
 import { setTimeout as sleep } from "node:timers/promises";
 import { LAND_CHECK } from "@kixel-ai/quest-core/github/land";
 import { audit } from "./audits";
@@ -1588,7 +1589,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.description(
 			"Reserve disk for Git checkouts, release it by pruning their scratch in place, and remove finished ones",
 		);
-	const state = () => new Worktrees();
+	const merged = forgeMerged(claimDependencies());
+	const state = () => new Worktrees(undefined, undefined, { merged });
 	const record = (value: unknown) => print(JSON.stringify(value));
 	const settled = (result: Promise<unknown>) => {
 		pending = result.then(
@@ -1660,13 +1662,21 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		)
 		.action((id: string) => record(state().release(id)));
 
-	// Only a commit no local ref reaches asks the forge, so other removals need no token.
-	const merged = async (repository: string, commit: string) => {
-		const origin = readRemote(repository, "origin");
-		if (origin === null) return false; // No forge to ask.
-		const up = await upstream(repository, origin, claimDependencies());
-		return up.github !== null && mergedHolds(up.github.client, up.github.repository, commit);
-	};
+	worktree
+		.command("prune")
+		.summary("Remove idle released checkouts, and with --all other finished Git worktrees")
+		.description(
+			"Remove every released checkout with no supervised run and no live Claude Code session, as `remove` does, " +
+				"keeping each that `remove` refuses; `create`, `quest start`, and the WorktreeCreate hook run this first. " +
+				"With --all, also remove the repository's other linked Git worktrees, such as another tool's, that no tool " +
+				"has locked, no process of this user works in (Linux and macOS only), with clean files and no initialized submodules, " +
+				"and whose HEAD origin's default branch holds or a PR the GitHub upstream merged holds. Prints {removed, kept} " +
+				"as JSON, each kept checkout with its reason.",
+		)
+		.option("--all", "Also remove finished linked worktrees quest does not own")
+		.action((options: { all?: boolean }) =>
+			settled(state().prune(options.all ? { repository: root() } : undefined)),
+		);
 	worktree
 		.command("remove <id>")
 		.description(
@@ -1807,23 +1817,45 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 					"start in the worktree fell past, because its CLI was missing or its session was logged out or at " +
 					"its usage limit, cleared once a turn in the worktree finishes.",
 			)
-			.argument("<worktree>", "Checkout the agent works in")
-			.argument("<prompt>", "The agent's instructions")
+			.argument("[worktree]", "Checkout the agent works in; omit with --quest")
+			.argument("[prompt]", "The agent's instructions; omit with --quest")
+			.option(
+				"--quest <path>",
+				"Instead of <worktree> and <prompt>, start /quest-start <path> (Codex: $quest-start) in a new quest worktree " +
+					"at origin's default branch, named as quest start names the claim's; repeat to queue several in quest-tree order. " +
+					"Creating each prunes idle checkouts and refuses below the free-disk floor, as quest worktree create does; " +
+					"the first failure stops the batch, and turns already queued keep running",
+				(value: string, previous: string[] = []) => [...previous, value],
+			)
 			.addOption(new Option("--size <size>", "Size whose ranked list chose this entry").choices(SIZES))
 			.addOption(new Option("--arm <arm>", "Writer A/B arm this entry runs, with --cohort").choices(ARM_NAMES))
 			.option("--cohort <cohort>", "Writer A/B cohort of --arm")
 			.passThroughOptions(),
 	).action(
 		(
-			worktree: string,
-			prompt: string,
-			{ size, arm, cohort, ...options }: LaunchOptions & { size?: Size; arm?: Arm; cohort?: string },
+			worktree: string | undefined,
+			prompt: string | undefined,
+			{
+				size,
+				arm,
+				cohort,
+				quest: quests,
+				...options
+			}: LaunchOptions & { size?: Size; arm?: Arm; cohort?: string; quest?: string[] },
 		) => {
 			if ((arm === undefined) !== (cohort === undefined))
 				throw new UsageError("give --arm and --cohort together");
 			if (arm !== undefined && size === undefined) throw new UsageError("--arm needs --size");
 			const routing = size === undefined ? undefined : { size, arm: arm ?? null, cohort: cohort ?? null };
-			launch(worktree, prompt, undefined, { ...options, ...(routing && { routing }) });
+			const routed = { ...options, ...(routing && { routing }) };
+			if (quests !== undefined) {
+				if (worktree !== undefined) throw new UsageError("give --quest or <worktree> and <prompt>, not both");
+				pending = startQuests(routed, quests, root(), state(), agentDependencies()).catch(agentFailure);
+				return;
+			}
+			if (worktree === undefined || prompt === undefined)
+				throw new UsageError("give <worktree> and <prompt>, or --quest");
+			launch(worktree, prompt, undefined, routed);
 		},
 	);
 	launchOptions(

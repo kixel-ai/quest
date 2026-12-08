@@ -456,6 +456,71 @@ test("start runs claude with every launch setting on its own login", async () =>
 	expect(result.stdout).toBe(`session ${session}\noutcome finished\n\ndone\n`);
 });
 
+test("start --quest queues /quest-start for each quest in quest-tree order, each in its own worktree at origin's default branch", async () => {
+	const s = setup();
+	stubEnv("QUEST_WORKTREE_HOME", join(s.runtime, "worktrees"));
+	const git = (...args: string[]) =>
+		execFileSync(
+			"git",
+			["-C", s.worktree, "-c", "user.name=Fixture", "-c", "user.email=fixture@localhost", ...args],
+			{
+				encoding: "utf8",
+			},
+		).trim();
+	for (const path of ["quest/m10/c.md", "quest/m9/b.md", "quest/m9/a.md"]) {
+		mkdirSync(join(s.worktree, path, ".."), { recursive: true });
+		writeFileSync(join(s.worktree, path), "# [S] Quest\n\n## Goal\n\nWork.\n");
+	}
+	writeFileSync(join(s.worktree, ".gitignore"), ".worktrees/\n");
+	git("add", ".");
+	git("commit", "-qm", "quests");
+	git("update-ref", "refs/remotes/origin/main", "HEAD");
+	git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+	const base = git("rev-parse", "HEAD");
+	git("commit", "-q", "--allow-empty", "-m", "local only");
+
+	const quests = ["quest/m10/c.md", "quest/m9/b.md", "quest/m9/a.md"];
+	const refused = await quest(
+		"--root",
+		s.worktree,
+		"agent",
+		"start",
+		...launch("claude"),
+		"--quest",
+		"quest/m9/missing.md",
+	);
+	expect(refused.code).toBe(2);
+	const started = await quest(
+		"--root",
+		s.worktree,
+		"agent",
+		"start",
+		...launch("claude"),
+		"--size",
+		"S",
+		...quests.flatMap((path) => ["--quest", path]),
+	);
+	expect(started.code).toBe(0);
+	const lines = started.stdout.trim().split("\n");
+	expect(lines.map((line) => line.split(": ")[0])).toEqual(["quest/m9/a.md", "quest/m9/b.md", "quest/m10/c.md"]);
+	const worktrees = lines.map((line) => /`quest agent wait (.+)` reports/.exec(line)![1]!.replace(/^'|'$/g, ""));
+	for (const worktree of worktrees) {
+		expect((await quest("agent", "wait", worktree)).code).toBe(0);
+		expect(
+			execFileSync("git", ["-C", worktree, "rev-parse", "HEAD"], {
+				encoding: "utf8",
+			}).trim(),
+		).toBe(base);
+	}
+	const prompts = Object.fromEntries(s.calls().map((call) => [realpathSync(call.cwd as string), call.stdin]));
+	expect(prompts).toEqual(
+		Object.fromEntries(
+			worktrees.map((worktree, i) => [realpathSync(worktree), `/quest-start ${lines[i]!.split(": ")[0]}`]),
+		),
+	);
+	expect(new Set(worktrees).size).toBe(3);
+});
+
 test("a launch that died leaves no record that blocks the next launch", async () => {
 	const s = setup();
 	const dir = spawnDirectory(join(s.runtime, "quest", "agent"), s.worktree);

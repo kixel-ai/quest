@@ -9,8 +9,10 @@ import {
 	type Merged,
 	type WorktreeRecord,
 	Worktrees,
+	WORKFLOW_CHECKOUT,
 	canonical,
 	derivedDefaults,
+	forSubagent,
 	mainCheckout,
 	waiting,
 } from "./worktree";
@@ -135,14 +137,6 @@ async function enclosing(worktrees: Worktrees, cwd: string): Promise<WorktreeRec
 		path = superproject(checkout);
 	}
 	return record;
-}
-
-/** Claude's name for a workflow agent's worktree, `<run ID>-<agent number>`, which carries no agent ID. */
-const WORKFLOW_CHECKOUT = /^wf_[0-9a-f]{8}-[0-9a-f]{3}-[0-9]+$/;
-
-/** Whether Claude made the checkout named `name` for a subagent or workflow agent rather than a session. */
-function forSubagent(name: string): boolean {
-	return name.startsWith("agent-") || WORKFLOW_CHECKOUT.test(name);
 }
 
 /** The context telling an agent that a release deleted `scratch` from its checkout while it was stopped. */

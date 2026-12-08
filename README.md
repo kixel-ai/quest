@@ -3684,11 +3684,19 @@ sub-agents cannot run, with one command whose arguments name the whole launch:
 ```sh
 quest agent start --harness claude --model claude-opus-5-5 --effort high --permission-mode auto .worktrees/foo "/quest-start quest/m0/foo.md"
 quest agent wait .worktrees/foo
+quest agent start --harness claude --model claude-opus-5-5 --effort high --permission-mode auto --size M --quest quest/m0/foo.md --quest quest/m0/bar.md
 quest agent resume --harness claude --model claude-opus-5-5 --effort high --permission-mode auto .worktrees/foo <session> "Take the recommendation."
 quest agent stop .worktrees/foo
 quest agent stop --all
 quest agent admit
 ```
+
+`start --quest <path>`, repeatable, replaces `<worktree> <prompt>`: in quest-tree
+order, it creates each quest a checkout at `origin/HEAD`, named as `quest start`
+names the claim's (pruning and enforcing the free-disk floor as `quest worktree
+create` does), and queues `/quest-start <path>` (`$quest-start` for Codex) there.
+Every path is checked first; the first failure stops the batch, and turns
+already queued keep running. Wait on each checkout with `quest agent wait`.
 
 `--effort` takes any level the CLI does except `max`, which costs about as much
 as a stronger model at a lower effort without matching it; `quest review`
@@ -3805,7 +3813,13 @@ quest worktree status
 ```
 
 Creation prints JSON with the ID and the detached, locked checkout path under
-`.worktrees/`, and records the `--scratch` paths. Names are unique per
+`.worktrees/`, and records the `--scratch` paths. Before creating, it runs
+`quest worktree prune`, then refuses unless the filesystem's free space covers
+the reserve plus a floor of 5% of the filesystem, at most 20 GiB, naming the
+bytes free and reclaimed. When `mise` is on `PATH`, a checkout's `mise.toml` is
+trusted, by its explicit path, only when it is a regular file whose bytes, and
+`mise.lock`'s alike, match `origin/HEAD`'s copy, so a contributor's head never
+runs its own mise hooks or tasks; `mise.local.toml` is never trusted. Names are unique per
 repository; where several repositories use one, the other commands take the ID. `run` restores a released
 checkout, runs the command there, and once it exits kills any descendants it
 left behind. The command gets Quest's environment without Git's
@@ -3872,6 +3886,21 @@ Once a checkout is finished, remove it and its record:
 ```sh
 quest worktree remove example
 ```
+
+To reclaim disk from idle checkouts:
+
+```sh
+quest worktree prune
+quest worktree prune --all
+```
+
+`prune` removes every released checkout with no supervised run and no live
+Claude Code session as `remove` does, keeping each `remove` refuses, and prints
+`{removed, kept}` with each kept checkout's reason. `--all` also removes the
+repository's other linked worktrees, such as another tool's, that no tool has
+locked, no process of this user works in (Linux and macOS), whose files are
+clean with no initialized submodules, and whose `HEAD` `origin/HEAD` or a
+merged PR holds.
 
 `remove` checks files and commits recursively before deleting a checkout. It refuses while supervised runs are live, and refuses
 modified or untracked files and any commit, at `HEAD` or under the checkout's

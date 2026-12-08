@@ -33,7 +33,16 @@ import { constants, tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import type { Arm, Size, PassedReason, Routing } from "@kixel-ai/quest-core/core";
+import {
+	type Arm,
+	type Size,
+	type PassedReason,
+	type Routing,
+	comparePaths,
+	isQuest,
+	normalize,
+	questBranch,
+} from "@kixel-ai/quest-core/core";
 import { admission, processAdmission } from "./admission";
 import { processStart } from "./gate";
 import { discoveryEnv, git } from "./git";
@@ -44,7 +53,17 @@ import { alive, programCommand, programEnvironment, requireProgram, signalProces
 import { questScope } from "./supervise";
 import { saveRouting } from "./routing";
 import { MARKER } from "./tracked";
-import { Busy, Worktrees, acquire, save, unlock } from "./worktree";
+import {
+	Busy,
+	Worktrees,
+	acquire,
+	branchCheckout,
+	derivedDefaults,
+	mainCheckout,
+	save,
+	unlock,
+	waiting,
+} from "./worktree";
 
 /** The CLIs that review and classify PRs; Antigravity never reviews. */
 export const REVIEW_HARNESSES = ["claude", "codex"] as const;
@@ -1302,6 +1321,53 @@ export function startAgent(
 		release();
 	}
 	deps.stdout(`queued; \`quest agent wait ${shellWord(launch.worktree)}\` reports its session and outcome\n`);
+	return 0;
+}
+
+/** How each harness invokes an installed skill in a prompt. */
+const SKILL_PREFIX: Record<HarnessName, string> = { claude: "/", codex: "$", agy: "/" };
+
+/**
+ * Queue `/quest-start <quest>` for each quest in quest-tree order, each in its own quest worktree checked out at
+ * origin's default branch as last fetched, so a coordinator dispatches a batch with one command. Every path is
+ * checked before any worktree is made; the first creation or start that fails stops the batch, leaving the turns
+ * already queued running. Worktree creation prunes idle checkouts and enforces the free-disk floor, and each queued
+ * turn waits for host admission.
+ */
+export async function startQuests(
+	launch: Omit<Launch, "worktree">,
+	quests: string[],
+	root: string,
+	worktrees: Worktrees,
+	deps: AgentDependencies,
+): Promise<number> {
+	if (runner.enclosed(deps.env))
+		throw new AgentInputError(
+			"a quest gate or worktree run around this command would end the agent with it; start it outside them",
+		);
+	const paths = [...new Set(quests.map((quest) => normalize(quest)))].sort(comparePaths);
+	for (const path of paths)
+		if (!path.startsWith("quest/") || !isQuest(path) || !existsSync(join(root, path)))
+			throw new AgentInputError(`not a quest file under ${root}: ${path}`);
+	const main = mainCheckout(root);
+	let ref: string;
+	try {
+		ref = git(main, ["rev-parse", "--verify", "--quiet", "refs/remotes/origin/HEAD^{commit}"]);
+	} catch {
+		throw new AgentInputError("origin has no default branch fetched; run `git remote set-head origin --auto`");
+	}
+	for (const path of paths) {
+		const name = branchCheckout(questBranch(path));
+		const earlier = await waiting(() => worktrees.registered(join(main, ".worktrees", name)));
+		let worktree: string;
+		if (earlier) worktree = (await waiting(() => worktrees.restore(earlier.id))).path;
+		else {
+			const { reserve, scratch } = derivedDefaults(main);
+			worktree = (await worktrees.create(main, name, reserve, ref, scratch)).path;
+		}
+		deps.stdout(`${path}: `);
+		startAgent({ ...launch, worktree }, `${SKILL_PREFIX[launch.harness]}quest-start ${path}`, undefined, deps);
+	}
 	return 0;
 }
 

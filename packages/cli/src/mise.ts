@@ -4,9 +4,9 @@ import { join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
 import { parse, stringify, TomlError, type TomlTable } from "smol-toml";
-import { git } from "./git";
+import { GitError, git } from "./git";
 import { lockFile } from "./lock";
-import { requireProgram } from "./program";
+import { requireProgram, which } from "./program";
 import { nixSystem } from "./task-cache";
 
 type ToolOptions = { version_prefix?: string; bin?: string };
@@ -420,4 +420,51 @@ function sync(top: string, tools: ReadonlyMap<string, Tool>, options: Options, e
 		}
 		throw error;
 	}
+}
+
+/** The blob Git would store for a regular file in the checkout; undefined when it is missing, `null` when it is something else. */
+function checkoutBlob(checkout: string, name: string): string | null | undefined {
+	let stat: ReturnType<typeof lstatSync>;
+	try {
+		stat = lstatSync(join(checkout, name));
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+		throw error;
+	}
+	return stat.isFile() ? git(checkout, ["hash-object", "--no-filters", "--", name]) : null;
+}
+/** The object `name` names at `commit`; undefined when it has none. */
+function committedBlob(checkout: string, commit: string, name: string): string | undefined {
+	try {
+		return git(checkout, ["rev-parse", "--verify", "--quiet", `${commit}:${name}`]);
+	} catch (error) {
+		if (error instanceof GitError) return undefined;
+		throw error;
+	}
+}
+
+/**
+ * Trust the checkout's `mise.toml` when mise is installed and the file, and `mise.lock` alike, matches the remote
+ * default branch's copy byte for byte, so a contributor's head never gets its own hooks, tasks, or env sources run.
+ * Never trusts `mise.local.toml` or a symlink. Returns whether it trusted.
+ */
+export function trustMise(checkout: string, env: NodeJS.ProcessEnv = process.env): boolean {
+	const mise = which("mise", env);
+	if (mise === undefined) return false;
+	const config = checkoutBlob(checkout, "mise.toml");
+	if (!config) return false;
+	let base: string;
+	try {
+		base = git(checkout, ["rev-parse", "--verify", "--quiet", "refs/remotes/origin/HEAD^{commit}"]);
+	} catch (error) {
+		if (error instanceof GitError) return false;
+		throw error;
+	}
+	if (config !== committedBlob(checkout, base, "mise.toml")) return false;
+	if (checkoutBlob(checkout, "mise.lock") !== committedBlob(checkout, base, "mise.lock")) return false;
+	const path = join(checkout, "mise.toml");
+	const result = spawnSync(mise, ["trust", path], { encoding: "utf8", env });
+	if (result.status !== 0)
+		throw new Error(`mise trust ${path} failed: ${result.error?.message ?? result.stderr.trim()}`);
+	return true;
 }
