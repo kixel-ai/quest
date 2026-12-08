@@ -2,7 +2,7 @@
 
 ## Goal
 
-`quest mise` classifies every package in moq-dev/moq.pro's dev shell through Quest's central table (`NIX_TO_MISE` / `IGNORED_PNAMES` in `packages/cli/src/mise.ts`), so it no longer refuses that shell with `unclassified dev shell packages`. Each mapping is verified against the Nix-pinned version, the backend and its release tag prefix, the executable, and the platforms its release assets cover; each ignore carries a one-line reason.
+`quest mise` classifies every package in moq-dev/moq.pro's dev shell through Quest's central table (`NIX_TO_MISE` / `IGNORED_PNAMES` in `packages/cli/src/mise.ts`), so it no longer refuses that shell with `unclassified dev shell packages`, except for any native prerequisite the implementing PR escalates as a `Maintainer:` decision (see Plan). Each mapping is verified against the Nix-pinned version, the backend and its release tag prefix, the executable, and the platforms its release assets cover; each ignore carries a one-line reason.
 
 Non-goals: repo-local exceptions or a looser classification mode, and moq.pro's own adoption of `quest mise` (its `mise.toml`, `mise.lock`, and CI), which stays in moq.pro.
 
