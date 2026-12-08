@@ -22,6 +22,11 @@ Implementation notes:
 - Keep `packages/server`'s read-only query profile and single-flight cache intact.
 - Verify exact parity of totals, completeness flags, drill-downs, repository rename/ID resolution, and time-window boundaries across `packages/server/test/schema.test.ts`, `packages/server/test/identity.test.ts`, and `packages/server/test/pages.ts`, and record before/after cold `EXPLAIN`, cold load, warm hit, and memory numbers in `## Validation`.
 
+## Hosts
+
+- linux - measuring and testing the views needs the dev shell's local ClickHouse server, which has no Windows build
+- macos - as linux
+
 ## Closes
 
 - [#1566](https://github.com/kixel-ai/quest/issues/1566)
