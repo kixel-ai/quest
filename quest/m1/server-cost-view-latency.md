@@ -24,7 +24,8 @@ Implementation notes:
 
 ## Hosts
 
-- linux - measuring and testing the views needs a local ClickHouse server, which has no Windows build
+- linux - measuring and testing the views needs the dev shell's local ClickHouse server, which has no Windows build
+- macos - as linux
 
 ## Closes
 
