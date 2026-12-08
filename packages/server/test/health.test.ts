@@ -135,14 +135,18 @@ test("webhook redelivery degrades on a failed sweep or an unresolved failure unt
 	}[] = [];
 	let listing = 200;
 	let retries = 0;
-	const sweeps = recovery(async (_path, method) => {
-		if (method === "POST") {
-			retries++;
-			return new Response(null, { status: refuse ? 502 : 202 });
-		}
-		return listing === 200 ? Response.json(deliveries) : new Response(null, { status: listing });
-	});
+	let clock = Date.now();
 	let refuse = false;
+	const sweeps = recovery(
+		async (_path, method) => {
+			if (method === "POST") {
+				retries++;
+				return new Response(null, { status: refuse ? 502 : 202 });
+			}
+			return listing === 200 ? Response.json(deliveries) : new Response(null, { status: listing });
+		},
+		() => clock,
+	);
 	const handler = app({ redelivery: sweeps.state });
 	const check = async () => {
 		const response = await get(handler, "/api/health");
@@ -190,8 +194,9 @@ test("webhook redelivery degrades on a failed sweep or an unresolved failure unt
 	await sweeps.sweep();
 	expect(await check()).toMatchObject({ status: 503, redelivery: { status: "ok", unresolvedGuids: ["lost"] } });
 
-	// A refused retry fails the sweep but still records the GUID it found.
+	// A refused retry fails the sweep but still records the GUID it found, and an hour later the window still holds it.
 	refuse = true;
+	clock += HOUR;
 	deliveries = [{ guid: "other", id: 3, status: "Invalid HTTP Response: 500", delivered_at }];
 	await sweeps.sweep();
 	expect(await check()).toMatchObject({
@@ -199,10 +204,15 @@ test("webhook redelivery degrades on a failed sweep or an unresolved failure unt
 		redelivery: { status: "error", failures: 1, unresolvedGuids: ["lost", "other"] },
 	});
 
+	// The next sweep lists the refused GUID's old attempt again and retries it.
 	refuse = false;
+	const before = retries;
+	await sweeps.sweep();
+	expect(retries - before).toBe(1);
+
 	deliveries = [
-		{ guid: "lost", id: 4, status: "OK", delivered_at },
-		{ guid: "other", id: 5, status: "OK", delivered_at },
+		{ guid: "lost", id: 4, status: "OK", delivered_at: new Date(clock).toISOString() },
+		{ guid: "other", id: 5, status: "OK", delivered_at: new Date(clock).toISOString() },
 	];
 	await sweeps.sweep();
 	expect(await check()).toMatchObject({

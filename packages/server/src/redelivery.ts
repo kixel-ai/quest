@@ -90,23 +90,27 @@ const summary = (error: unknown): string => {
 };
 
 /** Redeliver failed webhook deliveries through the App's `request`. */
-export function recovery(request: (path: string, method: string) => Promise<Response>): Recovery {
+export function recovery(
+	request: (path: string, method: string) => Promise<Response>,
+	now: () => number = Date.now,
+): Recovery {
 	let since = 0;
 	let state: RedeliveryState = { status: "pending" };
 	// Carried across sweeps: a GUID leaves only once a sweep sees it succeed, even if its failures fall out of the window.
 	const unresolved = new Set<string>();
 	let failures = 0;
 	async function sweep() {
-		const start = Date.now();
+		const start = now();
 		const sweptAt = new Date(start).toISOString();
 		try {
 			const { failed, succeeded, refused } = await redeliver(request, since);
 			for (const guid of succeeded) unresolved.delete(guid);
 			for (const guid of failed) unresolved.add(guid);
+			// A refused retry keeps the window open, so the next sweep lists and retries it again.
+			if (refused.length) throw new AggregateError(refused, "GitHub refused redelivery attempts");
 			// Overlap the next window past GitHub's 10 s delivery timeout and clock skew, so an attempt still in flight
 			// when this sweep listed is seen next time; a GUID that since succeeded is skipped.
 			since = start - 300_000;
-			if (refused.length) throw new AggregateError(refused, "GitHub refused redelivery attempts");
 			failures = 0;
 			state = { status: "ok", sweptAt, unresolved: [...unresolved] };
 		} catch (error) {
