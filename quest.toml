@@ -220,8 +220,7 @@ tier = "gate"
 workspace = "js"
 exclude_units = ["@kixel-ai/quest-cli", "@kixel-ai/quest-core", "@kixel-ai/quest-web"]
 inputs = ["test/preload.ts", "test/state.ts", "test/temp.ts", "test/budget.ts"]
-# Script-mode Bun puts a Bun-backed node first on PATH, and the cache Worker's Vitest needs Node's, found here first.
-run = 'NODE_BIN="$(command -v node)" bun run --elide-lines=0 $QUEST_BUN_FILTERS test'
+run = 'bun run --elide-lines=0 $QUEST_BUN_FILTERS test'
 
 # The native Windows suite, which .github/workflows/windows.yml runs nightly through platform.yml, whose Bun, the one
 # that built quest there, runs it. Nix runs no gate test on Windows, so there `just check` and `just test` run its
