@@ -227,14 +227,15 @@ const requeue = (outcome: Outcome): outcome is Cause => (CAUSES as readonly stri
 export function stopRule(rounds: Round[], round: Pick<Round, "outcome" | "failure">): StopRule | undefined {
 	if (round.outcome === "handback") return undefined;
 	if (round.outcome === "unchanged") return "unchanged";
+	// The runner's verdict stands even on a step a fix just addressed: a broken cache fails that step too.
+	if (round.outcome === "environment")
+		return rounds.some((item) => item.outcome === "environment") ? "environment" : undefined;
 	const last = rounds.filter((item) => !requeue(item.outcome)).at(-1);
 	if (
 		(last?.outcome === "fixed" || last?.outcome === "merged") &&
 		signature(last.failure) === signature(round.failure)
 	)
 		return "repeated";
-	if (round.outcome === "environment")
-		return rounds.some((item) => item.outcome === "environment") ? "environment" : undefined;
 	if (!requeue(round.outcome)) return undefined;
 	const counted = rounds.filter((item) => item.outcome !== "environment");
 	let streak = 1;

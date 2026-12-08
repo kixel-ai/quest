@@ -271,14 +271,13 @@ const BROKEN = /No space left on device|\bENOSPC\b|Read-only file system|\bEROFS
 const WARNED = /^(?:\[(?:WARN|ERROR)|##\[(?:warning|error)\]|(?:warning|error):)/i;
 
 /**
- * A runner failure among `jobs`, if one failed setting up the job or its runner's setup or job-started hook
- * reported a broken disk or mount, or the hook warned. Only the log before the workflow's first step counts:
- * a step's output, even an empty log or a filesystem error in a pull request's own test, is ambiguous.
+ * The runner failure behind `jobs`, if every one failed before any workflow step ran, with its runner's setup
+ * or job-started hook reporting a broken disk or mount, or the hook a warning or error. A job that reached a
+ * workflow step is the fixer's to judge, whatever the runner said first: a hook may warn on every job. An
+ * empty or missing log, or a workflow-caused setup failure such as an unresolvable action, names no cause.
  */
-export function runnerFailure(
-	jobs: { workflow: string; name: string; step?: string; log: string }[],
-): RunnerFailure | undefined {
-	for (const job of jobs) {
+export function runnerFailure(jobs: { workflow: string; name: string; log: string }[]): RunnerFailure | undefined {
+	const failures = jobs.map((job): RunnerFailure | undefined => {
 		const lines = job.log.split("\n").map((line) => line.trimEnd());
 		const setup: string[] = [];
 		const hook: string[] = [];
@@ -286,23 +285,19 @@ export function runnerFailure(
 		for (const [index, line] of lines.entries()) {
 			if (line.startsWith("##[group]Run ")) {
 				// The hook's own group follows the runner's line naming it; any other group is a workflow step.
-				if (hooked || lines[index - 1]?.trim() !== HOOK) break;
+				if (hooked || lines[index - 1]?.trim() !== HOOK) return undefined;
 				hooked = true;
 			}
 			(hooked ? hook : setup).push(line);
 		}
 		const runner = setup.map((line) => /^Runner name: '([^']+)'$/.exec(line)?.[1]).find(Boolean);
 		const named =
-			[...setup, ...hook].find((line) => BROKEN.test(line)) ??
-			hook.find((line) => WARNED.test(line.trim())) ??
-			(job.step === "Set up job" ? "the runner failed to set up the job" : undefined);
-		if (named)
-			return {
-				...(runner ? { runner } : {}),
-				failure: `${job.workflow} / ${job.name}: ${clip(named.trim(), 200)}`,
-			};
-	}
-	return undefined;
+			[...setup, ...hook].find((line) => BROKEN.test(line)) ?? hook.find((line) => WARNED.test(line.trim()));
+		return named
+			? { ...(runner ? { runner } : {}), failure: `${job.workflow} / ${job.name}: ${clip(named.trim(), 200)}` }
+			: undefined;
+	});
+	return failures.length > 0 && failures.every(Boolean) ? failures[0] : undefined;
 }
 
 /** How long two runner failures on different PRs may be apart to pause the watcher, and how long it pauses. */
@@ -311,7 +306,8 @@ export const RUNNER_PAUSE = 30 * 60_000;
 /** The watcher's record of runner failures: the last on each runner, and the pause they called, if any. */
 interface RunnerHealth {
 	seen: Record<string, { number: number; event: string; at: string }>;
-	paused?: { runner: string; until: string; numbers: number[]; failure: string };
+	/** The last pause: failures from before it began, still waiting for it to end, never renew it. */
+	paused?: { runner: string; since: string; until: string; numbers: number[]; failure: string };
 }
 const healthPath = (state: string) => join(state, "runner-health.json");
 function readHealth(state: string): RunnerHealth {
@@ -334,16 +330,21 @@ function noteRunner(state: string, removal: Removal, now: number): RunnerHealth[
 	const name = removal.runner?.runner;
 	if (!name) return undefined;
 	const health = readHealth(state);
+	// Runner names may be unique per job, as ephemeral runners' are, so only recent ones are kept.
+	for (const [runner, seen] of Object.entries(health.seen))
+		if (now - Date.parse(seen.at) > RUNNER_PAUSE) delete health.seen[runner];
 	const seen = health.seen[name];
 	const repeated =
 		seen !== undefined &&
 		seen.number !== removal.number &&
 		seen.event !== removal.event &&
+		removal.at > (health.paused?.since ?? "") &&
 		Math.abs(Date.parse(removal.at) - Date.parse(seen.at)) <= RUNNER_PAUSE;
 	health.seen[name] = { number: removal.number, event: removal.event, at: removal.at };
 	if (repeated)
 		health.paused = {
 			runner: name,
+			since: new Date(now).toISOString(),
 			until: new Date(now + RUNNER_PAUSE).toISOString(),
 			numbers: [seen.number, removal.number],
 			failure: removal.runner!.failure,
@@ -385,7 +386,8 @@ export async function advanceFixes(
 		.sort((a, b) => a.at.localeCompare(b.at) || a.number - b.number);
 	let running = [...jobs(state).values()].filter((job) => job.checkout !== "").length;
 	// A runner pause takes no dropped PR until it ends, so none goes back to a runner known to be failing.
-	for (const removal of pausedUntil(state, deps.now()) ? [] : waiting) {
+	for (const removal of waiting) {
+		if (pausedUntil(state, deps.now())) break;
 		const line = await take(github, repository, base, state, context, deps, removal, running < context.jobs);
 		if (line?.startsWith("fixing ")) running++;
 		if (line) output.push(line);
@@ -922,6 +924,8 @@ async function collect(
 	if (job.requeued && result) return [...said, ...(await announce(job.requeued, result))];
 	// Anything else is a handback.
 	await note();
+	// A retry of the handback's comment keeps the round, and the stop rule, its first attempt saved.
+	round ??= history(state, number)?.rounds.find((item) => item.job === name);
 	// Every handback ends the pick with a round of its own, a crash's or a timeout's too, so the App's
 	// next enqueue of a head this pick put back starts a new pick. One that only waits for a review of
 	// the head the round put back pauses the pick instead, keeping its rounds for the stop rules.
@@ -961,7 +965,7 @@ async function collect(
 		plan,
 		marked,
 		// A failed fixer's own output names its failure, so it comes before the queue's log, which gets the room left.
-		`${attribution} land fixer: ${fixerText(text, Number.POSITIVE_INFINITY)}${job.output !== undefined ? outputSection(job.output) : ""}`,
+		`${attribution === MERGER ? MERGER : `${attribution} land fixer`}: ${fixerText(text, Number.POSITIVE_INFINITY)}${job.output !== undefined ? outputSection(job.output) : ""}`,
 		`handback ${name}`,
 		attribution,
 		job.signaled ? "unanswered_signal" : job.unreviewed ? "unreviewed" : job.reason,

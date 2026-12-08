@@ -1196,7 +1196,7 @@ test("a handback's summary ends at a word, never mid-sentence", () => {
 	expect(clip("a".repeat(60), 20)).toBe(`${"a".repeat(19)}…`);
 });
 
-/** A job log whose self-hosted runner `runner` warned of a full disk in its job-started hook, before the test step failed. */
+/** A job log whose self-hosted runner `runner` warned of a full disk in its job-started hook, then failed before any step. */
 const brokenRunner = (runner: string) =>
 	[
 		"Current runner version: '2.338.2'",
@@ -1207,35 +1207,38 @@ const brokenRunner = (runner: string) =>
 		"shell: bash",
 		"##[endgroup]",
 		"[WARN ] the disk holding /var/cache has 2.4 GiB free, under the 25.0 GiB minimum",
-		"##[group]Run just test",
-		"FAIL queue.test.ts",
+		"##[error]The runner has received a shutdown signal.",
 	].join("\n");
 
-test("only a runner's own setup and job-started hook name a runner failure", () => {
-	const job = (log: string, step = "just test") => ({ workflow: "Check", name: "test", step, log });
+test("only a job that failed before any workflow step, with its runner naming why, is a runner failure", () => {
+	const job = (log: string) => ({ workflow: "Check", name: "test", log });
 	expect(runnerFailure([job(brokenRunner("ci-1"))])).toEqual({
 		runner: "ci-1",
 		failure: "Check / test: [WARN ] the disk holding /var/cache has 2.4 GiB free, under the 25.0 GiB minimum",
 	});
-	// A full or read-only disk the runner hit setting up the job, and a failed setup step, are its own.
-	expect(
-		runnerFailure([
-			job("Runner name: 'ci-2'\nwrite /home/runner/_diag: No space left on device\n##[group]Run just test"),
-		]),
-	).toEqual({ runner: "ci-2", failure: "Check / test: write /home/runner/_diag: No space left on device" });
-	expect(runnerFailure([job("", "Set up job")])).toEqual({
-		failure: "Check / test: the runner failed to set up the job",
+	expect(runnerFailure([job("Runner name: 'ci-2'\nwrite /home/runner/_diag: No space left on device")])).toEqual({
+		runner: "ci-2",
+		failure: "Check / test: write /home/runner/_diag: No space left on device",
 	});
+	// A job that reached a workflow step is the fixer's, even after the hook warned or the runner hit a full disk.
+	expect(runnerFailure([job(`${brokenRunner("ci-1")}\n##[group]Run just test\nFAIL queue.test.ts`)])).toBeUndefined();
+	expect(
+		runnerFailure([job("Runner name: 'ci-2'\nNo space left on device\n##[group]Run just test\nFAIL")]),
+	).toBeUndefined();
+	// So is a build with any such job beside the runner's, and a setup failure the runner names no cause for.
+	expect(runnerFailure([job(brokenRunner("ci-1")), job("##[group]Run just test\nFAIL")])).toBeUndefined();
+	expect(runnerFailure([job("Unable to resolve action `some/action@v9`")])).toBeUndefined();
 	// A filesystem error in a workflow step, a timed-out job's empty log, and a missing log are ambiguous.
 	expect(
 		runnerFailure([
 			job(
 				"Runner name: 'ci-1'\n##[group]Run just test\nwrite /tmp/x: No space left on device\nerror: Read-only file system",
 			),
-			job(""),
-			job("(GitHub has no log for this job: HTTP 404)"),
 		]),
 	).toBeUndefined();
+	expect(runnerFailure([job("")])).toBeUndefined();
+	expect(runnerFailure([job("(GitHub has no log for this job: HTTP 404)")])).toBeUndefined();
+	expect(runnerFailure([])).toBeUndefined();
 	// A step that prints the hook's line is still a step: only the line right before the first group starts the hook.
 	expect(
 		runnerFailure([

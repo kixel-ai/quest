@@ -174,6 +174,8 @@ describe("land fixer stop rules", () => {
 		expect(stopRule([round("flaky"), round("environment"), round("flaky")], round("flaky"))).toBe("requeued");
 		// A second runner failure in the pick, even after other rounds, backs it off.
 		expect(stopRule([round("environment"), round("fixed", "test b")], round("environment"))).toBe("environment");
+		// A runner verdict on the step a fix just addressed is still the runner's, with its one retry.
+		expect(stopRule([round("fixed")], round("environment"))).toBeUndefined();
 		expect(stopReason("environment", round("environment", "Check / test: No space left on device"))).toBe(
 			"stop rule (runner environment): the runner's environment failed it again after one retry, last at Check / test: No space left on device",
 		);

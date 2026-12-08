@@ -1101,15 +1101,15 @@ its PR still waits as the queue dropped it:
   as `release`, does the same for GitHub's branches, as `origin/<branch>`,
   for a check that diffs against one. The checkout has no remote, so it
   always gets the base it starts from as `origin/<base>`.
-- A failed build whose runner failed before any of the workflow's steps ran
-  needs no fixer either: a job whose `Set up job` step failed, or whose
-  runner's own setup or self-hosted job-started hook logged a full or
-  read-only disk, or a hook warning or error, is the runner's. The PR is
-  requeued unchanged as an `environment` round. A failure inside a workflow
-  step, or a job with no log, is ambiguous and goes to the fixer. When the
-  same runner fails two different PRs' builds this way within 30 minutes, the
-  watcher warns and takes no dropped PR for 30 minutes, so none goes back to
-  a runner known to be failing.
+- A failed build whose every failing job stopped before any workflow step
+  ran, with its runner's own setup or self-hosted job-started hook logging a
+  full or read-only disk, or the hook a warning or error, needs no fixer
+  either: the PR is requeued unchanged as an `environment` round. A job that
+  reached a workflow step, a setup failure the runner names no cause for, or a
+  job with no log is ambiguous and goes to the fixer. When the same runner
+  fails two different PRs' builds this way within 30 minutes, the watcher
+  warns and takes no dropped PR for 30 minutes, so none goes back to a runner
+  known to be failing; failures from before a pause began never renew it.
 
 Each finished round is recorded in its pick's history: `fixed` for a fixer commit, `merged` for a clean merge,
 the cause the fixer named for a failed build it requeued unchanged (`flaky`,
