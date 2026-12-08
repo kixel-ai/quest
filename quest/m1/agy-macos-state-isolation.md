@@ -13,11 +13,11 @@ Decided 2026-12-07 (maintainer, `/quest-import` of [kixel-ai/quest#1602](https:/
 Implementation notes:
 
 - First verify on a signed-in macOS host (keychain login, no `antigravity-oauth-token` file) that `agy` and `/usr/bin/security` still resolve the login keychain when `HOME` points to a fresh per-turn directory containing only `Library/Application Support/antigravity/credential-user-scope`. If keychain auth cannot work under redirected `HOME`, stop and keep the existing confinement/fallback rather than weakening isolation.
-- In `packages/cli/src/seatbelt.ts` and `packages/cli/src/review.ts`:
+- In the macOS Seatbelt profile and `agy` runner introduced by [the macOS Seatbelt quest](/quest/m1/agy-macos-seatbelt.md):
   - Create a per-turn temporary home directory inside the turn's scratch area, copy only the minimal `Library/Application Support/antigravity/credential-user-scope` file (never copying `~/.gemini` config, `mcp_config.json`, conversation state, or token files), and pass that directory as `HOME` to confined macOS `agy` invocations.
-  - Narrow the Seatbelt profile so `agy` can read and write only its per-turn state directory under that temporary `HOME`, removing read/write grants to the real user's `~/.gemini/antigravity-cli`, `~/.gemini/config`, and `~/.gemini/AGENTS.md`.
+  - Narrow the Seatbelt profile so `agy` can read and write only its per-turn state directory under that temporary `HOME`, removing read/write grants to the real user's `~/.gemini` state and config paths.
   - Clean up the per-turn home directory when the turn ends.
-- Update `test/seatbelt.test.ts` and macOS live sandbox checks (`test/live/review-sandbox.test.ts`) to prove synthetic sentinels placed in the real user's `~/.gemini/antigravity-cli/conversation_summaries.db` and `~/.gemini/config/mcp_config.json` (including case-swapped spellings) are denied while a confined macOS `agy` turn succeeds.
+- Update the macOS Seatbelt unit tests and live sandbox checks (`test/live/review-sandbox.test.ts`) to prove synthetic sentinels placed in a disposable synthetic source home (never overwriting the real user's live `conversation_summaries.db` or `mcp_config.json` on a signed-in Mac), including case-swapped spellings, are denied while a confined macOS `agy` turn succeeds.
 - Update `README.md` and `quest advise --help` to reflect per-turn state isolation.
 
 ## Hosts

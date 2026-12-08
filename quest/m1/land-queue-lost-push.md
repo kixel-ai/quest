@@ -12,13 +12,13 @@ Decided 2026-12-07 (maintainer, `/quest-import` of [kixel-ai/quest#1603](https:/
 
 Verified on `main`:
 
-- `packages/cli/src/land-queue.ts:546-557` (`status()`) already fetches `runs` on `build.test.commit` filtered to `build.branch`, and `ownPass()` (`land-queue.ts:685-695`) treats any `status.pending.length > 0` identically until `deps.now() - Date.parse(build.started) >= queue.timeout * 60_000` (120 minutes default), then drops the pick as `checks_timed_out` and hands it to the fixer.
+- `packages/cli/src/land-queue.ts:546-557` (`status()`) already fetches `runs` on `build.test.commit` filtered to `build.branch`, and `ownPass()` (`land-queue.ts:685-695`) treats any `status.pending.length > 0` identically until `deps.now() - Date.parse(build.started) >= queue.timeout * 60_000` (60 minutes default in `packages/cli/src/land-watch.ts:1081`, configurable via `--timeout`), then drops the pick as `checks_timed_out` and hands it to the fixer.
 
 Implementation notes:
 
 - Persist a small lost-push retry state on `Build` in `queue.json` (in `packages/cli/src/land-queue.ts`) so retries survive watcher restarts without consuming the pick's flaky/attempt budget.
 - In the `status.pending.length > 0` path of `ownPass()`, distinguish a truly absent workflow run (`status.runs.length === 0` after a bounded grace period, e.g. 5 minutes after `build.started`, verified against a successful API read rather than an API error, and while the pick's queued head and base still match) from a run that exists and sits queued or in progress (which keeps waiting under `--timeout`).
-- When a push produced no workflow run past the grace period and retries remain (e.g. up to 2 or 3 re-pushes): clear the branch and push a fresh test commit (ensuring a distinct push event fires, e.g. fresh merge commit timestamp or delete + re-push) and reset `build.started` while incrementing the persisted lost-push retry counter.
+- When a push produced no workflow run past the grace period and retries remain (e.g. up to 2 or 3 re-pushes): clear the branch and push a fresh test commit (ensuring a distinct push event fires, e.g. fresh merge commit timestamp or delete + re-push) and reset `build.started` so the new run gets a full `--timeout` window (since the dropped push never started a build), while incrementing the persisted lost-push retry counter so total wait stays bounded.
 - When retries are exhausted: stop re-pushing, emit a clear log/daemon warning, and update the `quest queue` check run to report that GitHub Actions created no workflow run for the queue branch. Do not drop the pick as `checks_timed_out` to the land fixer.
 - Add unit/integration tests in `test/land-queue-1.test.ts` (or a dedicated own-queue test) covering: a delayed run appearing within the grace period, an already-queued run waiting normally under `--timeout`, an API error not triggering false lost-push retries, a truly absent run triggering bounded re-pushes persisted across restart, and exhaustion surfacing the infrastructure message without invoking the fixer.
 

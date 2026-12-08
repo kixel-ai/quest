@@ -18,13 +18,13 @@ Verified on `main`:
 
 Implementation notes:
 
-- In `packages/core/src/core/unblocked.ts`, compute sole-blocker gating from the existing readiness semantics (never raw transitive dependents):
-  - A waiting quest (or epic whose remaining unfinished children are all wait-only, with no agent-actionable code work left) gates a distinct downstream quest `D` when `D` is currently blocked and would become ready (all other `Required` links, `Parked`, and `Scheduled` checks satisfied) if that waiting quest/epic cleared.
+- In `packages/core/src/core/unblocked.ts`, compute sole-blocker gating from `quest unblocked`'s readiness and standing-wait rules (never raw transitive dependents):
+  - A waiting quest (or epic whose remaining unfinished children are all wait-only, with no agent-actionable code work left) gates a distinct downstream quest `D` when `D` is currently blocked and would become unblocked (all other `Required` links, `Parked`, and `Scheduled` checks satisfied, and `standingWaits(docs, D).length === 0`, excluding dependents that still have a `## Waiting` item on themselves or an ancestor epic) if that waiting quest/epic cleared.
   - Keep agent-owned actionable code work out of the gating flag; if multiple wait-only items jointly gate readiness (for example, two wait-only children remaining in one required epic, as in `kixel-ai/rust2`), report the epic-level or joint gating accurately rather than claiming either individual wait alone unblocks `D`.
   - Use identical semantics in `quest waiting` text and `--json` (adding a clear gating field such as `gates` / sole-blocked count to `WaitingQuest`) and print one concise stderr line per gating wait in `quest unblocked` (matching the existing stale-claim stderr pattern).
 - Update `assets/skills/run.md` (`## Waits`) concisely (respecting `test/skills.test.ts`'s inline char budget) so `/quest-run` highlights gating waits each round and recommends either clearing the wait or asking the maintainer whether specific dependents' `## Required` edges should relax to `## Related`.
 - Update `README.md` and `--help` text in `packages/cli/src/main.ts` to match the new output and JSON field.
-- Add unit tests in `test/` covering: a single wait-only quest gating multiple dependents, an epic shrunk to two wait-only children gating dependents, a dependent still blocked by another unfinished code quest (not counted as gated), parked quests excluded, JSON/text parity, and `quest unblocked` stderr output.
+- Add unit tests in `test/` covering: a single wait-only quest gating multiple dependents, an epic shrunk to two wait-only children gating dependents, a dependent still blocked by another unfinished code quest or by a standing wait on itself or an ancestor epic (not counted as gated), parked quests excluded, JSON/text parity, and `quest unblocked` stderr output.
 
 ## Closes
 
