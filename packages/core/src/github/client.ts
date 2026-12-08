@@ -157,9 +157,10 @@ export interface RequestOptions {
 }
 
 /**
- * How long a repository's own metadata (`GET /repos/:owner/:repo`: its name, ID, parent, default branch, and merge
- * settings) serves from the cache unasked. Each command reads it, so revalidating every time cost most of quest's
- * REST requests; a change there lands within this window, and GitHub refuses any write it makes stale.
+ * How long a repository's own metadata (`GET /repos/:owner/:repo`) serves from the cache unasked where a command only
+ * finds its upstream: its name, ID, parent, and default branch. Each command reads it, so revalidating every time cost
+ * most of quest's REST requests. The body also carries the token's permissions and merge settings, so a read acting
+ * on those, such as recording a review or landing, revalidates instead.
  */
 export const METADATA_TTL = 15 * 60_000;
 
@@ -308,9 +309,8 @@ export class GitHubReader {
 					if (!cached) throw new Error(`unexpected GitHub 304 for ${url.pathname} without a cached response`);
 					const headers = new Headers(cached.headers);
 					response.headers.forEach((value, name) => headers.set(name, value));
-					// Only a read served unasked needs to know GitHub confirmed it, so others spare the write.
-					if (options.ttl !== undefined)
-						await this.cached(() => cache!.set(key!, { ...cached, cachedAt: this.deps.now() }));
+					// GitHub confirmed it, so a later read within its `ttl` may serve it unasked.
+					await this.cached(() => cache!.set(key!, { ...cached, cachedAt: this.deps.now() }));
 					return new Response(cached.body, { status: 200, statusText: "OK", headers });
 				}
 				// A rate limit is waited out even when the caller allows its status, such as a 403 refusal.

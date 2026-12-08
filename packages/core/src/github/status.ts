@@ -101,7 +101,7 @@ export interface BaseNeeds extends Repository {
 export interface Known {
 	/** The PR's state node as its first page of each connection reads it, from {@link stateOf}. */
 	state?: ObjectValue;
-	/** Authors' access read for earlier PRs, by login and association, which this read adds to. */
+	/** Authors' access read for earlier PRs, by repository, login, and association, which this read adds to. */
 	access?: Map<string, Promise<Author | null>>;
 	/** What it read of the PR's base; the status throws when the PR's repository or base is another. */
 	base?: BaseNeeds;
@@ -200,7 +200,7 @@ export async function pullRequestStatus(
 			: (base?.needs ?? (await sharedRequirements(github, pr, baseRef, known.required)));
 	const status = summarize(first!, rollup, current, needs, reviewNodes, threadNodes);
 	// Read once per author for many PRs: they are read at the same moment, so none outlives a revocation.
-	const who = `${login(first!.author)}\0${String(first!.authorAssociation)}`;
+	const who = `${`${pr.owner}/${pr.repo}`.toLowerCase()}\0${login(first!.author)}\0${String(first!.authorAssociation)}`;
 	let access = known.access?.get(who);
 	if (access === undefined) {
 		access = authorAccess(github, pr, first!.author, first!.authorAssociation);

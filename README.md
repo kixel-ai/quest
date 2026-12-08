@@ -587,10 +587,11 @@ Authentication comes from `GH_TOKEN`, then `GITHUB_TOKEN`, then `gh auth token`.
 Every REST read quest makes revalidates its last answer by ETag, kept per token
 under `$XDG_CACHE_HOME/quest/github` (`~/.cache`, about 64 MiB), so an
 unchanged read costs none of the token's GitHub quota. A repository's own
-metadata (`GET /repos/:owner/:repo`), which nearly every command reads, serves
-from that cache without asking GitHub for 15 minutes after GitHub last sent or
-confirmed it; permission reads that decide whose review or decision counts
-always revalidate, so a revoked writer stops counting at once.
+metadata (`GET /repos/:owner/:repo`), which nearly every command reads to find
+its upstream, serves from that cache without asking GitHub for 15 minutes after
+GitHub last sent or confirmed it. Reads acting on permissions or merge settings,
+such as recording a review, landing, or deciding whose review or decision
+counts, always revalidate, so a revoked writer stops counting at once.
 Without `--since`, the point is the current head's push time, so an existing
 review on that head is included. GitHub lists a push seconds to minutes after
 it lands, so for the current head the wait rereads the listing every 15 seconds

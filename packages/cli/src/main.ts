@@ -1169,8 +1169,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"where /quest-review stops; a reacted:<content> line per " +
 				"reaction on the PR or a review; a thread line per unresolved review thread, led by its node ID; a " +
 				"signal line per finding or decision that holds the head from landing (see the README). " +
-				"When Kixel Quest publishes a repository slug, a short-url line appears at the end. " +
-				"A missing value prints as -. --json prints the same PR facts as one deterministic object.\n\n" +
+				"When Kixel Quest publishes a repository slug, a short-url line ends each PR's lines. " +
+				"A missing value prints as -, and a line break inside a value as \\n. --json prints the same PR facts as one deterministic object per PR, one per line.\n\n" +
 				"Uses GH_TOKEN, GITHUB_TOKEN, or gh auth token. " +
 				FORGE_READS.replace("these reads", "the read") +
 				"Exits 0 for any PR state, 2 for invalid arguments, " +
