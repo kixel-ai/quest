@@ -32,6 +32,7 @@ import { TomlError, parse as parseToml } from "smol-toml";
 import {
 	SIZES,
 	type Size,
+	storedSize,
 	ALWAYS_HIGH,
 	type FindingOutcome,
 	heldHigh,
@@ -3343,6 +3344,13 @@ function pendingOutcomes(value: unknown): boolean {
  */
 export function parseState(value: unknown): State {
 	const state = value as Partial<State> | null;
+	// State saved before XXS and XXL were retired keeps its floor, checkpoint lock, and history.
+	if (typeof state?.floor === "object" && state.floor !== null)
+		state.floor.level = storedSize(state.floor.level) as Size;
+	for (const session of Array.isArray(state?.sessions) ? state.sessions : [])
+		for (const round of Array.isArray(session?.rounds) ? session.rounds : [])
+			if (typeof round === "object" && round !== null && "level" in round)
+				round.level = storedSize(round.level) as Size;
 	const valid =
 		typeof state === "object" &&
 		state !== null &&

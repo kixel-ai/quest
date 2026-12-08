@@ -45,6 +45,7 @@ export {
 	SIZES,
 	type Size,
 	size,
+	storedSize,
 } from "./doc";
 export { AUDIT, AUDITS, type Audit, SKIPPED, auditOf, covered, skippedOf } from "./audit";
 export { type ClosedPull, handBackItems, handBackWaits, handedBack, landed, withoutHandBack } from "./claim";

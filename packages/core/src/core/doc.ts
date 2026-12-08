@@ -154,6 +154,9 @@ export function questBranch(path: string): string {
 export const SIZES = ["XS", "S", "M", "L", "XL"] as const;
 export type Size = (typeof SIZES)[number];
 
+/** A stored review level or size with the retired `XXS` and `XXL` levels read as `XS` and `XL`; others unchanged. */
+export const storedSize = (value: unknown): unknown => (value === "XXS" ? "XS" : value === "XXL" ? "XL" : value);
+
 /**
  * A quest's size from its literal title, `# [XS|S|M|L|XL] Title`, or null when
  * it has none, as an epic with children does.

@@ -1,6 +1,6 @@
 import { type BreakageRecord, breakageKey, parseBreakage } from "./breakage";
 import { isCommandName } from "./command";
-import { SIZES, type Size } from "./doc";
+import { SIZES, type Size, storedSize } from "./doc";
 import { parser } from "./parse";
 
 // The record of one agent session that `quest` sends to Kixel Code, which stores exactly this shape, and that
@@ -371,7 +371,7 @@ export function parseRouting(value: unknown): Routing {
 	if (!Array.isArray(value.passed)) return fail("the routing's passed entries");
 	const picked = isObject(value.picked) ? value.picked : fail("the routed entry");
 	const routing: Routing = {
-		size: oneOf(value.size, SIZES, "the routing's size"),
+		size: oneOf(storedSize(value.size), SIZES, "the routing's size"),
 		picked: routed(picked, "the routed entry", []),
 		arm: value.arm === null ? null : oneOf(value.arm, ARMS, "the routing's arm"),
 		cohort: maybe(value.cohort, "the routing's cohort"),

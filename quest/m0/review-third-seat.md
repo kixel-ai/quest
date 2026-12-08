@@ -2,7 +2,7 @@
 
 ## Goal
 
-Kixel Quest receives, with every `quest review` run, the level it reviewed at. `quest usage` then reads the posted runs back to report each seat's unique valid findings, each level's results by the model and effort that reviewed, and the `XL` panel's cost and quality every 30 PRs reviewed at `XL`, so the maintainer recalibrates the ceiling from evidence.
+Kixel Quest receives, with every `quest review` run, the level it reviewed at. `quest usage` then reads the posted runs back to report each seat's unique valid findings and each level's results by the model and effort that reviewed, so the maintainer recalibrates the ladder from evidence.
 
 Non-goals: the advice ladder, landed with manual `quest advise`; the writer ladder; Round 2+ tiebreaking and cross-host stall detection ([cross-host stall detection](/quest/m0/advise-stop-sender.md)).
 
@@ -38,7 +38,6 @@ Standing from 2026-11-28: a PR's level never lowers mid-PR; unique valid finding
 - `packages/cli/src/usage.ts`, on [usage reviews](/quest/m0/telemetry/usage-reviews.md)' reader of posted runs:
   - each seat's unique valid findings: findings on a multi-seat head that no other seat raised and that a later round fixed rather than refuted. Agent's recommendation: two seats raised the same finding when they name the same file and their lines lie within 3 of each other.
   - per level, by the model and effort that actually reviewed each seat: first-round findings, fix rate, 7-day escapes, and cost. Count every run, one a fallthrough seated, one a `--harness`, `--model`, or `--effort` override named, and one by an older release alike, since each posted round names the model and effort that ran; recompute no arm and leave no run out, as the 25% skip only gives the level's other models samples ([maintainer, 2026-11-28](https://github.com/kixel-ai/quest/pull/1014#issuecomment-7248801040)).
-  - Agent's recommendation: every 30 PRs reviewed at `XL`, which are too rare for a daily readout, print each `XL` seat's cost, unique valid findings, and escapes, for the maintainer to keep or change the panel.
 
 Tests: a posted run carries what `Reviewed` holds; `quest usage` counts a finding two seats raised as unique to neither, and reports each level's results by the model and effort that reviewed, a fallthrough's and an override's included.
 

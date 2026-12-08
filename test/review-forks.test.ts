@@ -811,7 +811,7 @@ fakes("a clean round repeated at a resized level counts toward --accept at that 
 		const clean = await quest("--root", s.repo, "review");
 		expect(clean.code, clean.stderr).toBe(0);
 		expect(clean.stdout).toContain("\nlevel S\n");
-		// Size M seats Sol at xhigh, which reviews anew, and Opus at medium as at S, whose clean round repeats.
+		// Level M seats Sol at xhigh, which reviews anew, and Opus at medium as at S, whose clean round repeats.
 		stubEnv("FAKE_REPLY", undefined);
 		const resized = await quest("--root", s.repo, "review", "--size", "L");
 		expect(resized.code, resized.stderr).toBe(0);
