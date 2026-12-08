@@ -36,4 +36,3 @@ Tests: `packages/server/test/ui.test.ts` and `packages/server/test/pages.test.ts
 ## Related
 
 - [Routing view: quality against cost for every cell](/quest/m0/insight/routing-view.md) - reuses this ECharts scatter/frontier layer
-- [Flatten cost dashboard ClickHouse views](/quest/m1/server-cost-view-latency.md) - cuts cold query latency behind the redesigned panels
