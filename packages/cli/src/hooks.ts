@@ -6,7 +6,6 @@
 // hook is one more row in an agent's hooks and one more case in `hook`.
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { type Repository, questCommand } from "@kixel-ai/quest-core/core";
 
@@ -149,15 +148,25 @@ export interface Target {
  */
 export function targets(env: NodeJS.ProcessEnv = process.env): Target[] {
 	const found: Target[] = [{ kind: "claude", name: "Claude Code", path: settingsPath(env), hooks: CLAUDE_HOOKS }];
-	const codexHome = env.CODEX_HOME || join(homedir(), ".codex");
+	const codexHome = env.CODEX_HOME || join(home(env), ".codex");
 	if (existsSync(codexHome))
 		found.push({ kind: "codex", name: "Codex", path: join(codexHome, "hooks.json"), hooks: CODEX_HOOKS });
-	// Where agy, a Go program, finds the home directory: USERPROFILE on Windows, even where Git Bash sets HOME.
-	const agyHome = (process.platform === "win32" ? env.USERPROFILE : env.HOME) || homedir();
-	const agyConfig = join(agyHome, ".gemini", "config");
+	const agyConfig = join(home(env), ".gemini", "config");
 	if (existsSync(agyConfig))
 		found.push({ kind: "agy", name: "Antigravity", path: join(agyConfig, "hooks.json"), hooks: AGY_HOOKS });
 	return found;
+}
+
+/**
+ * The home directory as `env` names it, where Go programs such as agy look: `USERPROFILE` on Windows, even where Git
+ * Bash sets `HOME`, else `HOME`. Never Bun's `os.homedir()`, which keeps the `HOME` the process started with and, with
+ * none, falls back to the account's own home, so a caller that cleared or replaced `HOME` would get the real one.
+ */
+function home(env: NodeJS.ProcessEnv): string {
+	const name = process.platform === "win32" ? "USERPROFILE" : "HOME";
+	const dir = env[name];
+	if (!dir) throw new Error(`${name} is unset, so quest cannot find the agents' settings`);
+	return dir;
 }
 
 /**
@@ -188,7 +197,7 @@ export const CLAUDE_ENV: Readonly<Record<string, string>> = {
 
 /** The user settings file Claude Code reads: in `CLAUDE_CONFIG_DIR` when set, else `~/.claude`. */
 export function settingsPath(env: NodeJS.ProcessEnv = process.env): string {
-	const dir = env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude");
+	const dir = env.CLAUDE_CONFIG_DIR || join(home(env), ".claude");
 	return join(dir, "settings.json");
 }
 

@@ -1,12 +1,18 @@
-// Gives each test its own XDG_STATE_HOME, XDG_CONFIG_HOME, XDG_CACHE_HOME, and HOME, so a test that calls `main()` or
-// `hook()` in process never reads or writes the host's quest state, tokens, record queue, caches, or rule files.
-// Every directory lives under the run's parent (test/temp.ts).
+// Gives each test its own XDG_STATE_HOME, XDG_CONFIG_HOME, XDG_CACHE_HOME, XDG_DATA_HOME, HOME, and USERPROFILE, and
+// unsets the agents' own config variables, so a test that calls `main()` or `hook()` in process, or spawns quest with
+// the inherited environment, never reads or writes the host's quest state, tokens, record queue, caches, rule files, or
+// agent settings. Every directory lives under the run's parent (test/temp.ts). Module-level code in a test file, which
+// runs before any test, gets a home of the process's own, and test/home.ts fails the process if anything still
+// changed the real home's agent settings.
 
 import { join } from "node:path";
 
 import { afterAll, afterEach, beforeEach } from "bun:test";
 
+import { guard } from "./home";
 import { makeTemp, releaseFallback, remove } from "./temp";
+
+const checkHome = guard();
 
 const scratch: string[] = [];
 
@@ -17,16 +23,27 @@ export function scratchDir(prefix: string): string {
 	return dir;
 }
 
-beforeEach(() => {
-	const root = scratchDir("quest-xdg-");
+/** Points the home and state variables at fresh directories under `root`. */
+function isolate(root: string): void {
 	process.env.XDG_STATE_HOME = join(root, "state");
 	process.env.XDG_CONFIG_HOME = join(root, "config");
 	process.env.XDG_CACHE_HOME = join(root, "cache");
+	process.env.XDG_DATA_HOME = join(root, "data");
 	process.env.HOME = join(root, "home");
+	process.env.USERPROFILE = join(root, "home");
 	delete process.env.CLAUDE_CONFIG_DIR;
-});
+	delete process.env.CODEX_HOME;
+}
+
+// Removed by the process's end, with the rest of the run's parent.
+isolate(makeTemp("quest-xdg-"));
+
+beforeEach(() => isolate(scratchDir("quest-xdg-")));
 
 afterEach(() => remove(scratch.splice(0)));
 
 // Bun emits no `exit` event in a test process, but runs a preload's `afterAll` once its last file ends.
-afterAll(releaseFallback);
+afterAll(() => {
+	releaseFallback();
+	checkHome();
+});

@@ -47,7 +47,9 @@ const claude = (path: string): Target => ({ kind: "claude", name: "Claude Code",
 
 test("settings live in CLAUDE_CONFIG_DIR when set, else ~/.claude", () => {
 	expect(settingsPath({ CLAUDE_CONFIG_DIR: "/profiles/work" })).toBe(join("/profiles/work", "settings.json"));
-	expect(settingsPath({})).toMatch(/[/\\]\.claude[/\\]settings\.json$/);
+	expect(settingsPath({ HOME: "/home/user", USERPROFILE: "/home/user" })).toBe(
+		join("/home/user", ".claude", "settings.json"),
+	);
 });
 
 test("setup creates the settings file with the timeout and every hook, then changes nothing", () => {
@@ -203,6 +205,9 @@ test("setup configures Antigravity only where its config directory exists", () =
 		["claude", join(home, "claude", "settings.json")],
 		["agy", join(home, ".gemini", "config", "hooks.json")],
 	]);
+	// With no home named, setup stops rather than writing the account's own, where os.homedir() would look.
+	const { HOME: _home, USERPROFILE: _profile, ...homeless } = env;
+	expect(() => targets(homeless)).toThrow(`${process.platform === "win32" ? "USERPROFILE" : "HOME"} is unset`);
 });
 
 test("removing Quest's only settings drops the hooks and env keys", () => {
