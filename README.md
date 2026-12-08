@@ -2438,16 +2438,17 @@ tracked `[patch]` overrides; justify a Rust exception inline with
 ## Route work by size
 
 `quest` ranks the harnesses, models, and efforts that write work of each size,
-the same for every repository unless its `AGENTS.md` names others. Claude
-Code writes, and Codex's Sol stands behind it:
+the same for every repository unless its `AGENTS.md` names others. Claude Code
+writes first, with Antigravity's Neon high behind it on `L` and `XL` and Codex's
+Sol behind that:
 
 | Size | Writers, in order |
 |---|---|
 | XS | Claude Code `claude-sonnet-5-5` high, then Codex `gpt-6.2-sol` xhigh |
 | S | Claude Code `claude-opus-5-5` medium, then Codex `gpt-6.2-sol` high |
 | M | Claude Code `claude-opus-5-5` high, then Codex `gpt-6.2-sol` xhigh |
-| L | Claude Code `claude-opus-5-5` high, then Codex `gpt-6.2-sol` xhigh |
-| XL | Claude Code `claude-opus-5-5` xhigh, then Codex `gpt-6.2-sol` xhigh |
+| L | Claude Code `claude-opus-5-5` high, then Antigravity (`agy`) `gemini-4-neon` high, then Codex `gpt-6.2-sol` xhigh |
+| XL | Claude Code `claude-opus-5-5` xhigh, then Antigravity (`agy`) `gemini-4-neon` high, then Codex `gpt-6.2-sol` xhigh |
 
 `quest unblocked --json` lists each ready quest's model `role` (`code` by
 default, or `advice` for `## Audit` quests and quests with `## Role` naming
@@ -2458,12 +2459,13 @@ its usage limit: it releases a claim with no work and starts again, or records
 the handoff under the draft's `## Waiting` and continues it as an iterate in
 the same worktree.
 
-While a writer A/B runs, each armed size's `code` quests split 50/50 by path
+While writer A/B cohorts run, each enrolled size's `code` quests split by path
 hash between arm A (the table's first writer) and arm B; `quest unblocked --json`
-names `arm` and `cohort`, putting the arm's entry first in `models`. The
-`m-writer-effort` cohort runs only at M, with Claude Opus high in arm A and
-medium in arm B. Outside the cohort (and for `advice` quests), `arm` and
-`cohort` are `null`.
+names `arm` and `cohort`, putting the arm's entry first in `models`. Two cohorts
+run: `m-writer-effort` splits `M` 50/50 between Claude Opus high (arm A) and
+medium (arm B), and `l-xl-neon-writer` splits `L` and `XL` 75/25 between Opus
+(arm A) and Antigravity `gemini-4-neon` high (arm B). Outside a cohort (and for
+`advice` quests), `arm` and `cohort` are `null`.
 
 A `/quest-iterate` runs on its role and size's first entry that can run,
 whichever model wrote the PR, skipping a writer at its usage limit rather than
@@ -2488,7 +2490,7 @@ tries the model and effort that line records first, even after the PR is
 resized, and `quest usage` keeps the PR in that arm when a later writer
 continues it off the arm, counting it as `continued off the arm`;
 `--arm` with `--cohort` prints that arm's entry while its cohort runs, using
-the enrollment size for a cohort that enrolls only one size. It refuses an
+the cohort's shared entry for that arm when resized off an enrolled size. It refuses an
 ended cohort.
 Plain output prints harness, model, and effort per line, tab-separated,
 and `--json` prints an array of `{harness, model, effort}` objects. The
