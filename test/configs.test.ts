@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "bun:test";
 
@@ -18,6 +18,7 @@ import { main } from "../packages/cli/src/main";
 import { scaffoldRepo } from "../packages/cli/src/scaffold";
 import { init, repoCheckout, stubFindings } from "../packages/cli/src/setup";
 import { tempDir } from "./fixture";
+import { stubEnv } from "./stubs";
 
 function runCli(argv: string[]): { code: number; stdout: string; stderr: string } {
 	let stdout = "";
@@ -334,4 +335,43 @@ test("quest new bootstraps a full Rust+TS+Python repo (and fresh .git clone) pas
 	expect(runCli(["--root", dir, "init"]).code).toBe(0);
 	expect(runCli(["--root", dir, "check"]).code).toBe(0);
 	expect(runCli(["--root", dir, "lint"]).code).toBe(0);
+});
+
+test("quest new un-ignores .envrc a global gitignore lists, and a refusal leaves nothing behind", () => {
+	const home = tempDir();
+	const excludes = join(home, "ignore");
+	writeFileSync(excludes, ".envrc\n");
+	const global = join(home, "gitconfig");
+	execFileSync("git", ["config", "--file", global, "core.excludesFile", excludes]);
+	stubEnv("GIT_CONFIG_GLOBAL", global);
+
+	const dir = join(tempDir(), "app");
+	expect(scaffoldRepo(dir)).toContain(".envrc");
+	expect(execFileSync("git", ["-C", dir, "ls-files", "--", ".envrc"], { encoding: "utf8" })).toBe(".envrc\n");
+	const commit = ["-c", "user.name=t", "-c", "user.email=t@t", "-C", dir, "commit", "-qm", "init"];
+	execFileSync("git", commit);
+	// Only the root `.envrc` is un-ignored; nested ones still follow the global rule.
+	expect(execFileSync("git", ["-C", dir, "check-ignore", "services/.envrc"], { encoding: "utf8" })).toBe(
+		"services/.envrc\n",
+	);
+	expect(execFileSync("git", ["-C", dir, "status", "--porcelain"], { encoding: "utf8" })).toBe("");
+
+	// `--no-git` writes the same starter, rule included, with no repository.
+	const plain = join(tempDir(), "plain");
+	expect(scaffoldRepo(plain, { git: false })).toContain(".envrc");
+	expect(readFileSync(join(plain, ".gitignore"), "utf8")).toContain("!/.envrc\n");
+	expect(existsSync(join(plain, ".git"))).toBe(false);
+
+	// A managed config the starter does not un-ignore refuses, removing the new directory and its parents.
+	writeFileSync(excludes, ".editorconfig\n");
+	const parent = join(tempDir(), "nested");
+	expect(() => scaffoldRepo(join(parent, "app"))).toThrow(".editorconfig is ignored by git");
+	expect(existsSync(parent)).toBe(false);
+
+	// In a fresh clone, the refusal removes everything but the clone's own `.git`.
+	const clone = tempDir();
+	execFileSync("git", ["init", "-q", clone]);
+	expect(() => scaffoldRepo(clone)).toThrow(".editorconfig is ignored by git");
+	expect(readdirSync(clone)).toEqual([".git"]);
+	expect(execFileSync("git", ["-C", clone, "status", "--porcelain"], { encoding: "utf8" })).toBe("");
 });

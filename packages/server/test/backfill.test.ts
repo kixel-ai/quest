@@ -33,7 +33,7 @@ let db: Connection;
 beforeAll(async () => {
 	clickhouse = await startClickHouse();
 	db = { ...clickhouse.admin, database: DATABASE };
-	await migrate(clickhouse.admin, "reader-secret");
+	await clickhouse.phase("migrate", () => migrate(clickhouse.admin, "reader-secret"));
 });
 
 afterAll(() => clickhouse?.stop());

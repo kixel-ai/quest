@@ -47,10 +47,6 @@ Changes:
 
 Verification: run `just check` (including `docs/context.md` sync and the `assets/CONTEXT.md` 10,000-char limit) and `just test`.
 
-## Required
-
-- [Allow follow-up quests on quest/* branches](/quest/m1/allow-followup-quests.md) - CLI check and merge gate must accept added quests on `quest/*` branches before rules instruct agents to add them
-
 ## Related
 
 - [Audit agent instructions](/quest/m1/audit-instructions.md) - read-only follow-up decision updated alongside the `assets/CONTEXT.md` rewrite

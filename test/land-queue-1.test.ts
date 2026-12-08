@@ -18,7 +18,7 @@ import {
 	stopReason,
 	stopRule,
 } from "../packages/cli/src/land-fixer";
-import { QUEUE_CHECK, queueBranch } from "../packages/cli/src/land-queue";
+import { LOST_PUSH_GRACE, LOST_PUSH_RETRIES, QUEUE_CHECK, queueBranch } from "../packages/cli/src/land-queue";
 import { readRemoval } from "../packages/cli/src/land-watch-fix";
 import type {} from "../packages/cli/src/land-watch-fix";
 import { createHash } from "node:crypto";
@@ -41,6 +41,10 @@ import {
 import { queueReporter } from "../packages/cli/src/land-events";
 
 questOnPath();
+
+/** The own queue's build record, as `queue.json` holds it. */
+const readBuild = (state: string) =>
+	JSON.parse(readFileSync(join(state, "queue.json"), "utf8")) as { started: string; lost?: unknown };
 
 /** Private Git transport: require an exact ephemeral header before forwarding to the local forge. */
 function privateGit(expected?: string): { seen: string; reject: string } {
@@ -420,6 +424,84 @@ describe.skipIf(process.platform === "win32")("the watcher's own queue", () => {
 		expect(forge.repo.actionRuns![0].conclusion).toBe("cancelled");
 	});
 
+	test("a run that comes within the grace period, or sits queued, waits out the timeout with no re-push", async () => {
+		const { forge, queue, pass } = setup({ timeout: 30 });
+		forge.pull("One", { "one.txt": "1\n" });
+		await pass();
+		expect(await pass(LOST_PUSH_GRACE - 1)).toEqual([]);
+		report(forge, 1, null);
+		forge.repo.actionRuns![0].status = "queued";
+		expect(await pass(29)).toEqual([]);
+		expect(readBuild(queue.state).lost).toBeUndefined();
+		expect(await pass(30)).toEqual(["removed 1"]);
+		expect(readRemoval(queue.state, 1)!.reason).toBe("checks_timed_out");
+	});
+
+	test("a push with nothing reporting outlasts a shorter timeout, and an external status is no lost push", async () => {
+		const { forge, queue, pass } = setup({ timeout: 3 });
+		forge.pull("One", { "one.txt": "1\n" });
+		await pass();
+		expect(await pass(4)).toEqual([]);
+		// External CI reports a pending status with no Actions run: the build times out as usual.
+		forge.repo.commitRuns![queued(forge, 1)!] = [
+			{ name: "test", conclusion: "PENDING", url: "https://ci.test/queue", context: true },
+		];
+		expect(await pass(LOST_PUSH_GRACE)).toEqual(["removed 1"]);
+		expect(readRemoval(queue.state, 1)!.reason).toBe("checks_timed_out");
+	});
+
+	test("a status from an unrelated context does not hide a lost push", async () => {
+		const { forge, pass } = setup({ timeout: 30 });
+		forge.pull("One", { "one.txt": "1\n" });
+		await pass();
+		forge.repo.commitRuns![queued(forge, 1)!] = [
+			{ name: "preview", conclusion: "SUCCESS", url: "https://ci.test/preview", context: true },
+		];
+		expect(await pass(LOST_PUSH_GRACE)).toEqual(["repushing 1", "building 1"]);
+	});
+
+	test("a failed read of the runs is no lost push", async () => {
+		const { forge, queue, pass, intercept } = setup();
+		forge.pull("One", { "one.txt": "1\n" });
+		await pass();
+		const first = queued(forge, 1);
+		intercept.push((url) =>
+			url.includes("/actions/runs?head_sha=") ? Promise.resolve(Response.json({}, { status: 500 })) : undefined,
+		);
+		await expect(pass(LOST_PUSH_GRACE)).rejects.toThrow();
+		expect(queued(forge, 1)).toBe(first);
+		expect(readBuild(queue.state).lost).toBeUndefined();
+	});
+
+	test("a push with no workflow run is pushed again, then reported as a stall with no drop", async () => {
+		const { forge, queue, pass, warnings } = setup({ timeout: 30 });
+		forge.pull("One", { "one.txt": "1\n" });
+		await pass();
+		let at = 0;
+		for (let push = 1; push <= LOST_PUSH_RETRIES; push++) {
+			at += LOST_PUSH_GRACE;
+			expect(await pass(at)).toEqual(["repushing 1", "building 1"]);
+			// Read back from queue.json, as a restarted watcher would.
+			const build = readBuild(queue.state);
+			expect(build.lost).toEqual({ pushes: push, stalled: false });
+			expect(Date.parse(build.started)).toBe(Date.parse("2026-11-07T12:00:00Z") + at * 60_000);
+		}
+		at += LOST_PUSH_GRACE;
+		expect(await pass(at)).toEqual(["stalled 1"]);
+		expect(warnings.join("\n")).toContain("GitHub Actions created no workflow run");
+		expect(shown(forge)[1]).toBe("in_progress Stalled: no workflow run");
+		// Past the timeout, with no run to blame, the pick stays and the fixer gets nothing.
+		expect(await pass(at + 120)).toEqual([]);
+		expect(warnings.filter((line) => line.includes("stalled"))).toHaveLength(1);
+		expect(readRemoval(queue.state, 1)).toBeUndefined();
+		// A run that comes late gets its full timeout from then.
+		report(forge, 1, null);
+		expect(await pass(at + 121)).toEqual(["recovered 1"]);
+		expect(await pass(at + 150)).toEqual([]);
+		expect(await pass(at + 151)).toEqual(["removed 1"]);
+		expect(readRemoval(queue.state, 1)!.reason).toBe("checks_timed_out");
+	});
+
 	test("a moved base rebuilds the pick with no drop, and a pick that ends stops its build", async () => {
 		const { forge, queue, pass } = setup();
 		const one = forge.pull("One", { "one.txt": "1\n" });
@@ -520,13 +602,13 @@ describe.skipIf(process.platform === "win32")("the watcher's own queue", () => {
 		);
 	});
 
-	test("drops a pick's list links to a quest the base finished, in the tested and the landed head", async () => {
+	test("drops a pick's list links to a quest the base finished and unlinks its prose ones, in the tested and the landed head", async () => {
 		const { forge, pass } = setup();
 		forge.advance({ "quest/m0/launch.md": LAUNCH(["a", "b"]), "quest/m0/b.md": QUEST("B") });
 		const pull = forge.pull("Plan c", {
 			"quest/m0/launch.md": LAUNCH(["a", "b", "c"]),
 			"quest/m0/c.md": `${QUEST("C")}\n## Required\n\n- [B](/quest/m0/b.md) - b first\n`,
-			"quest/m0/a.md": `${QUEST("A")}\n## Related\n\n- [B](/quest/m0/b.md) - b\n- [C](/quest/m0/c.md) - c\n`,
+			"quest/m0/a.md": `${QUEST("A")}\n## Plan\n\nAfter [B](/quest/m0/b.md).\n\n## Related\n\n- [B](/quest/m0/b.md) - b\n- [C](/quest/m0/c.md) - c\n`,
 		});
 		const pin = pull.head!;
 		// The base finishes b after the PR was queued, leaving both of its links to b dangling.
@@ -535,10 +617,10 @@ describe.skipIf(process.platform === "win32")("the watcher's own queue", () => {
 		expect(await pass()).toEqual(["building 1"]);
 		report(forge, 1, "SUCCESS");
 		expect(await pass()).toEqual(["landed 1"]);
-		// c is no longer blocked, and a keeps its other link.
+		// c is no longer blocked, and a keeps its other link and its prose's text.
 		expect(git(forge.origin, "show", "main:quest/m0/c.md")).toBe(QUEST("C").trim());
 		expect(git(forge.origin, "show", "main:quest/m0/a.md")).toBe(
-			`${QUEST("A")}\n## Related\n\n- [C](/quest/m0/c.md) - c`,
+			`${QUEST("A")}\n## Plan\n\nAfter B.\n\n## Related\n\n- [C](/quest/m0/c.md) - c`,
 		);
 		expect(git(forge.origin, "show", "-s", "--format=%P", pull.head!)).toBe(`${pin} ${base}`);
 		expect(git(forge.origin, "show", "-s", "--format=%B", pull.head!)).toContain(
