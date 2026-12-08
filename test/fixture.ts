@@ -7,14 +7,14 @@ import { appendFileSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, wa
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 
-import { afterAll, afterEach, expect } from "bun:test";
+import { expect } from "bun:test";
 
 import { blockers, check, formatFinding, lookup, ready, renderBlocker } from "../packages/core/src/core";
 import { git, type RemoteRead } from "../packages/cli/src/land";
 import { type Output, main } from "../packages/cli/src/main";
 import { type Terminal } from "../packages/cli/src/theme";
 import { checkout, load } from "../packages/cli/src/tree";
-import { makeTemp, remove } from "./temp";
+import { onTestEnd, tempDir, template } from "./teardown";
 
 /** The date tests read readiness on, so a `## Scheduled` date never depends on the wall clock. */
 export const TODAY = "2026-11-10";
@@ -58,51 +58,7 @@ Another quest.
 - [One](/quest/m0/epic/one.md) - must finish first
 `;
 
-const dirs: string[] = [];
-const closers: (() => Promise<void>)[] = [];
-// One hook runs both lists in order: Bun runs a file's after-hooks in registration order, so separate hooks
-// could not make a process exit before its directory is removed and before the CPU budget (test/budget.ts) samples.
-afterEach(async () => {
-	for (const close of closers.splice(0)) await close();
-	remove(dirs.splice(0));
-});
-
-/** Runs `close` when the test ends, before its temporary directories are removed. */
-export function onTestEnd(close: () => Promise<void>): void {
-	closers.push(close);
-}
-
-/** A fresh temporary directory, removed after the test, by its real path as Git and Cargo name it. */
-export function tempDir(): string {
-	const dir = makeTemp("quest-test-");
-	dirs.push(dir);
-	return dir;
-}
-
-const templates: string[] = [];
-afterAll(() => {
-	remove(templates.splice(0));
-});
-
-/**
- * A repository, or any directory, that `build` makes once per test file in an
- * empty directory, then copied for each use into `dir` or a fresh temporary
- * directory. Every git process is slow to start on Windows, so tests copy
- * repositories rather than spawn git to make each one.
- */
-export function template(build: (dir: string) => void): (dir?: string) => string {
-	let built: string | undefined;
-	return (dir = tempDir()) => {
-		if (built === undefined) {
-			const fresh = makeTemp("quest-template-");
-			templates.push(fresh);
-			build(fresh);
-			built = fresh;
-		}
-		cpSync(built, dir, { recursive: true });
-		return dir;
-	};
-}
+export { onTestEnd, tempDir, template };
 
 /**
  * Settings for every fixture repository: an identity, no signing, and no

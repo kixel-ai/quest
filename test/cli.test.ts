@@ -123,7 +123,7 @@ test("init and uninstall print each changed path and nothing else", () => {
 	expect(init.code).toBe(0);
 	expect(init.stdout).toMatch(/^(\S+\n)+$/);
 	expect(init.stdout).toContain(
-		"quest/README.md\nAGENTS.md\n.gitattributes\nquest/m0/README.md\nquest/m1/README.md\nquest/m1/audit-tree.md\nquest/m1/audit-deps.md\nquest/m1/audit-code.md\nquest/m1/audit-cost.md\nquest/m1/audit-ci.md\nquest/m1/audit-docs.md\nquest/m1/audit-tests.md\nquest/m1/audit-instructions.md\nquest/m1/audit-invariants.md\n",
+		"quest/README.md\nAGENTS.md\n.gitattributes\nquest/m0/README.md\nquest/m1/README.md\nquest/m1/audit-deps.md\nquest/m1/audit-code.md\nquest/m1/audit-cost.md\nquest/m1/audit-ci.md\nquest/m1/audit-docs.md\nquest/m1/audit-instructions.md\nquest/m1/audit-invariants.md\n",
 	);
 	expect(run("--root", root, "init").stdout).toBe("");
 	expect(run("--root", root, "uninstall").stdout).toMatch(/^(\S+\n)+$/);
@@ -163,7 +163,7 @@ test("skill rejects an unknown name", () => {
 
 test("audit lists the pack, and prints a definition with how every run plans the next", () => {
 	expect(run("audit").stdout).toBe(
-		"tree - [M] Audit the quest tree\ndeps - [M] Audit dependencies\ncode - [L] Audit the code\ncost - [L] Audit build and CI cost\nci - [M] Audit scheduled CI and cold builds\ndocs - [M] Audit the docs\ntests - [M] Audit test coverage\ninstructions - [XL] Audit agent instructions\ninvariants - [L] Audit invariants\n",
+		"deps - [M] Audit dependencies\ncode - [L] Audit the code\ncost - [L] Audit build and CI cost\nci - [M] Audit scheduled CI and cold builds\ndocs - [M] Audit the docs\ninstructions - [XL] Audit agent instructions\ninvariants - [L] Audit invariants\n",
 	);
 	const out = run("audit", "deps");
 	expect(out.code).toBe(0);
@@ -172,7 +172,7 @@ test("audit lists the pack, and prints a definition with how every run plans the
 	const missing = run("audit", "perf");
 	expect(missing.code).toBe(1);
 	expect(missing.stderr).toBe(
-		"quest: no audit named perf (have: tree, deps, code, cost, ci, docs, tests, instructions, invariants)\n",
+		"quest: no audit named perf (have: deps, code, cost, ci, docs, instructions, invariants)\n",
 	);
 });
 
@@ -305,8 +305,8 @@ test("models ranks each role's list, or the entry a PR's writer arm runs", () =>
 		stdout: "agy\tgemini-4-neon\thigh\nclaude\tclaude-fable-5-2\thigh\ncodex\tgpt-6.2-astra\txhigh\n",
 		stderr: "",
 	});
-	expect(JSON.parse(tree.run("models", "XXS", "--role", "advice", "--json").stdout)).toEqual(ADVICE.XXS.models);
-	expect(JSON.parse(tree.run("models", "XXL", "--role", "review", "--json").stdout)).toEqual(REVIEWS.XXL.models);
+	expect(JSON.parse(tree.run("models", "XS", "--role", "advice", "--json").stdout)).toEqual(ADVICE.XS.models);
+	expect(JSON.parse(tree.run("models", "XL", "--role", "review", "--json").stdout)).toEqual(REVIEWS.XL.models);
 	expect(tree.run("models", "M", "--role", "advice", "--arm", "A", "--cohort", "m-writer-effort").code).toBe(2);
 	expect(tree.run("models", "M", "--role", "bogus").code).toBe(2);
 	const arm = (size: string, name: string, cohort = "m-writer-effort") =>

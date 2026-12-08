@@ -2,7 +2,7 @@
 // hold, and queue state, claims, activity to wait on, and a PR's discussion; and opening, editing, readying, commenting on, holding,
 // and picking PRs. The reads' types are the wire format Kixel Quest serves them in, so both sides parse the same shapes
 // and neither guesses. Writes go to the forge itself, so they have no wire.
-import { LEVELS } from "./parse";
+import { SIZES, storedSize } from "./doc";
 import {
 	type FindingOutcome,
 	type PostedDispute,
@@ -843,7 +843,7 @@ const reviewRun = shape<ReviewRun>({
 			notes: maybe(list(postedFinding)),
 		}),
 	),
-	level: maybe(oneOf(LEVELS)),
+	level: maybe((value, at, strict) => oneOf(SIZES)(storedSize(value), at, strict)),
 	disputes: maybe(
 		list(
 			shape<PostedDispute>({
