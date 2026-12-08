@@ -14,6 +14,7 @@ import {
 import { lacksApproval, queueHead } from "@kixel-ai/quest-core/github/merge";
 import { UNREFUSED } from "./hold";
 import { unreviewedHigh } from "@kixel-ai/quest-core/github/review-trust";
+import { REGENERATIONS, regeneratedFrom } from "./land-regenerate";
 import { type Carried, describe, pullAuthor, readSignals, tookOver } from "@kixel-ai/quest-core/github/signals";
 import {
 	baseRemote,
@@ -125,6 +126,8 @@ interface WatchJob extends Process {
 	signaled?: boolean;
 	/** The head is high and no `quest review` status covers it, so its marker says `unreviewed` and the handback asks for a review round. */
 	unreviewed?: boolean;
+	/** The fix's parent, whose quest review covers the fix because the watcher replayed it there, byte for byte. */
+	regenerated?: string;
 	/** Passes that failed to collect it, so one that keeps failing is set aside rather than holding a fixer slot. */
 	failures?: number;
 }
@@ -774,7 +777,11 @@ async function collect(
 		const what = job.merged
 			? `with ${job.base.ref} at ${job.base.sha} merged in by the quest merge driver`
 			: result.action === "fixed"
-				? `with the land fixer's fix (${fixerText(attribution)}): ${fixerText(result.reason)}`
+				? `with the land fixer's fix (${fixerText(attribution)}): ${fixerText(result.reason)}${
+						job.regenerated === undefined
+							? ""
+							: `, which replays ${REGENERATIONS} on ${job.regenerated} byte for byte, so that commit's quest review covers it`
+					}`
 				: result.agent === MERGER
 					? `unchanged, since its runner failed before any of its code ran: ${fixerText(result.failure ?? "")}`
 					: `unchanged, since the land fixer ${JUDGED[("cause" in result && result.cause) || "flaky"]}: ${fixerText(result.failure ?? ("reason" in result ? result.reason : ""))}`;
@@ -922,15 +929,22 @@ async function collect(
 				job.requeuing = head;
 				save(path, job);
 			}
-			job.requeued = await requeue(
-				github,
-				entry.id,
-				head,
-				job.base.ref,
-				job.dropped,
-				queue,
-				carriedBy(state, number, head),
-			);
+			// Replayed only when the gate refuses the fix, so an ordinary requeue checks nothing out.
+			const regenerate =
+				result.action === "fixed"
+					? () => {
+							const replayed = regeneratedFrom(context.root, head);
+							if ("parent" in replayed) {
+								job.regenerated = replayed.parent;
+								save(path, job);
+							}
+							return replayed;
+						}
+					: undefined;
+			job.requeued = await requeue(github, entry.id, head, job.base.ref, job.dropped, queue, {
+				carried: carriedBy(state, number, head),
+				regenerate,
+			});
 			save(path, job);
 		} catch (failure) {
 			if (failure instanceof Held) return [...said, ...(await leave())];
@@ -1004,7 +1018,8 @@ async function collect(
  * no enqueue: a restart finds its own request, and a workflow may pick the fixer's push first. A
  * refusal, or a PR retargeted from `base`, hands the PR back; a hold leaves it to the session that holds it. A signal
  * on `head` or on the `carried` pick it replaces, or a high head no `quest review` status covers, queued or not, takes
- * it out of the queue and hands it back.
+ * it out of the queue and hands it back, unless `regenerate` replays the head deterministically on its only parent,
+ * whose review then covers it.
  */
 async function requeue(
 	github: GitHub,
@@ -1013,7 +1028,7 @@ async function requeue(
 	base: string,
 	dropped: string,
 	queue: QueueMode,
-	carried?: Carried,
+	{ carried, regenerate }: { carried?: Carried; regenerate?: () => ReturnType<typeof regeneratedFrom> } = {},
 ): Promise<LandingReceipt["outcome"]> {
 	const how = (pull: ObjectValue) => (pull.mergeQueueEntry != null ? "queued" : "armed");
 	let pull = await readPull(github, id);
@@ -1029,10 +1044,15 @@ async function requeue(
 		await readSignals(github, { owner: owner!, repo: repo! }, [number], carried && new Map([[number, carried]]))
 	).get(number)!;
 	if (held.head !== head) throw new FixerRefusal("head moved before it was re-enqueued");
-	const unreviewed =
-		held.signals.length > 0
-			? null
-			: await unreviewedHigh(github, { owner: owner!, repo: repo!, number, base }, head);
+	const pr = { owner: owner!, repo: repo!, number, base };
+	let unreviewed = held.signals.length > 0 ? null : await unreviewedHigh(github, pr, head);
+	if (unreviewed !== null && regenerate !== undefined) {
+		const replayed = regenerate();
+		unreviewed =
+			"parent" in replayed
+				? await unreviewedHigh(github, pr, head, replayed.parent)
+				: `${unreviewed}; ${replayed.not}`;
+	}
 	if (held.signals.length > 0 || unreviewed !== null) {
 		// A workflow may have queued the head while the checks above ran, so act on the PR as it is now.
 		pull = await readPull(github, id);

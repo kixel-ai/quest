@@ -234,6 +234,8 @@ export function reviews(
 			outcome: r.outcome,
 			rules_version: r.rulesVersion ?? null,
 			disputes: JSON.stringify(r.disputes ?? []),
+			carried_from: r.carried?.from ?? null,
+			carry_reason: r.carried?.reason ?? null,
 			host: sender.host,
 		});
 		for (const round of r.rounds) {

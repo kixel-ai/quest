@@ -1,0 +1,250 @@
+// `quest review --carry`, the land gate's carry of a deterministic regeneration, and the carried run's wire.
+import { afterEach, describe, expect, test } from "bun:test";
+
+import { parseReviews } from "../packages/core/src/core";
+import { GitHubReader } from "../packages/core/src/github/client";
+import {
+	attestation,
+	carriedReview,
+	reviewTarget,
+	unrecordedOutcome,
+	unreviewedHigh,
+} from "../packages/core/src/github/review-trust";
+import { git, quest, setup, write } from "./review-fakes";
+import { OVERRIDDEN, onGitHub } from "./review-shared";
+import { A, B, MERGE_BASE, pr, reviewStatus, setup as statusSetup } from "./status-fakes";
+import { unstubAllEnvs, unstubAllGlobals } from "./stubs";
+
+afterEach(() => {
+	unstubAllEnvs();
+	unstubAllGlobals();
+});
+
+describe("quest review --carry", () => {
+	/** A PR whose head passed review, then gained `edit` as a later commit; returns both heads and GitHub's writes. */
+	function passed(
+		edit: (repo: string) => void,
+		description = "Risk medium, risk file none: passed",
+		state = "success",
+	) {
+		const s = setup();
+		const writes = onGitHub(s.repo, [{ number: 7, body: "## Models\n\n- Size: S\n" }]);
+		writes.pushAccess = { "acme/widget": true };
+		writes.permissions = { acme: "admin" };
+		const reviewed = git(s.repo, "rev-parse", "HEAD");
+		const from = git(s.repo, "merge-base", "origin/main", reviewed);
+		writes.statuses.push({
+			sha: reviewed,
+			state,
+			context: "quest review",
+			description,
+			target_url: reviewTarget({ owner: "acme", repo: "widget" }, from, reviewed),
+		});
+		edit(s.repo);
+		git(s.repo, "add", ".");
+		git(s.repo, "commit", "-qm", "trivial");
+		return { s, writes, reviewed, head: git(s.repo, "rev-parse", "HEAD"), mergeBase: from };
+	}
+	const typo = (repo: string) => write(repo, "src/lib.ts", "export const x = 2; // the value\n");
+
+	test("sets the head's status naming the carried commit and posts a run with no rounds", async () => {
+		const { s, writes, reviewed, head, mergeBase } = passed(typo);
+		const run = await quest("--root", s.repo, "review", "--carry", reviewed, "--reason", "comment  only");
+		expect(run.stderr).toBe(OVERRIDDEN);
+		expect(run.code).toBe(0);
+		expect(run.stdout.split("\n")).toEqual([
+			`carried ${reviewed} to ${head}: comment only`,
+			"risk medium, passed",
+			"record https://github.com/acme/widget/pull/7",
+			`next done: ${head} carries the passed review of ${reviewed}`,
+			"",
+		]);
+		const carried = `carried from ${reviewed.slice(0, 12)}`;
+		expect(writes.statuses.slice(1).map(({ sha, state, description }) => [sha, state, description])).toEqual([
+			[head, "failure", `Risk medium, risk file none: passed, ${carried}, unrecorded`],
+			[head, "success", `Risk medium, risk file none: passed, ${carried}`],
+		]);
+		expect(writes.statuses[2]!.target_url).toBe(reviewTarget({ owner: "acme", repo: "widget" }, mergeBase, head));
+		expect(writes.posts).toHaveLength(1);
+		const [posted] = writes.posts[0]!.runs;
+		expect(posted).toMatchObject({
+			number: 7,
+			head,
+			outcome: "passed",
+			rounds: [],
+			risk: { tier: "medium", riskFile: "none", classifier: null },
+			carried: { from: reviewed, reason: "comment only" },
+			status: "SC_2",
+		});
+	});
+
+	test("refuses a reviewed head no writer's passing status covers", async () => {
+		const failing = passed(typo, "Risk medium, risk file none: findings open", "failure");
+		let run = await quest("--root", failing.s.repo, "review", "--carry", failing.reviewed, "--reason", "typo");
+		expect(run.code).toBe(1);
+		expect(run.stderr).toContain(`no passing review of ${failing.reviewed} carries`);
+		expect(failing.writes.statuses).toHaveLength(1);
+		expect(failing.writes.posts).toEqual([]);
+		unstubAllEnvs();
+		unstubAllGlobals();
+
+		// A status the land gate would not count carries nothing either, as one a reader set.
+		const stranger = passed(typo);
+		stranger.writes.setter = "stranger";
+		stranger.writes.permissions = { stranger: "read" };
+		run = await quest("--root", stranger.s.repo, "review", "--carry", stranger.reviewed, "--reason", "typo");
+		expect(run.code).toBe(1);
+		expect(run.stderr).toContain("has read access to acme/widget, not write");
+		expect(stranger.writes.statuses).toHaveLength(1);
+	});
+
+	test("refuses edits whose paths raise the reviewed tier", async () => {
+		const { s, writes, reviewed } = passed(
+			(repo) => write(repo, "quest/new.md", "# [S] New\n\n## Goal\n\nWork.\n"),
+			"Risk low, risk file none: passed",
+		);
+		const run = await quest("--root", s.repo, "review", "--carry", reviewed, "--reason", "typo");
+		expect(run.code).toBe(1);
+		expect(run.stderr).toContain("raise its low tier to at least medium, since it adds to quest/new.md");
+		expect(writes.statuses).toHaveLength(1);
+	});
+
+	test("refuses a contributor's PR, which needs a security pass on every head", async () => {
+		const s = setup();
+		const writes = onGitHub(s.repo, [
+			{ number: 7, body: "", author: { login: "stranger", association: "CONTRIBUTOR" } },
+		]);
+		writes.pushAccess = { "acme/widget": true };
+		writes.permissions = { stranger: "read" };
+		const reviewed = git(s.repo, "rev-parse", "HEAD");
+		typo(s.repo);
+		git(s.repo, "commit", "-qam", "trivial");
+		const run = await quest("--root", s.repo, "review", "--carry", reviewed, "--reason", "typo");
+		expect(run.code).toBe(1);
+		expect(run.stderr).toContain("stranger cannot push to acme/widget");
+		expect(writes.statuses).toEqual([]);
+	});
+
+	test("refuses a commit HEAD does not descend from, and flags that would run a round", async () => {
+		const { s, head } = passed(typo);
+		const other = git(s.repo, "rev-parse", "origin/main");
+		git(s.repo, "checkout", "-q", "--detach", other);
+		write(s.repo, "elsewhere.txt", "x\n");
+		git(s.repo, "add", ".");
+		git(s.repo, "commit", "-qm", "elsewhere");
+		git(s.repo, "checkout", "-q", "feature");
+		const away = git(s.repo, "rev-parse", "HEAD@{1}");
+		let run = await quest("--root", s.repo, "review", "--carry", away, "--reason", "typo");
+		expect(run.code).toBe(2);
+		expect(run.stderr).toContain(`HEAD does not descend from ${away}`);
+		run = await quest("--root", s.repo, "review", "--carry", head, "--reason", "typo");
+		expect(run.code).toBe(2);
+		expect(run.stderr).toContain("is HEAD itself");
+		run = await quest("--root", s.repo, "review", "--carry", head);
+		expect(run.code).toBe(2);
+		expect(run.stderr).toContain("--carry needs --reason");
+		run = await quest("--root", s.repo, "review", "--carry", head, "--reason", "typo", "--new");
+		expect(run.code).toBe(2);
+		expect(run.stderr).toContain("--carry runs no reviewer");
+	});
+});
+
+describe("the land gate's trust", () => {
+	const passing = "Risk high, risk file none: passed";
+	/** The PR's statuses as GitHub reads them, with `B` an ordinary commit whose parent is `parent`. */
+	function gate(
+		statuses: Record<string, ReturnType<typeof reviewStatus>>,
+		parent = A,
+		permissions?: Record<string, string>,
+	) {
+		const { deps } = statusSetup(
+			[{ data: { repository: { object: null } } }, { data: { repository: { object: null } } }],
+			{
+				statuses,
+				permissions,
+				diffs: { [A]: "a diff", [B]: "another diff" },
+				git: (url) =>
+					url.pathname === `/repos/example/project/git/commits/${B}`
+						? Response.json({ sha: B, tree: { sha: "1".repeat(40) }, parents: [{ sha: parent }] })
+						: undefined,
+			},
+		);
+		return new GitHubReader(deps);
+	}
+	const base = { ...pr, base: "main" };
+
+	test("names the carried commit in the status, as the gate reads it back", () => {
+		const risk = { tier: "medium" as const, riskFile: "none" };
+		const described = attestation(risk, "passed", true, A);
+		expect(described).toBe(`Risk medium, risk file none: passed, carried from ${A.slice(0, 12)}, unrecorded`);
+		expect(unrecordedOutcome(described)).toBe("passed");
+		expect(unrecordedOutcome(attestation(risk, "passed", false, A))).toBeNull();
+		// Open findings carry nothing, so the description never names a carry for them.
+		expect(attestation(risk, "findings open", true, A)).toBe("Risk medium, risk file none: findings open");
+	});
+
+	test("carries only a writer's pass", async () => {
+		expect(await carriedReview(gate({ [A]: reviewStatus("SUCCESS", passing, A) }), base, A)).toEqual({
+			attested: { tier: "high", riskFile: "none", outcome: "passed", carried: null, unrecorded: false },
+		});
+		const app = await carriedReview(gate({ [A]: reviewStatus("SUCCESS", passing, A, "fixer", "Bot") }), base, A);
+		expect(app).toEqual({ refused: expect.stringContaining("is a Bot, not a user") });
+		const failed = await carriedReview(
+			gate({ [A]: reviewStatus("FAILURE", "Risk high, risk file none: findings open", A) }),
+			base,
+			A,
+		);
+		expect(failed).toEqual({ refused: expect.stringContaining("findings open") });
+	});
+
+	test("covers a regenerated head with its parent's review, and nothing else does", async () => {
+		const statuses = { [A]: reviewStatus("SUCCESS", passing, A) };
+		expect(await unreviewedHigh(gate(statuses), base, B)).toContain(`${B} is high`);
+		expect(await unreviewedHigh(gate(statuses), base, B, A)).toBeNull();
+		// Another parent than the one replayed, or a parent no writer passed, leaves the head uncovered.
+		expect(await unreviewedHigh(gate(statuses, MERGE_BASE), base, B, A)).toContain("is not its only parent");
+		const app = { [A]: reviewStatus("SUCCESS", passing, A, "fixer", "Bot") };
+		expect(await unreviewedHigh(gate(app), base, B, A)).toContain(`it regenerates ${A}, but for that commit`);
+	});
+});
+
+describe("a carried run on the wire", () => {
+	const run = (fields: Record<string, unknown>) => ({
+		repositoryId: 1,
+		outcomes: [],
+		runs: [
+			{
+				repository: "acme/widget",
+				number: 7,
+				head: B,
+				base: { ref: "main", sha: MERGE_BASE },
+				risk: { tier: "medium", reason: "carried", classified: "medium", classifier: null, riskFile: "none" },
+				outcome: "passed",
+				rounds: [],
+				carried: { from: A, reason: "typo" },
+				...fields,
+			},
+		],
+	});
+
+	test("parses with no rounds, and refuses what a carry cannot hold", () => {
+		expect(parseReviews(run({})).runs[0]!.carried).toEqual({ from: A, reason: "typo" });
+		expect(() => parseReviews(run({ outcome: "findings open" }))).toThrow("a carried run has findings open");
+		expect(() => parseReviews(run({ carried: { from: B, reason: "typo" } }))).toThrow("carries its own head");
+		expect(() => parseReviews(run({ carried: { from: A } }))).toThrow();
+		const round = {
+			harness: "codex",
+			model: "gpt",
+			effort: "high",
+			seat: "pick",
+			session: "s",
+			round: 1,
+			score: 10,
+			rationale: "ok",
+			findings: [],
+		};
+		expect(() => parseReviews(run({ rounds: [round] }))).toThrow("a carried run holds rounds");
+		// A reviewed run still passes with no local reviewer only when no seat ran.
+		expect(() => parseReviews(run({ carried: undefined }))).toThrow("no gating seat ran");
+	});
+});

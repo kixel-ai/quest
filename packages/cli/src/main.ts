@@ -127,6 +127,7 @@ import {
 	recordRounds,
 	requirePosting,
 } from "./review-record";
+import { carryReview } from "./review-carry";
 import { AdviseBusyError, advise, adviceLines } from "./advise";
 import {
 	AGY_HOOKS,
@@ -2631,6 +2632,11 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"described `findings accepted, unrecorded`; posts the rounds as accepted, their findings deferred with the reason; sets the status to success described `findings accepted` once the post is stored; " +
 				"and prints `next done`. When no status is set, as for a token that cannot push, or the post fails, it prints `next stop` and exits 1. With no " +
 				"such PR, several from other repositories that `HEAD` contains, or a remote off GitHub, it prints `record skipped: <why>` and changes nothing.\n\n" +
+				"--carry <reviewed-sha> with --reason carries a passing review of an ancestor of HEAD to HEAD when the edits since are trivial, such as formatting, typos, comments, or a one-line mechanical fix, running no reviewer or classifier and taking none of the flags that run, reset, or settle a round. " +
+				"It refuses unless the branch's open PR is into the base repository itself, the token can push to it, the PR's author can too, this host is signed in to a Kixel Quest that serves it, the land gate counts a writer's passing quest review status of <reviewed-sha>'s diff set against the base's current risk file, " +
+				"and refuses edits whose paths alone raise that review's tier: to high for a path the base's RISK.md holds high, or to medium for a line added under quest/. " +
+				"It sets the quest review status on HEAD with that review's risk and outcome and `, carried from <12 characters of reviewed-sha>`, failing and unrecorded until Kixel Quest stores a run naming the carried head and the reason with no rounds, then success, as a round's record does. " +
+				"It prints a `carried <reviewed-sha> to <head>: <reason>` line, a `risk <tier>, <outcome>` line, the record line, and `next done`, or `next stop` and exit 1 when no status counts; --json prints `carried`, `risk`, `outcome`, `record`, and `next`.\n\n" +
 				"Exits 0 once the round finishes, whatever it found, 2 for invalid arguments " +
 				"or a checkout that cannot be reviewed, 3 when too few reviewers could run to fill the level's seats, no classifier could, or no tiebreaker could rule on a disputed finding, each not installed, logged " +
 				"out, its login rejected, at its usage limit, or unable to run on this host, and 1 for other failures, including a PR GitHub will not show, a post Kixel Quest " +
@@ -2683,10 +2689,17 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"The maintainer's tier for the branch, in place of the reviewed one until its change grows riskier",
 			).choices(TIERS),
 		)
-		.option("--reason <text>", "Why the maintainer overrode the tier, which --override requires")
+		.option(
+			"--reason <text>",
+			"Why the maintainer overrode the tier, which --override requires, or why the edits --carry passes over are trivial",
+		)
 		.option(
 			"--accept <reason>",
 			"Accept the findings the head's last rounds left open, or a tiebreaker's hand-back of it, for the maintainer's reason, running no reviewer",
+		)
+		.option(
+			"--carry <reviewed-sha>",
+			"Carry the passing review of an ancestor of HEAD to HEAD for --reason, running no reviewer, when the edits since are trivial",
 		)
 		.option("--json", "Print one JSON object")
 		.action(
@@ -2695,6 +2708,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				branch?: string;
 				override?: Tier;
 				reason?: string;
+				carry?: string;
 				harness?: ReviewHarness;
 				model?: string;
 				effort?: string;
@@ -2705,6 +2719,69 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				accept?: string;
 				json?: boolean;
 			}) => {
+				if (options.carry !== undefined) {
+					// Carrying repeats a pass, so it takes nothing that would run, reset, or settle a round.
+					if (
+						(options.responses ??
+							options.override ??
+							options.harness ??
+							options.model ??
+							options.effort ??
+							options.excludeModel ??
+							options.size ??
+							options.new ??
+							options.accept) !== undefined
+					)
+						throw new UsageError(
+							"--carry runs no reviewer, so it takes no --responses, --override, --harness, --model, --effort, --exclude-model, --size, --new, or --accept",
+						);
+					const why = options.reason?.replace(/\s+/g, " ").trim();
+					if (!why) throw new UsageError("--carry needs --reason saying why the edits since are trivial");
+					// A PR's own build never records its own review, so it carries none either.
+					if (runsFromCheckout(root(), out.entry))
+						throw new UsageError(`--carry records a status, but ${OWN_REVIEW}`);
+					pending = carryReview(
+						{ root: root(), base: options.base, branch: options.branch, from: options.carry, reason: why },
+						{ ...forgeDependencies(), ...claimDependencies() },
+					).then(
+						(carried) => {
+							const { status } = carried;
+							const next =
+								status === undefined
+									? `next done: ${carried.head} carries the ${carried.attested.outcome} review of ${carried.from}`
+									: "superseded" in status
+										? "next stop: a newer quest review of this head governs it; run quest status"
+										: "next stop: the carry counts only once a writer's token sets the quest review status on the pushed head";
+							const unset =
+								status === undefined
+									? ""
+									: "skipped" in status
+										? `; status skipped: ${status.skipped}`
+										: "superseded" in status
+											? `; status superseded: ${status.superseded}`
+											: `; status refused: ${status.refused}`;
+							if (options.json)
+								print(
+									JSON.stringify({
+										carried: { from: carried.from, head: carried.head, reason: why },
+										risk: { tier: carried.attested.tier, riskFile: carried.attested.riskFile },
+										outcome: carried.attested.outcome,
+										record: { url: carried.url, ...(status !== undefined && { status }) },
+										next,
+									}),
+								);
+							else {
+								print(`carried ${carried.from} to ${carried.head}: ${why}`);
+								print(`risk ${carried.attested.tier}, ${carried.attested.outcome}`);
+								print(`record ${carried.url}${unset}`);
+								print(next);
+							}
+							return status === undefined ? 0 : 1;
+						},
+						(error) => reviewFailure(error),
+					);
+					return;
+				}
 				const accept = options.accept?.replace(/\s+/g, " ").trim();
 				if (accept === "") throw new UsageError("--accept needs the maintainer's reason");
 				// Accepting judges the rounds already run on the head, so it takes nothing that would run or reset one.

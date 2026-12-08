@@ -861,7 +861,9 @@ ingest server's `/ingest/reviews` also takes the runs' repository's GitHub ID,
 on its head, which Kixel Quest checks with GitHub; the newest ordered session a
 person posts in a seat supersedes the open findings of their older ones there,
 whichever arrives first, while a run with no order supersedes nothing beyond
-its explicit outcomes. An explicit outcome always outranks a supersession.
+its explicit outcomes. An explicit outcome always outranks a supersession. A
+run `quest review --carry` posts has `carried`, `{"from", "reason"}`, naming
+the reviewed head whose pass it carries, no rounds, and that review's outcome.
 
 ### Work on pull requests with `quest pr`
 
@@ -1278,7 +1280,10 @@ rename split, and keeps that set as a plain merge of the base leaves it. It cove
 `flake.nix`, `flake.lock`, `shell.nix`, `default.nix`, `nix/`, `.envrc`, `.github/`,
 `.gitmodules`, and gitlinks anywhere. A high head gets fixes like any other, but
 the watcher puts it back in the queue only when a `quest review` status covers
-the new head's diff, as `quest merge --land` requires; otherwise it hands the PR back
+the new head's diff, as `quest merge --land` requires, or when the fix commit is
+`quest check --fix` replayed byte for byte on its only parent, whose review then
+covers it; no other status, such as one an App set, stands in for a review.
+Otherwise it hands the PR back
 for a review round, marked `unreviewed` in `quest status`. The watcher's own merge with the quest merge driver, below, is
 no fixer edit: it runs no model and resolves only `quest/` files. Collection copies at most 100 MiB of Git metadata the fixer added into a
 clean object repository. It skips the packs fetched at launch, whose objects the clean
@@ -3004,6 +3009,29 @@ requirement.
 `--accept` takes no option that would run or reset a round. Its status goes
 first, so a token that cannot push records nothing, printing `next stop` and
 exiting 1.
+
+`--carry <reviewed-sha> --reason <why>` carries a passing review to a head
+whose commits since are trivial, such as formatting, typos, comment wording, a
+one-line mechanical fix, or `quest check --fix`, running no reviewer or
+classifier:
+
+```console
+$ quest review --carry 4ab063f0c1e2d3b4a5968778695a4b3c2d1e0f9a --reason "fix a typo in a comment"
+carried 4ab063f0c1e2d3b4a5968778695a4b3c2d1e0f9a to 9f7ac2410d1c2b3a4958677685940a3b2c1d0e9f: fix a typo in a comment
+risk medium, passed
+record https://github.com/acme/widget/pull/7
+next done: 9f7ac2410d1c2b3a4958677685940a3b2c1d0e9f carries the passed review of 4ab063f0c1e2d3b4a5968778695a4b3c2d1e0f9a
+```
+
+The reviewed commit must be an ancestor of `HEAD` whose diff a writer's passing
+`quest review` status covers against the base's current `RISK.md`, as the land
+gate counts it. Only a writer carries, on a PR into the base repository whose
+author can push too, so a contributor's head always gets its own security pass,
+and a carry whose commits touch a path `RISK.md` holds high, or add to
+`quest/`, refuses when that raises the reviewed tier. It sets the head's
+`quest review` status with the reviewed tier and outcome and `, carried from
+<12 characters of reviewed-sha>`, failing and unrecorded until Kixel Quest
+stores a run with no rounds naming the carried head and reason, then success.
 
 ## Ask for advice
 

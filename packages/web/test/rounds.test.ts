@@ -100,6 +100,37 @@ test("the imported review parser keeps a run's unrecorded status ID", () => {
 	expect(() => parseWorkerReviews({ runs: [run({ status: "" })], outcomes: [] })).toThrow();
 });
 
+test("a carried run on the head covers it as a reviewed run would", async () => {
+	const carried = run({ outcome: "passed", rounds: [], carried: { from: B, reason: "fix a typo" } });
+	expect(parseWorkerReviews({ runs: [carried], outcomes: [] }).runs[0]?.carried).toEqual({
+		from: B,
+		reason: "fix a typo",
+	});
+	await applyD1Migrations(env.DB, env.TEST_MIGRATIONS);
+	const C = "c".repeat(40);
+	const db = fanout.index(env, 1);
+	// The reviewed run on B, then the carry's on A, which holds no rounds.
+	const record = (id: string, head: string, rest: object) =>
+		db
+			.prepare(
+				`INSERT INTO review_records (repository_id, number, id, head, base_ref, base, tier, reason, classified, outcome,
+				sender, writer, push_verified, at, run) VALUES (1, 1, ?, ?, 'main', ?, 'medium', 'r', 'medium', 'passed', 1, 1, 1, 1, ?)`,
+			)
+			.bind(id, head, C, JSON.stringify({ repository: "moq-dev/example", ...rest }));
+	await db.batch([
+		record("1:1:000000", B, { rounds: [round({ findings: [] })] }),
+		record("2:1:000000", A, { rounds: [], carried: { from: B, reason: "fix a typo" } }),
+	]);
+	const reader = {
+		request: async () => Response.json({ merge_base_commit: { sha: C } }),
+		digest: async (path: string) => (path.endsWith(A) ? "typo fixed" : "typo"),
+	} as unknown as GitHubReader;
+	const status = { head: A, reviewRecord: null, risk: null } as unknown as Status;
+	const repo = { id: 1, owner: "moq-dev", name: "example" };
+	const found = await counted(db, onGitHub(reader, repo), repo, { number: 1, base: "main" }, status);
+	expect(found.status.reviewRecord).toEqual({ state: "current", head: A, localReview: true });
+});
+
 test("two seats' findings on the same lines naming the same defect count once as found by both", () => {
 	const at = (seat: string, start: number, title: string, path = "rind-cpuid/src/main.rs") => ({
 		seat,

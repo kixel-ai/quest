@@ -5,6 +5,7 @@
 import { SIZES, storedSize } from "./doc";
 import {
 	type FindingOutcome,
+	type PostedCarry,
 	type PostedDispute,
 	type PostedRuling,
 	type PostedFinding,
@@ -883,6 +884,7 @@ const reviewRun = shape<ReviewRun>({
 	rulesVersion: maybe(name),
 	order: maybe(count),
 	status: maybe(name),
+	carried: maybe(shape<PostedCarry>({ from: sha, reason: string })),
 });
 
 const reviewsPage = shape<ReviewsPage>({

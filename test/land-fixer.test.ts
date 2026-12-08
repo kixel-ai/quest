@@ -33,7 +33,9 @@ import { COMMENT_LIMIT, FLAKY_INPUT, fix, parseFixResult } from "../packages/cli
 import { resolveQueue } from "../packages/cli/src/land";
 import { EJECTED } from "../packages/core/src/github/land";
 import type {} from "../packages/cli/src/land-watch-fix";
-import { initRepository, tempDir } from "./fixture";
+import { Tree, initRepository, tempDir } from "./fixture";
+import { regeneratedFrom } from "../packages/cli/src/land-regenerate";
+import { fixHeadings } from "../packages/cli/src/move";
 import { stubEnv, unstubAllEnvs } from "./stubs";
 import { REPOSITORY, SQUASH, git, Forge, fixerFixture, fixedScript, questOnPath } from "./land-shared";
 
@@ -883,5 +885,46 @@ ${requeueScript}
 		expect(() => validateFix(root, entry, git(root, "rev-parse", "HEAD"), forge.main())).toThrow(
 			"must merge all of the base",
 		);
+	});
+});
+
+describe("regeneratedFrom", () => {
+	/** A tree whose head misnests a heading `quest check --fix` promotes, committed as the parent. */
+	function misleveled(): { tree: Tree; parent: string } {
+		const tree = Tree.committed();
+		tree.append("quest/m0/epic/two.md", "\n### Waiting\n\n- Maintainer: pick the name\n");
+		git(tree.path, "commit", "-qam", "misleveled");
+		return { tree, parent: git(tree.path, "rev-parse", "HEAD") };
+	}
+	const fixed = (tree: Tree, also?: () => void) => {
+		fixHeadings(tree.path);
+		also?.();
+		git(tree.path, "commit", "-qam", "fix");
+		return git(tree.path, "rev-parse", "HEAD");
+	};
+
+	test("names the parent of a commit that is quest check --fix on it, byte for byte", () => {
+		const { tree, parent } = misleveled();
+		const head = fixed(tree);
+		expect(regeneratedFrom(tree.path, head)).toEqual({ parent });
+		// The replay's worktree is gone.
+		expect(git(tree.path, "worktree", "list", "--porcelain").match(/^worktree /gm)).toHaveLength(1);
+	});
+
+	test("refuses a commit with any edit of its own, or more than one parent", () => {
+		const { tree, parent } = misleveled();
+		const head = fixed(tree, () => tree.append("quest/m0/epic/one.md", "\nMore.\n"));
+		expect(regeneratedFrom(tree.path, head)).toEqual({
+			not: `${head} is not \`quest check --fix\` replayed on ${parent}`,
+		});
+		git(tree.path, "checkout", "-q", "-b", "side", parent);
+		tree.write("side.txt", "Side.\n");
+		git(tree.path, "add", "side.txt");
+		git(tree.path, "commit", "-qam", "side");
+		git(tree.path, "merge", "-q", "--no-ff", "-m", "merge", head);
+		const merge = git(tree.path, "rev-parse", "HEAD");
+		expect(regeneratedFrom(tree.path, merge)).toEqual({
+			not: `${merge} has 2 parents, so it is no regeneration of one`,
+		});
 	});
 });

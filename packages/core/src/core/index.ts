@@ -231,6 +231,7 @@ export {
 } from "./decisions";
 export {
 	type FindingOutcome,
+	type PostedCarry,
 	type PostedDispute,
 	type PostedModel,
 	type PostedRuling,

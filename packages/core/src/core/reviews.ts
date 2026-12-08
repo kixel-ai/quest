@@ -138,6 +138,17 @@ export interface ReviewRun {
 	 * the post is stored, so a reader can tell that status's post is stored.
 	 */
 	status?: string;
+	/**
+	 * Set by `quest review --carry`, which runs no reviewer: the run's head carries the pass of the earlier reviewed head
+	 * `from`, for the writer's `reason`, so it holds no rounds and its outcome and risk are that review's.
+	 */
+	carried?: PostedCarry;
+}
+
+/** The reviewed head a carried run's pass comes from, and why the writer found the edits since too trivial to review. */
+export interface PostedCarry {
+	from: string;
+	reason: string;
 }
 
 /** A posted finding's outcome, naming it by its round's session and number and its place in the round, from 1. */
@@ -336,6 +347,7 @@ function reviewRun(value: unknown): ReviewRun {
 			"rulesVersion",
 			"order",
 			"status",
+			"carried",
 		],
 		"a run",
 	);
@@ -360,8 +372,19 @@ function reviewRun(value: unknown): ReviewRun {
 	if (value.rulesVersion !== undefined) run.rulesVersion = text(value.rulesVersion, "a run's rules version");
 	if (value.order !== undefined) run.order = ordinal(value.order, "a run's order");
 	if (value.status !== undefined) run.status = text(value.status, "a run's status");
+	if (value.carried !== undefined) {
+		const c = value.carried;
+		if (!isObject(c)) return fail("a run's carry");
+		exact(c, ["from", "reason"], "a run's carry");
+		run.carried = { from: sha(c.from, "a carry's reviewed head"), reason: text(c.reason, "a carry's reason") };
+		// A carry runs no reviewer: it repeats a pass, so it holds nothing a pass would not.
+		if (run.carried.from === run.head) fail("a run carries its own head");
+		if (run.rounds.length > 0 || (run.disputes ?? []).length > 0) fail("a carried run holds rounds");
+		if (run.outcome === "findings open") fail("a carried run has findings open");
+	}
 	const gating = run.rounds.filter((r) => r.seat !== "shadow");
-	if ((run.outcome === "passed with no local reviewer") !== (gating.length === 0))
+	// A carried run's outcome is the pass it carries, which no round of its own shows.
+	if (run.carried === undefined && (run.outcome === "passed with no local reviewer") !== (gating.length === 0))
 		fail("a run passes with no local reviewer exactly when no gating seat ran");
 	if (run.outcome === "passed with no local reviewer" && run.risk.tier !== "low")
 		fail("only a low head passes with no local reviewer");

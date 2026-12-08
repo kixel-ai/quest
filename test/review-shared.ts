@@ -58,6 +58,10 @@ export function onGitHub(
 	/** The repositories Kixel Quest serves. */
 	served: string[];
 	posts: WorkerReviewUpload[];
+	/** Each login's permission on the repository, as GitHub answers its lookup; unnamed ones are refused. */
+	permissions: Record<string, string>;
+	/** Who GitHub's GraphQL names as having set every status. */
+	setter: string;
 } {
 	const upstreamPulls = pulls;
 	const local = git(repo, "remote", "get-url", "origin");
@@ -76,6 +80,8 @@ export function onGitHub(
 		upstreamLists: 0,
 		listing: undefined as ((count: number) => void) | undefined,
 		served: [`${fork ? "upstream" : "acme"}/widget`],
+		permissions: {} as Record<string, string>,
+		setter: "acme",
 	});
 	// When GitHub set each of `writes.statuses`; one a test adds itself was set as it is listed.
 	const created: string[] = [];
@@ -191,9 +197,46 @@ export function onGitHub(
 				author_association: pull.author?.association ?? "OWNER",
 			});
 		}
-		// GitHub refuses a permission lookup it will not answer; a throw here would read as a network error and retry.
-		if (/^\/repos\/(acme|upstream)\/widget\/collaborators\/[^/]+\/permission$/.test(url.pathname))
-			return json({ message: "Resource not accessible by integration" }, 403);
+		// GitHub refuses a permission lookup it will not answer, unless `permissions` names one; a throw here would read
+		// as a network error and retry.
+		const permission = /^\/repos\/(acme|upstream)\/widget\/collaborators\/([^/]+)\/permission$/.exec(url.pathname);
+		if (permission) {
+			const found = writes.permissions[decodeURIComponent(permission[2]!)];
+			return found === undefined
+				? json({ message: "Resource not accessible by integration" }, 403)
+				: json({ permission: found });
+		}
+		// The land gate's reads: no risk file on the base, and each commit's newest `quest review` status, set by `setter`.
+		if (url.pathname === "/graphql") {
+			const { query } = JSON.parse(String(init?.body)) as { query: string };
+			if (query.includes("query BaseRisk(")) return json({ data: { repository: { object: null } } });
+			if (query.includes("query ReviewTiers(")) {
+				const newest = new Map<string, Record<string, unknown>>();
+				writes.statuses.forEach((status, i) =>
+					newest.set(status.sha, {
+						commit: {
+							oid: status.sha,
+							status: {
+								context: {
+									id: `SC_${i + 1}`,
+									state: status.state.toUpperCase(),
+									description: status.description,
+									targetUrl: status.target_url,
+									createdAt: new Date(Date.UTC(2026, 9, 1, 0, 0, i)).toISOString(),
+									creator: { __typename: "User", login: writes.setter },
+								},
+							},
+						},
+					}),
+				);
+				const nodes = [...newest.values()];
+				const page = { pageInfo: { hasPreviousPage: false, startCursor: null }, nodes };
+				return json({ data: { repository: { pullRequest: { commits: page } } } });
+			}
+		}
+		const mergeBase = /^\/repos\/acme\/widget\/compare\/main\.\.\.([0-9a-f]{40})$/.exec(url.pathname);
+		if (mergeBase && !fork)
+			return json({ merge_base_commit: { sha: git(repo, "merge-base", "origin/main", mergeBase[1]!) } });
 		// No closed PR here carries the queue's landing comment.
 		if (
 			/^\/repos\/(acme|upstream)\/widget\/issues\/\d+\/comments$/.test(url.pathname) &&
