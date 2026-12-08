@@ -1,5 +1,5 @@
 import { Command, InvalidArgumentError, Option } from "commander";
-import { InputError, LEVELS, PASSED_REASONS, type Routing } from "@kixel-ai/quest-core/core";
+import { InputError, SIZES, PASSED_REASONS, type Routing } from "@kixel-ai/quest-core/core";
 import { HARNESSES } from "./agent";
 import { ARM_NAMES } from "./models";
 
@@ -26,7 +26,7 @@ export function routeCommand(command = new Command("route")): Command {
 		)
 		.addOption(
 			new Option("--size <size>", "Size or review level that ranked the entry")
-				.choices(LEVELS)
+				.choices(SIZES)
 				.makeOptionMandatory(),
 		)
 		.addOption(

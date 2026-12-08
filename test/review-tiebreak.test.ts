@@ -35,12 +35,12 @@ const MEDIUM: Finding = {
 const HIGH: Finding = { ...MEDIUM, severity: "high", title: "Off by one" };
 
 test("only Neon then Fable break ties, at high from L and medium below", () => {
-	for (const level of ["XXS", "XS", "S", "M"] as const)
+	for (const level of ["XS", "S", "M"] as const)
 		expect(TIEBREAKER[level].map((e) => `${e.model} ${e.effort}`)).toEqual([
 			"gemini-4-neon medium",
 			"claude-fable-5-2 medium",
 		]);
-	for (const level of ["L", "XL", "XXL"] as const)
+	for (const level of ["L", "XL"] as const)
 		expect(TIEBREAKER[level].map((e) => `${e.model} ${e.effort}`)).toEqual([
 			"gemini-4-neon high",
 			"claude-fable-5-2 high",

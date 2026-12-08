@@ -2454,9 +2454,9 @@ report.
 `quest review` has a model no weaker than the latest writer review the checkout's
 committed and pushed branch before it is marked ready for review, picking seats
 and effort from its review level: the PR's size, one step down for `low` risk
-and one up for `high`, from `XXS` to `XXL`. No PR is sized `XXS` or `XXL`; only
-those steps reach them. To measure the rungs beside each one, a quarter of PRs
-review one rung lower and another quarter one rung higher, held within `XXS`..`XXL`:
+and one up for `high`, held within `XS`..`XL`. To measure the rungs beside each
+one, a quarter of PRs review one rung lower and another quarter one rung higher,
+held within `XS`..`XL`:
 the first byte of `sha256("review:<owner/repo>#<number>")` below 64 moves down, 64
 to 127 up, so every round and host of a PR draws the same, and the report names
 the move on an `explored -1` or `explored +1` line. A branch with no PR yet draws
@@ -2474,16 +2474,14 @@ fallback, the same for every repository:
 
 | Level | `(size, risk)` | Codex | Claude Code |
 |---|---|---|---|
-| `XXS` | `XS low` | `gpt-6.2-sol` medium | `claude-opus-5-5` low |
-| `XS` | `XS medium`, `S low` | `gpt-6.2-sol` medium | `claude-opus-5-5` medium |
+| `XS` | `XS low`, `XS medium`, `S low` | `gpt-6.2-sol` medium | `claude-opus-5-5` medium |
 | `S` | `XS high`, `S medium`, `M low` | `gpt-6.2-sol` high | `claude-opus-5-5` medium |
 | `M` | `S high`, `M medium`, `L low` | `gpt-6.2-sol` xhigh | `claude-opus-5-5` medium |
 | `L` | `M high`, `L medium`, `XL low` | `gpt-6.2-sol` xhigh | `claude-opus-5-5` high |
-| `XL` | `L high`, `XL medium` | `gpt-6.2-astra` high | `claude-opus-5-5` xhigh |
-| `XXL` | `XL high` | `gpt-6.2-astra` xhigh | `claude-opus-5-5` xhigh |
+| `XL` | `L high`, `XL medium`, `XL high` | `gpt-6.2-sol` xhigh | `claude-opus-5-5` xhigh |
 
 Only Codex and Claude Code review, each rung stronger than the one below, and
-only `XXS` runs Opus at `low`.
+no level runs Opus at `low`.
 
 On a PR whose author cannot push to its base (a contributor's: `quest status` prints `author <login> read`), every
 reviewer is told so, shown the PR body as data, and makes the security pass over the diff and body, reading and running nothing:
@@ -2828,9 +2826,9 @@ run catches what those miss.
 
 | Tier | Local review | Lands on |
 |---|---|---|
-| Low | Level `XXS`–`L`, two seats | Its own, once its local review passes, its author can push, and every path it changes is a [low path](#low-paths); else the maintainer's pick |
+| Low | Level `XS`–`L`, two seats | Its own, once its local review passes, its author can push, and every path it changes is a [low path](#low-paths); else the maintainer's pick |
 | Medium | Level `XS`–`XL`, two seats | The maintainer's pick |
-| High | Level `S`–`XXL`, two seats | The maintainer's pick, with the full brief |
+| High | Level `S`–`XL`, two seats | The maintainer's pick, with the full brief |
 
 Exploration moves a quarter of PRs one rung below these levels and a quarter one above.
 
@@ -2986,8 +2984,8 @@ limit, or unable to run sandboxed on this host, each named in a `skipped` line:
 
 | Levels | First | Then | Then |
 |---|---|---|---|
-| `XXS`-`S` | Antigravity (`agy`) `gemini-4-neon` medium | Claude Code `claude-fable-5-2` medium | Codex `gpt-6.2-astra` high |
-| `M`-`XXL` | Antigravity (`agy`) `gemini-4-neon` high | Claude Code `claude-fable-5-2` high | Codex `gpt-6.2-astra` xhigh |
+| `XS`-`S` | Antigravity (`agy`) `gemini-4-neon` medium | Claude Code `claude-fable-5-2` medium | Codex `gpt-6.2-astra` high |
+| `M`-`XL` | Antigravity (`agy`) `gemini-4-neon` high | Claude Code `claude-fable-5-2` high | Codex `gpt-6.2-astra` xhigh |
 
 Neon and Fable run at the same effort and Codex one step above them, and
 neither runs at `low`.

@@ -291,13 +291,13 @@ fakes("a round on the head the last round passed runs no reviewer and repeats th
 	expect(JSON.parse(again.stdout).rounds).toEqual(
 		rounds.map((round: object) => ({ ...round, usage: [], unchanged: true })),
 	);
-	// XL medium (level XL) seats Astra in Sol's place and Opus at xhigh in a session of its own, since its effort
-	// changed, both of which review the head.
+	// XL medium (level XL) keeps Sol xhigh, whose passing round on this head stands, and seats Opus at xhigh in a
+	// session of its own, since its effort changed, which reviews the head.
 	const resized = await quest("--root", s.repo, "review", "--json", "--size", "XL");
 	expect(resized.code, resized.stderr).toBe(0);
 	const grown: Round[] = JSON.parse(resized.stdout).rounds;
 	expect(grown.map((round) => [round.model, round.seat ?? "pick", round.unchanged ?? false])).toEqual([
-		["gpt-6.2-astra", "pick", false],
+		["gpt-6.2-sol", "pick", true],
 		["claude-opus-5-5", "second", false],
 	]);
 	expect(grown[1]).toMatchObject({ size: "XL", sizeFrom: "--size" });
@@ -436,7 +436,7 @@ fakes("the PR's Models record sizes the review and names its latest writer", asy
 	const pull: FakePull = { number: 7, body: body("- Size: L", fable) };
 	onGitHub(s.repo, [pull]);
 	try {
-		// Flags override the record: XS low is level XXS, whose every model reviews at medium. Each run below reviews at a higher level, since a branch's level never lowers.
+		// Flags override the record: XS low is level XS, whose every model reviews at medium. Each run below reviews at a higher level, since a branch's level never lowers.
 		const flagged = await quest("--root", s.repo, "review", "--size", "XS", "--exclude-model", "x");
 		expect(flagged.stderr).toBe(OVERRIDDEN);
 		expect(flagged.stdout).toMatch(/^size XS --size\n[\s\S]*\nreviewer \S+ \S+ medium\n/);

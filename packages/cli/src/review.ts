@@ -30,8 +30,9 @@ import { basename, dirname, isAbsolute, join, posix, relative, resolve } from "n
 import { TomlError, parse as parseToml } from "smol-toml";
 
 import {
-	LEVELS,
-	type Level,
+	SIZES,
+	type Size,
+	storedSize,
 	ALWAYS_HIGH,
 	type FindingOutcome,
 	heldHigh,
@@ -43,8 +44,6 @@ import {
 	holds as epicHolds,
 	isQuest,
 	permanent,
-	SIZES,
-	type Size,
 	TIERS,
 	type Tier,
 	type PassedReason,
@@ -180,7 +179,7 @@ export interface Skip extends Model {
 /** Too few of a level's eligible reviewers could run to fill its seats, each out for the reason `skipped` names. */
 export class ReviewOutageError extends Error {
 	constructor(
-		level: Level,
+		level: Size,
 		readonly skipped: Skip[],
 		messages: string[],
 	) {
@@ -432,7 +431,7 @@ export function authored(choice: Choice, latest?: string): (entry: Model) => boo
  * harness and effort; one it does not runs at that first entry's. An override never brings back an avoided model.
  */
 export function pickReviewer(
-	level: Level,
+	level: Size,
 	choice: Choice,
 	avoided: (entry: Model) => boolean,
 ): { picked: ReviewModel; at: number } {
@@ -471,7 +470,7 @@ interface Lineup {
  * `--effort` names first, in place of the entry it stands in for; or the ladder as it is. Too few models left once the
  * avoided ones are, to fill its seats, is a usage error.
  */
-function seating(level: Level, choice: Choice, avoided: (entry: Model) => boolean): Lineup {
+function seating(level: Size, choice: Choice, avoided: (entry: Model) => boolean): Lineup {
 	const ladder = REVIEWS[level];
 	const lineup = ((): Lineup => {
 		if (choice.harness !== undefined) {
@@ -724,7 +723,7 @@ export interface Reviewed {
 	tallies: Tally[];
 	risk: Risk;
 	/** The level the run reviewed at: the size moved by the risk, or the branch's earlier level, which never lowers. */
-	level: Level;
+	level: Size;
 	/** The rungs this PR's draw moved its level from the size and risk's, before the level's floor holds it. */
 	explored: Shift;
 	/** The level's reviewers passed over before the last one seated, since they could not run, in the ladder's order. */
@@ -853,7 +852,7 @@ export async function savedReview(
 	baseSha: string,
 	pull: PostedOn | undefined,
 	merged: ReviewDependencies["merged"],
-): Promise<{ level: Level | null; rounds: string | null }> {
+): Promise<{ level: Size | null; rounds: string | null }> {
 	let state: State | undefined;
 	try {
 		state = savedState(sessionFile(common, branch), undefined);
@@ -904,7 +903,7 @@ interface State {
 	 * last reviewed, and the open PR it reviewed, if any: a later PR from a branch of the same name that
 	 * starts over from the base starts over here too.
 	 */
-	floor: { level: Level; head: string; pull?: PostedOn };
+	floor: { level: Size; head: string; pull?: PostedOn };
 	/**
 	 * The outcomes a failed post carried, for the next post: kept for the branch rather than a session, so a run that
 	 * drops sessions, as `--new` or a changed pick does, still posts them.
@@ -951,7 +950,7 @@ interface Session {
 	rounds: {
 		head: string;
 		mergeBase: string;
-		level: Level;
+		level: Size;
 		alone?: true;
 		findings: Finding[];
 		notes?: Finding[];
@@ -3345,6 +3344,13 @@ function pendingOutcomes(value: unknown): boolean {
  */
 export function parseState(value: unknown): State {
 	const state = value as Partial<State> | null;
+	// State saved before XXS and XXL were retired keeps its floor, checkpoint lock, and history.
+	if (typeof state?.floor === "object" && state.floor !== null)
+		state.floor.level = storedSize(state.floor.level) as Size;
+	for (const session of Array.isArray(state?.sessions) ? state.sessions : [])
+		for (const round of Array.isArray(session?.rounds) ? session.rounds : [])
+			if (typeof round === "object" && round !== null && "level" in round)
+				round.level = storedSize(round.level) as Size;
 	const valid =
 		typeof state === "object" &&
 		state !== null &&
@@ -3400,7 +3406,7 @@ export function parseState(value: unknown): State {
 				["model", "paths"].includes(state.classified.value.by?.kind))) &&
 		typeof state.floor === "object" &&
 		state.floor !== null &&
-		LEVELS.includes(state.floor.level) &&
+		SIZES.includes(state.floor.level) &&
 		typeof state.floor.head === "string" &&
 		(state.floor.pull === undefined || postedOn(state.floor.pull)) &&
 		(state.override === undefined ||
@@ -3875,7 +3881,7 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 		: held !== null
 			? { ...earlier, lockedAtRound: null, unlockedUntilRound: held + 2 }
 			: earlier;
-	const floor = prior?.floor.level ?? LEVELS[0];
+	const floor = prior?.floor.level ?? SIZES[0];
 	const floorPull = pull ?? prior?.floor.pull;
 	const sessions = options.fresh || prior === undefined ? [] : prior.sessions;
 	// The last run numbered each session's findings after those of the sessions before it.
@@ -4051,7 +4057,7 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 		// run that raised the floor, never reviewed the head with that seat.
 		const below = accepting
 			.map((session) => session.rounds.at(-1)!)
-			.find((round) => round.alone !== true && LEVELS.indexOf(round.level) < LEVELS.indexOf(needed));
+			.find((round) => round.alone !== true && SIZES.indexOf(round.level) < SIZES.indexOf(needed));
 		if (below !== undefined)
 			throw new ReviewInputError(
 				`a head at level ${needed} was last reviewed at level ${below.level}; review it again before its findings are accepted`,
@@ -4414,7 +4420,7 @@ function closedOutcomes(rounds: Round[], at: PostedOn): FindingOutcome[] {
  */
 async function crossCheck(
 	shared: Pick<Shared, "root" | "branch" | "base" | "change" | "files" | "rules" | "dir" | "env" | "queued"> & {
-		level: Level;
+		level: Size;
 		signal: AbortSignal | undefined;
 		/** Keeps a turn's session for `quest usage`, which adds its branch and PR. */
 		keep: (session: Omit<KeptSession, "branch" | "pull">) => void;
@@ -4839,7 +4845,7 @@ interface Shared {
 	root: string;
 	branch: string;
 	/** The level the run seats from, which `--accept` later checks each round against. */
-	level: Level;
+	level: Size;
 	alone: boolean;
 	base: Round["base"];
 	sized: { size: Size; from: string };
@@ -5172,7 +5178,7 @@ export function roundLines({
 		...classified.usage.map((u) => `usage ${u.turn} input ${u.input} cached ${u.cached} output ${u.output}`),
 		// Held when an earlier head of the branch reviewed higher than this one's size, risk, and draw reach.
 		`level ${level}${shifted(reviewLevel(sized.size, risk.tier), explored) === level ? "" : " held"}`,
-		// Only a draw that moved the level, past the XXS..XXL clamp.
+		// Only a draw that moved the level, past the XS..XL clamp.
 		...(shifted(reviewLevel(sized.size, risk.tier), explored) === reviewLevel(sized.size, risk.tier)
 			? []
 			: [`explored ${explored > 0 ? "+" : ""}${explored}`]),

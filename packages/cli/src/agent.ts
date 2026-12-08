@@ -33,7 +33,7 @@ import { constants, tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import type { Arm, Level, PassedReason, Routing } from "@kixel-ai/quest-core/core";
+import type { Arm, Size, PassedReason, Routing } from "@kixel-ai/quest-core/core";
 import { admission, processAdmission } from "./admission";
 import { processStart } from "./gate";
 import { discoveryEnv, git } from "./git";
@@ -68,7 +68,7 @@ export interface Launch {
 
 /** What a start names of its routing: the size whose list ranked its entry, and its writer A/B arm and cohort. */
 export interface Routed {
-	size: Level;
+	size: Size;
 	arm: Arm | null;
 	cohort: string | null;
 }
@@ -771,8 +771,8 @@ export function savedAgySessions(root: string, since: number): SavedAgySession[]
  * as another quest in a reused checkout, is another dispatch, so each starts afresh. The branch is read when an entry
  * falls, so a session that claimed its quest before falling leaves it to the next start on that claim.
  */
-function passedOver(deps: AgentDependencies, worktree: string, size: Level): Passed[] {
-	const kept = load<{ size: Level; branch: string | null; passed: Passed[] }>(passedPath(deps, worktree));
+function passedOver(deps: AgentDependencies, worktree: string, size: Size): Passed[] {
+	const kept = load<{ size: Size; branch: string | null; passed: Passed[] }>(passedPath(deps, worktree));
 	return kept?.size === size && kept.branch === branchOf(worktree) ? kept.passed : [];
 }
 

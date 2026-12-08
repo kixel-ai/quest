@@ -10,8 +10,8 @@ import { Argument, Command, CommanderError, InvalidArgumentError, Option } from 
 
 import { description } from "../../../package.json";
 import {
-	LEVELS,
-	type Level,
+	SIZES,
+	type Size,
 	AUDITS,
 	type Blocker,
 	type Doc,
@@ -33,8 +33,6 @@ import {
 	renderBlocker,
 	FINDERS,
 	type Finder,
-	SIZES,
-	type Size,
 	size,
 	unblocked,
 	waiting,
@@ -1905,9 +1903,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				activeArms.map(([size, arms]) => `${size} B ${entryText(arms.B)}`).join("; ") +
 				"."
 			: " No writer A/B is running.";
-	const groupLevels = (listFor: (level: Level) => readonly Model[]) => {
-		const groups: { levels: Level[]; list: string }[] = [];
-		for (const level of LEVELS) {
+	const groupLevels = (listFor: (level: Size) => readonly Model[]) => {
+		const groups: { levels: Size[]; list: string }[] = [];
+		for (const level of SIZES) {
 			const list = listFor(level).map(entryText).join(", then ");
 			const last = groups.at(-1);
 			if (last?.list === list) last.levels.push(level);
@@ -1918,7 +1916,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			.join("; ");
 	};
 	const advisorLevels = groupLevels((level) => ADVICE[level].models);
-	const reviewLevels = LEVELS.map((level) => `${level} ${REVIEWS[level].models.map(entryText).join(" + ")}`).join(
+	const reviewLevels = SIZES.map((level) => `${level} ${REVIEWS[level].models.map(entryText).join(" + ")}`).join(
 		"; ",
 	);
 	program
@@ -1928,9 +1926,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			"Print the ranked entries for a role and size, the same for every repository unless its AGENTS.md " +
 				"names others. Roles: code (default, sizes XS-XL: " +
 				SIZES.map((size) => `${size} ${WRITERS[size].map(entryText).join(", then ")}`).join("; ") +
-				"); review (levels XXS-XXL; all listed seats run together: " +
+				"); review (all listed seats run together: " +
 				reviewLevels +
-				"); advice (levels XXS-XXL, used by quest advise, audits, and thinking/planning quests: " +
+				"); advice (used by quest advise, audits, and thinking/planning quests: " +
 				advisorLevels +
 				"). A spawn starts a quest on the first entry of its role (code or advice) that can run, as quest unblocked --json lists them, and an " +
 				"iterate continues a PR on its role's list's first entry that can run, whichever model wrote it, passing over " +
@@ -1942,9 +1940,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"and refuses a cohort that has ended. Prints harness, model, and effort per line, tab-separated; " +
 				"--json prints an array of {harness, model, effort} objects.",
 		)
-		.addArgument(
-			new Argument("<size>", "The work's size (XS-XL for code, XXS-XXL for review and advice)").choices(LEVELS),
-		)
+		.addArgument(new Argument("<size>", "The work's size, or the review level").choices(SIZES))
 		.addOption(
 			new Option("--role <role>", "Model list to print: code, review, or advice")
 				.choices(MODEL_ROLES)
@@ -1957,20 +1953,17 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		)
 		.option("--cohort <cohort>", "The writer A/B cohort the PR's first Implementer line names, with --arm")
 		.option("--json", "Print a JSON array")
-		.action((level: Level, options: { role: ModelRole; arm?: Arm; cohort?: string; json?: boolean }) => {
+		.action((size: Size, options: { role: ModelRole; arm?: Arm; cohort?: string; json?: boolean }) => {
 			if ((options.arm === undefined) !== (options.cohort === undefined))
 				throw new UsageError("give --arm and --cohort together");
 			if (options.arm !== undefined && options.role !== "code")
 				throw new UsageError("--arm and --cohort apply only to --role code");
 			let entries: readonly Model[];
 			if (options.role === "review") {
-				entries = REVIEWS[level].models;
+				entries = REVIEWS[size].models;
 			} else if (options.role === "advice") {
-				entries = ADVICE[level].models;
+				entries = ADVICE[size].models;
 			} else {
-				if (!(SIZES as readonly string[]).includes(level))
-					throw new UsageError(`code models are sized ${SIZES.join(", ")}, not ${level}`);
-				const size = level as Size;
 				entries = WRITERS[size];
 				if (options.arm !== undefined) {
 					const arms = ARMS[size] ?? (activeArms.length === 1 ? activeArms[0]![1] : undefined);
@@ -2477,7 +2470,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			else for (const line of messageLines(found)) print(line);
 		});
 
-	const reviewers = LEVELS.map((level) => {
+	const reviewers = SIZES.map((level) => {
 		const named = REVIEWS[level].models.map((e) => `${e.harness} ${e.model} ${e.effort}`);
 		return `${level}: ${named.join(" + ")}`;
 	}).join("; ");
@@ -2500,7 +2493,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.summary("Have a model no weaker than the latest writer review the committed branch, read-only")
 		.description(
 			"Review the checkout's committed branch against its base with reviewers picked by its review level, never one " +
-				`weaker than the model that changed it last, which may review its own work. The level is the size, one step down for a low risk tier and one up for high, from XXS to XXL, moved one more down for a quarter of PRs and one up for another quarter, drawn from a hash of the PR so every round of it draws the same, which the report names on an explored line, and never lower than an earlier run on the same work reviewed at (the same PR, or a head descending from the one it reviewed, unless that PR merged and this is another), whatever a later head classifies at or an override says. Each level seats two reviewers of different families, one Codex and one Claude, with no fallback (harness, model, effort): ${reviewers}. ` +
+				`weaker than the model that changed it last, which may review its own work. The level is the size, one step down for a low risk tier and one up for high, from XS to XL, moved one more down for a quarter of PRs and one up for another quarter, drawn from a hash of the PR so every round of it draws the same, which the report names on an explored line, and never lower than an earlier run on the same work reviewed at (the same PR, or a head descending from the one it reviewed, unless that PR merged and this is another), whatever a later head classifies at or an override says. Each level seats two reviewers of different families, one Codex and one Claude, with no fallback (harness, model, effort): ${reviewers}. ` +
 				"A Git older than 2.41, which has no --attr-source to keep the head's .gitattributes from hiding its hunks from the classifier and reviewers, is a usage error, except under --accept. A reviewer that cannot run, as its CLI or provider reports before any " +
 				"finding is saved, fails the run as an outage: a CLI that is not installed, " +
 				"logged out, or has its login rejected, or sent to a gateway with no credential or one it cannot reach, or a model at its usage limit. " +
@@ -2610,7 +2603,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"A round's finding count counts its open findings, which alone are numbered, adding closed and the count the tiebreaker closed. A run that cross-checked prints a crosscheck line per seat (harness, model, effort, agreed and refuted counts, or failed and why, when a failed turn or unusable reply leaves its peer's findings open), a skipped tiebreaker line per tiebreaker that could not run, a tiebreaker line, a ruling line per disputed finding with its refutation and ruling, a recommendation line when the tiebreaker suggests a simplification or alternative, and a redesign line when flagged. " +
 				"`next respond` to fix or refute the findings, or `next done`, and for --accept `next done` or `next stop`. A reply without a valid score " +
 				"fails as any malformed reply does. --json prints " +
-				"one object: `rounds`, one per reviewer, `tallies`, every reviewer's findings across the branch's rounds, `risk`, the head's tier with its classification, `level`, `explored`, the PR's draw (-1, 0, or 1) before the XXS..XXL clamp and the level's floor, `skipped`, empty since a reviewer that cannot run fails the run, `tiebreak`, the cross-check and rulings or null, `accepted`, the maintainer's reason under --accept or null, `record`, and `next`.\n\n" +
+				"one object: `rounds`, one per reviewer, `tallies`, every reviewer's findings across the branch's rounds, `risk`, the head's tier with its classification, `level`, `explored`, the PR's draw (-1, 0, or 1) before the XS..XL clamp and the level's floor, `skipped`, empty since a reviewer that cannot run fails the run, `tiebreak`, the cross-check and rulings or null, `accepted`, the maintainer's reason under --accept or null, `record`, and `next`.\n\n" +
 				"When quest runs from the source of the checkout it judges (bun packages/cli/src/bin.ts, or a build there), the round still runs but posts nothing and sets no status: it prints `record skipped: ...` " +
 				"telling you to rerun with an installed quest, and `next stop` where the round found nothing to fix, so a PR can exercise its own review changes without marking itself reviewed.\n\n" +
 				"A fork's own PR can record with a GitHub status alone, and a caller who cannot push to the repository needs no Kixel Quest sign-in and skips recording unless Kixel Quest serves the repository to them. Other recording runs check Kixel Quest sign-in (quest login) and repository coverage before any reviewer runs. " +
@@ -2915,7 +2908,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.option("--limit <text>", "An explicit limit the request you work on states, such as fix the packaging only")
 		.addOption(
 			new Option("--harness <name>", "The only advisor to ask, at the PR's level").choices([
-				...new Set(LEVELS.flatMap((level) => ADVICE[level].models.map((e) => e.harness))),
+				...new Set(SIZES.flatMap((level) => ADVICE[level].models.map((e) => e.harness))),
 			]),
 		)
 		.option("--model <model>", "Model --harness's advisor runs instead")
