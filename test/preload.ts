@@ -24,9 +24,6 @@ for (const name of ["QUEST_INGEST_URL", "QUEST_INGEST_TOKEN", "QUEST_QUERY_TOKEN
 }
 process.env.CLAUDE_CODE_SESSION_ID = "";
 process.env.CODEX_THREAD_ID = "";
-// A configured Kixel Quest query token would send reviews' writer reads to the developer's server.
-process.env.QUEST_QUERY_TOKEN = "";
-process.env.QUEST_INGEST_URL = "";
 process.env.QUEST_CLAUDE_SESSION = "";
 
 // Registered before test/state.ts's and test/budget.ts's hooks, which Bun runs in registration order, so a test's

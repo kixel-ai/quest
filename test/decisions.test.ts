@@ -517,7 +517,7 @@ test("firstSent keeps each decision's PR, load, arm, and rules as first sent", (
 		[later],
 		"implementing",
 		{},
-		{ record: record("implementing", [7]), pulls: [pull(7, "")], rulesVersion: "v2" },
+		{ record: record("implementing", [7], null, "v2"), pulls: [pull(7, "")] },
 	);
 	// Read without keeping changes nothing on disk.
 	expect(firstSent(resend, dir, false)[1]).toMatchObject({ load: { waiting: 0 }, rulesVersion: "v2" });

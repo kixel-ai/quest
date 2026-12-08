@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 
 import { iterateEntry, knownWriters, readPullWriters } from "../../cli/src/writers";
-import { insert } from "../src/clickhouse";
+import { insert } from "../src/shared/clickhouse";
 import { routes } from "../src/main";
 import { DATABASE, READONLY_USER, migrate } from "../src/migrate";
 import { ingestTokens, tokenDigests } from "../src/auth";
@@ -112,7 +112,7 @@ test("a PR's writers are every model its writing sessions spent on, with its fir
 	// Opus's 4 outspends the half of Sol's 6 that PR 5 shares with PR 6.
 	expect(writers).toEqual({ models: ["claude-opus-5-5", "gpt-6.2-sol"], arm: "B", cohort: "m-writer-effort" });
 	// An iterate after a resize keeps the arm's entry while its cohort runs.
-	expect(iterateEntry("XS", writers!)).toEqual({
+	expect(iterateEntry(writers!)).toEqual({
 		harness: "claude",
 		model: "claude-opus-5-5",
 		effort: "medium",
