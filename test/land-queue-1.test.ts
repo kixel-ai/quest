@@ -520,13 +520,13 @@ describe.skipIf(process.platform === "win32")("the watcher's own queue", () => {
 		);
 	});
 
-	test("drops a pick's list links to a quest the base finished, in the tested and the landed head", async () => {
+	test("drops a pick's list links to a quest the base finished and unlinks its prose ones, in the tested and the landed head", async () => {
 		const { forge, pass } = setup();
 		forge.advance({ "quest/m0/launch.md": LAUNCH(["a", "b"]), "quest/m0/b.md": QUEST("B") });
 		const pull = forge.pull("Plan c", {
 			"quest/m0/launch.md": LAUNCH(["a", "b", "c"]),
 			"quest/m0/c.md": `${QUEST("C")}\n## Required\n\n- [B](/quest/m0/b.md) - b first\n`,
-			"quest/m0/a.md": `${QUEST("A")}\n## Related\n\n- [B](/quest/m0/b.md) - b\n- [C](/quest/m0/c.md) - c\n`,
+			"quest/m0/a.md": `${QUEST("A")}\n## Plan\n\nAfter [B](/quest/m0/b.md).\n\n## Related\n\n- [B](/quest/m0/b.md) - b\n- [C](/quest/m0/c.md) - c\n`,
 		});
 		const pin = pull.head!;
 		// The base finishes b after the PR was queued, leaving both of its links to b dangling.
@@ -535,10 +535,10 @@ describe.skipIf(process.platform === "win32")("the watcher's own queue", () => {
 		expect(await pass()).toEqual(["building 1"]);
 		report(forge, 1, "SUCCESS");
 		expect(await pass()).toEqual(["landed 1"]);
-		// c is no longer blocked, and a keeps its other link.
+		// c is no longer blocked, and a keeps its other link and its prose's text.
 		expect(git(forge.origin, "show", "main:quest/m0/c.md")).toBe(QUEST("C").trim());
 		expect(git(forge.origin, "show", "main:quest/m0/a.md")).toBe(
-			`${QUEST("A")}\n## Related\n\n- [C](/quest/m0/c.md) - c`,
+			`${QUEST("A")}\n## Plan\n\nAfter B.\n\n## Related\n\n- [C](/quest/m0/c.md) - c`,
 		);
 		expect(git(forge.origin, "show", "-s", "--format=%P", pull.head!)).toBe(`${pin} ${base}`);
 		expect(git(forge.origin, "show", "-s", "--format=%B", pull.head!)).toContain(

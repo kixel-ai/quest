@@ -5,7 +5,18 @@
 // dependency graph. Anything else that mentions a path is prose, which the
 // caller reports rather than rewriting.
 
-import { type Doc, type Entry, type Heading, PARKED, has, holds, parse, rooted, withoutFragment } from "./doc";
+import {
+	type Doc,
+	type Entry,
+	type Heading,
+	type Link,
+	PARKED,
+	has,
+	holds,
+	parse,
+	rooted,
+	withoutFragment,
+} from "./doc";
 import { HEADINGS, LIST_SECTIONS, finishedMilestone } from "./rules";
 
 /** One quest document as loaded: its repository-relative path and source text. */
@@ -104,7 +115,8 @@ function following(doc: Doc, heading: Heading): Heading[] {
 
 /**
  * Drop every list entry, in a list section other than `Parked`, that opens
- * with a link to a deleted document, and a section heading left with no entries. Then drop
+ * with a link to a deleted document, and a section heading left with no entries;
+ * any other link to a deleted document becomes its plain text. Then drop
  * every `Required` link to a finished milestone, whether this removal emptied
  * it or the link was already stale, and every epic's `Required` link to a
  * quest it holds, which it already waits for, repeating until nothing changes
@@ -143,7 +155,31 @@ export function remove(sources: Source[], deleted: (path: string) => boolean): M
 			progress = true;
 		}
 	}
+	for (const [path, text] of texts) {
+		const unlinked = unlink(text, parse(path, text), (link) => {
+			const target = rooted(link.target);
+			return target !== null && deleted(target);
+		});
+		if (unlinked === null) continue;
+		texts.set(path, unlinked);
+		changed.add(path);
+	}
 	return new Map([...changed].map((path) => [path, texts.get(path)!]));
+}
+
+/**
+ * `doc` with each link `unlinking` accepts replaced by its text as written, or `null` if it has
+ * none. A `Parked` item's opening link stays, as in `remove`.
+ */
+function unlink(text: string, doc: Doc, unlinking: (link: Link) => boolean): string | null {
+	const edits = new Map<number, { length: number; text: string }>();
+	for (const link of doc.links) {
+		if (link.section === PARKED && link.position === "entry") continue;
+		if (!unlinking(link)) continue;
+		const [start, end] = link.range;
+		edits.set(start, { length: end - start, text: text.slice(link.label[0], link.label[1]) });
+	}
+	return edits.size === 0 ? null : splice(text, edits);
 }
 
 /** `doc` without the list entries `dropping` accepts, or `null` if it has none. */

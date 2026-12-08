@@ -493,12 +493,13 @@ quest rm -r quest/m1/drain
 
 `mv` rewrites every root-absolute link to the moved path, and to everything
 under a moved epic. `rm` drops each `Required`, `Related`, or `Closes` entry
-that links to what it deleted, and the heading if that was the last entry.
+that links to what it deleted, and the heading if that was the last entry,
+and turns any other link to it, such as one in prose, into its plain text.
 It also drops every `Required` link to a finished milestone, including one it
 just finished, and every epic's `Required` link to a quest in its own folder.
 Both stage the change, except edits to untracked drafts, print one line per
 file (`R from -> to`, `D path`, or `M path`), and report on stderr any other
-mention of the path, such as prose or files outside `quest/`, without editing
+mention of the path, such as plain text or files outside `quest/`, without editing
 it. They run `quest check` on the result and exit 1 if it fails, for example
 when a quest moved into a folder with no README.
 
@@ -560,13 +561,14 @@ finished, which `quest check` then flags. `quest check --fix` drops every
 `Required`, `Related`, or `Closes` entry linking to a quest deleted in the
 history of `HEAD`, and of `MERGE_HEAD` during a merge, that the working tree
 lacks, and every epic's `Required` entry naming a quest in its own folder,
-which the epic already waits for, and prints `M path` for each edited
-document. That part also migrates a tree from before epics stopped listing
+which the epic already waits for, turns any other link to such a deleted
+quest, such as one in prose, into its plain text, and prints `M path` for each
+edited document. That part also migrates a tree from before epics stopped listing
 their children. It then promotes a section heading written below `##` to `##`
 where nothing but its own content follows it before the next `##` heading, and
 no `##` section of that name exists. It leaves the edits unstaged and refuses
 while a quest file has unresolved conflicts. A quest moved rather than deleted,
-a link that never named a quest, a link in prose, and any other misleveled
+a link that never named a quest, and any other misleveled
 heading stay for `quest check` to report.
 
 ## Wait for pull request activity
@@ -1296,10 +1298,13 @@ conflict in `flake.nix` the fixer resolved: those never land automatically.
 
 Every base the watcher merges into a PR head, for a conflict's clean merge or an
 own-queue build, drops each `Required`, `Related`, or `Closes` entry linking to
-a quest the base deleted since the PR branched, as `quest rm` would have. The PR
-wrote that link while the quest was open, so the base finishing it is no fault
-of the PR's. A quest the base moved is a rename, not a deletion, and a link in
-prose stays.
+a quest the base deleted since the PR branched, and turns any other link to it
+into its plain text, as `quest rm` would have. The PR wrote that link while the
+quest was open, so the base finishing it is no fault of the PR's. A quest the
+base moved is a rename, not a deletion. A build GitHub's queue failed with
+`link does not resolve` in its log gets the same merge of the base it was built
+on before any fixer: when that merge edits a link, the merged head goes back to
+the queue with no fixer round.
 
 The App key stays on the host, in `$CREDENTIALS_DIRECTORY/github-app-key` or a
 file named by `QUEST_LAND_KEY`, never in argv, where `/proc` would show it. Remote fetches and `ls-remote` use a separate repository-scoped installation

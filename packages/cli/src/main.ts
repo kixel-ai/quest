@@ -623,11 +623,12 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"With --fix, first drop every Required, Related, or Closes entry that links to a quest deleted in " +
 				"the history of HEAD, and of MERGE_HEAD during a merge, that the working tree lacks, as quest rm " +
 				"does, such as the quests a merged base finished, and every epic's Required entry naming a quest in " +
-				"its own directory, which the epic already waits for, with any heading left empty. It then promotes a " +
+				"its own directory, which the epic already waits for, with any heading left empty, and turns any other " +
+				"link to such a deleted quest, such as one in prose, into its plain text. It then promotes a " +
 				"section heading written below ## to ## where nothing but its own content follows it before the next " +
 				"## heading, and no ## section of that name exists. It prints M for each edited document and leaves " +
 				"the edits unstaged. A quest moved rather than deleted, a link that never " +
-				"named a quest, and a link in prose stay for the check to report. Refuses outside a git work tree " +
+				"named a quest stay for the check to report. Refuses outside a git work tree " +
 				"and while a quest file has unresolved conflicts.",
 		)
 		.option(
@@ -3019,7 +3020,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.summary("Delete a quest or epic and drop the links to it")
 		.description(
 			"Delete a quest, or an epic and the quests under it, with git rm, and drop every Required, Related, " +
-				"or Closes entry that links to it, with any heading left empty. It also drops every Required link to a " +
+				"or Closes entry that links to it, with any heading left empty, and turns any other link to it into its " +
+				"plain text. It also drops every Required link to a " +
 				"finished milestone, one whose directory holds no other quest and whose README has no Required left, " +
 				"and every epic's Required entry naming a quest in its own directory. The change is staged, except edits " +
 				"to untracked drafts.\n\n" +
@@ -3028,7 +3030,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"other quest and its README has no claim branch or open PR on origin or its upstream. Only quest documents git " +
 				"tracks are deleted: an epic's other tracked files and its untracked drafts stay, each named on stderr, " +
 				"and an untracked draft alone is refused.\n\n" +
-				"Prints D for each deleted quest and M for each edited document. Mentions that are not list entries, " +
+				"Prints D for each deleted quest and M for each edited document. Mentions that are not links, " +
 				"or are outside quest/, are reported on stderr and left alone. Runs quest check on the result and " +
 				"exits 1 if it fails.",
 		)

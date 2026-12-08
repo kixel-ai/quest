@@ -133,7 +133,10 @@ export interface Removal {
 	failure?: QueueFailure;
 	/** What the fixer step made of a `fix` verdict; unset while it waits for one. */
 	taken?: string;
-	/** For a conflict: the base the quest merge driver could not merge, retried only once the base moves. */
+	/**
+	 * The base whose merge left a conflict, or a failed build's dangling link, for the fixer: the quest merge driver
+	 * could not merge it, or merged it dropping no link. Retried only once the base moves.
+	 */
 	unmerged?: string;
 	/** For a failed build: the failure its runner reported before any of its code ran, which needs no fixer. */
 	runner?: RunnerFailure;

@@ -2,7 +2,7 @@
 // the background and re-enqueued at the back of the queue, or handed back to a person.
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
-import { type LandingReceipt, Refusal } from "@kixel-ai/quest-core/core";
+import { DANGLING, type LandingReceipt, Refusal } from "@kixel-ai/quest-core/core";
 import {
 	GitHub,
 	type GitHubDependencies,
@@ -543,8 +543,12 @@ async function take(
 		mark(`runner watch-${name}.json`);
 		return `runner ${number}`;
 	}
-	// Without a fixer slot, only a conflict's merge with a base it was not yet tried on can go ahead.
-	if (!slot && !(conflict && removal.unmerged !== base.sha)) return undefined;
+	// A build `quest check` failed on a dangling link may only lack the merge of its base, which drops the links
+	// to quests that base finished, as the quest merge driver's merge does, needing no fixer.
+	const relink = !conflict && removal.unmerged !== base.sha && readFileSync(removal.log, "utf8").includes(DANGLING);
+	// Without a fixer slot, only a base merge not yet tried on that base can go ahead.
+	const merging = (conflict || relink) && removal.unmerged !== base.sha;
+	if (!slot && !merging) return undefined;
 	// The round begins its pick's history, unless it continues that pick.
 	if (history(state, number)?.pick !== entry.enabledAt)
 		save(historyPath(state, number), { pick: entry.enabledAt, rounds: [] } satisfies History);
@@ -561,46 +565,48 @@ async function take(
 		...tags,
 	]);
 	let log = removal.log;
-	if (conflict) {
+	const path = join(state, `conflict-${number}-${base.sha.slice(0, 12)}.log`);
+	if (merging) {
 		const name = `job-${Date.now().toString(36)}-${number}`;
-		const path = join(state, `conflict-${number}-${base.sha.slice(0, 12)}.log`);
-		if (removal.unmerged !== base.sha) {
-			const merged = mergeBase(context.root, removal.head, base.sha);
-			if ("head" in merged) {
-				const job: WatchJob = {
-					checkout: "",
-					started: deps.now(),
-					repository,
-					base,
-					entry,
-					dropped: removal.at,
-					reason: "merge_conflict",
-					log: removal.log,
-					failure: conflictFailure(base.sha),
-					merged: true,
-					result: {
-						number,
-						action: "fixed",
-						head: merged.head,
-						reason: `merged ${base.ref} at ${base.sha} with the quest merge driver`,
-						agent: MERGER,
-					},
-				};
-				save(join(state, `watch-${name}.json`), job);
-				mark(`merged watch-${name}.json`);
-				return `merged ${number} ${merged.head}`;
-			}
+		const merged = mergeBase(context.root, removal.head, base.sha);
+		// A clean merge that drops no link leaves the failed build's link for the fixer.
+		if ("head" in merged && (conflict || merged.pruned.length > 0)) {
+			const job: WatchJob = {
+				checkout: "",
+				started: deps.now(),
+				repository,
+				base,
+				entry,
+				dropped: removal.at,
+				reason: conflict ? "merge_conflict" : "failed_checks",
+				log: removal.log,
+				failure: conflict ? conflictFailure(base.sha) : jobFailure(removal),
+				merged: true,
+				result: {
+					number,
+					action: "fixed",
+					head: merged.head,
+					reason: conflict
+						? `merged ${base.ref} at ${base.sha} with the quest merge driver`
+						: `merged ${base.ref} at ${base.sha} with the quest merge driver, dropping links to quests it finished from ${merged.pruned.join(", ")}`,
+					agent: MERGER,
+				},
+			};
+			save(join(state, `watch-${name}.json`), job);
+			mark(`merged watch-${name}.json`);
+			return `merged ${number} ${merged.head}`;
+		}
+		if (conflict && !("head" in merged))
 			writeFileSync(
 				path,
 				`The merge queue removed ${removal.url} at ${removal.head}: it conflicts with ${base.ref} at ${base.sha}, even with the quest merge driver.\n\n${merged.detail}\n`,
 				{ mode: 0o600 },
 			);
-			// The conflict stands until the base moves: retry the merge only then.
-			removal = { ...removal, unmerged: base.sha };
-			save(removalPath(state, number), removal);
-		}
-		if (existsSync(path)) log = path;
+		// The merge's outcome stands until the base moves: retry it only then.
+		removal = { ...removal, unmerged: base.sha };
+		save(removalPath(state, number), removal);
 	}
+	if (conflict && existsSync(path)) log = path;
 	if (!slot) return undefined;
 	// The fixer runs the head's checks, so a contributor's head is handed back before anything of it runs.
 	try {
