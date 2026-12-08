@@ -29,9 +29,9 @@ import {
 	type RemoteRead,
 	requiredChecks,
 	tryGit,
+	unclearedPick,
 } from "./land";
 import { LAND_CHECK } from "@kixel-ai/quest-core/github/land";
-import { contributorClearance } from "@kixel-ai/quest-core/github/review-trust";
 import { post } from "./land-fixer";
 import { gitAuthentication } from "./land-git";
 import {
@@ -519,11 +519,9 @@ class Queue {
 		);
 	}
 
-	/** Why `entry`'s pinned head may not build or land, as a contributor's no security pass clears; null when it may. */
-	async uncleared(entry: Entry): Promise<string | null> {
-		const pr = { ...this.repository, number: entry.number, base: this.base };
-		const clearance = await contributorClearance(this.github, pr, entry.approved);
-		return clearance.writer ? null : clearance.uncleared;
+	/** Why `entry`'s pinned head may not build or land, as {@link unclearedPick} says; null when it may. */
+	uncleared(entry: Entry): Promise<string | null> {
+		return unclearedPick(this.github, this.repository, this.base, entry);
 	}
 
 	/** Settle a landing GitHub refused, or one that found the pick changed. */

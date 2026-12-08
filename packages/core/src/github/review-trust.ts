@@ -552,7 +552,7 @@ export async function contributorClearance(
 	github: GitHubReader,
 	pr: PullRequest & { base: string },
 	head: string,
-): Promise<{ writer: true } | { writer: false; body: string; uncleared: string | null }> {
+): Promise<{ writer: true } | { writer: false; bot: boolean; body: string; uncleared: string | null }> {
 	const author = await pullAuthor(github, pr, pr.number);
 	if (author.writer) return { writer: true };
 	const sha = head.toLowerCase();
@@ -565,12 +565,13 @@ export async function contributorClearance(
 		pass === "clear"
 			? null
 			: pass === "failed"
-				? `its ${REVIEW_CONTEXT} status leaves a \`Security pass:\` finding open, which must be fixed and reviewed again`
+				? `its ${REVIEW_CONTEXT} status attests no clear pass, as for an open \`Security pass:\` finding, which must be fixed and reviewed again, or a run no reviewer made`
 				: pass === "stale-body"
 					? "its PR body changed since the security pass read it"
 					: `no ${REVIEW_CONTEXT} status on ${sha} itself attests a security pass${skipped.length === 0 ? "" : ` (${skipped.join("; ")})`}`;
 	return {
 		writer: false,
+		bot: author.bot,
 		body: author.body,
 		uncleared:
 			why === null

@@ -1452,7 +1452,7 @@ describe("merge --land of a high head", () => {
 			const failed = new FakePull();
 			await contributor(failed, "failed");
 			expect(await refused(land_(failed))).toBe(
-				`${URL_} head stranger cannot push to example/project, and the security pass on ${HEAD} is failed: its quest review status leaves a \`Security pass:\` finding open, which must be fixed and reviewed again; run quest review on it, then land it again`,
+				`${URL_} head stranger cannot push to example/project, and the security pass on ${HEAD} is failed: its quest review status attests no clear pass, as for an open \`Security pass:\` finding, which must be fixed and reviewed again, or a run no reviewer made; run quest review on it, then land it again`,
 			);
 			const edited = new FakePull();
 			await contributor(edited, "clear", "An earlier body.");

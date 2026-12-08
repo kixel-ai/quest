@@ -321,6 +321,7 @@ export async function land(pr: PullRequest, request: LandRequest, deps: GitHubDe
 		)
 			throw error;
 		sameClosingInput(fresh);
+		if (cleared !== undefined && fresh.body !== cleared) throw error;
 		await unsignaled(labels.github, pr, snapshot.url, sha);
 		return submit("merge");
 	}
