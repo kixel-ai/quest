@@ -1389,6 +1389,13 @@ pinned to the head, which puts the PR at the back. A writer's push, a person
 disarming auto-merge, or a hold ends a build in progress. The drop is recorded
 before any of its steps, so a restart finishes it.
 
+A build whose push GitHub Actions started no workflow run for within 5 minutes
+is pushed again as a fresh merge with a full `--timeout`, up to 2 times, apart
+from the pick's attempts and recorded in `queue.json` across restarts. After
+that the watcher warns and its `quest queue` check reports the stall, holding
+the pick rather than dropping it to the land fixer; a run that starts later gets
+a full `--timeout` from then. A failed read of the runs never counts as lost.
+
 Each pick carries an informational `quest queue` check run, never a required
 context: its position, the build in progress with a link to its run, and the
 outcome. A queue branch goes, with its unfinished runs cancelled, once its pick

@@ -71,6 +71,11 @@ const queuePrefix = (base: string) => `quest-queue/${base}/`;
 /** The branch PR `number`'s build on `base` is pushed to. */
 export const queueBranch = (base: string, number: number) => `${queuePrefix(base)}${number}`;
 
+/** Minutes a pushed build may show no workflow run before the queue counts its push as lost. */
+export const LOST_PUSH_GRACE = 5;
+/** Times the queue pushes a build again after GitHub Actions lost its push, before reporting a stall. */
+export const LOST_PUSH_RETRIES = 2;
+
 /** What the own queue needs beyond the API: the daemon's private repository, its pushes, and its reads. */
 export interface OwnQueue {
 	report?: import("./land-events").QueueReporter;
@@ -101,6 +106,11 @@ interface Build {
 	/** The base merged into the pick, as pushed to `branch`; absent for a conflict. */
 	test?: { commit: string; tree: string };
 	started: string;
+	/**
+	 * Pushes of this build GitHub Actions started no workflow run for, which the queue pushed again
+	 * apart from the pick's attempts; `stalled` once it stopped retrying and reported the stall.
+	 */
+	lost?: { pushes: number; stalled: boolean };
 	/** A drop being recorded, so a restart finishes it: the fixer's removal, and the PR's comment and its jobs. */
 	drop?: { removal: Removal; comment: string; blocks: string[] };
 }
@@ -320,7 +330,7 @@ class Queue {
 	 * the land fixer merges a conflict, push it to the pick's queue branch for the queue workflow, and
 	 * record it. A conflict the driver cannot merge drops the pick.
 	 */
-	async start(plan: Plan, entry: Entry): Promise<Build | undefined> {
+	async start(plan: Plan, entry: Entry, lost?: Build["lost"]): Promise<Build | undefined> {
 		const { root, read, token } = this.queue;
 		const build: Build = {
 			entry,
@@ -328,6 +338,7 @@ class Queue {
 			base: plan.base.sha,
 			branch: queueBranch(this.base, entry.number),
 			started: new Date(this.deps.now()).toISOString(),
+			...(lost ? { lost } : {}),
 		};
 		await read(root, ["fetch", "--quiet", "--no-tags", this.remote, plan.base.sha, entry.approved]);
 		const merged = mergeBase(root, entry.approved, plan.base.sha);
@@ -683,7 +694,37 @@ export async function ownPass(
 				build = undefined;
 				again = true;
 			} else if (status.pending.length > 0) {
-				if (deps.now() - Date.parse(build.started) >= queue.timeout * 60_000) {
+				const pushes = build.lost?.pushes ?? 0;
+				if (status.runs.length > 0 && build.lost?.stalled) {
+					// A run came after all: it gets its full timeout from now.
+					build.started = new Date(deps.now()).toISOString();
+					build.lost = { pushes, stalled: false };
+					save(buildPath(state), build);
+					own.lines.push(`recovered ${entry.number}`);
+				}
+				const elapsed = deps.now() - Date.parse(build.started);
+				if (status.runs.length === 0 && elapsed >= LOST_PUSH_GRACE * 60_000 && pushes < LOST_PUSH_RETRIES) {
+					// GitHub Actions dropped the push: push a fresh merge, which fires a new push event, with a
+					// full timeout, as no attempt of the pick's own.
+					await own.clear(build.branch);
+					own.lines.push(`repushing ${entry.number} ${pushes + 1}`);
+					build = await own.start(plan, entry, { pushes: pushes + 1, stalled: false });
+					again ||= build === undefined;
+				} else if (status.runs.length === 0 && elapsed >= LOST_PUSH_GRACE * 60_000) {
+					// No run to time out, so nothing for the land fixer: hold the pick and say why.
+					const detail = `GitHub Actions created no workflow run for \`${build.branch}\` at ${build.test!.commit} after ${pushes + 1} pushes, each given ${LOST_PUSH_GRACE} minutes.`;
+					if (!build.lost?.stalled) {
+						deps.warn(`queue stalled on ${entry.number}: ${detail}`);
+						build.lost = { pushes, stalled: true };
+						save(buildPath(state), build);
+						own.lines.push(`stalled ${entry.number}`);
+					}
+					await own.show(entry.number, entry.head, {
+						status: "in_progress",
+						title: "Stalled: no workflow run",
+						summary: `${detail} The queue holds this pull request until a run starts or the pick ends; check GitHub Actions' status and the queue workflow's triggers.`,
+					});
+				} else if (elapsed >= queue.timeout * 60_000) {
 					await own.drop(build, "checks_timed_out", await failingJobs(github, own.name, status.runs, true));
 					build = undefined;
 					again = true;
