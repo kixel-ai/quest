@@ -20,58 +20,54 @@ test("a classifier reply below its change's floor is refused", () => {
 	expect(floored({ ...reply, tier: "high" }, "medium", "the reply").tier).toBe("high");
 });
 
-fakes(
-	"the classifier sees every hunk, whatever the head's attributes and bytes say",
-	async () => {
-		const s = setup();
-		stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes the output." }));
-		stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
-		// A head that marks its source binary.
-		write(s.repo, "src/lib.ts", "export const x = 3;\n");
-		write(s.repo, ".gitattributes", "src/lib.ts -diff\n");
-		git(s.repo, "add", ".");
-		git(s.repo, "commit", "-qm", "hide the hunks");
-		const first = await quest("--root", s.repo, "review");
-		expect(first.code, first.stderr).toBe(0);
-		const [call] = classifying(s.calls());
-		expect(call!.stdin).toContain("-export const x = 1;\n+export const x = 3;");
-		expect(call!.stdin).not.toContain("Binary files");
-		// Bytes that are not UTF-8, before any NUL byte is in the diff, would decode to far more characters, so they go down the file path too.
-		writeFileSync(join(s.repo, "src/bin.ts"), Buffer.alloc(150_000, 0xff));
-		git(s.repo, "add", ".");
-		git(s.repo, "commit", "-qm", "plant invalid UTF-8");
-		expect((await quest("--root", s.repo, "review")).code).toBe(0);
-		const bin = classifying(s.calls()).at(-1)!;
-		expect(bin.stdin).not.toContain("\uFFFD");
-		expect(bin.stdin).toContain("or holds binary data");
-		// A NUL byte planted in another file, which Git calls binary itself, or a real binary keeps its bytes out of the
-		// prompt, which names the file of the whole diff instead.
-		write(s.repo, "src/nul.ts", "export const y = 1;\0\n");
-		git(s.repo, "add", ".");
-		git(s.repo, "commit", "-qm", "plant a NUL byte");
-		expect((await quest("--root", s.repo, "review")).code).toBe(0);
-		const nul = classifying(s.calls()).at(-1)!;
-		expect(nul.stdin).not.toContain("\0");
-		expect(nul.stdin).toContain("or holds binary data");
-		expect(Object.values(nul.readable!)[0]).toContain("+export const y = 1;\0");
-		// Past the budget, the prompt holds the stat and names a file of the attribute-free diff, which the turn may read.
-		write(s.repo, "src/big.ts", `${"export const z = 1;\n".repeat(11_000)}`);
-		git(s.repo, "add", ".");
-		git(s.repo, "commit", "-qm", "grow past the budget");
-		expect((await quest("--root", s.repo, "review")).code).toBe(0);
-		const big = classifying(s.calls()).at(-1)!;
-		expect(big.stdin).not.toContain("<diff>\n\n+");
-		const dir = big.argv[big.argv.indexOf("--add-dir") + 1]!;
-		const [name, patch] = Object.entries(big.readable!)[0]!;
-		expect(big.stdin).toContain(`\`${join(dir, name)}\`, which holds`);
-		expect(patch).toContain("+export const x = 3;");
-		expect(patch).toContain("+export const y = 1;\0");
-		expect(patch).toContain("+export const z = 1;");
-		// The scratch directory is gone once the classifier has answered.
-		expect(existsSync(dir)).toBe(false);
-	},
-	20_000,
-);
+fakes("the classifier sees every hunk, whatever the head's attributes and bytes say", async () => {
+	const s = setup();
+	stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It changes the output." }));
+	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
+	// A head that marks its source binary.
+	write(s.repo, "src/lib.ts", "export const x = 3;\n");
+	write(s.repo, ".gitattributes", "src/lib.ts -diff\n");
+	git(s.repo, "add", ".");
+	git(s.repo, "commit", "-qm", "hide the hunks");
+	const first = await quest("--root", s.repo, "review");
+	expect(first.code, first.stderr).toBe(0);
+	const [call] = classifying(s.calls());
+	expect(call!.stdin).toContain("-export const x = 1;\n+export const x = 3;");
+	expect(call!.stdin).not.toContain("Binary files");
+	// Bytes that are not UTF-8, before any NUL byte is in the diff, would decode to far more characters, so they go down the file path too.
+	writeFileSync(join(s.repo, "src/bin.ts"), Buffer.alloc(150_000, 0xff));
+	git(s.repo, "add", ".");
+	git(s.repo, "commit", "-qm", "plant invalid UTF-8");
+	expect((await quest("--root", s.repo, "review")).code).toBe(0);
+	const bin = classifying(s.calls()).at(-1)!;
+	expect(bin.stdin).not.toContain("\uFFFD");
+	expect(bin.stdin).toContain("or holds binary data");
+	// A NUL byte planted in another file, which Git calls binary itself, or a real binary keeps its bytes out of the
+	// prompt, which names the file of the whole diff instead.
+	write(s.repo, "src/nul.ts", "export const y = 1;\0\n");
+	git(s.repo, "add", ".");
+	git(s.repo, "commit", "-qm", "plant a NUL byte");
+	expect((await quest("--root", s.repo, "review")).code).toBe(0);
+	const nul = classifying(s.calls()).at(-1)!;
+	expect(nul.stdin).not.toContain("\0");
+	expect(nul.stdin).toContain("or holds binary data");
+	expect(Object.values(nul.readable!)[0]).toContain("+export const y = 1;\0");
+	// Past the budget, the prompt holds the stat and names a file of the attribute-free diff, which the turn may read.
+	write(s.repo, "src/big.ts", `${"export const z = 1;\n".repeat(11_000)}`);
+	git(s.repo, "add", ".");
+	git(s.repo, "commit", "-qm", "grow past the budget");
+	expect((await quest("--root", s.repo, "review")).code).toBe(0);
+	const big = classifying(s.calls()).at(-1)!;
+	expect(big.stdin).not.toContain("<diff>\n\n+");
+	const dir = big.argv[big.argv.indexOf("--add-dir") + 1]!;
+	const [name, patch] = Object.entries(big.readable!)[0]!;
+	expect(big.stdin).toContain(`\`${join(dir, name)}\`, which holds`);
+	expect(patch).toContain("+export const x = 3;");
+	expect(patch).toContain("+export const y = 1;\0");
+	expect(patch).toContain("+export const z = 1;");
+	// The scratch directory is gone once the classifier has answered.
+	expect(existsSync(dir)).toBe(false);
+});
 
 fakes("a submodule update the local git config hides still counts as a changed path", async () => {
 	const s = setup();
@@ -144,7 +140,6 @@ fakes(
 		expect(read(fresh, "since.patch")).toContain("-export const x = 3;\n+export const x = 4;");
 		expect(read(fresh, "change.patch")).toContain("+export const x = 4;");
 	},
-	20_000,
 );
 
 fakes("without a logged-in Claude Code, Codex classifies", async () => {
@@ -180,47 +175,55 @@ fakes("without a logged-in Claude Code, Codex classifies", async () => {
 	]);
 });
 
-fakes(
-	"a classifier whose turn fails on its login or usage limit, or replies unusably, passes the turn to the next",
-	async () => {
-		const s = setup();
-		stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
-		const run = async (failing: string) => {
-			stubEnv("FAKE_CLASSIFY", failing);
-			return quest("--root", s.repo, "review", "--new");
-		};
-		// An unusable reply passes the turn on too.
-		for (const failing of ["claude-rejected", "claude-limited", "claude-unusable"]) {
-			const passed = await run(failing);
-			expect(passed.code, passed.stderr).toBe(0);
-			expect(passed.stdout).toContain("classifier codex gpt-6.2-sol low thread-classify\n");
-		}
-		// With every classifier out of usage, the run fails on the limit that resets first.
-		expect(await run("claude-limited,codex-limited")).toMatchObject({
-			code: 3,
-			stdout: "",
-			stderr: `error: codex hit its usage limit; resets ${codexReset}\n`,
-		});
-		// A classifier whose CLI is not installed stands aside.
-		const path = process.env.PATH;
-		only(s, "codex");
-		expect(await run("codex-limited")).toMatchObject({ code: 3, stdout: "" });
-		stubEnv("PATH", path);
-		// Every classifier unable to run, for any mix of reasons, is an outage naming why each failed.
-		const failed = await run("claude-rejected,codex-limited");
-		expect(failed.code).toBe(3);
-		expect(failed.stderr).toMatch(
-			/^error: no classifier could set the risk tier: claude is not logged in .*; codex hit its usage limit; resets .*\n$/,
-		);
-		// A classifier that replied unusably makes it a usage error.
-		const unusable = await run("claude-unusable,codex-unusable");
-		expect(unusable.code).toBe(2);
-		expect(unusable.stderr).toBe(
-			"error: no classifier could set the risk tier: claude claude-haiku-5-5: the classifier's reply has no risk tier with a reason; codex gpt-6.2-sol: the classifier's reply is not JSON\n",
-		);
-	},
-	20_000,
-);
+/** Runs `quest review --new` in a fresh repository whose classifier turns fail as `failing` names. */
+async function classifyFailing(failing: string, harnesses?: "codex") {
+	const s = setup();
+	if (harnesses) only(s, harnesses);
+	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
+	stubEnv("FAKE_CLASSIFY", failing);
+	return quest("--root", s.repo, "review", "--new");
+}
+
+// An unusable reply passes the turn on too.
+for (const failing of ["claude-rejected", "claude-limited", "claude-unusable"]) {
+	fakes(`a classifier whose turn fails (${failing}) passes the turn to the next`, async () => {
+		const passed = await classifyFailing(failing);
+		expect(passed.code, passed.stderr).toBe(0);
+		expect(passed.stdout).toContain("classifier codex gpt-6.2-sol low thread-classify\n");
+	});
+}
+
+fakes("with every classifier out of usage, the run fails on the limit that resets first", async () => {
+	expect(await classifyFailing("claude-limited,codex-limited")).toMatchObject({
+		code: 3,
+		stdout: "",
+		stderr: `error: codex hit its usage limit; resets ${codexReset}\n`,
+	});
+});
+
+fakes("a classifier whose CLI is not installed stands aside", async () => {
+	expect(await classifyFailing("codex-limited", "codex")).toMatchObject({
+		code: 3,
+		stdout: "",
+		stderr: `error: codex hit its usage limit; resets ${codexReset}\n`,
+	});
+});
+
+fakes("every classifier unable to run, for any mix of reasons, is an outage naming why each failed", async () => {
+	const failed = await classifyFailing("claude-rejected,codex-limited");
+	expect(failed.code).toBe(3);
+	expect(failed.stderr).toMatch(
+		/^error: no classifier could set the risk tier: claude is not logged in .*; codex hit its usage limit; resets .*\n$/,
+	);
+});
+
+fakes("classifiers that all reply unusably make a usage error", async () => {
+	const unusable = await classifyFailing("claude-unusable,codex-unusable");
+	expect(unusable.code).toBe(2);
+	expect(unusable.stderr).toBe(
+		"error: no classifier could set the risk tier: claude claude-haiku-5-5: the classifier's reply has no risk tier with a reason; codex gpt-6.2-sol: the classifier's reply is not JSON\n",
+	);
+});
 
 fakes("a question no model answers usably throws with what each reply took", async () => {
 	const s = setup();

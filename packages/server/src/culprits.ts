@@ -45,6 +45,20 @@ export async function lookup(db: Connection, read: ReadPull): Promise<void> {
 	for (const { repository_id, number, installation } of missing) {
 		// One culprit that keeps failing must not starve the culprits ordered after it.
 		try {
+			// ClickHouse reads each table of a query at its own moment, so the query above can hold a reference yet miss the
+			// merged pulls row written before it. This query starts after that one ended, so it sees every such row.
+			const [merged] = await rows<{ merged: number }>(
+				db,
+				`SELECT count() AS merged FROM v_pulls
+				WHERE repository_id = {repository:UInt64} AND number = {number:UInt32} AND state = 'merged'`,
+				{
+					param_repository: String(repository_id),
+					param_number: String(number),
+					output_format_json_quote_64bit_integers: "0",
+				},
+			);
+			if (merged === undefined) throw new Error("ClickHouse answered no count");
+			if (merged.merged > 0) continue;
 			await insert(db, "culprit_pulls", [
 				culpritRow(repository_id, number, await read(repository_id, number, installation)),
 			]);

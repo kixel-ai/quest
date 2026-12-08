@@ -34,6 +34,8 @@ import {
 	type Size,
 	storedSize,
 	ALWAYS_HIGH,
+	INSTRUCTIONS,
+	instructionPaths,
 	type FindingOutcome,
 	heldHigh,
 	highHits,
@@ -520,7 +522,8 @@ const PLAN_SECTIONS = ["Goal", "Plan"];
  * dropped, since `quest mv` rewrites links without changing any plan.
  */
 function plannedText(doc: Doc, text: string): string {
-	const lines = text.replace(/\]\([^)\s]*\)/g, "]()").split("\n");
+	// A link reads as its text, so unlinking one, as `quest rm` does for a deleted quest, changes no plan.
+	const lines = text.replace(/\[([^\]\n]*)\]\([^)\s]*\)/g, "$1").split("\n");
 	const sections = doc.headings.flatMap((heading, i) =>
 		PLAN_SECTIONS.includes(heading.text)
 			? [
@@ -3080,8 +3083,9 @@ function classifyPrompt(
 	change: Change,
 	file: { sha: string; text: string | null },
 	diff: { stat: string; patch: string | null; file: string; size: number },
-	planned: readonly string[] = [],
+	held: { planned: readonly string[]; instructions: readonly string[] },
 ): string {
+	const { planned, instructions } = held;
 	const { stat, patch, file: patchFile, size } = diff;
 	const range = `${change.mergeBase}..${change.head}`;
 	const whole = patch !== null;
@@ -3105,6 +3109,12 @@ function classifyPrompt(
 			? [
 					`It adds to plans under \`${PLANS}\`, which agents start without a person reading them, so its tier ` +
 						`is medium or high: ${planned.map(codeSpan).join(", ")}.`,
+				]
+			: []),
+		...(instructions.length > 0
+			? [
+					"It changes agent instructions, which agents load in later sessions without a person reading them, " +
+						`so its tier is medium or high: ${instructions.map(codeSpan).join(", ")}.`,
 				]
 			: []),
 	].join("\n\n");
@@ -3517,7 +3527,7 @@ export async function classify(input: Classifying): Promise<{ key: string; value
 	// And the diff's form, so a tier set from a diff the head's attributes could shape is set again, and the built-in
 	// defaults, so a release that changes them classifies every head again.
 	const { empty } = change;
-	const defaults = [ALWAYS_HIGH, PLANS];
+	const defaults = [ALWAYS_HIGH, PLANS, INSTRUCTIONS];
 	const key = digest(JSON.stringify([change.mergeBase, change.head, text, changed, empty, DIFF_FLAGS, defaults]));
 	if (input.saved?.key === key) return { key, value: { ...input.saved.value, riskFile, usage: [] } };
 	if (input.savedOnly)
@@ -3537,7 +3547,9 @@ export async function classify(input: Classifying): Promise<{ key: string; value
 	}
 	// A plan an unreviewed change adds cascades into the work agents start from it, so adding to plans is never low.
 	const planned = addedPlans(root, empty, range);
-	const floor: Tier = planned.length > 0 ? "medium" : "low";
+	// Any touch of agent instructions, a deletion or either side of a rename included, steers later sessions unreviewed.
+	const instructions = instructionPaths(changed);
+	const floor: Tier = planned.length > 0 || instructions.length > 0 ? "medium" : "low";
 
 	// With no attributes and every file as text, so the head can hide none of its hunks by marking them binary.
 	const diff = (args: string[]) => modelDiff(root, empty, [...args, range]);
@@ -3561,7 +3573,15 @@ export async function classify(input: Classifying): Promise<{ key: string; value
 		// their length, so it goes down the file path too.
 		const bytes = stat.length + size <= DIFF_BUDGET ? readFileSync(patchFile) : null;
 		const patch = bytes && !bytes.includes(0) ? text8(bytes) : null;
-		const prompt = classifyPrompt(change, { sha: baseSha, text }, { stat, patch, file: patchFile, size }, planned);
+		const prompt = classifyPrompt(
+			change,
+			{ sha: baseSha, text },
+			{ stat, patch, file: patchFile, size },
+			{
+				planned,
+				instructions,
+			},
+		);
 		answer = await ask(CLASSIFIERS, {
 			spent,
 			readable: scratch,

@@ -506,19 +506,22 @@ export async function contexts(
 }
 
 /**
- * The checks of `required` that commit `sha` failed, and those still pending or not yet reported. A queue
- * build's commit is no PR head, so the workflows a ruleset runs only on PRs are not asked of it.
+ * The checks of `required` that commit `sha` failed, and those still pending or not yet reported, and whether
+ * any of them reported on it, so an unrelated app's check never hides a push nothing built. A queue build's
+ * commit is no PR head, so the workflows a ruleset runs only on PRs are not asked of it.
  */
 export async function requiredChecks(
 	github: GitHub,
 	repository: Repository,
 	sha: string,
 	required: RequiredCheck[],
-): Promise<{ failing: string[]; pending: string[] }> {
-	return checks((await currentChecks(github, repository, sha, await contexts(github, repository, sha))).checks, {
-		checks: required,
-		workflows: [],
+): Promise<{ failing: string[]; pending: string[]; reported: boolean }> {
+	const current = (await currentChecks(github, repository, sha, await contexts(github, repository, sha))).checks;
+	const reported = current.some((context) => {
+		const name = classifyCheck(context).check.name;
+		return required.some((need) => need.name === name && (need.app === null || appOf(context) === need.app));
 	});
+	return { ...checks(current, { checks: required, workflows: [] }), reported };
 }
 
 /**
@@ -584,7 +587,8 @@ function checks(
  * quest it deletes. The PR wrote that link while the quest was open, so the base finishing it
  * leaves the link dangling through no fault of the PR, and `quest check` would reject it.
  * Deletion since the merge base tells a finished quest from a mistyped link, and a quest the base
- * moved is a rename, not a deletion. A link in prose stays, for `quest check` to report. Returns the documents it changed.
+ * moved is a rename, not a deletion. Any other link to a finished quest becomes its plain text. Returns the documents it
+ * changed.
  */
 function prune(dir: string, head: string): string[] {
 	const since = git(dir, ["merge-base", "HEAD", head]);
@@ -654,7 +658,7 @@ export function mergeBase(
 	root: string,
 	head: string,
 	base: string,
-): { head: string; tree: string } | { reason: "merge_conflict"; detail: string } {
+): { head: string; tree: string; pruned: string[] } | { reason: "merge_conflict"; detail: string } {
 	return mergeWorktree(root, base, (dir, driver) => {
 		// The driver orders the base's inserts before the PR's.
 		const result = tryGit(dir, ["-c", `merge.quest.driver=${driver}`, "merge", "--no-ff", "--no-commit", head]);
@@ -669,7 +673,7 @@ export function mergeBase(
 			input: message,
 			env: BOT,
 		});
-		return { head: commit, tree };
+		return { head: commit, tree, pruned };
 	});
 }
 

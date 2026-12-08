@@ -21,4 +21,3 @@ Decided 2026-12-08 (maintainer, /quest-run): ✅ rate both this repository's own
 ## Related
 
 - [Caused by lines carry a severity](/quest/m1/caused-by-severity.md) - would measure whether the wider high tier catches more culprits
-- [Enforce a built-in medium review floor for agent-instruction changes](/quest/m1/risk-instruction-medium-floor.md) - the independent built-in floor
