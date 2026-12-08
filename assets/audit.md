@@ -5,7 +5,7 @@ This quest stub runs the audit above. The stub's Plan holds repo-specific learni
 ## Findings
 
 - Fix mechanical or already-decided issues in this PR, and fix what let each class of finding in (fast gate check, test, simpler design, or a proposed `AGENTS.md` rule under `## Waiting`).
-- File work needing its own PR or another repository as follow-ups (as Creation says) instead of adding quests to this PR. Since runs cannot prompt, put every decision under PR `## Waiting` as a `Maintainer:` choice list with your recommendation marked.
+- Add work needing its own PR as follow-up quests in this PR (ready for verified bugs and chores, `## Waiting` for policy, API, or design decisions) and file other repositories' work as issues, as Creation says. Since runs cannot prompt, put each decision this PR's own changes need under PR `## Waiting` as a `Maintainer:` choice list with your recommendation marked.
 
 ## Next run
 

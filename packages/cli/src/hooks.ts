@@ -471,7 +471,13 @@ export function hook(
 			)
 				throw new Error("expected a PreToolUse hook's JSON input with tool_name and tool_input");
 			const root = questRoot(value.cwd);
-			if (root === null) return "";
+			if (root === null) {
+				// A call such as `quest --root <checkout> review` from outside any checkout still names its session.
+				const updatedInput = deps.codex ? undefined : claudeRoute(value);
+				return updatedInput === undefined
+					? ""
+					: JSON.stringify({ hookSpecificOutput: { hookEventName: event, updatedInput } });
+			}
 			const rules = broken({ tool: value.tool_name, input: value.tool_input, cwd: value.cwd });
 			if (rules.length === 0) {
 				if (value.tool_name === "Bash" && typeof value.tool_input.command === "string") {
@@ -722,7 +728,11 @@ function codexRoute(
 	}
 }
 
-/** Claude Bash inherits the parent ID. Append the hook's identity to a standalone routing call. */
+/**
+ * Claude Bash inherits the parent ID. Give the hook's identity to a standalone call of a command that names its own
+ * session (routing, the writer `quest implementer` prints, and the writer `quest review` stays no weaker than) as an
+ * appended `--claude-session`, so a Bash permission rule matching the command's prefix still matches it.
+ */
 function claudeRoute(value: Partial<HookInput>): Record<string, unknown> | undefined {
 	const input = value.tool_input;
 	const command = input?.command;
@@ -731,7 +741,8 @@ function claudeRoute(value: Partial<HookInput>): Record<string, unknown> | undef
 	const call = standaloneCommand(command);
 	if (!call || basename(call.argv[0]!) !== "quest") return undefined;
 	const [group, action] = questCommand(call.argv.slice(1));
-	if (group !== "records" || action !== "route") return undefined;
+	if (!((group === "records" && action === "route") || group === "implementer" || group === "review"))
+		return undefined;
 
 	const quoted = `'${session.replaceAll("'", "'\\''")}'`;
 	return { ...input, command: `${command.slice(0, call.end)} --claude-session ${quoted}${command.slice(call.end)}` };

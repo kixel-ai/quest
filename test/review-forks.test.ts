@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { chmodSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, test } from "bun:test";
 
@@ -429,7 +429,104 @@ fakes("what the branch settled without a fix reaches every later prompt, even af
 	}
 });
 
-fakes("the PR's Models record sizes the review and names its latest writer", async () => {
+fakes(
+	"a review stays no weaker than the writer Kixel Quest records and the session reviewing its own push",
+	async () => {
+		const s = setup();
+		const pull: FakePull = { number: 7, body: "Body.\n\n## Models\n\n- Size: S\n" };
+		onGitHub(s.repo, [pull]);
+		const github = globalThis.fetch;
+		const QUERY = "https://query.test";
+		let rows: object[] = [];
+		const asked: string[] = [];
+		stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
+			const url = new URL(input);
+			if (url.origin !== QUERY) return github(input, init);
+			expect(url.pathname).toBe("/api/query");
+			if (new Headers(init?.headers).get("authorization") !== "Bearer reader")
+				return new Response("unauthorized\n", { status: 401 });
+			asked.push(String(init?.body));
+			return new Response(rows.map((row) => `${JSON.stringify(row)}\n`).join(""));
+		});
+		const sonnet = ["--root", s.repo, "review", "--new", "--harness", "claude", "--model", "claude-sonnet-5-5"];
+		const writer = (model: string, cost: number) => ({
+			harness: "claude",
+			session: model,
+			start: "2026-12-01 10:00:00.000",
+			arm: null,
+			cohort: null,
+			model,
+			effort: "high",
+			cost,
+		});
+		try {
+			// Without the query token, nothing is read and nothing avoided.
+			expect((await quest(...sonnet)).code).toBe(0);
+			expect(asked).toEqual([]);
+
+			stubEnv("QUEST_INGEST_URL", QUERY);
+			stubEnv("QUEST_QUERY_TOKEN", "reader");
+			rows = [writer("claude-sonnet-5-5", 1), writer("claude-opus-5-5", 2)];
+			const avoided = await quest(...sonnet);
+			expect(avoided.code).toBe(2);
+			expect(avoided.stderr).toContain("claude-sonnet-5-5 is avoided");
+			expect(asked.at(-1)).toContain("repository = 'acme/widget' AND has(pulls, 7)");
+
+			// Every recorded writer counts, not only the one that spent the most.
+			rows = [writer("claude-sonnet-5-5", 3), writer("claude-opus-5-5", 2)];
+			expect((await quest(...sonnet)).code).toBe(2);
+
+			// Sonnet alone wrote it, so Sonnet may review it, until the session running the review last ran Opus, as a
+			// writer reviewing the head it just pushed has, before its record reaches Kixel Quest.
+			rows = [writer("claude-sonnet-5-5", 3)];
+			expect((await quest(...sonnet)).code).toBe(0);
+			const config = join(s.repo, "..", "claude-config");
+			const project = join(config, "projects", "-w");
+			const reply = (model: string, effort: string) =>
+				`${JSON.stringify({ type: "assistant", timestamp: "2026-12-01T10:00:00Z", effort, message: { model } })}\n`;
+			write(project, "parent.jsonl", reply("claude-sonnet-5-5", "high"));
+			write(project, "parent/subagents/agent-child.jsonl", reply("claude-opus-5-5", "medium"));
+			stubEnv("CLAUDE_CONFIG_DIR", config);
+			stubEnv("CODEX_THREAD_ID", undefined);
+			expect((await quest(...sonnet, "--claude-session", "parent")).code).toBe(0);
+			const child = await quest(...sonnet, "--claude-session", "child");
+			expect(child.code).toBe(2);
+			expect(child.stderr).toContain("claude-sonnet-5-5 is avoided");
+			// A Claude Code worker a Codex coordinator started inherits CODEX_THREAD_ID; unnamed by the hook, the review
+			// fails rather than read the coordinator's turn.
+			stubEnv("CLAUDE_CODE_SESSION_ID", "child");
+			stubEnv("CODEX_THREAD_ID", "coordinator");
+			const unnamed = await quest(...sonnet);
+			expect(unnamed.code).toBe(1);
+			expect(unnamed.stderr).toContain("hook did not name this Claude Code session");
+			stubEnv("CLAUDE_CODE_SESSION_ID", undefined);
+			stubEnv("CODEX_THREAD_ID", undefined);
+
+			// A host whose query token is in query.json, not the environment, reads the record too.
+			stubEnv("QUEST_QUERY_TOKEN", undefined);
+			rows = [writer("claude-opus-5-5", 1)];
+			const file = join(process.env.XDG_CONFIG_HOME!, "quest", "query.json");
+			write(
+				join(process.env.XDG_CONFIG_HOME!, "quest"),
+				"query.json",
+				JSON.stringify({ url: QUERY, token: "reader" }),
+			);
+			chmodSync(file, 0o600);
+			expect((await quest(...sonnet)).code).toBe(2);
+			rmSync(file);
+
+			// A server that refuses fails the review rather than dropping the writer.
+			stubEnv("QUEST_QUERY_TOKEN", "wrong");
+			const refused = await quest(...sonnet);
+			expect(refused.code).toBe(1);
+			expect(refused.stderr).toContain("HTTP 401");
+		} finally {
+			unstubAllGlobals();
+		}
+	},
+);
+
+fakes("the PR's Models record sizes the review", async () => {
 	const s = setup();
 	const body = (...lines: string[]) => ["Body.", "", "## Models", "", ...lines].join("\n");
 	const fable = "- Implementer: Claude Code, claude-fable-5-2, high effort";
@@ -463,9 +560,8 @@ fakes("the PR's Models record sizes the review and names its latest writer", asy
 		const invalid = await quest("--root", s.repo, "review", "--new", "--exclude-model", "gpt-6.2-sol");
 		expect(invalid.code).toBe(2);
 		expect(invalid.stderr).toContain("the PR's ## Models record names size XXL, not one of XS, S, M, L, XL");
-		const nameless = await quest("--root", s.repo, "review", "--new", "--size", "S");
-		expect(nameless.code).toBe(2);
-		expect(nameless.stderr).toContain("names no model it can read in: Implementer: Codex");
+		// An Implementer line no longer names a writer, so one this version cannot read stops nothing.
+		expect((await quest("--root", s.repo, "review", "--new", "--size", "S")).code).toBe(0);
 		const both = await quest(
 			...[
 				"--root",
