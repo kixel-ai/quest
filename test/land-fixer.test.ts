@@ -35,7 +35,9 @@ import { EJECTED } from "../packages/core/src/github/land";
 import type {} from "../packages/cli/src/land-watch-fix";
 import { initRepository, tempDir } from "./fixture";
 import { stubEnv, unstubAllEnvs } from "./stubs";
-import { REPOSITORY, SQUASH, git, Forge, fixerFixture, fixedScript } from "./land-shared";
+import { REPOSITORY, SQUASH, git, Forge, fixerFixture, fixedScript, questOnPath } from "./land-shared";
+
+questOnPath();
 
 /** A fixer checkout holding PR 1's branch. */
 function fixRepository(): string {
