@@ -1365,7 +1365,7 @@ test("a name its taker renamed away from stays the taker's, and an unnamed ID or
 		duration_ms: null,
 		reason: null,
 	});
-	// Two IDs no evidence names, posting one name nobody holds, never share a label the /ops panels group by.
+	// Two IDs no evidence names, posting one name nobody holds, never share a label the dashboards group by.
 	await insert(db, "queue_events", [
 		queued("kq/hopped", ID.unnamed),
 		queued("kq/hopped", ID.hopper),
@@ -1385,7 +1385,7 @@ test("a name its taker renamed away from stays the taker's, and an unnamed ID or
 		{ repository_id: ID.alsoUnnamed, repository: `kq/nobody (id ${ID.alsoUnnamed})`, events: 1 },
 	]);
 
-	// The /ops queue panels group and filter by ID: an ID posted under two names drops into one row, and a drop posted
+	// The queue panels group and filter by ID: an ID posted under two names drops into one row, and a drop posted
 	// before kq/hopped's holder took the name stays unresolved (ID 0), marked apart from that holder's under the same name.
 	const dropped = (repository: string, repository_id: number, at: number, reason: string) => ({
 		...queued(repository, repository_id),
@@ -1416,7 +1416,7 @@ test("a name its taker renamed away from stays the taker's, and an unnamed ID or
 		{ repository: `kq/nobody (id ${ID.unnamed})`, drops: 2 },
 	]);
 
-	// The session-backed /ops panels key the same way.
+	// The session-backed dashboard panels key the same way.
 	const hopSession = (name: string, repository: string, repository_id: number, at: number) =>
 		session({
 			session: name,

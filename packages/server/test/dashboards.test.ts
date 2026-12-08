@@ -1,14 +1,14 @@
 // The generated Grafana dashboards, without Grafana or ClickHouse: deterministic files with unique UIDs and panel IDs,
 // panels on the grid, every query on the one data source, and every variable a query or link uses defined where it is
-// used. grafana-sql.test.ts runs each query against ClickHouse.
+// used. pages.test.ts runs each query against ClickHouse.
 
 import { expect, test } from "bun:test";
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { render } from "../dashboards/build";
-import { PR_DETAIL, dashboards } from "../dashboards/dashboards";
+import { PR_DETAIL, UID_PREFIX, dashboards } from "../dashboards/dashboards";
 import { DATASOURCE, type Panel } from "../dashboards/grafana";
 import { queries } from "../dashboards/queries";
 import { ALL, interpolate, macroArgs } from "./grafana";
@@ -16,9 +16,11 @@ import { ALL, interpolate, macroArgs } from "./grafana";
 /** Every panel, rows' nested panels included. */
 const panels = (list: Panel[]): Panel[] => list.flatMap((panel) => [panel, ...panels(panel.panels ?? [])]);
 
-test("the build writes one deterministic file per dashboard", async () => {
+test("the build writes one deterministic file per dashboard and replaces only its own", async () => {
 	const directory = mkdtempSync(join(tmpdir(), "quest-dashboards-"));
 	try {
+		writeFileSync(join(directory, `${UID_PREFIX}renamed.json`), "{}");
+		writeFileSync(join(directory, "other.json"), "{}");
 		const build = Bun.spawnSync([
 			"bun",
 			"--no-env-file",
@@ -26,7 +28,7 @@ test("the build writes one deterministic file per dashboard", async () => {
 			directory,
 		]);
 		expect(build.exitCode, build.stderr.toString()).toBe(0);
-		expect(readdirSync(directory).sort()).toEqual(dashboards.map((d) => `${d.uid}.json`).sort());
+		expect(readdirSync(directory).sort()).toEqual([...dashboards.map((d) => `${d.uid}.json`), "other.json"].sort());
 		for (const dashboard of dashboards) {
 			const written = readFileSync(join(directory, `${dashboard.uid}.json`), "utf8");
 			expect(written).toBe(render(dashboard));
@@ -39,6 +41,7 @@ test("the build writes one deterministic file per dashboard", async () => {
 
 test("UIDs, titles and panel IDs are unique, and panels sit on the grid without overlapping", () => {
 	const uids = dashboards.map((d) => d.uid);
+	for (const uid of uids) expect(uid.startsWith(UID_PREFIX), uid).toBe(true);
 	expect(new Set(uids).size).toBe(uids.length);
 	expect(new Set(dashboards.map((d) => d.title)).size).toBe(dashboards.length);
 	for (const dashboard of dashboards) {

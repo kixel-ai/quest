@@ -15,6 +15,8 @@ import {
 import { MILESTONE_ORDER, shown } from "./queries";
 
 /** PR Detail's UID, which PR rows link to. */
+/** Every dashboard UID's prefix, which marks the build's files as its own. */
+export const UID_PREFIX = "quest-";
 export const PR_DETAIL = "quest-pr";
 
 /** Opens a PR row's PR Detail dashboard. */
@@ -79,7 +81,11 @@ const cost = dashboard({
 	title: "Cost & Routing",
 	description: "Spend, model quality, reviewer returns, and lifetime quest and PR cost.",
 	variables: [
-		repo("SELECT repository FROM ui_spend WHERE days = 30", "SELECT repository FROM v_pulls"),
+		repo(
+			"SELECT repository FROM ui_spend WHERE days = 30",
+			"SELECT repository FROM v_pulls",
+			"SELECT repository FROM ui_pr_cost",
+		),
 		days,
 		customVariable("dimension", "Spend dimension", ["repository", "role", "harness", "model", "effort", "host"]),
 	],
@@ -196,12 +202,18 @@ const pr = dashboard({
 	title: "PR Detail",
 	description: "One PR's lifetime spend, measurements, review rounds, disputes, and culprits and fixes.",
 	variables: [
-		// Every PR the App has seen, open or closed, under its repository's current name, as the panels' views show it.
-		queryVariable("repo", "Repository", "SELECT DISTINCT repository FROM v_pulls ORDER BY repository", false),
+		// Every PR the App has seen or a session spent on, open or closed, under its repository's current name, as the
+		// panels' views show it.
+		queryVariable(
+			"repo",
+			"Repository",
+			"SELECT repository FROM (SELECT repository FROM v_pulls UNION DISTINCT SELECT repository FROM ui_pr_cost) ORDER BY repository",
+			false,
+		),
 		queryVariable(
 			"pr",
 			"PR",
-			"SELECT number FROM v_pulls WHERE repository = ${repo:sqlstring} ORDER BY number DESC",
+			"SELECT number FROM (SELECT repository, number FROM v_pulls UNION DISTINCT SELECT repository, number FROM ui_pr_cost) WHERE repository = ${repo:sqlstring} ORDER BY number DESC",
 			false,
 		),
 	],

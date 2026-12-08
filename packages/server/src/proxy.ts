@@ -208,6 +208,8 @@ export function proxy(config: ProxyConfig) {
 					headers,
 					body: request.method === "GET" || request.method === "HEAD" ? undefined : request.body,
 					redirect: "manual",
+					// A cancelled panel query stops in Grafana and ClickHouse too.
+					signal: request.signal,
 				}),
 				request.method,
 			);
