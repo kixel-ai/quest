@@ -386,17 +386,23 @@ function resume(
 		async pull(controller) {
 			for (;;) {
 				if (reader !== undefined) {
+					let chunk: ReadableStreamReadResult<Uint8Array> | undefined;
 					try {
-						const chunk = await reader.read();
-						if (chunk.done) return controller.close();
-						sent += chunk.value.byteLength;
-						return controller.enqueue(chunk.value);
+						chunk = await reader.read();
 					} catch (error) {
+						if (cancelled) return;
 						// Every byte already arrived; only the end of the stream was lost.
 						if (sent === length) return controller.close();
 						logError(`Nix cache body read failed at byte ${from.start + sent}, resuming: ${key}`, error);
 						failure = error;
 						reader = undefined;
+					}
+					// A read the client's cancel ended is no failure to resume, and its stream is already closed.
+					if (cancelled) return;
+					if (chunk?.done) return controller.close();
+					if (chunk) {
+						sent += chunk.value.byteLength;
+						return controller.enqueue(chunk.value);
 					}
 				}
 				const at = from.start + sent;
@@ -410,14 +416,15 @@ function resume(
 				// drop from a subrequest (Range it leaves unsigned).
 				try {
 					const next = await b2.fetch(url, { headers: { Range: `bytes=${at}-${from.end}` } });
+					// The ETag first, so a replaced object of another size ends the stream rather than spending resumes.
+					if (next.status === 206 && next.headers.get("ETag") !== from.etag) {
+						await discard(next);
+						return controller.error(new Error(`object changed mid-read: ${key}`));
+					}
 					const answered = next.headers.get("Content-Range");
 					if (next.status !== 206 || !next.body || !answered?.startsWith(`bytes ${at}-${from.end}/`)) {
 						await discard(next);
 						throw new Error(`ranged read answered ${next.status} (${answered})`);
-					}
-					if (next.headers.get("ETag") !== from.etag) {
-						await discard(next);
-						return controller.error(new Error(`object changed mid-read: ${key}`));
 					}
 					if (cancelled) return next.body.cancel();
 					reader = next.body.getReader();
