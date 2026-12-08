@@ -18,6 +18,8 @@ import { DAY, admit, breakage, iso, pull, repositoryId, reviewRun, round, sessio
 
 const PASSWORD = "reader-secret";
 const TOKEN = "query-token";
+/** `row` without the repository ID `0017` added, as a writer from before it sent. */
+const beforeIds = ({ repository_id: _, ...row }: Record<string, unknown>) => row;
 const digest = (token: string) => createHash("sha256").update(token).digest("hex");
 
 let server: TestServer;
@@ -40,10 +42,14 @@ beforeAll(async () => {
 	const start = iso(Date.now() - DAY);
 	const end = iso(Date.parse(start) + 1000);
 	await insert(db, "sessions", [
-		session({
-			session: "legacy-host-metrics",
-			raw: JSON.stringify({ shell: [{ calls: [{ command: "git log", start, end }], cpu: 150, shared: true }] }),
-		}),
+		beforeIds(
+			session({
+				session: "legacy-host-metrics",
+				raw: JSON.stringify({
+					shell: [{ calls: [{ command: "git log", start, end }], cpu: 150, shared: true }],
+				}),
+			}),
+		),
 	]);
 	expect(await migrate(server.admin, PASSWORD)).toEqual({
 		applied: list.slice(hostMetrics).map((m) => m.version),
@@ -704,7 +710,7 @@ test("0012 rebuilds pulls in place, keeping its rows, a rerun leaves the same ta
 	const before = [
 		pull({ repository: "rebuild/a", number: 1, head_repository: "rebuild/a", updated_at: at }),
 		pull({ repository: "rebuild/a", number: 2, state: "merged", merged_at: at, closed_at: at, updated_at: at }),
-	];
+	].map(beforeIds);
 	await insert(odb, "pulls", before);
 	const read = () =>
 		rows(odb, "SELECT number, state, head_repository, updated_at, rank FROM pulls FINAL ORDER BY number");
