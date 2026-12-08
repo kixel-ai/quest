@@ -44,6 +44,8 @@ export function assemble(
 function refusals(sender: Wire, server: Wire, from: string, to: string): string[] {
 	const problems: string[] = [];
 	for (const [path, payloads] of Object.entries(sender.payloads)) {
+		// No sender posts to an `Unposted` endpoint yet, so a server without its route refuses nothing.
+		if (payloads.length === 0) continue;
 		const parse = server.routes[path];
 		if (parse === undefined) {
 			problems.push(`${from} posts to ${path}, which ${to} does not serve`);
@@ -113,7 +115,8 @@ export function extract(root: string, sha: string, parent: string): { dir: strin
 	try {
 		const tar = join(dir, "tree.tar");
 		git(root, "archive", `--output=${tar}`, sha, "packages/core", PARSERS_PATH, PAYLOADS_PATH);
-		const unpacked = spawnSync("tar", ["-xf", tar], { cwd: dir, encoding: "utf8" });
+		// Relative, since GNU tar reads a drive-letter path such as `D:\…` as a remote `host:path`.
+		const unpacked = spawnSync("tar", ["-xf", "tree.tar"], { cwd: dir, encoding: "utf8" });
 		if (unpacked.error) throw unpacked.error;
 		if (unpacked.status !== 0) throw new Error(`tar exited ${unpacked.status}: ${unpacked.stderr.trim()}`);
 		rmSync(tar);

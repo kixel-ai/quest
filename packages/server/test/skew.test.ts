@@ -91,4 +91,18 @@ describe("skew", () => {
 			"the old sender posts to /ingest/task-cache, which the new server does not serve",
 		]);
 	});
+
+	test("passes an endpoint the new server serves before any sender posts to it", () => {
+		const parsers = { ...PARSERS, beacon: PARSERS.queue as Parse };
+		const paths = { ...PATHS, beacon: "/ingest/beacon" };
+		// Listed under `Unposted`, the endpoint has no payloads, so the old server lacking its route refuses nothing.
+		const serverFirst = wire({ parsers, paths, payloads: { ...PAYLOADS, beacon: [] } });
+		expect(skew(head, serverFirst)).toEqual([]);
+		// Its first sender lands only once the old server serves it.
+		const posted = wire({ parsers, paths, payloads: { ...PAYLOADS, beacon: [queue] } });
+		expect(skew(head, posted)).toEqual([
+			"the new sender posts to /ingest/beacon, which the old server does not serve",
+		]);
+		expect(skew(serverFirst, posted)).toEqual([]);
+	});
 });
