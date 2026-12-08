@@ -13,7 +13,7 @@ Non-goals: hitting live production `kixel.quest` or production credentials from 
 
 Decided 2026-12-07 (maintainer, `/quest-plan` of evals and pipeline confidence):
 
-- **Wire-skew + e2e canary in gate.** ✅ Add both the deterministic `server-skew` merge-base check and an in-repo ClickHouse/cache e2e smoke test in `quest.toml`, alongside [the server `/healthz` and `/api/health` endpoints](/quest/m1/server-health-freshness.md) (rejected: skipping the wire-skew/e2e gate check; dropping both). Why: stale contract dependents were the #1 mechanical escape class in [mistake-audit.md](/quest/m1/mistake-audit.md) (102/416 escapes), and `packages/server` currently lacks an equivalent to the retiring Worker's `web-skew` check, which already led to mixed-version HTTP 400 regressions and manual sender/server rollout splits.
+- **Wire-skew + e2e canary in gate.** ✅ Add both the deterministic `server-skew` merge-base check and an in-repo ClickHouse/cache e2e smoke test in `quest.toml`, alongside the server `/healthz` and `/api/health` endpoints (rejected: skipping the wire-skew/e2e gate check; dropping both). Why: stale contract dependents were the #1 mechanical escape class in [mistake-audit.md](/quest/m1/mistake-audit.md) (102/416 escapes), and `packages/server` currently lacks an equivalent to the retiring Worker's `web-skew` check, which already led to mixed-version HTTP 400 regressions and manual sender/server rollout splits.
 
 Implementation notes:
 
@@ -27,6 +27,5 @@ Tests: unit tests for the skew checker's forward/backward incompatibility detect
 
 ## Related
 
-- [Expose server liveness and pipeline freshness health endpoints](/quest/m1/server-health-freshness.md) - live production freshness monitoring companion to this pre-merge gate check
 - [Development as a benchmark](/quest/m1/benchmark/README.md) - one-time manual end-to-end PR parity verification
 - [Mistake audit](/quest/m1/mistake-audit.md) - contract-change escape baseline
