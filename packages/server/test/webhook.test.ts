@@ -43,7 +43,7 @@ beforeAll(async () => {
 		hostname: "127.0.0.1",
 		// A delivery the server fails to apply answers 500, as GitHub sees it, rather than Bun's development page.
 		error: () => new Response(null, { status: 500 }),
-		fetch: routes({
+		...routes({
 			query: { readonly: db, tokens: [] },
 			ingest: { db, tokens, oidc: null, now: Date.now, queueSender: "owner@queue" },
 			webhook: {

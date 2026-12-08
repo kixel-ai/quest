@@ -1,15 +1,20 @@
-// The kixel.quest visibility server migrates ClickHouse, then serves dashboards, queries, ingest posts and GitHub webhooks.
+// The kixel.quest visibility server migrates ClickHouse, then serves queries, ingest posts and GitHub webhooks, and
+// proxies every other route to local Grafana for humans Cloudflare Access signed in.
 //
 // Environment:
 // - CLICKHOUSE_URL: ClickHouse's HTTP interface (default http://127.0.0.1:8123)
 // - CLICKHOUSE_USER, CLICKHOUSE_PASSWORD: a user with DDL, insert, and access-management rights (default user `default`)
 // - CLICKHOUSE_RO_PASSWORD: the password migrations give the read-only `quest_ro` user
+// - CLICKHOUSE_GRAFANA_PASSWORD: the password migrations give Grafana's read-only `quest_grafana` user; unset, that user
+//   accepts no password
 // - QUEST_QUERY_TOKEN_SHA256: comma-separated hex SHA-256 digests of the bearer tokens `/api/query` accepts
 // - QUEST_INGEST_TOKEN_SHA256: comma-separated `login:githubId@host=<hex SHA-256>` entries naming each ingest token's holder
 // - QUEST_TASK_CACHE_EVENTS_TOKEN_SHA256: comma-separated SHA-256 hex digests for the cache Worker's event receiver
 // - QUEST_OIDC_OWNERS: comma-separated GitHub owners whose Actions jobs may post to `/ingest/ci` with an OIDC token;
 //   unset, `/ingest/ci` takes ingest tokens alone
-// - CF_ACCESS_TEAM, CF_ACCESS_AUD: configure both to serve dashboards (team name and Access application audience)
+// - CF_ACCESS_TEAM, CF_ACCESS_AUD: both or neither, the Access team name and application audience
+// - GRAFANA_URL: Grafana's local origin (such as http://127.0.0.1:3000), which needs both Access settings; unset, every
+//   route but the server's own answers 404
 // - GITHUB_APP_ID, GITHUB_APP_PRIVATE_KEY, GITHUB_WEBHOOK_SECRET: the existing GitHub App's credentials
 // - QUEST_INTERNAL_OWNERS: comma-separated GitHub owners whose repositories the App admits to breakages
 //   (all four or none: unset, `/webhooks/github` answers 404 and no redelivery or repository sweep runs)
@@ -28,13 +33,12 @@ import { WEBHOOK_LIMIT, handleWebhook, type Webhook } from "./shared/webhook";
 import { ingestTokens, tokenDigests } from "./auth";
 import { type Connection } from "./shared/clickhouse";
 import { type IngestConfig, handleIngest, isIngest } from "./ingest";
-import { DATABASE, READONLY_USER, migrate } from "./migrate";
+import { DATABASE, GRAFANA_USER, READONLY_USER, migrate, setPassword } from "./migrate";
 import { verifier } from "./oidc";
 import { type QueryConfig, handleQuery } from "./query";
 
-import { access } from "./ui/access";
-import { dashboard, type PanelResult } from "./ui/app";
-import type { Cache } from "./ui/cache";
+import { access } from "./access";
+import { type ProxyConfig, type Tunnel, proxy, tunnel, upstream } from "./proxy";
 
 const required = (name: string): string => {
 	const value = process.env[name];
@@ -47,20 +51,25 @@ export interface Config {
 	query: QueryConfig;
 	webhook?: Webhook;
 	ingest: IngestConfig;
-	access?: (request: Request) => Promise<boolean>;
-	/** The dashboard's query cache, by default a new one with the default bounds. */
-	cache?: Cache<PanelResult>;
+	/** Where every other route goes; unset, they answer 404. */
+	grafana?: ProxyConfig;
 }
 
-/** The server's routes. */
-export function routes(config: Config): (request: Request) => Promise<Response> {
-	const ui = config.access && dashboard(config.query.readonly, config.access, config.cache);
-	return async (request) => {
-		const path = new URL(request.url).pathname;
-		if (path === "/webhooks/github" && config.webhook) return handleWebhook(request, config.webhook);
-		if (path === QUERY_PATH) return handleQuery(request, config.query);
-		if (isIngest(path)) return handleIngest(request, path, config.ingest);
-		return ui ? ui.fetch(request) : new Response("not found\n", { status: 404 });
+const notFound = () => new Response("not found\n", { status: 404 });
+
+/** The server's routes and the WebSocket handler proxied upgrades use, as `Bun.serve` takes them. */
+export function routes(config: Config) {
+	const grafana = config.grafana && proxy(config.grafana);
+	return {
+		fetch: async (request: Request, server: Bun.Server<Tunnel>): Promise<Response | undefined> => {
+			const path = new URL(request.url).pathname;
+			if (path === "/webhooks/github")
+				return config.webhook ? handleWebhook(request, config.webhook) : notFound();
+			if (path === QUERY_PATH) return handleQuery(request, config.query);
+			if (isIngest(path)) return handleIngest(request, path, config.ingest);
+			return grafana ? grafana(request, server) : notFound();
+		},
+		websocket: tunnel,
 	};
 }
 
@@ -94,6 +103,11 @@ if (import.meta.main) {
 		process.env.CF_ACCESS_TEAM === undefined && process.env.CF_ACCESS_AUD === undefined
 			? undefined
 			: access(required("CF_ACCESS_TEAM"), required("CF_ACCESS_AUD"));
+	// Grafana trusts the user header the proxy sets, so it is never reachable without Access in front.
+	const grafanaUrl = process.env.GRAFANA_URL || undefined;
+	if (grafanaUrl && !verifyAccess) throw new Error("GRAFANA_URL needs CF_ACCESS_TEAM and CF_ACCESS_AUD");
+	const grafana: ProxyConfig | undefined =
+		grafanaUrl && verifyAccess ? { verify: verifyAccess, upstream: upstream(grafanaUrl) } : undefined;
 	const db = { ...admin, database: DATABASE };
 	// Optional as a whole, so the server deploys before the App's credentials are provisioned.
 	const app = ["GITHUB_APP_ID", "GITHUB_APP_PRIVATE_KEY", "GITHUB_WEBHOOK_SECRET", "QUEST_INTERNAL_OWNERS"];
@@ -121,6 +135,8 @@ if (import.meta.main) {
 				}
 			: undefined;
 	const { applied } = await migrate(admin, readonlyPassword);
+	const grafanaPassword = process.env.CLICKHOUSE_GRAFANA_PASSWORD;
+	if (grafanaPassword) await setPassword(db, GRAFANA_USER, grafanaPassword);
 	console.log(applied.length === 0 ? "schema is current" : `applied migrations ${applied.join(", ")}`);
 	const server = Bun.serve({
 		hostname: process.env.HOST || "127.0.0.1",
@@ -129,8 +145,8 @@ if (import.meta.main) {
 		idleTimeout: 30,
 		// Each handler bounds its own body; this only stops Bun buffering more than the largest takes.
 		maxRequestBodySize: Math.max(WEBHOOK_LIMIT, ...Object.values(INGEST).map((e) => e.limit)),
-		fetch: routes({
-			access: verifyAccess,
+		...routes({
+			grafana,
 			webhook,
 			query: {
 				readonly: { url, user: READONLY_USER, password: readonlyPassword, database: DATABASE },

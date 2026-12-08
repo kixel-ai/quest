@@ -5,12 +5,12 @@
 	"scripts": {
 		"start": "bun src/main.ts",
 		"backfill": "bun src/backfill.ts",
+		"build:dashboards": "bun dashboards/build.ts",
 		"test": "cd ../.. && bun test --timeout 60000 packages/server"
 	},
 	"dependencies": {
 		"@kixel-ai/quest-core": "workspace:*",
 		"hono": "^4.13.23",
-		"jose": "6.2.19",
-		"uplot": "1.6.32"
+		"jose": "6.2.19"
 	}
 }

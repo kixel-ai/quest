@@ -24,6 +24,3 @@ Implementation guidance:
 
 Tests: `packages/server/test/schema.test.ts` and the dashboard SQL validation suite seed multi-host telemetry (one active host with all streams, one host missing `decisions`/`host_metrics`, one stale host, an unmatched decision without a session row, and an empty stream) and verify `ui_ingestion_health`, `ui_host_coverage` (`unknown` row for unmatched decisions), attribution percentages, stale-host status flags, and generated Grafana panel SQL execution against `quest_ro`.
 
-## Required
-
-- [Replace packages/server custom UI with provisioned Grafana dashboards and JWT reverse proxy](/quest/m0/visibility/grafana-dashboards.md) - provides the typed Grafana dashboard generator and ClickHouse SQL validation harness

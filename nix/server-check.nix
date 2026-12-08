@@ -1,5 +1,6 @@
 # The packaged server against a real ClickHouse: it migrates the schema, answers `/api/query` as the read-only
-# user its migrations create, refuses unauthenticated queries and dashboards, and finds the schema current on restart.
+# user its migrations create, refuses unauthenticated queries and Grafana routes, ships its Grafana dashboards, and
+# finds the schema current on restart.
 {
   runCommand,
   clickhouse,
@@ -80,6 +81,9 @@ runCommand "kixel-quest-server-check"
     export QUEST_QUERY_TOKEN_SHA256=$(sha query-token)
     export QUEST_INGEST_TOKEN_SHA256="tester:1@host=$(sha ingest-token)"
     export CF_ACCESS_TEAM=team CF_ACCESS_AUD=audience
+    # Nothing listens there: Access refuses every request before the proxy would reach it.
+    export GRAFANA_URL=http://127.0.0.1:18300
+    export CLICKHOUSE_GRAFANA_PASSWORD=grafana
     export PORT=18080
 
     start() {
@@ -108,7 +112,16 @@ runCommand "kixel-quest-server-check"
     [ "$who" = '{"user":"quest_ro"}' ] || fail "the query ran as $who"
     expect 401 --data 'SELECT 1' http://127.0.0.1:18080/api/query
     expect 401 http://127.0.0.1:18080/
-    expect 401 http://127.0.0.1:18080/ui/uplot.js
+    expect 401 --data '{}' http://127.0.0.1:18080/api/ds/query
+    expect 401 -H 'X-WEBAUTH-USER: admin' http://127.0.0.1:18080/api/dashboards/uid/quest-overview
+    grafana=$(curl -sf -u quest_grafana:grafana --data 'SELECT currentUser()' http://127.0.0.1:18123/) ||
+      fail "Grafana's ClickHouse user could not sign in"
+    [ "$grafana" = quest_grafana ] || fail "Grafana's query ran as $grafana"
+    # Every dashboard the generator writes ships beside the server, where the host provisions it from.
+    dashboards=${server}/share/kixel-quest/dashboards
+    for uid in quest-overview quest-cost quest-quality quest-ops-ci quest-ops-hosts quest-ops-caches quest-pr; do
+      grep -q "\"uid\": \"$uid\"" $dashboards/$uid.json || fail "$dashboards/$uid.json is missing or names another UID"
+    done
     # No App credentials, so no webhook route.
     expect 404 --data '{}' http://127.0.0.1:18080/webhooks/github
 

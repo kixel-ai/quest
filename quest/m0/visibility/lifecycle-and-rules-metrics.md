@@ -29,10 +29,6 @@ Implementation guidance:
 
 Tests: `packages/server/test/schema.test.ts` and the dashboard SQL validation suite seed PRs with multi-stage timestamps (including a backfilled `review_runs` row with century-shifted `ingested_at` and no reviewer session/event returning null for the review stage), tiebreaker-dismissed findings on culprit PRs vs. clean PRs, and PRs across two Quest builds plus `NULL`/`'unknown'` rows, verifying exact duration splits, repository-rename-safe culprit joins, collapsed `'unknown'` build buckets, refutation/escape rates, and generated Grafana panel SQL execution against `quest_ro`.
 
-## Required
-
-- [Replace packages/server custom UI with provisioned Grafana dashboards and JWT reverse proxy](/quest/m0/visibility/grafana-dashboards.md) - provides the typed Grafana dashboard generator, PR Detail dashboard, and ClickHouse SQL validation harness
-
 ## Related
 
 - [Dispute ruling telemetry](/quest/m0/telemetry/dispute-rulings.md) - CLI `quest usage` dispute win-rate readout

@@ -16,6 +16,9 @@ export const DATABASE = "quest";
 /** The read-only user `/api/query` connects as, whose role and settings profile the migrations create. */
 export const READONLY_USER = "quest_ro";
 
+/** The read-only user Grafana connects as, whose settings profile bounds its queries and enables ClickHouse's query cache. */
+export const GRAFANA_USER = "quest_grafana";
+
 const DIRECTORY = join(import.meta.dir, "..", "migrations");
 
 /** One migration file. */
@@ -120,8 +123,14 @@ export async function migrate(
 		);
 		applied.push(migration.version);
 	}
-	// Stored as its hash, so neither the statement nor ClickHouse's query log holds the password.
-	const hash = createHash("sha256").update(readonlyPassword).digest("hex");
-	await exec(db, `ALTER USER ${READONLY_USER} IDENTIFIED WITH sha256_hash BY '${hash}'`);
+	await setPassword(db, READONLY_USER, readonlyPassword);
 	return { applied };
+}
+
+/** Set a user the migrations create to accept `password`. */
+export async function setPassword(db: Connection, user: typeof READONLY_USER | typeof GRAFANA_USER, password: string) {
+	if (password === "") throw new Error(`${user} needs a password`);
+	// Stored as its hash, so neither the statement nor ClickHouse's query log holds the password.
+	const hash = createHash("sha256").update(password).digest("hex");
+	await exec(db, `ALTER USER ${user} IDENTIFIED WITH sha256_hash BY '${hash}'`);
 }
