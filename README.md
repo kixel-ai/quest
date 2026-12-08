@@ -589,7 +589,7 @@ under `$XDG_CACHE_HOME/quest/github` (`~/.cache`, about 64 MiB), so an
 unchanged read costs none of the token's GitHub quota. A repository's own
 metadata (`GET /repos/:owner/:repo`), which nearly every command reads to find
 its upstream, serves from that cache without asking GitHub for 15 minutes after
-GitHub last sent or confirmed it. Reads acting on permissions or merge settings,
+such a read last fetched or confirmed it. Reads acting on permissions or merge settings,
 such as recording a review, landing, or deciding whose review or decision
 counts, always revalidate, so a revoked writer stops counting at once.
 Without `--since`, the point is the current head's push time, so an existing

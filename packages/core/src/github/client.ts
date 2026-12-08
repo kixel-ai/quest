@@ -309,8 +309,10 @@ export class GitHubReader {
 					if (!cached) throw new Error(`unexpected GitHub 304 for ${url.pathname} without a cached response`);
 					const headers = new Headers(cached.headers);
 					response.headers.forEach((value, name) => headers.set(name, value));
-					// GitHub confirmed it, so a later read within its `ttl` may serve it unasked.
-					await this.cached(() => cache!.set(key!, { ...cached, cachedAt: this.deps.now() }));
+					// GitHub confirmed it, so a later read within its `ttl` may serve it unasked; a read that never serves
+					// unasked spares the disk write.
+					if (options.ttl !== undefined)
+						await this.cached(() => cache!.set(key!, { ...cached, cachedAt: this.deps.now() }));
 					return new Response(cached.body, { status: 200, statusText: "OK", headers });
 				}
 				// A rate limit is waited out even when the caller allows its status, such as a 403 refusal.
