@@ -28,7 +28,8 @@ Who relies on what here:
   secret.
 
 Every change that ships behavior is high: a mistake in what a release, the
-Worker, or the cache Worker does reaches them before a check or a revert
+Worker, the cache Worker, or the kixel.quest server (`packages/server/`,
+including its ClickHouse migrations and views) does reaches them before a check or a revert
 catches it, and a bug agents act on while its release is live is a risk every
 one of them carries. That includes a new or changed command or option or its
 output, a bug fix, a new export or a field existing consumers keep parsing, a
