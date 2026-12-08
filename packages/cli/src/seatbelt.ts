@@ -72,7 +72,9 @@ export function agyProfile(paths: Confined): string {
 (allow file-read*
   (literal "/")
   (literal ${program})
-  (subpath "/System")
+  (subpath "/System/Library")
+  (subpath "/System/Cryptexes")
+  (subpath "/System/Volumes/Preboot/Cryptexes")
   (subpath "/usr/lib")
   (subpath "/usr/share")
   (subpath "/private/var/db/timezone")

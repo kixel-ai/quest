@@ -3001,10 +3001,12 @@ private directory outside any repository holding an export of the head and the
 change's diff, with deny rules on commands, writes, web requests, MCP calls,
 and reads outside that directory. It compares those rules case-sensitively, so
 on macOS it also runs under a Seatbelt (`sandbox-exec`) profile that lets it
-read only that directory, the system's files, and its own state, write only its
-state, start no other program, and connect only over HTTPS and to its own local
-server, whatever spelling a path uses. There it is passed over while it keeps
-its login in a file rather than the keychain, as when signed in over ssh. On
+read only that directory, the system's libraries, and its own state and
+configuration, whatever spelling a path uses (any file's existence and size stay
+visible); write only its state; start no program but the keychain helper
+`/usr/bin/security`, which runs unconfined to read its login; and connect only
+to port 443 and to local ports. There it is passed over while it keeps its login
+in a file rather than the keychain, as when signed in over ssh. On
 another case-insensitive volume it is passed over, as is an `agy` older than
 1.5.18, whose rules miss a path given as a `file://` URI.
 `--harness` asks only that harness's model at the level, never passing it over,

@@ -224,6 +224,10 @@ agyFakes("agy answers first, read-only from a private export, and its tokens are
 	const files = turn!.workspace!;
 	expect(files["head/src/lib.ts"]).toBe("export const x = 2;\n");
 	expect(files["diff-1.diff"]).toContain("+export const x = 2;");
+	// The reply's schema lies in the turn's directory, the only one Seatbelt lets agy read on macOS.
+	const schema = turn!.argv[turn!.argv.indexOf("--json-schema") + 1]!;
+	expect(schema).toBe(join(dirname(turn!.cwd), "schema.json"));
+	expect(JSON.parse(files["schema.json"]!).required).toContain("recommendation");
 	const rules = JSON.parse(files["settings.json"]!).permissions.deny as string[];
 	expect(rules).toEqual(expect.arrayContaining(["command(*)", "write_file(*)", "read_url(*)", "mcp(*)"]));
 	// The base's instructions, not the head's, and the question, PR, and REVIEW.md reach the advisor.

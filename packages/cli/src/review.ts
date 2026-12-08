@@ -1736,6 +1736,9 @@ const AGY_AGENT = "quest-advisor";
 /** The settings file in a turn's directory, which holds its deny rules. */
 const AGY_SETTINGS = "settings.json";
 
+/** The reply's schema in a turn's directory. */
+const AGY_SCHEMA = "schema.json";
+
 /**
  * Where, under the home directory, CLIs and tools keep a login or key, denied even before one exists: the rules hold
  * only what a turn's start lists, so a sign-in while the turn runs, as to Codex, would otherwise be readable where
@@ -2022,20 +2025,24 @@ function agyAgent(context: Context): string {
  * would otherwise load, and whose files its permission checks would refuse to read without approval, which print mode
  * cannot give, so permissions are skipped and the agent's tool list and `agySettings` bound it. The turn's directory
  * holds an {@link exported} head beside the workspace, so no configuration it plants lies under the workspace. The
- * prompt arrives on stdin, since an argument holds no more than 128 KiB on Linux.
+ * prompt arrives on stdin, since an argument holds no more than 128 KiB on Linux. With `schema`, the reply must fit
+ * the context's schema, which the turn's directory holds, since on macOS agy reads nothing outside it.
  */
-export function agyTurn(context: Context, prompt: string, flags: string[]): Turn {
+export function agyTurn(context: Context, prompt: string, schema: boolean): Turn {
 	const files: Record<string, string> = {
 		[`workspace/.agents/agents/${AGY_AGENT}.md`]: agyAgent(context),
+		...(schema && { [AGY_SCHEMA]: JSON.stringify(context.schema) }),
 		...headList(context),
 	};
 	// Created last, since a turn that is never run leaves its directory behind.
 	const dir = workspace(files, context.env, "agy");
 	// A file, since the rules can outgrow the 128 KiB an argument holds on Linux, as beside a crowded /tmp.
 	const settings = join(dir, AGY_SETTINGS);
+	let sandbox: string | undefined;
 	try {
 		// The rules first, since they refuse a host agy cannot be confined on before any export.
 		writeFileSync(settings, agySettings(dir, context.env), { mode: 0o600 });
+		sandbox = agySandbox(dir, context.env);
 		exported(context, dir);
 	} catch (error) {
 		rmSync(dir, { recursive: true, force: true });
@@ -2060,12 +2067,12 @@ export function agyTurn(context: Context, prompt: string, flags: string[]): Turn
 			"--disable-slash-commands",
 			"--settings",
 			settings,
-			...flags,
+			...(schema ? ["--json-schema", join(dir, AGY_SCHEMA)] : []),
 		],
 		stdin: `${JSON.stringify({ event: "user", message: { role: "user", content: exportPrompt(context, dir, prompt) } })}\n`,
 		env: {},
 		workspace: { dir, cwd: join(dir, "workspace") },
-		sandbox: agySandbox(dir, context.env),
+		sandbox,
 	};
 }
 
@@ -2151,7 +2158,7 @@ const agy: Asker = {
 	connection: [],
 	// Such as "authentication failed or timed out", once a sign-in it cannot open times out.
 	unauthorized: /authentication failed or timed out|not logged into Antigravity|Please sign in/,
-	ask: (context, _session, prompt) => agyTurn(context, prompt, ["--json-schema", context.schemaFile]),
+	ask: (context, _session, prompt) => agyTurn(context, prompt, true),
 	// The conversation is named first, each model step that finishes reports its usage, and the last line holds the
 	// result and any denied action, which ends a print-mode turn early as though it succeeded. The result's usage sums
 	// the whole conversation, every earlier turn's included, so the turn's own is its steps'.

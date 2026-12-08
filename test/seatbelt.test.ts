@@ -75,6 +75,8 @@ macos("Seatbelt lets agy read only the turn's directory and its own state, howev
 		// Through a symlink in the export, and by climbing out of it.
 		join(at.turn, "head", "link"),
 		join(at.turn, "head", "..", "..", "secret.txt"),
+		// The data volume's firmlink, which leads to the same file from under /System.
+		`/System/Volumes/Data${at.files.secret}`,
 		// Spellings agy's own rules miss on a case-insensitive volume, which reach the same files.
 		...(insensitive ? [swapped(at.files.secret), swapped(at.files.token), swapped(at.files.credential)] : []),
 	];
