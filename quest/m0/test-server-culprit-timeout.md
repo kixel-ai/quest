@@ -6,7 +6,7 @@ Reproduce and fix the intermittent `test-server` failure under `just test` where
 
 ## Plan
 
-[kixel-ai/quest#1621](https://github.com/kixel-ai/quest/pull/1621) fixed the culprit lookup race from the same report and made each suite's setup name its slow step: `packages/server/test/clickhouse.ts`'s `phase()` prints `ClickHouse setup: <start|migrate> still running after 20s` with the server's log tail, then the step's total time.
+[kixel-ai/quest#1621](https://github.com/kixel-ai/quest/pull/1621) fixed the culprit lookup race from the same report and made each suite's setup name its slow step: `packages/server/test/clickhouse.ts`'s `phase()` prints `ClickHouse setup: <start|migrate> still running after 20s` with the server's log tail, then the step's total time. The maintainer chose to land that half first and keep this quest for the timeout ([decision](https://github.com/kixel-ai/quest/pull/1621#issuecomment-7507877535)): ✅ land the culprit fix now (rejected: hold the PR for a Linux session).
 
 - Reproduce on Linux under a gated `just test` beside other work, slowing only the ClickHouse server (such as `taskset` to one core, or a lowered `max_server_memory_usage`, since the same run logged `DB::Exception: Memory limit exceeded` in the dashboard tests), and read which phase the report names.
 - Fix that phase's root cause (for example ClickHouse's startup work, migration statement count, or the server's memory ceiling) in `packages/server/test/clickhouse.ts` or the migrations' test path.
