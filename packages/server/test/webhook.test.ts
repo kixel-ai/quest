@@ -26,7 +26,7 @@ let culprits: Lookups;
 beforeAll(async () => {
 	server = await startClickHouse();
 	db = { ...server.admin, database: DATABASE };
-	await migrate(server.admin, "reader");
+	await server.phase("migrate", () => migrate(server.admin, "reader"));
 	await admit(db, "org/base", "other/project", "other/lib", "org/a", "org/b", "org/c", "third/c");
 	culprits = lookups(db, async (repository, number) => {
 		const key = `${repository}#${number}`;
