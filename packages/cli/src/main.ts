@@ -95,11 +95,10 @@ import { currentBranch, landed, landingCheck } from "./landed";
 import { type Report, fixHeadings, fixLinks, moveQuest, removeQuest } from "./move";
 import { BinaryFile, type ResolveOptions, resolveFile } from "./resolve";
 import {
-	ARMS,
 	ARM_NAMES,
 	type Arm,
 	CLASSIFIERS,
-	COHORT,
+	COHORTS,
 	DEFAULT_SIZE,
 	MODEL_ROLES,
 	type Model,
@@ -1941,12 +1940,15 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		});
 
 	const entryText = (e: Model) => `${e.harness} ${e.model} ${e.effort}`;
-	const activeArms = Object.entries(ARMS);
+	const shareText = (shareB: number) =>
+		`${Math.round(((256 - shareB) * 100) / 256)}/${Math.round((shareB * 100) / 256)}`;
 	const armsText =
-		COHORT !== null && activeArms.length > 0
-			? ` While the writer A/B runs, cohort ${COHORT}, each armed size's quests split by a hash of their ` +
-				"path between arm A, the size's first entry, and arm B: " +
-				activeArms.map(([size, arms]) => `${size} B ${entryText(arms.B)}`).join("; ") +
+		COHORTS.length > 0
+			? " Running writer A/B cohorts split each enrolled size's code quests by path hash between arm A (the size's first entry) and arm B: " +
+				COHORTS.map(
+					({ cohort, size, shareB, arms }) =>
+						`${cohort} (${size}, ${shareText(shareB)} A/B: B ${entryText(arms.B)})`,
+				).join("; ") +
 				"."
 			: " No writer A/B is running.";
 	const groupLevels = (listFor: (level: Size) => readonly Model[]) => {
@@ -1981,9 +1983,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"a writer at its usage limit." +
 				armsText +
 				" An iterate on a PR whose first Implementer line names a running arm tries the model and effort that " +
-				"line records first; --arm with --cohort prints that arm's entry for the effort such a " +
-				"line leaves out, using the cohort's enrollment size when it enrolls only one size, " +
-				"and refuses a cohort that has ended. Prints harness, model, and effort per line, tab-separated; " +
+				"line records first; --arm with --cohort prints that arm's entry for the cohort's enrollment size " +
+				"regardless of the <size> passed, and refuses a cohort that has ended. Prints harness, model, and effort per line, tab-separated; " +
 				"--json prints an array of {harness, model, effort} objects.",
 		)
 		.addArgument(new Argument("<size>", "The work's size, or the review level").choices(SIZES))
@@ -2012,14 +2013,16 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			} else {
 				entries = WRITERS[size];
 				if (options.arm !== undefined) {
-					const arms = ARMS[size] ?? (activeArms.length === 1 ? activeArms[0]![1] : undefined);
 					const earlier = "an iterate on a PR an earlier arm wrote runs its size's first entry that can run";
-					if (COHORT === null || options.cohort !== COHORT) {
-						const running = COHORT === null ? "no writer A/B is running" : `the writer A/B runs ${COHORT}`;
+					const found = COHORTS.find((each) => each.cohort === options.cohort);
+					if (!found) {
+						const running =
+							COHORTS.length === 0
+								? "no writer A/B is running"
+								: `the writer A/B runs ${COHORTS.map((each) => each.cohort).join(", ")}`;
 						throw new UsageError(`cohort ${options.cohort} has ended, ${running}; ${earlier}`);
 					}
-					if (!arms) throw new UsageError(`${size} runs no writer arms; ${earlier}`);
-					entries = [arms[options.arm]];
+					entries = [found.arms[options.arm]];
 				}
 			}
 			if (options.json) print(JSON.stringify(entries));

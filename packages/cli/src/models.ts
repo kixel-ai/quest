@@ -42,18 +42,19 @@ const astra = (effort: string): ReviewModel => ({ harness: "codex", model: "gpt-
 const fable = (effort: string): ReviewModel => ({ harness: "claude", model: "claude-fable-5-2", effort });
 
 /**
- * Each size's code writers, ranked: Claude, then Sol. A spawn or iterate runs the first that can run, falling to the
- * next when its CLI is missing or logged out or it reaches its usage limit. XS runs Sonnet rather than the cheaper
- * Haiku, whose surcharge past 100k input tokens leads users to cap its compaction window there, barely above an agent's
- * fixed load of prompt, context, and skill. No size runs Opus at low, which misses too much. XL runs Opus at xhigh
- * rather than Fable, which costs several times as much and draws on a limit a subscription caps at half the weekly one.
+ * Each size's code writers, ranked: Claude first, then Neon high on L and XL (with Sol xhigh behind it), and Sol on
+ * XS-M. A spawn or iterate runs the first that can run, falling to the next when its CLI is missing or logged out or
+ * it reaches its usage limit. XS runs Sonnet rather than the cheaper Haiku, whose surcharge past 100k input tokens
+ * leads users to cap its compaction window there, barely above an agent's fixed load of prompt, context, and skill.
+ * No size runs Opus at low, which misses too much. XL runs Opus at xhigh rather than Fable, which costs several times
+ * as much and draws on a limit a subscription caps at half the weekly one.
  */
 export const WRITERS: Record<Size, readonly Model[]> = {
 	XS: [sonnet("high"), sol("xhigh")],
 	S: [opus("medium"), sol("high")],
 	M: [opus("high"), sol("xhigh")],
-	L: [opus("high"), sol("xhigh")],
-	XL: [opus("xhigh"), sol("xhigh")],
+	L: [opus("high"), neon("high"), sol("xhigh")],
+	XL: [opus("xhigh"), neon("high"), sol("xhigh")],
 };
 
 /**
@@ -178,21 +179,52 @@ export const TIEBREAKER: Record<Size, readonly Model[]> = {
 	XL: LARGE_TIEBREAK,
 };
 
-/**
- * The writer A/B's running cohort, which an armed PR's first Implementer line names, or null when no A/B runs.
- */
-export const COHORT: string | null = "m-writer-effort";
+/** One running writer A/B cohort: its name, enrolled size, arm B's share in 256ths, and its A and B entries. */
+export interface WriterCohort {
+	cohort: string;
+	size: Size;
+	shareB: number;
+	arms: Record<Arm, Model>;
+}
 
 /**
- * Each armed size's quests split between its first writer and an alternative. Empty while no A/B runs.
+ * The running writer A/B cohorts, which an armed PR's first Implementer line names. Each cohort enrolls one size so
+ * resized PRs and smaller iterates still resolve unambiguously to their original enrollment entry; empty while no A/B
+ * runs.
  */
-export const ARMS: Partial<Record<Size, Record<Arm, Model>>> = {
-	M: { A: WRITERS.M[0]!, B: opus("medium") },
-};
+export const COHORTS: readonly WriterCohort[] = [
+	{
+		cohort: "m-writer-effort",
+		size: "M",
+		shareB: 128,
+		arms: { A: WRITERS.M[0]!, B: opus("medium") },
+	},
+	{
+		cohort: "l-neon-writer",
+		size: "L",
+		shareB: 64,
+		arms: { A: WRITERS.L[0]!, B: neon("high") },
+	},
+	{
+		cohort: "xl-neon-writer",
+		size: "XL",
+		shareB: 64,
+		arms: { A: WRITERS.XL[0]!, B: neon("high") },
+	},
+];
 
 /** Whether two entries run the same harness, model, and effort. */
 export const sameEntry = (a: Model, b: Model): boolean =>
 	a.harness === b.harness && a.model === b.model && a.effort === b.effort;
+
+/**
+ * Deterministic writer A/B arm draw for `path`: a 50/50 cohort (`shareB === 128`) keeps the parity bit of
+ * `sha256(path)[0]`, and any other split draws arm B when `sha256(path)[0] < shareB` (e.g. 64 for 25%).
+ */
+const drawArm = (path: string, shareB: number): Arm => {
+	const byte = createHash("sha256").update(path).digest()[0]!;
+	return shareB === 128 ? ARM_NAMES[byte & 1]! : byte < shareB ? "B" : "A";
+};
 
 /**
  * The models that start quest `doc`, ranked, its model role, and its writer A/B arm and cohort. An `advice` quest
@@ -211,9 +243,9 @@ export function questWriters(doc: Doc): {
 	if (sized === null) throw new Error(`${doc.path} has no size`);
 	const role = questRole(doc);
 	if (role === "advice") return { role, arm: null, cohort: null, models: ADVICE[sized].models };
-	const arms = COHORT === null ? undefined : ARMS[sized];
-	if (!arms) return { role, arm: null, cohort: null, models: WRITERS[sized] };
-	const arm = ARM_NAMES[createHash("sha256").update(doc.path).digest()[0]! & 1]!;
-	const entry = arms[arm];
-	return { role, arm, cohort: COHORT, models: [entry, ...WRITERS[sized].filter((e) => !sameEntry(e, entry))] };
+	const cohort = COHORTS.find((each) => each.size === sized);
+	if (!cohort) return { role, arm: null, cohort: null, models: WRITERS[sized] };
+	const arm = drawArm(doc.path, cohort.shareB);
+	const entry = cohort.arms[arm];
+	return { role, arm, cohort: cohort.cohort, models: [entry, ...WRITERS[sized].filter((e) => !sameEntry(e, entry))] };
 }
