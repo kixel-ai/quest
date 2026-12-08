@@ -2,14 +2,15 @@
 
 ## Goal
 
-Every week, group recurring agent mistakes in the quest repositories by the behavior that caused them. Use the forge records and the maintainer's typed messages. File an issue proposing a fix in the repository that owns each recurring problem, for `/quest-import` triage. This audit recurs indefinitely.
+Every week, group recurring agent mistakes in the quest repositories by the behavior that caused them. Use the forge records and the maintainer's typed messages. Add a follow-up quest proposing a fix for each recurring problem this repository owns, in the audit PR, and file an issue in the owning repository for the rest. This audit recurs indefinitely.
 
 ## Plan
 
 **Maintainer decisions.**
 
 - November 9: run weekly, using the forge and typed messages from `quest messages`. Keep verification guidance and the audit. Measure decision prompts before proposing any change.
-- November 11 and December 1: route a runtime escape to the owner of the gate that could exercise it. File recurring classes as issues for import. [Routing evidence archive](https://github.com/kixel-ai/quest/blob/00ccce59737cbe982152be3e9d2916aebf9520eb/quest/m1/routing-evidence/README.md#L12-L16)
+- November 11 and December 1: route a runtime escape to the owner of the gate that could exercise it. File recurring classes as issues for import.
+- December 7 (superseding the filing destination above): add recurring classes this repository owns as follow-up quests in the audit PR. [Decision](https://github.com/kixel-ai/quest/pull/1668) [Routing evidence archive](https://github.com/kixel-ai/quest/blob/00ccce59737cbe982152be3e9d2916aebf9520eb/quest/m1/routing-evidence/README.md#L12-L16)
 - November 22: the choice to gate a workload stays with the agent under the workspace rule. Keep measurement separate from policy.
 - November 23: preserve the fix's attribution line as the escape record. Drop eval cases and baselines for replaying reviews. [Decision](https://github.com/kixel-ai/quest/pull/850#issuecomment-7118749036)
 
@@ -22,7 +23,7 @@ Every week, group recurring agent mistakes in the quest repositories by the beha
 - Distinguish an error visible in the diff, one a reviewer plausibly could have caught, and one that needed a runtime, platform or skipped lane. Tag races separately. Check whether a passing head had a finding or decision on the *same* defect. Route runtime fixes to the owner of the gate that could exercise them.
 - Rank gated command classes from least CPU to most and unshared shell groups from most CPU to least. Read the command class before judging the placement. Keep daemon builds, shared CPU and unmeasured groups separate. What to gate remains the agent's call under the workspace rule.
 - Read whole human turns. Set aside invocations, relays, logs, accepted suggestions and harness commands. Count a class only when the behavior recurs across PRs or messages. For decision answers compare the full picked and recommended sets by skill. Propose removing a question only where the answer is nearly always the recommendation.
-- Find the owning design, check, test or rule and measure recurrence after it landed. Prefer removing the failure mode, then a check naming the remedy, then a test. Reserve prose for judgment calls. Search open issues before filing follow-ups, reuse an issue or an active fix that covers the class, and link safe references in the PR. The run itself edits no skill or policy.
+- Find the owning design, check, test or rule and measure recurrence after it landed. Prefer removing the failure mode, then a check naming the remedy, then a test. Reserve prose for judgment calls. Search quests, open issues, and PRs before adding follow-ups, reuse one or an active fix that covers the class, and link safe references in the PR. The run itself edits no skill or policy.
 - Publish public references and anonymous aggregates only. Keep typed messages, private names and paths, host identifiers, private issue and PR references, and deployment details local. Keep the recurring file in the lowest milestone from m1 onward that has another open quest. Schedule it one week after the local run date.
 
 **December 2 baseline.** The window began after November 25 at 12:30 UTC and ended December 3 at 00:08 UTC. GitHub supplied the records for 1,489 merges. The 446 distinct attribution pairs yielded 416 escapes and 30 exclusions. Counts are per pair, so one fix can contribute more than once. Catchability and class assignments are judgments from the attribution lines and merge diffs.
