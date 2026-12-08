@@ -1401,7 +1401,7 @@ disarming auto-merge, or a hold ends a build in progress. The drop is recorded
 before any of its steps, so a restart finishes it.
 
 A build whose push nothing reported on within 5 minutes, neither a GitHub
-Actions workflow run nor any check or status, is pushed again as a fresh merge with a full `--timeout`, up to 2 times, apart
+Actions workflow run nor any required check or status, is pushed again as a fresh merge with a full `--timeout`, up to 2 times, apart
 from the pick's attempts and recorded in `queue.json` across restarts. After
 that the watcher warns and its `quest queue` check reports the stall, holding
 the pick rather than dropping it to the land fixer; a run that starts later gets

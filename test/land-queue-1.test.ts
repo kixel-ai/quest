@@ -450,6 +450,16 @@ describe.skipIf(process.platform === "win32")("the watcher's own queue", () => {
 		expect(readRemoval(queue.state, 1)!.reason).toBe("checks_timed_out");
 	});
 
+	test("a status from an unrelated context does not hide a lost push", async () => {
+		const { forge, pass } = setup({ timeout: 30 });
+		forge.pull("One", { "one.txt": "1\n" });
+		await pass();
+		forge.repo.commitRuns![queued(forge, 1)!] = [
+			{ name: "preview", conclusion: "SUCCESS", url: "https://ci.test/preview", context: true },
+		];
+		expect(await pass(LOST_PUSH_GRACE)).toEqual(["repushing 1", "building 1"]);
+	});
+
 	test("a failed read of the runs is no lost push", async () => {
 		const { forge, queue, pass, intercept } = setup();
 		forge.pull("One", { "one.txt": "1\n" });

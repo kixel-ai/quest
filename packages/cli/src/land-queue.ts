@@ -686,7 +686,7 @@ export async function ownPass(
 			// The base moved: build the pick again on the new base, as no attempt of its own.
 			await own.clear(build.branch);
 			own.lines.push(`rebuilding ${entry.number} on ${plan.base.sha}`);
-			build = await own.start(plan, entry, build.lost);
+			build = await own.start(plan, entry, build.lost && { pushes: build.lost.pushes, stalled: false });
 			again ||= build === undefined;
 		} else {
 			const status = await own.status(build, required);
@@ -697,8 +697,8 @@ export async function ownPass(
 				again = true;
 			} else if (status.pending.length > 0) {
 				const pushes = build.lost?.pushes ?? 0;
-				// No workflow run and nothing else reporting: GitHub Actions never saw the push. External CI
-				// reports a status, so it never counts as lost.
+				// No workflow run and no required check reporting: GitHub Actions never saw the push. External CI
+				// reports a required status, so it never counts as lost.
 				const silent = status.runs.length === 0 && !status.reported;
 				if (!silent && build.lost?.stalled) {
 					// A run came after all: it gets its full timeout from now.
