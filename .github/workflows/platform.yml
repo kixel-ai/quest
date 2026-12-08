@@ -143,7 +143,11 @@ jobs:
           persist-credentials: false
       # `$/` is this workflow's own repository at the commit running, like the checkout above.
       - uses: $/.github/actions/setup-nix
+      # Static keys, since this job runs the caller's tests and so holds no `id-token: write` to trade for one.
+      - if: ${{ inputs.mbx-remote != '' }}
+        uses: $/.github/actions/setup-mbx
         with:
+          auth: static
           mbx-remote: ${{ inputs.mbx-remote }}
           mbx-endpoint: ${{ inputs.mbx-endpoint }}
           mbx-region: ${{ inputs.mbx-region }}
