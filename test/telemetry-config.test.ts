@@ -125,8 +125,10 @@ test("setup without a terminal leaves both choices for the first terminal setup,
 	expect(JSON.parse(readFileSync(configPath(env), "utf8"))).toEqual({ telemetry: { hostMetrics: false } });
 	expect(loginFor(origin, env)).toMatchObject({ token: null, transcripts: false });
 	expect(tokenFor(origin, env)).toBeNull();
-	for (const path of [configPath(env), declinesPath(env)]) expect(statSync(path).mode & 0o777).toBe(0o600);
-	expect(statSync(dirname(configPath(env))).mode & 0o777).toBe(0o700);
+	if (process.platform !== "win32") {
+		for (const path of [configPath(env), declinesPath(env)]) expect(statSync(path).mode & 0o777).toBe(0o600);
+		expect(statSync(dirname(configPath(env))).mode & 0o777).toBe(0o700);
+	}
 
 	expect((await configure(env, {}, [])).asked).toEqual([]);
 	expect(telemetryConfig(origin, env)).toEqual({ hostMetrics: false, transcripts: false });
