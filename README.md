@@ -2206,8 +2206,10 @@ jobs:
 Kixel Quest picks the cache from the token, and refuses every other run:
 
 - a public repository's protected `main` or `stable` run writes the CI cache,
-  which drops a path 30 days after its last push, so each push also keeps every
-  path it reused another 30 days, and fails if the cache no longer holds one;
+  which drops a path 30 days after its last upload, so each push also copies
+  every path it reused onto itself when its NAR or narinfo is over 7 days old,
+  keeping each one at least another 23 days, and fails if the cache no longer
+  holds one;
 - its protected tag run writes the release cache, which keeps every path,
   uploading each one the release lacks even when the CI cache holds it, for a
   `v*` tag or another tag whose rulesets let only admins, maintainers, or Apps
