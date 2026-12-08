@@ -62,6 +62,7 @@ import { type OnlineReview, readOnlineReviews } from "@kixel-ai/quest-core/githu
 import { type Account, canPush } from "@kixel-ai/quest-core/github/signals";
 import {
 	type Counts,
+	HARNESSES,
 	type ReviewSummary,
 	classifierSessions,
 	findingsText,
@@ -1704,9 +1705,25 @@ async function armRows(
 	);
 }
 
+const HARNESS_BY_NAME = new Map<string, string>(
+	Object.entries(HARNESSES).flatMap(([id, name]) => [
+		[id, id],
+		[name.toLowerCase(), id],
+	]),
+);
+
 /** Add a PR's cost, divided among the culprits when it is a shared fix. Missing sessions leave a lower bound. */
 function addPullCost(to: ArmRow["mergedSpend"], pull: PullRow, shares: number) {
-	to.complete &&= pull.sessions.length > 0 && pull.sessions.every((session) => session.complete);
+	const writing = new Set(
+		pull.sessions
+			.filter((session) => session.role === "implementing" || session.role === "iterating")
+			.map((session) => session.harness),
+	);
+	const covered = pull.implementers.every((impl) => {
+		const harness = HARNESS_BY_NAME.get(impl.harness.toLowerCase());
+		return harness === undefined || writing.has(harness);
+	});
+	to.complete &&= pull.sessions.length > 0 && covered && pull.sessions.every((session) => session.complete);
 	for (const session of pull.sessions) for (const spent of shareOf(session)) to.cost += spent.cost / shares;
 }
 

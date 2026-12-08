@@ -40,6 +40,8 @@ export interface Link {
 	span: [number, number];
 	/** Source offsets of the whole link, from its opening `[` to past its end. */
 	range: [number, number];
+	/** Source offsets of the link's text as written, between its brackets. */
+	label: [number, number];
 	/** Whether it sits in a heading's text. */
 	heading: boolean;
 	/** Its rendered text, whitespace collapsed. */
@@ -472,6 +474,12 @@ export function parse(path: string, text: string): Doc {
 	const lineOf = (node: Nodes) => node.position?.start.line ?? 1;
 	const offsetOf = (node: Nodes) => node.position?.start.offset ?? 0;
 	const endOf = (node: Nodes) => node.position?.end.offset ?? text.length;
+	const labelOf = (node: Nodes): [number, number] => {
+		const children = "children" in node ? node.children : [];
+		const first = children.at(0);
+		const last = children.at(-1);
+		return first && last ? [offsetOf(first), endOf(last)] : [offsetOf(node) + 1, offsetOf(node) + 1];
+	};
 
 	const addText = (value: string) => {
 		if (heading) {
@@ -505,6 +513,7 @@ export function parse(path: string, text: string): Doc {
 			position,
 			span,
 			range: [offsetOf(node), endOf(node)],
+			label: labelOf(node),
 			heading: heading !== null,
 			text: collapse(rendered(node)),
 		});

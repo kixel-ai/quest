@@ -68,6 +68,54 @@ test("maps published versions and tag prefixes, skipping wrappers and explicitly
 	);
 });
 
+// moq-dev/moq.pro's default dev shell (3405c1a), pnames and versions only.
+const moqPro: { pname: string | null; version?: string }[] = JSON.parse(
+	readFileSync(new URL("fixtures/moqpro-shell.json", import.meta.url), "utf8"),
+);
+test("classifies moq.pro's dev shell", () => {
+	const tools = mappedTools(moqPro);
+	expect(parse(withTools(undefined, tools)).tools).toEqual({
+		"aqua:BurntSushi/ripgrep": "15.2.0",
+		"aqua:FiloSottile/age": "1.3.2",
+		"aqua:Kitware/CMake": "4.4.4",
+		"aqua:astral-sh/ruff": "0.17.4",
+		"aqua:astral-sh/uv": "0.13.9",
+		"aqua:casey/just": "1.59.0",
+		"aqua:gitleaks/gitleaks": "8.30.1",
+		"aqua:jqlang/jq": "1.8.2",
+		"aqua:koalaman/shellcheck": "0.11.0",
+		"aqua:mvdan/sh": "3.14.1",
+		"aqua:opentofu/opentofu": "1.13.9",
+		"aqua:rclone/rclone": "1.76.0",
+		"aqua:rhysd/actionlint": "1.7.12",
+		"aqua:zizmorcore/zizmor": "1.32.0",
+		bun: "1.4.4",
+		"github:Boshen/cargo-shear": "1.14.1",
+		"github:direnv/direnv": { version: "2.38.2", bin: "direnv" },
+		"github:nextest-rs/nextest": { version: "0.9.149", version_prefix: "cargo-nextest-" },
+		"github:PyO3/maturin": "1.15.0",
+		"github:RustSec/rustsec": { version: "0.22.2", version_prefix: "cargo-audit/v" },
+		"github:slackhq/nebula": "1.12.0",
+		"github:versity/versitygw": "1.11.0",
+		go: "1.27.3",
+		node: "24.22.2",
+	});
+	// Each new mapping was verified to lock downloads for every default platform.
+	for (const name of [
+		"aqua:BurntSushi/ripgrep",
+		"aqua:FiloSottile/age",
+		"aqua:Kitware/CMake",
+		"aqua:gitleaks/gitleaks",
+		"aqua:opentofu/opentofu",
+		"aqua:rclone/rclone",
+		"github:PyO3/maturin",
+		"github:slackhq/nebula",
+		"github:versity/versitygw",
+		"go",
+	])
+		expect(tools.get(name)?.supportedPlatforms).toEqual(["linux-x64", "linux-arm64", "macos-arm64", "windows-x64"]);
+});
+
 test("rewrites tools while preserving comments, settings, tasks, and multiline values", () => {
 	const before = `# Root comment
 minimum_version = "2026.10.17"

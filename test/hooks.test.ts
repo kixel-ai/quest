@@ -973,9 +973,12 @@ test("PreToolUse lazily injects matching topic packs once per session and resets
 	expect(read("s-read-md", "README.md")).toBe("");
 	expect(read("s-read-agents", "AGENTS.md")).toBe("");
 	expect(read("s-read-skill", ".claude/skills/foo/SKILL.md")).toBe("");
+	// Settings JSON takes no prose prompting rules.
+	expect(edit(".claude/settings.json", { session_id: "s-edit-settings" })).toBe("");
 	// Editing or writing instruction or skill files injects the prompting pack once.
 	for (const [session_id, file] of [
 		["s-edit-agents", "sub/AGENTS.md"],
+		["s-edit-agents-override", "sub/AGENTS.override.md"],
 		["s-edit-review", "REVIEW.md"],
 		["s-edit-skill", "skills/foo/SKILL.md"],
 		["s-edit-rule", ".claude/rules/custom.md"],
