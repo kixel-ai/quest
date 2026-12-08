@@ -824,7 +824,7 @@ describe("audits", () => {
 		tree()
 			.append("quest/m0/epic/one.md", audit("dep"))
 			.rejects(
-				"one.md:9: '## Audit' item must be the name of an audit quest ships (deps, code, cost, ci, docs, invariants)",
+				"one.md:9: '## Audit' item must be the name of an audit quest ships (deps, code, cost, ci, docs, instructions, invariants)",
 			);
 		tree()
 			.append("quest/README.md", skipped("perf - not shipped"))

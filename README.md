@@ -229,6 +229,7 @@ code - [L] Audit the code
 cost - [L] Audit build and CI cost
 ci - [M] Audit scheduled CI and cold builds
 docs - [M] Audit the docs
+instructions - [XL] Audit agent instructions
 invariants - [L] Audit invariants
 ```
 
@@ -238,8 +239,10 @@ code, and prunes stale lint suppressions; `cost` weighs each other CI job, gate
 step, test, build second, and artifact byte against what it earns; `ci` trims
 nightly, release-gate, and dispatched jobs to essential signal and fixes every
 cold build a cache should cover; `docs` checks claims, examples, links, and
-exports against the code; and `invariants` checks the assumptions whose
-violation would cost the most. `quest audit <name>` prints
+exports against the code; `invariants` checks the assumptions whose violation
+would cost the most; and `instructions` cuts, consolidates, and rewrites the
+files agents load against each harness's and model's official guidance and how
+agents followed them. `quest audit <name>` prints
 what one checks, what each finding becomes, and how its run plans the next
 one.
 

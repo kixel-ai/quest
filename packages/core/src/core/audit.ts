@@ -18,6 +18,7 @@ export const AUDITS: readonly Audit[] = [
 	{ name: "cost", title: "[L] Audit build and CI cost" },
 	{ name: "ci", title: "[M] Audit scheduled CI and cold builds" },
 	{ name: "docs", title: "[M] Audit the docs" },
+	{ name: "instructions", title: "[XL] Audit agent instructions" },
 	{ name: "invariants", title: "[L] Audit invariants" },
 ];
 

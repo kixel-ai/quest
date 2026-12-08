@@ -1,6 +1,6 @@
 # Cost audit
 
-Goal: the merge gate, tests, builds, and shipped artifacts each earn their cost, with regressions since the last baseline fixed or filed as issues. (Deps belong to `deps`, and scheduled, release-gate, and dispatched jobs plus every job's cache hit rates and cold builds to `ci`.)
+Goal: the merge gate, tests, builds, and shipped artifacts each earn their cost, with regressions since the last baseline fixed or filed as issues. (Deps belong to `deps`, instruction size to `instructions`, and scheduled, release-gate, and dispatched jobs plus every job's cache hit rates and cold builds to `ci`.)
 
 Measure and audit:
 - **CI**: table every workflow/job `ci` does not own (anything not scheduled, release-gate, or dispatched) by unique signal, visibility (gate/alert/report vs invisible log), and runner minutes (sum job timings, not billing; group failures by root cause).

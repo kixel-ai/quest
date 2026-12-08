@@ -9,6 +9,7 @@ import code from "../../../assets/audits/code.md";
 import cost from "../../../assets/audits/cost.md";
 import deps from "../../../assets/audits/deps.md";
 import docs from "../../../assets/audits/docs.md";
+import instructions from "../../../assets/audits/instructions.md";
 import invariants from "../../../assets/audits/invariants.md";
 
 const DEFINITIONS: Readonly<Record<string, string>> = {
@@ -17,6 +18,7 @@ const DEFINITIONS: Readonly<Record<string, string>> = {
 	cost,
 	deps,
 	docs,
+	instructions,
 	invariants,
 };
 
