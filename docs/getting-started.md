@@ -66,11 +66,12 @@ nobody holds.
 You review each change: `/quest-review` has a model no weaker than its latest writer review a
 draft locally and marks it ready, and `/quest-merge` (`$quest-merge` in Codex)
 queues it once a review covers its head, and the merge queue lands it once its checks pass.
-`/quest-run` queues a writer's PR that changes no user-facing behavior,
-such as one editing only quests or tests, without asking, unless your
-`CONTRIBUTING.md` opts out, and the same way a trivial PR, such as a
-dependency bump, once a local reviewer's round you ran covers its head,
-unless it is high-risk for more than a dependency or pin bump.
+`/quest-run` queues a write-access author's ready, cleanly reviewed PR without
+asking, unless your `CONTRIBUTING.md` opts out, and still asks before merging
+external-contributor, release, agent-instruction, untracked feature/API,
+disputed-decision, or verification-gap PRs. Trivial edits on a writer's PR
+after a passing review skip re-review (using `quest review --carry` on `high`
+PRs).
 The quest is complete, its plan leaves the tree, and the quests that required it
 can become ready.
 

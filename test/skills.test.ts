@@ -124,15 +124,17 @@ test("the rules every task loads fit in one hook's context", () => {
 	expect(() => contextPack("nope")).toThrow("no context pack named nope");
 });
 
-/** Away, the session queues decisions and merges; it never takes them or lowers a bar for the user. */
-test("afk takes no decision, accept, advice, or merge pick of its own, and has no merge mode", () => {
+/** Away, the session queues every prompt (decisions, accepts, and prompted PR picks) while continuing non-prompted work. */
+test("afk queues every user prompt and takes no decision or accept of its own", () => {
 	const afk = skill("afk")!;
 	expect(afk.body).not.toMatch(/afk merge|`merge`|take your recommendation|recommended answers/);
 	expect(afk.description).not.toContain("afk merge");
-	expect(afk.body).toMatch(/Take no decision, no `--accept`, and no merge pick of your own/);
+	expect(afk.body).toMatch(/Queue every prompt that would ask the user/);
+	expect(afk.body).toMatch(/Any decision \(consequential or minor\) or `--accept`/);
 	expect(afk.body).toMatch(/stop at `next decide`/);
 	expect(afk.body).not.toMatch(/apply no advice/);
-	expect(afk.body).toMatch(/standing pick waits for their return/);
+	expect(afk.body).toMatch(/PRs `\/quest-run` auto-merges without asking/);
+	expect(afk.body).toMatch(/Any PR that `\/quest-run` asks before merging/);
 });
 
 /** Winding down drains what runs and plans nothing new; run triages untagged issues for maintainers and skips import and merge without write access. */
@@ -153,14 +155,19 @@ test("finish starts no quests or triage, and run gates import and merge on write
 	expect(run).toMatch(
 		/`External issue` \/ `Author unconfirmed`.*own single-issue call, never batched with maintainer or agent issues/,
 	);
-	expect(run).toMatch(
-		/`quest-import\/\*` PRs already picked via `## Issues` with no open decisions and no `Agent:` decisions/,
-	);
 	expect(run).toMatch(/If it records any `Agent:` decisions, use the normal pick prompt/);
-	expect(run).toMatch(/A PR with `Agent:` decisions gets no standing pick/);
+	expect(run).toMatch(
+		/\*\*Auto-merge\*\*.*author has write access.*only trivial edits landed since a passing review/,
+	);
+	expect(run).toMatch(
+		/\*\*Ask first\*\*.*external\/non-writer PR, release PR.*agent-instruction\/rule edit, untracked feature\/API PR.*open or disputed decisions/,
+	);
 	expect(run).toMatch(/untagged issues still open.*recommending `\/quest-import`/);
 	for (const body of [finish.body, run]) expect(body).not.toMatch(/`\/quest-plan` unowned follow-ups/);
 	expect(skill("merge")!.body).toMatch(/Requires write access to the PR's base repository/);
+	expect(skill("merge")!.body).toMatch(
+		/skip re-review on a writer's PR when commits since a passing `local-review` are only trivial.*`quest review --carry <passed-sha> --reason <why>`/,
+	);
 	expect(skill("review")!.body).toMatch(
 		/lack write access to the base repository.*hand it off as waiting without offering `\/quest-merge`/,
 	);
