@@ -816,6 +816,7 @@ export async function recordCarry(
 		pull.reader,
 		{ owner, repo, number: pull.number, base: pull.base },
 		carry.from,
+		carry.head,
 	);
 	if ("refused" in trusted) throw new Error(trusted.refused);
 	const { attested } = trusted;

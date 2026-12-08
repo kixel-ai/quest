@@ -206,10 +206,17 @@ export function onGitHub(
 				? json({ message: "Resource not accessible by integration" }, 403)
 				: json({ permission: found });
 		}
-		// The land gate's reads: no risk file on the base, and each commit's newest `quest review` status, set by `setter`.
+		// The land gate's reads: the base's risk file, and each commit's newest `quest review` status, set by `setter`.
 		if (url.pathname === "/graphql") {
 			const { query } = JSON.parse(String(init?.body)) as { query: string };
-			if (query.includes("query BaseRisk(")) return json({ data: { repository: { object: null } } });
+			if (query.includes("query BaseRisk(")) {
+				const oid = git(repo, "ls-tree", "origin/main", "--", "RISK.md").split(/\s/)[2];
+				const object =
+					oid === undefined
+						? null
+						: { oid, isBinary: false, isTruncated: false, text: git(repo, "cat-file", "blob", oid) };
+				return json({ data: { repository: { object } } });
+			}
 			if (query.includes("query ReviewTiers(")) {
 				const newest = new Map<string, Record<string, unknown>>();
 				writes.statuses.forEach((status, i) =>

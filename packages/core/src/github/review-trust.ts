@@ -153,17 +153,19 @@ async function commitParents(github: GitHubReader, pr: PullRequest, sha: string)
 }
 
 /**
- * What the passing review of `from`, a commit of `pr`, attests, for `quest review --carry` to carry to a later head, or
- * why it carries nothing: the land gate's own reading, so the review must be a writer's pass, newest on its diff, and set
- * against the base's current risk file. Any `quest review` status on the PR set after it that did not pass refuses it
- * too, since a later round's findings, as on the head itself, may hold for the head the carry reaches.
+ * What the passing review of `from`, a commit of `pr`, attests, for `quest review --carry` to carry to `head`, or why it
+ * carries nothing: the land gate's own reading, so the review must be a writer's pass, newest on its diff, and set
+ * against the base's current risk file. A `quest review` status that did not pass refuses it too when it is on `head`
+ * or set after the pass, since that round's findings may hold for the head the carry reaches.
  */
 export async function carriedReview(
 	github: GitHubReader,
 	pr: PullRequest & { base: string },
 	from: string,
+	head: string,
 ): Promise<{ attested: Attested } | { refused: string }> {
 	const sha = from.toLowerCase();
+	const to = head.toLowerCase();
 	const risk = await baseRisk(github, pr);
 	const statuses = await reviewStatuses(github, pr);
 	const { counted, skipped } = await countedReview(github, pr, sha, statuses, { report: false, merged: false });
@@ -172,15 +174,17 @@ export async function carriedReview(
 	const set = Date.parse(string(counted!.status.createdAt));
 	// A pass awaiting its post, as a carry that failed to post leaves, holds no findings.
 	const failed = statuses.find(
-		({ status }) =>
-			Date.parse(string(status.createdAt)) > set &&
+		({ oid, status }) =>
+			(oid === to || Date.parse(string(status.createdAt)) > set) &&
 			status.state !== "SUCCESS" &&
 			unrecordedOutcome(status.description) === null,
 	);
-	if (failed !== undefined)
+	if (failed !== undefined) {
+		const which = failed.oid === to ? "the head's own" : `set after ${sha}'s pass`;
 		return {
-			refused: `the ${REVIEW_CONTEXT} status on ${failed.oid}, set after ${sha}'s pass, is ${String(failed.status.state).toLowerCase()}: ${String(failed.status.description)}`,
+			refused: `the ${REVIEW_CONTEXT} status on ${failed.oid}, ${which}, is ${String(failed.status.state).toLowerCase()}: ${String(failed.status.description)}`,
 		};
+	}
 	return { attested: counted!.attested };
 }
 

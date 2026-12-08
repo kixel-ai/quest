@@ -11,7 +11,7 @@ import {
 	unreviewedHigh,
 } from "../packages/core/src/github/review-trust";
 import { git, quest, setup, write } from "./review-fakes";
-import { OVERRIDDEN, onGitHub } from "./review-shared";
+import { OVERRIDDEN, moveBase, onGitHub, riskFile } from "./review-shared";
 import { A, B, MERGE_BASE, pr, reviewStatus, setup as statusSetup } from "./status-fakes";
 import { unstubAllEnvs, unstubAllGlobals } from "./stubs";
 
@@ -109,6 +109,34 @@ describe("quest review --carry", () => {
 		expect(writes.statuses).toHaveLength(1);
 	});
 
+	test("counts a mode change alone on a high path", async () => {
+		const s = setup();
+		moveBase(s.repo, (dir) => write(dir, "RISK.md", riskFile(["- `src/run.sh` - it runs on hosts"])));
+		git(s.repo, "fetch", "-q", "origin");
+		write(s.repo, "src/run.sh", "echo hi\n");
+		git(s.repo, "add", ".");
+		git(s.repo, "commit", "-qm", "script");
+		const writes = onGitHub(s.repo, [{ number: 7, body: "## Models\n\n- Size: S\n" }]);
+		writes.pushAccess = { "acme/widget": true };
+		writes.permissions = { acme: "admin" };
+		const reviewed = git(s.repo, "rev-parse", "HEAD");
+		const from = git(s.repo, "merge-base", "origin/main", reviewed);
+		const risk = git(s.repo, "rev-parse", "origin/main:RISK.md").slice(0, 12);
+		writes.statuses.push({
+			sha: reviewed,
+			state: "success",
+			context: "quest review",
+			description: `Risk medium, risk file ${risk}: passed`,
+			target_url: reviewTarget({ owner: "acme", repo: "widget" }, from, reviewed),
+		});
+		git(s.repo, "update-index", "--chmod=+x", "src/run.sh");
+		git(s.repo, "commit", "-qm", "executable");
+		const run = await quest("--root", s.repo, "review", "--carry", reviewed, "--reason", "mode");
+		expect(run.stderr).toContain("raise its medium tier to at least high, since it changes src/run.sh");
+		expect(run.code).toBe(1);
+		expect(writes.statuses).toHaveLength(1);
+	});
+
 	test("counts only the PR's own edits, not what a merge of the base brought in", async () => {
 		const { s, writes, reviewed } = passed((repo) => {
 			git(repo, "checkout", "-q", "main");
@@ -203,15 +231,16 @@ describe("the land gate's trust", () => {
 	});
 
 	test("carries only a writer's pass", async () => {
-		expect(await carriedReview(gate({ [A]: reviewStatus("SUCCESS", passing, A) }), base, A)).toEqual({
+		expect(await carriedReview(gate({ [A]: reviewStatus("SUCCESS", passing, A) }), base, A, B)).toEqual({
 			attested: { tier: "high", riskFile: "none", outcome: "passed", carried: null, unrecorded: false },
 		});
-		const app = await carriedReview(gate({ [A]: reviewStatus("SUCCESS", passing, A, "fixer", "Bot") }), base, A);
+		const app = await carriedReview(gate({ [A]: reviewStatus("SUCCESS", passing, A, "fixer", "Bot") }), base, A, B);
 		expect(app).toEqual({ refused: expect.stringContaining("is a Bot, not a user") });
 		const failed = await carriedReview(
 			gate({ [A]: reviewStatus("FAILURE", "Risk high, risk file none: findings open", A) }),
 			base,
 			A,
+			B,
 		);
 		expect(failed).toEqual({ refused: expect.stringContaining("findings open") });
 	});
@@ -227,15 +256,20 @@ describe("the land gate's trust", () => {
 	});
 
 	test("refuses a pass a later round did not keep, but not one awaiting its post", async () => {
-		const later = { [A]: reviewStatus("SUCCESS", passing, A), [B]: reviewStatus("FAILURE", open, B) };
-		expect(await carriedReview(gate(later), base, A)).toEqual({
-			refused: expect.stringContaining(`the quest review status on ${B}, set after ${A}'s pass, is failure`),
+		const later = { [A]: reviewStatus("SUCCESS", passing, A), [C]: reviewStatus("FAILURE", open, C) };
+		expect(await carriedReview(gate(later), base, A, B)).toEqual({
+			refused: expect.stringContaining(`the quest review status on ${C}, set after ${A}'s pass, is failure`),
+		});
+		// A round on the head itself refuses it however the two rounds finished.
+		const own = { [B]: reviewStatus("FAILURE", open, B), [A]: reviewStatus("SUCCESS", passing, A) };
+		expect(await carriedReview(gate(own), base, A, B)).toEqual({
+			refused: expect.stringContaining(`the quest review status on ${B}, the head's own, is failure`),
 		});
 		const posting = {
 			[A]: reviewStatus("SUCCESS", passing, A),
 			[B]: reviewStatus("FAILURE", "Risk high, risk file none: passed, carried from aaaaaaaaaaaa, unrecorded", B),
 		};
-		expect(await carriedReview(gate(posting), base, A)).toMatchObject({ attested: { tier: "high" } });
+		expect(await carriedReview(gate(posting), base, A, B)).toMatchObject({ attested: { tier: "high" } });
 	});
 
 	test("never lets a regeneration outrank the head's own review or a lower-tier parent's", async () => {

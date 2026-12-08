@@ -89,12 +89,14 @@ function floor(
 	const touched = [
 		...new Set([...paths(`${heads.fromBase}..${heads.from}`), ...paths(`${heads.mergeBase}..${heads.head}`)]),
 	];
+	// Each path's mode, type, and object, so a mode change alone counts. The whole tree is listed rather than the touched
+	// paths, which on a large PR could exceed the platform's command-line limit.
 	const at = (commit: string) =>
 		new Map(
-			(touched.length === 0 ? "" : git(root, ["ls-tree", "-r", "-z", "--full-tree", commit, "--", ...touched]))
+			git(root, ["ls-tree", "-r", "-z", "--full-tree", commit])
 				.split("\0")
 				.filter(Boolean)
-				.map((line) => [line.slice(line.indexOf("\t") + 1), line.split(/\s/)[2]!] as const),
+				.map((line) => [line.slice(line.indexOf("\t") + 1), line.slice(0, line.indexOf("\t"))] as const),
 		);
 	const [from, fromBase, head, mergeBase] = [heads.from, heads.fromBase, heads.head, heads.mergeBase].map(at);
 	const changed = touched.filter(
