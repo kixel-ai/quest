@@ -3,8 +3,8 @@
 - Validate only at trust boundaries (wire, JSON/schemas, user input, attributes); skip runtime checks TypeScript's types already enforce.
 - Make teardown/`close()` idempotent and clean up streams, timers, and listeners explicitly. Never `Promise.race` a long-lived promise (losing handlers stay attached).
 - Declare every imported package in the consuming `package.json` (hoisting hides missing deps locally).
-- Export only the supported public API with TSDoc, and include declaration emit/build in checks (`--noEmit` misses declaration errors).
+- Export only the supported public API with TSDoc (mark non-public helpers `@internal` with `stripInternal: true`, and still-supported deprecated APIs `@deprecated`), keep side-effectful subpaths out of main entrypoints, and include declaration emit/build in checks (`--noEmit` misses declaration errors).
+- Prefer `erasableSyntaxOnly`, avoid runtime import cycles (type-only cycles are fine), handle every promise (no floating or misused promises), keep union switches exhaustive, and delete dead code and unused dependencies.
+- Mock time or await events in unit tests rather than sleeping on the host clock or asserting wall-time budgets.
 - Verify browser and UI changes in a real browser (load, interact, check console), not just DOM mocks.
-- Model each lifecycle as one discriminated union, failures included.
 - Branch on error classes or codes, never on message text.
-- Install dependencies with one package manager per workspace.

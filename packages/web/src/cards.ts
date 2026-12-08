@@ -754,7 +754,7 @@ export async function move(
 
 /**
  * Picks a pull request at the head its card showed, with the person's own token so the pick is theirs. Into a base the
- * `quest land` gate holds, it pins auto-merge to that head as `quest merge` does, disabling any older request first,
+ * `quest land` gate holds, it pins auto-merge to that head, disabling any older request first,
  * since GitHub keeps an existing request's commit body, by a method both the repository and the base's rules allow,
  * which GitHub checks when it is enabled. Returns the time GitHub put on this tap's pick, or null when another pick
  * already pinned the head or GitHub supplied no time.

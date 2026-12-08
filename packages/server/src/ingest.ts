@@ -6,23 +6,16 @@
 // Each holds a static ingest token naming its person and host; `/ingest/ci` also takes a GitHub Actions OIDC token,
 // for its own run attempt in a repository of an allowed owner.
 
-import {
-	INGEST,
-	type IngestKind,
-	parseCi,
-	parseDecisions,
-	parseHeartbeat,
-	parseQueue,
-	parseQuota,
-	parseReviews,
-	parseUpload,
-} from "@kixel-ai/quest-core/core";
+import { INGEST, TASK_CACHE_EVENTS_PATH, type IngestKind } from "@kixel-ai/quest-core/core";
 
 import { type IngestToken, type Sender, bearer, match } from "./auth";
-import { type Connection, insert } from "./clickhouse";
-import { bounded, json } from "./http";
+import { type Connection, insert } from "./shared/clickhouse";
+import { bounded, json } from "./shared/http";
+import { hostMetrics } from "./host-metrics";
 import { type Claims, Refused, isJwt } from "./oidc";
 import * as rows from "./rows";
+import { taskCacheEvent } from "./task-cache";
+import { PARSERS } from "./wire";
 
 /** The host a CI post authorized by an OIDC token is attributed to. */
 export const ACTIONS_HOST = "github-actions";
@@ -32,6 +25,8 @@ export interface IngestConfig {
 	/** ClickHouse as a user that may insert. */
 	db: Connection;
 	tokens: IngestToken[];
+	/** Digests authorized for task cache events only. */
+	taskCacheTokens?: Buffer[];
 	/** The `person@host` whose `landed` queue events count as landing evidence; unset, none do. */
 	queueSender?: string;
 	/** GitHub Actions OIDC, or null to accept static tokens alone. */
@@ -50,14 +45,19 @@ type Poster = { kind: "token"; sender: Sender } | { kind: "oidc"; claims: Claims
 const ENDPOINTS: {
 	[K in IngestKind]: (body: unknown, poster: K extends "ci" ? Poster : Sender, now: number) => rows.Rows | string;
 } = {
-	records: (body, sender) => rows.records(parseUpload(body), sender),
-	reviews: (body, sender) => rows.reviews(parseReviews(body), sender),
-	decisions: (body) => rows.decisions(parseDecisions(body)),
-	quota: (body, sender, now) => rows.quota(parseQuota(body, now), sender),
-	heartbeats: (body, sender, now) => rows.heartbeat(parseHeartbeat(body), sender, now),
-	queue: (body, sender) => rows.queue(parseQueue(body), sender),
+	records: (body, sender, now) => rows.records(PARSERS.records(body), sender, now),
+	reviews: (body, sender, now) => {
+		const upload = PARSERS.reviews(body);
+		const ids = Object.fromEntries(upload.runs.map((run) => [run.repository, upload.repositoryId]));
+		return rows.reviews(upload, sender, new Date(now).toISOString(), ids);
+	},
+	decisions: (body) => rows.decisions(PARSERS.decisions(body)),
+	quota: (body, sender, now) => rows.quota(PARSERS.quota(body, now), sender),
+	heartbeats: (body, sender, now) => rows.heartbeat(PARSERS.heartbeats(body), sender, now),
+	queue: (body, sender) => rows.queue(PARSERS.queue(body), sender),
+	"host-metrics": (body, sender, now) => hostMetrics(PARSERS["host-metrics"](body, now), sender),
 	ci: (body, poster) => {
-		const upload = parseCi(body);
+		const upload = PARSERS.ci(body);
 		if (poster.kind === "token") return rows.ci(upload, poster.sender.host);
 		const { claims } = poster;
 		const { run } = upload;
@@ -80,7 +80,7 @@ const ENDPOINTS: {
 const KINDS = new Map<string, IngestKind>(Object.entries(INGEST).map(([kind, { path }]) => [path, kind as IngestKind]));
 
 /** Whether `path` is an ingest endpoint. */
-export const isIngest = (path: string): boolean => KINDS.has(path);
+export const isIngest = (path: string): boolean => path === TASK_CACHE_EVENTS_PATH || KINDS.has(path);
 
 const refuse = (status: number, error: string, headers: Record<string, string> = {}) =>
 	json(status, { error }, headers);
@@ -112,6 +112,7 @@ async function authorize(request: Request, kind: IngestKind, config: IngestConfi
 
 /** Serve one `/ingest/*` request. */
 export async function handleIngest(request: Request, path: string, config: IngestConfig): Promise<Response> {
+	if (path === TASK_CACHE_EVENTS_PATH) return taskCacheEvent(request, config);
 	const kind = KINDS.get(path);
 	if (kind === undefined) return refuse(404, "not an ingest endpoint");
 	if (request.method !== "POST") return refuse(405, "use POST with the JSON body", { Allow: "POST" });
@@ -138,7 +139,14 @@ export async function handleIngest(request: Request, path: string, config: Inges
 		) {
 			parsed.queue_landings = parsed
 				.queue_events!.filter((e) => e.state === "landed")
-				.map(({ repository, base, number, candidate, at }) => ({ repository, base, number, candidate, at }));
+				.map(({ repository, repository_id, base, number, candidate, at }) => ({
+					repository,
+					repository_id,
+					base,
+					number,
+					candidate,
+					at,
+				}));
 		}
 	} catch (error) {
 		// The core parsers throw plain errors naming the malformed field, as JSON.parse does a malformed body.

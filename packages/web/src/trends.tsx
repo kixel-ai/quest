@@ -1,4 +1,4 @@
-import { holds } from "@kixel-ai/quest-core/core";
+import { comparePaths, holds } from "@kixel-ai/quest-core/core";
 import { Access } from "./access";
 import { listHref } from "./dashboard";
 import { type At, duration, type Line, type PullSet, type Scope, scopeQuery } from "./factory";
@@ -991,7 +991,7 @@ export async function trends(
 			(a, b) =>
 				a.repository.localeCompare(b.repository) ||
 				Number(a.milestone === "") - Number(b.milestone === "") ||
-				a.milestone.localeCompare(b.milestone, "en", { numeric: true }),
+				comparePaths(a.milestone, b.milestone),
 		);
 
 	const hosts = hostRows.results.map(

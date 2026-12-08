@@ -1,13 +1,23 @@
 // Row builders for the schema's tables, each filling what a test leaves out.
 
+import { type Connection, insert } from "../src/shared/clickhouse";
+
 const sha = (n: number | string): string => String(n).padStart(40, "0");
 
 const iso = (ms: number): string => new Date(ms).toISOString();
 
 export const DAY = 24 * 60 * 60 * 1000;
 
+/** `row` with the repository ID its writer carries, {@link repositoryId} of its name unless the test names one. */
+const identified = (row: Record<string, unknown>): Record<string, unknown> => ({
+	repository_id: repositoryId(String(row.repository)),
+	...row,
+});
+
 export function session(fields: Record<string, unknown>): Record<string, unknown> {
-	return {
+	// One clock read, so `end - start` is exactly the minute tests expect.
+	const start = Date.now() - DAY;
+	return identified({
 		harness: "claude",
 		session: "s",
 		parent: null,
@@ -28,13 +38,13 @@ export function session(fields: Record<string, unknown>): Record<string, unknown
 		output_tokens: 0,
 		cost: 0,
 		complete: true,
-		start: iso(Date.now() - DAY),
-		end: iso(Date.now() - DAY + 60_000),
+		start: iso(start),
+		end: iso(start + 60_000),
 		waits: [],
 		host: "workstation",
 		raw: "{}",
 		...fields,
-	};
+	});
 }
 
 export function snapshot(
@@ -43,10 +53,12 @@ export function snapshot(
 	pushedAt: number,
 	quests: Record<string, unknown>[],
 ): { tree: Record<string, unknown>; quests: Record<string, unknown>[] } {
+	const repository_id = repositoryId(repository);
 	return {
-		tree: { repository, commit: sha(commit), pushed_at: iso(pushedAt), quests: quests.length },
+		tree: { repository, repository_id, commit: sha(commit), pushed_at: iso(pushedAt), quests: quests.length },
 		quests: quests.map((quest) => ({
 			repository,
+			repository_id,
 			commit: sha(commit),
 			pushed_at: iso(pushedAt),
 			milestone: "m0",
@@ -65,7 +77,7 @@ export function snapshot(
 }
 
 export function pull(fields: Record<string, unknown>): Record<string, unknown> {
-	return {
+	return identified({
 		repository: "kixel-ai/quest",
 		number: 1,
 		title: "A PR",
@@ -84,7 +96,7 @@ export function pull(fields: Record<string, unknown>): Record<string, unknown> {
 		closed_at: null,
 		updated_at: iso(Date.now() - DAY),
 		...fields,
-	};
+	});
 }
 
 export function breakage(fields: Record<string, unknown>): Record<string, unknown> {
@@ -110,7 +122,7 @@ export function breakage(fields: Record<string, unknown>): Record<string, unknow
 }
 
 export function round(fields: Record<string, unknown>): Record<string, unknown> {
-	return {
+	return identified({
 		repository: "kixel-ai/quest",
 		number: 1,
 		head: sha(1),
@@ -126,11 +138,11 @@ export function round(fields: Record<string, unknown>): Record<string, unknown> 
 		findings: 0,
 		notes: 0,
 		...fields,
-	};
+	});
 }
 
 export function reviewRun(fields: Record<string, unknown>): Record<string, unknown> {
-	return {
+	return identified({
 		repository: "kixel-ai/quest",
 		number: 1,
 		head: sha(1),
@@ -148,13 +160,44 @@ export function reviewRun(fields: Record<string, unknown>): Record<string, unkno
 		classifier_session: null,
 		outcome: "passed",
 		rules_version: null,
-		escalation_cohort: null,
-		escalation_arm: null,
-		escalation_start: null,
-		escalation_level: null,
 		host: "workstation",
 		...fields,
-	};
+	});
 }
 
 export { iso, sha };
+
+/** A stable test repository ID for `name`. */
+export function repositoryId(name: string): number {
+	let hash = 7;
+	for (const c of name) hash = (hash * 31 + c.charCodeAt(0)) % 2_147_483_647;
+	return hash + 1;
+}
+
+/**
+ * The rows that make `names` known since 2000 and admitted, as the App's seed of its internal installations records
+ * them, each under {@link repositoryId}.
+ */
+export function admitted(...names: string[]) {
+	return {
+		repository_names: names.map((name) => ({
+			repository_id: repositoryId(name),
+			name,
+			at: "2000-01-01T00:00:00Z",
+			source: "seed",
+		})),
+		app_repositories: names.map((name) => ({
+			repository_id: repositoryId(name),
+			installation: 1,
+			admitted: true,
+			at: "2000-01-01T00:00:00Z",
+		})),
+	};
+}
+
+/** Record `names` as admitted repositories (see {@link admitted}). */
+export async function admit(db: Connection, ...names: string[]): Promise<void> {
+	const rows = admitted(...names);
+	await insert(db, "repository_names", rows.repository_names as Record<string, unknown>[]);
+	await insert(db, "app_repositories", rows.app_repositories as Record<string, unknown>[]);
+}

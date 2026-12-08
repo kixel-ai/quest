@@ -3,6 +3,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { implementerLine, sessionWriter } from "../packages/cli/src/implementer";
+import { saveRouting } from "../packages/cli/src/routing";
 import type { Session, Spent } from "../packages/cli/src/usage";
 import { tempDir } from "./fixture";
 
@@ -79,15 +80,12 @@ const turnContext = (minute: number, payload: object) =>
 	line({ type: "turn_context", timestamp: at(minute), payload: { turn_id: `t${minute}`, ...payload } });
 
 describe("sessionWriter", () => {
-	test("reads a Claude Code session's most-spend pair for the line and its latest turn", () => {
+	test("reads a Claude Code session's most-spend pair for the line", () => {
 		const home = tempDir();
 		const path = claudeLog(
 			home,
 			"c1",
-			claudeReply(1, "claude-opus-5-5", "high") +
-				claudeReply(2, "<synthetic>") +
-				claudeReply(4, "claude-opus-5-5", "medium") +
-				'{"type":"assistant", not json\n',
+			claudeReply(1, "claude-opus-5-5", "high") + '{"type":"assistant", not json\n',
 		);
 		let asked: Date | undefined;
 		const writer = sessionWriter({
@@ -108,42 +106,8 @@ describe("sessionWriter", () => {
 			harness: "claude",
 			session: "c1",
 			spent: { model: "claude-opus-5-5", effort: "high" },
-			latest: { model: "claude-opus-5-5", effort: "medium" },
 		});
 		expect(implementerLine(writer)).toBe("Implementer: Claude Code, claude-opus-5-5, high");
-	});
-
-	test("reads a Codex rollout's turns from its turn contexts and applied settings", () => {
-		const home = tempDir();
-		const path = codexLog(
-			home,
-			"x1",
-			line({
-				type: "event_msg",
-				timestamp: at(1),
-				payload: {
-					type: "thread_settings_applied",
-					thread_settings: { model: "gpt-6.2-sol", reasoning_effort: "xhigh" },
-				},
-			}) +
-				// A turn context naming neither keeps the applied settings.
-				turnContext(2, {}) +
-				turnContext(3, {
-					model: "gpt-6.2-sol",
-					collaboration_mode: { mode: "default", settings: { reasoning_effort: "high" } },
-				}),
-		);
-		const writer = sessionWriter({
-			env: { CODEX_THREAD_ID: "x1" },
-			home,
-			sessions: () => [
-				session("codex", "x1", [path], {
-					models: [spent("gpt-6.2-sol", "high", 1), spent("gpt-6.2-sol", "xhigh", 5)],
-				}),
-			],
-		});
-		expect(writer.latest).toEqual({ model: "gpt-6.2-sol", effort: "high" });
-		expect(implementerLine(writer)).toBe("Implementer: Codex, gpt-6.2-sol, xhigh");
 	});
 
 	test("picks the session whose transcript holds the waiting call", () => {
@@ -199,16 +163,23 @@ describe("sessionWriter", () => {
 		expect(implementerLine(writer)).toBe("Implementer: Claude Code, claude-sonnet-5-5, high");
 	});
 
-	test("prints the line when only the latest turn records no effort", () => {
-		const home = tempDir();
-		const path = claudeLog(home, "c1", claudeReply(1, "claude-opus-5-5", "high") + claudeReply(2, "other"));
-		const writer = sessionWriter({
-			env: { CLAUDE_CODE_SESSION_ID: "c1" },
-			home,
-			sessions: () => [session("claude", "c1", [path], { models: [spent("claude-opus-5-5", "high", 1)] })],
+	test("reads a routed Antigravity session when ANTIGRAVITY_CONVERSATION_ID is set", () => {
+		const state = tempDir();
+		const env = { XDG_STATE_HOME: state, ANTIGRAVITY_CONVERSATION_ID: "conv-1" };
+		saveRouting(env, "agy", "conv-1", {
+			size: "M",
+			picked: { harness: "agy", model: "gemini-4-neon", effort: "high" },
+			arm: null,
+			cohort: null,
+			passed: [],
 		});
-		expect(writer.latest).toBeNull();
-		expect(implementerLine(writer)).toBe("Implementer: Claude Code, claude-opus-5-5, high");
+		const writer = sessionWriter({ env, home: tempDir(), sessions: () => null });
+		expect(writer).toEqual({
+			harness: "agy",
+			session: "conv-1",
+			spent: { model: "gemini-4-neon", effort: "high" },
+		});
+		expect(implementerLine(writer)).toBe("Implementer: Antigravity, gemini-4-neon, high");
 	});
 
 	test("fails loudly rather than guess", () => {
@@ -217,6 +188,11 @@ describe("sessionWriter", () => {
 		const fails = (env: NodeJS.ProcessEnv, sessions: Session[] | null, error: RegExp) =>
 			expect(() => sessionWriter({ env, home, sessions: () => sessions })).toThrow(error);
 		fails({}, [], /not in an agent session/);
+		fails(
+			{ ANTIGRAVITY_CONVERSATION_ID: "conv-missing", XDG_STATE_HOME: tempDir() },
+			[],
+			/no routing recorded on this host for agy conversation conv-missing/,
+		);
 		fails({ CLAUDE_CODE_SESSION_ID: "c2" }, [], /no transcript on this host of claude session c2/);
 		fails({ CLAUDE_CODE_SESSION_ID: "c1" }, null, /token-max is not installed/);
 		fails({ CLAUDE_CODE_SESSION_ID: "c1" }, [], /token-max lists no claude session c1/);

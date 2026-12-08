@@ -1,13 +1,15 @@
 # `quest.lib.mkFlake`: a repository's per-system flake outputs, with Quest's dev
-# shell, formatter, and tree check added, so the repository pins only `nixpkgs`
-# and `quest`. treefmt-nix stays an input of Quest's flake, not the repository's.
+# shell, auto-detected language toolchains and formatters, and tree check added,
+# so a repository pins only `quest` (with `nixpkgs.follows = "quest/nixpkgs"`).
+# treefmt-nix and rust-overlay stay inputs of Quest's flake, not the repository's.
 {
   # Quest's own flake, whose `quest` package the dev shell and check use by default.
   quest,
   treefmt-nix,
+  rust-overlay,
 }:
 {
-  # The repository's flake, whose source `checks.quest` validates.
+  # The repository's flake, whose root manifests drive auto-detection and whose source `checks.quest` validates.
   self,
   # The repository's nixpkgs input.
   nixpkgs,
@@ -18,7 +20,12 @@
     "aarch64-darwin"
   ],
   overlays ? [ ],
-  # A treefmt-nix module, such as `{ programs.rustfmt.enable = true; }`; nixfmt is on unless it turns it off.
+  # Language presets: auto-detected from root manifests when null; pass false to disable,
+  # true to enable with defaults, or an attrset to customize.
+  rust ? null,
+  ts ? null,
+  python ? null,
+  # A treefmt-nix module, such as `{ programs.prettier.enable = true; }`; base and detected formatters use mkDefault.
   fmt ? { },
   # `{ pkgs, system }` to this system's outputs: `shell`, the arguments of the default dev shell's
   # `pkgs.mkShell`; `quest`, the package to use instead of Quest's; and any outputs, such as `packages`,
@@ -27,15 +34,85 @@
 }:
 let
   inherit (nixpkgs) lib;
-  lock = "${self}/flake.lock";
-  flakeHash = builtins.hashString "sha256" (
-    builtins.readFile "${self}/flake.nix"
-    + lib.optionalString (builtins.pathExists lock) (builtins.readFile lock)
-  );
+  has = path: builtins.pathExists (self + "/${path}");
+  hasRust = has "Cargo.toml";
+  hasTs = has "package.json" || has "tsconfig.json";
+  hasPython = has "pyproject.toml";
+  hasBiome = has "biome.jsonc" || has "biome.json";
+  hasGithub = has ".github";
+  # Taplo's defaults reflow long arrays, so only a repo that configures it opts into TOML formatting.
+  hasTaplo = has ".taplo.toml" || has "taplo.toml";
+
+  rustEnabled = if rust == null then hasRust else rust != false;
+  rustCfg = if builtins.isAttrs rust then rust else { };
+
+  tsEnabled = if ts == null then hasTs else ts != false;
+  tsCfg = if builtins.isAttrs ts then ts else { };
+
+  pythonEnabled = if python == null then hasPython else python != false;
+  pythonCfg = if builtins.isAttrs python then python else { };
+
+  defaultRustExtensions = [
+    "rustfmt"
+    "clippy"
+    "rust-src"
+    "rust-analyzer"
+    "llvm-tools"
+  ];
+
+  # Parse rust-toolchain.toml at eval time so the shell derivation holds only the resolved toolchain, never flake bytes.
+  rustToolchainSpec =
+    let
+      path =
+        if rustCfg ? toolchain then
+          rustCfg.toolchain
+        else if has "rust-toolchain.toml" then
+          self + "/rust-toolchain.toml"
+        else
+          null;
+    in
+    if path == null then null else (builtins.fromTOML (builtins.readFile path)).toolchain or { };
+
   outputs =
     system:
     let
-      pkgs = import nixpkgs { inherit system overlays; };
+      pkgs = import nixpkgs {
+        inherit system;
+        overlays = lib.optionals rustEnabled [ (import rust-overlay) ] ++ overlays;
+      };
+      rustToolchain =
+        if !rustEnabled then
+          null
+        else if rustToolchainSpec != null then
+          pkgs.rust-bin.fromRustupToolchain (
+            rustToolchainSpec
+            // {
+              profile = rustCfg.profile or (rustToolchainSpec.profile or "minimal");
+              components = lib.unique (
+                (rustToolchainSpec.components or [ ]) ++ (rustCfg.extensions or defaultRustExtensions)
+              );
+              targets = lib.unique ((rustToolchainSpec.targets or [ ]) ++ (rustCfg.targets or [ ]));
+            }
+          )
+        else
+          pkgs.rust-bin.stable.latest.${rustCfg.profile or "minimal"}.override {
+            extensions = rustCfg.extensions or defaultRustExtensions;
+            targets = rustCfg.targets or [ ];
+          };
+
+      tsBun = tsEnabled && (tsCfg.bun or true);
+      tsTsc = tsEnabled && (tsCfg.tsc or true);
+      tsBiome = tsEnabled && (tsCfg.biome or hasBiome);
+      pythonUv = pythonEnabled && (pythonCfg.uv or true);
+      pythonRuff = pythonEnabled && (pythonCfg.ruff or true);
+      pythonPyright = pythonEnabled && (pythonCfg.pyright or true);
+      pythonPytest = pythonEnabled && (pythonCfg.pytest or true);
+      pythonEnv = pkgs.python3.withPackages (ps: [
+        ps.pytest
+        ps.pytest-asyncio
+        ps.pytest-timeout
+      ]);
+
       own = perSystem { inherit pkgs system; };
       questPackage = own.quest or quest.packages.${system}.quest;
       treefmt =
@@ -43,32 +120,99 @@ let
           imports = [ fmt ];
           projectRootFile = "flake.nix";
           programs.nixfmt.enable = lib.mkDefault true;
+          programs.shfmt = {
+            enable = lib.mkDefault true;
+            # Use .editorconfig's indentation.
+            indent_size = lib.mkDefault null;
+          };
+          programs.taplo.enable = lib.mkDefault hasTaplo;
+          programs.rustfmt = lib.mkIf rustEnabled {
+            enable = lib.mkDefault true;
+            package = lib.mkDefault rustToolchain;
+          };
+          # Invoke Biome without treefmt-nix's generated `--config-path` so Biome discovers the checkout's biome.jsonc.
+          # Apply `mkDefault` per field so a repo can customize e.g. `excludes` without dropping `command` or `options`.
+          settings.formatter.biome = lib.mkIf tsBiome {
+            command = lib.mkDefault (pkgs.lib.getExe pkgs.biome);
+            options = lib.mkDefault [
+              "format"
+              "--write"
+              "--no-errors-on-unmatched"
+            ];
+            includes = lib.mkDefault [
+              "*.js"
+              "*.ts"
+              "*.mjs"
+              "*.mts"
+              "*.cjs"
+              "*.cts"
+              "*.jsx"
+              "*.tsx"
+              "*.json"
+              "*.jsonc"
+              "*.css"
+            ];
+          };
+          programs.ruff-format.enable = lib.mkIf pythonRuff (lib.mkDefault true);
         }).config.build.wrapper;
+
+      presetPackages = [
+        questPackage
+        pkgs.mise
+        treefmt
+        pkgs.just
+        pkgs.jq
+        pkgs.git
+        pkgs.gh
+        pkgs.direnv
+        pkgs.shellcheck
+        pkgs.shfmt
+        pkgs.nixfmt
+        pkgs.taplo
+      ]
+      ++ lib.optionals hasGithub [
+        pkgs.actionlint
+        pkgs.zizmor
+      ]
+      ++ lib.optionals rustEnabled [ rustToolchain ]
+      ++ lib.optionals (rustEnabled && (rustCfg.tools or true)) [
+        pkgs.cargo-nextest
+        pkgs.cargo-deny
+        pkgs.cargo-shear
+        pkgs.cargo-sort
+      ]
+      ++ lib.optionals tsBun [ pkgs.bun ]
+      ++ lib.optionals tsTsc [ pkgs.typescript ]
+      ++ lib.optionals tsBiome [ pkgs.biome ]
+      ++ lib.optionals pythonUv [ pkgs.uv ]
+      ++ lib.optionals pythonRuff [ pkgs.ruff ]
+      ++ lib.optionals pythonPyright [ pkgs.pyright ]
+      ++ lib.optionals pythonPytest [ pythonEnv ]
+      # Mise sync and the land daemon need flock. Quest's tests also need script for their terminal.
+      ++ lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.util-linux ];
+
       shell = own.shell or { };
-      # The repository's shell, with quest and treefmt added.
+      repoPackages = shell.packages or [ ];
+      # A repo package replaces the preset of the same name, so a repo pinning its own `just` holds one version.
+      repoNames = map lib.getName repoPackages;
+      # The repository's shell, with explicit repo packages ahead of quest's presets on PATH.
       default = pkgs.mkShell (
         shell
         // {
-          packages = [
-            questPackage
-            treefmt
-          ]
-          ++ shell.packages or [ ];
-          # Names the repository's root, the nearest directory up that holds flake.nix, so `quest run` and
-          # `quest fmt` run here without entering the shell again: only when its flake.nix and flake.lock
-          # are the ones this shell was built from, so `nix develop ../other` names no checkout. It checks
-          # them once, as the shell is entered. mbx's Cargo shim goes in front last, after the repository's hook.
+          packages = lib.unique (
+            repoPackages ++ builtins.filter (p: !(builtins.elem (lib.getName p) repoNames)) presetPackages
+          );
+          # Names the repository's root, the nearest directory up that holds flake.nix, so `quest test` and
+          # `quest fmt` run here without entering the shell again. quest, not this hook, checks that the
+          # entered toolchain is that checkout's shell's, so `nix develop ../other` claims no checkout while a
+          # flake.nix edit that keeps the toolchain keeps this derivation, and the passes it keys. mbx's Cargo
+          # shim goes in front last, after the repository's hook.
           shellHook = ''
             QUEST_DEV_SHELL=$PWD
             while [ ! -f "$QUEST_DEV_SHELL/flake.nix" ] && [ "$QUEST_DEV_SHELL" != / ]; do
               QUEST_DEV_SHELL=$(dirname "$QUEST_DEV_SHELL")
             done
-            if [ -f "$QUEST_DEV_SHELL/flake.nix" ] && [ "$(
-              {
-                cat "$QUEST_DEV_SHELL/flake.nix"
-                [ ! -f "$QUEST_DEV_SHELL/flake.lock" ] || cat "$QUEST_DEV_SHELL/flake.lock"
-              } | sha256sum
-            )" = "${flakeHash}  -" ]; then
+            if [ -f "$QUEST_DEV_SHELL/flake.nix" ]; then
               export QUEST_DEV_SHELL
             else
               unset QUEST_DEV_SHELL

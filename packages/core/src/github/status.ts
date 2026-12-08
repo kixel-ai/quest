@@ -4,9 +4,7 @@ import {
 	array,
 	currentChecks,
 	GitHubReader,
-	GitHubDeadline,
 	type GitHubReadDependencies,
-	link,
 	object,
 	type ObjectValue,
 	requirements,
@@ -14,72 +12,84 @@ import {
 	workflowKey,
 } from "./client";
 import { appOf, checksState, contextOutcome } from "./checks";
-import { EJECTED, LAND_CHECK, pinned } from "./land";
+import { enabledHead } from "./activity";
+import { EJECTED, LAND_CHECK } from "./land";
 import {
 	type Check,
 	type PullRequest,
 	type Reaction,
 	type Repository,
 	type Review,
+	type Signal,
 	type Status,
 	type Thread,
 	RISK_FILE,
 	riskFileId,
 } from "../core";
-import { readHoldStatus } from "./hold";
-import { authorAccess, readSignals, requiredPosters } from "./signals";
+import { readHoldStatus, readSnapshots, type Snapshot } from "./hold";
+import { eachPull } from "./batch";
+import { type Author, authorAccess, readSignals, requiredPosters } from "./signals";
 import { login } from "./online-review";
-import { countedReview, reviewStatuses } from "./review-trust";
+import { countedReview, type ReviewStatus, reviewStatuses, reviewStatusesOf } from "./review-trust";
 
 /**
- * One query covers the PR; each connection pages by its own cursor, and a
- * connection already read in full is skipped on later pages.
+ * A PR's state, `number` a variable or a literal. Paged, each connection reads from its own cursor, and one already
+ * read in full is skipped; otherwise each reads its first page.
  */
+function stateOf(number: string, paged: boolean): string {
+	const page = (cursor: string, more: string) => (paged ? `, after: $${cursor}) @include(if: $${more})` : ")");
+	return `{
+	url body author { __typename login } authorAssociation baseRefName state isDraft headRefOid headRefName mergeable mergeStateStatus reviewDecision
+	baseRef { target { ... on Commit { tree { entries { name oid } } } } }
+	headRepository { nameWithOwner }
+	autoMergeRequest { enabledAt mergeMethod commitBody enabledBy { login } }
+	mergeQueueEntry { state position enqueuedAt }
+	timelineItems(last: 100, itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT, AUTO_MERGE_DISABLED_EVENT, ISSUE_COMMENT]) { nodes {
+		__typename
+		... on RemovedFromMergeQueueEvent { createdAt reason actor { login } }
+		... on AutoMergeDisabledEvent { createdAt reasonCode actor { login } }
+		... on IssueComment { createdAt body authorAssociation author { __typename login } }
+	} }
+	reactions(last: 100) { nodes { ...reaction } }
+	commits(last: 1) { nodes { commit { oid statusCheckRollup { __typename
+		contexts(first: 100${page("checks", "moreChecks")} {
+			pageInfo { hasNextPage endCursor }
+			nodes {
+				__typename
+				... on CheckRun {
+					databaseId name status conclusion detailsUrl isRequired(pullRequestNumber: ${number})
+					checkSuite { databaseId app { databaseId } workflowRun { file { path repositoryName } } }
+				}
+				... on StatusContext { context state createdAt targetUrl isRequired(pullRequestNumber: ${number}) }
+			}
+		}
+	} } } }
+	reviews(first: 100${page("reviews", "moreReviews")} {
+		pageInfo { hasNextPage endCursor }
+		nodes { author { __typename login } state submittedAt url commit { oid } reactions(last: 100) { nodes { ...reaction } } }
+	}
+	reviewThreads(first: 100${page("threads", "moreThreads")} {
+		pageInfo { hasNextPage endCursor }
+		nodes {
+			id isResolved isOutdated path line originalLine
+			comments(last: 1) { nodes { author { login } url } }
+		}
+	}
+}`;
+}
+
+const REACTION = "fragment reaction on Reaction { content createdAt user { login } }";
+
+/** One query covers the PR, a page of each connection at a time. */
 const STATUS = `query($owner: String!, $repo: String!, $number: Int!,
 	$checks: String, $reviews: String, $threads: String,
 	$moreChecks: Boolean!, $moreReviews: Boolean!, $moreThreads: Boolean!) {
-	repository(owner: $owner, name: $repo) {
-		pullRequest(number: $number) {
-			url body author { __typename login } authorAssociation baseRefName state isDraft headRefOid headRefName mergeable mergeStateStatus reviewDecision
-			baseRef { target { ... on Commit { tree { entries { name oid } } } } }
-			headRepository { nameWithOwner }
-			autoMergeRequest { enabledAt mergeMethod commitBody enabledBy { login } }
-			mergeQueueEntry { state position enqueuedAt }
-			timelineItems(last: 100, itemTypes: [REMOVED_FROM_MERGE_QUEUE_EVENT, AUTO_MERGE_DISABLED_EVENT, ISSUE_COMMENT]) { nodes {
-				__typename
-				... on RemovedFromMergeQueueEvent { createdAt reason actor { login } }
-				... on AutoMergeDisabledEvent { createdAt reasonCode actor { login } }
-				... on IssueComment { createdAt body authorAssociation author { __typename login } }
-			} }
-			reactions(last: 100) { nodes { ...reaction } }
-			commits(last: 1) { nodes { commit { oid statusCheckRollup { __typename
-				contexts(first: 100, after: $checks) @include(if: $moreChecks) {
-					pageInfo { hasNextPage endCursor }
-					nodes {
-						__typename
-						... on CheckRun {
-							databaseId name status conclusion detailsUrl isRequired(pullRequestNumber: $number)
-							checkSuite { databaseId app { databaseId } workflowRun { file { path repositoryName } } }
-						}
-						... on StatusContext { context state createdAt targetUrl isRequired(pullRequestNumber: $number) }
-					}
-				}
-			} } } }
-			reviews(first: 100, after: $reviews) @include(if: $moreReviews) {
-				pageInfo { hasNextPage endCursor }
-				nodes { author { __typename login } state submittedAt url commit { oid } reactions(last: 100) { nodes { ...reaction } } }
-			}
-			reviewThreads(first: 100, after: $threads) @include(if: $moreThreads) {
-				pageInfo { hasNextPage endCursor }
-				nodes {
-					id isResolved isOutdated path line originalLine
-					comments(last: 1) { nodes { author { login } url } }
-				}
-			}
-		}
-	}
+	repository(owner: $owner, name: $repo) { pullRequest(number: $number) ${stateOf("$number", true)} }
 }
-fragment reaction on Reaction { content createdAt user { login } }`;
+${REACTION}`;
+
+/** PR states per query, half the default chunk: each asks for up to 100 reviews of 100 reactions. */
+const STATE_CHUNK = 10;
 
 /** What a repository's base branch requires, as {@link requiredOf} read it for that repository and branch. */
 export interface BaseNeeds extends Repository {
@@ -87,16 +97,31 @@ export interface BaseNeeds extends Repository {
 	needs: Needs;
 }
 
-/**
- * Read the paged PR state, then the state commands’ ownership snapshot. A caller reading many PRs passes `base`,
- * what it read of their base once, instead of each read fetching it again; it throws when the PR's repository or base
- * is another.
- */
+/** What a caller reading many PRs already read, so each status need not read it again. */
+export interface Known {
+	/** The PR's state node as its first page of each connection reads it, from {@link stateOf}. */
+	state?: ObjectValue;
+	/** Authors' access read for earlier PRs, by repository, login, and association, which this read adds to. */
+	access?: Map<string, Promise<Author | null>>;
+	/** What it read of the PR's base; the status throws when the PR's repository or base is another. */
+	base?: BaseNeeds;
+	/** Base requirements read for earlier PRs, by repository and base branch, which this read adds to. */
+	required?: Map<string, Promise<Needs>>;
+	/** The PR's hold snapshot, read again when the head has moved since. */
+	snapshot?: Snapshot;
+	/** The PR's {@link reviewStatuses}, read with `snapshot` and again along with it. */
+	reviews?: ReviewStatus[];
+	/** The PR's signals and the head they were read on, read again when the head has moved since. */
+	signals?: { head: string; signals: Signal[] };
+}
+
+/** Read the paged PR state, then the state commands’ ownership snapshot, reusing what `known` holds. */
 export async function pullRequestStatus(
 	pr: PullRequest,
 	deps: GitHubReadDependencies,
-	base?: BaseNeeds,
+	known: Known = {},
 ): Promise<Status> {
+	const { base } = known;
 	// GitHub's owner and repository names are case-insensitive.
 	if (base !== undefined && `${base.owner}/${base.repo}`.toLowerCase() !== `${pr.owner}/${pr.repo}`.toLowerCase())
 		throw new Error(
@@ -120,18 +145,23 @@ export async function pullRequestStatus(
 		const info = object(list.pageInfo);
 		cursors[key] = info.hasNextPage === true ? string(info.endCursor) : undefined;
 	};
+	let prefetched = known.state;
 	while (Object.values(cursors).some((cursor) => cursor !== undefined)) {
-		const data = await github.graphql(STATUS, {
-			owner: pr.owner,
-			repo: pr.repo,
-			number: pr.number,
-			checks: cursors.checks ?? null,
-			reviews: cursors.reviews ?? null,
-			threads: cursors.threads ?? null,
-			moreChecks: cursors.checks !== undefined,
-			moreReviews: cursors.reviews !== undefined,
-			moreThreads: cursors.threads !== undefined,
-		});
+		const data =
+			prefetched !== undefined
+				? { repository: { pullRequest: prefetched } }
+				: await github.graphql(STATUS, {
+						owner: pr.owner,
+						repo: pr.repo,
+						number: pr.number,
+						checks: cursors.checks ?? null,
+						reviews: cursors.reviews ?? null,
+						threads: cursors.threads ?? null,
+						moreChecks: cursors.checks !== undefined,
+						moreReviews: cursors.reviews !== undefined,
+						moreThreads: cursors.threads !== undefined,
+					});
+		prefetched = undefined;
 		const repository = data.repository;
 		if (repository === null) throw new Error(`cannot read ${pr.owner}/${pr.repo}; check the repository and token`);
 		const pull = object(repository).pullRequest;
@@ -156,7 +186,9 @@ export async function pullRequestStatus(
 		throw new Error(
 			`the PR's base is ${baseRef}, not the ${base.branch} whose requirements were read; read them again`,
 		);
-	const ownership = await readHoldStatus(pr, deps);
+	// What was read before the head moved describes another head.
+	const fresh = known.snapshot !== undefined && known.snapshot.head === first!.headRefOid;
+	const ownership = await readHoldStatus(pr, deps, fresh ? known.snapshot : undefined);
 	if (ownership.head !== first!.headRefOid)
 		throw new Error("the PR head changed while reading its holds; rerun quest status");
 	const head = string(first!.headRefOid);
@@ -165,14 +197,22 @@ export async function pullRequestStatus(
 	const needs: Needs =
 		first!.state !== "OPEN"
 			? { checks: [], workflows: [] }
-			: (base?.needs ?? (await requiredOf(github, pr, baseRef)));
+			: (base?.needs ?? (await sharedRequirements(github, pr, baseRef, known.required)));
 	const status = summarize(first!, rollup, current, needs, reviewNodes, threadNodes);
-	status.author = await authorAccess(github, pr, first!.author, first!.authorAssociation);
+	// Read once per author for many PRs: they are read at the same moment, so none outlives a revocation.
+	const who = `${`${pr.owner}/${pr.repo}`.toLowerCase()}\0${login(first!.author)}\0${String(first!.authorAssociation)}`;
+	let access = known.access?.get(who);
+	if (access === undefined) {
+		access = authorAccess(github, pr, first!.author, first!.authorAssociation);
+		known.access?.set(who, access);
+	}
+	status.author = await access;
 	// The review that counts is a writer's `quest review` status, as the land gate reads it, so no edit of the body drops it.
 	const pull = { ...pr, base: baseRef };
 	const open = first!.state === "OPEN";
 	const reading = { report: true, merged: first!.state === "MERGED" };
-	const { counted, skipped } = await countedReview(github, pull, head, await reviewStatuses(github, pull), reading);
+	const reviews = fresh && known.reviews !== undefined ? known.reviews : await reviewStatuses(github, pull);
+	const { counted, skipped } = await countedReview(github, pull, head, reviews, reading);
 	const where = `${pr.owner}/${pr.repo}#${pr.number}`;
 	if (skipped.length > 0) deps.warn(`${where}: a quest review status does not count: ${skipped.join("; ")}`);
 	if (counted !== null && !counted.passed) {
@@ -202,7 +242,10 @@ export async function pullRequestStatus(
 		};
 	}
 	if (status.autoMerge !== null) status.autoMerge.head = await enabledHead(github, first!, deps.warn);
-	const signaled = (await readSignals(github, pr, [pr.number])).get(pr.number)!;
+	const signaled =
+		known.signals?.head === first!.headRefOid
+			? known.signals
+			: (await readSignals(github, pr, [pr.number])).get(pr.number)!;
 	if (signaled.head !== first!.headRefOid)
 		throw new Error("the PR head changed while reading its signals; rerun quest status");
 	status.signals = signaled.signals;
@@ -214,6 +257,64 @@ export async function pullRequestStatus(
 		);
 	}
 	return { ...status, holds: ownership.holds, starterHold: ownership.starter, duplicates: [] };
+}
+
+/**
+ * Each of `pulls`' status, in order: their states' first pages, hold snapshots, newest review status pages, and signals
+ * are read in queries per repository, and each base's requirements and author's access once, so many PRs cost far fewer queries than a status each.
+ */
+export async function pullRequestStatuses(pulls: PullRequest[], deps: GitHubReadDependencies): Promise<Status[]> {
+	const github = new GitHubReader(deps);
+	const states = await eachPull(github, pulls, {
+		operation: "PullStates",
+		select: (number) => stateOf(String(number), false),
+		fragments: REACTION,
+		chunk: STATE_CHUNK,
+	});
+	const snapshots = await readSnapshots(github, pulls);
+	const reviews = await reviewStatusesOf(github, pulls);
+	// Signals batch per repository too, sharing the reads of who can push.
+	const signals = new Map<string, Map<number, { head: string; signals: Signal[] }>>();
+	for (const pull of pulls) {
+		const key = `${pull.owner}/${pull.repo}`.toLowerCase();
+		if (signals.has(key)) continue;
+		const numbers = pulls
+			.filter((each) => `${each.owner}/${each.repo}`.toLowerCase() === key)
+			.map((each) => each.number);
+		signals.set(key, await readSignals(github, pull, [...new Set(numbers)]));
+	}
+	const required = new Map<string, Promise<Needs>>();
+	const access = new Map<string, Promise<Author | null>>();
+	const statuses: Status[] = [];
+	for (const [index, pull] of pulls.entries()) {
+		const known: Known = {
+			state: states[index]!,
+			access,
+			required,
+			snapshot: snapshots[index]!,
+			reviews: reviews[index]!,
+			signals: signals.get(`${pull.owner}/${pull.repo}`.toLowerCase())!.get(pull.number)!,
+		};
+		statuses.push(await pullRequestStatus(pull, deps, known));
+	}
+	return statuses;
+}
+
+/** {@link requiredOf}, shared through `required` with other PRs on the same repository and base. */
+function sharedRequirements(
+	github: GitHubReader,
+	repository: Repository,
+	branch: string,
+	required: Map<string, Promise<Needs>> | undefined,
+): Promise<Needs> {
+	// GitHub's owner and repository names are case-insensitive; branch names are not.
+	const key = `${`${repository.owner}/${repository.repo}`.toLowerCase()}\0${branch}`;
+	let read = required?.get(key);
+	if (read === undefined) {
+		read = requiredOf(github, repository, branch);
+		required?.set(key, read);
+	}
+	return read;
 }
 
 /** The blob of the risk file at the tip of a PR node's base, or null where it has none. */
@@ -239,72 +340,6 @@ function riskFileMoved(reviewed: string, riskFile: string | null): string | null
 			: `was classified against RISK.md ${reviewed}`;
 	const is = now === "none" ? "the base has none" : `the base's is ${now}`;
 	return `${was}, but ${is}, so it covers the head no longer: run quest review again`;
-}
-
-/** Repository activity types that move a branch to a new head, including merges into it. */
-export const BRANCH_UPDATES = ["push", "force_push", "branch_creation", "pr_merge", "merge_queue_merge"];
-
-/**
- * The head a PR node's auto-merge request was enabled on, or null when that cannot be told. GitHub
- * keeps auto-merge across a writer's push but does not say which head it was enabled on. A
- * `quest land` pin names it; otherwise it is the last push or merge to the head branch before auto-merge
- * was enabled, read from the head repository's activity once that lists the current head's push.
- * A push in the same second as enabling is ambiguous. An activity listing the token cannot read
- * leaves it unknown, with a warning, rather than failing the caller. The node needs `headRefOid`,
- * `headRefName`, `headRepository { nameWithOwner }`, and `autoMergeRequest { enabledAt commitBody }`.
- */
-export async function enabledHead(
-	github: GitHubReader,
-	pull: ObjectValue,
-	warn: (message: string) => void,
-): Promise<string | null> {
-	if (pull.autoMergeRequest == null) return null;
-	const request = object(pull.autoMergeRequest);
-	const pin = pinned(typeof request.commitBody === "string" ? request.commitBody : "");
-	if (pin !== null || pull.headRepository == null) return pin;
-	return headBefore(github, pull, Date.parse(string(request.enabledAt)), "the head auto-merge was enabled on", warn);
-}
-
-/**
- * The PR's head just before `time`: the last push or merge to its head branch before then, read from
- * the head repository's activity once that lists the current head's push. A push in the same second
- * is ambiguous. An activity listing the token cannot read leaves it unknown (null), with a warning
- * naming `what`, rather than failing the caller. The node needs `headRefOid`, `headRefName`, and
- * `headRepository { nameWithOwner }`.
- */
-export async function headBefore(
-	github: GitHubReader,
-	pull: ObjectValue,
-	time: number,
-	what: string,
-	warn: (message: string) => void,
-): Promise<string | null> {
-	if (pull.headRepository == null) return null;
-	const head = string(pull.headRefOid);
-	const pushes: { sha: string; time: number }[] = [];
-	const repository = string(object(pull.headRepository).nameWithOwner);
-	let path: string | undefined =
-		`/repos/${repository}/activity?ref=${encodeURIComponent(string(pull.headRefName))}&per_page=100`;
-	// Newest first: read until a push before `time`, which is the head then.
-	while (path && !pushes.some((push) => push.time < time)) {
-		let response: Response;
-		try {
-			response = await github.request(path, { allow: [404] });
-		} catch (error) {
-			// A deadline is the caller's to handle; a forbidden listing, as for a token without contents access, is not.
-			if (error instanceof GitHubDeadline || !(error instanceof Error)) throw error;
-			warn(`cannot read ${repository}'s push activity, so ${what} is unknown: ${error.message}`);
-			return null;
-		}
-		if (response.status === 404) return null;
-		for (const row of array(await response.json()))
-			if (BRANCH_UPDATES.includes(string(row.activity_type)))
-				pushes.push({ sha: string(row.after), time: Date.parse(string(row.timestamp)) });
-		path = link(response, "next");
-	}
-	// GitHub lists a push seconds to minutes late; until the current head's is listed, an earlier one may be missing.
-	if (!pushes.some((push) => push.sha === head) || pushes.some((push) => push.time === time)) return null;
-	return pushes.find((push) => push.time < time)?.sha ?? null;
 }
 
 /** The checks and workflow files a base requires of a PR head. */

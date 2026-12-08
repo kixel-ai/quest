@@ -8,20 +8,28 @@ import {
 	mkdirSync,
 	mkdtempSync,
 	readFileSync,
+	realpathSync,
 	rmSync,
 	symlinkSync,
 	truncateSync,
 	writeFileSync,
 } from "node:fs";
 import { hostname, tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "bun:test";
 import { type Owner, Retained, type Scopes, currentOwner, kill, killable } from "../packages/cli/src/supervise";
 import { GitHub, mergedHolds } from "../packages/core/src/github/client";
 import { REFERENCE_LINE } from "../packages/core/src/core";
 import { main } from "../packages/cli/src/main";
-import { Worktrees, canonical, derivedDefaults, diskUsage } from "../packages/cli/src/worktree";
+import {
+	WORKSPACE,
+	Worktrees,
+	canonical,
+	derivedDefaults,
+	diskUsage,
+	worktreePath,
+} from "../packages/cli/src/worktree";
 import { claudeHook } from "../packages/cli/src/worktree-hook";
 import { initRepository, run, template } from "./fixture";
 import { stubEnv, unstubAllEnvs } from "./stubs";
@@ -210,14 +218,6 @@ describe("worktrees", () => {
 		writeFileSync(file, JSON.stringify(registry));
 		// A released checkout keeps its source, so only its rebuild needs space, and that fails loudly with ENOSPC.
 		expect(worktrees.restore(record.id).phase).toBe("active");
-	});
-	it("writes the registry without a capacity retired by an earlier version", async () => {
-		const { repo, home, worktrees } = fixture();
-		await worktrees.create(repo, "work", 1_000_000);
-		const file = join(home, "registry.json");
-		writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), capacity: 100 }));
-		worktrees.status();
-		expect(JSON.parse(readFileSync(file, "utf8"))).not.toHaveProperty("capacity");
 	});
 	it("drops the record once its checkout is removed", async () => {
 		const { repo, worktrees } = fixture();
@@ -602,7 +602,7 @@ describe("worktrees", () => {
 		expect(() => worktrees.status()).toThrow(`locked by process ${process.pid}`);
 		// Another host's process cannot be checked, so its lock fails at once instead of waiting forever.
 		writeFileSync(join(lock, "live.json"), JSON.stringify({ ...deadOwner(), host: "elsewhere" }));
-		expect(() => worktrees.status()).toThrow(`on another host (elsewhere); remove ${lock}`);
+		expect(() => worktrees.status()).toThrow(`on another host (elsewhere); remove ${realpathSync(lock)}`);
 		writeFileSync(join(lock, "live.json"), JSON.stringify(deadOwner()));
 		expect(worktrees.status().records).toEqual([]);
 		expect(existsSync(lock)).toBe(false);
@@ -1261,16 +1261,61 @@ describe("Claude Code hooks", () => {
 		rmSync(lock, { recursive: true });
 		expect((await created)!.trim()).toBe(join(canonical(repo), ".worktrees", "agent-wait"));
 	});
-	it("keeps names unique per repository, and asks for the ID where several share one", async () => {
-		const { root, repo, worktrees } = fixture();
+	it("keeps names unique per repository, and accepts the ID or path where several share one", async () => {
+		const { root, repo, home, worktrees } = fixture();
 		const other = repository(join(root, "other"));
 		const first = await worktrees.create(repo, "feature", 1_000_000);
 		const second = await worktrees.create(other, "feature", 1_000_000);
 		await expect(worktrees.create(repo, "feature", 1_000_000)).rejects.toThrow("already exists in this repository");
-		expect(() => worktrees.release("feature")).toThrow("give the ID instead");
-		expect(worktrees.release(second.id).phase).toBe("released");
-		await worktrees.remove(first.id);
+		expect(() => worktrees.release("feature")).toThrow("give the ID or path instead");
+		expect(() => worktrees.release("")).toThrow("unknown worktree");
+		expect(worktrees.release(second.path).phase).toBe("released");
+		expect(worktrees.restore(relative(process.cwd(), second.path)).phase).toBe("active");
+		expect(worktreePath(".worktrees/feature", { QUEST_WORKTREE_HOME: home }, repo)).toBe(first.path);
+		expect(worktreePath(".worktrees/feature", { QUEST_WORKTREE_HOME: home }, null)).toBeNull();
+		expect(worktreePath(second.path, { QUEST_WORKTREE_HOME: home }, null)).toBe(second.path);
+		await worktrees.remove(first.path);
+		expect(existsSync(first.path)).toBe(false);
 		expect(worktrees.release("feature").id).toBe(second.id);
+		// Dropping a record by path still works after the directory is gone.
+		git(other, "worktree", "unlock", second.path);
+		git(other, "worktree", "remove", second.path);
+		await worktrees.remove(second.path);
+		expect(worktrees.status().records).toEqual([]);
+	});
+	it("normalizes declared scratch paths and preserves the entire .tmp subtree when kept", async () => {
+		const { repo, worktrees } = fixture();
+		writeFileSync(join(repo, ".gitignore"), "cache/\n.tmp/\n.worktrees/\n");
+		git(repo, "commit", "-qam", "ignore tmp");
+		const record = await worktrees.create(repo, "tmp-sub", 1_000_000, "HEAD", [
+			"./cache/",
+			"./.tmp",
+			".tmp/reports/",
+		]);
+		expect(record.scratch).toEqual(["cache", ".tmp", ".tmp/reports"]);
+		mkdirSync(join(record.path, "cache"), { recursive: true });
+		writeFileSync(join(record.path, "cache", "a"), "drop");
+		mkdirSync(join(record.path, ".tmp", "reports"), { recursive: true });
+		writeFileSync(join(record.path, ".tmp", "reports", "out.md"), "keep");
+		worktrees.release(record.id, [WORKSPACE]);
+		expect(existsSync(join(record.path, "cache"))).toBe(false);
+		expect(readFileSync(join(record.path, ".tmp", "reports", "out.md"), "utf8")).toBe("keep");
+		await worktrees.remove(record.id);
+		expect(existsSync(record.path)).toBe(false);
+	});
+	it("waits out a busy registry lock when starting a supervised run", async () => {
+		const { repo, home, worktrees } = fixture(stubScopes({}));
+		const record = await worktrees.create(repo, "busy-run", 1_000_000);
+		const lock = join(home, "lock");
+		mkdirSync(lock);
+		writeFileSync(join(lock, "live.json"), JSON.stringify(currentOwner()));
+		let settled = false;
+		const running = worktrees.run(record.id, ["true"]);
+		void running.finally(() => (settled = true));
+		await new Promise((resolve) => setTimeout(resolve, 250));
+		expect(settled).toBe(false);
+		rmSync(lock, { recursive: true });
+		expect(await running).toEqual({ code: 0, failure: undefined });
 	});
 	it("reads the event on stdin and exits 1, never 2, on failure", async () => {
 		const { repo, home } = fixture();

@@ -1,6 +1,6 @@
 // Nix's binary cache metadata: parsing the narinfo a push sends and signing it as Nix checks.
 
-import { base64url, fromBase64, toBase64 } from "./crypto";
+import { base64url, fromBase64, toBase64 } from "./shared/crypto";
 
 // Nix's base-32 alphabet, and the characters of a store path's name.
 const NIX32 = "[0-9a-df-np-sv-z]";

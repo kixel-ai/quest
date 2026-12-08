@@ -2,7 +2,7 @@ import {
 	BaseMerges,
 	type FindingOutcome,
 	type History,
-	parseReviews,
+	parseWorkerReviews,
 	type ReviewRun,
 	type ReviewsPage,
 	RISK_FILE,
@@ -67,7 +67,7 @@ const SAME = `${NAMED} AND (f.body IS NULL OR excluded.body IS NULL OR f.body = 
 export function derive(env: Env, entry: raw.Entry, shadow: string, repositoryId: number): D1PreparedStatement[] {
 	const { sender, repositories, writers, pushVerified } = entry.context as Context;
 	const writer = writers.includes(repositoryId);
-	const upload = parseReviews(JSON.parse(entry.body as string));
+	const upload = parseWorkerReviews(JSON.parse(entry.body as string));
 	const id = (name: string) => {
 		const found = repositories[name];
 		if (found === undefined) throw new Error(`the review post names ${name}, which its entry never resolved`);
@@ -209,7 +209,7 @@ export function derive(env: Env, entry: raw.Entry, shadow: string, repositoryId:
 export function governed(entry: raw.Entry, repositoryId: number): number[] {
 	const { repositories, writers, pushVerified } = entry.context as Context;
 	if (!writers.includes(repositoryId) || pushVerified !== true) return [];
-	const { runs } = parseReviews(JSON.parse(entry.body as string));
+	const { runs } = parseWorkerReviews(JSON.parse(entry.body as string));
 	return runs.filter((run) => repositories[run.repository] === repositoryId).map((run) => run.number);
 }
 
@@ -238,7 +238,7 @@ const keptRows = (db: Db, repositoryId: number, numbers: number[]) =>
 		.bind(repositoryId, JSON.stringify(numbers));
 
 /**
- * The runs `rows` hold, each as the deployed quest's `parseReviews` read its posted entry. Throws {@link Unkept} for a
+ * The runs `rows` hold, each as the deployed quest's `parseWorkerReviews` read its posted entry. Throws {@link Unkept} for a
  * run derived by a Worker from before runs were kept whole, rather than read back part of one.
  */
 function kept(rows: KeptRun[]): ReviewRun[] {
@@ -274,7 +274,7 @@ function kept(rows: KeptRun[]): ReviewRun[] {
 
 /**
  * The runs posted on pulls `numbers` of repository `repositoryId`, whose index `db` is, each as the deployed quest's
- * `parseReviews` reads its posted entry, by number, then in the order the Worker received their posts (each entry's
+ * `parseWorkerReviews` reads its posted entry, by number, then in the order the Worker received their posts (each entry's
  * `at`, then its sender and the run's place in its post), as the merge gate orders review records. A later run that
  * sends one of its rounds again, corrected or not, changes only the current rows. Throws {@link Unkept} for a run
  * derived by a Worker from before runs were kept whole.
@@ -658,11 +658,12 @@ interface Weighed {
 }
 
 /**
- * What one lookup reads of a forge's comparisons with the base, each asked once: a head's merge base, its diff, and the
+ * What one lookup reads of a forge's comparisons with the base, each asked once: a head's merge base, its diff's digest, and the
  * risk file at the base's tip as quest's `riskFileId` names it.
  */
 export interface Reads {
 	mergeBase(sha: string): Promise<string | null>;
+	/** A digest of the head's diff, equal only for the same diff, so a diff of any size holds constant memory. */
 	diff(sha: string): Promise<string | null>;
 	riskFile(): Promise<string>;
 	/** The repository's history with this base branch, which `BaseMerges` walks. */
@@ -733,15 +734,13 @@ function comparisons(github: GitHubReader, repo: { owner: string; name: string }
 			return riskFile;
 		},
 		diff: once(async (sha) => {
-			let response: Response | null;
 			try {
-				response = answered(await github.request(`${path}...${sha}`, { accept: "application/vnd.github.diff", allow }));
+				return await github.digest(`${path}...${sha}`, { accept: "application/vnd.github.diff", allow });
 			} catch (error) {
 				// A diff GitHub fails to serve leaves the run unknown.
 				if (error instanceof GitHubDeadline || !(error instanceof Error)) throw error;
-				response = null;
+				return null;
 			}
-			return response === null ? null : await response.text();
 		}),
 	};
 }

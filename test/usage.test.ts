@@ -11,7 +11,7 @@ import { classifierSessions, parseReview, reviewSessions } from "../packages/cli
 import { reviewRecord } from "./review-body";
 import { causeLines, culprits } from "../packages/cli/src/breakage";
 import { wilson } from "../packages/cli/src/decisions";
-import { saveStarted } from "../packages/cli/src/routing";
+import { reachBranch, saveStarted } from "../packages/cli/src/routing";
 import {
 	type Pull,
 	type Session,
@@ -133,6 +133,16 @@ describe("parseSessions", () => {
 			models: [{ ...exported(THREAD, "x", "y", 1).models[0], model: null, effort: null }],
 		});
 		expect([unknown!.id, unknown!.repositories, unknown!.models[0]!.model]).toEqual([null, null, null]);
+	});
+
+	test("leaves out sessions of harnesses quest cannot read, which saved advice covers for agy", () => {
+		const rows = parse(
+			exported(THREAD, "gpt-6.2-sol", "high", 1),
+			{ ...exported(THREAD, "gemini", "high", 1), harness: "antigravity" },
+			{ ...exported(THREAD, "x", "high", 1), harness: "opencode" },
+		);
+		expect(rows.map((row) => row.harness)).toEqual(["codex"]);
+		expect(() => parse({ ...exported(THREAD, "x", "high", 1), harness: null })).toThrow(/a harness/);
 	});
 
 	test("fails on a session missing a field, and on a line that is not JSON", () => {
@@ -1193,6 +1203,7 @@ describe("usage", () => {
 			}
 			if (url.pathname === "/repos/acme/proj")
 				return json({
+					id: 1001,
 					owner: { login: "acme" },
 					name: "proj",
 					default_branch: "main",
@@ -1342,6 +1353,38 @@ describe("usage", () => {
 		expect(kept(report)).toEqual(kept(without));
 	});
 
+	test("counts a Codex session toward the PR of a branch its kept start noted after it started", async () => {
+		const MOVED = "cccccccc-cccc-cccc-cccc-cccccccccccc";
+		const { root, deps, sessions } = setup({
+			sessions: [
+				// A Codex log records only the branch it started on.
+				exported(MOVED, "gpt-6.2-sol", "high", 1, {
+					repositories: ["https://github.com/acme/proj.git"],
+					repositoriesSource: "recorded",
+					branches: [{ name: "t3code/start", first: "2026-11-06T10:00:00Z", last: "2026-11-06T10:00:00Z" }],
+				}),
+			],
+		});
+		const noted = {
+			origin: "acme/proj",
+			repositories: ["acme/proj"],
+			branch: "t3code/start",
+			branches: [
+				{
+					name: "quest/m0/a",
+					first: Date.parse("2026-11-06T10:10:00Z"),
+					last: Date.parse("2026-11-06T10:40:00Z"),
+				},
+			],
+		};
+		const on = async (started: typeof noted | null) =>
+			(await usage(root, { since: "2026-11-05" }, { ...deps(sessions), started: () => () => started })).pulls
+				.find((p) => p.number === 10)!
+				.sessions.map((s) => s.session);
+		expect(await on(noted)).toContain(MOVED);
+		expect(await on({ ...noted, branches: [] })).not.toContain(MOVED);
+	});
+
 	test.skipIf(process.platform === "win32")(
 		"counts a deleted checkout using the SSH host's session start",
 		async () => {
@@ -1371,12 +1414,22 @@ describe("usage", () => {
 			const local = tempDir();
 			const transcript = join(remote, "session.jsonl");
 			const branch = "quest/m0/a";
+			// It moved onto the PR's branch after it started, as only its kept start noted.
 			saveStarted({ XDG_STATE_HOME: remote }, "claude", recovered, {
 				origin: "acme/proj",
 				repositories: ["acme/proj"],
-				branch,
+				branch: "t3/scratch",
 				transcript,
 			});
+			expect(
+				reachBranch(
+					{ XDG_STATE_HOME: remote },
+					"claude",
+					recovered,
+					branch,
+					Date.parse("2026-11-06T10:30:00Z"),
+				),
+			).toBe(true);
 			saveStarted({ XDG_STATE_HOME: remote }, "claude", copied, {
 				origin: "acme/proj",
 				repositories: ["acme/proj"],
@@ -1913,23 +1966,6 @@ exec sh -c "$*"
 		expect(JSON.stringify(report)).not.toContain("SECRET");
 	});
 
-	test("keeps a sub-agent known to be in another repository out of its parent's PR", async () => {
-		const { root, deps, sessions } = setup({
-			sessions: [
-				exported("55555555-5555-5555-5555-555555555555", "claude-haiku-5-5", "low", 1, {
-					parent: CLAUDE,
-					cwd: "/elsewhere",
-					repositories: ["https://github.com/other/repo.git"],
-					branches: [{ name: "feature", first: "2026-11-06T12:30:00Z", last: "2026-11-06T12:31:00Z" }],
-					start: "2026-11-06T12:30:00Z",
-				}),
-			],
-		});
-		const report = await usage(root, { since: "2026-11-05" }, deps(sessions));
-		expect(report.pulls.flatMap((p) => p.sessions).some((s) => s.session?.startsWith("5555"))).toBe(false);
-		expect(report.unattributed!.sessions).toBe(6);
-	});
-
 	test("reports the part of a review record it cannot read on its PR and reads the rest", async () => {
 		const record = (...lines: string[]) =>
 			["## Review", "", "Rewritten by `quest review` after each round.", "", ...lines, ""].join("\n");
@@ -1964,7 +2000,7 @@ exec sh -c "$*"
 		);
 	});
 
-	test("rolls up the writer A/B by size, cohort, and arm, leaving out a PR a writer ran off its arm", async () => {
+	test("rolls up the writer A/B by size, cohort, and arm, keeping a PR a later writer continued off its arm", async () => {
 		const advisedB = "arm B, cohort advisor-2026-11, advisor claude-opus-5-5";
 		const modelSpend = {
 			requests: 1,
@@ -2012,7 +2048,7 @@ exec sh -c "$*"
 					"- Size: M",
 					"- Implementer: Claude Code, claude-opus-5-5, medium effort (arm A)",
 				),
-				// A fallback to Sol names no arm, and an iterate naming the other arm, so neither PR counts.
+				// A fallback to Sol names no arm, so it counts in none; an iterate naming the other arm leaves its PR in its first.
 				armed(23, "quest/m0/off", "- Size: M", "- Implementer: Codex, gpt-6.2-sol, high effort"),
 				armed(
 					24,
@@ -2037,7 +2073,7 @@ exec sh -c "$*"
 					"- Size: M",
 					"- Implementer: Claude Code, claude-opus-5-5, high effort (arm A, cohort advisor-2026-11)",
 				),
-				// An iterate without the advisor ran off its arm.
+				// An iterate without the advisor ran off its arm, which keeps the PR.
 				armed(
 					28,
 					"quest/m0/unadvised",
@@ -2053,7 +2089,7 @@ exec sh -c "$*"
 					`- Implementer: Claude Code, claude-sonnet-5-5, high effort (${advisedB})`,
 					`- Implementer: Claude Code, claude-sonnet-5-5, medium effort (iterate, M, ${advisedB})`,
 				),
-				// An unknown first effort matches either, but two known ones still differ.
+				// An unknown first effort leaves the treatment unverified, so later efforts cannot leave it.
 				armed(
 					30,
 					"quest/m0/efforts",
@@ -2062,7 +2098,7 @@ exec sh -c "$*"
 					`- Implementer: Claude Code, claude-sonnet-5-5, high effort (iterate, M, ${advisedB})`,
 					`- Implementer: Claude Code, claude-sonnet-5-5, medium effort (iterate, M, ${advisedB})`,
 				),
-				// An iterate that reported no effort leaves the treatment unverified, so it counts apart.
+				// An iterate that reported no effort stays in its first line's arm and effort.
 				armed(
 					31,
 					"quest/m0/unverified",
@@ -2115,14 +2151,15 @@ exec sh -c "$*"
 				a.tally.rounds,
 				a.sessions,
 				a.spend.cost,
+				a.offArm,
 			]),
 		).toEqual([
-			["M", null, "A", "claude-opus-5-5", "medium", null, 1, 1, 2, 0, 0],
-			["M", null, "A", "claude-opus-5-5", "unknown", null, 1, 1, 2, 0, 0],
-			["M", null, "B", "claude-opus-5-5", "high", null, 2, 2, 4, 4, 9],
-			["M", "advisor-2026-11", "A", "claude-opus-5-5", "high", null, 1, 1, 2, 0, 0],
+			["M", null, "A", "claude-opus-5-5", "medium", null, 2, 2, 4, 0, 0, 0],
+			["M", null, "B", "claude-opus-5-5", "high", null, 3, 3, 6, 4, 9, 1],
+			["M", "advisor-2026-11", "A", "claude-opus-5-5", "high", null, 1, 1, 2, 0, 0, 0],
 			// The advisor's spend counts in its arm's.
-			["M", "advisor-2026-11", "B", "claude-sonnet-5-5", "high", "claude-opus-5-5", 1, 1, 2, 1, 3],
+			["M", "advisor-2026-11", "B", "claude-sonnet-5-5", "high", "claude-opus-5-5", 3, 3, 6, 1, 3, 2],
+			["M", "advisor-2026-11", "B", "claude-sonnet-5-5", "unknown", "claude-opus-5-5", 1, 1, 2, 0, 0, 0],
 		]);
 		// The advised writer's accuracy row is its own, with its advisor's spend in its cost.
 		const advised = report.accuracy.filter((a) => a.advisor !== null);
@@ -2140,7 +2177,8 @@ exec sh -c "$*"
 		);
 		expect(text).toContain("Writer A/B by size, cohort, and arm:\n");
 		expect(text).toContain(
-			"   M  advisor-2026-11  B  Claude Code  claude-sonnet-5-5  high, advisor claude-opus-5-5  1 PRs, 1 merged, 0 handed back, 1 reviewed: rounds 2.0, findings 1 (medium 1): fixed 1, refuted 0, open 0, first rounds 0: 0; 0 later fixes; 1 sessions, in 20, cache 40 written 60 read, out 80, ~$3.00\n",
+			"   M  advisor-2026-11  B  Claude Code  claude-sonnet-5-5  high, advisor claude-opus-5-5     3 PRs, 3 merged, 0 handed back, 3 reviewed: rounds 2.0, findings 3 (medium 3): fixed 3, refuted 0, open 0, first rounds 0: 0; 0 later fixes; 1 sessions, in 20, cache 40 written 60 read, out 80, ~$3.00\n" +
+				"     7-day escapes 0/3 (0%), ~$3.00 per merged PR incl. fixes over 1/3 with spend; 2 continued off the arm\n",
 		);
 	});
 
@@ -2308,32 +2346,6 @@ exec sh -c "$*"
 		expect(usageLines(report).join("\n")).toContain("Merge-time attribution unavailable for #42, #44.");
 	});
 
-	test("credits a skipped quest's PR to the writer that ran, with no skip rollup", async () => {
-		const row = (pulls: ReturnType<typeof pr>[]) => async () => {
-			const { root, deps, sessions } = setup({ pulls });
-			const report = await usage(root, { since: "2026-11-05" }, deps(sessions));
-			return {
-				report,
-				pulls:
-					report.accuracy.find((a) => a.size === "M" && a.model === "claude-opus-5-5" && a.effort === "high")
-						?.pulls ?? 0,
-			};
-		};
-		// sha256("writer:quest/m0/w5.md") opens with 0x3f, below 64, so w5 draws the skip; a Codex outage starts it on Claude.
-		const skipped = pr(
-			40,
-			"quest/m0/w5",
-			["## Models", "", "- Size: M", "- Implementer: Claude Code, claude-opus-5-5, high effort", ""].join("\n"),
-			"2026-12-02T00:00:00Z",
-			{ updated_at: "2026-12-03T00:00:00Z" },
-		);
-		const without = await row([])();
-		const withIt = await row([skipped])();
-		expect(withIt.pulls).toBe(without.pulls + 1);
-		expect(withIt.report).not.toHaveProperty("skips");
-		expect(usageLines(withIt.report).join("\n")).not.toContain("Writer skip");
-	});
-
 	test("a folded copy still names its directory's repository, and a session's gaps reach each model", async () => {
 		const { root, deps } = setup();
 		// On `box`, a deleted checkout's only repository evidence is a copy that folds into this host's costlier one.
@@ -2407,5 +2419,70 @@ exec sh -c "$*"
 			[6, 0],
 		]);
 		expect(quest.pulls[0]!.review.map((r) => r.score)).toEqual([9, 8, null, null]);
+	});
+
+	test("marks an armed PR's merged spend as a lower bound when its writer harness has no writing session", async () => {
+		const body = [
+			"## Models",
+			"",
+			"- Size: L",
+			"- Implementer: Antigravity, gemini-4-neon, high (arm B, cohort l-neon-writer)",
+			"",
+			"## Review",
+			"",
+			"Rewritten by `quest review` after each round.",
+			"",
+			"- Reviewer: Codex, gpt-6.2-sol, xhigh effort",
+			"- Score: 9/10, `Ok.`",
+			"- Rounds: 1; first round 0; findings 0: fixed 0, refuted 0, open 0",
+		].join("\n");
+		const merged = pr(50, "quest/m0/neon-arm", body, "2026-11-06T00:00:00Z", {
+			merged_at: "2026-11-07T00:00:00Z",
+			closed_at: "2026-11-07T00:00:00Z",
+		});
+		const review = exported(THREAD, "gpt-6.2-sol", "xhigh", 2, {
+			review: true,
+			branches: [{ name: "quest/m0/neon-arm", first: "2026-11-06T12:00:00Z", last: "2026-11-06T12:05:00Z" }],
+			start: "2026-11-06T12:00:00Z",
+			end: "2026-11-06T12:05:00Z",
+		});
+		const { root, deps, sessions } = setup({ pulls: [merged], sessions: [review] });
+		const missingWriter = await usage(root, { since: "2026-11-05" }, deps(sessions));
+		expect(missingWriter.arms).toMatchObject([
+			{
+				cohort: "l-neon-writer",
+				size: "L",
+				arm: "B",
+				harness: "Antigravity",
+				model: "gemini-4-neon",
+				mergedSpend: { pulls: 1, cost: 2, complete: false },
+			},
+		]);
+		expect(usageLines(missingWriter).join("\n")).toContain("~$2.00 or more per merged PR incl. fixes over 1/1");
+
+		// Once an agy writing session is recorded for that branch, the merged cost is complete.
+		const dir = join(root, ".git", "quest", "agent-agy");
+		mkdirSync(dir, { recursive: true });
+		writeFileSync(
+			join(dir, "conv-1.json"),
+			JSON.stringify({
+				session: "conv-1",
+				cwd: root,
+				start: Date.parse("2026-11-06T10:00:00Z"),
+				branch: "quest/m0/neon-arm",
+				untracked: {
+					model: "gemini-4-neon",
+					effort: "high",
+					input: 1_000_000,
+					cached: 0,
+					output: 100_000,
+					end: Date.parse("2026-11-06T11:00:00Z"),
+				},
+			}),
+		);
+		const withWriter = await usage(root, { since: "2026-11-05" }, deps(sessions));
+		expect(withWriter.arms[0]!.mergedSpend.complete).toBe(true);
+		expect(withWriter.arms[0]!.mergedSpend.cost).toBeCloseTo(6.5, 5);
+		expect(usageLines(withWriter).join("\n")).toContain("~$6.50 per merged PR incl. fixes over 1/1");
 	});
 });

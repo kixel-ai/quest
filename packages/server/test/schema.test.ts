@@ -1,28 +1,84 @@
+import { createHash } from "node:crypto";
 import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { afterAll, beforeAll, expect, test } from "bun:test";
 
-import { ClickHouseError, type Connection, exec, insert, rows } from "../src/clickhouse";
+import { QUERY_LIMIT } from "@kixel-ai/quest-core/core";
+
+import { SCHEMA_SQL, query } from "../../cli/src/query";
+import { ingestTokens, tokenDigests } from "../src/auth";
+import { ClickHouseError, type Connection, exec, insert, rows } from "../src/shared/clickhouse";
+import { routes } from "../src/main";
 import { DATABASE, READONLY_USER, migrate, migrations, statements } from "../src/migrate";
+import { handleQuery } from "../src/query";
 import { startClickHouse, type TestServer } from "./clickhouse";
-import { DAY, breakage, iso, pull, reviewRun, round, session, sha, snapshot } from "./seed";
+import { DAY, admit, breakage, iso, pull, repositoryId, reviewRun, round, session, sha, snapshot } from "./seed";
 
 const PASSWORD = "reader-secret";
+const TOKEN = "query-token";
+/** `row` without the repository ID `0017` added, as a writer from before it sent. */
+const beforeIds = ({ repository_id: _, ...row }: Record<string, unknown>) => row;
+const digest = (token: string) => createHash("sha256").update(token).digest("hex");
 
 let server: TestServer;
+// Servers a test starts beside `server`, stopped with it after the file: test/budget.ts charges a test for the CPU of
+// every child reaped inside it, and a server's own CPU is the fixture's, not the test's.
+const others: TestServer[] = [];
 let db: Connection;
 let reader: Connection;
+let http: ReturnType<typeof Bun.serve>;
+let origin: string;
 
 beforeAll(async () => {
 	server = await startClickHouse();
 	db = { ...server.admin, database: DATABASE };
 	reader = { url: server.admin.url, user: READONLY_USER, password: PASSWORD, database: DATABASE };
-	expect(await migrate(server.admin, PASSWORD)).toEqual({ applied: migrations().map((m) => m.version) });
+	const list = migrations();
+	const hostMetrics = list.findIndex((migration) => migration.name === "host_metrics");
+	const base = list.slice(0, hostMetrics);
+	expect(await migrate(server.admin, PASSWORD, base)).toEqual({ applied: base.map((m) => m.version) });
+	const start = iso(Date.now() - DAY);
+	const end = iso(Date.parse(start) + 1000);
+	await insert(db, "sessions", [
+		beforeIds(
+			session({
+				session: "legacy-host-metrics",
+				raw: JSON.stringify({
+					shell: [{ calls: [{ command: "git log", start, end }], cpu: 150, shared: true }],
+				}),
+			}),
+		),
+	]);
+	expect(await migrate(server.admin, PASSWORD)).toEqual({
+		applied: list.slice(hostMetrics).map((m) => m.version),
+	});
+	await insert(db, "sessions", [
+		session({ repository: "query/sessions", session: "query-a", cost: 1.5 }),
+		session({ repository: "query/sessions", session: "query-b", cost: 2 }),
+	]);
+	http = Bun.serve({
+		hostname: "127.0.0.1",
+		port: 0,
+		fetch: routes({
+			query: { readonly: reader, tokens: tokenDigests(`${digest("other")},${digest(TOKEN)}`) },
+			// An ingest token is not a query token.
+			ingest: {
+				db,
+				tokens: ingestTokens(`kixelated:1@workstation=${digest("ingest-token")}`),
+				oidc: null,
+				now: Date.now,
+			},
+		}),
+	});
+	origin = http.url.origin;
 });
 
-afterAll(() => server?.stop());
+afterAll(async () => {
+	await http?.stop(true);
+	await Promise.all([server?.stop(), ...others.map((other) => other.stop())]);
+});
 
 /** Rows of `sql` as the read-only user, as `/api/query` would run it. */
 const read = <T = Record<string, unknown>>(sql: string) => rows<T>(reader, sql);
@@ -38,6 +94,15 @@ test("a run refuses an applied migration that changed, or one the server lacks",
 	await expect(migrate(server.admin, PASSWORD, migrations().slice(0, -1))).rejects.toThrow(/which this server lacks/);
 });
 
+test("the host metrics migration materializes legacy shell groups and can run twice", async () => {
+	const sql = migrations().find((migration) => migration.name === "host_metrics")!.sql;
+	for (const statement of statements(sql)) await exec(db, statement);
+	expect(
+		await read(`SELECT group_id, cpu_ms, shared, calls[1].command AS command, calls[1].exit AS exit
+			FROM v_shell_groups WHERE session = 'legacy-host-metrics'`),
+	).toEqual([{ group_id: null, cpu_ms: 150, shared: true, command: "git log", exit: null }]);
+});
+
 test("migration files are numbered from 1 without gaps and split into statements", () => {
 	const dir = mkdtempSync(join(tmpdir(), "quest-migrations-"));
 	writeFileSync(join(dir, "0001_a.sql"), "SELECT 1;\n");
@@ -50,11 +115,13 @@ test("migration files are numbered from 1 without gaps and split into statements
 		"-- only a comment\nSELECT 2",
 	]);
 	expect(() => statements("SELECT 1;\nSELECT 2")).toThrow(/lacks its `;`/);
-	// Every shipped migration splits cleanly, each statement idempotent so a failed run can run again.
+	// Every shipped migration splits cleanly, each statement idempotent so a failed run can run again; a guard only reads.
 	for (const file of readdirSync(join(import.meta.dir, "..", "migrations"))) {
 		const sql = readFileSync(join(import.meta.dir, "..", "migrations", file), "utf8");
 		for (const statement of statements(sql))
-			expect(statement).toMatch(/\b(IF NOT EXISTS|IF EXISTS|OR REPLACE|GRANT|ALTER USER)\b/);
+			expect(statement).toMatch(
+				/\b(IF NOT EXISTS|IF EXISTS|OR REPLACE|GRANT|REVOKE|ALTER USER|MATERIALIZE COLUMN|throwIf)\b/,
+			);
 	}
 });
 
@@ -79,10 +146,11 @@ test("the read-only user can neither write, change its limits, nor reach outside
 	expect(await refused("SELECT name FROM system.users")).toMatch(/ACCESS_DENIED/);
 	expect(await refused("SELECT number FROM numbers(200000)")).toMatch(/TOO_MANY_ROWS_OR_BYTES/);
 	const settings = await read<{ name: string; value: string }>(
-		"SELECT name, value FROM system.settings WHERE name IN ('readonly', 'max_execution_time', 'max_memory_usage', 'final') ORDER BY name",
+		"SELECT name, value FROM system.settings WHERE name IN ('readonly', 'max_execution_time', 'max_memory_usage', 'final', 'join_algorithm') ORDER BY name",
 	);
 	expect(settings).toEqual([
 		{ name: "final", value: "1" },
+		{ name: "join_algorithm", value: "hash" },
 		{ name: "max_execution_time", value: "10" },
 		{ name: "max_memory_usage", value: "1000000000" },
 		{ name: "readonly", value: "1" },
@@ -293,9 +361,10 @@ test("v_milestones counts current quests by state and size and its 7-day burn; v
 	]);
 });
 
-test("v_open_prs keeps each open PR's newest state and the review on its current head", async () => {
+test("v_open_prs keeps each open PR's newest state and the review on its current head, an imported one's included", async () => {
 	const repository = "prs/a";
 	const now = Date.now();
+	await admit(db, repository);
 	await insert(db, "pulls", [
 		pull({
 			repository,
@@ -317,6 +386,8 @@ test("v_open_prs keeps each open PR's newest state and the review on its current
 	await insert(db, "review_runs", [
 		reviewRun({ repository, number: 1, head: sha(10), outcome: "findings open" }),
 		reviewRun({ repository, number: 1, head: sha(11), outcome: "passed", tier: "low" }),
+		// An import from before reviews named their repository's ID resolves by the name it was posted under.
+		reviewRun({ repository, repository_id: 0, number: 3, head: sha(30), outcome: "findings open", tier: "high" }),
 	]);
 	expect(
 		await read(
@@ -337,8 +408,8 @@ test("v_open_prs keeps each open PR's newest state and the review on its current
 			title: "A PR",
 			draft: true,
 			waiting: 0,
-			review_outcome: null,
-			review_tier: null,
+			review_outcome: "findings open",
+			review_tier: "high",
 			url: "https://github.com/prs/a/pull/3",
 		},
 	]);
@@ -347,6 +418,7 @@ test("v_open_prs keeps each open PR's newest state and the review on its current
 test("v_pr_cost splits spend by role and charges follow-up fixes to their culprits, across repositories", async () => {
 	const a = "cost/a";
 	const b = "cost/b";
+	await admit(db, a, b);
 	await insert(db, "sessions", [
 		session({ repository: a, session: "w", role: "implementing", pulls: [1], cost: 2 }),
 		session({ repository: a, session: "r", role: "reviewing", pulls: [1, 3], cost: 1 }),
@@ -355,7 +427,7 @@ test("v_pr_cost splits spend by role and charges follow-up fixes to their culpri
 		session({ repository: b, session: "x", role: "implementing", pulls: [7], cost: 4 }),
 	]);
 	await insert(db, "pulls", [pull({ repository: a, number: 1, title: "culprit", state: "merged" })]);
-	await insert(db, "breakages", [
+	await insert(db, "breakage_reports", [
 		breakage({ repository: a, culprit: 1, fix_repository: a, fix: 2 }),
 		// One fix in another repository naming two culprits: half its spend each.
 		breakage({ repository: a, culprit: 1, fix_repository: b, fix: 7 }),
@@ -410,6 +482,7 @@ test("v_pr_cost splits spend by role and charges follow-up fixes to their culpri
 test("v_escaped_bugs joins culprit writers, reviewers, finder, and a cross-repository fix; a fix closes its incident", async () => {
 	const a = "bugs/a";
 	const b = "bugs/b";
+	await admit(db, a, b);
 	const merged = Date.now() - 10 * DAY;
 	await insert(db, "sessions", [
 		session({
@@ -435,10 +508,10 @@ test("v_escaped_bugs joins culprit writers, reviewers, finder, and a cross-repos
 		}),
 	]);
 	// An incident reported before its fix, then the fix naming it.
-	await insert(db, "breakages", [
+	await insert(db, "breakage_reports", [
 		breakage({ repository: a, culprit: 0, fix_repository: a, fix: 0, incident: "deploy-1" }),
 	]);
-	await insert(db, "breakages", [
+	await insert(db, "breakage_reports", [
 		breakage({
 			repository: a,
 			culprit: 1,
@@ -471,7 +544,7 @@ test("v_escaped_bugs joins culprit writers, reviewers, finder, and a cross-repos
 		},
 	]);
 	// An incident no fix has closed yet names no culprit, no fix, and no other repository.
-	await insert(db, "breakages", [
+	await insert(db, "breakage_reports", [
 		breakage({ repository: b, culprit: 0, fix_repository: "", fix: 0, incident: "alert-2" }),
 	]);
 	expect(
@@ -485,19 +558,34 @@ test("v_model_cells reports a cell's spend, review rounds, first-round findings,
 	const repository = "cells/a";
 	const now = Date.now();
 	const model = "cells-model";
+	await admit(db, repository, "kixel-ai/quest");
 	await insert(db, "sessions", [
 		session({ repository, session: "1", pulls: [1], cost: 1, model, size: "S", effort: "low" }),
 		session({ repository, session: "2", pulls: [2], cost: 3, model, size: "S", effort: "low" }),
 		session({ repository, session: "3", pulls: [3], cost: 2, model, size: "S", effort: "low" }),
 		// Not reviewed yet: neither a round nor a zero in the per-PR means.
-		session({ repository, session: "4", pulls: [4], cost: 2, model, size: "S", effort: "low" }),
+		session({ repository, session: "4", pulls: [4, 5], cost: 2, model, size: "S", effort: "low" }),
 	]);
 	await insert(db, "pulls", [
 		pull({ repository, number: 1, state: "merged", merged_at: iso(now - 20 * DAY) }),
 		pull({ repository, number: 2, state: "merged", merged_at: iso(now - 20 * DAY) }),
 		// Merged too recently to count toward the rate.
 		pull({ repository, number: 3, state: "merged", merged_at: iso(now - DAY) }),
+		// Closed recently, but only the first head actually landed eight days ago.
+		...[4, 5].map((number) => pull({ repository, number, state: "closed", closed_at: iso(now - DAY) })),
 	]);
+	await insert(
+		db,
+		"queue_landings",
+		[4, 5].map((number) => ({
+			repository,
+			repository_id: repositoryId(repository),
+			number,
+			base: "main",
+			candidate: sha(number === 4 ? 1 : 9),
+			at: iso(now - 8 * DAY),
+		})),
+	);
 	await insert(db, "review_rounds", [
 		round({ repository, number: 1, session: "a", round: 1, findings: 2 }),
 		round({ repository, number: 1, session: "a", round: 2, findings: 0 }),
@@ -510,12 +598,13 @@ test("v_model_cells reports a cell's spend, review rounds, first-round findings,
 		"review_runs",
 		[1, 2, 3].map((number) => reviewRun({ repository, number, head: sha(number) })),
 	);
-	await insert(db, "breakages", [
+	await insert(db, "breakage_reports", [
 		breakage({ repository, culprit: 1, culprit_merged: iso(now - 20 * DAY), fix: 10, at: iso(now - 18 * DAY) }),
 		// Found after its 7-day window: not an escape the rate counts.
 		breakage({ repository, culprit: 2, culprit_merged: iso(now - 20 * DAY), fix: 11, at: iso(now - 5 * DAY) }),
 		// Found before it merged, by a fix opened while it was still open: no escape either.
 		breakage({ repository, culprit: 2, culprit_merged: iso(now - 20 * DAY), fix: 12, at: iso(now - 21 * DAY) }),
+		breakage({ repository, culprit: 4, culprit_merged: null, fix: 13, at: iso(now - DAY) }),
 	]);
 	expect(
 		await read(
@@ -529,13 +618,13 @@ test("v_model_cells reports a cell's spend, review rounds, first-round findings,
 			sessions: 4,
 			cost: 8,
 			cost_per_session: 2,
-			pulls: 4,
+			pulls: 5,
 			reviewed_pulls: 3,
 			rounds_per_pull: 1,
 			first_round_findings_per_pull: 2 / 3,
-			merged_7d: 2,
-			escaped_7d: 1,
-			escaped_rate_7d: 0.5,
+			merged_7d: 3,
+			escaped_7d: 2,
+			escaped_rate_7d: 2 / 3,
 		},
 	]);
 });
@@ -605,4 +694,166 @@ test("v_host_health derives utilization, gate waits, cache savings, and the lowe
 			github_requests: 120,
 		},
 	]);
+});
+
+test("0012 rebuilds pulls in place, keeping its rows, a rerun leaves the same table, and 0017 refuses them without IDs", async () => {
+	const other = await startClickHouse();
+	others.push(other);
+	const odb = { ...other.admin, database: DATABASE };
+	const list = migrations();
+	await migrate(
+		other.admin,
+		PASSWORD,
+		list.filter((m) => m.version < 12),
+	);
+	const at = "2026-01-02T00:00:00.000Z";
+	const before = [
+		pull({ repository: "rebuild/a", number: 1, head_repository: "rebuild/a", updated_at: at }),
+		pull({ repository: "rebuild/a", number: 2, state: "merged", merged_at: at, closed_at: at, updated_at: at }),
+	].map(beforeIds);
+	await insert(odb, "pulls", before);
+	const read = () =>
+		rows(odb, "SELECT number, state, head_repository, updated_at, rank FROM pulls FINAL ORDER BY number");
+	const expected = [
+		{
+			number: 1,
+			state: "open",
+			head_repository: "rebuild/a",
+			updated_at: "2026-01-02 00:00:00.000",
+			rank: Date.parse(at) * 2,
+		},
+		{
+			number: 2,
+			state: "merged",
+			head_repository: "",
+			updated_at: "2026-01-02 00:00:00.000",
+			rank: Date.parse(at) * 2 + 1,
+		},
+	];
+	const before17 = list.filter((m) => m.version < 17);
+	await migrate(other.admin, PASSWORD, before17);
+	expect(await read()).toEqual(expected);
+	for (const statement of statements(list.find((m) => m.version === 12)!.sql)) await exec(odb, statement);
+	expect(await read()).toEqual(expected);
+	// 0017 keys PRs by repository ID, so it refuses a store holding them without one rather than splitting them.
+	await expect(migrate(other.admin, PASSWORD, list)).rejects.toThrow(/pulls holds rows from before repository IDs/);
+});
+
+const post = (sql: string, { token = TOKEN, format }: { token?: string | null; format?: string } = {}) =>
+	fetch(`${origin}/api/query${format === undefined ? "" : `?format=${format}`}`, {
+		method: "POST",
+		headers: token === null ? {} : { Authorization: `Bearer ${token}` },
+		body: sql,
+	});
+
+const SQL = "SELECT session, cost FROM v_sessions WHERE repository = 'query/sessions' ORDER BY session";
+
+test("answers a token holder's query in each format", async () => {
+	const tsv = await post(SQL);
+	expect(tsv.status).toBe(200);
+	expect(await tsv.text()).toBe("session\tcost\nquery-a\t1.5\nquery-b\t2\n");
+	const json = await post(SQL, { format: "json" });
+	expect(await json.text()).toBe('{"session":"query-a","cost":1.5}\n{"session":"query-b","cost":2}\n');
+	const markdown = await (await post(SQL, { format: "markdown" })).text();
+	expect(markdown).toContain("| session | cost |");
+	expect(markdown).toContain("| query-a | 1.5 |");
+});
+
+test("refuses a missing or wrong token, other methods, unknown formats, and empty or oversized SQL", async () => {
+	expect((await post(SQL, { token: null })).status).toBe(401);
+	expect((await post(SQL, { token: "wrong" })).status).toBe(401);
+	expect((await post(SQL, { token: "ingest-token" })).status).toBe(401);
+	expect((await fetch(`${origin}/api/query`, { headers: { Authorization: `Bearer ${TOKEN}` } })).status).toBe(405);
+	expect((await post(SQL, { format: "csv" })).status).toBe(400);
+	expect((await post("  ")).status).toBe(400);
+	expect((await post(`SELECT '${"x".repeat(QUERY_LIMIT)}'`)).status).toBe(413);
+	expect((await fetch(`${origin}/elsewhere`)).status).toBe(404);
+});
+
+test("answers a query ClickHouse refuses with 400 and its reason, and an unreachable ClickHouse with 502", async () => {
+	const bad = await post("SELECT nope FROM v_sessions");
+	expect(bad.status).toBe(400);
+	expect(await bad.text()).toContain("UNKNOWN_IDENTIFIER");
+	const write = await post("INSERT INTO sessions (harness, session) VALUES ('x', 'y')");
+	expect(write.status).toBe(400);
+	expect(await write.text()).toMatch(/READONLY|ACCESS_DENIED/);
+	const response = await handleQuery(
+		new Request("http://server/api/query", {
+			method: "POST",
+			headers: { Authorization: `Bearer ${TOKEN}` },
+			body: "SELECT 1",
+		}),
+		{
+			readonly: { url: "http://127.0.0.1:1", user: READONLY_USER, password: PASSWORD, database: DATABASE },
+			tokens: tokenDigests(digest(TOKEN)),
+		},
+	);
+	expect(response.status).toBe(502);
+});
+
+test("quest query runs SQL and --schema through the server", async () => {
+	const env = { QUEST_INGEST_URL: origin, QUEST_QUERY_TOKEN: TOKEN };
+	expect(await query(SQL, "json", { env, fetch })).toBe(
+		'{"session":"query-a","cost":1.5}\n{"session":"query-b","cost":2}\n',
+	);
+	const schema = (await query(SCHEMA_SQL, "json", { env, fetch }))
+		.trim()
+		.split("\n")
+		.map((line) => JSON.parse(line) as { table: string; column: string; table_comment: string; comment: string });
+	// Views first, each table described on its first column, and the migration log left out.
+	expect(schema[0]!.table.startsWith("v_")).toBe(true);
+	expect(schema.some((row) => row.table === "schema_migrations")).toBe(false);
+	const tables = new Set(schema.map((row) => row.table));
+	for (const view of [
+		"v_quests",
+		"v_milestones",
+		"v_burndown",
+		"v_open_prs",
+		"v_pr_cost",
+		"v_model_cells",
+		"v_escaped_bugs",
+		"v_host_health",
+	])
+		expect(tables.has(view)).toBe(true);
+	expect(schema.find((row) => row.table === "v_pr_cost")!.table_comment).toContain("## Caused by");
+	expect(schema.find((row) => row.table === "v_breakages" && row.column === "repository")!.table_comment).toContain(
+		"Escaped bugs",
+	);
+	expect(schema.find((row) => row.table === "sessions" && row.column === "pulls")!.comment).toContain("cost counts");
+	await expect(query("SELECT nope", "tsv", { env, fetch })).rejects.toThrow(
+		/answered HTTP 400: .*UNKNOWN_IDENTIFIER/,
+	);
+	await expect(query(SQL, "tsv", { env: { ...env, QUEST_QUERY_TOKEN: "wrong" }, fetch })).rejects.toThrow(
+		/answered HTTP 401/,
+	);
+});
+
+test("the quest binary prints a query's result and reads SQL from stdin", async () => {
+	const root = join(import.meta.dir, "..", "..", "..");
+	// One relative literal, so `workspace = "js"` follows the CLI's imports into this package's digest.
+	const bin = join(import.meta.dir, "../../cli/src/bin.ts");
+	const env = { ...process.env, QUEST_INGEST_URL: origin, QUEST_QUERY_TOKEN: TOKEN };
+	// Spawned asynchronously: this process serves the requests the child makes.
+	const run = async (args: string[], input = "", childEnv = env) => {
+		const child = Bun.spawn(
+			[process.execPath, `--config=${join(root, "bunfig.toml")}`, "--no-env-file", bin, "query", ...args],
+			{ cwd: tmpdir(), env: childEnv, stdin: new Blob([input]), stdout: "pipe", stderr: "pipe" },
+		);
+		const [stdout, stderr, status] = await Promise.all([
+			new Response(child.stdout).text(),
+			new Response(child.stderr).text(),
+			child.exited,
+		]);
+		return { stdout, stderr, status };
+	};
+	expect(await run([SQL])).toEqual({ stdout: "session\tcost\nquery-a\t1.5\nquery-b\t2\n", stderr: "", status: 0 });
+	expect((await run(["-", "--format", "json"], SQL)).stdout).toBe(
+		'{"session":"query-a","cost":1.5}\n{"session":"query-b","cost":2}\n',
+	);
+	const refused = await run(["SELECT nope"]);
+	expect(refused.status).toBe(1);
+	expect(refused.stderr).toContain("UNKNOWN_IDENTIFIER");
+	const unset = await run([SQL], "", { ...env, QUEST_INGEST_URL: "" });
+	expect(unset.status).toBe(1);
+	expect(unset.stderr).toContain("QUEST_INGEST_URL is not set");
 });

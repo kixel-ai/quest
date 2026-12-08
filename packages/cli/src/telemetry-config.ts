@@ -103,9 +103,9 @@ function consentVersion(env: NodeJS.ProcessEnv): string | undefined {
 export function hostMetricsConsent(env: NodeJS.ProcessEnv = process.env) {
 	const version = consentVersion(env);
 	if (version === undefined) return undefined;
-	return (write: () => void): Promise<void> =>
+	return (write: () => void | Promise<void>): Promise<void> =>
 		holdingHostMetrics(env, () => {
-			if (consentVersion(env) === version) write();
+			if (consentVersion(env) === version) return write();
 		});
 }
 
@@ -114,23 +114,18 @@ export function warnHostMetrics(error: unknown): void {
 	process.stderr.write(`quest: host metrics: ${error instanceof Error ? error.message : String(error)}\n`);
 }
 
-async function holdingHostMetrics(env: NodeJS.ProcessEnv, action: () => void): Promise<void> {
+async function holdingHostMetrics(env: NodeJS.ProcessEnv, action: () => void | Promise<void>): Promise<void> {
 	const dir = configDirectory(env);
 	mkdirSync(dir, { recursive: true, mode: 0o700 });
 	const lock = join(dir, "host-metrics.lock");
-	await waiting(() => {
+	await waiting(async () => {
 		const token = acquire(lock, "host metrics consent");
 		try {
-			action();
+			await action();
 		} finally {
 			unlock(lock, token);
 		}
 	});
-}
-
-/** The local choices, including a pre-login transcript choice. Uploads also need a current, unrefused token. */
-export function telemetryConfig(url: string, env: NodeJS.ProcessEnv = process.env) {
-	return { hostMetrics: hostMetricsEnabled(env), transcripts: loginFor(url, env)?.transcripts ?? false };
 }
 
 /** Apply any explicit or first-run telemetry choices made at setup. */

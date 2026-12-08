@@ -1,5 +1,5 @@
 import { applyD1Migrations, env, runInDurableObject, SELF } from "cloudflare:test";
-import { ACTIVE_LABEL, parseReviews, REVIEW_MARK } from "@kixel-ai/quest-core/core";
+import { ACTIVE_LABEL, parseWorkerReviews, REVIEW_MARK } from "@kixel-ai/quest-core/core";
 import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 import * as auth from "../src/auth";
 import { brief } from "../src/cards";
@@ -1739,17 +1739,6 @@ test("a plan edit lands on its own only where GitHub shows it cutting lines and 
 	expect(await entry(2)).toBeNull();
 });
 
-test("a base risk file still listing the retired `## Automatic` classes grants nothing from them, and reads", async () => {
-	await riskFile("# Risk\n\n## Automatic\n\n- `docs` (`docs/**`) - prose\n");
-	const head = await open(1, { "docs/a.md": "a\n" });
-	expect(await cards()).toEqual({ 1: head });
-	expect(await entry(1)).toBeNull();
-	expect(await alice.page("/inbox")).not.toContain("It cannot merge on its own");
-	// Its built-in low path still lands, so the file reads.
-	await open(2, { "quest/m0/owner.md": null });
-	expect(await entry(2)).toMatchObject({ source: "class", picked_by: "quest/" });
-});
-
 test("a low change lands on its own only into the default branch", async () => {
 	await riskFile(RISK);
 	// A release branch holding the same risk file: the record names no base, so a PR reviewed against the default branch
@@ -2940,7 +2929,7 @@ describe("posted review rounds", () => {
 		const run = posted(head, base, { reason: "x".repeat(1_020_000) });
 		await review([run]);
 		expect(await postedRuns(fanout.index(env, REPO), REPO, [1])).toEqual(
-			parseReviews({ runs: [run], outcomes: [] }).runs,
+			parseWorkerReviews({ runs: [run], outcomes: [] }).runs,
 		);
 	});
 
@@ -2978,11 +2967,25 @@ describe("posted review rounds", () => {
 					finding: 1,
 					...finding,
 					body: "The loop stops one short of the last widget.",
-					refutation: "The bound is inclusive.",
-					reviewerReply: "It is exclusive.",
+					writer: { refutation: "The bound is inclusive.", reviewerReply: "It is exclusive." },
+					peer: {
+						harness: "claude",
+						model: "claude-opus-5-5",
+						effort: "high",
+						session: "c1",
+						refutation: "The loop's bound is inclusive.",
+					},
+					ruling: {
+						harness: "claude",
+						model: "claude-fable-5-2",
+						effort: "high",
+						session: "t1",
+						verdict: "dismiss",
+						irreversible: false,
+						reason: "The bound is inclusive.",
+					},
 				},
 			].map(({ severity: _, ...dispute }) => dispute),
-			escalation: { cohort: "advisor-2026-11", arm: "A", startingLevel: "S", escalatedLevel: "M" },
 		};
 		// Arbitration refuted the pick's one finding, so the run passed with it; nothing of the run was stored before.
 		const refuted = {
@@ -3002,7 +3005,7 @@ describe("posted review rounds", () => {
 		await review([accepted]);
 		const read = () => postedRuns(fanout.index(env, REPO), REPO, [1]);
 		const parsed = (runs: Record<string, unknown>[]) =>
-			runs.flatMap((run) => parseReviews({ runs: [run], outcomes: run === calibrated ? [refuted] : [] }).runs);
+			runs.flatMap((run) => parseWorkerReviews({ runs: [run], outcomes: run === calibrated ? [refuted] : [] }).runs);
 		expect(await read()).toEqual(parsed([older, calibrated, accepted]));
 		const settled = () =>
 			viewsOf(REPO).prepare("SELECT outcome, reason FROM review_findings WHERE id = 'post:codex:s1:1:1'").first();

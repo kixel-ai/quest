@@ -2,7 +2,7 @@
 // a time. It holds the `quest:active` label, and the ID of the timeline event
 // that added the label is its hold token, since sessions often share an account.
 // `quest merge` takes no label: the pinned auto-merge or merge-queue entry it creates is the queue signal.
-import { REVIEW_CONTEXT, unreviewedHigh } from "@kixel-ai/quest-core/github/review-trust";
+import { REVIEW_CONTEXT, unrecordedOutcome, unreviewedHigh } from "@kixel-ai/quest-core/github/review-trust";
 import {
 	ACTIVE_LABEL,
 	formatFinding,
@@ -11,6 +11,7 @@ import {
 	issueReferences,
 	latestHold,
 	type Hold,
+	type LandingReceipt,
 	type Method,
 	type PullRequest,
 	Refusal,
@@ -29,6 +30,7 @@ import {
 	repositoryPath,
 } from "@kixel-ai/quest-core/github/client";
 import { ALLOWS, METHOD_NAMES, contexts, enqueue } from "./land";
+import { rerunUnrecorded } from "./status";
 import { LAND_CHECK } from "@kixel-ai/quest-core/github/land";
 import { QUEUE_CHECK } from "./land-queue";
 import type { LandingCheck } from "./landed";
@@ -163,7 +165,7 @@ export interface LandRequest {
  * It first refuses a head whose quest check finds anything, so the refusal comes before a queue
  * build is spent, even on a base whose gate checks it again, and a high head no `quest review` status covers.
  */
-export async function land(pr: PullRequest, request: LandRequest, deps: GitHubDependencies): Promise<void> {
+export async function land(pr: PullRequest, request: LandRequest, deps: GitHubDependencies): Promise<LandingReceipt> {
 	const { sha, method: named, direct = false } = request;
 	const labels = new Labels(pr, deps);
 	const current = (snapshot: Snapshot) => headAt(snapshot, sha);
@@ -194,9 +196,11 @@ export async function land(pr: PullRequest, request: LandRequest, deps: GitHubDe
 		if (fresh.base !== snapshot.base) {
 			throw new Refusal(`${snapshot.url} was retargeted from ${snapshot.base} to ${fresh.base}; land it again`);
 		}
+		if (fresh.queue !== snapshot.queue) {
+			throw new Refusal(`${snapshot.url} merge queue settings changed on ${fresh.base}; land it again`);
+		}
 		sameClosingInput(fresh);
-		// An approval dismissed or a change requested since the first read decides how it may land.
-		return { ...snapshot, unapproved: fresh.unapproved };
+		return fresh;
 	};
 	await passing(labels.github, pr, snapshot.url, sha);
 	await unsignaled(labels.github, pr, snapshot.url, sha);
@@ -226,8 +230,7 @@ export async function land(pr: PullRequest, request: LandRequest, deps: GitHubDe
 		await unchanged();
 		// A finding or decision posted during the quest check above would otherwise ride into the queue.
 		await unsignaled(labels.github, pr, snapshot.url, sha);
-		await enqueue(labels.github, snapshot.id, snapshot.head, method);
-		return;
+		return enqueue(labels.github, snapshot.id, snapshot.head, method);
 	}
 	// A merge queue is the repository's own gate: it applies its own method and needs no auto-merge setting.
 	if (snapshot.queue) {
@@ -235,8 +238,7 @@ export async function land(pr: PullRequest, request: LandRequest, deps: GitHubDe
 			deps.warn(`${snapshot.url} lands through a merge queue, which applies its own merge method`);
 		const fresh = await unchanged();
 		await unsignaled(labels.github, pr, snapshot.url, sha);
-		await pick(labels, fresh, named ?? "merge");
-		return;
+		return pick(labels, fresh, named ?? "merge");
 	}
 	const repository = object(await (await labels.github.request(repositoryPath(pr))).json());
 	const method = mergeMethod(repository, named, snapshot.url);
@@ -266,27 +268,19 @@ export async function land(pr: PullRequest, request: LandRequest, deps: GitHubDe
 			`${snapshot.url} head ${snapshot.head} does not contain ${snapshot.base} at ${base}; merge the base and rerun the repository's checks before landing`,
 		);
 	}
-	const { unapproved } = await unchanged();
+	const fresh = await unchanged();
 	// A decision posted since the check above leaves the head as it was, so `expectedHeadOid` would not refuse it.
 	await unsignaled(labels.github, pr, snapshot.url, sha);
-	if (unapproved && repository.allow_auto_merge !== true)
+	if (fresh.unapproved && repository.allow_auto_merge !== true)
 		throw new Refusal(
 			`${snapshot.url} lacks the approval its base requires, which a merge now would bypass; land it once it is approved`,
 		);
-	const submit = (mutation: "mergePullRequest" | "enablePullRequestAutoMerge") =>
-		labels.github.graphql(
-			`mutation($id: ID!, $sha: GitObjectID!, $method: PullRequestMergeMethod!) {
-				${mutation}(input: { pullRequestId: $id, expectedHeadOid: $sha, mergeMethod: $method }) { clientMutationId }
-			}`,
-			{ id: snapshot.id, sha: snapshot.head, method: method.toUpperCase() },
-		);
+	const submit = (action: "merge" | "arm") => labels.github.land({ action, id: fresh.id, head: fresh.head, method });
 	// Only --direct reaches here without auto-merge on; it merges at once rather than arm what GitHub refuses.
-	if (!unapproved && (repository.allow_auto_merge !== true || immediateMerge(snapshot.mergeState, snapshot.queue))) {
-		await submit("mergePullRequest");
-		return;
-	}
+	if (!fresh.unapproved && (repository.allow_auto_merge !== true || immediateMerge(fresh.mergeState, fresh.queue)))
+		return submit("merge");
 	try {
-		await submit("enablePullRequestAutoMerge");
+		return await submit("arm");
 	} catch (error) {
 		if (!cleanAutoMergeRefusal(error instanceof Error ? error.message : null)) throw error;
 		// GitHub may finish computing UNKNOWN while it handles auto-merge. Reread once, without polling.
@@ -304,7 +298,7 @@ export async function land(pr: PullRequest, request: LandRequest, deps: GitHubDe
 			throw error;
 		sameClosingInput(fresh);
 		await unsignaled(labels.github, pr, snapshot.url, sha);
-		await submit("mergePullRequest");
+		return submit("merge");
 	}
 }
 
@@ -316,13 +310,20 @@ export async function land(pr: PullRequest, request: LandRequest, deps: GitHubDe
 async function passing(github: GitHub, pr: PullRequest, url: string, sha: string): Promise<void> {
 	const failed = (await currentChecks(github, pr, sha, await contexts(github, pr, sha))).checks
 		.filter((context) => context.name !== QUEUE_CHECK)
-		.map(classifyCheck)
+		.map((context) => ({ ...classifyCheck(context), context }))
 		.filter(({ outcome }) => outcome === "failing");
 	const failing = failed.map(({ check }) => (check.url === null ? check.name : `${check.name} (${check.url})`));
 	// A commit status cannot be rerun: a failing review needs another round or the maintainer's acceptance.
-	const reviewed = failed.some(({ check }) => check.name === REVIEW_CONTEXT)
-		? "; a failing quest review needs another quest review round or quest review --accept"
-		: "";
+	const review = failed.find(
+		({ context }) => context.__typename === "StatusContext" && context.context === REVIEW_CONTEXT,
+	);
+	const unrecorded = unrecordedOutcome(review?.context.description);
+	const reviewed =
+		unrecorded !== null
+			? `; the quest review status says ${unrecorded}, unrecorded; ${rerunUnrecorded(unrecorded)}`
+			: failed.some(({ check }) => check.name === REVIEW_CONTEXT)
+				? "; a failing quest review needs another quest review round or the user's QUEST_USER_ASKED=1 quest review --accept"
+				: "";
 	if (failing.length > 0)
 		throw new Refusal(
 			`${url} head ${sha} failed ${failing.length === 1 ? "a check" : "checks"}: ${failing.sort().join(", ")}; fix the PR or rerun the check, then land it again${reviewed}`,
@@ -353,9 +354,10 @@ export const UNREFUSED = ["FORBIDDEN", "NOT_FOUND", "INSUFFICIENT_SCOPES", "INTE
  * A pick GitHub refuses, such as one that conflicts or fails its required checks, fails:
  * the PR needs a fix before it can land.
  */
-async function pick(labels: Labels, snapshot: Snapshot, method: Method): Promise<void> {
+async function pick(labels: Labels, snapshot: Snapshot, method: Method): Promise<LandingReceipt> {
+	if (snapshot.queued) return { head: snapshot.head, outcome: "queued" };
 	try {
-		await queueHead((query, variables) => labels.github.graphql(query, variables), {
+		return await queueHead(labels.github, {
 			id: snapshot.id,
 			head: snapshot.head,
 			mergeState: snapshot.mergeState,
@@ -367,10 +369,11 @@ async function pick(labels: Labels, snapshot: Snapshot, method: Method): Promise
 			throw error;
 		// A head that moved since is no longer the one being landed; say so rather than ask for a fix.
 		const fresh = await labels.read();
-		open(fresh);
 		headAt(fresh, snapshot.head);
+		if (fresh.state === "MERGED") return { head: snapshot.head, outcome: "merged" };
+		open(fresh);
 		// Already queued, as when this repeats an earlier landing: GitHub refused nothing that matters.
-		if (fresh.queued) return;
+		if (fresh.queued) return { head: snapshot.head, outcome: "queued" };
 		throw new Refusal(
 			`${snapshot.url}: GitHub refused to enqueue ${snapshot.head} (${error.message}); fix the PR, for example with /quest-iterate, and land it again`,
 		);

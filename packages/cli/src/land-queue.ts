@@ -60,7 +60,7 @@ import {
 	removalLog,
 } from "./land-watch";
 import { excerpt, save } from "./land-daemon";
-import { advanceFixes, endPick, type FixContext, readRemoval, requeuedHeads } from "./land-watch-fix";
+import { advanceFixes, endPick, type FixContext, readRemoval, requeuedHeads, runnerFailure } from "./land-watch-fix";
 
 /** The check run each pick in the own queue carries, showing its place; informational, never a required context. */
 export const QUEUE_CHECK = "quest queue";
@@ -70,6 +70,11 @@ const queuePrefix = (base: string) => `quest-queue/${base}/`;
 
 /** The branch PR `number`'s build on `base` is pushed to. */
 export const queueBranch = (base: string, number: number) => `${queuePrefix(base)}${number}`;
+
+/** Minutes a pushed build may show no workflow run before the queue counts its push as lost. */
+export const LOST_PUSH_GRACE = 5;
+/** Times the queue pushes a build again after GitHub Actions lost its push, before reporting a stall. */
+export const LOST_PUSH_RETRIES = 2;
 
 /** What the own queue needs beyond the API: the daemon's private repository, its pushes, and its reads. */
 export interface OwnQueue {
@@ -101,6 +106,11 @@ interface Build {
 	/** The base merged into the pick, as pushed to `branch`; absent for a conflict. */
 	test?: { commit: string; tree: string };
 	started: string;
+	/**
+	 * Pushes of this build GitHub Actions started no workflow run for, which the queue pushed again
+	 * apart from the pick's attempts; `stalled` once it stopped retrying and reported the stall.
+	 */
+	lost?: { pushes: number; stalled: boolean };
 	/** A drop being recorded, so a restart finishes it: the fixer's removal, and the PR's comment and its jobs. */
 	drop?: { removal: Removal; comment: string; blocks: string[] };
 }
@@ -320,14 +330,15 @@ class Queue {
 	 * the land fixer merges a conflict, push it to the pick's queue branch for the queue workflow, and
 	 * record it. A conflict the driver cannot merge drops the pick.
 	 */
-	async start(plan: Plan, entry: Entry): Promise<Build | undefined> {
+	async start(plan: Plan, entry: Entry, lost?: Build["lost"]): Promise<Build | undefined> {
 		const { root, read, token } = this.queue;
 		const build: Build = {
 			entry,
 			pick: await this.pickOf(entry),
 			base: plan.base.sha,
 			branch: queueBranch(this.base, entry.number),
-			started: new Date(this.deps.now()).toISOString(),
+			started: "",
+			...(lost ? { lost } : {}),
 		};
 		await read(root, ["fetch", "--quiet", "--no-tags", this.remote, plan.base.sha, entry.approved]);
 		const merged = mergeBase(root, entry.approved, plan.base.sha);
@@ -350,6 +361,8 @@ class Queue {
 		});
 		if (pushed.status !== 0) throw new Error(`pushing ${build.branch} failed: ${pushed.stderr.trim()}`);
 		build.test = { commit: merged.head, tree: merged.tree };
+		// The timeout and the lost-push grace count from the push, not from a slow fetch and merge.
+		build.started = new Date(this.deps.now()).toISOString();
 		save(buildPath(this.queue.state), build);
 		this.lines.push(`building ${entry.number} ${merged.head}`);
 		return build;
@@ -372,6 +385,7 @@ class Queue {
 			jobs,
 		);
 		const fixed: Entry = { ...entry, enabledAt: build.pick.at, approved: head };
+		const runner = reason === "merge_conflict" ? undefined : runnerFailure(jobs);
 		const removal: Removal = {
 			event: `queue ${number} ${at}`,
 			at,
@@ -385,6 +399,7 @@ class Queue {
 			verdict: "fix",
 			jobs: jobs.map(({ log: _, ...job }) => job),
 			log,
+			...(runner ? { runner } : {}),
 			failure: {
 				plan: { repository: this.name, base: { ref: this.base, sha: build.base }, queue: [fixed], eject: [] },
 				reason: reason === "merge_conflict" ? "merge_conflict" : "failed_checks",
@@ -395,7 +410,7 @@ class Queue {
 			jobs.length === 0 && reason !== "merge_conflict"
 				? "\n\nThe watcher found no failing job in the queue build's runs."
 				: "";
-		const comment = `quest land watch: the queue removed this pull request at ${head} because ${because(reason, this.app, this.base, "queue")} (\`${reason}\`).${AFTER.fix(head, this.fixing)}${missing}`;
+		const comment = `quest land watch: the queue removed this pull request at ${head} because ${because(reason, this.app, this.base, "queue")} (\`${reason}\`).${AFTER.fix(head, this.fixing, runner)}${missing}`;
 		build.drop = { removal, comment, blocks };
 		this.ended.add(number);
 		save(buildPath(this.queue.state), build);
@@ -671,7 +686,7 @@ export async function ownPass(
 			// The base moved: build the pick again on the new base, as no attempt of its own.
 			await own.clear(build.branch);
 			own.lines.push(`rebuilding ${entry.number} on ${plan.base.sha}`);
-			build = await own.start(plan, entry);
+			build = await own.start(plan, entry, build.lost && { pushes: build.lost.pushes, stalled: false });
 			again ||= build === undefined;
 		} else {
 			const status = await own.status(build, required);
@@ -681,7 +696,41 @@ export async function ownPass(
 				build = undefined;
 				again = true;
 			} else if (status.pending.length > 0) {
-				if (deps.now() - Date.parse(build.started) >= queue.timeout * 60_000) {
+				const pushes = build.lost?.pushes ?? 0;
+				// No workflow run and no required check reporting: GitHub Actions never saw the push. External CI
+				// reports a required status, so it never counts as lost.
+				const silent = status.runs.length === 0 && !status.reported;
+				if (!silent && build.lost?.stalled) {
+					// A run came after all: it gets its full timeout from now.
+					build.started = new Date(deps.now()).toISOString();
+					build.lost = { pushes, stalled: false };
+					save(buildPath(state), build);
+					own.lines.push(`recovered ${entry.number}`);
+				}
+				const elapsed = deps.now() - Date.parse(build.started);
+				const lost = silent && elapsed >= LOST_PUSH_GRACE * 60_000;
+				if (lost && pushes < LOST_PUSH_RETRIES) {
+					// GitHub Actions dropped the push: push a fresh merge, which fires a new push event, with a
+					// full timeout, as no attempt of the pick's own.
+					await own.clear(build.branch);
+					own.lines.push(`repushing ${entry.number} ${pushes + 1}`);
+					build = await own.start(plan, entry, { pushes: pushes + 1, stalled: false });
+					again ||= build === undefined;
+				} else if (lost) {
+					// No run to time out, so nothing for the land fixer: hold the pick and say why.
+					const detail = `GitHub Actions created no workflow run for \`${build.branch}\` at ${build.test!.commit} after ${pushes + 1} pushes, each given ${LOST_PUSH_GRACE} minutes.`;
+					if (!build.lost?.stalled) {
+						deps.warn(`queue stalled on ${entry.number}: ${detail}`);
+						build.lost = { pushes, stalled: true };
+						save(buildPath(state), build);
+						own.lines.push(`stalled ${entry.number}`);
+					}
+					await own.show(entry.number, entry.head, {
+						status: "in_progress",
+						title: "Stalled: no workflow run",
+						summary: `${detail} The queue holds this pull request until a run starts or the pick ends; check GitHub Actions' status and the queue workflow's triggers.`,
+					});
+				} else if (!silent && elapsed >= queue.timeout * 60_000) {
 					await own.drop(build, "checks_timed_out", await failingJobs(github, own.name, status.runs, true));
 					build = undefined;
 					again = true;

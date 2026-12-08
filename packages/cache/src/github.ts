@@ -1,4 +1,4 @@
-import { appJwt, appKey } from "./app-key";
+import { appJwt, appKey } from "./shared/app-key";
 import type { Job } from "./auth";
 import type { RulesetApi } from "./tags";
 

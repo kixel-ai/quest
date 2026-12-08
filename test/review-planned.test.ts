@@ -6,7 +6,7 @@ import { afterEach, expect, test } from "bun:test";
 import { advise } from "../packages/cli/src/advise";
 import { emptyTree, floorPlanned, plannedSize } from "../packages/cli/src/review";
 import { tempDir } from "./fixture";
-import { agyFakes, fakes, git, quest, setup, write } from "./review-fakes";
+import { agyFakes, asked, fakes, git, quest, setup, write } from "./review-fakes";
 import { onGitHub } from "./review-shared";
 import { stubEnv, unstubAllEnvs, unstubAllGlobals } from "./stubs";
 
@@ -95,6 +95,8 @@ test("an edited quest counts only for its title, goal, or plan, at the larger of
 	expect(
 		planned(linking, { ...moved, "quest/m1/c.md": questText("XL", "See [a](/quest/m1/a.md).") }).size,
 	).toBeNull();
+	// So does a removal, as `quest rm` makes with the links it unlinks.
+	expect(planned(linking, { "quest/m0/a.md": null, "quest/m1/c.md": questText("XL", "See a.") }).size).toBeNull();
 	expect(planned(base, { "quest/m0/a.md": null, "quest/m1/a.md": questText("XS", "Do it.\n\nMore.") }).size).toEqual({
 		size: "L",
 		from: "planned (quest/m1/a.md)",
@@ -139,7 +141,7 @@ fakes("a review floors its size at the largest quest the change plans, unless --
 	expect(result.stdout).toMatch(/^size L planned \(quest\/m0\/follow.md\)\n/);
 	expect(result.stdout).toContain("\nreviewer claude claude-opus-5-5 high second\n");
 	// Accepting reports the size its rounds were reviewed at, reading no diff.
-	const accepted = await quest("--root", s.repo, "review", "--accept", "Fine.");
+	const accepted = await asked("--root", s.repo, "review", "--accept", "Fine.");
 	expect(accepted.code, accepted.stderr).toBe(0);
 	expect(accepted.stdout).toMatch(/^size L planned \(quest\/m0\/follow.md\)\n[^]*\nlevel L\n/);
 	const sized = await quest("--root", s.repo, "review", "--size", "S", "--new");

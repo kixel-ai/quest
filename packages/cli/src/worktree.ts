@@ -19,7 +19,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { homedir, hostname } from "node:os";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import { setTimeout as sleep } from "node:timers/promises";
 import { GitError, discoveryEnv, git } from "./git";
@@ -111,7 +111,18 @@ function entry(path: string): Stats | undefined {
 }
 /** One spelling per path: Git prints `C:/...`, Node `C:\...`, and Windows may use 8.3 names. */
 export function canonical(path: string): string {
-	return existsSync(path) ? realpathSync.native(path) : resolve(path);
+	const absolute = resolve(path);
+	if (existsSync(absolute)) return realpathSync.native(absolute);
+	// Resolve symlinks on the deepest existing ancestor (e.g. macOS /var -> /private/var) for removed paths.
+	const tail: string[] = [];
+	let current = absolute;
+	for (;;) {
+		const parent = dirname(current);
+		if (parent === current) return absolute;
+		tail.unshift(basename(current));
+		current = parent;
+		if (existsSync(current)) return join(realpathSync.native(current), ...tail);
+	}
 }
 /** Git's registered checkouts, with canonical paths and lock reasons. */
 function checkouts(repository: string): { path: string; locked?: string }[] {
@@ -124,16 +135,31 @@ function checkouts(repository: string): { path: string; locked?: string }[] {
 			return path ? [{ path: canonical(path), locked }] : [];
 		});
 }
+/**
+ * The guide's scratch workspace holding agent reports and logs. Automatic release after a subagent or
+ * headless agent turn keeps it (and anything beneath it) so the caller can read reports; removal deletes it.
+ */
+export const WORKSPACE = ".tmp";
+
 function childPath(path: string): string {
 	const parts = path.split(/[\\/]/);
+	const clean = parts.filter((part) => part !== "" && part !== ".");
 	if (
 		isAbsolute(path) ||
 		parts.some((part) => part === ".." || part.toLowerCase() === ".git") ||
-		parts.every((part) => part === "" || part === ".") // Names the checkout itself.
+		clean.length === 0 // Names the checkout itself.
 	) {
 		throw new Error(`expected a relative path without .. or .git: ${path}`);
 	}
-	return path.replaceAll("\\", "/").replace(/\/$/, "");
+	return clean.join("/");
+}
+/** Whether `path` is one of `keep` or nested beneath one of them, after normalizing `./` and duplicate separators. */
+export function keptPath(path: string, keep: readonly string[]): boolean {
+	const norm = childPath(path);
+	return keep.some((entry) => {
+		const base = childPath(entry);
+		return norm === base || norm.startsWith(`${base}/`);
+	});
 }
 /** Whether a scratch path exists; refuses one reached through a symlink, which could leave the checkout. */
 function present(root: string, path: string): boolean {
@@ -448,22 +474,37 @@ export function unlock(lock: string, token: string): void {
 }
 
 /** The state directory shared by commands that read or update the worktree registry. */
-const worktreeHome = (env: NodeJS.ProcessEnv) =>
+export const worktreeHome = (env: NodeJS.ProcessEnv) =>
 	env.QUEST_WORKTREE_HOME ?? join(env.XDG_STATE_HOME ?? join(homedir(), ".local", "state"), "quest", "worktrees");
 
-function matchingWorktrees(records: WorktreeRecord[], id: string): WorktreeRecord[] {
+function matchingWorktrees(
+	records: WorktreeRecord[],
+	id: string,
+	cwd: string | null = process.cwd(),
+): WorktreeRecord[] {
+	if (id === "") return [];
 	const exact = records.find((item) => item.id === id);
-	return exact === undefined ? records.filter((item) => item.name === id) : [exact];
+	if (exact !== undefined) return [exact];
+	const named = records.filter((item) => item.name === id);
+	if (named.length > 0) return named;
+	if (cwd === null && !isAbsolute(id)) return [];
+	const target = canonical(cwd === null ? id : resolve(cwd, id));
+	const located = records.find((item) => canonical(item.path) === target);
+	return located === undefined ? [] : [located];
 }
 
 /** Read a uniquely named checkout's path without reconciling or changing the registry. */
-export function worktreePath(id: string | undefined, env = process.env): string | null {
+export function worktreePath(
+	id: string | undefined,
+	env = process.env,
+	cwd: string | null = process.cwd(),
+): string | null {
 	if (id === undefined) return null;
 	try {
 		// Registry writes are atomic, so an observer does not need the writer's lock.
 		const registry = JSON.parse(readFileSync(join(worktreeHome(env), "registry.json"), "utf8")) as Registry;
 		if (registry.version !== 1) return null;
-		const matches = matchingWorktrees(registry.records, id);
+		const matches = matchingWorktrees(registry.records, id, cwd);
 		const record = matches.length === 1 ? matches[0] : undefined;
 		return record && record.phase !== "creating" && existsSync(join(record.path, ".git")) ? record.path : null;
 	} catch {
@@ -494,13 +535,7 @@ export class Worktrees {
 			const registry: Registry = existsSync(file)
 				? JSON.parse(readFileSync(file, "utf8"))
 				: { version: 1, records: [] };
-			// Retired: a registry written before it keeps no key that nothing reads.
-			delete (registry as { capacity?: number }).capacity;
 			if (registry.version !== 1) throw new Error("unsupported worktree registry version");
-			for (const record of registry.records) {
-				record.scratch ??= [];
-				record.runs ??= [];
-			}
 			try {
 				this.reconcile(registry);
 				return action(registry);
@@ -522,12 +557,12 @@ export class Worktrees {
 			await sleep(100);
 		}
 	}
-	/** Names are unique per repository, so a name that several repositories use needs the ID. */
+	/** Names are unique per repository, so a name that several repositories use needs the ID or path. */
 	private find(registry: Registry, id: string): WorktreeRecord {
 		const named = matchingWorktrees(registry.records, id);
 		if (named.length > 1)
 			throw new Error(
-				`worktree name is used in several repositories; give the ID instead: ${named.map((item) => `${item.id} (${item.repository})`).join(", ")}`,
+				`worktree name is used in several repositories; give the ID or path instead: ${named.map((item) => `${item.id} (${item.repository})`).join(", ")}`,
 			);
 		if (!named[0]) throw new Error(`unknown worktree: ${id}`);
 		return named[0];
@@ -711,7 +746,7 @@ export class Worktrees {
 		interrupted(record);
 		const root = canonical(record.path);
 		// Reruns skip pruned paths.
-		const paths = record.scratch.filter((path) => !keep.includes(path) && present(root, path));
+		const paths = record.scratch.filter((path) => !keptPath(path, keep) && present(root, path));
 		const admin = entry(join(root, ".git"));
 		for (const path of paths) {
 			// Case folding and other platform aliases can still name the checkout's .git entry.
@@ -927,16 +962,28 @@ export class Worktrees {
 	 * descendant have stopped, and no other run remains, its declared scratch is pruned. Resolves
 	 * with the command's status; a failed release is recorded and leaves the checkout reserved.
 	 */
-	async run(id: string, command: string[], options?: RunOptions): Promise<{ code: number; failure?: string }> {
+	async run(
+		id: string,
+		command: string[],
+		options?: RunOptions & { keep?: readonly string[] },
+	): Promise<{ code: number; failure?: string }> {
 		this.scopes.check();
 		const run: Run = { unit: `quest-worktree-${randomUUID()}.scope`, owner: currentOwner() };
-		const record = this.locked((registry) => {
+		const register = (registry: Registry) => {
 			const record = this.find(registry, id);
 			if (!this.owned(record)) throw new Error(`checkout is missing; release drops its record: ${record.path}`);
 			this.activate(record);
 			record.runs.push(run); // Recorded before the scope exists, so a crash is reconciled.
 			return { id: record.id, path: record.path };
-		});
+		};
+		let record: { id: string; path: string };
+		try {
+			record = this.locked(register);
+		} catch (error) {
+			if (!(error instanceof Busy)) throw error;
+			await sleep(100);
+			record = await this.lockedWait(register);
+		}
 		// The command runs in this checkout, where a location inherited from a Git hook names the wrong repository.
 		const env = discoveryEnv(options?.env);
 		const result = await this.scopes.run(run.unit, record.path, command, { ...options, env }).then(
@@ -954,7 +1001,8 @@ export class Worktrees {
 			else current.runs = current.runs.filter((item) => item.unit !== run.unit);
 			// A command that never started, such as on a host without a user manager, keeps its scratch.
 			// A Claude Code session still in the checkout keeps its scratch; the session's end releases it.
-			if (!current.runs.length && !inSession(current) && "code" in result) this.settle(registry, current);
+			if (!current.runs.length && !inSession(current) && "code" in result)
+				this.settle(registry, current, options?.keep);
 			return current.failure;
 		});
 		if ("error" in result) throw result.error;

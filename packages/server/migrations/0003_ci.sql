@@ -1,10 +1,11 @@
 -- CI runs, test results, benchmarks, and merge-queue events, as CI and the `quest land` daemon push them.
--- One CI run attempt.
+-- One job of a CI run attempt, or a whole attempt (job '') as the backfill imports the legacy Worker's.
 CREATE TABLE IF NOT EXISTS ci_runs (
 	repository LowCardinality(String),
 	run_id UInt64,
 	attempt UInt16,
 	workflow LowCardinality(String),
+	job String,
 	event LowCardinality(String),
 	branch String,
 	commit FixedString(40),
@@ -17,14 +18,15 @@ CREATE TABLE IF NOT EXISTS ci_runs (
 	ingested_at DateTime64(3, 'UTC') DEFAULT now64(3)
 ) ENGINE = ReplacingMergeTree(ingested_at)
 PARTITION BY toYYYYMM(started_at)
-ORDER BY (repository, run_id, attempt, started_at)
-COMMENT 'CI run attempts';
+ORDER BY (repository, run_id, attempt, job)
+COMMENT 'CI jobs by run attempt';
 
--- One test's result in a CI run attempt, as its JUnit report gave it.
+-- One test's result in a CI job, as its JUnit report gave it.
 CREATE TABLE IF NOT EXISTS junit_results (
 	repository LowCardinality(String),
 	run_id UInt64,
 	attempt UInt16,
+	job String,
 	started_at DateTime64(3, 'UTC'),
 	branch String,
 	commit FixedString(40),
@@ -38,16 +40,17 @@ CREATE TABLE IF NOT EXISTS junit_results (
 	ingested_at DateTime64(3, 'UTC') DEFAULT now64(3)
 ) ENGINE = ReplacingMergeTree(ingested_at)
 PARTITION BY toYYYYMM(started_at)
-ORDER BY (repository, run_id, attempt, started_at, task, crate, suite, test)
+ORDER BY (repository, run_id, attempt, job, task, crate, suite, test)
 COMMENT 'Per-test JUnit results, failures and flakes included';
 
--- One benchmark sample (a Bencher-style series point) from a CI run attempt.
+-- One benchmark sample (a Bencher-style series point) from a CI job.
 CREATE TABLE IF NOT EXISTS benchmarks (
 	repository LowCardinality(String),
 	branch String,
 	commit FixedString(40),
 	run_id UInt64,
 	attempt UInt16,
+	job String,
 	at DateTime64(3, 'UTC'),
 	benchmark String,
 	measure LowCardinality(String),
@@ -58,7 +61,7 @@ CREATE TABLE IF NOT EXISTS benchmarks (
 	ingested_at DateTime64(3, 'UTC') DEFAULT now64(3)
 ) ENGINE = ReplacingMergeTree(ingested_at)
 PARTITION BY toYYYYMM(at)
-ORDER BY (repository, branch, benchmark, measure, unit, at, run_id, attempt)
+ORDER BY (repository, branch, benchmark, measure, unit, at, run_id, attempt, job)
 COMMENT 'Benchmark series points by repository, branch, benchmark, measure, and unit';
 
 -- A merge-queue candidate's state change, as `quest land` emits it.

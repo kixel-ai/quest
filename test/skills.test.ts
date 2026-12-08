@@ -99,6 +99,7 @@ test("an internal skill composes into others but is neither installed nor listed
 		"review",
 		"run",
 		"start",
+		"yolo",
 	]);
 	for (const name of ["plan", "iterate", "run"]) expect(skill(name)!.instructions).toContain("# The grill skill\n\n");
 });
@@ -134,33 +135,54 @@ test("afk takes no decision, accept, advice, or merge pick of its own, and has n
 	expect(afk.body).toMatch(/standing pick waits for their return/);
 });
 
-/** Winding down drains what runs and plans nothing new; run plans nothing either, and its argument narrows only quest starts. */
-test("finish starts no quests and keeps agents running, and run neither imports issues nor plans follow-ups", () => {
+/** Winding down drains what runs and plans nothing new; run triages untagged issues for maintainers and skips import and merge without write access. */
+test("finish starts no quests or triage, and run gates import and merge on write access", () => {
 	const finish = skill("finish")!;
 	expect(finish.skills).toEqual(["run"]);
 	expect(finish.body).toMatch(/dispatch no `\/quest-start`/);
+	expect(finish.body).toMatch(/start no new issue triage or `\/quest-import`/);
 	expect(finish.body).toMatch(/stop no running agents/);
 	const run = skill("run")!.body;
 	expect(run).toContain('`"finish up"` (run `/quest-finish`)');
 	expect(run).toMatch(/filters\/orders only which quests start/);
+	expect(run).toMatch(/Without write access, skip `## Issues`.*`\/quest-merge`/);
+	expect(run).toMatch(/`quest models M --role advice`.*`isolation: "worktree"`/);
+	expect(run).toMatch(/If none exist, spawn nothing/);
+	expect(run).toMatch(/one self-contained question per issue.*batched into multi-question calls/);
+	expect(run).toMatch(/return each author.s status/);
 	expect(run).toMatch(
-		/issues opened during the run that still lack the `quest` label, by link, recommending `\/quest-import`/,
+		/`External issue` \/ `Author unconfirmed`.*own single-issue call, never batched with maintainer or agent issues/,
 	);
+	expect(run).toMatch(
+		/`quest-import\/\*` PRs already picked via `## Issues` with no open decisions and no `Agent:` decisions/,
+	);
+	expect(run).toMatch(/If it records any `Agent:` decisions, use the normal pick prompt/);
+	expect(run).toMatch(/A PR with `Agent:` decisions gets no standing pick/);
+	expect(run).toMatch(/untagged issues still open.*recommending `\/quest-import`/);
 	for (const body of [finish.body, run]) expect(body).not.toMatch(/`\/quest-plan` unowned follow-ups/);
+	expect(skill("merge")!.body).toMatch(/Requires write access to the PR's base repository/);
+	expect(skill("review")!.body).toMatch(
+		/lack write access to the base repository.*hand it off as waiting without offering `\/quest-merge`/,
+	);
 });
 
-test("consequential decisions block and every unasked choice shows at the pick", () => {
+test("consequential decisions block, and pick prompts show summary, rounds, and scores without Agent: entries", () => {
 	expect(CONTEXT).toMatch(/consequential, and yours to ask, never to take/);
 	expect(CONTEXT).toMatch(/Minor local choices need no ask, with no count cap/);
 	expect(GUIDE).not.toContain("even if you made choices without asking");
 	expect(GUIDE).toMatch(
 		/Each consequential decision `quest context` names is asked or, when you cannot prompt, left under `## Waiting`/,
 	);
-	// The shared pick prompt in the guide's Questions section requires quoting every Agent: decision.
-	expect(GUIDE).toMatch(/quote every `Agent:` entry from PR `## Decisions`/);
-	expect(skill("merge")!.body).toMatch(/quoting every `Agent:` entry of the PR's `## Decisions`/);
-	expect(skill("run")!.instructions).toContain(
-		"`Agent:` decisions gets no standing pick below; it goes to the pick prompt",
+	expect(GUIDE).toMatch(/full PR URL, risk tier, review rounds, each reviewer's score, and a short summary/);
+	expect(GUIDE).toMatch(/Omit minor `Agent:` entries from PR `## Decisions`/);
+	expect(GUIDE).toMatch(/settle a PR decision, also offer `\/quest-advice`/);
+});
+
+test("questions and grill give each item its own question and batch independent questions into multi-question calls", () => {
+	expect(GUIDE).toMatch(/Give each issue, PR, wait, or independent decision its own self-contained question/);
+	expect(GUIDE).toMatch(/batch pending independent questions together into one multi-question dialog call/);
+	expect(skill("plan")!.instructions).toMatch(
+		/batch every decision.*into multi-question calls up to the tool's per-call cap.*with each decision as its own question/,
 	);
 });
 
@@ -176,7 +198,7 @@ test("review severity makes medium a bug someone will hit, never a settled or sp
 test("no skill runs quest advise on its own, and the pick and stall prompts offer /quest-advice", () => {
 	const advice = skill("advice")!;
 	expect(advice.description).toMatch(/Use only when the user asks/);
-	expect(advice.description).toMatch(/no skill or agent runs it on its own/);
+	expect(advice.description).toMatch(/advice on a PR decision or a fresh approach to a stuck branch/);
 	expect(advice.body).not.toMatch(/next apply|next decide|--force/);
 	for (const name of ["review", "iterate", "afk"])
 		expect(skill(name)!.body, name).not.toMatch(
@@ -192,12 +214,14 @@ test("no skill runs quest advise on its own, and the pick and stall prompts offe
 		/run no `quest advise`: hand the PR back for the user's pick, which may be `\/quest-advice`/,
 	);
 	expect(iterate).toMatch(/a merge pick alone is no answer/);
-	expect(GUIDE).toMatch(/Offer your recommended action \(`\/quest-merge`, `\/quest-advice`, skip, or delete\)/);
-	expect(GUIDE).toMatch(/`\/quest-merge` and `\/quest-advice` always beside another recommendation/);
+	expect(GUIDE).toMatch(/Offer the recommended action \(`\/quest-merge`, `\/quest-advice`, skip, or delete\)/);
+	expect(GUIDE).toMatch(
+		/When recommending `\/quest-merge`, offer skip\. Otherwise also offer `\/quest-merge` and `\/quest-advice`/,
+	);
 	expect(GUIDE).toMatch(/offer no bare `\/quest-iterate`/);
 	expect(GUIDE).not.toMatch(/Rethink it/);
 	expect(advice.body).toContain(
-		"An accept pick runs `quest review --accept <reason>` with the same `--base` and `--branch` (without upstream write access, hand it off via `/quest-review`).",
+		"An accept pick runs `QUEST_USER_ASKED=1 quest review --accept <reason>` with the same `--base` and `--branch` (without upstream write access, hand it off via `/quest-review`).",
 	);
 	expect(advice.body).toContain("Only the user closes the PR on a drop.");
 	expect(advice.body).toMatch(/passing the PR's `--base <remote>\/<base>`/);
@@ -219,12 +243,33 @@ test("brainstorm stays read-only, bounds spikes to throwaway worktrees, and load
 	expect(brainstorm.body).toMatch(/\/quest-plan/);
 });
 
-/** Every triaged issue either gets tracked with the `quest` label or closed so future imports never re-triage it. */
-test("import triages adversarially into Plan or Close with no Leave open bucket", () => {
+/** Every triaged issue either gets tracked with the `quest` label or closed, asked one prompt per issue, for maintainers only. */
+test("import requires write access, triages adversarially one prompt per issue, and has no Leave open bucket", () => {
 	const body = skill("import")!.body;
+	expect(body).toMatch(/Requires write access to the target repository/);
 	expect(body).toMatch(/Be adversarial:.*worth fixing/);
-	expect(body).toMatch(/into `Plan` or `Close` \(no `Leave open` bucket/);
+	expect(body).toMatch(/into `Plan`, `Fix`, or `Close` \(no `Leave open` bucket/);
+	expect(body).toMatch(/Give each issue its own self-contained question/);
+	expect(body).toMatch(/batching pending issues into multi-question calls/);
+	expect(body).toMatch(/Check each author's status against the repository.*never a guess/);
+	expect(body).toMatch(/flag every issue whose author is external or unconfirmed/);
+	expect(body).toMatch(/in its own single-issue call, never batched with maintainer or agent issues/);
+	expect(body).toMatch(/one compact paragraph a user reads without scrolling.*no `Verified:` list/);
+	expect(body).not.toMatch(/in one batch/);
 	expect(body).toMatch(/without a planning PR only when an existing quest already lists it in `## Closes`/);
 	expect(body).toMatch(/if declined, leave it open unlabeled and report it in the summary/);
 	expect(body).toMatch(/Add the `quest` label once the planning PR opens/);
+});
+
+/** Multi-host orchestration builds on /quest-run via linked environments and remote worktree isolation. */
+test("yolo builds on run and names linked-environment tools", () => {
+	const yolo = skill("yolo")!;
+	expect(yolo.skills).toEqual(["run"]);
+	expect(yolo.body).toMatch(/t3_environment_links/);
+	expect(yolo.body).toMatch(/t3_environment_read/);
+	expect(yolo.body).toMatch(/t3_project_list/);
+	expect(yolo.body).toMatch(/orchestrator_capabilities/);
+	expect(yolo.body).toMatch(/t3_thread_list.*allProjects: true/);
+	expect(yolo.body).toMatch(/nextCursor/);
+	expect(yolo.body).toMatch(/linked worktree/);
 });

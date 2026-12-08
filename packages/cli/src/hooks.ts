@@ -1,4 +1,4 @@
-// Quest's settings in the user's own Claude Code and Codex settings: what
+// Quest's settings in the user's own Claude Code, Codex, and Antigravity settings: what
 // `quest setup` writes, and `quest hook`, which handles every hook it installs.
 // Repositories write no hooks, since their settings would bind every
 // contributor, so a user opts in once for all their repositories. Every rule
@@ -6,7 +6,6 @@
 // hook is one more row in an agent's hooks and one more case in `hook`.
 
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { type Repository, questCommand } from "@kixel-ai/quest-core/core";
 
@@ -29,17 +28,21 @@ import {
 import { HOOK_EVENTS } from "./worktree-hook";
 import { queue } from "./send";
 import { type Sample, logCall, sessionSample, startLine } from "./calls";
+import { type ShellExit, logShellExit } from "./shell-exits";
 import { runs } from "./program";
 import { git } from "./git";
 import { readRemote, remoteRepository } from "./github";
 import { type RouteOptions, routeCommand, routeOptions } from "./route-command";
-import { readStarted, saveRouting, saveStarted } from "./routing";
+import { reachBranch, readStarted, saveRouting, saveStarted } from "./routing";
 
 /** The command Claude Code's rule hooks run. */
 export const HOOK_COMMAND = "quest hook";
 
 /** The command Codex's rule hooks run, since its SessionStart input does not name the harness. */
 export const CODEX_HOOK_COMMAND = "quest hook --codex";
+
+/** The command Antigravity's rule hook runs, since its input differs from Claude Code's and Codex's. */
+export const AGY_HOOK_COMMAND = "quest hook --agy";
 
 /** The command the worktree hooks run; README-pasted entries ending in it are recognized too. */
 export const WORKTREE_COMMAND = "quest worktree hook";
@@ -112,27 +115,58 @@ export const CODEX_HOOKS: readonly HookEntry[] = [
 ];
 
 /**
- * A settings file `quest setup` writes: its path, its hooks, and whether it is
- * Claude Code's, which also holds the foreground timeouts and takes the
- * worktree hooks.
+ * The same for Antigravity, whose shell, file write, file edit, and question
+ * tools are `run_command`, `write_file`, `edit_file`, and `ask_question`. Its
+ * PreToolUse output can only allow, deny, or ask, so it adds no context, and
+ * it blocks in every writable mode: `--dangerously-skip-permissions`,
+ * `accept-edits`, and the default.
+ */
+export const AGY_HOOKS: readonly HookEntry[] = [
+	{ event: "PreToolUse", matcher: "run_command|write_file|edit_file|ask_question", command: AGY_HOOK_COMMAND },
+];
+
+/** The named hook Quest owns in Antigravity's `hooks.json`, whose top-level keys each name one. */
+export const AGY_HOOK_NAME = "quest";
+
+/**
+ * A settings file `quest setup` writes: its path, its hooks, and whose it is.
+ * Claude Code's also holds the foreground timeouts and takes the worktree
+ * hooks; Antigravity's groups hooks under names rather than events.
  */
 export interface Target {
+	kind: "claude" | "codex" | "agy";
 	name: string;
 	path: string;
 	hooks: readonly HookEntry[];
-	claude: boolean;
 }
 
 /**
- * The settings `quest setup` configures: Claude Code's always, and Codex's
+ * The settings `quest setup` configures: Claude Code's always; Codex's
  * `hooks.json` when its home directory exists, in `CODEX_HOME` when set, else
- * `~/.codex`.
+ * `~/.codex`; and Antigravity's `~/.gemini/config/hooks.json` when that
+ * directory exists.
  */
 export function targets(env: NodeJS.ProcessEnv = process.env): Target[] {
-	const claude = { name: "Claude Code", path: settingsPath(env), hooks: CLAUDE_HOOKS, claude: true };
-	const codexHome = env.CODEX_HOME || join(homedir(), ".codex");
-	if (!existsSync(codexHome)) return [claude];
-	return [claude, { name: "Codex", path: join(codexHome, "hooks.json"), hooks: CODEX_HOOKS, claude: false }];
+	const found: Target[] = [{ kind: "claude", name: "Claude Code", path: settingsPath(env), hooks: CLAUDE_HOOKS }];
+	const codexHome = env.CODEX_HOME || join(home(env), ".codex");
+	if (existsSync(codexHome))
+		found.push({ kind: "codex", name: "Codex", path: join(codexHome, "hooks.json"), hooks: CODEX_HOOKS });
+	const agyConfig = join(home(env), ".gemini", "config");
+	if (existsSync(agyConfig))
+		found.push({ kind: "agy", name: "Antigravity", path: join(agyConfig, "hooks.json"), hooks: AGY_HOOKS });
+	return found;
+}
+
+/**
+ * The home directory as `env` names it, where Go programs such as agy look: `USERPROFILE` on Windows, even where Git
+ * Bash sets `HOME`, else `HOME`. Never Bun's `os.homedir()`, which keeps the `HOME` the process started with and, with
+ * none, falls back to the account's own home, so a caller that cleared or replaced `HOME` would get the real one.
+ */
+function home(env: NodeJS.ProcessEnv): string {
+	const name = process.platform === "win32" ? "USERPROFILE" : "HOME";
+	const dir = env[name];
+	if (!dir) throw new Error(`${name} is unset, so quest cannot find the agents' settings`);
+	return dir;
 }
 
 /**
@@ -163,14 +197,15 @@ export const CLAUDE_ENV: Readonly<Record<string, string>> = {
 
 /** The user settings file Claude Code reads: in `CLAUDE_CONFIG_DIR` when set, else `~/.claude`. */
 export function settingsPath(env: NodeJS.ProcessEnv = process.env): string {
-	const dir = env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude");
+	const dir = env.CLAUDE_CONFIG_DIR || join(home(env), ".claude");
 	return join(dir, "settings.json");
 }
 
 type Json = Record<string, unknown>;
 
 /**
- * Set Quest's settings in `target`'s file: its hooks, and in Claude Code's
+ * Set Quest's settings in `target`'s file: its hooks (in Antigravity's, its
+ * named hook), and in Claude Code's
  * `CLAUDE_ENV` and the worktree hooks when `worktrees` is true, or when it is
  * unset and the file already has them. With `remove`, take Quest's hooks out,
  * and each `CLAUDE_ENV` variable that still holds Quest's value. Keeps every other setting and
@@ -191,9 +226,16 @@ export function setup(target: Target, options: { remove?: boolean; worktrees?: b
 		}
 	}
 	if (!isObject(settings)) throw new Error(`${path} does not hold a JSON object`);
+	if (target.kind === "agy") {
+		const named = withNamedHook(settings, remove ? [] : target.hooks, path);
+		if (named === settings) return [];
+		write(path, named);
+		return [`${path}: ${remove ? "removed" : "installed"} Quest's hooks`];
+	}
 	const env = settings.env ?? {};
 	if (!isObject(env)) throw new Error(`${path}: env is not an object`);
-	const worktrees = target.claude && (options.worktrees ?? hasWorktreeHooks(settings));
+	const claude = target.kind === "claude";
+	const worktrees = claude && (options.worktrees ?? hasWorktreeHooks(settings));
 	const entries = worktrees ? [...target.hooks, ...WORKTREE_HOOKS] : target.hooks;
 	const hooked = withHooks(settings, remove ? [] : entries, path);
 
@@ -202,7 +244,7 @@ export function setup(target: Target, options: { remove?: boolean; worktrees?: b
 	if (hooked !== settings) changes.push(`${path}: ${remove ? "removed" : "installed"} Quest's hooks`);
 	// Only Claude Code's settings hold the timeouts.
 	const next: Json = { ...env };
-	for (const [key, value] of Object.entries(target.claude ? CLAUDE_ENV : {})) {
+	for (const [key, value] of Object.entries(claude ? CLAUDE_ENV : {})) {
 		const current = env[key];
 		if (remove) {
 			if (current !== value) continue;
@@ -217,23 +259,55 @@ export function setup(target: Target, options: { remove?: boolean; worktrees?: b
 		if (Object.keys(next).length === 0) delete updated.env;
 	}
 	if (changes.length === 0) return [];
-	mkdirSync(dirname(path), { recursive: true });
-	// Written in place, so a settings file linked from dotfiles stays linked.
-	writeFileSync(path, `${JSON.stringify(updated, null, 2)}\n`);
+	write(path, updated);
 	return changes;
+}
+
+/** Write `settings` to `path` in place, so a settings file linked from dotfiles stays linked. */
+function write(path: string, settings: Json): void {
+	mkdirSync(dirname(path), { recursive: true });
+	writeFileSync(path, `${JSON.stringify(settings, null, 2)}\n`);
+}
+
+/**
+ * Antigravity's `settings` with exactly `entries` under Quest's named hook,
+ * or `settings` itself when it already has them so. A tool event's handlers
+ * sit in a group with its matcher; any other event's are listed directly.
+ * Every other named hook stays as it is.
+ */
+function withNamedHook(settings: Json, entries: readonly HookEntry[], path: string): Json {
+	const current = settings[AGY_HOOK_NAME];
+	if (current !== undefined && !isObject(current)) throw new Error(`${path}: ${AGY_HOOK_NAME} is not an object`);
+	// A handler of the user's own under Quest's name is never replaced or removed.
+	const handlers = Object.values(current ?? {})
+		.filter(Array.isArray)
+		.flat()
+		.flatMap((item: unknown) => (isObject(item) && Array.isArray(item.hooks) ? item.hooks : [item]));
+	if (handlers.some((handler) => !isObject(handler) || handler.command !== AGY_HOOK_COMMAND))
+		throw new Error(
+			`${path}: the hook named ${AGY_HOOK_NAME} runs commands other than \`${AGY_HOOK_COMMAND}\`; rename it`,
+		);
+	const named: Json = {};
+	for (const { event, matcher, command = HOOK_COMMAND, settings: extra } of entries) {
+		const handler = { type: "command", command, ...extra };
+		const item = matcher === undefined ? handler : { matcher, hooks: [handler] };
+		named[event] = [...((named[event] as unknown[] | undefined) ?? []), item];
+	}
+	const { [AGY_HOOK_NAME]: _, ...others } = settings;
+	// Spread over the original, Quest's name keeps its place in the file.
+	const updated = entries.length > 0 ? { ...settings, [AGY_HOOK_NAME]: named } : others;
+	return JSON.stringify(updated) === JSON.stringify(settings) ? settings : updated;
 }
 
 /**
  * `settings` with exactly `entries` as Quest's hooks, each in its own matcher
- * group, or `settings` itself when it already has them. Entries other tools or
- * the user wrote stay where they are; a group or event Quest's removal empties
- * goes with it.
+ * group after the event's other groups, or `settings` itself when it already
+ * has them so. Entries other tools or the user wrote stay where they are; a
+ * group or event Quest's removal empties goes with it.
  */
 function withHooks(settings: Json, entries: readonly HookEntry[], path: string): Json {
 	const hooks = settings.hooks ?? {};
 	if (!isObject(hooks)) throw new Error(`${path}: hooks is not an object`);
-	const installed: HookEntry[] = [];
-	let scattered = false;
 	const kept: Json = {};
 	for (const [event, groups] of Object.entries(hooks)) {
 		if (!Array.isArray(groups)) throw new Error(`${path}: hooks.${event} is not an array`);
@@ -242,22 +316,10 @@ function withHooks(settings: Json, entries: readonly HookEntry[], path: string):
 				throw new Error(`${path}: hooks.${event} holds a group without a hooks array`);
 			const handlers = group.hooks.filter((handler: unknown) => !isOurs(handler));
 			if (handlers.length === group.hooks.length) return [group];
-			const only =
-				group.hooks.length === 1 && Object.keys(group).every((key) => ["matcher", "hooks"].includes(key));
-			if (only && (group.matcher === undefined || typeof group.matcher === "string")) {
-				const { type: _, command, ...settings } = group.hooks[0] as Json & { command: string };
-				installed.push({
-					event,
-					...(group.matcher === undefined ? {} : { matcher: group.matcher as string }),
-					command,
-					...(Object.keys(settings).length === 0 ? {} : { settings }),
-				});
-			} else scattered = true;
 			return handlers.length > 0 ? [{ ...group, hooks: handlers }] : [];
 		});
 		if (left.length > 0 || groups.length === 0) kept[event] = left;
 	}
-	if (!scattered && sameEntries(installed, entries)) return settings;
 	for (const { event, matcher, command = HOOK_COMMAND, settings: extra } of entries) {
 		const group = {
 			...(matcher === undefined ? {} : { matcher }),
@@ -265,10 +327,9 @@ function withHooks(settings: Json, entries: readonly HookEntry[], path: string):
 		};
 		kept[event] = [...((kept[event] as unknown[] | undefined) ?? []), group];
 	}
-	if (Object.keys(kept).length > 0) return { ...settings, hooks: kept };
-	const rest = { ...settings };
-	delete rest.hooks;
-	return rest;
+	const updated: Json = { ...settings, hooks: kept };
+	if (Object.keys(kept).length === 0) delete updated.hooks;
+	return JSON.stringify(updated) === JSON.stringify(settings) ? settings : updated;
 }
 
 /** Whether a hook handler is Quest's: one `quest setup` wrote, or a worktree entry pasted from an older README. */
@@ -296,19 +357,6 @@ function hasWorktreeHooks(settings: Json): boolean {
 					group.hooks.some((handler) => isOurs(handler) && handler.command.endsWith(WORKTREE_COMMAND)),
 			),
 	);
-}
-
-function sameEntries(a: readonly HookEntry[], b: readonly HookEntry[]): boolean {
-	const key = (entry: HookEntry) =>
-		[
-			entry.event,
-			entry.matcher ?? "",
-			entry.command ?? HOOK_COMMAND,
-			JSON.stringify(Object.entries(entry.settings ?? {}).sort()),
-		].join("\0");
-	const left = a.map(key).sort();
-	const right = b.map(key).sort();
-	return left.length === right.length && left.every((value, i) => value === right[i]);
 }
 
 function isObject(value: unknown): value is Json {
@@ -362,7 +410,11 @@ const BLOCK_ON_TASKS =
  * gate the agent started runs in the background, and so do agent turns and
  * waits, except in an attended session's Stop (see `runningTasks`).
  */
-export function hook(input: unknown, deps: HookDependencies = { env: process.env }): string {
+export function hook(
+	input: unknown,
+	deps: HookDependencies = { env: process.env },
+	onExit?: (exit: ShellExit, now: number) => void,
+): string {
 	const value = input as Partial<HookInput> | null;
 	if (typeof value?.hook_event_name !== "string" || typeof value.cwd !== "string")
 		throw new Error("expected a Claude Code hook's JSON input with hook_event_name and cwd");
@@ -383,7 +435,7 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 			try {
 				const stubs = stubFindings(root).length;
 				if (stubs > 0)
-					note = `\nQuest's skill and audit stubs here differ from what quest ${version} plants (\`quest check\` lists ${stubs}): in a PR, run \`quest init\` with the repository's pinned quest, bumping the pin first if it is older. An audit the maintainer declines goes under \`## Skipped audits\` in \`quest/README.md\` instead.\n`;
+					note = `\nQuest's skill stubs, audit stubs, or managed configs here differ from what quest ${version} plants (\`quest check\` lists ${stubs}): in a PR, run \`quest init\` with the repository's pinned quest, bumping the pin first if it is older. An audit the maintainer declines goes under \`## Skipped audits\` in \`quest/README.md\` instead.\n`;
 			} catch {
 				// The error can quote checkout-controlled file names, which stay out of the rules.
 				note = `\nQuest could not compare the stubs here with quest ${version}'s; run \`quest check\` for why.\n`;
@@ -491,21 +543,48 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 		case "PostToolUse":
 		case "PostToolUseFailure": {
 			if (value.tool_name !== "Bash" || !usesQuest(value.cwd)) return "";
-			const response = value.tool_response as { backgroundTaskId?: unknown } | null | undefined;
+			const response = isObject(value.tool_response) ? value.tool_response : null;
 			const task = typeof response?.backgroundTaskId === "string" ? response.backgroundTaskId : null;
-			logCall({ kind: "end", ...caller(value), call: callId(value), task, ...sample(deps, value) }, deps.env);
+			const who = caller(value);
+			const call = callId(value);
+			const measured = sample(deps, value);
+			const now = Date.parse(measured.at);
+			logCall({ kind: "end", ...who, call, task, ...measured }, deps.env);
+			// Codex can return plain stdout here. Its contents are never a status.
+			const exit = response?.exitCode ?? response?.exit_code;
+			if (task === null && typeof exit === "number" && Number.isSafeInteger(exit))
+				onExit?.({ harness: who.harness, session: who.agent ?? who.session, call, exit }, now);
 			return "";
 		}
 		case "SessionEnd":
 			return stopped(value, deps.codex ? "codex" : "claude", deps);
 		case "Stop":
 		case "SubagentStop": {
-			// Codex's stop hooks list no background commands, so they only queue the record.
+			// Codex's stop hooks close the turn, but supply no background command state.
 			if (
 				deps.codex ||
 				(typeof value.turn_id === "string" && !Array.isArray((value as StopInput).background_tasks))
-			)
-				return stopped(value, "codex", deps);
+			) {
+				if (typeof value.session_id === "string" && usesQuest(value.cwd))
+					logCall(
+						{
+							kind: "stop",
+							harness: "codex",
+							session: value.session_id,
+							...(typeof value.agent_id === "string" && { agent: value.agent_id }),
+							running: [],
+							at: new Date().toISOString(),
+							cgroup: null,
+							usage: null,
+						},
+						deps.env,
+					);
+				const reached = reachHead(value, deps.env);
+				const queued = stopped(value, "codex", deps);
+				if (reached === null) return queued;
+				const notices = queued === "" ? [] : [(JSON.parse(queued) as { systemMessage: string }).systemMessage];
+				return JSON.stringify({ systemMessage: [reached, ...notices].join("\n") });
+			}
 			if (!Array.isArray((value as StopInput).background_tasks))
 				throw new Error(`expected a ${event} hook's JSON input with background_tasks; upgrade Claude Code`);
 			// Closes the shell calls Claude Code moved to the background (see `shellGroups`).
@@ -515,6 +594,7 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 						kind: "stop",
 						harness: "claude",
 						session: value.session_id,
+						...(typeof value.agent_id === "string" && { agent: value.agent_id }),
 						running: (value as StopInput)
 							.background_tasks!.filter((task) => task.type === "shell")
 							.map((task) => task.id),
@@ -534,6 +614,70 @@ export function hook(input: unknown, deps: HookDependencies = { env: process.env
 		}
 		default:
 			throw new Error(`quest hook does not handle ${event}; run \`quest setup\` again to update your hooks`);
+	}
+}
+
+/** Run the hook and finish writing any opted-in shell status before returning to the harness. */
+export async function runHook(input: unknown, deps: HookDependencies): Promise<string> {
+	let saved: Promise<void> | undefined;
+	const output = hook(input, deps, (exit, now) => {
+		saved = logShellExit(exit, now, deps.env);
+	});
+	await saved;
+	return output;
+}
+
+/**
+ * The arguments `broken` reads from each Antigravity tool it checks, `|` joining alternatives, so a renamed one denies
+ * the call instead of letting it through unchecked.
+ */
+const AGY_ARGUMENTS: Record<string, readonly string[]> = {
+	run_command: ["CommandLine"],
+	write_file: ["Path", "Content"],
+	edit_file: ["Path", "Edits|Replacement"],
+	ask_question: ["questions"],
+};
+
+/**
+ * What `quest hook --agy` prints for the Antigravity hook input in `text`: in a
+ * repository that uses Quest, a PreToolUse deny naming each rule the call
+ * breaks, as `hook` gives Claude Code and Codex, and otherwise nothing, which
+ * lets the call through. Antigravity runs a call whose hook fails, exits
+ * nonzero, or prints something other than JSON, so a failure here denies the
+ * call instead, naming why, in a repository that uses Quest, or in any when
+ * the input names no cwd. It also denies on an empty object or decision, so
+ * nothing is printed to let a call through.
+ */
+export function agyHook(text: string): string {
+	try {
+		const value = JSON.parse(text) as {
+			hookEventName?: unknown;
+			cwd?: unknown;
+			toolCall?: { name?: unknown; args?: unknown } | null;
+		} | null;
+		// Antigravity before 1.5.4 sends neither field, so no repository can be told apart.
+		if (typeof value?.cwd !== "string" || value.hookEventName === undefined)
+			throw new Error("the hook's input names no cwd or hookEventName; upgrade Antigravity to 1.5.4 or later");
+		// Only a repository that uses Quest has its calls checked, or denied when they cannot be.
+		if (questRoot(value.cwd) === null) return "";
+		if (value.hookEventName !== "PreToolUse")
+			throw new Error(
+				`quest hook --agy handles only PreToolUse, not ${String(value.hookEventName)}; run \`quest setup\` again to update your hooks`,
+			);
+		const call = value.toolCall;
+		if (typeof call?.name !== "string" || !isObject(call.args))
+			throw new Error(
+				"expected an Antigravity PreToolUse hook's JSON input with toolCall.name and toolCall.args",
+			);
+		const args = call.args;
+		const missing = (AGY_ARGUMENTS[call.name] ?? []).filter((key) => !key.split("|").some((k) => k in args));
+		if (missing.length > 0)
+			throw new Error(`${call.name} has no ${missing.join(" or ")} argument; upgrade Quest for this Antigravity`);
+		const rules = broken({ tool: call.name, input: args, cwd: value.cwd });
+		return rules.length === 0 ? "" : JSON.stringify({ decision: "deny", reason: rules.join("\n") });
+	} catch (error) {
+		const reason = `quest hook --agy failed, so it denies this call: ${error instanceof Error ? error.message : String(error)}`;
+		return JSON.stringify({ decision: "deny", reason });
 	}
 }
 
@@ -568,7 +712,7 @@ function codexRoute(
 		saveRouting(env, "codex", session, routing);
 		return {
 			permissionDecision: "allow",
-			updatedInput: { ...input, command: "printf '%s\\n' 'Quest recorded session routing.'" },
+			updatedInput: { ...input, command: "echo 'Quest recorded session routing.'" },
 		};
 	} catch (error) {
 		return {
@@ -610,7 +754,31 @@ function keepStart(root: string, harness: string, session: string, transcript: s
 	const repositories = [...new Set([origin, push].filter((r) => r !== null))];
 	if (repositories.length === 0) return;
 	const branch = git(root, ["branch", "--show-current"]);
-	saveStarted(env, harness, session, { origin, repositories, branch: branch === "" ? null : branch, transcript });
+	saveStarted(env, harness, session, {
+		origin,
+		repositories,
+		branch: branch === "" ? null : branch,
+		transcript,
+	});
+}
+
+/**
+ * Note the branch a Codex turn ends on in its checkout for the session, since a Codex rollout names only the one it
+ * started on. Returns a notice when it cannot, as a stop still ends.
+ */
+function reachHead(value: Partial<HookInput>, env: NodeJS.ProcessEnv): string | null {
+	// Codex 0.172 sends the parent's IDs with a child's, so a SubagentStop names the child by its agent ID.
+	const session = value.hook_event_name === "SubagentStop" ? value.agent_id : value.session_id;
+	if (typeof session !== "string" || typeof value.cwd !== "string") return null;
+	try {
+		const root = questRoot(value.cwd);
+		if (root === null) return null;
+		const branch = git(value.cwd, ["branch", "--show-current"]);
+		if (branch !== "") reachBranch(env, "codex", session, branch);
+		return null;
+	} catch (error) {
+		return `quest: cannot note this session's branch, so its record may name no PR: ${error instanceof Error ? error.message : String(error)}`;
+	}
 }
 
 /** Points to the rules a start hook's context had no room to name. */

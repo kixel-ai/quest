@@ -7,29 +7,19 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } 
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { afterEach, beforeEach, expect } from "bun:test";
+import { beforeEach, expect } from "bun:test";
 
-import { checkFixers, track } from "./fixers";
+import { track } from "./fixers";
+import { stubEnv } from "./stubs";
 import { type Pull, type World, fakeGitHub } from "./github";
 import { type GitHubDependencies } from "../packages/core/src/github/client";
-import { type Target, readRemote } from "../packages/cli/src/land";
+import { type Target } from "../packages/cli/src/land";
 import { pin } from "../packages/core/src/github/land";
 import { type OwnQueue, ownPass, QUEUE_CHECK, queueBranch } from "../packages/cli/src/land-queue";
 import type { FixContext } from "../packages/cli/src/land-watch-fix";
-import { GIT_SETTINGS, configure, eventFile, initRepository, template, tempDir } from "./fixture";
+import { GIT_SETTINGS, configure, eventFile, initRepository, readRemote, template, tempDir } from "./fixture";
 
 export { eventFile } from "./fixture";
-
-afterEach(checkFixers);
-
-beforeEach(() => {
-	// The merge driver runs `quest resolve` from PATH, as in CI.
-	const tools = tempDir();
-	ran = join(tools, "ran");
-	writeFileSync(join(tools, "quest"), `#!/bin/sh\npwd >> '${ran}'\nexec bun --config='${bunfig}' '${bin}' "$@"\n`);
-	chmodSync(join(tools, "quest"), 0o755);
-	process.env.PATH = `${tools}:${PATH}`;
-});
 
 export const bin = fileURLToPath(new URL("../packages/cli/src/bin.ts", import.meta.url));
 
@@ -41,10 +31,19 @@ export const SQUASH: Target = { method: "squash" };
 
 export const MERGE: Target = { method: "merge" };
 
-export const PATH = process.env.PATH;
-
-/** Each directory `quest` ran in, one per line. */
-export let ran = "";
+/**
+ * Puts a fake `quest` running this checkout's CLI first on PATH for each test of the calling file, as the merge
+ * driver runs `quest resolve` from PATH in CI. Each file calls it: a hook registered when this shared module first
+ * loads would bind only to the first file importing it in a shared `bun test` process.
+ */
+export function questOnPath(): void {
+	beforeEach(() => {
+		const tools = tempDir();
+		writeFileSync(join(tools, "quest"), `#!/bin/sh\nexec bun --config='${bunfig}' '${bin}' "$@"\n`);
+		chmodSync(join(tools, "quest"), 0o755);
+		stubEnv("PATH", `${tools}:${process.env.PATH}`);
+	});
+}
 
 export function git(cwd: string, ...args: string[]): string {
 	return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
@@ -118,7 +117,6 @@ export class Forge {
 					pulls: [],
 					branches: { main: forgeBase! },
 					commits: {},
-					trees: {},
 					required: ["quest land", "test"],
 				},
 			],
