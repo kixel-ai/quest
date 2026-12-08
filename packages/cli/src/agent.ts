@@ -1543,11 +1543,11 @@ export async function waitAgent(worktree: string, deps: AgentDependencies): Prom
 	} else {
 		// A pruned checkout's finished turn is still recorded, under its repository's spawn directory.
 		path = gonePath(worktree);
-		const spawns = existsSync(deps.base)
-			? readdirSync(deps.base, { withFileTypes: true })
-					.filter((entry) => entry.isDirectory())
-					.map((entry) => join(deps.base, entry.name))
-			: [];
+		// The same ownership checks as the checkout's own spawn directory, so another user's records are never read.
+		const base = privateDirectory(deps.base);
+		const spawns = readdirSync(base, { withFileTypes: true })
+			.filter((entry) => entry.isDirectory())
+			.map((entry) => privateDirectory(join(base, entry.name)));
 		found = newest(spawns.flatMap((dir) => runs(dir, path)));
 		if (found === undefined) throw new AgentInputError(`${worktree} is not a directory`);
 	}
