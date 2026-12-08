@@ -276,7 +276,7 @@ test("import requires write access, triages adversarially, asks only open decisi
 	expect(body).toMatch(/if declined, leave it open unlabeled and report it in the summary/);
 	expect(body).toMatch(/Add the `quest` label once the planning PR opens/);
 	expect(skill("run")!.body).toMatch(
-		/label keepers `quest` on `\/quest-import`'s timing \(picked ones when the PR opens, the rest once it merges\)/,
+		/label its planned keepers `quest` on `\/quest-import`'s timing \(picked ones when the PR opens, the rest once it merges\)/,
 	);
 });
 
