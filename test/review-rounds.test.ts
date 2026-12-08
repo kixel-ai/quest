@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect } from "bun:test";
 
@@ -912,6 +912,75 @@ fakes("a change adding to plans is at least medium, where one removing them is n
 	const cut = await classified(() => write(s.repo, "quest/m0/plan.md", plan.replace("\n## Plan\n\nSteps.\n", "")));
 	expect(cut.tiers).toEqual(["low", "medium", "high"]);
 	expect(cut.prompt).not.toContain("It adds to plans");
+});
+
+/**
+ * A clone whose base allows any change at low and holds a root `AGENTS.md` and
+ * `docs/a.md`, plus a review of one commit `change` makes on the base.
+ */
+function instructionsRepo() {
+	const s = setup();
+	moveBase(s.repo, (dir) => {
+		write(dir, "RISK.md", `${riskFile([])}\n## Low\n\n- \`**\` - anything\n`);
+		write(dir, "AGENTS.md", "# Agents\n\nBe careful.\n");
+		write(dir, "docs/a.md", "# Docs\n");
+	});
+	stubEnv("FAKE_RISK", JSON.stringify({ tier: "medium", reason: "It steers agents." }));
+	stubEnv("FAKE_REPLY", JSON.stringify({ score: 10, rationale: "Lands as is.", findings: [] }));
+	const classified = async (change: () => void) => {
+		git(s.repo, "checkout", "-qB", "instructions", "origin/main");
+		change();
+		git(s.repo, "add", "-A");
+		git(s.repo, "commit", "-qm", "instructions");
+		const result = await quest("--root", s.repo, "review");
+		expect(result.code, result.stderr).toBe(0);
+		const call = classifying(s.calls()).at(-1);
+		if (!call) return { stdout: result.stdout };
+		const schema = JSON.parse(call.argv[call.argv.indexOf("--json-schema") + 1]!);
+		return { tiers: schema.properties.tier.enum, prompt: call.stdin, stdout: result.stdout };
+	};
+	return { s, classified };
+}
+
+// Each case reviews once in its own test, since a test running every review in a row outlasts bun's timeout on a busy host.
+const INSTRUCTION_CHANGES: [string, (repo: string) => void, string][] = [
+	["an edit", (repo) => write(repo, "AGENTS.md", "# Agents\n\nBe brave.\n"), "AGENTS.md"],
+	["a deletion", (repo) => git(repo, "rm", "-q", "AGENTS.md"), "AGENTS.md"],
+	["a rename out", (repo) => git(repo, "mv", "AGENTS.md", "docs/agents.md"), "AGENTS.md"],
+	[
+		"a rename in",
+		(repo) => {
+			mkdirSync(join(repo, ".claude", "rules"), { recursive: true });
+			git(repo, "mv", "docs/a.md", ".claude/rules/a.md");
+		},
+		".claude/rules/a.md",
+	],
+];
+for (const [name, change, path] of INSTRUCTION_CHANGES) {
+	fakes(`${name} of agent instructions holds the tier at medium or above`, async () => {
+		const { s, classified } = instructionsRepo();
+		const touched = await classified(() => change(s.repo));
+		expect(touched.tiers).toEqual(["medium", "high"]);
+		expect(touched.prompt).toContain(`It changes agent instructions, which agents load in later sessions`);
+		expect(touched.prompt).toContain(`so its tier is medium or high: \`${path}\`.`);
+	});
+}
+
+fakes("a change to ordinary docs keeps every tier", async () => {
+	const { s, classified } = instructionsRepo();
+	const docs = await classified(() => write(s.repo, "docs/a.md", "# Docs\n\nMore.\n"));
+	expect(docs.tiers).toEqual(["low", "medium", "high"]);
+	expect(docs.prompt).not.toContain("agent instructions");
+});
+
+fakes("a change to agent instructions and a path held high is high, with no classifier", async () => {
+	const { s, classified } = instructionsRepo();
+	const high = await classified(() => {
+		write(s.repo, "AGENTS.md", "# Agents\n\nBe brave.\n");
+		write(s.repo, ".github/workflows/ci.yml", "on: push\n");
+	});
+	expect(classifying(s.calls())).toHaveLength(0);
+	expect(high.stdout).toContain("risk high it changes .github/workflows/ci.yml");
 });
 
 /** A branch reviewed to its Round 3 design checkpoint, with helpers to run further rounds and refused turns. */

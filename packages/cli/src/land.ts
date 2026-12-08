@@ -506,19 +506,22 @@ export async function contexts(
 }
 
 /**
- * The checks of `required` that commit `sha` failed, and those still pending or not yet reported. A queue
- * build's commit is no PR head, so the workflows a ruleset runs only on PRs are not asked of it.
+ * The checks of `required` that commit `sha` failed, and those still pending or not yet reported, and whether
+ * any of them reported on it, so an unrelated app's check never hides a push nothing built. A queue build's
+ * commit is no PR head, so the workflows a ruleset runs only on PRs are not asked of it.
  */
 export async function requiredChecks(
 	github: GitHub,
 	repository: Repository,
 	sha: string,
 	required: RequiredCheck[],
-): Promise<{ failing: string[]; pending: string[] }> {
-	return checks((await currentChecks(github, repository, sha, await contexts(github, repository, sha))).checks, {
-		checks: required,
-		workflows: [],
+): Promise<{ failing: string[]; pending: string[]; reported: boolean }> {
+	const current = (await currentChecks(github, repository, sha, await contexts(github, repository, sha))).checks;
+	const reported = current.some((context) => {
+		const name = classifyCheck(context).check.name;
+		return required.some((need) => need.name === name && (need.app === null || appOf(context) === need.app));
 	});
+	return { ...checks(current, { checks: required, workflows: [] }), reported };
 }
 
 /**

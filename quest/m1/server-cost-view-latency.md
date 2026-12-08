@@ -2,9 +2,9 @@
 
 ## Goal
 
-Cut ClickHouse query-planning time, cold read latency, and memory pressure for the `ui_quest_cost` and `ui_pr_cost` dashboard panels (currently ~1.2s cold load and ~1.5s `EXPLAIN` on an empty store) by flattening `v_pr_cost` and the cost `ui_*` views while keeping [kixel-ai/quest#1565](https://github.com/kixel-ai/quest/pull/1565)'s on-demand cached plain views and exact output schemas.
+Cut ClickHouse query-planning time, cold read latency, and memory pressure for the `ui_quest_cost` and `ui_pr_cost` views (currently ~1.2s cold load and ~1.5s `EXPLAIN` on an empty store) by flattening `v_pr_cost` and the cost `ui_*` views while preserving plain read-only views (queried via Grafana's `quest_grafana` ClickHouse query cache and CLI `quest_ro`) and exact output schemas.
 
-Non-goals: reintroducing minute-by-minute refreshable materialized views or changing the dashboard cache policy or panel totals/drill-downs.
+Non-goals: reintroducing minute-by-minute refreshable materialized views or changing the ClickHouse query-cache TTL or view output totals/drill-downs.
 
 ## Plan
 
@@ -17,10 +17,10 @@ Verified on `main`:
 
 Implementation notes:
 
-- Measure baseline `EXPLAIN` time, cold execution time, and memory usage for `questCost`, `prCost`, `pulse`, and `models` via `packages/server/test/pages.ts` on both empty and populated stores before editing SQL.
-- Add a forward ClickHouse migration under `packages/server/migrations/` that flattens `v_pr_cost`, `ui_quest_cost`, and `ui_pr_cost` (avoiding duplicate expansion of `v_pr_cost` inside `ui_quest_cost` and collapsing redundant nested repository/alias joins), or shares one intermediate read where filters and snapshots are identical without weakening cache scoping.
-- Keep `packages/server`'s read-only query profile and single-flight cache intact.
-- Verify exact parity of totals, completeness flags, drill-downs, repository rename/ID resolution, and time-window boundaries across `packages/server/test/schema.test.ts`, `packages/server/test/identity.test.ts`, and `packages/server/test/pages.ts`, and record before/after cold `EXPLAIN`, cold load, warm hit, and memory numbers in `## Validation`.
+- Measure baseline `EXPLAIN` time, cold execution time, warm ClickHouse query-cache hit time, and memory usage for the Grafana Cost & Routing and Overview panel SQL (`ui_quest_cost`, `ui_pr_cost`, `ui_spend`, `ui_models`) via `quest_grafana` / `quest_ro` on both empty and populated stores before editing SQL.
+- Add a forward ClickHouse migration under `packages/server/migrations/` that flattens `v_pr_cost`, `ui_quest_cost`, and `ui_pr_cost` (avoiding duplicate expansion of `v_pr_cost` inside `ui_quest_cost` and collapsing redundant nested repository/alias joins).
+- Keep `packages/server`'s read-only ClickHouse profiles (`quest_ro` and `quest_grafana` with `use_query_cache`) intact.
+- Verify exact parity of totals, completeness flags, drill-downs, repository rename/ID resolution, and time-window boundaries across `packages/server/test/schema.test.ts`, `packages/server/test/identity.test.ts`, and the dashboard SQL validation suite, and record before/after cold `EXPLAIN`, cold load, warm cache hit, and memory numbers in `## Validation`.
 
 ## Hosts
 

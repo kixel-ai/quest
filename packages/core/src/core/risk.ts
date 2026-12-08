@@ -43,6 +43,25 @@ export const heldHigh = (file: RiskFile | null): HighPath[] => [...ALWAYS_HIGH, 
  */
 export const PLANS = "quest/";
 
+/**
+ * The agent-instruction paths every repository holds at least medium, whatever its risk file says: agents load them in
+ * every later session with no person reading them, so any change, a deletion or either side of a rename included, steers
+ * work no one reviews. Ordinary docs such as `README.md` stay out.
+ */
+export const INSTRUCTIONS: readonly string[] = [
+	"**/AGENTS.md",
+	"**/CLAUDE.md",
+	"**/REVIEW.md",
+	"**/SKILL.md",
+	...[".claude", ".agents"].flatMap((dir) =>
+		["rules", "repo-rules", "skills", "agents", "commands"].map((kind) => `**/${dir}/${kind}/`),
+	),
+];
+
+/** Each of `paths`, which must list both sides of a rename, that {@link INSTRUCTIONS} matches, in `paths`' order. */
+export const instructionPaths = (paths: readonly string[]): string[] =>
+	paths.filter((path) => INSTRUCTIONS.some((pattern) => matches(pattern, path)));
+
 /** A path pattern a low change may touch and still land on its tier alone, and why. */
 export interface LowPath {
 	pattern: string;
@@ -65,10 +84,10 @@ export function lowPaths(file: RiskFile | null): LowPath[] {
 
 /**
  * Paths a change never lands on its tier alone through, whatever a `## Low` pattern says: the risk file sets every later
- * change's rule, and `.github/` holds the workflows and settings that decide what merges, as `CODEOWNERS` does at any
- * of the places GitHub reads it.
+ * change's rule, `.github/` holds the workflows and settings that decide what merges, as `CODEOWNERS` does at any
+ * of the places GitHub reads it, and {@link INSTRUCTIONS} are never low.
  */
-export const NEVER_LOW: readonly string[] = [RISK_FILE, ".github/", "CODEOWNERS", "docs/CODEOWNERS"];
+export const NEVER_LOW: readonly string[] = [RISK_FILE, ".github/", "CODEOWNERS", "docs/CODEOWNERS", ...INSTRUCTIONS];
 
 /**
  * The low paths of `low` that name any of `paths`, in `low`'s order, when each of `paths` is named by one and none is

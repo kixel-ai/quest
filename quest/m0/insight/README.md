@@ -40,6 +40,6 @@ Decisions:
 
 The wire shapes of these posts live in `packages/core` of the `kixel-ai/quest` monorepo, imported directly by `packages/server` so the sender and server cannot drift.
 
-This epic owns the end-to-end test, against a fake GitHub and `packages/server` backed by ClickHouse: a session run through `quest` posts its record, routing decision, and review rounds to `/ingest/*`; a merged PR then shows on `/routing` and via `quest query` under its writer's cell with its cost, rounds, and findings; and a later fix naming it under `## Caused by` adds its cost to that cell and surfaces on `/quality`.
+This epic owns the end-to-end test, against a fake GitHub and `packages/server` backed by ClickHouse: a session run through `quest` posts its record, routing decision, and review rounds to `/ingest/*`; querying `v_model_cells`, `v_pr_cost`, and the generated Cost & Routing Grafana panel SQL via `quest query` / `quest_grafana` then shows the merged PR under its writer's cell with its cost, rounds, and findings; and a later fix naming it under `## Caused by` adds its cost to that cell and surfaces in `v_escaped_bugs` and the generated Bugs & Follow-ups Grafana panel SQL.
 
 Deploy each new ingestion capability before a released client begins sending it.
