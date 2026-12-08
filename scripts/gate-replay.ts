@@ -18,7 +18,18 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 
-import { coldCharge, type Held, hostLimits, type Lane, type Limits, room } from "../packages/cli/src/gate";
+import {
+	clamp,
+	coldCharge,
+	type Held,
+	hostLimits,
+	type Lane,
+	type Limits,
+	owner,
+	room,
+	sliceUser,
+	usableMemory,
+} from "../packages/cli/src/gate";
 import { charge, LIGHT_MS, light, RECENT_RUNS, RUN_AGE_MS, type Usage } from "../packages/cli/src/gate-runs";
 import { logDays, logDirectory } from "../packages/cli/src/waits";
 
@@ -27,7 +38,10 @@ interface Run {
 	ms: number;
 	/** What the run held, where its gate measured it. */
 	use: { cpu: number; memory: number } | undefined;
-	/** The command, its repository, and its units, which `quest gate` keys its run history by. */
+	/**
+	 * The command, its repository, recipe, task, and units, standing in for the arguments, directory, and units `quest gate`
+	 * keys its run history by, which the log leaves out: two tasks logged alike share a history here.
+	 */
 	key: string;
 	priority: boolean;
 	/** Whether the gate would record it: a success, or a run of at least LIGHT_MS. */
@@ -38,7 +52,8 @@ const { values, positionals } = parseArgs({
 	options: { cpus: { type: "string" }, memory: { type: "string" }, slots: { type: "string", default: "10" } },
 	allowPositionals: true,
 });
-const host = hostLimits();
+// The budgets a gate run from here would have, its `background.slice` cap included.
+const host = hostLimits(undefined, usableMemory(sliceUser(owner(process.env).unit)));
 const limits: Limits = {
 	cpu: values.cpus === undefined ? host.cpu : Number(values.cpus),
 	memory: values.memory === undefined ? host.memory : Number(values.memory) * 2 ** 30,
@@ -51,7 +66,12 @@ let logged = 0;
 for (const day of logDays(directory))
 	for (const line of readFileSync(join(directory, `${day}.jsonl`), "utf8").split("\n")) {
 		if (line === "") continue;
-		const entry = JSON.parse(line);
+		let entry;
+		try {
+			entry = JSON.parse(line);
+		} catch {
+			continue; // A line cut short, as by a full disk.
+		}
 		if (entry.kind !== "gate" || entry.admitted === null) continue;
 		const start = Date.parse(entry.start);
 		const admitted = Date.parse(entry.admitted);
@@ -64,7 +84,7 @@ for (const day of logDays(directory))
 				entry.cpuMs === null || entry.peakMemBytes === null || ms <= 0
 					? undefined
 					: { cpu: entry.cpuMs / ms, memory: entry.peakMemBytes },
-			key: JSON.stringify([entry.repository, entry.command, entry.crate]),
+			key: JSON.stringify([entry.repository, entry.command, entry.recipe, entry.task, entry.crate]),
 			priority: entry.context === "land",
 			teaches: (entry.exit === 0 && !entry.cancelled) || ms >= LIGHT_MS,
 		});
@@ -83,7 +103,7 @@ interface Pool {
 const budgets: Pool = {
 	lane: (run, history) => (run.priority ? "priority" : light(history) ? "light" : "queue"),
 	held: (_run, history, lane) => ({
-		...charge(history, coldCharge(limits)),
+		...clamp(charge(history, coldCharge(limits)), limits),
 		...(lane === "light" && { light: true as const }),
 	}),
 	starts: (lane, held, running, ahead) => room(limits, lane, held, running, ahead),
@@ -125,12 +145,11 @@ function replay(admission: Pool) {
 			measured.reduce((sum, { memory }) => sum + memory, 0),
 		);
 	};
-	// Start each waiting run, in order, that has room, measured against the queued runs ahead of it, or the whole queue
-	// for one that backfills.
+	// Start each waiting run, in order, that has room beside the runs running and the queued runs ahead of it.
 	const drain = (now: number) => {
 		for (let i = 0; i < queue.length;) {
 			const { run, lane, held } = queue[i]!;
-			const ahead = (lane === "queue" ? queue.slice(0, i) : queue).filter((waiting) => waiting.lane === "queue");
+			const ahead = queue.slice(0, i).filter((waiting) => waiting.lane !== "priority");
 			if (
 				admission.starts(
 					lane,

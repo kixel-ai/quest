@@ -1562,10 +1562,10 @@ charge, so none waits forever.
 A command then also waits for available memory of its own charge and those of
 the commands ranked ahead of it, on top of the charge of each running command
 admitted in the last minute, whose memory may not show yet, so a burst cannot
-all start on one reading. The head of the queue with nothing else running needs
-at most one command's memory. On Linux, every command but a priority one also
-waits while memory pressure, the PSI `some avg10` of the host or of the
-`background.slice`, is 10% or more, since charges are estimates. A command
+all start on one reading. The head of the queue with nothing heavy running, and
+a priority command, need at most one command's memory. On Linux, every other
+command also waits while memory pressure, the PSI `some avg10` of the host or of
+the `background.slice`, is 10% or more, since charges are estimates. A command
 holds its charge until it exits, and waiting commands check again every
 quarter second.
 
@@ -1591,17 +1591,19 @@ Each outermost gate records what its command used when it succeeded or ran at
 least 10 seconds however it ended: how long it ran from admission to exit, the
 CPUs it kept busy on average, and its peak working set. On Linux in a systemd
 scope that is the scope's memory less its inactive file cache, sampled every
-half second; elsewhere the peak the command's owner reports: the Job Object's
-peak on Windows and the largest resident set otherwise. Runs are kept under
-`$XDG_CACHE_HOME/quest/gate/runs`, keyed by the command's arguments, the
+half second, or its `memory.peak` for a run too short to sample; elsewhere the
+peak the command's owner reports: the Job Object's peak on Windows and the
+largest resident set otherwise. Runs are kept per host, as the ledger is, under
+`$XDG_CACHE_HOME/quest/gate/runs/<hostname>`, keyed by the command's arguments, the
 `QUEST_UNITS` that `quest test` selected, and its directory within the
 repository, which every worktree of the repository shares. A command is
-charged the most its last 8 runs in the last 7 days used.
+charged the most its last 8 runs in the last 7 days used, at most each budget.
 
 A light command, one with 8 recorded runs, each under 10 seconds on at most 1
-CPU and 512 MiB, starts past the queue on room the head of the queue cannot
-use: its charge must fit the budgets beside every running command's, and the
-head of the queue must not fit beside the running commands that are not light.
+CPU and 512 MiB, waits in the queue like any other, but may also start ahead
+of its turn on room the head of the queue cannot use: its charge must fit the
+budgets beside every running command's, and the head of the queue must not fit
+beside the running commands that are not light.
 A head that would fit waits at most for the light commands already running,
 which end within 10 seconds, and no new one starts ahead of it. A light command
 still waits for memory, and its charge counts against everyone else's while it
@@ -1629,7 +1631,8 @@ only its UID can write it. `quest agent` keeps its admissions beside them, in
 
 A check that lands PRs goes ahead of the rest: with `QUEST_GATE_PRIORITY=1` in
 its environment, every gate inside the check starts past the queue and the
-budgets, waiting only for memory, and its command gets
+budgets, waiting only for available memory of its charge, at most one
+command's, and its command gets
 `MBX_SCHEDULER_PRIORITY=normal` unless it sets its own, so
 [mbx](https://github.com/jdx/mr-boxington), where installed, schedules its
 compiles ahead of lower-priority builds. Its admissions are recorded, so their

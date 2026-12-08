@@ -113,6 +113,6 @@ test("every worktree of a repository shares its commands' runs", () => {
 	expect(workContext(outside)).toBe(outside);
 });
 
-test("runs live under XDG_CACHE_HOME", () => {
-	expect(runsDirectory({ XDG_CACHE_HOME: "/cache" })).toBe(join("/cache", "quest", "gate", "runs"));
+test("runs live under XDG_CACHE_HOME, per host", () => {
+	expect(runsDirectory({ XDG_CACHE_HOME: "/cache" }, "a")).toBe(join("/cache", "quest", "gate", "runs", "a"));
 });

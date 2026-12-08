@@ -3,7 +3,7 @@
 // against the host's CPU and memory budgets (see `charge`), and lets a proven short and light one backfill (see `light`).
 import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, hostname } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 
 /** How many of a command's latest runs it keeps and charges by; it is light only once it has this many. */
@@ -36,9 +36,12 @@ interface Run extends Usage {
 	at: number;
 }
 
-/** Where the runs live: `$XDG_CACHE_HOME/quest/gate/runs`, else `~/.cache/quest/gate/runs`. */
-export function runsDirectory(env: NodeJS.ProcessEnv = process.env): string {
-	return join(env.XDG_CACHE_HOME || join(homedir(), ".cache"), "quest", "gate", "runs");
+/**
+ * Where the runs live: `$XDG_CACHE_HOME/quest/gate/runs/<hostname>`, else under `~/.cache`, per host as the ledger is,
+ * since a home directory may be shared between machines whose commands use what each host gives them.
+ */
+export function runsDirectory(env: NodeJS.ProcessEnv = process.env, host = hostname()): string {
+	return join(env.XDG_CACHE_HOME || join(homedir(), ".cache"), "quest", "gate", "runs", host);
 }
 
 /**

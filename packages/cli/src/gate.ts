@@ -169,6 +169,11 @@ export function hostLimits(
 /** One command's memory on a host of `usable` memory: COMMAND_MEMORY, though never more than a quarter of it. */
 export const commandMemory = (usable: number) => Math.min(COMMAND_MEMORY, usable / 4);
 
+/** `charge`, at most each budget. */
+export function clamp(charge: Charge, limits: Limits): Charge {
+	return { cpu: Math.min(charge.cpu, limits.cpu), memory: Math.min(charge.memory, limits.memory) };
+}
+
 /** The charge of a command with no recorded runs: COLD_CPU, and one command's memory, each within the budgets. */
 export function coldCharge(limits: Limits): Charge {
 	return { cpu: Math.min(COLD_CPU, limits.cpu), memory: commandMemory(limits.memory) };
@@ -688,10 +693,11 @@ export function release(host: Host, id: string): void {
 }
 
 /**
- * Until `signal` aborts, keep entry `id` of a gate whose start is unknown, as on Windows, from expiring (see `live`):
- * refresh its `seen` every REFRESH_MS / 2.
+ * Until `signal` aborts, keep `admission`, of a gate whose start is unknown, as on Windows, from expiring (see `live`):
+ * refresh its `seen` every REFRESH_MS / 2, and put it back if another caller dropped it as stale, as after the host
+ * slept, since its command still runs.
  */
-export async function hold(host: Host, id: string, signal: AbortSignal): Promise<void> {
+export async function hold(host: Host, admission: Admission, signal: AbortSignal): Promise<void> {
 	for (;;) {
 		try {
 			await host.sleep(REFRESH_MS / 2, signal);
@@ -701,8 +707,10 @@ export async function hold(host: Host, id: string, signal: AbortSignal): Promise
 		}
 		for (let ledger = host.ledger(); ; ledger = host.ledger()) {
 			const now = host.now();
-			if (!ledger.admissions.some((entry) => entry.id === id)) return;
-			const refreshed = ledger.admissions.map((entry) => (entry.id === id ? { ...entry, seen: now } : entry));
+			const kept = ledger.admissions.some((entry) => entry.id === admission.id);
+			const refreshed = kept
+				? ledger.admissions.map((entry) => (entry.id === admission.id ? { ...entry, seen: now } : entry))
+				: [...ledger.admissions, { ...admission, seen: now }];
 			if (host.publish(ledger, refreshed)) break;
 		}
 	}
@@ -710,8 +718,8 @@ export async function hold(host: Host, id: string, signal: AbortSignal): Promise
 
 /**
  * How a caller is admitted: `queue` waits its turn in rank order; `light`, a proven short and light command (see
- * gate-runs.ts), backfills room the head of the queue cannot use; `priority`, a check that lands PRs, skips the queue
- * and the budgets.
+ * gate-runs.ts), also waits its turn but may backfill room the head of the queue cannot use; `priority`, a check that
+ * lands PRs, skips the queue and the budgets.
  */
 export type Lane = "queue" | "light" | "priority";
 
@@ -745,55 +753,60 @@ function fits(limits: Limits, charges: Charge[]): boolean {
 export type Held = Charge & Pick<Admission, "light">;
 
 /**
- * Whether the budgets have room for a caller of `lane` charged `charge` beside the `admitted` commands (see `admit`):
- * `ahead` is the queue in rank order, only the callers ranked ahead of a queued one.
+ * Whether the budgets have room for a caller of `lane` charged `charge` beside the `admitted` commands, with `ahead`
+ * the callers queued ahead of it in rank order (see `admit`).
  */
 export function room(limits: Limits, lane: Lane, charge: Charge, admitted: Held[], ahead: Held[]): boolean {
 	if (lane === "priority") return true;
 	const heavy = admitted.filter((entry) => !entry.light);
-	if (lane === "queue")
-		return (ahead.length === 0 && heavy.length === 0) || fits(limits, [...admitted, ...ahead, charge]);
+	if ((ahead.length === 0 && heavy.length === 0) || fits(limits, [...admitted, ...ahead, charge])) return true;
+	if (lane === "queue") return false;
+	// A light caller also backfills what the head of the queue could not use even once the light commands running end.
 	const first = ahead[0];
-	// Backfill only what the head of the queue could not use even once the light commands running end.
-	const firstStarts = first !== undefined && (heavy.length === 0 || fits(limits, [...heavy, first]));
-	return !firstStarts && fits(limits, [...admitted, charge]);
+	return (
+		first !== undefined &&
+		heavy.length > 0 &&
+		!fits(limits, [...heavy, first]) &&
+		fits(limits, [...admitted, charge])
+	);
 }
 
 /**
  * Wait until the host has room for a command charged `charge`, then record its admission, which holds that charge
  * until `release` or until its gate ends; either frees it for the next caller within POLL_MS.
  *
- * A queued caller records its place, with its charge, when it starts waiting. Waiting callers start in rank order:
- * every `finish` caller before any `start` caller, except that a `start` caller ranks STARVE_MS after its arrival, so
- * it never waits behind finish work that arrived more than that after it. A caller starts once the charges of every
- * admitted command, every caller ranked ahead, and its own fit both budgets; the head of the queue starts with no
- * other command running but light ones, however large its charge, so none waits forever.
+ * A queued or light caller records its place, with its charge, when it starts waiting. Waiting callers start in rank
+ * order: every `finish` caller before any `start` caller, except that a `start` caller ranks STARVE_MS after its
+ * arrival, so it never waits behind finish work that arrived more than that after it. A caller starts once the charges
+ * of every admitted command, every caller ranked ahead, and its own fit both budgets; the head of the queue starts with
+ * no other command running but light ones, however large its charge, so none waits forever.
  *
- * A `light` caller takes no place. It starts once its charge fits the budgets beside every admitted command's, and
- * the head of the queue could not start even once the light commands running end, so backfill delays the head by at
- * most the LIGHT_MS a light command runs. A `priority` caller takes no place and skips the budgets. Every admission
+ * A `light` caller may also start ahead of its turn once its charge fits the budgets beside every admitted command's,
+ * and the head of the queue could not start even once the light commands running end, so backfill delays the head by
+ * at most the LIGHT_MS a light command runs. A `priority` caller takes no place and skips the budgets. Every admission
  * counts against the budgets for everyone else.
  *
  * Every caller then waits for available memory of its own charge, and a queued one also for the charges of those
  * ranked ahead, on top of the charge of each command admitted in the last RAMP_MS, whose memory may not show yet, so a
- * burst cannot all start on one reading; the head of the queue with nothing else running needs at most one command's
- * memory. Every caller but a priority one also waits while memory pressure is at least PRESSURE.
+ * burst cannot all start on one reading. The head of the queue with nothing heavy running, and a priority caller, need
+ * at most one command's memory. Every other caller also waits while memory pressure is at least PRESSURE.
  *
  * A place lasts until its caller is admitted, cancelled, or its gate ends; one whose gate's start time is unknown, as
  * on Windows, could pass for a reused process ID, so its caller refreshes it, and it frees REFRESH_MS after the last
  * refresh. Such a gate's admission is refreshed the same way while its command runs (see `hold`).
  *
  * Each caller decides against the newest ledger and publishes atomically, so concurrent callers never overcommit the
- * budgets. There is no admission timeout. Resolves with the admission's id, what it waited on, and whether the
- * admission recorded no start, so it expires unless `hold` refreshes it.
+ * budgets. There is no admission timeout. Resolves with the admission, what it waited on, and whether the admission
+ * recorded no start, so it expires unless `hold` refreshes it.
  */
 export async function admit(
 	limits: Limits,
 	host: Host,
 	signal: AbortSignal,
 	{ waiting, lane = "queue", tier = "start", charge = coldCharge(limits) }: AdmitOptions = {},
-): Promise<{ id: string; waited: Waited; expires: boolean }> {
+): Promise<{ id: string; admission: Admission; waited: Waited; expires: boolean }> {
 	const id = randomUUID();
+	let admission: Admission | undefined;
 	const waited: Waited = { queue: 0, memory: 0 };
 	const self = { pid: process.pid, start: processStart(process.pid), cpu: charge.cpu, memory: charge.memory };
 
@@ -818,11 +831,14 @@ export async function admit(
 		const present = live(host, ledger, now);
 		const mine = present.find((entry) => entry.id === id);
 		// Admitted already, as when its publish read back a newer version another caller had built on it.
-		if (mine !== undefined && mine.queued === undefined) return true;
+		if (mine !== undefined && mine.queued === undefined) {
+			admission = mine;
+			return true;
+		}
 		const others = present.filter((entry) => entry !== mine);
 		const refresh =
 			mine !== undefined && mine.start === undefined && (mine.seen ?? mine.at) <= now - REFRESH_MS / 2;
-		if (lane === "queue" && (mine === undefined || refresh)) {
+		if (lane !== "priority" && (mine === undefined || refresh)) {
 			// Take a place at the back, or refresh one that would otherwise expire where it stands.
 			const place: Admission = mine ? { ...mine, seen: now } : { id, at: now, ...self, queued: tier };
 			host.publish(ledger, mine ? present.map((entry) => (entry === mine ? place : entry)) : [...present, place]);
@@ -831,24 +847,30 @@ export async function admit(
 		const admitted = others.filter((entry) => entry.queued === undefined);
 		// Ranked in the ledger's own order, so every caller breaks ties alike.
 		const queued = queue(present);
-		const ahead = mine === undefined ? queued : queued.slice(0, queued.indexOf(mine));
-		const head = lane === "queue" && ahead.length === 0 && admitted.every((entry) => entry.light);
+		const ahead = mine === undefined ? [] : queued.slice(0, queued.indexOf(mine));
+		// The head of the queue with nothing heavy running always has room, and needs at most one command's memory.
+		const head = lane !== "priority" && ahead.length === 0 && admitted.every((entry) => entry.light);
 		let reason: Waiting | null = room(limits, lane, charge, admitted, ahead) ? null : "queue";
 		let read = now;
 		if (reason === null) {
 			const reserve = total(lane === "queue" ? [...ahead, charge] : [charge]).memory;
 			const ramp = total(admitted.filter((entry) => entry.at > now - RAMP_MS)).memory;
-			const need = head ? Math.min(reserve, commandMemory(limits.memory)) : reserve;
+			// So does a priority caller, which no admission timeout ends, whatever its recorded peak.
+			const need = head || lane === "priority" ? Math.min(reserve, commandMemory(limits.memory)) : reserve;
 			const available = host.memory();
 			read = host.now();
-			if (available - ramp < need || (lane !== "priority" && host.pressure() >= PRESSURE)) reason = "memory";
+			if (available - ramp < need || (lane !== "priority" && !head && host.pressure() >= PRESSURE))
+				reason = "memory";
 		}
 		if (reason === null) {
 			const at = host.now();
 			// A caller descheduled since its reading decides again on a fresh one, which another process may have used.
 			// Timed from when the reading returned, so a slow reading, such as a spawn on a busy host, still admits.
 			if (at - read > STALE_MS) return false;
-			return host.publish(ledger, [...others, { id, at, ...self, ...(lane === "light" && { light: true }) }]);
+			const entry: Admission = { id, at, ...self, ...(lane === "light" && { light: true }) };
+			if (!host.publish(ledger, [...others, entry])) return false;
+			admission = entry;
+			return true;
 		}
 		waiting?.(reason);
 		await host.sleep(POLL_MS, signal);
@@ -860,7 +882,7 @@ export async function admit(
 	try {
 		for (;;) {
 			signal.throwIfAborted();
-			if (await turn()) return { id, waited, expires: self.start === undefined };
+			if (await turn()) return { id, admission: admission!, waited, expires: self.start === undefined };
 		}
 	} catch (error) {
 		// A cancelled caller leaves the queue at once, rather than once its gate ends.
@@ -1011,8 +1033,9 @@ function background(unit: string, enclosing: string | null): Measuring {
 				cancel,
 				within: enclosing,
 				slice: BACKGROUND_SLICE,
+				// Not sampled on entry, which would read the launcher's shell before the command starts. A run too short
+				// for one sample has no peak here, so the gate falls back to the cgroup's `memory.peak`.
 				entered(group) {
-					sample(group);
 					sampler = setInterval(() => sample(group), SAMPLE_MS);
 				},
 				resources: report && ((group) => report(cgroupMetrics(group))),
@@ -1418,7 +1441,7 @@ async function gated(
 	startDeadline: (timeout: number | undefined) => void,
 ): Promise<number> {
 	const { run, unit } = owner(process.env, undefined, options.timeout !== undefined);
-	let admitted: { host: Host; id: string; expires: boolean; at: number } | undefined;
+	let admitted: { host: Host; id: string; admission: Admission; expires: boolean; at: number } | undefined;
 	// Read now: the command may remove its own directory.
 	const work: Work = { command, cwd: process.cwd(), units: process.env.QUEST_UNITS };
 	const history = outermost ? (options.runs ?? fileRuns()) : undefined;
@@ -1438,13 +1461,14 @@ async function gated(
 			const limits = hostLimits(undefined, usableMemory(user));
 			// A cache that cannot be read charges the command as cold, and it waits in the queue.
 			const recent = advisory(() => history.read(work)) ?? [];
-			const { id, waited, expires } = await admit(limits, host, cancel.signal, {
+			const { id, admission, waited, expires } = await admit(limits, host, cancel.signal, {
 				waiting: notice,
 				lane: process.env[PRIORITY] === "1" ? "priority" : light(recent) ? "light" : "queue",
 				tier,
-				charge: charge(recent, coldCharge(limits)),
+				// A charge recorded on a larger host sharing this home, or by a runaway run, is held to the budgets.
+				charge: clamp(charge(recent, coldCharge(limits)), limits),
 			});
-			admitted = { host, id, expires, at: performance.now() };
+			admitted = { host, id, admission, expires, at: performance.now() };
 			observed.admitted = Date.now();
 			observed.waited = waited;
 		} catch (error) {
@@ -1460,7 +1484,7 @@ async function gated(
 	// An admission recorded without a start, as on Windows, is kept by refreshing it while the command runs.
 	const holding = new AbortController();
 	const held = admitted?.expires
-		? hold(admitted.host, admitted.id, holding.signal).then(
+		? hold(admitted.host, admitted.admission, holding.signal).then(
 				() => undefined,
 				(error: unknown) => ({ error }),
 			)
@@ -1495,8 +1519,9 @@ async function gated(
 	// cancellation may have stopped before the command's real work.
 	if (history !== undefined && ran !== undefined && ((result === 0 && !cancel.signal.aborted) || ran >= LIGHT_MS)) {
 		const cpuMs = observed.resources?.cpuMs ?? observed.cpu ?? null;
-		// A background scope samples its working set, as `memory.peak` counts file cache too; other owners report peaks.
-		const memory = "peak" in run ? run.peak() : (observed.resources?.peakMemBytes ?? null);
+		// A background scope samples its working set, as `memory.peak` counts file cache too, and falls back to that peak for
+		// a run too short to sample; other owners report peaks.
+		const memory = ("peak" in run ? run.peak() : null) ?? observed.resources?.peakMemBytes ?? null;
 		// A run whose use could not be read teaches nothing, so the command keeps the charge it had.
 		if (cpuMs !== null && memory !== null)
 			advisory(() => history.record(work, { ms: ran!, cpu: ran! > 0 ? cpuMs / ran! : 0, memory }));

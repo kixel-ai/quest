@@ -199,18 +199,19 @@ test("a command's charge frees as soon as its gate ends, however recently it was
 test("a gate whose start is unknown keeps its admission by refreshing it while its command runs", async () => {
 	const state = { now: 0, memory: Infinity };
 	const host = testHost(tempDir(), state);
-	expect(host.publish(host.ledger(), [{ id: "build", at: 0, pid: process.pid, ...unit }])).toBe(true);
+	const build = { id: "build", at: 0, pid: process.pid, ...unit };
+	expect(host.publish(host.ledger(), [build])).toBe(true);
 	const stop = new AbortController();
 	let refreshes = 0;
 	host.sleep = async (ms) => {
 		stop.signal.throwIfAborted();
 		state.now += ms;
-		if (++refreshes === 3) stop.abort();
+		// Another caller drops it as stale, as after the host slept past REFRESH_MS, while its command still runs.
+		if (++refreshes === 2) expect(host.publish(host.ledger(), [])).toBe(true);
+		if (refreshes === 4) stop.abort();
 	};
-	await hold(host, "build", stop.signal);
-	expect(host.ledger().admissions).toEqual([
-		{ id: "build", at: 0, seen: (3 * REFRESH_MS) / 2, pid: process.pid, ...unit },
-	]);
+	await hold(host, build, stop.signal);
+	expect(host.ledger().admissions).toEqual([{ ...build, seen: 2 * REFRESH_MS }]);
 	expect(gateCounts(host)).toEqual({ running: 1, queued: 0 });
 });
 
@@ -383,6 +384,28 @@ test("a light command backfills only what the head of the queue cannot use, with
 	expect(await atOnce(limits, pressed, light)).toBe("memory");
 });
 
+test("a light caller holds its place, so later arrivals cannot pass it however long it waits", async () => {
+	const host = testHost(tempDir(), { now: 0, memory: Infinity });
+	const build = { id: "build", at: 0, ...recorded, cpu: 3, memory: GiB };
+	const check = { id: "check", at: 0, seen: 0, ...me, cpu: 1, memory: GiB / 4, queued: "finish" as const };
+	expect(host.publish(host.ledger(), [build, check])).toBe(true);
+	// One CPU is free: the light check ranked ahead takes it, not a build arriving later.
+	expect(await atOnce({ cpu: 4, memory: 64 * GiB }, host, { charge: unit })).toBe("queue");
+});
+
+test("an idle queue's head and a priority caller need at most one command's memory, and the head ignores pressure", async () => {
+	const limits = { cpu: 4, memory: 64 * GiB };
+	const huge = { cpu: 4, memory: 32 * GiB };
+	// 5 GiB free covers one command's 4 GiB, though not a recorded 32 GiB peak.
+	const host = testHost(tempDir(), { now: 0, memory: 5 * GiB, pressure: 100 });
+	expect(await atOnce(limits, host, { lane: "priority", charge: huge })).toBe("started");
+	const idle = testHost(tempDir(), { now: 0, memory: 5 * GiB, pressure: 100 });
+	// Pressure the gate did not cause cannot hold an idle queue forever.
+	expect(await atOnce(limits, idle, { charge: huge })).toBe("started");
+	// With a command running, pressure holds the next one.
+	expect(await atOnce({ cpu: 64, memory: 64 * GiB }, idle, { charge: { cpu: 1, memory: 0 } })).toBe("memory");
+});
+
 test("a queued caller waits for the memory of every caller ranked ahead, as well as its own", async () => {
 	const state = { now: RAMP_MS, memory: GiB };
 	const host = testHost(tempDir(), state);
@@ -419,6 +442,9 @@ test("a caller that stalls after reading memory decides again on a fresh reading
 	const state = { now: 0, memory: Infinity };
 	const events: string[] = [];
 	const host = testHost(tempDir(), state, events);
+	// A build runs, so the caller is not an idle queue's head, which ignores pressure.
+	const build = { id: "build", at: 0, ...recorded, cpu: 1, memory: 0 };
+	expect(host.publish(host.ledger(), [build])).toBe(true);
 	let readings = 0;
 	let stalled = false;
 	host.memory = () => {
@@ -431,10 +457,10 @@ test("a caller that stalls after reading memory decides again on a fresh reading
 		stalled = true;
 		return 0;
 	};
-	const { id } = await admitted({ cpu: 1, memory: GiB }, host, events, { charge: unit });
+	const { id } = await admitted({ cpu: 2, memory: GiB }, host, events, { charge: unit });
 	expect(events).toEqual([]);
 	expect(readings).toBe(2);
-	expect(host.ledger().admissions).toEqual([{ id, at: 10_000, ...recorded, ...unit }]);
+	expect(host.ledger().admissions).toEqual([build, { id, at: 10_000, ...recorded, ...unit }]);
 	// A reading that is itself slow, as a spawn on a busy host, still admits on its own result.
 	const slow = testHost(tempDir(), state);
 	slow.memory = () => {

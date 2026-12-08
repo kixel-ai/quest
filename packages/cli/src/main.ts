@@ -286,22 +286,23 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.summary("Run a CPU-heavy command once the host has room for it")
 		.description(
 			"Wait until the command fits the host's budgets, its logical CPUs and usable memory, beside every running " +
-				"command and every command queued ahead of it. Each command is charged the most CPUs it kept busy and the " +
+				"command and every command queued ahead of it. Each command is charged the most CPUs it kept busy on average and the " +
 				"largest working set of its last 8 recorded runs in the last 7 days, or 4 CPUs and min(4 GiB, RAM/4) " +
-				"without any; the first queued command starts once nothing else runs, however large. It also waits " +
-				"for available memory of its charge, and those queued ahead of it, on top of the charge of each command " +
-				"admitted in the last minute, and on Linux while memory pressure (PSI some avg10) is 10% or more. A " +
+				"without any; the first queued command starts once nothing runs but light commands, however large. It " +
+				"also waits for available memory of its charge, and those queued ahead of it, on top of the charge of each " +
+				"command admitted in the last minute, and on Linux while memory pressure (PSI some avg10) is 10% or more, " +
+				"unless it is that first command. A " +
 				"command holds its charge until it exits, and waiting commands check again every quarter second. Waiting " +
 				"commands start first come, first served, except that QUEST_GATE_STAGE=finish, as work on an open PR " +
 				"sets, starts ahead of start work (the default) that has waited under 10 minutes. A command whose last " +
-				"8 runs each took under 10 seconds on at most 1 CPU and 512 MiB starts past the queue on room the first " +
-				"queued command cannot use. Gate by CPU, not run time: leave " +
+				"8 runs each took under 10 seconds on at most 1 CPU and 512 MiB also starts ahead of its turn on room the " +
+				"first queued command cannot use. Gate by CPU, not run time: leave " +
 				"model calls, such as quest review, long-running servers, and quick tools such as formatters out of the " +
 				"gate. Nested gate calls run immediately and only have a deadline if given --timeout. Limits come from " +
 				"the host; there is no configuration.\n\n" +
 				"With QUEST_GATE_PRIORITY=1 in the environment, as a check " +
-				"that lands PRs should set, the command starts past the queue and the budgets, waiting only for memory, " +
-				"and gets MBX_SCHEDULER_PRIORITY=normal unless it sets its own.\n\n" +
+				"that lands PRs should set, the command starts past the queue and the budgets, waiting only for available memory " +
+				"of its charge, at most min(4 GiB, RAM/4), and gets MBX_SCHEDULER_PRIORITY=normal unless it sets its own.\n\n" +
 				"A command has 55 minutes from admission by default. At the deadline or when the gate's parent exits, " +
 				"the gate cancels the command and forcibly stops anything left after a short grace period. " +
 				"Once the command exits, or is cancelled and exits, its remaining descendants are killed; a second " +
