@@ -177,6 +177,15 @@ cache = false
 after = ["web-assets", "web-types"]
 run = "cd packages/web && bun --no-env-file scripts/check-skew.ts"
 
+# The ingest wire contract between senders and the server, which deploy separately: each side's payloads against the
+# other's parsers at the merge base, which is not part of the pass digest, so it runs whenever selected.
+[tests.server-skew]
+tier = "gate"
+paths = ["packages/core/", "packages/server/src/wire.ts", "packages/server/test/wire.ts", "packages/server/scripts/"]
+inputs = ["package.json", "bun.lock"]
+cache = false
+run = "bun --no-env-file packages/server/scripts/check-skew.ts"
+
 [tests.test-web-unit]
 tier = "gate"
 paths = ["packages/web/src/", "packages/web/scripts/", "packages/web/test/unit/", "packages/web/migrations/*.sql", "packages/core/", "packages/cache/src/"]
