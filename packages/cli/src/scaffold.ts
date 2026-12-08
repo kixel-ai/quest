@@ -601,8 +601,12 @@ export function scaffoldRepo(directory: string, options: ScaffoldOptions = {}): 
 		}
 		hasGitDir = entries.includes(".git");
 	}
-	// The first directory `mkdirSync` created, or undefined when `dir` already existed.
-	const created = mkdirSync(dir, { recursive: true });
+	// The topmost directory this run creates, or undefined when `dir` already exists. Computed here rather than
+	// taken from `mkdirSync`, whose return value Bun prefixes with `\\?\` on Windows.
+	let created: string | undefined;
+	// Stops at a missing root (such as an absent drive), whose dirname is itself; `mkdirSync` then throws.
+	for (let path = dir; !existsSync(path) && path !== created; path = dirname(path)) created = path;
+	mkdirSync(dir, { recursive: true });
 	try {
 		return scaffold(dir, { name, description, rust, ts, python, git: options.git !== false, hasGitDir });
 	} catch (error) {
