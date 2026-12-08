@@ -1,5 +1,5 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 import { afterEach, expect, test } from "bun:test";
 
@@ -22,6 +22,7 @@ import { lockFile } from "../packages/cli/src/lock";
 import { LEVELS } from "../packages/core/src/core";
 import { ADVICE as LADDER } from "../packages/cli/src/models";
 import { ReviewInputError, UnansweredError, UnrunError, review } from "../packages/cli/src/review";
+import { agyToken } from "../packages/cli/src/seatbelt";
 import { type Pull, sessionRecords } from "../packages/cli/src/usage";
 import { type Setup, agyFakes, caseInsensitive, fakes, git, quest, setup, without, write } from "./review-fakes";
 import { stubEnv, unstubAllEnvs } from "./stubs";
@@ -388,7 +389,7 @@ agyFakes("agy offline, too old, or on a host that cannot confine it, passes the 
 	expect(s.calls().filter((call) => call.argv.includes("quest-advisor"))).toHaveLength(0);
 });
 
-test.if(process.platform !== "win32" && caseInsensitive)(
+test.if(!["win32", "darwin"].includes(process.platform) && caseInsensitive)(
 	"agy passes the question on where it cannot be confined, as on a case-insensitive volume",
 	async () => {
 		const s = setup();
@@ -396,6 +397,28 @@ test.if(process.platform !== "win32" && caseInsensitive)(
 		const { advised } = await asked(s);
 		expect(advised.entry.harness).toBe("claude");
 		expect(advised.call.skipped[0]).toMatchObject({ harness: "agy", reason: "not supported" });
+	},
+);
+
+test.if(process.platform === "darwin")(
+	"on macOS agy runs under Seatbelt, which refuses a login kept in a file and starts no other program",
+	async () => {
+		const s = setup();
+		stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
+		// Seatbelt confines the status check too, which starts the fake script's interpreter, so the check fails
+		// rather than the volume's case refusing agy.
+		const confined = await asked(s);
+		expect(confined.advised.entry.harness).toBe("claude");
+		expect(confined.advised.call.skipped[0]).toMatchObject({ harness: "agy", reason: "unavailable" });
+		expect(s.calls().filter((call) => call.argv[0] === "models")).toHaveLength(0);
+		// agy must read a login kept in a file, which its file tool could then read under another spelling.
+		const token = agyToken(process.env.HOME!);
+		mkdirSync(dirname(token), { recursive: true });
+		writeFileSync(token, "token\n");
+		const filed = await asked(s);
+		expect(filed.advised.entry.harness).toBe("claude");
+		expect(filed.advised.call.skipped[0]).toMatchObject({ harness: "agy", reason: "not supported" });
+		expect(s.calls().filter((call) => call.argv.includes("quest-advisor"))).toHaveLength(0);
 	},
 );
 

@@ -2892,8 +2892,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"in the checkout with no write tool and no settings or project config, and agy with no shell, reading " +
 				"an export of the head and the change's diff from a private directory outside any repository, past deny " +
 				"rules on commands, writes, web requests, MCP calls, and reads outside that directory. agy compares its " +
-				"rules case-sensitively, so a host whose path to that directory matches names case-insensitively, as " +
-				"macOS's default volume, passes it over. It runs agy on the user's own Antigravity login with no " +
+				"rules case-sensitively, so on macOS it also runs under a Seatbelt profile that lets it read only that " +
+				"directory, the system's files, and its own state, whatever spelling a path uses, and passes it over while " +
+				"its login is kept in a file rather than the keychain; another host whose path to that directory matches " +
+				"names case-insensitively passes it over. It runs agy on the user's own Antigravity login with no " +
 				"ANTIGRAVITY_* or AGY_* variable.\n\n" +
 				"One call runs on a branch at a time: a second refuses before any advisor runs. Every call is kept under the clone's common Git directory in quest/advise/, " +
 				"with its level, the models it passed over, and each session it started and, for agy, whose transcripts token-max cannot read, the tokens it " +

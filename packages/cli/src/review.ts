@@ -90,6 +90,7 @@ import {
 } from "./models";
 import { directProgram, programEnvironment, requireProgram, signalProcess, spawnPiped, system32 } from "./program";
 import { canonicalModel, type recorded, sameModel } from "./models-record";
+import { SANDBOX_EXEC, agyProfile, agyToken, confined } from "./seatbelt";
 import { save, saveText } from "./worktree";
 import type { KeptSession, Untracked } from "./advise";
 import {
@@ -1042,6 +1043,8 @@ interface Turn {
 	 * instead of the checkout.
 	 */
 	workspace?: { dir: string; cwd: string };
+	/** The Seatbelt profile the CLI runs under, where its own rules cannot confine it. */
+	sandbox?: string;
 }
 
 interface Reply {
@@ -1082,6 +1085,8 @@ interface Asker {
 	remoteStatus?: true;
 	/** Throws when this host or install cannot run the CLI as quest confines it, given the status check's empty workspace. */
 	supported?(workspace: string, env: NodeJS.ProcessEnv): void;
+	/** The Seatbelt profile that keeps the CLI's run in `dir`, where this host needs one. */
+	sandbox?(dir: string, env: NodeJS.ProcessEnv): string | undefined;
 	/** How the user logs in. */
 	login: string;
 	/** The variable naming the configuration directory, and so the stored login, the status check reads, if any. */
@@ -1492,8 +1497,7 @@ async function windowsSandbox(userEnv: NodeJS.ProcessEnv, signal?: AbortSignal):
 				dir,
 				env,
 				"",
-				undefined,
-				signal,
+				{ signal },
 			);
 		const unavailable = (reason: string) =>
 			new ReviewerUnavailableError("codex", "not supported", `Codex's MXC sandbox ${reason}`);
@@ -1768,11 +1772,51 @@ export function beside(root: string, later: string[] = []): string[] {
 	const outside = (path: string) => !through.includes(path) && path !== root && !path.startsWith(`${root}/`);
 	const listed = through.flatMap((dir) => {
 		const names = entries(dir);
-		caseSensitive(dir, names);
+		// Seatbelt denies a read by the path it resolves to, however it is spelled.
+		if (!SEATBELT) caseSensitive(dir, names);
 		return names.map((name) => join(dir, name));
 	});
 	return [...new Set([...listed, ...later].filter(outside))].sort();
 }
+
+/**
+ * Whether agy runs under Seatbelt, as on macOS, whose default volume matches names case-insensitively: its rules then
+ * keep agy's reads to the turn's directory and agy's own files, whatever spelling a read uses.
+ */
+const SEATBELT = process.platform === "darwin";
+
+/** The home directory agy keeps its state under, resolved. */
+function agyHome(env: NodeJS.ProcessEnv): string {
+	if (!env.HOME || !existsSync(env.HOME))
+		throw new ReviewerUnavailableError(
+			"agy",
+			"not supported",
+			"agy cannot be confined without HOME, under which it keeps its state",
+		);
+	return realpathSync(env.HOME);
+}
+
+/**
+ * Refuse a host where Seatbelt cannot confine agy: one without `sandbox-exec`, or where agy keeps its login in a file,
+ * as when signed in over ssh with the keychain locked, since agy must read that file and a read of it under another
+ * spelling passes agy's rules, so the sandbox denies it.
+ */
+function seatbelt(env: NodeJS.ProcessEnv): void {
+	if (!existsSync(SANDBOX_EXEC))
+		throw new ReviewerUnavailableError("agy", "not supported", `agy cannot be confined without ${SANDBOX_EXEC}`);
+	const token = agyToken(agyHome(env));
+	if (existsSync(token))
+		throw new ReviewerUnavailableError(
+			"agy",
+			"not supported",
+			`agy keeps its login in ${token}, which its file tool could read under another spelling of the path; ` +
+				"sign in to agy where the login keychain is unlocked, as in a desktop session, and remove that file",
+		);
+}
+
+/** The Seatbelt profile that keeps an agy run in `dir`; none off macOS, where agy's rules alone hold. */
+const agySandbox = (dir: string, env: NodeJS.ProcessEnv) =>
+	SEATBELT ? agyProfile({ program: installed("agy", env), turn: dir, home: agyHome(env) }) : undefined;
 
 /** The first agy release whose read rules match a `file://` URI as the path it names, which earlier ones let through. */
 const AGY_MIN = [1, 5, 18] as const;
@@ -1819,7 +1863,7 @@ function caseSensitive(dir: string, names: string[]): void {
 			"agy",
 			"not supported",
 			`agy cannot be kept to its workspace, since ${dir} matches names case-insensitively and agy matches its ` +
-				`read rules case-sensitively; run agy only where every directory leading to quest's agent directory is case-sensitive, as on Linux`,
+				`read rules case-sensitively; run agy only where every directory leading to quest's agent directory is case-sensitive, as on Linux, or on macOS, where Seatbelt confines it`,
 		);
 	}
 }
@@ -2021,6 +2065,7 @@ export function agyTurn(context: Context, prompt: string, flags: string[]): Turn
 		stdin: `${JSON.stringify({ event: "user", message: { role: "user", content: exportPrompt(context, dir, prompt) } })}\n`,
 		env: {},
 		workspace: { dir, cwd: join(dir, "workspace") },
+		sandbox: agySandbox(dir, context.env),
 	};
 }
 
@@ -2097,7 +2142,9 @@ const agy: Asker = {
 	supported: (dir, env) => {
 		agyVersion(dir, env);
 		beside(dir);
+		if (SEATBELT) seatbelt(env);
 	},
+	sandbox: agySandbox,
 	login: "agy",
 	credentials: [],
 	routeCredentials: [],
@@ -2228,8 +2275,7 @@ function run(
 	cwd: string,
 	env: NodeJS.ProcessEnv,
 	stdin: string,
-	reader?: Reader,
-	signal?: AbortSignal,
+	{ reader, signal, sandbox }: { reader?: Reader; signal?: AbortSignal; sandbox?: string } = {},
 ) {
 	return new Promise<{ code: number; stderr: string }>((resolve, reject) => {
 		if (signal?.aborted) {
@@ -2239,6 +2285,7 @@ function run(
 		let command: ReturnType<typeof reviewerCommand>;
 		try {
 			command = reviewerCommand(argv[0]!, argv.slice(1), env);
+			if (sandbox !== undefined) command = { ...command, ...confined(sandbox, command.file, command.args) };
 		} catch (error) {
 			reject(error);
 			return;
@@ -2412,7 +2459,11 @@ async function prepare(
 		try {
 			// A host that cannot run the CLI is that, whatever its login.
 			reviewer.supported?.(dir, env);
-			const { code, stderr } = await run(reviewer.status, dir, env, "", reader, signal);
+			const { code, stderr } = await run(reviewer.status, dir, env, "", {
+				reader,
+				signal,
+				sandbox: reviewer.sandbox?.(dir, env),
+			});
 			const output = `${printed}${stderr}`.trim();
 			// A remote check that failed for another reason than the login, as on a network error, is no logout, but
 			// still leaves this CLI unable to answer, so the question passes on.
@@ -2482,7 +2533,11 @@ async function turn(cli: Cli, call: Turn, cwd: string, model: string): Promise<R
 	let ran: { code: number; stderr: string };
 	try {
 		const at = call.workspace?.cwd ?? cwd;
-		ran = await run(call.argv, at, { ...cli.env, ...call.env }, call.stdin, reader, cli.signal);
+		ran = await run(call.argv, at, { ...cli.env, ...call.env }, call.stdin, {
+			reader,
+			signal: cli.signal,
+			sandbox: call.sandbox,
+		});
 	} catch (error) {
 		// A sibling's failure cancelled this turn, which may have spent tokens in the session it had opened.
 		if (cli.signal?.aborted) {

@@ -30,8 +30,11 @@ export const fakes = test.skipIf(process.platform === "win32");
 /** Whether the temporary directory matches names case-insensitively, as macOS's default volume does. */
 export const caseInsensitive = existsSync(realpathSync(tmpdir()).toUpperCase());
 
-/** A fake-CLI test that runs agy, which quest refuses where names match case-insensitively. */
-export const agyFakes = test.skipIf(process.platform === "win32" || caseInsensitive);
+/**
+ * A fake-CLI test that runs agy, which quest refuses where names match case-insensitively, and on macOS runs under
+ * Seatbelt, which starts no fake script.
+ */
+export const agyFakes = test.skipIf(process.platform === "win32" || process.platform === "darwin" || caseInsensitive);
 
 export const FINDING = {
 	file: "src/lib.ts",
