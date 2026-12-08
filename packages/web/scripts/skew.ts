@@ -58,8 +58,9 @@ async function errors(dir: string, callers: string, env: string): Promise<Set<st
 	};
 	writeFileSync(join(dir, "tsconfig.json"), JSON.stringify(config));
 	const tsc = await run(callers, "bun", "tsc", "-p", join(dir, "tsconfig.json"), "--pretty", "false");
-	// A tsc that reports type errors exits nonzero, so only one that reports none failed to run.
-	if (tsc.status !== 0 && !/\): error /.test(tsc.output)) throw failed("tsc", tsc);
+	// A tsc that reports type errors exits nonzero, so only one that reports none failed to run. A killed one may have
+	// printed only some of its errors.
+	if (tsc.status === null || (tsc.status !== 0 && !/\): error /.test(tsc.output))) throw failed("tsc", tsc);
 	const { output } = tsc;
 	// A binding that names no class would type every call on it as `any`, passing whatever it calls. The bindings are a
 	// .ts file so tsc reports that: skipLibCheck keeps it from checking a .d.ts.
