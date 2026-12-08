@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { beforeEach, describe, expect, test } from "bun:test";
 
 import { riskFileId } from "../packages/core/src/core";
 import { GitHub, type GitHubDependencies } from "../packages/core/src/github/client";
@@ -36,11 +36,11 @@ import {
 } from "../packages/cli/src/land-watch-flaky";
 import { FLAKY_INPUT, type KnownFlaky } from "../packages/cli/src/land-fix";
 import { configure, GIT_SETTINGS, initRepository, readRemote, tempDir } from "./fixture";
-import { checkFixers, track } from "./fixers";
+import { track } from "./fixers";
+import { stubEnv } from "./stubs";
 
 const REPOSITORY = { owner: "upstream", repo: "project" };
 
-afterEach(checkFixers);
 const BASE = "b".repeat(40);
 /** The base the merge group was built on, which its branch names. */
 const BUILT = "c".repeat(40);
@@ -1308,7 +1308,6 @@ test("a flaky test's follow-up quest goes in the base's first milestone in path 
 
 const bin = fileURLToPath(new URL("../packages/cli/src/bin.ts", import.meta.url));
 const bunfig = fileURLToPath(new URL("../bunfig.toml", import.meta.url));
-const PATH = process.env.PATH;
 
 /** The launch quest, which every quest the PRs plan or finish blocks: the list they all edit. */
 const LAUNCH = (entries: string[]) =>
@@ -1446,7 +1445,7 @@ describe.skipIf(process.platform === "win32")("the watcher's land fixer", () => 
 		const tools = tempDir();
 		writeFileSync(join(tools, "quest"), `#!/bin/sh\nexec bun --config='${bunfig}' '${bin}' "$@"\n`);
 		chmodSync(join(tools, "quest"), 0o755);
-		process.env.PATH = `${tools}:${PATH}`;
+		stubEnv("PATH", `${tools}:${process.env.PATH}`);
 	});
 
 	function setup(jobs = 2) {

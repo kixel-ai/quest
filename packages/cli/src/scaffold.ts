@@ -626,7 +626,11 @@ export function scaffoldRepo(directory: string, options: ScaffoldOptions = {}): 
 		files.set("deny.toml", denyToml());
 		files.set(
 			"src/lib.rs",
-			`//! ${description}\n\n/// Package name.\npub const NAME: &str = ${JSON.stringify(name)};\n\n#[cfg(test)]\nmod tests {\n\tuse super::NAME;\n\n\t#[test]\n\tfn package_name_is_non_empty() {\n\t\tassert!(!NAME.is_empty());\n\t}\n}\n`,
+			`//! ${description}\n\n/// Package name.\npub const NAME: &str = ${JSON.stringify(name)};\n\n#[cfg(test)]\nmod test;\n`,
+		);
+		files.set(
+			"src/test.rs",
+			"use super::NAME;\n\n#[test]\nfn package_name_is_non_empty() {\n\tassert!(!NAME.is_empty());\n}\n",
 		);
 	}
 

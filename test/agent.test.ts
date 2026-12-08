@@ -59,8 +59,8 @@ beforeEach(() => {
 		runInProcess(run, deps);
 		return process.pid;
 	});
-	// Before fixture.ts removes the test's directories, which an agent still running there holds open on Windows,
-	// and which a removal that fails would otherwise skip, leaking this test's environment and turns into the next.
+	// Before test/teardown.ts removes the test's directories, which an agent still running there holds open on Windows,
+	// leaking this test's turns into the next.
 	onTestEnd(async () => {
 		try {
 			// A test that failed mid-turn leaves its agent running: signal it as `stop` signals an in-process runner,
@@ -160,6 +160,21 @@ if (process.env.FAKE_MODE === "logged-out") {
 }
 if (process.env.FAKE_MODE === "retried-429-stderr") {
 	process.stderr.write("exceeded retry limit, last status: 429 Too Many Requests\\n");
+	process.exit(1);
+}
+// A credential error left from an earlier attempt, beside an explicit cooldown or a bare retried 429.
+if (process.env.FAKE_MODE === "cooldown-then-401") {
+	const cooldown = '{"error":{"code":"model_cooldown","message":"All credentials for model m are cooling down"}}';
+	event({ type: "error", message: "Reconnecting... 1/5 (unexpected status 429 Too Many Requests: " + cooldown + ")" });
+	event({ type: "turn.failed", error: { message: "unexpected status 401 Unauthorized: Missing bearer or basic authentication in header" } });
+	process.exit(1);
+}
+if (process.env.FAKE_MODE === "cooldown-401" || process.env.FAKE_MODE === "retried-429-401") {
+	process.stderr.write("unexpected status 401 Unauthorized: Missing bearer or basic authentication in header\\n");
+	const message = process.env.FAKE_MODE === "cooldown-401"
+		? 'unexpected status 429 Too Many Requests: {"error":{"code":"model_cooldown","message":"All credentials for model m are cooling down","reset_time":"65h14m10s"}}'
+		: "exceeded retry limit, last status: 429 Too Many Requests";
+	event({ type: "turn.failed", error: { message } });
 	process.exit(1);
 }
 if (process.env.FAKE_MODE === "retried-429") {
@@ -811,6 +826,23 @@ posix("a routed codex run that gives up on a 429 only on stderr ends limited", a
 	expect(result.code).toBe(3);
 	expect(result.stdout).toBe("session thread-1\noutcome limited\n");
 });
+
+posix.each([
+	["cooldown-401", 3, "limited"],
+	["retried-429-401", 4, "logged-out"],
+	["cooldown-then-401", 4, "logged-out"],
+] as const)(
+	"a routed codex turn's explicit cooldown outranks a credential error, and a bare 429 does not (%s)",
+	async (mode, code, outcome) => {
+		const s = await managed();
+		stubEnv("OPENAI_BASE_URL", undefined);
+		codexConfig(PROVIDER);
+		stubEnv("FAKE_MODE", mode);
+		const result = await turn("agent", "start", ...launch("codex"), s.worktree, "go");
+		expect(result.code).toBe(code);
+		expect(result.stdout).toContain(`outcome ${outcome}\n`);
+	},
+);
 
 posix("a routed codex turn that reconnects still finishes", async () => {
 	const s = await managed();

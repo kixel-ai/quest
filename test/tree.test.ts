@@ -816,7 +816,7 @@ describe("audits", () => {
 	test("a quest names one shipped audit, and the root skips others", () => {
 		tree()
 			.append("quest/m0/epic/one.md", audit("deps"))
-			.append("quest/README.md", skipped("tree - nothing to audit yet"))
+			.append("quest/README.md", skipped("code - nothing to audit yet"))
 			.accepts();
 	});
 
@@ -824,7 +824,7 @@ describe("audits", () => {
 		tree()
 			.append("quest/m0/epic/one.md", audit("dep"))
 			.rejects(
-				"one.md:9: '## Audit' item must be the name of an audit quest ships (tree, deps, code, cost, ci, docs, tests, instructions, invariants)",
+				"one.md:9: '## Audit' item must be the name of an audit quest ships (deps, code, cost, ci, docs, instructions, invariants)",
 			);
 		tree()
 			.append("quest/README.md", skipped("perf - not shipped"))
@@ -841,7 +841,7 @@ describe("audits", () => {
 	});
 
 	test("an Audit section names one audit", () => {
-		tree().append("quest/m0/epic/one.md", audit("deps", "tree")).rejects("'## Audit' names one audit");
+		tree().append("quest/m0/epic/one.md", audit("deps", "code")).rejects("'## Audit' names one audit");
 		tree().append("quest/m0/epic/one.md", "\n## Audit\n").rejects("'## Audit' is empty");
 	});
 

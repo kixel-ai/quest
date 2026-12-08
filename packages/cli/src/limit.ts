@@ -44,13 +44,13 @@ const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "
  * When Codex's usage limit resets, in epoch milliseconds, from its "Try again
  * at 3:15 PM." (a reset later today) or "Try again at Nov 5th, 2026 3:15 PM.",
  * or null when the message names none. Codex prints the local time, read here
- * in the same time zone, since both run with the user's environment.
+ * in the same time zone, since both run with the user's environment; else a CLIProxyAPI cooldown's reset.
  */
 export function codexReset(message: string, now: Date): number | null {
 	const match = /try again at (?:([a-z]{3}) (\d{1,2})(?:st|nd|rd|th), (\d{4}) )?(\d{1,2}):(\d{2}) ([ap]m)\b/i.exec(
 		message,
 	);
-	if (match === null) return null;
+	if (match === null) return proxyReset(message, now);
 	const [, month, day, year, hour, minute, half] = match;
 	const index = month === undefined ? now.getMonth() : MONTHS.indexOf(month.toLowerCase());
 	if (index < 0) return null;
@@ -62,6 +62,18 @@ export function codexReset(message: string, now: Date): number | null {
 		Number(minute),
 	);
 	return date.getTime();
+}
+
+/**
+ * When a CLIProxyAPI cooldown ends, in epoch milliseconds: `now` plus the delay its 429 body names, as
+ * `"reset_time":"65h14m10s"` or `"reset_seconds":81`, JSON-escaped or not as the CLI quotes the body, or null when it
+ * names none.
+ */
+function proxyReset(message: string, now: Date): number | null {
+	const delay = /\\?"reset_time\\?"\s*:\s*\\?"([^"\\]+)/.exec(message)?.[1];
+	const seconds = /\\?"reset_seconds\\?"\s*:\s*(\d+(?:\.\d+)?)\b/.exec(message)?.[1];
+	const ms = delay !== undefined ? goDuration(delay) : seconds !== undefined ? Number(seconds) * 1000 : null;
+	return ms === null ? null : now.getTime() + ms;
 }
 
 /**
@@ -82,9 +94,15 @@ export function agyReset(message: string, now: Date): number | null {
 	const stamp = Date.parse(/\bquotaResetTimeStamp:([^\s\]]+)/.exec(message)?.[1] ?? "");
 	if (!Number.isNaN(stamp)) return stamp;
 	const delay = /\b(?:quotaResetDelay|retryDelay):([^\s\]]+)/.exec(message)?.[1];
-	if (delay === undefined || !GO_DURATION.test(delay)) return null;
+	const ms = delay === undefined ? null : goDuration(delay);
+	return ms === null ? null : now.getTime() + ms;
+}
+
+/** A Go duration in milliseconds, or null when `delay` is not one. */
+function goDuration(delay: string): number | null {
+	if (!GO_DURATION.test(delay)) return null;
 	let ms = 0;
 	for (const [, amount, unit] of delay.matchAll(/(\d+(?:\.\d+)?)(ns|us|µs|ms|h|m|s)/g))
 		ms += Number(amount) * GO_UNITS[unit!]!;
-	return now.getTime() + ms;
+	return ms;
 }

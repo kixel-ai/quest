@@ -356,7 +356,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"quest.toml or a path [repo] invalidate_all matches selects every test of the tier, and one to " +
 				"flake.nix, flake.lock, or a path [repo] shell matches selects every Nix task. The tiers are pr, " +
 				"gate, nightly, and release-gate, and a run of one includes the tiers before it. --only selects the " +
-				"named tests or setup steps whatever their tier or the change. A selected task also runs every task it " +
+				"named tests or setup steps whatever their tier or the change, though the change still picks a workspace " +
+				"task's units, and --all with it takes every unit. A selected task also runs every task it " +
 				"runs after.\n\n" +
 				"Each task runs its run script with bash -eo pipefail -c from the repository root, with QUEST_TIER, " +
 				"QUEST_BASE (the merge base, unless --all), and its environment table exported. A Nix task needs " +
@@ -383,7 +384,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				'A task with workspace = "cargo" has a unit per crate of the Cargo workspace at the repository root, ' +
 				"which cargo metadata --locked --all-features lists, less those exclude_units patterns such as " +
 				"*-fuzz match. A change selects the crates whose files it touches, with the crates depending on " +
-				"them, a crate's own benches/, and examples, tests, or binaries outside its directory, reaching it alone, unless --all, --only, or a change to " +
+				"them, a crate's own benches/, and examples, tests, or binaries outside its directory, reaching it alone, under --only too, unless --all or a change to " +
 				"quest.toml, invalidate_all, the dev shell (flake.nix, flake.lock, or a [repo] shell path), or the root " +
 				"Cargo.toml or Cargo.lock takes every crate, as does a task " +
 				"another task runs after or that a change reaches through a task it runs after. Each crate takes " +
@@ -432,7 +433,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.addOption(new Option("--all", "Run every test of the tier, whatever changed").conflicts("base"))
 		.option(
 			"--only <task>",
-			"Run this test or setup step whatever its tier or the change (repeatable)",
+			"Run this test or setup step whatever its tier or the change, which still picks a workspace task's units (repeatable)",
 			(value: string, previous: string[]) => [...previous, value],
 			[],
 		)

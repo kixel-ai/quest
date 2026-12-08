@@ -224,29 +224,25 @@ Quest ships a pack of audits every repository runs once per milestone:
 
 ```console
 $ quest audit
-tree - [M] Audit the quest tree
 deps - [M] Audit dependencies
 code - [L] Audit the code
 cost - [L] Audit build and CI cost
 ci - [M] Audit scheduled CI and cold builds
 docs - [M] Audit the docs
-tests - [M] Audit test coverage
 instructions - [XL] Audit agent instructions
 invariants - [L] Audit invariants
 ```
 
-`tree` finds quests that disagree, conflict, sit in the wrong milestone, or
-plan stale work; `deps` reviews new releases, upstream health, held-back
-majors, and dependencies worth dropping; `code` deletes dead code, simplifies
-overbuilt code, and prunes stale lint suppressions; `cost` weighs each other CI
-job, gate step, test, build second, and artifact byte against what it earns; `ci`
-trims nightly, release-gate, and dispatched jobs to essential signal and fixes
-every cold build a cache should cover; `docs`
-checks claims, examples, links, and exports against the code; `tests`
-finds untested behavior and tests CI never runs; `invariants` checks the
-assumptions whose violation would cost the most; and `instructions` cuts,
-consolidates, and rewrites the files agents load against each harness's and
-model's official guidance and how agents followed them. `quest audit <name>` prints
+`deps` reviews new releases, upstream health, held-back majors, and
+dependencies worth dropping; `code` deletes dead code, simplifies overbuilt
+code, and prunes stale lint suppressions; `cost` weighs each other CI job, gate
+step, test, build second, and artifact byte against what it earns; `ci` trims
+nightly, release-gate, and dispatched jobs to essential signal and fixes every
+cold build a cache should cover; `docs` checks claims, examples, links, and
+exports against the code; `invariants` checks the assumptions whose violation
+would cost the most; and `instructions` cuts, consolidates, and rewrites the
+files agents load against each harness's and model's official guidance and how
+agents followed them. `quest audit <name>` prints
 what one checks, what each finding becomes, and how its run plans the next
 one.
 
@@ -286,8 +282,9 @@ repository on its next run. To opt out, list the audit in the root
 ```
 
 `quest check` rejects an audit name Quest does not ship in either section
-(unless `--no-stubs`), a
-second name in one `## Audit`, and `## Skipped audits` outside the root.
+(unless `--no-stubs`; remove retired stubs via `quest rm` and drop their
+skip entries when upgrading Quest), a second name in one `## Audit`, and
+`## Skipped audits` outside the root.
 
 ## Find what waits on you
 
@@ -1812,6 +1809,7 @@ quest test                                 # this host's pr tests the branch aff
 quest test --tier gate --fail-fast         # the merge gate
 quest test --tier nightly --all            # every nightly test for this host
 quest test --only test                     # one test, whatever its tier
+quest test --only test --all               # every unit of a workspace test
 quest test --no-cache                      # run every test, taking no cached pass
 quest test --tier gate --query --os linux --os macos   # a runner's matrix
 ```
@@ -1825,7 +1823,7 @@ depend on an affected test or setup step through `after`, as long as it
 survives the exclusions of each one along the chain in the selected tier and
 platform. With `paths = []`, `inputs` and affected producers can still select
 a test. `--only` selects the named tests or setup steps and their
-prerequisites. A change to `quest.toml` itself, or to a path `invalidate_all`
+prerequisites, though the change still picks a workspace task's units. A change to `quest.toml` itself, or to a path `invalidate_all`
 matches, runs every test of the tier. A change to `flake.nix`, `flake.lock`, or
 a path `[repo] shell` matches runs every Nix test and setup step, and what runs
 after them, though only those whose own `paths` or `inputs` match it read its
@@ -2019,8 +2017,8 @@ dependencies count.
 A change selects the crates it reaches: those whose files it touches, and the
 crates that depend on them. A crate's own `benches/`, and examples, tests, or
 binaries whose source lies outside its directory (such as
-`test/interop/clients/rust/`), reach that crate alone. `--all`, `--only`, and a
-change to `quest.toml`, an `invalidate_all` path, the dev shell (`flake.nix`,
+`test/interop/clients/rust/`), reach that crate alone, under `--only` too.
+`--all` and a change to `quest.toml`, an `invalidate_all` path, the dev shell (`flake.nix`,
 `flake.lock`, or a `[repo] shell` path), or the root `Cargo.toml` or
 `Cargo.lock` take every crate, whose digests then tell which ones changed. So
 does a task another task runs after, which needs all its work, and a task a
@@ -3223,7 +3221,7 @@ latest upload, since one sender sends a session's uploads in order. The type is
   `/quest-grill`, `/quest-delete`, `/quest-export`), implementing
   (`/quest-start`), iterating (`/quest-iterate`), reviewing (`/quest-review`),
   advising (`/quest-advice`), merging (`/quest-merge`, `/quest-complete`), or coordinating (`/quest-run`,
-  `/quest-finish`, `/quest-spawn`). Without one, a sub-agent takes its parent's role unless that
+  `/quest-finish`, `/quest-yolo`, `/quest-spawn`). Without one, a sub-agent takes its parent's role unless that
   is coordinating; a session on its sub-agents' PRs only is coordinating; one
   on a `quest-plan/`, `quest-recurring/`, or `quest-import/`
   branch is planning; one that ran `/quest-brainstorm` without a later role-bearing skill is planning unless it opened a non-planning PR itself; and the rest are implementing when their first request
@@ -3990,13 +3988,14 @@ arrives with the guide sections and other skills it builds on, in one call:
 | --- | --- |
 | `quest-brainstorm` | Review the current code and quest tree (or a focused topic) for missing product needs, deletions, state-of-the-art ideas, and bold spikes before planning. |
 | `quest-plan` | Ask the questions that turn an idea into scoped quests, including recurring ones whose finishing PR creates the next run. |
-| `quest-import` | Adversarially triage open GitHub issues without the `quest` label with one question per issue, batched into multi-question dialogs (maintainers only): close what isn't worth fixing, inline-fix changes too small for a quest, or plan the keepers into labeled quests. |
+| `quest-import` | Adversarially triage open GitHub issues without the `quest` label with one compact question per issue, batching internal issues into multi-question dialogs and flagging external or unconfirmed-author issues in their own single-issue calls (maintainers only): close what isn't worth fixing, inline-fix changes too small for a quest, or plan the keepers into labeled quests. |
 | `quest-start` | Claim a ready quest, complete it, and open a PR. |
 | `quest-iterate` | Iterate on an open PR to settle its open decisions, fix CI and review findings, and push. |
 | `quest-review` | Review a PR's branch locally with a model no weaker than its latest writer, then mark it ready for review. |
 | `quest-advice` | [Ask a stronger model for advice](#ask-for-advice) on a PR decision or a stuck branch. |
 | `quest-merge` | Queue a PR to land (maintainers only), running `quest-iterate` first when it needs work. |
 | `quest-run` | Orchestrate a project from one session: triage untagged issues (maintainers only, via Neon High when available), start ready quests, take PRs to merge (maintainers only), and settle what quests and drafts wait on you, in a loop until only your decisions remain. A filter such as `m0`, or `prs` to start none, narrows only which quests start (and `prs` skips issue triage); PR work always covers every open PR. |
+| `quest-yolo` | Run `quest-run` with `/quest-start`, `/quest-iterate`, and `/quest-review` workers spread across this machine and reachable T3 linked environments, matching `## Hosts` OS constraints and each host's models while keeping triage, questions, and merges local. Arguments matching a linked environment's label limit which remote hosts join alongside local, and remaining arguments act as `quest-run`'s quest filter. |
 | `quest-finish` | Wind down a `quest-run`: start no quests, let running agents finish, and still take ready PRs to merge. |
 | `quest-afk` | Keep a session such as `quest-run` going while you are away: it starts quests and fixes CI and clear defects, but takes no decision, `--accept`, or merge pick of its own, queues each for you to answer when you return, and still carries out the merge picks you gave, while `quest-run`'s standing pick waits for your return; `afk soon` asks pending questions in one batch before you leave. |
 
