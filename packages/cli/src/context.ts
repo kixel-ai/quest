@@ -93,7 +93,15 @@ const DOCS_EXTS = new Set([".md", ".mdx"]);
 const HOOKS_DIR = /(^|\/)\.githooks\//;
 const PERF_PATH = /(^|\/)(benches|benchmarks)\/|[^/][._-]bench\.[^/]+$/i;
 const PERF_COMMANDS = new Set(["hyperfine", "perf", "flamegraph"]);
-const PROMPTING_FILES = new Set(["AGENTS.md", "CLAUDE.md", "REVIEW.md", "CONTRIBUTING.md", "CONTEXT.md", "SKILL.md"]);
+const PROMPTING_FILES = new Set([
+	"AGENTS.md",
+	"AGENTS.override.md",
+	"CLAUDE.md",
+	"REVIEW.md",
+	"CONTRIBUTING.md",
+	"CONTEXT.md",
+	"SKILL.md",
+]);
 const PROMPTING_DIR =
 	/(^|\/)(\.(claude|agents)\/(rules|repo-rules|skills|agents|commands)|assets\/(skills|context|audits))\//;
 
