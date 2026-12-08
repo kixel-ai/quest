@@ -33,5 +33,4 @@ Tests: integration tests against throwaway ClickHouse (`packages/server/test/cli
 ## Related
 
 - [Pivot kixel.quest to a ClickHouse visibility and metrics layer](/quest/m0/visibility/README.md) - visibility architecture and no-alert-hub boundary
-- [Add CLI-to-server wire-skew check and end-to-end ClickHouse/cache gate smoke test](/quest/m1/server-wire-skew-and-e2e.md) - pre-merge wire-contract companion
 - [Opt-in host metrics and cache CPU-savings telemetry](/quest/m1/host-metrics/README.md) - host cache counters read by `/api/health`
