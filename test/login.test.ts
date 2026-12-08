@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -200,12 +199,7 @@ test("setup declines while a token collection is still in flight and the new tok
 	deps.sleep = async () => server.approve();
 	deps.fetch = async (input, init) => {
 		if (new URL(String(input)).pathname === "/login/token") {
-			const result = spawnSync(
-				process.execPath,
-				["--no-env-file", "packages/cli/src/bin.ts", "setup", "--no-transcripts"],
-				{ env, encoding: "utf8", timeout: 2_000 },
-			);
-			expect(result.status, result.error?.message ?? result.stderr).toBe(0);
+			await setupTelemetry({ transcripts: false }, { env, say: () => {} });
 			expect(loginFor(KIXEL, env)).toMatchObject({ token: null, transcripts: false });
 			// Another host's decline lock cannot block saving the replacement token.
 			const lock = join(dirname(tokensPath(env)), "transcript-declines.json.lock");
