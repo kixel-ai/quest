@@ -19,6 +19,7 @@ import { beforeEach, expect, test, vi } from "bun:test";
 
 import { admission } from "../packages/cli/src/admission";
 import {
+	agentHeld,
 	boundedLines,
 	runAgent,
 	runTurn,
@@ -482,6 +483,75 @@ test("start runs claude with every launch setting on its own login", async () =>
 	expect(result.stdout).toBe(`session ${session}\noutcome finished\n\ndone\n`);
 });
 
+test("start --quest queues /quest-start for each quest in the given order, each in its own worktree at origin's default branch", async () => {
+	const s = setup();
+	stubEnv("QUEST_WORKTREE_HOME", join(s.runtime, "worktrees"));
+	const git = (...args: string[]) =>
+		execFileSync(
+			"git",
+			["-C", s.worktree, "-c", "user.name=Fixture", "-c", "user.email=fixture@localhost", ...args],
+			{
+				encoding: "utf8",
+			},
+		).trim();
+	for (const path of ["quest/m10/c.md", "quest/m9/b.md", "quest/m9/a.md"]) {
+		mkdirSync(join(s.worktree, path, ".."), { recursive: true });
+		writeFileSync(join(s.worktree, path), "# [S] Quest\n\n## Goal\n\nWork.\n");
+	}
+	writeFileSync(join(s.worktree, ".gitignore"), ".worktrees/\n");
+	git("add", ".");
+	git("commit", "-qm", "quests");
+	git("update-ref", "refs/remotes/origin/main", "HEAD");
+	git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+	const base = git("rev-parse", "HEAD");
+	git("commit", "-q", "--allow-empty", "-m", "local only");
+
+	const quests = ["quest/m10/c.md", "quest/m9/b.md", "quest/m9/a.md"];
+	const refused = await quest(
+		"--root",
+		s.worktree,
+		"agent",
+		"start",
+		...launch("claude"),
+		"--quest",
+		"quest/m9/missing.md",
+	);
+	expect(refused.code).toBe(2);
+	const started = await quest(
+		"--root",
+		s.worktree,
+		"agent",
+		"start",
+		...launch("claude"),
+		"--size",
+		"S",
+		...quests.flatMap((path) => ["--quest", path]),
+	);
+	expect(started.code).toBe(0);
+	const lines = started.stdout.trim().split("\n");
+	expect(lines.map((line) => line.split(": ")[0])).toEqual(quests);
+	const worktrees = lines.map((line) => /`quest agent wait (.+)` reports/.exec(line)![1]!.replace(/^'|'$/g, ""));
+	for (const worktree of worktrees) {
+		expect((await quest("agent", "wait", worktree)).code).toBe(0);
+		expect(
+			execFileSync("git", ["-C", worktree, "rev-parse", "HEAD"], {
+				encoding: "utf8",
+			}).trim(),
+		).toBe(base);
+	}
+	const prompts = Object.fromEntries(s.calls().map((call) => [realpathSync(call.cwd as string), call.stdin]));
+	expect(prompts).toEqual(
+		Object.fromEntries(
+			worktrees.map((worktree, i) => [realpathSync(worktree), `/quest-start ${lines[i]!.split(": ")[0]}`]),
+		),
+	);
+	expect(new Set(worktrees).size).toBe(3);
+	// A quest whose checkout exists keeps its work; start in it by path instead.
+	const again = await quest("--root", s.worktree, "agent", "start", ...launch("claude"), "--quest", "quest/m9/a.md");
+	expect(again.code).toBe(2);
+	expect(again.stderr).toContain("a checkout for this quest already exists");
+});
+
 test("a launch that died leaves no record that blocks the next launch", async () => {
 	const s = setup();
 	const dir = spawnDirectory(join(s.runtime, "quest", "agent"), s.worktree);
@@ -602,6 +672,47 @@ posix("codex runs on its own login and reports its thread, last message, limit, 
 	expect(loggedOut.code).toBe(4);
 	expect(loggedOut.stdout).toContain("outcome logged-out\n");
 	expect(loggedOut.stderr).toBe("quest: codex is logged out; run `codex login`\n");
+});
+
+test("only a queued or running turn holds its checkout, and wait reports a finished turn once the checkout is gone", async () => {
+	const s = setup();
+	const sub = join(s.worktree, "sub");
+	mkdirSync(sub);
+	const { ready } = await sleeping();
+	const running = turn("agent", "start", ...launch("claude"), sub, "go");
+	await ready;
+	// A turn below the checkout's root holds the checkout.
+	expect(agentHeld(s.worktree)).toBe(true);
+	await quest("agent", "stop", sub);
+	await running;
+	expect(agentHeld(s.worktree)).toBe(false);
+
+	stubEnv("FAKE_MODE", undefined);
+	expect((await turn("agent", "start", ...launch("claude"), s.worktree, "go")).code).toBe(0);
+	expect(agentHeld(s.worktree)).toBe(false);
+	expect(agentHeld(join(s.worktree, "gone"))).toBe(false);
+	rmSync(s.worktree, { recursive: true, force: true });
+	const waited = await quest("agent", "wait", s.worktree);
+	expect(waited.code).toBe(0);
+	expect(waited.stdout).toMatch(/^session \S+\noutcome finished\n\ndone\n$/);
+});
+
+posix("claude starts below a nested quest root supervised in its registered checkout", async () => {
+	const s = await managed();
+	const sub = join(s.worktree, "sub");
+	mkdirSync(sub);
+	expect((await turn("agent", "start", ...launch("claude"), sub, "go")).code).toBe(0);
+	expect(realpathSync(s.calls()[0].cwd as string)).toBe(realpathSync(sub));
+	// Supervision released the checkout once the turn ended.
+	expect(s.worktrees.status().records.find((record) => record.id === s.record.id)?.phase).toBe("released");
+});
+
+posix("codex starts below a nested quest root in its registered checkout", async () => {
+	const s = await managed();
+	const sub = join(s.worktree, "sub");
+	mkdirSync(sub);
+	expect((await turn("agent", "start", ...launch("codex"), sub, "go")).code).toBe(0);
+	expect(realpathSync(s.calls()[0].cwd as string)).toBe(realpathSync(sub));
 });
 
 test("stop ends a live agent, which reports it as stopped", async () => {
