@@ -61,8 +61,8 @@ export interface RecordInput {
 	emit?: Set<Session>;
 	/** The window's start, epoch ms: a person's wait that ended before it, like a logged one, is left out. */
 	since: number;
-	/** What `quest` routed a session on this host for, or null; by default, none. */
-	routing?: (harness: string, session: string) => Routing | null;
+	/** What `quest` routed a session for, as the host that ran it kept it, or null; by default, none. */
+	routing?: (session: Session) => Routing | null;
 	/** The version of the `quest` whose rules a session ran under; by default, `unknown`. */
 	rulesVersion?: (session: Session) => string;
 	/** Where a session started, or null when its start is unknown. */
@@ -237,7 +237,7 @@ export function buildRecords(input: RecordInput): Map<Session, SessionRecord> {
 						? []
 						: null,
 			split: null,
-			routing: s.host === null && s.id !== null ? (input.routing?.(s.harness, s.id) ?? null) : null,
+			routing: input.routing?.(s) ?? null,
 			rulesVersion: input.rulesVersion?.(s) ?? "unknown",
 		});
 	}

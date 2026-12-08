@@ -99,6 +99,7 @@ import { type Report, fixHeadings, fixLinks, moveQuest, removeQuest } from "./mo
 import { BinaryFile, type ResolveOptions, resolveFile } from "./resolve";
 import {
 	ARM_NAMES,
+	armEntry,
 	type Arm,
 	CLASSIFIERS,
 	COHORTS,
@@ -168,7 +169,7 @@ import { CONTEXT_PACKS, contextPack, contextPacks, discoverRules, ruleBodies } f
 import { type Terminal, Theme } from "./theme";
 import { type Snapshot, checkout, collect, load, snapshot, under } from "./tree";
 import { pullFileLines, statusLines, viewLines } from "./status";
-import { implementerLine, sessionWriter } from "./implementer";
+import { implementerLine, invokingSession, sessionWriter } from "./implementer";
 import { type Fork, TOKEN_MAX_MISSING, daysBefore, runTokenMax, usage, usageDependencies, usageLines } from "./usage";
 import { waitForActivity, WaitTimeout } from "./wait";
 import { version } from "./version";
@@ -177,6 +178,7 @@ import { OWN_MERGE, OWN_REVIEW, runsFromCheckout, runsFromHead } from "./own-bui
 import { HOOK_EVENTS, claudeHook } from "./worktree-hook";
 import { QUERY_TOKEN, SCHEMA_SQL, SERVER_URL, query } from "./query";
 import { ciPost } from "./ci-post";
+import { iterateEntry, knownWriters, readPullWriters } from "./writers";
 
 /** Where the command writes; the process streams, or a buffer under test. */
 export interface Output {
@@ -787,7 +789,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"entries that run the quest (quest models --role lists them), which quest agent start --size records. While a writer A/B runs, arm is A or B for " +
 				"a code quest of a size that runs one, cohort names the A/B's cohort beside an arm, " +
 				"and models opens with that arm's entry; the agent that runs it " +
-				"records the arm and cohort on its Implementer line.\n\n" +
+				"records the arm and cohort with quest records route.\n\n" +
 				"--unclaimed ranks the fetched upstream default branch's tree instead of the checkout, then drops " +
 				"quests someone holds: a quest branch upstream, or an open PR from that branch in any repository. A " +
 				"branch whose tip is a merged PR's head holds nothing, as quest start --help counts merged; any other closed, " +
@@ -2022,8 +2024,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"iterate continues a PR on its role's list's first entry that can run, whichever model wrote it, passing over " +
 				"a writer at its usage limit." +
 				armsText +
-				" An iterate on a PR whose first Implementer line names a running arm tries the model and effort that " +
-				"line records first; --arm with --cohort prints that arm's entry for the cohort's enrollment size " +
+				" An iterate on a PR whose first armed writer ran a running cohort tries that arm's entry first, as " +
+				"quest writer prints it; --arm with --cohort prints that arm's entry for the cohort's enrollment size " +
 				"regardless of the <size> passed, and refuses a cohort that has ended. Prints harness, model, and effort per line, tab-separated; " +
 				"--json prints an array of {harness, model, effort} objects.",
 		)
@@ -2033,12 +2035,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				.choices(MODEL_ROLES)
 				.default("code"),
 		)
-		.addOption(
-			new Option("--arm <arm>", "Print only this writer A/B arm's entry, the PR's first Implementer's").choices(
-				ARM_NAMES,
-			),
-		)
-		.option("--cohort <cohort>", "The writer A/B cohort the PR's first Implementer line names, with --arm")
+		.addOption(new Option("--arm <arm>", "Print only this writer A/B arm's entry").choices(ARM_NAMES))
+		.option("--cohort <cohort>", "The writer A/B cohort of --arm")
 		.option("--json", "Print a JSON array")
 		.action((size: Size, options: { role: ModelRole; arm?: Arm; cohort?: string; json?: boolean }) => {
 			if ((options.arm === undefined) !== (options.cohort === undefined))
@@ -2053,16 +2051,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			} else {
 				entries = WRITERS[size];
 				if (options.arm !== undefined) {
-					const earlier = "an iterate on a PR an earlier arm wrote runs its size's first entry that can run";
-					const found = COHORTS.find((each) => each.cohort === options.cohort);
-					if (!found) {
-						const running =
-							COHORTS.length === 0
-								? "no writer A/B is running"
-								: `the writer A/B runs ${COHORTS.map((each) => each.cohort).join(", ")}`;
-						throw new UsageError(`cohort ${options.cohort} has ended, ${running}; ${earlier}`);
-					}
-					entries = [found.arms[options.arm]];
+					const entry = armEntry(options.arm, options.cohort!);
+					if (typeof entry === "string") throw new UsageError(entry);
+					entries = [entry];
 				}
 			}
 			if (options.json) print(JSON.stringify(entries));
@@ -2075,21 +2066,50 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.description(
 			"Print the `Implementer: <harness>, <model>, <effort>` line for a PR's ## Models record, naming the " +
 				"running agent session's model and effort with the most spend so far, as token-max prices its transcript " +
-				"on this host, or the routed entry when running in Antigravity. The session is the one CLAUDE_CODE_SESSION_ID, CODEX_THREAD_ID, or ANTIGRAVITY_CONVERSATION_ID names; when Claude/Codex and a " +
-				"Claude Code session's sub-agents, whose commands carry its ID, name several, it is the one whose " +
-				"transcript holds this command's shell call still waiting on its result. The effort comes from the " +
+				"on this host, or the routed entry when running in Antigravity. In Claude Code, quest's PreToolUse hook names the session or sub-agent running a " +
+				"standalone call, since a sub-agent's commands carry its parent's CLAUDE_CODE_SESSION_ID; elsewhere " +
+				"CODEX_THREAD_ID names the Codex thread, else ANTIGRAVITY_CONVERSATION_ID the Antigravity conversation. The effort comes from the " +
 				"transcript, not CLAUDE_EFFORT, which keeps the startup value after /effort. Fails outside an agent " +
-				"session, without token-max, when it cannot tell which session runs it, and when the session's spend " +
-				"records no model or effort; the agent then writes the line itself, with unknown for what the session " +
-				"does not report.",
+				"session, in a Claude Code session the hook did not name (which a Codex thread a Claude Code session started, or a Claude Code worker a Codex thread started, cannot be told from, as each inherits the other's variable), without token-max, and when the session's " +
+				"spend records no model or effort; the agent then writes the line itself, with unknown for what the " +
+				"session does not report.",
 		)
-		.action(() => {
-			const writer = sessionWriter({
+		.addOption(new Option("--claude-session <id>").argParser(nonEmpty).hideHelp())
+		.action((options: { claudeSession?: string }) => {
+			const writer = sessionWriter(invokingSession(process.env, options.claudeSession), {
 				env: process.env,
 				home: homedir(),
 				sessions: (since) => runTokenMax(since, []),
 			});
 			print(implementerLine(writer));
+		});
+
+	program
+		.command("writer")
+		.summary("Print the writer A/B arm entry an iterate of an armed PR runs, as Kixel Quest records it")
+		.description(
+			"Print the writer A/B arm's entry an iterate of <size> on <pr> runs while the cohort the PR's first armed " +
+				"implementing or iterating session ran still runs, at the cohort's enrollment size whatever <size> is, " +
+				"as after a resize, as Kixel Quest's ClickHouse records the PR's sessions, read through " +
+				`the visibility server ${SERVER_URL} names with the read-only token in ${QUERY_TOKEN}. Fails when Kixel ` +
+				"Quest records no writer for the PR or its writers ran no running arm; the coordinator then runs the " +
+				"first entry of quest models <size> that can run. Prints harness, model, effort, arm, and cohort, " +
+				"tab-separated; --json prints one {harness, model, effort, arm, cohort} object.",
+		)
+		.argument("<pr>", PR_ARGUMENT)
+		.addArgument(new Argument("<size>", "The iterate's size").choices(SIZES))
+		.option("--json", "Print one JSON object")
+		.action((value: string, _size: Size, options: { json?: boolean }) => {
+			const pull = pullRequest(value, root());
+			const work = readPullWriters(pull, { env: process.env, fetch }).then((writers) => {
+				if (writers === null)
+					throw new Error(`Kixel Quest records no writer for ${pull.owner}/${pull.repo}#${pull.number}`);
+				return iterateEntry(writers);
+			});
+			settle(work, (entry) => {
+				if (options.json) print(JSON.stringify(entry));
+				else print([entry.harness, entry.model, entry.effort, entry.arm, entry.cohort].join("\t"));
+			});
 		});
 
 	program
@@ -2125,7 +2145,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"review thread it opens or a [P<n>] line in its review body, and its first answer's first word takes or " +
 				"declines it. Rollups follow: spend by size, role, harness, model, and " +
 				"effort, accuracy by size and implementer, summing each branch's tallies but the shadow's once, where an Implementer line's own size, as (iterate, XS), wins " +
-				"over the PR's, with its writing cost over the merged PRs it was found on, the writer A/B by size, cohort, and arm, counting a sized PR under the arm, cohort, writer, effort, and advisor its first Implementer line names, with how many a later writer continued off the arm, and with first-round findings, the 7-day escape rate among PRs old enough to judge, and all roles' spend. Mean cost per merged PR covers the PRs with sessions and includes any observed spend on their merged fixes, divided evenly among the existing PRs each fix names as culprits. Then come local reviewers by size, harness, model, effort, and shadow or second, with their " +
+				"over the PR's, with its writing cost over the merged PRs it was found on, the writer A/B by size, cohort, and arm, counting a sized PR under the arm, cohort, writer, effort, and advisor its first Implementer line or, after those, writing session's routing on this host or an --ssh host names, with how many a later writer continued off the arm (on a PR with no Implementer line, an unrouted top writing session counts as one), and with first-round findings, the 7-day escape rate among PRs old enough to judge, and all roles' spend. Mean cost per merged PR covers the PRs with sessions and includes any observed spend on their merged fixes, divided evenly among the existing PRs each fix names as culprits. Then come local reviewers by size, harness, model, effort, and shadow or second, with their " +
 				"tallies and reviewing cost per PR, each risk tier's PRs, merged PRs, tiers a reviewer raised, tiers the maintainer overrode, PRs a later one fixed, and time waited on a person, the same over the merged PRs each low path covers (the built-in quest/ and the default branch's RISK.md ## Low list, whose PRs' changed paths it reads from GitHub), with how many were low, naming merged PRs whose file list GitHub cut short, each online reviewer's coverage and findings over the merged PRs, and each breakage a merged PR in the window names under ## Caused by: its culprit's tier, size, writers, and local reviewers, read from GitHub when older than the window (unread culprit PRs are listed), who found it and the incident it closes when the line ends with (found by check|reviewer|queue|canary|person|customer; replaces <PR URL>; incident <id>), any part alone allowed, and how long after the culprit merged the fix opened, then the decisions this host's sessions in the repository put to a person in the window, by rules version, category, role, harness, model, effort, and writer arm: how many were asked and on how many PRs, how many answered against a recommendation agreed with it, with the 95% Wilson interval of that rate, how many took another option or were typed instead, and the median time to answer, each decision counted on the PR it was answered on, and the sessions whose transcripts it could not read for them. Each PR merged since --since and at least 7 or 28 days ago says whether a fix naming it opened within that many days of its merge, counting merged fixes from their bodies at merge and open fixes from authors who can push to the base. An explicit replaces link adopts a closed fix's opening, and a shared incident or claims in a closed fix's body need an author who can push. Without token-max on PATH, it says how to install it and reports the PRs' records alone. " +
 				"--json prints the same report as one object.\n\n" +
 				"Uses GH_TOKEN, GITHUB_TOKEN, or gh auth token. Exits 0 when done, 2 for invalid arguments, and 1 for " +
@@ -2341,7 +2361,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"repository reads a PR opened on that branch, until its transcript is gone. A Kixel Quest that " +
 				"refuses the token (401 or 403) is sent nothing more with that token. If ingest refuses its token, the production Worker backlog stays queued until the token changes. Other failures keep the " +
 				"sessions queued for the first records pass after the backoff. Backoff starts at one minute and doubles up to six hours. The next " +
-				"stop hook says so once. After a repository's records, it posts the decisions its sessions put to a person to /decisions as {\"decisions\": [...]}, each answer to a blocking question in a transcript on this host with its category, how it compared with the recommendation, its answer time, the PR its branch headed then, that PR's Waiting depth and writer arm from its body as it stood then, and the version of the quest that queued its stop, each kept as first sent, and never the question's words or option labels. A 5xx or 429 retries them with the records; any other refusal, or a transcript it cannot read for them, drops them, said once, without holding back the records. " +
+				"stop hook says so once. After a repository's records, it posts the decisions its sessions put to a person to /decisions as {\"decisions\": [...]}, each answer to a blocking question in a transcript on this host with its category, how it compared with the recommendation, its answer time, the PR its branch headed then, that PR's Waiting depth from its body as it stood then, a writing session's A/B arm and cohort from its routing, and the version of the quest that queued its stop, each kept as first sent, and never the question's words or option labels. A 5xx or 429 retries them with the records; any other refusal, or a transcript it cannot read for them, drops them, said once, without holding back the records. " +
 				"With transcript upload enabled for the signed-in origin, each sent session's gzipped " +
 				"transcript follows its record. It uploads again when it, the sign-in, or its repository changes. " +
 				"A record carries routing saved by quest records route, quest agent start --size, or quest review. Every 45 to 60 " +
@@ -2579,18 +2599,21 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 	};
 	program
 		.command("review")
-		.summary("Have a model no weaker than the latest writer review the committed branch, read-only")
+		.summary("Have a model no weaker than the PR's writers review the committed branch, read-only")
 		.description(
 			"Review the checkout's committed branch against its base with reviewers picked by its review level, never one " +
-				`weaker than the model that changed it last, which may review its own work. The level is the size, one step down for a low risk tier and one up for high, from XS to XL, moved one more down for a quarter of PRs and one up for another quarter, drawn from a hash of the PR so every round of it draws the same, which the report names on an explored line, and never lower than an earlier run on the same work reviewed at (the same PR, or a head descending from the one it reviewed, unless that PR merged and this is another), whatever a later head classifies at or an override says. Each level seats two reviewers of different families, one Codex and one Claude, with no fallback (harness, model, effort): ${reviewers}. ` +
+				`weaker than the models that wrote it, each of which may review its own work. The level is the size, one step down for a low risk tier and one up for high, from XS to XL, moved one more down for a quarter of PRs and one up for another quarter, drawn from a hash of the PR so every round of it draws the same, which the report names on an explored line, and never lower than an earlier run on the same work reviewed at (the same PR, or a head descending from the one it reviewed, unless that PR merged and this is another), whatever a later head classifies at or an override says. Each level seats two reviewers of different families, one Codex and one Claude, with no fallback (harness, model, effort): ${reviewers}. ` +
 				"A Git older than 2.41, which has no --attr-source to keep the head's .gitattributes from hiding its hunks from the classifier and reviewers, is a usage error, except under --accept. A reviewer that cannot run, as its CLI or provider reports before any " +
 				"finding is saved, fails the run as an outage: a CLI that is not installed, " +
 				"logged out, or has its login rejected, or sent to a gateway with no credential or one it cannot reach, or a model at its usage limit. " +
 				"The run's report names each that could not run and why. " +
 				"--exclude-model names each model to avoid, with every model weaker than it; without it, every model " +
-				"weaker than the latest writer is avoided, which only Sonnet is, than any other, " +
-				"so a reviewer is never weaker than the writer: the model the last Implementer line names in the `## Models` record of the body of the branch's open PR. " +
-				"When it names none or an `unknown` model, none is avoided. " +
+				"weaker than a writer is avoided, which only Sonnet is, than any other, " +
+				"so a reviewer is never weaker than a writer: every model the implementing and iterating sessions spent on, as " +
+				`Kixel Quest records them for the branch's open PR, read through /api/query when this host holds a read-only query token, in ${QUERY_TOKEN} or query.json as for quest query (a host without one reads none), ` +
+				"and the model of the latest turn of the agent session running the review, read from its transcript, since a writer reviewing the head it just pushed has not sent its record yet: " +
+				"the Claude Code session or sub-agent quest's hook names on a standalone call, else the Codex thread CODEX_THREAD_ID names when CLAUDE_CODE_SESSION_ID is unset. " +
+				"Outside an agent session, none is avoided; in a Claude Code session the hook did not name, the review fails. " +
 				"--harness names the only reviewer instead of the level's seats, at the model and effort of its first entry whose model is not avoided, and --model and " +
 				"--effort override that reviewer's, or without --harness, the first seat's, in place of the entry it names or else the first; a --model the list names, in any spelling such as openai/gpt-6.2-sol, runs on its own entry's harness and effort, passed to the CLI as given, and one it does not at --harness's first entry; a repository whose AGENTS.md names other reviewers " +
 				"passes them. A --harness run keeps the other reviewers' sessions for the next run of the pick, and refuses while one has findings to settle, as a run of the pick does while a reviewer only --harness runs has some. When a seat's model changes, as when a higher level seats another model or effort, its new session settles the open findings of the reviewer it replaces. The reviewers run at once, and the first to fail stops the others and fails the " +
@@ -2725,8 +2748,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"Before each send, a run that set a failing status checks that GitHub lists no quest review status of its diff (matched by its target URL) set after it, by GitHub's ascending status ids, and never overturns a newer one: " +
 				"one found before a send fails it unsent, keeping its outcomes. GitHub's listing can lag a write, so a read that does not yet list the run's own status is not itself a newer one; only a listed status with a higher id is. " +
 				"A passing run sets success once stored only while GitHub lists no quest review status on the head for any diff set after its failing one, checking again before GitHub is asked again after a rate limit; " +
-				"otherwise it leaves the status as it is, prints `; status superseded: <why>` and `next stop: a newer quest review of this head governs it; run quest status`, and exits 1. A malformed `## Models` field the round reads, such as a Size line naming no size or an " +
-				"Implementer line naming no model it can read, is a usage error, unless --size or --exclude-model replaces it. A reviewer " +
+				"otherwise it leaves the status as it is, prints `; status superseded: <why>` and `next stop: a newer quest review of this head governs it; run quest status`, and exits 1. A malformed `## Models` Size line the round reads, such as one naming no size, is a usage error, unless --size replaces it. A reviewer " +
 				"named with --harness, --model, or --effort that cannot run prints its own error, such as " +
 				"`error: <harness> hit its usage limit; resets <time>`, where <time> is the reset as an ISO 8601 UTC " +
 				"timestamp, or `unknown` when the CLI named none; otherwise it prints `error: too few level <level> " +
@@ -2747,7 +2769,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		)
 		.option(
 			"--exclude-model <model>",
-			"A model never picked to review it, with every model weaker than it, in place of avoiding models weaker than the PR's latest writer; repeat for each",
+			"A model never picked to review it, with every model weaker than it, in place of avoiding models weaker than the PR's writers; repeat for each",
 			(value: string, previous: string[] = []) => [...previous, value],
 		)
 		.addOption(
@@ -2774,6 +2796,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			"Accept the findings the head's last rounds left open, or a tiebreaker's hand-back of it, for the maintainer's reason, running no reviewer",
 		)
 		.option("--json", "Print one JSON object")
+		.addOption(new Option("--claude-session <id>").argParser(nonEmpty).hideHelp())
 		.action(
 			(options: {
 				base?: string;
@@ -2789,6 +2812,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				new?: boolean;
 				accept?: string;
 				json?: boolean;
+				claudeSession?: string;
 			}) => {
 				const accept = options.accept?.replace(/\s+/g, " ").trim();
 				if (accept === "") throw new UsageError("--accept needs the maintainer's reason");
@@ -2854,6 +2878,12 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 					{
 						env: process.env,
 						models: (dir, base, branch) => pullModels(dir, base, branch, github),
+						writers: async (pull) =>
+							knownWriters(pull, invokingSession(process.env, options.claudeSession), {
+								env: process.env,
+								home: homedir(),
+								fetch,
+							}),
 						posting,
 						// A PR's own build reads no forge, so it takes no PR for merged.
 						merged: own ? undefined : (pull) => pullMerged(pull, github),
@@ -3431,7 +3461,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"(Claude Code's AskUserQuestion, Codex's request_user_input, Antigravity's ask_question) with a question of two or more " +
 				"options none of which ends with `(Recommended)` (or, for ask_question, whose own description puts it first, starts with it). A force-push or rebase the " +
 				`user asked for passes with the \`${USER_ASKED}\` prefix. ` +
-				"Claude Code's PreToolUse hook supplies the calling agent's ID to a standalone quest records route call. " +
+				"Claude Code's PreToolUse hook appends the calling agent's ID to a standalone quest records route, quest implementer, or quest review call. " +
 				"Codex's trusted PreToolUse hook saves a standalone routing call for its session outside the sandbox. " +
 				"Around each shell call it lets through, PreToolUse and PostToolUse (or Claude Code's PostToolUseFailure) log the session's cgroup CPU counter " +
 				"under $XDG_STATE_HOME/quest/calls, where that cgroup holds the session alone, for its record. " +

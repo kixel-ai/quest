@@ -935,7 +935,7 @@ async function sendTo(
 				emit,
 				since,
 				pins,
-				routing: (harness, session) => readRouting(deps.env, harness, session),
+				routing: (s) => (s.host === null && s.id !== null ? readRouting(deps.env, s.harness, s.id) : null),
 				rulesVersion: rulesOf(bySession(group), byId),
 				started,
 			});

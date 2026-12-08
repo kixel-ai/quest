@@ -64,7 +64,7 @@ draft PR right away, and refuses a quest whose branch or PR, including one from
 a fork, already exists. `quest unblocked --unclaimed` lists the ready quests
 nobody holds.
 
-Standalone `/quest-review` has a model no weaker than its latest writer review a
+Standalone `/quest-review` has a model no weaker than its writers review a
 draft locally, marks it ready, and asks for your pick; `/quest-merge`
 (`$quest-merge` in Codex) queues it once a review covers its head, and the merge
 queue lands it once its checks pass. `/quest-run` queues a write-access author's
