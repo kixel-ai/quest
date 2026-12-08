@@ -10,7 +10,9 @@ import { pin } from "../packages/core/src/github/land";
 import { QUEUE_CHECK } from "../packages/cli/src/land-queue";
 import type { FixContext } from "../packages/cli/src/land-watch-fix";
 import { readRemote, tempDir } from "./fixture";
-import { git, eventFile, queued, report, shown, queueSetup, behind } from "./land-shared";
+import { git, eventFile, queued, report, shown, queueSetup, behind, questOnPath } from "./land-shared";
+
+questOnPath();
 
 describe.skipIf(process.platform === "win32")("the watcher's own queue", () => {
 	const setup = queueSetup;
