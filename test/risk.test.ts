@@ -5,6 +5,7 @@ import {
 	ALWAYS_HIGH,
 	BUILT_IN_LOW,
 	codeSpan,
+	highReason,
 	INSTRUCTIONS,
 	instructionPaths,
 	lowCovering,
@@ -339,6 +340,11 @@ test("agent instructions at any depth are held medium and never low, where ordin
 		"packages/cli/AGENTS.md",
 		"CLAUDE.md",
 		"REVIEW.md",
+		"AGENTS.override.md",
+		"packages/cli/AGENTS.override.md",
+		".claude/settings.json",
+		".claude/settings.local.json",
+		"packages/web/.claude/settings.json",
 		"assets/skills/quest-start/SKILL.md",
 		".claude/rules/prompting.md",
 		".claude/skills/x/notes.md",
@@ -347,7 +353,15 @@ test("agent instructions at any depth are held medium and never low, where ordin
 		".agents/repo-rules/a.md",
 		"packages/web/.agents/rules/b.md",
 	];
-	const docs = ["README.md", "CONTRIBUTING.md", "docs/guide.md", ".claude/settings.json", "src/agents/run.ts"];
+	// A `settings.json` outside `.claude/` is ordinary configuration, not agent instructions.
+	const docs = [
+		"README.md",
+		"CONTRIBUTING.md",
+		"docs/guide.md",
+		"settings.json",
+		"config/.claude-settings.json",
+		"src/agents/run.ts",
+	];
 	for (const pattern of INSTRUCTIONS) expect(patternError(pattern)).toBeNull();
 	expect(instructionPaths([...docs, ...instructions])).toEqual(instructions);
 	// A repository listing all Markdown as low still lands no instruction change on its tier alone.
@@ -356,4 +370,11 @@ test("agent instructions at any depth are held medium and never low, where ordin
 	expect(lowCovering(low, ALWAYS_HIGH, ["docs/guide.md"])).not.toBeNull();
 	// Nor does a rename out of an instruction path.
 	expect(lowCovering(low, ALWAYS_HIGH, ["AGENTS.md", "docs/old-agents.md"])).toBeNull();
+	expect(lowCovering(low, ALWAYS_HIGH, [".claude/settings.json", "config/settings.json"])).toBeNull();
+	expect(lowCovering(low, ALWAYS_HIGH, ["config/settings.json", ".claude/settings.local.json"])).toBeNull();
+	expect(lowCovering(low, ALWAYS_HIGH, ["config/settings.json"])).not.toBeNull();
+	// A high pattern overlapping an instruction path still decides the tier, so the floor never lowers it.
+	const high = [{ pattern: "**/settings.json", reason: "settings" }];
+	expect(lowCovering(low, high, [".claude/settings.json"])).toBeNull();
+	expect(highReason("## High\n\n- `**/settings.json` - settings\n", [".claude/settings.json"])).not.toBeNull();
 });

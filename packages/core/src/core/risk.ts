@@ -53,6 +53,9 @@ export const INSTRUCTIONS: readonly string[] = [
 	"**/CLAUDE.md",
 	"**/REVIEW.md",
 	"**/SKILL.md",
+	"**/AGENTS.override.md",
+	"**/.claude/settings.json",
+	"**/.claude/settings.local.json",
 	...[".claude", ".agents"].flatMap((dir) =>
 		["rules", "repo-rules", "skills", "agents", "commands"].map((kind) => `**/${dir}/${kind}/`),
 	),

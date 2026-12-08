@@ -2968,9 +2968,10 @@ lands unreviewed cascades into everything built from it. The classifier is
 told which plans it adds and may answer only `medium` or `high`. A change
 that only removes plan text, such as finishing a quest or dropping a link,
 keeps the tier the rest of the diff earns. Likewise, any change to agent
-instructions (`AGENTS.md`, `CLAUDE.md`, `REVIEW.md`, or `SKILL.md` at any depth,
-or anything under a `.claude/` or `.agents/` `rules`, `repo-rules`, `skills`,
-`agents`, or `commands` directory), a deletion or either side of a rename
+instructions (`AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md`, `REVIEW.md`, or
+`SKILL.md` at any depth, `.claude/settings.json` or `.claude/settings.local.json`
+at any depth, or anything under a `.claude/` or `.agents/` `rules`,
+`repo-rules`, `skills`, `agents`, or `commands` directory), a deletion or either side of a rename
 included, is at least `medium`, since agents load them in every later session,
 and no `## Low` pattern lets it land on its tier alone. `RISK.md` is optional: a base with
 none classifies a change as an empty one would, by the always-high paths and
