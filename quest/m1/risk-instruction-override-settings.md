@@ -8,7 +8,7 @@ Non-goals: injecting or executing candidate settings files during context loadin
 
 ## Plan
 
-Decided 2026-12-07 (maintainer, `/quest-import` of [kixel-ai/quest#1571](https://github.com/kixel-ai/quest/issues/1571)): ✅ plan in `m1` requiring [Enforce a built-in medium review floor for agent-instruction changes](/quest/m1/risk-instruction-medium-floor.md) ([kixel-ai/quest#1558](https://github.com/kixel-ai/quest/pull/1558)) so it extends the shared matcher cleanly once that PR lands.
+Decided 2026-12-07 (maintainer, `/quest-import` of [kixel-ai/quest#1571](https://github.com/kixel-ai/quest/issues/1571)): ✅ plan in `m1` requiring the built-in medium floor for agent-instruction changes ([kixel-ai/quest#1558](https://github.com/kixel-ai/quest/pull/1558)) so it extends the shared matcher cleanly once that PR lands.
 
 Verified on `main`:
 
@@ -21,10 +21,6 @@ Implementation notes:
 - In `packages/cli/src/context.ts`, add `AGENTS.override.md` to `PROMPTING_FILES`, keeping `.claude/settings*.json` out of prose prompting injection.
 - Update `README.md` and `quest review --help` if they enumerate the built-in instruction paths.
 - Add unit tests covering `AGENTS.override.md` and `.claude/settings.json` / `.claude/settings.local.json` (edit, delete, rename into/out of path, `**/*.md` / `**` `## Low` refusal via `NEVER_LOW`, `## High` overlap staying `high`, and an ordinary `settings.json` outside `.claude/` staying `low` as a control).
-
-## Required
-
-- [Enforce a built-in medium review floor for agent-instruction changes](/quest/m1/risk-instruction-medium-floor.md) - introduces the built-in `INSTRUCTIONS` matcher and `NEVER_LOW` floor
 
 ## Closes
 
