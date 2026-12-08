@@ -11,10 +11,14 @@ import type { Body, Endpoint } from "../src/wire";
  * payload must leave these out, so listing a field is the claim the skew check rests on: drop it from here in the PR
  * whose sender starts posting it, and add it in the one whose senders stop.
  */
-type Unsent = {
-	/** Nothing has set `outcome` but null, and `disputes` was never sent. */
-	decisions: "outcome" | "disputes";
-};
+// None now. While a server takes a new `priority` on queue events before any sender posts it: `queue: "priority"`.
+type Unsent = {};
+
+/**
+ * Endpoints a server serves before any sender posts to them, whose payload lists stay empty until the PR whose sender
+ * starts posting, so a server-first endpoint passes the skew check against a base that lacks it.
+ */
+type Unposted = never;
 
 /** `T` with every optional field present at every depth, except those named `Unsent`, which are absent. */
 type Complete<T, Omitted extends PropertyKey = never> = T extends readonly (infer U)[]
@@ -319,7 +323,10 @@ export const PAYLOADS = {
 					recommended: "Keep it",
 					picked: "Keep it",
 					answer: "agreed",
+					// What the CLI sends for every asked decision.
+					outcome: null,
 					load: { prompts: 1, waiting: 0, answerMs: 1000 },
+					disputes: [],
 					rulesVersion: "v0.37.0",
 				},
 			],
@@ -602,4 +609,4 @@ export const PAYLOADS = {
 			],
 		},
 	],
-} satisfies { [K in Endpoint]: [Full<K>, ...Body<K>[]] };
+} satisfies { [K in Endpoint]: K extends Unposted ? [] : [Full<K>, ...Body<K>[]] };
