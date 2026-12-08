@@ -218,9 +218,10 @@ export async function land(pr: PullRequest, request: LandRequest, deps: GitHubDe
 	const unreviewed = await unreviewedHigh(labels.github, { ...pr, base: snapshot.base }, sha);
 	if (unreviewed !== null)
 		throw new Refusal(`${snapshot.url} head ${unreviewed}; run quest review on it, then land it again`);
-	// A contributor's head lands only once a security pass read it and the PR body as GitHub holds it now.
+	// A contributor's head lands only once a security pass read it and the PR body as GitHub holds it now. A bot's head in
+	// the base repository, such as the watcher's own bump PR, is exempt, as the queue and fixer exempt it.
 	const clearance = await contributorClearance(labels.github, { ...pr, base: snapshot.base }, sha);
-	if (!clearance.writer) {
+	if (!clearance.writer && !(clearance.bot && !snapshot.crossRepository)) {
 		if (clearance.uncleared !== null)
 			throw new Refusal(
 				`${snapshot.url} head ${clearance.uncleared}; run quest review on it, then land it again`,

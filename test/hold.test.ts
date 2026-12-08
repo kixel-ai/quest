@@ -211,7 +211,7 @@ class FakePull {
 			return json(200, {
 				number: 7,
 				body: this.body,
-				user: { login: this.author.login, type: "User" },
+				user: { login: this.author.login, type: this.author.login.endsWith("[bot]") ? "Bot" : "User" },
 				author_association: this.author.association,
 			});
 		if (url.pathname === "/repos/example/project/pulls/7" && method === "PATCH") {
@@ -1474,6 +1474,18 @@ describe("merge --land of a high head", () => {
 			carried.diffs = { [OLD]: "diff", [HEAD]: "diff" };
 			expect(await refused(land_(carried))).toContain(`the security pass on ${HEAD} is missing`);
 			for (const pull of [failed, edited, old, carried]) expect(pull.writes).toEqual([]);
+		});
+
+		test("a bot's unreviewed head lands from the base repository, as the watcher's bump PR does, but not from a fork", async () => {
+			const own = new FakePull();
+			own.author = { login: "quest-land[bot]", association: "NONE" };
+			await land_(own);
+			expect(own.writes).toEqual([`enablePullRequestAutoMerge ${HEAD} MERGE`]);
+			const forked = new FakePull();
+			forked.author = { login: "quest-land[bot]", association: "NONE" };
+			forked.fork = true;
+			expect(await refused(land_(forked))).toContain(`the security pass on ${HEAD} is missing`);
+			expect(forked.writes).toEqual([]);
 		});
 
 		test("is refused when its body changes while landing is checked", async () => {
