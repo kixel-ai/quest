@@ -1658,8 +1658,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 	worktree
 		.command("release <id>")
 		.description(
-			"Delete the scratch declared at creation and keep the checkout; refuses while supervised runs are live, " +
-				"and drops the record of a removed checkout",
+			"Delete the scratch declared at creation and keep the checkout, which any later creation may prune an hour on " +
+				"(see prune); refuses while supervised runs are live, and drops the record of a removed checkout",
 		)
 		.action((id: string) => record(state().release(id)));
 
@@ -1667,8 +1667,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.command("prune")
 		.summary("Remove idle released checkouts, and with --all other finished Git worktrees")
 		.description(
-			"Remove every released checkout with no supervised run and no live Claude Code session, as `remove` does, " +
-				"keeping each that `remove` refuses; `create`, `quest start`, and the WorktreeCreate hook run this first. " +
+			"Remove every checkout released at least an hour ago with no supervised run, no live Claude Code session, " +
+				"no process of this user working in it (Linux and macOS; other hosts prune none this way), and no quest agent turn queued or running there, " +
+				"as `remove` does, keeping each that `remove` refuses; `create`, `quest start`, and the WorktreeCreate hook run this first. " +
 				"With --all, also remove the repository's other linked Git worktrees, such as another tool's, that no tool " +
 				"has locked, no process of this user works in (Linux and macOS only), with clean files and no initialized submodules, " +
 				"and whose HEAD origin's default branch holds or a PR the GitHub upstream merged holds. Prints {removed, kept} " +

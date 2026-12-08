@@ -23,7 +23,6 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import { setTimeout as sleep } from "node:timers/promises";
 import { GitError, discoveryEnv, git } from "./git";
-import { trustMise, untrustMise } from "./mise";
 import { type Owner, Retained, type RunOptions, type Scopes, alive, currentOwner, systemdScopes } from "./supervise";
 import { TrackedScopes } from "./tracked";
 
@@ -780,7 +779,6 @@ export class Worktrees {
 				throw error;
 			}
 		});
-		let created: WorktreeRecord;
 		try {
 			// Cloning can need the network; the record stays reserved without holding the shared lock.
 			if (gitlinks(record.path).length)
@@ -808,7 +806,7 @@ export class Worktrees {
 				// A pin update may have fetched only a SHA, without an advertised branch or tag.
 				if (tips.length) await fetch(tips.map((tip) => `${tip}:refs/remotes/quest-pins/commits/${tip}`));
 			}
-			created = await this.lockedWait((registry) => {
+			return await this.lockedWait((registry) => {
 				const current = this.find(registry, record.id);
 				if (!this.owned(current)) throw new Error(`checkout disappeared during creation: ${record.path}`);
 				current.phase = "active";
@@ -823,9 +821,6 @@ export class Worktrees {
 			});
 			throw error;
 		}
-		// Once active, so a failure leaves a usable checkout to retry in.
-		trustMise(created.path);
-		return created;
 	}
 
 	/** Refuses unless this record exclusively owns the checkout; false once Git and the disk both lack it. */
@@ -956,8 +951,6 @@ export class Worktrees {
 				);
 			nestedIgnored(root, modules);
 			const reason = `quest worktree ${record.id}`;
-			// mise keeps trust by path, which a later checkout there would otherwise inherit.
-			untrustMise(record.path);
 			git(record.repository, ["worktree", "unlock", record.path]);
 			try {
 				// Git requires --force for initialized submodules. The recursive checks above
@@ -1055,7 +1048,6 @@ export class Worktrees {
 				// The forge lookup gave another tool time to resume the checkout.
 				const now = inspect(path, checkouts(main).find((entry) => entry.path === path)?.locked);
 				if ([...now].some((tip) => !tips.has(tip))) throw new Error("the checkout changed while pruning");
-				untrustMise(path);
 				git(main, ["worktree", "remove", path]);
 				removed.push(path);
 			} catch (error) {
@@ -1162,19 +1154,27 @@ export class Worktrees {
 	 * descendant have stopped, and no other run remains, its declared scratch is pruned. Resolves
 	 * with the command's status; a failed release is recorded and leaves the checkout reserved.
 	 */
-	async run(id: string, command: string[], options?: RunOptions): Promise<{ code: number; failure?: string }> {
+	/** `directory`, at or below the checkout, is where the command starts; the checkout's root by default. */
+	async run(
+		id: string,
+		command: string[],
+		options?: RunOptions & { directory?: string },
+	): Promise<{ code: number; failure?: string }> {
 		this.scopes.check();
 		const run: Run = { unit: `quest-worktree-${randomUUID()}.scope`, owner: currentOwner() };
 		const record = this.locked((registry) => {
 			const record = this.find(registry, id);
 			if (!this.owned(record)) throw new Error(`checkout is missing; release drops its record: ${record.path}`);
+			const cwd = options?.directory ?? record.path;
+			if (cwd !== record.path && !canonical(cwd).startsWith(canonical(record.path) + sep))
+				throw new Error(`${cwd} is not inside the checkout ${record.path}`);
 			this.activate(record);
 			record.runs.push(run); // Recorded before the scope exists, so a crash is reconciled.
-			return { id: record.id, path: record.path };
+			return { id: record.id, cwd };
 		});
 		// The command runs in this checkout, where a location inherited from a Git hook names the wrong repository.
 		const env = discoveryEnv(options?.env);
-		const result = await this.scopes.run(run.unit, record.path, command, { ...options, env }).then(
+		const result = await this.scopes.run(run.unit, record.cwd, command, { ...options, env }).then(
 			(code) => ({ code }),
 			(error: unknown) => ({ error }),
 		);

@@ -1,12 +1,12 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, lstatSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { lstatSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
 import { parse, stringify, TomlError, type TomlTable } from "smol-toml";
-import { GitError, git } from "./git";
+import { git } from "./git";
 import { lockFile } from "./lock";
-import { requireProgram, which } from "./program";
+import { requireProgram } from "./program";
 import { nixSystem } from "./task-cache";
 
 type ToolOptions = { version_prefix?: string; bin?: string };
@@ -420,46 +420,4 @@ function sync(top: string, tools: ReadonlyMap<string, Tool>, options: Options, e
 		}
 		throw error;
 	}
-}
-
-/**
- * Trust the checkout's `mise.toml` when mise is installed, the file is a regular file, and the checkout is clean
- * with HEAD's tree identical to the remote default branch's. mise trusts the file's whole directory, every config
- * and script it reads there included, so only a checkout holding nothing but the base's files qualifies, never a
- * contributor's head. Returns whether it trusted.
- */
-export function trustMise(checkout: string, env: NodeJS.ProcessEnv = process.env): boolean {
-	const mise = which("mise", env);
-	if (mise === undefined) return false;
-	let stat: ReturnType<typeof lstatSync>;
-	try {
-		stat = lstatSync(join(checkout, "mise.toml"));
-	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
-		throw error;
-	}
-	if (!stat.isFile()) return false;
-	try {
-		git(checkout, ["diff", "--quiet", "refs/remotes/origin/HEAD", "HEAD", "--"]);
-	} catch (error) {
-		// Differing trees exit 1, as does a missing origin/HEAD.
-		if (error instanceof GitError) return false;
-		throw error;
-	}
-	if (git(checkout, ["status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=none"])) return false;
-	runMise(mise, ["trust", join(checkout, "mise.toml")], env);
-	return true;
-}
-
-/** Revoke any mise trust a checkout's directory holds, before it is removed, so a later checkout at that path starts untrusted. */
-export function untrustMise(checkout: string, env: NodeJS.ProcessEnv = process.env): void {
-	const mise = which("mise", env);
-	// mise refuses a path that is gone.
-	if (mise !== undefined && existsSync(checkout)) runMise(mise, ["trust", "--untrust", checkout], env);
-}
-
-function runMise(mise: string, args: string[], env: NodeJS.ProcessEnv): void {
-	const result = spawnSync(mise, args, { encoding: "utf8", env });
-	if (result.status !== 0)
-		throw new Error(`mise ${args.join(" ")} failed: ${result.error?.message ?? result.stderr.trim()}`);
 }

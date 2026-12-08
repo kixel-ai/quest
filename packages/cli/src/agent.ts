@@ -30,7 +30,7 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { constants, tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
 import {
@@ -58,6 +58,7 @@ import {
 	Worktrees,
 	acquire,
 	branchCheckout,
+	canonical,
 	derivedDefaults,
 	mainCheckout,
 	save,
@@ -694,7 +695,8 @@ function prepare(launch: Launch, session: string | undefined, deps: AgentDepende
 	let checkout: string | undefined;
 	if (checkouts) {
 		checkouts.check();
-		checkout = checkouts.registered(worktree)?.id;
+		// A launch below a nested quest root works in a subdirectory of the registered checkout.
+		checkout = checkouts.registered(canonical(git(worktree, ["rev-parse", "--show-toplevel"])))?.id;
 		if (checkout === undefined)
 			throw new AgentInputError(
 				`Codex requires a registered Quest checkout; create it with \`quest worktree create\`: ${worktree}`,
@@ -960,7 +962,11 @@ export async function runAgent(
 				// The agent works in its own checkout, so a location inherited from a Git hook would name the wrong one.
 				const env = discoveryEnv(programEnvironment(strippedEnvironment(deps.env)));
 				if (command === undefined) {
-					supervised = checkouts!.run(checkout!, [program, ...args], { env, spawned: connect });
+					supervised = checkouts!.run(checkout!, [program, ...args], {
+						env,
+						spawned: connect,
+						directory: worktree,
+					});
 					supervised.catch(reject);
 				} else {
 					connect(
@@ -1325,12 +1331,32 @@ export function startAgent(
 }
 
 /**
- * Whether a `quest agent` turn ran or runs in `worktree`, whose record `agent wait` and `resume` read until the next
- * turn there replaces it or `agent stop --all` clears it.
+ * Whether a `quest agent` turn is queued or running in `checkout` or below it. A finished turn holds nothing:
+ * `agent wait` reads its record even once the checkout is gone.
  */
-export function agentHeld(worktree: string, env: NodeJS.ProcessEnv = process.env): boolean {
-	const path = realpathSync(worktree);
-	return runs(spawnDirectory(agentDirectory(env), path), path).length > 0;
+export function agentHeld(checkout: string, env: NodeJS.ProcessEnv = process.env): boolean {
+	// A checkout that is gone holds nothing, so pruning drops its record.
+	if (!existsSync(checkout)) return false;
+	const root = realpathSync(checkout);
+	let dir: string;
+	try {
+		dir = spawnDirectory(agentDirectory(env), root);
+	} catch (error) {
+		if (error instanceof AgentInputError) return false;
+		throw error;
+	}
+	return runs(dir).some((run) => {
+		const at = load<Turn>(join(run, "turn.json"))?.launch.worktree;
+		return at !== undefined && (at === root || at.startsWith(root + sep)) && runState(run) === "running";
+	});
+}
+
+/** The canonical path a removed directory had: its nearest existing ancestor resolved, with the rest appended. */
+function gonePath(path: string): string {
+	const absolute = resolve(path);
+	const parent = dirname(absolute);
+	if (parent === absolute) return absolute;
+	return join(existsSync(parent) ? realpathSync(parent) : gonePath(parent), basename(absolute));
 }
 
 /** How each harness invokes an installed skill in a prompt. */
@@ -1509,13 +1535,22 @@ function newest(found: string[]): string | undefined {
  * The wait follows the turn it found even once a newer launch retires it.
  */
 export async function waitAgent(worktree: string, deps: AgentDependencies): Promise<number> {
+	let found: string | undefined;
 	let path: string;
-	try {
+	if (existsSync(worktree)) {
 		path = realpathSync(worktree);
-	} catch {
-		throw new AgentInputError(`${worktree} is not a directory`);
+		found = newest(runs(spawnDirectory(deps.base, path), path));
+	} else {
+		// A pruned checkout's finished turn is still recorded, under its repository's spawn directory.
+		path = gonePath(worktree);
+		const spawns = existsSync(deps.base)
+			? readdirSync(deps.base, { withFileTypes: true })
+					.filter((entry) => entry.isDirectory())
+					.map((entry) => join(deps.base, entry.name))
+			: [];
+		found = newest(spawns.flatMap((dir) => runs(dir, path)));
+		if (found === undefined) throw new AgentInputError(`${worktree} is not a directory`);
 	}
-	const found = newest(runs(spawnDirectory(deps.base, path), path));
 	if (found === undefined) throw new Error(`no agent has run in ${path}`);
 	// Reads a file of the turn wherever it is, as a newer launch may retire it between reads: the run's own path
 	// first, then its retired one, which a rename only ever moves it to. Undefined when the turn has no such file.

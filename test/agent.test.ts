@@ -18,6 +18,7 @@ import { beforeEach, expect, test, vi } from "bun:test";
 
 import { admission } from "../packages/cli/src/admission";
 import {
+	agentHeld,
 	boundedLines,
 	runAgent,
 	runTurn,
@@ -645,6 +646,37 @@ posix("codex runs on its own login and reports its thread, last message, limit, 
 	expect(loggedOut.code).toBe(4);
 	expect(loggedOut.stdout).toContain("outcome logged-out\n");
 	expect(loggedOut.stderr).toBe("quest: codex is logged out; run `codex login`\n");
+});
+
+test("only a queued or running turn holds its checkout, and wait reports a finished turn once the checkout is gone", async () => {
+	const s = setup();
+	const sub = join(s.worktree, "sub");
+	mkdirSync(sub);
+	stubEnv("FAKE_MODE", "sleep");
+	const running = turn("agent", "start", ...launch("claude"), sub, "go");
+	await waitFor(() => expect(s.calls()).toHaveLength(1));
+	// A turn below the checkout's root holds the checkout.
+	expect(agentHeld(s.worktree)).toBe(true);
+	await quest("agent", "stop", sub);
+	await running;
+	expect(agentHeld(s.worktree)).toBe(false);
+
+	stubEnv("FAKE_MODE", undefined);
+	expect((await turn("agent", "start", ...launch("claude"), s.worktree, "go")).code).toBe(0);
+	expect(agentHeld(s.worktree)).toBe(false);
+	expect(agentHeld(join(s.worktree, "gone"))).toBe(false);
+	rmSync(s.worktree, { recursive: true, force: true });
+	const waited = await quest("agent", "wait", s.worktree);
+	expect(waited.code).toBe(0);
+	expect(waited.stdout).toMatch(/^session \S+\noutcome finished\n\ndone\n$/);
+});
+
+posix("codex starts below a nested quest root in its registered checkout", async () => {
+	const s = await managed();
+	const sub = join(s.worktree, "sub");
+	mkdirSync(sub);
+	expect((await turn("agent", "start", ...launch("codex"), sub, "go")).code).toBe(0);
+	expect(realpathSync(s.calls()[0].cwd as string)).toBe(realpathSync(sub));
 });
 
 test("stop ends a live agent, which reports it as stopped", async () => {

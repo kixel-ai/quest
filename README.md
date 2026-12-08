@@ -3818,12 +3818,9 @@ Creation prints JSON with the ID and the detached, locked checkout path under
 `.worktrees/`, and records the `--scratch` paths. Before creating, it runs
 `quest worktree prune`, then refuses unless the filesystem's free space covers
 the reserve plus a floor of 5% of the filesystem, at most 20 GiB, naming the
-bytes free and reclaimed. When `mise` is on `PATH` and `mise.toml` is a regular
-file, the new checkout is trusted (`mise trust <checkout>/mise.toml`, which
-trusts its whole directory) only when it is clean and its tree is
-`origin/HEAD`'s, so a contributor's head, or a base config with a changed script
-beside it, is never trusted. Removal revokes the trust, which mise keeps by path.
-A checkout switched to another head later keeps it. Names are unique per
+bytes free and reclaimed. Quest never runs `mise trust`: mise trusts a whole
+directory by path, which a checkout later switched to a contributor's head would
+keep, so trusting a checkout is left to you. Names are unique per
 repository; where several repositories use one, the other commands take the ID. `run` restores a released
 checkout, runs the command there, and once it exits kills any descendants it
 left behind. The command gets Quest's environment without Git's
@@ -3901,15 +3898,18 @@ quest worktree prune --all
 `prune` removes every checkout released at least an hour ago, so a subagent's
 parent can still read its kept `.tmp/`, with no supervised run, no live Claude
 Code session, no process of this user working in it, and no `quest agent` turn
-recorded there, as `remove` does, keeping each `remove` refuses, and prints
+queued or running there, as `remove` does, keeping each `remove` refuses, and prints
 `{removed, kept}` with each kept checkout's reason. `--all` also removes the
 repository's other linked worktrees, such as another tool's, that no tool has
 locked, no process of this user works in (Linux and macOS), whose files are
 clean with no initialized submodules or operation in progress, and whose `HEAD`
 and private refs, such as `refs/bisect/`, `origin/HEAD` or a merged PR holds.
-Since any later creation may prune a released checkout, only declared scratch
-and committed work survive a release; `restore` a checkout soon or keep it
-active. Other hosts than Linux and macOS prune nothing automatically.
+Release deletes the declared scratch at once. An hour later any creation may
+prune the checkout, which deletes its other ignored files too, such as `.tmp/`,
+and keeps only what `remove` refuses to lose: modified or untracked files and
+commits no ref or merged change holds. `restore` a checkout within the hour to
+keep it. `quest agent wait` still reports a finished turn whose checkout was
+pruned. Hosts other than Linux and macOS prune nothing automatically.
 
 `remove` checks files and commits recursively before deleting a checkout. It refuses while supervised runs are live, and refuses
 modified or untracked files and any commit, at `HEAD` or under the checkout's
