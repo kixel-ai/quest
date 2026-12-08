@@ -22,7 +22,14 @@ import { type Owner, Retained, type Scopes, currentOwner, kill, killable } from 
 import { GitHub, mergedHolds } from "../packages/core/src/github/client";
 import { REFERENCE_LINE } from "../packages/core/src/core";
 import { main } from "../packages/cli/src/main";
-import { Worktrees, canonical, derivedDefaults, diskUsage, worktreePath } from "../packages/cli/src/worktree";
+import {
+	WORKSPACE,
+	Worktrees,
+	canonical,
+	derivedDefaults,
+	diskUsage,
+	worktreePath,
+} from "../packages/cli/src/worktree";
 import { claudeHook } from "../packages/cli/src/worktree-hook";
 import { initRepository, run, template } from "./fixture";
 import { stubEnv, unstubAllEnvs } from "./stubs";
@@ -1275,6 +1282,26 @@ describe("Claude Code hooks", () => {
 		git(other, "worktree", "remove", second.path);
 		await worktrees.remove(second.path);
 		expect(worktrees.status().records).toEqual([]);
+	});
+	it("normalizes declared scratch paths and preserves the entire .tmp subtree when kept", async () => {
+		const { repo, worktrees } = fixture();
+		writeFileSync(join(repo, ".gitignore"), "cache/\n.tmp/\n.worktrees/\n");
+		git(repo, "commit", "-qam", "ignore tmp");
+		const record = await worktrees.create(repo, "tmp-sub", 1_000_000, "HEAD", [
+			"./cache/",
+			"./.tmp",
+			".tmp/reports/",
+		]);
+		expect(record.scratch).toEqual(["cache", ".tmp", ".tmp/reports"]);
+		mkdirSync(join(record.path, "cache"), { recursive: true });
+		writeFileSync(join(record.path, "cache", "a"), "drop");
+		mkdirSync(join(record.path, ".tmp", "reports"), { recursive: true });
+		writeFileSync(join(record.path, ".tmp", "reports", "out.md"), "keep");
+		worktrees.release(record.id, [WORKSPACE]);
+		expect(existsSync(join(record.path, "cache"))).toBe(false);
+		expect(readFileSync(join(record.path, ".tmp", "reports", "out.md"), "utf8")).toBe("keep");
+		await worktrees.remove(record.id);
+		expect(existsSync(record.path)).toBe(false);
 	});
 	it("reads the event on stdin and exits 1, never 2, on failure", async () => {
 		const { repo, home } = fixture();

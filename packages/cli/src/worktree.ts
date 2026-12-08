@@ -135,16 +135,31 @@ function checkouts(repository: string): { path: string; locked?: string }[] {
 			return path ? [{ path: canonical(path), locked }] : [];
 		});
 }
+/**
+ * The guide's scratch workspace holding agent reports and logs. Automatic release after a subagent or
+ * headless agent turn keeps it (and anything beneath it) so the caller can read reports; removal deletes it.
+ */
+export const WORKSPACE = ".tmp";
+
 function childPath(path: string): string {
 	const parts = path.split(/[\\/]/);
+	const clean = parts.filter((part) => part !== "" && part !== ".");
 	if (
 		isAbsolute(path) ||
 		parts.some((part) => part === ".." || part.toLowerCase() === ".git") ||
-		parts.every((part) => part === "" || part === ".") // Names the checkout itself.
+		clean.length === 0 // Names the checkout itself.
 	) {
 		throw new Error(`expected a relative path without .. or .git: ${path}`);
 	}
-	return path.replaceAll("\\", "/").replace(/\/$/, "");
+	return clean.join("/");
+}
+/** Whether `path` is one of `keep` or nested beneath one of them, after normalizing `./` and duplicate separators. */
+export function keptPath(path: string, keep: readonly string[]): boolean {
+	const norm = childPath(path);
+	return keep.some((entry) => {
+		const base = childPath(entry);
+		return norm === base || norm.startsWith(`${base}/`);
+	});
 }
 /** Whether a scratch path exists; refuses one reached through a symlink, which could leave the checkout. */
 function present(root: string, path: string): boolean {
@@ -731,7 +746,7 @@ export class Worktrees {
 		interrupted(record);
 		const root = canonical(record.path);
 		// Reruns skip pruned paths.
-		const paths = record.scratch.filter((path) => !keep.includes(path) && present(root, path));
+		const paths = record.scratch.filter((path) => !keptPath(path, keep) && present(root, path));
 		const admin = entry(join(root, ".git"));
 		for (const path of paths) {
 			// Case folding and other platform aliases can still name the checkout's .git entry.
@@ -782,18 +797,6 @@ export class Worktrees {
 			this.prune(registry, record, keep);
 			delete record.failure;
 			return record;
-		});
-	}
-	/**
-	 * Releases a checkout when no supervised run or live Claude Code session still holds it, keeping `keep`.
-	 * Records a failed release on the checkout instead of throwing, so a finished caller keeps its own outcome.
-	 */
-	settleIdle(id: string, keep: readonly string[] = []): string | undefined {
-		return this.locked((registry) => {
-			const record = registry.records.find((item) => item.id === id);
-			if (!record || record.runs.length || inSession(record)) return undefined;
-			this.settle(registry, record, keep);
-			return record.failure;
 		});
 	}
 	/**
@@ -959,7 +962,11 @@ export class Worktrees {
 	 * descendant have stopped, and no other run remains, its declared scratch is pruned. Resolves
 	 * with the command's status; a failed release is recorded and leaves the checkout reserved.
 	 */
-	async run(id: string, command: string[], options?: RunOptions): Promise<{ code: number; failure?: string }> {
+	async run(
+		id: string,
+		command: string[],
+		options?: RunOptions & { keep?: readonly string[] },
+	): Promise<{ code: number; failure?: string }> {
 		this.scopes.check();
 		const run: Run = { unit: `quest-worktree-${randomUUID()}.scope`, owner: currentOwner() };
 		const record = this.locked((registry) => {
@@ -986,7 +993,8 @@ export class Worktrees {
 			else current.runs = current.runs.filter((item) => item.unit !== run.unit);
 			// A command that never started, such as on a host without a user manager, keeps its scratch.
 			// A Claude Code session still in the checkout keeps its scratch; the session's end releases it.
-			if (!current.runs.length && !inSession(current) && "code" in result) this.settle(registry, current);
+			if (!current.runs.length && !inSession(current) && "code" in result)
+				this.settle(registry, current, options?.keep);
 			return current.failure;
 		});
 		if ("error" in result) throw result.error;

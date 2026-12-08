@@ -44,7 +44,7 @@ import { alive, programCommand, programEnvironment, requireProgram, signalProces
 import { questScope } from "./supervise";
 import { saveRouting } from "./routing";
 import { MARKER } from "./tracked";
-import { Busy, Worktrees, acquire, save, unlock, waiting, worktreeHome, worktreePath } from "./worktree";
+import { Busy, WORKSPACE, Worktrees, acquire, save, unlock, waiting, worktreeHome, worktreePath } from "./worktree";
 
 /** The CLIs that review and classify PRs; Antigravity never reviews. */
 export const REVIEW_HARNESSES = ["claude", "codex"] as const;
@@ -899,13 +899,23 @@ export async function runAgent(
 	for (const [name, handler] of handlers) process.on(name, handler);
 	const startedAt = Date.now();
 	try {
-		let managed: { worktrees: Worktrees; id: string } | undefined;
-		if (command !== undefined && worktreePath(worktree, deps.env) !== null) {
+		let managed: { worktrees: Worktrees; id: string; keep?: readonly string[] } | undefined =
+			checkouts !== undefined ? { worktrees: checkouts, id: checkout! } : undefined;
+		if (managed === undefined && worktreePath(worktree, deps.env) !== null) {
 			const worktrees = new Worktrees(worktreeHome(deps.env));
-			const owned = await waiting(() => worktrees.registered(worktree));
-			if (owned) {
-				if (owned.phase === "released") await waiting(() => worktrees.restore(owned.id));
-				managed = { worktrees, id: owned.id };
+			let canSupervise = false;
+			try {
+				worktrees.check();
+				canSupervise = true;
+			} catch {
+				// Hosts without worktree supervision run claude/agy directly without automatic pruning.
+			}
+			if (canSupervise) {
+				const owned = await waiting(() => worktrees.registered(worktree));
+				// Leave Claude Code session checkouts to SessionStart/SessionEnd so hooks keep the reinstall notice.
+				if (owned && !(launch.harness === "claude" && owned.sessions !== undefined)) {
+					managed = { worktrees, id: owned.id, keep: [WORKSPACE] };
+				}
 			}
 		}
 		let supervised: Promise<{ code: number; failure?: string }> | undefined;
@@ -949,16 +959,20 @@ export async function runAgent(
 				};
 				// The agent works in its own checkout, so a location inherited from a Git hook would name the wrong one.
 				const env = discoveryEnv(programEnvironment(strippedEnvironment(deps.env)));
-				if (command === undefined) {
-					supervised = checkouts!.run(checkout!, [program, ...args], { env, spawned: connect });
+				if (managed !== undefined) {
+					supervised = managed.worktrees.run(managed.id, [program, ...args], {
+						env,
+						spawned: connect,
+						keep: managed.keep,
+					});
 					supervised.catch(reject);
 				} else {
 					connect(
-						spawn(command.file, command.args, {
+						spawn(command!.file, command!.args, {
 							cwd: worktree,
 							env,
 							stdio: ["pipe", "pipe", "pipe"],
-							windowsVerbatimArguments: command.windowsVerbatimArguments,
+							windowsVerbatimArguments: command!.windowsVerbatimArguments,
 						}),
 					);
 				}
@@ -966,10 +980,6 @@ export async function runAgent(
 		);
 		const released = await supervised;
 		if (released?.failure) throw new Error(released.failure);
-		if (managed !== undefined) {
-			const releaseFailure = await waiting(() => managed.worktrees.settleIdle(managed.id, [".tmp"]));
-			if (releaseFailure) deps.stderr(`quest: ${releaseFailure}\n`);
-		}
 		if (lost !== undefined) throw lost;
 		const exitCode = released?.code ?? code;
 		const result = reader.result(stderr);

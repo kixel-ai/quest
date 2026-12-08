@@ -1442,9 +1442,8 @@ test("agy starts, resumes, strips Antigravity env, maps permission modes, and cl
 	).toBe(2);
 });
 
-test("claude and agy turns in a registered quest worktree restore it and release declared scratch, keeping .tmp", async () => {
+test("claude and agy turns in a registered quest worktree use supervised release, keeping .tmp and session hooks", async () => {
 	const s = await managed();
-	// Re-create with `.tmp` also declared as scratch to prove `.tmp` is preserved for the caller.
 	await s.worktrees.remove(s.record.id);
 	const repo = s.record.repository;
 	writeFileSync(join(repo, ".gitignore"), "cache/\n.tmp/\n.worktrees/\n");
@@ -1460,22 +1459,45 @@ test("claude and agy turns in a registered quest worktree restore it and release
 		"-qm",
 		"ignore tmp",
 	]);
-	const record = await s.worktrees.create(repo, "managed-turn", 10_000_000, "HEAD", ["cache", ".tmp"]);
+	const record = await s.worktrees.create(repo, "managed-turn", 10_000_000, "HEAD", [
+		"cache",
+		"./.tmp",
+		".tmp/reports",
+	]);
 	s.worktrees.release(record.id);
 	expect(s.worktrees.status().records[0]?.phase).toBe("released");
 
+	// While a supervised turn runs, the registry holds a live run so concurrent release is refused.
+	let heldDuringTurn = false;
+	const runSpy = mocked(hostScopes.run);
+	const baseRun = runSpy.getMockImplementation()!;
+	runSpy.mockImplementationOnce((unit, cwd, command, options) => {
+		expect(() => s.worktrees.release(record.id)).toThrow("supervised runs are live");
+		heldDuringTurn = true;
+		return baseRun(unit, cwd, command, options);
+	});
+
 	mkdirSync(join(record.path, "cache"), { recursive: true });
 	writeFileSync(join(record.path, "cache", "artifact"), "build output");
-	mkdirSync(join(record.path, ".tmp"), { recursive: true });
-	writeFileSync(join(record.path, ".tmp", "report.md"), "findings");
+	mkdirSync(join(record.path, ".tmp", "reports"), { recursive: true });
+	writeFileSync(join(record.path, ".tmp", "reports", "report.md"), "findings");
 
 	const claude = await turn("agent", "start", ...launch("claude"), record.path, "go");
 	expect(claude.code).toBe(0);
+	expect(heldDuringTurn).toBe(true);
 	expect(s.worktrees.status().records[0]?.phase).toBe("released");
 	expect(existsSync(join(record.path, "cache"))).toBe(false);
-	expect(readFileSync(join(record.path, ".tmp", "report.md"), "utf8")).toBe("findings");
+	expect(readFileSync(join(record.path, ".tmp", "reports", "report.md"), "utf8")).toBe("findings");
 
-	// A live Claude Code session attached to the checkout keeps its scratch across the turn.
+	// A Claude Code session checkout (with `sessions`) is left to SessionStart/SessionEnd so Claude keeps its reinstall notice.
+	s.worktrees.attach(record.id, "hook-session");
+	await s.worktrees.detach("hook-session", true);
+	expect(s.worktrees.status().records[0]?.phase).toBe("released");
+	const claudeHooked = await turn("agent", "start", ...launch("claude"), record.path, "go");
+	expect(claudeHooked.code).toBe(0);
+	expect(s.worktrees.status().records[0]?.phase).toBe("released");
+
+	// An agy turn still uses supervision and respects a live attached Claude session.
 	s.worktrees.attach(record.id, "live-session");
 	mkdirSync(join(record.path, "cache"), { recursive: true });
 	writeFileSync(join(record.path, "cache", "kept"), "in-session");
@@ -1514,4 +1536,29 @@ test("claude and agy turns in a registered quest worktree restore it and release
 	expect(agyIdle.code).toBe(0);
 	expect(s.worktrees.status().records[0]?.phase).toBe("released");
 	expect(existsSync(join(record.path, "cache"))).toBe(false);
+
+	// Without host supervision, claude/agy still run directly without failing or pruning scratch.
+	mocked(hostScopes.check).mockImplementationOnce(() => {
+		throw new Error("no systemd user manager");
+	});
+	s.worktrees.restore(record.id);
+	mkdirSync(join(record.path, "cache"), { recursive: true });
+	writeFileSync(join(record.path, "cache", "unsupervised"), "keep");
+	const unsupervised = await turn(
+		"agent",
+		"start",
+		"--harness",
+		"agy",
+		"--model",
+		"gemini-4-neon",
+		"--effort",
+		"high",
+		"--permission-mode",
+		"auto",
+		record.path,
+		"go",
+	);
+	expect(unsupervised.code).toBe(0);
+	expect(s.worktrees.status().records[0]?.phase).toBe("active");
+	expect(existsSync(join(record.path, "cache", "unsupervised"))).toBe(true);
 });
