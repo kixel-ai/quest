@@ -519,8 +519,9 @@ Neither command touches branches or PRs.
 
 Concurrent PRs can edit the same link list: the base branch deletes a finished
 blocker's line while a branch adds another blocker beside it. `quest init`
-routes `quest/**` through a merge driver in `.gitattributes` and registers it
-in the clone's git config, so a local `git merge` resolves those conflicts.
+routes `quest/**/*.md` through a merge driver in `.gitattributes`, rewriting an
+older `quest/** merge=quest` line, and registers it in the clone's git config,
+so a local `git merge` resolves those conflicts.
 
 Inside a conflicting `Required`, `Related`, or `Closes` list, `quest resolve`
 keeps the entries neither side removed and adds the ones either side
@@ -533,7 +534,10 @@ three versions, and each whole link comes from the side that changed it. A
 changed link that opens a list entry or sits in a heading, a link both sides
 changed differently, other edits to prose or headings, an entry both sides
 rewrote, or one side removed while the other edited, keep the usual conflict
-markers. Any `quest`
+markers. A binary file the driver still receives, through an older
+`quest/**` line, is left as ours with an exit status of 1 when this version's
+`quest resolve` is on the merge's PATH, so git records an ordinary binary
+conflict instead of aborting the merge. Any `quest`
 command registers the driver in a fresh clone or worktree whose
 `.gitattributes` names it. Without `quest` on the merge's PATH, the driver
 falls back to `git merge-file` and, when conflicts remain, prints to stderr
@@ -1109,6 +1113,19 @@ its PR still waits as the queue dropped it:
   as `release`, does the same for GitHub's branches, as `origin/<branch>`,
   for a check that diffs against one. The checkout has no remote, so it
   always gets the base it starts from as `origin/<base>`.
+- A failed build whose every failing job stopped before any workflow step
+  ran, with its runner's own setup or self-hosted job-started hook logging a
+  full or read-only disk, or the hook a warning or error, needs no fixer
+  either: the PR is requeued unchanged as an `environment` round. The hook's
+  output ends at the runner's next group, such as its container setup, whose
+  errors a PR may cause, and a job-completed hook is not a workflow step. A
+  job that reached a workflow step, a setup failure the runner names no cause
+  for, or a job with no log is ambiguous and goes to the fixer. When the same
+  runner fails two different PRs' builds this way within 30 minutes, the
+  watcher warns, takes no dropped PR for 30 minutes, and holds rounds that
+  finish meanwhile instead of re-enqueueing them, so none goes back to a
+  runner known to be failing; failures from before a pause began never renew
+  it.
 
 Each finished round is recorded in its pick's history: `fixed` for a fixer commit, `merged` for a clean merge,
 the cause the fixer named for a failed build it requeued unchanged (`flaky`,
@@ -1118,8 +1135,11 @@ cause. Its failure signature is the test or step the fixer names, compared
 without quoting or repeated whitespace, falling back to the failing job and
 step, or, for a conflict, the base it conflicted with. The pick keeps going
 while each round makes progress: an `unchanged` round, the failure a fix
-addressed recurring right after it, or three unchanged re-enqueues in a row,
-whatever their causes, hand it back. A fix is validated, lease-pushed, and recorded in Review, and a push GitHub refuses, or a fix that edits protected paths, is handed
+addressed recurring right after it, three `flaky` or `base` re-enqueues in a
+row, or a second `environment` round in the pick hand it back. An
+`environment` round spends none of the flaky budget, and its handback asks for
+the runner's health to be checked rather than for `/quest-iterate`. A crashed
+fixer's handback quotes the end of its output before the failure log. A fix is validated, lease-pushed, and recorded in Review, and a push GitHub refuses, or a fix that edits protected paths, is handed
 back, as [the land fixer](#the-land-fixer) describes. The watcher then puts the fixed, merged, or requeued head back
 in the queue, unless it is high and no `quest review` status covers its diff, as
 `quest merge --land` requires, which hands it back for a review round, marked `unreviewed` in `quest status`. It goes back with `expectedHeadOid` bound to it: it enqueues a head whose
@@ -1872,7 +1892,7 @@ same. A task [the cache](#cached-passes) keys runs in the dev shell's captured
 environment instead. Each task gets `QUEST_TIER`, `QUEST_BASE` (the merge base, unless
 `--all`), and its `environment`, exported inside the dev shell, and every line
 it prints is prefixed with its name. When `MBX_CARGO_SHIM_DIR` is set, as
-[Quest's setup-nix action](#shared-github-actions) sets it, a task in the dev
+[Quest's setup-mbx action](#shared-github-actions) sets it, a task in the dev
 shell runs with that directory back in front of the shell's tools, so mbx's
 Cargo shim, not the shell's Cargo, builds.
 
@@ -2208,15 +2228,23 @@ only trusted code posts itself:
 ### Shared GitHub Actions
 
 Linux tasks run on the repository's own hosts. For what those cannot run yet,
-Quest ships one action and two reusable workflows, which a repository calls at
+Quest ships two actions and two reusable workflows, which a repository calls at
 a release tag's commit, never a branch:
 
 - `.github/actions/setup-nix` installs Nix trusting the flake's `nixConfig`,
-  so `nix.kixel.quest` serves the dev shell, and with `mbx-remote` and its keys
-  puts [mbx](https://github.com/jdx/mr-boxington)'s Cargo shim on `PATH`
-  against that bucket, whose key every later step sees as `AWS_ACCESS_KEY_ID`
-  and `AWS_SECRET_ACCESS_KEY`. On Windows, where Nix does not run, it sets up
-  only mbx.
+  so `nix.kixel.quest` serves the dev shell. On Windows, where Nix does not
+  run, it does nothing.
+- `.github/actions/setup-mbx` puts [mbx](https://github.com/jdx/mr-boxington)'s
+  Cargo shim on `PATH` against a remote cache, whose key every later step sees
+  as `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, and outputs the
+  `mbx-version` it installed. With `auth: oidc`, a job of a public repository
+  whose owner Kixel Quest's cache admits, granting `id-token: write`, trades
+  its OIDC token at `https://kixel.quest/mbx/credentials` for a key to the
+  shared public bucket that expires six hours after it is minted, writing only
+  from a protected `main`'s push or schedule; any other owner is refused with
+  403. With `auth: static`, it takes `mbx-remote`, `mbx-endpoint`,
+  `mbx-region`, `mbx-access-key-id`, `mbx-secret-access-key`, and
+  `mbx-write`. It refuses self-hosted runners, which keep their own cache.
 - `.github/workflows/platform.yml` runs a tier's macOS and Windows tasks on
   GitHub's runners, one job per operating system, with `quest` built from the
   workflow's own commit. Each job uploads its `--report` directory as is, even
@@ -2241,6 +2269,23 @@ jobs:
       id-token: write # only for the post jobs' OIDC token
     with:
       tier: nightly # or release-gate, with base: ${{ github.event.merge_group.base_sha }}
+```
+
+```yaml
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write # the OIDC token setup-mbx trades for a cache key
+    steps:
+      - uses: actions/checkout@<sha>
+      - uses: kixel-ai/quest/.github/actions/setup-nix@<sha>
+      - uses: kixel-ai/quest/.github/actions/setup-mbx@<sha>
+        with:
+          auth: oidc
+      # A quest.lib.mkFlake dev shell puts mbx's Cargo shim back ahead of its own Cargo.
+      - run: nix develop --command cargo test
 ```
 
 This repository's nightly `windows.yml` calls `platform.yml` for its own
@@ -3724,7 +3769,11 @@ turn, then release it and prune declared scratch after the agent and its
 remaining descendants exit. Source changes and the session remain available
 for resume, including after a decision pause or failed turn. Reinstall or rebuild
 pruned dependencies when the next turn needs them. Claude and Antigravity
-(`agy`) run directly in the supplied checkout. Codex desktop threads use the
+(`agy`) run in any checkout; when it is registered with `quest worktree`,
+worktree supervision is available, and (for Claude) no Claude Code session
+hooks own it, each turn uses the same supervised `quest worktree run` lifecycle
+(restoring before starting, holding the checkout while the turn and its
+descendants run, and releasing declared scratch while keeping `.tmp/`). Codex desktop threads use the
 desktop app's native archival instead.
 
 A queued turn first waits until the host can carry one more agent, before
@@ -3821,7 +3870,8 @@ the reserve plus a floor of 5% of the filesystem, at most 20 GiB, naming the
 bytes free and reclaimed. Quest never runs `mise trust`: mise trusts a whole
 directory by path, which a checkout later switched to a contributor's head would
 keep, so trusting a checkout is left to you. Names are unique per
-repository; where several repositories use one, the other commands take the ID. `run` restores a released
+repository; the other commands take a checkout's ID, name, or path (use the ID
+or path where several repositories share a name). `run` restores a released
 checkout, runs the command there, and once it exits kills any descendants it
 left behind. The command gets Quest's environment without Git's
 repository-location variables, such as `GIT_DIR` and `GIT_INDEX_FILE`, which a
@@ -3953,7 +4003,7 @@ quest setup --worktrees
 
 It adds `WorktreeCreate`, `WorktreeRemove`, `SubagentStart`, `SubagentStop`,
 `SessionStart`, and `SessionEnd` entries running `quest worktree hook` to
-[`quest setup`](#configure-claude-code)'s other changes, replacing worktree
+[`quest setup`](#configure-your-agent)'s other changes, replacing worktree
 entries pasted from an earlier README. Rerun `quest setup` after upgrading to
 pick up new events; `--no-worktrees` or `--remove` takes them out.
 
@@ -4067,8 +4117,8 @@ prints the quest format and workflow agents read before working on a quest outsi
 
 ### Configure your agent
 
-`quest setup` configures your own Claude Code and Codex settings for quest
-work, in every repository:
+`quest setup` configures your own Claude Code, Codex, and Antigravity (`agy`)
+settings for quest work, in every repository:
 
 ```sh
 quest setup
@@ -4153,9 +4203,17 @@ as the reason:
   workspace whose `.config/nextest.toml` kills hung tests with
   `terminate-after`, since plain `cargo test` skips it, unless the command
   starts with `QUEST_USER_ASKED=1` because the user asked for it;
-- a question dialog, Claude Code's `AskUserQuestion` or Codex's
-  `request_user_input`, with a question of two or more options none of which
-  ends with `(Recommended)`.
+- a question dialog, Claude Code's `AskUserQuestion`, Codex's
+  `request_user_input`, or Antigravity's `ask_question`, with a question of two
+  or more options none of which ends with `(Recommended)` (for `ask_question`,
+  whose own tool description puts the mark first, starts or ends with it).
+
+Antigravity gets only this `PreToolUse` hook, running `quest hook --agy` on
+its `run_command`, `write_file`, `edit_file`, and `ask_question` calls, since
+its hook output can only allow, deny, or ask. It blocks in every writable
+mode, `--dangerously-skip-permissions` included. Antigravity runs a call whose
+hook fails, so `quest hook --agy` denies the call instead, naming why; only a
+`quest` missing from its `PATH` lets calls through unchecked.
 
 For Claude Code, `Stop` and `SubagentStop` hooks refuse to end an agent's turn
 while a `quest gate`, `quest agent start`, `resume`, or `wait`, or `quest wait` command
@@ -4197,8 +4255,9 @@ hooks. Codex asks you to trust the hooks once, and after each upgrade that
 changes them, through `/hooks`; `quest review` runs Codex without your
 config, so its reviewers run none of them.
 
-It edits `$CLAUDE_CONFIG_DIR/settings.json`, or `~/.claude/settings.json`, and
-`$CODEX_HOME/hooks.json`, or `~/.codex/hooks.json`, when that directory exists.
+It edits `$CLAUDE_CONFIG_DIR/settings.json`, or `~/.claude/settings.json`,
+`$CODEX_HOME/hooks.json`, or `~/.codex/hooks.json`, when that directory exists,
+and the `quest` hook in `~/.gemini/config/hooks.json` when that directory exists.
 It keeps your other settings, refuses a malformed file unchanged, writes each
 once, and prints each change. Rerun it after upgrading. `quest setup --remove`
 takes the hooks out, and each timeout while it still holds Quest's value. It

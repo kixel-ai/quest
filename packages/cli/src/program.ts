@@ -216,7 +216,7 @@ export function runs(
 	const cache = new Map<string, boolean>();
 	return (program, cd, worktree) => {
 		const named = platform === "win32" ? /[\\/]/.test(program) : program.includes("/");
-		const directory = worktree === undefined || !named ? cwd : worktreePath(worktree, env);
+		const directory = worktree === undefined || !named ? cwd : worktreePath(worktree, env, cwd);
 		if (directory === null) return false;
 		const path = named ? paths.resolve(directory, ...cd, program) : program;
 		let found = cache.get(path);

@@ -72,7 +72,7 @@ test("init --configs auto-detects languages, refuses unmanaged files without --f
 	// `* text=auto eol=lf` must come BEFORE existing repo exceptions so it never overrides `*.bat eol=crlf`.
 	const attrs = readFileSync(join(dir, ".gitattributes"), "utf8");
 	expect(attrs.indexOf("* text=auto eol=lf")).toBeLessThan(attrs.indexOf("*.bat text eol=crlf"));
-	expect(attrs).toContain("quest/** merge=quest");
+	expect(attrs).toContain("quest/**/*.md merge=quest");
 	expect(detectRepo(repoCheckout(dir))).toEqual({
 		rust: true,
 		ts: true,

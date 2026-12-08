@@ -55,7 +55,7 @@ gets, asks the agent to run it. Init also creates `quest/README.md` when missing
 plants a stub for each audit Quest ships that no quest names and the root
 `quest/README.md` does not skip (see `quest audit`), and appends a line
 starting with `Quests: ` to the root `AGENTS.md`, or `CLAUDE.md` when only that
-exists. It also appends `quest/** merge=quest` to `.gitattributes` and sets
+exists. It also appends `quest/**/*.md merge=quest` to `.gitattributes` and sets
 `merge.quest.driver` in the clone's git config, so local merges resolve
 concurrent edits to quest link lists. It writes no Claude Code hooks. It
 prints each path it changed and is safe to rerun. Rerun after an upgrade, it
@@ -70,14 +70,16 @@ to proceed; never delete or rename their files to get past it.
 
 `quest setup` configures the user's own agent settings, not the repository's:
 Claude Code's in `$CLAUDE_CONFIG_DIR/settings.json` (or
-`~/.claude/settings.json`), and Codex's in `$CODEX_HOME/hooks.json` (or
-`~/.codex/hooks.json`) when that directory exists. It sets Claude Code's
+`~/.claude/settings.json`), Codex's in `$CODEX_HOME/hooks.json` (or
+`~/.codex/hooks.json`) when that directory exists, and Antigravity's `quest`
+hook in `~/.gemini/config/hooks.json` when that directory exists. It sets Claude Code's
 `env.BASH_MAX_TIMEOUT_MS` and `env.BASH_DEFAULT_TIMEOUT_MS` to 55 minutes, so
 agents can block on a long wait or build in one call instead of polling. It also adds the rules the `Quests: ` line points
 at to every session, and again after compaction, which would otherwise
 summarize them away, and blocks tool calls that break the rules a program can
 check, such as a `git push` without an explicit refspec, through hooks that
-need `quest` on the `PATH` the agent runs hooks with. Offer it, explaining that
+need `quest` on the `PATH` the agent runs hooks with. Antigravity gets only
+that blocking check, no added rules. Offer it, explaining that
 it applies in every repository the user opens (the hooks act only in those with
 the `Quests: ` line), and run it with consent. Codex then asks the user to
 trust the hooks once through `/hooks`. It keeps the files' other settings and

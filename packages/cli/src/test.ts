@@ -614,7 +614,7 @@ export async function test(options: TestOptions, io: TestIO): Promise<number> {
 	let captured: Record<string, string> | null = null;
 	if (shell !== null)
 		[captured, devShellCaptureMs] = timed(() => shellEnvironment(nix!, top, carried, nixStats ?? undefined));
-	// mbx's Cargo shim, which Quest's setup-nix action names, goes back in front of the shell's Cargo.
+	// mbx's Cargo shim, which Quest's setup-mbx action names, goes back in front of the shell's Cargo.
 	if (captured !== null && io.env.MBX_CARGO_SHIM_DIR)
 		captured.PATH = `${io.env.MBX_CARGO_SHIM_DIR}${delimiter}${captured.PATH ?? ""}`;
 	const keyedEnv: NodeJS.ProcessEnv | null =

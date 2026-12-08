@@ -89,7 +89,7 @@ export function declaresRecipe(text: string, recipe: string): boolean {
 function justRecipe(command: string[], cwd: string, env: NodeJS.ProcessEnv): string | null {
 	const candidate = recipeWord(command);
 	if (candidate === null) return null;
-	const directory = candidate.worktree === undefined ? cwd : worktreePath(candidate.worktree, env);
+	const directory = candidate.worktree === undefined ? cwd : worktreePath(candidate.worktree, env, cwd);
 	if (directory === null) return null;
 	const file = findJustfile(directory);
 	if (file === null) return null;

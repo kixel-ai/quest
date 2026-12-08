@@ -92,7 +92,7 @@ import { EFFORT_VARIABLE, EFFORTS, fix, FixerAgentError } from "./land-fix";
 import { watch, type WatchOptions } from "./land-watch";
 import { currentBranch, landed, landingCheck } from "./landed";
 import { type Report, fixHeadings, fixLinks, moveQuest, removeQuest } from "./move";
-import { type ResolveOptions, resolveFile } from "./resolve";
+import { BinaryFile, type ResolveOptions, resolveFile } from "./resolve";
 import {
 	ARMS,
 	ARM_NAMES,
@@ -131,10 +131,13 @@ import {
 } from "./review-record";
 import { AdviseBusyError, advise, adviceLines } from "./advise";
 import {
+	AGY_HOOKS,
+	AGY_HOOK_NAME,
 	BASH_MAX_TIMEOUT_MS,
 	CLAUDE_HOOKS,
 	CODEX_HOOKS,
 	type HookEntry,
+	agyHook,
 	WORKTREE_HOOKS,
 	runHook,
 	setup,
@@ -1340,7 +1343,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.description(
 			"Watch the base's queue as a daemon, one per base branch of a repository, resolved once at startup from --base or the default branch: GitHub's merge queue where the base's rules have a merge_queue rule, otherwise the watcher's own serial queue, decided again each pass from GET /rules/branches/<base>, so enabling GitHub's queue switches the watcher with no host change; a pass that cannot read the rules does nothing. On GitHub's queue, once a minute, read the base's open PRs and the merge queue's removals since the last pass, and comment once on each PR the queue dropped unmerged, naming GitHub's reason and, for a failed `merge_group` build, the failing jobs and their logs' tails. A failed build or a conflict is recorded for the land fixer; a push since the removal, a person's removal, or an unknown reason ends the pick. A PR whose auto-merge was armed, by a writer or by the watcher, that is ready (its required checks passed and it does not conflict) but that GitHub never added to the queue is enqueued at the head auto-merge was armed on, never at a head pushed since. A pick is the latest enqueue by anyone, the App included (as for Dependabot's PRs), except the App's enqueues of heads the watcher itself put back in the queue for the pick. A queued or armed PR whose head draws a signal, an unanswered finding from an online reviewer whose check the base requires or a newer maintainer decision, is taken out of the queue and its auto-merge disarmed, with a comment; the own queue ejects it, and the fixer hands it back rather than re-enqueue it, counting those on the head its fix replaced. " +
 				`The own queue, for a base that requires the unreported \`${LAND_CHECK}\` check so GitHub never merges a pick itself, reads its picks from GitHub: PRs whose auto-merge \`quest merge --land\` armed pinned to their head, in arming order, ejecting with a comment each one that cannot land, such as a moved head, requested changes, or unresolved conversations. It tests one at a time: it merges the base into the pick with the quest merge driver, pushes that to quest-queue/<base>/<number>, which the repository's queue workflow builds on push, and waits for the base's required checks other than \`${LAND_CHECK}\` on it, at most --timeout minutes. A pass lands a passing pick with --method, only while the base is still the one it tested; a moved base rebuilds it. It lease-pushes the tested merge to the PR's head and lands it with GitHub's merge API pinned to that head, verifying the landed tree is the tested one, or, when the PR's branch refuses the push, fast-forwards the base to the tested commit and closes the PR with a comment linking it. A failed or timed-out build, or a conflict, disarms the PR's auto-merge and comments with the failing jobs, as GitHub's queue removes a PR, and is recorded for the land fixer; a re-enqueue arms auto-merge again, at the back. A writer's push, a person disarming auto-merge, or a hold ends the build. Each pick carries an informational \`quest queue\` check run with its position, the build in progress and its run, and the outcome. Queue branches go once their pick lands or leaves, and those an earlier process left are pruned on its first pass. ` +
-				"With --fixer, a conflict is first merged with the base by the quest merge driver; otherwise the fixer runs in the background on the failure, at most --fixer-jobs at once, oldest removal first. A fixed or merged head is lease-pushed and recorded in Review, and each fixed, merged, or flaky head is re-enqueued at the back of the queue (or armed with auto-merge while its checks run). The pick keeps going while each round makes progress: a round with no new commit for a failure that isn't flaky, the failure a fix addressed recurring right after it, or three flaky rounds in a row hand it back, as does the fixer, with a comment. State keeps each removal handled, so a restart neither misses nor repeats one, each removal's full log, the fixer's jobs, each pick's rounds, and the own queue's build. It holds a lock on its checkout's repository and base and one on its state directory, so two watchers never run beside each other on one base, while daemons on different bases run side by side, each with its own clone. On GitHub's queue the App needs `actions: read` for the logs, `merge_queues: write` to enqueue, `checks: read` and `statuses: read` to tell a required reviewer's findings from an optional one's, and with a fixer `contents: write` to arm auto-merge and push, and `workflows: write` to push fixes that touch workflows. The own queue's App needs `contents: write`, `pull_requests: write`, `actions: write` to read logs and cancel builds, `checks: write`, `administration: read`, `workflows: write` for heads that touch workflows, and a bypass of the base's ruleset.",
+				"With --fixer, a conflict is first merged with the base by the quest merge driver; a failed build whose every failing job failed before any workflow step ran, with its runner reporting a full or read-only disk or its job-started hook a warning, is re-enqueued unchanged without the fixer, and two different PRs failed so by one runner within 30 minutes pause taking dropped PRs for 30 minutes; otherwise the fixer runs in the background on the failure, at most --fixer-jobs at once, oldest removal first. A fixed or merged head is lease-pushed and recorded in Review, and each fixed, merged, or flaky head is re-enqueued at the back of the queue (or armed with auto-merge while its checks run). The pick keeps going while each round makes progress: a round with no new commit for a failure that isn't flaky, the failure a fix addressed recurring right after it, three flaky or base rounds in a row, or a second runner-environment round hand it back, as does the fixer, with a comment. State keeps each removal handled, so a restart neither misses nor repeats one, each removal's full log, the fixer's jobs, each pick's rounds, and the own queue's build. It holds a lock on its checkout's repository and base and one on its state directory, so two watchers never run beside each other on one base, while daemons on different bases run side by side, each with its own clone. On GitHub's queue the App needs `actions: read` for the logs, `merge_queues: write` to enqueue, `checks: read` and `statuses: read` to tell a required reviewer's findings from an optional one's, and with a fixer `contents: write` to arm auto-merge and push, and `workflows: write` to push fixes that touch workflows. The own queue's App needs `contents: write`, `pull_requests: write`, `actions: write` to read logs and cancel builds, `checks: write`, `administration: read`, `workflows: write` for heads that touch workflows, and a bypass of the base's ruleset.",
 		)
 		.option("--base <branch>", "Base branch (default: repository default)")
 		.addOption(
@@ -1637,7 +1640,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"unified cgroup v2, and fails on other hosts. Exits with the command's status; a release that fails is reported, leaves " +
 				"the checkout reserved, and turns success into exit 1.",
 		)
-		.argument("<id>", "Checkout ID or name")
+		.argument("<id>", "Checkout ID, name, or path")
 		.argument("<command>", "Executable to run; put -- before it when any argument starts with -")
 		.argument("[args...]", "Arguments forwarded verbatim")
 		.action((id: string, command: string, args: string[]) => {
@@ -1656,7 +1659,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				);
 		});
 	worktree
-		.command("release <id>")
+		.command("release")
+		.argument("<id>", "Checkout ID, name, or path")
 		.description(
 			"Delete the scratch declared at creation and keep the checkout, which any later creation may prune an hour on " +
 				"(see prune); refuses while supervised runs are live, and drops the record of a removed checkout",
@@ -1680,7 +1684,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			settled(state().prune(options.all ? { repository: root() } : undefined)),
 		);
 	worktree
-		.command("remove <id>")
+		.command("remove")
+		.argument("<id>", "Checkout ID, name, or path")
 		.description(
 			"Delete a finished checkout and drop its record after recursive safety checks. Refuses while supervised runs are live, " +
 				"and refuses modified or untracked files, an ignored path holding a nested repository or worktree, and commits no branch " +
@@ -1689,7 +1694,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		)
 		.action((id: string) => settled(state().remove(id, merged)));
 	worktree
-		.command("stop <id>")
+		.command("stop")
+		.argument("<id>", "Checkout ID, name, or path")
 		.description(
 			"Kill the processes crashed supervisors left in the checkout's scopes and wait until they are gone, then " +
 				"release the checkout once no run remains. Runs whose supervisor is alive are left to it and reported " +
@@ -1697,7 +1703,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		)
 		.action((id: string) => settled(state().stop(id)));
 	worktree
-		.command("restore <id>")
+		.command("restore")
+		.argument("<id>", "Checkout ID, name, or path")
 		.description("Mark a released checkout active again before rebuilding its scratch")
 		.action((id: string) => record(state().restore(id)));
 	worktree
@@ -1755,7 +1762,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"run is refused first. A new start or resume refuses while the worktree's last turn still runs, " +
 				"and inside a quest gate or worktree run, which would end the detached process with its command.\n\n" +
 				"Codex requires a registered Quest checkout and worktree supervision, on macOS or Linux; these are checked before any agent state is written. " +
-				"It uses the quest worktree run lifecycle: restore before each turn and release declared scratch after exit. Claude and Antigravity (agy) run directly in the given checkout.\n\n" +
+				"It uses the quest worktree run lifecycle: restore before each turn and release declared scratch after exit. " +
+				"Claude and Antigravity (agy) run in any checkout, using the same supervised lifecycle (keeping .tmp/) when the checkout is registered with quest worktree, supervision is available, and (for Claude) no Claude Code session hooks own it.\n\n" +
 				"The agent CLI runs from its absolute path on PATH, never from the worktree; on native Windows " +
 				"a batch shim such as npm's claude.cmd runs through System32's cmd.exe, and stop ends the agent's process tree at once.\n\n" +
 				"The agent runs in <worktree> with the user's environment minus every CLAUDE* (except CLAUDE_CONFIG_DIR), " +
@@ -3087,9 +3095,11 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"all three versions, each link changed on at most one side and none of the changed ones opening a list " +
 				"entry or in a heading, takes each link from the side that changed it. Any other conflict, including other prose, a heading, an entry both sides " +
 				"changed, or a reordered list, keeps standard conflict markers, showing the base when merge.conflictStyle is diff3 " +
-				"or zdiff3. Exits 1 when a conflict remains. A binary or non-UTF-8 file fails, leaving <ours> as it " +
-				"was, so the driver falls back to git merge-file.\n\n" +
-				"quest init registers it for quest/** as the merge.quest driver. Any other command registers the driver " +
+				"or zdiff3. Exits 1 when a conflict remains. A binary file exits 1 too, leaving <ours> as it was, so " +
+				"git records a binary conflict. A non-UTF-8 file fails, leaving <ours> as it was, so the driver falls " +
+				"back to git merge-file.\n\n" +
+				"quest init registers it for quest/**/*.md as the merge.quest driver, replacing an older quest's " +
+				"quest/** line. Any other command registers the driver " +
 				"in the clone's config when .gitattributes names merge=quest and no config sets it, or the one set is a " +
 				"driver an older quest registered; a custom driver stays. Without quest on " +
 				"the merge's PATH, the driver falls back to git merge-file, and when conflicts remain it prints to stderr " +
@@ -3106,9 +3116,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			try {
 				if (resolveFile(ours, base, theirs, options) > 0) code = 1;
 			} catch (error) {
-				// Exit 1 means conflicts remain; above it sends the driver to git merge-file.
 				warn(error instanceof Error ? error.message : String(error));
-				code = 2;
+				// Exit 1 means conflicts remain, so git keeps both sides of a binary file; above it sends the
+				// driver to git merge-file.
+				code = error instanceof BinaryFile ? 1 : 2;
 			}
 		});
 
@@ -3261,15 +3272,18 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		hooks.map((h) => (h.matcher ? `${h.event} (${h.matcher})` : h.event)).join(", ");
 	program
 		.command("setup")
-		.summary("Configure your own Claude Code and Codex settings for quest work")
+		.summary("Configure your own Claude Code, Codex, and Antigravity settings for quest work")
 		.description(
 			"Configure your own Claude Code settings for quest work, in $CLAUDE_CONFIG_DIR/settings.json or else " +
-				"~/.claude/settings.json, and Codex's in $CODEX_HOME/hooks.json or else ~/.codex/hooks.json when " +
-				"that directory exists, keeping every other setting and hook. Touches no repository.\n\n" +
+				"~/.claude/settings.json, Codex's in $CODEX_HOME/hooks.json or else ~/.codex/hooks.json when " +
+				"that directory exists, and Antigravity's in ~/.gemini/config/hooks.json when that directory exists, " +
+				"keeping every other setting and hook. ~ is $HOME, or %USERPROFILE% on Windows; with it unset, setup " +
+				"fails rather than guess. Touches no repository.\n\n" +
 				`Sets Claude Code's env.BASH_MAX_TIMEOUT_MS and env.BASH_DEFAULT_TIMEOUT_MS to ${BASH_MAX_TIMEOUT_MS}, so a ` +
 				"foreground command, such as a blocking wait or a long build, runs 55 minutes without the agent passing " +
 				"a timeout: just under the 1h prompt-cache TTL. " +
-				`Installs Claude Code's ${listed(CLAUDE_HOOKS)} hooks and Codex's ${listed(CODEX_HOOKS)} hooks. ` +
+				`Installs Claude Code's ${listed(CLAUDE_HOOKS)} hooks, Codex's ${listed(CODEX_HOOKS)} hooks, and ` +
+				`Antigravity's ${listed(AGY_HOOKS)} hook under the name \`${AGY_HOOK_NAME}\`. ` +
 				"The start hooks add `quest context` to each session and Claude Code subagent in a repository that " +
 				"uses Quest, and again after compaction, so agents never run it themselves. PreToolUse blocks tool " +
 				"calls there that break a rule a program can check: em dashes an agent writes, a push without an " +
@@ -3279,7 +3293,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"and a question dialog that recommends none of its options. Stop and " +
 				"SubagentStop refuse to end an agent's turn while a `quest gate` it started runs in the background, and " +
 				"so do `quest agent start`, `resume`, or `wait`, or `quest wait`, except in an attended session's Stop. PreToolUse and the PostToolUse hooks also sample each " +
-				"shell call's CPU for the session's record. Each runs `quest hook`, or `quest hook --codex` for Codex, so `quest` must be on the PATH the agent starts " +
+				"shell call's CPU for the session's record; Antigravity's PreToolUse only blocks. Each runs `quest hook`, or `quest hook --codex` for Codex " +
+				"or `quest hook --agy` for Antigravity, so `quest` must be on the PATH the agent starts " +
 				"with, and Codex asks to trust its hooks once through /hooks.\n\n" +
 				"With --worktrees, also installs Claude Code's " +
 				WORKTREE_HOOKS.map((h) => h.event).join(", ") +
@@ -3324,7 +3339,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				for (const target of targets()) {
 					const changes = setup(target, options);
 					for (const line of changes) print(line);
-					if (target.name === "Codex" && changes.length > 0 && !options.remove)
+					if (target.kind === "codex" && changes.length > 0 && !options.remove)
 						print(`${target.path}: review and trust Quest's hooks with /hooks in Codex`);
 				}
 			};
@@ -3344,9 +3359,9 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 
 	program
 		.command("hook")
-		.summary("Handle a Claude Code or Codex hook event `quest setup` installed, read on stdin")
+		.summary("Handle a Claude Code, Codex, or Antigravity hook event `quest setup` installed, read on stdin")
 		.description(
-			"Handle the Claude Code or Codex hook event whose JSON input arrives on stdin, for the entries " +
+			"Handle the Claude Code, Codex, or Antigravity hook event whose JSON input arrives on stdin, for the entries " +
 				"`quest setup` installs, in a repository whose root AGENTS.md or CLAUDE.md, in the checkout holding " +
 				"the input's cwd, has a line starting with `Quests: `, as `quest init` writes; elsewhere it prints " +
 				"nothing. SessionStart and SubagentStart print `quest context` as the session's or subagent's " +
@@ -3361,8 +3376,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"whose body lacks a `(Written by ...)` line, a file written under /tmp, " +
 				"a Quest worker launch in a call with shell `&` or under `nohup` or `setsid`, " +
 				"a wait using `tail --pid` on `/dev/null`, or a question dialog " +
-				"(Claude Code's AskUserQuestion, Codex's request_user_input) with a question of two or more " +
-				"options none of which ends with `(Recommended)`. A force-push or rebase the " +
+				"(Claude Code's AskUserQuestion, Codex's request_user_input, Antigravity's ask_question) with a question of two or more " +
+				"options none of which ends with `(Recommended)` (or, for ask_question, whose own description puts it first, starts with it). A force-push or rebase the " +
 				`user asked for passes with the \`${USER_ASKED}\` prefix. ` +
 				"Claude Code's PreToolUse hook supplies the calling agent's ID to a standalone quest records route call. " +
 				"Codex's trusted PreToolUse hook saves a standalone routing call for its session outside the sandbox. " +
@@ -3376,10 +3391,19 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"command ends, waits only on gates. Once a turn, subagent, or session ends, Claude Code's and Codex's hooks " +
 				"queue the session's record for `quest records sender` to send to Kixel Quest. Stop and SubagentStop " +
 				"report a missing token, stopped sender, or sender failure once as a system message. " +
-				"Exits 1 on malformed input or an event it does not handle.",
+				"Exits 1 on malformed input or an event it does not handle.\n\n" +
+				"With --agy, the event is Antigravity's PreToolUse, whose run_command, write_file, edit_file, and ask_question " +
+				"calls get the same checks, with no context, sampling, or routing. Antigravity runs a call whose hook fails, " +
+				"so instead of exiting 1 it denies the call, naming why.",
 		)
 		.option("--codex", "The event is Codex's, which loads no rule files itself")
-		.action((options: { codex?: boolean }) => {
+		.option("--agy", "The event is Antigravity's PreToolUse")
+		.action((options: { codex?: boolean; agy?: boolean }) => {
+			if (options.agy) {
+				if (options.codex) throw new UsageError("--agy and --codex name different agents");
+				out.stdout(agyHook(readFileSync(0, "utf8")));
+				return;
+			}
 			settle(
 				runHook(JSON.parse(readFileSync(0, "utf8")), { env: process.env, codex: options.codex === true }),
 				(output) => {

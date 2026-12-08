@@ -60,7 +60,7 @@ import {
 	removalLog,
 } from "./land-watch";
 import { excerpt, save } from "./land-daemon";
-import { advanceFixes, endPick, type FixContext, readRemoval, requeuedHeads } from "./land-watch-fix";
+import { advanceFixes, endPick, type FixContext, readRemoval, requeuedHeads, runnerFailure } from "./land-watch-fix";
 
 /** The check run each pick in the own queue carries, showing its place; informational, never a required context. */
 export const QUEUE_CHECK = "quest queue";
@@ -372,6 +372,7 @@ class Queue {
 			jobs,
 		);
 		const fixed: Entry = { ...entry, enabledAt: build.pick.at, approved: head };
+		const runner = reason === "merge_conflict" ? undefined : runnerFailure(jobs);
 		const removal: Removal = {
 			event: `queue ${number} ${at}`,
 			at,
@@ -385,6 +386,7 @@ class Queue {
 			verdict: "fix",
 			jobs: jobs.map(({ log: _, ...job }) => job),
 			log,
+			...(runner ? { runner } : {}),
 			failure: {
 				plan: { repository: this.name, base: { ref: this.base, sha: build.base }, queue: [fixed], eject: [] },
 				reason: reason === "merge_conflict" ? "merge_conflict" : "failed_checks",
@@ -395,7 +397,7 @@ class Queue {
 			jobs.length === 0 && reason !== "merge_conflict"
 				? "\n\nThe watcher found no failing job in the queue build's runs."
 				: "";
-		const comment = `quest land watch: the queue removed this pull request at ${head} because ${because(reason, this.app, this.base, "queue")} (\`${reason}\`).${AFTER.fix(head, this.fixing)}${missing}`;
+		const comment = `quest land watch: the queue removed this pull request at ${head} because ${because(reason, this.app, this.base, "queue")} (\`${reason}\`).${AFTER.fix(head, this.fixing, runner)}${missing}`;
 		build.drop = { removal, comment, blocks };
 		this.ended.add(number);
 		save(buildPath(this.queue.state), build);

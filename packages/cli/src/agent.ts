@@ -55,6 +55,7 @@ import { saveRouting } from "./routing";
 import { MARKER } from "./tracked";
 import {
 	Busy,
+	WORKSPACE,
 	Worktrees,
 	acquire,
 	branchCheckout,
@@ -64,6 +65,8 @@ import {
 	save,
 	unlock,
 	waiting,
+	worktreeHome,
+	worktreePath,
 } from "./worktree";
 
 /** The CLIs that review and classify PRs; Antigravity never reviews. */
@@ -691,7 +694,7 @@ function prepare(launch: Launch, session: string | undefined, deps: AgentDepende
 	} catch {
 		throw new AgentInputError(`${launch.worktree} is not a directory`);
 	}
-	const checkouts = launch.harness === "codex" ? new Worktrees() : undefined;
+	const checkouts = launch.harness === "codex" ? new Worktrees(worktreeHome(deps.env)) : undefined;
 	let checkout: string | undefined;
 	if (checkouts) {
 		checkouts.check();
@@ -920,6 +923,25 @@ export async function runAgent(
 	for (const [name, handler] of handlers) process.on(name, handler);
 	const startedAt = Date.now();
 	try {
+		let managed: { worktrees: Worktrees; id: string; keep?: readonly string[] } | undefined =
+			checkouts !== undefined ? { worktrees: checkouts, id: checkout! } : undefined;
+		if (managed === undefined && worktreePath(worktree, deps.env) !== null) {
+			const worktrees = new Worktrees(worktreeHome(deps.env));
+			let canSupervise = false;
+			try {
+				worktrees.check();
+				canSupervise = true;
+			} catch {
+				// Hosts without worktree supervision run claude/agy directly without automatic pruning.
+			}
+			if (canSupervise) {
+				const owned = await waiting(() => worktrees.registered(worktree));
+				// Leave Claude Code session checkouts to SessionStart/SessionEnd so hooks keep the reinstall notice.
+				if (owned && !(launch.harness === "claude" && owned.sessions !== undefined)) {
+					managed = { worktrees, id: owned.id, keep: [WORKSPACE] };
+				}
+			}
+		}
 		let supervised: Promise<{ code: number; failure?: string }> | undefined;
 		const { code, stdout, stderr } = await new Promise<{ code: number; stdout: string; stderr: string }>(
 			(resolve, reject) => {
@@ -961,20 +983,21 @@ export async function runAgent(
 				};
 				// The agent works in its own checkout, so a location inherited from a Git hook would name the wrong one.
 				const env = discoveryEnv(programEnvironment(strippedEnvironment(deps.env)));
-				if (command === undefined) {
-					supervised = checkouts!.run(checkout!, [program, ...args], {
+				if (managed !== undefined) {
+					supervised = managed.worktrees.run(managed.id, [program, ...args], {
 						env,
 						spawned: connect,
+						keep: managed.keep,
 						directory: worktree,
 					});
 					supervised.catch(reject);
 				} else {
 					connect(
-						spawn(command.file, command.args, {
+						spawn(command!.file, command!.args, {
 							cwd: worktree,
 							env,
 							stdio: ["pipe", "pipe", "pipe"],
-							windowsVerbatimArguments: command.windowsVerbatimArguments,
+							windowsVerbatimArguments: command!.windowsVerbatimArguments,
 						}),
 					);
 				}
