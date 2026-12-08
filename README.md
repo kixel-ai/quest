@@ -2997,19 +2997,22 @@ blob's first 12 characters, or `none`, which a status without it names too.
 
 #### Low paths
 
-A low head lands on its tier alone, with no pick, when its author can push to
-the base and every path it changes, both sides of a rename, is a low path: one
-a pattern in the base's `RISK.md` `## Low` list names, or the built-in `quest/`,
-for a change that only removes or cuts plans, since one adding to them is never
-low. A low pattern names a whole path, so `**/*.md` never covers
-`notes.md/run.ts`, and covers a directory's contents only when it ends in `/`
-or `/**`. No path `RISK.md`, under `.github/`, or a `CODEOWNERS` GitHub reads
-(at the root or in `docs/`), whose rules and workflows decide what merges, no
-agent-instruction path, nor any path held high, is ever low, and neither is a change adding to plans,
-whatever tier an override records: only a removed plan, or one GitHub counts as
-cutting lines and adding none, adds nothing. Any other
-head waits for the maintainer's pick, dependency and pin bumps included. The
-land gate reads the list from the base's tip, so a change cannot widen its own.
+A low head lands on its tier alone through the hosted control plane, with no
+maintainer session or pick, when its author can push to the base and every path
+it changes, both sides of a rename, is a low path: one a pattern in the base's
+`RISK.md` `## Low` list names, or the built-in `quest/`, for a change that only
+removes or cuts plans, since one adding to them is never low. A low pattern
+names a whole path, so `**/*.md` never covers `notes.md/run.ts`, and covers a
+directory's contents only when it ends in `/` or `/**`. No path `RISK.md`, under
+`.github/`, or a `CODEOWNERS` GitHub reads (at the root or in `docs/`), whose
+rules and workflows decide what merges, no agent-instruction path, nor any path
+held high, is ever low, and neither is a change adding to plans, whatever tier
+an override records: only a removed plan, or one GitHub counts as cutting lines
+and adding none, adds nothing. In the hosted control plane, any other head waits
+for the maintainer's pick, dependency and pin bumps included (an interactive
+`/quest-run` session has its own broader auto-merge rule for clean write-access
+PRs, unless `CONTRIBUTING.md` opts out). The land gate reads the list from the
+base's tip, so a change cannot widen its own.
 The factory page counts each pattern's merged low PRs
 that add nothing to plans, and their culprits, and its tap to return one to a pick opens a PR removing that
 item, naming any other item that still covers the same paths.
@@ -4098,10 +4101,10 @@ arrives with the guide sections and other skills it builds on, in one call:
 | `quest-review` | Review a PR's branch locally with a model no weaker than its latest writer, then mark it ready for review. |
 | `quest-advice` | [Ask a stronger model for advice](#ask-for-advice) on a PR decision or a stuck branch. |
 | `quest-merge` | Queue a PR to land (maintainers only), running `quest-iterate` first when it needs work. |
-| `quest-run` | Orchestrate a project from one session: triage untagged issues (maintainers only, via Neon High when available), start ready quests, auto-merge clean write-access PRs (pausing for external contributors, release PRs, agent-instruction edits, untracked feature/API PRs, open or disputed decisions, and verification/review gaps), and settle what quests and drafts wait on you, in a loop until only your decisions remain. A filter such as `m0`, or `prs` to start none, narrows only which quests start (and `prs` skips issue triage); PR work always covers every open PR. |
+| `quest-run` | Orchestrate a project from one session: triage untagged issues (maintainers only, via Neon High when available), start ready quests, auto-merge clean write-access PRs (pausing for external contributors, release PRs, agent-instruction/merge-gate edits, untracked feature/API PRs, open or disputed decisions, and verification/review gaps), and settle what quests and drafts wait on you, in a loop until only your decisions remain. A filter such as `m0`, or `prs` to start none, narrows only which quests start (and `prs` skips issue triage); PR work always covers every open PR. |
 | `quest-yolo` | Run `quest-run` with `/quest-start`, `/quest-iterate`, and `/quest-review` workers spread across this machine and reachable T3 linked environments, matching `## Hosts` OS constraints and each host's models while keeping triage, questions, and merges local. Arguments matching a linked environment's label limit which remote hosts join alongside local, and remaining arguments act as `quest-run`'s quest filter. |
 | `quest-finish` | Wind down a `quest-run`: start no quests, let running agents finish, and still take ready PRs to merge. |
-| `quest-afk` | Keep a session such as `quest-run` going while you are away: it queues every prompt that would ask you (decisions, `--accept`, and PRs requiring a pick) for your return, while continuing non-prompted work including existing picks and `quest-run`'s auto-merges; `afk soon` asks pending questions in one batch before you leave. |
+| `quest-afk` | Keep a session such as `quest-run` going while you are away: it queues every prompt that would ask you (decisions, `--accept`, and PRs requiring a pick) for your return, while continuing non-prompted work including existing picks and, in an active `quest-run`, its auto-merges; `afk soon` asks pending questions in one batch before you leave. |
 
 Use `/quest-plan` in Claude Code or `$quest-plan` in Codex. Skills coordinate
 within your agent session. A started quest stops at a pull request; merging is

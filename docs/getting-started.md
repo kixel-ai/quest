@@ -68,10 +68,10 @@ draft locally and marks it ready, and `/quest-merge` (`$quest-merge` in Codex)
 queues it once a review covers its head, and the merge queue lands it once its checks pass.
 `/quest-run` queues a write-access author's ready, cleanly reviewed PR without
 asking, unless your `CONTRIBUTING.md` opts out, and still asks before merging
-external-contributor, release, agent-instruction, untracked feature/API,
-disputed-decision, or verification-gap PRs. Trivial edits on a writer's PR
-after a passing review skip re-review (using `quest review --carry` on `high`
-PRs).
+external-contributor, release, agent-instruction or merge-gate (`RISK.md`,
+`CODEOWNERS`, `.github/`), untracked feature/API, disputed-decision, or
+verification-gap PRs. Trivial post-review edits on a `low` or `medium` writer
+PR skip re-review; `high` PRs still require a review covering the head.
 The quest is complete, its plan leaves the tree, and the quests that required it
 can become ready.
 
