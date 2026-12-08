@@ -2,7 +2,7 @@
 
 ## Goal
 
-`kixel.quest` is a fast, low-maintenance **visibility and metrics layer** for quests, milestones, cost, model/review quality, escaped bugs and follow-ups, CI health, and host/quota telemetry, backed by self-hosted **ClickHouse** and a single thin custom web app behind Cloudflare Tunnel + Cloudflare Access, with push-first ingestion so GitHub API usage stays near zero. Stateless Backblaze B2 build caches (`nix.kixel.quest`, `/mbx/credentials`, `/tasks/*`) live in a tiny standalone Cloudflare Worker with zero D1 or Durable Objects. The merge queue runs on the self-hosted CI/land server via `quest land` and emits queue events to `kixel.quest` for visibility.
+`kixel.quest` is a fast, low-maintenance **visibility and metrics layer** for quests, milestones, cost, model/review quality, escaped bugs and follow-ups, CI health, and host/quota telemetry, backed by self-hosted **ClickHouse** and declaratively provisioned **Grafana** dashboards fronted by `packages/server`'s `Cf-Access-Jwt-Assertion` reverse proxy behind Cloudflare Tunnel + Cloudflare Access, with push-first ingestion so GitHub API usage stays near zero. Stateless Backblaze B2 build caches (`nix.kixel.quest`, `/mbx/credentials`, `/tasks/*`) live in a tiny standalone Cloudflare Worker with zero D1 or Durable Objects. The merge queue runs on the self-hosted CI/land server via `quest land` and emits queue events to `kixel.quest` for visibility.
 
 Non-goals: spawning or scheduling agents from `kixel.quest`, replacing T3Code's chat or prompt UI, replacing GitHub's PR UI or proxying general `gh` API traffic, running a strongly consistent GitHub mirror or periodic reconcile cron, server-side transcript uploads, an incident/alert hub, or short-link redirects.
 

@@ -26,6 +26,7 @@ Implementation notes:
 ## Required
 
 - [Retire the legacy Cloudflare D1/DO Worker and /forge client plumbing](/quest/m0/visibility/retire-cf-worker.md) - runs post-cutover per 2026-12-06 decision
+- [Replace packages/server custom UI with provisioned Grafana dashboards and JWT reverse proxy](/quest/m0/visibility/grafana-dashboards.md) - hosts the Overview Grafana dashboard where the Backlog panel lives
 
 ## Closes
 
