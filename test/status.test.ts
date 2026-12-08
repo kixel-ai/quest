@@ -4,7 +4,7 @@ import { REVIEW_MARK } from "../packages/core/src/core";
 import { GitHubReader } from "../packages/core/src/github/client";
 import { main } from "../packages/cli/src/main";
 import { statusLines } from "../packages/cli/src/status";
-import { pullRequestStatus, requiredOf } from "../packages/core/src/github/status";
+import { pullRequestStatus, pullRequestStatuses, requiredOf } from "../packages/core/src/github/status";
 import { attestation, reviewTarget } from "../packages/core/src/github/review-trust";
 import { commit, git, gitRoutes, repository } from "./git-history";
 import {
@@ -448,7 +448,7 @@ test("a base's requirements read once give the status a read of its own would, a
 	const shared = counted();
 	const needs = await requiredOf(new GitHubReader(shared.deps), pr, "main");
 	const before = shared.reads.length;
-	expect(await pullRequestStatus(pr, shared.deps, { ...pr, branch: "main", needs })).toEqual(expected);
+	expect(await pullRequestStatus(pr, shared.deps, { base: { ...pr, branch: "main", needs } })).toEqual(expected);
 	expect(shared.reads).toHaveLength(before);
 	expect(expected.checks.pending.map((check) => check.name)).toEqual([
 		"lint",
@@ -456,17 +456,19 @@ test("a base's requirements read once give the status a read of its own would, a
 	]);
 
 	// The PR moved to another base after its requirements were read.
-	await expect(pullRequestStatus(pr, counted().deps, { ...pr, branch: "release", needs })).rejects.toThrow(
+	await expect(pullRequestStatus(pr, counted().deps, { base: { ...pr, branch: "release", needs } })).rejects.toThrow(
 		"the PR's base is main, not the release whose requirements were read",
 	);
 	// Another repository's requirements are refused, whatever their branch; names ignore case.
 	const other = counted();
 	await expect(
-		pullRequestStatus(pr, other.deps, { owner: "example", repo: "policies", branch: "main", needs }),
+		pullRequestStatus(pr, other.deps, { base: { owner: "example", repo: "policies", branch: "main", needs } }),
 	).rejects.toThrow("the requirements passed for example/project#1 were read for example/policies");
 	expect(other.reads).toEqual([]);
 	expect(
-		await pullRequestStatus(pr, counted().deps, { owner: "Example", repo: "Project", branch: "main", needs }),
+		await pullRequestStatus(pr, counted().deps, {
+			base: { owner: "Example", repo: "Project", branch: "main", needs },
+		}),
 	).toEqual(expected);
 });
 
@@ -768,6 +770,112 @@ test("refuses a head moved between the paged state and ownership read", async ()
 		holdFields: { headRefOid: B },
 	});
 	await expect(pullRequestStatus(pr, fixture.deps)).rejects.toThrow("head changed while reading its holds");
+});
+
+describe("batched statuses", () => {
+	/** The GraphQL operations `deps` sends, by name, `STATUS` for the unnamed state query, or `unnamed`. */
+	const counting = (deps: ReturnType<typeof setup>["deps"]) => {
+		const operations: string[] = [];
+		const fetch = deps.fetch;
+		deps.fetch = (async (url, init) => {
+			if (new URL(String(url)).pathname === "/graphql") {
+				const { query } = JSON.parse(String(init?.body)) as { query: string };
+				operations.push(
+					/query (\w+)/.exec(query)?.[1] ?? (query.includes("$moreChecks") ? "STATUS" : "unnamed"),
+				);
+			}
+			return fetch(url, init);
+		}) as typeof fetch;
+		return operations;
+	};
+	const scenarios: [string, () => ReturnType<typeof setup>][] = [
+		[
+			"holds",
+			() =>
+				setup(
+					[
+						pull({
+							checks: null,
+							reviews: page([]),
+							threads: page([]),
+							labels: { nodes: [{ name: "quest:active" }] },
+						}),
+					],
+					{
+						now: Date.parse("2026-10-07T12:00:00Z"),
+						holdFields: {
+							timelineItems: { nodes: [holdEvent("token", "quest:active")] },
+						},
+						eventPages: [
+							{
+								rows: [
+									{
+										node_id: "token",
+										event: "labeled",
+										label: { name: "quest:active" },
+										url: "u",
+									},
+								],
+							},
+						],
+					},
+				),
+		],
+		[
+			"a counted review",
+			() =>
+				setup([pull({ checks: null, reviews: page([]), threads: page([]) })], {
+					statuses: {
+						[A]: reviewStatus("SUCCESS", `Risk low, risk file ${RISK_ID}: passed`, A),
+					},
+				}),
+		],
+		[
+			"a draft its starter holds",
+			() =>
+				setup(
+					[
+						pull({
+							checks: null,
+							reviews: page([]),
+							threads: page([]),
+							isDraft: true,
+						}),
+					],
+					{
+						now: Date.parse("2026-10-07T12:00:00Z"),
+					},
+				),
+		],
+	];
+
+	for (const [name, fixture] of scenarios)
+		test(`match a status each, with ${name}, from the batched reads`, async () => {
+			const alone = fixture();
+			const each = counting(alone.deps);
+			const expected = await pullRequestStatus(pr, alone.deps);
+			const batched = fixture();
+			const sent = counting(batched.deps);
+			expect(await pullRequestStatuses([pr], batched.deps)).toEqual([expected]);
+			expect(each).toContain("HoldOwnership");
+			expect(each).toContain("ReviewTiers");
+			expect(sent.filter((operation) => operation === "HoldOwnership" || operation === "ReviewTiers")).toEqual(
+				[],
+			);
+			expect(sent.filter((operation) => operation === "STATUS")).toEqual([]);
+			expect(sent).toContain("PullStates");
+			expect(sent).toContain("HoldOwnerships");
+			expect(sent).toContain("ReviewTierPages");
+		});
+
+	test("rereads holds the head has moved past, refusing as a status of its own does", async () => {
+		const fixture = setup([pull({ checks: null, reviews: page([]), threads: page([]) })], {
+			holdFields: { headRefOid: B },
+		});
+		const sent = counting(fixture.deps);
+		await expect(pullRequestStatuses([pr], fixture.deps)).rejects.toThrow("head changed while reading its holds");
+		expect(sent).toContain("HoldOwnership");
+	});
 });
 
 describe("the review record", () => {

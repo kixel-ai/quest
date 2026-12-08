@@ -23,7 +23,9 @@ import {
 import { generateKeyPairSync } from "node:crypto";
 import { tempDir } from "./fixture";
 import { stubEnv, unstubAllEnvs } from "./stubs";
-import { REPOSITORY, SQUASH, MERGE, git, Forge } from "./land-shared";
+import { REPOSITORY, SQUASH, MERGE, git, Forge, questOnPath } from "./land-shared";
+
+questOnPath();
 
 // The fake `quest` on PATH is a shell script, as the merge driver tests' is.
 describe.skipIf(process.platform === "win32")("quest land", () => {

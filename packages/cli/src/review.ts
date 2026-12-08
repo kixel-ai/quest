@@ -9,7 +9,7 @@
 // what changed since the last round and those findings, so each round starts from
 // a clean context instead of re-sending prior-round transcripts, and a finding
 // the author refuted with evidence does not recur.
-import { type ChildProcessWithoutNullStreams, spawn, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
 	appendFileSync,
@@ -30,8 +30,9 @@ import { basename, dirname, isAbsolute, join, posix, relative, resolve } from "n
 import { TomlError, parse as parseToml } from "smol-toml";
 
 import {
-	LEVELS,
-	type Level,
+	SIZES,
+	type Size,
+	storedSize,
 	ALWAYS_HIGH,
 	INSTRUCTIONS,
 	instructionPaths,
@@ -45,8 +46,6 @@ import {
 	holds as epicHolds,
 	isQuest,
 	permanent,
-	SIZES,
-	type Size,
 	TIERS,
 	type Tier,
 	type PassedReason,
@@ -182,7 +181,7 @@ export interface Skip extends Model {
 /** Too few of a level's eligible reviewers could run to fill its seats, each out for the reason `skipped` names. */
 export class ReviewOutageError extends Error {
 	constructor(
-		level: Level,
+		level: Size,
 		readonly skipped: Skip[],
 		messages: string[],
 	) {
@@ -434,7 +433,7 @@ export function authored(choice: Choice, latest?: string): (entry: Model) => boo
  * harness and effort; one it does not runs at that first entry's. An override never brings back an avoided model.
  */
 export function pickReviewer(
-	level: Level,
+	level: Size,
 	choice: Choice,
 	avoided: (entry: Model) => boolean,
 ): { picked: ReviewModel; at: number } {
@@ -473,7 +472,7 @@ interface Lineup {
  * `--effort` names first, in place of the entry it stands in for; or the ladder as it is. Too few models left once the
  * avoided ones are, to fill its seats, is a usage error.
  */
-function seating(level: Level, choice: Choice, avoided: (entry: Model) => boolean): Lineup {
+function seating(level: Size, choice: Choice, avoided: (entry: Model) => boolean): Lineup {
 	const ladder = REVIEWS[level];
 	const lineup = ((): Lineup => {
 		if (choice.harness !== undefined) {
@@ -726,7 +725,7 @@ export interface Reviewed {
 	tallies: Tally[];
 	risk: Risk;
 	/** The level the run reviewed at: the size moved by the risk, or the branch's earlier level, which never lowers. */
-	level: Level;
+	level: Size;
 	/** The rungs this PR's draw moved its level from the size and risk's, before the level's floor holds it. */
 	explored: Shift;
 	/** The level's reviewers passed over before the last one seated, since they could not run, in the ladder's order. */
@@ -855,7 +854,7 @@ export async function savedReview(
 	baseSha: string,
 	pull: PostedOn | undefined,
 	merged: ReviewDependencies["merged"],
-): Promise<{ level: Level | null; rounds: string | null }> {
+): Promise<{ level: Size | null; rounds: string | null }> {
 	let state: State | undefined;
 	try {
 		state = savedState(sessionFile(common, branch), undefined);
@@ -906,7 +905,7 @@ interface State {
 	 * last reviewed, and the open PR it reviewed, if any: a later PR from a branch of the same name that
 	 * starts over from the base starts over here too.
 	 */
-	floor: { level: Level; head: string; pull?: PostedOn };
+	floor: { level: Size; head: string; pull?: PostedOn };
 	/**
 	 * The outcomes a failed post carried, for the next post: kept for the branch rather than a session, so a run that
 	 * drops sessions, as `--new` or a changed pick does, still posts them.
@@ -953,7 +952,7 @@ interface Session {
 	rounds: {
 		head: string;
 		mergeBase: string;
-		level: Level;
+		level: Size;
 		alone?: true;
 		findings: Finding[];
 		notes?: Finding[];
@@ -1056,8 +1055,12 @@ interface Reply {
 	error?: string;
 	/** The API's HTTP status when the turn failed on an API error, if the CLI reports one. */
 	status?: number;
-	/** The CLI reported the account's usage limit, which resets at `until` if it named it; read only on a failed turn. */
-	limited?: { until: number | null };
+	/**
+	 * The CLI reported the account's usage limit, which resets at `until` if it named it; read only on a failed turn.
+	 * A limit that `outranksLogin`, as Codex's explicit usage limit or cooldown whose own error is no credential refusal,
+	 * wins over a credential error's pattern elsewhere in the output; any other limit, as a bare retried 429, does not.
+	 */
+	limited?: { until: number | null; outranksLogin: boolean };
 }
 
 interface Reader {
@@ -1242,7 +1245,7 @@ const claude: Reviewer = {
 	// billing_error, or otherwise only in the failed turn's message.
 	reader() {
 		let result: Record<string, unknown> | undefined;
-		let limited: { until: number | null } | undefined;
+		let limited: Reply["limited"];
 		// The stream names the session before the turn finishes, so a cancelled turn still reports it.
 		let session: string | undefined;
 		return {
@@ -1253,16 +1256,21 @@ const claude: Reviewer = {
 				if (value?.type === "rate_limit_event") {
 					const info = record(value.rate_limit_info);
 					if (info?.status === "rejected")
-						limited = { until: typeof info.resetsAt === "number" ? info.resetsAt * 1000 : null };
+						limited = {
+							until: typeof info.resetsAt === "number" ? info.resetsAt * 1000 : null,
+							outranksLogin: false,
+						};
 				}
-				if (value?.type === "assistant" && value.error === "billing_error") limited ??= { until: null };
+				if (value?.type === "assistant" && value.error === "billing_error")
+					limited ??= { until: null, outranksLogin: false };
 			},
 			reply(code, stderr) {
 				const reply = text(result?.result);
 				const failed = code !== 0 || result === undefined || result.is_error === true;
 				// Only the CLI's own error, never a reply the model wrote, which may quote a limit's message.
 				const error = result?.is_error === true ? (reply ?? "") : "";
-				if (failed && !limited && LIMIT.test(`${error}\n${stderr}`)) limited = { until: null };
+				if (failed && !limited && LIMIT.test(`${error}\n${stderr}`))
+					limited = { until: null, outranksLogin: false };
 				if (result === undefined) return { session, error: "claude printed no result", limited };
 				const usage = record(result.usage) ?? {};
 				let input = count(usage.input_tokens) + count(usage.cache_read_input_tokens);
@@ -1413,10 +1421,16 @@ const codex: Reviewer = {
 			},
 			reply(_code, stderr) {
 				const failure = `${error ?? ""}\n${stderr}`;
-				const limited = LIMIT.test(failure)
-					? { until: codexReset(failure, new Date()) }
+				// The turn's own error settles it first: a limit there, even one quoting a 401, else a credential
+				// refusal there, before any earlier attempt's message left on stderr.
+				const now = new Date();
+				const limited: Reply["limited"] = LIMIT.test(failure)
+					? {
+							until: codexReset(error ?? "", now) ?? codexReset(stderr, now),
+							outranksLogin: LIMIT.test(error ?? "") || !LOGINS.codex.unauthorized.test(error ?? ""),
+						}
 					: route !== undefined && RETRIED_429.test(failure)
-						? { until: null }
+						? { until: null, outranksLogin: false }
 						: undefined;
 				return { session, text: reply, usage, error, limited };
 			},
@@ -2110,7 +2124,9 @@ const agy: Asker = {
 			},
 			reply(code, stderr) {
 				const limit = (failure: string) =>
-					AGY_LIMIT.test(failure) ? { until: agyReset(failure, new Date()) } : undefined;
+					AGY_LIMIT.test(failure)
+						? { until: agyReset(failure, new Date()), outranksLogin: false }
+						: undefined;
 				const sum = (key: string) => [...steps.values()].reduce((total, usage) => total + count(usage[key]), 0);
 				const cached = sum("cache_read_tokens");
 				// Its input tokens leave out the cached ones; its output tokens include thinking.
@@ -2208,101 +2224,98 @@ function reviewerCommand(harness: string, args: string[], env: NodeJS.ProcessEnv
  * in the checkout under review, and the CLI's own commands keep only those too.
  * `argv[0]` is a harness's CLI, named as the harness is.
  */
-function run(
+async function run(
 	argv: string[],
 	cwd: string,
 	env: NodeJS.ProcessEnv,
 	stdin: string,
 	reader?: Reader,
 	signal?: AbortSignal,
-) {
-	return new Promise<{ code: number; stderr: string }>((resolve, reject) => {
-		if (signal?.aborted) {
-			reject(signal.reason);
-			return;
+): Promise<{ code: number; stderr: string }> {
+	signal?.throwIfAborted();
+	const command = reviewerCommand(argv[0]!, argv.slice(1), env);
+	// A CLI that cannot start passes its seat on: not installed, or handed more arguments than the system takes,
+	// which Bun reports as one or the other depending on the platform.
+	let child: ReturnType<typeof spawnPiped<Blob>>;
+	try {
+		// Bun's exit promise, since a fast CLI can exit inside node:child_process.spawn() before a close listener is
+		// attached, leaving the turn waiting forever.
+		child = spawnPiped([command.file, ...command.args], {
+			cwd,
+			env: command.env,
+			stdin: new Blob([stdin]),
+			detached: false,
+		});
+	} catch (error) {
+		const code = (error as NodeJS.ErrnoException).code;
+		if (code === "ENOENT") {
+			throw new ReviewerUnavailableError(argv[0] as HarnessName, "not installed", `${argv[0]} is not installed`);
 		}
-		let command: ReturnType<typeof reviewerCommand>;
-		try {
-			command = reviewerCommand(argv[0]!, argv.slice(1), env);
-		} catch (error) {
-			reject(error);
-			return;
+		if (code === "E2BIG" || code === "ENAMETOOLONG") {
+			throw new ReviewerUnavailableError(
+				argv[0] as HarnessName,
+				"not supported",
+				`${argv[0]}'s command line is longer than this system takes`,
+			);
 		}
-		// A CLI that cannot start passes its seat on: not installed, or handed more arguments than the system takes,
-		// which Node throws and Bun reports.
-		const failed = (error: NodeJS.ErrnoException) =>
-			error.code === "ENOENT"
-				? new ReviewerUnavailableError(argv[0] as HarnessName, "not installed", `${argv[0]} is not installed`)
-				: error.code === "E2BIG" || error.code === "ENAMETOOLONG"
-					? new ReviewerUnavailableError(
-							argv[0] as HarnessName,
-							"not supported",
-							`${argv[0]}'s command line is longer than this system takes`,
-						)
-					: error;
-		let child: ChildProcessWithoutNullStreams;
-		try {
-			child = spawn(command.file, command.args, {
-				cwd,
-				env: command.env,
-				stdio: ["pipe", "pipe", "pipe"],
-				windowsHide: true,
-			});
-		} catch (error) {
-			reject(failed(error as NodeJS.ErrnoException));
-			return;
-		}
-		const windows = process.platform === "win32";
-		let terminated = false;
-		const forward = (name: NodeJS.Signals) => {
-			if (!windows) child.kill(name);
-			else if (child.pid !== undefined && child.exitCode === null && !terminated) {
-				try {
-					signalProcess(child.pid, name, env);
-					terminated = true;
-				} catch (error) {
-					reject(error);
-				}
+		throw error;
+	}
+	const windows = process.platform === "win32";
+	let terminated = false;
+	// A CLI that cannot be stopped fails the turn at once rather than when it next exits on its own.
+	let failed!: (error: unknown) => void;
+	const unstoppable = new Promise<never>((_, reject) => (failed = reject));
+	const forward = (name: NodeJS.Signals) => {
+		if (!windows) child.kill(name);
+		else if (child.exitCode === null && !terminated) {
+			try {
+				signalProcess(child.pid, name, env);
+				terminated = true;
+			} catch (error) {
+				failed(error);
 			}
-		};
-		const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
-		const handlers = signals.map((name) => [name, () => forward(name)] as const);
-		for (const [name, handler] of handlers) process.on(name, handler);
-		// An abort, or a line that settles the turn, stops the CLI, killing it after a grace period, and the turn ends
-		// once it has exited.
-		let killing: ReturnType<typeof setTimeout> | undefined;
-		const stop = () => {
-			if (killing !== undefined) return;
-			forward("SIGTERM");
-			if (!windows) killing = setTimeout(() => child.kill("SIGKILL"), ABORT_GRACE_MS);
-		};
-		signal?.addEventListener("abort", stop, { once: true });
-		const done = () => {
-			for (const [name, handler] of handlers) process.off(name, handler);
-			signal?.removeEventListener("abort", stop);
-			clearTimeout(killing);
-		};
-		let stderr = "";
+		}
+	};
+	const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+	const handlers = signals.map((name) => [name, () => forward(name)] as const);
+	for (const [name, handler] of handlers) process.on(name, handler);
+	// An abort, or a line that settles the turn, stops the CLI, killing it after a grace period, and the turn ends
+	// once it has exited.
+	let killing: ReturnType<typeof setTimeout> | undefined;
+	const stop = () => {
+		if (killing !== undefined) return;
+		forward("SIGTERM");
+		if (!windows) killing = setTimeout(() => child.kill("SIGKILL"), ABORT_GRACE_MS);
+	};
+	signal?.addEventListener("abort", stop, { once: true });
+	try {
 		const lines = boundedLines(LINE_LIMIT, (line) => {
 			if (reader?.line(line) === "end") stop();
 		});
-		child.stdout.setEncoding("utf8").on("data", (chunk: string) => lines.data(chunk));
-		child.stdout.once("end", () => lines.end());
-		child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
-			stderr = (stderr + chunk).slice(-TAIL);
-		});
-		child.stdin.on("error", () => {}); // A CLI that exits early closes its stdin.
-		child.stdin.end(stdin);
-		child.once("error", (error: NodeJS.ErrnoException) => {
-			done();
-			reject(failed(error));
-		});
-		child.once("close", (code) => {
-			done();
-			if (signal?.aborted) reject(signal.reason);
-			else resolve({ code: code ?? 1, stderr });
-		});
-	});
+		let stderr = "";
+		const finished = Promise.all([
+			child.exited,
+			decode(child.stdout, (chunk) => lines.data(chunk)).then(() => lines.end()),
+			decode(child.stderr, (chunk) => {
+				stderr = (stderr + chunk).slice(-TAIL);
+			}),
+		]);
+		await Promise.race([finished, unstoppable]);
+		signal?.throwIfAborted();
+		// A CLI ended by a signal has no exit code, and fails.
+		return { code: child.exitCode ?? 1, stderr };
+	} finally {
+		for (const [name, handler] of handlers) process.off(name, handler);
+		signal?.removeEventListener("abort", stop);
+		clearTimeout(killing);
+	}
+}
+
+/** Read `stream` as UTF-8 text, a chunk at a time. */
+async function decode(stream: ReadableStream<Uint8Array>, read: (chunk: string) => void) {
+	const decoder = new TextDecoder();
+	for await (const chunk of stream) read(decoder.decode(chunk, { stream: true }));
+	read(decoder.decode());
 }
 
 /** How long an aborted reviewer CLI has to exit before it is killed. */
@@ -2498,9 +2511,12 @@ async function turn(cli: Cli, call: Turn, cwd: string, model: string): Promise<R
 function failure(cli: Cli, call: Turn, model: string, reply: Reply, stderr: string, code: number): Error {
 	// A login can expire or be revoked while the status check still passes. A CLI may report it
 	// only on stderr, behind a reader's fallback error such as "claude printed no result".
-	if (reply.status === 401 || cli.reviewer.unauthorized.test(`${reply.error ?? ""}\n${stderr}`)) {
+	// An API's 401 confirms it; a matching message does not outweigh a limit that outranks it, as a proxy's
+	// cooldown whose output also carries an earlier "401 Unauthorized".
+	if (reply.status === 401) return new ReviewerUnavailableError(cli.harness, "login rejected", cli.unauthorized);
+	if (reply.limited?.outranksLogin) return new ReviewLimitError(cli.harness, reply.limited.until, model);
+	if (cli.reviewer.unauthorized.test(`${reply.error ?? ""}\n${stderr}`))
 		return new ReviewerUnavailableError(cli.harness, "login rejected", cli.unauthorized);
-	}
 	if (reply.limited) return new ReviewLimitError(cli.harness, reply.limited.until, model);
 	const detail = reply.error ?? stderr.trim().split("\n").slice(-5).join("\n");
 	const message = `${call.argv[0]} failed${detail ? `: ${detail}` : ` with exit status ${code}`}`;
@@ -3337,6 +3353,13 @@ function pendingOutcomes(value: unknown): boolean {
  */
 export function parseState(value: unknown): State {
 	const state = value as Partial<State> | null;
+	// State saved before XXS and XXL were retired keeps its floor, checkpoint lock, and history.
+	if (typeof state?.floor === "object" && state.floor !== null)
+		state.floor.level = storedSize(state.floor.level) as Size;
+	for (const session of Array.isArray(state?.sessions) ? state.sessions : [])
+		for (const round of Array.isArray(session?.rounds) ? session.rounds : [])
+			if (typeof round === "object" && round !== null && "level" in round)
+				round.level = storedSize(round.level) as Size;
 	const valid =
 		typeof state === "object" &&
 		state !== null &&
@@ -3392,7 +3415,7 @@ export function parseState(value: unknown): State {
 				["model", "paths"].includes(state.classified.value.by?.kind))) &&
 		typeof state.floor === "object" &&
 		state.floor !== null &&
-		LEVELS.includes(state.floor.level) &&
+		SIZES.includes(state.floor.level) &&
 		typeof state.floor.head === "string" &&
 		(state.floor.pull === undefined || postedOn(state.floor.pull)) &&
 		(state.override === undefined ||
@@ -3877,7 +3900,7 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 		: held !== null
 			? { ...earlier, lockedAtRound: null, unlockedUntilRound: held + 2 }
 			: earlier;
-	const floor = prior?.floor.level ?? LEVELS[0];
+	const floor = prior?.floor.level ?? SIZES[0];
 	const floorPull = pull ?? prior?.floor.pull;
 	const sessions = options.fresh || prior === undefined ? [] : prior.sessions;
 	// The last run numbered each session's findings after those of the sessions before it.
@@ -4053,7 +4076,7 @@ export async function review(options: ReviewOptions, deps: ReviewDependencies): 
 		// run that raised the floor, never reviewed the head with that seat.
 		const below = accepting
 			.map((session) => session.rounds.at(-1)!)
-			.find((round) => round.alone !== true && LEVELS.indexOf(round.level) < LEVELS.indexOf(needed));
+			.find((round) => round.alone !== true && SIZES.indexOf(round.level) < SIZES.indexOf(needed));
 		if (below !== undefined)
 			throw new ReviewInputError(
 				`a head at level ${needed} was last reviewed at level ${below.level}; review it again before its findings are accepted`,
@@ -4416,7 +4439,7 @@ function closedOutcomes(rounds: Round[], at: PostedOn): FindingOutcome[] {
  */
 async function crossCheck(
 	shared: Pick<Shared, "root" | "branch" | "base" | "change" | "files" | "rules" | "dir" | "env" | "queued"> & {
-		level: Level;
+		level: Size;
 		signal: AbortSignal | undefined;
 		/** Keeps a turn's session for `quest usage`, which adds its branch and PR. */
 		keep: (session: Omit<KeptSession, "branch" | "pull">) => void;
@@ -4841,7 +4864,7 @@ interface Shared {
 	root: string;
 	branch: string;
 	/** The level the run seats from, which `--accept` later checks each round against. */
-	level: Level;
+	level: Size;
 	alone: boolean;
 	base: Round["base"];
 	sized: { size: Size; from: string };
@@ -5174,7 +5197,7 @@ export function roundLines({
 		...classified.usage.map((u) => `usage ${u.turn} input ${u.input} cached ${u.cached} output ${u.output}`),
 		// Held when an earlier head of the branch reviewed higher than this one's size, risk, and draw reach.
 		`level ${level}${shifted(reviewLevel(sized.size, risk.tier), explored) === level ? "" : " held"}`,
-		// Only a draw that moved the level, past the XXS..XXL clamp.
+		// Only a draw that moved the level, past the XS..XL clamp.
 		...(shifted(reviewLevel(sized.size, risk.tier), explored) === reviewLevel(sized.size, risk.tier)
 			? []
 			: [`explored ${explored > 0 ? "+" : ""}${explored}`]),

@@ -8,17 +8,20 @@ import { appendFileSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { onTestEnd } from "./teardown";
+
 /** Names the directory where each test worker lists the fixer wrappers it tracked, for the run's own teardown. */
 const REGISTRY = "QUEST_TEST_FIXERS";
 
 /** The wrappers the current test tracks. */
 const wrappers = new Set<string>();
 
-/** Tracks the fixer wrapper at `path`, so teardown stops the fixers that run it. */
+/** Tracks the fixer wrapper at `path`, so the test's end stops the fixers that run it. */
 export function track(path: string): string {
 	const registry = process.env[REGISTRY];
 	if (!registry) throw new Error(`${REGISTRY} is unset: run the tests through "bun run test" (scripts/test.ts)`);
 	appendFileSync(join(registry, String(process.pid)), `${path}\n`);
+	if (!wrappers.size) onTestEnd(async () => checkFixers());
 	wrappers.add(path);
 	return path;
 }
@@ -91,7 +94,7 @@ export function stopFixers(): void {
 }
 
 /** Each test's teardown: stops its fixers, and fails if one was still running. */
-export function checkFixers(): void {
+function checkFixers(): void {
 	const leaked = stop([...wrappers]);
 	wrappers.clear();
 	if (leaked.length) throw new Error(`a land fixer outlived its test: process groups ${leaked.join(", ")}`);

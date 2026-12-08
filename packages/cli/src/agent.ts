@@ -33,7 +33,7 @@ import { constants, tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import type { Arm, Level, PassedReason, Routing } from "@kixel-ai/quest-core/core";
+import type { Arm, Size, PassedReason, Routing } from "@kixel-ai/quest-core/core";
 import { admission, processAdmission } from "./admission";
 import { processStart } from "./gate";
 import { discoveryEnv, git } from "./git";
@@ -68,7 +68,7 @@ export interface Launch {
 
 /** What a start names of its routing: the size whose list ranked its entry, and its writer A/B arm and cohort. */
 export interface Routed {
-	size: Level;
+	size: Size;
 	arm: Arm | null;
 	cohort: string | null;
 }
@@ -98,7 +98,11 @@ export interface Result {
 	usage?: TurnUsage;
 	/** The CLI reported its account's usage limit or credit spent. */
 	limited: boolean;
-	/** The CLI reported its login or credential missing or rejected. */
+	/**
+	 * The CLI reported its login or credential missing or rejected. Codex's reader leaves it unset when the provider
+	 * explicitly reported its usage limit or cooldown, which a credential error's pattern elsewhere in the output does
+	 * not outweigh.
+	 */
 	unauthorized: boolean;
 	/** The agent reported an error, whatever its exit status. */
 	failed: boolean;
@@ -235,7 +239,8 @@ const codex: Harness = {
 		let reply: string | undefined;
 		let error: string | undefined;
 		let turnFailed = false;
-		let limited = false;
+		let quota = false;
+		let throttled = false;
 		let unauthorized = false;
 		return {
 			line(line) {
@@ -248,13 +253,13 @@ const codex: Harness = {
 				if (event.type === "turn.failed" || event.type === "error") {
 					const failure = event.error as Record<string, unknown> | undefined;
 					error = text(failure?.message) ?? text(event.message) ?? "";
-					limited ||= LIMIT.test(error);
+					quota ||= LIMIT.test(error);
 					unauthorized ||= LOGINS.codex.unauthorized.test(error);
 					turnFailed ||= event.type === "turn.failed";
 					// Behind a gateway or provider, the first 429 Codex gives up on is the pool's limit, and Codex would next
 					// sleep through the pool's Retry-After, which CLIProxyAPI sets to the reset, days away.
 					if (routed && RETRIED_429.test(error)) {
-						limited = true;
+						throttled = true;
 						turnFailed = true;
 						return { end: true };
 					}
@@ -263,14 +268,22 @@ const codex: Harness = {
 				session = text(event.thread_id) ?? session;
 				return { session };
 			},
-			result: (stderr) => ({
-				session,
-				// A turn that failed before replying reports why, as `claude -p` does.
-				reply: reply ?? error,
-				limited: limited || LIMIT.test(stderr) || (routed === true && RETRIED_429.test(stderr)),
-				unauthorized: unauthorized || LOGINS.codex.unauthorized.test(stderr),
-				failed: turnFailed || reply === undefined,
-			}),
+			result: (stderr) => {
+				// A provider's explicit usage limit or cooldown outranks a "401 Unauthorized" elsewhere in the output,
+				// as a proxy's 429 may carry; a bare retried 429 does not. The last error settles it first: a limit there,
+				// even one quoting a 401, else a credential refusal there, before any earlier attempt's message.
+				const last = error ?? "";
+				const limit = quota || LIMIT.test(stderr);
+				const explicit = LIMIT.test(last) || (limit && !LOGINS.codex.unauthorized.test(last));
+				return {
+					session,
+					// A turn that failed before replying reports why, as `claude -p` does.
+					reply: reply ?? error,
+					limited: limit || throttled || (routed === true && RETRIED_429.test(stderr)),
+					unauthorized: !explicit && (unauthorized || LOGINS.codex.unauthorized.test(stderr)),
+					failed: turnFailed || reply === undefined,
+				};
+			},
 		};
 	},
 };
@@ -758,8 +771,8 @@ export function savedAgySessions(root: string, since: number): SavedAgySession[]
  * as another quest in a reused checkout, is another dispatch, so each starts afresh. The branch is read when an entry
  * falls, so a session that claimed its quest before falling leaves it to the next start on that claim.
  */
-function passedOver(deps: AgentDependencies, worktree: string, size: Level): Passed[] {
-	const kept = load<{ size: Level; branch: string | null; passed: Passed[] }>(passedPath(deps, worktree));
+function passedOver(deps: AgentDependencies, worktree: string, size: Size): Passed[] {
+	const kept = load<{ size: Size; branch: string | null; passed: Passed[] }>(passedPath(deps, worktree));
 	return kept?.size === size && kept.branch === branchOf(worktree) ? kept.passed : [];
 }
 

@@ -69,8 +69,6 @@ export interface DecisionSources {
 	pulls: Pull[];
 	/** Each PR's bodies, oldest first, as `bodyHistory` reads them; a PR without any reads as its current body. */
 	history: Map<number, BodyVersion[]>;
-	/** The rules the session ran under, as the `quest` its stop hook ran names its version, or `unknown`. */
-	rulesVersion: string;
 	/** Where the session started, whose noted branches a Codex rollout lacks, or null when unknown. */
 	start?: Started | null;
 	/** The repositories the session's checkout belongs to, as `owners` gives them, or null when unknown. */
@@ -116,7 +114,7 @@ const defers = (text: string) =>
  * session's answers on that PR up to it.
  */
 export function askedDecisions(sources: DecisionSources): DecisionRecord[] {
-	const { repository, session, record, answers, pulls, history, rulesVersion, start = null, known } = sources;
+	const { repository, session, record, answers, pulls, history, start = null, known } = sources;
 	if (session.id === null) return [];
 	const { model, effort } = mainModel(session);
 	const prompts = new Map<number | null, number>();
@@ -155,7 +153,7 @@ export function askedDecisions(sources: DecisionSources): DecisionRecord[] {
 				answerMs: asked === null ? null : end - asked,
 			},
 			disputes: [],
-			rulesVersion,
+			rulesVersion: record.rulesVersion,
 		};
 	});
 }

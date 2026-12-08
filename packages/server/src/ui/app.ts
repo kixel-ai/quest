@@ -2,7 +2,8 @@ import { Hono } from "hono";
 import { html } from "hono/html";
 
 import { type Connection, send } from "../shared/clickhouse";
-import { cacheLookupScopes, chartFor, pages, panelRead, panels } from "./panels";
+import { Cache } from "./cache";
+import { POINTS_PAGE, cacheLookupScopes, chartFor, pages, panelRead, panels } from "./panels";
 
 const assets = new Map([
 	["/ui/dashboard.css", Bun.file(new URL("dashboard.css", import.meta.url))],
@@ -101,8 +102,19 @@ function document(path: keyof typeof pages, params: URLSearchParams) {
 		</html>`;
 }
 
+/** One panel query's result, as ClickHouse returned it. */
+export interface PanelResult {
+	meta: { name: string }[];
+	data: unknown[][];
+	statistics: { elapsed: number };
+}
+
 /** HTML, assets, and read-only panel queries, all behind the same Access check. */
-export function dashboard(db: Connection, verify: (request: Request) => Promise<boolean>) {
+export function dashboard(
+	db: Connection,
+	verify: (request: Request) => Promise<boolean>,
+	cache = new Cache<PanelResult>(),
+) {
 	const app = new Hono();
 	const paths = [...Object.keys(pages), ...assets.keys(), "/api/ui/:panel"];
 	app.on("ALL", paths, async (c, next) => {
@@ -136,75 +148,59 @@ export function dashboard(db: Connection, verify: (request: Request) => Promise<
 	app.get("/api/ui/:panel", async (c) => {
 		const id = c.req.param("panel");
 		if (!Object.hasOwn(panels, id)) return c.notFound();
-		const panel = panels[id as keyof typeof panels];
-		const params = new URL(c.req.url).searchParams;
 		let query;
 		try {
-			query = panelRead(id as keyof typeof panels, params);
+			query = panelRead(id as keyof typeof panels, new URL(c.req.url).searchParams);
 		} catch {
 			return c.text("Invalid dashboard filters.", 400);
 		}
+		const { sql, limit, chart } = query;
+		// The query text is the key: it carries every filter, cursor, and bound.
+		const key = `${sql} LIMIT ${limit + 1}`;
+		// Shared by every reader of the key, so no one reader's departure cancels it.
+		const read = async () => {
+			const response = await send(
+				db,
+				key,
+				{ default_format: "JSONCompact", wait_end_of_query: "1" },
+				AbortSignal.timeout(20_000),
+			);
+			const text = await response.text();
+			if (!response.ok) throw new Error(text);
+			return { value: JSON.parse(text) as PanelResult, bytes: text.length };
+		};
+		let snapshot;
 		try {
-			const signal = AbortSignal.any([c.req.raw.signal, AbortSignal.timeout(20_000)]);
-			const json = async <T>(query: string, format = "JSON") => {
-				const response = await send(db, query, { default_format: format, wait_end_of_query: "1" }, signal);
-				if (!response.ok) throw new Error(await response.text());
-				return (await response.json()) as {
-					meta: { name: string }[];
-					data: T[];
-					statistics: { elapsed: number };
-				};
-			};
-			const stamps = panel.sources
-				.map(
-					(source) =>
-						`SELECT '${source}' AS view, toFloat64(maxOrNull(observed_ms)) AS observed FROM ${source} WHERE observed_ms > 0`,
-				)
-				.join(" UNION ALL ");
-			const refresh = async () => {
-				const { data } = await json<{ observed: number | null; failing: number }>(
-					`SELECT observed, exception != '' AS failing FROM (${stamps}) AS stamps
-					INNER JOIN system.view_refreshes USING (view) WHERE database = currentDatabase() ORDER BY view`,
-				);
-				if (data.length !== panel.sources.length)
-					throw new Error(`only ${data.length} of ${panel.sources.join(", ")} are refreshable views`);
-				return data;
-			};
-			// A refresh may swap any one source while the panel is reading. Only use rows bracketed by the
-			// same marker in each source table. Refresh status may lag its table swap.
-			const { sql, limit, chart, marker } = query;
-			const read = () => json<unknown[]>(`${sql} LIMIT ${limit + 1}`, "JSONCompact");
-			// Only the final read reports refresh failures. The opening read needs the stored markers alone.
-			let before = (await json<{ observed: number | null }>(`SELECT observed FROM (${stamps}) ORDER BY view`))
-				.data;
-			let result;
-			let after;
-			for (;;) {
-				if (marker !== undefined && before[0]!.observed !== marker)
-					return c.text("The chart source refreshed during paging.", 409);
-				result = await read();
-				after = await refresh();
-				if (after.every((source, i) => source.observed === before[i]!.observed)) break;
-				before = after;
-			}
-			const { meta, data, statistics } = result;
-			const observed = Math.min(...after.map((source) => source.observed ?? NaN));
-			c.header("Server-Timing", `clickhouse;dur=${(statistics.elapsed * 1000).toFixed(2)}`);
-			return c.json({
-				columns: meta.map((column) => column.name),
-				rows: data.slice(0, limit),
-				truncated: data.length > limit,
-				next: data.length > limit && query.next ? query.next(data[limit - 1]!, observed) : null,
-				sql,
-				chart,
-				observed: Number.isFinite(observed) ? new Date(observed).toISOString() : null,
-				failing: after.some((source) => source.failing === 1),
-			});
+			if (query.kind === "points" && query.snapshot !== undefined) {
+				snapshot = await cache.find(key, query.snapshot);
+				if (!snapshot) return c.text("The chart's snapshot expired during paging.", 409);
+			} else snapshot = await cache.get(key, read);
 		} catch (error) {
-			// A reader that navigated away aborted the query, which is no ClickHouse failure.
-			if (!c.req.raw.signal.aborted) console.error(`Dashboard query ${id} failed`, error);
+			console.error(`Dashboard query ${id} failed`, error);
 			return c.text("ClickHouse could not return this panel.", 502);
 		}
+		const { meta, data, statistics } = snapshot.value;
+		const rows = data.slice(0, limit);
+		const truncated = data.length > limit;
+		let page = rows;
+		let next = null;
+		if (query.kind === "catalog" && truncated) next = query.next(rows.at(-1)!);
+		if (query.kind === "points") {
+			const end = query.offset + POINTS_PAGE;
+			page = rows.slice(query.offset, end);
+			if (end < rows.length) next = JSON.stringify([snapshot.id, end]);
+		}
+		// What ClickHouse spent on the served snapshot, which a cached read shares.
+		c.header("Server-Timing", `clickhouse;dur=${(statistics.elapsed * 1000).toFixed(2)}`);
+		return c.json({
+			columns: meta.map((column) => column.name),
+			rows: page,
+			truncated,
+			next,
+			sql,
+			chart,
+			observed: new Date(snapshot.observed).toISOString(),
+		});
 	});
 	return app;
 }

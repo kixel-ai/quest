@@ -53,7 +53,14 @@ import {
 } from "../packages/cli/src/gate";
 import { EXPIRED, gateLifetime } from "../packages/cli/src/gate-lifetime";
 import { filePeaks, reservation } from "../packages/cli/src/gate-peaks";
-import { forwards, foregroundStat, interrupts, statProcess } from "../packages/cli/src/interrupt";
+import {
+	type GroupProbe,
+	forwards,
+	foregroundStat,
+	interrupts,
+	signalGroup,
+	statProcess,
+} from "../packages/cli/src/interrupt";
 import { argumentBoundary, main } from "../packages/cli/src/main";
 import { measuredRun, alive as ownerAlive, questScope, START_LIMIT } from "../packages/cli/src/supervise";
 import { readWaits } from "../packages/cli/src/waits";
@@ -1338,12 +1345,20 @@ describe.each(process.platform === "win32" ? [["a Job Object", job] as const] : 
 				const ready = join(dir, "pid");
 				const exiting = join(dir, "exiting");
 				const leaf = join(dir, "leaf.js");
+				// Bun can miss directory events while starting a watcher, so POSIX hosts report through pipes.
+				// Windows has no FIFOs, so its leaf renames a file into place for the watcher to read whole.
+				const posix = process.platform !== "win32";
+				const started = posix ? pipeReceipt(ready) : created(ready).then(() => readFileSync(ready, "utf8"));
+				const exited = posix ? pipeReceipt(exiting) : undefined;
+				const report = posix
+					? `fs.writeFileSync(${quote(ready)}, String(process.pid));`
+					: `fs.writeFileSync(${quote(ready + ".tmp")}, String(process.pid));
+					fs.renameSync(${quote(ready + ".tmp")}, ${quote(ready)});`;
 				writeFileSync(
 					leaf,
 					`process.on("SIGTERM", () => {});
 					const fs = require("node:fs");
-					fs.writeFileSync(${quote(ready + ".tmp")}, String(process.pid));
-					fs.renameSync(${quote(ready + ".tmp")}, ${quote(ready)});
+					${report}
 					setInterval(() => {}, 1000);`,
 				);
 				const wrapper = join(dir, "wrapper.js");
@@ -1363,14 +1378,13 @@ describe.each(process.platform === "win32" ? [["a Job Object", job] as const] : 
 				try {
 					lifetime.start(cause === "deadline" ? 1_000 : undefined);
 					result = run([process.execPath, wrapper], process.env, cancel);
-					await created(ready);
-					const pid = Number(readFileSync(ready, "utf8"));
+					const pid = Number(await started);
 					parentAlive = cause !== "parent exit";
 					vi.advanceTimersByTime(1_000);
 					expect(cancel.signal.aborted).toBe(true);
 					expect(cancel.signal.reason === EXPIRED).toBe(cause === "deadline");
-					if (process.platform !== "win32") {
-						await created(exiting);
+					if (exited) {
+						await exited;
 						expect(stopped(pid)).toBe(false);
 					}
 					vi.advanceTimersByTime(2_000);
@@ -1840,9 +1854,10 @@ describe.if(process.platform === "linux")("a gate inside a Quest scope", () => {
 			"-c",
 			`trap '' TERM; sleep 1000 & echo $! > ${quote(pid)}; : > ${quote(ready)}; wait`,
 		];
+		const started = pipeReceipt(ready);
 		const { stop, kill, cancel } = cancellation();
 		const result = scoped(nestedGate(dir, command), outside(), cancel);
-		await created(ready);
+		await started;
 		stop.abort("SIGTERM");
 		kill.abort();
 		await result;
@@ -2129,6 +2144,27 @@ test.skipIf(process.platform === "win32")("a signal is left to reach the child w
 	expect(statProcess("42 (a ) b) S 1 7 42 34816 42 4194560")).toEqual({ name: "a ) b", group: "7" });
 });
 
+test("a group probe treats macOS EPERM as stopped only once ps shows no live member", () => {
+	const failing = (code: string) => () => {
+		throw Object.assign(new Error(code), { code });
+	};
+	const probe = (platform: NodeJS.Platform, code: string, members?: string): GroupProbe => ({
+		platform,
+		kill: failing(code),
+		members: () => members,
+	});
+	const alive: GroupProbe = { platform: "darwin", kill: () => {}, members: () => undefined };
+	expect(signalGroup(42, 0, alive)).toBe(true);
+	expect(signalGroup(42, 0, probe("darwin", "ESRCH"))).toBe(false);
+	// Exiting (E) and zombie (Z) members, beside a live member of another group.
+	expect(signalGroup(42, 0, probe("darwin", "EPERM", "  42 Es\n42 Z+\n 420 S\n"))).toBe(false);
+	expect(signalGroup(42, "SIGKILL", probe("darwin", "EPERM", "42 Z\n"))).toBe(false);
+	expect(() => signalGroup(42, 0, probe("darwin", "EPERM", "42 Z\n42 Ss\n"))).toThrow("EPERM");
+	expect(() => signalGroup(42, 0, probe("darwin", "EPERM"))).toThrow("EPERM"); // ps failed
+	expect(() => signalGroup(42, 0, probe("linux", "EPERM", ""))).toThrow("EPERM");
+	expect(() => signalGroup(42, 0, probe("darwin", "EINVAL", ""))).toThrow("EINVAL");
+});
+
 test.if(process.platform === "linux")("a terminal Ctrl-C reaches the gated command once", async () => {
 	const child = join(tempDir(), "child.js");
 	writeFileSync(
@@ -2285,11 +2321,12 @@ test.skipIf(process.platform === "win32")(
 			signal.throwIfAborted();
 			waited = true;
 		};
+		const started = pipeReceipt(ready);
 		const child = `require("node:fs").writeFileSync(${quote(ready)}, ""); setInterval(() => {}, 1000);`;
 		vi.useFakeTimers();
 		try {
 			const result = gate([process.execPath, "-e", child], { host, timeout: 2_000 });
-			await created(ready);
+			await started;
 			expect(waited).toBe(true);
 			vi.advanceTimersByTime(4_000);
 			expect(await result).toBe(124);

@@ -654,7 +654,7 @@ fakes("a second seat's open findings send a --harness run back to a run of the l
 });
 
 fakes(
-	"level XL seats Astra and Opus, numbering findings across seats, and a smaller later head stays at XL",
+	"level XL seats Sol and Opus, numbering findings across seats, and a smaller later head stays at XL",
 	async () => {
 		const s = setup();
 		const writes = onGitHub(s.repo, [{ number: 7, body: "" }]);
@@ -663,7 +663,7 @@ fakes(
 			const first = await quest("--root", s.repo, "review", "--size", "L");
 			expect(first.code, first.stderr).toBe(0);
 			expect(reviewersOf(first.stdout)).toEqual([
-				"reviewer codex gpt-6.2-astra high",
+				"reviewer codex gpt-6.2-sol xhigh",
 				"reviewer claude claude-opus-5-5 xhigh second",
 			]);
 			// Each seat's finding numbers after the seats before it.
@@ -689,7 +689,7 @@ fakes(
 			expect(settled.code, settled.stderr).toBe(0);
 			expect(settled.stdout).toContain("\nlevel XL held\n");
 			expect(reviewersOf(settled.stdout)).toEqual([
-				"reviewer codex gpt-6.2-astra high",
+				"reviewer codex gpt-6.2-sol xhigh",
 				"reviewer claude claude-opus-5-5 xhigh second",
 			]);
 			expect(settled.stdout).toContain("\n2. fixed high src/lib.ts:2 Off by one\n");
@@ -708,14 +708,14 @@ fakes("too few models left to fill level XL's seats is an outage, which --harnes
 	stubEnv("FAKE_LOGGED_OUT", "1");
 	const out = await quest("--root", s.repo, "review", "--size", "L");
 	expect(out.stderr).toContain(
-		"error: too few level XL reviewers could run: gpt-6.2-astra high (codex is not logged in",
+		"error: too few level XL reviewers could run: gpt-6.2-sol xhigh (codex is not logged in",
 	);
 	expect(out.code).toBe(3);
 	// --harness runs one reviewer alone, which a person may pass while too few can run.
 	stubEnv("FAKE_FAILS", "claude");
 	const alone = await quest("--root", s.repo, "review", "--size", "L", "--harness", "codex", "--new");
 	expect(alone.code, alone.stderr).toBe(0);
-	expect(reviewersOf(alone.stdout)).toEqual(["reviewer codex gpt-6.2-astra high"]);
+	expect(reviewersOf(alone.stdout)).toEqual(["reviewer codex gpt-6.2-sol xhigh"]);
 });
 
 fakes("a quarter of PRs each review a rung down or up, the same every round, under the level's floor", async () => {
@@ -756,7 +756,7 @@ fakes("a quarter of PRs each review a rung down or up, the same every round, und
 		unstubAllGlobals();
 	}
 
-	// The draw holds within XXS..XXL, and a branch with no PR draws none.
+	// The draw holds within XS..XL, and a branch with no PR draws none.
 	const deps = (number?: number) => ({
 		env: process.env,
 		queue: () => {},
@@ -774,9 +774,9 @@ fakes("a quarter of PRs each review a rung down or up, the same every round, und
 	};
 	// acme/widget#14 draws a rung down, #16 and #21 a rung up, and #11 neither.
 	restart(10);
-	expect(await at("low", "XS", 14)).toEqual(["XXS", -1]);
+	expect(await at("low", "XS", 14)).toEqual(["XS", -1]);
 	restart(11);
-	expect(await at("high", "XL", 16)).toEqual(["XXL", 1]);
+	expect(await at("high", "XL", 16)).toEqual(["XL", 1]);
 	restart(12);
 	expect(await at("medium", "M", 21)).toEqual(["L", 1]);
 	restart(13);

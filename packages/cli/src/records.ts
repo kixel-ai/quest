@@ -31,6 +31,7 @@ const SKILL_ROLES: Record<string, Role> = {
 	"quest-complete": "merging",
 	"quest-run": "coordinating",
 	"quest-finish": "coordinating",
+	"quest-yolo": "coordinating",
 	"quest-spawn": "coordinating",
 };
 
@@ -62,6 +63,8 @@ export interface RecordInput {
 	since: number;
 	/** What `quest` routed a session on this host for, or null; by default, none. */
 	routing?: (harness: string, session: string) => Routing | null;
+	/** The version of the `quest` whose rules a session ran under; by default, `unknown`. */
+	rulesVersion?: (session: Session) => string;
 	/** Where a session started, or null when its start is unknown. */
 	started?: (session: Session) => Started | null;
 }
@@ -235,6 +238,7 @@ export function buildRecords(input: RecordInput): Map<Session, SessionRecord> {
 						: null,
 			split: null,
 			routing: s.host === null && s.id !== null ? (input.routing?.(s.harness, s.id) ?? null) : null,
+			rulesVersion: input.rulesVersion?.(s) ?? "unknown",
 		});
 	}
 	return records;

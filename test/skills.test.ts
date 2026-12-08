@@ -99,6 +99,7 @@ test("an internal skill composes into others but is neither installed nor listed
 		"review",
 		"run",
 		"start",
+		"yolo",
 	]);
 	for (const name of ["plan", "iterate", "run"]) expect(skill(name)!.instructions).toContain("# The grill skill\n\n");
 });
@@ -148,6 +149,10 @@ test("finish starts no quests or triage, and run gates import and merge on write
 	expect(run).toMatch(/`quest models M --role advice`.*`isolation: "worktree"`/);
 	expect(run).toMatch(/If none exist, spawn nothing/);
 	expect(run).toMatch(/one self-contained question per issue.*batched into multi-question calls/);
+	expect(run).toMatch(/return each author.s status/);
+	expect(run).toMatch(
+		/`External issue` \/ `Author unconfirmed`.*own single-issue call, never batched with maintainer or agent issues/,
+	);
 	expect(run).toMatch(
 		/`quest-import\/\*` PRs already picked via `## Issues` with no open decisions and no `Agent:` decisions/,
 	);
@@ -246,8 +251,25 @@ test("import requires write access, triages adversarially one prompt per issue, 
 	expect(body).toMatch(/into `Plan`, `Fix`, or `Close` \(no `Leave open` bucket/);
 	expect(body).toMatch(/Give each issue its own self-contained question/);
 	expect(body).toMatch(/batching pending issues into multi-question calls/);
+	expect(body).toMatch(/Check each author's status against the repository.*never a guess/);
+	expect(body).toMatch(/flag every issue whose author is external or unconfirmed/);
+	expect(body).toMatch(/in its own single-issue call, never batched with maintainer or agent issues/);
+	expect(body).toMatch(/one compact paragraph a user reads without scrolling.*no `Verified:` list/);
 	expect(body).not.toMatch(/in one batch/);
 	expect(body).toMatch(/without a planning PR only when an existing quest already lists it in `## Closes`/);
 	expect(body).toMatch(/if declined, leave it open unlabeled and report it in the summary/);
 	expect(body).toMatch(/Add the `quest` label once the planning PR opens/);
+});
+
+/** Multi-host orchestration builds on /quest-run via linked environments and remote worktree isolation. */
+test("yolo builds on run and names linked-environment tools", () => {
+	const yolo = skill("yolo")!;
+	expect(yolo.skills).toEqual(["run"]);
+	expect(yolo.body).toMatch(/t3_environment_links/);
+	expect(yolo.body).toMatch(/t3_environment_read/);
+	expect(yolo.body).toMatch(/t3_project_list/);
+	expect(yolo.body).toMatch(/orchestrator_capabilities/);
+	expect(yolo.body).toMatch(/t3_thread_list.*allProjects: true/);
+	expect(yolo.body).toMatch(/nextCursor/);
+	expect(yolo.body).toMatch(/linked worktree/);
 });

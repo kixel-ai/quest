@@ -1,14 +1,5 @@
 // Strict field checks for the records `quest` sends, so a store never keeps one in part.
 
-import { SIZES } from "./doc";
-
-/**
- * A review level: a PR's size, one step down for low risk, one up for high risk, and one up per stall. No quest is
- * sized `XXS` or `XXL`, so those two are reachable only by that arithmetic.
- */
-export const LEVELS = ["XXS", ...SIZES, "XXL"] as const;
-export type Level = (typeof LEVELS)[number];
-
 /** Checks that throw `malformed <what>: <field>` on any missing, extra, or ill-typed field. */
 export function parser(what: string) {
 	const fail = (field: string): never => {

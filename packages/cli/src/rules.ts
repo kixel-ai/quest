@@ -157,14 +157,14 @@ function questCalls(line: string): string[][] {
 export const RECOMMENDED = /\(recommended\)\s*$/i;
 
 /** Whether a question tool's input asks a question of two or more options without marking one recommended. */
-function unrecommended(input: Record<string, unknown>): boolean {
+function unrecommended(input: Record<string, unknown>, recommended: RegExp): boolean {
 	if (!Array.isArray(input.questions)) return false;
 	return input.questions.some((question: unknown) => {
 		const options = (question as { options?: unknown } | null)?.options;
 		if (!Array.isArray(options) || options.length < 2) return false;
 		return !options.some((option: unknown) => {
 			const label = typeof option === "string" ? option : (option as { label?: unknown } | null)?.label;
-			return typeof label === "string" && RECOMMENDED.test(label);
+			return typeof label === "string" && recommended.test(label);
 		});
 	});
 }
@@ -172,7 +172,7 @@ function unrecommended(input: Record<string, unknown>): boolean {
 /** What a denial adds to `rewrite`: the way through for a rebase or force-push the user asked for. */
 const ASKED = ` If the user asked for this in their own words, prefix the command with \`${USER_ASKED}\`.`;
 
-/** A tool call as Claude Code and Codex hand it to a `PreToolUse` hook. */
+/** A tool call as Claude Code, Codex, and Antigravity hand it to a `PreToolUse` hook. */
 export interface ToolCall {
 	tool: string;
 	input: Record<string, unknown>;
@@ -210,11 +210,39 @@ export function broken(call: ToolCall): string[] {
 			if (patch !== undefined) applyPatch(patch, state);
 			break;
 		}
-		// Claude Code's question dialog, and Codex's.
+		// Antigravity's shell, file write, and file edit tools, whose arguments are capitalized.
+		case "run_command": {
+			const command = text("CommandLine");
+			if (command !== undefined) shell(command, state);
+			break;
+		}
+		case "write_file": {
+			const target = text("Path");
+			if (target !== undefined && scratch(target)) found.add("tmp");
+			// An append keeps the file's text, so only what it adds counts.
+			const before = target === undefined || call.input.Append === true ? "" : (read(call.cwd, target) ?? "");
+			if (adds(before, text("Content") ?? "")) found.add("emDash");
+			break;
+		}
+		case "edit_file": {
+			const target = text("Path");
+			if (target !== undefined && scratch(target)) found.add("tmp");
+			const edits = Array.isArray(call.input.Edits)
+				? (call.input.Edits as Record<string, unknown>[])
+				: [call.input];
+			for (const edit of edits)
+				if (adds(String(edit.Target ?? ""), String(edit.Replacement ?? ""))) found.add("emDash");
+			break;
+		}
+		// Claude Code's question dialog, Codex's, and Antigravity's.
 		case "AskUserQuestion":
 		case "request_user_input":
 		case "request_user_input_async":
-			if (unrecommended(call.input)) found.add("recommend");
+			if (unrecommended(call.input, RECOMMENDED)) found.add("recommend");
+			break;
+		// Antigravity's own tool description has the model put `(Recommended)` first, so either end counts.
+		case "ask_question":
+			if (unrecommended(call.input, /^\s*\(recommended\)|\(recommended\)\s*$/i)) found.add("recommend");
 			break;
 	}
 	return (Object.keys(RULES) as Rule[])

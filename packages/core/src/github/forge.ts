@@ -16,7 +16,7 @@ import type {
 import { held, openPullRequests } from "./claims";
 import { GitHubReader, type GitHubReadDependencies, object, string } from "./client";
 import { openPullFiles } from "./files";
-import { pullRequestStatus } from "./status";
+import { pullRequestStatus, pullRequestStatuses } from "./status";
 import { pullView } from "./view";
 import { watchPull } from "./wait";
 
@@ -50,6 +50,10 @@ export class GitHubForge implements Forge {
 
 	async status(pull: PullRequest): Promise<Answer<Status>> {
 		return live(await pullRequestStatus(pull, this.deps));
+	}
+
+	async statuses(pulls: PullRequest[]): Promise<Answer<Status>[]> {
+		return (await pullRequestStatuses(pulls, this.deps)).map(live);
 	}
 
 	async pulls(repository: Repository): Promise<Answer<OpenPull[]>> {

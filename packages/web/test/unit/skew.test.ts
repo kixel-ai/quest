@@ -4,7 +4,7 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { afterAll, expect, test } from "vitest";
-import { skew } from "../../scripts/skew";
+import { failed, run, skew } from "../../scripts/skew";
 import { wrangler } from "../../scripts/wrangler";
 
 // Keep the scratch trees in the checkout so tsc finds their types in its node_modules.
@@ -86,4 +86,13 @@ export default { async fetch() { return new Response(""); } };
 `,
 	);
 	await expect(skew(join(root, "broken-work"), old, broken)).rejects.toThrow(/rebound bindings do not typecheck/);
+});
+
+test("a failed command says how it ended: its exit status, the signal that killed it, or why it never started", async () => {
+	const exited = await run(root, "sh", "-c", "echo oops >&2; exit 3");
+	expect(failed("sh", exited).message).toBe("sh exited 3:\noops\n");
+	const killed = await run(root, "sh", "-c", "kill -TERM $$");
+	expect(killed).toEqual({ output: "", status: null, signal: "SIGTERM" });
+	expect(failed("sh", killed).message).toBe("sh was killed by SIGTERM with no output");
+	await expect(run(root, join(root, "missing"))).rejects.toThrow(/failed to start: spawn .*missing ENOENT/);
 });

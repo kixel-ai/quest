@@ -2,7 +2,7 @@
 // hold, and queue state, claims, activity to wait on, and a PR's discussion; and opening, editing, readying, commenting on, holding,
 // and picking PRs. The reads' types are the wire format Kixel Quest serves them in, so both sides parse the same shapes
 // and neither guesses. Writes go to the forge itself, so they have no wire.
-import { LEVELS } from "./parse";
+import { SIZES, storedSize } from "./doc";
 import {
 	type FindingOutcome,
 	type PostedDispute,
@@ -419,6 +419,8 @@ export interface Forge {
 	viewer(): Promise<string>;
 	/** A PR's state, as `quest status` prints it. */
 	status(pull: PullRequest): Promise<Answer<Status>>;
+	/** Each of `pulls`' state, in order, as {@link status} reads it, failing whole if any read fails. */
+	statuses(pulls: PullRequest[]): Promise<Answer<Status>[]>;
 	/** Every open PR in `repository`, from any head repository. */
 	pulls(repository: Repository): Promise<Answer<OpenPull[]>>;
 	/** Every open PR in `repository` with the paths it changes, by number. */
@@ -841,7 +843,7 @@ const reviewRun = shape<ReviewRun>({
 			notes: maybe(list(postedFinding)),
 		}),
 	),
-	level: maybe(oneOf(LEVELS)),
+	level: maybe((value, at, strict) => oneOf(SIZES)(storedSize(value), at, strict)),
 	disputes: maybe(
 		list(
 			shape<PostedDispute>({

@@ -29,7 +29,6 @@ _test pattern *args:
         done
         if "$use_ci_base"; then args=(--base "origin/$GITHUB_BASE_REF" "$@"); fi
     fi
-    # Script-mode Bun puts a Bun-backed node on PATH. The Worker requires Node for Wrangler and Vitest.
     quest() { bun --no-env-file packages/cli/src/bin.ts "$@"; }
     # Anything a test or setup step runs as `quest`, such as a nested `quest gate`, must be this checkout's, not the dev shell's pinned one.
     mkdir -p .tmp/shim
@@ -70,7 +69,7 @@ alias ci := gate
 # Check code, repository tooling, the quest tree, and affected Worker suites.
 [positional-arguments]
 check *args:
-    @just _test '^(format|tsc|quest-check|actionlint|shellcheck|web-|test-web-|test-cache|windows-check)' "$@"
+    @just _test '^(format|tsc|quest-check|actionlint|shellcheck|web-|test-web-|windows-check)' "$@"
 
 # Run tests, including the install scripts and the lifecycle of both builds.
 [positional-arguments]
