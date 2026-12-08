@@ -1,7 +1,17 @@
 // Pin bumps: the source repository's watcher keeps each target repository's flake input on the source at the
 // source's latest release, through one bot PR per target that lands like any other PR there.
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	realpathSync,
+	rmSync,
+	statfsSync,
+	writeFileSync,
+} from "node:fs";
 import { isAbsolute, join, relative, sep } from "node:path";
 import {
 	checksState,
@@ -60,6 +70,8 @@ interface Bump {
 	 * failed, or nothing gates the bump, left for a maintainer.
 	 */
 	status: "done" | "waiting" | "review" | "checking" | "failed";
+	/** Gate runs on `head` the host ran out of disk for, and the earliest time the next may start. */
+	retry?: { attempts: number; next: number };
 }
 
 /** The commands a bump runs outside this process. */
@@ -100,6 +112,14 @@ export interface BumpContext {
 	 * `quest land watch --gate` describes; without one, an ungated bump waits for pull-request checks alone.
 	 */
 	gate?: string;
+	/** The free bytes on the filesystem holding `path`. */
+	free: (path: string) => number;
+}
+
+/** The free bytes on the filesystem holding `path`, as the daemon reads them. */
+export function freeSpace(path: string): number {
+	const { bavail, bsize } = statfsSync(path);
+	return Number(bavail) * Number(bsize);
 }
 
 /** The installation permissions a target's bump API calls need: `land` reads the base's protection, and an ungated bump the head's checks and workflow runs. */
@@ -299,6 +319,87 @@ export function bumpBody(options: {
 	return `${lines.join("\n")}\n`;
 }
 
+/** A maintainer's request, from `quest land regate`, to gate a `failed` bump's exact head again. */
+export interface Regate {
+	target: Repository;
+	pr: number;
+	head: string;
+}
+
+const regateDirectory = (state: string) => join(state, "bump", "regate");
+
+/**
+ * Leave `request` for the watcher whose state directory is `state`, which applies it on its next pass. The running
+ * watcher owns `bump.json`, so a request is a file of its own, one per target, PR, and head.
+ */
+export function requestRegate(state: string, request: Regate): string {
+	if (!existsSync(join(state, "bump.json")))
+		throw new Error(`${state} holds no bump.json: no watcher has bumped from it`);
+	const directory = regateDirectory(state);
+	mkdirSync(directory, { recursive: true, mode: 0o700 });
+	const path = join(
+		directory,
+		`${encodeURIComponent(`${name(request.target).toLowerCase()}#${request.pr}@${request.head}`)}.json`,
+	);
+	save(path, request);
+	return path;
+}
+
+/**
+ * Apply each pending regate request: a target's `failed` bump for `release`, on the requested PR and head, which is
+ * still the PR's live head, goes back to `checking` with no retries counted. Any other request is refused in `output`.
+ * Each request applied or refused is deleted; one whose PR cannot be read stays for the next pass.
+ */
+async function applyRegates(
+	context: BumpContext,
+	bumps: Record<string, Bump>,
+	release: Release,
+	output: string[],
+	failures: string[],
+): Promise<void> {
+	const directory = regateDirectory(context.state);
+	if (!existsSync(directory)) return;
+	let changed = false;
+	for (const file of readdirSync(directory).filter((each) => each.endsWith(".json"))) {
+		const path = join(directory, file);
+		const request = JSON.parse(readFileSync(path, "utf8")) as Regate;
+		// GitHub names are case-insensitive; the recorded key keeps GitHub's own case.
+		const wanted = name(request.target);
+		const key = Object.keys(bumps).find((each) => each.toLowerCase() === wanted.toLowerCase());
+		const label = `${key ?? wanted} ${request.pr} ${request.head}`;
+		const recorded = key === undefined ? undefined : bumps[key];
+		let refusal: string | undefined;
+		if (recorded === undefined) refusal = "no bump is recorded for it";
+		else if (recorded.sha !== release.sha)
+			refusal = `its bump is for ${recorded.sha}, not the release ${release.sha}`;
+		else if (recorded.status !== "failed") refusal = `its bump is ${recorded.status}, not failed`;
+		else if (recorded.pr !== request.pr || recorded.head !== request.head)
+			refusal = `its bump is PR ${recorded.pr} at ${recorded.head}`;
+		else
+			try {
+				const [owner, repo] = key!.split("/");
+				const github = new GitHub(context.connect({ owner, repo }).deps);
+				const pull = object(await (await github.request(`/repos/${key}/pulls/${request.pr}`)).json());
+				const live = string(object(pull.head).sha);
+				if (pull.state !== "open") refusal = `PR ${request.pr} is ${String(pull.state)}`;
+				else if (live !== request.head) refusal = `PR ${request.pr}'s head is ${live}`;
+			} catch (error) {
+				failures.push(`regate ${label}: ${error instanceof Error ? error.message : String(error)}`);
+				continue;
+			}
+		if (refusal === undefined) {
+			const { retry: _, ...rest } = recorded!;
+			bumps[key!] = { ...rest, status: "checking" };
+			const [owner, repo] = key!.split("/");
+			dropGate(context.state, { owner, repo });
+			changed = true;
+			output.push(`bump regate ${label}`);
+		} else output.push(`bump regate refused ${label}: ${refusal}`);
+		rmSync(path, { force: true });
+	}
+	if (changed) save(join(context.state, "bump.json"), bumps);
+}
+
 function readBumps(state: string): Record<string, Bump> {
 	const path = join(state, "bump.json");
 	return existsSync(path) ? (JSON.parse(readFileSync(path, "utf8")) as Record<string, Bump>) : {};
@@ -327,6 +428,7 @@ export async function bumpPass(context: BumpContext, release: Release): Promise<
 	const started = context.now();
 	const output: string[] = [];
 	const failures: string[] = [];
+	await applyRegates(context, bumps, release, output, failures);
 	let targets = context.discovered?.sha === sha ? context.discovered.targets : undefined;
 	if (!targets) {
 		const missed = failures.length;
@@ -753,8 +855,19 @@ async function settle(
 			// Checks that do report still count beside the gate.
 			const waiting = running || unreported.length > 0 || (found.length > 0 && state === "PENDING");
 			if (tryGit(cache, ["cat-file", "-e", `${tip}:${HOOK}`]).status === 0) {
+				if (record.retry !== undefined && started < record.retry.next) return record;
 				const verdict = await gate(context, target, connection, { head, branch, tip, cache });
-				if (verdict === undefined) return record;
+				if (verdict.kind === "running") return record;
+				if (verdict.kind === "full") {
+					const attempts = (record.retry?.attempts ?? 0) + 1;
+					if (attempts >= DISK_ATTEMPTS)
+						return fail(
+							`the host running the landed pre-push gate, ${HOOK} on ${branch}, ran out of disk ${attempts} times in a row on its head ${head} (last: ${verdict.why}); once it has room, \`quest land regate ${name(target)} ${pr} ${head}\` gates it again`,
+							verdict.log,
+						);
+					output.push(`bump deferred ${name(target)} ${pr}: ${verdict.why}`);
+					return { ...record, retry: { attempts, next: started + SETTLE_DELAY * 2 ** (attempts - 1) } };
+				}
 				if (verdict.status !== "0")
 					return fail(
 						`the landed pre-push gate, ${HOOK} on ${branch}, ${verdict.status === "124" ? "timed out" : "failed"} (exit ${verdict.status}) on its head ${head}`,
@@ -794,6 +907,21 @@ const SETTLE_DELAY = 60_000;
 /** The pre-push hook a target's default branch lands, which its gate runs. */
 const HOOK = ".githooks/pre-push";
 
+/** The free space a gate checkout and its `just ci` need, below which a run is not started and a failed run counts as the host's. */
+export const DISK_FLOOR = 4 * 1024 ** 3;
+
+/** Host-fault gate attempts on one head, backing off one pass and doubling, before the bump is left `failed`. */
+export const DISK_ATTEMPTS = 6;
+
+/** A log line saying a write found the disk full: the libc message, Node's code, and Rust's `os error 28`. */
+const DISK_FULL = /No space left on device|ENOSPC|os error 28/;
+
+/** A gate run on one head: still `running`, a hook's `verdict`, or a run the host's `full` disk stopped or kept from starting. */
+type Gate =
+	| { kind: "running" }
+	| { kind: "verdict"; status: string; log: string }
+	| { kind: "full"; why: string; log?: string };
+
 /** A target's gate run on one bump head, kept across passes and restarts. */
 interface GateJob extends Process {
 	head: string;
@@ -817,7 +945,9 @@ function dropGate(state: string, target: Repository): void {
 }
 
 /**
- * The gate's verdict on `head`, its exit status and log, or undefined while it runs. The first call starts it
+ * The gate's run on `head`: its verdict, its exit status and log; a host fault when the state directory's filesystem
+ * was below {@link DISK_FLOOR} at launch, or the run failed with a disk-full line in its log or that filesystem short
+ * when its exit was read; or running. The first call starts it
  * in the background, so a long `just ci` never holds up the watcher's pass: the launcher gets a checkout of
  * the head with `base` and `origin/<branch>` at the default branch's `tip`, Git's pre-push arguments, and the
  * branch-update record on stdin, without which landed hooks pass at once. A run a restart lost starts again.
@@ -827,9 +957,14 @@ async function gate(
 	target: Repository,
 	connection: BumpConnection,
 	at: { head: string; branch: string; tip: string; cache: string },
-): Promise<{ status: string; log: string } | undefined> {
+): Promise<Gate> {
 	const directory = gateDirectory(context.state, target);
 	const path = join(directory, "job.json");
+	// The state directory holds the gate's checkout and log, so its filesystem is the one a full disk fails.
+	const short = () => {
+		const free = context.free(context.state);
+		return free < DISK_FLOOR ? `${free} bytes free, under the ${DISK_FLOOR}-byte floor` : undefined;
+	};
 	if (existsSync(path)) {
 		const job = JSON.parse(readFileSync(path, "utf8")) as GateJob;
 		if (job.head === at.head) {
@@ -838,16 +973,26 @@ async function gate(
 				const fault = status === "0" ? undefined : wrapperError(path);
 				// A restart stops the daemon's unit, gate included, which is no verdict on the head: run it again.
 				const restarted = status !== "0" && job.daemon !== undefined && job.daemon !== identity(process.pid);
-				if (fault === undefined && !restarted) return { status, log: outputTail(path) };
+				if (fault === undefined && !restarted) {
+					const log = outputTail(path);
+					// A full disk can swallow the hook's last lines, so a short filesystem alone also confirms it.
+					// A timeout stays the hook's verdict, whatever its log says.
+					const full = status === "0" || status === "124" ? undefined : (DISK_FULL.exec(log)?.[0] ?? short());
+					if (full === undefined) return { kind: "verdict", status, log };
+					dropGate(context.state, target);
+					return { kind: "full", why: `exit ${status} with ${full}`, log };
+				}
 				dropGate(context.state, target);
 				// The launcher's own failure is the host's to fix, not the PR's: the pass reports it and retries.
 				if (fault !== undefined) throw new Error(`the gate launcher failed: ${fault}`);
 			}
 			// Without a launch identity (an unreadable /proc), only its exit status ends the run.
-			else if (!job.identity || identity(job.pid!) === job.identity) return undefined;
+			else if (!job.identity || identity(job.pid!) === job.identity) return { kind: "running" };
 		}
 		dropGate(context.state, target);
 	}
+	const full = short();
+	if (full !== undefined) return { kind: "full", why: `not started with ${full}` };
 	const checkout = join(directory, "checkout");
 	mkdirSync(checkout, { recursive: true, mode: 0o700 });
 	prepare(at.cache, checkout, [`${at.head}:refs/heads/${BUMP_BRANCH}`], { ref: at.branch, sha: at.tip });
@@ -861,7 +1006,7 @@ async function gate(
 		dropGate(context.state, target);
 		throw new Error(`the gate launcher's ${job.wrapperError}`);
 	}
-	return undefined;
+	return { kind: "running" };
 }
 
 /** Bun's YAML 1.2 parser, which reads `on` as a key rather than YAML 1.1's boolean; the source types only Node's globals. */

@@ -88,6 +88,9 @@ import { LAND_CHECK } from "@kixel-ai/quest-core/github/land";
 import { audit } from "./audits";
 import { EFFORT_VARIABLE, EFFORTS, fix, FixerAgentError } from "./land-fix";
 import { watch, type WatchOptions } from "./land-watch";
+import { requestRegate } from "./land-bump";
+import { tryGit } from "./land";
+import { defaultState } from "./land-daemon";
 import { currentBranch, landed, landingCheck } from "./landed";
 import { type Report, fixHeadings, fixLinks, moveQuest, removeQuest } from "./move";
 import { BinaryFile, type ResolveOptions, resolveFile } from "./resolve";
@@ -1406,6 +1409,40 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 					return 1;
 				},
 			);
+		});
+	landCommand
+		.command("regate")
+		.description(
+			"Ask the `quest land watch --bump` daemon of this checkout's repository to run its gate again on a target's failed bump at its exact head, with no new push, such as once a gate host that ran out of disk has room. It leaves a request file in the watcher's state directory, which the watcher's next pass applies only when the target's bump is failed for the current release on <pr> and both its recorded head and the PR's live head are <sha>; it then retries the bump as `checking` with no host-fault attempts counted. The watcher deletes each request it applies or refuses and prints which, with why for a refusal.",
+		)
+		.argument("<repository>", "Target repository, as owner/repo", (value: string) => {
+			const [owner, repo, ...rest] = value.split("/");
+			if (!owner || !repo || rest.length > 0) throw new InvalidArgumentError("expected owner/repo");
+			return { owner, repo };
+		})
+		.argument("<pr>", "The target's bump PR number", positiveInteger("pr"))
+		.argument("<sha>", "The bump's full head commit SHA", (value: string) => {
+			if (!/^[0-9a-f]{40}$/.test(value))
+				throw new InvalidArgumentError("expected a full 40-character commit SHA");
+			return value;
+		})
+		.option("--base <branch>", "The watcher's base branch (default: origin/HEAD as last fetched)")
+		.option("--state <path>", "The watcher's state directory (default: as quest land watch resolves it)")
+		.action((target: Repository, pr: number, sha: string, options: { base?: string; state?: string }) => {
+			let state = options.state;
+			if (!state) {
+				const origin = readRemote(root(), "origin");
+				const repository = origin && remoteRepository(origin).repository;
+				if (!repository) throw new Error("origin must name a github.com repository");
+				const base =
+					options.base ||
+					tryGit(root(), ["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"])
+						.stdout.trim()
+						.replace(/^origin\//, "");
+				if (!base) throw new Error("origin/HEAD is unset: pass --base or --state");
+				state = defaultState(repository, base);
+			}
+			print(requestRegate(resolve(root(), state), { target, pr, head: sha }));
 		});
 
 	program
