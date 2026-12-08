@@ -1,6 +1,20 @@
-import { describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 
-import { type Parse, type Wire, assemble, skew } from "../scripts/skew";
+import {
+	MissingWireError,
+	PARSERS_PATH,
+	PAYLOADS_PATH,
+	type Parse,
+	type Wire,
+	assemble,
+	extract,
+	load,
+	skew,
+} from "../scripts/skew";
 import { PARSERS, PATHS } from "../src/wire";
 import { NOW, PAYLOADS } from "./wire";
 
@@ -104,5 +118,76 @@ describe("skew", () => {
 			"the new sender posts to /ingest/beacon, which the old server does not serve",
 		]);
 		expect(skew(serverFirst, posted)).toEqual([]);
+	});
+});
+
+describe("missing wire modules", () => {
+	const scratch = mkdtempSync(join(tmpdir(), "skew-"));
+	afterAll(() => rmSync(scratch, { recursive: true, force: true }));
+
+	/** A repository whose one commit holds a core package and the wire `files`, returning its root and commit. */
+	function repo(files: string[]): { root: string; sha: string } {
+		const root = mkdtempSync(join(scratch, "repo-"));
+		for (const file of ["packages/core/package.json", ...files]) {
+			mkdirSync(dirname(join(root, file)), { recursive: true });
+			writeFileSync(join(root, file), "{}");
+		}
+		const run = (...args: string[]) => {
+			const result = spawnSync("git", args, { cwd: root, encoding: "utf8" });
+			expect(result.status).toBe(0);
+			return result.stdout.trim();
+		};
+		run("init", "-q");
+		run("add", ".");
+		run("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "x");
+		return { root, sha: run("rev-parse", "HEAD") };
+	}
+
+	test("extracts a merge base holding both modules", () => {
+		const { root, sha } = repo([PARSERS_PATH, PAYLOADS_PATH]);
+		const tree = extract(root, sha, join(root, ".tmp"));
+		try {
+			expect(existsSync(join(tree.dir, PARSERS_PATH))).toBe(true);
+			expect(existsSync(join(tree.dir, PAYLOADS_PATH))).toBe(true);
+		} finally {
+			tree.remove();
+		}
+	});
+
+	test.each([
+		[[PAYLOADS_PATH], PARSERS_PATH],
+		[[PARSERS_PATH], PAYLOADS_PATH],
+		[[], `${PARSERS_PATH} and ${PAYLOADS_PATH}`],
+	])("fails a merge base holding %p, naming %s", (files, lacking) => {
+		const { root, sha } = repo(files);
+		expect(() => extract(root, sha, join(root, ".tmp"))).toThrow(
+			new MissingWireError(
+				`commit ${sha.slice(0, 12)} lacks the wire module${files.length === 0 ? "s" : ""} ${lacking}`,
+			),
+		);
+		expect(() => extract(root, sha, join(root, ".tmp"))).toThrow(MissingWireError);
+	});
+
+	test.each([
+		[[PAYLOADS_PATH], PARSERS_PATH],
+		[[PARSERS_PATH], PAYLOADS_PATH],
+	])("fails a head holding %p, as when it renames %s", async (files, lacking) => {
+		const { root } = repo(files);
+		await expect(load(root)).rejects.toThrow(new MissingWireError(`${root} lacks the wire module ${lacking}`));
+	});
+
+	test("leaves a module that exists but fails to load as its own error", async () => {
+		const { root } = repo([]);
+		for (const file of [PARSERS_PATH, PAYLOADS_PATH]) {
+			mkdirSync(dirname(join(root, file)), { recursive: true });
+			writeFileSync(join(root, file), 'throw new Error("cannot resolve a dependency");');
+		}
+		const error = await load(root).then(
+			() => undefined,
+			(thrown: unknown) => thrown,
+		);
+		expect(error).toBeInstanceOf(Error);
+		expect(error).not.toBeInstanceOf(MissingWireError);
+		expect((error as Error).message).toContain("cannot resolve a dependency");
 	});
 });

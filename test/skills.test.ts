@@ -155,7 +155,10 @@ test("finish starts no quests or triage, and run gates import and merge on write
 	expect(run).toMatch(
 		/`External issue` \/ `Author unconfirmed`.*own single-issue call, never batched with maintainer or agent issues/,
 	);
-	expect(run).toMatch(/If it records any `Agent:` decisions, use the normal pick prompt/);
+	expect(run).toMatch(/Settle internal issues without asking unless the report names an open consequential decision/);
+	expect(run).toMatch(
+		/only when the maintainer explicitly picked every keeper in it.*otherwise, and for every `Fix` PR, use the normal pick prompt/,
+	);
 	expect(run).toMatch(/\*\*Auto-merge\*\*.*re-verify every new head/);
 	expect(run).toMatch(/\*\*Ask first\*\*/);
 	expect(run).toMatch(/`RISK\.md`, `CODEOWNERS`, `docs\/CODEOWNERS`, `\.github\/`/);
@@ -182,6 +185,18 @@ test("consequential decisions block, and pick prompts show summary, rounds, and 
 	expect(GUIDE).toMatch(/full PR URL, risk tier, review rounds, each reviewer's score, and a short summary/);
 	expect(GUIDE).toMatch(/Omit minor `Agent:` entries from PR `## Decisions`/);
 	expect(GUIDE).toMatch(/settle a PR decision, also offer `\/quest-advice`/);
+});
+
+/** In-repo follow-ups land as quests in the finding PR, vetted by review, with prompts only for real decisions. */
+test("follow-ups become in-PR quests, review gates their value, and nobody asks keep/drop", () => {
+	expect(CONTEXT).toMatch(/Add each in-repo one as a quest in the PR that finds it/);
+	expect(CONTEXT).toMatch(/file cross-repo ones as GitHub issues/);
+	expect(CONTEXT).not.toMatch(/File follow-ups as GitHub issues/);
+	expect(GUIDE).toMatch(/follow-up as a quest in the same PR, in the default milestone without asking/);
+	expect(GUIDE).toMatch(/blocks only that quest, not the PR/);
+	expect(GUIDE).toMatch(/never prompt over a milestone alone or whether to keep each follow-up quest/);
+	const review = readFileSync(join(import.meta.dirname, "../assets/REVIEW.md"), "utf8");
+	expect(review).toMatch(/\*\*Quest value\*\*: a quest the PR adds/);
 });
 
 test("questions and grill give each item its own question and batch independent questions into multi-question calls", () => {
@@ -249,13 +264,14 @@ test("brainstorm stays read-only, bounds spikes to throwaway worktrees, and load
 	expect(brainstorm.body).toMatch(/\/quest-plan/);
 });
 
-/** Every triaged issue either gets tracked with the `quest` label or closed, asked one prompt per issue, for maintainers only. */
-test("import requires write access, triages adversarially one prompt per issue, and has no Leave open bucket", () => {
+/** Every triaged issue either gets tracked with the `quest` label or closed, asking only open decisions and external authors, for maintainers only. */
+test("import requires write access, triages adversarially, asks only open decisions and external authors, and has no Leave open bucket", () => {
 	const body = skill("import")!.body;
 	expect(body).toMatch(/Requires write access to the target repository/);
 	expect(body).toMatch(/Be adversarial:.*worth fixing/);
 	expect(body).toMatch(/into `Plan`, `Fix`, or `Close` \(no `Leave open` bucket/);
-	expect(body).toMatch(/Give each issue its own self-contained question/);
+	expect(body).toMatch(/Decide internal issues yourself, without asking/);
+	expect(body).toMatch(/Give each asked issue its own self-contained question/);
 	expect(body).toMatch(/batching pending issues into multi-question calls/);
 	expect(body).toMatch(/Check each author's status against the repository.*never a guess/);
 	expect(body).toMatch(/flag every issue whose author is external or unconfirmed/);
@@ -265,6 +281,9 @@ test("import requires write access, triages adversarially one prompt per issue, 
 	expect(body).toMatch(/without a planning PR only when an existing quest already lists it in `## Closes`/);
 	expect(body).toMatch(/if declined, leave it open unlabeled and report it in the summary/);
 	expect(body).toMatch(/Add the `quest` label once the planning PR opens/);
+	expect(skill("run")!.body).toMatch(
+		/label its planned keepers `quest` on `\/quest-import`'s timing \(picked ones when the PR opens, the rest once it merges\)/,
+	);
 });
 
 /** Multi-host orchestration builds on /quest-run via linked environments and remote worktree isolation. */

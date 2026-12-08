@@ -23,6 +23,7 @@ import { GitHub, mergedHolds } from "../packages/core/src/github/client";
 import { REFERENCE_LINE } from "../packages/core/src/core";
 import { main } from "../packages/cli/src/main";
 import {
+	IDLE_MS,
 	WORKSPACE,
 	Worktrees,
 	canonical,
@@ -31,6 +32,7 @@ import {
 	worktreePath,
 } from "../packages/cli/src/worktree";
 import { claudeHook } from "../packages/cli/src/worktree-hook";
+import { agentHeld } from "../packages/cli/src/agent";
 import { initRepository, run, template } from "./fixture";
 import { stubEnv, unstubAllEnvs } from "./stubs";
 
@@ -1350,5 +1352,142 @@ describe("Claude Code hooks", () => {
 				}),
 			).status,
 		).toBe(1);
+	});
+});
+
+describe("pruning", () => {
+	/** A fixture whose registry asks `merged` and whose repository's origin default branch is its main. */
+	function pruning(options: ConstructorParameters<typeof Worktrees>[2] = {}) {
+		const { root, repo, home } = fixture();
+		git(repo, "update-ref", "refs/remotes/origin/main", "HEAD");
+		git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+		return {
+			root,
+			repo,
+			home,
+			worktrees: new Worktrees(home, undefined, options),
+		};
+	}
+	it("removes checkouts released an hour ago before creating, keeping session-held, in-use, dirty, mid-operation, unmerged, and active ones", async () => {
+		const squashed: string[] = [];
+		let clock = 1_000_000_000_000;
+		const used = new Set<string>();
+		const { repo, worktrees } = pruning({
+			merged: async (_, commit) => squashed.includes(commit),
+			inUse: (path) => used.has(path),
+			now: () => clock,
+		});
+		const merged = await worktrees.create(repo, "merged", 1_000_000);
+		git(merged.path, "commit", "--allow-empty", "-m", "squash-merged, its branch deleted");
+		squashed.push(git(merged.path, "rev-parse", "HEAD"));
+		const unmerged = await worktrees.create(repo, "unmerged", 1_000_000);
+		git(unmerged.path, "commit", "--allow-empty", "-m", "closed unmerged");
+		const dirty = await worktrees.create(repo, "dirty", 1_000_000);
+		writeFileSync(join(dirty.path, "untracked"), "work");
+		const bisecting = await worktrees.create(repo, "bisecting", 1_000_000);
+		git(bisecting.path, "bisect", "start");
+		const session = await worktrees.create(repo, "session", 1_000_000);
+		worktrees.attach(session.id, "live");
+		const active = await worktrees.create(repo, "active", 1_000_000);
+		const agent = await worktrees.create(repo, "agent", 1_000_000);
+		used.add(canonical(agent.path));
+		for (const record of [merged, unmerged, dirty, bisecting, session, agent]) worktrees.release(record.id);
+		// A subagent's parent reads its kept workspace right after the release.
+		expect(await worktrees.prune()).toEqual({ removed: [], kept: [] });
+		clock += IDLE_MS;
+
+		const pruned = await worktrees.prune();
+		expect(pruned.removed).toEqual([merged.path]);
+		expect(pruned.kept.map(({ path }) => path)).toEqual([unmerged.path, dirty.path, bisecting.path]);
+		expect(pruned.kept[0].reason).toContain("no merged change holds");
+		expect(pruned.kept[1].reason).toContain("untracked");
+		expect(pruned.kept[2].reason).toBe("an operation is in progress: BISECT_LOG");
+		for (const record of [unmerged, dirty, bisecting, session, active, agent])
+			expect(existsSync(record.path)).toBe(true);
+		expect(existsSync(merged.path)).toBe(false);
+
+		// An ended session's released checkout goes once its last session ends.
+		await worktrees.detach("live", true);
+		clock += IDLE_MS;
+		expect((await worktrees.prune()).removed).toEqual([session.path]);
+		expect(existsSync(active.path)).toBe(true);
+	});
+	it("prunes on creation only when free space could not admit the reserve otherwise", async () => {
+		const gib = 2 ** 30;
+		let clock = 1_000_000_000_000;
+		let free = 100 * gib;
+		const { repo, worktrees } = pruning({ space: () => ({ free, total: 100 * gib }), now: () => clock });
+		const idle = await worktrees.create(repo, "idle", 1_000_000);
+		worktrees.release(idle.id);
+		clock += IDLE_MS;
+		await worktrees.create(repo, "roomy", 1_000_000);
+		expect(existsSync(idle.path)).toBe(true);
+		// Short of space, creation prunes first and still refuses, naming what pruning removed.
+		free = 5 * gib;
+		await expect(worktrees.create(repo, "short", 1 * gib)).rejects.toThrow(
+			`${5 * gib} bytes free after pruning 1 idle checkouts`,
+		);
+		expect(existsSync(idle.path)).toBe(false);
+	});
+	it("keeps pruning when a released checkout's directory was deleted by hand", async () => {
+		let clock = 1_000_000_000_000;
+		const { repo, worktrees } = pruning({ inUse: (path) => agentHeld(path), now: () => clock });
+		const gone = await worktrees.create(repo, "gone", 1_000_000);
+		const other = await worktrees.create(repo, "other", 1_000_000);
+		worktrees.release(gone.id);
+		worktrees.release(other.id);
+		rmSync(gone.path, { recursive: true, force: true });
+		clock += IDLE_MS;
+		const pruned = await worktrees.prune();
+		expect(pruned.removed).toEqual([other.path]);
+		expect(pruned.kept.map(({ path }) => path)).toEqual([gone.path]);
+	});
+	it("refuses a reserve that would leave less than the floor free, naming what pruning reclaimed", async () => {
+		const gib = 2 ** 30;
+		const { repo, worktrees } = pruning({
+			space: () => ({ free: 10 * gib, total: 100 * gib }),
+		});
+		await expect(worktrees.create(repo, "large", 6 * gib)).rejects.toThrow(
+			`insufficient free space for the reserve: ${10 * gib} bytes free after pruning 0 idle checkouts reclaimed 0 bytes, but the reserve of ${6 * gib} bytes needs ${5 * gib} more kept free`,
+		);
+		expect(worktrees.status().records).toEqual([]);
+		expect((await worktrees.create(repo, "small", 4 * gib)).phase).toBe("active");
+	});
+	it("removes other tools' finished worktrees only with --all", async () => {
+		const used = new Set<string>();
+		const { root, repo, worktrees } = pruning({ inUse: (path) => used.has(path) });
+		const add = (name: string, ...flags: string[]) => {
+			const path = join(root, name);
+			git(repo, "worktree", "add", "-q", "--detach", ...flags, path, "HEAD");
+			return canonical(path);
+		};
+		const landed = add("landed");
+		const ahead = add("ahead");
+		git(ahead, "commit", "--allow-empty", "-m", "unmerged");
+		const locked = add("locked", "--lock", "--reason", "another tool");
+		const dirty = add("dirty");
+		writeFileSync(join(dirty, "file"), "changed\n");
+		// A ref private to the worktree is its only hold on that commit.
+		const bisected = add("bisected");
+		git(bisected, "commit", "--allow-empty", "-m", "only a private ref holds this");
+		git(bisected, "update-ref", "refs/worktree/kept", "HEAD");
+		git(bisected, "checkout", "-q", "--detach", "HEAD~1");
+		// A queued turn holds a landed checkout before any process works in it.
+		const queued = add("queued");
+		used.add(queued);
+		const owned = await worktrees.create(repo, "owned", 1_000_000);
+
+		expect(await worktrees.prune()).toEqual({ removed: [], kept: [] });
+		const pruned = await worktrees.prune({ repository: repo });
+		expect(pruned.removed).toEqual([landed]);
+		expect(Object.fromEntries(pruned.kept.map(({ path, reason }) => [path, reason]))).toEqual({
+			[ahead]: expect.stringContaining("neither the remote's default branch nor a merged change"),
+			[locked]: "locked by its owner: another tool",
+			[dirty]: expect.stringContaining("modified or untracked files"),
+			[bisected]: expect.stringContaining("neither the remote's default branch nor a merged change"),
+			[queued]: "another tool still uses it",
+		});
+		for (const path of [ahead, locked, dirty, bisected, queued, owned.path]) expect(existsSync(path)).toBe(true);
+		expect(existsSync(landed)).toBe(false);
 	});
 });

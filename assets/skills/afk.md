@@ -6,7 +6,7 @@ guide: Summaries
 The user is away (triggered by `afk` or `afk soon`). Keep the current session's work going (or run `/quest-run` if idle).
 Queue every prompt that would ask the user (decisions, `--accept`, and PRs that require a pick) for their return, and continue everything that needs no prompt (a queued question counts as asked so loops proceed).
 
-- **Allowed**: start ready quests, fix plain bugs, CI failures, and conflicts, push to open PRs, run `/quest-review` on PRs without queued `## Waiting` items (`quest ready` drops them), and run `/quest-merge` on existing user picks or, when continuing a `/quest-run` the user started, PRs `/quest-run` auto-merges without asking. Tell dispatched agents the user is away: they take no decision, `--accept`, or merge pick, and stop at `next decide`.
+- **Allowed**: start ready quests, fix plain bugs, CI failures, and conflicts, add follow-up quests (their decisions stay in `## Waiting`), push to open PRs, run `/quest-review` on PRs without queued `## Waiting` items (`quest ready` drops them), and run `/quest-merge` on existing user picks or, when continuing a `/quest-run` the user started, PRs `/quest-run` auto-merges without asking. Tell dispatched agents the user is away: they take no decision, `--accept`, or merge pick, and stop at `next decide`.
 - **Wait for the user** (record as PR `## Waiting` or report as blockers):
   - Any decision (consequential or minor) or `--accept`.
   - Review `next decide` stops: return the PR to draft with the choice, `/quest-advice` among its options, in `## Waiting`.

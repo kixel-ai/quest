@@ -30,13 +30,21 @@ import {
 	writeFileSync,
 } from "node:fs";
 import { constants, tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import type { Arm, Size, PassedReason, Routing } from "@kixel-ai/quest-core/core";
+import {
+	type Arm,
+	type Size,
+	type PassedReason,
+	type Routing,
+	isQuest,
+	normalize,
+	questBranch,
+} from "@kixel-ai/quest-core/core";
 import { admission, processAdmission } from "./admission";
 import { processStart } from "./gate";
-import { discoveryEnv, git } from "./git";
+import { GitError, discoveryEnv, git } from "./git";
 import { cancelled, interrupts } from "./interrupt";
 import { codexRouted } from "./codex-route";
 import { AGY_LIMIT, LIMIT, RETRIED_429 } from "./limit";
@@ -44,7 +52,21 @@ import { alive, programCommand, programEnvironment, requireProgram, signalProces
 import { questScope } from "./supervise";
 import { saveRouting } from "./routing";
 import { MARKER } from "./tracked";
-import { Busy, WORKSPACE, Worktrees, acquire, save, unlock, waiting, worktreeHome, worktreePath } from "./worktree";
+import {
+	Busy,
+	WORKSPACE,
+	Worktrees,
+	acquire,
+	branchCheckout,
+	canonical,
+	derivedDefaults,
+	mainCheckout,
+	save,
+	unlock,
+	waiting,
+	worktreeHome,
+	worktreePath,
+} from "./worktree";
 
 /** The CLIs that review and classify PRs; Antigravity never reviews. */
 export const REVIEW_HARNESSES = ["claude", "codex"] as const;
@@ -663,7 +685,7 @@ export function boundedLines(limit: number, read: (line: string) => void) {
  * Check a launch before any agent state is written: its options, worktree, the Codex checkout's ownership and
  * supervision, and the agent CLI, found on PATH, never in the worktree. Returns what running it needs.
  */
-function prepare(launch: Launch, session: string | undefined, deps: AgentDependencies) {
+async function prepare(launch: Launch, session: string | undefined, deps: AgentDependencies) {
 	let worktree: string;
 	try {
 		worktree = realpathSync(launch.worktree);
@@ -675,7 +697,9 @@ function prepare(launch: Launch, session: string | undefined, deps: AgentDepende
 	let checkout: string | undefined;
 	if (checkouts) {
 		checkouts.check();
-		checkout = checkouts.registered(worktree)?.id;
+		const root = checkoutRoot(worktree);
+		// Another checkout's creation holds the registry briefly, as a `--quest` batch does between its turns.
+		checkout = root === undefined ? undefined : (await waiting(() => checkouts.registered(root)))?.id;
 		if (checkout === undefined)
 			throw new AgentInputError(
 				`Codex requires a registered Quest checkout; create it with \`quest worktree create\`: ${worktree}`,
@@ -691,6 +715,19 @@ function prepare(launch: Launch, session: string | undefined, deps: AgentDepende
 		throw error;
 	}
 	return { worktree, checkouts, checkout, id, name: name!, args };
+}
+
+/**
+ * The canonical top level of the Git checkout holding `worktree`, which a launch below a nested quest root works
+ * inside; undefined outside any checkout.
+ */
+function checkoutRoot(worktree: string): string | undefined {
+	try {
+		return canonical(git(worktree, ["rev-parse", "--show-toplevel"]));
+	} catch (error) {
+		if (error instanceof GitError) return undefined;
+		throw error;
+	}
 }
 
 /**
@@ -816,7 +853,7 @@ export async function runAgent(
 	session: string | undefined,
 	deps: AgentDependencies,
 ): Promise<number> {
-	const { worktree, checkouts, checkout, id, name, args } = prepare(launch, session, deps);
+	const { worktree, checkouts, checkout, id, name, args } = await prepare(launch, session, deps);
 	const harness = HARNESS[launch.harness];
 	const dir = spawnDirectory(deps.base, worktree);
 	// Waited out before the worktree is claimed, so a queued launch holds nothing.
@@ -901,7 +938,8 @@ export async function runAgent(
 	try {
 		let managed: { worktrees: Worktrees; id: string; keep?: readonly string[] } | undefined =
 			checkouts !== undefined ? { worktrees: checkouts, id: checkout! } : undefined;
-		if (managed === undefined && worktreePath(worktree, deps.env) !== null) {
+		const root = checkoutRoot(worktree);
+		if (managed === undefined && root !== undefined && worktreePath(root, deps.env) !== null) {
 			const worktrees = new Worktrees(worktreeHome(deps.env));
 			let canSupervise = false;
 			try {
@@ -911,7 +949,7 @@ export async function runAgent(
 				// Hosts without worktree supervision run claude/agy directly without automatic pruning.
 			}
 			if (canSupervise) {
-				const owned = await waiting(() => worktrees.registered(worktree));
+				const owned = await waiting(() => worktrees.registered(root));
 				// Leave Claude Code session checkouts to SessionStart/SessionEnd so hooks keep the reinstall notice.
 				if (owned && !(launch.harness === "claude" && owned.sessions !== undefined)) {
 					managed = { worktrees, id: owned.id, keep: [WORKSPACE] };
@@ -964,6 +1002,7 @@ export async function runAgent(
 						env,
 						spawned: connect,
 						keep: managed.keep,
+						directory: worktree,
 					});
 					supervised.catch(reject);
 				} else {
@@ -1304,18 +1343,18 @@ export const runner = {
  * Queue an agent turn, as `runAgent` runs it, in a detached process that outlives this one, and return at once:
  * `waitAgent` reports the session and outcome. A launch that cannot run is refused before anything is written.
  */
-export function startAgent(
+export async function startAgent(
 	launch: Launch,
 	prompt: string,
 	session: string | undefined,
 	deps: AgentDependencies,
-): number {
+): Promise<number> {
 	if (runner.enclosed(deps.env))
 		throw new AgentInputError(
 			"a quest gate or worktree run around this command would end the agent with it; start it outside them",
 		);
 	// The run checks again once admitted.
-	const { worktree } = prepare(launch, session, deps);
+	const { worktree } = await prepare(launch, session, deps);
 	const dir = spawnDirectory(deps.base, worktree);
 	const parent = privateDirectory(join(dir, "runs"));
 	const release = reserve(parent, worktree);
@@ -1325,6 +1364,98 @@ export function startAgent(
 		release();
 	}
 	deps.stdout(`queued; \`quest agent wait ${shellWord(launch.worktree)}\` reports its session and outcome\n`);
+	return 0;
+}
+
+/**
+ * Whether a `quest agent` turn is queued or running in `checkout` or below it. A finished turn holds nothing:
+ * `agent wait` reads its record even once the checkout is gone.
+ */
+export function agentHeld(checkout: string, env: NodeJS.ProcessEnv = process.env): boolean {
+	// A checkout that is gone holds nothing, so pruning drops its record.
+	if (!existsSync(checkout)) return false;
+	const root = realpathSync(checkout);
+	let dir: string;
+	try {
+		dir = spawnDirectory(agentDirectory(env), root);
+	} catch (error) {
+		if (error instanceof AgentInputError) return false;
+		throw error;
+	}
+	return runs(dir).some((run) => {
+		const at = load<Turn>(join(run, "turn.json"))?.launch.worktree;
+		return at !== undefined && (at === root || at.startsWith(root + sep)) && runState(run) === "running";
+	});
+}
+
+/** The canonical path a removed directory had: its nearest existing ancestor resolved, with the rest appended. */
+function gonePath(path: string): string {
+	const absolute = resolve(path);
+	const parent = dirname(absolute);
+	if (parent === absolute) return absolute;
+	return join(existsSync(parent) ? realpathSync(parent) : gonePath(parent), basename(absolute));
+}
+
+/** How each harness invokes an installed skill in a prompt. */
+const SKILL_PREFIX: Record<HarnessName, string> = { claude: "/", codex: "$", agy: "/" };
+
+/**
+ * Queue `/quest-start <quest>` for each quest in the given order, each in its own quest worktree checked out at
+ * origin's default branch as last fetched, so a coordinator dispatches a batch with one command. Every path is
+ * checked at that revision, and refused when its checkout already exists, before any worktree is made; below a
+ * nested quest root each agent starts at the same place. The first creation or start that fails stops the batch, leaving the turns
+ * already queued running. Worktree creation enforces the free-disk floor, pruning when short, and each queued
+ * turn waits for host admission.
+ */
+export async function startQuests(
+	launch: Omit<Launch, "worktree">,
+	quests: string[],
+	root: string,
+	worktrees: Worktrees,
+	deps: AgentDependencies,
+): Promise<number> {
+	if (runner.enclosed(deps.env))
+		throw new AgentInputError(
+			"a quest gate or worktree run around this command would end the agent with it; start it outside them",
+		);
+	const paths = [...new Set(quests.map((quest) => normalize(quest)))];
+	const main = mainCheckout(root);
+	let ref: string;
+	try {
+		ref = git(main, ["rev-parse", "--verify", "--quiet", "refs/remotes/origin/HEAD^{commit}"]);
+	} catch {
+		throw new AgentInputError("origin has no default branch fetched; run `git remote set-head origin --auto`");
+	}
+	// A quest tree below the repository root is found at the same place in each new checkout.
+	const prefix = git(root, ["rev-parse", "--show-prefix"]);
+	const checkouts = paths.map((path) => {
+		let type = "";
+		try {
+			type = git(main, ["cat-file", "-t", `${ref}:${prefix}${path}`]);
+		} catch {
+			// Missing at the revision the checkouts start from.
+		}
+		if (!path.startsWith("quest/") || !isQuest(path) || type !== "blob")
+			throw new AgentInputError(`not a quest file at origin's default branch: ${prefix}${path}`);
+		return { path, name: branchCheckout(questBranch(path)) };
+	});
+	for (const { name } of checkouts)
+		if (await waiting(() => worktrees.registered(join(main, ".worktrees", name))))
+			throw new AgentInputError(
+				`a checkout for this quest already exists at ${join(main, ".worktrees", name)}; start in it with <worktree> <prompt>, or remove it first`,
+			);
+	const { reserve, scratch } = derivedDefaults(main);
+	for (const { path, name } of checkouts) {
+		const created = await worktrees.create(main, name, reserve, ref, scratch);
+		deps.stdout(`${path}: `);
+		const worktree = join(created.path, prefix);
+		await startAgent(
+			{ ...launch, worktree },
+			`${SKILL_PREFIX[launch.harness]}quest-start ${path}`,
+			undefined,
+			deps,
+		);
+	}
 	return 0;
 }
 
@@ -1446,13 +1577,22 @@ function newest(found: string[]): string | undefined {
  * The wait follows the turn it found even once a newer launch retires it.
  */
 export async function waitAgent(worktree: string, deps: AgentDependencies): Promise<number> {
+	let found: string | undefined;
 	let path: string;
-	try {
+	if (existsSync(worktree)) {
 		path = realpathSync(worktree);
-	} catch {
-		throw new AgentInputError(`${worktree} is not a directory`);
+		found = newest(runs(spawnDirectory(deps.base, path), path));
+	} else {
+		// A pruned checkout's finished turn is still recorded, under its repository's spawn directory.
+		path = gonePath(worktree);
+		// The same ownership checks as the checkout's own spawn directory, so another user's records are never read.
+		const base = privateDirectory(deps.base);
+		const spawns = readdirSync(base, { withFileTypes: true })
+			.filter((entry) => entry.isDirectory())
+			.map((entry) => privateDirectory(join(base, entry.name)));
+		found = newest(spawns.flatMap((dir) => runs(dir, path)));
+		if (found === undefined) throw new AgentInputError(`${worktree} is not a directory`);
 	}
-	const found = newest(runs(spawnDirectory(deps.base, path), path));
 	if (found === undefined) throw new Error(`no agent has run in ${path}`);
 	// Reads a file of the turn wherever it is, as a newer launch may retire it between reads: the run's own path
 	// first, then its retired one, which a rename only ever moves it to. Undefined when the turn has no such file.
