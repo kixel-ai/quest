@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 
-import { type Level, branchQuest } from "@kixel-ai/quest-core/core";
+import { type Size, branchQuest } from "@kixel-ai/quest-core/core";
 import type { HarnessName } from "./agent";
 import { git } from "./git";
 import { lockFile } from "./lock";
@@ -79,7 +79,7 @@ export interface Call {
 	pull: string | null;
 	head: string;
 	/** The PR's review level, which picked the advice ladder. */
-	level: Level;
+	level: Size;
 	/** The models passed over before the answering one, each with why. */
 	skipped: Skip[];
 	/** The limit the caller's request set, or null. */
@@ -170,7 +170,7 @@ function loadState(path: string, branch: string): State {
  * The advisors a run at `level` may ask, in order: the level's ladder, or only `--harness`'s entry of it, with
  * `--model` and `--effort` over its own, which never falls through.
  */
-export function advisors(options: Pick<AdviseOptions, "harness" | "model" | "effort">, level: Level): Model[] {
+export function advisors(options: Pick<AdviseOptions, "harness" | "model" | "effort">, level: Size): Model[] {
 	if (options.harness === undefined) {
 		if (options.model !== undefined || options.effort !== undefined)
 			throw new ReviewInputError("--model and --effort need --harness");

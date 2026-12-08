@@ -1,6 +1,7 @@
 import { type BreakageRecord, breakageKey, parseBreakage } from "./breakage";
 import { isCommandName } from "./command";
-import { LEVELS, type Level, parser } from "./parse";
+import { SIZES, type Size } from "./doc";
+import { parser } from "./parse";
 
 // The record of one agent session that `quest` sends to Kixel Code, which stores exactly this shape, and that
 // `quest usage` prints. One session is one record: a resend under the same harness and session ID replaces it. A
@@ -114,8 +115,8 @@ export type Arm = (typeof ARMS)[number];
  * writer A/B arm and that A/B's cohort, and each entry ranked above it that it passed over, in rank order, with why.
  */
 export interface Routing {
-	/** A writer's quest size, or the review level whose ladder seated a reviewer, which may be `XXS` or `XXL`. */
-	size: Level;
+	/** A writer's quest size, or the review level whose ladder seated a reviewer. */
+	size: Size;
 	picked: RoutedModel;
 	/** Null when the session runs no arm. */
 	arm: Arm | null;
@@ -370,7 +371,7 @@ export function parseRouting(value: unknown): Routing {
 	if (!Array.isArray(value.passed)) return fail("the routing's passed entries");
 	const picked = isObject(value.picked) ? value.picked : fail("the routed entry");
 	const routing: Routing = {
-		size: oneOf(value.size, LEVELS, "the routing's size"),
+		size: oneOf(value.size, SIZES, "the routing's size"),
 		picked: routed(picked, "the routed entry", []),
 		arm: value.arm === null ? null : oneOf(value.arm, ARMS, "the routing's arm"),
 		cohort: maybe(value.cohort, "the routing's cohort"),

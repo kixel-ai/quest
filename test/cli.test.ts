@@ -305,8 +305,8 @@ test("models ranks each role's list, or the entry a PR's writer arm runs", () =>
 		stdout: "agy\tgemini-4-neon\thigh\nclaude\tclaude-fable-5-2\thigh\ncodex\tgpt-6.2-astra\txhigh\n",
 		stderr: "",
 	});
-	expect(JSON.parse(tree.run("models", "XXS", "--role", "advice", "--json").stdout)).toEqual(ADVICE.XXS.models);
-	expect(JSON.parse(tree.run("models", "XXL", "--role", "review", "--json").stdout)).toEqual(REVIEWS.XXL.models);
+	expect(JSON.parse(tree.run("models", "XS", "--role", "advice", "--json").stdout)).toEqual(ADVICE.XS.models);
+	expect(JSON.parse(tree.run("models", "XL", "--role", "review", "--json").stdout)).toEqual(REVIEWS.XL.models);
 	expect(tree.run("models", "M", "--role", "advice", "--arm", "A", "--cohort", "m-writer-effort").code).toBe(2);
 	expect(tree.run("models", "M", "--role", "bogus").code).toBe(2);
 	const arm = (size: string, name: string, cohort = "m-writer-effort") =>
