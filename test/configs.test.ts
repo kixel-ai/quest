@@ -342,7 +342,7 @@ test("quest new un-ignores .envrc a global gitignore lists, and a refusal leaves
 	const excludes = join(home, "ignore");
 	writeFileSync(excludes, ".envrc\n");
 	const global = join(home, "gitconfig");
-	writeFileSync(global, `[core]\n\texcludesFile = ${excludes}\n`);
+	execFileSync("git", ["config", "--file", global, "core.excludesFile", excludes]);
 	stubEnv("GIT_CONFIG_GLOBAL", global);
 
 	const dir = join(tempDir(), "app");
@@ -350,12 +350,14 @@ test("quest new un-ignores .envrc a global gitignore lists, and a refusal leaves
 	expect(execFileSync("git", ["-C", dir, "ls-files", "--", ".envrc"], { encoding: "utf8" })).toBe(".envrc\n");
 	const commit = ["-c", "user.name=t", "-c", "user.email=t@t", "-C", dir, "commit", "-qm", "init"];
 	execFileSync("git", commit);
+	// Only the root `.envrc` is un-ignored; nested ones still follow the global rule.
+	expect(execFileSync("git", ["-C", dir, "check-ignore", "services/.envrc"], { encoding: "utf8" })).toBe("services/.envrc\n");
 	expect(execFileSync("git", ["-C", dir, "status", "--porcelain"], { encoding: "utf8" })).toBe("");
 
 	// `--no-git` writes the same starter, rule included, with no repository.
 	const plain = join(tempDir(), "plain");
 	expect(scaffoldRepo(plain, { git: false })).toContain(".envrc");
-	expect(readFileSync(join(plain, ".gitignore"), "utf8")).toContain("!.envrc\n");
+	expect(readFileSync(join(plain, ".gitignore"), "utf8")).toContain("!/.envrc\n");
 	expect(existsSync(join(plain, ".git"))).toBe(false);
 
 	// A managed config the starter does not un-ignore refuses, removing the new directory and its parents.
