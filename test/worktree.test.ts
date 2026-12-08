@@ -1303,6 +1303,20 @@ describe("Claude Code hooks", () => {
 		await worktrees.remove(record.id);
 		expect(existsSync(record.path)).toBe(false);
 	});
+	it("waits out a busy registry lock when starting a supervised run", async () => {
+		const { repo, home, worktrees } = fixture(stubScopes({}));
+		const record = await worktrees.create(repo, "busy-run", 1_000_000);
+		const lock = join(home, "lock");
+		mkdirSync(lock);
+		writeFileSync(join(lock, "live.json"), JSON.stringify(currentOwner()));
+		let settled = false;
+		const running = worktrees.run(record.id, ["true"]);
+		void running.finally(() => (settled = true));
+		await new Promise((resolve) => setTimeout(resolve, 250));
+		expect(settled).toBe(false);
+		rmSync(lock, { recursive: true });
+		expect(await running).toEqual({ code: 0, failure: undefined });
+	});
 	it("reads the event on stdin and exits 1, never 2, on failure", async () => {
 		const { repo, home } = fixture();
 		const cli = (input: string) =>

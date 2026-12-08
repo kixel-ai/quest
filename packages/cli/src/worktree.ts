@@ -969,13 +969,21 @@ export class Worktrees {
 	): Promise<{ code: number; failure?: string }> {
 		this.scopes.check();
 		const run: Run = { unit: `quest-worktree-${randomUUID()}.scope`, owner: currentOwner() };
-		const record = this.locked((registry) => {
+		const register = (registry: Registry) => {
 			const record = this.find(registry, id);
 			if (!this.owned(record)) throw new Error(`checkout is missing; release drops its record: ${record.path}`);
 			this.activate(record);
 			record.runs.push(run); // Recorded before the scope exists, so a crash is reconciled.
 			return { id: record.id, path: record.path };
-		});
+		};
+		let record: { id: string; path: string };
+		try {
+			record = this.locked(register);
+		} catch (error) {
+			if (!(error instanceof Busy)) throw error;
+			await sleep(100);
+			record = await this.lockedWait(register);
+		}
 		// The command runs in this checkout, where a location inherited from a Git hook names the wrong repository.
 		const env = discoveryEnv(options?.env);
 		const result = await this.scopes.run(run.unit, record.path, command, { ...options, env }).then(
