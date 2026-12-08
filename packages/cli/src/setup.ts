@@ -24,27 +24,52 @@ import {
 	type Kind,
 	REFERENCE_MARKER,
 	SKILL_DIRS,
+	configDriftFindings,
 	installedStubs,
 	lines,
 	newline,
 	InitRefused,
 	planAudits,
 	planInit,
+	planManagedConfigs,
 } from "@kixel-ai/quest-core/core";
-import { git } from "./git";
+import { GitError, git } from "./git";
 import { DRIVER, OLD_DRIVERS } from "./resolve";
 import { SKILLS } from "./skills";
 
 export { ATTRIBUTES_LINE, REFERENCE_LINE } from "@kixel-ai/quest-core/core";
 
 /**
- * Install Quest stubs and markers under `root`. Returns the paths it changed, relative to `root`.
+ * Install Quest stubs, markers, and (when opted in or already present) auto-detected managed configs under `root`.
+ * Returns the paths it changed, relative to `root`.
  * A conflict throws before anything is written, so a refused init leaves the repository as it was.
  */
-export function init(root: string): string[] {
+export function init(root: string, options: { configs?: boolean; force?: boolean } = {}): string[] {
 	const repo = checkout(root);
-	const changes = [...planInit(repo, SKILLS), ...planAudits(repo)];
-	for (const { path, content } of changes) {
+	const base = [...planInit(repo, SKILLS), ...planAudits(repo)];
+	const staged = new Map(base.map((change) => [change.path, change.content]));
+	const overlay: Checkout = {
+		lstat: (path) => (staged.has(path) ? (staged.get(path) === null ? null : "file") : repo.lstat(path)),
+		stat: (path) => (staged.has(path) ? (staged.get(path) === null ? null : "file") : repo.stat(path)),
+		read: (path) => (staged.has(path) ? (staged.get(path) ?? "") : repo.read(path)),
+		list: (path) => repo.list(path),
+		real: (path) => repo.real(path),
+	};
+	const managed = planManagedConfigs(overlay, { enable: options.configs, force: options.force });
+	const ignored = ignoredPaths(
+		root,
+		managed.filter((change) => change.content !== null).map((change) => change.path),
+	);
+	if (ignored.length > 0) {
+		// A fresh clone and the flake source lack ignored files, so `quest check` would pass here and fail there.
+		throw new InitRefused(
+			ignored[0]!,
+			`${ignored.join(", ")} ${ignored.length === 1 ? "is" : "are"} ignored by git; stop ignoring ${ignored.length === 1 ? "it" : "them"} so the managed configs are committed`,
+		);
+	}
+	const merged = new Map<string, string | null>();
+	for (const change of [...base, ...managed]) merged.set(change.path, change.content);
+	for (const [path, content] of merged) {
 		if (content === null) {
 			rmSync(join(root, path));
 			removeIfEmpty(dirname(join(root, path)));
@@ -54,7 +79,26 @@ export function init(root: string): string[] {
 		}
 	}
 	register(root);
-	return changes.map((change) => change.path);
+	return [...merged.keys()];
+}
+
+/** Which of `paths` git ignores in `root`, when `root` is a repository's top level (as `quest new --no-git`'s is not). */
+function ignoredPaths(root: string, paths: string[]): string[] {
+	if (paths.length === 0 || !existsSync(join(root, ".git"))) return [];
+	try {
+		return git(root, ["check-ignore", "-z", "--stdin"], `${paths.join("\0")}\0`)
+			.split("\0")
+			.filter(Boolean);
+	} catch (error) {
+		// Exit 1: none ignored; 128: a `.git` Git cannot open yet, as a fresh clone's placeholder.
+		if (error instanceof GitError && (error.status === 1 || error.status === 128)) return [];
+		throw error;
+	}
+}
+
+/** Exported checkout adapter for CLI commands checking config invariants. */
+export function repoCheckout(root: string): Checkout {
+	return checkout(root);
 }
 
 /** The checkout under `root`, as the core's file plan reads it. */
@@ -224,14 +268,14 @@ function removeLine(root: string, path: string, marker: string): boolean {
 }
 
 /**
- * What `quest init` would change in `root`'s stubs, one line each: a missing,
- * outdated, or retired skill stub, a shipped audit's missing stub, or the file
- * in the way that init refuses to touch. Reusing init's plans keeps this from
+ * What `quest init` would change in `root`'s stubs and managed configs, one line each: a missing,
+ * outdated, or retired skill stub, a shipped audit's missing stub, a drifted or stale managed config,
+ * or a file in the way that init refuses to touch. Reusing init's plans keeps this from
  * drifting from what init writes.
  */
 export function stubFindings(root: string): string[] {
 	const repo = checkout(root);
-	return [...skillFindings(repo), ...auditFindings(repo)];
+	return [...skillFindings(repo), ...auditFindings(repo), ...configDriftFindings(repo)];
 }
 
 const FIX = "run the repository's pinned `quest init` and commit the result";

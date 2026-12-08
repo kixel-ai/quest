@@ -150,9 +150,6 @@ td {
 .observed {
 	font-size: 0.85rem;
 }
-.failing {
-	color: light-dark(#9b2c1f, #f3a497);
-}
 progress {
 	accent-color: var(--accent);
 	max-width: 7rem;

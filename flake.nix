@@ -19,6 +19,11 @@
       url = "github:numtide/treefmt-nix";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    # Builds `lib.mkFlake`'s Rust toolchain from `rust-toolchain.toml`, so a repository using it needs no input of its own.
+    rust-overlay = {
+      url = "github:oxalica/rust-overlay";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
     # A reviewed quest for the dev shell's merge driver, so local merges resolve
     # link lists without running the checkout's own, possibly unreviewed, code.
     # Only its source is pinned, so the lock never chains older pins. Dependabot's
@@ -45,6 +50,7 @@
       nixpkgs-bun,
       flake-utils,
       treefmt-nix,
+      rust-overlay,
       quest-pinned,
       token-max,
       ...
@@ -53,7 +59,7 @@
       lib = {
         mkFlake = import ./nix/mk-flake.nix {
           quest = self;
-          inherit treefmt-nix;
+          inherit treefmt-nix rust-overlay;
         };
         # A `shellHook` snippet putting mbx's Cargo shim ahead of the toolchain; `lib.mkFlake`'s dev shell runs it.
         mbxShellHook = builtins.readFile ./nix/mbx-shell-hook.sh;
@@ -79,11 +85,6 @@
           '';
         in
         {
-          programs.shfmt = {
-            enable = true;
-            # .editorconfig's.
-            indent_size = null;
-          };
           settings.formatter.prettier = {
             command = pkgs.lib.getExe pkgs.bun;
             options = [
@@ -126,21 +127,11 @@
           };
           apps.default = flake-utils.lib.mkApp { drv = quest; };
           shell.packages = with pkgs; [
-            # Installs dependencies, runs every script and tool, and compiles the release binaries.
-            bun
+            # Worker tests and Wrangler require Node (Bun, just, jq, git, gh, direnv, actionlint,
+            # zizmor, shellcheck, shfmt, nixfmt, and taplo come from `lib.mkFlake`).
             nodejs_24
-            just
-            jq
-            git
-            gh
             # Exports and prices `quest usage`'s sessions.
             token-max.packages.${system}.default
-            direnv
-            actionlint
-            zizmor
-            shellcheck
-            shfmt
-            nixfmt
             # GNU time, which the gate's cancellation tests put between Bash and their leaf.
             time
             # The visibility server's database, which packages/server's tests start a throwaway copy of.
@@ -175,32 +166,88 @@
             mk-flake =
               let
                 fixtureOf =
-                  source:
-                  lib.mkFlake {
-                    inherit nixpkgs;
-                    self = source;
-                    systems = [ system ];
+                  source: extra:
+                  lib.mkFlake (
+                    {
+                      inherit nixpkgs;
+                      self = source;
+                      systems = [ system ];
+                      perSystem = _: {
+                        quest = pkgs.hello;
+                        shell = {
+                          packages = [ (pkgs.writeShellScriptBin "cargo" "echo toolchain") ];
+                          shellHook = "HOOKED=1";
+                        };
+                      };
+                    }
+                    // extra
+                  );
+                fixture = fixtureOf self { };
+                shell = fixture.devShells.${system}.default;
+                # Static fixture trees (no IFD) for drvPath invariance and auto-detected language presets.
+                edited = ./test/fixtures/mk-flake/edited;
+                rustSrc = ./test/fixtures/mk-flake/rust;
+                tsBiomeSrc = ./test/fixtures/mk-flake/ts-biome;
+                pySrc = ./test/fixtures/mk-flake/py;
+                namesOf =
+                  s: map (p: p.pname or p.name or "") (s.devShells.${system}.default.nativeBuildInputs or [ ]);
+                rustNames = namesOf (fixtureOf rustSrc { });
+                rustDefaultNames = namesOf (
+                  fixtureOf rustSrc {
+                    rust = {
+                      profile = "default";
+                    };
+                  }
+                );
+                rustDisabledNames = namesOf (fixtureOf rustSrc { rust = false; });
+                tsBiomeFixture = fixtureOf tsBiomeSrc {
+                  fmt = {
+                    settings.formatter.biome.excludes = [ "gen/**" ];
+                  };
+                };
+                tsBiomeNames = namesOf tsBiomeFixture;
+                pyNames = namesOf (fixtureOf pySrc { });
+                # A repo's own `just` replaces the preset rather than joining it.
+                pinnedJust = pkgs.writeShellScriptBin "just" "echo pinned";
+                pinnedInputs =
+                  (fixtureOf self {
                     perSystem = _: {
                       quest = pkgs.hello;
-                      shell = {
-                        packages = [ (pkgs.writeShellScriptBin "cargo" "echo toolchain") ];
-                        shellHook = "HOOKED=1";
-                      };
+                      shell.packages = [ pinnedJust ];
                     };
-                  };
-                fixture = fixtureOf self;
-                shell = fixture.devShells.${system}.default;
-                # Another flake.nix with the same toolchain.
-                edited = pkgs.writeTextDir "flake.nix" "# edited";
+                  }).devShells.${system}.default.nativeBuildInputs;
               in
               assert fixture.checks.${system} ? quest;
               # The shell's derivation, which keys every cached Nix pass, holds no flake bytes.
-              assert (fixtureOf edited).devShells.${system}.default.drvPath == shell.drvPath;
+              assert (fixtureOf edited { }).devShells.${system}.default.drvPath == shell.drvPath;
+              # Auto-detection wires language tools and respects explicit overrides.
+              assert builtins.elem "rust-minimal" rustNames;
+              assert builtins.elem "rust-default" rustDefaultNames;
+              assert builtins.elem "cargo-nextest" rustNames;
+              assert builtins.elem "cargo-deny" rustNames;
+              assert builtins.elem "cargo-shear" rustNames;
+              assert builtins.elem "cargo-sort" rustNames;
+              assert !(builtins.elem "cargo-nextest" rustDisabledNames);
+              assert builtins.elem "bun" tsBiomeNames;
+              assert builtins.elem "typescript" tsBiomeNames;
+              assert builtins.elem "biome" tsBiomeNames;
+              assert builtins.elem "uv" pyNames;
+              assert builtins.elem "ruff" pyNames;
+              assert builtins.elem "pyright" pyNames;
+              assert builtins.elem pinnedJust pinnedInputs && !(builtins.elem pkgs.just pinnedInputs);
               pkgs.runCommand "mk-flake" { nativeBuildInputs = shell.nativeBuildInputs; } ''
                 hello --version >/dev/null
                 mise --version >/dev/null
                 treefmt --version
                 [ "$(${pkgs.lib.getExe fixture.formatter.${system}} --version)" = "$(treefmt --version)" ]
+                # Treefmt's Biome wrapper must configure Biome without --config-path and preserve defaults when a repo customizes one field.
+                biome_cfg=$(sed -n 's/.*--config-file=\([^ ]*\).*/\1/p' ${
+                  tsBiomeFixture.formatter.${system}
+                }/bin/treefmt)
+                [ -n "$biome_cfg" ] && grep -q '^\[formatter\.biome\]' "$biome_cfg"
+                grep -q 'gen/\*\*' "$biome_cfg"
+                grep -q 'command = .*/biome' "$biome_cfg"
+                ! grep -q -- "--config-path" "$biome_cfg"
                 mkdir -p repo/sub
                 cp ${self}/flake.nix ${self}/flake.lock repo/
                 cd repo/sub

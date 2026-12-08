@@ -99,6 +99,7 @@ test("an internal skill composes into others but is neither installed nor listed
 		"review",
 		"run",
 		"start",
+		"yolo",
 	]);
 	for (const name of ["plan", "iterate", "run"]) expect(skill(name)!.instructions).toContain("# The grill skill\n\n");
 });
@@ -246,8 +247,21 @@ test("import requires write access, triages adversarially one prompt per issue, 
 	expect(body).toMatch(/into `Plan`, `Fix`, or `Close` \(no `Leave open` bucket/);
 	expect(body).toMatch(/Give each issue its own self-contained question/);
 	expect(body).toMatch(/batching pending issues into multi-question calls/);
+	expect(body).toMatch(/Check each author's status against the repository.*never a guess/);
+	expect(body).toMatch(/flag every issue whose author is external or unconfirmed/);
+	expect(body).toMatch(/in its own single-issue call, never batched with maintainer or agent issues/);
+	expect(body).toMatch(/one compact paragraph a user reads without scrolling.*no `Verified:` list/);
 	expect(body).not.toMatch(/in one batch/);
 	expect(body).toMatch(/without a planning PR only when an existing quest already lists it in `## Closes`/);
 	expect(body).toMatch(/if declined, leave it open unlabeled and report it in the summary/);
 	expect(body).toMatch(/Add the `quest` label once the planning PR opens/);
+});
+
+/** Multi-host orchestration builds on /quest-run via linked environments and remote worktree isolation. */
+test("yolo builds on run and names linked-environment tools", () => {
+	const yolo = skill("yolo")!;
+	expect(yolo.skills).toEqual(["run"]);
+	expect(yolo.body).toMatch(/t3_environment_links/);
+	expect(yolo.body).toMatch(/t3_environment_read/);
+	expect(yolo.body).toMatch(/orchestrator_capabilities/);
 });
