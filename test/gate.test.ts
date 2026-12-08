@@ -7,7 +7,6 @@ import {
 	mkdirSync,
 	readdirSync,
 	readFileSync,
-	renameSync,
 	rmSync,
 	statSync,
 	symlinkSync,
@@ -22,37 +21,37 @@ import * as fs from "node:fs";
 import { afterEach, describe, expect, mock, spyOn, test, vi } from "bun:test";
 import {
 	admit,
+	type AdmitOptions,
 	alive,
-	busyCpus,
-	CPU_SAMPLE_MS,
 	COMMAND_MEMORY,
 	GROUP_TREE,
 	claimDirectory,
 	direct,
 	fileHost,
 	gate,
+	gateSlots,
 	group,
 	inside,
 	type Admission,
 	type Host,
 	hostLimits,
 	LEDGER_VERSION,
+	type Limits,
 	linuxMemory,
-	measure,
-	memoryCgroups,
-	MEMORY_STEP,
 	type Owner,
 	owner,
+	POLL_MS,
 	processStart,
-	memoryRoom,
-	room,
-	RECENT_MS,
-	SETTLE_MS,
+	REFRESH_MS,
+	release,
+	STARVE_MS,
+	stageTier,
+	type Tier,
 	job,
 	scope,
 } from "../packages/cli/src/gate";
 import { EXPIRED, gateLifetime } from "../packages/cli/src/gate-lifetime";
-import { filePeaks, reservation } from "../packages/cli/src/gate-peaks";
+import { fileRuns, LIGHT_MS } from "../packages/cli/src/gate-runs";
 import {
 	type GroupProbe,
 	forwards,
@@ -62,7 +61,14 @@ import {
 	statProcess,
 } from "../packages/cli/src/interrupt";
 import { argumentBoundary, main } from "../packages/cli/src/main";
-import { measuredRun, alive as ownerAlive, questScope, START_LIMIT } from "../packages/cli/src/supervise";
+import {
+	cgroupUsage,
+	measuredRun,
+	alive as ownerAlive,
+	questScope,
+	scopeGroup,
+	START_LIMIT,
+} from "../packages/cli/src/supervise";
 import { readWaits } from "../packages/cli/src/waits";
 import { created, onTerminal, onTestEnd, pipeReceipt, run, signalled, tempDir } from "./fixture";
 import { stubEnv, unstubAllEnvs } from "./stubs";
@@ -87,25 +93,21 @@ const recorded = Object.fromEntries(Object.entries(me).filter(([, value]) => val
 afterEach(() => unstubAllEnvs());
 
 test("limits derive from the host's CPUs and memory", () => {
-	// The host-wide load average is compared with every host CPU, not the
-	// process's affinity subset, so an idle assigned CPU is not held back.
-	expect(hostLimits(24, 64 * GiB)).toEqual({ load: 24, memory: COMMAND_MEMORY });
-	// A small host still runs one command, and reserves a quarter of its RAM.
-	expect(hostLimits(4, 2 * GiB)).toEqual({ load: 4, memory: GiB / 2 });
-	expect(hostLimits().load).toBeGreaterThanOrEqual(1);
+	// One slot per 3 CPUs or 3 GiB, whichever gives fewer, counting every host CPU rather than the process's affinity.
+	expect(hostLimits(32, 64 * GiB)).toEqual({ slots: 10, memory: COMMAND_MEMORY });
+	// A user's background.slice capped at 24 GiB bounds the slots by memory.
+	expect(hostLimits(32, 24 * GiB)).toEqual({ slots: 8, memory: COMMAND_MEMORY });
+	// A small host still runs one command, and needs a quarter of its RAM free for it.
+	expect(hostLimits(4, 2 * GiB)).toEqual({ slots: 1, memory: GiB / 2 });
+	expect(hostLimits(2, 64 * GiB).slots).toBe(1);
+	expect(hostLimits().slots).toBeGreaterThanOrEqual(1);
 });
 
-/** A real ledger in `directory`, with load, memory, and a clock the test controls. */
-function testHost(
-	directory: string,
-	state: { now: number; load: number; memory: number },
-	events: string[] = [],
-): Host {
+/** A real ledger in `directory`, with memory and a clock the test controls. */
+function testHost(directory: string, state: { now: number; memory: number }, events: string[] = []): Host {
 	return {
 		...fileHost(directory, () => state.now),
-		load: () => state.load,
 		memory: () => state.memory,
-		memoryGroup: () => undefined,
 		sleep: async (ms) => {
 			events.push(`sleep ${ms}`);
 			state.now += ms;
@@ -115,707 +117,181 @@ function testHost(
 
 const signal = new AbortController().signal;
 
-test("an idle host admits a burst at once, then spaces admissions from the previous one", async () => {
-	const directory = tempDir();
-	const state = { now: 5 * SETTLE_MS - 1, load: 1, memory: Infinity };
-	const limits = { load: 4, memory: GiB };
-	const sleeps = async () => {
-		const events: string[] = [];
-		await admit(limits, testHost(directory, state, events), signal);
-		return events;
-	};
-	// Load 1 plus 0, 1, and 2 recent admissions stays under 4 CPUs.
-	for (let i = 0; i < 3; i++) expect(await sleeps()).toEqual([]);
-	// Now only the raw load has room: one at a time, waking as the interval ends,
-	// even when it crosses what used to be a window boundary.
-	state.now += 1;
-	expect(await sleeps()).toEqual([`sleep ${SETTLE_MS - 1}`]);
-	expect(await sleeps()).toEqual([`sleep ${SETTLE_MS}`]);
-	// Every admission counts as recent for a minute.
-	state.now += RECENT_MS;
-	expect(await sleeps()).toEqual([]);
-});
+/** Admit with `options` on `host`, logging each wait to `events`. */
+const admitted = (limits: Limits, host: Host, events: string[], options: AdmitOptions = {}) =>
+	admit(limits, host, signal, { ...options, waiting: (reason) => events.push(reason) });
 
-test("each recent admission takes one command's memory from a shared free-memory sample", async () => {
+test("commands fill the slots at once, and the next caller starts within a poll of one's release", async () => {
 	const directory = tempDir();
-	// Memory has not yet reflected the first build, so every caller reads 6 GiB.
-	const state = { now: 0, load: 0, memory: 6 * GiB };
-	const limits = { load: 24, memory: 4 * GiB };
+	const state = { now: 0, memory: Infinity };
+	const limits = { slots: 2, memory: GiB };
 	const events: string[] = [];
-	await admit(limits, testHost(directory, state, events), signal);
+	const host = testHost(directory, state, events);
+	const first = await admitted(limits, host, events);
+	await admitted(limits, host, events);
 	expect(events).toEqual([]);
-	await admit(limits, testHost(directory, state, events), signal);
-	expect(events).toEqual([`sleep ${SETTLE_MS}`]);
-});
-
-test("load and memory pressure wait whatever the ledger holds", async () => {
-	const events: string[] = [];
-	const state = { now: 0, load: 9, memory: 0 };
-	const host = testHost(tempDir(), state, events);
-	// A build admitted long ago still runs, so the load is the gate's to wait out.
-	const build = { id: "build", at: -10 * RECENT_MS, ...me };
-	expect(host.publish(host.ledger(), [build])).toBe(true);
+	// A third waits for a slot; the first command ends during its poll.
 	const sleep = host.sleep;
 	host.sleep = async (ms, signal) => {
 		await sleep(ms, signal);
-		if (state.load > 4) state.load = 3;
-		else state.memory = GiB;
+		release(host, first.id);
 	};
-	await admit({ load: 4, memory: GiB }, host, signal, { waiting: (reason) => events.push(reason) });
-	expect(events).toEqual(["load", `sleep ${SETTLE_MS}`, "memory", `sleep ${SETTLE_MS}`]);
-	expect(host.ledger().admissions).toEqual([build, { id: expect.any(String), at: 2 * SETTLE_MS, ...me }]);
+	const third = await admitted(limits, host, events);
+	expect(events).toEqual(["queue", `sleep ${POLL_MS}`]);
+	expect(third.waited).toEqual({ queue: POLL_MS, memory: 0 });
+	expect(gateSlots(host)).toEqual({ running: 2, queued: 0 });
 });
 
-test("load from outside the gate admits one command at a time while none runs", async () => {
-	// Work outside the job holds a fresh macOS runner's load above its CPUs for the whole job.
-	const directory = tempDir();
-	const state = { now: 0, load: 12, memory: Infinity };
-	const limits = { load: 3, memory: GiB };
-	const finished = new Set<string>();
-	const host = (events: string[]) => ({
-		...testHost(directory, state, events),
-		running: (admission: Admission) => !finished.has(admission.id),
-	});
-	const events: string[] = [];
-	const lone = host(events);
-	lone.sleep = async () => {
-		throw new Error("a lone command waited for load it cannot wait out");
-	};
-	await admit(limits, lone, signal, { waiting: (reason) => events.push(reason) });
-	expect(events).toEqual([]);
-	// The first command still runs, so the next waits for the load until it ends.
-	const [first] = host([]).ledger().admissions;
-	const next = host(events);
-	next.sleep = async (ms) => {
-		events.push(`sleep ${ms}`);
-		state.now += ms;
-		finished.add(first.id);
-	};
-	await admit(limits, next, signal, { waiting: (reason) => events.push(reason) });
-	expect(events).toEqual(["load", `sleep ${SETTLE_MS}`]);
-	expect(next.ledger().admissions.map(({ id }) => id)).toEqual([first.id, expect.any(String)]);
-});
-
-test("a running admission keeps its slot past the minute, and a finished one expires", async () => {
-	const directory = tempDir();
-	const now = 10 * RECENT_MS;
-	const host = fileHost(directory, () => now);
+test("a slot frees as soon as its gate ends, however recently it was admitted", async () => {
 	const exited = spawnSync(process.execPath, ["-e", ""]).pid;
 	expect(alive(process.pid)).toBe(true);
 	expect(alive(exited)).toBe(false);
-	host.publish(host.ledger(), [
-		{ id: "running", at: 0, ...me },
-		{ id: "exited", at: 0, pid: exited },
-		{ id: "unknown", at: 0 },
-	]);
-	expect(host.ledger().admissions.map((admission) => host.running(admission))).toEqual([true, false, false]);
-	const events: string[] = [];
-	// The running build's load is the gate's own, so it waits for the load to fall.
-	const state = { now, load: 2, memory: Infinity };
-	const busy = testHost(directory, state, events);
-	busy.sleep = async (ms) => {
-		events.push(`sleep ${ms}`);
-		state.load = 0;
-	};
-	await admit({ load: 1, memory: 1 }, busy, signal, { waiting: (reason) => events.push(reason) });
-	expect(events).toEqual(["load", `sleep ${SETTLE_MS}`]);
-	expect(host.ledger().admissions).toEqual([
-		{ id: "running", at: 0, ...me },
-		{ id: expect.any(String), at: now, ...me },
-	]);
-	// A malformed process ID reads as a version cut short.
-	writeFileSync(join(directory, "100"), JSON.stringify([{ id: "a", at: 0, pid: -1 }]));
-	expect(host.ledger()).toEqual({ version: 100, admissions: [] });
-});
-
-test("a running command that kept every CPU busy holds the host through a lull in the load", async () => {
-	const events: string[] = [];
-	// Between a build's phases, the load average falls below the host's CPUs.
-	const state = { now: 0, load: 1, memory: Infinity };
-	const host = testHost(tempDir(), state, events);
-	const build = { id: "build", at: -10 * RECENT_MS, ...me, cores: 4 };
-	expect(host.publish(host.ledger(), [build])).toBe(true);
-	const sleep = host.sleep;
-	host.sleep = async (ms, signal) => {
-		await sleep(ms, signal);
-		// Its busiest minute now left one CPU free.
-		const ledger = host.ledger();
-		host.publish(
-			ledger,
-			ledger.admissions.map((admission) => (admission.id === build.id ? { ...build, cores: 3 } : admission)),
-		);
-	};
-	await admit({ load: 4, memory: GiB }, host, signal, { waiting: (reason) => events.push(reason) });
-	expect(events).toEqual(["load", `sleep ${SETTLE_MS}`]);
-	expect(host.ledger().admissions).toEqual([
-		{ ...build, cores: 3 },
-		{ id: expect.any(String), at: SETTLE_MS, ...me },
-	]);
-});
-
-test("running commands' peaks count at most the host's, so builds taking turns on its CPUs count them once", async () => {
-	// Two builds each kept three of four CPUs busy in the last minute, but took turns: the host peaked at three.
-	const state = { now: 0, load: 1, memory: Infinity };
-	const host = testHost(tempDir(), state);
+	const directory = tempDir();
+	const state = { now: 0, memory: Infinity };
+	const host = testHost(directory, state);
 	expect(
 		host.publish(host.ledger(), [
-			{ id: "a", at: -10 * RECENT_MS, ...me, cores: 3 },
-			{ id: "b", at: -10 * RECENT_MS, ...me, cores: 3 },
+			{ id: "ended", at: 0, pid: exited },
+			{ id: "reused", at: 0, pid: process.pid, start: "an earlier process" },
 		]),
 	).toBe(true);
-	let peak: number | undefined = 3;
-	host.peak = () => peak;
-	expect(room({ load: 4, memory: GiB }, host, 0)).toBeNull();
-	// Without the host's history, their peaks add up and fill every CPU.
-	peak = undefined;
-	expect(room({ load: 4, memory: GiB }, host, 0)).toBe("load");
-	// Once one ends, it counts for nothing, whatever the host's peak.
-	peak = Infinity;
-	host.publish(host.ledger(), [{ id: "b", at: -10 * RECENT_MS, ...me, cores: 3 }]);
-	expect(room({ load: 4, memory: GiB }, host, 0)).toBeNull();
+	const events: string[] = [];
+	await admitted({ slots: 1, memory: GiB }, testHost(directory, state, events), events);
+	expect(events).toEqual([]);
+	expect(host.ledger().admissions).toEqual([{ id: expect.any(String), at: 0, ...recorded }]);
 });
 
-/** A fake `/proc/stat` of `cpus` CPUs, whose aggregate line `advance` adds ticks to. */
-function procStat(cpus: number) {
-	const proc = tempDir();
-	const ticks = { user: 0, nice: 0, system: 0, idle: 0, iowait: 0, irq: 0, softirq: 0, steal: 0, guest: 0 };
-	const write = () => {
-		const line = (name: string) => `${name} ${Object.values(ticks).map(Math.round).join(" ")} 0\n`;
-		const each = Array.from({ length: cpus }, (_, cpu) => line(`cpu${cpu}`)).join("");
-		writeFileSync(join(proc, "stat"), `${line("cpu")}${each}intr 1 0\nprocs_running 90\n`);
+test("finish callers start before start callers that arrived earlier, until one has waited STARVE_MS", async () => {
+	const limits = { slots: 2, memory: GiB };
+	const ranked = async (now: number, queued: Admission[], tier: Tier) => {
+		const state = { now, memory: Infinity };
+		const host = testHost(tempDir(), state);
+		expect(host.publish(host.ledger(), queued)).toBe(true);
+		const events: string[] = [];
+		host.sleep = async () => {
+			throw new Error("waited");
+		};
+		try {
+			await admitted(limits, host, events, { tier });
+			return "started";
+		} catch (error) {
+			if ((error as Error).message !== "waited") throw error;
+			return events[0];
+		}
 	};
-	write();
-	return {
-		proc,
-		/** Run the CPUs for `ms` at 100 ticks a second, busy `user` of the time and waiting on disk `iowait` of it. */
-		advance(ms: number, user: number, iowait = 0) {
-			const all = (ms / 1000) * 100 * cpus;
-			ticks.user += all * user;
-			// Guest time is counted in user time too.
-			ticks.guest += all * user;
-			ticks.iowait += all * iowait;
-			ticks.idle += all * (1 - user - iowait);
-			write();
-		},
-	};
-}
-
-test("busy CPUs leave out I/O wait, and are measured from samples every gate on the host shares", () => {
-	const { proc, advance } = procStat(4);
-	const file = join(tempDir(), "ledger", "cpu");
-	// The first caller only samples.
-	expect(busyCpus(proc, file, 0)).toBeUndefined();
-	// Three of four CPUs wait on disk, which a load average counts as load, and half of one is busy.
-	advance(CPU_SAMPLE_MS, 0.125, 0.75);
-	expect(busyCpus(proc, file, CPU_SAMPLE_MS)?.now).toBeCloseTo(0.5);
-	// A sample less than CPU_SAMPLE_MS newer is not recorded, so another caller measures from the first.
-	advance(CPU_SAMPLE_MS / 2, 0.125, 0.75);
-	expect(busyCpus(proc, file, 1.5 * CPU_SAMPLE_MS)?.now).toBeCloseTo(0.5);
-	expect(JSON.parse(readFileSync(file, "utf8")).map(({ at }: { at: number }) => at)).toEqual([0, CPU_SAMPLE_MS]);
-	// Measured over the last SETTLE_MS once samples reach that far back: 1.5 s at half a CPU, then two CPUs.
-	advance(SETTLE_MS - 1.5 * CPU_SAMPLE_MS, 0.5);
-	expect(busyCpus(proc, file, SETTLE_MS)?.now).toBeCloseTo(1.55);
-	advance(SETTLE_MS, 0.7);
-	expect(busyCpus(proc, file, 2 * SETTLE_MS)?.now).toBeCloseTo(2.8);
-	// Less than one idle CPU may hide any amount of runnable work.
-	advance(SETTLE_MS, 0.76);
-	expect(busyCpus(proc, file, 3 * SETTLE_MS)?.now).toBe(Infinity);
-	// The current span needs a sample within twice that, and samples dated in the future by a clock stepped backward are dropped.
-	advance(3 * SETTLE_MS, 0.5);
-	expect(busyCpus(proc, file, 6 * SETTLE_MS)).toBeUndefined();
-	expect(busyCpus(proc, file, -SETTLE_MS)).toBeUndefined();
-	// A file cut short reads as no samples.
-	writeFileSync(file, "[");
-	expect(busyCpus(proc, file, SETTLE_MS + CPU_SAMPLE_MS)).toBeUndefined();
+	const early = { id: "early", at: 0, ...me, queued: "start" as const };
+	const fixing = { id: "fixing", at: 1, ...me, queued: "finish" as const };
+	// Two free slots: a finish caller ranks second, behind the other finish caller and ahead of the start caller…
+	expect(await ranked(2, [early, fixing], "finish")).toBe("started");
+	// …while a start caller ranks third, behind both.
+	expect(await ranked(2, [early, fixing], "start")).toBe("queue");
+	// A start caller that has waited STARVE_MS ranks ahead of finish work arriving later.
+	const later = { ...early, id: "later" };
+	expect(await ranked(STARVE_MS - 1, [early, later], "finish")).toBe("started");
+	expect(await ranked(STARVE_MS + 1, [early, later], "finish")).toBe("queue");
 });
 
-test("the host's peak busy CPUs hold its busiest span for a minute", () => {
-	const { proc, advance } = procStat(4);
-	const file = join(tempDir(), "cpu");
-	expect(busyCpus(proc, file, 0)).toBeUndefined();
-	advance(SETTLE_MS, 0.5);
-	expect(busyCpus(proc, file, SETTLE_MS)?.peak).toBeCloseTo(2);
-	advance(SETTLE_MS, 0.75);
-	expect(busyCpus(proc, file, 2 * SETTLE_MS)?.peak).toBeCloseTo(3);
-	// One CPU busy since, which the busiest span outweighs until it is a minute old.
-	for (let now = 3 * SETTLE_MS; now < 2 * SETTLE_MS + RECENT_MS; now += SETTLE_MS) {
-		advance(SETTLE_MS, 0.25);
-		expect(busyCpus(proc, file, now)?.peak).toBeCloseTo(3);
-	}
-	advance(SETTLE_MS, 0.25);
-	expect(busyCpus(proc, file, 2 * SETTLE_MS + RECENT_MS)).toEqual({
-		now: expect.closeTo(1),
-		peak: expect.closeTo(1),
-	});
-});
-
-test("busy CPUs are measured from the sample nearest SETTLE_MS old", () => {
-	const { proc, advance } = procStat(4);
-	const file = join(tempDir(), "cpu");
-	expect(busyCpus(proc, file, 0)).toBeUndefined();
-	advance(SETTLE_MS, 0);
-	expect(busyCpus(proc, file, SETTLE_MS)?.now).toBe(0);
-	// Of samples 9.9 and 4.9 seconds old, the younger spans only the burst since.
-	advance(SETTLE_MS - 100, 0.9);
-	expect(busyCpus(proc, file, 2 * SETTLE_MS - 100)?.now).toBe(Infinity);
-});
-
-test("a host whose CPUs wait on disk admits, and one whose CPUs are all busy waits", async () => {
-	const { proc, advance } = procStat(4);
-	const file = join(tempDir(), "cpu");
-	const limits = { load: 4, memory: GiB };
-	const state = { now: 0, load: 0, memory: Infinity };
-	// Half a CPU busy and three waiting on disk, which a load average counts as load.
+test("callers queued at the same moment rank in the ledger's order, which every caller reads alike", async () => {
+	const state = { now: 0, memory: Infinity };
 	const events: string[] = [];
 	const host = testHost(tempDir(), state, events);
-	host.load = () => busyCpus(proc, file, state.now)?.now;
-	host.sleep = async (ms) => {
-		events.push(`sleep ${ms}`);
-		state.now += ms;
-		advance(ms, 0.125, 0.75);
-	};
-	// A build admitted long ago still runs, so the load is the gate's to wait out.
-	const build = { id: "build", at: -10 * RECENT_MS, ...me };
-	expect(host.publish(host.ledger(), [build])).toBe(true);
-	// With no sample yet, the first caller waits one sample for it, then starts at once.
-	await admit(limits, host, signal, { waiting: (reason) => events.push(reason) });
-	expect(events).toEqual([`sleep ${CPU_SAMPLE_MS}`]);
-	// A compile burst keeps every CPU busy, so the next waits until a CPU frees.
-	state.now += SETTLE_MS;
-	advance(SETTLE_MS, 0.99);
-	events.length = 0;
-	await admit(limits, host, signal, { waiting: (reason) => events.push(reason) });
-	expect(events).toEqual(["load", `sleep ${SETTLE_MS}`]);
-	expect(host.ledger().admissions).toEqual([
-		build,
-		{ id: expect.any(String), at: CPU_SAMPLE_MS, ...me },
-		{ id: expect.any(String), at: CPU_SAMPLE_MS + 2 * SETTLE_MS, ...me },
-	]);
-});
-
-/** Run `measure` over `busy`, the CPUs its command keeps busy over each SETTLE_MS, undefined before its scope exists; returns what it publishes. */
-async function measured(busy: (number | undefined)[]) {
-	const state = { now: 0, load: 0, memory: Infinity };
-	const host = testHost(tempDir(), state);
-	host.publish(host.ledger(), [{ id: "build", at: 0, ...me }]);
-	let usage: number | undefined;
-	let total = 0;
-	host.usage = () => usage;
-	let samples = 0;
-	host.load = () => {
-		samples++;
-		return 0;
-	};
-	const published: string[] = [];
 	const publish = host.publish;
 	host.publish = (base, admissions) => {
-		published.push(`${admissions[0].cores} at ${state.now}`);
-		return publish(base, admissions);
-	};
-	const stop = new AbortController();
-	host.sleep = async (ms) => {
-		if (busy.length === 0) {
-			stop.abort();
-			throw stop.signal.reason;
+		const published = publish(base, admissions);
+		// Another caller queues behind this one's place within the same millisecond.
+		if (published && admissions.some(({ queued }) => queued !== undefined) && base.admissions.length === 0) {
+			const ledger = host.ledger();
+			expect(publish(ledger, [...ledger.admissions, { id: "tied", at: 0, ...recorded, queued: "start" }])).toBe(
+				true,
+			);
 		}
-		state.now += ms;
-		const cores = busy.shift();
-		if (cores === undefined) return;
-		total += cores * ms * 1000;
-		usage = total;
+		return published;
 	};
-	await measure(host, { id: "build", unit: "quest-gate-build.scope" }, stop.signal);
-	return { published, admissions: host.ledger().admissions, samples };
-}
-
-test("a gate records the most CPUs its command kept busy in the last minute", async () => {
-	// Before systemd creates the scope, an idle first reading, a build on four CPUs, then its
-	// tests on one for over a minute.
-	const { published, admissions } = await measured([undefined, 0, 4, 4, ...Array(RECENT_MS / SETTLE_MS).fill(1)]);
-	// The build's last sample, at 20 s, holds its four CPUs for a minute.
-	expect(published).toEqual([`4 at ${3 * SETTLE_MS}`, `1 at ${4 * SETTLE_MS + RECENT_MS}`]);
-	expect(admissions).toEqual([{ id: "build", at: 0, ...me, cores: 1 }]);
-});
-
-test("a gate records its command's burst before the first sample", async () => {
-	const { published, samples } = await measured([4, ...Array(RECENT_MS / SETTLE_MS).fill(0)]);
-	expect(published).toEqual([`4 at ${SETTLE_MS}`, `0 at ${SETTLE_MS + RECENT_MS}`]);
-	// Each sample also samples the host's CPUs, for gates arriving meanwhile.
-	expect(samples).toBe(1 + RECENT_MS / SETTLE_MS);
-});
-
-/** The cgroup of a gated build's scope. */
-const buildGroup = "/sys/fs/cgroup/background.slice/quest-gate-build.scope";
-
-/** A gated build admitted at `at`, whose gate recorded its scope's cgroup and, if given, the most it held. */
-const measuredBuild = (at: number, memory?: number) => ({
-	id: "build",
-	at,
-	...me,
-	group: buildGroup,
-	...(memory !== undefined && { memory }),
-});
-
-test("a running command's peak beyond what it holds now queues a check that available memory would admit", async () => {
-	const events: string[] = [];
-	// The build peaked at 10 GiB and lulls at 2, so 9 GiB are available but only 1 is free of it.
-	const state = { now: 0, load: 0, memory: 9 * GiB };
-	const host = testHost(tempDir(), state, events);
-	expect(host.publish(host.ledger(), [measuredBuild(-10 * RECENT_MS, 10 * GiB)])).toBe(true);
-	let build: number | undefined = 2 * GiB;
-	host.held = (group) => (group === buildGroup ? build : undefined);
-	const sleep = host.sleep;
-	host.sleep = async (ms, signal) => {
-		await sleep(ms, signal);
-		// It ends, and its scope with it.
-		build = undefined;
-	};
-	await admit({ load: 4, memory: 4 * GiB }, host, signal, { waiting: (reason) => events.push(reason) });
-	expect(events).toEqual(["memory", `sleep ${SETTLE_MS}`]);
-});
-
-test("a measured command reserves only what its peak adds beyond what available memory shows", () => {
-	const limits = { load: 8, memory: 4 * GiB };
-	const state = { now: 0, load: 0, memory: 5 * GiB };
-	const directory = tempDir();
-	const host = testHost(directory, state);
-	let held = 10 * GiB;
-	host.held = () => held;
-	// At its peak, a build admitted long ago adds nothing to what available memory shows.
-	host.publish(host.ledger(), [measuredBuild(-10 * RECENT_MS, 10 * GiB)]);
-	expect(memoryRoom(limits, host, 0)).toBe(true);
-	held = 8 * GiB;
-	expect(memoryRoom(limits, host, 0)).toBe(false);
-	// One whose gate has not sampled a peak yet counts at what it holds now.
-	host.publish(host.ledger(), [measuredBuild(-10 * RECENT_MS)]);
-	expect(memoryRoom(limits, host, 0)).toBe(true);
-	// A recent one, not yet reflected, reserves one command's memory, less what it holds beyond that.
-	held = 3 * GiB;
-	host.publish(host.ledger(), [measuredBuild(0, 3 * GiB)]);
-	expect(memoryRoom(limits, host, 0)).toBe(true);
-	// One its gate has not measured yet reserves a whole command's memory, as a kernel without cgroup memory leaves it.
-	host.publish(host.ledger(), [{ id: "build", at: 0, ...me }]);
-	expect(memoryRoom(limits, host, 0)).toBe(false);
-	// One whose scope is gone ended, and available memory already shows what it freed.
-	host.publish(host.ledger(), [measuredBuild(0, 3 * GiB)]);
-	host.held = () => undefined;
-	expect(memoryRoom(limits, host, 0)).toBe(true);
-	// A peak that is not a byte count reads as a version cut short.
-	writeFileSync(join(directory, "99"), JSON.stringify([{ ...measuredBuild(0), memory: -1 }]));
-	expect(host.ledger()).toEqual({ version: 99, admissions: [] });
-	// A cgroup other than a gate scope's reads as a version cut short.
-	const outside = `${buildGroup}/../../../../etc/quest-gate-x.scope`;
-	writeFileSync(join(directory, "100"), JSON.stringify([{ id: "build", at: 0, ...me, group: outside }]));
-	expect(host.ledger()).toEqual({ version: 100, admissions: [] });
-});
-
-test("cheap commands start together on their reservations, where whole commands' memory would space them", async () => {
-	const limits = { load: 24, memory: 4 * GiB };
-	// Memory has not yet reflected any of them, so every caller reads 5 GiB.
-	const state = { now: 0, load: 0, memory: 5 * GiB };
-	const directory = tempDir();
-	const events: string[] = [];
-	for (let i = 0; i < 4; i++)
-		await admit(limits, testHost(directory, state, events), signal, {
-			waiting: (reason) => events.push(reason),
-			reserve: GiB / 2,
-		});
+	await admitted({ slots: 1, memory: 1 }, host, events);
 	expect(events).toEqual([]);
-	expect(testHost(directory, state).ledger().admissions).toEqual(
-		Array.from({ length: 4 }, () => ({ id: expect.any(String), at: 0, ...me, reserve: GiB / 2 })),
-	);
-	// A cold command still reserves a whole command's memory, which leaves the 3 GiB after theirs short.
-	await admit(limits, testHost(directory, state, events), signal);
-	expect(events).toEqual([`sleep ${SETTLE_MS}`]);
+	expect(host.ledger().admissions.map(({ id }) => id)).toEqual(["tied", expect.any(String)]);
 });
 
-test("a recent command that ended reserves nothing, whether its gate or only its scope is gone", () => {
-	const limits = { load: 8, memory: 4 * GiB };
-	const state = { now: 0, load: 0, memory: 5 * GiB };
-	const host = testHost(tempDir(), state);
-	host.held = () => undefined;
-	const gone = { id: "gone", at: 0, pid: 1, start: "never" };
-	// Its gate ended, though it had not measured anything yet; another's scope is gone while its gate finishes.
-	host.publish(host.ledger(), [gone, measuredBuild(0, 3 * GiB)]);
-	expect(memoryRoom(limits, host, 0)).toBe(true);
-	// One whose gate runs and has no scope sampled yet still reserves what it claimed.
-	host.publish(host.ledger(), [{ id: "build", at: 0, ...me, reserve: 2 * GiB }]);
-	expect(memoryRoom(limits, host, 0)).toBe(false);
-	host.publish(host.ledger(), [{ id: "build", at: 0, ...me, reserve: GiB / 2 }]);
-	expect(memoryRoom(limits, host, 0)).toBe(true);
-});
-
-test("a measured recent command reserves the larger of its reservation and its peak beyond what it holds", () => {
-	const limits = { load: 8, memory: 4 * GiB };
-	const state = { now: 0, load: 0, memory: 5 * GiB };
-	const host = testHost(tempDir(), state);
-	let held = GiB / 4;
-	host.held = () => held;
-	// A cheap command holding a quarter GiB of its half GiB claims the other quarter.
-	host.publish(host.ledger(), [{ ...measuredBuild(0, GiB / 4), reserve: GiB / 2 }]);
-	expect(memoryRoom(limits, host, 0)).toBe(true);
-	state.memory = 4 * GiB + GiB / 8;
-	expect(memoryRoom(limits, host, 0)).toBe(false);
-	// One that outgrew its reservation and lulls reserves its peak's growth instead.
-	held = GiB;
-	state.memory = 6 * GiB;
-	host.publish(host.ledger(), [{ ...measuredBuild(0, 3 * GiB), reserve: GiB / 2 }]);
-	expect(memoryRoom(limits, host, 0)).toBe(true);
-	state.memory = 6 * GiB - 1;
-	expect(memoryRoom(limits, host, 0)).toBe(false);
-});
-
-test("a cheap caller never passes a heavier one queued ahead unless the host has room for both", async () => {
-	const limits = { load: 24, memory: 4 * GiB };
-	const state = { now: 0, load: 0, memory: 4 * GiB + GiB / 4 };
-	const events: string[] = [];
-	const host = testHost(tempDir(), state, events);
-	const heavy = { id: "heavy", at: 0, ...me, queued: true as const };
-	expect(host.publish(host.ledger(), [heavy])).toBe(true);
-	const sleep = host.sleep;
-	host.sleep = async (ms, signal) => {
-		await sleep(ms, signal);
-		// The heavy caller starts, and the host's memory shows it.
-		const ledger = host.ledger();
-		host.publish(
-			ledger,
-			ledger.admissions.filter(({ id }) => id !== "heavy"),
-		);
-		state.memory = GiB;
-	};
-	await admit(limits, host, signal, { waiting: (reason) => events.push(reason), reserve: GiB / 2 });
-	expect(events).toEqual(["queue", `sleep ${SETTLE_MS}`]);
-	// With room for both, the same caller starts at once behind it.
-	const roomy = testHost(tempDir(), { now: 0, load: 0, memory: 5 * GiB }, events);
-	expect(roomy.publish(roomy.ledger(), [heavy])).toBe(true);
-	events.length = 0;
-	await admit(limits, roomy, signal, { waiting: (reason) => events.push(reason), reserve: GiB / 2 });
-	expect(events).toEqual([]);
-	// An agent's check counts a cheap queued caller at its reservation, and its own work at a whole command's.
-	const queued = testHost(tempDir(), { now: 0, load: 0, memory: 8 * GiB + GiB / 2 });
-	queued.publish(queued.ledger(), [{ ...heavy, reserve: GiB / 2 }]);
-	expect(room(limits, queued, 1)).toBeNull();
-	queued.publish(queued.ledger(), [heavy]);
-	expect(room(limits, queued, 1)).toBe("queue");
-});
-
-test("a gate publishes its scope's cgroup once the kernel reports the scope's memory, and the most it held", async () => {
-	const state = { now: 0, load: 0, memory: Infinity };
-	const host = testHost(tempDir(), state);
-	host.publish(host.ledger(), [{ id: "build", at: 0, ...me }]);
-	host.usage = () => 0;
-	// Before the scope exists, then for good, holding 2 GiB, then 5, then lulling.
-	const samples = [
-		{ group: undefined, held: undefined },
-		{ group: buildGroup, held: 2 * GiB },
-		{ group: buildGroup, held: 5 * GiB - MEMORY_STEP + 1 },
-		// Within the step it rounds up to, a rise rewrites nothing.
-		{ group: buildGroup, held: 5 * GiB },
-		{ group: buildGroup, held: 3 * GiB },
-	];
-	let sample: { group?: string; held?: number } = {};
-	host.memoryGroup = () => sample.group;
-	host.held = (group) => (group === sample.group ? sample.held : undefined);
-	const published: string[] = [];
-	const publish = host.publish;
-	host.publish = (base, admissions) => {
-		published.push(`${admissions[0].group} ${(admissions[0].memory ?? 0) / GiB} GiB at ${state.now}`);
-		return publish(base, admissions);
-	};
-	const stop = new AbortController();
-	host.sleep = async () => {
-		const next = samples.shift();
-		if (next === undefined) {
-			stop.abort();
-			throw stop.signal.reason;
-		}
-		state.now += SETTLE_MS;
-		sample = next;
-	};
-	await measure(host, { id: "build", unit: "quest-gate-build.scope" }, stop.signal);
-	expect(published).toEqual([`${buildGroup} 2 GiB at ${2 * SETTLE_MS}`, `${buildGroup} 5 GiB at ${3 * SETTLE_MS}`]);
-	expect(host.ledger().admissions).toEqual([{ ...measuredBuild(0, 5 * GiB), cores: 0 }]);
-});
-
-test("a scope's memory is read from cgroup files, less inactive file cache", () => {
-	const proc = tempDir();
-	const cgroups = tempDir();
-	mkdirSync(join(proc, "self"));
-	writeFileSync(join(proc, "self/cgroup"), "0::/user.slice/gate.scope\n");
-	const scope = join(cgroups, "user.slice/gate.scope");
-	mkdirSync(scope, { recursive: true });
-	expect(memoryCgroups(proc, cgroups)).toBe(false);
-	// Inactive file cache, which available memory counts as free, is not held. The kernel's peak, file cache
-	// included, is not read.
-	writeFileSync(join(scope, "memory.current"), `${10 * GiB}\n`);
-	writeFileSync(join(scope, "memory.peak"), `${30 * GiB}\n`);
-	writeFileSync(join(scope, "memory.stat"), `anon ${2 * GiB}\ninactive_file ${8 * GiB}\n`);
-	expect(memoryCgroups(proc, cgroups)).toBe(process.platform === "linux");
-	const host = fileHost(tempDir());
-	expect(host.held(scope)).toBe(2 * GiB);
-	expect(host.held(join(cgroups, "gone.scope"))).toBeUndefined();
-});
-
-test("a priority caller waits for memory, never for load, even while a gated command runs", async () => {
+test("a priority caller ignores the slots and the queue, waits only for memory, and takes a slot from the rest", async () => {
 	const directory = tempDir();
-	const state = { now: 0, load: 99, memory: 0 };
-	const limits = { load: 4, memory: GiB };
+	const state = { now: 0, memory: 0 };
+	const limits = { slots: 1, memory: GiB };
 	const events: string[] = [];
 	const host = testHost(directory, state, events);
-	// A build admitted long ago still runs, so an ordinary caller would wait out the load.
-	const build = { id: "build", at: -10 * RECENT_MS, ...me };
-	expect(host.publish(host.ledger(), [build])).toBe(true);
+	const build = { id: "build", at: 0, ...recorded };
+	const waiting = { id: "waiting", at: 0, ...recorded, queued: "finish" as const };
+	expect(host.publish(host.ledger(), [build, waiting])).toBe(true);
 	const sleep = host.sleep;
 	host.sleep = async (ms, signal) => {
 		await sleep(ms, signal);
 		state.memory = 8 * GiB;
 	};
-	await admit(limits, host, signal, { waiting: (reason) => events.push(reason), priority: true });
-	expect(events).toEqual(["memory", `sleep ${SETTLE_MS}`]);
-	expect(host.ledger().admissions).toEqual([build, { id: expect.any(String), at: SETTLE_MS, ...me }]);
-	// Its admission takes headroom from an ordinary caller once the load falls.
-	state.load = 3;
-	const ordinary: string[] = [];
-	await admit(limits, testHost(directory, state, ordinary), signal, { waiting: (reason) => ordinary.push(reason) });
-	expect(ordinary).toEqual([`sleep ${SETTLE_MS}`]);
+	const { id, waited } = await admitted(limits, host, events, { priority: true });
+	expect(events).toEqual(["memory", `sleep ${POLL_MS}`]);
+	expect(waited).toEqual({ queue: 0, memory: POLL_MS });
+	expect(host.ledger().admissions).toEqual([build, waiting, { id, at: POLL_MS, ...recorded }]);
+	// Once the build ends, its admission still holds the only slot.
+	release(host, "build");
+	release(host, "waiting");
+	events.length = 0;
+	host.sleep = async () => {
+		throw new Error("waited");
+	};
+	await expect(admitted(limits, host, events)).rejects.toThrow("waited");
+	expect(events).toEqual(["queue"]);
+	// A cancelled caller leaves the queue at once.
+	expect(host.ledger().admissions).toEqual([{ id, at: POLL_MS, ...recorded }]);
 });
 
-test("waiting callers start in arrival order, a later one first only while the host has room for both", async () => {
-	const limits = { load: 4, memory: GiB };
-	// A build still runs, and an earlier caller waits for its turn.
-	const build = { id: "build", at: -10 * RECENT_MS, ...me };
-	const earlier = { id: "earlier", at: 0, ...me, queued: true };
+test("a caller with a slot waits for the memory floor, and those behind it wait for it", async () => {
 	const directory = tempDir();
-	const state = { now: 0, load: 3, memory: Infinity };
+	const state = { now: 0, memory: GiB - 1 };
+	const limits = { slots: 4, memory: GiB };
 	const events: string[] = [];
 	const host = testHost(directory, state, events);
-	expect(host.publish(host.ledger(), [build, earlier])).toBe(true);
+	let polls = 0;
 	const sleep = host.sleep;
 	host.sleep = async (ms, signal) => {
 		await sleep(ms, signal);
-		// The earlier caller takes its turn.
-		const ledger = host.ledger();
-		const rest = ledger.admissions.filter(({ id }) => id !== "earlier");
-		if (rest.length < ledger.admissions.length)
-			expect(host.publish(ledger, [...rest, { id: "started", at: state.now, ...me }])).toBe(true);
+		if (++polls === 3) state.memory = GiB;
 	};
-	// Alone, this caller would start at once; behind the earlier one, it waits, then spaces itself.
-	await admit(limits, host, signal, { waiting: (reason) => events.push(reason) });
-	expect(events).toEqual(["queue", `sleep ${SETTLE_MS}`, `sleep ${SETTLE_MS}`]);
-	expect(host.ledger().admissions).toEqual([
-		build,
-		{ id: "started", at: SETTLE_MS, ...me },
-		{ id: expect.any(String), at: 2 * SETTLE_MS, ...me },
-	]);
-	// With room for both, it starts at once and leaves the earlier caller's place.
-	const roomy = testHost(tempDir(), { now: 0, load: 2, memory: Infinity }, events);
-	expect(roomy.publish(roomy.ledger(), [build, earlier])).toBe(true);
-	events.length = 0;
-	await admit(limits, roomy, signal, { waiting: (reason) => events.push(reason) });
-	expect(events).toEqual([]);
-	expect(roomy.ledger().admissions).toEqual([build, earlier, { id: expect.any(String), at: 0, ...me }]);
+	const { waited } = await admitted(limits, host, events);
+	expect(events).toEqual(["memory", `sleep ${POLL_MS}`, "memory", `sleep ${POLL_MS}`, "memory", `sleep ${POLL_MS}`]);
+	expect(waited).toEqual({ queue: 0, memory: 3 * POLL_MS });
 });
 
-test("an admission reports how long CPUs and memory held it, but not the spacing", async () => {
-	const limits = { load: 4, memory: GiB };
-	const build = { id: "build", at: -10 * RECENT_MS, ...me };
-	const state = { now: 0, load: 5, memory: GiB / 2 };
-	const host = testHost(tempDir(), state);
-	expect(host.publish(host.ledger(), [build])).toBe(true);
-	// Both short for one sleep, then memory alone for one, then room.
-	const steps = [{ load: 1 }, { memory: Infinity }];
-	const settle = host.sleep;
-	host.sleep = async (ms, abort) => {
-		await settle(ms, abort);
-		Object.assign(state, steps.shift());
-	};
-	const { waited } = await admit(limits, host, signal);
-	expect(waited).toEqual({ load: SETTLE_MS, memory: 2 * SETTLE_MS });
-
-	// Behind a queued caller, the queue's wait counts toward the CPUs that lack room for both; spacing counts toward neither.
-	const queued = testHost(tempDir(), { now: 0, load: 3, memory: Infinity });
-	expect(queued.publish(queued.ledger(), [build, { id: "earlier", at: 0, ...me, queued: true }])).toBe(true);
-	const sleep = queued.sleep;
-	queued.sleep = async (ms, abort) => {
-		await sleep(ms, abort);
-		const ledger = queued.ledger();
-		const rest = ledger.admissions.filter(({ id }) => id !== "earlier");
-		if (rest.length < ledger.admissions.length)
-			expect(queued.publish(ledger, [...rest, { id: "started", at: SETTLE_MS, ...me }])).toBe(true);
-	};
-	expect((await admit(limits, queued, signal)).waited).toEqual({ load: SETTLE_MS, memory: 0 });
-});
-
-test("a place frees once its gate ends or its caller cancels, or a minute after its last refresh without a start", async () => {
-	const limits = { load: 4, memory: GiB };
-	const build = { id: "build", at: -10 * RECENT_MS, ...me };
+test("a place frees once its gate ends or its caller cancels, or REFRESH_MS after its last refresh without a start", async () => {
+	const limits = { slots: 1, memory: GiB };
 	const exited = spawnSync(process.execPath, ["-e", ""]).pid;
 	const directory = tempDir();
-	const state = { now: 0, load: 3, memory: Infinity };
+	const state = { now: REFRESH_MS, memory: Infinity };
 	const host = testHost(directory, state);
 	expect(
 		host.publish(host.ledger(), [
-			build,
-			{ id: "ended", at: 0, pid: exited, queued: true },
-			{ id: "reused", at: 0, pid: process.pid, start: "an earlier process", queued: true },
-			{ id: "unrefreshed", at: -RECENT_MS, pid: process.pid, queued: true },
+			{ id: "ended", at: 0, pid: exited, queued: "finish" },
+			{ id: "reused", at: 0, pid: process.pid, start: "an earlier process", queued: "finish" },
+			{ id: "unrefreshed", at: 0, pid: process.pid, queued: "finish" },
+			{ id: "stale", at: 0, seen: 0, pid: process.pid, queued: "finish" },
 		]),
 	).toBe(true);
 	const events: string[] = [];
-	await admit(limits, testHost(directory, state, events), signal, { waiting: (reason) => events.push(reason) });
+	await admitted(limits, testHost(directory, state, events), events);
 	expect(events).toEqual([]);
-	expect(host.ledger().admissions).toEqual([build, { id: expect.any(String), at: 0, ...me }]);
-	// A place refreshed within the minute still holds, and a cancelled caller behind it leaves the queue.
-	const fresh = { id: "fresh", at: -RECENT_MS / 2, pid: process.pid, queued: true };
+	expect(host.ledger().admissions).toEqual([{ id: expect.any(String), at: REFRESH_MS, ...recorded }]);
+	// A place refreshed within REFRESH_MS still holds.
+	const fresh = { id: "fresh", at: 0, seen: REFRESH_MS / 2, pid: process.pid, queued: "finish" as const };
 	const queued = testHost(tempDir(), state);
-	expect(queued.publish(queued.ledger(), [build, fresh])).toBe(true);
-	const controller = new AbortController();
-	const waited: string[] = [];
+	expect(queued.publish(queued.ledger(), [fresh])).toBe(true);
 	queued.sleep = async () => {
-		expect(queued.ledger().admissions).toEqual([
-			build,
-			fresh,
-			expect.objectContaining({ queued: true, ...recorded }),
-		]);
-		controller.abort(new Error("cancelled"));
+		throw new Error("waited");
 	};
-	await expect(
-		admit(limits, queued, controller.signal, { waiting: (reason) => waited.push(reason) }),
-	).rejects.toThrow("cancelled");
-	expect(waited).toEqual(["queue"]);
-	expect(queued.ledger().admissions).toEqual([build, fresh]);
+	await expect(admitted(limits, queued, events)).rejects.toThrow("waited");
+	expect(queued.ledger().admissions).toEqual([fresh]);
 });
 
-test("a priority caller goes ahead of the queue", async () => {
-	const limits = { load: 4, memory: GiB };
-	const build = { id: "build", at: -10 * RECENT_MS, ...me };
-	const earlier = { id: "earlier", at: 0, ...me, queued: true };
+test("a burst that all read the ledger before any records admits only what the slots allow", async () => {
 	const directory = tempDir();
-	const state = { now: 0, load: 3, memory: Infinity };
-	const host = testHost(directory, state);
-	expect(host.publish(host.ledger(), [build, earlier])).toBe(true);
-	const events: string[] = [];
-	await admit(limits, testHost(directory, state, events), signal, { priority: true });
-	expect(events).toEqual([]);
-	expect(host.ledger().admissions).toEqual([build, earlier, { id: expect.any(String), at: 0, ...me }]);
-});
-
-test("a lone priority caller starts at once on load from outside the gate", async () => {
-	// No gated command runs, so the load is work the gate cannot wait out.
-	const state = { now: 0, load: 12, memory: Infinity };
-	const limits = { load: 3, memory: GiB };
-	const host = { ...testHost(tempDir(), state), running: () => false };
-	host.sleep = async () => {
-		throw new Error("a lone command waited for load it cannot wait out");
-	};
-	await admit(limits, host, signal, { priority: true });
-	expect(host.ledger().admissions).toEqual([{ id: expect.any(String), at: 0, ...me }]);
-});
-
-test("a burst that all read the ledger before any records admits only what the rule allows", async () => {
-	const directory = tempDir();
-	const state = { now: 0, load: 1, memory: Infinity };
-	const limits = { load: 2, memory: GiB };
+	const state = { now: 0, memory: Infinity };
 	const events: string[] = [];
 	const late = testHost(directory, state, events);
 	const publish = late.publish;
@@ -825,33 +301,15 @@ test("a burst that all read the ledger before any records admits only what the r
 		if (!raced) {
 			raced = true;
 			const other = testHost(directory, state);
-			expect(other.publish(other.ledger(), [{ id: "other", at: state.now }])).toBe(true);
+			expect(other.publish(other.ledger(), [{ id: "other", at: state.now, ...recorded }])).toBe(true);
 		}
 		return publish(base, admissions);
 	};
-	await admit(limits, late, signal);
-	// The late caller saw the other admission once its publish failed, and spaced itself.
-	expect(events).toEqual([`sleep ${SETTLE_MS}`]);
-	expect(late.ledger().admissions.map(({ at }) => at)).toEqual([0, SETTLE_MS]);
-});
-
-test("a caller stalled after sampling the host decides again and records when it published", async () => {
-	const directory = tempDir();
-	const state = { now: 0, load: 0, memory: Infinity };
-	const limits = { load: 1, memory: 1 };
-	const stalled = testHost(directory, state);
-	let stalls = 1;
-	stalled.memory = () => {
-		// Descheduled between reading the clock and publishing.
-		if (stalls-- > 0) state.now += SETTLE_MS;
-		return state.memory;
+	late.sleep = async () => {
+		throw new Error("waited");
 	};
-	await admit(limits, stalled, signal);
-	expect(stalled.ledger().admissions).toEqual([{ id: expect.any(String), at: SETTLE_MS, ...me }]);
-	// The next caller spaces itself from the publication, not from the stale sample.
-	const events: string[] = [];
-	await admit(limits, testHost(directory, state, events), signal);
-	expect(events).toEqual([`sleep ${SETTLE_MS}`]);
+	await expect(admitted({ slots: 1, memory: 1 }, late, events)).rejects.toThrow("waited");
+	expect(events).toEqual(["queue"]);
 });
 
 test("a stalled caller cannot publish into a version already pruned", () => {
@@ -870,19 +328,20 @@ test("a stalled caller cannot publish into a version already pruned", () => {
 	expect(host.ledger().admissions.map(({ id }) => id)).toEqual(["a", "b", "c"]);
 });
 
-test("a caller that dies mid-admission blocks no one past a minute", async () => {
+test("a caller that dies mid-admission blocks no one", async () => {
 	const directory = tempDir();
 	// Drafts age by file time, so this clock is the real one.
-	const state = { now: Date.now(), load: 0, memory: Infinity };
+	const state = { now: Date.now(), memory: Infinity };
 	const host = testHost(directory, state);
-	// One caller died a minute ago after publishing, another before it could link its draft.
-	expect(host.publish(host.ledger(), [{ id: "dead", at: state.now - RECENT_MS }])).toBe(true);
+	// One caller died after publishing, another before it could link its draft.
+	const exited = spawnSync(process.execPath, ["-e", ""]).pid;
+	expect(host.publish(host.ledger(), [{ id: "dead", at: state.now, pid: exited }])).toBe(true);
 	const draft = join(directory, "dead.tmp");
 	writeFileSync(draft, "[");
-	utimesSync(draft, new Date(state.now - 2 * RECENT_MS), new Date(state.now - 2 * RECENT_MS));
+	utimesSync(draft, new Date(state.now - 2 * REFRESH_MS), new Date(state.now - 2 * REFRESH_MS));
 	writeFileSync(join(directory, "live.tmp"), "[");
 	const events: string[] = [];
-	await admit({ load: 1, memory: 1 }, testHost(directory, state, events), signal);
+	await admitted({ slots: 1, memory: 1 }, testHost(directory, state, events), events);
 	expect(events).toEqual([]);
 	// The stale draft is gone; one still being written stays.
 	expect(readdirSync(directory).sort()).toEqual(["3", "live.tmp"]);
@@ -891,83 +350,35 @@ test("a caller that dies mid-admission blocks no one past a minute", async () =>
 	expect(host.ledger()).toEqual({ version: 100, admissions: [] });
 });
 
-test("expired admissions do not count, wherever they sit in the ledger", async () => {
-	const directory = tempDir();
-	const now = 10 * RECENT_MS;
-	const host = fileHost(directory, () => now);
-	const ages = [RECENT_MS, 1, RECENT_MS + 1, 2];
-	host.publish(
-		host.ledger(),
-		ages.map((age, i) => ({ id: String(i), at: now - age })),
+test("the queue's stage comes from QUEST_GATE_STAGE, and an unknown one fails", () => {
+	expect(stageTier({})).toBe("start");
+	expect(stageTier({ QUEST_GATE_STAGE: "" })).toBe("start");
+	expect(stageTier({ QUEST_GATE_STAGE: "start" })).toBe("start");
+	expect(stageTier({ QUEST_GATE_STAGE: "finish" })).toBe("finish");
+	expect(() => stageTier({ QUEST_GATE_STAGE: "land" })).toThrow(
+		'QUEST_GATE_STAGE must be finish or start, not "land"',
 	);
-	const events: string[] = [];
-	await admit({ load: 3, memory: 1 }, testHost(directory, { now, load: 0, memory: Infinity }, events), signal);
-	// Two recent admissions plus load 0 stays under 3, so this one starts at once.
-	expect(events).toEqual([]);
-	expect(host.ledger().admissions.map(({ id }) => id)).toEqual(["1", "3", expect.any(String)]);
 });
 
-test("a backward clock step dates future admissions now, and they expire a minute later", async () => {
-	const directory = tempDir();
-	const state = { now: RECENT_MS, load: 0, memory: Infinity };
-	const host = testHost(directory, state);
-	// Admitted just before the clock stepped back by ten minutes.
-	host.publish(host.ledger(), [{ id: "before", at: state.now + 10 * RECENT_MS }]);
-	const events: string[] = [];
-	await admit({ load: 1, memory: 1 }, testHost(directory, state, events), signal);
-	// It still spaces the next admission, from the step rather than from the future.
-	expect(events).toEqual([`sleep ${SETTLE_MS}`]);
-	expect(host.ledger().admissions).toEqual([
-		{ id: "before", at: RECENT_MS },
-		{ id: expect.any(String), at: RECENT_MS + SETTLE_MS, ...me },
-	]);
-	state.now += RECENT_MS + SETTLE_MS;
-	events.length = 0;
-	await admit({ load: 1, memory: 1 }, testHost(directory, state, events), signal);
-	expect(events).toEqual([]);
-});
-
-test("a forward clock step forgets at most the last minute of admissions", async () => {
-	const directory = tempDir();
-	const state = { now: 0, load: 0, memory: Infinity };
-	const limits = { load: 1, memory: 1 };
-	await admit(limits, testHost(directory, state), signal);
-	state.now += 10 * RECENT_MS;
-	const events: string[] = [];
-	// The step expires the earlier admission early, so this one starts at once…
-	await admit(limits, testHost(directory, state, events), signal);
-	expect(events).toEqual([]);
-	// …but admissions after the step count and space as usual.
-	await admit(limits, testHost(directory, state, events), signal);
-	expect(events).toEqual([`sleep ${SETTLE_MS}`]);
-});
-
-test("concurrent processes never admit past the headroom, and admit every caller", async () => {
+test("concurrent processes never run more commands than the slots, and admit every caller", async () => {
 	const directory = tempDir();
 	const ledger = join(directory, "ledger");
 	const go = join(directory, "go");
 	const gate = fileURLToPath(new URL("../packages/cli/src/gate.ts", import.meta.url));
-	// Each caller waits for the others, then races for one of 4 CPUs' headroom. Their shared clock
-	// runs 20 times faster from the start, so spacing the other 8 takes seconds rather than a minute.
-	// The last version a caller publishes ends with its own admission row. Each caller reports that
-	// row, the ID `admit` returned, and its PID, so a duplicate names which callers shared an ID.
+	// Each caller waits for the others, then races for one of 3 slots, holds it briefly, and releases it. Each
+	// reports when it held the slot, by the clock read after admission and before release, and its admission's ID.
 	const script = `
-		const { existsSync, readFileSync } = await import("node:fs");
-		const { admit, fileHost } = await import(${JSON.stringify(gate)});
+		const { existsSync } = await import("node:fs");
+		const { admit, fileHost, release } = await import(${JSON.stringify(gate)});
 		console.log("ready");
 		while (!existsSync(${JSON.stringify(go)})) await new Promise((resolve) => setTimeout(resolve, 2));
-		const start = Number(readFileSync(${JSON.stringify(go)}, "utf8"));
-		const file = fileHost(${JSON.stringify(ledger)}, () => start + (Date.now() - start) * 20);
-		let admission;
-		const host = {
-			...file,
-			load: () => 0,
-			memory: () => Infinity,
-			publish: (base, admissions) => file.publish(base, admissions) && Boolean((admission = admissions.at(-1))),
-			sleep: (ms, signal) => file.sleep(ms / 20, signal),
-		};
-		const { id } = await admit({ load: 4, memory: 1 }, host, new AbortController().signal);
-		console.log(JSON.stringify({ pid: process.pid, id, admission }));
+		const host = { ...fileHost(${JSON.stringify(ledger)}), memory: () => Infinity };
+		const { id } = await admit({ slots: 3, memory: 1 }, host, new AbortController().signal);
+		const start = performance.timeOrigin + performance.now();
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		const end = performance.timeOrigin + performance.now();
+		release(host, id);
+		console.log(JSON.stringify({ id, start, end }));
 	`;
 	const callers = Array.from({ length: 12 }, () => {
 		const child = spawn(process.execPath, ["-e", script], { stdio: ["ignore", "pipe", "inherit"] });
@@ -983,30 +394,92 @@ test("concurrent processes never admit past the headroom, and admit every caller
 		return { ready, exited: once(child, "close").then(([code]) => ({ code, stdout })) };
 	});
 	await Promise.all(callers.map(({ ready }) => ready));
-	writeFileSync(`${go}.tmp`, String(Date.now()));
-	renameSync(`${go}.tmp`, go);
+	writeFileSync(go, "");
 	const results = await Promise.all(callers.map(({ exited }) => exited));
 	expect(results.map(({ code }) => code)).toEqual(Array(12).fill(0));
-	const reports: { pid: number; id: string; admission: { id: string; at: number } }[] = results.map(({ stdout }) =>
+	const held: { id: string; start: number; end: number }[] = results.map(({ stdout }) =>
 		JSON.parse(stdout.split("\n")[1]),
 	);
-	const evidence = reports.map(({ pid, id, admission }) => `pid ${pid}: admit ${id}, row ${admission.id}`).join("\n");
-	expect(new Set(reports.map(({ id }) => id)).size, `duplicate admission IDs:\n${evidence}`).toBe(12);
+	expect(new Set(held.map(({ id }) => id)).size).toBe(12);
+	// At each start, at most 3 holds overlap, that one included.
+	for (const { start } of held)
+		expect(held.filter((other) => other.start <= start && other.end > start).length).toBeLessThanOrEqual(3);
+	// Every caller released its slot.
+	expect(fileHost(ledger).ledger().admissions).toEqual([]);
+});
+
+test("cancelling a waiting caller rejects admission and leaves the queue", async () => {
+	const controller = new AbortController();
+	const file = fileHost(tempDir());
+	file.publish(file.ledger(), [{ id: "build", at: 0, ...me }]);
+	const busy: Host = {
+		...file,
+		memory: () => Infinity,
+		sleep: async () => controller.abort(new Error("cancelled")),
+	};
+	await expect(admit({ slots: 1, memory: 1 }, busy, controller.signal)).rejects.toThrow("cancelled");
+	expect(file.ledger().admissions.map(({ id }) => id)).toEqual(["build"]);
+});
+
+test("a command whose recent runs were short starts without a slot, until one of them runs long", async () => {
+	stubEnv("QUEST_GATE_ADMITTED", undefined);
+	stubEnv("QUEST_GATE_PRIORITY", undefined);
+	stubEnv("QUEST_GATE_STAGE", undefined);
+	const host: Host = { ...fileHost(tempDir()), memory: () => Infinity };
+	// More commands run than any host has slots.
+	const full = Array.from({ length: 1024 }, (_, i) => ({ id: String(i), at: 0, ...me }));
+	expect(host.publish(host.ledger(), full)).toBe(true);
+	host.sleep = async () => {
+		throw new Error("waited");
+	};
+	const runs = fileRuns(join(tempDir(), "runs"));
+	const command = [process.execPath, "-e", "process.exit(3)"];
+	const work = { command, cwd: process.cwd(), units: process.env.QUEST_UNITS };
+	// Never run before, it waits for a slot.
+	await expect(gate(command, { host, runs })).rejects.toThrow("waited");
+	runs.record(work, 1000);
+	expect(await gate(command, { host, runs })).toBe(3);
+	// Its run is recorded, and no slot was taken or freed.
+	expect(runs.read(work)).toBeLessThan(LIGHT_MS);
+	expect(host.ledger().admissions).toEqual(full.map((entry) => ({ ...entry, ...recorded })));
+	runs.record(work, LIGHT_MS);
+	await expect(gate(command, { host, runs })).rejects.toThrow("waited");
+});
+
+test("an outermost gate releases its slot as soon as its command ends", async () => {
+	stubEnv("QUEST_GATE_ADMITTED", undefined);
+	stubEnv("QUEST_GATE_PRIORITY", undefined);
+	const host: Host = { ...fileHost(tempDir()), memory: () => Infinity };
+	const publish = host.publish;
+	const published: Admission[][] = [];
+	host.publish = (base, admissions) => {
+		published.push(admissions);
+		return publish(base, admissions);
+	};
 	expect(
-		reports.map(({ admission }) => admission.id),
-		`admission rows differ from admit's IDs:\n${evidence}`,
-	).toEqual(reports.map(({ id }) => id));
-	const admissions = reports.map(({ admission }) => admission).sort((a, b) => a.at - b.at);
-	// However slowly the callers arrive, one that finds 4 admissions from the last minute
-	// comes SETTLE_MS after the previous one.
-	admissions.forEach(({ at }, i) => {
-		const recent = admissions.slice(0, i).filter((previous) => previous.at > at - RECENT_MS);
-		if (recent.length >= 4) expect(at - admissions[i - 1].at).toBeGreaterThanOrEqual(SETTLE_MS);
-	});
-	// The ledger holds only those admissions, up to the last.
-	const recorded = fileHost(ledger).ledger().admissions;
-	expect(admissions).toEqual(expect.arrayContaining(recorded));
-	expect(recorded).toContainEqual(admissions.at(-1));
+		await gate([process.execPath, "-e", "process.exit(5)"], { host, runs: fileRuns(join(tempDir(), "runs")) }),
+	).toBe(5);
+	// A place, the admission in its stead, then the release.
+	expect(published).toEqual([
+		[expect.objectContaining({ queued: "start" })],
+		[{ id: expect.any(String), at: expect.any(Number), ...recorded }],
+		[],
+	]);
+});
+
+test("a gate under QUEST_GATE_STAGE=finish queues as finish work", async () => {
+	stubEnv("QUEST_GATE_ADMITTED", undefined);
+	stubEnv("QUEST_GATE_PRIORITY", undefined);
+	stubEnv("QUEST_GATE_STAGE", "finish");
+	const host: Host = { ...fileHost(tempDir()), memory: () => Infinity };
+	const places: Admission[] = [];
+	const publish = host.publish;
+	host.publish = (base, admissions) => {
+		places.push(...admissions.filter(({ queued }) => queued !== undefined));
+		return publish(base, admissions);
+	};
+	expect(await gate([process.execPath, "-e", ""], { host, runs: fileRuns(join(tempDir(), "runs")) })).toBe(0);
+	expect(places.map(({ queued }) => queued)).toEqual(["finish"]);
 });
 
 test("Linux memory counts reclaimable cache and bounds container headroom", () => {
@@ -1173,19 +646,6 @@ test.skipIf(process.platform === "win32")("an account without a home shares a pr
 	const elsewhere = tempDir();
 	symlinkSync(root, join(elsewhere, `quest-${uid}`));
 	expect(() => claimDirectory(null, "a", uid, elsewhere)).toThrow("only UID");
-});
-
-test("cancelling a waiting caller rejects admission", async () => {
-	const controller = new AbortController();
-	const file = fileHost(tempDir());
-	// A build still runs, so the load is the gate's to wait out.
-	file.publish(file.ledger(), [{ id: "build", at: 0, ...me }]);
-	const busy: Host = {
-		...file,
-		load: () => 9,
-		sleep: async () => controller.abort(new Error("cancelled")),
-	};
-	await expect(admit({ load: 1, memory: 1 }, busy, controller.signal)).rejects.toThrow("cancelled");
 });
 
 /** A cancellation the test drives: `stop` asks the command to stop, and `kill` stops it outright. */
@@ -1640,40 +1100,20 @@ describe.if(process.platform === "linux")("a systemd scope", () => {
 		await until(() => stopped(pid()));
 	});
 
-	test("reports its CPU use to the gate until it ends, and in all once it ends", async () => {
-		const host = fileHost(tempDir());
+	test("reports its CPU use once it ends", async () => {
 		const unit = `quest-gate-${randomUUID()}.scope`;
 		const done = join(tempDir(), "done");
-		expect(host.usage(unit)).toBeUndefined();
 		const spin = ["/bin/sh", "-c", `while [ ! -e ${quote(done)} ]; do :; done`];
 		const owned = scope(unit);
 		const result = owned(spin, process.env, cancellation().cancel);
 		let seen = 0;
-		await until(() => (seen = host.usage(unit) ?? 0) > 0);
-		// The shell holds memory, which its scope's cgroup reports.
-		const group = host.memoryGroup(unit);
-		expect(group === undefined).toBe(!memoryCgroups());
-		if (group !== undefined) expect(host.held(group)).toBeGreaterThan(0);
+		await until(() => {
+			const group = scopeGroup(unit);
+			return (seen = (group === undefined ? null : cgroupUsage(group)) ?? 0) > 0;
+		});
 		writeFileSync(done, "");
 		expect(await result).toBe(0);
 		expect(owned.cpu()).toBeGreaterThanOrEqual(Math.floor(seen / 1000));
-		await until(() => host.usage(unit) === undefined);
-		if (group !== undefined) expect(host.held(group)).toBeUndefined();
-	});
-
-	test("records its command's peak, which the command's next run reserves", async () => {
-		stubEnv("QUEST_GATE_ADMITTED", undefined);
-		stubEnv("QUEST_UNITS", undefined);
-		const host = { ...fileHost(tempDir()), load: () => 0, memory: () => Infinity };
-		const peaks = filePeaks(join(tempDir(), "peaks"));
-		const command = ["/bin/sh", "-c", "exit 0"];
-		expect(await gate(command, { host, peaks })).toBe(0);
-		const peak = peaks.read({ command, cwd: process.cwd(), units: undefined });
-		// A kernel without `memory.peak` (before Linux 5.19) leaves the command cold.
-		if (peak === undefined) return;
-		expect(peak).toBeGreaterThan(0);
-		expect(await gate(command, { host, peaks })).toBe(0);
-		expect(host.ledger().admissions.at(-1)?.reserve).toBe(reservation(hostLimits().memory, peak));
 	});
 
 	test("keeps a successful command's exit status when its CPU cannot be read", async () => {
@@ -2313,7 +1753,7 @@ test.skipIf(process.platform === "win32")(
 		stubEnv("QUEST_GATE_PRIORITY", undefined);
 		const ready = join(tempDir(), "ready");
 		let waited = false;
-		const host: Host = { ...fileHost(tempDir()), load: () => 0, memory: () => (waited ? Infinity : 0) };
+		const host: Host = { ...fileHost(tempDir()), memory: () => (waited ? Infinity : 0) };
 		const sleep = host.sleep;
 		host.sleep = async (ms, signal) => {
 			if (waited) return sleep(ms, signal);
@@ -2347,7 +1787,7 @@ test.skipIf(process.platform === "win32")(
 		const scoped = owner(process.env).unit !== undefined;
 		const spin = ["/bin/sh", "-c", "i=0; while [ $i -lt 20000 ]; do i=$((i+1)); done"];
 		const before = Date.now();
-		expect(await gate(spin, { host: { ...fileHost(tempDir()), load: () => 0, memory: () => Infinity } })).toBe(0);
+		expect(await gate(spin, { host: { ...fileHost(tempDir()), memory: () => Infinity } })).toBe(0);
 		const [line, ...rest] = readWaits(before, { XDG_STATE_HOME: state });
 		expect(rest).toEqual([]);
 		expect(line).toMatchObject({
@@ -2390,7 +1830,7 @@ function hostMetricsConfig(enabled: boolean) {
 test.each([true, false])("outer gates record manual command resources only with hostMetrics=%s", async (enabled) => {
 	const { home, logs } = hostMetricsConfig(enabled);
 	const output = join(home, "unit.json");
-	const host = { ...fileHost(tempDir()), load: () => 0, memory: () => Infinity };
+	const host = { ...fileHost(tempDir()), memory: () => Infinity };
 	expect(await gate([process.execPath, "-e", "process.exit(7)"], { host, metricsOut: output })).toBe(7);
 	if (!enabled) {
 		expect(existsSync(logs)).toBe(false);
@@ -2428,7 +1868,7 @@ test.if(process.platform === "linux")("nested task metrics stay in the outer cgr
 	const { home, logs } = hostMetricsConfig(true);
 	const output = join(home, "unit.json");
 	const cgroups = join(home, "cgroups");
-	const host = { ...fileHost(tempDir()), load: () => 0, memory: () => Infinity };
+	const host = { ...fileHost(tempDir()), memory: () => Infinity };
 	const nested = [
 		process.execPath,
 		bin,
@@ -2461,7 +1901,7 @@ test.if(process.platform === "linux")("nested task metrics stay in the outer cgr
 test.each([false, true])("opting out mid-run discards its readings even if re-enabled: %s", async (reenter) => {
 	const { home, logs } = hostMetricsConfig(true);
 	const output = join(home, "unit.json");
-	const host = { ...fileHost(tempDir()), load: () => 0, memory: () => Infinity };
+	const host = { ...fileHost(tempDir()), memory: () => Infinity };
 	const path = join(home, "quest", "config.json");
 	const command = [
 		process.execPath,
@@ -2484,7 +1924,7 @@ test.skipIf(process.platform === "win32")("metrics output cannot replace an exis
 	const { home } = hostMetricsConfig(true);
 	const record = join(home, "existing.json");
 	writeFileSync(record, '{"previous":true}\n');
-	const host = { ...fileHost(tempDir()), load: () => 0, memory: () => Infinity };
+	const host = { ...fileHost(tempDir()), memory: () => Infinity };
 	// The refused write is only a warning: host metrics never change the command's outcome.
 	const warnings = spyOn(process.stderr, "write").mockImplementation(() => true);
 	expect(await gate(["true"], { host, metricsOut: record })).toBe(0);
@@ -2495,7 +1935,7 @@ test.skipIf(process.platform === "win32")("metrics output cannot replace an exis
 
 test("automatic metrics errors preserve the command's outcome", async () => {
 	const { home, logs } = hostMetricsConfig(true);
-	const host = { ...fileHost(tempDir()), load: () => 0, memory: () => Infinity };
+	const host = { ...fileHost(tempDir()), memory: () => Infinity };
 	const command = [process.execPath, "-e", "process.exit(7)"];
 	const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
 	try {

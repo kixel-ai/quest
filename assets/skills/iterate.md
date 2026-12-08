@@ -4,7 +4,7 @@ guide: Format, Creation, Execution, Contributors, Summaries
 skills: grill
 ---
 
-Own the PR (argument, plus any extra text as user feedback) until it is landable.
+Own the PR (argument, plus any extra text as user feedback) until it is landable. Run every `quest gate` with `QUEST_GATE_STAGE=finish` in its environment (`QUEST_GATE_STAGE=finish quest gate <command>` in a POSIX shell), so PR work starts ahead of new quests.
 
 1. **Take hold**: run `quest iterate <pr> [token]` (passing any briefed/existing token and keeping the printed one). Stop and report if refused, if you cannot push to a non-takeover PR, or on a contributor PR without a takeover pick (on takeover, clear the head per Contributors before running or changing anything). Use a detached checkout if another worktree holds the branch. Tag your `Implementer:` line (from `quest implementer`, as the PR context says) with any briefed size and, when you run the PR's arm entry, arm and cohort (e.g. `(iterate, XS, arm B, cohort ...)`).
 2. **Assess**: run `quest status <pr>` and read the PR, quest, reviews, and surrounding code, batching known file reads and searches into parallel tool calls. Judge the overall approach before editing. At a review `next decide` stop, a `checkpoint` line in `quest status`, or `quest review` refusing a locked checkpoint, change no approach and run no `quest advise`: hand the PR back for the user's pick, which may be `/quest-advice`, or under `## Waiting` if unable to prompt. Once your brief carries their answer, such as fix instructions, follow it, prefixing its next `quest review` with `QUEST_USER_ASKED=1`, since the locked branch refuses one without it; a merge pick alone is no answer.

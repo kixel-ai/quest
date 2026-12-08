@@ -285,23 +285,18 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.command("gate")
 		.summary("Run a CPU-heavy command once the host has room for it")
 		.description(
-			"Wait while the host's CPU load exceeds its CPU count or available memory is below the command's " +
-				"reservation: min(4 GiB, RAM/4), or on Linux less once the same command's recent runs measured their peak. " +
-				"On Linux the load is the CPUs busy over about the last 5 seconds, from /proc/stat, leaving out I/O " +
-				"wait, and less than one idle CPU counts as over the limit; elsewhere it is the 1-minute load " +
-				"average. Each admission in the last minute counts as one more unit of load and, while it runs, " +
-				"its reservation less memory: commands start at once while those still fit, and 5 seconds apart while " +
-				"only the raw measures do. The load limit applies only while a gated command still runs. Where a " +
-				"systemd scope owns each running command, the load counts as at least the sum of their peak CPU " +
-				"use in the last minute, capped on Linux at the host's own peak then, and nothing starts while " +
-				"those fill every CPU, so a lull between a command's phases does not free its CPUs. Gate by CPU, " +
-				"not run time: leave model calls, such as " +
-				"quest review, long-running servers, and quick tools such as formatters out of the gate. Nested gate " +
-				"calls run immediately and only have a deadline if given --timeout. Limits come from the host; there is " +
-				"no configuration.\n\n" +
+			"Wait for one of the host's slots, one per 3 CPUs or 3 GiB of usable memory (whichever is fewer, at " +
+				"least one), and for available memory of at least min(4 GiB, RAM/4); macOS reads no memory. A command " +
+				"holds its slot until it exits, and the next waiting command starts within a quarter second. Waiting " +
+				"commands start first come, first served, except that QUEST_GATE_STAGE=finish, as work on an open PR " +
+				"sets, starts ahead of start work (the default) that has waited under 10 minutes. A command whose last " +
+				"8 runs in the last 7 days each took under 10 seconds skips the slots. Gate by CPU, not run time: leave " +
+				"model calls, such as quest review, long-running servers, and quick tools such as formatters out of the " +
+				"gate. Nested gate calls run immediately and only have a deadline if given --timeout. Limits come from " +
+				"the host; there is no configuration.\n\n" +
 				"With QUEST_GATE_PRIORITY=1 in the environment, as a check " +
-				"that lands PRs should set, the command waits for memory but never for load, and gets " +
-				"MBX_SCHEDULER_PRIORITY=normal unless it sets its own.\n\n" +
+				"that lands PRs should set, the command starts past the slots and the queue, waiting only for memory, " +
+				"and gets MBX_SCHEDULER_PRIORITY=normal unless it sets its own.\n\n" +
 				"A command has 55 minutes from admission by default. At the deadline or when the gate's parent exits, " +
 				"the gate cancels the command and forcibly stops anything left after a short grace period. " +
 				"Once the command exits, or is cancelled and exits, its remaining descendants are killed; a second " +
@@ -1864,13 +1859,11 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.description(
 			"Wait until this host can carry one more agent, for a coordinator to run before it starts or resumes " +
 				"an agent of its own, such as a sub-agent; start and resume do the same themselves. The host has room " +
-				"while its memory, including on Linux the cap of the user's background.slice where gated commands run " +
-				"in it, would admit a gated command with no recorded peak (a whole budget) at once, counting as one recent admission each every " +
-				`agent admitted in the last ${PENDING_MS / 60_000} minutes, since an agent adds no gated work until ` +
-				"its first build; an agent start or resume runs counts only until its turn ends. CPU load and commands " +
-				"queued for quest gate do not count, except on macOS, where the gate reads no memory, and Windows: there the " +
-				"host has room while quest gate would admit a command at once, counting every queued command and " +
-				"each such agent as one recent admission. Agents already running are never paused.\n\n" +
+				"while its available memory, including on Linux the cap of the user's background.slice where gated " +
+				"commands run in it, and on macOS its usable memory, leaves min(4 GiB, RAM/4) after taking that much " +
+				`for every agent admitted in the last ${PENDING_MS / 60_000} minutes, since an agent adds no gated work ` +
+				"until its first build; an agent start or resume runs counts only until its turn ends. The slots and " +
+				"queue of quest gate do not count. Agents already running are never paused.\n\n" +
 				"Exits 0 once admitted, 128 plus the signal number when interrupted, and 1 otherwise.",
 		)
 		.action(() => {

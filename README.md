@@ -1547,125 +1547,74 @@ started with. Quest never loads the working directory's `.env` files, as Bun
 otherwise would, so a repository's `.env.development` cannot override the
 variables a gated build was given.
 
-Admission is sized from the host, with no configuration. Every platform waits
-while the host's CPU load exceeds its CPU count, or while available memory is
-below the command's reservation: one command's budget, 4 GiB or a quarter of RAM
-on smaller hosts, where RAM is capped by any container memory limit, or less
-once the command's recent runs measured their peak (see below).
-
-On Linux, the load is the CPUs busy over about the last 5 seconds, read from
-`/proc/stat`: user, system, interrupt, and steal time count, while idle and I/O
-wait do not, so tasks blocked on disk, which the load average counts, leave
-their CPUs free for the next command. Busy CPUs cannot show how much more work
-waits for them, so a host with less than one CPU idle counts as over its limit.
-Gates share their samples beside the admissions ledger, and each running gate
-that a systemd scope owns samples every 5 seconds, so a command arriving while
-one runs measures at once;
-only when no sample is at least a second old does it wait a second for one.
-Other platforms use the host-wide 1-minute load average.
+Admission is sized from the host, with no configuration. The host has a fixed
+number of slots: one per 3 CPUs or per 3 GiB of usable memory, whichever gives
+fewer, and at least one, where usable memory is RAM capped by any container
+limit and, on Linux, by the user manager's `background.slice` that gated
+commands run in. A command starts once a slot is free for it and for every
+command ranked ahead of it, and available memory is at least one command's
+budget, 4 GiB or a quarter of RAM on smaller hosts. A command holds its slot
+until it exits, and the next waiting command starts within a quarter second.
 
 On Linux, available memory includes reclaimable host and cgroup file cache and is bounded
 by the remaining budget of each enclosing memory cgroup and of the user manager's
-`background.slice`, which gated commands run in, so a slice at its `memory.high` or
-`memory.max` queues the next command, and a slice's cap below RAM sizes the budget.
-The slice has no cgroup until a command first runs in it, as after login; the
-gate then reads its cap from `systemctl --user show`, so the first build is
-bounded too, and fails on an answer it cannot read. Load and memory count
-work from every session and user. Windows reports no load average and macOS
-counts reclaimable cache as used memory, so those signals are skipped there.
+`background.slice`, so a slice at its `memory.high` or `memory.max` holds the
+next command. The slice has no cgroup until a command first runs in it, as after
+login; the gate then reads its cap from `systemctl --user show`, so the first
+build is bounded too, and fails on an answer it cannot read. Windows reports
+available memory directly. macOS counts reclaimable cache as used memory, so
+the gate reads no memory there and only the slots apply.
 
-Both measures lag new work, so each command admitted in the last minute counts
-as one more unit of load and, while it runs, takes its reservation from
-available memory: one budget, or less for a command with recorded peaks (see
-below). A command that ended takes nothing, since available memory already
-shows what it freed. While the
-host has room even counting those, commands start at once: a burst of gated
-test runs on an idle host starts together. Once only the raw load and memory
-have room, commands start one at a time, 5 seconds after the previous admission.
+Waiting commands start in rank order. Work on an open PR sets
+`QUEST_GATE_STAGE=finish` (the `/quest-iterate` and `/quest-review` skills
+do), and its commands start ahead of every other waiting
+command (`QUEST_GATE_STAGE=start`, the default); any other value fails the
+gate. Otherwise commands start first come, first served, except that a `start`
+command that has waited 10 minutes ranks with `finish` work that arrived then,
+so new work still starts while PR work keeps arriving. A place is freed once
+its command starts, its gate is cancelled, or its gate process exits.
 
-Waiting commands start first come, first served. Each records its place in a
-queue when it starts waiting, and counts every command queued ahead of it as
-one more recent admission with its reservation: it starts before them only while the host has room
-for all of them, and only the first in line waits out the 5-second spacing. A
-command's wait is therefore bounded by the work queued ahead of it, never by
-commands that started waiting later. A place is freed once its command starts,
-its gate is cancelled, or its gate process exits.
-
-The load limit applies only while a gated command is still running. Otherwise
-the load comes from work the gate cannot wait out, so commands start one at a
-time as if the raw load had room. A freshly booted hosted macOS runner is one
-such host: work outside the job holds its load above its CPU count for the
-whole job. Available memory is still required.
-
-A running command's load can lull, as between a build's phases, though it will
-soon take the whole host again. So where a systemd scope owns the command, its
-gate samples the scope's CPU use every 5 seconds and records the most CPUs the
-command kept busy over one sample in the last minute. While gated commands run,
-the load counts as at least the sum of those records, capped on Linux at the
-most CPUs the host kept busy over any 5-second span in the last minute, so
-builds that take turns on the same CPUs count them once, and a command that
-ended counts for nothing. Nothing starts while they kept every CPU busy. Its
-memory can lull the same way, so on Linux with cgroup v2 memory accounting the
-gate also records the scope's cgroup, from which every gate reads what the
-command holds now, and samples it every 5 seconds to record in the admission
-the most it held, rounded up to 64 MiB, both less inactive file cache. Available memory counts
-less what each running command's peak adds beyond what it holds now. A command
-admitted in the last minute that has a peak takes that, or its reservation if
-more, instead of its reservation on top of it. The kernel's own peak is not used
-for what a running command holds: it counts every file a command read or wrote
-as held, which for a build fills its slice. A spike shorter than 5 seconds can
-go unseen.
-
-A command's reservation comes from its recent runs. Once a command a systemd
-scope owns succeeds by itself, its gate records the kernel's peak for the scope
-(`memory.peak`, file cache included) under
-`$XDG_CACHE_HOME/quest/gate/peaks`, keyed by the command's arguments, the
+A command whose recent runs were all short skips the slots and starts at once.
+Each outermost gate records how long its command ran, from admission to exit,
+under `$XDG_CACHE_HOME/quest/gate/runs`, keyed by the command's arguments, the
 `QUEST_UNITS` that `quest test` selected, and its directory within the
-repository, which every worktree of the repository shares. The peak leaves out
-memory a daemon outside the scope uses for the command, such as `nix-daemon`'s
-builders, which the gate's CPU count misses too. A cache that cannot be read or
-written only warns, and the command reserves a whole budget.
-A later run reserves the most of its last 8 recorded peaks from the last 7
-days, plus a quarter, at least 256 MiB and at most one budget. A command with
-none, such as a first run, one that never succeeded uncut, or one on a host
-with no scope, reserves a whole budget.
-Windows and Linux without a systemd user manager have no scope to measure, so
-available memory less one budget per recent command still running decides there, with the
-busy CPUs on Linux. macOS counts reclaimable cache as used, so the gate reads no
-memory there and the load average alone decides.
+repository, which every worktree of the repository shares. A command whose
+last 8 runs in the last 7 days each took under 10 seconds is light; one never
+run, or with a longer run among them, waits for a slot. A light command still
+gets the gate's deadline and process ownership. A cache that cannot be read or
+written only warns, and the command waits for a slot.
 
 An outermost gate's line in the waits log (`$XDG_STATE_HOME/quest/waits`, see
-`quest usage`) also records `waited`: the milliseconds its admission waited
-because the CPUs (`load`) or `memory` had no room for it and the commands queued
-ahead of it. It stays on the host and is left out of session records.
+`quest usage`) also records `waited`: the milliseconds its admission waited for
+a slot (`queue`) and, once a slot was its, for `memory`. It stays on the host
+and is left out of session records.
 
 A user's admissions on one host are recorded under
-`~/.cache/quest/admissions-v2/<hostname>`, whatever the caller's environment or
+`~/.cache/quest/admissions-v3/<hostname>`, whatever the caller's environment or
 login session. A gate judges whether another still runs by its process ID, so
 on Linux each PID namespace, such as a sandbox's, keeps a ledger of its own,
-named `<hostname>-pid<inode>`, and its gates do not count the host's. A gate
-that finds its running admission dropped fails. The home
+named `<hostname>-pid<inode>`, and its gates do not count the host's. The home
 directory comes from the user database, not `$HOME`; an account missing from
 it, as in arbitrary-UID containers, uses
-`/tmp/quest-<uid>/admissions-v2/<hostname>`, and refuses that directory unless
+`/tmp/quest-<uid>/admissions-v3/<hostname>`, and refuses that directory unless
 only its UID can write it. `quest agent` keeps its admissions beside them, in
-`agents-v2/<hostname>`.
+`agents-v3/<hostname>`.
 
 A check that lands PRs goes ahead of the rest: with `QUEST_GATE_PRIORITY=1` in
-its environment, every gate inside the check waits
-for memory but never for load or the queue, whether or not other gated commands
-run, and its command gets `MBX_SCHEDULER_PRIORITY=normal` unless it sets its
-own, so [mbx](https://github.com/jdx/mr-boxington), where installed, schedules
-its compiles ahead of lower-priority builds. Its admissions are recorded, so
-the other callers count them against the host's headroom. Set the variable where the check starts, such as a merge queue
-build's workflow, rather than relying on a slot in
-the host's ledger: a container's gates keep a ledger of their own, yet wait on
-the host's load. `quest agent` drops the variable, as it drops an admission.
+its environment, every gate inside the check starts past the slots and the
+queue, waiting only for memory, and its command gets
+`MBX_SCHEDULER_PRIORITY=normal` unless it sets its own, so
+[mbx](https://github.com/jdx/mr-boxington), where installed, schedules its
+compiles ahead of lower-priority builds. Its admissions are recorded, so they
+take a slot from every other caller. Set the variable where the check starts,
+such as a merge queue build's workflow, rather than relying on a slot in the
+host's ledger: a container's gates keep a ledger of their own. `quest agent`
+drops the variable, as it drops an admission.
 
 Each admission records the gate's process ID and, except on Windows, when the
-gate started, and counts as running until that process exits; a reused process
-ID counts as running only on Windows, where it makes a command wait for the
-load again. A place in the queue records the same, except that on Windows the
+gate started, and holds its slot until the gate releases it once its command
+exits, or the gate process exits; a reused process ID keeps holding it only on
+Windows. A place in the queue records the same, except that on Windows the
 waiting gate refreshes it, and it frees a minute after the last refresh, so a
 reused process ID cannot hold the queue. The gate holds no lock while the
 command runs, and it owns the
@@ -3708,20 +3657,17 @@ desktop app's native archival instead.
 
 A queued turn first waits until the host can carry one more agent, before
 claiming the worktree, and a coordinator runs `quest agent admit` itself, never in the
-sub-agent, before each start or resume of a delegated or native sub-agent. The host has room while its memory
-would admit a gated command with no recorded peak, which reserves a whole budget, at once, as `quest gate` counts it, with one more
-command's budget taken for every agent admitted in the last 5 minutes: an agent
-adds no gated work until its first build, and three quarters of those that build
-at all reach it by then. An agent `start` or `resume` runs stops counting when its
-turn ends. On Linux, where the gate runs commands in the user's `background.slice`, that
-slice counts too, as it does for the gate, so a slice at its cap holds agents back however much memory the host has
-free. CPU load and commands queued for the gate do not hold agents back: an
-agent mostly waits on its model, and its builds wait in the gate. On macOS,
-where the gate reads no memory, and on Windows, where memory alone does not
-bound agents, the host has room instead while `quest gate`
-would admit a command at once, counting every command queued for it and each
-agent admitted in the last 5 minutes as one recent admission; as in the gate, a
-host loaded only by work no gate holds still starts one agent at a time.
+sub-agent, before each start or resume of a delegated or native sub-agent. The host has room while
+its available memory, as `quest gate` reads it, still leaves one command's
+budget after taking one budget for every agent admitted in the last 5 minutes:
+an agent adds no gated work until its first build, and three quarters of those
+that build at all reach it by then. An agent `start` or `resume` runs stops
+counting when its turn ends. On Linux, where the gate runs commands in the
+user's `background.slice`, that slice counts too, so a slice at its cap holds
+agents back however much memory the host has free. On macOS, where the gate
+reads no memory, usable memory stands in for available memory. The gate's
+slots and queue do not hold agents back: an agent mostly waits on its model,
+and its builds wait for slots in the gate.
 
 Admission only delays the next agent: none already running is paused or
 stopped, and `quest agent stop` ends a turn still waiting.
