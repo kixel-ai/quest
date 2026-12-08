@@ -7,7 +7,7 @@ import { createHash } from "node:crypto";
 
 import { afterAll, beforeAll, expect, test } from "bun:test";
 
-import { INGEST, QUERY_PATH, TASK_CACHE_EVENTS_PATH } from "@kixel-ai/quest-core/core";
+import { INGEST, QUERY_PATH } from "@kixel-ai/quest-core/core";
 
 import { queueReporter } from "../../cli/src/land-events";
 import { QUERY_TOKEN, SERVER_URL, query as questQuery } from "../../cli/src/query";
@@ -18,7 +18,7 @@ import { ingestTokens, tokenDigests } from "../src/auth";
 import { type Connection, insert } from "../src/shared/clickhouse";
 import { routes } from "../src/main";
 import { DATABASE, READONLY_USER, migrate } from "../src/migrate";
-import type { Endpoint } from "../src/wire";
+import { type Endpoint, PATHS } from "../src/wire";
 import { startClickHouse, type TestServer } from "./clickhouse";
 import { NOW, PAYLOADS, REPOSITORY_ID } from "./wire";
 
@@ -72,14 +72,6 @@ afterAll(async () => {
 	await clickhouse?.stop();
 });
 
-const PATHS: Record<Endpoint, string> = {
-	...(Object.fromEntries(Object.entries(INGEST).map(([kind, { path }]) => [kind, path])) as Record<
-		keyof typeof INGEST,
-		string
-	>),
-	"task-cache": TASK_CACHE_EVENTS_PATH,
-};
-
 const post = (endpoint: Endpoint, body: unknown, token: string) =>
 	fetch(origin + PATHS[endpoint], {
 		method: "POST",
@@ -115,28 +107,31 @@ test("every payload lands through the CLI's clients and the server, and reads ba
 	}
 	for (const upload of PAYLOADS.reviews)
 		expect(await sendReviews(`${origin}/ingest`, INGEST_SECRET, deps, upload)).toBeNull();
-	const warnings: string[] = [];
-	const posted: Promise<Response>[] = [];
+	// The reporter posts in the background, once it has the repository's ID, so its fetch hands the response back.
+	const answered = Promise.withResolvers<{ status: number; body: unknown }>();
 	const report = queueReporter(
 		"kixel-ai/quest",
 		async () => REPOSITORY_ID,
 		"main",
 		{ [INGEST_URL]: origin, [INGEST_TOKEN]: INGEST_SECRET },
 		{
-			fetch: ((url: string, init: RequestInit) => {
-				const sent = fetch(url, init);
-				posted.push(sent);
-				return sent;
+			fetch: (async (url: string, init: RequestInit) => {
+				const response = await fetch(url, init).catch((error: unknown) => {
+					answered.reject(error);
+					throw error;
+				});
+				answered.resolve({ status: response.status, body: await response.clone().json() });
+				return response;
 			}) as typeof fetch,
 			now: () => NOW,
-			warn: (line) => warnings.push(line),
+			warn: (line) => answered.reject(new Error(line)),
 		},
 	);
 	report!(9, "9".repeat(40), "landed");
-	// The reporter posts in the background; its warning, if any, follows the response.
-	await Promise.all(posted);
-	await Bun.sleep(0);
-	expect({ posted: posted.length, warnings }).toEqual({ posted: 1, warnings: [] });
+	expect(await answered.promise).toEqual({
+		status: 200,
+		body: { rows: { queue_events: 1 } },
+	});
 	// The rest, whose senders post from a pass over host state, as their canonical bodies.
 	const direct = ["decisions", "quota", "heartbeats", "ci", "queue", "host-metrics"] as const;
 	for (const endpoint of direct)

@@ -10,21 +10,43 @@ import { pathToFileURL } from "node:url";
 export const PARSERS_PATH = "packages/server/src/wire.ts";
 export const PAYLOADS_PATH = "packages/server/test/wire.ts";
 
-/** One tree's side of the contract, as its wire modules export it. */
+/** An endpoint's body parser; `now` is the receipt time, epoch ms. */
+export type Parse = (body: unknown, now: number) => unknown;
+
+/** One tree's side of the contract, by the path each endpoint is served at and posted to. */
 export interface Wire {
-	parsers: Record<string, (body: unknown, now: number) => unknown>;
+	routes: Record<string, Parse>;
 	payloads: Record<string, unknown[]>;
 	/** The receipt time its payloads are dated against, epoch ms. */
 	now: number;
 }
 
-/** Each of `sender`'s payloads that `server`'s parsers refuse, or that post to an endpoint it lacks. */
+/** A tree's wire, from its modules' endpoint-keyed tables. */
+export function assemble(
+	parsers: Record<string, Parse>,
+	paths: Record<string, string>,
+	payloads: Record<string, unknown[]>,
+	now: number,
+): Wire {
+	const path = (endpoint: string) => {
+		const found = paths[endpoint];
+		if (found === undefined) throw new Error(`the wire modules name no path for ${endpoint}`);
+		return found;
+	};
+	return {
+		routes: Object.fromEntries(Object.entries(parsers).map(([endpoint, parse]) => [path(endpoint), parse])),
+		payloads: Object.fromEntries(Object.entries(payloads).map(([endpoint, list]) => [path(endpoint), list])),
+		now,
+	};
+}
+
+/** Each of `sender`'s payloads that `server`'s parsers refuse, or that post to a path it does not serve. */
 function refusals(sender: Wire, server: Wire, from: string, to: string): string[] {
 	const problems: string[] = [];
-	for (const [endpoint, payloads] of Object.entries(sender.payloads)) {
-		const parse = server.parsers[endpoint];
+	for (const [path, payloads] of Object.entries(sender.payloads)) {
+		const parse = server.routes[path];
 		if (parse === undefined) {
-			problems.push(`${from} posts ${endpoint}, an endpoint ${to} does not serve`);
+			problems.push(`${from} posts to ${path}, which ${to} does not serve`);
 			continue;
 		}
 		payloads.forEach((payload, i) => {
@@ -33,7 +55,7 @@ function refusals(sender: Wire, server: Wire, from: string, to: string): string[
 				parse(JSON.parse(JSON.stringify(payload)), sender.now);
 			} catch (error) {
 				problems.push(
-					`${to} refuses ${from}'s ${endpoint} payload ${i + 1}: ${error instanceof Error ? error.message : String(error)}`,
+					`${to} refuses ${from}'s ${path} payload ${i + 1}: ${error instanceof Error ? error.message : String(error)}`,
 				);
 			}
 		});
@@ -54,11 +76,17 @@ export function skew(base: Wire, head: Wire): string[] {
 
 /** Load the wire modules under `root`, a checkout or an extracted tree. */
 export async function load(root: string): Promise<Wire> {
-	const [parsers, payloads] = await Promise.all([
-		import(pathToFileURL(join(root, PARSERS_PATH)).href) as Promise<{ PARSERS: Wire["parsers"] }>,
-		import(pathToFileURL(join(root, PAYLOADS_PATH)).href) as Promise<{ PAYLOADS: Wire["payloads"]; NOW: number }>,
+	const [server, sender] = await Promise.all([
+		import(pathToFileURL(join(root, PARSERS_PATH)).href) as Promise<{
+			PARSERS: Record<string, Parse>;
+			PATHS: Record<string, string>;
+		}>,
+		import(pathToFileURL(join(root, PAYLOADS_PATH)).href) as Promise<{
+			PAYLOADS: Record<string, unknown[]>;
+			NOW: number;
+		}>,
 	]);
-	return { parsers: parsers.PARSERS, payloads: payloads.PAYLOADS, now: payloads.NOW };
+	return assemble(server.PARSERS, server.PATHS, sender.PAYLOADS, sender.NOW);
 }
 
 function git(root: string, ...args: string[]): string {

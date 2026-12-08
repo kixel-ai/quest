@@ -38,13 +38,19 @@ if (!hasWire(root, sha)) {
 console.error(`check: checking the ingest wire against ${base} (${sha.slice(0, 12)})`);
 const old = extract(root, sha, join(root, ".tmp/server-skew"));
 try {
-	const problems = skew(await load(old.dir), await load(root));
+	// The base's core resolves its own dependencies from this checkout's node_modules, which a change to them can break.
+	const before = await load(old.dir).catch((error: unknown) => {
+		throw new Error(`the merge base's wire modules do not load against this checkout's dependencies`, {
+			cause: error,
+		});
+	});
+	const problems = skew(before, await load(root));
 	for (const problem of problems) console.error(`check: ${problem}`);
 	if (problems.length > 0) {
 		console.error(
 			"check: senders and the server deploy separately, so expand before contracting: land a server that accepts a " +
-				"new field or endpoint before any sender posts it, and stop every sender posting one before the server " +
-				"refuses it",
+				"new field or path before any sender posts it, and stop every sender posting one before the server " +
+				"refuses it, listing such a field under Unsent in packages/server/test/wire.ts meanwhile",
 		);
 		process.exitCode = 1;
 	}

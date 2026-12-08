@@ -3,7 +3,9 @@
 // `server-skew` check (scripts/check-skew.ts) runs a merge base's table against this tree's payloads and back.
 
 import {
+	INGEST,
 	type IngestKind,
+	TASK_CACHE_EVENTS_PATH,
 	parseCi,
 	parseDecisions,
 	parseHeartbeat,
@@ -34,3 +36,12 @@ export type Endpoint = keyof typeof PARSERS;
 
 /** The body an endpoint takes, as its parser returns it. */
 export type Body<K extends Endpoint> = ReturnType<(typeof PARSERS)[K]>;
+
+/** The path each endpoint is served at, which its senders post to. */
+export const PATHS: Record<Endpoint, string> = {
+	...(Object.fromEntries(Object.entries(INGEST).map(([kind, { path }]) => [kind, path])) as Record<
+		IngestKind,
+		string
+	>),
+	"task-cache": TASK_CACHE_EVENTS_PATH,
+};

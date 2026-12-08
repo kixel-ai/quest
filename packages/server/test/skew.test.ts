@@ -1,36 +1,42 @@
 import { describe, expect, test } from "bun:test";
 
-import { type Wire, skew } from "../scripts/skew";
-import { PARSERS } from "../src/wire";
+import { type Parse, type Wire, assemble, skew } from "../scripts/skew";
+import { PARSERS, PATHS } from "../src/wire";
 import { NOW, PAYLOADS } from "./wire";
 
-const head: Wire = { parsers: PARSERS, payloads: PAYLOADS, now: NOW };
+/** A tree's wire from endpoint-keyed tables, by default this tree's. */
+const wire = ({
+	parsers = PARSERS as Record<string, Parse>,
+	paths = PATHS as Record<string, string>,
+	payloads = PAYLOADS as Record<string, unknown[]>,
+} = {}): Wire => assemble(parsers, paths, payloads, NOW);
 
-/** `wire` with `endpoint`'s payloads replaced. */
-const sending = (wire: Wire, endpoint: string, payloads: unknown[]): Wire => ({
-	...wire,
-	payloads: { ...wire.payloads, [endpoint]: payloads },
-});
-
-/** `wire` with `endpoint`'s parser replaced, or removed for undefined. */
-const parsing = (wire: Wire, endpoint: string, parse?: Wire["parsers"][string]): Wire => {
-	const parsers = { ...wire.parsers };
-	if (parse === undefined) delete parsers[endpoint];
-	else parsers[endpoint] = parse;
-	return { ...wire, parsers };
-};
+const head = wire();
 
 const [queue] = PAYLOADS.queue;
 const [event] = queue.events;
 /** The queue payload with its event carrying `fields`. */
 const queueWith = (fields: Record<string, unknown>) => ({ ...queue, events: [{ ...event, ...fields }] });
 
+/** A queue parser that takes `field` on each event, as a server that expanded to it, or has yet to contract it, does. */
+const tolerating =
+	(field: string): Parse =>
+	(body) => {
+		const { events, ...rest } = body as typeof queue;
+		return PARSERS.queue({
+			...rest,
+			events: events.map((e: Record<string, unknown>) =>
+				Object.fromEntries(Object.entries(e).filter(([k]) => k !== field)),
+			),
+		});
+	};
+
 describe("payloads", () => {
 	test.each(Object.keys(PAYLOADS) as (keyof typeof PAYLOADS)[])(
 		"%s parse whole under this tree's parser",
 		(endpoint) => {
 			for (const payload of PAYLOADS[endpoint]) {
-				const parse = PARSERS[endpoint] as (body: unknown, now: number) => unknown;
+				const parse = PARSERS[endpoint] as Parse;
 				expect(parse(JSON.parse(JSON.stringify(payload)), NOW)).toEqual(payload);
 			}
 		},
@@ -43,56 +49,46 @@ describe("skew", () => {
 	});
 
 	test("flags a field a new sender adds before the old server accepts it", () => {
-		const added = sending(head, "queue", [queueWith({ priority: 1 })]);
-		expect(skew(head, added)).toEqual([
-			"the old server refuses the new sender's queue payload 1: malformed queue post: an event has an unknown field priority",
+		const sends = { ...PAYLOADS, queue: [queueWith({ priority: 1 })] };
+		const parsers = { ...PARSERS, queue: tolerating("priority") };
+		expect(skew(head, wire({ parsers, payloads: sends }))).toEqual([
+			"the old server refuses the new sender's /ingest/queue payload 1: malformed queue post: an event has an unknown field priority",
 		]);
-		// Once the base server takes it, the same sender passes.
-		expect(
-			skew(parsing(head, "queue", tolerantOf("priority")), sending(added, "queue", [queueWith({ priority: 1 })])),
-		).toEqual([]);
+		// Expanded first, the server takes it before any sender posts it, and then the sender passes.
+		expect(skew(head, wire({ parsers }))).toEqual([]);
+		expect(skew(wire({ parsers }), wire({ parsers, payloads: sends }))).toEqual([]);
 	});
 
 	test("flags a new server tightening a parser an old sender's payload breaks", () => {
-		const tightened = parsing(head, "queue", (body) => {
+		const tightened: Parse = (body) => {
 			const parsed = PARSERS.queue(body);
 			if (parsed.events.some((e) => e.reason === null)) throw new Error("a reason is required");
 			return parsed;
-		});
-		expect(skew(head, tightened)).toEqual([
-			"the new server refuses the old sender's queue payload 1: a reason is required",
+		};
+		expect(skew(head, wire({ parsers: { ...PARSERS, queue: tightened } }))).toEqual([
+			"the new server refuses the old sender's /ingest/queue payload 1: a reason is required",
 		]);
 	});
 
 	test("passes a server dropping a field only once the old sender no longer posts it", () => {
-		const base = parsing(head, "queue", tolerantOf("legacy"));
+		const parsers = { ...PARSERS, queue: tolerating("legacy") };
 		// The base's senders already stopped posting `legacy`, so the contracted parser breaks nothing.
-		expect(skew(base, head)).toEqual([]);
-		const stillSent = sending(base, "queue", [queueWith({ legacy: true })]);
+		expect(skew(wire({ parsers }), head)).toEqual([]);
+		const stillSent = wire({ parsers, payloads: { ...PAYLOADS, queue: [queueWith({ legacy: true })] } });
 		expect(skew(stillSent, head)).toEqual([
-			"the new server refuses the old sender's queue payload 1: malformed queue post: an event has an unknown field legacy",
+			"the new server refuses the old sender's /ingest/queue payload 1: malformed queue post: an event has an unknown field legacy",
 		]);
 	});
 
-	test("flags an endpoint one side posts and the other does not serve", () => {
-		expect(skew(parsing(head, "task-cache"), head)).toEqual([
-			"the new sender posts task-cache, an endpoint the old server does not serve",
+	test("flags a path one side posts to and the other does not serve", () => {
+		const { "task-cache": _, ...served } = PARSERS;
+		expect(skew(wire({ parsers: served }), head)).toEqual([
+			"the new sender posts to /ingest/task-cache, which the old server does not serve",
 		]);
-		expect(skew(head, parsing(head, "task-cache"))).toEqual([
-			"the old sender posts task-cache, an endpoint the new server does not serve",
+		const moved = wire({ paths: { ...PATHS, "task-cache": "/ingest/cache-events" } });
+		expect(skew(head, moved)).toEqual([
+			"the new sender posts to /ingest/cache-events, which the old server does not serve",
+			"the old sender posts to /ingest/task-cache, which the new server does not serve",
 		]);
 	});
 });
-
-/** A queue parser that takes `field` on each event, as a server that expanded to it, or has yet to contract it, does. */
-function tolerantOf(field: string): Wire["parsers"][string] {
-	return (body) => {
-		const { events, ...rest } = body as typeof queue;
-		return PARSERS.queue({
-			...rest,
-			events: events.map((e: Record<string, unknown>) =>
-				Object.fromEntries(Object.entries(e).filter(([k]) => k !== field)),
-			),
-		});
-	};
-}

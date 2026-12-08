@@ -1,16 +1,32 @@
 // Canonical bodies for every endpoint src/wire.ts covers, as their senders post them: the first of each fills every
-// optional field, so a field a sender gains fails tsc here until a payload carries it to the server-skew check; the
-// rest leave optional fields out. A payload names only what its tree's core exports, so the check can load a merge
-// base's copy beside this one.
+// optional field its senders post, so a field a sender gains fails tsc here until a payload carries it to the
+// server-skew check; the rest leave optional fields out. A payload names only what its tree's core exports, so the
+// check can load a merge base's copy beside this one. Payloads cover fields, not every value of an enum field.
 
 import type { Body, Endpoint } from "../src/wire";
 
-/** `T` with every optional field present, at every depth. */
-type Complete<T> = T extends readonly (infer U)[]
-	? Complete<U>[]
+/**
+ * The optional fields, by name at any depth, that an endpoint's parser takes but no sender posts: a field a server
+ * accepts before its senders switch to it, and one every sender stopped posting before the server drops it. A
+ * payload must leave these out, so listing a field is the claim the skew check rests on: drop it from here in the PR
+ * whose sender starts posting it, and add it in the one whose senders stop.
+ */
+type Unsent = {
+	/** Nothing has set `outcome` but null, and `disputes` was never sent. */
+	decisions: "outcome" | "disputes";
+};
+
+/** `T` with every optional field present at every depth, except those named `Unsent`, which are absent. */
+type Complete<T, Omitted extends PropertyKey = never> = T extends readonly (infer U)[]
+	? Complete<U, Omitted>[]
 	: T extends object
-		? { [K in keyof T]-?: Complete<Exclude<T[K], undefined>> }
+		? { [K in keyof T as K extends Omitted ? never : K]-?: Complete<Exclude<T[K], undefined>, Omitted> } & {
+				[K in keyof T as K extends Omitted ? K : never]?: never;
+			}
 		: T;
+
+/** An endpoint's first payload: every field its senders post. */
+type Full<K extends Endpoint> = Complete<Body<K>, K extends keyof Unsent ? Unsent[K] : never>;
 
 /** The receipt time the payloads are dated against, epoch ms. */
 export const NOW = Date.parse("2030-03-04T12:30:00Z");
@@ -298,23 +314,12 @@ export const PAYLOADS = {
 					at: iso(NOW - HOUR),
 					title: "Pick the wire table",
 					actor: { role: "implementing", ...seat, arm: "A", cohort: "m-writer-effort" },
-					category: "review-dispute",
+					category: "scope",
 					surfaced: true,
 					recommended: "Keep it",
 					picked: "Keep it",
 					answer: "agreed",
-					outcome: null,
 					load: { prompts: 1, waiting: 0, answerMs: 1000 },
-					disputes: [
-						{
-							roundId: "claude:r1:1",
-							finding: 1,
-							reviewer: seat,
-							writer: seat,
-							ruledBy: "level",
-							sidedWith: "writer",
-						},
-					],
 					rulesVersion: "v0.37.0",
 				},
 			],
@@ -597,4 +602,4 @@ export const PAYLOADS = {
 			],
 		},
 	],
-} satisfies { [K in Endpoint]: [Complete<Body<K>>, ...Body<K>[]] };
+} satisfies { [K in Endpoint]: [Full<K>, ...Body<K>[]] };
