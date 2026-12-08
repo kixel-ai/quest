@@ -14,9 +14,9 @@ import {
 } from "./grafana";
 import { MILESTONE_ORDER, shown } from "./queries";
 
-/** PR Detail's UID, which PR rows link to. */
 /** Every dashboard UID's prefix, which marks the build's files as its own. */
 export const UID_PREFIX = "quest-";
+/** PR Detail's UID, which PR rows link to. */
 export const PR_DETAIL = "quest-pr";
 
 /** Opens a PR row's PR Detail dashboard. */

@@ -214,6 +214,8 @@ export function proxy(config: ProxyConfig) {
 				request.method,
 			);
 		} catch (error) {
+			// The browser cancelled the request, so nobody reads the answer and Grafana is not at fault.
+			if (request.signal.aborted) return text("Client closed the request.", 499);
 			console.error("Grafana unavailable", error);
 			return text("Grafana is unavailable.", 502);
 		}
