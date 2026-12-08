@@ -329,7 +329,8 @@ async function openPull(
 	// The checkout's top level: a subdirectory would look for the quest tree below it.
 	const top = git(root, ["rev-parse", "--show-toplevel"]);
 	const { remote, branch: base } = parseBase(top, baseRef);
-	const up = await upstream(top, requireRemote(top, remote), deps);
+	// Fresh, since push permission decides whether the review is recorded at all.
+	const up = await upstream(top, requireRemote(top, remote), deps, { fresh: true });
 	const github = up.github;
 	if (github === null) return { skipped: `${remote} is not on GitHub`, canPush: null };
 	const { head } = github;

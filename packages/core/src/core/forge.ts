@@ -419,6 +419,8 @@ export interface Forge {
 	viewer(): Promise<string>;
 	/** A PR's state, as `quest status` prints it. */
 	status(pull: PullRequest): Promise<Answer<Status>>;
+	/** Each of `pulls`' state, in order, as {@link status} reads it, failing whole if any read fails. */
+	statuses(pulls: PullRequest[]): Promise<Answer<Status>[]>;
 	/** Every open PR in `repository`, from any head repository. */
 	pulls(repository: Repository): Promise<Answer<OpenPull[]>>;
 	/** Every open PR in `repository` with the paths it changes, by number. */
