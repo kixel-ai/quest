@@ -1,0 +1,99 @@
+// Rolling-deploy wire compatibility between two trees: the CLI and the cache Worker roll out to hosts on their own
+// schedule while the server deploys separately, so each tree's senders must post what the other tree's server parses.
+
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+
+/** The module holding a tree's parser table, and the one holding its canonical payloads. */
+export const PARSERS_PATH = "packages/server/src/wire.ts";
+export const PAYLOADS_PATH = "packages/server/test/wire.ts";
+
+/** One tree's side of the contract, as its wire modules export it. */
+export interface Wire {
+	parsers: Record<string, (body: unknown, now: number) => unknown>;
+	payloads: Record<string, unknown[]>;
+	/** The receipt time its payloads are dated against, epoch ms. */
+	now: number;
+}
+
+/** Each of `sender`'s payloads that `server`'s parsers refuse, or that post to an endpoint it lacks. */
+function refusals(sender: Wire, server: Wire, from: string, to: string): string[] {
+	const problems: string[] = [];
+	for (const [endpoint, payloads] of Object.entries(sender.payloads)) {
+		const parse = server.parsers[endpoint];
+		if (parse === undefined) {
+			problems.push(`${from} posts ${endpoint}, an endpoint ${to} does not serve`);
+			continue;
+		}
+		payloads.forEach((payload, i) => {
+			try {
+				// A post reaches the server as JSON, never as the sender's own objects.
+				parse(JSON.parse(JSON.stringify(payload)), sender.now);
+			} catch (error) {
+				problems.push(
+					`${to} refuses ${from}'s ${endpoint} payload ${i + 1}: ${error instanceof Error ? error.message : String(error)}`,
+				);
+			}
+		});
+	}
+	return problems;
+}
+
+/**
+ * Why deploying tree `head` over tree `base` would refuse posts while senders and the server run different versions;
+ * empty when it would not.
+ */
+export function skew(base: Wire, head: Wire): string[] {
+	return [
+		...refusals(head, base, "the new sender", "the old server"),
+		...refusals(base, head, "the old sender", "the new server"),
+	];
+}
+
+/** Load the wire modules under `root`, a checkout or an extracted tree. */
+export async function load(root: string): Promise<Wire> {
+	const [parsers, payloads] = await Promise.all([
+		import(pathToFileURL(join(root, PARSERS_PATH)).href) as Promise<{ PARSERS: Wire["parsers"] }>,
+		import(pathToFileURL(join(root, PAYLOADS_PATH)).href) as Promise<{ PAYLOADS: Wire["payloads"]; NOW: number }>,
+	]);
+	return { parsers: parsers.PARSERS, payloads: payloads.PAYLOADS, now: payloads.NOW };
+}
+
+function git(root: string, ...args: string[]): string {
+	const result = spawnSync("git", args, { cwd: root, encoding: "utf8" });
+	if (result.error) throw result.error;
+	if (result.status !== 0) throw new Error(`git ${args[0]} exited ${result.status}: ${result.stderr.trim()}`);
+	return result.stdout;
+}
+
+/** Whether commit `sha` holds both wire modules. */
+export function hasWire(root: string, sha: string): boolean {
+	return git(root, "ls-tree", "--name-only", sha, "--", PARSERS_PATH, PAYLOADS_PATH).trim().split("\n").length === 2;
+}
+
+/**
+ * Extract commit `sha`'s core package and wire modules into a new directory under `parent`, resolving its own core
+ * as `@kixel-ai/quest-core` and every other package from `root`'s node_modules, which encloses `parent`. Returns the
+ * tree and how to remove it.
+ */
+export function extract(root: string, sha: string, parent: string): { dir: string; remove(): void } {
+	mkdirSync(parent, { recursive: true });
+	const dir = mkdtempSync(join(parent, `${sha.slice(0, 12)}-`));
+	const remove = () => rmSync(dir, { recursive: true, force: true });
+	try {
+		const tar = join(dir, "tree.tar");
+		git(root, "archive", `--output=${tar}`, sha, "packages/core", PARSERS_PATH, PAYLOADS_PATH);
+		const unpacked = spawnSync("tar", ["-xf", tar], { cwd: dir, encoding: "utf8" });
+		if (unpacked.error) throw unpacked.error;
+		if (unpacked.status !== 0) throw new Error(`tar exited ${unpacked.status}: ${unpacked.stderr.trim()}`);
+		rmSync(tar);
+		mkdirSync(join(dir, "node_modules/@kixel-ai"), { recursive: true });
+		symlinkSync("../../packages/core", join(dir, "node_modules/@kixel-ai/quest-core"));
+	} catch (error) {
+		remove();
+		throw error;
+	}
+	return { dir, remove };
+}
