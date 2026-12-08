@@ -8,15 +8,15 @@ import {
 	admit,
 	processAdmission,
 } from "../packages/cli/src/admission";
-import { type Admission, type Host, fileHost, processStart } from "../packages/cli/src/gate";
+import { type Admission, type Entry, type Host, entryHost, fileHost, processStart } from "../packages/cli/src/gate";
 import { tempDir } from "./fixture";
 
 const GiB = 2 ** 30;
 const signal = new AbortController().signal;
 const me = { pid: process.pid, start: processStart(process.pid) };
 
-/** A host of `usable` memory with real ledgers, and available memory, a clock, and process liveness the test controls. */
-function host(usable = 64 * GiB) {
+/** Real ledgers, with available memory, a clock, and process liveness the test controls. */
+function host() {
 	const state = {
 		now: 10 * PENDING_MS,
 		memory: Infinity,
@@ -25,10 +25,11 @@ function host(usable = 64 * GiB) {
 	};
 	const sleeps: number[] = [];
 	const notices: string[] = [];
-	const ledger = (directory: string): Host => ({
-		...fileHost(directory, () => state.now),
+	const controlled = <T extends Entry>(file: Host<T>): Host<T> => ({
+		...file,
 		memory: () => state.memory,
-		running: (admission) => admission.pid !== undefined && !state.dead.has(admission.pid),
+		pressure: () => 0,
+		running: (entry) => entry.pid !== undefined && !state.dead.has(entry.pid),
 		sleep: async (ms) => {
 			// A wait that outlasts the test's patience ends it, as a cancelled caller's would.
 			if (state.now >= state.stop) throw new Error("still waiting");
@@ -36,14 +37,14 @@ function host(usable = 64 * GiB) {
 			state.now += ms;
 		},
 	});
+	const gate = controlled(fileHost(tempDir(), () => state.now));
 	const deps: AdmissionDependencies = {
-		limits: { slots: 2, memory: 4 * GiB },
-		gate: ledger(tempDir()),
-		usable,
-		agents: ledger(tempDir()),
+		need: 4 * GiB,
+		gate,
+		agents: controlled(entryHost(tempDir(), () => state.now)),
 		notice: (text) => notices.push(text),
 	};
-	const gated = (admissions: Admission[]) => deps.gate.publish(deps.gate.ledger(), admissions);
+	const gated = (admissions: Admission[]) => gate.publish(gate.ledger(), admissions);
 	/** Whether one more agent is admitted without waiting. */
 	const atOnce = async (held?: number) => {
 		state.stop = state.now;
@@ -80,25 +81,16 @@ test("each agent not yet building takes one command's memory", async () => {
 	expect([await atOnce(), await atOnce(), await atOnce()]).toEqual([true, true, false]);
 });
 
-test("agents start whatever the gate's slots and queue hold, while memory has room", async () => {
+test("agents start whatever the gate's admissions and queue hold, while memory has room", async () => {
 	const { state, gated, atOnce } = host();
 	state.memory = 9 * GiB;
-	// Every slot taken and callers queued hold back only gated work.
+	// Commands filling the budgets and callers queued hold back only gated work.
 	gated([
-		{ id: "build", at: state.now, ...me },
-		{ id: "test", at: state.now, ...me },
-		{ id: "queued", at: state.now, ...me, queued: "finish" },
+		{ id: "build", at: state.now, ...me, cpu: 64, memory: 64 * GiB },
+		{ id: "test", at: state.now, ...me, cpu: 64, memory: 64 * GiB },
+		{ id: "queued", at: state.now, ...me, cpu: 1, memory: GiB, queued: "finish" },
 	]);
 	expect([await atOnce(), await atOnce(), await atOnce()]).toEqual([true, true, false]);
-});
-
-test("where available memory cannot be read, as on macOS, usable memory bounds agents", async () => {
-	const { state, atOnce } = host(16 * GiB);
-	state.memory = Infinity;
-	// 16 GiB less 0 to 3 agents not yet building still leaves one command's 4 GiB; a fifth would not.
-	const admitted: boolean[] = [];
-	for (let agent = 0; agent < 5; agent++) admitted.push(await atOnce());
-	expect(admitted).toEqual([true, true, true, true, false]);
 });
 
 test("an agent whose launcher exited no longer counts, and one still running counts only while it may yet build", async () => {

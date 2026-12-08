@@ -38,7 +38,7 @@ import {
 } from "@kixel-ai/quest-core/core";
 import { agentsDirectory, pendingAgents } from "./admission";
 import { cacheSavingsDirectory } from "./cache-savings";
-import { claimDirectory, fileHost, gateSlots } from "./gate";
+import { claimDirectory, entryHost, fileHost, gateCounts } from "./gate";
 import { stateDirectory } from "./send";
 import { cgroupPrefixes, hostMetricsConsent, hostMetricsEnabled } from "./telemetry-config";
 import { INGEST_TOKEN, INGEST_URL, ingestTarget } from "./tokens";
@@ -1107,9 +1107,9 @@ export async function hostMetricsPass(deps: HostMetricsDependencies): Promise<st
 export function ledgerSlots(): () => Slots {
 	const gate = claimDirectory();
 	const gates = fileHost(gate);
-	const agents = fileHost(agentsDirectory(gate));
+	const agents = entryHost(agentsDirectory(gate));
 	return () => {
-		const { running, queued } = gateSlots(gates);
+		const { running, queued } = gateCounts(gates);
 		return { agents: pendingAgents(agents).length, gates: running, queued };
 	};
 }

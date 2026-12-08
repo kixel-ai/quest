@@ -1,7 +1,7 @@
-// Host-wide command admission, sized from the host itself: a fixed pool of heavy-command slots, from its CPUs and
-// memory, admits waiting callers in priority order the moment one frees, once available memory clears a floor.
-// Commands whose recent runs were short skip the pool. The gate then owns the command's descendants until they stop,
-// and holds nothing else while it runs.
+// Host-wide command admission, sized from the host itself: each command is charged the CPUs and working set its recent
+// runs used, and waiting callers start in rank order while the running commands' charges and theirs fit the host's
+// CPUs and memory, once available memory shows room. Proven short and light commands backfill what the head of the
+// queue cannot use. The gate then owns the command's descendants until they stop, and holds nothing else while it runs.
 import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import {
@@ -41,65 +41,78 @@ import { runs } from "./program";
 import { envSessions, logWait } from "./waits";
 import { cgroupMetrics, measuredRun, questScope, startTime, subgroup, systemdScopes } from "./supervise";
 import { DEFAULT_TIMEOUT, EXPIRED, gateLifetime } from "./gate-lifetime";
-import { fileRuns, LIGHT_MS, light, type Runs, type Work } from "./gate-runs";
+import { type Charge, charge, fileRuns, LIGHT_MS, light, type Runs, type Work } from "./gate-runs";
 
-/** Which callers go first among those waiting for a slot: `finish` (open PR work) before `start` (everything else). */
+/** Which callers go first among those waiting in the queue: `finish` (open PR work) before `start` (everything else). */
 export type Tier = "finish" | "start";
 
 /**
- * One entry in the host's ledger: a unique id, when it was recorded, and the process ID of the gate that holds it,
- * with when that gate started (see `processStart`), so a reused process ID holds nothing. An entry with `queued` is a
- * caller of that tier still waiting for a slot, as of `at`; one without is an admitted command, which holds a slot
- * until its gate releases it or ends. `seen` is when a queued caller whose gate's start is unknown, as on Windows,
- * last refreshed its place (see `admit`).
+ * One entry in a ledger: a unique id, when it was recorded, and the process ID of the gate or agent launcher that
+ * holds it, with when that process started (see `processStart`), so a reused process ID holds nothing. `seen` is when
+ * an entry whose process's start is unknown, as on Windows, was last refreshed (see `admit` and `hold`).
  */
-export interface Admission {
+export interface Entry {
 	id: string;
 	at: number;
 	pid?: number;
 	start?: string;
-	queued?: Tier;
 	seen?: number;
 }
 
-/** One version of the host's admission ledger and queue. Versions only grow; 0 is the empty ledger. */
-export interface Ledger {
+/**
+ * One entry in the gate's ledger, with the charge its command holds against the host's budgets. One with `queued` is
+ * a caller of that tier still waiting, as of `at`; one without is an admitted command, which holds its charge until its
+ * gate releases it or ends. `light` marks a backfilled admission (see `admit`).
+ */
+export interface Admission extends Entry, Charge {
+	queued?: Tier;
+	light?: true;
+}
+
+/** One version of a ledger. Versions only grow; 0 is the empty ledger. */
+export interface Ledger<T extends Entry = Admission> {
 	version: number;
-	admissions: Admission[];
+	admissions: T[];
 }
 
 /** The machine-wide inputs to admission, replaceable in tests. */
-export interface Host {
-	/** Bytes available to a new command without swapping; Infinity where the host cannot tell (see `fileHost`). */
+export interface Host<T extends Entry = Admission> {
+	/** Bytes available to a new command without swapping. */
 	memory(): number;
+	/**
+	 * How much of the last 10 seconds some task stalled on memory, in percent: the higher of the host's and the user's
+	 * `background.slice`'s Linux PSI `avg10`, and 0 where the kernel reports none (see `memoryPressure`).
+	 */
+	pressure(): number;
 	/** Wall-clock milliseconds, shared by every process on the host. */
 	now(): number;
-	/** Whether the gate that recorded this entry still runs. */
-	running(admission: Admission): boolean;
+	/** Whether the process that recorded this entry still runs. */
+	running(entry: Entry): boolean;
 	/** The newest ledger. */
-	ledger(): Ledger;
+	ledger(): Ledger<T>;
 	/**
 	 * Atomically publish `admissions` as the version after `base`. False when another caller
 	 * published since `base` was read, so the caller reads the ledger again and decides afresh.
 	 */
-	publish(base: Ledger, admissions: Admission[]): boolean;
+	publish(base: Ledger<T>, admissions: T[]): boolean;
 	sleep(ms: number, signal: AbortSignal): Promise<void>;
 }
 
+/** The host's budgets, which the charges of its running and admitted commands share. */
 export interface Limits {
-	/** How many commands run at once, besides priority ones past the cap (see `admit`). */
-	slots: number;
-	/** The least available memory, in bytes, that still admits a command. */
+	/** The CPUs gated commands may keep busy together: the host's logical CPUs. */
+	cpu: number;
+	/** The working set gated commands may hold together: usable memory (see `usableMemory`). */
 	memory: number;
 }
 
-/** Why a gated command waits: for a slot (`queue`) or for available memory. */
+/** Why a gated command waits: in the queue for room in the budgets (`queue`), or for available memory. */
 export type Waiting = Exclude<WaitReason, "load">;
 
-/** Milliseconds a caller waited for a slot, and for available memory once a slot was its. */
+/** Milliseconds a caller waited in the queue, and for available memory once the budgets had room for it. */
 export type Waited = Record<Waiting, number>;
 
-/** How often a waiting caller reads the ledger again, which bounds how long a freed slot stays empty. */
+/** How often a waiting caller reads the ledger again, which bounds how long freed room stays unused. */
 export const POLL_MS = 250;
 
 /**
@@ -112,22 +125,28 @@ export const STARVE_MS = 10 * 60_000;
 export const REFRESH_MS = 60_000;
 
 /**
- * How long a new admission claims one command's memory on top of what available memory shows, which takes about
+ * How long a new admission claims its command's memory on top of what available memory shows, which takes about
  * this long to reflect a starting command, so a burst cannot all start on one reading.
  */
 export const RAMP_MS = 60_000;
 
-/** The memory one gated build or test stack is assumed to need. */
+/** The memory a gated build or test stack with no recorded runs is charged, and an agent is assumed to need. */
 export const COMMAND_MEMORY = 4 * 2 ** 30;
 
 /**
- * The CPUs one slot stands for. Gated commands keep about 1 CPU busy on average at the median and 5 at p90, so a
- * slot per 3 CPUs keeps a host's CPUs busy without queueing commands that would have fit (see scripts/gate-replay.ts).
+ * The CPUs a command with no recorded runs is charged. Gated commands keep about 1 CPU busy on average at the median
+ * and 5 at p90, so an unknown one is charged well above the median until its own runs say otherwise.
  */
-export const SLOT_CPUS = 3;
+export const COLD_CPU = 4;
 
-/** The usable memory one slot stands for, so a host's slots fit what its commands typically hold together. */
-export const SLOT_MEMORY = 3 * 2 ** 30;
+/**
+ * The Linux memory pressure (see `Host.pressure`) at which every admission but a priority one waits: the working
+ * sets the gate charges are estimates, and stalls this long say the host is already short of memory.
+ */
+export const PRESSURE = 10;
+
+/** How old a memory reading may be when a caller publishes the admission it decided; an older one is read again. */
+const STALE_MS = 1000;
 
 /** Usable memory: physical RAM, or a smaller cgroup/container limit. */
 export function usableMemory(uid?: number): number {
@@ -137,18 +156,22 @@ export function usableMemory(uid?: number): number {
 }
 
 /**
- * Derive the limits from the host: no configuration. One slot per SLOT_CPUS of every host CPU, including ones outside
- * this process's affinity, and per SLOT_MEMORY of usable memory, whichever is fewer, and at least one. Each
- * admission needs one command's memory available, though never more than a quarter of a small host's RAM.
+ * Derive the budgets from the host: no configuration. Every host CPU, including ones outside this process's affinity,
+ * and all usable memory.
  */
 export function hostLimits(
 	processors = Math.max(availableParallelism(), cpus().length),
 	memory = usableMemory(),
 ): Limits {
-	return {
-		slots: Math.max(1, Math.min(Math.floor(processors / SLOT_CPUS), Math.floor(memory / SLOT_MEMORY))),
-		memory: Math.min(COMMAND_MEMORY, memory / 4),
-	};
+	return { cpu: processors, memory };
+}
+
+/** One command's memory on a host of `usable` memory: COMMAND_MEMORY, though never more than a quarter of it. */
+export const commandMemory = (usable: number) => Math.min(COMMAND_MEMORY, usable / 4);
+
+/** The charge of a command with no recorded runs: COLD_CPU, and one command's memory, each within the budgets. */
+export function coldCharge(limits: Limits): Charge {
+	return { cpu: Math.min(COLD_CPU, limits.cpu), memory: commandMemory(limits.memory) };
 }
 
 /** A memory.stat counter, or 0 where the file or key is absent. */
@@ -264,7 +287,7 @@ export function linuxMemory({
 	bound(resolve(cgroups), path);
 	// The slice need not enclose the caller, as for a login session outside the user manager.
 	if (uid !== undefined && existsSync(join(cgroups, "cgroup.controllers"))) {
-		const slice = `/user.slice/user-${uid}.slice/user@${uid}.service/${BACKGROUND_SLICE}`;
+		const slice = slicePath(uid);
 		// The slice has no cgroup until a scope first runs in it, as after login, though systemd
 		// caps it from then, and it may vanish again: ask systemd whenever its own limits went
 		// unread. Nothing runs in it then, so its cap is all its headroom. Once it exists its
@@ -277,6 +300,64 @@ export function linuxMemory({
 		}
 	}
 	return { total, available };
+}
+
+/** The cgroup of user `uid`'s `background.slice`, below the cgroup v2 root. */
+const slicePath = (uid: number) => `/user.slice/user-${uid}.slice/user@${uid}.service/${BACKGROUND_SLICE}`;
+
+/**
+ * Linux memory pressure: the higher `some avg10` of the host's and, with `uid`, of that user's `background.slice`, in
+ * percent. A kernel built or booted without PSI reports none, and a slice with no cgroup yet holds nothing to stall.
+ */
+export function memoryPressure({
+	proc = "/proc",
+	cgroups = "/sys/fs/cgroup",
+	uid,
+}: Pick<LinuxMemoryOptions, "proc" | "cgroups" | "uid"> = {}): number {
+	const files = [join(proc, "pressure", "memory")];
+	if (uid !== undefined) files.push(join(cgroups, `.${slicePath(uid)}`, "memory.pressure"));
+	let most = 0;
+	for (const file of files) {
+		let text: string;
+		try {
+			text = readFileSync(file, "utf8");
+		} catch (error) {
+			// ENOENT: no PSI, or no slice yet. EOPNOTSUPP: PSI built in but disabled at boot (`psi=0`).
+			if (["ENOENT", "EOPNOTSUPP"].includes((error as NodeJS.ErrnoException).code ?? "")) continue;
+			throw error;
+		}
+		const avg10 = /^some avg10=(\d+(?:\.\d+)?) /m.exec(text)?.[1];
+		if (avg10 === undefined) throw new Error(`gate cannot read memory pressure from ${file}`);
+		most = Math.max(most, Number(avg10));
+	}
+	return most;
+}
+
+/**
+ * macOS available memory from `vm_stat`'s output: `total` less wired, compressed, and anonymous memory that is not
+ * purgeable, as Activity Monitor counts memory used, so file cache, which macOS reclaims at once, counts as available.
+ */
+export function darwinMemory(vmStat: string, total: number): number {
+	const size = /page size of (\d+) bytes/.exec(vmStat)?.[1];
+	if (size === undefined) throw new Error("gate cannot read macOS vm_stat's page size");
+	const pages = (key: string) => {
+		const value = new RegExp(`^${key}:\\s+(\\d+)\\.$`, "m").exec(vmStat)?.[1];
+		if (value === undefined) throw new Error(`gate cannot read macOS vm_stat's ${key}`);
+		return Number(value) * Number(size);
+	};
+	const used =
+		pages("Pages wired down") +
+		pages("Pages occupied by compressor") +
+		Math.max(0, pages("Anonymous pages") - pages("Pages purgeable"));
+	return Math.max(0, total - used);
+}
+
+/** macOS available memory now (see `darwinMemory`). */
+function readDarwinMemory(): number {
+	const vmStat = spawnSync("/usr/bin/vm_stat", { encoding: "utf8", env: { LC_ALL: "C" } });
+	if (vmStat.error || vmStat.status !== 0)
+		throw new Error(`gate cannot run vm_stat: ${vmStat.error?.message ?? vmStat.stderr.trim()}`);
+	return darwinMemory(vmStat.stdout, totalmem());
 }
 
 /**
@@ -322,7 +403,7 @@ export function pidNamespace(): string | undefined {
  * would misread. An added optional field needs none: older gates keep every field of the entries
  * they carry forward, and only miss what it adds, as a gate without it would.
  */
-export const LEDGER_VERSION = 3;
+export const LEDGER_VERSION = 4;
 
 /**
  * Every caller of one user on one host and PID namespace shares this directory, whatever its
@@ -354,29 +435,43 @@ export function claimDirectory(
 	return join(root, ledger, name);
 }
 
+/** Whether `value` is a ledger entry. */
+function isEntry(value: unknown): value is Entry {
+	const entry = value as Partial<Entry> | null;
+	return (
+		typeof entry?.id === "string" &&
+		Number.isFinite(entry.at) &&
+		(entry.pid === undefined || (Number.isSafeInteger(entry.pid) && entry.pid > 0)) &&
+		(entry.start === undefined || typeof entry.start === "string") &&
+		(entry.seen === undefined || Number.isFinite(entry.seen))
+	);
+}
+
+/** Whether `value` is an entry of the gate's ledger. */
+function isAdmission(value: unknown): value is Admission {
+	const entry = value as Partial<Admission>;
+	const amount = (n: unknown) => typeof n === "number" && Number.isFinite(n) && n >= 0;
+	return (
+		isEntry(value) &&
+		amount(entry.cpu) &&
+		amount(entry.memory) &&
+		(entry.queued === undefined || entry.queued === "finish" || entry.queued === "start") &&
+		(entry.light === undefined || (entry.light === true && entry.queued === undefined))
+	);
+}
+
 /** A version cut short, as by power loss, is read as empty: its commands ended with the host. */
-function parse(text: string): Admission[] {
+function parse<T extends Entry>(text: string, valid: (value: unknown) => value is T): T[] {
 	let value: unknown;
 	try {
 		value = JSON.parse(text);
 	} catch {
 		return [];
 	}
-	const valid =
-		Array.isArray(value) &&
-		value.every(
-			(entry: Partial<Admission>) =>
-				typeof entry?.id === "string" &&
-				Number.isFinite(entry?.at) &&
-				(entry.pid === undefined || (Number.isSafeInteger(entry.pid) && entry.pid > 0)) &&
-				(entry.queued === undefined || entry.queued === "finish" || entry.queued === "start") &&
-				(entry.start === undefined || typeof entry.start === "string") &&
-				(entry.seen === undefined || Number.isFinite(entry.seen)),
-		);
-	return valid ? (value as Admission[]) : [];
+	return Array.isArray(value) && value.every(valid) ? value : [];
 }
 
-/** Whether a process with this ID exists on the host. A reused ID reads as alive, which only holds its slot longer. */
+/** Whether a process with this ID exists on the host. A reused ID reads as alive, which only holds its entry longer. */
 export function alive(pid: number): boolean {
 	try {
 		process.kill(pid, 0);
@@ -435,9 +530,23 @@ const SLICE_MS = 5000;
  * The ledger is a directory of numbered versions, each the JSON list of entries. A caller publishes version N + 1 by
  * linking a complete draft to that name, which only one caller can create. No lock is held, so a caller that dies at
  * any point leaves nothing that blocks the others. A `uid` says the commands run in that user's `background.slice`,
- * whose headroom bounds the host's memory (see `linuxMemory`).
+ * whose headroom bounds the host's memory (see `linuxMemory`) and whose pressure counts (see `memoryPressure`).
  */
 export function fileHost(directory: string, now = Date.now, uid?: number): Host {
+	return ledgerHost(directory, now, uid, isAdmission);
+}
+
+/** A ledger of plain entries in `directory`, as `quest agent` keeps beside the gate's (see `fileHost`). */
+export function entryHost(directory: string, now = Date.now): Host<Entry> {
+	return ledgerHost(directory, now, undefined, isEntry);
+}
+
+function ledgerHost<T extends Entry>(
+	directory: string,
+	now: () => number,
+	uid: number | undefined,
+	valid: (value: unknown) => value is T,
+): Host<T> {
 	const path = (version: number) => join(directory, String(version));
 	const latest = (): number => {
 		let names: string[];
@@ -449,16 +558,18 @@ export function fileHost(directory: string, now = Date.now, uid?: number): Host 
 		}
 		return names.reduce((max, name) => (/^\d+$/.test(name) ? Math.max(max, Number(name)) : max), 0);
 	};
-	// Each waiting caller checks every entry's gate per poll, and macOS reads a start only by running `ps`, so a
+	// Each waiting caller checks every entry's gate per poll, and macOS reads a start only by running `ps`, so there a
 	// process ID whose start matched once is only checked for being alive after that, while the ledger still names it.
+	// Its process IDs climb to 99,999 before any is reused, so none is reused between two polls. Linux reads a start
+	// from a file, cheaply enough to check it every time.
 	const started = new Map<number, string>();
-	const ledger = (): Ledger => {
+	const ledger = (): Ledger<T> => {
 		for (;;) {
 			const version = latest();
 			if (version === 0) return { version, admissions: [] };
-			let admissions: Admission[];
+			let admissions: T[];
 			try {
-				admissions = parse(readFileSync(path(version), "utf8"));
+				admissions = parse(readFileSync(path(version), "utf8"), valid);
 			} catch (error) {
 				// Superseded and pruned since the listing: gone, or on Windows refusing reads while it is removed.
 				if (latest() === version) throw error;
@@ -476,16 +587,16 @@ export function fileHost(directory: string, now = Date.now, uid?: number): Host 
 		return shown.text;
 	};
 	return {
-		// macOS counts reclaimable cache as used, so its memory is not gated.
 		memory: () =>
 			process.platform === "darwin"
-				? Infinity
+				? readDarwinMemory()
 				: process.platform === "linux"
 					? linuxMemory({ uid, show }).available
 					: process.availableMemory(),
+		pressure: () => (process.platform === "linux" ? memoryPressure({ uid }) : 0),
 		now,
-		running(admission) {
-			const { pid, start } = admission;
+		running(entry) {
+			const { pid, start } = entry;
 			if (pid === undefined) return false;
 			if (!alive(pid)) {
 				started.delete(pid);
@@ -493,7 +604,7 @@ export function fileHost(directory: string, now = Date.now, uid?: number): Host 
 			}
 			if (start === undefined || started.get(pid) === start) return true;
 			if (processStart(pid) !== start) return false;
-			started.set(pid, start);
+			if (process.platform === "darwin") started.set(pid, start);
 			return true;
 		},
 		ledger,
@@ -558,7 +669,7 @@ function queue(entries: Admission[]): Admission[] {
 }
 
 /** How many admitted commands the gate's ledger holds running, and how many callers wait queued. */
-export function gateSlots(host: Host): { running: number; queued: number } {
+export function gateCounts(host: Host): { running: number; queued: number } {
 	const entries = live(host, host.ledger(), host.now());
 	const queued = entries.filter((entry) => entry.queued !== undefined).length;
 	return { running: entries.length - queued, queued };
@@ -597,51 +708,113 @@ export async function hold(host: Host, id: string, signal: AbortSignal): Promise
 	}
 }
 
+/**
+ * How a caller is admitted: `queue` waits its turn in rank order; `light`, a proven short and light command (see
+ * gate-runs.ts), backfills room the head of the queue cannot use; `priority`, a check that lands PRs, skips the queue
+ * and the budgets.
+ */
+export type Lane = "queue" | "light" | "priority";
+
 /** How `admit` waits for one caller. */
 export interface AdmitOptions {
 	/** Told each time the caller waits, with what holds it. */
 	waiting?: (reason: Waiting) => void;
-	/** Start past the slot cap and the queue, waiting only for memory (see `admit`). */
-	priority?: boolean;
-	/** Which callers this one waits behind (see `rank`); `start` when omitted. */
+	/** How the caller is admitted; `queue` when omitted. */
+	lane?: Lane;
+	/** Which callers a queued one waits behind (see `rank`); `start` when omitted. */
 	tier?: Tier;
+	/** What the command is charged against the budgets; `coldCharge(limits)` when omitted. */
+	charge?: Charge;
+}
+
+/** The sum of `charges`. */
+function total(charges: Charge[]): Charge {
+	return charges.reduce((sum, { cpu, memory }) => ({ cpu: sum.cpu + cpu, memory: sum.memory + memory }), {
+		cpu: 0,
+		memory: 0,
+	});
+}
+
+/** Whether `charges` fit the budgets together. */
+function fits(limits: Limits, charges: Charge[]): boolean {
+	const { cpu, memory } = total(charges);
+	return cpu <= limits.cpu && memory <= limits.memory;
+}
+
+/** A charge held in the budgets, marked when a light command backfilled it. */
+export type Held = Charge & Pick<Admission, "light">;
+
+/**
+ * Whether the budgets have room for a caller of `lane` charged `charge` beside the `admitted` commands (see `admit`):
+ * `ahead` is the queue in rank order, only the callers ranked ahead of a queued one.
+ */
+export function room(limits: Limits, lane: Lane, charge: Charge, admitted: Held[], ahead: Held[]): boolean {
+	if (lane === "priority") return true;
+	const heavy = admitted.filter((entry) => !entry.light);
+	if (lane === "queue")
+		return (ahead.length === 0 && heavy.length === 0) || fits(limits, [...admitted, ...ahead, charge]);
+	const first = ahead[0];
+	// Backfill only what the head of the queue could not use even once the light commands running end.
+	const firstStarts = first !== undefined && (heavy.length === 0 || fits(limits, [...heavy, first]));
+	return !firstStarts && fits(limits, [...admitted, charge]);
 }
 
 /**
- * Wait until the host has a slot and memory for a command, then record its admission, which holds the slot until
- * `release` or until its gate ends; either frees it for the next caller within POLL_MS.
+ * Wait until the host has room for a command charged `charge`, then record its admission, which holds that charge
+ * until `release` or until its gate ends; either frees it for the next caller within POLL_MS.
  *
- * A caller records its place in the queue when it starts waiting. Waiting callers start in rank order: every `finish`
- * caller before any `start` caller, except that a `start` caller ranks STARVE_MS after its arrival, so it never waits
- * behind finish work that arrived more than that after it. A caller starts once the slots the running commands leave
- * free cover it and every caller ranked ahead, and the host's available memory is at least `limits.memory` on top of
- * that much for each running command admitted in the last RAMP_MS, whose memory may not show yet.
+ * A queued caller records its place, with its charge, when it starts waiting. Waiting callers start in rank order:
+ * every `finish` caller before any `start` caller, except that a `start` caller ranks STARVE_MS after its arrival, so
+ * it never waits behind finish work that arrived more than that after it. A caller starts once the charges of every
+ * admitted command, every caller ranked ahead, and its own fit both budgets; the head of the queue starts with no
+ * other command running but light ones, however large its charge, so none waits forever.
  *
- * A `priority` caller takes no place and ignores the slot cap, waiting only for memory, while its admission still
- * takes a slot from everyone else's count. It is for work whose own runner bounds it, such as a check that lands PRs.
+ * A `light` caller takes no place. It starts once its charge fits the budgets beside every admitted command's, and
+ * the head of the queue could not start even once the light commands running end, so backfill delays the head by at
+ * most the LIGHT_MS a light command runs. A `priority` caller takes no place and skips the budgets. Every admission
+ * counts against the budgets for everyone else.
+ *
+ * Every caller then waits for available memory of its own charge, and a queued one also for the charges of those
+ * ranked ahead, on top of the charge of each command admitted in the last RAMP_MS, whose memory may not show yet, so a
+ * burst cannot all start on one reading; the head of the queue with nothing else running needs at most one command's
+ * memory. Every caller but a priority one also waits while memory pressure is at least PRESSURE.
  *
  * A place lasts until its caller is admitted, cancelled, or its gate ends; one whose gate's start time is unknown, as
  * on Windows, could pass for a reused process ID, so its caller refreshes it, and it frees REFRESH_MS after the last
  * refresh. Such a gate's admission is refreshed the same way while its command runs (see `hold`).
  *
- * Each caller decides against the newest ledger and publishes atomically, so concurrent callers never exceed the
- * slots. There is no admission timeout. Resolves with the admission's id, what it waited on, and whether the
+ * Each caller decides against the newest ledger and publishes atomically, so concurrent callers never overcommit the
+ * budgets. There is no admission timeout. Resolves with the admission's id, what it waited on, and whether the
  * admission recorded no start, so it expires unless `hold` refreshes it.
  */
 export async function admit(
 	limits: Limits,
 	host: Host,
 	signal: AbortSignal,
-	{ waiting, priority = false, tier = "start" }: AdmitOptions = {},
+	{ waiting, lane = "queue", tier = "start", charge = coldCharge(limits) }: AdmitOptions = {},
 ): Promise<{ id: string; waited: Waited; expires: boolean }> {
 	const id = randomUUID();
 	const waited: Waited = { queue: 0, memory: 0 };
-	const self = { pid: process.pid, start: processStart(process.pid) };
+	const self = { pid: process.pid, start: processStart(process.pid), cpu: charge.cpu, memory: charge.memory };
 
 	/** One decision against the newest ledger: true once admitted. */
 	const turn = async (): Promise<boolean> => {
 		const ledger = host.ledger();
+		// Read after the ledger, so only a backward clock step dates an entry in the future.
 		const now = host.now();
+		if (ledger.admissions.some((entry) => entry.at > now || (entry.seen ?? 0) > now)) {
+			// Date those now, keeping their order, so every caller already queued still ranks ahead of later arrivals,
+			// and each still expires. A forward step can only expire places and ramps early.
+			host.publish(
+				ledger,
+				ledger.admissions.map((entry) => ({
+					...entry,
+					at: Math.min(entry.at, now),
+					...(entry.seen !== undefined && { seen: Math.min(entry.seen, now) }),
+				})),
+			);
+			return false;
+		}
 		const present = live(host, ledger, now);
 		const mine = present.find((entry) => entry.id === id);
 		// Admitted already, as when its publish read back a newer version another caller had built on it.
@@ -649,23 +822,34 @@ export async function admit(
 		const others = present.filter((entry) => entry !== mine);
 		const refresh =
 			mine !== undefined && mine.start === undefined && (mine.seen ?? mine.at) <= now - REFRESH_MS / 2;
-		if (!priority && (mine === undefined || refresh)) {
+		if (lane === "queue" && (mine === undefined || refresh)) {
 			// Take a place at the back, or refresh one that would otherwise expire where it stands.
 			const place: Admission = mine ? { ...mine, seen: now } : { id, at: now, ...self, queued: tier };
 			host.publish(ledger, mine ? present.map((entry) => (entry === mine ? place : entry)) : [...present, place]);
 			return false;
 		}
 		const admitted = others.filter((entry) => entry.queued === undefined);
-		const starting = admitted.filter((entry) => entry.at > now - RAMP_MS).length;
 		// Ranked in the ledger's own order, so every caller breaks ties alike.
-		const ahead = mine === undefined ? 0 : queue(present).indexOf(mine);
-		const reason: Waiting | null =
-			!priority && ahead >= limits.slots - admitted.length
-				? "queue"
-				: host.memory() - starting * limits.memory < limits.memory
-					? "memory"
-					: null;
-		if (reason === null) return host.publish(ledger, [...others, { id, at: host.now(), ...self }]);
+		const queued = queue(present);
+		const ahead = mine === undefined ? queued : queued.slice(0, queued.indexOf(mine));
+		const head = lane === "queue" && ahead.length === 0 && admitted.every((entry) => entry.light);
+		let reason: Waiting | null = room(limits, lane, charge, admitted, ahead) ? null : "queue";
+		let read = now;
+		if (reason === null) {
+			const reserve = total(lane === "queue" ? [...ahead, charge] : [charge]).memory;
+			const ramp = total(admitted.filter((entry) => entry.at > now - RAMP_MS)).memory;
+			const need = head ? Math.min(reserve, commandMemory(limits.memory)) : reserve;
+			const available = host.memory();
+			read = host.now();
+			if (available - ramp < need || (lane !== "priority" && host.pressure() >= PRESSURE)) reason = "memory";
+		}
+		if (reason === null) {
+			const at = host.now();
+			// A caller descheduled since its reading decides again on a fresh one, which another process may have used.
+			// Timed from when the reading returned, so a slow reading, such as a spawn on a busy host, still admits.
+			if (at - read > STALE_MS) return false;
+			return host.publish(ledger, [...others, { id, at, ...self, ...(lane === "light" && { light: true }) }]);
+		}
 		waiting?.(reason);
 		await host.sleep(POLL_MS, signal);
 		// A clock stepped backward measures no wait.
@@ -804,24 +988,69 @@ export const inside: Owner = plain(true);
  */
 function background(unit: string, enclosing: string | null): Measuring {
 	let used: number | null = null;
+	let peak: number | null = null;
 	const run: Owner = async (command, env, cancel, report) => {
-		const { status, cpu } = await measuredRun(unit, process.cwd(), command, {
-			env: { ...env, [GROUP]: undefined },
-			cancel,
-			within: enclosing,
-			slice: BACKGROUND_SLICE,
-			resources: report && ((group) => report(cgroupMetrics(group))),
-		});
-		used = cpu === null ? null : Math.round(cpu / 1000);
-		return status;
+		peak = null;
+		let sampler: ReturnType<typeof setInterval> | undefined;
+		let failed = false;
+		const sample = (group: string) => {
+			if (failed) return;
+			try {
+				const held = workingSet(group);
+				if (held !== undefined) peak = Math.max(peak ?? 0, held);
+			} catch (error) {
+				// The reading only charges later runs, so it never changes how this one ends: leave it unmeasured.
+				failed = true;
+				peak = null;
+				process.stderr.write(`quest gate: cannot sample the command's memory: ${message(error)}\n`);
+			}
+		};
+		try {
+			const { status, cpu } = await measuredRun(unit, process.cwd(), command, {
+				env: { ...env, [GROUP]: undefined },
+				cancel,
+				within: enclosing,
+				slice: BACKGROUND_SLICE,
+				entered(group) {
+					sample(group);
+					sampler = setInterval(() => sample(group), SAMPLE_MS);
+				},
+				resources: report && ((group) => report(cgroupMetrics(group))),
+			});
+			used = cpu === null ? null : Math.round(cpu / 1000);
+			return status;
+		} finally {
+			clearInterval(sampler);
+			if (failed) peak = null;
+		}
 	};
-	return Object.assign(run, { cpu: () => used });
+	return Object.assign(run, { cpu: () => used, peak: () => peak });
+}
+
+/** How often a background scope's working set is sampled while its command runs. */
+const SAMPLE_MS = 500;
+
+/**
+ * The working set of the cgroup `group`: its memory less inactive file cache, which the kernel reclaims without
+ * swapping, as container runtimes count it. Undefined once the cgroup is gone or without a memory controller.
+ */
+export function workingSet(group: string): number | undefined {
+	let current: number;
+	try {
+		current = Number(readFileSync(join(group, "memory.current"), "utf8").trim());
+	} catch (error) {
+		if (["ENOENT", "ENODEV"].includes((error as NodeJS.ErrnoException).code ?? "")) return undefined;
+		throw error;
+	}
+	if (!Number.isFinite(current) || current < 0) throw new Error(`gate cannot read ${group}'s memory usage`);
+	return Math.max(0, current - cgroupStat(group, "inactive_file"));
 }
 
 /**
- * An owner that also reports the CPU milliseconds its last run used, null when it could not read them.
+ * An owner that also reports what its last run used: the CPU milliseconds, and the peak working set its cgroup held
+ * while sampled every SAMPLE_MS (see `workingSet`); null for one it could not read.
  */
-export type Measuring = Owner & { cpu(): number | null };
+export type Measuring = Owner & { cpu(): number | null; peak(): number | null };
 
 /** Run the command in background scope `unit`, a new name, outside any Quest scope (see `background`). */
 export const scope = (unit: string): Measuring => background(unit, null);
@@ -1027,7 +1256,7 @@ export function sliceUser(unit: string | undefined): number | undefined {
 
 const notices: Record<Waiting, string> = {
 	memory: "quest gate: waiting for free memory",
-	queue: "quest gate: waiting for a free slot",
+	queue: "quest gate: waiting for room in the host's CPU and memory budgets",
 };
 
 /**
@@ -1189,15 +1418,13 @@ async function gated(
 	startDeadline: (timeout: number | undefined) => void,
 ): Promise<number> {
 	const { run, unit } = owner(process.env, undefined, options.timeout !== undefined);
-	let admitted: { host: Host; id: string; expires: boolean } | undefined;
+	let admitted: { host: Host; id: string; expires: boolean; at: number } | undefined;
 	// Read now: the command may remove its own directory.
 	const work: Work = { command, cwd: process.cwd(), units: process.env.QUEST_UNITS };
 	const history = outermost ? (options.runs ?? fileRuns()) : undefined;
 	// A nested invocation executes inside the already admitted command.
 	if (history !== undefined) {
 		const tier = stageTier();
-		// A light command skips the slots and the queue as a priority one does, still needing memory and counting.
-		const priority = process.env[PRIORITY] === "1" || light(advisory(() => history.read(work)) ?? []);
 		const shown = new Set<Waiting>();
 		try {
 			const notice = (reason: Waiting) => {
@@ -1209,12 +1436,15 @@ async function gated(
 			const user = sliceUser(unit);
 			const host = options.host ?? fileHost(claimDirectory(), Date.now, user);
 			const limits = hostLimits(undefined, usableMemory(user));
+			// A cache that cannot be read charges the command as cold, and it waits in the queue.
+			const recent = advisory(() => history.read(work)) ?? [];
 			const { id, waited, expires } = await admit(limits, host, cancel.signal, {
 				waiting: notice,
-				priority,
+				lane: process.env[PRIORITY] === "1" ? "priority" : light(recent) ? "light" : "queue",
 				tier,
+				charge: charge(recent, coldCharge(limits)),
 			});
-			admitted = { host, id, expires };
+			admitted = { host, id, expires, at: performance.now() };
 			observed.admitted = Date.now();
 			observed.waited = waited;
 		} catch (error) {
@@ -1239,40 +1469,49 @@ async function gated(
 	// mbx otherwise takes its configured priority, which agents' hosts may lower.
 	if (process.env[PRIORITY] === "1") env.MBX_SCHEDULER_PRIORITY ??= "normal";
 	let result: number;
+	let ran: number | undefined;
 	try {
 		result = await run(
 			command,
 			env,
 			cancel,
-			collect
+			// An outermost gate measures every run, which charges the command's next ones.
+			collect || history !== undefined
 				? (metrics) => {
 						observed.resources = metrics;
 					}
 				: undefined,
 		);
 	} finally {
+		// A monotonic clock, so a wall clock step never passes a long run for a short one.
+		if (admitted !== undefined) ran = performance.now() - admitted.at;
 		holding.abort();
 		// The next caller starts now, not once this gate has logged the run and exited.
 		if (admitted !== undefined) release(admitted.host, admitted.id);
 		if ("cpu" in run) observed.cpu = run.cpu();
 	}
 	const failed = await held;
-	// A run that succeeded, or took at least LIGHT_MS however it ended, shows how long the command takes; a short
-	// failure or cancellation may have stopped before the command's real work.
-	const ran = observed.admitted === undefined ? undefined : Date.now() - observed.admitted;
-	if (history !== undefined && ran !== undefined && ((result === 0 && !cancel.signal.aborted) || ran >= LIGHT_MS))
-		advisory(() => history.record(work, ran));
+	// A run that succeeded, or took at least LIGHT_MS however it ended, shows what the command uses; a short failure or
+	// cancellation may have stopped before the command's real work.
+	if (history !== undefined && ran !== undefined && ((result === 0 && !cancel.signal.aborted) || ran >= LIGHT_MS)) {
+		const cpuMs = observed.resources?.cpuMs ?? observed.cpu ?? null;
+		// A background scope samples its working set, as `memory.peak` counts file cache too; other owners report peaks.
+		const memory = "peak" in run ? run.peak() : (observed.resources?.peakMemBytes ?? null);
+		// A run whose use could not be read teaches nothing, so the command keeps the charge it had.
+		if (cpuMs !== null && memory !== null)
+			advisory(() => history.record(work, { ms: ran!, cpu: ran! > 0 ? cpuMs / ran! : 0, memory }));
+	}
 	if (cancel.signal.aborted) return cancel.signal.reason === EXPIRED ? 124 : cancelled(cancel.signal);
 	if (failed) throw failed.error;
 	return result;
 }
 
-/** What the run-time cache's `use` returns, or undefined after warning where the cache fails, as on a full disk. */
+/** What the run cache's `use` returns, or undefined after warning where the cache fails, as on a full disk. */
 function advisory<T>(use: () => T): T | undefined {
 	try {
 		return use();
 	} catch (error) {
-		process.stderr.write(`quest gate: run-time cache: ${message(error)}\n`);
+		process.stderr.write(`quest gate: run cache: ${message(error)}\n`);
 		return undefined;
 	}
 }

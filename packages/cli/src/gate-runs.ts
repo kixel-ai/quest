@@ -1,32 +1,49 @@
-// How long each gated command recently ran, kept per command and working context in this user's cache, so a command
-// whose recent runs were all short starts without waiting for a slot (see `light`).
+// What each gated command recently used, kept per command and working context in this user's cache: how long it ran,
+// how many CPUs it kept busy, and its peak working set. The gate charges a command the most its recent runs used
+// against the host's CPU and memory budgets (see `charge`), and lets a proven short and light one backfill (see `light`).
 import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 
-/** How many of a command's latest runs it keeps; it is light only once it has this many, each short. */
+/** How many of a command's latest runs it keeps and charges by; it is light only once it has this many. */
 export const RECENT_RUNS = 8;
 
-/** How long a recorded run counts; a command run less often than this waits for a slot again. */
+/** How long a recorded run counts; a command run less often than this is charged as cold again. */
 export const RUN_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
-/** The longest a light command's recent runs took, from start to exit. */
+/** The longest a light command's recent runs took, from admission to exit. */
 export const LIGHT_MS = 10_000;
 
-interface Run {
-	at: number;
+/** The most CPUs a light command's recent runs kept busy on average. */
+export const LIGHT_CPU = 1;
+
+/** The largest peak working set of a light command's recent runs. */
+export const LIGHT_MEMORY = 512 * 2 ** 20;
+
+/** What a command holds while it runs: CPUs kept busy on average, and peak working-set bytes. */
+export interface Charge {
+	cpu: number;
+	memory: number;
+}
+
+/** One finished run: how long it took in milliseconds, and what it held. */
+export interface Usage extends Charge {
 	ms: number;
 }
 
-/** Where the run times live: `$XDG_CACHE_HOME/quest/gate/runs`, else `~/.cache/quest/gate/runs`. */
+interface Run extends Usage {
+	at: number;
+}
+
+/** Where the runs live: `$XDG_CACHE_HOME/quest/gate/runs`, else `~/.cache/quest/gate/runs`. */
 export function runsDirectory(env: NodeJS.ProcessEnv = process.env): string {
 	return join(env.XDG_CACHE_HOME || join(homedir(), ".cache"), "quest", "gate", "runs");
 }
 
 /**
  * The repository a directory belongs to, as its main checkout's path, joined with the directory's path inside it, so
- * every worktree of one repository shares its commands' run times; the directory itself outside any repository.
+ * every worktree of one repository shares its commands' runs; the directory itself outside any repository.
  */
 export function workContext(cwd: string): string {
 	for (let dir = resolve(cwd); ; dir = dirname(dir)) {
@@ -61,6 +78,8 @@ function runFile(directory: string, work: Work): string {
 	return join(directory, `${createHash("sha256").update(key).digest("hex").slice(0, 32)}.json`);
 }
 
+const measure = (value: unknown) => typeof value === "number" && Number.isFinite(value) && value >= 0;
+
 /** The runs in `file` recorded since `now - RUN_AGE_MS`, or none where it is missing or malformed. */
 function readRuns(file: string, now: number): Run[] {
 	let value: unknown;
@@ -72,30 +91,33 @@ function readRuns(file: string, now: number): Run[] {
 	}
 	if (
 		!Array.isArray(value) ||
-		!value.every((run: Partial<Run>) => Number.isFinite(run?.at) && Number.isFinite(run?.ms) && run!.ms! >= 0)
+		!value.every(
+			(run: Partial<Run>) =>
+				Number.isFinite(run?.at) && measure(run?.ms) && measure(run?.cpu) && measure(run?.memory),
+		)
 	)
 		return [];
 	return (value as Run[]).filter((run) => run.at > now - RUN_AGE_MS && run.at <= now);
 }
 
-/** One user's recorded command run times. */
+/** One user's recorded command runs. */
 export interface Runs {
-	/** How long each of `work`'s recent runs took in milliseconds, oldest first. */
-	read(work: Work): number[];
-	/** Record a run of `work` that took `ms`, keeping only the latest RECENT_RUNS. */
-	record(work: Work, ms: number): void;
+	/** What each of `work`'s recent runs used, oldest first. */
+	read(work: Work): Usage[];
+	/** Record a run of `work`, keeping only the latest RECENT_RUNS. */
+	record(work: Work, usage: Usage): void;
 }
 
-/** The run times kept in `directory`, aged by `now`. */
+/** The runs kept in `directory`, aged by `now`. */
 export function fileRuns(directory = runsDirectory(), now = Date.now): Runs {
 	return {
 		read(work) {
-			return readRuns(runFile(directory, work), now()).map((run) => run.ms);
+			return readRuns(runFile(directory, work), now()).map(({ ms, cpu, memory }) => ({ ms, cpu, memory }));
 		},
-		record(work, ms) {
+		record(work, { ms, cpu, memory }) {
 			const file = runFile(directory, work);
 			const at = now();
-			const runs = [...readRuns(file, at), { at, ms }].slice(-RECENT_RUNS);
+			const runs = [...readRuns(file, at), { at, ms, cpu, memory }].slice(-RECENT_RUNS);
 			mkdirSync(directory, { recursive: true });
 			const draft = `${file}.${randomUUID()}.tmp`;
 			writeFileSync(draft, JSON.stringify(runs));
@@ -105,7 +127,22 @@ export function fileRuns(directory = runsDirectory(), now = Date.now): Runs {
 	};
 }
 
-/** Whether a command whose recent runs took `runs` is light: RECENT_RUNS of them, each under LIGHT_MS. */
-export function light(runs: number[]): boolean {
-	return runs.length >= RECENT_RUNS && runs.every((ms) => ms < LIGHT_MS);
+/** The most `runs` used of each resource, or `cold` for a command with none recorded. */
+export function charge(runs: Usage[], cold: Charge): Charge {
+	if (runs.length === 0) return cold;
+	return {
+		cpu: Math.max(...runs.map(({ cpu }) => cpu)),
+		memory: Math.max(...runs.map(({ memory }) => memory)),
+	};
+}
+
+/**
+ * Whether a command whose recent runs used `runs` is light: RECENT_RUNS of them, each under LIGHT_MS, at most LIGHT_CPU,
+ * and at most LIGHT_MEMORY.
+ */
+export function light(runs: Usage[]): boolean {
+	return (
+		runs.length >= RECENT_RUNS &&
+		runs.every(({ ms, cpu, memory }) => ms < LIGHT_MS && cpu <= LIGHT_CPU && memory <= LIGHT_MEMORY)
+	);
 }

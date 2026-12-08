@@ -1,19 +1,19 @@
 // Agent admission: a coordinator starts or resumes an agent only while the host's memory has room for it, whatever
-// the gate's slots hold: an agent mostly waits on its model, and its builds wait for slots in the gate. It only delays
-// the next start: agents already running are never paused or stopped.
+// the gate's queue holds: an agent mostly waits on its model, and its builds wait in the gate. It only delays the next
+// start: agents already running are never paused or stopped.
 import { randomUUID } from "node:crypto";
 import { basename, dirname, join } from "node:path";
 import { hostCaller, isoTime, logHostRun } from "./host-runs";
 import { hostMetricsConsent, warnHostMetrics } from "./telemetry-config";
 
 import {
-	type Admission,
+	type Entry,
 	type Host,
-	type Limits,
 	LEDGER_VERSION,
 	claimDirectory,
+	commandMemory,
+	entryHost,
 	fileHost,
-	hostLimits,
 	processStart,
 	owner,
 	sliceUser,
@@ -32,14 +32,12 @@ export const AGENT_POLL_MS = 5000;
 
 /** What `admit` reads and writes, replaceable in tests. */
 export interface AdmissionDependencies {
-	/** The memory one more agent's work needs (see `hostLimits`). */
-	limits: Limits;
+	/** The memory one more agent's work needs (see `commandMemory`). */
+	need: number;
 	/** The host's available memory, as the gate reads it. */
-	gate: Host;
-	/** The host's usable memory, which bounds agents where available memory cannot be read, as on macOS. */
-	usable: number;
+	gate: Pick<Host, "memory">;
 	/** The agents' ledger; only its clock, ledger, liveness, and sleep are used. */
-	agents: Host;
+	agents: Host<Entry>;
 	/** A line for the user. */
 	notice(text: string): void;
 	/** Record a wait when this caller opted in to host metrics. */
@@ -47,10 +45,9 @@ export interface AdmissionDependencies {
 }
 
 /**
- * Wait until the host can carry one more agent, then record it. The host has room while its available memory, or
- * where that cannot be read its usable memory, leaves one command's memory (`limits.memory`) after taking that much
- * for each agent admitted in the last PENDING_MS whose launcher, if it has one, still runs. The gate's slots and queue
- * do not count, so agents keep thinking and editing while builds fill the slots.
+ * Wait until the host can carry one more agent, then record it. The host has room while its available memory leaves
+ * one agent's `need` after taking that much for each agent admitted in the last PENDING_MS whose launcher, if it has
+ * one, still runs. The gate's queue does not count, so agents keep thinking and editing while builds wait their turn.
  *
  * `held` is the process that runs the agent, as `quest agent run` does; without it, as for a
  * coordinator's own sub-agent, nothing reports the agent's end.
@@ -73,9 +70,8 @@ export async function admit(deps: AdmissionDependencies, signal: AbortSignal, he
 				continue;
 			}
 			const pending = pendingAgents(deps.agents, ledger, now);
-			const memory = Math.min(deps.gate.memory(), deps.usable);
-			if (memory - pending.length * deps.limits.memory >= deps.limits.memory) {
-				const entry: Admission = { id: randomUUID(), at: now, ...holder };
+			if (deps.gate.memory() - pending.length * deps.need >= deps.need) {
+				const entry: Entry = { id: randomUUID(), at: now, ...holder };
 				if (deps.agents.publish(ledger, [...pending, entry])) return;
 				continue;
 			}
@@ -91,7 +87,7 @@ export async function admit(deps: AdmissionDependencies, signal: AbortSignal, he
 }
 
 /** The agents `ledger` counts against the host at `now`: admitted within PENDING_MS and, if held, still running. */
-export function pendingAgents(agents: Host, ledger = agents.ledger(), now = agents.now()): Admission[] {
+export function pendingAgents(agents: Host<Entry>, ledger = agents.ledger(), now = agents.now()): Entry[] {
 	return ledger.admissions.filter(
 		(entry) => entry.at > now - PENDING_MS && (entry.pid === undefined || agents.running(entry)),
 	);
@@ -102,20 +98,18 @@ export const agentsDirectory = (gate: string) =>
 	join(dirname(dirname(gate)), `agents-v${LEDGER_VERSION}`, basename(gate));
 
 /**
- * The admission `quest agent` runs with: the host's own limits and ledgers. `env` is the agent's environment, which
+ * The admission `quest agent` runs with: the host's own memory and ledgers. `env` is the agent's environment, which
  * decides whether its builds run in the gate's scope, whose `background.slice` cap (see `sliceUser`) agents then read
  * with that uid, as the gate does.
  */
 export function processAdmission(env: NodeJS.ProcessEnv, notice: (text: string) => void): AdmissionDependencies {
 	const gate = claimDirectory();
 	const uid = process.platform === "linux" ? sliceUser(owner(env).unit) : undefined;
-	const usable = usableMemory(uid);
 	const consent = hostMetricsConsent(env);
 	return {
-		limits: hostLimits(undefined, usable),
+		need: commandMemory(usableMemory(uid)),
 		gate: fileHost(gate, Date.now, uid),
-		usable,
-		agents: fileHost(agentsDirectory(gate)),
+		agents: entryHost(agentsDirectory(gate)),
 		notice,
 		waited: consent
 			? (start, end) =>

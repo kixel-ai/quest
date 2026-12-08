@@ -11,7 +11,7 @@ const argv = process.argv.slice(2);
 if (argv[0] === "gate") {
 	const state = process.env.XDG_STATE_HOME;
 	if (state === undefined) throw new Error("gate-entry needs XDG_STATE_HOME for its ledger");
-	const host = { ...fileHost(join(state, "ledger")), memory: () => Infinity };
+	const host = { ...fileHost(join(state, "ledger")), memory: () => Infinity, pressure: () => 0 };
 	const metricsOut = argv[1] === "--metrics-out" ? argv[2] : undefined;
 	process.exitCode = await gate(argv.slice(metricsOut === undefined ? 1 : 3), { host, metricsOut });
 } else {

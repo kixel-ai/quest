@@ -1,62 +1,150 @@
-// Replay this host's logged `quest gate` runs through the slot pool, to size its slots from real arrivals.
+// Replay this host's logged `quest gate` runs through the weighted CPU and memory budgets, against the 10-slot pool.
 //
-//   bun scripts/gate-replay.ts [slots...]
+//   bun scripts/gate-replay.ts [--cpus N] [--memory GiB] [--slots N] [directory]
 //
-// Reads every outermost gate run in $XDG_STATE_HOME/quest/waits and prints what they waited in the log, then what
-// they would have waited with each slot count: runs arrive when they were logged arriving and run as long as they
-// were logged running, first come, first served, and a command whose last RECENT_RUNS runs in RUN_AGE_MS, as recorded
-// when each ended, each took under LIGHT_MS skips the slots, as `quest gate` does. It records every run, where the
-// gate leaves out a short failure, and it reads no memory. The replay is open loop: a run never speeds up with fewer neighbours,
-// and its agent never waits to send the next one, so too few slots grow the queue without bound where real agents
-// would slow down. It reads no stage, so finish work ranks with the rest.
-import { readdirSync, readFileSync } from "node:fs";
+// Reads every gate run in the host-runs log (`$XDG_STATE_HOME/quest/host-runs`, kept with host metrics on) and
+// prints what they waited in the log, then what they would have waited with the gate's budgets (this host's unless
+// given) and with a fixed slot pool, and the most CPU and memory their running commands held at once in each. Runs
+// arrive when they were logged arriving and run as long as they were logged running. The budgets charge each command
+// as `quest gate` does, from its own earlier runs as recorded when each ended, and admit through the gate's own `room`
+// rule; the slot pool admits first come, first served, and lets a command whose last RECENT_RUNS runs each took under
+// LIGHT_MS skip the slots, as that pool did. Checks that land PRs (`context: land`) skip both, as priority gates do.
+//
+// The replay is open loop: a run never speeds up with fewer neighbours, and its agent never waits to send the next
+// one, so too little room grows the queue without bound where real agents would slow down. It reads no stage, so
+// finish work ranks with the rest, and no live memory or pressure, so only the budgets hold runs back. Linux logs
+// `memory.peak`, which counts file cache the gate's own working-set samples leave out, so it overstates memory there.
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { parseArgs } from "node:util";
 
-import { LIGHT_MS, RECENT_RUNS, RUN_AGE_MS } from "../packages/cli/src/gate-runs";
-import { waitsDirectory } from "../packages/cli/src/waits";
+import { coldCharge, type Held, hostLimits, type Lane, type Limits, room } from "../packages/cli/src/gate";
+import { charge, LIGHT_MS, light, RECENT_RUNS, RUN_AGE_MS, type Usage } from "../packages/cli/src/gate-runs";
+import { logDays, logDirectory } from "../packages/cli/src/waits";
 
 interface Run {
 	start: number;
 	ms: number;
-	/** The command and its repository, with a worktree's own directory folded into its repository's. */
+	/** What the run held, where its gate measured it. */
+	use: { cpu: number; memory: number } | undefined;
+	/** The command, its repository, and its units, which `quest gate` keys its run history by. */
 	key: string;
+	priority: boolean;
+	/** Whether the gate would record it: a success, or a run of at least LIGHT_MS. */
+	teaches: boolean;
 }
+
+const { values, positionals } = parseArgs({
+	options: { cpus: { type: "string" }, memory: { type: "string" }, slots: { type: "string", default: "10" } },
+	allowPositionals: true,
+});
+const host = hostLimits();
+const limits: Limits = {
+	cpu: values.cpus === undefined ? host.cpu : Number(values.cpus),
+	memory: values.memory === undefined ? host.memory : Number(values.memory) * 2 ** 30,
+};
+const slots = Number(values.slots);
+const directory = positionals[0] ?? logDirectory("host-runs");
 
 const runs: Run[] = [];
 let logged = 0;
-const directory = waitsDirectory();
-for (const file of readdirSync(directory).sort())
-	for (const line of readFileSync(join(directory, file), "utf8").split("\n")) {
+for (const day of logDays(directory))
+	for (const line of readFileSync(join(directory, `${day}.jsonl`), "utf8").split("\n")) {
 		if (line === "") continue;
 		const entry = JSON.parse(line);
 		if (entry.kind !== "gate" || entry.admitted === null) continue;
 		const start = Date.parse(entry.start);
 		const admitted = Date.parse(entry.admitted);
+		const ms = Date.parse(entry.end) - admitted;
 		logged += admitted - start;
-		const repository = String(entry.directory).replace(/\/worktrees\/([^/]+)\/[^/]+/, "/worktrees/$1");
-		runs.push({ start, ms: Date.parse(entry.end) - admitted, key: `${entry.command} @ ${repository}` });
+		runs.push({
+			start,
+			ms,
+			use:
+				entry.cpuMs === null || entry.peakMemBytes === null || ms <= 0
+					? undefined
+					: { cpu: entry.cpuMs / ms, memory: entry.peakMemBytes },
+			key: JSON.stringify([entry.repository, entry.command, entry.crate]),
+			priority: entry.context === "land",
+			teaches: (entry.exit === 0 && !entry.cancelled) || ms >= LIGHT_MS,
+		});
 	}
 runs.sort((a, b) => a.start - b.start);
 
-/** The total wait, and how many runs waited over a minute, with `slots` slots. */
-function replay(slots: number) {
-	// Each key's finished runs, as `quest gate` records them when they end.
-	const history = new Map<string, { at: number; ms: number }[]>();
-	// Every run started and not yet recorded, soonest end first; `slot` says whether it holds one.
-	let running: { end: number; run: Run; slot: boolean }[] = [];
-	const queue: Run[] = [];
+/** How a pool admits a run, from its key's earlier runs, and whether it starts beside the running runs and those ahead. */
+interface Pool {
+	/** How `run` is admitted, from its key's earlier runs. */
+	lane(run: Run, history: Usage[]): Lane;
+	/** What `run` holds in the pool, from its key's earlier runs. */
+	held(run: Run, history: Usage[], lane: Lane): Held;
+	starts(lane: Lane, held: Held, running: Held[], ahead: Held[]): boolean;
+}
+
+const budgets: Pool = {
+	lane: (run, history) => (run.priority ? "priority" : light(history) ? "light" : "queue"),
+	held: (_run, history, lane) => ({
+		...charge(history, coldCharge(limits)),
+		...(lane === "light" && { light: true as const }),
+	}),
+	starts: (lane, held, running, ahead) => room(limits, lane, held, running, ahead),
+};
+
+// Every run holds one slot; light and priority runs start past the slots, but still hold one from the rest.
+const pool: Pool = {
+	lane: (run, history) =>
+		run.priority || (history.length >= RECENT_RUNS && history.every(({ ms }) => ms < LIGHT_MS))
+			? "priority"
+			: "queue",
+	held: () => ({ cpu: 1, memory: 0 }),
+	starts: (lane, _held, running, ahead) => lane === "priority" || running.length + ahead.length < slots,
+};
+
+/** The total wait, the runs that waited over a minute, and the most CPU and memory held at once. */
+function replay(admission: Pool) {
+	// Each key's runs, as `quest gate` records them when they end.
+	const history = new Map<string, (Usage & { at: number })[]>();
+	const recent = (run: Run) => (history.get(run.key) ?? []).filter(({ at }) => at > run.start - RUN_AGE_MS);
+	type Started = { end: number; run: Run; held: Held };
+	// Every run started and not yet ended, soonest end first.
+	let running: Started[] = [];
+	const queue: { run: Run; lane: Lane; held: Held }[] = [];
 	let waited = 0;
 	let long = 0;
-	const begin = (run: Run, now: number, slot: boolean) => {
+	const peak = { cpu: 0, memory: 0 };
+	const begin = (run: Run, held: Held, now: number) => {
 		waited += now - run.start;
 		if (now - run.start > 60_000) long++;
-		running = [...running, { end: now + run.ms, run, slot }].sort((a, b) => a.end - b.end);
+		running = [...running, { end: now + run.ms, run, held }].sort((a, b) => a.end - b.end);
+		const measured = running.flatMap(({ run }) => (run.use === undefined ? [] : [run.use]));
+		peak.cpu = Math.max(
+			peak.cpu,
+			measured.reduce((sum, { cpu }) => sum + cpu, 0),
+		);
+		peak.memory = Math.max(
+			peak.memory,
+			measured.reduce((sum, { memory }) => sum + memory, 0),
+		);
 	};
-	const light = (run: Run) => {
-		const recent = (history.get(run.key) ?? []).filter(({ at }) => at > run.start - RUN_AGE_MS);
-		return recent.length >= RECENT_RUNS && recent.every(({ ms }) => ms < LIGHT_MS);
+	// Start each waiting run, in order, that has room, measured against the queued runs ahead of it, or the whole queue
+	// for one that backfills.
+	const drain = (now: number) => {
+		for (let i = 0; i < queue.length;) {
+			const { run, lane, held } = queue[i]!;
+			const ahead = (lane === "queue" ? queue.slice(0, i) : queue).filter((waiting) => waiting.lane === "queue");
+			if (
+				admission.starts(
+					lane,
+					held,
+					running.map(({ held }) => held),
+					ahead.map(({ held }) => held),
+				)
+			) {
+				queue.splice(i, 1);
+				begin(run, held, now);
+				i = 0;
+			} else i++;
+		}
 	};
-	const slotted = () => running.filter(({ slot }) => slot).length;
 	let next = 0;
 	while (next < runs.length || queue.length > 0 || running.length > 0) {
 		const arrival = runs[next]?.start ?? Infinity;
@@ -64,22 +152,37 @@ function replay(slots: number) {
 		if (first !== undefined && first.end <= arrival) {
 			running = running.slice(1);
 			const { run, end } = first;
-			history.set(run.key, [...(history.get(run.key) ?? []), { at: end, ms: run.ms }].slice(-RECENT_RUNS));
-			while (queue.length > 0 && slotted() < slots) begin(queue.shift()!, end, true);
+			if (run.teaches && run.use !== undefined)
+				history.set(
+					run.key,
+					[...(history.get(run.key) ?? []), { at: end, ms: run.ms, ...run.use }].slice(-RECENT_RUNS),
+				);
+			drain(end);
 			continue;
 		}
+		if (first === undefined && arrival === Infinity) {
+			// Nothing runs, so the head of the queue always has room.
+			throw new Error("replay stalled with runs still waiting");
+		}
 		const run = runs[next++]!;
-		if (light(run)) begin(run, run.start, false);
-		else if (slotted() < slots && queue.length === 0) begin(run, run.start, true);
-		else queue.push(run);
+		const past = recent(run);
+		const lane = admission.lane(run, past);
+		queue.push({ run, lane, held: admission.held(run, past, lane) });
+		drain(run.start);
 	}
-	return { waited, long };
+	return { waited, long, peak };
 }
 
 const hours = (ms: number) => (ms / 3_600_000).toFixed(1);
-const counts = process.argv.slice(2).map(Number);
-console.log(`${runs.length} runs from ${directory}; logged wait ${hours(logged)} h`);
-for (const slots of counts.length > 0 ? counts : [1, 2, 3, 4, 6, 7, 8, 10, 12, 16]) {
-	const { waited, long } = replay(slots);
-	console.log(`${slots} slots: ${hours(waited)} h waited, ${long} runs over a minute`);
-}
+const gib = (bytes: number) => (bytes / 2 ** 30).toFixed(1);
+const report = (name: string, { waited, long, peak }: ReturnType<typeof replay>) =>
+	console.log(
+		`${name}: ${hours(waited)} h waited, ${long} runs over a minute; at most ${peak.cpu.toFixed(1)} CPUs and ` +
+			`${gib(peak.memory)} GiB held at once`,
+	);
+console.log(
+	`${runs.length} runs from ${directory} (${runs.filter(({ use }) => use === undefined).length} unmeasured); ` +
+		`logged wait ${hours(logged)} h`,
+);
+report(`budgets of ${limits.cpu} CPUs and ${gib(limits.memory)} GiB`, replay(budgets));
+report(`${slots} slots`, replay(pool));
