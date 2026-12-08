@@ -1553,8 +1553,10 @@ fewer, and at least one, where usable memory is RAM capped by any container
 limit and, on Linux, by the user manager's `background.slice` that gated
 commands run in. A command starts once a slot is free for it and for every
 command ranked ahead of it, and available memory is at least one command's
-budget, 4 GiB or a quarter of RAM on smaller hosts. A command holds its slot
-until it exits, and the next waiting command starts within a quarter second.
+budget, 4 GiB or a quarter of RAM on smaller hosts, on top of one budget for
+each running command admitted in the last minute, whose memory may not show
+yet, so a burst cannot all start on one reading. A command holds its slot until
+it exits, and the next waiting command starts within a quarter second.
 
 On Linux, available memory includes reclaimable host and cgroup file cache and is bounded
 by the remaining budget of each enclosing memory cgroup and of the user manager's
@@ -1574,15 +1576,16 @@ command that has waited 10 minutes ranks with `finish` work that arrived then,
 so new work still starts while PR work keeps arriving. A place is freed once
 its command starts, its gate is cancelled, or its gate process exits.
 
-A command whose recent runs were all short skips the slots and starts at once.
-Each outermost gate records how long its command ran, from admission to exit,
-under `$XDG_CACHE_HOME/quest/gate/runs`, keyed by the command's arguments, the
-`QUEST_UNITS` that `quest test` selected, and its directory within the
-repository, which every worktree of the repository shares. A command whose
-last 8 runs in the last 7 days each took under 10 seconds is light; one never
-run, or with a longer run among them, waits for a slot. A light command still
-gets the gate's deadline and process ownership. A cache that cannot be read or
-written only warns, and the command waits for a slot.
+A command whose recent runs were all short skips the slots and the queue, as a
+priority one does: it still waits for memory, and its admission still takes a
+slot from every other caller while it runs. Each outermost gate records how
+long its command ran, from admission to exit, when it succeeded or ran at least
+10 seconds however it ended, under `$XDG_CACHE_HOME/quest/gate/runs`, keyed by
+the command's arguments, the `QUEST_UNITS` that `quest test` selected, and its
+directory within the repository, which every worktree of the repository shares.
+A command with 8 recorded runs in the last 7 days, each under 10 seconds, is
+light; any other waits for a slot. A cache that cannot be read or written only
+warns, and the command waits for a slot.
 
 An outermost gate's line in the waits log (`$XDG_STATE_HOME/quest/waits`, see
 `quest usage`) also records `waited`: the milliseconds its admission waited for
@@ -1613,10 +1616,10 @@ drops the variable, as it drops an admission.
 
 Each admission records the gate's process ID and, except on Windows, when the
 gate started, and holds its slot until the gate releases it once its command
-exits, or the gate process exits; a reused process ID keeps holding it only on
-Windows. A place in the queue records the same, except that on Windows the
-waiting gate refreshes it, and it frees a minute after the last refresh, so a
-reused process ID cannot hold the queue. The gate holds no lock while the
+exits, or the gate process exits. On Windows, which reads no start, the gate
+refreshes its admission or place in the queue while it runs or waits, and an
+entry frees a minute after its last refresh, so a reused process ID cannot hold
+a slot or the queue. The gate holds no lock while the
 command runs, and it owns the
 command's descendants. Once the command exits, any descendant still running is
 killed, so a build or test run leaves nothing behind.
@@ -3676,7 +3679,7 @@ Options go before the worktree, and the prompt or message follows it, so text
 starting with `-` is never read as an option. The agent runs in the worktree
 with the user's environment minus the coordinating session's harness variables
 and credentials (keeping `CLAUDE_CONFIG_DIR` and `CODEX_HOME`), secret-manager
-tokens, and any `quest gate` admission or priority, so it uses the CLI's stored
+tokens, and any `quest gate` admission, priority, or stage, so it uses the CLI's stored
 login rather than the session's. `--permission-mode` is Claude Code's
 permission mode, Codex's sandbox mode, or Antigravity's `--mode`
 (`accept-edits`, `auto`, `plan`) or `dangerously-skip-permissions`; the agent

@@ -3,15 +3,16 @@
 //   bun scripts/gate-replay.ts [slots...]
 //
 // Reads every outermost gate run in $XDG_STATE_HOME/quest/waits and prints what they waited in the log, then what
-// they would have waited with each slot count (default 1 to 16): runs arrive when they were logged arriving and run as
-// long as they were logged running, first come, first served, and a command whose last 8 runs each took under
-// LIGHT_MS skips the slots, as `quest gate` does. The replay is open loop: a run never speeds up with fewer neighbours,
+// they would have waited with each slot count: runs arrive when they were logged arriving and run as long as they
+// were logged running, first come, first served, and a command whose last RECENT_RUNS runs in RUN_AGE_MS, as recorded
+// when each ended, each took under LIGHT_MS skips the slots, as `quest gate` does. It records every run, where the
+// gate leaves out a short failure, and it reads no memory. The replay is open loop: a run never speeds up with fewer neighbours,
 // and its agent never waits to send the next one, so too few slots grow the queue without bound where real agents
 // would slow down. It reads no stage, so finish work ranks with the rest.
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { LIGHT_MS, RECENT_RUNS } from "../packages/cli/src/gate-runs";
+import { LIGHT_MS, RECENT_RUNS, RUN_AGE_MS } from "../packages/cli/src/gate-runs";
 import { waitsDirectory } from "../packages/cli/src/waits";
 
 interface Run {
@@ -39,32 +40,37 @@ runs.sort((a, b) => a.start - b.start);
 
 /** The total wait, and how many runs waited over a minute, with `slots` slots. */
 function replay(slots: number) {
-	const history = new Map<string, number[]>();
-	const ends: number[] = [];
+	// Each key's finished runs, as `quest gate` records them when they end.
+	const history = new Map<string, { at: number; ms: number }[]>();
+	// Every run started and not yet recorded, soonest end first; `slot` says whether it holds one.
+	let running: { end: number; run: Run; slot: boolean }[] = [];
 	const queue: Run[] = [];
 	let waited = 0;
 	let long = 0;
-	const record = (run: Run) => history.set(run.key, [...(history.get(run.key) ?? []), run.ms].slice(-RECENT_RUNS));
-	const begin = (run: Run, now: number) => {
+	const begin = (run: Run, now: number, slot: boolean) => {
 		waited += now - run.start;
 		if (now - run.start > 60_000) long++;
-		ends.push(now + run.ms);
-		ends.sort((a, b) => a - b);
-		record(run);
+		running = [...running, { end: now + run.ms, run, slot }].sort((a, b) => a.end - b.end);
 	};
+	const light = (run: Run) => {
+		const recent = (history.get(run.key) ?? []).filter(({ at }) => at > run.start - RUN_AGE_MS);
+		return recent.length >= RECENT_RUNS && recent.every(({ ms }) => ms < LIGHT_MS);
+	};
+	const slotted = () => running.filter(({ slot }) => slot).length;
 	let next = 0;
-	while (next < runs.length || queue.length > 0) {
+	while (next < runs.length || queue.length > 0 || running.length > 0) {
 		const arrival = runs[next]?.start ?? Infinity;
-		if (ends.length > 0 && ends[0]! <= arrival) {
-			const now = ends.shift()!;
-			const run = queue.shift();
-			if (run !== undefined) begin(run, now);
+		const first = running[0];
+		if (first !== undefined && first.end <= arrival) {
+			running = running.slice(1);
+			const { run, end } = first;
+			history.set(run.key, [...(history.get(run.key) ?? []), { at: end, ms: run.ms }].slice(-RECENT_RUNS));
+			while (queue.length > 0 && slotted() < slots) begin(queue.shift()!, end, true);
 			continue;
 		}
 		const run = runs[next++]!;
-		const recent = history.get(run.key);
-		if (recent !== undefined && Math.max(...recent) < LIGHT_MS) record(run);
-		else if (ends.length < slots && queue.length === 0) begin(run, run.start);
+		if (light(run)) begin(run, run.start, false);
+		else if (slotted() < slots && queue.length === 0) begin(run, run.start, true);
 		else queue.push(run);
 	}
 	return { waited, long };

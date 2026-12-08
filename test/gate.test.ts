@@ -31,6 +31,7 @@ import {
 	gate,
 	gateSlots,
 	group,
+	hold,
 	inside,
 	type Admission,
 	type Host,
@@ -42,6 +43,7 @@ import {
 	owner,
 	POLL_MS,
 	processStart,
+	RAMP_MS,
 	REFRESH_MS,
 	release,
 	STARVE_MS,
@@ -51,7 +53,7 @@ import {
 	scope,
 } from "../packages/cli/src/gate";
 import { EXPIRED, gateLifetime } from "../packages/cli/src/gate-lifetime";
-import { fileRuns, LIGHT_MS } from "../packages/cli/src/gate-runs";
+import { fileRuns, LIGHT_MS, RECENT_RUNS } from "../packages/cli/src/gate-runs";
 import {
 	type GroupProbe,
 	forwards,
@@ -147,18 +149,67 @@ test("a slot frees as soon as its gate ends, however recently it was admitted", 
 	expect(alive(process.pid)).toBe(true);
 	expect(alive(exited)).toBe(false);
 	const directory = tempDir();
-	const state = { now: 0, memory: Infinity };
+	const state = { now: REFRESH_MS, memory: Infinity };
 	const host = testHost(directory, state);
 	expect(
 		host.publish(host.ledger(), [
-			{ id: "ended", at: 0, pid: exited },
-			{ id: "reused", at: 0, pid: process.pid, start: "an earlier process" },
+			{ id: "ended", at: REFRESH_MS, pid: exited },
+			{ id: "reused", at: REFRESH_MS, pid: process.pid, start: "an earlier process" },
+			// A gate whose start is unknown, as on Windows, that stopped refreshing its admission.
+			{ id: "unrefreshed", at: 0, pid: process.pid },
 		]),
 	).toBe(true);
 	const events: string[] = [];
 	await admitted({ slots: 1, memory: GiB }, testHost(directory, state, events), events);
 	expect(events).toEqual([]);
-	expect(host.ledger().admissions).toEqual([{ id: expect.any(String), at: 0, ...recorded }]);
+	expect(host.ledger().admissions).toEqual([{ id: expect.any(String), at: REFRESH_MS, ...recorded }]);
+});
+
+test("a gate whose start is unknown keeps its admission by refreshing it while its command runs", async () => {
+	const state = { now: 0, memory: Infinity };
+	const host = testHost(tempDir(), state);
+	expect(host.publish(host.ledger(), [{ id: "build", at: 0, pid: process.pid }])).toBe(true);
+	const stop = new AbortController();
+	let refreshes = 0;
+	host.sleep = async (ms) => {
+		stop.signal.throwIfAborted();
+		state.now += ms;
+		if (++refreshes === 3) stop.abort();
+	};
+	await hold(host, "build", stop.signal);
+	expect(host.ledger().admissions).toEqual([{ id: "build", at: 0, seen: (3 * REFRESH_MS) / 2, pid: process.pid }]);
+	expect(gateSlots(host)).toEqual({ running: 1, queued: 0 });
+});
+
+test("a burst cannot all start on one reading of available memory", async () => {
+	const directory = tempDir();
+	const state = { now: 0, memory: 3 * GiB };
+	const limits = { slots: 8, memory: GiB };
+	const events: string[] = [];
+	const host = testHost(directory, state, events);
+	// 3 GiB holds one command's memory for each of two starting commands and the third.
+	for (let i = 0; i < 3; i++) await admitted(limits, host, events);
+	expect(events).toEqual([]);
+	// A fourth waits until the first three are past RAMP_MS, by when available memory shows what they hold.
+	const { waited } = await admitted(limits, host, events);
+	expect(events.filter((event) => event === "memory").length).toBe(RAMP_MS / POLL_MS);
+	expect(waited).toEqual({ queue: 0, memory: RAMP_MS });
+});
+
+test("a caller whose admission another caller built on before its read-back stays admitted", async () => {
+	const directory = tempDir();
+	const state = { now: 0, memory: Infinity };
+	const events: string[] = [];
+	const host = testHost(directory, state, events);
+	const publish = host.publish;
+	host.publish = (base, admissions) => {
+		const published = publish(base, admissions);
+		// Its admission published, but another caller's next version arrived first, so the read-back missed it.
+		return published && admissions.every(({ queued }) => queued === undefined) ? false : published;
+	};
+	const { id } = await admitted({ slots: 1, memory: GiB }, host, events);
+	expect(events).toEqual([]);
+	expect(host.ledger().admissions).toEqual([{ id, at: 0, ...recorded }]);
 });
 
 test("finish callers start before start callers that arrived earlier, until one has waited STARVE_MS", async () => {
@@ -374,9 +425,10 @@ test("concurrent processes never run more commands than the slots, and admit eve
 		while (!existsSync(${JSON.stringify(go)})) await new Promise((resolve) => setTimeout(resolve, 2));
 		const host = { ...fileHost(${JSON.stringify(ledger)}), memory: () => Infinity };
 		const { id } = await admit({ slots: 3, memory: 1 }, host, new AbortController().signal);
-		const start = performance.timeOrigin + performance.now();
+		// Every process reads the same wall clock, which per-process high-resolution origins do not share.
+		const start = Date.now();
 		await new Promise((resolve) => setTimeout(resolve, 20));
-		const end = performance.timeOrigin + performance.now();
+		const end = Date.now();
 		release(host, id);
 		console.log(JSON.stringify({ id, start, end }));
 	`;
@@ -401,7 +453,8 @@ test("concurrent processes never run more commands than the slots, and admit eve
 		JSON.parse(stdout.split("\n")[1]),
 	);
 	expect(new Set(held.map(({ id }) => id)).size).toBe(12);
-	// At each start, at most 3 holds overlap, that one included.
+	// At each start, at most 3 holds overlap, that one included. A hold's clock reads lie inside its admission, so a
+	// release and the next admission in the same millisecond never overlap here.
 	for (const { start } of held)
 		expect(held.filter((other) => other.start <= start && other.end > start).length).toBeLessThanOrEqual(3);
 	// Every caller released its slot.
@@ -421,11 +474,11 @@ test("cancelling a waiting caller rejects admission and leaves the queue", async
 	expect(file.ledger().admissions.map(({ id }) => id)).toEqual(["build"]);
 });
 
-test("a command whose recent runs were short starts without a slot, until one of them runs long", async () => {
+test("a command whose last runs were all short skips the slots, still needing memory, until one runs long", async () => {
 	stubEnv("QUEST_GATE_ADMITTED", undefined);
 	stubEnv("QUEST_GATE_PRIORITY", undefined);
-	stubEnv("QUEST_GATE_STAGE", undefined);
-	const host: Host = { ...fileHost(tempDir()), memory: () => Infinity };
+	let memory = Infinity;
+	const host: Host = { ...fileHost(tempDir()), memory: () => memory };
 	// More commands run than any host has slots.
 	const full = Array.from({ length: 1024 }, (_, i) => ({ id: String(i), at: 0, ...me }));
 	expect(host.publish(host.ledger(), full)).toBe(true);
@@ -433,17 +486,35 @@ test("a command whose recent runs were short starts without a slot, until one of
 		throw new Error("waited");
 	};
 	const runs = fileRuns(join(tempDir(), "runs"));
-	const command = [process.execPath, "-e", "process.exit(3)"];
+	const command = [process.execPath, "-e", ""];
 	const work = { command, cwd: process.cwd(), units: process.env.QUEST_UNITS };
-	// Never run before, it waits for a slot.
+	// With fewer than RECENT_RUNS short runs, it waits for a slot.
+	for (let run = 1; run < RECENT_RUNS; run++) runs.record(work, 1000);
 	await expect(gate(command, { host, runs })).rejects.toThrow("waited");
 	runs.record(work, 1000);
-	expect(await gate(command, { host, runs })).toBe(3);
-	// Its run is recorded, and no slot was taken or freed.
-	expect(runs.read(work)).toBeLessThan(LIGHT_MS);
+	expect(await gate(command, { host, runs })).toBe(0);
+	// It took a slot past the cap and freed it, and its run was recorded.
 	expect(host.ledger().admissions).toEqual(full.map((entry) => ({ ...entry, ...recorded })));
+	expect(runs.read(work).at(-1)).toBeLessThan(LIGHT_MS);
+	memory = 0;
+	await expect(gate(command, { host, runs })).rejects.toThrow("waited");
+	memory = Infinity;
 	runs.record(work, LIGHT_MS);
 	await expect(gate(command, { host, runs })).rejects.toThrow("waited");
+});
+
+test("only a success or a run of at least LIGHT_MS teaches the next run", async () => {
+	stubEnv("QUEST_GATE_ADMITTED", undefined);
+	stubEnv("QUEST_GATE_PRIORITY", undefined);
+	const host: Host = { ...fileHost(tempDir()), memory: () => Infinity };
+	const runs = fileRuns(join(tempDir(), "runs"));
+	const failing = [process.execPath, "-e", "process.exit(3)"];
+	// A quick failure, such as a compile error, says nothing of how long the command takes.
+	expect(await gate(failing, { host, runs })).toBe(3);
+	expect(runs.read({ command: failing, cwd: process.cwd(), units: process.env.QUEST_UNITS })).toEqual([]);
+	const passing = [process.execPath, "-e", ""];
+	expect(await gate(passing, { host, runs })).toBe(0);
+	expect(runs.read({ command: passing, cwd: process.cwd(), units: process.env.QUEST_UNITS })).toHaveLength(1);
 });
 
 test("an outermost gate releases its slot as soon as its command ends", async () => {

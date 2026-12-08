@@ -286,11 +286,13 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.summary("Run a CPU-heavy command once the host has room for it")
 		.description(
 			"Wait for one of the host's slots, one per 3 CPUs or 3 GiB of usable memory (whichever is fewer, at " +
-				"least one), and for available memory of at least min(4 GiB, RAM/4); macOS reads no memory. A command " +
+				"least one), and for available memory of at least min(4 GiB, RAM/4) on top of that much for each command " +
+				"admitted in the last minute; macOS reads no memory. A command " +
 				"holds its slot until it exits, and the next waiting command starts within a quarter second. Waiting " +
 				"commands start first come, first served, except that QUEST_GATE_STAGE=finish, as work on an open PR " +
 				"sets, starts ahead of start work (the default) that has waited under 10 minutes. A command whose last " +
-				"8 runs in the last 7 days each took under 10 seconds skips the slots. Gate by CPU, not run time: leave " +
+				"8 recorded runs in the last 7 days each took under 10 seconds skips the slots and the queue, as a priority " +
+				"command does. Gate by CPU, not run time: leave " +
 				"model calls, such as quest review, long-running servers, and quick tools such as formatters out of the " +
 				"gate. Nested gate calls run immediately and only have a deadline if given --timeout. Limits come from " +
 				"the host; there is no configuration.\n\n" +
@@ -1743,7 +1745,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"The agent CLI runs from its absolute path on PATH, never from the worktree; on native Windows " +
 				"a batch shim such as npm's claude.cmd runs through System32's cmd.exe, and stop ends the agent's process tree at once.\n\n" +
 				"The agent runs in <worktree> with the user's environment minus every CLAUDE* (except CLAUDE_CONFIG_DIR), " +
-				"ANTHROPIC*, CODEX_* (except CODEX_HOME), ANTIGRAVITY_*, AGY_*, OP_*, OPENAI_API_KEY, QUEST_GATE_ADMITTED, QUEST_GATE_PRIORITY, " +
+				"ANTHROPIC*, CODEX_* (except CODEX_HOME), ANTIGRAVITY_*, AGY_*, OP_*, OPENAI_API_KEY, QUEST_GATE_ADMITTED, QUEST_GATE_PRIORITY, QUEST_GATE_STAGE, " +
 				"and MBX_SCHEDULER_PRIORITY when QUEST_GATE_PRIORITY=1, so it uses the CLI's stored login rather than the coordinating session's.\n\n" +
 				"A queued turn first waits until the host can carry the agent, as agent admit describes, " +
 				"before claiming the worktree; stop ends it while it waits.\n\n" +

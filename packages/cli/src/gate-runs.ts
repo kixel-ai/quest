@@ -5,7 +5,7 @@ import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "no
 import { homedir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 
-/** How many of a command's latest runs it keeps; it is light only while every one of them was. */
+/** How many of a command's latest runs it keeps; it is light only once it has this many, each short. */
 export const RECENT_RUNS = 8;
 
 /** How long a recorded run counts; a command run less often than this waits for a slot again. */
@@ -80,8 +80,8 @@ function readRuns(file: string, now: number): Run[] {
 
 /** One user's recorded command run times. */
 export interface Runs {
-	/** The longest of `work`'s recent runs in milliseconds, or undefined when none is recorded. */
-	read(work: Work): number | undefined;
+	/** How long each of `work`'s recent runs took in milliseconds, oldest first. */
+	read(work: Work): number[];
 	/** Record a run of `work` that took `ms`, keeping only the latest RECENT_RUNS. */
 	record(work: Work, ms: number): void;
 }
@@ -90,8 +90,7 @@ export interface Runs {
 export function fileRuns(directory = runsDirectory(), now = Date.now): Runs {
 	return {
 		read(work) {
-			const runs = readRuns(runFile(directory, work), now());
-			return runs.length === 0 ? undefined : Math.max(...runs.map((run) => run.ms));
+			return readRuns(runFile(directory, work), now()).map((run) => run.ms);
 		},
 		record(work, ms) {
 			const file = runFile(directory, work);
@@ -106,7 +105,7 @@ export function fileRuns(directory = runsDirectory(), now = Date.now): Runs {
 	};
 }
 
-/** Whether a command whose recent runs took at most `longest` is light: known, and every recent run under LIGHT_MS. */
-export function light(longest: number | undefined): boolean {
-	return longest !== undefined && longest < LIGHT_MS;
+/** Whether a command whose recent runs took `runs` is light: RECENT_RUNS of them, each under LIGHT_MS. */
+export function light(runs: number[]): boolean {
+	return runs.length >= RECENT_RUNS && runs.every((ms) => ms < LIGHT_MS);
 }

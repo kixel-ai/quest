@@ -41,7 +41,7 @@ import { runs } from "./program";
 import { envSessions, logWait } from "./waits";
 import { cgroupMetrics, measuredRun, questScope, startTime, subgroup, systemdScopes } from "./supervise";
 import { DEFAULT_TIMEOUT, EXPIRED, gateLifetime } from "./gate-lifetime";
-import { fileRuns, light, type Runs, type Work } from "./gate-runs";
+import { fileRuns, LIGHT_MS, light, type Runs, type Work } from "./gate-runs";
 
 /** Which callers go first among those waiting for a slot: `finish` (open PR work) before `start` (everything else). */
 export type Tier = "finish" | "start";
@@ -108,8 +108,14 @@ export const POLL_MS = 250;
  */
 export const STARVE_MS = 10 * 60_000;
 
-/** How long a queued place whose gate's start is unknown lasts without a refresh (see `admit`). */
+/** How long an entry whose gate's start is unknown lasts without a refresh (see `admit` and `hold`). */
 export const REFRESH_MS = 60_000;
+
+/**
+ * How long a new admission claims one command's memory on top of what available memory shows, which takes about
+ * this long to reflect a starting command, so a burst cannot all start on one reading.
+ */
+export const RAMP_MS = 60_000;
 
 /** The memory one gated build or test stack is assumed to need. */
 export const COMMAND_MEMORY = 4 * 2 ** 30;
@@ -422,6 +428,9 @@ function remove(file: string) {
  */
 const DRAFT_MS = 60_000;
 
+/** How long a caller reuses systemd's answer for the cap of a `background.slice` that has no cgroup yet. */
+const SLICE_MS = 5000;
+
 /**
  * The ledger is a directory of numbered versions, each the JSON list of entries. A caller publishes version N + 1 by
  * linking a complete draft to that name, which only one caller can create. No lock is held, so a caller that dies at
@@ -440,28 +449,39 @@ export function fileHost(directory: string, now = Date.now, uid?: number): Host 
 		}
 		return names.reduce((max, name) => (/^\d+$/.test(name) ? Math.max(max, Number(name)) : max), 0);
 	};
+	// Each waiting caller checks every entry's gate per poll, and macOS reads a start only by running `ps`, so a
+	// process ID whose start matched once is only checked for being alive after that, while the ledger still names it.
+	const started = new Map<number, string>();
 	const ledger = (): Ledger => {
 		for (;;) {
 			const version = latest();
 			if (version === 0) return { version, admissions: [] };
+			let admissions: Admission[];
 			try {
-				return { version, admissions: parse(readFileSync(path(version), "utf8")) };
+				admissions = parse(readFileSync(path(version), "utf8"));
 			} catch (error) {
 				// Superseded and pruned since the listing: gone, or on Windows refusing reads while it is removed.
 				if (latest() === version) throw error;
+				continue;
 			}
+			const named = new Set(admissions.map(({ pid }) => pid));
+			for (const pid of started.keys()) if (!named.has(pid)) started.delete(pid);
+			return { version, admissions };
 		}
 	};
-	// Each waiting caller checks every entry's gate per poll, and macOS reads a start only by running `ps`, so a
-	// process ID whose start matched once is only checked for being alive after that.
-	const started = new Map<number, string>();
+	// A slice with no cgroup yet is asked of systemd, which a waiting caller would otherwise spawn at every poll.
+	let shown: { at: number; text: string } | undefined;
+	const show = (user: number) => {
+		if (shown === undefined || shown.at <= now() - SLICE_MS) shown = { at: now(), text: showSlice(user) };
+		return shown.text;
+	};
 	return {
 		// macOS counts reclaimable cache as used, so its memory is not gated.
 		memory: () =>
 			process.platform === "darwin"
 				? Infinity
 				: process.platform === "linux"
-					? linuxMemory({ uid }).available
+					? linuxMemory({ uid, show }).available
 					: process.availableMemory(),
 		now,
 		running(admission) {
@@ -520,14 +540,12 @@ export function fileHost(directory: string, now = Date.now, uid?: number): Host 
 }
 
 /**
- * The entries of `ledger` that still hold their place at `now`: each whose gate still runs, and for a queued caller
- * whose gate's start is unknown, only while refreshed within REFRESH_MS, since a reused process ID could pass for it.
+ * The entries of `ledger` that still hold their place at `now`: each whose gate still runs, and for one whose gate's
+ * start is unknown, only while refreshed within REFRESH_MS, since a reused process ID could pass for it.
  */
 function live(host: Host, ledger: Ledger, now: number): Admission[] {
 	return ledger.admissions.filter(
-		(entry) =>
-			host.running(entry) &&
-			(entry.queued === undefined || entry.start !== undefined || (entry.seen ?? entry.at) > now - REFRESH_MS),
+		(entry) => host.running(entry) && (entry.start !== undefined || (entry.seen ?? entry.at) > now - REFRESH_MS),
 	);
 }
 
@@ -558,6 +576,27 @@ export function release(host: Host, id: string): void {
 			return;
 }
 
+/**
+ * Until `signal` aborts, keep entry `id` of a gate whose start is unknown, as on Windows, from expiring (see `live`):
+ * refresh its `seen` every REFRESH_MS / 2.
+ */
+export async function hold(host: Host, id: string, signal: AbortSignal): Promise<void> {
+	for (;;) {
+		try {
+			await host.sleep(REFRESH_MS / 2, signal);
+		} catch (error) {
+			if (signal.aborted) return;
+			throw error;
+		}
+		for (let ledger = host.ledger(); ; ledger = host.ledger()) {
+			const now = host.now();
+			if (!ledger.admissions.some((entry) => entry.id === id)) return;
+			const refreshed = ledger.admissions.map((entry) => (entry.id === id ? { ...entry, seen: now } : entry));
+			if (host.publish(ledger, refreshed)) break;
+		}
+	}
+}
+
 /** How `admit` waits for one caller. */
 export interface AdmitOptions {
 	/** Told each time the caller waits, with what holds it. */
@@ -575,14 +614,15 @@ export interface AdmitOptions {
  * A caller records its place in the queue when it starts waiting. Waiting callers start in rank order: every `finish`
  * caller before any `start` caller, except that a `start` caller ranks STARVE_MS after its arrival, so it never waits
  * behind finish work that arrived more than that after it. A caller starts once the slots the running commands leave
- * free cover it and every caller ranked ahead, and the host's available memory is at least `limits.memory`.
+ * free cover it and every caller ranked ahead, and the host's available memory is at least `limits.memory` on top of
+ * that much for each running command admitted in the last RAMP_MS, whose memory may not show yet.
  *
  * A `priority` caller takes no place and ignores the slot cap, waiting only for memory, while its admission still
  * takes a slot from everyone else's count. It is for work whose own runner bounds it, such as a check that lands PRs.
  *
  * A place lasts until its caller is admitted, cancelled, or its gate ends; one whose gate's start time is unknown, as
  * on Windows, could pass for a reused process ID, so its caller refreshes it, and it frees REFRESH_MS after the last
- * refresh.
+ * refresh. Such a gate's admission is refreshed the same way while its command runs (see `hold`).
  *
  * Each caller decides against the newest ledger and publishes atomically, so concurrent callers never exceed the
  * slots. There is no admission timeout. Resolves with the admission's id and what it waited on.
@@ -603,21 +643,27 @@ export async function admit(
 		const now = host.now();
 		const present = live(host, ledger, now);
 		const mine = present.find((entry) => entry.id === id);
+		// Admitted already, as when its publish read back a newer version another caller had built on it.
+		if (mine !== undefined && mine.queued === undefined) return true;
 		const others = present.filter((entry) => entry !== mine);
-		if (
-			!priority &&
-			(mine === undefined || (mine.start === undefined && (mine.seen ?? mine.at) <= now - REFRESH_MS / 2))
-		) {
+		const refresh =
+			mine !== undefined && mine.start === undefined && (mine.seen ?? mine.at) <= now - REFRESH_MS / 2;
+		if (!priority && (mine === undefined || refresh)) {
 			// Take a place at the back, or refresh one that would otherwise expire where it stands.
 			const place: Admission = mine ? { ...mine, seen: now } : { id, at: now, ...self, queued: tier };
 			host.publish(ledger, mine ? present.map((entry) => (entry === mine ? place : entry)) : [...present, place]);
 			return false;
 		}
-		const admitted = others.filter((entry) => entry.queued === undefined).length;
+		const admitted = others.filter((entry) => entry.queued === undefined);
+		const starting = admitted.filter((entry) => entry.at > now - RAMP_MS).length;
 		// Ranked in the ledger's own order, so every caller breaks ties alike.
 		const ahead = mine === undefined ? 0 : queue(present).indexOf(mine);
 		const reason: Waiting | null =
-			!priority && ahead >= limits.slots - admitted ? "queue" : host.memory() < limits.memory ? "memory" : null;
+			!priority && ahead >= limits.slots - admitted.length
+				? "queue"
+				: host.memory() - starting * limits.memory < limits.memory
+					? "memory"
+					: null;
 		if (reason === null) return host.publish(ledger, [...others, { id, at: host.now(), ...self }]);
 		waiting?.(reason);
 		await host.sleep(POLL_MS, signal);
@@ -1023,11 +1069,7 @@ interface Observed {
 	resources?: Partial<CommandMetrics>;
 }
 
-/**
- * Run from the CLI. A failure to measure the command is fatal even when the command succeeded,
- * since every other gate on the host relies on that accounting; a cancelled command still
- * reports its cancellation.
- */
+/** Run from the CLI. A cancelled command reports its cancellation. */
 export async function gate(command: string[], options: GateOptions = {}): Promise<number> {
 	const outermost = process.env[ADMITTED] !== "1";
 	const started = Date.now();
@@ -1135,9 +1177,7 @@ export async function gate(command: string[], options: GateOptions = {}): Promis
 	}
 }
 
-/**
- * Admit the command unless nested or light (see gate-runs.ts), then run it, noting what the logs need in `observed`.
- */
+/** Admit the command unless nested, then run it, noting what the logs need in `observed`. */
 async function gated(
 	command: string[],
 	options: GateOptions,
@@ -1152,9 +1192,11 @@ async function gated(
 	// Read now: the command may remove its own directory.
 	const work: Work = { command, cwd: process.cwd(), units: process.env.QUEST_UNITS };
 	const history = outermost ? (options.runs ?? fileRuns()) : undefined;
-	const tier = outermost ? stageTier() : undefined;
 	// A nested invocation executes inside the already admitted command.
-	if (history !== undefined && !light(advisory(() => history.read(work)))) {
+	if (history !== undefined) {
+		const tier = stageTier();
+		// A light command skips the slots and the queue as a priority one does, still needing memory and counting.
+		const priority = process.env[PRIORITY] === "1" || light(advisory(() => history.read(work)) ?? []);
 		const shown = new Set<Waiting>();
 		try {
 			const notice = (reason: Waiting) => {
@@ -1166,24 +1208,29 @@ async function gated(
 			const user = sliceUser(unit);
 			const host = options.host ?? fileHost(claimDirectory(), Date.now, user);
 			const limits = hostLimits(undefined, usableMemory(user));
-			const { id, waited } = await admit(limits, host, cancel.signal, {
-				waiting: notice,
-				priority: process.env[PRIORITY] === "1",
-				tier,
-			});
+			const { id, waited } = await admit(limits, host, cancel.signal, { waiting: notice, priority, tier });
 			admitted = { host, id };
+			observed.admitted = Date.now();
 			observed.waited = waited;
 		} catch (error) {
 			if (cancel.signal.aborted) return cancelled(cancel.signal);
 			throw error;
 		}
 	}
-	if (outermost) observed.admitted = Date.now();
 	startDeadline(options.timeout ?? (outermost ? DEFAULT_TIMEOUT : undefined));
 	if (cancel.signal.aborted) {
 		if (admitted !== undefined) release(admitted.host, admitted.id);
 		return cancelled(cancel.signal);
 	}
+	// A gate whose start no other gate can read, as on Windows, keeps refreshing its admission instead.
+	const holding = new AbortController();
+	const held =
+		admitted !== undefined && processStart(process.pid) === undefined
+			? hold(admitted.host, admitted.id, holding.signal).then(
+					() => undefined,
+					(error: unknown) => ({ error }),
+				)
+			: undefined;
 	const env: NodeJS.ProcessEnv = { ...process.env, [ADMITTED]: "1" };
 	// mbx otherwise takes its configured priority, which agents' hosts may lower.
 	if (process.env[PRIORITY] === "1") env.MBX_SCHEDULER_PRIORITY ??= "normal";
@@ -1200,13 +1247,19 @@ async function gated(
 				: undefined,
 		);
 	} finally {
+		holding.abort();
 		// The next caller starts now, not once this gate has logged the run and exited.
 		if (admitted !== undefined) release(admitted.host, admitted.id);
 		if ("cpu" in run) observed.cpu = run.cpu();
 	}
+	const failed = await held;
+	// A run that succeeded, or took at least LIGHT_MS however it ended, shows how long the command takes; a short
+	// failure or cancellation may have stopped before the command's real work.
+	const ran = observed.admitted === undefined ? undefined : Date.now() - observed.admitted;
+	if (history !== undefined && ran !== undefined && ((result === 0 && !cancel.signal.aborted) || ran >= LIGHT_MS))
+		advisory(() => history.record(work, ran));
 	if (cancel.signal.aborted) return cancel.signal.reason === EXPIRED ? 124 : cancelled(cancel.signal);
-	// A cancelled run says nothing of how long the command takes, so only one that ran its course teaches the next one.
-	if (history !== undefined) advisory(() => history.record(work, Date.now() - observed.admitted!));
+	if (failed) throw failed.error;
 	return result;
 }
 
