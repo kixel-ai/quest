@@ -113,9 +113,11 @@ async function storage(request: Request, url: URL): Promise<Response> {
 		if (source !== null) {
 			expect(source).toBe(url.pathname);
 			const stored = objects.get(source);
-			expect(stored).toBeDefined();
+			if (stored === undefined) {
+				return new Response("<Error><Code>NoSuchKey</Code></Error>", { status: 404 });
+			}
 			// B2 stores a copy as a new upload.
-			if (stored) stored.modified = NOW;
+			stored.modified = NOW;
 			copied.push(source);
 			return new Response("<CopyObjectResult><ETag>etag</ETag></CopyObjectResult>");
 		}
@@ -137,7 +139,11 @@ async function storage(request: Request, url: URL): Promise<Response> {
 		const end = Math.min(range[2] === "" ? Number.POSITIVE_INFINITY : Number(range[2]), found.body.length - 1);
 		return new Response(found.body.slice(start, end + 1), {
 			status: 206,
-			headers: { "Content-Range": `bytes ${start}-${end}/${found.body.length}`, ETag: '"etag"' },
+			headers: {
+				"Content-Range": `bytes ${start}-${end}/${found.body.length}`,
+				ETag: '"etag"',
+				...(found.modified === null ? {} : { "Last-Modified": new Date(found.modified ?? NOW).toUTCString() }),
+			},
 		});
 	}
 	return new Response(request.method === "HEAD" ? null : found.body, {
@@ -447,7 +453,7 @@ test("Nix slices warm edge hits and refills entries kept without an ETag", async
 	expect(await (await caches.default.match(edge))?.text()).toBe(body);
 });
 
-test("Nix verifies the owner, presigns NARs, signs narinfos, and refreshes both objects", async () => {
+test("Nix verifies the owner, presigns NARs, signs narinfos, and leaves a just-uploaded pair as is on refresh", async () => {
 	const upload = { cache: "public-ci", nars: [NAR] };
 	const push = `${NIX}/push`;
 	expect((await post(`${push}/upload`, upload, await token({ repository_owner_id: "999" }))).status).toBe(403);
@@ -482,13 +488,13 @@ test.each([
 	["a narinfo with no upload time", NOW, null, [NAR, NARINFO]],
 ] as const)(
 	"Nix refresh of %s copies the NAR, then the narinfo, only when either is over 7 days old",
-	async (_, nar, info, keys) => {
+	async (_, nar, info, copies) => {
 		objects.set(`/nix-public-ci/${NAR}`, { body: NAR_BODY, modified: nar });
 		objects.set(`/nix-public-ci/${NARINFO}`, { body: narinfo, modified: info });
 		const res = await post(`${NIX}/push/refresh`, { hashes: [HASH] }, await token());
 		expect(await res.json()).toEqual({ hashes: { [HASH]: "refreshed" } });
-		expect(copied).toEqual(keys.map((key) => `/nix-public-ci/${key}`));
-		for (const key of keys) expect(objects.get(`/nix-public-ci/${key}`)?.modified).toBe(NOW);
+		expect(copied).toEqual(copies.map((key) => `/nix-public-ci/${key}`));
+		for (const key of copies) expect(objects.get(`/nix-public-ci/${key}`)?.modified).toBe(NOW);
 	},
 );
 
@@ -505,6 +511,11 @@ test("Nix refresh answers release-only paths and names paths whose CI NAR or nar
 		error: "The cache no longer holds these paths; push them anew.",
 		missing: [HASH, gone],
 	});
+	expect(copied).toEqual([]);
+	// A fresh narinfo whose NAR is gone, which the probe finds before any copy.
+	objects.set(`/nix-public-ci/${NARINFO}`, { body: narinfo });
+	const fresh = await post(push, { hashes: [HASH] }, await token());
+	expect(await fresh.json()).toMatchObject({ missing: [HASH] });
 	expect(copied).toEqual([]);
 
 	const release = await post(push, { hashes: [other] }, await token());

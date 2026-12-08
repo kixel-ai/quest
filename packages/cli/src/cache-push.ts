@@ -61,7 +61,7 @@ export interface PushIO {
 export const RESEND_DELAYS = [1000, 5000];
 
 /**
- * Store path hashes per `/push/missing` or `/push/refresh`. The Worker makes up to four B2 calls per path, six at a
+ * Store path hashes per `/push/missing` or `/push/refresh`. The Worker makes up to three B2 calls per path, six at a
  * time and about a second each, so a batch of 100 answers in about a minute, well inside Bun's five-minute fetch
  * timeout, where its bound of 1000 took longer.
  */
@@ -499,7 +499,7 @@ export async function push(root: string, io: PushIO): Promise<void> {
 		if (cache === "public-ci" && missing.size < closure.length) {
 			const reused = closure.map((info) => hashOf(info.path)).filter((hash) => !missing.has(hash));
 			const { refreshed, release } = await refresh(io, token, reused);
-			io.stderr(`quest: refreshed ${refreshed} reused paths, ${release} held by a release\n`);
+			io.stderr(`quest: kept ${refreshed} reused paths, ${release} held by a release\n`);
 		}
 		io.stderr(`quest: pushed ${pending.length} paths to ${cache}\n`);
 	} finally {
