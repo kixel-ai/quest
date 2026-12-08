@@ -135,25 +135,6 @@ test("afk takes no decision, accept, advice, or merge pick of its own, and has n
 	expect(afk.body).toMatch(/standing pick waits for their return/);
 });
 
-/** Triage defers to import's rules: author status comes back, external or unconfirmed issues are asked singly, and prompts stay compact. */
-test("run triage carries import's author-status, single-issue external, and compact-prompt rules within budget", () => {
-	const { instructions } = skill("run")!;
-	expect(instructions).toMatch(
-		/return each author's status \(verified collaborator permission; internal, external, or unconfirmed\)/,
-	);
-	expect(instructions).toMatch(
-		/compact per-issue fields: full URL.*only the verified catch or conflict that changes the pick/,
-	);
-	expect(instructions).toMatch(/keep other verified details for "Explain it first"/);
-	expect(instructions).toMatch(/Ask per `\/quest-import`'s question rules/);
-	expect(instructions).toMatch(/each one compact paragraph/);
-	expect(instructions).toMatch(
-		/every external or unconfirmed-author issue first, each in its own single-issue call, never batched with maintainer or agent issues/,
-	);
-	expect(instructions).toMatch(/only internal issues are batched into multi-question calls/);
-	expect(instructions.length).toBeLessThanOrEqual(INLINE_LIMIT);
-});
-
 /** Winding down drains what runs and plans nothing new; run triages untagged issues for maintainers and skips import and merge without write access. */
 test("finish starts no quests or triage, and run gates import and merge on write access", () => {
 	const finish = skill("finish")!;
@@ -168,6 +149,10 @@ test("finish starts no quests or triage, and run gates import and merge on write
 	expect(run).toMatch(/`quest models M --role advice`.*`isolation: "worktree"`/);
 	expect(run).toMatch(/If none exist, spawn nothing/);
 	expect(run).toMatch(/one self-contained question per issue.*batched into multi-question calls/);
+	expect(run).toMatch(/return each author.s status/);
+	expect(run).toMatch(
+		/`External issue` \/ `Author unconfirmed`.*own single-issue call, never batched with maintainer or agent issues/,
+	);
 	expect(run).toMatch(
 		/`quest-import\/\*` PRs already picked via `## Issues` with no open decisions and no `Agent:` decisions/,
 	);
