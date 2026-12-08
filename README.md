@@ -323,12 +323,13 @@ body.
 
 `quest waiting` lists every item from both, the maintainer's first, then by
 milestone and the same downstream impact `quest unblocked` counts; a draft
-ranks as the quest its branch carries. Each line gives the dependents, whether
-the quest is otherwise ready or still blocked, its path or the draft's URL, and
+ranks as the quest its branch carries. Each line gives the dependents, the
+blocked quests the quest's own waits hold back alone and jointly with other
+waits, whether the quest is otherwise ready or still blocked, its path or the draft's URL, and
 the item with a decision's choices; `--maintainer` keeps only the
 maintainer's, `--no-pc` drops the `Maintainer (PC):` ones for a session away
-from your computers, and `--json` prints `{path, pr, dependents, ready, waits,
-problems}` objects, `problems` listing a draft's malformed choice lists as
+from your computers, and `--json` prints `{path, pr, dependents, ready, gates, waits,
+problems}` objects, `gates` being `{alone, jointly}`, `problems` listing a draft's malformed choice lists as
 `{line, message}`. Each wait is `{line, party, kind, text}`: a decision adds `choices:
 [{label, description, recommended}]` and leaves its choice list out of `text`,
 and an action adds `pc`. A draft's item that names no party is the
@@ -337,7 +338,11 @@ malformed choice list reads as prose with a warning, keeping `pc: true`
 under `Maintainer (PC):` so `--no-pc` still drops it. Drafts come from
 the upstream's open PRs, found as for `unblocked --unclaimed`; without the
 remote, off GitHub, or when GitHub cannot be read, it lists the tree's items
-and warns that drafts were skipped. `/quest-run` walks you through them.
+and warns that drafts were skipped. `quest unblocked` names each such gating
+wait on stderr: a dependent counts when nothing but ready, waiting quests stand
+behind its `## Required` links and it waits on nothing itself, so clearing
+those waits, or relaxing its links to `## Related`, starts it. `/quest-run`
+walks you through them.
 
 `quest waiting --check` also flags stale references, reading each item's
 text (a decision's question, not its choices) and link destinations: GitHub PRs

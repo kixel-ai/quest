@@ -1,7 +1,19 @@
 // Rank ready work without mistaking epic membership for downstream work.
 
 import { handBackItems } from "./claim";
-import { type Doc, branchQuest, children, gates, permanent } from "./doc";
+import {
+	type Doc,
+	SCHEDULED,
+	ancestors,
+	branchQuest,
+	children,
+	entries,
+	gates,
+	holds,
+	isEpic,
+	pending,
+	permanent,
+} from "./doc";
 import type { Repository } from "./forge";
 import { type Evidence, type Ref, references } from "./liveness";
 import { parked, ready, treeOrder } from "./ready";
@@ -95,6 +107,68 @@ export function unblocked(docs: Doc[], today: string): RankedQuest[] {
 		.sort((a, b) => rank.priority(a.path) - rank.priority(b.path) || b.dependents - a.dependents);
 }
 
+/** The blocked quests one document's `## Waiting` section holds back. */
+export interface Gate {
+	/** Quests that clearing this section's waits alone would make ready. */
+	alone: number;
+	/** Quests that wait only on this section and other `## Waiting` sections together. */
+	jointly: number;
+}
+
+/**
+ * Every document whose own `## Waiting` section holds back a blocked quest
+ * that nothing but waits stands in front of, in tree order. A blocker counts
+ * as a wait when it is ready but it or an epic above it waits; such a quest is
+ * treated as done once its waits clear. A dependent counts when it is blocked
+ * only by `Required` entries whose open quests are all such waits, with no
+ * `Parked` item, future `Scheduled` date, or `## Waiting` item of its own or on
+ * an epic above it; it counts `alone` for the one section holding all of those
+ * waits, else `jointly` for each. An epic blocker's own README is not counted
+ * as work while it holds quests. Validates the tree first, as `unblocked` does.
+ */
+export function gating(docs: Doc[], today: string): ({ path: string } & Gate)[] {
+	ranking(docs);
+	const byPath = new Map(docs.map((doc) => [doc.path, doc]));
+	const startable = new Set(ready(docs, today));
+	const own = (doc: Doc) => waitItems(doc).length > 0;
+	// The sections whose waits hold `path` back, or null when other work does.
+	const holders = (path: string): string[] | null => {
+		const doc = byPath.get(path)!;
+		if (!startable.has(path)) return null;
+		const found = [doc, ...ancestors(docs, path)].filter(own).map((d) => d.path);
+		return found.length > 0 ? found : null;
+	};
+	const counts = new Map<string, Gate>();
+	for (const doc of docs) {
+		if (isEpic(docs, doc) || startable.has(doc.path) || parked(docs, doc)) continue;
+		const above = [doc, ...ancestors(docs, doc.path)];
+		if (above.some((d) => own(d) || entries(d, SCHEDULED).some((entry) => pending(entry, today)))) continue;
+		const sections = new Set<string>();
+		const blocked = gates(docs, doc).some((target) => {
+			const epic = byPath.get(target)!;
+			const open = isEpic(docs, epic)
+				? docs.filter((d) => holds(target, d.path) && !isEpic(docs, d)).map((d) => d.path)
+				: [target];
+			return open.some((path) => {
+				const found = holders(path);
+				found?.forEach((section) => sections.add(section));
+				return found === null;
+			});
+		});
+		if (blocked || sections.size === 0) continue;
+		for (const section of sections) {
+			const gate = counts.get(section) ?? { alone: 0, jointly: 0 };
+			if (sections.size === 1) gate.alone++;
+			else gate.jointly++;
+			counts.set(section, gate);
+		}
+	}
+	return treeOrder(docs).flatMap((path) => {
+		const gate = counts.get(path);
+		return gate === undefined ? [] : [{ path, ...gate }];
+	});
+}
+
 /** An open draft PR, as `quest waiting` reads its hand-back. */
 export interface Draft {
 	url: string;
@@ -113,6 +187,8 @@ export interface WaitingQuest {
 	dependents: number;
 	/** No `Required` entry, `Parked` item, or future `Scheduled` date remains on it or an epic above it, so clearing its waits lets the work go on. */
 	ready: boolean;
+	/** The blocked quests its own `## Waiting` section holds back, as `gating` counts them. */
+	gates: Gate;
 	waits: CheckedWait[];
 	/** A draft's malformed choice lists, which made their items prose; a quest's are `quest check`'s, so it has none. */
 	problems: WaitProblem[];
@@ -162,6 +238,7 @@ export function waiting(docs: Doc[], today: string, options: WaitingOptions = {}
 	const maintainer = (quest: WaitingQuest) => (quest.waits.some(onMaintainer) ? 0 : 1);
 	const priority = (quest: WaitingQuest) => (quest.path === null ? Infinity : rank.priority(quest.path));
 	const byPath = new Map(docs.map((doc) => [doc.path, doc]));
+	const gated = new Map(gating(docs, today).map(({ path, ...gate }) => [path, gate]));
 	type Listed = WaitingQuest & { items: WaitItem[] };
 	const entry = (path: string | null, pr: string | null, found: WaitItem[]): Listed => {
 		const items = found.filter(kept);
@@ -170,6 +247,8 @@ export function waiting(docs: Doc[], today: string, options: WaitingOptions = {}
 			pr,
 			dependents: path === null ? 0 : rank.impact(path),
 			ready: path === null || startable.has(path),
+			// A draft's hand-back holds back what its quest does.
+			gates: (path === null ? undefined : gated.get(path)) ?? { alone: 0, jointly: 0 },
 			waits: items.map((item) => item.wait),
 			problems: items.flatMap((item) => item.problems),
 			items,

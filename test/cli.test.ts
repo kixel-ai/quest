@@ -59,15 +59,15 @@ test("waiting lists the maintainer's items first, one per line, and says drafts 
 	expect(await tree.exec("waiting")).toEqual({
 		code: 0,
 		stdout:
-			"0\tblocked\tquest/m0/epic/two.md\tMaintainer: pick a name. Choices: Foo (Recommended) - short; Bar\n" +
-			"0\tblocked\tquest/m0/epic/two.md\tMaintainer (PC): log in.\n" +
-			"0\tblocked\tquest/m0/epic/two.md\tMaintainer (action): approve the install.\n" +
-			"1\tready\tquest/m0/epic/one.md\tmoq-dev/moq: a release carries the fix.\n",
+			"0\t0\t0\tblocked\tquest/m0/epic/two.md\tMaintainer: pick a name. Choices: Foo (Recommended) - short; Bar\n" +
+			"0\t0\t0\tblocked\tquest/m0/epic/two.md\tMaintainer (PC): log in.\n" +
+			"0\t0\t0\tblocked\tquest/m0/epic/two.md\tMaintainer (action): approve the install.\n" +
+			"1\t0\t0\tready\tquest/m0/epic/one.md\tmoq-dev/moq: a release carries the fix.\n",
 		stderr: "quest: no origin remote, so draft PRs were skipped\n",
 	});
 	expect((await tree.exec("waiting", "--maintainer", "--no-pc")).stdout).toBe(
-		"0\tblocked\tquest/m0/epic/two.md\tMaintainer: pick a name. Choices: Foo (Recommended) - short; Bar\n" +
-			"0\tblocked\tquest/m0/epic/two.md\tMaintainer (action): approve the install.\n",
+		"0\t0\t0\tblocked\tquest/m0/epic/two.md\tMaintainer: pick a name. Choices: Foo (Recommended) - short; Bar\n" +
+			"0\t0\t0\tblocked\tquest/m0/epic/two.md\tMaintainer (action): approve the install.\n",
 	);
 	expect(JSON.parse((await tree.exec("waiting", "--json", "--limit", "1")).stdout)).toEqual([
 		{
@@ -75,6 +75,7 @@ test("waiting lists the maintainer's items first, one per line, and says drafts 
 			pr: null,
 			dependents: 0,
 			ready: false,
+			gates: { alone: 0, jointly: 0 },
 			problems: [],
 			waits: [
 				{
@@ -199,6 +200,24 @@ test("a document that is not UTF-8 is an error", () => {
 	const out = tree.run("check");
 	expect(out.code).toBe(1);
 	expect(out.stderr).toMatch(/^quest: reading quest\/m0\/epic\/one\.md: /);
+});
+
+test("a wait that alone holds back a quest is named on unblocked's stderr and counted by waiting", async () => {
+	const tree = Tree.baseline().append("quest/m0/epic/one.md", "\n## Waiting\n\n- moq-dev/moq: a release ships.\n");
+	expect(tree.run("unblocked")).toEqual({
+		code: 0,
+		stdout: "",
+		stderr:
+			"quest: quest/m0/epic/one.md: its waits hold back 1 blocked quest(s) alone and 0 jointly with other waits; " +
+			"clear them, or ask whether those quests' ## Required links should become ## Related\n",
+	});
+	expect(tree.run("unblocked", "--json").stderr).toBe(tree.run("unblocked").stderr);
+	expect((await tree.exec("waiting")).stdout).toBe(
+		"1\t1\t0\tready\tquest/m0/epic/one.md\tmoq-dev/moq: a release ships.\n",
+	);
+	expect(JSON.parse((await tree.exec("waiting", "--json")).stdout)).toMatchObject([
+		{ path: "quest/m0/epic/one.md", dependents: 1, ready: true, gates: { alone: 1, jointly: 0 } },
+	]);
 });
 
 test("unblocked prints ranked counts and paths, with deterministic JSON and a limit", () => {

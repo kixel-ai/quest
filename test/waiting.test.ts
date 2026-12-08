@@ -10,6 +10,7 @@ import {
 	parse,
 	readWait,
 	standingWaits,
+	gating,
 	unblocked,
 	waiting,
 	waitLine,
@@ -310,6 +311,7 @@ test("lists the maintainer's waits first, then by milestone and impact", () => {
 			pr: null,
 			dependents: 0,
 			ready: true,
+			gates: { alone: 0, jointly: 0 },
 			waits: [
 				{ line: 9, party: "Maintainer", kind: "prose", text: "pick a provider." },
 				{ line: 10, party: "Hetzner", kind: "prose", text: "verify the account." },
@@ -321,6 +323,7 @@ test("lists the maintainer's waits first, then by milestone and impact", () => {
 			pr: null,
 			dependents: 1,
 			ready: true,
+			gates: { alone: 1, jointly: 0 },
 			waits: [{ line: 9, party: "moq-dev/moq", kind: "prose", text: "a release." }],
 			problems: [],
 		},
@@ -482,4 +485,66 @@ test("waiting omits parked work's items but keeps a draft handed back for it", (
 	// Unparking is deleting the section: the quest's own item is listed again.
 	const unparked = tree({ "parked.md": "\n## Waiting\n\n- Maintainer: pick one.\n" });
 	expect(waiting(unparked, TODAY).map((quest) => quest.path)).toEqual(["quest/m0/parked.md"]);
+});
+
+const req = (...paths: string[]) => `\n## Required\n\n${paths.map((p) => `- [${p}](/quest/${p})`).join("\n")}\n`;
+const wait = "\n## Waiting\n\n- moq-dev/moq: a release ships.\n";
+
+test("a wait-only quest alone gates each dependent nothing else blocks", () => {
+	const docs = tree({
+		"release.md": wait,
+		"a.md": req("m0/release.md"),
+		"b.md": req("m0/release.md"),
+		"c.md": req("m0/a.md"),
+	});
+	// c.md waits on a.md, unfinished code work, so the release does not gate it.
+	expect(gating(docs, TODAY)).toEqual([{ path: "quest/m0/release.md", alone: 2, jointly: 0 }]);
+	const listed = waiting(docs, TODAY);
+	expect(listed.map((quest) => [quest.path, quest.gates])).toEqual([
+		["quest/m0/release.md", { alone: 2, jointly: 0 }],
+	]);
+});
+
+test("an epic shrunk to wait-only children gates its dependents jointly", () => {
+	const docs = [
+		...tree({ "d.md": req("m0/epic/README.md") }),
+		parse("quest/m0/epic/README.md", "# Epic\n\n## Goal\n\nBoth.\n"),
+		parse("quest/m0/epic/one.md", `# [S] One\n\n## Goal\n\nOne.\n${wait}`),
+		parse("quest/m0/epic/two.md", `# [S] Two\n\n## Goal\n\nTwo.\n${wait}`),
+	];
+	expect(gating(docs, TODAY)).toEqual([
+		{ path: "quest/m0/epic/one.md", alone: 0, jointly: 1 },
+		{ path: "quest/m0/epic/two.md", alone: 0, jointly: 1 },
+	]);
+	// A wait on the epic itself holds both children, so it gates alone.
+	const held = docs.map((doc) =>
+		doc.path === "quest/m0/epic/README.md"
+			? parse(doc.path, `# Epic\n\n## Goal\n\nBoth.\n${wait}`)
+			: doc.path.startsWith("quest/m0/epic/")
+				? parse(doc.path, `# [S] X\n\n## Goal\n\nX.\n`)
+				: doc,
+	);
+	expect(gating(held, TODAY)).toEqual([{ path: "quest/m0/epic/README.md", alone: 1, jointly: 0 }]);
+});
+
+test("a dependent other work, its own wait, or parking holds back is not gated", () => {
+	const docs = tree({
+		"release.md": wait,
+		"code.md": "",
+		"both.md": req("m0/release.md", "m0/code.md"),
+		"own.md": req("m0/release.md") + wait,
+		"parked.md": `${req("m0/release.md")}\n## Parked\n\n- until later - not now\n`,
+		"later.md": `${req("m0/release.md")}\n## Scheduled\n\n- 2999-01-01 - not yet\n`,
+		"blocked.md": req("m0/code.md") + wait,
+	});
+	expect(gating(docs, TODAY)).toEqual([]);
+	expect(waiting(docs, TODAY).every((quest) => quest.gates.alone + quest.gates.jointly === 0)).toBe(true);
+});
+
+test("two separate waits jointly gate a dependent requiring both", () => {
+	const docs = tree({ "x.md": wait, "y.md": wait, "d.md": req("m0/x.md", "m0/y.md") });
+	expect(gating(docs, TODAY)).toEqual([
+		{ path: "quest/m0/x.md", alone: 0, jointly: 1 },
+		{ path: "quest/m0/y.md", alone: 0, jointly: 1 },
+	]);
 });
