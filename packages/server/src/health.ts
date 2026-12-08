@@ -81,7 +81,8 @@ export interface Health {
 					/** Other hosts seen in the last week, never degrading. */
 					informational: HostBeat[];
 			  }
-			| { ok: false; error: string };
+			/** A failed read degrades only when hosts are expected. */
+			| { ok: boolean; error: string };
 		webhookRedelivery:
 			| { ok: boolean; status: "unconfigured" | "pending" }
 			| {
@@ -203,7 +204,13 @@ async function cacheHitRate(readonly: Connection, signal: AbortSignal): Promise<
 		base_hits: string;
 	};
 	const [[remote], [host]] = await Promise.all([
-		select<Row>(readonly, `SELECT ${windows("lookups", "hits")} FROM task_cache_events WHERE ${range}`, {}, signal),
+		// Anonymous public lookups miss for reasons builds never see, as the `/ops` panels' default filter assumes.
+		select<Row>(
+			readonly,
+			`SELECT ${windows("lookups", "hits")} FROM task_cache_events WHERE authenticated AND ${range}`,
+			{},
+			signal,
+		),
 		// Hosts that opted in to metrics count one hit or miss per task unit.
 		select<Row>(
 			readonly,
@@ -264,7 +271,10 @@ export async function handleHealth(
 	});
 	const [clickhouse, beats, caches] = await Promise.all([
 		select(query.readonly, "SELECT 1", {}, signal).then(() => ({ ok: true as const }), failed),
-		heartbeats(query.readonly, config, threshold, at, signal).catch(failed),
+		heartbeats(query.readonly, config, threshold, at, signal).catch((error: unknown) => ({
+			...failed(error),
+			ok: config.expectedHosts.length === 0,
+		})),
 		cacheHitRate(query.readonly, signal).catch(failed),
 	]);
 	const checks: Health["checks"] = {

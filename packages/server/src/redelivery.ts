@@ -3,15 +3,24 @@ import { array, link, string } from "@kixel-ai/quest-core/github/client";
 /** How much of a sweep's error `/api/health` reports. */
 const ERROR_LIMIT = 500;
 
+/** What one sweep saw in its window and which retries GitHub refused. */
+export interface Sweep {
+	/** GUIDs with a failed attempt and no `OK` one, each queued for one new attempt. */
+	failed: string[];
+	/** GUIDs with an `OK` attempt. */
+	succeeded: string[];
+	refused: unknown[];
+}
+
 /**
- * Queue one new attempt per unsuccessful GUID since the last sweep, including failed retries, returning every GUID in
- * the window with a failed attempt and no `OK` one. A queued retry only enqueues, so its GUID stays unresolved until a
- * later sweep sees it succeed.
+ * Queue one new attempt per unsuccessful GUID since the last sweep, including failed retries. A queued retry only
+ * enqueues, so the caller keeps its GUID unresolved until a later sweep sees it succeed. Fails only when the listing
+ * does; refused retries are returned.
  */
 export async function redeliver(
 	request: (path: string, method: string) => Promise<Response>,
 	since: number,
-): Promise<string[]> {
+): Promise<Sweep> {
 	const failed = new Map<string, number>();
 	const succeeded = new Set<string>();
 	let path: string | undefined = "/app/hook/deliveries?per_page=100";
@@ -34,19 +43,18 @@ export async function redeliver(
 		}
 		path = older ? undefined : link(response, "next");
 	}
-	const unresolved = [...failed].filter(([guid]) => !succeeded.has(guid));
-	const failures: unknown[] = [];
-	for (const [guid, id] of unresolved) {
+	const outstanding = [...failed].filter(([guid]) => !succeeded.has(guid));
+	const refused: unknown[] = [];
+	for (const [guid, id] of outstanding) {
 		try {
 			const response = await request(`/app/hook/deliveries/${id}/attempts`, "POST");
 			await response.body?.cancel();
 			if (!response.ok) throw new Error(`retry delivery ${guid}: HTTP ${response.status}`);
 		} catch (error) {
-			failures.push(error);
+			refused.push(error);
 		}
 	}
-	if (failures.length) throw new AggregateError(failures, "GitHub refused redelivery attempts");
-	return unresolved.map(([guid]) => guid);
+	return { failed: outstanding.map(([guid]) => guid), succeeded: [...succeeded], refused };
 }
 
 /** The redelivery sweeps' latest outcome, as `/api/health` reports it. */
@@ -62,7 +70,7 @@ export type RedeliveryState =
 			/** Sweeps that failed in a row. */
 			failures: number;
 			error: string;
-			/** The unresolved GUIDs the last successful sweep saw. */
+			/** The unresolved GUIDs as of the last sweep whose listing succeeded. */
 			unresolved: string[];
 	  };
 
@@ -85,28 +93,26 @@ const summary = (error: unknown): string => {
 export function recovery(request: (path: string, method: string) => Promise<Response>): Recovery {
 	let since = 0;
 	let state: RedeliveryState = { status: "pending" };
-	let unresolved: string[] = [];
+	// Carried across sweeps: a GUID leaves only once a sweep sees it succeed, even if its failures fall out of the window.
+	const unresolved = new Set<string>();
 	let failures = 0;
 	async function sweep() {
 		const start = Date.now();
 		const sweptAt = new Date(start).toISOString();
 		try {
-			unresolved = await redeliver(request, since);
-			failures = 0;
-			state = { status: "ok", sweptAt, unresolved };
+			const { failed, succeeded, refused } = await redeliver(request, since);
+			for (const guid of succeeded) unresolved.delete(guid);
+			for (const guid of failed) unresolved.add(guid);
 			// Overlap the next window past GitHub's 10 s delivery timeout and clock skew, so an attempt still in flight
 			// when this sweep listed is seen next time; a GUID that since succeeded is skipped.
 			since = start - 300_000;
+			if (refused.length) throw new AggregateError(refused, "GitHub refused redelivery attempts");
+			failures = 0;
+			state = { status: "ok", sweptAt, unresolved: [...unresolved] };
 		} catch (error) {
 			console.error("GitHub redelivery sweep failed", error);
 			failures++;
-			state = {
-				status: "error",
-				sweptAt,
-				failures,
-				error: summary(error),
-				unresolved,
-			};
+			state = { status: "error", sweptAt, failures, error: summary(error), unresolved: [...unresolved] };
 		}
 	}
 	return {

@@ -138,10 +138,11 @@ test("webhook redelivery degrades on a failed sweep or an unresolved failure unt
 	const sweeps = recovery(async (_path, method) => {
 		if (method === "POST") {
 			retries++;
-			return new Response(null, { status: 202 });
+			return new Response(null, { status: refuse ? 502 : 202 });
 		}
 		return listing === 200 ? Response.json(deliveries) : new Response(null, { status: listing });
 	});
+	let refuse = false;
 	const handler = app({ redelivery: sweeps.state });
 	const check = async () => {
 		const response = await get(handler, "/api/health");
@@ -184,18 +185,41 @@ test("webhook redelivery degrades on a failed sweep or an unresolved failure unt
 		},
 	});
 
-	deliveries = [{ guid: "lost", id: 2, status: "OK", delivered_at }, ...deliveries];
+	// The retry has not run yet, so the window holds no attempt for the GUID, which stays unresolved.
+	deliveries = [];
 	await sweeps.sweep();
-	expect(retries).toBe(1);
+	expect(await check()).toMatchObject({ status: 503, redelivery: { status: "ok", unresolvedGuids: ["lost"] } });
+
+	// A refused retry fails the sweep but still records the GUID it found.
+	refuse = true;
+	deliveries = [{ guid: "other", id: 3, status: "Invalid HTTP Response: 500", delivered_at }];
+	await sweeps.sweep();
+	expect(await check()).toMatchObject({
+		status: 503,
+		redelivery: { status: "error", failures: 1, unresolvedGuids: ["lost", "other"] },
+	});
+
+	refuse = false;
+	deliveries = [
+		{ guid: "lost", id: 4, status: "OK", delivered_at },
+		{ guid: "other", id: 5, status: "OK", delivered_at },
+	];
+	await sweeps.sweep();
 	expect(await check()).toMatchObject({
 		status: 200,
-		redelivery: {
-			ok: true,
-			status: "ok",
-			unresolvedDeliveries: 0,
-			unresolvedGuids: [],
-		},
+		redelivery: { ok: true, status: "ok", unresolvedDeliveries: 0, unresolvedGuids: [] },
 	});
+});
+
+test("a failed heartbeat read degrades only when hosts are expected", async () => {
+	const broken = { ...readonly, database: "missing" };
+	// The ClickHouse ping needs no database, so only the table reads fail.
+	const body = async (expectedHosts: string[]) => {
+		const response = await get(app({ expectedHosts }, broken), "/api/health");
+		return (await response.json()) as Health;
+	};
+	expect((await body([])).checks.heartbeats).toMatchObject({ ok: true, error: expect.any(String) });
+	expect((await body(["always"])).checks.heartbeats).toMatchObject({ ok: false, error: expect.any(String) });
 });
 
 test("a sharp cache hit-rate drop degrades only above the minimum lookup floor", async () => {
@@ -221,6 +245,16 @@ test("a sharp cache hit-rate drop degrades only above the minimum lookup floor",
 				requests: remote[0],
 				lookups: remote[0],
 				hits: remote[1],
+			},
+			// Anonymous public misses never count.
+			{
+				hour: hour(HOUR),
+				repository: "r",
+				task: "t",
+				authenticated: false,
+				requests: 999,
+				lookups: 999,
+				hits: 0,
 			},
 		]);
 		await insert(db, "cache_savings", [
