@@ -11,7 +11,7 @@
 //   /private/...                  the reader's authorized private buckets, then the public buckets
 //
 // Each data center keeps the public narinfos and NARs it served in its Cache API, for as long as their Cache-Control
-// says; it never keeps a private answer.
+// says; it never keeps a private answer, nor a 206 answering a single byte Range, which is sliced from the whole copy.
 //
 // CI writes with its GitHub Actions OIDC token instead of a stored key (src/oidc.ts): `POST /push/upload` presigns a
 // B2 `PUT` for each NAR, bound to the hash its key names, which the job uploads directly, since a Worker request body caps at 100 MB, then
@@ -156,11 +156,8 @@ export async function serve(request: Request, env: Env, ctx: ExecutionContext, a
 	if (edge !== null) {
 		const hit = await caches.default.match(edge);
 		if (hit !== undefined) {
-			if (request.method === "HEAD") {
-				await discard(hit);
-				return new Response(null, hit);
-			}
-			return new Response(hit.body, hit);
+			const answered = await served(request, edge, hit);
+			if (answered !== null) return answered;
 		}
 	}
 
@@ -205,19 +202,31 @@ export async function serve(request: Request, env: Env, ctx: ExecutionContext, a
 			"Content-Type": nar ? "application/x-nix-nar" : "text/x-nix-narinfo",
 			"Cache-Control": cacheControl(nar, 300),
 			"Content-Length": String(size),
+			"Accept-Ranges": "bytes",
+			ETag: etag,
 		};
 		if (request.method === "HEAD" || !response.body) {
 			await discard(response);
 			return new Response(null, { headers });
 		}
+		// The edge keeps the whole object even when a range was asked, never a 206.
 		if (edge !== null && size <= EDGE_LIMIT) ctx.waitUntil(keep(b2, url, edge, etag, headers));
+		const span = range(request, etag, size);
+		if (span === "unsatisfiable") {
+			await discard(response);
+			return unsatisfiable(headers, size);
+		}
+		// A range is read anew from its first byte rather than read through up to it.
+		if (span !== null) await discard(response);
+		const { start, end } = span ?? { start: 0, end: size - 1 };
 		// A plain stream drops Content-Length, and with it Nix's check for a short body. The fixed-length stream keeps
 		// it, and errors, rather than ends, if the resumed bytes don't add up. A failed pipe already errored `readable`.
-		const { readable, writable } = new FixedLengthStream(size);
-		resume(b2, url, key, { body: response.body, size, etag, lost: access.lost })
+		const { readable, writable } = new FixedLengthStream(end - start + 1);
+		const body = span === null ? response.body : null;
+		resume(b2, url, key, { body, start, end, etag, lost: access.lost })
 			.pipeTo(writable)
 			.catch(() => {});
-		return new Response(readable, { headers });
+		return span === null ? new Response(readable, { headers }) : partial(readable, headers, span, size);
 	}
 
 	// A miss only once every bucket answered: Nix keeps a 404 for an hour whatever the headers say, so a bucket it could
@@ -231,6 +240,92 @@ export async function serve(request: Request, env: Env, ctx: ExecutionContext, a
 		});
 	}
 	return new Response("Not Found", { status: 404, headers: { "Cache-Control": cacheControl(false, 60) } });
+}
+
+/**
+ * Answers `request` from the edge's `hit`, or null to read B2 instead: for an entry kept before entries carried an
+ * ETag, which ranges need, or when the Cache API does not answer the exact slice asked.
+ */
+async function served(request: Request, edge: Request, hit: Response): Promise<Response | null> {
+	const etag = hit.headers.get("ETag");
+	const size = Number(hit.headers.get("Content-Length") ?? Number.NaN);
+	if (etag === null || !Number.isSafeInteger(size)) {
+		await discard(hit);
+		return null;
+	}
+	const headers = new Headers(hit.headers);
+	if (request.method === "HEAD") {
+		await discard(hit);
+		return new Response(null, { headers });
+	}
+	const span = range(request, etag, size);
+	if (span === null) return new Response(hit.body, { headers });
+	await discard(hit);
+	if (span === "unsatisfiable") return unsatisfiable(headers, size);
+	// The Cache API slices a kept answer that has a Content-Length; only the exact slice of the same object is sent.
+	const slice = await caches.default.match(
+		new Request(edge.url, { headers: { Range: `bytes=${span.start}-${span.end}` } }),
+	);
+	if (slice === undefined) return null;
+	if (
+		slice.status !== 206 ||
+		!slice.body ||
+		slice.headers.get("ETag") !== etag ||
+		slice.headers.get("Content-Range") !== `bytes ${span.start}-${span.end}/${size}`
+	) {
+		await discard(slice);
+		return null;
+	}
+	return partial(slice.body, headers, span, size);
+}
+
+/** An inclusive byte range of an object. */
+interface Span {
+	start: number;
+	end: number;
+}
+
+/**
+ * The single byte range a `GET` asks of an object with `etag` and `size` (RFC 9110), or null for the whole object: for
+ * no Range, a malformed or multi-range one, or an If-Range naming another version.
+ */
+function range(request: Request, etag: string, size: number): Span | "unsatisfiable" | null {
+	const header = request.headers.get("Range");
+	if (request.method !== "GET" || header === null) return null;
+	// A date or weak validator never matches: the cache sends no Last-Modified, and If-Range compares strongly.
+	const ifRange = request.headers.get("If-Range");
+	if (ifRange !== null && (ifRange !== etag || etag.startsWith("W/"))) return null;
+	const match = /^bytes=(\d*)-(\d*)$/i.exec(header.trim());
+	if (match === null) return null;
+	const [, first = "", last = ""] = match;
+	if (first === "") {
+		if (last === "") return null;
+		const suffix = Number(last);
+		if (suffix === 0 || size === 0) return "unsatisfiable";
+		return { start: Math.max(0, size - suffix), end: size - 1 };
+	}
+	const start = Number(first);
+	const end = last === "" ? Number.POSITIVE_INFINITY : Number(last);
+	if (end < start) return null;
+	if (start >= size) return "unsatisfiable";
+	return { start, end: Math.min(end, size - 1) };
+}
+
+/** A `206` of `body`, the `span` of an object of `size` bytes, with the whole object's other `headers`. */
+function partial(body: ReadableStream<Uint8Array>, headers: HeadersInit, span: Span, size: number): Response {
+	const sliced = new Headers(headers);
+	sliced.set("Content-Range", `bytes ${span.start}-${span.end}/${size}`);
+	sliced.set("Content-Length", String(span.end - span.start + 1));
+	return new Response(body, { status: 206, headers: sliced });
+}
+
+/** A `416` for a range past the end of an object of `size` bytes. */
+function unsatisfiable(headers: HeadersInit, size: number): Response {
+	const refused = new Headers(headers);
+	refused.delete("Content-Length");
+	refused.set("Content-Range", `bytes */${size}`);
+	refused.set("Cache-Control", "no-store");
+	return new Response(null, { status: 416, headers: refused });
 }
 
 /** The largest object the Cache API keeps; a larger NAR is read from B2 every time. */
@@ -263,62 +358,78 @@ async function keep(b2: AwsClient, url: string, edge: Request, etag: string, hea
  */
 const RESUMES = 5;
 
-/** `first`'s body, resumed from where it broke with a ranged read of the same object, up to {@link RESUMES} times. */
+/**
+ * Bytes `start` through `end` of the object at `url` with `etag`: `body` if given, which starts at `start`, else a
+ * ranged read, resumed from where it broke with another ranged read, up to {@link RESUMES} times.
+ */
 function resume(
 	b2: AwsClient,
 	url: string,
 	key: string,
-	first: { body: ReadableStream<Uint8Array>; size: number; etag: string; lost: (error: unknown) => void },
+	from: {
+		body: ReadableStream<Uint8Array> | null;
+		start: number;
+		end: number;
+		etag: string;
+		lost: (error: unknown) => void;
+	},
 ): ReadableStream<Uint8Array> {
-	let reader = first.body.getReader();
+	let reader = from.body?.getReader();
+	const length = from.end - from.start + 1;
 	let sent = 0;
-	let resumes = 0;
+	// The first ranged read, when no body was given, is no resume.
+	let resumes = from.body === null ? -1 : 0;
 	let cancelled = false;
+	let failure: unknown;
 
 	return new ReadableStream({
 		async pull(controller) {
 			for (;;) {
-				let chunk: ReadableStreamReadResult<Uint8Array> | undefined;
-				try {
-					chunk = await reader.read();
-				} catch (error) {
-					// Every byte already arrived; only the end of the stream was lost.
-					if (sent === first.size) return controller.close();
-					if (resumes++ >= RESUMES) {
-						logError(`Nix cache body failed at byte ${sent}, out of resumes: ${key}`, error);
-						first.lost(error);
-						return controller.error(error);
+				if (reader !== undefined) {
+					try {
+						const chunk = await reader.read();
+						if (chunk.done) return controller.close();
+						sent += chunk.value.byteLength;
+						return controller.enqueue(chunk.value);
+					} catch (error) {
+						// Every byte already arrived; only the end of the stream was lost.
+						if (sent === length) return controller.close();
+						logError(`Nix cache body read failed at byte ${from.start + sent}, resuming: ${key}`, error);
+						failure = error;
+						reader = undefined;
 					}
-					logError(`Nix cache body read failed at byte ${sent}, resuming: ${key}`, error);
 				}
-				if (chunk?.done) return controller.close();
-				if (chunk) {
-					sent += chunk.value.byteLength;
-					return controller.enqueue(chunk.value);
+				const at = from.start + sent;
+				if (resumes++ >= RESUMES) {
+					logError(`Nix cache body failed at byte ${at}, out of resumes: ${key}`, failure);
+					from.lost(failure);
+					return controller.error(failure);
 				}
 				// Only the same object continues the stream: another etag ends the stream instead of splicing another
 				// object's bytes. It is compared rather than sent as If-Match, which aws4fetch would sign and Cloudflare may
 				// drop from a subrequest (Range it leaves unsigned).
 				try {
-					const next = await b2.fetch(url, { headers: { Range: `bytes=${sent}-` } });
-					if (next.status !== 206 || !next.body) {
+					const next = await b2.fetch(url, { headers: { Range: `bytes=${at}-${from.end}` } });
+					const answered = next.headers.get("Content-Range");
+					if (next.status !== 206 || !next.body || !answered?.startsWith(`bytes ${at}-${from.end}/`)) {
 						await discard(next);
-						throw new Error(`ranged read answered ${next.status}`);
+						throw new Error(`ranged read answered ${next.status} (${answered})`);
 					}
-					if (next.headers.get("ETag") !== first.etag) {
+					if (next.headers.get("ETag") !== from.etag) {
 						await discard(next);
 						return controller.error(new Error(`object changed mid-read: ${key}`));
 					}
 					if (cancelled) return next.body.cancel();
 					reader = next.body.getReader();
 				} catch (error) {
-					logError(`Nix cache resume failed at byte ${sent}: ${key}`, error);
+					logError(`Nix cache ranged read failed at byte ${at}: ${key}`, error);
+					failure = error;
 				}
 			}
 		},
 		cancel(reason) {
 			cancelled = true;
-			return reader.cancel(reason);
+			return reader?.cancel(reason);
 		},
 	});
 }

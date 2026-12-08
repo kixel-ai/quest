@@ -30,7 +30,6 @@ export default defineConfig({
 		cloudflareTest({
 			wrangler: { configPath: "wrangler.jsonc" },
 			miniflare: {
-				cache: false,
 				bindings: {
 					GITHUB_APP_PRIVATE_KEY: privateKey.export({ type: "pkcs1", format: "pem" }).toString(),
 					ORG_READ_TOKEN_SHA256: JSON.stringify({
