@@ -64,6 +64,7 @@ import {
 	runTurn,
 	startAgent,
 	startQuests,
+	agentHeld,
 	stopAgent,
 	stopAll,
 	waitAgent,
@@ -1590,7 +1591,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			"Reserve disk for Git checkouts, release it by pruning their scratch in place, and remove finished ones",
 		);
 	const merged = forgeMerged(claimDependencies());
-	const state = () => new Worktrees(undefined, undefined, { merged });
+	const state = () => new Worktrees(undefined, undefined, { merged, inUse: (path) => agentHeld(path) });
 	const record = (value: unknown) => print(JSON.stringify(value));
 	const settled = (result: Promise<unknown>) => {
 		pending = result.then(

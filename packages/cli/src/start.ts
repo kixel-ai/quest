@@ -19,6 +19,7 @@ import {
 	upstream,
 	upstreamRefs,
 } from "./claims";
+import { agentHeld } from "./agent";
 import { GitError, git } from "./git";
 import { requireRemote } from "./github";
 import { ago } from "@kixel-ai/quest-core/github/hold";
@@ -255,7 +256,10 @@ async function place(
 	if (head(root) !== `refs/heads/${trunk}`) {
 		return checkout(root, branch, sha, warn);
 	}
-	const worktrees = new Worktrees(undefined, undefined, { merged: forgeMerged(deps) });
+	const worktrees = new Worktrees(undefined, undefined, {
+		merged: forgeMerged(deps),
+		inUse: (path) => agentHeld(path),
+	});
 	const held = checkedOut(root).get(`refs/heads/${branch}`);
 	if (held !== undefined) {
 		// A quest worktree an earlier release left is marked active again.

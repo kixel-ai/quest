@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { lstatSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 
@@ -422,49 +422,44 @@ function sync(top: string, tools: ReadonlyMap<string, Tool>, options: Options, e
 	}
 }
 
-/** The blob Git would store for a regular file in the checkout; undefined when it is missing, `null` when it is something else. */
-function checkoutBlob(checkout: string, name: string): string | null | undefined {
-	let stat: ReturnType<typeof lstatSync>;
-	try {
-		stat = lstatSync(join(checkout, name));
-	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-		throw error;
-	}
-	return stat.isFile() ? git(checkout, ["hash-object", "--no-filters", "--", name]) : null;
-}
-/** The object `name` names at `commit`; undefined when it has none. */
-function committedBlob(checkout: string, commit: string, name: string): string | undefined {
-	try {
-		return git(checkout, ["rev-parse", "--verify", "--quiet", `${commit}:${name}`]);
-	} catch (error) {
-		if (error instanceof GitError) return undefined;
-		throw error;
-	}
-}
-
 /**
- * Trust the checkout's `mise.toml` when mise is installed and the file, and `mise.lock` alike, matches the remote
- * default branch's copy byte for byte, so a contributor's head never gets its own hooks, tasks, or env sources run.
- * Never trusts `mise.local.toml` or a symlink. Returns whether it trusted.
+ * Trust the checkout's `mise.toml` when mise is installed, the file is a regular file, and the checkout is clean
+ * with HEAD's tree identical to the remote default branch's. mise trusts the file's whole directory, every config
+ * and script it reads there included, so only a checkout holding nothing but the base's files qualifies, never a
+ * contributor's head. Returns whether it trusted.
  */
 export function trustMise(checkout: string, env: NodeJS.ProcessEnv = process.env): boolean {
 	const mise = which("mise", env);
 	if (mise === undefined) return false;
-	const config = checkoutBlob(checkout, "mise.toml");
-	if (!config) return false;
-	let base: string;
+	let stat: ReturnType<typeof lstatSync>;
 	try {
-		base = git(checkout, ["rev-parse", "--verify", "--quiet", "refs/remotes/origin/HEAD^{commit}"]);
+		stat = lstatSync(join(checkout, "mise.toml"));
 	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+		throw error;
+	}
+	if (!stat.isFile()) return false;
+	try {
+		git(checkout, ["diff", "--quiet", "refs/remotes/origin/HEAD", "HEAD", "--"]);
+	} catch (error) {
+		// Differing trees exit 1, as does a missing origin/HEAD.
 		if (error instanceof GitError) return false;
 		throw error;
 	}
-	if (config !== committedBlob(checkout, base, "mise.toml")) return false;
-	if (checkoutBlob(checkout, "mise.lock") !== committedBlob(checkout, base, "mise.lock")) return false;
-	const path = join(checkout, "mise.toml");
-	const result = spawnSync(mise, ["trust", path], { encoding: "utf8", env });
-	if (result.status !== 0)
-		throw new Error(`mise trust ${path} failed: ${result.error?.message ?? result.stderr.trim()}`);
+	if (git(checkout, ["status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=none"])) return false;
+	runMise(mise, ["trust", join(checkout, "mise.toml")], env);
 	return true;
+}
+
+/** Revoke any mise trust a checkout's directory holds, before it is removed, so a later checkout at that path starts untrusted. */
+export function untrustMise(checkout: string, env: NodeJS.ProcessEnv = process.env): void {
+	const mise = which("mise", env);
+	// mise refuses a path that is gone.
+	if (mise !== undefined && existsSync(checkout)) runMise(mise, ["trust", "--untrust", checkout], env);
+}
+
+function runMise(mise: string, args: string[], env: NodeJS.ProcessEnv): void {
+	const result = spawnSync(mise, args, { encoding: "utf8", env });
+	if (result.status !== 0)
+		throw new Error(`mise ${args.join(" ")} failed: ${result.error?.message ?? result.stderr.trim()}`);
 }

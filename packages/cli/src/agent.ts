@@ -1324,13 +1324,23 @@ export function startAgent(
 	return 0;
 }
 
+/**
+ * Whether a `quest agent` turn ran or runs in `worktree`, whose record `agent wait` and `resume` read until the next
+ * turn there replaces it or `agent stop --all` clears it.
+ */
+export function agentHeld(worktree: string, env: NodeJS.ProcessEnv = process.env): boolean {
+	const path = realpathSync(worktree);
+	return runs(spawnDirectory(agentDirectory(env), path), path).length > 0;
+}
+
 /** How each harness invokes an installed skill in a prompt. */
 const SKILL_PREFIX: Record<HarnessName, string> = { claude: "/", codex: "$", agy: "/" };
 
 /**
  * Queue `/quest-start <quest>` for each quest in quest-tree order, each in its own quest worktree checked out at
  * origin's default branch as last fetched, so a coordinator dispatches a batch with one command. Every path is
- * checked before any worktree is made; the first creation or start that fails stops the batch, leaving the turns
+ * checked at that revision, and refused when its checkout already exists, before any worktree is made; below a
+ * nested quest root each agent starts at the same place. The first creation or start that fails stops the batch, leaving the turns
  * already queued running. Worktree creation prunes idle checkouts and enforces the free-disk floor, and each queued
  * turn waits for host admission.
  */
@@ -1346,9 +1356,6 @@ export async function startQuests(
 			"a quest gate or worktree run around this command would end the agent with it; start it outside them",
 		);
 	const paths = [...new Set(quests.map((quest) => normalize(quest)))].sort(comparePaths);
-	for (const path of paths)
-		if (!path.startsWith("quest/") || !isQuest(path) || !existsSync(join(root, path)))
-			throw new AgentInputError(`not a quest file under ${root}: ${path}`);
 	const main = mainCheckout(root);
 	let ref: string;
 	try {
@@ -1356,16 +1363,29 @@ export async function startQuests(
 	} catch {
 		throw new AgentInputError("origin has no default branch fetched; run `git remote set-head origin --auto`");
 	}
-	for (const path of paths) {
-		const name = branchCheckout(questBranch(path));
-		const earlier = await waiting(() => worktrees.registered(join(main, ".worktrees", name)));
-		let worktree: string;
-		if (earlier) worktree = (await waiting(() => worktrees.restore(earlier.id))).path;
-		else {
-			const { reserve, scratch } = derivedDefaults(main);
-			worktree = (await worktrees.create(main, name, reserve, ref, scratch)).path;
+	// A quest tree below the repository root is found at the same place in each new checkout.
+	const prefix = git(root, ["rev-parse", "--show-prefix"]);
+	const checkouts = paths.map((path) => {
+		let type = "";
+		try {
+			type = git(main, ["cat-file", "-t", `${ref}:${prefix}${path}`]);
+		} catch {
+			// Missing at the revision the checkouts start from.
 		}
+		if (!path.startsWith("quest/") || !isQuest(path) || type !== "blob")
+			throw new AgentInputError(`not a quest file at origin's default branch: ${prefix}${path}`);
+		return { path, name: branchCheckout(questBranch(path)) };
+	});
+	for (const { name } of checkouts)
+		if (await waiting(() => worktrees.registered(join(main, ".worktrees", name))))
+			throw new AgentInputError(
+				`a checkout for this quest already exists at ${join(main, ".worktrees", name)}; start in it with <worktree> <prompt>, or remove it first`,
+			);
+	const { reserve, scratch } = derivedDefaults(main);
+	for (const { path, name } of checkouts) {
+		const created = await worktrees.create(main, name, reserve, ref, scratch);
 		deps.stdout(`${path}: `);
+		const worktree = join(created.path, prefix);
 		startAgent({ ...launch, worktree }, `${SKILL_PREFIX[launch.harness]}quest-start ${path}`, undefined, deps);
 	}
 	return 0;

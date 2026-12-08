@@ -519,6 +519,10 @@ test("start --quest queues /quest-start for each quest in quest-tree order, each
 		),
 	);
 	expect(new Set(worktrees).size).toBe(3);
+	// A quest whose checkout exists keeps its work; start in it by path instead.
+	const again = await quest("--root", s.worktree, "agent", "start", ...launch("claude"), "--quest", "quest/m9/a.md");
+	expect(again.code).toBe(2);
+	expect(again.stderr).toContain("a checkout for this quest already exists");
 });
 
 test("a launch that died leaves no record that blocks the next launch", async () => {

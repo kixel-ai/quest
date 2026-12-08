@@ -3694,9 +3694,11 @@ quest agent admit
 `start --quest <path>`, repeatable, replaces `<worktree> <prompt>`: in quest-tree
 order, it creates each quest a checkout at `origin/HEAD`, named as `quest start`
 names the claim's (pruning and enforcing the free-disk floor as `quest worktree
-create` does), and queues `/quest-start <path>` (`$quest-start` for Codex) there.
-Every path is checked first; the first failure stops the batch, and turns
-already queued keep running. Wait on each checkout with `quest agent wait`.
+create` does), and queues `/quest-start <path>` (`$quest-start` for Codex) there,
+at the quest root's place below the repository root. Every path must be a quest
+at `origin/HEAD` with no checkout yet, checked first; the first failure stops
+the batch, and turns already queued keep running. A batch shares one harness,
+model, effort, and routing. Wait on each checkout with `quest agent wait`.
 
 `--effort` takes any level the CLI does except `max`, which costs about as much
 as a stronger model at a lower effort without matching it; `quest review`
@@ -3816,10 +3818,12 @@ Creation prints JSON with the ID and the detached, locked checkout path under
 `.worktrees/`, and records the `--scratch` paths. Before creating, it runs
 `quest worktree prune`, then refuses unless the filesystem's free space covers
 the reserve plus a floor of 5% of the filesystem, at most 20 GiB, naming the
-bytes free and reclaimed. When `mise` is on `PATH`, a checkout's `mise.toml` is
-trusted, by its explicit path, only when it is a regular file whose bytes, and
-`mise.lock`'s alike, match `origin/HEAD`'s copy, so a contributor's head never
-runs its own mise hooks or tasks; `mise.local.toml` is never trusted. Names are unique per
+bytes free and reclaimed. When `mise` is on `PATH` and `mise.toml` is a regular
+file, the new checkout is trusted (`mise trust <checkout>/mise.toml`, which
+trusts its whole directory) only when it is clean and its tree is
+`origin/HEAD`'s, so a contributor's head, or a base config with a changed script
+beside it, is never trusted. Removal revokes the trust, which mise keeps by path.
+A checkout switched to another head later keeps it. Names are unique per
 repository; where several repositories use one, the other commands take the ID. `run` restores a released
 checkout, runs the command there, and once it exits kills any descendants it
 left behind. The command gets Quest's environment without Git's
@@ -3894,13 +3898,18 @@ quest worktree prune
 quest worktree prune --all
 ```
 
-`prune` removes every released checkout with no supervised run and no live
-Claude Code session as `remove` does, keeping each `remove` refuses, and prints
+`prune` removes every checkout released at least an hour ago, so a subagent's
+parent can still read its kept `.tmp/`, with no supervised run, no live Claude
+Code session, no process of this user working in it, and no `quest agent` turn
+recorded there, as `remove` does, keeping each `remove` refuses, and prints
 `{removed, kept}` with each kept checkout's reason. `--all` also removes the
 repository's other linked worktrees, such as another tool's, that no tool has
 locked, no process of this user works in (Linux and macOS), whose files are
-clean with no initialized submodules, and whose `HEAD` `origin/HEAD` or a
-merged PR holds.
+clean with no initialized submodules or operation in progress, and whose `HEAD`
+and private refs, such as `refs/bisect/`, `origin/HEAD` or a merged PR holds.
+Since any later creation may prune a released checkout, only declared scratch
+and committed work survive a release; `restore` a checkout soon or keep it
+active. Other hosts than Linux and macOS prune nothing automatically.
 
 `remove` checks files and commits recursively before deleting a checkout. It refuses while supervised runs are live, and refuses
 modified or untracked files and any commit, at `HEAD` or under the checkout's
