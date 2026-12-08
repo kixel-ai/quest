@@ -390,7 +390,7 @@ function reviewRun(value: unknown): ReviewRun {
 	const gating = run.rounds.filter((r) => r.seat !== "shadow");
 	if ((run.outcome === "passed with no local reviewer") !== (gating.length === 0))
 		fail("a run passes with no local reviewer exactly when no gating seat ran");
-	const rounds = new Set(run.rounds.map((r) => `${r.harness} ${r.session} ${r.round}`));
+	const rounds = new Set(run.rounds.map((r) => `${r.harness}\0${r.session}\0${r.round}`));
 	if (rounds.size !== run.rounds.length) fail("a run holds a round twice");
 	return run;
 }
