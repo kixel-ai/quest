@@ -429,7 +429,10 @@ function shell(
 		const wrappers = new Set<string>();
 		const words = simple.argv.map((word, i) => (simple.expanded?.includes(i) ? `${word}${OPAQUE}` : word));
 		const { argv, worktree } = unwrap(words, { env, wrappers });
-		const cwd = worktree === undefined ? checkout : worktreePath(literal(worktree));
+		const cwd =
+			worktree === undefined
+				? checkout
+				: worktreePath(literal(worktree), process.env, elsewhere ? null : checkout);
 		const unknown = worktree === undefined ? elsewhere || cwd === null : cwd === null;
 		// From a `cd` on, a command may run in another checkout than the one the hook reads.
 		elsewhere ||= ["cd", "pushd", "popd"].includes(argv?.[0] ?? "");

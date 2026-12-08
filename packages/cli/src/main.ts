@@ -1637,7 +1637,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"unified cgroup v2, and fails on other hosts. Exits with the command's status; a release that fails is reported, leaves " +
 				"the checkout reserved, and turns success into exit 1.",
 		)
-		.argument("<id>", "Checkout ID or name")
+		.argument("<id>", "Checkout ID, name, or path")
 		.argument("<command>", "Executable to run; put -- before it when any argument starts with -")
 		.argument("[args...]", "Arguments forwarded verbatim")
 		.action((id: string, command: string, args: string[]) => {
@@ -1656,7 +1656,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				);
 		});
 	worktree
-		.command("release <id>")
+		.command("release")
+		.argument("<id>", "Checkout ID, name, or path")
 		.description(
 			"Delete the scratch declared at creation and keep the checkout; refuses while supervised runs are live, " +
 				"and drops the record of a removed checkout",
@@ -1671,7 +1672,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		return up.github !== null && mergedHolds(up.github.client, up.github.repository, commit);
 	};
 	worktree
-		.command("remove <id>")
+		.command("remove")
+		.argument("<id>", "Checkout ID, name, or path")
 		.description(
 			"Delete a finished checkout and drop its record after recursive safety checks. Refuses while supervised runs are live, " +
 				"and refuses modified or untracked files, an ignored path holding a nested repository or worktree, and commits no branch " +
@@ -1680,7 +1682,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		)
 		.action((id: string) => settled(state().remove(id, merged)));
 	worktree
-		.command("stop <id>")
+		.command("stop")
+		.argument("<id>", "Checkout ID, name, or path")
 		.description(
 			"Kill the processes crashed supervisors left in the checkout's scopes and wait until they are gone, then " +
 				"release the checkout once no run remains. Runs whose supervisor is alive are left to it and reported " +
@@ -1688,7 +1691,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		)
 		.action((id: string) => settled(state().stop(id)));
 	worktree
-		.command("restore <id>")
+		.command("restore")
+		.argument("<id>", "Checkout ID, name, or path")
 		.description("Mark a released checkout active again before rebuilding its scratch")
 		.action((id: string) => record(state().restore(id)));
 	worktree
@@ -1746,7 +1750,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"run is refused first. A new start or resume refuses while the worktree's last turn still runs, " +
 				"and inside a quest gate or worktree run, which would end the detached process with its command.\n\n" +
 				"Codex requires a registered Quest checkout and worktree supervision, on macOS or Linux; these are checked before any agent state is written. " +
-				"It uses the quest worktree run lifecycle: restore before each turn and release declared scratch after exit. Claude and Antigravity (agy) run directly in the given checkout.\n\n" +
+				"It uses the quest worktree run lifecycle: restore before each turn and release declared scratch after exit. " +
+				"Claude and Antigravity (agy) run in any checkout, using the same supervised lifecycle (keeping .tmp/) when the checkout is registered with quest worktree, supervision is available, and (for Claude) no Claude Code session hooks own it.\n\n" +
 				"The agent CLI runs from its absolute path on PATH, never from the worktree; on native Windows " +
 				"a batch shim such as npm's claude.cmd runs through System32's cmd.exe, and stop ends the agent's process tree at once.\n\n" +
 				"The agent runs in <worktree> with the user's environment minus every CLAUDE* (except CLAUDE_CONFIG_DIR), " +

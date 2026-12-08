@@ -3759,7 +3759,11 @@ turn, then release it and prune declared scratch after the agent and its
 remaining descendants exit. Source changes and the session remain available
 for resume, including after a decision pause or failed turn. Reinstall or rebuild
 pruned dependencies when the next turn needs them. Claude and Antigravity
-(`agy`) run directly in the supplied checkout. Codex desktop threads use the
+(`agy`) run in any checkout; when it is registered with `quest worktree`,
+worktree supervision is available, and (for Claude) no Claude Code session
+hooks own it, each turn uses the same supervised `quest worktree run` lifecycle
+(restoring before starting, holding the checkout while the turn and its
+descendants run, and releasing declared scratch while keeping `.tmp/`). Codex desktop threads use the
 desktop app's native archival instead.
 
 A queued turn first waits until the host can carry one more agent, before
@@ -3851,7 +3855,8 @@ quest worktree status
 
 Creation prints JSON with the ID and the detached, locked checkout path under
 `.worktrees/`, and records the `--scratch` paths. Names are unique per
-repository; where several repositories use one, the other commands take the ID. `run` restores a released
+repository; the other commands take a checkout's ID, name, or path (use the ID
+or path where several repositories share a name). `run` restores a released
 checkout, runs the command there, and once it exits kills any descendants it
 left behind. The command gets Quest's environment without Git's
 repository-location variables, such as `GIT_DIR` and `GIT_INDEX_FILE`, which a
