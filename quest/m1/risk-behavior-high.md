@@ -13,15 +13,15 @@ Decided 2026-12-08 (maintainer, /quest-run): ✅ behavior changes high, tests/do
 - Rewrite `RISK.md`'s prose: replace "Everything else that changes behavior is medium, which is most changes" with high, so a new or changed command or option, a bug fix, an additive export or field, and a dependency or pin bump all rate `high`. Drop the medium-only reasoning (the three "A change is high when…" cases fold into the general rule; keep their concrete examples where they still help the classifier). Keep the Low paragraph and the `## Low` / `## High` lists unchanged.
 - State that the `## Low` patterns admit a low change only when it leaves behavior unchanged, as they say today, so a behavior change under `packages/cli/**` or `scripts/**` still rates `high`.
 - `RISK.md` is in `ALWAYS_HIGH`, so this PR is itself `high` and needs the maintainer's pick.
-- [kixel-ai/quest#1558](https://github.com/kixel-ai/quest/pull/1558)'s built-in `medium` floor for agent-instruction edits in other repositories stays (the maintainer kept it) and is independent of this change: it sets a floor, and this repository's `RISK.md` lifts behavior above it.
+- [kixel-ai/quest#1558](https://github.com/kixel-ai/quest/pull/1558)'s built-in `medium` floor for agent-instruction edits (`**/AGENTS.md`, `**/CLAUDE.md`, `**/REVIEW.md`, `**/SKILL.md`, and `.claude/`/`.agents/` rules and skills, in every repository) stays (the maintainer kept it) and is independent of this change: it sets a floor, and `RISK.md` lifts behavior above it. It does not cover `CONTRIBUTING.md`, so any tier for that file needs `RISK.md` wording.
 - Verify by classifying a sample of recently merged PRs with `quest review`'s classifier against the new `RISK.md` (behavior changes `high`, tests/docs/plan removals `low`), recording the sample and results in the PR's `## Validation`.
 
 ## Waiting
 
-- Maintainer: Which changes, if any, should `quest`'s rewritten `RISK.md` still rate `medium`? Today `RISK.md` names this repository's own agent instructions (`AGENTS.md`, `CONTRIBUTING.md`, `REVIEW.md`), its CI and check scripts, and dependency or pin bumps as medium; the 2026-12-08 decision makes behavior changes high and tests/docs low but did not place these.
-  - Keep this repository's own agent instructions and additions to `quest/` plans `medium` (the built-in floors), and rate dependency/pin bumps and behavior-changing check scripts `high` (Recommended) - instructions and plans ship no behavior to installed repositories, while bumps and gate changes do
-  - Rate all three `high`, leaving only the built-in `quest/` addition floor at `medium` - simplest rule, but every `AGENTS.md` wording edit then waits on a high review
-  - Rate own agent instructions `low` as documentation - fewest high reviews, but the `NEVER_LOW` instruction floor from [kixel-ai/quest#1558](https://github.com/kixel-ai/quest/pull/1558) would contradict it once that lands
+- Maintainer: Should `quest`'s rewritten `RISK.md` rate this repository's own agent instructions (`AGENTS.md`, `CONTRIBUTING.md`) and its behavior-changing CI/check scripts `medium` or `high`? Today `RISK.md` rates both `medium`; the 2026-12-08 decision makes shipped behavior high and tests/docs low but did not place these, which ship nothing to installed repositories yet steer this repository's agents and merge gate.
+  - Keep own agent instructions `medium` (stating `CONTRIBUTING.md` explicitly, since no built-in floor covers it) and rate behavior-changing CI/check scripts `high` (Recommended) - instruction wording edits stay cheap to review, while a weakened gate can let any later breakage land
+  - Rate both `high` - simplest rule matching "this entire repo should be high risk", but every `AGENTS.md` wording edit then waits on a high review
+  - Rate both `medium` - fewest high reviews, but a check-script change that silently skips a check lands with medium review
 
 ## Related
 

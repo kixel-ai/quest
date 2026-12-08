@@ -1,4 +1,4 @@
-# [S] Raise or flag review level when a diff outgrows its size label
+# [S] Raise review level when a diff outgrows its size label
 
 ## Goal
 
