@@ -790,9 +790,9 @@ posix("the detached run is quest's own command in a process group of its own, it
 		admit: async () => {},
 		entry: [script, process.execPath],
 	});
-	await waitFor(() => expect(existsSync(join(run, "group"))).toBe(true));
+	// writeFileSync creates the file before it writes, so wait for the content, not the path.
+	await waitFor(() => expect(readFileSync(join(run, "group"), "utf8")).toBe(String(pid)));
 	expect(JSON.parse(readFileSync(join(run, "argv"), "utf8"))).toEqual(["agent", "run", run]);
-	expect(readFileSync(join(run, "group"), "utf8")).toBe(String(pid));
 	await waitFor(() => expect(readFileSync(join(run, "err"), "utf8")).toBe("crashed\n"));
 });
 
