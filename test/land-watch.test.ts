@@ -2067,12 +2067,12 @@ printf '[{"number":%s,"action":"fixed","head":"%s","reason":"preserve both confl
 	});
 
 	// GitHub's queue merges a PR cleanly onto a base that finished a quest it links, so only `quest check` fails.
-	for (const dangling of ["finished", "mistyped"] as const) {
+	for (const dangling of ["finished", "mistyped", "both"] as const) {
 		test(`a failed build's dangling link to a ${dangling} quest ${dangling === "finished" ? "is dropped by merging its base, with no fixer" : "goes to the fixer"}`, async () => {
 			const { repo, state, fix, context } = setup();
-			const target = dangling === "finished" ? "a" : "nope";
+			const target = dangling === "mistyped" ? "nope" : "a";
 			const head = repo.pull(5, {
-				"quest/m0/b.md": `# [S] B\n\n## Goal\n\nB, after [A](/quest/m0/${target}.md).\n`,
+				"quest/m0/b.md": `# [S] B\n\n## Goal\n\nB, after [A](/quest/m0/${target}.md)${dangling === "both" ? " and [N](/quest/m0/nope.md)" : ""}.\n`,
 			});
 			const built = repo.advance({
 				"quest/m0/a.md": null,
@@ -2106,8 +2106,8 @@ printf '[{"number":%s,"action":"fixed","head":"%s","reason":"preserve both confl
 			fix.round(5, flakyScript);
 			const merged = () => git(repo.origin, "rev-parse", "refs/heads/branch-5");
 			const out = await watchPass(REPOSITORY, { state }, deps(github), context);
-			if (dangling === "mistyped") {
-				// The base's merge drops no link, so the fixer gets the build, and the merge waits for the base to move.
+			if (dangling !== "finished") {
+				// The base's merge leaves a link dangling, so the fixer gets the build, and the merge waits for the base to move.
 				expect(out).toEqual(["removed 5 failed_checks fix", "fixing 5"]);
 				expect(readRemoval(state, 5)!.unmerged).toBe(built);
 				await exited(state);

@@ -2,7 +2,7 @@
 // the background and re-enqueued at the back of the queue, or handed back to a person.
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
-import { DANGLING, type LandingReceipt, Refusal } from "@kixel-ai/quest-core/core";
+import { check, DANGLING, type LandingReceipt, parse, Refusal } from "@kixel-ai/quest-core/core";
 import {
 	GitHub,
 	type GitHubDependencies,
@@ -60,6 +60,7 @@ import {
 	stopRule,
 } from "./land-fixer";
 import { push, remoteHead } from "./land-head";
+import { committedSources } from "./tree";
 import { excerpt, save } from "./land-daemon";
 import type { Removal } from "./land-watch";
 import {
@@ -373,7 +374,8 @@ function jobs(state: string): Map<string, WatchJob> {
 
 /**
  * Start the fixer on the dropped PRs waiting for it, oldest removal first, then collect the jobs that
- * finished. A conflict is first merged with the quest merge driver, which needs no fixer slot.
+ * finished. A conflict, or a failed build whose dangling links all go to quests its base finished, is first merged
+ * with the quest merge driver, which needs no fixer slot.
  */
 export async function advanceFixes(
 	repository: string,
@@ -457,8 +459,8 @@ async function collectAll(
 }
 
 /**
- * Take a removal waiting for the fixer, if its PR still waits as the queue dropped it, unheld: merge a
- * conflict's base with the quest merge driver, or start the fixer when `slot` allows. Returns what it
+ * Take a removal waiting for the fixer, if its PR still waits as the queue dropped it, unheld: merge the base of a
+ * conflict, or of a failed build's dangling link, with the quest merge driver, or start the fixer when `slot` allows. Returns what it
  * did, if anything.
  */
 async function take(
@@ -545,7 +547,8 @@ async function take(
 	}
 	// A build `quest check` failed on a dangling link may only lack the merge of its base, which drops the links
 	// to quests that base finished, as the quest merge driver's merge does, needing no fixer.
-	const relink = !conflict && removal.unmerged !== base.sha && readFileSync(removal.log, "utf8").includes(DANGLING);
+	const relink =
+		!conflict && removal.unmerged !== base.sha && readFileSync(removal.log, "utf8").includes(`: ${DANGLING}: /`);
 	// Without a fixer slot, only a base merge not yet tried on that base can go ahead.
 	const merging = (conflict || relink) && removal.unmerged !== base.sha;
 	if (!slot && !merging) return undefined;
@@ -569,8 +572,8 @@ async function take(
 	if (merging) {
 		const name = `job-${Date.now().toString(36)}-${number}`;
 		const merged = mergeBase(context.root, removal.head, base.sha);
-		// A clean merge that drops no link leaves the failed build's link for the fixer.
-		if ("head" in merged && (conflict || merged.pruned.length > 0)) {
+		// The failed build's links stay for the fixer unless a clean merge drops one and leaves none dangling.
+		if ("head" in merged && (conflict || (merged.pruned.length > 0 && resolves(context.root, merged.tree)))) {
 			const job: WatchJob = {
 				checkout: "",
 				started: deps.now(),
@@ -580,7 +583,7 @@ async function take(
 				dropped: removal.at,
 				reason: conflict ? "merge_conflict" : "failed_checks",
 				log: removal.log,
-				failure: conflict ? conflictFailure(base.sha) : jobFailure(removal),
+				failure: conflict ? conflictFailure(base.sha) : `dangling links to quests ${base.sha} finished`,
 				merged: true,
 				result: {
 					number,
@@ -693,6 +696,18 @@ async function take(
 		rmSync(checkout, { recursive: true, force: true });
 		throw error;
 	}
+}
+
+/** Whether every quest link in `tree` resolves, as `quest check` reads it. */
+function resolves(root: string, tree: string): boolean {
+	let read: ReturnType<typeof committedSources>;
+	try {
+		read = committedSources(root, tree, null);
+	} catch {
+		return false;
+	}
+	const docs = read.sources.map((source) => parse(source.path, source.text));
+	return !check(docs, read.exists).some((finding) => finding.message.startsWith(`${DANGLING}:`));
 }
 
 /**

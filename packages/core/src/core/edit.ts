@@ -2,8 +2,9 @@
 //
 // The caller owns the files: it moves or deletes them, then writes back what
 // these return. Only root-absolute links are edited, since those are the
-// dependency graph. Anything else that mentions a path is prose, which the
-// caller reports rather than rewriting.
+// dependency graph; a link to a deleted document becomes its text. Any other
+// mention of a path is plain text, which the caller reports rather than
+// rewriting.
 
 import {
 	type Doc,

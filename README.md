@@ -1099,6 +1099,12 @@ its PR still waits as the queue dropped it:
   in the daemon's private repository. A clean
   merge needs no fixer: the watcher lease-pushes it to the PR branch, records
   it in the PR body's Review, and re-enqueues it.
+- A failed build whose log names a dangling quest link (`link does not
+  resolve: /quest/...`) is first merged with the base it was built on the same
+  way. When that merge drops a link to a quest the base finished and leaves no
+  link dangling, it goes back like a clean conflict merge, with no fixer;
+  otherwise the fixer takes it, and the merge is retried only once the base
+  moves.
 - Otherwise the [fixer](#the-land-fixer) runs in the background: a
   credential-free wrapper, given the failure log and the PR's number, with the
   dropped head on `pr-<n>`, starting from the base the `merge_group` build
@@ -1303,8 +1309,8 @@ into its plain text, as `quest rm` would have. The PR wrote that link while the
 quest was open, so the base finishing it is no fault of the PR's. A quest the
 base moved is a rename, not a deletion. A build GitHub's queue failed with
 `link does not resolve` in its log gets the same merge of the base it was built
-on before any fixer: when that merge edits a link, the merged head goes back to
-the queue with no fixer round.
+on before any fixer: when that merge edits a link and leaves none dangling, the
+merged head goes back to the queue with no fixer round.
 
 The App key stays on the host, in `$CREDENTIALS_DIRECTORY/github-app-key` or a
 file named by `QUEST_LAND_KEY`, never in argv, where `/proc` would show it. Remote fetches and `ls-remote` use a separate repository-scoped installation

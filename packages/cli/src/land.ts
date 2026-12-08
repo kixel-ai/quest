@@ -584,7 +584,7 @@ function checks(
  * quest it deletes. The PR wrote that link while the quest was open, so the base finishing it
  * leaves the link dangling through no fault of the PR, and `quest check` would reject it.
  * Deletion since the merge base tells a finished quest from a mistyped link, and a quest the base
- * moved is a rename, not a deletion, and any other link to a finished quest becomes its plain text. Returns the documents it
+ * moved is a rename, not a deletion. Any other link to a finished quest becomes its plain text. Returns the documents it
  * changed.
  */
 function prune(dir: string, head: string): string[] {
