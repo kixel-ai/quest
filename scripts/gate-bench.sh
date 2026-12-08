@@ -3,12 +3,12 @@
 #
 #   scripts/gate-bench.sh overhead [runs]
 #       Admission cost: `quest gate true` with the gate bypassed, and admission
-#       alone against a fresh ledger, so no earlier run counts as recent.
+#       alone against a fresh ledger, so no other command holds a slot.
 #   scripts/gate-bench.sh gated|ungated <suites> [cpus]
 #       Start <suites> unit test suites at once, each in its own detached
 #       worktree of HEAD, through the gate or bypassing it. `cpus` is a taskset
 #       list that confines the suites to a few cores, to oversubscribe them
-#       without saturating a shared host; the gate still sees host-wide load.
+#       without saturating a shared host; the gate still sizes its slots from every host CPU.
 #
 # Reports failed suites, 5-second test timeouts, admission waits, run times,
 # the makespan, and the peak 1-minute load and CPU pressure and least available

@@ -1152,9 +1152,9 @@ async function gated(
 	// Read now: the command may remove its own directory.
 	const work: Work = { command, cwd: process.cwd(), units: process.env.QUEST_UNITS };
 	const history = outermost ? (options.runs ?? fileRuns()) : undefined;
+	const tier = outermost ? stageTier() : undefined;
 	// A nested invocation executes inside the already admitted command.
 	if (history !== undefined && !light(advisory(() => history.read(work)))) {
-		const tier = stageTier();
 		const shown = new Set<Waiting>();
 		try {
 			const notice = (reason: Waiting) => {
