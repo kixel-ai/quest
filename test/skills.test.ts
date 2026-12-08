@@ -168,7 +168,7 @@ test("finish starts no quests or triage, and run gates import and merge on write
 	expect(merge).not.toContain("--carry");
 	const review = skill("review")!.body;
 	expect(review).toMatch(
-		/on a `low`\/`medium` writer PR when commits since a passing `local-review` are only trivial/,
+		/disable auto-merge if enabled before pushing\. On a `low`\/`medium` writer PR whose commits since a passing `local-review` are only trivial/,
 	);
 	expect(review).toMatch(
 		/lack write access to the base repository.*hand it off as waiting without offering `\/quest-merge`/,

@@ -10,7 +10,7 @@ Queue every prompt that would ask the user (decisions, `--accept`, and PRs that 
 - **Wait for the user** (record as PR `## Waiting` or report as blockers):
   - Any decision (consequential or minor) or `--accept`.
   - Review `next decide` stops: return the PR to draft with the choice, `/quest-advice` among its options, in `## Waiting`.
-  - Any PR that `/quest-run` asks before merging (external/non-writer, release, agent-instruction/merge-gate, untracked feature/API, disputed/gap PRs), and any new merge pick when `/quest-afk` started `/quest-run` from an idle session or runs outside `/quest-run`.
+  - Any PR that `/quest-run` asks before merging, and any new merge pick when `/quest-afk` started `/quest-run` from an idle session or runs outside `/quest-run`.
   - Deleting/deprioritizing quests, closing PRs, taking over stale claims/holds, `/quest-plan`, `/quest-import`, and human-only actions.
 
 For `afk soon`, batch-ask all pending questions now (like `/quest-run`'s `"decisions"`), act on the answers, then continue afk and queue anything unanswered.
