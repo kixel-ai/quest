@@ -73,7 +73,7 @@ try {
 		run(root, "init");
 		assert.equal(run(root, "init"), "");
 		// The merge driver probes for `resolve` with `quest help resolve`, which fails for an unknown command.
-		assertFile(root, ".gitattributes", "quest/** merge=quest\n");
+		assertFile(root, ".gitattributes", "quest/**/*.md merge=quest\n");
 		assert.match(
 			execFileSync("git", ["-C", root, "config", "merge.quest.driver"], { encoding: "utf8" }),
 			/resolve/,

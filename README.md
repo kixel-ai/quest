@@ -519,8 +519,9 @@ Neither command touches branches or PRs.
 
 Concurrent PRs can edit the same link list: the base branch deletes a finished
 blocker's line while a branch adds another blocker beside it. `quest init`
-routes `quest/**` through a merge driver in `.gitattributes` and registers it
-in the clone's git config, so a local `git merge` resolves those conflicts.
+routes `quest/**/*.md` through a merge driver in `.gitattributes`, rewriting an
+older `quest/** merge=quest` line, and registers it in the clone's git config,
+so a local `git merge` resolves those conflicts.
 
 Inside a conflicting `Required`, `Related`, or `Closes` list, `quest resolve`
 keeps the entries neither side removed and adds the ones either side
@@ -533,7 +534,10 @@ three versions, and each whole link comes from the side that changed it. A
 changed link that opens a list entry or sits in a heading, a link both sides
 changed differently, other edits to prose or headings, an entry both sides
 rewrote, or one side removed while the other edited, keep the usual conflict
-markers. Any `quest`
+markers. A binary file the driver still receives, through an older
+`quest/**` line, is left as ours with an exit status of 1 when this version's
+`quest resolve` is on the merge's PATH, so git records an ordinary binary
+conflict instead of aborting the merge. Any `quest`
 command registers the driver in a fresh clone or worktree whose
 `.gitattributes` names it. Without `quest` on the merge's PATH, the driver
 falls back to `git merge-file` and, when conflicts remain, prints to stderr
