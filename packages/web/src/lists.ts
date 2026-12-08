@@ -1,4 +1,4 @@
-import { has, holds, isQuest, merge, parse, permanent, ROOT, remove, resolveLists } from "@kixel-ai/quest-core/core";
+import { has, holds, isQuest, parse, permanent, ROOT, remove, resolveConflicts } from "@kixel-ai/quest-core/core";
 import { fromBase64 } from "./crypto";
 import type { Api } from "./github";
 
@@ -35,7 +35,7 @@ export interface Resolution {
 
 /**
  * What a merge queue does to quest documents that GitHub's merges API, which runs no merge driver, cannot: merge the
- * link lists both sides changed, as Quest's merge driver does, and drop links to quests the base finished, as
+ * link lists and links both sides changed, as Quest's merge driver does, and drop links to quests the base finished, as
  * `quest land` does. Reads are cached for one pass.
  */
 export class Lists {
@@ -80,7 +80,7 @@ export class Lists {
 	}
 
 	/**
-	 * Resolves the quest documents both `tip` and `head` changed, each merged by lines with only link list conflicts,
+	 * Resolves the quest documents both `tip` and `head` changed, each merged by lines with only conflicts
 	 * which Quest's merge driver resolves. Returns commits on each side that carry the resolved documents, so GitHub
 	 * merges them, and the files both changed outside them, cleanly unless something else conflicts; null when no
 	 * quest document needs resolving or one cannot be.
@@ -104,7 +104,7 @@ export class Lists {
 			if (files.some((f) => f === undefined || f.type !== "blob" || f.mode !== o?.mode)) return null;
 			const [mine, common, other] = await Promise.all(files.map((f) => this.#blob((f as File).sha)));
 			if (mine === null || common === null || other === null) return null;
-			const chunks = resolveLists(path, merge(mine, common, other));
+			const chunks = resolveConflicts(path, mine, common, other);
 			if (chunks.some((chunk) => !Array.isArray(chunk))) return null;
 			texts.set(path, (chunks as string[][]).flat().join("\n"));
 			resolved.push(o as File);

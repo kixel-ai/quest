@@ -1,8 +1,15 @@
 // `quest status`, `quest pr view`, and `quest pr list`: a pull request's state, discussion, and files, as stable plain lines.
 import type { Check, Comment, PullFiles, PullView, Status } from "@kixel-ai/quest-core/core";
 
-/** Stable plain lines: a record type, then space-separated fields, with any free text last. */
+/**
+ * Stable plain lines: a record type, then space-separated fields, with any free text last. A line break inside a value,
+ * which GitHub's check names and texts may hold, prints as `\n`, so every record stays one line.
+ */
 export function statusLines(status: Status, shortUrl?: string): string[] {
+	return statusRecords(status, shortUrl).map((line) => line.replace(/\r\n|\r|\n/g, "\\n"));
+}
+
+function statusRecords(status: Status, shortUrl?: string): string[] {
 	const dash = (value: string | number | null) => (value === null ? "-" : String(value));
 	const check = (kind: string, c: Check) =>
 		`check ${kind} ${c.required ? "required" : "optional"} ${c.result} ${dash(c.url)} ${c.name}`;
@@ -61,20 +68,26 @@ export function statusLines(status: Status, shortUrl?: string): string[] {
 	];
 }
 
+/** The review command that can finish recording an unrecorded review. */
+export function rerunUnrecorded(outcome: NonNullable<Status["unrecorded"]>["outcome"]): string {
+	const review = "quest review --base <remote>/<base>";
+	if (outcome === "findings accepted") {
+		return `in the checkout that reviewed it, rerun QUEST_USER_ASKED=1 ${review} --accept <reason> if the saved review still applies to the current diff and risk file. Otherwise run ${review} for a fresh review`;
+	}
+	return `rerun ${review} in the checkout that reviewed it`;
+}
+
 /** The `review-unrecorded` line: the commit, whether its post is stored, then free text: the outcome and the fix. */
 function unrecordedLine(unrecorded: Status["unrecorded"]): string {
 	if (unrecorded === null) return "review-unrecorded -";
 	const { oid, outcome, stored } = unrecorded;
-	// The saved run lives in the checkout that reviewed, and resends only for the base it reviewed against. An
-	// acceptance is never saved for resending, so only accepting again, with a reason, records it.
-	const rerun = `rerun quest review --base <remote>/<base>${outcome === "findings accepted" ? " --accept <reason>" : ""} in the checkout that reviewed it`;
 	const [state, fix] =
 		stored === true
 			? ["recorded", "recorded, success status not set"]
 			: stored === false
 				? ["awaiting-record", "awaiting its record"]
 				: ["unknown", "awaiting its record or its success status"];
-	return `review-unrecorded ${oid} ${state} ${outcome}, ${fix}; ${rerun}`;
+	return `review-unrecorded ${oid} ${state} ${outcome}, ${fix}; ${rerunUnrecorded(outcome)}`;
 }
 
 /**

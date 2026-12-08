@@ -116,6 +116,7 @@ class FakeGitHub {
 	repo(name: string, extra: ObjectValue): void {
 		const [owner, repo] = name.split("/");
 		this.repos.set(name, {
+			id: this.repos.size + 1,
 			owner: { login: owner },
 			name: repo,
 			full_name: name,
@@ -231,6 +232,37 @@ class FakeGitHub {
 			return this.compares.has(`${match[2]}...${match[3]}`)
 				? json(200, { status: "ahead" })
 				: json(404, { message: "Not Found" });
+		match = /^\/repos\/([^/]+\/[^/]+)\/issues\/(\d+)$/.exec(url.pathname);
+		if (match && method === "GET") {
+			const pull = this.pulls.find((p) => p.base === match![1] && p.number === Number(match![2]));
+			return pull
+				? json(200, { state: pull.state, closed_at: null, pull_request: { merged_at: pull.merged_at ?? null } })
+				: json(404, { message: "Not Found" });
+		}
+		if (url.pathname === "/graphql" && /^query WaitReferences\b/.test(String(body.query))) {
+			const { owner, repo } = body.variables as { owner: string; repo: string };
+			const repository: ObjectValue = {};
+			const missing: number[] = [];
+			for (const [, number] of String(body.query).matchAll(/issueOrPullRequest\(number: (\d+)\)/g)) {
+				const pull = this.pulls.find((p) => p.base === `${owner}/${repo}` && p.number === Number(number));
+				if (!pull) missing.push(Number(number));
+				const merged = typeof pull?.merged_at === "string";
+				repository[`n${number}`] = pull
+					? {
+							__typename: "PullRequest",
+							state: merged ? "MERGED" : pull.state === "open" ? "OPEN" : "CLOSED",
+							merged,
+							mergedAt: pull.merged_at ?? null,
+							closedAt: null,
+						}
+					: null;
+			}
+			const errors = missing.map((number) => ({
+				type: "NOT_FOUND",
+				message: `no issue or pull request ${number}`,
+			}));
+			return json(200, { data: { repository }, ...(errors.length > 0 ? { errors } : {}) });
+		}
 		match = /^\/repos\/([^/]+\/[^/]+)\/pulls\/(\d+)$/.exec(url.pathname);
 		if (match && method === "GET") {
 			const pull = this.pulls.find((p) => p.base === match![1] && p.number === Number(match![2]));
@@ -1220,6 +1252,37 @@ describe("start on another forge", () => {
 		expect(tip(bare, "quest/m0/epic/two")).toBe("");
 	});
 
+	test("refuses a waiting quest, and --cleared claims it only while every wait is an outside party's", async () => {
+		const { bare, work } = plain();
+		const quest = join(work, ONE);
+		const body = readFileSync(quest, "utf8");
+		land(work, { [ONE]: `${body}\n## Waiting\n\n- moq-dev/moq: a release.\n` });
+		const waiting = await cli("--root", work, "start", ONE);
+		expect(waiting.code).toBe(3);
+		expect(waiting.stdout).toBe("Waiting: moq-dev/moq: a release.\n");
+		expect(waiting.stderr).toContain("quest start --cleared");
+		expect(tip(bare)).toBe("");
+
+		// A Maintainer item on an epic above holds it back whatever --cleared vouches for.
+		const epic = join(work, "quest/m0/epic/README.md");
+		land(work, {
+			"quest/m0/epic/README.md": `${readFileSync(epic, "utf8")}\n## Waiting\n\n- Maintainer (action): log in.\n`,
+		});
+		const maintainer = await cli("--root", work, "start", "--cleared", ONE);
+		expect(maintainer.code).toBe(3);
+		expect(maintainer.stdout).toContain("quest/m0/epic/README.md\n  Waiting: Maintainer (action): log in.\n");
+		expect(tip(bare)).toBe("");
+
+		land(work, { "quest/m0/epic/README.md": EPIC_README });
+		const cleared = await cli("--root", work, "start", "--cleared", ONE);
+		expect(cleared.code, cleared.stderr).toBe(0);
+		expect(tip(bare)).not.toBe("");
+		// Its waits stay on the base until the claim lands, and the claim is still offered for takeover.
+		expect((await cli("--root", work, "unblocked", "--unclaimed")).stderr).toContain(
+			`quest: skipped ${ONE}: held by branch ${BRANCH}, with no open PR\n`,
+		);
+	});
+
 	test.each(["quest", `${BRANCH}/extra`])("refuses with exit 3 while branch %s is in the way", async (blocker) => {
 		const { bare, work } = plain();
 		git(bare, "branch", blocker, "main");
@@ -1320,14 +1383,128 @@ test("waiting lists a draft's items under its URL, ranked as the quest it carrie
 		expect(await cli("--root", work, "waiting")).toEqual({
 			code: 0,
 			stdout:
-				"0\tblocked\thttps://github.com/example/project/pull/1\tMaintainer: pick a name.\n" +
-				`1\tready\t${ONE}\tmoq-dev/moq: a release.\n`,
+				"0\t0\t0\tblocked\thttps://github.com/example/project/pull/1\tMaintainer: pick a name.\n" +
+				`1\t1\t0\tready\t${ONE}\tmoq-dev/moq: a release.\n`,
 			stderr: "",
 		});
 	} finally {
 		unstubAllEnvs();
 		unstubAllGlobals();
 	}
+});
+
+test("waiting --check adds evidence from GitHub, the upstream tree, and dates, and exposes a draft's problems", async () => {
+	const bare = upstream();
+	const github = new FakeGitHub();
+	const work = clone(UPSTREAM, { [UPSTREAM]: bare });
+	const merged = github.closed("example/project", "fix", "a".repeat(40), true);
+	// Upstream finished Gone, moved Moved out of the epic, and moved Rewritten while rewriting it past rename
+	// detection, while New is one the draft has yet to add.
+	land(work, {
+		"quest/m0/epic/gone.md": "# [S] Gone\n\n## Goal\n\nGone.\n",
+		"quest/m0/epic/moved.md": "# [S] Moved\n\n## Goal\n\nMoved.\n",
+		"quest/m0/epic/rewritten.md": "# [S] Rewritten\n\n## Goal\n\nThe first plan, with nothing kept.\n",
+	});
+	land(work, { "quest/m0/epic/gone.md": null });
+	land(work, { "quest/m0/epic/moved.md": null, "quest/m0/moved.md": "# [S] Moved\n\n## Goal\n\nMoved.\n" });
+	land(work, {
+		"quest/m0/epic/rewritten.md": null,
+		"quest/m0/rewritten.md": "# [M] Another title\n\n## Goal\n\nA wholly different goal.\n\n## Plan\n\n- Steps.\n",
+	});
+	appendFileSync(
+		join(work, ONE),
+		`\n## Waiting\n\n- moq-dev/moq: [the fix](https://github.com/example/project/pull/${merged.number}) merges, ` +
+			"no earlier than 2026-01-01, as of 2099-01-01.\n",
+	);
+	const draft = github.open("example/project", "quest/m0/epic/two", "example/project", {
+		body:
+			"Work.\n\n## Waiting\n\n- Maintainer: retry once [one](/quest/m0/epic/one.md), [new](/quest/m0/epic/./new.md), and [gone](/quest/m0/epic/gone.md) land, after #7 and quest/../../outside.md, not [moved](/quest/m0/epic/moved.md) or [rewritten](/quest/m0/epic/rewritten.md).\n" +
+			"- Maintainer: pick.\n  - A (Recommended)\n  - B (Recommended)\n",
+	});
+	stubEnv("GH_TOKEN", "token");
+	stubGlobal("fetch", github.deps().fetch);
+	try {
+		const json = await cli("--root", work, "waiting", "--check", "--json");
+		const problem = "line 7: '## Waiting' a choice list marks exactly one choice '(Recommended)'; read as prose";
+		expect(json.stderr).toBe(
+			"quest: cannot read example/project#7 (GitHub HTTP 404), so waits naming it are unverified\n" +
+				`quest: ${draft.html_url}: ${problem}\n`,
+		);
+		expect(JSON.parse(json.stdout)).toEqual([
+			{
+				path: "quest/m0/epic/two.md",
+				pr: draft.html_url,
+				dependents: 0,
+				ready: false,
+				gates: { alone: 0, jointly: 0 },
+				waits: [
+					{
+						line: 5,
+						party: "Maintainer",
+						kind: "prose",
+						text: "retry once one, new, and gone land, after #7 and quest/../../outside.md, not moved or rewritten.",
+						evidence: [
+							{
+								kind: "quest-done",
+								ref: "/quest/m0/epic/gone.md",
+								detail: "deleted from the upstream default branch",
+							},
+						],
+					},
+					{
+						line: 6,
+						party: "Maintainer",
+						kind: "prose",
+						text: "pick. A (Recommended) B (Recommended)",
+						evidence: [],
+					},
+				],
+				problems: [{ line: 7, message: "a choice list marks exactly one choice '(Recommended)'" }],
+			},
+			{
+				path: ONE,
+				pr: null,
+				dependents: 1,
+				ready: true,
+				gates: { alone: 1, jointly: 0 },
+				waits: [
+					{
+						line: expect.any(Number),
+						party: "moq-dev/moq",
+						kind: "prose",
+						text: "the fix merges, no earlier than 2026-01-01, as of 2099-01-01.",
+						evidence: [
+							{
+								kind: "pr-merged",
+								ref: `example/project#${merged.number}`,
+								detail: expect.stringMatching(/^merged /),
+							},
+							{ kind: "date-passed", ref: "2026-01-01", detail: "no earlier than 2026-01-01" },
+						],
+					},
+				],
+				problems: [],
+			},
+		]);
+		const plain = await cli("--root", work, "waiting", "--check");
+		expect(plain.stdout).toBe(
+			`0\t0\t0\tblocked\t${draft.html_url}\tquest-done /quest/m0/epic/gone.md\tMaintainer: retry once one, new, and gone land, after #7 and quest/../../outside.md, not moved or rewritten.\n` +
+				`0\t0\t0\tblocked\t${draft.html_url}\t-\tMaintainer: pick. A (Recommended) B (Recommended)\n` +
+				`1\t1\t0\tready\t${ONE}\tpr-merged example/project#${merged.number}, date-passed 2026-01-01\tmoq-dev/moq: the fix merges, no earlier than 2026-01-01, as of 2099-01-01.\n`,
+		);
+	} finally {
+		unstubAllEnvs();
+		unstubAllGlobals();
+	}
+});
+
+test("waiting --check fails rather than skipping drafts off GitHub", async () => {
+	const work = clone(upstream());
+	expect(await cli("--root", work, "waiting", "--check")).toEqual({
+		code: 1,
+		stdout: "",
+		stderr: "quest: --check reads GitHub, and origin is not on GitHub\n",
+	});
 });
 
 test("openDrafts skips drafts with a warning when GitHub cannot be read", async () => {

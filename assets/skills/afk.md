@@ -1,5 +1,5 @@
 ---
-description: Use when the user says afk or afk soon to keep non-decision work running while away, queueing decisions and merge picks for their return. Not for unattended merging.
+description: Use when the user says afk or afk soon, to keep non-decision work running and queue decisions and merge picks for their return. Not for unattended merging.
 guide: Summaries
 ---
 
@@ -15,5 +15,5 @@ Take no decision, no `--accept`, and no merge pick of your own: queue each for t
 
 For `afk soon`, batch-ask all pending questions now (like `/quest-run`'s `"decisions"`), act on the answers, then continue afk and queue anything unanswered.
 
-Carry existing user picks until they land or need input. Finish with a blocker-only summary plus `/quest-run`'s issue list (linked, with options and recommendations; list `Maintainer (PC):` items separately).
+Carry existing user picks until they land or need input. Finish with a blocker-only summary (in `## Summaries` style) plus `/quest-run`'s issue list (linked, with options and recommendations; list `Maintainer (PC):` items separately).
 Messages adding work amend afk; any other user message ends afk and resumes the session (or `/quest-run` on the blockers).

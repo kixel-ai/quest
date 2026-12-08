@@ -6,7 +6,7 @@
 // heading hands a draft PR back (claim.ts).
 
 import type { Bullet, Doc, Entry, NestedList, Part } from "./doc";
-import { entries } from "./doc";
+import { ancestors, entries } from "./doc";
 
 /** The section a quest names what it waits on in. */
 export const WAITING = "Waiting";
@@ -220,11 +220,53 @@ function read(entry: Pick<Entry, "line" | "parts">, draft: boolean): ReadWait {
 	return { wait: { ...base, kind: "decision", text: question, choices }, problems: [] };
 }
 
+/** A link in a wait item. */
+export interface ItemLink {
+	url: string;
+	/** Its rendered text, whitespace collapsed. */
+	text: string;
+}
+
+/** A wait with what `quest waiting --check` reads its references from. */
+export interface WaitItem {
+	wait: Wait;
+	/** The item's rendered text: a decision's question, or the whole of any other item. */
+	source: string;
+	/** The links the item holds: their destinations, which its rendered text drops, and their text. */
+	links: ItemLink[];
+	/** The malformed choice lists that made a draft's item prose; a quest's are `quest check`'s, so it has none. */
+	problems: WaitProblem[];
+}
+
+/** `doc`'s waits, in source order, with their sources; an item without a party is left to `quest check`. */
+export function waitItems(doc: Doc): WaitItem[] {
+	return entries(doc, WAITING).flatMap((entry) => {
+		const { wait } = readWait(entry);
+		if (wait === null) return [];
+		const links = doc.links
+			.filter((link) => link.section === WAITING && link.line >= entry.line && link.line <= entry.end)
+			.map((link) => ({ url: link.target, text: link.text }));
+		return [question(wait, entry.text, links)];
+	});
+}
+
+/**
+ * `wait` with its sources, from the whole item's rendered text and links. A decision's choices are options, not what it
+ * waits on, so it keeps its question and the links whose text the question shows.
+ */
+export function question(wait: Wait, source: string, links: ItemLink[], problems: WaitProblem[] = []): WaitItem {
+	if (wait.kind !== "decision") return { wait, source, links, problems };
+	return { wait, source: wait.text, links: links.filter((link) => wait.text.includes(link.text)), problems };
+}
+
 /** `doc`'s waits, in source order; an item without a party is left to `quest check`. */
 export function waits(doc: Doc): Wait[] {
-	return entries(doc, WAITING)
-		.map((entry) => readWait(entry).wait)
-		.filter((wait): wait is Wait => wait !== null);
+	return waitItems(doc).map((item) => item.wait);
+}
+
+/** Every `## Waiting` item on `doc` and each epic above it, nearest first: what holds it back from being started. */
+export function standingWaits(docs: readonly Doc[], doc: Doc): Wait[] {
+	return [doc, ...ancestors(docs, doc.path)].flatMap(waits);
 }
 
 /** Whether `wait` is the maintainer's to settle. */

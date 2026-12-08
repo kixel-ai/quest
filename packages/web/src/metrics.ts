@@ -134,7 +134,7 @@ export interface Report {
 
 /**
  * The reports in an archive: each directory, at the root or one or two down, that holds a `metrics.json` or a
- * `junit.xml`, as `quest run --report` writes `<task>/` and, for a Cargo task, `<task>/<crate>/`. One that sits deeper,
+ * `junit.xml`, as `quest test --report` writes `<task>/` and, for a Cargo task, `<task>/<crate>/`. One that sits deeper,
  * or whose path has an empty, `.`, or `..` segment or a control character, is no report but a refusal, so an artifact never half reads.
  */
 export function reports(names: string[]): Report[] {

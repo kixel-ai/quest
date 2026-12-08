@@ -1,5 +1,5 @@
 import { applyD1Migrations, env } from "cloudflare:test";
-import { parseReviews, REVIEW_MARK, type Status } from "@kixel-ai/quest-core/core";
+import { parseWorkerReviews, REVIEW_MARK, type Status } from "@kixel-ai/quest-core/core";
 import { GitHubReader, pullRequestStatus } from "@kixel-ai/quest-core/github";
 import { expect, test } from "vitest";
 import * as fanout from "../src/fanout";
@@ -47,10 +47,14 @@ const run = (over: Record<string, unknown> = {}) => ({
 // quest tests the post's shape; these pin only what this server relies on from the parser it imports.
 test("the imported review parser keeps a run's risk file and refuses a harness that would collide round ids", () => {
 	const named = { ...run().risk, riskFile: "0123456789ab" };
-	expect(parseReviews({ runs: [run({ risk: named })], outcomes: [] }).runs[0]?.risk.riskFile).toBe("0123456789ab");
-	expect(parseReviews({ runs: [run()], outcomes: [] }).runs[0]?.risk.riskFile).toBeNull();
+	expect(parseWorkerReviews({ runs: [run({ risk: named })], outcomes: [] }).runs[0]?.risk.riskFile).toBe(
+		"0123456789ab",
+	);
+	expect(parseWorkerReviews({ runs: [run()], outcomes: [] }).runs[0]?.risk.riskFile).toBeNull();
 	// `roundId` joins harness, session, and number with colons.
-	expect(() => parseReviews({ runs: [run({ rounds: [round({ harness: "a:b" })] })], outcomes: [] })).toThrow(/colon/);
+	expect(() => parseWorkerReviews({ runs: [run({ rounds: [round({ harness: "a:b" })] })], outcomes: [] })).toThrow(
+		/colon/,
+	);
 });
 
 test("an unrecorded status reads as stored only once a posted run names it", async () => {
@@ -91,9 +95,9 @@ test("an unrecorded status reads as stored only once a posted run names it", asy
 });
 
 test("the imported review parser keeps a run's unrecorded status ID", () => {
-	expect(parseReviews({ runs: [run({ status: "SC_one" })], outcomes: [] }).runs[0]?.status).toBe("SC_one");
-	expect(parseReviews({ runs: [run()], outcomes: [] }).runs[0]).not.toHaveProperty("status");
-	expect(() => parseReviews({ runs: [run({ status: "" })], outcomes: [] })).toThrow();
+	expect(parseWorkerReviews({ runs: [run({ status: "SC_one" })], outcomes: [] }).runs[0]?.status).toBe("SC_one");
+	expect(parseWorkerReviews({ runs: [run()], outcomes: [] }).runs[0]).not.toHaveProperty("status");
+	expect(() => parseWorkerReviews({ runs: [run({ status: "" })], outcomes: [] })).toThrow();
 });
 
 test("two seats' findings on the same lines naming the same defect count once as found by both", () => {
@@ -349,10 +353,8 @@ test("of a post's stale runs on a tapped diff, the later sent counts, whichever 
 			.bind(T, T, H),
 	]);
 	const reader = {
-		request: async (path: string, options: { accept?: string } = {}) =>
-			options.accept === undefined
-				? Response.json({ merge_base_commit: { sha: M } })
-				: new Response(path.endsWith(H) ? "answers\n" : "same diff\n"),
+		request: async () => Response.json({ merge_base_commit: { sha: M } }),
+		digest: async (path: string) => (path.endsWith(H) ? "answers" : "same diff"),
 	} as unknown as GitHubReader;
 	const status = { head: H, reviewRecord: null, risk: null } as unknown as Status;
 	const found = await counted(
@@ -392,12 +394,11 @@ test("a run gone stale for its risk file lets an older run of the same diff coun
 		record(4, "2:1:000000", D, "0".repeat(12), 2, "findings open"),
 	]);
 	const reader = {
-		request: async (path: string, options: { accept?: string } = {}) =>
+		request: async (path: string) =>
 			path.includes("/git/trees/refs/heads/main")
 				? Response.json({ tree: [{ path: "RISK.md", sha: R }] })
-				: options.accept === undefined
-					? Response.json({ merge_base_commit: { sha: M } })
-					: new Response(path.endsWith(D) ? "other diff\n" : "same diff\n"),
+				: Response.json({ merge_base_commit: { sha: M } }),
+		digest: async (path: string) => (path.endsWith(D) ? "other diff" : "same diff"),
 	} as unknown as GitHubReader;
 	const repo = { id: 9, owner: "moq-dev", name: "example" };
 	const look = (state: string, number = 1) =>

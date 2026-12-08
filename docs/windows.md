@@ -16,11 +16,14 @@ Releases from v0.3.0 on ship the Windows ZIPs; v0.1.0 does not. See the
 
 ## Install
 
-If your repository already uses mise, pin a release with
+If your repository maintains its mise `[tools]` table by hand, pin a release with
 `mise use github:kixel-ai/quest@<tag>` and confirm `quest --version`.
 [The GitHub backend](https://mise.jdx.dev/dev-tools/backends/github.html)
 selects the matching release asset. Its Windows install is checked separately
 from the manual archive path after publishing.
+
+If `quest mise` generates the project's `[tools]`, use the archive below or,
+with consent, install Quest with `mise use --global github:kixel-ai/quest@<tag>`.
 
 To install an archive manually, replace the tag below with a release that
 contains Windows assets, then run this in PowerShell. It verifies the archive
@@ -100,9 +103,11 @@ starts its native executable or resolves supported npm and pnpm command shims to
 the installed executable or Node script. Base instructions are passed to Claude
 Code in a file, including instructions with percent signs or multiple lines.
 
-Quest passes over Codex on Windows until it can verify the read-only, offline
-sandbox with user configuration disabled. Grok's sandbox supports Linux and
-macOS, and Antigravity requires case-sensitive paths. A review reports an
+Quest runs Codex reviewers in Codex's MXC sandbox, read-only and offline with
+user configuration disabled. Before a review, it checks that the sandbox starts
+a command and denies it a write. Where it cannot, as in a non-interactive
+session such as one over SSH, the review passes over Codex. Antigravity
+requires case-sensitive paths. A review reports an
 outage if the remaining models cannot fill its required seats. The merge
 queue's land daemon still runs on Linux or macOS.
 
@@ -115,9 +120,9 @@ so the task runs the selected `quest.exe` at logon. Rerun the install command
 after an upgrade. Run `quest records uninstall` to stop the sender before
 replacing or removing the executable.
 
-For mise, update or remove the repository's Quest entry with the same tool
-manager. For an archive install, stop active Quest processes and replace
-`quest.exe` with a verified newer archive.
+For mise, update or remove the Quest entry where you installed it, in the
+repository or in the global mise config. For an archive install, stop active
+Quest processes and replace `quest.exe` with a verified newer archive.
 
 Before removing the executable, follow [SETUP.md's removal workflow](../SETUP.md#remove)
 to export active quests if requested and run `quest uninstall`. It removes
@@ -128,9 +133,13 @@ explicitly choose to discard it.
 
 ## Build and verify from source
 
-[Bun](https://bun.sh) is required for a source build. From the checkout, run
-`bun install --frozen-lockfile`, `bun run check`, `bun run test`, and
-`bun run build`. Then run `bun scripts/lifecycle-check.mjs dist/quest.js dev`. The shared lifecycle checks
+A source build needs [Bun](https://bun.sh), and the checks also need
+[just](https://just.systems), [jq](https://jqlang.org), and Git for Windows' Bash.
+From the checkout, run `just install` first, then `just check`, which runs
+`bun run check`, and `just test`, which also runs `bun run test`, `bun run build`, and
+`bun scripts/lifecycle-check.mjs dist/quest.js dev`: the native suite's tests in
+`quest.toml`, which stand in for the Nix gate on Windows. Each runs only when the
+branch changed something; `just gate --all` runs the whole suite on a fresh checkout. The shared lifecycle checks
 paths containing spaces, actual Git worktrees, CRLF plans/instructions, existing
 custom skills, conflicts, and repeated setup/removal without remote writes.
 Windows tests do not require symlink privileges; symlink-specific legacy cases

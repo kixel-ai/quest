@@ -73,7 +73,7 @@ test("an unnamed reviewer still parses, but queue validation asks for the review
 		expect(line).toMatchObject({ found: "reviewer", reviewer: null });
 		const said = refused(description);
 		expect(said).toContain("line 5");
-		expect(said).toContain("found by reviewer Pullfrog");
+		expect(said).toContain('Add the name of the reviewer who found the bug after "found by reviewer"');
 	}
 });
 
@@ -87,7 +87,7 @@ test("a refusal names the lines missing a finder and the lines missing a reviewe
 	);
 	expect(said).toContain("line 6 of its description names a culprit with no finder");
 	expect(said).toContain("lines 5, 7");
-	expect(said).toContain("found by reviewer Pullfrog");
+	expect(said).toContain('Add the name of the reviewer who found the bug after "found by reviewer"');
 });
 
 test("a line's severity, replaced fix, and incident are read in any order, a link's parentheses included", () => {

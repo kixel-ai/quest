@@ -1,0 +1,331 @@
+import { afterAll, beforeAll, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
+
+import { tokenDigests } from "../src/auth";
+import { type Health, type HealthConfig, MIN_LOOKUPS } from "../src/health";
+import { routes } from "../src/main";
+import { DATABASE, migrate, READONLY_USER } from "../src/migrate";
+import { recovery } from "../src/redelivery";
+import { type Connection, exec, insert } from "../src/shared/clickhouse";
+import { startClickHouse, type TestServer } from "./clickhouse";
+
+const TOKEN = "query-token";
+const tokens = tokenDigests(createHash("sha256").update(TOKEN).digest("hex"));
+const HOUR = 3_600_000;
+
+let clickhouse: TestServer;
+let db: Connection;
+let readonly: Connection;
+
+beforeAll(async () => {
+	clickhouse = await startClickHouse();
+	db = { ...clickhouse.admin, database: DATABASE };
+	await clickhouse.phase("migrate", () => migrate(clickhouse.admin, "reader-secret"));
+	readonly = {
+		url: clickhouse.admin.url,
+		user: READONLY_USER,
+		password: "reader-secret",
+		database: DATABASE,
+	};
+	const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
+	await insert(db, "heartbeats", [
+		{ host: "always", at: ago(10 * 60_000), ended: [] },
+		{ host: "always", at: ago(30 * HOUR), ended: [] },
+		{ host: "stale", at: ago(3 * HOUR), ended: [] },
+		{ host: "laptop", at: ago(5 * HOUR), ended: [] },
+		{ host: "gone", at: ago(10 * 24 * HOUR), ended: [] },
+	]);
+});
+
+afterAll(() => clickhouse?.stop());
+
+const unconfigured = () => ({ status: "unconfigured" }) as const;
+
+const app = (health: Partial<HealthConfig> = {}, connection = readonly) =>
+	routes({
+		query: { readonly: connection, tokens },
+		health: {
+			expectedHosts: [],
+			staleMinutes: 120,
+			redelivery: unconfigured,
+			...health,
+		},
+		ingest: { db, tokens: [], oidc: null, now: Date.now },
+	});
+
+const get = (handler: ReturnType<typeof routes>, path: string, token: string | null = TOKEN) =>
+	handler(
+		new Request(`http://server${path}`, {
+			headers: token === null ? {} : { Authorization: `Bearer ${token}` },
+		}),
+	);
+
+test("/healthz answers ok without authentication, and unavailable with no details when ClickHouse is down", async () => {
+	const up = await get(app(), "/healthz", null);
+	expect(up.status).toBe(200);
+	expect(up.headers.get("Cache-Control")).toBe("no-store");
+	expect(await up.text()).toBe("ok\n");
+	const down = await get(app({}, { ...readonly, url: "http://127.0.0.1:1" }), "/healthz", null);
+	expect(down.status).toBe(503);
+	expect(await down.text()).toBe("unavailable\n");
+	// A wrong read-only password is an outage too.
+	expect((await get(app({}, { ...readonly, password: "wrong" }), "/healthz", null)).status).toBe(503);
+});
+
+test("/api/health needs a query token", async () => {
+	for (const token of [null, "wrong"]) {
+		const response = await get(app(), "/api/health", token);
+		expect(response.status).toBe(401);
+		expect(response.headers.get("Cache-Control")).toBe("no-store");
+	}
+	expect((await get(app(), "/api/health?stale=0")).status).toBe(400);
+	expect((await get(app(), "/api/health?stale=99999")).status).toBe(400);
+});
+
+test("only an expected host's stale or missing heartbeat degrades, and other hosts stay informational", async () => {
+	const healthy = await get(app({ expectedHosts: ["always"] }), "/api/health");
+	expect(healthy.status).toBe(200);
+	// Silent past the threshold, but not expected, and a host silent for over a week is left out.
+	expect(await healthy.json()).toMatchObject({
+		ok: true,
+		checks: {
+			clickhouse: { ok: true },
+			webhookRedelivery: { ok: true, status: "unconfigured" },
+			heartbeats: {
+				ok: true,
+				expected: [{ host: "always", ageMinutes: 10, stale: false }],
+				informational: [{ host: "laptop" }, { host: "stale" }],
+			},
+		},
+	});
+
+	const unset = await get(app(), "/api/health");
+	expect(unset.status).toBe(200);
+
+	const stale = await get(app({ expectedHosts: ["always", "stale", "missing", "gone"] }), "/api/health");
+	expect(stale.status).toBe(503);
+	expect(await stale.json()).toMatchObject({
+		ok: false,
+		checks: {
+			heartbeats: {
+				ok: false,
+				expected: [
+					{ host: "always", stale: false },
+					{ host: "stale", ageMinutes: 180, stale: true },
+					{ host: "missing", lastSeen: null, stale: true },
+					{ host: "gone", stale: true },
+				],
+				informational: [{ host: "laptop" }],
+			},
+		},
+	});
+
+	// A looser threshold, from the request or the configuration, clears the stale host.
+	expect((await get(app({ expectedHosts: ["stale"] }), "/api/health?stale=240")).status).toBe(200);
+	expect((await get(app({ expectedHosts: ["stale"], staleMinutes: 240 }), "/api/health")).status).toBe(200);
+});
+
+test("webhook redelivery degrades on a failed sweep or an unresolved failure until a later sweep sees it succeed", async () => {
+	const delivered_at = new Date().toISOString();
+	let deliveries: {
+		guid: string;
+		id: number;
+		status: string;
+		delivered_at: string;
+	}[] = [];
+	let listing = 200;
+	let retries = 0;
+	let clock = Date.now();
+	let refuse = false;
+	const sweeps = recovery(
+		async (_path, method) => {
+			if (method === "POST") {
+				retries++;
+				return new Response(null, { status: refuse ? 502 : 202 });
+			}
+			return listing === 200 ? Response.json(deliveries) : new Response(null, { status: listing });
+		},
+		() => clock,
+	);
+	const handler = app({ redelivery: sweeps.state });
+	const check = async () => {
+		const response = await get(handler, "/api/health");
+		return {
+			status: response.status,
+			redelivery: ((await response.json()) as Health).checks.webhookRedelivery,
+		};
+	};
+	expect(await check()).toEqual({
+		status: 200,
+		redelivery: { ok: true, status: "pending" },
+	});
+
+	listing = 500;
+	await sweeps.sweep();
+	await sweeps.sweep();
+	expect(await check()).toMatchObject({
+		status: 503,
+		redelivery: {
+			ok: false,
+			status: "error",
+			failures: 2,
+			error: "list deliveries: HTTP 500",
+			unresolvedDeliveries: 0,
+		},
+	});
+
+	// GitHub accepts the retry, but accepting only enqueues it.
+	listing = 200;
+	deliveries = [{ guid: "lost", id: 1, status: "Invalid HTTP Response: 500", delivered_at }];
+	await sweeps.sweep();
+	expect(retries).toBe(1);
+	expect(await check()).toMatchObject({
+		status: 503,
+		redelivery: {
+			ok: false,
+			status: "ok",
+			unresolvedDeliveries: 1,
+			unresolvedGuids: ["lost"],
+		},
+	});
+
+	// The retry has not run yet, so the window holds no attempt for the GUID, which stays unresolved.
+	deliveries = [];
+	await sweeps.sweep();
+	expect(await check()).toMatchObject({ status: 503, redelivery: { status: "ok", unresolvedGuids: ["lost"] } });
+
+	// A refused retry fails the sweep but still records the GUID it found, and an hour later the window still holds it.
+	refuse = true;
+	clock += HOUR;
+	deliveries = [{ guid: "other", id: 3, status: "Invalid HTTP Response: 500", delivered_at }];
+	await sweeps.sweep();
+	expect(await check()).toMatchObject({
+		status: 503,
+		redelivery: { status: "error", failures: 1, unresolvedGuids: ["lost", "other"] },
+	});
+
+	// The next sweep lists the refused GUID's old attempt again and retries it.
+	refuse = false;
+	const before = retries;
+	await sweeps.sweep();
+	expect(retries - before).toBe(1);
+
+	deliveries = [
+		{ guid: "lost", id: 4, status: "OK", delivered_at: new Date(clock).toISOString() },
+		{ guid: "other", id: 5, status: "OK", delivered_at: new Date(clock).toISOString() },
+	];
+	await sweeps.sweep();
+	expect(await check()).toMatchObject({
+		status: 200,
+		redelivery: { ok: true, status: "ok", unresolvedDeliveries: 0, unresolvedGuids: [] },
+	});
+});
+
+test("a failed heartbeat read degrades only when hosts are expected", async () => {
+	const broken = { ...readonly, database: "missing" };
+	// The ClickHouse ping needs no database, so only the table reads fail.
+	const body = async (expectedHosts: string[]) => {
+		const response = await get(app({ expectedHosts }, broken), "/api/health");
+		return (await response.json()) as Health;
+	};
+	expect((await body([])).checks.heartbeats).toMatchObject({ ok: true, error: expect.any(String) });
+	expect((await body(["always"])).checks.heartbeats).toMatchObject({ ok: false, error: expect.any(String) });
+});
+
+test("a sharp cache hit-rate drop degrades only above the minimum lookup floor", async () => {
+	const hour = (ago: number) => new Date(Math.floor(Date.now() / HOUR) * HOUR - ago).toISOString();
+	const fill = async (remote: [number, number], host: [number, number]) => {
+		await exec(db, "TRUNCATE TABLE task_cache_events");
+		await exec(db, "TRUNCATE TABLE cache_savings");
+		await insert(db, "task_cache_events", [
+			{
+				hour: hour(48 * HOUR),
+				repository: "r",
+				task: "t",
+				authenticated: true,
+				requests: 100,
+				lookups: 100,
+				hits: 90,
+			},
+			{
+				hour: hour(HOUR),
+				repository: "r",
+				task: "t",
+				authenticated: true,
+				requests: remote[0],
+				lookups: remote[0],
+				hits: remote[1],
+			},
+			// Anonymous public misses never count.
+			{
+				hour: hour(HOUR),
+				repository: "r",
+				task: "t",
+				authenticated: false,
+				requests: 999,
+				lookups: 999,
+				hits: 0,
+			},
+		]);
+		await insert(db, "cache_savings", [
+			{
+				host: "build",
+				hour: hour(48 * HOUR),
+				cache: "tasks",
+				hits: 80,
+				misses: 20,
+				event_id: "a",
+			},
+			{
+				host: "build",
+				hour: hour(HOUR),
+				cache: "tasks",
+				hits: host[1],
+				misses: host[0] - host[1],
+				event_id: "b",
+			},
+		]);
+		const response = await get(app(), "/api/health");
+		return {
+			status: response.status,
+			caches: ((await response.json()) as Health).checks.cacheHitRate,
+		};
+	};
+
+	const healthy = await fill([100, 85], [100, 75]);
+	expect(healthy.status).toBe(200);
+	expect(healthy.caches).toMatchObject({
+		ok: true,
+		remote: {
+			recent: { lookups: 100, hits: 85, rate: 0.85 },
+			baseline: { lookups: 100, rate: 0.9 },
+			sampled: true,
+		},
+		host: { recent: { rate: 0.75 }, baseline: { rate: 0.8 }, sampled: true },
+	});
+
+	const remoteDrop = await fill([100, 10], [100, 75]);
+	expect(remoteDrop.status).toBe(503);
+	expect(remoteDrop.caches).toMatchObject({
+		ok: false,
+		remote: { ok: false },
+		host: { ok: true },
+	});
+
+	const hostDrop = await fill([100, 85], [100, 5]);
+	expect(hostDrop.status).toBe(503);
+	expect(hostDrop.caches).toMatchObject({
+		ok: false,
+		remote: { ok: true },
+		host: { ok: false },
+	});
+
+	// A quiet night: every lookup missed, but too few to count.
+	const quiet = await fill([MIN_LOOKUPS - 1, 0], [MIN_LOOKUPS - 1, 0]);
+	expect(quiet.status).toBe(200);
+	expect(quiet.caches).toMatchObject({
+		ok: true,
+		remote: { sampled: false },
+		host: { sampled: false },
+	});
+});

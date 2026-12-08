@@ -1,9 +1,8 @@
 // A PR's writers as Kixel Quest records them: the implementing and iterating sessions' spend on it, read from
 // ClickHouse through `/api/query`, which iterates route on and reviews stay no weaker than.
 
-import { ARMS as ARM_NAMES, type Arm, type Repository, type Size } from "@kixel-ai/quest-core/core";
-import { type EnvSession } from "./waits";
-import { latestTurn } from "./implementer";
+import { ARMS as ARM_NAMES, type Arm, type Repository } from "@kixel-ai/quest-core/core";
+import { type TranscriptSession, latestTurn } from "./implementer";
 import { type Model, armEntry } from "./models";
 import { canonicalModel } from "./models-record";
 import { QUERY_TOKEN, type QueryDependencies, query } from "./query";
@@ -105,19 +104,20 @@ export async function readPullWriters(
 	return pullWriters(parseWriterRows(await query(writerSql(pull), "json", deps)));
 }
 
-/** The entry an iterate of `size` runs, and the writer A/B arm and cohort it records. */
+/** The entry an iterate runs, and the writer A/B arm and cohort it records. */
 export interface IterateEntry extends Model {
 	arm: Arm | null;
 	cohort: string | null;
 }
 
 /**
- * The entry an iterate of `size` runs on a PR `writer` wrote: its writer A/B arm's entry while its cohort runs
- * ({@link armEntry}). Fails otherwise, so the coordinator runs the size's first entry that can run.
+ * The entry an iterate runs on a PR `writer` wrote: its writer A/B arm's entry while its cohort runs
+ * ({@link armEntry}), whatever size the iterate runs at. Fails otherwise, so the coordinator runs the size's first
+ * entry that can run.
  */
-export function iterateEntry(size: Size, writer: Pick<PullWriters, "arm" | "cohort">): IterateEntry {
+export function iterateEntry(writer: Pick<PullWriters, "arm" | "cohort">): IterateEntry {
 	if (writer.arm === null || writer.cohort === null) throw new Error("the PR's writers ran no writer A/B arm");
-	const entry = armEntry(size, writer.arm, writer.cohort);
+	const entry = armEntry(writer.arm, writer.cohort);
 	if (typeof entry === "string") throw new Error(entry);
 	return { ...entry, arm: writer.arm, cohort: writer.cohort };
 }
@@ -129,7 +129,7 @@ export function iterateEntry(size: Size, writer: Pick<PullWriters, "arm" | "coho
  */
 export async function knownWriters(
 	pull: { repository: string; number: number } | undefined,
-	turn: EnvSession | null,
+	turn: TranscriptSession | null,
 	deps: QueryDependencies & { home: string },
 ): Promise<string[]> {
 	const models: string[] = [];

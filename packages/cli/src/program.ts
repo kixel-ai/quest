@@ -7,6 +7,38 @@ import { spawnSync } from "node:child_process";
 
 import { worktreePath } from "./worktree";
 
+// The full Bun ambient types augment Node's globals, including the fetch API the CLI mocks in tests.
+declare const Bun: {
+	spawn<In extends "pipe" | "ignore" | Blob>(
+		command: string[],
+		options: {
+			cwd?: string;
+			env: NodeJS.ProcessEnv;
+			stdin: In;
+			stdout: "pipe";
+			stderr: "pipe";
+			detached: boolean;
+			windowsHide: true;
+		},
+	): {
+		pid: number;
+		stdin: In extends "pipe" ? { end(): void } : null;
+		stdout: ReadableStream<Uint8Array> & { text(): Promise<string> };
+		stderr: ReadableStream<Uint8Array> & { text(): Promise<string> };
+		exited: Promise<number>;
+		exitCode: number | null;
+		kill(signal?: NodeJS.Signals): void;
+	};
+};
+
+/** Spawn with piped output and an exit promise that also settles for children that exit during spawn. */
+export function spawnPiped<In extends "pipe" | "ignore" | Blob>(
+	command: string[],
+	options: { cwd?: string; env: NodeJS.ProcessEnv; stdin: In; detached: boolean },
+) {
+	return Bun.spawn(command, { ...options, stdout: "pipe", stderr: "pipe", windowsHide: true });
+}
+
 /** Invoke the current Quest, whether it is compiled, a Bun bundle, or running from source. */
 export function questExecutable(entry: string[]): [string, ...string[]] {
 	const [script = "", executable = process.execPath] = entry;
@@ -184,7 +216,7 @@ export function runs(
 	const cache = new Map<string, boolean>();
 	return (program, cd, worktree) => {
 		const named = platform === "win32" ? /[\\/]/.test(program) : program.includes("/");
-		const directory = worktree === undefined || !named ? cwd : worktreePath(worktree, env);
+		const directory = worktree === undefined || !named ? cwd : worktreePath(worktree, env, cwd);
 		if (directory === null) return false;
 		const path = named ? paths.resolve(directory, ...cd, program) : program;
 		let found = cache.get(path);

@@ -2,6 +2,7 @@ import { isCommandName } from "./command";
 import { TASK_TIERS, type TaskTier } from "./manifest";
 import { parser } from "./parse";
 import { TASK_PROVENANCES, type TaskProvenance } from "./task-cache";
+import { isPackageUnitName } from "./unit-name";
 
 // An opted-in host's hourly upload to `POST /ingest/host-metrics`: its hardware, its resource rollups, the gate runs
 // and agent admission waits it logged, and what caching saved it. Names and counters only: no command arguments,
@@ -22,6 +23,7 @@ export const HOST_METRICS_LIMITS = {
 	admitWaits: 5_000,
 	cacheSavings: 2_000,
 	units: 2_000,
+	cargoBaselines: 2_000,
 	substituters: 32,
 	cacheScrapes: 7 * 24 * 2,
 	counters: 32,
@@ -261,7 +263,14 @@ export interface NixSubstitutions {
 	builds: number;
 }
 
-/** One `quest run`, as `cache-savings/` logs it. */
+/** The sum of all crates' measurements in one successful Cargo task run. */
+export interface CargoBaseline {
+	task: string;
+	seconds: number | null;
+	cpuMs: number | null;
+}
+
+/** One `quest test`, as `cache-savings/` logs it. */
 export interface CacheSavingsSummary {
 	kind: "run";
 	at: string;
@@ -274,6 +283,8 @@ export interface CacheSavingsSummary {
 	/** What the Nix runs of the run substituted and built, or null for a run with no Nix task. */
 	nix: NixSubstitutions | null;
 	units: UnitSaving[];
+	/** Whole-task measurements have their own limit so crate outcomes cannot crowd them out. */
+	cargoBaselines?: CargoBaseline[];
 }
 
 /** The configured local caches whose `/metrics` the sender scrapes. */
@@ -304,6 +315,8 @@ export interface HostMetricsUpload {
 const HOST_LIMIT = 100;
 const SESSION = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const NAME = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$/;
+/** The longest crate or npm package name a unit names, as the task cache keys one by. */
+const UNIT_NAME_LIMIT = 200;
 const RECIPE = /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/;
 const REPOSITORY = /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/;
 const PLATFORM = /^[a-z0-9]{1,16}$/;
@@ -370,6 +383,11 @@ function checks(now: number) {
 	};
 	const matching = (v: unknown, pattern: RegExp, field: string): string =>
 		typeof v === "string" && pattern.test(v) ? v : fail(`${field} is malformed`);
+	// A legacy dotted identifier, or a Cargo crate or scoped npm package name.
+	const unitName = (v: unknown, field: string): string =>
+		typeof v === "string" && (NAME.test(v) || (v.length <= UNIT_NAME_LIMIT && isPackageUnitName(v)))
+			? v
+			: fail(`${field} is malformed`);
 	const list = (v: unknown, limit: number, field: string): unknown[] =>
 		Array.isArray(v) && v.length <= limit ? v : fail(`${field} is not an array of at most ${limit}`);
 	const caller = (v: Record<string, unknown>, field: string): Caller => {
@@ -572,7 +590,7 @@ function checks(now: number) {
 			command: command!,
 			recipe: maybe(g.recipe, (r, f) => matching(r, RECIPE, f), "a gate run's recipe"),
 			task: maybe(g.task, (r, f) => matching(r, NAME, f), "a gate run's task"),
-			crate: maybe(g.crate, (r, f) => matching(r, NAME, f), "a gate run's crate"),
+			crate: maybe(g.crate, unitName, "a gate run's crate"),
 			start,
 			admitted,
 			end,
@@ -621,7 +639,7 @@ function checks(now: number) {
 			"a unit",
 		);
 		const task = matching(u.task, NAME, "a unit's task");
-		const crate = maybe(u.crate, (r, f) => matching(r, NAME, f), "a unit's crate");
+		const crate = maybe(u.crate, unitName, "a unit's crate");
 		if (u.unit !== (crate === null ? task : `${task}:${crate}`)) fail("a unit's name is not its task and crate");
 		return {
 			unit: u.unit as string,
@@ -662,12 +680,27 @@ function checks(now: number) {
 	};
 
 	const cacheRun = (v: unknown): CacheSavingsSummary => {
-		const r = object(
-			v,
-			["kind", "at", "repository", "tier", "devShellEvalMs", "devShellCaptureMs", "nix", "units"],
-			"a cache-savings run",
-		);
+		const keys = ["kind", "at", "repository", "tier", "devShellEvalMs", "devShellCaptureMs", "nix", "units"];
+		if (isObject(v) && "cargoBaselines" in v) keys.push("cargoBaselines");
+		const r = object(v, keys, "a cache-savings run");
 		if (r.kind !== "run") fail("a cache-savings run's kind is not run");
+		const cargoBaselines =
+			"cargoBaselines" in r
+				? list(
+						r.cargoBaselines,
+						HOST_METRICS_LIMITS.cargoBaselines,
+						"a cache-savings run's cargoBaselines",
+					).map((v) => {
+						const b = object(v, ["task", "seconds", "cpuMs"], "a Cargo baseline");
+						return {
+							task: matching(b.task, NAME, "a Cargo baseline's task"),
+							seconds: maybe(b.seconds, real, "a Cargo baseline's seconds"),
+							cpuMs: maybe(b.cpuMs, real, "a Cargo baseline's cpuMs"),
+						};
+					})
+				: undefined;
+		if (cargoBaselines !== undefined && new Set(cargoBaselines.map((b) => b.task)).size !== cargoBaselines.length)
+			fail("a Cargo baseline's task repeats");
 		return {
 			kind: "run",
 			at: instant(r.at, "a cache-savings run's at"),
@@ -677,6 +710,7 @@ function checks(now: number) {
 			devShellCaptureMs: maybe(r.devShellCaptureMs, real, "a cache-savings run's devShellCaptureMs"),
 			nix: maybe(r.nix, nix, "a cache-savings run's nix"),
 			units: list(r.units, HOST_METRICS_LIMITS.units, "a cache-savings run's units").map(unit),
+			...(cargoBaselines === undefined ? {} : { cargoBaselines }),
 		};
 	};
 

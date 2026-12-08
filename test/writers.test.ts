@@ -31,11 +31,15 @@ test("a PR's writers are every model it spent on, most first, skipping a null mo
 test("an iterate runs its arm's entry while the cohort runs, and fails otherwise", () => {
 	const armed = { harness: "claude", model: "claude-opus-5-5", effort: "medium", arm: "B" as const };
 	const entry = { ...armed, cohort: "m-writer-effort" };
-	expect(iterateEntry("M", entry)).toEqual(entry);
-	// After a resize, the cohort's one armed size's entry.
-	expect(iterateEntry("XS", entry)).toEqual(entry);
-	expect(() => iterateEntry("M", { ...armed, cohort: "ended" })).toThrow("cohort ended has ended");
-	expect(() => iterateEntry("M", { ...armed, arm: null, cohort: null })).toThrow("ran no writer A/B arm");
+	// The cohort's enrollment entry, whatever size the iterate runs at.
+	expect(iterateEntry(entry)).toEqual(entry);
+	expect(iterateEntry({ ...entry, arm: "A", cohort: "l-neon-writer" })).toMatchObject({
+		harness: "claude",
+		arm: "A",
+		cohort: "l-neon-writer",
+	});
+	expect(() => iterateEntry({ ...armed, cohort: "ended" })).toThrow("cohort ended has ended");
+	expect(() => iterateEntry({ ...armed, arm: null, cohort: null })).toThrow("ran no writer A/B arm");
 });
 
 test("the writer query names only a well-formed PR, and its rows parse strictly", () => {

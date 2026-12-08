@@ -165,7 +165,6 @@ export function setup(
 	const eventPages = [...(options.eventPages ?? [])];
 	const activityPages = [...(options.activity ?? [])];
 	const activityRequests: string[] = [];
-	const statusQueries: string[] = [];
 	const permissionRequests: string[] = [];
 	const deps: GitHubReadDependencies = {
 		readToken: "test-token",
@@ -232,9 +231,17 @@ export function setup(
 				return Response.json(page.rows, { headers: page.next ? { Link: `<${page.next}>; rel="next"` } : {} });
 			}
 			const request = JSON.parse(String(init?.body));
-			// A status reads no other PR's files.
-			if (request.query.includes("query OpenFiles(")) throw new Error("unexpected open-PR file read");
-			if (request.query.includes("p1: pullRequest(number: 1)")) {
+			// A batch reads every PR's first page of state at once, as the next state read would.
+			if (request.query.includes("query PullStates(")) {
+				queries.push(request.variables);
+				texts.push(request.query);
+				const body = bodies.shift() as typeof last;
+				if (body === undefined) throw new Error("unexpected request");
+				last = body;
+				return Response.json({ data: { repository: { p1: body.data.repository.pullRequest } } });
+			}
+			const batch = /query (HoldOwnerships|ReviewTierPages)\(/.test(request.query);
+			if (!batch && request.query.includes("p1: pullRequest(number: 1)")) {
 				if (!last) throw new Error("signals read before PR state");
 				const head = last.data.repository.pullRequest.headRefOid;
 				const empty = { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] };
@@ -264,7 +271,8 @@ export function setup(
 				const contexts = { pageInfo: { hasNextPage: false, endCursor: null }, nodes };
 				return Response.json({ data: { repository: { object: { statusCheckRollup: { contexts } } } } });
 			}
-			if (request.query.includes("query ReviewTiers(")) {
+			const tiers = request.query.includes("query ReviewTierPages(");
+			if (tiers || request.query.includes("query ReviewTiers(")) {
 				// A later entry was set later, unless the status names its own time.
 				const nodes = Object.entries(options.statuses ?? {})
 					.filter(([, status]) => status !== null)
@@ -279,18 +287,11 @@ export function setup(
 							},
 						},
 					}));
-				statusQueries.push(...nodes.map((node) => node.commit.oid));
-				return Response.json({
-					data: {
-						repository: {
-							pullRequest: {
-								commits: { pageInfo: { hasPreviousPage: false, startCursor: null }, nodes },
-							},
-						},
-					},
-				});
+				const commits = { commits: { pageInfo: { hasPreviousPage: false, startCursor: null }, nodes } };
+				return Response.json({ data: { repository: tiers ? { p1: commits } : { pullRequest: commits } } });
 			}
-			if (request.query.includes("query HoldOwnership(")) {
+			const holds = request.query.includes("query HoldOwnerships(");
+			if (holds || request.query.includes("query HoldOwnership(")) {
 				holdQueries.push(request.variables);
 				if (!last) throw new Error("ownership read before PR state");
 				const row = last.data.repository.pullRequest;
@@ -299,31 +300,18 @@ export function setup(
 						String(event.__typename),
 					),
 				);
-				return Response.json({
-					data: {
-						repository: {
-							pullRequest: { ...row, timelineItems: { nodes: events }, ...options.holdFields },
-						},
-					},
-				});
+				const read = { ...row, timelineItems: { nodes: events }, ...options.holdFields };
+				return Response.json({ data: { repository: holds ? { p1: read } : { pullRequest: read } } });
 			}
 			queries.push(request.variables);
 			texts.push(request.query);
 			const body = bodies.shift();
 			if (body === undefined) throw new Error("unexpected request");
-			// GitHub answers `Commit.file` on a missing path with an error, not null.
-			const tree = (body as Partial<ReturnType<typeof pull>>).data?.repository.pullRequest?.baseRef?.target.tree;
-			const missing = /file\(path: "([^"]+)"\)/.exec(request.query)?.[1];
-			if (missing !== undefined && tree !== undefined && !tree.entries.some((entry) => entry.name === missing))
-				return Response.json({
-					data: null,
-					errors: [{ type: "NOT_FOUND", message: `Could not resolve file for path '${missing}'.` }],
-				});
 			last = body as ReturnType<typeof pull>;
 			return Response.json(body);
 		},
 	};
-	return { deps, queries, texts, holdQueries, eventRequests, activityRequests, statusQueries, permissionRequests };
+	return { deps, queries, texts, holdQueries, eventRequests, activityRequests, permissionRequests };
 }
 
 /**

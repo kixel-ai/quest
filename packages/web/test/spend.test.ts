@@ -1,4 +1,5 @@
 import { applyD1Migrations, env, evictAllDurableObjects, runInDurableObject } from "cloudflare:test";
+import { points } from "@kixel-ai/quest-core/github/points";
 import { beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { Api, GitHubError } from "../src/github";
 import * as spend from "../src/spend";
@@ -644,8 +645,7 @@ test("an asker is charged each request GitHub charged, and the hour turns the co
 });
 
 test("a GraphQL query is priced in the points GitHub's formula gives it", async () => {
-	const priced = (query: string, variables?: Record<string, unknown>) =>
-		spend.points(JSON.stringify({ query, variables }));
+	const priced = (query: string, variables?: Record<string, unknown>) => points(JSON.stringify({ query, variables }));
 	// GitHub's own example: 1 request for the repositories, 100 for their issues, and 5,000 for those issues' labels.
 	const example = `query { viewer { login repositories(first: 100) { edges { repository: node { name
 		issues(first: 50) { edges { node { title labels(first: 60) { edges { node { name } } } } } } } } } } }`;

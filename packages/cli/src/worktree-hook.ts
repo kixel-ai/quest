@@ -7,10 +7,12 @@ import { git } from "./git";
 import { type StopInput, runningTasks } from "./rules";
 import {
 	type Merged,
+	WORKSPACE,
 	type WorktreeRecord,
 	Worktrees,
 	canonical,
 	derivedDefaults,
+	keptPath,
 	mainCheckout,
 	waiting,
 } from "./worktree";
@@ -24,12 +26,6 @@ export const HOOK_EVENTS = [
 	"SessionStart",
 	"SessionEnd",
 ] as const;
-
-/**
- * The guide's workspace, which holds an agent's reports and logs. Its parent reads them after it stops,
- * so a subagent's automatic release keeps it; removing the checkout deletes it with the other scratch.
- */
-const WORKSPACE = ".tmp";
 
 /** The fields of a Claude Code hook's JSON input that these events read. */
 interface HookInput {
@@ -147,7 +143,7 @@ function forSubagent(name: string): boolean {
 
 /** The context telling an agent that a release deleted `scratch` from its checkout while it was stopped. */
 function reinstall(event: string, scratch: readonly string[]): string | undefined {
-	const deleted = scratch.filter((path) => path !== WORKSPACE);
+	const deleted = scratch.filter((path) => !keptPath(path, [WORKSPACE]));
 	if (!deleted.length) return undefined;
 	const additionalContext =
 		`Quest released this checkout while you were stopped, deleting its ignored scratch (${deleted.join(", ")}). ` +

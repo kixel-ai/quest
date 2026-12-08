@@ -13,17 +13,17 @@ import {
 	advisors,
 	parseAdvice,
 	priced,
+	keptSessions,
 	savedAdvice,
-	unavailable,
 	untrackedSession,
 	type AdviseDependencies,
 } from "../packages/cli/src/advise";
 import { lockFile } from "../packages/cli/src/lock";
-import { LEVELS } from "../packages/core/src/core";
-import { ADVICE as LADDER, explores } from "../packages/cli/src/models";
+import { SIZES } from "../packages/core/src/core";
+import { ADVICE as LADDER } from "../packages/cli/src/models";
 import { ReviewInputError, UnansweredError, UnrunError, review } from "../packages/cli/src/review";
 import { type Pull, sessionRecords } from "../packages/cli/src/usage";
-import { type Setup, agyFakes, fakes, git, quest, setup, without, write } from "./review-fakes";
+import { type Setup, agyFakes, caseInsensitive, fakes, git, quest, setup, without, write } from "./review-fakes";
 import { stubEnv, unstubAllEnvs } from "./stubs";
 
 afterEach(() => {
@@ -73,26 +73,21 @@ async function asked(
 }
 
 test("the advice ladder asks Neon, then Fable, then Astra, at medium and high below and from level M", () => {
-	const ask = (level: (typeof LEVELS)[number], explore = false) =>
-		advisors({}, level, explore).map((e) => `${e.model} ${e.effort}`);
-	for (const level of ["XXS", "XS", "S"] as const)
+	const ask = (level: (typeof SIZES)[number]) => advisors({}, level).map((e) => `${e.model} ${e.effort}`);
+	for (const level of ["XS", "S"] as const)
 		expect(ask(level)).toEqual(["gemini-4-neon medium", "claude-fable-5-2 medium", "gpt-6.2-astra high"]);
-	for (const level of ["M", "L", "XL", "XXL"] as const)
+	for (const level of ["M", "L", "XL"] as const)
 		expect(ask(level)).toEqual(["gemini-4-neon high", "claude-fable-5-2 high", "gpt-6.2-astra xhigh"]);
-	// An exploring PR asks the first model last, so it answers only where the others cannot.
-	expect(ask("M", true)).toEqual(["claude-fable-5-2 high", "gpt-6.2-astra xhigh", "gemini-4-neon high"]);
 	// Neither Neon nor Fable ever runs at low.
-	for (const level of LEVELS) expect(LADDER[level].models.every((e) => e.effort !== "low")).toBe(true);
+	for (const level of SIZES) expect(LADDER[level].models.every((e) => e.effort !== "low")).toBe(true);
 });
 
 test("--harness asks only that harness's entry at the level, over which --model and --effort never fall through", () => {
-	expect(advisors({ harness: "claude", effort: "xhigh" }, "S", true)).toEqual([
+	expect(advisors({ harness: "claude", effort: "xhigh" }, "S")).toEqual([
 		{ harness: "claude", model: "claude-fable-5-2", effort: "xhigh" },
 	]);
-	expect(advisors({ harness: "agy" }, "XL", false)).toEqual([
-		{ harness: "agy", model: "gemini-4-neon", effort: "high" },
-	]);
-	expect(() => advisors({ model: "gpt-6.2-astra" }, "M", false)).toThrow(ReviewInputError);
+	expect(advisors({ harness: "agy" }, "XL")).toEqual([{ harness: "agy", model: "gemini-4-neon", effort: "high" }]);
+	expect(() => advisors({ model: "gpt-6.2-astra" }, "M")).toThrow(ReviewInputError);
 });
 
 test("advice must compare at least two approaches and recommend one of them", () => {
@@ -112,6 +107,27 @@ agyFakes("a packaging-only request hands back advice to change the CLI", async (
 	expect(run.stdout).not.toMatch(/^next /m);
 	const turn = s.calls().find((call) => call.argv[0] !== "models")!;
 	expect(turn.stdin).toContain("## The request's limit\n\nfix the packaging only");
+});
+
+agyFakes("advice on a PR decision can recommend keeping the design without accepting findings", async () => {
+	const s = setup();
+	const advice: Advice = {
+		approaches: [
+			{ name: "Keep", summary: "Keep the current loop.", tradeoffs: "Preserves explicit ordering." },
+			ADVICE.approaches[1]!,
+		],
+		recommendation: "Keep",
+		verdict: "keep",
+		beyond: false,
+		rationale: "The explicit ordering makes the loop easier to read.",
+		steps: [],
+	};
+	stubEnv("FAKE_ASK", JSON.stringify(advice));
+	const run = await quest("--root", s.repo, "advise", "Should this PR keep the loop or use a reduction?");
+	expect(run.code).toBe(0);
+	expect(run.stdout).toContain("verdict keep\n");
+	expect(run.stdout).toContain("recommendation Keep\n");
+	expect(run.stdout).not.toMatch(/^next /m);
 });
 
 test("untracked tokens price at the model's list rate, and are incomplete without one or without tokens", () => {
@@ -226,7 +242,7 @@ agyFakes("agy answers first, read-only from a private export, and its tokens are
 			untracked: expect.objectContaining({ model: "gemini-4-neon", input: 1000, cached: 400, output: 90 }),
 		}),
 	]);
-	const saved = savedAdvice(s.repo, "acme/proj", 0);
+	const saved = keptSessions(s.repo, "acme/proj", 0, savedAdvice(join(s.repo, ".git")));
 	expect([...saved.pins.keys()]).toEqual(["agy\0conversation-ask"]);
 	expect(saved.sessions.map((each) => [each.harness, each.id, each.models[0]!.cacheRead])).toEqual([
 		["agy", "conversation-ask", 400],
@@ -242,7 +258,7 @@ agyFakes("the advisor reads the quest as the base assigned it, not as the branch
 	git(s.repo, "push", "-q", "origin", "main");
 	git(s.repo, "checkout", "-qb", "quest/m0/a");
 	write(s.repo, "quest/m0/a.md", "# [S] HEAD-QUEST remainder\n");
-	git(s.repo, "commit", "-qam", "rewrite");
+	git(s.repo, "commit", "-qam", "Rewrite the quest as its remainder");
 	stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
 	// A blank limit is no limit.
 	const { advised } = await asked(s, { limit: " " });
@@ -250,6 +266,10 @@ agyFakes("the advisor reads the quest as the base assigned it, not as the branch
 	const [turn] = s.calls().filter((call) => call.argv[0] !== "models");
 	expect(turn!.stdin).toContain("BASE-QUEST goal");
 	expect(turn!.stdin).not.toContain("HEAD-QUEST");
+	// The branch's commits tell what it tried along the way.
+	expect(turn!.stdin).toMatch(
+		/## The branch's commits, oldest first\n\n- [0-9a-f]+ Rewrite the quest as its remainder/,
+	);
 	expect(turn!.stdin).toContain("None: the request sets no limit");
 });
 
@@ -304,35 +324,17 @@ agyFakes("the PR's size, or its held review level, picks the advisor's effort", 
 	// A branch with no PR takes its size at medium risk, defaulting to M, even after a review of the branch at L.
 	const none = await asked(s, {}, { pull: async () => null });
 	expect(none.advised.call).toMatchObject({ level: "M" });
-	expect(none.advised.explored).toBe(false);
 });
 
-agyFakes(
-	"a quarter of PRs ask Neon last, by the advice ladder's own hash, and a branch with no PR draws none",
-	async () => {
-		const s = setup();
-		stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
-		const pick = (explore: boolean) => {
-			for (let number = 1; ; number++) if (explores("advice", `acme/proj#${number}`) === explore) return number;
-		};
-		const sampled = (n: number) => Array.from({ length: n }, (_, i) => explores("advice", `acme/proj#${i + 1}`));
-		// The draw is its own: it does not follow the review's, which hashes under another name.
-		expect(sampled(256).some((x, i) => x !== explores("review", `acme/proj#${i + 1}`))).toBe(true);
-		const first = await asked(s, {}, { number: pick(false) });
-		expect(first.advised.entry.harness).toBe("agy");
-		expect(first.advised.explored).toBe(false);
-		// The exploring PR asks Fable first, the same on every call, and says so.
-		const drawn = pick(true);
-		for (const _ of [1, 2]) {
-			const { advised } = await asked(s, {}, { number: drawn });
-			expect(advised.entry).toEqual(LADDER.M.models[1]);
-			expect(advised.explored).toBe(true);
-			expect(adviceLines(advised)).toContain("explored agy gemini-4-neon high");
-		}
-		// An explicit harness never explores.
-		expect((await asked(s, { harness: "agy" }, { number: drawn })).advised.explored).toBe(false);
-	},
-);
+agyFakes("every PR asks Neon first, with no exploration draw", async () => {
+	const s = setup();
+	stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
+	for (const number of [1, 2, 3, 4, 7]) {
+		const { advised } = await asked(s, {}, { number });
+		expect(advised.entry).toEqual(LADDER.M.models[0]);
+		expect(adviceLines(advised).some((line) => line.startsWith("explored "))).toBe(false);
+	}
+});
 
 agyFakes("each model passed over is recorded and printed, and the ladder falls on to the next that runs", async () => {
 	const s = setup();
@@ -386,6 +388,17 @@ agyFakes("agy offline, too old, or on a host that cannot confine it, passes the 
 	expect(s.calls().filter((call) => call.argv.includes("quest-advisor"))).toHaveLength(0);
 });
 
+test.if(process.platform !== "win32" && caseInsensitive)(
+	"agy passes the question on where it cannot be confined, as on a case-insensitive volume",
+	async () => {
+		const s = setup();
+		stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
+		const { advised } = await asked(s);
+		expect(advised.entry.harness).toBe("claude");
+		expect(advised.call.skipped[0]).toMatchObject({ harness: "agy", reason: "not supported" });
+	},
+);
+
 agyFakes("an agy turn cut off mid-stream passes the question on and keeps what it spent", async () => {
 	const s = setup();
 	stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
@@ -407,23 +420,13 @@ fakes("a call on a fork's own PR queues its sessions for that fork", async () =>
 		body: "",
 		repository: "ann/proj",
 		number: 3,
-		fork: "ann/proj",
+		fork: { repository: "ann/proj", id: 7 },
 	});
 	const { queued } = await asked(s, {}, { pull });
 	expect(queued.length).toBeGreaterThan(0);
-	expect(queued.every((each) => each.base === "ann/proj")).toBe(true);
+	expect(queued.every((each) => each.base?.repository === "ann/proj" && each.base.id === 7)).toBe(true);
 	// Upstream's PR names no fork, so its sessions keep the base the sender resolves.
 	expect((await asked(s)).queued.every((each) => each.base === undefined)).toBe(true);
-});
-
-agyFakes("an interrupted call asks no other advisor", async () => {
-	const s = setup();
-	stubEnv("FAKE_ASK", JSON.stringify(ADVICE));
-	const before = s.calls().length;
-	const interrupted = new AbortController();
-	interrupted.abort(new Error("interrupted"));
-	await expect(asked(s, {}, { signal: interrupted.signal })).rejects.toThrow("interrupted");
-	expect(s.calls()).toHaveLength(before);
 });
 
 fakes("a missing or logged-out advisor passes the question on, each read-only", async () => {
@@ -458,7 +461,6 @@ agyFakes("when no advisor can run, the question fails as unavailable and saves n
 	stubEnv("FAKE_LOGGED_OUT", "1");
 	const error = await asked(s).catch((caught: unknown) => caught);
 	expect(error).toBeInstanceOf(UnrunError);
-	expect(unavailable(error)).toBe(true);
 	expect(() => readFileSync(adviseFile(join(s.repo, ".git"), "feature"))).toThrow();
 	const run = await quest("--root", s.repo, "advise", "stuck");
 	expect(run.code).toBe(3);
@@ -469,7 +471,6 @@ agyFakes("an unusable reply passes the question on, and a call that got no advic
 	stubEnv("FAKE_ASK", JSON.stringify({ nope: true }));
 	const error = await asked(s).catch((caught: unknown) => caught);
 	expect(error).toBeInstanceOf(UnansweredError);
-	expect(unavailable(error)).toBe(false);
 	// Every advisor replied and spent tokens, so the call is kept, but it holds no advice.
 	const path = adviseFile(join(s.repo, ".git"), "feature");
 	const state = JSON.parse(readFileSync(path, "utf8"));

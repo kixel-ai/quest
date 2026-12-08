@@ -10,20 +10,21 @@ import {
 	repositoryPath,
 	string,
 } from "./client";
+import { eachPull } from "./batch";
 import { lacksApproval } from "./merge";
 
 /** The PR, its `quest:*` labels, and the timeline events that add a label. */
-const READ = `query HoldOwnership($owner: String!, $repo: String!, $number: Int!) {
-	repository(owner: $owner, name: $repo) {
-		pullRequest(number: $number) {
-			id url state isDraft body updatedAt baseRefName baseRefOid headRefName headRefOid mergeStateStatus reviewDecision isMergeQueueEnabled isInMergeQueue
-			isCrossRepository viewerDidAuthor viewerCanLabel
-			labels(first: 100) { nodes { name } }
-			timelineItems(last: 100, itemTypes: [LABELED_EVENT]) {
-				nodes { __typename ... on LabeledEvent { id createdAt label { name } } }
-			}
-		}
+const FIELDS = `{
+	id url state isDraft body updatedAt baseRefName baseRefOid headRefName headRefOid mergeStateStatus reviewDecision isMergeQueueEnabled isInMergeQueue
+	isCrossRepository viewerDidAuthor viewerCanLabel
+	labels(first: 100) { nodes { name } }
+	timelineItems(last: 100, itemTypes: [LABELED_EVENT]) {
+		nodes { __typename ... on LabeledEvent { id createdAt label { name } } }
 	}
+}`;
+
+const READ = `query HoldOwnership($owner: String!, $repo: String!, $number: Int!) {
+	repository(owner: $owner, name: $repo) { pullRequest(number: $number) ${FIELDS} }
 }`;
 
 /** A timeline event on a PR, as the hold reader reads it: when, and the label it added. */
@@ -85,7 +86,15 @@ export async function readSnapshot(github: GitHubReader, pr: PullRequest): Promi
 	}
 	const pull = object(repository).pullRequest;
 	if (pull === null) throw new Error(`${pr.owner}/${pr.repo}#${pr.number} is not a pull request`);
-	const row = object(pull);
+	return snapshotOf(object(pull));
+}
+
+/** Each of `pulls` and its hold labels, in order, batched as {@link eachPull} reads them. */
+export async function readSnapshots(github: GitHubReader, pulls: PullRequest[]): Promise<Snapshot[]> {
+	return (await eachPull(github, pulls, { operation: "HoldOwnerships", select: () => FIELDS })).map(snapshotOf);
+}
+
+function snapshotOf(row: ObjectValue): Snapshot {
 	return {
 		id: string(row.id),
 		url: string(row.url),
@@ -110,10 +119,14 @@ export async function readSnapshot(github: GitHubReader, pr: PullRequest): Promi
 	};
 }
 
-/** Read `pr`'s holds without changing its labels. */
-export async function readHoldStatus(pr: PullRequest, deps: GitHubReadDependencies): Promise<HoldReport> {
+/** Read `pr`'s holds without changing its labels, from `snapshot` when the caller already read it. */
+export async function readHoldStatus(
+	pr: PullRequest,
+	deps: GitHubReadDependencies,
+	snapshot?: Snapshot,
+): Promise<HoldReport> {
 	const github = new GitHubReader(deps);
-	const snapshot = await readSnapshot(github, pr);
+	snapshot ??= await readSnapshot(github, pr);
 	const holds =
 		snapshot.state !== "OPEN"
 			? []

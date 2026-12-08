@@ -575,11 +575,52 @@ test("init plants each audit in the milestone after the lowest one with work lef
 	write(dir, "quest/m1/README.md", "# Next\n\n## Goal\n\nNext.\n");
 	write(dir, "quest/m1/work.md", QUEST);
 	expect(init(dir)).toEqual(["quest/m2/README.md", ...stubs("m2")]);
-	expect(read(dir, "quest/m2/audit-tree.md")).toContain(
+	expect(read(dir, "quest/m2/audit-deps.md")).toContain(
 		"\n## Required\n\n- [m1](/quest/m1/README.md) - the audit runs after it\n",
 	);
 	expect(findings(dir)).toEqual([]);
 	expect(ready(load(dir), "2026-11-10")).toEqual(["quest/m1/work.md"]);
+});
+
+test("init plants each audit in the next named milestone in path order after the lowest open one", () => {
+	const dir = tempDir();
+	write(dir, "quest/README.md", "# Quests\n\n## Goal\n\nWork.\n");
+	for (const name of ["0.22.0", "0.22.x", "0.23.0", "backlog"])
+		write(dir, `quest/${name}/README.md`, `# ${name}\n\n## Goal\n\nWork.\n`);
+	// 0.22.0 is finished; 0.22.x holds work, so the stubs wait for it in 0.23.0.
+	write(dir, "quest/0.22.x/work.md", QUEST);
+	write(dir, "quest/backlog/later.md", QUEST);
+	expect(init(dir).filter((path) => path.startsWith("quest/"))).toEqual(stubs("0.23.0"));
+	expect(read(dir, "quest/0.23.0/audit-deps.md")).toContain(
+		"\n## Required\n\n- [0.22.x](/quest/0.22.x/README.md) - the audit runs after it\n",
+	);
+	expect(findings(dir)).toEqual([]);
+	expect(ready(load(dir), "2026-11-10")).toEqual(["quest/0.22.x/work.md", "quest/backlog/later.md"]);
+});
+
+test("init encodes a milestone name in the link a stub requires it by", () => {
+	const dir = tempDir();
+	write(dir, "quest/README.md", "# Quests\n\n## Goal\n\nWork.\n");
+	write(dir, "quest/release#1/README.md", "# One\n\n## Goal\n\nWork.\n");
+	write(dir, "quest/release#1/work.md", QUEST);
+	write(dir, "quest/release#2/README.md", "# Two\n\n## Goal\n\nWork.\n");
+	expect(init(dir).filter((path) => path.startsWith("quest/"))).toEqual(stubs("release#2"));
+	expect(read(dir, "quest/release#2/audit-deps.md")).toContain(
+		"- [release#1](/quest/release%231/README.md) - the audit runs after it\n",
+	);
+	expect(findings(dir)).toEqual([]);
+});
+
+test("init plants each audit unblocked in the lowest open milestone when no milestone follows it", () => {
+	const dir = tempDir();
+	write(dir, "quest/README.md", "# Quests\n\n## Goal\n\nWork.\n");
+	write(dir, "quest/0.22.0/README.md", "# Done\n\n## Goal\n\nShipped.\n");
+	write(dir, "quest/backlog/README.md", "# Backlog\n\n## Goal\n\nSomeday.\n");
+	write(dir, "quest/backlog/work.md", QUEST);
+	expect(init(dir).filter((path) => path.startsWith("quest/"))).toEqual(stubs("backlog"));
+	expect(read(dir, "quest/backlog/audit-deps.md")).not.toContain("## Required");
+	expect(findings(dir)).toEqual([]);
+	expect(ready(load(dir), "2026-11-10")).toEqual(["quest/backlog/work.md", ...stubs("backlog")].sort());
 });
 
 test("init plants no audit a quest names or the root skips, and never edits a planted stub", () => {
@@ -587,17 +628,17 @@ test("init plants no audit a quest names or the root skips, and never edits a pl
 	write(
 		dir,
 		"quest/README.md",
-		"# Quests\n\n## Goal\n\nWork.\n\n## Skipped audits\n\n- deps - nothing to depend on\n- code\n- cost\n- ci\n- docs\n- tests\n- instructions\n- invariants\n",
+		"# Quests\n\n## Goal\n\nWork.\n\n## Skipped audits\n\n- deps - nothing to depend on\n- cost\n- ci\n- docs\n- instructions\n- invariants\n",
 	);
 	write(dir, "quest/m0/README.md", "# Now\n\n## Goal\n\nNow.\n");
-	write(dir, "quest/m0/tree.md", `${QUEST}\n## Audit\n\n- tree\n`);
+	write(dir, "quest/m0/code.md", `${QUEST}\n## Audit\n\n- code\n`);
 	expect(init(dir).filter((path) => path.startsWith("quest/"))).toEqual([]);
 	expect(existsSync(join(dir, "quest/m1"))).toBe(false);
 
 	write(
 		dir,
 		"quest/README.md",
-		"# Quests\n\n## Goal\n\nWork.\n\n## Skipped audits\n\n- code\n- cost\n- ci\n- docs\n- tests\n- instructions\n- invariants\n",
+		"# Quests\n\n## Goal\n\nWork.\n\n## Skipped audits\n\n- cost\n- ci\n- docs\n- instructions\n- invariants\n",
 	);
 	expect(init(dir)).toEqual(["quest/m1/README.md", "quest/m1/audit-deps.md"]);
 	write(dir, "quest/m1/audit-deps.md", "# [L] Edited\n\n## Goal\n\nOurs.\n\n## Audit\n\n- deps\n");

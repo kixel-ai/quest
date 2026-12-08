@@ -1,10 +1,24 @@
 // Rank ready work without mistaking epic membership for downstream work.
 
-import { handBackWaits } from "./claim";
-import { type Doc, branchQuest, children, gates, permanent } from "./doc";
+import { handBackItems } from "./claim";
+import {
+	type Doc,
+	SCHEDULED,
+	ancestors,
+	branchQuest,
+	children,
+	entries,
+	gates,
+	holds,
+	isEpic,
+	pending,
+	permanent,
+} from "./doc";
+import type { Repository } from "./forge";
+import { type Evidence, type Ref, references } from "./liveness";
 import { parked, ready, treeOrder } from "./ready";
 import { ROOT, check, formatFinding } from "./rules";
-import { type Wait, onMaintainer, waits } from "./waiting";
+import { type Wait, type WaitItem, type WaitProblem, onMaintainer, standingWaits, waitItems } from "./waiting";
 
 export interface RankedQuest {
 	path: string;
@@ -79,15 +93,85 @@ export function ranking(docs: Doc[]): Ranking {
 }
 
 /**
- * The quests ready on `today`, a `YYYY-MM-DD` date: milestone order, descending
+ * The quests ready on `today`, a `YYYY-MM-DD` date, that neither they nor an
+ * epic above them wait on under `## Waiting`: milestone order, descending
  * downstream impact, then existing ready order. Readiness and impact are local
- * facts, independent of claims or outside conditions.
+ * facts, independent of claims or whether an outside condition has cleared.
  */
 export function unblocked(docs: Doc[], today: string): RankedQuest[] {
 	const rank = ranking(docs);
+	const byPath = new Map(docs.map((doc) => [doc.path, doc]));
 	return ready(docs, today)
+		.filter((path) => standingWaits(docs, byPath.get(path)!).length === 0)
 		.map((path) => ({ path, dependents: rank.impact(path) }))
 		.sort((a, b) => rank.priority(a.path) - rank.priority(b.path) || b.dependents - a.dependents);
+}
+
+/** The blocked quests one document's `## Waiting` section holds back. */
+export interface Gate {
+	/** Quests stalled by this section's waits and nothing else. */
+	alone: number;
+	/** Quests stalled by this section's waits together with other sections'. */
+	jointly: number;
+}
+
+/**
+ * Every document whose own `## Waiting` section stalls a blocked quest, in
+ * tree order. A dependent is stalled when it has no `Parked` item, future
+ * `Scheduled` date, or `## Waiting` item of its own or on an epic above it,
+ * and every open quest its `Required` entries name is ready but held back by
+ * a wait on it or an epic above it, so nobody can move it until those waits
+ * clear. Whether the held quest has work left beyond its waits is not
+ * something the tree records. It counts `alone` for the one section holding
+ * all of those waits, else `jointly` for each. An epic blocker's own README is
+ * not counted as work while it holds quests. Validates the tree first, as
+ * `unblocked` does.
+ */
+export function gating(docs: Doc[], today: string): ({ path: string } & Gate)[] {
+	ranking(docs);
+	return stalled(docs, today);
+}
+
+function stalled(docs: Doc[], today: string): ({ path: string } & Gate)[] {
+	const byPath = new Map(docs.map((doc) => [doc.path, doc]));
+	const startable = new Set(ready(docs, today));
+	const own = (doc: Doc) => waitItems(doc).length > 0;
+	// The sections whose waits hold `path` back, or null when other work does.
+	const holders = (path: string): string[] | null => {
+		const doc = byPath.get(path)!;
+		if (!startable.has(path)) return null;
+		const found = [doc, ...ancestors(docs, path)].filter(own).map((d) => d.path);
+		return found.length > 0 ? found : null;
+	};
+	const counts = new Map<string, Gate>();
+	for (const doc of docs) {
+		if (isEpic(docs, doc) || startable.has(doc.path) || parked(docs, doc)) continue;
+		const above = [doc, ...ancestors(docs, doc.path)];
+		if (above.some((d) => own(d) || entries(d, SCHEDULED).some((entry) => pending(entry, today)))) continue;
+		const sections = new Set<string>();
+		const blocked = gates(docs, doc).some((target) => {
+			const epic = byPath.get(target)!;
+			const open = isEpic(docs, epic)
+				? docs.filter((d) => holds(target, d.path) && !isEpic(docs, d)).map((d) => d.path)
+				: [target];
+			return open.some((path) => {
+				const found = holders(path);
+				found?.forEach((section) => sections.add(section));
+				return found === null;
+			});
+		});
+		if (blocked || sections.size === 0) continue;
+		for (const section of sections) {
+			const gate = counts.get(section) ?? { alone: 0, jointly: 0 };
+			if (sections.size === 1) gate.alone++;
+			else gate.jointly++;
+			counts.set(section, gate);
+		}
+	}
+	return treeOrder(docs).flatMap((path) => {
+		const gate = counts.get(path);
+		return gate === undefined ? [] : [{ path, ...gate }];
+	});
 }
 
 /** An open draft PR, as `quest waiting` reads its hand-back. */
@@ -108,7 +192,22 @@ export interface WaitingQuest {
 	dependents: number;
 	/** No `Required` entry, `Parked` item, or future `Scheduled` date remains on it or an epic above it, so clearing its waits lets the work go on. */
 	ready: boolean;
-	waits: Wait[];
+	/** The blocked quests its own `## Waiting` section holds back, as `gating` counts them. */
+	gates: Gate;
+	waits: CheckedWait[];
+	/** A draft's malformed choice lists, which made their items prose; a quest's are `quest check`'s, so it has none. */
+	problems: WaitProblem[];
+}
+
+/** A wait, with the evidence `WaitingOptions.check` found when it ran. */
+export type CheckedWait = Wait & { evidence?: Evidence[] };
+
+/** How `waiting` checks each kept wait's references. */
+export interface WaitingCheck {
+	/** The repository a bare `#12` names; null leaves bare numbers unread. */
+	repository: Repository | null;
+	/** The evidence against one wait's references; a draft's include the quest paths it names. */
+	evidence(refs: Ref[]): Evidence[];
 }
 
 /** What `waiting` reads beyond the tree, and which items it keeps. */
@@ -119,6 +218,10 @@ export interface WaitingOptions {
 	maintainer?: boolean;
 	/** `false` drops `Maintainer (PC):` items, for a session away from the maintainer's computers. */
 	pc?: boolean;
+	/** Keep at most this many entries. */
+	limit?: number;
+	/** Check the kept waits' references, adding `evidence` to each. */
+	check?: WaitingCheck;
 }
 
 /**
@@ -128,35 +231,46 @@ export interface WaitingOptions {
  * descending downstream impact, ready before blocked, then tree order, with
  * drafts after quests in the order given. A draft ranks as the quest its branch
  * carries, or last when it carries none. Readiness is as of `today`, a
- * `YYYY-MM-DD` date. Validates the tree first, as `unblocked` does.
+ * `YYYY-MM-DD` date. Validates the tree first, as `unblocked` does. With
+ * `options.check`, only the entries kept within `options.limit` are checked.
  */
 export function waiting(docs: Doc[], today: string, options: WaitingOptions = {}): WaitingQuest[] {
-	const { drafts = [], maintainer: only = false, pc = true } = options;
-	const kept = (wait: Wait) => (!only || onMaintainer(wait)) && (pc || wait.kind === "decision" || !wait.pc);
+	const { drafts = [], maintainer: only = false, pc = true, limit, check: checking } = options;
+	const kept = (item: WaitItem) =>
+		(!only || onMaintainer(item.wait)) && (pc || item.wait.kind === "decision" || !item.wait.pc);
 	const rank = ranking(docs);
 	const startable = new Set(ready(docs, today));
 	const maintainer = (quest: WaitingQuest) => (quest.waits.some(onMaintainer) ? 0 : 1);
 	const priority = (quest: WaitingQuest) => (quest.path === null ? Infinity : rank.priority(quest.path));
 	const byPath = new Map(docs.map((doc) => [doc.path, doc]));
-	const entry = (path: string | null, pr: string | null, found: Wait[]): WaitingQuest => ({
-		path,
-		pr,
-		dependents: path === null ? 0 : rank.impact(path),
-		ready: path === null || startable.has(path),
-		waits: found.filter(kept),
-	});
+	const gated = new Map(stalled(docs, today).map(({ path, ...gate }) => [path, gate]));
+	type Listed = WaitingQuest & { items: WaitItem[] };
+	const entry = (path: string | null, pr: string | null, found: WaitItem[]): Listed => {
+		const items = found.filter(kept);
+		return {
+			path,
+			pr,
+			dependents: path === null ? 0 : rank.impact(path),
+			ready: path === null || startable.has(path),
+			// A draft's hand-back is in no `## Waiting` section, so it stalls nothing.
+			gates: (pr === null && path !== null ? gated.get(path) : undefined) ?? { alone: 0, jointly: 0 },
+			waits: items.map((item) => item.wait),
+			problems: items.flatMap((item) => item.problems),
+			items,
+		};
+	};
 	// Nobody acts on parked work's waits until it is unparked. A draft for it is
 	// still listed: an open PR is live work whatever its quest says.
 	const quests = treeOrder(docs)
 		.map((path) => byPath.get(path)!)
 		.filter((doc) => !parked(docs, doc))
-		.map((doc) => entry(doc.path, null, waits(doc)));
+		.map((doc) => entry(doc.path, null, waitItems(doc)));
 	const pulls = drafts.map((draft) => {
 		const quest = branchQuest(draft.branch);
-		return entry(byPath.has(quest) ? quest : null, draft.url, handBackWaits(draft.body));
+		return entry(byPath.has(quest) ? quest : null, draft.url, handBackItems(draft.body));
 	});
 	// The sort is stable, so ties keep tree order, as they do in `unblocked`.
-	return [...quests, ...pulls]
+	const listed = [...quests, ...pulls]
 		.filter((quest) => quest.waits.length > 0)
 		.sort(
 			(a, b) =>
@@ -164,5 +278,28 @@ export function waiting(docs: Doc[], today: string, options: WaitingOptions = {}
 				priority(a) - priority(b) ||
 				b.dependents - a.dependents ||
 				Number(b.ready) - Number(a.ready),
-		);
+		)
+		.slice(0, limit);
+	return listed.map(({ items, ...quest }) =>
+		checking === undefined
+			? quest
+			: {
+					...quest,
+					waits: items.map((item) => ({
+						...item.wait,
+						evidence: checking.evidence(
+							references(item.source, item.links, {
+								repository: partyRepository(item.wait) ?? checking.repository,
+								quests: quest.pr !== null,
+							}),
+						),
+					})),
+				},
+	);
+}
+
+// The repository an outside party such as `moq-dev/moq:` names, where its bare `#12` lives.
+function partyRepository(wait: Wait): Repository | null {
+	const match = /^([A-Za-z0-9][\w-]*)\/([\w.-]+)$/.exec(wait.party);
+	return match ? { owner: match[1], repo: match[2] } : null;
 }

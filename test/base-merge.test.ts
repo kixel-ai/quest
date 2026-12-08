@@ -309,9 +309,14 @@ describe("a quest file", () => {
 	const ATTRIBUTES = "* text=auto eol=lf\n\nquest/** merge=quest\n";
 
 	/** A quest the PR and the base each edit, reviewed at the PR's edit. */
-	function diverged(ours: string, theirs: string, attributes = ATTRIBUTES) {
+	function diverged(
+		ours: string,
+		theirs: string,
+		attributes = ATTRIBUTES,
+		base = quest("First.\n\nSecond.", ["a", "b", "c"]),
+	) {
 		const dir = repository();
-		commit(dir, { ".gitattributes": attributes, "quest/x.md": quest("First.\n\nSecond.", ["a", "b", "c"]) });
+		commit(dir, { ".gitattributes": attributes, "quest/x.md": base });
 		git(dir, "switch", "-q", "-c", "pr");
 		const head = commit(dir, { "quest/x.md": ours });
 		git(dir, "switch", "-q", "main");
@@ -335,6 +340,25 @@ describe("a quest file", () => {
 		const { dir, head } = diverged(ours, theirs);
 		expect(mergeMain(dir)).toBe(true);
 		expect(git(dir, "show", "HEAD:quest/x.md")).toBe(quest("First.\n\nSecond.", ["a", "x", "c"]).trimEnd());
+		expect(await carries(dir, head)).toBe(true);
+	});
+
+	test("carries across a merge whose only conflict is a prose line each side re-linked elsewhere", async () => {
+		const line = (a: string, b: string) => `Split from ${a} and ${b}.\n\nSecond.`;
+		const { dir, head } = diverged(
+			quest(line("[a](/quest/a.md)", "[#2](https://github.com/o/r/pull/2)"), ["a", "b", "c"]),
+			quest(line("[#1](https://github.com/o/r/pull/1)", "[b](/quest/b.md)"), ["a", "b", "c"]),
+			ATTRIBUTES,
+			quest(line("[a](/quest/a.md)", "[b](/quest/b.md)"), ["a", "b", "c"]),
+		);
+		expect(mergeMain(dir)).toBe(true);
+		expect(git(dir, "show", "HEAD:quest/x.md")).toBe(
+			quest(line("[#1](https://github.com/o/r/pull/1)", "[#2](https://github.com/o/r/pull/2)"), [
+				"a",
+				"b",
+				"c",
+			]).trimEnd(),
+		);
 		expect(await carries(dir, head)).toBe(true);
 	});
 

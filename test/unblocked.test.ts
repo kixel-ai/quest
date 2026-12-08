@@ -103,6 +103,17 @@ test("milestone order wins over impact, counting later-milestone dependents", ()
 	// Milestones rank in path order, which compares their numbers by value.
 	const numbered = graph({ "m10/a.md": [], "m2/b.md": [] }, ["m10", "m2"]);
 	expect(unblocked(numbered, TODAY).map((quest) => quest.path)).toEqual(["quest/m2/b.md", "quest/m10/a.md"]);
+	// Any name sorts the same way, with no special case for m0: backlog sorts before it.
+	const names = ["m0", "backlog", "0.23.0", "0.22.x", "0.22.0"];
+	const named = graph(Object.fromEntries(names.map((name) => [`${name}/a.md`, []])), names);
+	const sorted = ["0.22.0", "0.22.x", "0.23.0", "backlog", "m0"].map((name) => `quest/${name}/a.md`);
+	expect(unblocked(named, TODAY).map((quest) => quest.path)).toEqual(sorted);
+	const waits = named.map((doc) =>
+		doc.path.endsWith("/a.md")
+			? parse(doc.path, "# [S] Work\n\n## Goal\n\nWork.\n\n## Waiting\n\n- Maintainer: pick one.\n")
+			: doc,
+	);
+	expect(waiting(waits, TODAY).map((quest) => quest.path)).toEqual(sorted);
 });
 
 test("breaks ties in path order and treats a completed epic as work", () => {

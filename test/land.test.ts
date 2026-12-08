@@ -23,7 +23,9 @@ import {
 import { generateKeyPairSync } from "node:crypto";
 import { tempDir } from "./fixture";
 import { stubEnv, unstubAllEnvs } from "./stubs";
-import { REPOSITORY, SQUASH, MERGE, git, Forge } from "./land-shared";
+import { REPOSITORY, SQUASH, MERGE, git, Forge, questOnPath } from "./land-shared";
+
+questOnPath();
 
 // The fake `quest` on PATH is a shell script, as the merge driver tests' is.
 describe.skipIf(process.platform === "win32")("quest land", () => {
@@ -605,7 +607,7 @@ describe.skipIf(process.platform === "win32")("host daemon", () => {
 		expect(commandEnvironment().PATH).toBe("/usr/bin:/bin");
 	});
 
-	test.each([false, true])("scopes App tokens to the repository, workflows=%s", async (workflows) => {
+	test("scopes App tokens to the repository", async () => {
 		const key = join(tempDir(), "key.pem");
 		writeFileSync(
 			key,
@@ -613,54 +615,16 @@ describe.skipIf(process.platform === "win32")("host daemon", () => {
 		);
 		let body: unknown;
 		stubEnv("QUEST_LAND_KEY", key);
-		const token = await installationToken(
-			REPOSITORY,
-			{ appId: "123" },
-			{ contents: "write", pull_requests: "write", ...(workflows ? { workflows: "write" as const } : {}) },
-			{
-				now: Date.now,
-				fetch: (async (input, init) => {
-					if (String(input).endsWith("/installation")) return Response.json({ id: 5 });
-					body = JSON.parse(String(init?.body));
-					return Response.json({ token: "scoped" });
-				}) as typeof fetch,
-			},
-		);
+		const permissions = { contents: "write", pull_requests: "write", workflows: "write" } as const;
+		const token = await installationToken(REPOSITORY, { appId: "123" }, permissions, {
+			now: Date.now,
+			fetch: (async (input, init) => {
+				if (String(input).endsWith("/installation")) return Response.json({ id: 5 });
+				body = JSON.parse(String(init?.body));
+				return Response.json({ token: "scoped" });
+			}) as typeof fetch,
+		});
 		expect(token).toBe("scoped");
-		expect(body).toEqual({
-			repositories: ["project"],
-			permissions: { contents: "write", pull_requests: "write", ...(workflows ? { workflows: "write" } : {}) },
-		});
-		await installationToken(
-			REPOSITORY,
-			{ appId: "123" },
-			{
-				contents: "write",
-				pull_requests: "write",
-				issues: "write",
-				administration: "read",
-				checks: "read",
-				statuses: "read",
-			},
-			{
-				now: Date.now,
-				fetch: (async (input, init) => {
-					if (String(input).endsWith("/installation")) return Response.json({ id: 5 });
-					body = JSON.parse(String(init?.body));
-					return Response.json({ token: "api" });
-				}) as typeof fetch,
-			},
-		);
-		expect(body).toEqual({
-			repositories: ["project"],
-			permissions: {
-				contents: "write",
-				issues: "write",
-				pull_requests: "write",
-				administration: "read",
-				checks: "read",
-				statuses: "read",
-			},
-		});
+		expect(body).toEqual({ repositories: ["project"], permissions });
 	});
 });

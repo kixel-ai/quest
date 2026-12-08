@@ -1,8 +1,9 @@
 // The merge queue watcher's record of flaky tests: each flaky verdict the fixer gives, by the test it
 // names, and the commit that disables a test seen flaking twice, which the watcher opens as a PR.
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
-import { git, tryGit } from "./land";
+import { join, posix, resolve } from "node:path";
+import { comparePaths, isMilestone } from "@kixel-ai/quest-core/core";
+import { BOT, git, tryGit } from "./land";
 import { FLAKY_INPUT, type FixResult, type KnownFlaky, signature } from "./land-fix";
 import { validateFix } from "./land-fixer";
 import { importFixer } from "./land-fixer-repository";
@@ -24,7 +25,7 @@ export interface Disable {
 	head: string;
 	/** The base the fixer committed it on. */
 	base: { ref: string; sha: string };
-	/** The follow-up quest it adds, `quest/m0/flaky/<name>.md`. */
+	/** The follow-up quest it adds, `quest/<milestone>/flaky/<name>.md`. */
 	quest: string;
 	/** Who wrote it, for the PR's attribution and its Review record. */
 	attribution: string;
@@ -38,7 +39,7 @@ export interface Disable {
 /** A test the fixer judged flaky, by the `failure` it named. */
 export interface FlakyTest {
 	failure: string;
-	/** Its follow-up quest, `quest/m0/flaky/<name>.md`, chosen at its first verdict for the skip to name. */
+	/** Its follow-up quest, `quest/<milestone>/flaky/<name>.md`, chosen at its first verdict for the skip to name. */
 	quest?: string;
 	verdicts: FlakyVerdict[];
 	disable?: Disable;
@@ -53,17 +54,10 @@ export const RECENT = 10;
  * 100 KB `quest land fix` reads.
  */
 const KNOWN_BYTES = 50_000;
-/** The follow-up quest a disable adds, one per test, in the repository's m0 `flaky` epic. */
-const QUEST = /^quest\/m0\/flaky\/([a-z0-9][a-z0-9._-]*)\.md$/;
-const EPIC = "quest/m0/flaky/README.md";
+/** The follow-up quest a disable adds, one per test, in a `flaky` epic of the base's first milestone. */
+const QUEST = /^quest\/[^/]+\/flaky\/([a-z0-9][a-z0-9._-]*)\.md$/;
 /** The longest follow-up quest name, cut at a word. */
 const NAME_LIMIT = 60;
-const BOT = {
-	GIT_AUTHOR_NAME: "moq-bot",
-	GIT_AUTHOR_EMAIL: "moq-bot@users.noreply.github.com",
-	GIT_COMMITTER_NAME: "moq-bot",
-	GIT_COMMITTER_EMAIL: "moq-bot@users.noreply.github.com",
-};
 
 /**
  * The follow-up quest's name for `failure`: its last segment after a `:` or `>`, the test itself, in
@@ -88,12 +82,24 @@ export function flakyName(failure: string): string {
 	return name || "test";
 }
 
-/** A follow-up quest path for `failure` that neither another test nor the base at `base` holds. */
-function questFor(root: string, base: string, tests: FlakyTest[], failure: string): string {
+/** The first of the milestones the tree at `commit` keeps, in path order, as `quest/m0`, or null with none. */
+export function firstMilestone(root: string, commit: string): string | null {
+	const files = git(root, ["ls-tree", "-r", "--name-only", "-z", commit, "--", "quest"]).split("\0");
+	const milestones = files.filter(isMilestone).sort(comparePaths);
+	return milestones.length > 0 ? posix.dirname(milestones[0]) : null;
+}
+
+/**
+ * A follow-up quest path for `failure` in the first milestone of the base at `base`, which neither another test
+ * nor the base holds, or null when the base keeps no milestone.
+ */
+function questFor(root: string, base: string, tests: FlakyTest[], failure: string): string | null {
+	const milestone = firstMilestone(root, base);
+	if (milestone === null) return null;
 	const taken = new Set(tests.map((test) => test.quest ?? test.disable?.quest));
 	const name = flakyName(failure);
 	for (let index = 1; ; index++) {
-		const path = `quest/m0/flaky/${index === 1 ? name : `${name}-${index}`}.md`;
+		const path = `${milestone}/flaky/${index === 1 ? name : `${name}-${index}`}.md`;
 		if (!taken.has(path) && tryGit(root, ["cat-file", "-e", `${base}:${path}`]).status !== 0) return path;
 	}
 }
@@ -139,14 +145,33 @@ export function saveFlaky(state: string, tests: FlakyTest[]): void {
 }
 
 /**
- * Tell a round's fixer, in its `checkout`'s `.git`, which tests flaked before and are not yet disabled,
- * by the signature it should reuse, so a second flake of one is recognized and disabled.
+ * Move each of `pending`'s quests, not yet disabled, whose milestone the base at `base` no longer keeps, as after `quest rm` retires
+ * it, so the fixer names a path the base can hold. Returns whether any moved.
  */
-export function writeKnownFlaky(state: string, checkout: string): void {
+function refresh(root: string, base: string, tests: FlakyTest[], pending = tests): boolean {
+	let moved = false;
+	for (const test of pending) {
+		if (test.quest === undefined || test.disable !== undefined) continue;
+		const readme = `${posix.dirname(posix.dirname(test.quest))}/README.md`;
+		if (tryGit(root, ["cat-file", "-e", `${base}:${readme}`]).status === 0) continue;
+		test.quest = questFor(root, base, tests, test.failure) ?? undefined;
+		moved = true;
+	}
+	return moved;
+}
+
+/**
+ * Tell a round's fixer, in its `checkout`'s `.git`, which tests flaked before and are not yet disabled,
+ * by the signature it should reuse, so a second flake of one is recognized and disabled. Each quest path
+ * is one the base at `base`, in the daemon's `root`, can hold.
+ */
+export function writeKnownFlaky(state: string, checkout: string, root: string, base: string): void {
 	const latest = (test: FlakyTest) => test.verdicts.reduce((at, verdict) => (verdict.at > at ? verdict.at : at), "");
 	const known: KnownFlaky[] = [];
 	let bytes = 2;
-	for (const test of readFlaky(state)
+	const tests = readFlaky(state);
+	if (refresh(root, base, tests)) saveFlaky(state, tests);
+	for (const test of tests
 		.filter((test) => test.disable === undefined && test.verdicts.length > 0)
 		.sort((a, b) => latest(b).localeCompare(latest(a)))) {
 		if (test.quest === undefined) continue;
@@ -194,15 +219,21 @@ export function recordFlaky(root: string, state: string, round: FlakyRound): str
 		test = { failure: round.failure, verdicts: [] };
 		tests.push(test);
 	}
-	test.quest ??= questFor(root, round.base.sha, tests, round.failure);
+	const output: string[] = [];
+	refresh(root, round.base.sha, tests, [test]);
+	// With no milestone to hold its follow-up quest, the test is never listed as known, so nothing disables it.
+	test.quest ??= questFor(root, round.base.sha, tests, round.failure) ?? undefined;
+	if (test.quest === undefined)
+		output.push(`flaky unfiled ${round.number}: the base keeps no milestone under quest/`);
 	test.verdicts = [
 		...test.verdicts.filter((verdict) => verdict.job !== round.job),
 		{ job: round.job, number: round.number, at: round.dropped, jobs: round.jobs },
 	];
-	const output: string[] = [];
 	const head = round.result.disable;
-	if (head !== undefined && test.disable === undefined) {
+	if (head !== undefined && test.disable === undefined && test.quest !== undefined) {
 		if (test.verdicts.length < FLAKY_VERDICTS) output.push(`disable ignored ${round.number}: first flaky verdict`);
+		// Its skip names the old path; a later flake disables it under the new one.
+		else if (test.quest !== quest) output.push(`disable refused ${round.number}: its quest moved to ${test.quest}`);
 		else
 			try {
 				const quest = test.quest;
@@ -238,8 +269,9 @@ function disabling(root: string, state: string, round: FlakyRound, head: string,
 	validateFix(root, { head: round.base.sha }, head, round.base.sha);
 	const quests = git(root, ["diff", "--name-only", "--no-renames", round.base.sha, head, "--", "quest"]);
 	if (quests) throw new Error("a disable must leave quest/ as the base has it; quest land watch adds its quest");
-	if (tryGit(root, ["cat-file", "-e", `${head}:quest/m0/README.md`]).status !== 0)
-		throw new Error("the base keeps no quest/m0/ for the follow-up quest");
+	const milestone = posix.dirname(posix.dirname(quest));
+	if (tryGit(root, ["cat-file", "-e", `${head}:${milestone}/README.md`]).status !== 0)
+		throw new Error(`the base keeps no ${milestone}/ for the follow-up quest`);
 	if (tryGit(root, ["cat-file", "-e", `${head}:${quest}`]).status === 0) throw new Error(`${quest} already exists`);
 	const index = resolve(root, git(root, ["rev-parse", "--git-path", `quest-land-flaky-${process.pid}.index`]));
 	const env = { GIT_INDEX_FILE: index };
@@ -250,15 +282,27 @@ function disabling(root: string, state: string, round: FlakyRound, head: string,
 			git(root, ["update-index", "--add", "--cacheinfo", `100644,${blob},${path}`], { env });
 		};
 		add(quest, body);
-		if (tryGit(root, ["cat-file", "-e", `${head}:${EPIC}`]).status !== 0) add(EPIC, FLAKY_EPIC);
+		const epic = `${posix.dirname(quest)}/README.md`;
+		if (tryGit(root, ["cat-file", "-e", `${head}:${epic}`]).status !== 0) add(epic, FLAKY_EPIC);
 		const tree = git(root, ["write-tree"], { env });
 		return git(root, ["commit-tree", tree, "-p", head], {
 			input: `quest: add ${quest} for the disabled flaky test\n\nquest land watch writes the follow-up quest for the test the land fixer skipped.\n`,
-			env: { ...BOT },
+			env: BOT,
 		});
 	} finally {
 		rmSync(index, { force: true });
 	}
+}
+
+/**
+ * Where `disable`'s cycle stands on the base at `base`, in `root`: `landed` while the base keeps its follow-up quest,
+ * `fixed` once that quest was added after the base the disable was committed on and is gone again, or `unlanded`.
+ */
+export function disableStage(root: string, base: string, disable: Disable): "unlanded" | "landed" | "fixed" {
+	if (tryGit(root, ["cat-file", "-e", `${base}:${disable.quest}`]).status === 0) return "landed";
+	const range = `${disable.base.sha}..${base}`;
+	const added = git(root, ["log", "--format=%H", "--diff-filter=A", "--no-renames", range, "--", disable.quest]);
+	return added ? "fixed" : "unlanded";
 }
 
 /** The follow-up quest's name, as a disable's branch and title name it. */

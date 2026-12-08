@@ -3,6 +3,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { implementerLine, invokingSession, latestTurn, sessionWriter } from "../packages/cli/src/implementer";
+import { saveRouting } from "../packages/cli/src/routing";
 import type { Session, Spent } from "../packages/cli/src/usage";
 import { tempDir } from "./fixture";
 
@@ -98,9 +99,12 @@ describe("sessionWriter", () => {
 			harness: "claude",
 			session: "c1",
 			spent: { model: "claude-opus-5-5", effort: "high" },
-			latest: { model: "claude-opus-5-5", effort: "medium" },
 		});
 		expect(implementerLine(writer)).toBe("Implementer: Claude Code, claude-opus-5-5, high");
+		expect(latestTurn(invokingSession(env, "c1")!, { env, home })).toEqual({
+			model: "claude-opus-5-5",
+			effort: "medium",
+		});
 	});
 
 	test("reads a Codex rollout's turns from its turn contexts and applied settings", () => {
@@ -132,7 +136,10 @@ describe("sessionWriter", () => {
 				}),
 			],
 		});
-		expect(writer.latest).toEqual({ model: "gpt-6.2-sol", effort: "high" });
+		expect(latestTurn({ harness: "codex", session: "x1" }, { env: {}, home })).toEqual({
+			model: "gpt-6.2-sol",
+			effort: "high",
+		});
 		expect(implementerLine(writer)).toBe("Implementer: Codex, gpt-6.2-sol, xhigh");
 	});
 
@@ -189,8 +196,26 @@ describe("sessionWriter", () => {
 			home,
 			sessions: () => [session("claude", "c1", [path], { models: [spent("claude-opus-5-5", "high", 1)] })],
 		});
-		expect(writer.latest).toBeNull();
+		expect(latestTurn({ harness: "claude", session: "c1" }, { env: {}, home })).toBeNull();
 		expect(implementerLine(writer)).toBe("Implementer: Claude Code, claude-opus-5-5, high");
+	});
+
+	test("reads a routed Antigravity session when ANTIGRAVITY_CONVERSATION_ID is set", () => {
+		const env = { XDG_STATE_HOME: tempDir(), ANTIGRAVITY_CONVERSATION_ID: "conv-1" };
+		saveRouting(env, "agy", "conv-1", {
+			size: "M",
+			picked: { harness: "agy", model: "gemini-4-neon", effort: "high" },
+			arm: null,
+			cohort: null,
+			passed: [],
+		});
+		const writer = sessionWriter(invokingSession(env, undefined), { env, home: tempDir(), sessions: () => null });
+		expect(writer).toEqual({
+			harness: "agy",
+			session: "conv-1",
+			spent: { model: "gemini-4-neon", effort: "high" },
+		});
+		expect(implementerLine(writer)).toBe("Implementer: Antigravity, gemini-4-neon, high");
 	});
 
 	test("fails loudly rather than guess", () => {
@@ -201,6 +226,10 @@ describe("sessionWriter", () => {
 				error,
 			);
 		fails(undefined, [], /not in an agent session/);
+		fails(undefined, [], /no routing recorded on this host for agy conversation conv-missing/, {
+			ANTIGRAVITY_CONVERSATION_ID: "conv-missing",
+			XDG_STATE_HOME: tempDir(),
+		});
 		// Without the hook's identity, a Claude Code sub-agent cannot be told from its parent.
 		fails(undefined, [], /hook did not name this Claude Code session/, { CLAUDE_CODE_SESSION_ID: "c1" });
 		fails("c2", [], /no transcript on this host of claude session c2/);

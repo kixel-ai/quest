@@ -96,8 +96,6 @@ export type Commit = {
 	/** GitHub's authenticated signature result, independent of author identity. */
 	signature?: { isValid: boolean; signer: { databaseId: number; login: string } | null } | null;
 };
-/** A tree written through the API: its base tree and the entries changed on it. */
-export type Tree = { base: string; entries: unknown[] };
 export type Repo = {
 	id: number;
 	owner: string;
@@ -135,8 +133,6 @@ export type Repo = {
 	 * The fake adds the default branch's commit and every branch tip it does not find here, as children of the default branch.
 	 */
 	commits: Record<string, Commit>;
-	/** Trees written through the API. */
-	trees: Record<string, Tree>;
 	/** Check names the default branch's rulesets require. */
 	required?: string[];
 	/** The default branch has a merge queue, which takes a pull request only through `enqueuePullRequest` or auto-merge. */
@@ -182,8 +178,6 @@ export type Repo = {
 			log?: string;
 		}[];
 	}[];
-	/** Rulesets by ID, as `GET /rulesets/<id>` shows them to the App. */
-	rulesets?: Record<number, { current_user_can_bypass: "always" | "pull_requests_only" | "never" }>;
 };
 export type World = {
 	app: { id: number; slug: string };
@@ -236,6 +230,12 @@ const page = <T>(nodes: T[]) => ({ nodes, pageInfo: { hasNextPage: false, endCur
 /** The repository holding a pull request's head branch, as `owner/name`. */
 const holderOf = (repo: Repo, pull: Pull) => `${pull.contributor ?? repo.owner}/${repo.name}`;
 
+function autoMergeRequest(pull: Pull) {
+	return pull.landing
+		? { enabledAt: pull.autoMerge?.enabledAt ?? updatedAt, commitBody: pull.autoMerge?.commitBody ?? "" }
+		: null;
+}
+
 /** A pull request as `quest land` reads its queue: auto-merge, head, reviews, and checks. */
 function queueTarget(repo: Repo, pull: Pull) {
 	return {
@@ -249,9 +249,7 @@ function queueTarget(repo: Repo, pull: Pull) {
 		maintainerCanModify: !!pull.maintainerCanModify,
 		reviewDecision: pull.review,
 		headRepository: { nameWithOwner: holderOf(repo, pull) },
-		autoMergeRequest: pull.landing
-			? { enabledAt: pull.autoMerge?.enabledAt ?? updatedAt, commitBody: pull.autoMerge?.commitBody ?? "" }
-			: null,
+		autoMergeRequest: autoMergeRequest(pull),
 		commits: {
 			nodes: [
 				{
@@ -442,16 +440,9 @@ function connect(repo: Repo) {
 	for (const tip of tips) repo.commits[tip] ??= { parents: [main], tree: treeOf(repo), message: "Work" };
 }
 
-/** A tree's files and their blob IDs: `files` for the first commit's, then each written tree's changes. */
+/** A tree's files and their blob IDs: `files` for the first commit's, none for any other. */
 function filesOf(repo: Repo, sha: string): Record<string, string> {
-	if (sha === treeOf(repo)) return Object.fromEntries(repo.files.map((f) => [f.path, blob(f.content)]));
-	const written = repo.trees[sha];
-	if (!written) return {};
-	const files = filesOf(repo, written.base);
-	for (const entry of written.entries as { path: string; sha?: string | null; content?: string }[])
-		if (entry.sha === null) delete files[entry.path];
-		else files[entry.path] = entry.sha ?? blob(entry.content ?? "");
-	return files;
+	return sha === treeOf(repo) ? Object.fromEntries(repo.files.map((f) => [f.path, blob(f.content)])) : {};
 }
 
 type Permission =
@@ -559,7 +550,6 @@ export function fakeGitHub(world: World) {
 		// The App authenticates as itself with a JWT, and as an installation with a token minted from it.
 		const app = token.split(".").length === 3;
 		const unauthorized = () => json({ message: "Bad credentials" }, 401);
-		if (path === "/app") return app ? json({ id: world.app.id, slug: world.app.slug }) : unauthorized();
 		const mint = path.match(/^\/app\/installations\/(\d+)\/access_tokens$/);
 		if (mint && method === "POST") {
 			if (!app) return unauthorized();
@@ -570,11 +560,6 @@ export function fakeGitHub(world: World) {
 			return json({ token: minted_token, permissions: body.permissions }, 201);
 		}
 		const scope = grants.get(token);
-		if (path === "/installation/token" && method === "DELETE") {
-			if (!scope) return unauthorized();
-			grants.delete(token);
-			return new Response(null, { status: 204 });
-		}
 		const byId = path.match(/^\/repositories\/(\d+)$/);
 		if (byId) {
 			const found = world.repos.find((r) => r.id === Number(byId[1]));
@@ -601,11 +586,6 @@ export function fakeGitHub(world: World) {
 		const writes = (permission: Permission) => scope.permissions[permission] === "write";
 		const forbidden = () => json({ message: "Resource not accessible by integration" }, 403);
 
-		const user = path.match(/^\/user\/(\d+)$/);
-		if (user) {
-			const found = world.users.find((u) => String(u.id) === user[1]);
-			return found ? json({ id: found.id, login: found.login }) : notFound();
-		}
 		if (path === "/graphql") {
 			const { query, variables } = body as { query: string; variables: Record<string, any> };
 			if (query.includes("viewer { login }"))
@@ -638,15 +618,15 @@ export function fakeGitHub(world: World) {
 											state: pull.merged ? "MERGED" : pull.closed ? "CLOSED" : "OPEN",
 											baseRefName: pull.base ?? defaultOf(repo),
 											headRefOid: headOf(repo, pull),
+											headRefName: pull.branch,
+											merged: !!pull.merged,
 											mergeStateStatus: mergeState(pull),
 											mergeQueueEntry: pull.queued ? { enqueuedAt: updatedAt } : null,
 											labels: { nodes: (pull.labels ?? []).map((name) => ({ name })) },
 											headRepository: pull.headDeleted
 												? null
 												: { nameWithOwner: holderOf(repo, pull) },
-											autoMergeRequest: pull.landing
-												? { enabledAt: pull.autoMerge?.enabledAt ?? updatedAt }
-												: null,
+											autoMergeRequest: autoMergeRequest(pull),
 											reviewThreads: page(
 												(pull.threads ?? []).map((thread) => ({
 													isResolved: !!thread.resolved,
@@ -683,7 +663,8 @@ export function fakeGitHub(world: World) {
 							)
 								return json({ errors: [{ type: "FORBIDDEN" }] });
 							if (pull.closed) return json({ errors: [{ message: "Pull request is closed" }] });
-							if (variables.sha !== headOf(repo, pull))
+							const headRefOid = headOf(repo, pull);
+							if (variables.sha !== headRefOid)
 								return json({ errors: [{ message: "Head sha didn't match expected head" }] });
 							const ready = ["CLEAN", "HAS_HOOKS", "UNSTABLE"].includes(mergeState(pull));
 							if (landing === "enqueuePullRequest") {
@@ -711,7 +692,16 @@ export function fakeGitHub(world: World) {
 								};
 								pull.timeline = [...(pull.timeline ?? []), { id: `AME_${nextEvent()}`, label: null }];
 							}
-							return json({ data: { [landing]: { clientMutationId: null } } });
+							const mergeQueueEntry = pull.queued ? { pullRequest: { headRefOid } } : null;
+							const pullRequest = {
+								headRefOid,
+								merged: !!pull.merged,
+								mergeQueueEntry,
+								autoMergeRequest: autoMergeRequest(pull),
+							};
+							return json({
+								data: { [landing]: { clientMutationId: null, mergeQueueEntry, pullRequest } },
+							});
 						}
 				return json({ errors: [{ type: "NOT_FOUND" }] });
 			}
@@ -766,21 +756,6 @@ export function fakeGitHub(world: World) {
 		if (tail === `/branches${trunk}/protection` && method === "GET") {
 			if (!scope.permissions.administration) return forbidden();
 			return repo.protection ? json(repo.protection) : json({ message: "Branch not protected" }, 404);
-		}
-		// The setup page's CI check finds read-only pull-request CI: a read-only
-		// default token, no secrets, and no environments.
-		if (tail === "/actions/permissions/workflow" && method === "GET")
-			return scope.permissions.administration
-				? json({ default_workflow_permissions: "read", can_approve_pull_request_reviews: false })
-				: forbidden();
-		if ((tail === "/actions/secrets" || tail === "/actions/organization-secrets") && method === "GET")
-			return scope.permissions.secrets ? json({ total_count: 0, secrets: [] }) : forbidden();
-		if (tail === "/environments" && method === "GET")
-			return scope.permissions.actions ? json({ total_count: 0, environments: [] }) : forbidden();
-		const ruleset = tail.match(/^\/rulesets\/(\d+)$/);
-		if (ruleset && method === "GET") {
-			const found = repo.rulesets?.[Number(ruleset[1])];
-			return found ? json({ id: Number(ruleset[1]), ...found }) : notFound();
 		}
 		const statuses = ["queued", "in_progress", "completed"];
 		if (tail === "/check-runs" && method === "POST") {
@@ -888,15 +863,11 @@ export function fakeGitHub(world: World) {
 		}
 		if (tail.startsWith(`/git/trees/${treeOf(repo)}`) && method === "GET") return json(tree(repo));
 		// Upstream branches: those the world lists, and those of its pull requests that are not on a fork.
-		const branches = {
-			get: (name: string) => {
-				const pull = upstreamPulls(repo).find((p) => p.branch === name);
-				return repo.branches[name] ?? (pull ? headOf(repo, pull) : null);
-			},
-			set: (name: string, sha: string) => (repo.branches[name] = sha),
-			delete: (name: string) => delete repo.branches[name],
+		const upstream = (name: string) => {
+			const pull = upstreamPulls(repo).find((p) => p.branch === name);
+			return repo.branches[name] ?? (pull ? headOf(repo, pull) : null);
 		};
-		const git = gitData(repo, branches, tail, method, body, writes);
+		const git = gitData(repo, upstream, tail, method);
 		if (git) return git;
 		if (tail === "/pulls" && method === "GET") {
 			const head = url.searchParams.get("head");
@@ -911,23 +882,12 @@ export function fakeGitHub(world: World) {
 			// Newest first, as GitHub lists them.
 			return json(found.reverse().map((pull) => restPull(repo, pull)));
 		}
-		if (tail === "/issues" && method === "POST") {
-			if (!writes("issues")) return forbidden();
-			const issue: Issue = {
-				number: Math.max(0, ...repo.issues.map((i) => i.number), ...repo.pulls.map((p) => p.number)) + 1,
-				title: String(body.title),
-				author: `${world.app.slug}[bot]`,
-				body: typeof body.body === "string" ? body.body : undefined,
-			};
-			repo.issues.push(issue);
-			return json({ number: issue.number, title: issue.title, state: "open" }, 201);
-		}
 		if (tail === "/pulls" && method === "POST") {
 			if (!writes("pull_requests")) return forbidden();
 			const [prefix, qualified] = String(body.head).split(":");
 			const owner = qualified === undefined ? repo.owner : prefix;
 			const branch = qualified ?? prefix;
-			if (owner !== repo.owner || !branch || body.base !== defaultOf(repo) || !branches.get(branch))
+			if (owner !== repo.owner || !branch || body.base !== defaultOf(repo) || !upstream(branch))
 				return json({ message: "Validation Failed: head is invalid" }, 422);
 			if (repo.pulls.some((pull) => !pull.closed && !pull.contributor && pull.branch === branch))
 				return json({ message: `A pull request already exists for ${body.head}.` }, 422);
@@ -1011,32 +971,6 @@ export function fakeGitHub(world: World) {
 				message: "Pull Request successfully merged",
 			});
 		}
-		// Every issue and pull request comment, oldest first, updated at or after `since`.
-		if (tail === "/issues/comments" && method === "GET") {
-			if (!scope.permissions.issues && !scope.permissions.pull_requests) return forbidden();
-			const since = Date.parse(url.searchParams.get("since") ?? "1970-01-01T00:00:00Z");
-			const page = Number(url.searchParams.get("page") ?? 1);
-			const size = Number(url.searchParams.get("per_page") ?? 30);
-			const all = [...repo.pulls, ...repo.issues]
-				.flatMap((item) =>
-					(item.comments ?? []).map((c, i) => ({
-						id: item.number * 1000 + i,
-						html_url: `https://github.com/${fullName}/pull/${item.number}#issuecomment-${item.number * 1000 + i}`,
-						issue_url: `https://api.github.com/repos/${fullName}/issues/${item.number}`,
-						body: c.body,
-						created_at: c.at,
-						updated_at: c.at,
-						user: c.author && { login: c.author, type: c.author.endsWith("[bot]") ? "Bot" : "User" },
-						author_association:
-							c.author && ["admin", "maintain", "write"].includes(roleOf(repo, c.author) ?? "")
-								? "COLLABORATOR"
-								: "NONE",
-					})),
-				)
-				.filter((c) => Date.parse(c.created_at) >= since)
-				.sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at));
-			return json(all.slice((page - 1) * size, page * size));
-		}
 		const comment = tail.match(/^\/issues\/(\d+)\/comments$/);
 		if (comment && method === "GET") {
 			const item = [...repo.pulls, ...repo.issues].find((i) => String(i.number) === comment[1]);
@@ -1054,16 +988,6 @@ export function fakeGitHub(world: World) {
 					}))
 					.slice((page - 1) * size, page * size),
 			);
-		}
-		const edited = tail.match(/^\/issues\/comments\/(\d+)$/);
-		if (edited && method === "PATCH") {
-			if (!writes("issues") && !writes("pull_requests")) return forbidden();
-			const id = Number(edited[1]);
-			const item = [...repo.pulls, ...repo.issues].find((i) => i.number === Math.floor(id / 1000));
-			const found = item?.comments?.[id % 1000];
-			if (!found || found.author !== `${world.app.slug}[bot]`) return notFound();
-			found.body = String(body.body);
-			return json({ id, body: found.body });
 		}
 		if (comment && method === "POST") {
 			if (!writes("issues") && !writes("pull_requests")) return forbidden();
@@ -1144,82 +1068,28 @@ export function fakeGitHub(world: World) {
 			const nearest = common.find((sha) => !common.some((other) => other !== sha && reaches(other, sha)));
 			return json({ status, merge_base_commit: nearest ? { sha: nearest } : null });
 		}
-		if (tail === "/contents/.github" && method === "GET") {
-			const tree = repo.commits[url.searchParams.get("ref") ?? ""]?.tree;
-			const files = Object.entries(tree ? filesOf(repo, tree) : {})
-				.filter(([path]) => path.startsWith(".github/workflows/"))
-				.sort();
-			if (!files.length) return notFound();
-			const sha = sha1(`workflows ${JSON.stringify(files)}`);
-			return json([{ name: "workflows", path: ".github/workflows", type: "dir", sha }]);
-		}
 		// A file at a commit or branch, the default branch's by default.
 		if (tail.startsWith("/contents/")) {
 			const path = decodeURIComponent(tail.slice("/contents/".length));
 			const ref = url.searchParams.get("ref") ?? defaultOf(repo);
-			const tree = repo.commits[repo.commits[ref] ? ref : (branches.get(ref) ?? "")]?.tree;
+			const tree = repo.commits[repo.commits[ref] ? ref : (upstream(ref) ?? "")]?.tree;
 			if (!tree) return json({ message: `No commit found for the ref ${ref}` }, 404);
 			return path in filesOf(repo, tree) ? json({ type: "file", path }) : notFound();
 		}
 		return missing(method, request.url);
 	};
 
-	/**
-	 * Git's database API on one repository's `branches` and object store:
-	 * commits and trees build on known ones, and a branch update fast-forwards unless forced. Null when `tail` is not a Git request.
-	 */
-	function gitData(
-		network: Repo,
-		branches: {
-			get(name: string): string | null;
-			set(name: string, sha: string): void;
-			delete(name: string): void;
-		},
-		tail: string,
-		method: string,
-		body: Record<string, any>,
-		writes: (permission: Permission) => boolean,
-	) {
-		if (!tail.startsWith("/git/")) return null;
-		if (method !== "GET" && !writes("contents"))
-			return json({ message: "Resource not accessible by integration" }, 403);
-		const invalid = (message: string) => json({ message }, 422);
-		const knownTree = (sha: unknown) =>
-			typeof sha === "string" &&
-			(sha === treeOf(network) ||
-				!!network.trees[sha] ||
-				Object.values(network.commits).some((c) => c.tree === sha));
+	/** Git's database API reads on one repository's `branches` and object store; null when `tail` is not one. */
+	function gitData(network: Repo, branchOf: (name: string) => string | null, tail: string, method: string) {
+		if (!tail.startsWith("/git/") || method !== "GET") return null;
 		const ref = tail.match(/^\/git\/refs?\/heads\/(.+)$/)?.[1];
-		const branch = ref && decodeURIComponent(ref);
-		if (branch && method === "GET") {
-			const sha = branches.get(branch);
+		if (ref) {
+			const branch = decodeURIComponent(ref);
+			const sha = branchOf(branch);
 			return sha ? json({ ref: `refs/heads/${branch}`, object: { type: "commit", sha } }) : notFound();
 		}
-		if (branch && method === "PATCH") {
-			const current = branches.get(branch);
-			if (!current) return invalid("Reference does not exist");
-			if (!network.commits[body.sha]) return invalid("Object does not exist");
-			const ancestor = (sha: string): boolean =>
-				sha === current || (network.commits[sha]?.parents ?? []).some(ancestor);
-			if (!body.force && !ancestor(body.sha)) return invalid("Update is not a fast forward");
-			branches.set(branch, body.sha);
-			return json({ ref: `refs/heads/${branch}`, object: { type: "commit", sha: body.sha } });
-		}
-		if (branch && method === "DELETE") {
-			if (!branches.get(branch)) return invalid("Reference does not exist");
-			branches.delete(branch);
-			return new Response(null, { status: 204 });
-		}
-		if (tail === "/git/refs" && method === "POST") {
-			const name = typeof body.ref === "string" && body.ref.startsWith("refs/heads/") && body.ref.slice(11);
-			if (!name) return invalid("Reference name must start with refs/heads/");
-			if (branches.get(name)) return invalid("Reference already exists");
-			if (!network.commits[body.sha]) return invalid("Object does not exist");
-			branches.set(name, body.sha);
-			return json({ ref: body.ref, object: { type: "commit", sha: body.sha } }, 201);
-		}
 		const commit = tail.match(/^\/git\/commits\/([0-9a-f]{40})$/)?.[1];
-		if (commit && method === "GET") {
+		if (commit) {
 			const found = network.commits[commit];
 			if (!found) return notFound();
 			return json({
@@ -1229,53 +1099,10 @@ export function fakeGitHub(world: World) {
 				parents: found.parents.map((sha) => ({ sha })),
 			});
 		}
-		if (tail === "/git/blobs" && method === "POST") {
-			if (body.encoding !== "base64" || typeof body.content !== "string") return invalid("Invalid blob");
-			return json({ sha: blob(Buffer.from(body.content, "base64")) }, 201);
-		}
+		// Every tree but the default branch's first one, which the caller answers, is empty.
 		const treeId = tail.match(/^\/git\/trees\/([0-9a-f]{40})$/)?.[1];
-		if (treeId && method === "GET" && knownTree(treeId)) {
-			const entries = (id: string): Map<string, Record<string, any>> => {
-				const written = network.trees[id];
-				if (!written)
-					return new Map(
-						(id === treeOf(network) ? tree(network).tree : []).map((entry) => [entry.path, entry]),
-					);
-				const result = entries(written.base);
-				for (const entry of written.entries as Record<string, any>[])
-					if (entry.sha === null) result.delete(entry.path);
-					else result.set(entry.path, { ...entry, sha: entry.sha ?? blob(entry.content ?? "") });
-				return result;
-			};
-			return json({ sha: treeId, truncated: false, tree: [...entries(treeId).values()] });
-		}
-		if (tail === "/git/trees" && method === "POST") {
-			if (!knownTree(body.base_tree) || !Array.isArray(body.tree)) return invalid("Invalid tree");
-			const created: Tree = { base: body.base_tree, entries: body.tree };
-			const sha = sha1(`tree ${JSON.stringify(created)}`);
-			network.trees[sha] = created;
-			return json({ sha }, 201);
-		}
-		if (tail === "/git/commits" && method === "POST") {
-			const parents: unknown = body.parents;
-			if (
-				!knownTree(body.tree) ||
-				!Array.isArray(parents) ||
-				!parents.every((p) => network.commits[p]) ||
-				typeof body.message !== "string"
-			)
-				return invalid("Invalid commit");
-			// GitHub stamps each commit with the time, so even identical changes get a new commit.
-			const sha = sha1(`commit ${Object.keys(network.commits).length} ${body.tree} ${parents} ${body.message}`);
-			// No author or committer: GitHub attributes the commit to the App's bot.
-			network.commits[sha] = {
-				parents,
-				tree: body.tree,
-				message: body.message,
-				committer: `${world.app.slug}[bot]`,
-			};
-			return json({ sha }, 201);
-		}
+		if (treeId && Object.values(network.commits).some((c) => c.tree === treeId))
+			return json({ sha: treeId, truncated: false, tree: [] });
 		return null;
 	}
 }

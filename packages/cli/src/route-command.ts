@@ -1,5 +1,5 @@
 import { Command, InvalidArgumentError, Option } from "commander";
-import { InputError, LEVELS, PASSED_REASONS, type Routing } from "@kixel-ai/quest-core/core";
+import { InputError, SIZES, PASSED_REASONS, type Routing } from "@kixel-ai/quest-core/core";
 import { HARNESSES } from "./agent";
 import { ARM_NAMES } from "./models";
 
@@ -21,12 +21,12 @@ export function routeCommand(command = new Command("route")): Command {
 				"Repeat --passed in rank order, using these reasons: " +
 				PASSED_REASONS.join(", ") +
 				". Use missing when no supported dispatch path can run the entry. Run it as a standalone Bash call " +
-				"with quest setup's PreToolUse hook installed. Codex's trusted hook records it outside the sandbox. " +
-				"Claude Code's hook supplies the session ID to the command.",
+				"with quest setup's PreToolUse hook installed. Codex's trusted hook records it outside the sandbox, " +
+				"Claude Code's hook supplies the session ID, and Antigravity reads ANTIGRAVITY_CONVERSATION_ID.",
 		)
 		.addOption(
 			new Option("--size <size>", "Size or review level that ranked the entry")
-				.choices(LEVELS)
+				.choices(SIZES)
 				.makeOptionMandatory(),
 		)
 		.addOption(

@@ -33,19 +33,25 @@ import { constants, tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import type { Arm, Level, PassedReason, Routing } from "@kixel-ai/quest-core/core";
+import type { Arm, Size, PassedReason, Routing } from "@kixel-ai/quest-core/core";
 import { admission, processAdmission } from "./admission";
 import { processStart } from "./gate";
 import { discoveryEnv, git } from "./git";
 import { cancelled, interrupts } from "./interrupt";
-import { LIMIT } from "./limit";
+import { codexRouted } from "./codex-route";
+import { AGY_LIMIT, LIMIT, RETRIED_429 } from "./limit";
 import { alive, programCommand, programEnvironment, requireProgram, signalProcess, questExecutable } from "./program";
 import { questScope } from "./supervise";
 import { saveRouting } from "./routing";
 import { MARKER } from "./tracked";
-import { Busy, Worktrees, acquire, save, unlock } from "./worktree";
+import { Busy, WORKSPACE, Worktrees, acquire, save, unlock, waiting, worktreeHome, worktreePath } from "./worktree";
 
-export const HARNESSES = ["claude", "codex"] as const;
+/** The CLIs that review and classify PRs; Antigravity never reviews. */
+export const REVIEW_HARNESSES = ["claude", "codex"] as const;
+export type ReviewHarness = (typeof REVIEW_HARNESSES)[number];
+
+/** The agent CLIs `quest agent` and `quest`'s ranked lists run. */
+export const HARNESSES = [...REVIEW_HARNESSES, "agy"] as const;
 export type HarnessName = (typeof HARNESSES)[number];
 
 /** Everything a launch names on its command line. */
@@ -53,7 +59,7 @@ export interface Launch {
 	harness: HarnessName;
 	model: string;
 	effort: string;
-	/** Claude Code's `--permission-mode`, or Codex's sandbox mode. */
+	/** Claude Code's `--permission-mode`, Codex's sandbox mode, or Antigravity's `--mode` / `dangerously-skip-permissions`. */
 	permissionMode: string;
 	worktree: string;
 	/** What a start was routed for, which the new session's record carries; absent for a launch no ranking chose. */
@@ -62,18 +68,41 @@ export interface Launch {
 
 /** What a start names of its routing: the size whose list ranked its entry, and its writer A/B arm and cohort. */
 export interface Routed {
-	size: Level;
+	size: Size;
 	arm: Arm | null;
 	cohort: string | null;
+}
+
+/** Token counts one turn reported, for a CLI whose transcripts token-max cannot read, as `agy`'s. */
+export interface TurnUsage {
+	/** Every input token, cached ones included. */
+	input: number;
+	cached: number;
+	output: number;
+}
+
+/** One `agy` agent session saved under `<git-common-dir>/quest/agent-agy/`, for `quest usage` and the record sender. */
+export interface SavedAgySession {
+	session: string;
+	cwd: string;
+	start: number;
+	branch: string | null;
+	untracked: TurnUsage & { model: string; effort: string; end: number };
 }
 
 /** What an agent run reports when its process exits. */
 export interface Result {
 	session?: string;
 	reply?: string;
+	/** Per-turn token counts when the CLI reports them on stdout, as `agy` does. */
+	usage?: TurnUsage;
 	/** The CLI reported its account's usage limit or credit spent. */
 	limited: boolean;
-	/** The CLI reported its login or credential missing or rejected. */
+	/**
+	 * The CLI reported its login or credential missing or rejected. Codex's reader leaves it unset when the provider
+	 * explicitly reported its usage limit or cooldown, which a credential error's pattern elsewhere in the output does
+	 * not outweigh.
+	 */
 	unauthorized: boolean;
 	/** The agent reported an error, whatever its exit status. */
 	failed: boolean;
@@ -106,6 +135,11 @@ export const LOGINS = {
 	// Such as "unexpected status 401 Unauthorized: ..." or "Your access token could not be refreshed
 	// because your refresh token was revoked. Please log out and sign in again."
 	codex: { command: "codex login", unauthorized: /\b401 Unauthorized\b|sign in again/ },
+	// Such as "authentication failed or timed out", once a sign-in it cannot open times out.
+	agy: {
+		command: "agy",
+		unauthorized: /authentication failed or timed out|not logged into Antigravity|Please sign in/,
+	},
 } as const satisfies Record<HarnessName, Login>;
 
 /** How one agent CLI is launched and read. The prompt always arrives on stdin. */
@@ -113,13 +147,18 @@ interface Harness {
 	/** Argv for a new session, given a session id to assign where the CLI accepts one. */
 	start(launch: Launch, session: string): string[];
 	resume(launch: Launch, session: string): string[];
-	/** A reader for one run's stdout, fed line by line so a long run is never held in memory. */
-	reader(): Reader;
+	/** Encode `prompt` for stdin; omitted when the CLI reads raw text. */
+	stdin?(prompt: string): string;
+	/**
+	 * A reader for one run's stdout, fed line by line so a long run is never held in memory. `routed` says whether
+	 * the run goes through a gateway or custom provider, if known.
+	 */
+	reader(routed?: boolean): Reader;
 }
 
 interface Reader {
-	/** Read one line of stdout, returning the session id if the line announces it. */
-	line(line: string): string | undefined;
+	/** Read one line of stdout, returning the session id if the line announces it, and whether it settles the run. */
+	line(line: string): { session?: string; end?: true };
 	/** The run's result, given the tail of its stderr. */
 	result(stderr: string): Result;
 }
@@ -146,7 +185,7 @@ const claude: Harness = {
 			line(line) {
 				const value = json(line);
 				if (value?.type === "result") result = value;
-				return undefined;
+				return {};
 			},
 			result(stderr) {
 				const reply = text(result?.result);
@@ -195,17 +234,18 @@ function claudeFlags(launch: Launch): string[] {
 const codex: Harness = {
 	start: (launch) => ["codex", "exec", "--json", ...codexFlags(launch), "-"],
 	resume: (launch, session) => ["codex", "exec", "resume", "--json", ...codexFlags(launch), session, "-"],
-	reader() {
+	reader(routed) {
 		let session: string | undefined;
 		let reply: string | undefined;
 		let error: string | undefined;
 		let turnFailed = false;
-		let limited = false;
+		let quota = false;
+		let throttled = false;
 		let unauthorized = false;
 		return {
 			line(line) {
 				const event = json(line);
-				if (event === undefined) return undefined;
+				if (event === undefined) return {};
 				const item = event.item as Record<string, unknown> | undefined;
 				if (event.type === "item.completed" && item?.type === "agent_message") reply = text(item.text) ?? reply;
 				// Codex also reports retryable stream errors, such as reconnects, as `error`
@@ -213,22 +253,37 @@ const codex: Harness = {
 				if (event.type === "turn.failed" || event.type === "error") {
 					const failure = event.error as Record<string, unknown> | undefined;
 					error = text(failure?.message) ?? text(event.message) ?? "";
-					limited ||= LIMIT.test(error);
+					quota ||= LIMIT.test(error);
 					unauthorized ||= LOGINS.codex.unauthorized.test(error);
 					turnFailed ||= event.type === "turn.failed";
+					// Behind a gateway or provider, the first 429 Codex gives up on is the pool's limit, and Codex would next
+					// sleep through the pool's Retry-After, which CLIProxyAPI sets to the reset, days away.
+					if (routed && RETRIED_429.test(error)) {
+						throttled = true;
+						turnFailed = true;
+						return { end: true };
+					}
 				}
-				if (event.type !== "thread.started") return undefined;
+				if (event.type !== "thread.started") return {};
 				session = text(event.thread_id) ?? session;
-				return session;
+				return { session };
 			},
-			result: (stderr) => ({
-				session,
-				// A turn that failed before replying reports why, as `claude -p` does.
-				reply: reply ?? error,
-				limited: limited || LIMIT.test(stderr),
-				unauthorized: unauthorized || LOGINS.codex.unauthorized.test(stderr),
-				failed: turnFailed || reply === undefined,
-			}),
+			result: (stderr) => {
+				// A provider's explicit usage limit or cooldown outranks a "401 Unauthorized" elsewhere in the output,
+				// as a proxy's 429 may carry; a bare retried 429 does not. The last error settles it first: a limit there,
+				// even one quoting a 401, else a credential refusal there, before any earlier attempt's message.
+				const last = error ?? "";
+				const limit = quota || LIMIT.test(stderr);
+				const explicit = LIMIT.test(last) || (limit && !LOGINS.codex.unauthorized.test(last));
+				return {
+					session,
+					// A turn that failed before replying reports why, as `claude -p` does.
+					reply: reply ?? error,
+					limited: limit || throttled || (routed === true && RETRIED_429.test(stderr)),
+					unauthorized: !explicit && (unauthorized || LOGINS.codex.unauthorized.test(stderr)),
+					failed: turnFailed || reply === undefined,
+				};
+			},
 		};
 	},
 };
@@ -253,7 +308,93 @@ function codexFlags(launch: Launch): string[] {
 	];
 }
 
-const HARNESS: Record<HarnessName, Harness> = { claude, codex };
+/** The execution modes `agy --mode` accepts, beside `dangerously-skip-permissions`. */
+const AGY_MODES = ["accept-edits", "auto", "plan"] as const;
+
+/** `agy -p --input-format stream-json --output-format stream-json` streams events: `init` names the conversation, `step_update` reports usage, `result` ends it. */
+const agy: Harness = {
+	start: (launch) => agyFlags(launch),
+	resume: (launch, session) => [...agyFlags(launch), "--resume", session],
+	stdin: (prompt) => `${JSON.stringify({ event: "user", message: { role: "user", content: prompt } })}\n`,
+	reader() {
+		let session: string | undefined;
+		let result: Record<string, unknown> | undefined;
+		const steps = new Map<unknown, Record<string, unknown>>();
+		const count = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : 0);
+		return {
+			line(line) {
+				const event = json(line);
+				if (event === undefined) return {};
+				if (event.event === "init") {
+					session = text(event.conversation_id) ?? session;
+					return { session };
+				}
+				if (event.event === "result" && typeof event.result === "object" && event.result !== null) {
+					result = event.result as Record<string, unknown>;
+				}
+				const step =
+					typeof event.step_update === "object" && event.step_update !== null
+						? (event.step_update as Record<string, unknown>)
+						: undefined;
+				if (step && typeof step.usage === "object" && step.usage !== null) {
+					steps.set(step.step_index, step.usage as Record<string, unknown>);
+				}
+				return {};
+			},
+			result(stderr) {
+				const error = text(result?.error);
+				const response = text(result?.response);
+				const denied = Array.isArray(result?.denied_actions) && result.denied_actions.length > 0;
+				const failure = `${error ?? ""}\n${stderr}`;
+				const ok = result !== undefined && result.status === "SUCCESS" && !denied;
+				const sum = (key: string) => [...steps.values()].reduce((total, u) => total + count(u[key]), 0);
+				const cached = sum("cache_read_tokens");
+				// Its input tokens leave out the cached ones; its output tokens include thinking.
+				const usage: TurnUsage | undefined =
+					steps.size > 0
+						? { input: sum("input_tokens") + cached, cached, output: sum("output_tokens") }
+						: undefined;
+				return {
+					session: text(result?.conversation_id) || session,
+					reply: ok ? response : (error ?? (response || undefined)),
+					...(usage && { usage }),
+					limited: AGY_LIMIT.test(failure) || LIMIT.test(failure),
+					unauthorized: LOGINS.agy.unauthorized.test(failure),
+					failed: !ok,
+				};
+			},
+		};
+	},
+};
+
+function agyFlags(launch: Launch): string[] {
+	const mode =
+		launch.permissionMode === "dangerously-skip-permissions"
+			? ["--dangerously-skip-permissions"]
+			: (AGY_MODES as readonly string[]).includes(launch.permissionMode)
+				? ["--mode", launch.permissionMode]
+				: undefined;
+	if (mode === undefined)
+		throw new AgentInputError(
+			`permission mode for agy must be one of ${AGY_MODES.join(", ")}, or dangerously-skip-permissions`,
+		);
+	return [
+		"agy",
+		"-p",
+		"",
+		"--input-format",
+		"stream-json",
+		"--output-format",
+		"stream-json",
+		"--model",
+		launch.model,
+		"--effort",
+		launch.effort,
+		...mode,
+	];
+}
+
+const HARNESS: Record<HarnessName, Harness> = { claude, codex, agy };
 
 /** A mistake in the arguments or environment, reported as a usage error. */
 export class AgentInputError extends Error {}
@@ -267,8 +408,7 @@ export class AgentInputError extends Error {}
  * are dropped too, with the mbx priority a priority gate sets. Each CLI keeps the
  * user's configuration directory. An Antigravity session hands its commands its
  * language server's address and token, which would put a launched `agy` in that
- * session, and `AGY_` variables route `agy` to a gateway or another account. `GROK_` variables pick `grok`'s sandbox,
- * config overlay, and features, and `XAI_API_KEY` replaces its stored login.
+ * session, and `AGY_` variables route `agy` to a gateway or another account.
  */
 const STRIPPED = [
 	/^CLAUDE(?!_CONFIG_DIR$)/,
@@ -277,8 +417,6 @@ const STRIPPED = [
 	/^OPENAI_API_KEY$/,
 	/^ANTIGRAVITY_/,
 	/^AGY_/,
-	/^GROK_(?!HOME$)/,
-	/^XAI_/,
 	/^OP_/,
 	/^QUEST_GATE_(ADMITTED|PRIORITY)$/,
 ];
@@ -435,15 +573,27 @@ export interface AgentDependencies {
 	cancelled?(): boolean;
 	/** The files the running quest executes from, as `Output.entry` names them, for the detached run. */
 	entry?: string[];
+	/** Queues an untracked `agy` agent session for the record sender; must not throw. */
+	queue?(session: {
+		harness: "agy";
+		session: string;
+		cwd: string;
+		start: number;
+		pull: null;
+		branch: string;
+		untracked: SavedAgySession["untracked"];
+	}): void;
 }
 
 export const processDependencies = (
 	out: Pick<AgentDependencies, "stdout" | "stderr">,
 	entry?: string[],
+	queue?: AgentDependencies["queue"],
 ): AgentDependencies => ({
 	env: process.env,
 	base: agentDirectory(),
 	entry,
+	...(queue && { queue }),
 	...out,
 	// A launch strips the gate's marks from the agent's environment (see `strippedEnvironment`), so its builds
 	// run in a scope of their own; a standalone `admit` is for a sub-agent that inherits this process's.
@@ -521,7 +671,7 @@ function prepare(launch: Launch, session: string | undefined, deps: AgentDepende
 	} catch {
 		throw new AgentInputError(`${launch.worktree} is not a directory`);
 	}
-	const checkouts = launch.harness === "codex" ? new Worktrees() : undefined;
+	const checkouts = launch.harness === "codex" ? new Worktrees(worktreeHome(deps.env)) : undefined;
 	let checkout: string | undefined;
 	if (checkouts) {
 		checkouts.check();
@@ -561,14 +711,68 @@ function branchOf(worktree: string): string | null {
 	}
 }
 
+/** Where a clone keeps `agy` agent sessions' token usage, under its common Git directory. */
+const agySessionsDir = (root: string) =>
+	join(git(root, ["rev-parse", "--path-format=absolute", "--git-common-dir"]), "quest", "agent-agy");
+
+/** Record or accumulate one `agy` turn's token spend for `session` in `worktree`. */
+function recordAgySession(
+	worktree: string,
+	launch: Launch,
+	session: string,
+	start: number,
+	end: number,
+	usage: TurnUsage | undefined,
+): SavedAgySession {
+	const dir = agySessionsDir(worktree);
+	mkdirSync(dir, { recursive: true, mode: 0o700 });
+	const path = join(dir, `${digest(session)}.json`);
+	const prior = load<SavedAgySession>(path);
+	const branch = branchOf(worktree) ?? prior?.branch ?? null;
+	const kept: SavedAgySession = {
+		session,
+		cwd: prior?.cwd ?? worktree,
+		start: prior?.start ?? start,
+		branch,
+		untracked: {
+			model: launch.model,
+			effort: launch.effort,
+			input: (prior?.untracked.input ?? 0) + (usage?.input ?? 0),
+			cached: (prior?.untracked.cached ?? 0) + (usage?.cached ?? 0),
+			output: (prior?.untracked.output ?? 0) + (usage?.output ?? 0),
+			end: Math.max(prior?.untracked.end ?? start, end),
+		},
+	};
+	save(path, kept);
+	return kept;
+}
+
+/** The `agy` agent sessions saved in the clone at `root` that ended since `since`, epoch ms. */
+export function savedAgySessions(root: string, since: number): SavedAgySession[] {
+	const dir = agySessionsDir(root);
+	let names: string[];
+	try {
+		names = readdirSync(dir).filter((name) => name.endsWith(".json"));
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+		throw error;
+	}
+	const found: SavedAgySession[] = [];
+	for (const name of names) {
+		const kept = load<SavedAgySession>(join(dir, name));
+		if (kept && kept.untracked.end >= since) found.push(kept);
+	}
+	return found;
+}
+
 /**
  * The entries routed starts of `size` in `worktree`'s current branch fell past, or none: a start ranked for another
- * size, as a quest dispatched again after a decision opened, follows another ranking, and a start on another branch,
+ * size, as a quest dispatched again after it was resized, follows another ranking, and a start on another branch,
  * as another quest in a reused checkout, is another dispatch, so each starts afresh. The branch is read when an entry
  * falls, so a session that claimed its quest before falling leaves it to the next start on that claim.
  */
-function passedOver(deps: AgentDependencies, worktree: string, size: Level): Passed[] {
-	const kept = load<{ size: Level; branch: string | null; passed: Passed[] }>(passedPath(deps, worktree));
+function passedOver(deps: AgentDependencies, worktree: string, size: Size): Passed[] {
+	const kept = load<{ size: Size; branch: string | null; passed: Passed[] }>(passedPath(deps, worktree));
 	return kept?.size === size && kept.branch === branchOf(worktree) ? kept.passed : [];
 }
 
@@ -623,7 +827,7 @@ export async function runAgent(
 	const program = requireProgram(name, deps.env);
 	const command = checkouts ? undefined : programCommand(program, args, deps.env);
 
-	const reader = harness.reader();
+	const reader = harness.reader(launch.harness === "codex" ? codexRouted(deps.env, codexFlags(launch)) : undefined);
 	// Claude Code takes the id this command assigns; Codex announces its own.
 	const known = launch.harness === "claude" ? id : session;
 	const record = claim(dir, worktree);
@@ -677,6 +881,14 @@ export async function runAgent(
 			}
 	};
 
+	// A line that settles the run stops the agent as `stop` does, killing it after the grace period.
+	let killing: ReturnType<typeof setTimeout> | undefined;
+	const settle = () => {
+		if (killing !== undefined) return;
+		terminate("SIGTERM");
+		killing = setTimeout(() => terminate("SIGKILL"), STOP_GRACE_MS);
+	};
+
 	const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
 	let interrupted = 0;
 	const forward = (signal: (typeof signals)[number]) => {
@@ -685,7 +897,27 @@ export async function runAgent(
 	};
 	const handlers = signals.map((name) => [name, () => forward(name)] as const);
 	for (const [name, handler] of handlers) process.on(name, handler);
+	const startedAt = Date.now();
 	try {
+		let managed: { worktrees: Worktrees; id: string; keep?: readonly string[] } | undefined =
+			checkouts !== undefined ? { worktrees: checkouts, id: checkout! } : undefined;
+		if (managed === undefined && worktreePath(worktree, deps.env) !== null) {
+			const worktrees = new Worktrees(worktreeHome(deps.env));
+			let canSupervise = false;
+			try {
+				worktrees.check();
+				canSupervise = true;
+			} catch {
+				// Hosts without worktree supervision run claude/agy directly without automatic pruning.
+			}
+			if (canSupervise) {
+				const owned = await waiting(() => worktrees.registered(worktree));
+				// Leave Claude Code session checkouts to SessionStart/SessionEnd so hooks keep the reinstall notice.
+				if (owned && !(launch.harness === "claude" && owned.sessions !== undefined)) {
+					managed = { worktrees, id: owned.id, keep: [WORKSPACE] };
+				}
+			}
+		}
 		let supervised: Promise<{ code: number; failure?: string }> | undefined;
 		const { code, stdout, stderr } = await new Promise<{ code: number; stdout: string; stderr: string }>(
 			(resolve, reject) => {
@@ -696,7 +928,11 @@ export async function runAgent(
 					announce(known);
 					let out = "";
 					let err = "";
-					const lines = boundedLines(LINE_LIMIT, (line) => announce(reader.line(line)));
+					const lines = boundedLines(LINE_LIMIT, (line) => {
+						const read = reader.line(line);
+						announce(read.session);
+						if (read.end) settle();
+					});
 					agent.stdout.setEncoding("utf8").on("data", (chunk: string) => {
 						out = tail(out + chunk);
 						lines.data(chunk);
@@ -709,7 +945,7 @@ export async function runAgent(
 						deps.stderr(chunk);
 					});
 					agent.stdin.on("error", () => {}); // An agent that exits early closes its stdin.
-					agent.stdin.end(prompt);
+					agent.stdin.end(harness.stdin ? harness.stdin(prompt) : prompt);
 					agent.once("error", (error: NodeJS.ErrnoException) =>
 						reject(error.code === "ENOENT" ? new Error(`${name} is not installed`) : error),
 					);
@@ -723,16 +959,20 @@ export async function runAgent(
 				};
 				// The agent works in its own checkout, so a location inherited from a Git hook would name the wrong one.
 				const env = discoveryEnv(programEnvironment(strippedEnvironment(deps.env)));
-				if (command === undefined) {
-					supervised = checkouts!.run(checkout!, [program, ...args], { env, spawned: connect });
+				if (managed !== undefined) {
+					supervised = managed.worktrees.run(managed.id, [program, ...args], {
+						env,
+						spawned: connect,
+						keep: managed.keep,
+					});
 					supervised.catch(reject);
 				} else {
 					connect(
-						spawn(command.file, command.args, {
+						spawn(command!.file, command!.args, {
 							cwd: worktree,
 							env,
 							stdio: ["pipe", "pipe", "pipe"],
-							windowsVerbatimArguments: command.windowsVerbatimArguments,
+							windowsVerbatimArguments: command!.windowsVerbatimArguments,
 						}),
 					);
 				}
@@ -755,6 +995,28 @@ export async function runAgent(
 						: result.limited
 							? "limited"
 							: "failed";
+		if (
+			launch.harness === "agy" &&
+			state.session !== undefined &&
+			(result.usage !== undefined || outcome === "finished")
+		) {
+			try {
+				const kept = recordAgySession(worktree, launch, state.session, startedAt, Date.now(), result.usage);
+				if (kept.branch !== null) {
+					deps.queue?.({
+						harness: "agy",
+						session: kept.session,
+						cwd: kept.cwd,
+						start: kept.start,
+						pull: null,
+						branch: kept.branch,
+						untracked: kept.untracked,
+					});
+				}
+			} catch (error) {
+				deps.stderr(`quest: cannot keep agy session usage: ${(error as Error).message}\n`);
+			}
+		}
 		if (dropped > 0) {
 			deps.stderr(`quest: dropped ${dropped} line(s) of ${name} output over ${LINE_LIMIT} characters\n`);
 		}
@@ -772,6 +1034,7 @@ export async function runAgent(
 		if (result.reply !== undefined) deps.stdout(`\n${result.reply}\n`);
 		return interrupted || EXIT[outcome];
 	} finally {
+		clearTimeout(killing);
 		for (const [name, handler] of handlers) process.off(name, handler);
 		rmSync(stopPath(record), { force: true });
 		rmSync(record, { force: true });

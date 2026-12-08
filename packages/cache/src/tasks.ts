@@ -1,17 +1,20 @@
 import {
+	TASK_CACHE_EVENTS_PATH,
 	parseTaskLookup,
 	parseTaskUpload,
+	type TaskCacheEvent,
 	type TaskHit,
 	type TaskLookup,
 	type TaskScope,
 	type TaskUnit,
 	type TaskUpload,
 	type TaskVisibility,
+	unitNameSegment,
 } from "@kixel-ai/quest-core/core";
 import type { AwsClient } from "aws4fetch";
 import { allowedOwner, identify, visibilityOf, type Caller, type Owners, type Tokens } from "./auth";
 import { amzDate, client, discard, ENDPOINT, each } from "./b2";
-import { json, parseJson } from "./response";
+import { json, logError, parseJson } from "./response";
 import type * as oidc from "./oidc";
 
 type Env = Record<`TASKS_B2_${"PUBLIC" | "PRIVATE"}_${"READ" | "WRITE"}_KEY${"" | "_ID"}`, string>;
@@ -48,9 +51,12 @@ function writer(env: Env, visibility: TaskVisibility): AwsClient {
 		: client(env.TASKS_B2_PRIVATE_WRITE_KEY_ID, env.TASKS_B2_PRIVATE_WRITE_KEY);
 }
 
-/** Where one unit's pass lives in its repository's bucket. Every part matches a pattern core checks, so none escapes. */
-const objectUrl = (visibility: TaskVisibility, repository: string, scope: TaskScope, unit: TaskUnit) =>
-	`${ENDPOINT}/${BUCKET[visibility]}/${repository}/${scope.os}/${scope.arch}/${unit.task}/${unit.crate ?? "-"}/${unit.digest}.json`;
+/** Where one unit's pass lives in its repository's bucket. */
+function objectUrl(visibility: TaskVisibility, repository: string, scope: TaskScope, unit: TaskUnit): string {
+	// Keep the key's percent escapes literal when S3 decodes the request URL.
+	const segment = encodeURIComponent(unitNameSegment(unit.crate ?? "-"));
+	return `${ENDPOINT}/${BUCKET[visibility]}/${repository}/${scope.os}/${scope.arch}/${unit.task}/${segment}/${unit.digest}.json`;
+}
 
 /** B2 could not answer now; the caller retries rather than run everything. */
 class Unavailable extends Error {}
@@ -76,7 +82,7 @@ async function storage(work: () => Promise<Response>): Promise<Response> {
 		return await work();
 	} catch (err) {
 		if (!(err instanceof Unavailable)) throw err;
-		console.error("task cache storage unavailable", err);
+		logError("task cache storage unavailable", err);
 		return json({ error: "Storage is unavailable; send the same request again shortly." }, 503, {
 			"Retry-After": "5",
 		});
@@ -84,7 +90,13 @@ async function storage(work: () => Promise<Response>): Promise<Response> {
 }
 
 /** `POST /tasks/lookup`: each unit's hit, in the order asked, or null. */
-export async function fetchPasses(env: Env, found: Bucket, asked: TaskLookup, now: number): Promise<Response> {
+export async function fetchPasses(
+	env: Env,
+	found: Bucket,
+	asked: TaskLookup,
+	now: number,
+	report?: (results: (TaskHit | null)[]) => void,
+): Promise<Response> {
 	const b2 = reader(env, found.visibility);
 	const datetime = amzDate(now);
 	return storage(async () => {
@@ -111,8 +123,30 @@ export async function fetchPasses(env: Env, found: Bucket, asked: TaskLookup, no
 			signed.searchParams.set("X-Amz-Expires", String(DOWNLOAD_AGE));
 			return { seconds, url: (await b2.sign(signed, { method: "GET", aws: { signQuery: true, datetime } })).url };
 		});
+		report?.(results);
 		return json({ results });
 	});
+}
+
+/** Send one lookup event without delaying its response or retransmitting a possibly committed insert. */
+async function reportLookup(token: string, event: TaskCacheEvent): Promise<void> {
+	const timeout = new AbortController();
+	const timer = setTimeout(() => timeout.abort(new DOMException("Metrics ingest timed out", "TimeoutError")), 10_000);
+	try {
+		const response = await fetch(`https://kixel.quest${TASK_CACHE_EVENTS_PATH}`, {
+			method: "POST",
+			headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+			body: JSON.stringify(event),
+			redirect: "manual",
+			signal: timeout.signal,
+		});
+		await discard(response);
+		if (!response.ok) throw new Error(`ingest answered HTTP ${response.status}`);
+	} catch (error) {
+		logError("Task cache lookup metrics failed", error);
+	} finally {
+		clearTimeout(timer);
+	}
 }
 
 /** `POST /tasks/upload`: records one pass, replacing any recorded under the same key. */
@@ -186,17 +220,27 @@ function admit(
 
 /** Looks up version-pinned download URLs for this caller's requested passes. */
 export async function lookup(
-	env: Env & Tokens,
+	env: Env & Tokens & { TASK_CACHE_EVENTS_TOKEN: string },
 	authorization: string | undefined,
 	text: string,
 	now: number,
+	ctx: Pick<ExecutionContext, "waitUntil">,
 ): Promise<Response> {
 	const who = await identify(env, authorization, now);
 	if (who instanceof Response) return who;
 	const asked = parseJson(text, parseTaskLookup);
 	if (asked instanceof Response) return asked;
 	const bucket = admit(env, who, asked, false);
-	return bucket instanceof Response ? bucket : fetchPasses(env, bucket, asked, now);
+	if (bucket instanceof Response) return bucket;
+	return fetchPasses(env, bucket, asked, now, (results) => {
+		ctx.waitUntil(
+			reportLookup(env.TASK_CACHE_EVENTS_TOKEN, {
+				repository: asked.repository,
+				authenticated: who.kind !== "anonymous",
+				units: asked.units.map(({ task }, i) => ({ task, seconds: results[i]?.seconds ?? null })),
+			}),
+		);
+	});
 }
 
 /** Records a pass from a protected GitHub job or the outer queue runner. */

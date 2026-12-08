@@ -1,4 +1,4 @@
-import { base64url, fromBase64, toBase64 } from "../../cache/src/crypto";
+import { base64url, fromBase64, toBase64 } from "../../cache/src/shared/crypto";
 
 export { base64url, fromBase64, toBase64 };
 

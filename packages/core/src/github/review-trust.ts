@@ -9,11 +9,10 @@ import {
 	type Repository,
 	type ReviewRecord,
 	type Tier,
-	heldHigh,
-	highHits,
-	parseRiskFile,
+	highReason,
 	riskFileId,
 } from "../core";
+import { eachPull } from "./batch";
 import { GitHubDeadline, type GitHubReader, type ObjectValue, array, object, repositoryPath, string } from "./client";
 import { history } from "./history";
 
@@ -29,8 +28,13 @@ export type Outcome = "passed" | "passed with no local reviewer" | "findings acc
 /**
  * The status description `quest review` sets: the head's risk, the base's risk file it was set against, and its outcome.
  */
-export function attestation(risk: Pick<RecordedRisk, "tier" | "riskFile">, outcome: Outcome): string {
-	return `Risk ${risk.tier}, risk file ${risk.riskFile}: ${outcome}`;
+export function attestation(
+	risk: Pick<RecordedRisk, "tier" | "riskFile">,
+	outcome: Outcome,
+	unrecorded = false,
+): string {
+	const suffix = unrecorded && outcome !== "findings open" ? ", unrecorded" : "";
+	return `Risk ${risk.tier}, risk file ${risk.riskFile}: ${outcome}${suffix}`;
 }
 
 /**
@@ -45,21 +49,28 @@ const ATTESTED =
 	// A `quest` before the `## Low` list names the class its classifier found, which counts for nothing now.
 	/^Risk (low|medium|high)(?:, class [a-z0-9-]+)?(?:, risk file ([0-9a-f]{12}|none))?: (?:(passed(?: with no local reviewer)?|findings accepted)(, unrecorded)?|findings open)$/;
 
+/** The outcome of an unrecorded review status, when its description names one. */
+export function unrecordedOutcome(description: unknown): Exclude<Outcome, "findings open"> | null {
+	const match = typeof description === "string" ? ATTESTED.exec(description) : null;
+	return match?.[4] === undefined ? null : (match[3] as Exclude<Outcome, "findings open">);
+}
+
 /** Repository permissions that can push. */
 const WRITE = ["admin", "maintain", "write"];
 
 /** The most files GitHub's compare API lists. */
 const FILE_LIMIT = 300;
 
+/** A page of a PR's commits, each with its `quest review` status. */
+const TIERS_PAGE = `pageInfo { hasPreviousPage startCursor }
+			nodes { commit { oid status { context(name: "${REVIEW_CONTEXT}") {
+				id state description targetUrl createdAt creator { __typename login }
+			} } } }`;
+
 /** The `quest review` statuses on a PR's commits, a page at a time from the newest page. */
 const TIERS_QUERY = `query ReviewTiers($owner: String!, $repo: String!, $number: Int!, $before: String) {
 	repository(owner: $owner, name: $repo) { pullRequest(number: $number) {
-		commits(last: 100, before: $before) {
-			pageInfo { hasPreviousPage startCursor }
-			nodes { commit { oid status { context(name: "${REVIEW_CONTEXT}") {
-				id state description targetUrl createdAt creator { __typename login }
-			} } } }
-		}
+		commits(last: 100, before: $before) { ${TIERS_PAGE} }
 	} }
 }`;
 
@@ -87,13 +98,46 @@ export async function unreviewedHigh(
 	const head = sha.toLowerCase();
 	const risk = await baseRisk(github, pr);
 	const statuses = await reviewStatuses(github, pr);
-	const { counted, unread } = await countedReview(github, pr, head, statuses, { report: false, merged: false });
-	const covered = counted?.state === "current" || counted?.state === "diff-identical";
-	if (counted?.passed && covered && counted.attested.riskFile === riskFileId(risk?.blob ?? null)) return null;
+	// `skipped` also says why reading the head's merges of the base failed, when it did.
+	const { counted, skipped } = await countedReview(github, pr, head, statuses, {
+		report: false,
+		merged: false,
+	});
+	const riskFile = riskFileId(risk?.blob ?? null);
+	const uncovered = uncoveredBy(pr, head, statuses, counted, skipped, riskFile);
+	if (uncovered === null) return null;
 	const high = statusHigh(statuses) ?? (await pathHigh(github, pr, head, risk?.text ?? null));
 	if (high === null) return null;
-	const why = unread === undefined ? "" : ` (reading its merges of the base failed: ${unread})`;
-	return `${sha} is high, since ${high}, and no quest review status covers it${why}`;
+	return `${sha} is high, since ${high}, and ${uncovered}`;
+}
+
+/**
+ * Why the review {@link countedReview} found leaves `head` uncovered, or null when it passed, covers the head, and was
+ * set against `riskFile`, the base's risk file now. A handback names it, since the PR's checks list each status GitHub
+ * kept while the gate reads only each commit's newest, and also checks its signer, diff and risk file.
+ */
+function uncoveredBy(
+	pr: PullRequest & { base: string },
+	head: string,
+	statuses: ReviewStatus[],
+	counted: Counted | null,
+	skipped: string[],
+	riskFile: string,
+): string | null {
+	const also = skipped.length === 0 ? "" : ` (${skipped.join("; ")})`;
+	if (counted === null) {
+		const listed = statuses.some((each) => each.oid === head) ? "" : ` (GitHub lists none on ${head})`;
+		return `no ${REVIEW_CONTEXT} status covers it${listed}${also}`;
+	}
+	const on = `the ${REVIEW_CONTEXT} status on ${counted.oid}`;
+	const verdict = `${String(counted.status.state).toLowerCase()}: ${String(counted.status.description)}`;
+	// Which status is newest on the head's diff is unresolved, so the message claims none is.
+	if (counted.state !== "current" && counted.state !== "diff-identical")
+		return `${on}, ${verdict}, may be outweighed by a newer status on a diff GitHub cannot compare${also}`;
+	if (!counted.passed) return `${on}, the newest on its diff, is ${verdict}${also}`;
+	if (counted.attested.riskFile !== riskFile)
+		return `${on} was set against risk file ${counted.attested.riskFile}, but ${pr.base}'s is ${riskFile} now`;
+	return null;
 }
 
 /** The review that counts for a head: a writer's `quest review` status, and how its diff relates to the head's. */
@@ -175,7 +219,11 @@ export async function countedReview(
 			const theirs = own === null ? null : await diffOf(each.oid);
 			if ((own === null || theirs !== own) && !(await carried(each.oid))) {
 				// A walk that failed may have stopped short of this commit, so it leaves the relation unknown.
-				rest.push({ each, known: own !== null && theirs !== null && unread === undefined });
+				const known = own !== null && theirs !== null && unread === undefined;
+				// The gate names it, since a handback otherwise hides why an earlier pass stopped counting; a report expects it.
+				if (known && !report)
+					skipped.push(`the ${REVIEW_CONTEXT} status on ${each.oid} covers another diff than ${head}'s`);
+				rest.push({ each, known });
 				continue;
 			}
 		}
@@ -242,19 +290,45 @@ export async function countedReview(
  * The `quest review` statuses on `pr`'s commits, the most recently set first, since a checkout may review an older
  * commit after a newer one; GitHub lists at most 250 commits, so three pages.
  */
-export async function reviewStatuses(github: GitHubReader, pr: PullRequest): Promise<ReviewStatus[]> {
+export function reviewStatuses(github: GitHubReader, pr: PullRequest): Promise<ReviewStatus[]> {
+	return statusesFrom(github, pr);
+}
+
+/**
+ * {@link reviewStatuses} of each of `pulls`, in order, their newest pages batched as {@link eachPull} reads them; only
+ * a PR past 100 commits reads its older pages alone.
+ */
+export async function reviewStatusesOf(github: GitHubReader, pulls: PullRequest[]): Promise<ReviewStatus[][]> {
+	const newest = await eachPull(github, pulls, {
+		operation: "ReviewTierPages",
+		select: () => `{ commits(last: 100) { ${TIERS_PAGE} } }`,
+	});
+	const found: ReviewStatus[][] = [];
+	for (const [index, pull] of newest.entries())
+		found.push(await statusesFrom(github, pulls[index]!, object(pull.commits)));
+	return found;
+}
+
+/** {@link reviewStatuses}, from `newest`, the newest page of `pr`'s commits, when the caller already read it. */
+async function statusesFrom(github: GitHubReader, pr: PullRequest, newest?: ObjectValue): Promise<ReviewStatus[]> {
 	const found: ReviewStatus[] = [];
-	for (let before: string | null = null, more = true; more;) {
-		const data = await github.graphql(TIERS_QUERY, { owner: pr.owner, repo: pr.repo, number: pr.number, before });
-		const commits = object(object(object(data.repository).pullRequest).commits);
+	for (let commits = newest, before: string | null = null; ; commits = undefined) {
+		commits ??= object(
+			object(
+				object(
+					(await github.graphql(TIERS_QUERY, { owner: pr.owner, repo: pr.repo, number: pr.number, before }))
+						.repository,
+				).pullRequest,
+			).commits,
+		);
 		for (const node of array(commits.nodes).reverse()) {
 			const commit = object(node.commit);
 			const status = commit.status == null ? null : object(commit.status).context;
 			if (status != null) found.push({ oid: string(commit.oid).toLowerCase(), status: object(status) });
 		}
 		const page = object(commits.pageInfo);
-		more = page.hasPreviousPage === true;
-		before = more ? string(page.startCursor) : null;
+		if (page.hasPreviousPage !== true) break;
+		before = string(page.startCursor);
 	}
 	const set = (each: ReviewStatus) => Date.parse(string(each.status.createdAt));
 	return found.sort((a, b) => set(b) - set(a));
@@ -288,13 +362,12 @@ async function baseRisk(
 	return { text: blob.text, blob: string(blob.oid) };
 }
 
-/** `sha`'s diff from its merge base with the base, or null for one GitHub cannot diff. */
+/** A digest of `sha`'s diff from its merge base with the base, equal only for the same diff; null for one GitHub cannot diff. */
 async function baseDiff(github: GitHubReader, pr: PullRequest & { base: string }, sha: string): Promise<string | null> {
-	const response = await github.request(`${repositoryPath(pr)}/compare/${encodeURIComponent(pr.base)}...${sha}`, {
+	return github.digest(`${repositoryPath(pr)}/compare/${encodeURIComponent(pr.base)}...${sha}`, {
 		accept: "application/vnd.github.diff",
 		allow: [404, 406, 422],
 	});
-	return response.ok ? await response.text() : null;
 }
 
 /**
@@ -320,23 +393,22 @@ async function pathHigh(
 	risk: string | null,
 ): Promise<string | null> {
 	const path = repositoryPath(pr);
-	const file = risk === null ? null : parseRiskFile(risk);
-	if (file !== null && file.problems.length > 0)
-		return `the base's ${RISK_FILE} cannot be read: ${file.problems.join("; ")}`;
+	// A risk file that cannot be parsed makes any diff high, so the compare is skipped.
+	const unreadable = highReason(risk, []);
+	if (unreadable !== null) return unreadable;
 	// The compare of `sha` itself, since GitHub recomputes a PR's file list only some time after a push.
 	const compared = object(
 		await (await github.request(`${path}/compare/${encodeURIComponent(pr.base)}...${sha}`)).json(),
 	);
 	const files = array(compared.files);
 	if (files.length >= FILE_LIMIT) return `it changes at least ${FILE_LIMIT} files, more than GitHub lists`;
-	const hit = highHits(
-		heldHigh(file),
+	return highReason(
+		risk,
 		files.flatMap((row) => [
 			string(row.filename),
 			...(typeof row.previous_filename === "string" ? [row.previous_filename] : []),
 		]),
-	)[0];
-	return hit === undefined ? null : `it changes ${hit.path}, which is always high: ${hit.rule.reason}`;
+	);
 }
 
 /** What a `quest review` status attests: the head's risk, the run's outcome, and whether its record is still unconfirmed. */

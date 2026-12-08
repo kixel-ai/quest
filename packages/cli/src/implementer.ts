@@ -5,8 +5,10 @@
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 
+import type { HarnessName } from "./agent";
 import { claudeLogs, eachLine, parseLine } from "./messages";
 import { HARNESSES } from "./review-record";
+import { readRouting } from "./routing";
 import type { Session } from "./usage";
 import type { EnvSession } from "./waits";
 
@@ -16,18 +18,16 @@ export interface Pair {
 	effort: string;
 }
 
-/** The running session and the pairs that wrote it. */
+/** The running session and the pair that wrote it. */
 export interface SessionWriter {
-	harness: "claude" | "codex";
+	harness: HarnessName;
 	session: string;
 	/** The pair with the most spend so far, which the `Implementer:` line names. */
 	spent: Pair;
-	/**
-	 * The pair the latest turn ran, which can differ from `spent` after a model or effort switch; null when that turn
-	 * records no model or effort.
-	 */
-	latest: Pair | null;
 }
+
+/** A session whose transcript quest reads on this host. */
+export type TranscriptSession = EnvSession & { harness: "claude" | "codex" };
 
 export interface WriterDependencies {
 	env: NodeJS.ProcessEnv;
@@ -39,13 +39,6 @@ export interface WriterDependencies {
 /** What a transcript records of its turns: each turn's pair in order, null where the transcript names none. */
 export type Turns = { model: string | null; effort: string | null }[];
 
-/**
- * The session running this command, as a trusted source names it: the Claude Code session or sub-agent ID quest's
- * PreToolUse hook gives the call (`claude`), which Bash cannot otherwise tell from its parent's, else the
- * Codex thread `CODEX_THREAD_ID` names, which Codex gives each thread, so a Codex thread a Claude Code session
- * started, inheriting `CLAUDE_CODE_SESSION_ID`, is still itself. Null outside an agent session, and in a Claude Code
- * session whose hook named none, which cannot tell a sub-agent from its parent.
- */
 /** The variable quest's Claude Code hook names a standalone `quest implementer` or `quest review` call's session in. */
 export const CLAUDE_SESSION = "QUEST_CLAUDE_SESSION";
 
@@ -56,29 +49,43 @@ export function takeClaudeSession(env: NodeJS.ProcessEnv): string | undefined {
 	return session;
 }
 
-export function invokingSession(
-	env: NodeJS.ProcessEnv,
-	claude: string | undefined,
-): (EnvSession & { harness: SessionWriter["harness"] }) | null {
+/**
+ * The session running this command, as a trusted source names it: the Claude Code session or sub-agent ID quest's
+ * PreToolUse hook gives the call (`claude`), which Bash cannot otherwise tell from its parent's, else the
+ * Codex thread `CODEX_THREAD_ID` names, which Codex gives each thread, so a Codex thread a Claude Code session
+ * started, inheriting `CLAUDE_CODE_SESSION_ID`, is still itself. Null outside an agent session, and in a Claude Code
+ * session whose hook named none, which cannot tell a sub-agent from its parent.
+ */
+export function invokingSession(env: NodeJS.ProcessEnv, claude: string | undefined): TranscriptSession | null {
 	if (claude) return { harness: "claude", session: claude };
 	if (env.CODEX_THREAD_ID) return { harness: "codex", session: env.CODEX_THREAD_ID };
 	return null;
 }
 
 /**
- * The running session's writer, `named` by {@link invokingSession}. Fails when no session is named, without its
- * transcript or token-max, and when the session's spend records no model or effort.
+ * The running session's writer, `named` by {@link invokingSession}, else the routed entry of the Antigravity
+ * conversation `ANTIGRAVITY_CONVERSATION_ID` names, whose transcript quest cannot price. Fails when no session is
+ * named, without its transcript, routing, or token-max, and when the session's spend records no model or effort.
  */
-export function sessionWriter(
-	named: (EnvSession & { harness: SessionWriter["harness"] }) | null,
-	deps: WriterDependencies,
-): SessionWriter {
+export function sessionWriter(named: TranscriptSession | null, deps: WriterDependencies): SessionWriter {
 	if (named === null && deps.env.CLAUDE_CODE_SESSION_ID)
 		throw new Error(
 			"quest's hook did not name this Claude Code session, which it cannot tell from a sub-agent's; run quest setup and call quest implementer as a standalone Bash command",
 		);
-	if (named === null)
-		throw new Error("not in an agent session: neither CLAUDE_CODE_SESSION_ID nor CODEX_THREAD_ID is set");
+	if (named === null) {
+		const conversation = deps.env.ANTIGRAVITY_CONVERSATION_ID;
+		if (!conversation)
+			throw new Error(
+				"not in an agent session: none of CLAUDE_CODE_SESSION_ID, CODEX_THREAD_ID, or ANTIGRAVITY_CONVERSATION_ID is set",
+			);
+		const routing = readRouting(deps.env, "agy", conversation);
+		if (!routing) throw new Error(`no routing recorded on this host for agy conversation ${conversation}`);
+		return {
+			harness: "agy",
+			session: conversation,
+			spent: { model: routing.picked.model, effort: routing.picked.effort },
+		};
+	}
 	const name = `${named.harness} session ${named.session}`;
 	const path = transcriptPath(deps, named);
 	if (!path) throw new Error(`no transcript on this host of ${name}`);
@@ -98,7 +105,6 @@ export function sessionWriter(
 		harness: named.harness,
 		session: named.session,
 		spent: { model: top.model, effort: top.effort },
-		latest: latestPair(readTurns(named.harness, session.files)),
 	};
 }
 
@@ -106,15 +112,12 @@ export function sessionWriter(
  * The pair `named`'s latest turn ran, read from its transcript alone, as a review in the turn that pushed its head
  * needs before the session's record is sent; null when it has no transcript here or that turn records no pair.
  */
-export function latestTurn(named: EnvSession, deps: { env: NodeJS.ProcessEnv; home: string }): Pair | null {
+export function latestTurn(named: TranscriptSession, deps: { env: NodeJS.ProcessEnv; home: string }): Pair | null {
 	const path = transcriptPath(deps, named);
-	return path === null ? null : latestPair(readTurns(named.harness, [path]));
-}
-
-const latestPair = (turns: Turns): Pair | null => {
-	const last = turns.at(-1);
+	if (path === null) return null;
+	const last = readTurns(named.harness, [path]).at(-1);
 	return last?.model && last.effort ? { model: last.model, effort: last.effort } : null;
-};
+}
 
 /** The `Implementer:` line naming the session's most-spend pair, as a PR's `## Models` record takes it. */
 export function implementerLine(writer: SessionWriter): string {
@@ -122,7 +125,7 @@ export function implementerLine(writer: SessionWriter): string {
 }
 
 /** The session's transcript file on this host, or null when it has none. */
-function transcriptPath(deps: { env: NodeJS.ProcessEnv; home: string }, named: EnvSession): string | null {
+function transcriptPath(deps: { env: NodeJS.ProcessEnv; home: string }, named: TranscriptSession): string | null {
 	if (named.harness === "claude") return claudeLogs(deps).get(named.session) ?? subagentLog(deps, named.session);
 	const codex = deps.env.CODEX_HOME || join(deps.home, ".codex");
 	for (const dir of ["sessions", "archived_sessions"]) {
