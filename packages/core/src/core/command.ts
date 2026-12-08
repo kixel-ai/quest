@@ -98,17 +98,27 @@ export type Runs = (program: string, cd: string[], worktree?: string) => boolean
 /** Words that open a construct naming no program, whose simple command is left out. */
 const SKIPPED = new Set(["for", "case", "select", "function", "done", "fi", "esac", "in", "[", "[["]);
 
+/**
+ * Names the validator accepts before `commandName` and `argvName` emit them, so a server that deploys first takes the
+ * labels a later CLI release sends: the Nix wrappers whose inner program the host could not resolve, `lake`
+ * subcommands, and `env`. Once that release ships, fold `lake` and `env` into `SUBCOMMANDS` and `VERBS`; the wrapper
+ * labels have three words, so they stay here as a permanent set.
+ */
+const UNVERIFIED = new Set(["nix develop ?", "nix shell ?", "nix-shell ?"]);
+
 /** Whether `name` has the form `commandName` and `argvName` give, so a record can carry it. */
 export function isCommandName(name: string): boolean {
 	return (
 		name.length > 0 &&
 		name.length <= COMMAND_LIMIT &&
 		name.split("; ").every((part) => {
+			if (UNVERIFIED.has(part)) return true;
 			const [program, sub, ...rest] = part.split(" ");
 			return (
 				rest.length === 0 &&
 				PROGRAM.test(program!) &&
-				(sub === undefined || (SUBCOMMANDS.has(program!) && VERBS.has(sub)))
+				(sub === undefined ||
+					((SUBCOMMANDS.has(program!) || program === "lake") && (VERBS.has(sub) || sub === "env")))
 			);
 		})
 	);
