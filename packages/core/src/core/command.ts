@@ -101,7 +101,8 @@ const SKIPPED = new Set(["for", "case", "select", "function", "done", "fi", "esa
 /**
  * Names the validator accepts before `commandName` and `argvName` emit them, so a server that deploys first takes the
  * labels a later CLI release sends: the Nix wrappers whose inner program the host could not resolve, `lake`
- * subcommands, and `env`. Fold them into `SUBCOMMANDS` and `VERBS` once that release ships.
+ * subcommands, and `env`. Once that release ships, fold `lake` and `env` into `SUBCOMMANDS` and `VERBS`; the wrapper
+ * labels have three words, so they stay here as a permanent set.
  */
 const UNVERIFIED = new Set(["nix develop ?", "nix shell ?", "nix-shell ?"]);
 

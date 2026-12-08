@@ -112,6 +112,7 @@ test.each([
 	"lake ?",
 ])("%j is no command name yet", (name) => expect(isCommandName(name)).toBe(false));
 
+// Temporary: delete when the CLI starts emitting `lake <verb>` and `nix develop ?`.
 test("the formatters still emit the labels the deployed validator already took", () => {
 	const all = () => true;
 	expect(argvName(["go", "env"], all)).toBe("go");
