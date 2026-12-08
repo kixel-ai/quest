@@ -263,5 +263,9 @@ test("yolo builds on run and names linked-environment tools", () => {
 	expect(yolo.skills).toEqual(["run"]);
 	expect(yolo.body).toMatch(/t3_environment_links/);
 	expect(yolo.body).toMatch(/t3_environment_read/);
+	expect(yolo.body).toMatch(/t3_project_list/);
 	expect(yolo.body).toMatch(/orchestrator_capabilities/);
+	expect(yolo.body).toMatch(/t3_thread_list.*allProjects: true/);
+	expect(yolo.body).toMatch(/nextCursor/);
+	expect(yolo.body).toMatch(/linked worktree/);
 });
