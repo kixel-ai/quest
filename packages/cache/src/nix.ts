@@ -18,7 +18,8 @@
 // `POST /push/narinfo` has the Worker sign each path's metadata with the cache's key and store it, so no job ever
 // holds a B2 write key or a signing key. `POST /push/missing` first names the paths a push must upload, so an unchanged
 // closure uploads nothing. `POST /push/refresh` keeps the paths a public build reused in nix-public-ci by
-// copying each object onto itself, which B2 stores as a new upload. Public repositories write the public buckets,
+// copying a path's NAR and narinfo onto themselves once either was uploaded over a week ago, which B2 stores as new
+// uploads. Public repositories write the public buckets,
 // and private or internal repositories write their owner's bucket.
 
 import type { AwsClient } from "aws4fetch";
@@ -726,12 +727,13 @@ async function touch(b2: AwsClient, cache: Bucket, key: string): Promise<boolean
 }
 
 /**
- * `{hashes: ["<store path hash>", ...]}`, the paths a public build reused: copies each one's NAR, then its narinfo,
- * onto themselves in nix-public-ci, so the lifecycle keeps them another 30 days, and answers `{hashes: {"<hash>":
- * "refreshed"}}`. A path only nix-public-release holds never expires and is answered `"release"`. A `409` names each
- * path held in neither bucket or whose nix-public-ci copies did not both succeed, even if a release also holds it.
+ * `{hashes: ["<store path hash>", ...]}`, the paths a public build reused: in nix-public-ci, copies each one's NAR,
+ * then its narinfo, onto themselves unless both were uploaded within {@link FRESH_AGE}, so the lifecycle keeps them
+ * at least another 23 days, and answers `{hashes: {"<hash>": "refreshed"}}`. A path only nix-public-release holds
+ * never expires and is answered `"release"`. A `409` names each path held in neither bucket or whose nix-public-ci
+ * NAR or narinfo is gone, even if a release also holds it.
  */
-async function refresh(pusher: Pusher, body: Record<string, unknown>): Promise<Response> {
+async function refresh(pusher: Pusher, body: Record<string, unknown>, now: number): Promise<Response> {
 	const [release, ci] = pusher.publicBuckets;
 	if (!pusher.targets.includes(ci)) {
 		return json(
@@ -746,8 +748,20 @@ async function refresh(pusher: Pusher, body: Record<string, unknown>): Promise<R
 		const key = `${hash}.narinfo`;
 		const res = await b2.fetch(objectUrl(ci, key));
 		if (res.status === 200) {
-			// The NAR first, so a narinfo never outlives the NAR it names.
+			const narinfoFresh = fresh(res, now);
 			const { url } = parseNarInfo(await res.text());
+			// Copying every reused path on every push overran B2's 100 s copy timeout, so a recent pair is left as is.
+			if (narinfoFresh) {
+				// A one-byte GET, not a HEAD, whose refusal carries no body saying why.
+				const nar = await b2.fetch(objectUrl(ci, url), { headers: { Range: "bytes=0-0" } });
+				if (nar.status !== 200 && nar.status !== 206 && nar.status !== 404) {
+					throw new Error(`nix-public-ci answered ${await answer(nar)} to a ranged GET of ${url}`);
+				}
+				await discard(nar);
+				if (nar.status === 404) return [hash, "missing"] as const;
+				if (fresh(nar, now)) return [hash, "refreshed"] as const;
+			}
+			// The NAR first, so a narinfo never outlives the NAR it names.
 			const held = (await touch(b2, ci, url)) && (await touch(b2, ci, key));
 			return [hash, held ? "refreshed" : "missing"] as const;
 		}
@@ -767,6 +781,15 @@ async function refresh(pusher: Pusher, body: Record<string, unknown>): Promise<R
 	}
 	return json({ hashes: Object.fromEntries(outcomes) });
 }
+
+/**
+ * How recently a nix-public-ci object must have been uploaded for a refresh to leave it as is: the 30-day lifecycle
+ * still keeps it at least 23 days, and a path pushed on every build is copied about once a week.
+ */
+const FRESH_AGE = 7 * 24 * 60 * 60 * 1000;
+
+/** Whether `res` reports a `Last-Modified` within {@link FRESH_AGE} of `now`; a missing or unparseable one is not. */
+const fresh = (res: Response, now: number) => now - Date.parse(res.headers.get("Last-Modified") ?? "") <= FRESH_AGE;
 
 /** The distinct store path hashes `body.hashes` names, at most {@link HASH_LIMIT}, else the refusal. */
 function storeHashes(body: Record<string, unknown>): string[] | Response {

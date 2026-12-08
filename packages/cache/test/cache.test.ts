@@ -47,7 +47,8 @@ const buckets: Record<string, string> = {
 let keys: CryptoKeyPair;
 let outbound: string[];
 let copied: string[];
-let objects: Map<string, { body: string; seconds?: string }>;
+/** Stored objects; `modified` is the upload time B2 reports, `NOW` when unset and no `Last-Modified` when null. */
+let objects: Map<string, { body: string; seconds?: string; modified?: number | null }>;
 let tagRules: string[];
 let minting: Record<string, unknown>[];
 let cacheEvents: unknown[];
@@ -111,7 +112,12 @@ async function storage(request: Request, url: URL): Promise<Response> {
 		const source = request.headers.get("x-amz-copy-source");
 		if (source !== null) {
 			expect(source).toBe(url.pathname);
-			expect(objects.has(source)).toBe(true);
+			const stored = objects.get(source);
+			if (stored === undefined) {
+				return new Response("<Error><Code>NoSuchKey</Code></Error>", { status: 404 });
+			}
+			// B2 stores a copy as a new upload.
+			stored.modified = NOW;
 			copied.push(source);
 			return new Response("<CopyObjectResult><ETag>etag</ETag></CopyObjectResult>");
 		}
@@ -133,14 +139,18 @@ async function storage(request: Request, url: URL): Promise<Response> {
 		const end = Math.min(range[2] === "" ? Number.POSITIVE_INFINITY : Number(range[2]), found.body.length - 1);
 		return new Response(found.body.slice(start, end + 1), {
 			status: 206,
-			headers: { "Content-Range": `bytes ${start}-${end}/${found.body.length}`, ETag: '"etag"' },
+			headers: {
+				"Content-Range": `bytes ${start}-${end}/${found.body.length}`,
+				ETag: '"etag"',
+				...(found.modified === null ? {} : { "Last-Modified": new Date(found.modified ?? NOW).toUTCString() }),
+			},
 		});
 	}
 	return new Response(request.method === "HEAD" ? null : found.body, {
 		headers: {
 			"Content-Length": String(found.body.length),
 			ETag: '"etag"',
-			"Last-Modified": new Date(NOW).toUTCString(),
+			...(found.modified === null ? {} : { "Last-Modified": new Date(found.modified ?? NOW).toUTCString() }),
 			"x-amz-checksum-sha256": CHECKSUM,
 			"x-amz-version-id": "version",
 			...(found.seconds === undefined ? {} : { "x-amz-meta-seconds": found.seconds }),
@@ -443,7 +453,7 @@ test("Nix slices warm edge hits and refills entries kept without an ETag", async
 	expect(await (await caches.default.match(edge))?.text()).toBe(body);
 });
 
-test("Nix verifies the owner, presigns NARs, signs narinfos, and refreshes both objects", async () => {
+test("Nix verifies the owner, presigns NARs, signs narinfos, and leaves a just-uploaded pair as is on refresh", async () => {
 	const upload = { cache: "public-ci", nars: [NAR] };
 	const push = `${NIX}/push`;
 	expect((await post(`${push}/upload`, upload, await token({ repository_owner_id: "999" }))).status).toBe(403);
@@ -462,8 +472,54 @@ test("Nix verifies the owner, presigns NARs, signs narinfos, and refreshes both 
 		200,
 	);
 	expect(objects.get(`/nix-public-ci/${NARINFO}`)?.body).toContain("Sig: nix.test-1:");
-	expect((await post(`${push}/refresh`, { hashes: [HASH] }, await token())).status).toBe(200);
-	expect(copied).toEqual([`/nix-public-ci/${NAR}`, `/nix-public-ci/${NARINFO}`]);
+	const refreshed = await post(`${push}/refresh`, { hashes: [HASH] }, await token());
+	expect(await refreshed.json()).toEqual({ hashes: { [HASH]: "refreshed" } });
+	// Both were just uploaded, so the lifecycle already keeps them.
+	expect(copied).toEqual([]);
+});
+
+const DAY = 24 * 60 * 60 * 1000;
+
+test.each([
+	["a 7-day-old pair whose NAR came first", NOW - 7 * DAY, NOW - 7 * DAY + 5000, []],
+	["a stale NAR", NOW - 7 * DAY - 1, NOW - DAY, [NAR, NARINFO]],
+	["a stale narinfo", NOW - DAY, NOW - 7 * DAY - 1, [NAR, NARINFO]],
+	["a NAR with no upload time", null, NOW, [NAR, NARINFO]],
+	["a narinfo with no upload time", NOW, null, [NAR, NARINFO]],
+] as const)(
+	"Nix refresh of %s copies the NAR, then the narinfo, only when either is over 7 days old",
+	async (_, nar, info, copies) => {
+		objects.set(`/nix-public-ci/${NAR}`, { body: NAR_BODY, modified: nar });
+		objects.set(`/nix-public-ci/${NARINFO}`, { body: narinfo, modified: info });
+		const res = await post(`${NIX}/push/refresh`, { hashes: [HASH] }, await token());
+		expect(await res.json()).toEqual({ hashes: { [HASH]: "refreshed" } });
+		expect(copied).toEqual(copies.map((key) => `/nix-public-ci/${key}`));
+		for (const key of copies) expect(objects.get(`/nix-public-ci/${key}`)?.modified).toBe(NOW);
+	},
+);
+
+test("Nix refresh answers release-only paths and names paths whose CI NAR or narinfo is gone", async () => {
+	const other = `${"1".repeat(32)}`;
+	const gone = `${"2".repeat(32)}`;
+	const push = `${NIX}/push/refresh`;
+	objects.set(`/nix-public-release/${other}.narinfo`, { body: "release narinfo" });
+	// A stale narinfo whose NAR the lifecycle already dropped.
+	objects.set(`/nix-public-ci/${NARINFO}`, { body: narinfo, modified: NOW - 30 * DAY });
+	const res = await post(push, { hashes: [HASH, other, gone] }, await token());
+	expect(res.status).toBe(409);
+	expect(await res.json()).toEqual({
+		error: "The cache no longer holds these paths; push them anew.",
+		missing: [HASH, gone],
+	});
+	expect(copied).toEqual([]);
+	// A fresh narinfo whose NAR is gone, which the probe finds before any copy.
+	objects.set(`/nix-public-ci/${NARINFO}`, { body: narinfo });
+	const fresh = await post(push, { hashes: [HASH] }, await token());
+	expect(await fresh.json()).toMatchObject({ missing: [HASH] });
+	expect(copied).toEqual([]);
+
+	const release = await post(push, { hashes: [other] }, await token());
+	expect(await release.json()).toEqual({ hashes: { [other]: "release" } });
 });
 
 test.each([
