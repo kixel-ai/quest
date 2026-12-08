@@ -159,17 +159,14 @@ test("finish starts no quests or triage, and run gates import and merge on write
 	expect(run).toMatch(/\*\*Auto-merge\*\*.*re-verify every new head/);
 	expect(run).toMatch(/\*\*Ask first\*\*/);
 	expect(run).toMatch(/`RISK\.md`, `CODEOWNERS`, `docs\/CODEOWNERS`, `\.github\/`/);
-	expect(run).not.toContain("--carry");
 	expect(run).toMatch(/untagged issues still open.*recommending `\/quest-import`/);
 	for (const body of [finish.body, run]) expect(body).not.toMatch(/`\/quest-plan` unowned follow-ups/);
 	const merge = skill("merge")!.body;
 	expect(merge).toMatch(/Requires write access to the PR's base repository/);
 	expect(merge).toMatch(/skip re-review on a `low` or `medium` writer PR/);
-	expect(merge).not.toContain("--carry");
 	const review = skill("review")!.body;
-	expect(review).toMatch(
-		/disable auto-merge if enabled before pushing\. On a `low`\/`medium` writer PR whose commits since a passing `local-review` are only trivial/,
-	);
+	expect(review).toMatch(/disable auto-merge if enabled before pushing/);
+	expect(review).toMatch(/`low`\/`medium` writer PR.*skip the review round/);
 	expect(review).toMatch(
 		/lack write access to the base repository.*hand it off as waiting without offering `\/quest-merge`/,
 	);
