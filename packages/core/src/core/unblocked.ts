@@ -109,25 +109,30 @@ export function unblocked(docs: Doc[], today: string): RankedQuest[] {
 
 /** The blocked quests one document's `## Waiting` section holds back. */
 export interface Gate {
-	/** Quests that clearing this section's waits alone would make ready. */
+	/** Quests stalled by this section's waits and nothing else. */
 	alone: number;
-	/** Quests that wait only on this section and other `## Waiting` sections together. */
+	/** Quests stalled by this section's waits together with other sections'. */
 	jointly: number;
 }
 
 /**
- * Every document whose own `## Waiting` section holds back a blocked quest
- * that nothing but waits stands in front of, in tree order. A blocker counts
- * as a wait when it is ready but it or an epic above it waits; such a quest is
- * treated as done once its waits clear. A dependent counts when it is blocked
- * only by `Required` entries whose open quests are all such waits, with no
- * `Parked` item, future `Scheduled` date, or `## Waiting` item of its own or on
- * an epic above it; it counts `alone` for the one section holding all of those
- * waits, else `jointly` for each. An epic blocker's own README is not counted
- * as work while it holds quests. Validates the tree first, as `unblocked` does.
+ * Every document whose own `## Waiting` section stalls a blocked quest, in
+ * tree order. A dependent is stalled when it has no `Parked` item, future
+ * `Scheduled` date, or `## Waiting` item of its own or on an epic above it,
+ * and every open quest its `Required` entries name is ready but held back by
+ * a wait on it or an epic above it, so nobody can move it until those waits
+ * clear. Whether the held quest has work left beyond its waits is not
+ * something the tree records. It counts `alone` for the one section holding
+ * all of those waits, else `jointly` for each. An epic blocker's own README is
+ * not counted as work while it holds quests. Validates the tree first, as
+ * `unblocked` does.
  */
 export function gating(docs: Doc[], today: string): ({ path: string } & Gate)[] {
 	ranking(docs);
+	return stalled(docs, today);
+}
+
+function stalled(docs: Doc[], today: string): ({ path: string } & Gate)[] {
 	const byPath = new Map(docs.map((doc) => [doc.path, doc]));
 	const startable = new Set(ready(docs, today));
 	const own = (doc: Doc) => waitItems(doc).length > 0;
@@ -238,7 +243,7 @@ export function waiting(docs: Doc[], today: string, options: WaitingOptions = {}
 	const maintainer = (quest: WaitingQuest) => (quest.waits.some(onMaintainer) ? 0 : 1);
 	const priority = (quest: WaitingQuest) => (quest.path === null ? Infinity : rank.priority(quest.path));
 	const byPath = new Map(docs.map((doc) => [doc.path, doc]));
-	const gated = new Map(gating(docs, today).map(({ path, ...gate }) => [path, gate]));
+	const gated = new Map(stalled(docs, today).map(({ path, ...gate }) => [path, gate]));
 	type Listed = WaitingQuest & { items: WaitItem[] };
 	const entry = (path: string | null, pr: string | null, found: WaitItem[]): Listed => {
 		const items = found.filter(kept);
@@ -247,8 +252,8 @@ export function waiting(docs: Doc[], today: string, options: WaitingOptions = {}
 			pr,
 			dependents: path === null ? 0 : rank.impact(path),
 			ready: path === null || startable.has(path),
-			// A draft's hand-back holds back what its quest does.
-			gates: (path === null ? undefined : gated.get(path)) ?? { alone: 0, jointly: 0 },
+			// A draft's hand-back is in no `## Waiting` section, so it stalls nothing.
+			gates: (pr === null && path !== null ? gated.get(path) : undefined) ?? { alone: 0, jointly: 0 },
 			waits: items.map((item) => item.wait),
 			problems: items.flatMap((item) => item.problems),
 			items,

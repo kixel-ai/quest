@@ -202,14 +202,14 @@ test("a document that is not UTF-8 is an error", () => {
 	expect(out.stderr).toMatch(/^quest: reading quest\/m0\/epic\/one\.md: /);
 });
 
-test("a wait that alone holds back a quest is named on unblocked's stderr and counted by waiting", async () => {
+test("a wait that alone stalls a quest is named on unblocked's stderr and counted by waiting", async () => {
 	const tree = Tree.baseline().append("quest/m0/epic/one.md", "\n## Waiting\n\n- moq-dev/moq: a release ships.\n");
 	expect(tree.run("unblocked")).toEqual({
 		code: 0,
 		stdout: "",
 		stderr:
-			"quest: quest/m0/epic/one.md: its waits hold back 1 blocked quest(s) alone and 0 jointly with other waits; " +
-			"clear them, or ask whether those quests' ## Required links should become ## Related\n",
+			"quest: quest/m0/epic/one.md: its waits stall 1 blocked quest(s) alone and 0 jointly with other waits; " +
+			"settle them, or ask whether those quests' ## Required links should become ## Related\n",
 	});
 	expect(tree.run("unblocked", "--json").stderr).toBe(tree.run("unblocked").stderr);
 	expect((await tree.exec("waiting")).stdout).toBe(

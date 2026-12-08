@@ -324,7 +324,7 @@ body.
 `quest waiting` lists every item from both, the maintainer's first, then by
 milestone and the same downstream impact `quest unblocked` counts; a draft
 ranks as the quest its branch carries. Each line gives the dependents, the
-blocked quests the quest's own waits hold back alone and jointly with other
+blocked quests the quest's own waits stall alone and jointly with other
 waits, whether the quest is otherwise ready or still blocked, its path or the draft's URL, and
 the item with a decision's choices; `--maintainer` keeps only the
 maintainer's, `--no-pc` drops the `Maintainer (PC):` ones for a session away
@@ -339,9 +339,10 @@ under `Maintainer (PC):` so `--no-pc` still drops it. Drafts come from
 the upstream's open PRs, found as for `unblocked --unclaimed`; without the
 remote, off GitHub, or when GitHub cannot be read, it lists the tree's items
 and warns that drafts were skipped. `quest unblocked` names each such gating
-wait on stderr: a dependent counts when nothing but ready, waiting quests stand
-behind its `## Required` links and it waits on nothing itself, so clearing
-those waits, or relaxing its links to `## Related`, starts it. `/quest-run`
+wait on stderr: a dependent counts when every quest behind its `## Required`
+links is ready but held back by a wait and it waits on nothing itself, so
+nobody can move it until those waits clear (the held quests may still have
+work of their own) unless its links relax to `## Related`. `/quest-run`
 walks you through them.
 
 `quest waiting --check` also flags stale references, reading each item's

@@ -548,3 +548,14 @@ test("two separate waits jointly gate a dependent requiring both", () => {
 		{ path: "quest/m0/y.md", alone: 0, jointly: 1 },
 	]);
 });
+
+test("a draft's hand-back stalls nothing, though its quest's waits do", () => {
+	const docs = tree({ "release.md": wait, "a.md": req("m0/release.md") });
+	const drafts = [
+		{ url: "https://example.com/pull/1", branch: "quest/m0/release", body: "## Waiting\n\n- Maintainer: pick.\n" },
+	];
+	expect(waiting(docs, TODAY, { drafts }).map((quest) => [quest.pr, quest.gates])).toEqual([
+		["https://example.com/pull/1", { alone: 0, jointly: 0 }],
+		[null, { alone: 1, jointly: 0 }],
+	]);
+});
