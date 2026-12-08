@@ -52,6 +52,7 @@ import {
 	scope,
 } from "../packages/cli/src/gate";
 import { EXPIRED, gateLifetime } from "../packages/cli/src/gate-lifetime";
+import { withPeak } from "../packages/cli/src/job";
 import { filePeaks, reservation } from "../packages/cli/src/gate-peaks";
 import {
 	type GroupProbe,
@@ -2001,6 +2002,20 @@ describe("the Windows job stub", () => {
 		expect(await job(command, { ...env, BUN_BE_BUN: "keep" }, cancellation().cancel)).toBe(7);
 		const unset = "process.exit(process.env.BUN_BE_BUN === undefined ? 7 : 1)";
 		expect(await job([process.execPath, "-e", unset], env, cancellation().cancel)).toBe(7);
+	});
+
+	test("the peak stub also restores the caller's environment", () => {
+		const script =
+			"process.exit(process.env.BUN_BE_BUN === process.env.EXPECTED && !('QUEST_GATE_JOB' in process.env) ? 7 : 1)";
+		const env: NodeJS.ProcessEnv = { ...process.env, EXPECTED: "keep" };
+		delete env.BUN_BE_BUN;
+		const status = (caller: NodeJS.ProcessEnv) => {
+			const [[file, ...args], stub] = withPeak([process.execPath, "-e", script], caller);
+			return spawnSync(file, args, { env: stub, stdio: ["ignore", "inherit", "inherit", "pipe"] }).status;
+		};
+		expect(status({ ...env, BUN_BE_BUN: "keep" })).toBe(7);
+		const { EXPECTED: _, ...unset } = env;
+		expect(status(unset)).toBe(7);
 	});
 
 	test("passes the command's arguments as running it directly would", async () => {

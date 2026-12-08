@@ -184,7 +184,10 @@ function emptyBucket(start: number): Bucket {
 }
 
 /** Roll the given host states, a minute apart from T0, into one hour. */
-function rollHosts(states: Host[], env: NodeJS.ProcessEnv = { XDG_CACHE_HOME: tempDir() }): HostRollup {
+function rollHosts(
+	states: Host[],
+	env: NodeJS.ProcessEnv = { XDG_CONFIG_HOME: tempDir(), XDG_CACHE_HOME: tempDir() },
+): HostRollup {
 	const root = tempDir();
 	const bucket = emptyBucket(T0);
 	let prev: Sample | null = null;
@@ -345,7 +348,7 @@ test("an interval spanning a reboot or a long gap adds no counters, and a counte
 	expect(result.cpu.groups!.other!.cpuMs).toBe(0);
 
 	const root = tempDir();
-	const env = { XDG_CACHE_HOME: tempDir() };
+	const env = { XDG_CONFIG_HOME: tempDir(), XDG_CACHE_HOME: tempDir() };
 	writeHost(root, base());
 	const a = readSample(linuxDeps(root, env), T0);
 	const later = base();
@@ -364,7 +367,7 @@ test("an interval spanning a reboot or a long gap adds no counters, and a counte
 
 test("macOS and Windows report valid rollups with Linux-only fields null", () => {
 	for (const platform of ["darwin", "win32"] as const) {
-		const env = { XDG_CACHE_HOME: tempDir() };
+		const env = { XDG_CONFIG_HOME: tempDir(), XDG_CACHE_HOME: tempDir() };
 		const deps = { ...linuxDeps("/nonexistent", env), platform };
 		const bucket = emptyBucket(T0);
 		const a = readSample(deps, T0);
