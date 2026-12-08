@@ -78,7 +78,7 @@ read-only `agy` runner (rejected: a 15-cell 2D matrix; clamping `low`/`high`
 seats; keeping `low` unreviewed; 2 reviewers max without Neon). Replaced 2026-11-28 (maintainer, `/quest-run`) by review levels `XXS`–`XXL` with cross-vendor fallthrough and a 25% first-model skip, in [kixel-ai/quest#999](https://github.com/kixel-ai/quest/pull/999); posting their [levels](/quest/m0/review-third-seat.md) remains.
 Amended 2026-11-28 (maintainer, `/quest-plan` raising the bar): ✅ Raise the
 decision and review bar across `quest` and `kixel.quest`: delete `afk merge`
-and stop `/quest-afk` from taking unilateral decisions or merges (amended 2026-12-08: interactive `/quest-run` auto-merges clean write-access PRs outside its `Ask first` exclusions, and `/quest-afk` queues all prompts while continuing those auto-merges for a `/quest-run` the user started); block
+and stop `/quest-afk` from taking unilateral decisions or merges (amended 2026-12-08: interactive `/quest-run` auto-merges clean write-access PRs outside its `Ask first` exclusions—which keep standalone `quest-plan/*` and unpicked/`Agent:`-decision `quest-import/*` PRs prompted, while minor `Agent:` choices on normal PRs stay in PR `## Decisions` without blocking auto-merge—and `/quest-afk` queues all prompts while continuing those auto-merges for a `/quest-run` the user started); block
 consequential choices in `## Waiting` and surface all minor local choices
 inline at merge pick with no numeric caps (landed; amended 2026-12-06 to keep minor choices in PR `## Decisions` and show a summary and review results at the pick);
 make writers adversarial in review and replace the fixed round-3 cap with

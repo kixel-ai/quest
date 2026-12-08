@@ -159,9 +159,10 @@ test("finish starts no quests or triage, and run gates import and merge on write
 	expect(run).toMatch(
 		/only when the maintainer explicitly picked every keeper in it.*otherwise, and for every `Fix` PR, use the normal pick prompt/,
 	);
-	expect(run).toMatch(/\*\*Auto-merge\*\*.*re-verify every new head/);
+	expect(run).toMatch(/\*\*Auto-merge\*\*.*re-verify every new head, checking both sides of every rename/);
 	expect(run).toMatch(/\*\*Ask first\*\*/);
 	expect(run).toMatch(/`RISK\.md`, `CODEOWNERS`, `docs\/CODEOWNERS`, `\.github\/`/);
+	expect(run).toMatch(/standalone `quest-plan\/\*` PR/);
 	expect(run).toMatch(/untagged issues still open.*recommending `\/quest-import`/);
 	for (const body of [finish.body, run]) expect(body).not.toMatch(/`\/quest-plan` unowned follow-ups/);
 	const merge = skill("merge")!.body;
@@ -169,7 +170,7 @@ test("finish starts no quests or triage, and run gates import and merge on write
 	expect(merge).toMatch(/skip re-review on a `low` or `medium` writer PR/);
 	const review = skill("review")!.body;
 	expect(review).toMatch(/disable auto-merge if enabled before pushing/);
-	expect(review).toMatch(/`low`\/`medium` writer PR.*skip the review round/);
+	expect(review).toMatch(/`low`\/`medium` writer PR.*matching the base's current `RISK\.md`.*skip the review round/);
 	expect(review).toMatch(
 		/lack write access to the base repository.*hand it off as waiting without offering `\/quest-merge`/,
 	);

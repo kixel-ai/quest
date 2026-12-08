@@ -2919,15 +2919,15 @@ from the change and never from who wrote it. Reviewers never judge it. The tier 
 tier runs the checks its diff reaches, and the next commit's CI or the nightly
 run catches what those miss.
 
-| Tier | Local review | Lands on |
+| Tier | Local review | Lands on (hosted lane) |
 |---|---|---|
-| Low | Level `XS`–`L`, two seats | Its own in the hosted lane once its local review passes, its author can push, and every path it changes is a [low path](#low-paths); interactive `/quest-run` auto-merges clean write-access PRs outside `Ask first` (else the maintainer's pick) |
-| Medium | Level `XS`–`XL`, two seats | Maintainer's pick in the hosted lane; interactive `/quest-run` auto-merges clean write-access PRs outside `Ask first` |
-| High | Level `S`–`XL`, two seats | Maintainer's pick with the full brief in the hosted lane; interactive `/quest-run` auto-merges clean write-access PRs outside `Ask first` |
+| Low | Level `XS`–`L`, two seats | Its own once its local review passes, its author can push, and every path it changes is a [low path](#low-paths); else the maintainer's pick |
+| Medium | Level `XS`–`XL`, two seats | The maintainer's pick |
+| High | Level `S`–`XL`, two seats | The maintainer's pick, with the full brief |
 
 Exploration moves a quarter of PRs one rung below these levels and a quarter one above.
 
-`/quest-run` carries active picks and auto-merges clean write-access PRs outside its `Ask first` exclusions (unless `CONTRIBUTING.md` opts out).
+In an interactive `/quest-run` session (unless `CONTRIBUTING.md` opts out), clean write-access PRs at any tier auto-merge without a pick unless they hit an `Ask first` exclusion; `/quest-run` carries active picks and prompts for everything else.
 
 A change is `high`, with no model, when a changed path on either side of a
 rename matches a pattern held high: `RISK.md` itself, `.github/workflows/` and
