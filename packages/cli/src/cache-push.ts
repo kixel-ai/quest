@@ -1,7 +1,7 @@
 // `quest cache push`: build the flake outputs quest.toml's `[repo] cache` lists and publish the store paths Kixel
 // Quest's Nix cache lacks through its push exchange (packages/cache/src/nix.ts), holding no B2 key and no signing key.
 // The job's GitHub Actions OIDC token authorizes each request, each NAR goes straight to B2 through a presigned URL,
-// and the Worker signs and stores each narinfo, then keeps the paths a public `main` build reused another 30 days.
+// and the Worker signs and stores each narinfo, then keeps the paths a public `main` build reused at least another 23 days.
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createWriteStream, mkdtempSync, openAsBlob, realpathSync, rmSync } from "node:fs";
@@ -61,7 +61,7 @@ export interface PushIO {
 export const RESEND_DELAYS = [1000, 5000];
 
 /**
- * Store path hashes per `/push/missing` or `/push/refresh`. The Worker makes up to three B2 calls per path, six at a
+ * Store path hashes per `/push/missing` or `/push/refresh`. The Worker makes up to four B2 calls per path, six at a
  * time and about a second each, so a batch of 100 answers in about a minute, well inside Bun's five-minute fetch
  * timeout, where its bound of 1000 took longer.
  */
@@ -427,7 +427,7 @@ async function lacking(io: PushIO, token: Token, cache: Cache, hashes: string[])
 	return out;
 }
 
-/** Keeps each reused path in nix-public-ci another 30 days, and counts how many only a release holds. */
+/** Keeps each reused path in nix-public-ci at least another 23 days, and counts how many only a release holds. */
 async function refresh(io: PushIO, token: Token, hashes: string[]): Promise<{ refreshed: number; release: number }> {
 	const counts = { refreshed: 0, release: 0 };
 	await each(chunks(hashes, HASH_BATCH), QUERIES, async (batch, signal) => {
