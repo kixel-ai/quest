@@ -24,3 +24,18 @@ CREATE USER OR REPLACE quest_grafana
 	SETTINGS PROFILE quest_grafana;
 GRANT quest_reader TO quest_grafana;
 ALTER USER quest_grafana DEFAULT ROLE quest_reader;
+
+-- Each review run's disputes under its repository's current name, resolved by ID as v_pr_review_rounds resolves rounds,
+-- so PR Detail finds a renamed repository's runs.
+CREATE OR REPLACE VIEW ui_pr_disputes AS
+WITH (SELECT aliases FROM v_alias_lookup) AS aliases,
+	(SELECT names FROM v_repository_lookup) AS names, (SELECT holders FROM v_repository_lookup) AS holders
+SELECT multiIf(r.id = 0, r.repository, mapContains(names, r.id), names[r.id],
+		holders[r.repository] IN (0, r.id), r.repository, concat(r.repository, ' (id ', toString(r.id), ')')) AS repository,
+	r.number AS number, toString(r.head) AS head, r.run AS run, r.tier AS tier, r.outcome AS outcome,
+	r.disputes AS disputes, r.ingested_at AS ingested_at
+FROM (
+	SELECT *, if(repository_id != 0, repository_id, tupleElement(arrayLast(x -> tupleElement(x, 1) <= named_at, aliases[repository]), 2)) AS id
+	FROM review_runs FINAL WHERE disputes != '[]'
+) AS r
+COMMENT 'Dashboard: each review run''s disputes, under its repository''s current name';

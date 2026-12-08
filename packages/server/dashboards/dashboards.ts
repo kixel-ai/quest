@@ -79,11 +79,7 @@ const cost = dashboard({
 	title: "Cost & Routing",
 	description: "Spend, model quality, reviewer returns, and lifetime quest and PR cost.",
 	variables: [
-		repo(
-			"SELECT repository FROM ui_spend WHERE days = 30",
-			"SELECT repository FROM ui_pr_cost",
-			"SELECT repository FROM ui_quest_cost",
-		),
+		repo("SELECT repository FROM ui_spend WHERE days = 30", "SELECT repository FROM v_pulls"),
 		days,
 		customVariable("dimension", "Spend dimension", ["repository", "role", "harness", "model", "effort", "host"]),
 	],
@@ -200,17 +196,12 @@ const pr = dashboard({
 	title: "PR Detail",
 	description: "One PR's lifetime spend, measurements, review rounds, disputes, and culprits and fixes.",
 	variables: [
-		queryVariable(
-			"repo",
-			"Repository",
-			"SELECT repository FROM (SELECT repository FROM ui_pr_cost UNION DISTINCT SELECT repository FROM ui_open_prs) ORDER BY repository",
-			false,
-		),
+		// Every PR the App has seen, open or closed, under its repository's current name, as the panels' views show it.
+		queryVariable("repo", "Repository", "SELECT DISTINCT repository FROM v_pulls ORDER BY repository", false),
 		queryVariable(
 			"pr",
 			"PR",
-			`SELECT number FROM (SELECT number FROM ui_pr_cost WHERE repository = \${repo:sqlstring}
-				UNION DISTINCT SELECT number FROM ui_open_prs WHERE repository = \${repo:sqlstring}) ORDER BY number DESC`,
+			"SELECT number FROM v_pulls WHERE repository = ${repo:sqlstring} ORDER BY number DESC",
 			false,
 		),
 	],

@@ -58,7 +58,11 @@ function hops(headers: Headers): Set<string> {
 	return new Set([...HOP, ...listed]);
 }
 
-/** The request headers Grafana receives: the client's own, without any naming the client or its identity, which only the proxy sets, and the verified user. */
+/**
+ * The request headers Grafana receives: the client's own, without its credentials or any header naming the client or
+ * its identity, which only the proxy sets, and the verified user. The public Host stays, which Grafana's CSRF check
+ * compares the browser's Origin with.
+ */
 export function forwarded(incoming: Headers, user: string): Headers {
 	const skip = hops(incoming);
 	const headers = new Headers();
@@ -66,9 +70,7 @@ export function forwarded(incoming: Headers, user: string): Headers {
 		const key = name.toLowerCase();
 		if (
 			skip.has(key) ||
-			["host", "content-length", "accept-encoding", "forwarded", "x-real-ip", "cf-access-jwt-assertion"].includes(
-				key,
-			) ||
+			DROPPED.has(key) ||
 			key.startsWith("x-webauth-") ||
 			key.startsWith("x-forwarded-") ||
 			key.startsWith("sec-websocket-")
@@ -76,14 +78,37 @@ export function forwarded(incoming: Headers, user: string): Headers {
 			continue;
 		headers.append(name, value);
 	}
+	// Access's own cookie carries the same token, which Grafana has no use for.
+	const cookies = (incoming.get("cookie") ?? "")
+		.split(";")
+		.map((cookie) => cookie.trim())
+		.filter((cookie) => cookie !== "" && !/^CF_Authorization=/i.test(cookie));
+	if (cookies.length > 0) headers.set("Cookie", cookies.join("; "));
 	// Bun's fetch would decompress a compressed answer but keep its Content-Encoding, so the hop stays uncompressed.
 	headers.set("Accept-Encoding", "identity");
 	headers.set(USER_HEADER, user);
 	return headers;
 }
 
+/**
+ * Request headers Grafana never receives as sent: Authorization would sign in by password or token ahead of the auth
+ * proxy, and the cookies are filtered.
+ */
+const DROPPED = new Set([
+	"content-length",
+	"accept-encoding",
+	"authorization",
+	"cookie",
+	"forwarded",
+	"x-real-ip",
+	"cf-access-jwt-assertion",
+]);
+
+/** Statuses whose responses carry no body, which a Response refuses one for. */
+const BODILESS = new Set([101, 204, 205, 304]);
+
 /** Grafana's answer as the client receives it, without its hop-by-hop headers. */
-function answer(upstream: Response): Response {
+function answer(upstream: Response, method: string): Response {
 	const skip = hops(upstream.headers);
 	const headers = new Headers();
 	for (const [name, value] of upstream.headers) {
@@ -91,7 +116,8 @@ function answer(upstream: Response): Response {
 		if (key !== "set-cookie" && !skip.has(key)) headers.append(name, value);
 	}
 	for (const cookie of upstream.headers.getSetCookie()) headers.append("Set-Cookie", cookie);
-	return new Response(upstream.body, { status: upstream.status, statusText: upstream.statusText, headers });
+	const body = method === "HEAD" || BODILESS.has(upstream.status) ? null : upstream.body;
+	return new Response(body, { status: upstream.status, statusText: upstream.statusText, headers });
 }
 
 /** A close code a WebSocket may send: the reserved ones that only report a missing status or a lost connection map to normal and error closes. */
@@ -183,6 +209,7 @@ export function proxy(config: ProxyConfig) {
 					body: request.method === "GET" || request.method === "HEAD" ? undefined : request.body,
 					redirect: "manual",
 				}),
+				request.method,
 			);
 		} catch (error) {
 			console.error("Grafana unavailable", error);

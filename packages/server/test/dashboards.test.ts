@@ -94,7 +94,7 @@ test("every query and variable reads the ClickHouse data source with variables i
 			shown.add(target.rawSql);
 			for (const variables of each)
 				expect(() => interpolate(target.rawSql, variables), `${dashboard.uid}: ${panel.title}`).not.toThrow();
-			if (panel.timeFrom) expect(panel.timeFrom).toBe("${days}d");
+			if (panel.timeFrom) expect(panel.timeFrom).toBe("now-${days}d/d");
 			if (panel.timeFrom) expect(names).toContain("days");
 			// Links open a dashboard with variables it defines, from fields the panel's query returns.
 			const links = (panel.fieldConfig?.overrides ?? []).flatMap((o) =>

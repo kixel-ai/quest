@@ -10,7 +10,6 @@
 	},
 	"dependencies": {
 		"@kixel-ai/quest-core": "workspace:*",
-		"hono": "^4.13.23",
 		"jose": "6.2.19"
 	}
 }

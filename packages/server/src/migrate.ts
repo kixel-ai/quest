@@ -127,10 +127,15 @@ export async function migrate(
 	return { applied };
 }
 
-/** Set a user the migrations create to accept `password`. */
-export async function setPassword(db: Connection, user: typeof READONLY_USER | typeof GRAFANA_USER, password: string) {
+/** Set a user the migrations create to accept `password`, or with `null`, none, so a removed secret stops working. */
+export async function setPassword(
+	db: Connection,
+	user: typeof READONLY_USER | typeof GRAFANA_USER,
+	password: string | null,
+) {
 	if (password === "") throw new Error(`${user} needs a password`);
-	// Stored as its hash, so neither the statement nor ClickHouse's query log holds the password.
-	const hash = createHash("sha256").update(password).digest("hex");
+	// Stored as its hash, so neither the statement nor ClickHouse's query log holds the password. The all-zero hash, as
+	// the migrations create the users with, matches no password.
+	const hash = password === null ? "0".repeat(64) : createHash("sha256").update(password).digest("hex");
 	await exec(db, `ALTER USER ${user} IDENTIFIED WITH sha256_hash BY '${hash}'`);
 }

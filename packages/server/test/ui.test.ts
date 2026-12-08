@@ -458,6 +458,10 @@ test("panels agree with a seeded cross-repository fix, a partial review, and que
 		fix_url: "https://github.com/kixel-ai/other/pull/2",
 	});
 	expect((await data("prBugs", filter + "&pr=4")).rows).toEqual([expect.objectContaining({ incident: "old" })]);
+	// A fixing PR's detail lists the breakage it fixed, across repositories.
+	expect((await data("prBugs", "?repo=kixel-ai%2Fother&pr=2")).rows).toEqual([
+		expect.objectContaining({ culprit_url: "https://github.com/kixel-ai/quest/pull/1" }),
+	]);
 	expect(day((await data("queue", filter)).rows, "landed")).toEqual([
 		expect.objectContaining({ landed: 1, dropped: 1, mean_queue_ms: 3000 }),
 	]);

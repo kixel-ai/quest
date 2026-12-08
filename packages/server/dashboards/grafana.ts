@@ -278,7 +278,7 @@ const column = (name: string) => ({ id: "byRegexp" as const, options: `^${name}(
 
 /**
  * A time series of a windowed query whose first column is its time, one series per label column. Its x axis spans
- * `$days`, the window the query reads.
+ * `$days`, the window the query reads, from the start of its first day.
  */
 export function chart(id: QueryId, size: { w: number; h: number }, options: ChartOptions): Draft {
 	return {
@@ -288,7 +288,8 @@ export function chart(id: QueryId, size: { w: number; h: number }, options: Char
 		description: query(id).description,
 		datasource: DATASOURCE,
 		targets: [target(id, "timeseries")],
-		timeFrom: "${days}d",
+		// From the start of the window's first UTC day, where its first daily bucket sits.
+		timeFrom: "now-${days}d/d",
 		hideTimeOverride: true,
 		fieldConfig: {
 			defaults: {
@@ -309,7 +310,10 @@ export function chart(id: QueryId, size: { w: number; h: number }, options: Char
 				})),
 				...(options.hidden ?? []).map((name) => ({
 					matcher: column(name),
-					properties: [{ id: "custom.hideFrom", value: { legend: true, tooltip: false, viz: true } }],
+					properties: [
+						{ id: "custom.hideFrom", value: { legend: true, tooltip: false, viz: true } },
+						{ id: "unit", value: "none" },
+					],
 				})),
 			],
 		},

@@ -25,9 +25,9 @@ Implementation guidance:
   - Define plain read-only ClickHouse views queried by Grafana through `quest_grafana` (with ClickHouse query cache and no refreshable materialized views; keep `EXPLAIN` and cold-query complexity flat and reference expensive views or CTEs such as `v_breakages` and `v_pr_cost` once, since ClickHouse plans every inlined copy, as `0024_flat_cost_views.sql` explains).
 - **Dashboard panels (`packages/server/dashboards/`):**
   - Render a stacked horizontal bar / timeline lifecycle waterfall panel on the PR Detail Grafana dashboard and an aggregated median/p90 lifecycle breakdown panel + table on Cost & Routing.
-  - Render the `"PR escapes after a dismissal"` inspection-candidate table and Quest-build `rules_version` comparison table/chart on Bugs & Follow-ups (and cross-link `rules_version` on Cost & Routing), all querying ClickHouse `quest_ro`.
+  - Render the `"PR escapes after a dismissal"` inspection-candidate table and Quest-build `rules_version` comparison table/chart on Bugs & Follow-ups (and cross-link `rules_version` on Cost & Routing), all querying ClickHouse as `quest_grafana`.
 
-Tests: `packages/server/test/schema.test.ts` and the dashboard SQL validation suite seed PRs with multi-stage timestamps (including a backfilled `review_runs` row with century-shifted `ingested_at` and no reviewer session/event returning null for the review stage), tiebreaker-dismissed findings on culprit PRs vs. clean PRs, and PRs across two Quest builds plus `NULL`/`'unknown'` rows, verifying exact duration splits, repository-rename-safe culprit joins, collapsed `'unknown'` build buckets, refutation/escape rates, and generated Grafana panel SQL execution against `quest_ro`.
+Tests: `packages/server/test/schema.test.ts` and the dashboard SQL validation suite seed PRs with multi-stage timestamps (including a backfilled `review_runs` row with century-shifted `ingested_at` and no reviewer session/event returning null for the review stage), tiebreaker-dismissed findings on culprit PRs vs. clean PRs, and PRs across two Quest builds plus `NULL`/`'unknown'` rows, verifying exact duration splits, repository-rename-safe culprit joins, collapsed `'unknown'` build buckets, refutation/escape rates, and generated Grafana panel SQL execution as `quest_grafana`.
 
 ## Related
 

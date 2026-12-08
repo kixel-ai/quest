@@ -14,7 +14,7 @@ const HOST = "$__conditionalAll(host = ${host:sqlstring}, $host)";
 const MILESTONE = "$__conditionalAll(milestone = ${milestone:sqlstring}, $milestone)";
 const STATE = "$__conditionalAll(state = ${state:sqlstring}, $state)";
 /** One PR, which PR Detail's `$repo` and `$pr` always name. */
-const PR = "repository = ${repo:sqlstring} AND number = toUInt32(${pr:sqlstring})";
+const PR = "repository = ${repo:sqlstring} AND number = toUInt32OrZero(${pr:sqlstring})";
 /**
  * Sources keyed by repository ID take the label {@link shown} gives a row: a plain name selects the resolved rows posted
  * under it, `<name> (id 0)` the unresolved rows posted under that name, and `<name> (id N)` ID N whatever its rows' names.
@@ -213,15 +213,16 @@ export const queries = {
 		title: "Review disputes",
 		description:
 			"Each review run's disputes as sent: findings the writer or a peer seat refuted, and any tiebreaker ruling.",
-		sql: `SELECT head, run, tier, outcome, disputes FROM review_runs WHERE ${PR} AND disputes != '[]'
-			ORDER BY ingested_at DESC, head, run`,
+		sql: `SELECT head, run, tier, outcome, disputes FROM ui_pr_disputes WHERE ${PR} ORDER BY ingested_at DESC, head, run`,
 	},
 	prBugs: {
 		title: "Culprits and fixes",
-		description: "Breakages attributed to this PR across its lifetime.",
+		description: "Breakages this PR caused or fixed, across its lifetime.",
 		sql: `SELECT found_at, incident, culprit_title, found, finder_reviewer, culprit_tier, culprit_url, fix_url
-			FROM ui_bugs WHERE days = 0 AND repository = \${repo:sqlstring} AND culprit = toUInt32(\${pr:sqlstring})
-			ORDER BY found_at DESC, culprit, fix_repository, fix, incident`,
+			FROM ui_bugs WHERE days = 0 AND (
+				(repository = \${repo:sqlstring} AND culprit = toUInt32OrZero(\${pr:sqlstring}))
+				OR (fix_repository = \${repo:sqlstring} AND fix = toUInt32OrZero(\${pr:sqlstring})))
+			ORDER BY found_at DESC, repository, culprit, fix_repository, fix, incident`,
 	},
 	queue: {
 		title: "Merge queue",

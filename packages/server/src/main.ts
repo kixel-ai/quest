@@ -5,8 +5,8 @@
 // - CLICKHOUSE_URL: ClickHouse's HTTP interface (default http://127.0.0.1:8123)
 // - CLICKHOUSE_USER, CLICKHOUSE_PASSWORD: a user with DDL, insert, and access-management rights (default user `default`)
 // - CLICKHOUSE_RO_PASSWORD: the password migrations give the read-only `quest_ro` user
-// - CLICKHOUSE_GRAFANA_PASSWORD: the password migrations give Grafana's read-only `quest_grafana` user; unset, that user
-//   accepts no password
+// - CLICKHOUSE_GRAFANA_PASSWORD: the password migrations give Grafana's read-only `quest_grafana` user; unset, each start
+//   resets that user to accept no password
 // - QUEST_QUERY_TOKEN_SHA256: comma-separated hex SHA-256 digests of the bearer tokens `/api/query` and
 //   `/api/health` accept
 // - QUEST_EXPECTED_HOSTS: comma-separated always-on hosts whose stale or missing heartbeat degrades `/api/health`;
@@ -154,8 +154,7 @@ if (import.meta.main) {
 				}
 			: undefined;
 	const { applied } = await migrate(admin, readonlyPassword);
-	const grafanaPassword = process.env.CLICKHOUSE_GRAFANA_PASSWORD;
-	if (grafanaPassword) await setPassword(db, GRAFANA_USER, grafanaPassword);
+	await setPassword(db, GRAFANA_USER, process.env.CLICKHOUSE_GRAFANA_PASSWORD || null);
 	console.log(applied.length === 0 ? "schema is current" : `applied migrations ${applied.join(", ")}`);
 	const server = Bun.serve({
 		hostname: process.env.HOST || "127.0.0.1",

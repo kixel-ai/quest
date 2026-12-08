@@ -79,6 +79,7 @@ beforeAll(async () => {
 				body: await request.text(),
 			};
 			if (url.pathname === "/login") return new Response(null, { status: 302, headers: { Location: "/" } });
+			if (url.pathname === "/public/app.js") return new Response(null, { status: 304, headers: { ETag: '"a"' } });
 			const headers = new Headers({ "Content-Type": "application/json", Connection: "close" });
 			headers.append("Set-Cookie", "grafana_session=a; Path=/");
 			headers.append("Set-Cookie", "grafana_session_expiry=b; Path=/");
@@ -208,7 +209,9 @@ test("a verified request reaches Grafana as its verified user, with no spoofed i
 			"X-Forwarded-For": "10.0.0.1",
 			"X-Forwarded-Host": "evil.example",
 			Forwarded: "for=10.0.0.1",
-			Cookie: "grafana_session=a",
+			Cookie: "CF_Authorization=jwt; grafana_session=a",
+			Authorization: "Basic YWRtaW46YWRtaW4=",
+			Host: "kixel.quest",
 		},
 	});
 	expect(response.status).toBe(207);
@@ -227,11 +230,17 @@ test("a verified request reaches Grafana as its verified user, with no spoofed i
 	expect(headers.get("forwarded")).toBeNull();
 	expect(headers.get("cf-access-jwt-assertion")).toBeNull();
 	expect(headers.get("cookie")).toBe("grafana_session=a");
-	expect(headers.get("host")).toBe(grafana.url.host);
+	expect(headers.get("authorization")).toBeNull();
+	// The public host, which Grafana's CSRF check compares the browser's Origin with.
+	expect(headers.get("host")).toBe("kixel.quest");
 	// Grafana's redirects reach the browser rather than being followed here.
 	const redirect = await get("/login", token, { redirect: "manual" });
 	expect(redirect.status).toBe(302);
 	expect(redirect.headers.get("location")).toBe("/");
+	// A revalidated asset stays a bodiless 304.
+	const unchanged = await get("/public/app.js", token, { headers: { "If-None-Match": '"a"' } });
+	expect(unchanged.status).toBe(304);
+	expect(unchanged.headers.get("etag")).toBe('"a"');
 });
 
 test("Grafana being down is a bad gateway", async () => {

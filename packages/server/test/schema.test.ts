@@ -198,6 +198,9 @@ test("Grafana's user reads within its bounds, can set only what they allow, and 
 	expect(await rows(grafana, sql, { use_query_cache: "0" })).not.toEqual(first);
 	// `quest query`'s user keeps its own limits and no cache.
 	expect(await read("SELECT value FROM system.settings WHERE name = 'use_query_cache'")).toEqual([{ value: "0" }]);
+	// Starting without the secret revokes the password it set before.
+	await setPassword(db, GRAFANA_USER, null);
+	expect(await refused("SELECT 1")).toMatch(/AUTHENTICATION_FAILED|REQUIRED_PASSWORD/);
 });
 
 test("sessions read deduplicated, as views and as raw tables, the latest resend winning", async () => {
