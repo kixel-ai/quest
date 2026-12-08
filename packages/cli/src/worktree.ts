@@ -381,7 +381,7 @@ export const IDLE_MS = 60 * 60 * 1000;
 /** A checkout that stopped being prunable before its removal. */
 class Ineligible extends Error {}
 
-/** The canonical working directories of this user's processes. Linux reads /proc, macOS asks lsof; other hosts cannot tell. */
+/** The canonical working directories of this user's processes. Linux reads /proc, macOS asks lsof; other hosts, or a failed lsof, cannot tell. */
 function processDirectories(): Set<string> | undefined {
 	const found = new Set<string>();
 	if (process.platform === "linux") {
@@ -396,14 +396,14 @@ function processDirectories(): Set<string> | undefined {
 		return found;
 	}
 	if (process.platform === "darwin") {
-		let listing = "";
+		let listing: string;
 		try {
 			listing = execFileSync("lsof", ["-a", "-d", "cwd", "-Fn", "-u", String(process.getuid?.())], {
 				encoding: "utf8",
 			});
-		} catch (error) {
-			// lsof exits 1 when it matches nothing.
-			if ((error as { status?: number }).status !== 1) throw error;
+		} catch {
+			// This process always matches, so any failure, exit 1 included, leaves the listing incomplete.
+			return undefined;
 		}
 		for (const line of listing.split("\n")) if (line.startsWith("n")) found.add(canonical(line.slice(1)));
 		return found;
@@ -414,8 +414,15 @@ function processDirectories(): Set<string> | undefined {
 function within(directories: Set<string>, path: string): string | undefined {
 	return [...directories].find((cwd) => cwd === path || cwd.startsWith(path + sep));
 }
-/** Git's in-progress operations a removal would discard. */
+/** Git's in-progress operations a removal would discard, such as a rebase's autostash. */
 const OPERATIONS = ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG", "rebase-merge", "rebase-apply"];
+/** Throws when the checkout at `path` is mid-operation. */
+function notMidOperation(path: string): void {
+	const operation = OPERATIONS.find((name) =>
+		existsSync(git(path, ["rev-parse", "--path-format=absolute", "--git-path", name])),
+	);
+	if (operation) throw new Error(`an operation is in progress: ${operation}`);
+}
 
 /**
  * Allocated blocks, including ignored build output; symlinks are never traversed and hard links count once.
@@ -1032,7 +1039,10 @@ export class Worktrees {
 			try {
 				await waiting(() =>
 					this.removal(id, this.merged, (record) => {
-						if (!this.reclaimable(record, processDirectories()!)) throw new Ineligible();
+						const busy = processDirectories();
+						if (busy === undefined || !this.reclaimable(record, busy)) throw new Ineligible();
+						// A checkout deleted by hand has no operation left; its record still drops.
+						if (existsSync(record.path)) notMidOperation(record.path);
 					}),
 				);
 				removed.push(path);
@@ -1059,13 +1069,12 @@ export class Worktrees {
 		/** The checkout's HEAD and private tips, refusing one in use, changed, or mid-operation. */
 		const inspect = (path: string, locked: string | undefined): Set<string> => {
 			if (locked !== undefined) throw new Error(`locked by its owner: ${locked || "no reason given"}`);
-			const user = within(processDirectories()!, path);
+			const busy = processDirectories();
+			if (busy === undefined) throw new Error("cannot tell which processes use it");
+			const user = within(busy, path);
 			if (user) throw new Error(`a process works in ${user}`);
 			if (this.inUse(path)) throw new Error("another tool still uses it");
-			const operation = OPERATIONS.find((name) =>
-				existsSync(git(path, ["rev-parse", "--path-format=absolute", "--git-path", name])),
-			);
-			if (operation) throw new Error(`an operation is in progress: ${operation}`);
+			notMidOperation(path);
 			const { modules } = clean(path);
 			if (modules.length) throw new Error("holds initialized submodules; remove it by hand");
 			nestedIgnored(path, modules);

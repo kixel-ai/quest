@@ -1842,11 +1842,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		session: string | undefined,
 		options: Omit<Launch, "worktree">,
 	) => {
-		try {
-			code = startAgent({ ...options, worktree }, prompt, session, agentDependencies());
-		} catch (error) {
-			code = agentFailure(error);
-		}
+		pending = startAgent({ ...options, worktree }, prompt, session, agentDependencies()).catch(agentFailure);
 	};
 	const agentDependencies = () =>
 		processDependencies({ stdout: out.stdout, stderr: out.stderr }, out.entry, (stopped) => {
@@ -1879,7 +1875,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			.option(
 				"--quest <path>",
 				"Instead of <worktree> and <prompt>, start /quest-start <path> (Codex: $quest-start) in a new quest worktree " +
-					"at origin's default branch, named as quest start names the claim's; repeat to queue several in quest-tree order. " +
+					"at origin's default branch, named as quest start names the claim's; repeat to queue several in that order. " +
 					"Creating each refuses below the free-disk floor, pruning first when short, as quest worktree create does; " +
 					"the first failure stops the batch, and turns already queued keep running",
 				(value: string, previous: string[] = []) => [...previous, value],

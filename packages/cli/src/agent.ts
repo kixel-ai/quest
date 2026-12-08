@@ -38,7 +38,6 @@ import {
 	type Size,
 	type PassedReason,
 	type Routing,
-	comparePaths,
 	isQuest,
 	normalize,
 	questBranch,
@@ -686,7 +685,7 @@ export function boundedLines(limit: number, read: (line: string) => void) {
  * Check a launch before any agent state is written: its options, worktree, the Codex checkout's ownership and
  * supervision, and the agent CLI, found on PATH, never in the worktree. Returns what running it needs.
  */
-function prepare(launch: Launch, session: string | undefined, deps: AgentDependencies) {
+async function prepare(launch: Launch, session: string | undefined, deps: AgentDependencies) {
 	let worktree: string;
 	try {
 		worktree = realpathSync(launch.worktree);
@@ -699,7 +698,8 @@ function prepare(launch: Launch, session: string | undefined, deps: AgentDepende
 	if (checkouts) {
 		checkouts.check();
 		const root = checkoutRoot(worktree);
-		checkout = root === undefined ? undefined : checkouts.registered(root)?.id;
+		// Another checkout's creation holds the registry briefly, as a `--quest` batch does between its turns.
+		checkout = root === undefined ? undefined : (await waiting(() => checkouts.registered(root)))?.id;
 		if (checkout === undefined)
 			throw new AgentInputError(
 				`Codex requires a registered Quest checkout; create it with \`quest worktree create\`: ${worktree}`,
@@ -853,7 +853,7 @@ export async function runAgent(
 	session: string | undefined,
 	deps: AgentDependencies,
 ): Promise<number> {
-	const { worktree, checkouts, checkout, id, name, args } = prepare(launch, session, deps);
+	const { worktree, checkouts, checkout, id, name, args } = await prepare(launch, session, deps);
 	const harness = HARNESS[launch.harness];
 	const dir = spawnDirectory(deps.base, worktree);
 	// Waited out before the worktree is claimed, so a queued launch holds nothing.
@@ -1343,18 +1343,18 @@ export const runner = {
  * Queue an agent turn, as `runAgent` runs it, in a detached process that outlives this one, and return at once:
  * `waitAgent` reports the session and outcome. A launch that cannot run is refused before anything is written.
  */
-export function startAgent(
+export async function startAgent(
 	launch: Launch,
 	prompt: string,
 	session: string | undefined,
 	deps: AgentDependencies,
-): number {
+): Promise<number> {
 	if (runner.enclosed(deps.env))
 		throw new AgentInputError(
 			"a quest gate or worktree run around this command would end the agent with it; start it outside them",
 		);
 	// The run checks again once admitted.
-	const { worktree } = prepare(launch, session, deps);
+	const { worktree } = await prepare(launch, session, deps);
 	const dir = spawnDirectory(deps.base, worktree);
 	const parent = privateDirectory(join(dir, "runs"));
 	const release = reserve(parent, worktree);
@@ -1400,7 +1400,7 @@ function gonePath(path: string): string {
 const SKILL_PREFIX: Record<HarnessName, string> = { claude: "/", codex: "$", agy: "/" };
 
 /**
- * Queue `/quest-start <quest>` for each quest in quest-tree order, each in its own quest worktree checked out at
+ * Queue `/quest-start <quest>` for each quest in the given order, each in its own quest worktree checked out at
  * origin's default branch as last fetched, so a coordinator dispatches a batch with one command. Every path is
  * checked at that revision, and refused when its checkout already exists, before any worktree is made; below a
  * nested quest root each agent starts at the same place. The first creation or start that fails stops the batch, leaving the turns
@@ -1418,7 +1418,7 @@ export async function startQuests(
 		throw new AgentInputError(
 			"a quest gate or worktree run around this command would end the agent with it; start it outside them",
 		);
-	const paths = [...new Set(quests.map((quest) => normalize(quest)))].sort(comparePaths);
+	const paths = [...new Set(quests.map((quest) => normalize(quest)))];
 	const main = mainCheckout(root);
 	let ref: string;
 	try {
@@ -1449,7 +1449,12 @@ export async function startQuests(
 		const created = await worktrees.create(main, name, reserve, ref, scratch);
 		deps.stdout(`${path}: `);
 		const worktree = join(created.path, prefix);
-		startAgent({ ...launch, worktree }, `${SKILL_PREFIX[launch.harness]}quest-start ${path}`, undefined, deps);
+		await startAgent(
+			{ ...launch, worktree },
+			`${SKILL_PREFIX[launch.harness]}quest-start ${path}`,
+			undefined,
+			deps,
+		);
 	}
 	return 0;
 }

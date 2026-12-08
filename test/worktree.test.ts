@@ -1368,7 +1368,7 @@ describe("pruning", () => {
 			worktrees: new Worktrees(home, undefined, options),
 		};
 	}
-	it("removes checkouts released an hour ago before creating, keeping session-held, in-use, dirty, unmerged, and active ones", async () => {
+	it("removes checkouts released an hour ago before creating, keeping session-held, in-use, dirty, mid-operation, unmerged, and active ones", async () => {
 		const squashed: string[] = [];
 		let clock = 1_000_000_000_000;
 		const used = new Set<string>();
@@ -1384,22 +1384,26 @@ describe("pruning", () => {
 		git(unmerged.path, "commit", "--allow-empty", "-m", "closed unmerged");
 		const dirty = await worktrees.create(repo, "dirty", 1_000_000);
 		writeFileSync(join(dirty.path, "untracked"), "work");
+		const bisecting = await worktrees.create(repo, "bisecting", 1_000_000);
+		git(bisecting.path, "bisect", "start");
 		const session = await worktrees.create(repo, "session", 1_000_000);
 		worktrees.attach(session.id, "live");
 		const active = await worktrees.create(repo, "active", 1_000_000);
 		const agent = await worktrees.create(repo, "agent", 1_000_000);
 		used.add(canonical(agent.path));
-		for (const record of [merged, unmerged, dirty, session, agent]) worktrees.release(record.id);
+		for (const record of [merged, unmerged, dirty, bisecting, session, agent]) worktrees.release(record.id);
 		// A subagent's parent reads its kept workspace right after the release.
 		expect(await worktrees.prune()).toEqual({ removed: [], kept: [] });
 		clock += IDLE_MS;
 
 		const pruned = await worktrees.prune();
 		expect(pruned.removed).toEqual([merged.path]);
-		expect(pruned.kept.map(({ path }) => path)).toEqual([unmerged.path, dirty.path]);
+		expect(pruned.kept.map(({ path }) => path)).toEqual([unmerged.path, dirty.path, bisecting.path]);
 		expect(pruned.kept[0].reason).toContain("no merged change holds");
 		expect(pruned.kept[1].reason).toContain("untracked");
-		for (const record of [unmerged, dirty, session, active, agent]) expect(existsSync(record.path)).toBe(true);
+		expect(pruned.kept[2].reason).toBe("an operation is in progress: BISECT_LOG");
+		for (const record of [unmerged, dirty, bisecting, session, active, agent])
+			expect(existsSync(record.path)).toBe(true);
 		expect(existsSync(merged.path)).toBe(false);
 
 		// An ended session's released checkout goes once its last session ends.

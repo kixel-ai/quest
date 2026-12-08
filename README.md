@@ -3781,7 +3781,7 @@ quest agent stop --all
 quest agent admit
 ```
 
-`start --quest <path>`, repeatable, replaces `<worktree> <prompt>`: in quest-tree
+`start --quest <path>`, repeatable, replaces `<worktree> <prompt>`: in the given
 order, it creates each quest a checkout at `origin/HEAD`, named as `quest start`
 names the claim's (enforcing the free-disk floor, and pruning when short, as `quest worktree
 create` does), and queues `/quest-start <path>` (`$quest-start` for Codex) there,

@@ -483,7 +483,7 @@ test("start runs claude with every launch setting on its own login", async () =>
 	expect(result.stdout).toBe(`session ${session}\noutcome finished\n\ndone\n`);
 });
 
-test("start --quest queues /quest-start for each quest in quest-tree order, each in its own worktree at origin's default branch", async () => {
+test("start --quest queues /quest-start for each quest in the given order, each in its own worktree at origin's default branch", async () => {
 	const s = setup();
 	stubEnv("QUEST_WORKTREE_HOME", join(s.runtime, "worktrees"));
 	const git = (...args: string[]) =>
@@ -529,7 +529,7 @@ test("start --quest queues /quest-start for each quest in quest-tree order, each
 	);
 	expect(started.code).toBe(0);
 	const lines = started.stdout.trim().split("\n");
-	expect(lines.map((line) => line.split(": ")[0])).toEqual(["quest/m9/a.md", "quest/m9/b.md", "quest/m10/c.md"]);
+	expect(lines.map((line) => line.split(": ")[0])).toEqual(quests);
 	const worktrees = lines.map((line) => /`quest agent wait (.+)` reports/.exec(line)![1]!.replace(/^'|'$/g, ""));
 	for (const worktree of worktrees) {
 		expect((await quest("agent", "wait", worktree)).code).toBe(0);
