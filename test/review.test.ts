@@ -581,6 +581,38 @@ fakes("Codex reaches a gateway at OPENAI_BASE_URL, whose persistent 429 is the p
 		expect(call.argv.join(" ")).toContain('-c openai_base_url="http://127.0.0.1:4000/v1"');
 });
 
+fakes(
+	"a gateway's model cooldown is a usage limit with its reset, whatever credential error its output also carries",
+	async () => {
+		const s = setup();
+		await classified(s);
+		stubEnv("FAKE_FAILS", "codex");
+		stubEnv("FAKE_LOGGED_OUT", "1");
+		stubEnv("CODEX_API_KEY", "proxy-key");
+		stubEnv("OPENAI_BASE_URL", "http://127.0.0.1:4000/v1");
+		stubEnv("FAKE_STDERR_401", "1");
+		stubEnv("FAKE_LIMITED", "cooldown");
+		const before = Date.now();
+		const cooled = await quest("--root", s.repo, "review");
+		expect(cooled.code).toBe(3);
+		const reset = /codex hit its usage limit; resets (\S+)\)/.exec(cooled.stderr)?.[1];
+		const window = (65 * 3600 + 14 * 60 + 10) * 1000;
+		expect(Date.parse(reset ?? "")).toBeGreaterThanOrEqual(Math.floor(before / 1000) * 1000 + window);
+		expect(Date.parse(reset ?? "")).toBeLessThanOrEqual(Date.now() + window);
+		// A bare 429 is no evidence of a limit, so the credential error still stands.
+		stubEnv("FAKE_LIMITED", "retried");
+		const throttled = await quest("--root", s.repo, "review");
+		const rejected =
+			"error: too few level S reviewers could run: gpt-6.2-sol high (codex rejected CODEX_API_KEY through OPENAI_BASE_URL; replace it, or run `codex login`)\n";
+		expect(throttled.stderr).toBe(rejected);
+		// The turn's own credential refusal outranks an earlier attempt's cooldown left on stderr.
+		stubEnv("FAKE_LIMITED", undefined);
+		stubEnv("FAKE_STDERR_401", undefined);
+		stubEnv("FAKE_REJECTED", "after-cooldown");
+		expect((await quest("--root", s.repo, "review")).stderr).toBe(rejected);
+	},
+);
+
 // Codex trims a credential and reads a blank one as unset, so it would send its stored login.
 fakes.each([
 	["", undefined],

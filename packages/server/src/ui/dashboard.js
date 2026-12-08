@@ -116,21 +116,14 @@ function plot(parent, spec, rows) {
 	};
 }
 
-// Panels read aggregates refreshed every minute, so each says when its data was observed.
+// Panels share a query result for up to a minute, so each says when its data was read.
 const clock = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "medium" });
-function freshness(observed, failing) {
+function freshness(observed) {
 	const note = element("p");
 	note.className = "observed";
-	if (observed === null) note.textContent = "Not refreshed yet.";
-	else {
-		const time = element("time", clock.format(new Date(observed)));
-		time.dateTime = observed;
-		note.append("Observed ", time, ".");
-	}
-	if (failing) {
-		note.append(" The latest refresh failed.");
-		note.classList.add("failing");
-	}
+	const time = element("time", clock.format(new Date(observed)));
+	time.dateTime = observed;
+	note.append("Observed ", time, ".");
 	return note;
 }
 
@@ -138,7 +131,7 @@ async function read(url, signal) {
 	const response = await fetch(url, { redirect: "manual", signal });
 	if (response.type === "opaqueredirect" || response.status === 401)
 		throw new Error("Access expired. Reload to sign in.");
-	if (response.status === 409) throw new Error("The data refreshed during paging. Load the chart again.");
+	if (response.status === 409) throw new Error("The chart data expired during paging. Load the chart again.");
 	if (!response.ok) throw new Error("Panel unavailable (HTTP " + response.status + ").");
 	return response.json();
 }
@@ -201,7 +194,8 @@ function groupedChart(parent, spec, url, tableObserved, initial) {
 			rows.push(...records(page));
 		} while (page.next);
 		status.textContent = rows.length ? "" : "No matching chart points.";
-		if (page.observed !== tableObserved || page.failing) view.append(freshness(page.observed, page.failing));
+		if (page.truncated) status.textContent = "Showing the first " + number.format(rows.length) + " points.";
+		if (page.observed !== tableObserved) view.append(freshness(page.observed));
 		if (rows.length) dispose = plot(view, spec, rows);
 	}
 	async function catalog(signal, index) {
@@ -261,8 +255,8 @@ async function load(section) {
 			? Promise.allSettled([chartPage(url, { read: "catalog" }, null)])
 			: null;
 		const panel = await read(url);
-		const { rows, truncated, sql, chart, observed, failing } = panel;
-		result.replaceChildren(freshness(observed, failing));
+		const { rows, truncated, sql, chart, observed } = panel;
+		result.replaceChildren(freshness(observed));
 		if (truncated)
 			result.append(
 				element(

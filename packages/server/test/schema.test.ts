@@ -114,7 +114,7 @@ test("migration files are numbered from 1 without gaps and split into statements
 		const sql = readFileSync(join(import.meta.dir, "..", "migrations", file), "utf8");
 		for (const statement of statements(sql))
 			expect(statement).toMatch(
-				/\b(IF NOT EXISTS|IF EXISTS|OR REPLACE|GRANT|ALTER USER|MATERIALIZE COLUMN|throwIf)\b/,
+				/\b(IF NOT EXISTS|IF EXISTS|OR REPLACE|GRANT|REVOKE|ALTER USER|MATERIALIZE COLUMN|throwIf)\b/,
 			);
 	}
 });
@@ -140,10 +140,11 @@ test("the read-only user can neither write, change its limits, nor reach outside
 	expect(await refused("SELECT name FROM system.users")).toMatch(/ACCESS_DENIED/);
 	expect(await refused("SELECT number FROM numbers(200000)")).toMatch(/TOO_MANY_ROWS_OR_BYTES/);
 	const settings = await read<{ name: string; value: string }>(
-		"SELECT name, value FROM system.settings WHERE name IN ('readonly', 'max_execution_time', 'max_memory_usage', 'final') ORDER BY name",
+		"SELECT name, value FROM system.settings WHERE name IN ('readonly', 'max_execution_time', 'max_memory_usage', 'final', 'join_algorithm') ORDER BY name",
 	);
 	expect(settings).toEqual([
 		{ name: "final", value: "1" },
+		{ name: "join_algorithm", value: "hash" },
 		{ name: "max_execution_time", value: "10" },
 		{ name: "max_memory_usage", value: "1000000000" },
 		{ name: "readonly", value: "1" },
@@ -823,7 +824,8 @@ test("quest query runs SQL and --schema through the server", async () => {
 
 test("the quest binary prints a query's result and reads SQL from stdin", async () => {
 	const root = join(import.meta.dir, "..", "..", "..");
-	const bin = join(root, "packages", "cli", "src", "bin.ts");
+	// One relative literal, so `workspace = "js"` follows the CLI's imports into this package's digest.
+	const bin = join(import.meta.dir, "../../cli/src/bin.ts");
 	const env = { ...process.env, QUEST_INGEST_URL: origin, QUEST_QUERY_TOKEN: TOKEN };
 	// Spawned asynchronously: this process serves the requests the child makes.
 	const run = async (args: string[], input = "", childEnv = env) => {
