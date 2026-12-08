@@ -522,7 +522,8 @@ const PLAN_SECTIONS = ["Goal", "Plan"];
  * dropped, since `quest mv` rewrites links without changing any plan.
  */
 function plannedText(doc: Doc, text: string): string {
-	const lines = text.replace(/\]\([^)\s]*\)/g, "]()").split("\n");
+	// A link reads as its text, so unlinking one, as `quest rm` does for a deleted quest, changes no plan.
+	const lines = text.replace(/\[([^\]\n]*)\]\([^)\s]*\)/g, "$1").split("\n");
 	const sections = doc.headings.flatMap((heading, i) =>
 		PLAN_SECTIONS.includes(heading.text)
 			? [

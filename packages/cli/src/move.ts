@@ -192,8 +192,8 @@ export async function removeQuest(
  * quest it deletes, and every epic's `Required` entry naming a quest in its own directory, which
  * the epic already waits for. Merging the base brings in the quests it finished as deletions, which
  * leaves this branch's links to them dangling. A quest the history moved is a rename, not a deletion,
- * and a link to a path that never held a quest is a mistake; both stay for `quest check` to report,
- * as does a link in prose. Writes the edited documents without staging them, and refuses while a
+ * and a link to a path that never held a quest is a mistake; both stay for `quest check` to report.
+ * Any other link to a deleted quest, such as one in prose, becomes its plain text. Writes the edited documents without staging them, and refuses while a
  * quest file is unmerged, since its conflict markers are not yet a document. Returns `M path` for
  * each.
  */

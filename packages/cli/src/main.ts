@@ -623,11 +623,12 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"With --fix, first drop every Required, Related, or Closes entry that links to a quest deleted in " +
 				"the history of HEAD, and of MERGE_HEAD during a merge, that the working tree lacks, as quest rm " +
 				"does, such as the quests a merged base finished, and every epic's Required entry naming a quest in " +
-				"its own directory, which the epic already waits for, with any heading left empty. It then promotes a " +
+				"its own directory, which the epic already waits for, with any heading left empty, and turns any other " +
+				"link to such a deleted quest, such as one in prose, into its plain text. It then promotes a " +
 				"section heading written below ## to ## where nothing but its own content follows it before the next " +
 				"## heading, and no ## section of that name exists. It prints M for each edited document and leaves " +
 				"the edits unstaged. A quest moved rather than deleted, a link that never " +
-				"named a quest, and a link in prose stay for the check to report. Refuses outside a git work tree " +
+				"named a quest stay for the check to report. Refuses outside a git work tree " +
 				"and while a quest file has unresolved conflicts.",
 		)
 		.option(
@@ -1341,7 +1342,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.description(
 			"Watch the base's queue as a daemon, one per base branch of a repository, resolved once at startup from --base or the default branch: GitHub's merge queue where the base's rules have a merge_queue rule, otherwise the watcher's own serial queue, decided again each pass from GET /rules/branches/<base>, so enabling GitHub's queue switches the watcher with no host change; a pass that cannot read the rules does nothing. On GitHub's queue, once a minute, read the base's open PRs and the merge queue's removals since the last pass, and comment once on each PR the queue dropped unmerged, naming GitHub's reason and, for a failed `merge_group` build, the failing jobs and their logs' tails. A failed build or a conflict is recorded for the land fixer; a push since the removal, a person's removal, or an unknown reason ends the pick. A PR whose auto-merge was armed, by a writer or by the watcher, that is ready (its required checks passed and it does not conflict) but that GitHub never added to the queue is enqueued at the head auto-merge was armed on, never at a head pushed since. A pick is the latest enqueue by anyone, the App included (as for Dependabot's PRs), except the App's enqueues of heads the watcher itself put back in the queue for the pick. A queued or armed PR whose head draws a signal, an unanswered finding from an online reviewer whose check the base requires or a newer maintainer decision, is taken out of the queue and its auto-merge disarmed, with a comment; the own queue ejects it, and the fixer hands it back rather than re-enqueue it, counting those on the head its fix replaced. " +
 				`The own queue, for a base that requires the unreported \`${LAND_CHECK}\` check so GitHub never merges a pick itself, reads its picks from GitHub: PRs whose auto-merge \`quest merge --land\` armed pinned to their head, in arming order, ejecting with a comment each one that cannot land, such as a moved head, requested changes, or unresolved conversations. It tests one at a time: it merges the base into the pick with the quest merge driver, pushes that to quest-queue/<base>/<number>, which the repository's queue workflow builds on push, and waits for the base's required checks other than \`${LAND_CHECK}\` on it, at most --timeout minutes. A pass lands a passing pick with --method, only while the base is still the one it tested; a moved base rebuilds it. It lease-pushes the tested merge to the PR's head and lands it with GitHub's merge API pinned to that head, verifying the landed tree is the tested one, or, when the PR's branch refuses the push, fast-forwards the base to the tested commit and closes the PR with a comment linking it. A failed or timed-out build, or a conflict, disarms the PR's auto-merge and comments with the failing jobs, as GitHub's queue removes a PR, and is recorded for the land fixer; a re-enqueue arms auto-merge again, at the back. A writer's push, a person disarming auto-merge, or a hold ends the build. Each pick carries an informational \`quest queue\` check run with its position, the build in progress and its run, and the outcome. Queue branches go once their pick lands or leaves, and those an earlier process left are pruned on its first pass. ` +
-				"With --fixer, a conflict is first merged with the base by the quest merge driver; a failed build whose every failing job failed before any workflow step ran, with its runner reporting a full or read-only disk or its job-started hook a warning, is re-enqueued unchanged without the fixer, and two different PRs failed so by one runner within 30 minutes pause taking dropped PRs for 30 minutes; otherwise the fixer runs in the background on the failure, at most --fixer-jobs at once, oldest removal first. A fixed or merged head is lease-pushed and recorded in Review, and each fixed, merged, or flaky head is re-enqueued at the back of the queue (or armed with auto-merge while its checks run). The pick keeps going while each round makes progress: a round with no new commit for a failure that isn't flaky, the failure a fix addressed recurring right after it, three flaky or base rounds in a row, or a second runner-environment round hand it back, as does the fixer, with a comment. State keeps each removal handled, so a restart neither misses nor repeats one, each removal's full log, the fixer's jobs, each pick's rounds, and the own queue's build. It holds a lock on its checkout's repository and base and one on its state directory, so two watchers never run beside each other on one base, while daemons on different bases run side by side, each with its own clone. On GitHub's queue the App needs `actions: read` for the logs, `merge_queues: write` to enqueue, `checks: read` and `statuses: read` to tell a required reviewer's findings from an optional one's, and with a fixer `contents: write` to arm auto-merge and push, and `workflows: write` to push fixes that touch workflows. The own queue's App needs `contents: write`, `pull_requests: write`, `actions: write` to read logs and cancel builds, `checks: write`, `administration: read`, `workflows: write` for heads that touch workflows, and a bypass of the base's ruleset.",
+				"With --fixer, a conflict, or a failed build whose log names a dangling quest link, is first merged with the base by the quest merge driver, needing no fixer when the merge is clean (for the failed build, only when it drops a link to a quest the base finished and leaves none dangling); a failed build whose every failing job failed before any workflow step ran, with its runner reporting a full or read-only disk or its job-started hook a warning, is re-enqueued unchanged without the fixer, and two different PRs failed so by one runner within 30 minutes pause taking dropped PRs for 30 minutes; otherwise the fixer runs in the background on the failure, at most --fixer-jobs at once, oldest removal first. A fixed or merged head is lease-pushed and recorded in Review, and each fixed, merged, or flaky head is re-enqueued at the back of the queue (or armed with auto-merge while its checks run). The pick keeps going while each round makes progress: a round with no new commit for a failure that isn't flaky, the failure a fix addressed recurring right after it, three flaky or base rounds in a row, or a second runner-environment round hand it back, as does the fixer, with a comment. State keeps each removal handled, so a restart neither misses nor repeats one, each removal's full log, the fixer's jobs, each pick's rounds, and the own queue's build. It holds a lock on its checkout's repository and base and one on its state directory, so two watchers never run beside each other on one base, while daemons on different bases run side by side, each with its own clone. On GitHub's queue the App needs `actions: read` for the logs, `merge_queues: write` to enqueue, `checks: read` and `statuses: read` to tell a required reviewer's findings from an optional one's, and with a fixer `contents: write` to arm auto-merge and push, and `workflows: write` to push fixes that touch workflows. The own queue's App needs `contents: write`, `pull_requests: write`, `actions: write` to read logs and cancel builds, `checks: write`, `administration: read`, `workflows: write` for heads that touch workflows, and a bypass of the base's ruleset.",
 		)
 		.option("--base <branch>", "Base branch (default: repository default)")
 		.addOption(
@@ -1637,7 +1638,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"unified cgroup v2, and fails on other hosts. Exits with the command's status; a release that fails is reported, leaves " +
 				"the checkout reserved, and turns success into exit 1.",
 		)
-		.argument("<id>", "Checkout ID or name")
+		.argument("<id>", "Checkout ID, name, or path")
 		.argument("<command>", "Executable to run; put -- before it when any argument starts with -")
 		.argument("[args...]", "Arguments forwarded verbatim")
 		.action((id: string, command: string, args: string[]) => {
@@ -1656,7 +1657,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				);
 		});
 	worktree
-		.command("release <id>")
+		.command("release")
+		.argument("<id>", "Checkout ID, name, or path")
 		.description(
 			"Delete the scratch declared at creation and keep the checkout; refuses while supervised runs are live, " +
 				"and drops the record of a removed checkout",
@@ -1671,7 +1673,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		return up.github !== null && mergedHolds(up.github.client, up.github.repository, commit);
 	};
 	worktree
-		.command("remove <id>")
+		.command("remove")
+		.argument("<id>", "Checkout ID, name, or path")
 		.description(
 			"Delete a finished checkout and drop its record after recursive safety checks. Refuses while supervised runs are live, " +
 				"and refuses modified or untracked files, an ignored path holding a nested repository or worktree, and commits no branch " +
@@ -1680,7 +1683,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		)
 		.action((id: string) => settled(state().remove(id, merged)));
 	worktree
-		.command("stop <id>")
+		.command("stop")
+		.argument("<id>", "Checkout ID, name, or path")
 		.description(
 			"Kill the processes crashed supervisors left in the checkout's scopes and wait until they are gone, then " +
 				"release the checkout once no run remains. Runs whose supervisor is alive are left to it and reported " +
@@ -1688,7 +1692,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		)
 		.action((id: string) => settled(state().stop(id)));
 	worktree
-		.command("restore <id>")
+		.command("restore")
+		.argument("<id>", "Checkout ID, name, or path")
 		.description("Mark a released checkout active again before rebuilding its scratch")
 		.action((id: string) => record(state().restore(id)));
 	worktree
@@ -1746,7 +1751,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"run is refused first. A new start or resume refuses while the worktree's last turn still runs, " +
 				"and inside a quest gate or worktree run, which would end the detached process with its command.\n\n" +
 				"Codex requires a registered Quest checkout and worktree supervision, on macOS or Linux; these are checked before any agent state is written. " +
-				"It uses the quest worktree run lifecycle: restore before each turn and release declared scratch after exit. Claude and Antigravity (agy) run directly in the given checkout.\n\n" +
+				"It uses the quest worktree run lifecycle: restore before each turn and release declared scratch after exit. " +
+				"Claude and Antigravity (agy) run in any checkout, using the same supervised lifecycle (keeping .tmp/) when the checkout is registered with quest worktree, supervision is available, and (for Claude) no Claude Code session hooks own it.\n\n" +
 				"The agent CLI runs from its absolute path on PATH, never from the worktree; on native Windows " +
 				"a batch shim such as npm's claude.cmd runs through System32's cmd.exe, and stop ends the agent's process tree at once.\n\n" +
 				"The agent runs in <worktree> with the user's environment minus every CLAUDE* (except CLAUDE_CONFIG_DIR), " +
@@ -3021,7 +3027,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		.summary("Delete a quest or epic and drop the links to it")
 		.description(
 			"Delete a quest, or an epic and the quests under it, with git rm, and drop every Required, Related, " +
-				"or Closes entry that links to it, with any heading left empty. It also drops every Required link to a " +
+				"or Closes entry that links to it, with any heading left empty, and turns any other link to it into its " +
+				"plain text. It also drops every Required link to a " +
 				"finished milestone, one whose directory holds no other quest and whose README has no Required left, " +
 				"and every epic's Required entry naming a quest in its own directory. The change is staged, except edits " +
 				"to untracked drafts.\n\n" +
@@ -3030,7 +3037,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"other quest and its README has no claim branch or open PR on origin or its upstream. Only quest documents git " +
 				"tracks are deleted: an epic's other tracked files and its untracked drafts stay, each named on stderr, " +
 				"and an untracked draft alone is refused.\n\n" +
-				"Prints D for each deleted quest and M for each edited document. Mentions that are not list entries, " +
+				"Prints D for each deleted quest and M for each edited document. Mentions that are not links, " +
 				"or are outside quest/, are reported on stderr and left alone. Runs quest check on the result and " +
 				"exits 1 if it fails.",
 		)

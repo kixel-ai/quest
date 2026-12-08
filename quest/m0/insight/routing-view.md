@@ -41,8 +41,11 @@ Tests: with seeded PRs, a fix opened on day 6 and still open counts as a 7-day e
 
 Amended 2026-12-01 (maintainer, `/quest-plan`, see [visibility epic](/quest/m0/visibility/README.md)): build `/routing` directly in the thin ClickHouse visibility web app (`packages/server`, client charting library over `v_model_cells` and `v_pr_cost`) rather than server-side SVG in the retired Cloudflare Worker.
 
+Amended 2026-12-07 (maintainer, `/quest-plan`): ✅ standardize `packages/server` on tree-shaken Apache ECharts via [the UI design system quest](/quest/m0/visibility/ui-design-system.md) (rejected: `uPlot` + hand-rolled SVG scatter charts; Chart.js), so `/routing`'s cost-vs-quality scatter/frontier plots with bootstrap error bars and click drill-downs reuse the shared ECharts layer.
+
 For eligible unmerged fixes, resolve push access with the existing forge permission check outside webhook processing. Test that a missing or unknown permission cannot qualify an unmerged fix. Keep the ClickHouse merged-fix series as the confirmed count. [Retrospective](https://github.com/kixel-ai/quest/issues/1238)
 
 ## Required
 
 - [Finder](/quest/m0/insight/finder.md) - which seat missed each escape
+- [Redesign packages/server UI with Quest theme, ECharts, and Bun-bundled client](/quest/m0/visibility/ui-design-system.md) - provides the shared tree-shaken ECharts scatter/frontier layer and Quest theme
