@@ -86,8 +86,11 @@ const IGNORED_PNAMES = new Set([
 	"libnice",
 	"nasm",
 	"rust-bindgen-hook",
-	// Nix code generation and NixOS deploy tools, which only run where Nix does.
+	// Kotlin's compiler runs on the JRE Nix wraps in, which no mise pin matches; only a nightly compile lane uses it.
+	"kotlin",
+	// Nix code generation and NixOS deploy tools (including the NixOS base image upload), which only run where Nix does.
 	"crate2nix",
+	"linode-cli",
 	"nixos-anywhere",
 	"nixos-rebuild-ng",
 	// Host utilities, native libraries, and tools built for the Nix shell or the server.

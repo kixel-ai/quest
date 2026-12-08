@@ -72,15 +72,8 @@ test("maps published versions and tag prefixes, skipping wrappers and explicitly
 const moqPro: { pname: string | null; version?: string }[] = JSON.parse(
 	readFileSync(new URL("fixtures/moqpro-shell.json", import.meta.url), "utf8"),
 );
-// Awaiting a maintainer decision: kotlin's release assets need asset_pattern/bin_path and a JDK, and pipx locks
-// carry no per-platform download URLs.
-const moqProUnclassified = ["kotlin", "linode-cli"];
-
 test("classifies moq.pro's dev shell", () => {
-	expect(() => mappedTools(moqPro)).toThrow(
-		`unclassified dev shell packages: ${moqProUnclassified.join(", ")}; classify them in Quest`,
-	);
-	const tools = mappedTools(moqPro.filter(({ pname }) => !moqProUnclassified.includes(pname ?? "")));
+	const tools = mappedTools(moqPro);
 	expect(parse(withTools(undefined, tools)).tools).toEqual({
 		"aqua:BurntSushi/ripgrep": "15.2.0",
 		"aqua:FiloSottile/age": "1.3.2",
