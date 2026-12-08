@@ -121,7 +121,8 @@ export function extract(root: string, sha: string, parent: string): { dir: strin
 		if (unpacked.status !== 0) throw new Error(`tar exited ${unpacked.status}: ${unpacked.stderr.trim()}`);
 		rmSync(tar);
 		mkdirSync(join(dir, "node_modules/@kixel-ai"), { recursive: true });
-		symlinkSync("../../packages/core", join(dir, "node_modules/@kixel-ai/quest-core"));
+		// A junction, which Windows creates without Developer Mode, needs an absolute target; elsewhere it is a symlink.
+		symlinkSync(join(dir, "packages/core"), join(dir, "node_modules/@kixel-ai/quest-core"), "junction");
 	} catch (error) {
 		remove();
 		throw error;
