@@ -178,11 +178,14 @@ export function gitHistory(dir: string, base = "main"): History {
 }
 
 /**
- * The GitHub REST routes the base-merge check and the review readers call for `example/project`, answered from
- * `dir`: commits, trees, blobs, and comparisons, as JSON or as a diff. Undefined for any other request.
+ * The GitHub REST routes the base-merge check and the review readers call for `repository`, answered from `dir`:
+ * commits, trees, blobs, and comparisons, as JSON or as a diff. Undefined for any other request.
  */
-export function gitRoutes(dir: string): (url: URL, init?: RequestInit) => Response | undefined {
-	const prefix = "/repos/example/project";
+export function gitRoutes(
+	dir: string,
+	repository = "example/project",
+): (url: URL, init?: RequestInit) => Response | undefined {
+	const prefix = `/repos/${repository}`;
 	const resolve = (ref: string) => git(dir, "rev-parse", decodeURIComponent(ref));
 	return (url, init) => {
 		if (!url.pathname.startsWith(`${prefix}/`)) return undefined;

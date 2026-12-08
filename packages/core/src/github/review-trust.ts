@@ -155,8 +155,9 @@ async function commitParents(github: GitHubReader, pr: PullRequest, sha: string)
 /**
  * What the passing review of `from`, a commit of `pr`, attests, for `quest review --carry` to carry to `head`, or why it
  * carries nothing: the land gate's own reading, so the review must be a writer's pass, newest on its diff, and set
- * against the base's current risk file. A `quest review` status that did not pass refuses it too when it is on `head`
- * or set after the pass, since that round's findings may hold for the head the carry reaches.
+ * against the base's current risk file. A `quest review` status that did not pass refuses it too when it is on `head`,
+ * set after the pass, or the one the gate counts for `head`, since that round's findings may hold for the head the
+ * carry reaches.
  */
 export async function carriedReview(
 	github: GitHubReader,
@@ -185,6 +186,16 @@ export async function carriedReview(
 			refused: `the ${REVIEW_CONTEXT} status on ${failed.oid}, ${which}, is ${String(failed.status.state).toLowerCase()}: ${String(failed.status.description)}`,
 		};
 	}
+	// The review the gate counts for the head, such as a failed round of a commit it only merged the base into since,
+	// set before the pass, holds its findings for the head too; a walk that failed may have missed one.
+	const governing = await countedReview(github, pr, to, statuses, { report: false, merged: false });
+	if (governing.unread !== undefined)
+		return { refused: `cannot read which ${REVIEW_CONTEXT} status governs ${to}: ${governing.unread}` };
+	const held = governing.counted;
+	if (held !== null && !held.passed && !held.attested.unrecorded)
+		return {
+			refused: `the ${REVIEW_CONTEXT} status on ${held.oid}, which governs ${to}, is ${String(held.status.state).toLowerCase()}: ${String(held.status.description)}`,
+		};
 	return { attested: counted!.attested };
 }
 

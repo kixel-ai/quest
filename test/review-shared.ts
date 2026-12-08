@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { expect } from "bun:test";
 
 import { type WorkerReviewUpload, parseWorkerReviews } from "../packages/core/src/core";
+import { gitRoutes } from "./git-history";
 import { KIXEL, type Call, git } from "./review-fakes";
 import { stubEnv, stubGlobal } from "./stubs";
 
@@ -101,6 +102,7 @@ export function onGitHub(
 	});
 	stubEnv("GH_TOKEN", "token");
 	stubEnv("QUEST_FORGE", "github");
+	const objects = gitRoutes(repo, "acme/widget");
 	stubGlobal("fetch", async (input: URL, init?: RequestInit) => {
 		const url = new URL(input);
 		if (url.origin === KIXEL) {
@@ -244,6 +246,8 @@ export function onGitHub(
 		const mergeBase = /^\/repos\/acme\/widget\/compare\/main\.\.\.([0-9a-f]{40})$/.exec(url.pathname);
 		if (mergeBase && !fork)
 			return json({ merge_base_commit: { sha: git(repo, "merge-base", "origin/main", mergeBase[1]!) } });
+		// The gate's walk of the head's merges of the base reads its commits from the checkout.
+		if (/^\/repos\/acme\/widget\/git\/(commits|trees|blobs)\//.test(url.pathname)) return objects(url, init)!;
 		// No closed PR here carries the queue's landing comment.
 		if (
 			/^\/repos\/(acme|upstream)\/widget\/issues\/\d+\/comments$/.test(url.pathname) &&

@@ -10,6 +10,7 @@ import {
 	unrecordedOutcome,
 	unreviewedHigh,
 } from "../packages/core/src/github/review-trust";
+import { commit, gitRoutes, repository } from "./git-history";
 import { git, quest, setup, write } from "./review-fakes";
 import { OVERRIDDEN, moveBase, onGitHub, riskFile } from "./review-shared";
 import { A, B, MERGE_BASE, pr, reviewStatus, setup as statusSetup } from "./status-fakes";
@@ -270,6 +271,35 @@ describe("the land gate's trust", () => {
 			[B]: reviewStatus("FAILURE", "Risk high, risk file none: passed, carried from aaaaaaaaaaaa, unrecorded", B),
 		};
 		expect(await carriedReview(gate(posting), base, A, B)).toMatchObject({ attested: { tier: "high" } });
+	});
+
+	test("refuses a carry to a clean merge of the base into a commit whose round failed before the pass", async () => {
+		const dir = repository();
+		commit(dir, { "a.txt": "base\n" });
+		git(dir, "switch", "-q", "-c", "pr");
+		const a = commit(dir, { "b.txt": "ours\n" });
+		const b = commit(dir, { "b.txt": "ours, again\n" });
+		const from = git(dir, "merge-base", "main", b);
+		git(dir, "switch", "-q", "main");
+		commit(dir, { "c.txt": "theirs\n" });
+		git(dir, "switch", "-q", "pr");
+		git(dir, "merge", "-q", "--no-edit", "main");
+		const merged = git(dir, "rev-parse", "HEAD");
+		const status = (state: string, description: string, sha: string) => ({
+			...reviewStatus(state, description, sha),
+			targetUrl: reviewTarget(pr, from, sha),
+		});
+		// B's round posts its findings first, then A's slower round passes.
+		const statuses = { [b]: status("FAILURE", open, b), [a]: status("SUCCESS", passing, a) };
+		const reader = () =>
+			new GitHubReader(
+				statusSetup([{ data: { repository: { object: null } } }], { statuses, git: gitRoutes(dir) }).deps,
+			);
+		expect(await carriedReview(reader(), base, a, merged)).toEqual({
+			refused: `the quest review status on ${b}, which governs ${merged}, is failure: ${open}`,
+		});
+		// The gate counts the same failure for the merge, which the pass of A does not outweigh.
+		expect(await unreviewedHigh(reader(), base, merged)).toContain(`the quest review status on ${b}`);
 	});
 
 	test("never lets a regeneration outrank the head's own review or a lower-tier parent's", async () => {
