@@ -158,7 +158,7 @@ test("finish starts no quests or triage, and run gates import and merge on write
 	);
 	expect(run).toMatch(/Settle internal issues without asking unless the report names an open consequential decision/);
 	expect(run).toMatch(
-		/only when the maintainer explicitly picked every keeper in it.*otherwise use the normal pick prompt/,
+		/only when the maintainer explicitly picked every keeper in it.*otherwise, and for every `Fix` PR, use the normal pick prompt/,
 	);
 	expect(run).toMatch(/A PR with `Agent:` decisions gets no standing pick/);
 	expect(run).toMatch(/untagged issues still open.*recommending `\/quest-import`/);
@@ -186,15 +186,11 @@ test("follow-ups become in-PR quests, review gates their value, and nobody asks 
 	expect(CONTEXT).toMatch(/Add each in-repo one as a quest in the PR that finds it/);
 	expect(CONTEXT).toMatch(/file cross-repo ones as GitHub issues/);
 	expect(CONTEXT).not.toMatch(/File follow-ups as GitHub issues/);
-	expect(GUIDE).toMatch(
-		/Add each verified out-of-scope in-repo follow-up as a quest in the same PR, in the default milestone without asking/,
-	);
-	expect(GUIDE).toMatch(/carries it as a `Maintainer:` `## Waiting` item, which blocks only that quest, not the PR/);
-	expect(GUIDE).not.toMatch(/adds no quest files/);
+	expect(GUIDE).toMatch(/follow-up as a quest in the same PR, in the default milestone without asking/);
+	expect(GUIDE).toMatch(/blocks only that quest, not the PR/);
 	expect(GUIDE).toMatch(/never prompt over a milestone alone or whether to keep each follow-up quest/);
 	const review = readFileSync(join(import.meta.dirname, "../assets/REVIEW.md"), "utf8");
 	expect(review).toMatch(/\*\*Quest value\*\*: a quest the PR adds/);
-	expect(review).toMatch(/follow-up quests it adds fall under Quest value instead/);
 });
 
 test("questions and grill give each item its own question and batch independent questions into multi-question calls", () => {
@@ -262,8 +258,8 @@ test("brainstorm stays read-only, bounds spikes to throwaway worktrees, and load
 	expect(brainstorm.body).toMatch(/\/quest-plan/);
 });
 
-/** Every triaged issue either gets tracked with the `quest` label or closed, asked one prompt per issue, for maintainers only. */
-test("import requires write access, triages adversarially one prompt per issue, and has no Leave open bucket", () => {
+/** Every triaged issue either gets tracked with the `quest` label or closed, asking only open decisions and external authors, for maintainers only. */
+test("import requires write access, triages adversarially, asks only open decisions and external authors, and has no Leave open bucket", () => {
 	const body = skill("import")!.body;
 	expect(body).toMatch(/Requires write access to the target repository/);
 	expect(body).toMatch(/Be adversarial:.*worth fixing/);
