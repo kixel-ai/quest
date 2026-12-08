@@ -23,7 +23,6 @@ Decided 2026-12-08 (maintainer, /quest-run): ✅ re-gate an already-`failed` tar
 
 - [dotfiles#730](https://github.com/kixel-ai/dotfiles/issues/730) - host-side disk exhaustion detection on the gate hosts
 - [Gate slot pool](/quest/m1/gate-slot-pool.md) - rewrites `quest gate`'s admission, separate from the bump launcher
-- [Worktree hygiene](/quest/m1/worktree-hygiene-bulk-start.md) - adds a worktree free-disk floor whose helper the preflight can reuse
 
 ## Closes
 
