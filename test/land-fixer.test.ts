@@ -927,4 +927,17 @@ describe("regeneratedFrom", () => {
 			not: `${merge} has 2 parents, so it is no regeneration of one`,
 		});
 	});
+
+	test("never replays a quest tree holding a link", () => {
+		const tree = Tree.committed();
+		const blob = git(tree.path, "hash-object", "-w", "--stdin");
+		git(tree.path, "update-index", "--add", "--cacheinfo", `120000,${blob},quest/m0/link.md`);
+		git(tree.path, "commit", "-qm", "link");
+		const parent = git(tree.path, "rev-parse", "HEAD");
+		git(tree.path, "commit", "-q", "--allow-empty", "-m", "empty");
+		const head = git(tree.path, "rev-parse", "HEAD");
+		expect(regeneratedFrom(tree.path, head)).toEqual({
+			not: `${parent} holds a link at quest/m0/link.md, which the replay never follows`,
+		});
+	});
 });

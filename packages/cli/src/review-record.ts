@@ -768,6 +768,8 @@ export interface Carry {
 	from: string;
 	mergeBase: string;
 	reason: string;
+	/** The risk file of the fetched base the floor was read against, as {@link riskFileId} names it. */
+	riskFile: string;
 	/** The least tier the edits since `from` hold `head` at, by paths alone, and why; null when they raise none. */
 	floor: { tier: Tier; reason: string } | null;
 }
@@ -817,6 +819,11 @@ export async function recordCarry(
 	);
 	if ("refused" in trusted) throw new Error(trusted.refused);
 	const { attested } = trusted;
+	// The floor read the fetched base's risk file, which must be the one the land gate holds the review to.
+	if (carry.riskFile !== attested.riskFile)
+		throw new Error(
+			`${carry.baseRef}'s risk file is ${carry.riskFile}, but ${pull.repository}'s ${pull.base} has ${attested.riskFile}; fetch it, then carry again`,
+		);
 	if (carry.floor !== null && riskier(carry.floor.tier, attested.tier))
 		throw new Error(
 			`the edits since ${carry.from} raise its ${attested.tier} tier to at least ${carry.floor.tier}, since ${carry.floor.reason}; review the head instead`,

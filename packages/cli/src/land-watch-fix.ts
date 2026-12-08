@@ -777,19 +777,19 @@ async function collect(
 		const what = job.merged
 			? `with ${job.base.ref} at ${job.base.sha} merged in by the quest merge driver`
 			: result.action === "fixed"
-				? `with the land fixer's fix (${fixerText(attribution)}): ${fixerText(result.reason)}${
-						job.regenerated === undefined
-							? ""
-							: `, which replays ${REGENERATIONS} on ${job.regenerated} byte for byte, so that commit's quest review covers it`
-					}`
+				? `with the land fixer's fix (${fixerText(attribution)}): ${fixerText(result.reason)}`
 				: result.agent === MERGER
 					? `unchanged, since its runner failed before any of its code ran: ${fixerText(result.failure ?? "")}`
 					: `unchanged, since the land fixer ${JUDGED[("cause" in result && result.cause) || "flaky"]}: ${fixerText(result.failure ?? ("reason" in result ? result.reason : ""))}`;
+		const carried =
+			job.regenerated === undefined
+				? ""
+				: `; ${head} replays ${REGENERATIONS} on ${job.regenerated} byte for byte, so that commit's quest review covers it`;
 		const how =
 			requeued === "armed"
 				? `armed auto-merge on this pull request at ${head}, so it joins the back of the merge queue once its required checks pass`
 				: `re-enqueued this pull request at ${head}, at the back of the merge queue`;
-		await post(github, plan, marked, `quest land watch: ${how}, ${what}.`, `requeued ${name}`, MERGER);
+		await post(github, plan, marked, `quest land watch: ${how}, ${what}${carried}.`, `requeued ${name}`, MERGER);
 		finish(path, job);
 		return [`requeued ${number} ${head}`];
 	};
@@ -929,18 +929,16 @@ async function collect(
 				job.requeuing = head;
 				save(path, job);
 			}
-			// Replayed only when the gate refuses the fix, so an ordinary requeue checks nothing out.
-			const regenerate =
-				result.action === "fixed"
-					? () => {
-							const replayed = regeneratedFrom(context.root, head);
-							if ("parent" in replayed) {
-								job.regenerated = replayed.parent;
-								save(path, job);
-							}
-							return replayed;
-						}
-					: undefined;
+			// Replayed only when the gate refuses the head, so an ordinary requeue checks nothing out; a head an earlier
+			// round regenerated is replayed again, since no status records it.
+			const regenerate = () => {
+				const replayed = regeneratedFrom(context.root, head);
+				if ("parent" in replayed) {
+					job.regenerated = replayed.parent;
+					save(path, job);
+				}
+				return replayed;
+			};
 			job.requeued = await requeue(github, entry.id, head, job.base.ref, job.dropped, queue, {
 				carried: carriedBy(state, number, head),
 				regenerate,

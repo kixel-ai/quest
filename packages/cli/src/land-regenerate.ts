@@ -29,6 +29,14 @@ function replay(root: string, head: string): { parent: string } | { not: string 
 	const [, ...parents] = git(root, ["rev-list", "--parents", "-n", "1", head]).split(" ");
 	if (parents.length !== 1) return { not: `${head} has ${parents.length} parents, so it is no regeneration of one` };
 	const parent = parents[0]!;
+	// The replay reads and writes the quest tree on the watcher's host, so a link there could reach past the worktree.
+	const linked = git(root, ["ls-tree", "-r", "-z", "--full-tree", parent, "--", "quest"])
+		.split("\0")
+		.find((line) => line.startsWith("120000 ") || line.startsWith("160000 "));
+	if (linked !== undefined)
+		return {
+			not: `${parent} holds a link at ${linked.slice(linked.indexOf("\t") + 1)}, which the replay never follows`,
+		};
 	const dir = mkdtempSync(join(tmpdir(), "quest-regenerate-"));
 	const tree = join(dir, "tree");
 	try {
