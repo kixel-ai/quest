@@ -2,7 +2,7 @@
 // schedule while the server deploys separately, so each tree's senders must post what the other tree's server parses.
 
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -76,8 +76,19 @@ export function skew(base: Wire, head: Wire): string[] {
 	];
 }
 
+/** A tree lacking a wire module, as when a change moves or deletes one: never a reason to skip the comparison. */
+export class MissingWireError extends Error {}
+
+function missingError(where: string, missing: string[]): MissingWireError {
+	return new MissingWireError(
+		`${where} lacks the wire module${missing.length > 1 ? "s" : ""} ${missing.join(" and ")}`,
+	);
+}
+
 /** Load the wire modules under `root`, a checkout or an extracted tree. */
 export async function load(root: string): Promise<Wire> {
+	const missing = [PARSERS_PATH, PAYLOADS_PATH].filter((path) => !existsSync(join(root, path)));
+	if (missing.length > 0) throw missingError(root, missing);
 	const [server, sender] = await Promise.all([
 		import(pathToFileURL(join(root, PARSERS_PATH)).href) as Promise<{
 			PARSERS: Record<string, Parse>;
@@ -98,21 +109,19 @@ function git(root: string, ...args: string[]): string {
 	return result.stdout;
 }
 
-/** Whether commit `sha` holds both wire modules. */
-export function hasWire(root: string, sha: string): boolean {
-	return git(root, "ls-tree", "--name-only", sha, "--", PARSERS_PATH, PAYLOADS_PATH).trim().split("\n").length === 2;
-}
-
 /**
  * Extract commit `sha`'s core package and wire modules into a new directory under `parent`, resolving its own core
  * as `@kixel-ai/quest-core` and every other package from `root`'s node_modules, which encloses `parent`. Returns the
- * tree and how to remove it.
+ * tree and how to remove it. Throws `MissingWireError` when the commit lacks a wire module.
  */
 export function extract(root: string, sha: string, parent: string): { dir: string; remove(): void } {
 	mkdirSync(parent, { recursive: true });
 	const dir = mkdtempSync(join(parent, `${sha.slice(0, 12)}-`));
 	const remove = () => rmSync(dir, { recursive: true, force: true });
 	try {
+		const held = git(root, "ls-tree", "--name-only", sha, "--", PARSERS_PATH, PAYLOADS_PATH).split("\n");
+		const missing = [PARSERS_PATH, PAYLOADS_PATH].filter((path) => !held.includes(path));
+		if (missing.length > 0) throw missingError(`commit ${sha.slice(0, 12)}`, missing);
 		const tar = join(dir, "tree.tar");
 		git(root, "archive", `--output=${tar}`, sha, "packages/core", PARSERS_PATH, PAYLOADS_PATH);
 		// Relative, since GNU tar reads a drive-letter path such as `D:\…` as a remote `host:path`.

@@ -2,7 +2,7 @@
 import { spawnSync } from "node:child_process";
 import { join, resolve } from "node:path";
 
-import { extract, hasWire, load, skew } from "./skew";
+import { extract, load, skew } from "./skew";
 
 const root = resolve(import.meta.dir, "../../..");
 // --all runs without QUEST_BASE, but a full check still compares against a base when it has one.
@@ -29,12 +29,6 @@ if (fork.status !== 0) {
 }
 
 const sha = fork.stdout.trim();
-// Only until the wire modules land: every later base has them.
-if (!hasWire(root, sha)) {
-	console.error(`check: ${base} (${sha.slice(0, 12)}) predates the wire modules; nothing to compare against`);
-	process.exit(0);
-}
-
 console.error(`check: checking the ingest wire against ${base} (${sha.slice(0, 12)})`);
 const old = extract(root, sha, join(root, ".tmp/server-skew"));
 try {
