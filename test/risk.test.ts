@@ -5,6 +5,8 @@ import {
 	ALWAYS_HIGH,
 	BUILT_IN_LOW,
 	codeSpan,
+	INSTRUCTIONS,
+	instructionPaths,
 	lowCovering,
 	lowPaths,
 	matches,
@@ -329,4 +331,29 @@ test("the review record's override and risk file read back", () => {
 	});
 	// A full SHA would read as the reviewed head, so the record names the file by 12 characters.
 	expect(recordedRisk(record(["- Classified: low by default", `- Risk file: ${"b".repeat(40)}`]))).toEqual(malformed);
+});
+
+test("agent instructions at any depth are held medium and never low, where ordinary docs are not", () => {
+	const instructions = [
+		"AGENTS.md",
+		"packages/cli/AGENTS.md",
+		"CLAUDE.md",
+		"REVIEW.md",
+		"assets/skills/quest-start/SKILL.md",
+		".claude/rules/prompting.md",
+		".claude/skills/x/notes.md",
+		".claude/agents/reviewer.md",
+		".claude/commands/go.md",
+		".agents/repo-rules/a.md",
+		"packages/web/.agents/rules/b.md",
+	];
+	const docs = ["README.md", "CONTRIBUTING.md", "docs/guide.md", ".claude/settings.json", "src/agents/run.ts"];
+	for (const pattern of INSTRUCTIONS) expect(patternError(pattern)).toBeNull();
+	expect(instructionPaths([...docs, ...instructions])).toEqual(instructions);
+	// A repository listing all Markdown as low still lands no instruction change on its tier alone.
+	const low = lowPaths(parseRiskFile("## Low\n\n- `**/*.md` - prose\n- `**` - anything\n"));
+	for (const path of instructions) expect(lowCovering(low, ALWAYS_HIGH, ["docs/a.md", path])).toBeNull();
+	expect(lowCovering(low, ALWAYS_HIGH, ["docs/guide.md"])).not.toBeNull();
+	// Nor does a rename out of an instruction path.
+	expect(lowCovering(low, ALWAYS_HIGH, ["AGENTS.md", "docs/old-agents.md"])).toBeNull();
 });

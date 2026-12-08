@@ -493,12 +493,13 @@ quest rm -r quest/m1/drain
 
 `mv` rewrites every root-absolute link to the moved path, and to everything
 under a moved epic. `rm` drops each `Required`, `Related`, or `Closes` entry
-that links to what it deleted, and the heading if that was the last entry.
+that links to what it deleted, and the heading if that was the last entry,
+and turns any other link to it, such as one in prose, into its plain text.
 It also drops every `Required` link to a finished milestone, including one it
 just finished, and every epic's `Required` link to a quest in its own folder.
 Both stage the change, except edits to untracked drafts, print one line per
 file (`R from -> to`, `D path`, or `M path`), and report on stderr any other
-mention of the path, such as prose or files outside `quest/`, without editing
+mention of the path, such as plain text or files outside `quest/`, without editing
 it. They run `quest check` on the result and exit 1 if it fails, for example
 when a quest moved into a folder with no README.
 
@@ -560,13 +561,14 @@ finished, which `quest check` then flags. `quest check --fix` drops every
 `Required`, `Related`, or `Closes` entry linking to a quest deleted in the
 history of `HEAD`, and of `MERGE_HEAD` during a merge, that the working tree
 lacks, and every epic's `Required` entry naming a quest in its own folder,
-which the epic already waits for, and prints `M path` for each edited
-document. That part also migrates a tree from before epics stopped listing
+which the epic already waits for, turns any other link to such a deleted
+quest, such as one in prose, into its plain text, and prints `M path` for each
+edited document. That part also migrates a tree from before epics stopped listing
 their children. It then promotes a section heading written below `##` to `##`
 where nothing but its own content follows it before the next `##` heading, and
 no `##` section of that name exists. It leaves the edits unstaged and refuses
 while a quest file has unresolved conflicts. A quest moved rather than deleted,
-a link that never named a quest, a link in prose, and any other misleveled
+a link that never named a quest, and any other misleveled
 heading stay for `quest check` to report.
 
 ## Wait for pull request activity
@@ -1097,6 +1099,12 @@ its PR still waits as the queue dropped it:
   in the daemon's private repository. A clean
   merge needs no fixer: the watcher lease-pushes it to the PR branch, records
   it in the PR body's Review, and re-enqueues it.
+- A failed build whose log names a dangling quest link (`link does not
+  resolve: /quest/...`) is first merged with the base it was built on the same
+  way. When that merge drops a link to a quest the base finished and leaves no
+  link dangling, it goes back like a clean conflict merge, with no fixer;
+  otherwise the fixer takes it, and the merge is retried only once the base
+  moves.
 - Otherwise the [fixer](#the-land-fixer) runs in the background: a
   credential-free wrapper, given the failure log and the PR's number, with the
   dropped head on `pr-<n>`, starting from the base the `merge_group` build
@@ -1296,10 +1304,13 @@ conflict in `flake.nix` the fixer resolved: those never land automatically.
 
 Every base the watcher merges into a PR head, for a conflict's clean merge or an
 own-queue build, drops each `Required`, `Related`, or `Closes` entry linking to
-a quest the base deleted since the PR branched, as `quest rm` would have. The PR
-wrote that link while the quest was open, so the base finishing it is no fault
-of the PR's. A quest the base moved is a rename, not a deletion, and a link in
-prose stays.
+a quest the base deleted since the PR branched, and turns any other link to it
+into its plain text, as `quest rm` would have. The PR wrote that link while the
+quest was open, so the base finishing it is no fault of the PR's. A quest the
+base moved is a rename, not a deletion. A build GitHub's queue failed with
+`link does not resolve` in its log gets the same merge of the base it was built
+on before any fixer: when that merge edits a link and leaves none dangling, the
+merged head goes back to the queue with no fixer round.
 
 The App key stays on the host, in `$CREDENTIALS_DIRECTORY/github-app-key` or a
 file named by `QUEST_LAND_KEY`, never in argv, where `/proc` would show it. Remote fetches and `ls-remote` use a separate repository-scoped installation
@@ -1388,6 +1399,13 @@ handbacks follow as on GitHub's queue. A re-enqueue arms auto-merge again,
 pinned to the head, which puts the PR at the back. A writer's push, a person
 disarming auto-merge, or a hold ends a build in progress. The drop is recorded
 before any of its steps, so a restart finishes it.
+
+A build whose push nothing reported on within 5 minutes, neither a GitHub
+Actions workflow run nor any required check or status, is pushed again as a fresh merge with a full `--timeout`, up to 2 times, apart
+from the pick's attempts and recorded in `queue.json` across restarts. After
+that the watcher warns and its `quest queue` check reports the stall, holding
+the pick rather than dropping it to the land fixer; a run that starts later gets
+a full `--timeout` from then. A failed read of the runs never counts as lost.
 
 Each pick carries an informational `quest queue` check run, never a required
 context: its position, the build in progress with a link to its run, and the
@@ -2928,7 +2946,12 @@ agents start a quest's work with no person reading it first, so a plan that
 lands unreviewed cascades into everything built from it. The classifier is
 told which plans it adds and may answer only `medium` or `high`. A change
 that only removes plan text, such as finishing a quest or dropping a link,
-keeps the tier the rest of the diff earns. `RISK.md` is optional: a base with
+keeps the tier the rest of the diff earns. Likewise, any change to agent
+instructions (`AGENTS.md`, `CLAUDE.md`, `REVIEW.md`, or `SKILL.md` at any depth,
+or anything under a `.claude/` or `.agents/` `rules`, `repo-rules`, `skills`,
+`agents`, or `commands` directory), a deletion or either side of a rename
+included, is at least `medium`, since agents load them in every later session,
+and no `## Low` pattern lets it land on its tier alone. `RISK.md` is optional: a base with
 none classifies a change as an empty one would, by the always-high paths and
 the classifier's own scale.
 
@@ -2959,8 +2982,8 @@ for a change that only removes or cuts plans, since one adding to them is never
 low. A low pattern names a whole path, so `**/*.md` never covers
 `notes.md/run.ts`, and covers a directory's contents only when it ends in `/`
 or `/**`. No path `RISK.md`, under `.github/`, or a `CODEOWNERS` GitHub reads
-(at the root or in `docs/`), whose rules and workflows decide what merges, nor
-any path held high, is ever low, and neither is a change adding to plans,
+(at the root or in `docs/`), whose rules and workflows decide what merges, no
+agent-instruction path, nor any path held high, is ever low, and neither is a change adding to plans,
 whatever tier an override records: only a removed plan, or one GitHub counts as
 cutting lines and adding none, adds nothing. Any other
 head waits for the maintainer's pick, dependency and pin bumps included. The

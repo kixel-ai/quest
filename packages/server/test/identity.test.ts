@@ -57,7 +57,7 @@ let culprits: ReturnType<typeof lookups>;
 beforeAll(async () => {
 	server = await startClickHouse();
 	db = { ...server.admin, database: DATABASE };
-	await migrate(server.admin, "reader");
+	await server.phase("migrate", () => migrate(server.admin, "reader"));
 	culprits = lookups(db, async (repository, number) => {
 		culpritReads.push(`${repository}#${number}`);
 		return { number, merged_at: null, body: "" };

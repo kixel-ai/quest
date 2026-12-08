@@ -13,6 +13,7 @@ import {
 	utimesSync,
 	writeFileSync,
 } from "node:fs";
+import { type AddressInfo, createServer } from "node:net";
 import { delimiter, join } from "node:path";
 import { beforeEach, expect, test, vi } from "bun:test";
 
@@ -123,6 +124,8 @@ if (process.env.FAKE_MODE === "limit-reply") {
 		process.exit(143);
 	});
 	setInterval(() => {}, 1000);
+	// Logged and able to take SIGTERM: tell the test waiting on it (see \`sleeping\`).
+	const ready = require("node:net").connect(Number(process.env.FAKE_READY), "127.0.0.1", () => ready.end());
 } else {
 	result({ is_error: false, result: "done", total_cost_usd: 0.25 });
 }
@@ -320,6 +323,29 @@ async function managed() {
 	const record = await worktrees.create(s.worktree, "agent", 10_000_000, "HEAD", ["cache"]);
 	s.worktree = record.path;
 	return { ...s, worktrees, record };
+}
+
+/**
+ * Set FAKE_MODE=sleep, returning a promise that resolves once the fake agent CLI has logged its call and handles
+ * SIGTERM, by which point its launch has claimed its record. The fake connects back to say so, since a wall-clock
+ * poll on a child's startup fails on a loaded host.
+ */
+async function sleeping(): Promise<{ ready: Promise<void> }> {
+	const server = createServer();
+	onTestEnd(() => new Promise<void>((resolve) => server.close(() => resolve())));
+	const ready = new Promise<void>((resolve) =>
+		server.once("connection", (socket) => {
+			socket.destroy();
+			resolve();
+		}),
+	);
+	await new Promise<void>((resolve, reject) => {
+		server.once("error", reject);
+		server.listen(0, "127.0.0.1", resolve);
+	});
+	stubEnv("FAKE_MODE", "sleep");
+	stubEnv("FAKE_READY", String((server.address() as AddressInfo).port));
+	return { ready };
 }
 
 async function quest(...args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
@@ -691,13 +717,12 @@ posix("codex starts below a nested quest root in its registered checkout", async
 
 test("stop ends a live agent, which reports it as stopped", async () => {
 	const s = setup();
-	stubEnv("FAKE_MODE", "sleep");
+	const { ready } = await sleeping();
 	const running = turn("agent", "start", ...launch("claude"), s.worktree, "go");
 	const records = join(spawnDirectory(join(s.runtime, "quest", "agent"), s.worktree), "agents");
-	await waitFor(() => {
-		expect(readdirSync(records)).toHaveLength(1);
-		expect(s.calls()).toHaveLength(1);
-	});
+	await ready;
+	expect(readdirSync(records)).toHaveLength(1);
+	expect(s.calls()).toHaveLength(1);
 
 	// A second agent in the same worktree is refused while the first runs.
 	const second = await turn("agent", "start", ...launch("claude"), s.worktree, "again");
@@ -719,10 +744,10 @@ test("stop ends a live agent, which reports it as stopped", async () => {
 
 test("stop --all ends every agent in the repository and deletes the spawn's state", async () => {
 	const s = setup();
-	stubEnv("FAKE_MODE", "sleep");
+	const { ready } = await sleeping();
 	const running = turn("agent", "start", ...launch("claude"), s.worktree, "go");
 	const dir = spawnDirectory(join(s.runtime, "quest", "agent"), s.worktree);
-	await waitFor(() => expect(s.calls()).toHaveLength(1));
+	await ready;
 	const stopped = await quest("--root", s.worktree, "agent", "stop", "--all");
 	expect(stopped.code).toBe(0);
 	expect(stopped.stdout).toMatch(/^stopped .* session \S+\n$/);
@@ -740,14 +765,14 @@ test("stop --all ends every agent in the repository and deletes the spawn's stat
 
 test("concurrent launches in one worktree run only one agent", async () => {
 	const s = setup();
-	stubEnv("FAKE_MODE", "sleep");
+	const { ready } = await sleeping();
 	const first = turn("agent", "start", ...launch("claude"), s.worktree, "one");
 	const second = turn("agent", "start", ...launch("claude"), s.worktree, "two");
 	// The refused launch returns first; the other runs until stopped.
 	const refused = await Promise.race([first, second]);
 	expect(refused.code).toBe(1);
 	expect(refused.stderr).toContain("an agent is already running");
-	await waitFor(() => expect(s.calls()).toHaveLength(1));
+	await ready;
 	expect((await quest("agent", "stop", s.worktree)).code).toBe(0);
 	const results = await Promise.all([first, second]);
 	expect(results.filter((result) => result.stdout.endsWith("outcome stopped\n"))).toHaveLength(1);
@@ -816,9 +841,9 @@ test("stop ends a turn still queued for admission, and wait reports it stopped",
 
 test("a wait follows its turn after the next launch retires it", async () => {
 	const s = setup();
-	stubEnv("FAKE_MODE", "sleep");
+	const { ready } = await sleeping();
 	expect((await quest("agent", "start", ...launch("claude"), s.worktree, "one")).code).toBe(0);
-	await waitFor(() => expect(s.calls()).toHaveLength(1));
+	await ready;
 	const first = quest("agent", "wait", s.worktree);
 	expect((await quest("agent", "stop", s.worktree)).code).toBe(0);
 	stubEnv("FAKE_MODE", "");

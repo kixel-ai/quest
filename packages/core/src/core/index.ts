@@ -69,6 +69,8 @@ export {
 	heldHigh,
 	highHits,
 	highReason,
+	INSTRUCTIONS,
+	instructionPaths,
 	matches,
 	PLANS,
 	parseRiskFile,
@@ -100,7 +102,7 @@ export {
 export { type Moved, type Source, move, promote, relocate, remove } from "./edit";
 export { comparePaths, normalize } from "./path";
 export { type Blocker, blockers, label, lookup, parked, ready, renderBlocker } from "./ready";
-export { type Finding, ROOT, check, formatFinding } from "./rules";
+export { DANGLING, type Finding, ROOT, check, formatFinding } from "./rules";
 export { issueOwners, issueReferences } from "./issues";
 export {
 	type CheckedWait,

@@ -1,7 +1,7 @@
 // `quest land watch` against a fake of the GitHub records it reads: merge queue events and `merge_group` builds.
 
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as pause } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -1420,8 +1420,12 @@ function upstream() {
 	const hub = join(dir, "github");
 	const origin = initRepository(join(hub, "upstream", "project.git"), { bare: true });
 	const work = initRepository(join(dir, "work"));
-	const commit = (files: Record<string, string>, message: string) => {
+	const commit = (files: Record<string, string | null>, message: string) => {
 		for (const [path, content] of Object.entries(files)) {
+			if (content === null) {
+				rmSync(join(work, path));
+				continue;
+			}
 			mkdirSync(join(work, path, ".."), { recursive: true });
 			writeFileSync(join(work, path), content);
 		}
@@ -1476,8 +1480,8 @@ function upstream() {
 			git(work, "push", "--quiet", origin, `${head}:refs/heads/branch-${number}`);
 			return head;
 		},
-		/** Land something else on main. Returns the new base. */
-		advance(files: Record<string, string>): string {
+		/** Land something else on main, deleting each file given as `null`. Returns the new base. */
+		advance(files: Record<string, string | null>): string {
 			git(work, "checkout", "--quiet", "-B", "main", main());
 			const head = commit(files, "advance main");
 			git(work, "push", "--quiet", origin, "HEAD:refs/heads/main");
@@ -2061,6 +2065,64 @@ printf '[{"number":%s,"action":"fixed","head":"%s","reason":"preserve both confl
 		expect(await watchPass(REPOSITORY, { state }, deps(github), context)).toEqual([`enqueued 3 ${merged()}`]);
 		expect(github.mutations.at(-1)).toBe(`enqueuePullRequest 3 ${merged()}`);
 	});
+
+	// GitHub's queue merges a PR cleanly onto a base that finished a quest it links, so only `quest check` fails.
+	for (const dangling of ["finished", "mistyped", "both"] as const) {
+		test(`a failed build's dangling link to a ${dangling} quest ${dangling === "finished" ? "is dropped by merging its base, with no fixer" : "goes to the fixer"}`, async () => {
+			const { repo, state, fix, context } = setup();
+			const target = dangling === "mistyped" ? "nope" : "a";
+			const head = repo.pull(5, {
+				"quest/m0/b.md": `# [S] B\n\n## Goal\n\nB, after [A](/quest/m0/${target}.md)${dangling === "both" ? " and [N](/quest/m0/nope.md)" : ""}.\n`,
+			});
+			const built = repo.advance({
+				"quest/m0/a.md": null,
+				"quest/m0/launch.md": "# [S] Launch\n\n## Goal\n\nLaunch.\n",
+			});
+			const run = failedRun(5, at(3), built);
+			run.jobs[3].log = `2026-11-01T12:03:00.1234567Z quest check\n2026-11-01T12:04:00.1234567Z quest/m0/b.md:5: link does not resolve: /quest/m0/${target}.md\n`;
+			const github = {
+				...world(
+					[
+						{
+							number: 5,
+							head,
+							enqueues: [{ createdAt: at(1), actor: "maintainer" }],
+							removals: [
+								{
+									id: "R5",
+									createdAt: at(5),
+									reason: "failed_checks",
+									actor: "github-merge-queue",
+									before: head,
+								},
+							],
+						},
+					],
+					[run],
+				),
+				origin: repo.origin,
+			};
+			github.now = Date.parse(at(6));
+			fix.round(5, flakyScript);
+			const merged = () => git(repo.origin, "rev-parse", "refs/heads/branch-5");
+			const out = await watchPass(REPOSITORY, { state }, deps(github), context);
+			if (dangling !== "finished") {
+				// The base's merge leaves a link dangling, so the fixer gets the build, and the merge waits for the base to move.
+				expect(out).toEqual(["removed 5 failed_checks fix", "fixing 5"]);
+				expect(readRemoval(state, 5)!.unmerged).toBe(built);
+				await exited(state);
+				return;
+			}
+			expect(out).toEqual(["removed 5 failed_checks fix", `merged 5 ${merged()}`, `requeued 5 ${merged()}`]);
+			expect(fix.calls()).toEqual([]);
+			expect(git(repo.origin, "show", `${merged()}:quest/m0/b.md`)).toBe("# [S] B\n\n## Goal\n\nB, after A.");
+			expect(git(repo.origin, "rev-parse", `${merged()}^1`, `${merged()}^2`).split("\n")).toEqual([head, built]);
+			expect(github.comments[5].at(-1)!.body).toContain(
+				`with main at ${built} merged in by the quest merge driver`,
+			);
+			expect(history(state, 5)!.rounds).toMatchObject([{ outcome: "merged" }]);
+		});
+	}
 
 	test("a Dependabot pick by the App is fixed like any other, until it is flaky three times in a row", async () => {
 		const { repo, state, fix, context } = setup();
