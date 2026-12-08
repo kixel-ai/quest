@@ -12,7 +12,15 @@ import {
 	shifted,
 	weaker,
 } from "../packages/cli/src/models";
-import { SIZES, type Size, REFERENCE_LINE, type ReviewUpload, TIERS, parseReviews } from "../packages/core/src/core";
+import {
+	SIZES,
+	type Size,
+	REFERENCE_LINE,
+	type ReviewUpload,
+	TIERS,
+	parseForgeAnswer,
+	parseReviews,
+} from "../packages/core/src/core";
 import { ReviewOutageError, authored, pickReviewer, review } from "../packages/cli/src/review";
 import {
 	CLAUDE_LOGGED_OUT,
@@ -251,6 +259,58 @@ test("review levels move the size by risk, and their ladders fill seats left to 
 	// An advisor's acceptance is no outcome: advice is the maintainer's to pick from.
 	const advised = { ...thirdPayload, runs: [{ ...thirdPayload.runs[0]!, outcome: "findings accepted by advisor" }] };
 	expect(() => parseReviews(advised)).toThrow();
+});
+
+test("a carried run holds no review of its own, on the post and in the hosted reviews page", () => {
+	const A = "a".repeat(40);
+	const B = "b".repeat(40);
+	const carried = {
+		repository: "acme/widget",
+		number: 7,
+		head: B,
+		base: { ref: "main", sha: "c".repeat(40) },
+		risk: { tier: "medium", reason: `carried from ${A}`, classified: "medium", classifier: null, riskFile: "none" },
+		outcome: "passed",
+		rounds: [],
+		carried: { from: A, reason: "typo" },
+	};
+	const post = (fields: Record<string, unknown>) => ({
+		repositoryId: 1,
+		runs: [{ ...carried, ...fields }],
+		outcomes: [],
+	});
+	expect(parseReviews(post({}))).toEqual(post({}));
+	const round = {
+		harness: "codex",
+		model: "gpt",
+		effort: "high",
+		seat: "pick",
+		session: "s",
+		round: 1,
+		score: 10,
+		rationale: "ok",
+		findings: [],
+	};
+	expect(() => parseReviews(post({ rounds: [round] }))).toThrow("a carried run holds rounds");
+	expect(() => parseReviews(post({ disputes: [] }))).toThrow("a carried run holds disputes");
+	expect(() => parseReviews(post({ level: "M" }))).toThrow("a carried run names a review level");
+	expect(() => parseReviews(post({ outcome: "findings open" }))).toThrow("a carried run has findings open");
+	expect(() => parseReviews(post({ carried: { from: B, reason: "typo" } }))).toThrow("a run carries its own head");
+	expect(() => parseReviews(post({ carried: { from: A } }))).toThrow();
+	expect(() => parseReviews(post({ outcome: "passed with no local reviewer" }))).toThrow(
+		"only a low head passes with no local reviewer",
+	);
+	// Without its carry, the same run is a reviewed one, which passes with no local reviewer only when no seat ran.
+	const { carried: _, ...reviewed } = carried;
+	expect(() => parseReviews({ repositoryId: 1, runs: [reviewed], outcomes: [] })).toThrow("no gating seat ran");
+
+	const page = (run: object) => ({
+		value: { pulls: [{ number: 7, runs: [run], outcomes: [] }], next: null },
+		asOf: null,
+	});
+	expect(parseForgeAnswer("reviews", page(carried)).value.pulls[0]!.runs).toEqual([carried]);
+	expect(() => parseForgeAnswer("reviews", page({ ...carried, rounds: [round] }))).toThrow("a carried run");
+	expect(() => parseForgeAnswer("reviews", page({ ...carried, outcome: "findings open" }))).toThrow("a carried run");
 });
 
 fakes("a quest branch is reviewed at its quest's size on the base, which its own change cannot lower", async () => {
