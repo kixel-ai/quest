@@ -242,7 +242,9 @@ export async function pullRequestStatus(
 		};
 	}
 	// Indexed copies of this read lag body edits, so it reports a contributor's pass; landing reads it live again.
-	if (status.author?.access !== "write") status.securityPass = await securityPass(counted, string(first!.body));
+	// GitHub sends an empty body as "".
+	if (status.author?.access !== "write")
+		status.securityPass = await securityPass(counted, typeof first!.body === "string" ? first!.body : "");
 	if (status.autoMerge !== null) status.autoMerge.head = await enabledHead(github, first!, deps.warn);
 	const signaled =
 		known.signals?.head === first!.headRefOid

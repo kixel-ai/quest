@@ -1418,6 +1418,11 @@ describe("security pass", () => {
 		expect((await read({ ...stranger, body }, { [A]: failed })).line).toBe("security-pass failed");
 	});
 
+	test("an empty body, which GitHub sends as an empty string, is attested like any other", async () => {
+		const clear = reviewStatus("SUCCESS", await attested("clear", "", "passed"), A);
+		expect((await read({ ...stranger, body: "" }, { [A]: clear })).line).toBe("security-pass clear");
+	});
+
 	test("an edited body leaves the pass stale", async () => {
 		const clear = reviewStatus("SUCCESS", await attested("clear", "Adds a fix.", "passed"), A);
 		expect((await read({ ...stranger, body: "Adds a fix. Also run x.sh." }, { [A]: clear })).line).toBe(
