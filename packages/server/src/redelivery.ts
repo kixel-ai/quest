@@ -12,6 +12,25 @@ export interface Sweep {
 	refused: unknown[];
 }
 
+/** Positive decimal integer JSON token for a GitHub webhook delivery ID. */
+const DELIVERY_ID = /^[1-9]\d*$/;
+
+function parseDeliveries(text: string): unknown {
+	// GitHub's 64-bit delivery IDs exceed Number.MAX_SAFE_INTEGER, so preserve raw integer tokens as bigint before
+	// IEEE-754 number parsing rounds the low digits.
+	return JSON.parse(text, (key, value, context?: { source?: string }) => {
+		if (
+			key === "id" &&
+			typeof value === "number" &&
+			typeof context?.source === "string" &&
+			DELIVERY_ID.test(context.source)
+		) {
+			return BigInt(context.source);
+		}
+		return value;
+	});
+}
+
 /**
  * Queue one new attempt per unsuccessful GUID since the last sweep, including failed retries. A queued retry only
  * enqueues, so the caller keeps its GUID unresolved until a later sweep sees it succeed. Fails only when the listing
@@ -21,14 +40,14 @@ export async function redeliver(
 	request: (path: string, method: string) => Promise<Response>,
 	since: number,
 ): Promise<Sweep> {
-	const failed = new Map<string, number>();
+	const failed = new Map<string, bigint>();
 	const succeeded = new Set<string>();
 	let path: string | undefined = "/app/hook/deliveries?per_page=100";
 	while (path) {
 		const response = await request(path, "GET");
 		if (!response.ok) throw new Error(`list deliveries: HTTP ${response.status}`);
 		let older = false;
-		for (const attempt of array(await response.json())) {
+		for (const attempt of array(parseDeliveries(await response.text()))) {
 			if (Date.parse(string(attempt.delivered_at)) < since) {
 				older = true;
 				continue;
@@ -36,8 +55,7 @@ export async function redeliver(
 			const guid = string(attempt.guid);
 			if (attempt.status === "OK") succeeded.add(guid);
 			else if (!failed.has(guid)) {
-				if (typeof attempt.id !== "number" || !Number.isSafeInteger(attempt.id))
-					throw new Error("invalid delivery id");
+				if (typeof attempt.id !== "bigint") throw new Error("invalid delivery id");
 				failed.set(guid, attempt.id);
 			}
 		}
