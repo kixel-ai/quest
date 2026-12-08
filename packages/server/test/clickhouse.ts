@@ -79,13 +79,16 @@ export async function startClickHouse(): Promise<TestServer> {
 	// The admin user the server's migrations run as: DDL and access management, from loopback only. Its profile skips
 	// the fsync after each table's metadata write, which a throwaway server never needs: the suites' setup makes
 	// thousands, and in a disk-backed temp directory on a busy shared filesystem each waits on the journal, long enough
-	// to run a file's setup past its hook timeout.
+	// to run a file's setup past its hook timeout. It also runs each query on one thread: by
+	// default a query fans out to every core, which on these tiny tables only contends, and the migrations alone then
+	// spent 40s of CPU (39s of wall time on one free core) where one thread spends 3s.
 	writeFileSync(
 		join(dir, "users.yaml"),
 		[
 			"profiles:",
 			"  default:",
 			"    fsync_metadata: 0",
+			"    max_threads: 1",
 			"users:",
 			"  default:",
 			'    password: ""',

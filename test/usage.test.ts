@@ -2420,4 +2420,69 @@ exec sh -c "$*"
 		]);
 		expect(quest.pulls[0]!.review.map((r) => r.score)).toEqual([9, 8, null, null]);
 	});
+
+	test("marks an armed PR's merged spend as a lower bound when its writer harness has no writing session", async () => {
+		const body = [
+			"## Models",
+			"",
+			"- Size: L",
+			"- Implementer: Antigravity, gemini-4-neon, high (arm B, cohort l-neon-writer)",
+			"",
+			"## Review",
+			"",
+			"Rewritten by `quest review` after each round.",
+			"",
+			"- Reviewer: Codex, gpt-6.2-sol, xhigh effort",
+			"- Score: 9/10, `Ok.`",
+			"- Rounds: 1; first round 0; findings 0: fixed 0, refuted 0, open 0",
+		].join("\n");
+		const merged = pr(50, "quest/m0/neon-arm", body, "2026-11-06T00:00:00Z", {
+			merged_at: "2026-11-07T00:00:00Z",
+			closed_at: "2026-11-07T00:00:00Z",
+		});
+		const review = exported(THREAD, "gpt-6.2-sol", "xhigh", 2, {
+			review: true,
+			branches: [{ name: "quest/m0/neon-arm", first: "2026-11-06T12:00:00Z", last: "2026-11-06T12:05:00Z" }],
+			start: "2026-11-06T12:00:00Z",
+			end: "2026-11-06T12:05:00Z",
+		});
+		const { root, deps, sessions } = setup({ pulls: [merged], sessions: [review] });
+		const missingWriter = await usage(root, { since: "2026-11-05" }, deps(sessions));
+		expect(missingWriter.arms).toMatchObject([
+			{
+				cohort: "l-neon-writer",
+				size: "L",
+				arm: "B",
+				harness: "Antigravity",
+				model: "gemini-4-neon",
+				mergedSpend: { pulls: 1, cost: 2, complete: false },
+			},
+		]);
+		expect(usageLines(missingWriter).join("\n")).toContain("~$2.00 or more per merged PR incl. fixes over 1/1");
+
+		// Once an agy writing session is recorded for that branch, the merged cost is complete.
+		const dir = join(root, ".git", "quest", "agent-agy");
+		mkdirSync(dir, { recursive: true });
+		writeFileSync(
+			join(dir, "conv-1.json"),
+			JSON.stringify({
+				session: "conv-1",
+				cwd: root,
+				start: Date.parse("2026-11-06T10:00:00Z"),
+				branch: "quest/m0/neon-arm",
+				untracked: {
+					model: "gemini-4-neon",
+					effort: "high",
+					input: 1_000_000,
+					cached: 0,
+					output: 100_000,
+					end: Date.parse("2026-11-06T11:00:00Z"),
+				},
+			}),
+		);
+		const withWriter = await usage(root, { since: "2026-11-05" }, deps(sessions));
+		expect(withWriter.arms[0]!.mergedSpend.complete).toBe(true);
+		expect(withWriter.arms[0]!.mergedSpend.cost).toBeCloseTo(6.5, 5);
+		expect(usageLines(withWriter).join("\n")).toContain("~$6.50 per merged PR incl. fixes over 1/1");
+	});
 });

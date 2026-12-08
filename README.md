@@ -323,12 +323,13 @@ body.
 
 `quest waiting` lists every item from both, the maintainer's first, then by
 milestone and the same downstream impact `quest unblocked` counts; a draft
-ranks as the quest its branch carries. Each line gives the dependents, whether
-the quest is otherwise ready or still blocked, its path or the draft's URL, and
+ranks as the quest its branch carries. Each line gives the dependents, the
+blocked quests the quest's own waits stall alone and jointly with other
+waits, whether the quest is otherwise ready or still blocked, its path or the draft's URL, and
 the item with a decision's choices; `--maintainer` keeps only the
 maintainer's, `--no-pc` drops the `Maintainer (PC):` ones for a session away
-from your computers, and `--json` prints `{path, pr, dependents, ready, waits,
-problems}` objects, `problems` listing a draft's malformed choice lists as
+from your computers, and `--json` prints `{path, pr, dependents, ready, gates, waits,
+problems}` objects, `gates` being `{alone, jointly}`, `problems` listing a draft's malformed choice lists as
 `{line, message}`. Each wait is `{line, party, kind, text}`: a decision adds `choices:
 [{label, description, recommended}]` and leaves its choice list out of `text`,
 and an action adds `pc`. A draft's item that names no party is the
@@ -337,7 +338,12 @@ malformed choice list reads as prose with a warning, keeping `pc: true`
 under `Maintainer (PC):` so `--no-pc` still drops it. Drafts come from
 the upstream's open PRs, found as for `unblocked --unclaimed`; without the
 remote, off GitHub, or when GitHub cannot be read, it lists the tree's items
-and warns that drafts were skipped. `/quest-run` walks you through them.
+and warns that drafts were skipped. `quest unblocked` names each such gating
+wait on stderr: a dependent counts when every quest behind its `## Required`
+links is ready but held back by a wait and it waits on nothing itself, so
+nobody can move it until those waits clear (the held quests may still have
+work of their own) unless its links relax to `## Related`. `/quest-run`
+walks you through them.
 
 `quest waiting --check` also flags stale references, reading each item's
 text (a decision's question, not its choices) and link destinations: GitHub PRs
@@ -421,17 +427,9 @@ A PR from a quest's branch must leave that quest accurate. `quest check --base
 <ref>` runs the usual check, then compares the working tree with its merge base
 with `<ref>`. When the branch is a quest's path without `.md` (an epic's is
 `quest/<path>/README`) and that quest exists at the merge base, the diff must
-delete or edit it. A branch under `quest/` also may not add a quest document
-(committed, staged, or untracked): file new work as a GitHub issue, and plan
-quests on `quest-plan/*` or `quest-import/*`. Moving a quest is no addition:
-each added quest pairs with a deleted one Git detects it renamed, as `quest mv`
-to a new name does, or else with a deleted one of the same file name (a README
-by its directory's name), whatever its content, as `quest mv` or rolling a
-recurring quest over to the next milestone does. A shipped audit's stub, named for the audit its `## Audit` names, as
-`quest init` plants it (with `--no-stubs`, any audit's, since the PR may ship
-the audit), a README in a new directory holding either, and a quest the base
-already has pass too. Any other branch passes. The branch defaults to the current one;
-`--branch <name>` names the PR's head branch instead:
+delete or edit it; it may also add follow-up quests. Any other branch passes.
+The branch defaults to the current one; `--branch <name>` names the PR's head
+branch instead:
 
 ```sh
 git fetch origin main
@@ -1498,7 +1496,16 @@ not pin yet, it opens or updates that target's one `quest-bump` PR as the App:
    moved past the bump's head gets a fresh bump onto it first, since the head
    could not land, and a gate the watcher's restart stopped runs again; a
    launcher that reports its own failure on descriptor 3 is logged and retried
-   rather than blamed on the bump. A target with no landed hook waits for its checks as without
+   rather than blamed on the bump. A run the host's disk stopped is the host's
+   fault too: one that failed (not timed out) with `No space left on device`
+   or `os error 28` in its log, or with the state directory's filesystem under
+   4 GiB free once its checkout is removed, one that left no exit status with
+   such a log line, and a launch put off
+   while that filesystem is short, leave the bump checking and gate the same
+   head again after a backoff of one pass, doubling, kept in `bump.json` across
+   restarts; the sixth such attempt in a row leaves the bump failed with a
+   comment naming the host fault. A head someone else pushed meanwhile ends the
+   wait with no verdict. A target with no landed hook waits for its checks as without
    `--gate`, unless its head reports no checks at all, which it comments on once
    and leaves for a maintainer.
 
@@ -1508,7 +1515,17 @@ records each target's last bump by the release it moved to, so a restart
 repeats nothing, a closed bump is not reopened for the same release, and a pass
 that runs before the base's release is tagged leaves that release to the next
 pass. A target's failure is logged
-and retried on the next pass without holding up the others. Each target gets
+and retried on the next pass without holding up the others.
+Once a failed bump's cause is fixed outside its branch, such as a gate host
+that ran out of disk getting room,
+`quest land regate <owner/repo> <pr> <sha>` from the watched repository's
+checkout gates it again on its exact head without a push. It leaves a request
+in the watcher's state directory, since the running watcher owns `bump.json`:
+`--state`, which a watcher under systemd's `StateDirectory` needs, or else as
+`quest land watch` resolves it in this shell, from `--base` or `origin/HEAD`.
+The next pass applies it only when that target's bump is failed for the
+current release on that PR and both its recorded head and the PR's live head
+are `<sha>`, and prints each request it applies or refuses, with why. Each target gets
 its own tokens: `contents: write`, `pull_requests: write`, `merge_queues:
 write`, and reads of `actions`, `administration`, `checks`, and `statuses` for its API
 calls, and `workflows: write` for a push whose diff from the branch's old head
@@ -2445,16 +2462,17 @@ tracked `[patch]` overrides; justify a Rust exception inline with
 ## Route work by size
 
 `quest` ranks the harnesses, models, and efforts that write work of each size,
-the same for every repository unless its `AGENTS.md` names others. Claude
-Code writes, and Codex's Sol stands behind it:
+the same for every repository unless its `AGENTS.md` names others. Claude Code
+writes first, with Antigravity's Neon high behind it on `L` and `XL` and Codex's
+Sol behind that:
 
 | Size | Writers, in order |
 |---|---|
 | XS | Claude Code `claude-sonnet-5-5` high, then Codex `gpt-6.2-sol` xhigh |
 | S | Claude Code `claude-opus-5-5` medium, then Codex `gpt-6.2-sol` high |
 | M | Claude Code `claude-opus-5-5` high, then Codex `gpt-6.2-sol` xhigh |
-| L | Claude Code `claude-opus-5-5` high, then Codex `gpt-6.2-sol` xhigh |
-| XL | Claude Code `claude-opus-5-5` xhigh, then Codex `gpt-6.2-sol` xhigh |
+| L | Claude Code `claude-opus-5-5` high, then Antigravity (`agy`) `gemini-4-neon` high, then Codex `gpt-6.2-sol` xhigh |
+| XL | Claude Code `claude-opus-5-5` xhigh, then Antigravity (`agy`) `gemini-4-neon` high, then Codex `gpt-6.2-sol` xhigh |
 
 `quest unblocked --json` lists each ready quest's model `role` (`code` by
 default, or `advice` for `## Audit` quests and quests with `## Role` naming
@@ -2465,12 +2483,15 @@ its usage limit: it releases a claim with no work and starts again, or records
 the handoff under the draft's `## Waiting` and continues it as an iterate in
 the same worktree.
 
-While a writer A/B runs, each armed size's `code` quests split 50/50 by path
+While writer A/B cohorts run, each enrolled size's `code` quests split by path
 hash between arm A (the table's first writer) and arm B; `quest unblocked --json`
-names `arm` and `cohort`, putting the arm's entry first in `models`. The
-`m-writer-effort` cohort runs only at M, with Claude Opus high in arm A and
-medium in arm B. Outside the cohort (and for `advice` quests), `arm` and
-`cohort` are `null`.
+names `arm` and `cohort`, putting the arm's entry first in `models`. Three
+single-size cohorts run: `m-writer-effort` splits `M` 50/50 between Claude Opus
+high (arm A) and medium (arm B), `l-neon-writer` splits `L` 75/25 between Opus
+high (arm A) and Antigravity `gemini-4-neon` high (arm B), and `xl-neon-writer`
+splits `XL` 75/25 between Opus xhigh (arm A) and Antigravity `gemini-4-neon`
+high (arm B). Outside a cohort (and for `advice` quests), `arm` and `cohort` are
+`null`.
 
 A `/quest-iterate` runs on its role and size's first entry that can run,
 whichever model wrote the PR, skipping a writer at its usage limit rather than
@@ -2495,7 +2516,7 @@ tries the model and effort that line records first, even after the PR is
 resized, and `quest usage` keeps the PR in that arm when a later writer
 continues it off the arm, counting it as `continued off the arm`;
 `--arm` with `--cohort` prints that arm's entry while its cohort runs, using
-the enrollment size for a cohort that enrolls only one size. It refuses an
+the cohort's enrollment size regardless of the `<size>` passed. It refuses an
 ended cohort.
 Plain output prints harness, model, and effort per line, tab-separated,
 and `--json` prints an array of `{harness, model, effort}` objects. The

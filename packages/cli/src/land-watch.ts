@@ -50,6 +50,7 @@ import {
 	type BumpConnection,
 	type BumpContext,
 	bumpPass,
+	freeSpace,
 	checkTools,
 	hostTools,
 	latestRelease,
@@ -1123,6 +1124,7 @@ export async function watch(
 					tools: hostTools(repository, options.state),
 					now: now.now,
 					gate: options.gate,
+					free: freeSpace,
 					connect: (target) => {
 						const key = `${target.owner}/${target.repo}`;
 						let connection = connections.get(key);

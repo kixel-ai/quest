@@ -34,6 +34,7 @@ import {
 	FINDERS,
 	type Finder,
 	size,
+	gating,
 	unblocked,
 	waiting,
 	waitLine,
@@ -88,15 +89,17 @@ import { LAND_CHECK } from "@kixel-ai/quest-core/github/land";
 import { audit } from "./audits";
 import { EFFORT_VARIABLE, EFFORTS, fix, FixerAgentError } from "./land-fix";
 import { watch, type WatchOptions } from "./land-watch";
+import { requestRegate } from "./land-bump";
+import { tryGit } from "./land";
+import { defaultState } from "./land-daemon";
 import { currentBranch, landed, landingCheck } from "./landed";
 import { type Report, fixHeadings, fixLinks, moveQuest, removeQuest } from "./move";
 import { BinaryFile, type ResolveOptions, resolveFile } from "./resolve";
 import {
-	ARMS,
 	ARM_NAMES,
 	type Arm,
 	CLASSIFIERS,
-	COHORT,
+	COHORTS,
 	DEFAULT_SIZE,
 	MODEL_ROLES,
 	type Model,
@@ -601,13 +604,12 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"With --base, also check that a PR from a quest's branch leaves that quest accurate. When the branch " +
 				"is a quest's path without .md (an epic's is quest/<path>/README) and that quest exists at the merge " +
 				"base with <ref>, the working tree must delete or edit it; a PR that finishes the quest deletes it, and " +
-				"one that leaves work rewrites it to what remains. A branch under quest/ also may not add a quest " +
-				"document beyond moving one or planting an audit's stub; any other branch adds no finding. Fetch <ref> " +
-				"first: a stale base can predate the quest and skip it.\n\n" +
+				"one that leaves work rewrites it to what remains; either may add follow-up quests. Any other branch " +
+				"adds no finding. Fetch <ref> first: a stale base can predate the quest and skip it.\n\n" +
 				"A repository's own check also compares its skill stubs, audit stubs, and opted-in managed configs with what " +
 				"this binary ships, reporting missing, outdated, or retired stubs and drifted or stale managed configs. " +
 				"--no-stubs skips those checks, " +
-				"accepts any audit name in ## Audit and ## Skipped audits and any audit's stub a quest branch adds, " +
+				"accepts any audit name in ## Audit and ## Skipped audits, " +
 				"for a binary built from a base that " +
 				"checks a PR whose stubs or configs follow the PR's own skills, audits, and templates, and also skips the quest.toml " +
 				"check below, since the PR's quest.toml may use a format that binary predates. It also reads the repository's RISK.md, if " +
@@ -633,7 +635,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		)
 		.option(
 			"--base <ref>",
-			"Also check the quest branch's diff from its merge base with this ref: it edits its quest and adds none",
+			"Also check the quest branch's diff from its merge base with this ref: it deletes or edits its quest",
 		)
 		.option("--branch <name>", "The PR's head branch, when it differs from the current branch (needs --base)")
 		.option(
@@ -656,8 +658,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			}
 			const tree = checkout(root(), warn);
 			const findings = check(tree.docs, tree.exists, { auditNames: options.stubs });
-			if (options.base !== undefined)
-				findings.push(...landed(root(), options.base, { branch: options.branch, stubs: options.stubs }));
+			if (options.base !== undefined) findings.push(...landed(root(), options.base, { branch: options.branch }));
 			// A tree nested in another checkout, such as an example, has no stubs, risk file, or quest.toml of its own.
 			// quest.toml applies at any checkout's root, as quest merge checks it, and outside any checkout, such as a
 			// flake's source in the Nix store.
@@ -773,7 +774,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"with a ## Waiting item on it or an epic above it (quest waiting lists those; quest start --cleared claims one whose " +
 				"outside waits have cleared). Counts exclude structural epic membership " +
 				"but include the quests an epic's ## Required holds back. Other prerequisites may remain for dependents. " +
-				"Invalid trees fail before printing a ranking. Prints a count and path per line; --json prints an " +
+				"Invalid trees fail before printing a ranking. Stderr names each quest or epic whose own ## Waiting section stalls " +
+				"blocked quests: those with no Parked item, future Scheduled date, or wait of their own or above them, whose every " +
+				"open Required quest is ready but held back by a wait, counted alone when that section holds all their waits and " +
+				"jointly with other waits otherwise. The held quest may still have work of its own once its waits clear. Prints a count and path per line; --json prints an " +
 				"ordered array of {path, dependents, hosts, size, role, arm, cohort, models} objects, where hosts lists the operating systems " +
 				"(linux, macos, windows) under the quest's ## Hosts, empty when it runs anywhere, role is the quest's model role " +
 				"(code by default, or advice from ## Role or ## Audit), and models ranks the {harness, model, effort} " +
@@ -819,6 +823,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 					return;
 				}
 				const show = (quests: RankedQuest[], docs: Doc[]) => {
+					for (const gate of gating(docs, today()))
+						warn(
+							`${gate.path}: its waits stall ${gate.alone} blocked quest(s) alone and ${gate.jointly} jointly with other waits; settle them, or ask whether those quests' ## Required links should become ## Related`,
+						);
 					const shown = quests.slice(0, options.limit);
 					if (options.json) {
 						const byPath = new Map(docs.map((doc) => [doc.path, doc]));
@@ -889,10 +897,11 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"holds a choice list, which needs Maintainer: to become a decision; a draft's section " +
 				"without items is one maintainer item holding its prose; a draft's malformed choice list reads as prose " +
 				"with a warning naming the PR and line, since quest check never reads PR bodies.\n\n" +
-				"Prints one line per item: dependents, ready or blocked (whether Required entries, a Parked item, or a " +
+				"Prints one line per item: dependents, the blocked quests the quest's own waits stall alone and " +
+				"jointly with other waits (as quest unblocked's stderr reports them), ready or blocked (whether Required entries, a Parked item, or a " +
 				"future Scheduled date remain), the quest's path or the draft's URL, and the item with its qualifier and a " +
 				"decision's choices. --json prints an ordered array of {path, pr, dependents, " +
-				"ready, waits, problems} objects, where pr is the draft's URL or null, path is the " +
+				"ready, gates, waits, problems} objects, where gates is {alone, jointly}, pr is the draft's URL or null, path is the " +
 				"quest, the quest a draft carries, or null, and problems lists a draft's malformed choice lists as " +
 				"{line, message}, empty for a quest, whose quest check rejects them. Each wait is {line, party, kind, text}, with party " +
 				"Maintainer for an action; a decision adds choices: [{label, description, recommended}], description " +
@@ -960,7 +969,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 						for (const wait of quest.waits) {
 							const marker = options.check ? `${evidenceColumn(wait.evidence)}\t` : "";
 							print(
-								`${quest.dependents}\t${quest.ready ? "ready" : "blocked"}\t${quest.pr ?? quest.path}\t${marker}${waitLine(wait)}`,
+								`${quest.dependents}\t${quest.gates.alone}\t${quest.gates.jointly}\t${quest.ready ? "ready" : "blocked"}\t${quest.pr ?? quest.path}\t${marker}${waitLine(wait)}`,
 							);
 						}
 					}
@@ -1385,7 +1394,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		)
 		.option(
 			"--gate <command>",
-			"With --bump, the credential-free launcher that runs a target's landed .githooks/pre-push on its bump when the target's base requires no check: run in a checkout of the bump with `base` and `origin/<default branch>` at the default branch, with Git's pre-push arguments (origin and the target's URL) and the branch-update record on stdin; exit 0 passes, any other status fails, 124 for its runtime limit",
+			"With --bump, the credential-free launcher that runs a target's landed .githooks/pre-push on its bump when the target's base requires no check: run in a checkout of the bump with `base` and `origin/<default branch>` at the default branch, with Git's pre-push arguments (origin and the target's URL) and the branch-update record on stdin; exit 0 passes, any other status fails, 124 for its runtime limit; a failure whose log says the disk is full, or with the state directory's filesystem under 4 GiB free, is the host's, retried on the same head with a backoff doubling from one pass, and the sixth in a row fails the bump",
 		)
 		.option(
 			"--refuse-forks",
@@ -1406,6 +1415,43 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 					return 1;
 				},
 			);
+		});
+	landCommand
+		.command("regate")
+		.description(
+			"Ask the `quest land watch --bump` daemon of this checkout's repository to run its gate again on a target's failed bump at its exact head, with no new push, such as once a gate host that ran out of disk has room. It leaves a request file in the watcher's state directory, which the watcher's next pass applies only when the target's bump is failed for the current release on <pr> and both its recorded head and the PR's live head are <sha>; it then retries the bump as `checking` with no host-fault attempts counted. The watcher deletes each request it applies or refuses and prints which, with why for a refusal.",
+		)
+		.argument("<repository>", "Target repository, as owner/repo", (value: string) => {
+			const [owner, repo, ...rest] = value.split("/");
+			if (!owner || !repo || rest.length > 0) throw new InvalidArgumentError("expected owner/repo");
+			return { owner, repo };
+		})
+		.argument("<pr>", "The target's bump PR number", positiveInteger("pr"))
+		.argument("<sha>", "The bump's full head commit SHA", (value: string) => {
+			if (!/^[0-9a-f]{40}$/.test(value))
+				throw new InvalidArgumentError("expected a full 40-character commit SHA");
+			return value;
+		})
+		.option("--base <branch>", "The watcher's base branch (default: origin/HEAD as last fetched)")
+		.option(
+			"--state <path>",
+			"The watcher's state directory (default: as quest land watch resolves it in this shell; a watcher under systemd's StateDirectory needs its path here)",
+		)
+		.action((target: Repository, pr: number, sha: string, options: { base?: string; state?: string }) => {
+			let state = options.state;
+			if (!state) {
+				const origin = readRemote(root(), "origin");
+				const repository = origin && remoteRepository(origin).repository;
+				if (!repository) throw new Error("origin must name a github.com repository");
+				const base =
+					options.base ||
+					tryGit(root(), ["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"])
+						.stdout.trim()
+						.replace(/^origin\//, "");
+				if (!base) throw new Error("origin/HEAD is unset: pass --base or --state");
+				state = defaultState(repository, base);
+			}
+			print(requestRegate(resolve(root(), state), { target, pr, head: sha }));
 		});
 
 	program
@@ -1903,12 +1949,15 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		});
 
 	const entryText = (e: Model) => `${e.harness} ${e.model} ${e.effort}`;
-	const activeArms = Object.entries(ARMS);
+	const shareText = (shareB: number) =>
+		`${Math.round(((256 - shareB) * 100) / 256)}/${Math.round((shareB * 100) / 256)}`;
 	const armsText =
-		COHORT !== null && activeArms.length > 0
-			? ` While the writer A/B runs, cohort ${COHORT}, each armed size's quests split by a hash of their ` +
-				"path between arm A, the size's first entry, and arm B: " +
-				activeArms.map(([size, arms]) => `${size} B ${entryText(arms.B)}`).join("; ") +
+		COHORTS.length > 0
+			? " Running writer A/B cohorts split each enrolled size's code quests by path hash between arm A (the size's first entry) and arm B: " +
+				COHORTS.map(
+					({ cohort, size, shareB, arms }) =>
+						`${cohort} (${size}, ${shareText(shareB)} A/B: B ${entryText(arms.B)})`,
+				).join("; ") +
 				"."
 			: " No writer A/B is running.";
 	const groupLevels = (listFor: (level: Size) => readonly Model[]) => {
@@ -1943,9 +1992,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"a writer at its usage limit." +
 				armsText +
 				" An iterate on a PR whose first Implementer line names a running arm tries the model and effort that " +
-				"line records first; --arm with --cohort prints that arm's entry for the effort such a " +
-				"line leaves out, using the cohort's enrollment size when it enrolls only one size, " +
-				"and refuses a cohort that has ended. Prints harness, model, and effort per line, tab-separated; " +
+				"line records first; --arm with --cohort prints that arm's entry for the cohort's enrollment size " +
+				"regardless of the <size> passed, and refuses a cohort that has ended. Prints harness, model, and effort per line, tab-separated; " +
 				"--json prints an array of {harness, model, effort} objects.",
 		)
 		.addArgument(new Argument("<size>", "The work's size, or the review level").choices(SIZES))
@@ -1974,14 +2022,16 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			} else {
 				entries = WRITERS[size];
 				if (options.arm !== undefined) {
-					const arms = ARMS[size] ?? (activeArms.length === 1 ? activeArms[0]![1] : undefined);
 					const earlier = "an iterate on a PR an earlier arm wrote runs its size's first entry that can run";
-					if (COHORT === null || options.cohort !== COHORT) {
-						const running = COHORT === null ? "no writer A/B is running" : `the writer A/B runs ${COHORT}`;
+					const found = COHORTS.find((each) => each.cohort === options.cohort);
+					if (!found) {
+						const running =
+							COHORTS.length === 0
+								? "no writer A/B is running"
+								: `the writer A/B runs ${COHORTS.map((each) => each.cohort).join(", ")}`;
 						throw new UsageError(`cohort ${options.cohort} has ended, ${running}; ${earlier}`);
 					}
-					if (!arms) throw new UsageError(`${size} runs no writer arms; ${earlier}`);
-					entries = [arms[options.arm]];
+					entries = [found.arms[options.arm]];
 				}
 			}
 			if (options.json) print(JSON.stringify(entries));

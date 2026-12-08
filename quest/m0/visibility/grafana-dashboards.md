@@ -46,4 +46,3 @@ Tests: `packages/server/test/` verifies (1) reverse proxy rejects missing/invali
 ## Related
 
 - [Routing view: quality against cost for every cell](/quest/m0/insight/routing-view.md) - builds cost-vs-quality scatter/frontier Grafana panels in `packages/server/dashboards/`
-- [Flatten cost dashboard ClickHouse views](/quest/m1/server-cost-view-latency.md) - cuts cold query latency behind the Grafana cost panels
