@@ -601,13 +601,12 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"With --base, also check that a PR from a quest's branch leaves that quest accurate. When the branch " +
 				"is a quest's path without .md (an epic's is quest/<path>/README) and that quest exists at the merge " +
 				"base with <ref>, the working tree must delete or edit it; a PR that finishes the quest deletes it, and " +
-				"one that leaves work rewrites it to what remains. A branch under quest/ also may not add a quest " +
-				"document beyond moving one or planting an audit's stub; any other branch adds no finding. Fetch <ref> " +
-				"first: a stale base can predate the quest and skip it.\n\n" +
+				"one that leaves work rewrites it to what remains; either may add follow-up quests. Any other branch " +
+				"adds no finding. Fetch <ref> first: a stale base can predate the quest and skip it.\n\n" +
 				"A repository's own check also compares its skill stubs, audit stubs, and opted-in managed configs with what " +
 				"this binary ships, reporting missing, outdated, or retired stubs and drifted or stale managed configs. " +
 				"--no-stubs skips those checks, " +
-				"accepts any audit name in ## Audit and ## Skipped audits and any audit's stub a quest branch adds, " +
+				"accepts any audit name in ## Audit and ## Skipped audits, " +
 				"for a binary built from a base that " +
 				"checks a PR whose stubs or configs follow the PR's own skills, audits, and templates, and also skips the quest.toml " +
 				"check below, since the PR's quest.toml may use a format that binary predates. It also reads the repository's RISK.md, if " +
@@ -633,7 +632,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		)
 		.option(
 			"--base <ref>",
-			"Also check the quest branch's diff from its merge base with this ref: it edits its quest and adds none",
+			"Also check the quest branch's diff from its merge base with this ref: it deletes or edits its quest",
 		)
 		.option("--branch <name>", "The PR's head branch, when it differs from the current branch (needs --base)")
 		.option(
@@ -656,8 +655,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 			}
 			const tree = checkout(root(), warn);
 			const findings = check(tree.docs, tree.exists, { auditNames: options.stubs });
-			if (options.base !== undefined)
-				findings.push(...landed(root(), options.base, { branch: options.branch, stubs: options.stubs }));
+			if (options.base !== undefined) findings.push(...landed(root(), options.base, { branch: options.branch }));
 			// A tree nested in another checkout, such as an example, has no stubs, risk file, or quest.toml of its own.
 			// quest.toml applies at any checkout's root, as quest merge checks it, and outside any checkout, such as a
 			// flake's source in the Nix store.
