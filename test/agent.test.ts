@@ -678,9 +678,9 @@ test("only a queued or running turn holds its checkout, and wait reports a finis
 	const s = setup();
 	const sub = join(s.worktree, "sub");
 	mkdirSync(sub);
-	stubEnv("FAKE_MODE", "sleep");
+	const { ready } = await sleeping();
 	const running = turn("agent", "start", ...launch("claude"), sub, "go");
-	await waitFor(() => expect(s.calls()).toHaveLength(1));
+	await ready;
 	// A turn below the checkout's root holds the checkout.
 	expect(agentHeld(s.worktree)).toBe(true);
 	await quest("agent", "stop", sub);

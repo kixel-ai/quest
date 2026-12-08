@@ -1012,7 +1012,7 @@ export class Worktrees {
 	/**
 	 * Removes every idle released checkout, one with no supervised run and no live Claude Code session, as
 	 * `remove` does, keeping each that `remove` refuses. With `all`, also removes the other linked Git worktrees
-	 * of `repository` that no tool has locked, no process works in, whose files are clean with no initialized
+	 * of `repository` that no tool has locked or uses, no process works in, whose files are clean with no initialized
 	 * submodules, and whose HEAD the remote's default branch or a merged change holds.
 	 */
 	async prune(all?: { repository: string }): Promise<Pruned> {
@@ -1061,6 +1061,7 @@ export class Worktrees {
 			if (locked !== undefined) throw new Error(`locked by its owner: ${locked || "no reason given"}`);
 			const user = within(processDirectories()!, path);
 			if (user) throw new Error(`a process works in ${user}`);
+			if (this.inUse(path)) throw new Error("another tool still uses it");
 			const operation = OPERATIONS.find((name) =>
 				existsSync(git(path, ["rev-parse", "--path-format=absolute", "--git-path", name])),
 			);

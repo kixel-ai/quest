@@ -1450,7 +1450,8 @@ describe("pruning", () => {
 		expect((await worktrees.create(repo, "small", 4 * gib)).phase).toBe("active");
 	});
 	it("removes other tools' finished worktrees only with --all", async () => {
-		const { root, repo, worktrees } = pruning();
+		const used = new Set<string>();
+		const { root, repo, worktrees } = pruning({ inUse: (path) => used.has(path) });
 		const add = (name: string, ...flags: string[]) => {
 			const path = join(root, name);
 			git(repo, "worktree", "add", "-q", "--detach", ...flags, path, "HEAD");
@@ -1467,6 +1468,9 @@ describe("pruning", () => {
 		git(bisected, "commit", "--allow-empty", "-m", "only a private ref holds this");
 		git(bisected, "update-ref", "refs/worktree/kept", "HEAD");
 		git(bisected, "checkout", "-q", "--detach", "HEAD~1");
+		// A queued turn holds a landed checkout before any process works in it.
+		const queued = add("queued");
+		used.add(queued);
 		const owned = await worktrees.create(repo, "owned", 1_000_000);
 
 		expect(await worktrees.prune()).toEqual({ removed: [], kept: [] });
@@ -1477,8 +1481,9 @@ describe("pruning", () => {
 			[locked]: "locked by its owner: another tool",
 			[dirty]: expect.stringContaining("modified or untracked files"),
 			[bisected]: expect.stringContaining("neither the remote's default branch nor a merged change"),
+			[queued]: "another tool still uses it",
 		});
-		for (const path of [ahead, locked, dirty, bisected, owned.path]) expect(existsSync(path)).toBe(true);
+		for (const path of [ahead, locked, dirty, bisected, queued, owned.path]) expect(existsSync(path)).toBe(true);
 		expect(existsSync(landed)).toBe(false);
 	});
 });
