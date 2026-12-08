@@ -266,5 +266,6 @@ test("yolo builds on run and names linked-environment tools", () => {
 	expect(yolo.body).toMatch(/t3_project_list/);
 	expect(yolo.body).toMatch(/orchestrator_capabilities/);
 	expect(yolo.body).toMatch(/t3_thread_list.*allProjects: true/);
-	expect(yolo.body).toMatch(/clean linked worktree/);
+	expect(yolo.body).toMatch(/nextCursor/);
+	expect(yolo.body).toMatch(/linked worktree/);
 });
