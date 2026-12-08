@@ -16,6 +16,8 @@ Findings (high or medium) hold the head only when fixing them clearly beats ship
 - **Irreversible loss**: data, money, secrets, security boundary breach, or a bad merge, even if unlikely.
 - **Wrong direction or bloat**: patches a symptom of a design problem, will need replacing, or adds code, defensive machinery, abstractions, or unit tests whose maintenance and CI cost outweigh their value. Check recent `git log` on touched files: repeated patches mean the design is the finding.
 
+For a PR claiming to implement a quest (not planning, import, run, or `quest rm` PRs), a diff that misses the base quest's `Goal`, contradicts its settled `Plan`, or bundles unrelated scope is a wrong-direction finding.
+
 Everything else is a low-severity note (hardening, missing tests, naming, wording, speculative/compound-failure cases, setups the project doesn't have, or challenges to settled quest Plan decisions). If a fix would add more complexity or test code than the issue is worth, rate it low or drop it. Notes never hold the head and need no answer; report only the ones that matter most, each once.
 For quest plans and docs, block only on contradictions with shipped code or settled decisions, or a broken architecture; leave runtime edge-case detail to implementation PRs.
 For agent-instruction changes, a blocking bug is a rule an agent will misread or misapply (name the case); prefer deleting rules to adding them, and brief generic wording to incident-specific detail.

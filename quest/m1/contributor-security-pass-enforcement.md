@@ -38,7 +38,3 @@ Implementation:
 - **Skills & guide cleanup (`assets/AGENTS.md`, `assets/skills/run.md`, `assets/skills/review.md`, `assets/skills/iterate.md`, `assets/skills/merge.md`)**:
   - Update `assets/AGENTS.md` (`## Contributors`) and the skills so clearance is read from `quest status` (requiring a live GitHub check before running contributor code in `/quest-iterate`) and enforced by `quest review`/`quest merge`/`quest land`, removing instructions to post separate `Security pass: clear` PR comments or scrape comment timestamps/body edits manually.
 - **Tests**: cover status description formatting/parsing (including the 140-char worst-case bound with 22-char base64url body digest), `BODY_LIMIT = 100_000` (including `test/review-checkouts.test.ts`), `security clear` with `findings open` vs `security failed`, `--accept` refusing to clear an open `Security pass:` finding, `current`-only head binding (rejecting `diff-identical`), pre-upgrade statuses reporting `missing`, body-edit invalidation (`stale-body`), `quest status` output, `quest merge --land` and `quest land` queue refusals on missing/failed/stale-body clearance, and `land-watch-fix` refusing un-cleared heads/bodies and handing back after publishing a repair on a contributor PR.
-
-## Related
-
-- [Gate untracked feature PRs in quest-run and check quest Goal fidelity in REVIEW.md](/quest/m1/contributor-pr-triage-and-quest-fidelity.md) - pairs with this quest to tighten contributor PR triage and review alignment
