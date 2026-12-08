@@ -7,11 +7,15 @@ import { mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, w
 import { homedir } from "node:os";
 import { basename, extname, isAbsolute, join, matchesGlob, relative, resolve, sep } from "node:path";
 
+import ci from "../../../assets/context/ci.md";
+import docs from "../../../assets/context/docs.md";
 import nix from "../../../assets/context/nix.md";
 import perf from "../../../assets/context/perf.md";
 import pr from "../../../assets/context/pr.md";
+import python from "../../../assets/context/python.md";
 import review from "../../../assets/REVIEW.md";
 import rust from "../../../assets/context/rust.md";
+import shell from "../../../assets/context/shell.md";
 import ts from "../../../assets/context/ts.md";
 import uniffi from "../../../assets/context/uniffi.md";
 import { git } from "./git";
@@ -33,6 +37,8 @@ export interface ContextPack {
 
 /** Every context pack Quest ships, sorted by name. */
 export const CONTEXT_PACKS: readonly ContextPack[] = [
+	{ name: "ci", description: "GitHub Actions workflows, quest.toml, permissions, and pinning", body: ci },
+	{ name: "docs", description: "User-facing documentation style and scope", body: docs },
 	{ name: "nix", description: "Nix dev shells and installing tools", body: nix },
 	{ name: "perf", description: "Benchmark vetting, performance mantras, and hillclimb optimization", body: perf },
 	{ name: "pr", description: "Pull request hygiene, review records, and culprit attribution", body: pr },
@@ -41,8 +47,10 @@ export const CONTEXT_PACKS: readonly ContextPack[] = [
 		description: "Writing and trimming agent instructions and skills",
 		body: guideSections(["Prompting"]),
 	},
+	{ name: "python", description: "Python uv workspaces, ruff, pyright, and pytest", body: python },
 	{ name: "review", description: "Shared adversarial code review rules", body: review },
 	{ name: "rust", description: "Rust crate conventions, async polls, semver, and testing", body: rust },
+	{ name: "shell", description: "Bash/POSIX shell scripting, shfmt, and shellcheck", body: shell },
 	{ name: "ts", description: "TypeScript/Bun boundaries, teardown, packaging, and browser verification", body: ts },
 	{ name: "uniffi", description: "UniFFI exports, cross-language wrappers, and Python bindings", body: uniffi },
 ];
@@ -66,9 +74,23 @@ export function contextPacks(names: readonly string[]): string {
 
 const RUST_EXTS = new Set([".rs"]);
 const TS_EXTS = new Set([".ts", ".tsx", ".mts", ".cts", ".svelte", ".js", ".jsx", ".mjs", ".cjs"]);
+const PYTHON_EXTS = new Set([".py", ".pyi"]);
+const SHELL_EXTS = new Set([".sh", ".bash", ".zsh"]);
 const UNIFFI_PATH = /(^|[/_-])(uniffi|ffi)([/_.-]|$)|\.udl$/i;
 const NIX_EXTS = new Set([".nix", ".just"]);
 const JUSTFILES = new Set(["justfile", ".justfile"]);
+const CI_PATH = /(^|\/)\.github\/(workflows|actions)\//;
+const CI_FILES = new Set([
+	"quest.toml",
+	"dependabot.yml",
+	"actionlint.yaml",
+	"actionlint.yml",
+	"zizmor.yml",
+	"zizmor.yaml",
+]);
+const DOCS_DIR = /(^|\/)(?:doc|docs)\//;
+const DOCS_EXTS = new Set([".md", ".mdx"]);
+const HOOKS_DIR = /(^|\/)\.githooks\//;
 const PERF_PATH = /(^|\/)(benches|benchmarks)\/|[^/][._-]bench\.[^/]+$/i;
 const PERF_COMMANDS = new Set(["hyperfine", "perf", "flamegraph"]);
 const PROMPTING_FILES = new Set(["AGENTS.md", "CLAUDE.md", "REVIEW.md", "CONTRIBUTING.md", "CONTEXT.md", "SKILL.md"]);
@@ -80,12 +102,17 @@ function packsForPath(path: string, found: Set<string>, writing: boolean, cwd?: 
 	const abs = cwd ? resolve(cwd, path) : path;
 	const normAbs = abs.replaceAll("\\", "/");
 	const rel = root && inside(abs, root) ? relative(root, abs).replaceAll("\\", "/") : null;
+	const scoped = rel ?? path.replaceAll("\\", "/");
 	const base = basename(normAbs);
 	const ext = extname(base).toLowerCase();
 	if (RUST_EXTS.has(ext) || base === "Cargo.toml") found.add("rust");
 	if (TS_EXTS.has(ext) || base === "package.json" || base === "tsconfig.json") found.add("ts");
-	if (UNIFFI_PATH.test(rel ?? path.replaceAll("\\", "/"))) found.add("uniffi");
+	if (PYTHON_EXTS.has(ext) || base === "pyproject.toml" || base === "uv.lock") found.add("python");
+	if (SHELL_EXTS.has(ext) || base === ".envrc" || HOOKS_DIR.test(scoped)) found.add("shell");
+	if (UNIFFI_PATH.test(scoped)) found.add("uniffi");
 	if (NIX_EXTS.has(ext) || JUSTFILES.has(base.toLowerCase())) found.add("nix");
+	if (CI_PATH.test(scoped) || CI_FILES.has(base)) found.add("ci");
+	if (DOCS_EXTS.has(ext) && rel !== null && DOCS_DIR.test(rel)) found.add("docs");
 	const perfPath = root ? rel : path.replaceAll("\\", "/");
 	if (perfPath !== null && PERF_PATH.test(perfPath)) found.add("perf");
 	if (writing && (PROMPTING_FILES.has(base) || (ext === ".md" && PROMPTING_DIR.test(rel ?? normAbs))))

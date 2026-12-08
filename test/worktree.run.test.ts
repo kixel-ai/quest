@@ -8,7 +8,7 @@ import { join, resolve } from "node:path";
 import { describe, expect, it } from "bun:test";
 import { scope } from "../packages/cli/src/gate";
 import { Worktrees } from "../packages/cli/src/worktree";
-import { onTerminal, pipeReceipt, signalled, tempDir } from "./fixture";
+import { onTerminal, onTestEnd, pipeReceipt, signalled, tempDir } from "./fixture";
 
 const root = resolve(import.meta.dirname, "..");
 
@@ -63,6 +63,12 @@ function supervise(home: string, script: string, args: string[] = [], env: NodeJ
 	ready.catch(() => {}); // Awaited only by cases that wait for readiness.
 	child.stderr.on("data", (data: string) => (stderr += data));
 	const exited = once(child, "exit").then(([code, signal]) => ({ code, signal, stdout, stderr }));
+	// A test that failed or timed out leaves the supervisor running: stop it before the fixture removes the
+	// directory it holds, so it never races that removal.
+	onTestEnd(async () => {
+		if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+		await exited;
+	});
 	return { child, ready, exited };
 }
 
