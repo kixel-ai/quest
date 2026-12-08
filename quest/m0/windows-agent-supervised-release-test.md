@@ -10,7 +10,7 @@ Non-goals: changing production Windows supervision behavior (`agent.ts` remains 
 
 `test/agent.test.ts` declares the supervised-release turn test with `test(...)` (the only `managed()` test not gated by `posix(...)`). On Windows, `fake()` creates `claude.cmd` and `agy.cmd` batch shims, `managed()` mocks `hostScopes.check()` to succeed so `agent.ts` enters the supervised path, and `managed()`'s `hostScopes.run` mock calls `spawn(command[0], command.slice(1), ...)` directly without `programCommand` (`cmd.exe` wrapping), throwing `EINVAL` so `quest agent start` exits 1 at `expect(claude.code).toBe(0)`.
 
-- Update `managed()`'s `hostScopes.run` mock in `test/agent.test.ts` to resolve `[cmd, ...rest]` via `programCommand` (already imported in `test/agent.test.ts`) before calling `spawn`, keeping all existing assertions intact (refusing concurrent release, preserving `.tmp`, honoring Claude hooks, and retaining a live attached session for `agy`).
+- Update `managed()`'s `hostScopes.run` mock in `test/agent.test.ts` to call `programCommand(command[0], command.slice(1), options.env)` (already imported in `test/agent.test.ts`) and spawn its `{ file, args, windowsVerbatimArguments }` (matching `packages/cli/src/agent.ts:971-976` so Node does not re-quote `/c "..."`), keeping all existing assertions intact (refusing concurrent release, preserving `.tmp`, honoring Claude hooks, and retaining a live attached session for `agy`).
 - Verification: run `bun test test/agent.test.ts -t "supervised release"` and full `just check` / `just test` on native Windows (and confirm no regression on Unix).
 
 ## Hosts

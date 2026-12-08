@@ -12,7 +12,7 @@ Non-goals: disabling `MISE_AQUA_GITHUB_ATTESTATIONS` or `MISE_GITHUB_ATTESTATION
 
 - Run a controlled comparison on macOS arm64 with clean `MISE_CACHE_DIR` and attestation verification enabled against one real attested asset (e.g. `aqua:cli/cli` or `aqua:FiloSottile/age`):
   - `pkgs.mise` from Nix vs the same-version upstream arm64 release binary from `jdx/mise`.
-  - Repeat on Linux as a platform control to separate nixpkgs packaging gaps (such as missing embedded TUF root or TLS roots) from an upstream macOS `mise` bug.
+  - If both fail identically on macOS arm64, run a Linux control (for example over SSH or CI) to separate a macOS-specific upstream bug from a nixpkgs packaging gap (such as missing embedded TUF root or TLS roots).
 - If it is a nixpkgs packaging gap fixable via an overlay or pin (similar to `nixpkgs-bun` in `flake.nix`), apply the clean fix in `flake.nix` / `nix/mk-flake.nix` and verify `quest mise` regenerates `mise.lock` on macOS arm64 with attestation verification enabled.
 - If the upstream release binary fails identically on macOS arm64, document the minimal repro and ask the maintainer before filing upstream (per `AGENTS.md`'s rule on posting outside `kixelated`, `moq-dev`, and `kixel-ai`).
 - Verification: `just check` and `just test` pass, plus verified `mise lock` run on macOS arm64 with attestations enabled.
