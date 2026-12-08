@@ -25,8 +25,22 @@ import { createHash } from "node:crypto";
 import { tempDir } from "./fixture";
 import { stubEnv, unstubAllEnvs } from "./stubs";
 import { databaseId } from "./github";
-import { git, QUEST, LAUNCH, Forge, fixerFixture, fixedScript, queued, report, shown, queueSetup } from "./land-shared";
+import {
+	git,
+	QUEST,
+	LAUNCH,
+	Forge,
+	fixerFixture,
+	fixedScript,
+	queued,
+	report,
+	shown,
+	queueSetup,
+	questOnPath,
+} from "./land-shared";
 import { queueReporter } from "../packages/cli/src/land-events";
+
+questOnPath();
 
 /** Private Git transport: require an exact ephemeral header before forwarding to the local forge. */
 function privateGit(expected?: string): { seen: string; reject: string } {

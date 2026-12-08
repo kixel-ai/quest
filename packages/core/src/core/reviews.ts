@@ -1,4 +1,5 @@
-import { LEVELS, type Level, parser } from "./parse";
+import { SIZES, type Size, storedSize } from "./doc";
+import { parser } from "./parse";
 import { TIERS, type Tier } from "./risk";
 
 // A review post, `POST /reviews` on Kixel Quest: what one `quest review` run settled on a PR's head, and the outcomes
@@ -123,7 +124,7 @@ export interface ReviewRun {
 	// The calibration fields below are absent on a run posted before they were, which Kixel Quest's replay of its raw
 	// log reads; one present is strict, `null` included. Unlike `riskFile`, an absent one is never read as `null`.
 	/** The level the run reviewed at. */
-	level?: Level;
+	level?: Size;
 	disputes?: PostedDispute[];
 	/** The rules the run reviewed under, as its sender names them. */
 	rulesVersion?: string;
@@ -351,7 +352,7 @@ function reviewRun(value: unknown): ReviewRun {
 		outcome: oneOf(value.outcome, RUN_OUTCOMES, "a run's outcome"),
 		rounds: value.rounds.map(postedRound),
 	};
-	if (value.level !== undefined) run.level = oneOf(value.level, LEVELS, "a run's level");
+	if (value.level !== undefined) run.level = oneOf(storedSize(value.level), SIZES, "a run's level");
 	if (value.disputes !== undefined) {
 		if (!Array.isArray(value.disputes)) return fail("a run's disputes");
 		run.disputes = value.disputes.map(postedDispute);

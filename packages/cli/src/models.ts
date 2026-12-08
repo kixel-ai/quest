@@ -5,11 +5,9 @@
 import { createHash } from "node:crypto";
 import {
 	type Doc,
-	LEVELS,
-	type Level,
-	type QuestRole,
 	SIZES,
 	type Size,
+	type QuestRole,
 	TIERS,
 	type Tier,
 	questRole,
@@ -74,12 +72,12 @@ export const unfit =
 	(entry: Model): boolean =>
 		entry.model === model || weaker(entry.model, model);
 
-/** The level a PR of `(size, tier)` reviews at. */
-export const reviewLevel = (size: Size, tier: Tier): Level =>
-	LEVELS[SIZES.indexOf(size) + 1 + TIERS.indexOf(tier) - TIERS.indexOf("medium")]!;
+/** The level a PR of `(size, tier)` reviews at: its size, one down for low risk and one up for high, within XS..XL. */
+export const reviewLevel = (size: Size, tier: Tier): Size =>
+	shifted(size, (TIERS.indexOf(tier) - TIERS.indexOf("medium")) as Shift);
 
 /** The higher of two levels, since a PR's level never lowers. */
-export const higher = (a: Level, b: Level): Level => (LEVELS.indexOf(a) >= LEVELS.indexOf(b) ? a : b);
+export const higher = (a: Size, b: Size): Size => (SIZES.indexOf(a) >= SIZES.indexOf(b) ? a : b);
 
 /**
  * One level of a ladder: how many seats run at once, and the models that fill them, left to right, from those that
@@ -92,19 +90,18 @@ export interface Ladder<T extends Model = Model> {
 
 /**
  * The review ladder: every level seats two reviewers of different families, one Codex model and one Claude model,
- * with no fallback, so either one unable to run is an outage. Efforts rise strictly from rung to rung, and only XXS
- * runs Opus at low. Neon and Fable advise but never review: Neon raised few valid findings the other seats missed and
- * its usage is the maintainer's own, and Fable raised fewer than Opus at several times the cost. Sonnet never reviews:
+ * with no fallback, so either one unable to run is an outage. Efforts rise strictly from rung to rung. Sol is the
+ * Codex seat on every level: on L and XL PRs the rung draw split between them, Sol xhigh found as many fixed findings
+ * as Astra high at about 60% of the cost. Neon and Fable advise but never review: Neon raised few valid findings the
+ * other seats missed and its usage is the maintainer's own, and Fable raised fewer than Opus at several times the cost. Sonnet never reviews:
  * most of its findings were refuted, and it is weaker than every other writer.
  */
-export const REVIEWS: Record<Level, Ladder<ReviewModel>> = {
-	XXS: { seats: 2, models: [sol("medium"), opus("low")] },
+export const REVIEWS: Record<Size, Ladder<ReviewModel>> = {
 	XS: { seats: 2, models: [sol("medium"), opus("medium")] },
 	S: { seats: 2, models: [sol("high"), opus("medium")] },
 	M: { seats: 2, models: [sol("xhigh"), opus("medium")] },
 	L: { seats: 2, models: [sol("xhigh"), opus("high")] },
-	XL: { seats: 2, models: [astra("high"), opus("xhigh")] },
-	XXL: { seats: 2, models: [astra("xhigh"), opus("xhigh")] },
+	XL: { seats: 2, models: [sol("xhigh"), opus("xhigh")] },
 };
 
 /** The share of PRs, in 256ths, that each review shift draws: down one rung, or up one rung. */
@@ -124,9 +121,9 @@ export const reviewShift = (key: string): Shift => {
 	return byte < EXPLORED ? -1 : byte < 2 * EXPLORED ? 1 : 0;
 };
 
-/** `level` moved `shift` rungs, held within XXS..XXL. */
-export const shifted = (level: Level, shift: Shift): Level =>
-	LEVELS[Math.min(Math.max(LEVELS.indexOf(level) + shift, 0), LEVELS.length - 1)]!;
+/** `level` moved `shift` rungs, held within XS..XL. */
+export const shifted = (level: Size, shift: Shift): Size =>
+	SIZES[Math.min(Math.max(SIZES.indexOf(level) + shift, 0), SIZES.length - 1)]!;
 
 /** The first of `ladder`'s models `runs` allows, in priority order, up to its seats; fewer when too few can run. */
 export const fill = <T extends Model>(ladder: Ladder<T>, runs: (entry: T) => boolean): T[] =>
@@ -157,14 +154,12 @@ const LARGE: Ladder = { seats: 1, models: [neon("high"), fable("high"), astra("x
  * Neon then Fable, at the same effort, and Astra one step above them; no model runs at low. Small levels ask for less
  * thought than M and up, which cost more to get wrong.
  */
-export const ADVICE: Record<Level, Ladder> = {
-	XXS: SMALL,
+export const ADVICE: Record<Size, Ladder> = {
 	XS: SMALL,
 	S: SMALL,
 	M: LARGE,
 	L: LARGE,
 	XL: LARGE,
-	XXL: LARGE,
 };
 
 const SMALL_TIEBREAK: readonly Model[] = [neon("medium"), fable("medium")];
@@ -175,14 +170,12 @@ const LARGE_TIEBREAK: readonly Model[] = [neon("high"), fable("high")];
  * first that can run answers. Neon then Fable, never Astra, whose rulings were slow and often misled; high effort from
  * L up and medium below. Neither able to run is an outage, so no disputed finding goes unruled.
  */
-export const TIEBREAKER: Record<Level, readonly Model[]> = {
-	XXS: SMALL_TIEBREAK,
+export const TIEBREAKER: Record<Size, readonly Model[]> = {
 	XS: SMALL_TIEBREAK,
 	S: SMALL_TIEBREAK,
 	M: SMALL_TIEBREAK,
 	L: LARGE_TIEBREAK,
 	XL: LARGE_TIEBREAK,
-	XXL: LARGE_TIEBREAK,
 };
 
 /**

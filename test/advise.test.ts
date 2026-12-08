@@ -19,7 +19,7 @@ import {
 	type AdviseDependencies,
 } from "../packages/cli/src/advise";
 import { lockFile } from "../packages/cli/src/lock";
-import { LEVELS } from "../packages/core/src/core";
+import { SIZES } from "../packages/core/src/core";
 import { ADVICE as LADDER } from "../packages/cli/src/models";
 import { ReviewInputError, UnansweredError, UnrunError, review } from "../packages/cli/src/review";
 import { agyToken } from "../packages/cli/src/seatbelt";
@@ -74,13 +74,13 @@ async function asked(
 }
 
 test("the advice ladder asks Neon, then Fable, then Astra, at medium and high below and from level M", () => {
-	const ask = (level: (typeof LEVELS)[number]) => advisors({}, level).map((e) => `${e.model} ${e.effort}`);
-	for (const level of ["XXS", "XS", "S"] as const)
+	const ask = (level: (typeof SIZES)[number]) => advisors({}, level).map((e) => `${e.model} ${e.effort}`);
+	for (const level of ["XS", "S"] as const)
 		expect(ask(level)).toEqual(["gemini-4-neon medium", "claude-fable-5-2 medium", "gpt-6.2-astra high"]);
-	for (const level of ["M", "L", "XL", "XXL"] as const)
+	for (const level of ["M", "L", "XL"] as const)
 		expect(ask(level)).toEqual(["gemini-4-neon high", "claude-fable-5-2 high", "gpt-6.2-astra xhigh"]);
 	// Neither Neon nor Fable ever runs at low.
-	for (const level of LEVELS) expect(LADDER[level].models.every((e) => e.effort !== "low")).toBe(true);
+	for (const level of SIZES) expect(LADDER[level].models.every((e) => e.effort !== "low")).toBe(true);
 });
 
 test("--harness asks only that harness's entry at the level, over which --model and --effort never fall through", () => {
