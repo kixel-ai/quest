@@ -34,6 +34,7 @@ import {
 	FINDERS,
 	type Finder,
 	size,
+	gating,
 	unblocked,
 	waiting,
 	waitLine,
@@ -773,7 +774,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"with a ## Waiting item on it or an epic above it (quest waiting lists those; quest start --cleared claims one whose " +
 				"outside waits have cleared). Counts exclude structural epic membership " +
 				"but include the quests an epic's ## Required holds back. Other prerequisites may remain for dependents. " +
-				"Invalid trees fail before printing a ranking. Prints a count and path per line; --json prints an " +
+				"Invalid trees fail before printing a ranking. Stderr names each quest or epic whose own ## Waiting section stalls " +
+				"blocked quests: those with no Parked item, future Scheduled date, or wait of their own or above them, whose every " +
+				"open Required quest is ready but held back by a wait, counted alone when that section holds all their waits and " +
+				"jointly with other waits otherwise. The held quest may still have work of its own once its waits clear. Prints a count and path per line; --json prints an " +
 				"ordered array of {path, dependents, hosts, size, role, arm, cohort, models} objects, where hosts lists the operating systems " +
 				"(linux, macos, windows) under the quest's ## Hosts, empty when it runs anywhere, role is the quest's model role " +
 				"(code by default, or advice from ## Role or ## Audit), and models ranks the {harness, model, effort} " +
@@ -819,6 +823,10 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 					return;
 				}
 				const show = (quests: RankedQuest[], docs: Doc[]) => {
+					for (const gate of gating(docs, today()))
+						warn(
+							`${gate.path}: its waits stall ${gate.alone} blocked quest(s) alone and ${gate.jointly} jointly with other waits; settle them, or ask whether those quests' ## Required links should become ## Related`,
+						);
 					const shown = quests.slice(0, options.limit);
 					if (options.json) {
 						const byPath = new Map(docs.map((doc) => [doc.path, doc]));
@@ -889,10 +897,11 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"holds a choice list, which needs Maintainer: to become a decision; a draft's section " +
 				"without items is one maintainer item holding its prose; a draft's malformed choice list reads as prose " +
 				"with a warning naming the PR and line, since quest check never reads PR bodies.\n\n" +
-				"Prints one line per item: dependents, ready or blocked (whether Required entries, a Parked item, or a " +
+				"Prints one line per item: dependents, the blocked quests the quest's own waits stall alone and " +
+				"jointly with other waits (as quest unblocked's stderr reports them), ready or blocked (whether Required entries, a Parked item, or a " +
 				"future Scheduled date remain), the quest's path or the draft's URL, and the item with its qualifier and a " +
 				"decision's choices. --json prints an ordered array of {path, pr, dependents, " +
-				"ready, waits, problems} objects, where pr is the draft's URL or null, path is the " +
+				"ready, gates, waits, problems} objects, where gates is {alone, jointly}, pr is the draft's URL or null, path is the " +
 				"quest, the quest a draft carries, or null, and problems lists a draft's malformed choice lists as " +
 				"{line, message}, empty for a quest, whose quest check rejects them. Each wait is {line, party, kind, text}, with party " +
 				"Maintainer for an action; a decision adds choices: [{label, description, recommended}], description " +
@@ -960,7 +969,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 						for (const wait of quest.waits) {
 							const marker = options.check ? `${evidenceColumn(wait.evidence)}\t` : "";
 							print(
-								`${quest.dependents}\t${quest.ready ? "ready" : "blocked"}\t${quest.pr ?? quest.path}\t${marker}${waitLine(wait)}`,
+								`${quest.dependents}\t${quest.gates.alone}\t${quest.gates.jointly}\t${quest.ready ? "ready" : "blocked"}\t${quest.pr ?? quest.path}\t${marker}${waitLine(wait)}`,
 							);
 						}
 					}
@@ -2631,7 +2640,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"RISK.md, and built-in defaults reuses the tier unless --new. Reviewers never judge it. " +
 				"A change that adds or changes a line under quest/, a new quest or a move included, is at least medium whatever " +
 				"RISK.md says, since agents start that work unattended, as is any change to agent instructions (AGENTS.md, " +
-				"CLAUDE.md, REVIEW.md, or SKILL.md at any depth, or a .claude/ or .agents/ rules, repo-rules, skills, agents, or " +
+				"AGENTS.override.md, CLAUDE.md, REVIEW.md, or SKILL.md at any depth, .claude/settings.json or " +
+				".claude/settings.local.json at any depth, or a .claude/ or .agents/ rules, repo-rules, skills, agents, or " +
 				"commands directory), a deletion or rename included: the classifier may answer only medium or high. " +
 				"The tier combines with size to pick the level, so every low head runs a local reviewer. Each seat past the first is its own session, which reviews every head. " +
 				"--model and --effort pin the first reviewer and fill the level's other seats from the rest of its models in order, so the seat count holds, though the reviewer it displaces may move to another seat; excluding models until fewer than the level's seats are left requires --harness to run one reviewer alone. " +
