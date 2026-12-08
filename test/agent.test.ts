@@ -59,8 +59,8 @@ beforeEach(() => {
 		runInProcess(run, deps);
 		return process.pid;
 	});
-	// Before fixture.ts removes the test's directories, which an agent still running there holds open on Windows,
-	// and which a removal that fails would otherwise skip, leaking this test's environment and turns into the next.
+	// Before test/teardown.ts removes the test's directories, which an agent still running there holds open on Windows,
+	// leaking this test's turns into the next.
 	onTestEnd(async () => {
 		try {
 			// A test that failed mid-turn leaves its agent running: signal it as `stop` signals an in-process runner,

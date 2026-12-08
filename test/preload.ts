@@ -1,6 +1,11 @@
 // Runs before each test file, as bunfig.toml's `[test] preload`: isolates the environment, gives each test
 // its own state directories, and applies the CPU budget outside live runs.
 
+import { afterAll, afterEach } from "bun:test";
+
+// Reads no environment on load, so importing it before the variables below are set is safe.
+import { endProcess, endTest } from "./teardown";
+
 // Git reads none of the caller's own configuration, such as commit signing
 // with a key or program the fixtures cannot reach; each fixture sets its identity.
 // Git for Windows maps "/dev/null" to its null device but rejects os.devNull's "\\.\nul".
@@ -19,10 +24,6 @@ for (const name of ["QUEST_INGEST_URL", "QUEST_INGEST_TOKEN", "QUEST_QUERY_TOKEN
 }
 process.env.CLAUDE_CODE_SESSION_ID = "";
 process.env.CODEX_THREAD_ID = "";
-
-import { afterAll, afterEach } from "bun:test";
-
-import { endProcess, endTest } from "./teardown";
 
 // Registered before test/state.ts's and test/budget.ts's hooks, which Bun runs in registration order, so a test's
 // processes exit before its state directories are removed and before its CPU is sampled.
