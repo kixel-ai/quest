@@ -33,9 +33,11 @@ including its ClickHouse migrations and views) does reaches them before a check 
 catches it, and a bug agents act on while its release is live is a risk every
 one of them carries. That includes a new or changed command or option or its
 output, a bug fix, a new export or a field existing consumers keep parsing, a
-dependency or pin bump, an edit to this repository's own `AGENTS.md` or
-`CONTRIBUTING.md`, and a change to what its CI or check scripts do; its
-workflows and actions are high, as every repository's are. It reaches them
+dependency or pin bump, an edit to this repository's own agent instructions
+(`AGENTS.md`, `CONTRIBUTING.md`, and the rules and skills under `.claude/` and
+`.agents/`), and a change to what its CI or check scripts do, which ship in no
+release but are the gate every PR lands through; its workflows and actions
+are high, as every repository's are. It reaches them
 most directly when it:
 
 - Breaks a consumer of an export, a record, or that output: it removes or
