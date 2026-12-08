@@ -217,7 +217,13 @@ test("finish callers start before start callers that arrived earlier, until one 
 	const ranked = async (now: number, queued: Admission[], tier: Tier) => {
 		const state = { now, memory: Infinity };
 		const host = testHost(tempDir(), state);
-		expect(host.publish(host.ledger(), queued)).toBe(true);
+		// Their callers still refresh their places, which keeps them where no start is recorded, as on Windows.
+		expect(
+			host.publish(
+				host.ledger(),
+				queued.map((entry) => ({ ...entry, seen: now })),
+			),
+		).toBe(true);
 		const events: string[] = [];
 		host.sleep = async () => {
 			throw new Error("waited");
@@ -463,7 +469,8 @@ test("concurrent processes never run more commands than the slots, and admit eve
 
 test("cancelling a waiting caller rejects admission and leaves the queue", async () => {
 	const controller = new AbortController();
-	const file = fileHost(tempDir());
+	// Its clock matches the entry's, which without a start, as on Windows, would otherwise have expired.
+	const file = fileHost(tempDir(), () => 0);
 	file.publish(file.ledger(), [{ id: "build", at: 0, ...me }]);
 	const busy: Host = {
 		...file,
@@ -478,13 +485,16 @@ test("a command whose last runs were all short skips the slots, still needing me
 	stubEnv("QUEST_GATE_ADMITTED", undefined);
 	stubEnv("QUEST_GATE_PRIORITY", undefined);
 	let memory = Infinity;
-	const host: Host = { ...fileHost(tempDir()), memory: () => memory };
+	// Its clock matches the entries', which without a start, as on Windows, would otherwise have expired.
+	const host: Host = { ...fileHost(tempDir(), () => 0), memory: () => memory };
 	// More commands run than any host has slots.
 	const full = Array.from({ length: 1024 }, (_, i) => ({ id: String(i), at: 0, ...me }));
 	expect(host.publish(host.ledger(), full)).toBe(true);
-	host.sleep = async () => {
-		throw new Error("waited");
-	};
+	// An admission poll fails the run; a running command's refresh (see `hold`) waits for the command to end.
+	host.sleep = (ms, signal) =>
+		ms === POLL_MS
+			? Promise.reject(new Error("waited"))
+			: new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
 	const runs = fileRuns(join(tempDir(), "runs"));
 	const command = [process.execPath, "-e", ""];
 	const work = { command, cwd: process.cwd(), units: process.env.QUEST_UNITS };

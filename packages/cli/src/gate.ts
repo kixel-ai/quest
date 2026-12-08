@@ -625,14 +625,15 @@ export interface AdmitOptions {
  * refresh. Such a gate's admission is refreshed the same way while its command runs (see `hold`).
  *
  * Each caller decides against the newest ledger and publishes atomically, so concurrent callers never exceed the
- * slots. There is no admission timeout. Resolves with the admission's id and what it waited on.
+ * slots. There is no admission timeout. Resolves with the admission's id, what it waited on, and whether the
+ * admission recorded no start, so it expires unless `hold` refreshes it.
  */
 export async function admit(
 	limits: Limits,
 	host: Host,
 	signal: AbortSignal,
 	{ waiting, priority = false, tier = "start" }: AdmitOptions = {},
-): Promise<{ id: string; waited: Waited }> {
+): Promise<{ id: string; waited: Waited; expires: boolean }> {
 	const id = randomUUID();
 	const waited: Waited = { queue: 0, memory: 0 };
 	const self = { pid: process.pid, start: processStart(process.pid) };
@@ -675,7 +676,7 @@ export async function admit(
 	try {
 		for (;;) {
 			signal.throwIfAborted();
-			if (await turn()) return { id, waited };
+			if (await turn()) return { id, waited, expires: self.start === undefined };
 		}
 	} catch (error) {
 		// A cancelled caller leaves the queue at once, rather than once its gate ends.
@@ -1188,7 +1189,7 @@ async function gated(
 	startDeadline: (timeout: number | undefined) => void,
 ): Promise<number> {
 	const { run, unit } = owner(process.env, undefined, options.timeout !== undefined);
-	let admitted: { host: Host; id: string } | undefined;
+	let admitted: { host: Host; id: string; expires: boolean } | undefined;
 	// Read now: the command may remove its own directory.
 	const work: Work = { command, cwd: process.cwd(), units: process.env.QUEST_UNITS };
 	const history = outermost ? (options.runs ?? fileRuns()) : undefined;
@@ -1208,8 +1209,12 @@ async function gated(
 			const user = sliceUser(unit);
 			const host = options.host ?? fileHost(claimDirectory(), Date.now, user);
 			const limits = hostLimits(undefined, usableMemory(user));
-			const { id, waited } = await admit(limits, host, cancel.signal, { waiting: notice, priority, tier });
-			admitted = { host, id };
+			const { id, waited, expires } = await admit(limits, host, cancel.signal, {
+				waiting: notice,
+				priority,
+				tier,
+			});
+			admitted = { host, id, expires };
 			observed.admitted = Date.now();
 			observed.waited = waited;
 		} catch (error) {
@@ -1222,15 +1227,14 @@ async function gated(
 		if (admitted !== undefined) release(admitted.host, admitted.id);
 		return cancelled(cancel.signal);
 	}
-	// A gate whose start no other gate can read, as on Windows, keeps refreshing its admission instead.
+	// An admission recorded without a start, as on Windows, is kept by refreshing it while the command runs.
 	const holding = new AbortController();
-	const held =
-		admitted !== undefined && processStart(process.pid) === undefined
-			? hold(admitted.host, admitted.id, holding.signal).then(
-					() => undefined,
-					(error: unknown) => ({ error }),
-				)
-			: undefined;
+	const held = admitted?.expires
+		? hold(admitted.host, admitted.id, holding.signal).then(
+				() => undefined,
+				(error: unknown) => ({ error }),
+			)
+		: undefined;
 	const env: NodeJS.ProcessEnv = { ...process.env, [ADMITTED]: "1" };
 	// mbx otherwise takes its configured priority, which agents' hosts may lower.
 	if (process.env[PRIORITY] === "1") env.MBX_SCHEDULER_PRIORITY ??= "normal";
