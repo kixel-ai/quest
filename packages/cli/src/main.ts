@@ -103,7 +103,6 @@ import {
 	REVIEWS,
 	WRITERS,
 	questWriters,
-	sameEntry,
 	ADVICE,
 } from "./models";
 import {
@@ -1909,10 +1908,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 		COHORTS.length > 0
 			? " Running writer A/B cohorts split each enrolled size's code quests by path hash between arm A (the size's first entry) and arm B: " +
 				COHORTS.map(
-					({ cohort, shareB, arms }) =>
-						`${cohort} (${shareText(shareB)} A/B: ${Object.entries(arms)
-							.map(([size, pair]) => `${size} B ${entryText(pair.B)}`)
-							.join("; ")})`,
+					({ cohort, size, shareB, arms }) =>
+						`${cohort} (${size}, ${shareText(shareB)} A/B: B ${entryText(arms.B)})`,
 				).join("; ") +
 				"."
 			: " No writer A/B is running.";
@@ -1948,9 +1945,8 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"a writer at its usage limit." +
 				armsText +
 				" An iterate on a PR whose first Implementer line names a running arm tries the model and effort that " +
-				"line records first; --arm with --cohort prints that arm's entry for the effort such a " +
-				"line leaves out, using the cohort's shared entry for that arm when resized off an enrolled size, " +
-				"and refuses a cohort that has ended. Prints harness, model, and effort per line, tab-separated; " +
+				"line records first; --arm with --cohort prints that arm's entry for the cohort's enrollment size " +
+				"regardless of the <size> passed, and refuses a cohort that has ended. Prints harness, model, and effort per line, tab-separated; " +
 				"--json prints an array of {harness, model, effort} objects.",
 		)
 		.addArgument(new Argument("<size>", "The work's size, or the review level").choices(SIZES))
@@ -1988,15 +1984,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 								: `the writer A/B runs ${COHORTS.map((each) => each.cohort).join(", ")}`;
 						throw new UsageError(`cohort ${options.cohort} has ended, ${running}; ${earlier}`);
 					}
-					const enrolled = Object.values(found.arms).map((arms) => arms[options.arm!]);
-					const entry =
-						found.arms[size]?.[options.arm] ??
-						(enrolled.length > 0 && enrolled.every((e) => sameEntry(e, enrolled[0]!))
-							? enrolled[0]
-							: undefined);
-					if (!entry)
-						throw new UsageError(`${size} runs no writer arms in cohort ${found.cohort}; ${earlier}`);
-					entries = [entry];
+					entries = [found.arms[options.arm]];
 				}
 			}
 			if (options.json) print(JSON.stringify(entries));

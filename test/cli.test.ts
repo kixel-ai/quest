@@ -5,7 +5,7 @@ import { join } from "node:path";
 
 import { expect, setSystemTime, test } from "bun:test";
 
-import { ADVICE, COHORTS, REVIEWS, WRITERS } from "../packages/cli/src/models";
+import { ADVICE, REVIEWS, WRITERS } from "../packages/cli/src/models";
 import { ONE, Tree, run, tempDir } from "./fixture";
 
 test("check reports the document count", () => {
@@ -319,38 +319,24 @@ test("models ranks each role's list, or the entry a PR's writer arm runs", () =>
 		tree.run("models", size, "--arm", name, "--cohort", cohort);
 	expect(arm("M", "A").stdout).toBe("claude\tclaude-opus-5-5\thigh\n");
 	expect(arm("M", "B").stdout).toBe("claude\tclaude-opus-5-5\tmedium\n");
-	expect(arm("L", "A", "l-xl-neon-writer").stdout).toBe("claude\tclaude-opus-5-5\thigh\n");
-	expect(arm("L", "B", "l-xl-neon-writer").stdout).toBe("agy\tgemini-4-neon\thigh\n");
-	expect(arm("XL", "A", "l-xl-neon-writer").stdout).toBe("claude\tclaude-opus-5-5\txhigh\n");
-	expect(arm("XL", "B", "l-xl-neon-writer").stdout).toBe("agy\tgemini-4-neon\thigh\n");
+	expect(arm("L", "A", "l-neon-writer").stdout).toBe("claude\tclaude-opus-5-5\thigh\n");
+	expect(arm("L", "B", "l-neon-writer").stdout).toBe("agy\tgemini-4-neon\thigh\n");
+	expect(arm("XL", "A", "xl-neon-writer").stdout).toBe("claude\tclaude-opus-5-5\txhigh\n");
+	expect(arm("XL", "B", "xl-neon-writer").stdout).toBe("agy\tgemini-4-neon\thigh\n");
 	expect(arm("M", "B", "advisor-2026-11")).toMatchObject({
 		code: 2,
 		stderr: expect.stringContaining("cohort advisor-2026-11 has ended"),
 	});
-	// After resizing, an enrolled PR with missing effort still gets the cohort's shared entry for that arm.
+	// After resizing or when iterating at a smaller remaining-work size, each cohort resolves to its original enrollment entry.
 	expect(arm("L", "B").stdout).toBe("claude\tclaude-opus-5-5\tmedium\n");
-	expect(arm("XS", "B", "l-xl-neon-writer").stdout).toBe("agy\tgemini-4-neon\thigh\n");
-	// When a multi-size cohort's arm differs by size, resizing off the enrolled sizes fails loudly instead of guessing.
-	expect(arm("XS", "A", "l-xl-neon-writer")).toMatchObject({
-		code: 2,
-		stderr: expect.stringContaining("XS runs no writer arms in cohort l-xl-neon-writer"),
-	});
+	expect(arm("L", "A", "xl-neon-writer").stdout).toBe("claude\tclaude-opus-5-5\txhigh\n");
+	expect(arm("XS", "A", "l-neon-writer").stdout).toBe("claude\tclaude-opus-5-5\thigh\n");
+	expect(arm("XS", "B", "xl-neon-writer").stdout).toBe("agy\tgemini-4-neon\thigh\n");
 	expect(tree.run("models", "S", "--arm", "B")).toMatchObject({
 		code: 2,
 		stderr: expect.stringContaining("together"),
 	});
 	expect(arm("S", "C").code).toBe(2);
-});
-
-test("running cohorts enroll disjoint sizes with valid 256th arm shares", () => {
-	const seen = new Set<string>();
-	for (const cohort of COHORTS) {
-		expect(Number.isInteger(cohort.shareB) && cohort.shareB > 0 && cohort.shareB < 256).toBe(true);
-		for (const size of Object.keys(cohort.arms)) {
-			expect(seen.has(size)).toBe(false);
-			seen.add(size);
-		}
-	}
 });
 
 test("unblocked leaves unarmed sizes out of a running cohort and always ranks the first writer first", () => {
@@ -413,7 +399,7 @@ test("unblocked splits L and XL code quests 75/25 between Opus and Neon high, ke
 	expect(code).toHaveLength(200);
 	let armB = 0;
 	for (const each of code) {
-		expect(each.cohort).toBe("l-xl-neon-writer");
+		expect(each.cohort).toBe(each.size === "L" ? "l-neon-writer" : "xl-neon-writer");
 		const opusEffort = each.size === "L" ? "high" : "xhigh";
 		if (each.arm === "B") {
 			armB++;

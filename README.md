@@ -2461,11 +2461,13 @@ the same worktree.
 
 While writer A/B cohorts run, each enrolled size's `code` quests split by path
 hash between arm A (the table's first writer) and arm B; `quest unblocked --json`
-names `arm` and `cohort`, putting the arm's entry first in `models`. Two cohorts
-run: `m-writer-effort` splits `M` 50/50 between Claude Opus high (arm A) and
-medium (arm B), and `l-xl-neon-writer` splits `L` and `XL` 75/25 between Opus
-(arm A) and Antigravity `gemini-4-neon` high (arm B). Outside a cohort (and for
-`advice` quests), `arm` and `cohort` are `null`.
+names `arm` and `cohort`, putting the arm's entry first in `models`. Three
+single-size cohorts run: `m-writer-effort` splits `M` 50/50 between Claude Opus
+high (arm A) and medium (arm B), `l-neon-writer` splits `L` 75/25 between Opus
+high (arm A) and Antigravity `gemini-4-neon` high (arm B), and `xl-neon-writer`
+splits `XL` 75/25 between Opus xhigh (arm A) and Antigravity `gemini-4-neon`
+high (arm B). Outside a cohort (and for `advice` quests), `arm` and `cohort` are
+`null`.
 
 A `/quest-iterate` runs on its role and size's first entry that can run,
 whichever model wrote the PR, skipping a writer at its usage limit rather than
@@ -2490,7 +2492,7 @@ tries the model and effort that line records first, even after the PR is
 resized, and `quest usage` keeps the PR in that arm when a later writer
 continues it off the arm, counting it as `continued off the arm`;
 `--arm` with `--cohort` prints that arm's entry while its cohort runs, using
-the cohort's shared entry for that arm when resized off an enrolled size. It refuses an
+the cohort's enrollment size regardless of the `<size>` passed. It refuses an
 ended cohort.
 Plain output prints harness, model, and effort per line, tab-separated,
 and `--json` prints an array of `{harness, model, effort}` objects. The

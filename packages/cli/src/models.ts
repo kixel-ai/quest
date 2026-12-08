@@ -179,30 +179,37 @@ export const TIEBREAKER: Record<Size, readonly Model[]> = {
 	XL: LARGE_TIEBREAK,
 };
 
-/** One running writer A/B cohort: its name, arm B's share in 256ths, and each enrolled size's A and B entries. */
+/** One running writer A/B cohort: its name, enrolled size, arm B's share in 256ths, and its A and B entries. */
 export interface WriterCohort {
 	cohort: string;
+	size: Size;
 	shareB: number;
-	arms: Partial<Record<Size, Record<Arm, Model>>>;
+	arms: Record<Arm, Model>;
 }
 
 /**
- * The running writer A/B cohorts, which an armed PR's first Implementer line names. Each size belongs to at most one
- * cohort; empty while no A/B runs.
+ * The running writer A/B cohorts, which an armed PR's first Implementer line names. Each cohort enrolls one size so
+ * resized PRs and smaller iterates still resolve unambiguously to their original enrollment entry; empty while no A/B
+ * runs.
  */
 export const COHORTS: readonly WriterCohort[] = [
 	{
 		cohort: "m-writer-effort",
+		size: "M",
 		shareB: 128,
-		arms: { M: { A: WRITERS.M[0]!, B: opus("medium") } },
+		arms: { A: WRITERS.M[0]!, B: opus("medium") },
 	},
 	{
-		cohort: "l-xl-neon-writer",
+		cohort: "l-neon-writer",
+		size: "L",
 		shareB: 64,
-		arms: {
-			L: { A: WRITERS.L[0]!, B: neon("high") },
-			XL: { A: WRITERS.XL[0]!, B: neon("high") },
-		},
+		arms: { A: WRITERS.L[0]!, B: neon("high") },
+	},
+	{
+		cohort: "xl-neon-writer",
+		size: "XL",
+		shareB: 64,
+		arms: { A: WRITERS.XL[0]!, B: neon("high") },
 	},
 ];
 
@@ -236,9 +243,9 @@ export function questWriters(doc: Doc): {
 	if (sized === null) throw new Error(`${doc.path} has no size`);
 	const role = questRole(doc);
 	if (role === "advice") return { role, arm: null, cohort: null, models: ADVICE[sized].models };
-	const cohort = COHORTS.find((each) => each.arms[sized] !== undefined);
+	const cohort = COHORTS.find((each) => each.size === sized);
 	if (!cohort) return { role, arm: null, cohort: null, models: WRITERS[sized] };
 	const arm = drawArm(doc.path, cohort.shareB);
-	const entry = cohort.arms[sized]![arm];
+	const entry = cohort.arms[arm];
 	return { role, arm, cohort: cohort.cohort, models: [entry, ...WRITERS[sized].filter((e) => !sameEntry(e, entry))] };
 }

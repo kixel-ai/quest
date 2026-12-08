@@ -68,7 +68,7 @@ const KNOWN = new Map(
 			...Object.values(WRITERS),
 			...Object.values(REVIEWS).map((level) => level.models),
 			...Object.values(ADVICE).map((level) => level.models),
-			...COHORTS.flatMap((cohort) => Object.values(cohort.arms).flatMap(Object.values)),
+			...COHORTS.flatMap((cohort) => Object.values(cohort.arms)),
 			CLASSIFIERS,
 		]
 			.flat()
