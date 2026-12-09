@@ -41,6 +41,17 @@ const roots: string[] = [];
 function git(root: string, ...args: string[]): string {
 	return execFileSync("git", ["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 }
+/**
+ * `git submodule <args>` without its shell script, whose MSYS forks on Git for Windows cost as much as whole Git
+ * commands; the script only parses options and runs this builtin with .gitmodules URLs marked as not from the user.
+ */
+function submodule(root: string, ...args: string[]): string {
+	return execFileSync("git", ["-C", root, "submodule--helper", ...args], {
+		encoding: "utf8",
+		env: { ...process.env, GIT_PROTOCOL_FROM_USER: "0" },
+		stdio: ["ignore", "pipe", "pipe"],
+	}).trim();
+}
 /** A repository whose main holds one file and ignores scratch, at `path`. */
 const repository: (path: string) => string = template((dir) => {
 	initRepository(dir);
@@ -336,7 +347,8 @@ describe("worktrees", () => {
 		live.delete("orphan.scope");
 		// A clean submodule whose commits its remote has does not prevent removal.
 		const sub = repository(join(root, "sub"));
-		git(record.path, "-c", "protocol.file.allow=always", "submodule", "add", "--quiet", sub, "sub");
+		stubEnv("GIT_ALLOW_PROTOCOL", "file");
+		submodule(record.path, "add", "--quiet", sub, "sub");
 		git(record.path, "commit", "-m", "submodule");
 		git(record.path, "update-ref", "refs/remotes/origin/work", "HEAD");
 		await worktrees.remove(record.id);
@@ -347,9 +359,9 @@ describe("worktrees", () => {
 		stubEnv("GIT_ALLOW_PROTOCOL", "file");
 		const inner = repository(join(root, "inner"));
 		const sub = repository(join(root, "sub"));
-		git(sub, "submodule", "add", "--quiet", inner, "nested/inner");
+		submodule(sub, "add", "--quiet", inner, "nested/inner");
 		git(sub, "commit", "-am", "nested submodule");
-		git(repo, "submodule", "add", "--quiet", sub, "sub");
+		submodule(repo, "add", "--quiet", sub, "sub");
 		git(repo, "commit", "-am", "submodule");
 		const record = await worktrees.create(repo, "nested", 10_000_000, "HEAD", ["sub/nested/inner/cache"]);
 		const nested = join(record.path, "sub", "nested", "inner");
@@ -427,7 +439,7 @@ describe("worktrees", () => {
 		const { root, repo, worktrees } = fixture();
 		stubEnv("GIT_ALLOW_PROTOCOL", "file");
 		const sub = repository(join(root, "sub"));
-		git(repo, "submodule", "add", "--quiet", sub, "sub");
+		submodule(repo, "add", "--quiet", sub, "sub");
 		git(repo, "commit", "-am", "submodule");
 		const module = join(repo, "sub");
 		// A Git hook or `git submodule foreach` running the session exports these for the submodule.
@@ -458,7 +470,7 @@ describe("worktrees", () => {
 		writeFileSync(join(sub, "blob"), randomBytes(1 << 20));
 		git(sub, "add", "blob");
 		git(sub, "commit", "-q", "-m", "blob");
-		git(repo, "submodule", "add", "--quiet", sub, "sub");
+		submodule(repo, "add", "--quiet", sub, "sub");
 		git(repo, "commit", "-am", "submodule");
 		expect(derivedDefaults(repo).reserve).toBeGreaterThan(2 << 20);
 		const record = await worktrees.create(repo, "stores", 1);
@@ -488,7 +500,7 @@ describe("worktrees", () => {
 		const pin = git(sub, "rev-parse", "HEAD");
 		git(sub, "tag", "-a", "published", "-m", "remote tag", pin);
 		git(sub, "reset", "--hard", "HEAD~1");
-		for (const name of ["pinned", "tagged"]) git(repo, "submodule", "add", "--quiet", sub, name);
+		for (const name of ["pinned", "tagged"]) submodule(repo, "add", "--quiet", sub, name);
 		git(join(repo, "pinned"), "checkout", "--detach", pin);
 		git(repo, "commit", "-am", "modules");
 		const record = await worktrees.create(repo, "published", 10_000_000);
@@ -505,8 +517,8 @@ describe("worktrees", () => {
 		const { root, repo, worktrees } = fixture();
 		stubEnv("GIT_ALLOW_PROTOCOL", "file");
 		const sub = repository(join(root, "sub"));
-		git(repo, "submodule", "add", "--quiet", sub, "first");
-		git(repo, "submodule", "add", "--quiet", sub, "second");
+		submodule(repo, "add", "--quiet", sub, "first");
+		submodule(repo, "add", "--quiet", sub, "second");
 		git(repo, "config", "-f", ".gitmodules", "submodule.second.url", join(root, "missing"));
 		git(repo, "config", "submodule.second.url", join(root, "missing"));
 		git(repo, "commit", "-am", "submodules");
@@ -523,13 +535,13 @@ describe("worktrees", () => {
 		stubEnv("GIT_ALLOW_PROTOCOL", "file");
 		const inner = repository(join(root, "inner"));
 		const sub = repository(join(root, "sub"));
-		git(sub, "submodule", "add", "--quiet", inner, "nested/inner");
+		submodule(sub, "add", "--quiet", inner, "nested/inner");
 		git(sub, "commit", "-am", "nested submodule");
-		git(repo, "submodule", "add", "--quiet", sub, "sub");
+		submodule(repo, "add", "--quiet", sub, "sub");
 		git(repo, "commit", "-am", "submodule");
 		const record = await worktrees.create(repo, "nested", 10_000_000);
 		// Populate explicitly too, so the removal protection can be tested independently of creation.
-		git(record.path, "submodule", "update", "--init", "--recursive");
+		submodule(record.path, "update", "--init", "--recursive");
 		const nested = join(record.path, "sub", "nested", "inner");
 		writeFileSync(join(nested, "file"), "local work");
 		await expect(worktrees.remove(record.id)).rejects.toThrow("modified or untracked");
@@ -560,7 +572,7 @@ describe("worktrees", () => {
 		git(nested, "checkout", "--detach", "HEAD~1");
 		await expect(worktrees.remove(record.id)).rejects.toThrow(local);
 		// Deinitializing does not make the repository's local refs disposable.
-		git(record.path, "submodule", "deinit", "--all");
+		submodule(record.path, "deinit", "--all");
 		writeFileSync(join(record.path, "sub", "untracked"), "kept after deinit");
 		await expect(worktrees.remove(record.id)).rejects.toThrow("uninitialized submodule contains files");
 		expect(readFileSync(join(record.path, "sub", "untracked"), "utf8")).toBe("kept after deinit");

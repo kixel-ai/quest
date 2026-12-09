@@ -82,8 +82,11 @@ export async function waiting<T>(action: () => T | Promise<T>): Promise<T> {
 }
 
 /** Git that may wait on the network, run without blocking concurrent hooks and commands. */
-function gitAsync(root: string, args: string[]): Promise<unknown> {
-	return promisify(execFile)("git", ["-C", root, ...args], { env: discoveryEnv(), maxBuffer: 64 * 1024 * 1024 });
+function gitAsync(root: string, args: string[], env: NodeJS.ProcessEnv = {}): Promise<unknown> {
+	return promisify(execFile)("git", ["-C", root, ...args], {
+		env: { ...discoveryEnv(), ...env },
+		maxBuffer: 64 * 1024 * 1024,
+	});
 }
 /** Write `value` as JSON, user-only, replacing `path` atomically. */
 export function save(path: string, value: unknown): void {
@@ -825,7 +828,12 @@ export class Worktrees {
 		try {
 			// Cloning can need the network; the record stays reserved without holding the shared lock.
 			if (gitlinks(record.path).length)
-				await gitAsync(record.path, ["submodule", "update", "--init", "--recursive"]);
+				// `git submodule` is a shell script that only parses options and runs this builtin. On Git for Windows each
+				// of its MSYS forks costs as much as a whole Git command, so a nested update took over 30 s there. The
+				// script marks .gitmodules URLs as not from the user, so `protocol.<name>.allow=user` refuses them.
+				await gitAsync(record.path, ["submodule--helper", "update", "--init", "--recursive", "--"], {
+					GIT_PROTOCOL_FROM_USER: "0",
+				});
 			for (const module of submodules(record.path)) {
 				const untracked = (ref: string) => git(module, ["rev-list", "-n1", ref, "--not", "--remotes"]);
 				const fetch = (refs: string[]) =>
