@@ -55,7 +55,7 @@ beforeAll(async () => {
 	server = Bun.serve({
 		hostname: "127.0.0.1",
 		port: 0,
-		fetch: routes({
+		...routes({
 			query: {
 				readonly: {
 					url: clickhouse.admin.url,
@@ -622,6 +622,21 @@ test("decisions, quota, heartbeats, and queue events land", async () => {
 	expect(await select("SELECT harness, ordinal, answer, prompts, answer_ms, disputes FROM decisions FINAL")).toEqual([
 		{ harness: "claude", ordinal: 1, answer: "agreed", prompts: 2, answer_ms: 5000, disputes: "[]" },
 	]);
+	// Older senders' empty legacy fields still land; a ruling, which no column stores any more, is refused.
+	expect(
+		await postTwice(INGEST.decisions.path, { decisions: [{ ...decision, outcome: null, disputes: [] }] }),
+	).toEqual({ rows: { decisions: 1 } });
+	const seat = { harness: "claude", model: "claude-opus-5-5", effort: "high" };
+	const ruling = {
+		roundId: "claude:s1:2",
+		finding: 1,
+		reviewer: seat,
+		writer: seat,
+		ruledBy: "level",
+		sidedWith: "writer",
+	};
+	const disputed = { ...decision, index: 2, category: "review-dispute", disputes: [ruling] };
+	expect((await post(INGEST.decisions.path, { decisions: [disputed] })).status).toBe(400);
 
 	const at = NOW / 1000 - 60;
 	const quota = {

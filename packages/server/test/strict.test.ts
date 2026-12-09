@@ -13,7 +13,7 @@ import { DATABASE, migrate } from "../src/migrate";
 import { PATHS } from "../src/wire";
 import { startClickHouse, type TestServer } from "./clickhouse";
 import { pull, repositoryId, sha } from "./seed";
-import { NOW, PAYLOADS } from "./wire";
+import { CANONICAL, NOW } from "./wire";
 
 const INGEST = "ingest-token";
 const CACHE = "cache-token";
@@ -33,7 +33,7 @@ beforeAll(async () => {
 		port: 0,
 		// A delivery the server fails to apply answers 500, as GitHub sees it.
 		error: () => new Response(null, { status: 500 }),
-		fetch: routes({
+		...routes({
 			query: { readonly: db, tokens: [] },
 			ingest: {
 				db,
@@ -91,14 +91,14 @@ test("an insert refuses a field its table lacks, plain or buffered, and stores n
 
 test("sync ingest answers 502 to a mapped column its table lacks and stores none of the row", async () => {
 	await drop("decisions", "title");
-	const response = await post(PATHS.decisions, INGEST, PAYLOADS.decisions[0]);
+	const response = await post(PATHS.decisions, INGEST, CANONICAL.decisions[0]);
 	expect(response.status).toBe(502);
 	expect(await count("decisions")).toBe(0);
 });
 
 test("a buffered cache event answers 502 to a column its table lacks and stores none of the row", async () => {
 	await drop("task_cache_events", "saved_seconds");
-	const response = await post(PATHS["task-cache"], CACHE, PAYLOADS["task-cache"][0]);
+	const response = await post(PATHS["task-cache"], CACHE, CANONICAL["task-cache"][0]);
 	expect(response.status).toBe(502);
 	expect(await count("task_cache_events")).toBe(0);
 });

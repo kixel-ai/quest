@@ -1,15 +1,6 @@
-import { entries, parse, REVIEW_MARK, reviewSection, rooted } from "@kixel-ai/quest-core/core";
+import { REVIEW_MARK, reviewSection } from "@kixel-ai/quest-core/core";
 
 export { markdown, section } from "@kixel-ai/quest-core/core";
-
-/** The quests a body's `## Follow-ups` links in its own repository, each once, in order. */
-export function linked(body: string): string[] {
-	const paths = entries(parse("pull.md", body), "Follow-ups").flatMap((entry) => {
-		const path = entry.target === null ? null : rooted(entry.target);
-		return path?.startsWith("quest/") ? [path] : [];
-	});
-	return [...new Set(paths)];
-}
 
 /** A local reviewer a `## Review` record names, and what its rounds on the branch found and got fixed. */
 export interface LocalReview {
