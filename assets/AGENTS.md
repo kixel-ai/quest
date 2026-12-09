@@ -137,8 +137,8 @@ Any PR by an author lacking base write access (not `author <login> write` in `qu
 For `AGENTS.md`, `CONTRIBUTING.md`, skills, plans, reviews, and briefs. Assume the model is already smart; write as little as possible.
 
 - **Delete the obvious**: for every line, ask whether removing it causes a real, observed mistake. If a frontier model already does it by default, can infer it from the goal or code, or already has it in loaded rules, cut it.
-- **Don't expand short prompts**: if one line or the user's wording carries the intent, keep it verbatim; never pad it into a checklist, runbook, or disclaimer list.
+- **Don't expand short prompts**: if one line or the user's wording carries the intent, keep it verbatim (beyond any required brief fields); never pad it into a checklist, runbook, or disclaimer list.
 - **State only non-obvious constraints and outcomes**: omit steps the model can infer, and omit incidents, examples, or facts already in code, docs, or `--help`.
-- **Keep always-loaded files tiny**: move situational rules to nested `AGENTS.md`, path-scoped rules, context packs, or skills, and ensure every harness loads them (import `@AGENTS.md` from `CLAUDE.md`).
+- **Keep always-loaded files tiny**: move situational rules to nested `AGENTS.md`, path-scoped rules, context packs, or skills, and ensure every harness loads them (if a `CLAUDE.md` exists at or above cwd, import `@AGENTS.md` rather than asking in prose).
 - **One job per skill**: short trigger description, key constraint first; add a "not for" clause only when false triggers are likely.
 - **Delete before adding**: consolidate rules, prefer "ask before X" over blanket bans when exceptions exist, move zero-exception rules into hooks or checks, and drop rules made obsolete by newer models or tooling.
