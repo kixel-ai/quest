@@ -1,13 +1,14 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
+import { createServer, type AddressInfo } from "node:net";
 import { join } from "node:path";
 import { afterEach, expect, test } from "bun:test";
 
 import { advise } from "../packages/cli/src/advise";
 import { alive, signalProcess } from "../packages/cli/src/program";
-import { tempDir } from "./fixture";
+import { onTestEnd } from "./fixture";
 import { FAKES, quest, setup, write } from "./review-fakes";
-import { stubEnv, unstubAllEnvs, waitFor } from "./stubs";
+import { stubEnv, unstubAllEnvs } from "./stubs";
 
 const windows = test.if(process.platform === "win32");
 const instructions = "Use 100% of the evidence.\n" + "Keep reviewer arguments intact.\n".repeat(1200);
@@ -148,22 +149,32 @@ for (const [sandbox, reason] of [
 
 windows("advise aborts the whole reviewer process tree and releases its branch lock", async () => {
 	const s = setup();
-	const started = join(tempDir(), "started.json");
+	// The fake reports both PIDs over loopback once its grandchild runs, since a wall-clock poll on process startup
+	// fails on a loaded host (see `sleeping` in agent.test.ts).
+	const server = createServer();
+	onTestEnd(() => new Promise<void>((resolve) => server.close(() => resolve())));
+	const started = new Promise<number[]>((resolve, reject) => {
+		server.once("connection", (socket) => {
+			let body = "";
+			socket.setEncoding("utf8");
+			socket.on("data", (chunk) => (body += chunk));
+			socket.once("error", reject);
+			socket.once("end", () => resolve(JSON.parse(body) as number[]));
+		});
+	});
+	await new Promise<void>((resolve, reject) => {
+		server.once("error", reject);
+		server.listen(0, "127.0.0.1", resolve);
+	});
 	write(s.bin, "claude.cmd", npm9);
 	write(
 		s.bin,
 		"review fixture.cjs",
 		"if (process.argv[2] === 'auth') process.exit(0);\n" +
 			"const child = require('node:child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'inherit' });\n" +
-			"const fs = require('node:fs');\n" +
-			"fs.writeFileSync(" +
-			JSON.stringify(started + ".tmp") +
-			", JSON.stringify([process.pid, child.pid]));\n" +
-			"fs.renameSync(" +
-			JSON.stringify(started + ".tmp") +
-			", " +
-			JSON.stringify(started) +
-			");\n" +
+			"const socket = require('node:net').connect(" +
+			(server.address() as AddressInfo).port +
+			", '127.0.0.1', () => socket.end(JSON.stringify([process.pid, child.pid])));\n" +
 			"setInterval(() => {}, 1000);\n",
 	);
 	const controller = new AbortController();
@@ -175,7 +186,13 @@ windows("advise aborts the whole reviewer process tree and releases its branch l
 	running.catch(() => {});
 	let pids: number[] = [];
 	try {
-		pids = await waitFor(() => JSON.parse(readFileSync(started, "utf8")) as number[], { timeout: 15_000 });
+		// An advise that ends before the reviewer reports in fails here with its own error.
+		pids = await Promise.race([
+			started,
+			running.then(() => {
+				throw new Error("advise finished before the reviewer started");
+			}),
+		]);
 		expect(pids.every(alive)).toBe(true);
 		controller.abort(reason);
 		await expect(running).rejects.toBe(reason);
