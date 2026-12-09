@@ -36,8 +36,10 @@ SELECT multiIf(r.id = 0, r.repository, mapContains(names, r.id), names[r.id],
 	r.disputes AS disputes, r.ingested_at AS ingested_at
 FROM (
 	SELECT *, if(repository_id != 0, repository_id, tupleElement(arrayLast(x -> tupleElement(x, 1) <= named_at, aliases[repository]), 2)) AS id
-	FROM review_runs FINAL WHERE disputes != '[]'
-	-- A run reposted under a renamed repository's new name resolves to the same ID; keep its latest post.
+	FROM review_runs FINAL
+	-- A run reposted under a renamed repository's new name resolves to the same ID; keep its latest post, then drop it
+	-- if that post has no disputes, so an older post's disputes never outlive it.
 	ORDER BY ingested_at DESC LIMIT 1 BY id, if(id = 0, repository, ''), number, head, run
 ) AS r
+WHERE r.disputes != '[]'
 COMMENT 'Dashboard: each review run''s disputes, under its repository''s current name';

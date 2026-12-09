@@ -10,7 +10,7 @@ Non-goals: skipping the pruning tests on `win32` or loosening their assertions.
 
 `processDirectories()` returns `undefined` on `win32`, so `prune()` keeps every candidate (the tests expect removals but get `[]`) and `external()` throws `cannot tell which processes use a checkout on win32` under `--all`. Found running `just test` on native Windows for [kixel-ai/quest#1665](https://github.com/kixel-ai/quest/pull/1665).
 
-- Implement `processDirectories()` for `win32` (each process's current directory, such as via the Restart Manager API or a native helper), or, if no reliable source exists, choose the supported path at setup: make `prune` refuse on `win32` with a clear error and have the tests assert that refusal there.
+- Implement `processDirectories()` for `win32` (each process's current directory, such as via the Restart Manager API or a native helper). If no reliable source exists, stop and ask the maintainer whether to make `prune` refuse on `win32` instead, which would drop this Goal rather than meet it.
 - Verification: `bun test test/worktree.test.ts -t pruning` and `just test` pass on native Windows.
 
 ## Hosts
