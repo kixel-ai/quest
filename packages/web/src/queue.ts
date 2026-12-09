@@ -868,7 +868,7 @@ export class Pass {
 	 * index judges its files against the low paths.
 	 */
 	async #unmerging(entry: Entry, status: Status): Promise<string | null> {
-		const pull = await this.client.get<{ body: string | null; base: { ref: string }; head: { sha: string } }>(
+		const pull = await this.client.get<{ base: { ref: string }; head: { sha: string } }>(
 			`${this.path}/pulls/${entry.number}`,
 		);
 		if (pull.base.ref !== this.base) return `its base is now ${pull.base.ref}`;
@@ -880,7 +880,7 @@ export class Pass {
 			{ number: entry.number, base: this.base },
 			status,
 		);
-		const why = unmergeable(pull.body ?? "", review);
+		const why = unmergeable(review);
 		if (why !== null) return why;
 		// Only a run on this very head, or one it carries across clean merges of the base that names the base's risk file,
 		// binds its tier to that file, as the index judged it.

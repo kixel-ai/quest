@@ -126,10 +126,6 @@ test("what a Worker from before the move writes to D1 in the deploy window reach
 		env.DB.prepare(
 			"INSERT INTO own_pulls (repository_id, number, head, kind, created_at) VALUES (?, 7, 'd7', 'decision', ?)",
 		).bind(id, NOW - 5 * MINUTE),
-		env.DB.prepare(
-			`INSERT INTO card_answers (repository_id, number, card_head, reviewed, head, links, answered_at)
-			VALUES (?, 2, 'h2', 'h2', 'a2', '[]', ?)`,
-		).bind(id, NOW + MINUTE),
 	]);
 	expect(await rows(id, "SELECT number FROM card_skips ORDER BY number")).toEqual([{ number: 1 }]);
 	// Once the window has passed, the next statement first takes them, each once.
@@ -148,7 +144,6 @@ test("what a Worker from before the move writes to D1 in the deploy window reach
 		{ number: 6, head: "d6b" },
 		{ number: 7, head: "d7" },
 	]);
-	expect(await rows(id, "SELECT number, head FROM card_answers")).toEqual([{ number: 2, head: "a2" }]);
 	// It catches up once: a later row in D1 is not the object's.
 	await env.DB.prepare("INSERT INTO card_skips (repository_id, number, skipped_at) VALUES (?, 3, ?)")
 		.bind(id, NOW + 11 * MINUTE)
@@ -270,6 +265,23 @@ test("an object made before the measurements moved drops the retired tables and 
 	});
 	expect(await names()).toEqual([]);
 	expect(await rows(id, "SELECT id FROM judged_runs")).toEqual([{ id: 1 }]);
+});
+
+test("an object made while merge cards answered follow-ups drops their answers and the follow-ups each PR read", async () => {
+	const id = await seeded();
+	const object = env.REPOSITORY.get(env.REPOSITORY.idFromName(String(id)));
+	const left = () =>
+		runInDurableObject(object, (_, state) => [
+			...state.storage.sql.exec("SELECT name FROM sqlite_master WHERE name = 'card_answers'").toArray(),
+			...state.storage.sql.exec("SELECT name FROM pragma_table_info('pulls') WHERE name = 'follow_ups'").toArray(),
+		]);
+	expect(await left()).toEqual([]);
+	await runInDurableObject(object, (_, state) => {
+		state.storage.sql.exec("CREATE TABLE card_answers (repository_id INTEGER NOT NULL, head TEXT NOT NULL)");
+		state.storage.sql.exec("ALTER TABLE pulls ADD COLUMN follow_ups TEXT");
+		expect(store.open(state.storage)).toBe(false);
+	});
+	expect(await left()).toEqual([]);
 });
 
 test("removing a repository drops the index rows D1 dropped with its row, and only once D1 did", async () => {

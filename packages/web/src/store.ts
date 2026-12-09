@@ -147,7 +147,6 @@ export const TABLES = [
 	"prompts",
 	"prompt_defers",
 	"card_skips",
-	"card_answers",
 	"taps",
 	"own_pulls",
 	"pull_heads",
@@ -216,7 +215,6 @@ CREATE TABLE IF NOT EXISTS pulls (
 	signals INTEGER NOT NULL DEFAULT 0,
 	summary TEXT,
 	review TEXT,
-	follow_ups TEXT,
 	status TEXT,
 	status_at INTEGER,
 	marked_at INTEGER,
@@ -287,19 +285,6 @@ CREATE TABLE IF NOT EXISTS card_skips (
 	skipped_by INTEGER,
 	skipped_at INTEGER NOT NULL,
 	PRIMARY KEY (repository_id, number)
-);
-CREATE TABLE IF NOT EXISTS card_answers (
-	repository_id INTEGER NOT NULL,
-	number INTEGER NOT NULL,
-	card_head TEXT NOT NULL,
-	-- The head the card's review record names: the card's head, or an earlier one whose diff it kept.
-	reviewed TEXT NOT NULL,
-	head TEXT NOT NULL,
-	-- The quests the body's \`## Follow-ups\` linked that the tap answered, as a JSON array of paths.
-	links TEXT NOT NULL,
-	answered_by INTEGER,
-	answered_at INTEGER NOT NULL,
-	PRIMARY KEY (repository_id, number, head)
 );
 CREATE TABLE IF NOT EXISTS taps (
 	repository_id INTEGER NOT NULL,
@@ -1110,8 +1095,8 @@ const HEAD = "own_pulls head";
 const UNTIED = "prompts untied";
 
 /**
- * What an object made before the measurements stopped being copied from D1, and before the detectors were removed,
- * may still hold.
+ * What an object made before the measurements stopped being copied from D1, before the detectors were removed, and
+ * before merge cards stopped answering follow-ups, may still hold.
  */
 const RETIRED = [
 	"metrics_moved",
@@ -1124,6 +1109,7 @@ const RETIRED = [
 	"bisects",
 	"bottleneck_reports",
 	"bottleneck_targets",
+	"card_answers",
 ] as const;
 
 /** The columns of `run_reads` added after it first shipped, and their definitions. */
@@ -1193,6 +1179,8 @@ export function open(storage: DurableObjectStorage): boolean {
 	)
 		storage.sql.exec("ALTER TABLE run_unread ADD COLUMN started_at TEXT");
 	for (const table of RETIRED) storage.sql.exec(`DROP TABLE IF EXISTS ${table}`);
+	if (storage.sql.exec("SELECT 1 FROM pragma_table_info('pulls') WHERE name = 'follow_ups'").toArray().length > 0)
+		storage.sql.exec("ALTER TABLE pulls DROP COLUMN follow_ups");
 	return storage.sql.exec("SELECT 1 FROM index_moved").toArray().length === 0;
 }
 
@@ -1346,7 +1334,6 @@ const CASCADED = [
 	"prompt_defers",
 	"prompts",
 	"card_skips",
-	"card_answers",
 	"own_pulls",
 	"queues",
 	"queue_entries",
@@ -1455,12 +1442,11 @@ const OUTSIDE = {
 	taps: "at",
 	pull_heads: "seen_at",
 	prompts: "answered_at",
-	card_answers: "answered_at",
 } as const;
 
 /**
  * Once {@link WINDOW} passed since the copy, adds the rows a Worker from before the move wrote to D1 after it, and the
- * answers it recorded: a skip, tap, head, decision pull request, or follow-ups' answer inserted, or an answer to the
+ * answers it recorded: a skip, tap, head, or decision pull request inserted, or an answer to the
  * same item, still unanswered and never returned here, with the decision pull request carrying it; and a decision pull
  * request tied to an answer, or moved to a new head, where the object still holds what the copy took. A skip lifted or
  * a prompt dismissed or deferred then is not, which the person can do again. True once done, or when there is nothing to do.
