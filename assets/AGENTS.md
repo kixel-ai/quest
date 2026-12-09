@@ -134,14 +134,11 @@ Any PR by an author lacking base write access (not `author <login> write` in `qu
 
 ## Prompting
 
-Follow this when writing or editing agent instructions (`AGENTS.md`, `CONTRIBUTING.md`, skills, plans, reviews, delegation briefs). Cut aggressively; models drift into verbose slop.
+For `AGENTS.md`, `CONTRIBUTING.md`, skills, plans, reviews, and briefs. Assume the model is already smart; write as little as possible.
 
-- Keep always-loaded files short; move situational context into nested `AGENTS.md`, path-scoped rules, context packs, or skills. State each rule once.
-- Ensure every harness loads the file (if a `CLAUDE.md` exists at or above cwd, import `@AGENTS.md` rather than asking in prose).
-- Write each rule as a brief, generic principle, one line where possible: leave out the incident, tool, file, or example that prompted it, and widen an existing rule rather than add a case. Steer away from real agent mistakes; don't document what code, docs, or CLI `--help` already show.
-- State goals, constraints, non-obvious boundaries, and observable outcomes; leave steps vague when the right course is easy to infer. Separate settled decisions from recommendations and open questions.
-- Delegation briefs give task, context, user picks, scope, and expected result; don't restate repo or skill rules. Say when delegating pays instead of standing instructions to delegate.
-- Give each skill one job, a description opening with when it should and should not run, and key instructions first (for compaction survival); keep skills brief and trimmed, cutting repetition of code, specs, loaded rules, CLI help, and incident-specific steps.
-- Scope rules narrowly; write plainly without ALL CAPS; prefer "ask before X" over "never X" when exceptions exist; name routine pre-approved actions; move zero-exception rules into hooks or checks.
-- Prefer deleting or consolidating rules over adding them; remove rules made obsolete by code, hooks, or newer models (such as telling Opus to think harder or double-check).
-- Check official guidance before changing instructions: [Claude memory](https://code.claude.com/docs/en/memory), [Claude best practices](https://code.claude.com/docs/en/best-practices), [Claude skills](https://code.claude.com/docs/en/skills), [Claude prompting](https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/claude-prompting-best-practices) and model pages, [Codex AGENTS.md](https://learn.chatgpt.com/docs/agent-configuration/agents-md), [Codex skills](https://learn.chatgpt.com/docs/build-skills), [Codex prompting](https://learn.chatgpt.com/docs/prompting), [the newest GPT model](https://developers.openai.com/api/docs/guides/latest-model), [Agent Skills](https://agentskills.io/specification), and [agents.md](https://agents.md).
+- **Delete the obvious**: for every line, ask whether removing it causes a real, observed mistake. If a frontier model already does it by default, can infer it from the goal or code, or already has it in loaded rules, cut it.
+- **Don't expand short prompts**: if one line or the user's wording carries the intent, keep it verbatim; never pad it into a checklist, runbook, or disclaimer list.
+- **State only non-obvious constraints and outcomes**: omit steps the model can infer, and omit incidents, examples, or facts already in code, docs, or `--help`.
+- **Keep always-loaded files tiny**: move situational rules to nested `AGENTS.md`, path-scoped rules, context packs, or skills, and ensure every harness loads them (import `@AGENTS.md` from `CLAUDE.md`).
+- **One job per skill**: short trigger description, key constraint first; add a "not for" clause only when false triggers are likely.
+- **Delete before adding**: consolidate rules, prefer "ask before X" over blanket bans when exceptions exist, move zero-exception rules into hooks or checks, and drop rules made obsolete by newer models or tooling.
