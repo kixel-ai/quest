@@ -308,25 +308,6 @@ export const CANONICAL = {
 					order: 42,
 					status: "SC_kwDOA",
 				},
-				{
-					repository: REPOSITORY,
-					number: 7,
-					head: sha(4),
-					base: { ref: "main", sha: sha(2) },
-					risk: {
-						tier: "medium",
-						reason: `carried from ${sha(1)}`,
-						classified: "low",
-						classifier: { ...seat, session: "c1" },
-						riskFile: "0123456789ab",
-					},
-					outcome: "findings accepted",
-					rounds: [],
-					carried: { from: sha(1), reason: "a typo" },
-					rulesVersion: "v0.37.0",
-					order: 43,
-					status: "SC_kwDOB",
-				},
 			],
 			outcomes: [
 				{
@@ -362,6 +343,32 @@ export const CANONICAL = {
 							findings: [{ path: "a.ts", start: null, end: null, severity: "medium", title: "A gap" }],
 						},
 					],
+				},
+			],
+			outcomes: [],
+		},
+		// Its own body, so the outcome variants, which reach every run in the first, never open a carried run's findings.
+		{
+			repositoryId: REPOSITORY_ID,
+			runs: [
+				{
+					repository: REPOSITORY,
+					number: 7,
+					head: sha(4),
+					base: { ref: "main", sha: sha(2) },
+					risk: {
+						tier: "medium",
+						reason: `carried from ${sha(1)}`,
+						classified: "low",
+						classifier: { ...seat, session: "c1" },
+						riskFile: "0123456789ab",
+					},
+					outcome: "findings accepted",
+					rounds: [],
+					carried: { from: sha(1), reason: "a typo" },
+					rulesVersion: "v0.37.0",
+					order: 43,
+					status: "SC_kwDOB",
 				},
 			],
 			outcomes: [],
