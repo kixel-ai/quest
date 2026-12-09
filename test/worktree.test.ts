@@ -42,13 +42,14 @@ function git(root: string, ...args: string[]): string {
 	return execFileSync("git", ["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 }
 /**
- * `git submodule <args>` without its shell script, whose MSYS forks on Git for Windows cost as much as whole Git
- * commands; the script only parses options and runs this builtin with .gitmodules URLs marked as not from the user.
+ * `git submodule <args>`, run on Windows as the builtin its shell script ends in, as `Worktrees.create` does, since
+ * the script's MSYS forks cost as much as whole Git commands there.
  */
 function submodule(root: string, ...args: string[]): string {
-	return execFileSync("git", ["-C", root, "submodule--helper", ...args], {
+	const windows = process.platform === "win32";
+	return execFileSync("git", ["-C", root, windows ? "submodule--helper" : "submodule", ...args], {
 		encoding: "utf8",
-		env: { ...process.env, GIT_PROTOCOL_FROM_USER: "0" },
+		env: windows ? { ...process.env, GIT_PROTOCOL_FROM_USER: "0" } : process.env,
 		stdio: ["ignore", "pipe", "pipe"],
 	}).trim();
 }
