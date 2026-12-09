@@ -105,7 +105,19 @@ function gitHistograms(pairs: readonly (readonly [string, string])[]): Change[][
 		writeFileSync(join(dir, "a", String(i)), a);
 		writeFileSync(join(dir, "b", String(i)), b);
 	});
-	const args = ["diff", "--no-index", "--no-renames", "--histogram", "--no-indent-heuristic", "-U0", "a", "b"];
+	// Fixed prefixes, so a user's diff.noprefix or diff.mnemonicPrefix cannot change the headers parsed below.
+	const prefixes = ["--src-prefix=a/", "--dst-prefix=b/"];
+	const args = [
+		"diff",
+		"--no-index",
+		"--no-renames",
+		"--histogram",
+		"--no-indent-heuristic",
+		"-U0",
+		...prefixes,
+		"a",
+		"b",
+	];
 	const out = spawnSync("git", args, { cwd: dir, encoding: "utf8" });
 	if (out.status !== 0 && out.status !== 1) throw new Error(out.stderr);
 	// A pair with no changes has no section.
