@@ -61,7 +61,8 @@ export async function unclearedPick(
 ): Promise<string | null> {
 	const clearance = await contributorClearance(github, { ...repository, number: entry.number, base }, entry.approved);
 	if (clearance.writer) return null;
-	const own = entry.repository.toLowerCase() === `${repository.owner}/${repository.repo}`.toLowerCase();
+	// A deleted fork's head (null) is no more the base's than a live fork's.
+	const own = entry.repository?.toLowerCase() === `${repository.owner}/${repository.repo}`.toLowerCase();
 	return clearance.bot && own ? null : clearance.uncleared;
 }
 
@@ -115,7 +116,8 @@ export interface Entry {
 	/** The pinned head, which the chain builds and the merge API must match. */
 	head: string;
 	approved: string;
-	repository: string;
+	/** The head's `owner/name`, or null once its fork is deleted. */
+	repository: string | null;
 	branch: string;
 	maintainerCanModify: boolean;
 }
@@ -443,7 +445,7 @@ export async function resolveQueue(
 			head,
 			approved: approved ?? head,
 			maintainerCanModify: node.maintainerCanModify === true,
-			repository: node.headRepository === null ? name : string(object(node.headRepository).nameWithOwner),
+			repository: node.headRepository === null ? null : string(object(node.headRepository).nameWithOwner),
 			branch: string(node.headRefName),
 		};
 		const eject = (reason: Reason, detail: string) => plan.eject.push(ejection(entry, reason, detail));

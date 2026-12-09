@@ -65,6 +65,11 @@ export function queryTarget(env: NodeJS.ProcessEnv): Target {
 	return file;
 }
 
+/** Whether this host holds a query token, in `env` or `query.json`, as {@link queryTarget} reads it. */
+export function queryConfigured(env: NodeJS.ProcessEnv): boolean {
+	return Boolean(env[QUERY_TOKEN]?.trim()) || readTarget(queryPath(env)) !== null;
+}
+
 /** Run `sql` on the server and return its output in `format`, failing with the server's reason when refused. */
 export async function query(sql: string, format: QueryFormat, deps: QueryDependencies): Promise<string> {
 	if (sql.trim() === "") throw new Error("the SQL is empty");

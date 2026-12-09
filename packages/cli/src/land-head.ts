@@ -152,6 +152,8 @@ export async function prepareHead(
 	read: RemoteRead,
 ): Promise<Preparation> {
 	await read(root, ["fetch", "--quiet", "--no-tags", baseRemote(plan), base]);
+	// A deleted fork has no branch to read or push, so only the fallback can land its head.
+	if (entry.repository === null) return { fallback: true };
 	const remote = `https://github.com/${entry.repository}.git`;
 	const ref = `refs/heads/${entry.branch}`;
 	const actual = await remoteHead(root, remote, ref, read);

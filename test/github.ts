@@ -253,7 +253,7 @@ function queueTarget(repo: Repo, pull: Pull) {
 		headRefOid: headOf(repo, pull),
 		maintainerCanModify: !!pull.maintainerCanModify,
 		reviewDecision: pull.review,
-		headRepository: { nameWithOwner: holderOf(repo, pull) },
+		headRepository: pull.headDeleted ? null : { nameWithOwner: holderOf(repo, pull) },
 		autoMergeRequest: autoMergeRequest(pull),
 		commits: {
 			nodes: [
@@ -539,7 +539,7 @@ export function fakeGitHub(world: World) {
 		body: pull.body ?? "",
 		labels: (pull.labels ?? []).map((name) => ({ name })),
 		draft: !!pull.draft,
-		user: { login: pull.author, type: "User" },
+		user: { login: pull.author, type: actor(pull.author).__typename },
 		author_association: pull.association ?? (pull.contributor ? "NONE" : "OWNER"),
 		created_at: new Date(pull.createdAt ?? Date.parse(updatedAt)).toISOString(),
 		base: { ref: pull.base ?? defaultOf(repo) },

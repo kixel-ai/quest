@@ -174,9 +174,9 @@ export async function refuseContributor(
 }
 
 /** Whether a PR's author may have its head run without a security pass: a writer, or a bot whose head is in the base repository. */
-function trusted(author: { writer: boolean; bot: boolean }, head: string, repository: string): boolean {
+function trusted(author: { writer: boolean; bot: boolean }, head: string | null, repository: string): boolean {
 	// Only an installed App can push to a branch of the base itself, so a bot's fork head has no such guarantee.
-	return author.writer || (author.bot && head.toLowerCase() === repository.toLowerCase());
+	return author.writer || (author.bot && head?.toLowerCase() === repository.toLowerCase());
 }
 
 /** Why a contributor's `entry.head` has no security pass clearing it and its PR body now, or null when it has. */

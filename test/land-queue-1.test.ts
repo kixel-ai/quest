@@ -373,6 +373,21 @@ describe.skipIf(process.platform === "win32")("the watcher's own queue", () => {
 		expect(shown(forge)[3]).toBe("failure Removed from the queue");
 	});
 
+	test("ejects a bot's pick from a deleted fork no security pass clears, but builds a bot's head in the base", async () => {
+		const { forge, pass } = setup();
+		const bot = { author: "renovate[bot]", security: undefined };
+		const gone = forge.pull(
+			"Gone",
+			{ "gone.txt": "g\n" },
+			{ contributor: "renovate", pull: { ...bot, headDeleted: true } },
+		);
+		forge.pull("Own", { "own.txt": "o\n" }, { pull: bot });
+		expect(await pass()).toEqual(["ejected 1", "building 2"]);
+		expect(gone.landing).toBe(false);
+		expect(forge.comment(1)).toContain(`the security pass on ${gone.head} is missing`);
+		expect(forge.comment(1)).toContain("<!-- quest land: security_pass -->");
+	});
+
 	test("--refuse-forks stops a fork's build already under way", async () => {
 		const { forge, queue, pass } = setup();
 		forge.pull("Fork", { "fork.txt": "f\n" }, { contributor: "outside", edits: true });
