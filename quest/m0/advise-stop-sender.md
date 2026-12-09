@@ -13,7 +13,7 @@ Non-goals: `+1` level step-up arbitration on stall (superseded 2026-12-05 by [Ro
 
 ## Plan
 
-Split 2026-12-06 ([kixel-ai/quest#1483](https://github.com/kixel-ai/quest/issues/1483)), settled by the maintainer in [the plan PR](https://github.com/kixel-ai/quest/pull/1498#issuecomment-7468995327): this quest holds only the CLI sender change. The server ingest and schema changes moved to [ingest](https://github.com/kixel-ai/quest/pull/1507), and verifying the deployed ingest moved to [its rollout](/quest/m0/advise-stop-rollout.md), which this quest `Required`s. No release can ship a sender that posts `disputes`, `rulesVersion`, or the other new fields before production ingest accepts them.
+Split 2026-12-06 ([kixel-ai/quest#1483](https://github.com/kixel-ai/quest/issues/1483)), settled by the maintainer in [the plan PR](https://github.com/kixel-ai/quest/pull/1498#issuecomment-7468995327): this quest holds only the CLI sender change. The server ingest and schema changes moved to [ingest](https://github.com/kixel-ai/quest/pull/1507), and the deployed ingest was verified 2026-12-08 to store and read back `level`, `disputes`, `rulesVersion`, finding `body`, round `notes`, and a same-upload `"refuted"` outcome (see [kixel-ai/quest#1707](https://github.com/kixel-ai/quest/pull/1707)).
 
 Amended 2026-12-05 (maintainer, `/quest-plan` after the 5-host review and advisor audit):
 
@@ -44,5 +44,4 @@ Tests: verdict parser rejects `score >= 9` with any open `high`/`medium` finding
 
 ## Required
 
-- [Verify production ingest stores cross-host stall detection's review runs](/quest/m0/advise-stop-rollout.md) - production must accept the posted `disputes` and `rulesVersion` fields before a release ships this sender
 - [Post review levels, and read out each seat and reviewing model](/quest/m0/review-third-seat.md) - posts the level each review ran at, which the cross-host level floor reads

@@ -7,6 +7,7 @@
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { type Connection, exec, rows } from "./shared/clickhouse";
 
@@ -16,7 +17,11 @@ export const DATABASE = "quest";
 /** The read-only user `/api/query` connects as, whose role and settings profile the migrations create. */
 export const READONLY_USER = "quest_ro";
 
-const DIRECTORY = join(import.meta.dir, "..", "migrations");
+/** The read-only user Grafana connects as, whose settings profile bounds its queries and enables ClickHouse's query cache. */
+export const GRAFANA_USER = "quest_grafana";
+
+// A file URL rather than Bun's `import.meta.dir`, so the CLI suite, which runs on every host, can load the real migrations.
+const DIRECTORY = fileURLToPath(new URL("../migrations", import.meta.url));
 
 /** One migration file. */
 interface Migration {
@@ -120,8 +125,19 @@ export async function migrate(
 		);
 		applied.push(migration.version);
 	}
-	// Stored as its hash, so neither the statement nor ClickHouse's query log holds the password.
-	const hash = createHash("sha256").update(readonlyPassword).digest("hex");
-	await exec(db, `ALTER USER ${READONLY_USER} IDENTIFIED WITH sha256_hash BY '${hash}'`);
+	await setPassword(db, READONLY_USER, readonlyPassword);
 	return { applied };
+}
+
+/** Set a user the migrations create to accept `password`, or with `null`, none, so a removed secret stops working. */
+export async function setPassword(
+	db: Connection,
+	user: typeof READONLY_USER | typeof GRAFANA_USER,
+	password: string | null,
+) {
+	if (password === "") throw new Error(`${user} needs a password`);
+	// Stored as its hash, so neither the statement nor ClickHouse's query log holds the password. The all-zero hash, as
+	// the migrations create the users with, matches no password.
+	const hash = password === null ? "0".repeat(64) : createHash("sha256").update(password).digest("hex");
+	await exec(db, `ALTER USER ${user} IDENTIFIED WITH sha256_hash BY '${hash}'`);
 }

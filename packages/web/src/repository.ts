@@ -50,7 +50,7 @@ import * as rederive from "./rederive";
 import { DERIVATION } from "./rederive.gen";
 import * as release from "./release";
 import { SCHEMA } from "./reread.gen";
-import { linked, localReviews } from "./review";
+import { localReviews } from "./review";
 import {
 	covering,
 	type Rules,
@@ -239,8 +239,8 @@ interface Tree {
 }
 
 /**
- * A Merge tap: the person who tapped, the pull request with the head and base its card showed, what else it showed
- * as `cards.shown` writes it, and the follow-ups' answers.
+ * A Merge tap: the person who tapped, the pull request with the head and base its card showed, and what else it
+ * showed as `cards.shown` writes it.
  */
 export interface Tap {
 	number: number;
@@ -248,7 +248,6 @@ export interface Tap {
 	head: string;
 	base: string;
 	shown: string;
-	answered: cards.Answered[];
 }
 
 /** A Delete's close not yet checked against a push that beat it: the head its card showed, and who tapped it. */
@@ -1535,26 +1534,20 @@ export class Repository extends DurableObject<Env> {
 	}
 
 	/**
-	 * A tap on a merge card at `head`, as the person. A gated base gets a pick, at the answers commit when the tap
-	 * records one. An ungated base gets an immediate merge, or a preflight and answers commit for a second tap.
-	 * The pushed commit is noted first so the next card carries its answers. `shown` is the reviewed
-	 * head and state, risk tier and reason, review record, and follow-ups the card showed, as `cards.shown` writes them,
-	 * checked here against the card as it stands now so no read between the tap and this turn can pair a tap with a
-	 * review, tier, or question the person never saw. `gone` when the pull request no longer has a card at the tap's
-	 * head and base, and `signed-out` when GitHub refused the token.
+	 * A tap on a merge card at `head`, as the person: a pick on a gated base, an immediate merge on an ungated one.
+	 * `shown` is the reviewed head and state, risk tier and reason, review record, and rounds the card showed, as
+	 * `cards.shown` writes them, checked here against the card as it stands now so no read between the tap and this turn
+	 * can pair a tap with a review or tier the person never saw. `gone` when the pull request no longer has a card at the
+	 * tap's head and base, and `signed-out` when GitHub refused the token.
 	 */
 	merge(tap: Tap, token: string, now: number): Promise<"picked" | "gone" | "signed-out" | { refused: string }> {
-		const { number, person, head, shown, answered } = tap;
+		const { number, person, head, shown } = tap;
 		return this.#serial(async () => {
 			const info = await this.ctx.storage.get<Info>("info");
 			if (!info || !(await this.#maintains(info.id, person))) return "gone";
-			let card = await cards.find(this.env, this.#db, info.id, number, "waiting");
+			const card = await cards.find(this.env, this.#db, info.id, number, "waiting");
 			if (!card || card.head !== head || card.base !== tap.base) return "gone";
-			const asked = cards.asked(card);
-			const changed = cards.changed(card, shown, answered);
-			if (changed !== null) return { refused: changed };
-			const blocked = cards.blocked(card);
-			if (blocked !== null) return { refused: blocked };
+			if (cards.shown(card) !== shown) return { refused: "the card changed since it was shown; look again" };
 			// The row's review can be stale: a new run may have changed its tier or taken it away since, so a tap picks only
 			// a review that counts now, as the card showed it.
 			const client = await this.#client(info, now);
@@ -1581,67 +1574,40 @@ export class Repository extends DurableObject<Env> {
 				await this.#reread(info, number, now);
 				return { refused: "its review record no longer counts as the card showed it; look again" };
 			}
-			// Read with the installation's token before anything is pushed, so a base whose rules cannot be read gets no answers
-			// pushed, and GitHub refusing that token is never taken for the person's.
+			// Read with the installation's token, so GitHub refusing that token is never taken for the person's.
 			const base = await cards.rules(client, info.owner, info.name, card.base);
 			if (base.native) {
 				// Its queue reads the base again, so its cards go if a missed change of its rules left them.
 				await this.#poke(card.base);
 				return { refused: cards.native(card.base) };
 			}
-			const answering = answered.some((a, i) => !a.keep || (asked[i]?.decisions.length ?? 0) > 0);
 			const moved = {
-				refused: "its card changed since it was shown, such as its checks, holds, review, or follow-ups; look again",
+				refused: "its card changed since it was shown, such as its checks, holds, or review; look again",
 			};
-			if (!base.gated || answering) {
+			if (!base.gated) {
 				// GitHub enforces neither a session's hold nor a maintainer's signal, and nothing but this tap stands between
-				// them and a direct merge, so the pull request is read again first and must still show the card tapped. Answers
-				// are made against that read too, since its base can take in a follow-up's decisions without its head moving.
+				// them and a direct merge, so the pull request is read again first and must still show the card tapped.
 				await this.#readPull(info, client, number);
-				const fresh = await cards.find(this.env, this.#db, info.id, number, "waiting");
+				const again = await cards.find(this.env, this.#db, info.id, number, "waiting");
 				if (
 					(await this.#stale(info, number)) ||
-					fresh?.head !== head ||
-					fresh.base !== card.base ||
-					cards.shown(fresh) !== shown ||
-					cards.blocked(fresh) !== null
+					again?.head !== head ||
+					again.base !== card.base ||
+					cards.shown(again) !== shown
 				)
 					return moved;
-				card = fresh;
 			}
 			const api = new Api(token);
-			// Asked again after the reads, just before each first write, since an access read meanwhile may have ended what
+			// Asked again after the reads, just before the write, since an access read meanwhile may have ended what
 			// admitted the tap.
 			const maintains = () => this.#maintains(info.id, person);
 			const target = { owner: info.owner, name: info.name, number, head, base: card.base };
-			// An answers commit on an ungated base needs its own checks and a separate tap.
-			const direct = !base.gated && !answering;
 			let pickedAt: string | null = null;
 			try {
-				if (answering) {
-					if (card.fork)
-						return {
-							refused:
-								"it is from a fork, whose branch kixel.quest cannot push its follow-ups' answers to; record them on the pull request and tap again",
-						};
-					const login = await this.env.DB.prepare("SELECT login FROM people WHERE github_id = ?")
-						.bind(person)
-						.first<{ login: string }>();
-					if (!login) return "gone";
-					const edited = await this.#answer(info, card, asked, answered, login.login, now);
-					if (typeof edited === "string") return { refused: edited };
-					if (base.gated) await cards.unqueued(api, target);
-					else {
-						await cards.land(api, target, base);
-						if (await this.#stale(info, number)) return moved;
-					}
-					if (!(await maintains())) return "gone";
-					target.head = await this.#push(info, api, card, edited, login.login, person, now);
-				}
 				if (base.gated) {
-					if (!answering && !(await maintains())) return "gone";
+					if (!(await maintains())) return "gone";
 					pickedAt = await cards.pick(api, target, base);
-				} else if (direct) {
+				} else {
 					const ready = await cards.land(api, target, base);
 					// GitHub enforces no hold or signal, so one a webhook marked since the fresh read stops the merge.
 					if (await this.#stale(info, number)) return moved;
@@ -1649,8 +1615,6 @@ export class Repository extends DurableObject<Env> {
 					await ready.merge();
 				}
 			} catch (err) {
-				// Answers pushed before the pick failed are read now, so the card stands at their commit for another tap.
-				if (target.head !== head) await this.#reread(info, number, now);
 				if (err instanceof GitHubError && err.status === 401) return "signed-out";
 				if (err instanceof cards.Refused || err instanceof Refusal) return { refused: err.message };
 				if (err instanceof GitHubGraphQLError) return { refused: `GitHub refused the pick: ${err.message}` };
@@ -1660,105 +1624,19 @@ export class Repository extends DurableObject<Env> {
 				.prepare(
 					"INSERT INTO taps (repository_id, number, action, head, picked_at, github_id, at) VALUES (?, ?, 'merge', ?, ?, ?, ?)",
 				)
-				.bind(info.id, number, target.head, pickedAt, person, now);
-			if (direct)
+				.bind(info.id, number, head, pickedAt, person, now);
+			if (base.gated) await recordTap.run();
+			else
 				await this.#db.batch([
 					recordTap,
 					this.#db
 						.prepare("INSERT INTO card_merges (repository_id, number, head, github_id, at) VALUES (?, ?, ?, ?, ?)")
-						.bind(info.id, number, target.head, person, now),
+						.bind(info.id, number, head, person, now),
 				]);
-			else await recordTap.run();
 			await this.#reread(info, number, now);
 			if (base.gated) await this.#poke(card.base);
 			return "picked";
 		});
-	}
-
-	/**
-	 * The edit that records a tap's follow-up answers on the pull request's head: each kept follow-up's decisions in its
-	 * Plan and each dropped one back to its merge base, or why it cannot be made.
-	 */
-	async #answer(
-		info: Info,
-		card: cards.Card,
-		asked: cards.FollowUp[],
-		answered: cards.Answered[],
-		login: string,
-		now: number,
-	): Promise<{ edits: decisions.Edits; message: string } | string> {
-		const mergeBase = card.followUps?.mergeBase;
-		if (!mergeBase) return "its follow-ups were not read against a merge base; look again";
-		const client = await this.#client(info, now);
-		const [head, base, paths] = await this.#sides(info, client, card.head, mergeBase);
-		const texts: decisions.Texts = new Map();
-		for (const file of head.values()) texts.set(file.path, await this.#text(info, client, file));
-		const { answers, message } = cards.followUpAnswers(card.number, asked, answered, { login, today: day(now) });
-		const was = new Map<string, string | null>();
-		for (const answer of answers) {
-			if (answer.keep) continue;
-			const old = base.get(answer.path);
-			was.set(answer.path, old ? await this.#text(info, client, old) : null);
-		}
-		const edits = decisions.settle(texts, was, answers, new Set(paths));
-		if (typeof edits === "string") return edits;
-		return { edits, message };
-	}
-
-	/**
-	 * Commits the edit on the card's head with the person's token and moves the pull request's branch to it, noting the
-	 * commit as the card's answers first; the commit it pushed. A branch that moved since is refused rather than
-	 * overwritten.
-	 */
-	async #push(
-		info: Info,
-		api: Api,
-		card: cards.Card,
-		edited: { edits: decisions.Edits; message: string },
-		login: string,
-		person: number,
-		now: number,
-	): Promise<string> {
-		const path = this.#path(info);
-		const commit = await api.get<{ tree: { sha: string } }>(`${path}/git/commits/${card.head}`);
-		const tree = await api.post<{ sha: string }>(`${path}/git/trees`, {
-			base_tree: commit.tree.sha,
-			tree: [...edited.edits].map(([file, content]) =>
-				content === null
-					? { path: file, mode: "100644", type: "blob", sha: null }
-					: { path: file, mode: "100644", type: "blob", content },
-			),
-		});
-		const made = await api.post<{ sha: string }>(`${path}/git/commits`, {
-			message: edited.message,
-			tree: tree.sha,
-			parents: [card.head],
-		});
-		await this.#db
-			.prepare(
-				`INSERT OR REPLACE INTO card_answers (repository_id, number, card_head, reviewed, head, links, answered_by,
-				answered_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-			)
-			.bind(
-				info.id,
-				card.number,
-				card.head,
-				card.reviewed?.head ?? card.head,
-				made.sha,
-				JSON.stringify((card.followUps?.items ?? []).map((followUp) => followUp.path)),
-				person,
-				now,
-			)
-			.run();
-		try {
-			await cards.move(api, { owner: info.owner, name: info.name }, card.branch, card.head, made.sha);
-		} catch (err) {
-			if (err instanceof GitHubGraphQLError)
-				throw new Refusal(`${login} could not push its follow-ups' answers to ${card.branch}: ${err.message}`);
-			throw err;
-		}
-		return made.sha;
 	}
 
 	/**
@@ -2978,10 +2856,10 @@ export class Repository extends DurableObject<Env> {
 		const [gone] = await this.#db.batch([
 			this.#db.prepare("DELETE FROM pulls WHERE repository_id = ? AND number = ?").bind(info.id, number),
 			this.#db.prepare("DELETE FROM card_skips WHERE repository_id = ? AND number = ?").bind(info.id, number),
-			this.#db.prepare("DELETE FROM card_answers WHERE repository_id = ? AND number = ?").bind(info.id, number),
 		]);
 		if ((gone?.meta.changes ?? 0) > 0) this.#changed = true;
 		await this.#recorded(pull, fetched, false);
+		// `follow-ups:` is no longer written, but an object may still hold one for a PR open before.
 		await this.ctx.storage.delete([`checks:${number}`, `follow-ups:${number}`, `pull:${number}`]);
 	}
 
@@ -3116,31 +2994,28 @@ export class Repository extends DurableObject<Env> {
 		const counted = head.status;
 		// The tier of the review that counts.
 		const risk = counted.risk !== null && "tier" in counted.risk ? counted.risk : null;
-		const followUps = pull.draft ? null : await this.#followUps(info, client, pull, body);
 		const held = pull.labels.some((label) => isHoldLabel(label.name));
 		const fork = pull.head.repo?.id !== info.id;
 		const merges =
-			!pull.draft && !held && !fork && followUps === null && unmergeable(body, head) === null
-				? await this.#merges(info, client, pull, head)
-				: null;
+			!pull.draft && !held && !fork && unmergeable(head) === null ? await this.#merges(info, client, pull, head) : null;
 		// One merging on its own keeps when it first qualified while its head and low paths stay, so it keeps its place in the
 		// queue, and a drop at this head stands.
 		const open = this.#db
 			.prepare(
 				`INSERT INTO pulls (repository_id, number, title, url, author, base, head_ref, head_sha, quest, draft, held,
 				handed_back, waits, updated_at, reviews, review_record, checks, auto_merge, merge_queue, landing_stopped, fork,
-				risk, signals, summary, review, follow_ups, status, status_at, marked_at, open_pull, merges, size,
-				local_reviews, author_id, review_head, caused_by)
+				risk, signals, summary, review, status, status_at, marked_at, open_pull, merges, size, local_reviews, author_id,
+				review_head, caused_by)
 			VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23,
-				?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?35, ?36)
-			ON CONFLICT (repository_id, number) DO UPDATE SET title = ?3, url = ?4, author = ?5, author_id = ?34,
-				caused_by = ?36, base = ?6,
+				?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?35)
+			ON CONFLICT (repository_id, number) DO UPDATE SET title = ?3, url = ?4, author = ?5, author_id = ?33,
+				caused_by = ?35, base = ?6,
 				head_ref = ?7, head_sha = ?8, quest = ?9, draft = ?10, held = ?11, handed_back = ?12, waits = ?13, updated_at = ?14,
 				reviews = ?15, review_record = ?16, checks = ?17, auto_merge = ?18, merge_queue = ?19, landing_stopped = ?20,
-				fork = ?21, risk = ?22, signals = ?23, summary = ?24, review = ?25, follow_ups = ?26,
-				status = ?27, status_at = ?28, open_pull = ?30, size = ?32, local_reviews = ?33, review_head = ?35,
-				merges = CASE WHEN head_sha = ?8 AND json_extract(merges, '$.low') = json_extract(?31, '$.low')
-					THEN json_set(?31, '$.at', json_extract(merges, '$.at')) ELSE ?31 END`,
+				fork = ?21, risk = ?22, signals = ?23, summary = ?24, review = ?25,
+				status = ?26, status_at = ?27, open_pull = ?29, size = ?31, local_reviews = ?32, review_head = ?34,
+				merges = CASE WHEN head_sha = ?8 AND json_extract(merges, '$.low') = json_extract(?30, '$.low')
+					THEN json_set(?30, '$.at', json_extract(merges, '$.at')) ELSE ?30 END`,
 			)
 			.bind(
 				info.id,
@@ -3180,7 +3055,6 @@ export class Repository extends DurableObject<Env> {
 				status.signals.length,
 				summary,
 				review,
-				json(followUps),
 				forgeJson(status),
 				readAt,
 				// A row this inserts missed the marks made while it was read; one already there has them.
@@ -3348,115 +3222,6 @@ export class Repository extends DurableObject<Env> {
 		if (!row?.risk) return null;
 		const { sha, ...read } = JSON.parse(row.risk) as { sha: string | null } & Rules;
 		return { commit: tree.commit, file: sha === null ? null : { sha, read } };
-	}
-
-	/**
-	 * The quests a pull request's `## Follow-ups` links in this repository, as its head holds them, each with the
-	 * `Maintainer:` items it added against its merge base; null for a body that links none, or for a head a tap pushed
-	 * to record their answers, unless the body links a quest since that the tap never asked about, which leaves them
-	 * unsettled. A link its head lacks, or a head GitHub cannot compare with its base, leaves them unsettled too, with
-	 * why, rather than fail the repository's read; the card then refuses Merge. The merge base moves when the base takes
-	 * in what the head holds, so a read is kept for the same head, merge base, and links, and a tap applies its answers
-	 * against the merge base the card was read against.
-	 */
-	async #followUps(info: Info, client: Api, pull: Pull, body: string): Promise<cards.FollowUps | null> {
-		const paths = linked(body);
-		if (paths.length === 0) return null;
-		const answered = await this.#db
-			.prepare("SELECT links FROM card_answers WHERE repository_id = ? AND number = ? AND head = ?")
-			.bind(info.id, pull.number, pull.head.sha)
-			.first<{ links: string }>();
-		if (answered) {
-			const asked = new Set(JSON.parse(answered.links) as string[]);
-			const added = paths.filter((path) => !asked.has(path));
-			if (added.length === 0) return null;
-			return {
-				items: [],
-				error: `its Follow-ups link ${added.join(", ")}, added after the answers recorded at this head, which no tap here asks about`,
-				mergeBase: null,
-			};
-		}
-		const unread = (err: unknown): cards.FollowUps => {
-			if (err instanceof Refusal || (err instanceof GitHubError && [404, 422].includes(err.status)))
-				return { items: [], error: `its follow-ups could not be read at its head: ${err.message}`, mergeBase: null };
-			throw err;
-		};
-		let mergeBase: string;
-		try {
-			mergeBase = await this.#mergeBase(info, client, pull.base.ref, pull.head.sha);
-		} catch (err) {
-			return unread(err);
-		}
-		// The version names what a read holds, so one kept from before decisions kept their kind and choices is read again.
-		const key = JSON.stringify([pull.head.sha, mergeBase, paths, 4]);
-		const kept = await this.ctx.storage.get<{ key: string; read: cards.FollowUps }>(`follow-ups:${pull.number}`);
-		if (kept?.key === key) return kept.read;
-		const read = await this.#readFollowUps(info, client, pull.head.sha, mergeBase, paths).catch(unread);
-		await this.ctx.storage.put(`follow-ups:${pull.number}`, { key, read });
-		return read;
-	}
-
-	async #readFollowUps(
-		info: Info,
-		client: Api,
-		commit: string,
-		mergeBase: string,
-		paths: string[],
-	): Promise<cards.FollowUps> {
-		const [head, base] = await this.#sides(info, client, commit, mergeBase);
-		const items: cards.FollowUp[] = [];
-		const missing: string[] = [];
-		const asks = async (file: { path: string; sha: string }) =>
-			inbox.asks(waits(parse(file.path, await this.#text(info, client, file))));
-		for (const path of paths) {
-			const file = head.get(path);
-			if (!file) {
-				missing.push(path);
-				continue;
-			}
-			const was = base.get(path);
-			const old = was ? await asks(was) : [];
-			const text = await this.#text(info, client, file);
-			items.push({
-				path,
-				title: parse(path, text).title?.text ?? null,
-				goal: cards.excerpt(text, "Goal"),
-				change: was === undefined ? "new" : was.sha === file.sha ? "same" : "edit",
-				decisions: cards.pickAsks(await asks(file), old),
-			});
-		}
-		return {
-			items,
-			error: missing.length === 0 ? null : `its Follow-ups link ${missing.join(", ")}, which its head lacks`,
-			mergeBase,
-		};
-	}
-
-	/** The commit a pull request's head and its base branch last shared. */
-	async #mergeBase(info: Info, client: Api, base: string, head: string): Promise<string> {
-		const compare = await client.get<{ merge_base_commit: { sha: string } | null }>(
-			`${this.#path(info)}/compare/${encodeURIComponent(base)}...${head}?per_page=1`,
-		);
-		const mergeBase = compare.merge_base_commit?.sha;
-		if (mergeBase === undefined) throw new Refusal(`${head} shares no history with ${base}`);
-		return mergeBase;
-	}
-
-	/** The quest documents at a pull request's head and at its merge base, by path, and every path the head lists. */
-	async #sides(
-		info: Info,
-		client: Api,
-		head: string,
-		mergeBase: string,
-	): Promise<[Map<string, { path: string; sha: string }>, Map<string, { path: string; sha: string }>, string[]]> {
-		const [atHead, atBase] = await Promise.all([this.#list(info, client, head), this.#list(info, client, mergeBase)]);
-		const byPath = (files: { path: string; sha: string }[]) => new Map(files.map((file) => [file.path, file]));
-		return [byPath(atHead.files), byPath(atBase.files), atHead.paths];
-	}
-
-	/** A quest document's text, from the blobs held for the indexed tree when it is one of them. */
-	async #text(info: Info, client: Api, file: { path: string; sha: string }): Promise<string> {
-		return (await this.ctx.storage.get<string>(`blob:${file.sha}`)) ?? (await this.#blob(info, client, file));
 	}
 
 	/**

@@ -23,7 +23,7 @@
 // and private or internal repositories write their owner's bucket.
 
 import type { AwsClient } from "aws4fetch";
-import { amzDate, answer, client, discard, ENDPOINT, each, errorCode } from "./b2";
+import { amzDate, answer, client, discard, ENDPOINT, each, errorCode, retrying } from "./b2";
 import { NAR, NARINFO, type NarInfo, narChecksum, parseNarInfo, signNarInfo, storedSignatures } from "./narinfo";
 import * as oidc from "./oidc";
 import { json, logError } from "./response";
@@ -482,7 +482,15 @@ async function push(
 	}
 	const allowed = await access.push(claims, now);
 	if (allowed instanceof Response) return allowed;
-	const targets = claims.visibility === "public" ? publicBuckets : allowed.privateBucket && [allowed.privateBucket];
+	// A push fails whole on one failed B2 call, so it rides out B2's brief bursts of 5xx answers that reads fall back from.
+	const retried = (bucket: Bucket): Bucket => ({
+		...bucket,
+		reader: retrying(bucket.reader),
+		writer: retrying(bucket.writer),
+	});
+	const pushBuckets: PublicBuckets = [retried(publicBuckets[0]), retried(publicBuckets[1])];
+	const targets =
+		claims.visibility === "public" ? pushBuckets : allowed.privateBucket && [retried(allowed.privateBucket)];
 	if (targets === undefined) return json({ error: "This GitHub owner has no private Nix bucket." }, 403);
 	// Required, since the runtime holds a body to its Content-Length, while a streamed one could run to 100 MB.
 	const declared = request.headers.get("Content-Length");
@@ -523,7 +531,7 @@ async function push(
 		return json({ error: "Not a JSON object." }, 400);
 	try {
 		return await handle(
-			{ repository: claims.repository, publicBuckets, targets },
+			{ repository: claims.repository, publicBuckets: pushBuckets, targets },
 			body as Record<string, unknown>,
 			now,
 		);

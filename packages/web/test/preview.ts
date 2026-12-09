@@ -122,10 +122,9 @@ function tree(slug: string, quests: number): Record<string, string> {
 	return files;
 }
 
-/** A body `quest review` would leave: a summary, any follow-ups, a review record of `head` at `tier`, and its size. */
-function reviewed(repo: number, head: string, tier: string, size: string, followUps: string[]): string {
-	const listed = followUps.length === 0 ? "" : `## Follow-ups\n\n${followUps.join("\n")}\n\n`;
-	return `${title()}: moves the hot loop off the **main thread** and bounds the queue at \`1024\` entries.\n\nBefore, a slow peer stalled every session on the relay.\n\n${listed}## Models\n\n- Size: ${size}\n- Implementer: claude, claude-opus-5-5, high\n\n## Review\n\n${REVIEW_MARK}\n\n- Risk: ${tier}, \`${tier === "low" ? "docs only" : "touches the relay"}\`\n- Classified: ${tier} by default\n- Head: ${head}\n${github.riskFileLine(repo)}`;
+/** A body `quest review` would leave: a summary, a review record of `head` at `tier`, and its size. */
+function reviewed(repo: number, head: string, tier: string, size: string): string {
+	return `${title()}: moves the hot loop off the **main thread** and bounds the queue at \`1024\` entries.\n\nBefore, a slow peer stalled every session on the relay.\n\n## Models\n\n- Size: ${size}\n- Implementer: claude, claude-opus-5-5, high\n\n## Review\n\n${REVIEW_MARK}\n\n- Risk: ${tier}, \`${tier === "low" ? "docs only" : "touches the relay"}\`\n- Classified: ${tier} by default\n- Head: ${head}\n${github.riskFileLine(repo)}`;
 }
 
 /** Calls the Worker as GitHub would deliver `event`. */
@@ -170,24 +169,20 @@ async function opened(env: Env, ctx: ExecutionContext, r: Repo, n: number): Prom
 /** The pull requests `openReviewed` opened, each reviewed by a run alice posts once she has signed in. */
 const reviews: [repo: number, number: number][] = [];
 
-/** Opens a reviewed, green pull request in `r`, which adds a follow-up quest asking a decision when `follow`. */
-async function openReviewed(env: Env, ctx: ExecutionContext, r: Repo, follow: boolean): Promise<number> {
+/** Opens a reviewed, green pull request in `r`. */
+async function openReviewed(env: Env, ctx: ExecutionContext, r: Repo): Promise<number> {
 	const repo = github.repos.get(r.id);
 	if (!repo) throw new Error(`no fake ${r.name}`);
 	const n = ++number;
 	const files: Record<string, string> = { [`src/change-${n}.ts`]: `export const n = ${n};\n` };
-	if (follow)
-		files[`quest/m0/follow-${n}.md`] =
-			`# [S] Follow up on #${n}\n\n## Goal\n\nMeasure what #${n} moved.\n\n## Waiting\n\n- Maintainer: keep the old path behind a flag?\n  - Drop it (Recommended) - nothing reads it\n  - Keep it - one more release of fallback\n`;
 	const head = await github.commit(r.id, repo.commit, files, `change ${n}`);
 	github.setChecks(r.id, head, [{ name: "ci", conclusion: "success" }]);
-	const followUps = follow ? [`- [Follow up on #${n}](/quest/m0/follow-${n}.md) - measures it`] : [];
 	github.setPull(r.id, {
 		number: n,
 		title: title(),
 		head: `quest/m0/change-${n}`,
 		sha: head,
-		body: reviewed(r.id, head, pick(TIERS), pick(SIZES), followUps),
+		body: reviewed(r.id, head, pick(TIERS), pick(SIZES)),
 	});
 	reviews.push([r.id, n]);
 	await opened(env, ctx, r, n);
@@ -231,8 +226,8 @@ async function seed(env: Env, ctx: ExecutionContext): Promise<void> {
 	}
 
 	for (const r of REPOS) {
-		// Reviewed and green, so each is a merge card; every fourth adds a follow-up quest that asks a decision.
-		for (let i = 0; i < 12; i++) await openReviewed(env, ctx, r, i % 4 === 0);
+		// Reviewed and green, so each is a merge card.
+		for (let i = 0; i < 12; i++) await openReviewed(env, ctx, r);
 		// Drafts that wait on decisions and actions.
 		for (let i = 0; i < 3; i++) {
 			const n = ++number;
@@ -460,7 +455,7 @@ export default {
 		if (url.pathname === "/preview/pull" && request.method === "POST") {
 			const r = REPOS.find((each) => each.name === (url.searchParams.get("repo") ?? "hang"));
 			if (!r) return new Response("no such repository", { status: 404 });
-			return new Response(`opened #${await openReviewed(env, ctx, r, false)}\n`);
+			return new Response(`opened #${await openReviewed(env, ctx, r)}\n`);
 		}
 		const res = await worker.fetch(request, env, ctx);
 		const location = res.headers.get("Location");

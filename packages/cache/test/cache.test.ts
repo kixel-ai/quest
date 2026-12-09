@@ -53,8 +53,10 @@ let tagRules: string[];
 let minting: Record<string, unknown>[];
 let cacheEvents: unknown[];
 let cacheEventResponse: Response | Promise<Response>;
-/** One-shot B2 failures, keyed by `METHOD /bucket/key`: the next such request gets this answer instead. */
-let faults: Map<string, Response>;
+/** Queued B2 failures, keyed by `METHOD /bucket/key`: each such request takes the next answer instead, until none is left. */
+let faults: Map<string, Response[]>;
+/** The waits the Worker slept, in milliseconds, which return at once. */
+let waits: number[];
 
 async function token(claims: Record<string, unknown> = {}): Promise<string> {
 	const encode = (value: unknown) => base64url(new TextEncoder().encode(JSON.stringify(value)));
@@ -101,9 +103,9 @@ async function storage(request: Request, url: URL): Promise<Response> {
 		`${request.method} ${url.pathname} ${request.headers.get("Range")}`,
 		`${request.method} ${url.pathname}`,
 	]) {
-		const fault = faults.get(key);
+		const fault = faults.get(key)?.shift();
 		if (fault !== undefined) {
-			faults.delete(key);
+			if (faults.get(key)?.length === 0) faults.delete(key);
 			return fault;
 		}
 	}
@@ -175,6 +177,10 @@ beforeEach(() => {
 	cacheEvents = [];
 	cacheEventResponse = new Response(null, { status: 204 });
 	faults = new Map();
+	waits = [];
+	vi.spyOn(scheduler, "wait").mockImplementation(async (ms: number) => {
+		waits.push(ms);
+	});
 	vi.useFakeTimers({ now: NOW, toFake: ["Date"] });
 	vi.spyOn(caches, "default", "get").mockReturnValue({
 		match: async () => undefined,
@@ -269,7 +275,7 @@ test("Nix private objects require a static credential and are never served publi
 	// An unavailable bucket's log line names B2's reason.
 	const errors = vi.spyOn(console, "error").mockImplementation(() => {});
 	const xml = "<Error><Code>ServiceUnavailable</Code><Message>slow down</Message></Error>";
-	faults.set(`GET /nix-public-ci/${NARINFO}`, new Response(xml, { status: 503 }));
+	faults.set(`GET /nix-public-ci/${NARINFO}`, [new Response(xml, { status: 503 })]);
 	await route(`${NIX}/${NARINFO}`);
 	expect(errors.mock.calls.map((call) => call[0])).toContain(
 		`Nix cache read unavailable: nix-public-ci/${NARINFO} answered 503 (ServiceUnavailable: slow down)`,
@@ -389,8 +395,8 @@ test("Nix resumes a broken ranged read from where it broke, up to the range's en
 			status: 206,
 			headers: { "Content-Range": `bytes ${start}-${end}/${NAR_BODY.length}`, ETag: '"etag"' },
 		});
-	faults.set(`GET /nix-public-ci/${NAR} bytes=2-6`, ranged(2, 6, breaking(NAR_BODY.slice(2, 7), 2)));
-	faults.set(`GET /nix-public-ci/${NAR} bytes=4-6`, ranged(4, 6, breaking(NAR_BODY.slice(4, 7), 1)));
+	faults.set(`GET /nix-public-ci/${NAR} bytes=2-6`, [ranged(2, 6, breaking(NAR_BODY.slice(2, 7), 2))]);
+	faults.set(`GET /nix-public-ci/${NAR} bytes=4-6`, [ranged(4, 6, breaking(NAR_BODY.slice(4, 7), 1))]);
 	const res = await route(`${NIX}/${NAR}`, { headers: { Range: "bytes=2-6" } });
 	expect(res.status).toBe(206);
 	expect(await res.text()).toBe(NAR_BODY.slice(2, 7));
@@ -581,16 +587,19 @@ test("Nix names B2's reason when it refuses a NAR check, and a resent batch stor
 	const bucket = "/nix-private-moq-dev";
 	objects.set(`${bucket}/${NAR}`, { body: NAR_BODY });
 	// A HEAD's 403 says nothing more; the ranged GET after it shows the object is there.
-	faults.set(`HEAD ${bucket}/${NAR}`, new Response(null, { status: 403 }));
+	faults.set(`HEAD ${bucket}/${NAR}`, [new Response(null, { status: 403 })]);
 	expect((await post(`${NIX}/push/narinfo`, narinfos, oidc)).status).toBe(500);
 	expect(errors.mock.calls.at(-1)?.[0]).toContain(
 		`nix-private-moq-dev answered 403 to HEAD ${NAR}, then 206 (bytes 0-0/${NAR_BODY.length}) to a ranged GET`,
 	);
 	expect(objects.has(`${bucket}/${NARINFO}`)).toBe(false);
 
-	// One narinfo stored and the other refused: sending the same batch again stores both, the first unchanged.
+	// One narinfo stored and the other refused through every try: sending the same batch again stores both, the first unchanged.
 	const xml = "<Error><Code>InternalError</Code><Message>retry</Message></Error>";
-	faults.set(`PUT ${bucket}/${"1".repeat(32)}.narinfo`, new Response(xml, { status: 500 }));
+	faults.set(
+		`PUT ${bucket}/${"1".repeat(32)}.narinfo`,
+		[1, 2, 3].map(() => new Response(xml, { status: 500 })),
+	);
 	expect((await post(`${NIX}/push/narinfo`, narinfos, oidc)).status).toBe(500);
 	expect(errors.mock.calls.at(-1)?.[0]).toContain("answered 500 (InternalError: retry) to PUT");
 	const first = objects.get(`${bucket}/${NARINFO}`)?.body;
@@ -599,6 +608,57 @@ test("Nix names B2's reason when it refuses a NAR check, and a resent batch stor
 	expect((await post(`${NIX}/push/narinfo`, narinfos, oidc)).status).toBe(200);
 	expect(objects.get(`${bucket}/${NARINFO}`)?.body).toBe(first);
 	expect(objects.get(`${bucket}/${"1".repeat(32)}.narinfo`)?.body).toContain("Sig: nix.test-moq-dev-1:");
+});
+
+test("Nix pushes resend B2 calls answered 429, 500, or 503 a few times, and fail naming B2's code after the last", async () => {
+	const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+	const xml = (code: string) => `<Error><Code>${code}</Code><Message>incident id 1</Message></Error>`;
+	const fail = (key: string, ...statuses: number[]) =>
+		faults.set(
+			key,
+			statuses.map(
+				(status) => new Response(xml(status === 503 ? "ServiceUnavailable" : "InternalError"), { status }),
+			),
+		);
+	const missing = async (hashes: string[]) =>
+		post(`${NIX}/push/missing`, { cache: "public-ci", hashes }, await token());
+	objects.set(`/nix-public-ci/${NARINFO}`, { body: narinfo });
+	objects.set(`/nix-public-ci/${NAR}`, { body: NAR_BODY });
+
+	// Recovering within the tries: the narinfo read on the second, the NAR read on the third.
+	fail(`GET /nix-public-ci/${NARINFO}`, 503);
+	fail(`GET /nix-public-ci/${NAR}`, 429, 500);
+	const recovered = await missing([HASH]);
+	expect(recovered.status).toBe(200);
+	expect(await recovered.json()).toEqual({ missing: [] });
+	expect(faults.size).toBe(0);
+	// Jittered around 250 ms, doubling for the NAR's second resend.
+	expect(waits).toHaveLength(3);
+	for (const ms of waits) expect(ms).toBeGreaterThanOrEqual(125);
+	expect(Math.max(...waits)).toBeGreaterThanOrEqual(250);
+	expect(Math.max(...waits)).toBeLessThan(750);
+
+	// Failing every try fails the request, naming B2's code, and sends no fourth.
+	waits = [];
+	fail(`GET /nix-public-ci/${NARINFO}`, 500, 503, 500, 200);
+	expect((await missing([HASH])).status).toBe(500);
+	expect(waits).toHaveLength(2);
+	expect(faults.get(`GET /nix-public-ci/${NARINFO}`)).toHaveLength(1);
+	expect(errors.mock.calls.at(-1)?.[0]).toContain(
+		`nix-public-ci answered 500 (InternalError: incident id 1) to GET ${NARINFO}`,
+	);
+	faults.clear();
+
+	// Neither a copy's 524 nor a read outside a push is resent.
+	waits = [];
+	objects.set(`/nix-public-ci/${NARINFO}`, { body: narinfo, modified: NOW - 30 * DAY });
+	faults.set(`PUT /nix-public-ci/${NAR}`, [new Response(null, { status: 524 })]);
+	expect((await post(`${NIX}/push/refresh`, { hashes: [HASH] }, await token())).status).toBe(500);
+	expect(errors.mock.calls.at(-1)?.[0]).toContain(`nix-public-ci answered 524 to copying ${NAR} onto itself`);
+	fail(`GET /nix-public-release/${NARINFO}`, 503);
+	await route(`${NIX}/${NARINFO}`);
+	expect(faults.size).toBe(0);
+	expect(waits).toEqual([]);
 });
 
 test.each([
@@ -730,7 +790,7 @@ test("failed lookups emit nothing and an ingest failure leaves the answer intact
 	expect((await post(lookup, { ...query, units: [] })).status).toBe(400);
 	expect((await post(lookup, { ...query, visibility: "private" })).status).toBe(404);
 	expect((await post(lookup, query, "unknown-token")).status).toBe(401);
-	faults.set(`HEAD /tasks-public/${taskKey}`, new Response(null, { status: 503 }));
+	faults.set(`HEAD /tasks-public/${taskKey}`, [new Response(null, { status: 503 })]);
 	expect((await post(lookup, query)).status).toBe(503);
 	expect(cacheEvents).toEqual([]);
 

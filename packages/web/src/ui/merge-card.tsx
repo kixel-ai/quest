@@ -1,7 +1,6 @@
 import type { Child } from "hono/jsx";
 import * as cards from "../cards";
 import { GITHUB } from "../github";
-import { question, TEXT_LIMIT } from "../inbox";
 import type { LocalReview } from "../review";
 import { besidePosted, type ShownRound, seatName, tallied } from "../rounds";
 import {
@@ -19,14 +18,8 @@ import {
 } from "./kit";
 import { Markdown, source } from "./markdown";
 
-// A merge card puts what a tap decides on first, each part in the color of how it stands: size, risk, reviews, and the
-// follow-ups the tap answers. What explains them sits behind "Explain it first", and nothing on it is a code diff.
-
-const CHANGE: Record<cards.Change, { label: string; tone: Tone }> = {
-	new: { label: "new quest", tone: "accent" },
-	edit: { label: "edits a quest", tone: "info" },
-	same: { label: "unchanged here", tone: "neutral" },
-};
+// A merge card puts what a tap decides on first, each part in the color of how it stands: size, risk, and reviews. What
+// explains them sits behind "Explain it first", and nothing on it is a code diff.
 
 /** A commit, linking its page on GitHub. */
 function Commit(props: { repository: string; commit: string }) {
@@ -251,26 +244,19 @@ export function LocalReviewers(props: { reviews: LocalReview[]; rounds?: ShownRo
 function landing(card: cards.Card): string {
 	if (card.landing.kind === "unread")
 		return `${card.base}'s rules are not read yet, so Merge reads them first, then pins this head where the queue's gate holds ${card.base}, or merges it directly.`;
-	if (card.landing.kind === "direct") {
-		const ready = "Merge requires GitHub to be ready to merge this head now.";
-		return cards.asked(card).length === 0
-			? ready
-			: `${ready} If Merge records follow-up answers, tap again when their commit is ready.`;
-	}
+	if (card.landing.kind === "direct") return "Merge requires GitHub to be ready to merge this head now.";
 	return card.landing.error
 		? `As last read, ${card.base} requires the queue's gate, so Merge pins this head for the queue, which lands it once it runs again.`
 		: `As last read, ${card.base} requires the queue's gate, so Merge pins this head for the queue.`;
 }
 
 /**
- * A merge card: a header of badges that scans by color, the pull request in its own words, its risk, reviews, and the
- * follow-ups a tap answers each in a section of its tone, the context behind "Explain it first", and the taps. A tap
- * names the head it was shown, so a new head refuses it; Delete asks first, since it closes the pull request.
+ * A merge card: a header of badges that scans by color, the pull request in its own words, its risk and reviews each in
+ * a section of its tone, the context behind "Explain it first", and the taps. A tap names the head it was shown, so a
+ * new head refuses it; Delete asks first, since it closes the pull request.
  */
 export function MergeCard(props: { card: cards.Card }) {
 	const { card } = props;
-	const asked = cards.asked(card);
-	const blocked = cards.blocked(card);
 	const action = `/inbox/pulls/${card.repositoryId}/${card.number}`;
 	const form = `merge-${card.repositoryId}-${card.number}`;
 	const from = source(card.repository, card.head);
@@ -292,7 +278,6 @@ export function MergeCard(props: { card: cards.Card }) {
 				<Badge tone={outcome === null ? (reviewed ? "success" : "neutral") : OUTCOME[outcome].tone}>
 					{outcome === null ? (reviewed ? "Review attested" : "No reviews") : OUTCOME[outcome].label}
 				</Badge>
-				{asked.length > 0 && <Badge tone="accent">{plural(asked.length, "follow-up")}</Badge>}
 				{card.fork && <Badge tone="neutral">fork</Badge>}
 				{queueError && (
 					<Badge tone="warning" title={queueError}>
@@ -354,7 +339,6 @@ export function MergeCard(props: { card: cards.Card }) {
 								(reviewed.carried
 									? ", which this head only merged the base into since"
 									: ", whose diff this head keeps")}
-							{card.answered && ", before its follow-ups' answers were recorded"}
 						</p>
 					)}
 				</Callout>
@@ -366,25 +350,11 @@ export function MergeCard(props: { card: cards.Card }) {
 				</Callout>
 			)}
 			{card.lowError && <Callout tone="warning">It cannot merge on its own: {card.lowError}</Callout>}
-			{card.answered && !blocked && (
-				<Callout tone="success">Its follow-ups' answers are recorded at this head, so Merge only lands it.</Callout>
-			)}
-			{blocked && <Callout tone="danger">No Merge, since {blocked}.</Callout>}
 
 			<form id={form} method="post" action={`${action}/merge`}>
 				<input type="hidden" name="head" value={card.head} />
 				<input type="hidden" name="base" value={card.base} />
 				<input type="hidden" name="shown" value={cards.shown(card)} />
-				{asked.length > 0 && (
-					<Callout
-						tone="accent"
-						title={asked.length === 1 ? "A follow-up to settle" : `${asked.length} follow-ups to settle`}
-					>
-						{asked.map((followUp, i) => (
-							<FollowUpField card={card} followUp={followUp} i={i} />
-						))}
-					</Callout>
-				)}
 			</form>
 
 			<Explain card={card} from={from} />
@@ -392,11 +362,9 @@ export function MergeCard(props: { card: cards.Card }) {
 			<div class="mt-4 border-t border-line pt-3">
 				<p class="meta mt-0 mb-2">{landing(card)}</p>
 				<div class="flex flex-wrap items-center gap-2">
-					{!blocked && (
-						<button type="submit" form={form} class={BUTTON.primary}>
-							Merge
-						</button>
-					)}
+					<button type="submit" form={form} class={BUTTON.primary}>
+						Merge
+					</button>
 					<form method="post" action={`${action}/skip`}>
 						<input type="hidden" name="head" value={card.head} />
 						<button type="submit">Skip</button>
@@ -416,95 +384,6 @@ export function MergeCard(props: { card: cards.Card }) {
 				</div>
 			</div>
 		</Card>
-	);
-}
-
-/** One follow-up a tap answers: what it is, its Goal on demand, Keep or Drop, and its decisions. */
-function FollowUpField(props: { card: cards.Card; followUp: cards.FollowUp; i: number }) {
-	const { card, followUp, i } = props;
-	const change = CHANGE[followUp.change];
-	return (
-		<fieldset class="border-accent-line bg-surface">
-			<legend class="flex flex-wrap items-center gap-1.5">
-				<a href={source(card.repository, card.head, followUp.path)}>{followUp.title ?? followUp.path}</a>
-				<Badge tone={change.tone}>{change.label}</Badge>
-			</legend>
-			<p class="my-0 font-mono text-xs text-muted">{followUp.path}</p>
-			{followUp.goal && (
-				<details class="my-2">
-					<summary class="text-sm text-muted">Goal</summary>
-					<Markdown
-						class="message mt-1"
-						text={followUp.goal}
-						base={source(card.repository, card.head, followUp.path)}
-					/>
-				</details>
-			)}
-			{/* A fork's branch takes no push, so a drop could only be refused; an absent choice means keep. */}
-			{followUp.change !== "same" && !card.fork && (
-				<div class="my-2 flex flex-wrap gap-2" role="radiogroup" aria-label="Keep or drop it">
-					<Pill name={`keep.${i}`} value="keep" checked>
-						Keep (recommended)
-					</Pill>
-					<Pill name={`keep.${i}`} value="drop">
-						{followUp.change === "new" ? "Drop, deleting it" : "Drop, undoing its edit"}
-					</Pill>
-				</div>
-			)}
-			{followUp.decisions.map((ask, j) => {
-				const id = `merge-${card.repositoryId}-${card.number}-ask-${i}-${j}`;
-				const choosing = ask.kind === "decision" && ask.options.length > 0;
-				return (
-					<>
-						<div id={id}>
-							<Markdown
-								class="message my-2"
-								text={question(ask)}
-								base={source(card.repository, card.head, followUp.path)}
-							/>
-						</div>
-						{/* A fork cannot take the answer, so none is invited. */}
-						{!card.fork && choosing && (
-							<div class="my-2 flex flex-wrap gap-2" role="radiogroup" aria-labelledby={id}>
-								{ask.options.map((option) => (
-									<Pill name={`choice.${i}.${j}`} value={option.label} checked={option.recommended}>
-										<span>
-											{option.label}
-											{option.recommended && " (recommended)"}
-											{option.description && (
-												<span class="block text-xs font-normal opacity-80">{option.description}</span>
-											)}
-										</span>
-									</Pill>
-								))}
-							</div>
-						)}
-						{!card.fork && (
-							<textarea
-								name={`text.${i}.${j}`}
-								rows={2}
-								maxlength={TEXT_LIMIT}
-								aria-label={choosing ? "A note beside your choice" : "Answer in your own words"}
-								aria-describedby={id}
-								placeholder={
-									choosing ? "Optional note beside your choice" : "Answer in your own words (required unless dropped)"
-								}
-							/>
-						)}
-					</>
-				);
-			})}
-		</fieldset>
-	);
-}
-
-/** A radio choice drawn as a pill, filled while chosen. */
-function Pill(props: { name: string; value: string; checked?: boolean; children: Child }) {
-	return (
-		<label class="inline-flex min-h-11 max-w-full cursor-pointer items-center gap-2 rounded-full border border-line-strong bg-surface px-3 text-sm has-checked:border-fg has-checked:bg-fg has-checked:text-canvas has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-link sm:min-h-9">
-			<input type="radio" class="sr-only" name={props.name} value={props.value} checked={props.checked} />
-			{props.children}
-		</label>
 	);
 }
 

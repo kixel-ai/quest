@@ -15,7 +15,7 @@ toward zero.
 This epic's own work is the end-to-end check: one real PR, taken from its
 first session to a week after its merge, shows in Kixel Quest's
 provisioned Grafana dashboards (Overview, Cost & Routing, Bugs & Follow-ups,
-and PR Detail, per [grafana-dashboards.md](/quest/m0/visibility/grafana-dashboards.md))
+and PR Detail, per [kixel-ai/quest#1665](https://github.com/kixel-ai/quest/pull/1665))
 and `quest query` with its tier and reason, its cost on every axis, its reviews, and
 anything it broke, and the numbers match what `quest usage` prints for it.
 
