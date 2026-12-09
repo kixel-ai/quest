@@ -27,8 +27,7 @@ import { REPOSITORY, SQUASH, MERGE, git, Forge, questOnPath } from "./land-share
 
 questOnPath();
 
-// The fake `quest` on PATH is a shell script, as the merge driver tests' is.
-describe.skipIf(process.platform === "win32")("quest land", () => {
+describe("quest land", () => {
 	test("a preparation merge refusal returns merge_conflict", async () => {
 		const forge = new Forge();
 		const pull = forge.pull("Conflict", { "code.txt": "PR\n" });

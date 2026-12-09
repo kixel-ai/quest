@@ -726,6 +726,7 @@ comes last, and a missing value prints as `-`:
 | `review-record` | Whether the review that counts still covers the head, and the head it reviewed: `current` when it is the head, `diff-identical` when `git diff <base>...<head>` prints the same as for it, or when the head only merged the base since, each merge the clean merge of its parents with quest conflicts resolved as `quest resolve` does, `stale` otherwise, or `unknown` when the forge cannot compare them, such as a diff too large; then `local-review`, or `no-local-review` for an older run from before every tier ran a local reviewer. `-` when none counts. Through Kixel Quest or from GitHub alike, the review that counts is the newest passing [`quest review`](#review-locally) commit status a user who can push set on a commit of the PR whose diff from the base is the head's, or that the head only cleanly merged the base since, the walk the land gate reads, so no edit of the PR body drops it: `current` when the status is on the head, `diff-identical` on another such commit, `stale` when only an older diff passed, and `unknown` when GitHub cannot compare the diffs. A later failing status on the head's diff, a non-writer's status, one bound to another base, or one on a commit a force-push dropped from the PR counts for none, each with a warning saying why when the walk reaches it (printed only when read from GitHub, as with `QUEST_FORGE=github`), and the record is `stale`, with a warning, once `RISK.md` at the base's tip is not the file the status names. |
 | `risk` | The counted review's [risk tier](#risk-tiers), `low`, `medium`, or `high`; the same state as `review-record`; the tier its classifier set; and the reason. `-` when none counts. The status carries the final tier after any reviewer raised it, and not the classifier's own tier or its reason, which print `-`. |
 | `review-unrecorded` | The head's counted `quest review` status when its run passed or accepted its findings but its Kixel Quest post was not yet stored, so the status stays failing: the commit it is on; `awaiting-record` when Kixel Quest holds no writer's push-verified post naming that status, `recorded` when it holds one but GitHub refused the success status, or `unknown` when read from GitHub, which cannot tell; then free text, the outcome and the fix: rerun `quest review --base <remote>/<base>` in the checkout that reviewed it, which posts its kept round and sets the success status, adding `--accept <reason>` and the `QUEST_USER_ASKED=1` prefix for an acceptance, which is never saved. `-` otherwise. The land gate counts the head as unreviewed until the status turns to success. |
+| `security-pass` | Only on a PR whose author cannot be shown to push (not `author <login> write`): `clear` or `failed` as a writer's `quest review` status on the head itself attests the security pass for the PR's current body, `stale-body` once the body changed since, or `missing` when no such status names one, as one on another commit with the head's diff, or one set before statuses named the pass. Kixel Quest's indexed copy may lag a body edit, so `quest merge --land`, `quest land`, and the land fixer read it live from GitHub and refuse all but `clear`, except for a bot's head in the base repository, which needs no pass (a bot's fork head does). |
 | `auto-merge` | Method, who enabled it, when, and the head it was enabled on. |
 | `merge-queue` | Queue state, position, and when it was enqueued. |
 | `landing-stopped` | The reason the latest merge-queue entry, auto-merge, or [`quest land`](#the-watchers-own-queue) queue entry ended (such as `merge_conflict`, `failed_checks`, `unreviewed`, `manual`, `manually_disabled`, or `merged`), who ended it, and when; `-` once the PR has entered the merge queue or auto-merge again since. |
@@ -1297,7 +1298,7 @@ repository borrows from the daemon's own. It ignores fixer configuration and nev
 follows the fixer's Git alternates. Pack indexes are rebuilt with
 `git index-pack` rather than trusted; the fetch into the daemon's repository
 checks every object and link, since the import enables `fetch.fsckObjects=true`. It records `mechanical fix by <recorded agent/model>: <reason>` and the new head in
-`## Review`. A head whose author cannot push to the base, unless it is a bot's in the base repository or a writer's PR comment opens `Maintainer decision: takeover` on a line of its own, gets no fixer, whose checks would run it, and is handed back: no security pass has read it. The watcher's own merge of the base runs nothing and goes through. Forks refusing maintainer edits, refused pushes, invalid results,
+`## Review`. A head whose author cannot push to the base, unless it is a bot's in the base repository, gets no fixer, whose checks would run it, and is handed back, unless a writer's PR comment opens `Maintainer decision: takeover` on a line of its own and a security pass clears that head and the PR body as GitHub holds them now (`security-pass clear`); no commit's author counts, since a fork can forge one. A repair, or the watcher's own merge of the base, moves such a head, so it goes back for a fresh `/quest-review` instead of into the queue. Forks refusing maintainer edits, refused pushes, invalid results,
 crashes, or the fixer deadline hand back with a marked comment naming the exit
 status or signal, with the tail of the job's retained log. A validated fix whose push
 GitHub refuses, such as a merged base's `.github/workflows` changes that the App lacks
@@ -1391,7 +1392,10 @@ rewrite any guard that lives there. For a queue workflow on a private runner,
 `--refuse-forks` ejects each pick whose head is in a fork, or in a deleted
 repository, before its build is pushed, ending a build already under way:
 it disarms the PR's auto-merge and comments that fork pull requests cannot use
-the private runner, leaving the pick to a maintainer.
+the private runner, leaving the pick to a maintainer. Every pass also ejects a
+contributor's pick (`security_pass`) unless a security pass clears its head and
+PR body as GitHub holds them now (`security-pass clear`), and checks again just
+before landing it; a bot's head in the base repository needs none.
 
 A failed build, a build still running after `--timeout` minutes (60), or a
 conflict the quest merge driver cannot merge drops the pick as GitHub's queue
@@ -2279,10 +2283,12 @@ a release tag's commit, never a branch:
 - `.github/actions/setup-mbx` puts [mbx](https://github.com/jdx/mr-boxington)'s
   Cargo shim on `PATH` against a remote cache, whose key every later step sees
   as `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`, and outputs the
-  `mbx-version` it installed. With `auth: oidc`, a job of a public repository
-  whose owner Kixel Quest's cache admits, granting `id-token: write`, trades
-  its OIDC token at `https://kixel.quest/mbx/credentials` for a key to the
-  shared public bucket that expires six hours after it is minted, writing only
+  `mbx-version` it uses: the input's, or when that is empty, the `mbx` already
+  on `PATH`, else the latest release. With `auth: oidc`, a job of a public
+  repository whose owner Kixel Quest's cache admits, granting
+  `id-token: write`, trades its OIDC token at
+  `https://kixel.quest/mbx/credentials` for a key to the shared public bucket
+  that expires six hours after it is minted, writing only
   from a protected `main`'s push or schedule; any other owner is refused with
   403. With `auth: static`, it takes `mbx-remote`, `mbx-endpoint`,
   `mbx-region`, `mbx-access-key-id`, `mbx-secret-access-key`, and
@@ -2600,8 +2606,9 @@ no level runs Opus at `low`.
 
 On a PR whose author cannot push to its base (a contributor's: `quest status` prints `author <login> read`), every
 reviewer is told so, shown the PR body as data, and makes the security pass over the diff and body, reading and running nothing:
-a failure is a high finding titled `Security pass:`, so a head with none open has passed it. A review refuses before any
-reviewer runs when the forge cannot say whether the author can push, or when the body is over 20,000 characters, which
+a failure is a high finding titled `Security pass:`, so a head with none open has passed it, which its `quest review` status
+attests with the body's digest (`security clear`, or `security failed`, which `--accept` never clears). A review refuses before any
+reviewer runs when the forge cannot say whether the author can push, or when the body is over 100,000 characters, which
 no reviewer reads whole, until the author or a maintainer shortens it; a PR's own build,
 which reads no forge, tells no reviewer.
 
@@ -3205,7 +3212,9 @@ kixel-ai/quest, PRs updated and sessions active since 2026-11-06; costs (~$) est
 prices the sessions, at each model's API list price, which subscriptions do
 not bill, so the cost is an estimate. A Claude sub-agent or a Codex review or
 spawned thread is a session of its own, so a quest a sub-agent worked on
-carries its own cost, not its coordinator's. `quest usage` ties each Claude
+carries its own cost, not its coordinator's. A reviewer or classifier session
+that the window's posted review runs name on exactly one PR belongs to that PR in
+that role, as when it ran in a detached checkout. Otherwise `quest usage` ties each Claude
 Code or Codex session to the PR whose head branch it last names, from the
 branches, directory, repositories, and start token-max exports for it, never a
 prompt or reply. Since another repository may use the same branch name, the
@@ -3226,9 +3235,17 @@ of them, its cost counting equally toward each, so a PR's sessions add up to its
 whole cost. Each session gets the record
 [`quest records sender`](#session-records) would send, and its role comes from
 it, so a review's sub-agents count as reviewing. Each PR shows its `## Models` size, its risk tier and
-whether a reviewer raised it, and its implementers, and as `unread:` each Implementer line it cannot read; each reviewer the
-`quest review` record names, with its latest round and score and its tally of
-findings across every round, marked `shadow` or `second` for those seats, where a merged PR whose last round left only low
+whether a reviewer raised it, and its implementers, and as `unread:` each Implementer line it cannot read; each reviewer
+seat, with its latest round and score and its tally of
+findings across every round, marked `shadow`, `second`, or `third` for those seats. The tier, seats, and the
+reviewer and classifier sessions come from the runs and finding outcomes `quest review` posted to Kixel Quest,
+read through [`quest query`](#querying-telemetry)'s endpoint, so the report fails without a query token rather than leave
+them out; such a tally counts each finding once, leaving out copies a later round superseded, settles those
+the maintainer accepted, and leaves open, merged or not, those with no recorded outcome. A posted tally holds
+only its own PR's rounds, so the rollups count each posted PR where they count a body record once per branch,
+and a posted tier that differs from the classifier's reads as changed by a reviewer or the maintainer, since a
+post names only the tier after any override. A PR reviewed before
+runs were posted falls back to its body's `## Review` record, where a merged PR whose last round left only low
 findings open counts them settled, as `/quest-review` once had those fixed or
 refuted before merge without another round; the land fixer's fixes; the later merged PRs
 whose `## Caused by` names it at the start of a bullet, as
@@ -3282,7 +3299,7 @@ and spend on a model no line names, such as a sub-agent on a smaller model,
 to the line that took the most. Spend that fits several lines goes to the
 first line when an implementing session spent it and to the later ones when an
 iterating one did. Local reviewers roll up the same way, by the
-PR's size and each reviewer's harness, model, effort, and shadow mark: PRs
+PR's size and each reviewer's harness, model, effort, and seat: PRs
 reviewed, tallies, first rounds, and reviewing cost per PR, where a session
 the record names, or its sub-agent, goes to that reviewer. Spend still left
 fitting several, such as a routed and a shadow reviewer at one effort whose

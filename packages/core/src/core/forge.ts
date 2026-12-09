@@ -126,6 +126,10 @@ export interface StarterHold {
 export const UNRECORDED_OUTCOMES = ["passed", "passed with no local reviewer", "findings accepted"] as const;
 export type UnrecordedOutcome = (typeof UNRECORDED_OUTCOMES)[number];
 
+/** A contributor PR's security pass on its head and current body, as `quest status` reports it. */
+export const SECURITY_PASSES = ["clear", "failed", "stale-body", "missing"] as const;
+export type SecurityPass = (typeof SECURITY_PASSES)[number];
+
 /** Everything `quest status` reports about a PR. */
 export interface Status {
 	url: string;
@@ -178,6 +182,12 @@ export interface Status {
 	 * status, so only its success write is missing, or null where the forge cannot tell, as GitHub cannot.
 	 */
 	unrecorded: { oid: string; outcome: UnrecordedOutcome; status: string; stored: boolean | null } | null;
+	/**
+	 * A contributor PR's security pass: `clear` or `failed` as a writer's `quest review` status on the head itself attests
+	 * it for the PR's current body, `stale-body` when the body changed since, and `missing` when no such status names
+	 * one. Null for a PR whose author can push.
+	 */
+	securityPass: SecurityPass | null;
 	reactions: Reaction[];
 	/** Unresolved review threads, oldest first. */
 	threads: Thread[];
@@ -742,6 +752,8 @@ const statusFields = shape<Status>({
 		),
 		null,
 	),
+	// A server older than this field sends none.
+	securityPass: maybe(nullable(oneOf(SECURITY_PASSES)), null),
 	reactions: list(shape<Reaction>({ content: string, actor: string, createdAt: time, url: string })),
 	threads: list(
 		shape<Thread>({

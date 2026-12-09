@@ -8,6 +8,7 @@ import {
 	type ReviewedRun,
 	type ReviewUpload,
 	type RunOutcome,
+	type SeatRole,
 	parseReviews,
 	reviewSection,
 	riskFileId,
@@ -20,9 +21,12 @@ import { pullAuthor } from "@kixel-ai/quest-core/github/signals";
 import {
 	type Attested,
 	REVIEW_CONTEXT,
+	type Security,
 	attestation,
+	bodyDigest,
 	carriedReview,
 	reviewTarget,
+	securityFinding,
 } from "@kixel-ai/quest-core/github/review-trust";
 import { git } from "./git";
 import { version } from "./version";
@@ -92,12 +96,10 @@ export interface ReviewSummary {
 	harness: string;
 	model: string;
 	effort: string;
-	/** Whether it is the shadow: the size's pick one effort away, beside it on the same heads. */
-	shadow: boolean;
-	/** Whether it is the second reviewer of a level with two seats or more. */
-	second: boolean;
-	/** Its latest session, null when the record names none; its round, null when the latest run left it out. */
-	session: string | null;
+	/** Its seat: the pick, the shadow one effort away that gates nothing, or a multi-seat level's second or third. */
+	seat: SeatRole;
+	/** Its sessions the record names, which a body names only its latest of; its round, null when the latest run left it out. */
+	sessions: string[];
 	round: number | null;
 	/** Null when the latest run left it out, or on a record written before rounds were scored. */
 	score: number | null;
@@ -176,9 +178,8 @@ export function parseReview(body: string): ReviewSummary[] {
 			harness: reviewer[1]!,
 			model: reviewer[2]!,
 			effort: reviewer[3]!,
-			shadow: reviewer[4] !== undefined,
-			second: reviewer[5] !== undefined,
-			session: session && session[2]!,
+			seat: reviewer[4] !== undefined ? "shadow" : reviewer[5] !== undefined ? "second" : "pick",
+			sessions: session ? [session[2]!] : [],
 			round: session?.[3] === undefined ? null : Number(session[3]),
 			score: score ? Number(score[1]) : null,
 			tally,
@@ -650,12 +651,13 @@ export async function recordRounds(
 	const outcome = runOutcome(reviewed);
 	const mergeBase = git(root, ["merge-base", reviewed.base.sha, reviewed.head]);
 	const risk = { tier: reviewed.risk.tier, riskFile: riskFileId(reviewed.risk.classified.riskFile) };
+	const security = await securityOf(reviewed);
 	const attest = (state: "success" | "failure", unrecorded = false) =>
 		pull.attest({
 			head: reviewed.head,
 			from: mergeBase,
 			state,
-			description: attestation(risk, outcome, unrecorded),
+			description: attestation(risk, outcome, unrecorded, security),
 		});
 	// The fork's base is the remote's configured name, which a rewritten fetch URL, such as a mirror, may not serve, so
 	// the merge base this checkout reviewed from must be the one the fork's land gate binds the status to.
@@ -751,7 +753,7 @@ export async function recordRounds(
 			head: reviewed.head,
 			from: mergeBase,
 			failure: failed.id,
-			description: attestation(risk, outcome),
+			description: attestation(risk, outcome, false, security),
 		});
 		if (passed !== null) return { ...sent, status: passed };
 	}
@@ -765,6 +767,8 @@ export interface Carry {
 	head: string;
 	/** The reviewed head whose pass carries, an ancestor of `head`. */
 	from: string;
+	/** The commits after `from` up to and including `head`. */
+	commits: string[];
 	mergeBase: string;
 	reason: string;
 }
@@ -811,7 +815,7 @@ export async function recordCarry(
 		pull.reader,
 		{ owner, repo, number: pull.number, base: pull.base },
 		carry.from,
-		carry.head,
+		carry.commits,
 	);
 	if ("refused" in trusted) throw new Error(trusted.refused);
 	const { attested } = trusted;
@@ -826,7 +830,7 @@ export async function recordCarry(
 		head: carry.head,
 		from: carry.mergeBase,
 		state: "failure",
-		description: attestation(risk, outcome, true, carry.from),
+		description: attestation(risk, outcome, true, { carried: carry.from }),
 	});
 	if (!("id" in failed)) return { url: pull.url, attested, status: failed };
 	const run: CarriedRun = {
@@ -861,9 +865,22 @@ export async function recordCarry(
 		head: carry.head,
 		from: carry.mergeBase,
 		failure: failed.id,
-		description: attestation(risk, outcome, false, carry.from),
+		description: attestation(risk, outcome, false, { carried: carry.from }),
 	});
 	return passed === null ? { url: pull.url, attested } : { url: pull.url, attested, status: passed };
+}
+
+/**
+ * A contributor PR's security pass as a run left it, bound to the PR body it read; none for a writer's PR. It is clear
+ * only when a reviewer ran and left no `Security pass:` finding open, whatever else stays open, so a maintainer's
+ * acceptance never clears one: it must be fixed and reviewed again.
+ */
+export async function securityOf(reviewed: Pick<Reviewed, "body" | "rounds">): Promise<Security | undefined> {
+	if (reviewed.body === undefined) return undefined;
+	const failed = reviewed.rounds.some((round) =>
+		openFindings(round).some((finding) => securityFinding(finding.title)),
+	);
+	return { body: await bodyDigest(reviewed.body), pass: reviewed.rounds.length > 0 && !failed ? "clear" : "failed" };
 }
 
 /** Why `branch`'s open PR into `baseRef` is no longer `pull`, as after a Retry-After wait; null while it still is. */

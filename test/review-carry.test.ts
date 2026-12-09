@@ -179,25 +179,25 @@ describe("the land gate's trust", () => {
 
 	test("names the carried commit in the status, as the gate reads it back", () => {
 		const risk = { tier: "medium" as const, riskFile: "none" };
-		const described = attestation(risk, "passed", true, A);
+		const described = attestation(risk, "passed", true, { carried: A });
 		expect(described).toBe(`Risk medium, risk file none: passed, carried from ${A.slice(0, 12)}, unrecorded`);
 		expect(unrecordedOutcome(described)).toBe("passed");
-		expect(unrecordedOutcome(attestation(risk, "passed", false, A))).toBeNull();
+		expect(unrecordedOutcome(attestation(risk, "passed", false, { carried: A }))).toBeNull();
 		// Open findings carry nothing, so the description never names a carry for them.
-		expect(attestation(risk, "findings open", true, A)).toBe("Risk medium, risk file none: findings open");
+		expect(attestation(risk, "findings open", true, { carried: A })).toBe("Risk medium, risk file none: findings open");
 	});
 
 	test("carries only a writer's pass", async () => {
-		expect(await carriedReview(gate({ [A]: reviewStatus("SUCCESS", passing, A) }), base, A, B)).toEqual({
-			attested: { tier: "high", riskFile: "none", outcome: "passed", carried: null, unrecorded: false },
+		expect(await carriedReview(gate({ [A]: reviewStatus("SUCCESS", passing, A) }), base, A, [B])).toEqual({
+			attested: { tier: "high", riskFile: "none", outcome: "passed", unrecorded: false },
 		});
-		const app = await carriedReview(gate({ [A]: reviewStatus("SUCCESS", passing, A, "fixer", "Bot") }), base, A, B);
+		const app = await carriedReview(gate({ [A]: reviewStatus("SUCCESS", passing, A, "fixer", "Bot") }), base, A, [B]);
 		expect(app).toEqual({ refused: expect.stringContaining("is a Bot, not a user") });
 		const failed = await carriedReview(
 			gate({ [A]: reviewStatus("FAILURE", "Risk high, risk file none: findings open", A) }),
 			base,
 			A,
-			B,
+			[B],
 		);
 		expect(failed).toEqual({ refused: expect.stringContaining("findings open") });
 	});
@@ -214,19 +214,24 @@ describe("the land gate's trust", () => {
 
 	test("refuses a pass a later round did not keep, but not one awaiting its post", async () => {
 		const later = { [A]: reviewStatus("SUCCESS", passing, A), [C]: reviewStatus("FAILURE", open, C) };
-		expect(await carriedReview(gate(later), base, A, B)).toEqual({
+		expect(await carriedReview(gate(later), base, A, [B])).toEqual({
 			refused: expect.stringContaining(`the quest review status on ${C}, set after ${A}'s pass, is failure`),
 		});
 		// A round on the head itself refuses it however the two rounds finished.
 		const own = { [B]: reviewStatus("FAILURE", open, B), [A]: reviewStatus("SUCCESS", passing, A) };
-		expect(await carriedReview(gate(own), base, A, B)).toEqual({
-			refused: expect.stringContaining(`the quest review status on ${B}, the head's own, is failure`),
+		expect(await carriedReview(gate(own), base, A, [B])).toEqual({
+			refused: expect.stringContaining(`the quest review status on ${B}, after ${A}, is failure`),
+		});
+		// So does one on a commit between them: a descendant of A whose round failed before A's slower pass.
+		const between = { [C]: reviewStatus("FAILURE", open, C), [A]: reviewStatus("SUCCESS", passing, A) };
+		expect(await carriedReview(gate(between), base, A, [B, C])).toEqual({
+			refused: `the quest review status on ${C}, after ${A}, is failure: ${open}`,
 		});
 		const posting = {
 			[A]: reviewStatus("SUCCESS", passing, A),
 			[B]: reviewStatus("FAILURE", "Risk high, risk file none: passed, carried from aaaaaaaaaaaa, unrecorded", B),
 		};
-		expect(await carriedReview(gate(posting), base, A, B)).toMatchObject({ attested: { tier: "high" } });
+		expect(await carriedReview(gate(posting), base, A, [B])).toMatchObject({ attested: { tier: "high" } });
 	});
 
 	test("refuses a carry to a clean merge of the base into a commit whose round failed before the pass", async () => {
@@ -251,8 +256,9 @@ describe("the land gate's trust", () => {
 			new GitHubReader(
 				statusSetup([{ data: { repository: { object: null } } }], { statuses, git: gitRoutes(dir) }).deps,
 			);
-		expect(await carriedReview(reader(), base, a, merged)).toEqual({
-			refused: `the quest review status on ${b}, which governs ${merged}, is failure: ${open}`,
+		const commits = git(dir, "rev-list", `${a}..${merged}`).split("\n");
+		expect(await carriedReview(reader(), base, a, commits)).toEqual({
+			refused: `the quest review status on ${b}, after ${a}, is failure: ${open}`,
 		});
 		// The gate counts the same failure for the merge, which the pass of A does not outweigh.
 		expect(await unreviewedHigh(reader(), base, merged)).toContain(`the quest review status on ${b}`);

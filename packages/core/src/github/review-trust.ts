@@ -8,6 +8,7 @@ import {
 	RISK_FILE,
 	type Repository,
 	type ReviewRecord,
+	type SecurityPass,
 	type Tier,
 	highReason,
 	riskFileId,
@@ -15,6 +16,7 @@ import {
 import { eachPull } from "./batch";
 import { GitHubDeadline, type GitHubReader, type ObjectValue, array, object, repositoryPath, string } from "./client";
 import { history } from "./history";
+import { pullAuthor } from "./signals";
 
 /** The commit status context `quest review` sets on each head it records. */
 export const REVIEW_CONTEXT = "quest review";
@@ -25,19 +27,47 @@ export const REVIEW_CONTEXT = "quest review";
  */
 export type Outcome = "passed" | "passed with no local reviewer" | "findings accepted" | "findings open";
 
+/** A contributor PR's security pass as its review status attests it: the PR body the pass read, and its verdict. */
+export interface Security {
+	/** The {@link bodyDigest} of the PR body the review read. */
+	body: string;
+	/** `clear` when the run left no `Security pass:` finding open, accepted or not. */
+	pass: "clear" | "failed";
+}
+
+/** Whether a finding's title marks it a security pass failure, which only a fix and a new review close. */
+export const securityFinding = (title: string): boolean => /^security pass:/i.test(title.trim());
+
 /**
- * The status description `quest review` sets: the head's risk, the base's risk file it was set against, its outcome, and
- * for `quest review --carry`, the reviewed commit whose pass it carries.
+ * The status description `quest review` sets: the head's risk, the base's risk file it was set against, a contributor
+ * PR's security pass or the reviewed commit a `quest review --carry` carries the pass of, and its outcome. At most 124
+ * characters, within GitHub's 140.
  */
 export function attestation(
 	risk: Pick<RecordedRisk, "tier" | "riskFile">,
 	outcome: Outcome,
 	unrecorded = false,
-	carried?: string,
+	bound?: Security | { carried: string },
 ): string {
-	const from = carried !== undefined && outcome !== "findings open" ? `, carried from ${carried.slice(0, 12)}` : "";
 	const suffix = unrecorded && outcome !== "findings open" ? ", unrecorded" : "";
-	return `Risk ${risk.tier}, risk file ${risk.riskFile}: ${outcome}${from}${suffix}`;
+	const pass = bound === undefined || "carried" in bound ? "" : `, body ${bound.body}, security ${bound.pass}`;
+	const from =
+		bound !== undefined && "carried" in bound && outcome !== "findings open"
+			? `, carried from ${bound.carried.slice(0, 12)}`
+			: "";
+	return `Risk ${risk.tier}, risk file ${risk.riskFile}${pass}: ${outcome}${from}${suffix}`;
+}
+
+/**
+ * The digest a review status binds a contributor's PR body by: the first 128 bits of its UTF-8 SHA-256, as 22
+ * unpadded base64url characters, so a contributor who writes both bodies cannot find two that collide.
+ */
+export async function bodyDigest(body: string): Promise<string> {
+	const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(body)));
+	return btoa(String.fromCharCode(...hash.subarray(0, 16)))
+		.replaceAll("+", "-")
+		.replaceAll("/", "_")
+		.replace(/=+$/, "");
 }
 
 /**
@@ -50,12 +80,12 @@ export function reviewTarget(repository: Repository, from: string, sha: string):
 
 const ATTESTED =
 	// A `quest` before the `## Low` list names the class its classifier found, which counts for nothing now.
-	/^Risk (low|medium|high)(?:, class [a-z0-9-]+)?(?:, risk file ([0-9a-f]{12}|none))?: (?:(passed(?: with no local reviewer)?|findings accepted)(?:, carried from ([0-9a-f]{12}))?(, unrecorded)?|findings open)$/;
+	/^Risk (low|medium|high)(?:, class [a-z0-9-]+)?(?:, risk file ([0-9a-f]{12}|none))?(?:, body ([A-Za-z0-9_-]{22}), security (clear|failed))?: (?:(passed(?: with no local reviewer)?|findings accepted)(?:, carried from ([0-9a-f]{12}))?(, unrecorded)?|findings open)$/;
 
 /** The outcome of an unrecorded review status, when its description names one. */
 export function unrecordedOutcome(description: unknown): Exclude<Outcome, "findings open"> | null {
 	const match = typeof description === "string" ? ATTESTED.exec(description) : null;
-	return match?.[5] === undefined ? null : (match[3] as Exclude<Outcome, "findings open">);
+	return match?.[7] === undefined ? null : (match[5] as Exclude<Outcome, "findings open">);
 }
 
 /** Repository permissions that can push. */
@@ -153,20 +183,20 @@ async function commitParents(github: GitHubReader, pr: PullRequest, sha: string)
 }
 
 /**
- * What the passing review of `from`, a commit of `pr`, attests, for `quest review --carry` to carry to `head`, or why it
+ * What the passing review of `from`, a commit of `pr`, attests, for `quest review --carry` to carry to the head, or why it
  * carries nothing: the land gate's own reading, so the review must be a writer's pass, newest on its diff, and set
- * against the base's current risk file. A `quest review` status that did not pass refuses it too when it is on `head`,
- * set after the pass, or the one the gate counts for `head`, since that round's findings may hold for the head the
- * carry reaches.
+ * against the base's current risk file. `commits` are those after `from` up to the head (`git rev-list <from>..<head>`).
+ * A `quest review` status that did not pass refuses the carry when it is on one of them or set after the pass, since that
+ * round's findings may hold for the head: a descendant's failed round can land before `from`'s slower pass.
  */
 export async function carriedReview(
 	github: GitHubReader,
 	pr: PullRequest & { base: string },
 	from: string,
-	head: string,
+	commits: string[],
 ): Promise<{ attested: Attested & { outcome: Exclude<Outcome, "findings open"> } } | { refused: string }> {
 	const sha = from.toLowerCase();
-	const to = head.toLowerCase();
+	const since = new Set(commits.map((commit) => commit.toLowerCase()));
 	const risk = await baseRisk(github, pr);
 	const statuses = await reviewStatuses(github, pr);
 	const { counted, skipped } = await countedReview(github, pr, sha, statuses, { report: false, merged: false });
@@ -176,26 +206,16 @@ export async function carriedReview(
 	// A pass awaiting its post, as a carry that failed to post leaves, holds no findings.
 	const failed = statuses.find(
 		({ oid, status }) =>
-			(oid === to || Date.parse(string(status.createdAt)) > set) &&
+			(since.has(oid) || Date.parse(string(status.createdAt)) > set) &&
 			status.state !== "SUCCESS" &&
 			unrecordedOutcome(status.description) === null,
 	);
 	if (failed !== undefined) {
-		const which = failed.oid === to ? "the head's own" : `set after ${sha}'s pass`;
+		const which = since.has(failed.oid) ? `after ${sha}` : `set after ${sha}'s pass`;
 		return {
 			refused: `the ${REVIEW_CONTEXT} status on ${failed.oid}, ${which}, is ${String(failed.status.state).toLowerCase()}: ${String(failed.status.description)}`,
 		};
 	}
-	// The review the gate counts for the head, such as a failed round of a commit it only merged the base into since,
-	// set before the pass, holds its findings for the head too; a walk that failed may have missed one.
-	const governing = await countedReview(github, pr, to, statuses, { report: false, merged: false });
-	if (governing.unread !== undefined)
-		return { refused: `cannot read which ${REVIEW_CONTEXT} status governs ${to}: ${governing.unread}` };
-	const held = governing.counted;
-	if (held !== null && !held.passed && !held.attested.unrecorded)
-		return {
-			refused: `the ${REVIEW_CONTEXT} status on ${held.oid}, which governs ${to}, is ${String(held.status.state).toLowerCase()}: ${String(held.status.description)}`,
-		};
 	const { attested } = counted!;
 	const { outcome } = attested;
 	// The gate counts no review with findings open as a pass, so this only narrows the type a carried run needs.
@@ -503,14 +523,16 @@ async function pathHigh(
 	);
 }
 
-/** What a `quest review` status attests: the head's risk, the run's outcome, and whether its record is still unconfirmed. */
+/**
+ * What a `quest review` status attests: the head's risk, the run's outcome, whether its record is still unconfirmed,
+ * and a contributor PR's security pass, absent from a writer's PR's status and from one set before statuses named it.
+ */
 export interface Attested {
 	tier: Tier;
 	riskFile: string;
 	outcome: Outcome;
-	/** The first 12 characters of the reviewed commit whose pass a `quest review --carry` status carries, else null. */
-	carried: string | null;
 	unrecorded: boolean;
+	security?: Security;
 }
 
 /**
@@ -588,8 +610,60 @@ async function boundStatus(
 	return {
 		tier: attested[1] as Tier,
 		riskFile: attested[2] ?? riskFileId(null),
-		outcome: (attested[3] ?? "findings open") as Outcome,
-		carried: attested[4] ?? null,
-		unrecorded: attested[5] !== undefined,
+		outcome: (attested[5] ?? "findings open") as Outcome,
+		unrecorded: attested[7] !== undefined,
+		...(attested[3] !== undefined && {
+			security: { body: attested[3], pass: attested[4] as Security["pass"] },
+		}),
+	};
+}
+
+/**
+ * A contributor PR's security pass on `head` with PR body `body`: only a writer's `quest review` status on the head
+ * itself counts, never one on another commit with its diff, since every new head needs a pass of its own. It is
+ * `stale-body` once the body differs from the one the pass read, and `missing` when no such status names a pass.
+ */
+export async function securityPass(counted: Counted | null, body: string): Promise<SecurityPass> {
+	const security = counted?.state === "current" ? counted.attested.security : undefined;
+	if (security === undefined) return "missing";
+	return security.body === (await bodyDigest(body)) ? security.pass : "stale-body";
+}
+
+/**
+ * Whether `head`, the head of `pr`, may run on a maintainer's host or land: always when its author, as GitHub shows them
+ * now, can push to the base, or is a bot whose head is in the base repository itself (only an installed App can push
+ * there, so it is its installer's, unlike a bot's fork or deleted fork); otherwise only once a security pass clears the
+ * head and the PR body GitHub holds now, which `body` names so a caller can refuse a later edit. `uncleared` says why it
+ * may not, or is null. Read live, since an indexed copy may lag a body edit or a fork's deletion.
+ */
+export async function contributorClearance(
+	github: GitHubReader,
+	pr: PullRequest & { base: string },
+	head: string,
+): Promise<{ trusted: true } | { trusted: false; login: string; body: string; uncleared: string | null }> {
+	const author = await pullAuthor(github, pr, pr.number);
+	if (author.writer || (author.bot && author.inBase)) return { trusted: true };
+	const sha = head.toLowerCase();
+	const { counted, skipped } = await countedReview(github, pr, sha, await reviewStatuses(github, pr), {
+		report: false,
+		merged: false,
+	});
+	const pass = await securityPass(counted, author.body);
+	const why =
+		pass === "clear"
+			? null
+			: pass === "failed"
+				? `its ${REVIEW_CONTEXT} status attests no clear pass, as for an open \`Security pass:\` finding, which must be fixed and reviewed again, or a run no reviewer made`
+				: pass === "stale-body"
+					? "its PR body changed since the security pass read it"
+					: `no ${REVIEW_CONTEXT} status on ${sha} itself attests a security pass${skipped.length === 0 ? "" : ` (${skipped.join("; ")})`}`;
+	return {
+		trusted: false,
+		login: author.login,
+		body: author.body,
+		uncleared:
+			why === null
+				? null
+				: `${author.login} cannot push to ${pr.owner}/${pr.repo}, and the security pass on ${sha} is ${pass}: ${why}`,
 	};
 }

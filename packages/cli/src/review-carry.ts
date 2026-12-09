@@ -53,6 +53,7 @@ export async function carryReview(
 		throw new ReviewInputError(`HEAD does not descend from ${from}, so its review carries nothing to HEAD`);
 	}
 	const mergeBase = git(root, ["merge-base", baseSha, head]);
-	const carry = { baseRef, branch, head, from, mergeBase, reason: options.reason };
+	const commits = git(root, ["rev-list", `${from}..${head}`]).split("\n");
+	const carry = { baseRef, branch, head, from, commits, mergeBase, reason: options.reason };
 	return { ...(await recordCarry(root, carry, deps)), from, head };
 }

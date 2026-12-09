@@ -13,9 +13,9 @@ import {
 } from "@kixel-ai/quest-core/github/client";
 import { lacksApproval, queueHead } from "@kixel-ai/quest-core/github/merge";
 import { UNREFUSED } from "./hold";
-import { unreviewedHigh } from "@kixel-ai/quest-core/github/review-trust";
+import { contributorClearance, unreviewedHigh } from "@kixel-ai/quest-core/github/review-trust";
 import { REGENERATIONS, regeneratedFrom } from "./land-regenerate";
-import { type Carried, describe, pullAuthor, readSignals, tookOver } from "@kixel-ai/quest-core/github/signals";
+import { type Carried, describe, readSignals, tookOver } from "@kixel-ai/quest-core/github/signals";
 import {
 	baseRemote,
 	enqueue,
@@ -151,26 +151,29 @@ const JUDGED: Record<Cause, string> = {
 };
 
 /**
- * Refuse to run the fixer on a contributor's head, unless a writer picked a takeover: the author cannot push to the base,
- * and its checks would run their code and its repair would requeue it with no security pass having read it, so the PR
- * goes back to its author. A bot's
+ * Refuse to run the fixer on a contributor's head unless a writer picked a takeover and a security pass clears the head
+ * and the PR body GitHub holds now: the author cannot push to the base, and the fixer's checks run their code. A bot's
  * head in the base repository, such as Dependabot's or a flaky test's disable, is its installer's, so it is repaired
- * like any other. The watcher's own base merge adds no repair, so it goes through.
+ * like any other. The watcher's own base merge adds no repair, so it runs nothing, but its new head is requeued only
+ * once a pass clears it, as {@link requeue} checks.
  */
 export async function refuseContributor(
 	github: GitHub,
 	repository: string,
-	entry: Pick<Entry, "number" | "repository">,
+	entry: Pick<Entry, "number" | "head">,
+	base: string,
 ): Promise<void> {
 	const [owner, repo] = repository.split("/") as [string, string];
-	const author = await pullAuthor(github, { owner, repo }, entry.number);
-	// Only an installed App can push to a branch of the base itself, so a bot's fork head has no such guarantee.
-	if (author.writer || (author.bot && entry.repository.toLowerCase() === repository.toLowerCase())) return;
-	if (await tookOver(github, { owner, repo }, entry.number)) return;
-	throw new FixerRefusal(
-		`${author.login} cannot push to ${repository}, so the fixer runs nothing of their head and pushes nothing to it, since no security pass has read it: ` +
-			"fix it yourself, or a maintainer can take it over with a comment opening `Maintainer decision: takeover`.",
-	);
+	const clearance = await contributorClearance(github, { owner, repo, number: entry.number, base }, entry.head);
+	if (clearance.trusted) return;
+	if (!(await tookOver(github, { owner, repo }, entry.number)))
+		throw new FixerRefusal(
+			`${clearance.login} cannot push to ${repository}, so the fixer runs nothing of their head and pushes nothing to it, since no security pass has read it: ` +
+				"fix it yourself, or a maintainer can take it over with a comment opening `Maintainer decision: takeover`.",
+		);
+	// A takeover trusts no commit metadata, which a fork forges, so the head itself must have passed.
+	if (clearance.uncleared !== null)
+		throw new ReviewRefusal(`a maintainer took it over, but its head ${clearance.uncleared}`);
 }
 
 /** What the watcher says on a held PR, whatever step found the hold and whether a fix was pushed. */
@@ -616,7 +619,7 @@ async function take(
 	if (!slot) return undefined;
 	// The fixer runs the head's checks, so a contributor's head is handed back before anything of it runs.
 	try {
-		await refuseContributor(github, repository, entry);
+		await refuseContributor(github, repository, entry, base.ref);
 	} catch (error) {
 		if (!(error instanceof FixerRefusal)) throw error;
 		const name = `watch-job-contributor-${number}-${Date.now().toString(36)}.json`;
@@ -631,6 +634,7 @@ async function take(
 			log,
 			failure: conflict ? conflictFailure(base.sha) : jobFailure(removal),
 			handback: error.message,
+			...(error instanceof ReviewRefusal && { unreviewed: true }),
 		} satisfies WatchJob);
 		mark(`fixer ${name}`);
 		return `refused ${number} contributor`;
@@ -940,7 +944,8 @@ async function collect(
 				if (!ours && isHeld(await readPull(github, entry.id))) throw new Held();
 				// The launch-time check may be stale by now, such as a takeover comment since deleted, and a restart
 				// resumes here with the push still owed, so any push of a model's fix is checked just before.
-				if (!job.merged && current !== head) await refuseContributor(github, job.repository, entry);
+				if (!job.merged && current !== head)
+					await refuseContributor(github, job.repository, entry, job.base.ref);
 				await publishHead(github, context.root, job, entry, entry.head, current, head, context.token, {
 					reason: result.reason,
 					attribution,
@@ -1078,7 +1083,12 @@ async function requeue(
 			if (unreviewed === null) covered?.(replayed.parent);
 		}
 	}
-	if (held.signals.length > 0 || unreviewed !== null) {
+	// A contributor's new head, as the fixer's repair or the watcher's base merge makes it, goes back for a security pass
+	// of it before the queue builds it.
+	const clearance =
+		held.signals.length > 0 || unreviewed !== null ? null : await contributorClearance(github, pr, head);
+	const uncleared = clearance === null || clearance.trusted ? null : clearance.uncleared;
+	if (held.signals.length > 0 || unreviewed !== null || uncleared !== null) {
 		// A workflow may have queued the head while the checks above ran, so act on the PR as it is now.
 		pull = await readPull(github, id);
 		if (string(pull.headRefOid) !== head) throw new FixerRefusal("head moved before it was re-enqueued");
@@ -1098,6 +1108,7 @@ async function requeue(
 				{ id },
 			);
 		if (unreviewed !== null) throw new ReviewRefusal(`its head ${unreviewed}`);
+		if (uncleared !== null) throw new ReviewRefusal(`its head ${uncleared}`);
 		throw new SignalRefusal(`its head is held by ${describe(held.signals)}`);
 	}
 	if (!queued(pull, dropped)) {
