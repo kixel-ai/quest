@@ -14,13 +14,14 @@ Decided 2026-12-08 (maintainer, `/quest-run`, [kixel-ai/quest#1092](https://gith
 
 Shared design, settled here for every child:
 
-- **Wire.** `UnitSaving` (`packages/core/src/core/host-metrics.ts`) gains two optional fields, as `cargoBaselines` is optional on its run:
-  - `digest?: string | null` - the hex SHA-256 `quest test` keyed the unit by (the task cache's `DIGEST` pattern), or null for a unit it computed none for (`--no-cache`, `cache = false`, an uncacheable prerequisite, or `skipped-diff`).
+- **Wire.** `UnitSaving` (`packages/core/src/core/host-metrics.ts`) gains four optional fields, as `cargoBaselines` is optional on its run:
+  - `digest?: string | null` - the hex SHA-256 (the task cache's `DIGEST` pattern) of a unit the cache could serve: the key a hit was read by, or the key a `ran` unit's pass is or would be cached under. Null otherwise: a `skipped-diff`, a run without the cache (`--no-cache`), a `cache = false` task (which `quest test` digests but never caches), or a unit with no digest (an uncacheable prerequisite).
   - `passed?: boolean | null` - a boolean exactly when `outcome` is `ran` (true for `passed`, false for `failed` or `cancelled`), and null for a hit or a skip. The parser refuses a present `passed` that breaks this.
-- **Three deploy-ordered changes, not one.** `server-skew` refuses a PR whose sender posts a field its merge base's parser does not take, and hosts and the server deploy separately. So the server expands first with both fields under `Unsent`, its deployment is verified, and only then does `quest test` send them (rejected: one PR, which `server-skew` fails; a sender that probes the server and falls back at runtime).
-- **No contract step.** The fields stay optional and an absent one stores `NULL`: local log lines and uploads written before the sender change must keep parsing, and requiring them later would cost another deploy-ordered change with no gain to the measurement.
-- **A pass is for its digest.** A `ran` row whose inputs changed while it ran (the case `quest test` already refuses to cache) logs a null digest, so a row with a digest and `passed` true always names inputs that passed.
-- **Privacy.** A digest is a SHA-256 over the unit's inputs, the same value the host already posts to `/tasks/lookup`; it travels only in `POST /ingest/host-metrics` from hosts with `hostMetrics` on.
+  - `startedAt?: string | null` and `finishedAt?: string | null` - when the unit's own run began and ended (its batch's, since a batch's `seconds` is split among its units); a hit carries the time it was read as `startedAt` and a null `finishedAt`, and a skip carries both null. A run's `at` is the start of the whole `quest test`, which cannot order two hosts' overlapping runs. The parser refuses a `startedAt` before the run's `at`, a `finishedAt` before its `startedAt`, and either set where this says null.
+- **Three deploy-ordered changes, not one.** `server-skew` refuses a PR whose sender posts a field its merge base's parser does not take, and hosts and the server deploy separately. So the server expands first with the fields under `Unsent`, its deployment is verified, and only then does `quest test` send them (rejected: one PR, which `server-skew` fails; a sender that probes the server and falls back at runtime).
+- **No contract step.** The fields stay optional and an absent one stores `NULL`: `Unsent` needs them optional while the server leads, and requiring them afterwards would cost another deploy-ordered change with no gain to the measurement.
+- **A pass is for its digest.** A passing `ran` unit keeps its digest only when `quest test` would cache the pass: its reports are valid and its inputs did not change while it ran. So a row with a digest and `passed` true always names a pass another host could have reused.
+- **Privacy.** This is the first time a host sends digests off the machine (the `/tasks/lookup` client is parked). A digest is a SHA-256 over the unit's inputs, the caller's keyed variables among them by value, in the format `/tasks/lookup` takes; it travels only in `POST /ingest/host-metrics` from hosts with `hostMetrics` on.
 
 ## Related
 
