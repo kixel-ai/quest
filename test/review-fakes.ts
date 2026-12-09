@@ -602,7 +602,7 @@ export function effortOf(call: Call): string | null {
 	return setting ? JSON.parse(setting.slice("model_reasoning_effort=".length)) : null;
 }
 
-/** The review turns at `effort`, so two seats on the same CLI read apart, leaving out Round 2+ cross-checks. */
+/** The review turns at `effort`, so two seats on the same CLI read apart, leaving out cross-checks. */
 export const at = (calls: Call[], effort: string) =>
 	calls.filter((call) => effortOf(call) === effort && !call.stdin.includes("<peer-findings>"));
 
