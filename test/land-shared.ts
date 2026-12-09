@@ -3,8 +3,8 @@
 // are one suite split so `bun test --parallel` runs it on every core.
 
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { delimiter, join } from "node:path";
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { delimiter, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { beforeEach, expect } from "bun:test";
@@ -40,12 +40,35 @@ export const MERGE: Target = { method: "merge" };
 export function questOnPath(): void {
 	beforeEach(() => {
 		const tools = tempDir();
-		writeFileSync(join(tools, "quest"), `#!/bin/sh\nexec bun --config='${bunfig}' '${bin}' "$@"\n`);
+		writeFileSync(
+			join(tools, "quest"),
+			`#!/bin/sh\nexec '${process.execPath}' --config='${bunfig}' '${bin}' "$@"\n`,
+		);
 		chmodSync(join(tools, "quest"), 0o755);
 		if (process.platform === "win32")
 			writeFileSync(join(tools, "quest.cmd"), `@"${process.execPath}" --config="${bunfig}" "${bin}" %*\r\n`);
 		stubEnv("PATH", `${tools}${delimiter}${process.env.PATH}`);
 	});
+}
+
+/**
+ * A bare repository's refs, read from its files without a git process, since the fake forge reads them before
+ * every API request.
+ */
+function readRefs(repository: string): Map<string, string> {
+	if (existsSync(join(repository, "reftable"))) throw new Error(`${repository} stores refs in a reftable`);
+	const refs = new Map<string, string>();
+	const packed = join(repository, "packed-refs");
+	if (existsSync(packed))
+		for (const line of readFileSync(packed, "utf8").split("\n"))
+			if (/^[0-9a-f]{40} /.test(line)) refs.set(line.slice(41), line.slice(0, 40));
+	// Loose refs are newer than packed ones; a `.lock` file is an update in flight that has not taken effect.
+	for (const entry of readdirSync(join(repository, "refs"), { recursive: true, withFileTypes: true })) {
+		if (!entry.isFile() || entry.name.endsWith(".lock")) continue;
+		const path = join(entry.parentPath, entry.name);
+		refs.set(relative(repository, path).replaceAll("\\", "/"), readFileSync(path, "utf8").trim());
+	}
+	return refs;
 }
 
 export function git(cwd: string, ...args: string[]): string {
@@ -274,16 +297,7 @@ export class Forge {
 		const read = (holder: string) => {
 			let found = refs.get(holder);
 			if (found === undefined) {
-				found = new Map();
-				const listing = git(
-					join(this.hub, `${holder}.git`),
-					"for-each-ref",
-					"--format=%(refname) %(objectname)",
-				);
-				for (const line of listing.split("\n").filter(Boolean)) {
-					const [ref, sha] = line.split(" ");
-					found.set(ref, sha);
-				}
+				found = readRefs(join(this.hub, `${holder}.git`));
 				refs.set(holder, found);
 			}
 			return found;
