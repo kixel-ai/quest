@@ -188,7 +188,7 @@ export interface WriterCohort {
 }
 
 /**
- * The running writer A/B cohorts, which an armed PR's first Implementer line names. Each cohort enrolls one size so
+ * The running writer A/B cohorts, which an armed PR's writing sessions record. Each cohort enrolls one size so
  * resized PRs and smaller iterates still resolve unambiguously to their original enrollment entry; empty while no A/B
  * runs.
  */
@@ -212,6 +212,20 @@ export const COHORTS: readonly WriterCohort[] = [
 		arms: { A: WRITERS.XL[0]!, B: neon("high") },
 	},
 ];
+
+/**
+ * Writer A/B `arm`'s entry in `cohort`, at the cohort's enrollment size whatever size an iterate runs at, or why it
+ * has none: an iterate on a PR an earlier arm wrote runs its size's first entry that can run.
+ */
+export function armEntry(arm: Arm, cohort: string): Model | string {
+	const found = COHORTS.find((each) => each.cohort === cohort);
+	if (found) return found.arms[arm];
+	const running =
+		COHORTS.length === 0
+			? "no writer A/B is running"
+			: `the writer A/B runs ${COHORTS.map((each) => each.cohort).join(", ")}`;
+	return `cohort ${cohort} has ended, ${running}; an iterate on a PR an earlier arm wrote runs its size's first entry that can run`;
+}
 
 /** Whether two entries run the same harness, model, and effort. */
 export const sameEntry = (a: Model, b: Model): boolean =>

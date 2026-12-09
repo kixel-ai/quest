@@ -11,8 +11,8 @@ import type { Body, Endpoint } from "../src/wire";
  * payload must leave these out, so listing a field is the claim the skew check rests on: drop it from here in the PR
  * whose sender starts posting it, and add it in the one whose senders stop.
  */
-// `quest review --carry` posts `carried` once this server has deployed.
-type Unsent = { reviews: "carried" };
+// None now. While a server takes a new `priority` on queue events before any sender posts it: `queue: "priority"`.
+type Unsent = {};
 
 /**
  * Endpoints a server serves before any sender posts to them, whose payload lists stay empty until the PR whose sender
@@ -266,6 +266,25 @@ export const PAYLOADS = {
 					rulesVersion: "v0.37.0",
 					order: 42,
 					status: "SC_kwDOA",
+				},
+				{
+					repository: REPOSITORY,
+					number: 7,
+					head: sha(4),
+					base: { ref: "main", sha: sha(2) },
+					risk: {
+						tier: "medium",
+						reason: `carried from ${sha(1)}`,
+						classified: "low",
+						classifier: { ...seat, session: "c1" },
+						riskFile: "0123456789ab",
+					},
+					outcome: "findings accepted",
+					rounds: [],
+					carried: { from: sha(1), reason: "a typo" },
+					rulesVersion: "v0.37.0",
+					order: 43,
+					status: "SC_kwDOB",
 				},
 			],
 			outcomes: [
