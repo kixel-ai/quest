@@ -1432,7 +1432,7 @@ function postedPins(pulls: Pull[], posted: PostedReviews, origin: string): Pins 
 			[review.classifiers, "classifying"],
 		] as const)
 			for (const { harness, session } of sessions) {
-				const id = `${harness} ${session}`;
+				const id = `${harness}\0${session}`;
 				named.set(id, [...(named.get(id) ?? []), { pull, role }]);
 			}
 	}

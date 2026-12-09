@@ -3177,7 +3177,9 @@ kixel-ai/quest, PRs updated and sessions active since 2026-11-06; costs (~$) est
 prices the sessions, at each model's API list price, which subscriptions do
 not bill, so the cost is an estimate. A Claude sub-agent or a Codex review or
 spawned thread is a session of its own, so a quest a sub-agent worked on
-carries its own cost, not its coordinator's. `quest usage` ties each Claude
+carries its own cost, not its coordinator's. A reviewer or classifier session
+that the window's posted review runs name on exactly one PR belongs to that PR in
+that role, as when it ran in a detached checkout. Otherwise `quest usage` ties each Claude
 Code or Codex session to the PR whose head branch it last names, from the
 branches, directory, repositories, and start token-max exports for it, never a
 prompt or reply. Since another repository may use the same branch name, the
