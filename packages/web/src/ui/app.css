@@ -51,7 +51,7 @@
 	--color-info-soft: light-dark(#e7f1fd, rgb(56 139 253 / 0.14));
 	--color-info-line: light-dark(#b0d0f7, rgb(56 139 253 / 0.4));
 
-	/* Flagged follow-ups, distinct from every status tone. */
+	/* A flag, distinct from every status tone. */
 	--color-accent: light-dark(#8250df, #8957e5);
 	--color-accent-ink: light-dark(#6639ba, #d2a8ff);
 	--color-accent-soft: light-dark(#f3edfd, rgb(163 113 247 / 0.14));

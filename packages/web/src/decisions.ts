@@ -9,7 +9,6 @@ import {
 	type Part,
 	parse,
 	readWait,
-	remove,
 	WAITING,
 } from "@kixel-ai/quest-core/core";
 import { type Answer, messageOf, type Option } from "./inbox";
@@ -50,60 +49,12 @@ export function record(
 	return rejected(texts, edited, paths) ?? edited;
 }
 
-/** Each document an edit writes, as its new text, or null to delete it. */
-export type Edits = Map<string, string | null>;
-
-/** A pick round's answer on one of a pull request's follow-ups. */
-export interface FollowUpAnswer {
-	path: string;
-	/** Dropped, it returns to what its pull request's base held: deleted when new, its old text when edited. */
-	keep: boolean;
-	/** The answers to its open decisions, recorded as an inbox answer is; none when dropped. */
-	decisions: Decision[];
-}
-
-/**
- * The edit that settles a pick round's answers on a pull request's tree, as `quest guide` asks before it lands: each
- * dropped follow-up back to `base`'s text, its links removed as `quest rm` removes them when it was new, then each
- * kept follow-up's decisions recorded. `base` holds each dropped path's text on the base, or null where it had none.
- * Refused, with why, as `record` refuses.
- */
-export function settle(
-	texts: Texts,
-	base: ReadonlyMap<string, string | null>,
-	answers: FollowUpAnswer[],
-	paths: ReadonlySet<string> | null = null,
-): Edits | string {
-	const edits: Edits = new Map();
-	for (const answer of answers) {
-		if (answer.keep) continue;
-		const was = base.get(answer.path);
-		if (was === undefined) throw new Error(`no base text given for ${answer.path}`);
-		if (!texts.has(answer.path)) return `${answer.path} is gone`;
-		edits.set(answer.path, was);
-	}
-	const deleted = new Set([...edits].filter(([, text]) => text === null).map(([path]) => path));
-	if (deleted.size > 0) {
-		const sources = [...texts].map(([path, text]) => ({ path, text: edits.get(path) ?? text }));
-		for (const [path, text] of remove(sources, (path) => deleted.has(path))) edits.set(path, text);
-	}
-	for (const answer of answers) {
-		if (!answer.keep || answer.decisions.length === 0) continue;
-		const text = edits.get(answer.path) ?? texts.get(answer.path);
-		if (text === undefined || text === null) return `${answer.path} is gone`;
-		const result = recordOne(parse(answer.path, text), text, answer.decisions);
-		if (typeof result === "string") return result;
-		edits.set(answer.path, result.text);
-	}
-	return rejected(texts, edits, paths) ?? edits;
-}
-
 /**
  * Why `quest check` rejects the edits, or null when they add no finding. Only what they add counts, so a tree that
  * already fails, as one still linking a quest another PR just finished, still takes answers; its own findings are its
  * own PRs' to fix.
  */
-export function rejected(texts: Texts, edits: Edits, paths: ReadonlySet<string> | null): string | null {
+function rejected(texts: Texts, edits: Texts, paths: ReadonlySet<string> | null): string | null {
 	// Both checks read every document the edits leave alone, so each is parsed once.
 	const unedited = new Map<string, Doc>();
 	const before = new Map<string, number>();
@@ -125,15 +76,13 @@ export function rejected(texts: Texts, edits: Edits, paths: ReadonlySet<string> 
  */
 function findings(
 	texts: Texts,
-	edits: Edits,
+	edits: Texts,
 	paths: ReadonlySet<string> | null,
 	unedited: Map<string, Doc>,
 ): Finding[] {
 	const docs = [...new Set([...texts.keys(), ...edits.keys()])].flatMap((path) => {
-		if (edits.has(path)) {
-			const text = edits.get(path);
-			return text === null || text === undefined ? [] : [parse(path, text)];
-		}
+		const edited = edits.get(path);
+		if (edited !== undefined) return [parse(path, edited)];
 		const text = texts.get(path);
 		if (text === undefined) return [];
 		const doc = unedited.get(path) ?? parse(path, text);
@@ -144,7 +93,6 @@ function findings(
 		const quest = path === "quest" || path.startsWith("quest/");
 		// The repository root always exists.
 		if (path === "") return true;
-		if (edits.get(path) === null) return false;
 		if (paths !== null && (quest || !path.includes("/"))) return paths.has(path);
 		return !quest || docs.some((doc) => doc.path === path || doc.path.startsWith(`${path}/`));
 	};

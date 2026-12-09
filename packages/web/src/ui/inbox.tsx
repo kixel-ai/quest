@@ -1,6 +1,6 @@
 import { SIZES } from "@kixel-ai/quest-core/core";
 import type { Child } from "hono/jsx";
-import * as cards from "../cards";
+import type * as cards from "../cards";
 import type { Queue } from "../inbox";
 import * as inbox from "../inbox";
 import { promptPath } from "../slugs";
@@ -376,7 +376,6 @@ function Row(props: { item: Item; open: string }) {
 	if (item.type === "card") {
 		const { card } = item;
 		const outcome = reviewsOutcome(card);
-		const asked = cards.asked(card).length;
 		return (
 			<li data-item={triage.key(item)} class="my-0 flex min-w-0 flex-col gap-1 px-3 py-2.5">
 				<span class="flex flex-wrap items-center gap-1.5">
@@ -387,7 +386,6 @@ function Row(props: { item: Item; open: string }) {
 							{outcome === "passing" ? "Reviews pass" : outcome === "attention" ? "Findings to read" : "Review failing"}
 						</Badge>
 					)}
-					{asked > 0 && <Badge tone="accent">{asked === 1 ? "1 follow-up" : `${asked} follow-ups`}</Badge>}
 					{card.fork && <Badge tone="neutral">fork</Badge>}
 					<span class="min-w-0 truncate text-xs text-muted">{card.repository}</span>
 				</span>
@@ -472,7 +470,7 @@ function DeckBar(props: { items: Item[]; at: number; query: Query }) {
 						</button>
 					</form>
 				)}
-				{card && !cards.blocked(card) && (
+				{card && (
 					<button type="submit" form={`merge-${card.repositoryId}-${card.number}`} data-key="m" class={BUTTON.primary}>
 						Merge
 					</button>
