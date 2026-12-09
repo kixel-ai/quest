@@ -354,7 +354,7 @@ ${description}
 
 ## Development
 
-- Run \`just check\` and \`just test\` (or \`just gate\`) inside the Nix dev shell before pushing.
+- Run \`just check\` and \`just test\` (or \`just gate\`) inside the Nix dev shell.
 - \`quest init\` manages shared tool configs (including \`.quest/\` bases); edit shared practices upstream in \`kixel-ai/quest\` rather than locally.
 `;
 }
