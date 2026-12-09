@@ -77,6 +77,7 @@ test("waiting lists the maintainer's items first, one per line, and says drafts 
 			ready: false,
 			gates: { alone: 0, jointly: 0 },
 			problems: [],
+			advise: false,
 			waits: [
 				{
 					line: expect.any(Number),

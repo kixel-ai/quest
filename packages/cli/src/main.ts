@@ -33,6 +33,7 @@ import {
 	renderBlocker,
 	FINDERS,
 	type Finder,
+	questRole,
 	size,
 	gating,
 	unblocked,
@@ -109,6 +110,7 @@ import {
 	type ModelRole,
 	REVIEWS,
 	WRITERS,
+	preStartAdvice,
 	questWriters,
 	ADVICE,
 } from "./models";
@@ -907,7 +909,7 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 				"jointly with other waits (as quest unblocked's stderr reports them), ready or blocked (whether Required entries, a Parked item, or a " +
 				"future Scheduled date remain), the quest's path or the draft's URL, and the item with its qualifier and a " +
 				"decision's choices. --json prints an ordered array of {path, pr, dependents, " +
-				"ready, gates, waits, problems} objects, where gates is {alone, jointly}, pr is the draft's URL or null, path is the " +
+				"ready, gates, waits, problems} objects (with `advise` on quest entries: true when a ready code quest draws pre-start `quest advise --quest`), where gates is {alone, jointly}, pr is the draft's URL or null, path is the " +
 				"quest, the quest a draft carries, or null, and problems lists a draft's malformed choice lists as " +
 				"{line, message}, empty for a quest, whose quest check rejects them. Each wait is {line, party, kind, text}, with party " +
 				"Maintainer for an action; a decision adds choices: [{label, description, recommended}], description " +
@@ -966,7 +968,23 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 						for (const problem of quest.problems)
 							warn(`${quest.pr}: line ${problem.line}: '## Waiting' ${problem.message}; read as prose`);
 					if (options.json) {
-						print(JSON.stringify(found));
+						const byPath = new Map(tree.docs.map((doc) => [doc.path, doc]));
+						print(
+							JSON.stringify(
+								found.map((entry) => {
+									if (entry.pr !== null || entry.path === null) return entry;
+									const doc = byPath.get(entry.path);
+									const sized = doc === undefined ? null : size(doc);
+									return {
+										...entry,
+										advise:
+											doc !== undefined &&
+											sized !== null &&
+											preStartAdvice(doc.path, sized, questRole(doc)),
+									};
+								}),
+							),
+						);
 						return;
 					}
 					if (theme)
@@ -3096,7 +3114,20 @@ export function main(argv: string[], out: Output): number | Promise<number> {
 										...(options.model !== undefined && { model: options.model }),
 										...(options.effort !== undefined && { effort: options.effort }),
 									},
-									{ env: process.env, signal: interrupted.signal, queue: enqueue },
+									{
+										env: process.env,
+										signal: interrupted.signal,
+										queue: enqueue,
+										resolveBase: async (gitRoot) => {
+											const up = await upstream(
+												gitRoot,
+												requireRemote(gitRoot, "origin"),
+												github,
+											);
+											const refs = upstreamRefs(gitRoot, up.git);
+											return { ref: up.git, sha: refs.base };
+										},
+									},
 								).then((advised) => {
 									if (options.json) print(JSON.stringify({ ...advised.call, entry: advised.entry }));
 									else for (const line of planAdviceLines(advised)) print(line);

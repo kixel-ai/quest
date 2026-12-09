@@ -1,6 +1,6 @@
 ---
 name: quest-advice
-description: Use when the user asks for advice on a PR decision or stuck branch, or when critiquing an M+ quest plan before starting work (`quest advise --quest <path>`). Not for broken environments.
+description: Use only when the user asks for advice on a PR decision, a stuck branch, or a quest plan critique (`quest advise --quest <path>`). Not for routine work or broken environments.
 ---
 
 Run `quest skill advice` and follow its output.

@@ -4,7 +4,7 @@ Quest is the public CLI for the quest-tree contract, PR workflow, and skills; te
 - Installing or running a skill never authorizes remote writes or merges beyond the user's request.
 - Plan work on the maintainer's own hosts (services, runners, deploys) in the host-configuration repository, not here; refer to hosts here only by role.
 - Ask before editing `CONTRIBUTING.md`, `assets/CONTEXT.md`, `assets/AGENTS.md`, or `assets/skills/` unless the user or quest explicitly asks for it.
-- Default to deterministic two-bucket 75/25 A/B splits for routing, prompt, and workflow changes whenever feasible (independent hashes, 75/25 when confident or 25/75 when piloting); small samples will not give perfect isolation, but still yield directional signal.
+- Default to deterministic two-bucket 75/25 A/B splits for substantive model-routing and workflow experiments whenever feasible (independent hashes, 75/25 when confident or 25/75 when piloting; skip for routine wording/prose edits); small samples will not give perfect isolation, but still yield directional signal.
 
 ## Development
 

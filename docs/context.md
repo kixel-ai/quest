@@ -34,7 +34,7 @@ Hooks inject this context and load matching topic packs and rules; `quest contex
 
 - A decision is consequential, and yours to ask, never to take, when it changes or chooses a public API, wire format, or schema beyond what the task specifies, changes scope, drops or defers a requirement, accepts a review finding (`--accept`), deletes or deprioritizes a quest, or picks between competing designs. Carrying the assigned change everywhere an explicit repository rule requires (such as mirroring it across packages for parity or updating API snapshots) is part of the task, not a new choice or scope change. Ask each separately with context and a recommendation (`quest guide questions`); if unable to prompt, list it in your report and PR `## Waiting`.
 - Minor local choices need no ask, with no count cap: record each in PR `## Decisions` as `Agent: ...`.
-- Challenge plans and settled decisions when reality clashes or a simpler option exists; on conflicting decisions, follow the newest and note it in PR. Confirm PR closes separately.
+- Challenge plans and settled decisions when reality clashes or a simpler option exists; on conflicts, follow the newest and note it in PR. Confirm PR closes and comment why.
 - Link every issue, PR, and commit shown to the user by full URL, never bare `#123`.
 
 ## Pull requests & Quests

@@ -586,4 +586,55 @@ agyFakes("quest advise --quest critiques a base quest plan against the base tree
 	expect((await quest("--root", s.repo, "advise", "--quest", "quest/m1/epic/big.md", "--limit", "x")).code).toBe(2);
 	expect((await quest("--root", s.repo, "advise", "--quest", "../escape.md")).code).toBe(2);
 	expect((await quest("--root", s.repo, "advise", "--quest", "quest/m1/missing.md")).code).toBe(2);
+
+	// Windows separators, leading `./`, and epic READMEs (without duplicating `<epic-readme>`).
+	const winRun = await adviseQuest(
+		{ root: s.repo, quest: ".\\quest\\m1\\epic\\README.md" },
+		{ env: process.env, queue: () => {} },
+	);
+	expect(winRun.call.quest).toBe("quest/m1/epic/README.md");
+	expect(winRun.call.kind).toBe("quest");
+	const epicTurn = s.calls().at(-1)!;
+	expect(epicTurn.stdin).toContain('<quest path="quest/m1/epic/README.md">');
+	expect(epicTurn.stdin).not.toContain("<epic-readme");
 });
+
+agyFakes(
+	"adviseQuest gives fallback advisors a detached base tree, resolves upstream base, and honors --root subdirs",
+	async () => {
+		const s = setup();
+		git(s.repo, "checkout", "main");
+		write(s.repo, "sub/quest/m1/sub.md", "# [L] Subdir quest\n\n## Goal\n\nWork.\n");
+		write(s.repo, "sub/code.txt", "clean-base\n");
+		git(s.repo, "add", "sub/quest/m1/sub.md", "sub/code.txt");
+		git(s.repo, "commit", "-m", "add subdir quest");
+		git(s.repo, "push", "origin", "main");
+		const baseSha = git(s.repo, "rev-parse", "origin/main");
+
+		// Make the working checkout dirty and on another branch, and skip agy so Claude (fallback) runs.
+		git(s.repo, "checkout", "feature");
+		write(s.repo, "sub/code.txt", "dirty-feature\n");
+		stubEnv("FAKE_ASK", JSON.stringify(PLAN_ADVICE));
+		without(s, "agy");
+
+		let resolvedUpstream = false;
+		const advised = await adviseQuest(
+			{ root: join(s.repo, "sub"), quest: "quest/m1/sub.md" },
+			{
+				env: process.env,
+				queue: () => {},
+				resolveBase: async () => {
+					resolvedUpstream = true;
+					return { ref: "upstream/main", sha: baseSha };
+				},
+			},
+		);
+		expect(resolvedUpstream).toBe(true);
+		expect(advised.entry).toEqual(LADDER.L.models[1]);
+		const claudeCall = s.calls().find((call) => call.argv.includes("claude-fable-5-2"))!;
+		expect(claudeCall.stdin).toContain('<quest path="sub/quest/m1/sub.md">');
+		// Fallback ran in a detached worktree at baseSha (not the dirty feature checkout), and cleaned it up.
+		expect(claudeCall.cwd).not.toBe(s.repo);
+		expect(git(s.repo, "worktree", "list")).not.toContain("base-");
+	},
+);

@@ -145,14 +145,14 @@ $ quest --root examples/export unblocked
 1	quest/m0/export.md
 
 $ quest --root examples/export unblocked --json --limit 1
-[{"path":"quest/m0/export.md","dependents":1,"hosts":[],"size":"S","role":"code","arm":null,"cohort":null,"models":[{"harness":"claude","model":"claude-opus-5-5","effort":"medium"},{"harness":"codex","model":"gpt-6.2-sol","effort":"high"}]}]
+[{"path":"quest/m0/export.md","dependents":1,"hosts":[],"size":"S","role":"code","arm":null,"cohort":null,"models":[{"harness":"claude","model":"claude-opus-5-5","effort":"medium"},{"harness":"codex","model":"gpt-6.2-sol","effort":"high"}],"advise":false}]
 ```
 
 Each plain output line contains the count, a tab, and the path. On a terminal,
 a heading explains the count. `--json` prints an ordered array, including `[]`
 when no quests are ready, and gives each quest the `hosts` its `## Hosts`
 section names (empty when it runs anywhere), the `size` whose list ranks it, its model `role` (`code` by default, or `advice` from `## Role` or `## Audit`), its writer A/B `arm` and
-`cohort`, and the ranked `models` that run it, as [Route work by size](#route-work-by-size)
+`cohort`, the ranked `models` that run it, and `advise` (whether a ready `code` quest draws pre-start `quest advise --quest`: 75% of `L`/`XL`, 25% of `M`, 0% of `XS`/`S` and `advice` quests), as [Route work by size](#route-work-by-size)
 describes; `--limit <count>`
 requires a positive integer.
 Invalid trees fail with diagnostics and no ranking.
@@ -2502,7 +2502,7 @@ high (arm A) and medium (arm B), `l-neon-writer` splits `L` 75/25 between Opus
 high (arm A) and Antigravity `gemini-4-neon` high (arm B), and `xl-neon-writer`
 splits `XL` 75/25 between Opus xhigh (arm A) and Antigravity `gemini-4-neon`
 high (arm B). Outside a cohort (and for `advice` quests), `arm` and `cohort` are
-`null`.
+`null`. Separately, `quest unblocked --json` (and quest entries in `quest waiting --json`) includes `advise`: `true` when a ready `code` quest draws pre-start `quest advise --quest <path>` (hashed independently via `plan-advice:<path>`: 75% of `L`/`XL`, 25% of `M`, `false` for `XS`/`S` and `advice` quests).
 
 A `/quest-iterate` runs on its role and size's first entry that can run,
 whichever model wrote the PR, skipping a writer at its usage limit rather than
@@ -3137,9 +3137,9 @@ against the base tree and returns `proceed`, `revise`, or `drop`, whether it
 challenges a settled decision, concrete risks with code evidence, and proposed
 plan changes.
 
-One model advises, chosen by the PR's review level: its size, one step down
+One model advises, chosen by the quest's declared size for `--quest` (defaulting to `M` if unsized), or by the PR's review level for branch advice: its size, one step down
 for low risk, one up for high risk, and held at the level its reviews reached
-(its exploration draw included). Before any review, or with no PR, the level is
+(its exploration draw included). Before any review, or with no PR, branch advice uses
 its size's at medium risk, the size `quest review` reads, planned quests and oversized diffs included. The first model that
 can run answers, past any that is not installed, logged out, at its usage
 limit, or unable to run sandboxed on this host, each named in a `skipped` line:
