@@ -184,14 +184,18 @@ describe("the land gate's trust", () => {
 		expect(unrecordedOutcome(described)).toBe("passed");
 		expect(unrecordedOutcome(attestation(risk, "passed", false, { carried: A }))).toBeNull();
 		// Open findings carry nothing, so the description never names a carry for them.
-		expect(attestation(risk, "findings open", true, { carried: A })).toBe("Risk medium, risk file none: findings open");
+		expect(attestation(risk, "findings open", true, { carried: A })).toBe(
+			"Risk medium, risk file none: findings open",
+		);
 	});
 
 	test("carries only a writer's pass", async () => {
 		expect(await carriedReview(gate({ [A]: reviewStatus("SUCCESS", passing, A) }), base, A, [B])).toEqual({
 			attested: { tier: "high", riskFile: "none", outcome: "passed", unrecorded: false },
 		});
-		const app = await carriedReview(gate({ [A]: reviewStatus("SUCCESS", passing, A, "fixer", "Bot") }), base, A, [B]);
+		const app = await carriedReview(gate({ [A]: reviewStatus("SUCCESS", passing, A, "fixer", "Bot") }), base, A, [
+			B,
+		]);
 		expect(app).toEqual({ refused: expect.stringContaining("is a Bot, not a user") });
 		const failed = await carriedReview(
 			gate({ [A]: reviewStatus("FAILURE", "Risk high, risk file none: findings open", A) }),
