@@ -2,6 +2,7 @@
 
 import { spawnSync } from "node:child_process";
 import {
+	chmodSync,
 	existsSync,
 	mkdirSync,
 	readdirSync,
@@ -909,6 +910,23 @@ describe("regeneratedFrom", () => {
 		expect(regeneratedFrom(tree.path, head)).toEqual({ parent });
 		// The replay's worktree is gone.
 		expect(git(tree.path, "worktree", "list", "--porcelain").match(/^worktree /gm)).toHaveLength(1);
+	});
+
+	test("runs none of the repository's hooks, even ones the watcher's own config names", () => {
+		const { tree } = misleveled();
+		// A hooks path inside the tree runs the PR's own hook unless the replay leaves hooks out.
+		tree.write(
+			".githooks/post-checkout",
+			`#!/bin/sh\necho ran > "${join(tree.path, "hooked").replaceAll("\\", "/")}"\n`,
+		);
+		chmodSync(join(tree.path, ".githooks/post-checkout"), 0o755);
+		git(tree.path, "add", ".githooks");
+		git(tree.path, "commit", "-qm", "hook");
+		const parent = git(tree.path, "rev-parse", "HEAD");
+		git(tree.path, "config", "core.hooksPath", ".githooks");
+		const head = fixed(tree);
+		expect(regeneratedFrom(tree.path, head)).toEqual({ parent });
+		expect(existsSync(join(tree.path, "hooked"))).toBe(false);
 	});
 
 	test("refuses a commit with any edit of its own, or more than one parent", () => {

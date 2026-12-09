@@ -5,7 +5,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { git } from "./git";
+// Land's runner leaves out hooks and global and system configuration, so checking out the parent runs none of its code.
+import { git } from "./land";
 import { fixHeadings, fixLinks } from "./move";
 
 /** The regenerations the watcher replays, as the land fixer's handback names them. */

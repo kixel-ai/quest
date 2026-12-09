@@ -957,6 +957,7 @@ async function collect(
 			}
 			// Replayed only when the gate refuses the head, so an ordinary requeue checks nothing out; a head an earlier
 			// round regenerated is replayed again, since no status records it.
+			delete job.regenerated;
 			job.requeued = await requeue(github, entry.id, head, job.base.ref, job.dropped, queue, {
 				carried: carriedBy(state, number, head),
 				regenerate: () => regeneratedFrom(context.root, head),
