@@ -1,4 +1,4 @@
-# [M] Repair failed cold Nix cache publishes
+# [S] Verify cold Nix cache publishes after the B2 retry repair
 
 ## Goal
 
@@ -22,7 +22,9 @@ The first codes came from [47927601909](https://github.com/kixel-ai/rust2/action
 
 Checked 2026-12-08 (maintainer, /quest-run): Workers Logs from `kixel-quest-cache` version `aa55b11b` for `kixel-ai/rust2` runs [47989006066](https://github.com/kixel-ai/rust2/actions/runs/47989006066) and [47989967602](https://github.com/kixel-ai/rust2/actions/runs/47989967602) (04:44-05:02 UTC) show B2-side bursts of `503 ServiceUnavailable` and `500 InternalError (incident id …)` answering the Worker's narinfo and NAR `GET`s during `POST /push/missing`, also hitting `kixel-ai/quest` and `moq-dev/moq.pro`, with no `429` or `403`. One failed `GET` fails the whole request, and the client's two whole-batch resends land in the same burst.
 
-Repair: in `packages/cache`, retry each B2 call a `/push/*` request makes that answers `429`, `500`, or `503`, about 3 tries with short exponential backoff and jitter, then fail loudly naming B2's code as now. Use a wrapper limited to those statuses rather than the shared client's `retries` (`client` in `packages/cache/src/b2.ts` sets `retries: 0`), so the `524` self-copy ([#1626](https://github.com/kixel-ai/quest/issues/1626)) is not retried and Nix substitution reads keep failing fast as misses and falling back across buckets. Cover it in `packages/cache/test/`: a push call that recovers within the tries succeeds, and one that keeps failing fails the request with B2's code. Then verify an uncached private publish and substitution.
+Repaired in [#1701](https://github.com/kixel-ai/quest/pull/1701): every B2 call a `/push/*` request makes goes through `retrying` (`packages/cache/src/b2.ts`), which resends a `429`, `500`, or `503` up to 3 tries in all with jittered exponential backoff from about 250 ms, then returns B2's last answer, which fails the request naming B2's code as before. A `524` self-copy ([#1626](https://github.com/kixel-ai/quest/issues/1626)) and every Nix substitution read are sent once. `packages/cache/test/cache.test.ts` covers recovery within the tries, failure after the last, and both exclusions.
+
+Remaining: once `kixel-quest-cache` runs a version carrying #1701 (check `X-Cache-Worker-Version` on a `nix.kixel.quest` answer), verify an uncached private publish and its substitution, and check Workers Logs for `Nix cache push failed` entries during a B2 burst. If bursts still outlast the ~750 ms of retries and fail runs, reopen the rejected lower `/push/missing` fan-out or longer backoff as a maintainer decision.
 
 Decided 2026-12-03 (maintainer, /quest-run): ✅ Plan diagnosis of the cold publisher independently of the hostname move. Five protected builds failed, and the publisher survives cutover. Identify the failing operation before choosing a repair. (Rejected: close.) [Maintainer decision](https://github.com/kixel-ai/quest/pull/1308#issuecomment-7367456846)
 
@@ -31,6 +33,10 @@ Decided 2026-12-03 (maintainer, /quest-run): ✅ Land the B2 diagnostics first a
 Decided 2026-12-05 (maintainer, /quest-run): ✅ Land the logging fix without retries and keep this quest open; choose the repair from B2's error codes once they appear in Workers Logs. (Rejected: add Worker retries for B2 `429`/`5xx` now; delete the quest.) [Maintainer decision](https://github.com/kixel-ai/quest/pull/1409#issuecomment-7439894514)
 
 Decided 2026-12-08 (maintainer, /quest-run): ✅ retry B2 `429`/`500`/`503` per call inside the Worker (about 3 tries, short exponential backoff with jitter, then fail loudly), superseding the 2026-12-05 deferral of Worker retries (rejected: retries plus lower `/push/missing` fan-out; lower fan-out only).
+
+## Waiting
+
+- Maintainer (action): release `kixel-quest-cache` from a `main` commit carrying [#1701](https://github.com/kixel-ai/quest/pull/1701) (its rollout is separate from the site's `deploy` workflow), and verify `X-Cache-Worker-Version` on `curl -sI https://nix.kixel.quest/nix-cache-info` names the new version.
 
 ## Closes
 

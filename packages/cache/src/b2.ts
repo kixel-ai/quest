@@ -10,6 +10,35 @@ export const REGION = "us-east-005";
 export const client = (accessKeyId: string, secretAccessKey: string) =>
 	new AwsClient({ accessKeyId, secretAccessKey, service: "s3", region: REGION, retries: 0 });
 
+/** The answers B2 gives during its bursts of brief failures, which a push sends again. */
+const TRANSIENT = new Set([429, 500, 503]);
+
+/** How many times a push sends one B2 request at most. */
+const TRIES = 3;
+
+/** The mean wait before a push's first resend, doubling before each later one. */
+const BACKOFF = 250;
+
+/**
+ * A client like `b2` that sends a request again after a {@link TRANSIENT} answer, up to {@link TRIES} in all with
+ * jittered exponential backoff, and returns the last answer. Only for pushes, which fail whole on one failed read:
+ * reads fall back across buckets fast, and a `524` copy timeout would only time out again. A request's body must
+ * be resendable, such as a string.
+ */
+export function retrying(b2: AwsClient): AwsClient {
+	const { accessKeyId, secretAccessKey, service, region } = b2;
+	return new (class extends AwsClient {
+		override async fetch(...args: Parameters<AwsClient["fetch"]>): Promise<Response> {
+			for (let tried = 1; ; tried++) {
+				const response = await super.fetch(...args);
+				if (tried === TRIES || !TRANSIENT.has(response.status)) return response;
+				await discard(response);
+				await scheduler.wait(BACKOFF * 2 ** (tried - 1) * (0.5 + Math.random()));
+			}
+		}
+	})({ accessKeyId, secretAccessKey, service, region, retries: 0 });
+}
+
 /** SigV4's timestamp for `now`, so a presigned URL's lifetime runs from the request's clock. */
 export const amzDate = (now: number) => new Date(now).toISOString().replace(/[-:]|\.\d{3}/g, "");
 
