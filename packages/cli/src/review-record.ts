@@ -7,6 +7,7 @@ import {
 	type ReviewRun,
 	type ReviewUpload,
 	type RunOutcome,
+	type SeatRole,
 	parseReviews,
 	reviewSection,
 	riskFileId,
@@ -92,12 +93,10 @@ export interface ReviewSummary {
 	harness: string;
 	model: string;
 	effort: string;
-	/** Whether it is the shadow: the size's pick one effort away, beside it on the same heads. */
-	shadow: boolean;
-	/** Whether it is the second reviewer of a level with two seats or more. */
-	second: boolean;
-	/** Its latest session, null when the record names none; its round, null when the latest run left it out. */
-	session: string | null;
+	/** Its seat: the pick, the shadow one effort away that gates nothing, or a multi-seat level's second or third. */
+	seat: SeatRole;
+	/** Its sessions the record names, which a body names only its latest of; its round, null when the latest run left it out. */
+	sessions: string[];
 	round: number | null;
 	/** Null when the latest run left it out, or on a record written before rounds were scored. */
 	score: number | null;
@@ -176,9 +175,8 @@ export function parseReview(body: string): ReviewSummary[] {
 			harness: reviewer[1]!,
 			model: reviewer[2]!,
 			effort: reviewer[3]!,
-			shadow: reviewer[4] !== undefined,
-			second: reviewer[5] !== undefined,
-			session: session && session[2]!,
+			seat: reviewer[4] !== undefined ? "shadow" : reviewer[5] !== undefined ? "second" : "pick",
+			sessions: session ? [session[2]!] : [],
 			round: session?.[3] === undefined ? null : Number(session[3]),
 			score: score ? Number(score[1]) : null,
 			tally,

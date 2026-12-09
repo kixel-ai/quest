@@ -3184,7 +3184,9 @@ kixel-ai/quest, PRs updated and sessions active since 2026-11-06; costs (~$) est
 prices the sessions, at each model's API list price, which subscriptions do
 not bill, so the cost is an estimate. A Claude sub-agent or a Codex review or
 spawned thread is a session of its own, so a quest a sub-agent worked on
-carries its own cost, not its coordinator's. `quest usage` ties each Claude
+carries its own cost, not its coordinator's. A reviewer or classifier session
+that the window's posted review runs name on exactly one PR belongs to that PR in
+that role, as when it ran in a detached checkout. Otherwise `quest usage` ties each Claude
 Code or Codex session to the PR whose head branch it last names, from the
 branches, directory, repositories, and start token-max exports for it, never a
 prompt or reply. Since another repository may use the same branch name, the
@@ -3205,9 +3207,17 @@ of them, its cost counting equally toward each, so a PR's sessions add up to its
 whole cost. Each session gets the record
 [`quest records sender`](#session-records) would send, and its role comes from
 it, so a review's sub-agents count as reviewing. Each PR shows its `## Models` size, its risk tier and
-whether a reviewer raised it, and its implementers, and as `unread:` each Implementer line it cannot read; each reviewer the
-`quest review` record names, with its latest round and score and its tally of
-findings across every round, marked `shadow` or `second` for those seats, where a merged PR whose last round left only low
+whether a reviewer raised it, and its implementers, and as `unread:` each Implementer line it cannot read; each reviewer
+seat, with its latest round and score and its tally of
+findings across every round, marked `shadow`, `second`, or `third` for those seats. The tier, seats, and the
+reviewer and classifier sessions come from the runs and finding outcomes `quest review` posted to Kixel Quest,
+read through [`quest query`](#querying-telemetry)'s endpoint, so the report fails without a query token rather than leave
+them out; such a tally counts each finding once, leaving out copies a later round superseded, settles those
+the maintainer accepted, and leaves open, merged or not, those with no recorded outcome. A posted tally holds
+only its own PR's rounds, so the rollups count each posted PR where they count a body record once per branch,
+and a posted tier that differs from the classifier's reads as changed by a reviewer or the maintainer, since a
+post names only the tier after any override. A PR reviewed before
+runs were posted falls back to its body's `## Review` record, where a merged PR whose last round left only low
 findings open counts them settled, as `/quest-review` once had those fixed or
 refuted before merge without another round; the land fixer's fixes; the later merged PRs
 whose `## Caused by` names it at the start of a bullet, as
@@ -3261,7 +3271,7 @@ and spend on a model no line names, such as a sub-agent on a smaller model,
 to the line that took the most. Spend that fits several lines goes to the
 first line when an implementing session spent it and to the later ones when an
 iterating one did. Local reviewers roll up the same way, by the
-PR's size and each reviewer's harness, model, effort, and shadow mark: PRs
+PR's size and each reviewer's harness, model, effort, and seat: PRs
 reviewed, tallies, first rounds, and reviewing cost per PR, where a session
 the record names, or its sub-agent, goes to that reviewer. Spend still left
 fitting several, such as a routed and a shadow reviewer at one effort whose

@@ -31,10 +31,6 @@ Tests: the draw is stable across heads and tier changes; an arm-B head on level 
 
 - until maintainer agreement data justify testing 1-seat levels `M`–`L` - parked 2026-11-28 while raising the review bar ("never lower rungs")
 
-## Required
-
-- [Usage reviews](/quest/m0/telemetry/usage-reviews.md) - `quest usage` reads the posted review runs that hold each arm's findings
-
 ## Related
 
 - [M writer effort readout](/quest/m1/m-writer-effort-readout.md) - the writer A/B decided on the same metric
